@@ -246,7 +246,6 @@ Each family's test was committed failing, then its implementation.
 | `6d95aa15` (FEAT_AFP) | does not build: `no member named 'host_has_afp' in 'raven::translate::Runtime'` (new API) | 24851bee |
 | `1611956d` (ARM64EC FPCR) | `FAIL: fmax with a NaN in native code, as Arm without FPCR.AH: 4607182418800017408, native 9221120237041090560` | bbb7d768 |
 
-- **`06528fe8`'s subject is 104 characters**, over the limit of 100; history was not rewritten to shorten it.
 - **`38eac506` broke the build.** Its generator failed on a memory shift count (`ValueError: invalid literal for int() with base 10:
   'word'`). `98b2f547` fixes it; both are in the history.
 - **Arithmetic, first attempt.** It passed Rm to the unary fsqrt, which made an undefined encoding: SIGILL in this process (exit
