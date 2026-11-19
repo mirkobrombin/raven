@@ -91,8 +91,8 @@ from one table and goes on after the instruction, in this process and in a vCPU 
 **What it reports today: the baseline, SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, AVX (with XSAVE and OSXSAVE), FMA and AVX2; no
 F16C, BMI1, BMI2 or LZCNT** (PROVEN, `translate_cpuid` and `hvf_cpuid`, 0 failures: leaf 1 ECX 0x1c981201, EDX 0x07808101; leaf 7
 EBX 0x20; xgetbv(0) 7). Each was switched on in a commit of its own once its samples translated and its oracle families passed in
-this process and in a vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `ad2eea8a`, AVX2 `f7cd3e85`. AVX2 was
-reported one commit too early: a review then found vbroadcasti128 undecoded; it joined the samples (`e64054f8`) and was translated
+this process and in a vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `26122295`, AVX2 `f7cd3e85`. AVX2 was
+reported one commit too early: a review then found vbroadcasti128 undecoded; it joined the samples (`80216673`) and was translated
 (`ba394b7c`), so from `ba394b7c` on the AVX2 report holds for every sample. The model requires each SSE level to come with
 the ones before it, AVX with SSE4.2, and XSAVE's samples to translate whenever XSAVE is reported, which it is with AVX: so AVX also
 needed xsave and xrstor (below). The model with every feature on is checked for the same consistency (`every feature on, model`, 0
