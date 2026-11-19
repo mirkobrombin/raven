@@ -365,8 +365,8 @@ INFERRED that its AVX and AVX2 paths become reachable, and that its AVX-512 path
 of Notepad++'s VEX code, linearly over `.text` (PROVEN, `x86_decoder_test` on a corpus of `notepad++.exe` alone): before the AVX2
 work, `960 VEX instructions, 895 translated (93.2%)` (`24e5d5aa`); after it `958 translated (99.8%); without: shlx 2`; with BMI2
 now `960 VEX instructions, 960 translated (100.0%)` (PROVEN). The 2 shlx sit in one VEX routine (open items); its 200 instructions now all translate. Over every instruction, linearly (data decoded as code
-included), `1218553 instructions translated of 1224528`; the most frequent left are bt 1023, imul 821, bts 777, adc 567 (16-bit
-or other forms the translator refuses), mul 320 and rol 281 (PROVEN, `0746a7eb`; which of them are reachable was not counted). Its legacy SSE and SSE2 are 40832 of 40832 translated, its
+included), `1218553 instructions translated of 1224528`; the most frequent left are bt 1023, imul 821, bts 777,
+adc 567, mul 320 and rol 281 (PROVEN, `0746a7eb`; which forms of them are refused, and which are reachable, was not counted). Its legacy SSE and SSE2 are 40832 of 40832 translated, its
 SSE4.2 string compares too. Running Notepad++ under the translator was not done: it needs the PE loaded with its imports by the
 port (NOT verified).
 
