@@ -3445,6 +3445,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_directory_x${width} COMMAND raven --run-process --execution=native ${directory_client})
                     set_tests_properties(native_directory_x${width} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/directory-prefix${width})
+                    set(ole_run_client ${CMAKE_CURRENT_BINARY_DIR}/ole-run${width}.exe)
+                    add_custom_command(OUTPUT ${ole_run_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${ole_run_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ole_run_client.c -lole32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ole_run_client.c VERBATIM)
+                    add_custom_target(ole_run_fixture_x${width} ALL DEPENDS ${ole_run_client})
+                    add_test(NAME native_ole_run_x${width} COMMAND raven --run-process --execution=native ${ole_run_client})
+                    set_tests_properties(native_ole_run_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-run-prefix${width})
                     set(set_information_client ${CMAKE_CURRENT_BINARY_DIR}/set-information${width}.exe)
                     add_custom_command(OUTPUT ${set_information_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
