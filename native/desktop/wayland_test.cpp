@@ -218,6 +218,10 @@ static void exercise(raven::DesktopPresentation &desktop,Compositor &compositor)
 {
 	const std::vector<uint8_t> frame(64*48*4,0xff),menu(16*16*4,0x80);
 	desktop.present(1,"owner",64,48,frame);
+	// The window carries the app ID its launcher gave, which the desktop finds its menu entry and icon by.
+	const auto app_id_of=[&] { const std::lock_guard guard(compositor.app_id_lock); return compositor.app_id; };
+	for (int attempt=0;attempt<50 && app_id_of()!="raven.test";++attempt) desktop.poll(std::chrono::milliseconds(10));
+	check(app_id_of()=="raven.test","the window does not carry the app ID its launcher named");
 	// A mouse the compositor reports by relative motion alone moves the cursor by it, as it moves on Windows, kept to the window; motion
 	// to a place puts it there.
 	const auto pointed=[&](int step) {
@@ -304,13 +308,12 @@ static void exercise(raven::DesktopPresentation &desktop,Compositor &compositor)
 	check(compositor.committed_width==600 && compositor.committed_byte==0x50 && compositor.pools==pools_small+1,"a larger frame is not shown whole");
 	// A window shown inside a window of another program names it in its application id, for that program's compositor (native/vst);
 	// shown on its own again, it is the runtime's window as before.
-	const auto app_id=[&] { const std::lock_guard guard(compositor.app_id_lock); return compositor.app_id; };
 	desktop.embed(10,42);
 	desktop.present(10,"editor",32,24,std::vector<uint8_t>(32*24*4,0x60));
-	check(app_id()=="raven-embed-42","an embedded window does not name the window it shows inside");
+	check(app_id_of()=="raven-embed-42","an embedded window does not name the window it shows inside");
 	desktop.embed(10,0);
 	desktop.present(10,"editor",32,24,std::vector<uint8_t>(32*24*4,0x60));
-	check(app_id()=="raven.native","a window shown on its own again still names another program's window");
+	check(app_id_of()=="raven.test","a window shown on its own again still names another program's window");
 	// Minimized, the window stays with its surface while the compositor hides it. Wayland does not say when it comes back; given the
 	// keyboard again, as when it is picked from the taskbar, the program is told to restore it (WM_SYSCOMMAND SC_RESTORE).
 	check(bool(desktop.minimize),"the presentation cannot minimize a window");
@@ -347,6 +350,7 @@ int main()
 	},&compositor);
 	// The presentation connects through the inherited socket instead of a compositor named by WAYLAND_DISPLAY.
 	setenv("WAYLAND_SOCKET",std::to_string(sockets[1]).c_str(),1);
+	setenv("RAVEN_APP_ID","raven.test",1);
 	std::thread server([&] {
 		auto *loop=wl_display_get_event_loop(compositor.display);
 		while (!compositor.stop) {

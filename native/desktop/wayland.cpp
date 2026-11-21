@@ -1258,8 +1258,12 @@ struct WaylandPresentation::State {
 			xdg_surface_add_listener(window->shell,&surface_listener,window.get());
 			xdg_toplevel_add_listener(window->role,&role_listener,window.get());
 			xdg_toplevel_set_title(window->role,std::string(title).c_str());
+			// The desktop finds a window's icon and groups it on the taskbar by its app ID, through the menu entry of that name. A launcher
+			// names its own program with RAVEN_APP_ID; without one every program is raven.native.
+			const char *app_id=std::getenv("RAVEN_APP_ID");
 			const auto embedder=embedders.find(handle);
-			xdg_toplevel_set_app_id(window->role,embedder==embedders.end() ? "raven.native" : ("raven-embed-"+std::to_string(embedder->second)).c_str());
+			xdg_toplevel_set_app_id(window->role,embedder!=embedders.end() ? ("raven-embed-"+std::to_string(embedder->second)).c_str() :
+				app_id && *app_id ? app_id : "raven.native");
 			// A floating window starts at its requested size; a maximized one follows the compositor's work area.
 			if (window->maximized) xdg_toplevel_set_maximized(window->role);
 			else if (window->full_screen) xdg_toplevel_set_fullscreen(window->role,nullptr);
