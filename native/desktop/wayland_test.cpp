@@ -50,6 +50,10 @@ struct Compositor {
 	// The application id the newest toplevel was given.
 	std::string app_id;
 	std::mutex app_id_lock;
+	// A window minimized takes the keyboard away from it, as compositors do; set by the test, the keyboard goes back to it.
+	std::atomic<int> minimized{0};
+	std::atomic<bool> refocus{false};
+	wl_resource *minimized_surface=nullptr;
 
 	void focus(wl_resource *surface) {
 		if (!keyboard) return;
@@ -148,6 +152,13 @@ static int dispatch(const void *data,void *target,uint32_t,const wl_message *mes
 		auto &shell=compositor.surfaces[surface_of(resource)];
 		shell.grab=true;
 		shell.denied=!compositor.pressed || arguments[1].u!=compositor.pressed;
+	} else if (request=="xdg_toplevel.set_minimized") {
+		++compositor.minimized;
+		compositor.minimized_surface=surface_of(resource);
+		if (compositor.keyboard && compositor.focused==compositor.minimized_surface) {
+			wl_keyboard_send_leave(compositor.keyboard,++compositor.serial,compositor.minimized_surface);
+			compositor.focused=nullptr;
+		}
 	} else if (request=="xdg_popup.destroy") {
 		const auto &shell=compositor.surfaces[surface_of(resource)];
 		if (compositor.focused==surface_of(resource) && shell.parent) compositor.focus(shell.parent);
@@ -300,6 +311,18 @@ static void exercise(raven::DesktopPresentation &desktop,Compositor &compositor)
 	desktop.embed(10,0);
 	desktop.present(10,"editor",32,24,std::vector<uint8_t>(32*24*4,0x60));
 	check(app_id()=="raven.native","a window shown on its own again still names another program's window");
+	// Minimized, the window stays with its surface while the compositor hides it. Wayland does not say when it comes back; given the
+	// keyboard again, as when it is picked from the taskbar, the program is told to restore it (WM_SYSCOMMAND SC_RESTORE).
+	check(bool(desktop.minimize),"the presentation cannot minimize a window");
+	desktop.minimize(1);
+	for (int attempt=0;attempt<50 && !compositor.minimized;++attempt) desktop.poll(std::chrono::milliseconds(10));
+	check(compositor.minimized==1,"the compositor was not asked to minimize the window");
+	compositor.refocus=true;
+	bool restored=false;
+	for (int attempt=0;attempt<50 && !restored;++attempt)
+		for (const auto &event : desktop.poll(std::chrono::milliseconds(10)))
+			restored=restored || (event.window==1 && event.message==0x112 && event.wparam==0xf120);
+	check(restored,"a minimized window given the keyboard back was not restored");
 }
 
 int main()
@@ -329,6 +352,7 @@ int main()
 		while (!compositor.stop) {
 			if (compositor.type.exchange(false)) compositor.press();
 			if (const int step=compositor.pointer_step.exchange(0)) compositor.point(step);
+			if (compositor.refocus.exchange(false) && compositor.minimized_surface) compositor.focus(compositor.minimized_surface);
 			wl_display_flush_clients(compositor.display);
 			wl_event_loop_dispatch(loop,10);
 		}
