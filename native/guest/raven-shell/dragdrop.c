@@ -80,3 +80,91 @@ static IDropTarget *target_at(POINT point)
 	return NULL;
 }
 
+HRESULT WINAPI DoDragDrop(IDataObject *data, IDropSource *source, DWORD allowed, DWORD *effect)
+{
+	IDropTarget *target = NULL;
+	DWORD current = DROPEFFECT_NONE;
+	BOOL escape = FALSE;
+	HRESULT hr;
+	HWND tracker;
+	MSG message;
+
+	if (!data || !source || !effect)
+		return E_INVALIDARG;
+	*effect = DROPEFFECT_NONE;
+	/* A hidden window of the thread holds the capture, so the pointer's input comes here wherever it goes. */
+	tracker = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, GetModuleHandleW(NULL), NULL);
+	if (tracker)
+		SetCapture(tracker);
+	for (;;) {
+		const DWORD keys = key_state();
+		POINT point;
+		POINTL at;
+
+		hr = IDropSource_QueryContinueDrag(source, escape, keys);
+		GetCursorPos(&point);
+		at.x = point.x;
+		at.y = point.y;
+		if (hr != S_OK) {
+			if (hr == DRAGDROP_S_DROP && target && current != DROPEFFECT_NONE) {
+				DWORD result = current;
+				if (FAILED(IDropTarget_Drop(target, data, keys, at, &result)))
+					result = DROPEFFECT_NONE;
+				*effect = result & allowed;
+				if (*effect == DROPEFFECT_NONE)
+					hr = DRAGDROP_S_CANCEL;
+			} else {
+				if (target)
+					IDropTarget_DragLeave(target);
+				/* Released where nothing takes the data, the drag ends as cancelled. */
+				if (hr == DRAGDROP_S_DROP)
+					hr = DRAGDROP_S_CANCEL;
+			}
+			break;
+		}
+		{
+			IDropTarget *next = target_at(point);
+			if (next != target) {
+				if (target)
+					IDropTarget_DragLeave(target);
+				target = next;
+				current = allowed;
+				if (target && FAILED(IDropTarget_DragEnter(target, data, keys, at, &current)))
+					target = NULL;
+			} else if (target) {
+				current = allowed;
+				if (FAILED(IDropTarget_DragOver(target, keys, at, &current)))
+					current = DROPEFFECT_NONE;
+			}
+			if (!target)
+				current = DROPEFFECT_NONE;
+			current &= allowed | DROPEFFECT_SCROLL;
+			if (IDropSource_GiveFeedback(source, current & ~DROPEFFECT_SCROLL) == DRAGDROP_S_USEDEFAULTCURSORS)
+				SetCursor(LoadCursorW(NULL, (current & ~DROPEFFECT_SCROLL) ? (LPCWSTR)IDC_ARROW : (LPCWSTR)IDC_NO));
+			current &= ~DROPEFFECT_SCROLL;
+		}
+		if (!GetMessageW(&message, NULL, 0, 0)) {
+			/* WM_QUIT ends the drag; it goes back on the queue for the program's own loop. */
+			PostQuitMessage((int)message.wParam);
+			if (target)
+				IDropTarget_DragLeave(target);
+			hr = DRAGDROP_S_CANCEL;
+			break;
+		}
+		if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
+			escape = TRUE;
+			continue;
+		}
+		/* Pointer and keyboard input drives the drag; anything else, painting and timers among it, goes on as usual. */
+		if ((message.message >= WM_MOUSEFIRST && message.message <= WM_MOUSELAST) ||
+			(message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST))
+			continue;
+		DispatchMessageW(&message);
+	}
+	if (tracker) {
+		ReleaseCapture();
+		DestroyWindow(tracker);
+	}
+	return hr;
+}
+
