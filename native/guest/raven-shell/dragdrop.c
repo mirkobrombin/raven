@@ -168,3 +168,40 @@ HRESULT WINAPI DoDragDrop(IDataObject *data, IDropSource *source, DWORD allowed,
 	return hr;
 }
 
+/* OleDuplicateData: a copy of the data a handle holds, as the format keeps it. A bitmap is copied as a bitmap; the metafile formats
+ * cannot be, as there are no metafiles here, and answer NULL; any other format is global memory, copied into a new block made with
+ * the flags given (GMEM_MOVEABLE when none are). */
+HANDLE WINAPI OleDuplicateData(HANDLE source, CLIPFORMAT format, UINT flags)
+{
+	SIZE_T size;
+	HGLOBAL copy;
+	void *from, *to;
+	if (!source)
+		return NULL;
+	switch (format) {
+	case CF_BITMAP:
+		return CopyImage(source, IMAGE_BITMAP, 0, 0, 0);
+	case CF_METAFILEPICT:
+	case CF_ENHMETAFILE:
+	case CF_PALETTE:
+		return NULL;
+	}
+	size = GlobalSize(source);
+	copy = GlobalAlloc(flags ? flags : GMEM_MOVEABLE, size ? size : 1);
+	if (!copy)
+		return NULL;
+	from = GlobalLock(source);
+	to = GlobalLock(copy);
+	if (!from || !to) {
+		if (from)
+			GlobalUnlock(source);
+		if (to)
+			GlobalUnlock(copy);
+		GlobalFree(copy);
+		return NULL;
+	}
+	memcpy(to, from, size);
+	GlobalUnlock(copy);
+	GlobalUnlock(source);
+	return copy;
+}
