@@ -442,6 +442,7 @@ private:
 	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
 	void activate(uint64_t window);
+	void raise_active(uint64_t window);
 	uint64_t set_focus(uint64_t window);
 	void receive(const DesktopEvent &event);
 	// Takes the input the host has for the program: this thread's windows receive theirs, the rest waits for the threads that own them.
