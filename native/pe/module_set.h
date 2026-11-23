@@ -76,7 +76,9 @@ public:
 	const std::map<std::string, std::unique_ptr<PEModule>> &all() const;
 	uint64_t resolve(const PEImport &symbol) const;
 	std::vector<const PEModule *> resolution_path(const PEImport &symbol) const;
-	size_t bind_imports();
+	// Binds the imports of every image, or only of the images `which` picks: a library loaded later leaves the import tables of the
+	// images already bound as they are, with whatever the program wrote into them since, as Windows does.
+	size_t bind_imports(const std::function<bool(const PEModule &)> &which = {});
 	// Lets imports that name an API set contract resolve through the module that implements it.
 	void add_alias(std::string name, std::string target);
 	// Lets the exports a runtime library lacks come from another, as forwarders it does not list would: a library of the runtime's that

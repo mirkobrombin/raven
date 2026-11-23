@@ -4542,7 +4542,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 			if (missing)
 				throw LoadFailure{127};
-			modules.bind_imports();
+			modules.bind_imports([&](const PEModule &module) {
+				return std::any_of(staged.begin(), staged.end(), [&](const auto &item) { return item.module == &module; });
+			});
 			const auto dynamic_order = initialization_order(modules, entry);
 			for (auto &item : staged) {
 				process.map_image(item.module->loaded);
