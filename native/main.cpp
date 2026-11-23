@@ -409,9 +409,10 @@ int main(int argc, char **argv)
 			::fcntl(exit_code_fd,F_SETFD,FD_CLOEXEC);
 		}
 #endif
-		// Host paths the sandbox grants, carried from the runtime that started this one.
+		// Host paths the sandbox grants, and the programs whose own grants reach this one, carried from the runtime that started this one.
 		else if (option.starts_with("--grant-read=")) raven::sandbox().grant(std::string(option.substr(13)),false);
 		else if (option.starts_with("--grant-write=")) raven::sandbox().grant(std::string(option.substr(14)),true);
+		else if (option.starts_with("--grant-program=")) raven::sandbox().add_creator(raven::from_utf8(option.substr(16)));
 		else if (option.starts_with("--parent-program=")) raven::sandbox().set_parent(raven::from_utf8(option.substr(17)));
 		else if (option.starts_with("--parent-identity=")) parent_identity=std::string(option.substr(18));
 		else if (option=="--elevated") elevated=true;

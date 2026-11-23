@@ -73,7 +73,7 @@ raven --discard-layer program
 
 `--list-apps` prints the programs installations recorded in the prefix. `--discard-layer` throws away what one of them changed outside what it owns. See [Installers and runtimes](/docs/run-apps/installers/#remove-a-program).
 
-The options ending in `-fd=`, `--grant-read=`, `--grant-write=`, `--parent-program=`, `--parent-identity=` and `--noninteractive` are passed by Raven to the processes it starts for a program; they are not meant to be typed. To let a program reach your files, use `sandbox.conf` or the file dialog (see [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/)).
+The options ending in `-fd=`, `--grant-read=`, `--grant-write=`, `--grant-program=`, `--parent-program=`, `--parent-identity=` and `--noninteractive` are passed by Raven to the processes it starts for a program; they are not meant to be typed. To let a program reach your files, use `sandbox.conf` or the file dialog (see [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/)).
 
 ## Settings and installation tools
 

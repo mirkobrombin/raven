@@ -1,6 +1,8 @@
 #include "sandbox.h"
 #include "registry.h"
+#include "text.h"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cstdlib>
 #include <fstream>
@@ -51,7 +53,7 @@ int main()
 
 	// A grant of this run goes on to the programs it starts; the configuration's are read by each of them.
 	sandbox.grant(root / "home/user/Pictures", false);
-	const auto options = sandbox.child_options();
+	const auto options = sandbox.child_options(false);
 	check(options.size() == 1 && options[0] == "--grant-read=" + (root / "home/user/Pictures").string(), "the child's options differ");
 	check(sandbox.access(root / "home/user/Pictures/dog.png") == Access::read, "the grant of this run is not in effect");
 
@@ -175,6 +177,47 @@ int main()
 	broken.load(root / "two\nlines");
 	broken.publish_links();
 	check(entry().empty(), "a prefix whose path holds a line break gets an entry");
+	// A program's own grant reaches the program it starts, and the one that starts in turn, as a launcher starts a game: each child
+	// runtime takes its creator's options, as main does.
+	std::ofstream(root / "prefix/sandbox.conf", std::ios::trunc) << "app-write C:\\Tools\\Editor.exe\t" << (root / "home/user/Documents").string() << '\n';
+	const auto start = [&](const raven::Sandbox &creator, raven::Sandbox &child, std::u16string program) {
+		for (const auto &option : creator.child_options(false))
+			if (option.starts_with("--grant-write="))
+				child.grant(option.substr(14), true);
+			else if (option.starts_with("--grant-read="))
+				child.grant(option.substr(13), false);
+			else if (option.starts_with("--grant-program="))
+				child.add_creator(raven::from_utf8(option.substr(16)));
+		child.set_program(std::move(program));
+		child.load(root / "prefix");
+	};
+	raven::Sandbox launcher, game;
+	start(editor, launcher, u"Z:\\Game\\Launcher.exe");
+	start(launcher, game, u"Z:\\Game\\Game.exe");
+	check(launcher.access(root / "home/user/Documents/letters") == Access::write, "the creator's own grant does not reach its child");
+	check(game.access(root / "home/user/Documents/letters/save") == Access::write, "the creator's own grant does not reach its grandchild");
+	raven::Sandbox stranger;
+	start(other, stranger, u"Z:\\Game\\Launcher.exe");
+	check(stranger.access(root / "home/user/Documents/letters") == Access::none, "a program another program started has the creator's grant");
+	// The broker outside every confinement checks an open for a program its own program started, directly or through others.
+	check(editor.access_as(root / "home/user/Documents", u"Z:\\Game\\Game.exe", true) == Access::write &&
+		editor.access_as(root / "home/user/Documents", u"Z:\\Game\\Game.exe") == Access::none, "the broker's own grant does not reach its descendant");
+	// A trusted program, which sees every host file, hands no grant to the programs it starts, and a trusted program started gets none:
+	// only the name of the program it serves.
+	raven::Sandbox panel;
+	panel.set_trusted(true);
+	panel.set_program(u"C:\\Windows\\System32\\control.exe");
+	panel.grant(root / "home/user/Pictures", true);
+	for (const auto &handed : {panel.child_options(false), game.child_options(true)})
+		check(std::none_of(handed.begin(), handed.end(), [](const std::string &option) { return option.starts_with("--grant-"); }) &&
+			handed.size() == 1 && handed[0].starts_with("--parent-program="), "a launch from or of a trusted program carries grants");
+	// The creator's network setting reaches them too, and a line taken back leaves them and the programs they start later.
+	std::ofstream(root / "prefix/sandbox.conf", std::ios::trunc) << "app-network-off C:\\Tools\\Editor.exe\n";
+	check(!game.network() && stranger.network(), "the network taken from the creator does not reach its grandchild");
+	raven::Sandbox helper;
+	start(game, helper, u"Z:\\Game\\Helper.exe");
+	check(launcher.access(root / "home/user/Documents/letters") == Access::none && game.access(root / "home/user/Documents") == Access::none &&
+		helper.access(root / "home/user/Documents") == Access::none, "a grant taken back stays with the programs the creator started");
 	std::filesystem::remove_all(root);
 	return 0;
 }

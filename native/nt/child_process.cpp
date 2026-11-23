@@ -298,12 +298,13 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 	}
 	// A runtime this one starts itself runs inside its confinement, and gets a channel to the broker outside it; a trusted program the
 	// broker starts runs outside and needs none.
-	const bool brokered = confined() && trusted_image(launch.image);
+	const bool trusted = trusted_image(launch.image);
+	const bool brokered = confined() && trusted;
 	if (const int channel = brokered ? -1 : host_broker_channel(); channel >= 0) {
 		owned.push_back(channel);
 		arguments.push_back("--host-broker-fd=" + std::to_string(pass(channel)));
 	}
-	for (auto &option : sandbox().child_options())
+	for (auto &option : sandbox().child_options(trusted))
 		arguments.push_back(std::move(option));
 	// The program's identity, which a program it starts that nothing installed takes (identity_of).
 	if (app_layer().active())
