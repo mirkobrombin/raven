@@ -131,6 +131,136 @@ static DWORD WINAPI serve_async(void *unused)
 	return 0;
 }
 
+static SOCKET chain_listener;
+static HANDLE body_go;
+
+/* Answers three requests with a body of 4096 bytes each: the chained reader takes the first 16 at a time, and its callback waits for the
+ * second. The third body comes only once body_go is set. */
+static DWORD WINAPI serve_chain(void *unused)
+{
+	static char body[4096];
+	for (int at = 0; at < (int)sizeof body; ++at)
+		body[at] = (char)('a' + at % 26);
+	for (int round = 0; round < 3; ++round) {
+		SOCKET peer = accept(chain_listener, NULL, NULL);
+		if (peer == INVALID_SOCKET || !read_request(peer)) return 20;
+		send_text(peer, "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n");
+		if (round == 2) WaitForSingleObject(body_go, 10000);
+		send(peer, body, sizeof body, 0);
+		closesocket(peer);
+	}
+	return 0;
+}
+
+/* A reader that reads again from each notification, as Skyrim Special Edition's does. Windows can nest these callbacks on one thread
+ * (the WinHttpReadData remarks warn of a stack overflow); Raven sends each after the one before returns, which the depth checks. The
+ * first DATA_AVAILABLE also waits for the notification of a second request (context 2), which must not wait behind it. */
+static char chain_buffer[4096];
+static DWORD chain_total;
+static int chain_depth, chain_deepest, chain_done, chain_failed, other_failed, other_closed, closed_inside, late_closed, after_closing;
+static HINTERNET chain_other;
+static HANDLE other_ready;
+
+static DWORD WINAPI close_other(void *request)
+{
+	return !WinHttpCloseHandle(request);
+}
+
+/* Closes the third request once the main thread is in its read (WinHttpReadData zeroes the count first), then lets the body come. */
+static volatile DWORD late_read = 1;
+static DWORD WINAPI close_late(void *request)
+{
+	for (int waited = 0; late_read && waited < 10000; waited += 10)
+		Sleep(10);
+	const BOOL closed = WinHttpCloseHandle(request);
+	SetEvent(body_go);
+	return !closed;
+}
+
+/* The second request. In its second DATA_AVAILABLE another thread closes it: HANDLE_CLOSING is the last notification, so it comes after
+ * that callback returns. */
+static void other_callback(HINTERNET handle, DWORD status)
+{
+	if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) {
+		++other_closed;
+	} else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE && WaitForSingleObject(other_ready, 0) == WAIT_TIMEOUT) {
+		SetEvent(other_ready);
+	} else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
+		HANDLE closer = CreateThread(NULL, 0, close_other, handle, 0, NULL);
+		closed_inside = !closer || WaitForSingleObject(closer, 5000) != WAIT_OBJECT_0 || other_closed;
+		if (closer) CloseHandle(closer);
+	}
+}
+
+static void CALLBACK chain_callback(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD length)
+{
+	if (context == 2) {
+		other_callback(handle, status);
+		return;
+	}
+	/* The third request: nothing may follow its HANDLE_CLOSING. */
+	if (context == 3) {
+		if (late_closed) after_closing = 1;
+		if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) late_closed = 1;
+		return;
+	}
+	if (++chain_depth > chain_deepest) chain_deepest = chain_depth;
+	if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
+		if (chain_other) {
+			HINTERNET other = chain_other;
+			chain_other = NULL;
+			other_failed = !WinHttpQueryDataAvailable(other, NULL) || WaitForSingleObject(other_ready, 5000) != WAIT_OBJECT_0;
+		}
+		DWORD available = *(DWORD *)information;
+		if (available > 16) available = 16;
+		if (!available) chain_done = 1;
+		else if (chain_total + available > sizeof chain_buffer || !WinHttpReadData(handle, chain_buffer + chain_total, available, NULL)) chain_failed = 1;
+	} else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
+		chain_total += length;
+		if (!length) chain_done = 1;
+		else if (!WinHttpQueryDataAvailable(handle, NULL)) chain_failed = 1;
+	} else if (status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR)
+		chain_failed = 1;
+	--chain_depth;
+}
+
+static int chained(USHORT port)
+{
+	HINTERNET session = WinHttpOpen(L"raven-test", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+	if (!session) return 130;
+	WinHttpSetStatusCallback(session, chain_callback, WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE | WINHTTP_CALLBACK_FLAG_READ_COMPLETE |
+		WINHTTP_CALLBACK_FLAG_REQUEST_ERROR | WINHTTP_CALLBACK_FLAG_HANDLES, 0);
+	HINTERNET connection = WinHttpConnect(session, L"127.0.0.1", port, 0);
+	HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/chain", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
+	if (!request || !WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(request, NULL)) return 131;
+	HINTERNET other = WinHttpOpenRequest(connection, L"GET", L"/other", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+	other_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!other || !other_ready || !WinHttpSendRequest(other, NULL, 0, NULL, 0, 0, 2) || !WinHttpReceiveResponse(other, NULL)) return 135;
+	chain_other = other;
+	if (!WinHttpQueryDataAvailable(request, NULL)) return 132;
+	if (!chain_done || chain_failed || chain_total != sizeof chain_buffer || chain_buffer[4095] != (char)('a' + 4095 % 26)) return 133;
+	if (chain_deepest != 1) return 134;
+	if (chain_other || other_failed) return 136;
+	if (!WinHttpQueryDataAvailable(other, NULL) || closed_inside || other_closed != 1) return 137;
+	CloseHandle(other_ready);
+	static char late_buffer[4096];
+	HINTERNET late = WinHttpOpenRequest(connection, L"GET", L"/late", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+	body_go = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!late || !body_go || !WinHttpSendRequest(late, NULL, 0, NULL, 0, 0, 3) || !WinHttpReceiveResponse(late, NULL)) return 138;
+	HANDLE closer = CreateThread(NULL, 0, close_late, late, 0, NULL);
+	if (!closer) return 139;
+	/* The read returns TRUE, as Windows did when it started, and writes neither the buffer nor the count after HANDLE_CLOSING. */
+	const BOOL late_started = WinHttpReadData(late, late_buffer, sizeof late_buffer, (DWORD *)&late_read);
+	if (WaitForSingleObject(closer, 15000) != WAIT_OBJECT_0 || !late_closed || after_closing || !late_started || late_read || late_buffer[0])
+		return 140;
+	CloseHandle(closer);
+	CloseHandle(body_go);
+	WinHttpCloseHandle(request);
+	WinHttpCloseHandle(connection);
+	WinHttpCloseHandle(session);
+	return 0;
+}
+
 /* What the status callback saw: each notification in order, with the context and information it came with. */
 static DWORD seen[16];
 static int seen_count, wrong_context;
@@ -387,6 +517,17 @@ int raven_entry(void)
 	code = 1;
 	if (!GetExitCodeThread(server, &code) || code) return 120 + code;
 	closesocket(async_listener);
+	chain_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	address.sin_port = 0;
+	address_size = sizeof(address);
+	if (chain_listener == INVALID_SOCKET || bind(chain_listener, (SOCKADDR *)&address, sizeof(address)) || listen(chain_listener, 1) ||
+		getsockname(chain_listener, (SOCKADDR *)&address, &address_size)) return 13;
+	server = CreateThread(NULL, 0, serve_chain, NULL, 0, NULL);
+	if (!server) return 14;
+	result = chained(ntohs(address.sin_port));
+	if (result) return result;
+	if (WaitForSingleObject(server, 10000) != WAIT_OBJECT_0) return 15;
+	closesocket(chain_listener);
 	WSACleanup();
 	return 0;
 }
