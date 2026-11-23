@@ -3,6 +3,7 @@
 #include "cpu/native_cpu.h"
 #include "desktop/presentation.h"
 #include "pe/module_set.h"
+#include "shared_gpu_memory.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -181,6 +182,10 @@ private:
 		bool cached = false;
 		// No submit of its device and no mapping has written it since it was allocated, so its contents are undefined.
 		bool fresh = true;
+		// The descriptor the driver mapped it through as it allocated it, open while it lives.
+		// shortcut: one open descriptor for each host-coherent allocation counts against RLIMIT_NOFILE; close it after the first mapping
+		// if a program runs out.
+		std::shared_ptr<const KeptDescriptors> kept;
 		std::vector<uint8_t> snapshot;
 		// The guest's shadow is a memfd the host maps as well, so comparing it with the driver's mapping never goes through the debugger
 		// interface: `view` is the host's window on the same bytes as the guest address `shadow`.

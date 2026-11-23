@@ -1896,7 +1896,7 @@ uint64_t NativeProcess::map_shared(int descriptor, size_t size, uint64_t offset,
 	return map_file(descriptor, size, offset, false, address);
 }
 
-uint64_t NativeProcess::map_descriptor(int descriptor, size_t size, uint64_t offset)
+uint64_t NativeProcess::map_descriptor(int descriptor, size_t size, uint64_t offset, bool optional)
 {
 	std::lock_guard memory(state->memory_lock);
 	state->require_memory();
@@ -1904,6 +1904,10 @@ uint64_t NativeProcess::map_descriptor(int descriptor, size_t size, uint64_t off
 	const auto flags = fcntl(descriptor, F_GETFL);
 	if (flags == -1 || (flags & O_ACCMODE) != O_RDWR || (offset & 4095) || offset > INT64_MAX || size > INT64_MAX - offset)
 		throw std::runtime_error("invalid native mapping descriptor or offset");
+	// map_file reserves one allocation granule more than the view, after a scratch page that can take the first granule of the same gap;
+	// without that room an x86 guest's reservation lands above 4 GiB and stops the process.
+	if (optional && state->mode == NativeMode::x86 && !low_gap(state->memory_reader(), size + 0x20000, state->limit()))
+		return 0;
 	auto view = std::make_unique<State::SharedView>();
 	view->size = size;
 	view->host = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, off_t(offset));
