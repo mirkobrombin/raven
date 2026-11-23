@@ -30,21 +30,20 @@ std::filesystem::path real(const std::filesystem::path &host)
 	return error ? host.lexically_normal() : result;
 }
 
-// True when `inner` is `outer` or lies under it.
-bool within(const std::filesystem::path &inner, const std::filesystem::path &outer)
-{
-	const auto &text = inner.native(), &base = outer.native();
-	if (base == "/")
-		return true;
-	return text.size() >= base.size() && text.compare(0, base.size(), base) == 0 && (text.size() == base.size() || text[base.size()] == '/');
-}
-
 std::mutex &configuration_lock()
 {
 	static std::mutex lock;
 	return lock;
 }
 
+}
+
+bool within(const std::filesystem::path &inner, const std::filesystem::path &outer)
+{
+	const auto &text = inner.native(), &base = outer.native();
+	if (base == "/")
+		return true;
+	return text.size() >= base.size() && text.compare(0, base.size(), base) == 0 && (text.size() == base.size() || text[base.size()] == '/');
 }
 
 Sandbox &sandbox()

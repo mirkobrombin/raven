@@ -10,6 +10,9 @@
 
 namespace raven {
 
+// True when `inner` is `outer` or lies under it, both spelled alike.
+bool within(const std::filesystem::path &inner, const std::filesystem::path &outer);
+
 // What a program may reach of the host's files: nothing but the prefix, unless the person running it granted a file or a folder. The
 // program's own folder and the host paths named on the command line are granted at launch; the file dialog, the control panel and the
 // prefix's sandbox.conf grant the rest. Granted paths appear under Z: at their host spelling, and the folders above them only lead to
