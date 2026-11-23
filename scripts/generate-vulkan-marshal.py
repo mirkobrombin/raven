@@ -549,8 +549,9 @@ def emit(registry, selected, state, output, classify_member, declared):
                  "vkSetEvent": "synchronize_to_device"}
     hooks_post = {"vkQueueWaitIdle": "synchronize_from_device", "vkWaitForFences": "synchronize_from_device", "vkGetFenceStatus": "synchronize_from_device","vkWaitSemaphores": "synchronize_from_device", "vkWaitSemaphoresKHR": "synchronize_from_device", "vkGetSemaphoreCounterValue": "synchronize_after_counter",
                   "vkGetSemaphoreCounterValueKHR": "synchronize_after_counter"}
-    # Commands that can keep the driver busy for long: they run on a host thread while the guest's other threads go on.
-    detached = {"vkQueuePresentKHR"}
+    # Commands that can keep the driver busy for long: they run on a host thread while the guest's other threads go on. A pipeline
+    # compile takes milliseconds, and a renderer runs many at once from its compiler threads.
+    detached = {"vkQueuePresentKHR", "vkCreateGraphicsPipelines", "vkCreateComputePipelines"}
     # Waits with a timeout: the driver waits in slices so that a process that ends is not held by a wait nothing will satisfy.
     detached_waits = {"vkWaitSemaphores", "vkWaitSemaphoresKHR", "vkWaitForFences", "vkAcquireNextImageKHR"}
     # Work put on a queue, which the bridge's own submissions and presents on that queue keep apart from (see VulkanBridge::QueueUse).
@@ -682,6 +683,10 @@ def emit(registry, selected, state, output, classify_member, declared):
                 match = re.fullmatch(r"\(\*(v_\w+)\)", length)
                 decl.append(f"\tauto *{v} = a[{i}] ? m.make<{elem}>({length} + 0) : nullptr;")
                 post.append(f"\tif (a[{i}] && success) m.write(a[{i}], {v}, ({length}) * sizeof({elem}));")
+            elif target in detached_waits:
+                # A detached wait can outlive this frame (see VulkanBridge::detached): its output is in the arena.
+                decl.append(f"\tauto *{v} = a[{i}] ? m.make<{elem}>(1) : nullptr;\n\tif (a[{i}]) m.read_into(a[{i}], {v}, sizeof({elem}));")
+                post.append(f"\tif (a[{i}]) m.write(a[{i}], {v}, sizeof({elem}));")
             else:
                 decl.append(f"\t{elem} {v}_value{{}};\n\tif (a[{i}]) m.read_into(a[{i}], &{v}_value, sizeof({elem}));\n\t{elem} *{v} = a[{i}] ? &{v}_value : nullptr;")
                 post.append(f"\tif (a[{i}]) m.write(a[{i}], &{v}_value, sizeof({elem}));")
@@ -701,9 +706,9 @@ def emit(registry, selected, state, output, classify_member, declared):
             lines.append(f"\t{call};\n\tconst bool success = true;\n\t(void)success;\n\tuint64_t result = 0;")
         elif ret == "VkResult" and target in detached_waits:
             sliced = ", ".join("slice" if arg == "v_timeout" else arg for arg in call_args)
-            lines.append(f"\tconst VkResult status = b.detached_wait([&](uint64_t slice) {{ return function({sliced}); }}, v_timeout);\n\tconst bool success = status == VK_SUCCESS || status == VK_INCOMPLETE;\n\tuint64_t result = static_cast<uint32_t>(status);")
+            lines.append(f"\tconst VkResult status = b.detached_wait([=](uint64_t slice) {{ return function({sliced}); }}, v_timeout);\n\tconst bool success = status == VK_SUCCESS || status == VK_INCOMPLETE;\n\tuint64_t result = static_cast<uint32_t>(status);")
         elif ret == "VkResult" and target in detached:
-            lines.append(f"\tconst VkResult status = b.detached([&] {{ return {call}; }});\n\tconst bool success = status == VK_SUCCESS || status == VK_INCOMPLETE;\n\tuint64_t result = static_cast<uint32_t>(status);")
+            lines.append(f"\tconst VkResult status = b.detached([=] {{ return {call}; }});\n\tconst bool success = status == VK_SUCCESS || status == VK_INCOMPLETE;\n\tuint64_t result = static_cast<uint32_t>(status);")
         elif ret == "VkResult":
             lines.append(f"\tconst VkResult status = {call};\n\tconst bool success = status == VK_SUCCESS || status == VK_INCOMPLETE;\n\tuint64_t result = static_cast<uint32_t>(status);")
         else:

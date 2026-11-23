@@ -397,7 +397,7 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 				tokens[index] = load<uint64_t>(list + uint64_t(index) * 8);
 			const auto foreign=present_foreign(arguments[0],*info,tokens);
 			const auto host_queue=queues.at(arguments[0]).handle;
-			result=static_cast<uint32_t>(foreign ? *foreign : detached_present(host_queue,[&] {
+			result=static_cast<uint32_t>(foreign ? *foreign : detached_present(host_queue,[=] {
 				return vkQueuePresentKHR(host_queue,info);
 			}));
 			if (static_cast<int32_t>(result) >= VK_SUCCESS)
