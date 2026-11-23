@@ -146,7 +146,12 @@ int raven_entry(void)
 {
 	const WCHAR *line = GetCommandLineW();
 	if (option(line, L's')) {
-		if (!write_text(L"C:\\layer-shared.txt", "base") || !write_text(L"C:\\layer-other.txt", "other"))
+		if (!write_text(L"C:\\layer-shared.txt", "base") || !write_text(L"C:\\layer-other.txt", "other") ||
+			!write_text(L"C:\\link-source.txt", "base") || !CreateDirectoryW(L"C:\\LinkFar", NULL) ||
+			!write_text(L"C:\\LinkFar\\far-source.txt", "base") || !CreateDirectoryW(L"C:\\LinkFar\\sub", NULL) ||
+			!write_text(L"C:\\LinkFar\\sub\\gone.txt", "base") || !CreateDirectoryW(L"C:\\LinkGame", NULL) ||
+			!CreateDirectoryW(L"C:\\LinkGame\\new", NULL) || !write_text(L"C:\\LinkGame\\data.pak", "base") ||
+			!write_text(L"C:\\LinkGame\\new\\data.pak", "new"))
 			return 1;
 		/* A folder of versions and a link to the current one, as an updater leaves them. */
 		if (!CreateDirectoryW(L"C:\\LayerLinks", NULL) || !CreateDirectoryW(L"C:\\LayerLinks\\v1", NULL) ||
@@ -169,6 +174,24 @@ int raven_entry(void)
 	if (option(line, L'u')) {
 		if (!write_text(L"C:\\Program Files\\LayerApp\\settings.txt", "used"))
 			return 7;
+		/* A link that fails leaves no copy of a shared file in its layer (the test looks): here the new name's folder is missing. */
+		if (CreateHardLinkW(L"C:\\link-missing\\linked.txt", L"C:\\link-source.txt", NULL) || GetLastError() != ERROR_PATH_NOT_FOUND)
+			return 51;
+		/* Here the copy lands on another file system than the new name: the test moves the layer's LinkFar folder elsewhere. */
+		if (CreateHardLinkW(L"C:\\far-linked.txt", L"C:\\LinkFar\\far-source.txt", NULL) || GetLastError() != ERROR_NOT_SAME_DEVICE)
+			return 52;
+		/* A shared file it deleted comes back in its layer as a link to another file, as a mod manager replaces a game file. */
+		if (!DeleteFileW(L"C:\\LinkGame\\data.pak") || !CreateHardLinkW(L"C:\\LinkGame\\data.pak", L"C:\\LinkGame\\new\\data.pak", NULL) ||
+			!holds(L"C:\\LinkGame\\data.pak", "new"))
+			return 53;
+		/* A link that fails at a name it deleted leaves that name deleted: here the layer's folder for it lands on another file system. */
+		if (!DeleteFileW(L"C:\\LinkFar\\sub\\gone.txt") || CreateHardLinkW(L"C:\\LinkFar\\sub\\gone.txt", L"C:\\link-source.txt", NULL) ||
+			GetLastError() != ERROR_NOT_SAME_DEVICE || present(L"C:\\LinkFar\\sub\\gone.txt"))
+			return 54;
+		/* A second name for a shared file it has not changed joins its own copy: a write through that name leaves the shared file. */
+		if (!CreateHardLinkW(L"C:\\linked-shared.txt", L"C:\\layer-shared.txt", NULL) || !write_text(L"C:\\linked-shared.txt", "app") ||
+			!holds(L"C:\\layer-shared.txt", "app"))
+			return 50;
 		if (!write_text(L"C:\\layer-shared.txt", "app"))
 			return 8;
 		if (!DeleteFileW(L"C:\\layer-other.txt"))

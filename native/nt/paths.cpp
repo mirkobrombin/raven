@@ -525,6 +525,13 @@ bool NativePaths::in_prefix(const std::filesystem::path &host) const
 	return within(prefix.root().native()) || (app_layer().active() && within(layer_root().native()));
 }
 
+bool NativePaths::shared(const std::filesystem::path &host) const
+{
+	bool in_layer = false;
+	const auto relative = layer_relative(host, in_layer);
+	return relative.empty() ? in_prefix(host) : !in_layer && app_layer().owns(relative);
+}
+
 std::filesystem::path NativePaths::layer_root() const
 {
 	return layers_directory(prefix.root()) / app_layer().app().id;
@@ -695,9 +702,15 @@ bool NativePaths::prepare_change(Resolved &resolved, bool copy, bool tree) const
 				std::filesystem::create_symlink(content, target, error);
 		}
 		else {
+			std::error_code ignored;
+			const bool made = !std::filesystem::exists(std::filesystem::symlink_status(target, ignored));
 			std::filesystem::copy_file(resolved.host, target, std::filesystem::copy_options::overwrite_existing, error);
 			if (!error)
 				std::filesystem::last_write_time(target, std::filesystem::last_write_time(resolved.host, error), error);
+			// An incomplete copy would hide the shared file from the program from then on; one that another runtime of the program made
+			// meanwhile stays.
+			if (error && made)
+				std::filesystem::remove(target, ignored);
 		}
 		if (error)
 			return false;
