@@ -42,7 +42,8 @@ raven_served_stub_store:
 	mov dword ptr [r10 + 100], edx
 	mov rdx, qword ptr [r10 + 16]
 	lea r11, [rip + .Lstub]
-	/* The exchange orders the call before the look at the bell, as the host thread orders its bell before its look at the call. */
+	/* The exchange orders the call before the look at the bell, as the host thread orders its bell before its look at the call. Locked,
+	 * it also drains the guest's stores to write-combined memory (a GPU mapping), which the runtime may act on, for one by submitting work. */
 	xchg qword ptr [r10], r11
 /* A host thread that sleeps for its guest leaves the agent's ring routine at word 21 (see raven_agent_ring in agent.S), which wakes it. */
 raven_served_stub_spin:

@@ -142,8 +142,9 @@ public:
 		uint64_t a6 = 0);
 	// Maps a host-owned memfd into the guest at a fresh address, or at the free page-aligned address given; release it with unmap_memory.
 	uint64_t map_shared(int descriptor, size_t size, uint64_t offset = 0, uint64_t address = 0);
-	// Transfers the same open file description, including device mapping permissions, instead of reopening it.
-	uint64_t map_descriptor(int descriptor, size_t size, uint64_t offset = 0);
+	// Transfers the same open file description, including device mapping permissions, instead of reopening it. With `optional`, an x86
+	// guest without room below 4 GiB for the view gets 0 and nothing is mapped.
+	uint64_t map_descriptor(int descriptor, size_t size, uint64_t offset = 0, bool optional = false);
 	bool memory_available(uint64_t address, size_t size) const;
 	void discard_memory(uint64_t address, size_t size);
 	// Backs a reservation nothing has touched with memory the host maps as well, as thread stacks are: copies there need no kernel.

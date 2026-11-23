@@ -89,8 +89,17 @@ uint64_t Marshal::allocate_memory(const std::vector<uint64_t> &a)
 			record.fresh = false;
 	if (import_failed)
 		return static_cast<uint32_t>(VK_ERROR_INVALID_EXTERNAL_HANDLE);
-	// Importing host memory would require matching external-memory flags on every bound resource.
-	const auto status = vkAllocateMemory(host_device, info, nullptr, &memory);
+	// Importing host memory would require matching external-memory flags on every bound resource. NVIDIA's driver maps host-visible
+	// memory as it allocates it, so map_gpu_memory finds that mapping's descriptor only if it is kept now; vkMapMemory shares only
+	// coherent memory, and none with RAVEN_VULKAN_SHADOW. Other drivers keep the descriptors of their mappings open.
+	VkPhysicalDeviceProperties device_properties{};
+	vkGetPhysicalDeviceProperties(bridge.physical.at(physical).handle, &device_properties);
+	VkResult status;
+	const auto allocate = [&] { status = vkAllocateMemory(host_device, info, nullptr, &memory); };
+	if (record.coherent && device_properties.vendorID == 0x10de && !std::getenv("RAVEN_VULKAN_SHADOW"))
+		record.kept = std::make_shared<const KeptDescriptors>(allocate);
+	else
+		allocate();
 	// The driver owns an imported descriptor once the import succeeds.
 	if (status != VK_SUCCESS)
 		for (auto *next = static_cast<const VkBaseInStructure *>(info->pNext); next; next = next->pNext)

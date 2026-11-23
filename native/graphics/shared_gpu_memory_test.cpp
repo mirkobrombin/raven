@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
@@ -47,6 +48,33 @@ static void shared_file_mapping(raven::NativeProcess &process)
 		"a different file with the same name was accepted");
 	close(decoy);
 	munmap(reserve, 12288);
+}
+
+// A driver that maps through a descriptor of its own and closes it at once, as NVIDIA's does: only a kept copy shares the mapping.
+static void closed_descriptor_mapping(raven::NativeProcess &process)
+{
+	const auto map_closed = [] {
+		const int file = memfd_create("gpu mapping fixture", MFD_CLOEXEC);
+		check(file >= 0 && ftruncate(file, 4096) == 0, "cannot create closed descriptor fixture");
+		void *host = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+		close(file);
+		check(host != MAP_FAILED, "cannot map closed descriptor fixture");
+		return static_cast<uint8_t *>(host);
+	};
+	// The driver is a library the program loads: it reaches the runtime's mmap only as the program exports it.
+	check(dlsym(RTLD_DEFAULT, "mmap") == reinterpret_cast<void *>(&mmap), "the program does not export its mmap to the libraries it loads");
+	auto *lost = map_closed();
+	check(!raven::map_gpu_memory(process, lost, 4096), "a mapping without an open descriptor was shared");
+	munmap(lost, 4096);
+	uint8_t *host = nullptr;
+	const raven::KeptDescriptors kept([&] { host = map_closed(); });
+	host[64] = 7;
+	const auto mapping = raven::map_gpu_memory(process, host + 64, 64, &kept);
+	check(mapping && process.read_memory(mapping->address, 1) == std::vector<uint8_t>{7}, "a mapping with a kept descriptor was not shared");
+	process.write_memory(mapping->address, std::vector<uint8_t>{8});
+	check(host[64] == 8, "guest write did not reach the mapping with a kept descriptor");
+	process.unmap_memory(mapping->base);
+	munmap(host, 4096);
 }
 
 // Whether the driver's mapping at host is one of a DRM device node, as amdgpu's are, and not of a file or an anonymous inode.
@@ -106,8 +134,10 @@ int main(int argc, char **argv)
 		const VkDeviceSize offset = (4096 + requirements.alignment - 1) / requirements.alignment * requirements.alignment;
 		VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, offset + requirements.size, type};
 		VkDeviceMemory memory;
-		check(vkAllocateMemory(device, &allocation, nullptr, &memory) == VK_SUCCESS &&
-			vkBindBufferMemory(device, buffer, memory, offset) == VK_SUCCESS, "cannot bind standard GPU allocation");
+		VkResult allocated;
+		// NVIDIA's driver maps host-visible memory as it allocates it.
+		const raven::KeptDescriptors kept([&] { allocated = vkAllocateMemory(device, &allocation, nullptr, &memory); });
+		check(allocated == VK_SUCCESS && vkBindBufferMemory(device, buffer, memory, offset) == VK_SUCCESS, "cannot bind standard GPU allocation");
 		void *host;
 		check(vkMapMemory(device, memory, offset + 128, 4096 - 128, 0, &host) == VK_SUCCESS, "cannot map non-page-aligned GPU memory");
 		VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, 0};
@@ -120,13 +150,23 @@ int main(int argc, char **argv)
 		for (const auto mode : {raven::NativeMode::x64, raven::NativeMode::x86}) {
 			const std::array<raven::LoadedImage *, 0> images{};
 			raven::NativeProcess process(images, argv[1], std::chrono::seconds(2), mode);
+			if (mode == raven::NativeMode::x86) {
+				// No gap below 4 GiB holds this view: the mapping is not shared, and the process goes on with the checks below.
+				const int large = memfd_create("gpu mapping fixture", MFD_CLOEXEC);
+				void *wide = large >= 0 && ftruncate(large, 0xfffe0000) == 0 ? mmap(nullptr, 0xfffe0000, PROT_READ | PROT_WRITE, MAP_SHARED, large, 0) : MAP_FAILED;
+				check(wide != MAP_FAILED && !raven::map_gpu_memory(process, wide, 0xfffe0000), "a view larger than the x86 guest's room was shared");
+				munmap(wide, 0xfffe0000);
+				close(large);
+			}
 			shared_file_mapping(process);
+			closed_descriptor_mapping(process);
 			void *anonymous = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 			check(anonymous != MAP_FAILED && !raven::map_gpu_memory(process, anonymous, 4096), "unbacked memory did not retain the fallback path");
 			munmap(anonymous, 4096);
-			const auto mapping = raven::map_gpu_memory(process, host, 4096 - 128);
+			const auto mapping = raven::map_gpu_memory(process, host, 4096 - 128, &kept);
 			if (!mapping) {
-				check(!std::getenv("RAVEN_REQUIRE_GPU_MAPPING"), "required direct GPU mapping is unavailable");
+				// NVIDIA's mappings are shared through the kept descriptor.
+				check(!std::getenv("RAVEN_REQUIRE_GPU_MAPPING") && properties.vendorID != 0x10de, "required direct GPU mapping is unavailable");
 				check(!device_node_mapping(host), "GPU memory mapped through a DRM device node was not shared directly");
 				continue;
 			}

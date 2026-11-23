@@ -1,11 +1,11 @@
 #include "shared_gpu_memory.h"
 #include "cpu/native_cpu.h"
 
-#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <fstream>
 #include <memory>
@@ -20,6 +20,8 @@ namespace raven {
 
 namespace {
 
+thread_local KeptDescriptors *keeping = nullptr;
+
 bool drm_node(const struct stat &status)
 {
 	return S_ISCHR(status.st_mode) && major(status.st_rdev) == 226;
@@ -31,24 +33,9 @@ bool nvidia_node(const struct stat &status)
 	return S_ISCHR(status.st_mode) && major(status.st_rdev) == 195;
 }
 
-// Many descriptions of one NVIDIA node share its inode, and each answers only for the mapping it was set up for: a byte written
-// through the trial mapping must come back through the driver's own.
-bool same_memory(void *alias, void *host)
-{
-	auto *mine = static_cast<volatile uint8_t *>(alias);
-	const auto *theirs = static_cast<volatile const uint8_t *>(host);
-	const uint8_t original = *theirs;
-	*mine = uint8_t(original ^ 0xa5);
-	std::atomic_thread_fence(std::memory_order_seq_cst);
-	const bool same = *theirs == uint8_t(original ^ 0xa5);
-	*mine = original;
-	std::atomic_thread_fence(std::memory_order_seq_cst);
-	return same && *theirs == original;
 }
 
-}
-
-std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, size_t size)
+std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, size_t size, const KeptDescriptors *kept)
 {
 	const uint64_t address = reinterpret_cast<uintptr_t>(host);
 	if (!size || size > UINT64_MAX - address)
@@ -78,6 +65,14 @@ std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, siz
 	std::unique_ptr<DIR, int (*)(DIR *)> directory(opendir("/proc/self/fd"), closedir);
 	if (!directory)
 		return std::nullopt;
+	// Many descriptions of one NVIDIA node share its inode, and each maps only the memory it was set up for. A kept mapping counts only
+	// while a mapping of that inode spans exactly its range. No munmap or mremap is tracked, so that does not prove the driver did not
+	// replace it with another one of the same range; of kept mappings of one range the last wins, as it replaced the earlier ones.
+	int kept_descriptor = -1;
+	for (size_t index = 0; kept && index < kept->count; ++index)
+		if (const auto &mapping = kept->mappings[index];
+			mapping.address == first && ((mapping.address + mapping.length + 4095) & ~uint64_t(4095)) == last_of)
+			kept_descriptor = mapping.descriptor;
 	std::optional<dev_t> device;
 	std::vector<int> candidates;
 	while (auto *entry = readdir(directory.get())) {
@@ -102,6 +97,8 @@ std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, siz
 			// it, and only that one maps them in the trial below.
 			nvidia = nvidia_node(status);
 			node = drm_node(status) || nvidia;
+			if (nvidia && int(number) != kept_descriptor)
+				continue;
 		}
 		candidates.push_back(int(number));
 	}
@@ -131,15 +128,13 @@ std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, siz
 			close(file);
 			continue;
 		}
-		const bool matches = !nvidia || same_memory(static_cast<uint8_t *>(alias) + delta, host);
 		munmap(alias, length);
-		if (!matches) {
-			close(file);
-			continue;
-		}
 		try {
-			const auto base = process.map_descriptor(file, length, offset);
+			// An x86 guest without room for the whole view below 4 GiB gets a shadow of its own range instead.
+			const auto base = process.map_descriptor(file, length, offset, true);
 			close(file);
+			if (!base)
+				return std::nullopt;
 			return GpuMapping{base + delta, base};
 		} catch (...) {
 			close(file);
@@ -149,4 +144,45 @@ std::optional<GpuMapping> map_gpu_memory(NativeProcess &process, void *host, siz
 	return std::nullopt;
 }
 
+KeptDescriptors::KeptDescriptors(const std::function<void()> &map)
+{
+	keeping = this;
+	struct Stop { ~Stop() { keeping = nullptr; } } stop;
+	map();
+}
+
+KeptDescriptors::~KeptDescriptors()
+{
+	for (size_t index = 0; index < count; ++index)
+		close(mappings[index].descriptor);
+}
+
+}
+
+namespace {
+
+using Map = void *(*)(void *, size_t, int, int, int, off_t);
+
+void *keep(void *mapped, size_t length, int flags, int descriptor)
+{
+	auto *kept = raven::keeping;
+	if (kept && mapped != MAP_FAILED && descriptor >= 0 && (flags & MAP_SHARED) && kept->count < kept->mappings.size())
+		if (const int copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0); copy >= 0)
+			kept->mappings[kept->count++] = {copy, reinterpret_cast<uintptr_t>(mapped), length};
+	return mapped;
+}
+
+}
+
+// The runtime exports these definitions, so the Vulkan driver's mappings pass here too before the C library's.
+extern "C" void *mmap(void *address, size_t length, int protection, int flags, int descriptor, off_t offset) noexcept
+{
+	static const auto next = reinterpret_cast<Map>(dlsym(RTLD_NEXT, "mmap"));
+	return keep(next(address, length, protection, flags, descriptor, offset), length, flags, descriptor);
+}
+
+extern "C" void *mmap64(void *address, size_t length, int protection, int flags, int descriptor, off_t offset) noexcept
+{
+	static const auto next = reinterpret_cast<Map>(dlsym(RTLD_NEXT, "mmap64"));
+	return keep(next(address, length, protection, flags, descriptor, offset), length, flags, descriptor);
 }
