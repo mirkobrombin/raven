@@ -4019,6 +4019,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${crt_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/crt_errors_client.c -lkernel32
                         DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/crt_errors_client.c VERBATIM)
                     add_custom_target(crt_errors_fixture${width} ALL DEPENDS ${crt_client})
+                    # A program's own change to its import table survives a library loaded later.
+                    set(iat_patch_dir ${CMAKE_CURRENT_BINARY_DIR}/iat-patch${width})
+                    set(iat_patch_client ${iat_patch_dir}/iat-patch.exe)
+                    if(width EQUAL 64)
+                        set(iat_patch_entry DllMainCRTStartup)
+                    else()
+                        set(iat_patch_entry _DllMainCRTStartup@12)
+                    endif()
+                    add_custom_command(OUTPUT ${iat_patch_client} ${iat_patch_dir}/iat-patch-library.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${iat_patch_dir}
+                        COMMAND ${crt_compiler} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${iat_patch_entry},--no-insert-timestamp
+                            -o ${iat_patch_dir}/iat-patch-library.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/iat_patch_library.c -lkernel32
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${iat_patch_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/iat_patch_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/iat_patch_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/iat_patch_library.c VERBATIM)
+                    add_custom_target(iat_patch_fixture${width} ALL DEPENDS ${iat_patch_client})
+                    add_test(NAME native_iat_patch_x${width} COMMAND raven --run-process --execution=native ${iat_patch_client})
+                    set_tests_properties(native_iat_patch_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${iat_patch_dir}/prefix)
                     add_test(NAME native_crt_errors_x${width} COMMAND raven --run-process --execution=native ${crt_client})
                     set_tests_properties(native_crt_errors_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/crt-errors-prefix${width})

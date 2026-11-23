@@ -296,13 +296,15 @@ uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordin
 		forwarded_ordinal, forwarded_by_ordinal, chain, path);
 }
 
-size_t ModuleSet::bind_imports()
+size_t ModuleSet::bind_imports(const std::function<bool(const PEModule &)> &which)
 {
 	struct Binding { PEModule *module; uint32_t address; size_t width; uint64_t value; };
 	std::vector<Binding> bindings;
 	// Every import that cannot be resolved is reported at once, the first one leading, so that a graph is fixed in one pass.
 	std::vector<std::string> unresolved, labels;
 	for (const auto &[name, module] : modules) {
+		if (which && !which(*module))
+			continue;
 		const size_t width = module->image.is_64 ? 8 : 4;
 		for (const auto &symbol : module->imports) {
 			uint64_t value = 0;
