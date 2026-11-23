@@ -1000,13 +1000,17 @@ CRT void *tmpfile(void)
 
 /* ---- formatted input and positional output ---- */
 
-/* A scanf from a stream reads one line and scans it; programs read records line by line this way. */
+CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments);
+
+/* A scanf from a stream reads one line and scans it; programs read records line by line this way. The secure option (fscanf_s) gives
+ * each string its buffer size.
+ * shortcut: what the format leaves of the line is lost, and a blank line reads as the end; push the rest back when a program needs it. */
 CRT int __stdio_common_vfscanf(unsigned long long options, void *stream, const char *format, void *locale, va_list arguments)
 {
 	char line[4096];
 	if (!fgets(line, sizeof line, stream))
 		return -1;
-	return vsscanf(line, format, arguments);
+	return __stdio_common_vsscanf(options, line, (size_t)-1, format, locale, arguments);
 }
 
 #define SCANF_SECURE 1ULL
@@ -1049,7 +1053,7 @@ CRT int __stdio_common_vswscanf(unsigned long long options, const wchar_t *input
 	return result;
 }
 
-/* The positional forms take the same formats; arguments named out of order are not reordered. */
+/* The positional forms take the same formats; format reads the arguments a format names by position ("%2$s"). */
 CRT int __stdio_common_vsprintf_p(unsigned long long options, char *buffer, size_t count, const char *text, void *locale, va_list arguments)
 {
 	return __stdio_common_vsprintf(options, buffer, count, text, locale, arguments);
@@ -1058,6 +1062,16 @@ CRT int __stdio_common_vsprintf_p(unsigned long long options, char *buffer, size
 CRT int __stdio_common_vswprintf_p(unsigned long long options, wchar_t *buffer, size_t count, const wchar_t *text, void *locale, va_list arguments)
 {
 	return __stdio_common_vswprintf(options, buffer, count, text, locale, arguments);
+}
+
+CRT int __stdio_common_vfprintf_p(unsigned long long options, void *stream, const char *text, void *locale, va_list arguments)
+{
+	return __stdio_common_vfprintf(options, stream, text, locale, arguments);
+}
+
+CRT int __stdio_common_vfwprintf_p(unsigned long long options, void *stream, const wchar_t *text, void *locale, va_list arguments)
+{
+	return __stdio_common_vfwprintf(options, stream, text, locale, arguments);
 }
 
 /* ---- errors ---- */
@@ -1716,6 +1730,7 @@ static int bounded_result(size_t *converted, size_t length, size_t size, size_t 
 
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {
+	size_t kept;
 	if (converted)
 		*converted = 0;
 	if (!text || (!to && size) || (to && !size)) {
@@ -1724,38 +1739,39 @@ CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text
 		set_errno(22);
 		return 22;
 	}
-	const int needed = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
-	if (needed <= 0) {
-		if (to)
-			to[0] = 0;
-		set_errno(42);
-		return 42;
-	}
 	if (!to) {
+		const int needed = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+		if (needed <= 0) {
+			set_errno(42);
+			return 42;
+		}
 		if (converted)
 			*converted = (size_t)needed;
 		return 0;
 	}
-	wchar_t *whole = malloc((size_t)needed * sizeof(wchar_t));
-	size_t kept;
-	if (!whole)
-		return 12;
-	MultiByteToWideChar(CP_ACP, 0, text, -1, whole, needed);
-	const int result = bounded_result(converted, (size_t)needed - 1, size, count, &kept);
+	/* Only what count and the destination keep is read and converted.
+	 * shortcut: one byte a character, as in Raven's code page 1252; count characters when Raven uses a multibyte one. */
+	const int result = bounded_result(NULL, strnlen(text, count < size ? count : size), size, count, &kept);
 	if (result == 34) {
 		to[0] = 0;
 		set_errno(34);
-	} else {
-		memcpy(to, whole, kept * sizeof(wchar_t));
-		to[kept] = 0;
+		return 34;
 	}
-	free(whole);
+	if (kept && MultiByteToWideChar(CP_ACP, 0, text, (int)kept, to, (int)kept) != (int)kept) {
+		to[0] = 0;
+		set_errno(42);
+		return 42;
+	}
+	to[kept] = 0;
+	if (converted)
+		*converted = kept + 1;
 	return result;
 }
 
 CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text, size_t count)
 {
 	BOOL lost = FALSE;
+	size_t kept;
 	if (converted)
 		*converted = 0;
 	if (!text || (!to && size) || (to && !size)) {
@@ -1764,31 +1780,78 @@ CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text
 		set_errno(22);
 		return 22;
 	}
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
-	if (needed <= 0 || lost) {
-		if (to)
-			to[0] = 0;
-		set_errno(42);
-		return 42;
-	}
 	if (!to) {
+		const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
+		if (needed <= 0 || lost) {
+			set_errno(42);
+			return 42;
+		}
 		if (converted)
 			*converted = (size_t)needed;
 		return 0;
 	}
-	char *whole = malloc((size_t)needed);
-	size_t kept;
-	if (!whole)
-		return 12;
-	WideCharToMultiByte(CP_ACP, 0, text, -1, whole, needed, NULL, NULL);
-	const int result = bounded_result(converted, (size_t)needed - 1, size, count, &kept);
+	/* Only what count and the destination keep is read and converted, so a character the code page lacks after it does not fail the call.
+	 * shortcut: one byte a character, as in Raven's code page 1252; measure in bytes when Raven uses a multibyte one. */
+	const int result = bounded_result(NULL, wcsnlen(text, count < size ? count : size), size, count, &kept);
 	if (result == 34) {
 		to[0] = 0;
 		set_errno(34);
-	} else {
-		memcpy(to, whole, kept);
-		to[kept] = 0;
+		return 34;
 	}
-	free(whole);
+	if (kept && (WideCharToMultiByte(CP_ACP, 0, text, (int)kept, to, (int)kept, NULL, &lost) != (int)kept || lost)) {
+		to[0] = 0;
+		set_errno(42);
+		return 42;
+	}
+	to[kept] = 0;
+	if (converted)
+		*converted = kept + 1;
+	return result;
+}
+
+/* The restartable forms convert as mbstowcs_s and wcstombs_s do, then move the source past what they converted, to NULL when they
+ * converted its terminator too; a count that ends the conversion leaves the source at what is left. The source moves one unit for each
+ * unit stored, as those two convert one byte for each character.
+ * shortcut: with a multibyte code page (UTF-8, double-byte), mbstowcs_s and wcstombs_s, and so these, fail with EILSEQ on a multibyte
+ * character; count source units apart when Raven uses such a code page. */
+CRT int mbsrtowcs_s(size_t *converted, wchar_t *to, size_t size, const char **from, size_t count, void *state)
+{
+	size_t done = 0;
+	if (converted)
+		*converted = 0;
+	if (!from) {
+		if (to && size)
+			to[0] = 0;
+		set_errno(22);
+		return 22;
+	}
+	const int result = mbstowcs_s(&done, to, size, *from, count);
+	if (converted)
+		*converted = result == 42 ? (size_t)-1 : done;
+	if ((!result || result == 80) && to && done) {
+		const size_t kept = done - 1;
+		*from = count > kept && !(*from)[kept] ? NULL : *from + kept;
+	}
+	return result;
+}
+
+CRT int wcsrtombs_s(size_t *converted, char *to, size_t size, const wchar_t **from, size_t count, void *state)
+{
+	size_t done = 0;
+	if (converted)
+		*converted = 0;
+	if (!from) {
+		if (to && size)
+			to[0] = 0;
+		set_errno(22);
+		return 22;
+	}
+	const int result = wcstombs_s(&done, to, size, *from, count);
+	if (converted)
+		*converted = result == 42 ? (size_t)-1 : done;
+	if ((!result || result == 80) && to && done) {
+		const size_t kept = done - 1;
+		*from = count > kept && !(*from)[kept] ? NULL : *from + kept;
+	}
 	return result;
 }
