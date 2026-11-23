@@ -9,12 +9,12 @@
    the first check that failed; 100 and up names an export ucrtbase.dll does not have. */
 
 static const char *const names[] = {
-	"___mb_cur_max_l_func", "_byteswap_uint64", "_creat", "_findfirst64i32", "_findnext64i32", "_fread_nolock", "_fseek_nolock",
+	"___mb_cur_max_l_func", "__stdio_common_vfprintf_p", "__stdio_common_vfwprintf_p", "__stdio_common_vfwscanf", "_byteswap_uint64", "_creat", "_findfirst64i32", "_findnext64i32", "_fread_nolock", "_fseek_nolock",
 	"_fseeki64_nolock", "_ftell_nolock", "_ftelli64_nolock", "_fwrite_nolock", "_getmaxstdio", "_mbtowc_l", "_o___std_exception_copy",
 	"_o___std_exception_destroy", "_o___std_type_info_destroy_list", "_o___stdio_common_vsprintf", "_o__fpclass", "_o__get_osfhandle",
 	"_o_isalnum", "_o_isalpha", "_o_isdigit", "_o_isprint", "_o_toupper", "_set_thread_local_invalid_parameter_handler", "_setmaxstdio",
 	"_splitpath", "_strftime_l", "_strrev", "_strtof_l", "_strtoi64_l", "_strtold_l", "_strtoui64_l", "_umask", "_wfreopen_s", "_wtempnam",
-	"_wtmpnam", "asctime", "erf", "erfc", "nan", "nanf", "nanl", "remainder", "tgamma", "wcrtomb_s",
+	"_wtmpnam", "asctime", "erf", "erfc", "mbsrtowcs_s", "nan", "nanf", "nanl", "remainder", "tgamma", "wcrtomb_s", "wcsrtombs_s",
 };
 
 typedef struct { int second, minute, hour, day, month, year, weekday, yearday, daylight; } calendar;
@@ -258,6 +258,143 @@ static int runtime(void)
 	return 0;
 }
 
+typedef int (__cdecl *stream_print)(unsigned long long, void *, const void *, void *, va_list);
+
+static int through(unsigned long long options, stream_print function, void *stream, const void *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	const int result = function(options, stream, format, NULL, arguments);
+	va_end(arguments);
+	return result;
+}
+
+typedef int (__cdecl *buffer_print)(unsigned long long, void *, size_t, const void *, void *, va_list);
+
+static int into(buffer_print function, void *buffer, size_t count, const void *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	const int result = function(0, buffer, count, format, NULL, arguments);
+	va_end(arguments);
+	return result;
+}
+
+/* What Skyrim Special Edition imports besides: positional printing to a stream, a wide scan of one, and the restartable conversions,
+   which move the source past what they converted. */
+static int skyrim(void)
+{
+	stream_print print = (void *)find("__stdio_common_vfprintf_p"), print_wide = (void *)find("__stdio_common_vfwprintf_p"),
+		scan_wide = (void *)find("__stdio_common_vfwscanf"), scan = (void *)find("__stdio_common_vfscanf");
+	int (__cdecl *to_wide)(size_t *, wchar_t *, size_t, const char **, size_t, void *) = (void *)find("mbsrtowcs_s");
+	int (__cdecl *to_narrow)(size_t *, char *, size_t, const wchar_t **, size_t, void *) = (void *)find("wcsrtombs_s");
+	int (__cdecl *narrow_bounded)(size_t *, char *, size_t, const wchar_t *, size_t) = (void *)find("wcstombs_s");
+	int (__cdecl *wide_bounded)(size_t *, wchar_t *, size_t, const char *, size_t) = (void *)find("mbstowcs_s");
+	buffer_print print_to = (void *)find("__stdio_common_vsprintf_p"), print_wide_to = (void *)find("__stdio_common_vswprintf_p");
+	wchar_t *(__cdecl *temporary_name)(wchar_t *) = (void *)find("_wtmpnam");
+	void *(__cdecl *open)(const wchar_t *, const wchar_t *) = (void *)find("_wfopen");
+	int (__cdecl *close)(void *) = (void *)find("fclose");
+	void (__cdecl *rewind)(void *) = (void *)find("rewind");
+	int (__cdecl *remove_wide)(const wchar_t *) = (void *)find("_wremove");
+	static wchar_t path[MAX_PATH];
+	if (!temporary_name || !open || !close || !rewind || !remove_wide || !narrow_bounded || !wide_bounded || !print_to || !print_wide_to || !temporary_name(path))
+		return 70;
+	void *stream = open(path, L"w+");
+	int first = 0, second = 0;
+	if (!stream)
+		return 71;
+	const int printed = through(0, print, stream, "%1$d %2$s\n", 12, "34"), printed_wide = through(0, print_wide, stream, L"%1$03d\n", 56);
+	/* Arguments named out of order. */
+	const int reordered = through(0, print, stream, "%2$s %1$d\n", 78, "9");
+	rewind(stream);
+	const int scanned = through(0, scan_wide, stream, L"%d %d", &first, &second);
+	/* The secure form (fscanf_s) passes each string's buffer size. */
+	char word[4];
+	int third = 0, fourth = 0, fifth = 0;
+	const int scanned_secure = through(1, scan, stream, "%2s%d", word, (unsigned)sizeof word, &third);
+	const int scanned_reordered = through(0, scan, stream, "%d %d", &fourth, &fifth);
+	close(stream);
+	remove_wide(path);
+	if (printed != 6 || printed_wide != 4 || scanned != 2 || first != 12 || second != 34 || scanned_secure != 2 || !same(word, "05") || third != 6)
+		return 72;
+	if (reordered != 5 || scanned_reordered != 2 || fourth != 9 || fifth != 78)
+		return 80;
+	/* A width and a precision by position, an argument named twice, and on x86 arguments of two slots named before one of one. */
+	char text[40];
+	wchar_t wide_text[40];
+	if (into(print_to, text, sizeof text, "%3$s %1$*4$lld %2$.*5$f %3$s", 1099511627776LL, 3.14159, "elk", 15, 2) != 28 ||
+		!same(text, "elk   1099511627776 3.14 elk"))
+		return 81;
+	if (into(print_wide_to, wide_text, 40, L"%2$ls %1$d", 12, L"34") != 5 || lstrcmpW(wide_text, L"34 12"))
+		return 82;
+	/* Named and unnamed arguments do not mix and every argument up to the last one named must be named (Microsoft's rules); an argument
+	   named twice keeps its type (Raven's rule). */
+	if (into(print_to, text, sizeof text, "%d %1$d", 1) != -1 || text[0] || into(print_to, text, sizeof text, "%2$d", 1, 2) != -1 || text[0] ||
+		into(print_to, text, sizeof text, "%1$d %1$lld", 1LL) != -1 || text[0])
+		return 83;
+	/* z, t and a bare I take a pointer's width, j 64 bits, and L is a double: on x86 the slots after them stay in place. */
+	if (into(print_to, text, sizeof text, "%zu %td %Iu %jd %d|%Lf %d", (size_t)7, (ptrdiff_t)-3, (size_t)8, -5LL, 9, 1.5, 4) != 22 ||
+		!same(text, "7 -3 8 -5 9|1.500000 4"))
+		return 86;
+	/* %a takes its double, so what follows it, in turn or by position, reads the right argument. */
+	int length = into(print_to, text, sizeof text, "%a|%d", 1.0, 5);
+	if (length < 2 || !same(text + length - 2, "|5"))
+		return 87;
+	if (into(print_to, text, sizeof text, "%2$d|%1$a", 1.0, 5) < 2 || text[0] != '5' || text[1] != '|')
+		return 87;
+	const char *source = "skyrim";
+	wchar_t wide[8];
+	size_t done = 0;
+	if (to_wide(&done, wide, 8, &source, 3, NULL) || done != 4 || lstrcmpW(wide, L"sky") || !source || !same(source, "rim"))
+		return 73;
+	if (to_wide(&done, wide, 8, &source, (size_t)-1, NULL) || done != 4 || lstrcmpW(wide, L"rim") || source)
+		return 74;
+	/* A conversion _TRUNCATE cuts short still moves the source. */
+	source = "skyrim";
+	if (to_wide(&done, wide, 4, &source, (size_t)-1, NULL) != 80 || lstrcmpW(wide, L"sky") || !source || !same(source, "rim"))
+		return 79;
+	const wchar_t *wide_source = L"dragon";
+	char narrow[8];
+	if (to_narrow(&done, narrow, 8, &wide_source, 2, NULL) || done != 3 || !same(narrow, "dr") || lstrcmpW(wide_source, L"agon"))
+		return 75;
+	if (to_narrow(&done, narrow, 8, &wide_source, (size_t)-1, NULL) || done != 5 || !same(narrow, "agon") || wide_source)
+		return 76;
+	if (to_narrow(&done, narrow, 8, NULL, 1, NULL) != 22 || narrow[0])
+		return 77;
+	/* Only what count or _TRUNCATE keeps is converted: a character the code page lacks after it does not fail the call. */
+	if (narrow_bounded(&done, narrow, 8, L"ab\x4e2d", 2) || done != 3 || !same(narrow, "ab"))
+		return 84;
+	if (narrow_bounded(&done, narrow, 3, L"ab\x4e2d", (size_t)-1) != 80 || done != 3 || !same(narrow, "ab"))
+		return 84;
+	wide_source = L"ab\x4e2d";
+	if (to_narrow(&done, narrow, 8, &wide_source, 2, NULL) || done != 3 || !same(narrow, "ab") || !wide_source || *wide_source != 0x4e2d)
+		return 85;
+	/* A count that ends the conversion at the terminator leaves the source on it. */
+	source = "elk";
+	if (to_wide(&done, wide, 8, &source, 3, NULL) || done != 4 || lstrcmpW(wide, L"elk") || !source || *source)
+		return 78;
+	/* A source that ends where readable memory ends is read only up to count. */
+	char *page = VirtualAlloc(NULL, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	DWORD previous;
+	if (!page || !VirtualProtect(page + 4096, 4096, PAGE_NOACCESS, &previous))
+		return 88;
+	wchar_t *wide_end = (wchar_t *)(page + 4096) - 2;
+	wide_end[0] = L'a';
+	wide_end[1] = L'b';
+	wide_source = wide_end;
+	if (narrow_bounded(&done, narrow, 8, wide_end, 2) || done != 3 || !same(narrow, "ab") ||
+		to_narrow(&done, narrow, 8, &wide_source, 2, NULL) || done != 3 || !same(narrow, "ab") || wide_source != wide_end + 2)
+		return 88;
+	char *end = page + 4096 - 2;
+	end[0] = 'a';
+	end[1] = 'b';
+	source = end;
+	if (wide_bounded(&done, wide, 8, end, 2) || done != 3 || lstrcmpW(wide, L"ab") ||
+		to_wide(&done, wide, 8, &source, 2, NULL) || done != 3 || lstrcmpW(wide, L"ab") || source != end + 2)
+		return 88;
+	return 0;
+}
+
 int raven_entry(void)
 {
 	crt = LoadLibraryA("ucrtbase.dll");
@@ -273,5 +410,7 @@ int raven_entry(void)
 		result = numbers();
 	if (!result)
 		result = runtime();
+	if (!result)
+		result = skyrim();
 	return result;
 }

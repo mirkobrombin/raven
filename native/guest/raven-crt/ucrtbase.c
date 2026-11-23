@@ -781,6 +781,8 @@ typedef struct {
 	size_t chunk_length;
 	/* The caller's _CRT_INTERNAL_PRINTF_* options, kept per call because threads format at the same time. */
 	unsigned long long options;
+	/* A format this formatter refuses (named and unnamed arguments mixed, an argument not named): the call fails with EINVAL. */
+	int invalid;
 } Sink;
 
 static void sink_flush(Sink *sink)
@@ -811,47 +813,124 @@ static void pad(Sink *sink, int count, wchar_t c)
 		sink_put(sink, c);
 }
 
+/* Arguments a format names by position: at most as many as the Universal CRT takes. */
+#define ARGUMENT_MAX 100
+enum { KIND_NONE, KIND_INT, KIND_LONG_LONG, KIND_DOUBLE, KIND_POINTER };
+typedef union { long long integer; double real; const void *pointer; } Argument;
+
+static int argument_kind(wchar_t spec, int size)
+{
+	if (spec == 'c' || spec == 'C')
+		return KIND_INT;
+	if (spec == 's' || spec == 'S' || spec == 'Z' || spec == 'p')
+		return KIND_POINTER;
+	if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o')
+		return size >= 2 ? KIND_LONG_LONG : KIND_INT;
+	/* shortcut: %a and %A take their double but print as an unknown spec does ("%a"); write the hex digits when a program prints them. */
+	if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A')
+		return KIND_DOUBLE;
+	return KIND_NONE;
+}
+
+/* The next argument in turn, read by its kind: on x86 a long long or a double takes two slots. */
+static Argument next_argument(va_list *arguments, int kind)
+{
+	Argument value = {0};
+	if (kind == KIND_INT)
+		value.integer = va_arg(*arguments, int);
+	else if (kind == KIND_LONG_LONG)
+		value.integer = va_arg(*arguments, long long);
+	else if (kind == KIND_DOUBLE)
+		value.real = va_arg(*arguments, double);
+	else if (kind == KIND_POINTER)
+		value.pointer = va_arg(*arguments, const void *);
+	return value;
+}
+
+/* Records the kind of the argument at a position (none when 0 or below); 0 when a spec names it with another kind. */
+static int note_argument(unsigned char *kinds, int *highest, int at, int kind)
+{
+	if (at <= 0 || !kind)
+		return 1;
+	if (kinds[at] && kinds[at] != kind)
+		return 0;
+	kinds[at] = (unsigned char)kind;
+	if (at > *highest)
+		*highest = at;
+	return 1;
+}
+
 /* One formatter serves narrow and wide formats; source characters are read through accessors. */
 
 static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_format, va_list arguments)
 {
 #define NEXT() (wide_format ? (wchar_t)*wide_format++ : (wchar_t)(unsigned char)*narrow_format++)
 #define PEEK() (wide_format ? (wchar_t)*wide_format : (wchar_t)(unsigned char)*narrow_format)
+/* After a '*', "n$" names the argument that gives the value; without it (-1) the next argument in turn gives it. */
+#define STAR_POSITION(at) do { \
+		at = -1; \
+		if (PEEK() >= '0' && PEEK() <= '9') { \
+			at = 0; \
+			while (PEEK() >= '0' && PEEK() <= '9' && at <= ARGUMENT_MAX) \
+				at = at * 10 + (NEXT() - '0'); \
+			if (at < 1 || at > ARGUMENT_MAX || NEXT() != '$') \
+				goto invalid; \
+		} \
+	} while (0)
+	/* A format names all its arguments by position ("%2$s", "*3$") or none, as Microsoft's _p forms require. Named arguments come in
+	 * any order and can repeat, so a first pass records each one's kind and the arguments are then read in turn into a table. */
+	const char *const narrow_start = narrow_format;
+	const wchar_t *const wide_start = wide_format;
+	unsigned char kinds[ARGUMENT_MAX + 1] = {0};
+	Argument values[ARGUMENT_MAX + 1];
+	int scanning = wide_format ? wcschr(wide_format, '$') != NULL : strchr(narrow_format, '$') != NULL, named = -1, highest = 0;
+print:
 	for (;;) {
 		wchar_t c = PEEK();
 		int left = 0, plus = 0, space = 0, zero = 0, alternate = 0, width = 0, precision = -1, size = 0;
+		/* Positions of the arguments the spec formats and that give its width and precision. */
+		int at = 0, width_at = 0, precision_at = 0;
 		wchar_t spec;
 		if (!c)
 			break;
 		NEXT();
 		if (c != '%') {
-			sink_put(sink, c);
+			if (!scanning)
+				sink_put(sink, c);
 			continue;
 		}
-		for (;; NEXT()) {
-			c = PEEK();
-			if (c == '-') left = 1;
-			else if (c == '+') plus = 1;
-			else if (c == ' ') space = 1;
-			else if (c == '0') zero = 1;
-			else if (c == '#') alternate = 1;
-			else break;
-		}
-		if (PEEK() == '*') {
+		/* A position (digits and '$') comes first; the flags and width follow it. */
+		for (int positioned = 0;; positioned = 1) {
+			for (;; NEXT()) {
+				c = PEEK();
+				if (c == '-') left = 1;
+				else if (c == '+') plus = 1;
+				else if (c == ' ') space = 1;
+				else if (c == '0') zero = 1;
+				else if (c == '#') alternate = 1;
+				else break;
+			}
+			if (PEEK() == '*') {
+				NEXT();
+				STAR_POSITION(width_at);
+			} else {
+				while (PEEK() >= '0' && PEEK() <= '9')
+					width = width * 10 + (NEXT() - '0');
+			}
+			if (positioned || PEEK() != '$')
+				break;
 			NEXT();
-			width = va_arg(arguments, int);
-			if (width < 0)
-				left = 1, width = -width;
-		} else {
-			while (PEEK() >= '0' && PEEK() <= '9')
-				width = width * 10 + (NEXT() - '0');
+			at = width;
+			width = 0;
+			if (at < 1 || at > ARGUMENT_MAX)
+				goto invalid;
 		}
 		if (PEEK() == '.') {
 			NEXT();
 			precision = 0;
 			if (PEEK() == '*') {
 				NEXT();
-				precision = va_arg(arguments, int);
+				STAR_POSITION(precision_at);
 			} else {
 				while (PEEK() >= '0' && PEEK() <= '9')
 					precision = precision * 10 + (NEXT() - '0');
@@ -862,21 +941,46 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 			if (c == 'l') { NEXT(); size = PEEK() == 'l' ? (NEXT(), 2) : 1; }
 			else if (c == 'h') { NEXT(); size = -1; if (PEEK() == 'h') NEXT(); }
 			else if (c == 'w') { NEXT(); size = 3; }
-			else if (c == 'z' || c == 'j' || c == 't') { NEXT(); size = 2; }
+			else if (c == 'j') { NEXT(); size = 2; }
+			/* z, t and a bare I take the width of a pointer; L (long double) is a double, as on Microsoft's compiler. */
+			else if (c == 'z' || c == 't') { NEXT(); size = sizeof(void *) == 8 ? 2 : 0; }
+			else if (c == 'L') NEXT();
 			else if (c == 'I') {
 				NEXT();
 				if (PEEK() == '6') { NEXT(); NEXT(); size = 2; }
 				else if (PEEK() == '3') { NEXT(); NEXT(); }
-				else size = 2;
+				else size = sizeof(void *) == 8 ? 2 : 0;
 			} else break;
 		}
 		spec = NEXT();
 		if (!spec)
 			break;
+		const int kind = argument_kind(spec, size);
+		if (kind || width_at || precision_at) {
+			const int by_position = at > 0;
+			if ((named >= 0 && named != by_position) || (width_at && (width_at > 0) != by_position) ||
+				(precision_at && (precision_at > 0) != by_position))
+				goto invalid;
+			named = by_position;
+		}
+		if (scanning) {
+			if (!note_argument(kinds, &highest, at, kind) || !note_argument(kinds, &highest, width_at, KIND_INT) ||
+				!note_argument(kinds, &highest, precision_at, KIND_INT))
+				goto invalid;
+			continue;
+		}
+		if (width_at) {
+			width = width_at > 0 ? (int)values[width_at].integer : va_arg(arguments, int);
+			if (width < 0)
+				left = 1, width = -width;
+		}
+		if (precision_at)
+			precision = precision_at > 0 ? (int)values[precision_at].integer : va_arg(arguments, int);
+		const Argument operand = at && kind ? values[at] : next_argument(&arguments, kind);
 		if (spec == '%') {
 			sink_put(sink, '%');
 		} else if (spec == 'c' || spec == 'C') {
-			wchar_t value = (wchar_t)va_arg(arguments, int);
+			wchar_t value = (wchar_t)operand.integer;
 			pad(sink, left ? 0 : width - 1, ' ');
 			sink_put(sink, value);
 			pad(sink, left ? width - 1 : 0, ' ');
@@ -888,7 +992,7 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 				wide_argument = 0;
 			else if (size == 0 && spec == 'S' && wide_format && !(sink->options & 4))
 				wide_argument = 1;
-			const void *argument = va_arg(arguments, const void *);
+			const void *argument = operand.pointer;
 			size_t length = 0, index;
 			if (size == -1)
 				wide_argument = 0;
@@ -907,16 +1011,16 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 			int count = 0, total;
 			const char *alphabet = spec == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
 			if (spec == 'p') {
-				value = (unsigned long long)va_arg(arguments, void *);
+				value = (unsigned long long)operand.pointer;
 				precision = precision < 0 ? 16 : precision;
 			} else if (spec == 'd' || spec == 'i') {
-				long long signed_value = size >= 2 ? va_arg(arguments, long long) : size == 1 ? (long long)va_arg(arguments, long) : (long long)va_arg(arguments, int);
+				long long signed_value = operand.integer;
 				if (size == -1)
 					signed_value = (short)signed_value;
 				negative = signed_value < 0;
 				value = negative ? 0ULL - (unsigned long long)signed_value : (unsigned long long)signed_value;
 			} else {
-				value = size >= 2 ? va_arg(arguments, unsigned long long) : (unsigned long long)va_arg(arguments, unsigned int);
+				value = size >= 2 ? (unsigned long long)operand.integer : (unsigned)operand.integer;
 				if (size == -1)
 					value &= 0xffff;
 			}
@@ -943,7 +1047,7 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 			if (left)
 				pad(sink, width - total, ' ');
 		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
-			double value = va_arg(arguments, double);
+			double value = operand.real;
 			float_bits parts = {value};
 			const int negative = (int)(parts.bits >> 63), finite = ((parts.bits >> 52) & 0x7ff) != 0x7ff;
 			const int upper = spec == 'F' || spec == 'E' || spec == 'G';
@@ -978,9 +1082,24 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 			sink_put(sink, spec);
 		}
 	}
+	if (scanning) {
+		/* Every argument up to the last one named must be named, or its slot is not known. */
+		for (int at = 1; at <= highest; ++at) {
+			if (!kinds[at])
+				goto invalid;
+			values[at] = next_argument(&arguments, kinds[at]);
+		}
+		scanning = 0;
+		narrow_format = narrow_start, wide_format = wide_start;
+		goto print;
+	}
 #undef NEXT
 #undef PEEK
+#undef STAR_POSITION
 	return (int)sink->length;
+invalid:
+	sink->invalid = 1;
+	return -1;
 }
 
 static int finish(Sink *sink)
@@ -993,6 +1112,10 @@ static int finish(Sink *sink)
 			sink->wide[at] = 0;
 		else
 			sink->narrow[at] = 0;
+	}
+	if (sink->invalid) {
+		*_errno() = 22;
+		return -1;
 	}
 	return (int)sink->length;
 }
