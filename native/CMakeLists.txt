@@ -3947,6 +3947,41 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_private_assembly PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/private-assembly-prefix)
             endif()
+            # A loader's injection, as the SKSE loader does it: a library loaded by a remote thread in a program started suspended.
+            set(REMOTE_THREAD_DIR ${CMAKE_CURRENT_BINARY_DIR}/remote-thread)
+            set(REMOTE_THREAD_CLIENT ${REMOTE_THREAD_DIR}/remote-thread.exe)
+            add_custom_command(OUTPUT ${REMOTE_THREAD_CLIENT}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${REMOTE_THREAD_DIR}
+                COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,DllMainCRTStartup,--no-insert-timestamp
+                    -o ${REMOTE_THREAD_DIR}/remote-thread-dep.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_dep.c -lkernel32
+                COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,DllMainCRTStartup,--no-insert-timestamp
+                    -o ${REMOTE_THREAD_DIR}/remote-thread-payload.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_payload.c -lkernel32
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${REMOTE_THREAD_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_client.c ${REMOTE_THREAD_DIR}/remote-thread-dep.dll -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_payload.c
+                    ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_dep.c VERBATIM)
+            add_custom_target(remote_thread_fixture ALL DEPENDS ${REMOTE_THREAD_CLIENT})
+            foreach(mode serial parallel)
+                add_test(NAME native_remote_thread_${mode} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${REMOTE_THREAD_CLIENT})
+                set_tests_properties(native_remote_thread_${mode} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/remote-thread-prefix-${mode};RAVEN_$<UPPER_CASE:${mode}>=1")
+            endforeach()
+            # The 32-bit build: an inheritable handle from CreateThread reaches a child (check 17).
+            if(RAVEN_MINGW32)
+                set(REMOTE_THREAD32_DIR ${CMAKE_CURRENT_BINARY_DIR}/remote-thread-x86)
+                set(REMOTE_THREAD32_CLIENT ${REMOTE_THREAD32_DIR}/remote-thread.exe)
+                add_custom_command(OUTPUT ${REMOTE_THREAD32_CLIENT}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${REMOTE_THREAD32_DIR}
+                    COMMAND ${RAVEN_MINGW32} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,_DllMainCRTStartup@12,--no-insert-timestamp
+                        -o ${REMOTE_THREAD32_DIR}/remote-thread-dep.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_dep.c -lkernel32
+                    COMMAND ${RAVEN_MINGW32} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${REMOTE_THREAD32_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_client.c ${REMOTE_THREAD32_DIR}/remote-thread-dep.dll -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/remote_thread_dep.c VERBATIM)
+                add_custom_target(remote_thread32_fixture ALL DEPENDS ${REMOTE_THREAD32_CLIENT})
+                add_test(NAME native_remote_thread_x86 COMMAND raven --run-process --execution=native --timeout-ms=60000 ${REMOTE_THREAD32_CLIENT})
+                set_tests_properties(native_remote_thread_x86 PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/remote-thread-prefix-x86)
+            endif()
             # CreateProcess finds a program named alone in the folders of PATH.
             set(PATH_SEARCH_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/path-search.exe)
             add_custom_command(OUTPUT ${PATH_SEARCH_CLIENT}

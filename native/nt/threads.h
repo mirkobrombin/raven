@@ -72,8 +72,10 @@ struct GuestThread {
 	// Background processing mode, which only the thread itself enters and leaves; meanwhile it reports idle priority.
 	bool background = false;
 	std::shared_ptr<AccessToken> impersonation;
-	// Pipes to the processes that hold a handle to this thread: each gets the exit code when the thread ends.
-	std::vector<int> exit_reports;
+	// The socket the processes that hold a handle to this thread read its exit code from, made the first time a handle goes to one (see
+	// ThreadObject::describe). They only peek, so one socket serves them all: the code is sent once at the end, and the reading end lives
+	// as long as the thread.
+	int exit_read = -1, exit_write = -1;
 	// With a host thread for each guest thread (see NativeThreads): the host thread, its Linux id, and its place in the line for the
 	// runtime. `parked` while its guest runs; `paused` while another thread holds that guest stopped; `held` a stop that came before the
 	// pause took hold. `job` is work another thread has it do on its own task, which only it may trace.
@@ -139,20 +141,25 @@ public:
 	uint32_t default_access() const override { return 0x1fffff; }
 	explicit ThreadObject(std::shared_ptr<GuestThread> thread) : thread(std::move(thread)) {}
 	int signaled(uint32_t) const override { return thread->state == GuestThread::State::done; }
-	// A handle that goes to another process carries a pipe the thread's end is reported on.
+	// A handle that goes to another process carries a socket the thread's end is reported on.
 	bool describe(InheritedHandle &record) const override;
 	std::shared_ptr<GuestThread> thread;
 };
 
-// A thread of another process: it has ended when its process wrote the exit code to the pipe, or closed the pipe by ending itself.
+// A thread of another process: it has ended when its process wrote the exit code to the socket, or closed the socket by ending itself.
+// The code is only peeked at, so every process the handle goes on to reads it from the same socket.
 class RemoteThreadObject : public KernelObject {
 public:
-	explicit RemoteThreadObject(int descriptor) : descriptor(descriptor) {}
+	RemoteThreadObject(int descriptor, uint32_t id) : id(id), descriptor(descriptor) {}
 	~RemoteThreadObject() override;
 	std::u16string_view type_name() const override { return u"Thread"; }
+	uint32_t default_access() const override { return 0x1fffff; }
 	int signaled(uint32_t) const override { return code().has_value(); }
+	bool describe(InheritedHandle &record) const override;
 	// The exit code once the thread has ended.
 	std::optional<uint32_t> code() const;
+	// The thread's id in its process.
+	const uint32_t id;
 
 private:
 	int descriptor;
@@ -225,7 +232,9 @@ public:
 	void idle_descriptors(std::vector<pollfd> &descriptors) const;
 	void drain_wake();
 
-	std::shared_ptr<GuestThread> create(uint64_t start, uint64_t parameter, uint64_t stack_size, bool suspended);
+	// reap_first false for a thread made while the scheduler walks the threads (a request another process makes during a wait's check):
+	// the walk then sees the list only grow.
+	std::shared_ptr<GuestThread> create(uint64_t start, uint64_t parameter, uint64_t stack_size, bool suspended, bool reap_first = true);
 	GuestThread &current() { return *running; }
 	std::shared_ptr<GuestThread> find(uint32_t id) const;
 	// The same for a host thread that may not hold the turn, as one serving its guest beside it.

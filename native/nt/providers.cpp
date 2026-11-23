@@ -4725,7 +4725,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	try {
 		windows.set_call(invoke);
 		desktop.set_call(invoke);
-		wait_suspended_process(launch->suspended_fd, kernel_objects);
+		const bool resumed = wait_suspended_process(launch->suspended_fd, kernel_objects, [&] { return !kernel_ptr->early_threads.empty(); });
 		heap.initialize(invoke);
 		for (const auto *module : order) {
 			if (module == &entry)
@@ -4755,6 +4755,20 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		if (tls_result.stop != NativeStop::returned)
 			return tls_result;
 		entry_tls_ready=true;
+		// The process is initialized: the threads another process started first run now, and a main thread started suspended waits on.
+		kernel_ptr->initialized = true;
+		for (const auto id : std::exchange(kernel_ptr->early_threads, {}))
+			if (const auto thread = threads.find(id))
+				threads.resume(*thread);
+		if (!resumed) {
+			HostWait waiting;
+			threads.block([gate = launch->suspended_fd] {
+				pollfd ready{gate, POLLIN, 0};
+				const int found = ::poll(&ready, 1, 0);
+				return found > 0 || (found < 0 && errno != EINTR);
+			}, std::nullopt, false, true);
+			::close(launch->suspended_fd);
+		}
 		const auto result = invoke(program_start(modules, entry), {});
 		if (result.stop != NativeStop::returned)
 			return told_stop(result);

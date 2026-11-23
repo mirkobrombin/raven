@@ -140,7 +140,7 @@ std::shared_ptr<KernelObject> object_from_record(const InheritedHandle &item)
 		return pipe;
 	}
 	if (item.kind == "thread")
-		return std::make_shared<RemoteThreadObject>(item.descriptor);
+		return std::make_shared<RemoteThreadObject>(item.descriptor, uint32_t(item.size));
 	if (item.kind == "process") {
 		// The process is named by its id; the pidfd only kept it from being mistaken for another while the handle travelled.
 		::close(item.descriptor);

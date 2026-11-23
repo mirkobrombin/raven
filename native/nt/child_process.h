@@ -5,6 +5,7 @@
 #include "objects.h"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <memory>
 #include <string>
@@ -126,8 +127,9 @@ struct ChildLaunch {
 
 // Starts the child; null with the Windows error in `error` when the host could not.
 std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &error);
-// Serve the creator's requests while the primary thread waits for ResumeThread.
-void wait_suspended_process(int descriptor, NativeObjects &objects);
+// Serve the creator's requests while the primary thread waits for ResumeThread; true once resumed. False as soon as `stop` holds, with
+// the descriptor left open: a thread the creator started here comes first (see KernelContext::early_threads).
+bool wait_suspended_process(int descriptor, NativeObjects &objects, const std::function<bool()> &stop = {});
 // True while any child has not been reaped yet: guest threads then wait on the host rather than on each other.
 bool children_running();
 // A guest thread that waits for something only the host can deliver, such as network data, counts for as long as the object lives.

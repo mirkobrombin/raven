@@ -28,6 +28,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -211,9 +212,10 @@ std::shared_ptr<GuestThread> NativeThreads::find_told(uint32_t id)
 	return find(id);
 }
 
-std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t parameter, uint64_t stack_size, bool suspended)
+std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t parameter, uint64_t stack_size, bool suspended, bool reap_first)
 {
-	reap();
+	if (reap_first)
+		reap();
 	// Windows sets no small limit: the .NET thread pool parks a few hundred idle workers at once. The cap only stops a runaway loop.
 	if (live() >= 8192)
 		throw std::runtime_error("native guest thread limit reached");
@@ -433,17 +435,16 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 		std::lock_guard lock(thread.end_lock);
 		if (thread.end_object)
 			raven_waits_set(kernel_waits(), thread.end_object, nullptr);
+		if (thread.exit_write >= 0) {
+			[[maybe_unused]] const auto sent = ::send(thread.exit_write, &code, sizeof code, MSG_NOSIGNAL);
+			::close(std::exchange(thread.exit_write, -1));
+		}
 	}
 	for (const auto &listener : end_listeners)
 		listener(thread.id);
 	moved();
 	thread.impersonation.reset();
 	thread.ready = nullptr;
-	for (const int report : thread.exit_reports) {
-		[[maybe_unused]] const auto written = ::write(report, &code, sizeof code);
-		::close(report);
-	}
-	thread.exit_reports.clear();
 }
 
 GuestThread::~GuestThread()
@@ -452,6 +453,9 @@ GuestThread::~GuestThread()
 		raven_waits_close(kernel_waits(), end_object);
 	if (const int signal = calls_signal.load(); signal >= 0)
 		::close(signal);
+	for (const int end : {exit_read, exit_write})
+		if (end >= 0)
+			::close(end);
 }
 
 uint32_t NativeThreads::end_object(GuestThread &thread)
@@ -465,18 +469,30 @@ uint32_t NativeThreads::end_object(GuestThread &thread)
 
 bool ThreadObject::describe(InheritedHandle &record) const
 {
-	int ends[2];
-	if (::pipe2(ends, O_CLOEXEC))
-		return false;
-	if (thread->state == GuestThread::State::done) {
-		[[maybe_unused]] const auto written = ::write(ends[1], &thread->exit_code, sizeof thread->exit_code);
-		::close(ends[1]);
-	} else {
-		thread->exit_reports.push_back(ends[1]);
+	// Under the lock the end sends the code under, after it marks the thread done: a thread already done gets its code sent here.
+	std::lock_guard lock(thread->end_lock);
+	if (thread->exit_read < 0) {
+		int ends[2];
+		if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends))
+			return false;
+		thread->exit_read = ends[0];
+		thread->exit_write = ends[1];
+		if (thread->state == GuestThread::State::done) {
+			[[maybe_unused]] const auto sent = ::send(ends[1], &thread->exit_code, sizeof thread->exit_code, MSG_NOSIGNAL);
+			::close(std::exchange(thread->exit_write, -1));
+		}
 	}
 	record.kind = "thread";
-	record.descriptor = ends[0];
+	record.descriptor = thread->exit_read;
 	record.size = thread->id;
+	return true;
+}
+
+bool RemoteThreadObject::describe(InheritedHandle &record) const
+{
+	record.kind = "thread";
+	record.descriptor = descriptor;
+	record.size = id;
 	return true;
 }
 
@@ -495,7 +511,7 @@ std::optional<uint32_t> RemoteThreadObject::code() const
 		return std::nullopt;
 	uint32_t value = 0;
 	// A process that ended without reporting the thread leaves nothing to read: its threads ended with it.
-	ended = ::read(descriptor, &value, sizeof value) == ssize_t(sizeof value) ? value : 1;
+	ended = ::recv(descriptor, &value, sizeof value, MSG_PEEK) == ssize_t(sizeof value) ? value : 1;
 	return ended;
 }
 
@@ -564,7 +580,9 @@ std::shared_ptr<GuestThread> NativeThreads::pick(bool include_current, bool only
 	// been kept waiting for a few slices.
 	std::shared_ptr<GuestThread> computing;
 	for (size_t step = 1; step <= count; ++step) {
-		const auto &thread = threads[(start + step) % count];
+		// A copy: a request another process makes while a wait's condition is looked at may add a thread (CreateRemoteThread), which
+		// grows the list without reaping it, so the indexes below count stay valid.
+		const auto thread = threads[(start + step) % count];
 		if (thread.get() == running && !include_current)
 			continue;
 		if (thread->state == GuestThread::State::done || thread->suspend_count > 0)
@@ -966,7 +984,9 @@ bool NativeThreads::hand_over()
 {
 	if (tearing_down || threaded)
 		return false;
-	for (const auto &thread : threads) {
+	// By index, over a copy: a condition check may add a thread (see pick).
+	for (size_t index = 0; index < threads.size(); ++index) {
+		const auto thread = threads[index];
 		if (thread.get() == running || thread->state != GuestThread::State::waiting || thread->suspend_count > 0)
 			continue;
 		if (thread->can_go_on()) {
@@ -1092,9 +1112,9 @@ bool NativeThreads::hand_over_to(const std::vector<Waiter> &waited)
 		waiting.push_back({thread, turns, started, waits});
 	// The waits that block in the runtime (those of a 32-bit guest, or on objects outside the table) are looked at as the serial
 	// hand_over does, with the turn still held.
-	for (const auto &thread : threads)
-		if (thread.get() != &me && !thread->outside && thread->state == GuestThread::State::waiting && thread->suspend_count == 0 &&
-			!thread->told_only && thread->ready && thread->ready())
+	for (size_t index = 0; index < threads.size(); ++index)
+		if (const auto thread = threads[index]; thread.get() != &me && !thread->outside && thread->state == GuestThread::State::waiting &&
+			thread->suspend_count == 0 && !thread->told_only && thread->ready && thread->ready())
 			waiting.push_back({thread.get(), thread->turns.load(std::memory_order_relaxed), started, thread->waits.load(std::memory_order_acquire)});
 	if (waiting.empty())
 		return false;

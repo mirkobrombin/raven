@@ -4,6 +4,7 @@
 #include "file_objects.h"
 #include "kernel_context.h"
 #include "sandbox.h"
+#include "security_attributes.h"
 #include "text.h"
 #include "warm_host.h"
 
@@ -199,7 +200,8 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 	objects.process_request = [&context](const InheritedHandle &request) {
 		// No program may change the memory, the threads' tokens or read the memory of the runtime's control panel and file dialog.
 		if (sandbox().trusted() && (request.kind == "process:write" || request.kind == "process:read" || request.kind == "process:allocate" ||
-				request.kind == "process:free" || request.kind == "process:protect" || request.kind == "process:thread-token-set")) {
+				request.kind == "process:free" || request.kind == "process:protect" || request.kind == "process:thread-token-set" ||
+				request.kind == "process:thread")) {
 			InheritedHandle answer;
 			answer.access = 0xc0000022U;
 			return answer;
@@ -242,6 +244,42 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				answer.access = 0xc000007cU;
 			} else {
 				thread->impersonation->describe(answer);
+			}
+			return answer;
+		}
+		// A thread another process starts here (CreateRemoteThread); the answer carries what its handle there reports the end on.
+		if (request.kind == "process:thread") {
+			InheritedHandle answer;
+			// shortcut: only a 64-bit process takes a thread from another; upgrade when a 32-bit loader injects one.
+			uint64_t values[3];
+			if (context.process.mode() == NativeMode::x86 || request.path.size() != sizeof values) {
+				answer.access = 0xc00000bbU;
+				return answer;
+			}
+			// No new thread while the libraries are told the process detaches.
+			if (context.shutdown_in_progress) {
+				answer.access = 0xc000010aU;
+				return answer;
+			}
+			std::memcpy(values, request.path.data(), sizeof values);
+			const auto [parameter, stack, flags] = values;
+			// The stack as CreateThread sizes it.
+			const uint64_t size = flags & 0x10000U ? stack : std::max(context.threads.default_stack_reserve, (stack + 0xfffff) & ~uint64_t(0xfffff));
+			try {
+				// Made suspended, so that it does not run when its handle cannot be described, and so that one that comes early waits for
+				// the process initialization (see early_threads). Else it is resumed here, before the creator has the answer: a creator
+				// that cannot take the answer reports a failure while the thread runs.
+				const auto thread = context.threads.create(request.handle, parameter, size ? size : 1024 * 1024, true, false);
+				if (!ThreadObject(thread).describe(answer)) {
+					context.threads.terminate(thread, 0);
+					answer.access = 0xc0000017U;
+				} else if (context.initialized) {
+					context.threads.resume(*thread);
+				} else {
+					context.early_threads.push_back(thread->id);
+				}
+			} catch (const std::runtime_error &) {
+				answer.access = 0xc0000017U;
 			}
 			return answer;
 		}
@@ -462,6 +500,60 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("VirtualAllocExNuma", 6, [memory_operation](ApiCall &call) { memory_operation(call, "process:allocate"); });
 	registry.add("VirtualFreeEx", 4, [memory_operation](ApiCall &call) { memory_operation(call, "process:free"); });
 	registry.add("VirtualProtectEx", 5, [memory_operation](ApiCall &call) { memory_operation(call, "process:protect"); });
+	// A thread of another process is made and run there; its handle here reports when it ends and its exit code.
+	registry.add("CreateRemoteThread", 7, [&registry, &objects, is_self, request_process](ApiCall &call) {
+		if (is_self(call[0])) {
+			// The pseudo handles have every right; a real handle to this process needs PROCESS_CREATE_THREAD as well.
+			if (call[0] != current_process && call[0] != 0xffffffffU && !(objects.access_of(call[0]) & 2)) {
+				call.fail(5);
+				return;
+			}
+			ApiCall inner(call.process, call.environment, {call[1], call[2], call[3], call[4], call[5], call[6]});
+			registry.find("CreateThread")->second(inner);
+			call.ret(inner.result);
+			return;
+		}
+		const auto target = objects.object_as<ProcessObject>(call[0]);
+		if (!target) {
+			call.fail(6);
+			return;
+		}
+		if (!(objects.access_of(call[0]) & 2) || target->exited()) {
+			call.fail(5);
+			return;
+		}
+		// shortcut: the thread starts at once, as its handle here cannot resume it; upgrade when a program asks for a suspended one.
+		if (call.u32(5) & ~0x10000U) {
+			call.fail(87);
+			return;
+		}
+		if (call[6])
+			call.process.validate_write_memory(call[6], 4);
+		const bool inherit = inheritable_handle(call, call[1]);
+		InheritedHandle request;
+		request.kind = "process:thread";
+		request.handle = call[3];
+		const uint64_t values[3] = {call[4], call[2], call.u32(5)};
+		request.path.assign(reinterpret_cast<const char *>(values), sizeof values);
+		const auto answer = request_process(call[0], request);
+		if (!answer || answer->access || answer->descriptor < 0) {
+			if (answer && answer->descriptor >= 0)
+				::close(answer->descriptor);
+			const uint32_t status = answer ? answer->access : 0xc0000001U;
+			call.fail(status == 0xc0000022U || status == 0xc000010aU ? 5 : status == 0xc00000bbU ? 50 : 8);
+			return;
+		}
+		const auto made = objects.add_object(std::make_shared<RemoteThreadObject>(answer->descriptor, uint32_t(answer->size)));
+		if (made.status) {
+			call.fail(8);
+			return;
+		}
+		if (inherit)
+			objects.set_inherit(made.value, true);
+		if (call[6])
+			call.store<uint32_t>(call[6], uint32_t(answer->size));
+		call.ret(made.value);
+	});
 	registry.add("VirtualQueryEx", 4, [&objects, is_self, request_process](ApiCall &call) {
 		const bool own = is_self(call[0]);
 		if (!own && !objects.object_as<ProcessObject>(call[0])) {
