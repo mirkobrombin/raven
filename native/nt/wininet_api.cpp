@@ -14,16 +14,19 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 namespace raven {
 
@@ -401,6 +404,8 @@ struct InternetHandle : KernelObject {
 	bool async = false;
 	uint64_t callback = 0, context = 0;
 	uint32_t notifications = 0;
+	// Set by WinHttpCloseHandle under the lock of the notifications: after it only HANDLE_CLOSING goes out.
+	bool closed = false;
 };
 
 // Splits a URL into scheme, host, port and the path with its query; false when it is not an http or https URL.
@@ -855,25 +860,96 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		});
 	};
 	// In the asynchronous mode each operation still completes within its call; the notification Windows would send from its own
-	// thread is then made on the calling one, before the call returns TRUE, with the information a program reads in it. A failure
-	// is reported as WINHTTP_CALLBACK_STATUS_REQUEST_ERROR with the API that failed, as Windows does once the call has returned.
-	const auto deliver = [&context](InternetHandle &handle, uint64_t value, uint32_t status, uint64_t information, uint64_t length) {
-		if (!handle.async || !handle.callback || !(handle.notifications & status))
-			return;
-		const uint64_t arguments[] = {value, handle.context, status, information, length};
-		context.call(handle.callback, arguments);
+	// thread is then made on the calling one, before the outermost call returns TRUE, with the information a program reads in it. Only
+	// a HANDLE_CLOSING that waits for the callback of another thread (below) goes out later, on that thread. A failure is reported as
+	// WINHTTP_CALLBACK_STATUS_REQUEST_ERROR with the API that failed, as Windows does once the call has returned.
+	// Windows may send a notification inside a callback of the same request or later from another thread. A notification made while
+	// the thread is in a callback for the same handle waits until that callback returns: a reader that reads again from its
+	// READ_COMPLETE or DATA_AVAILABLE would otherwise nest one callback a chunk, past what a stack holds. One for another handle is
+	// sent at once. HANDLE_CLOSING is the last notification for its handle, so it also waits for the callback another thread is in
+	// for that handle. Information a notification carries is copied to guest scratch memory for its callback.
+	// shortcut: a callback that waits inside itself for a later notification of its own handle hangs; send from a thread of the
+	// runtime's when a program needs that.
+	struct Notification {
+		uint64_t callback;
+		std::array<uint64_t, 5> arguments;
+		std::vector<uint8_t> information;
 	};
-	// The information a notification carries lives in guest scratch memory for the duration of the callback.
-	const auto notify = [&context, deliver](ApiCall &call, InternetHandle &handle, uint64_t value, uint32_t status,
-		std::span<const uint8_t> information) {
-		if (!handle.async || !handle.callback || !(handle.notifications & status))
-			return;
-		const uint64_t block = information.empty() ? 0 : context.allocator.allocate(information.size());
-		if (block)
-			call.write(block, information);
-		deliver(handle, value, status, block, information.size());
-		if (block)
-			context.allocator.release(block);
+	struct Notifications {
+		std::mutex lock;
+		// The notifications that wait for the callback a thread is in, by thread and handle.
+		std::map<std::pair<uint32_t, uint64_t>, std::deque<Notification>> inside;
+		// For HANDLE_CLOSING, the queue of a callback another thread is in for the same handle. The caller holds the lock.
+		std::deque<Notification> *closing_behind(uint32_t thread, const Notification &notification)
+		{
+			if (notification.arguments[2] == 0x00000800U)
+				for (auto &[key, waiting] : inside)
+					if (key.first != thread && key.second == notification.arguments[0])
+						return &waiting;
+			return nullptr;
+		}
+	};
+	const auto notifying = std::make_shared<Notifications>();
+	const auto send = [&context, notifying](const InternetHandle &handle, Notification notification) {
+		const std::pair key(context.threads.current_id(), notification.arguments[0]);
+		{
+			std::scoped_lock lock(notifying->lock);
+			// A call that another thread was still in when the handle closed ends without a notification: HANDLE_CLOSING was the last.
+			if (handle.closed && notification.arguments[2] != 0x00000800U)
+				return;
+			if (const auto other = notifying->closing_behind(key.first, notification)) {
+				other->push_back(std::move(notification));
+				return;
+			}
+			if (const auto [entry, fresh] = notifying->inside.try_emplace(key); !fresh) {
+				entry->second.push_back(std::move(notification));
+				return;
+			}
+		}
+		uint64_t block = 0;
+		try {
+			for (;;) {
+				block = notification.information.empty() ? 0 : context.allocator.allocate(notification.information.size());
+				if (block) {
+					context.process.write_memory(block, notification.information);
+					notification.arguments[3] = block;
+				}
+				const auto result = context.call(notification.callback, notification.arguments);
+				if (block)
+					context.allocator.release(std::exchange(block, 0));
+				if (result.stop != NativeStop::returned)
+					throw result;
+				std::scoped_lock lock(notifying->lock);
+				auto &waiting = notifying->inside[key];
+				if (!waiting.empty())
+					if (const auto other = notifying->closing_behind(key.first, waiting.front())) {
+						other->push_back(std::move(waiting.front()));
+						waiting.pop_front();
+					}
+				if (waiting.empty()) {
+					notifying->inside.erase(key);
+					return;
+				}
+				notification = std::move(waiting.front());
+				waiting.pop_front();
+			}
+		} catch (...) {
+			// shortcut: a thread that leaves a callback without a return (ExitThread, TerminateThread, a fault) drops the notifications that
+			// wait for it, also a HANDLE_CLOSING from another thread; give them to another thread when a program waits for one.
+			if (block)
+				context.allocator.release(block);
+			std::scoped_lock lock(notifying->lock);
+			notifying->inside.erase(key);
+			throw;
+		}
+	};
+	const auto deliver = [send](InternetHandle &handle, uint64_t value, uint32_t status, uint64_t information, uint64_t length) {
+		if (handle.async && handle.callback && (handle.notifications & status))
+			send(handle, {handle.callback, {value, handle.context, status, information, length}, {}});
+	};
+	const auto notify = [send](ApiCall &, InternetHandle &handle, uint64_t value, uint32_t status, std::span<const uint8_t> information) {
+		if (handle.async && handle.callback && (handle.notifications & status))
+			send(handle, {handle.callback, {value, handle.context, status, 0, information.size()}, {information.begin(), information.end()}});
 	};
 	const auto word = [](uint64_t value, size_t width) {
 		std::vector<uint8_t> bytes(width);
@@ -1017,7 +1093,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		if (!request) { fail_handle(call, call[0]); return; }
 		answer_header(call, request, true, call[2], 3);
 	});
-	winhttp("WinHttpQueryDataAvailable", 2, [handle_of, fail_handle, offload, notify, report](ApiCall &call) {
+	winhttp("WinHttpQueryDataAvailable", 2, [handle_of, fail_handle, offload, notify, report, notifying](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
 		if (!request->exchange) { call.fail(12019); return; }
@@ -1030,11 +1106,17 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 		const uint32_t available = uint32_t(std::min<size_t>(exchange->body.size(), UINT32_MAX));
-		if (call[1]) call.store<uint32_t>(call[1], available);
+		{
+			// Another thread closed the request meanwhile. An asynchronous call gets TRUE, which Windows answered when it began, and no
+			// write: HANDLE_CLOSING was its last notification and may have freed the count. A synchronous one fails as cancelled.
+			std::scoped_lock lock(notifying->lock);
+			if (request->closed) { if (request->async) call.ret(1); else call.fail(12017); return; }
+			if (call[1]) call.store<uint32_t>(call[1], available);
+		}
 		call.ret(1);
 		notify(call, *request, call[0], 0x00040000U, std::span(reinterpret_cast<const uint8_t *>(&available), 4));
 	});
-	winhttp("WinHttpReadData", 4, [handle_of, fail_handle, offload, deliver, report](ApiCall &call) {
+	winhttp("WinHttpReadData", 4, [handle_of, fail_handle, offload, deliver, report, notifying](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
 		if (call[3]) call.store<uint32_t>(call[3], 0);
@@ -1049,16 +1131,25 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 		const size_t taken = std::min<size_t>(wanted, exchange->body.size());
-		if (taken) call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(exchange->body.data()), taken));
+		{
+			// As in WinHttpQueryDataAvailable, for the buffer and the count.
+			std::scoped_lock lock(notifying->lock);
+			if (request->closed) { if (request->async) call.ret(1); else call.fail(12017); return; }
+			if (taken) call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(exchange->body.data()), taken));
+			if (call[3]) call.store<uint32_t>(call[3], uint32_t(taken));
+		}
 		exchange->body.erase(0, taken);
-		if (call[3]) call.store<uint32_t>(call[3], uint32_t(taken));
 		call.ret(1);
 		// READ_COMPLETE points at the caller's own buffer, with the length read.
 		deliver(*request, call[0], 0x00080000U, call[1], taken);
 	});
-	winhttp("WinHttpCloseHandle", 1, [&objects, notify, word](ApiCall &call) {
+	winhttp("WinHttpCloseHandle", 1, [&objects, notify, word, notifying](ApiCall &call) {
 		const auto handle = objects.object_as<InternetHandle>(call[0]);
 		if (!handle) { call.fail(error_invalid_handle); return; }
+		{
+			std::scoped_lock lock(notifying->lock);
+			handle->closed = true;
+		}
 		objects.close(call[0]);
 		call.ret(1);
 		// WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING carries the handle that is going away.
