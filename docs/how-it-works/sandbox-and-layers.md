@@ -17,6 +17,8 @@ Grants come from four places:
 - **The control panel**: its Privacy & security page grants folders to every program of the prefix or to one of them.
 - **`sandbox.conf`**: the file beside the prefix the control panel writes. `read PATH` and `write PATH` grant a path to every program, `app-read PROGRAM<tab>PATH` and `app-write PROGRAM<tab>PATH` to one; `network off` and `app-network-off PROGRAM` take the network away.
 
+A line for one program also applies to the programs it starts, and to the programs these start in turn. On Windows, a program also gives its access to the programs it starts. Thus a launcher that can write to a game folder gives this access to the game. When you remove the line, the program and the programs it started lose the access.
+
 Paths are compared after following links as far as they exist, so a link cannot lead out of a grant.
 
 The file dialog and the control panel are themselves Windows programs, but **trusted**: they come from Raven's own folder, which no program can change, they see every file, and only they can grant one. No other program may write into them, start threads in them or drive their windows.

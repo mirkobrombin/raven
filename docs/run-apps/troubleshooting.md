@@ -81,7 +81,7 @@ read /home/you/Music
 write /home/you/Documents/Projects
 ```
 
-`read` and `write` apply to every program of the prefix; `app-read` and `app-write` to one. Granted paths appear under `Z:` at their Linux spelling. See [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/).
+`read` and `write` apply to every program of the prefix; `app-read` and `app-write` to one program and the programs it starts. Granted paths appear under `Z:` at their Linux spelling. See [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/).
 
 ## No sound
 

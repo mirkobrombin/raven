@@ -67,6 +67,13 @@ void Sandbox::set_program(std::u16string name)
 	refresh();
 }
 
+void Sandbox::add_creator(std::u16string value)
+{
+	if (std::none_of(creators.begin(), creators.end(), [&](const auto &known) { return equal_fold(known, value); }))
+		creators.push_back(std::move(value));
+	configuration_size = -2;
+}
+
 void Sandbox::refresh() const
 {
 	if (directory.empty())
@@ -98,7 +105,8 @@ void Sandbox::refresh() const
 			const auto tab = value.find('\t');
 			owner = from_utf8(value.substr(0, tab));
 			value = tab == value.npos ? std::string() : value.substr(tab + 1);
-			if (!equal_fold(owner, program))
+			if (!equal_fold(owner, program) &&
+				std::none_of(creators.begin(), creators.end(), [&](const auto &creator) { return equal_fold(owner, creator); }))
 				continue;
 		}
 		if ((word == "read" || word == "write" || word == "app-read" || word == "app-write") && !value.empty() && value.front() == '/')
@@ -248,11 +256,14 @@ void Sandbox::publish_links() const
 	}
 }
 
-Sandbox::Access Sandbox::access_as(const std::filesystem::path &host, std::u16string_view other) const
+Sandbox::Access Sandbox::access_as(const std::filesystem::path &host, std::u16string_view other, bool descendant) const
 {
 	Sandbox as;
 	as.session = session;
 	as.system = system;
+	as.creators = creators;
+	if (descendant)
+		as.creators.push_back(program);
 	as.set_program(std::u16string(other));
 	as.load(directory);
 	return as.access(host);
@@ -310,7 +321,7 @@ bool Sandbox::launch_on_host(std::string_view name, const std::vector<std::strin
 			const auto reaches = [](Access reach) { return reach == Access::read || reach == Access::write; };
 			const bool absolute = !target.empty() && target.front() == '/';
 			const bool in_prefix = !target.empty() && std::string_view(target).starts_with(directory.string() + "/");
-			if (!in_prefix && (!absolute || !reaches(access_as(target, caller)) || (own && !reaches(access(target))))) {
+			if (!in_prefix && (!absolute || !reaches(access_as(target, caller, own)) || (own && !reaches(access(target))))) {
 				refuse(target, "open-on-host");
 				return false;
 			}
@@ -552,11 +563,22 @@ bool Sandbox::notify(std::string_view application, std::string_view title, std::
 	return child > 0;
 }
 
-std::vector<std::string> Sandbox::child_options() const
+std::vector<std::string> Sandbox::child_options(bool trusted_child) const
 {
+	// The grants of this run become the child's. The child reads the sandbox.conf lines of this program and its creators itself, so a line
+	// taken back also leaves the child. A trusted program sees every host file without a grant: none goes to or from one, which also keeps
+	// a trusted child's launch within one message to the broker.
+	// shortcut: a child runs in the confinement its creator made at its start, so a grant the file dialog records after that reaches
+	// the child's checks but not its confinement until the creator starts again; upgrade by sending such opens to the outer broker.
 	std::vector<std::string> options;
-	for (const auto &grant : session)
-		options.push_back(std::string(grant.write ? "--grant-write=" : "--grant-read=") + grant.host.string());
+	if (!trusted_program && !trusted_child) {
+		for (const auto &grant : session)
+			options.push_back(std::string(grant.write ? "--grant-write=" : "--grant-read=") + grant.host.string());
+		for (const auto &creator : creators)
+			options.push_back("--grant-program=" + to_utf8(creator));
+		if (!program.empty())
+			options.push_back("--grant-program=" + to_utf8(program));
+	}
 	if (!program.empty())
 		options.push_back("--parent-program=" + to_utf8(program));
 	return options;
