@@ -1,9 +1,12 @@
 #include "object_api.h"
 #include "providers.h"
 #include "event.h"
+#include "inherit.h"
 #include "mutex.h"
+#include "threads.h"
 
 #include <array>
+#include <filesystem>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -14,6 +17,11 @@
 static void check(bool condition, const char *message)
 {
 	if (!condition) throw std::runtime_error(message);
+}
+
+static size_t descriptors()
+{
+	return size_t(std::distance(std::filesystem::directory_iterator("/proc/self/fd"),std::filesystem::directory_iterator{}));
 }
 
 static void queued(raven::NativeObjects &objects, uint64_t handle, size_t count)
@@ -153,6 +161,33 @@ int main(int argc, char **argv)
 		catch (const raven::NativeResult &result) { stopped=result.stop==raven::NativeStop::timeout; }
 		check(stopped && objects.waiting(blocked.value)==0,"runtime deadline returned a successful guest wait or leaked a waiter");
 		objects.close(blocked.value);
+		const auto open=descriptors();
+		{
+			// A thread handle that goes to other processes lends one socket however often it goes, and every holder reads the same code.
+			auto thread=std::make_shared<raven::GuestThread>();
+			thread->id=7;
+			thread->exit_code=0x7e57;
+			thread->state=raven::GuestThread::State::done;
+			const raven::ThreadObject handle(thread);
+			raven::InheritedHandle first,again;
+			check(handle.describe(first) && first.kind=="thread" && first.size==7 && descriptors()==open+1,"ended thread not described");
+			for (int count=0; count<4; ++count)
+				check(handle.describe(again) && again.descriptor==first.descriptor && descriptors()==open+1,"thread described with a new socket");
+			const raven::RemoteThreadObject parent(::dup(first.descriptor),7),child(::dup(first.descriptor),7);
+			check(parent.code()==0x7e57U && child.code()==0x7e57U,"a holder of the thread handle took the exit code from the others");
+		}
+		{
+			// A running thread reports no code yet; one gone without reporting reads as ended with 1, as when its process ends.
+			auto thread=std::make_shared<raven::GuestThread>();
+			thread->id=8;
+			raven::InheritedHandle record;
+			check(raven::ThreadObject(thread).describe(record),"running thread not described");
+			const raven::RemoteThreadObject holder(::dup(record.descriptor),8);
+			check(!holder.code(),"a running thread reported an exit code");
+			thread.reset();
+			check(holder.code()==1U,"the end of a thread gone without reporting was not seen");
+		}
+		check(descriptors()==open,"the exit socket outlived the thread");
 		std::cout << "Native event rights, signaling, wait delivery, timeouts, handles and checked guest API contracts passed\n";
 		return 0;
 	} catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

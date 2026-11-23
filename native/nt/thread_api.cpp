@@ -523,6 +523,10 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 				if (const auto due = waited.wakes_at(index); due && (!until || *due < *until))
 					until = due;
 			const EventsHeld held(objects, resolved);
+			// A thread of another process ends with no help from a thread here: for the check for a deadlock, the wait is one on the host.
+			std::optional<HostWait> remote;
+			if (std::any_of(resolved.begin(), resolved.end(), [&](uint64_t handle) { return objects.object_as<RemoteThreadObject>(handle) != nullptr; }))
+				remote.emplace();
 			threads.block(ready, until);
 		}
 	};
@@ -828,6 +832,7 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(87);
 			return;
 		}
+		const bool inherit = inheritable_handle(call, call[0]);
 		std::shared_ptr<GuestThread> thread;
 		try {
 			// STACK_SIZE_PARAM_IS_A_RESERVATION makes the size the reservation; otherwise it is only the commit, rounded up to a megabyte,
@@ -846,6 +851,7 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		handle_of->keep(thread->id, object);
+		objects.set_inherit(made.value, inherit);
 		if (call[5]) call.store<uint32_t>(call[5], thread->id);
 		call.ret(made.value);
 	});
@@ -1354,6 +1360,10 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GetThreadId", 1, [&objects, thread_from](ApiCall &call) {
 		if (objects.object_as<ChildThreadObject>(call[0])) {
 			call.ret(1);
+			return;
+		}
+		if (const auto remote = objects.object_as<RemoteThreadObject>(call[0])) {
+			call.ret(remote->id);
 			return;
 		}
 		const auto thread = thread_from(call[0]);
