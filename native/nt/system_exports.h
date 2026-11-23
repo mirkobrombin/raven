@@ -33,7 +33,7 @@ inline constexpr std::string_view runtime_components[]{"msi.dll", "cabinet.dll",
 	"libjpeg.dll", "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll",
 	"mscoree.dll", "taskschd.dll", "webservices.dll", "hlink.dll", "icu.dll", "icuuc.dll", "icuin.dll", "raven-accprop.dll", "raven-deployment.dll", "raven-netlist.dll", "raven-bits.dll", "raven-uisettings.dll", "bcp47langs.dll", "bcp47mrm.dll", "ninput.dll", "dcomp.dll", "dcompi.dll", "raven-twinapi.dll", "coremessaging.dll", "coremessagingxp.dll", "microsoft.internal.frameworkudk.dll",
 	"microsoft.ui.windowing.core.dll", "xmllite.dll", "d3dcompiler_47.dll", "windows.ui.xaml.dll",
-	"winsqlite3.dll", "avrt.dll", "mfplat.dll", "raven-msacm32.dll", "mmdevapi.dll", "resampledmo.dll", "winscard.dll", "raven-web.dll", "raven-appx.dll", "raven-wmi.dll", "raven-ieframe.dll", "raven-webengine.dll", "xaudio2_9.dll"};
+	"winsqlite3.dll", "avrt.dll", "mfplat.dll", "raven-msacm32.dll", "mmdevapi.dll", "resampledmo.dll", "winscard.dll", "raven-web.dll", "raven-appx.dll", "raven-wmi.dll", "raven-ieframe.dll", "raven-webengine.dll", "xaudio2_9.dll", "raven-steamclient.dll"};
 // The runtime's components that stand in for a library only when the program does not ship its own: the common controls, DirectSound
 // and DirectInput.
 inline constexpr std::string_view fallback_components[]{"comctl32.dll", "dsound.dll", "dinput8.dll"};

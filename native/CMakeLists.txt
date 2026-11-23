@@ -106,7 +106,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
-    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/console.cpp nt/console_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
+    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/steam_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/console.cpp nt/console_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
     target_sources(raven_cpu PRIVATE nt/msix.cpp)
     target_include_directories(raven_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     set(NLS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/upstream/windows-codepages)
@@ -6514,6 +6514,79 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set_tests_properties(native_mlang_japanese_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endif()
                 endforeach()
+                # raven-steamclient.dll: the Steam client interfaces of 64-bit games, handed to the Linux Steam client the runtime loads. It serves as
+                # steamclient64.dll, or makes the exports of Steam's own steamclient64.dll jump to it.
+                set(steamclient_source ${PROJECT_SOURCE_DIR}/native/guest/raven-steamclient)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-steamclient.dll
+                    COMMAND ${RAVEN_DLLTOOL} -d ${steamclient_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-steamclient64.a
+                    COMMAND ${RAVEN_MINGW64} -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
+                        -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-steamclient.dll
+                        ${steamclient_source}/steamclient.c ${steamclient_source}/steamclient64.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-steamclient64.a -lkernel32 -lgcc
+                    DEPENDS ${steamclient_source}/steamclient.c ${steamclient_source}/interfaces.inc ${steamclient_source}/steamclient64.def
+                        ${steamclient_source}/ravenhost64.def VERBATIM)
+                add_custom_target(steamclient_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-steamclient.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-steamclient.dll)
+                # The bridge, through a stand-in for Steam's Linux client where Steam keeps it under a home of the test's own.
+                add_library(steamclient_stand_in MODULE ${LOADER_SOURCES}/steamclient_stand_in.c)
+                set_target_properties(steamclient_stand_in PROPERTIES PREFIX "" OUTPUT_NAME steamclient
+                    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/steam-home/.steam/sdk64)
+                set(steam_client ${CMAKE_CURRENT_BINARY_DIR}/steam-client.exe)
+                add_custom_command(OUTPUT ${steam_client}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${steam_client} ${LOADER_SOURCES}/steam_client.c -ladvapi32 -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/steam_client.c VERBATIM)
+                # Steam's own Windows client stands in the test's Steam folder.
+                set(steam_valve_folder ${CMAKE_CURRENT_BINARY_DIR}/steam-home/.steam/root/legacycompat)
+                file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/tier0_s64.def "LIBRARY tier0_s64.dll\nEXPORTS\n\tPlat_FloatTime\n")
+                add_custom_command(OUTPUT ${steam_valve_folder}/steamclient64.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${steam_valve_folder}
+                    COMMAND ${RAVEN_DLLTOOL} -d ${CMAKE_CURRENT_BINARY_DIR}/tier0_s64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libtier0_s64.a
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -falign-functions=16 -Wl,--entry,DllMain,--no-insert-timestamp
+                        -o ${steam_valve_folder}/steamclient64.dll ${LOADER_SOURCES}/steamclient_valve_stand_in.c ${CMAKE_CURRENT_BINARY_DIR}/libtier0_s64.a -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/steamclient_valve_stand_in.c VERBATIM)
+                # The same client with its exports closer together than the bridge's jump, in a home of its own.
+                set(steam_packed_folder ${CMAKE_CURRENT_BINARY_DIR}/steam-packed-home/.steam/root/legacycompat)
+                add_custom_command(OUTPUT ${steam_packed_folder}/steamclient64.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${steam_packed_folder}
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -falign-functions=1 -Wl,--entry,DllMain,--no-insert-timestamp
+                        -o ${steam_packed_folder}/steamclient64.dll ${LOADER_SOURCES}/steamclient_valve_stand_in.c ${CMAKE_CURRENT_BINARY_DIR}/libtier0_s64.a -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/steamclient_valve_stand_in.c ${steam_valve_folder}/steamclient64.dll VERBATIM)
+                # A steamclient64.dll of the program's own, in a folder beside it.
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/steam-own/steamclient64.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/steam-own
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector -falign-functions=16 -Wl,--entry,DllMain,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/steam-own/steamclient64.dll ${LOADER_SOURCES}/steamclient_own_stand_in.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/steamclient_own_stand_in.c VERBATIM)
+                # Steam's record of its running process: pid 1 is always there.
+                file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/steam-home/.steam/steam.pid "1\n")
+                file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/steam-packed-home/.steam/steam.pid "1\n")
+                add_custom_target(steam_fixture ALL DEPENDS ${steam_client} ${steam_valve_folder}/steamclient64.dll ${steam_packed_folder}/steamclient64.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/steam-own/steamclient64.dll steamclient_component steamclient_stand_in)
+                add_test(NAME native_steam_bridge COMMAND raven --run-process --execution=native ${steam_client})
+                # The prefix links to a host file the program has no grant for: its path reaches Steam empty. The confinement is what keeps
+                # the runtime from opening that file, so without it (no Landlock, RAVEN_NO_CONFINE=1) the test is skipped.
+                # shortcut: a source tree under a folder the confinement lets the runtime read (/tmp, /opt) fails it; skip there too if a build needs it.
+                add_test(NAME native_steam_bridge_escape COMMAND sh -c "mkdir -p \"$3/drive_c\" && ln -sfn \"$4\" \"$3/drive_c/escape\" || exit 1; out=$(RAVEN_WARM=0 RAVEN_TRACE_CONFINE=1 \"$1\" --run-process --execution=native \"$2\" -- escape 2>&1); echo \"$out\"; case \"$out\" in *\"raven: confined\"*) ;; *\"Native entry returned\"*) exit 77 ;; esac"
+                    escape $<TARGET_FILE:raven> ${steam_client} ${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_escape ${PROJECT_SOURCE_DIR}/CMakeLists.txt)
+                # Steam's client is refused when the bridge started before it or has no room for its jumps.
+                add_test(NAME native_steam_bridge_started_first COMMAND raven --run-process --execution=native ${steam_client} -- started-first)
+                add_test(NAME native_steam_bridge_packed COMMAND raven --run-process --execution=native ${steam_client} -- refused)
+                add_test(NAME native_steam_bridge_own COMMAND raven --run-process --execution=native ${steam_client} -- own)
+                foreach(test native_steam_bridge native_steam_bridge_started_first native_steam_bridge_own native_steam_bridge_escape)
+                    set_tests_properties(${test} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/${test}")
+                endforeach()
+                set_tests_properties(native_steam_bridge_escape PROPERTIES SKIP_RETURN_CODE 77)
+                set_tests_properties(native_steam_bridge_packed PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-packed-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_packed")
+                # A steamclient64.dll the runtime did not put in the prefix (a Windows Steam's) stays as it is, even when Steam's is newer.
+                add_test(NAME native_steam_bridge_foreign COMMAND sh -c "set -e; rm -rf \"$3/drive_c/Program Files (x86)/Steam\" \"$3/steam-client-copy\"; mkdir -p \"$3/drive_c/Program Files (x86)/Steam\"; echo foreign > \"$3/drive_c/Program Files (x86)/Steam/steamclient64.dll\"; touch -d 2000-01-01 \"$3/drive_c/Program Files (x86)/Steam/steamclient64.dll\"; RAVEN_PREFIX=\"$3\" \"$1\" --run-process --execution=native \"$2\" -- foreign | grep -q \"Native entry returned 0 \"; grep -qx foreign \"$3/drive_c/Program Files (x86)/Steam/steamclient64.dll\"; echo PASS: a Steam client of the prefix stays as it is" foreign $<TARGET_FILE:raven> ${steam_client} ${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_foreign)
+                set_tests_properties(native_steam_bridge_foreign PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "PASS: "
+                    ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home")
+                # The runtime refreshes its own copy when Steam's is newer, and takes a copy with Steam's bytes from before its record as its own.
+                add_test(NAME native_steam_bridge_refresh COMMAND sh -c "set -e; R=\"$1\"; E=\"$2\"; P=\"$3\"; H=\"$3.home\"; S=\"$3/drive_c/Program Files (x86)/Steam/steamclient64.dll\"; L=\"$H/.steam/root/legacycompat/steamclient64.dll\"; rm -rf \"$P/drive_c/Program Files (x86)/Steam\" \"$P/steam-client-copy\" \"$H\"; mkdir -p \"$H/.steam/root/legacycompat\"; echo 1 > \"$H/.steam/steam.pid\"; run() { HOME=\"$H\" RAVEN_PREFIX=\"$P\" \"$R\" --run-process --execution=native \"$E\" -- foreign | grep -q \"Native entry returned 0 \"; }; cp \"$4\" \"$L\"; run; cmp \"$4\" \"$S\"; cp \"$5\" \"$L\"; run; cmp \"$5\" \"$S\"; rm \"$P/steam-client-copy\"; touch -d 2000-01-01 \"$S\"; run; cp \"$4\" \"$L\"; run; cmp \"$4\" \"$S\"; echo PASS: the runtime refreshes its own copy" refresh $<TARGET_FILE:raven> ${steam_client} ${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_refresh ${steam_valve_folder}/steamclient64.dll ${steam_packed_folder}/steamclient64.dll)
+                set_tests_properties(native_steam_bridge_refresh PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "PASS: ")
                 # d3dcompiler_47.dll for each width: Raven code on the public headers that hands compiles to the runtime's HLSL compiler
                 # through ravenhost.dll and reads reflection from the container itself.
                 set(d3dcompiler_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3dcompiler)

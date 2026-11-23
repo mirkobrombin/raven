@@ -474,6 +474,11 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		}
 		for (const char *read : {".local/share/fonts", ".fonts", ".config/fontconfig", ".config/pulse", ".icons", ".local/share/icons", ".Xauthority"})
 			allow(ruleset, home / read, read_rights, all);
+		// Steam's Linux client, which the runtime loads for a Steam game's steamclient64.dll, and Steam's record of its running process.
+		allow(ruleset, home / ".steam/sdk64", run_rights, all);
+		allow(ruleset, home / ".steam/steam.pid", read_rights, all);
+		// Steam's own Windows client, which the runtime puts where Proton puts it.
+		allow(ruleset, home / ".steam/root/legacycompat/steamclient64.dll", read_rights, all);
 	}
 	allow(ruleset, environment_path("XAUTHORITY"), read_rights, all);
 	// The host paths the program was granted when it started.

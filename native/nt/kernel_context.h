@@ -156,6 +156,9 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context);
 void register_crypt32_api(ApiRegistry &registry, KernelContext &context);
 void register_bcrypt_api(ApiRegistry &registry, KernelContext &context);
 void register_font_service(ApiRegistry &registry, KernelContext &context);
+// The Linux Steam client behind the guest's steamclient64.dll.
+// Also stands this process for the Windows Steam client in the registry when the program is a Steam game and the host's Steam runs.
+void register_steam_service(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_sandbox_api(ApiRegistry &registry, KernelContext &context);
 // The HLSL compiler behind d3dcompiler_47.dll: requests from the guest component, results read back in parts.
 void register_shader_service(ApiRegistry &registry, KernelContext &context);

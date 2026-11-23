@@ -296,6 +296,9 @@
         "native/guest/raven-shell/winrt.c",
         "native/guest/raven-shell/restricted.c",
         "native/guest/raven-shell/writable_choice.h",
+        "native/guest/raven-steamclient/ravenhost64.def",
+        "native/guest/raven-steamclient/steamclient.c",
+        "native/guest/raven-steamclient/steamclient64.def",
         "native/guest/raven-storage/README.md",
         "native/guest/raven-storage/binding.c",
         "native/guest/raven-storage/container.c",
@@ -823,6 +826,18 @@
       "revision": "3.8.1_build_84",
       "provenance": "Steinberg's pluginterfaces tree from https://github.com/steinbergmedia/vst3_pluginterfaces (MIT; Copyright (c) 2026, Steinberg Media Technologies GmbH), pinned by tag and checksum in scripts/provision-vst3.py, which keeps the tree's LICENSE.txt beside it",
       "boundary": "Interface declarations and the identifier and reference counting helpers of funknown.cpp and coreiids.cpp, compiled into the PE guest program raven-vsthost.exe, the Linux plugin raven-vst.so that runs it, and the programs of their tests."
+      },
+      {
+      "name": "Steam client interface tables",
+      "paths": [
+        "native/guest/raven-steamclient/interfaces.inc",
+        "native/nt/steam_methods.inc"
+      ],
+      "license": "BSD-3-Clause",
+      "review": "reviewed",
+      "revision": "1f089f5610a882c8bfcb4b58a3c86ee88bb4b9f1",
+      "provenance": "Written by scripts/generate-steam-bridge.py from the generated files of Proton's lsteamclient (https://github.com/ValveSoftware/Proton, lsteamclient/, BSD-3-Clause, Copyright (c) 2018-2022 Valve Corporation, LICENSES/Proton.txt): interface version names, the method order of the Windows and Linux vtables, parameter types and the 64-bit layouts of the structures that differ. No Steamworks SDK header is read or copied.",
+      "boundary": "interfaces.inc is compiled into steamclient64.dll, a PE guest component; steam_methods.inc into the Linux host."
     },
     {
       "name": "External build inputs",
