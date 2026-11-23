@@ -97,7 +97,7 @@ int main(int count, char **arguments)
 		if (root.string().starts_with(system) && std::getenv("HOME"))
 			root = std::filesystem::path(std::getenv("HOME")) / ".raven-confine-test";
 	std::filesystem::remove_all(root);
-	for (const auto *folder : {"prefix", "granted", "later", "drafts", "home/.ssh", "dxvk", "vkd3d"})
+	for (const auto *folder : {"prefix", "granted", "later", "drafts", "home/.ssh", "home/.gnupg", "dxvk", "vkd3d"})
 		std::filesystem::create_directories(root / folder);
 	std::ofstream(root / "dxvk/dxgi.dll") << "MZ";
 	std::ofstream(root / "vkd3d/d3d12.dll") << "MZ";
@@ -119,6 +119,22 @@ int main(int count, char **arguments)
 	const int abstract_service = listening("raven-confine-test-" + std::to_string(::getpid()), true, abstract_address, abstract_length);
 	const int file_service = listening((root / "prefix/service").string(), false, file_address, file_length);
 	check(abstract_service >= 0 && file_service >= 0, "the test cannot listen");
+
+	// A cache folder under a folder the program writes, here the prefix, can be a link that an earlier run planted, and so can a link
+	// there that the cache folder leads through: the cache folders then get no rules, and none is made where the link points.
+	std::filesystem::create_directories(root / "home/.config/fontconfig");
+	std::filesystem::create_directory_symlink(root / "home/.config", root / "prefix/cache");
+	std::filesystem::create_directory_symlink(root / "prefix/cache", root / "home/cache");
+	for (const char *planted_cache : {"prefix/cache", "home/cache"})
+		if (const pid_t planted = ::fork(); planted == 0) {
+			::setenv("XDG_CACHE_HOME", (root / planted_cache).c_str(), 1);
+			std::_Exit(raven::confine(root / "prefix") && !opens(root / "home/.config/fontconfig/fonts.conf", O_WRONLY | O_CREAT) &&
+				!std::filesystem::exists(root / "home/.config/raven-roots") ? 0 : 1);
+		} else {
+			int planted_status = 0;
+			::waitpid(planted, &planted_status, 0);
+			check(WIFEXITED(planted_status) && !WEXITSTATUS(planted_status), "the confined runtime writes where a link on the way to its cache folder points");
+		}
 
 	::setenv("RAVEN_PREFIX", (root / "prefix").c_str(), 1);
 	::setenv("RAVEN_CONFINE_TEST_FIRST", std::to_string(::getpid()).c_str(), 1);
@@ -149,7 +165,17 @@ int main(int count, char **arguments)
 	raven::enable_process_requests();
 	// The Direct3D libraries come from the folders RAVEN_D3D_DIRECTORY lists, each of which the confined runtime still reads.
 	::setenv("RAVEN_D3D_DIRECTORY", ((root / "dxvk").string() + ":" + (root / "vkd3d").string()).c_str(), 1);
+	// The person's cache folder, where the graphics drivers keep their shader caches; nvidia is the one the host's programs share.
+	::setenv("XDG_CACHE_HOME", (root / "cache").c_str(), 1);
+	std::filesystem::create_directories(root / "cache/nvidia");
+	// A link someone planted at a cache leaf, to a folder the confinement keeps closed.
+	std::filesystem::create_directory_symlink(root / "home/.gnupg", root / "cache/fontconfig");
+	// XDG_CACHE_HOME holds the caches without HOME too.
+	const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+	::unsetenv("HOME");
 	check(raven::confine(root / "prefix"), "the runtime is not confined");
+	if (!home.empty())
+		::setenv("HOME", home.c_str(), 1);
 	check(raven::confined(), "the runtime does not know it is confined");
 
 	check(!opens(root / "home/.ssh/id") && errno == EACCES, "the confined runtime reads a host file it was not granted");
@@ -161,6 +187,11 @@ int main(int count, char **arguments)
 #ifdef RAVEN_FONT_DIRECTORY
 	check(opens(std::filesystem::path(RAVEN_FONT_DIRECTORY) / "LiberationSans-Regular.ttf"), "the confined runtime cannot read its fonts");
 #endif
+	const char *nvidia_cache = std::getenv("__GL_SHADER_DISK_CACHE_PATH");
+	check(nvidia_cache && nvidia_cache == (root / "cache/raven-nvidia").string() && opens(root / "cache/raven-nvidia/index", O_WRONLY | O_CREAT),
+		"the confined runtime cannot write NVIDIA's shader cache");
+	check(!opens(root / "cache/nvidia/index", O_WRONLY | O_CREAT) && errno == EACCES, "the confined runtime writes the shader cache the host's programs share");
+	check(!opens(root / "cache/fontconfig/key", O_WRONLY | O_CREAT) && errno == EACCES, "the confined runtime writes through a link at a cache leaf");
 
 	// A grant recorded while the program runs reaches it through the broker, which refuses anything else.
 	check(!opens(root / "later/picture.png"), "a folder granted later is open before the grant");

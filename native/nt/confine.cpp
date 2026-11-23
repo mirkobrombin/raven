@@ -364,11 +364,11 @@ void link_for(int socket)
 	}
 }
 
-void allow(int ruleset, const std::filesystem::path &path, uint64_t rights, uint64_t handled)
+void allow(int ruleset, const std::filesystem::path &path, uint64_t rights, uint64_t handled, int flags = 0)
 {
 	if (path.empty())
 		return;
-	const int folder = ::open(path.c_str(), O_PATH | O_CLOEXEC);
+	const int folder = ::open(path.c_str(), O_PATH | O_CLOEXEC | flags);
 	if (folder < 0)
 		return;
 	struct stat status{};
@@ -385,6 +385,23 @@ std::filesystem::path environment_path(const char *name)
 {
 	const char *value = std::getenv(name);
 	return value && *value == '/' ? std::filesystem::path(value) : std::filesystem::path();
+}
+
+// Whether a link that the program puts in one of the `writable` folders could change where `path` leads: a folder on the way there, or on
+// the way of a link met there, lies in one of them by its real path. More links than `links` count as such a way.
+bool replaceable(const std::filesystem::path &path, const std::vector<std::filesystem::path> &writable, int links = 8)
+{
+	std::error_code error;
+	for (auto folder = path; folder != folder.parent_path(); folder = folder.parent_path()) {
+		const auto real = std::filesystem::weakly_canonical(folder, error);
+		for (const auto &open : writable)
+			if (const auto base = std::filesystem::weakly_canonical(open, error); !open.empty() && !base.empty() && within(real, base))
+				return true;
+		if (std::filesystem::is_symlink(std::filesystem::symlink_status(folder, error)) &&
+			(!links || replaceable(folder.parent_path() / std::filesystem::read_symlink(folder, error), writable, links - 1)))
+			return true;
+	}
+	return false;
 }
 
 }
@@ -465,16 +482,28 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 	allow(ruleset, "/tmp", all, all);
 	// From the person's home, only what drawing and sound need: font and shader caches, fonts, cursors, the sound server's cookie.
 	const auto home = environment_path("HOME");
-	if (!home.empty()) {
-		const auto cache = environment_path("XDG_CACHE_HOME").empty() ? home / ".cache" : environment_path("XDG_CACHE_HOME");
-		// raven-roots holds the code signing roots the runtime downloads from Microsoft the first time it checks a signature.
-		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "fontconfig", "raven-roots"}) {
+	// The cache folder is XDG_CACHE_HOME, which needs no HOME, or else ~/.cache.
+	auto cache = environment_path("XDG_CACHE_HOME");
+	if (cache.empty() && !home.empty())
+		cache = home / ".cache";
+	// A folder the program writes could hold a link that an earlier run put on the way to the cache folder, so then the cache folders get
+	// no rules of their own and are not made here: by their real paths they lie in that folder, or wherever the link points.
+	std::vector<std::filesystem::path> writable{prefix, layers_directory(prefix), environment_path("XDG_RUNTIME_DIR"), environment_path("TMPDIR"),
+		"/tmp", "/dev"};
+	for (const auto &grant : sandbox().grants())
+		if (grant.write)
+			writable.push_back(grant.host);
+	// raven-roots holds the code signing roots the runtime downloads from Microsoft the first time it checks a signature.
+	// raven-nvidia holds NVIDIA's shader cache: the one the host's programs share stays closed to the program.
+	// A link at one of these names gets no rule: a program that can write the cache folder could point it at any folder.
+	if (!cache.empty() && !replaceable(cache, writable))
+		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "fontconfig", "raven-roots", "raven-nvidia"}) {
 			std::filesystem::create_directories(cache / kept, error);
-			allow(ruleset, cache / kept, all, all);
+			allow(ruleset, cache / kept, all, all, O_NOFOLLOW | O_DIRECTORY);
 		}
+	if (!home.empty())
 		for (const char *read : {".local/share/fonts", ".fonts", ".config/fontconfig", ".config/pulse", ".icons", ".local/share/icons", ".Xauthority"})
 			allow(ruleset, home / read, read_rights, all);
-	}
 	allow(ruleset, environment_path("XAUTHORITY"), read_rights, all);
 	// The host paths the program was granted when it started.
 	for (const auto &grant : sandbox().grants())
@@ -500,6 +529,9 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		return false;
 	}
 	broker_socket = pair[0];
+	// Set here, after the broker is forked: the host programs the broker starts keep the host's own cache.
+	if (!cache.empty())
+		::setenv("__GL_SHADER_DISK_CACHE_PATH", (cache / "raven-nvidia").c_str(), 1);
 	if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || ::syscall(SYS_landlock_restrict_self, ruleset, 0)) {
 		::close(ruleset);
 		return false;
