@@ -2496,7 +2496,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		if (call[4]) call.store<uint32_t>(call[4], clamp(uint64_t(info.f_blocks) * info.f_frsize / cluster));
 		call.ret(1);
 	});
-	// The volume of an open file, as GetVolumeInformationW and GetDiskFreeSpaceW describe it: one NTFS disk volume without a label.
+	// The volume of an open file, as GetVolumeInformationW and GetDiskFreeSpaceW describe it: an NTFS disk volume without a label.
 	registry.add("NtQueryVolumeInformationFile", 5, [file_of](ApiCall &call) {
 		constexpr uint32_t volume_class = 1, size_class = 3, device_class = 4, attribute_class = 5, full_size_class = 7;
 		constexpr uint32_t invalid_handle = 0xc0000008U, length_mismatch = 0xc0000004U, buffer_overflow = 0x80000005U, invalid_class = 0xc0000003U;
@@ -2530,15 +2530,22 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			std::memcpy(bytes.data() + at, name.data(), name.size() * 2);
 		};
 		switch (kind) {
-		case volume_class:
-			// Creation time, serial number, label length, object support, then the label.
+		case volume_class: {
+			// Creation time, serial number, label length, object support, then the label. The serial is the host device's, as
+			// GetFileInformationByHandle gives it: two host file systems are two volumes, which no hard link joins.
+			struct stat metadata{};
+			if (::fstat(file->descriptor, &metadata)) {
+				finish(0xc0000001U, 0);
+				return;
+			}
 			fixed = 18;
 			put(0, uint64_t(0));
-			put(8, uint32_t(0x52415645));
+			put(8, uint32_t(metadata.st_dev));
 			put(12, uint32_t(0));
 			put(16, uint8_t(0));
 			bytes.resize(fixed);
 			break;
+		}
 		case size_class:
 			fixed = 24;
 			put(0, total);
@@ -2645,7 +2652,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		case 59:
 			fixed = 24;
 			bytes.assign(fixed, 0);
-			put64(bytes, 0, 0x52415645);
+			put64(bytes, 0, uint64_t(metadata.st_dev));
 			put64(bytes, 8, uint64_t(metadata.st_ino));
 			break;
 		default:
