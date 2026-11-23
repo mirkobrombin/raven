@@ -3326,7 +3326,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	vulkan.set_blocking([&threads](std::function<bool()> ready, std::optional<std::chrono::steady_clock::time_point> wake) {
 		HostWait waiting;
 		return threads.block(std::move(ready), wake);
-	}, [&threads] { threads.nudge(); });
+	}, threads.remote_nudge());
 	vulkan.set_called_away([] { return NativeThreads::called_away_beside(); });
 #endif
 	// The block the served stubs of every runtime provider share, and which stub serves which name.

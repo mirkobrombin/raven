@@ -192,7 +192,7 @@ VkResult VulkanBridge::detached_present(VkQueue queue,const std::function<VkResu
 		const std::lock_guard hold(images_lock);
 		++use.presents;
 	}
-	return detached([&] {
+	return detached([&use, this, work] {
 		VkResult status;
 		{
 			const std::lock_guard submitting(use.submission);
@@ -472,7 +472,7 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 	VkDeviceGroupPresentInfoKHR group{VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR};
 	std::vector<uint64_t> id_values;
 	std::vector<uint32_t> masks;
-	const void *chain=nullptr;
+	bool with_ids=false,with_group=false;
 	for (auto *element=static_cast<const VkBaseInStructure *>(info.pNext);element;element=element->pNext) {
 		if (element->sType==VK_STRUCTURE_TYPE_PRESENT_ID_KHR) {
 			const auto &source=*reinterpret_cast<const VkPresentIdKHR *>(element);
@@ -481,21 +481,27 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 				for (const auto place:host_places) id_values.push_back(place<source.swapchainCount ? source.pPresentIds[place] : 0);
 				for (auto &frame:frames) frame.id=frame.place<source.swapchainCount ? source.pPresentIds[frame.place] : 0;
 			}
-			ids.swapchainCount=uint32_t(host_places.size()); ids.pPresentIds=source.pPresentIds ? id_values.data() : nullptr;
-			ids.pNext=chain; chain=&ids;
+			ids.swapchainCount=uint32_t(host_places.size());
+			with_ids=true;
 		} else if (element->sType==VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR) {
 			const auto &source=*reinterpret_cast<const VkDeviceGroupPresentInfoKHR *>(element);
 			if (source.swapchainCount)
 				for (const auto place:host_places) masks.push_back(source.pDeviceMasks[place]);
-			group.swapchainCount=source.swapchainCount ? uint32_t(masks.size()) : 0; group.pDeviceMasks=masks.empty() ? nullptr : masks.data();
+			group.swapchainCount=source.swapchainCount ? uint32_t(masks.size()) : 0;
 			group.mode=source.mode;
-			group.pNext=chain; chain=&group;
+			with_group=true;
 		} else throw std::runtime_error("unsupported structure in the chain of a Vulkan present");
 	}
 	// One batch consumes the present's waits once, including waits shared with host swapchains in the same present.
 	// The host present follows the completed batch without waiting on those binary semaphores a second time.
-	bool presented=false;
-	const auto status=detached_present(queue.handle,[&]() -> VkResult {
+	const auto presented=std::make_shared<bool>(false);
+	const auto status=detached_present(queue.handle,[=,this]() mutable -> VkResult {
+		// The job reads its own copies, and the chain points into them (see VulkanBridge::detached).
+		ids.pPresentIds=id_values.empty() ? nullptr : id_values.data();
+		group.pDeviceMasks=masks.empty() ? nullptr : masks.data();
+		const void *chain=nullptr;
+		if (with_ids) { ids.pNext=chain; chain=&ids; }
+		if (with_group) { group.pNext=chain; chain=&group; }
 		// A presented image is the program's no more: the next acquire may hand it out, once no present is in flight on the queue,
 		// which this one is from here.
 		{
@@ -572,7 +578,7 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 			std::memcpy(destination,source,bytes);
 			target.surface->publish_frame();
 		}
-		presented=true;
+		*presented=true;
 		{
 			const std::lock_guard hold(images_lock);
 			for (const auto &frame:frames)
@@ -594,9 +600,9 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 		return result;
 	});
 	// A present that ran out of memory had no effect: the frames after it may still be shown.
-	if (!presented && (status==VK_ERROR_DEVICE_LOST || status==VK_ERROR_SURFACE_LOST_KHR || status==VK_ERROR_OUT_OF_DATE_KHR))
+	if (!*presented && (status==VK_ERROR_DEVICE_LOST || status==VK_ERROR_SURFACE_LOST_KHR || status==VK_ERROR_OUT_OF_DATE_KHR))
 		for (const auto &frame:frames) end_present_waits(tokens[frame.place],status);
-	if (!presented && info.pResults) std::fill_n(info.pResults,info.swapchainCount,status);
+	if (!*presented && info.pResults) std::fill_n(info.pResults,info.swapchainCount,status);
 	return status;
 }
 
