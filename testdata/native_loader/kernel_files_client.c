@@ -162,6 +162,27 @@ int raven_entry(void)
 	ULONG level_flags=0,level=0;
 	CHECK(42,get_level && set_level && !get_level(file,&level_flags,&level,0,0,0) && GetLastError()==ERROR_NOT_SUPPORTED);
 	CHECK(43,!set_level(0,0,0,file) && GetLastError()==ERROR_NOT_SUPPORTED);
+	// An open file's volume and its drive have one serial number, whichever call asks for it.
+	LONG (WINAPI *query_volume)(HANDLE,ULONG_PTR *,void *,ULONG,ULONG)=(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryVolumeInformationFile");
+	LONG (WINAPI *query_file)(HANDLE,ULONG_PTR *,void *,ULONG,ULONG)=(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationFile");
+	BY_HANDLE_FILE_INFORMATION described;
+	ULONG_PTR status_block[2];
+	ULONGLONG volume[3]={0},identity[3]={0};
+	DWORD by_handle=0;
+	CHECK(66,query_volume && query_file && GetFileInformationByHandle(file,&described));
+	CHECK(67,!query_volume(file,status_block,volume,sizeof(volume),1) && (DWORD)volume[1]==described.dwVolumeSerialNumber);
+	CHECK(68,!query_file(file,status_block,identity,sizeof(identity),59) && (DWORD)identity[0]==described.dwVolumeSerialNumber);
+	CHECK(69,GetVolumeInformationByHandleW(file,0,0,&by_handle,0,0,0,0) && by_handle==described.dwVolumeSerialNumber);
+	WCHAR drive[4]={temp[0],L':',L'\\',0};
+	DWORD by_name=0;
+	CHECK(70,GetVolumeInformationW(drive,0,0,&by_name,0,0,0,0) && by_name==described.dwVolumeSerialNumber);
+	// A file of another host file system (the prefix's sandbox.conf grants it) is on another volume, which every call agrees on.
+	HANDLE other=CreateFileW(L"Z:\\proc\\version",GENERIC_READ,FILE_SHARE_READ,0,OPEN_EXISTING,0,0);
+	BY_HANDLE_FILE_INFORMATION elsewhere;
+	CHECK(71,other!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(other,&elsewhere) && elsewhere.dwVolumeSerialNumber!=described.dwVolumeSerialNumber);
+	CHECK(72,!query_volume(other,status_block,volume,sizeof(volume),1) && (DWORD)volume[1]==elsewhere.dwVolumeSerialNumber &&
+		GetVolumeInformationByHandleW(other,0,0,&by_handle,0,0,0,0) && by_handle==elsewhere.dwVolumeSerialNumber);
+	CloseHandle(other);
 	CloseHandle(file);
 	CHECK(41,DeleteFileW(full));
 

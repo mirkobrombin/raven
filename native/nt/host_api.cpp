@@ -18,6 +18,7 @@
 #include <string_view>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace raven {
@@ -1531,9 +1532,9 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			else call.put_narrow(call[1], to_utf8(text), text.size() + 1);
 			call.ret(text.size());
 		});
-	// A drive's volume: the prefix keeps the files, so every drive reports one NTFS volume. The volume's fields, from the second
-	// argument on, are the same however the volume is named.
-	const auto volume_fields = [](ApiCall &call, bool wide) {
+	// A drive's volume: an NTFS volume whose serial number is the host device's, as GetFileInformationByHandle gives it, so a drive and
+	// an open file on it agree. The other fields, from the second argument on, are the same however the volume is named.
+	const auto volume_fields = [](ApiCall &call, bool wide, uint32_t serial) {
 		const auto put_text = [&](uint64_t address, uint32_t capacity, std::string_view text) {
 			if (!address || !capacity)
 				return;
@@ -1542,7 +1543,7 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		};
 		put_text(call[1], call.u32(2), "");
 		if (call[3])
-			call.store<uint32_t>(call[3], 0x52415645);
+			call.store<uint32_t>(call[3], serial);
 		if (call[4])
 			call.store<uint32_t>(call[4], 255);
 		if (call[5])
@@ -1552,22 +1553,24 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	};
 	for (const bool wide : {true, false})
 		registry.add(wide ? "GetVolumeInformationW" : "GetVolumeInformationA", 8, [&context, volume_fields, wide](ApiCall &call) {
-			if (call[0]) {
-				const auto root = context.paths.resolve(wide ? call.wide(call[0], 260) : widen_ascii(call.narrow(call[0], 260)));
-				if (!root || !root->exists) {
-					call.fail(3);
-					return;
-				}
+			// No root names the current drive's.
+			const auto root = context.paths.resolve(call[0] ? (wide ? call.wide(call[0], 260) : widen_ascii(call.narrow(call[0], 260))) : u"\\");
+			struct stat metadata{};
+			if (!root || !root->exists || ::stat(root->host.c_str(), &metadata)) {
+				call.fail(3);
+				return;
 			}
-			volume_fields(call, wide);
+			volume_fields(call, wide, uint32_t(metadata.st_dev));
 		});
-	// The volume of an open file or directory.
+	// The volume of an open file or directory, its serial the host device's as GetFileInformationByHandle gives it.
 	registry.add("GetVolumeInformationByHandleW", 8, [&objects, volume_fields](ApiCall &call) {
-		if (!objects.object_as<FileObject>(call[0]) && objects.descriptor(call[0]) < 0) {
+		const auto file = objects.object_as<FileObject>(call[0]);
+		struct stat metadata{};
+		if (::fstat(file ? file->descriptor : objects.descriptor(call[0]), &metadata)) {
 			call.fail(6);
 			return;
 		}
-		volume_fields(call, true);
+		volume_fields(call, true, uint32_t(metadata.st_dev));
 	});
 	// DPI awareness contexts are the pseudo handles -1 to -5; the process is system DPI aware at 96 dots per inch.
 	const auto awareness_of = [](uint64_t context) -> int32_t {
