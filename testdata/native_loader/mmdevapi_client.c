@@ -134,18 +134,50 @@ int raven_entry(void)
 	/* A single block leaves room in the buffer as it plays, not only once it has played. */
 	IAudioClient *playing = activate(device);
 	IAudioRenderClient *writer = NULL;
+	IAudioClock *clock = NULL;
 	UINT32 frames = 0, before = 0, after = 0;
+	UINT64 rate = 0, heard = 0;
 	if (!playing || FAILED(IAudioClient_Initialize(playing, AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, &stereo, NULL)) ||
-		FAILED(IAudioClient_GetService(playing, &IID_IAudioRenderClient, (void **)&writer)) || FAILED(IAudioClient_GetBufferSize(playing, &frames)))
+		FAILED(IAudioClient_GetService(playing, &IID_IAudioRenderClient, (void **)&writer)) || FAILED(IAudioClient_GetBufferSize(playing, &frames)) ||
+		FAILED(IAudioClient_GetService(playing, &IID_IAudioClock, (void **)&clock)) || FAILED(IAudioClock_GetFrequency(clock, &rate)))
 		return 80;
 	if (FAILED(IAudioRenderClient_GetBuffer(writer, frames, &data)) || FAILED(IAudioRenderClient_ReleaseBuffer(writer, frames, AUDCLNT_BUFFERFLAGS_SILENT)) ||
 		FAILED(IAudioClient_GetCurrentPadding(playing, &before)) || FAILED(IAudioClient_Start(playing)))
 		return 81;
-	Sleep(200);
-	if (FAILED(IAudioClient_GetCurrentPadding(playing, &after)) || !after || after >= before)
+	/* Up to 2 s for the speaker to play a period, 10 ms by the clock. */
+	for (int wait = 0; wait < 200 && SUCCEEDED(IAudioClock_GetPosition(clock, &heard, NULL)) && heard < rate / 100; ++wait)
+		Sleep(10);
+	/* That period and the engine's read-ahead of three periods left the buffer. */
+	if (FAILED(IAudioClient_GetCurrentPadding(playing, &after)) || after > before - 4 * 480)
 		return 82;
 	IAudioClient_Stop(playing);
+	IAudioClock_Release(clock);
 	IAudioRenderClient_Release(writer);
 	IAudioClient_Release(playing);
+
+	/* A program that keeps a period or two written, as XAudio2 does: nothing is read before the start, and once the stream runs Raven's
+	 * engine has read three periods ahead of the speaker (on Windows the first period is read at the next device period), so a full buffer
+	 * has room for a period at once; the last frame stays unread until it is heard. */
+	IAudioClient *ahead = activate(device);
+	UINT32 room = 0, held = 0;
+	if (!ahead || FAILED(IAudioClient_Initialize(ahead, AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, &stereo, NULL)) ||
+		FAILED(IAudioClient_GetService(ahead, &IID_IAudioRenderClient, (void **)&writer)) || FAILED(IAudioClient_GetBufferSize(ahead, &room)))
+		return 83;
+	if (FAILED(IAudioRenderClient_GetBuffer(writer, room, &data)) || FAILED(IAudioRenderClient_ReleaseBuffer(writer, room, AUDCLNT_BUFFERFLAGS_SILENT)) ||
+		FAILED(IAudioClient_GetCurrentPadding(ahead, &held)) || held != room)
+		return 84;
+	if (FAILED(IAudioClient_Start(ahead)) || FAILED(IAudioClient_GetCurrentPadding(ahead, &held)) || held > 1 ||
+		FAILED(IAudioRenderClient_GetBuffer(writer, room / 2, &data)) || FAILED(IAudioRenderClient_ReleaseBuffer(writer, room / 2, AUDCLNT_BUFFERFLAGS_SILENT)))
+		return 85;
+	/* A reset forgets what was read: nothing is held, and no more than the buffer can be asked for. */
+	if (FAILED(IAudioClient_Stop(ahead)) || FAILED(IAudioClient_Reset(ahead)) || FAILED(IAudioClient_GetCurrentPadding(ahead, &held)) || held ||
+		IAudioRenderClient_GetBuffer(writer, room + 1, &data) != AUDCLNT_E_BUFFER_TOO_LARGE)
+		return 86;
+	/* The padding after a Stop is the same whether or not the program asked for it while the stream ran. */
+	if (FAILED(IAudioRenderClient_GetBuffer(writer, room, &data)) || FAILED(IAudioRenderClient_ReleaseBuffer(writer, room, AUDCLNT_BUFFERFLAGS_SILENT)) ||
+		FAILED(IAudioClient_Start(ahead)) || FAILED(IAudioClient_Stop(ahead)) || FAILED(IAudioClient_GetCurrentPadding(ahead, &held)) || held > 1)
+		return 87;
+	IAudioRenderClient_Release(writer);
+	IAudioClient_Release(ahead);
 	return 0;
 }

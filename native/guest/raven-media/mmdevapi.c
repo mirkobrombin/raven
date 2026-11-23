@@ -619,7 +619,7 @@ struct stream {
 	WAVEFORMATEX *format;
 	int kind;
 	UINT32 frames, pending, generation;
-	UINT64 written, played, speaker;
+	UINT64 written, played, speaker, read;
 	DWORD last_sample;
 	BYTE *staging;
 	struct block *blocks;
@@ -671,6 +671,25 @@ static UINT64 stream_taken(struct stream *self)
 	if (self->speaker > self->written)
 		self->speaker = self->written;
 	return self->speaker > self->played ? self->speaker : self->played;
+}
+
+/* The frames the program has written that the engine has not read yet. While the stream runs, the engine reads three periods ahead of
+ * the speaker: the sound server holds them, so its own cycle, which differs from the program's period, does not find it short when the
+ * program keeps only a period or two written, as XAudio2 does. The last frame stays unread until it is heard, so a padding of 0 still
+ * means everything played. What was read stays read. The clock still follows the speaker.
+ * shortcut: a Stop pauses with up to three periods read but not heard; they play after the next Start, or a Reset drops them. Let a Stop
+ * play them out first when a program needs that. */
+static UINT32 stream_padding(struct stream *self)
+{
+	const UINT64 heard = stream_taken(self);
+	UINT64 read = heard;
+	if (self->started)
+		read += 3 * (UINT64)PERIOD * self->format->nSamplesPerSec / 10000000;
+	if (read >= self->written)
+		read = heard >= self->written ? self->written : self->written - 1;
+	if (read > self->read)
+		self->read = read;
+	return (UINT32)(self->written - self->read);
 }
 
 /* While the stream lives: buffers that played are freed, and a stream driven by an event is told every period that it may write. */
@@ -916,7 +935,7 @@ static HRESULT WINAPI client_padding(IAudioClient3 *iface, UINT32 *padding)
 	if (!self->initialized)
 		return E_NOT_INITIALIZED;
 	EnterCriticalSection(&self->lock);
-	*padding = self->input ? capture_ready(self) : (UINT32)(self->written - stream_taken(self));
+	*padding = self->input ? capture_ready(self) : stream_padding(self);
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
@@ -1000,6 +1019,9 @@ static HRESULT WINAPI client_stop(IAudioClient3 *iface)
 	else if (!self->started)
 		result = S_FALSE;
 	else {
+		/* What the engine read ahead while the stream ran stays read. */
+		if (!self->input)
+			stream_padding(self);
 		self->started = FALSE;
 		InterlockedDecrement(&streams_started);
 		if (self->input)
@@ -1034,7 +1056,7 @@ static HRESULT WINAPI client_reset(IAudioClient3 *iface)
 		++self->generation;
 		waveOutReset(self->wave);
 		waveOutPause(self->wave);
-		self->written = self->played = self->speaker = 0;
+		self->written = self->played = self->speaker = self->read = 0;
 		self->last_sample = 0;
 	}
 	LeaveCriticalSection(&self->lock);
@@ -1175,7 +1197,7 @@ static HRESULT WINAPI render_buffer(IAudioRenderClient *iface, UINT32 frames, BY
 	stream_reap(self);
 	if (self->pending)
 		result = E_OUT_OF_ORDER;
-	else if (frames > self->frames - (UINT32)(self->written - stream_taken(self)))
+	else if (frames > self->frames - stream_padding(self))
 		result = E_BUFFER_TOO_LARGE;
 	else if (frames) {
 		self->pending = frames;
