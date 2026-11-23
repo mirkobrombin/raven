@@ -75,6 +75,89 @@ static int network_off(void)
 	return 0;
 }
 
+// Whether two names are one file with `links` names.
+static BOOL same_file(const WCHAR *first, const WCHAR *second, DWORD links)
+{
+	BY_HANDLE_FILE_INFORMATION one, two;
+	HANDLE a = CreateFileW(first, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	HANDLE b = CreateFileW(second, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	const BOOL same = GetFileInformationByHandle(a, &one) && GetFileInformationByHandle(b, &two) && one.nNumberOfLinks == links &&
+		two.nNumberOfLinks == links && one.nFileIndexLow == two.nFileIndexLow && one.nFileIndexHigh == two.nFileIndexHigh;
+	CloseHandle(a);
+	CloseHandle(b);
+	return same;
+}
+
+// Run in a prefix whose sandbox.conf grants folders beside the program's folder: sandbox-read for reading only, links-staging and
+// links-game for writing to this program alone, links-shared for writing to every program. A hard link joins two places the program may
+// write, its own folder outside the prefix and two separate grants among them, and never gives a file it may only read a second name, nor
+// a file of this program's own grants one that every program may write. A host file gets no name in the prefix, which would outlast its
+// grant.
+static int hard_links(void)
+{
+#ifdef _WIN64
+	static const WCHAR first_name[] = L"raven-link-a64.txt", second_name[] = L"raven-link-b64.txt", third_name[] = L"raven-link-c64.txt",
+		staged_name[] = L"links-staging\\mod64.txt", deployed_name[] = L"links-game\\mod64.txt", shared_name[] = L"links-shared\\mod64.txt";
+#else
+	static const WCHAR first_name[] = L"raven-link-a32.txt", second_name[] = L"raven-link-b32.txt", third_name[] = L"raven-link-c32.txt",
+		staged_name[] = L"links-staging\\mod32.txt", deployed_name[] = L"links-game\\mod32.txt", shared_name[] = L"links-shared\\mod32.txt";
+#endif
+	static WCHAR first[MAX_PATH + 32], second[MAX_PATH + 32], third[MAX_PATH + 32], read_only[MAX_PATH + 32], staged[MAX_PATH + 32],
+		deployed[MAX_PATH + 32], shared[MAX_PATH + 32];
+	DWORD length = GetModuleFileNameW(NULL, first, MAX_PATH);
+	while (length && first[length - 1] != L'\\')
+		--length;
+	if (!length) return 50;
+	DWORD parent = length - 1;
+	while (parent && first[parent - 1] != L'\\')
+		--parent;
+	if (!parent) return 50;
+	for (DWORD at = 0; at < length; ++at)
+		second[at] = third[at] = first[at];
+	for (DWORD at = 0; at < parent; ++at)
+		read_only[at] = staged[at] = deployed[at] = shared[at] = first[at];
+	for (int at = 0; (first[length + at] = first_name[at]); ++at) {}
+	for (int at = 0; (second[length + at] = second_name[at]); ++at) {}
+	for (int at = 0; (third[length + at] = third_name[at]); ++at) {}
+	static const WCHAR kept[] = L"sandbox-read\\kept.txt";
+	for (int at = 0; (read_only[parent + at] = kept[at]); ++at) {}
+	for (int at = 0; (staged[parent + at] = staged_name[at]); ++at) {}
+	for (int at = 0; (deployed[parent + at] = deployed_name[at]); ++at) {}
+	for (int at = 0; (shared[parent + at] = shared_name[at]); ++at) {}
+
+	DeleteFileW(second);
+	DeleteFileW(third);
+	DeleteFileW(deployed);
+	DeleteFileW(shared);
+	HANDLE file = CreateFileW(first, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE) return 51;
+	CloseHandle(file);
+	if (!CreateHardLinkW(second, first, NULL)) return 52;
+	if (!same_file(first, second, 2)) return 53;
+	if (GetFileAttributesW(read_only) == INVALID_FILE_ATTRIBUTES) return 54;
+	if (CreateHardLinkW(third, read_only, NULL) || GetLastError() != ERROR_ACCESS_DENIED) return 55;
+	// A file of the prefix gets a second name in the program's folder; a file of that folder gets none in the prefix.
+	file = CreateFileW(L"C:\\raven-prefix-link.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE) return 56;
+	CloseHandle(file);
+	if (!CreateHardLinkW(third, L"C:\\raven-prefix-link.txt", NULL) || !same_file(third, L"C:\\raven-prefix-link.txt", 2)) return 58;
+	if (CreateHardLinkW(L"C:\\raven-host-link.txt", first, NULL) || GetLastError() != ERROR_NOT_SAME_DEVICE) return 59;
+	// A mod manager deploys a staged file into the game's folder, both granted to it alone; the file gets no name in the folder every
+	// program may write, which this program may write too. The test finds that refusal in sandbox.log.
+	file = CreateFileW(staged, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE) return 60;
+	CloseHandle(file);
+	if (!CreateHardLinkW(deployed, staged, NULL) || !same_file(staged, deployed, 2)) return 61;
+	file = CreateFileW(shared, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE || !CloseHandle(file) || !DeleteFileW(shared)) return 64;
+	if (CreateHardLinkW(shared, staged, NULL) || GetLastError() != ERROR_ACCESS_DENIED) return 62;
+	// Nor does a prefix file the program does not own (the runtime's): the new name would join the copy in the program's layer.
+	if (CreateHardLinkW(shared, L"C:\\Windows\\regedit.exe", NULL) || GetLastError() != ERROR_ACCESS_DENIED) return 65;
+	if (!DeleteFileW(deployed) || !DeleteFileW(staged)) return 63;
+	if (!DeleteFileW(third) || !DeleteFileW(L"C:\\raven-prefix-link.txt") || !DeleteFileW(second) || !DeleteFileW(first)) return 57;
+	return 0;
+}
+
 // Opens the document and waits up to `tenths` tenths of a second for the note of the program registered for its kind; from the desktop,
 // through rundll32 shell32.dll,ShellExec_RunDLL as the desktop's entry for a kind of address runs it.
 static int open_document(const WCHAR *target, BOOL from_desktop, int tenths)
@@ -155,6 +238,8 @@ int raven_entry(void)
 		ExitProcess(linux_open());
 	if (contains(GetCommandLineW(), L" network-off"))
 		return network_off();
+	if (contains(GetCommandLineW(), L" hard-links"))
+		return hard_links();
 
 	HANDLE file = CreateFileW(L"Z:\\etc\\passwd", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
 	if (file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED) return 1;

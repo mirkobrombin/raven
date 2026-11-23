@@ -444,6 +444,15 @@ Sandbox::Access Sandbox::access(const std::filesystem::path &host) const
 	return result;
 }
 
+bool Sandbox::shared(const std::filesystem::path &host) const
+{
+	refresh();
+	const auto path = real(host);
+	std::lock_guard guard(configuration_lock());
+	return std::any_of(configured.begin(), configured.end(),
+		[&](const Grant &grant) { return grant.write && grant.program.empty() && within(path, grant.host); });
+}
+
 void Sandbox::refuse(const std::filesystem::path &host, std::string_view operation) const
 {
 	if (directory.empty())
