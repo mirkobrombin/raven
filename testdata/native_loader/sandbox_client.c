@@ -50,6 +50,40 @@ static int linux_open(void)
 	return buffer[0] == 'r' && buffer[1] == 'o' && buffer[2] == 'o' && buffer[3] == 't' ? 99 : 0;
 }
 
+// Whether ReadDirectoryChangesW is refused on a folder opened with `access`, or the folder does not open: a handle without the right to list
+// the folder, or a folder the program only passes through, cannot watch it.
+static BOOL watch_refused(const WCHAR *path, DWORD access)
+{
+	HANDLE folder = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+	if (folder == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;
+	BYTE changes[256];
+	OVERLAPPED overlapped = {0};
+	overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	const BOOL refused = !ReadDirectoryChangesW(folder, changes, sizeof(changes), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, NULL, &overlapped, NULL) &&
+		GetLastError() == ERROR_ACCESS_DENIED;
+	CloseHandle(folder);
+	CloseHandle(overlapped.hEvent);
+	return refused;
+}
+
+// A program started by another one opens the host drive's root, a folder it only passes through, for its attributes, as a stat of it does.
+static int folder_handle(void)
+{
+	HANDLE folder = CreateFileW(L"Z:\\", FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (folder == INVALID_HANDLE_VALUE) return 60;
+	BY_HANDLE_FILE_INFORMATION information;
+	const BOOL described = GetFileInformationByHandle(folder, &information) && (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+	CloseHandle(folder);
+	if (!described) return 61;
+	if (!watch_refused(L"Z:\\", FILE_READ_ATTRIBUTES) || !watch_refused(L"Z:\\", FILE_LIST_DIRECTORY) || !watch_refused(L"C:\\", FILE_READ_ATTRIBUTES))
+		return 62;
+	HANDLE notification = FindFirstChangeNotificationW(L"Z:\\", FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
+	if (notification != INVALID_HANDLE_VALUE) FindCloseChangeNotification(notification);
+	return notification == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED ? 0 : 64;
+}
+
 // Run in a prefix whose sandbox.conf says "network off": nothing leaves the computer, while the computer itself still answers.
 static int network_off(void)
 {
@@ -153,6 +187,19 @@ int raven_entry(void)
 	}
 	if (contains(GetCommandLineW(), L" linux-open"))
 		ExitProcess(linux_open());
+	if (contains(GetCommandLineW(), L" folder-handle")) {
+		// Here the root opens as a path alone, which cannot change it: a right to write its attributes is refused at the open.
+		HANDLE writer = CreateFileW(L"Z:\\", FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		if (writer != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED) ExitProcess(63);
+		// MAXIMUM_ALLOWED gets the root's metadata alone, which cannot watch it.
+		HANDLE most = CreateFileW(L"Z:\\", MAXIMUM_ALLOWED, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		if (most == INVALID_HANDLE_VALUE) ExitProcess(65);
+		CloseHandle(most);
+		if (!watch_refused(L"Z:\\", MAXIMUM_ALLOWED)) ExitProcess(66);
+		ExitProcess(folder_handle());
+	}
 	if (contains(GetCommandLineW(), L" network-off"))
 		return network_off();
 
@@ -225,5 +272,18 @@ int raven_entry(void)
 	if (WaitForSingleObject(child.hProcess, 20000) != WAIT_OBJECT_0) return 14;
 	DWORD code = 0;
 	if (!GetExitCodeProcess(child.hProcess, &code) || code == 99) return 15;
+
+	// The root opens for its attributes here, and in a program this one starts, whose runtime is confined inside this one's.
+	if (folder_handle()) return 21;
+	at = 0;
+	line[at++] = L'"';
+	for (const WCHAR *c = program; *c; ++c)
+		line[at++] = *c;
+	for (const WCHAR *c = L"\" folder-handle"; *c; ++c)
+		line[at++] = *c;
+	line[at] = 0;
+	if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child)) return 22;
+	if (WaitForSingleObject(child.hProcess, 20000) != WAIT_OBJECT_0) return 23;
+	if (!GetExitCodeProcess(child.hProcess, &code) || code) return 24;
 	return 0;
 }
