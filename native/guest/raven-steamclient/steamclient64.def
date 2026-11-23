@@ -1,0 +1,14 @@
+LIBRARY raven-steamclient.dll
+EXPORTS
+	Breakpad_SteamMiniDumpInit
+	Breakpad_SteamSetAppID
+	Breakpad_SteamSetSteamID
+	Breakpad_SteamWriteMiniDumpSetComment
+	Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId
+	CreateInterface
+	Steam_BGetCallback
+	Steam_FreeLastCallback
+	Steam_GetAPICallResult
+	Steam_IsKnownInterface
+	Steam_NotifyMissingInterface
+	Steam_ReleaseThreadLocalMemory

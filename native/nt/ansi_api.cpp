@@ -113,6 +113,7 @@ const Adapter adapters[] = {
 	{"OpenSemaphoreA", {2}},
 	{"SearchPathA", {0, 1, 2}, 4, 3, 5},
 	{"GetModuleHandleExA", {1}, -1, -1, -1, -1, 0, 4},
+	{"ShellExecuteA", {1, 2, 3, 4}},
 };
 
 // Guest scratch that is released when the call returns.

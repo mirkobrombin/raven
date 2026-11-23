@@ -1,0 +1,11 @@
+LIBRARY ravenhost.dll
+EXPORTS
+	RavenSteamCreateInterface
+	RavenSteamCall
+	RavenSteamGetCallback
+	RavenSteamCallbackData
+	RavenSteamFreeLastCallback
+	RavenSteamGetAPICallResult
+	RavenSteamReleaseThreadLocalMemory
+	RavenSteamIsKnownInterface
+	RavenSteamNotifyMissingInterface

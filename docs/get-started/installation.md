@@ -17,6 +17,8 @@ There are two ways to get Raven: the **nightly build**, ready to run, or a build
 
 **The kernel.** Raven runs best on Linux 5.11 or later, which has Syscall User Dispatch: the program's system calls then reach Raven without a debugger in between. On older kernels Raven falls back to supervising the program with `ptrace`, which works but is slower. Linux 6.14 adds `/dev/ntsync`, which Raven uses for Windows' waits when it is there, and Landlock (5.13) lets Raven confine itself; neither is required. See [Execution](/docs/how-it-works/execution/).
 
+**Steam games.** Raven puts a Steam game's app ID in its own environment when it loads Steam's client, while its other threads run. glibc 2.41 and later make this safe: they keep each old copy of the environment for the threads that read it (glibc commit `7a61e7f557a9`). On glibc 2.34 to 2.40, a Steam game can crash at its first Steam call, but this is rare.
+
 ## The nightly build
 
 Each night the latest green `main` is published as [the `nightly` release](https://github.com/mirkobrombin/raven/releases/tag/nightly).
