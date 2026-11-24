@@ -2253,7 +2253,12 @@ void NativeWindows::activate(uint64_t handle)
 							if (const auto *record=std::as_const(objects).window(top); record && record->thread==thread && !record->message_only)
 								notify(top,0x1c,gaining,gaining ? previous_thread : next_thread);
 					}
-				if (handle) { raise_active(handle); notify(handle,0x86,1,previous); notify(handle,6,1,previous); }
+				if (handle) {
+					raise_active(handle); notify(handle,0x86,1,previous);
+					// The high word of WM_ACTIVATE tells a minimized window, which DefWindowProc gives no focus.
+					const auto *record=std::as_const(objects).window(handle);
+					notify(handle,6,1 | (record && (record->style & 0x20000000U) ? 0x10000U : 0U),previous);
+				}
 				activating=false;
 			} catch (...) { activating=false; has_queued_activation=false; throw; }
 		}
@@ -2722,6 +2727,19 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			auto *window=objects.window(handle);window->visible=true;objects.update_window_dcs(child ? window->parent : handle);
 			if (objects.window_visible(handle)) present(handle);
 			if (!objects.invalidate(handle,{0,0,window->width,window->height},true)) throw uint32_t(8);
+			// A top-level window made visible at creation is shown as ShowWindow(SW_SHOW) shows it: active, with the keyboard. A focus
+			// that the WM_ACTIVATE handler put on a control stays there; a handler that set none leaves it to the window, as in Wine,
+			// unless it disabled the window or the window is minimized. A disabled window cannot be activated. WM_CREATE may have moved
+			// it under a parent.
+			// shortcut: only while no window of the program is active; a later one would leave the keyboard nowhere when it closes, as the
+			// activation goes back only to an owner. Upgrade with a successor that falls back to the topmost window, as Windows does.
+			if (!window->parent && !window->message_only && !(window->style & 0x08000000U) && !(window->ex_style & 0x08000000U) && !active) {
+				activate(handle);
+				const auto *activated=std::as_const(objects).window(handle);
+				if (activated && !(activated->style & 0x28000000U) && active==handle && (!focus || objects.window_root(focus)!=handle))
+					set_focus(handle);
+				if (!std::as_const(objects).window(handle)) return 0;
+			}
 		}
 		return handle;
 	} catch (...) {

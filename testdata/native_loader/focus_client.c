@@ -9,6 +9,10 @@ static unsigned count;
  * it announces was activated. */
 static unsigned app[2][2];
 static int app_wrong;
+/* A window created while keeping is set makes a control in WM_CREATE and puts the focus on it in WM_ACTIVATE, without DefWindowProc.
+ * While swallowing is set, WM_ACTIVATE returns 0 without DefWindowProc; set to 2, it disables the window first. */
+static int keeping,swallowing;
+static HWND kept;
 __declspec(dllexport) volatile unsigned phase;
 
 static char tag(HWND window)
@@ -31,6 +35,12 @@ static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wparam,LPARAM 
 		events[count++]=event; events[count++]=tag(GetFocus()); events[count++]=tag(GetActiveWindow());
 		events[count++]=tag(event=='A' || event=='B' ? (HWND)wparam : event=='E' ? window : (HWND)lparam);
 	}
+	if (message==WM_CREATE && keeping) {
+		keeping=0;
+		kept=CreateWindowExW(0,L"RavenFocusContract",L"kept",WS_CHILD|WS_VISIBLE,0,0,8,8,window,NULL,GetModuleHandleW(NULL),NULL);
+	}
+	if (message==WM_ACTIVATE && LOWORD(wparam) && kept && GetParent(kept)==window) { SetFocus(kept); return 0; }
+	if (message==WM_ACTIVATE && LOWORD(wparam) && swallowing) { if (swallowing>1) EnableWindow(window,FALSE); return 0; }
 	return DefWindowProcW(window,message,wparam,lparam);
 }
 
@@ -65,6 +75,37 @@ int raven_entry(void)
 	if (SetFocus(first) || GetLastError()!=ERROR_INVALID_WINDOW_HANDLE || GetFocus() || GetActiveWindow()) return 13;
 	SetLastError(0);
 	if (GetClientRect(first,&rect) || GetLastError()!=ERROR_INVALID_WINDOW_HANDLE) return 14;
+	/* A window made visible at creation that never activates, or that is disabled, leaves the activation and the keyboard where they
+	 * are, here nowhere. The first top-level window made visible at creation is shown as ShowWindow(SW_SHOW) shows it: active, with
+	 * the keyboard. */
+	HWND passive=CreateWindowExW(WS_EX_NOACTIVATE,MAKEINTATOM(atom),L"passive",WS_POPUP|WS_VISIBLE,0,0,32,32,NULL,NULL,instance,NULL);
+	if (!passive || GetFocus() || GetActiveWindow()) return 19;
+	HWND disabled=CreateWindowExW(0,MAKEINTATOM(atom),L"disabled",WS_POPUP|WS_VISIBLE|WS_DISABLED,0,0,32,32,NULL,NULL,instance,NULL);
+	if (!disabled || GetFocus() || GetActiveWindow()) return 22;
+	HWND shown=CreateWindowExW(0,MAKEINTATOM(atom),L"shown",WS_POPUP|WS_VISIBLE,0,0,32,32,NULL,NULL,instance,NULL);
+	if (!shown || GetFocus()!=shown || GetActiveWindow()!=shown) return 20;
+	if (!DestroyWindow(passive) || !DestroyWindow(disabled) || !DestroyWindow(shown)) return 21;
+	/* The focus that the WM_ACTIVATE handler gave a control stays there. */
+	keeping=1;
+	HWND keeper=CreateWindowExW(0,MAKEINTATOM(atom),L"keeper",WS_POPUP|WS_VISIBLE,0,0,32,32,NULL,NULL,instance,NULL);
+	if (!keeper || !kept || GetActiveWindow()!=keeper || GetFocus()!=kept) return 23;
+	if (!DestroyWindow(keeper)) return 24;
+	/* A WM_ACTIVATE handler that sets no focus does not leave the keyboard nowhere: the window takes it. */
+	swallowing=1;
+	HWND quiet=CreateWindowExW(0,MAKEINTATOM(atom),L"quiet",WS_POPUP|WS_VISIBLE,0,0,32,32,NULL,NULL,instance,NULL);
+	swallowing=0;
+	if (!quiet || GetActiveWindow()!=quiet || GetFocus()!=quiet) return 25;
+	if (!DestroyWindow(quiet)) return 26;
+	/* Unless the handler disabled the window: a disabled window cannot have the keyboard. */
+	swallowing=2;
+	HWND numb=CreateWindowExW(0,MAKEINTATOM(atom),L"numb",WS_POPUP|WS_VISIBLE,0,0,32,32,NULL,NULL,instance,NULL);
+	swallowing=0;
+	if (!numb || GetFocus()) return 27;
+	if (!DestroyWindow(numb)) return 28;
+	/* Nor a window created minimized: it is activated without the keyboard. */
+	HWND iconic=CreateWindowExW(0,MAKEINTATOM(atom),L"iconic",WS_POPUP|WS_VISIBLE|WS_MINIMIZE,0,0,32,32,NULL,NULL,instance,NULL);
+	if (!iconic || GetFocus()) return 29;
+	if (!DestroyWindow(iconic)) return 30;
 	if (!UnregisterClassW(MAKEINTATOM(atom),instance)) return 15;
 	if (app_wrong) return 18;
 	phase=1;
