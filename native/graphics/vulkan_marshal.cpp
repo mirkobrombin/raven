@@ -213,8 +213,28 @@ void Marshal::forget(uint64_t token_value)
 	bridge.pools.erase(token_value);
 }
 
+// A call reads its structures field by field, and the kernel copies each read of guest memory the runtime does not map: a page is read
+// once for the whole call. What the call itself writes there is written to the copy too.
 void Marshal::read_into(uint64_t address, void *target, size_t size) const
 {
+	constexpr uint64_t page_size = 4096;
+	const uint64_t page = address & ~(page_size - 1);
+	if (size && size <= page_size - (address - page)) {
+		auto found = std::find_if(pages.begin(), pages.end(), [page](const auto &entry) { return entry.first == page; });
+		// At most 128 KiB a call.
+		if (found == pages.end() && pages.size() < 32) {
+			std::vector<uint8_t> bytes;
+			try {
+				bytes = process.read_memory(page, page_size);
+			} catch (const std::runtime_error &) {
+			}
+			found = pages.emplace(pages.end(), page, std::move(bytes));
+		}
+		if (found != pages.end() && !found->second.empty()) {
+			std::memcpy(target, found->second.data() + (address - page), size);
+			return;
+		}
+	}
 	const auto bytes = process.read_memory(address, size);
 	std::memcpy(target, bytes.data(), size);
 }
@@ -222,6 +242,11 @@ void Marshal::read_into(uint64_t address, void *target, size_t size) const
 void Marshal::write(uint64_t address, const void *source, size_t size) const
 {
 	process.write_memory(address, std::span<const uint8_t>(static_cast<const uint8_t *>(source), size));
+	for (auto &[page, bytes] : pages)
+		if (!bytes.empty() && address < page + bytes.size() && page < address + size) {
+			const uint64_t from = std::max(address, page), to = std::min(address + size, page + bytes.size());
+			std::memcpy(bytes.data() + (from - page), static_cast<const uint8_t *>(source) + (from - address), to - from);
+		}
 }
 
 void Marshal::check_writable(uint64_t address, size_t size) const
@@ -233,7 +258,7 @@ std::string Marshal::read_string(uint64_t address) const
 {
 	std::string result;
 	for (size_t index = 0; index < 4096; ++index) {
-		const auto byte = process.read_memory(address + index, 1)[0];
+		const auto byte = load<uint8_t>(address + index);
 		if (!byte)
 			return result;
 		result.push_back(static_cast<char>(byte));
