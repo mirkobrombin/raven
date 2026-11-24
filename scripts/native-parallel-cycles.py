@@ -10,7 +10,8 @@ the median of --runs runs that is bounded; the other checks hold for every run. 
 count, not a share, since the times it must (the process's first look, the first after a window appears) do not grow with the run.
 --unlocked names calls the turn must answer without the desktop lock, as they reach no window or drawing, in every run; each has to
 reach the turn in one run at least. --requires names a device the checks need, without which they are skipped (exit 77): the guest
-answers some calls itself only on the kernel's ntsync objects."""
+answers some calls itself only on the kernel's ntsync objects. --copies names calls with the kernel copies of guest memory each may make
+at most, as NAME:MOST."""
 
 import argparse
 import os
@@ -28,18 +29,21 @@ def run(args):
         raise SystemExit(f"the program failed: exit {result.returncode}\n{output}")
     rows = []
     for match in re.finditer(r"^cycles:\s+(\S+)\s+(\d+) calls\s+(\d+) beside\s+boundary\s+(\d+)\s+turn\s+(\d+)\s+service\s+(\d+)"
-                             r"\s+return\s+\d+\s+lock\s+(\d+).*\swhole\s+(\d+)\s+desktop\s+(\d+)$", output, re.M):
-        rows.append((int(match[5]), match[1], int(match[2]), int(match[3]), int(match[6]), int(match[7]), int(match[8]), int(match[9])))
+                             r"\s+return\s+\d+\s+lock\s+(\d+)\s+copies\s+(\d+).*\swhole\s+(\d+)\s+desktop\s+(\d+)$", output, re.M):
+        rows.append((int(match[5]), match[1], int(match[2]), int(match[3]), int(match[6]), int(match[7]), int(match[9]), int(match[10]),
+                     int(match[8])))
     if not rows:
         raise SystemExit(f"no calls reported\n{output}")
-    for turn, name, calls, beside, service, locked, whole, desktop in sorted(rows, reverse=True):
-        print(f"{name}: {calls} calls, {beside} beside, turn {turn}, service {service}, lock {locked}, whole {whole}, desktop {desktop}")
-    reached, beside, whole, desktop = {}, {}, {}, {}
-    for _, name, calls, answered, _, _, taken, held in rows:
+    for turn, name, calls, beside, service, locked, whole, desktop, copied in sorted(rows, reverse=True):
+        print(f"{name}: {calls} calls, {beside} beside, turn {turn}, service {service}, lock {locked}, whole {whole}, desktop {desktop}, "
+              f"copies {copied}")
+    reached, beside, whole, desktop, copies = {}, {}, {}, {}, {}
+    for _, name, calls, answered, _, _, taken, held, copied in rows:
         reached[name] = reached.get(name, 0) + calls
         beside[name] = beside.get(name, 0) + answered
         whole[name] = whole.get(name, 0) + taken
         desktop[name] = desktop.get(name, 0) + held
+        copies[name] = copies.get(name, 0) + copied
     for name in filter(None, args.beside.split(",")):
         if beside.get(name, 0) < reached.get(name, 0) // 2 or not reached.get(name, 0):
             raise SystemExit(f"{name} is answered beside the turn {beside.get(name, 0)} of {reached.get(name, 0)} times\n{output}")
@@ -58,9 +62,12 @@ def run(args):
         if desktop.get(name, 0):
             raise SystemExit(f"{name} took the desktop lock {desktop.get(name, 0)} of the {reached.get(name, 0)} times the turn "
                              f"answered it\n{output}")
+    for name, most in (entry.split(":") for entry in filter(None, args.copies.split(","))):
+        if not reached.get(name, 0) or copies.get(name, 0) > int(most) * reached[name]:
+            raise SystemExit(f"{name} makes {copies.get(name, 0)} kernel copies of guest memory in {reached.get(name, 0)} calls\n{output}")
     measured = [row for row in rows if row[1] in set(filter(None, args.beside.split(",")))]
-    service = sum(calls * served for _, _, calls, _, served, _, _, _ in measured)
-    locked = sum(calls * waited for _, _, calls, _, _, waited, _, _ in measured)
+    service = sum(calls * served for _, _, calls, _, served, _, _, _, _ in measured)
+    locked = sum(calls * waited for _, _, calls, _, _, waited, _, _, _ in measured)
     share = 100.0 * locked / service if service else 0.0
     print(f"desktop lock: {share:.1f}% of the service")
     return share, reached
@@ -76,6 +83,7 @@ def main():
     parser.add_argument("--lock-under", type=float, help="percent of the service")
     parser.add_argument("--whole-at-most", default="", help="comma separated NAME:COUNT")
     parser.add_argument("--unlocked", default="", help="comma separated")
+    parser.add_argument("--copies", default="", help="comma separated NAME:MOST")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--requires", help="a device path")
     args = parser.parse_args()
