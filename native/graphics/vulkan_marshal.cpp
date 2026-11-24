@@ -204,7 +204,7 @@ void Marshal::forget(uint64_t token_value)
 		bridge.hidden_surfaces.erase(token_value);
 	}
 	bridge.templates.erase(token_value);
-	bridge.foreign_swapchains.erase(token_value);
+	bridge.forget_foreign_swapchain(token_value);
 	bridge.swapchains.erase(token_value);
 	bridge.generic.erase(token_value);
 	bridge.objects.erase(token_value);

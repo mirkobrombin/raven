@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <stdexcept>
 
@@ -42,6 +43,20 @@ struct VulkanBridge::ForeignSwapchain {
 	VkCommandBuffer command=VK_NULL_HANDLE;
 	std::vector<VkImage> images;
 	std::shared_ptr<ForeignSurface> surface;
+	// The id of the last present that carried one and that the GPU has finished: a wait for it or an earlier one is over.
+	std::atomic<uint64_t> presented_id{0};
+	// The presents with an id that the GPU may not have finished, oldest first, each with the fence of its batch, or none when the present
+	// waited for its queue (under images_lock).
+	std::deque<std::pair<uint64_t,std::shared_ptr<VkFence_T>>> numbered;
+	// A lost device or surface, or a swap chain out of date: no frame is shown after it, so it ends the waits for every frame not shown yet.
+	std::atomic<VkResult> failed{VK_SUCCESS};
+	// Publishes the ids of the oldest presents the GPU has finished, under images_lock.
+	void retire()
+	{
+		for (;!numbered.empty() && (!numbered.front().second || vkGetFenceStatus(device,numbered.front().second.get())==VK_SUCCESS);
+			numbered.pop_front())
+			presented_id.store(std::max(presented_id.load(std::memory_order_relaxed),numbered.front().first),std::memory_order_release);
+	}
 	~ForeignSwapchain()
 	{
 		if (pool) vkDestroyCommandPool(device,pool,nullptr);
@@ -228,37 +243,43 @@ VkResult VulkanBridge::acquire_own_image(Marshal &marshal,uint64_t device_token,
 	// program to present one, up to its timeout; without a way to wait, presents are not in flight and nothing frees an image.
 	auto &use=queue_use(queue);
 	const auto ready=[&] { return !use.presents.load(std::memory_order_acquire) && free_image(); };
+	const auto start=std::chrono::steady_clock::now();
 	std::unique_lock hold(images_lock);
-	if (!ready()) {
+	while (!ready()) {
 		const bool held=!free_image();
 		if (held && !timeout) return VK_NOT_READY;
 		std::optional<std::chrono::steady_clock::time_point> wake;
-		if (held && timeout<(uint64_t(1)<<62)) wake=std::chrono::steady_clock::now()+std::chrono::nanoseconds(timeout);
+		if (held && timeout<(uint64_t(1)<<62)) wake=start+std::chrono::nanoseconds(timeout);
 		if (!park) return VK_TIMEOUT;
 		// A serial process answers a served call while its guest spins in the stub: a wait runs again stopped at its trap.
 		if (process.serving() && !process.parallel()) {
 			process.decline_served();
 			return VK_TIMEOUT;
 		}
-		const TablesRelease release(*this);
-		if (beside_call) {
-			// Beside the turn the thread waits here, in slices, and leaves for the usual way when it is wanted elsewhere.
-			while (!ready()) {
-				const auto slice=std::chrono::steady_clock::now()+std::chrono::milliseconds(50);
-				if (wake && *wake<=std::chrono::steady_clock::now()) return VK_TIMEOUT;
-				images_changed.wait_until(hold,wake ? std::min(*wake,slice) : slice);
-				if (!ready() && called_away && called_away())
-					throw std::runtime_error("a Vulkan acquire beside the turn was called away");
+		{
+			const TablesRelease release(*this);
+			// Other threads take the tables before the images: the images go first when the tables come back, however the wait ends.
+			const struct Unhold { std::unique_lock<std::mutex> &hold; ~Unhold() { if (hold.owns_lock()) hold.unlock(); } } unhold{hold};
+			if (beside_call) {
+				// Beside the turn the thread waits here, in slices, and leaves for the usual way when it is wanted elsewhere.
+				while (!ready()) {
+					const auto slice=std::chrono::steady_clock::now()+std::chrono::milliseconds(50);
+					if (wake && *wake<=std::chrono::steady_clock::now()) return VK_TIMEOUT;
+					images_changed.wait_until(hold,wake ? std::min(*wake,slice) : slice);
+					if (!ready() && called_away && called_away())
+						throw std::runtime_error("a Vulkan acquire beside the turn was called away");
+				}
+			} else {
+				hold.unlock();
+				if (!park([&] {
+					const std::lock_guard look(images_lock);
+					return ready();
+				},wake))
+					return VK_TIMEOUT;
 			}
-		} else {
-			hold.unlock();
-			const bool came=park([&] {
-				const std::lock_guard look(images_lock);
-				return ready();
-			},wake);
-			hold.lock();
-			if (!came || !ready()) return VK_TIMEOUT;
 		}
+		// Another thread may have taken the image meanwhile: the acquire then waits again.
+		hold.lock();
 	}
 	const uint32_t index=*free_image();
 	target.held[index]=true;
@@ -327,6 +348,56 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 		process.return_api(static_cast<uint32_t>(list(marshal,a[2],a[3],tokens.data(),uint32_t(tokens.size()),sizeof tokens[0])));
 		return true;
 	}
+	// A present to a swapchain the bridge keeps waits for no screen: a wait for it waits for the present, then for the GPU to finish it
+	// and the presents before it.
+	if (name=="vkWaitForPresentKHR") {
+		const auto a=process.api_arguments(4);
+		const auto found=foreign_swapchains.find(a[1]);
+		if (found==foreign_swapchains.end()) return false;
+		Marshal marshal(*this,process);
+		marshal.context(H::VkDevice,a[0]);
+		const auto target=found->second;
+		// The wait reads only the swapchain, which it holds; other threads take the tables before the images.
+		const TablesRelease release(*this);
+		const auto shown=[&] { return target->presented_id.load(std::memory_order_acquire)>=a[2]; };
+		const auto presented=[&] {
+			const std::lock_guard look(images_lock);
+			return shown() || target->failed.load(std::memory_order_acquire)!=VK_SUCCESS ||
+				(!target->numbered.empty() && target->numbered.back().first>=a[2]);
+		};
+		const auto start=std::chrono::steady_clock::now();
+		auto status=VK_SUCCESS;
+		if (!presented()) {
+			std::optional<std::chrono::steady_clock::time_point> wake_at;
+			if (a[3]<(uint64_t(1)<<62)) wake_at=start+std::chrono::nanoseconds(a[3]);
+			if (!a[3] || !park || !park(presented,wake_at)) status=VK_TIMEOUT;
+		}
+		std::vector<std::shared_ptr<VkFence_T>> fences;
+		if (status==VK_SUCCESS) {
+			const std::lock_guard hold(images_lock);
+			target->retire();
+			const auto last=std::find_if(target->numbered.begin(),target->numbered.end(),[&](const auto &item) { return item.first>=a[2]; });
+			if (!shown() && last!=target->numbered.end())
+				for (auto item=target->numbered.begin();item!=std::next(last);++item)
+					if (item->second) fences.push_back(item->second);
+		}
+		if (!fences.empty()) {
+			const auto spent=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
+			// The wait holds its fences: the frames before it may be retired meanwhile.
+			status=detached_wait([device=target->device,fences](uint64_t slice) {
+				std::vector<VkFence> handles;
+				for (const auto &fence:fences) handles.push_back(fence.get());
+				return vkWaitForFences(device,uint32_t(handles.size()),handles.data(),VK_TRUE,slice);
+			},spent>=a[3] ? 0 : a[3]-spent);
+			if (status==VK_SUCCESS) {
+				const std::lock_guard hold(images_lock);
+				target->retire();
+			}
+		}
+		if (status==VK_SUCCESS && !shown()) status=target->failed.load(std::memory_order_acquire);
+		process.return_api(static_cast<uint32_t>(status));
+		return true;
+	}
 	// The other surface queries of VK_KHR_get_surface_capabilities2, which the bridge does not offer: a program that calls them anyway
 	// on a surface the bridge keeps learns that it is lost.
 	if (name=="vkGetPhysicalDeviceSurfaceCapabilities2KHR" || name=="vkGetPhysicalDeviceSurfaceFormats2KHR") {
@@ -343,11 +414,39 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 void VulkanBridge::release_foreign_swapchains(uint64_t device)
 {
 	std::erase_if(foreign_swapchains,[&](const auto &item) { return item.second->device_token==device; });
+	// The device is idle (see destroy_device): its fences are signalled.
+	const std::lock_guard hold(images_lock);
+	std::erase_if(pending_fences,[&](const PendingFence &item) { return item.device_token==device; });
+}
+
+void VulkanBridge::forget_foreign_swapchain(uint64_t token)
+{
+	const auto found=foreign_swapchains.find(token);
+	if (found==foreign_swapchains.end()) return;
+	auto &target=*found->second;
+	{
+		const std::lock_guard hold(images_lock);
+		for (auto &item:target.numbered)
+			if (item.second) pending_fences.push_back({target.device_token,target.device,std::move(item.second)});
+		target.numbered.clear();
+	}
+	foreign_swapchains.erase(found);
+}
+
+void VulkanBridge::end_present_waits(uint64_t swapchain,VkResult status)
+{
+	const auto found=foreign_swapchains.find(swapchain);
+	if (found==foreign_swapchains.end()) return;
+	// A lost device ends the waits on every swapchain of the device.
+	const auto device=found->second->device_token;
+	for (const auto &[token,target]:foreign_swapchains)
+		if (token==swapchain || (status==VK_ERROR_DEVICE_LOST && target->device_token==device)) target->failed.store(status,std::memory_order_release);
+	if (wake) wake();
 }
 
 std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const VkPresentInfoKHR &info,const std::vector<uint64_t> &tokens)
 {
-	struct Frame { std::shared_ptr<ForeignSwapchain> target; uint32_t index; };
+	struct Frame { std::shared_ptr<ForeignSwapchain> target; uint32_t index,place; uint64_t id=0; };
 	std::vector<Frame> frames;
 	// What is left for the driver: the swapchains it made, with the place of each in the program's present.
 	std::vector<VkSwapchainKHR> host_swapchains;
@@ -357,7 +456,7 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 		if (own==foreign_swapchains.end()) {
 			host_swapchains.push_back(info.pSwapchains[i]); host_indices.push_back(info.pImageIndices[i]); host_places.push_back(i);
 		} else if (info.pImageIndices[i]>=own->second->images.size()) return VK_ERROR_OUT_OF_DATE_KHR;
-		else frames.push_back({own->second,info.pImageIndices[i]});
+		else frames.push_back({own->second,info.pImageIndices[i],i});
 	}
 	if (frames.empty()) return std::nullopt;
 	const auto queue=queues.at(queue_token);
@@ -371,8 +470,11 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 	for (auto *element=static_cast<const VkBaseInStructure *>(info.pNext);element;element=element->pNext) {
 		if (element->sType==VK_STRUCTURE_TYPE_PRESENT_ID_KHR) {
 			const auto &source=*reinterpret_cast<const VkPresentIdKHR *>(element);
-			if (source.pPresentIds)
-				for (const auto place:host_places) id_values.push_back(source.pPresentIds[place]);
+			if (source.pPresentIds) {
+				// A guest that numbers fewer swap chains than it presents (invalid usage) gets 0, no present id, for the others.
+				for (const auto place:host_places) id_values.push_back(place<source.swapchainCount ? source.pPresentIds[place] : 0);
+				for (auto &frame:frames) frame.id=frame.place<source.swapchainCount ? source.pPresentIds[frame.place] : 0;
+			}
 			ids.swapchainCount=uint32_t(host_places.size()); ids.pPresentIds=source.pPresentIds ? id_values.data() : nullptr;
 			ids.pNext=chain; chain=&ids;
 		} else if (element->sType==VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR) {
@@ -436,9 +538,24 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 		std::vector<VkPipelineStageFlags> stages(info.waitSemaphoreCount,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 		VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO,nullptr,info.waitSemaphoreCount,info.pWaitSemaphores,stages.data(),
 			uint32_t(commands.size()),commands.data(),0,nullptr};
-		auto result=vkQueueSubmit(queue.handle,1,&submit,VK_NULL_HANDLE);
-		if (result!=VK_SUCCESS) return result;
-		result=commands.empty() && host_swapchains.empty() ? VK_SUCCESS : vkQueueWaitIdle(queue.handle);
+		// A present id tells that the frame is done. A present that waits for its queue is done when it returns; another one's batch
+		// signals a fence once it and the work before it on the queue are, which a present wait waits for (see vkWaitForPresentKHR).
+		const bool idle=!commands.empty() || !host_swapchains.empty();
+		const auto device=frames.front().target->device;
+		VkFence fence=VK_NULL_HANDLE;
+		if (!idle && std::any_of(frames.begin(),frames.end(),[](const Frame &frame) { return frame.id!=0; })) {
+			const VkFenceCreateInfo create{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+			if (const auto result=vkCreateFence(device,&create,nullptr,&fence);result!=VK_SUCCESS) return result;
+		}
+		auto result=vkQueueSubmit(queue.handle,1,&submit,fence);
+		if (result!=VK_SUCCESS) {
+			if (fence) vkDestroyFence(device,fence,nullptr);
+			return result;
+		}
+		// A submitted fence is dropped last once signalled: its swapchain keeps it until then, or the bridge's pending fences.
+		std::shared_ptr<VkFence_T> done;
+		if (fence) done.reset(fence,[device](VkFence fence) { vkDestroyFence(device,fence,nullptr); });
+		result=idle ? vkQueueWaitIdle(queue.handle) : VK_SUCCESS;
 		if (result!=VK_SUCCESS) return result;
 		for (const auto &frame:frames) {
 			auto &target=*frame.target;
@@ -450,6 +567,16 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 			target.surface->publish_frame();
 		}
 		presented=true;
+		{
+			const std::lock_guard hold(images_lock);
+			for (const auto &frame:frames)
+				if (frame.id) {
+					frame.target->numbered.emplace_back(frame.id,done);
+					frame.target->retire();
+				}
+			std::erase_if(pending_fences,[](const PendingFence &item) { return vkGetFenceStatus(item.device,item.fence.get())!=VK_NOT_READY; });
+		}
+		if (wake) wake();
 		if (info.pResults) std::fill_n(info.pResults,info.swapchainCount,VK_SUCCESS);
 		if (host_swapchains.empty()) return VK_SUCCESS;
 		std::vector<VkResult> results(host_swapchains.size());
@@ -460,6 +587,9 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 			for (size_t i=0;i<results.size();++i) info.pResults[host_places[i]]=results[i];
 		return result;
 	});
+	// A present that ran out of memory had no effect: the frames after it may still be shown.
+	if (!presented && (status==VK_ERROR_DEVICE_LOST || status==VK_ERROR_SURFACE_LOST_KHR || status==VK_ERROR_OUT_OF_DATE_KHR))
+		for (const auto &frame:frames) end_present_waits(tokens[frame.place],status);
 	if (!presented && info.pResults) std::fill_n(info.pResults,info.swapchainCount,status);
 	return status;
 }
