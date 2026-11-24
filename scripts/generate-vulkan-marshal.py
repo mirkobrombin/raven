@@ -549,6 +549,9 @@ def emit(registry, selected, state, output, classify_member, declared):
                  "vkSetEvent": "synchronize_to_device"}
     hooks_post = {"vkQueueWaitIdle": "synchronize_from_device", "vkWaitForFences": "synchronize_from_device", "vkGetFenceStatus": "synchronize_from_device","vkWaitSemaphores": "synchronize_from_device", "vkWaitSemaphoresKHR": "synchronize_from_device", "vkGetSemaphoreCounterValue": "synchronize_after_counter",
                   "vkGetSemaphoreCounterValueKHR": "synchronize_after_counter"}
+    # A set's record goes when the set is freed or its pool is reset or destroyed.
+    forget_sets = {"vkFreeDescriptorSets": "forget_sets(v_descriptorPool, v_pDescriptorSets_tokens)",
+                   "vkResetDescriptorPool": "forget_pool_sets(v_descriptorPool, false)", "vkDestroyDescriptorPool": "forget_pool_sets(v_descriptorPool, true)"}
     # Commands that can keep the driver busy for long: they run on a host thread while the guest's other threads go on.
     detached = {"vkQueuePresentKHR"}
     # Waits with a timeout: the driver waits in slices so that a process that ends is not held by a wait nothing will satisfy.
@@ -634,6 +637,9 @@ def emit(registry, selected, state, output, classify_member, declared):
                 if base in registry.structs and param.pointers == 1:
                     count = length or "1"
                     decl.append(f"\tauto *{v} = a[{i}] ? decode_array_{base}(m, a[{i}], {count}) : nullptr;")
+                elif base in registry.handles and target == "vkFreeDescriptorSets":
+                    # The tokens for forgetting the sets, read before the driver frees them.
+                    decl.append(f"\tstd::vector<uint64_t> {v}_tokens;\n\tauto *{v} = a[{i}] ? m.host_array<{param.type}>(H::{base}, a[{i}], {length}, &{v}_tokens) : nullptr;")
                 elif base in registry.handles:
                     decl.append(f"\tauto *{v} = a[{i}] ? m.host_array<{param.type}>(H::{base}, a[{i}], {length}) : nullptr;")
                 elif param.type == "char" and param.pointers == 1:
@@ -652,9 +658,22 @@ def emit(registry, selected, state, output, classify_member, declared):
             if base in registry.handles:
                 if length:
                     decl.append(f"\tauto *{v} = a[{i}] ? m.make<{param.type}>({length}) : nullptr;")
+                    # Before the driver call: a call beside the turn that fails is served again in the turn, which would make the objects twice.
+                    decl.append(f"\tif (a[{i}]) m.check_writable(a[{i}], ({length}) * 8);")
                     # Swapchain images belong to the swapchain: the guest sees one stable token per image and never owns the host image.
-                    issue = "swapchain_image_token" if target == "vkGetSwapchainImagesKHR" else "new_token"
-                    post.append(f"\tif (a[{i}] && success) for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, m.{issue}(H::{base}, reinterpret_cast<uint64_t>({v}[k])));")
+                    # A descriptor set's token is listed under its pool, which drops it again (see VulkanBridge::sets).
+                    issue = {"vkGetSwapchainImagesKHR": f"swapchain_image_token(H::{base}, reinterpret_cast<uint64_t>({v}[k]))",
+                             "vkAllocateDescriptorSets": f"set_token(v_pAllocateInfo->descriptorPool, {v}[k])"}.get(
+                        target, f"new_token(H::{base}, reinterpret_cast<uint64_t>({v}[k]))")
+                    store = f"for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, m.{issue});"
+                    if target == "vkAllocateDescriptorSets":
+                        # Host memory running out after the driver allocated is the call's error, with every handle null as Vulkan asks:
+                        # served again, the call would allocate twice. The pool keeps the sets, and the table their records, until it is
+                        # reset. An array another thread unmaps or protects after the check makes a store throw: the turn ends the run, and a
+                        # call beside the turn goes to the turn (see graphics_beside).
+                        clear = f"for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, 0);"
+                        store = f"try {{ {store} }} catch (const std::bad_alloc &) {{ result = static_cast<uint32_t>(VK_ERROR_OUT_OF_HOST_MEMORY); {clear} }}"
+                    post.append(f"\tif (a[{i}] && success) {store}")
                 else:
                     decl.append(f"\t{param.type} {v} = nullptr;\n\tif (!a[{i}]) throw std::runtime_error(\"{target} needs an output handle\");\n\tm.check_writable(a[{i}], 8);")
                     if target == "vkCreateDescriptorUpdateTemplate":
@@ -710,6 +729,8 @@ def emit(registry, selected, state, output, classify_member, declared):
             lines.append(f"\tconst auto value = {call};\n\tconst bool success = true;\n\t(void)success;\n\tuint64_t result = static_cast<uint64_t>(value);")
         for line in post:
             lines.append(line)
+        if target in forget_sets:
+            lines.append(f"\tif (success) m.{forget_sets[target]};")
         if target.startswith("vkDestroy") and len(params) >= 2 and registry.resolve_struct(params[1].type) in registry.handles and params[1].pointers == 0:
             lines.append("\tif (success) m.forget(a[1]);")
         post_hook = hooks_post.get(exported) or hooks_post.get(target)

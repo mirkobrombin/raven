@@ -114,7 +114,6 @@ void VulkanBridge::destroy_object(const VkDevice &device, const Object &object)
 	case Kind::pipeline_layout: vkDestroyPipelineLayout(device, as_handle<VkPipelineLayout>(object.handle), nullptr); break;
 	case Kind::pipeline: vkDestroyPipeline(device, as_handle<VkPipeline>(object.handle), nullptr); break;
 	case Kind::pool: vkDestroyDescriptorPool(device, as_handle<VkDescriptorPool>(object.handle), nullptr); break;
-	case Kind::set: break;
 	case Kind::image: if (!object.borrowed) vkDestroyImage(device, as_handle<VkImage>(object.handle), nullptr); break;
 	case Kind::image_view: vkDestroyImageView(device, as_handle<VkImageView>(object.handle), nullptr); break;
 	case Kind::semaphore: vkDestroySemaphore(device, as_handle<VkSemaphore>(object.handle), nullptr); break;
@@ -295,6 +294,10 @@ void VulkanBridge::destroy_device(uint64_t token)
 				item = objects.erase(item);
 			} else ++item;
 	std::erase_if(objects, [&](const auto &item) { return item.second.device == token; });
+	if (std::getenv("RAVEN_TRACE_API"))
+		std::fprintf(stderr, "vulkan: at most %zu descriptor sets at once\n", most_sets);
+	std::erase_if(sets, [&](const auto &item) { return item.second.device == token; });
+	std::erase_if(pool_sets, [&](const auto &item) { return item.first.first == token; });
 	for (auto item = pools.begin(); item != pools.end();)
 		if (item->second.device == token) { vkDestroyCommandPool(found->second.handle, item->second.handle, nullptr); item = pools.erase(item); } else ++item;
 	for (auto item = fences.begin(); item != fences.end();)
