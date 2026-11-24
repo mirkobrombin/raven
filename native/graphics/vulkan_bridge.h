@@ -260,6 +260,13 @@ private:
 	void images_moved();
 	VkResult detached_present(VkQueue queue,const std::function<VkResult()> &work);
 	void release_foreign_swapchains(uint64_t device);
+	// Ends the waits for the frames not shown yet of a swapchain the bridge keeps, with the status that ends its presents.
+	void end_present_waits(uint64_t swapchain,VkResult status);
+	void forget_foreign_swapchain(uint64_t token);
+	// The fences of presents to destroyed swapchains that the GPU may not have finished: each goes once signalled, or with its device,
+	// as a destroy in the turn must not wait for the GPU (under images_lock).
+	struct PendingFence { uint64_t device_token; VkDevice device; std::shared_ptr<VkFence_T> fence; };
+	std::vector<PendingFence> pending_fences;
 	// A swapchain's surface token and the extent it was created with; a surface whose window changed size makes it out of date.
 	struct Swapchain { uint64_t surface; uint32_t width, height; };
 	std::map<uint64_t, Swapchain> swapchains;

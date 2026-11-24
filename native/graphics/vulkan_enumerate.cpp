@@ -31,7 +31,8 @@ constexpr Offer instance_offers[] = {
 	{"VK_KHR_get_physical_device_properties2", 2, "VK_KHR_get_physical_device_properties2"},
 #endif
 };
-// Besides the swapchain, the extensions offered here only add feature and property structures, so offering them needs no commands.
+// Besides the swapchain and the present wait (vkWaitForPresentKHR), the extensions offered here only add feature and property structures,
+// so offering them needs no commands.
 constexpr Offer device_offers[] = {
 	{"VK_KHR_swapchain", 70, "VK_KHR_swapchain"},
 #ifdef RAVEN_VULKAN_GENERATED
@@ -39,6 +40,7 @@ constexpr Offer device_offers[] = {
 	{"VK_KHR_create_renderpass2", 0, "VK_KHR_create_renderpass2"},
 	{"VK_KHR_imageless_framebuffer", 0, "VK_KHR_imageless_framebuffer"},
 	{"VK_KHR_descriptor_update_template", 0, "VK_KHR_descriptor_update_template"},
+	{"VK_KHR_present_wait", 0, "VK_KHR_present_wait"},
 #endif
 	{"VK_EXT_depth_clip_enable", 1, "VK_EXT_depth_clip_enable"},
 	{"VK_EXT_robustness2", 1, "VK_EXT_robustness2"},
@@ -210,6 +212,9 @@ bool VulkanBridge::dispatch_enumerate(std::string_view name)
 			return true;
 		}
 		list = offered(device ? host_device_extensions(physical.at(a[0]).handle) : host_instance_extensions(), device, surface_source.platform);
+		// A present wait that cannot park its thread would hold the program's other threads until the screen shows the frame.
+		if (!park)
+			std::erase_if(list, [](const auto &item) { return !std::strcmp(item.extensionName, "VK_KHR_present_wait"); });
 	} else if (device && !physical.contains(a[0])) {
 		throw std::runtime_error("invalid Vulkan physical device handle");
 	}

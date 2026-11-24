@@ -20,7 +20,7 @@ VK_EXT_extended_dynamic_state2 VK_EXT_extended_dynamic_state VK_EXT_vertex_input
 VK_EXT_custom_border_color VK_EXT_memory_priority VK_EXT_non_seamless_cube_map VK_KHR_load_store_op_none VK_EXT_conservative_rasterization
 VK_EXT_vertex_attribute_divisor VK_KHR_vertex_attribute_divisor VK_EXT_transform_feedback VK_EXT_line_rasterization VK_KHR_line_rasterization
 VK_EXT_graphics_pipeline_library VK_KHR_pipeline_library VK_EXT_debug_utils VK_EXT_conditional_rendering VK_EXT_depth_bias_control
-VK_KHR_dynamic_rendering_local_read VK_EXT_dynamic_rendering_unused_attachments VK_EXT_shader_stencil_export VK_KHR_present_id
+VK_KHR_dynamic_rendering_local_read VK_EXT_dynamic_rendering_unused_attachments VK_EXT_shader_stencil_export VK_KHR_present_id VK_KHR_present_wait
 VK_EXT_multi_draw VK_EXT_pageable_device_local_memory VK_EXT_memory_budget VK_KHR_get_surface_capabilities2 VK_EXT_attachment_feedback_loop_layout
 VK_EXT_attachment_feedback_loop_dynamic_state VK_EXT_border_color_swizzle VK_EXT_fragment_shader_interlock VK_EXT_sample_locations
 VK_KHR_external_memory VK_KHR_external_semaphore VK_KHR_timeline_semaphore VK_KHR_synchronization2 VK_KHR_dynamic_rendering
@@ -52,7 +52,7 @@ SKIP_NAMES = {"vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLaye
               # Presentation beyond the core surface and swapchain commands of VK_KHR_swapchain: shared and headless surfaces, per-present
               # timing and release, counters, rectangles and the extended capability queries.
               "vkCreateSharedSwapchainsKHR", "vkCreateHeadlessSurfaceEXT", "vkGetPhysicalDeviceSurfaceCapabilities2EXT",
-              "vkGetPhysicalDeviceSurfacePresentModes2EXT", "vkGetPhysicalDevicePresentRectanglesKHR", "vkWaitForPresentKHR",
+              "vkGetPhysicalDeviceSurfacePresentModes2EXT", "vkGetPhysicalDevicePresentRectanglesKHR",
               "vkWaitForPresent2KHR", "vkReleaseSwapchainImagesEXT", "vkReleaseSwapchainImagesKHR", "vkGetSwapchainCounterEXT",
               "vkGetSwapchainStatusKHR", "vkGetDeviceGroupSurfacePresentModes2EXT", "vkSetLocalDimmingAMD",
               # Acceleration structure commands that run on the host take host addresses; the device commands are the ones offered.
@@ -552,7 +552,7 @@ def emit(registry, selected, state, output, classify_member, declared):
     # Commands that can keep the driver busy for long: they run on a host thread while the guest's other threads go on.
     detached = {"vkQueuePresentKHR"}
     # Waits with a timeout: the driver waits in slices so that a process that ends is not held by a wait nothing will satisfy.
-    detached_waits = {"vkWaitSemaphores", "vkWaitSemaphoresKHR", "vkWaitForFences", "vkAcquireNextImageKHR"}
+    detached_waits = {"vkWaitSemaphores", "vkWaitSemaphoresKHR", "vkWaitForFences", "vkAcquireNextImageKHR", "vkWaitForPresentKHR"}
     # Work put on a queue, which the bridge's own submissions and presents on that queue keep apart from (see VulkanBridge::QueueUse).
     queue_work = {"vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkQueueBindSparse", "vkQueueWaitIdle"}
     for exported, target in sorted(selected.items()):

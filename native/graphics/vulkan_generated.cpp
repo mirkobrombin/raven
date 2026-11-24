@@ -372,11 +372,14 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 			const auto swapchain = field(1, 16);
 			const auto swap=swapchains.find(swapchain);
 			const bool lost=swap!=swapchains.end() && foreign_surfaces.contains(swap->second.surface) && !window_size(swap->second.surface);
+			const bool shown=hidden_swapchain_shown(swapchain);
 			result = lost ? static_cast<uint32_t>(VK_ERROR_SURFACE_LOST_KHR)
-				: swapchain_stale(swapchain) || hidden_swapchain_shown(swapchain) ? static_cast<uint32_t>(VK_ERROR_OUT_OF_DATE_KHR)
+				: swapchain_stale(swapchain) || shown ? static_cast<uint32_t>(VK_ERROR_OUT_OF_DATE_KHR)
 				: foreign_swapchains.contains(swapchain) ? static_cast<uint32_t>(acquire_own_image(marshal, arguments[0], swapchain, field(2, 24),
 					field(3, 32), field(4, 40), second ? arguments[2] : arguments[5]))
 				: second ? cmd_vkAcquireNextImage2KHR(*this, marshal, arguments, floating) : cmd_vkAcquireNextImageKHR(*this, marshal, arguments, floating);
+			if (lost || shown)
+				end_present_waits(swapchain, static_cast<VkResult>(static_cast<int32_t>(result)));
 		} else if (process.serving() && !process.parallel()) {
 			// A present can wait for the display; a serial process answering it while its guest spins in the stub has it run again
 			// stopped at its trap.
@@ -413,6 +416,7 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 						const auto status=lost ? VK_ERROR_SURFACE_LOST_KHR : shown ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUBOPTIMAL_KHR;
 						result=static_cast<uint32_t>(status);
 						if (info->pResults) info->pResults[index]=status;
+						if (lost || shown) end_present_waits(token,status);
 					}
 				}
 			}
