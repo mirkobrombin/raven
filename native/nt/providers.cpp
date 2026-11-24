@@ -189,15 +189,15 @@ static bool vulkan_inprocess_requested()
 // Calls that only read and write guest memory: their stubs leave the arguments in a block the runtime shares with the guest and spin until
 // the answer is there, so the guest never stops for them.
 // The Vulkan calls besides vkCmd* that a guest thread makes beside the turn. Writing descriptors and reading them out only look handles
-// up; allocating and freeing descriptor sets change the tables and take the turn.
+// up; allocating descriptor sets takes the lock of their own table (see VulkanBridge::sets), while freeing them takes the turn.
 static bool vulkan_beside_api(std::string_view name)
 {
-	static constexpr std::array<std::string_view, 25> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
+	static constexpr std::array<std::string_view, 26> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
 		"vkResetCommandPool", "vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkWaitSemaphores", "vkWaitSemaphoresKHR",
 		"vkWaitForFences", "vkGetFenceStatus", "vkResetFences", "vkGetSemaphoreCounterValue", "vkGetSemaphoreCounterValueKHR",
 		"vkSignalSemaphore", "vkSignalSemaphoreKHR", "vkQueuePresentKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
 		"vkUpdateDescriptorSets", "vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR", "vkGetDescriptorEXT",
-		"vkResetQueryPool", "vkResetQueryPoolEXT"};
+		"vkResetQueryPool", "vkResetQueryPoolEXT", "vkAllocateDescriptorSets"};
 	return std::find(calls.begin(), calls.end(), name) != calls.end();
 }
 
@@ -3636,8 +3636,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			multiple_stubs.emplace_back(stub, name == "WaitForMultipleObjectsEx");
 	}
 	// Vulkan's recording calls beside the turn: the bridge's handler runs on the calling thread's own state, sharing the bridge's tables
-	// with the other threads that record (see VulkanBridge::dispatch_beside). A call that fails to decode goes the usual way, which
-	// reports it; the driver has not been called then.
+	// with the other threads that record (see VulkanBridge::dispatch_beside). A call that fails goes the usual way, which reports it. The
+	// driver has not been called then: handlers check their output arrays first, and a set allocation answers host memory running out
+	// after the driver call with its error. Only an array another thread unmaps or protects between the check and the store fails after it;
+	// the usual way's check then ends the run, or allocates the sets again if the array was writable again (the pool keeps the first ones
+	// until it is reset).
 	std::function<std::optional<uint64_t>(const std::string &, const uint64_t *)> graphics_beside;
 #ifdef RAVEN_VULKAN
 	graphics_beside = [&process, &vulkan](const std::string &name, const uint64_t *arguments) -> std::optional<uint64_t> {

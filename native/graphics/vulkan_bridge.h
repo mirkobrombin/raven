@@ -14,6 +14,7 @@
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vulkan/vulkan.h>
 
@@ -204,9 +205,18 @@ private:
 	struct Fence { VkFence handle; uint64_t device; };
 	std::unordered_map<uint64_t, Fence> fences;
 	// Shader modules, descriptor and pipeline objects: one host handle each, owned by a device token.
-	enum class Kind { shader, set_layout, pipeline_layout, pipeline, pool, set, image, image_view, semaphore, render_pass, framebuffer, sampler };
+	enum class Kind { shader, set_layout, pipeline_layout, pipeline, pool, image, image_view, semaphore, render_pass, framebuffer, sampler };
 	struct Object { uint64_t handle; uint64_t device; Kind kind; uint64_t parent = 0; bool borrowed = false; };
 	std::unordered_map<uint64_t, Object> objects;
+	// Descriptor sets, which a renderer allocates by the thousand a frame beside the turn: under a lock of their own, as the recording
+	// calls that read them share the tables; a set's token goes into next_handle under it, while every other one holds the tables alone.
+	// A set's record goes when the set is freed or its pool is reset or destroyed.
+	struct Set { VkDescriptorSet handle; uint64_t device; };
+	std::shared_mutex sets_lock;
+	std::unordered_map<uint64_t, Set> sets;
+	// The tokens of each pool's sets, by the device's token and the pool's host handle; the most sets the table held at once.
+	std::map<std::pair<uint64_t, uint64_t>, std::unordered_set<uint64_t>> pool_sets;
+	size_t most_sets = 0;
 	bool dispatch_enumerate(std::string_view name);
 	bool dispatch_hand(std::string_view name);
 	SurfaceSource surface_source;

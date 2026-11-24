@@ -33,6 +33,11 @@ public:
 	// The token of a handle the driver returned: the existing one, or a new one owned by the current device.
 	uint64_t token(H type, uint64_t host);
 	uint64_t new_token(H type, uint64_t host);
+	// A descriptor set's token, listed under its pool; the records go when the sets are freed (the guest's `tokens`) or the pool is reset
+	// or destroyed.
+	uint64_t set_token(VkDescriptorPool pool, VkDescriptorSet set);
+	void forget_sets(VkDescriptorPool pool, const std::vector<uint64_t> &tokens);
+	void forget_pool_sets(VkDescriptorPool pool, bool destroyed);
 	// The token of an image a swapchain owns: stable across queries, and never destroyed on the guest's behalf.
 	uint64_t swapchain_image_token(H type, uint64_t host);
 	// Host copies of the image descriptors a write refers to: the sampler counts for samplers and combined image samplers, the view for every type but a sampler.
@@ -64,11 +69,16 @@ public:
 	const char *string(const std::string &value);
 	const char *const *string_array(uint64_t address, size_t count);
 	void *copy_bytes(uint64_t address, size_t size);
-	template<typename T> const T *host_array(H type, uint64_t address, size_t count)
+	// The guest's tokens go to `tokens` too, when given.
+	template<typename T> const T *host_array(H type, uint64_t address, size_t count, std::vector<uint64_t> *tokens = nullptr)
 	{
 		auto *result = make<T>(count);
-		for (size_t index = 0; index < count; ++index)
-			result[index] = reinterpret_cast<T>(host(type, load<uint64_t>(address + index * 8)));
+		for (size_t index = 0; index < count; ++index) {
+			const auto token = load<uint64_t>(address + index * 8);
+			if (tokens)
+				tokens->push_back(token);
+			result[index] = reinterpret_cast<T>(host(type, token));
+		}
 		return result;
 	}
 	void require_null(uint64_t pointer) const;
