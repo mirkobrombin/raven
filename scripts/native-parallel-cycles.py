@@ -11,7 +11,8 @@ count, not a share, since the times it must (the process's first look, the first
 --unlocked names calls the turn must answer without the desktop lock, as they reach no window or drawing, in every run; each has to
 reach the turn in one run at least. --requires names a device the checks need, without which they are skipped (exit 77): the guest
 answers some calls itself only on the kernel's ntsync objects. --copies names calls with the kernel copies of guest memory each may make
-at most, as NAME:MOST."""
+at most, as NAME:MOST. --lookups names calls with the name searches all their calls may make at most, as NAME:MOST.
+--reaches-at-most names calls that may reach the runtime at most MOST times, as NAME:MOST: the others were queued. --queued-at-least is the fewest queued calls the runtime must serve, as RAVEN_PROFILE reports them with RAVEN_QUEUED_GRAPHICS."""
 
 import argparse
 import os
@@ -34,6 +35,9 @@ def run(args):
                      int(match[8])))
     if not rows:
         raise SystemExit(f"no calls reported\n{output}")
+    lookups = {}
+    for match in re.finditer(r"^cycles:\s+(\S+)\s+\d+ calls.*\slookups\s+(\d+)\s", output, re.M):
+        lookups[match[1]] = lookups.get(match[1], 0) + int(match[2])
     for turn, name, calls, beside, service, locked, whole, desktop, copied in sorted(rows, reverse=True):
         print(f"{name}: {calls} calls, {beside} beside, turn {turn}, service {service}, lock {locked}, whole {whole}, desktop {desktop}, "
               f"copies {copied}")
@@ -65,6 +69,15 @@ def run(args):
     for name, most in (entry.split(":") for entry in filter(None, args.copies.split(","))):
         if not reached.get(name, 0) or copies.get(name, 0) > int(most) * reached[name]:
             raise SystemExit(f"{name} makes {copies.get(name, 0)} kernel copies of guest memory in {reached.get(name, 0)} calls\n{output}")
+    for name, most in (entry.split(":") for entry in filter(None, args.reaches_at_most.split(","))):
+        if reached.get(name, 0) > int(most):
+            raise SystemExit(f"{name} reaches the runtime {reached[name]} times, {most} at most\n{output}")
+    queued = sum(int(count) for count in re.findall(r"^profile: queued calls=(\d+)", output, re.M))
+    if queued < args.queued_at_least:
+        raise SystemExit(f"the runtime served {queued} queued calls, {args.queued_at_least} at least\n{output}")
+    for name, most in (entry.split(":") for entry in filter(None, args.lookups.split(","))):
+        if not reached.get(name, 0) or name not in lookups or lookups[name] > int(most):
+            raise SystemExit(f"{name} searches for a name {lookups.get(name, 'an unknown number of')} times in {reached.get(name, 0)} calls\n{output}")
     measured = [row for row in rows if row[1] in set(filter(None, args.beside.split(",")))]
     service = sum(calls * served for _, _, calls, _, served, _, _, _, _ in measured)
     locked = sum(calls * waited for _, _, calls, _, _, waited, _, _, _ in measured)
@@ -84,6 +97,9 @@ def main():
     parser.add_argument("--whole-at-most", default="", help="comma separated NAME:COUNT")
     parser.add_argument("--unlocked", default="", help="comma separated")
     parser.add_argument("--copies", default="", help="comma separated NAME:MOST")
+    parser.add_argument("--lookups", default="", help="comma separated NAME:MOST")
+    parser.add_argument("--reaches-at-most", default="", help="comma separated NAME:MOST")
+    parser.add_argument("--queued-at-least", type=int, default=0)
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--requires", help="a device path")
     args = parser.parse_args()
