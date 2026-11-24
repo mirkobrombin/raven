@@ -4,6 +4,7 @@
 #include <xcb/xcb.h>
 #include <vulkan/vulkan_xcb.h>
 #endif
+#include "cpu/call_cycles.h"
 
 #include <algorithm>
 #include <array>
@@ -43,6 +44,8 @@ VkResult create_host_vulkan_surface(VkInstance instance, const HostSurface &host
 std::span<const std::string_view> vulkan_generated_names() { return {}; }
 bool vulkan_generated_is_device(std::string_view) { return false; }
 bool VulkanBridge::dispatch_generated(std::string_view) { return false; }
+const GeneratedCommand *VulkanBridge::beside_route(std::string_view) { return nullptr; }
+bool VulkanBridge::run_generated(const GeneratedCommand &) { return false; }
 void VulkanBridge::destroy_generic_objects(uint64_t) {}
 std::span<const std::string_view> vulkan_hand_names() { return {}; }
 bool VulkanBridge::dispatch_hand(std::string_view) { return false; }
@@ -343,7 +346,7 @@ bool VulkanBridge::dispatch(std::string_view name)
 	return dispatch_tables(name);
 }
 
-bool VulkanBridge::dispatch_beside(std::string_view name)
+bool VulkanBridge::dispatch_beside(std::string_view name, const GeneratedCommand *route)
 {
 	tables.lock_shared();
 	tables_shared = true;
@@ -357,11 +360,12 @@ bool VulkanBridge::dispatch_beside(std::string_view name)
 			bridge.tables.unlock_shared();
 		}
 	} leave{*this};
-	return dispatch_tables(name);
+	return route ? run_generated(*route) : dispatch_tables(name);
 }
 
 bool VulkanBridge::dispatch_tables(std::string_view name)
 {
+	CallCycles::instance().looked_up();
 	if (dispatch_resource(name) || dispatch_enumerate(name) || dispatch_queries(name) || dispatch_hand(name) || dispatch_generated(name))
 		return true;
 	if (std::find(names.begin(), names.end(), name) == names.end())

@@ -1,5 +1,6 @@
 // Commands marshaled from the Vulkan registry; see scripts/generate-vulkan-marshal.py.
 #include "vulkan_marshal.h"
+#include "cpu/call_cycles.h"
 #include "desktop/foreign_surface.h"
 #include "nt/gpu_share.h"
 #include <vulkan/vulkan_wayland.h>
@@ -25,7 +26,7 @@ namespace raven {
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
 #include "vulkan_marshal_generated.inc"
 
-static const GeneratedCommand *generated_command(std::string_view name)
+static const GeneratedCommand *find_command(std::string_view name)
 {
 	const auto found = std::lower_bound(std::begin(generated_commands), std::end(generated_commands), name,
 		[](const auto &command, std::string_view wanted) { return std::string_view(command.name) < wanted; });
@@ -60,6 +61,13 @@ VkBaseOutStructure *Marshal::import_win32_memory(uint64_t guest)
 	*info = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, imported ? imported->duplicate() : -1};
 	import_failed = info->fd < 0;
 	return reinterpret_cast<VkBaseOutStructure *>(info);
+}
+
+// A command looked up by name for a call, which RAVEN_CYCLES counts.
+static const GeneratedCommand *generated_command(std::string_view name)
+{
+	CallCycles::instance().looked_up();
+	return find_command(name);
 }
 
 uint64_t Marshal::allocate_memory(const std::vector<uint64_t> &a)
@@ -565,14 +573,29 @@ bool VulkanBridge::dispatch_generated(std::string_view name)
 		return true;
 	}
 	const auto *command = generated_command(name);
-	if (!command)
-		return false;
-	const auto arguments = process.api_arguments(command->arguments);
+	return command && run_generated(*command);
+}
+
+bool VulkanBridge::run_generated(const GeneratedCommand &command)
+{
+	const auto arguments = process.api_arguments(command.arguments);
 	std::array<uint64_t, 4> floating{};
 	try { floating = process.api_float_arguments(); } catch (const std::runtime_error &) {}
 	Marshal marshal(*this, process);
-	process.return_api(command->function(*this, marshal, arguments, floating));
+	process.return_api(command.function(*this, marshal, arguments, floating));
 	return true;
+}
+
+const GeneratedCommand *VulkanBridge::beside_route(std::string_view name)
+{
+	// The other dispatchers take their calls by name before the generated commands do (see dispatch_tables). dispatch_hand also wraps some
+	// swapchain and memory calls the lists leave out: the presents and acquires answered beside the turn go by their names. A call that
+	// dispatch_hand or dispatch_own wraps and that joins vulkan_beside_api must join `wrapped` too.
+	for (const auto names : {vulkan_resource_names(), vulkan_enumerate_names(), vulkan_query_names(), vulkan_hand_names()})
+		if (std::find(names.begin(), names.end(), name) != names.end())
+			return nullptr;
+	static constexpr std::array<std::string_view, 4> wrapped{"vkAllocateMemory", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR", "vkQueuePresentKHR"};
+	return std::find(wrapped.begin(), wrapped.end(), name) != wrapped.end() ? nullptr : find_command(name);
 }
 
 }

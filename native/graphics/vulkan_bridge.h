@@ -35,6 +35,8 @@ VkResult create_host_vulkan_surface(VkInstance instance, const HostSurface &host
 class Marshal;
 class NativeObjects;
 class GpuShare;
+// A generated command (vulkan_marshal_generated.inc).
+struct GeneratedCommand;
 
 class VulkanBridge {
 public:
@@ -53,7 +55,10 @@ public:
 	// queue and descriptor set to one thread at a time, as Vulkan asks of it, and the guest's view of
 	// mapped memory has a lock of its own (see coherence). A wait blocks the calling thread alone, and gives up when `called_away` says the
 	// thread is wanted elsewhere: it throws, and the call goes the usual way.
-	bool dispatch_beside(std::string_view name);
+	bool dispatch_beside(std::string_view name, const GeneratedCommand *route);
+	// The generated command that answers a call served beside the turn, found once by name; none for a call the hand-written commands
+	// take, which goes by its name.
+	static const GeneratedCommand *beside_route(std::string_view name);
 	void set_called_away(std::function<bool()> check) { called_away = std::move(check); }
 	// The host display and surface over a local window. Foreign windows present through shared pixels instead.
 	struct SurfaceSource {
@@ -144,6 +149,8 @@ private:
 		TablesRelease &operator=(const TablesRelease &) = delete;
 	};
 	std::mutex procedures_lock;
+	// One bridge for the life of the process, where its address can be a later bridge's.
+	const uint64_t identity = [] { static std::atomic<uint64_t> next{1}; return next++; }();
 	// The shadows of mapped memory and the counters last read, which threads that submit or wait beside the turn bring in line at once.
 	std::mutex coherence;
 	// Set on a host thread while it answers a call beside the turn: its driver calls run there, without the scheduler.
@@ -284,6 +291,7 @@ private:
 	struct Generic { uint64_t host; uint8_t type; uint64_t device; };
 	std::unordered_map<uint64_t, Generic> generic;
 	bool dispatch_generated(std::string_view name);
+	bool run_generated(const GeneratedCommand &command);
 	void destroy_generic_objects(uint64_t device_token);
 	uint64_t next_handle = 0x5600000000000001ULL;
 	void destroy_device(uint64_t token);

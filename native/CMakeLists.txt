@@ -4510,6 +4510,28 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 endif()
                 add_custom_target(vulkan_hidden_present64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/hidden-present64.exe)
                 add_dependencies(vulkan_hidden_present64_fixture vulkan_import64)
+                # A recording call finds its handler and the driver's entry point once, not by name for every call.
+                add_custom_command(OUTPUT ${VULKAN_FIXTURES}/call-routes64.exe
+                    COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe -idirafter ${Vulkan_INCLUDE_DIRS}
+                        -Wl,--entry,raven_entry,--image-base,0x18e000000
+                        -o ${VULKAN_FIXTURES}/call-routes64.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/call_routes_client.c
+                        ${VULKAN_FIXTURES}/vulkan.a -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/call_routes_client.c ${VULKAN_FIXTURES}/vulkan.a VERBATIM)
+                add_custom_target(vulkan_call_routes64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/call-routes64.exe)
+                add_dependencies(vulkan_call_routes64_fixture vulkan_import64)
+                if(RAVEN_LAVAPIPE_ICD AND Python3_Interpreter_FOUND)
+                    add_test(NAME native_vulkan_call_routes_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+                        $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/call-routes64.exe --lookups vkCmdSetStencilReference:100)
+                    set_tests_properties(native_vulkan_call_routes_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_x64")
+                    # The ring of queued calls holds 16: of 10,000 calls, about 600 reach the runtime when it is full. The runtime must serve
+                    # the others from the ring (RAVEN_PROFILE counts them), so dropped records fail the test.
+                    add_test(NAME native_vulkan_call_routes_queued_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+                        $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/call-routes64.exe --lookups vkCmdSetStencilReference:100
+                        --reaches-at-most vkCmdSetStencilReference:1000 --queued-at-least 9000)
+                    set_tests_properties(native_vulkan_call_routes_queued_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_PROFILE=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_queued_x64")
+                endif()
                 add_test(NAME native_vulkan_hidden_present_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe)
                 set_tests_properties(native_vulkan_hidden_present_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
