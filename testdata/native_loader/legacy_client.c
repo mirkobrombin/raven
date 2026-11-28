@@ -378,6 +378,27 @@ static int input_desktop(void)
 	return 0;
 }
 
+/* The current hardware profile: a desktop that cannot be undocked, and the GUID the profile keeps in the registry, the same in both forms. */
+static int hardware_profile(void)
+{
+	HW_PROFILE_INFOW wide;
+	HW_PROFILE_INFOA narrow;
+	if (GetCurrentHwProfileW(NULL) || !GetCurrentHwProfileW(&wide) || !GetCurrentHwProfileA(&narrow))
+		return 153;
+	if (!(wide.dwDockInfo & DOCKINFO_UNDOCKED) || lstrlenW(wide.szHwProfileGuid) != 38 || wide.szHwProfileGuid[0] != L'{' ||
+		wide.szHwProfileGuid[37] != L'}' || !wide.szHwProfileName[0])
+		return 154;
+	for (int index = 0; index < 39; ++index)
+		if (narrow.szHwProfileGuid[index] != (char)wide.szHwProfileGuid[index])
+			return 155;
+	WCHAR stored[64];
+	DWORD size = sizeof stored;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001", L"HwProfileGuid",
+		RRF_RT_REG_SZ, NULL, stored, &size) || lstrcmpW(stored, wide.szHwProfileGuid))
+		return 156;
+	return 0;
+}
+
 static int system_numbers(void)
 {
 	HMODULE shell = LoadLibraryW(L"shell32.dll"), light = LoadLibraryW(L"shlwapi.dll");
@@ -423,7 +444,7 @@ int raven_entry(void)
 	if ((result = run_from_heap()) || (result = read_only_folder()) || (result = event_log()) || (result = complus_switch()) ||
 		(result = unquoted_path()) || (result = service_settings()) || (result = section_fields()) || (result = data_files()) ||
 		(result = bounded_format()) || (result = registration_entries()) || (result = long_names()) || (result = counter_names()) ||
-		(result = system_numbers()) || (result = input_desktop()))
+		(result = system_numbers()) || (result = input_desktop()) || (result = hardware_profile()))
 		return result;
 	return 0;
 }
