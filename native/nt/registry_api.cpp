@@ -1092,6 +1092,59 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 			call.ret(inner.result);
 		});
 	}
+	// GetCurrentHwProfile: the current hardware profile from IDConfigDB, as HW_PROFILE_INFO (the docking state, then the GUID in 39
+	// characters and the name in 80). A desktop that cannot be undocked reports DOCKINFO_UNDOCKED.
+	for (const bool wide : {true, false})
+		registry.add(wide ? "GetCurrentHwProfileW" : "GetCurrentHwProfileA", 1, [&hive, ansi_page, wide](ApiCall &call) {
+			if (!call[0]) {
+				call.fail(error_invalid_parameter, 0);
+				return;
+			}
+			const auto read = [&hive](std::u16string_view path, std::u16string_view name, uint32_t &type, std::vector<uint8_t> &data) {
+				uint64_t key = 0;
+				if (hive.open(0x80000002, path, key))
+					return false;
+				const bool found = !hive.query(key, name, type, data);
+				hive.close(key);
+				return found;
+			};
+			uint32_t type = 0;
+			std::vector<uint8_t> data;
+			uint32_t current = 1;
+			if (read(u"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB", u"CurrentConfig", type, data) && type == type_dword && data.size() >= 4)
+				std::memcpy(&current, data.data(), 4);
+			// The profile's key is named by its number in four digits.
+			std::u16string profile = u"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\";
+			for (uint32_t scale = 1000; scale; scale /= 10)
+				profile += char16_t(u'0' + current / scale % 10);
+			const auto text = [&](std::u16string_view name) {
+				std::u16string value;
+				if (read(profile, name, type, data) && is_text(type)) {
+					value.resize(data.size() / 2);
+					std::memcpy(value.data(), data.data(), value.size() * 2);
+					value.resize(std::min(value.find(u'\0'), value.size()));
+				}
+				return value;
+			};
+			const auto guid = text(u"HwProfileGuid"), name = text(u"FriendlyName");
+			const uint32_t dock_undocked = 1;
+			const size_t unit = wide ? 2 : 1;
+			std::vector<uint8_t> info(4 + (39 + 80) * unit, 0);
+			std::memcpy(info.data(), &dock_undocked, 4);
+			const auto place = [&](std::u16string_view value, size_t offset, size_t capacity) {
+				value = value.substr(0, capacity - 1);
+				if (wide)
+					std::memcpy(info.data() + offset, value.data(), value.size() * 2);
+				else {
+					const auto ansi = encode_ansi(std::u16string(value), ansi_page);
+					std::memcpy(info.data() + offset, ansi.data(), std::min(ansi.size(), capacity - 1));
+				}
+			};
+			place(guid, 4, 39);
+			place(name, 4 + 39 * unit, 80);
+			call.write(call[0], info);
+			call.ret(1);
+		});
 	(void)error_no_more_items;
 	(void)error_file_not_found;
 }

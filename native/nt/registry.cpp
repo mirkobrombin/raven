@@ -536,6 +536,38 @@ void NativeRegistry::seed()
 			close(key);
 		}
 	}
+	// The hardware profile Windows makes as it is installed, the current one: GetCurrentHwProfile reports its GUID, which programs keep as
+	// a mark of the machine, so it is made once for the prefix at random and kept.
+	{
+		const auto profile = u"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001";
+		number(u"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB", u"CurrentConfig", 1);
+		text(profile, u"FriendlyName", u"Profile 1");
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (!create(0x80000002ULL, profile, key, disposition)) {
+			uint32_t type = 0;
+			std::vector<uint8_t> present;
+			if (query(key, u"HwProfileGuid", type, present) == 2) {
+				std::array<uint8_t, 16> random{};
+				std::ifstream source("/dev/urandom", std::ios::binary);
+				source.read(reinterpret_cast<char *>(random.data()), random.size());
+				// A version 4 GUID, written as Windows writes it: lower case, in braces.
+				random[6] = uint8_t((random[6] & 0x0f) | 0x40);
+				random[8] = uint8_t((random[8] & 0x3f) | 0x80);
+				static constexpr char digits[] = "0123456789abcdef";
+				std::u16string guid = u"{";
+				for (size_t index = 0; index < random.size(); ++index) {
+					if (index == 4 || index == 6 || index == 8 || index == 10)
+						guid += u'-';
+					guid += char16_t(digits[random[index] >> 4]);
+					guid += char16_t(digits[random[index] & 15]);
+				}
+				guid += u'}';
+				fill(key, u"HwProfileGuid", 1, bytes_of(guid));
+			}
+			close(key);
+		}
+	}
 	// Keys every installation has, empty until a program adds to them: some programs open them to write a value and fail when they are
 	// missing, as the Chrome updater's setup does with the user's Run key.
 	for (const auto &[root, path] : std::initializer_list<std::pair<uint64_t, const char16_t *>>{
