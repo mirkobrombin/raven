@@ -81,17 +81,9 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 		}
 	const auto resolved = paths.find_library(application_directory + u"\\program.exe", from_utf8(name), false, library_flags);
 	if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host)) {
-		// The common controls component stands in for comctl32.dll however late the program loads it.
-		if (name == "comctl32.dll") {
-			const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / name;
-			if (std::filesystem::exists(component)) {
-				identity = name;
-				file = component;
-				return read_all(component);
-			}
-		}
-		// DirectSound resolves to the runtime component only when the program does not ship its own.
-		if (name == "dsound.dll") {
+		// The common controls, DirectSound and DirectInput resolve to the runtime's components when the program does not ship its own,
+		// however late it loads them.
+		if (std::find(std::begin(fallback_components), std::end(fallback_components), name) != std::end(fallback_components)) {
 			const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / name;
 			if (std::filesystem::exists(component)) {
 				identity = name;

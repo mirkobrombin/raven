@@ -1,0 +1,381 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * DirectInput8Create, the IDirectInput8 object in its wide and ANSI forms, and the class factory: the system mouse and keyboard are the
+ * devices there are. Game controllers are XInput's; none enumerates here.
+ */
+#include "dinput_private.h"
+
+CRITICAL_SECTION di_lock;
+static LONG locks;
+
+void di_trace(const char *what, const char *detail)
+{
+	static void (WINAPI *raven_trace)(const char *);
+	static BOOL looked;
+	if (!looked) {
+		raven_trace = (void (WINAPI *)(const char *))GetProcAddress(LoadLibraryW(L"ravenhost.dll"), "RavenTrace");
+		looked = TRUE;
+	}
+	if (!raven_trace)
+		return;
+	char line[256] = "dinput8: ";
+	lstrcpynA(line + 9, what, (int)sizeof line - 9);
+	const int used = lstrlenA(line);
+	lstrcpynA(line + used, detail, (int)sizeof line - used);
+	raven_trace(line);
+}
+
+HRESULT di_missing(const char *method)
+{
+	di_trace(method, " is not implemented");
+	return DIERR_UNSUPPORTED;
+}
+
+static inline directinput *impl_from_w(IDirectInput8W *iface) { return CONTAINING_RECORD(iface, directinput, IDirectInput8W_iface); }
+static inline directinput *impl_from_a(IDirectInput8A *iface) { return CONTAINING_RECORD(iface, directinput, IDirectInput8A_iface); }
+
+static HRESULT WINAPI di_QueryInterface(IDirectInput8W *iface, REFIID riid, void **out)
+{
+	directinput *object = impl_from_w(iface);
+	if (!out)
+		return E_POINTER;
+	if (same_guid(riid, &IID_IUnknown) || same_guid(riid, &IID_IDirectInput8W))
+		*out = &object->IDirectInput8W_iface;
+	else if (same_guid(riid, &IID_IDirectInput8A))
+		*out = &object->IDirectInput8A_iface;
+	else {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	InterlockedIncrement(&object->ref);
+	return S_OK;
+}
+
+static ULONG WINAPI di_AddRef(IDirectInput8W *iface) { return InterlockedIncrement(&impl_from_w(iface)->ref); }
+
+static ULONG WINAPI di_Release(IDirectInput8W *iface)
+{
+	directinput *object = impl_from_w(iface);
+	const ULONG ref = InterlockedDecrement(&object->ref);
+	if (!ref) {
+		FREE(object);
+		InterlockedDecrement(&locks);
+	}
+	return ref;
+}
+
+static HRESULT WINAPI di_CreateDevice(IDirectInput8W *iface, REFGUID guid, IDirectInputDevice8W **out, IUnknown *outer)
+{
+	directinput *object = impl_from_w(iface);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!guid)
+		return E_POINTER;
+	if (outer)
+		return DIERR_NOAGGREGATION;
+	if (!object->version)
+		return DIERR_NOTINITIALIZED;
+	device *made;
+	const HRESULT result = device_create(object, guid, &made);
+	if (SUCCEEDED(result))
+		*out = &made->IDirectInputDevice8W_iface;
+	return result;
+}
+
+/* Whether a device of this kind belongs to the class or type EnumDevices asks for. */
+static BOOL device_matches(enum device_kind kind, DWORD type)
+{
+	const BYTE wanted = LOBYTE(type), own = kind == DEVICE_MOUSE ? DI8DEVTYPE_MOUSE : DI8DEVTYPE_KEYBOARD;
+	switch (wanted) {
+	case DI8DEVCLASS_ALL:
+		return TRUE;
+	case DI8DEVCLASS_POINTER:
+		return kind == DEVICE_MOUSE;
+	case DI8DEVCLASS_KEYBOARD:
+		return kind == DEVICE_KEYBOARD;
+	case DI8DEVCLASS_DEVICE:
+	case DI8DEVCLASS_GAMECTRL:
+		return FALSE;
+	default:
+		return wanted == own;
+	}
+}
+
+static const DWORD enum_flags = DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK | DIEDFL_INCLUDEALIASES | DIEDFL_INCLUDEPHANTOMS |
+	DIEDFL_INCLUDEHIDDEN;
+
+static HRESULT WINAPI di_EnumDevices(IDirectInput8W *iface, DWORD type, LPDIENUMDEVICESCALLBACKW callback, void *context, DWORD flags)
+{
+	if (!callback || (flags & ~enum_flags) || (LOBYTE(type) > DI8DEVCLASS_GAMECTRL && LOBYTE(type) < DI8DEVTYPE_DEVICE) ||
+		LOBYTE(type) > DI8DEVTYPE_SUPPLEMENTAL)
+		return DIERR_INVALIDPARAM;
+	if (!impl_from_w(iface)->version)
+		return DIERR_NOTINITIALIZED;
+	/* Neither device has force feedback. */
+	if (flags & DIEDFL_FORCEFEEDBACK)
+		return DI_OK;
+	static const enum device_kind kinds[2] = {DEVICE_MOUSE, DEVICE_KEYBOARD};
+	for (int index = 0; index < 2; ++index) {
+		if (!device_matches(kinds[index], type))
+			continue;
+		DIDEVICEINSTANCEW instance;
+		device_instance(kinds[index], &instance);
+		if (callback(&instance, context) == DIENUM_STOP)
+			break;
+	}
+	return DI_OK;
+}
+
+static HRESULT WINAPI di_GetDeviceStatus(IDirectInput8W *iface, REFGUID guid)
+{
+	enum device_kind kind;
+	if (!guid)
+		return E_POINTER;
+	if (!impl_from_w(iface)->version)
+		return DIERR_NOTINITIALIZED;
+	return device_kind_of(guid, &kind) ? DI_OK : DIERR_DEVICENOTREG;
+}
+
+static HRESULT WINAPI di_RunControlPanel(IDirectInput8W *iface, HWND owner, DWORD flags)
+{
+	if (flags)
+		return DIERR_INVALIDPARAM;
+	if (!impl_from_w(iface)->version)
+		return DIERR_NOTINITIALIZED;
+	di_trace("RunControlPanel", " has no control panel to show");
+	return DI_OK;
+}
+
+static HRESULT check_version(HINSTANCE instance, DWORD version)
+{
+	if (!instance)
+		return DIERR_INVALIDPARAM;
+	if (!version)
+		return DIERR_NOTINITIALIZED;
+	if (version < DIRECTINPUT_VERSION)
+		return DIERR_OLDDIRECTINPUTVERSION;
+	if (version > DIRECTINPUT_VERSION)
+		return DIERR_BETADIRECTINPUTVERSION;
+	return DI_OK;
+}
+
+static HRESULT WINAPI di_Initialize(IDirectInput8W *iface, HINSTANCE instance, DWORD version)
+{
+	const HRESULT result = check_version(instance, version);
+	if (SUCCEEDED(result))
+		impl_from_w(iface)->version = version;
+	return result;
+}
+
+static HRESULT WINAPI di_FindDevice(IDirectInput8W *iface, REFGUID guid, LPCWSTR name, GUID *instance)
+{
+	if (!guid || !name || !instance)
+		return E_POINTER;
+	/* FindDevice looks for HID devices a notification named; the system mouse and keyboard are no such devices. */
+	return DIERR_DEVICENOTREG;
+}
+
+static HRESULT WINAPI di_EnumDevicesBySemantics(IDirectInput8W *iface, LPCWSTR user, DIACTIONFORMATW *format,
+	LPDIENUMDEVICESBYSEMANTICSCBW callback, void *context, DWORD flags)
+{
+	return di_missing("EnumDevicesBySemantics");
+}
+
+static HRESULT WINAPI di_ConfigureDevices(IDirectInput8W *iface, LPDICONFIGUREDEVICESCALLBACK callback, DICONFIGUREDEVICESPARAMSW *parameters,
+	DWORD flags, void *context)
+{
+	return di_missing("ConfigureDevices");
+}
+
+static const IDirectInput8WVtbl di_vtbl = {
+	di_QueryInterface, di_AddRef, di_Release, di_CreateDevice, di_EnumDevices, di_GetDeviceStatus, di_RunControlPanel, di_Initialize,
+	di_FindDevice, di_EnumDevicesBySemantics, di_ConfigureDevices,
+};
+
+/* The ANSI form: the same object, with the instances and names it passes in the program's code page. */
+
+static HRESULT WINAPI dia_QueryInterface(IDirectInput8A *iface, REFIID riid, void **out)
+{
+	return di_QueryInterface(&impl_from_a(iface)->IDirectInput8W_iface, riid, out);
+}
+
+static ULONG WINAPI dia_AddRef(IDirectInput8A *iface) { return di_AddRef(&impl_from_a(iface)->IDirectInput8W_iface); }
+static ULONG WINAPI dia_Release(IDirectInput8A *iface) { return di_Release(&impl_from_a(iface)->IDirectInput8W_iface); }
+
+static HRESULT WINAPI dia_CreateDevice(IDirectInput8A *iface, REFGUID guid, IDirectInputDevice8A **out, IUnknown *outer)
+{
+	IDirectInputDevice8W *wide;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = di_CreateDevice(&impl_from_a(iface)->IDirectInput8W_iface, guid, &wide, outer);
+	if (SUCCEEDED(result))
+		*out = &CONTAINING_RECORD(wide, device, IDirectInputDevice8W_iface)->IDirectInputDevice8A_iface;
+	return result;
+}
+
+struct ansi_enumeration {
+	LPDIENUMDEVICESCALLBACKA callback;
+	void *context;
+};
+
+static BOOL CALLBACK enumerate_ansi(const DIDEVICEINSTANCEW *wide, void *context)
+{
+	const struct ansi_enumeration *enumeration = context;
+	DIDEVICEINSTANCEA ansi;
+	instance_to_ansi(wide, &ansi);
+	return enumeration->callback(&ansi, enumeration->context);
+}
+
+static HRESULT WINAPI dia_EnumDevices(IDirectInput8A *iface, DWORD type, LPDIENUMDEVICESCALLBACKA callback, void *context, DWORD flags)
+{
+	struct ansi_enumeration enumeration = {callback, context};
+	if (!callback)
+		return DIERR_INVALIDPARAM;
+	return di_EnumDevices(&impl_from_a(iface)->IDirectInput8W_iface, type, enumerate_ansi, &enumeration, flags);
+}
+
+static HRESULT WINAPI dia_GetDeviceStatus(IDirectInput8A *iface, REFGUID guid)
+{
+	return di_GetDeviceStatus(&impl_from_a(iface)->IDirectInput8W_iface, guid);
+}
+
+static HRESULT WINAPI dia_RunControlPanel(IDirectInput8A *iface, HWND owner, DWORD flags)
+{
+	return di_RunControlPanel(&impl_from_a(iface)->IDirectInput8W_iface, owner, flags);
+}
+
+static HRESULT WINAPI dia_Initialize(IDirectInput8A *iface, HINSTANCE instance, DWORD version)
+{
+	return di_Initialize(&impl_from_a(iface)->IDirectInput8W_iface, instance, version);
+}
+
+static HRESULT WINAPI dia_FindDevice(IDirectInput8A *iface, REFGUID guid, LPCSTR name, GUID *instance)
+{
+	if (!guid || !name || !instance)
+		return E_POINTER;
+	return DIERR_DEVICENOTREG;
+}
+
+static HRESULT WINAPI dia_EnumDevicesBySemantics(IDirectInput8A *iface, LPCSTR user, DIACTIONFORMATA *format,
+	LPDIENUMDEVICESBYSEMANTICSCBA callback, void *context, DWORD flags)
+{
+	return di_missing("EnumDevicesBySemantics");
+}
+
+static HRESULT WINAPI dia_ConfigureDevices(IDirectInput8A *iface, LPDICONFIGUREDEVICESCALLBACK callback, DICONFIGUREDEVICESPARAMSA *parameters,
+	DWORD flags, void *context)
+{
+	return di_missing("ConfigureDevices");
+}
+
+static const IDirectInput8AVtbl dia_vtbl = {
+	dia_QueryInterface, dia_AddRef, dia_Release, dia_CreateDevice, dia_EnumDevices, dia_GetDeviceStatus, dia_RunControlPanel,
+	dia_Initialize, dia_FindDevice, dia_EnumDevicesBySemantics, dia_ConfigureDevices,
+};
+
+static directinput *directinput_new(void)
+{
+	directinput *object = ALLOC(sizeof *object);
+	if (!object)
+		return NULL;
+	object->IDirectInput8W_iface.lpVtbl = &di_vtbl;
+	object->IDirectInput8A_iface.lpVtbl = &dia_vtbl;
+	object->ref = 1;
+	InterlockedIncrement(&locks);
+	return object;
+}
+
+HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, REFIID riid, void **out, IUnknown *outer)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!riid)
+		return E_POINTER;
+	if (!same_guid(riid, &IID_IUnknown) && !same_guid(riid, &IID_IDirectInput8W) && !same_guid(riid, &IID_IDirectInput8A))
+		return DIERR_NOINTERFACE;
+	if (outer)
+		return DIERR_NOAGGREGATION;
+	HRESULT result = check_version(instance, version);
+	if (FAILED(result))
+		return result;
+	directinput *object = directinput_new();
+	if (!object)
+		return DIERR_OUTOFMEMORY;
+	object->version = version;
+	result = di_QueryInterface(&object->IDirectInput8W_iface, riid, out);
+	di_Release(&object->IDirectInput8W_iface);
+	return result;
+}
+
+/* The class factory of CLSID_DirectInput8, whose objects need Initialize before they serve. */
+
+static HRESULT WINAPI factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (same_guid(riid, &IID_IUnknown) || same_guid(riid, &IID_IClassFactory)) {
+		*out = iface;
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG WINAPI factory_AddRef(IClassFactory *iface) { return 2; }
+static ULONG WINAPI factory_Release(IClassFactory *iface) { return 1; }
+
+static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	directinput *object = directinput_new();
+	if (!object)
+		return E_OUTOFMEMORY;
+	const HRESULT result = di_QueryInterface(&object->IDirectInput8W_iface, riid, out);
+	di_Release(&object->IDirectInput8W_iface);
+	return result;
+}
+
+static HRESULT WINAPI factory_LockServer(IClassFactory *iface, BOOL lock)
+{
+	if (lock)
+		InterlockedIncrement(&locks);
+	else
+		InterlockedDecrement(&locks);
+	return S_OK;
+}
+
+static const IClassFactoryVtbl factory_vtbl = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance,
+	factory_LockServer};
+static IClassFactory factory = {&factory_vtbl};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!same_guid(clsid, &CLSID_DirectInput8))
+		return CLASS_E_CLASSNOTAVAILABLE;
+	return factory_QueryInterface(&factory, riid, out);
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return locks ? S_FALSE : S_OK; }
+
+/* The runtime registers the class itself (registry.cpp); there is nothing to write. */
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		InitializeCriticalSection(&di_lock);
+		DisableThreadLibraryCalls(instance);
+	}
+	return TRUE;
+}

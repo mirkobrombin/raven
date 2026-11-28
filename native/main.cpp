@@ -731,13 +731,11 @@ int main(int argc, char **argv)
 							if (std::filesystem::exists(component))
 								return read_module(component.c_str());
 						}
-						// The common controls component stands in for comctl32.dll however late the program loads it.
-						if (!selected && name=="comctl32.dll")
-							if (const auto component = component_directory / "comctl32.dll"; std::filesystem::exists(component))
-								return read_module(component.c_str());
-						// DirectSound resolves to the runtime component only when the program does not ship its own.
-						if (!selected && name=="dsound.dll")
-							if (const auto component = component_directory / "dsound.dll"; std::filesystem::exists(component))
+						// The common controls, DirectSound and DirectInput resolve to the runtime's components when the program does not ship its
+						// own, however late it loads them.
+						if (!selected && std::find(std::begin(raven::fallback_components), std::end(raven::fallback_components), name) !=
+							std::end(raven::fallback_components))
+							if (const auto component = component_directory / name; std::filesystem::exists(component))
 								return read_module(component.c_str());
 						if (!selected && name=="ucrtbase.dll") {
 							// A 32-bit program gets the 32-bit build of the component.

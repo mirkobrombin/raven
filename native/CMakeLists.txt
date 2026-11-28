@@ -6711,6 +6711,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     VERBATIM)
                 add_custom_target(dsound_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll)
+                # dinput8.dll for each width: DirectInput 8 with the system mouse and keyboard, read from the runtime's record of the input.
+                set(dinput8_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dinput8)
+                set(dinput8_files ${dinput8_source}/dinput.c ${dinput8_source}/device.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll
+                    COMMAND ${RAVEN_DLLTOOL} -d ${dinput8_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${dinput8_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll
+                        ${dinput8_source}/dinput8.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll
+                        ${dinput8_source}/dinput8.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
+                    DEPENDS ${dinput8_files} ${dinput8_source}/dinput_private.h ${dinput8_source}/dinput8.def ${dinput8_source}/ravenhost64.def
+                        ${dinput8_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_input.h
+                    VERBATIM)
+                add_custom_target(dinput8_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll)
                 # The fixture plays and records on the null device, so the pace of its buffers is the engine's alone.
                 foreach(width 64 32)
                     if(width EQUAL 64)
