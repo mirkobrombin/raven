@@ -986,6 +986,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_class_info_${CLASS_INFO_VARIANT} COMMAND raven --run-process --execution=native ${CLASS_INFO})
             set_tests_properties(native_class_info_${CLASS_INFO_VARIANT} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
         endforeach()
+        set(CLASS_NAME ${CMAKE_CURRENT_BINARY_DIR}/class-name.exe)
+        add_custom_command(OUTPUT ${CLASS_NAME}
+            COMMAND ${RAVEN_MINGW64} -nostdlib -fno-stack-protector
+                -Wl,--entry,raven_entry,--no-insert-timestamp
+                -o ${CLASS_NAME} ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_name_client.c -lkernel32 -luser32 -lgdi32
+            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_name_client.c VERBATIM)
+        add_custom_target(class_name_fixture ALL DEPENDS ${CLASS_NAME})
+        add_test(NAME native_class_name_unicode COMMAND raven --run-process --execution=native ${CLASS_NAME})
+        set_tests_properties(native_class_name_unicode PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/class-name-prefix)
         foreach(WINDOW_DATA_VARIANT IN ITEMS positive boundary)
             set(WINDOW_DATA ${CMAKE_CURRENT_BINARY_DIR}/window-data-${WINDOW_DATA_VARIANT}.exe)
             set(WINDOW_DATA_OPTIONS)
