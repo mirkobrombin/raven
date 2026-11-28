@@ -1406,11 +1406,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.fail(0);
 			return;
 		}
-		const uint32_t size = call.load<uint16_t>(call[output_index] + 68);
-		if (size < 188) {
-			call.fail(87);
-			return;
-		}
+		// A caller that leaves dmSize short still gets the fields up to dmICMMethod, with dmSize set to their size.
+		const uint32_t size = std::max<uint32_t>(call.load<uint16_t>(call[output_index] + 68), 188);
 		std::vector<uint8_t> bytes(size, 0);
 		const std::u16string device = u"\\\\.\\DISPLAY1";
 		std::memcpy(bytes.data(), device.data(), device.size() * 2);
@@ -1436,11 +1433,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.fail(0);
 			return;
 		}
-		const uint32_t size = call.load<uint16_t>(call[2] + 36);
-		if (size < 124) {
-			call.fail(87);
-			return;
-		}
+		const uint32_t size = std::max<uint32_t>(call.load<uint16_t>(call[2] + 36), 124);
 		std::vector<uint8_t> bytes(size, 0);
 		const std::string device = "\\\\.\\DISPLAY1";
 		std::memcpy(bytes.data(), device.data(), device.size());
