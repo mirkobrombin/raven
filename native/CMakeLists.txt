@@ -6280,6 +6280,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(resources_fixture${width} ALL DEPENDS ${resources_client} twinapi_component)
                     add_test(NAME native_resources_x${width} COMMAND raven --run-process --execution=native ${resources_client})
                     set_tests_properties(native_resources_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Windows.ApplicationModel.Resources.Core over the same index: maps and subtrees, named resources, candidates and their
+                    # qualifiers, contexts the app changes and watches, global values, files of the package for each scale, embedded data.
+                    set(manager_folder ${CMAKE_CURRENT_BINARY_DIR}/resource-manager${width})
+                    set(manager_client ${manager_folder}/resource-manager-client.exe)
+                    add_custom_command(OUTPUT ${manager_client} ${manager_folder}/resources.pri
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${manager_folder}
+                        COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/generate-pri-fixture.py ${manager_folder}/resources.pri
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${manager_client} ${LOADER_SOURCES}/resource_manager_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/resource_manager_client.c ${PROJECT_SOURCE_DIR}/scripts/generate-pri-fixture.py VERBATIM)
+                    add_custom_target(resource_manager_fixture${width} ALL DEPENDS ${manager_client} twinapi_component)
+                    add_test(NAME native_resource_manager_x${width} COMMAND raven --run-process --execution=native ${manager_client})
+                    set_tests_properties(native_resource_manager_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Security.Cryptography: buffer conversions, hashes, an HMAC and AES against published test vectors.
                     set(crypto_client ${CMAKE_CURRENT_BINARY_DIR}/crypto-client${width}.exe)
                     add_custom_command(OUTPUT ${crypto_client}

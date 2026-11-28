@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
-"""Write the package resource index (resources.pri, format mrm_pri2) the ResourceLoader test reads.
+"""Write the package resource index (resources.pri, format mrm_pri2) the ResourceLoader and ResourceManager tests read.
 
 Its primary map, ms-appx://RavenTest/, holds strings under Resources and Errors in the languages that pick each one in its own way for
 a user who reads English (United States): an exact language, a language without a region, a language that is used only because it is
 the one the app was written in (its qualifier has a fallback score), and strings with no qualifier at all. The values are kept in the
-three ways a map keeps them: as UTF-16 in a data item section, as a blob there, and in the map itself in UTF-16, UTF-8 or ASCII."""
+three ways a map keeps them: as UTF-16 in a data item section, as a blob there, and in the map itself in UTF-16, UTF-8 or ASCII. Under
+Files a file of the package has one path for each display scale, and Resources/Blob is embedded data."""
 
 import argparse
 import struct
 import zlib
 
-# Qualifier type and value types, as the index numbers them.
-LANGUAGE = 0
-STRING, UTF8_STRING, ASCII_STRING = 0, 4, 3
-VALUE_TYPES = [STRING, UTF8_STRING, ASCII_STRING]
+# Qualifier types and value types, as the index numbers them.
+LANGUAGE, SCALE = 0, 2
+STRING, EMBEDDED, UTF8_STRING, ASCII_STRING, ASCII_PATH = 0, 2, 4, 3, 5
+VALUE_TYPES = [STRING, UTF8_STRING, ASCII_STRING, ASCII_PATH, EMBEDDED]
 
 # The scopes and items under the root, each item with its decision.
 TREE = [
-    ("Resources", [("Greeting", 1), ("Only", 0), ("Utf8", 0), ("Fallback", 2), ("Nested", [("Deep", 0)])]),
+    ("Resources", [("Greeting", 1), ("Only", 0), ("Utf8", 0), ("Fallback", 2), ("Nested", [("Deep", 0)]), ("Blob", 0)]),
     ("Errors", [("Message", 3)]),
+    ("Files", [("Assets", [("logo.txt", 4)])]),
 ]
-# Distinct qualifiers: the language and its fallback score (nonzero for the language the app was written in).
-QUALIFIERS = [("EN-US", 500), ("IT-IT", 0), ("DE-DE", 500), ("EN", 0)]
+# Distinct qualifiers: the type, the value and its fallback score (nonzero for the language the app was written in).
+QUALIFIERS = [(LANGUAGE, "EN-US", 500), (LANGUAGE, "IT-IT", 0), (LANGUAGE, "DE-DE", 500), (LANGUAGE, "EN", 0), (SCALE, "100", 0),
+              (SCALE, "200", 0)]
 # Qualifier sets, by qualifier; the first has none.
-SETS = [[], [0], [1], [2], [3]]
+SETS = [[], [0], [1], [2], [3], [4], [5]]
 # Decisions, by qualifier set.
-DECISIONS = [[0], [1, 2], [2, 3], [2, 4]]
+DECISIONS = [[0], [1, 2], [2, 3], [2, 4], [5, 6]]
 # Each item's candidates, in the order of its decision's qualifier sets: where the value is and what it is.
 #   ("item", index): a string of the data item section; ("blob", index): one of its blobs; ("map", type, bytes): in the map.
 VALUES = {
@@ -34,10 +37,12 @@ VALUES = {
     "Resources/Utf8": [("map", UTF8_STRING, "Grüße\0".encode("utf-8"))],
     "Resources/Fallback": [("map", STRING, "Ciao di riserva\0".encode("utf-16-le")), ("blob", 0)],
     "Resources/Nested/Deep": [("map", ASCII_STRING, b"deep value\0")],
+    "Resources/Blob": [("embedded", 1)],
     "Errors/Message": [("map", UTF8_STRING, "Errore\0".encode("utf-8")), ("item", 2)],
+    "Files/Assets/logo.txt": [("map", ASCII_PATH, b"Assets\\logo.scale-100.txt\0"), ("map", ASCII_PATH, b"Assets\\logo.scale-200.txt\0")],
 }
 DATA_STRINGS = ["Hello\0", "plain\0", "Error\0"]
-DATA_BLOBS = ["Hallo\0"]
+DATA_BLOBS = ["Hallo\0".encode("utf-16-le"), bytes([0, 1, 2, 0xfe, 0xff])]
 
 
 def pad8(data):
@@ -111,10 +116,10 @@ def schema(tree):
 def decisions():
     texts = b""
     distinct = b""
-    for value, _score in QUALIFIERS:
-        distinct += struct.pack("<HHHHI", LANGUAGE + 1, LANGUAGE, 0, 0, len(texts) // 2)
+    for kind, value, _score in QUALIFIERS:
+        distinct += struct.pack("<HHHHI", kind + 1, kind, 0, 0, len(texts) // 2)
         texts += utf16(value + "\0")
-    qualifiers = b"".join(struct.pack("<HHHH", index, 700, score, 0) for index, (_value, score) in enumerate(QUALIFIERS))
+    qualifiers = b"".join(struct.pack("<HHHH", index, 700, score, 0) for index, (_kind, _value, score) in enumerate(QUALIFIERS))
     table = []
     set_runs = b""
     for members in SETS:
@@ -135,9 +140,9 @@ def data_items():
         strings += struct.pack("<HH", len(data), len(utf16(text)))
         data += utf16(text)
     blobs = b""
-    for text in DATA_BLOBS:
-        blobs += struct.pack("<II", len(data), len(utf16(text)))
-        data += utf16(text)
+    for blob in DATA_BLOBS:
+        blobs += struct.pack("<II", len(data), len(blob))
+        data += blob
     return pad8(struct.pack("<IHHI", 0, len(DATA_STRINGS), len(DATA_BLOBS), len(data)) + strings + blobs + data)
 
 
@@ -153,8 +158,9 @@ def resource_map(items, data_section):
         for value in VALUES[name]:
             if value[0] == "item":
                 candidates += struct.pack("<BBHHH", 1, VALUE_TYPES.index(STRING), 0, value[1], data_section)
-            elif value[0] == "blob":
-                candidates += struct.pack("<BBHHH", 1, VALUE_TYPES.index(STRING), 0, len(DATA_STRINGS) + value[1], data_section)
+            elif value[0] in ("blob", "embedded"):
+                kind = STRING if value[0] == "blob" else EMBEDDED
+                candidates += struct.pack("<BBHHH", 1, VALUE_TYPES.index(kind), 0, len(DATA_STRINGS) + value[1], data_section)
             else:
                 candidates += struct.pack("<BBHI", 0, VALUE_TYPES.index(value[1]), len(value[2]), len(strings))
                 strings += value[2]
