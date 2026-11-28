@@ -6257,6 +6257,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(calendar_fixture${width} ALL DEPENDS ${calendar_client} twinapi_component)
                     add_test(NAME native_calendar_x${width} COMMAND raven --run-process --execution=native ${calendar_client})
                     set_tests_properties(native_calendar_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Windows.ApplicationModel.Resources.ResourceLoader over a resources.pri written beside the program: languages, the ways a
+                    # map keeps its values, loaders by name and for the view, ms-resource URIs.
+                    set(resources_folder ${CMAKE_CURRENT_BINARY_DIR}/resources${width})
+                    set(resources_client ${resources_folder}/resources-client.exe)
+                    add_custom_command(OUTPUT ${resources_client} ${resources_folder}/resources.pri
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${resources_folder}
+                        COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/generate-pri-fixture.py ${resources_folder}/resources.pri
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${resources_client} ${LOADER_SOURCES}/resources_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/resources_client.c ${PROJECT_SOURCE_DIR}/scripts/generate-pri-fixture.py VERBATIM)
+                    add_custom_target(resources_fixture${width} ALL DEPENDS ${resources_client} twinapi_component)
+                    add_test(NAME native_resources_x${width} COMMAND raven --run-process --execution=native ${resources_client})
+                    set_tests_properties(native_resources_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Security.Cryptography: buffer conversions, hashes, an HMAC and AES against published test vectors.
                     set(crypto_client ${CMAKE_CURRENT_BINARY_DIR}/crypto-client${width}.exe)
                     add_custom_command(OUTPUT ${crypto_client}
