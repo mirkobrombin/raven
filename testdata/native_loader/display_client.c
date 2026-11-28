@@ -25,5 +25,16 @@ unsigned int raven_entry(void)
 	UINT32 paths = 7, modes = 7;
 	if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_NOT_SUPPORTED || paths || modes)
 		return 8;
+	/* A mode asked for with dmSize left at zero, as a program that never set it does: still filled in, dmSize set to the fields given. */
+	DEVMODEW unsized = listed;
+	unsized.dmSize = 0;
+	if (!EnumDisplaySettingsW(L"\\\\.\\DISPLAY1", ENUM_REGISTRY_SETTINGS, &unsized) || unsized.dmPelsWidth != mode.dmPelsWidth ||
+		unsized.dmSize != offsetof(DEVMODEW, dmICMMethod))
+		return 9;
+	DEVMODEA narrow;
+	for (unsigned int index = 0; index < sizeof narrow; ++index)
+		((char *)&narrow)[index] = 0;
+	if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &narrow) || narrow.dmPelsWidth != mode.dmPelsWidth || narrow.dmSize != offsetof(DEVMODEA, dmICMMethod))
+		return 10;
 	return 0;
 }
