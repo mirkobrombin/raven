@@ -784,6 +784,17 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(found->second);
 	});
+	// OpenInputDesktop: the desktop that takes the input, the default one, as a handle of the caller's own that it closes with CloseDesktop.
+	registry.add("OpenInputDesktop", 3, [&objects](ApiCall &call) {
+		const auto desktop = std::make_shared<Desktop>();
+		desktop->name = u"Default";
+		const auto made = objects.add_object(desktop);
+		if (made.status) {
+			call.fail(4, 0);
+			return;
+		}
+		call.ret(made.value);
+	});
 	registry.add("SetProcessWindowStation", 1, [&objects, station](ApiCall &call) {
 		if (!objects.object_as<WindowStation>(call[0])) {
 			call.fail(6);
