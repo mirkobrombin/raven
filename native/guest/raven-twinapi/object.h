@@ -107,6 +107,11 @@ HRESULT handlers_remove(struct handlers *list, INT64 token);
 /* Calls each handler with the sender and the event's arguments. */
 void handlers_raise(struct handlers *list, void *sender, void *arguments);
 void handlers_clear(struct handlers *list);
+/* Calls visit with each item of any IIterable<T>, HSTRINGs when strings is set and interface pointers otherwise, each released after
+ * the call; the first failure, of the walk or of visit, ends it. */
+HRESULT each_item(void *iterable, BOOL strings, HRESULT (*visit)(void *context, void *item), void *context);
+/* A Windows.Foundation.Uri of the text, through its IUriRuntimeClass. */
+HRESULT uri_make(const WCHAR *text, UINT32 length, void **out);
 
 #define INSPECTABLE (const void *)object_query, (const void *)object_reference, (const void *)object_release, (const void *)object_iids, \
 	(const void *)object_name, (const void *)object_trust
@@ -197,16 +202,81 @@ HRESULT xml_document_from_text(const WCHAR *text, void **out);
 HRESULT xml_selected_texts(void *iface, const WCHAR *xpath, BSTR *texts, UINT32 capacity, UINT32 *count);
 /* Windows.UI.Notifications: ToastNotificationManager and ToastNotification, from notifications.c. */
 extern struct object toast_manager_class, toast_notification_class;
-/* A package resource index (resources.pri) opened, from pri.c, and a string of it by its full name in a map ("Resources/Title"), chosen
- * for the languages given in order: the map is named by its name, or is the primary one for NULL. A map or a name the file does not
- * hold answers ERROR_MRM_MAP_NOT_FOUND or ERROR_MRM_NAMED_RESOURCE_NOT_FOUND. */
+/* A package resource index (resources.pri) opened, from pri.c.
+ *
+ * - Resources are chosen for a context: the languages in order, and one value of each other type of qualifier, numbered as the index
+ *   numbers them (Contrast 1, Scale 2 ... DeviceFamily 10, Custom 11), as text ("standard", "150", "DX11"). pri_context_default gives
+ *   the process's own; the languages go in and out as a list apart by semicolons, as ResourceContext.QualifierValues holds them.
+ * - A map is named by its name, its unique name (ms-appx://Name/), or is the primary one for NULL; an item, by its full name in it
+ *   ("Resources/Title"), without regard to case. A map or a name the file does not hold answers ERROR_MRM_MAP_NOT_FOUND or
+ *   ERROR_MRM_NAMED_RESOURCE_NOT_FOUND, and so does an item none of whose candidates suits the context.
+ * - Each item has candidates, one for each qualifier set of its decision, and pri_resolve chooses the one that suits the context best.
+ *   A candidate matches when every qualifier of it does, matches as a default when the rest have fallback scores, and is a default
+ *   when all of them have; its value is a string, a path relative to the package, or embedded bytes. */
+#define PRI_QUALIFIER_TYPES 12
+struct pri_context {
+	WCHAR languages[GLOBALIZATION_LANGUAGES][LOCALE_NAME_MAX_LENGTH];
+	UINT32 language_count;
+	WCHAR values[PRI_QUALIFIER_TYPES][LOCALE_NAME_MAX_LENGTH];
+};
+struct pri_item {
+	UINT32 map, item;
+};
+enum pri_value_kind { PRI_STRING, PRI_PATH, PRI_EMBEDDED };
+struct pri_choice {
+	INT64 rank;
+	BOOL is_match, is_match_as_default, is_default;
+	enum pri_value_kind kind;
+	UINT32 qualifier_count;
+};
+struct pri_qualifier {
+	UINT32 type;
+	WCHAR value[MAX_PATH];
+	BOOL is_match, is_default;
+	double score;
+};
 struct pri;
 HRESULT pri_open(const WCHAR *path, struct pri **out);
 void pri_free(struct pri *pri);
-HRESULT pri_string(struct pri *pri, const WCHAR *map, const WCHAR *name, const WCHAR (*languages)[LOCALE_NAME_MAX_LENGTH], UINT32 count,
-	HSTRING *out);
+HRESULT pri_context_default(struct pri_context *context);
+HRESULT pri_context_languages(struct pri_context *context, const WCHAR *list, int length);
+void pri_context_text(const struct pri_context *context, UINT32 type, WCHAR *out, UINT32 capacity);
+const WCHAR *pri_qualifier_name(UINT32 type);
+int pri_qualifier_type(const WCHAR *name, int length);
+UINT32 pri_map_count(const struct pri *pri);
+UINT32 pri_primary_map(const struct pri *pri);
+const WCHAR *pri_map_name(const struct pri *pri, UINT32 map);
+const WCHAR *pri_map_unique_name(const struct pri *pri, UINT32 map);
+BOOL pri_find_map(const struct pri *pri, const WCHAR *name, UINT32 *map);
+UINT32 pri_item_count(const struct pri *pri, UINT32 map);
+const WCHAR *pri_item_name(const struct pri *pri, struct pri_item item);
+HRESULT pri_find(const struct pri *pri, UINT32 map, const WCHAR *name, int length, struct pri_item *out);
+UINT32 pri_candidate_count(const struct pri *pri, struct pri_item item);
+HRESULT pri_candidate(const struct pri *pri, struct pri_item item, UINT32 candidate, const struct pri_context *context, struct pri_choice *out);
+HRESULT pri_resolve(const struct pri *pri, struct pri_item item, const struct pri_context *context, UINT32 *candidate);
+HRESULT pri_candidate_text(const struct pri *pri, struct pri_item item, UINT32 candidate, HSTRING *out);
+HRESULT pri_candidate_bytes(const struct pri *pri, struct pri_item item, UINT32 candidate, const BYTE **bytes, UINT32 *size);
+HRESULT pri_qualifier(const struct pri *pri, struct pri_item item, UINT32 candidate, UINT32 index, const struct pri_context *context,
+	struct pri_qualifier *out);
+/* The string of an item by its full name in a map, chosen for the context. */
+HRESULT pri_string(struct pri *pri, const WCHAR *map, const WCHAR *name, const struct pri_context *context, HSTRING *out);
+/* An index the resource classes read, held by reference: the app's own, or one ResourceManager.LoadPriFiles loaded. The paths of file
+ * candidates are relative to its folder, which ends with a backslash. The app's is resources.pri in the package's folder, or beside a
+ * program that runs from no package; it is opened once and kept for the process, and app_resource_index answers it without a
+ * reference, or ERROR_MRM_MAP_NOT_FOUND when there is none. */
+struct resource_index {
+	LONG refs;
+	struct pri *pri;
+	WCHAR folder[MAX_PATH], path[MAX_PATH];
+};
+HRESULT app_resource_index(struct resource_index **out);
+HRESULT resource_index_open(const WCHAR *path, struct resource_index **out);
+void resource_index_reference(struct resource_index *index);
+void resource_index_release(struct resource_index *index);
 /* Windows.ApplicationModel.Resources.ResourceLoader, from resources.c. */
 extern struct object resource_loader_class;
+/* Windows.ApplicationModel.Resources.Core: ResourceManager and ResourceContext, from core.c. */
+extern struct object resource_manager_class, resource_context_class;
 /* Values read from and written to streams, from data.c. */
 extern struct object data_reader_class, data_writer_class;
 /* The folder %LOCALAPPDATA%\Packages\<family name>\<leaf> of the running package, made when missing, into a MAX_PATH buffer. */
@@ -263,6 +333,17 @@ void *map_face(struct property_set *self);
 HRESULT map_lookup_any(void *iface, HSTRING key, IInspectable **out);
 /* Sets a key of a map, through any of its interfaces. */
 HRESULT map_insert_any(void *iface, HSTRING key, IInspectable *value);
+/* An observable map of strings, from map.c: IObservableMap<String, String> with IMap<String, String> and its IIterable, its keys compared
+ * ignoring ASCII case when asked to. It raises MapChanged after each change, made through it or string_map_set; its views and iterators
+ * are snapshots. A new one has one reference, answered through string_map_face. */
+struct string_map;
+struct string_map *string_map_make(BOOL ignore_case);
+void *string_map_face(struct string_map *self);
+HRESULT string_map_set(struct string_map *self, const WCHAR *key, const WCHAR *value);
+/* The value of a key; E_BOUNDS when it has none. */
+HRESULT string_map_get(struct string_map *self, const WCHAR *key, HSTRING *out);
+/* Calls visit with each key and value, in the order they were added, under the map's lock; the first failure ends it. */
+HRESULT string_map_each(struct string_map *self, HRESULT (*visit)(void *context, HSTRING key, HSTRING value), void *context);
 /* IMapView<String, Object>, IMap<String, Object>, and IIterable, IIterator and IKeyValuePair of their pairs, from map.c. */
 extern const IID iid_property_view, iid_property_iterable, iid_property_iterator, iid_property_pair, iid_property_map;
 /* A new, empty PropertySet with one reference, answered through property_set_face. A watcher, when set, is called after each change,

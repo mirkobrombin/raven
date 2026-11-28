@@ -53,7 +53,6 @@ static const IID iid_deferral = {0xc2cf2373, 0x2d26, 0x43d9, {0xb6, 0x9d, 0xdc, 
 static const IID iid_content_options = {0xe888a98c, 0xad4b, 0x5447, {0xa0, 0x56, 0xab, 0x35, 0x56, 0x27, 0x6d, 0x2b}};
 static const IID iid_history_result = {0xe6dfdee6, 0x0ee2, 0x52e3, {0x85, 0x2b, 0xf2, 0x95, 0xdb, 0x65, 0x93, 0x9a}};
 static const IID iid_storage_items_iterable = {0xbb8b8418, 0x65d1, 0x544b, {0xb0, 0x83, 0x6d, 0x17, 0x2f, 0x56, 0x8c, 0x73}};
-static const IID iid_uri_factory = {0x44a9796f, 0x723e, 0x4fdf, {0xa2, 0x18, 0x03, 0x3e, 0x75, 0xb0, 0xc0, 0x84}};
 static const IID iid_buffer = {0x905a0fe0, 0xbc53, 0x11df, {0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda}};
 static const IID iid_stream_reference = {0x33ee3134, 0x1dd6, 0x4e3a, {0x80, 0x67, 0xd1, 0xc1, 0x62, 0xe8, 0x64, 0x2b}};
 static const IID iid_uri = {0x9e365e57, 0x48b2, 0x4160, {0x95, 0x6f, 0xc7, 0x38, 0x51, 0x20, 0xbb, 0xfc}};
@@ -116,22 +115,6 @@ static HRESULT text_box_of(const WCHAR *text, UINT32 length, IInspectable **out)
 	if (SUCCEEDED(result))
 		result = text_box(string, out);
 	WindowsDeleteString(string);
-	return result;
-}
-
-static HRESULT make_uri(const WCHAR *text, UINT32 length, IInspectable **out)
-{
-	__x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactory *factory = NULL;
-	HSTRING class_name = name_of(L"Windows.Foundation.Uri"), address = NULL;
-	*out = NULL;
-	HRESULT result = RoGetActivationFactory(class_name, &iid_uri_factory, (void **)&factory);
-	if (SUCCEEDED(result))
-		result = WindowsCreateString(text, length, &address);
-	if (SUCCEEDED(result))
-		result = factory->lpVtbl->CreateUri(factory, address, (uri_type **)out);
-	WindowsDeleteString(address);
-	WindowsDeleteString(class_name);
-	release(factory);
 	return result;
 }
 
@@ -1211,7 +1194,7 @@ static HRESULT clipboard_value(HSTRING id, BOOL text_only, IInspectable **out)
 		if (SUCCEEDED(result) && SUCCEEDED(result = property_value_string((IUnknown *)text, &address))) {
 			UINT32 length = 0;
 			const WCHAR *characters = WindowsGetStringRawBuffer(address, &length);
-			result = make_uri(characters, length, out);
+			result = uri_make(characters, length, (void **)out);
 		}
 		WindowsDeleteString(address);
 		release(text);

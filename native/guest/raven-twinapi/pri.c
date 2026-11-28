@@ -109,9 +109,10 @@ struct map {
 	/* The large tables some maps add after the small ones, each entry twice as wide. */
 	struct span large_item_groups, large_info_groups, large_infos;
 	UINT32 decision_section, item_count;
-	/* The items' full names, upper case, in a table hashed by name. */
+	/* The items' full names, upper case, in a table hashed by name, and as the file has them, by item. */
 	struct name_entry *names;
 	UINT32 name_slots;
+	WCHAR **item_names;
 };
 
 struct pri {
@@ -225,7 +226,8 @@ static HRESULT read_schema(struct pri *pri, const struct section *section, struc
 	while (map->name_slots < items * 2)
 		map->name_slots <<= 1;
 	map->names = ALLOC((SIZE_T)map->name_slots * sizeof(struct name_entry));
-	if (!map->names)
+	map->item_names = ALLOC(((SIZE_T)items + 1) * sizeof(WCHAR *));
+	if (!map->names || !map->item_names)
 		return E_OUTOFMEMORY;
 	WCHAR path[MAX_PATH], piece[MAX_PATH];
 	for (DWORD node = 0; node < nodes; ++node) {
@@ -266,14 +268,21 @@ static HRESULT read_schema(struct pri *pri, const struct section *section, struc
 			path[index] = path[length - 1 - index];
 			path[length - 1 - index] = swap;
 		}
+		const UINT32 item = word_at(info + 10);
+		if (map->item_names[item])
+			return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
 		WCHAR *name = upper_copy(path, length);
-		if (!name)
+		map->item_names[item] = ALLOC(((SIZE_T)length + 1) * sizeof(WCHAR));
+		if (!name || !map->item_names[item]) {
+			FREE(name);
 			return E_OUTOFMEMORY;
+		}
+		memcpy(map->item_names[item], path, (SIZE_T)length * sizeof(WCHAR));
 		UINT32 slot = name_hash(name) & (map->name_slots - 1);
 		while (map->names[slot].name)
 			slot = (slot + 1) & (map->name_slots - 1);
 		map->names[slot].name = name;
-		map->names[slot].item = word_at(info + 10);
+		map->names[slot].item = item;
 	}
 	(void)pri;
 	return S_OK;
@@ -326,7 +335,10 @@ static void free_maps(struct pri *pri)
 		struct map *map = &pri->maps[index];
 		for (UINT32 slot = 0; map->names && slot < map->name_slots; ++slot)
 			FREE(map->names[slot].name);
+		for (UINT32 item = 0; map->item_names && item < map->item_count; ++item)
+			FREE(map->item_names[item]);
 		FREE(map->names);
+		FREE(map->item_names);
 		FREE(map->unique_name);
 		FREE(map->name);
 	}
@@ -446,21 +458,25 @@ HRESULT pri_open(const WCHAR *path, struct pri **out)
 }
 
 /* The map named by its unique name (ms-appx://Name/) or its name, or the primary map for none. */
-static const struct map *map_named(const struct pri *pri, const WCHAR *name)
+static BOOL map_named(const struct pri *pri, const WCHAR *name, UINT32 *index)
 {
-	if (!name || !*name)
-		return pri->primary < pri->map_count ? &pri->maps[pri->primary] : NULL;
-	for (UINT32 index = 0; index < pri->map_count; ++index) {
-		const struct map *map = &pri->maps[index];
-		if (CompareStringOrdinal(map->name, -1, name, -1, TRUE) == CSTR_EQUAL)
-			return map;
-		/* The unique name of an app's map is ms-appx://<name>/. */
-		const int length = lstrlenW(name);
-		if (lstrlenW(map->unique_name) == 10 + length + 1 && CompareStringOrdinal(map->unique_name, 10, L"ms-appx://", 10, TRUE) == CSTR_EQUAL &&
-			CompareStringOrdinal(map->unique_name + 10, length, name, length, TRUE) == CSTR_EQUAL && map->unique_name[10 + length] == L'/')
-			return map;
+	if (!name || !*name) {
+		*index = pri->primary;
+		return pri->primary < pri->map_count;
 	}
-	return NULL;
+	for (UINT32 at = 0; at < pri->map_count; ++at) {
+		const struct map *map = &pri->maps[at];
+		/* The unique name of an app's map is ms-appx://<name>/, and it is named by both. */
+		const int length = lstrlenW(name);
+		if (CompareStringOrdinal(map->name, -1, name, -1, TRUE) == CSTR_EQUAL ||
+			CompareStringOrdinal(map->unique_name, -1, name, -1, TRUE) == CSTR_EQUAL ||
+			(lstrlenW(map->unique_name) == 10 + length + 1 && CompareStringOrdinal(map->unique_name, 10, L"ms-appx://", 10, TRUE) == CSTR_EQUAL &&
+				CompareStringOrdinal(map->unique_name + 10, length, name, length, TRUE) == CSTR_EQUAL && map->unique_name[10 + length] == L'/')) {
+			*index = at;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 /* Where the item's candidates start and its decision: the item groups give each run of items a group of item infos, and a group past
@@ -546,68 +562,194 @@ static int language_match(const WCHAR *tag, const WCHAR *user)
 	return CompareStringOrdinal(tag, tag_length, user, user_length, TRUE) == CSTR_EQUAL ? 1 : -1;
 }
 
-/* How well a qualifier set suits the process, lower being better, or -1 when it does not. A language the user reads ranks by its place
- * in the user's list; a qualifier that does not match still suits when it has a fallback score, as the language the app was written in
- * does, but after every set without one, and a set with no qualifiers ranks after every matching language. For the rest the process
- * has a standard contrast, a left-to-right layout, a light theme and a desktop. */
-static int suitability(const struct decisions *table, UINT32 set, const WCHAR (*languages)[LOCALE_NAME_MAX_LENGTH], UINT32 count)
+static const WCHAR *const qualifier_names[PRI_QUALIFIER_TYPES] = {L"Language", L"Contrast", L"Scale", L"HomeRegion", L"TargetSize",
+	L"LayoutDirection", L"Theme", L"AlternateForm", L"DXFeatureLevel", L"Configuration", L"DeviceFamily", L"Custom"};
+
+const WCHAR *pri_qualifier_name(UINT32 type) { return type < PRI_QUALIFIER_TYPES ? qualifier_names[type] : L""; }
+
+int pri_qualifier_type(const WCHAR *name, int length)
 {
-	int language = 2 * GLOBALIZATION_LANGUAGES + 2, fallback = 0;
+	for (int type = 0; type < PRI_QUALIFIER_TYPES; ++type)
+		if (CompareStringOrdinal(qualifier_names[type], -1, name, length, TRUE) == CSTR_EQUAL)
+			return type;
+	return -1;
+}
+
+HRESULT pri_context_languages(struct pri_context *context, const WCHAR *list, int length)
+{
+	/* Tags apart by semicolons or commas, as QualifierValues["Language"] holds them. */
+	UINT32 count = 0;
+	for (int at = 0; at < length;) {
+		int end = at;
+		while (end < length && list[end] != L';' && list[end] != L',')
+			++end;
+		int start = at, stop = end;
+		while (start < stop && list[start] == L' ')
+			++start;
+		while (stop > start && list[stop - 1] == L' ')
+			--stop;
+		if (stop > start) {
+			if (count == GLOBALIZATION_LANGUAGES || stop - start >= LOCALE_NAME_MAX_LENGTH)
+				return E_INVALIDARG;
+			memcpy(context->languages[count], list + start, (SIZE_T)(stop - start) * sizeof(WCHAR));
+			context->languages[count++][stop - start] = 0;
+		}
+		at = end + 1;
+	}
+	context->language_count = count;
+	return S_OK;
+}
+
+void pri_context_text(const struct pri_context *context, UINT32 type, WCHAR *out, UINT32 capacity)
+{
+	out[0] = 0;
+	if (type != QUALIFIER_LANGUAGE) {
+		if (type < PRI_QUALIFIER_TYPES && (UINT32)lstrlenW(context->values[type]) < capacity)
+			lstrcpyW(out, context->values[type]);
+		return;
+	}
+	UINT32 used = 0;
+	for (UINT32 index = 0; index < context->language_count; ++index) {
+		const UINT32 length = (UINT32)lstrlenW(context->languages[index]);
+		if (used + length + 2 > capacity)
+			break;
+		if (used)
+			out[used++] = L';';
+		memcpy(out + used, context->languages[index], (SIZE_T)length * sizeof(WCHAR));
+		used += length;
+		out[used] = 0;
+	}
+}
+
+/* The process's qualifier values: the user's languages, the scale of the system's DPI among the scales apps ship, the user's region, the
+ * reading order of the first language, the theme apps are set to, a standard contrast unless high contrast is on, a desktop, and the
+ * feature level of Direct3D 11. */
+HRESULT pri_context_default(struct pri_context *context)
+{
+	memset(context, 0, sizeof *context);
+	HRESULT result = ui_languages(context->languages, &context->language_count);
+	if (FAILED(result))
+		return result;
+	HIGHCONTRASTW contrast = {sizeof contrast};
+	lstrcpyW(context->values[QUALIFIER_CONTRAST],
+		SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON) ? L"high" : L"standard");
+	const int dpi = (int)GetDpiForSystem();
+	static const int scales[] = {100, 125, 150, 200, 250, 300, 400};
+	int scale = 100;
+	for (UINT32 index = 0; index < ARRAYSIZE(scales); ++index)
+		if (dpi * 100 >= scales[index] * 96)
+			scale = scales[index];
+	wsprintfW(context->values[QUALIFIER_SCALE], L"%d", scale);
+	if (!GetUserDefaultGeoName(context->values[QUALIFIER_HOME_REGION], LOCALE_NAME_MAX_LENGTH))
+		context->values[QUALIFIER_HOME_REGION][0] = 0;
+	DWORD layout = 0;
+	const BOOL right_to_left = context->language_count &&
+		GetLocaleInfoEx(context->languages[0], LOCALE_IREADINGLAYOUT | LOCALE_RETURN_NUMBER, (WCHAR *)&layout, sizeof layout / sizeof(WCHAR)) && layout == 1;
+	lstrcpyW(context->values[QUALIFIER_LAYOUT_DIRECTION], right_to_left ? L"RTL" : L"LTR");
+	DWORD light = 1, size = sizeof light;
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+			RRF_RT_REG_DWORD, NULL, &light, &size))
+		light = 1;
+	lstrcpyW(context->values[QUALIFIER_THEME], light ? L"light" : L"dark");
+	lstrcpyW(context->values[QUALIFIER_DX_FEATURE_LEVEL], L"DX11");
+	lstrcpyW(context->values[QUALIFIER_DEVICE_FAMILY], L"Desktop");
+	return S_OK;
+}
+
+static UINT32 number_of(const WCHAR *text)
+{
+	UINT32 value = 0;
+	while (*text >= L'0' && *text <= L'9' && value < 100000)
+		value = value * 10 + (UINT32)(*text++ - L'0');
+	return value;
+}
+
+/* The Direct3D level of DX9, DX10, DX11 or DX12. */
+static UINT32 feature_level(const WCHAR *text)
+{
+	return (text[0] == L'D' || text[0] == L'd') && (text[1] == L'X' || text[1] == L'x') ? number_of(text + 2) : 0;
+}
+
+/* One qualifier of a set read from the decision info: its type, value and fallback score. */
+static BOOL read_qualifier(const struct decisions *table, UINT32 set, UINT32 entry, UINT32 *type, WCHAR *value, UINT32 *score)
+{
+	UINT32 qualifier, length;
+	if (!run_entry(table, table->sets, set, entry, &qualifier) || !inside(table->qualifiers, qualifier * 8, 8))
+		return FALSE;
+	const BYTE *at = table->qualifiers.at + qualifier * 8;
+	const UINT32 distinct = word_at(at);
+	*score = word_at(at + 4);
+	if (!inside(table->distinct, distinct * 12, 12))
+		return FALSE;
+	const BYTE *kind = table->distinct.at + distinct * 12;
+	*type = word_at(kind + 2);
+	if (!name_at(table->texts, dword_at(kind + 8) * 2, FALSE, value, &length))
+		return FALSE;
+	value[length] = 0;
+	return TRUE;
+}
+
+/* How a qualifier's value suits a context: -1 when it does not, otherwise how far it is from the best value, 0 being the best. A language
+ * ranks by its place in the context's list, its own region first; a scale or a target size suits whatever it is, a larger one before a
+ * smaller; a Direct3D level suits up to the context's; a device family of Universal suits any; the rest must be the context's value. */
+static int qualifier_distance(const struct pri_context *context, UINT32 type, const WCHAR *value)
+{
+	switch (type) {
+	case QUALIFIER_LANGUAGE:
+		for (UINT32 index = 0; index < context->language_count; ++index) {
+			const int match = language_match(value, context->languages[index]);
+			if (match >= 0)
+				return (int)index * 2 + match;
+		}
+		return -1;
+	case QUALIFIER_SCALE:
+	case QUALIFIER_TARGET_SIZE: {
+		const UINT32 wanted = number_of(context->values[type]), offered = number_of(value);
+		if (!wanted)
+			return 0;
+		return offered >= wanted ? (int)(offered - wanted) : (int)(wanted - offered) * 4 + 1;
+	}
+	case QUALIFIER_DX_FEATURE_LEVEL: {
+		const UINT32 wanted = feature_level(context->values[type]), offered = feature_level(value);
+		return offered && offered <= wanted ? (int)(wanted - offered) : -1;
+	}
+	case QUALIFIER_DEVICE_FAMILY:
+		if (CompareStringOrdinal(value, -1, L"Universal", -1, TRUE) == CSTR_EQUAL)
+			return 1;
+		/* fall through */
+	default:
+		return type < PRI_QUALIFIER_TYPES && context->values[type][0] &&
+			CompareStringOrdinal(value, -1, context->values[type], -1, TRUE) == CSTR_EQUAL ? 0 : -1;
+	}
+}
+
+/* How well a qualifier set suits a context, lower being better, or -1 when it does not. A qualifier that does not match still suits
+ * when it has a fallback score, as the language the app was written in does, but after every set without one; a set with no language
+ * ranks after every matching language; the distances of a scale or the like decide between sets of the same language. */
+static INT64 suitability(const struct decisions *table, UINT32 set, const struct pri_context *context, BOOL *defaults)
+{
+	INT64 language = 2 * GLOBALIZATION_LANGUAGES + 2, distance = 0, fallback = 0;
 	const UINT32 qualifiers = run_length(table->sets, set);
+	*defaults = TRUE;
 	for (UINT32 entry = 0; entry < qualifiers; ++entry) {
-		UINT32 qualifier;
-		if (!run_entry(table, table->sets, set, entry, &qualifier) || !inside(table->qualifiers, qualifier * 8, 8))
-			return -1;
-		const BYTE *at = table->qualifiers.at + qualifier * 8;
-		const UINT32 distinct = word_at(at), score = word_at(at + 4);
-		if (!inside(table->distinct, distinct * 12, 12))
-			return -1;
-		const BYTE *kind = table->distinct.at + distinct * 12;
+		UINT32 type, score;
 		WCHAR value[MAX_PATH];
-		UINT32 length;
-		if (!name_at(table->texts, dword_at(kind + 8) * 2, FALSE, value, &length))
+		if (!read_qualifier(table, set, entry, &type, value, &score))
 			return -1;
-		value[length] = 0;
-		BOOL matches = TRUE;
-		switch (word_at(kind + 2)) {
-		case QUALIFIER_LANGUAGE: {
-			int best = -1;
-			for (UINT32 index = 0; index < count && best < 0; ++index) {
-				const int match = language_match(value, languages[index]);
-				if (match >= 0)
-					best = (int)index * 2 + match;
-			}
-			matches = best >= 0;
-			if (matches && best < language)
-				language = best;
-			break;
-		}
-		case QUALIFIER_SCALE:
-			break;
-		case QUALIFIER_CONTRAST:
-			matches = CompareStringOrdinal(value, -1, L"STANDARD", -1, TRUE) == CSTR_EQUAL;
-			break;
-		case QUALIFIER_LAYOUT_DIRECTION:
-			matches = CompareStringOrdinal(value, -1, L"LTR", -1, TRUE) == CSTR_EQUAL;
-			break;
-		case QUALIFIER_THEME:
-			matches = CompareStringOrdinal(value, -1, L"LIGHT", -1, TRUE) == CSTR_EQUAL;
-			break;
-		case QUALIFIER_DEVICE_FAMILY:
-			matches = CompareStringOrdinal(value, -1, L"DESKTOP", -1, TRUE) == CSTR_EQUAL ||
-				CompareStringOrdinal(value, -1, L"UNIVERSAL", -1, TRUE) == CSTR_EQUAL;
-			break;
-		default:
-			matches = FALSE;
-			break;
-		}
-		if (!matches) {
+		if (!score)
+			*defaults = FALSE;
+		const int match = qualifier_distance(context, type, value);
+		if (match < 0) {
 			if (!score)
 				return -1;
 			fallback = 1;
-		}
+		} else if (type == QUALIFIER_LANGUAGE) {
+			if (match < language)
+				language = match;
+		} else
+			distance += match;
 	}
-	return fallback * 4 * (GLOBALIZATION_LANGUAGES + 2) + language;
+	return fallback << 40 | language << 24 | (distance < 0xffffff ? distance : 0xffffff);
 }
 
 /* The text of a candidate value: UTF-16, ASCII or UTF-8, without the terminator it is stored with. */
@@ -688,50 +830,151 @@ static BOOL candidate_value(const struct pri *pri, const struct map *map, UINT32
 	return value->at != NULL;
 }
 
-HRESULT pri_string(struct pri *pri, const WCHAR *map_name, const WCHAR *name, const WCHAR (*languages)[LOCALE_NAME_MAX_LENGTH],
-	UINT32 count, HSTRING *out)
+UINT32 pri_map_count(const struct pri *pri) { return pri->map_count; }
+UINT32 pri_primary_map(const struct pri *pri) { return pri->primary; }
+const WCHAR *pri_map_name(const struct pri *pri, UINT32 map) { return map < pri->map_count ? pri->maps[map].name : L""; }
+const WCHAR *pri_map_unique_name(const struct pri *pri, UINT32 map) { return map < pri->map_count ? pri->maps[map].unique_name : L""; }
+BOOL pri_find_map(const struct pri *pri, const WCHAR *name, UINT32 *map) { return map_named(pri, name, map); }
+UINT32 pri_item_count(const struct pri *pri, UINT32 map) { return map < pri->map_count ? pri->maps[map].item_count : 0; }
+
+const WCHAR *pri_item_name(const struct pri *pri, struct pri_item item)
 {
-	*out = NULL;
-	const struct map *map = map_named(pri, map_name);
-	if (!map)
+	if (item.map >= pri->map_count || item.item >= pri->maps[item.map].item_count)
+		return L"";
+	const WCHAR *name = pri->maps[item.map].item_names[item.item];
+	return name ? name : L"";
+}
+
+HRESULT pri_find(const struct pri *pri, UINT32 map_index, const WCHAR *name, int length, struct pri_item *out)
+{
+	if (map_index >= pri->map_count)
 		return NOT_IN_MAP;
-	const int length = lstrlenW(name);
+	const struct map *map = &pri->maps[map_index];
+	if (length < 0)
+		length = lstrlenW(name);
 	if (!length || length >= MAX_PATH || !map->names)
 		return NOT_NAMED;
 	WCHAR *key = upper_copy(name, (UINT32)length);
 	if (!key)
 		return E_OUTOFMEMORY;
-	const struct name_entry *found = NULL;
+	HRESULT result = NOT_NAMED;
 	for (UINT32 slot = name_hash(key) & (map->name_slots - 1); map->names[slot].name; slot = (slot + 1) & (map->name_slots - 1))
 		if (!lstrcmpW(map->names[slot].name, key)) {
-			found = &map->names[slot];
+			out->map = map_index;
+			out->item = map->names[slot].item;
+			result = S_OK;
 			break;
 		}
 	FREE(key);
+	return result;
+}
+
+/* The item's decision and first candidate, with the decision info of its map. */
+static BOOL item_decision(const struct pri *pri, struct pri_item item, struct decisions *table, UINT32 *decision, UINT32 *first)
+{
+	if (item.map >= pri->map_count)
+		return FALSE;
+	const struct map *map = &pri->maps[item.map];
+	return item_info(map, item.item, decision, first) && read_decisions(pri, map->decision_section, table);
+}
+
+UINT32 pri_candidate_count(const struct pri *pri, struct pri_item item)
+{
 	struct decisions table;
 	UINT32 decision, first;
-	if (!found || !item_info(map, found->item, &decision, &first))
-		return NOT_NAMED;
-	if (!read_decisions(pri, map->decision_section, &table))
-		return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-	const UINT32 sets = run_length(table.decisions, decision);
-	int best = -1;
-	UINT32 chosen = 0;
-	for (UINT32 entry = 0; entry < sets; ++entry) {
-		UINT32 set;
-		if (!run_entry(&table, table.decisions, decision, entry, &set))
-			return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-		const int rank = suitability(&table, set, languages, count);
-		if (rank >= 0 && (best < 0 || rank < best)) {
-			best = rank;
-			chosen = entry;
-		}
-	}
+	return item_decision(pri, item, &table, &decision, &first) ? run_length(table.decisions, decision) : 0;
+}
+
+/* The qualifier set of a candidate. */
+static BOOL candidate_set(const struct pri *pri, struct pri_item item, UINT32 candidate, struct decisions *table, UINT32 *set, UINT32 *first)
+{
+	UINT32 decision;
+	return item_decision(pri, item, table, &decision, first) && run_entry(table, table->decisions, decision, candidate, set);
+}
+
+HRESULT pri_candidate(const struct pri *pri, struct pri_item item, UINT32 candidate, const struct pri_context *context, struct pri_choice *out)
+{
+	struct decisions table;
+	UINT32 set, first;
 	struct span value;
 	DWORD type;
-	if (best < 0)
-		return NOT_NAMED;
-	if (!candidate_value(pri, map, first + chosen, &value, &type))
+	if (!candidate_set(pri, item, candidate, &table, &set, &first) || !candidate_value(pri, &pri->maps[item.map], first + candidate, &value, &type))
+		return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+	out->rank = suitability(&table, set, context, &out->is_default);
+	out->is_match = out->rank >= 0 && !(out->rank >> 40);
+	out->is_match_as_default = out->rank >= 0 && (out->rank >> 40);
+	out->kind = type == VALUE_EMBEDDED ? PRI_EMBEDDED : type == VALUE_PATH || type == VALUE_ASCII_PATH || type == VALUE_UTF8_PATH ? PRI_PATH :
+		PRI_STRING;
+	out->qualifier_count = run_length(table.sets, set);
+	return S_OK;
+}
+
+HRESULT pri_resolve(const struct pri *pri, struct pri_item item, const struct pri_context *context, UINT32 *candidate)
+{
+	const UINT32 count = pri_candidate_count(pri, item);
+	INT64 best = -1;
+	for (UINT32 index = 0; index < count; ++index) {
+		struct pri_choice choice;
+		const HRESULT result = pri_candidate(pri, item, index, context, &choice);
+		if (FAILED(result))
+			return result;
+		if (choice.rank >= 0 && (best < 0 || choice.rank < best)) {
+			best = choice.rank;
+			*candidate = index;
+		}
+	}
+	return best < 0 ? NOT_NAMED : S_OK;
+}
+
+HRESULT pri_candidate_text(const struct pri *pri, struct pri_item item, UINT32 candidate, HSTRING *out)
+{
+	struct decisions table;
+	UINT32 set, first;
+	struct span value;
+	DWORD type;
+	*out = NULL;
+	if (!candidate_set(pri, item, candidate, &table, &set, &first) || !candidate_value(pri, &pri->maps[item.map], first + candidate, &value, &type))
 		return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
 	return text_of(value, type, out);
+}
+
+HRESULT pri_candidate_bytes(const struct pri *pri, struct pri_item item, UINT32 candidate, const BYTE **bytes, UINT32 *size)
+{
+	struct decisions table;
+	UINT32 set, first;
+	struct span value;
+	DWORD type;
+	if (!candidate_set(pri, item, candidate, &table, &set, &first) || !candidate_value(pri, &pri->maps[item.map], first + candidate, &value, &type))
+		return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+	*bytes = value.at;
+	*size = value.size;
+	return S_OK;
+}
+
+HRESULT pri_qualifier(const struct pri *pri, struct pri_item item, UINT32 candidate, UINT32 index, const struct pri_context *context,
+	struct pri_qualifier *out)
+{
+	struct decisions table;
+	UINT32 set, first, score;
+	if (!candidate_set(pri, item, candidate, &table, &set, &first) || !read_qualifier(&table, set, index, &out->type, out->value, &score))
+		return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+	const int distance = qualifier_distance(context, out->type, out->value);
+	out->is_match = distance >= 0;
+	out->is_default = score != 0;
+	/* A qualifier that matches scores 1, less the further its value is; a default one that does not, its fallback score in thousandths. */
+	out->score = distance >= 0 ? 1.0 / (1.0 + distance / 100.0) : score / 1000.0;
+	return S_OK;
+}
+
+HRESULT pri_string(struct pri *pri, const WCHAR *map_name, const WCHAR *name, const struct pri_context *context, HSTRING *out)
+{
+	struct pri_item item;
+	UINT32 map, candidate;
+	*out = NULL;
+	if (!map_named(pri, map_name, &map))
+		return NOT_IN_MAP;
+	HRESULT result = pri_find(pri, map, name, -1, &item);
+	if (SUCCEEDED(result))
+		result = pri_resolve(pri, item, context, &candidate);
+	return SUCCEEDED(result) ? pri_candidate_text(pri, item, candidate, out) : result;
 }

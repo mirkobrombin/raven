@@ -65,8 +65,43 @@ static HRESULT index_path(WCHAR *path)
 	return S_OK;
 }
 
+HRESULT resource_index_open(const WCHAR *path, struct resource_index **out)
+{
+	*out = NULL;
+	const int length = lstrlenW(path);
+	if (length >= MAX_PATH)
+		return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	struct resource_index *self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->refs = 1;
+	lstrcpyW(self->path, path);
+	lstrcpyW(self->folder, path);
+	WCHAR *slash = self->folder + length;
+	while (slash > self->folder && slash[-1] != L'\\' && slash[-1] != L'/')
+		--slash;
+	*slash = 0;
+	HRESULT result = pri_open(path, &self->pri);
+	if (FAILED(result)) {
+		FREE(self);
+		return result;
+	}
+	*out = self;
+	return S_OK;
+}
+
+void resource_index_reference(struct resource_index *index) { InterlockedIncrement(&index->refs); }
+
+void resource_index_release(struct resource_index *index)
+{
+	if (index && !InterlockedDecrement(&index->refs)) {
+		pri_free(index->pri);
+		FREE(index);
+	}
+}
+
 static INIT_ONCE index_once = INIT_ONCE_STATIC_INIT;
-static struct pri *index_file;
+static struct resource_index *app_index;
 static HRESULT index_result;
 
 static BOOL CALLBACK open_index(INIT_ONCE *once, void *parameter, void **context)
@@ -74,7 +109,7 @@ static BOOL CALLBACK open_index(INIT_ONCE *once, void *parameter, void **context
 	WCHAR path[MAX_PATH];
 	index_result = index_path(path);
 	if (SUCCEEDED(index_result))
-		index_result = pri_open(path, &index_file);
+		index_result = resource_index_open(path, &app_index);
 	if (index_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || index_result == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
 		index_result = NOT_IN_MAP;
 	if (FAILED(index_result))
@@ -82,22 +117,23 @@ static BOOL CALLBACK open_index(INIT_ONCE *once, void *parameter, void **context
 	return TRUE;
 }
 
-static HRESULT open_index_once(void)
+HRESULT app_resource_index(struct resource_index **out)
 {
 	InitOnceExecuteOnce(&index_once, open_index, NULL, NULL);
+	*out = app_index;
 	return index_result;
 }
 
-/* A string of the index by its full name in a map, for the user's languages. */
+/* A string of the index by its full name in a map, for the user's languages and the display the program runs on. */
 static HRESULT index_string(const WCHAR *map, const WCHAR *name, HSTRING *out)
 {
-	WCHAR languages[GLOBALIZATION_LANGUAGES][LOCALE_NAME_MAX_LENGTH];
-	UINT32 count = 0;
-	HRESULT result = open_index_once();
+	struct pri_context context;
+	struct resource_index *index;
+	HRESULT result = app_resource_index(&index);
 	if (SUCCEEDED(result))
-		result = ui_languages(languages, &count);
+		result = pri_context_default(&context);
 	if (SUCCEEDED(result))
-		result = pri_string(index_file, map, name, (const WCHAR (*)[LOCALE_NAME_MAX_LENGTH])languages, count, out);
+		result = pri_string(index->pri, map, name, &context, out);
 	return result;
 }
 
@@ -233,7 +269,8 @@ static HRESULT make_loader(HSTRING name, void **out)
 		--length;
 	if (!length || length >= NAME_CAPACITY)
 		return E_INVALIDARG;
-	const HRESULT result = open_index_once();
+	struct resource_index *index;
+	const HRESULT result = app_resource_index(&index);
 	if (FAILED(result))
 		return result;
 	static const void *const *const tables[] = {loader_table.slots, loader2_table.slots};

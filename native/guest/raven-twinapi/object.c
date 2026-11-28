@@ -3,6 +3,7 @@
  * See LICENSES/MIT.txt.
  */
 #include "object.h"
+#include <roapi.h>
 
 LONG objects, tokens;
 
@@ -255,4 +256,51 @@ void handlers_clear(struct handlers *list)
 	FREE(list->entries);
 	list->entries = NULL;
 	list->count = list->capacity = 0;
+}
+
+HRESULT each_item(void *iterable, BOOL strings, HRESULT (*visit)(void *context, void *item), void *context)
+{
+	void *iterator = NULL;
+	boolean more = FALSE;
+	if (!iterable)
+		return E_INVALIDARG;
+	/* IIterable<T>.First, then IIterator<T>.Current, HasCurrent and MoveNext follow IInspectable. */
+	HRESULT result = ((HRESULT (WINAPI *)(void *, void **))method(iterable, 6))(iterable, &iterator);
+	if (SUCCEEDED(result))
+		result = ((HRESULT (WINAPI *)(void *, boolean *))method(iterator, 7))(iterator, &more);
+	while (SUCCEEDED(result) && more) {
+		void *item = NULL;
+		if (FAILED(result = ((HRESULT (WINAPI *)(void *, void **))method(iterator, 6))(iterator, &item)))
+			break;
+		result = visit(context, item);
+		if (strings)
+			WindowsDeleteString(item);
+		else
+			release(item);
+		if (SUCCEEDED(result))
+			result = ((HRESULT (WINAPI *)(void *, boolean *))method(iterator, 8))(iterator, &more);
+	}
+	release(iterator);
+	return result;
+}
+
+HRESULT uri_make(const WCHAR *text, UINT32 length, void **out)
+{
+	static const IID iid_uri_factory = {0x44a9796f, 0x723e, 0x4fdf, {0xa2, 0x18, 0x03, 0x3e, 0x75, 0xb0, 0xc0, 0x84}};
+	static const WCHAR class_text[] = L"Windows.Foundation.Uri";
+	HSTRING_HEADER header;
+	HSTRING class_name, address = NULL;
+	void *factory = NULL;
+	*out = NULL;
+	HRESULT result = WindowsCreateStringReference(class_text, ARRAYSIZE(class_text) - 1, &header, &class_name);
+	if (SUCCEEDED(result))
+		result = RoGetActivationFactory(class_name, &iid_uri_factory, &factory);
+	if (SUCCEEDED(result))
+		result = WindowsCreateString(text, length, &address);
+	/* IUriRuntimeClassFactory.CreateUri follows IInspectable. */
+	if (SUCCEEDED(result))
+		result = ((HRESULT (WINAPI *)(void *, HSTRING, void **))method(factory, 6))(factory, address, out);
+	WindowsDeleteString(address);
+	release(factory);
+	return result;
 }

@@ -5,6 +5,7 @@
 /* Maps from strings to objects: Windows.Foundation.Collections.PropertySet, which a program creates or CoreApplication.Properties and
  * the settings of ApplicationData hand out, and the views and pairs that read them. */
 #include "object.h"
+#include "../raven-winrt/winrt.h"
 
 /* IMapView<String, Object>, and IIterable and IIterator of pinterface({02b51929-c1c4-4a7e-8940-0312b5c18500};string;
  * cinterface(IInspectable)) */
@@ -318,33 +319,38 @@ static const struct face_iid change_iids[] = {{&iid_map_change, 0}, {NULL, 0}};
 static const struct kind change_args_kind = {"IMapChangedEventArgs<String>", L"Windows.Foundation.Collections.IMapChangedEventArgs`1<String>",
 	change_iids, destroy_change};
 
-static void changed(struct property_set *self, INT32 kind, HSTRING key)
+/* Calls a copy of the MapChanged handlers, taken under the lock, with the sender and new arguments of the change. */
+static void raise_change(SRWLOCK *lock, const struct handlers *list, void *sender, INT32 kind, HSTRING key)
 {
 	static const void *const *const tables[] = {change_table.slots};
 	IUnknown **handlers = NULL;
 	UINT32 count = 0;
-	AcquireSRWLockShared(&self->lock);
-	if (self->handlers.count && (handlers = ALLOC(self->handlers.count * sizeof *handlers)))
-		for (; count < self->handlers.count; ++count)
-			reference(handlers[count] = self->handlers.entries[count].handler);
-	ReleaseSRWLockShared(&self->lock);
-	if (count) {
-		struct change *args = make(sizeof *args, &change_args_kind, tables, 1);
-		if (args) {
-			args->kind = kind;
-			WindowsDuplicateString(key, &args->key);
-		}
-		for (UINT32 index = 0; index < count; ++index) {
-			/* MapChangedEventHandler<String, Object>.Invoke(sender, args) follows IUnknown. */
-			if (args)
-				((HRESULT (WINAPI *)(void *, void *, void *))method(handlers[index], 3))(handlers[index], face_of(&self->base, 0),
-					face_of(&args->base, 0));
-			release(handlers[index]);
-		}
-		if (args)
-			release(face_of(&args->base, 0));
+	AcquireSRWLockShared(lock);
+	if (list->count && (handlers = ALLOC(list->count * sizeof *handlers)))
+		for (; count < list->count; ++count)
+			reference(handlers[count] = list->entries[count].handler);
+	ReleaseSRWLockShared(lock);
+	if (!count)
+		return;
+	struct change *args = make(sizeof *args, &change_args_kind, tables, 1);
+	if (args) {
+		args->kind = kind;
+		WindowsDuplicateString(key, &args->key);
 	}
+	for (UINT32 index = 0; index < count; ++index) {
+		/* MapChangedEventHandler<String, V>.Invoke(sender, args) follows IUnknown. */
+		if (args)
+			((HRESULT (WINAPI *)(void *, void *, void *))method(handlers[index], 3))(handlers[index], sender, face_of(&args->base, 0));
+		release(handlers[index]);
+	}
+	if (args)
+		release(face_of(&args->base, 0));
 	FREE(handlers);
+}
+
+static void changed(struct property_set *self, INT32 kind, HSTRING key)
+{
+	raise_change(&self->lock, &self->handlers, face_of(&self->base, 0), kind, key);
 	if (self->watcher)
 		self->watcher(self->context);
 }
@@ -641,3 +647,131 @@ TABLE(set_factory_table, 0, INSPECTABLE, (const void *)set_activate);
 static const struct face_iid set_factory_iids[] = {{&iid_factory, 0}, {NULL, 0}};
 static const struct kind set_factory_kind = {"PropertySet", L"Windows.Foundation.Collections.PropertySet", set_factory_iids, NULL};
 struct object property_set_class = {{set_factory_table.slots}, &set_factory_kind, 1};
+
+/* An observable map of strings: IObservableMap<String, String> at place 0, IMap<String, String> at place 1 and
+ * IIterable<IKeyValuePair<String, String>> at place 2, over a map of strings whose views and iterators are snapshots. */
+static const IID iid_string_observable = {0x1e036276, 0x2f60, 0x55f6, {0xb7, 0xf3, 0xf8, 0x60, 0x79, 0xe6, 0x90, 0x0b}};
+
+struct string_map {
+	struct object base;
+	SRWLOCK lock;
+	struct handlers handlers;
+	struct winrt_map strings;
+};
+
+static struct string_map *strings_of(void *iface) { return (struct string_map *)owner(iface); }
+
+static void destroy_string_map(struct object *base)
+{
+	struct string_map *self = (struct string_map *)base;
+	handlers_clear(&self->handlers);
+	winrt_map_free(&self->strings);
+}
+
+static HRESULT WINAPI strings_changed_add(void *iface, IUnknown *handler, INT64 *out)
+{
+	struct string_map *self = strings_of(iface);
+	AcquireSRWLockExclusive(&self->lock);
+	const HRESULT result = handlers_add(&self->handlers, handler, out);
+	ReleaseSRWLockExclusive(&self->lock);
+	return result;
+}
+
+static HRESULT WINAPI strings_changed_remove(void *iface, INT64 token)
+{
+	struct string_map *self = strings_of(iface);
+	AcquireSRWLockExclusive(&self->lock);
+	const HRESULT result = handlers_remove(&self->handlers, token);
+	ReleaseSRWLockExclusive(&self->lock);
+	return result;
+}
+
+static HRESULT WINAPI strings_lookup(void *iface, HSTRING key, HSTRING *out)
+{
+	return winrt_map_table.Lookup((void *)&strings_of(iface)->strings.map, key, out);
+}
+
+static HRESULT WINAPI strings_size(void *iface, UINT32 *out) { return winrt_map_table.get_Size((void *)&strings_of(iface)->strings.map, out); }
+
+static HRESULT WINAPI strings_has_key(void *iface, HSTRING key, boolean *out)
+{
+	return winrt_map_table.HasKey((void *)&strings_of(iface)->strings.map, key, out);
+}
+
+static HRESULT WINAPI strings_view(void *iface, void **out)
+{
+	return winrt_map_table.GetView((void *)&strings_of(iface)->strings.map, (__FIMapView_2_HSTRING_HSTRING **)out);
+}
+
+static HRESULT WINAPI strings_insert(void *iface, HSTRING key, HSTRING value, boolean *replaced)
+{
+	struct string_map *self = strings_of(iface);
+	const HRESULT result = winrt_map_table.Insert((void *)&self->strings.map, key, value, replaced);
+	if (SUCCEEDED(result))
+		raise_change(&self->lock, &self->handlers, face_of(&self->base, 0), *replaced ? change_changed : change_inserted, key);
+	return result;
+}
+
+static HRESULT WINAPI strings_remove(void *iface, HSTRING key)
+{
+	struct string_map *self = strings_of(iface);
+	const HRESULT result = winrt_map_table.Remove((void *)&self->strings.map, key);
+	if (SUCCEEDED(result))
+		raise_change(&self->lock, &self->handlers, face_of(&self->base, 0), change_removed, key);
+	return result;
+}
+
+static HRESULT WINAPI strings_clear(void *iface)
+{
+	struct string_map *self = strings_of(iface);
+	const HRESULT result = winrt_map_table.Clear((void *)&self->strings.map);
+	if (SUCCEEDED(result))
+		raise_change(&self->lock, &self->handlers, face_of(&self->base, 0), change_reset, NULL);
+	return result;
+}
+
+static HRESULT WINAPI strings_first(void *iface, void **out)
+{
+	return winrt_map_iterable_table.First((void *)&strings_of(iface)->strings.iterable,
+		(__FIIterator_1___FIKeyValuePair_2_HSTRING_HSTRING **)out);
+}
+
+TABLE(strings_observable_table, 0, INSPECTABLE, (const void *)strings_changed_add, (const void *)strings_changed_remove);
+TABLE(strings_map_table, 1, INSPECTABLE, (const void *)strings_lookup, (const void *)strings_size, (const void *)strings_has_key,
+	(const void *)strings_view, (const void *)strings_insert, (const void *)strings_remove, (const void *)strings_clear);
+TABLE(strings_iterable_table, 2, INSPECTABLE, (const void *)strings_first);
+static const struct face_iid string_map_iids[] = {{&iid_string_observable, 0}, {&IID___FIMap_2_HSTRING_HSTRING, 1},
+	{&IID___FIIterable_1___FIKeyValuePair_2_HSTRING_HSTRING, 2}, {NULL, 0}};
+static const struct kind string_map_kind = {"IObservableMap<String, String>",
+	L"Windows.Foundation.Collections.IObservableMap`2<String, String>", string_map_iids, destroy_string_map};
+
+struct string_map *string_map_make(BOOL ignore_case)
+{
+	static const void *const *const tables[] = {strings_observable_table.slots, strings_map_table.slots, strings_iterable_table.slots};
+	struct string_map *self = make(sizeof *self, &string_map_kind, tables, ARRAYSIZE(tables));
+	if (!self)
+		return NULL;
+	InitializeSRWLock(&self->lock);
+	winrt_map_init(&self->strings, ignore_case);
+	return self;
+}
+
+void *string_map_face(struct string_map *self) { return face_of(&self->base, 0); }
+
+HRESULT string_map_set(struct string_map *self, const WCHAR *key, const WCHAR *value)
+{
+	HSTRING_HEADER key_header, value_header;
+	HSTRING key_string, value_string;
+	boolean replaced;
+	HRESULT result = WindowsCreateStringReference(key, (UINT32)lstrlenW(key), &key_header, &key_string);
+	if (SUCCEEDED(result))
+		result = WindowsCreateStringReference(value, (UINT32)lstrlenW(value), &value_header, &value_string);
+	return SUCCEEDED(result) ? strings_insert(face_of(&self->base, 1), key_string, value_string, &replaced) : result;
+}
+
+HRESULT string_map_get(struct string_map *self, const WCHAR *key, HSTRING *out) { return winrt_map_get(&self->strings, key, out); }
+
+HRESULT string_map_each(struct string_map *self, HRESULT (*visit)(void *context, HSTRING key, HSTRING value), void *context)
+{
+	return winrt_map_each(&self->strings, visit, context);
+}
