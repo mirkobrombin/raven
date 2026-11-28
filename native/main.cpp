@@ -167,16 +167,18 @@ static int native_result(const raven::NativeResult &result,bool process_exit=fal
 #include <execinfo.h>
 #include <sched.h>
 
-// With RAVEN_BACKTRACE set, an exception nothing catches shows where it came from.
+// With RAVEN_BACKTRACE set, an exception nothing catches shows where it came from, once: the abort that follows ends the process.
 static void show_backtrace()
 {
 	void *frames[48];
 	const int count = backtrace(frames, 48);
 	backtrace_symbols_fd(frames, count, 2);
+	std::signal(SIGABRT, SIG_DFL);
 	std::abort();
 }
 
-// With RAVEN_BACKTRACE set, a fault of the runtime itself shows where it happened before the process ends with the signal.
+// With RAVEN_BACKTRACE set, a fault of the runtime itself shows where it happened before the process ends with the signal. An abort
+// counts too: the C library aborts the process when it finds its heap damaged.
 static void show_fault(int signal)
 {
 	void *frames[48];
@@ -203,9 +205,13 @@ int main(int argc, char **argv)
 	raven::clock_origin();
 #endif
 	if (std::getenv("RAVEN_BACKTRACE")) {
+		// The first backtrace loads the unwinder, which allocates; a damaged heap must not stop the one taken at the fault.
+		void *frame;
+		backtrace(&frame, 1);
 		std::set_terminate(show_backtrace);
 		std::signal(SIGSEGV, show_fault);
 		std::signal(SIGBUS, show_fault);
+		std::signal(SIGABRT, show_fault);
 	}
 	// RAVEN_TRACE_FILE=path sends the diagnostics of every process, a child program's included, to its own file path.<pid>.
 	if (const char *trace = std::getenv("RAVEN_TRACE_FILE")) {
