@@ -814,5 +814,19 @@ int raven_entry(void)
 	int state = 0;
 	if (!notification_state || notification_state(&state) != S_OK || state != 5 || notification_state(NULL) != E_INVALIDARG)
 		return 287;
+	/* ActivateKeyboardLayout with the one layout, by its handle or as the next or previous one, gives back the layout it replaced; a
+	   layout that is not loaded is not activated. */
+	HKL (WINAPI *activate_layout)(HKL, UINT) = (void *)GetProcAddress(user32, "ActivateKeyboardLayout");
+	if (!activate_layout || activate_layout(layout_of(0), 0) != layout_of(0) || activate_layout((HKL)HKL_NEXT, 0) != layout_of(0) ||
+		activate_layout((HKL)HKL_PREV, 0) != layout_of(0) || activate_layout((HKL)(ULONG_PTR)0x04070407, 0))
+		return 288;
+	/* GetAltTabInfo answers only for the window that switches between applications, which no window of the desktop is. */
+	BOOL (WINAPI *alt_tab_info)(HWND, int, void *, LPWSTR, UINT) = (void *)GetProcAddress(user32, "GetAltTabInfoW");
+	BOOL (WINAPI *alt_tab_info_ansi)(HWND, int, void *, LPSTR, UINT) = (void *)GetProcAddress(user32, "GetAltTabInfoA");
+	HWND (WINAPI *desktop_window)(void) = (void *)GetProcAddress(user32, "GetDesktopWindow");
+	ALTTABINFO switching = {sizeof(switching)};
+	if (!alt_tab_info || !alt_tab_info_ansi || !desktop_window || alt_tab_info(desktop_window(), -1, &switching, NULL, 0) ||
+		alt_tab_info_ansi(NULL, -1, &switching, NULL, 0))
+		return 289;
 	return 0;
 }

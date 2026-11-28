@@ -248,6 +248,20 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		call.put_narrow(call[0], "00000409", 9);
 		call.ret(1);
 	});
+	// Activating a layout gives back the one it replaces. With one layout loaded, it and the previous (0) or next (1) one are that layout;
+	// the handle of a layout that is not loaded activates nothing.
+	registry.add("ActivateKeyboardLayout", 2, [](ApiCall &call) {
+		constexpr uint64_t loaded = 0x04090409;
+		const uint64_t layout = call[0] & 0xffffffffu;
+		if (layout != loaded && layout > 1) {
+			call.fail(87);
+			return;
+		}
+		call.ret(loaded);
+	});
+	// Only the window that switches between applications describes its items, and no window of the desktop is one.
+	registry.add("GetAltTabInfoW", 5, [](ApiCall &call) { call.fail(1400); });
+	registry.add("GetAltTabInfoA", 5, [](ApiCall &call) { call.fail(1400); });
 	// No accessibility server runs, so there are no standard accessible objects to hand out.
 	registry.add("CreateStdAccessibleObject", 4, [](ApiCall &call) {
 		if (call[3])
