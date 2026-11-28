@@ -231,9 +231,12 @@ VulkanBridge::~VulkanBridge()
 	workers.reset();
 	while (!devices.empty())
 		destroy_device(devices.begin()->first);
-	// Surfaces a program left behind belong to the instance that created them, if that instance still exists here.
+	// Surfaces a program left behind belong to the instance that created them, if that instance still exists here. Each goes before the
+	// window surface it renders to, and that goes once, as when the program destroys its surfaces itself.
+	std::set<uint64_t> released;
 	for (const auto &[token, window] : surface_windows) {
-		if (surface_source.release && !hidden_surfaces.contains(token)) surface_source.release(window);
+		if (!hidden_surfaces.contains(token))
+			released.insert(window);
 		const auto found = generic.find(token);
 		const auto owner = surface_instances.find(token);
 		if (found == generic.end() || owner == surface_instances.end() || !instances.contains(owner->second))
@@ -242,6 +245,9 @@ VulkanBridge::~VulkanBridge()
 		if (const auto destroy = reinterpret_cast<PFN_vkDestroySurfaceKHR>(vkGetInstanceProcAddr(instance, "vkDestroySurfaceKHR")))
 			destroy(instance, reinterpret_cast<VkSurfaceKHR>(found->second.host), nullptr);
 	}
+	if (surface_source.release)
+		for (const auto window : released)
+			surface_source.release(window);
 	for (const auto &[token, instance] : instances)
 		vkDestroyInstance(instance, nullptr);
 }
