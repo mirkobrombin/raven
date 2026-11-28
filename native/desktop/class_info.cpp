@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/text.h"
 #include <algorithm>
 #include <utility>
 
@@ -28,9 +29,20 @@ uint64_t NativeWindows::class_info(std::string_view name,std::span<const uint64_
 				}
 		// A class registered inside an activation context keeps its plain name for the program: the version before '!' stays internal.
 		if (const auto mark=value.find('!'); mark!=value.npos && value.find_first_not_of("0123456789.")==mark) value.remove_prefix(mark+1);
-		const auto length=std::min(size_t(count-1),value.size()),width=name.ends_with('W') ? size_t(2) : size_t(1);
-		std::vector<uint8_t> bytes((length+1)*width);
-		for (size_t i=0;i<length;++i) bytes[i*width]=uint8_t(value[i]);
+		// The name is kept as UTF-8: the wide calls answer it in UTF-16, the ANSI ones in the code page the desktop's ANSI calls use.
+		const auto wide=from_utf8(value);
+		std::vector<uint8_t> bytes;
+		size_t length=0;
+		if (name.ends_with('W')) {
+			length=std::min(size_t(count-1),wide.size());
+			bytes.resize((length+1)*2);
+			for (size_t i=0;i<length;++i) { bytes[i*2]=uint8_t(wide[i]); bytes[i*2+1]=uint8_t(wide[i]>>8); }
+		} else {
+			const auto narrow=to_ansi(wide,1252);
+			length=std::min(size_t(count-1),narrow.size());
+			bytes.assign(narrow.begin(),narrow.begin()+ptrdiff_t(length));
+			bytes.push_back(0);
+		}
 		process.write_memory(args[1],bytes); return length;
 	}
 	return fill_class_info(atom(args[1],args[0]),name=="GetClassInfoExW",args);

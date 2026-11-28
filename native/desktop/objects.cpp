@@ -1,5 +1,6 @@
 #include "objects.h"
 #include "foreign_surface.h"
+#include "nt/text.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -617,12 +618,10 @@ void DesktopObjects::abandon_paint(uint64_t handle)
 	invalidate(handle,{0,0,record->width,record->height},true);
 }
 
+// Class names are UTF-8 and match regardless of case, outside ASCII too, as atom names do.
 static bool same_name(std::string_view a,std::string_view b)
 {
-	if (a.size()!=b.size()) return false;
-	const auto lower=[](char c) { return c>='A' && c<='Z' ? char(c+('a'-'A')) : c; };
-	for (size_t i=0;i<a.size();++i) if (lower(a[i])!=lower(b[i])) return false;
-	return true;
+	return equal_fold(from_utf8(a),from_utf8(b));
 }
 
 bool DesktopObjects::class_registered(uint64_t instance,std::string_view name,bool global) const

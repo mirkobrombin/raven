@@ -1966,15 +1966,14 @@ void NativeWindows::wait_idle(std::chrono::steady_clock::time_point deadline)
 	deliver_pending();
 }
 
+// A class name, kept as UTF-8 like every other name the desktop shares between processes.
 std::string NativeWindows::text(uint64_t address)
 {
-	std::string result;
+	std::u16string result;
 	for (size_t index=0; index<256; ++index) {
-		const auto bytes=process.read_memory(address+index*2,2);
-		const auto character=read(bytes,0,2);
-		if (!character) return result;
-		if (character>127) throw uint32_t(120);
-		result.push_back(char(character));
+		const auto character=char16_t(read(process.read_memory(address+index*2,2),0,2));
+		if (!character) return to_utf8(result);
+		result.push_back(character);
 	}
 	throw uint32_t(87);
 }
