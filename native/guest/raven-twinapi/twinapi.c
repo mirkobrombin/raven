@@ -25,6 +25,7 @@
  * - Windows.Storage.AccessCache.StorageApplicationPermissions with its FutureAccessList and MostRecentlyUsedList, in accesscache.c.
  * - Windows.Globalization.DateTimeFormatting.DateTimeFormatter, in datetime.c.
  * - Windows.Globalization.Calendar with its time zone, in calendar.c.
+ * - Windows.ApplicationModel.Resources.ResourceLoader over the app's resources.pri, in resources.c and pri.c.
  * - Windows.Storage.Pickers.FileOpenPicker, FileSavePicker and FolderPicker, in pickers.c.
  * - Windows.System.Launcher and LauncherOptions, in launcher.c.
  * - Windows.ApplicationModel.DataTransfer.Clipboard, DataPackage, StandardDataFormats, HtmlFormatHelper and ClipboardContentOptions,
@@ -101,10 +102,6 @@ static const IID iid_api_information = {0x997439fe, 0xf681, 0x4a11, {0xb4, 0x16,
 static const struct winrt_items_kind profile_list = {&iid_profile_view, &iid_profile_iterable, &iid_profile_iterator, FALSE, NULL};
 static const struct winrt_items_kind lan_list = {&iid_lan_view, &iid_lan_iterable, &iid_lan_iterator, FALSE, NULL};
 static const struct winrt_items_kind host_list = {&iid_host_view, &iid_host_iterable, &iid_host_iterator, FALSE, NULL};
-
-/* The most languages a list of them is read with. */
-#define MOST_ITEMS 4
-
 
 /* Windows.System.Profile.RetailInfo and SharedModeSettings. */
 static HRESULT WINAPI retail_demo(void *iface, boolean *out) { return answer_flag(out, FALSE); }
@@ -774,34 +771,46 @@ static HRESULT WINAPI app_set_language_override(void *iface, HSTRING tag)
 	return missing("ApplicationLanguages.put_PrimaryLanguageOverride");
 }
 
+HRESULT ui_languages(WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 *count)
+{
+	WCHAR names[GLOBALIZATION_LANGUAGES * LOCALE_NAME_MAX_LENGTH + 1];
+	ULONG found = 0, size = ARRAYSIZE(names);
+	*count = 0;
+	if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &found, names, &size))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (found > GLOBALIZATION_LANGUAGES || size < 2 || size > ARRAYSIZE(names) || names[size - 1] || names[size - 2])
+		return E_UNEXPECTED;
+	const WCHAR *name = names, *end = names + size - 1;
+	for (ULONG index = 0; index < found; ++index) {
+		if (name >= end || !*name)
+			return E_UNEXPECTED;
+		const int length = lstrlenW(name);
+		if (length >= LOCALE_NAME_MAX_LENGTH)
+			return E_UNEXPECTED;
+		lstrcpyW(list[(*count)++], name);
+		name += length + 1;
+	}
+	return name == end ? S_OK : E_UNEXPECTED;
+}
+
 static HRESULT WINAPI app_languages(void *iface, void **out)
 {
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	WCHAR names[MOST_ITEMS * LOCALE_NAME_MAX_LENGTH + 1];
-	ULONG count = 0, size = ARRAYSIZE(names);
-	if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names, &size))
-		return HRESULT_FROM_WIN32(GetLastError());
-	if (count > MOST_ITEMS || size < 2 || size > ARRAYSIZE(names) || names[size - 1] || names[size - 2])
-		return E_UNEXPECTED;
-
-	IInspectable *items[MOST_ITEMS];
-	HSTRING_HEADER headers[MOST_ITEMS];
-	const WCHAR *name = names, *end = names + size - 1;
-	for (ULONG index = 0; index < count; ++index) {
-		if (name >= end || !*name)
-			return E_UNEXPECTED;
-		const int length = lstrlenW(name);
+	WCHAR list[GLOBALIZATION_LANGUAGES][LOCALE_NAME_MAX_LENGTH];
+	UINT32 count = 0;
+	HRESULT hr = ui_languages(list, &count);
+	if (FAILED(hr))
+		return hr;
+	IInspectable *items[GLOBALIZATION_LANGUAGES];
+	HSTRING_HEADER headers[GLOBALIZATION_LANGUAGES];
+	for (UINT32 index = 0; index < count; ++index) {
 		HSTRING item;
-		const HRESULT hr = WindowsCreateStringReference(name, length, &headers[index], &item);
-		if (FAILED(hr))
+		if (FAILED(hr = WindowsCreateStringReference(list[index], (UINT32)lstrlenW(list[index]), &headers[index], &item)))
 			return hr;
 		items[index] = (IInspectable *)item;
-		name += length + 1;
 	}
-	if (name != end)
-		return E_UNEXPECTED;
 	return winrt_items(&string_list, items, count, FALSE, out);
 }
 
@@ -959,7 +968,7 @@ static struct object *const classes[] = {&language_factory, &app_languages_facto
 	&cryptographic_buffer_class, &hash_provider_class, &hash_names_class, &mac_provider_class, &mac_names_class, &cryptographic_engine_class,
 	&cipher_provider_class, &cipher_names_class, &thread_pool_class, &thread_pool_timer_class,
 	&storage_permissions_class, &date_time_formatter_class, &calendar_class, &json_value_class, &json_object_class, &json_array_class, &json_error_class,
-	&xml_document_class, &xml_load_settings_class, &toast_manager_class, &toast_notification_class};
+	&xml_document_class, &xml_load_settings_class, &toast_manager_class, &toast_notification_class, &resource_loader_class};
 
 __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, IActivationFactory **out)
 {

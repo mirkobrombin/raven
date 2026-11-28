@@ -310,6 +310,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.Storage.AccessCache.StorageApplicationPermissions", u"raven-twinapi.dll"},
 		{u"Windows.Globalization.DateTimeFormatting.DateTimeFormatter", u"raven-twinapi.dll"},
 		{u"Windows.Globalization.Calendar", u"raven-twinapi.dll"},
+		{u"Windows.ApplicationModel.Resources.ResourceLoader", u"raven-twinapi.dll"},
 		{u"Windows.Foundation.Uri", u"raven-web.dll"}, {u"Windows.Web.Http.HttpClient", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpMethod", u"raven-web.dll"}, {u"Windows.Web.Http.HttpRequestMessage", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpResponseMessage", u"raven-web.dll"}, {u"Windows.Web.Http.Filters.HttpBaseProtocolFilter", u"raven-web.dll"},

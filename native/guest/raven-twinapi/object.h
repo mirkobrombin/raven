@@ -165,6 +165,8 @@ extern struct object calendar_class;
 #define GLOBALIZATION_LANGUAGES 8
 HRESULT language_list(void *languages, WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 *count);
 HRESULT language_names(const WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 count, void **out);
+/* The user's preferred languages for what an app shows, as ApplicationLanguages.Languages gives them, from twinapi.c. */
+HRESULT ui_languages(WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 *count);
 /* The numeral system of the name, as it is spelled, or NULL; the digits of a text in it; the one the language writes. */
 const WCHAR *numeral_system(const WCHAR *name);
 void numeral_digits(const WCHAR *system, WCHAR *text);
@@ -195,6 +197,16 @@ HRESULT xml_document_from_text(const WCHAR *text, void **out);
 HRESULT xml_selected_texts(void *iface, const WCHAR *xpath, BSTR *texts, UINT32 capacity, UINT32 *count);
 /* Windows.UI.Notifications: ToastNotificationManager and ToastNotification, from notifications.c. */
 extern struct object toast_manager_class, toast_notification_class;
+/* A package resource index (resources.pri) opened, from pri.c, and a string of it by its full name in a map ("Resources/Title"), chosen
+ * for the languages given in order: the map is named by its name, or is the primary one for NULL. A map or a name the file does not
+ * hold answers ERROR_MRM_MAP_NOT_FOUND or ERROR_MRM_NAMED_RESOURCE_NOT_FOUND. */
+struct pri;
+HRESULT pri_open(const WCHAR *path, struct pri **out);
+void pri_free(struct pri *pri);
+HRESULT pri_string(struct pri *pri, const WCHAR *map, const WCHAR *name, const WCHAR (*languages)[LOCALE_NAME_MAX_LENGTH], UINT32 count,
+	HSTRING *out);
+/* Windows.ApplicationModel.Resources.ResourceLoader, from resources.c. */
+extern struct object resource_loader_class;
 /* Values read from and written to streams, from data.c. */
 extern struct object data_reader_class, data_writer_class;
 /* The folder %LOCALAPPDATA%\Packages\<family name>\<leaf> of the running package, made when missing, into a MAX_PATH buffer. */

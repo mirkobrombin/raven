@@ -406,6 +406,8 @@
         "native/guest/raven-twinapi/json.c",
         "native/guest/raven-twinapi/xml.c",
         "native/guest/raven-twinapi/notifications.c",
+        "native/guest/raven-twinapi/pri.c",
+        "native/guest/raven-twinapi/resources.c",
         "native/guest/raven-twinapi/ravenhost32.def",
         "native/guest/raven-twinapi/ravenhost64.def",
         "native/guest/raven-twinapi/known.c",
