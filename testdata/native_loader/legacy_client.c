@@ -363,6 +363,21 @@ static int counter_names(void)
 
 /* Installers take some shell functions by number: shell32 89 and 85, shlwapi 437. A number the system does not publish finds nothing. Under
  * WOW64 a 32-bit setup learns so from IsOS and IsWow64Process, and turns to the 64-bit program folder. */
+/* The desktop that takes the input is the default one, and each OpenInputDesktop gives a handle of its own to close. */
+static int input_desktop(void)
+{
+	HDESK first = OpenInputDesktop(0, FALSE, GENERIC_READ), second = OpenInputDesktop(0, FALSE, GENERIC_READ);
+	if (!first || !second || first == second)
+		return 150;
+	WCHAR name[32];
+	DWORD needed = 0;
+	if (!GetUserObjectInformationW(first, UOI_NAME, name, sizeof name, &needed) || lstrcmpW(name, L"Default"))
+		return 151;
+	if (!CloseDesktop(first) || !CloseDesktop(second))
+		return 152;
+	return 0;
+}
+
 static int system_numbers(void)
 {
 	HMODULE shell = LoadLibraryW(L"shell32.dll"), light = LoadLibraryW(L"shlwapi.dll");
@@ -408,7 +423,7 @@ int raven_entry(void)
 	if ((result = run_from_heap()) || (result = read_only_folder()) || (result = event_log()) || (result = complus_switch()) ||
 		(result = unquoted_path()) || (result = service_settings()) || (result = section_fields()) || (result = data_files()) ||
 		(result = bounded_format()) || (result = registration_entries()) || (result = long_names()) || (result = counter_names()) ||
-		(result = system_numbers()))
+		(result = system_numbers()) || (result = input_desktop()))
 		return result;
 	return 0;
 }
