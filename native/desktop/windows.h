@@ -424,6 +424,8 @@ private:
 	void activate(uint64_t window);
 	uint64_t set_focus(uint64_t window);
 	void receive(const DesktopEvent &event);
+	// Takes the input the host has for the program: this thread's windows receive theirs, the rest waits for the threads that own them.
+	void take_input();
 	// Input that arrives while a pointer event is being placed in the queue (the program runs during its hit test, cursor request and
 	// parent notifications and may pump): it is taken in after the event, so the program sees the input in the order it happened.
 	bool placing_pointer=false;
@@ -621,6 +623,21 @@ private:
 	std::map<uint64_t,std::array<int32_t,6>> raw_reports;
 	uint64_t next_raw_report=0x1000;
 	void raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,int16_t wheel);
+	// DirectInput's view of the keyboard and the mouse (nt/raven_input.h, read with RavenInputRead): each key by its key code, the buttons,
+	// the movement along each axis, and the last changes as numbered records. The pointer's movement counts until the host reports the
+	// mouse's own.
+	struct DirectInputJournal {
+		uint32_t sequence=0,buttons=0;
+		int64_t x=0,y=0,z=0;
+		std::array<uint8_t,256> keys{};
+		bool have_position=false;
+		int64_t pointer_x=0,pointer_y=0;
+		std::deque<std::array<uint32_t,5>> records;
+	};
+	DirectInputJournal direct_input;
+	void direct_input_change(uint32_t kind,uint32_t code,int32_t value);
+	// Every key and button still down goes up, as the program no longer has the keyboard.
+	void direct_input_release();
 	uint64_t current_cursor=desktop_stock_cursor;
 	// Mouse capture and timers belong to the initial guest thread's input state.
 	uint64_t capture=0;

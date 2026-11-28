@@ -7,6 +7,7 @@
 #include "nt/sandbox.h"
 #include "brush.h"
 #include "nt/nls.h"
+#include "nt/raven_input.h"
 #include "gdi.h"
 #include "canvas.h"
 
@@ -1284,6 +1285,31 @@ uint64_t NativeWindows::invalid_owned(uint64_t filter,uint32_t thread) const
 	return objects.paint_target(filter,thread ? thread : environment.thread_id(),paint_cursor);
 }
 
+void NativeWindows::direct_input_change(uint32_t kind,uint32_t code,int32_t value)
+{
+	auto &journal=direct_input;
+	if (kind==RAVEN_INPUT_KEY) {
+		if (code>255 || journal.keys[code]==uint8_t(value)) return;
+		journal.keys[code]=uint8_t(value);
+	} else if (kind==RAVEN_INPUT_BUTTON) {
+		const uint32_t bit=1U<<code;
+		if (((journal.buttons & bit)!=0)==(value!=0)) return;
+		journal.buttons^=bit;
+	} else {
+		if (!value) return;
+		(code==0 ? journal.x : code==1 ? journal.y : journal.z)+=value;
+	}
+	if (journal.records.size()==RAVEN_INPUT_KEPT) journal.records.pop_front();
+	journal.records.push_back({++journal.sequence,message_time(),kind,code,uint32_t(value)});
+}
+
+void NativeWindows::direct_input_release()
+{
+	for (uint32_t code=0;code<256;++code)
+		if (direct_input.keys[code]) direct_input_change(RAVEN_INPUT_KEY,code,0);
+	for (uint32_t button=0;button<5;++button) direct_input_change(RAVEN_INPUT_BUTTON,button,0);
+}
+
 // A compositor that moves the keyboard between two windows of the program reports a leave first. The leave waits a moment, so the
 // arrival that follows can be read as the move it is: a popup that never activates does not take the focus from where it was.
 void NativeWindows::settle_focus_leave(bool now)
@@ -1291,6 +1317,7 @@ void NativeWindows::settle_focus_leave(bool now)
 	if (!focus_leaving || (!now && std::chrono::steady_clock::now()-focus_left<std::chrono::milliseconds(150))) return;
 	focus_leaving=false;
 	key_down={}; key_translation.reset();
+	direct_input_release();
 	set_focus(0);
 	activate(0);
 }
@@ -1323,6 +1350,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 				const bool system=(code==0x12 || (vk_async[0x12] & 0x80)) && (code==0x11 ? !active : !(vk_async[0x11] & 0x80));
 				const uint64_t lparam=1 | (uint64_t(scans[index])<<16) | (uint64_t(!active)<<30) | (uint64_t(!active)<<31) | (system ? uint64_t(1)<<29 : 0);
 				record_key(vk_async,code,lparam,active);
+				direct_input_change(RAVEN_INPUT_KEY,scans[index],active ? 0x80 : 0);
 				queue({focus,code,lparam,
 					active ? (system ? 0x104U : 0x100U) : (system ? 0x105U : 0x101U),message_time(),cursor_x,cursor_y,0},1);
 			}
@@ -1402,6 +1430,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		const auto key=pressed || !key_pressed[event.message].code ? keyboard_map.decode(event.message) : key_pressed[event.message];
 		key_down[event.message]=pressed;
 		key_pressed[event.message]=pressed ? key : KeyboardKey{};
+		if (key.scan && key.scan<0x80) direct_input_change(RAVEN_INPUT_KEY,key.scan | (key.extended ? 0x80U : 0),pressed ? 0x80 : 0);
 		if (!key.code) return;
 		const bool modifier=key.code>=0x10 && key.code<=0x12;
 		// A modifier already reported through the keymap state is not announced twice.
@@ -1445,6 +1474,8 @@ void NativeWindows::receive(const DesktopEvent &event)
 		// The mouse's own movement: once the host reports it, raw input uses it rather than the change of the pointer position.
 		raw_mouse.relative=true;
 		if (raw_mouse.registered) raw_mouse_input(event.x,event.y,0,0);
+		direct_input_change(RAVEN_INPUT_AXIS,0,event.x);
+		direct_input_change(RAVEN_INPUT_AXIS,1,event.y);
 		return;
 	}
 	if (event.kind==DesktopEventKind::pointer_wheel) {
@@ -1461,6 +1492,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		if (!target || !std::as_const(objects).window(target)) return;
 		const auto delta=uint64_t(uint16_t(int16_t(int32_t(event.message))));
 		if (raw_mouse.registered) raw_mouse_input(0,0,event.wparam ? 0x800 : 0x400,int16_t(int32_t(event.message)));
+		if (!event.wparam) direct_input_change(RAVEN_INPUT_AXIS,2,int16_t(int32_t(event.message)));
 		queue({target,(delta<<16)|mouse_buttons|keyboard_map.mouse_modifiers(),uint16_t(x)|(uint64_t(uint16_t(y))<<16),event.wparam ? 0x20eU : 0x20aU,message_time(),int32_t(x),int32_t(y)},4);
 		return;
 	}
@@ -1485,7 +1517,12 @@ void NativeWindows::receive(const DesktopEvent &event)
 	static const bool trace_buttons=std::getenv("RAVEN_TRACE_MSG")!=nullptr;
 	if (trace_buttons && event.kind==DesktopEventKind::pointer_button)
 		fprintf(stderr,"button %x on %llx at %d,%d capture %llx\n",message,(unsigned long long)event.window,event.x,event.y,(unsigned long long)capture);
-	if (!event.window && event.kind==DesktopEventKind::pointer_button) { mouse_buttons=buttons; mouse_keys(vk_async,buttons); return; }
+	// DirectInput's buttons: left, right and middle.
+	const auto direct_buttons=[&] {
+		static constexpr uint32_t masks[3]{1,2,16};
+		for (uint32_t button=0;button<3;++button) direct_input_change(RAVEN_INPUT_BUTTON,button,(buttons & masks[button]) ? 0x80 : 0);
+	};
+	if (!event.window && event.kind==DesktopEventKind::pointer_button) { direct_buttons(); mouse_buttons=buttons; mouse_keys(vk_async,buttons); return; }
 	const auto *window=std::as_const(objects).window(event.window);
 	if (!window || !window->visible) throw std::runtime_error("pointer event targets an unavailable guest window");
 	if (messages.size()>=10000) throw std::runtime_error("guest input queue limit reached");
@@ -1503,6 +1540,12 @@ void NativeWindows::receive(const DesktopEvent &event)
 		if (changed & 16) button_flags|=(buttons & 16) ? 0x10 : 0x20;
 		if (dx || dy || button_flags) raw_mouse_input(dx,dy,button_flags,0);
 	}
+	if (direct_input.have_position && !raw_mouse.relative) {
+		direct_input_change(RAVEN_INPUT_AXIS,0,int32_t(x-direct_input.pointer_x));
+		direct_input_change(RAVEN_INPUT_AXIS,1,int32_t(y-direct_input.pointer_y));
+	}
+	direct_input.pointer_x=x; direct_input.pointer_y=y; direct_input.have_position=true;
+	direct_buttons();
 	mouse_buttons=buttons; cursor_x=int32_t(x); cursor_y=int32_t(y);
 	mouse_keys(vk_async,buttons);
 	if (raw_mouse.registered && raw_mouse.no_legacy) return;

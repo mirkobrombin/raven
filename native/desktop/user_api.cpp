@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/raven_input.h"
 #include "nt/text.h"
 
 #include <algorithm>
@@ -45,6 +46,20 @@ std::vector<uint8_t> raw_mouse_bytes(const std::array<int32_t,6> &report,size_t 
 	return bytes;
 }
 
+}
+
+void NativeWindows::take_input()
+{
+	const auto me=environment.thread_id();
+	if (presentation.poll)
+		for (const auto &event : presentation.poll(std::chrono::milliseconds(0))) pending_events.push_back(event);
+	for (auto remaining=pending_events.size();remaining;--remaining) {
+		const auto event=pending_events.front(); pending_events.pop_front();
+		if (event.window && (!std::as_const(objects).window(event.window) || !std::as_const(objects).window(event.window)->visible)) continue;
+		const auto thread=owner(event.window ? event.window : focus);
+		if (thread && thread!=me) pending_events.push_back(event);
+		else receive(event);
+	}
 }
 
 void NativeWindows::register_api(ApiRegistry &registry)
@@ -409,15 +424,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		try {
 			const auto capacity=call[0] ? call.load<uint32_t>(call[1]) : 0;
 			const auto me=environment.thread_id();
-			if (presentation.poll)
-				for (const auto &event : presentation.poll(std::chrono::milliseconds(0))) pending_events.push_back(event);
-			for (auto remaining=pending_events.size();remaining;--remaining) {
-				const auto event=pending_events.front(); pending_events.pop_front();
-				if (event.window && (!std::as_const(objects).window(event.window) || !std::as_const(objects).window(event.window)->visible)) continue;
-				const auto thread=owner(event.window ? event.window : focus);
-				if (thread && thread!=me) pending_events.push_back(event);
-				else receive(event);
-			}
+			take_input();
 			std::vector<uint8_t> bytes;
 			std::set<uint64_t> taken;
 			for (const auto &message : messages) {
@@ -446,6 +453,34 @@ void NativeWindows::register_api(ApiRegistry &registry)
 			for (const auto handle : taken) raw_reports.erase(handle);
 			call.ret(taken.size());
 		} catch (const ApiFault &) { call.fail(998,UINT32_MAX); }
+	});
+	// ravenhost.dll's RavenInputRead(after, records, capacity, state): DirectInput's keyboard and mouse (nt/raven_input.h).
+	registry.add("RavenInputRead", 4, [this](ApiCall &call) {
+		const uint32_t after=call.u32(0),capacity=call.u32(2);
+		if ((capacity && !call[1]) || !call[3]) {
+			call.fail(87,0);
+			return;
+		}
+		try {
+			take_input();
+			const auto &journal=direct_input;
+			std::vector<uint8_t> state(sizeof(RavenInputState));
+			const uint32_t header[4]{journal.sequence,journal.records.empty() ? journal.sequence+1 : journal.records.front()[0],journal.buttons,0};
+			const int64_t axes[3]{journal.x,journal.y,journal.z};
+			std::memcpy(state.data(),header,sizeof(header));
+			std::memcpy(state.data()+16,axes,sizeof(axes));
+			std::memcpy(state.data()+40,journal.keys.data(),journal.keys.size());
+			std::vector<uint8_t> records;
+			for (const auto &record : journal.records) {
+				if (record[0]<=after) continue;
+				if (records.size()/sizeof(RavenInputRecord)==capacity) break;
+				const uint32_t words[6]{record[0],record[1],record[2],record[3],record[4],0};
+				records.insert(records.end(),reinterpret_cast<const uint8_t *>(words),reinterpret_cast<const uint8_t *>(words)+sizeof(words));
+			}
+			if (!records.empty()) call.write(call[1],records);
+			call.write(call[3],state);
+			call.ret(records.size()/sizeof(RavenInputRecord));
+		} catch (const ApiFault &) { call.fail(998,0); }
 	});
 	registry.add("SetCursorPos", 2, [this](ApiCall &call) {
 		cursor_x = call.i32(0);
