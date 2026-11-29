@@ -1824,6 +1824,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_raw_keyboard_x${RAW_KEYBOARD_ARCH} PROPERTIES TIMEOUT 15)
                 endif()
             endforeach()
+            # A program that polls GetAsyncKeyState and reads no message sees a key go down and up. In parallel mode the guest answers
+            # the polls itself, from the key page the runtime publishes as input arrives: few of them reach the runtime.
+            if(RAVEN_MINGW64)
+                add_executable(async_keys_test desktop/async_keys_test.cpp)
+                target_link_libraries(async_keys_test PRIVATE raven_cpu)
+                add_dependencies(async_keys_test raven-bootstrap)
+                set(ASYNC_KEYS_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/async-keys.exe)
+                add_custom_command(OUTPUT ${ASYNC_KEYS_FIXTURE}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${ASYNC_KEYS_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/async_keys_client.c -lkernel32 -luser32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/async_keys_client.c VERBATIM)
+                add_custom_target(async_keys_fixture ALL DEPENDS ${ASYNC_KEYS_FIXTURE})
+                add_dependencies(async_keys_test async_keys_fixture)
+                foreach(mode default parallel)
+                    add_test(NAME native_async_keys_${mode} COMMAND async_keys_test $<TARGET_FILE:raven-bootstrap> ${ASYNC_KEYS_FIXTURE})
+                    set_tests_properties(native_async_keys_${mode} PROPERTIES TIMEOUT 30)
+                endforeach()
+                set_property(TEST native_async_keys_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1 RAVEN_PROFILE=1)
+                set_tests_properties(native_async_keys_parallel PROPERTIES
+                    FAIL_REGULAR_EXPRESSION "profile: \\((call|stop)\\) GetAsyncKeyState calls=[0-9][0-9][0-9]")
+            endif()
             add_executable(wheel_target_test desktop/wheel_target_test.cpp)
             target_link_libraries(wheel_target_test PRIVATE raven_cpu)
             set(WHEEL_TARGET_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/wheel-target.exe)
