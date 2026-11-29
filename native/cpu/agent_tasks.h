@@ -28,6 +28,8 @@ struct Task {
 	// The alternate signal stack, as the runtime and the guest see it.
 	uint8_t *stack = nullptr;
 	uint64_t stack_guest = 0;
+	// The agent's routine that rings a host thread's bell (see agent.S), as the guest sees it.
+	uint64_t ring = 0;
 	Segments segments;
 	// The size of the extended state as ptrace gives it, learned while the task was traced. A signal frame may carry less (the
 	// components the task has not been allowed); the rest reads as the components' initial state.
@@ -49,7 +51,14 @@ uint64_t *block_of(pid_t task);
 long request(enum __ptrace_request operation, pid_t task, void *address, void *data);
 // waitpid(2) for any task. A held task's stop reads as a traced one's: a turned-away system call as SIGTRAP | 0x80, the interrupt as
 // SIGSTOP, anything else as its signal.
-pid_t wait(pid_t task, int *status, int options);
+// A wait that blocks for a held task can also end at a bell: a word the guest clears from 1 and wakes (see raven_agent_ring in agent.S)
+// when it leaves a call for its host thread, which then comes back cut short (EINTR) to look at the call. The bell needs futex_waitv;
+// without it, or for any other task, the bell is not rung and the wait is the plain one.
+pid_t wait(pid_t task, int *status, int options, uint32_t *bell = nullptr);
+// Whether the kernel can wait on a held task's stop and a bell at once.
+bool bells();
+// The guest address of the routine a held task's stub rings its host thread's bell with; 0 for any other task.
+uint64_t ring(pid_t task);
 // Interrupts a running task, which then stops as wait reports: SIGSTOP for a traced one, interrupt_signal for a held one.
 int interrupt(pid_t task);
 // Whether a held task has stopped, so wait would not block.

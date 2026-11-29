@@ -1603,6 +1603,7 @@ pid_t NativeProcess::agent_thread(uint64_t stack_top)
 	born.block = room.block;
 	born.stack = room.stack;
 	born.stack_guest = room.stack_guest;
+	born.ring = state->agent_page + agent::ring();
 	born.segments = state->agent_segments;
 	born.xstate_size = state->agent_xstate;
 	agent::hold(born);
@@ -1667,6 +1668,7 @@ void NativeProcess::hand_to_agent()
 	handed.block = room.block;
 	handed.stack = room.stack;
 	handed.stack_guest = room.stack_guest;
+	handed.ring = state->agent_page + agent::ring();
 	handed.segments = {held.fs_base, held.gs_base, held.ds, held.es, held.fs, held.gs};
 	handed.xstate_size = extended.iov_len;
 	state->agent_xstate = extended.iov_len;
@@ -2693,7 +2695,29 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 				__builtin_ia32_pause();
 			}
 		int status = 0;
-		const pid_t result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
+		pid_t result = 0;
+		// A host thread that sleeps for a held task hangs out its bell, and the agent's routine that rings it: the guest's next call
+		// wakes it at once instead of when the stub's spin ends (see gates.S). The bell goes up before the block is looked at again, and
+		// the stub leaves its call before it looks for the routine, both with full barriers, so a call that comes meanwhile is seen by
+		// one side or rung by the other.
+		static_assert(served_stub::bell * 8 == 160 && served_stub::ring * 8 == 168 && served_stub::bell > ServedQueue::gl_elements &&
+			served_stub::ring < ServedQueue::records, "the stub's offsets of the bell are written into its code");
+		const uint64_t ring = block && polls >= 200 && agent::bells() ? agent::ring(task) : 0;
+		if (ring) {
+			auto *const words = const_cast<uint64_t *>(block);
+			__atomic_store_n(&words[served_stub::bell], uint64_t(1), __ATOMIC_RELAXED);
+			__atomic_store_n(&words[served_stub::ring], ring, __ATOMIC_SEQ_CST);
+			if (__atomic_load_n(&block[0], __ATOMIC_SEQ_CST))
+				result = -1, errno = EINTR;
+			else
+				result = agent::wait(task, &status, __WALL, reinterpret_cast<uint32_t *>(&words[served_stub::bell]));
+			const int error = errno;
+			__atomic_store_n(&words[served_stub::ring], uint64_t(0), __ATOMIC_RELAXED);
+			__atomic_store_n(&words[served_stub::bell], uint64_t(0), __ATOMIC_RELEASE);
+			errno = error;
+		} else {
+			result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
+		}
 		if (result == task)
 			return polls < 200 ? came(status) : status;
 		if (result == -1 && errno != EINTR)

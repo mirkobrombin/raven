@@ -363,7 +363,30 @@ long request(enum __ptrace_request operation, pid_t task, void *address, void *d
 	return ptrace(operation, task, address, data);
 }
 
-pid_t wait(pid_t task, int *status, int options)
+// futex_waitv(2), from Linux 5.16, with its entry as the kernel reads it; older headers do not declare them.
+struct futex_wait_entry {
+	uint64_t value;
+	uint64_t address;
+	uint32_t flags;
+	uint32_t reserved;
+};
+constexpr long futex_waitv_call = 449;
+constexpr uint32_t futex_size_u32 = 2;
+
+bool bells()
+{
+	// A call without entries is refused for its arguments where the kernel has the call at all.
+	static const bool supported = syscall(futex_waitv_call, nullptr, 0, 0, nullptr, CLOCK_MONOTONIC) == -1 && errno != ENOSYS;
+	return supported;
+}
+
+uint64_t ring(pid_t task)
+{
+	const auto found = find(task);
+	return found ? found->ring : 0;
+}
+
+pid_t wait(pid_t task, int *status, int options, uint32_t *bell)
 {
 	const auto found = find(task);
 	if (!found)
@@ -392,7 +415,28 @@ pid_t wait(pid_t task, int *status, int options)
 		// A task whose stop was read already posts nothing until it goes on, as a traced one reports nothing more to waitpid: the wait
 		// sleeps the slice out instead.
 		const timespec slice{0, 10'000'000};
-		const long slept = held.running ? syscall(SYS_futex, state_word(held), FUTEX_WAIT, now, &slice, nullptr, 0) : nanosleep(&slice, nullptr);
+		long slept = 0;
+		if (bell && held.running && bells()) {
+			// The bell rang before the sleep, or rings during it: the wait comes back for the call the guest left.
+			if (__atomic_load_n(bell, __ATOMIC_ACQUIRE) != 1)
+				return failed(EINTR);
+			timespec until{};
+			clock_gettime(CLOCK_MONOTONIC, &until);
+			until.tv_nsec += slice.tv_nsec;
+			if (until.tv_nsec >= 1'000'000'000) {
+				until.tv_nsec -= 1'000'000'000;
+				++until.tv_sec;
+			}
+			futex_wait_entry entries[2] = {{now, uint64_t(uintptr_t(state_word(held))), futex_size_u32, 0},
+				{1, uint64_t(uintptr_t(bell)), futex_size_u32, 0}};
+			slept = syscall(futex_waitv_call, entries, 2, 0, &until, CLOCK_MONOTONIC);
+			if (slept == 1 || __atomic_load_n(bell, __ATOMIC_ACQUIRE) != 1)
+				return failed(EINTR);
+			if (slept > 0)
+				slept = 0;
+		} else {
+			slept = held.running ? syscall(SYS_futex, state_word(held), FUTEX_WAIT, now, &slice, nullptr, 0) : nanosleep(&slice, nullptr);
+		}
 		if (slept == -1 && errno == EINTR)
 			return -1;
 		// A slice that ran out with no stop comes back as cut short too: a signal that reached the thread just before it went to sleep

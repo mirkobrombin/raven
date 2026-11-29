@@ -6,7 +6,8 @@
  * routine asked of the guest has returned), 1 to 4 RCX, RDX, R8 and R9, 5 RSP, 6 to 9 the low halves of XMM0 to XMM3, 10 the answer,
  * 11 what the stub does with it (0 return, 1 stop for the runtime, 2 take the breakpoint the call falls back to, 3 run what the runtime
  * asks), 12 the time stamp the stub took when the call came in, 13 the stub of the last call answered, 14 the time stamp the runtime took
- * when it answered, 15 the time stamp the stub took when the guest went on with the answer. Words 300 on carry a request (see
+ * when it answered, 15 the time stamp the stub took when the guest went on with the answer, 20 the bell of a host thread that sleeps for
+ * its guest and 21 the routine that rings it, or 0 (see served_stub.h). Words 300 on carry a request (see
  * native_cpu.cpp). */
 
 	.intel_syntax noprefix
@@ -41,9 +42,15 @@ raven_served_stub_store:
 	mov dword ptr [r10 + 100], edx
 	mov rdx, qword ptr [r10 + 16]
 	lea r11, [rip + .Lstub]
-	mov qword ptr [r10], r11
+	/* The exchange orders the call before the look at the bell, as the host thread orders its bell before its look at the call. */
+	xchg qword ptr [r10], r11
+/* A host thread that sleeps for its guest leaves the agent's ring routine at word 21 (see raven_agent_ring in agent.S), which wakes it. */
 raven_served_stub_spin:
-	mov r11d, 1000
+	mov rax, qword ptr [r10 + 168]
+	test rax, rax
+	jz short 0f
+	call rax
+0:	mov r11d, 1000
 1:	pause
 2:	cmp qword ptr [r10], 0
 	je short 3f
@@ -206,7 +213,7 @@ raven_gate_request_return:
 	mov r10, qword ptr gs:[0x1ff0]
 	mov qword ptr [r10 + 2408], rax
 	lea rax, [r11 + 1]
-	mov qword ptr [r10], rax
+	xchg qword ptr [r10], rax
 	.byte 0x49, 0x83, 0xc3, raven_served_stub_spin - raven_served_stub	/* add r11, the offset of the spin */
 	jmp r11
 	.balign 16, 0xcc

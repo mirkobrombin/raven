@@ -279,6 +279,31 @@ raven_agent_kernel:
 	syscall
 	ret
 
+/* The bell of a host thread that sleeps for its guest (see served_stub.h): a served stub that left a call in the block R10 points to
+ * calls here, from inside the range Syscall User Dispatch lets through. The routine takes the bell back to 0 and, when it was up, wakes
+ * the host thread with FUTEX_WAKE, shared, for the block is the host's too. It keeps every register but RAX and R11, so a call the host
+ * declines still stops with the arguments as the caller left them. */
+	.global raven_agent_ring
+raven_agent_ring:
+	xor eax, eax
+	xchg qword ptr [r10 + 160], rax
+	test rax, rax
+	jz short 1f
+	push rcx
+	push rdx
+	push rdi
+	push rsi
+	lea rdi, [r10 + 160]
+	mov esi, 1
+	mov edx, 1
+	mov eax, 202
+	syscall
+	pop rsi
+	pop rdi
+	pop rdx
+	pop rcx
+1:	ret
+
 /* Where a traced task goes to be handed to the agent: the runtime points it here and lets it go, and its breakpoint brings it into
  * the handler, held there as it was held stopped. */
 	.global raven_agent_park
