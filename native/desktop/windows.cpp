@@ -2108,8 +2108,8 @@ void NativeWindows::activate(uint64_t handle)
 				active=handle;
 				// RAVEN_TRACE_ACTIVATION follows the active window, and with it what GetForegroundWindow answers (see publish_words).
 				if (std::getenv("RAVEN_TRACE_ACTIVATION"))
-					fprintf(stderr,"raven: activation %llx -> %llx on thread %u\n",(unsigned long long)previous,(unsigned long long)handle,
-						environment.thread_id());
+					fprintf(stderr,"raven: activation %llx -> %llx in process %d on thread %u\n",(unsigned long long)previous,
+						(unsigned long long)handle,int(getpid()),environment.thread_id());
 				// When the activation moves to another thread, the top-level windows of the thread that loses it receive WM_ACTIVATEAPP false
 				// and those of the thread that gains it WM_ACTIVATEAPP true, each with the other thread's id, after the old window was
 				// deactivated and before the new one is activated. Games that leave full screen or pause while inactive go by it.
@@ -3243,8 +3243,10 @@ void NativeWindows::publish_words()
 		const uint64_t shown_desktop=desktop && std::as_const(objects).window(desktop) ? desktop : 0;
 		std::memcpy(screen_block+desktop_handle,&shown_desktop,8);
 		__atomic_store_n(reinterpret_cast<uint64_t *>(screen_block+focus_window),focus,__ATOMIC_RELEASE);
-		if (std::getenv("RAVEN_TRACE_ACTIVATION") && __atomic_load_n(reinterpret_cast<uint64_t *>(screen_block+foreground_window),__ATOMIC_ACQUIRE)!=active)
-			fprintf(stderr,"raven: foreground published %llx on thread %u\n",(unsigned long long)active,environment.thread_id());
+		if (const auto was=__atomic_load_n(reinterpret_cast<uint64_t *>(screen_block+foreground_window),__ATOMIC_ACQUIRE);
+			was!=active && std::getenv("RAVEN_TRACE_ACTIVATION"))
+			fprintf(stderr,"raven: foreground published %llx over %llx in process %d on thread %u\n",(unsigned long long)active,
+				(unsigned long long)was,int(getpid()),environment.thread_id());
 		__atomic_store_n(reinterpret_cast<uint64_t *>(screen_block+foreground_window),active,__ATOMIC_RELEASE);
 		const uint64_t position=uint64_t(uint32_t(cursor_x)) | uint64_t(uint32_t(cursor_y))<<32;
 		__atomic_store_n(reinterpret_cast<uint64_t *>(screen_block+cursor_position),position,__ATOMIC_RELEASE);
