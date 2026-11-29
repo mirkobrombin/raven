@@ -3087,7 +3087,16 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	windows.set_idle_sources([&threads](std::chrono::steady_clock::time_point limit) { return threads.idle_until(limit); },
 		[&threads](std::vector<pollfd> &descriptors) { threads.idle_descriptors(descriptors); }, [&threads] { threads.drain_wake(); });
 	KernelContext kernel{process, environment, memory, allocator, kernel_objects, threads, paths, modules, entry, *launch, invoke};
-	threads.set_watched([reactor = kernel.reactor](std::vector<pollfd> &descriptors) { reactor->watch(descriptors); });
+	// Arriving input wakes the administrative thread, which takes it in (NativeWindows::take_arriving_input).
+	threads.set_watched([reactor = kernel.reactor, &windows](std::vector<pollfd> &descriptors) {
+		reactor->watch(descriptors);
+		if (const int input = windows.input_descriptor(); input >= 0)
+			descriptors.push_back({input, POLLIN, 0});
+	});
+	threads.add_pump([&windows] {
+		const DesktopScope desktop_scope;
+		windows.take_arriving_input();
+	});
 	kernel.reactor->set_watch_added([&threads](int descriptor, short events) { threads.watch_added(descriptor, events); });
 	windows.set_global_allocator([&allocator](uint64_t size) { return allocator.allocate(size,true); });
 	windows.set_global_data([&allocator](uint64_t handle) { return allocator.data(handle); });

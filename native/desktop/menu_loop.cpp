@@ -405,8 +405,9 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 				const auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
 				block_hook([&] { return sent_for(me); }, wake);
 			}
-			for (const auto &event : presentation.poll(std::chrono::milliseconds(block_hook && me ? 0 : 20)))
-				receive(event);
+			// Through the queue, as the other threads' input comes: what a host thread took in meanwhile goes first.
+			collect_input(std::chrono::milliseconds(block_hook && me ? 0 : 20));
+			deliver_pending();
 		}
 	} catch (...) {
 		menu_tracking = false;

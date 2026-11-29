@@ -144,6 +144,10 @@ public:
 	static constexpr size_t hook_table_at=quiet_slots*quiet_slot, hook_entries=64, hook_entry=16;
 	void publish_hooks();
 	void mark_quiet(uint32_t thread);
+	// Input taken in by a host thread while no thread of the program reads it, as Windows' input thread does, and the descriptor it
+	// arrives on (-1 without one): the key state moves, the messages wait in their threads' queues.
+	void take_arriving_input() { if (!presentation.quiet || !presentation.quiet()) collect_input(std::chrono::milliseconds(0)); }
+	int input_descriptor() const { return presentation.descriptor ? presentation.descriptor() : -1; }
 	// A PeekMessageW beside the turn, under the shared desktop lock: the calling thread's posted messages, its WM_QUIT and its windows'
 	// WM_PAINT, while nothing of the whole desktop waits to be done first. None when something does (see the definition): the peek then
 	// takes the lock whole and retrieve does it all.
@@ -425,6 +429,14 @@ private:
 	std::array<bool,256> key_down{};
 	// The key each held key went down as, so its release matches its press after a keymap change.
 	std::array<KeyboardKey,256> key_pressed{};
+	// The keys as the host reports them, kept as each event arrives, before any thread reads it, as Windows keeps the state
+	// GetAsyncKeyState answers: with a keymap of their own, since the one above reads the events still queued with the layout they came
+	// after.
+	KeyboardMap arrival_map;
+	std::array<bool,256> arrival_down{};
+	std::array<KeyboardKey,256> arrival_pressed{};
+	void note_arrival(const DesktopEvent &event);
+	void arrival_key(uint32_t code,bool pressed);
 	std::optional<Message> key_translation;
 	void activate(uint64_t window);
 	uint64_t set_focus(uint64_t window);
@@ -578,6 +590,8 @@ private:
 	void clipboard_changed();
 	std::function<uint64_t(uint64_t)> global_allocator, global_data;
 	std::array<uint8_t,256> vk_state{},vk_async{};
+	// The keys as the queue has had them: a modifier the keymap reports again is not announced to the program twice.
+	std::array<uint8_t,256> vk_delivered{};
 	// The mouse buttons count as keys too (VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1 and 2), from the MK_ flags of a pointer message.
 	static void mouse_keys(std::array<uint8_t,256> &state,uint64_t buttons)
 	{

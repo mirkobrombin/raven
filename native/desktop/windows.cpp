@@ -102,6 +102,8 @@ void NativeWindows::set_presentation(DesktopPresentation backend)
 		auto poll=presentation.poll;
 		presentation.poll=[this,poll=std::move(poll)](std::chrono::milliseconds budget) {
 			auto events=poll(budget);
+			for (const auto &event : events) note_arrival(event);
+			publish_async_keys();
 			refresh_screen();
 			return events;
 		};
@@ -1342,13 +1344,59 @@ void NativeWindows::settle_focus_leave(bool now)
 	activate(0);
 }
 
+// A key the host reports, decoded with the keymap it came after; its release matches its press, as receive does.
+void NativeWindows::arrival_key(uint32_t code,bool pressed)
+{
+	const bool previous=arrival_down[code];
+	if (pressed==previous) return;
+	const auto key=pressed || !arrival_pressed[code].code ? arrival_map.decode(code) : arrival_pressed[code];
+	arrival_down[code]=pressed;
+	arrival_pressed[code]=pressed ? key : KeyboardKey{};
+	if (!key.code) return;
+	record_key(vk_async,key.code&255,(uint64_t(key.scan)<<16) | (uint64_t(key.extended)<<24),pressed);
+	if (pressed && (key.code==0x14 || key.code==0x90 || key.code==0x91)) vk_async[key.code]^=1;
+}
+
+// The asynchronous key state moves as input arrives, whichever thread reads it later and whether one reads it at all. The keyboard
+// leaving the program lets every key it held go: the host reports keys to the window that has the keyboard only.
+void NativeWindows::note_arrival(const DesktopEvent &event)
+{
+	switch (event.kind) {
+	case DesktopEventKind::keymap:
+		arrival_map.load(event.keymap);
+		return;
+	case DesktopEventKind::modifiers: {
+		arrival_map.modifiers(event.message,uint32_t(event.wparam),uint32_t(event.lparam),uint32_t(event.lparam>>32));
+		static constexpr uint32_t scans[3]{0x2a,0x1d,0x38};
+		for (uint32_t index=0;index<3;++index) {
+			const uint32_t code=0x10+index;
+			const bool active=arrival_map.modifier_active(code);
+			if (active!=((vk_async[code] & 0x80)!=0)) record_key(vk_async,code,uint64_t(scans[index])<<16,active);
+		}
+		return;
+	}
+	case DesktopEventKind::key:
+		if (event.message<arrival_down.size() && event.wparam<=1) arrival_key(event.message,event.wparam!=0);
+		return;
+	case DesktopEventKind::keyboard_focus: {
+		std::array<bool,256> held{};
+		for (const auto code : event.held_keys)
+			if (code<held.size()) held[code]=true;
+		for (uint32_t code=0;code<held.size();++code) arrival_key(code,held[code]);
+		return;
+	}
+	case DesktopEventKind::pointer_button: {
+		const uint32_t key=event.message==0x110 ? 0x01 : event.message==0x111 ? 0x02 : event.message==0x112 ? 0x04 : 0;
+		if (key && event.wparam<=1) vk_async[key]=event.wparam ? (vk_async[key] | 0x80) : (vk_async[key] & 0x7f);
+		return;
+	}
+	default:
+		return;
+	}
+}
+
 void NativeWindows::receive(const DesktopEvent &event)
 {
-	// Whatever way the event leaves, the keys it pressed or let go are published at once.
-	struct AsyncKeys {
-		NativeWindows &windows;
-		~AsyncKeys() { windows.publish_async_keys(); }
-	} async_keys_published{*this};
 	if (placing_pointer && (event.kind==DesktopEventKind::pointer_motion || event.kind==DesktopEventKind::pointer_button ||
 		event.kind==DesktopEventKind::pointer_wheel || event.kind==DesktopEventKind::pointer_relative || event.kind==DesktopEventKind::key)) {
 		held_input.push_back(event);
@@ -1370,11 +1418,11 @@ void NativeWindows::receive(const DesktopEvent &event)
 			static constexpr uint32_t scans[3]{0x2a,0x1d,0x38};
 			for (uint32_t index=0;index<3;++index) {
 				const uint32_t code=0x10+index;
-				const bool active=keyboard_map.modifier_active(code),down=(vk_async[code] & 0x80)!=0;
+				const bool active=keyboard_map.modifier_active(code),down=(vk_delivered[code] & 0x80)!=0;
 				if (active==down) continue;
-				const bool system=(code==0x12 || (vk_async[0x12] & 0x80)) && (code==0x11 ? !active : !(vk_async[0x11] & 0x80));
+				const bool system=(code==0x12 || (vk_delivered[0x12] & 0x80)) && (code==0x11 ? !active : !(vk_delivered[0x11] & 0x80));
 				const uint64_t lparam=1 | (uint64_t(scans[index])<<16) | (uint64_t(!active)<<30) | (uint64_t(!active)<<31) | (system ? uint64_t(1)<<29 : 0);
-				record_key(vk_async,code,lparam,active);
+				record_key(vk_delivered,code,lparam,active);
 				direct_input_change(RAVEN_INPUT_KEY,scans[index],active ? 0x80 : 0);
 				const uint32_t message=active ? (system ? 0x104U : 0x100U) : (system ? 0x105U : 0x101U);
 				if (raw_keyboard.registered) raw_keyboard_input(scans[index],false,active,code,message);
@@ -1461,9 +1509,9 @@ void NativeWindows::receive(const DesktopEvent &event)
 		if (!key.code) return;
 		const bool modifier=key.code>=0x10 && key.code<=0x12;
 		// A modifier already reported through the keymap state is not announced twice.
-		if (modifier && ((vk_async[key.code] & 0x80)!=0)==pressed) return;
+		if (modifier && ((vk_delivered[key.code] & 0x80)!=0)==pressed) return;
 		// ALT makes a key a system key, unless CONTROL is held with it: CTRL+ALT combinations, AltGr among them, are ordinary keys.
-		const bool alt=key.code==0x12 || (vk_async[0x12] & 0x80),control=key.code==0x11 ? pressed : (vk_async[0x11] & 0x80)!=0;
+		const bool alt=key.code==0x12 || (vk_delivered[0x12] & 0x80),control=key.code==0x11 ? pressed : (vk_delivered[0x11] & 0x80)!=0;
 		const bool system=(alt && !control) || key.code==0x79;
 		const uint64_t flags=1 | (uint64_t(key.scan)<<16) | (uint64_t(key.extended)<<24) | (system && alt ? uint64_t(1)<<29 : 0) |
 			(uint64_t(previous)<<30) | (uint64_t(!pressed)<<31);
@@ -1471,8 +1519,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		if (raw_keyboard.registered) raw_keyboard_input(key.scan,key.extended,pressed,key.code,message);
 		if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
 			queue({focus,key.code,flags,message,message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
-		record_key(vk_async,key.code&255,flags,pressed);
-		if (pressed && !previous && (key.code==0x14 || key.code==0x90 || key.code==0x91)) vk_async[key.code]^=1;
+		record_key(vk_delivered,key.code&255,flags,pressed);
 		return;
 	}
 	if (event.kind==DesktopEventKind::resize) {
@@ -1552,7 +1599,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		static constexpr uint32_t masks[3]{1,2,16};
 		for (uint32_t button=0;button<3;++button) direct_input_change(RAVEN_INPUT_BUTTON,button,(buttons & masks[button]) ? 0x80 : 0);
 	};
-	if (!event.window && event.kind==DesktopEventKind::pointer_button) { direct_buttons(); mouse_buttons=buttons; mouse_keys(vk_async,buttons); return; }
+	if (!event.window && event.kind==DesktopEventKind::pointer_button) { direct_buttons(); mouse_buttons=buttons; return; }
 	const auto *window=std::as_const(objects).window(event.window);
 	if (!window || !window->visible) throw std::runtime_error("pointer event targets an unavailable guest window");
 	if (messages.size()>=10000) throw std::runtime_error("guest input queue limit reached");
@@ -1577,7 +1624,6 @@ void NativeWindows::receive(const DesktopEvent &event)
 	direct_input.pointer_x=x; direct_input.pointer_y=y; direct_input.have_position=true;
 	direct_buttons();
 	mouse_buttons=buttons; cursor_x=int32_t(x); cursor_y=int32_t(y);
-	mouse_keys(vk_async,buttons);
 	if (raw_mouse.registered && raw_mouse.no_legacy) return;
 	if (frame_drag.window) {
 		// The drag of a tool window's caption follows the pointer until the button goes up, wherever the pointer is over the program.
