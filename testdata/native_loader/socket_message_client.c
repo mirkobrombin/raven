@@ -489,6 +489,37 @@ static int conditional_accept(void)
 	return 0;
 }
 
+/* A server that closed its connections first leaves their port in TIME_WAIT; started again at once, it binds and listens on the same
+ * port, as the EA app's LSX server does. A port somebody listens on stays refused, and SO_REUSEADDR reads as the program set it. */
+static int listen_again(void)
+{
+	SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	SOCKADDR_IN address;
+	zero(&address, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int size = sizeof(address);
+	if (listener == INVALID_SOCKET || client == INVALID_SOCKET || bind(listener, (SOCKADDR *)&address, size) ||
+		getsockname(listener, (SOCKADDR *)&address, &size) || listen(listener, 2) || connect(client, (SOCKADDR *)&address, size)) return 95;
+	SOCKET server = accept(listener, NULL, NULL);
+	char byte;
+	if (server == INVALID_SOCKET || closesocket(server) || recv(client, &byte, 1, 0) != 0) return 96;
+	closesocket(client);
+	closesocket(listener);
+	SOCKET again = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), third = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (again == INVALID_SOCKET || third == INVALID_SOCKET || bind(again, (SOCKADDR *)&address, size) || listen(again, 2)) return 97;
+	if (bind(third, (SOCKADDR *)&address, size) != SOCKET_ERROR || WSAGetLastError() != WSAEADDRINUSE) return 98;
+	int reuse = -1, length = sizeof(reuse);
+	if (getsockopt(third, SOL_SOCKET, SO_REUSEADDR, (char *)&reuse, &length) || reuse || length != sizeof(reuse)) return 99;
+	reuse = 1;
+	if (setsockopt(third, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse))) return 95;
+	reuse = 0;
+	if (getsockopt(third, SOL_SOCKET, SO_REUSEADDR, (char *)&reuse, &length) || reuse != 1) return 99;
+	closesocket(third);
+	closesocket(again);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	WSADATA data;
@@ -510,6 +541,8 @@ int raven_entry(void)
 	result = address_text();
 	if (result) return result;
 	result = conditional_accept();
+	if (result) return result;
+	result = listen_again();
 	if (result) return result;
 	WSACleanup();
 	return 0;
