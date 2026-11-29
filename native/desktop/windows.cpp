@@ -104,10 +104,28 @@ void NativeWindows::set_presentation(DesktopPresentation backend)
 			auto events=poll(budget);
 			for (const auto &event : events) note_arrival(event);
 			publish_async_keys();
-			refresh_screen();
+			if (!taking_arrivals) refresh_screen();
 			return events;
 		};
 	}
+}
+
+void NativeWindows::take_arriving_input()
+{
+	if (presentation.quiet && presentation.quiet()) return;
+	{
+		taking_arrivals=true;
+		const struct Done { bool &flag; ~Done() { flag=false; } } done{taking_arrivals};
+		collect_input(std::chrono::milliseconds(0));
+	}
+	// A thread that polls takes a new screen size in and hands its maximized windows the size in the same call (refresh_screen), so the
+	// program never reads the new metrics with its windows still at the old size: the threads with top-level windows are woken to poll.
+	if (!presentation.screen_size) return;
+	const auto size=presentation.screen_size();
+	const auto &metrics=std::as_const(objects).nonclient_metrics();
+	if (!size || (size->first==metrics.screen_x && size->second==metrics.screen_y)) return;
+	for (const auto handle : top_level_windows())
+		if (const auto thread=owner(handle)) queue_changed(thread,0);
 }
 
 void NativeWindows::refresh_screen()

@@ -145,8 +145,9 @@ public:
 	void publish_hooks();
 	void mark_quiet(uint32_t thread);
 	// Input taken in by a host thread while no thread of the program reads it, as Windows' input thread does, and the descriptor it
-	// arrives on (-1 without one): the key state moves, the messages wait in their threads' queues.
-	void take_arriving_input() { if (!presentation.quiet || !presentation.quiet()) collect_input(std::chrono::milliseconds(0)); }
+	// arrives on (-1 without one): the key state moves, the messages wait in their threads' queues. A new screen size is left to the
+	// threads' own polls (see the definition).
+	void take_arriving_input();
 	int input_descriptor() const { return presentation.descriptor ? presentation.descriptor() : -1; }
 	// A PeekMessageW beside the turn, under the shared desktop lock: the calling thread's posted messages, its WM_QUIT and its windows'
 	// WM_PAINT, while nothing of the whole desktop waits to be done first. None when something does (see the definition): the peek then
@@ -437,6 +438,8 @@ private:
 	std::array<KeyboardKey,256> arrival_pressed{};
 	void note_arrival(const DesktopEvent &event);
 	void arrival_key(uint32_t code,bool pressed);
+	// Set while a host thread takes arriving input in, which leaves the screen as it is (see take_arriving_input).
+	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
 	void activate(uint64_t window);
 	uint64_t set_focus(uint64_t window);
