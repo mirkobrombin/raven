@@ -6,6 +6,8 @@
 #include "security_attributes.h"
 #include "text.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -15,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace raven {
@@ -144,6 +147,23 @@ int open_named_section(const std::u16string &name, uint64_t size, bool create, b
 	existed = false;
 	const auto directory = section_directory();
 	path = (directory / hex_text(name_hash(upper_utf8(name)))).string();
+	// RAVEN_TRACE_NAMED shows the sections as it shows the other named objects (SharedFile::open).
+	static const bool traced = std::getenv("RAVEN_TRACE_NAMED") != nullptr;
+	struct Trace {
+		bool on;
+		const std::u16string &name;
+		const std::string &path;
+		const bool &existed;
+		const int &descriptor;
+		~Trace()
+		{
+			if (on)
+				std::fprintf(stderr, "raven: process %d %s section \"%s\" in %s\n", int(::getpid()), descriptor < 0 ? "misses" : existed ? "opens" : "makes",
+					upper_utf8(name).c_str(), path.c_str());
+		}
+	};
+	int descriptor = -1;
+	const Trace trace{traced, name, path, existed, descriptor};
 	// Opening and creating take the directory's lock, as SharedFile does: the change of a creator's lock from exclusive to shared
 	// would otherwise let another process find the section unheld and truncate it.
 	const int guard = lock_directory(directory);
@@ -153,7 +173,7 @@ int open_named_section(const std::u16string &name, uint64_t size, bool create, b
 	} release{guard};
 	static std::once_flag swept;
 	std::call_once(swept, [&] { sweep_directory(directory); });
-	const int descriptor = ::open(path.c_str(), (create ? O_CREAT : 0) | O_RDWR | O_CLOEXEC, 0600);
+	descriptor = ::open(path.c_str(), (create ? O_CREAT : 0) | O_RDWR | O_CLOEXEC, 0600);
 	if (descriptor < 0) {
 		error = errno == ENOENT ? 2 : 5;
 		return -1;
@@ -161,7 +181,7 @@ int open_named_section(const std::u16string &name, uint64_t size, bool create, b
 	if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
 		if (create) {
 			if (::ftruncate(descriptor, 0) || ::ftruncate(descriptor, off_t(size))) {
-				::close(descriptor);
+				::close(std::exchange(descriptor, -1));
 				error = 8;
 				return -1;
 			}
@@ -169,7 +189,7 @@ int open_named_section(const std::u16string &name, uint64_t size, bool create, b
 			return descriptor;
 		}
 		// Nobody holds the file: the section is gone.
-		::close(descriptor);
+		::close(std::exchange(descriptor, -1));
 		error = 2;
 		return -1;
 	}

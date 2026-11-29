@@ -7,6 +7,8 @@
 #include <cerrno>
 #include <cctype>
 #include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
@@ -182,6 +184,22 @@ public:
 			character = char(std::toupper(static_cast<unsigned char>(character)));
 		auto file = std::make_shared<SharedFile>();
 		file->path = (directory / (std::string(kind) + "-" + hex_text(name_hash(upper)))).string();
+		// RAVEN_TRACE_NAMED names each named object a process opens or creates, the file that holds it and what came of it: two
+		// processes that should share an object and do not show different files, or one finding what it expected to make.
+		static const bool traced = std::getenv("RAVEN_TRACE_NAMED") != nullptr;
+		struct Trace {
+			bool on;
+			const char *kind;
+			const std::string &name, &path;
+			const bool &existed;
+			const uint32_t &error;
+			~Trace()
+			{
+				if (on)
+					std::fprintf(stderr, "raven: process %d %s %s \"%s\" in %s\n", int(::getpid()), error ? "misses" : existed ? "opens" : "makes", kind,
+						name.c_str(), path.c_str());
+			}
+		} const trace{traced, kind, upper, file->path, existed, error};
 		file->size = size;
 		const int guard = lock_directory(directory);
 		struct Release {
