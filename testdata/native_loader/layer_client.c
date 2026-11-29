@@ -10,8 +10,12 @@
    --base     checks the shared things as every other program sees them;
    --fresh    checks, as the installed program again, that it sees the shared things unchanged once its layer is gone, and what it made
               still there;
-   --portable changes a shared file as a program nothing installed, run from the host, and checks that it sees its change; then, as a
+   --portable changes a shared file and a shared value as a program nothing installed, run from the host, and checks that it sees its
+              changes; it starts C:\\Tools\\LayerHelper\\layer-helper.exe, which nothing installed either and which ran alone before, as
+              a launcher starts its service; then, as a
               launcher does, it puts a game of its own in the prefix and starts it, and sees the game's change to the game's data;
+   --alone    is that helper run alone, which gives it the folder it runs from;
+   --helper   is that helper: it sees the value the program that started it changed;
    --game     is that game: it updates its data beside it. */
 
 static BOOL write_text(const WCHAR *path, const char *text)
@@ -100,6 +104,21 @@ static BOOL option(const WCHAR *line, WCHAR letter)
 }
 
 /* The shared things as every program but the installed one sees them, after the installed one ran. */
+/* Starts a program and gives back its exit code, or `failed` when it does not start. */
+static int run(WCHAR *command, int failed)
+{
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+		return failed;
+	WaitForSingleObject(process.hProcess, 120000);
+	DWORD code = 1;
+	GetExitCodeProcess(process.hProcess, &code);
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return (int)code;
+}
+
 static int check_base(void)
 {
 	if (!holds(L"C:\\layer-shared.txt", "base"))
@@ -165,19 +184,14 @@ int raven_entry(void)
 			return 17;
 		/* A program it starts takes the identity of its own executable, which belongs to the system. */
 		WCHAR command[] = L"C:\\Windows\\layer-check.exe --base";
-		STARTUPINFOW startup = {sizeof startup};
-		PROCESS_INFORMATION process;
-		if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
-			return 16;
-		WaitForSingleObject(process.hProcess, 120000);
-		DWORD code = 1;
-		GetExitCodeProcess(process.hProcess, &code);
-		CloseHandle(process.hThread);
-		CloseHandle(process.hProcess);
-		return code ? (int)code : 0;
+		return run(command, 16);
 	}
 	if (option(line, L'b'))
 		return check_base();
+	if (option(line, L'a'))
+		return 0;
+	if (option(line, L'h'))
+		return level_of(L"Software\\RavenShared", L"Level") == 3 ? 0 : 39;
 	if (option(line, L'g'))
 		return write_text(L"C:\\LayerGame\\data.txt", "v2") ? 0 : 35;
 	if (option(line, L'p')) {
@@ -185,23 +199,22 @@ int raven_entry(void)
 			return 33;
 		if (!holds(L"C:\\layer-shared.txt", "portable") || !holds(L"C:\\layer-portable.txt", "mine"))
 			return 34;
-		/* The game it downloads is its own, so what the game changes beside itself is what it sees too. */
+		if (!set_level(L"Software\\RavenShared", L"Level", 3) || level_of(L"Software\\RavenShared", L"Level") != 3)
+			return 41;
+		/* Its helper, which nothing installed, sees what it sees. */
+		WCHAR helper[] = L"C:\\Tools\\LayerHelper\\layer-helper.exe --helper";
+		if (const int code = run(helper, 43))
+			return code;
 		WCHAR self[MAX_PATH];
-		if (!GetModuleFileNameW(NULL, self, MAX_PATH) || !CreateDirectoryW(L"C:\\LayerGame", NULL) ||
+		if (!GetModuleFileNameW(NULL, self, MAX_PATH))
+			return 42;
+		/* The game it downloads is its own, so what the game changes beside itself is what it sees too. */
+		if (!CreateDirectoryW(L"C:\\LayerGame", NULL) ||
 			!CopyFileW(self, L"C:\\LayerGame\\layer-game.exe", FALSE) || !write_text(L"C:\\LayerGame\\data.txt", "v1"))
 			return 36;
 		WCHAR command[] = L"C:\\LayerGame\\layer-game.exe --game";
-		STARTUPINFOW startup = {sizeof startup};
-		PROCESS_INFORMATION process;
-		if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
-			return 37;
-		WaitForSingleObject(process.hProcess, 120000);
-		DWORD code = 1;
-		GetExitCodeProcess(process.hProcess, &code);
-		CloseHandle(process.hThread);
-		CloseHandle(process.hProcess);
-		if (code)
-			return (int)code;
+		if (const int code = run(command, 37))
+			return code;
 		return holds(L"C:\\LayerGame\\data.txt", "v2") ? 0 : 38;
 	}
 	if (option(line, L'f')) {
