@@ -194,13 +194,24 @@ int raven_entry(void)
 			return 47;
 		if (!(GetFileAttributesW(L"C:\\LayerLinks\\current") & FILE_ATTRIBUTE_REPARSE_POINT))
 			return 48;
-		/* It moves the link to a new version twice, as an updater does: removing a link to a folder that holds files removes the link. */
+		/* It moves the link to a new version twice, as an updater does: removing a link to a folder that holds files removes the link,
+		   by name the first time and through a handle opened on the link itself the second, as std::filesystem::remove does. */
 		if (!CreateDirectoryW(L"C:\\LayerLinks\\v2", NULL) || !write_text(L"C:\\LayerLinks\\v2\\version.txt", "v2"))
 			return 44;
-		for (int round = 0; round < 2; ++round)
-			if (!RemoveDirectoryW(L"C:\\LayerLinks\\current") ||
-				!CreateSymbolicLinkW(L"C:\\LayerLinks\\current", round ? L"v2" : L"v1", SYMBOLIC_LINK_FLAG_DIRECTORY))
+		for (int round = 0; round < 2; ++round) {
+			if (!round && !RemoveDirectoryW(L"C:\\LayerLinks\\current"))
 				return 45;
+			if (round) {
+				HANDLE link = CreateFileW(L"C:\\LayerLinks\\current", DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+					OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+				FILE_DISPOSITION_INFO doomed = {TRUE};
+				if (link == INVALID_HANDLE_VALUE || !SetFileInformationByHandle(link, FileDispositionInfo, &doomed, sizeof doomed))
+					return 49;
+				CloseHandle(link);
+			}
+			if (!CreateSymbolicLinkW(L"C:\\LayerLinks\\current", round ? L"v2" : L"v1", SYMBOLIC_LINK_FLAG_DIRECTORY))
+				return 45;
+		}
 		if (!holds(L"C:\\LayerLinks\\current\\version.txt", "v2") || !holds(L"C:\\LayerLinks\\v1\\version.txt", "v1b"))
 			return 46;
 		/* A program it starts takes the identity of its own executable, which belongs to the system. */

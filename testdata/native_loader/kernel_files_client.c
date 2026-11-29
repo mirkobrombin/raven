@@ -189,6 +189,15 @@ int raven_entry(void)
 	CHECK(60,file!=INVALID_HANDLE_VALUE && symbolic_link(full,L"linked",SYMBOLIC_LINK_FLAG_DIRECTORY));
 	CloseHandle(file);
 	CHECK(61,RemoveDirectoryW(full) && GetFileAttributesW(full)==INVALID_FILE_ATTRIBUTES && GetFileAttributesW(inner)!=INVALID_FILE_ATTRIBUTES);
+	// A listing names the link's kind; a handle opened on the link itself deletes the link, as std::filesystem::remove does.
+	WIN32_FIND_DATAW found;
+	CHECK(63,symbolic_link(full,L"linked",SYMBOLIC_LINK_FLAG_DIRECTORY) && (file=FindFirstFileW(full,&found))!=INVALID_HANDLE_VALUE &&
+		FindClose(file) && found.dwReserved0==IO_REPARSE_TAG_SYMLINK);
+	file=CreateFileW(full,DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,0);
+	FILE_DISPOSITION_INFO doomed={TRUE};
+	CHECK(64,file!=INVALID_HANDLE_VALUE && SetFileInformationByHandle(file,FileDispositionInfo,&doomed,sizeof doomed));
+	CloseHandle(file);
+	CHECK(65,GetFileAttributesW(full)==INVALID_FILE_ATTRIBUTES && GetFileAttributesW(inner)!=INVALID_FILE_ATTRIBUTES);
 	CHECK(62,DeleteFileW(inner) && RemoveDirectoryW(folder));
 
 	// The last file stays behind so the test driver can check the host file system independently.
