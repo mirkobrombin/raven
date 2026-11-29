@@ -4413,6 +4413,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         endforeach()
         set_property(TEST native_suspend_waiting_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1)
         set_property(TEST native_suspend_waiting_table APPEND PROPERTY ENVIRONMENT RAVEN_NTSYNC=0)
+        # A sleep lasts its time, a thread asleep for good is suspended and ended at once, and an alertable sleep ends for its APC, however
+        # the sleep is answered (sleep_beside_client.c).
+        raven_kernel_fixture(sleep-beside sleep_beside_client.c 0x1ef000000 "-lkernel32")
+        foreach(mode default parallel table)
+            add_test(NAME native_sleep_beside_${mode} COMMAND raven --run-process --execution=native --timeout-ms=30000
+                ${CMAKE_CURRENT_BINARY_DIR}/sleep-beside.exe)
+            set_tests_properties(native_sleep_beside_${mode} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/sleep-beside-prefix-${mode}")
+        endforeach()
+        set_property(TEST native_sleep_beside_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1)
+        set_property(TEST native_sleep_beside_table APPEND PROPERTY ENVIRONMENT RAVEN_NTSYNC=0)
         # A thread suspended before it first ran keeps the context it starts from (suspend_new_thread_client.c).
         raven_kernel_fixture(suspend-new-thread suspend_new_thread_client.c 0x1ef000000 "-lkernel32")
         foreach(mode default parallel table)
