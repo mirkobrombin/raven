@@ -8,8 +8,11 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 
 namespace raven {
@@ -103,6 +106,36 @@ std::span<const std::string_view> vulkan_hand_names()
 		"vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR"};
 	// The swapchain commands below wrap the generated ones; they are dispatched here first and export under their own names.
 	return names;
+}
+
+// RAVEN_TRACE_FPS: once a second, how many frames the program presented and the longest gap between two of them, so a run shows its
+// frame rate and its slowest frame without an overlay drawn into the picture.
+static void trace_present()
+{
+	static const bool traced = std::getenv("RAVEN_TRACE_FPS");
+	if (!traced)
+		return;
+	using clock = std::chrono::steady_clock;
+	static std::mutex lock;
+	static clock::time_point start, last;
+	static unsigned frames = 0;
+	static clock::duration longest{};
+	const std::lock_guard hold(lock);
+	const auto now = clock::now();
+	if (start == clock::time_point{})
+		start = last = now;
+	longest = std::max(longest, now - last);
+	last = now;
+	++frames;
+	const auto span = now - start;
+	if (span < std::chrono::seconds(1))
+		return;
+	const auto milliseconds = [](clock::duration value) { return std::chrono::duration<double, std::milli>(value).count(); };
+	std::fprintf(stderr, "raven: %u frames presented in %.0f ms, %.1f per second, the longest gap %.1f ms\n", frames, milliseconds(span),
+		frames * 1000.0 / milliseconds(span), milliseconds(longest));
+	start = now;
+	frames = 0;
+	longest = {};
 }
 
 // A Windows surface over a guest HWND becomes a Wayland or XCB surface over the host window that shows it.
@@ -284,6 +317,8 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 			result=static_cast<uint32_t>(foreign ? *foreign : detached_present(host_queue,[&] {
 				return vkQueuePresentKHR(host_queue,info);
 			}));
+			if (static_cast<int32_t>(result) >= VK_SUCCESS)
+				trace_present();
 			if (static_cast<int32_t>(result) == VK_SUCCESS) {
 				for (uint32_t index = 0; index < info->swapchainCount; ++index) {
 					const auto token=tokens[index];
