@@ -2652,6 +2652,29 @@ raven_prelude_key_state:
 	.long 0
 raven_prelude_key_state_end:
 
+/* GetAsyncKeyState, from the keys as they are now, which the runtime publishes in the second half of the key state page as input arrives
+ * (see NativeWindows::publish_async_keys). */
+	.global raven_prelude_async_key_state, raven_prelude_async_key_state_end
+raven_prelude_async_key_state:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lasync_key_state_slow
+	mov r11, qword ptr [r10 + 0x788]
+	test r11, r11
+	je .Lasync_key_state_slow
+	movzx eax, cl
+	movzx edx, byte ptr [r11 + rax * 1 + 0x100]
+	xor eax, eax
+	test dl, 0x80
+	je .Lasync_key_state_up
+	mov eax, 0x8000
+.Lasync_key_state_up:
+	ret
+.Lasync_key_state_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_async_key_state_end:
+
 	.global raven_prelude_context_activate, raven_prelude_context_activate_end
 raven_prelude_context_activate:
 	mov r10, qword ptr [rip + 0]

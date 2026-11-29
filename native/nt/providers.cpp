@@ -1270,6 +1270,13 @@ static const std::vector<uint8_t> &key_state_prelude()
 	return code;
 }
 
+static const std::vector<uint8_t> &async_key_state_prelude()
+{
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_async_key_state, raven_prelude_async_key_state_end);
+	static_assert(key_pointer == 0x788 && NativeWindows::async_keys == 0x100, "the async key state prelude's offsets are written into its code");
+	return code;
+}
+
 static const std::vector<uint8_t> &context_activate_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_context_activate, raven_prelude_context_activate_end);
@@ -1480,6 +1487,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"user32.dll"}, {"IsWindow", "IsWindowUnicode"}, window_exists_prelude);
 		add({"user32.dll"}, {"GetWindowThreadProcessId"}, window_thread_prelude);
 		add({"user32.dll"}, {"GetKeyState"}, key_state_prelude);
+		add({"user32.dll"}, {"GetAsyncKeyState"}, async_key_state_prelude);
 		add({"user32.dll"}, {"GetClientRect"}, window_client_prelude);
 		add({"user32.dll"}, {"GetWindowRect"}, window_outer_prelude);
 		add({"user32.dll"}, {"IsChild"}, window_child_prelude);
@@ -1511,7 +1519,7 @@ static bool answered_api(std::string_view module, std::string_view name)
 {
 	static const std::unordered_set<std::string_view> user{"IsWindow", "IsWindowUnicode", "GetWindowThreadProcessId", "GetClientRect",
 		"GetWindowRect", "GetWindowLongPtrW", "GetWindowLongPtrA", "GetWindowLongW", "GetWindowLongA", "GetParent", "IsWindowVisible",
-		"IsIconic", "IsChild", "GetKeyState", "GetSystemMetrics", "GetSysColor", "GetForegroundWindow", "GetCursorPos", "GetDesktopWindow",
+		"IsIconic", "IsChild", "GetKeyState", "GetAsyncKeyState", "GetSystemMetrics", "GetSysColor", "GetForegroundWindow", "GetCursorPos", "GetDesktopWindow",
 		"MapWindowPoints", "GetDpiForWindow", "OffsetRect", "IntersectRect", "EqualRect", "IsRectEmpty", "SetRectEmpty",
 		"CopyRect", "InflateRect", "UnionRect", "PtInRect", "GetAncestor", "GetPropW", "GetFocus", "GetMenuItemCount", "GetSubMenu",
 		"GetMenuItemID"};

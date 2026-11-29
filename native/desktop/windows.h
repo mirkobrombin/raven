@@ -135,7 +135,9 @@ public:
 	// send or draw, and so does a message queued for it. Input arriving clears every slot (see watch_input).
 	static constexpr size_t quiet_slots=64, quiet_slot=16;
 	void set_quiet_table(uint8_t *table) { quiet_table=table; publish_hooks(); }
-	// The page the key states GetKeyState answers from are published in, as the program reads them between its stops.
+	// The page the key states GetKeyState answers from are published in, as the program reads them between its stops; from async_keys
+	// on, the keys as they are now, for GetAsyncKeyState.
+	static constexpr size_t async_keys=256;
 	void set_key_table(uint8_t *table) { key_table=table; publish_keys(); }
 	// After the slots, in the same page: the hook chain in calling order, a count (above hook_entries when it does not fit) and then
 	// each hook's handle, kind and thread (0 for every thread), for CallNextHookEx to see in the guest that no hook follows.
@@ -321,7 +323,10 @@ private:
 	const uint64_t made_ticks=__rdtsc();
 	const std::chrono::steady_clock::time_point made_time=std::chrono::steady_clock::now();
 	uint8_t *key_table=nullptr;
-	void publish_keys() { if (key_table && std::memcmp(key_table,vk_state.data(),vk_state.size())) std::memcpy(key_table,vk_state.data(),vk_state.size()); }
+	void publish_keys() { if (key_table && std::memcmp(key_table,vk_state.data(),vk_state.size())) std::memcpy(key_table,vk_state.data(),vk_state.size()); publish_async_keys(); }
+	// The keys as they are now, which GetAsyncKeyState answers from: published as input arrives, since a program that only polls them
+	// may never stop for anything else.
+	void publish_async_keys() { if (key_table && std::memcmp(key_table+async_keys,vk_async.data(),vk_async.size())) std::memcpy(key_table+async_keys,vk_async.data(),vk_async.size()); }
 	void publish_region(uint64_t handle);
 	void publish_regions();
 	// The accelerator tables, the loop flags, the desktop and focus windows.

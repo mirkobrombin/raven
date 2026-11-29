@@ -1344,6 +1344,11 @@ void NativeWindows::settle_focus_leave(bool now)
 
 void NativeWindows::receive(const DesktopEvent &event)
 {
+	// Whatever way the event leaves, the keys it pressed or let go are published at once.
+	struct AsyncKeys {
+		NativeWindows &windows;
+		~AsyncKeys() { windows.publish_async_keys(); }
+	} async_keys_published{*this};
 	if (placing_pointer && (event.kind==DesktopEventKind::pointer_motion || event.kind==DesktopEventKind::pointer_button ||
 		event.kind==DesktopEventKind::pointer_wheel || event.kind==DesktopEventKind::pointer_relative || event.kind==DesktopEventKind::key)) {
 		held_input.push_back(event);
