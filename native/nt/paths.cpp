@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <dirent.h>
 #include <mutex>
+#include <pthread.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -76,18 +77,34 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 	struct Listings {
 		std::mutex lock;
 		std::unordered_map<std::string, Listing> folders;
-		std::unordered_map<int, std::string> watched;
-		const int notify = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		// The folders each watch stands for: the kernel gives a folder one watch however it is spelled, so two spellings of it share one.
+		std::unordered_map<int, std::vector<std::string>> watched;
+		int notify = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		// A child the runtime forks without a new program, as a warm host forks each start, would read the parent's queue of events:
+		// what one of them read the other would never see, and a listing the other kept would stay as it was. The child starts over.
+		void start_over()
+		{
+			if (notify >= 0)
+				::close(notify);
+			notify = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+			folders.clear();
+			watched.clear();
+		}
 		void forget(const std::string &folder)
 		{
 			const auto found = folders.find(folder);
 			if (found == folders.end())
 				return;
-			if (found->second.watch >= 0) {
-				::inotify_rm_watch(notify, found->second.watch);
-				watched.erase(found->second.watch);
-			}
+			const int watch = found->second.watch;
 			folders.erase(found);
+			if (watch < 0)
+				return;
+			auto &spellings = watched[watch];
+			std::erase(spellings, folder);
+			if (spellings.empty()) {
+				::inotify_rm_watch(notify, watch);
+				watched.erase(watch);
+			}
 		}
 		// Drops the listings of the folders that changed since the last lookup.
 		void drain()
@@ -103,14 +120,20 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 						continue;
 					}
 					if (const auto found = watched.find(event->wd); found != watched.end()) {
-						const std::string folder = found->second;
-						forget(folder);
+						const auto spellings = found->second;
+						for (const auto &folder : spellings)
+							forget(folder);
 					}
 				}
 		}
 	};
 	// It lives as long as the host, past the end of main, as the host threads that look names up do.
 	static auto *listings = new Listings;
+	// The lock is held over the fork, so a child forked while another thread looks a name up does not start with it taken.
+	[[maybe_unused]] static const bool forks_handled = ::pthread_atfork([] { listings->lock.lock(); }, [] { listings->lock.unlock(); }, [] {
+		listings->start_over();
+		listings->lock.unlock();
+	}) == 0;
 	std::lock_guard guard(listings->lock);
 	listings->drain();
 	auto cached = listings->folders.find(directory.native());
@@ -135,7 +158,7 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 					IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR);
 			DIR *handle = ::opendir(directory.c_str());
 			if (!handle) {
-				if (listing.watch >= 0)
+				if (listing.watch >= 0 && !listings->watched.contains(listing.watch))
 					::inotify_rm_watch(listings->notify, listing.watch);
 				// A folder the sandbox lets the host pass through but not list: the name is looked at itself.
 				std::error_code ignored;
@@ -147,7 +170,7 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 			}
 			::closedir(handle);
 			if (listing.watch >= 0)
-				listings->watched[listing.watch] = directory.native();
+				listings->watched[listing.watch].push_back(directory.native());
 			cached = listings->folders.insert_or_assign(directory.native(), std::move(listing)).first;
 		}
 	}

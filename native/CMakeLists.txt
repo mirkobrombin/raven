@@ -4573,6 +4573,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/file-beside-prefix-${mode}")
         endforeach()
         set_property(TEST native_file_beside_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1 RAVEN_PROFILE=1)
+        # Starts forked from a warm host each look names up in folders of their own: the third start used to find the files it had just
+        # made missing, as the host and the starts before it read one queue of folder changes.
+        add_test(NAME native_file_beside_warm COMMAND sh -c "for start in 1 2 3 4; do \"$1\" --run-process --execution=native --timeout-ms=60000 \"$2\" | grep -q \"Native entry returned 0 \" || { echo FAIL: start $start; exit 1; }; done; echo PASS: every warm start sees the files it makes"
+            warm $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/file-beside.exe)
+        set_tests_properties(native_file_beside_warm PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "PASS: every warm start"
+            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/file-beside-prefix-warm")
         set_property(TEST native_file_beside_parallel PROPERTY FAIL_REGULAR_EXPRESSION
             "profile: \\(call\\) (ReadFile|WriteFile|SetFilePointer(Ex)?|GetFileSize(Ex)?) calls=[0-9][0-9][0-9]")
         # A completion port hands out its packets in order, and closing its last handle ends the waits on it (completion_port_client.c),
