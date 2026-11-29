@@ -6,7 +6,12 @@
 #include "hlsl_legacy.h"
 #include "hlsl_parser.h"
 
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <unistd.h>
 #include <map>
 
 namespace raven::shader {
@@ -225,7 +230,26 @@ std::string message(const std::string &name, uint32_t line, const std::string &t
 // The bytecode of a generated program: DXBC from shader model 4 on, D3D9 bytecode before; throws a GenerateError.
 std::vector<uint8_t> bytecode(const Generated &generated, uint32_t flags);
 
+CompileResult compile_source(const CompileRequest &request);
+
+// RAVEN_DUMP_HLSL names a folder: each source that fails to compile is written there with its messages, to be compiled again alone.
 CompileResult compile(const CompileRequest &request)
+{
+	auto result = compile_source(request);
+	static const char *folder = std::getenv("RAVEN_DUMP_HLSL");
+	if (folder && result.failed) {
+		static std::atomic<unsigned> count;
+		const auto stem = std::filesystem::path(folder) / ("failed-" + std::to_string(::getpid()) + "-" + std::to_string(count++));
+		std::ofstream source(stem.string() + ".hlsl");
+		for (const auto &macro : request.macros)
+			source << "#define " << macro.name << ' ' << macro.value << '\n';
+		source << request.source;
+		std::ofstream(stem.string() + ".txt") << request.entry << ' ' << request.target << '\n' << result.messages;
+	}
+	return result;
+}
+
+CompileResult compile_source(const CompileRequest &request)
 {
 	CompileResult result;
 	const auto preprocessed = preprocess(request.source, request.name, request.macros, request.include);
