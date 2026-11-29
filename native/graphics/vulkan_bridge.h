@@ -41,8 +41,9 @@ public:
 	// A call in the runtime's turn: it holds the bridge's tables alone.
 	bool dispatch(std::string_view name);
 	// A call a guest thread makes beside the turn: recording (vkCmd*, and beginning, ending and resetting a command buffer or its pool),
-	// submitting, presenting, acquiring an image and the waits on fences and semaphores. It only reads the tables, which it shares with the other threads that call at
-	// once; the program keeps each command buffer, pool and queue to one thread at a time, as Vulkan asks of it, and the guest's view of
+	// submitting, presenting, acquiring an image, the waits on fences and semaphores, and writing descriptors into sets or reading them out.
+	// It only reads the tables, which it shares with the other threads that call at once; the program keeps each command buffer, pool,
+	// queue and descriptor set to one thread at a time, as Vulkan asks of it, and the guest's view of
 	// mapped memory has a lock of its own (see coherence). A wait blocks the calling thread alone, and gives up when `called_away` says the
 	// thread is wanted elsewhere: it throws, and the call goes the usual way.
 	bool dispatch_beside(std::string_view name);

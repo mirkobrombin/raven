@@ -172,13 +172,15 @@ const std::vector<FastStub> &fast_stubs()
 
 // Calls that only read and write guest memory: their stubs leave the arguments in a block the runtime shares with the guest and spin until
 // the answer is there, so the guest never stops for them.
-// The Vulkan calls besides vkCmd* that a guest thread makes beside the turn.
-static bool queue_beside_api(std::string_view name)
+// The Vulkan calls besides vkCmd* that a guest thread makes beside the turn. Writing descriptors and reading them out only look handles
+// up; allocating and freeing descriptor sets change the tables and take the turn.
+static bool vulkan_beside_api(std::string_view name)
 {
-	static constexpr std::array<std::string_view, 19> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
+	static constexpr std::array<std::string_view, 23> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
 		"vkResetCommandPool", "vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkWaitSemaphores", "vkWaitSemaphoresKHR",
 		"vkWaitForFences", "vkGetFenceStatus", "vkResetFences", "vkGetSemaphoreCounterValue", "vkGetSemaphoreCounterValueKHR",
-		"vkSignalSemaphore", "vkSignalSemaphoreKHR", "vkQueuePresentKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR"};
+		"vkSignalSemaphore", "vkSignalSemaphoreKHR", "vkQueuePresentKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
+		"vkUpdateDescriptorSets", "vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR", "vkGetDescriptorEXT"};
 	return std::find(calls.begin(), calls.end(), name) != calls.end();
 }
 
@@ -211,7 +213,7 @@ static bool served_api(std::string_view module, std::string_view name)
 		"vkQueueSubmit2", "vkQueueSubmit2KHR", "vkResetCommandBuffer", "vkResetCommandPool", "vkResetDescriptorPool", "vkResetFences",
 		"vkSignalSemaphore", "vkSignalSemaphoreKHR", "vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR",
 		"vkUpdateDescriptorSets"};
-	return name.starts_with("vkCmd") || queue_beside_api(name) || std::find(recording.begin(), recording.end(), name) != recording.end();
+	return name.starts_with("vkCmd") || vulkan_beside_api(name) || std::find(recording.begin(), recording.end(), name) != recording.end();
 }
 
 // Calls of subsystems that keep their own lock: with a host thread for each guest thread they are answered beside the turn, by the
@@ -317,10 +319,10 @@ static bool beside_api(std::string_view module, std::string_view name)
 	// A wait on a word of the link sleeps on the word alone, and a wake only wakes its sleepers.
 	if (module == "ravenhost.dll")
 		return name == "RavenLinkWait" || name == "RavenLinkWake";
-	// Recording into a command buffer, submitting it and waiting for the work, which only read the Vulkan bridge's tables (see
-	// VulkanBridge::dispatch_beside).
+	// Recording into a command buffer, writing descriptors, submitting the work and waiting for it, which only read the Vulkan bridge's
+	// tables (see VulkanBridge::dispatch_beside).
 	if (module == "vulkan-1.dll")
-		return name.starts_with("vkCmd") || queue_beside_api(name);
+		return name.starts_with("vkCmd") || vulkan_beside_api(name);
 	static constexpr std::array<std::string_view, 13> files{"ReadFile", "WriteFile", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
 		"GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
 		"GetFileAttributesW"};
