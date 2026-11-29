@@ -4323,6 +4323,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             PASS_REGULAR_EXPRESSION "profile: frequent [(]call[)] VirtualAlloc "
             FAIL_REGULAR_EXPRESSION "Native entry returned [1-9]|unhandled exception|[(]stop[)] VirtualAlloc "
             ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_SECCOMP=1;RAVEN_PROFILE=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/memory-beside-prefix")
+        # A heap's reservations are mapped by the host too, so a buffer there is written to a file without being copied out of the guest
+        # (shared_reservation_client.c).
+        raven_kernel_fixture(shared-reservation shared_reservation_client.c 0x2e5000000 "-lkernel32")
+        add_test(NAME native_shared_reservation COMMAND raven --run-process --execution=native --timeout-ms=30000
+            ${CMAKE_CURRENT_BINARY_DIR}/shared-reservation.exe)
+        set_tests_properties(native_shared_reservation PROPERTIES TIMEOUT 45
+            PASS_REGULAR_EXPRESSION "cycles: +WriteFile +2 calls .* copies +0 "
+            FAIL_REGULAR_EXPRESSION "Native entry returned [1-9]|unhandled exception"
+            ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_CYCLES=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shared-reservation-prefix")
         # Calls Windows answers in user mode are answered by the guest RTL and never reach the runtime (guest_rtl_calls_client.c).
         raven_kernel_fixture(guest-rtl-calls guest_rtl_calls_client.c 0x1e7000000 "-lkernel32;-lntdll")
         add_test(NAME native_guest_rtl_calls COMMAND raven --run-process --execution=native --timeout-ms=30000
