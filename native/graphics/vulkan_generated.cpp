@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <unistd.h>
 #include <stdexcept>
 
 namespace raven {
@@ -110,7 +111,7 @@ std::span<const std::string_view> vulkan_hand_names()
 
 // RAVEN_TRACE_FPS: once a second, how many frames the program presented, how many of them the bridge copied to a window it shows itself
 // rather than the driver presenting them, and the longest gap between two frames, so a run shows its frame rate, its slowest frame and
-// the path its frames take without an overlay drawn into the picture.
+// the path its frames take without an overlay drawn into the picture. The process id tells apart programs that share one log.
 static void trace_present(bool copied)
 {
 	static const bool traced = std::getenv("RAVEN_TRACE_FPS");
@@ -133,8 +134,8 @@ static void trace_present(bool copied)
 	if (span < std::chrono::seconds(1))
 		return;
 	const auto milliseconds = [](clock::duration value) { return std::chrono::duration<double, std::milli>(value).count(); };
-	std::fprintf(stderr, "raven: %u frames presented in %.0f ms (%u copied), %.1f per second, the longest gap %.1f ms\n", frames,
-		milliseconds(span), copies, frames * 1000.0 / milliseconds(span), milliseconds(longest));
+	std::fprintf(stderr, "raven: process %d presented %u frames in %.0f ms (%u copied), %.1f per second, the longest gap %.1f ms\n",
+		int(getpid()), frames, milliseconds(span), copies, frames * 1000.0 / milliseconds(span), milliseconds(longest));
 	start = now;
 	frames = copies = 0;
 	longest = {};
