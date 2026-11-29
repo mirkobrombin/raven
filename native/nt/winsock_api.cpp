@@ -49,6 +49,9 @@ public:
 	// socket that never connected writable and hung up.
 	bool established = false;
 	int type = SOCK_STREAM;
+	// A TCP socket: its host socket always reuses addresses (see make_socket), and SO_REUSEADDR as the program sets and reads it is
+	// kept here.
+	bool tcp = false, reuse_address = false;
 	std::shared_ptr<CompletionPort> port;
 	uint64_t key = 0;
 	// SetFileCompletionNotificationModes: no packet for a transfer that finishes at once, and no event set for it.
@@ -557,6 +560,15 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 		auto object = std::make_shared<SocketObject>(descriptor);
 		object->type = type;
+		// Windows binds a port whose earlier connections still wait in TIME_WAIT, and Linux only with SO_REUSEADDR: a server started
+		// again within a minute of the last one, as the EA app's LSX port is, would find its port taken. The host's SO_REUSEADDR still
+		// keeps a second socket from listening on an address one listens on.
+		const int host = host_family(family);
+		object->tcp = (type & 0xf) == SOCK_STREAM && (host == AF_INET || host == AF_INET6);
+		if (object->tcp) {
+			const int enable = 1;
+			::setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+		}
 		const auto made = objects.add_object(object);
 		if (made.status) {
 			call.fail(wsaemfile, UINT64_MAX);
@@ -2002,8 +2014,8 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			fail(call, wsaenotsock);
 			return;
 		}
-		// SO_EXCLUSIVEADDRUSE: a Linux socket without SO_REUSEADDR already refuses an address another socket holds, which is what a
-		// server asks for with it (Analysis Services sets it on its listening port).
+		// SO_EXCLUSIVEADDRUSE: Linux already refuses to listen on an address another socket listens on, which is what a server asks
+		// for with it (Analysis Services sets it on its listening port).
 		if (call.u32(1) == sol_socket_windows && call.u32(2) == 0xfffffffbU) {
 			if (!call[3] || call.i32(4) < 1) {
 				fail(call, wsaefault);
@@ -2029,6 +2041,15 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		const auto value = call[3] ? call.read(call[3], size_t(std::max(call.i32(4), 0))) : std::vector<uint8_t>{};
+		if (socket->tcp && call.u32(1) == sol_socket_windows && call.u32(2) == 0x0004) {
+			if (value.empty()) {
+				fail(call, wsaefault);
+				return;
+			}
+			socket->reuse_address = std::any_of(value.begin(), value.end(), [](uint8_t byte) { return byte != 0; });
+			call.ret(0);
+			return;
+		}
 		int result;
 		if (option->level == SOL_SOCKET && (option->name == SO_RCVTIMEO || option->name == SO_SNDTIMEO) && value.size() >= 4) {
 			uint32_t milliseconds;
@@ -2084,7 +2105,9 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 		int value = 0;
 		socklen_t length = sizeof(value);
-		if (::getsockopt(socket->descriptor, option->level, option->name, &value, &length)) {
+		if (socket->tcp && call.u32(1) == sol_socket_windows && call.u32(2) == 0x0004)
+			value = socket->reuse_address;
+		else if (::getsockopt(socket->descriptor, option->level, option->name, &value, &length)) {
 			fail(call, wsa_error(errno));
 			return;
 		}
