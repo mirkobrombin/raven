@@ -189,6 +189,11 @@ int raven_entry(void)
 			return 15;
 		if (level_of(L"Software\\LayerMade", L"Made") != 1)
 			return 17;
+		/* What it changes through the link is changed where the link points, and the link stays a link. */
+		if (!write_text(L"C:\\LayerLinks\\current\\version.txt", "v1b") || !holds(L"C:\\LayerLinks\\v1\\version.txt", "v1b"))
+			return 47;
+		if (!(GetFileAttributesW(L"C:\\LayerLinks\\current") & FILE_ATTRIBUTE_REPARSE_POINT))
+			return 48;
 		/* It moves the link to a new version twice, as an updater does: removing a link to a folder that holds files removes the link. */
 		if (!CreateDirectoryW(L"C:\\LayerLinks\\v2", NULL) || !write_text(L"C:\\LayerLinks\\v2\\version.txt", "v2"))
 			return 44;
@@ -196,7 +201,7 @@ int raven_entry(void)
 			if (!RemoveDirectoryW(L"C:\\LayerLinks\\current") ||
 				!CreateSymbolicLinkW(L"C:\\LayerLinks\\current", round ? L"v2" : L"v1", SYMBOLIC_LINK_FLAG_DIRECTORY))
 				return 45;
-		if (!holds(L"C:\\LayerLinks\\current\\version.txt", "v2") || !holds(L"C:\\LayerLinks\\v1\\version.txt", "v1"))
+		if (!holds(L"C:\\LayerLinks\\current\\version.txt", "v2") || !holds(L"C:\\LayerLinks\\v1\\version.txt", "v1b"))
 			return 46;
 		/* A program it starts takes the identity of its own executable, which belongs to the system. */
 		WCHAR command[] = L"C:\\Windows\\layer-check.exe --base";
