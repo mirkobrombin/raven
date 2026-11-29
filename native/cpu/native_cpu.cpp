@@ -867,6 +867,7 @@ struct NativeProcess::State {
 	std::function<void(std::function<bool()>)> execution_turn;
 	std::function<int(pid_t, std::chrono::steady_clock::time_point, const uint64_t *)> execution_park;
 	std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> concurrent_served;
+	std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> concurrent_queued;
 	std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> concurrent_service;
 	uint64_t service_landing = 0;
 	std::function<bool()> poll_served;
@@ -2544,6 +2545,11 @@ void NativeProcess::set_concurrent_served(std::function<std::optional<uint64_t>(
 	state->concurrent_served = std::move(alone);
 }
 
+void NativeProcess::set_concurrent_queued(std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> alone)
+{
+	state->concurrent_queued = std::move(alone);
+}
+
 void NativeProcess::set_concurrent_service(std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> alone)
 {
 	state->concurrent_service = std::move(alone);
@@ -2601,6 +2607,9 @@ bool NativeProcess::serve_alone(uint64_t *block)
 	const uint64_t stub = __atomic_load_n(&block[0], __ATOMIC_ACQUIRE);
 	// A completion (the low bit) goes the usual way. The guest spins in its stub, served or called, and takes the answer as from any.
 	if (!stub || (stub & 1))
+		return false;
+	// The calls the thread queued before this one come first; one that needs the turn leaves this one to the turn, which drains them.
+	if (block[ServedQueue::enabled] && !drain_queued_alone(block))
 		return false;
 	const uint64_t since = __rdtsc();
 	const auto result = state->concurrent_served(stub, block + 1);
@@ -3845,9 +3854,10 @@ uint64_t NativeProcess::serve_call(uint64_t stub, std::vector<uint64_t> words, s
 	return translated_call(std::move(words), floats, stack, queued, [&] { state->served_handler(stub); });
 }
 
-uint64_t NativeProcess::serve_beside(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, const std::function<void()> &handler)
+uint64_t NativeProcess::serve_beside(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, const std::function<void()> &handler,
+	bool queued)
 {
-	return translated_call(std::move(words), floats, stack, false, handler);
+	return translated_call(std::move(words), floats, stack, queued, handler);
 }
 
 uint64_t NativeProcess::translated_call(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, bool queued,
@@ -3893,6 +3903,48 @@ bool NativeProcess::queued_pending() const
 	return block && __atomic_load_n(&block[ServedQueue::head], __ATOMIC_ACQUIRE) != block[ServedQueue::tail];
 }
 
+namespace {
+
+// Holds a ring's `draining` word, so that its records are served once and in order.
+class QueueClaim {
+public:
+	explicit QueueClaim(uint64_t *block) : word(block + ServedQueue::draining)
+	{
+		for (uint64_t free = 0; !__atomic_compare_exchange_n(word, &free, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); free = 0)
+			sched_yield();
+	}
+	~QueueClaim() { __atomic_store_n(word, 0, __ATOMIC_RELEASE); }
+	QueueClaim(const QueueClaim &) = delete;
+	QueueClaim &operator=(const QueueClaim &) = delete;
+
+private:
+	uint64_t *word;
+};
+
+}
+
+bool NativeProcess::drain_queued_alone(uint64_t *block)
+{
+	if (__atomic_load_n(&block[ServedQueue::head], __ATOMIC_ACQUIRE) == __atomic_load_n(&block[ServedQueue::tail], __ATOMIC_ACQUIRE))
+		return true;
+	if (!state->concurrent_queued)
+		return false;
+	QueueClaim claim(block);
+	const uint64_t head = __atomic_load_n(&block[ServedQueue::head], __ATOMIC_ACQUIRE);
+	uint64_t tail = block[ServedQueue::tail];
+	if (head - tail > ServedQueue::capacity)
+		return false;
+	while (tail != head) {
+		const auto *record = block + ServedQueue::records + (tail % ServedQueue::capacity) * ServedQueue::words;
+		if (!std::binary_search(state->queued_stubs.begin(), state->queued_stubs.end(), record[0]) ||
+			!state->concurrent_queued(record[0], record + 1))
+			return false;
+		__atomic_fetch_add(&state->queued_calls, 1, __ATOMIC_RELAXED);
+		__atomic_store_n(&block[ServedQueue::tail], ++tail, __ATOMIC_RELEASE);
+	}
+	return true;
+}
+
 bool NativeProcess::drain_queued_calls(bool all)
 {
 	if (all) {
@@ -3923,6 +3975,7 @@ bool NativeProcess::drain_queued_calls(bool all)
 	if (!queued_pending())
 		return false;
 	auto *block = state->side().served_block;
+	QueueClaim claim(block);
 	const uint64_t head = __atomic_load_n(&block[ServedQueue::head], __ATOMIC_ACQUIRE);
 	uint64_t tail = block[ServedQueue::tail];
 	if (head - tail > ServedQueue::capacity)
@@ -3935,7 +3988,7 @@ bool NativeProcess::drain_queued_calls(bool all)
 			throw std::runtime_error("native served queue contains a synchronous or unknown call");
 		serve_call(stub, {record[1], record[2], record[3], record[4], record[5], record[6], record[7], record[8]},
 			{record[9], record[10], record[11], record[12]}, 0, true);
-		++state->queued_calls;
+		__atomic_fetch_add(&state->queued_calls, 1, __ATOMIC_RELAXED);
 		__atomic_store_n(&block[ServedQueue::tail], ++tail, __ATOMIC_RELEASE);
 	}
 	return true;

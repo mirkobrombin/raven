@@ -223,6 +223,9 @@ public:
 	// Calls a parallel guest leaves in its block that the host thread may answer outside the runtime's turn: `alone` gets the stub and
 	// the four argument words and gives the result, or nothing when the call needs the runtime after all.
 	void set_concurrent_served(std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> alone);
+	// The same for a call the guest queued earlier, which serve_alone answers first: `alone` gets the stub and the record's eight
+	// argument words followed by its four floating-point ones.
+	void set_concurrent_queued(std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> alone);
 	// The same for a system call that stopped a guest in the agent's hands: `alone` gets the address after the instruction, the number,
 	// and the four argument words followed by the stack pointer. The guest goes on at that address with the result in RAX.
 	void set_concurrent_service(std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> alone);
@@ -270,7 +273,8 @@ public:
 	void set_time_slicing(std::chrono::milliseconds slice, std::function<bool()> wanted, std::function<void()> yield);
 	// Runs `handler` as a call of the calling host thread's own guest thread, beside the turn: the arguments and the answer go through
 	// that thread's state as for a served call, and guest memory is reached as any host thread may reach it.
-	uint64_t serve_beside(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, const std::function<void()> &handler);
+	uint64_t serve_beside(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, const std::function<void()> &handler,
+		bool queued = false);
 	// Runs a handler written for x64 argument conventions on behalf of a 32-bit call: api_arguments and api_float_arguments answer from the
 	// given words, and return_api keeps its value for end_translated_call instead of resuming the guest.
 	void begin_translated_call(std::vector<uint64_t> words, std::array<uint64_t, 4> floats);
@@ -313,6 +317,7 @@ private:
 	bool serve_pending();
 	bool queued_pending() const;
 	bool drain_queued_calls(bool all = false);
+	bool drain_queued_alone(uint64_t *block);
 	uint64_t serve_call(uint64_t stub, std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, bool queued = false);
 	uint64_t translated_call(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, bool queued,
 		const std::function<void()> &handler);

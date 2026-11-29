@@ -3762,6 +3762,23 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				threads.nudge();
 			return 1;
 		});
+#ifdef RAVEN_VULKAN
+	// The Vulkan commands a thread queued, which it drains itself before its next call beside the turn; the record holds every argument.
+	if (process.parallel() && std::getenv("RAVEN_QUEUED_GRAPHICS"))
+		process.set_concurrent_queued([&process, &vulkan, beside_names](uint64_t stub, const uint64_t *record) -> std::optional<uint64_t> {
+			const auto named = beside_names.find(stub);
+			if (named == beside_names.end() || !named->second.starts_with("vk"))
+				return std::nullopt;
+			bool known = false;
+			try {
+				const auto result = process.serve_beside({record, record + 8}, {record[8], record[9], record[10], record[11]}, 0,
+					[&] { known = vulkan.dispatch_beside(named->second); }, true);
+				return known ? std::optional<uint64_t>(result) : std::nullopt;
+			} catch (...) {
+				return std::nullopt;
+			}
+		});
+#endif
 	process.set_served_calls(served_block, std::move(served_stubs), served_trap, served_wait, std::move(yield_traps), [&, served_names = std::move(served_names)](uint64_t stub) {
 		const auto found = served_names.find(stub);
 		if (found == served_names.end())
