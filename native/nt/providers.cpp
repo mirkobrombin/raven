@@ -176,11 +176,12 @@ const std::vector<FastStub> &fast_stubs()
 // up; allocating and freeing descriptor sets change the tables and take the turn.
 static bool vulkan_beside_api(std::string_view name)
 {
-	static constexpr std::array<std::string_view, 23> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
+	static constexpr std::array<std::string_view, 25> calls{"vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer",
 		"vkResetCommandPool", "vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkWaitSemaphores", "vkWaitSemaphoresKHR",
 		"vkWaitForFences", "vkGetFenceStatus", "vkResetFences", "vkGetSemaphoreCounterValue", "vkGetSemaphoreCounterValueKHR",
 		"vkSignalSemaphore", "vkSignalSemaphoreKHR", "vkQueuePresentKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
-		"vkUpdateDescriptorSets", "vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR", "vkGetDescriptorEXT"};
+		"vkUpdateDescriptorSets", "vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR", "vkGetDescriptorEXT",
+		"vkResetQueryPool", "vkResetQueryPoolEXT"};
 	return std::find(calls.begin(), calls.end(), name) != calls.end();
 }
 
@@ -327,6 +328,9 @@ static bool beside_api(std::string_view module, std::string_view name)
 		"GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
 		"GetFileAttributesW"};
 	if ((module == "kernel32.dll" || module == "kernelbase.dll") && std::find(files.begin(), files.end(), name) != files.end())
+		return true;
+	// Sleeping and giving the processor up need nothing of the runtime (see sleep_beside in run_native_process).
+	if ((module == "kernel32.dll" || module == "kernelbase.dll") && (name == "Sleep" || name == "SleepEx" || name == "SwitchToThread"))
 		return true;
 	if (module != "advapi32.dll" && module != "kernelbase.dll")
 		return false;
@@ -3462,14 +3466,35 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		}
 	};
 #endif
+	// With a host thread for each guest thread there is no other thread to give the processor to, as NativeThreads::yield says: a yield
+	// and a sleep of no time answer at once. A sleep APCs cannot end sleeps on a word nothing changes until its time; called away meanwhile
+	// (a job, an APC, a suspension, its end), it goes the usual way, which sleeps again and finds out why. An alertable one goes the usual
+	// way, which runs the thread's APCs.
+	const auto sleep_beside = [&threads](const std::string &name, const uint64_t *arguments) -> std::optional<uint64_t> {
+		if (!threads.host_threads() || (name == "SleepEx" && uint32_t(arguments[1])))
+			return std::nullopt;
+		const uint32_t milliseconds = name == "SwitchToThread" ? 0 : uint32_t(arguments[0]);
+		if (!milliseconds)
+			return 0;
+		std::optional<std::chrono::steady_clock::time_point> until;
+		if (milliseconds != UINT32_MAX)
+			until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+		std::atomic<uint32_t> word{0};
+		if (!threads.wait_word_beside(word, 0, until))
+			return std::nullopt;
+		return 0;
+	};
 	if (process.parallel() && (!event_stubs.empty() || !address_stubs.empty() || !address_wait_stubs.empty() || !semaphore_stubs.empty() ||
 		!mutex_stubs.empty() || !beside_names.empty()))
 		process.set_concurrent_served([&process, &environment, &api_registry, &threads, &kernel_objects, &kernel, &memory, event_stubs, address_stubs,
-			address_wait_stubs, semaphore_stubs, mutex_stubs, multiple_stubs, beside_names, &windows, &desktop_objects, &desktop_api, graphics_beside](uint64_t stub,
+			address_wait_stubs, semaphore_stubs, mutex_stubs, multiple_stubs, beside_names, &windows, &desktop_objects, &desktop_api, graphics_beside,
+			sleep_beside](uint64_t stub,
 			const uint64_t *arguments) -> std::optional<uint64_t> {
 			// A call of a subsystem with a lock of its own runs its usual handler here; the arguments past the four in registers are on the
 			// guest's stack above their home space.
 			if (const auto named = beside_names.find(stub); named != beside_names.end()) {
+				if (named->second == "Sleep" || named->second == "SleepEx" || named->second == "SwitchToThread")
+					return sleep_beside(named->second, arguments);
 				// The page record of an address, written where the guest asked; any other case (a short buffer, an address the accounting
 				// does not answer for, a buffer it cannot write) goes the usual way, which reports the error.
 				if (named->second == "VirtualAlloc" || named->second == "VirtualFree" || named->second == "VirtualProtect")
