@@ -137,6 +137,8 @@ static int check_base(void)
 		return 25;
 	if (level_of(L"Software\\LayerApp", L"Version") != 2)
 		return 26;
+	if (!holds(L"C:\\LayerLinks\\current\\version.txt", "v1"))
+		return 27;
 	return 0;
 }
 
@@ -146,6 +148,11 @@ int raven_entry(void)
 	if (option(line, L's')) {
 		if (!write_text(L"C:\\layer-shared.txt", "base") || !write_text(L"C:\\layer-other.txt", "other"))
 			return 1;
+		/* A folder of versions and a link to the current one, as an updater leaves them. */
+		if (!CreateDirectoryW(L"C:\\LayerLinks", NULL) || !CreateDirectoryW(L"C:\\LayerLinks\\v1", NULL) ||
+			!write_text(L"C:\\LayerLinks\\v1\\version.txt", "v1") ||
+			!CreateSymbolicLinkW(L"C:\\LayerLinks\\current", L"v1", SYMBOLIC_LINK_FLAG_DIRECTORY))
+			return 18;
 		return set_level(L"Software\\RavenShared", L"Level", 1) ? 0 : 2;
 	}
 	if (option(line, L'i')) {
@@ -182,6 +189,15 @@ int raven_entry(void)
 			return 15;
 		if (level_of(L"Software\\LayerMade", L"Made") != 1)
 			return 17;
+		/* It moves the link to a new version twice, as an updater does: removing a link to a folder that holds files removes the link. */
+		if (!CreateDirectoryW(L"C:\\LayerLinks\\v2", NULL) || !write_text(L"C:\\LayerLinks\\v2\\version.txt", "v2"))
+			return 44;
+		for (int round = 0; round < 2; ++round)
+			if (!RemoveDirectoryW(L"C:\\LayerLinks\\current") ||
+				!CreateSymbolicLinkW(L"C:\\LayerLinks\\current", round ? L"v2" : L"v1", SYMBOLIC_LINK_FLAG_DIRECTORY))
+				return 45;
+		if (!holds(L"C:\\LayerLinks\\current\\version.txt", "v2") || !holds(L"C:\\LayerLinks\\v1\\version.txt", "v1"))
+			return 46;
 		/* A program it starts takes the identity of its own executable, which belongs to the system. */
 		WCHAR command[] = L"C:\\Windows\\layer-check.exe --base";
 		return run(command, 16);
@@ -203,8 +219,9 @@ int raven_entry(void)
 			return 41;
 		/* Its helper, which nothing installed, sees what it sees. */
 		WCHAR helper[] = L"C:\\Tools\\LayerHelper\\layer-helper.exe --helper";
-		if (const int code = run(helper, 43))
-			return code;
+		const int helped = run(helper, 43);
+		if (helped)
+			return helped;
 		WCHAR self[MAX_PATH];
 		if (!GetModuleFileNameW(NULL, self, MAX_PATH))
 			return 42;
@@ -213,8 +230,9 @@ int raven_entry(void)
 			!CopyFileW(self, L"C:\\LayerGame\\layer-game.exe", FALSE) || !write_text(L"C:\\LayerGame\\data.txt", "v1"))
 			return 36;
 		WCHAR command[] = L"C:\\LayerGame\\layer-game.exe --game";
-		if (const int code = run(command, 37))
-			return code;
+		const int played = run(command, 37);
+		if (played)
+			return played;
 		return holds(L"C:\\LayerGame\\data.txt", "v2") ? 0 : 38;
 	}
 	if (option(line, L'f')) {

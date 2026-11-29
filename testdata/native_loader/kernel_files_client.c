@@ -46,6 +46,9 @@ int raven_entry(void)
 	join(cleanup,work,L"second.txt"); DeleteFileW(cleanup);
 	join(cleanup,work,L"link.txt"); DeleteFileW(cleanup);
 	join(cleanup,work,L"hard.txt"); DeleteFileW(cleanup);
+	join(cleanup,work,L"current"); RemoveDirectoryW(cleanup);
+	join(cleanup,work,L"linked\\kept.txt"); DeleteFileW(cleanup);
+	join(cleanup,work,L"linked"); RemoveDirectoryW(cleanup);
 	RemoveDirectoryW(work_no_slash);
 	CHECK(2,CreateDirectoryW(work_no_slash,0));
 	CHECK(3,!CreateDirectoryW(work_no_slash,0) && GetLastError()==ERROR_ALREADY_EXISTS);
@@ -177,6 +180,16 @@ int raven_entry(void)
 	CHECK(49,hard_link(full,path,0) && GetFileAttributesW(full)!=INVALID_FILE_ATTRIBUTES);
 	CHECK(50,!hard_link(full,path,0) && GetLastError()==ERROR_ALREADY_EXISTS);
 	CHECK(51,DeleteFileW(full) && GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES);
+	// Removing a link to a folder that holds files removes the link and leaves the folder.
+	WCHAR folder[260],inner[260];
+	join(folder,work,L"linked");
+	join(inner,folder,L"\\kept.txt");
+	join(full,work,L"current");
+	file=CreateDirectoryW(folder,0) ? CreateFileW(inner,GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0) : INVALID_HANDLE_VALUE;
+	CHECK(60,file!=INVALID_HANDLE_VALUE && symbolic_link(full,L"linked",SYMBOLIC_LINK_FLAG_DIRECTORY));
+	CloseHandle(file);
+	CHECK(61,RemoveDirectoryW(full) && GetFileAttributesW(full)==INVALID_FILE_ATTRIBUTES && GetFileAttributesW(inner)!=INVALID_FILE_ATTRIBUTES);
+	CHECK(62,DeleteFileW(inner) && RemoveDirectoryW(folder));
 
 	// The last file stays behind so the test driver can check the host file system independently.
 	WCHAR kept[260];
