@@ -47,6 +47,8 @@ public:
 	bool offer_due() const { return GuestEvents::active() && !offer_tried.load(std::memory_order_acquire) && guest_may_work(); }
 	void offering() { offer_tried.store(true, std::memory_order_release); }
 	std::atomic<uint32_t> *wait_word() const override;
+	// The inode of the memory the processes that share the event map, the same in each of them; 0 for an event not shared.
+	uint64_t shared_inode() const;
 
 private:
 	friend class NativeObjects;

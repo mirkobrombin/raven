@@ -1,4 +1,5 @@
 #include "event.h"
+#include "api.h"
 #include "guest_events.h"
 #include "kernel_waits.h"
 #include "shared_file.h"
@@ -69,6 +70,23 @@ EventObject::~EventObject()
 	if (descriptor >= 0) ::close(descriptor);
 }
 
+// RAVEN_TRACE_SHARED names each set and each take of an event shared with other processes, by the inode of the memory they share: who
+// took an auto-reset event another process set shows where a wake-up went.
+static void trace_shared(const char *what, int descriptor, uint32_t thread, uint32_t before)
+{
+	static const bool traced = std::getenv("RAVEN_TRACE_SHARED") != nullptr;
+	if (!traced)
+		return;
+	struct stat information{};
+	if (::fstat(descriptor, &information))
+		return;
+	char line[200];
+	const int length = std::snprintf(line, sizeof line, "raven: at %lld process %d thread %u %s inode %llu (was %u)\n",
+		(long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), int(::getpid()),
+		thread, what, (unsigned long long)information.st_ino, before);
+	[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line, size_t(std::clamp(length, 0, int(sizeof line) - 1)));
+}
+
 bool EventObject::describe(InheritedHandle &record) const
 {
 	std::lock_guard lock(mutex);
@@ -98,6 +116,7 @@ bool EventObject::describe(InheritedHandle &record) const
 		}
 		shared = new (mapped) Shared{{uint32_t(local_signaled)}, type};
 		descriptor = created;
+		trace_shared(api_in_progress ? api_in_progress : "shares", descriptor, 0, uint32_t(local_signaled));
 		listen_shared_changes();
 		++shared_object_count;
 		changed.notify_all();
@@ -121,8 +140,12 @@ bool EventObject::take(uint32_t thread)
 		return is_set();
 	if (waits_object)
 		return raven_waits_wait(kernel_waits(), thread, &waits_object, 1, 0, 0, 0) == 0;
-	if (shared)
-		return shared->signaled.exchange(0) != 0;
+	if (shared) {
+		const uint32_t before = shared->signaled.exchange(0);
+		if (before)
+			trace_shared("takes", descriptor, thread, before);
+		return before != 0;
+	}
 	const bool previous = local_signaled;
 	local_signaled = false;
 	return previous;
@@ -226,10 +249,19 @@ void EventObject::pulse_other_processes()
 	announce_shared_change();
 }
 
+uint64_t EventObject::shared_inode() const
+{
+	std::lock_guard lock(mutex);
+	struct stat information{};
+	return shared && descriptor >= 0 && ::fstat(descriptor, &information) == 0 ? uint64_t(information.st_ino) : 0;
+}
+
 int EventObject::set_state(bool signaled)
 {
 	std::lock_guard lock(mutex);
 	bool previous = shared ? shared->signaled.exchange(uint32_t(signaled)) != 0 : local_signaled;
+	if (shared)
+		trace_shared(signaled ? "sets" : "resets", descriptor, 0, previous);
 	local_signaled = signaled;
 	if (waits_object) {
 		// The host's own waiters (see waiters) look first, as they did before the event was set in the table.
