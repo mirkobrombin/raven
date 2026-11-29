@@ -1,4 +1,5 @@
 #include "nt/providers.h"
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -22,6 +23,7 @@ int main(int argc,char **argv)
 		uint64_t window=0,first=0,second=0;
 		bool second_removed=false;
 		int step=0;
+		std::chrono::steady_clock::time_point clicked;
 		raven::DesktopPresentation presentation;
 		presentation.present=[&](uint64_t handle,std::string_view,uint32_t,uint32_t,std::span<const uint8_t>) { window=handle; };
 		presentation.popup=[&](uint64_t handle,uint64_t parent,int32_t,int32_t,uint32_t,uint32_t,std::span<const uint8_t>) {
@@ -36,11 +38,11 @@ int main(int argc,char **argv)
 				events.push_back({target,0x110,1,0,raven::DesktopEventKind::pointer_button,x,y});
 				events.push_back({target,0x110,0,0,raven::DesktopEventKind::pointer_button,x,y});
 			};
-			if (step==0 && first) { click(first,20,8); step=1; }
+			if (step==0 && first) { click(first,20,8); step=1; clicked=std::chrono::steady_clock::now(); }
 			else if (step==1 && second) {
 				check(!second_removed,"the click on the submenu's item closed the submenu it opened");
 				click(second,20,8); step=2;
-			} else if (step==1 && ++step>1000) check(false,"the submenu did not open");
+			} else if (step==1 && std::chrono::steady_clock::now()-clicked>std::chrono::seconds(5)) check(false,"the submenu did not open");
 			return events;
 		};
 		const auto result=raven::run_native_process(modules,entry,argv[1],std::chrono::seconds(10),{},{},presentation);
