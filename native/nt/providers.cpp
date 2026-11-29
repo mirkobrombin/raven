@@ -3467,15 +3467,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	};
 #endif
 	// With a host thread for each guest thread there is no other thread to give the processor to, as NativeThreads::yield says: a yield
-	// and a sleep of no time answer at once. A sleep APCs cannot end sleeps on a word nothing changes until its time; called away meanwhile
-	// (a job, an APC, a suspension, its end), it goes the usual way, which sleeps again and finds out why. An alertable one goes the usual
-	// way, which runs the thread's APCs.
+	// and a sleep of no time end at once. A sleep APCs cannot end sleeps on a word nothing changes until its time; called away meanwhile
+	// (a job, an APC, a suspension, its end, the process ending in another thread), or not let to wait at all, it goes the usual way,
+	// which sleeps again or finds out why. An alertable one goes the usual way, which runs the thread's APCs.
 	const auto sleep_beside = [&threads](const std::string &name, const uint64_t *arguments) -> std::optional<uint64_t> {
 		if (!threads.host_threads() || (name == "SleepEx" && uint32_t(arguments[1])))
 			return std::nullopt;
 		const uint32_t milliseconds = name == "SwitchToThread" ? 0 : uint32_t(arguments[0]);
 		if (!milliseconds)
-			return 0;
+			return threads.process_ending() ? std::nullopt : std::optional<uint64_t>(0);
 		std::optional<std::chrono::steady_clock::time_point> until;
 		if (milliseconds != UINT32_MAX)
 			until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);

@@ -373,8 +373,10 @@ private:
 	// Set while the process ends: threads leave through their frames and the deadline no longer interrupts them.
 	bool tearing_down = false;
 	uint32_t next_id = 2;
-	// An exception from a non-main thread is carried to the main thread, which owns the process result.
+	// An exception from a non-main thread is carried to the main thread, which owns the process result. `ended_elsewhere` says so to the
+	// host threads that answer calls beside the turn, which then send them the usual way, where the main thread rethrows it.
 	std::exception_ptr pending;
+	std::atomic<bool> ended_elsewhere{false};
 	// `only_due` leaves out the threads that only compute and have not been kept waiting: what is left is due the processor at once.
 	std::shared_ptr<GuestThread> pick(bool include_current, bool only_due = false);
 	void schedule();
@@ -385,6 +387,8 @@ private:
 	void thread_main(GuestThread &thread);
 	void release_resources(GuestThread &thread);
 	void check_pending();
+	// Hands the error that ends the process from another thread to the main thread, unless one is already handed.
+	void carry_to_main(std::exception_ptr error);
 	// The host thread for each guest thread: one thread holds the runtime at a time (`holder`), the others wait in line or for their guest.
 	bool threaded = false;
 	std::mutex gate;
@@ -438,6 +442,8 @@ public:
 	// Writes the thread's saved floating-point and extended state into its task, where the task holds its state (see set_registers).
 	void set_xstate(GuestThread &thread);
 	bool host_threads() const { return threaded; }
+	// Whether another thread ended the process and the main thread has yet to rethrow it (see ended_elsewhere).
+	bool process_ending() const { return ended_elsewhere.load(std::memory_order_acquire); }
 	// Has the host thread with this id do `work` on itself; nothing is done when it serves no guest thread any more.
 	void on_host(pid_t host, std::function<void()> work);
 	// What each host thread does last, on itself, before it ends.

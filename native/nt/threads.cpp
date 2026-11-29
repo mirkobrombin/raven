@@ -339,8 +339,8 @@ void NativeThreads::thread_main(GuestThread &thread)
 		} catch (...) {
 			ended_it = !(threaded && process.gone());
 		}
-		if (!pending && ended_it)
-			pending = std::current_exception();
+		if (ended_it)
+			carry_to_main(std::current_exception());
 		// RAVEN_TRACE_API names the thread and the error that ends the process from a thread other than the first.
 		if (std::getenv("RAVEN_TRACE_API")) {
 			try {
@@ -576,6 +576,16 @@ void NativeThreads::took_input()
 {
 	if (running)
 		running->input_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+}
+
+void NativeThreads::carry_to_main(std::exception_ptr error)
+{
+	if (pending)
+		return;
+	pending = std::move(error);
+	// The main thread may wait beside the turn, where nothing rethrows it: called away, it takes the usual way.
+	ended_elsewhere.store(true, std::memory_order_release);
+	call_away(*threads.front());
 }
 
 void NativeThreads::check_pending()
@@ -1483,7 +1493,8 @@ std::optional<uint32_t> NativeThreads::sleep_beside(std::optional<std::chrono::s
 		until = deadline;
 	{
 		std::lock_guard lock(gate);
-		if (me->unwinding || me->state == GuestThread::State::done || me->paused || me->job || tearing_down)
+		if (me->unwinding || me->state == GuestThread::State::done || me->paused || me->job || tearing_down ||
+			ended_elsewhere.load(std::memory_order_acquire))
 			return std::nullopt;
 		me->outside = true;
 		me->outside_endless = endless;
@@ -1966,8 +1977,7 @@ void NativeThreads::host_main(GuestThread &thread)
 			if (thread.state != GuestThread::State::done)
 				finish(thread, thread.exit_code);
 		} catch (...) {
-			if (!pending)
-				pending = std::current_exception();
+			carry_to_main(std::current_exception());
 			if (thread.state != GuestThread::State::done)
 				finish(thread, 1);
 		}
