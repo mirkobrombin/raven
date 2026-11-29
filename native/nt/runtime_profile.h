@@ -4,9 +4,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <iostream>
+#include <sstream>
 #include <map>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace raven {
@@ -55,15 +56,18 @@ private:
 	{
 		std::vector<std::pair<std::string, std::pair<uint64_t, uint64_t>>> rows(calls.begin(), calls.end());
 		std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.second > b.second.second; });
+		// Each process of a program writes its report whole, after a line that names the process, so the reports of several do not mix.
+		const std::string prefix = "profile: ";
 		uint64_t total_calls = 0, total_ns = 0;
 		for (const auto &row : rows) {
 			total_calls += row.second.first;
 			total_ns += row.second.second;
 		}
-		std::cerr << std::dec << "profile: " << total_calls << " API calls served in " << total_ns / 1000000 << " ms; guest ran " << resumes
+		std::ostringstream out;
+		out << std::dec << prefix << "process " << ::getpid() << '\n' << prefix << total_calls << " API calls served in " << total_ns / 1000000 << " ms; guest ran " << resumes
 			<< " times for " << resume_ns / 1000000 << " ms in total\n";
 		for (size_t index = 0; index < rows.size() && index < 25; ++index)
-			std::cerr << "profile: " << rows[index].first << " calls=" << rows[index].second.first << " ms=" << rows[index].second.second / 1000000
+			out << prefix << rows[index].first << " calls=" << rows[index].second.first << " ms=" << rows[index].second.second / 1000000
 				<< " us/call=" << rows[index].second.second / 1000 / std::max<uint64_t>(rows[index].second.first, 1) << '\n';
 		// Each call stops and restarts the guest, which costs more than most calls themselves: the most frequent come next.
 		std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.first > b.second.first; });
@@ -71,11 +75,13 @@ private:
 		const char *wanted = std::getenv("RAVEN_PROFILE_ROWS");
 		const size_t shown = wanted ? size_t(std::strtoul(wanted, nullptr, 10)) : 15;
 		for (size_t index = 0; index < rows.size() && index < shown; ++index)
-			std::cerr << "profile: frequent " << rows[index].first << " calls=" << rows[index].second.first << '\n';
+			out << prefix << "frequent " << rows[index].first << " calls=" << rows[index].second.first << '\n';
 		size_t stops = 0;
 		for (const auto &row : rows)
 			if (row.first.starts_with("(stop) ") && stops++ < 15)
-				std::cerr << "profile: stopping " << row.first.substr(7) << " calls=" << row.second.first << '\n';
+				out << prefix << "stopping " << row.first.substr(7) << " calls=" << row.second.first << '\n';
+		const std::string text = out.str();
+		[[maybe_unused]] const auto written = ::write(STDERR_FILENO, text.data(), text.size());
 	}
 };
 
