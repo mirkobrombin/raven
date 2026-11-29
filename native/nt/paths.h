@@ -132,7 +132,9 @@ private:
 	// The path relative to the prefix of a prefix or layer host path, and which of them it is in; empty outside both.
 	std::string layer_relative(const std::filesystem::path &host, bool &in_layer) const;
 	std::filesystem::path layer_root() const;
-	void apply_layer(Resolved &result) const;
+	void apply_layer(Resolved &result, bool followed = false) const;
+	// A prefix path with the links to folders of the prefix on its way followed: the last name too when `whole`.
+	std::filesystem::path through_links(const std::filesystem::path &host, bool whole = false) const;
 	std::optional<Resolved> resolve_virtual(const std::u16string &path) const;
 	std::u16string redirected(std::u16string path) const;
 };

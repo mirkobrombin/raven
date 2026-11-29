@@ -551,7 +551,23 @@ std::string NativePaths::layer_relative(const std::filesystem::path &host, bool 
 
 // A prefix path as an installed program sees it: its layer's copy stands over the prefix's, a path it deleted is missing, and what it
 // makes where it does not own goes to the layer.
-void NativePaths::apply_layer(Resolved &result) const
+std::filesystem::path NativePaths::through_links(const std::filesystem::path &host, bool whole) const
+{
+	const auto folder = whole ? host : host.parent_path();
+	std::error_code error;
+	const auto real = std::filesystem::weakly_canonical(folder, error);
+	if (error || real == folder)
+		return host;
+	auto inside = real.lexically_relative(prefix.root());
+	if (inside.empty() || *inside.begin() == "..")
+		inside = real.lexically_relative(std::filesystem::weakly_canonical(prefix.root(), error));
+	if (error || inside.empty() || *inside.begin() == "..")
+		return host;
+	const auto target = inside == "." ? prefix.root() : prefix.root() / inside;
+	return whole ? target : target / host.filename();
+}
+
+void NativePaths::apply_layer(Resolved &result, bool followed) const
 {
 	bool in_layer = false;
 	const auto relative = layer_relative(result.host, in_layer);
@@ -574,6 +590,14 @@ void NativePaths::apply_layer(Resolved &result) const
 		return;
 	}
 	const bool hidden = layer.deleted(relative), prefix_parent = result.parent_exists;
+	// A path through a link to a folder of the prefix, where the layer holds none of its own, is the path of what the link points to, as
+	// Windows follows it: a change made through the link lands in the layer where the file really is, and the link stays a link.
+	if (!followed && !parent_found && !hidden)
+		if (const auto real = through_links(result.host); real != result.host) {
+			result.host = real;
+			apply_layer(result, true);
+			return;
+		}
 	if (hidden)
 		result.exists = false;
 	if (!result.exists) {
@@ -604,9 +628,14 @@ std::vector<std::filesystem::path> NativePaths::other_entries(const std::filesys
 {
 	std::vector<std::filesystem::path> names;
 	bool in_layer = false;
-	const auto relative = layer_relative(directory, in_layer);
+	auto relative = layer_relative(directory, in_layer);
 	if (relative.empty())
 		return names;
+	// Through a link of the prefix, the layer's entries are those of the folder it points to.
+	if (!in_layer)
+		if (const auto real = through_links(directory, true); real != directory)
+			if (auto followed = layer_relative(real, in_layer); !followed.empty())
+				relative = std::move(followed);
 	const auto other = in_layer ? prefix.root() / relative : layer_root() / relative;
 	const auto here = in_layer ? layer_root() / relative : prefix.root() / relative;
 	std::error_code error;
