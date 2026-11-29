@@ -2029,6 +2029,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_custom_target(foreground_resize_pe_fixture ALL DEPENDS ${FOREGROUND_RESIZE_FIXTURE})
         add_test(NAME native_foreground_resize_cli COMMAND raven --run-process --execution=native ${FOREGROUND_RESIZE_FIXTURE})
         set_tests_properties(native_foreground_resize_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+        set(WINDOW_INFO_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/window-info.exe)
+        add_custom_command(OUTPUT ${WINDOW_INFO_FIXTURE}
+            COMMAND ${RAVEN_MINGW64} -nostdlib
+                -Wl,--entry,raven_entry,--image-base,0x1a9000000,--no-insert-timestamp
+                -o ${WINDOW_INFO_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/window_info_client.c -lkernel32 -luser32
+            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/window_info_client.c VERBATIM)
+        add_custom_target(window_info_pe_fixture ALL DEPENDS ${WINDOW_INFO_FIXTURE})
+        add_test(NAME native_window_info_cli COMMAND raven --run-process --execution=native ${WINDOW_INFO_FIXTURE})
+        set_tests_properties(native_window_info_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
         set(GEOMETRY_NEGATIVE ${CMAKE_CURRENT_BINARY_DIR}/geometry-negative.exe)
         add_custom_command(OUTPUT ${GEOMETRY_NEGATIVE}
             COMMAND ${RAVEN_MINGW64} -nostdlib
