@@ -639,6 +639,9 @@ private:
 		std::vector<std::string> modifiers;
 		const uint32_t line = peek().line;
 		auto base = type(&modifiers);
+		// A structure defined with no variable of it, as a constant buffer may hold one (ANGLE's sampler metadata): only the type.
+		if (base.shape == Type::Shape::structure && at > 0 && tokens[at - 1].text == "}" && accept(";"))
+			return {};
 		// sampler2D and sampler are one kind of object here, but a Direct3D 9 effect tells them apart.
 		const std::string written = at > 0 && base.shape == Type::Shape::object ? tokens[at - 1].text : "";
 		std::vector<Variable> list;

@@ -5,6 +5,7 @@
 // compile: shadowed ps_5_0
 // compile: scaled ps_5_0
 // compile: fogged ps_4_0
+// compile: bordered ps_5_0
 
 Texture2D diffuse : register(t0);
 Texture2D detail;
@@ -102,4 +103,22 @@ float4 fogged(Input input) : SV_Target
 {
 	float4 color = diffuse.Sample(linear_sampler, input.uv);
 	return float4(fog.apply(color.rgb, input.position.z), color.a);
+}
+
+// A constant buffer may define a structure without declaring a variable of it, then declare members of that type.
+cbuffer Borders : register(b2)
+{
+	uint border_count;
+	struct Border
+	{
+		int level;
+		int4 colour;
+	};
+	Border borders[2];
+};
+
+float4 bordered(float2 coordinate : TEXCOORD0) : SV_Target
+{
+	const Border border = borders[border_count & 1];
+	return diffuse.SampleLevel(linear_sampler, coordinate, border.level) + float4(border.colour) / 255.0;
 }
