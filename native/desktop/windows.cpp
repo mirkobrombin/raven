@@ -1119,9 +1119,8 @@ static uint32_t message_time()
 	return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-void NativeWindows::raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,int16_t wheel)
+void NativeWindows::raw_report(uint64_t target,RawReport report)
 {
-	const auto target=raw_mouse.target && std::as_const(objects).window(raw_mouse.target) ? raw_mouse.target : focus;
 	if (!target || !std::as_const(objects).window(target) || messages.size()>=10000) return;
 	// Reports nobody read are dropped oldest first, as the system discards raw input a program leaves in its queue.
 	while (raw_reports.size()>=1024) {
@@ -1130,9 +1129,23 @@ void NativeWindows::raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,
 		raw_reports.erase(raw_reports.begin());
 	}
 	const auto handle=next_raw_report++;
-	raw_reports[handle]={int32_t(std::clamp<int64_t>(dx,INT32_MIN,INT32_MAX)),int32_t(std::clamp<int64_t>(dy,INT32_MIN,INT32_MAX)),
-		int32_t(button_flags),int32_t(wheel),0,0};
+	raw_reports[handle]=report;
 	queue({target,0,handle,0xffU,message_time(),cursor_x,cursor_y},0x400);
+}
+
+void NativeWindows::raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,int16_t wheel)
+{
+	raw_report(raw_mouse.target && std::as_const(objects).window(raw_mouse.target) ? raw_mouse.target : focus,
+		{0,{int32_t(std::clamp<int64_t>(dx,INT32_MIN,INT32_MAX)),int32_t(std::clamp<int64_t>(dy,INT32_MIN,INT32_MAX)),int32_t(button_flags),
+		int32_t(wheel),0,0}});
+}
+
+// A key as raw input reports it: the scan code without the extended prefix, which RI_KEY_E0 carries, RI_KEY_BREAK on a release, the
+// virtual key and the key message the press or release would post.
+void NativeWindows::raw_keyboard_input(uint32_t scan,bool extended,bool pressed,uint32_t code,uint32_t message)
+{
+	raw_report(raw_keyboard.target && std::as_const(objects).window(raw_keyboard.target) ? raw_keyboard.target : focus,
+		{1,{int32_t(scan & 0xff),int32_t((pressed ? 0 : 1) | (extended ? 2 : 0)),int32_t(code),int32_t(message),0,0}});
 }
 
 bool NativeWindows::post_message(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam)
@@ -1358,8 +1371,10 @@ void NativeWindows::receive(const DesktopEvent &event)
 				const uint64_t lparam=1 | (uint64_t(scans[index])<<16) | (uint64_t(!active)<<30) | (uint64_t(!active)<<31) | (system ? uint64_t(1)<<29 : 0);
 				record_key(vk_async,code,lparam,active);
 				direct_input_change(RAVEN_INPUT_KEY,scans[index],active ? 0x80 : 0);
-				queue({focus,code,lparam,
-					active ? (system ? 0x104U : 0x100U) : (system ? 0x105U : 0x101U),message_time(),cursor_x,cursor_y,0},1);
+				const uint32_t message=active ? (system ? 0x104U : 0x100U) : (system ? 0x105U : 0x101U);
+				if (raw_keyboard.registered) raw_keyboard_input(scans[index],false,active,code,message);
+				if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
+					queue({focus,code,lparam,message,message_time(),cursor_x,cursor_y,0},1);
 			}
 		}
 		return;
@@ -1447,7 +1462,10 @@ void NativeWindows::receive(const DesktopEvent &event)
 		const bool system=(alt && !control) || key.code==0x79;
 		const uint64_t flags=1 | (uint64_t(key.scan)<<16) | (uint64_t(key.extended)<<24) | (system && alt ? uint64_t(1)<<29 : 0) |
 			(uint64_t(previous)<<30) | (uint64_t(!pressed)<<31);
-		queue({focus,key.code,flags,system ? (pressed ? 0x104U : 0x105U) : (pressed ? 0x100U : 0x101U),message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
+		const uint32_t message=system ? (pressed ? 0x104U : 0x105U) : (pressed ? 0x100U : 0x101U);
+		if (raw_keyboard.registered) raw_keyboard_input(key.scan,key.extended,pressed,key.code,message);
+		if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
+			queue({focus,key.code,flags,message,message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
 		record_key(vk_async,key.code&255,flags,pressed);
 		if (pressed && !previous && (key.code==0x14 || key.code==0x90 || key.code==0x91)) vk_async[key.code]^=1;
 		return;

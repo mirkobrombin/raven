@@ -611,6 +611,10 @@ private:
 	// reports waiting to be read by GetRawInputData under their handle values. Movement is the change of the host pointer position.
 	struct RawMouse { bool registered=false,no_legacy=false,relative=false; uint64_t target=0; bool have_position=false; int64_t x=0,y=0; };
 	RawMouse raw_mouse;
+	// Raw keyboard input: the window that receives WM_INPUT and whether the ordinary key messages are left out (RIDEV_NOLEGACY). The keys
+	// still reach GetAsyncKeyState and GetKeyState.
+	struct RawKeyboard { bool registered=false,no_legacy=false; uint64_t target=0; };
+	RawKeyboard raw_keyboard;
 	// ClipCursor: the rectangle on the screen and the window whose host surface keeps the pointer in it.
 	std::optional<std::array<int32_t,4>> clip_rect;
 	uint64_t clip_window=0;
@@ -620,9 +624,14 @@ private:
 	void update_warp_lock(bool warped);
 	// Hands the cursor the program shows to the host pointer.
 	void show_cursor();
-	std::map<uint64_t,std::array<int32_t,6>> raw_reports;
+	// A report waiting to be read: RIM_TYPEMOUSE (0) with the movement, the button flags and the wheel delta, or RIM_TYPEKEYBOARD (1)
+	// with the scan code, the RI_KEY flags, the virtual key and the key message.
+	struct RawReport { uint32_t type=0; std::array<int32_t,6> values{}; };
+	std::map<uint64_t,RawReport> raw_reports;
 	uint64_t next_raw_report=0x1000;
 	void raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,int16_t wheel);
+	void raw_keyboard_input(uint32_t scan,bool extended,bool pressed,uint32_t code,uint32_t message);
+	void raw_report(uint64_t target,RawReport report);
 	// DirectInput's view of the keyboard and the mouse (nt/raven_input.h, read with RavenInputRead): each key by its key code, the buttons,
 	// the movement along each axis, and the last changes as numbered records. The pointer's movement counts until the host reports the
 	// mouse's own.

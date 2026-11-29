@@ -35,14 +35,22 @@ void write_rect(ApiCall &call, uint64_t address, const Rect &rect)
 	call.write(address, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&rect), 16));
 }
 
-std::vector<uint8_t> raw_mouse_bytes(const std::array<int32_t,6> &report,size_t width,uint64_t wparam=0)
+// RAWINPUT: the header (type, size, device, wParam), then RAWMOUSE (flags, button flags and data, raw buttons, last X and Y, extra) from
+// the mouse, device 1, or RAWKEYBOARD (make code, flags, reserved, virtual key, message, extra) from the keyboard, device 2.
+std::vector<uint8_t> raw_input_bytes(uint32_t type,const std::array<int32_t,6> &values,size_t width,uint64_t wparam=0)
 {
 	const size_t header=width==4 ? 16 : 24;
-	std::vector<uint8_t> bytes(header+24);
+	const bool keyboard=type==1;
+	std::vector<uint8_t> bytes(header+(keyboard ? 16 : 24));
 	const auto put=[&](size_t at,uint64_t value,size_t length) { std::memcpy(bytes.data()+at,&value,length); };
-	put(4,bytes.size(),4); put(8,1,width); put(8+width,wparam,width);
-	put(header+4,uint16_t(report[2]),2); put(header+6,uint16_t(int16_t(report[3])),2);
-	put(header+12,uint32_t(report[0]),4); put(header+16,uint32_t(report[1]),4);
+	put(0,type,4); put(4,bytes.size(),4); put(8,keyboard ? 2 : 1,width); put(8+width,wparam,width);
+	if (keyboard) {
+		put(header,uint16_t(values[0]),2); put(header+2,uint16_t(values[1]),2);
+		put(header+6,uint16_t(values[2]),2); put(header+8,uint32_t(values[3]),4);
+	} else {
+		put(header+4,uint16_t(values[2]),2); put(header+6,uint16_t(int16_t(values[3])),2);
+		put(header+12,uint32_t(values[0]),4); put(header+16,uint32_t(values[1]),4);
+	}
 	return bytes;
 }
 
@@ -310,39 +318,43 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		call.store<int32_t>(call[0] + 4, cursor_y);
 		call.ret(1);
 	});
-	// Raw input: the mouse (usage page 1, usage 2) is the device that reports; RIDEV_REMOVE ends the registration and
-	// RIDEV_NOLEGACY leaves out the ordinary mouse messages. Keyboards keep their ordinary messages.
+	// Raw input: the mouse (usage page 1, usage 2) and the keyboard (usage 6) report; RIDEV_REMOVE ends a registration and RIDEV_NOLEGACY
+	// leaves out the device's ordinary messages.
 	registry.add("GetRawInputDeviceList", 3, [](ApiCall &call) {
 		const size_t width = call.pointer_width(), size = width == 4 ? 8 : 16;
 		if (!call[1] || call.u32(2) != size || (call[0] & 3)) {
 			call.fail(87, UINT32_MAX);
 			return;
 		}
+		// The mouse is device 1 and the keyboard device 2, each a RAWINPUTDEVICELIST of handle and type.
 		if (!call[0]) {
-			call.store<uint32_t>(call[1], 1);
+			call.store<uint32_t>(call[1], 2);
 			call.ret(0);
 			return;
 		}
-		if (!call.load<uint32_t>(call[1])) {
-			call.store<uint32_t>(call[1], 1);
+		if (call.load<uint32_t>(call[1]) < 2) {
+			call.store<uint32_t>(call[1], 2);
 			call.fail(122, UINT32_MAX);
 			return;
 		}
-		std::vector<uint8_t> bytes(size);
+		std::vector<uint8_t> bytes(size * 2);
 		bytes[0] = 1;
+		bytes[size] = 2;
+		bytes[size + (size == 8 ? 4 : 8)] = 1;
 		call.write(call[0], bytes);
-		call.ret(1);
+		call.ret(2);
 	});
 	for (const auto suffix : {std::string("A"), std::string("W")}) {
 		registry.add("GetRawInputDeviceInfo" + suffix, 4, [suffix](ApiCall &call) {
-			if (call[0] != 1 || !call[3] || (call[2] & 3)) {
-				call.fail(call[0] != 1 ? 6 : 87, UINT32_MAX);
+			const bool keyboard = call[0] == 2;
+			if ((call[0] != 1 && !keyboard) || !call[3] || (call[2] & 3)) {
+				call.fail(call[0] != 1 && !keyboard ? 6 : 87, UINT32_MAX);
 				return;
 			}
 			std::vector<uint8_t> bytes;
 			uint32_t required = 0;
 			if (call.u32(1) == 0x20000007U) {
-				const std::u16string name = u"\\\\?\\RAVEN#POINTER#0";
+				const std::u16string name = keyboard ? u"\\\\?\\RAVEN#KEYBOARD#0" : u"\\\\?\\RAVEN#POINTER#0";
 				required = uint32_t(name.size() + 1);
 				bytes.resize(required * (suffix == "W" ? 2 : 1));
 				if (suffix == "W")
@@ -351,7 +363,10 @@ void NativeWindows::register_api(ApiRegistry &registry)
 					for (size_t index = 0; index < name.size(); ++index)
 						bytes[index] = uint8_t(name[index]);
 			} else if (call.u32(1) == 0x2000000bU) {
-				const uint32_t info[8] = {32, 0, 1, 3, 0, 1, 0, 0};
+				// RID_DEVICE_INFO: an enhanced 101-key keyboard with 12 function keys and 3 indicators, or a three-button mouse with
+				// a horizontal wheel.
+				const uint32_t mouse[8] = {32, 0, 1, 3, 0, 1, 0, 0}, board[8] = {32, 1, 4, 0, 1, 12, 3, 101};
+				const auto &info = keyboard ? board : mouse;
 				required = sizeof(info);
 				bytes.resize(sizeof(info));
 				std::memcpy(bytes.data(), info, sizeof(info));
@@ -392,6 +407,10 @@ void NativeWindows::register_api(ApiRegistry &registry)
 				call.fail(1400);
 				return;
 			}
+			if (page == 1 && usage == 6) {
+				raw_keyboard = flags & 1 ? RawKeyboard{} : RawKeyboard{true, (flags & 0x30) == 0x30, target};
+				continue;
+			}
 			if (page != 1 || usage != 2)
 				continue;
 			if (flags & 1) {
@@ -404,16 +423,16 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		}
 		call.ret(1);
 	});
-	// RAWINPUT: the header (type, size, device, wParam) and RAWMOUSE (flags, button flags and data, raw buttons, last X and Y, extra).
 	registry.add("GetRawInputData", 5, [this](ApiCall &call) {
-		const size_t width = call.pointer_width(), header = width == 4 ? 16 : 24, total = header + 24;
+		const size_t width = call.pointer_width(), header = width == 4 ? 16 : 24;
 		const uint32_t command = call.u32(1);
 		const auto found = raw_reports.find(call[0]);
 		if ((command != 0x10000003U && command != 0x10000005U) || call.u32(4) != header || !call[3] || found == raw_reports.end()) {
 			call.fail(found == raw_reports.end() ? 6 : 87, UINT32_MAX);
 			return;
 		}
-		const size_t size = command == 0x10000005U ? header : total;
+		auto bytes = raw_input_bytes(found->second.type, found->second.values, width);
+		const size_t size = command == 0x10000005U ? header : bytes.size();
 		if (!call[2]) {
 			call.store<uint32_t>(call[3], uint32_t(size));
 			call.ret(0);
@@ -424,7 +443,6 @@ void NativeWindows::register_api(ApiRegistry &registry)
 			call.fail(122, UINT32_MAX);
 			return;
 		}
-		auto bytes = raw_mouse_bytes(found->second, width);
 		bytes.resize(size);
 		call.write(call[2], bytes);
 		call.ret(size);
@@ -446,7 +464,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 				const auto found=raw_reports.find(message.lparam);
 				if (found==raw_reports.end()) continue;
 				// WOW64 buffers carry the native 24-byte header, unlike GetRawInputData's 16-byte header.
-				const auto record=raw_mouse_bytes(found->second,8,message.wparam);
+				const auto record=raw_input_bytes(found->second.type,found->second.values,8,message.wparam);
 				if (!call[0] || bytes.size()+record.size()>capacity) {
 					if (bytes.empty()) {
 						call.store<uint32_t>(call[1],uint32_t(record.size()));
