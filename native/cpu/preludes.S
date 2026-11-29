@@ -2881,6 +2881,64 @@ raven_prelude_map_points:
 	.long 0
 raven_prelude_map_points_end:
 
+	.global raven_prelude_screen_to_client, raven_prelude_screen_to_client_end
+raven_prelude_screen_to_client:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lscreen_to_client_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lscreen_to_client_slow
+	test rcx, rcx
+	je .Lscreen_to_client_slow
+	test rdx, rdx
+	je .Lscreen_to_client_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add rax, r11
+	cmp qword ptr [rax], rcx
+	jne .Lscreen_to_client_slow
+	mov r8d, dword ptr [rax + 0xf8]
+	sub dword ptr [rdx], r8d
+	mov r8d, dword ptr [rax + 0xfc]
+	sub dword ptr [rdx + 0x4], r8d
+	mov eax, 0x1
+	ret
+.Lscreen_to_client_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_screen_to_client_end:
+
+	.global raven_prelude_client_to_screen, raven_prelude_client_to_screen_end
+raven_prelude_client_to_screen:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lclient_to_screen_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lclient_to_screen_slow
+	test rcx, rcx
+	je .Lclient_to_screen_slow
+	test rdx, rdx
+	je .Lclient_to_screen_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add rax, r11
+	cmp qword ptr [rax], rcx
+	jne .Lclient_to_screen_slow
+	mov r8d, dword ptr [rax + 0xf8]
+	add dword ptr [rdx], r8d
+	mov r8d, dword ptr [rax + 0xfc]
+	add dword ptr [rdx + 0x4], r8d
+	mov eax, 0x1
+	ret
+.Lclient_to_screen_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_client_to_screen_end:
+
 	.global raven_prelude_locale_number, raven_prelude_locale_number_end
 raven_prelude_locale_number:
 	mov r10, qword ptr [rip + 0]

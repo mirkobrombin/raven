@@ -1319,6 +1319,20 @@ static const std::vector<uint8_t> &map_points_prelude()
 	return code;
 }
 
+// ScreenToClient and ClientToScreen move one point by a window's client origin the same way; a null point or a window without a record
+// goes to the runtime.
+static const std::vector<uint8_t> &screen_to_client_prelude()
+{
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_screen_to_client, raven_prelude_screen_to_client_end);
+	return code;
+}
+
+static const std::vector<uint8_t> &client_to_screen_prelude()
+{
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_client_to_screen, raven_prelude_client_to_screen_end);
+	return code;
+}
+
 // LocaleNameToLCID for the one locale there is, by its name or none, without flags; any other name goes to the runtime.
 static const std::vector<uint8_t> &locale_number_prelude()
 {
@@ -1412,6 +1426,8 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"user32.dll"}, {"GetQueueStatus"}, quiet_status_prelude);
 		add({"user32.dll"}, {"CallNextHookEx"}, next_hook_prelude);
 		add({"user32.dll"}, {"MapWindowPoints"}, map_points_prelude);
+		add({"user32.dll"}, {"ScreenToClient"}, screen_to_client_prelude);
+		add({"user32.dll"}, {"ClientToScreen"}, client_to_screen_prelude);
 		add({"user32.dll"}, {"GetParent"}, window_parent_prelude);
 		add({"user32.dll"}, {"GetAncestor"}, window_ancestor_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"LocaleNameToLCID"}, locale_number_prelude);
