@@ -45,7 +45,7 @@ unsigned int raven_entry(void)
 	PFN_vkDestroyDescriptorUpdateTemplateKHR destroy_template = (PFN_vkDestroyDescriptorUpdateTemplateKHR)vkGetDeviceProcAddr(device, "vkDestroyDescriptorUpdateTemplateKHR");
 	if (!trim || !create_pass || !begin_pass || !next_pass || !end_pass || !create_template || !update_template || !destroy_template) return 9;
 	VkBufferCreateInfo buffer_info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, 8192,
-		VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+		VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
 	VkBuffer buffer = VK_NULL_HANDLE;
 	if (vkCreateBuffer(device, &buffer_info, 0, &buffer) != VK_SUCCESS) return 10;
 	VkMemoryRequirements requirements;
@@ -129,6 +129,21 @@ unsigned int raven_entry(void)
 	if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS || vkQueueWaitIdle(queue) != VK_SUCCESS) return 23;
 	for (uint32_t i = 0; i < 64; ++i)
 		if (data[1024 + i] != (i + 10) * scale + i) return 24;
+	/* A command answered at once is recorded after those queued before it: the fill lands over half of what the dispatch wrote. */
+	for (uint32_t i = 0; i < 64; ++i) data[1024 + i] = 0xdeadbeef;
+	if (vkResetCommandPool(device, pool, 0) != VK_SUCCESS || vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return 40;
+	vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+	vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, 0);
+	vkCmdPushConstants(command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &scale);
+	vkCmdDispatch(command, 1, 1, 1);
+	VkMemoryBarrier written = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &written, 0, 0, 0, 0);
+	vkCmdFillBuffer(command, buffer, 4096, 128, 0x600df00d);
+	VkMemoryBarrier filled = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &filled, 0, 0, 0, 0);
+	if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS || vkQueueWaitIdle(queue) != VK_SUCCESS) return 41;
+	for (uint32_t i = 0; i < 64; ++i)
+		if (data[1024 + i] != (i < 32 ? 0x600df00d : (i + 10) * scale + i)) return 42;
 	PFN_vkCmdPushDescriptorSetWithTemplateKHR push_template = (PFN_vkCmdPushDescriptorSetWithTemplateKHR)
 		vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetWithTemplateKHR");
 	if (!push_template) return 25;
