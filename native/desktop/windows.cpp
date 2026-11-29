@@ -953,6 +953,15 @@ std::chrono::steady_clock::time_point NativeWindows::foreign_look(std::chrono::s
 	return drawn ? std::min(limit,foreign_checked+std::chrono::milliseconds(8)) : limit;
 }
 
+// The window leaves the desktop: it stops holding the focus and the activation. Releasing a surface alone does not do this, because a
+// window keeps both while it is resized or moved under another root, and the foreground a program reads must not drop to nothing then.
+bool NativeWindows::erase_window(uint64_t handle)
+{
+	if (focus==handle) focus=0;
+	if (active==handle) active=0;
+	return objects.erase(handle);
+}
+
 void NativeWindows::release_surface(uint64_t handle)
 {
 	const auto *window=std::as_const(objects).window(handle);
@@ -979,8 +988,6 @@ void NativeWindows::release_surface(uint64_t handle)
 		drop(drop,handle);
 		window=objects.window(handle);
 	}
-	if (focus==handle) focus=0;
-	if (active==handle) active=0;
 	// A resize keeps the host window: the next frame has the new size.
 	if (!window->parent && window->bitmap && presentation.remove && !keep_host_window) remove_host_window(handle);
 	const auto bitmap=window->bitmap,dc=window->dc;
@@ -2195,7 +2202,7 @@ bool NativeWindows::destroy(uint64_t handle)
 	// A parent that clips its children draws where this one was again.
 	const auto *leaving=std::as_const(objects).window(handle);
 	const auto parent=leaving ? leaving->parent : 0;
-	const bool erased=objects.erase(handle);
+	const bool erased=erase_window(handle);
 	if (erased && parent && std::as_const(objects).window(parent)) objects.update_window_dcs(parent);
 	return erased;
 }
@@ -2517,7 +2524,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			const auto at=scratch+rect_at+16;
 			process.write_memory(at,cbt);
 			if (call_hooks(5,3,handle,at) || !std::as_const(objects).window(handle)) {
-				if (std::as_const(objects).window(handle)) { release_surface(handle); objects.erase(handle); }
+				if (std::as_const(objects).window(handle)) { release_surface(handle); erase_window(handle); }
 				process.unmap_memory(scratch); return 0;
 			}
 		}
@@ -2526,7 +2533,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 		if (!accepted) {
 			send(handle,0x82,0,0);
 			release_surface(handle);
-			objects.erase(handle); process.unmap_memory(scratch); return 0;
+			erase_window(handle); process.unmap_memory(scratch); return 0;
 		}
 		objects.window(handle)->linked=true;
 		// A new child sits below its siblings, so controls created first stay on top of those created later.

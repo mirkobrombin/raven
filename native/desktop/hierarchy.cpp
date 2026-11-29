@@ -149,7 +149,7 @@ void NativeWindows::parent_notify(uint64_t handle,uint32_t message)
 void NativeWindows::discard_tree(uint64_t handle)
 {
 	for (const auto child:objects.child_windows(handle,true)) discard_tree(child);
-	release_surface(handle);objects.erase(handle);
+	release_surface(handle);erase_window(handle);
 }
 
 void NativeWindows::reject_tree(uint64_t handle)
@@ -158,7 +158,7 @@ void NativeWindows::reject_tree(uint64_t handle)
 	record->destroying=true;record->visible=false;record->style&=~0x10000000U;
 	for (const auto child:objects.child_windows(handle)) if (std::as_const(objects).window(child)) reject_tree(child);
 	if (std::as_const(objects).window(handle)) send(handle,0x82,0,0);
-	release_surface(handle);objects.erase(handle);
+	release_surface(handle);erase_window(handle);
 }
 
 uint64_t NativeWindows::pointer_child(uint64_t handle,int32_t x,int32_t y)

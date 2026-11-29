@@ -660,6 +660,7 @@ private:
 	uint64_t pointer_child(uint64_t window,int32_t x,int32_t y);
 	void present(uint64_t window, bool force = false);
 	void release_surface(uint64_t window);
+	bool erase_window(uint64_t window);
 	DesktopRect update_rect(uint64_t window,uint64_t address);
 	struct PaintStart { uint64_t dc; DesktopRect rect; bool erase; };
 	PaintStart start_paint(uint64_t window);
