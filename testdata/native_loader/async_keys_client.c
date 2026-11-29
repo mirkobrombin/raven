@@ -1,5 +1,5 @@
-// A program that polls GetAsyncKeyState, as a game's input loop does, and reads no message meanwhile: the harness presses Enter once the
-// title says the window is ready and lets it go a moment later, and the program sees it go down and come back up.
+// A program that polls GetAsyncKeyState, as a game's input loop does, and reads no message while it polls: the harness presses Enter once
+// the title says the window is ready and lets it go a moment later, and the program sees it go down and come back up.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -40,6 +40,10 @@ int raven_entry(void)
 		return 3;
 	if (!SetWindowTextW(window, L"async: ready"))
 		return 4;
+	// The messages are read once, as a game does at the start of a frame, which shows the new title; the key comes after.
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		DispatchMessageW(&message);
 	unsigned polls = 0;
 	if (!wait_for_enter(1, &polls))
 		return 5;
