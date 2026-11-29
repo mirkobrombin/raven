@@ -51,11 +51,14 @@ int raven_entry(void)
 			DispatchMessageW(&message);
 			continue;
 		}
+		/* The size a keyboard report takes is the header and RAWKEYBOARD, less than a whole RAWINPUT, which holds the larger RAWMOUSE. */
 		RAWINPUT input;
 		UINT size = sizeof(input);
-		if (GetRawInputData((HRAWINPUT)message.lParam, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1)
+		const UINT copied = GetRawInputData((HRAWINPUT)message.lParam, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER));
+		if (copied == (UINT)-1)
 			return 6;
-		if (input.header.dwType != RIM_TYPEKEYBOARD || input.header.dwSize != size || !input.header.hDevice)
+		if (input.header.dwType != RIM_TYPEKEYBOARD || input.header.dwSize != copied ||
+			copied != sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) || !input.header.hDevice)
 			return 7;
 		const struct expected_key *key = &expected[seen++];
 		if (input.data.keyboard.MakeCode != key->make || input.data.keyboard.Flags != key->flags || input.data.keyboard.VKey != key->key ||
