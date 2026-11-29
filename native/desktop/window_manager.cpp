@@ -979,6 +979,27 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		call.write(call[1], bytes);
 		call.ret(1);
 	});
+	// GetWindowInfo: a WINDOWINFO of the outer and client rectangles in screen coordinates, the styles, whether the caption shows the window
+	// as active, the frame widths beside and below the client area, the class atom and the Windows version the window was made for.
+	registry.add("GetWindowInfo", 2, [this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		if (!window) {
+			call.fail(1400);
+			return;
+		}
+		const auto *definition = std::as_const(objects).window_class(window->class_id);
+		const DesktopRect client{window->x, window->y, window->x + window->width, window->y + window->height};
+		const uint32_t fields[14] = {60, uint32_t(window->outer.left), uint32_t(window->outer.top), uint32_t(window->outer.right),
+			uint32_t(window->outer.bottom), uint32_t(client.left), uint32_t(client.top), uint32_t(client.right), uint32_t(client.bottom),
+			window->style, window->ex_style, active == call[0] ? 1U : 0U, uint32_t(std::max(client.left - window->outer.left, 0)),
+			uint32_t(std::max(window->outer.bottom - client.bottom, 0))};
+		std::vector<uint8_t> bytes(60);
+		std::memcpy(bytes.data(), fields, 56);
+		const uint16_t tail[2] = {uint16_t(definition ? definition->atom : 0), 0x0400};
+		std::memcpy(bytes.data() + 56, tail, 4);
+		call.write(call[1], bytes);
+		call.ret(1);
+	});
 	registry.add("SetWindowPlacement", 2, [this](ApiCall &call) {
 		const auto *window = std::as_const(objects).window(call[0]);
 		if (!window) {

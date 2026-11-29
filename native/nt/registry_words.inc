@@ -623,6 +623,7 @@
 {"GetWindow", 2},
 {"GetWindowDisplayAffinity", 2},
 {"GetWindowDpiAwarenessContext", 1},
+{"GetWindowInfo", 2},
 {"GetWindowOrgEx", 2},
 {"GetWindowPlacement", 2},
 {"GetWindowRgn", 2},
