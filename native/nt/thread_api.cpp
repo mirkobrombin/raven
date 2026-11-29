@@ -336,7 +336,7 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		return table;
 	};
 	// Waits for any or all of the handles; returns the Windows wait code.
-	const auto wait = [&objects, &threads, run_apcs, table_objects](ApiCall &call, const std::vector<uint64_t> &handles, bool all, uint32_t milliseconds, bool alertable) -> uint32_t {
+	const auto wait_for = [&objects, &threads, run_apcs, table_objects](ApiCall &call, const std::vector<uint64_t> &handles, bool all, uint32_t milliseconds, bool alertable) -> uint32_t {
 		const uint32_t id = threads.current_id();
 		const auto *me = &threads.current();
 		if (handles.empty() || handles.size() > 64) {
@@ -520,6 +520,39 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			const EventsHeld held(objects, resolved);
 			threads.block(ready, until);
 		}
+	};
+	// RAVEN_TRACE_TIMEOUTS names every wait given at least the milliseconds it holds (a second when it holds no number): what it was
+	// given, how it ended and after how long, and whether it timed out before its time. A program that gives up on a wait shows what
+	// the wait really did.
+	const auto wait = [wait_for, &objects, &threads](ApiCall &call, const std::vector<uint64_t> &handles, bool all, uint32_t milliseconds,
+				  bool alertable) -> uint32_t {
+		if (!traced_waits_from() || milliseconds < *traced_waits_from())
+			return wait_for(call, handles, all, milliseconds, alertable);
+		const auto start = std::chrono::steady_clock::now();
+		const uint32_t result = wait_for(call, handles, all, milliseconds, alertable);
+		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+		const bool early = result == wait_timeout && milliseconds != UINT32_MAX && elapsed + 50 < int64_t(milliseconds);
+		{
+			std::string line;
+			char text[256];
+			std::snprintf(text, sizeof text, "raven: at %lld process %d thread %u wait of %u ms for %s of",
+				(long long)std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count(), int(::getpid()), threads.current_id(), milliseconds,
+				all ? "all" : "any");
+			line += text;
+			for (const auto handle : handles) {
+				const auto object = objects.object(handle);
+				std::snprintf(text, sizeof text, " %llx %s%s%s", (unsigned long long)handle,
+					object ? to_utf8(std::u16string(object->type_name())).c_str() : "?", object && !object->object_name().empty() ? ":" : "",
+					object ? to_utf8(std::u16string(object->object_name())).c_str() : "");
+				line += text;
+				if (const auto *shared = dynamic_cast<const EventObject *>(object.get()); shared && shared->shared_inode())
+					line += ":inode " + std::to_string(shared->shared_inode());
+			}
+			std::snprintf(text, sizeof text, " ended %x after %lld ms%s error %u\n", result, (long long)elapsed, early ? " EARLY" : "", call.last_error());
+			line += text;
+			[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line.data(), line.size());
+		}
+		return result;
 	};
 	registry.add("WaitForSingleObject", 2, [wait](ApiCall &call) { call.ret(wait(call, {call[0]}, false, call.u32(1), false)); });
 	registry.add("WaitForSingleObjectEx", 3, [wait](ApiCall &call) { call.ret(wait(call, {call[0]}, false, call.u32(1), call.u32(2))); });

@@ -157,6 +157,15 @@ struct ThreadExit {
 };
 
 // Cooperative scheduler over one traced process: guest threads switch only inside API calls.
+// RAVEN_TRACE_TIMEOUTS: the shortest time-out, in milliseconds, of the waits the runtime names when they end (a second when it holds no
+// number), and the event sets beside them; nothing without it.
+inline std::optional<uint32_t> traced_waits_from()
+{
+	static const char *setting = std::getenv("RAVEN_TRACE_TIMEOUTS");
+	static const std::optional<uint32_t> from = !setting ? std::nullopt : std::optional<uint32_t>(std::atol(setting) > 1 ? uint32_t(std::atol(setting)) : 1000);
+	return from;
+}
+
 class NativeThreads {
 public:
 	NativeThreads(NativeProcess &process, NativeEnvironment &environment, NativeMemory &memory, NativeTLS *tls,

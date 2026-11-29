@@ -3709,10 +3709,31 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				// thread whose guest spins in its stub.
 				if (found->second == EventCall::wait_ex && uint32_t(arguments[2]))
 					return std::nullopt;
-				const uint32_t object = table_of(arguments[0]);
-				if (!object)
-					return wait_shared(std::span(&arguments[0], 1), false, uint32_t(arguments[1]));
-				return wait_table(std::span(&object, 1), false, uint32_t(arguments[1]));
+				const uint32_t object = table_of(arguments[0]), milliseconds = uint32_t(arguments[1]);
+				if (!traced_waits_from() || milliseconds < *traced_waits_from())
+					return !object ? wait_shared(std::span(&arguments[0], 1), false, milliseconds) : wait_table(std::span(&object, 1), false, milliseconds);
+				const auto start = std::chrono::steady_clock::now();
+				if (milliseconds == UINT32_MAX) {
+					char line[200];
+					const int length = std::snprintf(line, sizeof line, "raven: at %lld process %d thread %u begins an endless wait beside for %llx (object %u)\n",
+						(long long)std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count(), int(::getpid()), NativeThreads::own_id(),
+						(unsigned long long)arguments[0], object);
+					[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line, size_t(std::clamp(length, 0, int(sizeof line) - 1)));
+				}
+				const auto result = !object ? wait_shared(std::span(&arguments[0], 1), false, milliseconds) : wait_table(std::span(&object, 1), false, milliseconds);
+				std::shared_ptr<KernelObject> named = kernel_objects.event_alone(arguments[0], 0x100000);
+				if (!named)
+					named = kernel_objects.object_alone(arguments[0], 0x100000);
+				std::string name = named ? to_utf8(std::u16string(named->object_name())) : std::string();
+				if (const auto *shared = dynamic_cast<const EventObject *>(named.get()); shared && shared->shared_inode())
+					name += (name.empty() ? "inode " : " inode ") + std::to_string(shared->shared_inode());
+				char line[512];
+				const int length = std::snprintf(line, sizeof line, "raven: at %lld process %d thread %u wait beside of %u ms for %llx (object %u%s%s) ended %s after %lld ms\n",
+					(long long)std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count(), int(::getpid()), NativeThreads::own_id(),
+					milliseconds, (unsigned long long)arguments[0], object, name.empty() ? "" : " ", name.c_str(), !result ? "the usual way" : std::to_string(*result).c_str(),
+					(long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+				[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line, size_t(std::clamp(length, 0, int(sizeof line) - 1)));
+				return result;
 			}
 			const auto event = kernel_objects.event_alone(arguments[0]);
 			if (!event)
@@ -3726,6 +3747,16 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			const uint32_t object = event->table_object();
 			if ((object && NativeThreads::one_processor() && !threads.quiet_for(object)) || event->set_state(found->second == EventCall::set) < 0)
 				return std::nullopt;
+			if (traced_waits_from() && found->second == EventCall::set) {
+				std::string name = to_utf8(std::u16string(event->object_name()));
+				if (event->shared_inode())
+					name += (name.empty() ? "inode " : " inode ") + std::to_string(event->shared_inode());
+				char line[512];
+				const int length = std::snprintf(line, sizeof line, "raven: at %lld process %d thread %u sets %llx (object %u%s%s) beside\n",
+					(long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), int(::getpid()),
+					NativeThreads::own_id(), (unsigned long long)arguments[0], object, name.empty() ? "" : " ", name.c_str());
+				[[maybe_unused]] const auto written = ::write(STDERR_FILENO, line, size_t(std::clamp(length, 0, int(sizeof line) - 1)));
+			}
 			threads.signaled();
 			if (threads.waiting_in_runtime() || (object && !threads.quiet_for(object)))
 				threads.nudge();
