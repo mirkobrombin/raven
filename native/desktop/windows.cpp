@@ -2095,12 +2095,28 @@ void NativeWindows::activate(uint64_t handle)
 			activating=true;
 			try {
 				const auto previous=active;
+				const auto thread_of=[this](uint64_t window) -> uint32_t {
+					const auto *record=window ? std::as_const(objects).window(window) : nullptr;
+					return record ? record->thread : 0;
+				};
+				const auto previous_thread=thread_of(previous);
 				if (previous && std::as_const(objects).window(previous)) {
 					notify(previous,0x86,0,handle);
 					notify(previous,6,0,handle);
 				}
 				if (handle && !std::as_const(objects).window(handle)) handle=0;
 				active=handle;
+				// When the activation moves to another thread, the top-level windows of the thread that loses it receive WM_ACTIVATEAPP false
+				// and those of the thread that gains it WM_ACTIVATEAPP true, each with the other thread's id, after the old window was
+				// deactivated and before the new one is activated. Games that leave full screen or pause while inactive go by it.
+				if (const auto next_thread=thread_of(handle); next_thread!=previous_thread)
+					for (const bool gaining:{false,true}) {
+						const auto thread=gaining ? next_thread : previous_thread;
+						if (!thread) continue;
+						for (const auto top:objects.child_windows(0))
+							if (const auto *record=std::as_const(objects).window(top); record && record->thread==thread && !record->message_only)
+								notify(top,0x1c,gaining,gaining ? previous_thread : next_thread);
+					}
 				if (handle) { notify(handle,0x86,1,previous); notify(handle,6,1,previous); }
 				activating=false;
 			} catch (...) { activating=false; has_queued_activation=false; throw; }
@@ -2445,6 +2461,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	record.instance=args[10]; record.style=effective_style | (child ? 0U : 0x04000000U);record.ex_style=ex_style;
 	record.parent=child ? args[8] : 0;record.child_id=child ? args[9] : 0;record.client_ready=false;
 	record.owner=child ? 0 : owner_handle;
+	record.message_only=message_only;
 	if (!child) record.menu=args[9];
 	// A window created without a menu takes the default menu of its class.
 	if (!child && !args[9] && definition->menu_id) {

@@ -623,6 +623,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			drop_surfaces(drop_surfaces, call[0]);
 		window = objects.window(call[0]);
 		window->parent = target;
+		window->message_only = message_only;
 		window->shown_on = !target && previous ? objects.window_root(previous) : 0;
 		if (target) window->style = (window->style & ~0x80000000U) | 0x40000000U;
 		else window->style = (window->style & ~0x40000000U) | 0x80000000U;
