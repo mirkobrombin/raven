@@ -414,6 +414,9 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 	}
 	thread.exit_code = code;
 	thread.state = GuestThread::State::done;
+	// The host thread the call away above woke may have gone back to a wait outside the turn before the thread was done (while its guest
+	// was being stopped): called away again, it finds the thread done and leaves.
+	call_away(thread);
 	{
 		std::lock_guard lock(thread.end_lock);
 		if (thread.end_object)
