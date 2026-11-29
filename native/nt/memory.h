@@ -26,6 +26,8 @@ public:
 	NativeMemory(const NativeMemory &) = delete;
 	NativeMemory &operator=(const NativeMemory &) = delete;
 	NativeMemoryRange allocate(uint64_t address, uint64_t size, uint32_t type, uint32_t protection);
+	// The same for the program's own VirtualAlloc: a reservation of the sizes a heap grows by is mapped by the host as well, in the turn.
+	NativeMemoryRange allocate_program(uint64_t address, uint64_t size, uint32_t type, uint32_t protection);
 	// Maps a view of a shared host file (a section) as committed memory with the given PAGE_* access; VirtualFree-style release unmaps it.
 	// A nonzero address places the view there, when that range is free.
 	NativeMemoryRange map_view(int descriptor, uint64_t offset, uint64_t size, uint32_t access, uint64_t address = 0);

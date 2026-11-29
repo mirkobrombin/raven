@@ -261,6 +261,37 @@ NativeMemoryRange NativeMemory::allocate(uint64_t address, uint64_t size, uint32
 	return {selected,length};
 }
 
+// A program's reservations of the sizes a heap grows by, its segments and large blocks, are mapped by the host as a thread's stack is: the
+// structures it hands to an API mostly live there, and the host then reads them without a system call. Larger ones (a garbage collector's
+// or a JIT's address space) are left alone.
+static bool shared_reservation(uint64_t address, uint64_t size, uint32_t type)
+{
+	return (!address || (type & 0x2000)) && !(type & ~0x3000U) && size >= (uint64_t(1) << 20) && size <= (uint64_t(256) << 20);
+}
+
+NativeMemoryRange NativeMemory::allocate_program(uint64_t address, uint64_t size, uint32_t type, uint32_t access)
+{
+	std::lock_guard lock(guard);
+	if (!shared_reservation(address,size,type))
+		return allocate(address,size,type,access);
+	// Only an untouched reservation can be shared, so the commit comes after.
+	const auto reserved=allocate(address,size,0x2000,access);
+	if (reserved.status)
+		return reserved;
+	try {
+		process.share_memory(reserved.address,reserved.size);
+	} catch (...) {
+		free(reserved.address,0,0x8000);
+		throw;
+	}
+	if (!(type & 0x1000))
+		return reserved;
+	const auto committed=allocate(reserved.address,reserved.size,0x1000,access);
+	if (committed.status)
+		free(reserved.address,0,0x8000);
+	return committed;
+}
+
 NativeMemoryRange NativeMemory::map_view(int descriptor, uint64_t offset, uint64_t size, uint32_t access, uint64_t requested)
 {
 	std::lock_guard lock(guard);
@@ -468,7 +499,8 @@ static uint32_t error(uint32_t status)
 std::optional<uint64_t> NativeMemory::serve_alone(std::string_view name, const uint64_t *arguments)
 {
 	const bool alloc=name=="VirtualAlloc", change=name=="VirtualProtect";
-	if ((!alloc && !change && name!="VirtualFree") || !process.memory_beside())
+	if ((!alloc && !change && name!="VirtualFree") || !process.memory_beside() ||
+		(alloc && shared_reservation(arguments[0],arguments[1],uint32_t(arguments[2]))))
 		return std::nullopt;
 	// VirtualProtect's previous access goes where the program asked, which must be writable and outside the range it changes: anything
 	// else the turn reports.
@@ -562,7 +594,7 @@ bool NativeMemory::dispatch(std::string_view name)
 			if ((change && overlaps(old,4)) || (nt && (overlaps(args[1],8) || overlaps(args[alloc ? 3 : 2],8))))
 				status=unsupported;
 			else {
-				const auto operation=alloc ? allocate(address,size,uint32_t(args[nt ? 4 : 2]),uint32_t(args[nt ? 5 : 3])) :
+				const auto operation=alloc ? allocate_program(address,size,uint32_t(args[nt ? 4 : 2]),uint32_t(args[nt ? 5 : 3])) :
 					release ? free(address,size,uint32_t(args[nt ? 3 : 2])) : protect(address,size,uint32_t(args[nt ? 3 : 2]));
 				status=operation.status;
 				if (!status) {
