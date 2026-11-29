@@ -33,9 +33,12 @@ std::vector<InstalledApp> installed_apps(const std::filesystem::path &prefix);
 // The program an executable belongs to: the one that installed it, or made it where nothing was, as a launcher makes the games it
 // downloads; none for one under C:\Windows, which belongs to the system.
 std::optional<InstalledApp> app_of(const std::filesystem::path &prefix, const std::filesystem::path &executable);
-// The identity every other program runs with: the installed program its executable belongs to, or else the executable itself, recorded
-// the first time it runs. A program nothing installed owns the folder it runs from when that folder is in the prefix and its own.
-std::optional<InstalledApp> identity_of(const std::filesystem::path &prefix, const std::filesystem::path &executable);
+// The identity every other program runs with: the installed program its executable belongs to; else the identity of the program that
+// started it, whose helper it is and which it shares what it sees with, as a service a launcher starts reads what the launcher wrote; or
+// else the executable itself, recorded the first time it runs. A program nothing installed owns the folder it runs from when that folder
+// is in the prefix and its own.
+std::optional<InstalledApp> identity_of(const std::filesystem::path &prefix, const std::filesystem::path &executable,
+	std::string_view parent_identity = {});
 // Records what an installation made: the difference between the prefix now and the snapshot taken before it.
 InstalledApp record_installation(const std::filesystem::path &prefix, const std::filesystem::path &snapshot, std::string_view name);
 // The name an installation is recorded under: the installer's own, or for the Windows Installer the package it was given to install.

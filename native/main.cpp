@@ -286,6 +286,7 @@ int main(int argc, char **argv)
 	std::optional<std::string> command_line_text, directory_text, app_user_model_id;
 	int environment_fd=-1,suspended_fd=-1,inherit_fd=-1,handle_channel_fd=-1,guest_error_fd=2;
 	bool elevated=false,noninteractive=false;
+	std::string parent_identity;
 	for (bool more=run_process;more && argc>first_file;) {
 		const std::string_view option=argv[first_file];
 		if (option.starts_with("--timeout-ms=")) {
@@ -344,6 +345,7 @@ int main(int argc, char **argv)
 		else if (option.starts_with("--grant-read=")) raven::sandbox().grant(std::string(option.substr(13)),false);
 		else if (option.starts_with("--grant-write=")) raven::sandbox().grant(std::string(option.substr(14)),true);
 		else if (option.starts_with("--parent-program=")) raven::sandbox().set_parent(raven::from_utf8(option.substr(17)));
+		else if (option.starts_with("--parent-identity=")) parent_identity=std::string(option.substr(18));
 		else if (option=="--elevated") elevated=true;
 		else if (option=="--noninteractive") noninteractive=true;
 		else more=false;
@@ -605,16 +607,17 @@ int main(int argc, char **argv)
 							::prctl(PR_SET_CHILD_SUBREAPER, 0);
 						}
 					}
-					// Every program takes the identity of its own executable, whoever started it: the program an installation recorded, or the
-					// executable itself. What it changes outside what it owns goes to its own layer. An installer and the programs it starts
-					// install, the runtime's own programs and the system's serve every program, and none of them has one.
+					// Every program takes the identity of its own executable: the program an installation recorded, or for one nothing installed
+					// the identity of the program that started it, or the executable itself. What it changes outside what it owns goes to its
+					// own layer. An installer and the programs it starts install, the runtime's own programs and the system's serve every
+					// program, and none of them has one.
 					{
 						const auto runtime = std::filesystem::read_symlink("/proc/self/exe").parent_path();
 						std::error_code error;
 						const auto image = std::filesystem::canonical(argv[first_file], error);
 						const bool own = !error && (image.parent_path() == runtime || image.parent_path().parent_path() == runtime);
 						if (!installing && !own && !raven::sandbox().trusted() && !std::getenv("RAVEN_PREFIX_SETUP") && !std::getenv("RAVEN_INSTALLATION"))
-							if (auto app = raven::identity_of(prefix.root(), std::filesystem::absolute(argv[first_file])))
+							if (auto app = raven::identity_of(prefix.root(), std::filesystem::absolute(argv[first_file]), parent_identity))
 								raven::app_layer().set(prefix.root(), std::move(*app));
 					}
 					// The runtime is confined, with the programs it starts, before the guest process exists: a program started from the host,

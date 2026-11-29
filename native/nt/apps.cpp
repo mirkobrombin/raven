@@ -141,15 +141,25 @@ std::optional<InstalledApp> app_of(const std::filesystem::path &prefix, const st
 	return std::nullopt;
 }
 
-std::optional<InstalledApp> identity_of(const std::filesystem::path &prefix, const std::filesystem::path &executable)
+std::optional<InstalledApp> identity_of(const std::filesystem::path &prefix, const std::filesystem::path &executable,
+	std::string_view parent_identity)
 {
 	const auto path = std::filesystem::absolute(executable).lexically_normal();
 	const auto relative = relative_text(path, std::filesystem::absolute(prefix));
 	if (!relative.empty() && within(relative, "drive_c/windows"))
 		return std::nullopt;
-	if (auto app = app_of(prefix, path))
-		return app;
-	for (auto &app : installed_apps(prefix))
+	// What an installation or a program made stays its own; a program nothing installed that owns only its folder serves the program
+	// that started it.
+	auto owner = app_of(prefix, path);
+	if (owner && (owner->executable.empty() || parent_identity.empty() || owner->id == parent_identity ||
+					 std::none_of(owner->folders.begin(), owner->folders.end(), [&](const auto &folder) { return within(relative, folder); })))
+		return owner;
+	auto apps = installed_apps(prefix);
+	if (!parent_identity.empty())
+		for (auto &app : apps)
+			if (app.id == parent_identity)
+				return std::move(app);
+	for (auto &app : apps)
 		if (app.executable == path.string())
 			return std::move(app);
 	// A program met for the first time: named by its file and a digest of where it is, so two programs of the same name stay apart.

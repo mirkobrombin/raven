@@ -2,6 +2,7 @@
 #include "confine.h"
 #include "console.h"
 
+#include "apps.h"
 #include "elevation.h"
 #include "handle_channel.h"
 #include "sandbox.h"
@@ -304,6 +305,9 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 	}
 	for (auto &option : sandbox().child_options())
 		arguments.push_back(std::move(option));
+	// The program's identity, which a program it starts that nothing installed takes (identity_of).
+	if (app_layer().active())
+		arguments.push_back("--parent-identity=" + app_layer().app().id);
 	arguments.push_back("--command-line=" + to_utf8(launch.command_line));
 	arguments.push_back("--directory=" + to_utf8(launch.directory));
 	if (!launch.app_user_model_id.empty())
