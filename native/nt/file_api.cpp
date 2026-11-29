@@ -43,7 +43,7 @@ FileObject::~FileObject()
 	if (lock_descriptor >= 0)
 		::close(lock_descriptor);
 	if (flags & 0x04000000U) {
-		if (!host_remove(path, directory))
+		if (!host_remove(path, directory && !link))
 			app_layer().hide(path);
 	}
 }
@@ -89,6 +89,18 @@ uint32_t attributes_of(const struct stat &metadata, const std::filesystem::path 
 	if (name.size() > 1 && name[0] == '.' && name != "..")
 		attributes |= attribute_hidden;
 	return attributes;
+}
+
+// What a handle tells of its file's attributes. One opened on a link itself tells the link: a reparse point, a folder when it points to
+// one, even one gone.
+uint32_t handle_attributes(const FileObject &file, const struct stat &metadata)
+{
+	if (!file.link)
+		return attributes_of(metadata, file.path);
+	struct stat target{};
+	if (::stat(file.path.c_str(), &target))
+		return (file.directory ? attribute_directory : attribute_archive) | attribute_reparse;
+	return attributes_of(target, file.path) | attribute_reparse;
 }
 
 uint32_t error_of(int error, bool missing_parent = false)
@@ -196,6 +208,9 @@ std::vector<uint8_t> find_data(const FindObject::Entry &entry)
 	put64(bytes, 20, entry.write);
 	put32(bytes, 28, uint32_t(entry.size >> 32));
 	put32(bytes, 32, uint32_t(entry.size));
+	// A reparse point names its kind in the first reserved word; every link here is a symbolic link.
+	if (entry.attributes & attribute_reparse)
+		put32(bytes, 36, 0xa000000cU);
 	const auto name = entry.name.substr(0, 259);
 	std::memcpy(bytes.data() + 44, name.data(), name.size() * 2);
 	return bytes;
@@ -704,13 +719,31 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(5);
 			return;
 		}
+		// FILE_FLAG_OPEN_REPARSE_POINT opens a link itself, not what it points to, which may be gone.
+		struct stat own{};
+		const bool link = (flags & 0x00200000U) && (disposition == 3 || disposition == 4) && resolved->exists &&
+			!::lstat(resolved->host.c_str(), &own) && S_ISLNK(own.st_mode);
 		// An installed program changes a file it does not own in its layer: the file is copied there first, unless it is about to be
-		// emptied.
+		// emptied. A link is copied as a link.
 		std::error_code folder_error;
 		if ((want_write || (access & 0x100U) || disposition != 3 || (flags & 0x04000000U)) && resolved->parent_exists &&
-			!(resolved->exists && std::filesystem::is_directory(resolved->host, folder_error)) &&
+			!(resolved->exists && !link && std::filesystem::is_directory(resolved->host, folder_error)) &&
 			!paths.prepare_change(*resolved, disposition != 2 && disposition != 5)) {
 			call.set_last_error(5);
+			return;
+		}
+		if (link) {
+			const int descriptor = open_host(resolved->host, O_PATH | O_NOFOLLOW);
+			if (descriptor < 0) {
+				call.set_last_error(error_of(errno));
+				return;
+			}
+			std::error_code target_error;
+			auto object = std::make_shared<FileObject>(descriptor, access, std::filesystem::is_directory(resolved->host, target_error),
+				resolved->host, paths.full(name), flags);
+			object->link = true;
+			const auto made = objects.add_object(object);
+			{ if (!made.status && inheritable_handle(call, security)) objects.set_inherit(made.value, true); call.ret(made.status ? invalid_handle : made.value); }
 			return;
 		}
 		struct stat metadata{};
@@ -1629,7 +1662,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		std::vector<uint8_t> bytes(52);
-		put32(bytes, 0, attributes_of(metadata, file->path));
+		put32(bytes, 0, handle_attributes(*file, metadata));
 		put64(bytes, 4, filetime(metadata.st_ctim));
 		put64(bytes, 12, filetime(metadata.st_atim));
 		put64(bytes, 20, filetime(metadata.st_mtim));
@@ -1755,12 +1788,12 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(5);
 				return;
 			}
-			if ((flags & 1) && file->directory && !std::filesystem::is_empty(file->path)) {
+			if ((flags & 1) && file->directory && !file->link && !std::filesystem::is_empty(file->path)) {
 				call.fail(145);
 				return;
 			}
 			if ((flags & 3) == 3) {
-				if (host_remove(file->path, file->directory) && errno != ENOENT) {
+				if (host_remove(file->path, file->directory && !file->link) && errno != ENOENT) {
 					call.fail(error_of(errno));
 					return;
 				}
@@ -1854,7 +1887,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			put64(bytes, 8, filetime(metadata.st_atim));
 			put64(bytes, 16, filetime(metadata.st_mtim));
 			put64(bytes, 24, filetime(metadata.st_ctim));
-			put32(bytes, 32, attributes_of(metadata, file->path));
+			put32(bytes, 32, handle_attributes(*file, metadata));
 			break;
 		case 1:
 			bytes.assign(24, 0);
@@ -1880,7 +1913,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		case 9:
 			bytes.assign(8, 0);
-			put32(bytes, 0, attributes_of(metadata, file->path));
+			put32(bytes, 0, handle_attributes(*file, metadata));
+			if (file->link)
+				put32(bytes, 4, 0xa000000cU);
 			break;
 		case 18:
 			bytes.assign(24, 0);
@@ -2563,7 +2598,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			put64(bytes, at + 8, filetime(metadata.st_atim));
 			put64(bytes, at + 16, filetime(metadata.st_mtim));
 			put64(bytes, at + 24, filetime(metadata.st_ctim));
-			put32(bytes, at + 32, attributes_of(metadata, file->path));
+			put32(bytes, at + 32, handle_attributes(*file, metadata));
 		};
 		const auto standard = [&](std::vector<uint8_t> &bytes, size_t at) {
 			put64(bytes, at, uint64_t(metadata.st_blocks) * 512);
@@ -2602,7 +2637,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			put64(bytes, 80, position());
 			put_name(bytes, 96);
 			break;
-		case 35: fixed = 8; bytes.assign(fixed, 0); put32(bytes, 0, attributes_of(metadata, file->path)); break;
+		case 35: fixed = 8; bytes.assign(fixed, 0); put32(bytes, 0, handle_attributes(*file, metadata)); if (file->link) put32(bytes, 4, 0xa000000cU); break;
 		case 59:
 			fixed = 24;
 			bytes.assign(fixed, 0);

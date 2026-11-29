@@ -686,8 +686,14 @@ bool NativePaths::prepare_change(Resolved &resolved, bool copy, bool tree) const
 				std::filesystem::copy_options::skip_existing, error);
 		else if (std::filesystem::is_directory(status))
 			std::filesystem::create_directory(target, error);
-		else if (std::filesystem::is_symlink(status))
-			std::filesystem::copy_symlink(resolved.host, target, error);
+		else if (std::filesystem::is_symlink(status)) {
+			// A relative link keeps pointing where it did in the prefix.
+			auto content = std::filesystem::read_symlink(resolved.host, error);
+			if (!error && content.is_relative())
+				content = (resolved.host.parent_path() / content).lexically_normal().lexically_relative(target.parent_path());
+			if (!error)
+				std::filesystem::create_symlink(content, target, error);
+		}
 		else {
 			std::filesystem::copy_file(resolved.host, target, std::filesystem::copy_options::overwrite_existing, error);
 			if (!error)

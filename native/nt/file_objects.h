@@ -39,6 +39,8 @@ public:
 	int lock_descriptor = -1;
 	uint32_t access;
 	bool directory;
+	// Opened on a link itself (FILE_FLAG_OPEN_REPARSE_POINT): deleting it removes the link, whatever it points to.
+	bool link = false;
 	std::filesystem::path path;
 	std::u16string dos_path;
 	uint32_t flags;
