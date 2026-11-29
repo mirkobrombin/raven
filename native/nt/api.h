@@ -74,8 +74,8 @@ private:
 	std::vector<uint64_t> arguments;
 };
 
-// The name of the API call being served, for diagnostics.
-extern const char *api_in_progress;
+// The name of the API call being served, for diagnostics: each host thread serves calls of its own, so each has its own.
+extern thread_local const char *api_in_progress;
 
 using ApiHandler = std::function<void(ApiCall &)>;
 

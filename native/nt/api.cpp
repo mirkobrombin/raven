@@ -225,7 +225,7 @@ std::optional<std::pair<uint32_t,ApiHandler>> ApiRegistry::find(std::string_view
 	return std::make_pair(found->second.arguments, found->second.handler);
 }
 
-const char *api_in_progress = "";
+thread_local const char *api_in_progress = "";
 
 bool ApiRegistry::dispatch(NativeProcess &process, NativeEnvironment &environment, std::string_view name, bool widen_handles) const
 {

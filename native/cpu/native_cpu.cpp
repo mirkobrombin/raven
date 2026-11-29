@@ -60,7 +60,7 @@ bool threaded_host()
 }
 
 // The API the runtime handled last, named when a call is left without its answer.
-extern const char *api_in_progress;
+extern thread_local const char *api_in_progress;
 
 // The registers of the stopped guest, read once per stop: serving one call read them several times, and each read is a system call.
 // Anything that can change them (writing them, resuming the guest, the guest stopping again) drops the copy.
