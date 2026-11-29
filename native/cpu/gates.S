@@ -59,6 +59,12 @@ raven_served_stub_spin:
 raven_served_stub_wait:
 	int3
 	jmp short 2b
+/* The breakpoint a call falls back to stands here, within reach of the short jump at the start: the runtime replaces the first twelve
+ * bytes, which must stay whole instructions. */
+raven_served_stub_trap:
+.Ltrap:
+	int3
+	ret
 3:	rdtsc
 	mov dword ptr [r10 + 120], eax
 	mov dword ptr [r10 + 124], edx
@@ -76,10 +82,6 @@ raven_served_stub_tail:
 raven_served_stub_yield:
 	int3
 4:	ret
-raven_served_stub_trap:
-.Ltrap:
-	int3
-	ret
 raven_served_stub_end:
 
 /* The first twelve bytes of a stub that takes the block of the thread it runs in, from its TEB. */

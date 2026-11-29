@@ -375,7 +375,10 @@ static const size_t served_trap = served_stub::trap(), served_wait = served_stub
 static std::vector<uint8_t> served_stub_code(int32_t to_pointer, bool asked = false)
 {
 	const auto stub = served_stub::code();
-	if (stub.size() > served_stub_size || served_tail + served_stub::asked_tail().size() > stub.size())
+	// The stub fits its room, and its first twelve bytes, which the runtime replaces to take the block through GS, end with the short jump
+	// to its breakpoint (0x74 rel8).
+	if (stub.size() > served_stub_size || served_tail + served_stub::asked_tail().size() > stub.size() ||
+		served_stub::local_block().size() != 12 || stub[10] != 0x74)
 		throw std::logic_error("the served stub outgrew its room");
 	std::vector<uint8_t> code(stub.begin(), stub.end());
 	const int32_t displacement = to_pointer - 7;
