@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "served_stub.h"
@@ -195,20 +196,37 @@ private:
 		}
 		std::sort(order.rbegin(), order.rend());
 		const auto per = [](uint64_t total, uint64_t count) { return (unsigned long long)(count ? total / count : 0); };
-		std::fprintf(stderr, "cycles: %llu calls, %llu beside the turn, per call boundary %llu turn %llu service %llu return %llu\n",
+		// The whole report goes out in one write, under the process it is about: the processes of a guest share their output, and lines
+		// written one by one would mix with another process's report.
+		std::string text;
+		const auto line = [&text](const char *format, auto... values) {
+			char buffer[512];
+			const int length = std::snprintf(buffer, sizeof buffer, format, values...);
+			if (length > 0)
+				text.append(buffer, std::min(size_t(length), sizeof buffer - 1));
+		};
+		line("cycles: process %d\n", int(getpid()));
+		line("cycles: %llu calls, %llu beside the turn, per call boundary %llu turn %llu service %llu return %llu\n",
 			(unsigned long long)count, (unsigned long long)beside, per(boundary, count), per(turn, count), per(service, count), per(back, returns));
 		// The costliest dozen while the program runs; every call in the report the run ends with.
 		for (size_t index = 0; index < order.size() && (ending || index < 12); ++index) {
 			const auto &entry = calls[order[index].second];
 			const auto name = names.find(order[index].second);
 			// A system call has the signal's way to the agent and back besides: the kernel's part of its boundary and of its return.
-			std::fprintf(stderr, "cycles:   %-32s %8llu calls %8llu beside  boundary %7llu  turn %9llu  service %9llu  return %7llu  lock %9llu  copies %8llu"
+			line("cycles:   %-32s %8llu calls %8llu beside  boundary %7llu  turn %9llu  service %9llu  return %7llu  lock %9llu  copies %8llu"
 				"  signal %7llu  sigreturn %7llu  whole %8llu  desktop %8llu\n",
 				name == names.end() ? "?" : name->second.c_str(), (unsigned long long)entry.count, (unsigned long long)entry.beside,
 				per(entry.boundary, entry.count), per(entry.turn, entry.count), per(entry.service, entry.count), per(entry.back, entry.returns),
 				per(entry.locked, entry.count), (unsigned long long)entry.copies, per(entry.delivery, entry.deliveries),
 				per(entry.sigreturn, entry.sigreturns), (unsigned long long)entry.whole,
 				(unsigned long long)entry.desktop);
+		}
+		std::fflush(stderr);
+		for (size_t written = 0; written < text.size();) {
+			const ssize_t result = ::write(STDERR_FILENO, text.data() + written, text.size() - written);
+			if (result <= 0)
+				break;
+			written += size_t(result);
 		}
 		calls.clear();
 	}
