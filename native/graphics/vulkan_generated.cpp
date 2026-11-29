@@ -108,9 +108,10 @@ std::span<const std::string_view> vulkan_hand_names()
 	return names;
 }
 
-// RAVEN_TRACE_FPS: once a second, how many frames the program presented and the longest gap between two of them, so a run shows its
-// frame rate and its slowest frame without an overlay drawn into the picture.
-static void trace_present()
+// RAVEN_TRACE_FPS: once a second, how many frames the program presented, how many of them the bridge copied to a window it shows itself
+// rather than the driver presenting them, and the longest gap between two frames, so a run shows its frame rate, its slowest frame and
+// the path its frames take without an overlay drawn into the picture.
+static void trace_present(bool copied)
 {
 	static const bool traced = std::getenv("RAVEN_TRACE_FPS");
 	if (!traced)
@@ -118,7 +119,7 @@ static void trace_present()
 	using clock = std::chrono::steady_clock;
 	static std::mutex lock;
 	static clock::time_point start, last;
-	static unsigned frames = 0;
+	static unsigned frames = 0, copies = 0;
 	static clock::duration longest{};
 	const std::lock_guard hold(lock);
 	const auto now = clock::now();
@@ -127,14 +128,15 @@ static void trace_present()
 	longest = std::max(longest, now - last);
 	last = now;
 	++frames;
+	copies += copied;
 	const auto span = now - start;
 	if (span < std::chrono::seconds(1))
 		return;
 	const auto milliseconds = [](clock::duration value) { return std::chrono::duration<double, std::milli>(value).count(); };
-	std::fprintf(stderr, "raven: %u frames presented in %.0f ms, %.1f per second, the longest gap %.1f ms\n", frames, milliseconds(span),
-		frames * 1000.0 / milliseconds(span), milliseconds(longest));
+	std::fprintf(stderr, "raven: %u frames presented in %.0f ms (%u copied), %.1f per second, the longest gap %.1f ms\n", frames,
+		milliseconds(span), copies, frames * 1000.0 / milliseconds(span), milliseconds(longest));
 	start = now;
-	frames = 0;
+	frames = copies = 0;
 	longest = {};
 }
 
@@ -318,7 +320,7 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 				return vkQueuePresentKHR(host_queue,info);
 			}));
 			if (static_cast<int32_t>(result) >= VK_SUCCESS)
-				trace_present();
+				trace_present(foreign.has_value());
 			if (static_cast<int32_t>(result) == VK_SUCCESS) {
 				for (uint32_t index = 0; index < info->swapchainCount; ++index) {
 					const auto token=tokens[index];
