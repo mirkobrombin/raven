@@ -2053,7 +2053,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("CreateSymbolicLinkW", 3, [&, resolve, resolve_change](ApiCall &call) {
 		const auto link_name = paths.full(call.wide(call[0]));
 		const auto target_name = call.wide(call[1]);
-		const auto link = link_name.empty() ? std::nullopt : resolve_change(call, link_name);
+		auto link = link_name.empty() ? std::nullopt : resolve_change(call, link_name);
 		if (!link)
 			return;
 		if (target_name.empty()) {
@@ -2069,12 +2069,17 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
-		const auto content = relative ? target->host.lexically_relative(link->host.parent_path()) : target->host;
 		if (!paths.in_prefix(target->host)) {
 			sandbox().refuse(target->host, "link");
 			call.fail(5);
 			return;
 		}
+		// The link goes where the program's changes go, its layer included, and points from there.
+		if (link->parent_exists && !paths.prepare_change(*link, false)) {
+			call.fail(5);
+			return;
+		}
+		const auto content = relative ? target->host.lexically_relative(link->host.parent_path()) : target->host;
 		if (::symlink(content.c_str(), link->host.c_str())) {
 			call.fail(error_of(errno, !link->parent_exists));
 			return;
@@ -2082,7 +2087,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("CreateHardLinkW", 3, [&, resolve, resolve_change, missing](ApiCall &call) {
-		const auto link = resolve_change(call, call.wide(call[0]));
+		auto link = resolve_change(call, call.wide(call[0]));
 		const auto existing = link ? resolve(call, call.wide(call[1])) : std::nullopt;
 		if (!link || !existing)
 			return;
@@ -2097,6 +2102,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		if (link->exists) {
 			call.set_last_error(183);
+			return;
+		}
+		if (link->parent_exists && !paths.prepare_change(*link, false)) {
+			call.fail(5);
 			return;
 		}
 		if (::link(existing->host.c_str(), link->host.c_str())) {

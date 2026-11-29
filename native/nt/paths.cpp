@@ -706,7 +706,12 @@ std::optional<NativePaths::Resolved> NativePaths::resolve_change(std::u16string_
 
 int NativePaths::remove(const std::filesystem::path &host, bool directory) const
 {
-	const auto plain = [&] { return host_remove(host, directory) ? errno : 0; };
+	// A link to a folder goes as a folder does, and only the link goes: what it points to is neither looked at nor touched.
+	const auto link = [](const std::filesystem::path &path) {
+		std::error_code error;
+		return std::filesystem::is_symlink(std::filesystem::symlink_status(path, error));
+	};
+	const auto plain = [&] { return host_remove(host, directory && !link(host)) ? errno : 0; };
 	bool in_layer = false;
 	const auto relative = layer_relative(host, in_layer);
 	if (relative.empty())
@@ -721,7 +726,7 @@ int NativePaths::remove(const std::filesystem::path &host, bool directory) const
 		return ENOENT;
 	if (in_shared && !in_layer && std::filesystem::is_directory(shared, error) != directory)
 		return directory ? ENOTDIR : EISDIR;
-	if (directory && in_shared) {
+	if (directory && in_shared && !link(in_layer ? host : shared)) {
 		// A folder that still shows a prefix entry is not empty.
 		for (const auto &entry : std::filesystem::directory_iterator(shared, error))
 			if (!layer.deleted(relative + "/" + entry.path().filename().string()))
