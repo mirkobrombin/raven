@@ -1,6 +1,8 @@
 #include "cpu/linux_reach.h"
 
+#include <cstdio>
 #include <stdexcept>
+#include <string>
 #include <sys/mman.h>
 #include <vector>
 
@@ -38,8 +40,13 @@ uint64_t LinuxReach::call(uint64_t entry, std::initializer_list<uint64_t> argume
 {
 	const std::vector<uint64_t> words(arguments);
 	const auto result = process.call(entry, words, std::chrono::seconds(20));
-	if (result.stop != NativeStop::returned)
-		throw std::runtime_error("a call into the guest's Linux side did not return");
+	if (result.stop != NativeStop::returned) {
+		char described[160];
+		std::snprintf(described, sizeof described, " (stop %d, value %#llx at %#llx, signal %d, fault at %#llx)", int(result.stop),
+			(unsigned long long)result.value, (unsigned long long)result.instruction, result.signal,
+			(unsigned long long)result.fault_address);
+		throw std::runtime_error(std::string("a call into the guest's Linux side did not return") + described);
+	}
 	return result.value;
 }
 
