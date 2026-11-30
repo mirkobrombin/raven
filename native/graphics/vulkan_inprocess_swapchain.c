@@ -421,10 +421,17 @@ WINAPI VkResult hand_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handl
 {
 	(void)device;
 	struct swapchain *const s = (struct swapchain *)(uintptr_t)handle;
-	// Only a swap chain made hidden asks the runtime on each acquire.
+	// Only a swap chain made hidden, or over a window another process owns, asks the runtime on each acquire.
 	if (s->hidden && door(RAVEN_VULKAN_DOOR_SHOWN, s->door.window, 0, 0)) {
 		s->hidden = 0;
 		s->stale = 1;
+	}
+	if (s->door.foreign) {
+		const uint64_t extent = door(RAVEN_VULKAN_DOOR_EXTENT, s->door.window, 0, 0);
+		if (extent == ~(uint64_t)0)
+			return VK_ERROR_SURFACE_LOST_KHR;
+		if ((uint32_t)extent != s->door.width || (uint32_t)(extent >> 32) != s->door.height)
+			s->stale = 1;
 	}
 	// Only the image the runtime may still read is free: it comes back once the runtime is done with it.
 	uint32_t free = 0;

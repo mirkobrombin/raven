@@ -4,6 +4,7 @@
 #include "graphics/vulkan_inprocess.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <array>
 #include <cstring>
 #include <sys/syscall.h>
@@ -532,7 +533,12 @@ bool VulkanPresenter::dispatch(std::string_view name)
 	const std::lock_guard hold(lock);
 	if (is(RAVEN_VULKAN_DOOR_SWAPCHAIN)) {
 		raven_vulkan_swapchain record{};
-		process.return_api(process.read_alone(a[0], &record, sizeof record) ? create(record) : 0);
+		const uint64_t number = process.read_alone(a[0], &record, sizeof record) ? create(record) : 0;
+		if (number) {
+			const uint32_t foreign = shown.at(number)->foreign;
+			process.write_alone(a[0] + offsetof(raven_vulkan_swapchain, foreign), &foreign, sizeof foreign);
+		}
+		process.return_api(number);
 		return true;
 	}
 	const auto found = shown.find(a[0]);
