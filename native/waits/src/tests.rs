@@ -399,3 +399,24 @@ fn an_event_descriptor_works_the_event() {
     drop(descriptor);
     assert_eq!(waits.reset(event).unwrap(), 1);
 }
+
+/// A semaphore's own descriptor releases it in the kernel as the table does: the guest releases semaphores with it.
+#[test]
+fn a_semaphore_descriptor_releases_the_semaphore() {
+    let waits = waits();
+    let semaphore = waits.create(Kind::Semaphore { max: 4 }, 1).unwrap();
+    let event = waits.create(Kind::ManualEvent, 0).unwrap();
+    assert!(waits.semaphore_descriptor(event).is_err());
+    if !waits.kernel() {
+        assert!(waits.semaphore_descriptor(semaphore).is_err());
+        return;
+    }
+    let descriptor = waits.semaphore_descriptor(semaphore).unwrap();
+    let mut count = 2u32;
+    ntsync::control(std::os::fd::AsRawFd::as_raw_fd(&descriptor), ntsync::SEM_RELEASE, &mut count).unwrap();
+    assert_eq!(count, 1);
+    let mut over = 2u32;
+    assert!(ntsync::control(std::os::fd::AsRawFd::as_raw_fd(&descriptor), ntsync::SEM_RELEASE, &mut over).is_err());
+    drop(descriptor);
+    assert_eq!(waits.release_semaphore(semaphore, 1).unwrap(), 3);
+}

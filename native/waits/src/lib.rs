@@ -539,6 +539,13 @@ impl Table {
             Self::Locked(_) => Err(Error::Invalid),
         }
     }
+    /// A semaphore's own ntsync descriptor (see ntsync::Waits::semaphore_descriptor), which the table kept here has none of either.
+    pub fn semaphore_descriptor(&self, object: ObjectId) -> Result<std::os::fd::OwnedFd, Error> {
+        match self {
+            Self::Kernel(waits) => waits.semaphore_descriptor(object),
+            Self::Locked(_) => Err(Error::Invalid),
+        }
+    }
     pub fn release_mutex(&self, object: ObjectId, thread: ThreadId) -> Result<u32, Error> {
         either!(self, waits => waits.release_mutex(object, thread))
     }

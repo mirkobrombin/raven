@@ -20,7 +20,7 @@ const fn ioc(direction: u64, number: u64, size: u64) -> u64 {
 const WRITE: u64 = 1;
 const READ: u64 = 2;
 const CREATE_SEM: u64 = ioc(WRITE, 0x80, 8);
-const SEM_RELEASE: u64 = ioc(READ | WRITE, 0x81, 4);
+pub(crate) const SEM_RELEASE: u64 = ioc(READ | WRITE, 0x81, 4);
 const WAIT_ANY: u64 = ioc(READ | WRITE, 0x82, 40);
 const WAIT_ALL: u64 = ioc(READ | WRITE, 0x83, 40);
 const CREATE_MUTEX: u64 = ioc(WRITE, 0x84, 8);
@@ -240,6 +240,17 @@ impl Waits {
     pub fn event_descriptor(&self, object: ObjectId) -> Result<OwnedFd, Error> {
         let descriptor = Self::event(&self.lock(), object)?;
         // Safety: the table keeps the descriptor open while its lock is held, and the clone is made under it.
+        unsafe { BorrowedFd::borrow_raw(descriptor) }.try_clone_to_owned().map_err(|_| Error::Invalid)
+    }
+
+    /// The same for a semaphore: a guest releases it with its own ioctl.
+    pub fn semaphore_descriptor(&self, object: ObjectId) -> Result<OwnedFd, Error> {
+        let state = self.lock();
+        let descriptor = match state.objects.get(&object) {
+            Some(Object { kind: Kind::Semaphore { .. }, descriptor }) => descriptor.as_raw_fd(),
+            _ => return Err(Error::Invalid),
+        };
+        // Safety: as for an event's.
         unsafe { BorrowedFd::borrow_raw(descriptor) }.try_clone_to_owned().map_err(|_| Error::Invalid)
     }
 
