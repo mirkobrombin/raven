@@ -2163,6 +2163,16 @@ bool releasing_memory()
 	return releasing.load(std::memory_order_relaxed);
 }
 
+// The guest's number of a descriptor of the runtime's, which it gives up, or -1.
+static int32_t guest_descriptor(NativeProcess &process, int descriptor)
+{
+	if (descriptor < 0)
+		return -1;
+	const int guest = process.hand_descriptor(descriptor);
+	::close(descriptor);
+	return guest;
+}
+
 // Starts the events the guest sets and resets itself (guest_events.h) where it can: with the agent's kernel gate, the kernel's ntsync
 // objects, a host thread for each guest thread and more than one processor (on one, the thread a set wakes runs before the setter goes
 // on, which the runtime arranges: see NativeThreads::hand_over_to). The table's address goes where the event preludes read it, among
@@ -2201,12 +2211,24 @@ static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::
 	close(file);
 	const uint64_t gate = process.kernel_gate();
 	std::memcpy(table + GuestEvents::gate, &gate, 8);
+	// Without its own device and alert the guest waits for nothing itself, and the runtime answers its waits as before (-1).
+	const uint32_t alert = raven_waits_create(kernel_waits(), 1, 0, 0);
+	const int32_t device = guest_descriptor(process, raven_waits_device_descriptor(kernel_waits()));
+	const int32_t alerted = device < 0 || !alert ? -1 : guest_descriptor(process, raven_waits_event_descriptor(kernel_waits(), alert));
+	if (alerted < 0 && device >= 0)
+		process.drop_descriptor(device);
+	std::memcpy(table + GuestEvents::device, alerted < 0 ? &alerted : &device, 4);
+	std::memcpy(table + GuestEvents::alert, &alerted, 4);
 	NativeProcess::set_guest_windows(std::move(windows), gate, [table, guest](uint64_t slot) {
 		if (slot >= guest + GuestEvents::header && slot < guest + GuestEvents::size)
 			std::atomic_ref(*reinterpret_cast<uint32_t *>(table + (slot - guest) + GuestEvents::slot_users)).fetch_sub(1, std::memory_order_acq_rel);
 	});
 	GuestEvents::activate(std::make_unique<GuestEvents>(table, [&process](int descriptor) { return process.hand_descriptor(descriptor); },
-		[&process](int descriptor) { process.drop_descriptor(descriptor); }));
+		[&process](int descriptor) { process.drop_descriptor(descriptor); }, [alert](bool set) {
+			uint32_t previous = 0;
+			if (alert)
+				(set ? raven_waits_set : raven_waits_reset)(kernel_waits(), alert, &previous);
+		}));
 	for (auto *const pointer : pointers) {
 		std::memcpy(pointer, &guest, 8);
 		places.push_back(pointer);

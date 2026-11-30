@@ -11,8 +11,8 @@ namespace raven {
 static std::unique_ptr<GuestEvents> process_events;
 static std::atomic<GuestEvents *> process_active{nullptr};
 
-GuestEvents::GuestEvents(uint8_t *table, std::function<int(int)> give, std::function<void(int)> drop)
-	: table(table), give(std::move(give)), drop(std::move(drop))
+GuestEvents::GuestEvents(uint8_t *table, std::function<int(int)> give, std::function<void(int)> drop, std::function<void(bool)> alerting)
+	: table(table), give(std::move(give)), drop(std::move(drop)), alerting(std::move(alerting))
 {
 }
 
@@ -172,11 +172,16 @@ void GuestEvents::wait_unused(size_t index) const
 	// A guest among the users is between two instructions of its prelude, or in the one ioctl: one the runtime stops there is moved out
 	// of the window first (see NativeThreads), so the wait is for a thread that runs.
 	std::atomic_ref users(*reinterpret_cast<uint32_t *>(slot(index) + slot_users));
+	if (!users.load(std::memory_order_acquire))
+		return;
+	// A user may be asleep in a wait, which only the alert ends; a wait that begins once it is set ends at once.
+	alerting(true);
 	for (unsigned round = 0; users.load(std::memory_order_acquire) && !shut_down(); ++round)
 		if (round < 1000)
 			__builtin_ia32_pause();
 		else
 			std::this_thread::yield();
+	alerting(false);
 }
 
 }

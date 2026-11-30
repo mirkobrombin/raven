@@ -18,6 +18,8 @@ namespace raven {
 //
 // The table is a header and a slot for each value of a handle's bits 2 to 13. The header's first word is set while the guest may work no
 // event itself, its second counts what it did, its third is the address of the agent's kernel gate the guest makes its ioctls through.
+// Then the guest's descriptors of the ntsync device and of the table's alert, a manual event every wait of the guest also waits for:
+// the runtime sets it while it waits for a slot's users, so that a thread asleep in a wait among them leaves and asks the runtime.
 // A slot is {handle, descriptor, users}: the guest counts itself among its users, looks again
 // at the header and the handle, makes its ioctl and leaves. The runtime takes a slot back by clearing it and waiting until it has no
 // users, so no ioctl of the guest reaches an object after the runtime has let it go.
@@ -25,12 +27,13 @@ class GuestEvents {
 public:
 	// The guest maps the table in whole pages.
 	static constexpr size_t slots = 4096, slot_size = 16, header = 64, size = (header + slots * slot_size + 4095) & ~size_t(4095);
-	static constexpr size_t barred = 0, made = 8, gate = 16, slot_handle = 0, slot_descriptor = 8, slot_users = 12;
+	static constexpr size_t barred = 0, made = 8, gate = 16, device = 24, alert = 28, slot_handle = 0, slot_descriptor = 8, slot_users = 12;
 	// A slot's handle is marked while the runtime pauses its object, and when it may be waited for (its access has SYNCHRONIZE): the
 	// sets and releases of the guest look past the second mark, its waits require it.
 	static constexpr uint64_t paused = uint64_t(1) << 63, waitable = uint64_t(1) << 62;
 	// `give` puts a host descriptor into the guest's table and gives its number there; `drop` closes one there.
-	GuestEvents(uint8_t *table, std::function<int(int)> give, std::function<void(int)> drop);
+	// `alerting` sets the table's alert while true, and resets it.
+	GuestEvents(uint8_t *table, std::function<int(int)> give, std::function<void(int)> drop, std::function<void(bool)> alerting);
 	// The process's table once the runtime made it, or null: a guest that cannot work events itself has none.
 	static GuestEvents *active();
 	static void activate(std::unique_ptr<GuestEvents> events);
@@ -73,6 +76,7 @@ private:
 	uint8_t *table;
 	std::function<int(int)> give;
 	std::function<void(int)> drop;
+	std::function<void(bool)> alerting;
 	mutable std::mutex lock;
 	std::vector<const void *> owners = std::vector<const void *>(slots);
 	std::vector<uint64_t> tickets = std::vector<uint64_t>(slots);
