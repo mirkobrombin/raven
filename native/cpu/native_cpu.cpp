@@ -2931,6 +2931,22 @@ static bool task_reaped(pid_t task)
 	return ::kill(task, 0) != 0 && errno == ESRCH;
 }
 
+// A stub that rings its host thread's bell calls the agent's routine for it (raven_agent_ring), which keeps RCX, RDX, RDI and RSI on the
+// stack around its system call. A task paused inside it leaves there for the stub's breakpoint: its stack goes back to the stub's frame,
+// and each of the four comes from the stack while the routine still holds it there.
+static void leave_ring(user_regs_struct &registers, uint64_t ring, uint64_t stack, const std::function<uint64_t(uint64_t)> &word)
+{
+	if (registers.rip < ring || registers.rip >= ring + agent::ring_size())
+		return;
+	unsigned long long *const kept[] = {&registers.rcx, &registers.rdx, &registers.rdi, &registers.rsi};
+	for (size_t index = 0; index < std::size(kept); ++index) {
+		const uint64_t slot = stack - 16 - index * 8;
+		if (registers.rsp <= slot)
+			*kept[index] = word(slot);
+	}
+	registers.rsp = stack;
+}
+
 void NativeProcess::settle_call()
 {
 	if (!waiting.task)
@@ -2947,6 +2963,13 @@ void NativeProcess::settle_call()
 	// stopped there. One answered already returns from there with its answer.
 	user_regs_struct registers{};
 	trace(PTRACE_GETREGS, call.task, &registers);
+	if (state->agent_task)
+		leave_ring(registers, state->agent_page + agent::ring(), call.stack, [&](uint64_t address) {
+			uint64_t value = 0;
+			if (!read_alone(address, &value, sizeof value))
+				throw std::runtime_error("cannot read the stack of a native guest task that rang its bell");
+			return value;
+		});
 	registers.rip = call.trap + 1;
 	registers.orig_rax = uint64_t(-1);
 	if (call.answered)

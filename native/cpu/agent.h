@@ -43,6 +43,7 @@ inline size_t park() { return size_t(raven_agent_park - raven_agent); }
 inline size_t kernel() { return size_t(raven_agent_kernel - raven_agent); }
 // The routine a served stub rings its sleeping host thread's bell with (see served_stub.h).
 inline size_t ring() { return size_t(raven_agent_ring - raven_agent); }
+inline size_t ring_size() { return size_t(raven_agent_park - raven_agent_ring); }
 // The breakpoint a thread the service thread started stops on before it has a context of its own.
 inline size_t born() { return size_t(raven_agent_born - raven_agent); }
 
