@@ -1315,6 +1315,12 @@ void NativeProcess::settle_window(pid_t task)
 		return;
 	if (gated)
 		registers.rsp += 8;
+	// A call that sleeps (a wait) and was stopped there is to be restarted by the kernel, two bytes back from where the task goes now:
+	// it is made, with EINTR, and the prelude asks the runtime instead.
+	if (gated && made && int64_t(registers.orig_rax) >= 0 && int64_t(registers.rax) <= -512 && int64_t(registers.rax) >= -516) {
+		registers.orig_rax = uint64_t(-1);
+		registers.rax = uint64_t(-EINTR);
+	}
 	leave_guest_window(registers.r8);
 	if (made || (offset >= window.saved && offset != window.left)) {
 		uint64_t home[2];
