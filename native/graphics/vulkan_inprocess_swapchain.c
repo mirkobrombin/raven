@@ -278,6 +278,7 @@ static uint64_t linux_create_swapchain(void *record)
 	s->door.width = info->imageExtent.width;
 	s->door.height = info->imageExtent.height;
 	s->door.usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	s->door.present_mode = info->presentMode;
 	s->count = info->minImageCount < 2 ? 2 : info->minImageCount > IMAGES ? IMAGES : info->minImageCount;
 	s->door.count = s->count;
 	// A program may make its swap chain before it gets a queue: the library takes the first of a family the device made.

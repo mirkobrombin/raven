@@ -5,7 +5,7 @@
 // The record the runtime hands raven_vulkan_inprocess in the guest's Vulkan library (vulkan_inprocess.c) through unix_call: the
 // guest's Linux side and the runtime's doors, and back the commands' names and Windows entries, both arrays of `count` addresses in the
 // guest.
-#define RAVEN_VULKAN_INPROCESS_VERSION 2
+#define RAVEN_VULKAN_INPROCESS_VERSION 3
 #define RAVEN_VULKAN_INPROCESS_LIBRARY "raven-vulkan-linux.so"
 
 // The doors: private exports of the runtime's vulkan-1.dll the library calls from Windows code for what only the runtime knows, as a
@@ -36,6 +36,8 @@ struct raven_vulkan_swapchain {
 	// Whether the driver asks each image's memory to be a dedicated allocation; otherwise none is, so the program can bind other images
 	// to it as a swap chain's.
 	uint32_t dedicated;
+	// The VkPresentModeKHR the program asked for, which the runtime's own swap chain follows where the host offers it.
+	uint32_t present_mode;
 	uint64_t sizes[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
 	int32_t fds[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
 };

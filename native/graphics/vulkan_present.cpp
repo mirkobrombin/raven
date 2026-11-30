@@ -14,6 +14,7 @@ struct VulkanPresenter::Shown {
 	uint64_t window = 0;
 	VkFormat format = VK_FORMAT_UNDEFINED;
 	VkExtent2D extent{};
+	VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
 	std::vector<VkImage> images;
 	std::vector<VkDeviceMemory> memory;
 	VkCommandPool pool = VK_NULL_HANDLE;
@@ -130,6 +131,7 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	item->window = record.window;
 	item->format = VkFormat(record.format);
 	item->extent = {record.width, record.height};
+	item->mode = VkPresentModeKHR(record.present_mode);
 	bool made = true;
 	for (uint32_t index = 0; index < record.count && made; ++index) {
 		const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
@@ -217,12 +219,22 @@ bool VulkanPresenter::open_target(Shown &item)
 	uint32_t images = std::max(capabilities.minImageCount + 1, 2u);
 	if (capabilities.maxImageCount)
 		images = std::min(images, capabilities.maxImageCount);
+	// A program that does not wait for the display is not made to wait by the host's swap chain: FIFO paces each present to a refresh.
+	vkGetPhysicalDeviceSurfacePresentModesKHR(physical, item.surface, &count, nullptr);
+	std::vector<VkPresentModeKHR> modes(count);
+	vkGetPhysicalDeviceSurfacePresentModesKHR(physical, item.surface, &count, modes.data());
+	const auto offered = [&](VkPresentModeKHR mode) { return std::find(modes.begin(), modes.end(), mode) != modes.end(); };
+	VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+	if (item.mode != VK_PRESENT_MODE_FIFO_KHR && offered(item.mode))
+		mode = item.mode;
+	else if (item.mode == VK_PRESENT_MODE_IMMEDIATE_KHR && offered(VK_PRESENT_MODE_MAILBOX_KHR))
+		mode = VK_PRESENT_MODE_MAILBOX_KHR;
 	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	while (!(capabilities.supportedCompositeAlpha & alpha) && alpha < VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
 		alpha = VkCompositeAlphaFlagBitsKHR(alpha << 1);
 	const VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, nullptr, 0, item.surface, images, format.format,
 		format.colorSpace, item.target_extent, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr,
-		capabilities.currentTransform, alpha, VK_PRESENT_MODE_FIFO_KHR, VK_TRUE, VK_NULL_HANDLE};
+		capabilities.currentTransform, alpha, mode, VK_TRUE, VK_NULL_HANDLE};
 	if (vkCreateSwapchainKHR(device, &info, nullptr, &item.swapchain) != VK_SUCCESS) {
 		item.swapchain = VK_NULL_HANDLE;
 		close_target(item);
