@@ -21,5 +21,12 @@ int raven_entry(void)
 		return 4;
 	if (!SymCleanup(process))
 		return 5;
+	// The library's version, as programs that load dbghelp check it before they use it.
+	const API_VERSION *version = ImagehlpApiVersion();
+	if (!version || version->MajorVersion != 4 || version->MinorVersion != 0 || version->Revision != 2)
+		return 6;
+	API_VERSION asked = {0};
+	if (ImagehlpApiVersionEx(&asked) != &asked || asked.MajorVersion != 4 || asked.Revision != 2 || ImagehlpApiVersionEx(NULL))
+		return 7;
 	return 0;
 }

@@ -159,6 +159,21 @@ int raven_entry(void)
 			GetActiveProcessorCount(0)!=system.dwNumberOfProcessors || GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)!=system.dwNumberOfProcessors ||
 			GetMaximumProcessorCount(0)!=system.dwNumberOfProcessors || GetActiveProcessorCount(1))
 			return 21;
+		/* Setting a thread's group affinity gives back the one it had; a mask outside the group's processors, or another group, fails. */
+		GROUP_AFFINITY wanted={0},previous;
+		wanted.Mask=system.dwActiveProcessorMask;
+		for (unsigned index=0;index<sizeof(previous);++index) ((unsigned char *)&previous)[index]=0xa5;
+		if (!SetThreadGroupAffinity(GetCurrentThread(),&wanted,&previous) || previous.Mask!=system.dwActiveProcessorMask || previous.Group ||
+			previous.Reserved[0] || previous.Reserved[1] || previous.Reserved[2] || !SetThreadGroupAffinity(GetCurrentThread(),&wanted,NULL))
+			return 49;
+		wanted.Group=1;
+		SetLastError(0);
+		if (SetThreadGroupAffinity(GetCurrentThread(),&wanted,NULL) || GetLastError()!=ERROR_INVALID_PARAMETER)
+			return 50;
+		wanted.Group=0;
+		wanted.Mask=0;
+		if (SetThreadGroupAffinity(GetCurrentThread(),&wanted,NULL))
+			return 51;
 	}
 	{
 		/* CPU sets: a 32-byte record for each logical processor, the size asked for first when the buffer is too small. */
