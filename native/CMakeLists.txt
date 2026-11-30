@@ -4133,6 +4133,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_dependencies(vulkan_descriptor64_fixture vulkan_import64)
                 add_test(NAME native_vulkan_descriptor_buffer_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/descriptor-buffer64.exe)
                 set_tests_properties(native_vulkan_descriptor_buffer_x64 PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
+                # The same programs with their Vulkan calls run in their own process, one guest thread at a time and in parallel.
+                if(TARGET raven-vulkan-linux)
+                    foreach(fixture extensions mapped-range descriptor-buffer parallel-vulkan)
+                        foreach(threads serial parallel)
+                            string(TOUPPER ${threads} threads_setting)
+                            add_test(NAME native_vulkan_inprocess_${fixture}_${threads}_x64
+                                COMMAND raven --run-process --execution=native --timeout-ms=60000 ${VULKAN_FIXTURES}/${fixture}64.exe)
+                            set_tests_properties(native_vulkan_inprocess_${fixture}_${threads}_x64 PROPERTIES TIMEOUT 90
+                                ENVIRONMENT "RAVEN_VULKAN_INPROCESS=1;RAVEN_${threads_setting}=1"
+                                PASS_REGULAR_EXPRESSION "Vulkan in the program's process: [1-9][0-9]* commands.*Native entry returned 0 "
+                                FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
+                        endforeach()
+                    endforeach()
+                endif()
                 if(TARGET vulkan_thunk32_generated)
                     find_program(RAVEN_DLLTOOL32 i686-w64-mingw32-dlltool)
                     if(RAVEN_DLLTOOL32)
