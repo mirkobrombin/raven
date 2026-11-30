@@ -28,7 +28,7 @@ static struct queue *find(VkQueue handle)
 	return 0;
 }
 
-static void remember(VkDevice device, uint32_t family, VkQueue handle)
+void remember_queue(VkDevice device, uint32_t family, VkQueue handle)
 {
 	pthread_mutex_lock(&queues_lock);
 	if (handle && !find(handle) && queue_count < QUEUES) {
@@ -79,10 +79,10 @@ static uint64_t linux_device_queue(void *record)
 	struct queue_record *const r = record;
 	if (r->info) {
 		((PFN_vkGetDeviceQueue2)driver_command("vkGetDeviceQueue2"))(r->device, r->info, r->queue);
-		remember(r->device, r->info->queueFamilyIndex, *r->queue);
+		remember_queue(r->device, r->info->queueFamilyIndex, *r->queue);
 	} else {
 		((PFN_vkGetDeviceQueue)driver_command("vkGetDeviceQueue"))(r->device, r->family, r->index, r->queue);
-		remember(r->device, r->family, *r->queue);
+		remember_queue(r->device, r->family, *r->queue);
 	}
 	return 0;
 }

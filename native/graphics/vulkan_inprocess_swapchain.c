@@ -372,3 +372,62 @@ WINAPI VkResult hand_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR han
 	*count = written;
 	return written < s->count ? VK_INCOMPLETE : VK_SUCCESS;
 }
+
+struct acquire_record {
+	struct swapchain *swapchain;
+	uint64_t timeout;
+	VkSemaphore semaphore;
+	VkFence fence;
+	uint32_t *index;
+	VkResult result;
+};
+
+// The next image the program does not hold. Images come back from the runtime as a present returns, so with every image held none comes
+// back while the program waits: it is told at once.
+static uint64_t linux_acquire(void *record)
+{
+	struct acquire_record *const r = record;
+	struct swapchain *const s = r->swapchain;
+	uint32_t image = s->count;
+	for (uint32_t step = 0; step < s->count && image == s->count; ++step)
+		if (!s->held[(s->next + step) % s->count])
+			image = (s->next + step) % s->count;
+	if (s->stale) {
+		r->result = VK_ERROR_OUT_OF_DATE_KHR;
+		return 0;
+	}
+	if (image == s->count) {
+		r->result = r->timeout ? VK_TIMEOUT : VK_NOT_READY;
+		return 0;
+	}
+	// The semaphore and fence the program waits on, and the image back from the runtime.
+	const uint32_t commands = s->given[image] ? 1 : 0;
+	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore ? 1 : 0, &r->semaphore};
+	if ((r->result = submit(s->queue, &batch, r->fence)) != VK_SUCCESS)
+		return 0;
+	s->held[image] = 1;
+	s->given[image] = 0;
+	s->next = (image + 1) % s->count;
+	*r->index = image;
+	return 0;
+}
+
+WINAPI VkResult hand_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t timeout, VkSemaphore semaphore, VkFence fence,
+	uint32_t *index)
+{
+	(void)device;
+	struct swapchain *const s = (struct swapchain *)(uintptr_t)handle;
+	// Only a swap chain made hidden asks the runtime on each acquire.
+	if (s->hidden && door(RAVEN_VULKAN_DOOR_SHOWN, s->door.window, 0, 0)) {
+		s->hidden = 0;
+		s->stale = 1;
+	}
+	struct acquire_record record = {s, timeout, semaphore, fence, index, VK_SUCCESS};
+	linux_call(linux_acquire, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkAcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR *info, uint32_t *index)
+{
+	return hand_vkAcquireNextImageKHR(device, info->swapchain, info->timeout, info->semaphore, info->fence, index);
+}
