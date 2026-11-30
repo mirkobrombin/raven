@@ -4371,6 +4371,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         set_property(TEST native_condition_beside_serial APPEND PROPERTY ENVIRONMENT RAVEN_SERIAL=1)
         # A thread made and waited for at once starts within a fraction of a millisecond, three hundred times (thread_start_client.c): one
         # whose host thread came after its maker had given the runtime up waited for the next look at every thread.
+        # Threads reading the clocks at once, as a game's threads time their frames, need no turn (clock_beside_client.c).
+        raven_kernel_fixture(clock-beside clock_beside_client.c 0x1f7000000 "-lkernel32")
+        add_test(NAME native_clock_beside_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+            $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/clock-beside.exe
+            --always GetSystemTimeAsFileTime,GetSystemTimePreciseAsFileTime,GetSystemTime)
+        set_tests_properties(native_clock_beside_x64 PROPERTIES TIMEOUT 120
+            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/clock-beside-prefix")
         raven_kernel_fixture(thread-start thread_start_client.c 0x1f9000000 "-lkernel32")
         foreach(mode default parallel serial)
             add_test(NAME native_thread_start_${mode} COMMAND raven --run-process --execution=native --timeout-ms=60000
