@@ -256,6 +256,73 @@ void VulkanPresenter::close_target(Shown &item)
 	item.targets.clear();
 }
 
+static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t source, uint32_t target)
+{
+	const VkImageMemoryBarrier change{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT,
+		VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, from, to, source, target, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
+		&change);
+}
+
+// Takes the image from the external queue family once the guest's work is done, scales it into the host swap chain's image, hands it
+// back and waits, so the guest has it again as the door returns. Out of date once the window's client area is not the images' extent.
+VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
+{
+	const int descriptor = take_descriptor(sync);
+	const auto size = windows.size ? windows.size(item.window) : std::nullopt;
+	const VkResult answer = size && (size->first != item.extent.width || size->second != item.extent.height) ? VK_ERROR_OUT_OF_DATE_KHR
+		: VK_SUCCESS;
+	uint32_t target = 0;
+	VkResult acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, item.acquired, VK_NULL_HANDLE, &target)
+		: VK_ERROR_SURFACE_LOST_KHR;
+	if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
+		close_target(item);
+		acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, item.acquired, VK_NULL_HANDLE, &target)
+			: VK_ERROR_SURFACE_LOST_KHR;
+	}
+	// Nothing shows the frame: the guest's work it waits for is the guest's own to wait for.
+	if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+		if (descriptor >= 0)
+			::close(descriptor);
+		return answer;
+	}
+	std::array<VkSemaphore, 2> waits{item.acquired, item.guest_done};
+	uint32_t wait_count = 1;
+	if (descriptor >= 0) {
+		const VkImportSemaphoreFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, item.guest_done,
+			VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, descriptor};
+		if (import_semaphore && import_semaphore(device, &import) == VK_SUCCESS)
+			wait_count = 2;
+		else
+			::close(descriptor);
+	}
+	const VkCommandBuffer command = item.command;
+	const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+	vkBeginCommandBuffer(command, &begin);
+	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_EXTERNAL,
+		family);
+	barrier(command, item.targets[target], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED,
+		VK_QUEUE_FAMILY_IGNORED);
+	const VkImageBlit region{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(item.extent.width), int32_t(item.extent.height), 1}},
+		{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(item.target_extent.width), int32_t(item.target_extent.height), 1}}};
+	vkCmdBlitImage(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		1, &region, item.filter);
+	barrier(command, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_QUEUE_FAMILY_IGNORED,
+		VK_QUEUE_FAMILY_IGNORED);
+	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, family,
+		VK_QUEUE_FAMILY_EXTERNAL);
+	vkEndCommandBuffer(command);
+	const std::array<VkPipelineStageFlags, 2> stages{VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
+	const VkSubmitInfo batch{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait_count, waits.data(), stages.data(), 1, &command, 1, &item.drawn};
+	if (vkQueueSubmit(queue, 1, &batch, item.done) != VK_SUCCESS)
+		return VK_ERROR_DEVICE_LOST;
+	const VkPresentInfoKHR shown_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &item.drawn, 1, &item.swapchain, &target, nullptr};
+	const VkResult presented = vkQueuePresentKHR(queue, &shown_info);
+	vkWaitForFences(device, 1, &item.done, VK_TRUE, UINT64_MAX);
+	vkResetFences(device, 1, &item.done);
+	if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
+		close_target(item);
+	return answer;
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.
