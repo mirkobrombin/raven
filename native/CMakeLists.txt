@@ -4265,6 +4265,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         raven_kernel_fixture(stack-guard stack_guard_client.c 0x1fd000000 "-lkernel32")
         add_test(NAME native_stack_guard COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/stack-guard.exe)
         set_tests_properties(native_stack_guard PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+        # The dump asked for while one thread waits must name, for a guest task, the call it is blocked in and where its code made it.
+        raven_kernel_fixture(thread-dump thread_dump_client.c 0x1fe000000 "-lkernel32")
+        add_test(NAME native_thread_dump COMMAND sh -c "trigger=\"$2.trigger\"; : > \"$trigger\"; (sleep 2; touch \"$trigger\") & RAVEN_DUMP_THREADS_ON=\"$trigger\" \"$1\" --run-process --execution=native --timeout-ms=20000 \"$2\" 2>&1; wait; rm -f \"$trigger\"" dump $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/thread-dump.exe)
+        set_tests_properties(native_thread_dump PROPERTIES TIMEOUT 60
+            PASS_REGULAR_EXPRESSION "task syscall [0-9]+ \\([0-9a-f ]+\\) in [^ ]+ at [^ ]+ sp [0-9a-f]+.*Native entry returned 0 ")
         add_test(NAME native_path_case COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/path-case.exe)
         set_tests_properties(native_path_case PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
             ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/path-case-prefix")
