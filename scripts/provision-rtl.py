@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 
-SOURCES = ("address_map", "heap", "kernel", "local", "memory", "tables", "unwind")
+SOURCES = ("address", "address_map", "heap", "kernel", "local", "memory", "tables", "unwind")
 
 
 def main():
@@ -40,9 +40,11 @@ def main():
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(compile_object, SOURCES))
+    # The runtime's own exports of ntdll, which no import library of the tool chain names.
+    run(["x86_64-w64-mingw32-dlltool", "-d", str(root / "ntdll-runtime.def"), "-l", str(objects / "libntdll-runtime.a")])
     run(["x86_64-w64-mingw32-gcc", "-shared", "-nostdlib", "-Wl,--exclude-all-symbols,--gc-sections,--entry,0,--image-base,0x1a1000000",
          "-Wl,--out-implib," + str(output / "raven-rtl.lib"), "-o", str(output / "raven-rtl.dll"),
-         *[str(objects / (name + ".o")) for name in SOURCES], str(root / "raven-rtl.def"), "-lntdll", "-lgcc"])
+         *[str(objects / (name + ".o")) for name in SOURCES], str(root / "raven-rtl.def"), str(objects / "libntdll-runtime.a"), "-lntdll", "-lgcc"])
     print(output / "raven-rtl.dll")
 
 

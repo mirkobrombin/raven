@@ -82,6 +82,9 @@ EXPORTS
  WaitOnAddress=RavenWaitOnAddress
  WakeByAddressSingle=RavenWakeByAddressSingle
  WakeByAddressAll=RavenWakeByAddressAll
+ RtlWaitOnAddress=RavenRtlWaitOnAddress
+ RtlWakeAddressSingle=RavenRtlWakeAddressSingle
+ RtlWakeAddressAll=RavenRtlWakeAddressAll
  RtlInitializeGenericTableAvl
  RtlInsertElementGenericTableAvl
  RtlInsertElementGenericTableFullAvl

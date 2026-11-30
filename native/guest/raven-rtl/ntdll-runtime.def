@@ -1,0 +1,5 @@
+LIBRARY ntdll.dll
+EXPORTS
+ RavenRuntimeWaitOnAddress
+ RavenRuntimeWakeAddressSingle
+ RavenRuntimeWakeAddressAll

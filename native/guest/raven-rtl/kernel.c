@@ -6,8 +6,8 @@
 
 /* The kernel32 functions a program calls most often, run in the guest as Windows runs them in user mode: the process heap, critical
  * sections, SRW locks and condition variables. The runtime forwards kernel32's exports of these names here, so a call costs what a
- * function call costs. Waiting stays with the runtime's scheduler: a thread waits for a held lock or a condition variable on its word,
- * and the release or wake that changes the word wakes it, both through ntdll. */
+ * function call costs. A thread waits for a held lock or a condition variable on its word, and the release or wake that changes the word
+ * wakes it (address.c). */
 
 #define LAST_ERROR (*(volatile ULONG *)((PUCHAR)NtCurrentTeb() + 0x68))
 #define THREAD_ID ((ULONG)(ULONG_PTR)TEB_THREAD_ID)
@@ -229,7 +229,7 @@ VOID WINAPI RavenEnterCriticalSection(PRTL_CRITICAL_SECTION section)
 		if (state != 1)
 			state = InterlockedExchange(&section->LockCount, 1);
 		while (state != -1) {
-			RtlWaitOnAddress(&section->LockCount, &contended, sizeof(contended), NULL);
+			RavenRtlWaitOnAddress(&section->LockCount, &contended, sizeof(contended), NULL);
 			state = InterlockedExchange(&section->LockCount, 1);
 		}
 	}
@@ -243,7 +243,7 @@ VOID WINAPI RavenLeaveCriticalSection(PRTL_CRITICAL_SECTION section)
 		return;
 	section->OwningThread = NULL;
 	if (InterlockedExchange(&section->LockCount, -1) == 1)
-		RtlWakeAddressSingle((PVOID)&section->LockCount);
+		RavenRtlWakeAddressSingle((PVOID)&section->LockCount);
 }
 
 /* ntdll's forms of the same, which programs that call ntdll directly (Zig's standard library) use; they answer an NTSTATUS. */
@@ -314,7 +314,7 @@ static void srw_wait(PRTL_SRWLOCK lock, ULONG_PTR value)
 		InterlockedCompareExchangePointer(&lock->Ptr, (PVOID)(value | SRW_WAITING), (PVOID)value) != (PVOID)value)
 		return;
 	value |= SRW_WAITING;
-	RtlWaitOnAddress(&lock->Ptr, &value, sizeof(value), NULL);
+	RavenRtlWaitOnAddress(&lock->Ptr, &value, sizeof(value), NULL);
 }
 
 VOID WINAPI RavenInitializeSRWLock(PRTL_SRWLOCK lock) { lock->Ptr = NULL; }
@@ -343,7 +343,7 @@ BOOLEAN WINAPI RavenTryAcquireSRWLockExclusive(PRTL_SRWLOCK lock)
 VOID WINAPI RavenReleaseSRWLockExclusive(PRTL_SRWLOCK lock)
 {
 	if ((ULONG_PTR)InterlockedExchangePointer(&lock->Ptr, NULL) & SRW_WAITING)
-		RtlWakeAddressAll(&lock->Ptr);
+		RavenRtlWakeAddressAll(&lock->Ptr);
 }
 
 VOID WINAPI RavenAcquireSRWLockShared(PRTL_SRWLOCK lock)
@@ -380,7 +380,7 @@ VOID WINAPI RavenReleaseSRWLockShared(PRTL_SRWLOCK lock)
 		ULONG_PTR next = holders == 2 ? 0 : value - 2;
 		if (InterlockedCompareExchangePointer(&lock->Ptr, (PVOID)next, (PVOID)value) == (PVOID)value) {
 			if (!next && (value & SRW_WAITING))
-				RtlWakeAddressAll(&lock->Ptr);
+				RavenRtlWakeAddressAll(&lock->Ptr);
 			return;
 		}
 	}
@@ -405,9 +405,9 @@ static void cv_wake(PRTL_CONDITION_VARIABLE variable, BOOL all)
 	if (!(next >> 32))
 		return;
 	if (all)
-		RtlWakeAddressAll(&variable->Ptr);
+		RavenRtlWakeAddressAll(&variable->Ptr);
 	else
-		RtlWakeAddressSingle(&variable->Ptr);
+		RavenRtlWakeAddressSingle(&variable->Ptr);
 }
 
 VOID WINAPI RavenWakeConditionVariable(PRTL_CONDITION_VARIABLE variable) { cv_wake(variable, FALSE); }
@@ -428,7 +428,7 @@ static NTSTATUS cv_sleep(PRTL_CONDITION_VARIABLE variable, PRTL_SRWLOCK lock, PR
 		RavenReleaseSRWLockExclusive(lock);
 	if (timeout)
 		limit = *timeout;
-	status = RtlWaitOnAddress(&variable->Ptr, &wakes, sizeof(wakes), timeout ? &limit : NULL);
+	status = RavenRtlWaitOnAddress(&variable->Ptr, &wakes, sizeof(wakes), timeout ? &limit : NULL);
 	InterlockedAdd64((volatile LONG64 *)&variable->Ptr, -CV_SLEEPER);
 	if (section)
 		RavenEnterCriticalSection(section);
@@ -484,7 +484,7 @@ NTSTATUS NTAPI RavenRtlSleepConditionVariableCS(PRTL_CONDITION_VARIABLE variable
 BOOL WINAPI RavenWaitOnAddress(volatile VOID *address, PVOID compare, SIZE_T size, DWORD milliseconds)
 {
 	LARGE_INTEGER timeout;
-	NTSTATUS status = RtlWaitOnAddress(address, compare, size, (PLARGE_INTEGER)cv_timeout(milliseconds, &timeout));
+	NTSTATUS status = RavenRtlWaitOnAddress(address, compare, size, (PLARGE_INTEGER)cv_timeout(milliseconds, &timeout));
 	if (status == STATUS_TIMEOUT) {
 		LAST_ERROR = ERROR_TIMEOUT;
 		return FALSE;
@@ -496,8 +496,8 @@ BOOL WINAPI RavenWaitOnAddress(volatile VOID *address, PVOID compare, SIZE_T siz
 	return TRUE;
 }
 
-VOID WINAPI RavenWakeByAddressSingle(PVOID address) { RtlWakeAddressSingle(address); }
-VOID WINAPI RavenWakeByAddressAll(PVOID address) { RtlWakeAddressAll(address); }
+VOID WINAPI RavenWakeByAddressSingle(PVOID address) { RavenRtlWakeAddressSingle(address); }
+VOID WINAPI RavenWakeByAddressAll(PVOID address) { RavenRtlWakeAddressAll(address); }
 
 /* ---- fibers: switching fibers only swaps registers and thread block fields, which the program's own thread does without the runtime.
    The current fiber is the thread block's FiberData (gs:0x20), whose first word is the fiber's parameter, as GetFiberData reads it.
