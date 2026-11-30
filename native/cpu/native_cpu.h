@@ -123,6 +123,9 @@ public:
 	uint64_t linux_side() const;
 	// Where the selector of Syscall User Dispatch of a task in the agent's hands lies in the guest, 0 for a task the agent does not hold.
 	uint64_t dispatch_selector(pid_t task) const;
+	// Writes the task's selector into the TEB of the thread it runs, where the Linux side reads it (see linux_side.h). False when the task
+	// has none: a guest whose tasks the runtime traces stops at every system call, Linux code's as well.
+	bool bind_linux_thread(uint64_t teb, pid_t task);
 	// The service thread's task, 0 before start_agent.
 	pid_t agent_task() const;
 	// How many of the runtime's system calls the service thread made in place of a stopped task.

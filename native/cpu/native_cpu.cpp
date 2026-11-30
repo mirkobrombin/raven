@@ -1,4 +1,5 @@
 #include "native_cpu.h"
+#include "cpu/linux_side.h"
 #include "agent.h"
 #include "agent_tasks.h"
 #include "served_queue.h"
@@ -1720,6 +1721,15 @@ uint64_t NativeProcess::dispatch_selector(pid_t task) const
 	return 0;
 }
 
+bool NativeProcess::bind_linux_thread(uint64_t teb, pid_t task)
+{
+	// One guest thread at a time runs on the guest's first task.
+	const uint64_t selector = linux_side() && teb ? dispatch_selector(task > 0 ? task : state->child->pid()) : 0;
+	if (selector)
+		write_memory(teb + RAVEN_TEB_LINUX_SELECTOR, std::span(reinterpret_cast<const uint8_t *>(&selector), sizeof selector));
+	return selector != 0;
+}
+
 pid_t NativeProcess::agent_task() const
 {
 	return state->agent_task;
@@ -2533,6 +2543,8 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 	// The task goes to the host thread that will serve it, which takes over its tracing.
 	if (parallel() && threaded_host() && !state->agent_holds)
 		hand_task(thread.task);
+	if (state->mode == NativeMode::x64)
+		bind_linux_thread(teb, thread.task);
 	return thread;
 }
 
