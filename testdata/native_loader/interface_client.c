@@ -11,6 +11,8 @@
    request has to fail the way Windows fails it. */
 typedef char mib_if_row_is_860_bytes[sizeof(MIB_IFROW) == 860 ? 1 : -1];
 typedef char mib_if_row2_is_1352_bytes[sizeof(MIB_IF_ROW2) == 1352 ? 1 : -1];
+typedef char unicast_row_is_80_bytes[sizeof(MIB_UNICASTIPADDRESS_ROW) == 80 ? 1 : -1];
+typedef char anycast_row_is_48_bytes[sizeof(MIB_ANYCASTIPADDRESS_ROW) == 48 ? 1 : -1];
 
 static int failure;
 
@@ -162,6 +164,34 @@ int raven_entry(void)
 	absent.InterfaceIndex = 0x7fffffffu;
 	expect(GetIfEntry2(&absent) == ERROR_FILE_NOT_FOUND, 50);
 	expect(GetIfTable2(NULL) == ERROR_INVALID_PARAMETER && GetIfEntry2(NULL) == ERROR_INVALID_PARAMETER, 51);
+
+	// The addresses of every interface, as Java's network library lists them: each on an interface the tables above know, settled
+	// (IpDadStatePreferred), with its prefix; the IPv4 loopback address is among them. The table of one family holds only that family,
+	// and the anycast table, which a host without anycast addresses has empty, still succeeds.
+	MIB_UNICASTIPADDRESS_TABLE *addresses = NULL;
+	expect(GetUnicastIpAddressTable(AF_UNSPEC, &addresses) == NO_ERROR && addresses && addresses->NumEntries > 0, 52);
+	int loopback = 0;
+	for (ULONG at = 0; addresses && at < addresses->NumEntries; ++at) {
+		const MIB_UNICASTIPADDRESS_ROW *row = &addresses->Table[at];
+		MIB_IF_ROW2 owner;
+		zero(&owner, sizeof owner);
+		owner.InterfaceLuid = row->InterfaceLuid;
+		expect(GetIfEntry2(&owner) == NO_ERROR && owner.InterfaceIndex == row->InterfaceIndex, 53);
+		expect(row->DadState == IpDadStatePreferred, 54);
+		expect(row->Address.si_family == AF_INET ? row->OnLinkPrefixLength <= 32 : row->Address.si_family == AF_INET6 && row->OnLinkPrefixLength <= 128, 55);
+		loopback |= row->Address.si_family == AF_INET && row->Address.Ipv4.sin_addr.s_addr == 0x0100007fu && row->OnLinkPrefixLength == 8;
+	}
+	expect(loopback, 56);
+	FreeMibTable(addresses);
+	addresses = NULL;
+	expect(GetUnicastIpAddressTable(AF_INET, &addresses) == NO_ERROR && addresses, 57);
+	for (ULONG at = 0; addresses && at < addresses->NumEntries; ++at)
+		expect(addresses->Table[at].Address.si_family == AF_INET, 58);
+	FreeMibTable(addresses);
+	MIB_ANYCASTIPADDRESS_TABLE *anycast = NULL;
+	expect(GetAnycastIpAddressTable(AF_UNSPEC, &anycast) == NO_ERROR && anycast, 59);
+	FreeMibTable(anycast);
+	expect(GetUnicastIpAddressTable(99, &addresses) == ERROR_INVALID_PARAMETER && GetUnicastIpAddressTable(AF_INET, NULL) == ERROR_INVALID_PARAMETER, 60);
 
 	LocalFree(table);
 	return failure;
