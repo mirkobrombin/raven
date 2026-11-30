@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <stdarg.h>
 
 // The Universal CRT entry points a larger program needs: file streams, descriptors, sorting, time formatting, math and jumps.
 typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; } Tm;
@@ -36,6 +37,53 @@ struct time_of_day { long long seconds; long nanoseconds; };
 extern int strcmp(const char *, const char *);
 extern char *_mktemp(char *);
 extern int *_errno(void);
+
+/* 64-bit integers to text in both widths, as Java's awt.dll converts them, and a wide formatted read from a stream. Returns 0, or the
+   number of the check that failed. */
+typedef int (__cdecl *wide_stream_scan)(unsigned long long, void *, const wchar_t *, void *, va_list);
+static int scan_wide_stream(wide_stream_scan scan, void *stream, const wchar_t *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	const int result = scan(0, stream, format, NULL, arguments);
+	va_end(arguments);
+	return result;
+}
+
+static int wide_integers(void)
+{
+	HMODULE crt = GetModuleHandleA("ucrtbase.dll");
+	wchar_t *(__cdecl *signed_wide)(long long, wchar_t *, int) = (void *)GetProcAddress(crt, "_i64tow");
+	wchar_t *(__cdecl *unsigned_wide)(unsigned long long, wchar_t *, int) = (void *)GetProcAddress(crt, "_ui64tow");
+	char *(__cdecl *signed_narrow)(long long, char *, int) = (void *)GetProcAddress(crt, "_i64toa");
+	char *(__cdecl *unsigned_narrow)(unsigned long long, char *, int) = (void *)GetProcAddress(crt, "_ui64toa");
+	wide_stream_scan scan = (wide_stream_scan)GetProcAddress(crt, "__stdio_common_vfwscanf");
+	if (!signed_wide || !unsigned_wide || !signed_narrow || !unsigned_narrow || !scan)
+		return 1;
+	wchar_t wide[72];
+	char narrow[72];
+	if (signed_wide(-9223372036854775807LL - 1, wide, 10) != wide || lstrcmpW(wide, L"-9223372036854775808"))
+		return 2;
+	if (unsigned_wide(0xffffffffffffffffULL, wide, 16) != wide || lstrcmpW(wide, L"ffffffffffffffff"))
+		return 3;
+	if (signed_narrow(-255, narrow, 16) != narrow || lstrcmpA(narrow, "ffffffffffffff01"))
+		return 4;
+	if (unsigned_narrow(1234567890123ULL, narrow, 10) != narrow || lstrcmpA(narrow, "1234567890123"))
+		return 5;
+	void *file = fopen("crt-scan.txt", "w");
+	if (!file || fwrite("42 seven\n", 1, 9, file) != 9 || fclose(file))
+		return 6;
+	file = fopen("crt-scan.txt", "r");
+	int number = 0;
+	wchar_t word[16] = {0};
+	const int read = file ? scan_wide_stream(scan, file, L"%d %15ls", &number, word) : -1;
+	if (file)
+		fclose(file);
+	remove("crt-scan.txt");
+	if (read != 2 || number != 42 || lstrcmpW(word, L"seven"))
+		return 7;
+	return 0;
+}
 
 static int temp_names(void)
 {
@@ -401,5 +449,7 @@ int raven_entry(void)
 		return 400 + (int)count;
 	if ((count = own_exit_functions()))
 		return 500 + (int)count;
+	if ((count = wide_integers()))
+		return 600 + (int)count;
 	return temp_names();
 }
