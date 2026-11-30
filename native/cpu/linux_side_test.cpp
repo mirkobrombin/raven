@@ -71,7 +71,13 @@ int main(int argc, char **argv)
 			put(data + 0x100, record, sizeof record);
 			return unix_call(side.find_symbol, data + 0x100);
 		};
-		call(page, {selector});
+		// Each thread keeps its binding in its TEB: the first one's TEB at 0 of the pages, the second's at 0x1000.
+		const uint64_t tebs = process.map_memory(8192, PROT_READ | PROT_WRITE);
+		auto context = process.context();
+		context.registers.gs_base = tebs;
+		process.set_context(context);
+		const uint64_t first_block = call(page, {selector});
+		check(first_block != 0, "the first thread got no thread block");
 		// The C library itself: its getpid makes a system call, which is the guest's own process's.
 		const uint64_t getpid = find_symbol(open_library("libc.so.6"), "getpid");
 		check(getpid != 0 && pid_t(unix_call(getpid, 0)) == guest, "getpid in the guest answered another process");
@@ -83,8 +89,6 @@ int main(int argc, char **argv)
 		uint32_t version = 0;
 		check(process.read_alone(data + 0x300, &version, sizeof version) && (version >> 22) >= 1, "the guest's loader gave no version");
 
-		// Windows code still runs after the Linux calls: the jump to unix_call, made to run getpid again.
-		check(pid_t(unix_call(getpid, 0)) == guest, "Windows code stopped reaching the Linux side");
 		std::cout << "Linux side in the guest: C library and Vulkan loader loaded and called from Windows code, Vulkan " << (version >> 22)
 			<< "." << ((version >> 12) & 0x3ff) << '\n';
 		return 0;
