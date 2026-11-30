@@ -346,6 +346,27 @@ void NativeObjects::release_reserved(uint64_t handle)
 
 std::atomic<int> shared_object_count{0};
 
+void KernelObject::hold_from_guest()
+{
+	guest_holds.fetch_add(1, std::memory_order_seq_cst);
+	if (auto *const events = GuestEvents::active())
+		events->pause_event(this);
+}
+
+void KernelObject::give_back_to_guest()
+{
+	if (guest_holds.fetch_sub(1, std::memory_order_acq_rel) != 1)
+		return;
+	offer_tried.store(false, std::memory_order_release);
+	if (auto *const events = GuestEvents::active())
+		events->resume_event(this, [this] { return guest_may_work(); });
+}
+
+bool KernelObject::offer_due() const
+{
+	return GuestEvents::active() && !offer_tried.load(std::memory_order_acquire) && guest_may_work();
+}
+
 void NativeObjects::offer_to_guest(uint64_t handle)
 {
 	auto *const events = GuestEvents::active();

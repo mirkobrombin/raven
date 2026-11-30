@@ -108,7 +108,7 @@ bool EventObject::describe(InheritedHandle &record) const
 		// first: a set it made on the object afterwards would be lost.
 		guest_gone.store(true, std::memory_order_seq_cst);
 		if (auto *const events = GuestEvents::active())
-			events->withdraw_event(this);
+			events->withdraw_event(static_cast<const KernelObject *>(this));
 		if (waits_object) {
 			uint32_t state = 0;
 			raven_waits_detach(kernel_waits(), std::exchange(waits_object, 0), &state, nullptr, nullptr);
@@ -216,27 +216,6 @@ uint32_t EventObject::table_object() const
 {
 	std::lock_guard lock(mutex);
 	return waits_object;
-}
-
-bool EventObject::guest_may_work() const
-{
-	return !guest_gone.load(std::memory_order_acquire) && !guest_holds.load(std::memory_order_acquire);
-}
-
-void EventObject::hold_from_guest()
-{
-	guest_holds.fetch_add(1, std::memory_order_seq_cst);
-	if (auto *const events = GuestEvents::active())
-		events->pause_event(this);
-}
-
-void EventObject::give_back_to_guest()
-{
-	if (guest_holds.fetch_sub(1, std::memory_order_acq_rel) != 1)
-		return;
-	offer_tried.store(false, std::memory_order_release);
-	if (auto *const events = GuestEvents::active())
-		events->resume_event(this, [this] { return guest_may_work(); });
 }
 
 void EventObject::pulse_other_processes()

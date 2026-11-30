@@ -58,6 +58,22 @@ public:
 	// (its place in the process's table of waits, memory it maps, its descriptor) answers to no state the turn guards.
 	virtual bool closes_beside() const { return false; }
 
+	// The guest works some objects itself, with its own ioctls on their ntsync objects (guest_events.h).
+	// Whether the guest may work the object itself: it never left the process's table and nothing holds it back. Atomics alone, so the
+	// guest events table may ask under its own lock.
+	bool guest_may_work() const
+	{
+		return !guest_gone.load(std::memory_order_acquire) && !guest_holds.load(std::memory_order_acquire);
+	}
+	// Holds the object back from the guest while the runtime looks at a wait for it by itself, and lets it go again.
+	void hold_from_guest();
+	void give_back_to_guest();
+	// Whether the object was offered to the guest already (NativeObjects::offer_to_guest): a call answered beside the turn, which cannot
+	// hand the guest a descriptor, leaves the first one to the turn, which offers it. An object held back meanwhile is offered again once
+	// let go (give_back_to_guest).
+	bool offer_due() const;
+	void offering() { offer_tried.store(true, std::memory_order_release); }
+
 	// What waits for the object to turn signaled runs the moment it does, before a waiter can take the state again: a wait completion
 	// packet tied to an ALPC port would otherwise miss a message received right after it came. Objects that call signaled_now when they
 	// turn signaled get that; the rest are looked at again after calls. A watcher returns true once it is done with. Runs under the turn.
@@ -70,8 +86,14 @@ public:
 		signal_watchers = std::move(watchers);
 	}
 
+protected:
+	// Set once the object left the process's table, where the guest's ioctls would no longer reach it.
+	mutable std::atomic<bool> guest_gone{false};
+
 private:
 	std::vector<std::function<bool()>> signal_watchers;
+	std::atomic<uint32_t> guest_holds{0};
+	std::atomic<bool> offer_tried{false};
 };
 
 class NativeObjects;

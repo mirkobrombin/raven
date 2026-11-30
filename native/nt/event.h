@@ -35,17 +35,6 @@ public:
 	bool pulse_table_waiters();
 	// The event in the process's table, or 0 once it is shared with other processes.
 	uint32_t table_object() const;
-	// Whether the guest may set and reset the event itself (guest_events.h): it was never shared and nothing holds it back. Atomics alone,
-	// so the guest events table may ask under its own lock.
-	bool guest_may_work() const;
-	// Holds the event back from the guest while the runtime looks at a wait for it by itself, and lets it go again.
-	void hold_from_guest();
-	void give_back_to_guest();
-	// Whether the event was offered to the guest already (NativeObjects::offer_to_guest): a set answered beside the turn, which cannot
-	// hand the guest a descriptor, leaves the first one to the turn, which offers it. An event held back meanwhile is offered again once
-	// let go (give_back_to_guest).
-	bool offer_due() const { return GuestEvents::active() && !offer_tried.load(std::memory_order_acquire) && guest_may_work(); }
-	void offering() { offer_tried.store(true, std::memory_order_release); }
 	std::atomic<uint32_t> *wait_word() const override;
 	// The inode of the memory the processes that share the event map, the same in each of them; 0 for an event not shared.
 	uint64_t shared_inode() const;
@@ -63,9 +52,6 @@ private:
 	mutable int descriptor = -1;
 	mutable Shared *shared = nullptr;
 	mutable uint32_t waits_object = 0;
-	std::atomic<uint32_t> guest_holds{0};
-	mutable std::atomic<bool> guest_gone{false};
-	std::atomic<bool> offer_tried{false};
 	bool is_set() const;
 	bool take(uint32_t thread);
 };
