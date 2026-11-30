@@ -891,9 +891,45 @@ void NativeThreads::serve()
 			std::fprintf(stderr, " in %s", api_in_progress);
 		if (thread->suspend_count)
 			std::fprintf(stderr, " suspended %d", thread->suspend_count);
-		std::fprintf(stderr, " rip %llx rsp %llx start %llx\n", (unsigned long long)thread->snapshot.context.registers.rip,
-			(unsigned long long)thread->snapshot.context.registers.rsp, (unsigned long long)thread->start);
+		std::fprintf(stderr, " rip %llx rsp %llx start %llx%s\n", (unsigned long long)thread->snapshot.context.registers.rip,
+			(unsigned long long)thread->snapshot.context.registers.rsp, (unsigned long long)thread->start,
+			task_place(thread->snapshot.task).c_str());
 	}
+}
+
+// Where a guest task stands as the kernel sees it: the call it is blocked in and the guest code that made it. A wait the guest makes
+// on its own, such as an ntsync ioctl, never reaches the runtime, so the thread's state cannot tell it.
+std::string NativeThreads::task_place(pid_t task) const
+{
+	if (task <= 0)
+		return {};
+	char path[64], text[256] = {};
+	std::snprintf(path, sizeof path, "/proc/%d/syscall", int(task));
+	const int file = ::open(path, O_RDONLY | O_CLOEXEC);
+	if (file < 0)
+		return {};
+	const auto length = ::read(file, text, sizeof text - 1);
+	::close(file);
+	if (length <= 0)
+		return {};
+	text[length] = 0;
+	long long number = 0;
+	unsigned long long arguments[6] = {}, sp = 0, pc = 0;
+	if (std::sscanf(text, "%lld %llx %llx %llx %llx %llx %llx %llx %llx", &number, &arguments[0], &arguments[1], &arguments[2],
+		&arguments[3], &arguments[4], &arguments[5], &sp, &pc) != 9)
+		return " task running";
+	char wchan[64] = {};
+	std::snprintf(path, sizeof path, "/proc/%d/wchan", int(task));
+	if (const int channel = ::open(path, O_RDONLY | O_CLOEXEC); channel >= 0) {
+		if (::read(channel, wchan, sizeof wchan - 1) < 0)
+			wchan[0] = 0;
+		::close(channel);
+	}
+	const std::string where = address_name ? address_name(pc) : std::string();
+	char place[256];
+	std::snprintf(place, sizeof place, " task syscall %lld (%llx %llx %llx) in %s at %s sp %llx", number, arguments[0], arguments[1],
+		arguments[2], wchan[0] ? wchan : "?", where.empty() ? "?" : where.c_str(), sp);
+	return place;
 }
 
 bool NativeThreads::yield()

@@ -3102,6 +3102,19 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	GuestAllocator allocator(memory, heap);
 	NativeThreads threads(process, environment, memory, &tls, deadline);
 	threads.set_runner(invoke);
+	threads.set_address_names([&modules](uint64_t address) {
+		for (const auto &[name, module] : modules.all()) {
+			const uint64_t base = module->loaded.base();
+			if (address >= base && address - base < module->image.image_size) {
+				char offset[24];
+				std::snprintf(offset, sizeof offset, "+%llx", (unsigned long long)(address - base));
+				return name + offset;
+			}
+		}
+		char raw[24];
+		std::snprintf(raw, sizeof raw, "%llx", (unsigned long long)address);
+		return std::string(raw);
+	});
 	threads.default_stack_reserve = entry.image.stack_reserve;
 	threads_ptr = &threads;
 	// Other processes ask for handles of this one and send theirs; the scheduler answers them.

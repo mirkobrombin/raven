@@ -178,6 +178,8 @@ public:
 	void set_notifier(std::function<void(uint32_t)> notify) { notifier = std::move(notify); }
 	// Called in a thread that is ending, before the libraries are told: the destructors of its fiber-local values.
 	void set_exit_hook(std::function<void()> hook) { exit_hook = std::move(hook); }
+	// Names a guest code address as module+offset for the thread dump (see serve).
+	void set_address_names(std::function<std::string(uint64_t)> name) { address_name = std::move(name); }
 	// Called with the id of each thread that ends, however it ends, once it is marked done: what the thread was answering for others
 	// (the messages sent to its windows) is given up.
 	void add_end_listener(std::function<void(uint32_t)> listener) { end_listeners.push_back(std::move(listener)); }
@@ -364,6 +366,8 @@ private:
 	std::function<NativeResult(uint64_t, std::span<const uint64_t>)> run;
 	std::function<void(uint32_t)> notifier;
 	std::function<void()> exit_hook;
+	std::function<std::string(uint64_t)> address_name;
+	std::string task_place(pid_t task) const;
 	std::vector<std::function<void(uint32_t)>> end_listeners;
 	std::function<void(uint64_t)> block_made, block_released;
 	std::function<void(std::chrono::milliseconds)> poll;
