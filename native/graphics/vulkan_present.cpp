@@ -58,6 +58,64 @@ int VulkanPresenter::take_descriptor(int number)
 {
 	return guest < 0 || number < 0 ? -1 : int(::syscall(SYS_pidfd_getfd, guest, number, 0));
 }
+
+// The runtime's device on the guest's GPU: the one physical device with the same device and driver, which can take its memory.
+bool VulkanPresenter::open_device(const raven_vulkan_swapchain &record)
+{
+	const bool xcb = windows.platform == HostPlatform::xcb;
+	const std::array<const char *, 2> extensions{VK_KHR_SURFACE_EXTENSION_NAME, xcb ? "VK_KHR_xcb_surface" : "VK_KHR_wayland_surface"};
+	const VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO, nullptr, "raven", 1, "raven", 1, VK_API_VERSION_1_1};
+	const VkInstanceCreateInfo made{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, nullptr, 0, &application, 0, nullptr, uint32_t(extensions.size()),
+		extensions.data()};
+	if (vkCreateInstance(&made, nullptr, &instance) != VK_SUCCESS) {
+		instance = VK_NULL_HANDLE;
+		return false;
+	}
+	uint32_t count = 0;
+	vkEnumeratePhysicalDevices(instance, &count, nullptr);
+	std::vector<VkPhysicalDevice> all(count);
+	vkEnumeratePhysicalDevices(instance, &count, all.data());
+	for (const auto candidate : all) {
+		VkPhysicalDeviceIDProperties ids{};
+		ids.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+		VkPhysicalDeviceProperties2 properties{};
+		properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		properties.pNext = &ids;
+		vkGetPhysicalDeviceProperties2(candidate, &properties);
+		if (!std::memcmp(ids.deviceUUID, record.device_uuid, VK_UUID_SIZE) && !std::memcmp(ids.driverUUID, record.driver_uuid, VK_UUID_SIZE))
+			physical = candidate;
+	}
+	if (!physical)
+		return false;
+	std::memcpy(device_uuid, record.device_uuid, sizeof device_uuid);
+	std::memcpy(driver_uuid, record.driver_uuid, sizeof driver_uuid);
+	vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+	std::vector<VkQueueFamilyProperties> families(count);
+	vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
+	for (family = 0; family < count && !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT); ++family) {
+	}
+	if (family == count)
+		return false;
+	vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr);
+	std::vector<VkExtensionProperties> offered(count);
+	vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, offered.data());
+	std::vector<const char *> wanted{VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+	for (const auto &extension : offered)
+		if (!std::strcmp(extension.extensionName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME))
+			wanted.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+	const float priority = 1;
+	const VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, family, 1, &priority};
+	const VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, nullptr, 0, 1, &queue_info, 0, nullptr, uint32_t(wanted.size()),
+		wanted.data(), nullptr};
+	if (vkCreateDevice(physical, &device_info, nullptr, &device) != VK_SUCCESS) {
+		device = VK_NULL_HANDLE;
+		return false;
+	}
+	vkGetDeviceQueue(device, family, 0, &queue);
+	import_semaphore = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(vkGetDeviceProcAddr(device, "vkImportSemaphoreFdKHR"));
+	return true;
+}
+
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.
