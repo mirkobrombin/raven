@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 struct raven_vulkan_swapchain;
@@ -46,6 +47,7 @@ private:
 	bool open_readback(Shown &shown);
 	static size_t ring_size();
 	uint64_t attach_ring(Shown &shown);
+	void serve();
 	bool open_device(const raven_vulkan_swapchain &record);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
@@ -67,11 +69,13 @@ private:
 	std::map<uint64_t, std::unique_ptr<Shown>> shown;
 	uint64_t next = 1;
 	// The memory the swap chains' present queues share with the guest: the bell, then one queue a swap chain; the guest's address of it,
-	// and which places serve a swap chain.
+	// and the thread that shows what the queues hold.
 	static constexpr size_t rings = 64, ring_offset = 64;
 	uint8_t *ring_memory = nullptr;
 	uint64_t ring_guest = 0;
 	std::array<bool, rings> ring_used{};
+	std::thread presenting;
+	bool closing = false;
 };
 
 }

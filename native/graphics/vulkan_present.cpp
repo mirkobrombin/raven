@@ -5,8 +5,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <climits>
 #include <cstddef>
 #include <cstring>
+#include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -63,6 +66,15 @@ VulkanPresenter::VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSo
 
 VulkanPresenter::~VulkanPresenter()
 {
+	if (presenting.joinable()) {
+		{
+			const std::lock_guard hold(lock);
+			closing = true;
+		}
+		std::atomic_ref(*reinterpret_cast<uint32_t *>(ring_memory)).fetch_add(1, std::memory_order_release);
+		::syscall(SYS_futex, ring_memory, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+		presenting.join();
+	}
 	if (ring_memory)
 		::munmap(ring_memory, ring_size());
 	if (device)
@@ -530,6 +542,7 @@ uint64_t VulkanPresenter::attach_ring(Shown &item)
 		}
 		ring_memory = static_cast<uint8_t *>(mapped);
 		ring_guest = guest_address;
+		presenting = std::thread([this] { serve(); });
 	}
 	const auto unused = std::find(ring_used.begin(), ring_used.end(), false);
 	if (unused == ring_used.end())
@@ -541,6 +554,56 @@ uint64_t VulkanPresenter::attach_ring(Shown &item)
 	for (auto &entry : item.ring->entries)
 		entry.fd = -1;
 	return ring_guest + ring_offset + item.ring_index * sizeof(raven_vulkan_ring);
+}
+
+// Raises what a present queue counts as free, waking the library where it waits for an image.
+static void release_presents(raven_vulkan_ring &ring, uint32_t presents)
+{
+	std::atomic_ref free(ring.free);
+	if (int32_t(presents - free.load(std::memory_order_relaxed)) <= 0)
+		return;
+	free.store(presents, std::memory_order_release);
+	::syscall(SYS_futex, &ring.free, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+}
+
+// The presenting thread: shows each present the queues hold, in order. A present returns once the blit of the one before the last is
+// done, so all but the last two presents' images are free after it; once no queue holds more, it waits for the blits and frees them all.
+void VulkanPresenter::serve()
+{
+	auto *const bell = reinterpret_cast<uint32_t *>(ring_memory);
+	for (;;) {
+		const uint32_t rung = std::atomic_ref(*bell).load(std::memory_order_acquire);
+		bool worked = false;
+		{
+			const std::lock_guard hold(lock);
+			if (closing)
+				return;
+			for (auto &[number, item] : shown) {
+				auto *const ring = item->ring;
+				if (!ring)
+					continue;
+				std::atomic_ref taken(ring->taken);
+				for (uint32_t done = taken.load(std::memory_order_relaxed); done != std::atomic_ref(ring->queued).load(std::memory_order_acquire);
+					done = taken.load(std::memory_order_relaxed)) {
+					const auto &entry = ring->entries[done % RAVEN_VULKAN_RING_ENTRIES];
+					const VkResult result = entry.image < item->images.size() ? present(*item, entry.image, entry.fd) : VK_ERROR_SURFACE_LOST_KHR;
+					if (result != VK_SUCCESS)
+						std::atomic_ref(ring->result).store(result, std::memory_order_release);
+					taken.store(done + 1, std::memory_order_release);
+					release_presents(*ring, done + 1 >= 2 ? done - 1 : 0);
+					worked = true;
+				}
+			}
+			if (!worked)
+				for (auto &[number, item] : shown)
+					if (item->ring && item->ring->free != item->ring->taken) {
+						settle(*item);
+						release_presents(*item->ring, item->ring->taken);
+					}
+		}
+		if (!worked)
+			::syscall(SYS_futex, bell, FUTEX_WAIT, rung, nullptr, nullptr, 0);
+	}
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.
