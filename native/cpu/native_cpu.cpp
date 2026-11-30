@@ -1705,7 +1705,7 @@ uint64_t NativeProcess::linux_side() const
 uint64_t NativeProcess::dispatch_selector(pid_t task) const
 {
 	for (const auto &slot : state->agent_slots)
-		if (slot.task == task)
+		if (task > 0 && slot.task == task)
 			return slot.room.block_guest + agent::dispatch_selector * 8;
 	return 0;
 }
@@ -2511,6 +2511,8 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 		thread.context.registers.fs_base = teb;
 	} else {
 		thread.context.registers.gs_base = teb;
+		// The first thread's FS may hold its C library's thread block, which is not the new thread's (see bootstrap_linux.c).
+		thread.context.registers.fs_base = 0;
 	}
 	thread.stack_top = stack_top;
 	if (parallel() && state->served_handler)

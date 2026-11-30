@@ -1,11 +1,14 @@
 // The guest with the host's C library: the dynamic loader has set it up before main reaches the runtime's gate, so Linux libraries
 // such as the Vulkan loader can live in the process beside the Windows code.
 //
-// A thread that calls Linux code borrows a thread block of the C library: unix_call loads it into FS for the call, which Windows code
-// on x86-64 never uses, and lets the thread's system calls through until the Linux function returns.
+// Each thread of the guest is a task of its own, which the runtime starts and ends, not a thread of the C library. A thread that calls
+// Linux code borrows the thread block of a C library thread made for it, which stays parked meanwhile: unix_call loads it into FS for
+// the call, which Windows code on x86-64 never uses, and lets the thread's system calls through until the Linux function returns.
 // Built without stack protection: until a thread block is loaded, FS holds nothing the code may read.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <linux/futex.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <sys/auxv.h>
 #include <sys/syscall.h>
@@ -57,8 +60,57 @@ static void set_thread_pointer(uint64_t value)
 		raw_syscall(SYS_arch_prctl, ARCH_SET_FS, (long)value, 0);
 }
 
+// A request for a thread block: the factory thread takes it from the list, and the parked thread made for it answers.
+struct block_request {
+	struct block_request *next;
+	uint32_t answered;
+	uint64_t thread_pointer;
+};
+
+static struct block_request *requests;
+static uint32_t factory_bell;
+
+static void *parked(void *argument)
+{
+	struct block_request *const request = argument;
+	static __thread uint32_t released;
+	__atomic_store_n(&request->thread_pointer, thread_pointer(), __ATOMIC_RELAXED);
+	__atomic_store_n(&request->answered, 1, __ATOMIC_RELEASE);
+	raw_syscall(SYS_futex, (long)&request->answered, FUTEX_WAKE_PRIVATE, 1);
+	while (!__atomic_load_n(&released, __ATOMIC_ACQUIRE))
+		raw_syscall(SYS_futex, (long)&released, FUTEX_WAIT_PRIVATE, 0);
+	return 0;
+}
+
+static void *factory(void *unused)
+{
+	(void)unused;
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	pthread_attr_setstacksize(&attributes, 65536);
+	for (;;) {
+		const uint32_t bell = __atomic_load_n(&factory_bell, __ATOMIC_ACQUIRE);
+		struct block_request *taken = __atomic_exchange_n(&requests, 0, __ATOMIC_ACQUIRE);
+		if (!taken) {
+			raw_syscall(SYS_futex, (long)&factory_bell, FUTEX_WAIT_PRIVATE, bell);
+			continue;
+		}
+		while (taken) {
+			struct block_request *const next = taken->next;
+			pthread_t thread;
+			if (pthread_create(&thread, &attributes, parked, taken) != 0) {
+				__atomic_store_n(&taken->answered, 1, __ATOMIC_RELEASE);
+				raw_syscall(SYS_futex, (long)&taken->answered, FUTEX_WAKE_PRIVATE, 1);
+			}
+			taken = next;
+		}
+	}
+	return 0;
+}
+
 // Gives the calling thread its selector and a thread block of its own, which the TEB keeps (see linux_side.h). The first thread
-// already has the block the C library gave it. Returns the thread block, 0 when the thread has none.
+// already has the block the C library gave it. Returns the thread block, 0 when none could be made.
 __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 {
 	set_teb_word(RAVEN_TEB_LINUX_SELECTOR, (uint64_t)(uintptr_t)selector);
@@ -67,6 +119,17 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 	const uint8_t previous = *selector;
 	*selector = 0;
 	uint64_t block = thread_pointer();
+	if (!block) {
+		struct block_request request = {0};
+		request.next = __atomic_load_n(&requests, __ATOMIC_RELAXED);
+		while (!__atomic_compare_exchange_n(&requests, &request.next, &request, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+		}
+		__atomic_add_fetch(&factory_bell, 1, __ATOMIC_RELEASE);
+		raw_syscall(SYS_futex, (long)&factory_bell, FUTEX_WAKE_PRIVATE, 1);
+		while (!__atomic_load_n(&request.answered, __ATOMIC_ACQUIRE))
+			raw_syscall(SYS_futex, (long)&request.answered, FUTEX_WAIT_PRIVATE, 0);
+		block = __atomic_load_n(&request.thread_pointer, __ATOMIC_RELAXED);
+	}
 	*selector = previous;
 	set_teb_word(RAVEN_TEB_LINUX_THREAD, block);
 	return block;
@@ -112,6 +175,9 @@ static const struct raven_linux_side side = {
 int main(void)
 {
 	fsgsbase = (getauxval(AT_HWCAP2) & HWCAP2_FSGSBASE) != 0;
+	pthread_t thread;
+	if (pthread_create(&thread, 0, factory, 0) != 0)
+		return 1;
 	// The runtime reads the table from RDI where the guest first stops.
 	__asm__ volatile("mov %0, %%rdi\n\tjmp raven_gate" : : "r"(&side) : "rdi", "memory");
 	__builtin_unreachable();
