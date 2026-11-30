@@ -213,6 +213,7 @@
         "native/guest/raven-oleaut32/usrmarshal.c",
         "native/guest/raven-oleaut32/variant.c",
         "native/guest/raven-rtl/README.md",
+        "native/guest/raven-rtl/address_map.c",
         "native/guest/raven-rtl/heap.c",
         "native/guest/raven-rtl/kernel.c",
         "native/guest/raven-rtl/memory.c",

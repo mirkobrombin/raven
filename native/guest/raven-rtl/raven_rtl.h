@@ -45,6 +45,15 @@ SIZE_T NTAPI RtlSizeHeap(PVOID handle, ULONG flags, PVOID block);
 PVOID NTAPI RtlDestroyHeap(PVOID handle);
 PVOID NTAPI RtlCreateHeap(ULONG flags, PVOID base, SIZE_T reserve, SIZE_T commit, PVOID lock, PRTL_HEAP_PARAMETERS parameters);
 
+/* A map from block addresses to addresses (address_map.c). */
+typedef struct address_slot { ULONG_PTR key, value; } address_slot;
+typedef struct address_map { address_slot *slots; ULONG capacity, used, live; } address_map;
+
+address_slot *address_map_find(const address_map *map, ULONG_PTR key);
+/* FALSE when the map cannot grow; an entry already there keeps its value unless replace is set. */
+BOOLEAN address_map_put(address_map *map, ULONG_PTR key, ULONG_PTR value, BOOLEAN replace);
+void address_map_drop(address_map *map, ULONG_PTR key);
+
 /* The generic table types, as the Windows DDK documents them. */
 typedef struct _RTL_BALANCED_LINKS {
 	struct _RTL_BALANCED_LINKS *Parent, *LeftChild, *RightChild;
