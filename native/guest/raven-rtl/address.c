@@ -4,9 +4,15 @@
  */
 #include "raven_rtl.h"
 
-/* Waits on an address, which the runtime serves: a waiter wakes when another thread calls a wake on the address. A thread that has a
- * task of its own can make Linux system calls through its selector of Syscall User Dispatch, whose address the runtime writes in its
- * TEB (see linux_side.h); waiters on an address are listed by bucket. */
+/* Waits on an address, run in the guest as Windows runs them in user mode: a thread that waits enters a list of the address's bucket
+ * with a word of its own on its stack and sleeps on that word, and a wake takes waiters off the list, in the order they came, and wakes
+ * their words. A value that changes without a wake wakes nobody, as on Windows.
+ *
+ * A thread sleeps with the kernel's futex, which it reaches through its selector of Syscall User Dispatch: the runtime writes its
+ * address in the TEB of every thread that has a task of its own the agent holds (see linux_side.h). A thread without one, as in a
+ * process whose threads take turns on one task, waits and wakes through the runtime instead. Such threads either are all of the
+ * process's or come before the agent holds any, so a waiter of the runtime only has to be found by wakes, which ask the runtime as well
+ * while one waits there. */
 
 #define TEB_SELECTOR (*(volatile UCHAR *volatile *)((PUCHAR)NtCurrentTeb() + 0x308))
 
@@ -85,12 +91,68 @@ NTSTATUS NTAPI RavenRtlWaitOnAddress(volatile VOID *address, PVOID compare, SIZE
 	return status;
 }
 
+/* Wakes the first waiter on the address, or every one: each is marked under the list's lock, so it cannot leave meanwhile, and its word
+ * is woken after; a word whose waiter has gone on already wakes nobody who would not look at its own word again. */
+static void wake(PVOID address, BOOLEAN all)
+{
+	volatile UCHAR *const selector = TEB_SELECTOR;
+	if (!selector) {
+		if (all)
+			RavenRuntimeWakeAddressAll(address);
+		else
+			RavenRuntimeWakeAddressSingle(address);
+		return;
+	}
+	struct bucket *const bucket = bucket_of(address);
+	volatile LONG *words[64];
+	ULONG count = 0;
+	BOOLEAN more;
+	do {
+		struct waiter **link = &bucket->first, *previous = NULL;
+		more = FALSE;
+		bucket_lock(bucket, selector);
+		while (*link) {
+			struct waiter *const waiter = *link;
+			if (waiter->address != address) {
+				previous = waiter;
+				link = &waiter->next;
+				continue;
+			}
+			if (count == sizeof words / sizeof *words) {
+				more = TRUE;
+				break;
+			}
+			*link = waiter->next;
+			if (bucket->last == waiter)
+				bucket->last = previous;
+			words[count++] = &waiter->woken;
+			__atomic_store_n(&waiter->woken, 1, __ATOMIC_RELEASE);
+			if (!all)
+				break;
+		}
+		bucket_unlock(bucket);
+		for (ULONG index = 0; index < count; ++index)
+			linux_call(selector, LINUX_FUTEX, (LONG_PTR)words[index], FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
+		if (!all && count)
+			return;
+		count = 0;
+	} while (more);
+	/* The waker changed the value before it woke; a waiter of the runtime counted after this read compares the new value. */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&runtime_waiters, __ATOMIC_SEQ_CST)) {
+		if (all)
+			RavenRuntimeWakeAddressAll(address);
+		else
+			RavenRuntimeWakeAddressSingle(address);
+	}
+}
+
 VOID NTAPI RavenRtlWakeAddressSingle(PVOID address)
 {
-	RavenRuntimeWakeAddressSingle(address);
+	wake(address, FALSE);
 }
 
 VOID NTAPI RavenRtlWakeAddressAll(PVOID address)
 {
-	RavenRuntimeWakeAddressAll(address);
+	wake(address, TRUE);
 }
