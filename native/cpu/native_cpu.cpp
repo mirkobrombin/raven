@@ -156,6 +156,9 @@ public:
 	// The process the child serves, whose bound host threads take their own task.
 	uint64_t owner = 0;
 	uint64_t gate = 0, batch_gate = 0;
+	// The guest with the host's C library (bootstrap_linux.c): its table of functions, and the thread pointer its C library gave the
+	// first task. Both 0 for the guest without one.
+	uint64_t linux_side = 0, linux_thread_pointer = 0;
 	// `served` is polled while the guest runs: calls the guest makes without stopping are answered there.
 	int wait(const std::function<bool()> *served = nullptr);
 	uint64_t syscall(uint64_t number, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0,
@@ -285,6 +288,8 @@ NativeChild::NativeChild(std::span<const int> image_fds, const std::string &boot
 		user_regs_struct registers{};
 		trace(PTRACE_GETREGS, pid(), &registers);
 		gate = registers.rip - 1;
+		linux_side = registers.rdi;
+		linux_thread_pointer = linux_side ? registers.fs_base : 0;
 		errno = 0;
 		const long code = agent::request(PTRACE_PEEKTEXT, pid(), reinterpret_cast<void *>(gate), nullptr);
 		if ((code == -1 && errno != 0) || (static_cast<uint64_t>(code) & 0xffffffff) != 0xcc050fcc)
@@ -1058,7 +1063,9 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 	trace(PTRACE_GETREGS, child.pid(), &registers);
 	registers.rax = registers.rbx = registers.rcx = registers.rdx = registers.rsi = registers.rdi = registers.rbp = 0;
 	registers.r8 = registers.r9 = registers.r10 = registers.r11 = registers.r12 = registers.r13 = registers.r14 = registers.r15 = 0;
-	registers.fs_base = registers.gs_base = 0;
+	// The C library of a guest that has one keeps its thread pointer: Windows code on x86-64 never uses FS.
+	registers.fs_base = child.linux_thread_pointer;
+	registers.gs_base = 0;
 	registers.orig_rax = uint64_t(-1);
 	registers.eflags = 0x202;
 	trace(PTRACE_SETREGS, child.pid(), &registers);
@@ -1688,6 +1695,19 @@ void NativeProcess::hand_to_agent()
 		throw std::runtime_error("the task did not reach the agent");
 	}
 	trace(PTRACE_SETREGS, task, &held);
+}
+
+uint64_t NativeProcess::linux_side() const
+{
+	return state->child->linux_side;
+}
+
+uint64_t NativeProcess::dispatch_selector(pid_t task) const
+{
+	for (const auto &slot : state->agent_slots)
+		if (slot.task == task)
+			return slot.room.block_guest + agent::dispatch_selector * 8;
+	return 0;
 }
 
 pid_t NativeProcess::agent_task() const

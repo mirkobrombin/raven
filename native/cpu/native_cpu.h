@@ -115,6 +115,10 @@ public:
 	void hand_to_agent();
 	// Starts a guest thread in the agent's hands, with its stack top: it waits, held, for the context the runtime gives it.
 	pid_t agent_thread(uint64_t stack_top);
+	// The table of the Linux side of a guest born with the host's C library (see linux_side.h), 0 for the guest without one.
+	uint64_t linux_side() const;
+	// Where the selector of Syscall User Dispatch of a task in the agent's hands lies in the guest, 0 for a task the agent does not hold.
+	uint64_t dispatch_selector(pid_t task) const;
 	// The service thread's task, 0 before start_agent.
 	pid_t agent_task() const;
 	// How many of the runtime's system calls the service thread made in place of a stopped task.
