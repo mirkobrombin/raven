@@ -73,4 +73,47 @@ std::vector<uint8_t> mib_if_row(const HostInterface &interface)
 	return row;
 }
 
+std::vector<uint8_t> mib_if_row2(const HostInterface &interface)
+{
+	std::vector<uint8_t> row(mib_if_row2_size, 0);
+	const auto put32 = [&](size_t at, uint32_t value) { std::memcpy(row.data() + at, &value, 4); };
+	const auto put64 = [&](size_t at, uint64_t value) { std::memcpy(row.data() + at, &value, 8); };
+	const bool loopback = interface.type == if_type_loopback;
+	put64(0, interface_luid(interface.type, interface.index));
+	put32(8, interface.index);
+	// The GUID GetAdaptersAddresses names the adapter by, {00000000-0000-0000-0000-<index in 12 hex digits>}: the index in the last six
+	// bytes, most significant first.
+	for (size_t byte = 0; byte < 6; ++byte)
+		row[22 + byte] = uint8_t(uint64_t(interface.index) >> (8 * (5 - byte)));
+	// The alias and the description are the host's name for the interface.
+	const size_t name = std::min<size_t>(interface.name.size(), 256);
+	for (size_t at = 0; at < name; ++at) {
+		row[28 + at * 2] = uint8_t(interface.name[at]);
+		row[542 + at * 2] = uint8_t(interface.name[at]);
+	}
+	const uint32_t hardware = std::min<uint32_t>(interface.hardware_length, 8);
+	put32(1056, hardware);
+	std::memcpy(row.data() + 1060, interface.hardware, hardware);
+	std::memcpy(row.data() + 1092, interface.hardware, hardware);
+	put32(1124, interface.mtu);
+	put32(1128, interface.type);
+	// No tunnel; the medium is 802.3 or the loopback one (NdisMediumLoopback), the physical medium native 802.11 for a wireless card.
+	put32(1136, loopback ? 11 : 0);
+	put32(1140, interface.type == if_type_wireless ? 9 : loopback ? 0 : 14);
+	// A loopback interface has loopback access, any other broadcast access; both send and receive.
+	put32(1144, loopback ? 1 : 2);
+	// A real card is a hardware interface with a connector.
+	row[1152] = loopback ? 0 : 0x05;
+	// The operational and the media state follow the interface: up and connected while it carries traffic. It is enabled, and a
+	// dedicated connection.
+	put32(1156, interface.status == 1 ? 1 : 2);
+	put32(1160, 1);
+	put32(1164, interface.status == 1 ? 1 : 2);
+	put32(1184, 1);
+	const uint64_t speed = loopback ? 10000000 : 1000000000;
+	put64(1192, speed);
+	put64(1200, speed);
+	return row;
+}
+
 }

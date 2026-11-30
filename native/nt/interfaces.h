@@ -30,4 +30,12 @@ inline constexpr size_t mib_if_row_size = 860;
 // freshly started interface reports.
 std::vector<uint8_t> mib_if_row(const HostInterface &interface);
 
+// Bytes of a MIB_IF_ROW2, the record GetIfTable2 and GetIfEntry2 give: the LUID, index and GUID, alias and description of 257 characters
+// each, the addresses, the kinds and states, and the 64-bit speeds and counters. Its layout is the same for both pointer widths.
+inline constexpr size_t mib_if_row2_size = 1352;
+
+// A MIB_IF_ROW2 of an interface: the same interface mib_if_row describes, by the LUID and GUID the other calls give it. The counters stay
+// zero.
+std::vector<uint8_t> mib_if_row2(const HostInterface &interface);
+
 }
