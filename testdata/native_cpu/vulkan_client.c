@@ -882,9 +882,10 @@ unsigned int raven_entry(void)
 			vkDestroyInstance(second, 0);
 		}
 		{
-			VkExtensionProperties device_extensions[128];
-			uint32_t device_total = 0, device_capacity = 128;
-			if (vkEnumerateDeviceExtensionProperties(devices[0], 0, &device_total, 0) != VK_SUCCESS || device_total > 128)
+			/* A driver's own list, as a program running its calls in its own process sees it, can pass 180. */
+			VkExtensionProperties device_extensions[256];
+			uint32_t device_total = 0, device_capacity = 256;
+			if (vkEnumerateDeviceExtensionProperties(devices[0], 0, &device_total, 0) != VK_SUCCESS || device_total > 256)
 				return 134;
 			device_extension_count = device_total;
 			if (device_total && vkEnumerateDeviceExtensionProperties(devices[0], 0, &device_capacity, device_extensions) != VK_SUCCESS)
