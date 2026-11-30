@@ -87,6 +87,9 @@ extern "C" const uint8_t raven_prelude_semaphore_release[], raven_prelude_semaph
 	raven_prelude_semaphore_release_opened[], raven_prelude_semaphore_release_saved[], raven_prelude_semaphore_release_called[],
 	raven_prelude_semaphore_release_returned[], raven_prelude_semaphore_release_closed[], raven_prelude_semaphore_release_left[],
 	raven_prelude_semaphore_release_end[];
+extern "C" const uint8_t raven_prelude_wait_single[], raven_prelude_wait_single_restart[], raven_prelude_wait_single_opened[],
+	raven_prelude_wait_single_saved[], raven_prelude_wait_single_called[], raven_prelude_wait_single_returned[],
+	raven_prelude_wait_single_closed[], raven_prelude_wait_single_left[], raven_prelude_wait_single_end[];
 
 namespace raven {
 

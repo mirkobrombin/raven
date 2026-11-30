@@ -3984,4 +3984,89 @@ raven_prelude_semaphore_release_left:
 	.long 0
 raven_prelude_semaphore_release_end:
 
+/* WaitForSingleObject of an event or semaphore the runtime lets the guest work, in the same table and window: NTSYNC_IOC_WAIT_ANY,
+ * _IOWR('N', 0x82, struct ntsync_wait_args), on the table's device for the object and the table's alert, for a handle its slot marks
+ * as one that may be waited for (bit 62). The wait is owned by the thread's id, as the kernel requires (only a mutex's ownership uses
+ * it, and the guest works none), and its arguments are in the thread block past the words of linux_side.h (GdiTebBatch, which no GDI
+ * of the runtime uses). The kernel takes the object as Windows does, for ever or at once. A wait the alert ended, or that the runtime
+ * stopped asleep and moved out of the window, one the kernel refuses and one for another time go to the runtime with the caller's
+ * registers. */
+	.global raven_prelude_wait_single, raven_prelude_wait_single_restart, raven_prelude_wait_single_opened
+	.global raven_prelude_wait_single_saved, raven_prelude_wait_single_called, raven_prelude_wait_single_returned
+	.global raven_prelude_wait_single_closed, raven_prelude_wait_single_left, raven_prelude_wait_single_end
+raven_prelude_wait_single:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je 9f
+	cmp dword ptr [r10 + 24], 0
+	jl 9f
+	mov dword ptr [rsp + 8], edx
+	mov rax, -1
+	cmp edx, -1
+	je 1f
+	xor eax, eax
+	test edx, edx
+	jne 9f
+1:	mov r11, qword ptr gs:0x30
+	mov qword ptr [r11 + 0x310], rax
+raven_prelude_wait_single_restart:
+	mov eax, ecx
+	shr eax, 2
+	and eax, 0xfff
+	shl eax, 4
+	lea r8, [r10 + rax + 0x40]
+	lock inc dword ptr [r8 + 12]
+raven_prelude_wait_single_opened:
+	mov r11, rcx
+	bts r11, 62
+	cmp r11, qword ptr [r8]
+	jne raven_prelude_wait_single_left
+	cmp qword ptr [r10], 0
+	jne raven_prelude_wait_single_left
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+raven_prelude_wait_single_saved:
+	mov r9, rcx
+	mov r11, qword ptr gs:0x30
+	mov eax, dword ptr [r8 + 8]
+	mov dword ptr [r11 + 0x338], eax
+	lea rax, [r11 + 0x338]
+	mov qword ptr [r11 + 0x318], rax
+	mov qword ptr [r11 + 0x320], 1
+	mov eax, dword ptr gs:0x48
+	shl rax, 32
+	mov qword ptr [r11 + 0x328], rax
+	mov eax, dword ptr [r10 + 28]
+	mov qword ptr [r11 + 0x330], rax
+	mov edi, dword ptr [r10 + 24]
+	mov esi, 0xc0284e82
+	lea rdx, [r11 + 0x310]
+	mov eax, 16
+raven_prelude_wait_single_called:
+	call qword ptr [r10 + 16]
+raven_prelude_wait_single_returned:
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	lock dec dword ptr [r8 + 12]
+raven_prelude_wait_single_closed:
+	mov rcx, r9
+	cmp rax, -110
+	je 2f
+	test rax, rax
+	jne 8f
+	mov r11, qword ptr gs:0x30
+	cmp dword ptr [r11 + 0x324], 0
+	jne 8f
+	lock inc qword ptr [r10 + 8]
+	xor eax, eax
+	ret
+2:	mov eax, 0x102
+	ret
+raven_prelude_wait_single_left:
+	lock dec dword ptr [r8 + 12]
+8:	mov edx, dword ptr [rsp + 8]
+9:	.byte 0xe9
+	.long 0
+raven_prelude_wait_single_end:
+
 	.section .note.GNU-stack, "", @progbits
