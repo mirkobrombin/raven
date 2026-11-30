@@ -50,6 +50,13 @@ static long raw_syscall6(long number, long a1, long a2, long a3, long a4, long a
 	return result;
 }
 
+// A wait names its timeout, none: the kernel reads it from R10, which raw_syscall leaves as it was, and whatever was there made each
+// wait end at once, so a parked thread spun in the kernel.
+static long futex(uint32_t *word, int operation, uint32_t value)
+{
+	return raw_syscall6(SYS_futex, (long)word, operation, value, 0, 0, 0);
+}
+
 static uint64_t thread_pointer(void)
 {
 	uint64_t value = 0;
@@ -85,9 +92,9 @@ static void *parked(void *argument)
 	static __thread uint32_t released;
 	__atomic_store_n(&request->thread_pointer, thread_pointer(), __ATOMIC_RELAXED);
 	__atomic_store_n(&request->answered, 1, __ATOMIC_RELEASE);
-	raw_syscall(SYS_futex, (long)&request->answered, FUTEX_WAKE_PRIVATE, 1);
+	futex(&request->answered, FUTEX_WAKE_PRIVATE, 1);
 	while (!__atomic_load_n(&released, __ATOMIC_ACQUIRE))
-		raw_syscall(SYS_futex, (long)&released, FUTEX_WAIT_PRIVATE, 0);
+		futex(&released, FUTEX_WAIT_PRIVATE, 0);
 	return 0;
 }
 
@@ -102,7 +109,7 @@ static void *factory(void *unused)
 		const uint32_t bell = __atomic_load_n(&factory_bell, __ATOMIC_ACQUIRE);
 		struct block_request *taken = __atomic_exchange_n(&requests, 0, __ATOMIC_ACQUIRE);
 		if (!taken) {
-			raw_syscall(SYS_futex, (long)&factory_bell, FUTEX_WAIT_PRIVATE, bell);
+			futex(&factory_bell, FUTEX_WAIT_PRIVATE, bell);
 			continue;
 		}
 		while (taken) {
@@ -110,7 +117,7 @@ static void *factory(void *unused)
 			pthread_t thread;
 			if (pthread_create(&thread, &attributes, parked, taken) != 0) {
 				__atomic_store_n(&taken->answered, 1, __ATOMIC_RELEASE);
-				raw_syscall(SYS_futex, (long)&taken->answered, FUTEX_WAKE_PRIVATE, 1);
+				futex(&taken->answered, FUTEX_WAKE_PRIVATE, 1);
 			}
 			taken = next;
 		}
@@ -138,9 +145,9 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 		while (!__atomic_compare_exchange_n(&requests, &request.next, &request, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
 		}
 		__atomic_add_fetch(&factory_bell, 1, __ATOMIC_RELEASE);
-		raw_syscall(SYS_futex, (long)&factory_bell, FUTEX_WAKE_PRIVATE, 1);
+		futex(&factory_bell, FUTEX_WAKE_PRIVATE, 1);
 		while (!__atomic_load_n(&request.answered, __ATOMIC_ACQUIRE))
-			raw_syscall(SYS_futex, (long)&request.answered, FUTEX_WAIT_PRIVATE, 0);
+			futex(&request.answered, FUTEX_WAIT_PRIVATE, 0);
 		block = __atomic_load_n(&request.thread_pointer, __ATOMIC_RELAXED);
 	}
 	// The stack's lowest page stays a guard. Straight system calls: with FS at 0 the C library's functions, and resolving them, may not
