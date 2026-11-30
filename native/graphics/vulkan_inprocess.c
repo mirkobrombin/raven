@@ -2,12 +2,16 @@
 // entries take the place of the exports of vulkan-1.dll. Each entry runs the driver's command through the Linux side's unix_call, so
 // the program's Vulkan calls reach the driver without leaving the process or stopping for the runtime.
 //
-// The driver's command for each name is the loader's own export when it has one, which finds the device's driver for any handle.
+// The driver's command for each name is the loader's own export when it has one, which finds the device's driver for any handle;
+// otherwise the command vkGetInstanceProcAddr or vkGetDeviceProcAddr last answered for that name, so a command only an extension
+// has follows the device it was last asked of.
 // Built without stack protection: the entries begin in Windows code, where FS holds nothing the code may read.
 #define _GNU_SOURCE
 #define VK_NO_PROTOTYPES
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan_core.h>
 
 #include "cpu/linux_side.h"
@@ -24,7 +28,68 @@ static void linux_call(uint64_t (*function)(void *), void *record)
 
 static PFN_vkGetInstanceProcAddr instance_proc;
 
+static WINAPI PFN_vkVoidFunction hand_vkGetInstanceProcAddr(VkInstance instance, const char *name);
+static WINAPI PFN_vkVoidFunction hand_vkGetDeviceProcAddr(VkDevice device, const char *name);
+
 #include "vulkan_inprocess.inc"
+
+static int compare_name(const void *key, const void *item)
+{
+	return strcmp(key, *(const char *const *)item);
+}
+
+static int command_index(const char *name)
+{
+	const char *const *const found = bsearch(name, command_names, RAVEN_VK_COMMANDS, sizeof *command_names, compare_name);
+	return found ? (int)(found - command_names) : -1;
+}
+
+// What a vkGet*ProcAddr answers: the entry for a command the driver has, or nothing. The entry keeps the driver's command it was
+// given unless the loader exports one for the name.
+static PFN_vkVoidFunction entry_for(const char *name, PFN_vkVoidFunction function)
+{
+	const int index = function ? command_index(name) : -1;
+	if (index < 0)
+		return 0;
+	if (!exported[index])
+		driver[index] = (void *)function;
+	return (PFN_vkVoidFunction)entries[index];
+}
+
+struct proc_record {
+	uint64_t handle;
+	const char *name;
+	PFN_vkVoidFunction result;
+};
+
+static uint64_t linux_instance_proc(void *record)
+{
+	struct proc_record *const r = record;
+	r->result = entry_for(r->name, instance_proc((VkInstance)(uintptr_t)r->handle, r->name));
+	return 0;
+}
+
+static uint64_t linux_device_proc(void *record)
+{
+	struct proc_record *const r = record;
+	const PFN_vkGetDeviceProcAddr device_proc = (PFN_vkGetDeviceProcAddr)driver[command_index("vkGetDeviceProcAddr")];
+	r->result = entry_for(r->name, device_proc((VkDevice)(uintptr_t)r->handle, r->name));
+	return 0;
+}
+
+static WINAPI PFN_vkVoidFunction hand_vkGetInstanceProcAddr(VkInstance instance, const char *name)
+{
+	struct proc_record record = {(uint64_t)(uintptr_t)instance, name, 0};
+	linux_call(linux_instance_proc, &record);
+	return record.result;
+}
+
+static WINAPI PFN_vkVoidFunction hand_vkGetDeviceProcAddr(VkDevice device, const char *name)
+{
+	struct proc_record record = {(uint64_t)(uintptr_t)device, name, 0};
+	linux_call(linux_device_proc, &record);
+	return record.result;
+}
 
 // Run through unix_call by the runtime: loads the driver's loader and answers the names and Windows entries of the commands.
 __attribute__((visibility("default"))) uint64_t raven_vulkan_inprocess(void *record)

@@ -13,6 +13,8 @@ import re
 import sys
 
 PROTOTYPE = re.compile(r"VKAPI_ATTR\s+(.+?)\s+VKAPI_CALL\s+(vk\w+)\s*\((.*?)\);", re.S)
+# Written by hand in vulkan_inprocess.c: they answer with the entries rather than the driver's functions.
+HAND = {"vkGetInstanceProcAddr", "vkGetDeviceProcAddr"}
 
 
 def parameters(text):
@@ -44,6 +46,8 @@ def main():
     out.append("static unsigned char exported[RAVEN_VK_COMMANDS];")
     out.append("")
     for index, name in enumerate(names):
+        if name in HAND:
+            continue
         result, params = commands[name]
         returns = result != "void"
         # An array parameter is a pointer in a C call.
@@ -84,7 +88,7 @@ def main():
         out.append("")
     out.append("static void *const entries[RAVEN_VK_COMMANDS] = {")
     for name in names:
-        out.append(f"\t(void *)windows_{name},")
+        out.append(f"\t(void *)windows_{name}," if name not in HAND else f"\t(void *)hand_{name},")
     out.append("};")
     open(sys.argv[2], "w").write("\n".join(out) + "\n")
 
