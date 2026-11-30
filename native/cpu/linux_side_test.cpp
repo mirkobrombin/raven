@@ -89,7 +89,9 @@ int main(int argc, char **argv)
 		check(other_block != 0 && other_block != first_block, "the second thread got no thread block of its own");
 		const uint64_t other_errno = reach.unix_call(errno_location, 0);
 		check(other_errno != 0 && other_errno != first_errno, "the second thread's errno is the first one's");
-		check(pid_t(reach.unix_call(getpid, 0)) == other.task, "the second thread's system call went to another task");
+		// Its own task makes the call; the process is the guest's, which its threads share.
+		const uint64_t gettid = reach.symbol(reach.open("libc.so.6"), "gettid");
+		check(gettid != 0 && pid_t(reach.unix_call(gettid, 0)) == other.task, "the second thread's system call went to another task");
 		check(reach.unix_call(enumerate, data + 0x308) == 0, "vkEnumerateInstanceVersion failed in the second thread");
 		process.load_thread(mine);
 		check(pid_t(reach.unix_call(getpid, 0)) == guest && reach.unix_call(errno_location, 0) == first_errno, "the first thread lost its binding");
