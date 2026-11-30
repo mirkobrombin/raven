@@ -60,3 +60,46 @@ void remember_device(VkDevice handle, VkPhysicalDevice physical, uint32_t family
 		}
 	pthread_mutex_unlock(&devices_lock);
 }
+
+int device_answers(VkDevice handle, const char *name)
+{
+	static const char *const commands[] = {"vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR",
+		"vkAcquireNextImageKHR", "vkAcquireNextImage2KHR", "vkQueuePresentKHR", "vkGetDeviceGroupPresentCapabilitiesKHR",
+		"vkGetDeviceGroupSurfacePresentModesKHR"};
+	int swapchain = 0;
+	for (size_t index = 0; index < sizeof commands / sizeof *commands; ++index)
+		swapchain |= !strcmp(commands[index], name);
+	if (!swapchain)
+		return 1;
+	int presents = 0;
+	pthread_mutex_lock(&devices_lock);
+	for (size_t index = 0; index < sizeof devices / sizeof *devices; ++index)
+		if (devices[index].handle == handle)
+			presents = devices[index].presents;
+	pthread_mutex_unlock(&devices_lock);
+	return presents;
+}
+
+static VkPhysicalDevice physical_of(VkDevice handle, uint32_t *family)
+{
+	VkPhysicalDevice physical = 0;
+	pthread_mutex_lock(&devices_lock);
+	for (size_t index = 0; index < sizeof devices / sizeof *devices && !physical; ++index)
+		if (devices[index].handle == handle) {
+			physical = devices[index].physical;
+			*family = devices[index].family;
+		}
+	pthread_mutex_unlock(&devices_lock);
+	return physical;
+}
+
+// Extension commands the loader does not export: the device's own.
+static void *device_command(VkDevice device, const char *name)
+{
+	return (void *)DRIVER(vkGetDeviceProcAddr)(device, name);
+}
+
+static uint64_t door(unsigned which, uint64_t first, uint64_t second, uint64_t third)
+{
+	return ((WINAPI uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)vulkan_doors[which])(first, second, third);
+}

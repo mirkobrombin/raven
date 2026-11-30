@@ -104,6 +104,8 @@ static uint64_t linux_device_proc(void *record)
 {
 	struct proc_record *const r = record;
 	const PFN_vkGetDeviceProcAddr device_proc = (PFN_vkGetDeviceProcAddr)driver[command_index("vkGetDeviceProcAddr")];
+	if (!device_answers((VkDevice)(uintptr_t)r->handle, r->name))
+		return 0;
 	r->result = own_entry(r->name);
 	if (!r->result)
 		r->result = entry_for(r->name, device_proc((VkDevice)(uintptr_t)r->handle, r->name));

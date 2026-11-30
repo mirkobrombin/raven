@@ -38,6 +38,8 @@ void remember_queue(VkDevice device, uint32_t family, VkQueue queue);
 uint64_t surface_window(VkSurfaceKHR surface);
 // Keeps the physical device a device was made on, for its swap chains (vulkan_inprocess_swapchain.c).
 void remember_device(VkDevice device, VkPhysicalDevice physical, uint32_t family, int presents);
+// Whether a device answers a command of the library's swap chains: only one the program made with VK_KHR_swapchain does.
+int device_answers(VkDevice device, const char *name);
 
 // The commands the library answers whatever the driver has, its surfaces' and swap chains', and those of vulkan_win32.h, which the
 // generated tables do not hold (vulkan_inprocess_surface.c): the entry for a name, null for any other name.
