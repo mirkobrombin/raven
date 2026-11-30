@@ -257,3 +257,72 @@ struct create_record {
 	struct swapchain *made;
 	VkResult result;
 };
+
+static uint64_t linux_create_swapchain(void *record)
+{
+	struct create_record *const r = record;
+	const VkSwapchainCreateInfoKHR *const info = r->info;
+	uint32_t made_family = 0;
+	const VkPhysicalDevice physical = physical_of(r->device, &made_family);
+	struct swapchain *const s = calloc(1, sizeof *s);
+	if (!s || !physical) {
+		free(s);
+		r->result = !s ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_ERROR_INITIALIZATION_FAILED;
+		return 0;
+	}
+	s->device = r->device;
+	memset(s->door.fds, -1, sizeof s->door.fds);
+	s->door.window = surface_window(info->surface);
+	s->door.process = getpid();
+	s->door.format = info->imageFormat;
+	s->door.width = info->imageExtent.width;
+	s->door.height = info->imageExtent.height;
+	s->door.usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	s->count = info->minImageCount < 2 ? 2 : info->minImageCount > IMAGES ? IMAGES : info->minImageCount;
+	s->door.count = s->count;
+	// A program may make its swap chain before it gets a queue: the library takes the first of a family the device made.
+	s->queue = device_queue(r->device, &s->family);
+	if (!s->queue) {
+		s->family = made_family;
+		DRIVER(vkGetDeviceQueue)(r->device, s->family, 0, &s->queue);
+		remember_queue(r->device, s->family, s->queue);
+	}
+	VkPhysicalDeviceIDProperties ids = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, 0, {0}, {0}, {0}, 0, 0};
+	VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids, {0}};
+	DRIVER(vkGetPhysicalDeviceProperties2)(physical, &properties);
+	memcpy(s->door.device_uuid, ids.deviceUUID, sizeof ids.deviceUUID);
+	memcpy(s->door.driver_uuid, ids.driverUUID, sizeof ids.driverUUID);
+	VkPhysicalDeviceMemoryProperties types;
+	DRIVER(vkGetPhysicalDeviceMemoryProperties)(physical, &types);
+	r->result = s->queue ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+	for (uint32_t index = 0; index < s->count && r->result == VK_SUCCESS; ++index)
+		r->result = make_image(s, info, &types, index);
+	if (r->result == VK_SUCCESS)
+		r->result = make_signals(s, physical);
+	if (r->result == VK_SUCCESS)
+		r->result = make_commands(s);
+	if (r->result != VK_SUCCESS) {
+			destroy(s);
+		return 0;
+	}
+	r->made = s;
+	return 0;
+}
+
+// The runtime has taken the images' memory: the guest's descriptors go.
+static uint64_t linux_close_descriptors(void *record)
+{
+	struct swapchain *const s = record;
+	for (uint32_t index = 0; index < IMAGES; ++index)
+		if (s->door.fds[index] >= 0) {
+			close(s->door.fds[index]);
+			s->door.fds[index] = -1;
+		}
+	return 0;
+}
+
+static uint64_t linux_destroy_swapchain(void *record)
+{
+	destroy(record);
+	return 0;
+}
