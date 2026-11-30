@@ -16,7 +16,7 @@ PROTOTYPE = re.compile(r"VKAPI_ATTR\s+(.+?)\s+VKAPI_CALL\s+(vk\w+)\s*\((.*?)\);"
 # Written by hand in the library (graphics/vulkan_inprocess*.c): what they answer differs from what the driver would.
 HAND = {
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
-    "vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkEnumerateDeviceExtensionProperties",
+    "vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice",
 }
 
 

@@ -26,6 +26,24 @@ static const char *const presenting[] = {
 	"VK_EXT_present_mode_fifo_latest_ready", "VK_KHR_present_mode_fifo_latest_ready", "VK_AMD_display_native_hdr",
 };
 
+// Their feature structures, by number: older headers lack some of the names.
+static const uint32_t presenting_features[] = {
+	1000208000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT
+	1000248000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR
+	1000275000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR
+	1000292000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_BARRIER_FEATURES_NV
+	1000294001, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR
+	1000361000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR
+	1000437000, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_FEATURES_EXT
+	1000479002, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR
+	1000480001, // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR
+};
+// What sharing a swap chain's images and the waits on them with the runtime takes.
+static const char *const sharing[] = {
+	"VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_KHR_external_semaphore", "VK_KHR_external_semaphore_fd",
+	"VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2",
+};
+
 #define COUNT(array) (sizeof (array) / sizeof *(array))
 
 static int listed(const char *const *names, size_t count, const char *name)
@@ -165,10 +183,79 @@ static uint64_t linux_create_instance(void *record)
 	return 0;
 }
 
+// Takes the feature structures of the presenting extensions out of a chain for the driver's call; `taken` keeps what goes back.
+struct taken_link {
+	VkBaseOutStructure *previous, *link;
+};
+
+static size_t take_presenting_features(VkBaseOutStructure *head, struct taken_link *taken, size_t room)
+{
+	size_t count = 0;
+	for (VkBaseOutStructure *previous = head; previous->pNext && count < room;) {
+		VkBaseOutStructure *const link = previous->pNext;
+		int found = 0;
+		for (size_t index = 0; index < COUNT(presenting_features); ++index)
+			found |= (uint32_t)link->sType == presenting_features[index];
+		if (!found) {
+			previous = link;
+			continue;
+		}
+		taken[count++] = (struct taken_link){previous, link};
+		previous->pNext = link->pNext;
+	}
+	return count;
+}
+
+static uint64_t linux_create_device(void *record)
+{
+	struct create_record *const r = record;
+	VkDeviceCreateInfo info = *(const VkDeviceCreateInfo *)r->info;
+	struct enumerate_record listing = {r->device, 0, 0, 0, VK_SUCCESS};
+	uint32_t offered_count = 0;
+	VkExtensionProperties *const offered = driver_extensions(&listing, 0, &offered_count);
+	const char **const names = malloc((info.enabledExtensionCount + COUNT(sharing)) * sizeof *names);
+	if (!offered || !names) {
+		free(offered);
+		free(names);
+		r->result = listing.result != VK_SUCCESS ? listing.result : VK_ERROR_OUT_OF_HOST_MEMORY;
+		return 0;
+	}
+	uint32_t count = 0;
+	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index)
+		if (!device_dropped(info.ppEnabledExtensionNames[index]))
+			names[count++] = info.ppEnabledExtensionNames[index];
+	for (size_t index = 0; index < COUNT(sharing); ++index) {
+		int has = listed(names, count, sharing[index]);
+		for (uint32_t offer = 0; offer < offered_count && !has; ++offer)
+			if (!strcmp(offered[offer].extensionName, sharing[index]))
+				names[count++] = sharing[index], has = 1;
+	}
+	info.enabledExtensionCount = count;
+	info.ppEnabledExtensionNames = names;
+	// The chain past the copied head is the program's: what is taken out goes back as it was.
+	struct taken_link taken[COUNT(presenting_features)];
+	const size_t taken_count = take_presenting_features((VkBaseOutStructure *)&info, taken, COUNT(taken));
+	r->result = ((PFN_vkCreateDevice)driver_command("vkCreateDevice"))(r->device, &info, 0, r->made);
+	for (size_t index = taken_count; index-- > 0;)
+		taken[index].previous->pNext = taken[index].link;
+	free(names);
+	free(offered);
+	return 0;
+}
+
 WINAPI VkResult hand_vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *instance)
 {
 	(void)allocator;
 	struct create_record record = {0, info, instance, VK_SUCCESS};
 	linux_call(linux_create_instance, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkCreateDevice(VkPhysicalDevice device, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *allocator,
+	VkDevice *made)
+{
+	(void)allocator;
+	struct create_record record = {device, info, made, VK_SUCCESS};
+	linux_call(linux_create_device, &record);
 	return record.result;
 }
