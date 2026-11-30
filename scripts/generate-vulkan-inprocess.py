@@ -82,7 +82,13 @@ def main():
             out.append(f"\tstruct record_{name} *const r = record;")
         else:
             out.append("\t(void)record;")
+        # A queue's commands hold its lock, which the library's own submissions take too (vulkan_inprocess_queue.c).
+        locked = params and params[0][0] == "VkQueue queue"
+        if locked:
+            out.append("\tqueue_lock(r->queue);")
         out.append(f"\t{'r->result = ' if returns else ''}{call};")
+        if locked:
+            out.append("\tqueue_unlock(r->queue);")
         out.append("\treturn 0;")
         out.append("}")
         signature = ", ".join(d for d, _ in params) or "void"

@@ -26,6 +26,12 @@ void linux_free(void *memory);
 void *driver_command(const char *name);
 int command_index(const char *name);
 
+// The lock of a queue the program got (vulkan_inprocess_queue.c), for Linux code; nothing for any other queue.
+void queue_lock(VkQueue queue);
+void queue_unlock(VkQueue queue);
+// A queue the program got from a device, and its family; null for none.
+VkQueue device_queue(VkDevice device, uint32_t *family);
+
 // The commands the library answers whatever the driver has, its surfaces' and swap chains', and those of vulkan_win32.h, which the
 // generated tables do not hold (vulkan_inprocess_surface.c): the entry for a name, null for any other name.
 PFN_vkVoidFunction own_entry(const char *name);
