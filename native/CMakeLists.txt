@@ -4261,6 +4261,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         # Names in folders the runtime has read are found without looking at the folder again: the hot path's 20000 lookups check it
         # a handful of times, and changes made under one spelling are seen under another at once.
         raven_kernel_fixture(path-case path_case_client.c 0x1b5000000 "-lkernel32")
+        # Java's runtime commits the low end of a thread's stack and guards it before it runs anything.
+        raven_kernel_fixture(stack-guard stack_guard_client.c 0x1fd000000 "-lkernel32")
+        add_test(NAME native_stack_guard COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/stack-guard.exe)
+        set_tests_properties(native_stack_guard PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
         add_test(NAME native_path_case COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/path-case.exe)
         set_tests_properties(native_path_case PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
             ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/path-case-prefix")
