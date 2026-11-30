@@ -31,6 +31,8 @@ uint32_t raven_waits_query(const RavenWaits *waits, uint32_t object, uint32_t *v
 int32_t raven_waits_event_descriptor(const RavenWaits *waits, uint32_t object);
 // The same for a semaphore's object.
 int32_t raven_waits_semaphore_descriptor(const RavenWaits *waits, uint32_t object);
+// A new descriptor of the ntsync device the objects were made on, which the caller closes, or -1 without /dev/ntsync.
+int32_t raven_waits_device_descriptor(const RavenWaits *waits);
 uint32_t raven_waits_release_mutex(const RavenWaits *waits, uint32_t object, uint32_t thread, uint32_t *previous);
 uint32_t raven_waits_release_semaphore(const RavenWaits *waits, uint32_t object, uint32_t count, uint32_t *previous);
 uint32_t raven_waits_wait(const RavenWaits *waits, uint32_t thread, const uint32_t *objects, uint32_t count, uint32_t all,

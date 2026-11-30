@@ -64,6 +64,15 @@ pub unsafe extern "C" fn raven_waits_event_descriptor(waits: *const Table, objec
     (*waits).event_descriptor(object).map_or(-1, std::os::fd::IntoRawFd::into_raw_fd)
 }
 
+/// A new descriptor of the ntsync device the table's objects were made on, which the caller closes, or -1 without /dev/ntsync.
+///
+/// # Safety
+/// `waits` came from raven_waits_new.
+#[no_mangle]
+pub unsafe extern "C" fn raven_waits_device_descriptor(waits: *const Table) -> i32 {
+    (*waits).device_descriptor().map_or(-1, std::os::fd::IntoRawFd::into_raw_fd)
+}
+
 /// The same for a semaphore's object.
 ///
 /// # Safety

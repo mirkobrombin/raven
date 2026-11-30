@@ -400,6 +400,34 @@ fn an_event_descriptor_works_the_event() {
     assert_eq!(waits.reset(event).unwrap(), 1);
 }
 
+/// The device's own descriptor waits for the table's objects in the kernel, with an alert of its own that ends the wait: the guest
+/// waits so.
+#[test]
+fn a_device_descriptor_waits_for_the_objects() {
+    let waits = waits();
+    let event = waits.create(Kind::AutoEvent, 1).unwrap();
+    let alert = waits.create(Kind::ManualEvent, 0).unwrap();
+    if !waits.kernel() {
+        assert!(waits.device_descriptor().is_err());
+        return;
+    }
+    let device = waits.device_descriptor().unwrap();
+    let object = waits.event_descriptor(event).unwrap();
+    let alerted = waits.event_descriptor(alert).unwrap();
+    let wait = |timeout: u64| {
+        let objects = [std::os::fd::AsRawFd::as_raw_fd(&object) as u32];
+        let mut args = ntsync::WaitArgs::new(timeout, objects.as_ptr() as u64, 1, std::os::fd::AsRawFd::as_raw_fd(&alerted) as u32);
+        let result = ntsync::control(std::os::fd::AsRawFd::as_raw_fd(&device), ntsync::WAIT_ANY, &mut args);
+        (result, args.index)
+    };
+    // The event is set, the wait takes it; set no more, a wait without time runs out at once.
+    assert_eq!(wait(0), (Ok(0), 0));
+    assert_eq!(wait(0).0, Err(ntsync::ETIMEDOUT));
+    // The alert ends a wait with the index past the objects.
+    waits.set(alert).unwrap();
+    assert_eq!(wait(u64::MAX), (Ok(0), 1));
+}
+
 /// A semaphore's own descriptor releases it in the kernel as the table does: the guest releases semaphores with it.
 #[test]
 fn a_semaphore_descriptor_releases_the_semaphore() {

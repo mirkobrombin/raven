@@ -539,6 +539,13 @@ impl Table {
             Self::Locked(_) => Err(Error::Invalid),
         }
     }
+    /// The ntsync device's own descriptor (see ntsync::Waits::device_descriptor).
+    pub fn device_descriptor(&self) -> Result<std::os::fd::OwnedFd, Error> {
+        match self {
+            Self::Kernel(waits) => waits.device_descriptor(),
+            Self::Locked(_) => Err(Error::Invalid),
+        }
+    }
     /// A semaphore's own ntsync descriptor (see ntsync::Waits::semaphore_descriptor), which the table kept here has none of either.
     pub fn semaphore_descriptor(&self, object: ObjectId) -> Result<std::os::fd::OwnedFd, Error> {
         match self {

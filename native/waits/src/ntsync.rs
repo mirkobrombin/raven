@@ -21,7 +21,7 @@ const WRITE: u64 = 1;
 const READ: u64 = 2;
 const CREATE_SEM: u64 = ioc(WRITE, 0x80, 8);
 pub(crate) const SEM_RELEASE: u64 = ioc(READ | WRITE, 0x81, 4);
-const WAIT_ANY: u64 = ioc(READ | WRITE, 0x82, 40);
+pub(crate) const WAIT_ANY: u64 = ioc(READ | WRITE, 0x82, 40);
 const WAIT_ALL: u64 = ioc(READ | WRITE, 0x83, 40);
 const CREATE_MUTEX: u64 = ioc(WRITE, 0x84, 8);
 const MUTEX_UNLOCK: u64 = ioc(READ | WRITE, 0x85, 8);
@@ -37,7 +37,7 @@ const EVENT_READ: u64 = ioc(READ, 0x8d, 8);
 const EPERM: i32 = 1;
 const EINTR: i32 = 4;
 const EOVERFLOW: i32 = 75;
-const ETIMEDOUT: i32 = 110;
+pub(crate) const ETIMEDOUT: i32 = 110;
 const EOWNERDEAD: i32 = 130;
 const CLOCK_MONOTONIC: i32 = 1;
 
@@ -50,15 +50,23 @@ struct Pair {
 
 #[repr(C)]
 #[derive(Default)]
-struct WaitArgs {
+pub(crate) struct WaitArgs {
     timeout: u64,
     objects: u64,
     count: u32,
-    index: u32,
+    pub(crate) index: u32,
     flags: u32,
     owner: u32,
     alert: u32,
     pad: u32,
+}
+
+#[cfg(test)]
+impl WaitArgs {
+    /// The kernel refuses a wait without an owner, which only a mutex's ownership uses.
+    pub(crate) fn new(timeout: u64, objects: u64, count: u32, alert: u32) -> Self {
+        Self { timeout, objects, count, alert, owner: 1, ..Self::default() }
+    }
 }
 
 #[repr(C)]
@@ -241,6 +249,12 @@ impl Waits {
         let descriptor = Self::event(&self.lock(), object)?;
         // Safety: the table keeps the descriptor open while its lock is held, and the clone is made under it.
         unsafe { BorrowedFd::borrow_raw(descriptor) }.try_clone_to_owned().map_err(|_| Error::Invalid)
+    }
+
+    /// A descriptor of its own for the device the objects were made on, which the caller closes: a guest waits for objects with its own
+    /// ioctls on it.
+    pub fn device_descriptor(&self) -> Result<OwnedFd, Error> {
+        self.device.try_clone().map(OwnedFd::from).map_err(|_| Error::Invalid)
     }
 
     /// The same for a semaphore: a guest releases it with its own ioctl.
