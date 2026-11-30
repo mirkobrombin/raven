@@ -13,12 +13,38 @@ static const VkExtensionProperties own_instance[] = {
 	{"VK_KHR_get_surface_capabilities2", 1},
 };
 
+static const VkExtensionProperties own_device[] = {
+	{"VK_KHR_swapchain", 70},
+};
+
+// Device extensions that present through the driver's own swap chains, which the program's never are.
+static const char *const presenting[] = {
+	"VK_KHR_swapchain", "VK_KHR_swapchain_mutable_format", "VK_EXT_swapchain_maintenance1", "VK_KHR_swapchain_maintenance1",
+	"VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_id2", "VK_KHR_present_wait2", "VK_KHR_incremental_present",
+	"VK_GOOGLE_display_timing", "VK_KHR_display_swapchain", "VK_EXT_display_control", "VK_KHR_shared_presentable_image",
+	"VK_EXT_hdr_metadata", "VK_EXT_image_compression_control_swapchain", "VK_NV_present_barrier", "VK_EXT_present_timing",
+	"VK_EXT_present_mode_fifo_latest_ready", "VK_KHR_present_mode_fifo_latest_ready", "VK_AMD_display_native_hdr",
+};
+
 #define COUNT(array) (sizeof (array) / sizeof *(array))
+
+static int listed(const char *const *names, size_t count, const char *name)
+{
+	for (size_t index = 0; index < count; ++index)
+		if (!strcmp(names[index], name))
+			return 1;
+	return 0;
+}
 
 // Instance extensions of the window systems and displays, the library's own and the driver's alike.
 static int instance_dropped(const char *name)
 {
 	return strstr(name, "surface") || strstr(name, "display") || !strcmp(name, "VK_EXT_swapchain_colorspace");
+}
+
+static int device_dropped(const char *name)
+{
+	return listed(presenting, COUNT(presenting), name);
 }
 
 struct enumerate_record {
@@ -31,6 +57,9 @@ struct enumerate_record {
 
 static VkResult driver_list(const struct enumerate_record *r, uint32_t *count, VkExtensionProperties *properties)
 {
+	if (r->device)
+		return ((PFN_vkEnumerateDeviceExtensionProperties)driver_command("vkEnumerateDeviceExtensionProperties"))(r->device, r->layer,
+			count, properties);
 	return ((PFN_vkEnumerateInstanceExtensionProperties)driver_command("vkEnumerateInstanceExtensionProperties"))(r->layer, count,
 		properties);
 }
@@ -88,10 +117,24 @@ static uint64_t linux_instance_extensions(void *record)
 	return 0;
 }
 
+static uint64_t linux_device_extensions(void *record)
+{
+	answer(record, device_dropped, own_device, COUNT(own_device));
+	return 0;
+}
+
 WINAPI VkResult hand_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
 	struct enumerate_record record = {0, layer, count, properties, VK_SUCCESS};
 	linux_call(linux_instance_extensions, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice device, const char *layer, uint32_t *count,
+	VkExtensionProperties *properties)
+{
+	struct enumerate_record record = {device, layer, count, properties, VK_SUCCESS};
+	linux_call(linux_device_extensions, &record);
 	return record.result;
 }
 
