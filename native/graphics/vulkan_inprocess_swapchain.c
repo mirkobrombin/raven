@@ -103,3 +103,99 @@ static uint64_t door(unsigned which, uint64_t first, uint64_t second, uint64_t t
 {
 	return ((WINAPI uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)vulkan_doors[which])(first, second, third);
 }
+
+// A layout change and queue family transfer of a whole color image.
+static void transfer(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t source, uint32_t target)
+{
+	const VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT,
+		VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, from, to, source, target, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+	DRIVER(vkCmdPipelineBarrier)(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &barrier);
+}
+
+static VkResult record(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t source, uint32_t target)
+{
+	const VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, 0};
+	const VkResult result = DRIVER(vkBeginCommandBuffer)(command, &begin);
+	if (result != VK_SUCCESS)
+		return result;
+	transfer(command, image, from, to, source, target);
+	return DRIVER(vkEndCommandBuffer)(command);
+}
+
+// Runs one batch on the swap chain's queue, holding its lock.
+static VkResult submit(VkQueue queue, const VkSubmitInfo *batch, VkFence fence)
+{
+	queue_lock(queue);
+	const VkResult result = DRIVER(vkQueueSubmit)(queue, 1, batch, fence);
+	queue_unlock(queue);
+	return result;
+}
+
+static void destroy(struct swapchain *s)
+{
+	if (s->queue) {
+		queue_lock(s->queue);
+		DRIVER(vkQueueWaitIdle)(s->queue);
+		queue_unlock(s->queue);
+	}
+	if (s->pool)
+		DRIVER(vkDestroyCommandPool)(s->device, s->pool, 0);
+	if (s->finished)
+		DRIVER(vkDestroySemaphore)(s->device, s->finished, 0);
+	if (s->done)
+		DRIVER(vkDestroyFence)(s->device, s->done, 0);
+	for (uint32_t index = 0; index < IMAGES; ++index) {
+		if (s->images[index])
+			DRIVER(vkDestroyImage)(s->device, s->images[index], 0);
+		if (s->memory[index])
+			DRIVER(vkFreeMemory)(s->device, s->memory[index], 0);
+		if (s->door.fds[index] >= 0)
+			close(s->door.fds[index]);
+	}
+	free(s);
+}
+
+// An image of the swap chain with memory of its own the runtime can take: a dedicated allocation of the first device-local type that fits.
+static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *info, const VkPhysicalDeviceMemoryProperties *types,
+	uint32_t index)
+{
+	const VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 0,
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+	const VkImageCreateInfo image = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external, 0, VK_IMAGE_TYPE_2D, info->imageFormat,
+		{info->imageExtent.width, info->imageExtent.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, s->door.usage,
+		VK_SHARING_MODE_EXCLUSIVE, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED};
+	VkResult result = DRIVER(vkCreateImage)(s->device, &image, 0, &s->images[index]);
+	if (result != VK_SUCCESS)
+		return result;
+	VkMemoryDedicatedRequirements wants = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS, 0, 0, 0};
+	VkMemoryRequirements2 all = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &wants, {0}};
+	const VkImageMemoryRequirementsInfo2 asked = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, 0, s->images[index]};
+	DRIVER(vkGetImageMemoryRequirements2)(s->device, &asked, &all);
+	const VkMemoryRequirements needs = all.memoryRequirements;
+	uint32_t type = types->memoryTypeCount;
+	for (uint32_t candidate = 0; candidate < types->memoryTypeCount; ++candidate)
+		if (needs.memoryTypeBits & (1u << candidate) && (type == types->memoryTypeCount ||
+			types->memoryTypes[candidate].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+			type = candidate;
+			if (types->memoryTypes[candidate].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+				break;
+		}
+	if (type == types->memoryTypeCount || (index && (type != s->door.memory_type || wants.requiresDedicatedAllocation != s->door.dedicated)))
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	// Dedicated only where the driver asks: a program may bind another image to a swap chain image's memory.
+	const VkMemoryDedicatedAllocateInfo dedicated = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, 0, s->images[index], 0};
+	const VkExportMemoryAllocateInfo export = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+		wants.requiresDedicatedAllocation ? &dedicated : 0, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+	const VkMemoryAllocateInfo allocate = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &export, needs.size, type};
+	if ((result = DRIVER(vkAllocateMemory)(s->device, &allocate, 0, &s->memory[index])) != VK_SUCCESS ||
+		(result = DRIVER(vkBindImageMemory)(s->device, s->images[index], s->memory[index], 0)) != VK_SUCCESS)
+		return result;
+	const PFN_vkGetMemoryFdKHR memory_fd = device_command(s->device, "vkGetMemoryFdKHR");
+	const VkMemoryGetFdInfoKHR get = {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 0, s->memory[index], VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+	if (!memory_fd || (result = memory_fd(s->device, &get, &s->door.fds[index])) != VK_SUCCESS)
+		return result != VK_SUCCESS ? result : VK_ERROR_EXTENSION_NOT_PRESENT;
+	s->door.memory_type = type;
+	s->door.dedicated = wants.requiresDedicatedAllocation;
+	s->door.sizes[index] = needs.size;
+	return VK_SUCCESS;
+}
