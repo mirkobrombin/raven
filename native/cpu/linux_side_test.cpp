@@ -84,6 +84,11 @@ int main(int argc, char **argv)
 		// The C library itself: its getpid makes a system call, which is the guest's own process's.
 		const uint64_t getpid = find_symbol(open_library("libc.so.6"), "getpid");
 		check(getpid != 0 && pid_t(unix_call(getpid, 0)) == guest, "getpid in the guest answered another process");
+		// Linux code runs on the thread's own Linux stack, which the TEB names; getcontext records RSP at word 20 of its record.
+		uint64_t top = 0, rsp = 0;
+		check(unix_call(find_symbol(0, "getcontext"), data + 0x400) == 0 && process.read_alone(data + 0x400 + 160, &rsp, 8) &&
+			process.read_alone(tebs + RAVEN_TEB_LINUX_STACK, &top, 8) && rsp <= top && rsp > top - RAVEN_LINUX_STACK_SIZE,
+			"Linux code did not run on the thread's Linux stack");
 
 		// The Vulkan loader, loaded from disk into the guest, answers there.
 		const uint64_t vulkan = open_library("libvulkan.so.1");
