@@ -57,6 +57,11 @@ int raven_entry(void)
 	search=FindFirstFileA("ansi-dir\\t*.txt",&found);
 	if (search==INVALID_HANDLE_VALUE || !same(found.cFileName,"three.txt") || found.nFileSizeLow!=sizeof data-1 || FindNextFileA(search,&found)) return 11;
 	FindClose(search);
+	/* A file's security is set through its ANSI name as through its wide one; a missing file is not found. */
+	SECURITY_DESCRIPTOR open_access;
+	if (!InitializeSecurityDescriptor(&open_access,SECURITY_DESCRIPTOR_REVISION) || !SetSecurityDescriptorDacl(&open_access,TRUE,NULL,FALSE) ||
+		!SetFileSecurityA("ansi-dir\\one.txt",DACL_SECURITY_INFORMATION,&open_access)) return 15;
+	if (SetFileSecurityA("ansi-dir\\missing.txt",DACL_SECURITY_INFORMATION,&open_access) || GetLastError()!=ERROR_FILE_NOT_FOUND) return 16;
 	if (!DeleteFileA("ansi-dir\\one.txt") || !DeleteFileA("ansi-dir\\three.txt") || !RemoveDirectoryA("ansi-dir")) return 12;
 	if (GetFileAttributesA("ansi-dir")!=INVALID_FILE_ATTRIBUTES) return 13;
 	count=GetModuleFileNameA(NULL,path,MAX_PATH);

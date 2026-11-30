@@ -4257,7 +4257,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(${name}_fixture ALL DEPENDS ${output})
         endfunction()
         raven_kernel_fixture(kernel-file kernel_files_client.c 0x1b1000000 "-lkernel32")
-        raven_kernel_fixture(kernel-ansi kernel_ansi_client.c 0x1b5000000 "-lkernel32")
+        raven_kernel_fixture(kernel-ansi kernel_ansi_client.c 0x1b5000000 "-lkernel32;-ladvapi32")
         # Names in folders the runtime has read are found without looking at the folder again: the hot path's 20000 lookups check it
         # a handful of times, and changes made under one spelling are seen under another at once.
         raven_kernel_fixture(path-case path_case_client.c 0x1b5000000 "-lkernel32")
