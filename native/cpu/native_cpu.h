@@ -263,6 +263,8 @@ public:
 	struct GuestWindow {
 		uint64_t start;
 		uint32_t opened, saved, called, returned, closed, left;
+		// Where a thread that did not make the call resumes.
+		uint32_t restart = 0;
 	};
 	// Kept for the process, as the pauses of its tasks are; `gate` is kernel_gate's.
 	static void set_guest_windows(std::vector<GuestWindow> windows, uint64_t gate, std::function<void(uint64_t)> leave);

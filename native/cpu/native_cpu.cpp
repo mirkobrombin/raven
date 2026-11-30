@@ -1323,7 +1323,7 @@ void NativeProcess::settle_window(pid_t task)
 		registers.rdi = home[0];
 		registers.rsi = home[1];
 	}
-	registers.rip = window.start + (made ? window.closed : 0);
+	registers.rip = window.start + (made ? window.closed : window.restart);
 	if (agent::request(PTRACE_SETREGS, task, nullptr, &registers) != 0)
 		throw std::runtime_error("cannot move a native task out of a guest window");
 }

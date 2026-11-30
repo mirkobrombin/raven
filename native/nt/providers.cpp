@@ -910,11 +910,12 @@ static const std::vector<uint8_t> &own_thread_send_prelude()
 }
 
 // The preludes that check the count of changes themselves and so run while other threads run, without an answer wrapper.
-// SetEvent and ResetEvent, which the guest makes itself for an event the runtime lets it work (guest_events.h). Their pointer, the guest
-// events table, is the fifth of the module's pointers, which stays zero where the guest works no event.
+// SetEvent and ResetEvent, which the guest makes itself for an event the runtime lets it work (guest_events.h), and ReleaseSemaphore for
+// such a semaphore. Their pointer, the guest events table, is the fifth of the module's pointers, which stays zero where the guest works
+// no event.
 static bool guest_event_api(std::string_view module, std::string_view name)
 {
-	return (module == "kernel32.dll" || module == "kernelbase.dll") && (name == "SetEvent" || name == "ResetEvent");
+	return (module == "kernel32.dll" || module == "kernelbase.dll") && (name == "SetEvent" || name == "ResetEvent" || name == "ReleaseSemaphore");
 }
 
 static const std::vector<uint8_t> &event_set_prelude()
@@ -929,9 +930,22 @@ static const std::vector<uint8_t> &event_reset_prelude()
 	return code;
 }
 
-// The window of an event prelude placed at `start` (see NativeProcess::GuestWindow), from the labels of its code.
-static NativeProcess::GuestWindow event_window(uint64_t start, bool set)
+static const std::vector<uint8_t> &semaphore_release_prelude()
 {
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_semaphore_release, raven_prelude_semaphore_release_end);
+	return code;
+}
+
+// The window of an event or semaphore prelude placed at `start` (see NativeProcess::GuestWindow), from the labels of its code.
+static NativeProcess::GuestWindow event_window(uint64_t start, std::string_view name)
+{
+	if (name == "ReleaseSemaphore") {
+		const auto at = [](const uint8_t *label) { return uint32_t(label - raven_prelude_semaphore_release); };
+		return {start, at(raven_prelude_semaphore_release_opened), at(raven_prelude_semaphore_release_saved),
+			at(raven_prelude_semaphore_release_called), at(raven_prelude_semaphore_release_returned), at(raven_prelude_semaphore_release_closed),
+			at(raven_prelude_semaphore_release_left), at(raven_prelude_semaphore_release_restart)};
+	}
+	const bool set = name == "SetEvent";
 	const auto at = [base = set ? raven_prelude_event_set : raven_prelude_event_reset](const uint8_t *label) { return uint32_t(label - base); };
 	if (set)
 		return {start, at(raven_prelude_event_set_opened), at(raven_prelude_event_set_saved), at(raven_prelude_event_set_called),
@@ -1493,6 +1507,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"kernel32.dll", "kernelbase.dll"}, {"MulDiv"}, muldiv_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"SetEvent"}, event_set_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"ResetEvent"}, event_reset_prelude);
+		add({"kernel32.dll", "kernelbase.dll"}, {"ReleaseSemaphore"}, semaphore_release_prelude);
 		add({"shlwapi.dll", "kernelbase.dll"}, {"PathFindFileNameW"}, file_name_prelude);
 		add({"user32.dll"}, {"TranslateMessage"}, translate_message_prelude);
 		add({"user32.dll"}, {"CallMsgFilterW"}, message_filter_prelude);
@@ -2171,7 +2186,7 @@ static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::
 				int32_t displacement = 0;
 				std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
 				pointers.push_back(image.data() + symbol.address + 7 + displacement);
-				windows.push_back(event_window(module->loaded.base() + symbol.address, symbol.names.at(0) == "SetEvent"));
+				windows.push_back(event_window(module->loaded.base() + symbol.address, symbol.names.at(0)));
 			}
 	}
 	if (windows.empty())

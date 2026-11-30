@@ -3922,4 +3922,62 @@ raven_prelude_event_\name\()_end:
 	guest_event set, 0x80044e88
 	guest_event reset, 0x80044e89
 
+/* ReleaseSemaphore of a semaphore the runtime lets the guest work, in the same table and window as the events: NTSYNC_IOC_SEM_RELEASE,
+ * _IOWR('N', 0x81, __u32), adds the count the caller's home space holds and gives back the previous one there. A release that asks
+ * for the previous count, or of no count at all, goes to the runtime, as does one the kernel refuses (beyond the maximum), with the
+ * caller's registers: the count is kept in the home space before `restart`, where a thread the runtime moves back to resumes, since
+ * RDX and R8 hold other words in the window. */
+	.global raven_prelude_semaphore_release, raven_prelude_semaphore_release_restart, raven_prelude_semaphore_release_opened
+	.global raven_prelude_semaphore_release_saved, raven_prelude_semaphore_release_called, raven_prelude_semaphore_release_returned
+	.global raven_prelude_semaphore_release_closed, raven_prelude_semaphore_release_left, raven_prelude_semaphore_release_end
+raven_prelude_semaphore_release:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je 9f
+	test r8, r8
+	jne 9f
+	test edx, edx
+	jle 9f
+	mov dword ptr [rsp + 8], edx
+raven_prelude_semaphore_release_restart:
+	mov eax, ecx
+	shr eax, 2
+	and eax, 0xfff
+	shl eax, 4
+	lea r8, [r10 + rax + 0x40]
+	lock inc dword ptr [r8 + 12]
+raven_prelude_semaphore_release_opened:
+	cmp rcx, qword ptr [r8]
+	jne raven_prelude_semaphore_release_left
+	cmp qword ptr [r10], 0
+	jne raven_prelude_semaphore_release_left
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+raven_prelude_semaphore_release_saved:
+	mov r9, rcx
+	mov edi, dword ptr [r8 + 8]
+	mov esi, 0xc0044e81
+	lea rdx, [rsp + 8]
+	mov eax, 16
+raven_prelude_semaphore_release_called:
+	call qword ptr [r10 + 16]
+raven_prelude_semaphore_release_returned:
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	lock dec dword ptr [r8 + 12]
+raven_prelude_semaphore_release_closed:
+	mov rcx, r9
+	test rax, rax
+	jne 8f
+	lock inc qword ptr [r10 + 8]
+	mov eax, 1
+	ret
+raven_prelude_semaphore_release_left:
+	lock dec dword ptr [r8 + 12]
+8:	mov edx, dword ptr [rsp + 8]
+	xor r8d, r8d
+9:	.byte 0xe9
+	.long 0
+raven_prelude_semaphore_release_end:
+
 	.section .note.GNU-stack, "", @progbits

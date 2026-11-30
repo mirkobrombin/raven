@@ -4616,6 +4616,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         set_property(TEST native_semaphore_beside_parallel PROPERTY FAIL_REGULAR_EXPRESSION
             "profile: \\(call\\) (ReleaseSemaphore calls=[0-9][0-9][0-9]|WaitForSingleObject calls=(3[5-9]|[4-9])[0-9][0-9][0-9])")
         set_property(TEST native_semaphore_beside_table APPEND PROPERTY ENVIRONMENT RAVEN_NTSYNC=0)
+        # Its thousands of releases the guest makes itself, as Windows makes them in one call into the kernel: only the first of each
+        # semaphore reaches the runtime, which hands the semaphore over, and the release past the maximum, which the runtime fails.
+        add_test(NAME native_semaphore_guest_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+            $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/semaphore-beside.exe --guest ReleaseSemaphore)
+        set_tests_properties(native_semaphore_guest_x64 PROPERTIES TIMEOUT 120
+            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/semaphore-guest-prefix;RAVEN_PARALLEL=1")
         # Taking and releasing a mutex goes beside the turn in parallel mode (mutex_beside_client.c).
         raven_kernel_fixture(mutex-beside mutex_beside_client.c 0x1ec000000 "-lkernel32")
         foreach(mode default parallel table)
