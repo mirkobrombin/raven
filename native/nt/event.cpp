@@ -218,6 +218,12 @@ uint32_t EventObject::table_object() const
 	return waits_object;
 }
 
+int EventObject::guest_descriptor() const
+{
+	const uint32_t object = table_object();
+	return object ? raven_waits_event_descriptor(kernel_waits(), object) : -1;
+}
+
 void EventObject::pulse_other_processes()
 {
 	std::lock_guard lock(mutex);

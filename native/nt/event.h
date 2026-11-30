@@ -35,6 +35,9 @@ public:
 	bool pulse_table_waiters();
 	// The event in the process's table, or 0 once it is shared with other processes.
 	uint32_t table_object() const;
+	// The guest sets and resets the event itself while it was never shared.
+	int guest_descriptor() const override;
+	bool guest_workable() const override { return true; }
 	std::atomic<uint32_t> *wait_word() const override;
 	// The inode of the memory the processes that share the event map, the same in each of them; 0 for an event not shared.
 	uint64_t shared_inode() const;

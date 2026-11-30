@@ -21,8 +21,8 @@ namespace raven {
 
 namespace {
 
-// The events of a wait the scheduler looks at by itself are held back from the guest meanwhile: a set the guest made itself would not
-// tell the scheduler to look again (guest_events.h).
+// The events and semaphores of a wait the scheduler looks at by itself are held back from the guest meanwhile: a set or release the
+// guest made itself would not tell the scheduler to look again (guest_events.h).
 class EventsHeld {
 public:
 	EventsHeld(NativeObjects &objects, const std::vector<uint64_t> &handles)
@@ -30,9 +30,9 @@ public:
 		if (!GuestEvents::active())
 			return;
 		for (const uint64_t handle : handles)
-			if (auto event = objects.object_as<EventObject>(handle)) {
-				event->hold_from_guest();
-				events.push_back(std::move(event));
+			if (auto object = objects.object(handle); object && object->guest_workable()) {
+				object->hold_from_guest();
+				events.push_back(std::move(object));
 			}
 	}
 	~EventsHeld()
@@ -44,7 +44,7 @@ public:
 	EventsHeld &operator=(const EventsHeld &) = delete;
 
 private:
-	std::vector<std::shared_ptr<EventObject>> events;
+	std::vector<std::shared_ptr<KernelObject>> events;
 };
 
 constexpr uint64_t current_thread_pseudo = UINT64_MAX - 1;

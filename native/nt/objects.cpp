@@ -373,29 +373,31 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 	if (!events)
 		return;
 	events->looked_at.fetch_add(1, std::memory_order_relaxed);
-	std::shared_ptr<EventObject> event;
+	std::shared_ptr<KernelObject> object;
 	std::optional<uint64_t> ticket;
 	{
 		std::lock_guard lock(mutex);
 		const auto found = handles.find(handle);
-		if (found == handles.end() || !found->second.event)
+		if (found == handles.end())
 			return;
-		// Tried once, the event's sets beside the turn stay there whatever comes of it.
-		found->second.event->offering();
+		object = found->second.event ? std::shared_ptr<KernelObject>(found->second.event) : found->second.generic;
+		if (!object)
+			return;
+		// Tried once, the object's calls beside the turn stay there whatever comes of it.
+		object->offering();
+		// An event's sets and a semaphore's releases both need the access to modify its state.
 		if (!(found->second.access & 2))
 			return events->refused(GuestEvents::Refusal::access);
-		if (!found->second.event->guest_may_work())
+		if (!object->guest_may_work())
 			return events->refused(GuestEvents::Refusal::held);
 		// The ticket is taken under the table's lock: closing the handle before the guest holds the descriptor changes it.
 		if (!(ticket = events->ticket(handle)))
 			return events->refused(GuestEvents::Refusal::taken);
-		event = found->second.event;
 	}
-	const uint32_t object = event->table_object();
-	const int descriptor = object ? raven_waits_event_descriptor(kernel_waits(), object) : -1;
+	const int descriptor = object->guest_descriptor();
 	if (descriptor < 0)
 		return events->refused(GuestEvents::Refusal::descriptor);
-	events->offer(handle, event.get(), descriptor, *ticket, [&event] { return event->guest_may_work(); });
+	events->offer(handle, object.get(), descriptor, *ticket, [&object] { return object->guest_may_work(); });
 	::close(descriptor);
 }
 

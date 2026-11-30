@@ -58,7 +58,11 @@ public:
 	// (its place in the process's table of waits, memory it maps, its descriptor) answers to no state the turn guards.
 	virtual bool closes_beside() const { return false; }
 
-	// The guest works some objects itself, with its own ioctls on their ntsync objects (guest_events.h).
+	// The guest works some objects itself, with its own ioctls on their ntsync objects (guest_events.h): a new descriptor of the object for
+	// that, which the caller closes, or -1 for an object the guest cannot work. Whether it is of a kind the guest works at all is cheaper
+	// to ask.
+	virtual int guest_descriptor() const { return -1; }
+	virtual bool guest_workable() const { return false; }
 	// Whether the guest may work the object itself: it never left the process's table and nothing holds it back. Atomics alone, so the
 	// guest events table may ask under its own lock.
 	bool guest_may_work() const
