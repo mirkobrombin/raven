@@ -94,3 +94,38 @@ WINAPI VkResult hand_vkEnumerateInstanceExtensionProperties(const char *layer, u
 	linux_call(linux_instance_extensions, &record);
 	return record.result;
 }
+
+struct create_record {
+	VkPhysicalDevice device;
+	const void *info;
+	void *made;
+	VkResult result;
+};
+
+static uint64_t linux_create_instance(void *record)
+{
+	struct create_record *const r = record;
+	VkInstanceCreateInfo info = *(const VkInstanceCreateInfo *)r->info;
+	const char **const names = malloc((info.enabledExtensionCount + 1) * sizeof *names);
+	if (!names) {
+		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		return 0;
+	}
+	uint32_t count = 0;
+	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index)
+		if (!instance_dropped(info.ppEnabledExtensionNames[index]))
+			names[count++] = info.ppEnabledExtensionNames[index];
+	info.enabledExtensionCount = count;
+	info.ppEnabledExtensionNames = names;
+	r->result = ((PFN_vkCreateInstance)driver_command("vkCreateInstance"))(&info, 0, r->made);
+	free(names);
+	return 0;
+}
+
+WINAPI VkResult hand_vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *instance)
+{
+	(void)allocator;
+	struct create_record record = {0, info, instance, VK_SUCCESS};
+	linux_call(linux_create_instance, &record);
+	return record.result;
+}
