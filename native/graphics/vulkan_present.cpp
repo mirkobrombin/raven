@@ -182,6 +182,80 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	return next++;
 }
 
+// A swap chain over the window's host surface, once the window is on the screen and has one: the guest's format where the surface has
+// it, a present that waits for the screen, and as large as the surface is or, where it lets the swap chain say, as the guest's images.
+bool VulkanPresenter::open_target(Shown &item)
+{
+	if (item.swapchain)
+		return true;
+	if (!windows.create || (windows.shown && !windows.shown(item.window)))
+		return false;
+	const auto host = windows.create(item.window);
+	if (!host)
+		return false;
+	VkBool32 supported = VK_FALSE;
+	if (create_host_vulkan_surface(instance, *host, item.surface) != VK_SUCCESS ||
+		vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, item.surface, &supported) != VK_SUCCESS || !supported) {
+		close_target(item);
+		return false;
+	}
+	VkSurfaceCapabilitiesKHR capabilities;
+	uint32_t count = 0;
+	vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, item.surface, &capabilities);
+	vkGetPhysicalDeviceSurfaceFormatsKHR(physical, item.surface, &count, nullptr);
+	std::vector<VkSurfaceFormatKHR> formats(count);
+	vkGetPhysicalDeviceSurfaceFormatsKHR(physical, item.surface, &count, formats.data());
+	if (formats.empty() || !(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+		close_target(item);
+		return false;
+	}
+	VkSurfaceFormatKHR format = formats.front();
+	for (const auto &candidate : formats)
+		if (candidate.format == item.format)
+			format = candidate;
+	item.target_extent = capabilities.currentExtent.width != UINT32_MAX ? capabilities.currentExtent : item.extent;
+	uint32_t images = std::max(capabilities.minImageCount + 1, 2u);
+	if (capabilities.maxImageCount)
+		images = std::min(images, capabilities.maxImageCount);
+	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+	while (!(capabilities.supportedCompositeAlpha & alpha) && alpha < VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
+		alpha = VkCompositeAlphaFlagBitsKHR(alpha << 1);
+	const VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, nullptr, 0, item.surface, images, format.format,
+		format.colorSpace, item.target_extent, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr,
+		capabilities.currentTransform, alpha, VK_PRESENT_MODE_FIFO_KHR, VK_TRUE, VK_NULL_HANDLE};
+	if (vkCreateSwapchainKHR(device, &info, nullptr, &item.swapchain) != VK_SUCCESS) {
+		item.swapchain = VK_NULL_HANDLE;
+		close_target(item);
+		return false;
+	}
+	vkGetSwapchainImagesKHR(device, item.swapchain, &count, nullptr);
+	item.targets.resize(count);
+	vkGetSwapchainImagesKHR(device, item.swapchain, &count, item.targets.data());
+	VkFormatProperties source;
+	vkGetPhysicalDeviceFormatProperties(physical, item.format, &source);
+	item.filter = source.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+	return true;
+}
+
+void VulkanPresenter::close_target(Shown &item)
+{
+	if (item.swapchain || item.surface)
+		vkQueueWaitIdle(queue);
+	if (item.swapchain)
+		vkDestroySwapchainKHR(device, item.swapchain, nullptr);
+	if (item.surface) {
+		vkDestroySurfaceKHR(instance, item.surface, nullptr);
+		const bool shared = std::any_of(shown.begin(), shown.end(), [&](const auto &entry) {
+			return entry.second.get() != &item && entry.second->window == item.window && entry.second->surface;
+		});
+		if (windows.release && !shared)
+			windows.release(item.window);
+	}
+	item.swapchain = VK_NULL_HANDLE;
+	item.surface = VK_NULL_HANDLE;
+	item.targets.clear();
+}
+
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.
