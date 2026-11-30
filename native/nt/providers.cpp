@@ -329,6 +329,10 @@ static bool beside_api(std::string_view module, std::string_view name)
 		"GetFileAttributesW"};
 	if ((module == "kernel32.dll" || module == "kernelbase.dll") && std::find(files.begin(), files.end(), name) != files.end())
 		return true;
+	// Reading the clocks needs nothing of the runtime either, and a game's threads time their frames with them many times over.
+	static constexpr std::array<std::string_view, 3> clocks{"GetSystemTimeAsFileTime", "GetSystemTimePreciseAsFileTime", "GetSystemTime"};
+	if ((module == "kernel32.dll" || module == "kernelbase.dll") && std::find(clocks.begin(), clocks.end(), name) != clocks.end())
+		return true;
 	// Sleeping and giving the processor up need nothing of the runtime (see sleep_beside in run_native_process).
 	if ((module == "kernel32.dll" || module == "kernelbase.dll") && (name == "Sleep" || name == "SleepEx" || name == "SwitchToThread"))
 		return true;
