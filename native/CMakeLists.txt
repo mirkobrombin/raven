@@ -99,7 +99,7 @@ set_tests_properties(module_set_contracts PROPERTIES TIMEOUT 10)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     enable_language(ASM)
-    add_executable(raven-bootstrap cpu/bootstrap.S)
+    add_executable(raven-bootstrap cpu/bootstrap.S cpu/bootstrap_gate.S)
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
