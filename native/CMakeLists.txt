@@ -581,7 +581,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/generate-vulkan-inprocess.py ${RAVEN_VULKAN_CORE_HEADER}
                 ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc
             DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-vulkan-inprocess.py ${RAVEN_VULKAN_CORE_HEADER} VERBATIM)
-        add_library(raven-vulkan-linux MODULE graphics/vulkan_inprocess.c ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc)
+        add_library(raven-vulkan-linux MODULE graphics/vulkan_inprocess.c graphics/vulkan_inprocess_extensions.c
+            ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc)
         set_target_properties(raven-vulkan-linux PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
         target_include_directories(raven-vulkan-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VULKAN_GENERATED_DIR} ${Vulkan_INCLUDE_DIRS})
         target_compile_options(raven-vulkan-linux PRIVATE -fno-sanitize=all -fno-stack-protector)
