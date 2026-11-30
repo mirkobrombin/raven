@@ -21,7 +21,15 @@ size_t place_vulkan_in_guest(NativeProcess &process, PEModule &provider, const s
 	const uint64_t start = handle ? reach.symbol(handle, "raven_vulkan_inprocess") : 0;
 	if (!start)
 		throw std::runtime_error("the guest could not load " + library.string() + ": " + reach.error());
-	raven_vulkan_inprocess record{RAVEN_VULKAN_INPROCESS_VERSION, process.linux_side(), 0, 0, 0};
+	raven_vulkan_inprocess record{RAVEN_VULKAN_INPROCESS_VERSION, process.linux_side(), 0, 0, 0, {}};
+	// The doors stay the traps they are; the library calls them at their exports.
+	static constexpr const char *door_names[RAVEN_VULKAN_DOORS] = RAVEN_VULKAN_DOOR_NAMES;
+	std::map<std::string_view, size_t> doors;
+	for (size_t index = 0; index < RAVEN_VULKAN_DOORS; ++index)
+		doors.emplace(door_names[index], index);
+	for (const auto &symbol : provider.exports)
+		if (!symbol.names.empty() && doors.contains(symbol.names.front()))
+			record.doors[doors.at(symbol.names.front())] = provider.loaded.base() + symbol.address;
 	reach.put(reach.records(), &record, sizeof record);
 	if (!reach.unix_call(start, reach.records()) || !process.read_alone(reach.records(), &record, sizeof record) || !record.count ||
 		record.count > 8192)
@@ -40,7 +48,7 @@ size_t place_vulkan_in_guest(NativeProcess &process, PEModule &provider, const s
 	const auto image = provider.loaded.data();
 	size_t placed = 0;
 	for (const auto &symbol : provider.exports) {
-		if (symbol.names.empty())
+		if (symbol.names.empty() || doors.contains(symbol.names.front()))
 			continue;
 		const auto found = by_name.find(symbol.names.front());
 		const std::vector<uint8_t> code = found != by_name.end() ? LinuxReach::jump(found->second)

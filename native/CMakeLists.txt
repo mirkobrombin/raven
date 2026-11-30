@@ -317,7 +317,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(vulkan_marshal_generated DEPENDS ${VULKAN_GENERATED_DIR}/vulkan_marshal_generated.inc)
             set(VULKAN_GENERATED_SOURCES graphics/vulkan_marshal.cpp graphics/vulkan_generated.cpp graphics/vulkan_foreign.cpp)
         endif()
-        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/shared_gpu_memory.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp)
+        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/shared_gpu_memory.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
+            graphics/vulkan_present.cpp)
         # 32-bit programs reach the bridge through tables built with an i686 compiler, which also lays out Vulkan structures for them.
         find_program(RAVEN_MINGW32_VULKAN i686-w64-mingw32-gcc)
         if(VULKAN_GENERATED_SOURCES AND RAVEN_MINGW32_VULKAN)

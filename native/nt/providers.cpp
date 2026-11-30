@@ -42,6 +42,7 @@
 #endif
 #ifdef RAVEN_VULKAN
 #include "graphics/vulkan_bridge.h"
+#include "graphics/vulkan_present.h"
 #endif
 
 #include <unordered_map>
@@ -2533,9 +2534,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #ifdef RAVEN_VULKAN
 	const auto found_vulkan = modules.all().find("vulkan-1.dll");
 	if (found_vulkan == modules.all().end()) {
-		// Commands that run in the program's process need plain slots, which their entries replace (see place_vulkan_in_guest).
-		auto bytes = runtime_provider("vulkan-1.dll", 0x180000000ULL, VulkanBridge::exports(), false, {}, {},
-			guest_paths() && !vulkan_inprocess_requested());
+		// Commands that run in the program's process need plain slots, which their entries replace (see place_vulkan_in_guest), and
+		// the runtime's doors beside them.
+		std::vector<std::string_view> names(VulkanBridge::exports().begin(), VulkanBridge::exports().end());
+		if (vulkan_inprocess_requested())
+			names.insert(names.end(), VulkanPresenter::doors().begin(), VulkanPresenter::doors().end());
+		std::sort(names.begin(), names.end());
+		auto bytes = runtime_provider("vulkan-1.dll", 0x180000000ULL, names, false, {}, {}, guest_paths() && !vulkan_inprocess_requested());
 		const auto base = provider_base(modules, PEImage(bytes).image_size);
 		auto &provider = modules.add("vulkan-1.dll", moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
@@ -2692,11 +2697,14 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	VulkanBridge vulkan(process, modules);
 	// The bridge asks for a window's surface from calls served beside the turn and from its present threads too: each takes the desktop
 	// lock.
-	vulkan.set_surface_source({[&windows](uint64_t window) { const DesktopScope desktop_scope; return windows.host_surface(window,true); },
+	const VulkanBridge::SurfaceSource surface_source{
+		[&windows](uint64_t window) { const DesktopScope desktop_scope; return windows.host_surface(window,true); },
 		[&windows](uint64_t window) { const DesktopScope desktop_scope; windows.release_host_surface(window); },
 		[&windows](uint64_t window) { const DesktopScope desktop_scope; return windows.client_size(window); },
 		[&windows](uint64_t window) { const DesktopScope desktop_scope; return windows.shown(window); },
-		windows.host_platform()});
+		windows.host_platform()};
+	vulkan.set_surface_source(surface_source);
+	VulkanPresenter presenter(process, surface_source);
 #endif
 	const auto remaining = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()); };
 	size_t debug_bytes=0;
@@ -2992,7 +3000,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					dispatched = desktop_api.dispatch(process, environment, api_name) || (!own_first && own_state()) || desktop.dispatch(api_name) ||
 						windows.dispatch(api_name) || (!own_call && api_registry.dispatch(process, environment, api_name))
 #ifdef RAVEN_VULKAN
-						|| vulkan.dispatch(api_name)
+						|| vulkan.dispatch(api_name) || presenter.dispatch(api_name)
 #endif
 						;
 				}
@@ -3846,7 +3854,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		const auto profile_start = RuntimeProfile::instance().enabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 		const bool dispatched = api_registry.dispatch(process, environment, found->second)
 #ifdef RAVEN_VULKAN
-			|| vulkan.dispatch(found->second)
+			|| vulkan.dispatch(found->second) || presenter.dispatch(found->second)
 #endif
 			;
 		if (!dispatched)
