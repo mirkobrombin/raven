@@ -3,9 +3,12 @@
 // the queue family Vulkan calls external, in the transfer source layout, and comes back in the present source layout as the program
 // acquires it; until the first present, it is the program's in the present source layout.
 #define _GNU_SOURCE
+#include <linux/futex.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "graphics/vulkan_inprocess.h"
@@ -29,6 +32,11 @@ struct swapchain {
 	// The images of the last two presents, which the runtime may still read: a present returns once its blit is queued and the blit of
 	// the present before the one before it is done. IMAGES for none.
 	uint32_t blitting[2], blit_next;
+	// With a present queue: the number of the present that last gave each image to the runtime, counting from 1; the image is the
+	// program's again once the queue counts that many free.
+	uint32_t given_by[IMAGES];
+	// The sync files the queue held as the swap chain was retired, which the runtime no longer takes: the library closes them.
+	int32_t queued_fds[RAVEN_VULKAN_RING_ENTRIES];
 	// The window no longer has the swap chain's extent: every acquire is out of date, until the program makes a new swap chain.
 	uint8_t stale;
 	// Made while its window was hidden: out of date once the window is on the screen, as a swap chain of a window Windows had not shown.
@@ -155,6 +163,9 @@ static void destroy(struct swapchain *s)
 		if (s->door.fds[index] >= 0)
 			close(s->door.fds[index]);
 	}
+	for (uint32_t index = 0; index < RAVEN_VULKAN_RING_ENTRIES; ++index)
+		if (s->queued_fds[index] >= 0)
+			close(s->queued_fds[index]);
 	free(s);
 }
 
@@ -275,6 +286,7 @@ static uint64_t linux_create_swapchain(void *record)
 	}
 	s->device = r->device;
 	memset(s->door.fds, -1, sizeof s->door.fds);
+	memset(s->queued_fds, -1, sizeof s->queued_fds);
 	s->door.window = surface_window(info->surface);
 	s->door.process = getpid();
 	s->door.format = info->imageFormat;
@@ -359,6 +371,10 @@ WINAPI void hand_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, c
 	struct swapchain *const s = (struct swapchain *)(uintptr_t)handle;
 	if (!s)
 		return;
+	// The queue's place may serve another swap chain once this one is retired.
+	const struct raven_vulkan_ring *const ring = (const struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
+	for (uint32_t index = 0; ring && index < RAVEN_VULKAN_RING_ENTRIES; ++index)
+		s->queued_fds[index] = ring->entries[index].fd;
 	door(RAVEN_VULKAN_DOOR_RETIRE, s->shown, 0, 0);
 	linux_call(linux_destroy_swapchain, s);
 }
@@ -383,6 +399,30 @@ static int blitting(const struct swapchain *s, uint32_t image)
 	return s->blitting[0] == image || s->blitting[1] == image;
 }
 
+// With a present queue, the next image the program does not hold and the runtime no longer reads, waiting for the runtime to free one up
+// to the timeout; s->count for none.
+static uint32_t queued_image(struct swapchain *s, struct raven_vulkan_ring *ring, uint64_t timeout)
+{
+	struct timespec now, left;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	const uint64_t start = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+	for (;;) {
+		const uint32_t freed = __atomic_load_n(&ring->free, __ATOMIC_ACQUIRE);
+		for (uint32_t step = 0; step < s->count; ++step) {
+			const uint32_t image = (s->next + step) % s->count;
+			if (!s->held[image] && (int32_t)(s->given_by[image] - freed) <= 0)
+				return image;
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		const uint64_t spent = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec - start;
+		if (spent >= timeout)
+			return s->count;
+		left.tv_sec = (time_t)((timeout - spent) / 1000000000);
+		left.tv_nsec = (long)((timeout - spent) % 1000000000);
+		syscall(SYS_futex, &ring->free, FUTEX_WAIT, freed, timeout == UINT64_MAX ? 0 : &left, 0, 0);
+	}
+}
+
 struct acquire_record {
 	struct swapchain *swapchain;
 	uint64_t timeout;
@@ -399,9 +439,15 @@ static uint64_t linux_acquire(void *record)
 	struct acquire_record *const r = record;
 	struct swapchain *const s = r->swapchain;
 	uint32_t image = s->count;
-	for (uint32_t step = 0; step < s->count && image == s->count; ++step)
-		if (!s->held[(s->next + step) % s->count] && !blitting(s, (s->next + step) % s->count))
-			image = (s->next + step) % s->count;
+	struct raven_vulkan_ring *const ring = (struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
+	if (ring) {
+		if (__atomic_exchange_n(&ring->result, 0, __ATOMIC_ACQ_REL) == VK_ERROR_OUT_OF_DATE_KHR)
+			s->stale = 1;
+		image = queued_image(s, ring, r->timeout);
+	} else
+		for (uint32_t step = 0; step < s->count && image == s->count; ++step)
+			if (!s->held[(s->next + step) % s->count] && !blitting(s, (s->next + step) % s->count))
+				image = (s->next + step) % s->count;
 	if (s->stale) {
 		r->result = VK_ERROR_OUT_OF_DATE_KHR;
 		return 0;
@@ -443,7 +489,7 @@ WINAPI VkResult hand_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handl
 	uint32_t free = 0;
 	for (uint32_t image = 0; image < s->count; ++image)
 		free += !s->held[image] && !blitting(s, image);
-	if (!free && (s->blitting[0] < s->count || s->blitting[1] < s->count)) {
+	if (!s->door.ring && !free && (s->blitting[0] < s->count || s->blitting[1] < s->count)) {
 		door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, RAVEN_VULKAN_SETTLE, (uint64_t)(int64_t)-1);
 		s->blitting[0] = s->blitting[1] = IMAGES;
 	}
@@ -464,7 +510,29 @@ struct give_record {
 	const VkPresentInfoKHR *waits;
 	int fd;
 	VkResult result;
+	// Whether the present went into the swap chain's queue instead of through the door.
+	int queued;
 };
+
+// Queues a present for the runtime and wakes it. The sync file stays open until the entry is used again, when the runtime has long taken
+// its copy; the result of a present the runtime could not show comes with a later one.
+static void queue_present(struct swapchain *s, struct raven_vulkan_ring *ring, struct give_record *r)
+{
+	const uint32_t queued = ring->queued;
+	__typeof__(ring->entries[0]) *const entry = &ring->entries[queued % RAVEN_VULKAN_RING_ENTRIES];
+	if (entry->fd >= 0)
+		close(entry->fd);
+	entry->image = r->image;
+	entry->fd = r->fd;
+	r->fd = -1;
+	s->given_by[r->image] = queued + 1;
+	__atomic_store_n(&ring->queued, queued + 1, __ATOMIC_RELEASE);
+	uint32_t *const bell = (uint32_t *)(uintptr_t)s->door.bell;
+	__atomic_add_fetch(bell, 1, __ATOMIC_RELEASE);
+	syscall(SYS_futex, bell, FUTEX_WAKE, 1, 0, 0, 0);
+	r->result = __atomic_exchange_n(&ring->result, 0, __ATOMIC_ACQ_REL);
+	r->queued = 1;
+}
 
 // Hands a presented image to the runtime once the work the present waits for is done: the sync file of a semaphore its batch signals, or
 // without one the image after the batch's fence.
@@ -493,6 +561,9 @@ static uint64_t linux_give(void *record)
 		r->result = DRIVER(vkResetFences)(s->device, 1, &s->done);
 	s->held[r->image] = 0;
 	s->given[r->image] = 1;
+	struct raven_vulkan_ring *const ring = (struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
+	if (ring && r->result == VK_SUCCESS)
+		queue_present(s, ring, r);
 	return 0;
 }
 
@@ -507,10 +578,10 @@ WINAPI VkResult hand_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *in
 	VkResult worst = VK_SUCCESS;
 	for (uint32_t index = 0; index < info->swapchainCount; ++index) {
 		struct swapchain *const s = (struct swapchain *)(uintptr_t)info->pSwapchains[index];
-		struct give_record record = {queue, s, info->pImageIndices[index], index ? 0 : info, -1, VK_SUCCESS};
+		struct give_record record = {queue, s, info->pImageIndices[index], index ? 0 : info, -1, VK_SUCCESS, 0};
 		linux_call(linux_give, &record);
 		VkResult result = record.result;
-		if (result == VK_SUCCESS) {
+		if (result == VK_SUCCESS && !record.queued) {
 			result = (VkResult)door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, record.image, (uint64_t)(int64_t)record.fd);
 			s->blitting[s->blit_next] = record.image;
 			s->blit_next ^= 1;
