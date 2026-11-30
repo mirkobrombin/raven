@@ -216,6 +216,7 @@
         "native/guest/raven-rtl/address_map.c",
         "native/guest/raven-rtl/heap.c",
         "native/guest/raven-rtl/kernel.c",
+        "native/guest/raven-rtl/local.c",
         "native/guest/raven-rtl/memory.c",
         "native/guest/raven-rtl/raven-rtl.def",
         "native/guest/raven-rtl/raven_rtl.h",
