@@ -199,3 +199,61 @@ static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *
 	s->door.sizes[index] = needs.size;
 	return VK_SUCCESS;
 }
+
+// The commands that hand each image to the runtime and take it back, and the first change of every image to the present source layout.
+static VkResult make_commands(struct swapchain *s)
+{
+	const VkCommandPoolCreateInfo pool = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, s->family};
+	VkResult result = DRIVER(vkCreateCommandPool)(s->device, &pool, 0, &s->pool);
+	VkCommandBuffer first = 0;
+	const VkCommandBufferAllocateInfo allocate = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		s->count};
+	const VkCommandBufferAllocateInfo one = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+	if (result != VK_SUCCESS || (result = DRIVER(vkAllocateCommandBuffers)(s->device, &allocate, s->give)) != VK_SUCCESS ||
+		(result = DRIVER(vkAllocateCommandBuffers)(s->device, &allocate, s->take)) != VK_SUCCESS ||
+		(result = DRIVER(vkAllocateCommandBuffers)(s->device, &one, &first)) != VK_SUCCESS)
+		return result;
+	for (uint32_t index = 0; index < s->count; ++index)
+		if ((result = record(s->give[index], s->images[index], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				s->family, VK_QUEUE_FAMILY_EXTERNAL)) != VK_SUCCESS ||
+			(result = record(s->take[index], s->images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+				VK_QUEUE_FAMILY_EXTERNAL, s->family)) != VK_SUCCESS)
+			return result;
+	const VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, 0};
+	if ((result = DRIVER(vkBeginCommandBuffer)(first, &begin)) != VK_SUCCESS)
+		return result;
+	for (uint32_t index = 0; index < s->count; ++index)
+		transfer(first, s->images[index], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_QUEUE_FAMILY_IGNORED,
+			VK_QUEUE_FAMILY_IGNORED);
+	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &first, 0, 0};
+	if ((result = DRIVER(vkEndCommandBuffer)(first)) != VK_SUCCESS || (result = submit(s->queue, &batch, s->done)) != VK_SUCCESS ||
+		(result = DRIVER(vkWaitForFences)(s->device, 1, &s->done, VK_TRUE, UINT64_MAX)) != VK_SUCCESS)
+		return result;
+	return DRIVER(vkResetFences)(s->device, 1, &s->done);
+}
+
+// What a present's work signals: a semaphore whose sync file can be had, when the device has them, and a fence in any case.
+static VkResult make_signals(struct swapchain *s, VkPhysicalDevice physical)
+{
+	const VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, 0};
+	VkResult result = DRIVER(vkCreateFence)(s->device, &fence, 0, &s->done);
+	if (result != VK_SUCCESS)
+		return result;
+	const VkPhysicalDeviceExternalSemaphoreInfo asked = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, 0,
+		VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+	VkExternalSemaphoreProperties offered = {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, 0, 0, 0, 0};
+	DRIVER(vkGetPhysicalDeviceExternalSemaphoreProperties)(physical, &asked, &offered);
+	s->semaphore_fd = device_command(s->device, "vkGetSemaphoreFdKHR");
+	if (!s->semaphore_fd || !(offered.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
+		return VK_SUCCESS;
+	const VkExportSemaphoreCreateInfo export = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, 0, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+	const VkSemaphoreCreateInfo semaphore = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &export, 0};
+	return DRIVER(vkCreateSemaphore)(s->device, &semaphore, 0, &s->finished);
+}
+
+struct create_record {
+	VkDevice device;
+	const VkSwapchainCreateInfoKHR *info;
+	struct swapchain *made;
+	VkResult result;
+};
