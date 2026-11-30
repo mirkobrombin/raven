@@ -111,6 +111,10 @@ public:
 	void start_agent();
 	// Whether the kernel lets guest tasks leave ptrace for the agent.
 	static bool agent_supported();
+	// Whether a process of this mode will start the agent, and whether the agent will hold its tasks, which then make their own system
+	// calls whenever their selector lets them through.
+	static bool agent_runs(NativeMode mode);
+	static bool agent_holds_tasks();
 	// Takes the current task out of ptrace: from now on it stops in the agent's handler, and the runtime drives it over its block.
 	void hand_to_agent();
 	// Starts a guest thread in the agent's hands, with its stack top: it waits, held, for the context the runtime gives it.

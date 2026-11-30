@@ -1087,18 +1087,28 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 	// The guest's tasks leave ptrace for the agent: the runtime's own system calls go to its service thread, and what stopped a task for
 	// ptrace stops it in the agent's handler. RAVEN_PTRACE keeps them traced, as does the seccomp filter (RAVEN_SECCOMP), which would
 	// refuse the agent's calls, and a kernel without Syscall User Dispatch.
-	const bool seccomp = mode == NativeMode::x64 && std::getenv("RAVEN_SECCOMP");
-	if (!seccomp && !std::getenv("RAVEN_PTRACE") && agent_supported()) {
+	if (agent_runs(mode)) {
 		start_agent();
-		// Host threads that share one waiter for every task (RAVEN_COROUTINE_HOST) keep their tasks traced.
-		if (!parallel() || threaded_host()) {
+		if (agent_holds_tasks()) {
 			hand_to_agent();
 			state->agent_holds = true;
 		}
 	}
 	// The filter goes in once the page of gates is there, since a guest waiting in its stub makes the runtime's system calls from it.
-	else if (seccomp)
+	else if (mode == NativeMode::x64 && std::getenv("RAVEN_SECCOMP"))
 		install_seccomp();
+}
+
+bool NativeProcess::agent_runs(NativeMode mode)
+{
+	const bool seccomp = mode == NativeMode::x64 && std::getenv("RAVEN_SECCOMP");
+	return !seccomp && !std::getenv("RAVEN_PTRACE") && agent_supported();
+}
+
+// Host threads that share one waiter for every task (RAVEN_COROUTINE_HOST) keep their tasks traced.
+bool NativeProcess::agent_holds_tasks()
+{
+	return !std::getenv("RAVEN_PARALLEL") || threaded_host();
 }
 
 // Whether the kernel has what the agent needs: Syscall User Dispatch (Linux 5.11) and pidfd_open (5.3), asked once.
