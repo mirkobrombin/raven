@@ -298,6 +298,15 @@ public:
 					if (offset != 0x98)
 						std::fprintf(stderr, " %llx", (unsigned long long)load64(origin, offset));
 				std::fprintf(stderr, "\n");
+				// The code around the fault as it lies in memory: programs that decrypt themselves at load have nothing readable on disk.
+				try {
+					const auto code = context.process.read_memory(context_rip(origin) - 64, 96);
+					std::fprintf(stderr, "raven:   code at -64");
+					for (const auto byte : code)
+						std::fprintf(stderr, " %02x", unsigned(byte));
+					std::fprintf(stderr, "\n");
+				} catch (...) {
+				}
 			}
 			if (le32(record, 0) == 0xe06d7363U && le32(record, 0x18) >= 4) {
 				// A C++ exception names the types it can be caught as, from its throw information, and shows the start of the thrown object.

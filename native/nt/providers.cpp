@@ -2833,6 +2833,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			// ntdll's RtlExitUserProcess is the ExitProcess of programs that do without kernel32.
 			if (api_name == "ExitProcess" || api_name == "RtlExitUserProcess") {
 				const auto code=uint32_t(process.api_arguments(1)[0]);
+				// RAVEN_TRACE_EXCEPTIONS also names who ends a process with a failure, as it names who raises.
+				if (code && std::getenv("RAVEN_TRACE_EXCEPTIONS") && kernel_ptr && kernel_ptr->describe_stack)
+					std::fprintf(stderr, "raven: %s(%u) from%s\n", api_name.c_str(), code, kernel_ptr->describe_stack().c_str());
 				process.abandon_call();
 				throw ProcessExit{code,result.instruction};
 			}

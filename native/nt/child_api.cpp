@@ -434,9 +434,11 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[1], child->exit_code());
 		call.ret(1);
 	});
-	registry.add("TerminateProcess", 2, [&objects](ApiCall &call) {
+	registry.add("TerminateProcess", 2, [&objects, &context](ApiCall &call) {
 		// A handle OpenProcess gave for this process ends it as the pseudo handle does (Process.Kill on itself).
 		if (call[0] == current_process || objects.object_as<SelfProcessObject>(call[0])) {
+			if (call.u32(1) && std::getenv("RAVEN_TRACE_EXCEPTIONS") && context.describe_stack)
+				std::fprintf(stderr, "raven: TerminateProcess(%u) on itself from%s\n", call.u32(1), context.describe_stack().c_str());
 			call.process.abandon_call();
 			throw ProcessExit{call.u32(1), 0, true};
 		}
