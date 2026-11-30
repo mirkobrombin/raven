@@ -62,6 +62,7 @@ const Adapter adapters[] = {
 	{"GetFileAttributesExA", {0}},
 	{"SetupDiGetClassDevsA", {1}},
 	{"SetFileAttributesA", {0}},
+	{"SetFileSecurityA", {0}},
 	{"DeleteFileA", {0}},
 	{"MoveFileA", {0, 1}},
 	{"MoveFileExA", {0, 1}},
