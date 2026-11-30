@@ -3988,9 +3988,9 @@ raven_prelude_semaphore_release_end:
  * _IOWR('N', 0x82, struct ntsync_wait_args), on the table's device for the object and the table's alert, for a handle its slot marks
  * as one that may be waited for (bit 62). The wait is owned by the thread's id, as the kernel requires (only a mutex's ownership uses
  * it, and the guest works none), and its arguments are in the thread block past the words of linux_side.h (GdiTebBatch, which no GDI
- * of the runtime uses). The kernel takes the object as Windows does, for ever or at once. A wait the alert ended, or that the runtime
- * stopped asleep and moved out of the window, one the kernel refuses and one for another time go to the runtime with the caller's
- * registers. */
+ * of the runtime uses). The kernel takes the object as Windows does, or reports that the time ran out, at a deadline on the monotonic
+ * clock taken before `restart`, so that a thread the runtime moves back keeps it. A wait the alert ended, or that the runtime stopped
+ * asleep and moved out of the window, and one the kernel refuses, go to the runtime with the caller's registers. */
 	.global raven_prelude_wait_single, raven_prelude_wait_single_restart, raven_prelude_wait_single_opened
 	.global raven_prelude_wait_single_saved, raven_prelude_wait_single_called, raven_prelude_wait_single_returned
 	.global raven_prelude_wait_single_closed, raven_prelude_wait_single_left, raven_prelude_wait_single_end
@@ -4006,7 +4006,26 @@ raven_prelude_wait_single:
 	je 1f
 	xor eax, eax
 	test edx, edx
-	jne 9f
+	je 1f
+	mov r9, rcx
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+	mov edi, 1
+	mov rsi, qword ptr gs:0x30
+	add rsi, 0x310
+	mov eax, 228
+	call qword ptr [r10 + 16]
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	mov rcx, r9
+	test rax, rax
+	jne 8f
+	mov r11, qword ptr gs:0x30
+	imul rax, qword ptr [r11 + 0x310], 1000000000
+	add rax, qword ptr [r11 + 0x318]
+	mov edx, dword ptr [rsp + 8]
+	imul rdx, rdx, 1000000
+	add rax, rdx
 1:	mov r11, qword ptr gs:0x30
 	mov qword ptr [r11 + 0x310], rax
 raven_prelude_wait_single_restart:
