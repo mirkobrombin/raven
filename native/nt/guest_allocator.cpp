@@ -5,6 +5,8 @@ namespace raven {
 namespace {
 
 constexpr uint64_t chunk_size = 0x10000, largest_shared = 4096;
+// LMEM_ZEROINIT and LMEM_MOVEABLE, as the guest RTL takes them.
+constexpr uint32_t zero_flag = 0x40, movable_flag = 2;
 
 // The size class of a small block: 0 holds 16 bytes, each next class twice as many.
 size_t size_class(uint64_t size)
@@ -19,13 +21,8 @@ size_t size_class(uint64_t size)
 
 uint64_t GuestAllocator::allocate(uint64_t size, bool zero)
 {
-	if (heap.available()) {
-		const auto address = heap.allocate(zero ? 8 : 0, std::max<uint64_t>(size, 1));
-		// The program may have freed an earlier block at this address with HeapFree, which this allocator never sees: what it still
-		// remembers of that block (an empty request, a movable handle) belongs to nothing now and must not apply to the new one.
-		forget(address);
-		return address;
-	}
+	if (heap.available())
+		return heap.allocate(zero ? zero_flag : 0, size);
 	if (size <= largest_shared) {
 		const size_t index = size_class(std::max<uint64_t>(size, 1));
 		const uint64_t block = uint64_t(16) << index;
@@ -59,21 +56,10 @@ uint64_t GuestAllocator::allocate(uint64_t size, bool zero)
 	return range.address;
 }
 
-void GuestAllocator::forget(uint64_t address)
-{
-	empty.erase(address);
-	if (const auto moved = moved_blocks.find(address); moved != moved_blocks.end()) {
-		movable_blocks.erase(moved->second);
-		moved_blocks.erase(moved);
-	}
-	if (const auto handle = movable_blocks.find(address); handle != movable_blocks.end()) {
-		moved_blocks.erase(handle->second);
-		movable_blocks.erase(handle);
-	}
-}
-
 uint64_t GuestAllocator::allocate_movable(uint64_t size, bool zero)
 {
+	if (heap.available())
+		return heap.allocate(movable_flag | (zero ? zero_flag : 0), size);
 	const auto address = allocate(size, zero);
 	if (!address)
 		return 0;
@@ -92,6 +78,8 @@ void GuestAllocator::make_movable(uint64_t address)
 
 uint64_t GuestAllocator::data(uint64_t handle) const
 {
+	if (heap.available())
+		return heap.data(handle);
 	const auto found = movable_blocks.find(handle);
 	return found == movable_blocks.end() ? handle : found->second;
 }
@@ -115,6 +103,8 @@ void GuestAllocator::move(uint64_t handle, uint64_t block)
 
 bool GuestAllocator::release(uint64_t address)
 {
+	if (heap.available())
+		return heap.release(address);
 	const auto block = handle(address);
 	if (const auto found = movable_blocks.find(block); found != movable_blocks.end()) {
 		if (found->second != block) {
@@ -129,8 +119,6 @@ bool GuestAllocator::release(uint64_t address)
 bool GuestAllocator::release_block(uint64_t address)
 {
 	empty.erase(address);
-	if (heap.available())
-		return heap.release(address);
 	if (const auto block = shared.find(address); block != shared.end()) {
 		free_blocks[size_class(block->second)].push_back(address);
 		shared.erase(block);
@@ -145,10 +133,10 @@ bool GuestAllocator::release_block(uint64_t address)
 
 uint64_t GuestAllocator::size(uint64_t address)
 {
-	if (empty.contains(address))
-		return 0;
 	if (heap.available())
 		return heap.block_size(address);
+	if (empty.contains(address))
+		return 0;
 	if (const auto block = shared.find(address); block != shared.end())
 		return block->second;
 	const auto found = pages.find(address);

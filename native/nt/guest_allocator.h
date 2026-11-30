@@ -11,7 +11,8 @@
 namespace raven {
 
 // Guest memory for blocks that host handlers hand to the program (LocalAlloc, GlobalAlloc, message buffers).
-// Blocks come from the process heap when the RTL component provides one. Otherwise blocks up to 4 KB share 64 KB chunks of private pages,
+// With the RTL component, the guest runs LocalAlloc and the functions on its blocks itself, over the process heap, and this allocator asks it for
+// its blocks and for what a handle stands for; the maps below then stay empty. Otherwise blocks up to 4 KB share 64 KB chunks of private pages,
 // cut in sizes that are powers of two from 16 bytes, the freed ones of each size kept for the next request of that size; a larger block
 // has pages of its own. A reservation per small block would spend 64 KB of address space on each, which a 32-bit program runs out of.
 class GuestAllocator {
@@ -48,7 +49,6 @@ private:
 	std::map<uint64_t, uint64_t> movable_blocks, moved_blocks;
 	std::set<uint64_t> empty;
 	bool release_block(uint64_t address);
-	void forget(uint64_t address);
 };
 
 }

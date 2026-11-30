@@ -26,20 +26,26 @@ uint64_t NativeHeap::call(std::string_view name, std::span<const uint64_t> argum
 
 uint64_t NativeHeap::allocate(uint32_t flags, uint64_t size)
 {
-	const uint64_t arguments[]{environment.process_heap(), flags, size};
-	return call("RtlAllocateHeap", arguments);
+	const uint64_t arguments[]{flags, size};
+	return call("RavenLocalBlock", arguments);
 }
 
-bool NativeHeap::release(uint64_t address)
+bool NativeHeap::release(uint64_t handle)
 {
-	const uint64_t arguments[]{environment.process_heap(), 0, address};
-	return uint8_t(call("RtlFreeHeap", arguments)) != 0;
+	const uint64_t arguments[]{handle};
+	return uint8_t(call("RavenLocalRelease", arguments)) != 0;
 }
 
-uint64_t NativeHeap::block_size(uint64_t address)
+uint64_t NativeHeap::block_size(uint64_t handle)
 {
-	const uint64_t arguments[]{environment.process_heap(), 0, address};
-	return call("RtlSizeHeap", arguments);
+	const uint64_t arguments[]{handle};
+	return call("RavenLocalBlockSize", arguments);
+}
+
+uint64_t NativeHeap::data(uint64_t handle)
+{
+	const uint64_t arguments[]{handle};
+	return call("RavenLocalData", arguments);
 }
 
 void NativeHeap::initialize(std::function<NativeResult(uint64_t,std::span<const uint64_t>)> caller)
@@ -50,7 +56,7 @@ void NativeHeap::initialize(std::function<NativeResult(uint64_t,std::span<const 
 		module.image.directories[9].address || module.image.directories[9].size || !caller)
 		throw std::runtime_error("native RTL component requires explicit initialization without DllMain or TLS");
 	for (const auto name : {"RavenInitializeRTL","RtlCreateHeap","RtlAllocateHeap","RtlReAllocateHeap",
-		"RtlFreeHeap","RtlSizeHeap","RtlDestroyHeap"}) {
+		"RtlFreeHeap","RtlSizeHeap","RtlDestroyHeap","RavenLocalBlock","RavenLocalRelease","RavenLocalBlockSize","RavenLocalData"}) {
 		const auto found=std::find_if(module.exports.begin(),module.exports.end(),[&](const auto &symbol) {
 			return std::find(symbol.names.begin(),symbol.names.end(),name)!=symbol.names.end();
 		});
