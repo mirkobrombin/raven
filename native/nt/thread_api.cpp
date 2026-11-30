@@ -93,6 +93,9 @@ public:
 	std::u16string_view type_name() const override { return u"Semaphore"; }
 	bool closes_beside() const override { return true; }
 	uint32_t table_semaphore() const override { return waits_object; }
+	// The guest releases a semaphore of the process's table itself.
+	bool guest_workable() const override { return waits_object != 0; }
+	int guest_descriptor() const override { return waits_object ? raven_waits_semaphore_descriptor(kernel_waits(), waits_object) : -1; }
 	int signaled(uint32_t) const override
 	{
 		uint32_t count = 0;
@@ -1908,6 +1911,8 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			}
 			if (call[2]) call.store<int32_t>(call[2], int32_t(previous));
 			call.ret(1);
+			// The next release of this handle the guest may make itself.
+			objects.offer_to_guest(call[0]);
 			return;
 		}
 		auto current = semaphore->state->count.load();

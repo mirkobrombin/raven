@@ -3729,6 +3729,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				const uint32_t object = semaphore ? semaphore->table_semaphore() : 0;
 				const auto amount = int32_t(arguments[1]);
 				uint32_t previous = 0;
+				// The first release goes to the turn, which hands the guest the semaphore to release itself from then on.
+				if (object && semaphore->offer_due()) {
+					GuestEvents::active()->left_to_turn.fetch_add(1, std::memory_order_relaxed);
+					return std::nullopt;
+				}
 				if (!object || amount <= 0 || arguments[2] || raven_waits_release_semaphore(kernel_waits(), object, uint32_t(amount), &previous))
 					return std::nullopt;
 				threads.signaled();
