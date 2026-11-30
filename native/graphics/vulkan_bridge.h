@@ -29,6 +29,9 @@ std::span<const std::string_view> vulkan_hand_names();
 std::span<const std::string_view> vulkan_generated_names();
 bool vulkan_generated_is_device(std::string_view name);
 
+// A host instance's surface over a host window, on the window system the window is on.
+VkResult create_host_vulkan_surface(VkInstance instance, const HostSurface &host, VkSurfaceKHR &surface);
+
 class Marshal;
 
 class VulkanBridge {

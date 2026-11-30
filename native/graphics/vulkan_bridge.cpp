@@ -1,4 +1,9 @@
 #include "vulkan_bridge.h"
+#include <vulkan/vulkan_wayland.h>
+#ifdef RAVEN_XCB
+#include <xcb/xcb.h>
+#include <vulkan/vulkan_xcb.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -13,6 +18,25 @@
 #include <thread>
 
 namespace raven {
+
+VkResult create_host_vulkan_surface(VkInstance instance, const HostSurface &host, VkSurfaceKHR &surface)
+{
+	if (host.platform == HostPlatform::wayland) {
+		const auto create = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateWaylandSurfaceKHR"));
+		const VkWaylandSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, nullptr, 0,
+			static_cast<struct wl_display *>(host.display), static_cast<struct wl_surface *>(host.surface)};
+		return create ? create(instance, &info, nullptr, &surface) : VK_ERROR_EXTENSION_NOT_PRESENT;
+	}
+#ifdef RAVEN_XCB
+	if (host.platform == HostPlatform::xcb) {
+		const auto create = reinterpret_cast<PFN_vkCreateXcbSurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateXcbSurfaceKHR"));
+		const VkXcbSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR, nullptr, 0,
+			static_cast<xcb_connection_t *>(host.display), host.window};
+		return create ? create(instance, &info, nullptr, &surface) : VK_ERROR_EXTENSION_NOT_PRESENT;
+	}
+#endif
+	return VK_ERROR_INITIALIZATION_FAILED;
+}
 
 #ifndef RAVEN_VULKAN_GENERATED
 // Without the registry at build time no command is marshaled beyond the hand-written ones.

@@ -406,19 +406,7 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 
 VkResult VulkanBridge::create_host_surface(Marshal &marshal, const HostSurface &host, VkSurfaceKHR &surface)
 {
-	if (host.platform == HostPlatform::wayland) {
-		VkWaylandSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, nullptr, 0,
-			static_cast<struct wl_display *>(host.display), static_cast<struct wl_surface *>(host.surface)};
-		return marshal.proc<PFN_vkCreateWaylandSurfaceKHR>("vkCreateWaylandSurfaceKHR")(marshal.host_instance, &info, nullptr, &surface);
-	}
-#ifdef RAVEN_XCB
-	if (host.platform == HostPlatform::xcb) {
-		VkXcbSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR, nullptr, 0,
-			static_cast<xcb_connection_t *>(host.display), host.window};
-		return marshal.proc<PFN_vkCreateXcbSurfaceKHR>("vkCreateXcbSurfaceKHR")(marshal.host_instance, &info, nullptr, &surface);
-	}
-#endif
-	return VK_ERROR_INITIALIZATION_FAILED;
+	return create_host_vulkan_surface(marshal.host_instance, host, surface);
 }
 
 // A surface made over a hidden window takes the host surface of its window once the window shows: the token the program holds stays,
