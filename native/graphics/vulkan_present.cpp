@@ -1,5 +1,6 @@
 #include "graphics/vulkan_present.h"
 #include "desktop/foreign_surface.h"
+#include "desktop/shared_pixels.h"
 #include "graphics/vulkan_inprocess.h"
 
 #include <algorithm>
@@ -37,6 +38,11 @@ struct VulkanPresenter::Shown {
 	std::vector<VkSemaphore> drawn;
 	VkExtent2D target_extent{};
 	VkFilter filter = VK_FILTER_NEAREST;
+	// A window another process owns: the buffer each image is read back into, and the pixels that process shows.
+	VkBuffer readback = VK_NULL_HANDLE;
+	VkDeviceMemory readback_memory = VK_NULL_HANDLE;
+	void *mapped = nullptr;
+	std::shared_ptr<ForeignSurface> pixels;
 };
 
 std::span<const std::string_view> VulkanPresenter::doors()
@@ -399,10 +405,50 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 	return answer;
 }
 
+// The buffer a foreign window's images are read back into, host cached where the device has such memory since the host reads every
+// texel, and the window's shared pixels at the images' extent.
+bool VulkanPresenter::open_readback(Shown &item)
+{
+	if (item.mapped)
+		return true;
+	const VkDeviceSize bytes = VkDeviceSize(item.extent.width) * item.extent.height * 4;
+	const VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+		VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+	if (!bytes || vkCreateBuffer(device, &buffer, nullptr, &item.readback) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements needs;
+	vkGetBufferMemoryRequirements(device, item.readback, &needs);
+	VkPhysicalDeviceMemoryProperties types;
+	vkGetPhysicalDeviceMemoryProperties(physical, &types);
+	const auto type_with = [&](VkMemoryPropertyFlags flags) {
+		uint32_t type = 0;
+		while (type < types.memoryTypeCount && (!(needs.memoryTypeBits & (1u << type)) || (types.memoryTypes[type].propertyFlags & flags) != flags))
+			++type;
+		return type;
+	};
+	const VkMemoryPropertyFlags readable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	uint32_t type = type_with(readable | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+	if (type == types.memoryTypeCount)
+		type = type_with(readable);
+	const VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, needs.size, type};
+	if (type == types.memoryTypeCount || vkAllocateMemory(device, &allocate, nullptr, &item.readback_memory) != VK_SUCCESS ||
+		vkBindBufferMemory(device, item.readback, item.readback_memory, 0) != VK_SUCCESS ||
+		vkMapMemory(device, item.readback_memory, 0, VK_WHOLE_SIZE, 0, &item.mapped) != VK_SUCCESS) {
+		item.mapped = nullptr;
+		return false;
+	}
+	return true;
+}
+
 // Every object of a swap chain the runtime keeps, once the device is done with them.
 void VulkanPresenter::forget(Shown &item)
 {
 	close_target(item);
+	if (item.mapped)
+		vkUnmapMemory(device, item.readback_memory);
+	vkDestroyBuffer(device, item.readback, nullptr);
+	vkFreeMemory(device, item.readback_memory, nullptr);
+	item.pixels.reset();
 	vkDestroyCommandPool(device, item.pool, nullptr);
 	for (const auto &slot : item.slots) {
 		vkDestroySemaphore(device, slot.acquired, nullptr);

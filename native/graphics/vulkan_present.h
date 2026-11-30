@@ -37,6 +37,7 @@ private:
 	uint64_t create(const raven_vulkan_swapchain &record);
 	std::optional<std::pair<uint32_t, uint32_t>> client_area(uint64_t window);
 	VkResult present(Shown &shown, uint32_t image, int sync);
+	bool open_readback(Shown &shown);
 	bool open_device(const raven_vulkan_swapchain &record);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
