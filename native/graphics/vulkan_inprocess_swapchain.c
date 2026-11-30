@@ -326,3 +326,49 @@ static uint64_t linux_destroy_swapchain(void *record)
 	destroy(record);
 	return 0;
 }
+
+WINAPI VkResult hand_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *info, const VkAllocationCallbacks *allocator,
+	VkSwapchainKHR *made)
+{
+	(void)allocator;
+	struct create_record record = {device, info, 0, VK_SUCCESS};
+	linux_call(linux_create_swapchain, &record);
+	if (record.result != VK_SUCCESS)
+		return record.result;
+	struct swapchain *const s = record.made;
+	s->shown = door(RAVEN_VULKAN_DOOR_SWAPCHAIN, (uint64_t)(uintptr_t)&s->door, 0, 0);
+	s->hidden = !door(RAVEN_VULKAN_DOOR_SHOWN, s->door.window, 0, 0);
+	linux_call(linux_close_descriptors, s);
+	if (!s->shown) {
+		linux_call(linux_destroy_swapchain, s);
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+	*made = (VkSwapchainKHR)(uintptr_t)s;
+	return VK_SUCCESS;
+}
+
+WINAPI void hand_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, const VkAllocationCallbacks *allocator)
+{
+	(void)device;
+	(void)allocator;
+	struct swapchain *const s = (struct swapchain *)(uintptr_t)handle;
+	if (!s)
+		return;
+	door(RAVEN_VULKAN_DOOR_RETIRE, s->shown, 0, 0);
+	linux_call(linux_destroy_swapchain, s);
+}
+
+WINAPI VkResult hand_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR handle, uint32_t *count, VkImage *images)
+{
+	(void)device;
+	const struct swapchain *const s = (const struct swapchain *)(uintptr_t)handle;
+	if (!images) {
+		*count = s->count;
+		return VK_SUCCESS;
+	}
+	const uint32_t written = *count < s->count ? *count : s->count;
+	for (uint32_t index = 0; index < written; ++index)
+		images[index] = s->images[index];
+	*count = written;
+	return written < s->count ? VK_INCOMPLETE : VK_SUCCESS;
+}

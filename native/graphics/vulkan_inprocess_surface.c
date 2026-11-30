@@ -32,6 +32,11 @@ static uint64_t extent_of(uint64_t window)
 	return ((WINAPI uint64_t (*)(uint64_t))(uintptr_t)vulkan_doors[RAVEN_VULKAN_DOOR_EXTENT])(window);
 }
 
+uint64_t surface_window(VkSurfaceKHR handle)
+{
+	return ((const struct surface *)(uintptr_t)handle)->window;
+}
+
 static WINAPI VkResult create_win32_surface(VkInstance instance, const struct win32_surface_info *info, const VkAllocationCallbacks *allocator,
 	VkSurfaceKHR *made)
 {
@@ -163,6 +168,8 @@ static const char *const owned[] = {
 	"vkDestroySurfaceKHR", "vkGetDeviceGroupSurfacePresentModesKHR", "vkGetPhysicalDevicePresentRectanglesKHR",
 	"vkGetPhysicalDeviceSurfaceCapabilities2KHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormats2KHR",
 	"vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkGetPhysicalDeviceSurfaceSupportKHR",
+	"vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
+	"vkQueuePresentKHR", "vkGetDeviceGroupPresentCapabilitiesKHR",
 };
 
 PFN_vkVoidFunction own_entry(const char *name)
