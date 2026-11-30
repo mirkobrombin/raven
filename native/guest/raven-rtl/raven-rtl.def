@@ -12,6 +12,10 @@ EXPORTS
  HeapFree=RavenHeapFree
  HeapSize=RavenHeapSize
  GetProcessHeap=RavenGetProcessHeap
+ LocalAlloc=RavenLocalAlloc
+ GlobalAlloc=RavenLocalAlloc
+ LocalFree=RavenLocalFree
+ GlobalFree=RavenLocalFree
  CoTaskMemAlloc=RavenCoTaskMemAlloc
  CoTaskMemRealloc=RavenCoTaskMemRealloc
  CoTaskMemFree=RavenCoTaskMemFree

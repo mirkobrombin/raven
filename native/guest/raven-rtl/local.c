@@ -83,3 +83,64 @@ static BOOLEAN is_movable(ULONG_PTR handle)
 	unlock_tables();
 	return found;
 }
+
+static PVOID allocate(ULONG flags, SIZE_T size)
+{
+	PVOID block = RtlAllocateHeap(PEB_PROCESS_HEAP, flags & LOCAL_ZEROINIT ? HEAP_ZERO_MEMORY : 0, size);
+	if (!block)
+		return NULL;
+	if (any_movable() || flags & LOCAL_MOVEABLE) {
+		lock_tables();
+		forget_locked((ULONG_PTR)block);
+		BOOLEAN kept = !(flags & LOCAL_MOVEABLE) || address_map_put(&movable_blocks, (ULONG_PTR)block, (ULONG_PTR)block, TRUE);
+		unlock_tables();
+		if (!kept) {
+			RtlFreeHeap(PEB_PROCESS_HEAP, 0, block);
+			return NULL;
+		}
+	}
+	return block;
+}
+
+/* Frees a block or a handle with its blocks; a moved block given for its handle frees the handle. */
+static BOOLEAN release(ULONG_PTR address)
+{
+	ULONG_PTR block = address;
+	if (any_movable()) {
+		lock_tables();
+		block = handle_locked(address);
+		address_slot *item = address_map_find(&movable_blocks, block);
+		if (item) {
+			ULONG_PTR current = item->value;
+			address_map_drop(&movable_blocks, block);
+			if (current != block) {
+				address_map_drop(&moved_blocks, current);
+				RtlFreeHeap(PEB_PROCESS_HEAP, 0, (PVOID)current);
+			}
+		}
+		unlock_tables();
+	}
+	return RtlFreeHeap(PEB_PROCESS_HEAP, 0, (PVOID)block);
+}
+
+static SIZE_T size_of(ULONG_PTR block)
+{
+	return RtlSizeHeap(PEB_PROCESS_HEAP, 0, (PVOID)block);
+}
+
+HLOCAL WINAPI RavenLocalAlloc(UINT flags, SIZE_T size)
+{
+	PVOID block = allocate(flags, size);
+	if (!block)
+		LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+	return block;
+}
+
+HLOCAL WINAPI RavenLocalFree(HLOCAL handle)
+{
+	if (handle && !release((ULONG_PTR)handle)) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return handle;
+	}
+	return NULL;
+}
