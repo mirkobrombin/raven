@@ -1043,7 +1043,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			return false;
 		auto native = process.context();
 		const auto &r = native.registers;
-		const auto raised = processor_exception(process, fault, uint32_t(r.rip));
+		const auto raised = processor_exception(process, fault, uint32_t(r.rip), &memory);
 		const uint32_t status = raised.status, address = uint32_t(raised.address);
 		const auto &parameters = raised.parameters;
 		auto &loop = fault_loops[guest_threads.current_id()];

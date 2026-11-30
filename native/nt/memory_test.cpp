@@ -64,7 +64,7 @@ int main(int argc, char **argv)
 			!memory.count() && !memory.bytes(),"whole decommit/release leaked state");
 		check(memory.allocate(0,20000,0x3000,4).status==0xc0000017U && !memory.count(),"reservation limit created state");
 		check(memory.allocate(0,0,0x3000,4).status && memory.allocate(UINT64_MAX,4096,0x3000,4).status &&
-			memory.allocate(0,4096,0x403000,4).status && memory.allocate(0,4096,0x3000,0x104).status && !memory.count(),
+			memory.allocate(0,4096,0x403000,4).status && memory.allocate(0,4096,0x3000,0x101).status && !memory.count(),
 			"invalid geometry or unsupported modifiers succeeded");
 		// MEM_TOP_DOWN only states a preference for high addresses, which any free address satisfies.
 		const auto top_down=memory.allocate(0,4096,0x103000,4);

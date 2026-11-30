@@ -14,8 +14,14 @@ namespace raven {
 static constexpr uint32_t invalid = 0xc000000dU, unsupported = 0xc00000bbU;
 static constexpr uint32_t no_memory = 0xc0000017U, conflict = 0xc0000018U;
 
+static constexpr uint32_t page_guard = 0x100;
+
 static int protection(uint32_t value)
 {
+	// PAGE_GUARD over an access: nothing reaches the pages until the first touch lifts the guard (see NativeMemory::take_guard).
+	// Windows refuses it over PAGE_NOACCESS.
+	if (value & page_guard)
+		return (value & ~page_guard) == 1 || protection(value & ~page_guard) < 0 ? -1 : PROT_NONE;
 	switch (value) {
 	case 1: return PROT_NONE;
 	case 2: return PROT_READ;
@@ -355,6 +361,22 @@ NativeMemoryRange NativeMemory::free(uint64_t address, uint64_t size, uint32_t t
 	used-=found->second.pages.nonzero(first,length/4096)*4096;
 	found->second.pages.fill(first,length/4096,0);
 	return {base,length};
+}
+
+bool NativeMemory::take_guard(uint64_t address)
+{
+	std::lock_guard lock(guard);
+	const auto page=address & ~uint64_t(4095);
+	const auto found=region(page,4096);
+	if (found==regions.end())
+		return false;
+	const auto index=(page-found->first)/4096;
+	const auto access=found->second.pages.at(index);
+	if (!(access & page_guard))
+		return false;
+	found->second.pages.fill(index,1,access & ~page_guard);
+	process.protect_memory(page,4096,protection(access & ~page_guard));
+	return true;
 }
 
 void NativeMemory::add_image(uint64_t base, uint64_t size, std::span<const std::pair<std::pair<uint64_t,uint64_t>,uint32_t>> sections)

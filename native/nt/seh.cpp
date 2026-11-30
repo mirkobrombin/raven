@@ -880,7 +880,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 			context.process.abandon_call();
 			throw ProcessExit{0xc0000409U, rip, true};
 		}
-		const auto raised = processor_exception(context.process, fault, rip);
+		const auto raised = processor_exception(context.process, fault, rip, &context.memory);
 		// A handler that keeps returning to the same instruction ends the run after a few rounds instead of spinning.
 		auto &state = exceptions->mine();
 		state.fault_rounds = state.last_fault_address == raised.address && state.last_fault_status == raised.status ?

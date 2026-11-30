@@ -1,4 +1,5 @@
 #include "exceptions.h"
+#include "memory.h"
 
 #include <csignal>
 #include <stdexcept>
@@ -69,12 +70,17 @@ bool privileged_instruction(const std::vector<uint8_t> &code)
 
 }
 
-ProcessorException processor_exception(NativeProcess &process, const NativeResult &fault, uint64_t ip)
+ProcessorException processor_exception(NativeProcess &process, const NativeResult &fault, uint64_t ip, NativeMemory *memory)
 {
 	ProcessorException exception;
 	exception.address = ip;
 	switch (fault.signal) {
 	case SIGSEGV:
+		if (memory && fault.signal_code == SEGV_ACCERR && memory->take_guard(fault.fault_address)) {
+			exception.status = 0x80000001U;
+			exception.parameters = {0, fault.fault_address};
+			break;
+		}
 		if (fault.signal_code == SI_KERNEL) {
 			std::vector<uint8_t> code;
 			try {
