@@ -3,6 +3,7 @@
 // What the files of the guest's Vulkan library (vulkan_inprocess*.c) share: the commands' tables (vulkan_inprocess.inc) and the way a
 // Windows entry runs Linux code.
 #define VK_NO_PROTOTYPES
+#include <stddef.h>
 #include <stdint.h>
 #include <vulkan/vulkan_core.h>
 
@@ -13,7 +14,14 @@ extern void *driver[];
 extern unsigned char exported[];
 extern void *const entries[];
 
+// The runtime's doors (vulkan_inprocess.h), called from Windows code.
+extern uint64_t vulkan_doors[];
+
 // Runs function(record) as Linux code, on the thread's Linux stack (see cpu/linux_side.h).
 void linux_call(uint64_t (*function)(void *), void *record);
+// The C library's malloc and free, for Windows code.
+void *linux_allocate(size_t size);
+void linux_free(void *memory);
 // The driver's command for a name the library has an entry for; null for any other name.
 void *driver_command(const char *name);
+int command_index(const char *name);

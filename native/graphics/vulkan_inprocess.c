@@ -22,6 +22,36 @@ void linux_call(uint64_t (*function)(void *), void *record)
 	unix_call(function, record);
 }
 
+uint64_t vulkan_doors[RAVEN_VULKAN_DOORS];
+
+struct allocation_record {
+	size_t size;
+	void *memory;
+};
+
+static uint64_t linux_allocation(void *record)
+{
+	struct allocation_record *const r = record;
+	if (r->size)
+		r->memory = malloc(r->size);
+	else
+		free(r->memory);
+	return 0;
+}
+
+void *linux_allocate(size_t size)
+{
+	struct allocation_record record = {size ? size : 1, 0};
+	linux_call(linux_allocation, &record);
+	return record.memory;
+}
+
+void linux_free(void *memory)
+{
+	struct allocation_record record = {0, memory};
+	linux_call(linux_allocation, &record);
+}
+
 static PFN_vkGetInstanceProcAddr instance_proc;
 
 #include "vulkan_inprocess.inc"
@@ -31,7 +61,7 @@ static int compare_name(const void *key, const void *item)
 	return strcmp(key, *(const char *const *)item);
 }
 
-static int command_index(const char *name)
+int command_index(const char *name)
 {
 	const char *const *const found = bsearch(name, command_names, RAVEN_VK_COMMANDS, sizeof *command_names, compare_name);
 	return found ? (int)(found - command_names) : -1;
@@ -111,6 +141,7 @@ __attribute__((visibility("default"))) uint64_t raven_vulkan_inprocess(void *rec
 		if (!driver[index])
 			driver[index] = (void *)instance_proc(VK_NULL_HANDLE, command_names[index]);
 	}
+	memcpy(vulkan_doors, r->doors, sizeof vulkan_doors);
 	r->count = RAVEN_VK_COMMANDS;
 	r->names = (uint64_t)(uintptr_t)command_names;
 	r->entries = (uint64_t)(uintptr_t)entries;
