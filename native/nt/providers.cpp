@@ -1,4 +1,6 @@
 #include "providers.h"
+#include "vulkan_inprocess.h"
+#include "graphics/vulkan_inprocess.h"
 #include "desktop_lock.h"
 #include "child_process.h"
 #include "handle_channel.h"
@@ -170,6 +172,19 @@ const std::vector<FastStub> &fast_stubs()
 
 }
 
+// RAVEN_VULKAN_INPROCESS=1 runs a program's Vulkan calls in its own process, in a guest born with the host's C library:
+// none of them is served, queued or answered beside the turn, since none reaches the runtime.
+// Only a guest whose tasks the agent holds can let Linux code make its own system calls.
+static bool vulkan_inprocess_requested()
+{
+	static const bool requested = [] {
+		const char *setting = std::getenv("RAVEN_VULKAN_INPROCESS");
+		return setting && std::string_view(setting) == "1" && NativeProcess::agent_runs(NativeMode::x64) &&
+			NativeProcess::agent_holds_tasks();
+	}();
+	return requested;
+}
+
 // Calls that only read and write guest memory: their stubs leave the arguments in a block the runtime shares with the guest and spin until
 // the answer is there, so the guest never stops for them.
 // The Vulkan calls besides vkCmd* that a guest thread makes beside the turn. Writing descriptors and reading them out only look handles
@@ -206,7 +221,7 @@ static bool served_api(std::string_view module, std::string_view name)
 	if (module == "opengl32.dll")
 		return OpenGLBridge::served_api(name);
 #endif
-	if (module != "vulkan-1.dll")
+	if (module != "vulkan-1.dll" || vulkan_inprocess_requested())
 		return false;
 	static constexpr std::array<std::string_view, 23> recording{
 		"vkAcquireNextImageKHR", "vkAllocateCommandBuffers", "vkAllocateDescriptorSets", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkFreeCommandBuffers",
@@ -323,7 +338,7 @@ static bool beside_api(std::string_view module, std::string_view name)
 	// Recording into a command buffer, writing descriptors, submitting the work and waiting for it, which only read the Vulkan bridge's
 	// tables (see VulkanBridge::dispatch_beside).
 	if (module == "vulkan-1.dll")
-		return name.starts_with("vkCmd") || vulkan_beside_api(name);
+		return !vulkan_inprocess_requested() && (name.starts_with("vkCmd") || vulkan_beside_api(name));
 	static constexpr std::array<std::string_view, 13> files{"ReadFile", "WriteFile", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
 		"GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
 		"GetFileAttributesW"};
@@ -446,7 +461,7 @@ static const QueuedCall *queued_call(std::string_view module, std::string_view n
 		{"vkCmdBindPipeline", 3, raven_prelude_queued_vk3, raven_prelude_queued_vk3_stub, raven_prelude_queued_vk3_end},
 		{"vkCmdSetStencilReference", 3, raven_prelude_queued_vk3, raven_prelude_queued_vk3_stub, raven_prelude_queued_vk3_end},
 	};
-	if (module != "vulkan-1.dll")
+	if (module != "vulkan-1.dll" || vulkan_inprocess_requested())
 		return nullptr;
 	for (const auto &call : vulkan)
 		if (call.name == name)
@@ -2518,7 +2533,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #ifdef RAVEN_VULKAN
 	const auto found_vulkan = modules.all().find("vulkan-1.dll");
 	if (found_vulkan == modules.all().end()) {
-		auto bytes = runtime_provider("vulkan-1.dll", 0x180000000ULL, VulkanBridge::exports(), false, {}, {}, guest_paths());
+		// Commands that run in the program's process need plain slots, which their entries replace (see place_vulkan_in_guest).
+		auto bytes = runtime_provider("vulkan-1.dll", 0x180000000ULL, VulkanBridge::exports(), false, {}, {},
+			guest_paths() && !vulkan_inprocess_requested());
 		const auto base = provider_base(modules, PEImage(bytes).image_size);
 		auto &provider = modules.add("vulkan-1.dll", moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
@@ -2592,11 +2609,18 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		for (const auto &[name, module] : modules.all())
 			module->loaded.detach();
 	});
-	NativeProcess process(images, bootstrap, timeout, NativeMode::x64, entry.image.stack_reserve);
+	const auto runtime_directory = std::filesystem::path(bootstrap).parent_path();
+	const bool vulkan_inprocess = vulkan_inprocess_requested() && modules.all().contains("vulkan-1.dll") &&
+		modules.all().at("vulkan-1.dll")->runtime_api;
+	NativeProcess process(images, vulkan_inprocess ? (runtime_directory / "raven-bootstrap-linux").string() : bootstrap, timeout,
+		NativeMode::x64, entry.image.stack_reserve);
 	process.add_api_traps(std::move(api_traps));
 	// A start a warm host forked ahead has no time limit until its request comes (warm_ready below).
 	auto deadline = std::chrono::steady_clock::now() + (warm_waiting() ? std::chrono::milliseconds(86400000) : timeout);
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);
+	if (vulkan_inprocess)
+		std::fprintf(stderr, "raven: Vulkan in the program's process: %zu commands\n", place_vulkan_in_guest(process,
+			*modules.all().at("vulkan-1.dll"), runtime_directory / RAVEN_VULKAN_INPROCESS_LIBRARY));
 	const bool has_launch = launch.has_value();
 	if (!launch) {
 		NativeLaunch initial;
