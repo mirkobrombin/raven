@@ -16,6 +16,14 @@ EXPORTS
  GlobalAlloc=RavenLocalAlloc
  LocalFree=RavenLocalFree
  GlobalFree=RavenLocalFree
+ LocalLock=RavenLocalLock
+ GlobalLock=RavenLocalLock
+ LocalUnlock=RavenLocalUnlock
+ GlobalUnlock=RavenLocalUnlock
+ LocalSize=RavenLocalSize
+ GlobalSize=RavenLocalSize
+ LocalHandle=RavenLocalHandle
+ GlobalHandle=RavenLocalHandle
  CoTaskMemAlloc=RavenCoTaskMemAlloc
  CoTaskMemRealloc=RavenCoTaskMemRealloc
  CoTaskMemFree=RavenCoTaskMemFree

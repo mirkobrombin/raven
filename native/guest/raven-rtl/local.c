@@ -144,3 +144,50 @@ HLOCAL WINAPI RavenLocalFree(HLOCAL handle)
 	}
 	return NULL;
 }
+
+/* A movable block without bytes is what Windows calls discarded: it has a handle, and nothing to lock. */
+LPVOID WINAPI RavenLocalLock(HLOCAL handle)
+{
+	ULONG_PTR block = data_of((ULONG_PTR)handle);
+	SIZE_T size = size_of(block);
+	if (size == (SIZE_T)-1) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return NULL;
+	}
+	if (!size && is_movable((ULONG_PTR)handle)) {
+		LAST_ERROR = ERROR_DISCARDED;
+		return NULL;
+	}
+	return (LPVOID)block;
+}
+
+BOOL WINAPI RavenLocalUnlock(HLOCAL handle)
+{
+	(void)handle;
+	LAST_ERROR = NO_ERROR;
+	return FALSE;
+}
+
+SIZE_T WINAPI RavenLocalSize(HLOCAL handle)
+{
+	SIZE_T size = size_of(data_of((ULONG_PTR)handle));
+	if (size == (SIZE_T)-1) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return 0;
+	}
+	return size;
+}
+
+HLOCAL WINAPI RavenLocalHandle(LPCVOID block)
+{
+	if (size_of((ULONG_PTR)block) == (SIZE_T)-1) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return NULL;
+	}
+	if (!any_movable())
+		return (HLOCAL)block;
+	lock_tables();
+	ULONG_PTR handle = handle_locked((ULONG_PTR)block);
+	unlock_tables();
+	return (HLOCAL)handle;
+}
