@@ -94,7 +94,9 @@ struct proc_record {
 static uint64_t linux_instance_proc(void *record)
 {
 	struct proc_record *const r = record;
-	r->result = entry_for(r->name, instance_proc((VkInstance)(uintptr_t)r->handle, r->name));
+	r->result = own_entry(r->name);
+	if (!r->result)
+		r->result = entry_for(r->name, instance_proc((VkInstance)(uintptr_t)r->handle, r->name));
 	return 0;
 }
 
@@ -102,7 +104,9 @@ static uint64_t linux_device_proc(void *record)
 {
 	struct proc_record *const r = record;
 	const PFN_vkGetDeviceProcAddr device_proc = (PFN_vkGetDeviceProcAddr)driver[command_index("vkGetDeviceProcAddr")];
-	r->result = entry_for(r->name, device_proc((VkDevice)(uintptr_t)r->handle, r->name));
+	r->result = own_entry(r->name);
+	if (!r->result)
+		r->result = entry_for(r->name, device_proc((VkDevice)(uintptr_t)r->handle, r->name));
 	return 0;
 }
 

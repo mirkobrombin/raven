@@ -17,7 +17,8 @@ PROTOTYPE = re.compile(r"VKAPI_ATTR\s+(.+?)\s+VKAPI_CALL\s+(vk\w+)\s*\((.*?)\);"
 HAND = {
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
     "vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice",
-    "vkDestroySurfaceKHR",
+    "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceCapabilities2KHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    "vkGetPhysicalDeviceSurfaceSupportKHR",
 }
 
 

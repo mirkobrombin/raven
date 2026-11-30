@@ -31,4 +31,4 @@ int command_index(const char *name);
 PFN_vkVoidFunction own_entry(const char *name);
 extern const char *const win32_names[];
 extern void *const win32_entries[];
-#define RAVEN_VK_WIN32_COMMANDS 1
+#define RAVEN_VK_WIN32_COMMANDS 2
