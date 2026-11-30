@@ -4,9 +4,10 @@
 #include "graphics/vulkan_inprocess.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <array>
+#include <cstddef>
 #include <cstring>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
@@ -45,6 +46,9 @@ struct VulkanPresenter::Shown {
 	VkDeviceMemory readback_memory = VK_NULL_HANDLE;
 	void *mapped = nullptr;
 	std::shared_ptr<ForeignSurface> pixels;
+	// The swap chain's present queue in the memory shared with the guest, and its place there.
+	raven_vulkan_ring *ring = nullptr;
+	size_t ring_index = 0;
 };
 
 std::span<const std::string_view> VulkanPresenter::doors()
@@ -59,6 +63,8 @@ VulkanPresenter::VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSo
 
 VulkanPresenter::~VulkanPresenter()
 {
+	if (ring_memory)
+		::munmap(ring_memory, ring_size());
 	if (device)
 		vkDeviceWaitIdle(device);
 	for (auto &[number, item] : shown)
@@ -491,6 +497,52 @@ VkResult VulkanPresenter::present_foreign(Shown &item, uint32_t image, int sync)
 	return size->first != item.extent.width || size->second != item.extent.height ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUCCESS;
 }
 
+// The bytes of the memory the present queues share with the guest, whole pages as a mapping takes them.
+size_t VulkanPresenter::ring_size()
+{
+	return (ring_offset + rings * sizeof(raven_vulkan_ring) + 4095) & ~size_t(4095);
+}
+
+// A present queue of its own for a swap chain, in memory the runtime maps into the guest once, with the thread that serves the queues;
+// the guest's address of it, or 0 when there is none and the library presents through the door.
+uint64_t VulkanPresenter::attach_ring(Shown &item)
+{
+	// A serial process runs the runtime only while its guest is stopped, so no thread of the runtime shows frames beside it.
+	if (!process.parallel())
+		return 0;
+	if (!ring_memory) {
+		const size_t size = ring_size();
+		const int file = ::memfd_create("raven-vulkan-presents", MFD_CLOEXEC);
+		void *mapped = file < 0 || ::ftruncate(file, off_t(size)) ? MAP_FAILED : ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+		uint64_t guest_address = 0;
+		if (mapped != MAP_FAILED) {
+			try {
+				guest_address = process.map_shared(file, size);
+			} catch (const std::runtime_error &) {
+			}
+		}
+		if (file >= 0)
+			::close(file);
+		if (!guest_address) {
+			if (mapped != MAP_FAILED)
+				::munmap(mapped, size);
+			return 0;
+		}
+		ring_memory = static_cast<uint8_t *>(mapped);
+		ring_guest = guest_address;
+	}
+	const auto unused = std::find(ring_used.begin(), ring_used.end(), false);
+	if (unused == ring_used.end())
+		return 0;
+	*unused = true;
+	item.ring_index = size_t(unused - ring_used.begin());
+	item.ring = reinterpret_cast<raven_vulkan_ring *>(ring_memory + ring_offset + item.ring_index * sizeof(raven_vulkan_ring));
+	*item.ring = {};
+	for (auto &entry : item.ring->entries)
+		entry.fd = -1;
+	return ring_guest + ring_offset + item.ring_index * sizeof(raven_vulkan_ring);
+}
+
 // Every object of a swap chain the runtime keeps, once the device is done with them.
 void VulkanPresenter::forget(Shown &item)
 {
@@ -506,6 +558,8 @@ void VulkanPresenter::forget(Shown &item)
 		vkDestroySemaphore(device, slot.guest_done, nullptr);
 		vkDestroyFence(device, slot.done, nullptr);
 	}
+	if (item.ring)
+		ring_used[item.ring_index] = false;
 	for (const auto image : item.images)
 		vkDestroyImage(device, image, nullptr);
 	for (const auto block : item.memory)
@@ -534,7 +588,9 @@ bool VulkanPresenter::dispatch(std::string_view name)
 		const uint64_t number = process.read_alone(a[0], &record, sizeof record) ? create(record) : 0;
 		if (number) {
 			const uint32_t foreign = shown.at(number)->foreign;
+			const uint64_t ring = attach_ring(*shown.at(number)), places[2]{ring, ring ? ring_guest : 0};
 			process.write_alone(a[0] + offsetof(raven_vulkan_swapchain, foreign), &foreign, sizeof foreign);
+			process.write_alone(a[0] + offsetof(raven_vulkan_swapchain, ring), places, sizeof places);
 		}
 		process.return_api(number);
 		return true;

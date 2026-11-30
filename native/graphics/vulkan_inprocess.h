@@ -5,7 +5,7 @@
 // The record the runtime hands raven_vulkan_inprocess in the guest's Vulkan library (vulkan_inprocess.c) through unix_call: the
 // guest's Linux side and the runtime's doors, and back the commands' names and Windows entries, both arrays of `count` addresses in the
 // guest.
-#define RAVEN_VULKAN_INPROCESS_VERSION 4
+#define RAVEN_VULKAN_INPROCESS_VERSION 5
 #define RAVEN_VULKAN_INPROCESS_LIBRARY "raven-vulkan-linux.so"
 
 // The doors: private exports of the runtime's vulkan-1.dll the library calls from Windows code for what only the runtime knows, as a
@@ -43,8 +43,26 @@ struct raven_vulkan_swapchain {
 	// Written by the runtime as it takes the swap chain: whether another process of the prefix owns the window, whose client area
 	// the library then asks for on each acquire, since no present of its own tells it of a resize or the window's end.
 	uint32_t foreign;
+	// Written by the runtime as it takes the swap chain: the guest's addresses of the swap chain's present queue and of the bell that
+	// wakes the runtime's presenting thread, both in memory the runtime shares with the guest; 0 for none, when the library presents
+	// through the door.
+	uint64_t ring, bell;
 	uint64_t sizes[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
 	int32_t fds[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
+};
+
+// A swap chain's presents, queued by the library without a door each, as a driver's queue takes a present without waiting for the screen:
+// the library writes the entry of its `queued`th present, counts it, adds one to the bell and wakes the runtime on it; the runtime counts
+// in `taken` the presents it has taken, with their sync files, and in `free` those whose images it no longer reads, waking the library on
+// `free`. A present that is not shown sets `result` to its VkResult, which the library reads and clears.
+#define RAVEN_VULKAN_RING_ENTRIES RAVEN_VULKAN_SWAPCHAIN_IMAGES
+struct raven_vulkan_ring {
+	uint32_t queued, taken, free;
+	int32_t result;
+	struct {
+		uint32_t image;
+		int32_t fd;
+	} entries[RAVEN_VULKAN_RING_ENTRIES];
 };
 
 struct raven_vulkan_inprocess {

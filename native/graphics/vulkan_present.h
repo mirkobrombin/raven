@@ -2,6 +2,7 @@
 
 #include "graphics/vulkan_bridge.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,9 @@ namespace raven {
 // window's host surface, hand it back and wait, so the image is the guest's again as the door returns. A window with no host surface yet,
 // as a hidden one, shows nothing until it has one. A window another process of the prefix owns, as a browser's that Chromium's GPU
 // process draws, gets the image read back into the pixels that process shows (desktop/foreign_surface.h).
+//
+// The library queues its presents in memory the runtime shares with the guest (struct raven_vulkan_ring), and a thread of the runtime
+// shows them, so the program's thread that presents goes on without stopping, as it does on Windows.
 class VulkanPresenter {
 public:
 	VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSource windows);
@@ -40,6 +44,8 @@ private:
 	VkResult present(Shown &shown, uint32_t image, int sync);
 	VkResult present_foreign(Shown &shown, uint32_t image, int sync);
 	bool open_readback(Shown &shown);
+	static size_t ring_size();
+	uint64_t attach_ring(Shown &shown);
 	bool open_device(const raven_vulkan_swapchain &record);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
@@ -60,6 +66,12 @@ private:
 	PFN_vkImportSemaphoreFdKHR import_semaphore = nullptr;
 	std::map<uint64_t, std::unique_ptr<Shown>> shown;
 	uint64_t next = 1;
+	// The memory the swap chains' present queues share with the guest: the bell, then one queue a swap chain; the guest's address of it,
+	// and which places serve a swap chain.
+	static constexpr size_t rings = 64, ring_offset = 64;
+	uint8_t *ring_memory = nullptr;
+	uint64_t ring_guest = 0;
+	std::array<bool, rings> ring_used{};
 };
 
 }
