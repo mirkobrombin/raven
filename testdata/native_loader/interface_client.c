@@ -193,6 +193,15 @@ int raven_entry(void)
 	FreeMibTable(anycast);
 	expect(GetUnicastIpAddressTable(99, &addresses) == ERROR_INVALID_PARAMETER && GetUnicastIpAddressTable(AF_INET, NULL) == ERROR_INVALID_PARAMETER, 60);
 
+	// A prefix length and an IPv4 mask, in network byte order, turn into each other; a length over 32 and a mask with a gap are refused.
+	ULONG mask = 0;
+	UINT8 bits = 0;
+	expect(ConvertLengthToIpv4Mask(20, &mask) == NO_ERROR && mask == 0x00f0ffffu, 61);
+	expect(ConvertLengthToIpv4Mask(0, &mask) == NO_ERROR && mask == 0 && ConvertLengthToIpv4Mask(32, &mask) == NO_ERROR && mask == 0xffffffffu, 62);
+	expect(ConvertLengthToIpv4Mask(33, &mask) == ERROR_INVALID_PARAMETER && mask == INADDR_NONE, 63);
+	expect(ConvertIpv4MaskToLength(0x00f0ffffu, &bits) == NO_ERROR && bits == 20, 64);
+	expect(ConvertIpv4MaskToLength(0x00ff00ffu, &bits) == ERROR_INVALID_PARAMETER, 65);
+
 	LocalFree(table);
 	return failure;
 }
