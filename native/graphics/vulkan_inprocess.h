@@ -23,9 +23,11 @@
 // images are 2D, one level and one layer, optimally tiled and exclusive to a queue family; each has memory of its own, whose opaque file
 // descriptor in the guest the runtime takes as the door is called.
 // raven_vulkan_present(number, image, sync_fd) shows an image the program presented, after the work a sync file the guest has open
-// stands for, or at once for -1; it answers a VkResult. raven_vulkan_retire(number) forgets the swap chain. raven_vulkan_shown(window)
+// stands for, or at once for -1; it answers a VkResult. It returns before the runtime is done with that image, which the guest takes
+// back after the next present returns, or after raven_vulkan_present(number, RAVEN_VULKAN_SETTLE, -1). raven_vulkan_retire(number) forgets the swap chain. raven_vulkan_shown(window)
 // answers whether the window is on the screen.
 #define RAVEN_VULKAN_SWAPCHAIN_IMAGES 8
+#define RAVEN_VULKAN_SETTLE 0xffffffffu
 
 struct raven_vulkan_swapchain {
 	uint64_t window;

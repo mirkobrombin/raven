@@ -26,6 +26,8 @@ struct swapchain {
 	VkDeviceMemory memory[IMAGES];
 	// Images the program acquired and has not presented, and those the runtime has.
 	uint8_t held[IMAGES], given[IMAGES];
+	// The image presented last, which the runtime may still read until the next present returns; IMAGES for none.
+	uint32_t blitting;
 	// The window no longer has the swap chain's extent: every acquire is out of date, until the program makes a new swap chain.
 	uint8_t stale;
 	// Made while its window was hidden: out of date once the window is on the screen, as a swap chain of a window Windows had not shown.
@@ -281,6 +283,7 @@ static uint64_t linux_create_swapchain(void *record)
 	s->door.present_mode = info->presentMode;
 	s->count = info->minImageCount < 2 ? 2 : info->minImageCount > IMAGES ? IMAGES : info->minImageCount;
 	s->door.count = s->count;
+	s->blitting = IMAGES;
 	// A program may make its swap chain before it gets a queue: the library takes the first of a family the device made.
 	s->queue = device_queue(r->device, &s->family);
 	if (!s->queue) {
@@ -391,7 +394,7 @@ static uint64_t linux_acquire(void *record)
 	struct swapchain *const s = r->swapchain;
 	uint32_t image = s->count;
 	for (uint32_t step = 0; step < s->count && image == s->count; ++step)
-		if (!s->held[(s->next + step) % s->count])
+		if (!s->held[(s->next + step) % s->count] && (s->next + step) % s->count != s->blitting)
 			image = (s->next + step) % s->count;
 	if (s->stale) {
 		r->result = VK_ERROR_OUT_OF_DATE_KHR;
@@ -422,6 +425,14 @@ WINAPI VkResult hand_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handl
 	if (s->hidden && door(RAVEN_VULKAN_DOOR_SHOWN, s->door.window, 0, 0)) {
 		s->hidden = 0;
 		s->stale = 1;
+	}
+	// Only the image the runtime may still read is free: it comes back once the runtime is done with it.
+	uint32_t free = 0;
+	for (uint32_t image = 0; image < s->count; ++image)
+		free += !s->held[image] && image != s->blitting;
+	if (!free && s->blitting < s->count && !s->held[s->blitting]) {
+		door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, RAVEN_VULKAN_SETTLE, (uint64_t)(int64_t)-1);
+		s->blitting = IMAGES;
 	}
 	struct acquire_record record = {s, timeout, semaphore, fence, index, VK_SUCCESS};
 	linux_call(linux_acquire, &record);
@@ -486,8 +497,10 @@ WINAPI VkResult hand_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *in
 		struct give_record record = {queue, s, info->pImageIndices[index], index ? 0 : info, -1, VK_SUCCESS};
 		linux_call(linux_give, &record);
 		VkResult result = record.result;
-		if (result == VK_SUCCESS)
+		if (result == VK_SUCCESS) {
 			result = (VkResult)door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, record.image, (uint64_t)(int64_t)record.fd);
+			s->blitting = record.image;
+		}
 		if (record.fd >= 0)
 			linux_call(linux_close, &record);
 		if (result == VK_ERROR_OUT_OF_DATE_KHR)

@@ -306,8 +306,9 @@ static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, 
 		&change);
 }
 
-// Takes the image from the external queue family once the guest's work is done, scales it into the host swap chain's image, hands it
-// back and waits, so the guest has it again as the door returns. Out of date once the window's client area is not the images' extent.
+// Takes the image from the external queue family once the guest's work is done, scales it into the host swap chain's image and hands it
+// back. The door returns once the blit is queued and the previous present's is done: the guest takes the image it presented last again
+// only after the next present, or a settle. Out of date once the window's client area is not the images' extent.
 VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 {
 	const int descriptor = take_descriptor(sync);
@@ -369,10 +370,12 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 	const VkPresentInfoKHR shown_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &item.drawn[target], 1, &item.swapchain, &target,
 		nullptr};
 	const VkResult presented = vkQueuePresentKHR(queue, &shown_info);
-	vkWaitForFences(device, 1, &slot.done, VK_TRUE, UINT64_MAX);
-	vkResetFences(device, 1, &slot.done);
-	slot.busy = false;
 	item.slot ^= 1;
+	if (auto &previous = item.slots[item.slot]; previous.busy) {
+		vkWaitForFences(device, 1, &previous.done, VK_TRUE, UINT64_MAX);
+		vkResetFences(device, 1, &previous.done);
+		previous.busy = false;
+	}
 	if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
 		close_target(item);
 	return answer;
@@ -417,6 +420,12 @@ bool VulkanPresenter::dispatch(std::string_view name)
 		return true;
 	}
 	const auto found = shown.find(a[0]);
+	if (is(RAVEN_VULKAN_DOOR_PRESENT) && uint32_t(a[1]) == RAVEN_VULKAN_SETTLE) {
+		if (found != shown.end())
+			settle(*found->second);
+		process.return_api(uint64_t(int64_t(found == shown.end() ? VK_ERROR_SURFACE_LOST_KHR : VK_SUCCESS)));
+		return true;
+	}
 	if (is(RAVEN_VULKAN_DOOR_PRESENT)) {
 		const int sync = int(int64_t(a[2]));
 		process.return_api(uint64_t(int64_t(found == shown.end() || a[1] >= found->second->images.size() ? VK_ERROR_SURFACE_LOST_KHR :
