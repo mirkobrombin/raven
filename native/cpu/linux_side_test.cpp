@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <thread>
 
 // The guest born with the host's C library: Windows code calls Linux functions in its own process, which load libraries there and make
 // their system calls without stopping for the runtime.
@@ -22,8 +23,8 @@ static void check(bool condition, const char *message)
 int main(int argc, char **argv)
 {
 	try {
-		if (argc != 3)
-			throw std::runtime_error("bootstrap paths required");
+		if (argc != 4)
+			throw std::runtime_error("bootstrap and test library paths required");
 		const std::array<raven::LoadedImage *, 0> images{};
 		const auto timeout = std::chrono::seconds(5);
 		check(raven::NativeProcess(images, argv[1], timeout).linux_side() == 0, "the guest without a C library handed a Linux side");
@@ -57,6 +58,19 @@ int main(int argc, char **argv)
 		check(reach.unix_call(reach.symbol(0, "getcontext"), data + 0x400) == 0 && process.read_alone(data + 0x400 + 160, &rsp, 8) &&
 			process.read_alone(tebs + RAVEN_TEB_LINUX_STACK, &top, 8) && rsp <= top && rsp > top - RAVEN_LINUX_STACK_SIZE,
 			"Linux code did not run on the thread's Linux stack");
+
+		// A thread Linux code starts, as a driver's, makes its system calls itself once its maker is back in Windows code, where the
+		// system calls are the runtime's.
+		const uint64_t late = reach.symbol(reach.open(argv[3]), "raven_start_late_thread");
+		check(late != 0 && reach.unix_call(late, data + 0x800) == 1, "Linux code could not start a thread");
+		const uint64_t go = 1;
+		process.write_memory(data + 0x800, std::span(reinterpret_cast<const uint8_t *>(&go), sizeof go));
+		uint64_t answered = 0;
+		for (int look = 0; look < 400 && !answered; ++look) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			check(process.read_alone(data + 0x808, &answered, sizeof answered), "the guest is gone");
+		}
+		check(answered == 64, "a thread Linux code started could not make its system calls once its maker ran Windows code");
 
 		// The Vulkan loader, loaded from disk into the guest, answers there.
 		const uint64_t vulkan = reach.open("libvulkan.so.1");
