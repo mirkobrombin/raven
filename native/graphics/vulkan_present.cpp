@@ -18,14 +18,22 @@ struct VulkanPresenter::Shown {
 	std::vector<VkImage> images;
 	std::vector<VkDeviceMemory> memory;
 	VkCommandPool pool = VK_NULL_HANDLE;
-	VkCommandBuffer command = VK_NULL_HANDLE;
-	// What the host swap chain's image waits for, what its present waits for, the guest's work, and the end of the runtime's.
-	VkSemaphore acquired = VK_NULL_HANDLE, drawn = VK_NULL_HANDLE, guest_done = VK_NULL_HANDLE;
-	VkFence done = VK_NULL_HANDLE;
+	// Two presents in flight, each with its commands, what the host swap chain's image and the guest's work signal, and the end of the
+	// blit: a present returns once its blit is queued and the one before it is done.
+	struct Slot {
+		VkCommandBuffer command = VK_NULL_HANDLE;
+		VkSemaphore acquired = VK_NULL_HANDLE, guest_done = VK_NULL_HANDLE;
+		VkFence done = VK_NULL_HANDLE;
+		bool busy = false;
+	};
+	std::array<Slot, 2> slots;
+	uint32_t slot = 0;
 	// The host side, while the window has a host surface.
 	VkSurfaceKHR surface = VK_NULL_HANDLE;
 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 	std::vector<VkImage> targets;
+	// What the present of each host image waits for: the blit into it.
+	std::vector<VkSemaphore> drawn;
 	VkExtent2D target_extent{};
 	VkFilter filter = VK_FILTER_NEAREST;
 };
@@ -171,11 +179,11 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	made = made && vkCreateCommandPool(device, &pool, nullptr, &item->pool) == VK_SUCCESS;
 	const VkCommandBufferAllocateInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, item->pool,
 		VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-	made = made && vkAllocateCommandBuffers(device, &command, &item->command) == VK_SUCCESS &&
-		vkCreateSemaphore(device, &semaphore, nullptr, &item->acquired) == VK_SUCCESS &&
-		vkCreateSemaphore(device, &semaphore, nullptr, &item->drawn) == VK_SUCCESS &&
-		vkCreateSemaphore(device, &semaphore, nullptr, &item->guest_done) == VK_SUCCESS &&
-		vkCreateFence(device, &fence, nullptr, &item->done) == VK_SUCCESS;
+	for (auto &slot : item->slots)
+		made = made && vkAllocateCommandBuffers(device, &command, &slot.command) == VK_SUCCESS &&
+			vkCreateSemaphore(device, &semaphore, nullptr, &slot.acquired) == VK_SUCCESS &&
+			vkCreateSemaphore(device, &semaphore, nullptr, &slot.guest_done) == VK_SUCCESS &&
+			vkCreateFence(device, &fence, nullptr, &slot.done) == VK_SUCCESS;
 	if (!made) {
 		forget(*item);
 		return 0;
@@ -243,6 +251,13 @@ bool VulkanPresenter::open_target(Shown &item)
 	vkGetSwapchainImagesKHR(device, item.swapchain, &count, nullptr);
 	item.targets.resize(count);
 	vkGetSwapchainImagesKHR(device, item.swapchain, &count, item.targets.data());
+	const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+	item.drawn.assign(count, VK_NULL_HANDLE);
+	for (auto &drawn : item.drawn)
+		if (vkCreateSemaphore(device, &semaphore, nullptr, &drawn) != VK_SUCCESS) {
+			close_target(item);
+			return false;
+		}
 	VkFormatProperties source;
 	vkGetPhysicalDeviceFormatProperties(physical, item.format, &source);
 	item.filter = source.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -253,6 +268,10 @@ void VulkanPresenter::close_target(Shown &item)
 {
 	if (item.swapchain || item.surface)
 		vkQueueWaitIdle(queue);
+	settle(item);
+	for (const auto drawn : item.drawn)
+		vkDestroySemaphore(device, drawn, nullptr);
+	item.drawn.clear();
 	if (item.swapchain)
 		vkDestroySwapchainKHR(device, item.swapchain, nullptr);
 	if (item.surface) {
@@ -266,6 +285,17 @@ void VulkanPresenter::close_target(Shown &item)
 	item.swapchain = VK_NULL_HANDLE;
 	item.surface = VK_NULL_HANDLE;
 	item.targets.clear();
+}
+
+// Waits for the blits still in flight, after which the guest has every image back.
+void VulkanPresenter::settle(Shown &item)
+{
+	for (auto &slot : item.slots)
+		if (slot.busy) {
+			vkWaitForFences(device, 1, &slot.done, VK_TRUE, UINT64_MAX);
+			vkResetFences(device, 1, &slot.done);
+			slot.busy = false;
+		}
 }
 
 static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t source, uint32_t target)
@@ -284,12 +314,18 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 	const auto size = windows.size ? windows.size(item.window) : std::nullopt;
 	const VkResult answer = size && (size->first != item.extent.width || size->second != item.extent.height) ? VK_ERROR_OUT_OF_DATE_KHR
 		: VK_SUCCESS;
+	auto &slot = item.slots[item.slot];
+	if (slot.busy) {
+		vkWaitForFences(device, 1, &slot.done, VK_TRUE, UINT64_MAX);
+		vkResetFences(device, 1, &slot.done);
+		slot.busy = false;
+	}
 	uint32_t target = 0;
-	VkResult acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, item.acquired, VK_NULL_HANDLE, &target)
+	VkResult acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &target)
 		: VK_ERROR_SURFACE_LOST_KHR;
 	if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
 		close_target(item);
-		acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, item.acquired, VK_NULL_HANDLE, &target)
+		acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &target)
 			: VK_ERROR_SURFACE_LOST_KHR;
 	}
 	// Nothing shows the frame: the guest's work it waits for is the guest's own to wait for.
@@ -298,17 +334,17 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 			::close(descriptor);
 		return answer;
 	}
-	std::array<VkSemaphore, 2> waits{item.acquired, item.guest_done};
+	std::array<VkSemaphore, 2> waits{slot.acquired, slot.guest_done};
 	uint32_t wait_count = 1;
 	if (descriptor >= 0) {
-		const VkImportSemaphoreFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, item.guest_done,
+		const VkImportSemaphoreFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, slot.guest_done,
 			VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, descriptor};
 		if (import_semaphore && import_semaphore(device, &import) == VK_SUCCESS)
 			wait_count = 2;
 		else
 			::close(descriptor);
 	}
-	const VkCommandBuffer command = item.command;
+	const VkCommandBuffer command = slot.command;
 	const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
 	vkBeginCommandBuffer(command, &begin);
 	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_EXTERNAL,
@@ -325,13 +361,18 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 		VK_QUEUE_FAMILY_EXTERNAL);
 	vkEndCommandBuffer(command);
 	const std::array<VkPipelineStageFlags, 2> stages{VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
-	const VkSubmitInfo batch{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait_count, waits.data(), stages.data(), 1, &command, 1, &item.drawn};
-	if (vkQueueSubmit(queue, 1, &batch, item.done) != VK_SUCCESS)
+	const VkSubmitInfo batch{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait_count, waits.data(), stages.data(), 1, &command, 1,
+		&item.drawn[target]};
+	if (vkQueueSubmit(queue, 1, &batch, slot.done) != VK_SUCCESS)
 		return VK_ERROR_DEVICE_LOST;
-	const VkPresentInfoKHR shown_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &item.drawn, 1, &item.swapchain, &target, nullptr};
+	slot.busy = true;
+	const VkPresentInfoKHR shown_info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &item.drawn[target], 1, &item.swapchain, &target,
+		nullptr};
 	const VkResult presented = vkQueuePresentKHR(queue, &shown_info);
-	vkWaitForFences(device, 1, &item.done, VK_TRUE, UINT64_MAX);
-	vkResetFences(device, 1, &item.done);
+	vkWaitForFences(device, 1, &slot.done, VK_TRUE, UINT64_MAX);
+	vkResetFences(device, 1, &slot.done);
+	slot.busy = false;
+	item.slot ^= 1;
 	if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
 		close_target(item);
 	return answer;
@@ -342,10 +383,11 @@ void VulkanPresenter::forget(Shown &item)
 {
 	close_target(item);
 	vkDestroyCommandPool(device, item.pool, nullptr);
-	vkDestroySemaphore(device, item.acquired, nullptr);
-	vkDestroySemaphore(device, item.drawn, nullptr);
-	vkDestroySemaphore(device, item.guest_done, nullptr);
-	vkDestroyFence(device, item.done, nullptr);
+	for (const auto &slot : item.slots) {
+		vkDestroySemaphore(device, slot.acquired, nullptr);
+		vkDestroySemaphore(device, slot.guest_done, nullptr);
+		vkDestroyFence(device, slot.done, nullptr);
+	}
 	for (const auto image : item.images)
 		vkDestroyImage(device, image, nullptr);
 	for (const auto block : item.memory)

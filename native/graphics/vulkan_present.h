@@ -37,6 +37,7 @@ private:
 	bool open_device(const raven_vulkan_swapchain &record);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
+	void settle(Shown &shown);
 	void forget(Shown &shown);
 	int take_descriptor(int guest);
 
