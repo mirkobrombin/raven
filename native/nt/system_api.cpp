@@ -1257,6 +1257,23 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[1], affinity);
 		call.ret(1);
 	});
+	// SetThreadGroupAffinity gives back the affinity GetThreadGroupAffinity reports, as Wine does; group 0 is the only one, and a mask must
+	// name some of its processors and no others. Threads run on the processors Linux gives them, so a valid mask is only taken.
+	registry.add("SetThreadGroupAffinity", 3, [processor_mask](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const uint64_t mask = !call[1] ? 0 : width == 8 ? call.load<uint64_t>(call[1]) : call.load<uint32_t>(call[1]);
+		if (!mask || call.load<uint16_t>(call[1] + width) != 0 || (mask & ~processor_mask())) {
+			call.fail(87);
+			return;
+		}
+		if (call[2]) {
+			std::vector<uint8_t> affinity(width + 8, 0);
+			for (size_t index = 0; index < width; ++index)
+				affinity[index] = uint8_t(processor_mask() >> (index * 8));
+			call.write(call[2], affinity);
+		}
+		call.ret(1);
+	});
 	registry.add("GetActiveProcessorGroupCount", 0, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetMaximumProcessorGroupCount", 0, [](ApiCall &call) { call.ret(1); });
 	// Group 0, or every group (0xffff), holds all the processors; any other group has none.

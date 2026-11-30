@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include "kernel_context.h"
 #include "exceptions.h"
 #include "unwind.h"
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <iostream>
@@ -945,6 +947,28 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	for (const auto *name : {"SymInitialize", "SymInitializeW"})
 		registry.add(name, 3, [](ApiCall &call) { call.ret(1); });
 	registry.add("SymCleanup", 1, [](ApiCall &call) { call.ret(1); });
+	// The library's version, 4.0.2 as Wine's dbghelp gives it: ImagehlpApiVersion returns the library's own record, written once into
+	// the process's memory, and ImagehlpApiVersionEx fills in the caller's.
+	static constexpr std::array<uint16_t, 4> api_version{4, 0, 2, 0};
+	auto version_record = std::make_shared<std::pair<std::mutex, uint64_t>>();
+	registry.add("ImagehlpApiVersion", 0, [version_record, &context](ApiCall &call) {
+		std::lock_guard lock(version_record->first);
+		if (!version_record->second) {
+			const auto record = context.allocator.allocate(sizeof(api_version), false);
+			if (!record) {
+				call.ret(0);
+				return;
+			}
+			call.write(record, std::span(reinterpret_cast<const uint8_t *>(api_version.data()), sizeof(api_version)));
+			version_record->second = record;
+		}
+		call.ret(version_record->second);
+	});
+	registry.add("ImagehlpApiVersionEx", 1, [](ApiCall &call) {
+		if (call[0])
+			call.write(call[0], std::span(reinterpret_cast<const uint8_t *>(api_version.data()), sizeof(api_version)));
+		call.ret(call[0]);
+	});
 	registry.add("SymFunctionTableAccess64", 2, [&unwinder](ApiCall &call) {
 		const auto function = unwinder.lookup(call[1]);
 		call.ret(function ? function->address : 0);
