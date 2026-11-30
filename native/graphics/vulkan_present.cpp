@@ -1,4 +1,5 @@
 #include "graphics/vulkan_present.h"
+#include "desktop/foreign_surface.h"
 #include "graphics/vulkan_inprocess.h"
 
 #include <algorithm>
@@ -68,6 +69,14 @@ int VulkanPresenter::take_descriptor(int number)
 	return guest < 0 || number < 0 ? -1 : int(::syscall(SYS_pidfd_getfd, guest, number, 0));
 }
 
+// A window's client area, whether this process or another of the prefix owns it.
+std::optional<std::pair<uint32_t, uint32_t>> VulkanPresenter::client_area(uint64_t window)
+{
+	if (auto size = windows.size ? windows.size(window) : std::nullopt)
+		return size;
+	return foreign_window_size(window);
+}
+
 // The runtime's device on the guest's GPU: the one physical device with the same device and driver, which can take its memory.
 bool VulkanPresenter::open_device(const raven_vulkan_swapchain &record)
 {
@@ -128,13 +137,22 @@ bool VulkanPresenter::open_device(const raven_vulkan_swapchain &record)
 // The guest's images over the memory it made for them, made as it made them, and what a present needs.
 uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 {
+	// Why a program's swap chain was refused is told with RAVEN_TRACE_PRESENT.
+	static const bool traced = std::getenv("RAVEN_TRACE_PRESENT");
+	const auto refused = [&](const char *why) {
+		if (traced)
+			std::fprintf(stderr, "present: swap chain of window %llx %ux%u format %u refused: %s\n", (unsigned long long)record.window,
+				record.width, record.height, record.format, why);
+		return uint64_t(0);
+	};
 	if (guest < 0)
 		guest = int(::syscall(SYS_pidfd_open, record.process, 0));
 	if (!device && !instance && !open_device(record))
-		return 0;
-	if (!device || std::memcmp(device_uuid, record.device_uuid, VK_UUID_SIZE) || std::memcmp(driver_uuid, record.driver_uuid, VK_UUID_SIZE) ||
-		!record.count || record.count > RAVEN_VULKAN_SWAPCHAIN_IMAGES)
-		return 0;
+		return refused("no runtime device on its GPU");
+	if (!device || std::memcmp(device_uuid, record.device_uuid, VK_UUID_SIZE) || std::memcmp(driver_uuid, record.driver_uuid, VK_UUID_SIZE))
+		return refused("another GPU than the runtime's device");
+	if (!record.count || record.count > RAVEN_VULKAN_SWAPCHAIN_IMAGES)
+		return refused("image count");
 	auto item = std::make_unique<Shown>();
 	item->window = record.window;
 	item->format = VkFormat(record.format);
@@ -186,7 +204,7 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 			vkCreateFence(device, &fence, nullptr, &slot.done) == VK_SUCCESS;
 	if (!made) {
 		forget(*item);
-		return 0;
+		return refused("images or commands not made");
 	}
 	shown.emplace(next, std::move(item));
 	return next++;
@@ -405,7 +423,7 @@ bool VulkanPresenter::dispatch(std::string_view name)
 	const auto a = process.api_arguments(3);
 	// A window's client area as width | height << 32; all ones for a window that is not there.
 	if (is(RAVEN_VULKAN_DOOR_EXTENT)) {
-		const auto size = windows.size ? windows.size(a[0]) : std::nullopt;
+		const auto size = client_area(a[0]);
 		process.return_api(size ? uint64_t(size->first) | uint64_t(size->second) << 32 : ~uint64_t(0));
 		return true;
 	}
