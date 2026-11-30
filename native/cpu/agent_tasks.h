@@ -18,6 +18,12 @@ constexpr int interrupt_signal = 64;
 // The word of a task's block whose first byte is its selector for Syscall User Dispatch.
 constexpr size_t dispatch_selector = 407;
 
+// The selector guest code had as it stopped, and where it stopped.
+struct GuestSelector {
+	uint8_t selector = 0;
+	uint64_t stop = 0;
+};
+
 struct Task {
 	pid_t task = 0;
 	// The thread group the task belongs to, and whether the task leads it (a child of the runtime's, whose end waitpid reports).
@@ -35,6 +41,10 @@ struct Task {
 	// components the task has not been allowed); the rest reads as the components' initial state.
 	size_t xstate_size = 0;
 	bool running = false;
+	// Whether guest code ran toward the last stop, and the selector the guest had at the last stop in guest code and where that was:
+	// Linux code the guest runs lets its own system calls through (see linux_side.h), and goes on so where it stopped.
+	bool emulated = false;
+	GuestSelector guest;
 	// The system call a SIGSYS stop turned away, as orig_rax reads it; -1 for any other stop.
 	int64_t call = -1;
 };
@@ -46,6 +56,11 @@ void release_group(pid_t group);
 bool held(pid_t task);
 // A held task's block; null for any other task.
 uint64_t *block_of(pid_t task);
+
+// The selector a held task's guest code had at its last stop, which a guest thread that shares its task with others keeps while they
+// run and gives back as it goes on; nothing for any other task.
+GuestSelector guest_selector(pid_t task);
+void set_guest_selector(pid_t task, GuestSelector guest);
 
 // ptrace(2) for any task.
 long request(enum __ptrace_request operation, pid_t task, void *address, void *data);

@@ -159,7 +159,7 @@ public:
 	uint64_t gate = 0, batch_gate = 0;
 	// The guest with the host's C library (bootstrap_linux.c): its table of functions, and the thread pointer its C library gave the
 	// first task. Both 0 for the guest without one.
-	uint64_t linux_side = 0, linux_thread_pointer = 0;
+	uint64_t linux_side = 0;
 	// `served` is polled while the guest runs: calls the guest makes without stopping are answered there.
 	int wait(const std::function<bool()> *served = nullptr);
 	uint64_t syscall(uint64_t number, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0,
@@ -290,7 +290,6 @@ NativeChild::NativeChild(std::span<const int> image_fds, const std::string &boot
 		trace(PTRACE_GETREGS, pid(), &registers);
 		gate = registers.rip - 1;
 		linux_side = registers.rdi;
-		linux_thread_pointer = linux_side ? registers.fs_base : 0;
 		errno = 0;
 		const long code = agent::request(PTRACE_PEEKTEXT, pid(), reinterpret_cast<void *>(gate), nullptr);
 		if ((code == -1 && errno != 0) || (static_cast<uint64_t>(code) & 0xffffffff) != 0xcc050fcc)
@@ -1064,8 +1063,8 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 	trace(PTRACE_GETREGS, child.pid(), &registers);
 	registers.rax = registers.rbx = registers.rcx = registers.rdx = registers.rsi = registers.rdi = registers.rbp = 0;
 	registers.r8 = registers.r9 = registers.r10 = registers.r11 = registers.r12 = registers.r13 = registers.r14 = registers.r15 = 0;
-	// The C library of a guest that has one keeps its thread pointer: Windows code on x86-64 never uses FS.
-	registers.fs_base = child.linux_thread_pointer;
+	// Windows code on x86-64 never uses FS; a guest with a C library has its first thread take the library's block as it binds.
+	registers.fs_base = 0;
 	registers.gs_base = 0;
 	registers.orig_rax = uint64_t(-1);
 	registers.eflags = 0x202;
@@ -2469,6 +2468,11 @@ NativeThreadState NativeProcess::save_thread(bool snapshot_registers) const
 	}
 	saved.task = parallel() ? state->child->pid() : 0;
 	saved.context_in_task = in_task;
+	if (!parallel()) {
+		const agent::GuestSelector guest = agent::guest_selector(state->child->pid());
+		saved.linux_selector = guest.selector;
+		saved.linux_stop = guest.stop;
+	}
 	return saved;
 }
 
@@ -2493,6 +2497,8 @@ void NativeProcess::load_thread(const NativeThreadState &thread)
 		slot.state.task = 0;
 	if (stopped && !thread.context_in_task)
 		set_context(thread.context);
+	if (!parallel())
+		agent::set_guest_selector(state->child->pid(), {thread.linux_selector, thread.linux_stop});
 	state->slice_started = std::chrono::steady_clock::now();
 	if (state->mode == NativeMode::x86) {
 		slot.state.fs_selector = uint32_t(thread.context.registers.fs);

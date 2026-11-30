@@ -82,6 +82,13 @@ int failed(int error)
 int stop_status(Task &task)
 {
 	task.running = false;
+	// A 64-bit thread may have changed its FS base itself (see agent::stop_fs_base); a 32-bit one's follows its FS selector.
+	if (const ucontext_t *const context = frame(task)) {
+		if (selector(*context, 0) == 0x33)
+			task.segments.fs_base = task.block[agent::stop_fs_base];
+		if (task.emulated)
+			task.guest = {*reinterpret_cast<volatile uint8_t *>(&task.block[dispatch_selector]), uint64_t(context->uc_mcontext.gregs[REG_RIP])};
+	}
 	const int signal = int(task.block[agent::signal]);
 	task.call = -1;
 	if (signal == SIGSYS) {
@@ -131,8 +138,13 @@ long resume(Task &task, enum __ptrace_request operation, void *data)
 	if (!context)
 		return failed(EFAULT);
 	// SYSEMU runs guest code, whose system calls come to the runtime; CONT runs the runtime's own code, whose calls the kernel makes.
+	// Linux code the guest stopped in goes on with the calls it let through, unless the runtime sends the task elsewhere.
 	const bool emulated = operation == PTRACE_SYSEMU || operation == PTRACE_SYSEMU_SINGLESTEP;
-	*reinterpret_cast<volatile uint8_t *>(&task.block[dispatch_selector]) = emulated ? SYSCALL_DISPATCH_FILTER_BLOCK : SYSCALL_DISPATCH_FILTER_ALLOW;
+	const bool linux_code = task.guest.stop && task.guest.selector == SYSCALL_DISPATCH_FILTER_ALLOW &&
+		uint64_t(context->uc_mcontext.gregs[REG_RIP]) == task.guest.stop;
+	*reinterpret_cast<volatile uint8_t *>(&task.block[dispatch_selector]) =
+		emulated && !linux_code ? SYSCALL_DISPATCH_FILTER_BLOCK : SYSCALL_DISPATCH_FILTER_ALLOW;
+	task.emulated = emulated;
 	const bool step = operation == PTRACE_SINGLESTEP || operation == PTRACE_SYSEMU_SINGLESTEP;
 	auto &flags = context->uc_mcontext.gregs[REG_EFL];
 	flags = step ? flags | 0x100 : flags & ~0x100LL;
@@ -354,6 +366,18 @@ uint64_t *block_of(pid_t task)
 {
 	const auto found = find(task);
 	return found ? found->block : nullptr;
+}
+
+GuestSelector guest_selector(pid_t task)
+{
+	const auto found = find(task);
+	return found ? found->guest : GuestSelector{};
+}
+
+void set_guest_selector(pid_t task, GuestSelector guest)
+{
+	if (const auto found = find(task))
+		found->guest = guest;
 }
 
 long request(enum __ptrace_request operation, pid_t task, void *address, void *data)

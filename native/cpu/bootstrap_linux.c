@@ -110,8 +110,12 @@ static void *factory(void *unused)
 	return 0;
 }
 
-// Gives the calling thread its selector and a thread block of its own, which the TEB keeps (see linux_side.h). The first thread
-// already has the block the C library gave it. Returns the thread block, 0 when none could be made.
+// The block the C library gave the first thread, which the first thread to bind takes: Windows code runs with FS at 0, which is how the
+// runtime tells it from Linux code.
+static uint64_t first_block;
+
+// Gives the calling thread its selector and a thread block of its own, which the TEB keeps (see linux_side.h). Returns the thread
+// block, 0 when none could be made.
 __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 {
 	set_teb_word(RAVEN_TEB_LINUX_SELECTOR, (uint64_t)(uintptr_t)selector);
@@ -119,7 +123,7 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 		return teb_word(RAVEN_TEB_LINUX_THREAD);
 	const uint8_t previous = *selector;
 	*selector = 0;
-	uint64_t block = thread_pointer();
+	uint64_t block = __atomic_exchange_n(&first_block, 0, __ATOMIC_ACQ_REL);
 	if (!block) {
 		struct block_request request = {0};
 		request.next = __atomic_load_n(&requests, __ATOMIC_RELAXED);
@@ -206,6 +210,7 @@ int main(void)
 	pthread_t thread;
 	if (pthread_create(&thread, 0, factory, 0) != 0)
 		return 1;
+	first_block = thread_pointer();
 	// The runtime reads the table from RDI where the guest first stops.
 	__asm__ volatile("mov %0, %%rdi\n\tjmp raven_gate" : : "r"(&side) : "rdi", "memory");
 	__builtin_unreachable();

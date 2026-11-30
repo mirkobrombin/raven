@@ -20,6 +20,9 @@ constexpr size_t state = 400, signal = 401, information = 402, context = 403;
 constexpr size_t set_bases = 404, fs_base = 405, gs_base = 406, fs_selector = 408, gs_selector = 409, ds_selector = 410,
 	es_selector = 411;
 constexpr uint64_t set_fs = 1, set_gs = 2, load_fs = 4, load_gs = 8, load_ds = 16, load_es = 32;
+// The FS base the thread had as it stopped, which a signal frame does not carry: code that loads a thread block of its own into FS (the
+// Linux side, see linux_side.h) changes it.
+constexpr size_t stop_fs_base = 416;
 // Where the words RAVEN_CYCLES times a stop by lie in the same order as in a served stub's block (see served_stub.h): 412 to 415.
 constexpr size_t cycle_stamps = 400;
 // A thread the service thread starts reads its alternate stack (a stack_t), the range Syscall User Dispatch lets through and the

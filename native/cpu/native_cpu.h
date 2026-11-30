@@ -69,6 +69,9 @@ struct NativeThreadState {
 	uint64_t teb = 0;
 	uint32_t fs_selector = 0;
 	uint64_t fs_base = 0;
+	// With one task for all threads, the selector the thread's guest code had at its last stop and where (see agent::GuestSelector).
+	uint8_t linux_selector = 0;
+	uint64_t linux_stop = 0;
 };
 
 // Images must outlive this stopped/resumable x86-64 Linux process.

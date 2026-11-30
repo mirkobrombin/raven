@@ -28,6 +28,7 @@
 	.set SYS_ARCH_PRCTL, 158
 	.set ARCH_SET_GS, 0x1001
 	.set ARCH_SET_FS, 0x1002
+	.set ARCH_GET_FS, 0x1003
 	.set SYS_CLONE, 56
 	.set SYS_SIGALTSTACK, 131
 	.set SYS_PRCTL, 157
@@ -56,6 +57,11 @@ raven_agent_handler:
 	mov qword ptr [rbx + AGENT_STATE + 8], rdi
 	mov qword ptr [rbx + AGENT_STATE + 16], rsi
 	mov qword ptr [rbx + AGENT_STATE + 24], rdx
+	/* The FS base the thread stopped with, word 416. */
+	mov edi, ARCH_GET_FS
+	lea rsi, [rbx + 416 * 8]
+	mov eax, SYS_ARCH_PRCTL
+	syscall
 	rdtsc
 	mov dword ptr [rbx + AGENT_STATE + 96], eax
 	mov dword ptr [rbx + AGENT_STATE + 100], edx
