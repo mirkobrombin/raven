@@ -334,8 +334,9 @@ static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, 
 }
 
 // Takes the image from the external queue family once the guest's work is done, scales it into the host swap chain's image and hands it
-// back. The door returns once the blit is queued and the previous present's is done: the guest takes the image it presented last again
-// only after the next present, or a settle. Out of date once the window's client area is not the images' extent.
+// back. The door returns once the blit is queued and the blit of the present before the previous one is done: the guest takes the images
+// of its last two presents again only after two more presents, or a settle. Out of date once the window's client area is not the images'
+// extent.
 VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 {
 	if (item.foreign)
@@ -358,10 +359,12 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 		acquired = open_target(item) ? vkAcquireNextImageKHR(device, item.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &target)
 			: VK_ERROR_SURFACE_LOST_KHR;
 	}
-	// Nothing shows the frame: the guest's work it waits for is the guest's own to wait for.
+	// Nothing shows the frame: the guest's work it waits for is the guest's own to wait for. The blits before it are done as it returns,
+	// as the guest counts this present among the two whose images the runtime may still read.
 	if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
 		if (descriptor >= 0)
 			::close(descriptor);
+		settle(item);
 		return answer;
 	}
 	std::array<VkSemaphore, 2> waits{slot.acquired, slot.guest_done};
@@ -400,11 +403,6 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 		nullptr};
 	const VkResult presented = vkQueuePresentKHR(queue, &shown_info);
 	item.slot ^= 1;
-	if (auto &previous = item.slots[item.slot]; previous.busy) {
-		vkWaitForFences(device, 1, &previous.done, VK_TRUE, UINT64_MAX);
-		vkResetFences(device, 1, &previous.done);
-		previous.busy = false;
-	}
 	if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
 		close_target(item);
 	return answer;

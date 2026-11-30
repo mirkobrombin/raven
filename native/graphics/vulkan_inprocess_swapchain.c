@@ -26,8 +26,9 @@ struct swapchain {
 	VkDeviceMemory memory[IMAGES];
 	// Images the program acquired and has not presented, and those the runtime has.
 	uint8_t held[IMAGES], given[IMAGES];
-	// The image presented last, which the runtime may still read until the next present returns; IMAGES for none.
-	uint32_t blitting;
+	// The images of the last two presents, which the runtime may still read: a present returns once its blit is queued and the blit of
+	// the present before the one before it is done. IMAGES for none.
+	uint32_t blitting[2], blit_next;
 	// The window no longer has the swap chain's extent: every acquire is out of date, until the program makes a new swap chain.
 	uint8_t stale;
 	// Made while its window was hidden: out of date once the window is on the screen, as a swap chain of a window Windows had not shown.
@@ -283,7 +284,7 @@ static uint64_t linux_create_swapchain(void *record)
 	s->door.present_mode = info->presentMode;
 	s->count = info->minImageCount < 2 ? 2 : info->minImageCount > IMAGES ? IMAGES : info->minImageCount;
 	s->door.count = s->count;
-	s->blitting = IMAGES;
+	s->blitting[0] = s->blitting[1] = IMAGES;
 	// A program may make its swap chain before it gets a queue: the library takes the first of a family the device made.
 	s->queue = device_queue(r->device, &s->family);
 	if (!s->queue) {
@@ -377,6 +378,11 @@ WINAPI VkResult hand_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR han
 	return written < s->count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
+static int blitting(const struct swapchain *s, uint32_t image)
+{
+	return s->blitting[0] == image || s->blitting[1] == image;
+}
+
 struct acquire_record {
 	struct swapchain *swapchain;
 	uint64_t timeout;
@@ -394,7 +400,7 @@ static uint64_t linux_acquire(void *record)
 	struct swapchain *const s = r->swapchain;
 	uint32_t image = s->count;
 	for (uint32_t step = 0; step < s->count && image == s->count; ++step)
-		if (!s->held[(s->next + step) % s->count] && (s->next + step) % s->count != s->blitting)
+		if (!s->held[(s->next + step) % s->count] && !blitting(s, (s->next + step) % s->count))
 			image = (s->next + step) % s->count;
 	if (s->stale) {
 		r->result = VK_ERROR_OUT_OF_DATE_KHR;
@@ -436,10 +442,10 @@ WINAPI VkResult hand_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handl
 	// Only the image the runtime may still read is free: it comes back once the runtime is done with it.
 	uint32_t free = 0;
 	for (uint32_t image = 0; image < s->count; ++image)
-		free += !s->held[image] && image != s->blitting;
-	if (!free && s->blitting < s->count && !s->held[s->blitting]) {
+		free += !s->held[image] && !blitting(s, image);
+	if (!free && (s->blitting[0] < s->count || s->blitting[1] < s->count)) {
 		door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, RAVEN_VULKAN_SETTLE, (uint64_t)(int64_t)-1);
-		s->blitting = IMAGES;
+		s->blitting[0] = s->blitting[1] = IMAGES;
 	}
 	struct acquire_record record = {s, timeout, semaphore, fence, index, VK_SUCCESS};
 	linux_call(linux_acquire, &record);
@@ -506,7 +512,8 @@ WINAPI VkResult hand_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *in
 		VkResult result = record.result;
 		if (result == VK_SUCCESS) {
 			result = (VkResult)door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, record.image, (uint64_t)(int64_t)record.fd);
-			s->blitting = record.image;
+			s->blitting[s->blit_next] = record.image;
+			s->blit_next ^= 1;
 		}
 		if (record.fd >= 0)
 			linux_call(linux_close, &record);
