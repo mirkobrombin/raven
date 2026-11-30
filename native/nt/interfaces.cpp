@@ -64,9 +64,10 @@ std::vector<uint8_t> mib_if_row(const HostInterface &interface)
 	put32(524, interface.type == if_type_loopback ? 10000000 : 1000000000);
 	put32(528, interface.hardware_length);
 	std::memcpy(row.data() + 532, interface.hardware, std::min<uint32_t>(interface.hardware_length, 8));
-	// AdminStatus is enabled; OperStatus is up only while the interface carries traffic.
+	// AdminStatus is enabled; OperStatus is operational (IF_OPER_STATUS_OPERATIONAL) only while the interface carries traffic, and
+	// disconnected otherwise.
 	put32(540, 1);
-	put32(544, interface.status == 1 ? 1 : 2);
+	put32(544, interface.status == 1 ? 5 : 2);
 	const size_t description = std::min<size_t>(interface.name.size(), 255);
 	put32(600, uint32_t(description));
 	std::memcpy(row.data() + 604, interface.name.data(), description);

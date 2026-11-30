@@ -61,7 +61,7 @@ int main()
 	check(row[offset::hardware] == 0x02 && row[offset::hardware + 5] == 0xff, "the hardware address differs");
 	check(row[offset::hardware + 6] == 0 && row[offset::hardware + 7] == 0, "bytes past the hardware address were written");
 	check(load<uint32_t>(row, offset::admin_status) == 1, "the interface is not administratively enabled");
-	check(load<uint32_t>(row, offset::oper_status) == 1, "a running interface is not reported up");
+	check(load<uint32_t>(row, offset::oper_status) == 5, "a running interface is not reported operational");
 	check(load<uint32_t>(row, offset::description_length) == 4, "the description length differs");
 	check(std::memcmp(row.data() + offset::description, "eth0", 4) == 0, "the description is not the interface name");
 	check(row[offset::description + 4] == 0, "a byte past the description was written");
