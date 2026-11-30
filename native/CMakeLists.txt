@@ -4139,7 +4139,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_vulkan_descriptor_buffer_x64 PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
                 # The same programs with their Vulkan calls run in their own process, one guest thread at a time and in parallel.
                 if(TARGET raven-vulkan-linux)
-                    foreach(fixture client extensions mapped-range descriptor-buffer parallel-vulkan)
+                    foreach(fixture client extensions mapped-range descriptor-buffer parallel-vulkan hidden-present)
                         set(fixture_file ${fixture}64.exe)
                         if(fixture STREQUAL client)
                             set(fixture_file client.exe)
@@ -4149,7 +4149,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             add_test(NAME native_vulkan_inprocess_${fixture}_${threads}_x64
                                 COMMAND raven --run-process --execution=native --timeout-ms=60000 ${VULKAN_FIXTURES}/${fixture_file})
                             set_tests_properties(native_vulkan_inprocess_${fixture}_${threads}_x64 PROPERTIES TIMEOUT 90
-                                ENVIRONMENT "RAVEN_VULKAN_INPROCESS=1;RAVEN_${threads_setting}=1"
+                                ENVIRONMENT "RAVEN_VULKAN_INPROCESS=1;RAVEN_${threads_setting}=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/inprocess-${fixture}-${threads}-prefix"
                                 PASS_REGULAR_EXPRESSION "Vulkan in the program's process: [1-9][0-9]* commands.*Native entry returned 0 "
                                 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
                         endforeach()
