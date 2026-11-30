@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 
 #include "cpu/linux_side.h"
@@ -130,23 +131,50 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 			raw_syscall(SYS_futex, (long)&request.answered, FUTEX_WAIT_PRIVATE, 0);
 		block = __atomic_load_n(&request.thread_pointer, __ATOMIC_RELAXED);
 	}
+	// The stack's lowest page stays a guard.
+	uint8_t *const stack = block ? mmap(0, RAVEN_LINUX_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK,
+		-1, 0) : MAP_FAILED;
+	if (stack != MAP_FAILED)
+		mprotect(stack, 4096, PROT_NONE);
 	*selector = previous;
+	if (stack == MAP_FAILED)
+		return 0;
+	set_teb_word(RAVEN_TEB_LINUX_STACK, (uint64_t)(uintptr_t)(stack + RAVEN_LINUX_STACK_SIZE));
 	set_teb_word(RAVEN_TEB_LINUX_THREAD, block);
 	return block;
 }
 
-// Calls a Linux function from Windows code, with the thread's block in FS and its system calls let through until it returns.
+// Runs function(arguments) with RSP at the top of the given stack, back on the caller's stack when it returns.
+uint64_t raven_run_on_stack(uint64_t (*function)(void *), void *arguments, uint64_t top);
+__asm__(".text\n"
+	"raven_run_on_stack:\n"
+	"\tpush %rbp\n"
+	"\tmov %rsp, %rbp\n"
+	"\tmov %rdx, %rsp\n"
+	"\tand $-16, %rsp\n"
+	"\tmov %rdi, %rax\n"
+	"\tmov %rsi, %rdi\n"
+	"\tcall *%rax\n"
+	"\tmov %rbp, %rsp\n"
+	"\tpop %rbp\n"
+	"\tret\n");
+
+// Calls a Linux function from Windows code, with the thread's block in FS, on the thread's Linux stack, and its system calls let through
+// until it returns. A thread the runtime gave a selector binds on its first call.
 __attribute__((ms_abi)) static uint64_t unix_call(uint64_t (*function)(void *), void *arguments)
 {
 	volatile uint8_t *const selector = (volatile uint8_t *)(uintptr_t)teb_word(RAVEN_TEB_LINUX_SELECTOR);
-	const uint64_t block = teb_word(RAVEN_TEB_LINUX_THREAD);
-	if (!selector || !block)
+	if (!selector || (!teb_word(RAVEN_TEB_LINUX_THREAD) && !bind_thread(selector)))
 		return 0;
+	const uint64_t block = teb_word(RAVEN_TEB_LINUX_THREAD), top = teb_word(RAVEN_TEB_LINUX_STACK);
 	const uint8_t previous = *selector;
 	*selector = 0;
 	const uint64_t kept = thread_pointer();
 	set_thread_pointer(block);
-	const uint64_t result = function(arguments);
+	// A call made while Linux code already runs on the stack, through Windows code it called back, stays where it is.
+	const uint64_t here = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+	const uint64_t result = here < top && here >= top - RAVEN_LINUX_STACK_SIZE ? function(arguments)
+		: raven_run_on_stack(function, arguments, top);
 	set_thread_pointer(kept);
 	*selector = previous;
 	return result;
