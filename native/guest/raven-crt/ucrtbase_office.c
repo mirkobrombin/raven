@@ -246,6 +246,20 @@ CRT int _i64toa_s(long long value, char *buffer, size_t size, int radix)
 	return integer_to_narrow(negative ? 0ULL - (unsigned long long)value : (unsigned long long)value, negative, buffer, size, radix);
 }
 
+CRT char *_i64toa(long long value, char *to, int radix)
+{
+	_i64toa_s(value, to, 66, radix);
+	return to;
+}
+
+int _ui64toa_s(unsigned long long value, char *buffer, size_t size, int radix);
+
+CRT char *_ui64toa(unsigned long long value, char *to, int radix)
+{
+	_ui64toa_s(value, to, 66, radix);
+	return to;
+}
+
 CRT int _ltow_s(long value, wchar_t *buffer, size_t size, int radix) { return _itow_s(value, buffer, size, radix); }
 
 CRT wchar_t *_ltow(long value, wchar_t *to, int radix)

@@ -294,6 +294,19 @@ CRT int _ui64tow_s(unsigned long long value, wchar_t *buffer, size_t size, int r
 	return integer_to_wide(value, 0, buffer, size, radix);
 }
 
+/* The forms without a size write at most 65 characters and the terminator: 64 binary digits, or a sign and 19 decimal ones. */
+CRT wchar_t *_i64tow(long long value, wchar_t *to, int radix)
+{
+	_i64tow_s(value, to, 66, radix);
+	return to;
+}
+
+CRT wchar_t *_ui64tow(unsigned long long value, wchar_t *to, int radix)
+{
+	_ui64tow_s(value, to, 66, radix);
+	return to;
+}
+
 CRT double _wtof(const wchar_t *text) { return text ? raven_wcstod(text, NULL) : 0.0; }
 CRT int _ldsign(long double x) { return __builtin_signbit(x) ? 0x8000 : 0; }
 CRT int __initialize_lconv_for_unsigned_char(void) { return 0; }

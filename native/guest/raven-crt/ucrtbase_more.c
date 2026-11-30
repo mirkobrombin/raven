@@ -999,6 +999,14 @@ CRT int __stdio_common_vfscanf(unsigned long long options, void *stream, const c
 int scan_narrow_text(const char *input, const char *format, va_list arguments, int secure);
 int scan_wide_text(const wchar_t *input, const wchar_t *format, va_list arguments, int secure);
 
+CRT int __stdio_common_vfwscanf(unsigned long long options, void *stream, const wchar_t *format, void *locale, va_list arguments)
+{
+	wchar_t line[4096];
+	if (!fgetws(line, sizeof line / sizeof *line, stream))
+		return -1;
+	return scan_wide_text(line, format, arguments, options & SCANF_SECURE);
+}
+
 CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments)
 {
 	if (count == (size_t)-1 || !input)
