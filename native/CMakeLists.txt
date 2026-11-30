@@ -574,6 +574,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -fno-stack-protector -mfsgsbase)
     target_link_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -pthread)
     target_link_libraries(raven-bootstrap-linux PRIVATE ${CMAKE_DL_LIBS})
+    # The Vulkan commands that run in the guest's own process, for a guest born with the host's C library.
+    if(Vulkan_FOUND AND RAVEN_VULKAN_CORE_HEADER AND Python3_Interpreter_FOUND)
+        add_custom_command(OUTPUT ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${VULKAN_GENERATED_DIR}
+            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/generate-vulkan-inprocess.py ${RAVEN_VULKAN_CORE_HEADER}
+                ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc
+            DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-vulkan-inprocess.py ${RAVEN_VULKAN_CORE_HEADER} VERBATIM)
+        add_library(raven-vulkan-linux MODULE graphics/vulkan_inprocess.c ${VULKAN_GENERATED_DIR}/vulkan_inprocess.inc)
+        set_target_properties(raven-vulkan-linux PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+        target_include_directories(raven-vulkan-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${VULKAN_GENERATED_DIR} ${Vulkan_INCLUDE_DIRS})
+        target_compile_options(raven-vulkan-linux PRIVATE -fno-sanitize=all -fno-stack-protector)
+        target_link_options(raven-vulkan-linux PRIVATE -fno-sanitize=all)
+        target_link_libraries(raven-vulkan-linux PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     add_executable(linux_side_test cpu/linux_side_test.cpp)
     target_link_libraries(linux_side_test PRIVATE raven_cpu)
     add_dependencies(linux_side_test raven-bootstrap raven-bootstrap-linux)
