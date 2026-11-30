@@ -431,3 +431,79 @@ WINAPI VkResult hand_vkAcquireNextImage2KHR(VkDevice device, const VkAcquireNext
 {
 	return hand_vkAcquireNextImageKHR(device, info->swapchain, info->timeout, info->semaphore, info->fence, index);
 }
+
+struct give_record {
+	VkQueue queue;
+	struct swapchain *swapchain;
+	uint32_t image;
+	const VkPresentInfoKHR *waits;
+	int fd;
+	VkResult result;
+};
+
+// Hands a presented image to the runtime once the work the present waits for is done: the sync file of a semaphore its batch signals, or
+// without one the image after the batch's fence.
+static uint64_t linux_give(void *record)
+{
+	struct give_record *const r = record;
+	struct swapchain *const s = r->swapchain;
+	const uint32_t waits = r->waits ? r->waits->waitSemaphoreCount : 0;
+	VkPipelineStageFlags stages[16];
+	for (uint32_t index = 0; index < waits && index < 16; ++index)
+		stages[index] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, waits, waits ? r->waits->pWaitSemaphores : 0, stages, 1,
+		&s->give[r->image], s->finished ? 1 : 0, &s->finished};
+	r->fd = -1;
+	if (waits > 16) {
+		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		return 0;
+	}
+	if ((r->result = submit(r->queue, &batch, s->finished ? 0 : s->done)) != VK_SUCCESS)
+		return 0;
+	if (s->finished) {
+		const VkSemaphoreGetFdInfoKHR get = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, 0, s->finished,
+			VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+		r->result = s->semaphore_fd(s->device, &get, &r->fd);
+	} else if ((r->result = DRIVER(vkWaitForFences)(s->device, 1, &s->done, VK_TRUE, UINT64_MAX)) == VK_SUCCESS)
+		r->result = DRIVER(vkResetFences)(s->device, 1, &s->done);
+	s->held[r->image] = 0;
+	s->given[r->image] = 1;
+	return 0;
+}
+
+static uint64_t linux_close(void *record)
+{
+	close(((struct give_record *)record)->fd);
+	return 0;
+}
+
+WINAPI VkResult hand_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info)
+{
+	VkResult worst = VK_SUCCESS;
+	for (uint32_t index = 0; index < info->swapchainCount; ++index) {
+		struct swapchain *const s = (struct swapchain *)(uintptr_t)info->pSwapchains[index];
+		struct give_record record = {queue, s, info->pImageIndices[index], index ? 0 : info, -1, VK_SUCCESS};
+		linux_call(linux_give, &record);
+		VkResult result = record.result;
+		if (result == VK_SUCCESS)
+			result = (VkResult)door(RAVEN_VULKAN_DOOR_PRESENT, s->shown, record.image, (uint64_t)(int64_t)record.fd);
+		if (record.fd >= 0)
+			linux_call(linux_close, &record);
+		if (result == VK_ERROR_OUT_OF_DATE_KHR)
+			s->stale = 1;
+		if (info->pResults)
+			info->pResults[index] = result;
+		if (result < 0 ? worst >= 0 || result < worst : worst == VK_SUCCESS)
+			worst = result;
+	}
+	return worst;
+}
+
+WINAPI VkResult hand_vkGetDeviceGroupPresentCapabilitiesKHR(VkDevice device, VkDeviceGroupPresentCapabilitiesKHR *capabilities)
+{
+	(void)device;
+	memset(capabilities->presentMask, 0, sizeof capabilities->presentMask);
+	capabilities->presentMask[0] = 1;
+	capabilities->modes = VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR;
+	return VK_SUCCESS;
+}
