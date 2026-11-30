@@ -42,6 +42,14 @@ static long raw_syscall(long number, long a1, long a2, long a3)
 	return result;
 }
 
+static long raw_syscall6(long number, long a1, long a2, long a3, long a4, long a5, long a6)
+{
+	register long r10 __asm__("r10") = a4, r8 __asm__("r8") = a5, r9 __asm__("r9") = a6;
+	long result;
+	__asm__ volatile("syscall" : "=a"(result) : "a"(number), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+	return result;
+}
+
 static uint64_t thread_pointer(void)
 {
 	uint64_t value = 0;
@@ -135,11 +143,13 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 			raw_syscall(SYS_futex, (long)&request.answered, FUTEX_WAIT_PRIVATE, 0);
 		block = __atomic_load_n(&request.thread_pointer, __ATOMIC_RELAXED);
 	}
-	// The stack's lowest page stays a guard.
-	uint8_t *const stack = block ? mmap(0, RAVEN_LINUX_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK,
-		-1, 0) : MAP_FAILED;
+	// The stack's lowest page stays a guard. Straight system calls: with FS at 0 the C library's functions, and resolving them, may not
+	// run.
+	const long mapped = block ? raw_syscall6(SYS_mmap, 0, RAVEN_LINUX_STACK_SIZE, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0) : -1;
+	uint8_t *const stack = mapped < 0 && mapped > -4096 ? MAP_FAILED : (uint8_t *)mapped;
 	if (stack != MAP_FAILED)
-		mprotect(stack, 4096, PROT_NONE);
+		raw_syscall(SYS_mprotect, (long)(uintptr_t)stack, 4096, PROT_NONE);
 	*selector = previous;
 	if (stack == MAP_FAILED)
 		return 0;
