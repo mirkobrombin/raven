@@ -129,6 +129,7 @@ public:
 	// Writes the task's selector into the TEB of the thread it runs, where the Linux side reads it (see linux_side.h). False when the task
 	// has none: a guest whose tasks the runtime traces stops at every system call, Linux code's as well.
 	bool bind_linux_thread(uint64_t teb, pid_t task);
+	void bind_waiting_thread(uint64_t teb, pid_t task);
 	// The service thread's task, 0 before start_agent.
 	pid_t agent_task() const;
 	// How many of the runtime's system calls the service thread made in place of a stopped task.

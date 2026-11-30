@@ -1736,6 +1736,16 @@ bool NativeProcess::bind_linux_thread(uint64_t teb, pid_t task)
 	return selector != 0;
 }
 
+void NativeProcess::bind_waiting_thread(uint64_t teb, pid_t task)
+{
+	// A thread on a task of its own, which the agent holds, sleeps on the kernel's futex itself; threads that take turns on one task must
+	// leave their waits to the runtime, since a sleep there would stop them all (see raven-rtl/address.c).
+	const uint64_t selector = state->mode == NativeMode::x64 && state->agent_holds && parallel() && teb ?
+		dispatch_selector(task > 0 ? task : state->child->pid()) : 0;
+	if (selector)
+		write_memory(teb + RAVEN_TEB_WAIT_SELECTOR, std::span(reinterpret_cast<const uint8_t *>(&selector), sizeof selector));
+}
+
 pid_t NativeProcess::agent_task() const
 {
 	return state->agent_task;
@@ -2558,6 +2568,7 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 		hand_task(thread.task);
 	if (state->mode == NativeMode::x64)
 		bind_linux_thread(teb, thread.task);
+	bind_waiting_thread(teb, thread.task);
 	return thread;
 }
 

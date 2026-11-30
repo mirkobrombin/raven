@@ -205,6 +205,7 @@ NativeEnvironment::NativeEnvironment(NativeProcess &process, uint64_t image_base
 		field(process, process_block + 0x124, 2, 4);
 		context.registers.gs_base = thread_block;
 		process.set_context(context);
+		process.bind_waiting_thread(thread_block, 0);
 		thread_ids[thread_block] = thread_id;
 	} catch (...) {
 		try {

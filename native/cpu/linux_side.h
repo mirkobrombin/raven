@@ -13,6 +13,8 @@
 #define RAVEN_TEB_LINUX_THREAD 0x2f0
 #define RAVEN_TEB_LINUX_SELECTOR 0x2f8
 #define RAVEN_TEB_LINUX_STACK 0x300
+// The same selector, written only for a thread that has a task of its own: the guest's waits on an address sleep on it.
+#define RAVEN_TEB_WAIT_SELECTOR 0x308
 #define RAVEN_LINUX_STACK_SIZE (8u << 20)
 
 struct raven_linux_side {
