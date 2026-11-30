@@ -546,3 +546,70 @@ static uint64_t linux_create_image(void *record)
 		previous->pNext = over;
 	return 0;
 }
+
+// Binding to a swap chain image binds to its memory.
+static uint64_t linux_bind_images(void *record)
+{
+	struct image_record *const r = record;
+	const VkBindImageMemoryInfo *const infos = r->info;
+	int over = 0;
+	for (uint32_t index = 0; index < r->count && !over; ++index)
+		for (const VkBaseInStructure *at = infos[index].pNext; at && !over; at = at->pNext)
+			over = at->sType == VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR;
+	if (!over) {
+		r->result = DRIVER(vkBindImageMemory2)(r->device, r->count, infos);
+		return 0;
+	}
+	VkBindImageMemoryInfo *const copies = malloc(r->count * sizeof *copies);
+	VkBaseOutStructure **const taken = calloc(r->count * 2, sizeof *taken);
+	if (!copies || !taken) {
+		free(copies);
+		free(taken);
+		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		return 0;
+	}
+	memcpy(copies, infos, r->count * sizeof *copies);
+	r->result = VK_SUCCESS;
+	for (uint32_t index = 0; index < r->count; ++index) {
+		VkBaseOutStructure *const link = take_link(&copies[index], VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR, &taken[index * 2]);
+		taken[index * 2 + 1] = link;
+		if (!link)
+			continue;
+		const VkBindImageMemorySwapchainInfoKHR *const bind = (const void *)link;
+		const struct swapchain *const s = (const struct swapchain *)(uintptr_t)bind->swapchain;
+		if (!s || bind->imageIndex >= s->count)
+			r->result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+		else {
+			copies[index].memory = s->memory[bind->imageIndex];
+			copies[index].memoryOffset = 0;
+		}
+	}
+	if (r->result == VK_SUCCESS)
+		r->result = DRIVER(vkBindImageMemory2)(r->device, r->count, copies);
+	for (uint32_t index = r->count; index-- > 0;)
+		if (taken[index * 2 + 1])
+			taken[index * 2]->pNext = taken[index * 2 + 1];
+	free(taken);
+	free(copies);
+	return 0;
+}
+
+WINAPI VkResult hand_vkCreateImage(VkDevice device, const VkImageCreateInfo *info, const VkAllocationCallbacks *allocator, VkImage *made)
+{
+	(void)allocator;
+	struct image_record record = {device, info, 1, made, VK_SUCCESS};
+	linux_call(linux_create_image, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkBindImageMemory2(VkDevice device, uint32_t count, const VkBindImageMemoryInfo *infos)
+{
+	struct image_record record = {device, infos, count, 0, VK_SUCCESS};
+	linux_call(linux_bind_images, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkBindImageMemory2KHR(VkDevice device, uint32_t count, const VkBindImageMemoryInfo *infos)
+{
+	return hand_vkBindImageMemory2(device, count, infos);
+}
