@@ -7,29 +7,22 @@
 // has follows the device it was last asked of.
 // Built without stack protection: the entries begin in Windows code, where FS holds nothing the code may read.
 #define _GNU_SOURCE
-#define VK_NO_PROTOTYPES
 #include <dlfcn.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <vulkan/vulkan_core.h>
 
 #include "cpu/linux_side.h"
 #include "graphics/vulkan_inprocess.h"
-
-#define WINAPI __attribute__((ms_abi))
+#include "graphics/vulkan_inprocess_library.h"
 
 static WINAPI uint64_t (*unix_call)(uint64_t (*)(void *), void *);
 
-static void linux_call(uint64_t (*function)(void *), void *record)
+void linux_call(uint64_t (*function)(void *), void *record)
 {
 	unix_call(function, record);
 }
 
 static PFN_vkGetInstanceProcAddr instance_proc;
-
-static WINAPI PFN_vkVoidFunction hand_vkGetInstanceProcAddr(VkInstance instance, const char *name);
-static WINAPI PFN_vkVoidFunction hand_vkGetDeviceProcAddr(VkDevice device, const char *name);
 
 #include "vulkan_inprocess.inc"
 
@@ -42,6 +35,12 @@ static int command_index(const char *name)
 {
 	const char *const *const found = bsearch(name, command_names, RAVEN_VK_COMMANDS, sizeof *command_names, compare_name);
 	return found ? (int)(found - command_names) : -1;
+}
+
+void *driver_command(const char *name)
+{
+	const int index = command_index(name);
+	return index < 0 ? 0 : driver[index];
 }
 
 // What a vkGet*ProcAddr answers: the entry for a command the driver has, or nothing. The entry keeps the driver's command it was
@@ -77,14 +76,14 @@ static uint64_t linux_device_proc(void *record)
 	return 0;
 }
 
-static WINAPI PFN_vkVoidFunction hand_vkGetInstanceProcAddr(VkInstance instance, const char *name)
+WINAPI PFN_vkVoidFunction hand_vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
 	struct proc_record record = {(uint64_t)(uintptr_t)instance, name, 0};
 	linux_call(linux_instance_proc, &record);
 	return record.result;
 }
 
-static WINAPI PFN_vkVoidFunction hand_vkGetDeviceProcAddr(VkDevice device, const char *name)
+WINAPI PFN_vkVoidFunction hand_vkGetDeviceProcAddr(VkDevice device, const char *name)
 {
 	struct proc_record record = {(uint64_t)(uintptr_t)device, name, 0};
 	linux_call(linux_device_proc, &record);
