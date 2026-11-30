@@ -2125,6 +2125,49 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("GetIfTable2", 1, [if_table2](ApiCall &call) { if_table2(call, call[0]); });
 	registry.add("GetIfTable2Ex", 2, [if_table2](ApiCall &call) { if_table2(call, call[1]); });
+	// GetUnicastIpAddressTable(family, table): every address of the host's interfaces as a MIB_UNICASTIPADDRESS_ROW in a block
+	// FreeMibTable releases, the count first and the 80-byte rows from offset 8. The host has settled its addresses, so their duplicate
+	// address detection is over (IpDadStatePreferred) and they live for ever; where they came from is not known here (origin other).
+	// GetAnycastIpAddressTable gives the anycast ones, of which a host has none: an empty table, which Windows gives too.
+	const auto address_table = [&context](ApiCall &call, bool anycast) {
+		const uint32_t family = call.u32(0);
+		if (!call[1] || (family != 0 && family != AF_INET && family != windows_inet6)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const size_t row_size = anycast ? 48 : 80;
+		std::vector<uint8_t> table(8, 0);
+		if (!anycast)
+			for (const auto &adapter : host_adapters(family))
+				for (const auto &address : adapter.unicast) {
+					std::vector<uint8_t> row(row_size, 0);
+					std::memcpy(row.data(), address.socket_address.data(), std::min<size_t>(address.socket_address.size(), 28));
+					const uint64_t luid = interface_luid(adapter.type, adapter.index);
+					std::memcpy(row.data() + 32, &luid, 8);
+					std::memcpy(row.data() + 40, &adapter.index, 4);
+					const uint32_t forever = UINT32_MAX, preferred = 4;
+					std::memcpy(row.data() + 52, &forever, 4);
+					std::memcpy(row.data() + 56, &forever, 4);
+					row[60] = address.prefix;
+					std::memcpy(row.data() + 64, &preferred, 4);
+					// An IPv6 address carries its scope in the socket address; the row repeats it.
+					if (address.socket_address.size() >= 28)
+						std::memcpy(row.data() + 68, address.socket_address.data() + 24, 4);
+					table.insert(table.end(), row.begin(), row.end());
+				}
+		const uint32_t count = uint32_t((table.size() - 8) / row_size);
+		std::memcpy(table.data(), &count, 4);
+		const uint64_t block = context.allocator.allocate(table.size(), false);
+		if (!block) {
+			call.ret(8);
+			return;
+		}
+		call.write(block, table);
+		call.store_pointer(call[1], block);
+		call.ret(0);
+	};
+	registry.add("GetUnicastIpAddressTable", 2, [address_table](ApiCall &call) { address_table(call, false); });
+	registry.add("GetAnycastIpAddressTable", 2, [address_table](ApiCall &call) { address_table(call, true); });
 	registry.add("FreeMibTable", 1, [&context](ApiCall &call) {
 		if (call[0])
 			context.allocator.release(call[0]);
