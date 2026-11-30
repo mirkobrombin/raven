@@ -116,6 +116,72 @@ bool VulkanPresenter::open_device(const raven_vulkan_swapchain &record)
 	return true;
 }
 
+// The guest's images over the memory it made for them, made as it made them, and what a present needs.
+uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
+{
+	if (guest < 0)
+		guest = int(::syscall(SYS_pidfd_open, record.process, 0));
+	if (!device && !instance && !open_device(record))
+		return 0;
+	if (!device || std::memcmp(device_uuid, record.device_uuid, VK_UUID_SIZE) || std::memcmp(driver_uuid, record.driver_uuid, VK_UUID_SIZE) ||
+		!record.count || record.count > RAVEN_VULKAN_SWAPCHAIN_IMAGES)
+		return 0;
+	auto item = std::make_unique<Shown>();
+	item->window = record.window;
+	item->format = VkFormat(record.format);
+	item->extent = {record.width, record.height};
+	bool made = true;
+	for (uint32_t index = 0; index < record.count && made; ++index) {
+		const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
+			VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+		const VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external, 0, VK_IMAGE_TYPE_2D, item->format,
+			{record.width, record.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, record.usage, VK_SHARING_MODE_EXCLUSIVE, 0,
+			nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
+		VkImage image = VK_NULL_HANDLE;
+		const int descriptor = take_descriptor(record.fds[index]);
+		if (descriptor < 0 || vkCreateImage(device, &image_info, nullptr, &image) != VK_SUCCESS) {
+			if (descriptor >= 0)
+				::close(descriptor);
+			made = false;
+			break;
+		}
+		item->images.push_back(image);
+		VkMemoryRequirements needs;
+		vkGetImageMemoryRequirements(device, image, &needs);
+		const VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, image, VK_NULL_HANDLE};
+		const VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, record.dedicated ? &dedicated : nullptr,
+			VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, descriptor};
+		const VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import, record.sizes[index], record.memory_type};
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		// A successful import owns the descriptor.
+		if (!(needs.memoryTypeBits & (1u << record.memory_type)) || vkAllocateMemory(device, &allocate, nullptr, &memory) != VK_SUCCESS) {
+			::close(descriptor);
+			made = false;
+			break;
+		}
+		item->memory.push_back(memory);
+		made = vkBindImageMemory(device, image, memory, 0) == VK_SUCCESS;
+	}
+	const VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+		family};
+	const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+	const VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+	made = made && vkCreateCommandPool(device, &pool, nullptr, &item->pool) == VK_SUCCESS;
+	const VkCommandBufferAllocateInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, item->pool,
+		VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+	made = made && vkAllocateCommandBuffers(device, &command, &item->command) == VK_SUCCESS &&
+		vkCreateSemaphore(device, &semaphore, nullptr, &item->acquired) == VK_SUCCESS &&
+		vkCreateSemaphore(device, &semaphore, nullptr, &item->drawn) == VK_SUCCESS &&
+		vkCreateSemaphore(device, &semaphore, nullptr, &item->guest_done) == VK_SUCCESS &&
+		vkCreateFence(device, &fence, nullptr, &item->done) == VK_SUCCESS;
+	if (!made) {
+		forget(*item);
+		return 0;
+	}
+	shown.emplace(next, std::move(item));
+	return next++;
+}
+
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.
