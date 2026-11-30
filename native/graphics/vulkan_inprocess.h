@@ -11,8 +11,34 @@
 // The doors: private exports of the runtime's vulkan-1.dll the library calls from Windows code for what only the runtime knows, as a
 // window's client area (see VulkanPresenter). By number, and their names in the same order.
 #define RAVEN_VULKAN_DOOR_EXTENT 0
-#define RAVEN_VULKAN_DOORS 1
-#define RAVEN_VULKAN_DOOR_NAMES {"raven_vulkan_extent"}
+#define RAVEN_VULKAN_DOOR_SWAPCHAIN 1
+#define RAVEN_VULKAN_DOOR_PRESENT 2
+#define RAVEN_VULKAN_DOOR_RETIRE 3
+#define RAVEN_VULKAN_DOOR_SHOWN 4
+#define RAVEN_VULKAN_DOORS 5
+#define RAVEN_VULKAN_DOOR_NAMES \
+	{"raven_vulkan_extent", "raven_vulkan_swapchain", "raven_vulkan_present", "raven_vulkan_retire", "raven_vulkan_shown"}
+
+// A swap chain the program made, as raven_vulkan_swapchain(&record) hands it to the runtime, which answers a number for it or 0. The
+// images are 2D, one level and one layer, optimally tiled and exclusive to a queue family; each has memory of its own, whose opaque file
+// descriptor in the guest the runtime takes as the door is called.
+// raven_vulkan_present(number, image, sync_fd) shows an image the program presented, after the work a sync file the guest has open
+// stands for, or at once for -1; it answers a VkResult. raven_vulkan_retire(number) forgets the swap chain. raven_vulkan_shown(window)
+// answers whether the window is on the screen.
+#define RAVEN_VULKAN_SWAPCHAIN_IMAGES 8
+
+struct raven_vulkan_swapchain {
+	uint64_t window;
+	// The guest's process, whose descriptors the runtime takes.
+	int32_t process;
+	uint8_t device_uuid[16], driver_uuid[16];
+	uint32_t format, width, height, usage, count, memory_type;
+	// Whether the driver asks each image's memory to be a dedicated allocation; otherwise none is, so the program can bind other images
+	// to it as a swap chain's.
+	uint32_t dedicated;
+	uint64_t sizes[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
+	int32_t fds[RAVEN_VULKAN_SWAPCHAIN_IMAGES];
+};
 
 struct raven_vulkan_inprocess {
 	uint64_t version;

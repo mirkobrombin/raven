@@ -2,23 +2,57 @@
 
 #include "graphics/vulkan_bridge.h"
 
+#include <map>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string_view>
+
+struct raven_vulkan_swapchain;
 
 namespace raven {
 
 // What the runtime does for a program whose Vulkan calls run in its own process (graphics/vulkan_inprocess*.c) and that only the runtime
-// can: answer for its windows. The guest's library calls the doors, private exports of vulkan-1.dll that stay traps, from Windows code.
+// can: answer for its windows, and show its swap chains' images in them. The guest's library calls the doors, private exports of
+// vulkan-1.dll that stay traps, from Windows code.
+//
+// The images are the guest device's, whose memory the runtime takes from the guest with pidfd_getfd into a device of its own on the same
+// GPU. A present has the runtime take the image from the queue family Vulkan calls external, scale it into its own swap chain over the
+// window's host surface, hand it back and wait, so the image is the guest's again as the door returns. A window with no host surface yet,
+// as a hidden one, shows nothing until it has one.
 class VulkanPresenter {
 public:
-	VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSource windows) : process(process), windows(std::move(windows)) {}
+	VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSource windows);
+	~VulkanPresenter();
+	VulkanPresenter(const VulkanPresenter &) = delete;
+	VulkanPresenter &operator=(const VulkanPresenter &) = delete;
 	// The doors' names, in the order the library numbers them (graphics/vulkan_inprocess.h).
 	static std::span<const std::string_view> doors();
 	bool dispatch(std::string_view name);
 
 private:
+	struct Shown;
+	uint64_t create(const raven_vulkan_swapchain &record);
+	VkResult present(Shown &shown, uint32_t image, int sync);
+	bool open_device(const raven_vulkan_swapchain &record);
+	bool open_target(Shown &shown);
+	void close_target(Shown &shown);
+	void forget(Shown &shown);
+	int take_descriptor(int guest);
+
 	NativeProcess &process;
 	VulkanBridge::SurfaceSource windows;
+	std::mutex lock;
+	int guest = -1;
+	VkInstance instance = VK_NULL_HANDLE;
+	VkPhysicalDevice physical = VK_NULL_HANDLE;
+	VkDevice device = VK_NULL_HANDLE;
+	VkQueue queue = VK_NULL_HANDLE;
+	uint32_t family = 0;
+	uint8_t device_uuid[16]{}, driver_uuid[16]{};
+	PFN_vkImportSemaphoreFdKHR import_semaphore = nullptr;
+	std::map<uint64_t, std::unique_ptr<Shown>> shown;
+	uint64_t next = 1;
 };
 
 }
