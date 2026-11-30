@@ -2,6 +2,7 @@
 #include "cpu/linux_side.h"
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -26,6 +27,8 @@ int main(int argc, char **argv)
 		const std::array<raven::LoadedImage *, 0> images{};
 		const auto timeout = std::chrono::seconds(5);
 		check(raven::NativeProcess(images, argv[1], timeout).linux_side() == 0, "the guest without a C library handed a Linux side");
+		// A task for each guest thread, as the runtime runs them.
+		setenv("RAVEN_PARALLEL", "1", 1);
 		raven::NativeProcess process(images, argv[2], timeout);
 		raven_linux_side side{};
 		// The table lies in the bootstrap's own read-only data, which the runtime did not map.
@@ -89,6 +92,20 @@ int main(int argc, char **argv)
 		uint32_t version = 0;
 		check(process.read_alone(data + 0x300, &version, sizeof version) && (version >> 22) >= 1, "the guest's loader gave no version");
 
+		// Another thread borrows a thread block of its own: its errno lies elsewhere, and its system calls are its own task's.
+		const uint64_t errno_location = find_symbol(0, "__errno_location"), first_errno = unix_call(errno_location, 0);
+		const uint64_t stack = process.map_memory(65536, PROT_READ | PROT_WRITE);
+		auto other = process.new_thread(stack + 65536, tebs + 4096);
+		const auto mine = process.save_thread(false);
+		process.load_thread(other);
+		const uint64_t other_block = call(page, {process.dispatch_selector(other.task)});
+		check(other_block != 0 && other_block != first_block, "the second thread got no thread block of its own");
+		const uint64_t other_errno = unix_call(errno_location, 0);
+		check(other_errno != 0 && other_errno != first_errno, "the second thread's errno is the first one's");
+		check(pid_t(unix_call(getpid, 0)) == other.task, "the second thread's system call went to another task");
+		check(unix_call(enumerate, data + 0x308) == 0, "vkEnumerateInstanceVersion failed in the second thread");
+		process.load_thread(mine);
+		check(pid_t(unix_call(getpid, 0)) == guest && unix_call(errno_location, 0) == first_errno, "the first thread lost its binding");
 		std::cout << "Linux side in the guest: C library and Vulkan loader loaded and called from Windows code, Vulkan " << (version >> 22)
 			<< "." << ((version >> 12) & 0x3ff) << '\n';
 		return 0;
