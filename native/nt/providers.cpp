@@ -217,7 +217,8 @@ static bool served_api(std::string_view module, std::string_view name)
 	// wakes is answered beside the turn as well.
 	if (module == "ntdll.dll")
 		return name == "RtlWakeConditionVariable" || name == "RtlWakeAllConditionVariable" || name == "RtlWakeAddressSingle" ||
-			name == "RtlWakeAddressAll" || name == "RtlWaitOnAddress";
+			name == "RtlWakeAddressAll" || name == "RtlWaitOnAddress" || name == "RavenRuntimeWakeAddressSingle" ||
+			name == "RavenRuntimeWakeAddressAll" || name == "RavenRuntimeWaitOnAddress";
 #ifdef RAVEN_OPENGL
 	if (module == "opengl32.dll")
 		return OpenGLBridge::served_api(name);
@@ -2262,6 +2263,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"RtlActivateActivationContextUnsafeFast", "RtlDeactivateActivationContextUnsafeFast",
 		"RtlAcquireSRWLockExclusive", "RtlAcquireSRWLockShared", "RtlWakeConditionVariable", "RtlWakeAllConditionVariable", "RtlWaitOnAddress",
 		"RtlWakeAddressSingle", "RtlWakeAddressAll",
+		// The same waits under the runtime's names, which the guest RTL asks for a thread that cannot wait in the guest.
+		"RavenRuntimeWaitOnAddress", "RavenRuntimeWakeAddressSingle", "RavenRuntimeWakeAddressAll",
 		// The processor a thread runs on.
 		"NtGetCurrentProcessorNumber", "NtGetCurrentProcessorNumberEx", "RtlGetCurrentProcessorNumber", "RtlGetCurrentProcessorNumberEx",
 		// The C runtime string functions ntdll exports.
@@ -3479,12 +3482,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// Waking the threads that wait on an address goes beside the others as well, the woken threads looked at again as for an event.
 	std::vector<std::pair<uint64_t, bool>> address_stubs;
 	for (const auto &[stub, name] : served_names)
-		if (name == "WakeByAddressSingle" || name == "WakeByAddressAll" || name == "RtlWakeAddressSingle" || name == "RtlWakeAddressAll")
+		if (name == "WakeByAddressSingle" || name == "WakeByAddressAll" || name == "RtlWakeAddressSingle" || name == "RtlWakeAddressAll" ||
+			name == "RavenRuntimeWakeAddressSingle" || name == "RavenRuntimeWakeAddressAll")
 			address_stubs.emplace_back(stub, name.ends_with("All"));
 	// And waiting on an address: the host thread sleeps there while its guest spins in its stub, and a wake beside the turn ends it.
 	std::vector<uint64_t> address_wait_stubs;
 	for (const auto &[stub, name] : served_names)
-		if (name == "RtlWaitOnAddress")
+		if (name == "RtlWaitOnAddress" || name == "RavenRuntimeWaitOnAddress")
 			address_wait_stubs.push_back(stub);
 	// Releasing a semaphore the table keeps goes beside the others too, when no previous count is asked for: the table has a lock of its
 	// own, and a release it refuses changed nothing, so the usual way answers it with the error.

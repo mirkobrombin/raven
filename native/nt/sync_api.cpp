@@ -434,8 +434,9 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 			return std::nullopt;
 		return false;
 	};
-	// RtlWaitOnAddress: the ntdll form of WaitOnAddress, answering with an NTSTATUS and taking an NT timeout.
-	registry.add("RtlWaitOnAddress", 4, [wait_on, nt_timeout](ApiCall &call) {
+	// RtlWaitOnAddress: the ntdll form of WaitOnAddress, answering with an NTSTATUS and taking an NT timeout. The guest RTL waits in the
+	// guest itself, and asks under the runtime's own names for a thread that cannot (see raven-rtl/address.c).
+	const auto nt_wait = [wait_on, nt_timeout](ApiCall &call) {
 		const size_t size = call[2];
 		if (size != 1 && size != 2 && size != 4 && size != 8) {
 			call.ret(0xc000000d);
@@ -452,9 +453,13 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		call.ret(wait_on(call[0], expected, nt_timeout(call, call[3])) ? 0 : 0x102);
-	});
-	registry.add("RtlWakeAddressSingle", 1, [wake_address](ApiCall &call) { wake_address(call, false); });
-	registry.add("RtlWakeAddressAll", 1, [wake_address](ApiCall &call) { wake_address(call, true); });
+	};
+	for (const auto name : {"RtlWaitOnAddress", "RavenRuntimeWaitOnAddress"})
+		registry.add(name, 4, nt_wait);
+	for (const auto name : {"RtlWakeAddressSingle", "RavenRuntimeWakeAddressSingle"})
+		registry.add(name, 1, [wake_address](ApiCall &call) { wake_address(call, false); });
+	for (const auto name : {"RtlWakeAddressAll", "RavenRuntimeWakeAddressAll"})
+		registry.add(name, 1, [wake_address](ApiCall &call) { wake_address(call, true); });
 
 	// Keyed events: a release meets one wait on the same key, whichever comes first waiting for the other. A null handle names the
 	// process-wide keyed event that critical sections and slim locks use; a key is an address within the event it is used on.
