@@ -18,6 +18,12 @@ struct win32_surface_info {
 	uint64_t instance, window;
 };
 
+static const VkSurfaceFormatKHR formats[] = {
+	{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+	{VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+};
+static const VkPresentModeKHR modes[] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
+
 #define COUNT(array) (sizeof (array) / sizeof *(array))
 
 // The client area of the surface's window as width | height << 32; all ones once the window is gone.
@@ -90,13 +96,73 @@ WINAPI VkResult hand_vkGetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice
 	return hand_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device, info->surface, &result->surfaceCapabilities);
 }
 
+// The count alone, or as many as fit and VK_INCOMPLETE when some did not.
+static VkResult listing(uint32_t total, uint32_t *count, int filled)
+{
+	if (!filled || *count >= total) {
+		*count = total;
+		return VK_SUCCESS;
+	}
+	return VK_INCOMPLETE;
+}
+
+WINAPI VkResult hand_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t *count,
+	VkSurfaceFormatKHR *result)
+{
+	(void)device;
+	(void)surface;
+	for (uint32_t index = 0; result && index < *count && index < COUNT(formats); ++index)
+		result[index] = formats[index];
+	return listing(COUNT(formats), count, result != 0);
+}
+
+WINAPI VkResult hand_vkGetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice device, const VkPhysicalDeviceSurfaceInfo2KHR *info,
+	uint32_t *count, VkSurfaceFormat2KHR *result)
+{
+	(void)device;
+	(void)info;
+	for (uint32_t index = 0; result && index < *count && index < COUNT(formats); ++index)
+		result[index].surfaceFormat = formats[index];
+	return listing(COUNT(formats), count, result != 0);
+}
+
+WINAPI VkResult hand_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t *count,
+	VkPresentModeKHR *result)
+{
+	(void)device;
+	(void)surface;
+	for (uint32_t index = 0; result && index < *count && index < COUNT(modes); ++index)
+		result[index] = modes[index];
+	return listing(COUNT(modes), count, result != 0);
+}
+
+WINAPI VkResult hand_vkGetPhysicalDevicePresentRectanglesKHR(VkPhysicalDevice device, VkSurfaceKHR handle, uint32_t *count, VkRect2D *result)
+{
+	(void)device;
+	const uint64_t extent = extent_of(((const struct surface *)(uintptr_t)handle)->window);
+	if (extent == ~(uint64_t)0)
+		return VK_ERROR_SURFACE_LOST_KHR;
+	if (result && *count)
+		result[0] = (VkRect2D){{0, 0}, {(uint32_t)extent, (uint32_t)(extent >> 32)}};
+	return listing(1, count, result != 0);
+}
+
+WINAPI VkResult hand_vkGetDeviceGroupSurfacePresentModesKHR(VkDevice device, VkSurfaceKHR surface, VkDeviceGroupPresentModeFlagsKHR *result)
+{
+	(void)device;
+	(void)surface;
+	*result = VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR;
+	return VK_SUCCESS;
+}
+
 const char *const win32_names[RAVEN_VK_WIN32_COMMANDS] = {"vkCreateWin32SurfaceKHR", "vkGetPhysicalDeviceWin32PresentationSupportKHR"};
 void *const win32_entries[RAVEN_VK_WIN32_COMMANDS] = {(void *)create_win32_surface, (void *)win32_presentation_support};
 
 // Their names in vulkan_core.h, whose entries the generated tables hold.
 static const char *const owned[] = {
-	"vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceCapabilities2KHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
-	"vkGetPhysicalDeviceSurfaceSupportKHR",
+	"vkDestroySurfaceKHR", "vkGetDeviceGroupSurfacePresentModesKHR", "vkGetPhysicalDevicePresentRectanglesKHR",
+	"vkGetPhysicalDeviceSurfaceCapabilities2KHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormats2KHR",
+	"vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkGetPhysicalDeviceSurfaceSupportKHR",
 };
 
 PFN_vkVoidFunction own_entry(const char *name)
