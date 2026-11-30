@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0600
+#include <winsock2.h>
+#include <ws2ipdef.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #include <windns.h>
@@ -8,6 +10,7 @@
    row by index, and the LUID and name the newer calls know each interface by. Every answer has to agree with the others, and a bad
    request has to fail the way Windows fails it. */
 typedef char mib_if_row_is_860_bytes[sizeof(MIB_IFROW) == 860 ? 1 : -1];
+typedef char mib_if_row2_is_1352_bytes[sizeof(MIB_IF_ROW2) == 1352 ? 1 : -1];
 
 static int failure;
 
@@ -125,6 +128,40 @@ int raven_entry(void)
 	expect(GetIfTable(table, &size, 1) == NO_ERROR, 19);
 	for (DWORD at = 1; at < table->dwNumEntries; ++at)
 		expect(table->table[at - 1].dwIndex < table->table[at].dwIndex, 20);
+
+	// The newer table holds the same interfaces in MIB_IF_ROW2 records, in a block the call allocates and FreeMibTable releases; each
+	// row agrees with the older one, and GetIfEntry2 finds it again by its index or by its LUID.
+	MIB_IF_TABLE2 *rows = NULL;
+	expect(GetIfTable2(&rows) == NO_ERROR && rows && rows->NumEntries == count, 40);
+	for (ULONG at = 0; rows && at < rows->NumEntries; ++at) {
+		const MIB_IF_ROW2 *row = &rows->Table[at];
+		MIB_IFROW old;
+		zero(&old, sizeof old);
+		old.dwIndex = row->InterfaceIndex;
+		expect(row->InterfaceIndex != 0 && GetIfEntry(&old) == NO_ERROR, 41);
+		expect(row->Type == old.dwType && row->Mtu == old.dwMtu && row->PhysicalAddressLength == old.dwPhysAddrLen, 42);
+		NET_LUID luid;
+		luid.Value = 0;
+		expect(ConvertInterfaceIndexToLuid(row->InterfaceIndex, &luid) == NO_ERROR && luid.Value == row->InterfaceLuid.Value, 43);
+		expect(row->Alias[0] && row->Description[0] && row->AdminStatus == NET_IF_ADMIN_STATUS_UP, 44);
+		expect(row->OperStatus == (old.dwOperStatus == IF_OPER_STATUS_OPERATIONAL ? IfOperStatusUp : IfOperStatusDown), 45);
+		MIB_IF_ROW2 one;
+		zero(&one, sizeof one);
+		one.InterfaceIndex = row->InterfaceIndex;
+		expect(GetIfEntry2(&one) == NO_ERROR && one.InterfaceLuid.Value == row->InterfaceLuid.Value && one.Mtu == row->Mtu, 46);
+		zero(&one, sizeof one);
+		one.InterfaceLuid = row->InterfaceLuid;
+		expect(GetIfEntry2(&one) == NO_ERROR && one.InterfaceIndex == row->InterfaceIndex && same_name(one.Alias, row->Alias), 47);
+	}
+	FreeMibTable(rows);
+	rows = NULL;
+	expect(GetIfTable2Ex(MibIfTableNormal, &rows) == NO_ERROR && rows && rows->NumEntries == count, 49);
+	FreeMibTable(rows);
+	MIB_IF_ROW2 absent;
+	zero(&absent, sizeof absent);
+	absent.InterfaceIndex = 0x7fffffffu;
+	expect(GetIfEntry2(&absent) == ERROR_FILE_NOT_FOUND, 50);
+	expect(GetIfTable2(NULL) == ERROR_INVALID_PARAMETER && GetIfEntry2(NULL) == ERROR_INVALID_PARAMETER, 51);
 
 	LocalFree(table);
 	return failure;
