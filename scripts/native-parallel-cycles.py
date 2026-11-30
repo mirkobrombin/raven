@@ -9,7 +9,8 @@ the median of --runs runs that is bounded; the other checks hold for every run. 
 (NAME:COUNT) answered beside the turn takes the desktop lock whole, stopping every other thread's call on the desktop meanwhile: a
 count, not a share, since the times it must (the process's first look, the first after a window appears) do not grow with the run.
 --unlocked names calls the turn must answer without the desktop lock, as they reach no window or drawing, in every run; each has to
-reach the turn in one run at least."""
+reach the turn in one run at least. --requires names a device the checks need, without which they are skipped (exit 77): the guest
+answers some calls itself only on the kernel's ntsync objects."""
 
 import argparse
 import os
@@ -76,7 +77,11 @@ def main():
     parser.add_argument("--whole-at-most", default="", help="comma separated NAME:COUNT")
     parser.add_argument("--unlocked", default="", help="comma separated")
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--requires", help="a device path")
     args = parser.parse_args()
+    if args.requires and not os.access(args.requires, os.R_OK | os.W_OK):
+        print(f"skipped: no {args.requires}")
+        raise SystemExit(77)
     results = [run(args) for _ in range(args.runs)]
     shares = [share for share, _ in results]
     # Not every run brings each of these calls to the turn: each has to reach it in some run, not in each.
