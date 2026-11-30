@@ -507,3 +507,42 @@ WINAPI VkResult hand_vkGetDeviceGroupPresentCapabilitiesKHR(VkDevice device, VkD
 	capabilities->modes = VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR;
 	return VK_SUCCESS;
 }
+
+// Takes the first structure of a type out of a chain past its head for the driver's call; what goes back is where it was.
+static VkBaseOutStructure *take_link(void *head, VkStructureType type, VkBaseOutStructure **previous)
+{
+	for (VkBaseOutStructure *at = head; at->pNext; at = at->pNext)
+		if (at->pNext->sType == type) {
+			VkBaseOutStructure *const link = at->pNext;
+			at->pNext = link->pNext;
+			*previous = at;
+			return link;
+		}
+	return 0;
+}
+
+struct image_record {
+	VkDevice device;
+	const void *info;
+	uint32_t count;
+	VkImage *made;
+	VkResult result;
+};
+
+// An image made over a swap chain is bound to the memory of one of its images, which the runtime can take: it gets the same external
+// memory.
+static uint64_t linux_create_image(void *record)
+{
+	struct image_record *const r = record;
+	VkImageCreateInfo info = *(const VkImageCreateInfo *)r->info;
+	VkBaseOutStructure *previous = 0;
+	VkBaseOutStructure *const over = take_link(&info, VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR, &previous);
+	VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, info.pNext,
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+	if (over && ((const VkImageSwapchainCreateInfoKHR *)over)->swapchain)
+		info.pNext = &external;
+	r->result = DRIVER(vkCreateImage)(r->device, &info, 0, r->made);
+	if (over)
+		previous->pNext = over;
+	return 0;
+}
