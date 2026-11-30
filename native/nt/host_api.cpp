@@ -2166,6 +2166,31 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[1], block);
 		call.ret(0);
 	};
+	// An IPv4 prefix length and its mask in network byte order: a length over 32 fails and leaves INADDR_NONE, a mask with a gap fails.
+	registry.add("ConvertLengthToIpv4Mask", 2, [](ApiCall &call) {
+		const uint32_t length = call.u32(0);
+		if (!call[1]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		if (length > 32) {
+			call.store<uint32_t>(call[1], UINT32_MAX);
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[1], htonl(length ? UINT32_MAX << (32 - length) : 0));
+		call.ret(0);
+	});
+	registry.add("ConvertIpv4MaskToLength", 2, [](ApiCall &call) {
+		const uint32_t mask = ntohl(call.u32(0));
+		const uint8_t length = uint8_t(__builtin_popcount(mask));
+		if (!call[1] || mask != (length ? UINT32_MAX << (32 - length) : 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		call.store<uint8_t>(call[1], length);
+		call.ret(0);
+	});
 	registry.add("GetUnicastIpAddressTable", 2, [address_table](ApiCall &call) { address_table(call, false); });
 	registry.add("GetAnycastIpAddressTable", 2, [address_table](ApiCall &call) { address_table(call, true); });
 	registry.add("FreeMibTable", 1, [&context](ApiCall &call) {
