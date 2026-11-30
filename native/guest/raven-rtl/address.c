@@ -82,13 +82,88 @@ static void bucket_unlock(struct bucket *bucket)
 	__atomic_store_n(&bucket->lock, 0, __ATOMIC_RELEASE);
 }
 
+static BOOLEAN same_value(volatile VOID *address, const VOID *compare, SIZE_T size)
+{
+	switch (size) {
+	case 1: return *(volatile UCHAR *)address == *(const UCHAR *)compare;
+	case 2: return *(volatile USHORT *)address == *(const USHORT *)compare;
+	case 4: return *(volatile ULONG *)address == *(const ULONG *)compare;
+	default: return *(volatile ULONG64 *)address == *(const ULONG64 *)compare;
+	}
+}
+
+/* The waiter leaves the list when its time is out, unless a wake took it off meanwhile. */
+static BOOLEAN leave(struct bucket *bucket, struct waiter *self, volatile UCHAR *selector)
+{
+	struct waiter **link = &bucket->first, *previous = NULL;
+	bucket_lock(bucket, selector);
+	if (__atomic_load_n(&self->woken, __ATOMIC_ACQUIRE)) {
+		bucket_unlock(bucket);
+		return FALSE;
+	}
+	for (; *link && *link != self; link = &(*link)->next)
+		previous = *link;
+	if (*link) {
+		*link = self->next;
+		if (bucket->last == self)
+			bucket->last = previous;
+	}
+	bucket_unlock(bucket);
+	return TRUE;
+}
+
 NTSTATUS NTAPI RavenRtlWaitOnAddress(volatile VOID *address, PVOID compare, SIZE_T size, PLARGE_INTEGER timeout)
 {
-	NTSTATUS status;
-	__atomic_add_fetch(&runtime_waiters, 1, __ATOMIC_SEQ_CST);
-	status = RavenRuntimeWaitOnAddress(address, compare, size, timeout);
-	__atomic_sub_fetch(&runtime_waiters, 1, __ATOMIC_SEQ_CST);
-	return status;
+	volatile UCHAR *const selector = TEB_SELECTOR;
+	if (size != 1 && size != 2 && size != 4 && size != 8)
+		return STATUS_INVALID_PARAMETER;
+	if (!selector) {
+		NTSTATUS status;
+		__atomic_add_fetch(&runtime_waiters, 1, __ATOMIC_SEQ_CST);
+		status = RavenRuntimeWaitOnAddress(address, compare, size, timeout);
+		__atomic_sub_fetch(&runtime_waiters, 1, __ATOMIC_SEQ_CST);
+		return status;
+	}
+	/* NT time-outs: none waits for ever, a negative one is relative in 100 ns units, a positive one a system time since 1601. */
+	struct linux_time until = {0, 0}, *deadline = NULL;
+	LONG_PTR operation = FUTEX_WAIT_BITSET_PRIVATE;
+	if (timeout && timeout->QuadPart < 0) {
+		linux_call(selector, LINUX_CLOCK_GETTIME, LINUX_CLOCK_MONOTONIC, (LONG_PTR)&until, 0, 0, 0, 0);
+		const LONGLONG span = -timeout->QuadPart;
+		until.seconds += span / 10000000 + (until.nanoseconds + span % 10000000 * 100) / 1000000000;
+		until.nanoseconds = (until.nanoseconds + span % 10000000 * 100) % 1000000000;
+		deadline = &until;
+	} else if (timeout && timeout->QuadPart > 0) {
+		const LONGLONG unix_time = timeout->QuadPart - 116444736000000000LL;
+		until.seconds = unix_time > 0 ? unix_time / 10000000 : 0;
+		until.nanoseconds = unix_time > 0 ? unix_time % 10000000 * 100 : 0;
+		deadline = &until;
+		operation |= FUTEX_CLOCK_REALTIME;
+	}
+	struct bucket *const bucket = bucket_of(address);
+	struct waiter self = {NULL, address, 0};
+	bucket_lock(bucket, selector);
+	if (!same_value(address, compare, size)) {
+		bucket_unlock(bucket);
+		return STATUS_SUCCESS;
+	}
+	if (timeout && !timeout->QuadPart) {
+		bucket_unlock(bucket);
+		return STATUS_TIMEOUT;
+	}
+	if (bucket->last)
+		bucket->last->next = &self;
+	else
+		bucket->first = &self;
+	bucket->last = &self;
+	bucket_unlock(bucket);
+	/* A pause, an APC or a stray wake ends the sleep early; only the word or the deadline ends the wait. */
+	while (!__atomic_load_n(&self.woken, __ATOMIC_ACQUIRE)) {
+		const LONG_PTR slept = linux_call(selector, LINUX_FUTEX, (LONG_PTR)&self.woken, operation, 0, (LONG_PTR)deadline, 0, -1);
+		if (slept == -LINUX_ETIMEDOUT)
+			return leave(bucket, &self, selector) ? STATUS_TIMEOUT : STATUS_SUCCESS;
+	}
+	return STATUS_SUCCESS;
 }
 
 /* Wakes the first waiter on the address, or every one: each is marked under the list's lock, so it cannot leave meanwhile, and its word

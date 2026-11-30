@@ -8,5 +8,6 @@ allocator (`kernel.c`), LocalAlloc, GlobalAlloc and the functions on their block
 documented by the Windows DDK (`tables.c`) and the few memory functions the compiler
 may call (`memory.c`).
 
-The component has no DllMain, TLS or loader. It imports only NT services and the
-runtime's waits from ntdll. See [LICENSES.md](../../../LICENSES.md).
+The component has no DllMain, TLS or loader. Threads the runtime's agent holds wait on
+an address in the guest with the kernel's futex (`address.c`); the others use the
+runtime's waits, which it imports from ntdll with the NT services. See [LICENSES.md](../../../LICENSES.md).

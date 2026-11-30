@@ -4415,6 +4415,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         endforeach()
         set_property(TEST native_address_beside_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1 RAVEN_PROFILE=1)
         set_property(TEST native_address_beside_table APPEND PROPERTY ENVIRONMENT RAVEN_NTSYNC=0)
+        # Threads that run at once wait on an address and wake each other in the guest itself, as on Windows: none of their thousands of
+        # waits and wakes reaches the runtime (raven-rtl/address.c).
+        add_test(NAME native_address_guest_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+            $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/address-beside.exe
+            --guest RtlWaitOnAddress,RtlWakeAddressSingle,RtlWakeAddressAll,RavenRuntimeWaitOnAddress,RavenRuntimeWakeAddressSingle,RavenRuntimeWakeAddressAll)
+        set_tests_properties(native_address_guest_x64 PROPERTIES TIMEOUT 120
+            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/address-guest-prefix;RAVEN_PARALLEL=1")
         # Two threads hand a turn back and forth through condition variables under a slim lock, a shared hold of it and a critical section,
         # and a sleep nobody wakes times out (condition_beside_client.c). In parallel mode the sleeps and wakes stay off the turn: they took
         # it for every one of their thousands of calls. In a serial process a sleep reaches the address wait through its served stub, which
