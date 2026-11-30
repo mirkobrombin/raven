@@ -39,6 +39,7 @@ struct VulkanPresenter::Shown {
 	VkExtent2D target_extent{};
 	VkFilter filter = VK_FILTER_NEAREST;
 	// A window another process owns: the buffer each image is read back into, and the pixels that process shows.
+	bool foreign = false;
 	VkBuffer readback = VK_NULL_HANDLE;
 	VkDeviceMemory readback_memory = VK_NULL_HANDLE;
 	void *mapped = nullptr;
@@ -164,6 +165,7 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	item->format = VkFormat(record.format);
 	item->extent = {record.width, record.height};
 	item->mode = VkPresentModeKHR(record.present_mode);
+	item->foreign = !(windows.size && windows.size(record.window)) && foreign_window_size(record.window);
 	bool made = true;
 	for (uint32_t index = 0; index < record.count && made; ++index) {
 		const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
@@ -335,6 +337,8 @@ static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, 
 // only after the next present, or a settle. Out of date once the window's client area is not the images' extent.
 VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 {
+	if (item.foreign)
+		return present_foreign(item, image, sync);
 	const int descriptor = take_descriptor(sync);
 	const auto size = windows.size ? windows.size(item.window) : std::nullopt;
 	const VkResult answer = size && (size->first != item.extent.width || size->second != item.extent.height) ? VK_ERROR_OUT_OF_DATE_KHR
@@ -438,6 +442,54 @@ bool VulkanPresenter::open_readback(Shown &item)
 		return false;
 	}
 	return true;
+}
+
+// Reads the image back once the guest's work is done and hands it to the window's owner as a frame, then gives the image back: the door
+// returns with the frame shown, as the owner takes it. Out of date once the window's client area is not the images' extent.
+VkResult VulkanPresenter::present_foreign(Shown &item, uint32_t image, int sync)
+{
+	const int descriptor = take_descriptor(sync);
+	const auto size = foreign_window_size(item.window);
+	if (!size || !open_readback(item)) {
+		if (descriptor >= 0)
+			::close(descriptor);
+		return size ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_ERROR_SURFACE_LOST_KHR;
+	}
+	if (!item.pixels)
+		item.pixels = ForeignSurface::open_for_drawing(item.window, item.extent.width, item.extent.height);
+	auto &slot = item.slots[item.slot];
+	settle(item);
+	bool waits = false;
+	if (descriptor >= 0) {
+		const VkImportSemaphoreFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, slot.guest_done,
+			VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, descriptor};
+		waits = import_semaphore && import_semaphore(device, &import) == VK_SUCCESS;
+		if (!waits)
+			::close(descriptor);
+	}
+	const VkCommandBuffer command = slot.command;
+	const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+	vkBeginCommandBuffer(command, &begin);
+	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_EXTERNAL,
+		family);
+	const VkBufferImageCopy copy{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {item.extent.width, item.extent.height, 1}};
+	vkCmdCopyImageToBuffer(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, item.readback, 1, &copy);
+	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, family,
+		VK_QUEUE_FAMILY_EXTERNAL);
+	const VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0, nullptr);
+	vkEndCommandBuffer(command);
+	const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+	const VkSubmitInfo batch{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, waits ? 1u : 0u, &slot.guest_done, &stage, 1, &command, 0, nullptr};
+	if (vkQueueSubmit(queue, 1, &batch, slot.done) != VK_SUCCESS)
+		return VK_ERROR_DEVICE_LOST;
+	slot.busy = true;
+	settle(item);
+	if (item.pixels && item.pixels->width == item.extent.width && item.pixels->height == item.extent.height) {
+		std::memcpy(item.pixels->pixels->data(), item.mapped, size_t(item.extent.width) * item.extent.height * 4);
+		item.pixels->publish_frame();
+	}
+	return size->first != item.extent.width || size->second != item.extent.height ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUCCESS;
 }
 
 // Every object of a swap chain the runtime keeps, once the device is done with them.

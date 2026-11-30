@@ -21,7 +21,8 @@ namespace raven {
 // The images are the guest device's, whose memory the runtime takes from the guest with pidfd_getfd into a device of its own on the same
 // GPU. A present has the runtime take the image from the queue family Vulkan calls external, scale it into its own swap chain over the
 // window's host surface, hand it back and wait, so the image is the guest's again as the door returns. A window with no host surface yet,
-// as a hidden one, shows nothing until it has one.
+// as a hidden one, shows nothing until it has one. A window another process of the prefix owns, as a browser's that Chromium's GPU
+// process draws, gets the image read back into the pixels that process shows (desktop/foreign_surface.h).
 class VulkanPresenter {
 public:
 	VulkanPresenter(NativeProcess &process, VulkanBridge::SurfaceSource windows);
@@ -37,6 +38,7 @@ private:
 	uint64_t create(const raven_vulkan_swapchain &record);
 	std::optional<std::pair<uint32_t, uint32_t>> client_area(uint64_t window);
 	VkResult present(Shown &shown, uint32_t image, int sync);
+	VkResult present_foreign(Shown &shown, uint32_t image, int sync);
 	bool open_readback(Shown &shown);
 	bool open_device(const raven_vulkan_swapchain &record);
 	bool open_target(Shown &shown);
