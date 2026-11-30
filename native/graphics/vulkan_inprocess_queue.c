@@ -66,3 +66,54 @@ VkQueue device_queue(VkDevice device, uint32_t *family)
 		}
 	return 0;
 }
+
+struct queue_record {
+	VkDevice device;
+	uint32_t family, index;
+	const VkDeviceQueueInfo2 *info;
+	VkQueue *queue;
+};
+
+static uint64_t linux_device_queue(void *record)
+{
+	struct queue_record *const r = record;
+	if (r->info) {
+		((PFN_vkGetDeviceQueue2)driver_command("vkGetDeviceQueue2"))(r->device, r->info, r->queue);
+		remember(r->device, r->info->queueFamilyIndex, *r->queue);
+	} else {
+		((PFN_vkGetDeviceQueue)driver_command("vkGetDeviceQueue"))(r->device, r->family, r->index, r->queue);
+		remember(r->device, r->family, *r->queue);
+	}
+	return 0;
+}
+
+static uint64_t linux_destroy_device(void *record)
+{
+	struct queue_record *const r = record;
+	pthread_mutex_lock(&queues_lock);
+	for (uint32_t index = 0; index < queue_count; ++index)
+		if (queues[index]->device == r->device)
+			__atomic_store_n(&queues[index]->handle, (VkQueue)0, __ATOMIC_RELAXED);
+	pthread_mutex_unlock(&queues_lock);
+	((PFN_vkDestroyDevice)driver_command("vkDestroyDevice"))(r->device, 0);
+	return 0;
+}
+
+WINAPI void hand_vkGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue *queue)
+{
+	struct queue_record record = {device, family, index, 0, queue};
+	linux_call(linux_device_queue, &record);
+}
+
+WINAPI void hand_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue *queue)
+{
+	struct queue_record record = {device, 0, 0, info, queue};
+	linux_call(linux_device_queue, &record);
+}
+
+WINAPI void hand_vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *allocator)
+{
+	(void)allocator;
+	struct queue_record record = {device, 0, 0, 0, 0};
+	linux_call(linux_destroy_device, &record);
+}
