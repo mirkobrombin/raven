@@ -236,6 +236,14 @@ static uint64_t linux_create_device(void *record)
 	struct taken_link taken[COUNT(presenting_features)];
 	const size_t taken_count = take_presenting_features((VkBaseOutStructure *)&info, taken, COUNT(taken));
 	r->result = ((PFN_vkCreateDevice)driver_command("vkCreateDevice"))(r->device, &info, 0, r->made);
+	if (r->result == VK_SUCCESS) {
+		const VkDeviceCreateInfo *const asked = r->info;
+		int presents = 0;
+		for (uint32_t index = 0; index < asked->enabledExtensionCount; ++index)
+			presents |= !strcmp(asked->ppEnabledExtensionNames[index], VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+		remember_device(*(VkDevice *)r->made, r->device, info.queueCreateInfoCount ? info.pQueueCreateInfos[0].queueFamilyIndex : 0,
+			presents);
+	}
 	for (size_t index = taken_count; index-- > 0;)
 		taken[index].previous->pNext = taken[index].link;
 	free(names);

@@ -31,6 +31,13 @@ void queue_lock(VkQueue queue);
 void queue_unlock(VkQueue queue);
 // A queue the program got from a device, and its family; null for none.
 VkQueue device_queue(VkDevice device, uint32_t *family);
+// Gives a queue of a device its lock.
+void remember_queue(VkDevice device, uint32_t family, VkQueue queue);
+
+// The window a surface shows (vulkan_inprocess_surface.c).
+uint64_t surface_window(VkSurfaceKHR surface);
+// Keeps the physical device a device was made on, for its swap chains (vulkan_inprocess_swapchain.c).
+void remember_device(VkDevice device, VkPhysicalDevice physical, uint32_t family, int presents);
 
 // The commands the library answers whatever the driver has, its surfaces' and swap chains', and those of vulkan_win32.h, which the
 // generated tables do not hold (vulkan_inprocess_surface.c): the entry for a name, null for any other name.
