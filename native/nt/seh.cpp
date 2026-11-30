@@ -3,6 +3,7 @@
 #include "kernel_context.h"
 #include "exceptions.h"
 #include "unwind.h"
+#include "text.h"
 
 #include <csignal>
 #include <cstdio>
@@ -944,9 +945,61 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	auto symbol_options = std::make_shared<uint32_t>(0);
 	registry.add("SymSetOptions", 1, [symbol_options](ApiCall &call) { call.ret(*symbol_options = call.u32(0)); });
 	registry.add("SymGetOptions", 0, [symbol_options](ApiCall &call) { call.ret(*symbol_options); });
-	for (const auto *name : {"SymInitialize", "SymInitializeW"})
-		registry.add(name, 3, [](ApiCall &call) { call.ret(1); });
+	// The search path: the one SymInitialize is given, or "." as Wine starts it, until SymSetSearchPath replaces it. A buffer too small for
+	// it fails with ERROR_INSUFFICIENT_BUFFER.
+	auto search_path = std::make_shared<std::pair<std::mutex, std::u16string>>();
+	const auto set_path = [search_path](ApiCall &call, uint64_t path, bool wide) {
+		std::lock_guard lock(search_path->first);
+		search_path->second = !path ? u"." : wide ? call.wide(path, 32768) : from_ansi(call.narrow(path, 32768), 1252);
+	};
+	for (const bool wide : {false, true}) {
+		registry.add(wide ? "SymInitializeW" : "SymInitialize", 3, [set_path, wide](ApiCall &call) {
+			set_path(call, call[1], wide);
+			call.ret(1);
+		});
+		registry.add(wide ? "SymSetSearchPathW" : "SymSetSearchPath", 2, [set_path, wide](ApiCall &call) {
+			set_path(call, call[1], wide);
+			call.ret(1);
+		});
+		registry.add(wide ? "SymGetSearchPathW" : "SymGetSearchPath", 3, [search_path, wide](ApiCall &call) {
+			std::u16string path;
+			{
+				std::lock_guard lock(search_path->first);
+				path = search_path->second;
+			}
+			const size_t capacity = call.u32(2);
+			const size_t needed = wide ? call.put_wide(call[1], path, capacity) : call.put_narrow(call[1], to_ansi(path, 1252), capacity);
+			if (!call[1] || needed >= capacity) {
+				call.fail(122);
+				return;
+			}
+			call.ret(1);
+		});
+	}
 	registry.add("SymCleanup", 1, [](ApiCall &call) { call.ret(1); });
+	// A module is taken at the base it is given, as Wine takes one it finds no symbols for; without a base there is nothing to take.
+	for (const auto *name : {"SymLoadModule64", "SymLoadModuleEx", "SymLoadModuleExW"})
+		registry.add(name, std::string_view(name) == "SymLoadModule64" ? 6 : 8, [](ApiCall &call) { call.ret(call[4]); });
+	// No symbol files are read, so no address has a symbol or a source line: the lookups fail as they do for an address without one.
+	for (const auto *name : {"SymGetSymFromAddr64", "SymFromAddr", "SymFromAddrW", "SymGetLineFromAddr64", "SymGetLineFromAddrW64"})
+		registry.add(name, 4, [](ApiCall &call) { call.fail(487); });
+	// UnDecorateSymbolName gives a name back as it is: right for the plain names of C functions; a C++ name keeps its decoration, as no
+	// demangler is here yet.
+	for (const bool wide : {false, true})
+		registry.add(wide ? "UnDecorateSymbolNameW" : "UnDecorateSymbolName", 4, [wide](ApiCall &call) {
+			const size_t capacity = call.u32(2);
+			if (!call[0] || !call[1] || !capacity) {
+				call.fail(87);
+				return;
+			}
+			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), 1252);
+			const auto kept = std::u16string_view(name).substr(0, capacity - 1);
+			if (wide)
+				call.put_wide(call[1], kept, capacity);
+			else
+				call.put_narrow(call[1], to_ansi(kept, 1252), capacity);
+			call.ret(kept.size());
+		});
 	// The library's version, 4.0.2 as Wine's dbghelp gives it: ImagehlpApiVersion returns the library's own record, written once into
 	// the process's memory, and ImagehlpApiVersionEx fills in the caller's.
 	static constexpr std::array<uint16_t, 4> api_version{4, 0, 2, 0};
