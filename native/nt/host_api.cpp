@@ -2081,7 +2081,55 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(0);
 		});
 	}
-	registry.add("GetIfEntry2", 1, [](ApiCall &call) { call.ret(1168); });
+	// GetIfEntry2 finds the row by its LUID, or by its index when the LUID is zero; GetIfTable2 and GetIfTable2Ex give every row in a block
+	// they allocate, the count first and the rows from offset 8, which FreeMibTable releases.
+	registry.add("GetIfEntry2", 1, [](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const uint64_t luid = call.load<uint64_t>(call[0]);
+		const uint32_t index = call.load<uint32_t>(call[0] + 8);
+		const auto interfaces = host_interfaces();
+		const auto found = std::find_if(interfaces.begin(), interfaces.end(), [&](const HostInterface &interface) {
+			return luid ? interface_luid(interface.type, interface.index) == luid : interface.index == index;
+		});
+		if (found == interfaces.end() || (!luid && !index)) {
+			call.ret(2);
+			return;
+		}
+		call.write(call[0], mib_if_row2(*found));
+		call.ret(0);
+	});
+	const auto if_table2 = [&context](ApiCall &call, uint64_t output) {
+		if (!output) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto interfaces = host_interfaces();
+		std::vector<uint8_t> table(8 + interfaces.size() * mib_if_row2_size, 0);
+		const uint32_t count = uint32_t(interfaces.size());
+		std::memcpy(table.data(), &count, 4);
+		for (size_t number = 0; number < interfaces.size(); ++number) {
+			const auto row = mib_if_row2(interfaces[number]);
+			std::memcpy(table.data() + 8 + number * mib_if_row2_size, row.data(), row.size());
+		}
+		const uint64_t block = context.allocator.allocate(table.size(), false);
+		if (!block) {
+			call.ret(8);
+			return;
+		}
+		call.write(block, table);
+		call.store_pointer(output, block);
+		call.ret(0);
+	};
+	registry.add("GetIfTable2", 1, [if_table2](ApiCall &call) { if_table2(call, call[0]); });
+	registry.add("GetIfTable2Ex", 2, [if_table2](ApiCall &call) { if_table2(call, call[1]); });
+	registry.add("FreeMibTable", 1, [&context](ApiCall &call) {
+		if (call[0])
+			context.allocator.release(call[0]);
+		call.ret(0);
+	});
 	registry.add("SetProcessInformation", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetProcessPriorityBoost", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetUserObjectInformationW", 4, [](ApiCall &call) { call.ret(1); });
