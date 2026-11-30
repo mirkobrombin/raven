@@ -191,3 +191,78 @@ HLOCAL WINAPI RavenLocalHandle(LPCVOID block)
 	unlock_tables();
 	return (HLOCAL)handle;
 }
+
+/* A new block takes the bytes the old one had, up to the new size. A movable handle keeps its value and leads to the new block; a fixed block is
+ * replaced. LMEM_MODIFY changes what kind of block this is, not its bytes. */
+HLOCAL WINAPI RavenLocalReAlloc(HLOCAL handle, SIZE_T size, UINT flags)
+{
+	ULONG_PTR block = data_of((ULONG_PTR)handle);
+	SIZE_T old = size_of(block);
+	if (old == (SIZE_T)-1) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return NULL;
+	}
+	if (flags & LOCAL_MODIFY) {
+		if (flags & LOCAL_MOVEABLE) {
+			lock_tables();
+			BOOLEAN kept = address_map_put(&movable_blocks, (ULONG_PTR)handle, (ULONG_PTR)handle, FALSE);
+			unlock_tables();
+			if (!kept) {
+				LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+				return NULL;
+			}
+		}
+		return handle;
+	}
+	PVOID moved = allocate(flags & LOCAL_ZEROINIT, size);
+	if (!moved) {
+		LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+		return NULL;
+	}
+	RtlCopyMemory(moved, (PVOID)block, old < size ? old : size);
+	if (any_movable()) {
+		lock_tables();
+		address_slot *item = address_map_find(&movable_blocks, (ULONG_PTR)handle);
+		if (item && address_map_put(&moved_blocks, (ULONG_PTR)moved, (ULONG_PTR)handle, TRUE)) {
+			ULONG_PTR current = item->value;
+			item->value = (ULONG_PTR)moved;
+			if (current != (ULONG_PTR)handle) {
+				address_map_drop(&moved_blocks, current);
+				RtlFreeHeap(PEB_PROCESS_HEAP, 0, (PVOID)current);
+			}
+			unlock_tables();
+			return handle;
+		}
+		unlock_tables();
+		if (item) {
+			RtlFreeHeap(PEB_PROCESS_HEAP, 0, moved);
+			LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+			return NULL;
+		}
+	}
+	release((ULONG_PTR)handle);
+	return moved;
+}
+
+/* ---- for the runtime, which hands a program blocks it frees with LocalFree and reads the blocks of handles a program gives it; none of these
+   touches the thread's last error ---- */
+PVOID WINAPI RavenLocalBlock(UINT flags, SIZE_T size)
+{
+	return allocate(flags, size);
+}
+
+BOOLEAN WINAPI RavenLocalRelease(HLOCAL handle)
+{
+	return release((ULONG_PTR)handle);
+}
+
+/* The usable size of what a handle or block stands for, or (SIZE_T)-1 when it is neither. */
+SIZE_T WINAPI RavenLocalBlockSize(HLOCAL handle)
+{
+	return size_of(data_of((ULONG_PTR)handle));
+}
+
+PVOID WINAPI RavenLocalData(HLOCAL handle)
+{
+	return (PVOID)data_of((ULONG_PTR)handle);
+}

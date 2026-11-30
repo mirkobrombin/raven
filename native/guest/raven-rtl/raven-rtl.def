@@ -24,6 +24,12 @@ EXPORTS
  GlobalSize=RavenLocalSize
  LocalHandle=RavenLocalHandle
  GlobalHandle=RavenLocalHandle
+ LocalReAlloc=RavenLocalReAlloc
+ GlobalReAlloc=RavenLocalReAlloc
+ RavenLocalBlock
+ RavenLocalRelease
+ RavenLocalBlockSize
+ RavenLocalData
  CoTaskMemAlloc=RavenCoTaskMemAlloc
  CoTaskMemRealloc=RavenCoTaskMemRealloc
  CoTaskMemFree=RavenCoTaskMemFree
