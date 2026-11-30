@@ -25,3 +25,10 @@ void linux_free(void *memory);
 // The driver's command for a name the library has an entry for; null for any other name.
 void *driver_command(const char *name);
 int command_index(const char *name);
+
+// The commands the library answers whatever the driver has, its surfaces' and swap chains', and those of vulkan_win32.h, which the
+// generated tables do not hold (vulkan_inprocess_surface.c): the entry for a name, null for any other name.
+PFN_vkVoidFunction own_entry(const char *name);
+extern const char *const win32_names[];
+extern void *const win32_entries[];
+#define RAVEN_VK_WIN32_COMMANDS 1

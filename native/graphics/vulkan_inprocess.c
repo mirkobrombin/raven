@@ -142,8 +142,17 @@ __attribute__((visibility("default"))) uint64_t raven_vulkan_inprocess(void *rec
 			driver[index] = (void *)instance_proc(VK_NULL_HANDLE, command_names[index]);
 	}
 	memcpy(vulkan_doors, r->doors, sizeof vulkan_doors);
-	r->count = RAVEN_VK_COMMANDS;
-	r->names = (uint64_t)(uintptr_t)command_names;
-	r->entries = (uint64_t)(uintptr_t)entries;
+	// The vulkan_win32.h commands follow the generated ones.
+	const char **const names = malloc((RAVEN_VK_COMMANDS + RAVEN_VK_WIN32_COMMANDS) * sizeof *names);
+	void **const all = malloc((RAVEN_VK_COMMANDS + RAVEN_VK_WIN32_COMMANDS) * sizeof *all);
+	if (!names || !all)
+		return 0;
+	memcpy(names, command_names, RAVEN_VK_COMMANDS * sizeof *names);
+	memcpy(names + RAVEN_VK_COMMANDS, win32_names, RAVEN_VK_WIN32_COMMANDS * sizeof *names);
+	memcpy(all, entries, RAVEN_VK_COMMANDS * sizeof *all);
+	memcpy(all + RAVEN_VK_COMMANDS, win32_entries, RAVEN_VK_WIN32_COMMANDS * sizeof *all);
+	r->count = RAVEN_VK_COMMANDS + RAVEN_VK_WIN32_COMMANDS;
+	r->names = (uint64_t)(uintptr_t)names;
+	r->entries = (uint64_t)(uintptr_t)all;
 	return 1;
 }
