@@ -375,6 +375,7 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 	events->looked_at.fetch_add(1, std::memory_order_relaxed);
 	std::shared_ptr<KernelObject> object;
 	std::optional<uint64_t> ticket;
+	bool wait = false;
 	{
 		std::lock_guard lock(mutex);
 		const auto found = handles.find(handle);
@@ -388,6 +389,8 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 		// An event's sets and a semaphore's releases both need the access to modify its state.
 		if (!(found->second.access & 2))
 			return events->refused(GuestEvents::Refusal::access);
+		// SYNCHRONIZE, which a wait needs.
+		wait = found->second.access & 0x100000;
 		if (!object->guest_may_work())
 			return events->refused(GuestEvents::Refusal::held);
 		// The ticket is taken under the table's lock: closing the handle before the guest holds the descriptor changes it.
@@ -397,7 +400,7 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 	const int descriptor = object->guest_descriptor();
 	if (descriptor < 0)
 		return events->refused(GuestEvents::Refusal::descriptor);
-	events->offer(handle, object.get(), descriptor, *ticket, [&object] { return object->guest_may_work(); });
+	events->offer(handle, object.get(), descriptor, *ticket, wait, [&object] { return object->guest_may_work(); });
 	::close(descriptor);
 }
 

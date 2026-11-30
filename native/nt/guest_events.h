@@ -26,7 +26,9 @@ public:
 	// The guest maps the table in whole pages.
 	static constexpr size_t slots = 4096, slot_size = 16, header = 64, size = (header + slots * slot_size + 4095) & ~size_t(4095);
 	static constexpr size_t barred = 0, made = 8, gate = 16, slot_handle = 0, slot_descriptor = 8, slot_users = 12;
-	static constexpr uint64_t paused = uint64_t(1) << 63;
+	// A slot's handle is marked while the runtime pauses its object, and when it may be waited for (its access has SYNCHRONIZE): the
+	// sets and releases of the guest look past the second mark, its waits require it.
+	static constexpr uint64_t paused = uint64_t(1) << 63, waitable = uint64_t(1) << 62;
 	// `give` puts a host descriptor into the guest's table and gives its number there; `drop` closes one there.
 	GuestEvents(uint8_t *table, std::function<int(int)> give, std::function<void(int)> drop);
 	// The process's table once the runtime made it, or null: a guest that cannot work events itself has none.
@@ -36,9 +38,10 @@ public:
 	// What an offer for the handle is checked against: nothing when its slot is taken, else the count of times the slot was withdrawn,
 	// which closing the handle in the meantime changes.
 	std::optional<uint64_t> ticket(uint64_t handle) const;
-	// Lets the guest work the event (a descriptor of its object that stays the caller's) under the handle, unless the slot was taken or
-	// withdrawn since the ticket or `allowed`, asked under the table's lock once the guest holds the descriptor, says no.
-	bool offer(uint64_t handle, const void *event, int descriptor, uint64_t ticket, const std::function<bool()> &allowed);
+	// Lets the guest work the event (a descriptor of its object that stays the caller's) under the handle, and wait for it if `wait`,
+	// unless the slot was taken or withdrawn since the ticket or `allowed`, asked under the table's lock once the guest holds the
+	// descriptor, says no.
+	bool offer(uint64_t handle, const void *event, int descriptor, uint64_t ticket, bool wait, const std::function<bool()> &allowed);
 	// Takes back the slot of a handle, or every slot of an event. Their descriptors in the guest are closed by the next flush, which the
 	// caller makes once it holds no lock of the object table: closing one there is a call of the guest's.
 	void withdraw(uint64_t handle);

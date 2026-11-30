@@ -3886,7 +3886,9 @@ raven_prelude_event_\name:
 	lea r8, [r10 + rax + 0x40]
 	lock inc dword ptr [r8 + 12]
 raven_prelude_event_\name\()_opened:
-	cmp rcx, qword ptr [r8]
+	mov r11, qword ptr [r8]
+	btr r11, 62
+	cmp rcx, r11
 	jne raven_prelude_event_\name\()_left
 	cmp qword ptr [r10], 0
 	jne raven_prelude_event_\name\()_left
@@ -3947,7 +3949,9 @@ raven_prelude_semaphore_release_restart:
 	lea r8, [r10 + rax + 0x40]
 	lock inc dword ptr [r8 + 12]
 raven_prelude_semaphore_release_opened:
-	cmp rcx, qword ptr [r8]
+	mov r11, qword ptr [r8]
+	btr r11, 62
+	cmp rcx, r11
 	jne raven_prelude_semaphore_release_left
 	cmp qword ptr [r10], 0
 	jne raven_prelude_semaphore_release_left
