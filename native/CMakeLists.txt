@@ -571,7 +571,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     # The guest with the host's C library, where Linux libraries such as the Vulkan loader live beside the Windows code.
     add_executable(raven-bootstrap-linux cpu/bootstrap_linux.c cpu/bootstrap_gate.S)
     target_include_directories(raven-bootstrap-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all)
+    target_compile_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -fno-stack-protector -mfsgsbase)
     target_link_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all)
     target_link_libraries(raven-bootstrap-linux PRIVATE ${CMAKE_DL_LIBS})
     add_executable(linux_side_test cpu/linux_side_test.cpp)
