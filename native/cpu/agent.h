@@ -7,7 +7,7 @@
 // The code of agent.S, which the runtime copies into a guest, and the offsets within it the runtime and the guest agree on.
 extern "C" const uint8_t raven_agent[], raven_agent_end[], raven_agent_handler[], raven_agent_restorer[], raven_agent_service[],
 	raven_agent_spawn[], raven_agent_spawned[], raven_agent_park[], raven_agent_born[], raven_agent_kernel[],
-	raven_agent_ring[];
+	raven_agent_ring[], raven_agent_exit[];
 
 namespace raven::agent {
 
@@ -34,6 +34,8 @@ constexpr uint32_t idle = 0, posted = 1, answered = 2;
 inline std::span<const uint8_t> code() { return {raven_agent, size_t(raven_agent_end - raven_agent)}; }
 inline size_t handler() { return size_t(raven_agent_handler - raven_agent); }
 inline size_t restorer() { return size_t(raven_agent_restorer - raven_agent); }
+// The routine the signal that ends one thread of the guest runs (see agent_tasks.h).
+inline size_t exit() { return size_t(raven_agent_exit - raven_agent); }
 inline size_t service() { return size_t(raven_agent_service - raven_agent); }
 // The routine that starts the service thread, and its breakpoint the starting task stops on.
 inline size_t spawn() { return size_t(raven_agent_spawn - raven_agent); }

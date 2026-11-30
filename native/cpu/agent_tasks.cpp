@@ -477,6 +477,13 @@ int interrupt(pid_t task)
 	return kill(task, SIGSTOP);
 }
 
+int end(pid_t task)
+{
+	if (const auto found = find(task); found && found->task != found->group)
+		return int(syscall(SYS_tgkill, found->group, task, exit_signal));
+	return kill(task, SIGKILL);
+}
+
 const uint32_t *stop_word(pid_t task)
 {
 	const auto found = find(task);

@@ -1,6 +1,8 @@
 #include "native_cpu.h"
+#include "agent_tasks.h"
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
 #include <cstdlib>
@@ -172,6 +174,18 @@ static void held(const std::string &bootstrap)
 	process.watch_write(0);
 	result = process.resume(timeout);
 	check(result.stop == raven::NativeStop::returned, "a held task did not go on after its watched write");
+
+	// A thread the agent starts is one more thread of the guest's process, and ends alone.
+	const auto stack = process.map_memory(65536, PROT_READ | PROT_WRITE);
+	const pid_t born = process.agent_thread(stack + 65536);
+	check(status_field(born, "Tgid") == guest, "a thread the agent started is a process of its own");
+	int status = 0;
+	check(raven::agent::end(born) == 0, "a thread the agent started could not be ended");
+	pid_t waited = -1;
+	while ((waited = raven::agent::wait(born, &status, 0)) == -1 && errno == EINTR) {}
+	check(waited == born, "a thread the agent started did not end");
+	result = process.call(code, arguments, timeout);
+	check(result.stop == raven::NativeStop::returned && result.value == 42, "the guest's process went with a thread that ended");
 
 	result = process.call(code + 0x30, arguments, timeout);
 	check(result.stop == raven::NativeStop::fault && result.signal == SIGSEGV, "a held task's fault did not stop for the runtime");

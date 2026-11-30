@@ -402,7 +402,7 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 	if (&thread != running && threaded) {
 		// Its host thread reaps the task and leaves through the thread's frames once it has its turn.
 		if (thread.snapshot.task > 0)
-			::kill(thread.snapshot.task, SIGKILL);
+			agent::end(thread.snapshot.task);
 		std::lock_guard lock(gate);
 		thread.paused = false;
 		if (!thread.parked && thread.hosted && !thread.outside)
@@ -1955,7 +1955,7 @@ void NativeThreads::end_host(GuestThread &thread)
 	// The guest task of a thread that ended goes with it: its host thread is the one that can reap it.
 	const pid_t task = thread.snapshot.task;
 	if (task > 0) {
-		::kill(task, SIGKILL);
+		agent::end(task);
 		int status = 0;
 		while (agent::wait(task, &status, __WALL) == -1 && errno == EINTR) {}
 		thread.snapshot.task = 0;
@@ -2391,7 +2391,7 @@ void NativeThreads::threaded_unwind()
 			call_away(*thread);
 			// A thread whose guest runs leaves when the guest is gone; one that waits goes through its frames when its turn comes.
 			if (thread->parked && thread->snapshot.task > 0)
-				::kill(thread->snapshot.task, SIGKILL);
+				agent::end(thread->snapshot.task);
 			{
 				std::lock_guard lock(gate);
 				thread->paused = false;

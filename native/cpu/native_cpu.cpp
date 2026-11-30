@@ -1593,10 +1593,14 @@ NativeProcess::AgentRoom NativeProcess::agent_room()
 		block[action] = state->agent_page + agent::handler();
 		block[action + 1] = SA_SIGINFO | SA_ONSTACK | 0x04000000 /* SA_RESTORER */;
 		block[action + 2] = state->agent_page + agent::restorer();
-		// Every signal waits while the runtime holds the task: one that comes meanwhile stops it again once it goes on.
-		block[action + 3] = ~uint64_t(0);
+		// Every signal waits while the runtime holds the task: one that comes meanwhile stops it again once it goes on. The one that ends
+		// the thread does not wait.
+		block[action + 3] = ~(uint64_t(1) << (agent::exit_signal - 1));
 		for (const int signal : {SIGSYS, SIGTRAP, SIGSEGV, SIGBUS, SIGILL, SIGFPE, agent::interrupt_signal})
 			agent_syscall(SYS_rt_sigaction, uint64_t(signal), room.block_guest + action * 8, 0, 8);
+		block[action] = state->agent_page + agent::exit();
+		block[action + 1] = SA_ONSTACK | 0x04000000 /* SA_RESTORER */;
+		agent_syscall(SYS_rt_sigaction, uint64_t(agent::exit_signal), room.block_guest + action * 8, 0, 8);
 		state->agent_handlers = true;
 	}
 	block[agent::born_stack] = room.stack_guest;
@@ -1616,7 +1620,10 @@ pid_t NativeProcess::agent_thread(uint64_t stack_top)
 	state->agent_slots[room.slot].task = task;
 	agent::Task born;
 	born.task = task;
-	born.group = task;
+	// The threads the agent starts join the guest's first process, as a Windows process's threads share one. A device file a driver in
+	// the guest opens then keeps one owner: the kernel hands a DRM file over to each new process that uses it and waits out an RCU grace
+	// period every time.
+	born.group = state->child->process_group();
 	born.process = state->child->process_group();
 	born.block = room.block;
 	born.stack = room.stack;
@@ -1635,7 +1642,7 @@ pid_t NativeProcess::agent_thread(uint64_t stack_top)
 		agent::request(PTRACE_GETREGS, task, nullptr, &registers);
 	if (registers.rip != state->agent_page + agent::born() + 1 || room.block[agent::born_results] || room.block[agent::born_results + 1]) {
 		const auto stack_result = int64_t(room.block[agent::born_results]), dispatch_result = int64_t(room.block[agent::born_results + 1]);
-		kill(task, SIGKILL);
+		agent::end(task);
 		while (agent::wait(task, &status, 0) == -1 && errno == EINTR) {}
 		throw std::runtime_error("a thread started by the agent did not reach it (alternate stack " + std::to_string(stack_result) +
 			", dispatch " + std::to_string(dispatch_result) + ")");

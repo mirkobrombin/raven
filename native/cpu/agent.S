@@ -45,7 +45,7 @@
 	.set SIGKILL, 9
 	.set POLLIN, 1
 	.set WARDEN_CLONE, 0x00850f00	/* the service thread's own: a thread of the guest, untraced */
-	.set THREAD_CLONE, 0x00048700	/* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_PARENT | CLONE_SYSVSEM, no exit signal */
+	.set THREAD_CLONE, 0x00058f00	/* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_PARENT | CLONE_THREAD | CLONE_SYSVSEM */
 
 	.global raven_agent, raven_agent_end, raven_agent_handler, raven_agent_restorer
 	.balign 64
@@ -123,6 +123,15 @@ raven_agent_handler:
 /* The return the kernel takes from the handler (SA_RESTORER). */
 raven_agent_restorer:
 	mov eax, SYS_RT_SIGRETURN
+	syscall
+	ud2
+
+/* Where the signal that ends one thread of the guest takes it (see agent::exit_signal): the thread leaves alone and its process goes on,
+ * as a SIGKILL would end them all. */
+	.global raven_agent_exit
+raven_agent_exit:
+	mov eax, SYS_EXIT
+	xor edi, edi
 	syscall
 	ud2
 

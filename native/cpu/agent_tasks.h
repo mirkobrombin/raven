@@ -15,6 +15,8 @@ namespace raven::agent {
 
 // The signal the runtime interrupts a handed-over task with, as it stops a traced one with SIGSTOP; its stop reads as SIGSTOP.
 constexpr int interrupt_signal = 64;
+// The signal that ends one held thread of the guest's process alone: the threads share one process, where any fatal signal ends all.
+constexpr int exit_signal = 63;
 // The word of a task's block whose first byte is its selector for Syscall User Dispatch.
 constexpr size_t dispatch_selector = 407;
 
@@ -76,6 +78,8 @@ bool bells();
 uint64_t ring(pid_t task);
 // Interrupts a running task, which then stops as wait reports: SIGSTOP for a traced one, interrupt_signal for a held one.
 int interrupt(pid_t task);
+// Ends a task: a held thread of the guest's process alone, as it leaves by itself, and any other task with SIGKILL.
+int end(pid_t task);
 // Whether a held task has stopped, so wait would not block.
 bool stopped(pid_t task);
 // Whether a held task stands at a stop that was read already and nothing resumed it since: it stays there until it is resumed.
