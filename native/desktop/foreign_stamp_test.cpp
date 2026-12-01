@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <sys/inotify.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -51,6 +52,23 @@ int main()
 		check(::mkdtemp(pattern.data()),"cannot make a runtime directory");
 		runtime=pattern;
 		::setenv("XDG_RUNTIME_DIR",pattern.c_str(),1);
+		// The first window of a program, made while its watch runs, is no event for the watch either, though it is the first record of
+		// the prefix: until the watch read it, every thread looking at its queue would take the desktop whole.
+		const pid_t first=::fork();
+		check(first>=0,"cannot start a program");
+		if (!first) {
+			settled_stamp();
+			const int watch=::inotify_init1(IN_NONBLOCK);
+			for (const auto &entry : std::filesystem::directory_iterator(pattern))
+				::inotify_add_watch(watch,entry.path().c_str(),IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE);
+			raven::publish_window(raven::window_handle_base()+1,4,2);
+			raven::withdraw_window(raven::window_handle_base()+1);
+			char event[4096];
+			::_exit(::read(watch,event,sizeof event)>0 ? 1 : 0);
+		}
+		int status=0;
+		check(::waitpid(first,&status,0)==first && WIFEXITED(status) && !WEXITSTATUS(status),
+			"the program's first window was an event for the watch");
 		// Another program with a window of its own, which this one posts to.
 		other=::fork();
 		check(other>=0,"cannot start another program");
