@@ -34,6 +34,8 @@ std::vector<uint8_t> subject_digest(std::span<const uint8_t> file, bool sha256);
 // The trust anchors: the host's certificate bundle and the code signing roots beside the runtime, which every Windows installation
 // carries in its root store.
 X509_STORE *trust_anchors();
+// The verify callback that makes a chain check judge as Windows does where OpenSSL is stricter.
+int windows_chain_rules(int accepted, X509_STORE_CTX *store);
 // The time an RFC 3161 timestamp token gives a signature, only when a time-stamping authority that leads to a trust anchor signed the
 // token over this signature's own value; none otherwise.
 std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer);

@@ -540,6 +540,27 @@ X509_STORE *trust_anchors()
 	return store;
 }
 
+int windows_chain_rules(int accepted, X509_STORE_CTX *store)
+{
+	X509 *certificate = X509_STORE_CTX_get_current_cert(store);
+	if (accepted || !certificate)
+		return accepted;
+	// Old Microsoft authorities name no basic constraints; Windows does not ask a certificate without them to declare itself a CA.
+	if (X509_STORE_CTX_get_error(store) == X509_V_ERR_INVALID_CA)
+		return !(X509_get_extension_flags(certificate) & EXFLAG_BCONS);
+	if (X509_STORE_CTX_get_error(store) != X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION)
+		return 0;
+	// Critical extensions Windows reads and OpenSSL does not: Microsoft's application policies, on its package certificates.
+	for (int index = 0; index < X509_get_ext_count(certificate); ++index) {
+		X509_EXTENSION *extension = X509_get_ext(certificate, index);
+		char name[64] = {};
+		OBJ_obj2txt(name, sizeof(name), X509_EXTENSION_get_object(extension), 1);
+		if (X509_EXTENSION_get_critical(extension) && !X509_supported_extension(extension) && std::strcmp(name, "1.3.6.1.4.1.311.21.10"))
+			return 0;
+	}
+	return 1;
+}
+
 std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer)
 {
 	const STACK_OF(X509_ATTRIBUTE) *attributes = signer ? PKCS7_get_attributes(signer) : nullptr;
@@ -583,6 +604,7 @@ std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer)
 			X509_STORE_CTX_set_purpose(chain.get(), X509_PURPOSE_TIMESTAMP_SIGN) == 1;
 		if (trusted) {
 			X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(chain.get()), when);
+			X509_STORE_CTX_set_verify_cb(chain.get(), windows_chain_rules);
 			trusted = X509_verify_cert(chain.get()) == 1;
 		}
 		sk_X509_pop_free(certificates, X509_free);
@@ -710,13 +732,7 @@ AuthenticodeResult verify_authenticode(std::span<const uint8_t> file)
 	std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> verify(X509_STORE_CTX_new(), X509_STORE_CTX_free);
 	X509_STORE_CTX_init(verify.get(), trust_anchors(), signer, signature->d.sign->cert);
 	X509_STORE_CTX_set_purpose(verify.get(), X509_PURPOSE_ANY);
-	// Old Microsoft authorities name no basic constraints; Windows does not ask a certificate without them to declare itself a CA.
-	X509_STORE_CTX_set_verify_cb(verify.get(), [](int accepted, X509_STORE_CTX *store) {
-		if (!accepted && X509_STORE_CTX_get_error(store) == X509_V_ERR_INVALID_CA)
-			if (X509 *certificate = X509_STORE_CTX_get_current_cert(store); certificate && !(X509_get_extension_flags(certificate) & EXFLAG_BCONS))
-				return 1;
-		return accepted;
-	});
+	X509_STORE_CTX_set_verify_cb(verify.get(), windows_chain_rules);
 	const auto when = stamped_time(signer_info);
 	X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(verify.get()),
 		when.value_or(time_t(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())));

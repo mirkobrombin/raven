@@ -525,6 +525,7 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 		return untrusted;
 	X509_STORE_CTX_set_purpose(context.get(), X509_PURPOSE_ANY);
 	X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(context.get()), when);
+	X509_STORE_CTX_set_verify_cb(context.get(), windows_chain_rules);
 	return X509_verify_cert(context.get()) == 1 ? 0 : untrusted;
 }
 
