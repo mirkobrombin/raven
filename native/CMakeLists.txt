@@ -3720,6 +3720,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_stat_x${width} COMMAND raven --run-process --execution=native ${ucrt_stat_client})
                     set_tests_properties(native_ucrt_stat_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-stat-prefix${width})
+                    # The msvcrt.dll entry points the games of Windows 7 import.
+                    set(msvcrt_games_client ${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games${width}.exe)
+                    add_custom_command(OUTPUT ${msvcrt_games_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${msvcrt_games_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/msvcrt_games_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/msvcrt_games_client.c VERBATIM)
+                    add_custom_target(msvcrt_games_fixture${width} ALL DEPENDS ${msvcrt_games_client})
+                    add_test(NAME native_msvcrt_games_x${width} COMMAND raven --run-process --execution=native ${msvcrt_games_client})
+                    set_tests_properties(native_msvcrt_games_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games-prefix${width})
                     set(shell_info_client ${CMAKE_CURRENT_BINARY_DIR}/shell-info${width}.exe)
                     add_custom_command(OUTPUT ${shell_info_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
