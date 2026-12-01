@@ -185,3 +185,79 @@ static void make_folders(const WCHAR *path)
 		}
 }
 
+/* ---- the index of the package's manifests: every .manifest and .mum by the identity it declares ---- */
+typedef struct {
+	WCHAR key[300], file[MAX_PATH];
+	BOOL installed;
+} indexed;
+
+static indexed *entries;
+static size_t entry_count;
+static WCHAR package_folder[MAX_PATH];
+
+static void index_manifests(const WCHAR *pattern)
+{
+	WCHAR path[MAX_PATH], wanted[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	HANDLE search;
+	join(wanted, package_folder, pattern);
+	if ((search = FindFirstFileW(wanted, &found)) == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		char *text;
+		indexed *grown = entries ? HeapReAlloc(GetProcessHeap(), 0, entries, (entry_count + 1) * sizeof(indexed))
+					 : HeapAlloc(GetProcessHeap(), 0, sizeof(indexed));
+		if (!grown)
+			break;
+		entries = grown;
+		join(path, package_folder, found.cFileName);
+		if (!(text = read_text(path)))
+			continue;
+		if (identity(find_tag(text, NULL, "assemblyIdentity"), entries[entry_count].key)) {
+			wcscpy(entries[entry_count].file, path);
+			entries[entry_count++].installed = FALSE;
+		}
+		HeapFree(GetProcessHeap(), 0, text);
+	} while (FindNextFileW(search, &found));
+	FindClose(search);
+}
+
+static indexed *find_entry(const WCHAR *key)
+{
+	size_t index;
+	for (index = 0; index < entry_count; ++index)
+		if (!wcscmp(entries[index].key, key))
+			return &entries[index];
+	return NULL;
+}
+
+/* ---- a component: the ones it depends on, then its files and registry ---- */
+/* What failed goes to the log with its error, as the servicing stack writes it to CBS.log. */
+static DWORD failed(const WCHAR *what, const WCHAR *name, DWORD code)
+{
+	WCHAR line[MAX_PATH + 64], number[12];
+	size_t at = sizeof(number) / sizeof(number[0]) - 1;
+	DWORD left = code;
+	number[at] = 0;
+	do
+		number[--at] = (WCHAR)(L'0' + left % 10);
+	while (left /= 10);
+	wcscpy(line, what);
+	wcscat(line, name);
+	wcscat(line, L": error ");
+	wcscat(line, number + at);
+	wcscat(line, L"\r\n");
+	say(line);
+	return code;
+}
+
+/* Puts the file at `placed` also at `target`, as a link when the file system can. */
+static DWORD place(const WCHAR *placed, const WCHAR *target)
+{
+	make_folders(target);
+	DeleteFileW(target);
+	return CreateHardLinkW(target, placed, NULL) || CopyFileW(placed, target, FALSE) ? 0 : failed(L"Linking ", target, GetLastError());
+}
+
+/* Where the global assembly cache of the .NET Framework 4 keeps an assembly the component copies there, by the file's name and the
+ * assembly's version, culture and key: assembly\GAC_64\System.Data\v4.0_4.0.0.0__b77a5c561934e089\System.Data.dll. */
