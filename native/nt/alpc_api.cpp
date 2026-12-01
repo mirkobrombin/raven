@@ -903,9 +903,10 @@ void register_alpc_api(ApiRegistry &registry, KernelContext &context)
 			return invalid_handle;
 		constexpr uint32_t reply_flag = 1, release_flag = 0x10000, sync_flag = 0x20000;
 		const uint32_t flags = call.u32(1);
-		// Releasing a message frees what the kernel keeps for it once received (views, handles, attributes), with the attributes the
-		// receiver was given; none is kept here, so a release has nothing to free and a reply still due stays due. CoreMessaging
-		// releases a message it built itself, of id 0, and one it received with its attributes.
+		// Releasing a message frees what the kernel keeps for it once received (views, handles, attributes); none is kept here. A
+		// released message that names a request still waiting for its answer is that answer, as a server sends it with the received
+		// header: CoreMessaging answers this way. One of id 0, which it built itself, or already answered, only releases.
+		bool answer = flags & reply_flag;
 		if (flags == release_flag) {
 			if (!call[2] || call[4] || call[6])
 				return invalid_parameter;
@@ -913,9 +914,17 @@ void register_alpc_api(ApiRegistry &registry, KernelContext &context)
 				return invalid_parameter;
 			if (!(context.objects.access_of(call[0]) & 1))
 				return 0xc0000022u;
-			return read_message(call, call[2]) ? 0 : invalid_parameter;
-		}
-		if (flags & ~(reply_flag | sync_flag))
+			const auto released = read_message(call, call[2]);
+			if (!released)
+				return invalid_parameter;
+			const auto receiver = port->server && port->connection ? port->connection->listener.lock() : port;
+			if (!receiver || !released->id)
+				return 0;
+			const auto pending = receiver->replies.find(released->id);
+			if (pending == receiver->replies.end() || !pending->second->delivered || pending->second->result)
+				return 0;
+			answer = true;
+		} else if (flags & ~(reply_flag | sync_flag))
 			return not_supported;
 		// Of the attributes a sender names as valid, a context and a work-on-behalf ticket are taken and go no further (CoreMessaging
 		// sends both with each request): the receiver's context comes from its connection, and the ticket's contents are not public.
@@ -942,7 +951,7 @@ void register_alpc_api(ApiRegistry &registry, KernelContext &context)
 				return invalid_parameter;
 			message->process = call.load_pointer(context.environment.teb() + 8 * call.pointer_width());
 			message->thread = context.threads.current_id();
-			if (flags & reply_flag) {
+			if (answer) {
 				const auto receiver = port->server ? port->connection->listener.lock() : port;
 				if (!receiver)
 					return port_disconnected;
