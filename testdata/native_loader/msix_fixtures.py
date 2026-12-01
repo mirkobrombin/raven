@@ -222,23 +222,34 @@ def package(executable, view, arch, directory, openssl):
     (directory / "app-tampered.msix").write_bytes(tampered)
 
 
+def trust(directory, prefix):
+    certificate = (directory / "signer.cer").read_bytes()
+    folder = Path(prefix) / "msix-trusted-publishers"
+    folder.mkdir()
+    (folder / (hashlib.sha256(certificate).hexdigest() + ".cer")).write_bytes(certificate)
+
+
 def run_test(raven, client, directory):
-    with tempfile.TemporaryDirectory(prefix="prefix-", dir=directory) as prefix:
+    command = [raven, "--run-process", "--execution=native", "--stdio=inherit", "--timeout-ms=40000", client]
+
+    def run(prefix, mode, *arguments):
         env = dict(os.environ, RAVEN_PREFIX=prefix, SSL_CERT_FILE=str(directory / "tsa.pem"))
-        command = [raven, "--run-process", "--execution=native", "--stdio=inherit", "--timeout-ms=40000", client]
-        for trusted in (False, True):
-            if trusted:
-                certificate = (directory / "signer.cer").read_bytes()
-                trust = Path(prefix) / "msix-trusted-publishers"
-                trust.mkdir()
-                (trust / (hashlib.sha256(certificate).hexdigest() + ".cer")).write_bytes(certificate)
-            arguments = command if trusted else [*command, "--", "--untrusted"]
-            result = subprocess.run(arguments, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print(result.stdout, end="")
-            mode = "trusted package and activation" if trusted else "untrusted package"
-            print(f"{mode}: guest exit status {result.returncode}")
-            if result.returncode:
-                return 1
+        result = subprocess.run([*command, *arguments], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(result.stdout, end="")
+        print(f"{mode}: guest exit status {result.returncode}")
+        return result.returncode == 0
+
+    with tempfile.TemporaryDirectory(prefix="prefix-", dir=directory) as prefix:
+        if not run(prefix, "untrusted package", "--", "--untrusted"):
+            return 1
+        trust(directory, prefix)
+        if not run(prefix, "trusted package and activation"):
+            return 1
+    # dism.exe adds the package for every user in a prefix of its own.
+    with tempfile.TemporaryDirectory(prefix="prefix-", dir=directory) as prefix:
+        trust(directory, prefix)
+        if not run(prefix, "dism /Add-ProvisionedAppxPackage", "--", "--dism"):
+            return 1
     return 0
 
 

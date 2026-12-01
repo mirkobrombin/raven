@@ -171,6 +171,26 @@ int raven_entry(void)
 #ifdef MSIX_FULL_TRUST
 	const WCHAR *line = GetCommandLineW();
 	const int length = lstrlenW(line);
+	/* dism /Online /Add-ProvisionedAppxPackage adds the package for every user: its app then starts. */
+	if (length >= 6 && !lstrcmpW(line + length - 6, L"--dism")) {
+		WCHAR command[2 * MAX_PATH] = L"dism.exe /Online /Add-ProvisionedAppxPackage /PackagePath:";
+		const int prefix = lstrlenW(command);
+		DWORD at = GetModuleFileNameW(NULL, command + prefix, MAX_PATH);
+		while (at && command[prefix + at - 1] != L'\\')
+			--at;
+		lstrcpyW(command + prefix + at, L"app.msix");
+		STARTUPINFOW startup = {sizeof(startup)};
+		PROCESS_INFORMATION process;
+		if (!at || !CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+			return 80;
+		DWORD code = 1;
+		const BOOL finished = WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+		if (!finished || code)
+			return 81;
+		return launch(L"shell:AppsFolder\\" FAMILY L"!Main", TRUE);
+	}
 	if (length >= 11 && !lstrcmpW(line + length - 11, L"--untrusted")) {
 		const int check = install(manager, L"app.msix", CERT_E_UNTRUSTEDROOT);
 		return check ? check : launch(L"shell:AppsFolder\\" FAMILY L"!Main", FALSE);
