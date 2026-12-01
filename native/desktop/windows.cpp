@@ -1306,8 +1306,23 @@ void NativeWindows::serve_sent()
 		const auto item=*found;
 		item->taken=true;
 		try {
+			if (item->answer) {
+				const uint64_t arguments[]{item->window,item->message,item->data,item->result};
+				const auto result=invoke(item->callback,arguments);
+				if (result.stop!=NativeStop::returned) throw result;
+				std::erase(sent,item);
+				continue;
+			}
 			const bool stale=item->activation && (item->message==7 ? focus : active)!=item->window;
 			item->result=!stale && objects.window(item->window) ? send(item->window,item->message,item->wparam,item->lparam) : 0;
+			if (item->callback) {
+				auto back=std::make_shared<SentMessage>(*item);
+				back->thread=item->from;
+				back->taken=false;
+				back->answer=true;
+				sent.push_back(back);
+				queue_changed(item->from,0x40);
+			}
 		} catch (...) {
 			item->done=true;
 			std::erase(sent,item);
@@ -3450,13 +3465,13 @@ bool NativeWindows::dispatch_call(std::string_view name)
 	if (!adjustment && name!="GetSystemMetrics" && !coordinate && name!="MapWindowPoints" && !info && !data && name!="CallWindowProcW" && !registration && !creation && name!="DestroyWindow" && name!="SendMessageW" && name!="SendMessageTimeoutW" && name!="IsWindow" &&
 		name!="IsWindowUnicode" && name!="UnregisterClassW" && name!="ShowWindow" && name!="GetDC" && name!="GetWindowDC" && name!="WindowFromDC" && name!="ReleaseDC" &&
 		name!="UpdateWindow" && name!="IsWindowVisible" && name!="BeginPaint" && name!="EndPaint" &&
-		name!="PostMessageW" && name!="SendNotifyMessageW" && name!="PostThreadMessageW" && name!="PeekMessageW" && name!="GetMessageW" && name!="DispatchMessageW" &&
+		name!="PostMessageW" && name!="SendNotifyMessageW" && name!="SendMessageCallbackW" && name!="PostThreadMessageW" && name!="PeekMessageW" && name!="GetMessageW" && name!="DispatchMessageW" &&
 		name!="TranslateMessage" && name!="PostQuitMessage" && name!="DefWindowProcW" &&
 		name!="GetWindowTextW" && name!="InternalGetWindowText" && name!="GetWindowTextLengthW" && name!="SetWindowTextW" &&
 		name!="GetFocus" && name!="SetFocus" && name!="GetActiveWindow" && name!="GetClientRect" && name!="GetWindowRect" &&
 		name!="InvalidateRect" && name!="ValidateRect" && name!="GetUpdateRect") return false;
 	const auto args=process.api_arguments(adjustment ? (name=="AdjustWindowRectEx" ? 4 : 3) : coordinate ? 2 : name=="MapWindowPoints" ? 4 : info ? 3 : data ? (name.starts_with("Set") ? 3 : 2) : name=="CallWindowProcW" ? 5 : registration ? 1 : creation ? 12 : name=="SendMessageW" ? 4 : name=="SendMessageTimeoutW" ? 7 :
-		name=="PostMessageW" || name=="SendNotifyMessageW" || name=="PostThreadMessageW" || name=="GetMessageW" || name=="DefWindowProcW" ? 4 : name=="PeekMessageW" ? 5 :
+		name=="PostMessageW" || name=="SendNotifyMessageW" || name=="SendMessageCallbackW" || name=="PostThreadMessageW" || name=="GetMessageW" || name=="DefWindowProcW" ? 4 : name=="PeekMessageW" ? 5 :
 		name=="GetWindowTextW" || name=="InternalGetWindowText" || name=="InvalidateRect" || name=="GetUpdateRect" ? 3 :
 		name=="SetWindowTextW" || name=="GetClientRect" || name=="GetWindowRect" || name=="ValidateRect" ? 2 :
 		name=="UnregisterClassW" || name=="ShowWindow" || name=="ReleaseDC" || name=="BeginPaint" || name=="EndPaint" ? 2 : 1);
@@ -3552,6 +3567,31 @@ bool NativeWindows::dispatch_call(std::string_view name)
 		else if (name=="SendNotifyMessageW") {
 			if (args[0]!=0xffff && args[0]!=0xffffffffffffffffULL) post(args[0],uint32_t(args[1]),args[2],args[3]);
 			result=1;
+		}
+		// SendMessageCallbackW: a window of this thread answers at once and the callback follows its procedure; one of another thread
+		// answers in that thread without this one waiting. A broadcast reaches no window, as no other program's windows listen.
+		else if (name=="SendMessageCallbackW") {
+			const auto callback_arguments=process.api_arguments(6);
+			const auto *window=std::as_const(objects).window(args[0]);
+			const auto me=environment.thread_id();
+			if (args[0]==0xffff || args[0]==0xffffffffffffffffULL) result=1;
+			else if (!window) throw uint32_t(1400);
+			else if (window->thread && me && window->thread!=me) {
+				auto item=std::make_shared<SentMessage>(SentMessage{args[0],uint32_t(args[1]),args[2],args[3],0,window->thread});
+				item->from=me;
+				item->callback=callback_arguments[4];
+				item->data=callback_arguments[5];
+				sent.push_back(item);
+				queue_changed(item->thread,0x40);
+				result=1;
+			} else {
+				const uint64_t arguments[]{args[0],args[1],callback_arguments[5],send(args[0],uint32_t(args[1]),args[2],args[3])};
+				if (callback_arguments[4]) {
+					const auto called=invoke(callback_arguments[4],arguments);
+					if (called.stop!=NativeStop::returned) throw called;
+				}
+				result=1;
+			}
 		}
 		// A message for a thread has no window and goes to that thread's queue.
 		else if (name=="PostThreadMessageW") {

@@ -248,8 +248,10 @@ private:
 	uint32_t owner(uint64_t window) const;
 	bool queued_for(uint32_t thread) const;
 	// A message sent to a window of another thread waits here until that thread retrieves messages; the sender waits for the result.
+	// A message sent with SendMessageCallbackW names its callback; once answered, an item marked as the answer brings the result back to
+	// the sender's thread, which runs the callback when it next looks at its messages.
 	struct SentMessage { uint64_t window; uint32_t message; uint64_t wparam, lparam, result=0; uint32_t thread; bool taken=false, done=false, activation=false;
-		uint32_t from=0; };
+		uint32_t from=0; uint64_t callback=0, data=0; bool answer=false; };
 	std::deque<std::shared_ptr<SentMessage>> sent;
 	// Runs the messages other threads sent to windows of the calling thread.
 	void serve_sent();
