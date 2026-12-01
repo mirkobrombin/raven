@@ -552,7 +552,8 @@ int windows_chain_rules(int accepted, X509_STORE_CTX *store)
 		return 0;
 	// Critical extensions Windows reads and OpenSSL does not: Microsoft's application policies, on its package certificates.
 	for (int index = 0; index < X509_get_ext_count(certificate); ++index) {
-		X509_EXTENSION *extension = X509_get_ext(certificate, index);
+		// OpenSSL 4 hands the extension as const, while 3's readers of it still take it as not.
+		X509_EXTENSION *extension = const_cast<X509_EXTENSION *>(X509_get_ext(certificate, index));
 		char name[64] = {};
 		OBJ_obj2txt(name, sizeof(name), X509_EXTENSION_get_object(extension), 1);
 		if (X509_EXTENSION_get_critical(extension) && !X509_supported_extension(extension) && std::strcmp(name, "1.3.6.1.4.1.311.21.10"))
@@ -592,7 +593,7 @@ std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer)
 		const ASN1_OCTET_STRING *expected = TS_MSG_IMPRINT_get_msg(imprint);
 		unsigned char hash[EVP_MAX_MD_SIZE];
 		unsigned int size = 0;
-		if (!digest || !EVP_Digest(signer->enc_digest->data, size_t(signer->enc_digest->length), hash, &size, digest, nullptr) ||
+		if (!digest || !EVP_Digest(ASN1_STRING_get0_data(signer->enc_digest), size_t(ASN1_STRING_length(signer->enc_digest)), hash, &size, digest, nullptr) ||
 			int(size) != ASN1_STRING_length(expected) || std::memcmp(hash, ASN1_STRING_get0_data(expected), size))
 			return std::nullopt;
 		STACK_OF(X509) *signers = CMS_get0_signers(cms.get());
