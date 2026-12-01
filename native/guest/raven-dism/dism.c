@@ -9,7 +9,8 @@
  * package's own setup refuses to run on a Windows that has the feature built in, so the tool installs its parts the way that setup does
  * on Windows XP and 2003: the .NET Framework 2.0 SP2 package with the patches of its service pack, the software rasterizer, the 3.0 SP2
  * package with its patches, then the 3.5 SP1 package. Windows Installer does the work, through msiexec. Get-FeatureInfo and
- * Get-Features report the feature as enabled once the 3.5 package is registered, as programs see it. */
+ * Get-Features report the feature as enabled once the 3.5 package is registered, as programs see it. Add-Package services the
+ * cabinets Windows Update ships, such as the .NET Framework 4.8.1 for Windows 10 (servicing.c). */
 #define WIN32_LEAN_AND_MEAN
 #define WINVER 0x0601
 #define _WIN32_WINNT 0x0601
@@ -398,20 +399,19 @@ static int split(WCHAR *line, WCHAR **arguments, int capacity)
 	return count;
 }
 
-/* There is no component store to service. The one update that is answered is the one the .NET Framework's setup asks for on older
-   Windows, whose only payload is d3dcompiler_47.dll, which this system already has as its own. Any other package is refused. */
+/* The update the .NET Framework's setup asks for on older Windows has d3dcompiler_47.dll as its only payload, which this system already
+   has as its own: it is answered as installed. Any other package is serviced from its cabinet. */
 static DWORD add_package(const WCHAR *package)
 {
+	const WCHAR *name = package;
 	if (!exists(package)) {
 		say(L"Error: 2\r\n\r\nThe package was not found.\r\n");
 		return ERROR_FILE_NOT_FOUND;
 	}
-	while (*package && !starts_with(package, L"KB4019990"))
-		++package;
-	if (!*package) {
-		say(L"Error: 50\r\n\r\nInstalling this package is not supported.\r\n");
-		return ERROR_NOT_SUPPORTED;
-	}
+	while (*name && !starts_with(name, L"KB4019990"))
+		++name;
+	if (!*name)
+		return add_servicing_package(package);
 	say(L"The operation completed successfully.\r\n");
 	return 0;
 }

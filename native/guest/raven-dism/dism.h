@@ -17,4 +17,7 @@ BOOL same(const WCHAR *a, const WCHAR *b);
 void join(WCHAR *path, const WCHAR *folder, const WCHAR *name);
 BOOL unpack(const WCHAR *program, const WCHAR *folder);
 
+/* servicing.c: dism /Online /Add-Package with a servicing package, a cabinet as Windows Update ships one. */
+DWORD add_servicing_package(const WCHAR *cabinet);
+
 #endif
