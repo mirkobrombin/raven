@@ -456,6 +456,16 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("DwmInvalidateIconicBitmaps", 1, [](ApiCall &call) { call.ret(s_ok); });
 	registry.add("DwmGetCompositionTimingInfo", 2, [](ApiCall &call) { call.ret(0x80263001U); });
 
+	// XInput: no controller is connected. Each player slot (0 to 3) answers ERROR_DEVICE_NOT_CONNECTED, as Windows does for an empty
+	// slot, and any other slot is a bad argument; a keystroke may also be asked of every slot at once (XUSER_INDEX_ANY).
+	constexpr uint32_t not_connected = 1167, bad_arguments = 160;
+	const auto slot = [](uint32_t index, bool any = false) { return index < 4 || (any && index == 0xff) ? not_connected : bad_arguments; };
+	for (const auto &[name, words] : {std::pair{"XInputGetState", 2}, {"XInputSetState", 2}, {"XInputGetCapabilities", 3},
+			 {"XInputGetDSoundAudioDeviceGuids", 3}, {"XInputGetBatteryInformation", 3}, {"XInputGetAudioDeviceIds", 5}})
+		registry.add(name, words, [slot](ApiCall &call) { call.ret(slot(call.u32(0))); });
+	registry.add("XInputGetKeystroke", 3, [slot](ApiCall &call) { call.ret(slot(call.u32(0), true)); });
+	registry.add("XInputEnable", 1, [](ApiCall &call) { call.ret(0); });
+
 	// Ghosting replaces a hung window with a frame the user can move; it is not drawn here, so turning it off changes nothing. Reasons that
 	// hold back a shutdown are kept by Windows only for its shutdown screen, which this desktop does not show.
 	registry.add("DisableProcessWindowsGhosting", 0, [](ApiCall &call) { call.ret(0); });

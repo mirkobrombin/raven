@@ -2890,6 +2890,23 @@ static constexpr std::string_view rasapi32_exports[]{
 	"RasfileLoadEx","RasfileLoadInfo","RasfilePutKeyValueFields","RasfilePutLineMark","RasfilePutLineText","RasfilePutSectionName",
 	"RasfileWrite","SharedAccessResponseListToString","SharedAccessResponseStringToList","UnInitializeRAS",
 };
+static constexpr std::string_view xinput1_1_exports[]{
+	"XInputEnable","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetState","XInputSetState",
+};
+static constexpr std::string_view xinput1_2_exports[]{
+	"XInputEnable","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetState","XInputSetState",
+};
+static constexpr std::string_view xinput1_3_exports[]{
+	"XInputEnable","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetKeystroke","XInputGetState",
+	"XInputSetState",
+};
+static constexpr std::string_view xinput1_4_exports[]{
+	"XInputEnable","XInputGetAudioDeviceIds","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetKeystroke","XInputGetState",
+	"XInputSetState",
+};
+static constexpr std::string_view xinput9_1_0_exports[]{
+	"XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetState","XInputSetState",
+};
 static constexpr std::pair<std::string_view, std::span<const std::string_view>> libraries[]{
 	{"advapi32.dll", advapi32_exports},
 	{"bcrypt.dll", bcrypt_exports},
@@ -2970,4 +2987,9 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"msacm32.dll", msacm32_exports},
 	{"mscms.dll", mscms_exports},
 	{"rasapi32.dll", rasapi32_exports},
+	{"xinput1_1.dll", xinput1_1_exports},
+	{"xinput1_2.dll", xinput1_2_exports},
+	{"xinput1_3.dll", xinput1_3_exports},
+	{"xinput1_4.dll", xinput1_4_exports},
+	{"xinput9_1_0.dll", xinput9_1_0_exports},
 };

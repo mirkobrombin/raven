@@ -2731,6 +2731,23 @@ static constexpr std::pair<std::string_view, uint8_t> rasapi32_words[]{
 	{"RasfileGetSectionName",2},{"RasfileInsertLine",3},{"RasfileLoad",4},{"RasfileLoadInfo",2},{"RasfilePutKeyValueFields",3},{"RasfilePutLineMark",2},
 	{"RasfilePutLineText",2},{"RasfilePutSectionName",2},{"RasfileWrite",2},{"SharedAccessResponseListToString",2},{"SharedAccessResponseStringToList",3},{"UnInitializeRAS",0},
 };
+static constexpr std::pair<std::string_view, uint8_t> xinput1_1_words[]{
+	{"XInputEnable",1},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetState",2},{"XInputSetState",2},
+};
+static constexpr std::pair<std::string_view, uint8_t> xinput1_2_words[]{
+	{"XInputEnable",1},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetState",2},{"XInputSetState",2},
+};
+static constexpr std::pair<std::string_view, uint8_t> xinput1_3_words[]{
+	{"XInputEnable",1},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetKeystroke",3},{"XInputGetState",2},
+	{"XInputSetState",2},
+};
+static constexpr std::pair<std::string_view, uint8_t> xinput1_4_words[]{
+	{"XInputEnable",1},{"XInputGetAudioDeviceIds",5},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetKeystroke",3},{"XInputGetState",2},
+	{"XInputSetState",2},
+};
+static constexpr std::pair<std::string_view, uint8_t> xinput9_1_0_words[]{
+	{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetState",2},{"XInputSetState",2},
+};
 static constexpr std::pair<std::string_view, std::span<const std::pair<std::string_view, uint8_t>>> argument_tables[]{
 	{"advapi32.dll", advapi32_words},
 	{"bcrypt.dll", bcrypt_words},
@@ -2810,4 +2827,9 @@ static constexpr std::pair<std::string_view, std::span<const std::pair<std::stri
 	{"msacm32.dll", msacm32_words},
 	{"mscms.dll", mscms_words},
 	{"rasapi32.dll", rasapi32_words},
+	{"xinput1_1.dll", xinput1_1_words},
+	{"xinput1_2.dll", xinput1_2_words},
+	{"xinput1_3.dll", xinput1_3_words},
+	{"xinput1_4.dll", xinput1_4_words},
+	{"xinput9_1_0.dll", xinput9_1_0_words},
 };
