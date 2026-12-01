@@ -2215,6 +2215,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(appx_fixture_${installer_arch} ALL DEPENDS ${appx_fixture}/appx-client.exe ${appx_fixture}/appx-good.msix)
                 add_test(NAME native_appx_packaging_${installer_arch} COMMAND raven --run-process --execution=native ${appx_fixture}/appx-client.exe)
                 set_tests_properties(native_appx_packaging_${installer_arch} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # A servicing package dism.exe adds to the running Windows, as the .NET Framework 4.8.1 setup has it do, in a fresh prefix.
+                if(installer_arch STREQUAL x64)
+                    add_custom_command(OUTPUT ${appx_fixture}/cbs/cbs-client.exe ${appx_fixture}/cbs/KB1234567-x64.cab
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${appx_fixture}/cbs
+                        COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/testdata/native_loader/cbs_fixtures.py ${appx_fixture}/cbs/KB1234567-x64.cab
+                        COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
+                            -o ${appx_fixture}/cbs/cbs-client.exe ${PROJECT_SOURCE_DIR}/testdata/native_loader/cbs_client.c -ladvapi32 -luser32 -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/cbs_fixtures.py ${PROJECT_SOURCE_DIR}/testdata/native_loader/cbs_client.c VERBATIM)
+                    add_custom_target(cbs_fixture ALL DEPENDS ${appx_fixture}/cbs/cbs-client.exe ${appx_fixture}/cbs/KB1234567-x64.cab)
+                    add_test(NAME native_dism_add_package_reset COMMAND ${CMAKE_COMMAND} -E rm -rf ${appx_fixture}/cbs-prefix)
+                    add_test(NAME native_dism_add_package COMMAND raven --run-process --execution=native --timeout-ms=60000 ${appx_fixture}/cbs/cbs-client.exe)
+                    set_tests_properties(native_dism_add_package_reset PROPERTIES FIXTURES_SETUP dism_add_package)
+                    set_tests_properties(native_dism_add_package PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED dism_add_package
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 " ENVIRONMENT RAVEN_PREFIX=${appx_fixture}/cbs-prefix)
+                endif()
                 add_custom_command(OUTPUT ${appx_fixture}/msix-deployment-client.exe
                     COMMAND ${installer_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin
                         -Wl,--entry,${installer_entry},--no-insert-timestamp -o ${appx_fixture}/msix-deployment-client.exe
