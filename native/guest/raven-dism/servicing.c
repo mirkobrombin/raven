@@ -500,3 +500,82 @@ static void record(const char *package)
 }
 
 /* Installs a package meant for this Windows: the components it names and the packages it holds. */
+static DWORD install_package(const char *package)
+{
+	const char *step;
+	DWORD code = 0;
+	if (!on_this_windows(package))
+		return 0;
+	for (step = find_tag(package, NULL, "update"); step && !code; step = find_tag(step + 1, NULL, "update")) {
+		const char *end = element_end(step, "</update>"), *inner;
+		WCHAR key[300];
+		indexed *held;
+		char *text;
+		if ((inner = find_tag(step, end, "component")) && identity(find_tag(inner, end, "assemblyIdentity"), key))
+			code = install_component(key);
+		else if ((inner = find_tag(step, end, "package")) && identity(find_tag(inner, end, "assemblyIdentity"), key) &&
+				 (held = find_entry(key)) && !held->installed && (text = read_text(held->file))) {
+			held->installed = TRUE;
+			code = install_package(text);
+			HeapFree(GetProcessHeap(), 0, text);
+		}
+	}
+	if (!code)
+		record(package);
+	return code;
+}
+
+static void remove_tree(const WCHAR *folder)
+{
+	WCHAR pattern[MAX_PATH], path[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	HANDLE search;
+	join(pattern, folder, L"*");
+	if ((search = FindFirstFileW(pattern, &found)) != INVALID_HANDLE_VALUE) {
+		do {
+			if (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L".."))
+				continue;
+			join(path, folder, found.cFileName);
+			if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				remove_tree(path);
+			else
+				DeleteFileW(path);
+		} while (FindNextFileW(search, &found));
+		FindClose(search);
+	}
+	RemoveDirectoryW(folder);
+}
+
+DWORD add_servicing_package(const WCHAR *cabinet)
+{
+	const WCHAR *name = wcsrchr(cabinet, L'\\');
+	WCHAR path[MAX_PATH];
+	char *update;
+	DWORD code;
+	find_folders();
+	join(path, windows_folder, L"Temp");
+	CreateDirectoryW(path, NULL);
+	join(package_folder, path, name ? name + 1 : cabinet);
+	remove_tree(package_folder);
+	join(path, package_folder, L"update.mum");
+	if (!unpack(cabinet, package_folder) || !(update = read_text(path))) {
+		remove_tree(package_folder);
+		say(L"Error: 50\r\n\r\nInstalling this package is not supported.\r\n");
+		return ERROR_NOT_SUPPORTED;
+	}
+	index_manifests(L"*.mum");
+	index_manifests(L"*.manifest");
+	if (!on_this_windows(update)) {
+		say(L"Error: 0x800f081e\r\n\r\nThe specified package is not applicable to this image.\r\n");
+		code = 0x800f081e;
+	} else if ((code = install_package(update)))
+		say(L"Error: the package could not be installed.\r\n");
+	else
+		say(L"[==========================100.0%==========================]\r\nThe operation completed successfully.\r\n");
+	HeapFree(GetProcessHeap(), 0, update);
+	HeapFree(GetProcessHeap(), 0, entries);
+	entries = NULL;
+	entry_count = 0;
+	remove_tree(package_folder);
+	return code;
+}
