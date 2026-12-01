@@ -24,6 +24,15 @@ def main():
         if "native process is not stopped" in output or not (unhandled or (result.returncode == expected and message in output)):
             raise SystemExit(f"{mode}: exit {result.returncode}\n{output}")
         print(f"{mode}: expected exit {expected}")
+    # A program name in place of 1 samples that program alone, its name compared without case.
+    if "--sample" in sys.argv[3:]:
+        for program, sampled in ((os.path.basename(fixture).upper(), True), ("other.exe", False)):
+            result = subprocess.run([runtime, "--run-process", "--execution=native", "--timeout-ms=5500", fixture, "--", "timeout"],
+                                    env=os.environ | {"RAVEN_SAMPLE_GUEST": program}, capture_output=True, text=True, timeout=20)
+            output = result.stdout + result.stderr
+            if ("samples: " in output) != sampled:
+                raise SystemExit(f"sampling {program}: expected {'samples' if sampled else 'none'}\n{output}")
+            print(f"sampling {program}: {'sampled' if sampled else 'left alone'}")
 
 
 main()
