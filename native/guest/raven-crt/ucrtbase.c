@@ -450,7 +450,15 @@ CRT int *__p__commode(void) { return &commode; }
 CRT int *__p__fmode(void) { return &fmode; }
 CRT int _set_fmode(int mode) { fmode = mode; return 0; }
 CRT void _set_app_type(int type) {}
-CRT int _set_new_mode(int mode) { return 0; }
+/* Whether malloc calls the new handler when it fails, as operator new does; each call answers the setting it replaces. */
+static int new_mode;
+CRT int _set_new_mode(int mode)
+{
+	const int previous = new_mode;
+	new_mode = mode;
+	return previous;
+}
+CRT int _query_new_mode(void) { return new_mode; }
 CRT int _configthreadlocale(int mode) { return 0; }
 CRT int _controlfp_s(unsigned int *current, unsigned int value, unsigned int mask) { if (current) *current = 0; return 0; }
 /* The control word programs start with: round to nearest, 53-bit precision, every exception masked. */

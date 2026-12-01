@@ -37,3 +37,5 @@ EXPORTS
 	raven_add_vectored_continue = raven_add_vectored_continue@8
 	raven_remove_vectored = raven_remove_vectored@4
 	?terminate@@YAXXZ = terminate
+	?_set_new_mode@@YAHH@Z = _set_new_mode
+	?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z = _set_new_handler

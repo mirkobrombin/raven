@@ -32,6 +32,11 @@ CRT new_handler _set_new_handler(new_handler handler)
 	current_new_handler = handler;
 	return previous;
 }
+#ifdef __x86_64__
+/* msvcrt's C++ names of the two, which older C++ programs import. */
+__asm__(".section .drectve\n\t.ascii \" -export:?_set_new_mode@@YAHH@Z=_set_new_mode"
+	" -export:?_set_new_handler@@YAP6AH_K@ZP6AH_K@Z@Z=_set_new_handler\"\n\t.text");
+#endif
 CRT int _callnewh(size_t size) { return current_new_handler && current_new_handler(size); }
 CRT void _invoke_watson(const wchar_t *expression, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved)
 {
