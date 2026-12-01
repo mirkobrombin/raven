@@ -261,3 +261,77 @@ static DWORD place(const WCHAR *placed, const WCHAR *target)
 
 /* Where the global assembly cache of the .NET Framework 4 keeps an assembly the component copies there, by the file's name and the
  * assembly's version, culture and key: assembly\GAC_64\System.Data\v4.0_4.0.0.0__b77a5c561934e089\System.Data.dll. */
+static BOOL cache_path(const char *identity, const char *gac, const WCHAR *name, WCHAR *path)
+{
+	WCHAR architecture[16], runtime[16], version[48], culture[32], token[32];
+	if (!attribute(gac, "clrarch", architecture, 16) || !attribute(gac, "clrversion", runtime, 16) || !same(runtime, L"4.0") ||
+		!attribute(gac, "managedversion", version, 48) || !attribute(identity, "publicKeyToken", token, 32))
+		return FALSE;
+	if (!attribute(identity, "language", culture, 32) || same(culture, L"neutral"))
+		culture[0] = 0;
+	join(path, windows_folder, L"Microsoft.NET\\assembly");
+	wcscat(path, same(architecture, L"amd64") ? L"\\GAC_64\\" : same(architecture, L"x86") ? L"\\GAC_32\\" : L"\\GAC_MSIL\\");
+	wcscat(path, name);
+	if (wcsrchr(path, L'.') > wcsrchr(path, L'\\'))
+		*wcsrchr(path, L'.') = 0;
+	wcscat(path, L"\\v4.0_");
+	wcscat(path, version);
+	wcscat(path, L"_");
+	wcscat(path, culture);
+	wcscat(path, L"_");
+	wcscat(path, token);
+	wcscat(path, L"\\");
+	wcscat(path, name);
+	return TRUE;
+}
+
+static DWORD install_files(const char *text, const WCHAR *payload)
+{
+	const char *identity = find_tag(text, NULL, "assemblyIdentity"), *tag;
+	for (tag = find_tag(text, NULL, "file"); tag; tag = find_tag(tag + 1, NULL, "file")) {
+		static WCHAR name[MAX_PATH], from[MAX_PATH], folder[MAX_PATH], where[MAX_PATH], placed[MAX_PATH], link[MAX_PATH];
+		const char *end = element_end(tag, "</file>"), *step;
+		DWORD code;
+		if (!attribute(tag, "name", name, MAX_PATH))
+			continue;
+		/* The package holds the file under its name; sourceName is the one it had where it was built. */
+		join(from, payload, name);
+		wcscpy(placed, from);
+		if (attribute(tag, "destinationPath", folder, MAX_PATH) && folder[0]) {
+			if (!expand(folder, where, MAX_PATH))
+				return failed(L"Unknown folder ", folder, ERROR_BAD_PATHNAME);
+			join(placed, where, name);
+			make_folders(placed);
+			if (!CopyFileW(from, placed, FALSE))
+				return failed(L"Copying ", from, GetLastError());
+		}
+		for (step = find_tag(tag + 1, end, "link"); step; step = find_tag(step + 1, end, "link")) {
+			if (!attribute(step, "destination", folder, MAX_PATH) || !expand(folder, link, MAX_PATH))
+				return failed(L"Unknown folder ", folder, ERROR_BAD_PATHNAME);
+			if ((code = place(placed, link)))
+				return code;
+		}
+		/* An assembly whose <gac> does not say fileCopy="false" is copied into the cache; the others reach it through a link. */
+		if ((step = find_tag(tag + 1, end, "gac")) && (!attribute(step, "fileCopy", folder, MAX_PATH) || !same(folder, L"false")) &&
+			cache_path(identity, step, name, link) && (code = place(placed, link)))
+			return code;
+	}
+	return 0;
+}
+
+static ULONGLONG number(const WCHAR *text)
+{
+	ULONGLONG value = 0;
+	const BOOL hex = starts_with(text, L"0x");
+	for (text += hex ? 2 : 0; *text; ++text) {
+		const WCHAR c = upper(*text);
+		const int digit = c >= L'0' && c <= L'9' ? c - L'0' : hex && c >= L'A' && c <= L'F' ? c - L'A' + 10 : -1;
+		if (digit < 0)
+			break;
+		value = value * (hex ? 16 : 10) + (ULONGLONG)digit;
+	}
+	return value;
+}
+
+/* A value as the manifest writes it: strings with their variables replaced, numbers in decimal or 0x hexadecimal, string lists as
+ * "a","b", and binary data as hexadecimal digits. */
