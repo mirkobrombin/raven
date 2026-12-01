@@ -517,6 +517,8 @@ static bool watching_foreign_changes()
 			foreign_watch.store(ForeignWatch::none, std::memory_order_release);
 		}) == 0;
 	}();
+	// The directory of the window records is there before the watch, so the program's first window is no event for it.
+	window_records();
 	const int watch = forks_handled ? ::inotify_init1(IN_CLOEXEC) : -1;
 	if (watch < 0 || ::inotify_add_watch(watch, window_directory().c_str(), IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE) < 0) {
 		if (watch >= 0)
