@@ -234,7 +234,13 @@ static HRESULT write_applications(IAppxManifestReader *manifest, const WCHAR *st
 			result = CALL(applications, MoveNext, &present);
 	}
 	winrt_put(applications);
-	return SUCCEEDED(result) && !launchable ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : result;
+	/* A framework package has no application of its own: its files serve the packages that depend on it. */
+	IAppxManifestProperties *properties = NULL;
+	BOOL framework = FALSE;
+	if (SUCCEEDED(result) && !launchable && SUCCEEDED(CALL(manifest, GetProperties, &properties)))
+		CALL(properties, GetBoolValue, L"Framework", &framework);
+	winrt_put(properties);
+	return SUCCEEDED(result) && !launchable && !framework ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : result;
 }
 
 HRESULT install_msix(IAppxPackageReader *reader, struct winrt_async *operation)

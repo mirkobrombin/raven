@@ -339,7 +339,7 @@ bool validate_manifest(std::string_view xml, const std::filesystem::path &stage,
 {
 	std::vector<std::string_view> parents;
 	std::map<std::string, std::string> applications;
-	bool has_identity = false;
+	bool has_identity = false, framework = false;
 	while (auto tag = next_tag(xml)) {
 		if (tag->closing) {
 			if (parents.empty() || parents.back() != tag->name)
@@ -375,10 +375,17 @@ bool validate_manifest(std::string_view xml, const std::filesystem::path &stage,
 			if (id.empty() || !relative_file(from_utf8(executable)) || !applications.emplace(to_utf8(record.family) + "!" + id, executable).second)
 				return false;
 		}
+		// A framework package has no application of its own: its files serve the packages that depend on it.
+		if (parents.size() == 2 && parents.back() == "Properties" && tag->name == "Framework" && !tag->empty) {
+			auto text = xml.substr(0, xml.find('<'));
+			text.remove_prefix(std::min(text.find_first_not_of(" \n\r\t"), text.size()));
+			text = text.substr(0, text.find_last_not_of(" \n\r\t") + 1);
+			framework = text == "true" || text == "1";
+		}
 		if (!tag->empty)
 			parents.push_back(tag->name);
 	}
-	if (!parents.empty() || !has_identity || applications.empty())
+	if (!parents.empty() || !has_identity || (applications.empty() && !framework))
 		return false;
 	std::ifstream input(stage / ".raven-package", std::ios::binary);
 	std::string line;
