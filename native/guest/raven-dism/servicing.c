@@ -415,3 +415,88 @@ static DWORD install_registry(const char *text)
 	return 0;
 }
 
+static DWORD install_component(const WCHAR *key)
+{
+	indexed *entry = find_entry(key);
+	WCHAR payload[MAX_PATH], dependency[300], architecture[32];
+	const char *step;
+	char *text;
+	DWORD code = 0;
+	/* A component the package does not hold is one of Windows itself, which is there. */
+	if (!entry || entry->installed)
+		return 0;
+	entry->installed = TRUE;
+	if (!(text = read_text(entry->file)))
+		return failed(L"Reading ", entry->file, ERROR_FILE_NOT_FOUND);
+	for (step = find_tag(text, NULL, "dependentAssembly"); step && !code; step = find_tag(step + 1, NULL, "dependentAssembly"))
+		if (attribute(step, "dependencyType", dependency, 300) && same(dependency, L"install") &&
+			identity(find_tag(step, NULL, "assemblyIdentity"), dependency))
+			code = install_component(dependency);
+	if (!code) {
+		attribute(find_tag(text, NULL, "assemblyIdentity"), "processorArchitecture", architecture, 32);
+		wow = windows_64 && (same(architecture, L"x86") || same(architecture, L"wow64"));
+		wcscpy(payload, entry->file);
+		*wcsrchr(payload, L'.') = 0;
+		code = install_files(text, payload);
+		if (!code)
+			code = install_registry(text);
+	}
+	HeapFree(GetProcessHeap(), 0, text);
+	return code;
+}
+
+/* ---- the packages: which are meant for this Windows, and their record ---- */
+/* The packages of the Windows 10 Pro this system is that updates name as their parents: the edition, its desktop and the 32-bit
+ * programs of a 64-bit one, and the .NET Framework 4 with its shared parts. */
+static BOOL on_this_windows(const char *package)
+{
+	static const WCHAR *const parents[] = {L"Microsoft-Windows-ProfessionalEdition", L"Microsoft-Windows-Client-Desktop-Required-Package",
+		L"Microsoft-Windows-Client-Desktop-Required-WOW64-Package", L"Microsoft-Windows-NetFx4-OC-Package", L"Microsoft-Windows-NetFx-Shared-"};
+	const char *parent;
+	for (parent = find_tag(package, NULL, "parent"); parent; parent = find_tag(parent + 1, NULL, "parent")) {
+		const char *next = find_tag(parent + 1, NULL, "parent"), *close = parent + 1, *step;
+		BOOL met = FALSE;
+		while (*close && !begins(close, "</parent>"))
+			++close;
+		if (next && next < close)
+			close = next;
+		for (step = find_tag(parent, close, "assemblyIdentity"); step && !met; step = find_tag(step + 1, close, "assemblyIdentity")) {
+			WCHAR name[256], version[48];
+			size_t index;
+			if (!attribute(step, "name", name, 256) || !attribute(step, "version", version, 48))
+				continue;
+			/* The parent's build is at most this Windows' 19045: 10.0.19041 is, 10.0.20348 of Windows Server 2022 is not. */
+			if (!starts_with(version, L"10.0.") || wcstol(version + 5, NULL, 10) > 19045)
+				continue;
+			for (index = 0; index < sizeof(parents) / sizeof(parents[0]) && !met; ++index)
+				met = starts_with(name, parents[index]) && (windows_64 || !wcsstr(parents[index], L"WOW64"));
+		}
+		if (!met)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Package_for_KB5011048~31bf3856ad364e35~amd64~~10.0.9195.7: CurrentState 0x70 is an installed package. */
+static void record(const char *package)
+{
+	static const char *const parts[] = {"name", "publicKeyToken", "processorArchitecture", "language", "version"};
+	WCHAR path[1024] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages\\", part[256];
+	const char *tag = find_tag(package, NULL, "assemblyIdentity");
+	const DWORD installed = 0x70;
+	size_t index;
+	HKEY key;
+	for (index = 0; tag && index < sizeof(parts) / sizeof(parts[0]); ++index) {
+		if (!attribute(tag, parts[index], part, 256) || (index == 3 && same(part, L"neutral")))
+			part[0] = 0;
+		if (index)
+			wcscat(path, L"~");
+		wcscat(path, part);
+	}
+	if (tag && !RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL)) {
+		RegSetValueExW(key, L"CurrentState", 0, REG_DWORD, (const BYTE *)&installed, sizeof(installed));
+		RegCloseKey(key);
+	}
+}
+
+/* Installs a package meant for this Windows: the components it names and the packages it holds. */
