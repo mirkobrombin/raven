@@ -4271,6 +4271,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_vulkan_queue_serial_x64 PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                         ENVIRONMENT "RAVEN_SERIAL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/vulkan-queue-serial-x64-prefix")
+                    # A GPU event one thread resets and has the device set while another spins on its status, as a Direct3D query does.
+                    add_custom_command(OUTPUT ${VULKAN_FIXTURES}/event64.exe
+                        COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
+                            -idirafter ${Vulkan_INCLUDE_DIRS}
+                            -Wl,--entry,raven_entry,--image-base,0x18e000000
+                            -o ${VULKAN_FIXTURES}/event64.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/vulkan_event_client.c
+                            ${VULKAN_FIXTURES}/vulkan.a -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/vulkan_event_client.c ${VULKAN_FIXTURES}/vulkan.a VERBATIM)
+                    add_custom_target(vulkan_event64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/event64.exe)
+                    add_dependencies(vulkan_event64_fixture vulkan_import64)
+                    add_test(NAME native_vulkan_event_x64 COMMAND raven --run-process --execution=native --timeout-ms=60000
+                        ${VULKAN_FIXTURES}/event64.exe)
+                    set_tests_properties(native_vulkan_event_x64 PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/vulkan-event-x64-prefix")
                 endif()
                 add_custom_target(vulkan_hidden_present64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/hidden-present64.exe)
                 add_dependencies(vulkan_hidden_present64_fixture vulkan_import64)
