@@ -523,6 +523,75 @@ void __stdcall raven_cxx_throw(void *object, const cxx_throw_info *info)
 	abort();
 }
 
+/* Structured exception handling of 32-bit programs built with /GS: the frame __except_handler4 registers keeps, below the link, the
+ * stack pointer the function's blocks go back to and the exception's pointers, and above it the scope table encoded with the security
+ * cookie and the current try level; the function's frame pointer comes right after. Each scope has the level enclosing it, a filter
+ * (none for a __finally) and the block it guards. */
+typedef struct { int enclosing; void *filter; void *handler; } seh4_scope;
+typedef struct { int gs_cookie, gs_xor, eh_cookie, eh_xor; seh4_scope scopes[1]; } seh4_table;
+typedef struct { void *stack; EXCEPTION_POINTERS *pointers; cxx_registration link; UINT_PTR table; int level; } seh4_frame;
+#define SEH4_NONE (-2)
+
+/* Enters an __except block with the function's frame pointer: the block puts its stack pointer back itself. */
+__asm__(".text\n"
+	"_raven_enter_block:\n\t"
+	"movl 4(%esp), %eax\n\t"
+	"movl 8(%esp), %ebp\n\t"
+	"jmp *%eax\n");
+void raven_enter_block(void *block, char *frame_pointer) __attribute__((noreturn));
+
+/* The cookies the function keeps in its frame, each XORed with an address in it, must still match the program's. */
+static void check_seh4_cookies(const seh4_table *table, char *ebp, void (__fastcall *check)(UINT_PTR))
+{
+	if (table->gs_cookie != SEH4_NONE)
+		check(*(UINT_PTR *)(ebp + table->gs_cookie) ^ (UINT_PTR)(ebp + table->gs_xor));
+	check(*(UINT_PTR *)(ebp + table->eh_cookie) ^ (UINT_PTR)(ebp + table->eh_xor));
+}
+
+/* Runs the __finally blocks from the current try level out to the target, leaving each level before its block runs. */
+static void seh4_local_unwind(seh4_frame *frame, const seh4_table *table, int target, char *ebp)
+{
+	while (frame->level != SEH4_NONE && frame->level != target) {
+		const seh4_scope *scope = &table->scopes[frame->level];
+		frame->level = scope->enclosing;
+		if (!scope->filter)
+			raven_call_with_frame(scope->handler, ebp);
+	}
+}
+
+CRT EXCEPTION_DISPOSITION __cdecl _except_handler4_common(UINT_PTR *cookie, void (__fastcall *check)(UINT_PTR), EXCEPTION_RECORD *record,
+	cxx_registration *link, CONTEXT *context, void *dispatcher)
+{
+	seh4_frame *frame = (seh4_frame *)((char *)link - offsetof(seh4_frame, link));
+	char *ebp = (char *)(frame + 1);
+	const seh4_table *table = (const seh4_table *)(frame->table ^ *cookie);
+	check_seh4_cookies(table, ebp, check);
+	if (record->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) {
+		seh4_local_unwind(frame, table, SEH4_NONE, ebp);
+		return ExceptionContinueSearch;
+	}
+	EXCEPTION_POINTERS pointers = {record, context};
+	frame->pointers = &pointers;
+	for (int level = frame->level; level != SEH4_NONE; level = table->scopes[level].enclosing) {
+		const seh4_scope *scope = &table->scopes[level];
+		if (!scope->filter)
+			continue;
+		const int verdict = (int)(INT_PTR)raven_call_with_frame(scope->filter, ebp);
+		if (verdict < 0)
+			return ExceptionContinueExecution;
+		if (!verdict)
+			continue;
+		/* The frames above this one are unwound, then this function's own __finally blocks inside the scope, and the scope's block
+		 * runs at the level enclosing it. */
+		raven_unwind(link, NULL, record, NULL);
+		check_seh4_cookies(table, ebp, check);
+		seh4_local_unwind(frame, table, level, ebp);
+		frame->level = scope->enclosing;
+		raven_enter_block(scope->handler, ebp);
+	}
+	return ExceptionContinueSearch;
+}
+
 #endif
 
 #ifdef __x86_64__
