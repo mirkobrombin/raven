@@ -1306,14 +1306,15 @@ CRT float modff(float x, float *whole)
 	".globl __CI" #name "\n__CI" #name ":\n	subl $16, %esp\n	fstpl 8(%esp)\n	fstpl (%esp)\n	call _" #name "\n	addl $16, %esp\n	ret\n"
 __asm__(
 	".section .drectve\n"
-	".ascii \" -export:_ftol -export:_CIsqrt -export:_CIsin -export:_CIcos -export:_CItan -export:_CIatan -export:_CIexp -export:_CIlog -export:_CIlog10\"\n"
+	".ascii \" -export:_ftol -export:_ftol2 -export:_ftol2_sse -export:_CIsqrt -export:_CIsin -export:_CIcos -export:_CItan -export:_CIatan -export:_CIexp -export:_CIlog -export:_CIlog10\"\n"
 	".ascii \" -export:_CIasin -export:_CIacos -export:_CIsinh -export:_CIcosh -export:_CItanh -export:_CIpow -export:_CIatan2 -export:_CIfmod\"\n"
 	".text\n"
 	ONE_ARGUMENT(sqrt) ONE_ARGUMENT(sin) ONE_ARGUMENT(cos) ONE_ARGUMENT(tan) ONE_ARGUMENT(atan) ONE_ARGUMENT(exp) ONE_ARGUMENT(log)
 	ONE_ARGUMENT(log10) ONE_ARGUMENT(asin) ONE_ARGUMENT(acos) ONE_ARGUMENT(sinh) ONE_ARGUMENT(cosh) ONE_ARGUMENT(tanh) TWO_ARGUMENTS(pow)
 	TWO_ARGUMENTS(atan2) TWO_ARGUMENTS(fmod)
-	/* _ftol: the value on the floating point stack, truncated towards zero, in edx:eax. */
-	".globl __ftol\n__ftol:\n	subl $12, %esp\n	fnstcw 8(%esp)\n	movw 8(%esp), %ax\n	orw $0x0c00, %ax\n	movw %ax, 10(%esp)\n"
+	/* _ftol: the value on the floating point stack, truncated towards zero, in edx:eax. _ftol2 and _ftol2_sse, which newer compilers
+	   call, take and answer it the same way. */
+	".globl __ftol\n.globl __ftol2\n.globl __ftol2_sse\n__ftol:\n__ftol2:\n__ftol2_sse:\n	subl $12, %esp\n	fnstcw 8(%esp)\n	movw 8(%esp), %ax\n	orw $0x0c00, %ax\n	movw %ax, 10(%esp)\n"
 	"	fldcw 10(%esp)\n	fistpll (%esp)\n	fldcw 8(%esp)\n	movl (%esp), %eax\n	movl 4(%esp), %edx\n	addl $12, %esp\n	ret\n");
 #undef ONE_ARGUMENT
 #undef TWO_ARGUMENTS
