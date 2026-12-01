@@ -16,7 +16,7 @@
 static const char *const names[] = {
 	"_vsnwprintf_s", "_snwprintf_s", "swprintf_s", "_vscwprintf", "?_set_new_mode@@YAHH@Z", NEW_HANDLER,
 #ifndef _WIN64
-	"_ftol2", "_ftol2_sse",
+	"_ftol2", "_ftol2_sse", "_except_handler4_common",
 #endif
 };
 
@@ -90,6 +90,51 @@ static int conversions(void)
 		return 21;
 	return 0;
 }
+
+/* _except_handler4_common, which the __except_handler4 of a program built with /GS calls: the frame below is the one the compiler
+   builds for a __finally inside an __except, with the scope table encoded with the security cookie and the frame's own cookie at
+   -0x1c. The exception raised inside must run the filter, then the __finally, then enter the __except block, checking the cookies. */
+typedef struct { int enclosing; void *filter, *handler; } seh4_scope;
+int seh4_filtered, seh4_finished, seh4_checks, seh4_bad_cookies;
+UINT_PTR seh4_cookie = 0x2b992ddf;
+static void __fastcall check_cookie(UINT_PTR value)
+{
+	++seh4_checks;
+	if (value != seh4_cookie)
+		++seh4_bad_cookies;
+}
+static int seh4_filter(void) { ++seh4_filtered; return EXCEPTION_EXECUTE_HANDLER; }
+static void seh4_finally(void) { ++seh4_finished; }
+void seh4_except(void);
+const struct { int gs, gs_xor, eh, eh_xor; seh4_scope scopes[2]; } seh4_table = {-2, 0, -0x1c, 0,
+	{{-2, seh4_filter, seh4_except}, {0, NULL, seh4_finally}}};
+EXCEPTION_DISPOSITION __cdecl seh4_handler(EXCEPTION_RECORD *record, void *frame, CONTEXT *context, void *dispatcher)
+{
+	EXCEPTION_DISPOSITION (__cdecl *common)(UINT_PTR *, void (__fastcall *)(UINT_PTR), EXCEPTION_RECORD *, void *, CONTEXT *, void *) =
+		(void *)find("_except_handler4_common");
+	return common(&seh4_cookie, check_cookie, record, frame, context, dispatcher);
+}
+int seh4_guarded(void);
+__asm__(".text\n"
+	"_seh4_guarded:\n\tpushl %ebp\n\tmovl %esp, %ebp\n\tpushl $-2\n"
+	"\tleal _seh4_table, %eax\n\txorl _seh4_cookie, %eax\n\tpushl %eax\n\tpushl $_seh4_handler\n\tpushl %fs:0\n\tsubl $12, %esp\n"
+	"\tmovl %esp, -0x18(%ebp)\n\tmovl _seh4_cookie, %eax\n\txorl %ebp, %eax\n\tmovl %eax, -0x1c(%ebp)\n"
+	"\tleal -0x10(%ebp), %eax\n\tmovl %eax, %fs:0\n\tmovl $1, -4(%ebp)\n"
+	"\tpushl $0\n\tpushl $0\n\tpushl $0\n\tpushl $0xe0000001\n\tcall *__imp__RaiseException@16\n"
+	"\txorl %eax, %eax\n\tjmp 1f\n"
+	"_seh4_except:\n\tmovl -0x18(%ebp), %esp\n\tmovl $1, %eax\n"
+	"1:\n\tmovl -0x10(%ebp), %ecx\n\tmovl %ecx, %fs:0\n\tmovl %ebp, %esp\n\tpopl %ebp\n\tret\n");
+
+static int structured(void)
+{
+	if (seh4_guarded() != 1)
+		return 40;
+	if (seh4_filtered != 1 || seh4_finished != 1)
+		return 41;
+	if (seh4_checks < 2 || seh4_bad_cookies)
+		return 42;
+	return 0;
+}
 #endif
 
 /* No controller is connected: the four player slots answer ERROR_DEVICE_NOT_CONNECTED, and a fifth is a bad argument. */
@@ -121,6 +166,8 @@ int raven_entry(void)
 #ifndef _WIN64
 	if (!result)
 		result = conversions();
+	if (!result)
+		result = structured();
 #endif
 	if (!result)
 		result = controllers();
