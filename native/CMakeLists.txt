@@ -2716,6 +2716,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${fixture}/actctx/actctx.exe)
                 set_tests_properties(native_activation_contexts_${installer_arch} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT RAVEN_PREFIX=${fixture}/actctx-prefix)
+                # The .NET Framework 4.8 setup is told Windows 7 SP1, where it installs; the 4.8.1 setup, which installs only on Windows 10,
+                # is told the version its manifest declares.
+                file(MAKE_DIRECTORY ${fixture}/setup-version)
+                add_custom_command(OUTPUT ${fixture}/setup-version/NDP48-x86-x64-AllOS-ENU.exe ${fixture}/setup-version/NDP481-x86-x64-AllOS-ENU.exe
+                    COMMAND ${resource_compiler} -O coff -i setup_version.rc -o ${fixture}/setup-version/manifest.o
+                    COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
+                        -o ${fixture}/setup-version/NDP48-x86-x64-AllOS-ENU.exe setup_version_client.c ${fixture}/setup-version/manifest.o -lkernel32
+                    COMMAND ${CMAKE_COMMAND} -E copy ${fixture}/setup-version/NDP48-x86-x64-AllOS-ENU.exe ${fixture}/setup-version/NDP481-x86-x64-AllOS-ENU.exe
+                    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/testdata/native_loader
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/setup_version_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/setup_version.rc
+                        ${PROJECT_SOURCE_DIR}/testdata/native_loader/setup_version.manifest VERBATIM)
+                add_custom_target(setup_version_fixture_${installer_arch} ALL DEPENDS ${fixture}/setup-version/NDP481-x86-x64-AllOS-ENU.exe)
+                foreach(setup IN ITEMS "NDP48|601" "NDP481|1000")
+                    string(REPLACE "|" ";" setup "${setup}")
+                    list(GET setup 0 setup_name)
+                    list(GET setup 1 setup_version)
+                    add_test(NAME native_setup_version_${setup_name}_${installer_arch} COMMAND raven --run-process --execution=native --timeout-ms=60000
+                        ${fixture}/setup-version/${setup_name}-x86-x64-AllOS-ENU.exe)
+                    set_tests_properties(native_setup_version_${setup_name}_${installer_arch} PROPERTIES TIMEOUT 120
+                        PASS_REGULAR_EXPRESSION "Native entry returned ${setup_version} " ENVIRONMENT "RAVEN_PREFIX=${fixture}/setup-version-prefix;RAVEN_NO_SNAPSHOT=1")
+                endforeach()
                 # Settings from the registry: a run switches the visual styles off as the control panel does, the next run starts without them.
                 add_custom_command(OUTPUT ${fixture}/settings.exe
                     COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
