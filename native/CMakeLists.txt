@@ -2258,6 +2258,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set(msix_fixture ${appx_fixture}/signed)
                     set(msix_sources ${PROJECT_SOURCE_DIR}/testdata/native_loader)
                     add_custom_command(OUTPUT ${msix_fixture}/app.msix ${msix_fixture}/app-tampered.msix ${msix_fixture}/app-expired.msix
+                        ${msix_fixture}/framework.msix
                         ${msix_fixture}/signer.cer ${msix_fixture}/client.exe ${msix_fixture}/view.exe
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${msix_fixture}
                         COMMAND ${installer_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin

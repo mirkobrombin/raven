@@ -40,6 +40,17 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
   <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
 </Package>
 """
+FRAMEWORK = """<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Identity Name="Raven.MsixFramework" Publisher="{publisher}" Version="2.7.0.0" ProcessorArchitecture="{arch}" />
+  <Properties>
+    <Framework>true</Framework>
+    <DisplayName>Raven MSIX framework</DisplayName><PublisherDisplayName>Raven</PublisherDisplayName><Logo>Store.png</Logo>
+  </Properties>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" /></Dependencies>
+  <Resources><Resource Language="en-us" /></Resources>
+</Package>
+"""
 TYPES = b"""<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="exe" ContentType="application/octet-stream"/>
@@ -143,7 +154,7 @@ def certificate_for(openssl, directory, name, subject, days, usage, *extra):
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def sign(openssl, directory, hashes):
+def sign(openssl, directory, every):
     key = directory / "signer.key"
     certificate = directory / "signer.pem"
     try:
@@ -157,22 +168,24 @@ def sign(openssl, directory, hashes):
         sip = der(0x30, der(2, b"\x01\x01\0\0") + der(4, sip_id) + der(2, b"\0") * 5)
         subject = der(0x30, der(6, bytes.fromhex("2b06010401823702011e")) + sip)
         sha256 = der(0x30, der(6, bytes.fromhex("608648016503040201")) + der(5, b""))
-        indirect = subject + der(0x30, sha256 + der(4, hashes))
-        signed = subprocess.run([openssl, "cms", "-sign", "-binary", "-nodetach", "-outform", "DER", "-md", "sha256",
-                                 "-econtent_type", INDIRECT_DATA, "-signer", certificate, "-inkey", key],
-                                input=indirect, check=True, stdout=subprocess.PIPE).stdout
-        return appx_signature(stamp(signed, openssl, directory), indirect), appx_signature(signed, indirect)
+        signatures = []
+        for hashes in every:
+            indirect = subject + der(0x30, sha256 + der(4, hashes))
+            signed = subprocess.run([openssl, "cms", "-sign", "-binary", "-nodetach", "-outform", "DER", "-md", "sha256",
+                                     "-econtent_type", INDIRECT_DATA, "-signer", certificate, "-inkey", key],
+                                    input=indirect, check=True, stdout=subprocess.PIPE).stdout
+            signatures.append((appx_signature(stamp(signed, openssl, directory), indirect), appx_signature(signed, indirect)))
+        return signatures
     finally:
         for name in ("signer.key", "signer.pem", "tsa.key"):
             (directory / name).unlink(missing_ok=True)
 
 
-def package(executable, view, arch, directory, openssl):
+def contents(entries):
+    # The package's files and the digests its signature covers.
     writer = Writer()
     files = []
-    manifest = MANIFEST.format(publisher=PUBLISHER, arch=arch).encode()
-    for name, payload in (("app.exe", executable), ("view.exe", view), ("Store.png", png(50)), ("Tile.png", png(150)),
-                          ("Small.png", png(44)), ("AppxManifest.xml", manifest)):
+    for name, payload in entries:
         header, sizes = writer.add(name, payload, False)
         files.append((name, payload, header, sizes))
     blocks = block_map(files)
@@ -184,7 +197,19 @@ def package(executable, view, arch, directory, openssl):
     for tag, data in ((b"AXPC", records), (b"AXCD", unsigned[len(records):]), (b"AXCT", TYPES), (b"AXBM", blocks)):
         hashes += tag + hashlib.sha256(data).digest()
     writer.data = bytearray(records)
-    stamped, unstamped = sign(openssl, directory, hashes)
+    return writer, records, files, hashes
+
+
+def package(executable, view, arch, directory, openssl):
+    manifest = MANIFEST.format(publisher=PUBLISHER, arch=arch).encode()
+    writer, records, files, hashes = contents((("app.exe", executable), ("view.exe", view), ("Store.png", png(50)),
+                                               ("Tile.png", png(150)), ("Small.png", png(44)), ("AppxManifest.xml", manifest)))
+    # A framework package, as the Windows App SDK runtime is one: no application, only files other packages use.
+    framework, framework_records, _, framework_hashes = contents(
+        (("Store.png", png(50)), ("AppxManifest.xml", FRAMEWORK.format(publisher=PUBLISHER, arch=arch).encode())))
+    (stamped, unstamped), (framework_signature, _) = sign(openssl, directory, (hashes, framework_hashes))
+    framework.add("AppxSignature.p7x", framework_signature, False)
+    (directory / "framework.msix").write_bytes(framework.finish())
     central = list(writer.central)
     writer.add("AppxSignature.p7x", unstamped, False)
     (directory / "app-expired.msix").write_bytes(writer.finish())

@@ -188,6 +188,10 @@ int raven_entry(void)
 	check = install(manager, L"app.msix", S_OK);
 	if (check)
 		return check;
+	/* A framework package has no application: it installs for the packages that depend on it, as on Windows. */
+	check = install(manager, L"framework.msix", S_OK);
+	if (check)
+		return 70 + check;
 	check = launch(L"shell:AppsFolder\\" FAMILY L"!Missing", FALSE);
 	if (check)
 		return check;
