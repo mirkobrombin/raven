@@ -3956,8 +3956,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		published[3] = second[3];
 		__atomic_store_n(&published[1], second[1], __ATOMIC_RELEASE);
 	});
-	// RAVEN_SAMPLE_GUEST=1 reports every five seconds where the guest spent its running time, by module and 256-byte block.
-	if (std::getenv("RAVEN_SAMPLE_GUEST")) {
+	// RAVEN_SAMPLE_GUEST=1 reports every five seconds where the guest spent its running time, by module and 256-byte block;
+	// a program name in its place samples only that program, so the others keep their pace.
+	if (const char *sample = std::getenv("RAVEN_SAMPLE_GUEST");
+		sample && (std::string_view(sample) == "1" || equal_fold(from_utf8(entry.name), from_utf8(sample)))) {
 		auto samples = std::make_shared<std::map<uint64_t, uint32_t>>();
 		auto reported = std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
 		process.set_guest_sampler(std::chrono::milliseconds(2), [&modules, samples, reported](uint64_t rip) {
