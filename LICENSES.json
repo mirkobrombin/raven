@@ -104,6 +104,7 @@
         "native/guest/raven-deployment/deployment.c",
         "native/guest/raven-deployment/install.c",
         "native/guest/raven-dism/dism.c",
+        "native/guest/raven-dism/dism.h",
         "native/guest/raven-dism/dism.manifest",
         "native/guest/raven-dism/dism.rc",
         "native/guest/raven-dism/fondue.c",

@@ -15,6 +15,7 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <fdi.h>
+#include "dism.h"
 
 /* FDI seeks from the start, the position or the end, as the C library's fseek does. */
 enum { SEEK_SET, SEEK_CUR, SEEK_END };
@@ -25,7 +26,7 @@ enum { SEEK_SET, SEEK_CUR, SEEK_END };
 static HANDLE output, log_file = INVALID_HANDLE_VALUE;
 
 /* What the tool reports goes to its console and, as with Windows, to Logs\DISM\dism.log in the Windows folder. */
-static void say(const WCHAR *text)
+void say(const WCHAR *text)
 {
 	DWORD written;
 	char bytes[1024];
@@ -47,16 +48,16 @@ static void say(const WCHAR *text)
 		WriteFile(log_file, bytes, (DWORD)(length - 1), &written, NULL);
 }
 
-static WCHAR upper(WCHAR c) { return c >= L'a' && c <= L'z' ? (WCHAR)(c - 32) : c; }
+WCHAR upper(WCHAR c) { return c >= L'a' && c <= L'z' ? (WCHAR)(c - 32) : c; }
 
-static BOOL starts_with(const WCHAR *text, const WCHAR *prefix)
+BOOL starts_with(const WCHAR *text, const WCHAR *prefix)
 {
 	while (*prefix && upper(*text) == upper(*prefix))
 		++text, ++prefix;
 	return !*prefix;
 }
 
-static BOOL same(const WCHAR *a, const WCHAR *b)
+BOOL same(const WCHAR *a, const WCHAR *b)
 {
 	return starts_with(a, b) && wcslen(a) == wcslen(b);
 }
@@ -72,7 +73,7 @@ static BOOL is_folder(const WCHAR *path)
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static void join(WCHAR *path, const WCHAR *folder, const WCHAR *name)
+void join(WCHAR *path, const WCHAR *folder, const WCHAR *name)
 {
 	wcscpy(path, folder);
 	if (path[0] && path[wcslen(path) - 1] != L'\\')
@@ -190,7 +191,7 @@ static LONG find_cabinet(const WCHAR *program)
 	return found;
 }
 
-static BOOL unpack(const WCHAR *program, const WCHAR *folder)
+BOOL unpack(const WCHAR *program, const WCHAR *folder)
 {
 	char name[MAX_PATH], path[MAX_PATH];
 	ERF error;
@@ -279,7 +280,7 @@ static DWORD install(const WCHAR *folder, const WCHAR *package, BOOL (*wanted)(c
 }
 
 /* A 64-bit Windows takes the patches of both widths, a 32-bit one those without the 64-bit suffix. */
-static BOOL windows_64;
+BOOL windows_64;
 static BOOL patch_for_width(const WCHAR *name)
 {
 	return windows_64 || !wcsstr(name, L"_64");
