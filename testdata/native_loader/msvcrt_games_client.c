@@ -4,8 +4,8 @@
 
 /* The msvcrt.dll entry points the games of Windows 7 import (Mahjong, Purble Place): the secure wide formats, the length of a wide
    format, the C++ forms of _set_new_mode and _set_new_handler and, for 32-bit programs, _ftol2 and _ftol2_sse. Each is resolved by
-   name and answers as msvcrt does. The exit code names the first check that failed; 100 and up names an export msvcrt.dll does not
-   have. */
+   name and answers as msvcrt does. XInputGetState of XINPUT9_1_0.dll, which they also import, finds no controller. The exit code
+   names the first check that failed; 100 and up names an export msvcrt.dll does not have. */
 
 #ifdef _WIN64
 #define NEW_HANDLER "?_set_new_handler@@YAP6AH_K@ZP6AH_K@Z@Z"
@@ -92,6 +92,21 @@ static int conversions(void)
 }
 #endif
 
+/* No controller is connected: the four player slots answer ERROR_DEVICE_NOT_CONNECTED, and a fifth is a bad argument. */
+static int controllers(void)
+{
+	HMODULE xinput = LoadLibraryA("XINPUT9_1_0.dll");
+	if (!xinput)
+		return 30;
+	DWORD (WINAPI *state)(DWORD, void *) = (void *)GetProcAddress(xinput, "XInputGetState");
+	unsigned char buffer[16];
+	if (!state || state(0, buffer) != ERROR_DEVICE_NOT_CONNECTED || state(3, buffer) != ERROR_DEVICE_NOT_CONNECTED)
+		return 31;
+	if (state(4, buffer) != ERROR_BAD_ARGUMENTS)
+		return 32;
+	return 0;
+}
+
 int raven_entry(void)
 {
 	crt = LoadLibraryA("msvcrt.dll");
@@ -107,5 +122,7 @@ int raven_entry(void)
 	if (!result)
 		result = conversions();
 #endif
+	if (!result)
+		result = controllers();
 	return result;
 }
