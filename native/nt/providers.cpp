@@ -366,6 +366,15 @@ static bool beside_api(std::string_view module, std::string_view name)
 // With a host thread for each guest thread, every other call of a 64-bit provider has a stub of the same kind: the thread's host
 // thread answers it in the thread's block, and the guest stops only when the host thread was not looking or the call needs it stopped.
 // RAVEN_TRAPPED_CALLS=1 keeps those calls on their breakpoints, for comparing the two.
+// What the guest RTL answers for ntdll.dll: the generic AVL tables, critical sections, SRW locks, condition variables, waits on an
+// address, frame unwinding and the growth of code generators' function tables.
+static bool guest_rtl_nt_api(std::string_view name)
+{
+	return name.find("GenericTable") != std::string_view::npos || name.find("CriticalSection") != std::string_view::npos ||
+		name.find("SRWLock") != std::string_view::npos || name.find("ConditionVariable") != std::string_view::npos ||
+		name == "RtlVirtualUnwind" || name == "RtlGrowFunctionTable" || name == "RtlWaitOnAddress" || name.starts_with("RtlWakeAddress");
+}
+
 static bool call_stubs()
 {
 	static const bool enabled = std::getenv("RAVEN_PARALLEL") && threaded_host() && !std::getenv("RAVEN_TRAPPED_CALLS");
@@ -2288,6 +2297,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #endif
 	std::map<uint64_t,std::pair<uint32_t,std::string>> services;
 	std::map<uint32_t, std::string> generated_services;
+	std::deque<std::string> rtl_names;
 	std::vector<std::string_view> nt_names(NativeMemory::nt_exports().begin(),NativeMemory::nt_exports().end());
 	nt_names.insert(nt_names.end(),NativeEnvironment::nt_exports().begin(),NativeEnvironment::nt_exports().end());
 	nt_names.insert(nt_names.end(),NativeObjectAPI::nt_exports().begin(),NativeObjectAPI::nt_exports().end());
@@ -2300,6 +2310,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			"NtWaitForKeyedEvent","RtlRaiseException","RtlRaiseStatus","ZwAllocateVirtualMemory","ZwFreeVirtualMemory",
 			"ZwProtectVirtualMemory","ZwQueryPerformanceCounter","ZwQuerySystemInformation","ZwQueryVirtualMemory"})
 			nt_names.push_back(name);
+		// What the guest RTL answers for ntdll.dll is there from the start, for a library loaded later that imports it (clr.dll).
+		for (const auto &symbol : modules.all().at("raven-rtl.dll")->exports)
+			for (const auto &name : symbol.names)
+				if (symbol.forwarder.empty() && guest_rtl_nt_api(name) && name.starts_with("Rtl"))
+					nt_names.push_back(rtl_names.emplace_back(name));
 	}
 	// Natives that the shared API registry implements.
 	for (const auto name : {"NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
@@ -2341,7 +2356,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		// The unwinding of 64-bit frames, which libraries built with their own exception handling import.
 		"RtlCaptureContext", "RtlLookupFunctionEntry", "RtlPcToFileHeader", "RtlVirtualUnwind", "RtlUnwindEx",
 		// What the .NET runtime imports from ntdll: the function tables of the code it compiles, and the restoring of a context.
-		"VerSetConditionMask", "RtlInstallFunctionTableCallback", "RtlAddFunctionTable", "RtlDeleteFunctionTable", "RtlRestoreContext",
+		"vDbgPrintEx", "vDbgPrintExWithPrefix", "NtYieldExecution", "VerSetConditionMask", "RtlInstallFunctionTableCallback", "RtlAddFunctionTable", "RtlDeleteFunctionTable", "RtlRestoreContext",
 		// What the native layer of WPF imports from ntdll.
 		"DbgPrintEx", "DbgPrompt", "RtlVerifyVersionInfo", "RtlInitializeBitMap", "RtlSetBits", "RtlClearBits", "RtlSetAllBits",
 		"RtlClearAllBits", "RtlAreBitsClear", "RtlAreBitsSet", "RtlFindClearBits", "RtlFindClearBitsAndSet", "RtlNumberOfSetBits",
@@ -2524,7 +2539,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (overlay == modules.all().end() || overlay->second->runtime_api)
 					continue;
 				for (auto &symbol : provider->exports)
-					if (!symbol.names.empty() && (!nt_only || symbol.names.at(0).find("GenericTable") != std::string::npos || symbol.names.at(0).find("CriticalSection") != std::string::npos || symbol.names.at(0).find("SRWLock") != std::string::npos || symbol.names.at(0).find("ConditionVariable") != std::string::npos || symbol.names.at(0) == "RtlVirtualUnwind" || symbol.names.at(0) == "RtlGrowFunctionTable" || symbol.names.at(0) == "RtlWaitOnAddress" || symbol.names.at(0).starts_with("RtlWakeAddress")) && std::any_of(overlay->second->exports.begin(), overlay->second->exports.end(), [&](const auto &candidate) {
+					if (!symbol.names.empty() && (!nt_only || guest_rtl_nt_api(symbol.names.at(0))) && std::any_of(overlay->second->exports.begin(), overlay->second->exports.end(), [&](const auto &candidate) {
 							return candidate.forwarder.empty() && std::find(candidate.names.begin(), candidate.names.end(), symbol.names.at(0)) != candidate.names.end();
 						}))
 						symbol.forwarder = overlay_rule.prefix + symbol.names.at(0);

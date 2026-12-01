@@ -817,6 +817,8 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 	registry.add("SwitchToThread", 0, [&threads](ApiCall &call) { call.ret(threads.yield()); });
+	// STATUS_NO_YIELD_PERFORMED when no other thread was ready to run.
+	registry.add("NtYieldExecution", 0, [&threads](ApiCall &call) { call.ret(threads.yield() ? 0 : 0x40000024); });
 
 	registry.add("CreateThread", 6, [&, handle_of](ApiCall &call) {
 		const uint32_t flags = call.u32(4);

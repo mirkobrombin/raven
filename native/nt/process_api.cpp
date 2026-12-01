@@ -176,6 +176,8 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 	// Debug output goes nowhere; the function is cdecl and variadic, so it takes no counted arguments.
 	registry.add("DbgPrint", 0, [](ApiCall &call) { call.ret(0); });
 	registry.add("DbgPrintEx", 0, [](ApiCall &call) { call.ret(0); });
+	registry.add("vDbgPrintEx", 0, [](ApiCall &call) { call.ret(0); });
+	registry.add("vDbgPrintExWithPrefix", 0, [](ApiCall &call) { call.ret(0); });
 	// No kernel debugger answers a prompt: nothing is read.
 	registry.add("DbgPrompt", 3, [](ApiCall &call) { call.ret(0); });
 	// A library that asks is no longer told when threads start and end, unless it has thread-local storage of its own, as on Windows:
