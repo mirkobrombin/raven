@@ -335,3 +335,83 @@ static ULONGLONG number(const WCHAR *text)
 
 /* A value as the manifest writes it: strings with their variables replaced, numbers in decimal or 0x hexadecimal, string lists as
  * "a","b", and binary data as hexadecimal digits. */
+static LONG set_value(HKEY key, const WCHAR *name, const WCHAR *type, const WCHAR *text)
+{
+	static WCHAR expanded[16384];
+	static BYTE data[32768];
+	DWORD size = 0, kind = REG_NONE;
+	if (!expand(text, expanded, sizeof(expanded) / sizeof(expanded[0])))
+		return ERROR_BAD_FORMAT;
+	if (same(type, L"REG_SZ") || same(type, L"REG_EXPAND_SZ")) {
+		kind = same(type, L"REG_SZ") ? REG_SZ : REG_EXPAND_SZ;
+		size = (DWORD)(wcslen(expanded) + 1) * sizeof(WCHAR);
+		memcpy(data, expanded, size);
+	} else if (same(type, L"REG_DWORD") || same(type, L"REG_QWORD")) {
+		const ULONGLONG value = number(expanded);
+		kind = same(type, L"REG_DWORD") ? REG_DWORD : REG_QWORD;
+		size = kind == REG_DWORD ? 4 : 8;
+		memcpy(data, &value, size);
+	} else if (same(type, L"REG_MULTI_SZ")) {
+		WCHAR *write = (WCHAR *)data, *read = expanded;
+		kind = REG_MULTI_SZ;
+		while ((read = wcschr(read, L'"'))) {
+			const WCHAR *stop = wcschr(++read, L'"');
+			if (!stop)
+				break;
+			while (read < stop)
+				*write++ = *read++;
+			*write++ = 0;
+			++read;
+		}
+		*write++ = 0;
+		size = (DWORD)((BYTE *)write - data);
+	} else if (same(type, L"REG_BINARY")) {
+		const WCHAR *read;
+		kind = REG_BINARY;
+		for (read = expanded; read[0] && read[1] && size < sizeof(data); read += 2) {
+			const WCHAR pair[3] = {read[0], read[1], 0};
+			WCHAR hex[5] = L"0x";
+			wcscat(hex, pair);
+			data[size++] = (BYTE)number(hex);
+		}
+	}
+	return RegSetValueExW(key, name[0] ? name : NULL, 0, kind, data, size);
+}
+
+static DWORD install_registry(const char *text)
+{
+	const char *tag;
+	for (tag = find_tag(text, NULL, "registryKey"); tag; tag = find_tag(tag + 1, NULL, "registryKey")) {
+		static WCHAR path[1024], name[512], type[32], value[16384];
+		static const struct {
+			const WCHAR *name;
+			HKEY root;
+		} roots[] = {{L"HKEY_LOCAL_MACHINE\\", HKEY_LOCAL_MACHINE}, {L"HKEY_CLASSES_ROOT\\", HKEY_CLASSES_ROOT},
+			{L"HKEY_CURRENT_USER\\", HKEY_CURRENT_USER}, {L"HKEY_USERS\\", HKEY_USERS}};
+		const char *end = element_end(tag, "</registryKey>"), *step;
+		size_t index = 0;
+		HKEY key;
+		LONG status;
+		if (!attribute(tag, "keyName", path, 1024))
+			continue;
+		while (index < sizeof(roots) / sizeof(roots[0]) && !starts_with(path, roots[index].name))
+			++index;
+		if (index == sizeof(roots) / sizeof(roots[0]))
+			return ERROR_BAD_PATHNAME;
+		if ((status = RegCreateKeyExW(roots[index].root, path + wcslen(roots[index].name), 0, NULL, 0,
+				 KEY_SET_VALUE | (wow ? KEY_WOW64_32KEY : KEY_WOW64_64KEY), NULL, &key, NULL)))
+			return failed(L"Creating ", path, (DWORD)status);
+		for (step = find_tag(tag + 1, end, "registryValue"); step && !status; step = find_tag(step + 1, end, "registryValue")) {
+			if (!attribute(step, "name", name, 512))
+				name[0] = 0;
+			if (!attribute(step, "value", value, 16384))
+				value[0] = 0;
+			status = attribute(step, "valueType", type, 32) ? set_value(key, name, type, value) : ERROR_BAD_FORMAT;
+		}
+		RegCloseKey(key);
+		if (status)
+			return failed(L"Setting a value of ", path, (DWORD)status);
+	}
+	return 0;
+}
+
