@@ -17,6 +17,7 @@
 #include <shlobj.h>
 #include <servprov.h>
 #include <propsys.h>
+#include "writable_choice.h"
 #include <shellapi.h>
 #include <limits.h>
 #include <string.h>
@@ -431,6 +432,7 @@ typedef struct {
 	void *vtbl;
 	void *custom_vtbl; /* IFileDialogCustomize shares the object */
 	void *window_vtbl; /* IOleWindow shares the object too */
+	void *writable_vtbl; /* and the private interface of writable_choice.h */
 	LONG refs;
 	BOOL save;
 	DialogState state;
@@ -442,6 +444,7 @@ typedef struct {
 static FileDialog *dialog_of(void *self) { return (FileDialog *)self; }
 static FileDialog *dialog_of_custom(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, custom_vtbl)); }
 static FileDialog *dialog_of_window(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, window_vtbl)); }
+static FileDialog *dialog_of_writable(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, writable_vtbl)); }
 
 static HRESULT STDMETHODCALLTYPE fd_query(void *self, REFIID iid, void **out)
 {
@@ -460,6 +463,11 @@ static HRESULT STDMETHODCALLTYPE fd_query(void *self, REFIID iid, void **out)
 	}
 	if (same_iid(iid, &IID_IOleWindow)) {
 		*out = &dialog->window_vtbl;
+		InterlockedIncrement(&dialog->refs);
+		return S_OK;
+	}
+	if (!dialog->save && same_iid(iid, &iid_raven_writable_choice)) {
+		*out = &dialog->writable_vtbl;
 		InterlockedIncrement(&dialog->refs);
 		return S_OK;
 	}
@@ -731,6 +739,13 @@ static HRESULT STDMETHODCALLTYPE ow_help(void *self, BOOL enter) { return E_NOTI
 
 static void *window_vtbl[] = { (void *)ow_query, (void *)ow_add_ref, (void *)ow_release, (void *)ow_window, (void *)ow_help };
 
+static HRESULT STDMETHODCALLTYPE wc_query(void *self, REFIID iid, void **out) { return fd_query(dialog_of_writable(self), iid, out); }
+static ULONG STDMETHODCALLTYPE wc_add_ref(void *self) { return fd_add_ref(dialog_of_writable(self)); }
+static ULONG STDMETHODCALLTYPE wc_release(void *self) { return fd_release(dialog_of_writable(self)); }
+static HRESULT STDMETHODCALLTYPE wc_allow(void *self) { dialog_of_writable(self)->state.writable = TRUE; return S_OK; }
+
+static void *writable_vtbl[] = { (void *)wc_query, (void *)wc_add_ref, (void *)wc_release, (void *)wc_allow };
+
 static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 {
 	FileDialog *dialog = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(FileDialog));
@@ -740,6 +755,7 @@ static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 	dialog->vtbl = save ? save_vtbl : open_vtbl;
 	dialog->custom_vtbl = custom_vtbl;
 	dialog->window_vtbl = window_vtbl;
+	dialog->writable_vtbl = writable_vtbl;
 	dialog->refs = 1;
 	dialog->save = save;
 	dialog->state.save = save;

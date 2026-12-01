@@ -35,6 +35,7 @@ typedef struct {
 	WCHAR results[MAX_RESULTS][MAX_PATH];
 	UINT result_count;
 	BOOL has_result;
+	BOOL writable; /* the files chosen to open are the program's to change too, as a picker of the Windows Runtime gives them */
 	struct { DWORD id; BOOL checked; WCHAR label[64]; } checks[MAX_CHECKS];
 	UINT check_count;
 } DialogState;

@@ -17,6 +17,7 @@
 #include "../raven-winrt/winrt.h"
 #include <shobjidl.h>
 #include <shlobj.h>
+#include "../raven-shell/writable_choice.h"
 
 static const IID iid_open_picker = {0x2ca8278a, 0x12c5, 0x4c5f, {0x89, 0x77, 0x94, 0x54, 0x77, 0x93, 0xc2, 0x41}};
 static const IID iid_open_picker3 = {0xd9a5c5b3, 0xc5dc, 0x5b98, {0xbd, 0x80, 0xa8, 0xd0, 0xca, 0x05, 0x84, 0xd8}};
@@ -457,6 +458,13 @@ static HRESULT run_pick(struct winrt_async *operation, void *context, union winr
 		&iid_file_dialog, (void **)&dialog);
 	if (SUCCEEDED(outcome))
 		outcome = prepare(self, dialog, pick->several);
+	/* A file the open picker gives is the app's to read and write, as on Windows. */
+	IUnknown *writable = NULL;
+	if (SUCCEEDED(outcome) && self->type == OPEN_PICKER &&
+		SUCCEEDED(dialog->lpVtbl->QueryInterface(dialog, &iid_raven_writable_choice, (void **)&writable))) {
+		((HRESULT (STDMETHODCALLTYPE *)(IUnknown *))((void **)writable->lpVtbl)[3])(writable);
+		writable->lpVtbl->Release(writable);
+	}
 	if (SUCCEEDED(outcome)) {
 		outcome = dialog->lpVtbl->Show(dialog, self->window ? self->window : application_window());
 		/* No choice is no file, not an error. */

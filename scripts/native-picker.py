@@ -112,7 +112,7 @@ def main():
             if compositor:
                 compositor.terminate()
     print("a host file picked in the dialog was readable but not writable after Open, also through the event handler, and written after Save As;"
-          " the same through FileOpenPicker and FileSavePicker, and the Documents folder FolderPicker starts in was written into")
+          " the same through FileSavePicker, while FileOpenPicker gave its file to write as well, and the Documents folder FolderPicker starts in was written into")
 
 
 if __name__ == "__main__":
