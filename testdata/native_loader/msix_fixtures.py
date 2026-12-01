@@ -136,10 +136,10 @@ def stamp(cms, openssl, directory):
     return der(0x30, content_type + der(0xa0, signed))
 
 
-def certificate_for(openssl, directory, name, subject, days, usage):
+def certificate_for(openssl, directory, name, subject, days, usage, *extra):
     subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-not_before", days[0], "-not_after", days[1],
                     "-subj", subject, "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature",
-                    "-addext", f"extendedKeyUsage=critical,{usage}", "-keyout", directory / f"{name}.key", "-out", directory / f"{name}.pem"],
+                    "-addext", f"extendedKeyUsage=critical,{usage}", *extra, "-keyout", directory / f"{name}.key", "-out", directory / f"{name}.pem"],
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
@@ -149,7 +149,9 @@ def sign(openssl, directory, hashes):
     try:
         # The signer expired long ago, as Microsoft's short-lived package certificates do; only its timestamp keeps it valid.
         certificate_for(openssl, directory, "signer", "/CN=Raven MSIX Test", ("20200101000000Z", "20200108000000Z"), "codeSigning")
-        certificate_for(openssl, directory, "tsa", "/CN=Raven Test Time Stamping", ("20190101000000Z", "20500101000000Z"), "timeStamping")
+        # Microsoft's application policies, critical as on its package certificates: Windows reads them, OpenSSL does not know them.
+        certificate_for(openssl, directory, "tsa", "/CN=Raven Test Time Stamping", ("20190101000000Z", "20500101000000Z"), "timeStamping",
+                        "-addext", "1.3.6.1.4.1.311.21.10=critical,DER:300c300a06082b06010505070308")
         subprocess.run([openssl, "x509", "-in", certificate, "-outform", "DER", "-out", directory / "signer.cer"], check=True)
         sip_id = uuid.UUID("0ac5df4b-ce07-4de2-b76e-23c839a09fd1").bytes_le
         sip = der(0x30, der(2, b"\x01\x01\0\0") + der(4, sip_id) + der(2, b"\0") * 5)
