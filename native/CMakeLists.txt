@@ -2970,7 +2970,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(raven raven_controls32_components)
             # The 32-bit file dialog's picker and host program ship with the runtime too.
             set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-picker.exe ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-host.exe)
-            foreach(component raven-dwrite.dll raven-d2d1.dll)
+            # dism.exe and fondue.exe too, which a 32-bit program finds in SysWOW64 as on Windows.
+            foreach(component raven-dwrite.dll raven-d2d1.dll dism.exe fondue.exe)
                 if(EXISTS "${RAVEN_CONTROLS32_COMPONENT_DIR}/${component}")
                     add_custom_command(TARGET raven_controls32_components POST_BUILD
                         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RAVEN_CONTROLS32_COMPONENT_DIR}/${component} $<TARGET_FILE_DIR:raven>/x86/${component})
