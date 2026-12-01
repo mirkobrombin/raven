@@ -440,6 +440,16 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("DwmAttachMilContent", 1, [](ApiCall &call) { call.ret(s_ok); });
 	registry.add("DwmDetachMilContent", 1, [](ApiCall &call) { call.ret(s_ok); });
 	registry.add("DwmFlush", 0, [](ApiCall &call) { call.ret(s_ok); });
+	// The colorization color is the accent, 0xAARRGGBB: Windows 11's default blue at the alpha it reports, blended with the frame.
+	registry.add("DwmGetColorizationColor", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint32_t>(call[0], 0xc40078d4U);
+		call.store<uint32_t>(call[1], 0);
+		call.ret(s_ok);
+	});
 	// GdiEntry13 is DdQueryDisplaySettingsUniqueness: a count the display driver raises on each mode change, which the Direct3D 9
 	// runtime compares to notice one. The display here keeps its mode, so the count stays the same.
 	registry.add("GdiEntry13", 0, [](ApiCall &call) { call.ret(1); });
