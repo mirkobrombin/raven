@@ -109,6 +109,7 @@
         "native/guest/raven-dism/dism.rc",
         "native/guest/raven-dism/fondue.c",
         "native/guest/raven-dism/regedit.c",
+        "native/guest/raven-dism/servicing.c",
         "native/guest/raven-dsound/buffer.c",
         "native/guest/raven-dsound/capture.c",
         "native/guest/raven-dsound/device.c",

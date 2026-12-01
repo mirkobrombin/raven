@@ -203,13 +203,16 @@ def main():
     run([triple + "-gcc", "-nostdlib", "-mwindows", f"-Wl,--entry,{'_raven_program_entry@0' if x86 else 'raven_program_entry'},--no-insert-timestamp", *link_extra,
          "-o", output / "control.exe", *control_objects, shell_objects[3], output / "libravenhost.a", "-luser32", "-lgdi32", "-ladvapi32", "-lcomctl32",
          "-lole32", "-luuid", "-lkernel32", "-lgcc"])
-    # dism.exe: the feature servicing tool, as far as turning on the .NET Framework 3.5 from a local package; a console program.
+    # dism.exe: the feature servicing tool, as far as turning on the .NET Framework 3.5 from a local package and adding servicing packages;
+    # a console program.
     dism_support = repo / "native/guest/raven-dism"
-    run([triple + "-gcc", "-c", "-O2", "-Wall", "-fno-builtin", f"-ffile-prefix-map={repo}=raven", dism_support / "dism.c", "-o", objects / "dism.o"])
+    for source in ("dism", "servicing"):
+        run([triple + "-gcc", "-c", "-O2", "-Wall", "-fno-builtin", f"-ffile-prefix-map={repo}=raven", dism_support / f"{source}.c", "-o",
+             objects / f"{source}.o"])
     # As on Windows, the tool asks to run as an administrator, and so do the installers it starts.
     run([triple + "-windres", "-O", "coff", "-I" + str(dism_support), "-i", dism_support / "dism.rc", "-o", objects / "dism_res.o"])
     run([triple + "-gcc", "-nostdlib", "-mconsole", f"-Wl,--entry,{'_raven_program_entry@0' if x86 else 'raven_program_entry'},--no-insert-timestamp", *link_extra,
-         "-o", output / "dism.exe", objects / "dism.o", objects / "dism_res.o", shell_objects[3], "-ladvapi32", "-lkernel32", "-lgcc"])
+         "-o", output / "dism.exe", objects / "dism.o", objects / "servicing.o", objects / "dism_res.o", shell_objects[3], "-ladvapi32", "-lkernel32", "-lgcc"])
     # fondue.exe: Windows Features on Demand, which offers the .NET Framework 3.5 to a program that needs it and has dism.exe install it.
     run([triple + "-gcc", "-c", "-O2", "-Wall", "-fno-builtin", f"-ffile-prefix-map={repo}=raven", dism_support / "fondue.c", "-o", objects / "fondue.o"])
     run([triple + "-gcc", "-nostdlib", "-mwindows", f"-Wl,--entry,{'_raven_program_entry@0' if x86 else 'raven_program_entry'},--no-insert-timestamp", *link_extra,
