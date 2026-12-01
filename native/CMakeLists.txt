@@ -3469,6 +3469,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_folder_import COMMAND raven --run-process --execution=native ${FOLDER_IMPORT_FIXTURES}/client.exe)
             set_tests_properties(native_folder_import PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/folder-import-prefix")
+            # A library loaded after the program started that imports from ntdll.dll what the program does not, as clr.dll does.
+            set(LATE_NTDLL_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/late-ntdll)
+            add_custom_command(OUTPUT ${LATE_NTDLL_FIXTURES}/client.exe ${LATE_NTDLL_FIXTURES}/late-ntdll.dll
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${LATE_NTDLL_FIXTURES}
+                COMMAND ${RAVEN_MINGW64} -shared -nostdlib -O1 -fno-builtin -fno-stack-protector
+                    -Wl,--entry,raven_library_entry,--image-base,0x1f4500000,--no-insert-timestamp
+                    -o ${LATE_NTDLL_FIXTURES}/late-ntdll.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_ntdll_library.c -lntdll
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                    -Wl,--entry,raven_entry,--image-base,0x1f4600000,--no-insert-timestamp
+                    -o ${LATE_NTDLL_FIXTURES}/client.exe ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_ntdll_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_ntdll_library.c
+                    ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_ntdll_client.c VERBATIM)
+            add_custom_target(late_ntdll_fixture ALL DEPENDS ${LATE_NTDLL_FIXTURES}/client.exe)
+            add_test(NAME native_late_ntdll COMMAND raven --run-process --execution=native ${LATE_NTDLL_FIXTURES}/client.exe)
+            set_tests_properties(native_late_ntdll PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/late-ntdll-prefix")
             # Balloons of a tray icon shown as notifications of the Linux desktop, through a gdbus that records its calls.
             set(NOTIFICATION_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/notification.exe)
             add_custom_command(OUTPUT ${NOTIFICATION_CLIENT}
