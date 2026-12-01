@@ -466,7 +466,7 @@ static BOOL on_this_windows(const char *package)
 			if (!attribute(step, "name", name, 256) || !attribute(step, "version", version, 48))
 				continue;
 			/* The parent's build is at most this Windows' 19045: 10.0.19041 is, 10.0.20348 of Windows Server 2022 is not. */
-			if (!starts_with(version, L"10.0.") || wcstol(version + 5, NULL, 10) > 19045)
+			if (!starts_with(version, L"10.0.") || number(version + 5) > 19045)
 				continue;
 			for (index = 0; index < sizeof(parents) / sizeof(parents[0]) && !met; ++index)
 				met = starts_with(name, parents[index]) && (windows_64 || !wcsstr(parents[index], L"WOW64"));
