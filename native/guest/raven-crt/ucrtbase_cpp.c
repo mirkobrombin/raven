@@ -407,6 +407,32 @@ CRT int __stdio_common_vswprintf_s(unsigned long long options, wchar_t *buffer, 
 	return __stdio_common_vswprintf(options, buffer, size, text, locale, arguments);
 }
 
+/* msvcrt's secure wide formats and the length of a wide format: %s is a wide string there, the legacy option (4) of the formatter. */
+CRT int _vsnwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, va_list arguments)
+{
+	return __stdio_common_vsnwprintf_s(4, buffer, size, count, text, NULL, arguments);
+}
+
+CRT int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, ...)
+{
+	va_list arguments;
+	va_start(arguments, text);
+	const int result = _vsnwprintf_s(buffer, size, count, text, arguments);
+	va_end(arguments);
+	return result;
+}
+
+CRT int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *text, ...)
+{
+	va_list arguments;
+	va_start(arguments, text);
+	const int result = __stdio_common_vswprintf_s(4, buffer, size, text, NULL, arguments);
+	va_end(arguments);
+	return result;
+}
+
+CRT int _vscwprintf(const wchar_t *text, va_list arguments) { return text ? __stdio_common_vswprintf(4, NULL, 0, text, NULL, arguments) : -1; }
+
 /* The headers define strtof inline; the export takes it from a name of its own, as strtod does. */
 __asm__(".section .drectve\n\t.ascii \" -export:strtof=raven_strtof\"\n\t.text");
 float raven_strtof(const char *text, char **end) { return (float)raven_strtod(text, end); }
