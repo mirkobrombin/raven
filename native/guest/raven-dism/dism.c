@@ -419,8 +419,9 @@ static DWORD add_package(const WCHAR *package)
 static DWORD dism(WCHAR *line)
 {
 	WCHAR *arguments[32];
-	const WCHAR *feature = NULL, *source = NULL, *package = NULL;
-	BOOL online = FALSE, enable = FALSE, info = FALSE, list = FALSE, add = FALSE;
+	const WCHAR *feature = NULL, *source = NULL, *package = NULL, *dependencies[16];
+	BOOL online = FALSE, enable = FALSE, info = FALSE, list = FALSE, add = FALSE, appx = FALSE;
+	int dependency_count = 0;
 	const int count = split(line, arguments, 32);
 	int index;
 	BOOL wow64 = FALSE;
@@ -438,6 +439,10 @@ static DWORD dism(WCHAR *line)
 			list = TRUE;
 		else if (same(argument, L"/Add-Package"))
 			add = TRUE;
+		else if (same(argument, L"/Add-ProvisionedAppxPackage"))
+			appx = TRUE;
+		else if (starts_with(argument, L"/DependencyPackagePath:") && dependency_count < 16)
+			dependencies[dependency_count++] = argument + 23;
 		else if (starts_with(argument, L"/PackagePath:"))
 			package = argument + 13;
 		else if (starts_with(argument, L"/FeatureName:"))
@@ -447,8 +452,10 @@ static DWORD dism(WCHAR *line)
 	}
 	if (online && add && package)
 		return add_package(package);
+	if (online && appx && package)
+		return add_appx_packages(dependencies, dependency_count, package);
 	if (!online || (!enable && !info && !list)) {
-		say(L"Error: 87\r\n\r\nOnly /Online with /Enable-Feature, /Get-FeatureInfo or /Get-Features is known here.\r\n");
+		say(L"Error: 87\r\n\r\nOnly /Online with /Enable-Feature, /Get-FeatureInfo, /Get-Features, /Add-Package or /Add-ProvisionedAppxPackage is known here.\r\n");
 		return ERROR_INVALID_PARAMETER;
 	}
 	say(L"Image Version: 10.0.19045.0\r\n\r\n");

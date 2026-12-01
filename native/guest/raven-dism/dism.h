@@ -19,5 +19,6 @@ BOOL unpack(const WCHAR *program, const WCHAR *folder);
 
 /* servicing.c: dism /Online /Add-Package with a servicing package, a cabinet as Windows Update ships one. */
 DWORD add_servicing_package(const WCHAR *cabinet);
+DWORD add_appx_packages(const WCHAR *const *dependencies, int count, const WCHAR *package);
 
 #endif

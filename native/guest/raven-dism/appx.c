@@ -79,3 +79,31 @@ static HRESULT add(package_manager *manager, const WCHAR *file)
 	release(info);
 	return result;
 }
+
+DWORD add_appx_packages(const WCHAR *const *dependencies, int count, const WCHAR *package)
+{
+	package_manager *manager = NULL;
+	IInspectable *instance = NULL;
+	IActivationFactory *factory = NULL;
+	HRESULT result = RoInitialize(RO_INIT_MULTITHREADED);
+	if (SUCCEEDED(result) || result == S_FALSE)
+		result = activate(L"Windows.Management.Deployment.PackageManager", &IID_IActivationFactory, (void **)&factory);
+	if (SUCCEEDED(result))
+		result = factory->lpVtbl->ActivateInstance(factory, &instance);
+	if (SUCCEEDED(result))
+		result = IInspectable_QueryInterface(instance, &IID___x_ABI_CWindows_CManagement_CDeployment_CIPackageManager, (void **)&manager);
+	for (int index = 0; SUCCEEDED(result) && index <= count; ++index)
+		result = add(manager, index < count ? dependencies[index] : package);
+	release(manager);
+	release(instance);
+	release(factory);
+	if (SUCCEEDED(result)) {
+		say(L"The operation completed successfully.\r\n");
+		return 0;
+	}
+	WCHAR text[] = L"Error: 0x00000000\r\n\r\nThe package could not be added.\r\n";
+	for (int digit = 0; digit < 8; ++digit)
+		text[9 + digit] = L"0123456789abcdef"[((DWORD)result >> (28 - 4 * digit)) & 15];
+	say(text);
+	return (DWORD)result;
+}
