@@ -113,3 +113,75 @@ static BOOL identity(const char *tag, WCHAR *key)
 	return TRUE;
 }
 
+/* ---- the folders the manifests name, through variables ---- */
+static WCHAR windows_folder[MAX_PATH], system_folder[MAX_PATH], wow_folder[MAX_PATH], programs[MAX_PATH], programs_x86[MAX_PATH],
+	program_data[MAX_PATH];
+/* The component being installed is a 32-bit one on a 64-bit Windows: its system folder, program files and registry are the 32-bit ones. */
+static BOOL wow;
+
+static void find_folders(void)
+{
+	GetWindowsDirectoryW(windows_folder, MAX_PATH);
+	GetSystemDirectoryW(system_folder, MAX_PATH);
+	join(wow_folder, windows_folder, windows_64 ? L"SysWOW64" : L"System32");
+	if (!GetEnvironmentVariableW(L"ProgramW6432", programs, MAX_PATH) && !GetEnvironmentVariableW(L"ProgramFiles", programs, MAX_PATH))
+		join(programs, L"C:", L"Program Files");
+	if (!GetEnvironmentVariableW(L"ProgramFiles(x86)", programs_x86, MAX_PATH))
+		wcscpy(programs_x86, programs);
+	if (!GetEnvironmentVariableW(L"ProgramData", program_data, MAX_PATH))
+		join(program_data, L"C:", L"ProgramData");
+}
+
+/* `text` with its $(runtime.*) variables replaced; FALSE when it names one that is not known here. $(assembly.empty) is nothing: values
+ * write "$$(assembly.empty)(Registry:...)" for MSBuild's own "$(Registry:...)". */
+static BOOL expand(const WCHAR *text, WCHAR *out, size_t capacity)
+{
+	static const struct {
+		const WCHAR *name, *below;
+		int base;
+	} variables[] = {{L"runtime.windows", L"", 0}, {L"runtime.system32", L"", 1}, {L"runtime.inf", L"\\INF", 0}, {L"runtime.wbem", L"\\wbem", 1},
+		{L"runtime.drivers", L"\\drivers", 1}, {L"runtime.fonts", L"\\Fonts", 0}, {L"runtime.help", L"\\Help", 0},
+		{L"runtime.programFiles", L"", 2}, {L"runtime.programFilesX86", L"", 3}, {L"runtime.commonFiles", L"\\Common Files", 2},
+		{L"runtime.programData", L"", 4}, {L"runtime.systemRoot", L"", 0}, {L"assembly.empty", L"", 5}};
+	size_t used = 0;
+	out[0] = 0;
+	while (*text) {
+		const WCHAR *close = starts_with(text, L"$(") ? wcschr(text, L')') : NULL;
+		const WCHAR *bases[] = {windows_folder, wow ? wow_folder : system_folder, wow ? programs_x86 : programs, programs_x86, program_data, L""};
+		size_t index, length;
+		if (!close) {
+			if (used + 1 >= capacity)
+				return FALSE;
+			out[used++] = *text++;
+			out[used] = 0;
+			continue;
+		}
+		for (index = 0; index < sizeof(variables) / sizeof(variables[0]); ++index)
+			if (wcslen(variables[index].name) == (size_t)(close - text - 2) && starts_with(text + 2, variables[index].name))
+				break;
+		if (index == sizeof(variables) / sizeof(variables[0]))
+			return FALSE;
+		length = wcslen(bases[variables[index].base]) + wcslen(variables[index].below);
+		if (used + length + 1 >= capacity)
+			return FALSE;
+		wcscat(out, bases[variables[index].base]);
+		wcscat(out, variables[index].below);
+		used += length;
+		text = close + 1;
+	}
+	return TRUE;
+}
+
+/* Makes the folders above a path. */
+static void make_folders(const WCHAR *path)
+{
+	WCHAR folder[MAX_PATH];
+	size_t at;
+	for (at = 3; path[at] && at < MAX_PATH - 1; ++at)
+		if (path[at] == L'\\') {
+			memcpy(folder, path, at * sizeof(WCHAR));
+			folder[at] = 0;
+			CreateDirectoryW(folder, NULL);
+		}
+}
+
