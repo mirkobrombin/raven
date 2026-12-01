@@ -61,3 +61,55 @@ static const char *element_end(const char *tag, const char *closing)
 }
 
 /* The value of the attribute `name` of the tag at `tag`, as UTF-16 with its entities decoded; FALSE when the tag has none. */
+static BOOL attribute(const char *tag, const char *name, WCHAR *value, int capacity)
+{
+	static const struct {
+		const WCHAR *text;
+		WCHAR character;
+	} entities[] = {{L"&amp;", L'&'}, {L"&quot;", L'"'}, {L"&lt;", L'<'}, {L"&gt;", L'>'}, {L"&apos;", L'\''}};
+	const size_t length = strlen(name);
+	const char *at;
+	for (at = tag + 1; *at && *at != '>'; ++at) {
+		const char *start = at + length + 2, *stop = start;
+		WCHAR *read, *write;
+		int count;
+		if (!is_space(at[-1]) || !begins(at, name) || at[length] != '=' || at[length + 1] != '"')
+			continue;
+		while (*stop && *stop != '"')
+			++stop;
+		count = MultiByteToWideChar(CP_UTF8, 0, start, (int)(stop - start), value, capacity - 1);
+		value[count > 0 ? count : 0] = 0;
+		for (read = write = value; *read; ++write) {
+			size_t index = 0;
+			while (*read == L'&' && index < sizeof(entities) / sizeof(entities[0]) && !starts_with(read, entities[index].text))
+				++index;
+			if (*read == L'&' && index < sizeof(entities) / sizeof(entities[0])) {
+				*write = entities[index].character;
+				read += wcslen(entities[index].text);
+			} else
+				*write = *read++;
+		}
+		*write = 0;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* A component's or package's identity as the index keeps it: name, architecture and version, in capitals. */
+static BOOL identity(const char *tag, WCHAR *key)
+{
+	WCHAR part[256];
+	WCHAR *at;
+	if (!tag || !attribute(tag, "name", key, 256) || !attribute(tag, "processorArchitecture", part, 256))
+		return FALSE;
+	wcscat(key, L"|");
+	wcscat(key, part);
+	if (!attribute(tag, "version", part, 256))
+		return FALSE;
+	wcscat(key, L"|");
+	wcscat(key, part);
+	for (at = key; *at; ++at)
+		*at = *at >= L'a' && *at <= L'z' ? (WCHAR)(*at - 32) : *at;
+	return TRUE;
+}
+
