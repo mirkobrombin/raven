@@ -1300,6 +1300,7 @@
 {"SubmitThreadpoolWork", 1},
 {"SubtractRect", 3},
 {"SuspendThread", 1},
+{"SwitchToThisWindow", 2},
 {"SwitchToThread", 0},
 {"SysAllocString", 1},
 {"SysAllocStringByteLen", 2},

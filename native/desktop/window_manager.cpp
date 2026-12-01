@@ -714,6 +714,16 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		set_focus(objects.window_root(call[0]));
 		call.ret(1);
 	});
+	// The switch Alt+Tab makes: a minimized window comes back, then its top-level window takes the foreground. It returns nothing.
+	registry.add("SwitchToThisWindow", 2, [this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		if (window) {
+			if (window->style & ws_minimize)
+				show_window(call[0], 9);
+			set_focus(objects.window_root(call[0]));
+		}
+		call.ret(0);
+	});
 	registry.add("GetLastActivePopup", 1, [](ApiCall &call) { call.ret(call[0]); });
 	registry.add("SetActiveWindow", 1, [this](ApiCall &call) {
 		if (!std::as_const(objects).window(call[0])) {
