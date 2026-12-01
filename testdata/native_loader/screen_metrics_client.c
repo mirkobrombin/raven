@@ -112,6 +112,10 @@ int raven_entry(void)
 	HWND window = CreateWindowExA(0, "ScreenMetrics", "Screen metrics", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
 		0, 0, 160, 120, NULL, NULL, NULL, NULL);
 	if (!window) return 12;
+	/* The accent color, 0xAARRGGBB with its alpha, as Notepad++ asks for it. */
+	DWORD accent = 0;
+	BOOL opaque = 2;
+	if (DwmGetColorizationColor(&accent, &opaque) != S_OK || !(accent >> 24) || opaque > 1) return 33;
 	/* DWMWA_USE_IMMERSIVE_DARK_MODE: the script looks for a dark caption. */
 	if (dark) {
 		const BOOL on = TRUE;
