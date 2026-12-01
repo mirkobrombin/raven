@@ -26,8 +26,10 @@ def component(name, arch, body):
 def framework(arch, folder, values):
     link = ('<link destination="$(runtime.windows)\\Microsoft.NET\\assembly\\GAC_MSIL\\Raven.Cbs\\v4.0_1.0.0.0__b03f5f7f11d50a3a\\'
             'Raven.Cbs.dll" />' if arch == "amd64" else "")
+    cached = ('<file name="Raven.Cbs.Native.dll" destinationPath="$(runtime.windows)\\Microsoft.NET\\Framework64\\v4.0.30319\\" '
+              'importPath="$(build.nttree)\\"><gac clrarch="amd64" clrversion="4.0" managedversion="4.0.0.0" /></file>\n' if arch == "amd64" else "")
     return component("Raven-Cbs", arch, f'<file name="Raven.Cbs.dll" destinationPath="$(runtime.windows)\\Microsoft.NET\\{folder}\\v4.0.30319\\" '
-                     f'sourceName="Raven.Cbs.dll" importPath="$(build.nttree)\\">{link}<gac clrarch="msil" fileCopy="false" /></file>\n'
+                     f'sourceName="Raven.Cbs.dll.txt" importPath="$(build.nttree)\\">{link}<gac clrarch="msil" fileCopy="false" /></file>\n{cached}'
                      f'<registryKeys><registryKey keyName="HKEY_LOCAL_MACHINE\\SOFTWARE\\Raven\\Cbs">{values}</registryKey>\n'
                      '<registryKey keyName="HKEY_CLASSES_ROOT\\Raven.Cbs"><registryValue name="" value="Raven &amp; CBS" valueType="REG_SZ" />'
                      '</registryKey></registryKeys>\n')
@@ -38,7 +40,8 @@ VALUES = ('<registryValue name="Path" value="$(runtime.windows)\\Microsoft.NET\\
           '<registryValue name="Flags" valueType="REG_DWORD" value="0x00000010" />'
           '<registryValue name="Names" valueType="REG_MULTI_SZ" value="&quot;a b&quot;,&quot;&quot;,&quot;c&quot;" />'
           '<registryValue name="Types" valueType="REG_BINARY" value="0102FF" />'
-          '<registryValue name="Home" valueType="REG_EXPAND_SZ" value="%SystemRoot%\\Raven" />')
+          '<registryValue name="Home" valueType="REG_EXPAND_SZ" value="%SystemRoot%\\Raven" />'
+          '<registryValue name="Tools" value="$$(assembly.empty)(Registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Raven@Folder)" valueType="REG_SZ" />')
 DEPLOYMENT = ('<deployment />' + "".join(
     f'<dependency discoverable="false"><dependentAssembly dependencyType="install"><assemblyIdentity name="Raven-Cbs" {NETFX} '
     f'processorArchitecture="{arch}" /></dependentAssembly></dependency>\n' for arch in ("amd64", "x86")))
@@ -82,6 +85,7 @@ def main(output):
         (stems["Raven-Cbs", "x86"] + ".manifest", framework("x86", "Framework", '<registryValue name="Wow" value="1" valueType="REG_DWORD" />')),
         (stems["Raven-Cbs-Server"] + ".manifest", component("Raven-Cbs-Server", "amd64", SERVER)),
         (stems["Raven-Cbs", "amd64"] + "/Raven.Cbs.dll", b"raven cbs 64"),
+        (stems["Raven-Cbs", "amd64"] + "/Raven.Cbs.Native.dll", b"raven cbs native"),
         (stems["Raven-Cbs", "x86"] + "/Raven.Cbs.dll", b"raven cbs 32"),
         (stems["Raven-Cbs-Server"] + "/server.txt", b"server only"),
     ]

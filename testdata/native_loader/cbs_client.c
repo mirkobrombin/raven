@@ -60,6 +60,10 @@ int raven_entry(void)
 	wsprintfW(path, L"%s\\Microsoft.NET\\assembly\\GAC_MSIL\\Raven.Cbs\\v4.0_1.0.0.0__b03f5f7f11d50a3a\\Raven.Cbs.dll", windows);
 	if (!file_holds(path, "raven cbs 64"))
 		return 4;
+	/* An assembly the 64-bit global assembly cache keeps a copy of. */
+	wsprintfW(path, L"%s\\Microsoft.NET\\assembly\\GAC_64\\Raven.Cbs.Native\\v4.0_4.0.0.0__b03f5f7f11d50a3a\\Raven.Cbs.Native.dll", windows);
+	if (!file_holds(path, "raven cbs native"))
+		return 13;
 	wsprintfW(path, L"%s\\Microsoft.NET\\Framework\\v4.0.30319\\Raven.Cbs.dll", windows);
 	if (!file_holds(path, "raven cbs 32"))
 		return 5;
@@ -78,6 +82,10 @@ int raven_entry(void)
 		!value(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, key, L"Types", REG_BINARY, "\x01\x02\xff", 3) ||
 		!value(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, key, L"Home", REG_EXPAND_SZ, L"%SystemRoot%\\Raven", 19 * sizeof(WCHAR)))
 		return 9;
+	/* "$$(assembly.empty)(...)" is MSBuild's own "$(...)". */
+	const WCHAR tools[] = L"$(Registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Raven@Folder)";
+	if (!value(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, key, L"Tools", REG_SZ, tools, sizeof tools))
+		return 14;
 	if (!value(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, key, L"Wow", REG_DWORD, &wow, 4) ||
 		value(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, key, L"Wow", REG_DWORD, &wow, 4))
 		return 10;
