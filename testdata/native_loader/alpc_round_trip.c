@@ -131,6 +131,11 @@ static DWORD WINAPI client(void *argument)
 	if (send_receive(port, 0x20000, &request.header, NULL, &message.header, &capacity, NULL, &limit) ||
 		message.header.data_length != sizeof(ULONG) || message.value != 425)
 		return 12;
+	request.value = 922;
+	capacity = sizeof message;
+	if (send_receive(port, 0x20000, &request.header, NULL, &message.header, &capacity, NULL, &limit) ||
+		message.header.data_length != sizeof(ULONG) || message.value != 426)
+		return 39;
 	request.value = 123;
 	capacity = sizeof message;
 	limit.QuadPart = -10000000;
@@ -275,6 +280,12 @@ int raven_entry(void)
 		return 9;
 	if (tracking && impersonate(peer, &message.header, impersonation_level) >= 0)
 		return 37;
+	// A server may answer by releasing the request with its reply in it (ALPC_MSGFLG_RELEASE_MESSAGE alone), as CoreMessaging does.
+	if (receive(listener, &message, -30000000) || message.value != 922 || !(message.header.type & 0x2000))
+		return 40;
+	message.value = 426;
+	if (send_receive(listener, 0x10000, &message.header, NULL, NULL, NULL, NULL, NULL))
+		return 41;
 	struct message timed_out;
 	if (receive(listener, &timed_out, -30000000) || (timed_out.header.type & 0xfff) != 1 || timed_out.value != 123 ||
 		receive(listener, &message, -30000000) || (message.header.type & 0xfff) != 3 || message.value != 456)
