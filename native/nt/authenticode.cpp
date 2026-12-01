@@ -540,6 +540,57 @@ X509_STORE *trust_anchors()
 	return store;
 }
 
+std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer)
+{
+	const STACK_OF(X509_ATTRIBUTE) *attributes = signer ? PKCS7_get_attributes(signer) : nullptr;
+	for (int index = 0; index < sk_X509_ATTRIBUTE_num(attributes); ++index) {
+		X509_ATTRIBUTE *attribute = sk_X509_ATTRIBUTE_value(attributes, index);
+		char name[64] = {};
+		OBJ_obj2txt(name, sizeof(name), X509_ATTRIBUTE_get0_object(attribute), 1);
+		const ASN1_TYPE *token = X509_ATTRIBUTE_get0_type(attribute, 0);
+		if (std::strcmp(name, "1.3.6.1.4.1.311.3.3.1") != 0 || !token || token->type != V_ASN1_SEQUENCE)
+			continue;
+		const unsigned char *at = ASN1_STRING_get0_data(token->value.sequence);
+		std::unique_ptr<CMS_ContentInfo, decltype(&CMS_ContentInfo_free)> cms(
+			d2i_CMS_ContentInfo(nullptr, &at, ASN1_STRING_length(token->value.sequence)), CMS_ContentInfo_free);
+		std::unique_ptr<BIO, decltype(&BIO_free)> content(BIO_new(BIO_s_mem()), BIO_free);
+		// The authority's signature over the token first; its certificate is judged below, for time stamping.
+		if (!cms || !content || OBJ_obj2nid(CMS_get0_eContentType(cms.get())) != NID_id_smime_ct_TSTInfo ||
+			CMS_verify(cms.get(), nullptr, nullptr, nullptr, content.get(), CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY) != 1)
+			return std::nullopt;
+		const unsigned char *info_at = nullptr;
+		const long info_size = BIO_get_mem_data(content.get(), &info_at);
+		std::unique_ptr<TS_TST_INFO, decltype(&TS_TST_INFO_free)> info(d2i_TS_TST_INFO(nullptr, &info_at, info_size), TS_TST_INFO_free);
+		std::tm parts{};
+		if (!info || !ASN1_TIME_to_tm(TS_TST_INFO_get_time(info.get()), &parts))
+			return std::nullopt;
+		time_t when = timegm(&parts);
+		// The token must stamp this signature: the digest it names of the signature's value.
+		TS_MSG_IMPRINT *imprint = TS_TST_INFO_get_msg_imprint(info.get());
+		const EVP_MD *digest = EVP_get_digestbyobj(TS_MSG_IMPRINT_get_algo(imprint)->algorithm);
+		const ASN1_OCTET_STRING *expected = TS_MSG_IMPRINT_get_msg(imprint);
+		unsigned char hash[EVP_MAX_MD_SIZE];
+		unsigned int size = 0;
+		if (!digest || !EVP_Digest(signer->enc_digest->data, size_t(signer->enc_digest->length), hash, &size, digest, nullptr) ||
+			int(size) != ASN1_STRING_length(expected) || std::memcmp(hash, ASN1_STRING_get0_data(expected), size))
+			return std::nullopt;
+		STACK_OF(X509) *signers = CMS_get0_signers(cms.get());
+		X509 *authority = signers && sk_X509_num(signers) == 1 ? sk_X509_value(signers, 0) : nullptr;
+		sk_X509_free(signers);
+		STACK_OF(X509) *certificates = CMS_get1_certs(cms.get());
+		std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> chain(X509_STORE_CTX_new(), X509_STORE_CTX_free);
+		bool trusted = authority && chain && X509_STORE_CTX_init(chain.get(), trust_anchors(), authority, certificates) == 1 &&
+			X509_STORE_CTX_set_purpose(chain.get(), X509_PURPOSE_TIMESTAMP_SIGN) == 1;
+		if (trusted) {
+			X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(chain.get()), when);
+			trusted = X509_verify_cert(chain.get()) == 1;
+		}
+		sk_X509_pop_free(certificates, X509_free);
+		return trusted ? std::optional<time_t>(when) : std::nullopt;
+	}
+	return std::nullopt;
+}
+
 namespace {
 
 std::optional<Signed> signed_content(std::span<const uint8_t> file)

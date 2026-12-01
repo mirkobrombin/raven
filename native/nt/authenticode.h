@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
+#include <optional>
 #include <span>
 #include <vector>
 
 #ifdef RAVEN_OPENSSL
+#include <openssl/pkcs7.h>
 #include <openssl/x509.h>
 #endif
 
@@ -31,6 +34,9 @@ std::vector<uint8_t> subject_digest(std::span<const uint8_t> file, bool sha256);
 // The trust anchors: the host's certificate bundle and the code signing roots beside the runtime, which every Windows installation
 // carries in its root store.
 X509_STORE *trust_anchors();
+// The time an RFC 3161 timestamp token gives a signature, only when a time-stamping authority that leads to a trust anchor signed the
+// token over this signature's own value; none otherwise.
+std::optional<time_t> verified_timestamp(PKCS7_SIGNER_INFO *signer);
 #endif
 
 }

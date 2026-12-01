@@ -497,7 +497,9 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 	const auto *name = X509_get_subject_name(signer);
 	if (publisher != from_utf8(name_text(name, 3 | 0x02000000)) && publisher != from_utf8(name_text(name, 3)))
 		return publisher_mismatch;
-	if (X509_cmp_current_time(X509_get0_notBefore(signer)) != -1 || X509_cmp_current_time(X509_get0_notAfter(signer)) != 1)
+	// The signer is judged on the day its timestamp proves, as Windows judges a package signed with one; without it, today.
+	time_t when = verified_timestamp(sk_PKCS7_SIGNER_INFO_value(PKCS7_get_signer_info(signature.get()), 0)).value_or(std::time(nullptr));
+	if (X509_cmp_time(X509_get0_notBefore(signer), &when) != -1 || X509_cmp_time(X509_get0_notAfter(signer), &when) != 1)
 		return expired;
 
 	// A developer can trust an exact signing certificate in this prefix. Guest drives do not contain this store.
@@ -522,6 +524,7 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 	if (!roots || !context || X509_STORE_CTX_init(context.get(), roots, signer, signature->d.sign->cert) != 1)
 		return untrusted;
 	X509_STORE_CTX_set_purpose(context.get(), X509_PURPOSE_ANY);
+	X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(context.get()), when);
 	return X509_verify_cert(context.get()) == 1 ? 0 : untrusted;
 }
 
