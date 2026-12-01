@@ -86,5 +86,11 @@ int raven_entry(void)
 	if (GetForegroundWindow()!=other) return 11;
 	PostThreadMessageW(id,WM_QUIT,0,0);
 	WaitForSingleObject(thread,5000);
+	// Alt+Tab's switch brings a minimized window back and gives it the foreground.
+	ShowWindow(owner,SW_MINIMIZE);
+	pump();
+	SwitchToThisWindow(owner,TRUE);
+	pump();
+	if (IsIconic(owner) || GetForegroundWindow()!=owner) return 12;
 	return 0;
 }
