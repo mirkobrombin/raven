@@ -3,8 +3,9 @@
 #include <stdarg.h>
 
 /* The msvcrt.dll entry points the games of Windows 7 import (Mahjong, Purble Place): the secure wide formats, the length of a wide
-   format and the C++ forms of _set_new_mode and _set_new_handler. Each is resolved by name and answers as msvcrt does. The exit
-   code names the first check that failed; 100 and up names an export msvcrt.dll does not have. */
+   format, the C++ forms of _set_new_mode and _set_new_handler and, for 32-bit programs, _ftol2 and _ftol2_sse. Each is resolved by
+   name and answers as msvcrt does. The exit code names the first check that failed; 100 and up names an export msvcrt.dll does not
+   have. */
 
 #ifdef _WIN64
 #define NEW_HANDLER "?_set_new_handler@@YAP6AH_K@ZP6AH_K@Z@Z"
@@ -14,6 +15,9 @@
 
 static const char *const names[] = {
 	"_vsnwprintf_s", "_snwprintf_s", "swprintf_s", "_vscwprintf", "?_set_new_mode@@YAHH@Z", NEW_HANDLER,
+#ifndef _WIN64
+	"_ftol2", "_ftol2_sse",
+#endif
 };
 
 static HMODULE crt;
@@ -68,6 +72,26 @@ static int allocation(void)
 	return 0;
 }
 
+#ifndef _WIN64
+/* _ftol2 and _ftol2_sse take the value on the floating point stack and leave it truncated towards zero in edx:eax. */
+static long long truncate(const char *name, double value)
+{
+	long long result;
+	void *function = (void *)find(name);
+	__asm__ volatile("fldl %1\n\tcall *%2" : "=A"(result) : "m"(value), "r"(function) : "ecx", "memory", "st");
+	return result;
+}
+
+static int conversions(void)
+{
+	if (truncate("_ftol2", 2.75) != 2 || truncate("_ftol2", -2.75) != -2 || truncate("_ftol2", 5e9) != 5000000000LL)
+		return 20;
+	if (truncate("_ftol2_sse", 7.9) != 7 || truncate("_ftol2_sse", -7.9) != -7)
+		return 21;
+	return 0;
+}
+#endif
+
 int raven_entry(void)
 {
 	crt = LoadLibraryA("msvcrt.dll");
@@ -79,5 +103,9 @@ int raven_entry(void)
 	int result = formats();
 	if (!result)
 		result = allocation();
+#ifndef _WIN64
+	if (!result)
+		result = conversions();
+#endif
 	return result;
 }
