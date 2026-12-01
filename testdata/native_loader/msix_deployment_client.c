@@ -181,6 +181,10 @@ int raven_entry(void)
 	check = launch(L"shell:AppsFolder\\" FAMILY L"!Main", FALSE);
 	if (check)
 		return check;
+	/* Its signer has expired: only app.msix carries the timestamp that keeps the signature valid, as on Windows. */
+	check = install(manager, L"app-expired.msix", CERT_E_EXPIRED);
+	if (check)
+		return 60 + check;
 	check = install(manager, L"app.msix", S_OK);
 	if (check)
 		return check;

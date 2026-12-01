@@ -104,14 +104,52 @@ def appx_signature(cms, indirect):
     return b"PKCX" + der(0x30, der(6, content_type) + der(0xa0, der(0x30, signed)))
 
 
+def take(data):
+    tag = data[0]
+    _, rest = split_der(data, tag)
+    return data[:len(data) - len(rest)], rest
+
+
+def stamp(cms, openssl, directory):
+    # The signature as SignTool /tr leaves it: an RFC 3161 token from the test authority, stamped on a day the signer was valid.
+    outer, _ = split_der(cms, 0x30)
+    content_type, outer = take(outer)
+    signed, _ = split_der(split_der(outer, 0xa0)[0], 0x30)
+    fields = []
+    while signed:
+        field, signed = take(signed)
+        fields.append(field)
+    signer, _ = split_der(split_der(fields.pop(), 0x31)[0], 0x30)
+    parts = []
+    while signer:
+        part, signer = take(signer)
+        parts.append(part)
+    sha256 = der(0x30, der(6, bytes.fromhex("608648016503040201")) + der(5, b""))
+    imprint = der(0x30, sha256 + der(4, hashlib.sha256(split_der(parts[-1], 4)[0]).digest()))
+    info = der(0x30, der(2, b"\1") + der(6, b"\x2a\3\4\1") + imprint + der(2, b"\1") + der(0x18, b"20200103000000Z"))
+    token = subprocess.run([openssl, "cms", "-sign", "-binary", "-nodetach", "-cades", "-outform", "DER", "-md", "sha256",
+                            "-econtent_type", "1.2.840.113549.1.9.16.1.4", "-signer", directory / "tsa.pem",
+                            "-inkey", directory / "tsa.key"], input=info, check=True, stdout=subprocess.PIPE).stdout
+    attribute = der(0x30, der(6, bytes.fromhex("2b060104018237030301")) + der(0x31, token))
+    signer = der(0x30, b"".join(parts) + der(0xa1, attribute))
+    signed = der(0x30, b"".join(fields) + der(0x31, signer))
+    return der(0x30, content_type + der(0xa0, signed))
+
+
+def certificate_for(openssl, directory, name, subject, days, usage):
+    subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-not_before", days[0], "-not_after", days[1],
+                    "-subj", subject, "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature",
+                    "-addext", f"extendedKeyUsage=critical,{usage}", "-keyout", directory / f"{name}.key", "-out", directory / f"{name}.pem"],
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
 def sign(openssl, directory, hashes):
     key = directory / "signer.key"
     certificate = directory / "signer.pem"
     try:
-        subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "7",
-                        "-subj", "/CN=Raven MSIX Test", "-addext", "basicConstraints=critical,CA:FALSE",
-                        "-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=codeSigning",
-                        "-keyout", key, "-out", certificate], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # The signer expired long ago, as Microsoft's short-lived package certificates do; only its timestamp keeps it valid.
+        certificate_for(openssl, directory, "signer", "/CN=Raven MSIX Test", ("20200101000000Z", "20200108000000Z"), "codeSigning")
+        certificate_for(openssl, directory, "tsa", "/CN=Raven Test Time Stamping", ("20190101000000Z", "20500101000000Z"), "timeStamping")
         subprocess.run([openssl, "x509", "-in", certificate, "-outform", "DER", "-out", directory / "signer.cer"], check=True)
         sip_id = uuid.UUID("0ac5df4b-ce07-4de2-b76e-23c839a09fd1").bytes_le
         sip = der(0x30, der(2, b"\x01\x01\0\0") + der(4, sip_id) + der(2, b"\0") * 5)
@@ -121,10 +159,10 @@ def sign(openssl, directory, hashes):
         signed = subprocess.run([openssl, "cms", "-sign", "-binary", "-nodetach", "-outform", "DER", "-md", "sha256",
                                  "-econtent_type", INDIRECT_DATA, "-signer", certificate, "-inkey", key],
                                 input=indirect, check=True, stdout=subprocess.PIPE).stdout
-        return appx_signature(signed, indirect)
+        return appx_signature(stamp(signed, openssl, directory), indirect), appx_signature(signed, indirect)
     finally:
-        key.unlink(missing_ok=True)
-        certificate.unlink(missing_ok=True)
+        for name in ("signer.key", "signer.pem", "tsa.key"):
+            (directory / name).unlink(missing_ok=True)
 
 
 def package(executable, view, arch, directory, openssl):
@@ -144,7 +182,12 @@ def package(executable, view, arch, directory, openssl):
     for tag, data in ((b"AXPC", records), (b"AXCD", unsigned[len(records):]), (b"AXCT", TYPES), (b"AXBM", blocks)):
         hashes += tag + hashlib.sha256(data).digest()
     writer.data = bytearray(records)
-    writer.add("AppxSignature.p7x", sign(openssl, directory, hashes), False)
+    stamped, unstamped = sign(openssl, directory, hashes)
+    central = list(writer.central)
+    writer.add("AppxSignature.p7x", unstamped, False)
+    (directory / "app-expired.msix").write_bytes(writer.finish())
+    writer.data, writer.central = bytearray(records), central
+    writer.add("AppxSignature.p7x", stamped, False)
     signed = writer.finish()
     (directory / "app.msix").write_bytes(signed)
     tampered = bytearray(signed)
@@ -154,7 +197,7 @@ def package(executable, view, arch, directory, openssl):
 
 def run_test(raven, client, directory):
     with tempfile.TemporaryDirectory(prefix="prefix-", dir=directory) as prefix:
-        env = dict(os.environ, RAVEN_PREFIX=prefix)
+        env = dict(os.environ, RAVEN_PREFIX=prefix, SSL_CERT_FILE=str(directory / "tsa.pem"))
         command = [raven, "--run-process", "--execution=native", "--stdio=inherit", "--timeout-ms=40000", client]
         for trusted in (False, True):
             if trusted:
