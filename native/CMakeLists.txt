@@ -7266,6 +7266,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(ntdll_crt_fixture${width} ALL DEPENDS ${ntdll_crt_client})
                     add_test(NAME native_ntdll_crt_x${width} COMMAND raven --run-process --execution=native ${ntdll_crt_client})
                     set_tests_properties(native_ntdll_crt_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(thread_start_order_client ${CMAKE_CURRENT_BINARY_DIR}/thread-start-order${width}.exe)
+                    add_custom_command(OUTPUT ${thread_start_order_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${thread_start_order_client} ${LOADER_SOURCES}/thread_start_order_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/thread_start_order_client.c VERBATIM)
+                    add_custom_target(thread_start_order_fixture${width} ALL DEPENDS ${thread_start_order_client})
+                    add_test(NAME native_thread_start_order_x${width} COMMAND raven --run-process --execution=native ${thread_start_order_client})
+                    set_tests_properties(native_thread_start_order_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(ninput_client ${CMAKE_CURRENT_BINARY_DIR}/ninput${width}.exe)
                     add_custom_command(OUTPUT ${ninput_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
