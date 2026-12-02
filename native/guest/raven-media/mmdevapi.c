@@ -607,6 +607,7 @@ struct block {
 struct stream {
 	IAudioClient3 client;
 	IAudioRenderClient render;
+	IAudioCaptureClient capture;
 	IAudioClock clock;
 	IAudioStreamVolume volume;
 	LONG references;
@@ -623,7 +624,18 @@ struct stream {
 	float channel_levels[8];
 	HANDLE event, wave_event, worker;
 	HWAVEOUT wave;
+	/* A stream of the microphone: its wave input, the packets of one period it records into, in the order they fill, the one the
+	 * program holds from head, and the frames the program released. */
+	BOOL input;
+	HWAVEIN wave_in;
+	WAVEHDR *packets;
+	UINT32 packet_count, packet_frames, head;
+	UINT64 released;
 };
+
+static HRESULT capture_open(struct stream *self);
+static void capture_close(struct stream *self);
+static UINT32 capture_ready(struct stream *self);
 
 static void stream_reap(struct stream *self)
 {
@@ -1172,6 +1184,69 @@ static HRESULT WINAPI render_commit(IAudioRenderClient *iface, UINT32 frames, DW
 }
 
 static IAudioRenderClientVtbl render_table = {render_query, render_reference, render_release, render_buffer, render_commit};
+
+/* ---- What a microphone's stream records: packets of one period, filled by the wave input in turn and read in the same order. ---- */
+
+static HRESULT capture_open(struct stream *self)
+{
+	const WAVEFORMATEX *format = self->format;
+	self->packet_frames = format->nSamplesPerSec / (10000000 / PERIOD);
+	self->packet_count = self->frames / self->packet_frames;
+	if (self->packet_count < 2)
+		self->packet_count = 2;
+	self->frames = self->packet_count * self->packet_frames;
+	const UINT32 size = self->packet_frames * format->nBlockAlign;
+	self->packets = ALLOC((SIZE_T)self->packet_count * (sizeof(WAVEHDR) + size));
+	if (!self->packets)
+		return E_OUTOFMEMORY;
+	if (waveInOpen(&self->wave_in, WAVE_MAPPER, format, (DWORD_PTR)self->wave_event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+		self->wave_in = NULL;
+		return E_UNSUPPORTED_FORMAT;
+	}
+	BYTE *samples = (BYTE *)(self->packets + self->packet_count);
+	for (UINT32 index = 0; index < self->packet_count; ++index) {
+		WAVEHDR *packet = self->packets + index;
+		packet->lpData = (LPSTR)(samples + (SIZE_T)index * size);
+		packet->dwBufferLength = size;
+		if (waveInPrepareHeader(self->wave_in, packet, sizeof(*packet)) != MMSYSERR_NOERROR ||
+			waveInAddBuffer(self->wave_in, packet, sizeof(*packet)) != MMSYSERR_NOERROR)
+			return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
+static void capture_close(struct stream *self)
+{
+	if (self->wave_in) {
+		waveInReset(self->wave_in);
+		for (UINT32 index = 0; index < self->packet_count; ++index)
+			waveInUnprepareHeader(self->wave_in, self->packets + index, sizeof(WAVEHDR));
+		waveInClose(self->wave_in);
+	}
+	FREE(self->packets);
+}
+
+/* The frames of a packet the wave input has handed back, or none while it is still being filled. */
+static UINT32 capture_frames(struct stream *self, UINT32 index)
+{
+	const volatile WAVEHDR *packet = self->packets + index;
+	if (!(packet->dwFlags & WHDR_DONE))
+		return 0;
+	return packet->dwBytesRecorded / self->format->nBlockAlign;
+}
+
+/* The frames recorded and not yet released: the packets handed back, from the one the program reads next. */
+static UINT32 capture_ready(struct stream *self)
+{
+	UINT32 ready = 0;
+	for (UINT32 step = 0; step < self->packet_count; ++step) {
+		const UINT32 index = (self->head + step) % self->packet_count;
+		if (!(((volatile WAVEHDR *)self->packets + index)->dwFlags & WHDR_DONE))
+			break;
+		ready += capture_frames(self, index);
+	}
+	return ready;
+}
 
 /* The clock counts bytes of the stream's format, and stands where the wave output says the speaker is. */
 static HRESULT WINAPI clock_frequency(IAudioClock *iface, UINT64 *frequency)
