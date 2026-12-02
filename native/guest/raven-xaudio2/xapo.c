@@ -135,3 +135,58 @@ static void WINAPI xapo_process(IXAPO *iface, UINT32 inputs, const XAPO_PROCESS_
 }
 
 static UINT32 WINAPI xapo_frames(IXAPO *iface, UINT32 frames) { return frames; }
+
+static HRESULT WINAPI parameters_query(IXAPOParameters *iface, REFIID iid, void **out)
+{
+	return xapo_query(&from_parameters(iface)->IXAPO_iface, iid, out);
+}
+
+static ULONG WINAPI parameters_add_ref(IXAPOParameters *iface) { return xapo_add_ref(&from_parameters(iface)->IXAPO_iface); }
+static ULONG WINAPI parameters_release(IXAPOParameters *iface) { return xapo_release(&from_parameters(iface)->IXAPO_iface); }
+
+/* Parameters of the class's size that it finds valid; others are ignored, as XAPOs take them without a result. */
+static void WINAPI parameters_set(IXAPOParameters *iface, const void *parameters, UINT32 size)
+{
+	builtin *self = from_parameters(iface);
+	EnterCriticalSection(&self->lock);
+	if (parameters && size == self->class->parameters_size && (!self->class->valid || self->class->valid(parameters))) {
+		memcpy(self->parameters, parameters, size);
+		if (self->state && self->class->changed)
+			self->class->changed(self);
+	}
+	LeaveCriticalSection(&self->lock);
+}
+
+static void WINAPI parameters_get(IXAPOParameters *iface, void *parameters, UINT32 size)
+{
+	builtin *self = from_parameters(iface);
+	EnterCriticalSection(&self->lock);
+	if (self->class->read)
+		self->class->read(self, parameters, size);
+	else if (parameters && size == self->class->parameters_size)
+		memcpy(parameters, self->parameters, size);
+	LeaveCriticalSection(&self->lock);
+}
+
+static const IXAPOVtbl xapo_vtbl = {xapo_query, xapo_add_ref, xapo_release, xapo_registration, xapo_input, xapo_output, xapo_initialize,
+	xapo_reset, xapo_lock, xapo_unlock, xapo_process, xapo_frames, xapo_frames};
+static const IXAPOParametersVtbl parameters_vtbl = {parameters_query, parameters_add_ref, parameters_release, parameters_set,
+	parameters_get};
+
+HRESULT builtin_create(const builtin_class *class, const void *defaults, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	builtin *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self + class->parameters_size);
+	if (!(*out = (IUnknown *)self))
+		return E_OUTOFMEMORY;
+	self->IXAPO_iface.lpVtbl = (IXAPOVtbl *)&xapo_vtbl;
+	self->IXAPOParameters_iface.lpVtbl = (IXAPOParametersVtbl *)&parameters_vtbl;
+	self->refs = 1;
+	self->class = class;
+	self->parameters = self + 1;
+	if (defaults)
+		memcpy(self->parameters, defaults, class->parameters_size);
+	InitializeCriticalSection(&self->lock);
+	return S_OK;
+}
