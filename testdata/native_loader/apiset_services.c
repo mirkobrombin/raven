@@ -122,7 +122,16 @@ int raven_entry(void)
 		return 21;
 	// A number user32 does not publish finds nothing, never an unrelated function: these are numbers Windows gives private exports.
 	for (WORD number = 2575; number < 3000; number++)
-		if (number != 2546 && number != 2561 && number != 2574 && GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(number)))
+		if (number != 2582 && number != 2546 && number != 2561 && number != 2574 && GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(number)))
 			return 22;
+	// Core messaging asks user32, by number, how to wake a window of its thread: by a timer, or nothing for no window.
+	UINT (WINAPI *wake_kind)(HWND) = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(2582));
+	HWND (WINAPI *create_window)(DWORD, const WCHAR *, const WCHAR *, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, void *) =
+		(void *)GetProcAddress(user, "CreateWindowExW");
+	BOOL (WINAPI *destroy_window)(HWND) = (void *)GetProcAddress(user, "DestroyWindow");
+	HWND message_window = create_window ? create_window(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL) : NULL;
+	if (!wake_kind || !message_window || wake_kind(message_window) != 2 || wake_kind(NULL) || GetLastError() != ERROR_INVALID_WINDOW_HANDLE)
+		return 23;
+	destroy_window(message_window);
 	return 0;
 }
