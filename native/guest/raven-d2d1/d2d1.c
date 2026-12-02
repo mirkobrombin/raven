@@ -7884,6 +7884,65 @@ static HRESULT STDMETHODCALLTYPE context_GetImageWorldBounds(void *iface, ID2D1I
 	return S_OK;
 }
 
+/* The box of a glyph run's ink in the program's coordinates after the world transform: each glyph's black box from the font's design
+   metrics at the run's size, placed by the advances and offsets as the run is drawn, right to left when its level is odd. */
+static HRESULT STDMETHODCALLTYPE context_GetGlyphRunWorldBounds(void *iface, D2D1_POINT_2F baseline, const DWRITE_GLYPH_RUN *run,
+	DWRITE_MEASURING_MODE measuring, D2D1_RECT_F *bounds)
+{
+	DWRITE_GLYPH_METRICS *metrics;
+	DWRITE_FONT_METRICS font;
+	struct path path = {0};
+	D2D1_MATRIX_3X2_F m = target_of(iface)->transform;
+	D2D1_RECT_F box = {0};
+	const float direction = run && (run->bidiLevel & 1) ? -1.0f : 1.0f;
+	float pen = baseline.x, scale;
+	BOOL any = FALSE;
+	UINT32 index;
+	if (!bounds || !run || (run->glyphCount && (!run->fontFace || !run->glyphIndices)))
+		return E_INVALIDARG;
+	memset(bounds, 0, sizeof(*bounds));
+	if (!run->glyphCount)
+		return S_OK;
+	if (!(metrics = ALLOC(run->glyphCount * sizeof(*metrics))))
+		return E_OUTOFMEMORY;
+	IDWriteFontFace_GetMetrics(run->fontFace, &font);
+	scale = run->fontEmSize / (float)font.designUnitsPerEm;
+	if (FAILED(IDWriteFontFace_GetDesignGlyphMetrics(run->fontFace, run->glyphIndices, run->glyphCount, metrics, run->isSideways))) {
+		FREE(metrics);
+		return E_FAIL;
+	}
+	for (index = 0; index < run->glyphCount; ++index) {
+		const DWRITE_GLYPH_METRICS *glyph = &metrics[index];
+		const float advance = run->glyphAdvances ? run->glyphAdvances[index] : (float)glyph->advanceWidth * scale;
+		const float along = run->glyphOffsets ? run->glyphOffsets[index].advanceOffset : 0.0f;
+		const float up = run->glyphOffsets ? run->glyphOffsets[index].ascenderOffset : 0.0f;
+		/* A right to left glyph stands to the left of the pen. */
+		const float origin = direction > 0 ? pen + along : pen - advance - along;
+		const float left = origin + (float)glyph->leftSideBearing * scale, right = origin + ((float)glyph->advanceWidth - (float)glyph->rightSideBearing) * scale;
+		const float top = baseline.y - up + ((float)glyph->topSideBearing - (float)glyph->verticalOriginY) * scale;
+		const float bottom = baseline.y - up + ((float)glyph->advanceHeight - (float)glyph->bottomSideBearing - (float)glyph->verticalOriginY) * scale;
+		pen += direction * advance;
+		if (right <= left || bottom <= top)
+			continue;
+		if (!any || left < box.left)
+			box.left = left;
+		if (!any || top < box.top)
+			box.top = top;
+		if (!any || right > box.right)
+			box.right = right;
+		if (!any || bottom > box.bottom)
+			box.bottom = bottom;
+		any = TRUE;
+	}
+	FREE(metrics);
+	if (!any)
+		return S_OK;
+	path_rectangle(&path, &box);
+	*bounds = path_bounds(&path, &m);
+	path_free(&path);
+	return S_OK;
+}
+
 static struct target *make_target(IUnknown *factory, int kind, const D2D1_RENDER_TARGET_PROPERTIES *properties)
 {
 	struct target *self = ALLOC(sizeof(*self));
@@ -8423,6 +8482,7 @@ static void set_context(void **table)
 	table[ID2D1DeviceContext5_GetImageLocalBounds_slot] = (void *)context_GetImageLocalBounds;
 	table[ID2D1DeviceContext5_CreateEffect_slot] = (void *)context_CreateEffect;
 	table[ID2D1DeviceContext5_GetImageWorldBounds_slot] = (void *)context_GetImageWorldBounds;
+	table[ID2D1DeviceContext5_GetGlyphRunWorldBounds_slot] = (void *)context_GetGlyphRunWorldBounds;
 	table[ID2D1DeviceContext5_GetDevice_slot] = (void *)context_GetDevice;
 	table[ID2D1DeviceContext5_SetTarget_slot] = (void *)context_SetTarget;
 	table[ID2D1DeviceContext5_GetTarget_slot] = (void *)context_GetTarget;

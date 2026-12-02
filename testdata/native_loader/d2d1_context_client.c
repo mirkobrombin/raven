@@ -5,6 +5,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d2d1_3.h>
+#include <dwrite.h>
 #include <wincodec.h>
 
 typedef HRESULT (WINAPI *create_function)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS *, void **);
@@ -305,6 +306,42 @@ int raven_entry(void)
 	IUnknown_Release((IUnknown *)previous);
 	IUnknown_Release((IUnknown *)brush);
 	IUnknown_Release((IUnknown *)list);
+	/* A glyph run's world bounds hold the glyph's ink on its baseline, right of the origin or left of it when the run reads right to left,
+	   and grow with the world transform. */
+	typedef HRESULT (WINAPI *write_function)(DWRITE_FACTORY_TYPE, REFIID, IUnknown **);
+	write_function make_writer = (write_function)GetProcAddress(LoadLibraryW(L"dwrite.dll"), "DWriteCreateFactory");
+	IDWriteFactory *writer = NULL;
+	IDWriteFontCollection *fonts = NULL;
+	IDWriteFontFamily *family = NULL;
+	IDWriteFont *font = NULL;
+	IDWriteFontFace *face = NULL;
+	UINT32 family_index = 0, letter = 'H';
+	BOOL found = FALSE;
+	UINT16 glyph = 0;
+	if (!make_writer || FAILED(make_writer(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&writer)) ||
+		FAILED(IDWriteFactory_GetSystemFontCollection(writer, &fonts, FALSE)) || FAILED(IDWriteFontCollection_FindFamilyName(fonts, L"Arial", &family_index, &found)) ||
+		!found || FAILED(IDWriteFontCollection_GetFontFamily(fonts, family_index, &family)) || FAILED(IDWriteFontFamily_GetFont(family, 0, &font)) ||
+		FAILED(IDWriteFont_CreateFontFace(font, &face)) || FAILED(IDWriteFontFace_GetGlyphIndices(face, &letter, 1, &glyph)) || !glyph)
+		return 39;
+	DWRITE_GLYPH_RUN run = {face, 20.0f, 1, &glyph, NULL, NULL, FALSE, 0};
+	D2D1_POINT_2F origin = {10.0f, 40.0f};
+	D2D1_RECT_F ink = {0}, wide = {0}, back_ink = {0};
+	D2D1_MATRIX_3X2_F twice = {2.0f, 0, 0, 2.0f, 0, 0}, same = {1.0f, 0, 0, 1.0f, 0, 0};
+	if (FAILED(ID2D1DeviceContext_GetGlyphRunWorldBounds((ID2D1DeviceContext *)context5, origin, &run, DWRITE_MEASURING_MODE_NATURAL, &ink)) ||
+		ink.left < 10.0f || ink.right <= ink.left || ink.right > 30.0f || ink.top >= 40.0f || ink.top < 20.0f || ink.bottom > 40.5f || ink.bottom < 39.0f)
+		return 40;
+	ID2D1RenderTarget_SetTransform(target, &twice);
+	ID2D1DeviceContext_GetGlyphRunWorldBounds((ID2D1DeviceContext *)context5, origin, &run, DWRITE_MEASURING_MODE_NATURAL, &wide);
+	ID2D1RenderTarget_SetTransform(target, &same);
+	run.bidiLevel = 1;
+	ID2D1DeviceContext_GetGlyphRunWorldBounds((ID2D1DeviceContext *)context5, origin, &run, DWRITE_MEASURING_MODE_NATURAL, &back_ink);
+	if (wide.left != ink.left * 2.0f || wide.bottom != ink.bottom * 2.0f || back_ink.right > 10.0f || back_ink.right - back_ink.left != ink.right - ink.left)
+		return 41;
+	IDWriteFontFace_Release(face);
+	IDWriteFont_Release(font);
+	IDWriteFontFamily_Release(family);
+	IDWriteFontCollection_Release(fonts);
+	IDWriteFactory_Release(writer);
 	/* The bitmap a compatible target draws into is a target bitmap, which paint.net sets as the target again after a list. */
 	ID2D1BitmapRenderTarget *compatible = NULL;
 	ID2D1Bitmap *compatible_bitmap = NULL;
