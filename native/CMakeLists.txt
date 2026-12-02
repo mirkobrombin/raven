@@ -7777,7 +7777,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${xaudio2_effects_client} ${LOADER_SOURCES}/xaudio2_effects_client.c -lole32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/xaudio2_effects_client.c ${LOADER_SOURCES}/test_xapo.h VERBATIM)
                     add_custom_target(xaudio2_effects_fixture${width} ALL DEPENDS ${xaudio2_effects_client} xaudio2_component)
-                    add_test(NAME native_xaudio2_effects_x${width} COMMAND raven --run-process --execution=native ${xaudio2_effects_client})
+                    add_test(NAME native_xaudio2_effects_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${xaudio2_effects_client})
                     set_tests_properties(native_xaudio2_effects_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # XAudio2 2.9's volume meter on source voices of float samples and of Microsoft ADPCM.

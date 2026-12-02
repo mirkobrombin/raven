@@ -11,13 +11,13 @@ static effect probe = {{&xapo_table}, {&parameters_table}, 1, 0};
 
 static float samples[4800 * 2];
 
-// Waits for the probe to see this much, the pass the voice is in having run its effects.
+// Waits for the probe to see this much once two passes have reached it since the wait began, so that a whole pass ran after the change.
 static BOOL probe_sees(float wanted)
 {
-	for (int tries = 0; tries < 200; ++tries) {
-		const LONG frames = probe.frames;
+	const LONG start = probe.frames;
+	for (int tries = 0; tries < 400; ++tries) {
 		Sleep(10);
-		if (probe.frames > frames + 480 && probe.seen > wanted - 0.001f && probe.seen < wanted + 0.001f)
+		if (probe.frames > start + 960 && probe.seen > wanted - 0.001f && probe.seen < wanted + 0.001f)
 			return TRUE;
 	}
 	return FALSE;
