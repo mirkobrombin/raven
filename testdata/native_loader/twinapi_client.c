@@ -59,6 +59,8 @@ static const GUID property_map = {0x1b0d3570, 0x0877, 0x5ec2, {0x8a, 0x2c, 0x3b,
 static const GUID api_information = {0x997439fe, 0xf681, 0x4a11, {0xb4, 0x16, 0xc1, 0x3a, 0x47, 0xe8, 0xba, 0x36}};
 static const GUID property_iterable = {0xfe2f3d47, 0x5d47, 0x5499, {0x83, 0x74, 0x43, 0x0c, 0x7c, 0xda, 0x02, 0x04}};
 /* The private face of CoreApplication through which the Windows App SDK hears of the last unhandled error of the process. */
+static const GUID design_mode = {0x2c3893cc, 0xf81a, 0x4e7a, {0xb8, 0x57, 0x76, 0xa8, 0x08, 0x87, 0xe1, 0x85}};
+static const GUID design_mode2 = {0x80cf8137, 0xb064, 0x4858, {0xbe, 0xc8, 0x3e, 0xba, 0x22, 0x35, 0x75, 0x35}};
 static const GUID core_application_private = {0x17b0e613, 0x942a, 0x422d, {0x90, 0x4c, 0xf9, 0x0d, 0xc7, 0x1a, 0x7d, 0xae}};
 
 static object *statics(const WCHAR *name, const GUID *iid)
@@ -200,6 +202,12 @@ static int check_metadata(void)
 	INT64 token = 0;
 	if (!core || METHOD(core, 11, HRESULT (WINAPI *)(object *, object *, INT64 *))(core, &handler, &token) != S_OK || !token) return 142;
 	if (METHOD(core, 12, HRESULT (WINAPI *)(object *, INT64))(core, token) != S_OK) return 143;
+	/* A program runs outside the designer: neither design mode is on. */
+	object *designer = statics(L"Windows.ApplicationModel.DesignMode", &design_mode);
+	if (!designer || METHOD(designer, 6, HRESULT (WINAPI *)(object *, BYTE *))(designer, &found) != S_OK || found) return 144;
+	designer = statics(L"Windows.ApplicationModel.DesignMode", &design_mode2);
+	found = 1;
+	if (!designer || METHOD(designer, 6, HRESULT (WINAPI *)(object *, BYTE *))(designer, &found) != S_OK || found) return 145;
 
 	HMODULE types = LoadLibraryW(L"WinTypes.dll");
 	parse_function parse = types ? (parse_function)GetProcAddress(types, "RoParseTypeName") : NULL;
