@@ -460,6 +460,14 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		call.process.abandon_call();
 		throw ProcessExit{code, 0, true};
 	});
+	// A process that cannot go on without the memory it failed to get ends at once, as a fail fast would, with STATUS_NO_MEMORY.
+	registry.add("TerminateProcessOnMemoryExhaustion", 1, [&context](ApiCall &call) {
+		const std::string frames = context.describe_stack ? context.describe_stack() : std::string();
+		std::fprintf(stderr, "raven: out of memory after %llu bytes, from%s\n", (unsigned long long)call[0],
+			frames.empty() ? " an unknown caller" : frames.c_str());
+		call.process.abandon_call();
+		throw ProcessExit{0xc0000017U, 0, true};
+	});
 	registry.add("GetProcessId", 1, [&objects](ApiCall &call) {
 		if (call[0] == current_process || objects.object_as<SelfProcessObject>(call[0])) {
 			call.ret(uint32_t(::getpid()));

@@ -733,7 +733,7 @@ static constexpr std::string_view kernel32_exports[]{
 	"SetWaitableTimer","SetWaitableTimerEx","SetXStateFeaturesMask","SetupComm","ShowConsoleCursor","SignalObjectAndWait",
 	"SizeofResource","Sleep","SleepConditionVariableCS","SleepConditionVariableSRW","SleepEx","SortCloseHandle",
 	"SortGetHandle","StartThreadpoolIo","SubmitIoRing","SubmitThreadpoolWork","SuspendThread","SwitchToFiber",
-	"SwitchToThread","SystemTimeToFileTime","SystemTimeToTzSpecificLocalTime","SystemTimeToTzSpecificLocalTimeEx","TerminateJobObject","TerminateProcess",
+	"SwitchToThread","SystemTimeToFileTime","SystemTimeToTzSpecificLocalTime","SystemTimeToTzSpecificLocalTimeEx","TerminateJobObject","TerminateProcess","TerminateProcessOnMemoryExhaustion",
 	"TerminateThread","TermsrvAppInstallMode","TermsrvConvertSysRootToUserDir","TermsrvCreateRegEntry","TermsrvDeleteKey","TermsrvDeleteValue",
 	"TermsrvGetPreSetValue","TermsrvGetWindowsDirectoryA","TermsrvGetWindowsDirectoryW","TermsrvOpenRegEntry","TermsrvOpenUserClasses","TermsrvRestoreKey",
 	"TermsrvSetKeySecurity","TermsrvSetValueKey","TermsrvSyncUserIniFileExt","Thread32First","Thread32Next","TlsAlloc",

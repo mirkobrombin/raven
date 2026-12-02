@@ -705,7 +705,7 @@ static constexpr std::pair<std::string_view, uint8_t> kernel32_words[]{
 	{"SetWaitableTimerEx",7},{"SetXStateFeaturesMask",3},{"SetupComm",3},{"ShowConsoleCursor",2},{"SignalObjectAndWait",4},{"SizeofResource",2},
 	{"Sleep",1},{"SleepConditionVariableCS",3},{"SleepConditionVariableSRW",4},{"SleepEx",2},{"SortCloseHandle",1},{"SortGetHandle",3},
 	{"StartThreadpoolIo",1},{"SubmitIoRing",4},{"SubmitThreadpoolWork",1},{"SuspendThread",1},{"SwitchToFiber",1},{"SwitchToThread",0},
-	{"SystemTimeToFileTime",2},{"SystemTimeToTzSpecificLocalTime",3},{"SystemTimeToTzSpecificLocalTimeEx",3},{"TerminateJobObject",2},{"TerminateProcess",2},{"TerminateThread",2},
+	{"SystemTimeToFileTime",2},{"SystemTimeToTzSpecificLocalTime",3},{"SystemTimeToTzSpecificLocalTimeEx",3},{"TerminateJobObject",2},{"TerminateProcess",2},{"TerminateProcessOnMemoryExhaustion",1},{"TerminateThread",2},
 	{"TermsrvAppInstallMode",0},{"TermsrvConvertSysRootToUserDir",2},{"TermsrvCreateRegEntry",5},{"TermsrvDeleteKey",1},{"TermsrvDeleteValue",2},{"TermsrvGetPreSetValue",4},
 	{"TermsrvGetWindowsDirectoryA",2},{"TermsrvGetWindowsDirectoryW",2},{"TermsrvOpenRegEntry",3},{"TermsrvOpenUserClasses",2},{"TermsrvRestoreKey",3},{"TermsrvSetKeySecurity",3},
 	{"TermsrvSetValueKey",6},{"TermsrvSyncUserIniFileExt",1},{"Thread32First",2},{"Thread32Next",2},{"TlsAlloc",0},{"TlsFree",1},
