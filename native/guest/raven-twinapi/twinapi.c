@@ -80,6 +80,8 @@ static const IID iid_core_application3 = {0xfeec0d39, 0x598b, 0x4507, {0x8a, 0x6
 static const IID iid_core_application_exit = {0xcf86461d, 0x261e, 0x4b72, {0x9a, 0xcd, 0x44, 0xed, 0x2a, 0xce, 0x6a, 0x29}};
 static const IID iid_core_immersive = {0x1ada0e3e, 0xe4a2, 0x4123, {0xb4, 0x51, 0xdc, 0x96, 0xbf, 0x80, 0x04, 0x19}};
 static const IID iid_core_unhandled_error = {0xf0e24ab0, 0xdd09, 0x42e1, {0xb0, 0xbc, 0xe0, 0xe1, 0x31, 0xf7, 0x8d, 0x7e}};
+/* CoreApplication's private face, through which the Windows App SDK hears of the last unhandled error of the process. */
+static const IID iid_core_private = {0x17b0e613, 0x942a, 0x422d, {0x90, 0x4c, 0xf9, 0x0d, 0xc7, 0x1a, 0x7d, 0xae}};
 /* pinterface({9fc2b0bb-e446-44e2-aa61-9cab8f636af2};rc(Windows.Security.Credentials.WebAccountProvider;{29dcc8c3-7ab9-4a7c-a336-b942f9dbf7c7})) */
 static const IID iid_provider_operation = {0x88c66009, 0x12f7, 0x58e2, {0x8d, 0xbe, 0x6e, 0xfc, 0x62, 0x0c, 0x85, 0xba}};
 /* pinterface({9fc2b0bb-e446-44e2-aa61-9cab8f636af2};rc(Windows.Security.Authentication.OnlineId.OnlineIdSystemTicketResult;
@@ -605,6 +607,18 @@ static HRESULT WINAPI core_new_view(void *iface, void *first, void *second, void
 	return missing("CoreApplication.CreateNewView");
 }
 
+/* The other methods of the private face, which no program has been seen to need: each answers nothing and is named in the trace. */
+static HRESULT WINAPI core_private_out(void *iface, void **out) { answer_null(out); return missing("CoreApplication private getter"); }
+static HRESULT WINAPI core_private_by_id(void *iface, UINT32 id, void **out) { answer_null(out); return missing("CoreApplication private lookup"); }
+static HRESULT WINAPI core_private_site(void *iface, GUID site, void **out) { answer_null(out); return missing("CoreApplication private site"); }
+static HRESULT WINAPI core_private_flag(void *iface, boolean *out) { answer_flag(out, FALSE); return missing("CoreApplication private flag"); }
+static HRESULT WINAPI core_private_window(void *iface, void *view, UINT32 *out)
+{
+	if (out)
+		*out = 0;
+	return missing("CoreApplication private window");
+}
+
 TABLE(core_factory_table, 0, FACTORY);
 TABLE(core_table, 1, INSPECTABLE, (const void *)core_id, (const void *)event_add, (const void *)event_remove, (const void *)event_add,
 	(const void *)event_remove, (const void *)core_properties, (const void *)core_view, (const void *)core_run, (const void *)core_run_factories);
@@ -614,11 +628,16 @@ TABLE(core3_table, 3, INSPECTABLE, (const void *)core_restart, (const void *)cor
 TABLE(core_exit_table, 4, INSPECTABLE, (const void *)core_exit, (const void *)event_add, (const void *)event_remove);
 TABLE(core_immersive_table, 5, INSPECTABLE, (const void *)core_views, (const void *)core_new_view, (const void *)core_view);
 TABLE(core_unhandled_table, 6, INSPECTABLE, (const void *)event_add, (const void *)event_remove);
+TABLE(core_private_table, 7, INSPECTABLE, (const void *)core_private_out, (const void *)core_private_out, (const void *)core_private_by_id,
+	(const void *)core_private_by_id, (const void *)core_private_out, (const void *)event_add, (const void *)event_remove,
+	(const void *)core_private_by_id, (const void *)core_private_flag, (const void *)core_private_site, (const void *)core_private_by_id,
+	(const void *)core_private_window, (const void *)core_private_by_id);
 static const struct face_iid core_iids[] = {{&iid_factory, 0}, {&iid_core_application, 1}, {&iid_core_application2, 2},
-	{&iid_core_application3, 3}, {&iid_core_application_exit, 4}, {&iid_core_immersive, 5}, {&iid_core_unhandled_error, 6}, {NULL, 0}};
+	{&iid_core_application3, 3}, {&iid_core_application_exit, 4}, {&iid_core_immersive, 5}, {&iid_core_unhandled_error, 6},
+	{&iid_core_private, 7}, {NULL, 0}};
 static const struct kind core_kind = {"CoreApplication", L"Windows.ApplicationModel.Core.CoreApplication", core_iids, NULL};
 static struct object core_application = {{core_factory_table.slots, core_table.slots, core2_table.slots, core3_table.slots,
-	core_exit_table.slots, core_immersive_table.slots, core_unhandled_table.slots}, &core_kind, 1};
+	core_exit_table.slots, core_immersive_table.slots, core_unhandled_table.slots, core_private_table.slots}, &core_kind, 1};
 
 /* Windows.Globalization.Language: a well-formed BCP 47 tag, named and laid out as the system's locale of that name says. */
 struct language {
