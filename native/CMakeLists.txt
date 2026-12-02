@@ -7654,7 +7654,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
                     ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c ${xaudio2_source}/xapo.c ${xaudio2_source}/meter.c
-                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c)
+                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
