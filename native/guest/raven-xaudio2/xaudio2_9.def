@@ -4,3 +4,4 @@ EXPORTS
 	XAudio2CreateWithVersionInfo
 	CreateAudioReverb
 	CreateAudioVolumeMeter
+	CreateFX

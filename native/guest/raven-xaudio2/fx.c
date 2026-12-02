@@ -222,3 +222,26 @@ static void echo_reset(builtin *self)
 
 static const builtin_class echo = {&clsid_echo, FX_FLAGS, sizeof(echo_parameters), TRUE, fx_formats, echo_lock, echo_process,
 	echo_initialize, echo_reset, echo_valid, NULL, NULL};
+
+HRESULT WINAPI CreateFX(REFCLSID clsid, IUnknown **out, const void *initial, UINT32 size)
+{
+	HRESULT result;
+	if (!out || !clsid)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(clsid, &clsid_eq))
+		result = builtin_create(&equaliser, &eq_defaults, out);
+	else if (IsEqualGUID(clsid, &clsid_limiter))
+		result = builtin_create(&limiter, &limiter_defaults, out);
+	else if (IsEqualGUID(clsid, &clsid_echo) && SUCCEEDED(result = builtin_create(&echo, &echo_defaults, out)))
+		((builtin *)*out)->bound = ECHO_LONGEST;
+	else if (IsEqualGUID(clsid, &clsid_fx_reverb_class))
+		result = fx_reverb_create(out);
+	else
+		return CLASS_E_CLASSNOTAVAILABLE;
+	if (SUCCEEDED(result) && initial && FAILED(result = IXAPO_Initialize((IXAPO *)*out, initial, size))) {
+		IUnknown_Release(*out);
+		*out = NULL;
+	}
+	return result;
+}
