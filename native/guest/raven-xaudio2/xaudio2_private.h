@@ -113,6 +113,37 @@ struct engine {
 	XAUDIO2_PERFORMANCE_DATA performance;
 };
 
+typedef struct builtin builtin;
+
+/* What one kind of the XAPOs xaudio2_9.dll makes does: its class, registration flags and size of parameters; whether it takes so many
+ * channels in and gives so many at a rate; its state for those, made when it is locked; its pass, told when its input is silent; and,
+ * where it has them, its initial data, its reset, the parameters it finds valid, a change of them, and what it reads back instead. An
+ * effect with a tail, as a reverb or an echo, gives sound after its input goes silent. */
+typedef struct builtin_class {
+	const GUID *clsid;
+	UINT32 flags, parameters_size;
+	BOOL tail;
+	BOOL (*formats)(UINT32 in, UINT32 out, UINT32 rate);
+	HRESULT (*lock)(builtin *self);
+	void (*process)(builtin *self, const float *in, float *out, UINT32 frames, BOOL silent);
+	HRESULT (*initialize)(builtin *self, const void *data, UINT32 size);
+	void (*reset)(builtin *self);
+	BOOL (*valid)(const void *parameters);
+	void (*changed)(builtin *self);
+	void (*read)(builtin *self, void *parameters, UINT32 size);
+} builtin_class;
+
+/* One of them: its interfaces, the formats it is locked for, its parameters after it, and its state, which it allocates on the heap. */
+struct builtin {
+	IXAPO IXAPO_iface;
+	IXAPOParameters IXAPOParameters_iface;
+	LONG refs;
+	const builtin_class *class;
+	CRITICAL_SECTION lock;
+	UINT32 in_channels, out_channels, rate, max_frames;
+	void *parameters, *state;
+};
+
 static inline engine *engine_from(IXAudio2 *iface) { return CONTAINING_RECORD(iface, engine, IXAudio2_iface); }
 static inline voice *voice_from(void *iface) { return CONTAINING_RECORD(iface, voice, iface); }
 
@@ -136,6 +167,8 @@ HRESULT WINAPI effect_disable(IXAudio2Voice *iface, UINT32 index, UINT32 operati
 void WINAPI effect_state(IXAudio2Voice *iface, UINT32 index, BOOL *enabled);
 HRESULT WINAPI effect_set_parameters(IXAudio2Voice *iface, UINT32 index, const void *parameters, UINT32 size, UINT32 operation_set);
 HRESULT WINAPI effect_get_parameters(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size);
+/* xapo.c: a new XAPO of a class, with its parameters from defaults, which may be NULL. */
+HRESULT builtin_create(const builtin_class *class, const void *defaults, IUnknown **out);
 /* source.c: the methods of a source voice beyond those of every voice, and its format. */
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
 HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
