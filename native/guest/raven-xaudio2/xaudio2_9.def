@@ -5,4 +5,5 @@ EXPORTS
 	CreateAudioReverb
 	CreateAudioVolumeMeter
 	CreateFX
+	X3DAudioCalculate
 	X3DAudioInitialize
