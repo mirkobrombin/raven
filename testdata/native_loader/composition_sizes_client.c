@@ -1,6 +1,7 @@
 // The visual interface Windows does not document that the Windows App SDK sizes visuals through: two methods set the size along each
 // axis, two the part of the parent's size added when drawn. A 40 by 40 parent so sized holds a red child of no size of its own and half
-// its parent's, which covers 20 by 20 pixels. The exit code names the first check that failed.
+// its parent's, which covers 20 by 20 pixels. One more method hands the visual the number of the sink its input goes to, a value
+// and not an object. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #define INITGUID
 #define CINTERFACE
@@ -16,10 +17,21 @@ typedef HRESULT (WINAPI *reference_function)(PCWSTR, UINT32, HSTRING_HEADER *, H
 typedef struct { const struct ICompositorControllerVtbl *lpVtbl; } controller_object;
 typedef struct { const struct ICompositorDesktopInteropVtbl *lpVtbl; } desktop_object;
 typedef HRESULT (STDMETHODCALLTYPE *float_method)(void *, float);
+typedef HRESULT (STDMETHODCALLTYPE *input_method)(void *, UINT64);
 
 static const GUID IID_visual_sizes = {0x2c4eef28, 0x1bc0, 0x4736, {0xb7, 0xdd, 0xb6, 0x26, 0x92, 0xf9, 0xbd, 0x67}};
-/* The interface's places: the size along each axis, then the size relative to the parent's along each axis. */
-enum { SIZE_X = 36, SIZE_Y = 37, RELATIVE_X = 40, RELATIVE_Y = 41 };
+/* The interface's places: the sink of the input, the size along each axis, then the size relative to the parent's along each axis. */
+enum { INPUT_SINK = 35, SIZE_X = 36, SIZE_Y = 37, RELATIVE_X = 40, RELATIVE_Y = 41 };
+
+static BOOL set_input(void *visual, UINT64 sink)
+{
+	void *face = NULL;
+	if (FAILED(IUnknown_QueryInterface((IUnknown *)visual, &IID_visual_sizes, &face)))
+		return FALSE;
+	const HRESULT result = ((input_method)(*(void ***)face)[INPUT_SINK])(face, sink);
+	IUnknown_Release((IUnknown *)face);
+	return result == S_OK;
+}
 
 static BOOL set(void *visual, int place, float value)
 {
@@ -78,6 +90,8 @@ int raven_entry(void)
 	if (!set(child_visual, RELATIVE_X, 0.5f) || !set(child_visual, RELATIVE_Y, 0.5f) || FAILED(child_visual->lpVtbl->get_Size(child_visual, &size)) ||
 		size.X != 0 || size.Y != 0)
 		return 5;
+	if (!set_input(child_visual, 0x474) || !set_input(child_visual, 0))
+		return 9;
 	if (FAILED(children->lpVtbl->InsertAtTop(children, child_visual)) || FAILED(target->lpVtbl->put_Root(target, parent_visual)) ||
 		FAILED(controller->lpVtbl->Commit(controller)))
 		return 6;
