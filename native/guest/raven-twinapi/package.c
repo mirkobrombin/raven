@@ -36,6 +36,68 @@ static const IID iid_data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x
 static const IID iid_data = {0xc3da6fb7, 0xb744, 0x4b45, {0xb0, 0xb8, 0x22, 0x3a, 0x09, 0x38, 0xd0, 0xdc}};
 static const IID iid_data2 = {0x9e65cd69, 0x0ba3, 0x4e32, {0xbe, 0x29, 0xb0, 0x2d, 0xe6, 0x60, 0x76, 0x38}};
 
+/* The package graph of the process as GetCurrentPackageInfo gives it, with full information: PACKAGE_INFO records and their strings,
+ * which the packages and identities made from it share. */
+struct graph {
+	LONG refs;
+	UINT32 count;
+	BYTE bytes[];
+};
+
+static HRESULT read_graph(UINT32 flags, struct graph **out)
+{
+	UINT32 length = 0, count = 0;
+	*out = NULL;
+	LONG error = GetCurrentPackageInfo(flags | PACKAGE_INFORMATION_FULL, &length, NULL, &count);
+	if (error != ERROR_SUCCESS && error != ERROR_INSUFFICIENT_BUFFER)
+		return error == APPMODEL_ERROR_NO_PACKAGE ? NO_PACKAGE : HRESULT_FROM_WIN32(error);
+	struct graph *graph = ALLOC(sizeof *graph + length);
+	if (!graph)
+		return E_OUTOFMEMORY;
+	if ((error = GetCurrentPackageInfo(flags | PACKAGE_INFORMATION_FULL, &length, graph->bytes, &count)) != ERROR_SUCCESS) {
+		FREE(graph);
+		return HRESULT_FROM_WIN32(error);
+	}
+	graph->refs = 1;
+	graph->count = count;
+	*out = graph;
+	return S_OK;
+}
+
+static void drop_graph(struct graph *graph)
+{
+	if (graph && !InterlockedDecrement(&graph->refs))
+		FREE(graph);
+}
+
+/* A Package or its PackageId: one record of a graph. */
+struct graph_entry {
+	struct object base;
+	struct graph *graph;
+	UINT32 index;
+};
+
+static const PACKAGE_INFO *entry_info(void *iface)
+{
+	const struct graph_entry *self = (const struct graph_entry *)owner(iface);
+	return (const PACKAGE_INFO *)self->graph->bytes + self->index;
+}
+
+static void destroy_entry(struct object *base) { drop_graph(((struct graph_entry *)base)->graph); }
+
+static HRESULT make_entry(const struct kind *kind, const void *const *const *tables, UINT32 faces, struct graph *graph, UINT32 index,
+	void **out)
+{
+	struct graph_entry *self = make(sizeof *self, kind, tables, faces);
+	if (!self)
+		return E_OUTOFMEMORY;
+	InterlockedIncrement(&graph->refs);
+	self->graph = graph;
+	self->index = index;
+	*out = face_of(&self->base, 0);
+	return S_OK;
+}
+
 /* Windows.ApplicationModel.PackageId: the identity GetCurrentPackageId reports, kept as it came. */
 struct package_id {
 	struct object base;
