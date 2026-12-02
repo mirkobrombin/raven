@@ -5,6 +5,7 @@
  * wait, and the one playing too when the voice is stopped, and their OnBufferEnd comes in that pass.
  */
 #include "xaudio2_private.h"
+#include "../raven-audio/samples.h"
 
 /* Integer PCM of 8, 16, 24 or 32 bits or 32-bit float, plain or extensible, in whole frames; a mask an extensible format gives is kept. */
 HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask)
@@ -47,6 +48,23 @@ void source_take_format(voice *self, const WAVEFORMATEX *format)
 		(format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ((const WAVEFORMATEXTENSIBLE *)format)->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT);
 }
 
+UINT32 source_frames(const voice *self, const XAUDIO2_BUFFER *buffer)
+{
+	return buffer->AudioBytes / self->format.Format.nBlockAlign;
+}
+
+UINT64 source_bytes(const voice *self, UINT64 frames)
+{
+	return frames * self->format.Format.nBlockAlign;
+}
+
+void source_frame(voice *self, const BYTE *data, UINT32 index, float *out)
+{
+	const BYTE *at = data + (SIZE_T)index * self->format.Format.nBlockAlign;
+	for (UINT32 channel = 0; channel < self->channels; ++channel)
+		out[channel] = sample_of(at + channel * self->sample_bytes, self->sample_bytes, self->is_float);
+}
+
 #define SOURCE voice *self = voice_from(iface); engine *owner = self->engine
 
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set)
@@ -77,7 +95,7 @@ HRESULT WINAPI source_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *b
 	if (!buffer || !buffer->AudioBytes || !buffer->pAudioData || buffer->AudioBytes > XAUDIO2_MAX_BUFFER_BYTES ||
 		buffer->Flags & ~XAUDIO2_END_OF_STREAM)
 		return XAUDIO2_E_INVALID_CALL;
-	const UINT32 frames = buffer->AudioBytes / self->format.Format.nBlockAlign;
+	const UINT32 frames = source_frames(self, buffer);
 	const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : frames;
 	const UINT32 loop_end = buffer->LoopLength ? buffer->LoopBegin + buffer->LoopLength : end;
 	if (buffer->AudioBytes % self->format.Format.nBlockAlign || buffer->PlayBegin >= frames || end > frames || end < buffer->PlayBegin)

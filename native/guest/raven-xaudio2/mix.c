@@ -6,7 +6,6 @@
  * adds them to the inputs of its sends through their matrices.
  */
 #include "xaudio2_private.h"
-#include "../raven-audio/samples.h"
 
 #define CALL(voice, method, ...) do { if ((voice)->callback) (voice)->callback->lpVtbl->method((voice)->callback, ##__VA_ARGS__); } while (0)
 
@@ -42,7 +41,7 @@ static BOOL next_frame(voice *self, float *out)
 	while (self->count) {
 		queued *head = self->queue + self->head;
 		const XAUDIO2_BUFFER *buffer = &head->buffer;
-		const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : buffer->AudioBytes / self->format.Format.nBlockAlign;
+		const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : source_frames(self, buffer);
 		const UINT32 loop_end = buffer->LoopLength ? buffer->LoopBegin + buffer->LoopLength : end;
 		if (!head->started) {
 			head->started = TRUE;
@@ -59,9 +58,7 @@ static BOOL next_frame(voice *self, float *out)
 			finish_buffer(self);
 			continue;
 		}
-		const BYTE *at = buffer->pAudioData + (SIZE_T)head->cursor++ * self->format.Format.nBlockAlign;
-		for (UINT32 channel = 0; channel < self->channels; ++channel)
-			out[channel] = sample_of(at + channel * self->sample_bytes, self->sample_bytes, self->is_float);
+		source_frame(self, buffer->pAudioData, head->cursor++, out);
 		++self->played;
 		/* The buffer's last frame ends it at once, so that its OnBufferEnd comes before the voice reads past it. */
 		if (head->cursor >= end && !(buffer->LoopCount && head->loops_left && loop_end >= end))
@@ -79,10 +76,10 @@ static UINT32 bytes_required(const voice *self, double step, UINT32 frames)
 	for (UINT32 index = 0; index < self->count && available < needed; ++index) {
 		const queued *each = self->queue + (self->head + index) % XAUDIO2_MAX_QUEUED_BUFFERS;
 		const XAUDIO2_BUFFER *buffer = &each->buffer;
-		const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : buffer->AudioBytes / self->format.Format.nBlockAlign;
+		const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : source_frames(self, buffer);
 		available += end > each->cursor ? end - each->cursor : 0;
 	}
-	return available >= needed ? 0 : (UINT32)(needed - available) * self->format.Format.nBlockAlign;
+	return available >= needed ? 0 : (UINT32)source_bytes(self, needed - available);
 }
 
 /* The voice's filter as XAudio2 describes it, a state-variable filter whose frequency and 1/Q its parameters give. */

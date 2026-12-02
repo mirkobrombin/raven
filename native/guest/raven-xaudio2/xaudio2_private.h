@@ -112,6 +112,10 @@ void WINAPI source_get_ratio(IXAudio2SourceVoice *iface, float *ratio);
 HRESULT WINAPI source_set_rate(IXAudio2SourceVoice *iface, UINT32 rate);
 HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask);
 void source_take_format(voice *voice, const WAVEFORMATEX *format);
+/* The frames of a buffer, the bytes that hold a count of them, and one frame of the buffer as floats. */
+UINT32 source_frames(const voice *voice, const XAUDIO2_BUFFER *buffer);
+UINT64 source_bytes(const voice *voice, UINT64 frames);
+void source_frame(voice *voice, const BYTE *data, UINT32 index, float *out);
 /* voice.c: the channel mask of a count of channels where a format gives none: mono, stereo, 2.1, quad, 4.1, 5.1, 6.1 and 7.1. */
 DWORD default_mask(UINT32 channels);
 /* mix.c: one processing pass of the engine into frames of the mastering voice's channels, and the callbacks of a source voice's queue. */
