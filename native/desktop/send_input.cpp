@@ -155,3 +155,35 @@ void NativeWindows::type_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t f
 		type_pointer(DesktopEventKind::pointer_wheel, uint32_t(int32_t(int16_t(data))), 1);
 }
 
+void NativeWindows::register_input_api(ApiRegistry &registry)
+{
+	// SendInput types the INPUT records in turn and answers how many it typed; a size that is not the caller's INPUT fails.
+	registry.add("SendInput", 3, [this](ApiCall &call) {
+		const bool wide = call.pointer_width() == 8;
+		const uint32_t count = call.u32(0), size = wide ? 40 : 28, data = wide ? 8 : 4;
+		if (call.u32(2) != size || count > 65536) {
+			call.fail(87, 0);
+			return;
+		}
+		try {
+			const auto bytes = count ? call.read(call[1], size_t(count) * size) : std::vector<uint8_t>{};
+			const auto word = [&](size_t at, size_t width) {
+				uint32_t value = 0;
+				std::memcpy(&value, bytes.data() + at, width);
+				return value;
+			};
+			for (uint32_t index = 0; index < count; ++index) {
+				const size_t at = size_t(index) * size;
+				if (word(at, 4) == 0)
+					type_mouse(int32_t(word(at + data, 4)), int32_t(word(at + data + 4, 4)), word(at + data + 8, 4), word(at + data + 12, 4));
+				else if (word(at, 4) == 1)
+					type_key(word(at + data, 2), word(at + data + 2, 2), word(at + data + 4, 4));
+			}
+			call.ret(count);
+		} catch (const ApiFault &) {
+			call.fail(998, 0);
+		}
+	});
+}
+
+}

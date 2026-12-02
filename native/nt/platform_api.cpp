@@ -494,9 +494,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 
 	// The shell's desktop window belongs to Explorer, which does not run here; Windows answers no window without a shell.
 	registry.add("GetShellWindow", 0, [](ApiCall &call) { call.ret(0); });
-	// Synthesised input is refused, as User Interface Privilege Isolation refuses it for a window the caller may not drive. The window
-	// composition attributes (blur and accent effects behind a window) are accepted and drawn as an ordinary frame.
-	registry.add("SendInput", 3, [](ApiCall &call) { call.fail(5, 0); });
+	// The window composition attributes (blur and accent effects behind a window) are accepted and drawn as an ordinary frame.
 	registry.add("SetWindowCompositionAttribute", 2, [](ApiCall &call) { call.ret(1); });
 	// PERFORMANCE_INFORMATION from the host's memory figures, in pages, with this process's handles and the host's process and thread counts.
 	for (const char *name : {"K32GetPerformanceInfo", "GetPerformanceInfo"})

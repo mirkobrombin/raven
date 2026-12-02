@@ -73,6 +73,7 @@ void NativeWindows::take_input()
 void NativeWindows::register_api(ApiRegistry &registry)
 {
 	register_message_api(registry);
+	register_input_api(registry);
 	register_manager_api(registry);
 	register_menu_api(registry);
 	register_ext_api(registry);
