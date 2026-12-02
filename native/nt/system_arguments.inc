@@ -2748,6 +2748,10 @@ static constexpr std::pair<std::string_view, uint8_t> xinput1_4_words[]{
 static constexpr std::pair<std::string_view, uint8_t> xinput9_1_0_words[]{
 	{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetState",2},{"XInputSetState",2},
 };
+static constexpr std::pair<std::string_view, uint8_t> xinputuap_words[]{
+	{"XInputEnable",1},{"XInputGetAudioDeviceIds",5},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetKeystroke",3},{"XInputGetState",2},
+	{"XInputSetState",2},
+};
 static constexpr std::pair<std::string_view, std::span<const std::pair<std::string_view, uint8_t>>> argument_tables[]{
 	{"advapi32.dll", advapi32_words},
 	{"bcrypt.dll", bcrypt_words},
@@ -2832,4 +2836,5 @@ static constexpr std::pair<std::string_view, std::span<const std::pair<std::stri
 	{"xinput1_3.dll", xinput1_3_words},
 	{"xinput1_4.dll", xinput1_4_words},
 	{"xinput9_1_0.dll", xinput9_1_0_words},
+	{"xinputuap.dll", xinputuap_words},
 };
