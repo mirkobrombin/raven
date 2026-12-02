@@ -47,6 +47,8 @@ static const GUID display4 = {0xc972ce2f, 0x1242, 0x46be, {0xb5, 0x36, 0xe1, 0xa
 static const GUID package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4, 0x96, 0x24, 0xde, 0xb7, 0x2f, 0x2d}};
 static const GUID data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const GUID storage_item = {0x4207a996, 0xca2f, 0x42f7, {0xbd, 0xe8, 0x8b, 0x10, 0x45, 0x7a, 0x7f, 0x30}};
+static const GUID navigation_statics = {0xdc52b5ce, 0xbee0, 0x4305, {0x8c, 0x54, 0x68, 0x22, 0x8e, 0xd6, 0x83, 0xb5}};
+static const GUID navigation2 = {0x8c510401, 0x67be, 0x49ae, {0x95, 0x09, 0x67, 0x1c, 0x1e, 0x54, 0xa3, 0x89}};
 static const GUID accelerator_keys = {0x9ffdf7f5, 0xb8c9, 0x4ef0, {0xb7, 0xd2, 0x1d, 0xe6, 0x26, 0x56, 0x1f, 0xc8}};
 static const GUID window_event = {0x272b1ef3, 0xc633, 0x4da5, {0xa2, 0x6c, 0xc6, 0xd0, 0xf5, 0x6b, 0x29, 0xda}};
 static const GUID view_iid = {0xd222d519, 0x4361, 0x451e, {0x96, 0xc4, 0x60, 0xf4, 0xf9, 0x74, 0x2d, 0xb0}};
@@ -558,6 +560,25 @@ static HRESULT WINAPI view_run(object *self)
 			fail(99);
 		METHOD(accelerators, 2, release_method)(accelerators);
 	}
+	/* The view's SystemNavigationManager: one per view, its back button collapsed until the app shows it, and BackRequested open to
+	 * handlers. */
+	object *navigation_class = statics(L"Windows.UI.Core.SystemNavigationManager", &navigation_statics), *navigation = NULL, *again = NULL,
+		*navigation_v2 = NULL;
+	INT32 back_button = -1;
+	INT64 back_token = 0;
+	if (!navigation_class || METHOD(navigation_class, 6, object_method)(navigation_class, &navigation) != S_OK || !navigation ||
+		METHOD(navigation_class, 6, object_method)(navigation_class, &again) != S_OK || again != navigation)
+		fail(56);
+	else if (METHOD(navigation, 0, query_method)(navigation, &navigation2, (void **)&navigation_v2) != S_OK ||
+		METHOD(navigation_v2, 6, number_method)(navigation_v2, &back_button) != S_OK || back_button != 1 ||
+		METHOD(navigation_v2, 7, HRESULT (WINAPI *)(object *, INT32))(navigation_v2, 0) != S_OK ||
+		METHOD(navigation_v2, 6, number_method)(navigation_v2, &back_button) != S_OK || back_button != 0 ||
+		METHOD(navigation, 6, event_method)(navigation, (object *)&on_layout, &back_token) != S_OK || !back_token ||
+		METHOD(navigation, 7, HRESULT (WINAPI *)(object *, INT64))(navigation, back_token) != S_OK)
+		fail(57);
+	for (object **held = (object *[]){navigation_v2, again, navigation, navigation_class}, **end = held + 4; held < end; ++held)
+		if (*held)
+			METHOD(*held, 2, release_method)(*held);
 	/* Resizing the window raises SizeChanged with its new client width. */
 	RECT frame = {0, 0, 640, 480};
 	AdjustWindowRectEx(&frame, (DWORD)GetWindowLongW(handle, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(handle, GWL_EXSTYLE));
