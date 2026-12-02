@@ -1,7 +1,7 @@
 // An app of the Windows Runtime as Visual Studio's DirectX template writes one, in C: CoreApplication.Run takes its view source, and the
 // view sees, in order, Initialize with its application view, SetWindow with its core window, Load and Run, then Uninitialize. The view's
-// Activated event comes while Run processes events, with the arguments of a launch, and the app activates its window there. Run then
-// checks the window: its handle, bounds and dispatcher, work posted to the dispatcher, keys, characters, the mouse, a resize, its
+// Activated event comes before Run, with the arguments of a launch, and the app activates its window there. Run checks that the
+// window's resulting notifications wait for its dispatcher. It then checks its handle, bounds, posted work, input, a resize, its
 // ApplicationView (the launch size asked for before Run, title, sizes, title bar, full screen, view modes), and closing.
 // Built with SWAP_CHAIN, it also presents a Direct3D 11 frame through a swap chain made for its core window. Built with MSIX_VIEW, it is the app of a package and also checks
 // its identifier there, its package, the folders of its data and its settings, which a second run reads back; built without, that it has neither. The exit code names the first check that failed.
@@ -78,10 +78,11 @@ struct size {
 /* What the app saw, step by step. */
 static int steps, failed;
 static object *app_view, *window;
-static int activated, sized, keys, characters, presses, visible, closed, dispatched, uninitialized, data_changes;
+static int activated, window_activations, code_activations, sized, keys, characters, presses, visible, closed, dispatched, uninitialized,
+	data_changes;
 static struct point pressed_at;
 static BYTE left_pressed;
-static FLOAT width_seen;
+static FLOAT width_seen, height_seen;
 static int bounds_changes, consolidations, layouts, backs;
 
 static void fail(int code)
@@ -108,7 +109,7 @@ static object *statics(const WCHAR *name, const GUID *iid)
 
 /* A delegate: Invoke is its fourth method, after IUnknown's. Each one knows which event it was given to. */
 enum { ON_VIEW_ACTIVATED, ON_SIZE, ON_KEY, ON_CHARACTER, ON_PRESS, ON_VISIBILITY, ON_CLOSED, ON_DISPATCHED, ON_DATA_CHANGED, ON_BOUNDS,
-	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR, ON_BACK };
+	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR, ON_BACK, ON_WINDOW_ACTIVATED };
 /* The key messages the dispatcher's AcceleratorKeyActivated saw, each before the window's own event: (event type, key) in order. */
 static UINT32 accelerated[4][2];
 static int accelerations, early_accelerations;
@@ -156,17 +157,30 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 		else if (METHOD(window_statics, 6, object_method)(window_statics, &found) != S_OK || found != window)
 			fail(35);
 		if (found) {
+			const int visible_before = visible, sized_before = sized, activations_before = window_activations;
 			if (METHOD(found, 18, HRESULT (WINAPI *)(object *))(found) != S_OK)
 				fail(34);
+			if (visible != visible_before || sized != sized_before || window_activations != activations_before)
+				fail(103);
 			METHOD(found, 2, release_method)(found);
 		}
 		++activated;
+		break;
+	}
+	case ON_WINDOW_ACTIVATED: {
+		INT32 state = -1;
+		if (sender != window || METHOD(arguments, 6, number_method)(arguments, &state) != S_OK)
+			fail(104);
+		if (state == 0) /* CodeActivated */
+			++code_activations;
+		++window_activations;
 		break;
 	}
 	case ON_SIZE: {
 		FLOAT size[2] = {0};
 		METHOD(arguments, 6, HRESULT (WINAPI *)(object *, FLOAT *))(arguments, size);
 		width_seen = size[0];
+		height_seen = size[1];
 		++sized;
 		break;
 	}
@@ -256,7 +270,8 @@ static struct delegate on_view_activated = {delegate_table, 1, ON_VIEW_ACTIVATED
 	on_visibility = {delegate_table, 1, ON_VISIBILITY}, on_closed = {delegate_table, 1, ON_CLOSED}, on_data_changed = {delegate_table, 1, ON_DATA_CHANGED},
 	on_dispatched = {dispatched_table, 1, ON_DISPATCHED}, on_bounds = {delegate_table, 1, ON_BOUNDS},
 	on_consolidated = {delegate_table, 1, ON_CONSOLIDATED}, on_layout = {delegate_table, 1, ON_LAYOUT},
-	on_accelerator = {delegate_table, 1, ON_ACCELERATOR}, on_back = {delegate_table, 1, ON_BACK};
+	on_accelerator = {delegate_table, 1, ON_ACCELERATOR}, on_back = {delegate_table, 1, ON_BACK},
+	on_window_activated = {delegate_table, 1, ON_WINDOW_ACTIVATED};
 
 /* A boxed Windows.UI.Color, IReference<Color>, which the title bar keeps. */
 struct color {
@@ -428,7 +443,8 @@ static HRESULT WINAPI view_set_window(object *self, object *given)
 		fail(14);
 	if (from_view)
 		METHOD(from_view, 2, release_method)(from_view);
-	if (METHOD(given, 54, event_method)(given, (object *)&on_size, &token) != S_OK ||
+	if (METHOD(given, 24, event_method)(given, (object *)&on_window_activated, &token) != S_OK ||
+		METHOD(given, 54, event_method)(given, (object *)&on_size, &token) != S_OK ||
 		METHOD(given, 34, event_method)(given, (object *)&on_key, &token) != S_OK ||
 		METHOD(given, 28, event_method)(given, (object *)&on_character, &token) != S_OK ||
 		METHOD(given, 46, event_method)(given, (object *)&on_press, &token) != S_OK ||
@@ -454,6 +470,22 @@ static void frames(object *dispatcher, int count)
 	}
 }
 
+static BOOL try_resize_view(struct size size)
+{
+	object *views = statics(L"Windows.UI.ViewManagement.ApplicationView", &view_statics2), *view = NULL, *view3 = NULL;
+	BYTE resized = 0;
+	const BOOL result = views && METHOD(views, 6, object_method)(views, &view) == S_OK && view &&
+		METHOD(view, 0, query_method)(view, &view3_iid, (void **)&view3) == S_OK && view3 &&
+		METHOD(view3, 13, HRESULT (WINAPI *)(object *, struct size, BYTE *))(view3, size, &resized) == S_OK && resized;
+	if (view3)
+		METHOD(view3, 2, release_method)(view3);
+	if (view)
+		METHOD(view, 2, release_method)(view);
+	if (views)
+		METHOD(views, 2, release_method)(views);
+	return result;
+}
+
 static HRESULT WINAPI view_run(object *self)
 {
 	object *dispatcher = NULL, *interop = NULL;
@@ -466,10 +498,27 @@ static HRESULT WINAPI view_run(object *self)
 		fail(40);
 		return S_OK;
 	}
-	for (int frame = 0; frame < 100 && !activated; ++frame)
+	struct rect bounds = {0};
+	BYTE shown = 0;
+	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK ||
+		METHOD(window, 17, flag_method)(window, &shown) != S_OK || !shown)
+		fail(43);
+	/* The window has the size the app asked for before Run. Resize it again before the dispatcher delivers the first size. */
+	if (bounds.width != 500.0f || bounds.height != 400.0f)
+		fail(90);
+	const int sized_before = sized;
+	if (!try_resize_view((struct size){600, 440}))
+		fail(107);
+	const int sized_after_request = sized;
+	for (int frame = 0; frame < 100 && (!visible || !code_activations || sized - sized_before < 2); ++frame)
 		frames(dispatcher, 1);
-	if (activated != 1 || !visible)
+	if (!visible || !code_activations || sized - sized_before < 2)
 		fail(41);
+	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK ||
+		bounds.width != 600.0f || bounds.height != 440.0f || width_seen != bounds.width || height_seen != bounds.height)
+		fail(108);
+	if (sized_after_request != sized_before)
+		fail(109);
 	/* ICoreWindowInterop is what a swap chain is made for. */
 	HWND handle = NULL;
 	if (METHOD(window, 0, query_method)(window, &core_window_interop, (void **)&interop) != S_OK ||
@@ -495,14 +544,6 @@ static HRESULT WINAPI view_run(object *self)
 		METHOD(display_size, 2, release_method)(display_size);
 	if (display)
 		METHOD(display, 2, release_method)(display);
-	struct rect bounds = {0};
-	BYTE shown = 0;
-	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK || bounds.width <= 0 || bounds.height <= 0 ||
-		METHOD(window, 17, flag_method)(window, &shown) != S_OK || !shown)
-		fail(43);
-	/* The window has the size the app asked for before Run. */
-	if (bounds.width != 500.0f || bounds.height != 400.0f)
-		fail(90);
 #ifdef SWAP_CHAIN
 	/* As the DirectX template makes its swap chain: flip model, two buffers, the size of the window's bounds. */
 	static const GUID factory2 = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
@@ -609,23 +650,29 @@ static HRESULT WINAPI view_run(object *self)
 	for (object **held = (object *[]){navigation_v2, again, navigation, navigation_class}, **end = held + 4; held < end; ++held)
 		if (*held)
 			METHOD(*held, 2, release_method)(*held);
-	/* Resizing the window raises SizeChanged with its new client width. */
+	/* With no queued notifications left, resizing still raises SizeChanged immediately. */
 	RECT frame = {0, 0, 640, 480};
 	AdjustWindowRectEx(&frame, (DWORD)GetWindowLongW(handle, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(handle, GWL_EXSTYLE));
 	const int before = sized;
 	SetWindowPos(handle, NULL, 0, 0, frame.right - frame.left, frame.bottom - frame.top, SWP_NOMOVE | SWP_NOZORDER);
-	frames(dispatcher, 2);
-	if (sized <= before || width_seen != 640.0f)
+	if (sized <= before || width_seen != 640.0f || height_seen != 480.0f)
 		fail(48);
+	frames(dispatcher, 2);
 	const int view_failed = check_application_view(handle);
 	if (view_failed)
 		fail(view_failed);
-	/* Closing the window ends ProcessUntilQuit. */
+	/* Closing the window ends ProcessUntilQuit even with show notifications still queued behind the close. */
+	ShowWindow(handle, SW_HIDE);
+	const int visible_before_close = visible;
 	if (METHOD(window, 19, HRESULT (WINAPI *)(object *))(window) != S_OK)
 		fail(49);
+	if (METHOD(window, 18, HRESULT (WINAPI *)(object *))(window) != S_OK || !IsWindowVisible(handle))
+		fail(105);
 	METHOD(dispatcher, 7, HRESULT (WINAPI *)(object *, INT32))(dispatcher, 2);
 	if (closed != 1 || IsWindow(handle))
 		fail(50);
+	if (visible != visible_before_close)
+		fail(106);
 	if (consolidations != 1)
 		fail(91);
 	if (info)
