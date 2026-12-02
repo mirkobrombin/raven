@@ -117,6 +117,16 @@ static int splay_tables(void)
 	}
 	if (element(&table, 8) || mask != 0x3f6)
 		return 297;
+	// Every native service answers under its Zw name too.
+	LONG (WINAPI *close)(HANDLE) = native("ZwClose");
+	LONG (WINAPI *unique)(LUID *) = native("ZwAllocateLocallyUniqueId");
+	HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!close || !unique || close(event) || close(event) != (LONG)0xc0000008)
+		return 298;
+	LUID first = {0}, second = {0};
+	if (unique(&first) || unique(&second) || (!first.LowPart && !first.HighPart) ||
+		(first.LowPart == second.LowPart && first.HighPart == second.HighPart))
+		return 299;
 	return 0;
 }
 
