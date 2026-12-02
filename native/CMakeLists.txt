@@ -7779,6 +7779,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_xaudio2_meter_x${width} COMMAND raven --run-process --execution=native ${xaudio2_meter_client})
                     set_tests_properties(native_xaudio2_meter_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # XAudio2 2.9's reverb: parameters, formats, its tail and its dry sound.
+                    set(xaudio2_reverb_client ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}/reverb-client.exe)
+                    add_custom_command(OUTPUT ${xaudio2_reverb_client}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}
+                        COMMAND ${audio_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${audio_entry},--no-insert-timestamp
+                            -o ${xaudio2_reverb_client} ${LOADER_SOURCES}/xaudio2_reverb_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/xaudio2_reverb_client.c ${LOADER_SOURCES}/xaudio2fx_types.h VERBATIM)
+                    add_custom_target(xaudio2_reverb_fixture${width} ALL DEPENDS ${xaudio2_reverb_client} xaudio2_component)
+                    add_test(NAME native_xaudio2_reverb_x${width} COMMAND raven --run-process --execution=native ${xaudio2_reverb_client})
+                    set_tests_properties(native_xaudio2_reverb_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(dsound_load_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-load-x${width})
                     set(dsound_local_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-local-x${width})
                     set(dsound_load_client ${dsound_load_dir}/dsound-load-client.exe)
