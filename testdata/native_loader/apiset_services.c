@@ -111,5 +111,11 @@ int raven_entry(void)
 	if (!subscribe_power || !unsubscribe_power || subscribe_power(&display_state, 2, &recipient, &registration) || !registration ||
 		unsubscribe_power(registration) || subscribe_power(&display_state, 2, &recipient, NULL) != ERROR_INVALID_PARAMETER)
 		return 19;
+	// The private user contract hands out the window manager exports the input frameworks import by number only.
+	HMODULE user_private = LoadLibraryW(L"api-ms-win-rtcore-ntuser-private-l1-1-10.dll");
+	void (WINAPI *input_thread)(DWORD) = user_private ? (void *)GetProcAddress(user_private, MAKEINTRESOURCEA(2546)) : NULL;
+	if (!input_thread || !GetProcAddress(user_private, MAKEINTRESOURCEA(2503)) || !GetProcAddress(user_private, MAKEINTRESOURCEA(2505)))
+		return 20;
+	input_thread(1);
 	return 0;
 }
