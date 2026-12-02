@@ -13,7 +13,7 @@ namespace raven {
 // D3DKMT number. The host driver exports the memory as an opaque file descriptor, which the object owns and lends a copy of to each
 // device that imports it. The runtime's private data is the description of the resource that the Direct3D runtime that made it keeps
 // with it (D3DKMTEscape) and hands to the runtimes that open it.
-class GpuShare : public KernelObject {
+class GpuShare : public KernelObject, public std::enable_shared_from_this<GpuShare> {
 public:
 	explicit GpuShare(int descriptor);
 	~GpuShare() override;
@@ -27,11 +27,18 @@ public:
 	int duplicate() const;
 	std::vector<uint8_t> runtime_data() const;
 	void set_runtime_data(std::vector<uint8_t> data);
+	// The resource's global D3DKMT number, given on first asking: a value with bit 30 set, as programs tell global handles from NT
+	// handles by it.
+	uint32_t global();
 
 private:
 	const int descriptor;
 	mutable std::mutex lock;
 	std::vector<uint8_t> data;
+	uint32_t number = 0;
 };
+
+// The resource a global number stands for while it lives; null for any other number.
+std::shared_ptr<GpuShare> global_gpu_share(uint32_t number);
 
 }
