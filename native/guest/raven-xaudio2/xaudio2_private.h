@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <mmreg.h>
 #include <xaudio2.h>
+#include <xapo.h>
 #include <string.h>
 #include "../../nt/raven_audio.h"
 
@@ -29,6 +30,14 @@ typedef struct send {
 	voice *target;
 	float *matrix;
 } send;
+
+/* An effect of a voice's chain, locked for its channels in and out, with its parameters when it has them. */
+typedef struct effect {
+	IXAPO *xapo;
+	IXAPOParameters *parameters;
+	UINT32 in_channels, out_channels;
+	BOOL in_place, enabled;
+} effect;
 
 /* A buffer a source voice queued, with the loops it has yet to play. */
 typedef struct queued {
@@ -54,6 +63,10 @@ struct voice {
 	/* The filter of a voice made with XAUDIO2_VOICE_USEFILTER, and its low-pass and band-pass state for each channel. */
 	XAUDIO2_FILTER_PARAMETERS filter;
 	float *filter_state;
+	/* The effect chain, and two buffers of frames at its widest for the effects that do not run in place. */
+	effect *effects;
+	UINT32 effect_count, effect_floats;
+	float *effect_buffers[2];
 	UINT32 sends;
 	send *outputs;
 	/* What the voices that send here mixed in this pass: channels by frames of the quantum at this voice's rate. */
