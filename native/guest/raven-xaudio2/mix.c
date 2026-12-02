@@ -156,3 +156,63 @@ static void play_source(engine *owner, voice *self)
 	send_frames(self, out, frames);
 	CALL(self, OnVoiceProcessingPassEnd);
 }
+
+/* A submix voice's input, at the rate of its sends when that differs from its own, on to them. */
+static void play_submix(engine *owner, voice *self)
+{
+	const UINT32 channels = self->channels;
+	const voice *first = self->sends ? self->outputs[0].target : NULL;
+	if (!first || first->rate == self->rate) {
+		send_frames(self, self->input, self->input_frames);
+		return;
+	}
+	float *out = scratch(owner, channels * first->input_frames);
+	if (!out)
+		return;
+	const double step = (double)(self->input_frames - 1) / (first->input_frames > 1 ? first->input_frames - 1 : 1);
+	for (UINT32 index = 0; index < first->input_frames; ++index) {
+		const double at = index * step;
+		const UINT32 whole = (UINT32)at;
+		const float part = (float)(at - whole);
+		const UINT32 next = whole + 1 < self->input_frames ? whole + 1 : whole;
+		for (UINT32 channel = 0; channel < channels; ++channel) {
+			const float a = self->input[whole * channels + channel], b = self->input[next * channels + channel];
+			out[index * channels + channel] = a + (b - a) * part;
+		}
+	}
+	send_frames(self, out, first->input_frames);
+}
+
+void mix_pass(engine *owner, float *out)
+{
+	voice *master = owner->mastering;
+	for (UINT32 index = 0; index < owner->callback_count; ++index)
+		owner->callbacks[index]->lpVtbl->OnProcessingPassStart(owner->callbacks[index]);
+	for (voice *each = owner->voices; each; each = each->next)
+		if (each->kind != SOURCE_VOICE)
+			memset(each->input, 0, each->channels * each->input_frames * sizeof(float));
+	for (voice *each = owner->voices; each; each = each->next)
+		if (each->kind == SOURCE_VOICE)
+			play_source(owner, each);
+	/* The submix voices in the order of their stages, each after every one that may send to it. */
+	for (UINT32 stage = 0, next = 0; next != ~0u; stage = next) {
+		next = ~0u;
+		for (voice *each = owner->voices; each; each = each->next)
+			if (each->kind == SUBMIX_VOICE) {
+				if (each->stage == stage)
+					play_submix(owner, each);
+				else if (each->stage > stage && each->stage < next)
+					next = each->stage;
+			}
+	}
+	const UINT32 channels = master->channels;
+	if (master->flags & XAUDIO2_VOICE_USEFILTER)
+		apply_filter(master, master->input, master->input_frames);
+	for (UINT32 index = 0; index < master->input_frames; ++index)
+		for (UINT32 channel = 0; channel < channels; ++channel) {
+			const float sample = master->input[index * channels + channel] * master->volume * master->channel_volumes[channel];
+			out[index * channels + channel] = sample > 1 ? 1 : sample < -1 ? -1 : sample;
+		}
+	for (UINT32 index = 0; index < owner->callback_count; ++index)
+		owner->callbacks[index]->lpVtbl->OnProcessingPassEnd(owner->callbacks[index]);
+}
