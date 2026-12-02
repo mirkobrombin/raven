@@ -69,3 +69,47 @@ static ULONG WINAPI object_release(struct object *self)
 }
 
 static HRESULT WINAPI not_implemented(struct object *self) { return E_NOTIMPL; }
+
+/* The core UI object makes the channel and the port. */
+static HRESULT WINAPI core_ui_channel(struct object *self, void **out) { return new_object(channel_table, &iid_channel, out); }
+
+static HRESULT WINAPI core_ui_port(struct object *self, void *name, void **out) { return new_object(port_table, &iid_port, out); }
+
+/* A callback for the clients that connect to a port: kept with its context, and never called, as no client connects. */
+static HRESULT WINAPI core_ui_listen(struct object *self, void *callback, void *context, struct object *port, void *registration)
+{
+	if (!callback || !port)
+		return E_INVALIDARG;
+	port->callback = callback;
+	port->context = context;
+	return S_OK;
+}
+
+/* Opening the channel succeeds; it carries nothing until a client is there. */
+static HRESULT WINAPI channel_open(struct object *self, void *target, void *options, UINT32 flags) { return S_OK; }
+
+static void fill(void **table)
+{
+	table[0] = object_query;
+	table[1] = object_reference;
+	table[2] = object_release;
+	for (int index = 3; index < METHODS; index++)
+		table[index] = not_implemented;
+}
+
+__declspec(dllexport) HRESULT WINAPI CoreUICreate(void **out)
+{
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	BOOL pending;
+	if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) {
+		fill(core_ui_table);
+		fill(port_table);
+		fill(channel_table);
+		core_ui_table[3] = core_ui_channel;
+		core_ui_table[8] = core_ui_port;
+		core_ui_table[12] = core_ui_listen;
+		channel_table[5] = channel_open;
+		InitOnceComplete(&once, 0, NULL);
+	}
+	return new_object(core_ui_table, &iid_core_ui, out);
+}
