@@ -6846,6 +6846,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_d3d11_partner_x${width} COMMAND raven --run-process --execution=native ${partner_client})
                     set_tests_properties(native_d3d11_partner_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
+                    # The event a DXGI factory sets when the adapters change, which Raven's dxgi.dll adds to the one it is given.
+                    set(adapters_client ${CMAKE_CURRENT_BINARY_DIR}/dxgi-adapters-changed${width}.exe)
+                    add_custom_command(OUTPUT ${adapters_client}
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${adapters_client} ${LOADER_SOURCES}/dxgi_adapters_changed_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dxgi_adapters_changed_client.c VERBATIM)
+                    add_custom_target(dxgi_adapters_changed_fixture${width} ALL DEPENDS ${adapters_client} dxgi_component)
+                    add_test(NAME native_dxgi_adapters_changed_x${width} COMMAND raven --run-process --execution=native ${adapters_client})
+                    set_tests_properties(native_dxgi_adapters_changed_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${shared_environment}")
                     set(composition_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-composition${width}.exe)
                     add_custom_command(OUTPUT ${composition_client}
                         COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
