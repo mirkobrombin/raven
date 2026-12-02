@@ -70,3 +70,93 @@ HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 oper
 	LeaveCriticalSection(&owner->lock);
 	return S_OK;
 }
+
+HRESULT WINAPI source_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma)
+{
+	SOURCE;
+	if (!buffer || !buffer->AudioBytes || !buffer->pAudioData || buffer->AudioBytes > XAUDIO2_MAX_BUFFER_BYTES ||
+		buffer->Flags & ~XAUDIO2_END_OF_STREAM)
+		return XAUDIO2_E_INVALID_CALL;
+	const UINT32 frames = buffer->AudioBytes / self->format.Format.nBlockAlign;
+	const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : frames;
+	const UINT32 loop_end = buffer->LoopLength ? buffer->LoopBegin + buffer->LoopLength : end;
+	if (buffer->AudioBytes % self->format.Format.nBlockAlign || buffer->PlayBegin >= frames || end > frames || end < buffer->PlayBegin)
+		return XAUDIO2_E_INVALID_CALL;
+	if (buffer->LoopCount && (buffer->LoopCount > XAUDIO2_MAX_LOOP_COUNT && buffer->LoopCount != XAUDIO2_LOOP_INFINITE))
+		return XAUDIO2_E_INVALID_CALL;
+	if (buffer->LoopCount && (buffer->LoopBegin >= end || loop_end > end || loop_end <= buffer->PlayBegin))
+		return XAUDIO2_E_INVALID_CALL;
+	HRESULT result = S_OK;
+	EnterCriticalSection(&owner->lock);
+	if (self->count == XAUDIO2_MAX_QUEUED_BUFFERS)
+		result = XAUDIO2_E_INVALID_CALL;
+	else {
+		queued *slot = self->queue + (self->head + self->count++) % XAUDIO2_MAX_QUEUED_BUFFERS;
+		slot->buffer = *buffer;
+		slot->loops_left = buffer->LoopCount;
+		slot->cursor = buffer->PlayBegin;
+		slot->started = FALSE;
+	}
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
+
+HRESULT WINAPI source_flush(IXAudio2SourceVoice *iface)
+{
+	SOURCE;
+	EnterCriticalSection(&owner->lock);
+	const UINT32 keep = self->started && self->count && self->queue[self->head].started;
+	while (self->count > keep) {
+		const queued *last = self->queue + (self->head + --self->count) % XAUDIO2_MAX_QUEUED_BUFFERS;
+		self->flushed[self->flushed_count++] = last->buffer.pContext;
+	}
+	if (!self->count)
+		self->position = 1;
+	LeaveCriticalSection(&owner->lock);
+	return S_OK;
+}
+
+/* The last buffer queued ends the stream, as if it had been submitted with XAUDIO2_END_OF_STREAM. */
+HRESULT WINAPI source_discontinuity(IXAudio2SourceVoice *iface)
+{
+	SOURCE;
+	EnterCriticalSection(&owner->lock);
+	if (self->count)
+		self->queue[(self->head + self->count - 1) % XAUDIO2_MAX_QUEUED_BUFFERS].buffer.Flags |= XAUDIO2_END_OF_STREAM;
+	LeaveCriticalSection(&owner->lock);
+	return S_OK;
+}
+
+/* The buffer playing finishes the loop it is in and plays on to its end. */
+HRESULT WINAPI source_exit_loop(IXAudio2SourceVoice *iface, UINT32 operation_set)
+{
+	SOURCE;
+	EnterCriticalSection(&owner->lock);
+	if (self->count)
+		self->queue[self->head].loops_left = 0;
+	LeaveCriticalSection(&owner->lock);
+	return S_OK;
+}
+
+void WINAPI source_state(IXAudio2SourceVoice *iface, XAUDIO2_VOICE_STATE *state, UINT32 flags)
+{
+	SOURCE;
+	if (!state)
+		return;
+	EnterCriticalSection(&owner->lock);
+	state->pCurrentBufferContext = self->count ? self->queue[self->head].buffer.pContext : NULL;
+	state->BuffersQueued = self->count;
+	state->SamplesPlayed = flags & XAUDIO2_VOICE_NOSAMPLESPLAYED ? 0 : self->played;
+	LeaveCriticalSection(&owner->lock);
+}
+
+HRESULT WINAPI source_set_ratio(IXAudio2SourceVoice *iface, float ratio, UINT32 operation_set)
+{
+	SOURCE;
+	if (ratio != ratio || ratio < XAUDIO2_MIN_FREQ_RATIO || ratio > XAUDIO2_MAX_FREQ_RATIO)
+		return E_INVALIDARG;
+	EnterCriticalSection(&owner->lock);
+	self->ratio = ratio > self->max_ratio ? self->max_ratio : ratio;
+	LeaveCriticalSection(&owner->lock);
+	return S_OK;
+}
