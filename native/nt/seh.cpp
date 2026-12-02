@@ -931,6 +931,14 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 		}
 		return text;
 	};
+	context.describe_address = [&unwinder](uint64_t address) {
+		char buffer[96];
+		if (const auto *module = unwinder.module_at(address))
+			std::snprintf(buffer, sizeof buffer, "%s+%llx", module->name.c_str(), (unsigned long long)(address - module->loaded.base()));
+		else
+			std::snprintf(buffer, sizeof buffer, "%llx", (unsigned long long)address);
+		return std::string(buffer);
+	};
 	registry.add("RtlCaptureContext", 1, [exceptions, &context](ApiCall &call) {
 		call.write(call[0], exceptions->caller_context());
 	});

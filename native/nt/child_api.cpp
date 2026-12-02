@@ -456,7 +456,26 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		const uint32_t code = call[0] ? call.load<uint32_t>(call[0]) : 0xc0000602U;
 		// Who gave up is what a diagnosis needs: the frames of the guest code that asked.
 		const std::string frames = context.describe_stack ? context.describe_stack() : std::string();
-		std::fprintf(stderr, "raven: fail fast exception %x from%s\n", code, frames.empty() ? " an unknown caller" : frames.c_str());
+		// A stowed exception (STATUS_STOWED_EXCEPTION) carries the errors of the Windows Runtime that brought it on: their results say why.
+		std::string stowed;
+		if (code == 0xc000027bU)
+			try {
+				const size_t width = call.pointer_width();
+				const uint64_t information = call[0] + (width == 8 ? 32 : 20);
+				const uint64_t list = call.load_pointer(information), count = call.load_pointer(information + width);
+				// Each error's result, and where it was raised when it says so (the address after its form and thread).
+				for (uint64_t index = 0; index < count && index < 4; ++index) {
+					const uint64_t error = call.load_pointer(list + index * width), address = call.load_pointer(error + 16);
+					char text[32];
+					std::snprintf(text, sizeof text, " %08x", call.load<uint32_t>(error + 8));
+					stowed += text;
+					if (address && context.describe_address)
+						stowed += " at " + context.describe_address(address);
+				}
+			} catch (const ApiFault &) {
+			}
+		std::fprintf(stderr, "raven: fail fast exception %x%s%s from%s\n", code, stowed.empty() ? "" : ", errors", stowed.c_str(),
+			frames.empty() ? " an unknown caller" : frames.c_str());
 		call.process.abandon_call();
 		throw ProcessExit{code, 0, true};
 	});

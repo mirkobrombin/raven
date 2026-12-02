@@ -61,6 +61,8 @@ struct KernelContext {
 	std::function<void()> leave_abandoned_callbacks;
 	// Walks the guest stack with the unwind tables and names each caller as module+offset (diagnostics only).
 	std::function<std::string()> describe_stack;
+	// The module and offset of a guest address, as describe_stack names a frame; the address alone outside every module.
+	std::function<std::string(uint64_t)> describe_address;
 	// Current and new queue categories for a thread; the last argument clears the requested new bits.
 	std::function<uint32_t(uint32_t,uint32_t,bool)> queue_status;
 	// After a poll of a thread's queue found nothing: lets the guest answer the next polls itself for a moment.
