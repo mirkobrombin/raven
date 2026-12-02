@@ -3445,6 +3445,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_process_event_x${width} COMMAND raven --run-process --execution=native --timeout-ms=45000 ${event_client})
                     set_tests_properties(native_process_event_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/event-prefix${width})
+                    # The name a named event, mutex or semaphore has in the object manager, which NtQueryObject gives back.
+                    set(named_object_client ${CMAKE_CURRENT_BINARY_DIR}/named-object${width}.exe)
+                    add_custom_command(OUTPUT ${named_object_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${named_object_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/named_object_name_client.c -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/named_object_name_client.c VERBATIM)
+                    add_custom_target(named_object_fixture_x${width} ALL DEPENDS ${named_object_client})
+                    add_test(NAME native_named_object_name_x${width} COMMAND raven --run-process --execution=native ${named_object_client})
+                    set_tests_properties(native_named_object_name_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/named-object-prefix${width})
                     # DuplicateHandle into and out of a process that is neither the caller's child nor its parent.
                     set(ancestor_handle_client ${CMAKE_CURRENT_BINARY_DIR}/ancestor-handle${width}.exe)
                     add_custom_command(OUTPUT ${ancestor_handle_client}
