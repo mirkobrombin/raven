@@ -474,8 +474,8 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 				}
 			} catch (const ApiFault &) {
 			}
-		std::fprintf(stderr, "raven: fail fast exception %x%s%s from%s\n", code, stowed.empty() ? "" : ", errors", stowed.c_str(),
-			frames.empty() ? " an unknown caller" : frames.c_str());
+		std::fprintf(stderr, "raven: fail fast exception %x from%s%s%s\n", code, frames.empty() ? " an unknown caller" : frames.c_str(),
+			stowed.empty() ? "" : ", errors", stowed.c_str());
 		call.process.abandon_call();
 		throw ProcessExit{code, 0, true};
 	});
