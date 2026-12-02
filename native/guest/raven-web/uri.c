@@ -304,6 +304,82 @@ static const struct winrt_class pair_kind = {L"Windows.Foundation.WwwFormUrlDeco
 static const struct winrt_items_kind pair_list = {&IID___FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry,
 	&IID___FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry, &IID___FIIterator_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry};
 
+/* Windows.Foundation.WwwFormUrlDecoder: the pairs of a query in order, as a read-only list it answers for itself. */
+struct decoder {
+	struct winrt_object base;
+	struct winrt_interface decoder, view, iterable;
+	pairs_class *pairs;
+};
+
+static pairs_class *pairs_of(void *iface) { return ((struct decoder *)winrt_object_of(iface))->pairs; }
+
+static void decoder_destroy(struct winrt_object *object)
+{
+	if (((struct decoder *)object)->pairs)
+		((struct decoder *)object)->pairs->lpVtbl->Release(((struct decoder *)object)->pairs);
+}
+
+/* The value of the first pair of this name; E_INVALIDARG when none has it. */
+static HRESULT STDMETHODCALLTYPE decoder_first_value(void *iface, HSTRING name, HSTRING *out)
+{
+	pairs_class *pairs = pairs_of(iface);
+	UINT32 count = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	pairs->lpVtbl->get_Size(pairs, &count);
+	for (UINT32 index = 0; index < count; ++index) {
+		pair_class *pair = NULL;
+		INT32 order = 1;
+		if (FAILED(pairs->lpVtbl->GetAt(pairs, index, &pair)))
+			break;
+		WindowsCompareStringOrdinal(pair_of(pair)->name, name, &order);
+		const HRESULT result = order ? S_FALSE : WindowsDuplicateString(pair_of(pair)->value, out);
+		pair->lpVtbl->Release(pair);
+		if (result != S_FALSE)
+			return result;
+	}
+	return E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE view_at(void *iface, UINT32 index, pair_class **out) { return pairs_of(iface)->lpVtbl->GetAt(pairs_of(iface), index, out); }
+static HRESULT STDMETHODCALLTYPE view_size(void *iface, UINT32 *out) { return pairs_of(iface)->lpVtbl->get_Size(pairs_of(iface), out); }
+
+static HRESULT STDMETHODCALLTYPE view_index(void *iface, pair_class *value, UINT32 *index, boolean *found)
+{
+	return pairs_of(iface)->lpVtbl->IndexOf(pairs_of(iface), value, index, found);
+}
+
+static HRESULT STDMETHODCALLTYPE view_many(void *iface, UINT32 start, UINT32 size, pair_class **items, UINT32 *out)
+{
+	return pairs_of(iface)->lpVtbl->GetMany(pairs_of(iface), start, size, items, out);
+}
+
+static HRESULT STDMETHODCALLTYPE decoder_iterate(void *iface, void **out)
+{
+	__FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry *iterable = NULL;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	HRESULT result = pairs_of(iface)->lpVtbl->QueryInterface(pairs_of(iface), &IID___FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry,
+		(void **)&iterable);
+	if (SUCCEEDED(result)) {
+		result = iterable->lpVtbl->First(iterable, (void *)out);
+		iterable->lpVtbl->Release(iterable);
+	}
+	return result;
+}
+
+static const __x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClassVtbl decoder_table = {WINRT_INSPECTABLE, (void *)decoder_first_value};
+static const __FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntryVtbl decoder_view_table = {WINRT_INSPECTABLE, (void *)view_at,
+	(void *)view_size, (void *)view_index, (void *)view_many};
+static const __FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntryVtbl decoder_iterable_table = {WINRT_INSPECTABLE, (void *)decoder_iterate};
+static const struct winrt_entry decoder_entries[] = {
+	WINRT_ENTRY(struct decoder, decoder, IID___x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClass),
+	WINRT_ENTRY(struct decoder, view, IID___FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry),
+	WINRT_ENTRY(struct decoder, iterable, IID___FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry), WINRT_END};
+static const struct winrt_class decoder_kind = {L"Windows.Foundation.WwwFormUrlDecoder", decoder_entries, decoder_destroy};
+
 static const IActivationFactoryVtbl activation_table = {WINRT_INSPECTABLE, (void *)factory_activate};
 static const __x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactoryVtbl create_table = {WINRT_INSPECTABLE, (void *)factory_create,
 	(void *)factory_relative};
