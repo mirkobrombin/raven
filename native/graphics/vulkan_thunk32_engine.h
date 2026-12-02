@@ -46,6 +46,11 @@ private:
 	void restore(const thunk32::StructInfo &structure, const uint8_t *source, uint8_t *target);
 	void write_back();
 	bool dispatch_surface(std::string_view name);
+	// The commands that exchange memory and semaphores as Windows handles: their structures and handles hold pointer-sized members the
+	// registry tables do not lay out.
+	bool dispatch_win32_handles(std::string_view name);
+	// A VkImportMemoryWin32HandleInfoKHR in a chain, in the 64-bit layout.
+	uint64_t convert_win32_import(uint64_t guest, bool track);
 };
 
 }

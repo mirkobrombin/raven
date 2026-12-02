@@ -62,6 +62,10 @@ std::vector<std::pair<std::string_view, uint32_t>> VulkanThunk32::exports(std::s
 		result.emplace_back("vkCreateWin32SurfaceKHR", 4);
 	if (std::binary_search(bridge_names.begin(), bridge_names.end(), std::string_view("vkGetPhysicalDeviceWin32PresentationSupportKHR")))
 		result.emplace_back("vkGetPhysicalDeviceWin32PresentationSupportKHR", 2);
+	for (const auto &[command, words] : {std::pair<std::string_view, uint32_t>{"vkGetMemoryWin32HandleKHR", 3}, {"vkGetSemaphoreWin32HandleKHR", 3},
+			{"vkImportSemaphoreWin32HandleKHR", 2}})
+		if (std::binary_search(bridge_names.begin(), bridge_names.end(), command))
+			result.emplace_back(command, words);
 	std::sort(result.begin(), result.end());
 	return result;
 }
@@ -170,6 +174,8 @@ uint64_t VulkanThunk32::convert_chain(uint64_t guest, bool track)
 	while (guest) {
 		const auto head = process.read_memory(guest, 8);
 		const uint32_t type = uint32_t(little(head.data(), 4));
+		if (type == VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR)
+			return convert_win32_import(guest, track);
 		const auto found = std::find_if(structs.begin(), structs.end(), [&](const StructInfo &item) { return item.stype == type && item.supported; });
 		if (found != structs.end() && type)
 			return convert(uint16_t(found - structs.begin()), guest, 1, track);
@@ -321,6 +327,8 @@ bool VulkanThunk32::dispatch(std::string_view name)
 	tracked.clear();
 	if (name == "vkCreateWin32SurfaceKHR" || name == "vkGetPhysicalDeviceWin32PresentationSupportKHR")
 		return dispatch_surface(name);
+	if (name == "vkGetMemoryWin32HandleKHR" || name == "vkGetSemaphoreWin32HandleKHR" || name == "vkImportSemaphoreWin32HandleKHR")
+		return dispatch_win32_handles(name);
 	const auto *command = find_command(name);
 	if (!command)
 		return false;
@@ -466,6 +474,61 @@ bool VulkanThunk32::dispatch_surface(std::string_view name)
 	}
 	if (!known)
 		return false;
+	process.return_api(uint32_t(result));
+	return true;
+}
+
+uint64_t VulkanThunk32::convert_win32_import(uint64_t guest, bool track)
+{
+	// sType, pNext, handleType, handle, name: 20 bytes with four-byte pointers, 40 with eight-byte ones.
+	const auto source = process.read_memory(guest, 20);
+	std::vector<uint8_t> image(40);
+	put_little(image.data(), 4, little(source.data(), 4));
+	put_little(image.data() + 8, 8, convert_chain(little(source.data() + 4, 4), track));
+	put_little(image.data() + 16, 4, little(source.data() + 8, 4));
+	put_little(image.data() + 24, 8, little(source.data() + 12, 4));
+	put_little(image.data() + 32, 8, little(source.data() + 16, 4));
+	const auto converted = allocate(image.size());
+	process.write_memory(converted, image);
+	return converted;
+}
+
+bool VulkanThunk32::dispatch_win32_handles(std::string_view name)
+{
+	const bool import = name == "vkImportSemaphoreWin32HandleKHR";
+	const auto words = process.api_arguments(import ? 2 : 3);
+	// The get-handle infos are sType, pNext, the memory or semaphore and the handle type: 24 bytes in the 32-bit layout, where the
+	// 64-bit handle sits at offset 8, and 32 in the 64-bit one. The bridge refuses the semaphore commands without reading them.
+	std::vector<uint64_t> arguments{token_of(uint32_t(words[0])), 0, 0};
+	uint64_t handle = 0;
+	if (!import && words[1]) {
+		const auto source = process.read_memory(words[1], 24);
+		std::vector<uint8_t> image(32);
+		put_little(image.data(), 4, little(source.data(), 4));
+		put_little(image.data() + 16, 8, little(source.data() + 8, 8));
+		put_little(image.data() + 24, 4, little(source.data() + 16, 4));
+		arguments[1] = allocate(image.size());
+		process.write_memory(arguments[1], image);
+	}
+	if (!import && words[2]) {
+		handle = allocate(8);
+		process.write_memory(handle, std::vector<uint8_t>(8));
+		arguments[2] = handle;
+	}
+	if (import)
+		arguments.pop_back();
+	uint64_t result = 0;
+	bool known = false;
+	{
+		TranslatedCall call(process, arguments, {});
+		known = bridge.dispatch(name);
+		result = call.finish();
+	}
+	if (!known)
+		return false;
+	// A handle is a 32-bit value in a 32-bit process, NT and global handles alike.
+	if (handle && uint32_t(result) == VK_SUCCESS)
+		process.write_memory(words[2], process.read_memory(handle, 4));
 	process.return_api(uint32_t(result));
 	return true;
 }
