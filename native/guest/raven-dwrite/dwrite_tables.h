@@ -1744,3 +1744,75 @@ static void *IDWriteFontSet3_table[30] = {
 	(void *)IDWriteFontSet3_stub_28,
 	(void *)IDWriteFontSet3_stub_29,
 };
+
+enum {
+	IDWriteFontResource_QueryInterface = 0,
+	IDWriteFontResource_AddRef = 1,
+	IDWriteFontResource_Release = 2,
+	IDWriteFontResource_GetFontFile = 3,
+	IDWriteFontResource_GetFontFaceIndex = 4,
+	IDWriteFontResource_GetFontAxisCount = 5,
+	IDWriteFontResource_GetDefaultFontAxisValues = 6,
+	IDWriteFontResource_GetFontAxisRanges = 7,
+	IDWriteFontResource_GetFontAxisAttributes = 8,
+	IDWriteFontResource_GetAxisNames = 9,
+	IDWriteFontResource_GetAxisValueNameCount = 10,
+	IDWriteFontResource_GetAxisValueNames = 11,
+	IDWriteFontResource_HasVariations = 12,
+	IDWriteFontResource_CreateFontFace = 13,
+	IDWriteFontResource_CreateFontFaceReference = 14,
+	IDWriteFontResource_methods = 15
+};
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_0(void *self) { return unimplemented("IDWriteFontResource", "QueryInterface"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_1(void *self) { return unimplemented("IDWriteFontResource", "AddRef"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_2(void *self) { return unimplemented("IDWriteFontResource", "Release"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_3(void *self) { return unimplemented("IDWriteFontResource", "GetFontFile"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_4(void *self) { return unimplemented("IDWriteFontResource", "GetFontFaceIndex"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_5(void *self) { return unimplemented("IDWriteFontResource", "GetFontAxisCount"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_6(void *self) { return unimplemented("IDWriteFontResource", "GetDefaultFontAxisValues"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_7(void *self) { return unimplemented("IDWriteFontResource", "GetFontAxisRanges"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_8(void *self) { return unimplemented("IDWriteFontResource", "GetFontAxisAttributes"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_9(void *self) { return unimplemented("IDWriteFontResource", "GetAxisNames"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_10(void *self) { return unimplemented("IDWriteFontResource", "GetAxisValueNameCount"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_11(void *self) { return unimplemented("IDWriteFontResource", "GetAxisValueNames"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_12(void *self) { return unimplemented("IDWriteFontResource", "HasVariations"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_13(void *self) { return unimplemented("IDWriteFontResource", "CreateFontFace"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontResource_stub_14(void *self) { return unimplemented("IDWriteFontResource", "CreateFontFaceReference"); }
+static void *IDWriteFontResource_table[15] = {
+	(void *)IDWriteFontResource_stub_0,
+	(void *)IDWriteFontResource_stub_1,
+	(void *)IDWriteFontResource_stub_2,
+	(void *)IDWriteFontResource_stub_3,
+	(void *)IDWriteFontResource_stub_4,
+	(void *)IDWriteFontResource_stub_5,
+	(void *)IDWriteFontResource_stub_6,
+	(void *)IDWriteFontResource_stub_7,
+	(void *)IDWriteFontResource_stub_8,
+	(void *)IDWriteFontResource_stub_9,
+	(void *)IDWriteFontResource_stub_10,
+	(void *)IDWriteFontResource_stub_11,
+	(void *)IDWriteFontResource_stub_12,
+	(void *)IDWriteFontResource_stub_13,
+	(void *)IDWriteFontResource_stub_14,
+};
+
+enum {
+	IDWriteFontFallback1_QueryInterface = 0,
+	IDWriteFontFallback1_AddRef = 1,
+	IDWriteFontFallback1_Release = 2,
+	IDWriteFontFallback1_MapCharacters = 3,
+	IDWriteFontFallback1_IDWriteFontFallback1_MapCharacters = 4,
+	IDWriteFontFallback1_methods = 5
+};
+static HRESULT STDMETHODCALLTYPE IDWriteFontFallback1_stub_0(void *self) { return unimplemented("IDWriteFontFallback1", "QueryInterface"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontFallback1_stub_1(void *self) { return unimplemented("IDWriteFontFallback1", "AddRef"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontFallback1_stub_2(void *self) { return unimplemented("IDWriteFontFallback1", "Release"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontFallback1_stub_3(void *self) { return unimplemented("IDWriteFontFallback1", "MapCharacters"); }
+static HRESULT STDMETHODCALLTYPE IDWriteFontFallback1_stub_4(void *self) { return unimplemented("IDWriteFontFallback1", "IDWriteFontFallback1_MapCharacters"); }
+static void *IDWriteFontFallback1_table[5] = {
+	(void *)IDWriteFontFallback1_stub_0,
+	(void *)IDWriteFontFallback1_stub_1,
+	(void *)IDWriteFontFallback1_stub_2,
+	(void *)IDWriteFontFallback1_stub_3,
+	(void *)IDWriteFontFallback1_stub_4,
+};

@@ -21,7 +21,8 @@ INTERFACES = [
     ("dwrite_2.h", "IDWriteFontFallback"), ("dwrite.h", "IDWriteTextFormat"), ("dwrite.h", "IDWriteTextLayout"),
     ("dwrite.h", "IDWriteBitmapRenderTarget"), ("dwrite.h", "IDWriteFontFileStream"), ("dwrite_3.h", "IDWriteFontCollection1"),
     ("dwrite_3.h", "IDWriteFontFamily1"), ("dwrite_3.h", "IDWriteFontSet"), ("dwrite_3.h", "IDWriteFontFaceReference"), ("dwrite_3.h", "IDWriteStringList"),
-    ("dwrite_3.h", "IDWriteFont3"), ("dwrite_3.h", "IDWriteFontList1"), ("dwrite_3.h", "IDWriteFontSet3"),
+    ("dwrite_3.h", "IDWriteFont3"), ("dwrite_3.h", "IDWriteFontList1"), ("dwrite_3.h", "IDWriteFontSet3"), ("dwrite_3.h", "IDWriteFontResource"),
+    ("dwrite_3.h", "IDWriteFontFallback1"),
 ]
 
 
