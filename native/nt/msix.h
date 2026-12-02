@@ -25,6 +25,8 @@ struct MsixApplication {
 
 std::filesystem::path msix_store(const NativePrefix &prefix);
 std::optional<MsixApplication> find_msix_application(const NativePrefix &prefix, std::u16string_view aumid, std::u16string_view image = {});
+// The app of the newest installed package whose manifest declares the protocol (windows.protocol) of this scheme.
+std::optional<MsixApplication> find_msix_protocol(const NativePrefix &prefix, std::u16string_view scheme);
 // The package graph of an app's process, where its libraries are looked for: the app's package, then each package its manifest depends on,
 // in the manifest's order.
 std::vector<std::filesystem::path> msix_package_graph(const NativePrefix &prefix, const MsixApplication &app);

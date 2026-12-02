@@ -557,6 +557,31 @@ std::optional<MsixApplication> find_msix_application(const NativePrefix &prefix,
 	return best;
 }
 
+std::optional<MsixApplication> find_msix_protocol(const NativePrefix &prefix, std::u16string_view scheme)
+{
+#ifdef RAVEN_OPENSSL
+	std::error_code error;
+	std::optional<MsixApplication> best;
+	for (std::filesystem::directory_iterator packages(msix_store(prefix), error), end; !error && packages != end; packages.increment(error)) {
+		const auto manifest = read_text_file(packages->path() / "AppxManifest.xml");
+		std::string_view xml = manifest ? std::string_view(*manifest) : std::string_view();
+		std::string application;
+		while (auto tag = next_tag(xml)) {
+			if (tag->name == "Application")
+				application = tag->closing ? std::string() : attribute(*tag, "Id");
+			else if (tag->name == "Protocol" && !tag->closing && !application.empty() && equal_fold(from_utf8(attribute(*tag, "Name")), scheme))
+				if (const auto record = package_record(packages->path()))
+					if (auto app = application_in(packages->path(), record->family + u"!" + from_utf8(application), {});
+						app && (!best || app->version > best->version))
+						best = std::move(app);
+		}
+	}
+	return best;
+#else
+	return std::nullopt;
+#endif
+}
+
 std::vector<std::filesystem::path> msix_package_graph(const NativePrefix &prefix, const MsixApplication &app)
 {
 	const auto store = msix_store(prefix);
@@ -666,6 +691,10 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 				write_name(call, call[1], call[2], value);
 			});
 	}
+	// RavenActivationUri(length, address): the address the app was started with through a protocol it declares; 15700 when none.
+	registry.add("RavenActivationUri", 2, [&context, write_name](ApiCall &call) {
+		write_name(call, call[0], call[1], context.launch.activation_uri.empty() ? nullptr : &context.launch.activation_uri);
+	});
 	// The installed package a full name names: 87 for a missing or malformed name, 1168 when no package of that name is installed.
 	const auto installed = [&context](ApiCall &call, uint64_t name_at) -> std::variant<uint32_t, MsixApplication> {
 		if (!name_at)

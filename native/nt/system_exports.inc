@@ -2474,7 +2474,7 @@ static constexpr std::string_view winspool_exports[]{
 	"XcvDataW",
 };
 static constexpr std::string_view ravenhost_exports[]{
-	"RavenAppDiscard","RavenAppList","RavenAudioClose","RavenAudioOpen","RavenAudioReset","RavenAudioSetEvent","RavenAudioStart","RavenAudioStop","RavenCanvasBatch","RavenCanvasBounds","RavenCanvasChanged","RavenCanvasCreate","RavenCanvasDestroy","RavenCanvasDraw",
+	"RavenActivationUri","RavenAppDiscard","RavenAppList","RavenAudioClose","RavenAudioOpen","RavenAudioReset","RavenAudioSetEvent","RavenAudioStart","RavenAudioStop","RavenCanvasBatch","RavenCanvasBounds","RavenCanvasChanged","RavenCanvasCreate","RavenCanvasDestroy","RavenCanvasDraw",
 	"RavenCanvasPixels","RavenCanvasSize","RavenCreateSharedVisual","RavenEmbedWindow","RavenFontClose","RavenFontGlyphs","RavenFontInfo","RavenFontMetrics",
 	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontTable",
 	"RavenGrantPath","RavenHostApps","RavenHostOpen","RavenInputRead","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenNotify","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenSandboxLog",

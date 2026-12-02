@@ -40,6 +40,8 @@ struct NativeLaunch {
 	// The primary thread stays suspended after its process environment and request channel exist.
 	int suspended_fd = -1;
 	std::u16string app_user_model_id;
+	// The address an app of a package was started with through its protocol.
+	std::u16string activation_uri;
 };
 
 // Initial x64 thread fields only. Mappings belong to the process and survive this view.

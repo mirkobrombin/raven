@@ -712,6 +712,19 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 				nullptr, error, {}, app->aumid);
 			return started ? 42 : error == 193 ? 11 : error;
 		}
+		// An address of a protocol an installed package declares starts its app, which is given the address (ProtocolActivatedEventArgs).
+		// A scheme has two characters at least, so a drive letter is never one.
+		if (const auto colon = target.find(u':'); colon != target.npos && colon >= 2 && equal_fold(operation, u"open") &&
+			std::all_of(target.begin(), target.begin() + std::ptrdiff_t(colon), [](char16_t c) { return (c >= u'a' && c <= u'z') ||
+				(c >= u'A' && c <= u'Z') || (c >= u'0' && c <= u'9') || c == u'+' || c == u'-' || c == u'.'; }))
+			if (const auto app = find_msix_protocol(paths.native_prefix(), std::u16string_view(target).substr(0, colon))) {
+				uint32_t error = 0;
+				const int standard[3] = {0, 1, 2};
+				const auto environment = context.environment_block ? context.environment_block() : std::u16string();
+				started = start_program(context, app->image, u"\"" + app->image + u"\"", directory.empty() ? app->directory : directory, standard,
+					environment, nullptr, error, {}, app->aumid, target);
+				return started ? 42 : error == 193 ? 11 : error;
+			}
 		// Who opens a document or an address: the choice the person made for its kind in the control panel; otherwise the program of the
 		// prefix registered for it, before any Linux program.
 		const auto open_with = [&](const std::u16string &kind, const std::u16string &argument) -> std::optional<uint64_t> {
