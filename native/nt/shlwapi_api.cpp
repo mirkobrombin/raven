@@ -778,6 +778,34 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		}
 		put_url(call, wide, call[1], call[2], path);
 	};
+	// The file URL of a path: "C:\\dir\\a b" is "file:///C:/dir/a%20b" and "\\\\server\\share" is "file://server/share", with spaces,
+	// controls and '%' escaped. A URL is one already and comes back as it is, with S_FALSE.
+	const auto url_from_path = [put_url](ApiCall &call, bool wide) {
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto path = wide ? call.wide(call[0]) : widen_ascii(call.narrow(call[0]));
+		if (scheme_length(path) > 1) {
+			put_url(call, wide, call[1], call[2], path);
+			if (call.result == 0)
+				call.ret(1);
+			return;
+		}
+		std::u16string url = path.compare(0, 2, u"\\\\") == 0 ? u"file:" : u"file:///";
+		for (const char16_t character : path) {
+			if (character == u'\\')
+				url.push_back(u'/');
+			else if (character <= u' ' || character == u'%') {
+				static const char16_t digits[] = u"0123456789ABCDEF";
+				url += {u'%', digits[character >> 4], digits[character & 15]};
+			} else
+				url.push_back(character);
+		}
+		put_url(call, wide, call[1], call[2], url);
+	};
+	registry.add("UrlCreateFromPathW", 4, [url_from_path](ApiCall &call) { url_from_path(call, true); });
+	registry.add("UrlCreateFromPathA", 4, [url_from_path](ApiCall &call) { url_from_path(call, false); });
 	registry.add("PathCreateFromUrlW", 4, [path_from_url](ApiCall &call) { path_from_url(call, true); });
 	registry.add("PathCreateFromUrlA", 4, [path_from_url](ApiCall &call) { path_from_url(call, false); });
 	registry.add("UrlCanonicalizeW", 4, [url_canonicalize](ApiCall &call) { url_canonicalize(call, true); });
