@@ -3505,7 +3505,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	});
 	for (const char *name : {"CommitTransaction", "CommitTransactionAsync", "RollbackTransaction", "RollbackTransactionAsync"})
 		registry.add(name, 1, [](ApiCall &call) { call.ret(1); });
-	// Each transacted file call is its plain form without the transaction: (name, plain form, its arguments taken from the first ones).
+	// Each transacted file call is its plain form without the transaction, and each file call of an app (fileapifromapp.h) its plain form
+	// under the app's access, which the sandbox decides here as for any program: (name, plain form, its arguments taken from the first ones).
 	struct Transacted {
 		const char *name, *plain;
 		size_t arguments;
@@ -3520,6 +3521,17 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		{"RemoveDirectoryTransactedW", "RemoveDirectoryW", 2, {0}},
 		{"GetFileAttributesTransactedW", "GetFileAttributesExW", 4, {0, 1, 2}},
 		{"SetFileAttributesTransactedW", "SetFileAttributesW", 3, {0, 1}},
+		{"CopyFileFromAppW", "CopyFileW", 3, {0, 1, 2}},
+		{"CreateDirectoryFromAppW", "CreateDirectoryW", 2, {0, 1}},
+		{"CreateFile2FromAppW", "CreateFile2", 5, {0, 1, 2, 3, 4}},
+		{"CreateFileFromAppW", "CreateFileW", 7, {0, 1, 2, 3, 4, 5, 6}},
+		{"DeleteFileFromAppW", "DeleteFileW", 1, {0}},
+		{"FindFirstFileExFromAppW", "FindFirstFileExW", 6, {0, 1, 2, 3, 4, 5}},
+		{"GetFileAttributesExFromAppW", "GetFileAttributesExW", 3, {0, 1, 2}},
+		{"MoveFileFromAppW", "MoveFileW", 2, {0, 1}},
+		{"RemoveDirectoryFromAppW", "RemoveDirectoryW", 1, {0}},
+		{"ReplaceFileFromAppW", "ReplaceFileW", 6, {0, 1, 2, 3, 4, 5}},
+		{"SetFileAttributesFromAppW", "SetFileAttributesW", 2, {0, 1}},
 	};
 	// A move that reports its progress is a move: a rename reports nothing on Windows either, and a copy across volumes is done at once.
 	if (const auto plain = registry.find("MoveFileExW"))
