@@ -4,14 +4,17 @@
  */
 /* Three interfaces of the device that Windows does not document, which the compositor of the Windows App SDK asks for on Windows 10:
  * one tells the number of the batch of changes being built and of the last batch done, one takes an event to set whenever a commit is
- * done, and one opens the visual a shared visual handle stands for. Their names here say what they are seen to do; only the methods
- * that compositor calls are written, and every other one says so when called. */
+ * done, and one opens the visual a shared visual handle stands for. A fourth, on every visual, sets its size along each axis and the
+ * part of its parent's size it takes. Their names here say what they are seen to do; only the methods that compositor calls are
+ * written, and every other one says so when called. */
 
 static const GUID IID_device_batches = {0x28d6ad3d, 0xee2a, 0x4bcd, {0x94, 0x19, 0x7d, 0x54, 0x80, 0x04, 0x35, 0xb1}};
 static const GUID IID_device_commits = {0x6b556968, 0x2d25, 0x11e2, {0x99, 0xf6, 0x8b, 0xc3, 0x60, 0x88, 0x70, 0x9b}};
 static const GUID IID_device_shared = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 0xb6, 0x1d, 0x86, 0x65, 0xea, 0xb0}};
+static const GUID IID_visual_sizes = {0x2c4eef28, 0x1bc0, 0x4736, {0xb7, 0xdd, 0xb6, 0x26, 0x92, 0xf9, 0xbd, 0x67}};
 
-static void *device_batches_table[47], *device_commits_table[9], *device_shared_table[30];
+/* The visual interface has at least 42 places: the last four written here are its last ones that compositor calls. */
+static void *device_batches_table[47], *device_commits_table[9], *device_shared_table[30], *visual_sizes_table[42];
 
 /* A method nobody wrote, named by its interface and its place in the table. */
 #define UNKNOWN(face, slot) \
@@ -23,6 +26,8 @@ UNKNOWN8(device_batches, 0) UNKNOWN8(device_batches, 1) UNKNOWN8(device_batches,
 UNKNOWN8(device_batches, 4) UNKNOWN8(device_batches, 5)
 UNKNOWN8(device_commits, 0) UNKNOWN(device_commits, 8)
 UNKNOWN8(device_shared, 0) UNKNOWN8(device_shared, 1) UNKNOWN8(device_shared, 2) UNKNOWN8(device_shared, 3)
+UNKNOWN8(visual_sizes, 0) UNKNOWN8(visual_sizes, 1) UNKNOWN8(visual_sizes, 2) UNKNOWN8(visual_sizes, 3) UNKNOWN(visual_sizes, 40)
+UNKNOWN(visual_sizes, 41)
 #define SLOTS8(face, a) face##_##a##0, face##_##a##1, face##_##a##2, face##_##a##3, face##_##a##4, face##_##a##5, face##_##a##6, face##_##a##7
 
 /* The batch being built, which the next commit hands over: the one after the last batch done. */
@@ -159,6 +164,27 @@ static void forget_device(struct dcomp_device *self)
 		CloseHandle(self->completion);
 }
 
+/* The size along each axis is the visual's Size; the relative size is the part of its parent's size added to it when drawn. */
+#define VISUAL_SIZE(name, field) \
+	static HRESULT STDMETHODCALLTYPE visual_sizes_##name(void *iface, float value) \
+	{ \
+		struct visual *self = (struct visual *)node_of(iface); \
+		EnterCriticalSection(&lock); \
+		self->field = value; \
+		LeaveCriticalSection(&lock); \
+		changed(self->compositor); \
+		return S_OK; \
+	}
+VISUAL_SIZE(SizeX, size.X)
+VISUAL_SIZE(SizeY, size.Y)
+VISUAL_SIZE(RelativeSizeX, relative_size.X)
+VISUAL_SIZE(RelativeSizeY, relative_size.Y)
+
+static void add_visual_sizes(struct visual *self)
+{
+	node_add(&self->node, &IID_visual_sizes, visual_sizes_table);
+}
+
 static void add_private_faces(struct dcomp_device *self)
 {
 	node_add(&self->node, &IID_device_batches, device_batches_table);
@@ -175,9 +201,17 @@ static void build_private_tables(void)
 	CopyMemory(device_batches_table, batches, sizeof(device_batches_table));
 	CopyMemory(device_commits_table, commits, sizeof(device_commits_table));
 	CopyMemory(device_shared_table, shared, sizeof(device_shared_table));
+	void *sizes[] = {SLOTS8(visual_sizes, 0), SLOTS8(visual_sizes, 1), SLOTS8(visual_sizes, 2), SLOTS8(visual_sizes, 3), visual_sizes_40,
+		visual_sizes_41};
+	CopyMemory(visual_sizes_table, sizes, sizeof(visual_sizes_table));
 	set_unknown(device_batches_table);
 	set_unknown(device_commits_table);
 	set_unknown(device_shared_table);
+	set_unknown(visual_sizes_table);
+	visual_sizes_table[36] = visual_sizes_SizeX;
+	visual_sizes_table[37] = visual_sizes_SizeY;
+	visual_sizes_table[40] = visual_sizes_RelativeSizeX;
+	visual_sizes_table[41] = visual_sizes_RelativeSizeY;
 	device_batches_table[45] = device_batches_Done;
 	device_batches_table[46] = device_batches_Building;
 	device_commits_table[8] = device_commits_SetCompletionEvent;
