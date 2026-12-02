@@ -81,6 +81,10 @@ uint64_t NativeWindows::successor(uint64_t leaving) const
 	const auto *record = std::as_const(objects).window(owner);
 	if (!record || owner == leaving || record->destroying || !record->visible || (record->style & ws_disabled))
 		return 0;
+	// An owner on another thread is not activated synchronously here: WPF's SplashScreen hides its window on its own thread while
+	// the main thread waits for it, so a sent WM_WINDOWPOSCHANGING to the owner deadlocked both.
+	if (record->thread && window->thread && record->thread != window->thread)
+		return 0;
 	return owner;
 }
 
@@ -1165,8 +1169,12 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		if (extent)
 			outer.right = outer.left + std::max(call.load<int32_t>(extent), 0), outer.bottom = outer.top + std::max(call.load<int32_t>(extent + 4), 0);
 		try {
-			if (destination || extent)
-				place_window(handle, outer, 0, swp_nozorder | swp_noactivate);
+			// A layered window updated from a thread that doesn't own it is moved without sending WM_WINDOWPOSCHANGING, which would
+			// wait for the owner thread (WPF SplashScreen: the main thread is in a plain wait).
+			const bool foreign = window->thread && environment.thread_id() && window->thread != environment.thread_id();
+			if ((destination || extent) && (outer.left != window->outer.left || outer.top != window->outer.top ||
+					outer.right != window->outer.right || outer.bottom != window->outer.bottom || !foreign))
+				place_window(handle, outer, 0, swp_nozorder | swp_noactivate | (foreign ? swp_nosendchanging : 0));
 			const auto *source = source_dc ? std::as_const(objects).dc(source_dc) : nullptr;
 			const auto *image = source ? std::as_const(objects).bitmap(source->bitmap) : nullptr;
 			if (!image || image->depth != 32) {
