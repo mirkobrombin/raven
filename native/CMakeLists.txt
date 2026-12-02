@@ -3783,6 +3783,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_alert_lookup COMMAND raven --run-process --execution=native ${ALERT_LOOKUP_CLIENT})
             set_tests_properties(native_alert_lookup PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/alert-lookup-prefix)
+            # No debugger is reported, unless RAVEN_TRACE_DEBUGGER asks for one so that libraries write their failure logs.
+            set(DEBUGGER_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/debugger.exe)
+            add_custom_command(OUTPUT ${DEBUGGER_CLIENT}
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${DEBUGGER_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/debugger_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/debugger_client.c VERBATIM)
+            add_custom_target(debugger_fixture ALL DEPENDS ${DEBUGGER_CLIENT})
+            add_test(NAME native_debugger_absent COMMAND raven --run-process --execution=native ${DEBUGGER_CLIENT})
+            set_tests_properties(native_debugger_absent PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            add_test(NAME native_debugger_reported COMMAND raven --run-process --execution=native ${DEBUGGER_CLIENT})
+            set_tests_properties(native_debugger_reported PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 1 "
+                ENVIRONMENT RAVEN_TRACE_DEBUGGER=1)
             # The basic information of a child that has ended.
             set(EXITED_CHILD_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/exited-child.exe)
             add_custom_command(OUTPUT ${EXITED_CHILD_CLIENT}
