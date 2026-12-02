@@ -14,6 +14,7 @@
  * - The folders are StorageFolders of storage.c.
  */
 #include "object.h"
+#include "../raven-winrt/winrt.h"
 #include <appmodel.h>
 
 /* The longest names of a package, without their terminating null, as the Windows SDK sets them. */
@@ -31,6 +32,12 @@ static const IID iid_package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4,
 static const IID iid_package = {0x163c792f, 0xbd75, 0x413c, {0xbf, 0x23, 0xb1, 0xfe, 0x7b, 0x95, 0xd8, 0x25}};
 static const IID iid_catalog = {0x230a3751, 0x9de3, 0x4445, {0xbe, 0x74, 0x91, 0xfb, 0x32, 0x5a, 0xbe, 0xfe}};
 static const IID iid_catalog_statics = {0xa18c9696, 0xe65b, 0x4634, {0xba, 0x21, 0x5e, 0x63, 0xeb, 0x72, 0x44, 0xa7}};
+static const IID iid_package4 = {0x65aed1ae, 0xb95b, 0x450c, {0x88, 0x2b, 0x62, 0x55, 0x18, 0x7f, 0x39, 0x7e}};
+/* IVectorView<Package>, IIterable<Package> and IIterator<Package>. */
+static const IID iid_package_view = {0x0263c4d4, 0x195c, 0x5dc5, {0xa7, 0xca, 0x68, 0x06, 0xce, 0xca, 0x42, 0x0b}};
+static const IID iid_package_iterable = {0x69ad6aa7, 0x0c49, 0x5f27, {0xa5, 0xeb, 0xef, 0x4d, 0x59, 0x46, 0x7b, 0x6d}};
+static const IID iid_package_iterator = {0x0217f069, 0x025c, 0x5ee6, {0xa8, 0x7f, 0xe7, 0x82, 0xe3, 0xb6, 0x23, 0xae}};
+static const struct winrt_items_kind package_list = {&iid_package_view, &iid_package_iterable, &iid_package_iterator, FALSE, NULL};
 static const IID iid_package_id = {0x1adb665e, 0x37c7, 0x4790, {0x99, 0x80, 0xdd, 0x7a, 0xe7, 0x4e, 0x8b, 0xb2}};
 static const IID iid_data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const IID iid_data = {0xc3da6fb7, 0xb744, 0x4b45, {0xb0, 0xb8, 0x22, 0x3a, 0x09, 0x38, 0xd0, 0xdc}};
@@ -148,7 +155,8 @@ static HRESULT package_name(LONG (WINAPI *get)(UINT32 *, PWSTR), WCHAR *out, UIN
 	return error == ERROR_SUCCESS ? S_OK : error == APPMODEL_ERROR_NO_PACKAGE ? NO_PACKAGE : HRESULT_FROM_WIN32(error);
 }
 
-/* Windows.ApplicationModel.Package: a package of the graph. */
+/* Windows.ApplicationModel.Package: a package of the graph. Every package Raven installs is signed by a publisher the user trusts, outside
+ * the Store: PackageSignatureKind Developer. */
 static HRESULT make_package(struct graph *graph, UINT32 index, void **out);
 
 static HRESULT WINAPI package_id(void *iface, void **out)
@@ -174,21 +182,56 @@ static HRESULT WINAPI package_is_framework(void *iface, boolean *out)
 	return answer_flag(out, (entry_info(iface)->flags & PACKAGE_PROPERTY_FRAMEWORK) != 0);
 }
 
+/* The packages the app's package depends on; a framework or another package of the graph depends on none. */
 static HRESULT WINAPI package_dependencies(void *iface, void **out)
 {
+	struct graph *graph = NULL;
+	IInspectable *items[16];
+	UINT32 count = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	HRESULT result = ((const struct graph_entry *)owner(iface))->index ? S_OK : read_graph(PACKAGE_FILTER_DIRECT, &graph);
+	for (; SUCCEEDED(result) && graph && count < graph->count && count < ARRAYSIZE(items); ++count)
+		result = make_package(graph, count, (void **)&items[count]);
+	if (SUCCEEDED(result))
+		result = winrt_items(&package_list, items, count, FALSE, out);
+	while (count)
+		if (items[--count])
+			release(items[count]);
+	drop_graph(graph);
+	return result;
+}
+
+static HRESULT WINAPI package_signature(void *iface, INT32 *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI package_is_optional(void *iface, boolean *out)
+{
+	return answer_flag(out, (entry_info(iface)->flags & PACKAGE_PROPERTY_OPTIONAL) != 0);
+}
+
+static HRESULT WINAPI package_verify(void *iface, void **out)
+{
 	answer_null(out);
-	return missing("Package.Dependencies");
+	return missing("Package.VerifyContentIntegrityAsync");
 }
 
 TABLE(package_table, 0, INSPECTABLE, (const void *)package_id, (const void *)package_location, (const void *)package_is_framework,
 	(const void *)package_dependencies);
-static const struct face_iid package_iids[] = {{&iid_package, 0}, {NULL, 0}};
+TABLE(package4_table, 1, INSPECTABLE, (const void *)package_signature, (const void *)package_is_optional, (const void *)package_verify);
+static const struct face_iid package_iids[] = {{&iid_package, 0}, {&iid_package4, 1}, {NULL, 0}};
 static const struct kind package_kind = {"Package", L"Windows.ApplicationModel.Package", package_iids, destroy_entry};
 
 static HRESULT make_package(struct graph *graph, UINT32 index, void **out)
 {
-	static const void *const *const tables[] = {package_table.slots};
-	return make_entry(&package_kind, tables, 1, graph, index, out);
+	static const void *const *const tables[] = {package_table.slots, package4_table.slots};
+	return make_entry(&package_kind, tables, 2, graph, index, out);
 }
 
 /* Package.Current: the head of the graph, for a process that runs from a package. */
