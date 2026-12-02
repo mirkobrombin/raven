@@ -7306,6 +7306,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(compare_objects_fixture${width} ALL DEPENDS ${compare_objects_client})
                     add_test(NAME native_compare_objects_x${width} COMMAND raven --run-process --execution=native ${compare_objects_client})
                     set_tests_properties(native_compare_objects_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(ancestor_client ${CMAKE_CURRENT_BINARY_DIR}/ancestor${width}.exe)
+                    add_custom_command(OUTPUT ${ancestor_client}
+                        COMMAND ${send_input_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${ancestor_client} ${LOADER_SOURCES}/ancestor_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/ancestor_client.c VERBATIM)
+                    add_custom_target(ancestor_fixture${width} ALL DEPENDS ${ancestor_client})
+                    add_test(NAME native_ancestor_x${width} COMMAND raven --run-process --execution=native ${ancestor_client})
+                    set_tests_properties(native_ancestor_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(thread_start_order_client ${CMAKE_CURRENT_BINARY_DIR}/thread-start-order${width}.exe)
                     add_custom_command(OUTPUT ${thread_start_order_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
