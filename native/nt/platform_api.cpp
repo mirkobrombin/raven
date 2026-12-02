@@ -337,6 +337,26 @@ struct ComState {
 
 // A list of strings a Windows Runtime function hands out: an array of string handles from CoTaskMemAlloc, each string a copy the caller
 // deletes, and their count.
+// A Windows Runtime string the system owns, in the layout programs built with C++/WinRT or windows-rs share with it: flags, length, two
+// unused words and the pointer to the characters, then the reference count, then the characters and their terminator, in one block of
+// the process heap, so such a program may count and free it as it does its own. 0 when there is no memory.
+static uint64_t new_hstring(ApiCall &call, KernelContext &context, std::span<const uint8_t> text)
+{
+	const size_t width = call.pointer_width(), head = 16 + width + 4;
+	const auto block = context.allocator.allocate(head + text.size() + 2, false);
+	if (!block)
+		return 0;
+	std::vector<uint8_t> image(head + text.size() + 2);
+	const uint32_t length = uint32_t(text.size() / 2), count = 1;
+	const uint64_t characters = block + head;
+	std::memcpy(image.data() + 4, &length, 4);
+	std::memcpy(image.data() + 16, &characters, width);
+	std::memcpy(image.data() + 16 + width, &count, 4);
+	std::memcpy(image.data() + head, text.data(), text.size());
+	call.write(block, image);
+	return block;
+}
+
 static bool hand_out_strings(ApiCall &call, KernelContext &context, const std::vector<std::u16string> &texts, uint64_t count, uint64_t out)
 {
 	const size_t width = call.pointer_width();
@@ -351,17 +371,9 @@ static bool hand_out_strings(ApiCall &call, KernelContext &context, const std::v
 		return false;
 	for (size_t index = 0; index < texts.size(); ++index) {
 		const auto &value = texts[index];
-		const size_t head = 16 + width;
-		const auto block = context.allocator.allocate(head + (value.size() + 1) * 2, true);
+		const auto block = new_hstring(call, context, std::span(reinterpret_cast<const uint8_t *>(value.data()), value.size() * 2));
 		if (!block)
 			return false;
-		std::vector<uint8_t> image(head + (value.size() + 1) * 2);
-		const uint32_t length = uint32_t(value.size());
-		const uint64_t characters = block + head;
-		std::memcpy(image.data() + 4, &length, 4);
-		std::memcpy(image.data() + 16, &characters, width);
-		std::memcpy(image.data() + head, value.data(), value.size() * 2);
-		call.write(block, image);
 		call.store_pointer(array + index * width, block);
 	}
 	call.store_pointer(out, array);
@@ -1330,9 +1342,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		else
 			call.ret(1);
 	});
-	// Windows Runtime strings: a string handle points at a header (flags, length, two unused words, pointer to the characters), the layout
-	// programs built with C++/WinRT write themselves for references. A copy owns its characters in the same block; a reference points at
-	// the caller's.
+	// Windows Runtime strings: a string handle points at a header (flags, length, two unused words, pointer to the characters). A string
+	// of its own (new_hstring) is counted: a copy of it is the same string counted once more, and it is freed when its count ends. A
+	// reference, flag 1, points at the caller's characters, and its copy is a string of its own.
 	const auto make_hstring = [&context](ApiCall &call, uint64_t source, uint32_t length, uint64_t out) -> uint32_t {
 		if (!out)
 			return 0x80070057U;
@@ -1340,31 +1352,32 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(out, 0);
 			return 0;
 		}
-		const size_t width = call.pointer_width(), head = 16 + width;
-		const auto block = context.allocator.allocate(head + (size_t(length) + 1) * 2, true);
+		const auto text = call.read(source, size_t(length) * 2);
+		const auto block = new_hstring(call, context, text);
 		if (!block)
 			return 0x8007000eU;
-		std::vector<uint8_t> image(head + (size_t(length) + 1) * 2);
-		const uint64_t characters = block + head;
-		std::memcpy(image.data() + 4, &length, 4);
-		std::memcpy(image.data() + 16, &characters, width);
-		const auto text = call.read(source, size_t(length) * 2);
-		std::memcpy(image.data() + head, text.data(), text.size());
-		call.write(block, image);
 		call.store_pointer(out, block);
 		return 0;
 	};
+	const auto count_of = [](ApiCall &call, uint64_t handle) { return handle + 16 + call.pointer_width(); };
 	registry.add("WindowsCreateString", 3, [make_hstring](ApiCall &call) { call.ret(make_hstring(call, call[0], call.u32(1), call[2])); });
-	registry.add("WindowsDuplicateString", 2, [make_hstring](ApiCall &call) {
+	registry.add("WindowsDuplicateString", 2, [make_hstring, count_of](ApiCall &call) {
+		if (!call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
 		if (!call[0]) {
-			if (call[1])
-				call.store_pointer(call[1], 0);
+			call.store_pointer(call[1], 0);
 			call.ret(0);
 			return;
 		}
-		const size_t width = call.pointer_width();
-		call.ret(make_hstring(call, call.load_pointer(call[0] + 16), call.load<uint32_t>(call[0] + 4), call[1]));
-		(void)width;
+		if (call.load<uint32_t>(call[0]) & 1) {
+			call.ret(make_hstring(call, call.load_pointer(call[0] + 16), call.load<uint32_t>(call[0] + 4), call[1]));
+			return;
+		}
+		call.store<int32_t>(count_of(call, call[0]), call.load<int32_t>(count_of(call, call[0])) + 1);
+		call.store_pointer(call[1], call[0]);
+		call.ret(0);
 	});
 	registry.add("WindowsCreateStringReference", 4, [](ApiCall &call) {
 		if (!call[2] || !call[3]) {
@@ -1387,9 +1400,14 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[3], call[2]);
 		call.ret(0);
 	});
-	registry.add("WindowsDeleteString", 1, [&context](ApiCall &call) {
-		if (call[0] && !(call.load<uint32_t>(call[0]) & 1))
-			context.allocator.release(call[0]);
+	registry.add("WindowsDeleteString", 1, [&context, count_of](ApiCall &call) {
+		if (call[0] && !(call.load<uint32_t>(call[0]) & 1)) {
+			const int32_t count = call.load<int32_t>(count_of(call, call[0])) - 1;
+			if (count > 0)
+				call.store<int32_t>(count_of(call, call[0]), count);
+			else
+				context.allocator.release(call[0]);
+		}
 		call.ret(0);
 	});
 	// A null string's buffer is an empty string, as on Windows: one per process, made the first time it is asked for.
