@@ -59,3 +59,47 @@ std::pair<uint32_t, bool> scan_of(uint32_t vk)
 
 }
 
+// A key SendInput types: it goes down or up for GetAsyncKeyState at once, and reaches the focus window as the keyboard's would.
+void NativeWindows::type_key(uint32_t vk, uint32_t scan, uint32_t flags)
+{
+	const bool pressed = !(flags & key_up);
+	KeyboardKey key{};
+	if (flags & key_unicode) {
+		// The character itself, under VK_PACKET, which TranslateMessage turns into that character.
+		key.code = 0xe7;
+		key.character = scan;
+	} else {
+		uint32_t code = vk;
+		if (flags & key_scancode) {
+			key.scan = scan & 0xff;
+			key.extended = (flags & key_extended) || (scan >> 8) == 0xe0;
+			code = key.extended ? extended_key(key.scan) : key.scan < 89 ? scan_to_vk[key.scan] : 0;
+		} else {
+			const auto [found, extended] = scan_of(vk);
+			key.scan = scan ? scan & 0xff : found;
+			key.extended = (flags & key_extended) || extended;
+		}
+		// The messages name SHIFT, CONTROL and ALT whichever side was typed; the scan code and the extended bit tell the sides apart.
+		if (code >= 0xa0 && code <= 0xa5) {
+			if (code == 0xa1) key.scan = 0x36;
+			code = 0x10 + (code - 0xa0) / 2;
+		}
+		if (!code || code > 0xff)
+			return;
+		key.code = code;
+		const bool shift = vk_delivered[0x10] & 0x80, control = vk_delivered[0x11] & 0x80, caps = vk_delivered[0x14] & 1;
+		const auto characters = key_characters(code);
+		const bool letter = code >= 'A' && code <= 'Z';
+		key.character = control && letter ? code - 'A' + 1 : (shift != (caps && letter)) ? characters.second : characters.first;
+	}
+	const bool previous = (vk_delivered[key.code] & 0x80) != 0;
+	record_key(vk_async, key.code, (uint64_t(key.scan & 0xff) << 16) | (uint64_t(key.extended) << 24), pressed);
+	if (pressed && (key.code == 0x14 || key.code == 0x90 || key.code == 0x91))
+		vk_async[key.code] ^= 1;
+	publish_async_keys();
+	if (key.scan && key.scan < 0x80 && !(flags & key_unicode))
+		direct_input_change(RAVEN_INPUT_KEY, key.scan | (key.extended ? 0x80U : 0), pressed ? 0x80 : 0);
+	if (focus && std::as_const(objects).window(focus) && objects.window_visible(focus) && messages.size() < 10000)
+		deliver_key(key, pressed, previous);
+}
+
