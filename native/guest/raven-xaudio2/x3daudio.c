@@ -44,3 +44,88 @@ HRESULT __cdecl X3DAudioInitialize(UINT32 mask, float speed, X3DAUDIO_HANDLE han
 }
 
 /* A curve over distance, normalised by the scaler, held at its last point beyond it. */
+static float curve_at(const X3DAUDIO_DISTANCE_CURVE *curve, float distance)
+{
+	const X3DAUDIO_DISTANCE_CURVE_POINT *points = curve->pPoints;
+	for (UINT32 index = 1; index < curve->PointCount; ++index)
+		if (distance <= points[index].Distance) {
+			const float span = points[index].Distance - points[index - 1].Distance;
+			const float part = span > 0 ? (distance - points[index - 1].Distance) / span : 1;
+			return points[index - 1].DSPSetting + (points[index].DSPSetting - points[index - 1].DSPSetting) * part;
+		}
+	return points[curve->PointCount - 1].DSPSetting;
+}
+
+/* A cone's value between its inner and outer one, by the angle off its axis. */
+static float cone_at(const X3DAUDIO_CONE *cone, float angle, float inner, float outer)
+{
+	if (angle <= cone->InnerAngle / 2)
+		return inner;
+	if (angle >= cone->OuterAngle / 2)
+		return outer;
+	return inner + (outer - inner) * (angle - cone->InnerAngle / 2) / ((cone->OuterAngle - cone->InnerAngle) / 2);
+}
+
+static vector unit(vector a)
+{
+	const float size = length(a);
+	return size > 0 ? scaled(a, 1 / size) : a;
+}
+
+/* Gains onto the speakers for one azimuth, at constant power between its two neighbours. Where those two lie more than half a turn
+ * apart, as on stereo, a sound in that gap is mirrored front to back, and one still in it goes to the nearer speaker. */
+static void pan(const instance *self, UINT32 flags, float azimuth, float *gains)
+{
+	float azimuths[32];
+	UINT32 count = 0, channels[32];
+	for (UINT32 bit = 0, channel = 0; bit < 32; ++bit) {
+		if (!(self->mask & 1u << bit))
+			continue;
+		gains[channel] = 0;
+		if (bit < ARRAYSIZE(speaker_azimuths) && speaker_azimuths[bit] >= 0 && !(flags & X3DAUDIO_CALCULATE_ZEROCENTER && bit == 2))
+			azimuths[count] = speaker_azimuths[bit], channels[count++] = channel;
+		++channel;
+	}
+	if (count < 2) {
+		if (count)
+			gains[channels[0]] = 1;
+		return;
+	}
+	for (int pass = 0; pass < 2; ++pass) {
+		UINT32 before = 0, after = 0;
+		float behind = TAU, ahead = TAU;
+		for (UINT32 index = 0; index < count; ++index) {
+			const float back = fmodf(azimuth - azimuths[index] + TAU, TAU), forth = fmodf(azimuths[index] - azimuth + TAU, TAU);
+			/* On a speaker, within rounding: that speaker alone. */
+			if (back < 1e-4f || forth < 1e-4f) {
+				gains[channels[index]] = 1;
+				return;
+			}
+			if (back < behind)
+				behind = back, before = index;
+			if (forth < ahead)
+				ahead = forth, after = index;
+		}
+		const float span = behind + ahead;
+		if (span <= TAU / 2) {
+			const float part = behind / span;
+			gains[channels[before]] = (float)cos(part * TAU / 4);
+			gains[channels[after]] += (float)sin(part * TAU / 4);
+			return;
+		}
+		if (pass) {
+			gains[channels[behind < ahead ? before : after]] = 1;
+			return;
+		}
+		azimuth = fmodf(TAU * 1.5f - azimuth, TAU);
+	}
+}
+
+/* The distance law where an emitter gives no curve: full volume up to the scaler, then the scaler over the distance. */
+static float distance_gain(const X3DAUDIO_DISTANCE_CURVE *curve, float distance, float scaler)
+{
+	if (curve && curve->pPoints && curve->PointCount)
+		return curve_at(curve, distance / scaler);
+	return distance <= scaler ? 1 : scaler / distance;
+}
+
