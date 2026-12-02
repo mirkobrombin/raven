@@ -95,6 +95,8 @@ COMBASE_WORDS = {"CLSIDFromString": 2, "CoCreateFreeThreadedMarshaler": 2, "CoCr
                  "WindowsDeleteString": 1, "WindowsDuplicateString": 2, "WindowsGetStringLen": 1, "WindowsGetStringRawBuffer": 2,
                  "WindowsIsStringEmpty": 1}
 COMBASE_WORDS.update(WINRT_STRING_WORDS)
+# The Windows Runtime's error of a thread, which raven-shell.dll keeps.
+COMBASE_WORDS.update({"GetRestrictedErrorInfo": 1, "SetRestrictedErrorInfo": 1, "RoClearError": 0})
 NAMES_ONLY["combase"] = sorted(COMBASE_WORDS)
 # slc.dll, the software licensing client, has no import library in mingw-w64: the documented queries of Windows policy values.
 SLC_WORDS = {"SLGetWindowsInformation": 4, "SLGetWindowsInformationDWORD": 2}
