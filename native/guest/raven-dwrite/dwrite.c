@@ -2736,6 +2736,98 @@ static HRESULT file_reference(IDWriteFontFile *file, UINT32 index, DWRITE_FONT_S
 	return S_OK;
 }
 
+/* ---- font resources: one face of a file, before it is made with simulations and axis values ---- */
+typedef struct {
+	const IDWriteFontResourceVtbl *vtbl;
+	LONG refs;
+	IDWriteFontFile *file;
+	UINT32 index;
+} Resource;
+
+static HRESULT STDMETHODCALLTYPE resource_query(IDWriteFontResource *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontResource)) {
+		InterlockedIncrement(&((Resource *)self)->refs);
+		*out = self;
+		return S_OK;
+	}
+	*out = NULL;
+	return no_interface(iid);
+}
+static ULONG STDMETHODCALLTYPE resource_add_ref(IDWriteFontResource *self) { return (ULONG)InterlockedIncrement(&((Resource *)self)->refs); }
+static ULONG STDMETHODCALLTYPE resource_release(IDWriteFontResource *self)
+{
+	Resource *resource = (Resource *)self;
+	LONG left = InterlockedDecrement(&resource->refs);
+	if (!left) {
+		IDWriteFontFile_Release(resource->file);
+		FREE(resource);
+	}
+	return (ULONG)left;
+}
+static HRESULT STDMETHODCALLTYPE resource_file(IDWriteFontResource *self, IDWriteFontFile **file)
+{
+	IDWriteFontFile_AddRef(((Resource *)self)->file);
+	*file = ((Resource *)self)->file;
+	return S_OK;
+}
+static UINT32 STDMETHODCALLTYPE resource_index(IDWriteFontResource *self) { return ((Resource *)self)->index; }
+/* The host reads every font at its default instance, so a resource has no axes: what is asked of an axis is out of range. */
+static UINT32 STDMETHODCALLTYPE resource_axis_count(IDWriteFontResource *self) { return 0; }
+static HRESULT STDMETHODCALLTYPE resource_axis_values(IDWriteFontResource *self, void *values, UINT32 count) { return count ? E_INVALIDARG : S_OK; }
+static DWRITE_FONT_AXIS_ATTRIBUTES STDMETHODCALLTYPE resource_axis_attributes(IDWriteFontResource *self, UINT32 axis) { return DWRITE_FONT_AXIS_ATTRIBUTES_NONE; }
+static HRESULT STDMETHODCALLTYPE resource_axis_names(IDWriteFontResource *self, UINT32 axis, IDWriteLocalizedStrings **names)
+{
+	*names = NULL;
+	return E_INVALIDARG;
+}
+static UINT32 STDMETHODCALLTYPE resource_value_name_count(IDWriteFontResource *self, UINT32 axis) { return 0; }
+static HRESULT STDMETHODCALLTYPE resource_value_names(IDWriteFontResource *self, UINT32 axis, UINT32 value, DWRITE_FONT_AXIS_RANGE *range,
+	IDWriteLocalizedStrings **names)
+{
+	*names = NULL;
+	return E_INVALIDARG;
+}
+static WINBOOL STDMETHODCALLTYPE resource_has_variations(IDWriteFontResource *self) { return FALSE; }
+static HRESULT STDMETHODCALLTYPE resource_face(IDWriteFontResource *self, DWRITE_FONT_SIMULATIONS simulations, const DWRITE_FONT_AXIS_VALUE *values,
+	UINT32 count, IDWriteFontFace5 **face)
+{
+	if (!face)
+		return E_POINTER;
+	*face = NULL;
+	if (count && !values)
+		return E_INVALIDARG;
+	return face_from_file(((Resource *)self)->file, ((Resource *)self)->index, simulations, (IDWriteFontFace **)face);
+}
+static HRESULT STDMETHODCALLTYPE resource_reference(IDWriteFontResource *self, DWRITE_FONT_SIMULATIONS simulations, const DWRITE_FONT_AXIS_VALUE *values,
+	UINT32 count, IDWriteFontFaceReference1 **reference)
+{
+	return file_reference(((Resource *)self)->file, ((Resource *)self)->index, simulations, values, count, reference);
+}
+
+static void *Resource_table_[IDWriteFontResource_methods];
+
+static IDWriteFontResource *make_resource(IDWriteFontFile *file, UINT32 index)
+{
+	Resource *resource;
+	if (!Resource_table_[0]) {
+		void *methods[] = {(void *)resource_query, (void *)resource_add_ref, (void *)resource_release, (void *)resource_file, (void *)resource_index,
+			(void *)resource_axis_count, (void *)resource_axis_values, (void *)resource_axis_values, (void *)resource_axis_attributes,
+			(void *)resource_axis_names, (void *)resource_value_name_count, (void *)resource_value_names, (void *)resource_has_variations,
+			(void *)resource_face, (void *)resource_reference};
+		memcpy(Resource_table_, methods, sizeof(Resource_table_));
+	}
+	if (!(resource = ALLOC(sizeof(*resource))))
+		return NULL;
+	resource->vtbl = (const IDWriteFontResourceVtbl *)Resource_table_;
+	resource->refs = 1;
+	IDWriteFontFile_AddRef(file);
+	resource->file = file;
+	resource->index = index;
+	return (IDWriteFontResource *)resource;
+}
 
 /* ---- the sets ---- */
 /* A font listed under an alias family, such as a Liberation Sans face standing for Arial, goes by the alias in every family name, so a
