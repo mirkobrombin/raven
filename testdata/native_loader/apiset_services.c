@@ -92,5 +92,14 @@ int raven_entry(void)
 	BOOL enabled = TRUE;
 	if (!developer_mode || developer_mode(&enabled) != S_OK || enabled)
 		return 16;
+	// The user interface contracts of the Windows Runtime core are hosted by user32, the pointer and DPI functions among them.
+	HMODULE pointer = LoadLibraryW(L"api-ms-win-rtcore-ntuser-wmpointer-l1-1-0.dll");
+	HMODULE dpi = LoadLibraryW(L"ext-ms-win-rtcore-ntuser-dpi-l1-2-0.dll");
+	HMODULE user = LoadLibraryW(L"user32.dll");
+	if (!pointer || !dpi || !user || GetProcAddress(pointer, "GetPointerInfo") != GetProcAddress(user, "GetPointerInfo"))
+		return 17;
+	UINT (WINAPI *system_dpi)(void) = (void *)GetProcAddress(dpi, "GetDpiForSystem");
+	if (!system_dpi || system_dpi() < 96 || (void *)system_dpi != (void *)GetProcAddress(user, "GetDpiForSystem"))
+		return 18;
 	return 0;
 }
