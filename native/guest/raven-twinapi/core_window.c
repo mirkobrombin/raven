@@ -13,6 +13,7 @@
  * - Windows.UI.Core.CoreDispatcher: the message loop of the window's thread, which runs work posted to it in order with the window's own
  *   messages, and stops when the window is closed; its AcceleratorKeyActivated sees each key message before the window does.
  * - Windows.UI.Core.CoreCursor: a system cursor by its type, which the window shows while the pointer is over it; no cursor hides it.
+ * - Windows.UI.Core.SystemNavigationManager: the view's BackRequested, raised by Windows+Backspace, and its back button's visibility.
  * - Windows.Graphics.Display.DisplayInformation: the view's display, in landscape, at the DPI of the view's window, which is the
  *   monitor's; DpiChanged is raised when the window moves to a monitor of another DPI.
  * - IDXGIFactory2.CreateSwapChainForCoreWindow, when the DXGI the app loads does not make swap chains for core windows: the swap chain is
@@ -32,6 +33,10 @@ static const IID iid_dispatcher2 = {0x6f5e63c7, 0xe3aa, 0x4eae, {0xb0, 0xe0, 0xd
 static const IID iid_accelerator_keys = {0x9ffdf7f5, 0xb8c9, 0x4ef0, {0xb7, 0xd2, 0x1d, 0xe6, 0x26, 0x56, 0x1f, 0xc8}};
 static const IID iid_accelerator = {0xff1c4c4a, 0x9287, 0x470b, {0x83, 0x6e, 0x90, 0x86, 0xe3, 0x12, 0x6a, 0xde}};
 static const IID iid_accelerator2 = {0xd300a9f6, 0x2f7e, 0x4873, {0xa5, 0x55, 0x16, 0x6e, 0x59, 0x6e, 0xe1, 0xc5}};
+static const IID iid_navigation = {0x93023118, 0xcf50, 0x42a6, {0x97, 0x06, 0x69, 0x10, 0x7f, 0xa1, 0x22, 0xe1}};
+static const IID iid_navigation2 = {0x8c510401, 0x67be, 0x49ae, {0x95, 0x09, 0x67, 0x1c, 0x1e, 0x54, 0xa3, 0x89}};
+static const IID iid_navigation_statics = {0xdc52b5ce, 0xbee0, 0x4305, {0x8c, 0x54, 0x68, 0x22, 0x8e, 0xd6, 0x83, 0xb5}};
+static const IID iid_back_requested = {0xd603d28a, 0xe411, 0x4a4e, {0xba, 0x41, 0x6a, 0x32, 0x7a, 0x86, 0x75, 0xbc}};
 static const IID iid_idle_arguments = {0x98bb6a24, 0xdc1c, 0x43cb, {0xb4, 0xed, 0xd1, 0xc0, 0xeb, 0x23, 0x91, 0xf3}};
 static const IID iid_cursor = {0x96893acf, 0x111d, 0x442c, {0x8a, 0x77, 0xb8, 0x79, 0x92, 0xf8, 0xe2, 0xd6}};
 static const IID iid_cursor_factory = {0xf6359621, 0xa79d, 0x4ed3, {0x8c, 0x32, 0xa9, 0xef, 0x9d, 0x6b, 0x76, 0xa4}};
@@ -318,11 +323,13 @@ struct window {
 };
 
 struct display;
+struct navigation;
 
 struct view {
 	struct object base;
 	struct window *window;
 	struct display *display;
+	struct navigation *navigation;
 	struct handlers activated, hosted_closing;
 };
 
@@ -466,6 +473,8 @@ static const struct kind activation_kind = {"WindowActivatedEventArgs", L"Window
 static const struct kind key_kind = {"KeyEventArgs", L"Windows.UI.Core.KeyEventArgs", key_iids, destroy_arguments};
 static const struct kind accelerator_kind = {"AcceleratorKeyEventArgs", L"Windows.UI.Core.AcceleratorKeyEventArgs", accelerator_iids,
 	destroy_arguments};
+static const struct face_iid back_iids[] = {{&iid_back_requested, 0}, {NULL, 0}};
+static const struct kind back_kind = {"BackRequestedEventArgs", L"Windows.UI.Core.BackRequestedEventArgs", back_iids, destroy_arguments};
 static const struct kind character_kind = {"CharacterReceivedEventArgs", L"Windows.UI.Core.CharacterReceivedEventArgs", character_iids,
 	destroy_arguments};
 static const struct kind pointer_kind = {"PointerEventArgs", L"Windows.UI.Core.PointerEventArgs", pointer_iids, destroy_pointer_arguments};
@@ -473,7 +482,8 @@ static const struct kind pointer_kind = {"PointerEventArgs", L"Windows.UI.Core.P
 static struct arguments *new_arguments(const struct kind *kind, const void *const *own)
 {
 	const void *const *const tables[] = {own, handled_table.slots, key2_table.slots};
-	return make(sizeof(struct arguments), kind, tables, kind == &key_kind || kind == &accelerator_kind ? 3 : kind == &event_kind ? 1 : 2);
+	return make(sizeof(struct arguments), kind, tables, kind == &key_kind || kind == &accelerator_kind ? 3 : kind == &event_kind || kind == &back_kind ? 1 :
+		2);
 }
 
 /* Raises an event of the window with arguments made for it, and answers whether a handler marked them handled. */
@@ -733,6 +743,10 @@ static BOOL raise_accelerator(struct window *self, INT32 type, WPARAM key, LPARA
 	return handled;
 }
 
+/* SystemNavigationManager.BackRequested of the view, raised by Windows+Backspace as on a desktop; a handler that marks it handled
+ * keeps the key from the window. */
+static BOOL raise_back(WPARAM key);
+
 /* PointerUpdateKind for a button pressed or released: the left, right, middle and the two extra buttons follow each other. */
 static INT32 button_update(BYTE mask, BOOL pressed)
 {
@@ -816,7 +830,7 @@ static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wpara
 	}
 	case WM_KEYDOWN:
 	case WM_SYSKEYDOWN:
-		if (raise_accelerator(self, message == WM_KEYDOWN ? 0 : 4, wparam, lparam) ||
+		if (raise_accelerator(self, message == WM_KEYDOWN ? 0 : 4, wparam, lparam) || raise_back(wparam) ||
 			raise_key(self, &self->key_down, &key_kind, key_table.slots, wparam, lparam, FALSE))
 			return 0;
 		break;
@@ -1406,6 +1420,8 @@ static void destroy_view(struct object *base)
 	struct view *self = (struct view *)base;
 	if (self->display)
 		release(face_of((struct object *)self->display, 0));
+	if (self->navigation)
+		release(face_of((struct object *)self->navigation, 0));
 	if (self->window)
 		release(face_of(&self->window->base, 0));
 	handlers_clear(&self->activated);
@@ -1681,6 +1697,84 @@ static const struct face_iid display_factory_iids[] = {{&iid_factory, 0}, {&iid_
 static const struct kind display_factory_kind = {"DisplayInformation", L"Windows.Graphics.Display.DisplayInformation", display_factory_iids,
 	NULL};
 struct object display_information_class = {{display_factory_table.slots, display_statics_table.slots}, &display_factory_kind, 1};
+
+/* Windows.UI.Core.SystemNavigationManager of the running view: its BackRequested event and whether the title bar shows a back button,
+ * AppViewBackButtonVisibility Collapsed (1) until the app asks for Visible (0) or Disabled (2). */
+struct navigation {
+	struct object base;
+	struct handlers back;
+	INT32 button;
+};
+
+static struct navigation *navigation_of(void *iface) { return (struct navigation *)owner(iface); }
+static HRESULT WINAPI navigation_add_back(void *iface, void *handler, INT64 *token) { return handlers_add(&navigation_of(iface)->back, handler, token); }
+static HRESULT WINAPI navigation_remove_back(void *iface, INT64 token) { return handlers_remove(&navigation_of(iface)->back, token); }
+
+static HRESULT WINAPI navigation_button(void *iface, INT32 *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = navigation_of(iface)->button;
+	return S_OK;
+}
+
+static HRESULT WINAPI navigation_set_button(void *iface, INT32 value)
+{
+	if (value < 0 || value > 2)
+		return E_INVALIDARG;
+	navigation_of(iface)->button = value;
+	return S_OK;
+}
+
+static void destroy_navigation(struct object *base) { handlers_clear(&((struct navigation *)base)->back); }
+
+TABLE(navigation_table, 0, INSPECTABLE, (const void *)navigation_add_back, (const void *)navigation_remove_back);
+TABLE(navigation2_table, 1, INSPECTABLE, (const void *)navigation_button, (const void *)navigation_set_button);
+static const struct face_iid navigation_iids[] = {{&iid_navigation, 0}, {&iid_navigation2, 1}, {NULL, 0}};
+static const struct kind navigation_kind = {"SystemNavigationManager", L"Windows.UI.Core.SystemNavigationManager", navigation_iids,
+	destroy_navigation};
+
+static BOOL raise_back(WPARAM key)
+{
+	struct navigation *navigation = current_view ? current_view->navigation : NULL;
+	if (key != VK_BACK || !navigation || (GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0))
+		return FALSE;
+	struct arguments *arguments = new_arguments(&back_kind, event_table.slots);
+	if (!arguments)
+		return FALSE;
+	void *face = face_of(&navigation->base, 0);
+	reference(face);
+	handlers_raise(&navigation->back, face, face_of(&arguments->base, 0));
+	const BOOL handled = arguments->handled;
+	release(face_of(&arguments->base, 0));
+	release(face);
+	return handled;
+}
+
+/* SystemNavigationManager.GetForCurrentView: the one object of the view, on the view's thread. */
+static HRESULT WINAPI navigation_for_view(void *iface, void **out)
+{
+	static const void *const *const tables[] = {navigation_table.slots, navigation2_table.slots};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!current_view || current_thread != GetCurrentThreadId())
+		return NOT_FOUND;
+	if (!current_view->navigation) {
+		if (!(current_view->navigation = make(sizeof(struct navigation), &navigation_kind, tables, 2)))
+			return E_OUTOFMEMORY;
+		current_view->navigation->button = 1;
+	}
+	reference(*out = face_of(&current_view->navigation->base, 0));
+	return S_OK;
+}
+
+TABLE(navigation_factory_table, 0, FACTORY);
+TABLE(navigation_statics_table, 1, INSPECTABLE, (const void *)navigation_for_view);
+static const struct face_iid navigation_factory_iids[] = {{&iid_factory, 0}, {&iid_navigation_statics, 1}, {NULL, 0}};
+static const struct kind navigation_factory_kind = {"SystemNavigationManager", L"Windows.UI.Core.SystemNavigationManager",
+	navigation_factory_iids, NULL};
+struct object navigation_manager_class = {{navigation_factory_table.slots, navigation_statics_table.slots}, &navigation_factory_kind, 1};
 
 /* A swap chain for a core window is one for its desktop window. */
 static HRESULT STDMETHODCALLTYPE core_window_swap_chain(IDXGIFactory2 *factory, IUnknown *device, IUnknown *window,
