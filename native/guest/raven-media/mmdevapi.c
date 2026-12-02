@@ -5,9 +5,9 @@
 /* Raven audio endpoint component: mmdevapi.dll, the device enumerator programs find the speakers through and the audio clients
  * (WASAPI) they play sound with.
  *
- * There is one output device, the default one, and no input device while the runtime has no wave input. A stream plays through the
- * runtime's wave output, which takes any PCM or floating point format, so every such format is supported in shared mode and none is
- * converted here. A stream hands each buffer the program releases to the wave output at once, paused until the program starts the
+ * There is one output device and one input device, each the default one of its flow. A stream plays through the runtime's wave
+ * output, or records through its wave input, which take any PCM or floating point format, so every such format is supported in shared
+ * mode and none is converted here. A stream hands each buffer the program releases to the wave output at once, paused until the program starts the
  * stream; the padding is what was released and not played yet, and the clock stands where the wave output says the speaker is. The
  * volumes of the session, the stream and the endpoint scale the samples as they are handed over.
  * Exclusive mode is refused, as on a device whose owner does not allow it, and notifications are accepted but never raised. */
@@ -64,6 +64,7 @@ DEFINE_GUID(SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x0
 DEFINE_GUID(SUBTYPE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
 static const WCHAR render_id[] = L"{0.0.0.00000000}.{52415645-4e00-4155-4449-4f0000000001}";
+static const WCHAR capture_id[] = L"{0.0.1.00000000}.{52415645-4e00-4155-4449-4f0000000002}";
 
 static LONG objects;
 
@@ -156,7 +157,7 @@ static UINT32 format_size(const WAVEFORMATEX *format)
 static float session_level = 1.0f, endpoint_level = 1.0f;
 static BOOL session_muted, endpoint_muted;
 
-/* ---- The devices, each with its property store. ---- */
+/* ---- The devices: the speakers and the microphone, each with its property store. ---- */
 
 struct device {
 	IMMDevice device;
@@ -1479,7 +1480,7 @@ static HRESULT new_stream(BOOL input, void **out)
 	return S_OK;
 }
 
-/* ---- The output device. ---- */
+/* ---- The two devices. ---- */
 
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out);
 static HRESULT WINAPI endpoint_flow_query(IMMEndpoint *iface, REFIID iid, void **out);
@@ -1535,6 +1536,8 @@ static const IMMEndpointVtbl endpoint_flow_table = {endpoint_flow_query, (void *
 
 static struct device speakers = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
 	{(IPropertyStoreVtbl *)&store_table}, eRender, render_id, L"Speakers (Raven)", L"Speakers", Speakers};
+static struct device microphone = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
+	{(IPropertyStoreVtbl *)&store_table}, eCapture, capture_id, L"Microphone (Raven Audio)", L"Microphone", Microphone};
 
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out)
 {
@@ -1557,7 +1560,7 @@ static HRESULT WINAPI endpoint_flow_query(IMMEndpoint *iface, REFIID iid, void *
 	return device_query(&OWNER(struct device, endpoint, iface)->device, iid, out);
 }
 
-/* ---- The list of output devices, the default one alone, or of input devices, none. ---- */
+/* ---- The lists of devices: of one flow, of both, or none when no active device is asked for. ---- */
 
 struct list {
 	IMMDeviceCollection iface;
@@ -1598,7 +1601,9 @@ static HRESULT WINAPI list_item(IMMDeviceCollection *iface, UINT index, IMMDevic
 }
 
 static const IMMDeviceCollectionVtbl list_table = {list_query, (void *)static_reference, (void *)static_release, list_count, list_item};
-static struct list outputs = {{(IMMDeviceCollectionVtbl *)&list_table}, 1, {&speakers}}, nothing = {{(IMMDeviceCollectionVtbl *)&list_table}};
+static struct list outputs = {{(IMMDeviceCollectionVtbl *)&list_table}, 1, {&speakers}},
+	inputs = {{(IMMDeviceCollectionVtbl *)&list_table}, 1, {&microphone}},
+	both = {{(IMMDeviceCollectionVtbl *)&list_table}, 2, {&speakers, &microphone}}, nothing = {{(IMMDeviceCollectionVtbl *)&list_table}};
 
 /* ---- The enumerator. ---- */
 
@@ -1620,7 +1625,7 @@ static HRESULT WINAPI enumerator_list(IMMDeviceEnumerator *iface, EDataFlow flow
 		return E_POINTER;
 	if ((flow != eRender && flow != eCapture && flow != eAll) || (mask & ~DEVICE_STATEMASK_ALL))
 		return E_INVALIDARG;
-	*out = flow != eCapture && (mask & DEVICE_STATE_ACTIVE) ? &outputs.iface : &nothing.iface;
+	*out = !(mask & DEVICE_STATE_ACTIVE) ? &nothing.iface : flow == eRender ? &outputs.iface : flow == eCapture ? &inputs.iface : &both.iface;
 	return S_OK;
 }
 
@@ -1631,9 +1636,7 @@ static HRESULT WINAPI enumerator_default(IMMDeviceEnumerator *iface, EDataFlow f
 	*out = NULL;
 	if ((flow != eRender && flow != eCapture) || (unsigned)role > eCommunications)
 		return E_INVALIDARG;
-	if (flow == eCapture)
-		return E_NOT_FOUND;
-	*out = &speakers.device;
+	*out = flow == eCapture ? &microphone.device : &speakers.device;
 	return S_OK;
 }
 
@@ -1642,9 +1645,12 @@ static HRESULT WINAPI enumerator_device(IMMDeviceEnumerator *iface, LPCWSTR id, 
 	if (!id || !out)
 		return E_POINTER;
 	*out = NULL;
-	if (lstrcmpW(id, render_id))
+	if (!lstrcmpW(id, render_id))
+		*out = &speakers.device;
+	else if (!lstrcmpW(id, capture_id))
+		*out = &microphone.device;
+	else
 		return E_NOT_FOUND;
-	*out = &speakers.device;
 	return S_OK;
 }
 
