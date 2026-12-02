@@ -491,7 +491,7 @@ static constexpr std::pair<std::string_view, uint8_t> kernel32_words[]{
 	{"ClearCommError",3},{"CloseConsoleHandle",1},{"CloseHandle",1},{"CloseIoRing",1},{"ClosePackageInfo",1},{"ClosePrivateNamespace",2},
 	{"CloseProfileUserMapping",0},{"ClosePseudoConsole",1},{"CloseState",1},{"CloseThreadpool",1},{"CloseThreadpoolCleanupGroup",1},{"CloseThreadpoolCleanupGroupMembers",3},
 	{"CloseThreadpoolIo",1},{"CloseThreadpoolTimer",1},{"CloseThreadpoolWait",1},{"CloseThreadpoolWork",1},{"CmdBatNotification",1},{"CommConfigDialogA",3},
-	{"CommConfigDialogW",3},{"CompareCalendarDates",3},{"CompareFileTime",2},{"CompareStringA",6},{"CompareStringEx",9},{"CompareStringOrdinal",5},
+	{"CommConfigDialogW",3},{"CompareCalendarDates",3},{"CompareFileTime",2},{"CompareObjectHandles",2},{"CompareStringA",6},{"CompareStringEx",9},{"CompareStringOrdinal",5},
 	{"CompareStringW",6},{"ConnectNamedPipe",2},{"ConsoleIMERoutine",1},{"ConsoleMenuControl",3},{"ContinueDebugEvent",3},{"ConvertCalDateTimeToSystemTime",2},
 	{"ConvertDefaultLocale",1},{"ConvertFiberToThread",0},{"ConvertNLSDayOfWeekToWin32DayOfWeek",1},{"ConvertSystemTimeToCalDateTime",3},{"ConvertThreadToFiber",1},{"ConvertThreadToFiberEx",2},
 	{"ConvertToGlobalHandle",1},{"CopyContext",3},{"CopyFile2",3},{"CopyFileA",3},{"CopyFileExA",6},{"CopyFileExW",6},{"CopyFileFromAppW",3},

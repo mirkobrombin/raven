@@ -129,6 +129,17 @@ std::shared_ptr<KernelObject> NativeObjects::object(uint64_t handle) const
 	return found==handles.end() ? nullptr : found->second.generic ? found->second.generic : found->second.event;
 }
 
+uint32_t NativeObjects::compare(uint64_t first, uint64_t second) const
+{
+	const auto valid = [this](uint64_t handle) { return uint32_t(handle) >= 0xfffffffaU || signaled(handle, 0) != -2; };
+	if (!valid(first) || !valid(second))
+		return 0xc0000008U;
+	if (first == second)
+		return 0;
+	const auto one = object(first);
+	return one && one == object(second) ? 0 : 0xc00001acU;
+}
+
 int NativeObjects::signaled(uint64_t handle, uint32_t thread) const
 {
 	const auto held = object(handle);

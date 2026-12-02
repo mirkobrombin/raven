@@ -14,8 +14,8 @@ NativeObjectAPI::NativeObjectAPI(NativeProcess &process, NativeEnvironment &envi
 
 std::span<const std::string_view> NativeObjectAPI::nt_exports()
 {
-	static constexpr std::array<std::string_view,6> names{
-		"NtClose","NtCreateEvent","NtQueryEvent","NtResetEvent","NtSetEvent","NtWaitForSingleObject"};
+	static constexpr std::array<std::string_view,7> names{
+		"NtClose","NtCompareObjects","NtCreateEvent","NtQueryEvent","NtResetEvent","NtSetEvent","NtWaitForSingleObject"};
 	return names;
 }
 
@@ -51,6 +51,14 @@ void NativeObjectAPI::register_served(ApiRegistry &registry, NativeObjects &obje
 		const uint32_t status=beside ? *beside : objects.close(call[0]);
 		if (status) call.fail(error(status), 0);
 		else call.ret(1);
+	});
+	registry.add("NtCompareObjects", 2, [&objects](ApiCall &call) { call.ret(objects.compare(call[0], call[1])); });
+	registry.add("CompareObjectHandles", 2, [&objects](ApiCall &call) {
+		const uint32_t status = objects.compare(call[0], call[1]);
+		if (status)
+			call.fail(status == 0xc0000008U ? 6 : 1656, 0);
+		else
+			call.ret(1);
 	});
 	for (const bool set : {true, false})
 		registry.add(set ? "SetEvent" : "ResetEvent", 1, [&objects, &threads, set](ApiCall &call) {

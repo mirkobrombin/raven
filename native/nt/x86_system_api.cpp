@@ -25,6 +25,7 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "DeviceIoControl", 8}, Export{"kernel32.dll", "GetProcessAffinityMask", 3},
 	Export{"kernel32.dll", "SetProcessAffinityMask", 2}, Export{"kernel32.dll", "GetSystemInfo", 1}, Export{"kernel32.dll", "VirtualQuery", 3},
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
+	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
 	Export{"user32.dll", "ChangeDisplaySettingsExW", 5},
 	Export{"user32.dll", "DisplayConfigGetDeviceInfo", 1}, Export{"user32.dll", "EnumDisplayDevicesA", 4},
 	Export{"user32.dll", "SetProcessDPIAware", 0},
@@ -302,6 +303,14 @@ bool NativeX86System::dispatch(std::string_view name)
 				write32(args[3], uint32_t(made.value));
 			process.return_api(1);
 		}
+	} else if (name == "CompareObjectHandles" || name == "NtCompareObjects") {
+		const uint32_t status = objects.compare(args[0], args[1]);
+		if (name == "NtCompareObjects")
+			process.return_api(status);
+		else if (status)
+			fail(status == 0xc0000008U ? 6 : 1656);
+		else
+			process.return_api(1);
 	} else if (name == "ChangeDisplaySettingsExW") {
 		// A mode change is accepted without changing anything: the host shows the program's window at its own size.
 		process.return_api(0);

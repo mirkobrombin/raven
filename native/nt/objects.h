@@ -155,6 +155,9 @@ public:
 	template<typename T> std::shared_ptr<T> object_as(uint64_t handle) const { return std::dynamic_pointer_cast<T>(object(handle)); }
 	// Waiting state of any handle kind (see KernelObject::signaled); -2 when the handle does not exist.
 	int signaled(uint64_t handle, uint32_t thread) const;
+	// Whether two handles stand for the same object, as NtCompareObjects answers: 0 when they do, STATUS_NOT_SAME_OBJECT when they do
+	// not, STATUS_INVALID_HANDLE when either is no handle. The same handle, a pseudo handle included, stands for one object.
+	uint32_t compare(uint64_t first, uint64_t second) const;
 	// What signaled gives for a handle that cannot be waited for, and 0 for one that can, without looking at its object's state.
 	int usable(uint64_t handle) const;
 	void consume(uint64_t handle, uint32_t thread);

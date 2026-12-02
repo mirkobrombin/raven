@@ -513,7 +513,7 @@ static constexpr std::string_view kernel32_exports[]{
 	"CloseConsoleHandle","CloseHandle","CloseIoRing","ClosePackageInfo","ClosePrivateNamespace","CloseProfileUserMapping",
 	"ClosePseudoConsole","CloseState","CloseThreadpool","CloseThreadpoolCleanupGroup","CloseThreadpoolCleanupGroupMembers","CloseThreadpoolIo",
 	"CloseThreadpoolTimer","CloseThreadpoolWait","CloseThreadpoolWork","CmdBatNotification","CommConfigDialogA","CommConfigDialogW",
-	"CompareCalendarDates","CompareFileTime","CompareStringA","CompareStringEx","CompareStringOrdinal","CompareStringW",
+	"CompareCalendarDates","CompareFileTime","CompareObjectHandles","CompareStringA","CompareStringEx","CompareStringOrdinal","CompareStringW",
 	"ConnectNamedPipe","ConsoleIMERoutine","ConsoleMenuControl","ContinueDebugEvent","ConvertCalDateTimeToSystemTime","ConvertDefaultLocale",
 	"ConvertFiberToThread","ConvertNLSDayOfWeekToWin32DayOfWeek","ConvertSystemTimeToCalDateTime","ConvertThreadToFiber","ConvertThreadToFiberEx","CopyContext",
 	"CopyExtendedContext","CopyFile2","CopyFileA","CopyFileExA","CopyFileExW","CopyFileFromAppW","CopyFileTransactedA",
