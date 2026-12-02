@@ -1812,6 +1812,23 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		objects.close(call[0]);
 		call.ret(1);
 	});
+	// The same subscription for a callback or a service: a handle the caller gives back, as no power setting changes here.
+	registry.add("PowerSettingRegisterNotification", 4, [&objects](ApiCall &call) {
+		if (!call[0] || !call[2] || !call[3]) {
+			call.ret(87);
+			return;
+		}
+		const auto made = objects.add_object(std::make_shared<DeviceInfoSet>());
+		if (made.status) {
+			call.ret(8);
+			return;
+		}
+		call.store_pointer(call[3], made.value);
+		call.ret(0);
+	});
+	registry.add("PowerSettingUnregisterNotification", 1, [&objects](ApiCall &call) {
+		call.ret(objects.object_as<DeviceInfoSet>(call[0]) && !objects.close(call[0]) ? 0 : 6);
+	});
 	// The sessions a desktop machine has: services apart in session 0, the user at the console in session 1.
 	registry.add("WTSEnumerateSessionsW", 5, [&context](ApiCall &call) {
 		if (call[1] || call.u32(2) != 1 || !call[3] || !call[4]) {
