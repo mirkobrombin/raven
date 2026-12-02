@@ -5747,6 +5747,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             set_property(TEST ${probe_test} APPEND PROPERTY ENVIRONMENT "RAVEN_TRACE_IMPORT_PROBE=1")
                         endif()
                     endforeach()
+                    set(app_languages_client ${CMAKE_CURRENT_BINARY_DIR}/app-languages${width}.exe)
+                    add_custom_command(OUTPUT ${app_languages_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${app_languages_client} ${LOADER_SOURCES}/app_languages_client.c -lruntimeobject -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/app_languages_client.c VERBATIM)
+                    add_custom_target(app_languages_fixture${width} ALL DEPENDS ${app_languages_client})
+                    add_test(NAME native_app_languages_x${width} COMMAND raven --run-process --execution=native ${app_languages_client})
+                    set_tests_properties(native_app_languages_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(font_languages_client ${CMAKE_CURRENT_BINARY_DIR}/font-languages${width}.exe)
                     add_custom_command(OUTPUT ${font_languages_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
