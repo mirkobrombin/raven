@@ -2519,7 +2519,7 @@ static HRESULT STDMETHODCALLTYPE reference_query(IDWriteFontFaceReference *self,
 {
 	if (!out)
 		return E_POINTER;
-	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFaceReference)) {
+	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFaceReference) || same_guid(iid, &IID_IDWriteFontFaceReference1)) {
 		InterlockedIncrement(&((Reference *)self)->refs);
 		*out = self;
 		return S_OK;
@@ -2657,13 +2657,29 @@ static HRESULT STDMETHODCALLTYPE reference_download_characters(IDWriteFontFaceRe
 static HRESULT STDMETHODCALLTYPE reference_download_glyphs(IDWriteFontFaceReference *self, const UINT16 *glyphs, UINT32 count) { return S_OK; }
 static HRESULT STDMETHODCALLTYPE reference_download_fragment(IDWriteFontFaceReference *self, UINT64 offset, UINT64 size) { return S_OK; }
 
-static void *Reference_table_[IDWriteFontFaceReference_methods];
+/* IDWriteFontFaceReference1 keeps the axis values the reference was made with. */
+static UINT32 STDMETHODCALLTYPE reference1_axis_count(IDWriteFontFaceReference *self) { return ((Reference *)self)->axis_count; }
+static HRESULT STDMETHODCALLTYPE reference1_axis_values(IDWriteFontFaceReference *self, DWRITE_FONT_AXIS_VALUE *values, UINT32 count)
+{
+	Reference *reference = (Reference *)self;
+	if (count < reference->axis_count)
+		return E_NOT_SUFFICIENT_BUFFER;
+	if (reference->axis_count)
+		memcpy(values, reference->axes, reference->axis_count * sizeof(*values));
+	return S_OK;
+}
+
+enum { Reference1_CreateFontFace = IDWriteFontFaceReference_methods, Reference1_GetFontAxisValueCount, Reference1_GetFontAxisValues, Reference1_methods };
+static void *Reference_table_[Reference1_methods];
 
 static IDWriteFontFaceReference *new_reference(FontEntry *entry, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations)
 {
 	Reference *reference;
 	if (!Reference_table_[0]) {
 		memcpy(Reference_table_, IDWriteFontFaceReference_table, sizeof(IDWriteFontFaceReference_table));
+		Reference_table_[Reference1_CreateFontFace] = (void *)reference_face;
+		Reference_table_[Reference1_GetFontAxisValueCount] = (void *)reference1_axis_count;
+		Reference_table_[Reference1_GetFontAxisValues] = (void *)reference1_axis_values;
 		Reference_table_[IDWriteFontFaceReference_QueryInterface] = (void *)reference_query;
 		Reference_table_[IDWriteFontFaceReference_AddRef] = (void *)reference_add_ref;
 		Reference_table_[IDWriteFontFaceReference_Release] = (void *)reference_release;
@@ -4540,6 +4556,11 @@ static HRESULT STDMETHODCALLTYPE factory3_path_face_reference(IDWriteFactory2 *s
 	IDWriteFontFile_Release(file);
 	return result;
 }
+static HRESULT STDMETHODCALLTYPE factory6_CreateFontFaceReference(IDWriteFactory2 *self, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations,
+	const DWRITE_FONT_AXIS_VALUE *values, UINT32 count, IDWriteFontFaceReference1 **reference)
+{
+	return file_reference(file, index, simulations, values, count, reference);
+}
 #define FACTORY_STUB(version, method) \
 	static HRESULT STDMETHODCALLTYPE factory##version##_##method(IDWriteFactory2 *self) { return unimplemented("IDWriteFactory" #version, #method); }
 FACTORY_STUB(4, ComputeGlyphOrigins)
@@ -4547,7 +4568,6 @@ FACTORY_STUB(5, CreateFontSetBuilder)
 FACTORY_STUB(5, CreateInMemoryFontFileLoader)
 FACTORY_STUB(5, CreateHttpFontFileLoader)
 FACTORY_STUB(5, UnpackFontFile)
-FACTORY_STUB(6, CreateFontFaceReference)
 FACTORY_STUB(6, CreateFontResource)
 FACTORY_STUB(6, CreateFontCollectionFromFontSet)
 FACTORY_STUB(6, CreateFontSetBuilder)
