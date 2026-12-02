@@ -91,6 +91,7 @@ public:
 			raven_waits_close(kernel_waits(), waits_object);
 	}
 	std::u16string_view type_name() const override { return u"Semaphore"; }
+	std::u16string_view object_name() const override { return shared ? std::u16string_view(shared->name) : std::u16string_view(); }
 	bool closes_beside() const override { return true; }
 	uint32_t table_semaphore() const override { return waits_object; }
 	// The guest releases a semaphore of the process's table itself.
@@ -171,6 +172,7 @@ private:
 class SharedEventObject : public KernelObject {
 public:
 	std::u16string_view type_name() const override { return u"Event"; }
+	std::u16string_view object_name() const override { return shared ? std::u16string_view(shared->name) : std::u16string_view(); }
 	int signaled(uint32_t) const override { return state->signaled.load() ? 1 : 0; }
 	bool try_consume(uint32_t) override { return state->manual || state->signaled.exchange(0) == 1; }
 	void consume(uint32_t thread) override { try_consume(thread); }

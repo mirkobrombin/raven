@@ -8,6 +8,7 @@
 #include "paths.h"
 #include "completion_port.h"
 #include "pipe.h"
+#include "session.h"
 #include "threads.h"
 #include "unload_trace.h"
 #include <array>
@@ -89,9 +90,6 @@ struct KernelContext {
 	// The libraries the process unloaded last (RtlGetUnloadEventTraceEx).
 	std::shared_ptr<UnloadTrace> unloads = std::make_shared<UnloadTrace>();
 };
-
-// Guest processes share one interactive session.
-inline constexpr uint32_t native_session_id = 1;
 
 // Windows FILETIME ticks are 100 ns units since 1601-01-01.
 inline constexpr uint64_t filetime_epoch_offset = 11644473600ULL * 10000000ULL;

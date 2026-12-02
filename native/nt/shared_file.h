@@ -1,6 +1,7 @@
 #pragma once
 
 #include "host_names.h"
+#include "session.h"
 #include "text.h"
 
 #include <atomic>
@@ -139,6 +140,27 @@ inline void sweep_directory(const std::filesystem::path &directory)
 	}
 }
 
+// The name a named object has in the object manager: one under Global\ is in the directory every session shares, one under Local\ or
+// without a namespace in the directory of the session, and one that starts at the root is that already.
+inline std::u16string object_manager_name(std::u16string_view name)
+{
+	if (name.starts_with(u'\\'))
+		return std::u16string(name);
+	const auto under = [&](std::u16string_view space) {
+		if (name.size() < space.size())
+			return false;
+		for (size_t index = 0; index < space.size(); ++index)
+			if ((name[index] >= u'a' && name[index] <= u'z' ? name[index] - 32 : name[index]) != space[index])
+				return false;
+		name.remove_prefix(space.size());
+		return true;
+	};
+	if (under(u"GLOBAL\\"))
+		return u"\\BaseNamedObjects\\" + std::u16string(name);
+	under(u"LOCAL\\");
+	return u"\\Sessions\\" + widen_ascii(std::to_string(native_session_id)) + u"\\BaseNamedObjects\\" + std::u16string(name);
+}
+
 // The state of a named kernel object that several processes of a prefix share: a small host file every holder maps. A holder keeps a
 // shared lock on the file, which tells a live object from one that a past run left; the last holder removes the file. Opening, creating
 // and removing objects take one lock of the whole directory in turn: a lock changing from exclusive to shared is briefly released, and
@@ -179,10 +201,11 @@ public:
 		std::error_code failure;
 		std::filesystem::create_directories(directory, failure);
 		static std::once_flag swept;
-		auto upper = to_utf8(name);
+		auto upper = to_utf8(object_manager_name(name));
 		for (auto &character : upper)
 			character = char(std::toupper(static_cast<unsigned char>(character)));
 		auto file = std::make_shared<SharedFile>();
+		file->name = object_manager_name(name);
 		file->path = (directory / (std::string(kind) + "-" + hex_text(name_hash(upper)))).string();
 		// RAVEN_TRACE_NAMED names each named object a process opens or creates, the file that holds it and what came of it: two
 		// processes that should share an object and do not show different files, or one finding what it expected to make.
@@ -248,6 +271,7 @@ public:
 
 	void *data = nullptr;
 	size_t size = 0;
+	std::u16string name;
 	int file_descriptor() const { return descriptor; }
 
 private:
