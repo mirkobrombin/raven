@@ -2911,6 +2911,9 @@ static constexpr std::string_view xinputuap_exports[]{
 	"XInputEnable","XInputGetAudioDeviceIds","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetKeystroke","XInputGetState",
 	"XInputSetState",
 };
+static constexpr std::string_view win32u_exports[]{
+	"NtCreateCompositionInputSink",
+};
 static constexpr std::pair<std::string_view, std::span<const std::string_view>> libraries[]{
 	{"advapi32.dll", advapi32_exports},
 	{"bcrypt.dll", bcrypt_exports},
@@ -2997,4 +3000,5 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"xinput1_4.dll", xinput1_4_exports},
 	{"xinput9_1_0.dll", xinput9_1_0_exports},
 	{"xinputuap.dll", xinputuap_exports},
+	{"win32u.dll", win32u_exports},
 };

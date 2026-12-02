@@ -1367,6 +1367,22 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(text.size() + 1);
 	});
+	// win32u's NtCreateCompositionInputSink(description, sink): the window manager's input for a composed window, which the Windows App
+	// SDK asks for by name. The description starts with its size; its other fields are not read, as input reaches the window through its
+	// messages here. The sink is a handle of its own that nothing signals, which the program closes.
+	registry.add("NtCreateCompositionInputSink", 2, [&context](ApiCall &call) {
+		if (!call[0] || !call[1] || call.load<uint32_t>(call[0]) < 16) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const auto made = context.objects.create_event(0x1f0003, 0, false);
+		if (made.status) {
+			call.ret(made.status);
+			return;
+		}
+		call.store_pointer(call[1], made.value);
+		call.ret(0);
+	});
 	registry.add("GetKeyboardLayoutList", 2, [](ApiCall &call) {
 		if (call.i32(0) > 0 && call[1])
 			call.store_pointer(call[1], 0x04090409);
