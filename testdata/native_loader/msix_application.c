@@ -45,5 +45,10 @@ int raven_entry(void)
 	HANDLE file = CreateFileW(L"C:\\Program Files\\WindowsApps\\" FULL_NAME L"\\app.exe", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
 	if (file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED)
 		return 7;
+	/* The library of the framework package the app depends on is found through the package graph, after the app's own folder. */
+	HMODULE framework = LoadLibraryW(L"raven-framework.dll");
+	int (WINAPI *answer)(void) = framework ? (void *)GetProcAddress(framework, "framework_answer") : NULL;
+	if (!answer || answer() != 42)
+		return 8;
 	return 0;
 }

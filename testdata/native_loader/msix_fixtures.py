@@ -25,7 +25,8 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
   <Properties>
     <DisplayName>Raven MSIX test</DisplayName><PublisherDisplayName>Raven</PublisherDisplayName><Logo>Store.png</Logo>
   </Properties>
-  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" /></Dependencies>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" />
+    <PackageDependency Name="Raven.MsixFramework" Publisher="{publisher}" MinVersion="2.0.0.0" /></Dependencies>
   <Resources><Resource Language="en-us" /></Resources>
   <Applications>
     <Application Id="Main" Executable="app.exe" EntryPoint="Windows.FullTrustApplication">
@@ -54,6 +55,7 @@ FRAMEWORK = """<?xml version="1.0" encoding="utf-8"?>
 TYPES = b"""<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="exe" ContentType="application/octet-stream"/>
+  <Default Extension="dll" ContentType="application/x-msdownload"/>
   <Default Extension="png" ContentType="image/png"/>
   <Override PartName="/AppxManifest.xml" ContentType="application/vnd.ms-appx.manifest+xml"/>
   <Override PartName="/AppxBlockMap.xml" ContentType="application/vnd.ms-appx.blockmap+xml"/>
@@ -200,13 +202,13 @@ def contents(entries, **form):
     return writer, records, files, hashes
 
 
-def package(executable, view, arch, directory, openssl):
+def package(executable, view, arch, directory, openssl, library):
     manifest = MANIFEST.format(publisher=PUBLISHER, arch=arch).encode()
     writer, records, files, hashes = contents((("app.exe", executable), ("view.exe", view), ("Store.png", png(50)),
                                                ("Tile.png", png(150)), ("Small.png", png(44)), ("AppxManifest.xml", manifest)))
     # A framework package, as the Windows App SDK runtime is one: no application, only files other packages use.
     # Its block map has the hashes of whole files, which the signature covers too: one that does not match its file is refused.
-    framework_files = (("Store.png", png(50)), ("AppxManifest.xml", FRAMEWORK.format(publisher=PUBLISHER, arch=arch).encode()))
+    framework_files = (("Store.png", png(50)), ("raven-framework.dll", library), ("AppxManifest.xml", FRAMEWORK.format(publisher=PUBLISHER, arch=arch).encode()))
     framework, framework_records, _, framework_hashes = contents(framework_files, file_hashes=True)
     spoiled, _, _, spoiled_hashes = contents(framework_files, file_hashes=True, wrong=True)
     (stamped, unstamped), (framework_signature, _), (spoiled_signature, _) = sign(openssl, directory,
@@ -262,7 +264,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--run":
         raven, client, directory = sys.argv[2:]
         sys.exit(run_test(raven, client, Path(directory)))
-    executable, view, architecture, output, openssl = sys.argv[1:]
+    executable, view, architecture, output, openssl, library = sys.argv[1:]
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    package(Path(executable).read_bytes(), Path(view).read_bytes(), architecture, output, openssl)
+    package(Path(executable).read_bytes(), Path(view).read_bytes(), architecture, output, openssl, Path(library).read_bytes())

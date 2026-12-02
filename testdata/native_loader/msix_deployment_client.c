@@ -178,7 +178,11 @@ int raven_entry(void)
 		DWORD at = GetModuleFileNameW(NULL, command + prefix, MAX_PATH);
 		while (at && command[prefix + at - 1] != L'\\')
 			--at;
-		lstrcpyW(command + prefix + at, L"app.msix");
+		/* With the framework it depends on, as a person adds a package with its dependencies. */
+		lstrcpyW(command + prefix + at, L"app.msix /DependencyPackagePath:");
+		const int folder = lstrlenW(command);
+		lstrcpynW(command + folder, command + prefix, at + 1);
+		lstrcpyW(command + folder + at, L"framework.msix");
 		STARTUPINFOW startup = {sizeof(startup)};
 		PROCESS_INFORMATION process;
 		if (!at || !CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
