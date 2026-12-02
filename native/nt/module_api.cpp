@@ -150,20 +150,18 @@ bool NativeModuleAPI::dispatch(std::string_view name)
 			}
 			return false;
 		};
-		uint32_t error = 0;
-		if (!packaged || !packaged())
-			error = 15700;
-		else if (!decoded || decoded->empty() || decoded->find(':') != decoded->npos || decoded->front() == '\\' || decoded->front() == '/' ||
-			leaves(*decoded))
-			error = 87;
-		if (error) {
-			environment.set_last_error(error);
+		std::variant<uint32_t, std::string> found = 15700u;
+		if (package_search && !std::holds_alternative<uint32_t>(found = package_search({})))
+			found = !decoded || decoded->empty() || decoded->find(':') != decoded->npos || decoded->front() == '\\' || decoded->front() == '/' ||
+				leaves(*decoded) ? std::variant<uint32_t, std::string>(87u) : package_search(*decoded);
+		if (const auto *error = std::get_if<uint32_t>(&found)) {
+			environment.set_last_error(*error);
 			process.return_api(0);
 			return true;
 		}
-		// LOAD_LIBRARY_SEARCH_APPLICATION_DIR: the package graph, then the program's folder, which is in the package.
-		flags = 0x200;
-		const auto loaded = load(*decoded);
+		// The library itself comes from the package graph; what it imports is looked for in the graph, then in the system folder.
+		flags = 0x200 | 0x800;
+		const auto loaded = load(std::get<std::string>(found));
 		flags = 0;
 		process.return_api(loaded);
 		return true;

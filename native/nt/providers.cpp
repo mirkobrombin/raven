@@ -4174,7 +4174,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		return system && requested->host == system->host ? found->second->loaded.base() : 0;
 	});
 	kernel.module_named = [&](uint64_t address, bool wide) { return module_api.module_handle(address, wide); };
-	module_api.set_packaged([&] { return paths.packaged(); });
+	// An empty name asks only whether the process has a package.
+	module_api.set_package_search([&](const std::string &name) -> std::variant<uint32_t, std::string> {
+		if (!paths.packaged())
+			return 15700u;
+		if (name.empty())
+			return std::string();
+		const auto found = paths.find_library(has_launch ? launch->image_path : std::u16string(), from_utf8(name), true, 0x200);
+		return found && found->exists ? std::variant<uint32_t, std::string>(to_utf8(paths.dos(found->host))) : 126u;
+	});
 	module_api.set_loader([&](std::string name) -> uint64_t {
 		await_loader();
 		// DONT_RESOLVE_DLL_REFERENCES maps the library alone: its imports are not followed and it is not started, so even an image of

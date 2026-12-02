@@ -16,6 +16,7 @@
 #include "guest_allocator.h"
 #include "heap.h"
 #include "kernel_context.h"
+#include "text.h"
 #include "event_pulse.h"
 #include "actctx.h"
 #include "child_process.h"
@@ -907,7 +908,15 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return known;
 	});
 	module_api.set_path_lookup([&](const std::string &path) { return library_loader.find(path); });
-	module_api.set_packaged([&] { return paths.packaged(); });
+	// An empty name asks only whether the process has a package.
+	module_api.set_package_search([&](const std::string &name) -> std::variant<uint32_t, std::string> {
+		if (!paths.packaged())
+			return 15700u;
+		if (name.empty())
+			return std::string();
+		const auto found = paths.find_library(launch ? launch->image_path : std::u16string(), from_utf8(name), true, 0x200);
+		return found && found->exists ? std::variant<uint32_t, std::string>(to_utf8(paths.dos(found->host))) : 126u;
+	});
 	library_loader.set_threads([&guest_threads] { return guest_threads.current_id(); }, [&guest_threads](std::function<bool()> ready) {
 		HostWait waiting;
 		guest_threads.block(std::move(ready), std::nullopt);
