@@ -91,3 +91,92 @@ EXPORT HRESULT WINAPI DestroyInteractionContext(HINTERACTIONCONTEXT handle)
 	return S_OK;
 }
 
+EXPORT HRESULT WINAPI RegisterOutputCallbackInteractionContext(HINTERACTIONCONTEXT handle, INTERACTION_CONTEXT_OUTPUT_CALLBACK callback, void *data)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	self->callback = callback;
+	self->callback2 = NULL;
+	self->data = data;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI RegisterOutputCallbackInteractionContext2(HINTERACTIONCONTEXT handle, INTERACTION_CONTEXT_OUTPUT_CALLBACK2 callback, void *data)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	self->callback = NULL;
+	self->callback2 = callback;
+	self->data = data;
+	return done(self, S_OK);
+}
+
+/* A configuration changes the interactions it names and leaves the others as they were. */
+EXPORT HRESULT WINAPI SetInteractionConfigurationInteractionContext(HINTERACTIONCONTEXT handle, UINT32 count, const INTERACTION_CONTEXT_CONFIGURATION *entries)
+{
+	if (count && !entries)
+		return E_POINTER;
+	for (UINT32 index = 0; index < count; index++)
+		if (entries[index].interactionId == INTERACTION_ID_NONE || entries[index].interactionId >= INTERACTIONS)
+			return E_INVALIDARG;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	for (UINT32 index = 0; index < count; index++)
+		self->enabled[entries[index].interactionId] = entries[index].enable;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI GetInteractionConfigurationInteractionContext(HINTERACTIONCONTEXT handle, UINT32 count, INTERACTION_CONTEXT_CONFIGURATION *entries)
+{
+	if (count && !entries)
+		return E_POINTER;
+	for (UINT32 index = 0; index < count; index++)
+		if (entries[index].interactionId == INTERACTION_ID_NONE || entries[index].interactionId >= INTERACTIONS)
+			return E_INVALIDARG;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	for (UINT32 index = 0; index < count; index++)
+		entries[index].enable = self->enabled[entries[index].interactionId];
+	return done(self, S_OK);
+}
+
+static UINT32 *property(struct context *self, INTERACTION_CONTEXT_PROPERTY which)
+{
+	switch (which) {
+	case INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS: return &self->units;
+	case INTERACTION_CONTEXT_PROPERTY_INTERACTION_UI_FEEDBACK: return &self->feedback;
+	case INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS: return &self->filter;
+	default: return NULL;
+	}
+}
+
+EXPORT HRESULT WINAPI SetPropertyInteractionContext(HINTERACTIONCONTEXT handle, INTERACTION_CONTEXT_PROPERTY which, UINT32 value)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	UINT32 *slot = property(self, which);
+	if (!slot || value > 1)
+		return done(self, E_INVALIDARG);
+	*slot = value;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI GetPropertyInteractionContext(HINTERACTIONCONTEXT handle, INTERACTION_CONTEXT_PROPERTY which, UINT32 *value)
+{
+	if (!value)
+		return E_POINTER;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	UINT32 *slot = property(self, which);
+	if (!slot)
+		return done(self, E_INVALIDARG);
+	*value = *slot;
+	return done(self, S_OK);
+}
+
