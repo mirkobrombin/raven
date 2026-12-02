@@ -40,7 +40,9 @@ constexpr std::array<std::pair<std::string_view, uint16_t>, 30> wsock32_ordinals
 	{"WSASetLastError", 112}, {"WSAStartup", 115},
 }};
 constexpr std::array<std::pair<std::string_view, uint16_t>, 2> shlwapi_ordinals{{{"IUnknown_QueryService", 176}, {"IsOS", 437}}};
-constexpr std::array<std::pair<std::string_view, uint16_t>, 1> user32_ordinals{{{"IsShellManagedWindow", 2574}}};
+// The private exports the input frameworks of the Windows App SDK import by number, which Windows gives no name.
+constexpr std::array<std::pair<std::string_view, uint16_t>, 4> user32_ordinals{{{"IsShellManagedWindow", 2574}, {"Ordinal2503", 2503},
+	{"Ordinal2505", 2505}, {"Ordinal2546", 2546}}};
 constexpr std::array<std::string_view, 1> profapi_exports{{"GetAppContainerRegistryHandleFromName"}};
 constexpr std::array<std::pair<std::string_view, uint16_t>, 1> profapi_ordinals{{{profapi_exports.front(), 114}}};
 // DirectSound's functions keep the numbers of its first release, which programs import them by.

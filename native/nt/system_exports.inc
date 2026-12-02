@@ -1326,7 +1326,7 @@ static constexpr std::string_view user32_exports[]{
 	"MoveWindow","MsgWaitForMultipleObjects","MsgWaitForMultipleObjectsEx","NotifyOverlayWindow","NotifyWinEvent","OemKeyScan",
 	"OemToCharA","OemToCharBuffA","OemToCharBuffW","OemToCharW","OffsetRect","OpenClipboard",
 	"OpenDesktopA","OpenDesktopW","OpenIcon","OpenInputDesktop","OpenThreadDesktop","OpenWindowStationA",
-	"OpenWindowStationW","PackDDElParam","PackTouchHitTestingProximityEvaluation","PaintDesktop","PaintMenuBar","PaintMonitor",
+	"OpenWindowStationW","Ordinal2503","Ordinal2505","Ordinal2546","PackDDElParam","PackTouchHitTestingProximityEvaluation","PaintDesktop","PaintMenuBar","PaintMonitor",
 	"PeekMessageA","PeekMessageW","PhysicalToLogicalPoint","PhysicalToLogicalPointForPerMonitorDPI","PostMessageA","PostMessageW",
 	"PostQuitMessage","PostThreadMessageA","PostThreadMessageW","PrintWindow","PrivateExtractIconExA","PrivateExtractIconExW",
 	"PrivateExtractIconsA","PrivateExtractIconsW","PrivateRegisterICSProc","PtInRect","QueryBSDRWindow","QueryDisplayConfig",

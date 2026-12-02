@@ -674,6 +674,11 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	registry.add("IsWindowArranged", 1, [](ApiCall &call) { call.ret(0); });
 	// The desktop does not create shell-managed frames for applications.
 	registry.add("IsShellManagedWindow", 1, [](ApiCall &call) { call.ret(0); });
+	// The window manager's private setup calls for an input thread, numbered and unnamed: with one desktop and no session switches here
+	// there is nothing to set up, so each succeeds.
+	registry.add("Ordinal2503", 6, [](ApiCall &call) { call.ret(1); });
+	registry.add("Ordinal2505", 2, [](ApiCall &call) { call.ret(1); });
+	registry.add("Ordinal2546", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("IsWindowInDestroy", 1, [this](ApiCall &call) {
 		const auto *window = std::as_const(objects).window(call[0]);
 		call.ret(window && window->destroying);
