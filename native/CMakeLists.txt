@@ -6680,6 +6680,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_composition_shared_visual_x${width} COMMAND raven --run-process --execution=native ${shared_visual_client})
                     set_tests_properties(native_composition_shared_visual_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/composition-shared-visual-x${width}-prefix)
+                    set(dcomp_device_client ${CMAKE_CURRENT_BINARY_DIR}/dcomp-device${width}.exe)
+                    add_custom_command(OUTPUT ${dcomp_device_client}
+                        COMMAND ${composition_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${composition_entry},--no-insert-timestamp
+                            -o ${dcomp_device_client} ${LOADER_SOURCES}/dcomp_device_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dcomp_device_client.c VERBATIM)
+                    add_custom_target(dcomp_device_fixture${width} ALL DEPENDS ${dcomp_device_client} composition_component)
+                    add_test(NAME native_dcomp_device_x${width} COMMAND raven --run-process --execution=native ${dcomp_device_client})
+                    set_tests_properties(native_dcomp_device_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dcomp-device-x${width}-prefix)
                 endforeach()
                 # A swap chain of half floats shown by a visual, through DXVK over a Vulkan driver.
                 set(composition_swapchain_client ${CMAKE_CURRENT_BINARY_DIR}/composition-swapchain64.exe)
