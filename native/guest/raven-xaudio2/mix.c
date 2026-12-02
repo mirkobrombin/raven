@@ -107,6 +107,7 @@ static void send_frames(voice *self, float *frames, UINT32 count)
 	const UINT32 channels = self->out_channels;
 	if (self->flags & XAUDIO2_VOICE_USEFILTER)
 		apply_filter(self, frames, count);
+	frames = effects_run(self, frames, count);
 	for (UINT32 index = 0; index < count; ++index)
 		for (UINT32 channel = 0; channel < channels; ++channel)
 			frames[index * channels + channel] *= self->volume * self->channel_volumes[channel];
@@ -205,9 +206,10 @@ void mix_pass(engine *owner, float *out)
 	const UINT32 channels = master->channels;
 	if (master->flags & XAUDIO2_VOICE_USEFILTER)
 		apply_filter(master, master->input, master->input_frames);
+	const float *mixed = effects_run(master, master->input, master->input_frames);
 	for (UINT32 index = 0; index < master->input_frames; ++index)
 		for (UINT32 channel = 0; channel < channels; ++channel) {
-			const float sample = master->input[index * channels + channel] * master->volume * master->channel_volumes[channel];
+			const float sample = mixed[index * channels + channel] * master->volume * master->channel_volumes[channel];
 			out[index * channels + channel] = sample > 1 ? 1 : sample < -1 ? -1 : sample;
 		}
 	for (UINT32 index = 0; index < owner->callback_count; ++index)

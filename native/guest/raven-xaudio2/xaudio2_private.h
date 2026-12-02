@@ -119,7 +119,9 @@ static inline voice *voice_from(void *iface) { return CONTAINING_RECORD(iface, v
 /* voice.c: a new voice of the engine with the methods of its kind, sending to the mastering voice unless sends says otherwise, and its
  * end. */
 HRESULT voice_create(engine *engine, enum voice_kind kind, UINT32 channels, UINT32 rate, DWORD mask, UINT32 flags, UINT32 stage,
-	const XAUDIO2_VOICE_SENDS *sends, voice **out);
+	const XAUDIO2_VOICE_SENDS *sends, const XAUDIO2_EFFECT_CHAIN *effects, voice **out);
+/* The rate a voice's effects run at: a source voice's is that of the first voice it sends to, given or the mastering one. */
+UINT32 voice_processing_rate(const voice *voice, const XAUDIO2_VOICE_SENDS *sends);
 HRESULT voice_set_outputs(voice *voice, const XAUDIO2_VOICE_SENDS *sends);
 void voice_free(voice *voice);
 /* effects.c: a new effect chain of a voice, which only a voice being made may let change its output channels; the chain's end; and one

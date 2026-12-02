@@ -73,16 +73,10 @@ static void WINAPI engine_unregister(IXAudio2 *iface, IXAudio2EngineCallback *ca
 	LeaveCriticalSection(&self->lock);
 }
 
-/* A voice of any kind but mastering needs the mastering voice to exist; effects are not available here. */
-static HRESULT check_voice(engine *self, const XAUDIO2_EFFECT_CHAIN *effects)
+/* A voice of any kind but mastering needs the mastering voice to exist. */
+static HRESULT check_voice(engine *self)
 {
-	if (!self->mastering)
-		return XAUDIO2_E_INVALID_CALL;
-	if (effects && effects->EffectCount) {
-		OutputDebugStringA("raven-xaudio2: effect chains are not available\n");
-		return E_NOTIMPL;
-	}
-	return S_OK;
+	return self->mastering ? S_OK : XAUDIO2_E_INVALID_CALL;
 }
 
 static HRESULT WINAPI engine_source(IXAudio2 *iface, IXAudio2SourceVoice **out, const WAVEFORMATEX *format, UINT32 flags, float max_ratio,
@@ -97,9 +91,10 @@ static HRESULT WINAPI engine_source(IXAudio2 *iface, IXAudio2SourceVoice **out, 
 		return E_INVALIDARG;
 	EnterCriticalSection(&self->lock);
 	DWORD mask = 0;
-	HRESULT result = check_voice(self, effects);
+	HRESULT result = check_voice(self);
 	if (SUCCEEDED(result) && SUCCEEDED(result = source_format(format, &mask)))
-		result = voice_create(self, SOURCE_VOICE, format->nChannels, format->nSamplesPerSec, mask, flags, 0, sends, &made);
+		result = voice_create(self, SOURCE_VOICE, format->nChannels, format->nSamplesPerSec, mask, flags, 0, sends, effects,
+			&made);
 	if (SUCCEEDED(result)) {
 		source_take_format(made, format);
 		made->callback = callback;
@@ -121,8 +116,8 @@ static HRESULT WINAPI engine_submix(IXAudio2 *iface, IXAudio2SubmixVoice **out, 
 		return E_INVALIDARG;
 	*out = NULL;
 	EnterCriticalSection(&self->lock);
-	HRESULT result = check_voice(self, effects);
-	if (SUCCEEDED(result) && SUCCEEDED(result = voice_create(self, SUBMIX_VOICE, channels, rate, 0, flags, stage, sends, &made)))
+	HRESULT result = check_voice(self);
+	if (SUCCEEDED(result) && SUCCEEDED(result = voice_create(self, SUBMIX_VOICE, channels, rate, 0, flags, stage, sends, effects, &made)))
 		*out = &made->iface.submix;
 	LeaveCriticalSection(&self->lock);
 	return result;
@@ -143,9 +138,9 @@ static HRESULT WINAPI engine_mastering(IXAudio2 *iface, IXAudio2MasteringVoice *
 		rate % XAUDIO2_QUANTUM_DENOMINATOR)
 		return E_INVALIDARG;
 	EnterCriticalSection(&self->lock);
-	HRESULT result = self->mastering ? XAUDIO2_E_INVALID_CALL : effects && effects->EffectCount ? E_NOTIMPL : S_OK;
+	HRESULT result = self->mastering ? XAUDIO2_E_INVALID_CALL : S_OK;
 	if (SUCCEEDED(result))
-		result = voice_create(self, MASTERING_VOICE, channels, rate, 0, flags, 0, NULL, &made);
+		result = voice_create(self, MASTERING_VOICE, channels, rate, 0, flags, 0, NULL, effects, &made);
 	if (SUCCEEDED(result)) {
 		self->mastering = made;
 		if (FAILED(result = stream_open(self))) {

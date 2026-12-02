@@ -306,8 +306,17 @@ static const IXAudio2MasteringVoiceVtbl mastering_vtbl = {VOICE_METHODS, masteri
 const IXAudio2SourceVoiceVtbl source_voice_vtbl = {VOICE_METHODS, source_start, source_stop, source_submit, source_flush,
 	source_discontinuity, source_exit_loop, source_state, source_set_ratio, source_get_ratio, source_set_rate};
 
+UINT32 voice_processing_rate(const voice *self, const XAUDIO2_VOICE_SENDS *sends)
+{
+	if (self->kind != SOURCE_VOICE)
+		return self->rate;
+	if (sends && sends->SendCount && sends->pSends && sends->pSends[0].pOutputVoice)
+		return voice_from(sends->pSends[0].pOutputVoice)->rate;
+	return self->sends ? self->outputs[0].target->rate : self->engine->mastering->rate;
+}
+
 HRESULT voice_create(engine *owner, enum voice_kind kind, UINT32 channels, UINT32 rate, DWORD mask, UINT32 flags, UINT32 stage,
-	const XAUDIO2_VOICE_SENDS *sends, voice **out)
+	const XAUDIO2_VOICE_SENDS *sends, const XAUDIO2_EFFECT_CHAIN *effects, voice **out)
 {
 	static const XAUDIO2_FILTER_PARAMETERS passing = {LowPassFilter, XAUDIO2_MAX_FILTER_FREQUENCY, XAUDIO2_DEFAULT_FILTER_ONEOVERQ};
 	if (!channels || channels > XAUDIO2_MAX_AUDIO_CHANNELS || rate < XAUDIO2_MIN_SAMPLE_RATE || rate > XAUDIO2_MAX_SAMPLE_RATE)
@@ -328,13 +337,18 @@ HRESULT voice_create(engine *owner, enum voice_kind kind, UINT32 channels, UINT3
 	self->filter = passing;
 	/* The frames of one quantum at this voice's rate. */
 	self->input_frames = (rate + XAUDIO2_QUANTUM_DENOMINATOR - 1) / XAUDIO2_QUANTUM_DENOMINATOR;
-	self->channel_volumes = HeapAlloc(GetProcessHeap(), 0, channels * sizeof(float));
+	HRESULT result = effects_set(self, effects, voice_processing_rate(self, sends), TRUE);
+	if (FAILED(result)) {
+		HeapFree(GetProcessHeap(), 0, self);
+		return result;
+	}
+	self->channel_volumes = HeapAlloc(GetProcessHeap(), 0, self->out_channels * sizeof(float));
 	self->filter_state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * 2 * sizeof(float));
 	self->last = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * 2 * sizeof(float));
 	self->input = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * self->input_frames * sizeof(float));
-	HRESULT result = self->channel_volumes && self->filter_state && self->last && self->input ? S_OK : E_OUTOFMEMORY;
+	result = self->channel_volumes && self->filter_state && self->last && self->input ? S_OK : E_OUTOFMEMORY;
 	if (SUCCEEDED(result)) {
-		for (UINT32 index = 0; index < channels; ++index)
+		for (UINT32 index = 0; index < self->out_channels; ++index)
 			self->channel_volumes[index] = 1;
 		self->next = owner->voices;
 		owner->voices = self;
@@ -357,6 +371,7 @@ void voice_free(voice *self)
 	for (UINT32 index = 0; index < self->sends; ++index)
 		HeapFree(GetProcessHeap(), 0, self->outputs[index].matrix);
 	HeapFree(GetProcessHeap(), 0, self->outputs);
+	effects_free(self);
 	HeapFree(GetProcessHeap(), 0, self->channel_volumes);
 	HeapFree(GetProcessHeap(), 0, self->filter_state);
 	HeapFree(GetProcessHeap(), 0, self->last);
