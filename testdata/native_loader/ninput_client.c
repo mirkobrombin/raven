@@ -44,3 +44,86 @@ static void send(HINTERACTIONCONTEXT context, UINT32 flags, UINT32 change, LONG 
 
 #define PRESS (POINTER_FLAG_DOWN | POINTER_FLAG_INCONTACT | POINTER_FLAG_INRANGE)
 
+int raven_entry(void)
+{
+	HMODULE library = LoadLibraryW(L"ninput.dll");
+	if (!library)
+		return 1;
+	create_function create = (create_function)GetProcAddress(library, "CreateInteractionContext");
+	context_function destroy = (context_function)GetProcAddress(library, "DestroyInteractionContext");
+	register_function listen = (register_function)GetProcAddress(library, "RegisterOutputCallbackInteractionContext");
+	configure_function configure = (configure_function)GetProcAddress(library, "SetInteractionConfigurationInteractionContext");
+	read_configuration_function read_configuration = (read_configuration_function)GetProcAddress(library, "GetInteractionConfigurationInteractionContext");
+	property_function set_property = (property_function)GetProcAddress(library, "SetPropertyInteractionContext");
+	read_property_function get_property = (read_property_function)GetProcAddress(library, "GetPropertyInteractionContext");
+	frames = (frames_function)GetProcAddress(library, "ProcessPointerFramesInteractionContext");
+	if (!create || !destroy || !listen || !configure || !read_configuration || !set_property || !get_property || !frames)
+		return 2;
+	HINTERACTIONCONTEXT context = NULL;
+	if (create(&context) != S_OK || !context || create(NULL) != E_POINTER)
+		return 3;
+	if (listen(context, on_output, &count) != S_OK)
+		return 4;
+	// Nothing is configured at first, so a click is nothing.
+	INTERACTION_CONTEXT_CONFIGURATION configuration[2] = {{INTERACTION_ID_TAP, 0xff}, {INTERACTION_ID_MANIPULATION, 0xff}};
+	if (read_configuration(context, 2, configuration) != S_OK || configuration[0].enable || configuration[1].enable)
+		return 5;
+	send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 100, 100);
+	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 100, 100);
+	if (count)
+		return 6;
+	UINT32 units = 7;
+	if (get_property(context, INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS, &units) != S_OK || units != 0)
+		return 7;
+	const INTERACTION_CONTEXT_CONFIGURATION wanted[] = {{INTERACTION_ID_TAP, INTERACTION_CONFIGURATION_FLAG_TAP},
+		{INTERACTION_ID_SECONDARY_TAP, INTERACTION_CONFIGURATION_FLAG_SECONDARY_TAP},
+		{INTERACTION_ID_MANIPULATION, INTERACTION_CONFIGURATION_FLAG_MANIPULATION | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X |
+			INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y}};
+	if (configure(context, ARRAYSIZE(wanted), wanted) != S_OK || read_configuration(context, 1, configuration) != S_OK ||
+		configuration[0].enable != INTERACTION_CONFIGURATION_FLAG_TAP)
+		return 8;
+	// A tap, in HIMETRIC as the context measures by default.
+	send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 100, 100);
+	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 101, 100);
+	if (count != 1 || seen[0].interactionId != INTERACTION_ID_TAP || seen[0].arguments.tap.count != 1 || seen[0].inputType != PT_MOUSE ||
+		seen[0].x != 1010.0f || seen[0].y != 1000.0f)
+		return 9;
+	// The right button, in screen pixels.
+	if (set_property(context, INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS, 1) != S_OK)
+		return 10;
+	count = 0;
+	send(context, PRESS | POINTER_FLAG_SECONDBUTTON, POINTER_CHANGE_SECONDBUTTON_DOWN, 50, 60);
+	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_SECONDBUTTON_UP, 50, 60);
+	if (count != 1 || seen[0].interactionId != INTERACTION_ID_SECONDARY_TAP || seen[0].x != 50.0f || seen[0].y != 60.0f)
+		return 11;
+	// A drag: the manipulation begins, moves by what the pointer moved, and ends; no tap follows it.
+	count = 0;
+	send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 200, 200);
+	send(context, POINTER_FLAG_UPDATE | POINTER_FLAG_INCONTACT | POINTER_FLAG_INRANGE | POINTER_FLAG_FIRSTBUTTON, 0, 240, 210);
+	send(context, POINTER_FLAG_UPDATE | POINTER_FLAG_INCONTACT | POINTER_FLAG_INRANGE | POINTER_FLAG_FIRSTBUTTON, 0, 250, 230);
+	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 250, 230);
+	if (count != 3)
+		return 12;
+	if (seen[0].interactionId != INTERACTION_ID_MANIPULATION || seen[0].interactionFlags != INTERACTION_FLAG_BEGIN ||
+		seen[0].arguments.manipulation.cumulative.translationX != 40.0f || seen[0].arguments.manipulation.cumulative.translationY != 10.0f)
+		return 13;
+	if (seen[1].interactionFlags != INTERACTION_FLAG_NONE || seen[1].arguments.manipulation.delta.translationX != 10.0f ||
+		seen[1].arguments.manipulation.delta.translationY != 20.0f || seen[1].arguments.manipulation.cumulative.translationY != 30.0f ||
+		seen[1].arguments.manipulation.cumulative.scale != 1.0f)
+		return 14;
+	if (seen[2].interactionFlags != INTERACTION_FLAG_END || seen[2].arguments.manipulation.cumulative.translationX != 50.0f)
+		return 15;
+	// Double taps, once asked for, count the second press.
+	const INTERACTION_CONTEXT_CONFIGURATION doubled = {INTERACTION_ID_TAP, INTERACTION_CONFIGURATION_FLAG_TAP | INTERACTION_CONFIGURATION_FLAG_TAP_DOUBLE};
+	configure(context, 1, &doubled);
+	count = 0;
+	for (int press = 0; press < 2; press++) {
+		send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 300, 300);
+		send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 300, 300);
+	}
+	if (count != 2 || seen[0].arguments.tap.count != 1 || seen[1].arguments.tap.count != 2)
+		return 16;
+	if (destroy(context) != S_OK)
+		return 17;
+	return 0;
+}
