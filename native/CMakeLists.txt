@@ -2997,6 +2997,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dwrite_fixture32 ALL DEPENDS ${DWRITE_CLIENT32})
                 add_test(NAME native_dwrite_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_CLIENT32})
                 set_tests_properties(native_dwrite_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The system font collection of the newer factories in both family models.
+                set(DWRITE_TYPOGRAPHIC_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/dwrite-typographic32.exe)
+                add_custom_command(OUTPUT ${DWRITE_TYPOGRAPHIC_CLIENT32}
+                    COMMAND ${RAVEN_MINGW32} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_TYPOGRAPHIC_CLIENT32} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_typographic_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_typographic_client.c VERBATIM)
+                add_custom_target(dwrite_typographic_fixture32 ALL DEPENDS ${DWRITE_TYPOGRAPHIC_CLIENT32})
+                add_test(NAME native_dwrite_typographic_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_TYPOGRAPHIC_CLIENT32})
+                set_tests_properties(native_dwrite_typographic_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             endif()
             if(RAVEN_MINGW32 AND RAVEN_INSTALLER32_COMPONENT_DIR AND RAVEN_SKIA_LIBRARY)
                 set(D2D1_CONTEXT_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/d2d1-context32.exe)
@@ -3052,6 +3061,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             if(FREETYPE_FOUND AND EXISTS "${RAVEN_CONTROLS_COMPONENT_DIR}/raven-dwrite.dll")
                 add_test(NAME native_dwrite COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_CLIENT})
                 set_tests_properties(native_dwrite PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The system font collection of the newer factories in both family models.
+                set(DWRITE_TYPOGRAPHIC_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/dwrite-typographic64.exe)
+                add_custom_command(OUTPUT ${DWRITE_TYPOGRAPHIC_CLIENT}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_TYPOGRAPHIC_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_typographic_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_typographic_client.c VERBATIM)
+                add_custom_target(dwrite_typographic_fixture ALL DEPENDS ${DWRITE_TYPOGRAPHIC_CLIENT})
+                add_test(NAME native_dwrite_typographic_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_TYPOGRAPHIC_CLIENT})
+                set_tests_properties(native_dwrite_typographic_x64 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             endif()
             # Pipes: overlapped transfers that report to a port, cancellation, message mode, a blocking read on a thread and anonymous pipes.
             set(PIPE_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/pipe-client.exe)
