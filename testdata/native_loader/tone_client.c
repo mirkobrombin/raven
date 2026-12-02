@@ -195,25 +195,22 @@ static int dsound(BOOL mix)
 	return 0;
 }
 
-/* XAudio2 2.9: one source voice of 16-bit stereo at 44100 Hz, 1200 Hz on the left and 1800 Hz on the right, ended by its last buffer. */
-static int xaudio2(void)
+/* Plays a buffer through one XAudio2 2.9 source voice onto a stereo mastering voice at 48000 Hz, after `setup` has had its say over the
+ * voice, then waits for its end and `tail` milliseconds more; `done` may check the voice before it goes. */
+typedef int (*voice_step)(IXAudio2SourceVoice *source, HMODULE library);
+static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 bytes, voice_step setup, voice_step done, DWORD tail)
 {
-	static short frames[44100 * 2];
 	HMODULE library = LoadLibraryW(L"xaudio2_9.dll");
 	HRESULT (WINAPI *create)(IXAudio2 **, UINT32, XAUDIO2_PROCESSOR) = library ? (void *)GetProcAddress(library, "XAudio2Create") : NULL;
 	IXAudio2 *engine;
 	IXAudio2MasteringVoice *master;
 	IXAudio2SourceVoice *source;
-	const WAVEFORMATEX format = pcm(44100, 2, 16);
-	tone left = tone_of(1200, 44100), right = tone_of(1800, 44100);
-	for (int index = 0; index < 44100; index++) {
-		frames[index * 2] = (short)(next(&left) * 32767.0f);
-		frames[index * 2 + 1] = (short)(next(&right) * 32767.0f);
-	}
+	int failed;
 	if (!create || FAILED(create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR))) return 80;
 	if (FAILED(IXAudio2_CreateMasteringVoice(engine, &master, 2, 48000, 0, NULL, NULL, AudioCategory_GameEffects))) return 81;
-	if (FAILED(IXAudio2_CreateSourceVoice(engine, &source, &format, 0, 2.0f, NULL, NULL, NULL))) return 82;
-	const XAUDIO2_BUFFER buffer = {XAUDIO2_END_OF_STREAM, sizeof frames, (const BYTE *)frames, 0, 0, 0, 0, 0, NULL};
+	if (FAILED(IXAudio2_CreateSourceVoice(engine, &source, format, 0, 2.0f, NULL, NULL, NULL))) return 82;
+	if (setup && (failed = setup(source, library))) return failed;
+	const XAUDIO2_BUFFER buffer = {XAUDIO2_END_OF_STREAM, bytes, data, 0, 0, 0, 0, 0, NULL};
 	if (FAILED(IXAudio2SourceVoice_SubmitSourceBuffer(source, &buffer, NULL)) || FAILED(IXAudio2SourceVoice_Start(source, 0, 0))) return 83;
 	for (int spins = 0;; spins++) {
 		XAUDIO2_VOICE_STATE state;
@@ -222,11 +219,32 @@ static int xaudio2(void)
 		if (spins > 1000) return 84;
 		Sleep(5);
 	}
-	Sleep(300);
+	Sleep(tail);
+	if (done && (failed = done(source, library))) return failed;
 	IXAudio2SourceVoice_DestroyVoice(source);
 	IXAudio2MasteringVoice_DestroyVoice(master);
 	IXAudio2_Release(engine);
 	return 0;
+}
+
+static short frames[44100 * 2];
+
+/* One second of 16-bit stereo at 44100 Hz, `left` Hz on the left and `right` Hz on the right. */
+static WAVEFORMATEX stereo_tones(float left, float right)
+{
+	tone first = tone_of(left, 44100), second = tone_of(right, 44100);
+	for (int index = 0; index < 44100; index++) {
+		frames[index * 2] = (short)(next(&first) * 32767.0f);
+		frames[index * 2 + 1] = (short)(next(&second) * 32767.0f);
+	}
+	return pcm(44100, 2, 16);
+}
+
+/* XAudio2 2.9: one source voice of 1200 Hz on the left and 1800 Hz on the right, ended by its last buffer. */
+static int xaudio2(void)
+{
+	const WAVEFORMATEX format = stereo_tones(1200, 1800);
+	return xaudio2_play(&format, frames, sizeof frames, NULL, NULL, 300);
 }
 
 static int playsound(void)
