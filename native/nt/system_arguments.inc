@@ -1251,7 +1251,7 @@ static constexpr std::pair<std::string_view, uint8_t> user32_words[]{
 	{"MonitorFromRect",2},{"MonitorFromWindow",2},{"MoveWindow",6},{"MsgWaitForMultipleObjects",5},{"MsgWaitForMultipleObjectsEx",5},{"NotifyOverlayWindow",2},
 	{"NotifyWinEvent",4},{"OemKeyScan",1},{"OemToCharA",2},{"OemToCharBuffA",3},{"OemToCharBuffW",3},{"OemToCharW",2},
 	{"OffsetRect",3},{"OpenClipboard",1},{"OpenDesktopA",4},{"OpenDesktopW",4},{"OpenIcon",1},{"OpenInputDesktop",3},
-	{"OpenThreadDesktop",4},{"OpenWindowStationA",3},{"OpenWindowStationW",3},{"Ordinal2503",6},{"Ordinal2505",2},{"Ordinal2546",1},{"Ordinal2561",1},{"PackDDElParam",3},{"PackTouchHitTestingProximityEvaluation",2},{"PaintDesktop",1},
+	{"OpenThreadDesktop",4},{"OpenWindowStationA",3},{"OpenWindowStationW",3},{"Ordinal2503",6},{"Ordinal2505",2},{"Ordinal2546",1},{"Ordinal2561",1},{"Ordinal2582",1},{"PackDDElParam",3},{"PackTouchHitTestingProximityEvaluation",2},{"PaintDesktop",1},
 	{"PaintMenuBar",6},{"PaintMonitor",3},{"PeekMessageA",5},{"PeekMessageW",5},{"PhysicalToLogicalPoint",2},{"PhysicalToLogicalPointForPerMonitorDPI",2},
 	{"PostMessageA",4},{"PostMessageW",4},{"PostQuitMessage",1},{"PostThreadMessageA",4},{"PostThreadMessageW",4},{"PrintWindow",3},
 	{"PrivateExtractIconExA",5},{"PrivateExtractIconExW",5},{"PrivateExtractIconsA",8},{"PrivateExtractIconsW",8},{"PrivateRegisterICSProc",1},{"PrivateSetDbgTag",2},

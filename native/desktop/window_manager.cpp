@@ -680,6 +680,14 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	registry.add("Ordinal2505", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("Ordinal2546", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("Ordinal2561", 1, [](ApiCall &call) { call.ret(1); });
+	// How core messaging should wake a window of its thread: 2 is by a timer, which every queue here delivers; no window, no answer.
+	registry.add("Ordinal2582", 1, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(1400);
+			return;
+		}
+		call.ret(2);
+	});
 	registry.add("IsWindowInDestroy", 1, [this](ApiCall &call) {
 		const auto *window = std::as_const(objects).window(call[0]);
 		call.ret(window && window->destroying);
