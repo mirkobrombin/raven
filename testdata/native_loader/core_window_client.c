@@ -453,6 +453,9 @@ static HRESULT WINAPI view_run(object *self)
 	object *dispatcher = NULL, *interop = NULL;
 	if (steps++ != 3)
 		fail(17);
+	/* The view was activated before Run, as the app's own Activated handler starts it and Run follows an active window. */
+	if (activated != 1)
+		fail(19);
 	if (METHOD(window, 9, object_method)(window, &dispatcher) != S_OK || !dispatcher) {
 		fail(40);
 		return S_OK;
