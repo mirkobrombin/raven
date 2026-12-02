@@ -33,8 +33,10 @@ FROM_APP = {"CopyFileFromAppW": 3, "CreateDirectoryFromAppW": 2, "CreateFile2Fro
             "ReplaceFileFromAppW": 6, "SetFileAttributesFromAppW": 2}
 # The memory functions of apps of the Windows Runtime and the gaming device query, which kernel32 serves here; no import library has them.
 APP_MEMORY = {"VirtualAllocFromApp": 4, "VirtualProtectFromApp": 4, "GetGamingDeviceModelInformation": 1}
-# What kernelbase publishes and no import library has: whether developer mode is on, and ending the process when memory runs out.
-KERNELBASE = {"IsDeveloperModeEnabled": 1, "TerminateProcessOnMemoryExhaustion": 1}
+# What kernelbase publishes and no import library has: whether developer mode is on, ending the process when memory runs out, and the
+# PathCch extension functions.
+KERNELBASE = {"IsDeveloperModeEnabled": 1, "TerminateProcessOnMemoryExhaustion": 1, "PathCchAddExtension": 3, "PathCchFindExtension": 3,
+              "PathCchRemoveExtension": 2, "PathCchRenameExtension": 3}
 EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBASE, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
 # sfc.dll has no 32-bit import library in mingw-w64: its argument words are listed here, with the catalog functions it publishes by number
 # only.

@@ -990,6 +990,75 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 	registry.add("PathCchCanonicalizeEx", 4, path_cch_canonicalize);
+	// The extension functions work on the path inside the buffer: its end must lie within the size given, at most PATHCCH_MAX_CCH.
+	const auto path_in_buffer = [](ApiCall &call) -> std::optional<std::u16string> {
+		if (!call[0] || !call[1] || call[1] > 32768)
+			return std::nullopt;
+		auto path = call.wide(call[0], size_t(call[1]));
+		if (path.size() >= call[1])
+			return std::nullopt;
+		return path;
+	};
+	// An extension to add is a dot and up to 255 characters, none of them a separator, a space or a wildcard; the dot may be left out.
+	const auto extension_to_add = [](ApiCall &call, uint64_t address) -> std::optional<std::u16string> {
+		if (!address)
+			return std::nullopt;
+		auto extension = call.wide(address, 260);
+		if (!extension.empty() && extension.front() != u'.')
+			extension.insert(extension.begin(), u'.');
+		if (extension.size() > 256 || extension.find_first_of(u"\\/ *?.", 1) != std::u16string::npos)
+			return std::nullopt;
+		return extension;
+	};
+	registry.add("PathCchFindExtension", 3, [path_in_buffer](ApiCall &call) {
+		const auto path = path_in_buffer(call);
+		if (call[2])
+			call.store_pointer(call[2], 0);
+		if (!path || !call[2]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store_pointer(call[2], call[0] + extension_start(*path) * 2);
+		call.ret(0);
+	});
+	// Removing answers S_FALSE when there was no extension; adding answers S_FALSE when there already is one.
+	registry.add("PathCchRemoveExtension", 2, [path_in_buffer](ApiCall &call) {
+		auto path = path_in_buffer(call);
+		if (!path) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const size_t dot = extension_start(*path);
+		if (dot == path->size()) {
+			call.ret(1);
+			return;
+		}
+		call.store<uint16_t>(call[0] + dot * 2, 0);
+		call.ret(0);
+	});
+	const auto change_extension = [path_in_buffer, extension_to_add](ApiCall &call, bool rename) {
+		auto path = path_in_buffer(call);
+		const auto extension = extension_to_add(call, call[2]);
+		if (!path || !extension) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const size_t dot = extension_start(*path);
+		if (!rename && dot != path->size()) {
+			call.ret(1);
+			return;
+		}
+		path->resize(dot);
+		*path += *extension;
+		if (path->size() >= call[1]) {
+			call.ret(0x8007007aU);
+			return;
+		}
+		call.put_wide(call[0], *path, call[1]);
+		call.ret(0);
+	};
+	registry.add("PathCchAddExtension", 3, [change_extension](ApiCall &call) { change_extension(call, false); });
+	registry.add("PathCchRenameExtension", 3, [change_extension](ApiCall &call) { change_extension(call, true); });
 	// PathAllocCanonicalize gives the same form in memory the caller frees with LocalFree. Only PATHCCH_ALLOW_LONG_PATHS lets the result
 	// pass MAX_PATH; a longer one is HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE).
 	registry.add("PathAllocCanonicalize", 3, [&context](ApiCall &call) {
