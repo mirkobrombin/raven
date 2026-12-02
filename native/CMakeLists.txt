@@ -7196,6 +7196,23 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endif()
+                # SendInput: typed keys and mouse buttons reach the program's windows, for each width.
+                foreach(width 64 32)
+                    set(send_input_compiler ${RAVEN_MINGW64})
+                    set(send_input_entry raven_entry)
+                    if(width EQUAL 32)
+                        set(send_input_compiler ${RAVEN_MINGW32})
+                        set(send_input_entry _raven_entry)
+                    endif()
+                    set(send_input_client ${CMAKE_CURRENT_BINARY_DIR}/send-input${width}.exe)
+                    add_custom_command(OUTPUT ${send_input_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${send_input_client} ${LOADER_SOURCES}/send_input_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/send_input_client.c VERBATIM)
+                    add_custom_target(send_input_fixture${width} ALL DEPENDS ${send_input_client})
+                    add_test(NAME native_send_input_x${width} COMMAND raven --run-process --execution=native ${send_input_client})
+                    set_tests_properties(native_send_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # WASAPI capture: the input endpoint, its audio client and IAudioCaptureClient, for each width.
                 if(RAVEN_CONTROLS_COMPONENT_DIR)
                     foreach(width 64 32)
