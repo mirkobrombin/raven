@@ -139,6 +139,28 @@ std::vector<Adapter> host_adapters(uint32_t family)
 	return adapters;
 }
 
+struct GeoRegion {
+	std::u16string_view two, three, number, name, currency, symbol;
+};
+#define GEO_REGION(two, three, number, name, currency, symbol) GeoRegion{u##two, u##three, u##number, u##name, u##currency, u##symbol},
+constexpr GeoRegion geo_regions[] = {
+#include "geo_regions.inc"
+};
+#undef GEO_REGION
+
+// A region by its two-letter code, in either case, or by its three-digit number, as GetGeoInfoEx names one.
+const GeoRegion *geo_region(std::u16string_view location)
+{
+	for (const auto &region : geo_regions) {
+		if (location == region.number)
+			return &region;
+		if (location.size() == 2 && std::equal(location.begin(), location.end(), region.two.begin(),
+				[](char16_t a, char16_t b) { return (a >= u'a' && a <= u'z' ? char16_t(a - 32) : a) == b; }))
+			return &region;
+	}
+	return nullptr;
+}
+
 }
 
 // The adapter list is built from the host interfaces. The records follow the IP_ADAPTER_ADDRESSES layout of the caller's pointer width.
@@ -1316,6 +1338,35 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			}
 			call.ret(text.size() + 1);
 		});
+	// GetGeoInfoEx(location, type, buffer, characters): a region's codes, name and currency; the count includes the terminator, and a
+	// call without a buffer asks for it.
+	registry.add("GetGeoInfoEx", 4, [](ApiCall &call) {
+		const GeoRegion *region = call[0] ? geo_region(call.wide(call[0], 8)) : nullptr;
+		if (!region) {
+			call.fail(87, 0);
+			return;
+		}
+		std::u16string_view text;
+		switch (call.u32(1)) {
+		case 4: case 17: text = region->two; break; // GEO_ISO2, GEO_NAME
+		case 5: text = region->three; break; // GEO_ISO3
+		case 8: text = region->name; break; // GEO_FRIENDLYNAME
+		case 12: text = region->number; break; // GEO_ISO_UN_NUMBER
+		case 15: text = region->currency; break; // GEO_CURRENCYCODE
+		case 16: text = region->symbol; break; // GEO_CURRENCYSYMBOL
+		default:
+			call.fail(1004, 0);
+			return;
+		}
+		if (call[2] && call.i32(3) > 0) {
+			if (size_t(call.i32(3)) <= text.size()) {
+				call.fail(122, 0);
+				return;
+			}
+			call.put_wide(call[2], std::u16string(text), size_t(call.i32(3)));
+		}
+		call.ret(text.size() + 1);
+	});
 	registry.add("GetKeyboardLayoutList", 2, [](ApiCall &call) {
 		if (call.i32(0) > 0 && call[1])
 			call.store_pointer(call[1], 0x04090409);
