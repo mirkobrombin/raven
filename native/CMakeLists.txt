@@ -6848,6 +6848,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(region_fixture${width} ALL DEPENDS ${region_client} twinapi_component)
                     add_test(NAME native_region_x${width} COMMAND raven --run-process --execution=native ${region_client})
                     set_tests_properties(native_region_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # CoreDragDropManager of a desktop window: one per window, its handlers and its flag, and a handle that is no window.
+                    set(drag_drop_manager_client ${CMAKE_CURRENT_BINARY_DIR}/drag-drop-manager${width}.exe)
+                    add_custom_command(OUTPUT ${drag_drop_manager_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${drag_drop_manager_client} ${LOADER_SOURCES}/drag_drop_manager_client.c -lruntimeobject -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/drag_drop_manager_client.c VERBATIM)
+                    add_custom_target(drag_drop_manager_fixture${width} ALL DEPENDS ${drag_drop_manager_client} twinapi_component)
+                    add_test(NAME native_drag_drop_manager_x${width} COMMAND raven --run-process --execution=native ${drag_drop_manager_client})
+                    set_tests_properties(native_drag_drop_manager_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Globalization.Calendar: fields, names, adding, setting, both clocks, other digits, copies and the zones.
                     set(calendar_client ${CMAKE_CURRENT_BINARY_DIR}/calendar-client${width}.exe)
                     add_custom_command(OUTPUT ${calendar_client}
