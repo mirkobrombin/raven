@@ -623,6 +623,8 @@ private:
 	size_t scratch_used=0;
 	// The empty high contrast scheme name SPI_GETHIGHCONTRAST points programs at; it stays valid for the life of the process.
 	uint64_t high_contrast_scheme=0;
+	// Whether the process takes the mouse as a pointer (EnableMouseInPointer), and whether it has chosen, which it does once.
+	bool mouse_in_pointer=false,mouse_in_pointer_chosen=false;
 	uint64_t scratch_allocate(size_t size);
 	// Shows, hides, minimizes, maximizes or restores a window; returns whether it was visible before.
 	bool show_window(uint64_t window,uint32_t command);

@@ -1526,6 +1526,18 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	registry.add("SetProcessDPIAware", 0, [](ApiCall &call) { call.ret(1); });
 	registry.add("IsProcessDPIAware", 0, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetProcessDpiAwarenessContext", 1, [](ApiCall &call) { call.ret(1); });
+	// The mouse as a pointer is a choice the process makes once; asking again for the other one is refused.
+	registry.add("EnableMouseInPointer", 1, [this](ApiCall &call) {
+		const bool enable = call.u32(0) != 0;
+		if (mouse_in_pointer_chosen && enable != mouse_in_pointer) {
+			call.fail(5, 0);
+			return;
+		}
+		mouse_in_pointer = enable;
+		mouse_in_pointer_chosen = true;
+		call.ret(1);
+	});
+	registry.add("IsMouseInPointerEnabled", 0, [this](ApiCall &call) { call.ret(mouse_in_pointer); });
 	// There is no display topology to report: callers fall back to their single-monitor behavior.
 	registry.add("GetDisplayConfigBufferSizes", 3, [](ApiCall &call) {
 		if (call[1]) call.store<uint32_t>(call[1], 0);
