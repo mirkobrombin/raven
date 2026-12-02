@@ -6789,6 +6789,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_composition_swapchain_x64 PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${composition_swapchain_environment}")
                 endif()
+                # A texture one device shares with another by an NT handle and by a global one, through DXVK over a Vulkan driver.
+                foreach(width 64 32)
+                    if(width EQUAL 64)
+                        set(shared_compiler ${RAVEN_MINGW64})
+                        set(shared_entry raven_entry)
+                        set(shared_dxvk ${RAVEN_DXVK_PE64_DIR})
+                    else()
+                        set(shared_compiler ${RAVEN_MINGW32})
+                        set(shared_entry _raven_entry)
+                        set(shared_dxvk ${RAVEN_DXVK_PE32_DIR})
+                    endif()
+                    if(NOT shared_dxvk OR NOT EXISTS ${shared_dxvk}/d3d11.dll)
+                        continue()
+                    endif()
+                    set(shared_client ${CMAKE_CURRENT_BINARY_DIR}/d3d11-shared${width}.exe)
+                    add_custom_command(OUTPUT ${shared_client}
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${shared_client} ${LOADER_SOURCES}/d3d11_shared_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d3d11_shared_client.c VERBATIM)
+                    add_custom_target(d3d11_shared_fixture${width} ALL DEPENDS ${shared_client})
+                    set(shared_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/d3d11-shared-x${width}-prefix RAVEN_D3D_DIRECTORY=${shared_dxvk})
+                    if(RAVEN_LAVAPIPE_ICD)
+                        list(APPEND shared_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                    endif()
+                    add_test(NAME native_d3d11_shared_x${width} COMMAND raven --run-process --execution=native ${shared_client})
+                    set_tests_properties(native_d3d11_shared_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${shared_environment}")
+                endforeach()
                 # coremessaging.dll, the dispatcher queues of the Windows Runtime and CreateDispatcherQueueController, for each width: Raven code
                 # on the public headers.
                 set(coremessaging_source ${PROJECT_SOURCE_DIR}/native/guest/raven-coremessaging)
