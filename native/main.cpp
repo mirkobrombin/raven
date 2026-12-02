@@ -14,6 +14,7 @@
 #include "nt/snapshot.h"
 #include "nt/apps.h"
 #include "nt/confine.h"
+#include "nt/msix.h"
 #include "nt/link.h"
 #include "nt/sandbox.h"
 #include "nt/handle_channel.h"
@@ -714,6 +715,11 @@ int main(int argc, char **argv)
 					std::vector<std::filesystem::path> later_folders;
 					// The components for 32-bit programs are the same libraries built for 32 bits, in a directory beside the runtime.
 					const auto component_directory = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "" : "x86");
+					// An app of a package looks for its libraries in its package graph first: its own package, then the packages it depends on.
+					std::vector<std::filesystem::path> package_graph;
+					if (app_user_model_id)
+						if (const auto app = raven::find_msix_application(prefix, raven::from_utf8(*app_user_model_id)))
+							package_graph = raven::msix_package_graph(prefix, *app);
 					const auto source = [&](std::string_view name) -> std::optional<raven::ModuleBytes> {
 #ifdef RAVEN_OPENGL
 						if (entry->image.is_64 && raven::OpenGLBridge::enabled() && name == "opengl32.dll") return std::nullopt;
@@ -728,7 +734,12 @@ int main(int argc, char **argv)
 						if (const auto folder = raven::activation_contexts().library_folder(name))
 							if (const auto redirected = find_file(*folder, name))
 								return read_module(redirected->c_str());
-						std::optional<std::filesystem::path> selected = find_file(directory, name);
+						std::optional<std::filesystem::path> selected;
+						for (const auto &folder : package_graph)
+							if (!selected)
+								selected = find_file(folder, name);
+						if (!selected)
+							selected = find_file(directory, name);
 						if (!selected && (name == "opengl32.dll" || name == "glu32.dll" || name == "libgallium_wgl.dll" || name == "libglapi.dll"))
 							if (const char *graphics = std::getenv("RAVEN_OPENGL_DIRECTORY"))
 								selected = find_file(graphics, name);

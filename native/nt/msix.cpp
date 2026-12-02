@@ -555,6 +555,41 @@ std::optional<MsixApplication> find_msix_application(const NativePrefix &prefix,
 	return best;
 }
 
+std::vector<std::filesystem::path> msix_package_graph(const NativePrefix &prefix, const MsixApplication &app)
+{
+	const auto store = msix_store(prefix);
+	std::vector<std::filesystem::path> graph{store / to_utf8(app.full_name)};
+#ifdef RAVEN_OPENSSL
+	const auto manifest = read_text_file(graph.front() / "AppxManifest.xml");
+	std::string_view xml = manifest ? std::string_view(*manifest) : std::string_view();
+	while (auto tag = next_tag(xml)) {
+		if (tag->closing || tag->name != "PackageDependency")
+			continue;
+		// A dependency is met by an installed package of its name and publisher, at least the version it asks for, of the app's
+		// architecture or neutral; the highest such version serves it.
+		uint64_t minimum = 0;
+		std::string_view version = tag->attributes.contains("MinVersion") ? tag->attributes.at("MinVersion") : std::string_view();
+		for (int piece = 0; piece < 4; ++piece) {
+			uint16_t part = 0;
+			const auto [end, error] = std::from_chars(version.data(), version.data() + version.size(), part);
+			minimum = minimum << 16 | part;
+			version.remove_prefix(std::min<size_t>(end - version.data() + 1, version.size()));
+		}
+		const auto name = from_utf8(attribute(*tag, "Name")), publisher = from_utf8(attribute(*tag, "Publisher"));
+		std::optional<MsixApplication> best;
+		std::error_code error;
+		for (std::filesystem::directory_iterator packages(store, error), end; !error && packages != end; packages.increment(error))
+			if (auto record = package_record(packages->path()); record && equal_fold(record->name, name) && record->publisher == publisher &&
+					record->version >= minimum && (record->architecture == app.architecture || record->architecture == 11) &&
+					(!best || record->version > best->version))
+				best = std::move(record);
+		if (best)
+			graph.push_back(store / to_utf8(best->full_name));
+	}
+#endif
+	return graph;
+}
+
 void register_msix_api(ApiRegistry &registry, KernelContext &context)
 {
 	registry.add("RavenPublishPackage", 2, [&context](ApiCall &call) {
@@ -562,8 +597,13 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 	});
 	std::shared_ptr<const MsixApplication> app;
 	if (!context.launch.app_user_model_id.empty())
-		if (auto found = find_msix_application(context.paths.native_prefix(), context.launch.app_user_model_id, context.launch.image_path))
+		if (auto found = find_msix_application(context.paths.native_prefix(), context.launch.app_user_model_id, context.launch.image_path)) {
 			app = std::make_shared<MsixApplication>(std::move(*found));
+			std::vector<std::u16string> graph;
+			for (const auto &folder : msix_package_graph(context.paths.native_prefix(), *app))
+				graph.push_back(std::u16string(windows_apps) + u"\\" + from_utf8(folder.filename().string()));
+			context.paths.set_package_graph(std::move(graph));
+		}
 	const auto write_name = [](ApiCall &call, uint64_t length, uint64_t output, const std::u16string *value) {
 		if (!value) {
 			if (length)

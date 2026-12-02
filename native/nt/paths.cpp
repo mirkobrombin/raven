@@ -797,7 +797,10 @@ std::optional<NativePaths::Resolved> NativePaths::find_library(std::u16string_vi
 	uint32_t search = flags & 0x1f00;
 	if (search & 0x1000) search |= 0xe00;
 	std::vector<std::u16string> folders;
-	if (!search || (search & 0x200)) folders.push_back(application);
+	if (!search || (search & 0x200)) {
+		folders.insert(folders.end(), package_graph.begin(), package_graph.end());
+		folders.push_back(application);
+	}
 	if ((!search || (search & 0x400)) && dll_folder && !dll_folder->empty()) folders.push_back(*dll_folder);
 	if (!search || (search & 0x800)) folders.push_back(system_directory(wide));
 	if (!search) {

@@ -96,6 +96,8 @@ public:
 	void set_package_roots(std::function<std::vector<std::u16string>()> source) { package_roots = std::move(source); }
 	// The program's PATH as it is now, which the standard library search ends with.
 	void set_search_path(std::function<std::u16string()> source) { search_path = std::move(source); }
+	// The folders of a packaged app's package graph, which its libraries are looked for in before the program's folder.
+	void set_package_graph(std::vector<std::u16string> folders) { package_graph = std::move(folders); }
 	// The folders of the program's PATH as it is now, where the standard searches for programs and libraries end.
 	std::vector<std::u16string> search_folders() const { return search_path ? path_folders(search_path()) : std::vector<std::u16string>(); }
 	// The folders of a PATH value: separated by semicolons, empty entries skipped, surrounding quotes removed.
@@ -125,6 +127,7 @@ private:
 	bool wow64 = false, redirecting = true;
 	std::function<std::vector<std::u16string>()> package_roots;
 	std::function<std::u16string()> search_path;
+	std::vector<std::u16string> package_graph;
 	std::optional<std::filesystem::path> drive_root(char16_t letter) const;
 	// The folder of each drive of the prefix from C: to Y:, opened at its first use (O_PATH); -1 until then.
 	mutable std::array<std::atomic<int>, 23> drive_folders;

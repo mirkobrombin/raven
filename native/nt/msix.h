@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace raven {
 
@@ -24,6 +25,9 @@ struct MsixApplication {
 
 std::filesystem::path msix_store(const NativePrefix &prefix);
 std::optional<MsixApplication> find_msix_application(const NativePrefix &prefix, std::u16string_view aumid, std::u16string_view image = {});
+// The package graph of an app's process, where its libraries are looked for: the app's package, then each package its manifest depends on,
+// in the manifest's order.
+std::vector<std::filesystem::path> msix_package_graph(const NativePrefix &prefix, const MsixApplication &app);
 void register_msix_api(ApiRegistry &registry, KernelContext &context);
 void remember_msix_verification(uint32_t thread, std::u16string_view publisher, std::span<const uint8_t> hashes);
 
