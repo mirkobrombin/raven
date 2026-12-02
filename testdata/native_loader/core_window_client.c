@@ -47,6 +47,7 @@ static const GUID display4 = {0xc972ce2f, 0x1242, 0x46be, {0xb5, 0x36, 0xe1, 0xa
 static const GUID package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4, 0x96, 0x24, 0xde, 0xb7, 0x2f, 0x2d}};
 static const GUID data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const GUID storage_item = {0x4207a996, 0xca2f, 0x42f7, {0xbd, 0xe8, 0x8b, 0x10, 0x45, 0x7a, 0x7f, 0x30}};
+static const GUID accelerator_keys = {0x9ffdf7f5, 0xb8c9, 0x4ef0, {0xb7, 0xd2, 0x1d, 0xe6, 0x26, 0x56, 0x1f, 0xc8}};
 static const GUID window_event = {0x272b1ef3, 0xc633, 0x4da5, {0xa2, 0x6c, 0xc6, 0xd0, 0xf5, 0x6b, 0x29, 0xda}};
 static const GUID view_iid = {0xd222d519, 0x4361, 0x451e, {0x96, 0xc4, 0x60, 0xf4, 0xf9, 0x74, 0x2d, 0xb0}};
 static const GUID view2_iid = {0xe876b196, 0xa545, 0x40dc, {0xb5, 0x94, 0x45, 0x0c, 0xba, 0x68, 0xcc, 0x00}};
@@ -103,7 +104,10 @@ static object *statics(const WCHAR *name, const GUID *iid)
 
 /* A delegate: Invoke is its fourth method, after IUnknown's. Each one knows which event it was given to. */
 enum { ON_VIEW_ACTIVATED, ON_SIZE, ON_KEY, ON_CHARACTER, ON_PRESS, ON_VISIBILITY, ON_CLOSED, ON_DISPATCHED, ON_DATA_CHANGED, ON_BOUNDS,
-	ON_CONSOLIDATED, ON_LAYOUT };
+	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR };
+/* The key messages the dispatcher's AcceleratorKeyActivated saw, each before the window's own event: (event type, key) in order. */
+static UINT32 accelerated[4][2];
+static int accelerations, early_accelerations;
 
 struct delegate {
 	void **table;
@@ -209,6 +213,19 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 	case ON_CONSOLIDATED:
 		++consolidations;
 		break;
+	case ON_ACCELERATOR: {
+		UINT32 type = 99, key = 0;
+		METHOD(arguments, 6, HRESULT (WINAPI *)(object *, UINT32 *))(arguments, &type);
+		METHOD(arguments, 7, HRESULT (WINAPI *)(object *, UINT32 *))(arguments, &key);
+		if (accelerations < 4) {
+			accelerated[accelerations][0] = type;
+			accelerated[accelerations][1] = key;
+		}
+		if (!keys && !characters)
+			++early_accelerations;
+		++accelerations;
+		break;
+	}
 	case ON_LAYOUT:
 		++layouts;
 		break;
@@ -229,7 +246,8 @@ static struct delegate on_view_activated = {delegate_table, 1, ON_VIEW_ACTIVATED
 	on_key = {delegate_table, 1, ON_KEY}, on_character = {delegate_table, 1, ON_CHARACTER}, on_press = {delegate_table, 1, ON_PRESS},
 	on_visibility = {delegate_table, 1, ON_VISIBILITY}, on_closed = {delegate_table, 1, ON_CLOSED}, on_data_changed = {delegate_table, 1, ON_DATA_CHANGED},
 	on_dispatched = {dispatched_table, 1, ON_DISPATCHED}, on_bounds = {delegate_table, 1, ON_BOUNDS},
-	on_consolidated = {delegate_table, 1, ON_CONSOLIDATED}, on_layout = {delegate_table, 1, ON_LAYOUT};
+	on_consolidated = {delegate_table, 1, ON_CONSOLIDATED}, on_layout = {delegate_table, 1, ON_LAYOUT},
+	on_accelerator = {delegate_table, 1, ON_ACCELERATOR};
 
 /* A boxed Windows.UI.Color, IReference<Color>, which the title bar keeps. */
 struct color {
@@ -514,7 +532,13 @@ static HRESULT WINAPI view_run(object *self)
 	if (dispatched != 1 || !action || METHOD(action, 0, query_method)(action, &async_info, (void **)&info) != S_OK ||
 		METHOD(info, 7, number_method)(info, &status) != S_OK || status != 1)
 		fail(45);
-	/* Keys, a character and the mouse reach the window's events; a handled key is not the window's to answer. */
+	/* Keys, a character and the mouse reach the window's events; a handled key is not the window's to answer. The dispatcher's
+	 * ICoreAcceleratorKeys sees each key message first: a key down (0) and a character (2). */
+	object *accelerators = NULL;
+	INT64 accelerator_token = 0;
+	if (METHOD(dispatcher, 0, query_method)(dispatcher, &accelerator_keys, (void **)&accelerators) != S_OK || !accelerators ||
+		METHOD(accelerators, 6, event_method)(accelerators, (object *)&on_accelerator, &accelerator_token) != S_OK)
+		fail(98);
 	PostMessageW(handle, WM_KEYDOWN, VK_F5, 0x003f0001);
 	PostMessageW(handle, WM_CHAR, 'a', 0x001e0001);
 	PostMessageW(handle, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 20));
@@ -523,6 +547,17 @@ static HRESULT WINAPI view_run(object *self)
 		fail(46);
 	if (presses != 1 || pressed_at.x != 10.0f || pressed_at.y != 20.0f || !left_pressed)
 		fail(47);
+	if (accelerations != 2 || early_accelerations != 1 || accelerated[0][0] != 0 || accelerated[0][1] != VK_F5 || accelerated[1][0] != 2 ||
+		accelerated[1][1] != 'a')
+		fail(99);
+	if (accelerators) {
+		METHOD(accelerators, 7, HRESULT (WINAPI *)(object *, INT64))(accelerators, accelerator_token);
+		PostMessageW(handle, WM_KEYUP, VK_F5, 0xc03f0001);
+		frames(dispatcher, 2);
+		if (accelerations != 2)
+			fail(99);
+		METHOD(accelerators, 2, release_method)(accelerators);
+	}
 	/* Resizing the window raises SizeChanged with its new client width. */
 	RECT frame = {0, 0, 640, 480};
 	AdjustWindowRectEx(&frame, (DWORD)GetWindowLongW(handle, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(handle, GWL_EXSTYLE));
