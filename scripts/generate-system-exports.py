@@ -31,10 +31,12 @@ EXTRA = {"runtimeobject": ["RoActivateInstance", "RoGetActivationFactory", "RoIn
 FROM_APP = {"CopyFileFromAppW": 3, "CreateDirectoryFromAppW": 2, "CreateFile2FromAppW": 5, "CreateFileFromAppW": 7, "DeleteFileFromAppW": 1,
             "FindFirstFileExFromAppW": 6, "GetFileAttributesExFromAppW": 3, "MoveFileFromAppW": 2, "RemoveDirectoryFromAppW": 1,
             "ReplaceFileFromAppW": 6, "SetFileAttributesFromAppW": 2}
-EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
+# The memory functions of apps of the Windows Runtime and the gaming device query, which kernel32 serves here; no import library has them.
+APP_MEMORY = {"VirtualAllocFromApp": 4, "VirtualProtectFromApp": 4, "GetGamingDeviceModelInformation": 1}
+EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
 # sfc.dll has no 32-bit import library in mingw-w64: its argument words are listed here, with the catalog functions it publishes by number
 # only.
-EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP})
+EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP, *APP_MEMORY})
 EXTRA["sfc"] = ["SfpDeleteCatalog", "SfpInstallCatalog"]
 EXTRA_WORDS["sfc"] = {"SfpDeleteCatalog": 1, "SfpInstallCatalog": 2, "SRSetRestorePoint": 2, "SRSetRestorePointA": 2, "SRSetRestorePointW": 2, "SfcGetNextProtectedFile": 2, "SfcIsFileProtected": 2,
                       "SfcWLEventLogoff": 1, "SfcWLEventLogon": 1, "SfpVerifyFile": 3}

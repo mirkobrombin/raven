@@ -556,6 +556,20 @@ std::optional<uint64_t> NativeMemory::serve_alone(std::string_view name, const u
 
 bool NativeMemory::dispatch(std::string_view name)
 {
+	// The forms an app of the Windows Runtime calls (memoryapi.h): VirtualAllocFromApp commits no executable page and VirtualProtectFromApp
+	// never makes a page writable and executable at once; within those rules each is its plain form. Making code executable is kept for
+	// apps with the codeGeneration capability only inside an app container, which no process runs in here.
+	if (name=="VirtualAllocFromApp" || name=="VirtualProtectFromApp") {
+		const bool alloc=name=="VirtualAllocFromApp";
+		const auto args=process.api_arguments(4);
+		const uint32_t protection=uint32_t(args[alloc ? 3 : 2]);
+		if (alloc ? (args[2] & 0x1000) && (protection & 0xf0) : (protection & 0xc0)) {
+			environment.set_last_error(87);
+			process.return_api(0);
+			return true;
+		}
+		return dispatch(alloc ? "VirtualAlloc" : "VirtualProtect");
+	}
 	std::lock_guard lock(guard);
 	const bool nt=name.starts_with("Nt");
 	const bool alloc=name=="VirtualAlloc" || name=="NtAllocateVirtualMemory";

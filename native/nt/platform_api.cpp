@@ -465,6 +465,11 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		registry.add(name, words, [slot](ApiCall &call) { call.ret(slot(call.u32(0))); });
 	registry.add("XInputGetKeystroke", 3, [slot](ApiCall &call) { call.ret(slot(call.u32(0), true)); });
 	registry.add("XInputEnable", 1, [](ApiCall &call) { call.ret(0); });
+	// The gaming device an app runs on: a PC, of no known vendor and no Xbox model, both reported as zero.
+	registry.add("GetGamingDeviceModelInformation", 1, [](ApiCall &call) {
+		call.store<uint64_t>(call[0], 0);
+		call.ret(0);
+	});
 
 	// Ghosting replaces a hung window with a frame the user can move; it is not drawn here, so turning it off changes nothing. Reasons that
 	// hold back a shutdown are kept by Windows only for its shutdown screen, which this desktop does not show.
