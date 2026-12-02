@@ -180,3 +180,94 @@ EXPORT HRESULT WINAPI GetPropertyInteractionContext(HINTERACTIONCONTEXT handle, 
 	return done(self, S_OK);
 }
 
+/* The tuning parameters are kept and answered back; the recogniser here uses only the system's drag and double click distances. */
+static HRESULT set_parameter(HINTERACTIONCONTEXT handle, SIZE_T offset, UINT32 lowest, UINT32 size, UINT32 which, float value)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	if (which < lowest || which >= size)
+		return done(self, E_INVALIDARG);
+	((float *)((char *)self + offset))[which] = value;
+	return done(self, S_OK);
+}
+
+static HRESULT get_parameter(HINTERACTIONCONTEXT handle, SIZE_T offset, UINT32 lowest, UINT32 size, UINT32 which, float *value)
+{
+	if (!value)
+		return E_POINTER;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	if (which < lowest || which >= size)
+		return done(self, E_INVALIDARG);
+	*value = ((float *)((char *)self + offset))[which];
+	return done(self, S_OK);
+}
+
+#define PARAMETER(name, type, field, lowest) \
+	EXPORT HRESULT WINAPI Set##name##ParameterInteractionContext(HINTERACTIONCONTEXT handle, type which, float value) \
+	{ \
+		return set_parameter(handle, offsetof(struct context, field), lowest, ARRAYSIZE(((struct context *)0)->field), which, value); \
+	} \
+	EXPORT HRESULT WINAPI Get##name##ParameterInteractionContext(HINTERACTIONCONTEXT handle, type which, float *value) \
+	{ \
+		return get_parameter(handle, offsetof(struct context, field), lowest, ARRAYSIZE(((struct context *)0)->field), which, value); \
+	}
+
+PARAMETER(Inertia, INERTIA_PARAMETER, inertia, 1)
+PARAMETER(MouseWheel, MOUSE_WHEEL_PARAMETER, wheel, 1)
+PARAMETER(Tap, TAP_PARAMETER, tap, 0)
+PARAMETER(Hold, HOLD_PARAMETER, hold, 0)
+PARAMETER(Translation, TRANSLATION_PARAMETER, translation, 0)
+
+EXPORT HRESULT WINAPI SetCrossSlideParametersInteractionContext(HINTERACTIONCONTEXT handle, UINT32 count, CROSS_SLIDE_PARAMETER *entries)
+{
+	if (count && !entries)
+		return E_POINTER;
+	for (UINT32 index = 0; index < count; index++) {
+		const HRESULT result = set_parameter(handle, offsetof(struct context, cross_slide), 0, CROSS_SLIDE_THRESHOLD_COUNT,
+			entries[index].threshold, entries[index].distance);
+		if (FAILED(result))
+			return result;
+	}
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI GetCrossSlideParameterInteractionContext(HINTERACTIONCONTEXT handle, CROSS_SLIDE_THRESHOLD threshold, float *distance)
+{
+	return get_parameter(handle, offsetof(struct context, cross_slide), 0, CROSS_SLIDE_THRESHOLD_COUNT, threshold, distance);
+}
+
+static void finish(struct context *self, INTERACTION_FLAGS flags);
+
+/* The pointers looked at while filtering is on. */
+EXPORT HRESULT WINAPI AddPointerInteractionContext(HINTERACTIONCONTEXT handle, UINT32 pointer)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	for (UINT32 index = 0; index < self->added_count; index++)
+		if (self->added[index] == pointer)
+			return done(self, S_OK);
+	if (self->added_count == POINTERS)
+		return done(self, E_OUTOFMEMORY);
+	self->added[self->added_count++] = pointer;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI RemovePointerInteractionContext(HINTERACTIONCONTEXT handle, UINT32 pointer)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	for (UINT32 index = 0; index < self->added_count; index++)
+		if (self->added[index] == pointer) {
+			self->added[index] = self->added[--self->added_count];
+			if (self->pressed && self->pointer == pointer)
+				finish(self, INTERACTION_FLAG_END | INTERACTION_FLAG_CANCEL);
+			return done(self, S_OK);
+		}
+	return done(self, E_INVALIDARG);
+}
+
