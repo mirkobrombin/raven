@@ -171,6 +171,17 @@ static int test_served_file(IDWriteFactory *factory, IDWriteFontFace *system_fac
 	return 0;
 }
 
+/* A listener for the queue of font downloads that counts the downloads it is told of. */
+static LONG listener_calls;
+static HRESULT STDMETHODCALLTYPE listener_query(IDWriteFontDownloadListener *self, REFIID iid, void **out) { *out = self; return S_OK; }
+static ULONG STDMETHODCALLTYPE listener_reference(IDWriteFontDownloadListener *self) { return 2; }
+static ULONG STDMETHODCALLTYPE listener_release(IDWriteFontDownloadListener *self) { return 1; }
+static void STDMETHODCALLTYPE listener_completed(IDWriteFontDownloadListener *self, IDWriteFontDownloadQueue *queue, IUnknown *context,
+	HRESULT result)
+{
+	InterlockedIncrement(&listener_calls);
+}
+
 int raven_entry(void)
 {
 	IDWriteFactory *factory = NULL;
@@ -421,6 +432,21 @@ int raven_entry(void)
 			return 44;
 		IDWriteRenderingParams_Release(params0);
 		IDWriteRenderingParams3_Release(params3);
+		/* Every font is on the disk, so the queue of downloads is empty: beginning one does nothing, and a listener comes and goes by
+		   its token. */
+		static const IDWriteFontDownloadListenerVtbl listener_table = {listener_query, listener_reference, listener_release,
+			listener_completed};
+		static IDWriteFontDownloadListener listener = {(IDWriteFontDownloadListenerVtbl *)&listener_table};
+		IDWriteFontDownloadQueue *queue = NULL;
+		UINT32 token = 0;
+		if (FAILED(IDWriteFactory3_GetFontDownloadQueue(factory3, &queue)) || !IDWriteFontDownloadQueue_IsEmpty(queue) ||
+			IDWriteFontDownloadQueue_BeginDownload(queue, NULL) != S_FALSE || listener_calls)
+			return 73;
+		if (FAILED(IDWriteFontDownloadQueue_AddListener(queue, &listener, &token)) ||
+			IDWriteFontDownloadQueue_RemoveListener(queue, token) != S_OK || IDWriteFontDownloadQueue_RemoveListener(queue, token) != E_INVALIDARG ||
+			IDWriteFontDownloadQueue_GetGenerationCount(queue) != IDWriteFontDownloadQueue_GetGenerationCount(queue))
+			return 74;
+		IDWriteFontDownloadQueue_Release(queue);
 		IDWriteFactory3_Release(factory3);
 	}
 	{
