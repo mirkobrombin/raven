@@ -264,6 +264,7 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 					if (creator.get() == running) {
 						thread->started_by = creator;
 						thread->started_waits = creator->waits.load(std::memory_order_acquire);
+						thread->started_at = std::chrono::steady_clock::now().time_since_epoch().count();
 					}
 			threads.push_back(thread);
 		}
@@ -1309,6 +1310,7 @@ void NativeThreads::install(GuestThread &me)
 {
 	desktop_lock().resume(std::exchange(me.desktop_depth, 0u));
 	me.turns.fetch_add(1, std::memory_order_relaxed);
+	me.entered_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
 	moved();
 	running = &me;
 	active_scheduler = this;
@@ -1641,6 +1643,7 @@ void NativeThreads::wake_ready(GuestThread *except, bool all)
 
 void NativeThreads::leave(GuestThread &me, bool save)
 {
+	me.left_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
 	// The desktop lock is only ever taken after the runtime: whoever gives the runtime up gives the lock up with it.
 	if (const unsigned held = desktop_lock().suspend())
 		me.desktop_depth = held;
@@ -1989,10 +1992,15 @@ void NativeThreads::host_main(GuestThread &thread)
 	}
 	// On Windows a new thread takes a while to start, and the thread that made it goes on meanwhile: libraries count on it (DXVK's
 	// queue starts its threads, then makes a lock and a condition variable, and only then sets the time-out they read first). Every
-	// call costs more here, so the new thread first lets its maker go on until it waits or ends, or for as long as a time slice.
+	// call costs more here, so the new thread first lets its maker go on until it waits or ends, or until it came back to the runtime
+	// and has run on its own for a while since, and no longer than a time slice in all.
 	if (const auto by = std::exchange(thread.started_by, nullptr)) {
+		constexpr int64_t alone = 300000;
 		const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
 		const auto made_away = [&] {
+			const int64_t entered = by->entered_at.load(std::memory_order_acquire), left = by->left_at.load(std::memory_order_acquire);
+			if (entered > thread.started_at && left > entered && std::chrono::steady_clock::now().time_since_epoch().count() - left >= alone)
+				return true;
 			std::lock_guard lock(gate);
 			return by->waits.load(std::memory_order_acquire) != thread.started_waits || by->state == GuestThread::State::done;
 		};
