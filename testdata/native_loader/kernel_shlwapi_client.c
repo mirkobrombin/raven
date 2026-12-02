@@ -102,5 +102,15 @@ int raven_entry(void)
 	/* The order Explorer and Mp3tag sort names in: runs of digits by their value, before other characters, the rest without case. */
 	CHECK(44,StrCmpLogicalW(L"Track 2",L"Track 10")<0 && StrCmpLogicalW(L"track 10",L"Track 9")>0 && StrCmpLogicalW(L"Song",L"sONG")==0);
 	CHECK(45,StrCmpLogicalW(L"7 Days",L"Album")<0 && StrCmpLogicalW(L"a",L"ab")<0 && StrCmpLogicalW(L"disc 12345678901234567890",L"disc 9")>0);
+	/* A path as a file URL, with the characters a URL cannot hold escaped; a URL is already one and is copied, with S_FALSE. */
+	WCHAR url[MAX_PATH];
+	DWORD room=MAX_PATH;
+	CHECK(46,UrlCreateFromPathW(L"C:\\dir\\a b%c.txt",url,&room,0)==S_OK && same(url,L"file:///C:/dir/a%20b%25c.txt") && room==28);
+	room=MAX_PATH;
+	CHECK(47,UrlCreateFromPathW(L"\\\\server\\share\\x",url,&room,0)==S_OK && same(url,L"file://server/share/x"));
+	room=MAX_PATH;
+	CHECK(48,UrlCreateFromPathW(L"file:///C:/dir/x",url,&room,0)==S_FALSE && same(url,L"file:///C:/dir/x"));
+	room=4;
+	CHECK(49,UrlCreateFromPathW(L"C:\\dir",url,&room,0)==E_POINTER && room==15);
 	return 0;
 }
