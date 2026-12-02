@@ -5523,6 +5523,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(x86_dsound_fixture ALL DEPENDS ${x86_dsound_client})
                 add_test(NAME native_x86_dsound COMMAND raven --run-process --execution=native ${x86_dsound_client})
                 set_tests_properties(native_x86_dsound PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The thread alerts found by name in a 32-bit program that does not import them.
+                set(x86_alert_lookup_client ${CMAKE_CURRENT_BINARY_DIR}/x86-alert-lookup/client.exe)
+                add_custom_command(OUTPUT ${x86_alert_lookup_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-alert-lookup
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_alert_lookup_client} ${LOADER_SOURCES}/alert_lookup_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/alert_lookup_client.c VERBATIM)
+                add_custom_target(x86_alert_lookup_fixture ALL DEPENDS ${x86_alert_lookup_client})
+                add_test(NAME native_x86_alert_lookup COMMAND raven --run-process --execution=native ${x86_alert_lookup_client})
+                set_tests_properties(native_x86_alert_lookup PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
                     COMMAND ${RAVEN_MINGW32} -c -O2 -w -ffreestanding -fno-builtin -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
