@@ -78,6 +78,18 @@ int raven_entry(void)
 	if (!unnamed || query(unnamed, 1, record, sizeof(record), NULL) || ((const struct counted_text *)record)->length)
 		return 7;
 	CloseHandle(unnamed);
+
+	WCHAR section_name[] = L"Local\\RavenNamedSection-00000000";
+	for (unsigned index = 0; index < 8; ++index)
+		section_name[ARRAYSIZE(section_name) - 2 - index] = event_name[ARRAYSIZE(event_name) - 2 - index];
+	HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, section_name);
+	if (!section || !named(section, session_directory, section_name + 6))
+		return 8;
+	HANDLE opened = OpenFileMappingW(FILE_MAP_READ, FALSE, section_name + 6);
+	if (!opened || !named(opened, session_directory, section_name + 6))
+		return 9;
+	CloseHandle(opened);
+	CloseHandle(section);
 	CloseHandle(alias);
 	CloseHandle(semaphore);
 	CloseHandle(mutex);
