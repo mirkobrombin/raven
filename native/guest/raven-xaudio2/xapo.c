@@ -59,3 +59,79 @@ static BOOL takes(const builtin *self, const WAVEFORMATEX *in, const WAVEFORMATE
 		self->class->formats(in->nChannels, out->nChannels, in->nSamplesPerSec);
 }
 
+static HRESULT WINAPI xapo_input(IXAPO *iface, const WAVEFORMATEX *output, const WAVEFORMATEX *input, WAVEFORMATEX **nearest)
+{
+	if (nearest)
+		*nearest = NULL;
+	return takes(from_xapo(iface), input, output) ? S_OK : XAPO_E_FORMAT_UNSUPPORTED;
+}
+
+static HRESULT WINAPI xapo_output(IXAPO *iface, const WAVEFORMATEX *input, const WAVEFORMATEX *output, WAVEFORMATEX **nearest)
+{
+	if (nearest)
+		*nearest = NULL;
+	return takes(from_xapo(iface), input, output) ? S_OK : XAPO_E_FORMAT_UNSUPPORTED;
+}
+
+static HRESULT WINAPI xapo_initialize(IXAPO *iface, const void *data, UINT32 size)
+{
+	builtin *self = from_xapo(iface);
+	return self->class->initialize ? self->class->initialize(self, data, size) : S_OK;
+}
+
+static void WINAPI xapo_reset(IXAPO *iface)
+{
+	builtin *self = from_xapo(iface);
+	EnterCriticalSection(&self->lock);
+	if (self->state && self->class->reset)
+		self->class->reset(self);
+	LeaveCriticalSection(&self->lock);
+}
+
+static HRESULT WINAPI xapo_lock(IXAPO *iface, UINT32 inputs, const XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS *in, UINT32 outputs,
+	const XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS *out)
+{
+	builtin *self = from_xapo(iface);
+	if (inputs != 1 || outputs != 1 || !in || !out || !takes(self, in->pFormat, out->pFormat))
+		return XAPO_E_FORMAT_UNSUPPORTED;
+	EnterCriticalSection(&self->lock);
+	self->in_channels = in->pFormat->nChannels;
+	self->out_channels = out->pFormat->nChannels;
+	self->rate = in->pFormat->nSamplesPerSec;
+	self->max_frames = in->MaxFrameCount;
+	HeapFree(GetProcessHeap(), 0, self->state);
+	self->state = NULL;
+	const HRESULT result = self->class->lock(self);
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+static void WINAPI xapo_unlock(IXAPO *iface)
+{
+	builtin *self = from_xapo(iface);
+	EnterCriticalSection(&self->lock);
+	HeapFree(GetProcessHeap(), 0, self->state);
+	self->state = NULL;
+	LeaveCriticalSection(&self->lock);
+}
+
+static void WINAPI xapo_process(IXAPO *iface, UINT32 inputs, const XAPO_PROCESS_BUFFER_PARAMETERS *in, UINT32 outputs,
+	XAPO_PROCESS_BUFFER_PARAMETERS *out, BOOL enabled)
+{
+	builtin *self = from_xapo(iface);
+	const UINT32 frames = in->ValidFrameCount, from = self->in_channels, to = self->out_channels;
+	const float *source = in->pBuffer;
+	float *target = out->pBuffer;
+	EnterCriticalSection(&self->lock);
+	if (enabled && self->state)
+		self->class->process(self, source, target, frames, in->BufferFlags == XAPO_BUFFER_SILENT);
+	else if (source != target || from != to)
+		for (UINT32 index = 0; index < frames; ++index)
+			for (UINT32 channel = 0; channel < to; ++channel)
+				target[index * to + channel] = source[index * from + channel % from];
+	LeaveCriticalSection(&self->lock);
+	out->BufferFlags = enabled && self->class->tail ? XAPO_BUFFER_VALID : in->BufferFlags;
+	out->ValidFrameCount = frames;
+}
+
+static UINT32 WINAPI xapo_frames(IXAPO *iface, UINT32 frames) { return frames; }
