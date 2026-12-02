@@ -122,6 +122,11 @@ HRESULT voice_create(engine *engine, enum voice_kind kind, UINT32 channels, UINT
 	const XAUDIO2_VOICE_SENDS *sends, voice **out);
 HRESULT voice_set_outputs(voice *voice, const XAUDIO2_VOICE_SENDS *sends);
 void voice_free(voice *voice);
+/* effects.c: a new effect chain of a voice, which only a voice being made may let change its output channels; the chain's end; and one
+ * pass of frames through it, giving the frames it ends with. */
+HRESULT effects_set(voice *voice, const XAUDIO2_EFFECT_CHAIN *chain, UINT32 rate, BOOL creating);
+void effects_free(voice *voice);
+float *effects_run(voice *voice, float *frames, UINT32 count);
 /* source.c: the methods of a source voice beyond those of every voice, and its format. */
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
 HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);

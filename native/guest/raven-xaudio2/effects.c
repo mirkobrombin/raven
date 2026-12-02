@@ -51,3 +51,64 @@ static HRESULT lock_effect(effect *slot, const XAUDIO2_EFFECT_DESCRIPTOR *descri
 		slot->parameters = NULL;
 	return S_OK;
 }
+
+HRESULT effects_set(voice *self, const XAUDIO2_EFFECT_CHAIN *chain, UINT32 rate, BOOL creating)
+{
+	const UINT32 count = chain ? chain->EffectCount : 0;
+	effect *made = NULL;
+	UINT32 channels = self->channels, locked = 0;
+	HRESULT result = count && !chain->pEffectDescriptors ? E_INVALIDARG : S_OK;
+	if (SUCCEEDED(result) && count && !(made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof *made)))
+		result = E_OUTOFMEMORY;
+	for (; SUCCEEDED(result) && locked < count; ++locked) {
+		if (FAILED(result = lock_effect(made + locked, chain->pEffectDescriptors + locked, channels, rate)))
+			break;
+		channels = made[locked].out_channels;
+	}
+	if (SUCCEEDED(result) && ((!creating && channels != self->out_channels) || (self->kind == MASTERING_VOICE && channels != self->channels)))
+		result = XAUDIO2_E_INVALID_CALL;
+	if (FAILED(result)) {
+		release_chain(made, locked);
+		return result;
+	}
+	release_chain(self->effects, self->effect_count);
+	self->effects = made;
+	self->effect_count = count;
+	self->out_channels = channels;
+	return S_OK;
+}
+
+void effects_free(voice *self)
+{
+	release_chain(self->effects, self->effect_count);
+	HeapFree(GetProcessHeap(), 0, self->effect_buffers[0]);
+	HeapFree(GetProcessHeap(), 0, self->effect_buffers[1]);
+}
+
+float *effects_run(voice *self, float *frames, UINT32 count)
+{
+	UINT32 widest = self->channels;
+	for (UINT32 index = 0; index < self->effect_count; ++index)
+		widest = self->effects[index].out_channels > widest ? self->effects[index].out_channels : widest;
+	if (self->effect_count && count * widest > self->effect_floats) {
+		for (int each = 0; each < 2; ++each) {
+			float *grown = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * widest * sizeof(float));
+			if (!grown)
+				return frames;
+			HeapFree(GetProcessHeap(), 0, self->effect_buffers[each]);
+			self->effect_buffers[each] = grown;
+		}
+		self->effect_floats = count * widest;
+	}
+	for (UINT32 index = 0; index < self->effect_count; ++index) {
+		const effect *slot = self->effects + index;
+		float *into = slot->in_place ? frames : frames == self->effect_buffers[0] ? self->effect_buffers[1] : self->effect_buffers[0];
+		const XAPO_PROCESS_BUFFER_PARAMETERS in = {frames, XAPO_BUFFER_VALID, count};
+		XAPO_PROCESS_BUFFER_PARAMETERS out = {into, XAPO_BUFFER_VALID, count};
+		IXAPO_Process(slot->xapo, 1, &in, 1, &out, slot->enabled);
+		if (out.BufferFlags == XAPO_BUFFER_SILENT)
+			memset(into, 0, count * slot->out_channels * sizeof(float));
+		frames = into;
+	}
+	return frames;
+}
