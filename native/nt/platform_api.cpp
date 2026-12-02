@@ -1411,24 +1411,67 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 	// A null string's buffer is an empty string, as on Windows: one per process, made the first time it is asked for.
-	registry.add("WindowsGetStringRawBuffer", 2, [&context, empty = std::make_shared<std::atomic<uint64_t>>(0)](ApiCall &call) {
+	const auto empty_text = [&context, empty = std::make_shared<std::atomic<uint64_t>>(0)] {
+		uint64_t text = empty->load(std::memory_order_acquire);
+		if (!text) {
+			const uint64_t made = context.allocator.allocate(2, true);
+			if (made && !empty->compare_exchange_strong(text, made, std::memory_order_acq_rel))
+				context.allocator.release(made);
+			else
+				text = made;
+		}
+		return text;
+	};
+	registry.add("WindowsGetStringRawBuffer", 2, [empty_text](ApiCall &call) {
 		if (!call[0]) {
 			if (call[1])
 				call.store<uint32_t>(call[1], 0);
-			uint64_t text = empty->load(std::memory_order_acquire);
-			if (!text) {
-				const uint64_t made = context.allocator.allocate(2, true);
-				if (made && !empty->compare_exchange_strong(text, made, std::memory_order_acq_rel))
-					context.allocator.release(made);
-				else
-					text = made;
-			}
-			call.ret(text);
+			call.ret(empty_text());
 			return;
 		}
 		if (call[1])
 			call.store<uint32_t>(call[1], call.load<uint32_t>(call[0] + 4));
 		call.ret(call.load_pointer(call[0] + 16));
+	});
+	// A string built in place: the buffer is a string of its own whose characters the caller fills, then promotes to the string itself
+	// once its terminator is still there. No characters need no buffer.
+	registry.add("WindowsPreallocateStringBuffer", 3, [&context, empty_text](ApiCall &call) {
+		if (!call[1] || !call[2]) {
+			call.ret(0x80004003U);
+			return;
+		}
+		if (!call.u32(0)) {
+			call.store_pointer(call[1], empty_text());
+			call.store_pointer(call[2], 0);
+			call.ret(0);
+			return;
+		}
+		const std::vector<uint8_t> room(size_t(call.u32(0)) * 2);
+		const auto block = new_hstring(call, context, room);
+		if (!block) {
+			call.ret(0x8007000eU);
+			return;
+		}
+		call.store_pointer(call[1], call.load_pointer(block + 16));
+		call.store_pointer(call[2], block);
+		call.ret(0);
+	});
+	registry.add("WindowsPromoteStringBuffer", 2, [](ApiCall &call) {
+		if (!call[1]) {
+			call.ret(0x80004003U);
+			return;
+		}
+		if (call[0] && call.load<uint16_t>(call.load_pointer(call[0] + 16) + uint64_t(call.load<uint32_t>(call[0] + 4)) * 2)) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store_pointer(call[1], call[0]);
+		call.ret(0);
+	});
+	registry.add("WindowsDeleteStringBuffer", 1, [&context](ApiCall &call) {
+		if (call[0])
+			context.allocator.release(call[0]);
+		call.ret(0);
 	});
 	registry.add("WindowsGetStringLen", 1, [](ApiCall &call) { call.ret(call[0] ? call.load<uint32_t>(call[0] + 4) : 0); });
 	registry.add("WindowsIsStringEmpty", 1, [](ApiCall &call) { call.ret(!call[0] || !call.load<uint32_t>(call[0] + 4)); });
