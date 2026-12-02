@@ -9,7 +9,8 @@
 static const char *const names[] = {
 	"_ecvt", "__dstbias", "_cputs", "_heapchk", "_lrotl", "_lrotr", "_stat32i64", "freopen_s", "_except1", "_spawnlp", "_spawnvp",
 	"_wspawnvp", "_o___stdio_common_vswprintf", "_o__aligned_free", "_o__aligned_malloc", "_o__dclass", "_o__free_base", "_o__fullpath",
-	"_o__ldclass", "_o__malloc_base", "_o_ceilf", "_o_memcpy_s", "_o_rand", "_o_srand",
+	"_o__ldclass", "_o__malloc_base", "_o_ceilf", "_o_memcpy_s", "_o_rand", "_o_srand", "_o_iswalnum", "_o_iswdigit", "_o_qsort_s",
+	"_o_towupper",
 };
 
 static HMODULE crt;
@@ -177,6 +178,27 @@ static int console_and_zone(void)
 	return 0;
 }
 
+/* The character classes and the sort with a context, under the _o_ names the resource loader of the Windows App SDK imports. */
+static int __cdecl descending(void *context, const void *left, const void *right)
+{
+	++*(int *)context;
+	return *(const int *)right - *(const int *)left;
+}
+
+static int characters_and_sorting(void)
+{
+	int (__cdecl *alphanumeric)(unsigned short) = (void *)find("_o_iswalnum"), (__cdecl *digit)(unsigned short) = (void *)find("_o_iswdigit");
+	unsigned short (__cdecl *upper)(unsigned short) = (void *)find("_o_towupper");
+	if (!alphanumeric(L'a') || !alphanumeric(L'7') || alphanumeric(L'-') || !digit(L'3') || digit(L'x') || upper(L'q') != L'Q' || upper(L'1') != L'1')
+		return 52;
+	void (__cdecl *sort)(void *, size_t, size_t, int (__cdecl *)(void *, const void *, const void *), void *) = (void *)find("_o_qsort_s");
+	int values[] = {3, 9, 1, 7}, calls = 0;
+	sort(values, 4, sizeof values[0], descending, &calls);
+	if (values[0] != 9 || values[1] != 7 || values[2] != 3 || values[3] != 1 || !calls)
+		return 53;
+	return 0;
+}
+
 int raven_entry(void)
 {
 	crt = LoadLibraryA("ucrtbase.dll");
@@ -185,7 +207,9 @@ int raven_entry(void)
 	for (size_t at = 0; at < sizeof names / sizeof names[0]; ++at)
 		if (!find(names[at]))
 			return 100 + (int)at;
-	int result = numbers();
+	int result = characters_and_sorting();
+	if (!result)
+		result = numbers();
 	if (!result)
 		result = memory();
 	if (!result)
