@@ -117,6 +117,7 @@
         "native/guest/raven-dsound/dsound.def",
         "native/guest/raven-dsound/dsound_private.h",
         "native/guest/raven-dsound/mixer.c",
+        "native/guest/raven-audio/samples.h",
         "native/guest/raven-dinput8/device.c",
         "native/guest/raven-dinput8/dinput.c",
         "native/guest/raven-dinput8/dinput8.def",
