@@ -2619,8 +2619,10 @@ static constexpr std::string_view combase_exports[]{
 	"CoGetMalloc","CoIncrementMTAUsage","CoInitializeEx","CoTaskMemAlloc","CoTaskMemFree","CoTaskMemRealloc",
 	"CoUninitialize","GetErrorInfo","RoActivateInstance","RoFailFastWithErrorContext","RoFailFastWithErrorContextInternal2","RoGetActivationFactory",
 	"RoGetParameterizedTypeInstanceIID","RoInitialize","RoOriginateError","RoOriginateErrorW","RoOriginateLanguageException","RoParseTypeName",
-	"RoResolveNamespace","RoUninitialize","SetErrorInfo","StringFromGUID2","WindowsCompareStringOrdinal","WindowsCreateString",
-	"WindowsCreateStringReference","WindowsDeleteString","WindowsDuplicateString","WindowsGetStringLen","WindowsGetStringRawBuffer","WindowsIsStringEmpty",
+	"RoResolveNamespace","RoUninitialize","SetErrorInfo","StringFromGUID2","WindowsCompareStringOrdinal","WindowsConcatString",
+	"WindowsCreateString","WindowsCreateStringReference","WindowsDeleteString","WindowsDeleteStringBuffer","WindowsDuplicateString","WindowsGetStringLen",
+	"WindowsGetStringRawBuffer","WindowsInspectString","WindowsIsStringEmpty","WindowsPreallocateStringBuffer","WindowsPromoteStringBuffer","WindowsReplaceString",
+	"WindowsStringHasEmbeddedNull","WindowsSubstring","WindowsSubstringWithSpecifiedLength","WindowsTrimStringEnd","WindowsTrimStringStart",
 };
 static constexpr std::string_view wer_exports[]{
 	"WerAddExcludedApplication","WerFreeString","WerRemoveExcludedApplication","WerReportAddDump","WerReportAddFile","WerReportCloseHandle",

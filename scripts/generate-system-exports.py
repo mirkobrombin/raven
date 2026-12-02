@@ -78,6 +78,12 @@ NAMES_ONLY = {"ravenhost": ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo"
 NAMES_ONLY["win32u"] = ["NtCreateCompositionInputSink"]
 # atlthunk.dll, the window procedure thunks of Windows 10, has no import library in mingw-w64; its four functions are listed here.
 NAMES_ONLY["atlthunk"] = ["AtlThunk_AllocateData", "AtlThunk_DataToCode", "AtlThunk_FreeData", "AtlThunk_InitData"]
+# The Windows Runtime's strings, which combase.dll exports and runtimeobject.dll and its API sets pass on.
+WINRT_STRING_WORDS = {"WindowsCompareStringOrdinal": 3, "WindowsConcatString": 3, "WindowsCreateString": 3, "WindowsCreateStringReference": 4,
+                      "WindowsDeleteString": 1, "WindowsDeleteStringBuffer": 1, "WindowsDuplicateString": 2, "WindowsGetStringLen": 1,
+                      "WindowsGetStringRawBuffer": 2, "WindowsInspectString": 6, "WindowsIsStringEmpty": 1, "WindowsPreallocateStringBuffer": 3,
+                      "WindowsPromoteStringBuffer": 2, "WindowsReplaceString": 4, "WindowsStringHasEmbeddedNull": 2, "WindowsSubstring": 3,
+                      "WindowsSubstringWithSpecifiedLength": 4, "WindowsTrimStringEnd": 3, "WindowsTrimStringStart": 3}
 # combase.dll, Windows' COM and Windows Runtime base, has no import library in mingw-w64: the functions programs and the .NET runtime take from it.
 COMBASE_WORDS = {"CLSIDFromString": 2, "CoCreateFreeThreadedMarshaler": 2, "CoCreateGuid": 1, "CoCreateInstance": 5, "CoDecrementMTAUsage": 1, "CoGetApartmentType": 2,
                  "CoGetMalloc": 2, "CoIncrementMTAUsage": 1, "CoInitializeEx": 2, "CoTaskMemAlloc": 1, "CoTaskMemFree": 1, "CoTaskMemRealloc": 2,
@@ -88,6 +94,7 @@ COMBASE_WORDS = {"CLSIDFromString": 2, "CoCreateFreeThreadedMarshaler": 2, "CoCr
                  "StringFromGUID2": 3, "WindowsCompareStringOrdinal": 3, "WindowsCreateString": 3, "WindowsCreateStringReference": 4,
                  "WindowsDeleteString": 1, "WindowsDuplicateString": 2, "WindowsGetStringLen": 1, "WindowsGetStringRawBuffer": 2,
                  "WindowsIsStringEmpty": 1}
+COMBASE_WORDS.update(WINRT_STRING_WORDS)
 NAMES_ONLY["combase"] = sorted(COMBASE_WORDS)
 # slc.dll, the software licensing client, has no import library in mingw-w64: the documented queries of Windows policy values.
 SLC_WORDS = {"SLGetWindowsInformation": 4, "SLGetWindowsInformationDWORD": 2}
