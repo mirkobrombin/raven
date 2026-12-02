@@ -10,7 +10,8 @@
  * - Windows.UI.Core.CoreWindow: a top-level window, hidden until the app activates it, whose messages become the window's events: size,
  *   visibility, activation, keys and characters, the mouse as a pointer, and closing. Bounds and positions are in device-independent
  *   pixels, as the window's DPI makes them. The window's handle is what ICoreWindowInterop gives. The visibility, activation and size
- *   notifications caused by Activate are queued for the dispatcher instead of calling the app back from Activate.
+ *   notifications caused by Activate are queued for the dispatcher. Later notifications of these kinds wait behind them until they
+ *   have been delivered.
  * - Windows.UI.Core.CoreDispatcher: the message loop of the window's thread, which runs work posted to it in order with the window's own
  *   messages, and stops when the window is closed; its AcceleratorKeyActivated sees each key message before the window does.
  * - Windows.UI.Core.CoreCursor: a system cursor by its type, which the window shows while the pointer is over it; no cursor hides it.
@@ -319,7 +320,7 @@ struct window {
 	IUnknown *cursor;
 	INT32 flow_direction;
 	BOOL closed, pointer_inside, activated;
-	UINT32 activating;
+	UINT32 activating, pending_notifications;
 	UINT32 frame;
 	BYTE buttons;
 	struct handlers activated_handlers, automation, character, closed_handlers, input_enabled, key_down, key_up, capture_lost, entered,
@@ -835,8 +836,14 @@ static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wpara
 		return 0;
 	}
 	if (message == notification_message && notification_message) {
-		if (!self->closed)
+		if (!self->closed && self->pending_notifications) {
+			/* A handler's own resize must not overtake this notification for the remaining handlers. */
+			IUnknown *window = face_of(&self->base, 0);
+			reference(window);
 			raise_window_notification(self, wparam, lparam);
+			--self->pending_notifications;
+			release(window);
+		}
 		return 0;
 	}
 	if (message == activate_message && activate_message) {
@@ -850,10 +857,10 @@ static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wpara
 		if (message != WM_SIZE || wparam != SIZE_MINIMIZED) {
 			const WPARAM notification = MAKEWPARAM(message, message == WM_SIZE ? window_dpi(handle) : 0);
 			const LPARAM value = message == WM_SIZE ? lparam : (LPARAM)wparam;
-			if (self->activating) {
+			if (self->activating || self->pending_notifications) {
 				/* Queue only the values, not event arguments: the window may be destroyed before dispatch. */
-				if (notification_message)
-					PostMessageW(handle, notification_message, notification, value);
+				if (notification_message && PostMessageW(handle, notification_message, notification, value))
+					++self->pending_notifications;
 			} else
 				raise_window_notification(self, notification, value);
 		}

@@ -82,7 +82,7 @@ static int activated, window_activations, code_activations, sized, keys, charact
 	data_changes;
 static struct point pressed_at;
 static BYTE left_pressed;
-static FLOAT width_seen;
+static FLOAT width_seen, height_seen;
 static int bounds_changes, consolidations, layouts, backs;
 
 static void fail(int code)
@@ -180,6 +180,7 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 		FLOAT size[2] = {0};
 		METHOD(arguments, 6, HRESULT (WINAPI *)(object *, FLOAT *))(arguments, size);
 		width_seen = size[0];
+		height_seen = size[1];
 		++sized;
 		break;
 	}
@@ -469,6 +470,22 @@ static void frames(object *dispatcher, int count)
 	}
 }
 
+static BOOL try_resize_view(struct size size)
+{
+	object *views = statics(L"Windows.UI.ViewManagement.ApplicationView", &view_statics2), *view = NULL, *view3 = NULL;
+	BYTE resized = 0;
+	const BOOL result = views && METHOD(views, 6, object_method)(views, &view) == S_OK && view &&
+		METHOD(view, 0, query_method)(view, &view3_iid, (void **)&view3) == S_OK && view3 &&
+		METHOD(view3, 13, HRESULT (WINAPI *)(object *, struct size, BYTE *))(view3, size, &resized) == S_OK && resized;
+	if (view3)
+		METHOD(view3, 2, release_method)(view3);
+	if (view)
+		METHOD(view, 2, release_method)(view);
+	if (views)
+		METHOD(views, 2, release_method)(views);
+	return result;
+}
+
 static HRESULT WINAPI view_run(object *self)
 {
 	object *dispatcher = NULL, *interop = NULL;
@@ -481,11 +498,27 @@ static HRESULT WINAPI view_run(object *self)
 		fail(40);
 		return S_OK;
 	}
-	/* The window has been shown; its events arrive as the dispatcher runs, with CodeActivated and the requested launch size. */
-	for (int frame = 0; frame < 100 && (!visible || !code_activations || !sized); ++frame)
+	struct rect bounds = {0};
+	BYTE shown = 0;
+	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK ||
+		METHOD(window, 17, flag_method)(window, &shown) != S_OK || !shown)
+		fail(43);
+	/* The window has the size the app asked for before Run. Resize it again before the dispatcher delivers the first size. */
+	if (bounds.width != 500.0f || bounds.height != 400.0f)
+		fail(90);
+	const int sized_before = sized;
+	if (!try_resize_view((struct size){600, 440}))
+		fail(107);
+	const int sized_after_request = sized;
+	for (int frame = 0; frame < 100 && (!visible || !code_activations || sized - sized_before < 2); ++frame)
 		frames(dispatcher, 1);
-	if (!visible || !code_activations || !sized || width_seen != 500.0f)
+	if (!visible || !code_activations || sized - sized_before < 2)
 		fail(41);
+	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK ||
+		bounds.width != 600.0f || bounds.height != 440.0f || width_seen != bounds.width || height_seen != bounds.height)
+		fail(108);
+	if (sized_after_request != sized_before)
+		fail(109);
 	/* ICoreWindowInterop is what a swap chain is made for. */
 	HWND handle = NULL;
 	if (METHOD(window, 0, query_method)(window, &core_window_interop, (void **)&interop) != S_OK ||
@@ -511,14 +544,6 @@ static HRESULT WINAPI view_run(object *self)
 		METHOD(display_size, 2, release_method)(display_size);
 	if (display)
 		METHOD(display, 2, release_method)(display);
-	struct rect bounds = {0};
-	BYTE shown = 0;
-	if (METHOD(window, 7, HRESULT (WINAPI *)(object *, struct rect *))(window, &bounds) != S_OK || bounds.width <= 0 || bounds.height <= 0 ||
-		METHOD(window, 17, flag_method)(window, &shown) != S_OK || !shown)
-		fail(43);
-	/* The window has the size the app asked for before Run. */
-	if (bounds.width != 500.0f || bounds.height != 400.0f)
-		fail(90);
 #ifdef SWAP_CHAIN
 	/* As the DirectX template makes its swap chain: flip model, two buffers, the size of the window's bounds. */
 	static const GUID factory2 = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
@@ -625,14 +650,14 @@ static HRESULT WINAPI view_run(object *self)
 	for (object **held = (object *[]){navigation_v2, again, navigation, navigation_class}, **end = held + 4; held < end; ++held)
 		if (*held)
 			METHOD(*held, 2, release_method)(*held);
-	/* Resizing the window raises SizeChanged with its new client width. */
+	/* With no queued notifications left, resizing still raises SizeChanged immediately. */
 	RECT frame = {0, 0, 640, 480};
 	AdjustWindowRectEx(&frame, (DWORD)GetWindowLongW(handle, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(handle, GWL_EXSTYLE));
 	const int before = sized;
 	SetWindowPos(handle, NULL, 0, 0, frame.right - frame.left, frame.bottom - frame.top, SWP_NOMOVE | SWP_NOZORDER);
-	frames(dispatcher, 2);
-	if (sized <= before || width_seen != 640.0f)
+	if (sized <= before || width_seen != 640.0f || height_seen != 480.0f)
 		fail(48);
+	frames(dispatcher, 2);
 	const int view_failed = check_application_view(handle);
 	if (view_failed)
 		fail(view_failed);
