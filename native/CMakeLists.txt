@@ -6364,6 +6364,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${d3d11_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.h VERBATIM)
                 add_custom_target(d3d11_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll)
+                # raven-dxgi.dll, the dxgi.dll in front of the one the runtime is given, for each width.
+                set(dxgi_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dxgi/dxgi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dxgi/dxgi.def)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-dxgi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxgi.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-dxgi.dll
+                        ${dxgi_source} -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxgi.dll
+                        ${dxgi_source} -lkernel32 -lgcc
+                    DEPENDS ${dxgi_source} VERBATIM)
+                add_custom_target(dxgi_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxgi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxgi.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxgi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxgi.dll)
                 # raven-d3d10_1.dll, Direct3D 10.1 device creation over the d3d10core.dll the runtime is given, for each width.
                 set(d3d10_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d10)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll
