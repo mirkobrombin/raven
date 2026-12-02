@@ -1,6 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+/* A counted string, as UNICODE_STRING lays it out. */
+typedef struct {
+	USHORT length, capacity;
+	WCHAR *text;
+} counted;
+
 int raven_entry(void)
 {
 	HMODULE threads = LoadLibraryW(L"api-ms-win-core-processthreads-l1-1-0.dll");
@@ -58,5 +64,33 @@ int raven_entry(void)
 	if (available("api-ms-win-core-synch-l1-2-0.dll") || available("api-ms-win-core-synch-l1-2-9") ||
 		available("kernel32.dll") || available("api-ms-win-core-raven-absent-l1-1-0") || available(""))
 		return 13;
+	// The presence of a contract, as ntdll answers it through the first query contract.
+	HMODULE presence_contract = LoadLibraryW(L"api-ms-win-core-apiquery-l1-1-0.dll");
+	LONG (WINAPI *presence)(const counted *, BOOLEAN *) = presence_contract ? (void *)GetProcAddress(presence_contract, "ApiSetQueryApiSetPresence") : NULL;
+	WCHAR known[] = L"api-ms-win-core-apiquery-l2-1-0", absent[] = L"api-ms-win-core-raven-absent-l1-1-0";
+	const counted known_name = {sizeof known - 2, sizeof known, known}, absent_name = {sizeof absent - 2, sizeof absent, absent};
+	BOOLEAN present = FALSE, missing = TRUE;
+	if (!presence || presence(&known_name, &present) || !present || presence(&absent_name, &missing) || missing)
+		return 14;
+	// Feature staging: no feature changes state here, so each is in its default state and a subscription is never called.
+	HMODULE staging = LoadLibraryW(L"api-ms-win-core-featurestaging-l1-1-0.dll");
+	int (WINAPI *feature_state)(UINT32, int) = staging ? (void *)GetProcAddress(staging, "GetFeatureEnabledState") : NULL;
+	void (WINAPI *record_usage)(UINT32, UINT32, UINT32, const char *) = staging ? (void *)GetProcAddress(staging, "RecordFeatureUsage") : NULL;
+	void (WINAPI *subscribe)(void **, void *, void *) = staging ? (void *)GetProcAddress(staging, "SubscribeFeatureStateChangeNotification") : NULL;
+	void (WINAPI *unsubscribe)(void *) = staging ? (void *)GetProcAddress(staging, "UnsubscribeFeatureStateChangeNotification") : NULL;
+	if (!feature_state || !record_usage || !subscribe || !unsubscribe || feature_state(12345, 0) != 0)
+		return 15;
+	void *subscription = NULL;
+	record_usage(12345, 0, 1, "raven");
+	subscribe(&subscription, (void *)feature_state, NULL);
+	if (!subscription)
+		return 15;
+	unsubscribe(subscription);
+	// Developer mode is off until the AppModelUnlock policy turns it on.
+	HMODULE unlock = LoadLibraryW(L"api-ms-win-appmodel-unlock-l1-1-0.dll");
+	HRESULT (WINAPI *developer_mode)(BOOL *) = unlock ? (void *)GetProcAddress(unlock, "IsDeveloperModeEnabled") : NULL;
+	BOOL enabled = TRUE;
+	if (!developer_mode || developer_mode(&enabled) != S_OK || enabled)
+		return 16;
 	return 0;
 }
