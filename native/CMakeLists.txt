@@ -1601,6 +1601,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(send_callback_fixture ALL DEPENDS ${SEND_CALLBACK_FIXTURE})
             add_test(NAME native_send_message_callback COMMAND raven --run-process --execution=native ${SEND_CALLBACK_FIXTURE})
             set_tests_properties(native_send_message_callback PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            set(IMM_DISABLE_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/imm-disable.exe)
+            add_custom_command(OUTPUT ${IMM_DISABLE_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${IMM_DISABLE_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/imm_disable_client.c -lkernel32 -limm32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/imm_disable_client.c VERBATIM)
+            add_custom_target(imm_disable_fixture ALL DEPENDS ${IMM_DISABLE_FIXTURE})
+            add_test(NAME native_imm_disable COMMAND raven --run-process --execution=native ${IMM_DISABLE_FIXTURE})
+            set_tests_properties(native_imm_disable PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             set(THREAD_BACKGROUND_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/thread-background.exe)
             add_custom_command(OUTPUT ${THREAD_BACKGROUND_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
