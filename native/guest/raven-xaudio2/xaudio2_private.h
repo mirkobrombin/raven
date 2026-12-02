@@ -16,6 +16,9 @@
 #include <string.h>
 #include "../../nt/raven_audio.h"
 
+/* The coefficient pairs an ADPCM format may carry: the standard seven, and some more. */
+#define ADPCM_MAX_COEFFICIENTS 32
+
 typedef struct engine engine;
 typedef struct voice voice;
 
@@ -66,6 +69,12 @@ struct voice {
 	/* The contexts of the buffers FlushSourceBuffers removed, whose OnBufferEnd the next processing pass calls. */
 	void *flushed[XAUDIO2_MAX_QUEUED_BUFFERS];
 	UINT32 flushed_count;
+	/* Microsoft ADPCM: the samples of a channel in a block (none for PCM and float), the format's coefficient pairs, and the block
+	 * decoded last, which data names. */
+	UINT32 block_frames, coefficient_count;
+	short coefficients[ADPCM_MAX_COEFFICIENTS][2];
+	const BYTE *decoded_from;
+	short decoded[512 * 2];
 	/* Where the voice is between the frames in last (the one before, then the one after), in frames of its own. */
 	double position;
 	UINT64 played;
@@ -112,7 +121,7 @@ void WINAPI source_get_ratio(IXAudio2SourceVoice *iface, float *ratio);
 HRESULT WINAPI source_set_rate(IXAudio2SourceVoice *iface, UINT32 rate);
 HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask);
 void source_take_format(voice *voice, const WAVEFORMATEX *format);
-/* The frames of a buffer, the bytes that hold a count of them, and one frame of the buffer as floats. */
+/* The frames of a buffer, the bytes that hold a count of them from a block's start, and one frame of the buffer as floats. */
 UINT32 source_frames(const voice *voice, const XAUDIO2_BUFFER *buffer);
 UINT64 source_bytes(const voice *voice, UINT64 frames);
 void source_frame(voice *voice, const BYTE *data, UINT32 index, float *out);

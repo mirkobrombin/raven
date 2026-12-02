@@ -7,6 +7,30 @@
 #include "xaudio2_private.h"
 #include "../raven-audio/samples.h"
 
+/* ADPCMWAVEFORMAT: the samples of a channel in each block, then the number of coefficient pairs and the pairs. */
+typedef struct adpcm_header {
+	WAVEFORMATEX format;
+	WORD samples_per_block, coefficient_count;
+	short coefficients[][2];
+} adpcm_header;
+
+/* Microsoft ADPCM as XAudio2 plays it: one or two channels of 4-bit samples, blocks of 32 to 512 samples a channel, each block a
+ * header of seven bytes a channel and then the samples after its first two. */
+static HRESULT adpcm_format(const WAVEFORMATEX *format)
+{
+	const adpcm_header *adpcm = (const adpcm_header *)format;
+	const UINT32 block = adpcm->samples_per_block;
+	if (format->nChannels < 1 || format->nChannels > 2 || format->wBitsPerSample != 4 || format->cbSize < 4 ||
+		adpcm->coefficient_count < 7 || adpcm->coefficient_count > ADPCM_MAX_COEFFICIENTS ||
+		format->cbSize < 4 + 4 * adpcm->coefficient_count)
+		return E_INVALIDARG;
+	if ((block != 32 && block != 64 && block != 128 && block != 256 && block != 512) ||
+		format->nBlockAlign != format->nChannels * (7 + (block - 2) / 2) ||
+		format->nSamplesPerSec < XAUDIO2_MIN_SAMPLE_RATE || format->nSamplesPerSec > XAUDIO2_MAX_SAMPLE_RATE)
+		return E_INVALIDARG;
+	return S_OK;
+}
+
 /* Integer PCM of 8, 16, 24 or 32 bits or 32-bit float, plain or extensible, in whole frames; a mask an extensible format gives is kept. */
 HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask)
 {
@@ -26,8 +50,10 @@ HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask)
 			*mask = extensible->dwChannelMask;
 	}
 	const WORD bits = format->wBitsPerSample;
+	if (tag == WAVE_FORMAT_ADPCM && format->wFormatTag == WAVE_FORMAT_ADPCM)
+		return adpcm_format(format);
 	if (tag == WAVE_FORMAT_ADPCM || tag == WAVE_FORMAT_WMAUDIO2 || tag == WAVE_FORMAT_WMAUDIO3) {
-		OutputDebugStringA("raven-xaudio2: ADPCM and xWMA voices are not available\n");
+		OutputDebugStringA("raven-xaudio2: xWMA voices are not available\n");
 		return E_NOTIMPL;
 	}
 	if (!(tag == WAVE_FORMAT_PCM && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) && !(tag == WAVE_FORMAT_IEEE_FLOAT && bits == 32))
@@ -44,25 +70,79 @@ void source_take_format(voice *self, const WAVEFORMATEX *format)
 	memcpy(&self->format, format, size);
 	self->format.Format.cbSize = (WORD)(size - sizeof(WAVEFORMATEX));
 	self->sample_bytes = format->wBitsPerSample / 8;
+	self->block_frames = 0;
+	self->decoded_from = NULL;
+	if (format->wFormatTag == WAVE_FORMAT_ADPCM) {
+		const adpcm_header *adpcm = (const adpcm_header *)format;
+		self->block_frames = adpcm->samples_per_block;
+		self->coefficient_count = adpcm->coefficient_count;
+		memcpy(self->coefficients, adpcm->coefficients, adpcm->coefficient_count * sizeof *adpcm->coefficients);
+		self->sample_bytes = 2;
+	}
 	self->is_float = format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
 		(format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ((const WAVEFORMATEXTENSIBLE *)format)->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT);
 }
 
 UINT32 source_frames(const voice *self, const XAUDIO2_BUFFER *buffer)
 {
-	return buffer->AudioBytes / self->format.Format.nBlockAlign;
+	const UINT32 blocks = buffer->AudioBytes / self->format.Format.nBlockAlign;
+	return self->block_frames ? blocks * self->block_frames : blocks;
 }
 
 UINT64 source_bytes(const voice *self, UINT64 frames)
 {
+	if (self->block_frames)
+		frames = (frames + self->block_frames - 1) / self->block_frames;
 	return frames * self->format.Format.nBlockAlign;
+}
+
+/* A block of Microsoft ADPCM into 16-bit samples, its channels interleaved: each channel's header gives its coefficient pair, its step
+ * and its first two samples, the older first, and each 4-bit sample after them moves on from the two before it by a multiple of the
+ * step, which grows or shrinks with the size of that sample. */
+static void decode_block(voice *self, const BYTE *block)
+{
+	static const int adaptation[16] = {230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230};
+	const UINT32 channels = self->channels;
+	int first[2], second[2], step[2], pair[2];
+	for (UINT32 channel = 0; channel < channels; ++channel) {
+		pair[channel] = block[channel] < self->coefficient_count ? block[channel] : 0;
+		step[channel] = (short)(block[channels + channel * 2] | block[channels + channel * 2 + 1] << 8);
+		first[channel] = (short)(block[channels * 3 + channel * 2] | block[channels * 3 + channel * 2 + 1] << 8);
+		second[channel] = (short)(block[channels * 5 + channel * 2] | block[channels * 5 + channel * 2 + 1] << 8);
+		self->decoded[channel] = (short)second[channel];
+		self->decoded[channels + channel] = (short)first[channel];
+	}
+	const BYTE *nibbles = block + channels * 7;
+	for (UINT32 at = 2 * channels; at < self->block_frames * channels; ++at) {
+		const UINT32 index = at - 2 * channels, channel = at % channels;
+		const int code = index & 1 ? nibbles[index / 2] & 0xf : nibbles[index / 2] >> 4;
+		const int predicted = (first[channel] * self->coefficients[pair[channel]][0] + second[channel] * self->coefficients[pair[channel]][1]) / 256;
+		int sample = predicted + (code >= 8 ? code - 16 : code) * step[channel];
+		sample = sample < -32768 ? -32768 : sample > 32767 ? 32767 : sample;
+		second[channel] = first[channel];
+		first[channel] = sample;
+		self->decoded[at] = (short)sample;
+		step[channel] = adaptation[code] * step[channel] / 256;
+		if (step[channel] < 16)
+			step[channel] = 16;
+	}
 }
 
 void source_frame(voice *self, const BYTE *data, UINT32 index, float *out)
 {
-	const BYTE *at = data + (SIZE_T)index * self->format.Format.nBlockAlign;
+	if (!self->block_frames) {
+		const BYTE *at = data + (SIZE_T)index * self->format.Format.nBlockAlign;
+		for (UINT32 channel = 0; channel < self->channels; ++channel)
+			out[channel] = sample_of(at + channel * self->sample_bytes, self->sample_bytes, self->is_float);
+		return;
+	}
+	const BYTE *block = data + (SIZE_T)(index / self->block_frames) * self->format.Format.nBlockAlign;
+	if (block != self->decoded_from) {
+		decode_block(self, block);
+		self->decoded_from = block;
+	}
 	for (UINT32 channel = 0; channel < self->channels; ++channel)
-		out[channel] = sample_of(at + channel * self->sample_bytes, self->sample_bytes, self->is_float);
+		out[channel] = self->decoded[index % self->block_frames * self->channels + channel] / 32768.0f;
 }
 
 #define SOURCE voice *self = voice_from(iface); engine *owner = self->engine
