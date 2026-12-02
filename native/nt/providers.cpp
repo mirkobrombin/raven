@@ -4174,6 +4174,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		return system && requested->host == system->host ? found->second->loaded.base() : 0;
 	});
 	kernel.module_named = [&](uint64_t address, bool wide) { return module_api.module_handle(address, wide); };
+	module_api.set_packaged([&] { return paths.packaged(); });
 	module_api.set_loader([&](std::string name) -> uint64_t {
 		await_loader();
 		// DONT_RESOLVE_DLL_REFERENCES maps the library alone: its imports are not followed and it is not started, so even an image of

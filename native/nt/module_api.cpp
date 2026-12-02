@@ -134,6 +134,40 @@ bool NativeModuleAPI::dispatch(std::string_view name)
 		}
 		return true;
 	}
+	// LoadPackagedLibrary(name, reserved): a library of the package graph, by a name relative to it; 15700 (APPMODEL_ERROR_NO_PACKAGE)
+	// for a process without a package, 87 for a reserved value, an absolute name or one with a ".." part.
+	if (name == "LoadPackagedLibrary") {
+		if (!load)
+			return false;
+		const auto arguments = process.api_arguments(2);
+		const auto decoded = arguments[0] && !arguments[1] ? guest_name(arguments[0], true) : std::nullopt;
+		const auto leaves = [](std::string_view path) {
+			for (size_t start = 0; start <= path.size();) {
+				const auto end = std::min(path.find_first_of("\\/", start), path.size());
+				if (path.substr(start, end - start) == "..")
+					return true;
+				start = end + 1;
+			}
+			return false;
+		};
+		uint32_t error = 0;
+		if (!packaged || !packaged())
+			error = 15700;
+		else if (!decoded || decoded->empty() || decoded->find(':') != decoded->npos || decoded->front() == '\\' || decoded->front() == '/' ||
+			leaves(*decoded))
+			error = 87;
+		if (error) {
+			environment.set_last_error(error);
+			process.return_api(0);
+			return true;
+		}
+		// LOAD_LIBRARY_SEARCH_APPLICATION_DIR: the package graph, then the program's folder, which is in the package.
+		flags = 0x200;
+		const auto loaded = load(*decoded);
+		flags = 0;
+		process.return_api(loaded);
+		return true;
+	}
 	// ResolveDelayLoadedAPI(base, descriptor, dll hook, system hook, thunk, flags): the library of a delay-load descriptor is loaded on
 	// first use and its handle kept where the descriptor says; the function the thunk stands for is resolved by name or ordinal from
 	// the matching entry of the name table and written into the thunk.

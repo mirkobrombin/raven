@@ -98,6 +98,7 @@ public:
 	void set_search_path(std::function<std::u16string()> source) { search_path = std::move(source); }
 	// The folders of a packaged app's package graph, which its libraries are looked for in before the program's folder.
 	void set_package_graph(std::vector<std::u16string> folders) { package_graph = std::move(folders); }
+	bool packaged() const { return !package_graph.empty(); }
 	// The folders of the program's PATH as it is now, where the standard searches for programs and libraries end.
 	std::vector<std::u16string> search_folders() const { return search_path ? path_folders(search_path()) : std::vector<std::u16string>(); }
 	// The folders of a PATH value: separated by semicolons, empty entries skipped, surrounding quotes removed.
