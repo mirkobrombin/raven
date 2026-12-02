@@ -11,7 +11,21 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t success = 0, invalid_parameter = 0xc000000d, not_supported = 0xc00000bb;
+constexpr uint32_t success = 0, invalid_handle = 0xc0000008, invalid_parameter = 0xc000000d, not_supported = 0xc00000bb;
+
+// Offsets of a structure's fields, 'u' a four-byte value and 'p' a pointer, each at its natural alignment for the program's width.
+std::vector<uint64_t> layout(std::string_view fields, size_t width)
+{
+	std::vector<uint64_t> at;
+	uint64_t offset = 0;
+	for (const char field : fields) {
+		const uint64_t size = field == 'p' ? width : 4;
+		offset = (offset + size - 1) / size * size;
+		at.push_back(offset);
+		offset += size;
+	}
+	return at;
+}
 
 // The process's local D3DKMT handles: adapters, the devices made on them, and the resources and allocations those devices opened.
 struct Local {
@@ -82,7 +96,79 @@ void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context)
 		locals->erase(device);
 		call.ret(success);
 	});
-	(void)context;
+	// A resource a device opens, by its global number or by an NT handle: a local handle for it, owned by the device, one for its
+	// allocation, owned by the resource, and the runtime's description of it when the caller has room for it.
+	const auto open = [locals](ApiCall &call, const std::shared_ptr<GpuShare> &share, uint32_t device, uint64_t allocations,
+		uint64_t data, uint32_t room, uint64_t resource_at) {
+		if (!locals->find(device, Local::Kind::device))
+			return invalid_parameter;
+		if (!share)
+			return invalid_handle;
+		const auto bytes = share->runtime_data();
+		if (data && room) {
+			if (room < bytes.size())
+				return invalid_parameter;
+			call.write(data, bytes);
+		}
+		const uint32_t resource = locals->add({Local::Kind::resource, device, share});
+		if (allocations)
+			call.store<uint32_t>(allocations, locals->add({Local::Kind::allocation, resource, share}));
+		call.store<uint32_t>(resource_at, resource);
+		return success;
+	};
+	// D3DKMTOpenResource2(D3DKMT_OPENRESOURCE): hDevice, hGlobalShare, NumAllocations, the allocations, the runtime's data and its size,
+	// the driver's data of the resource and its size, the driver's data of everything and its size, hResource.
+	const auto open_global = [open](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("uuuppupupuu", call.pointer_width());
+		const uint64_t p = call[0];
+		call.ret(open(call, global_gpu_share(call.load<uint32_t>(p + at[1])), call.load<uint32_t>(p), call.load_pointer(p + at[3]),
+			call.load_pointer(p + at[4]), call.load<uint32_t>(p + at[5]), p + at[10]));
+	};
+	registry.add("D3DKMTOpenResource", 1, open_global);
+	registry.add("D3DKMTOpenResource2", 1, open_global);
+	// D3DKMTOpenResourceFromNtHandle: hDevice, hNtHandle, NumAllocations, the allocations, the runtime's data size and data, the driver's
+	// data size and data for the resource and for everything, hResource, then a keyed mutex and a synchronization object, which no
+	// resource here bundles.
+	registry.add("D3DKMTOpenResourceFromNtHandle", 1, [open, &context](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("upupupupupuupuu", call.pointer_width());
+		const uint64_t p = call[0];
+		const uint32_t status = open(call, context.objects.object_as<GpuShare>(call.load_pointer(p + at[1])), call.load<uint32_t>(p),
+			call.load_pointer(p + at[3]), call.load_pointer(p + at[5]), call.load<uint32_t>(p + at[4]), p + at[10]);
+		if (!status) {
+			call.store<uint32_t>(p + at[11], 0);
+			call.store<uint32_t>(p + at[14], 0);
+		}
+		call.ret(status);
+	});
+	// D3DKMTQueryResourceInfo and its NT handle form: the size of the runtime's data, and the data when the caller has room for it.
+	const auto query = [](ApiCall &call, const std::shared_ptr<GpuShare> &share, const std::vector<uint64_t> &at) {
+		if (!share)
+			return call.ret(invalid_handle);
+		const auto bytes = share->runtime_data();
+		const uint64_t p = call[0], data = call.load_pointer(p + at[2]);
+		if (data && call.load<uint32_t>(p + at[3]) >= bytes.size())
+			call.write(data, bytes);
+		call.store<uint32_t>(p + at[3], uint32_t(bytes.size()));
+		call.store<uint32_t>(p + at[4], 0);
+		call.store<uint32_t>(p + at[5], 0);
+		call.store<uint32_t>(p + at[6], 1);
+		call.ret(success);
+	};
+	registry.add("D3DKMTQueryResourceInfo", 1, [query](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		query(call, global_gpu_share(call.load<uint32_t>(call[0] + 4)), layout("uupuuuu", call.pointer_width()));
+	});
+	registry.add("D3DKMTQueryResourceInfoFromNtHandle", 1, [query, &context](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("uppuuuu", call.pointer_width());
+		query(call, context.objects.object_as<GpuShare>(call.load_pointer(call[0] + at[1])), at);
+	});
 	// The display driver thunks Raven has no kernel graphics behind report that the request is not supported, and programs that probe
 	// them (to size video memory, for instance) fall back to what the graphics API reports. Each takes one pointer to its parameters.
 	for (const auto name : system_export_names("gdi32.dll"))
