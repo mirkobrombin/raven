@@ -6866,6 +6866,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(late_stream_fixture${width} ALL DEPENDS ${late_stream_client})
                     add_test(NAME native_late_stream_x${width} COMMAND raven --run-process --execution=native ${late_stream_client})
                     set_tests_properties(native_late_stream_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Windows Runtime strings built in place: buffers handed out, promoted, refused and freed.
+                    set(hstring_buffer_client ${CMAKE_CURRENT_BINARY_DIR}/hstring-buffer${width}.exe)
+                    add_custom_command(OUTPUT ${hstring_buffer_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${hstring_buffer_client} ${LOADER_SOURCES}/hstring_buffer_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/hstring_buffer_client.c VERBATIM)
+                    add_custom_target(hstring_buffer_fixture${width} ALL DEPENDS ${hstring_buffer_client})
+                    add_test(NAME native_hstring_buffer_x${width} COMMAND raven --run-process --execution=native ${hstring_buffer_client})
+                    set_tests_properties(native_hstring_buffer_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Globalization.Calendar: fields, names, adding, setting, both clocks, other digits, copies and the zones.
                     set(calendar_client ${CMAKE_CURRENT_BINARY_DIR}/calendar-client${width}.exe)
                     add_custom_command(OUTPUT ${calendar_client}
