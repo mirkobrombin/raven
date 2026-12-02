@@ -14,6 +14,8 @@ typedef HRESULT (WINAPI *configure_function)(HINTERACTIONCONTEXT, UINT32, const 
 typedef HRESULT (WINAPI *read_configuration_function)(HINTERACTIONCONTEXT, UINT32, INTERACTION_CONTEXT_CONFIGURATION *);
 typedef HRESULT (WINAPI *property_function)(HINTERACTIONCONTEXT, INTERACTION_CONTEXT_PROPERTY, UINT32);
 typedef HRESULT (WINAPI *read_property_function)(HINTERACTIONCONTEXT, INTERACTION_CONTEXT_PROPERTY, UINT32 *);
+typedef HRESULT (WINAPI *wheel_function)(HINTERACTIONCONTEXT, MOUSE_WHEEL_PARAMETER, float);
+typedef HRESULT (WINAPI *pointer_function)(HINTERACTIONCONTEXT, UINT32);
 typedef HRESULT (WINAPI *frames_function)(HINTERACTIONCONTEXT, UINT32, UINT32, const POINTER_INFO *);
 
 static INTERACTION_CONTEXT_OUTPUT seen[16];
@@ -56,15 +58,19 @@ int raven_entry(void)
 	read_configuration_function read_configuration = (read_configuration_function)GetProcAddress(library, "GetInteractionConfigurationInteractionContext");
 	property_function set_property = (property_function)GetProcAddress(library, "SetPropertyInteractionContext");
 	read_property_function get_property = (read_property_function)GetProcAddress(library, "GetPropertyInteractionContext");
+	pointer_function add_pointer = (pointer_function)GetProcAddress(library, "AddPointerInteractionContext");
+	pointer_function remove_pointer = (pointer_function)GetProcAddress(library, "RemovePointerInteractionContext");
 	frames = (frames_function)GetProcAddress(library, "ProcessPointerFramesInteractionContext");
-	if (!create || !destroy || !listen || !configure || !read_configuration || !set_property || !get_property || !frames)
+	if (!create || !destroy || !listen || !configure || !read_configuration || !set_property || !get_property || !add_pointer || !remove_pointer || !frames)
 		return 2;
 	HINTERACTIONCONTEXT context = NULL;
 	if (create(&context) != S_OK || !context || create(NULL) != E_POINTER)
 		return 3;
 	if (listen(context, on_output, &count) != S_OK)
 		return 4;
-	// Nothing is configured at first, so a click is nothing.
+	// Nothing is configured at first, so a click is nothing, even from a pointer added.
+	if (add_pointer(context, 1) != S_OK)
+		return 19;
 	INTERACTION_CONTEXT_CONFIGURATION configuration[2] = {{INTERACTION_ID_TAP, 0xff}, {INTERACTION_ID_MANIPULATION, 0xff}};
 	if (read_configuration(context, 2, configuration) != S_OK || configuration[0].enable || configuration[1].enable)
 		return 5;
@@ -72,8 +78,9 @@ int raven_entry(void)
 	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 100, 100);
 	if (count)
 		return 6;
-	UINT32 units = 7;
-	if (get_property(context, INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS, &units) != S_OK || units != 0)
+	UINT32 units = 7, filter = 7;
+	if (get_property(context, INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS, &units) != S_OK || units != 0 ||
+		get_property(context, INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS, &filter) != S_OK || filter != 1)
 		return 7;
 	const INTERACTION_CONTEXT_CONFIGURATION wanted[] = {{INTERACTION_ID_TAP, INTERACTION_CONFIGURATION_FLAG_TAP},
 		{INTERACTION_ID_SECONDARY_TAP, INTERACTION_CONFIGURATION_FLAG_SECONDARY_TAP},
@@ -82,6 +89,13 @@ int raven_entry(void)
 	if (configure(context, ARRAYSIZE(wanted), wanted) != S_OK || read_configuration(context, 1, configuration) != S_OK ||
 		configuration[0].enable != INTERACTION_CONFIGURATION_FLAG_TAP)
 		return 8;
+	// Pointers are filtered by default: one removed is not looked at.
+	if (remove_pointer(context, 1) != S_OK)
+		return 18;
+	send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 100, 100);
+	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 100, 100);
+	if (count || add_pointer(context, 1) != S_OK)
+		return 20;
 	// A tap, in HIMETRIC as the context measures by default.
 	send(context, PRESS | POINTER_FLAG_FIRSTBUTTON, POINTER_CHANGE_FIRSTBUTTON_DOWN, 100, 100);
 	send(context, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_CHANGE_FIRSTBUTTON_UP, 101, 100);
@@ -123,6 +137,20 @@ int raven_entry(void)
 	}
 	if (count != 2 || seen[0].arguments.tap.count != 1 || seen[1].arguments.tap.count != 2)
 		return 16;
+	// A notch of the wheel down scrolls one line of the size asked for, in a manipulation that begins and ends at once.
+	wheel_function wheel = (wheel_function)GetProcAddress(library, "SetMouseWheelParameterInteractionContext");
+	if (!wheel || wheel(context, MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_Y, 30.0f) != S_OK)
+		return 21;
+	count = 0;
+	POINTER_INFO notch = {0};
+	notch.pointerType = PT_MOUSE;
+	notch.pointerId = 1;
+	notch.pointerFlags = POINTER_FLAG_WHEEL | POINTER_FLAG_INRANGE;
+	notch.InputData = -WHEEL_DELTA;
+	frames(context, 1, 1, &notch);
+	if (count != 1 || seen[0].interactionFlags != (INTERACTION_FLAG_BEGIN | INTERACTION_FLAG_END) ||
+		seen[0].arguments.manipulation.delta.translationY != -30.0f || seen[0].arguments.manipulation.delta.translationX != 0.0f)
+		return 22;
 	if (destroy(context) != S_OK)
 		return 17;
 	return 0;
