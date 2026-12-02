@@ -82,7 +82,7 @@ static int activated, sized, keys, characters, presses, visible, closed, dispatc
 static struct point pressed_at;
 static BYTE left_pressed;
 static FLOAT width_seen;
-static int bounds_changes, consolidations, layouts;
+static int bounds_changes, consolidations, layouts, backs;
 
 static void fail(int code)
 {
@@ -108,7 +108,7 @@ static object *statics(const WCHAR *name, const GUID *iid)
 
 /* A delegate: Invoke is its fourth method, after IUnknown's. Each one knows which event it was given to. */
 enum { ON_VIEW_ACTIVATED, ON_SIZE, ON_KEY, ON_CHARACTER, ON_PRESS, ON_VISIBILITY, ON_CLOSED, ON_DISPATCHED, ON_DATA_CHANGED, ON_BOUNDS,
-	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR };
+	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR, ON_BACK };
 /* The key messages the dispatcher's AcceleratorKeyActivated saw, each before the window's own event: (event type, key) in order. */
 static UINT32 accelerated[4][2];
 static int accelerations, early_accelerations;
@@ -233,6 +233,11 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 	case ON_LAYOUT:
 		++layouts;
 		break;
+	case ON_BACK:
+		/* BackRequestedEventArgs.Handled, set as an app that navigates back sets it. */
+		METHOD(arguments, 7, HRESULT (WINAPI *)(object *, BYTE))(arguments, 1);
+		++backs;
+		break;
 	}
 	return S_OK;
 }
@@ -251,7 +256,7 @@ static struct delegate on_view_activated = {delegate_table, 1, ON_VIEW_ACTIVATED
 	on_visibility = {delegate_table, 1, ON_VISIBILITY}, on_closed = {delegate_table, 1, ON_CLOSED}, on_data_changed = {delegate_table, 1, ON_DATA_CHANGED},
 	on_dispatched = {dispatched_table, 1, ON_DISPATCHED}, on_bounds = {delegate_table, 1, ON_BOUNDS},
 	on_consolidated = {delegate_table, 1, ON_CONSOLIDATED}, on_layout = {delegate_table, 1, ON_LAYOUT},
-	on_accelerator = {delegate_table, 1, ON_ACCELERATOR};
+	on_accelerator = {delegate_table, 1, ON_ACCELERATOR}, on_back = {delegate_table, 1, ON_BACK};
 
 /* A boxed Windows.UI.Color, IReference<Color>, which the title bar keeps. */
 struct color {
@@ -578,9 +583,29 @@ static HRESULT WINAPI view_run(object *self)
 		METHOD(navigation_v2, 6, number_method)(navigation_v2, &back_button) != S_OK || back_button != 1 ||
 		METHOD(navigation_v2, 7, HRESULT (WINAPI *)(object *, INT32))(navigation_v2, 0) != S_OK ||
 		METHOD(navigation_v2, 6, number_method)(navigation_v2, &back_button) != S_OK || back_button != 0 ||
-		METHOD(navigation, 6, event_method)(navigation, (object *)&on_layout, &back_token) != S_OK || !back_token ||
-		METHOD(navigation, 7, HRESULT (WINAPI *)(object *, INT64))(navigation, back_token) != S_OK)
+		METHOD(navigation, 6, event_method)(navigation, (object *)&on_back, &back_token) != S_OK || !back_token)
 		fail(57);
+	else {
+		/* Backspace alone is the window's key; typed with the Windows key held it raises BackRequested, as on a desktop. */
+		INPUT typed[4] = {{INPUT_KEYBOARD}, {INPUT_KEYBOARD}, {INPUT_KEYBOARD}, {INPUT_KEYBOARD}};
+		typed[0].ki.wVk = typed[1].ki.wVk = VK_BACK;
+		typed[1].ki.dwFlags = KEYEVENTF_KEYUP;
+		SetFocus(handle);
+		if (SendInput(2, typed, sizeof(INPUT)) != 2)
+			fail(100);
+		frames(dispatcher, 2);
+		if (backs)
+			fail(101);
+		typed[0].ki.wVk = typed[3].ki.wVk = VK_LWIN;
+		typed[1].ki.wVk = typed[2].ki.wVk = VK_BACK;
+		typed[1].ki.dwFlags = 0;
+		typed[2].ki.dwFlags = typed[3].ki.dwFlags = KEYEVENTF_KEYUP;
+		if (SendInput(4, typed, sizeof(INPUT)) != 4)
+			fail(100);
+		frames(dispatcher, 3);
+		if (backs != 1 || METHOD(navigation, 7, HRESULT (WINAPI *)(object *, INT64))(navigation, back_token) != S_OK)
+			fail(102);
+	}
 	for (object **held = (object *[]){navigation_v2, again, navigation, navigation_class}, **end = held + 4; held < end; ++held)
 		if (*held)
 			METHOD(*held, 2, release_method)(*held);
