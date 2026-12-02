@@ -98,6 +98,7 @@
         "native/guest/raven-d2d1/shader_run.c",
         "native/guest/raven-d2d1/shader_run.h",
         "native/guest/raven-d3d10/d3d10_1.c",
+        "native/guest/raven-d3d11/d3d11.c",
         "native/guest/raven-d3dcompiler/d3dcompiler.c",
         "native/guest/raven-d3dcompiler/ravenhost32.def",
         "native/guest/raven-d3dcompiler/ravenhost64.def",

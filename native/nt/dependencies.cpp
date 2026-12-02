@@ -18,6 +18,8 @@ std::optional<std::filesystem::path> graphics_component(std::string_view name, b
 		file = "raven-dwrite.dll";
 	else if (name == "d2d1.dll")
 		file = "raven-d2d1.dll";
+	else if (name == "d3d11.dll")
+		file = "raven-d3d11.dll";
 	else if (is_64 && name == "uianimation.dll")
 		file = "raven-uianimation.dll";
 	else
@@ -32,7 +34,10 @@ std::optional<std::filesystem::path> configured_d3d_library(std::string_view nam
 {
 	static constexpr std::string_view libraries[]{"dxgi.dll", "d3d11.dll", "d3d10core.dll", "d3d10_1.dll",
 		"d3d9.dll", "d3d8.dll", "d3d12.dll", "d3d12core.dll"};
-	if (std::find(std::begin(libraries), std::end(libraries), name) == std::end(libraries))
+	// Raven's d3d11.dll loads the d3d11.dll it is given by another name.
+	if (name == "d3d11-backend.dll")
+		name = "d3d11.dll";
+	else if (std::find(std::begin(libraries), std::end(libraries), name) == std::end(libraries))
 		return std::nullopt;
 	if (const char *directories = std::getenv("RAVEN_D3D_DIRECTORY"))
 		for (std::string_view rest = directories; !rest.empty();) {
