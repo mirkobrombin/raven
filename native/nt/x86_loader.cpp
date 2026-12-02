@@ -198,7 +198,7 @@ PEModule *NativeX86Loader::bring(const std::string &requested)
 			continue;
 		}
 		try {
-			modules.resolve_import(symbol);
+			modules.resolve(symbol);
 		} catch (const std::runtime_error &) {
 			record_missing(symbol);
 		}

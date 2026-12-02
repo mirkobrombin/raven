@@ -2634,7 +2634,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			traps.emplace(api_trap_address(*modules.all().at("vulkan-1.dll"), "vulkan-1.dll", symbol.names.at(0), symbol.address),
 				symbol.names.at(0));
 #endif
-	const auto import_probes = add_import_probes(modules, false);
 	alias_api_sets(modules);
 	modules.bind_imports();
 	auto order = initialization_order(modules, entry);
@@ -2667,8 +2666,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			api_traps.emplace_hint(api_traps.end(), address, NativeProcess::ApiTrap{0, offset + 1 < bytes->size() && (*bytes)[offset + 1] == 0xc3});
 		}
 	}
-	for (const auto &[address, name] : import_probes)
-		api_traps.emplace(address, NativeProcess::ApiTrap{0, false});
 	// Stubs of exports forwarded to a component keep their breakpoint; trapping them lets callers that read the export table directly
 	// reach the component's implementation with their own stack frame intact.
 	std::unordered_map<uint64_t, uint64_t> forwarded_traps;
@@ -2905,7 +2902,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				}
 			const auto found = traps.find(result.value);
 			if (!service_name && found == traps.end()) {
-				trace_import_probe(import_probes, modules, process, result.value, false);
 				// A breakpoint that is no API: where it sits and who reached it.
 				if (std::getenv("RAVEN_TRACE_STACK") && kernel_ptr && kernel_ptr->describe_stack) {
 					std::cerr << "raven: breakpoint at " << std::hex << result.value << std::dec;
@@ -4473,7 +4469,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						entry_contexts.emplace(&dependency, context);
 					for (;;) {
 						try {
-							modules.resolve_import(symbol);
+							modules.resolve(symbol);
 							break;
 						} catch (const std::runtime_error &error) {
 							const std::string_view message = error.what();
