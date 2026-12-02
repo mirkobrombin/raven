@@ -71,6 +71,55 @@ static void *__stdcall avl_allocate(void *table, ULONG size) { return HeapAlloc(
 static void __stdcall avl_release(void *table, void *block) { HeapFree(GetProcessHeap(), 0, block); }
 static void *native(const char *name) { return (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name); }
 
+/* The splay generic tables, as composition components keep their objects in them: elements once each, in key order or by index. */
+static int splay_tables(void)
+{
+	void (WINAPI *initialize)(avl_table_shape *, void *, void *, void *, void *) = native("RtlInitializeGenericTable");
+	void *(WINAPI *insert)(avl_table_shape *, void *, ULONG, BOOLEAN *) = native("RtlInsertElementGenericTable");
+	void *(WINAPI *lookup)(avl_table_shape *, void *) = native("RtlLookupElementGenericTable");
+	BOOLEAN (WINAPI *remove)(avl_table_shape *, void *) = native("RtlDeleteElementGenericTable");
+	void *(WINAPI *walk)(avl_table_shape *, void **) = native("RtlEnumerateGenericTableWithoutSplaying");
+	void *(WINAPI *element)(avl_table_shape *, ULONG) = native("RtlGetElementGenericTable");
+	ULONG (WINAPI *count)(avl_table_shape *) = native("RtlNumberGenericTableElements");
+	if (!initialize || !insert || !lookup || !remove || !walk || !element || !count)
+		return 290;
+	avl_table_shape table;
+	initialize(&table, avl_compare, avl_allocate, avl_release, NULL);
+	BOOLEAN created = FALSE;
+	for (int value = 1; value <= 9; ++value) {
+		int key = value * 7 % 10;
+		if (!insert(&table, &key, sizeof key, &created) || !created)
+			return 291;
+	}
+	int again = 7;
+	if (*(int *)insert(&table, &again, sizeof again, &created) != 7 || created || count(&table) != 9)
+		return 292;
+	int wanted = 3;
+	if (!lookup(&table, &wanted) || *(int *)lookup(&table, &wanted) != 3 || !remove(&table, &wanted) || lookup(&table, &wanted) || remove(&table, &wanted))
+		return 293;
+	if (count(&table) != 8)
+		return 294;
+	void *restart = NULL;
+	int previous = 0, seen = 0;
+	for (int *entry = walk(&table, &restart); entry; entry = walk(&table, &restart), ++seen)
+		if (*entry <= previous)
+			return 295;
+		else
+			previous = *entry;
+	if (seen != 8)
+		return 295;
+	int mask = 0;
+	for (ULONG index = 0; index < 8; ++index) {
+		int *entry = element(&table, index);
+		if (!entry || (mask & (1 << *entry)))
+			return 296;
+		mask |= 1 << *entry;
+	}
+	if (element(&table, 8) || mask != 0x3f6)
+		return 297;
+	return 0;
+}
+
 static int click_to_run_natives(HKEY key)
 {
 	BYTE details[512];
@@ -828,5 +877,5 @@ int raven_entry(void)
 	if (!alt_tab_info || !alt_tab_info_ansi || !desktop_window || alt_tab_info(desktop_window(), -1, &switching, NULL, 0) ||
 		alt_tab_info_ansi(NULL, -1, &switching, NULL, 0))
 		return 289;
-	return 0;
+	return splay_tables();
 }
