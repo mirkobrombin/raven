@@ -2318,7 +2318,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					nt_names.push_back(rtl_names.emplace_back(name));
 	}
 	// Natives that the shared API registry implements.
-	for (const auto name : {"wcslen", "wcsncmp", "_wcsicmp", "iswspace", "strcpy_s", "ApiSetQueryApiSetPresence", "NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
+	for (const auto name : {"wcslen", "wcsncmp", "_wcsicmp", "iswspace", "strcpy_s", "NtQueryWnfStateData", "NtUpdateWnfStateData", "RtlSubscribeWnfStateChangeNotification",
+		"RtlUnsubscribeWnfStateChangeNotification", "ApiSetQueryApiSetPresence", "NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
 		"NtWriteFile", "NtQueryDirectoryFile", "ZwQueryDirectoryFile", "RtlNtStatusToDosError", "NtQueryObject", "NtMapViewOfSection", "NtUnmapViewOfSection",
 		"NtPowerInformation", "ZwPowerInformation",
 		"NtCreateIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",

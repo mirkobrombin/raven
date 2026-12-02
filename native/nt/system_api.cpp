@@ -416,6 +416,75 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint8_t>(call[1], apiset_implemented(std::string(name.begin(), name.end())));
 		call.ret(0);
 	});
+	// The Windows Notification Facility within the process: no other process publishes here, so a state reads as empty until the
+	// process publishes it, and each publication takes the next change stamp. Subscriptions are kept and given back; no publication is
+	// delivered to them yet.
+	struct WnfStates {
+		std::mutex lock;
+		std::map<uint64_t, std::pair<std::vector<uint8_t>, uint32_t>> states;
+		std::set<uint64_t> subscriptions;
+		uint64_t next_subscription = 0x5700;
+	};
+	static WnfStates wnf;
+	registry.add("NtQueryWnfStateData", 6, [](ApiCall &call) {
+		if (!call[0] || !call[3] || !call[5]) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const uint64_t name = call.load<uint64_t>(call[0]);
+		std::vector<uint8_t> data;
+		uint32_t stamp = 0;
+		{
+			std::lock_guard guard(wnf.lock);
+			if (const auto found = wnf.states.find(name); found != wnf.states.end())
+				std::tie(data, stamp) = found->second;
+		}
+		const uint32_t room = call.load<uint32_t>(call[5]);
+		call.store<uint32_t>(call[3], stamp);
+		call.store<uint32_t>(call[5], uint32_t(data.size()));
+		if (data.size() > room) {
+			call.ret(0xc0000023U);
+			return;
+		}
+		if (!data.empty())
+			call.write(call[4], data);
+		call.ret(0);
+	});
+	// A publication that names the change stamp it expects fails, keeping the data, when another publication came first.
+	registry.add("NtUpdateWnfStateData", 7, [](ApiCall &call) {
+		if (!call[0] || (call.u32(2) && !call[1]) || call.u32(2) > 4096) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const uint64_t name = call.load<uint64_t>(call[0]);
+		const auto data = call.u32(2) ? call.read(call[1], call.u32(2)) : std::vector<uint8_t>();
+		std::lock_guard guard(wnf.lock);
+		auto &state = wnf.states[name];
+		if (call.u32(6) && state.second != call.u32(5)) {
+			call.ret(0xc0000001U);
+			return;
+		}
+		state.first = data;
+		++state.second;
+		call.ret(0);
+	});
+	// The state name is passed by value: two words on the 32-bit stack, so what follows it starts one word later there.
+	registry.add("RtlSubscribeWnfStateChangeNotification", 8, [](ApiCall &call) {
+		const size_t callback = call.pointer_width() == 8 ? 3 : 4;
+		if (!call[0] || !call[callback]) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		std::lock_guard guard(wnf.lock);
+		const uint64_t token = wnf.next_subscription += 0x10;
+		wnf.subscriptions.insert(token);
+		call.store_pointer(call[0], token);
+		call.ret(0);
+	});
+	registry.add("RtlUnsubscribeWnfStateChangeNotification", 1, [](ApiCall &call) {
+		std::lock_guard guard(wnf.lock);
+		call.ret(wnf.subscriptions.erase(call[0]) ? 0 : 0xc000000dU);
+	});
 	// Feature staging: no feature changes state here, so each answers its default, usage goes nowhere and a subscription is a token
 	// that is never called.
 	registry.add("GetFeatureEnabledState", 2, [](ApiCall &call) { call.ret(0); });
