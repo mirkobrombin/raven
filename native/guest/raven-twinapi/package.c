@@ -6,6 +6,8 @@
  *
  * - Windows.ApplicationModel.Package.Current: the package of the running process, with its PackageId as kernel32's
  *   GetCurrentPackageId reports it and its installed folder; a process that runs from no package gets NO_PACKAGE, as on Windows.
+ * - Windows.ApplicationModel.PackageCatalog: the catalog of the user's packages, or of the current package's for a packaged process,
+ *   whose events keep their handlers; packages are installed by another process here, which raises none of them.
  * - Windows.Storage.ApplicationData.Current: the package's LocalState, RoamingState, TempState and LocalCache folders under
  *   %LOCALAPPDATA%\Packages\<family name>, made when first asked for. DataChanged is raised by SignalDataChanged; nothing roams.
  * - Its LocalSettings and RoamingSettings, which settings.c keeps; nothing roams.
@@ -27,6 +29,8 @@
 
 static const IID iid_package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4, 0x96, 0x24, 0xde, 0xb7, 0x2f, 0x2d}};
 static const IID iid_package = {0x163c792f, 0xbd75, 0x413c, {0xbf, 0x23, 0xb1, 0xfe, 0x7b, 0x95, 0xd8, 0x25}};
+static const IID iid_catalog = {0x230a3751, 0x9de3, 0x4445, {0xbe, 0x74, 0x91, 0xfb, 0x32, 0x5a, 0xbe, 0xfe}};
+static const IID iid_catalog_statics = {0xa18c9696, 0xe65b, 0x4634, {0xba, 0x21, 0x5e, 0x63, 0xeb, 0x72, 0x44, 0xa7}};
 static const IID iid_package_id = {0x1adb665e, 0x37c7, 0x4790, {0x99, 0x80, 0xdd, 0x7a, 0xe7, 0x4e, 0x8b, 0xb2}};
 static const IID iid_data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const IID iid_data = {0xc3da6fb7, 0xb744, 0x4b45, {0xb0, 0xb8, 0x22, 0x3a, 0x09, 0x38, 0xd0, 0xdc}};
@@ -161,6 +165,73 @@ TABLE(package_statics_table, 1, INSPECTABLE, (const void *)package_current);
 static const struct face_iid package_factory_iids[] = {{&iid_factory, 0}, {&iid_package_statics, 1}, {NULL, 0}};
 static const struct kind package_factory_kind = {"Package", L"Windows.ApplicationModel.Package", package_factory_iids, NULL};
 struct object package_class = {{package_factory_table.slots, package_statics_table.slots}, &package_factory_kind, 1};
+
+/* Windows.ApplicationModel.PackageCatalog: PackageStaging, PackageInstalling, PackageUpdating, PackageUninstalling and
+ * PackageStatusChanged, in the order of IPackageCatalog. */
+struct catalog {
+	struct object base;
+	struct handlers events[5];
+};
+
+static struct handlers *catalog_event(void *iface, int event) { return &((struct catalog *)owner(iface))->events[event]; }
+
+#define CATALOG_EVENT(index) \
+	static HRESULT WINAPI catalog_add_##index(void *iface, void *handler, INT64 *token) \
+	{ \
+		return handlers_add(catalog_event(iface, index), handler, token); \
+	} \
+	static HRESULT WINAPI catalog_remove_##index(void *iface, INT64 token) { return handlers_remove(catalog_event(iface, index), token); }
+CATALOG_EVENT(0)
+CATALOG_EVENT(1)
+CATALOG_EVENT(2)
+CATALOG_EVENT(3)
+CATALOG_EVENT(4)
+#define CATALOG_SLOTS(index) (const void *)catalog_add_##index, (const void *)catalog_remove_##index
+
+static void destroy_catalog(struct object *base)
+{
+	for (int event = 0; event < 5; ++event)
+		handlers_clear(&((struct catalog *)base)->events[event]);
+}
+
+TABLE(catalog_table, 0, INSPECTABLE, CATALOG_SLOTS(0), CATALOG_SLOTS(1), CATALOG_SLOTS(2), CATALOG_SLOTS(3), CATALOG_SLOTS(4));
+static const struct face_iid catalog_iids[] = {{&iid_catalog, 0}, {NULL, 0}};
+static const struct kind catalog_kind = {"PackageCatalog", L"Windows.ApplicationModel.PackageCatalog", catalog_iids, destroy_catalog};
+
+static HRESULT open_catalog(void **out)
+{
+	static const void *const *const tables[] = {catalog_table.slots};
+	struct catalog *catalog = make(sizeof *catalog, &catalog_kind, tables, 1);
+	if (!catalog)
+		return E_OUTOFMEMORY;
+	*out = face_of(&catalog->base, 0);
+	return S_OK;
+}
+
+/* PackageCatalog.OpenForCurrentPackage, for a process that runs from a package, and OpenForCurrentUser, for any. */
+static HRESULT WINAPI catalog_for_package(void *iface, void **out)
+{
+	WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = package_name(GetCurrentPackageFamilyName, family, ARRAYSIZE(family));
+	return FAILED(result) ? result : open_catalog(out);
+}
+
+static HRESULT WINAPI catalog_for_user(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return open_catalog(out);
+}
+
+TABLE(catalog_factory_table, 0, FACTORY);
+TABLE(catalog_statics_table, 1, INSPECTABLE, (const void *)catalog_for_package, (const void *)catalog_for_user);
+static const struct face_iid catalog_factory_iids[] = {{&iid_factory, 0}, {&iid_catalog_statics, 1}, {NULL, 0}};
+static const struct kind catalog_factory_kind = {"PackageCatalog", L"Windows.ApplicationModel.PackageCatalog", catalog_factory_iids, NULL};
+struct object package_catalog_class = {{catalog_factory_table.slots, catalog_statics_table.slots}, &catalog_factory_kind, 1};
 
 /* Windows.Storage.ApplicationData of the package. */
 static struct handlers data_changed;

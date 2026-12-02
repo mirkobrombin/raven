@@ -1065,7 +1065,7 @@ static struct object api_information = {{api_factory_table.slots, api_statics_ta
 static struct object *const classes[] = {&language_factory, &app_languages_factory, &globalization_preferences, &retail_info, &shared_mode, &analytics_info, &network_information,
 	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &api_information,
 	&core_window_class, &core_cursor_class, &display_information_class, &navigation_manager_class,
-	&package_class, &application_data_class, &property_value_class, &property_set_class, &composite_value_class,
+	&package_class, &package_catalog_class, &application_data_class, &property_value_class, &property_set_class, &composite_value_class,
 	&storage_file_class, &storage_folder_class, &file_io_class, &buffer_class, &memory_stream_class, &data_reader_class,
 	&data_writer_class, &random_access_stream_class, &stream_reference_class, &known_folders_class,
 	&open_picker_class, &save_picker_class, &folder_picker_class, &launcher_class, &launcher_options_class, &clipboard_class,

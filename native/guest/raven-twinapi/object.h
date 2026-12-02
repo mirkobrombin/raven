@@ -132,7 +132,7 @@ BOOL application_view_message(HWND window, UINT message, WPARAM wparam, LPARAM l
 HRESULT application_title_bar(void **out);
 extern struct object core_window_class, core_cursor_class, display_information_class, navigation_manager_class;
 /* The package of the app and its data, from package.c. */
-extern struct object package_class, application_data_class;
+extern struct object package_class, package_catalog_class, application_data_class;
 /* Files and folders, from storage.c: the StorageFolder of a path that exists, through its IStorageFolder, and the classes. */
 HRESULT make_folder(const WCHAR *path, void **out);
 /* A storage file for the path of a file, and IVectorView<StorageFile> of those of several. */
