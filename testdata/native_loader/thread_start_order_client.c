@@ -29,8 +29,10 @@ int raven_entry(void)
 		if (WaitForSingleObject(thread, 10000) != WAIT_OBJECT_0)
 			return 2;
 		CloseHandle(thread);
-		if (seen != 1)
+		if (seen == -1)
 			return 3;
+		if (seen != 1)
+			return 4;
 	}
 	return 0;
 }
