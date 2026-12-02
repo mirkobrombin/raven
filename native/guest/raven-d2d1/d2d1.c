@@ -7977,17 +7977,26 @@ static HRESULT make_device(IUnknown *factory, IUnknown *dxgi, ID2D1Device **out)
 struct factory {
 	void **vtbl;
 	void **multithread;
+	void **private_face;
 	LONG refs;
 	D2D1_FACTORY_TYPE type;
 	CRITICAL_SECTION lock;
+	BOOL private_flag;
 };
 
-static void **factory_table, **multithread_table;
+static void **factory_table, **multithread_table, **private_table;
 
 static struct factory *factory_of(void *iface)
 {
-	return *(void ***)iface == multithread_table ? CONTAINER(iface, struct factory, multithread) : iface;
+	if (*(void ***)iface == multithread_table)
+		return CONTAINER(iface, struct factory, multithread);
+	return *(void ***)iface == private_table ? CONTAINER(iface, struct factory, private_face) : iface;
 }
+
+/* An interface of the factory that Windows does not document, which the compositor of the Windows App SDK asks for: it gives a flag
+ * through the fourth method and does not look at the result. The flag is kept, and draws nothing differently here; the methods before
+ * it say so when called. The interface has at least those four. */
+static const GUID IID_factory_private = {0x6f72c0a2, 0x6db7, 0x46e9, {0x9b, 0x62, 0xb5, 0x8a, 0x23, 0xf4, 0x92, 0x8b}};
 
 static const GUID *const factory_iids[] = {&IID_ID2D1Factory, &IID_ID2D1Factory1, &IID_ID2D1Factory2, &IID_ID2D1Factory3, &IID_ID2D1Factory4,
 	&IID_ID2D1Factory5, &IID_ID2D1Factory6, &IID_ID2D1Factory7};
@@ -8000,6 +8009,8 @@ static HRESULT STDMETHODCALLTYPE factory_QueryInterface(void *iface, REFIID riid
 		found = self;
 	else if (same_guid(riid, &IID_ID2D1Multithread))
 		found = &self->multithread;
+	else if (same_guid(riid, &IID_factory_private))
+		found = &self->private_face;
 	if (!found) {
 		*out = NULL;
 		return no_interface(riid);
@@ -8315,6 +8326,19 @@ static BOOL STDMETHODCALLTYPE multithread_GetMultithreadProtected(void *iface) {
 static void STDMETHODCALLTYPE multithread_Enter(void *iface) { EnterCriticalSection(&factory_of(iface)->lock); }
 static void STDMETHODCALLTYPE multithread_Leave(void *iface) { LeaveCriticalSection(&factory_of(iface)->lock); }
 
+static HRESULT STDMETHODCALLTYPE private_method3(void *iface) { return unimplemented("factory private interface", "method 3"); }
+static HRESULT STDMETHODCALLTYPE private_method4(void *iface) { return unimplemented("factory private interface", "method 4"); }
+static HRESULT STDMETHODCALLTYPE private_method5(void *iface) { return unimplemented("factory private interface", "method 5"); }
+
+static HRESULT STDMETHODCALLTYPE private_SetFlag(void *iface, BOOL flag)
+{
+	struct factory *self = factory_of(iface);
+	EnterCriticalSection(&self->lock);
+	self->private_flag = flag;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
 /* ---- the method tables ---- */
 static void set_target(void **table)
 {
@@ -8531,6 +8555,9 @@ static void build_tables(void)
 	multithread_table[ID2D1Multithread_GetMultithreadProtected_slot] = (void *)multithread_GetMultithreadProtected;
 	multithread_table[ID2D1Multithread_Enter_slot] = (void *)multithread_Enter;
 	multithread_table[ID2D1Multithread_Leave_slot] = (void *)multithread_Leave;
+	static void *const private_methods[] = {(void *)factory_QueryInterface, (void *)factory_AddRef, (void *)factory_Release,
+		(void *)private_method3, (void *)private_method4, (void *)private_method5, (void *)private_SetFlag};
+	private_table = make_table(private_methods, ARRAYSIZE(private_methods));
 }
 
 /* ---- the exports ---- */
@@ -8554,6 +8581,7 @@ HRESULT WINAPI D2D1CreateFactory(D2D1_FACTORY_TYPE type, REFIID riid, const D2D1
 		return E_OUTOFMEMORY;
 	factory->vtbl = factory_table;
 	factory->multithread = multithread_table;
+	factory->private_face = private_table;
 	factory->refs = 1;
 	factory->type = type;
 	InitializeCriticalSection(&factory->lock);
