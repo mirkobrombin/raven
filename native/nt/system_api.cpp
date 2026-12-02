@@ -416,6 +416,30 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint8_t>(call[1], apiset_implemented(std::string(name.begin(), name.end())));
 		call.ret(0);
 	});
+	// Feature staging: no feature changes state here, so each answers its default, usage goes nowhere and a subscription is a token
+	// that is never called.
+	registry.add("GetFeatureEnabledState", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("GetFeatureVariant", 4, [](ApiCall &call) {
+		if (call[2])
+			call.store<uint32_t>(call[2], 0);
+		if (call[3])
+			call.store<uint32_t>(call[3], 0);
+		call.ret(0);
+	});
+	registry.add("RecordFeatureUsage", 4, [](ApiCall &call) { call.ret(0); });
+	registry.add("RecordFeatureError", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("SubscribeFeatureStateChangeNotification", 3, [](ApiCall &call) {
+		static std::atomic<uint32_t> tokens{0};
+		if (call[0]) {
+			const uint64_t token = 0x5100 + 4 * ++tokens;
+			if (call.pointer_width() == 8)
+				call.store<uint64_t>(call[0], token);
+			else
+				call.store<uint32_t>(call[0], uint32_t(token));
+		}
+		call.ret(0);
+	});
+	registry.add("UnsubscribeFeatureStateChangeNotification", 1, [](ApiCall &call) { call.ret(0); });
 	registry.add("GetSystemTimeAsFileTime", 1, [](ApiCall &call) { call.store<uint64_t>(call[0], now_ticks()); });
 	registry.add("GetSystemTimePreciseAsFileTime", 1, [](ApiCall &call) { call.store<uint64_t>(call[0], now_ticks()); });
 	registry.add("GetSystemTime", 1, [](ApiCall &call) { call.write(call[0], system_time(now_ticks())); });
