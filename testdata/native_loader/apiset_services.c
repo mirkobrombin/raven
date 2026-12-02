@@ -129,9 +129,16 @@ int raven_entry(void)
 	HWND (WINAPI *create_window)(DWORD, const WCHAR *, const WCHAR *, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, void *) =
 		(void *)GetProcAddress(user, "CreateWindowExW");
 	BOOL (WINAPI *destroy_window)(HWND) = (void *)GetProcAddress(user, "DestroyWindow");
-	HWND message_window = create_window ? create_window(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL) : NULL;
-	if (!wake_kind || !message_window || wake_kind(message_window) != 2 || wake_kind(NULL) || GetLastError() != ERROR_INVALID_WINDOW_HANDLE)
+	ATOM (WINAPI *register_class)(const WNDCLASSW *) = (void *)GetProcAddress(user, "RegisterClassW");
+	WNDCLASSW wake_class = {0};
+	wake_class.lpfnWndProc = (WNDPROC)GetProcAddress(user, "DefWindowProcW");
+	wake_class.lpszClassName = L"RavenWakeWindow";
+	HWND message_window = create_window && register_class && register_class(&wake_class) ?
+		create_window(0, L"RavenWakeWindow", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL) : NULL;
+	if (!wake_kind || !message_window || wake_kind(message_window) != 2)
 		return 23;
+	if (wake_kind(NULL) || GetLastError() != ERROR_INVALID_WINDOW_HANDLE)
+		return 24;
 	destroy_window(message_window);
 	return 0;
 }
