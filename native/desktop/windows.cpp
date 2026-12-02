@@ -29,8 +29,6 @@
 
 namespace raven {
 
-namespace {
-
 // A key's state as Windows keeps it: SHIFT, CONTROL and MENU also have a left and a right key, told apart by the scan code of right
 // SHIFT and the extended bit of the right CONTROL and ALT, and the shared key is down while either side is.
 void record_key(std::array<uint8_t,256> &state,uint32_t code,uint64_t lparam,bool down)
@@ -41,8 +39,6 @@ void record_key(std::array<uint8_t,256> &state,uint32_t code,uint64_t lparam,boo
 	const uint32_t left_key=0xa0+(code-0x10)*2;
 	set(left_key+(right ? 1 : 0),down);
 	set(code,(state[left_key] & 0x80) || (state[left_key+1] & 0x80));
-}
-
 }
 
 static uint64_t read(std::span<const uint8_t> bytes,size_t at,size_t width);

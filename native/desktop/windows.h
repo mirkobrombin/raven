@@ -21,6 +21,9 @@
 
 namespace raven {
 
+// A key's state as Windows keeps it, SHIFT, CONTROL and MENU with their left and right keys (windows.cpp).
+void record_key(std::array<uint8_t,256> &state,uint32_t code,uint64_t lparam,bool down);
+
 namespace paint { struct Canvas; }
 
 
@@ -441,6 +444,11 @@ private:
 	void note_arrival(const DesktopEvent &event);
 	void arrival_key(uint32_t code,bool pressed);
 	void deliver_key(const KeyboardKey &key,bool pressed,bool previous);
+	// SendInput: keys and the mouse typed by the program (send_input.cpp).
+	void register_input_api(ApiRegistry &registry);
+	void type_key(uint32_t vk,uint32_t scan,uint32_t flags);
+	void type_mouse(int32_t dx,int32_t dy,uint32_t data,uint32_t flags);
+	void type_pointer(DesktopEventKind kind,uint32_t message,uint64_t wparam);
 	// Set while a host thread takes arriving input in, which leaves the screen as it is (see take_arriving_input).
 	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
