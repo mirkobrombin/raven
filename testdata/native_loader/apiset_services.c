@@ -101,5 +101,15 @@ int raven_entry(void)
 	UINT (WINAPI *system_dpi)(void) = (void *)GetProcAddress(dpi, "GetDpiForSystem");
 	if (!system_dpi || system_dpi() < 96 || (void *)system_dpi != (void *)GetProcAddress(user, "GetDpiForSystem"))
 		return 18;
+	// A power setting subscription with a callback is taken and given back through the power setting contract.
+	HMODULE power = LoadLibraryW(L"api-ms-win-power-setting-l1-1-0.dll");
+	DWORD (WINAPI *subscribe_power)(const GUID *, DWORD, HANDLE, void **) = power ? (void *)GetProcAddress(power, "PowerSettingRegisterNotification") : NULL;
+	DWORD (WINAPI *unsubscribe_power)(void *) = power ? (void *)GetProcAddress(power, "PowerSettingUnregisterNotification") : NULL;
+	static const GUID display_state = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+	struct { void *callback, *context; } recipient = {(void *)feature_state, NULL};
+	void *registration = NULL;
+	if (!subscribe_power || !unsubscribe_power || subscribe_power(&display_state, 2, &recipient, &registration) || !registration ||
+		unsubscribe_power(registration) || subscribe_power(&display_state, 2, &recipient, NULL) != ERROR_INVALID_PARAMETER)
+		return 19;
 	return 0;
 }
