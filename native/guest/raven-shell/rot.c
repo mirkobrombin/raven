@@ -672,3 +672,90 @@ HRESULT raven_make_global_interface_table(REFIID iid, void **out)
 {
 	return git_QueryInterface(&global_table, iid, out);
 }
+
+/* --- Agile references: an interface of an object taken on one thread and resolved on any other. As with the global interface table,
+ * every call reaches its object directly whatever its apartment, so a reference holds the object itself. --- */
+
+typedef struct agile_reference
+{
+	IAgileReference iface;
+	LONG refs;
+	IUnknown *object;
+} agile_reference;
+
+static const IID agile_reference_iid = {0xc03f6a43, 0x65a4, 0x9818, {0x98, 0x7e, 0xe0, 0xb8, 0x10, 0xd2, 0xa6, 0xf2}};
+static const IID agile_object_iid = {0x94ea2b94, 0xe9cc, 0x49e0, {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}};
+static const IID no_marshal_iid = {0xecc8691b, 0xc1db, 0x4dc0, {0x85, 0x5e, 0x65, 0xf6, 0xc5, 0x51, 0xaf, 0x49}};
+
+static HRESULT WINAPI agile_QueryInterface(IAgileReference *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (same_iid(iid, &IID_IUnknown) || same_iid(iid, &agile_reference_iid) || same_iid(iid, &agile_object_iid))
+	{
+		*out = iface;
+		IAgileReference_AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG WINAPI agile_AddRef(IAgileReference *iface)
+{
+	return InterlockedIncrement(&((agile_reference *)iface)->refs);
+}
+
+static ULONG WINAPI agile_Release(IAgileReference *iface)
+{
+	agile_reference *self = (agile_reference *)iface;
+	const ULONG refs = InterlockedDecrement(&self->refs);
+	if (!refs)
+	{
+		IUnknown_Release(self->object);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return refs;
+}
+
+/* Any interface of the object, not only the one the reference was taken for. */
+static HRESULT WINAPI agile_Resolve(IAgileReference *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	return IUnknown_QueryInterface(((agile_reference *)iface)->object, iid, out);
+}
+
+static IAgileReferenceVtbl agile_vtbl = {agile_QueryInterface, agile_AddRef, agile_Release, agile_Resolve};
+
+/* Both options give the same reference here, as nothing is marshalled; an object that refuses marshalling refuses a reference too. */
+HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions options, REFIID iid, IUnknown *object, IAgileReference **out)
+{
+	agile_reference *self;
+	IUnknown *held, *sealed;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if ((options != AGILEREFERENCE_DEFAULT && options != AGILEREFERENCE_DELAYEDMARSHAL) || !object || !iid)
+		return E_INVALIDARG;
+	if (SUCCEEDED(IUnknown_QueryInterface(object, &no_marshal_iid, (void **)&sealed)))
+	{
+		IUnknown_Release(sealed);
+		return CO_E_NOT_SUPPORTED;
+	}
+	result = IUnknown_QueryInterface(object, iid, (void **)&held);
+	if (FAILED(result))
+		return result;
+	self = HeapAlloc(GetProcessHeap(), 0, sizeof *self);
+	if (!self)
+	{
+		IUnknown_Release(held);
+		return E_OUTOFMEMORY;
+	}
+	self->iface.lpVtbl = &agile_vtbl;
+	self->refs = 1;
+	self->object = held;
+	*out = &self->iface;
+	return S_OK;
+}
