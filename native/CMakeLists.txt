@@ -7332,6 +7332,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${dsound_client} ${LOADER_SOURCES}/dsound_client.c -ldsound -lole32 -luser32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/dsound_client.c VERBATIM)
                     add_custom_target(dsound_fixture${width} ALL DEPENDS ${dsound_client} dsound_component)
+                    # XAudio2 2.9: its engine, mastering voice and a source voice that plays two buffers with its callbacks.
+                    set(xaudio2_client ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}/client.exe)
+                    add_custom_command(OUTPUT ${xaudio2_client}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}
+                        COMMAND ${audio_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${audio_entry},--no-insert-timestamp
+                            -o ${xaudio2_client} ${LOADER_SOURCES}/xaudio2_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/xaudio2_client.c VERBATIM)
+                    add_custom_target(xaudio2_fixture${width} ALL DEPENDS ${xaudio2_client})
+                    add_test(NAME native_xaudio2_x${width} COMMAND raven --run-process --execution=native ${xaudio2_client})
+                    set_tests_properties(native_xaudio2_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(dsound_load_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-load-x${width})
                     set(dsound_local_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-local-x${width})
                     set(dsound_load_client ${dsound_load_dir}/dsound-load-client.exe)
