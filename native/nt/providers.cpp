@@ -2337,6 +2337,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"strlen", "strcmp", "strncmp",
 		// Cancelling one pending operation, which mio uses for its AFD polls.
 		"NtCancelIoFileEx",
+		// The thread alerts, which programs that fall back to keyed events on older systems look up by name.
+		"NtWaitForAlertByThreadId", "NtAlertThreadByThreadId",
 		// Opening files by their native names, which Rust's standard library and mio look up at run time.
 		"NtCreateFile", "NtOpenFile",
 		// What an open file and its volume are, which paint.net's file system layer looks up at run time.
