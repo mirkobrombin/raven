@@ -3006,6 +3006,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dwrite_typographic_fixture32 ALL DEPENDS ${DWRITE_TYPOGRAPHIC_CLIENT32})
                 add_test(NAME native_dwrite_typographic_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_TYPOGRAPHIC_CLIENT32})
                 set_tests_properties(native_dwrite_typographic_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The direction of a text from its content, through the analyzer's private interface.
+                set(DWRITE_DIRECTION_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/dwrite-direction32.exe)
+                add_custom_command(OUTPUT ${DWRITE_DIRECTION_CLIENT32}
+                    COMMAND ${RAVEN_MINGW32} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_DIRECTION_CLIENT32} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_direction_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_direction_client.c VERBATIM)
+                add_custom_target(dwrite_direction_fixture32 ALL DEPENDS ${DWRITE_DIRECTION_CLIENT32})
+                add_test(NAME native_dwrite_direction_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_DIRECTION_CLIENT32})
+                set_tests_properties(native_dwrite_direction_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             endif()
             if(RAVEN_MINGW32 AND RAVEN_INSTALLER32_COMPONENT_DIR AND RAVEN_SKIA_LIBRARY)
                 set(D2D1_CONTEXT_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/d2d1-context32.exe)
@@ -3070,6 +3079,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dwrite_typographic_fixture ALL DEPENDS ${DWRITE_TYPOGRAPHIC_CLIENT})
                 add_test(NAME native_dwrite_typographic_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_TYPOGRAPHIC_CLIENT})
                 set_tests_properties(native_dwrite_typographic_x64 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The direction of a text from its content, through the analyzer's private interface.
+                set(DWRITE_DIRECTION_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/dwrite-direction64.exe)
+                add_custom_command(OUTPUT ${DWRITE_DIRECTION_CLIENT}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_DIRECTION_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_direction_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_direction_client.c VERBATIM)
+                add_custom_target(dwrite_direction_fixture ALL DEPENDS ${DWRITE_DIRECTION_CLIENT})
+                add_test(NAME native_dwrite_direction_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_DIRECTION_CLIENT})
+                set_tests_properties(native_dwrite_direction_x64 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             endif()
             # Pipes: overlapped transfers that report to a port, cancellation, message mode, a blocking read on a thread and anonymous pipes.
             set(PIPE_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/pipe-client.exe)
