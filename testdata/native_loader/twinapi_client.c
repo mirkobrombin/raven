@@ -180,6 +180,18 @@ static int check_metadata(void)
 	if (!api) return 67;
 	if (METHOD(api, 6, HRESULT (WINAPI *)(object *, void *, BYTE *))(api, &present, &found) != S_OK || !found) return 68;
 	if (METHOD(api, 6, HRESULT (WINAPI *)(object *, void *, BYTE *))(api, &absent, &found) != S_OK || found) return 69;
+	/* API contracts at the versions Windows 10 2004 to 22H2 have, as the SDK for 10.0.19041 lists them: WinUI 3 asks for version 7 or
+	 * later of the universal one, newest first. */
+	typedef HRESULT (WINAPI *major_method)(object *, void *, UINT16, BYTE *);
+	typedef HRESULT (WINAPI *minor_method)(object *, void *, UINT16, UINT16, BYTE *);
+	struct reference universal = {1, 39, {0, 0}, L"Windows.Foundation.UniversalApiContract"};
+	struct reference foundation = {1, 37, {0, 0}, L"Windows.Foundation.FoundationContract"};
+	if (METHOD(api, 14, major_method)(api, &universal, 10, &found) != S_OK || !found ||
+		METHOD(api, 14, major_method)(api, &universal, 7, &found) != S_OK || !found) return 139;
+	if (METHOD(api, 14, major_method)(api, &universal, 11, &found) != S_OK || found ||
+		METHOD(api, 14, major_method)(api, &absent, 1, &found) != S_OK || found) return 140;
+	if (METHOD(api, 15, minor_method)(api, &foundation, 4, 0, &found) != S_OK || !found ||
+		METHOD(api, 15, minor_method)(api, &foundation, 4, 1, &found) != S_OK || found) return 141;
 
 	HMODULE types = LoadLibraryW(L"WinTypes.dll");
 	parse_function parse = types ? (parse_function)GetProcAddress(types, "RoParseTypeName") : NULL;
