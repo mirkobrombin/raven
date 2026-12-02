@@ -1490,22 +1490,77 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[1], found);
 		call.ret(0);
 	});
+	// The characters of a string, a null string being the empty one.
+	const auto text = [](ApiCall &call, uint64_t handle) {
+		if (!handle)
+			return std::u16string();
+		const uint32_t length = call.load<uint32_t>(handle + 4);
+		const auto bytes = call.read(call.load_pointer(handle + 16), size_t(length) * 2);
+		std::u16string value(length, u'\0');
+		std::memcpy(value.data(), bytes.data(), bytes.size());
+		return value;
+	};
+	// A string of its own holding the characters, the null string for none.
+	const auto make_text = [&context](ApiCall &call, const std::u16string &value, uint64_t out) -> uint32_t {
+		if (value.empty()) {
+			call.store_pointer(out, 0);
+			return 0;
+		}
+		const auto block = new_hstring(call, context, std::vector<uint8_t>(reinterpret_cast<const uint8_t *>(value.data()),
+			reinterpret_cast<const uint8_t *>(value.data() + value.size())));
+		if (!block)
+			return 0x8007000eU;
+		call.store_pointer(out, block);
+		return 0;
+	};
+	constexpr uint32_t invalid_argument = 0x80070057U, out_of_bounds = 0x8000000bU;
+	registry.add("WindowsConcatString", 3, [text, make_text](ApiCall &call) {
+		call.ret(call[2] ? make_text(call, text(call, call[0]) + text(call, call[1]), call[2]) : invalid_argument);
+	});
+	// The characters from a position to the end, or as many as asked for; a position or length past the end is out of bounds.
+	const auto cut = [text, make_text](ApiCall &call, uint64_t handle, uint32_t start, std::optional<uint32_t> length, uint64_t out) {
+		const auto value = text(call, handle);
+		if (!out)
+			return invalid_argument;
+		if (start > value.size() || (length && uint64_t(start) + *length > value.size()))
+			return out_of_bounds;
+		return make_text(call, value.substr(start, length.value_or(std::u16string::npos)), out);
+	};
+	registry.add("WindowsSubstring", 3, [cut](ApiCall &call) { call.ret(cut(call, call[0], call.u32(1), std::nullopt, call[2])); });
+	registry.add("WindowsSubstringWithSpecifiedLength", 4, [cut](ApiCall &call) {
+		call.ret(cut(call, call[0], call.u32(1), call.u32(2), call[3]));
+	});
+	// The string without the characters of the set at its start or at its end.
+	const auto trim = [text, make_text](ApiCall &call, bool start) {
+		if (!call[1] || !call[2])
+			return call.ret(invalid_argument);
+		auto value = text(call, call[0]);
+		const auto set = text(call, call[1]);
+		if (start)
+			value.erase(0, std::min(value.find_first_not_of(set), value.size()));
+		else
+			value.erase(value.find_last_not_of(set) + 1);
+		call.ret(make_text(call, value, call[2]));
+	};
+	registry.add("WindowsTrimStringStart", 3, [trim](ApiCall &call) { trim(call, true); });
+	registry.add("WindowsTrimStringEnd", 3, [trim](ApiCall &call) { trim(call, false); });
+	// Every occurrence of one string, which may not be empty, replaced by another, from the start on.
+	registry.add("WindowsReplaceString", 4, [text, make_text](ApiCall &call) {
+		const auto from = text(call, call[1]), to = text(call, call[2]);
+		if (from.empty() || !call[3])
+			return call.ret(invalid_argument);
+		auto value = text(call, call[0]);
+		for (size_t at = value.find(from); at != value.npos; at = value.find(from, at + to.size()))
+			value.replace(at, from.size(), to);
+		call.ret(make_text(call, value, call[3]));
+	});
 	// Two strings in code unit order, a null string being the empty one.
-	registry.add("WindowsCompareStringOrdinal", 3, [](ApiCall &call) {
-		const auto text = [&](uint64_t handle) {
-			if (!handle)
-				return std::u16string();
-			const uint32_t length = call.load<uint32_t>(handle + 4);
-			const auto bytes = call.read(call.load_pointer(handle + 16), size_t(length) * 2);
-			std::u16string value(length, u'\0');
-			std::memcpy(value.data(), bytes.data(), bytes.size());
-			return value;
-		};
+	registry.add("WindowsCompareStringOrdinal", 3, [text](ApiCall &call) {
 		if (!call[2]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		const int order = text(call[0]).compare(text(call[1]));
+		const int order = text(call, call[0]).compare(text(call, call[1]));
 		call.store<int32_t>(call[2], order < 0 ? -1 : order > 0 ? 1 : 0);
 		call.ret(0);
 	});
