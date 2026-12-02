@@ -2779,6 +2779,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	desktop.set_updated([&](uint64_t window,const DesktopRect *area) { windows.drawing(window,area); });
 #ifdef RAVEN_VULKAN
 	VulkanBridge vulkan(process, modules);
+	vulkan.set_handle_table(kernel_objects);
 	// The bridge asks for a window's surface from calls served beside the turn and from its present threads too: each takes the desktop
 	// lock.
 	const VulkanBridge::SurfaceSource surface_source{

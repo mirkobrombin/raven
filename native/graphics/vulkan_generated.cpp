@@ -218,10 +218,51 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 		process.return_api(status);
 		return true;
 	}
-	// Memory and semaphores are not exchanged as Windows handles: the host devices offer file descriptors, which no handle stands for
-	// yet. Translation layers ask for the handles of every shared resource whether or not the extensions were enabled, so they get a
-	// clean failure.
-	if (name == "vkGetMemoryWin32HandleKHR" || name == "vkGetSemaphoreWin32HandleKHR" || name == "vkImportSemaphoreWin32HandleKHR") {
+	// vkGetMemoryWin32HandleKHR(device, VkMemoryGetWin32HandleInfoKHR {sType, pNext, memory, handleType}, handle out): the memory's
+	// descriptor from the host driver becomes a shared resource, named by a new NT handle in the process or by its global number.
+	if (name == "vkGetMemoryWin32HandleKHR") {
+		const auto a = process.api_arguments(3);
+		Marshal marshal(*this, process);
+		marshal.context(H::VkDevice, a[0]);
+		marshal.check_writable(a[2], 8);
+		const uint64_t token = marshal.load<uint64_t>(a[1] + 16);
+		const uint32_t type = marshal.load<uint32_t>(a[1] + 24);
+		const auto found = memories.find(token);
+		if (found == memories.end() || found->second.device != a[0])
+			throw std::runtime_error("invalid Vulkan memory handle");
+		auto &memory = found->second;
+		if (!(type & windows_memory_handles) || !handle_table) {
+			process.return_api(static_cast<uint32_t>(VK_ERROR_INVALID_EXTERNAL_HANDLE));
+			return true;
+		}
+		if (!memory.share) {
+			const VkMemoryGetFdInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, memory.handle, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+			int descriptor = -1;
+			const auto status = marshal.proc<PFN_vkGetMemoryFdKHR>("vkGetMemoryFdKHR")(marshal.host_device, &info, &descriptor);
+			if (status != VK_SUCCESS) {
+				process.return_api(static_cast<uint32_t>(status));
+				return true;
+			}
+			memory.share = std::make_shared<GpuShare>(descriptor);
+		}
+		uint64_t handle = 0;
+		if (type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT)
+			handle = memory.share->global();
+		else {
+			const auto made = handle_table->add_object(memory.share);
+			if (made.status) {
+				process.return_api(static_cast<uint32_t>(VK_ERROR_TOO_MANY_OBJECTS));
+				return true;
+			}
+			handle = made.value;
+		}
+		marshal.store<uint64_t>(a[2], handle);
+		process.return_api(VK_SUCCESS);
+		return true;
+	}
+	// Semaphores are not exchanged as Windows handles yet. Translation layers ask for the handles of every shared resource whether or not
+	// the extensions were enabled, so they get a clean failure.
+	if (name == "vkGetSemaphoreWin32HandleKHR" || name == "vkImportSemaphoreWin32HandleKHR") {
 		const bool import = name == "vkImportSemaphoreWin32HandleKHR";
 		const auto a = process.api_arguments(import ? 2 : 3);
 		Marshal marshal(*this, process);

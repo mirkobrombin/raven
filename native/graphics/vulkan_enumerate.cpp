@@ -44,6 +44,10 @@ constexpr Offer device_offers[] = {
 	{"VK_EXT_robustness2", 1, "VK_EXT_robustness2"},
 	{"VK_EXT_custom_border_color", 12, "VK_EXT_custom_border_color"},
 	{"VK_EXT_memory_priority", 1, "VK_EXT_memory_priority"},
+#ifdef RAVEN_VULKAN_GENERATED
+	// Memory shared by Windows handles is shared by the host's descriptors (see Marshal::host_memory_handle_types).
+	{"VK_KHR_external_memory_win32", 1, "VK_KHR_external_memory_fd"},
+#endif
 	{"VK_EXT_non_seamless_cube_map", 1, "VK_EXT_non_seamless_cube_map"},
 	{"VK_KHR_load_store_op_none", 1, "VK_KHR_load_store_op_none"},
 	{"VK_KHR_maintenance5", 1, "VK_KHR_maintenance5"},
