@@ -6875,6 +6875,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hstring_buffer_fixture${width} ALL DEPENDS ${hstring_buffer_client})
                     add_test(NAME native_hstring_buffer_x${width} COMMAND raven --run-process --execution=native ${hstring_buffer_client})
                     set_tests_properties(native_hstring_buffer_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # ninput.dll's calls by number: where inertia leaves a context, and its pointer's velocity.
+                    set(ninput_ordinals_client ${CMAKE_CURRENT_BINARY_DIR}/ninput-ordinals${width}.exe)
+                    add_custom_command(OUTPUT ${ninput_ordinals_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${ninput_ordinals_client} ${LOADER_SOURCES}/ninput_ordinals_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/ninput_ordinals_client.c VERBATIM)
+                    add_custom_target(ninput_ordinals_fixture${width} ALL DEPENDS ${ninput_ordinals_client})
+                    add_test(NAME native_ninput_ordinals_x${width} COMMAND raven --run-process --execution=native ${ninput_ordinals_client})
+                    set_tests_properties(native_ninput_ordinals_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # The Windows Runtime's error of a thread: originated, handed out once, put back, cleared, with a language's exception.
                     set(restricted_error_client ${CMAKE_CURRENT_BINARY_DIR}/restricted-error${width}.exe)
                     add_custom_command(OUTPUT ${restricted_error_client}
