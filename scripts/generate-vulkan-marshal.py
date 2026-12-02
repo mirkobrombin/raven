@@ -525,7 +525,8 @@ def emit(registry, selected, state, output, classify_member, declared):
     # chains: every supported structure that carries an sType may appear
     chain = [n for n in structs if registry.structs[n]["members"][0].values and registry.structs[n]["members"][0].name == "sType"]
     code.append("static void *decode_pnext(Marshal &m, uint64_t first)\n{\n\tvoid *head = nullptr;\n\tVkBaseOutStructure *tail = nullptr;\n"
-                "\tfor (size_t depth = 0; first && depth < 64; ++depth) {\n\t\tconst uint32_t type = m.load<uint32_t>(first);\n\t\tconst uint64_t next = m.load<uint64_t>(first + 8);\n\t\tVkBaseOutStructure *element = nullptr;\n\t\tswitch (type) {\n")
+                "\tfor (size_t depth = 0; first && depth < 64; ++depth) {\n\t\tconst uint32_t type = m.load<uint32_t>(first);\n\t\tconst uint64_t next = m.load<uint64_t>(first + 8);\n\t\tVkBaseOutStructure *element = nullptr;\n\t\tswitch (type) {\n"
+                "\t\tcase VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR: element = m.import_win32_memory(first); break;\n")
     for name in chain:
         code.append(f"\t\tcase {registry.structs[name]['members'][0].values}: {{ auto *item = m.make<{name}>(1); decode_{name}(m, first, item); element = reinterpret_cast<VkBaseOutStructure *>(item); break; }}\n")
     code.append("\t\tdefault: throw std::runtime_error(\"unsupported Vulkan structure in a pNext chain (type \" + std::to_string(type) + \")\");\n\t\t}\n"

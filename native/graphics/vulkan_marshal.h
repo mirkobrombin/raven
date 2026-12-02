@@ -106,6 +106,12 @@ public:
 	// handle types a guest names become the descriptor type, and the descriptor type the host reports becomes both Windows ones.
 	static uint32_t host_memory_handle_types(uint32_t guest);
 	static uint32_t guest_memory_handle_types(uint32_t host);
+	// A VkImportMemoryWin32HandleInfoKHR at a guest address, as the VkImportMemoryFdInfoKHR of a new descriptor of the memory its handle
+	// names; the descriptor is -1 and `import_failed` set when the handle names no shared memory.
+	VkBaseOutStructure *import_win32_memory(uint64_t guest);
+	// The shared memory an import names, which the allocation keeps, and whether the import failed.
+	std::shared_ptr<GpuShare> imported;
+	bool import_failed = false;
 	// The hand-written object kind that stands for a handle type, when there is one.
 	static std::optional<VulkanBridge::Kind> kind_of(H type);
 

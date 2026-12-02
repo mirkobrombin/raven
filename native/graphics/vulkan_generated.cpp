@@ -1,6 +1,7 @@
 // Commands marshaled from the Vulkan registry; see scripts/generate-vulkan-marshal.py.
 #include "vulkan_marshal.h"
 #include "desktop/foreign_surface.h"
+#include "nt/gpu_share.h"
 #include <vulkan/vulkan_wayland.h>
 #ifdef RAVEN_XCB
 #include <xcb/xcb.h>
@@ -45,6 +46,22 @@ uint32_t Marshal::guest_memory_handle_types(uint32_t host)
 		(host & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ? windows_memory_handles : 0);
 }
 
+VkBaseOutStructure *Marshal::import_win32_memory(uint64_t guest)
+{
+	// VkImportMemoryWin32HandleInfoKHR: sType, pNext, handleType, then the handle and the name. A global handle is a 32-bit number;
+	// memory shared by name is not supported.
+	const uint32_t type = load<uint32_t>(guest + 16);
+	const uint64_t handle = load<uint64_t>(guest + 24);
+	if (type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT)
+		imported = global_gpu_share(static_cast<uint32_t>(handle));
+	else if (type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT && bridge.handle_table)
+		imported = bridge.handle_table->object_as<GpuShare>(handle);
+	auto *info = make<VkImportMemoryFdInfoKHR>(1);
+	*info = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, imported ? imported->duplicate() : -1};
+	import_failed = info->fd < 0;
+	return reinterpret_cast<VkBaseOutStructure *>(info);
+}
+
 uint64_t Marshal::allocate_memory(const std::vector<uint64_t> &a)
 {
 	context(H::VkDevice, a[0]);
@@ -68,13 +85,21 @@ uint64_t Marshal::allocate_memory(const std::vector<uint64_t> &a)
 		record.coherent = false;
 	// Shared memory holds what its other owners write.
 	for (auto *next = static_cast<const VkBaseInStructure *>(info->pNext); next; next = next->pNext)
-		if (next->sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
+		if (next->sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO || next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR)
 			record.fresh = false;
+	if (import_failed)
+		return static_cast<uint32_t>(VK_ERROR_INVALID_EXTERNAL_HANDLE);
 	// Importing host memory would require matching external-memory flags on every bound resource.
 	const auto status = vkAllocateMemory(host_device, info, nullptr, &memory);
+	// The driver owns an imported descriptor once the import succeeds.
+	if (status != VK_SUCCESS)
+		for (auto *next = static_cast<const VkBaseInStructure *>(info->pNext); next; next = next->pNext)
+			if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR)
+				::close(reinterpret_cast<const VkImportMemoryFdInfoKHR *>(next)->fd);
 	if (status == VK_SUCCESS) {
 		const auto token_value = bridge.next_handle++;
 		record.handle = memory;
+		record.share = imported;
 		bridge.memories.emplace(token_value, record);
 		store<uint64_t>(a[3], token_value);
 	}

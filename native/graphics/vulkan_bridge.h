@@ -33,10 +33,14 @@ bool vulkan_generated_is_device(std::string_view name);
 VkResult create_host_vulkan_surface(VkInstance instance, const HostSurface &host, VkSurfaceKHR &surface);
 
 class Marshal;
+class NativeObjects;
+class GpuShare;
 
 class VulkanBridge {
 public:
 	VulkanBridge(NativeProcess &process, const ModuleSet &modules) : process(process), modules(modules) {}
+	// The table the NT handles of shared memory go into: the process's own.
+	void set_handle_table(NativeObjects &table) { handle_table = &table; }
 	~VulkanBridge();
 	VulkanBridge(const VulkanBridge &) = delete;
 	VulkanBridge &operator=(const VulkanBridge &) = delete;
@@ -183,8 +187,12 @@ private:
 		int shadow_file = -1;
 		uint8_t *view = nullptr;
 		size_t view_size = 0;
+		// The memory as Windows handles name it, from the first time one is asked for or from the handle it was imported from.
+		std::shared_ptr<GpuShare> share;
 	};
 	std::unordered_map<uint64_t, Memory> memories;
+	// The process's handle table, where the NT handles of shared memory live.
+	NativeObjects *handle_table = nullptr;
 	// The last value read from each timeline semaphore.
 	std::unordered_map<uint64_t, uint64_t> counters;
 	struct Buffer { VkBuffer handle; uint64_t device; };
