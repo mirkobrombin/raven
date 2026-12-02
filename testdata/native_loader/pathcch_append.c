@@ -57,5 +57,30 @@ int raven_entry(void)
 	if (combine_ex(small, ARRAYSIZE(small), L"C:\\root", L"file.txt", 0) != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) ||
 		small[0] || combine_ex(NULL, ARRAYSIZE(path), L"C:\\root", L"file.txt", 0) != E_INVALIDARG)
 		return 18;
+	// The extension: found at its dot (or at the end), added only where there is none, removed, and renamed with or without a dot.
+	HRESULT (WINAPI *find)(const WCHAR *, size_t, const WCHAR **) = (void *)GetProcAddress(path_api, "PathCchFindExtension");
+	HRESULT (WINAPI *add)(WCHAR *, size_t, const WCHAR *) = (void *)GetProcAddress(path_api, "PathCchAddExtension");
+	HRESULT (WINAPI *strip)(WCHAR *, size_t) = (void *)GetProcAddress(path_api, "PathCchRemoveExtension");
+	HRESULT (WINAPI *rename)(WCHAR *, size_t, const WCHAR *) = (void *)GetProcAddress(path_api, "PathCchRenameExtension");
+	if (!find || !add || !strip || !rename)
+		return 19;
+	WCHAR named[MAX_PATH] = L"C:\\dir.d\\resources.pri";
+	const WCHAR *extension = NULL;
+	if (find(named, ARRAYSIZE(named), &extension) || extension != named + 18)
+		return 20;
+	if (rename(named, ARRAYSIZE(named), L"mrm") || lstrcmpW(named, L"C:\\dir.d\\resources.mrm") ||
+		rename(named, ARRAYSIZE(named), L".pri") || lstrcmpW(named, L"C:\\dir.d\\resources.pri"))
+		return 21;
+	if (add(named, ARRAYSIZE(named), L".txt") != S_FALSE || strip(named, ARRAYSIZE(named)) || lstrcmpW(named, L"C:\\dir.d\\resources") ||
+		strip(named, ARRAYSIZE(named)) != S_FALSE)
+		return 22;
+	if (find(named, ARRAYSIZE(named), &extension) || extension != named + 18 || *extension)
+		return 23;
+	if (add(named, ARRAYSIZE(named), L"txt") || lstrcmpW(named, L"C:\\dir.d\\resources.txt"))
+		return 24;
+	WCHAR tight[12] = L"C:\\file.a";
+	if (rename(tight, ARRAYSIZE(tight), L".long") != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) || lstrcmpW(tight, L"C:\\file.a") ||
+		rename(NULL, ARRAYSIZE(tight), L"a") != E_INVALIDARG)
+		return 25;
 	return 0;
 }
