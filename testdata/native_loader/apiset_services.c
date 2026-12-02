@@ -120,5 +120,9 @@ int raven_entry(void)
 	// One more is looked up in user32 itself by number.
 	if (!GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(2561)))
 		return 21;
+	// A number user32 does not publish finds nothing, never an unrelated function: these are numbers Windows gives private exports.
+	for (WORD number = 2575; number < 3000; number++)
+		if (number != 2546 && number != 2561 && number != 2574 && GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(number)))
+			return 22;
 	return 0;
 }
