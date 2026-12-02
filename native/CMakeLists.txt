@@ -6690,6 +6690,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_dcomp_device_x${width} COMMAND raven --run-process --execution=native ${dcomp_device_client})
                     set_tests_properties(native_dcomp_device_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dcomp-device-x${width}-prefix)
+                    set(dcomp_private_client ${CMAKE_CURRENT_BINARY_DIR}/dcomp-private${width}.exe)
+                    add_custom_command(OUTPUT ${dcomp_private_client}
+                        COMMAND ${composition_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${composition_entry},--no-insert-timestamp
+                            -o ${dcomp_private_client} ${LOADER_SOURCES}/dcomp_private_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dcomp_private_client.c VERBATIM)
+                    add_custom_target(dcomp_private_fixture${width} ALL DEPENDS ${dcomp_private_client} composition_component)
+                    add_test(NAME native_dcomp_private_x${width} COMMAND raven --run-process --execution=native ${dcomp_private_client})
+                    set_tests_properties(native_dcomp_private_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dcomp-private-x${width}-prefix)
                 endforeach()
                 # A swap chain of half floats shown by a visual, through DXVK over a Vulkan driver.
                 set(composition_swapchain_client ${CMAKE_CURRENT_BINARY_DIR}/composition-swapchain64.exe)
