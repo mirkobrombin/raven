@@ -364,3 +364,95 @@ static void tap(struct context *self, float x, float y)
 	emit(self, INTERACTION_ID_TAP, INTERACTION_FLAG_NONE, x, y, NULL, count);
 }
 
+/* The wheel scrolls by lines of the configured size, in one manipulation that begins and ends at once. */
+static void wheel(struct context *self, const POINTER_INFO *info, float x, float y)
+{
+	const BOOL across = (info->pointerFlags & POINTER_FLAG_HWHEEL) != 0;
+	const UINT32 axis = across ? INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X : INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y;
+	if (!(self->enabled[INTERACTION_ID_MANIPULATION] & axis) || self->pressed)
+		return;
+	const float lines = (float)info->InputData / WHEEL_DELTA;
+	self->type = info->pointerType;
+	self->down_x = self->last_x = x;
+	self->down_y = self->last_y = y;
+	if (across)
+		manipulate(self, INTERACTION_FLAG_BEGIN | INTERACTION_FLAG_END, x + lines * self->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_X], y);
+	else
+		manipulate(self, INTERACTION_FLAG_BEGIN | INTERACTION_FLAG_END, x, y + lines * self->wheel[MOUSE_WHEEL_PARAMETER_CHAR_TRANSLATION_Y]);
+}
+
+/* One pointer of one frame: a press starts, a move past the drag distance becomes a manipulation, a release is a tap if it did not. */
+static void process(struct context *self, const POINTER_INFO *info)
+{
+	if (!looked_at(self, info->pointerId))
+		return;
+	const POINT at = info->ptPixelLocation;
+	const float x = (float)(self->units ? at.x : info->ptHimetricLocation.x), y = (float)(self->units ? at.y : info->ptHimetricLocation.y);
+	if (info->pointerFlags & (POINTER_FLAG_WHEEL | POINTER_FLAG_HWHEEL)) {
+		wheel(self, info, x, y);
+		return;
+	}
+	if (!self->pressed) {
+		if (!(info->pointerFlags & POINTER_FLAG_DOWN))
+			return;
+		self->pressed = TRUE;
+		self->pointer = info->pointerId;
+		self->type = info->pointerType;
+		self->button = info->ButtonChangeType == POINTER_CHANGE_SECONDBUTTON_DOWN ||
+			(info->ButtonChangeType == POINTER_CHANGE_NONE && (info->pointerFlags & POINTER_FLAG_SECONDBUTTON)) ? 2 : 1;
+		self->down = self->last = at;
+		self->down_x = self->last_x = x;
+		self->down_y = self->last_y = y;
+		return;
+	}
+	if (info->pointerId != self->pointer)
+		return;
+	if (info->pointerFlags & POINTER_FLAG_CANCELED) {
+		finish(self, INTERACTION_FLAG_END | INTERACTION_FLAG_CANCEL);
+		return;
+	}
+	if (!self->manipulating && self->button == 1 && (self->enabled[INTERACTION_ID_MANIPULATION] & INTERACTION_CONFIGURATION_FLAG_MANIPULATION) &&
+		!close_to(at, self->down, GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG))) {
+		self->manipulating = TRUE;
+		manipulate(self, INTERACTION_FLAG_BEGIN, x, y);
+	} else if (self->manipulating && (at.x != self->last.x || at.y != self->last.y)) {
+		manipulate(self, INTERACTION_FLAG_NONE, x, y);
+	}
+	if (self->manipulating) {
+		self->last_x = x;
+		self->last_y = y;
+	}
+	self->last = at;
+	if (info->pointerFlags & POINTER_FLAG_UP) {
+		if (!self->manipulating)
+			tap(self, x, y);
+		finish(self, INTERACTION_FLAG_END);
+	}
+}
+
+/* The frames come most recent first, as GetPointerFrameInfoHistory gives them; they are looked at in the order they happened. */
+EXPORT HRESULT WINAPI ProcessPointerFramesInteractionContext(HINTERACTIONCONTEXT handle, UINT32 entries, UINT32 pointers, const POINTER_INFO *info)
+{
+	if (!info || !entries || !pointers)
+		return E_INVALIDARG;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	for (UINT32 entry = entries; entry--;)
+		for (UINT32 pointer = 0; pointer < pointers; pointer++)
+			process(self, &info[(SIZE_T)entry * pointers + pointer]);
+	return done(self, S_OK);
+}
+
+/* Buffered packets are looked at as they come: a single pointer needs no frame to be complete first. */
+EXPORT HRESULT WINAPI BufferPointerPacketsInteractionContext(HINTERACTIONCONTEXT handle, UINT32 entries, const POINTER_INFO *info)
+{
+	return ProcessPointerFramesInteractionContext(handle, entries, 1, info);
+}
+
+EXPORT HRESULT WINAPI ProcessBufferedPacketsInteractionContext(HINTERACTIONCONTEXT handle)
+{
+	struct context *self = open_context(handle);
+	return self ? done(self, S_OK) : E_HANDLE;
+}
+
