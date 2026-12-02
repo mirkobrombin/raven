@@ -47,6 +47,7 @@
 #define E_EVENTHANDLE_NOT_SET ((HRESULT)0x88890014L)
 #define E_INVALID_DEVICE_PERIOD ((HRESULT)0x88890020L)
 #define E_NOT_FOUND ((HRESULT)0x80070490L)
+#define S_BUFFER_EMPTY ((HRESULT)0x08890001L)
 #define STREAM_EVENTS 0x00040000
 #define STREAM_LOOPBACK 0x00020000
 
@@ -1120,6 +1121,7 @@ static IAudioClient3Vtbl client_table = {client_query, client_reference, client_
 STREAM_UNKNOWN(render, render, IAudioRenderClient)
 STREAM_UNKNOWN(clock, clock, IAudioClock)
 STREAM_UNKNOWN(levels, volume, IAudioStreamVolume)
+STREAM_UNKNOWN(capture, capture, IAudioCaptureClient)
 
 static HRESULT WINAPI render_buffer(IAudioRenderClient *iface, UINT32 frames, BYTE **data)
 {
@@ -1248,6 +1250,74 @@ static UINT32 capture_ready(struct stream *self)
 	return ready;
 }
 
+static HRESULT WINAPI capture_buffer(IAudioCaptureClient *iface, BYTE **data, UINT32 *frames, DWORD *flags, UINT64 *position,
+	UINT64 *counter)
+{
+	struct stream *self = OWNER(struct stream, capture, iface);
+	if (!data || !frames || !flags)
+		return E_POINTER;
+	*data = NULL;
+	*frames = 0;
+	*flags = 0;
+	EnterCriticalSection(&self->lock);
+	HRESULT result = S_OK;
+	if (self->pending)
+		result = E_OUT_OF_ORDER;
+	else if (!(*frames = capture_frames(self, self->head)))
+		result = S_BUFFER_EMPTY;
+	else {
+		*data = (BYTE *)self->packets[self->head].lpData;
+		self->pending = *frames;
+		if (position)
+			*position = self->released;
+		if (counter) {
+			LARGE_INTEGER now, frequency;
+			QueryPerformanceCounter(&now);
+			QueryPerformanceFrequency(&frequency);
+			*counter = (UINT64)((double)now.QuadPart * 10000000.0 / (double)frequency.QuadPart);
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+/* A packet released whole goes back to the wave input to be filled again; none released leaves it to be read once more. */
+static HRESULT WINAPI capture_done(IAudioCaptureClient *iface, UINT32 frames)
+{
+	struct stream *self = OWNER(struct stream, capture, iface);
+	EnterCriticalSection(&self->lock);
+	HRESULT result = S_OK;
+	if (!self->pending)
+		result = frames ? E_OUT_OF_ORDER : S_OK;
+	else if (frames && frames != self->pending)
+		result = E_INVALID_SIZE;
+	else {
+		if (frames) {
+			WAVEHDR *packet = self->packets + self->head;
+			waveInAddBuffer(self->wave_in, packet, sizeof(*packet));
+			self->head = (self->head + 1) % self->packet_count;
+			self->released += frames;
+		}
+		self->pending = 0;
+	}
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+static HRESULT WINAPI capture_packet_size(IAudioCaptureClient *iface, UINT32 *frames)
+{
+	struct stream *self = OWNER(struct stream, capture, iface);
+	if (!frames)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*frames = capture_frames(self, self->head);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static IAudioCaptureClientVtbl capture_table = {capture_query, capture_reference, capture_release, capture_buffer,
+	capture_done, capture_packet_size};
+
 /* The clock counts bytes of the stream's format, and stands where the wave output says the speaker is. */
 static HRESULT WINAPI clock_frequency(IAudioClock *iface, UINT64 *frequency)
 {
@@ -1352,6 +1422,7 @@ static HRESULT new_stream(void **out)
 		return E_OUTOFMEMORY;
 	self->client.lpVtbl = &client_table;
 	self->render.lpVtbl = &render_table;
+	self->capture.lpVtbl = &capture_table;
 	self->clock.lpVtbl = &clock_table;
 	self->volume.lpVtbl = &levels_table;
 	self->references = 1;
