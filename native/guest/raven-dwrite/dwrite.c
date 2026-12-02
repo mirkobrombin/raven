@@ -209,6 +209,34 @@ static DWORD cached_render(DWORD font, DWORD glyph, INT32 em16, const INT32 *mat
 	return size;
 }
 
+/* The weight, width and slope that font axis values stand for, as the fonts of a family are chosen by them. */
+static void axis_style(const DWRITE_FONT_AXIS_VALUE *values, UINT32 count, DWRITE_FONT_WEIGHT *weight_out, DWRITE_FONT_STRETCH *stretch_out,
+	DWRITE_FONT_STYLE *style_out)
+{
+	static const float widths[] = {50.0f, 62.5f, 75.0f, 87.5f, 100.0f, 112.5f, 125.0f, 150.0f, 200.0f};
+	DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
+	DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
+	DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
+	UINT32 index, step;
+	for (index = 0; index < count; ++index) {
+		float value = values[index].value;
+		if (values[index].axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT)
+			weight = (DWRITE_FONT_WEIGHT)(value < 1.0f ? 1 : value > 1000.0f ? 1000 : (int)(value + 0.5f));
+		else if (values[index].axisTag == DWRITE_FONT_AXIS_TAG_WIDTH) {
+			/* The nearest of the widths the stretches stand for. */
+			for (step = 0, stretch = DWRITE_FONT_STRETCH_ULTRA_CONDENSED; step + 1 < 9; ++step)
+				if (value >= (widths[step] + widths[step + 1]) / 2.0f)
+					stretch = (DWRITE_FONT_STRETCH)(step + 2);
+		} else if (values[index].axisTag == DWRITE_FONT_AXIS_TAG_ITALIC && value >= 0.5f)
+			style = DWRITE_FONT_STYLE_ITALIC;
+		else if (values[index].axisTag == DWRITE_FONT_AXIS_TAG_SLANT && value != 0.0f && style != DWRITE_FONT_STYLE_ITALIC)
+			style = DWRITE_FONT_STYLE_OBLIQUE;
+	}
+	*weight_out = weight;
+	*stretch_out = stretch;
+	*style_out = style;
+}
+
 /* A refused interface goes to the trace by its GUID, so a program that needs one more interface shows which. */
 static HRESULT no_interface(REFIID iid)
 {
@@ -4080,7 +4108,7 @@ static HRESULT STDMETHODCALLTYPE fallback_query(IDWriteFontFallback *self, REFII
 {
 	if (!out)
 		return E_POINTER;
-	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFallback)) {
+	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFallback) || same_guid(iid, &IID_IDWriteFontFallback1)) {
 		*out = self;
 		return S_OK;
 	}
@@ -4139,17 +4167,45 @@ static HRESULT STDMETHODCALLTYPE fallback_map(IDWriteFontFallback *self, IDWrite
 	return *mapped_font ? S_OK : E_OUTOFMEMORY;
 }
 
-static void *Fallback_table_[IDWriteFontFallback_methods];
+/* IDWriteFontFallback1 maps by axis values: they stand for the weight, width and slope that the first mapping takes, and the font it finds
+   is given as its face. Both the system fallback and those a program builds answer it the same way. */
+static HRESULT STDMETHODCALLTYPE fallback1_map(IDWriteFontFallback *self, IDWriteTextAnalysisSource *source, UINT32 position, UINT32 length,
+	IDWriteFontCollection *collection, const WCHAR *base_name, const DWRITE_FONT_AXIS_VALUE *values, UINT32 count, UINT32 *mapped_length, FLOAT *scale,
+	IDWriteFontFace5 **face)
+{
+	DWRITE_FONT_WEIGHT weight;
+	DWRITE_FONT_STRETCH stretch;
+	DWRITE_FONT_STYLE style;
+	IDWriteFont *font = NULL;
+	HRESULT result;
+	if (!face)
+		return E_POINTER;
+	*face = NULL;
+	if (count && !values)
+		return E_INVALIDARG;
+	axis_style(values, count, &weight, &stretch, &style);
+	result = ((HRESULT (STDMETHODCALLTYPE *)(IDWriteFontFallback *, IDWriteTextAnalysisSource *, UINT32, UINT32, IDWriteFontCollection *, const WCHAR *,
+		DWRITE_FONT_WEIGHT, DWRITE_FONT_STYLE, DWRITE_FONT_STRETCH, UINT32 *, IDWriteFont **, FLOAT *))(*(void ***)self)[IDWriteFontFallback_MapCharacters])(
+		self, source, position, length, collection, base_name, weight, style, stretch, mapped_length, &font, scale);
+	if (FAILED(result) || !font)
+		return result;
+	result = IDWriteFont_CreateFontFace(font, (IDWriteFontFace **)face);
+	IDWriteFont_Release(font);
+	return result;
+}
+
+static void *Fallback_table_[IDWriteFontFallback1_methods];
 static IDWriteFontFallback fallback_object;
 
 static IDWriteFontFallback *get_fallback(void)
 {
 	if (!fallback_object.lpVtbl) {
-		memcpy(Fallback_table_, IDWriteFontFallback_table, sizeof(Fallback_table_));
+		memcpy(Fallback_table_, IDWriteFontFallback_table, sizeof(IDWriteFontFallback_table));
 		Fallback_table_[IDWriteFontFallback_QueryInterface] = (void *)fallback_query;
 		Fallback_table_[IDWriteFontFallback_AddRef] = (void *)fallback_add_ref;
 		Fallback_table_[IDWriteFontFallback_Release] = (void *)fallback_release;
 		Fallback_table_[IDWriteFontFallback_MapCharacters] = (void *)fallback_map;
+		Fallback_table_[IDWriteFontFallback1_IDWriteFontFallback1_MapCharacters] = (void *)fallback1_map;
 		fallback_object.lpVtbl = (IDWriteFontFallbackVtbl *)Fallback_table_;
 	}
 	return &fallback_object;
@@ -4239,7 +4295,7 @@ static HRESULT STDMETHODCALLTYPE built_query(IDWriteFontFallback *self, REFIID i
 {
 	if (!out)
 		return E_POINTER;
-	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFallback)) {
+	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFallback) || same_guid(iid, &IID_IDWriteFontFallback1)) {
 		InterlockedIncrement(&((BuiltFallback *)self)->refs);
 		*out = self;
 		return S_OK;
@@ -4297,7 +4353,7 @@ static HRESULT STDMETHODCALLTYPE built_map(IDWriteFontFallback *self, IDWriteTex
 	return fallback_map(get_fallback(), source, position, length, collection, base_name, weight, style, stretch, mapped_length, mapped_font, scale);
 }
 
-static void *Built_table_[IDWriteFontFallback_methods];
+static void *Built_table_[IDWriteFontFallback1_methods];
 
 static HRESULT STDMETHODCALLTYPE builder_query(IDWriteFontFallbackBuilder *self, REFIID iid, void **out)
 {
@@ -4380,7 +4436,8 @@ static HRESULT STDMETHODCALLTYPE builder_create(IDWriteFontFallbackBuilder *self
 		return E_POINTER;
 	*out = NULL;
 	if (!Built_table_[0]) {
-		memcpy(Built_table_, IDWriteFontFallback_table, sizeof(Built_table_));
+		memcpy(Built_table_, IDWriteFontFallback_table, sizeof(IDWriteFontFallback_table));
+		Built_table_[IDWriteFontFallback1_IDWriteFontFallback1_MapCharacters] = (void *)fallback1_map;
 		Built_table_[IDWriteFontFallback_QueryInterface] = (void *)built_query;
 		Built_table_[IDWriteFontFallback_AddRef] = (void *)built_add_ref;
 		Built_table_[IDWriteFontFallback_Release] = (void *)built_release;
