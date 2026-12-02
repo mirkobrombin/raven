@@ -26,6 +26,7 @@ static float *scratch(engine *owner, UINT32 floats)
 static void finish_buffer(voice *self)
 {
 	const XAUDIO2_BUFFER finished = self->queue[self->head].buffer;
+	HeapFree(GetProcessHeap(), 0, self->queue[self->head].decoded);
 	self->head = (self->head + 1) % XAUDIO2_MAX_QUEUED_BUFFERS;
 	--self->count;
 	CALL(self, OnBufferEnd, finished.pContext);

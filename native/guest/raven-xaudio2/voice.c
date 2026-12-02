@@ -356,6 +356,8 @@ void voice_free(voice *self)
 		HeapFree(GetProcessHeap(), 0, self->outputs[index].matrix);
 	HeapFree(GetProcessHeap(), 0, self->outputs);
 	effects_free(self);
+	for (UINT32 index = 0; index < self->count; ++index)
+		HeapFree(GetProcessHeap(), 0, self->queue[(self->head + index) % XAUDIO2_MAX_QUEUED_BUFFERS].decoded);
 	HeapFree(GetProcessHeap(), 0, self->channel_volumes);
 	HeapFree(GetProcessHeap(), 0, self->filter_state);
 	HeapFree(GetProcessHeap(), 0, self->last);

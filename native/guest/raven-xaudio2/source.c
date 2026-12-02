@@ -52,10 +52,17 @@ HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask)
 	const WORD bits = format->wBitsPerSample;
 	if (tag == WAVE_FORMAT_ADPCM && format->wFormatTag == WAVE_FORMAT_ADPCM)
 		return adpcm_format(format);
-	if (tag == WAVE_FORMAT_ADPCM || tag == WAVE_FORMAT_WMAUDIO2 || tag == WAVE_FORMAT_WMAUDIO3) {
-		OutputDebugStringA("raven-xaudio2: xWMA voices are not available\n");
+	if ((tag == WAVE_FORMAT_WMAUDIO2 || tag == WAVE_FORMAT_WMAUDIO3) && format->wFormatTag == tag) {
+		if (!format->nChannels || format->nChannels > 8 || !format->nBlockAlign || format->cbSize > 22 ||
+			format->nSamplesPerSec < XAUDIO2_MIN_SAMPLE_RATE || format->nSamplesPerSec > XAUDIO2_MAX_SAMPLE_RATE)
+			return E_INVALIDARG;
+		if (RavenWmaDecode(format, NULL, 0, NULL, 0))
+			return S_OK;
+		OutputDebugStringA("raven-xaudio2: the host has no WMA decoder (GStreamer's libav plugin)\n");
 		return E_NOTIMPL;
 	}
+	if (tag == WAVE_FORMAT_ADPCM || tag == WAVE_FORMAT_WMAUDIO2 || tag == WAVE_FORMAT_WMAUDIO3)
+		return E_INVALIDARG;
 	if (!(tag == WAVE_FORMAT_PCM && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) && !(tag == WAVE_FORMAT_IEEE_FLOAT && bits == 32))
 		return E_INVALIDARG;
 	if (!format->nChannels || format->nChannels > XAUDIO2_MAX_AUDIO_CHANNELS || format->nBlockAlign != format->nChannels * bits / 8 ||
@@ -66,10 +73,14 @@ HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask)
 
 void source_take_format(voice *self, const WAVEFORMATEX *format)
 {
-	const size_t size = format->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? sizeof(WAVEFORMATEXTENSIBLE) : sizeof(WAVEFORMATEX);
+	self->wma = format->wFormatTag == WAVE_FORMAT_WMAUDIO2 || format->wFormatTag == WAVE_FORMAT_WMAUDIO3;
+	/* xWMA keeps its codec data, which fits where an extensible format has its own. */
+	const size_t size = format->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? sizeof(WAVEFORMATEXTENSIBLE) : sizeof(WAVEFORMATEX) +
+		(self->wma ? format->cbSize : 0);
 	memcpy(&self->format, format, size);
 	self->format.Format.cbSize = (WORD)(size - sizeof(WAVEFORMATEX));
-	self->sample_bytes = format->wBitsPerSample / 8;
+	self->sample_bytes = self->wma ? 4 : format->wBitsPerSample / 8;
+	self->frame_bytes = self->wma ? format->nChannels * 4 : format->nBlockAlign;
 	self->block_frames = 0;
 	self->decoded_from = NULL;
 	if (format->wFormatTag == WAVE_FORMAT_ADPCM) {
@@ -79,13 +90,13 @@ void source_take_format(voice *self, const WAVEFORMATEX *format)
 		memcpy(self->coefficients, adpcm->coefficients, adpcm->coefficient_count * sizeof *adpcm->coefficients);
 		self->sample_bytes = 2;
 	}
-	self->is_float = format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+	self->is_float = self->wma || format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
 		(format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ((const WAVEFORMATEXTENSIBLE *)format)->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT);
 }
 
 UINT32 source_frames(const voice *self, const XAUDIO2_BUFFER *buffer)
 {
-	const UINT32 blocks = buffer->AudioBytes / self->format.Format.nBlockAlign;
+	const UINT32 blocks = buffer->AudioBytes / self->frame_bytes;
 	return self->block_frames ? blocks * self->block_frames : blocks;
 }
 
@@ -93,7 +104,7 @@ UINT64 source_bytes(const voice *self, UINT64 frames)
 {
 	if (self->block_frames)
 		frames = (frames + self->block_frames - 1) / self->block_frames;
-	return frames * self->format.Format.nBlockAlign;
+	return frames * self->frame_bytes;
 }
 
 /* A block of Microsoft ADPCM into 16-bit samples, its channels interleaved: each channel's header gives its coefficient pair, its step
@@ -131,12 +142,12 @@ static void decode_block(voice *self, const BYTE *block)
 void source_frame(voice *self, const BYTE *data, UINT32 index, float *out)
 {
 	if (!self->block_frames) {
-		const BYTE *at = data + (SIZE_T)index * self->format.Format.nBlockAlign;
+		const BYTE *at = data + (SIZE_T)index * self->frame_bytes;
 		for (UINT32 channel = 0; channel < self->channels; ++channel)
 			out[channel] = sample_of(at + channel * self->sample_bytes, self->sample_bytes, self->is_float);
 		return;
 	}
-	const BYTE *block = data + (SIZE_T)(index / self->block_frames) * self->format.Format.nBlockAlign;
+	const BYTE *block = data + (SIZE_T)(index / self->block_frames) * self->frame_bytes;
 	if (block != self->decoded_from) {
 		decode_block(self, block);
 		self->decoded_from = block;
@@ -169,33 +180,71 @@ HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 oper
 	return S_OK;
 }
 
-HRESULT WINAPI source_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma)
+/* xWMA: the buffer's packets, with the decoded bytes after each that XAUDIO2_BUFFER_WMA gives, decoded on the host into floats the
+ * voice owns. The copy of the buffer points at them, so its play and loop regions count frames of the decoded stream. */
+static HRESULT decode_wma(voice *self, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma, XAUDIO2_BUFFER *copy, float **decoded)
 {
-	SOURCE;
-	if (!buffer || !buffer->AudioBytes || !buffer->pAudioData || buffer->AudioBytes > XAUDIO2_MAX_BUFFER_BYTES ||
-		buffer->Flags & ~XAUDIO2_END_OF_STREAM)
+	const UINT32 block = self->format.Format.nBlockAlign, channels = self->format.Format.nChannels;
+	if (!wma || !wma->pDecodedPacketCumulativeBytes || buffer->AudioBytes % block || wma->PacketCount != buffer->AudioBytes / block)
 		return XAUDIO2_E_INVALID_CALL;
+	for (UINT32 index = 1; index < wma->PacketCount; ++index)
+		if (wma->pDecodedPacketCumulativeBytes[index] < wma->pDecodedPacketCumulativeBytes[index - 1])
+			return XAUDIO2_E_INVALID_CALL;
+	const UINT32 frames = wma->pDecodedPacketCumulativeBytes[wma->PacketCount - 1] / (2 * channels);
+	if (!frames)
+		return XAUDIO2_E_INVALID_CALL;
+	if (!(*decoded = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)frames * channels * sizeof(float))))
+		return E_OUTOFMEMORY;
+	if (!RavenWmaDecode(&self->format.Format, buffer->pAudioData, buffer->AudioBytes, *decoded, frames))
+		OutputDebugStringA("raven-xaudio2: the host decoded nothing of an xWMA buffer\n");
+	*copy = *buffer;
+	copy->pAudioData = (const BYTE *)*decoded;
+	copy->AudioBytes = frames * self->frame_bytes;
+	return S_OK;
+}
+
+/* Whether the voice can play the buffer as it asks: whole frames, and play and loop regions inside them. */
+static BOOL buffer_valid(const voice *self, const XAUDIO2_BUFFER *buffer)
+{
 	const UINT32 frames = source_frames(self, buffer);
 	const UINT32 end = buffer->PlayLength ? buffer->PlayBegin + buffer->PlayLength : frames;
 	const UINT32 loop_end = buffer->LoopLength ? buffer->LoopBegin + buffer->LoopLength : end;
-	if (buffer->AudioBytes % self->format.Format.nBlockAlign || buffer->PlayBegin >= frames || end > frames || end < buffer->PlayBegin)
-		return XAUDIO2_E_INVALID_CALL;
+	if (buffer->AudioBytes % self->frame_bytes || buffer->PlayBegin >= frames || end > frames || end < buffer->PlayBegin)
+		return FALSE;
 	if (buffer->LoopCount && (buffer->LoopCount > XAUDIO2_MAX_LOOP_COUNT && buffer->LoopCount != XAUDIO2_LOOP_INFINITE))
+		return FALSE;
+	return !buffer->LoopCount || (buffer->LoopBegin < end && loop_end <= end && loop_end > buffer->PlayBegin);
+}
+
+HRESULT WINAPI source_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma)
+{
+	SOURCE;
+	XAUDIO2_BUFFER decoded_buffer;
+	float *decoded = NULL;
+	if (!buffer || !buffer->AudioBytes || !buffer->pAudioData || buffer->AudioBytes > XAUDIO2_MAX_BUFFER_BYTES ||
+		buffer->Flags & ~XAUDIO2_END_OF_STREAM)
 		return XAUDIO2_E_INVALID_CALL;
-	if (buffer->LoopCount && (buffer->LoopBegin >= end || loop_end > end || loop_end <= buffer->PlayBegin))
-		return XAUDIO2_E_INVALID_CALL;
-	HRESULT result = S_OK;
+	if (self->wma) {
+		const HRESULT decoding = decode_wma(self, buffer, wma, &decoded_buffer, &decoded);
+		if (FAILED(decoding))
+			return decoding;
+		buffer = &decoded_buffer;
+	}
+	HRESULT result = buffer_valid(self, buffer) ? S_OK : XAUDIO2_E_INVALID_CALL;
 	EnterCriticalSection(&owner->lock);
-	if (self->count == XAUDIO2_MAX_QUEUED_BUFFERS)
+	if (SUCCEEDED(result) && self->count == XAUDIO2_MAX_QUEUED_BUFFERS)
 		result = XAUDIO2_E_INVALID_CALL;
-	else {
+	else if (SUCCEEDED(result)) {
 		queued *slot = self->queue + (self->head + self->count++) % XAUDIO2_MAX_QUEUED_BUFFERS;
 		slot->buffer = *buffer;
+		slot->decoded = decoded;
 		slot->loops_left = buffer->LoopCount;
 		slot->cursor = buffer->PlayBegin;
 		slot->started = FALSE;
 	}
 	LeaveCriticalSection(&owner->lock);
+	if (FAILED(result))
+		HeapFree(GetProcessHeap(), 0, decoded);
 	return result;
 }
 
@@ -206,6 +255,7 @@ HRESULT WINAPI source_flush(IXAudio2SourceVoice *iface)
 	const UINT32 keep = self->started && self->count && self->queue[self->head].started;
 	while (self->count > keep) {
 		const queued *last = self->queue + (self->head + --self->count) % XAUDIO2_MAX_QUEUED_BUFFERS;
+		HeapFree(GetProcessHeap(), 0, last->decoded);
 		self->flushed[self->flushed_count++] = last->buffer.pContext;
 	}
 	if (!self->count)

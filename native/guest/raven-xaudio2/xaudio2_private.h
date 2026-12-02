@@ -42,6 +42,8 @@ typedef struct effect {
 /* A buffer a source voice queued, with the loops it has yet to play. */
 typedef struct queued {
 	XAUDIO2_BUFFER buffer;
+	/* For xWMA, the frames its packets decoded to, which the buffer's audio data points at; the voice owns them. */
+	float *decoded;
 	UINT32 loops_left, cursor;
 	BOOL started;
 } queued;
@@ -74,8 +76,9 @@ struct voice {
 	UINT32 input_frames;
 	/* Source voices: their format, their queue, where they read in the buffer at its head, and their resampling. */
 	WAVEFORMATEXTENSIBLE format;
-	UINT32 sample_bytes;
-	BOOL is_float, started;
+	/* The bytes of a sample and of a frame (or of an ADPCM block) in the buffers it reads, which for xWMA are the decoded floats. */
+	UINT32 sample_bytes, frame_bytes;
+	BOOL is_float, started, wma;
 	IXAudio2VoiceCallback *callback;
 	float ratio, max_ratio;
 	queued queue[XAUDIO2_MAX_QUEUED_BUFFERS];
