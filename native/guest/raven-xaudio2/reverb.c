@@ -74,9 +74,8 @@ static float from_db(float db) { return (float)pow(10, db / 20); }
 static float one_pole(float hertz, UINT32 rate) { return 1 - (float)exp(-2 * 3.14159265358979 * hertz / rate); }
 
 /* Every gain and length the parameters give at the locked rate; the lines keep their sizes, so a smaller room uses less of them. */
-static void reverb_changed(builtin *self)
+static void reverb_apply(builtin *self, const reverb_parameters *p)
 {
-	const reverb_parameters *p = self->parameters;
 	reverb_state *state = self->state;
 	const UINT32 rate = self->rate;
 	const float room = 0.25f + 0.75f * p->room_size / 100;
@@ -107,6 +106,8 @@ static void reverb_changed(builtin *self)
 		state->rear[index].length = frames_of(p->rear_delay, rate);
 }
 
+static void reverb_changed(builtin *self) { reverb_apply(self, self->parameters); }
+
 /* The state and all its lines in one block, each line as long as the largest room or the longest delays need. */
 static HRESULT reverb_lock(builtin *self)
 {
@@ -136,7 +137,7 @@ static HRESULT reverb_lock(builtin *self)
 		lines[index]->size = lines[index]->length = sizes[index];
 		data += sizes[index];
 	}
-	reverb_changed(self);
+	self->class->changed(self);
 	return S_OK;
 }
 
@@ -233,4 +234,39 @@ static const builtin_class reverb = {&clsid_reverb, XAPO_FLAG_FRAMERATE_MUST_MAT
 HRESULT WINAPI CreateAudioReverb(IUnknown **out)
 {
 	return builtin_create(&reverb, &defaults, out);
+}
+
+/* xapofx.h's reverb, FXREVERB_PARAMETERS: its diffusion and room size, each from nothing to one, run as the reverb above with the
+ * early and late diffusion and the room size they give and its other parameters at their defaults, one or two channels in and out. */
+typedef struct fx_reverb_parameters {
+	float diffusion, room_size;
+} fx_reverb_parameters;
+
+static const GUID clsid_fx_reverb = {0x7d9aca56, 0xcb68, 0x4807, {0xb6, 0x32, 0xb1, 0x37, 0x35, 0x2e, 0x85, 0x96}};
+static const fx_reverb_parameters fx_defaults = {0.9f, 0.6f};
+
+static BOOL fx_reverb_valid(const builtin *self, const void *data)
+{
+	const fx_reverb_parameters *p = data;
+	return p->diffusion >= 0 && p->diffusion <= 1 && p->room_size >= 0.0001f && p->room_size <= 1;
+}
+
+static BOOL fx_reverb_formats(UINT32 in, UINT32 out, UINT32 rate) { return in == out && in <= 2 && rate >= 22000 && rate <= 48000; }
+
+static void fx_reverb_changed(builtin *self)
+{
+	const fx_reverb_parameters *p = self->parameters;
+	reverb_parameters given = defaults;
+	given.early_diffusion = given.late_diffusion = (BYTE)(p->diffusion * 15 + 0.5f);
+	given.room_size = p->room_size * 100 < 1 ? 1 : p->room_size * 100;
+	reverb_apply(self, &given);
+}
+
+static const builtin_class fx_reverb = {&clsid_fx_reverb, XAPO_FLAG_CHANNELS_MUST_MATCH | XAPO_FLAG_FRAMERATE_MUST_MATCH |
+	XAPO_FLAG_BITSPERSAMPLE_MUST_MATCH | XAPO_FLAG_BUFFERCOUNT_MUST_MATCH | XAPO_FLAG_INPLACE_SUPPORTED, sizeof(fx_reverb_parameters),
+	TRUE, fx_reverb_formats, reverb_lock, reverb_process, NULL, reverb_reset, fx_reverb_valid, fx_reverb_changed, NULL};
+
+HRESULT fx_reverb_create(IUnknown **out)
+{
+	return builtin_create(&fx_reverb, &fx_defaults, out);
 }

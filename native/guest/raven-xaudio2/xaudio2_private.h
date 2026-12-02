@@ -171,6 +171,8 @@ HRESULT WINAPI effect_set_parameters(IXAudio2Voice *iface, UINT32 index, const v
 HRESULT WINAPI effect_get_parameters(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size);
 /* xapo.c: a new XAPO of a class, with its parameters from defaults, which may be NULL. */
 HRESULT builtin_create(const builtin_class *class, const void *defaults, IUnknown **out);
+/* reverb.c: xapofx.h's reverb, which CreateFX makes. */
+HRESULT fx_reverb_create(IUnknown **out);
 /* source.c: the methods of a source voice beyond those of every voice, and its format. */
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
 HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
