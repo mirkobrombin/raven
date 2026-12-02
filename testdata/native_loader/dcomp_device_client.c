@@ -1,5 +1,5 @@
 // DirectComposition's device as desktop programs use it: a device made without a rendering device, its desktop, device and device 2
-// faces, a target for a window, a commit, and every object released. The exit code names the
+// faces, a target for a window, visuals placed and nested, the tree committed, and every object released. The exit code names the
 // first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -26,6 +26,10 @@ typedef ULONG (WINAPI *release_method)(object *);
 typedef HRESULT (WINAPI *plain_method)(object *);
 typedef HRESULT (WINAPI *statistics_method)(object *, frame_statistics *);
 typedef HRESULT (WINAPI *target_method)(object *, HWND, BOOL, object **);
+typedef HRESULT (WINAPI *make_method)(object *, object **);
+typedef HRESULT (WINAPI *offset_method)(object *, float);
+typedef HRESULT (WINAPI *add_method)(object *, object *, BOOL, object *);
+typedef HRESULT (WINAPI *child_method)(object *, object *);
 typedef HRESULT (WINAPI *state_method)(object *, BOOL *);
 
 static HRESULT query(object *self, const GUID *iid, object **out) { return ((query_method)self->vtbl[0])(self, iid, out); }
@@ -65,11 +69,31 @@ int raven_entry(void)
 	// A window shows one tree: a second target for it fails with DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED.
 	if (((target_method)desktop->vtbl[24])(desktop, window, TRUE, &again) != (HRESULT)0x88980800 || again)
 		return 9;
+	object *root = NULL, *child = NULL, *root2 = NULL;
+	if (((make_method)desktop->vtbl[6])(desktop, &root) != S_OK || ((make_method)device->vtbl[7])(device, &child) != S_OK)
+		return 10;
+	if (query(root, &iid_visual2, &root2) != S_OK || ((offset_method)root->vtbl[4])(root, 10.5f) != S_OK ||
+		((offset_method)root->vtbl[6])(root, 4.0f) != S_OK)
+		return 11;
+	if (((add_method)root->vtbl[16])(root, child, FALSE, NULL) != S_OK)
+		return 12;
+	// A visual has one parent at a time.
+	if (((add_method)root->vtbl[16])(root, child, FALSE, NULL) != E_INVALIDARG)
+		return 13;
+	if (((child_method)root->vtbl[17])(root, child) != S_OK || ((add_method)root->vtbl[16])(root, child, TRUE, NULL) != S_OK)
+		return 14;
+	if (((child_method)target->vtbl[3])(target, root) != S_OK)
+		return 15;
 	if (call(desktop, 3) != S_OK || call(device2, 4) != S_OK)
 		return 16;
 	BOOL valid = FALSE;
 	if (((state_method)device->vtbl[27])(device, &valid) != S_OK || !valid)
 		return 17;
+	if (((child_method)target->vtbl[3])(target, NULL) != S_OK || call(root, 18) != S_OK || call(desktop, 3) != S_OK)
+		return 18;
+	release(child);
+	release(root2);
+	release(root);
 	release(target);
 	release(device);
 	release(device2);
