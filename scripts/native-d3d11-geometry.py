@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from lavapipe import icd as lavapipe_icd
+import dxvk_log
 
 
 def main():
@@ -46,4 +47,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with dxvk_log.shown_on_failure(Path(sys.argv[4])):
+        main()

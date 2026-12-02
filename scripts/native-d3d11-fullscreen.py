@@ -18,6 +18,7 @@ import sys
 
 from PIL import Image
 from lavapipe import icd as lavapipe_icd
+import dxvk_log
 import labwc_session
 
 SIZE = 256
@@ -80,4 +81,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with dxvk_log.shown_on_failure(Path(sys.argv[4])):
+        main()
