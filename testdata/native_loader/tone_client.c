@@ -9,11 +9,12 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <dsound.h>
+#include <xaudio2.h>
 #include <stddef.h>
 
 /* Plays or records one second of a tone through one audio API, for scripts/check-audio-tones.py, which records what the sound server
  * got and checks its frequency, length and gaps. The mode is the first argument; a recording mode takes the file to write as the second:
- *   wasapi waveout dsound playsound mix cap-wasapi cap-wavein cap-dsound
+ *   wasapi waveout dsound playsound mix xaudio2 cap-wasapi cap-wavein cap-dsound
  * The exit code is 0, or the step that failed. */
 
 void *memset(void *target, int value, size_t size)
@@ -194,6 +195,40 @@ static int dsound(BOOL mix)
 	return 0;
 }
 
+/* XAudio2 2.9: one source voice of 16-bit stereo at 44100 Hz, 1200 Hz on the left and 1800 Hz on the right, ended by its last buffer. */
+static int xaudio2(void)
+{
+	static short frames[44100 * 2];
+	HMODULE library = LoadLibraryW(L"xaudio2_9.dll");
+	HRESULT (WINAPI *create)(IXAudio2 **, UINT32, XAUDIO2_PROCESSOR) = library ? (void *)GetProcAddress(library, "XAudio2Create") : NULL;
+	IXAudio2 *engine;
+	IXAudio2MasteringVoice *master;
+	IXAudio2SourceVoice *source;
+	const WAVEFORMATEX format = pcm(44100, 2, 16);
+	tone left = tone_of(1200, 44100), right = tone_of(1800, 44100);
+	for (int index = 0; index < 44100; index++) {
+		frames[index * 2] = (short)(next(&left) * 32767.0f);
+		frames[index * 2 + 1] = (short)(next(&right) * 32767.0f);
+	}
+	if (!create || FAILED(create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR))) return 80;
+	if (FAILED(IXAudio2_CreateMasteringVoice(engine, &master, 2, 48000, 0, NULL, NULL, AudioCategory_GameEffects))) return 81;
+	if (FAILED(IXAudio2_CreateSourceVoice(engine, &source, &format, 0, 2.0f, NULL, NULL, NULL))) return 82;
+	const XAUDIO2_BUFFER buffer = {XAUDIO2_END_OF_STREAM, sizeof frames, (const BYTE *)frames, 0, 0, 0, 0, 0, NULL};
+	if (FAILED(IXAudio2SourceVoice_SubmitSourceBuffer(source, &buffer, NULL)) || FAILED(IXAudio2SourceVoice_Start(source, 0, 0))) return 83;
+	for (int spins = 0;; spins++) {
+		XAUDIO2_VOICE_STATE state;
+		IXAudio2SourceVoice_GetState(source, &state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+		if (!state.BuffersQueued) break;
+		if (spins > 1000) return 84;
+		Sleep(5);
+	}
+	Sleep(300);
+	IXAudio2SourceVoice_DestroyVoice(source);
+	IXAudio2MasteringVoice_DestroyVoice(master);
+	IXAudio2_Release(engine);
+	return 0;
+}
+
 static int playsound(void)
 {
 	/* A WAVE file in memory: 8-bit mono at 11025 Hz. */
@@ -298,6 +333,7 @@ int raven_entry(void)
 	if (argument(line, L"dsound", &rest)) return dsound(FALSE);
 	if (argument(line, L"mix", &rest)) return dsound(TRUE);
 	if (argument(line, L"playsound", &rest)) return playsound();
+	if (argument(line, L"xaudio2", &rest)) return xaudio2();
 	if (argument(line, L"cap-wasapi", &rest)) return capture_wasapi(rest);
 	if (argument(line, L"cap-wavein", &rest)) return capture_wavein(rest);
 	if (argument(line, L"cap-dsound", &rest)) return capture_dsound(rest);
