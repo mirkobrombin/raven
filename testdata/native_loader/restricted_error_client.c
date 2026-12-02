@@ -1,7 +1,7 @@
 // The Windows Runtime's error of a thread: RoOriginateError keeps an IRestrictedErrorInfo for a failure with its message, and nothing
 // for a success; GetRestrictedErrorInfo hands it out once and leaves the thread without one; RoOriginateLanguageException keeps the
-// language's exception beside it; SetRestrictedErrorInfo puts one back and RoClearError takes it away. The exit code names the first
-// check that failed.
+// language's exception beside it; SetRestrictedErrorInfo puts one back and RoClearError takes it away; RoGetErrorReportingFlags gives
+// what RoSetErrorReportingFlags set. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <oleauto.h>
@@ -21,6 +21,8 @@ typedef BOOL (WINAPI *language_method)(HRESULT, HSTRING, object *);
 typedef HRESULT (WINAPI *get_method)(object **);
 typedef HRESULT (WINAPI *set_method)(object *);
 typedef void (WINAPI *clear_method)(void);
+typedef HRESULT (WINAPI *flags_method)(UINT32 *);
+typedef HRESULT (WINAPI *set_flags_method)(UINT32);
 
 static const GUID language_iid = {0x04a2dbf3, 0xdf83, 0x116c, {0x09, 0x46, 0x08, 0x12, 0xab, 0xf6, 0xe0, 0x7d}};
 
@@ -82,5 +84,12 @@ int raven_entry(void)
 	if (get(&info) != S_FALSE || info)
 		return 11;
 	WindowsDeleteString(message);
+	/* How the process reports errors: through SetErrorInfo until told otherwise. */
+	flags_method flags = (flags_method)GetProcAddress(combase, "RoGetErrorReportingFlags");
+	set_flags_method set_flags = (set_flags_method)GetProcAddress(combase, "RoSetErrorReportingFlags");
+	UINT32 reporting = 0;
+	if (!flags || !set_flags || flags(NULL) != E_POINTER || flags(&reporting) != S_OK || reporting != 4 || set_flags(5) != S_OK ||
+		flags(&reporting) != S_OK || reporting != 5 || set_flags(4) != S_OK)
+		return 12;
 	return 0;
 }
