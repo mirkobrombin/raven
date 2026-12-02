@@ -11,7 +11,7 @@
  *   visibility, activation, keys and characters, the mouse as a pointer, and closing. Bounds and positions are in device-independent
  *   pixels, as the window's DPI makes them. The window's handle is what ICoreWindowInterop gives.
  * - Windows.UI.Core.CoreDispatcher: the message loop of the window's thread, which runs work posted to it in order with the window's own
- *   messages, and stops when the window is closed.
+ *   messages, and stops when the window is closed; its AcceleratorKeyActivated sees each key message before the window does.
  * - Windows.UI.Core.CoreCursor: a system cursor by its type, which the window shows while the pointer is over it; no cursor hides it.
  * - Windows.Graphics.Display.DisplayInformation: the view's display, in landscape, at the DPI of the view's window, which is the
  *   monitor's; DpiChanged is raised when the window moves to a monitor of another DPI.
@@ -29,6 +29,9 @@ static const IID iid_core_window_interop = {0x45d64a29, 0xa63e, 0x4cb6, {0xb4, 0
 static const IID iid_core_window_static = {0x4d239005, 0x3c2a, 0x41b1, {0x90, 0x22, 0x53, 0x6b, 0xb9, 0xcf, 0x93, 0xb1}};
 static const IID iid_dispatcher = {0x60db2fa8, 0xb705, 0x4fde, {0xa7, 0xd6, 0xeb, 0xbb, 0x18, 0x91, 0xd3, 0x9e}};
 static const IID iid_dispatcher2 = {0x6f5e63c7, 0xe3aa, 0x4eae, {0xb0, 0xe0, 0xdc, 0xf3, 0x21, 0xca, 0x4b, 0x2f}};
+static const IID iid_accelerator_keys = {0x9ffdf7f5, 0xb8c9, 0x4ef0, {0xb7, 0xd2, 0x1d, 0xe6, 0x26, 0x56, 0x1f, 0xc8}};
+static const IID iid_accelerator = {0xff1c4c4a, 0x9287, 0x470b, {0x83, 0x6e, 0x90, 0x86, 0xe3, 0x12, 0x6a, 0xde}};
+static const IID iid_accelerator2 = {0xd300a9f6, 0x2f7e, 0x4873, {0xa5, 0x55, 0x16, 0x6e, 0x59, 0x6e, 0xe1, 0xc5}};
 static const IID iid_idle_arguments = {0x98bb6a24, 0xdc1c, 0x43cb, {0xb4, 0xed, 0xd1, 0xc0, 0xeb, 0x23, 0x91, 0xf3}};
 static const IID iid_cursor = {0x96893acf, 0x111d, 0x442c, {0x8a, 0x77, 0xb8, 0x79, 0x92, 0xf8, 0xe2, 0xd6}};
 static const IID iid_cursor_factory = {0xf6359621, 0xa79d, 0x4ed3, {0x8c, 0x32, 0xa9, 0xef, 0x9d, 0x6b, 0x76, 0xa4}};
@@ -297,6 +300,7 @@ struct dispatcher {
 	struct window *window;
 	DWORD thread;
 	BOOL quit;
+	struct handlers accelerator_keys;
 };
 
 struct window {
@@ -339,6 +343,7 @@ struct arguments {
 		struct {
 			UINT32 key;
 			struct key_status status;
+			INT32 type;
 		} key;
 		struct {
 			IUnknown *point;
@@ -394,6 +399,14 @@ static HRESULT WINAPI arguments_key_status(void *iface, struct key_status *out)
 }
 
 /* The keyboard's identifier: the one keyboard of the desktop. */
+static HRESULT WINAPI arguments_key_type(void *iface, INT32 *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((struct arguments *)owner(iface))->key.type;
+	return S_OK;
+}
+
 static HRESULT WINAPI arguments_device(void *iface, HSTRING *out)
 {
 	static const WCHAR keyboard[] = L"\\\\?\\HID#keyboard";
@@ -431,6 +444,7 @@ TABLE(visibility_table, 0, INSPECTABLE, (const void *)arguments_visible);
 TABLE(activation_table, 0, INSPECTABLE, (const void *)arguments_activation);
 TABLE(key_table, 0, INSPECTABLE, (const void *)arguments_key, (const void *)arguments_key_status);
 TABLE(key2_table, 2, INSPECTABLE, (const void *)arguments_device);
+TABLE(accelerator_table, 0, INSPECTABLE, (const void *)arguments_key_type, (const void *)arguments_key, (const void *)arguments_key_status);
 TABLE(character_table, 0, INSPECTABLE, (const void *)arguments_key, (const void *)arguments_key_status);
 TABLE(pointer_table, 0, INSPECTABLE, (const void *)arguments_point, (const void *)arguments_modifiers, (const void *)arguments_intermediate);
 
@@ -439,6 +453,7 @@ static const struct face_iid size_iids[] = {{&iid_size_changed, 0}, {&iid_window
 static const struct face_iid visibility_iids[] = {{&iid_visibility_changed, 0}, {&iid_window_event, 1}, {NULL, 0}};
 static const struct face_iid activation_iids[] = {{&iid_window_activated, 0}, {&iid_window_event, 1}, {NULL, 0}};
 static const struct face_iid key_iids[] = {{&iid_key, 0}, {&iid_window_event, 1}, {&iid_key2, 2}, {NULL, 0}};
+static const struct face_iid accelerator_iids[] = {{&iid_accelerator, 0}, {&iid_window_event, 1}, {&iid_accelerator2, 2}, {NULL, 0}};
 static const struct face_iid character_iids[] = {{&iid_character, 0}, {&iid_window_event, 1}, {NULL, 0}};
 static const struct face_iid pointer_iids[] = {{&iid_pointer_event, 0}, {&iid_window_event, 1}, {NULL, 0}};
 static const struct kind event_kind = {"CoreWindowEventArgs", L"Windows.UI.Core.CoreWindowEventArgs", event_iids, destroy_arguments};
@@ -449,6 +464,8 @@ static const struct kind visibility_kind = {"VisibilityChangedEventArgs", L"Wind
 static const struct kind activation_kind = {"WindowActivatedEventArgs", L"Windows.UI.Core.WindowActivatedEventArgs", activation_iids,
 	destroy_arguments};
 static const struct kind key_kind = {"KeyEventArgs", L"Windows.UI.Core.KeyEventArgs", key_iids, destroy_arguments};
+static const struct kind accelerator_kind = {"AcceleratorKeyEventArgs", L"Windows.UI.Core.AcceleratorKeyEventArgs", accelerator_iids,
+	destroy_arguments};
 static const struct kind character_kind = {"CharacterReceivedEventArgs", L"Windows.UI.Core.CharacterReceivedEventArgs", character_iids,
 	destroy_arguments};
 static const struct kind pointer_kind = {"PointerEventArgs", L"Windows.UI.Core.PointerEventArgs", pointer_iids, destroy_pointer_arguments};
@@ -456,7 +473,7 @@ static const struct kind pointer_kind = {"PointerEventArgs", L"Windows.UI.Core.P
 static struct arguments *new_arguments(const struct kind *kind, const void *const *own)
 {
 	const void *const *const tables[] = {own, handled_table.slots, key2_table.slots};
-	return make(sizeof(struct arguments), kind, tables, kind == &key_kind ? 3 : kind == &event_kind ? 1 : 2);
+	return make(sizeof(struct arguments), kind, tables, kind == &key_kind || kind == &accelerator_kind ? 3 : kind == &event_kind ? 1 : 2);
 }
 
 /* Raises an event of the window with arguments made for it, and answers whether a handler marked them handled. */
@@ -694,6 +711,28 @@ static BOOL raise_key(struct window *self, struct handlers *list, const struct k
 	return raise(self, list, arguments);
 }
 
+/* CoreDispatcher.AcceleratorKeyActivated, raised for a key message of the window before any of the window's events, with its
+ * CoreAcceleratorKeyEventType; a handler that marks it handled keeps the message from the window. */
+static BOOL raise_accelerator(struct window *self, INT32 type, WPARAM key, LPARAM bits)
+{
+	struct dispatcher *dispatcher = self->dispatcher;
+	if (!dispatcher)
+		return FALSE;
+	struct arguments *arguments = new_arguments(&accelerator_kind, accelerator_table.slots);
+	if (!arguments)
+		return FALSE;
+	arguments->key.key = (UINT32)key;
+	arguments->key.type = type;
+	arguments->key.status = (struct key_status){LOWORD(bits), (bits >> 16) & 0xff, (bits >> 24) & 1, (bits >> 29) & 1, (bits >> 30) & 1,
+		(boolean)((bits >> 31) & 1)};
+	reference(face_of(&dispatcher->base, 0));
+	handlers_raise(&dispatcher->accelerator_keys, face_of(&dispatcher->base, 0), face_of(&arguments->base, 0));
+	const BOOL handled = arguments->handled;
+	release(face_of(&arguments->base, 0));
+	release(face_of(&dispatcher->base, 0));
+	return handled;
+}
+
 /* PointerUpdateKind for a button pressed or released: the left, right, middle and the two extra buttons follow each other. */
 static INT32 button_update(BYTE mask, BOOL pressed)
 {
@@ -777,16 +816,25 @@ static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wpara
 	}
 	case WM_KEYDOWN:
 	case WM_SYSKEYDOWN:
-		if (raise_key(self, &self->key_down, &key_kind, key_table.slots, wparam, lparam, FALSE))
+		if (raise_accelerator(self, message == WM_KEYDOWN ? 0 : 4, wparam, lparam) ||
+			raise_key(self, &self->key_down, &key_kind, key_table.slots, wparam, lparam, FALSE))
 			return 0;
 		break;
 	case WM_KEYUP:
 	case WM_SYSKEYUP:
-		if (raise_key(self, &self->key_up, &key_kind, key_table.slots, wparam, lparam, TRUE))
+		if (raise_accelerator(self, message == WM_KEYUP ? 1 : 5, wparam, lparam) ||
+			raise_key(self, &self->key_up, &key_kind, key_table.slots, wparam, lparam, TRUE))
+			return 0;
+		break;
+	case WM_DEADCHAR:
+	case WM_SYSCHAR:
+	case WM_SYSDEADCHAR:
+		if (raise_accelerator(self, message == WM_DEADCHAR ? 3 : message == WM_SYSCHAR ? 6 : 7, wparam, lparam))
 			return 0;
 		break;
 	case WM_CHAR:
-		if (raise_key(self, &self->character, &character_kind, character_table.slots, wparam, lparam, FALSE))
+		if (raise_accelerator(self, 2, wparam, lparam) ||
+			raise_key(self, &self->character, &character_kind, character_table.slots, wparam, lparam, FALSE))
 			return 0;
 		break;
 	case WM_MOUSEMOVE:
@@ -949,12 +997,20 @@ static HRESULT WINAPI dispatcher_try_run_idle(void *iface, IUnknown *work, void 
 	return missing("CoreDispatcher.TryRunIdleAsync");
 }
 
-static void destroy_dispatcher(struct object *base) {}
+static HRESULT WINAPI dispatcher_add_accelerator(void *iface, void *handler, INT64 *token)
+{
+	return handlers_add(&dispatcher_of(iface)->accelerator_keys, handler, token);
+}
+
+static HRESULT WINAPI dispatcher_remove_accelerator(void *iface, INT64 token) { return handlers_remove(&dispatcher_of(iface)->accelerator_keys, token); }
+
+static void destroy_dispatcher(struct object *base) { handlers_clear(&((struct dispatcher *)base)->accelerator_keys); }
 
 TABLE(dispatcher_table, 0, INSPECTABLE, (const void *)dispatcher_access, (const void *)dispatcher_process, (const void *)dispatcher_run,
 	(const void *)dispatcher_run_idle);
 TABLE(dispatcher2_table, 1, INSPECTABLE, (const void *)dispatcher_try_run, (const void *)dispatcher_try_run_idle);
-static const struct face_iid dispatcher_iids[] = {{&iid_dispatcher, 0}, {&iid_dispatcher2, 1}, {NULL, 0}};
+TABLE(accelerator_keys_table, 2, INSPECTABLE, (const void *)dispatcher_add_accelerator, (const void *)dispatcher_remove_accelerator);
+static const struct face_iid dispatcher_iids[] = {{&iid_dispatcher, 0}, {&iid_dispatcher2, 1}, {&iid_accelerator_keys, 2}, {NULL, 0}};
 static const struct kind dispatcher_kind = {"CoreDispatcher", L"Windows.UI.Core.CoreDispatcher", dispatcher_iids, destroy_dispatcher};
 
 /* Windows.UI.Core.CoreWindow */
@@ -1211,7 +1267,7 @@ static void program_title(WCHAR *title, DWORD capacity)
 static struct window *new_window(void)
 {
 	static const void *const *const window_tables[] = {window_table.slots, window2_table.slots, interop_table.slots};
-	static const void *const *const dispatcher_tables[] = {dispatcher_table.slots, dispatcher2_table.slots};
+	static const void *const *const dispatcher_tables[] = {dispatcher_table.slots, dispatcher2_table.slots, accelerator_keys_table.slots};
 	static ATOM atom;
 	if (!atom) {
 		WNDCLASSEXW type = {sizeof type};
@@ -1225,7 +1281,7 @@ static struct window *new_window(void)
 		activate_message = RegisterWindowMessageW(L"Raven.CoreApplicationView.Activate");
 	}
 	struct window *self = make(sizeof *self, &window_kind, window_tables, 3);
-	struct dispatcher *dispatcher = self ? make(sizeof *dispatcher, &dispatcher_kind, dispatcher_tables, 2) : NULL;
+	struct dispatcher *dispatcher = self ? make(sizeof *dispatcher, &dispatcher_kind, dispatcher_tables, 3) : NULL;
 	if (!dispatcher) {
 		if (self)
 			release(face_of(&self->base, 0));
