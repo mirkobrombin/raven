@@ -17,6 +17,7 @@
  *   provider search finds none. Programs then sign in their own way; nothing here grants an identity or a licence.
  * - Windows.ApplicationModel.Core.CoreApplication: the process's one property set, and the view of an app it runs, which core_window.c
  *   makes with its core window; a desktop process that runs none has no view.
+ * - Windows.ApplicationModel.DesignMode: a program never runs inside a designer, so neither design mode is on.
  * - Windows.Foundation.PropertyValue: boxes of values, in value.c; Windows.Foundation.Collections.PropertySet, in map.c.
  * - Windows.Storage.StorageFile, StorageFolder, FileIO, Streams.Buffer and Streams.InMemoryRandomAccessStream, in storage.c.
  * - Windows.Storage.Streams.DataReader and DataWriter, in data.c.
@@ -53,6 +54,8 @@ static const IID iid_language_factory = {0x9b0252ac, 0x0c27, 0x44f8, {0xb7, 0x92
 static const IID iid_language_statics = {0xb23cd557, 0x0865, 0x46d4, {0x89, 0xb8, 0xd5, 0x9b, 0xe8, 0x99, 0x0f, 0x0d}};
 static const IID iid_language_statics2 = {0x30199f6e, 0x914b, 0x4b2a, {0x9d, 0x6e, 0xe3, 0xb0, 0xe2, 0x7d, 0xbe, 0x4f}};
 static const IID iid_application_languages = {0x75b40847, 0x0a4c, 0x4a92, {0x95, 0x65, 0xfd, 0x63, 0xc9, 0x5f, 0x7a, 0xed}};
+static const IID iid_design_mode = {0x2c3893cc, 0xf81a, 0x4e7a, {0xb8, 0x57, 0x76, 0xa8, 0x08, 0x87, 0xe1, 0x85}};
+static const IID iid_design_mode2 = {0x80cf8137, 0xb064, 0x4858, {0xbe, 0xc8, 0x3e, 0xba, 0x22, 0x35, 0x75, 0x35}};
 static const IID iid_retail_info = {0x0712c6b8, 0x8b92, 0x4f2a, {0x84, 0x99, 0x03, 0x1f, 0x17, 0x98, 0xd6, 0xef}};
 static const IID iid_shared_mode = {0x893df40e, 0xcad6, 0x4d50, {0x8c, 0x49, 0x6f, 0xcf, 0xc0, 0x3e, 0xdb, 0x29}};
 static const IID iid_shared_mode2 = {0x608988a4, 0xccf1, 0x4ee8, {0xa5, 0xe2, 0xfd, 0x6a, 0x1d, 0x0c, 0xfa, 0xc8}};
@@ -122,6 +125,16 @@ TABLE(retail_statics_table, 1, INSPECTABLE, (const void *)retail_demo, (const vo
 static const struct face_iid retail_iids[] = {{&iid_factory, 0}, {&iid_retail_info, 1}, {NULL, 0}};
 static const struct kind retail_kind = {"RetailInfo", L"Windows.System.Profile.RetailInfo", retail_iids, NULL};
 static struct object retail_info = {{retail_factory_table.slots, retail_statics_table.slots}, &retail_kind, 1};
+
+/* Windows.ApplicationModel.DesignMode: a program runs here, never inside a designer. */
+static HRESULT WINAPI design_enabled(void *iface, boolean *out) { return answer_flag(out, FALSE); }
+
+TABLE(design_factory_table, 0, FACTORY);
+TABLE(design_statics_table, 1, INSPECTABLE, (const void *)design_enabled);
+TABLE(design_statics2_table, 2, INSPECTABLE, (const void *)design_enabled);
+static const struct face_iid design_iids[] = {{&iid_factory, 0}, {&iid_design_mode, 1}, {&iid_design_mode2, 2}, {NULL, 0}};
+static const struct kind design_kind = {"DesignMode", L"Windows.ApplicationModel.DesignMode", design_iids, NULL};
+static struct object design_mode = {{design_factory_table.slots, design_statics_table.slots, design_statics2_table.slots}, &design_kind, 1};
 
 TABLE(shared_factory_table, 0, FACTORY);
 TABLE(shared_statics_table, 1, INSPECTABLE, (const void *)shared_mode_enabled);
@@ -1050,7 +1063,7 @@ static const struct kind api_kind = {"ApiInformation", L"Windows.Foundation.Meta
 static struct object api_information = {{api_factory_table.slots, api_statics_table.slots}, &api_kind, 1};
 
 static struct object *const classes[] = {&language_factory, &app_languages_factory, &globalization_preferences, &retail_info, &shared_mode, &analytics_info, &network_information,
-	&online_id, &ticket_request_factory, &web_core, &core_application, &api_information,
+	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &api_information,
 	&core_window_class, &core_cursor_class, &display_information_class,
 	&package_class, &application_data_class, &property_value_class, &property_set_class, &composite_value_class,
 	&storage_file_class, &storage_folder_class, &file_io_class, &buffer_class, &memory_stream_class, &data_reader_class,
