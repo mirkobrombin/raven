@@ -7220,6 +7220,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(send_input_fixture${width} ALL DEPENDS ${send_input_client})
                     add_test(NAME native_send_input_x${width} COMMAND raven --run-process --execution=native ${send_input_client})
                     set_tests_properties(native_send_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(bcp47mrm_client ${CMAKE_CURRENT_BINARY_DIR}/bcp47mrm${width}.exe)
+                    add_custom_command(OUTPUT ${bcp47mrm_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${bcp47mrm_client} ${LOADER_SOURCES}/bcp47mrm_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/bcp47mrm_client.c VERBATIM)
+                    add_custom_target(bcp47mrm_fixture${width} ALL DEPENDS ${bcp47mrm_client})
+                    add_test(NAME native_bcp47mrm_x${width} COMMAND raven --run-process --execution=native ${bcp47mrm_client})
+                    set_tests_properties(native_bcp47mrm_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(exhaustion_client ${CMAKE_CURRENT_BINARY_DIR}/memory-exhaustion${width}.exe)
                     add_custom_command(OUTPUT ${exhaustion_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
