@@ -2905,6 +2905,14 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			const auto found = traps.find(result.value);
 			if (!service_name && found == traps.end()) {
 				trace_import_probe(import_probes, modules, process, result.value, false);
+				// A breakpoint that is no API: where it sits and who reached it.
+				if (std::getenv("RAVEN_TRACE_STACK") && kernel_ptr && kernel_ptr->describe_stack) {
+					std::cerr << "raven: breakpoint at " << std::hex << result.value << std::dec;
+					for (const auto &[module_name, module] : modules.all())
+						if (result.value >= module->loaded.base() && result.value < module->loaded.base() + module->image.image_size)
+							std::cerr << " in " << module_name << '+' << std::hex << result.value - module->loaded.base() << std::dec;
+					std::cerr << " stack:" << kernel_ptr->describe_stack() << '\n';
+				}
 				return result;
 			}
 			const auto &api_name = service_name ? *service_name : found->second;

@@ -21,7 +21,8 @@ ImportProbes add_import_probes(ModuleSet &modules, bool x86)
 	static constexpr std::string_view provider_name = "raven-import-probe.dll";
 	static constexpr std::string_view names[]{
 		"bcp47langs.dll!GetApplicationLanguages", "bcp47langs.dll!LanguageListAsMuiForm",
-		"kernel32.dll!GetEffectivePackageStatusForUserSid", "kernel32.dll!GetSystemMetadataPathForPackage", "user32.dll!#2557",
+		"kernel32.dll!GetEffectivePackageStatusForUserSid", "kernel32.dll!GetSystemMetadataPathForPackage", "user32.dll!#2503",
+		"user32.dll!#2505", "user32.dll!#2546", "user32.dll!#2557",
 	};
 	auto &provider = modules.add(std::string(provider_name), runtime_provider(provider_name, x86 ? 0x70000000ULL : 0x6fff03000000ULL, names, x86));
 	provider.runtime_api = true;
@@ -35,7 +36,7 @@ ImportProbes add_import_probes(ModuleSet &modules, bool x86)
 			const auto split = label.find('!');
 			const auto symbol = label.substr(split + 1);
 			if (module == label.substr(0, split) &&
-				(symbol.starts_with('#') ? ordinal == 2557 && symbol == "#2557" : !ordinal && name == symbol))
+				(symbol.starts_with('#') ? ordinal && symbol.substr(1) == std::to_string(ordinal) : !ordinal && name == symbol))
 				return address;
 		}
 		return 0;
