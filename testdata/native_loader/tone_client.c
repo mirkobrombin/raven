@@ -14,7 +14,7 @@
 
 /* Plays or records one second of a tone through one audio API, for scripts/check-audio-tones.py, which records what the sound server
  * got and checks its frequency, length and gaps. The mode is the first argument; a recording mode takes the file to write as the second:
- *   wasapi waveout dsound playsound mix xaudio2 cap-wasapi cap-wavein cap-dsound
+ *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm cap-wasapi cap-wavein cap-dsound
  * The exit code is 0, or the step that failed. */
 
 void *memset(void *target, int value, size_t size)
@@ -247,6 +247,51 @@ static int xaudio2(void)
 	return xaudio2_play(&format, frames, sizeof frames, NULL, NULL, 300);
 }
 
+/* MS ADPCM, as XAudio2 takes it: mono blocks of 512 frames, each 262 bytes with its header, with the standard seven coefficient pairs. */
+#pragma pack(push, 1)
+static struct {
+	WAVEFORMATEX format;
+	WORD frames_per_block, coefficient_count;
+	short coefficients[7][2];
+} adpcm_format = {{WAVE_FORMAT_ADPCM, 1, 44100, 44100 * 262 / 512, 262, 4, 32}, 512, 7,
+	{{256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232}}};
+#pragma pack(pop)
+static BYTE adpcm_blocks[87 * 262];
+
+/* Each block predicts with the second pair from its last two samples and keeps the nibble nearest to what is left. */
+static void adpcm_encode(const short *samples, int count)
+{
+	static const int adapt[16] = {230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230};
+	int delta = 16;
+	for (int block = 0; block * 512 < count; block++) {
+		const short *in = samples + block * 512;
+		BYTE *out = adpcm_blocks + block * 262;
+		int older = in[0], newer = in[1];
+		out[0] = 1, out[1] = (BYTE)delta, out[2] = (BYTE)(delta >> 8);
+		out[3] = (BYTE)newer, out[4] = (BYTE)(newer >> 8), out[5] = (BYTE)older, out[6] = (BYTE)(older >> 8);
+		for (int index = 2; index < 512; index++) {
+			const int wanted = block * 512 + index < count ? in[index] : 0, guess = (newer * 512 - older * 256) / 256;
+			int nibble = (wanted - guess + (wanted >= guess ? delta / 2 : -delta / 2)) / delta;
+			nibble = nibble < -8 ? -8 : nibble > 7 ? 7 : nibble;
+			int value = guess + nibble * delta;
+			value = value < -32768 ? -32768 : value > 32767 ? 32767 : value;
+			out[7 + (index - 2) / 2] |= (BYTE)((nibble & 15) << (index & 1 ? 0 : 4));
+			delta = adapt[nibble & 15] * delta / 256;
+			delta = delta < 16 ? 16 : delta;
+			older = newer, newer = value;
+		}
+	}
+}
+
+/* XAudio2 2.9: a second of 1200 Hz in MS ADPCM. */
+static int xaudio2_adpcm(void)
+{
+	tone wave = tone_of(1200, 44100);
+	fill16(frames, 44100, 1, &wave);
+	adpcm_encode(frames, 44100);
+	return xaudio2_play(&adpcm_format.format, adpcm_blocks, sizeof adpcm_blocks, NULL, NULL, 300);
+}
+
 static int playsound(void)
 {
 	/* A WAVE file in memory: 8-bit mono at 11025 Hz. */
@@ -352,6 +397,7 @@ int raven_entry(void)
 	if (argument(line, L"mix", &rest)) return dsound(TRUE);
 	if (argument(line, L"playsound", &rest)) return playsound();
 	if (argument(line, L"xaudio2", &rest)) return xaudio2();
+	if (argument(line, L"xaudio2-adpcm", &rest)) return xaudio2_adpcm();
 	if (argument(line, L"cap-wasapi", &rest)) return capture_wasapi(rest);
 	if (argument(line, L"cap-wavein", &rest)) return capture_wavein(rest);
 	if (argument(line, L"cap-dsound", &rest)) return capture_dsound(rest);
