@@ -103,3 +103,55 @@ void NativeWindows::type_key(uint32_t vk, uint32_t scan, uint32_t flags)
 		deliver_key(key, pressed, previous);
 }
 
+// The pointer SendInput moves or clicks: the event goes to the window under the cursor, or to the one holding the capture, as the
+// compositor's would.
+void NativeWindows::type_pointer(DesktopEventKind kind, uint32_t message, uint64_t wparam)
+{
+	pointer_away = false;
+	uint64_t window = capture && std::as_const(objects).window(capture) ? objects.window_root(capture) : 0;
+	if (!window) {
+		const auto under = window_at(cursor_x, cursor_y);
+		window = under ? objects.window_root(under) : 0;
+	}
+	const auto *record = window ? std::as_const(objects).window(window) : nullptr;
+	if (!record || !record->visible) {
+		if (kind != DesktopEventKind::pointer_button)
+			return;
+		window = 0;
+	}
+	DesktopEvent event{window, message, wparam, 0, kind};
+	if (record && window) {
+		event.x = cursor_x - record->outer.left;
+		event.y = cursor_y - record->outer.top;
+	}
+	note_arrival(event);
+	publish_async_keys();
+	receive(event);
+}
+
+void NativeWindows::type_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t flags)
+{
+	if (flags & mouse_move) {
+		const auto &screen = objects.nonclient_metrics();
+		int64_t x = int64_t(cursor_x) + dx, y = int64_t(cursor_y) + dy;
+		// An absolute position is in 65536ths of the screen.
+		if (flags & mouse_absolute) {
+			x = int64_t(dx) * screen.screen_x / 65536;
+			y = int64_t(dy) * screen.screen_y / 65536;
+		}
+		cursor_x = int32_t(std::clamp<int64_t>(x, 0, screen.screen_x - 1));
+		cursor_y = int32_t(std::clamp<int64_t>(y, 0, screen.screen_y - 1));
+		type_pointer(DesktopEventKind::pointer_motion, 0, 0);
+	}
+	// The left, right and middle buttons, down and up, as the host's button codes.
+	static constexpr struct { uint32_t flag, button; bool down; } buttons[] = {{0x2, 0x110, true}, {0x4, 0x110, false},
+		{0x8, 0x111, true}, {0x10, 0x111, false}, {0x20, 0x112, true}, {0x40, 0x112, false}};
+	for (const auto &button : buttons)
+		if (flags & button.flag)
+			type_pointer(DesktopEventKind::pointer_button, button.button, button.down);
+	if (flags & mouse_wheel)
+		type_pointer(DesktopEventKind::pointer_wheel, uint32_t(int32_t(int16_t(data))), 0);
+	if (flags & mouse_hwheel)
+		type_pointer(DesktopEventKind::pointer_wheel, uint32_t(int32_t(int16_t(data))), 1);
+}
+
