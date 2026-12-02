@@ -52,11 +52,18 @@ static HRESULT STDMETHODCALLTYPE uri_user(void *iface, HSTRING *out) { return pr
 
 static HRESULT STDMETHODCALLTYPE uri_query_parsed(void *iface, void **out)
 {
-	/* WwwFormUrlDecoder is not provided. */
+	HSTRING query = NULL;
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	return E_NOTIMPL;
+	HRESULT result = property(iface, Uri_PROPERTY_QUERY, &query);
+	if (SUCCEEDED(result)) {
+		UINT32 length;
+		const WCHAR *characters = winrt_text(query, &length);
+		result = decoder_create(characters, length, out);
+	}
+	WindowsDeleteString(query);
+	return result;
 }
 
 static HRESULT STDMETHODCALLTYPE uri_port(void *iface, INT32 *out)
@@ -379,6 +386,54 @@ static const struct winrt_entry decoder_entries[] = {
 	WINRT_ENTRY(struct decoder, view, IID___FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry),
 	WINRT_ENTRY(struct decoder, iterable, IID___FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry), WINRT_END};
 static const struct winrt_class decoder_kind = {L"Windows.Foundation.WwwFormUrlDecoder", decoder_entries, decoder_destroy};
+
+/* The pairs of a query, split at each '&' and at the first '=' of each piece; empty pieces are skipped, and a leading '?' belongs to
+ * no name. *out is the decoder's IWwwFormUrlDecoderRuntimeClass. */
+HRESULT decoder_create(const WCHAR *query, UINT32 length, void **out)
+{
+	if (length && query[0] == '?')
+		++query, --length;
+	UINT32 count = 0;
+	IInspectable **items = WINRT_ALLOC(((size_t)length / 2 + 1) * sizeof(*items));
+	if (!items)
+		return E_OUTOFMEMORY;
+	HRESULT result = S_OK;
+	for (UINT32 start = 0, end; SUCCEEDED(result) && start < length; start = end + 1) {
+		for (end = start; end < length && query[end] != '&'; ++end)
+			;
+		if (end == start)
+			continue;
+		UINT32 equals = start;
+		while (equals < end && query[equals] != '=')
+			++equals;
+		struct pair *pair = winrt_new(&pair_kind, sizeof(*pair), NULL);
+		if (!pair) {
+			result = E_OUTOFMEMORY;
+			break;
+		}
+		pair->entry.table = &pair_table;
+		items[count++] = (IInspectable *)&pair->entry;
+		result = unescape(query + start, equals - start, &pair->name);
+		if (SUCCEEDED(result))
+			result = unescape(query + equals + (equals < end), end - equals - (equals < end), &pair->value);
+	}
+	struct decoder *self = SUCCEEDED(result) ? winrt_new(&decoder_kind, sizeof(*self), NULL) : NULL;
+	if (self) {
+		self->decoder.table = &decoder_table;
+		self->view.table = &decoder_view_table;
+		self->iterable.table = &decoder_iterable_table;
+		result = winrt_items(&pair_list, items, count, FALSE, (void **)&self->pairs);
+		if (SUCCEEDED(result))
+			*out = &self->decoder;
+		else
+			winrt_release(&self->decoder);
+	} else if (SUCCEEDED(result))
+		result = E_OUTOFMEMORY;
+	for (UINT32 index = 0; index < count; ++index)
+		winrt_release(items[index]);
+	WINRT_FREE(items);
+	return result;
+}
 
 static const IActivationFactoryVtbl activation_table = {WINRT_INSPECTABLE, (void *)factory_activate};
 static const __x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactoryVtbl create_table = {WINRT_INSPECTABLE, (void *)factory_create,

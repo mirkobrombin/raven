@@ -33,6 +33,8 @@ HRESULT uri_create(const WCHAR *text, UINT32 length, uri_class **out);
 HRESULT uri_factory(REFIID iid, void **out);
 /* The absolute URI of any Windows.Foundation.Uri. */
 HRESULT uri_text(uri_class *uri, HSTRING *out);
+/* Windows.Foundation.WwwFormUrlDecoder over a query, and its factory. */
+HRESULT decoder_create(const WCHAR *query, UINT32 length, void **out);
 
 /* headers.c */
 enum headers_kind {
