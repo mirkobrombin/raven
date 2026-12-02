@@ -151,3 +151,74 @@ static void limiter_reset(builtin *self) { ((limiter_state *)self->state)->gain 
 
 static const builtin_class limiter = {&clsid_limiter, FX_FLAGS, sizeof(limiter_parameters), FALSE, fx_formats, limiter_lock,
 	limiter_process, NULL, limiter_reset, limiter_valid, limiter_changed, NULL};
+
+/* FXECHO_PARAMETERS: how much of the echo is heard, how much of it echoes again, and its delay in milliseconds, at most the longest
+ * delay FXECHO_INITDATA gave Initialize, two seconds unless it said otherwise. */
+typedef struct echo_parameters {
+	float wet_dry_mix, feedback, delay;
+} echo_parameters;
+
+#define ECHO_LONGEST 2000.0f
+
+static const echo_parameters echo_defaults = {0.5f, 0.5f, 500};
+
+static BOOL echo_valid(const builtin *self, const void *data)
+{
+	const echo_parameters *p = data;
+	return p->wet_dry_mix >= 0 && p->wet_dry_mix <= 1 && p->feedback >= 0 && p->feedback <= 1 && p->delay >= 1 && p->delay <= self->bound;
+}
+
+/* FXECHO_INITDATA, the longest delay; a delay already longer is cut to it. */
+static HRESULT echo_initialize(builtin *self, const void *data, UINT32 size)
+{
+	const float longest = data && size == sizeof(float) ? *(const float *)data : 0;
+	if (longest < 1 || longest > ECHO_LONGEST)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	self->bound = longest;
+	echo_parameters *p = self->parameters;
+	p->delay = p->delay > longest ? longest : p->delay;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* A line of the longest delay for each channel, and where the next frame goes in them. */
+typedef struct echo_state {
+	UINT32 size, at;
+	float lines[];
+} echo_state;
+
+static HRESULT echo_lock(builtin *self)
+{
+	const UINT32 size = (UINT32)(self->bound * self->rate / 1000) + 1;
+	echo_state *state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *state + size * self->in_channels * sizeof(float));
+	if (!(self->state = state))
+		return E_OUTOFMEMORY;
+	state->size = size;
+	return S_OK;
+}
+
+static void echo_process(builtin *self, const float *in, float *out, UINT32 frames, BOOL silent)
+{
+	echo_state *state = self->state;
+	const echo_parameters *p = self->parameters;
+	const UINT32 channels = self->in_channels, delay = (UINT32)(p->delay * self->rate / 1000);
+	for (UINT32 index = 0; index < frames; ++index) {
+		const UINT32 back = (state->at + state->size - delay % state->size) % state->size;
+		for (UINT32 channel = 0; channel < channels; ++channel) {
+			const float sample = silent ? 0 : in[index * channels + channel], echo = state->lines[back * channels + channel];
+			state->lines[state->at * channels + channel] = sample + echo * p->feedback;
+			out[index * channels + channel] = sample * (1 - p->wet_dry_mix) + echo * p->wet_dry_mix;
+		}
+		state->at = (state->at + 1) % state->size;
+	}
+}
+
+static void echo_reset(builtin *self)
+{
+	echo_state *state = self->state;
+	memset(state->lines, 0, state->size * self->in_channels * sizeof(float));
+}
+
+static const builtin_class echo = {&clsid_echo, FX_FLAGS, sizeof(echo_parameters), TRUE, fx_formats, echo_lock, echo_process,
+	echo_initialize, echo_reset, echo_valid, NULL, NULL};
