@@ -265,3 +265,101 @@ static void WINAPI voice_get_matrix(IXAudio2Voice *iface, IXAudio2Voice *target,
 		memcpy(matrix, found->matrix, sources * targets * sizeof *matrix);
 	LeaveCriticalSection(&owner->lock);
 }
+
+/* A voice that others still send to stays, as XAudio2 refuses to destroy it; the mastering voice takes the engine's stream with it. */
+static void WINAPI voice_destroy(IXAudio2Voice *iface)
+{
+	SELF;
+	EnterCriticalSection(&owner->lock);
+	BOOL used = FALSE;
+	for (const voice *each = owner->voices; each && !used; each = each->next)
+		used = each != self && sends_to(each, self);
+	if (used)
+		OutputDebugStringA("raven-xaudio2: a voice that others send to is not destroyed\n");
+	else {
+		if (self == owner->mastering) {
+			LeaveCriticalSection(&owner->lock);
+			stream_close(owner);
+			EnterCriticalSection(&owner->lock);
+			owner->mastering = NULL;
+		}
+		voice_free(self);
+	}
+	LeaveCriticalSection(&owner->lock);
+}
+
+static HRESULT WINAPI mastering_mask(IXAudio2MasteringVoice *iface, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = voice_from(iface)->mask;
+	return S_OK;
+}
+
+#define VOICE_METHODS (void *)voice_details, (void *)voice_outputs, (void *)voice_effects, (void *)voice_enable, (void *)voice_disable, \
+	(void *)voice_effect_state, (void *)voice_set_effect, (void *)voice_get_effect, (void *)voice_set_filter, (void *)voice_get_filter, \
+	(void *)voice_set_output_filter, (void *)voice_get_output_filter, (void *)voice_set_volume, (void *)voice_get_volume, \
+	(void *)voice_set_channels, (void *)voice_get_channels, (void *)voice_set_matrix, (void *)voice_get_matrix, (void *)voice_destroy
+
+static const IXAudio2SubmixVoiceVtbl submix_vtbl = {VOICE_METHODS};
+static const IXAudio2MasteringVoiceVtbl mastering_vtbl = {VOICE_METHODS, mastering_mask};
+const IXAudio2SourceVoiceVtbl source_voice_vtbl = {VOICE_METHODS, source_start, source_stop, source_submit, source_flush,
+	source_discontinuity, source_exit_loop, source_state, source_set_ratio, source_get_ratio, source_set_rate};
+
+HRESULT voice_create(engine *owner, enum voice_kind kind, UINT32 channels, UINT32 rate, DWORD mask, UINT32 flags, UINT32 stage,
+	const XAUDIO2_VOICE_SENDS *sends, voice **out)
+{
+	static const XAUDIO2_FILTER_PARAMETERS passing = {LowPassFilter, XAUDIO2_MAX_FILTER_FREQUENCY, XAUDIO2_DEFAULT_FILTER_ONEOVERQ};
+	if (!channels || channels > XAUDIO2_MAX_AUDIO_CHANNELS || rate < XAUDIO2_MIN_SAMPLE_RATE || rate > XAUDIO2_MAX_SAMPLE_RATE)
+		return E_INVALIDARG;
+	voice *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.voice.lpVtbl = kind == SOURCE_VOICE ? (void *)&source_voice_vtbl : kind == SUBMIX_VOICE ? (void *)&submix_vtbl :
+		(void *)&mastering_vtbl;
+	self->kind = kind;
+	self->engine = owner;
+	self->channels = channels;
+	self->rate = rate;
+	self->flags = flags;
+	self->stage = stage;
+	self->mask = mask ? mask : default_mask(channels);
+	self->volume = 1;
+	self->filter = passing;
+	/* The frames of one quantum at this voice's rate. */
+	self->input_frames = (rate + XAUDIO2_QUANTUM_DENOMINATOR - 1) / XAUDIO2_QUANTUM_DENOMINATOR;
+	self->channel_volumes = HeapAlloc(GetProcessHeap(), 0, channels * sizeof(float));
+	self->filter_state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * 2 * sizeof(float));
+	self->last = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * 2 * sizeof(float));
+	self->input = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, channels * self->input_frames * sizeof(float));
+	HRESULT result = self->channel_volumes && self->filter_state && self->last && self->input ? S_OK : E_OUTOFMEMORY;
+	if (SUCCEEDED(result)) {
+		for (UINT32 index = 0; index < channels; ++index)
+			self->channel_volumes[index] = 1;
+		self->next = owner->voices;
+		owner->voices = self;
+		if (kind != MASTERING_VOICE && FAILED(result = voice_set_outputs(self, sends)))
+			voice_free(self);
+	} else
+		voice_free(self);
+	if (SUCCEEDED(result))
+		*out = self;
+	return result;
+}
+
+void voice_free(voice *self)
+{
+	for (voice **link = &self->engine->voices; *link; link = &(*link)->next)
+		if (*link == self) {
+			*link = self->next;
+			break;
+		}
+	for (UINT32 index = 0; index < self->sends; ++index)
+		HeapFree(GetProcessHeap(), 0, self->outputs[index].matrix);
+	HeapFree(GetProcessHeap(), 0, self->outputs);
+	HeapFree(GetProcessHeap(), 0, self->channel_volumes);
+	HeapFree(GetProcessHeap(), 0, self->filter_state);
+	HeapFree(GetProcessHeap(), 0, self->last);
+	HeapFree(GetProcessHeap(), 0, self->input);
+	HeapFree(GetProcessHeap(), 0, self);
+}
