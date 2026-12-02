@@ -130,7 +130,7 @@ HWND application_window(void);
 BOOL application_view_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *result);
 /* The CoreApplicationViewTitleBar of the app's view, from view.c. */
 HRESULT application_title_bar(void **out);
-extern struct object core_window_class, core_cursor_class, display_information_class;
+extern struct object core_window_class, core_cursor_class, display_information_class, navigation_manager_class;
 /* The package of the app and its data, from package.c. */
 extern struct object package_class, application_data_class;
 /* Files and folders, from storage.c: the StorageFolder of a path that exists, through its IStorageFolder, and the classes. */
