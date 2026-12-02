@@ -5108,7 +5108,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         --whole-at-most PeekMessageW:1
                         # Calls that reach no window or drawing, made as threads start and end, leave the desktop to the threads' calls.
                         --unlocked GetStdHandle,lstrcatW,DisableThreadLibraryCalls,GetCommandLineW)
-                    set_tests_properties(native_parallel_desktop_x${width} PROPERTIES TIMEOUT 120
+                    # Those calls come from the processes that set a new prefix up, so the first of the runs starts from an empty one.
+                    add_test(NAME native_parallel_desktop_reset_x${width} COMMAND ${CMAKE_COMMAND} -E rm -rf
+                        ${CMAKE_CURRENT_BINARY_DIR}/parallel-desktop-prefix${width})
+                    set_tests_properties(native_parallel_desktop_reset_x${width} PROPERTIES FIXTURES_SETUP parallel_desktop_x${width})
+                    set_tests_properties(native_parallel_desktop_x${width} PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED parallel_desktop_x${width}
                         ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-desktop-prefix${width}")
                     # Making and destroying windows writes the directory other processes find windows in, with the desktop lock let go.
                     add_test(NAME native_desktop_files_unlocked_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000
