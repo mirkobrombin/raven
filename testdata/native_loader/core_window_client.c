@@ -1,7 +1,7 @@
 // An app of the Windows Runtime as Visual Studio's DirectX template writes one, in C: CoreApplication.Run takes its view source, and the
 // view sees, in order, Initialize with its application view, SetWindow with its core window, Load and Run, then Uninitialize. The view's
-// Activated event comes while Run processes events, with the arguments of a launch, and the app activates its window there. Run then
-// checks the window: its handle, bounds and dispatcher, work posted to the dispatcher, keys, characters, the mouse, a resize, its
+// Activated event comes before Run, with the arguments of a launch, and the app activates its window there. Run checks that the
+// window's resulting notifications wait for its dispatcher. It then checks its handle, bounds, posted work, input, a resize, its
 // ApplicationView (the launch size asked for before Run, title, sizes, title bar, full screen, view modes), and closing.
 // Built with SWAP_CHAIN, it also presents a Direct3D 11 frame through a swap chain made for its core window. Built with MSIX_VIEW, it is the app of a package and also checks
 // its identifier there, its package, the folders of its data and its settings, which a second run reads back; built without, that it has neither. The exit code names the first check that failed.
@@ -78,7 +78,8 @@ struct size {
 /* What the app saw, step by step. */
 static int steps, failed;
 static object *app_view, *window;
-static int activated, sized, keys, characters, presses, visible, closed, dispatched, uninitialized, data_changes;
+static int activated, window_activations, code_activations, sized, keys, characters, presses, visible, closed, dispatched, uninitialized,
+	data_changes;
 static struct point pressed_at;
 static BYTE left_pressed;
 static FLOAT width_seen;
@@ -108,7 +109,7 @@ static object *statics(const WCHAR *name, const GUID *iid)
 
 /* A delegate: Invoke is its fourth method, after IUnknown's. Each one knows which event it was given to. */
 enum { ON_VIEW_ACTIVATED, ON_SIZE, ON_KEY, ON_CHARACTER, ON_PRESS, ON_VISIBILITY, ON_CLOSED, ON_DISPATCHED, ON_DATA_CHANGED, ON_BOUNDS,
-	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR, ON_BACK };
+	ON_CONSOLIDATED, ON_LAYOUT, ON_ACCELERATOR, ON_BACK, ON_WINDOW_ACTIVATED };
 /* The key messages the dispatcher's AcceleratorKeyActivated saw, each before the window's own event: (event type, key) in order. */
 static UINT32 accelerated[4][2];
 static int accelerations, early_accelerations;
@@ -156,11 +157,23 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 		else if (METHOD(window_statics, 6, object_method)(window_statics, &found) != S_OK || found != window)
 			fail(35);
 		if (found) {
+			const int visible_before = visible, sized_before = sized, activations_before = window_activations;
 			if (METHOD(found, 18, HRESULT (WINAPI *)(object *))(found) != S_OK)
 				fail(34);
+			if (visible != visible_before || sized != sized_before || window_activations != activations_before)
+				fail(103);
 			METHOD(found, 2, release_method)(found);
 		}
 		++activated;
+		break;
+	}
+	case ON_WINDOW_ACTIVATED: {
+		INT32 state = -1;
+		if (sender != window || METHOD(arguments, 6, number_method)(arguments, &state) != S_OK)
+			fail(104);
+		if (state == 0) /* CodeActivated */
+			++code_activations;
+		++window_activations;
 		break;
 	}
 	case ON_SIZE: {
@@ -256,7 +269,8 @@ static struct delegate on_view_activated = {delegate_table, 1, ON_VIEW_ACTIVATED
 	on_visibility = {delegate_table, 1, ON_VISIBILITY}, on_closed = {delegate_table, 1, ON_CLOSED}, on_data_changed = {delegate_table, 1, ON_DATA_CHANGED},
 	on_dispatched = {dispatched_table, 1, ON_DISPATCHED}, on_bounds = {delegate_table, 1, ON_BOUNDS},
 	on_consolidated = {delegate_table, 1, ON_CONSOLIDATED}, on_layout = {delegate_table, 1, ON_LAYOUT},
-	on_accelerator = {delegate_table, 1, ON_ACCELERATOR}, on_back = {delegate_table, 1, ON_BACK};
+	on_accelerator = {delegate_table, 1, ON_ACCELERATOR}, on_back = {delegate_table, 1, ON_BACK},
+	on_window_activated = {delegate_table, 1, ON_WINDOW_ACTIVATED};
 
 /* A boxed Windows.UI.Color, IReference<Color>, which the title bar keeps. */
 struct color {
@@ -428,7 +442,8 @@ static HRESULT WINAPI view_set_window(object *self, object *given)
 		fail(14);
 	if (from_view)
 		METHOD(from_view, 2, release_method)(from_view);
-	if (METHOD(given, 54, event_method)(given, (object *)&on_size, &token) != S_OK ||
+	if (METHOD(given, 24, event_method)(given, (object *)&on_window_activated, &token) != S_OK ||
+		METHOD(given, 54, event_method)(given, (object *)&on_size, &token) != S_OK ||
 		METHOD(given, 34, event_method)(given, (object *)&on_key, &token) != S_OK ||
 		METHOD(given, 28, event_method)(given, (object *)&on_character, &token) != S_OK ||
 		METHOD(given, 46, event_method)(given, (object *)&on_press, &token) != S_OK ||
@@ -466,9 +481,10 @@ static HRESULT WINAPI view_run(object *self)
 		fail(40);
 		return S_OK;
 	}
-	for (int frame = 0; frame < 100 && !activated; ++frame)
+	/* The window has been shown; its events arrive as the dispatcher runs, with CodeActivated and the requested launch size. */
+	for (int frame = 0; frame < 100 && (!visible || !code_activations || !sized); ++frame)
 		frames(dispatcher, 1);
-	if (activated != 1 || !visible)
+	if (!visible || !code_activations || !sized || width_seen != 500.0f)
 		fail(41);
 	/* ICoreWindowInterop is what a swap chain is made for. */
 	HWND handle = NULL;
@@ -620,12 +636,18 @@ static HRESULT WINAPI view_run(object *self)
 	const int view_failed = check_application_view(handle);
 	if (view_failed)
 		fail(view_failed);
-	/* Closing the window ends ProcessUntilQuit. */
+	/* Closing the window ends ProcessUntilQuit even with show notifications still queued behind the close. */
+	ShowWindow(handle, SW_HIDE);
+	const int visible_before_close = visible;
 	if (METHOD(window, 19, HRESULT (WINAPI *)(object *))(window) != S_OK)
 		fail(49);
+	if (METHOD(window, 18, HRESULT (WINAPI *)(object *))(window) != S_OK || !IsWindowVisible(handle))
+		fail(105);
 	METHOD(dispatcher, 7, HRESULT (WINAPI *)(object *, INT32))(dispatcher, 2);
 	if (closed != 1 || IsWindow(handle))
 		fail(50);
+	if (visible != visible_before_close)
+		fail(106);
 	if (consolidations != 1)
 		fail(91);
 	if (info)
