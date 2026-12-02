@@ -3917,6 +3917,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_file_from_app_x${width} COMMAND raven --run-process --execution=native ${file_from_app_client})
                     set_tests_properties(native_file_from_app_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/file-from-app-prefix${width})
+                    # The memory functions of an app of the Windows Runtime and the gaming device it runs on.
+                    set(app_memory_client ${CMAKE_CURRENT_BINARY_DIR}/app-memory${width}.exe)
+                    add_custom_command(OUTPUT ${app_memory_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${app_memory_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/app_memory_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/app_memory_client.c VERBATIM)
+                    add_custom_target(app_memory_fixture${width} ALL DEPENDS ${app_memory_client})
+                    add_test(NAME native_app_memory_x${width} COMMAND raven --run-process --execution=native ${app_memory_client})
+                    set_tests_properties(native_app_memory_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # XInputUap.dll, imported by the apps of the Windows Runtime instead of xinput1_4.dll.
                     set(xinput_uap_client ${CMAKE_CURRENT_BINARY_DIR}/xinput-uap${width}.exe)
                     add_custom_command(OUTPUT ${xinput_uap_client}
