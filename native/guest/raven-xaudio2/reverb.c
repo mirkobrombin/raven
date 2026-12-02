@@ -45,3 +45,97 @@ static BOOL reverb_formats(UINT32 in, UINT32 out, UINT32 rate)
 {
 	return (in == 1 || in == 2) && (out == 2 || out == 6 || (out == 1 && in == 1)) && rate >= 20000 && rate <= 48000;
 }
+
+#define LINES 8
+#define ALLPASSES 4
+
+/* The late field's line lengths for the largest room, in milliseconds, apart enough that their echoes do not line up. */
+static const float line_ms[LINES] = {29.7f, 37.1f, 41.1f, 43.7f, 47.9f, 53.3f, 59.1f, 61.7f};
+/* The all-pass filters' lengths, two for the early reflections and two for the late field. */
+static const float allpass_ms[ALLPASSES] = {4.7f, 3.1f, 6.3f, 8.9f};
+
+typedef struct line {
+	float *data;
+	UINT32 size, length, at;
+} line;
+
+/* What the reverb keeps between passes: its delay lines, their lengths for the room it is in, filter states and the gains the
+ * parameters give. */
+typedef struct reverb_state {
+	line input, lines[LINES], allpasses[ALLPASSES], rear[2];
+	float room, damping[LINES], low[2], high[2];
+	float room_main, room_hf, room_coefficient, line_gain[LINES], damping_coefficient, low_coefficient, high_coefficient, low_gain,
+		high_gain, early_gain, late_gain, early_spread, early_diffusion, late_diffusion, wet;
+	UINT32 early_at, late_at;
+} reverb_state;
+
+static UINT32 frames_of(float milliseconds, UINT32 rate) { return (UINT32)(milliseconds * rate / 1000) + 1; }
+static float from_db(float db) { return (float)pow(10, db / 20); }
+static float one_pole(float hertz, UINT32 rate) { return 1 - (float)exp(-2 * 3.14159265358979 * hertz / rate); }
+
+/* Every gain and length the parameters give at the locked rate; the lines keep their sizes, so a smaller room uses less of them. */
+static void reverb_changed(builtin *self)
+{
+	const reverb_parameters *p = self->parameters;
+	reverb_state *state = self->state;
+	const UINT32 rate = self->rate;
+	const float room = 0.25f + 0.75f * p->room_size / 100;
+	state->room_main = from_db(p->room_filter_main);
+	state->room_hf = from_db(p->room_filter_hf);
+	state->room_coefficient = one_pole(p->room_filter_frequency, rate);
+	state->early_at = frames_of((float)p->reflections_delay, rate);
+	state->late_at = state->early_at + frames_of(p->reverb_delay, rate);
+	state->early_spread = 7 * room * rate / 1000;
+	state->early_gain = from_db(p->reflections_gain) / 4;
+	state->late_gain = p->disable_late_field ? 0 : from_db(p->reverb_gain) / 4;
+	state->early_diffusion = 0.2f + 0.5f * p->early_diffusion / 15;
+	state->late_diffusion = (0.2f + 0.5f * p->late_diffusion / 15) * (0.5f + 0.5f * p->density / 100);
+	state->damping_coefficient = p->high_eq_gain >= 8 ? 1 : one_pole(1000 + 500.0f * p->high_eq_cutoff, rate) *
+		(0.5f + 0.5f * p->high_eq_gain / 8);
+	state->low_coefficient = one_pole(50 + 50.0f * p->low_eq_cutoff, rate);
+	state->high_coefficient = one_pole(1000 + 500.0f * p->high_eq_cutoff, rate);
+	state->low_gain = from_db(p->low_eq_gain - 8.0f);
+	state->high_gain = from_db(p->high_eq_gain - 8.0f);
+	state->wet = p->wet_dry_mix / 100;
+	for (int index = 0; index < LINES; ++index) {
+		line *each = state->lines + index;
+		each->length = frames_of(line_ms[index] * room, rate);
+		each->length = each->length > each->size ? each->size : each->length;
+		state->line_gain[index] = (float)pow(10, -3.0 * each->length / (p->decay_time * rate));
+	}
+	for (int index = 0; index < 2; ++index)
+		state->rear[index].length = frames_of(p->rear_delay, rate);
+}
+
+/* The state and all its lines in one block, each line as long as the largest room or the longest delays need. */
+static HRESULT reverb_lock(builtin *self)
+{
+	const UINT32 rate = self->rate;
+	UINT32 sizes[1 + LINES + ALLPASSES + 2], total = 0, count = 0;
+	sizes[count++] = frames_of(300 + 85 + 7 * 4 + 1, rate);
+	for (int index = 0; index < LINES; ++index)
+		sizes[count++] = frames_of(line_ms[index], rate);
+	for (int index = 0; index < ALLPASSES; ++index)
+		sizes[count++] = frames_of(allpass_ms[index], rate);
+	sizes[count++] = frames_of(5, rate);
+	sizes[count++] = frames_of(5, rate);
+	for (UINT32 index = 0; index < count; ++index)
+		total += sizes[index];
+	reverb_state *state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *state + total * sizeof(float));
+	if (!(self->state = state))
+		return E_OUTOFMEMORY;
+	line *lines[1 + LINES + ALLPASSES + 2] = {&state->input};
+	for (int index = 0; index < LINES; ++index)
+		lines[1 + index] = state->lines + index;
+	for (int index = 0; index < ALLPASSES; ++index)
+		lines[1 + LINES + index] = state->allpasses + index;
+	lines[1 + LINES + ALLPASSES] = state->rear, lines[2 + LINES + ALLPASSES] = state->rear + 1;
+	float *data = (float *)(state + 1);
+	for (UINT32 index = 0; index < count; ++index) {
+		lines[index]->data = data;
+		lines[index]->size = lines[index]->length = sizes[index];
+		data += sizes[index];
+	}
+	reverb_changed(self);
+	return S_OK;
+}
