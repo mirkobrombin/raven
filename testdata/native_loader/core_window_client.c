@@ -41,6 +41,9 @@ static const GUID core_application = {0x0aacf7a4, 0x5e1d, 0x49df, {0x80, 0x34, 0
 static const GUID core_window_static = {0x4d239005, 0x3c2a, 0x41b1, {0x90, 0x22, 0x53, 0x6b, 0xb9, 0xcf, 0x93, 0xb1}};
 static const GUID core_window_interop = {0x45d64a29, 0xa63e, 0x4cb6, {0xb4, 0x98, 0x57, 0x81, 0xd2, 0x98, 0xcb, 0x4f}};
 static const GUID launch_activated = {0xfbc93e26, 0xa14a, 0x4b4f, {0x82, 0xb0, 0x33, 0xbe, 0xd9, 0x20, 0xaf, 0x52}};
+/* Loads a library of the app's package graph by its name there. */
+__declspec(dllimport) HMODULE WINAPI LoadPackagedLibrary(const WCHAR *name, DWORD reserved);
+
 static const GUID protocol_activated = {0x6095f4dd, 0xb7c0, 0x46ab, {0x81, 0xfe, 0xd9, 0x0f, 0x36, 0xd0, 0x0d, 0x24}};
 static const GUID async_info = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID display_statics = {0xc6a02a6c, 0xd452, 0x44dc, {0xba, 0x07, 0x96, 0xf3, 0xc6, 0xad, 0xf9, 0xd1}};
@@ -1089,6 +1092,12 @@ static int check_package(void)
 	for (object **held = (object *[]){framework4, framework_location, framework_id, framework, dependencies}, **end = held + 5; held < end;
 		++held)
 		METHOD(*held, 2, release_method)(*held);
+	/* A library of the package graph loads by its name there; an absolute name, one that leaves the package or a reserved value fails. */
+	HMODULE packaged = LoadPackagedLibrary(L"raven-framework.dll", 0);
+	if (!packaged || !FreeLibrary(packaged) || LoadPackagedLibrary(L"raven-framework.dll", 1) || GetLastError() != ERROR_INVALID_PARAMETER ||
+		LoadPackagedLibrary(L"C:\\Windows\\System32\\kernel32.dll", 0) || GetLastError() != ERROR_INVALID_PARAMETER ||
+		LoadPackagedLibrary(L"..\\raven-framework.dll", 0) || GetLastError() != ERROR_INVALID_PARAMETER)
+		return 52;
 	/* LocalState under the user's local data, named so, and writable through its path. */
 	object *folder = NULL;
 	length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
@@ -1126,6 +1135,9 @@ static int check_package(void)
 	METHOD(location, 2, release_method)(location);
 	METHOD(id, 2, release_method)(id);
 #else
+	/* A process without a package has no package graph: APPMODEL_ERROR_NO_PACKAGE. */
+	if (LoadPackagedLibrary(L"kernel32.dll", 0) || GetLastError() != 15700)
+		return 53;
 	if (METHOD(packages, 6, object_method)(packages, &package) != (HRESULT)0x80073d54 || package ||
 		METHOD(datas, 6, object_method)(datas, &data) != (HRESULT)0x80073d54 || data)
 		return 28;
