@@ -6810,6 +6810,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(popups_fixture${width} ALL DEPENDS ${popups_client} twinapi_component)
                     add_test(NAME native_popups_x${width} COMMAND raven --run-process --execution=native ${popups_client})
                     set_tests_properties(native_popups_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The Windows Runtime's fail fast, looked up by name as WinUI 3 does, ends the process with a stowed exception.
+                    set(fail_fast_context_client ${CMAKE_CURRENT_BINARY_DIR}/fail-fast-context-client${width}.exe)
+                    add_custom_command(OUTPUT ${fail_fast_context_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${fail_fast_context_client} ${LOADER_SOURCES}/fail_fast_context_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/fail_fast_context_client.c VERBATIM)
+                    add_custom_target(fail_fast_context_fixture${width} ALL DEPENDS ${fail_fast_context_client} twinapi_component)
+                    add_test(NAME native_fail_fast_context_x${width} COMMAND raven --run-process --execution=native ${fail_fast_context_client})
+                    set_tests_properties(native_fail_fast_context_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "fail fast exception c000027b ")
                     # RoGetAgileReference: a reference resolved on another thread, and the arguments it refuses.
                     set(agile_reference_client ${CMAKE_CURRENT_BINARY_DIR}/agile-reference-client${width}.exe)
                     add_custom_command(OUTPUT ${agile_reference_client}
