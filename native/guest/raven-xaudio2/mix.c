@@ -104,7 +104,7 @@ static void apply_filter(voice *self, float *frames, UINT32 count)
 /* Frames of the voice, filtered and scaled, into the inputs of its sends, all of which have count frames. */
 static void send_frames(voice *self, float *frames, UINT32 count)
 {
-	const UINT32 channels = self->channels;
+	const UINT32 channels = self->out_channels;
 	if (self->flags & XAUDIO2_VOICE_USEFILTER)
 		apply_filter(self, frames, count);
 	for (UINT32 index = 0; index < count; ++index)

@@ -48,7 +48,8 @@ struct voice {
 	enum voice_kind kind;
 	engine *engine;
 	voice *next;
-	UINT32 channels, rate, stage, flags, mask;
+	/* The channels the voice takes and those it sends, which are the last effect's in its chain, and a volume for each of these. */
+	UINT32 channels, out_channels, rate, stage, flags, mask;
 	float volume, *channel_volumes;
 	/* The filter of a voice made with XAUDIO2_VOICE_USEFILTER, and its low-pass and band-pass state for each channel. */
 	XAUDIO2_FILTER_PARAMETERS filter;

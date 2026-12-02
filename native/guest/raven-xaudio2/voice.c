@@ -43,7 +43,7 @@ static void nearest(DWORD speaker, DWORD *left, DWORD *right)
 
 static void default_matrix(const voice *from, const voice *to, float *matrix)
 {
-	const UINT32 sources = from->channels, targets = to->channels;
+	const UINT32 sources = from->out_channels, targets = to->channels;
 	memset(matrix, 0, sources * targets * sizeof *matrix);
 	for (UINT32 source = 0; source < sources; ++source) {
 		DWORD speaker = 0, left, right;
@@ -108,7 +108,7 @@ HRESULT voice_set_outputs(voice *self, const XAUDIO2_VOICE_SENDS *sends)
 	for (UINT32 index = 0; index < sends->SendCount; ++index) {
 		voice *target = voice_from(sends->pSends[index].pOutputVoice);
 		made[index].target = target;
-		made[index].matrix = HeapAlloc(GetProcessHeap(), 0, self->channels * target->channels * sizeof(float));
+		made[index].matrix = HeapAlloc(GetProcessHeap(), 0, self->out_channels * target->channels * sizeof(float));
 		if (!made[index].matrix) {
 			while (index--)
 				HeapFree(GetProcessHeap(), 0, made[index].matrix);
@@ -223,7 +223,7 @@ static void WINAPI voice_get_volume(IXAudio2Voice *iface, float *out)
 static HRESULT WINAPI voice_set_channels(IXAudio2Voice *iface, UINT32 channels, const float *volumes, UINT32 operation_set)
 {
 	SELF;
-	if (channels != self->channels || !volumes)
+	if (channels != self->out_channels || !volumes)
 		return E_INVALIDARG;
 	for (UINT32 index = 0; index < channels; ++index)
 		if (volumes[index] != volumes[index] || volumes[index] < -XAUDIO2_MAX_VOLUME_LEVEL || volumes[index] > XAUDIO2_MAX_VOLUME_LEVEL)
@@ -235,7 +235,7 @@ static HRESULT WINAPI voice_set_channels(IXAudio2Voice *iface, UINT32 channels, 
 static void WINAPI voice_get_channels(IXAudio2Voice *iface, UINT32 channels, float *out)
 {
 	SELF;
-	if (out && channels == self->channels)
+	if (out && channels == self->out_channels)
 		LOCKED(memcpy(out, self->channel_volumes, channels * sizeof *out));
 }
 
@@ -248,7 +248,7 @@ static HRESULT WINAPI voice_set_matrix(IXAudio2Voice *iface, IXAudio2Voice *targ
 		return E_INVALIDARG;
 	EnterCriticalSection(&owner->lock);
 	send *found = send_for(self, target);
-	if (!found || sources != self->channels || targets != found->target->channels)
+	if (!found || sources != self->out_channels || targets != found->target->channels)
 		result = E_INVALIDARG;
 	else
 		memcpy(found->matrix, matrix, sources * targets * sizeof *matrix);
@@ -261,7 +261,7 @@ static void WINAPI voice_get_matrix(IXAudio2Voice *iface, IXAudio2Voice *target,
 	SELF;
 	EnterCriticalSection(&owner->lock);
 	const send *found = send_for(self, target);
-	if (found && matrix && sources == self->channels && targets == found->target->channels)
+	if (found && matrix && sources == self->out_channels && targets == found->target->channels)
 		memcpy(matrix, found->matrix, sources * targets * sizeof *matrix);
 	LeaveCriticalSection(&owner->lock);
 }
@@ -319,7 +319,7 @@ HRESULT voice_create(engine *owner, enum voice_kind kind, UINT32 channels, UINT3
 		(void *)&mastering_vtbl;
 	self->kind = kind;
 	self->engine = owner;
-	self->channels = channels;
+	self->channels = self->out_channels = channels;
 	self->rate = rate;
 	self->flags = flags;
 	self->stage = stage;
