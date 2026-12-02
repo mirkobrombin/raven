@@ -1,6 +1,6 @@
 // The interfaces of DirectComposition's device that Windows does not document, as the compositor of the Windows App SDK uses them on
 // Windows 10: the number of the batch of changes being built and of the last one done, an event set when a commit is done, and a
-// shared visual opened by its handle. The exit code names the first check that failed.
+// shared visual opened by its handle, and the target that hosts content inside that visual, opened by the same handle. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -9,6 +9,7 @@ static const GUID iid_device = {0xc37ea93a, 0xe7aa, 0x450d, {0xb1, 0x6f, 0x97, 0
 static const GUID iid_batches = {0x28d6ad3d, 0xee2a, 0x4bcd, {0x94, 0x19, 0x7d, 0x54, 0x80, 0x04, 0x35, 0xb1}};
 static const GUID iid_commits = {0x6b556968, 0x2d25, 0x11e2, {0x99, 0xf6, 0x8b, 0xc3, 0x60, 0x88, 0x70, 0x9b}};
 static const GUID iid_shared = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 0xb6, 0x1d, 0x86, 0x65, 0xea, 0xb0}};
+static const GUID iid_target = {0xeacdd04c, 0x117e, 0x4e17, {0x88, 0xf4, 0xd1, 0xb1, 0x2b, 0x0e, 0x3d, 0x89}};
 static const GUID iid_visual = {0x4d93059d, 0x097b, 0x4651, {0x9a, 0x60, 0xf0, 0xf2, 0x51, 0x16, 0xe2, 0xf3}};
 
 typedef struct object {
@@ -23,6 +24,8 @@ typedef HRESULT (WINAPI *plain_method)(object *);
 typedef HRESULT (WINAPI *number_method)(object *, UINT *);
 typedef HRESULT (WINAPI *event_method)(object *, HANDLE);
 typedef HRESULT (WINAPI *open_method)(object *, HANDLE, const GUID *, object **);
+typedef HRESULT (WINAPI *make_method)(object *, object **);
+typedef HRESULT (WINAPI *child_method)(object *, object *);
 
 static HRESULT query(object *self, const GUID *iid, object **out) { return ((query_method)self->vtbl[0])(self, iid, out); }
 static ULONG release(object *self) { return ((release_method)self->vtbl[2])(self); }
@@ -66,6 +69,18 @@ int raven_entry(void)
 		return 11;
 	if (((open_method)shared->vtbl[29])(shared, handle, &iid_visual, &visual) != S_OK || !visual || query(visual, &iid_visual, &face) != S_OK)
 		return 12;
+	// The same handle as a target: its root is the shared visual's content, and no root leaves the visual empty.
+	object *target = NULL, *root = NULL;
+	if (((open_method)shared->vtbl[29])(shared, handle, &iid_target, &target) != S_OK || !target)
+		return 15;
+	if (((make_method)device->vtbl[7])(device, &root) != S_OK || ((child_method)target->vtbl[3])(target, root) != S_OK)
+		return 16;
+	if (((child_method)visual->vtbl[17])(visual, root) != S_OK || ((child_method)target->vtbl[3])(target, root) != S_OK)
+		return 17;
+	if (((child_method)target->vtbl[3])(target, NULL) != S_OK || ((child_method)visual->vtbl[17])(visual, root) != E_INVALIDARG)
+		return 18;
+	release(root);
+	release(target);
 	object *none = NULL;
 	if (((open_method)shared->vtbl[29])(shared, NULL, &iid_visual, &none) != E_INVALIDARG || none)
 		return 13;
