@@ -4595,6 +4595,66 @@ static HRESULT STDMETHODCALLTYPE factory_glyph_analysis(IDWriteFactory2 *self, c
 {
 	return create_analysis(run, transform, mode, origin_x, origin_y, analysis);
 }
+/* The queue of fonts waiting to be downloaded, one for the process. Every font is on the disk, so the queue stays empty and a download
+ * has nothing to do; the listeners are kept by token only so that they can be taken away again. */
+#define QUEUE_LISTENERS 32
+static IDWriteFontDownloadListener *queue_listeners[QUEUE_LISTENERS];
+static SRWLOCK queue_lock = SRWLOCK_INIT;
+
+static HRESULT STDMETHODCALLTYPE queue_query(IDWriteFontDownloadQueue *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDWriteFontDownloadQueue) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE queue_add_ref(IDWriteFontDownloadQueue *self) { return 2; }
+static ULONG STDMETHODCALLTYPE queue_release(IDWriteFontDownloadQueue *self) { return 1; }
+static HRESULT STDMETHODCALLTYPE queue_add_listener(IDWriteFontDownloadQueue *self, IDWriteFontDownloadListener *listener, UINT32 *token)
+{
+	UINT32 index;
+	if (!listener || !token)
+		return E_INVALIDARG;
+	AcquireSRWLockExclusive(&queue_lock);
+	for (index = 0; index < QUEUE_LISTENERS && queue_listeners[index]; ++index)
+		;
+	if (index < QUEUE_LISTENERS) {
+		IDWriteFontDownloadListener_AddRef(listener);
+		queue_listeners[index] = listener;
+	}
+	ReleaseSRWLockExclusive(&queue_lock);
+	*token = index;
+	return index < QUEUE_LISTENERS ? S_OK : E_OUTOFMEMORY;
+}
+static HRESULT STDMETHODCALLTYPE queue_remove_listener(IDWriteFontDownloadQueue *self, UINT32 token)
+{
+	IDWriteFontDownloadListener *listener = NULL;
+	AcquireSRWLockExclusive(&queue_lock);
+	if (token < QUEUE_LISTENERS) {
+		listener = queue_listeners[token];
+		queue_listeners[token] = NULL;
+	}
+	ReleaseSRWLockExclusive(&queue_lock);
+	if (!listener)
+		return E_INVALIDARG;
+	IDWriteFontDownloadListener_Release(listener);
+	return S_OK;
+}
+static WINBOOL STDMETHODCALLTYPE queue_is_empty(IDWriteFontDownloadQueue *self) { return TRUE; }
+static HRESULT STDMETHODCALLTYPE queue_begin(IDWriteFontDownloadQueue *self, IUnknown *context) { return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE queue_cancel(IDWriteFontDownloadQueue *self) { return S_OK; }
+static UINT64 STDMETHODCALLTYPE queue_generation(IDWriteFontDownloadQueue *self) { return 0; }
+static const IDWriteFontDownloadQueueVtbl queue_vtbl = {queue_query, queue_add_ref, queue_release, queue_add_listener, queue_remove_listener,
+	queue_is_empty, queue_begin, queue_cancel, queue_generation};
+static IDWriteFontDownloadQueue download_queue = {(IDWriteFontDownloadQueueVtbl *)&queue_vtbl};
+
+static HRESULT STDMETHODCALLTYPE factory3_download_queue(IDWriteFactory2 *self, IDWriteFontDownloadQueue **queue)
+{
+	if (!queue)
+		return E_INVALIDARG;
+	*queue = &download_queue;
+	return S_OK;
+}
 /* No end-user defined characters are installed; the collection of them is there and holds no family. */
 static HRESULT STDMETHODCALLTYPE factory1_eudc(IDWriteFactory2 *self, IDWriteFontCollection **collection, WINBOOL update)
 {
@@ -4876,6 +4936,7 @@ static HRESULT create_factory(REFIID iid, IUnknown **out)
 		Factory_table_[IDWriteFactory2_GetSystemFontFallback] = (void *)factory2_fallback;
 		Factory_table_[IDWriteFactory2_CreateFontFallbackBuilder] = (void *)factory2_fallback_builder;
 		Factory_table_[IDWriteFactory3_GetSystemFontSet] = (void *)factory3_system_set;
+		Factory_table_[IDWriteFactory3_GetFontDownloadQueue] = (void *)factory3_download_queue;
 		Factory_table_[IDWriteFactory3_CreateFontFaceReference_] = (void *)factory3_file_face_reference;
 		Factory_table_[IDWriteFactory3_CreateFontFaceReference] = (void *)factory3_path_face_reference;
 		Factory_table_[IDWriteFactory3_IDWriteFactory3_GetSystemFontCollection] = (void *)factory3_system_collection;
