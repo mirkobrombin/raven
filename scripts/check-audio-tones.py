@@ -8,7 +8,8 @@ one second of a tone into a null sink whose monitor is recorded; a recording mod
 fed a 700 Hz tone. Each result is checked for its frequency, length, gaps and share of the energy at that frequency. The mix mode
 plays two DirectSound buffers at once, 1000 Hz panned left and 1500 Hz panned right, and checks each channel for its own tone; the
 xaudio2 mode plays one XAudio2 voice of 1200 Hz on the left and 1800 Hz on the right, xaudio2-adpcm a voice of 1200 Hz in MS ADPCM, and x3daudio
-puts a voice of 1000 Hz to the listener's right, where the left channel must stay silent (a tone of 0).
+puts a voice of 1000 Hz to the listener's right, where the left channel must stay silent (a tone of 0); xaudio2-fx
+plays 1500 Hz through an equaliser that halves it and a volume meter that must see it halved, and xaudio2-reverb 900 Hz through the reverb.
 
 Needs a PulseAudio or PipeWire server (pactl, parecord, paplay), MinGW-w64 for both widths and numpy. It loads two null sinks and
 unloads them when it ends. A playback result is "silent" when the program ran but nothing reached the sink.
@@ -31,13 +32,17 @@ LIBRARIES = ["-ldsound", "-lwinmm", "-lole32", "-luuid", "-luser32", "-lkernel32
 COMPILERS = {64: ("x86_64-w64-mingw32-gcc", "raven_entry"), 32: ("i686-w64-mingw32-gcc", "_raven_entry")}
 # Mode, and the tone expected on the left and right channel.
 PLAYBACK = [("wasapi", 440, 440), ("waveout", 660, 660), ("dsound", 880, 880), ("playsound", 550, 550), ("mix", 1000, 1500),
-            ("xaudio2", 1200, 1800), ("xaudio2-adpcm", 1200, 1200), ("x3daudio", 0, 1000)]
+            ("xaudio2", 1200, 1800), ("xaudio2-adpcm", 1200, 1200), ("x3daudio", 0, 1000),
+            ("xaudio2-fx", 1500, 1500), ("xaudio2-reverb", 900, 900)]
+# Seconds of sound a mode may last: the reverb rings on after its second of tone, and its tail, dipping in and out of silence as it
+# dies, is not searched for gaps.
+LENGTHS = {"xaudio2-reverb": (1.1, 3.0)}
 RECORDING = ["cap-wasapi", "cap-wavein", "cap-dsound"]
 FED = 700
 RATE = 48000
 
 
-def measure(samples, rate, frequency):
+def measure(samples, rate, frequency, gap_span=None):
     """The dominant frequency, seconds of sound, silent 10 ms windows inside it, share of energy near `frequency` and peak in dBFS."""
     window = rate // 100
     count = len(samples) // window
@@ -50,16 +55,16 @@ def measure(samples, rate, frequency):
     spectrum = numpy.abs(numpy.fft.rfft(active * numpy.hanning(len(active)))) ** 2
     bins = numpy.fft.rfftfreq(len(active), 1 / rate)
     near = (bins > frequency * 0.97) & (bins < frequency * 1.03)
-    return {"frequency": float(bins[spectrum.argmax()]), "seconds": (last - first) / 100, "gaps": int((peaks[first:last] <= 0.01).sum()),
+    return {"frequency": float(bins[spectrum.argmax()]), "seconds": (last - first) / 100, "gaps": int((peaks[first:last if gap_span is None else first + gap_span] <= 0.01).sum()),
             "share": float(spectrum[near].sum() / spectrum.sum()), "peak": 20 * math.log10(float(numpy.abs(active).max()))}
 
 
-def verdict(found, frequency):
+def verdict(found, frequency, length=(0.9, 1.2)):
     if not frequency:
         return "ok silent" if not found else "WRONG not silent: {frequency:.0f} Hz, {peak:.1f} dBFS".format(**found)
     if not found:
         return "silent"
-    good = (abs(found["frequency"] - frequency) < frequency * 0.02 and 0.9 <= found["seconds"] <= 1.2 and not found["gaps"]
+    good = (abs(found["frequency"] - frequency) < frequency * 0.02 and length[0] <= found["seconds"] <= length[1] and not found["gaps"]
             and found["share"] > 0.9)
     return ("ok" if good else "WRONG") + " {frequency:.0f} Hz, {seconds:.2f} s, {gaps} gaps, {share:.0%} at tone, {peak:.1f} dBFS".format(**found)
 
@@ -117,7 +122,9 @@ def main():
                         continue
                     with wave.open(str(recording)) as file:
                         samples = numpy.frombuffer(file.readframes(file.getnframes()), dtype="<i2").reshape(-1, 2) / 32768
-                    results = [verdict(measure(samples[:, channel], RATE, tone), tone) for channel, tone in ((0, left), (1, right))]
+                    span = 100 if mode in LENGTHS else None
+                    results = [verdict(measure(samples[:, channel], RATE, tone, span), tone, LENGTHS.get(mode, (0.9, 1.2)))
+                               for channel, tone in ((0, left), (1, right))]
                     rows.append((name, width, mode, results[0] if left == right and results[0] == results[1] else
                                  f"left {results[0]}; right {results[1]}"))
                 for mode in RECORDING:

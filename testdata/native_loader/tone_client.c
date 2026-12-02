@@ -11,11 +11,13 @@
 #include <dsound.h>
 #include <xaudio2.h>
 #include <x3daudio.h>
+#include "xaudio2fx_types.h"
 #include <stddef.h>
 
 /* Plays or records one second of a tone through one audio API, for scripts/check-audio-tones.py, which records what the sound server
  * got and checks its frequency, length and gaps. The mode is the first argument; a recording mode takes the file to write as the second:
- *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm x3daudio cap-wasapi cap-wavein cap-dsound
+ *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm x3daudio xaudio2-fx xaudio2-reverb
+ *   cap-wasapi cap-wavein cap-dsound
  * The exit code is 0, or the step that failed. */
 
 void *memset(void *target, int value, size_t size)
@@ -321,6 +323,64 @@ static int x3daudio(void)
 	return xaudio2_play(&format, frames, 44100 * 2, place_right, NULL, 300);
 }
 
+/* Puts these effects on the voice, each keeping its two channels, and lets the chain hold them. */
+static int chain_effects(IXAudio2SourceVoice *source, IUnknown **effects, UINT32 count)
+{
+	XAUDIO2_EFFECT_DESCRIPTOR descriptors[2];
+	for (UINT32 index = 0; index < count; index++)
+		descriptors[index] = (XAUDIO2_EFFECT_DESCRIPTOR){effects[index], TRUE, 2};
+	const XAUDIO2_EFFECT_CHAIN chain = {count, descriptors};
+	const HRESULT result = IXAudio2SourceVoice_SetEffectChain(source, &chain);
+	for (UINT32 index = 0; index < count; index++)
+		IUnknown_Release(effects[index]);
+	return FAILED(result) ? 87 : 0;
+}
+
+/* An equaliser that halves 1500 Hz, then a volume meter. */
+static int equalise(IXAudio2SourceVoice *source, HMODULE library)
+{
+	HRESULT (WINAPI *create_fx)(REFCLSID, IUnknown **, const void *, UINT32) = (void *)GetProcAddress(library, "CreateFX");
+	HRESULT (WINAPI *create_meter)(IUnknown **) = (void *)GetProcAddress(library, "CreateAudioVolumeMeter");
+	IUnknown *effects[2];
+	const eq_parameters bands = {{1500, 800, 2000, 10000}, {0.5f, 1, 1, 1}, {1, 1, 1, 1}};
+	if (!create_fx || !create_meter || FAILED(create_fx(&clsid_eq, &effects[0], NULL, 0)) || FAILED(create_meter(&effects[1]))) return 85;
+	const int failed = chain_effects(source, effects, 2);
+	return failed ? failed : FAILED(IXAudio2SourceVoice_SetEffectParameters(source, 0, &bands, sizeof bands, XAUDIO2_COMMIT_NOW)) ? 86 : 0;
+}
+
+/* The loudest peak the meter saw on the left, which the equaliser must have halved from the tone's half of full scale. */
+static int metered(IXAudio2SourceVoice *source, BOOL ended)
+{
+	static float loudest;
+	float peaks[2], rms[2];
+	levels read = {peaks, rms, 2};
+	if (ended) return loudest > 0.2f && loudest < 0.3f ? 0 : 88;
+	if (SUCCEEDED(IXAudio2SourceVoice_GetEffectParameters(source, 1, &read, sizeof read)) && peaks[0] > loudest) loudest = peaks[0];
+	return 0;
+}
+
+/* XAudio2 2.9 with an XAPO chain: 1500 Hz on both channels through CreateFX's equaliser and CreateAudioVolumeMeter. */
+static int xaudio2_fx(void)
+{
+	const WAVEFORMATEX format = stereo_tones(1500, 1500);
+	return xaudio2_play(&format, frames, sizeof frames, equalise, metered, 300);
+}
+
+/* CreateAudioReverb with its defaults, all wet, which rings on for a while after the voice ends. */
+static int reverberate(IXAudio2SourceVoice *source, HMODULE library)
+{
+	HRESULT (WINAPI *create_reverb)(IUnknown **) = (void *)GetProcAddress(library, "CreateAudioReverb");
+	IUnknown *reverb;
+	return !create_reverb || FAILED(create_reverb(&reverb)) ? 85 : chain_effects(source, &reverb, 1);
+}
+
+/* XAudio2 2.9 with its reverb: 900 Hz on both channels. */
+static int xaudio2_reverb(void)
+{
+	const WAVEFORMATEX format = stereo_tones(900, 900);
+	return xaudio2_play(&format, frames, sizeof frames, reverberate, NULL, 2500);
+}
+
 static int playsound(void)
 {
 	/* A WAVE file in memory: 8-bit mono at 11025 Hz. */
@@ -428,6 +488,8 @@ int raven_entry(void)
 	if (argument(line, L"xaudio2", &rest)) return xaudio2();
 	if (argument(line, L"xaudio2-adpcm", &rest)) return xaudio2_adpcm();
 	if (argument(line, L"x3daudio", &rest)) return x3daudio();
+	if (argument(line, L"xaudio2-fx", &rest)) return xaudio2_fx();
+	if (argument(line, L"xaudio2-reverb", &rest)) return xaudio2_reverb();
 	if (argument(line, L"cap-wasapi", &rest)) return capture_wasapi(rest);
 	if (argument(line, L"cap-wavein", &rest)) return capture_wavein(rest);
 	if (argument(line, L"cap-dsound", &rest)) return capture_dsound(rest);
