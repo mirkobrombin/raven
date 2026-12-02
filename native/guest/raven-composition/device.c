@@ -94,3 +94,93 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_CheckDeviceState(void *iface, BOOL
 	return S_OK;
 }
 
+STUB5(dcomp_device, CreateSurface)
+STUB5(dcomp_device, CreateVirtualSurface)
+STUB2(dcomp_device, CreateSurfaceFromHandle)
+STUB2(dcomp_device, CreateSurfaceFromHwnd)
+STUB2(dcomp_device, CreateSurfaceFactory)
+STUB1(dcomp_device, CreateTranslateTransform)
+STUB1(dcomp_device, CreateScaleTransform)
+STUB1(dcomp_device, CreateRotateTransform)
+STUB1(dcomp_device, CreateSkewTransform)
+STUB1(dcomp_device, CreateMatrixTransform)
+STUB3(dcomp_device, CreateTransformGroup)
+STUB1(dcomp_device, CreateTranslateTransform3D)
+STUB1(dcomp_device, CreateScaleTransform3D)
+STUB1(dcomp_device, CreateRotateTransform3D)
+STUB1(dcomp_device, CreateMatrixTransform3D)
+STUB3(dcomp_device, CreateTransform3DGroup)
+STUB1(dcomp_device, CreateEffectGroup)
+STUB1(dcomp_device, CreateRectangleClip)
+STUB1(dcomp_device, CreateAnimation)
+
+STUB3(dcomp_device, CreateTargetForHwnd)
+STUB1(dcomp_device, CreateVisual)
+
+/* The methods both devices share, from Commit on, then those of the desktop device. */
+static void build_device_tables(void)
+{
+	void *shared[] = {dcomp_device_Commit, dcomp_device_WaitForCommitCompletion, dcomp_device_GetFrameStatistics};
+	void *device[] = {dcomp_device_CreateTargetForHwnd, dcomp_device_CreateVisual, dcomp_device_CreateSurface,
+		dcomp_device_CreateVirtualSurface, dcomp_device_CreateSurfaceFromHandle, dcomp_device_CreateSurfaceFromHwnd};
+	void *device2[] = {dcomp_device_CreateVisual, dcomp_device_CreateSurfaceFactory, dcomp_device_CreateSurface,
+		dcomp_device_CreateVirtualSurface};
+	void *transforms[] = {dcomp_device_CreateTranslateTransform, dcomp_device_CreateScaleTransform, dcomp_device_CreateRotateTransform,
+		dcomp_device_CreateSkewTransform, dcomp_device_CreateMatrixTransform, dcomp_device_CreateTransformGroup,
+		dcomp_device_CreateTranslateTransform3D, dcomp_device_CreateScaleTransform3D, dcomp_device_CreateRotateTransform3D,
+		dcomp_device_CreateMatrixTransform3D, dcomp_device_CreateTransform3DGroup, dcomp_device_CreateEffectGroup,
+		dcomp_device_CreateRectangleClip, dcomp_device_CreateAnimation};
+	void *desktop[] = {dcomp_device_CreateTargetForHwnd, dcomp_device_CreateSurfaceFromHandle, dcomp_device_CreateSurfaceFromHwnd};
+	set_unknown(IDCompositionDevice_table);
+	set_unknown(IDCompositionDesktopDevice_table);
+	CopyMemory(IDCompositionDevice_table + 3, shared, sizeof(shared));
+	CopyMemory(IDCompositionDevice_table + 6, device, sizeof(device));
+	CopyMemory(IDCompositionDevice_table + 12, transforms, sizeof(transforms));
+	IDCompositionDevice_table[26] = dcomp_device_CreateAnimation;
+	IDCompositionDevice_table[27] = dcomp_device_CheckDeviceState;
+	CopyMemory(IDCompositionDesktopDevice_table + 3, shared, sizeof(shared));
+	CopyMemory(IDCompositionDesktopDevice_table + 6, device2, sizeof(device2));
+	CopyMemory(IDCompositionDesktopDevice_table + 10, transforms, sizeof(transforms));
+	CopyMemory(IDCompositionDesktopDevice_table + 24, desktop, sizeof(desktop));
+}
+
+/* DCompositionCreateDevice, 2 and 3: a device on its own compositor, drawing surfaces with the device given, when there is one. */
+static HRESULT create_device(IUnknown *rendering, REFIID iid, void **out)
+{
+	struct dcomp_device *self;
+	HRESULT hr;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(self = ALLOC(sizeof(*self))))
+		return E_OUTOFMEMORY;
+	if (!(self->compositor = make_compositor())) {
+		FREE(self);
+		return E_OUTOFMEMORY;
+	}
+	self->compositor->manual = TRUE;
+	node_init(&self->node, dcomp_device_name, dcomp_device_destroy);
+	node_add(&self->node, &IID_IDCompositionDesktopDevice, IDCompositionDesktopDevice_table);
+	node_add(&self->node, &IID_IDCompositionDevice2, IDCompositionDesktopDevice_table);
+	node_add(&self->node, &IID_IDCompositionDevice, IDCompositionDevice_table);
+	if ((self->rendering = rendering))
+		IUnknown_AddRef(rendering);
+	hr = hand_out(&self->node, iid, out);
+	node_release(&self->node);
+	return hr;
+}
+
+__declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice(IUnknown *dxgi, REFIID iid, void **out)
+{
+	return create_device(dxgi, iid, out);
+}
+
+__declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering, REFIID iid, void **out)
+{
+	return create_device(rendering, iid, out);
+}
+
+__declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering, REFIID iid, void **out)
+{
+	return create_device(rendering, iid, out);
+}
