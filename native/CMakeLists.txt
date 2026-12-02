@@ -6984,6 +6984,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hstring_buffer_fixture${width} ALL DEPENDS ${hstring_buffer_client})
                     add_test(NAME native_hstring_buffer_x${width} COMMAND raven --run-process --execution=native ${hstring_buffer_client})
                     set_tests_properties(native_hstring_buffer_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Windows Runtime strings made from others: concatenated, cut, trimmed and with text replaced.
+                    set(hstring_edit_client ${CMAKE_CURRENT_BINARY_DIR}/hstring-edit${width}.exe)
+                    add_custom_command(OUTPUT ${hstring_edit_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${hstring_edit_client} ${LOADER_SOURCES}/hstring_edit_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/hstring_edit_client.c VERBATIM)
+                    add_custom_target(hstring_edit_fixture${width} ALL DEPENDS ${hstring_edit_client})
+                    add_test(NAME native_hstring_edit_x${width} COMMAND raven --run-process --execution=native ${hstring_edit_client})
+                    set_tests_properties(native_hstring_edit_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # The Direct2D factory's interface Windows does not document, which the Windows App SDK's compositor asks for.
                     set(d2d1_private_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-private${width}.exe)
                     add_custom_command(OUTPUT ${d2d1_private_client}
