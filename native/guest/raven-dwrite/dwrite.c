@@ -4743,6 +4743,28 @@ static HRESULT STDMETHODCALLTYPE factory6_GetSystemFontCollection(IDWriteFactory
 }
 #define factory7_GetSystemFontCollection factory6_GetSystemFontCollection
 
+/* A text format asked for by axis values: its fonts are chosen by the weight, width and slope they stand for, and it keeps the values. */
+static HRESULT STDMETHODCALLTYPE factory6_CreateTextFormat(IDWriteFactory2 *self, const WCHAR *family, IDWriteFontCollection *collection,
+	const DWRITE_FONT_AXIS_VALUE *values, UINT32 count, FLOAT size, const WCHAR *locale, IDWriteTextFormat3 **format)
+{
+	DWRITE_FONT_WEIGHT weight;
+	DWRITE_FONT_STRETCH stretch;
+	DWRITE_FONT_STYLE style;
+	HRESULT result;
+	if (!format)
+		return E_POINTER;
+	*format = NULL;
+	if (count && !values)
+		return E_INVALIDARG;
+	axis_style(values, count, &weight, &stretch, &style);
+	if (FAILED(result = factory_create_format(self, family, collection, weight, style, stretch, size, locale, (IDWriteTextFormat **)format)))
+		return result;
+	if (count && FAILED(result = f3_set_axes((IDWriteTextLayout *)*format, values, count))) {
+		IDWriteTextFormat3_Release(*format);
+		*format = NULL;
+	}
+	return result;
+}
 
 /* References to a program's font file, by the file or by its path, and a resource for one of its faces. */
 static HRESULT STDMETHODCALLTYPE factory3_file_face_reference(IDWriteFactory2 *self, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations,
@@ -4800,7 +4822,6 @@ FACTORY_STUB(5, CreateHttpFontFileLoader)
 FACTORY_STUB(5, UnpackFontFile)
 FACTORY_STUB(6, CreateFontCollectionFromFontSet)
 FACTORY_STUB(6, CreateFontSetBuilder)
-FACTORY_STUB(6, CreateTextFormat)
 #undef FACTORY_STUB
 
 /* The table holds every factory version's methods: the first are those of the earlier interfaces, the rest report themselves unimplemented. */
