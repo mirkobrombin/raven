@@ -49,7 +49,7 @@ static HRESULT unimplemented(const char *iface, const char *method)
 #include "composition_tables.h"
 
 /* ---- objects: one object answers several interfaces, each through a face that holds its table ---- */
-#define FACES 8
+#define FACES 10
 
 struct node;
 struct face {
@@ -327,6 +327,8 @@ struct visual {
 	struct clip *clip;
 	vector3 offset, center, scale, axis;
 	vector2 size, anchor;
+	/* The part of its parent's size added to its own when drawn, which the Windows App SDK sets through an interface of private.c. */
+	vector2 relative_size;
 	float opacity, angle;
 	boolean visible;
 	matrix4x4 transform;
@@ -404,6 +406,8 @@ static void visual_destroy(struct node *base)
 	node_release(&self->compositor->node);
 }
 
+static void add_visual_sizes(struct visual *self);
+
 static struct visual *make_visual(struct compositor *compositor, BOOL sprite)
 {
 	struct visual *self = ALLOC(sizeof(*self));
@@ -421,6 +425,7 @@ static struct visual *make_visual(struct compositor *compositor, BOOL sprite)
 	if (sprite)
 		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CISpriteVisual, ISpriteVisual_table);
 	node_add(&self->node, &IID___x_ABI_CWindows_CFoundation_CIClosable, IClosable_table);
+	add_visual_sizes(self);
 	self->compositor = compositor;
 	node_addref(&compositor->node);
 	self->sprite = sprite;
@@ -1636,21 +1641,24 @@ struct fills {
 	RECT drawn; /* what the visuals cover: only that goes into the window, so a tree with nothing to show leaves it as it is */
 };
 
+/* A visual's size is its own and the part of its parent's it asks for; the parent of the root is the window's client area. */
 static void collect(struct fills *fills, struct visual *visual, float origin_x, float origin_y, float scale_x, float scale_y, const RECT *clip,
-	float opacity)
+	float opacity, float parent_width, float parent_height)
 {
-	float left, top, width, height;
+	float left, top, width, height, size_x, size_y;
 	RECT area, visible;
 	UINT index;
 	if (!visual->visible || visual->opacity <= 0)
 		return;
 	opacity *= visual->opacity;
-	left = origin_x + (visual->offset.X - visual->anchor.X * visual->size.X) * scale_x;
-	top = origin_y + (visual->offset.Y - visual->anchor.Y * visual->size.Y) * scale_y;
+	size_x = visual->size.X + visual->relative_size.X * parent_width;
+	size_y = visual->size.Y + visual->relative_size.Y * parent_height;
+	left = origin_x + (visual->offset.X - visual->anchor.X * size_x) * scale_x;
+	top = origin_y + (visual->offset.Y - visual->anchor.Y * size_y) * scale_y;
 	scale_x *= visual->scale.X;
 	scale_y *= visual->scale.Y;
-	width = visual->size.X * scale_x;
-	height = visual->size.Y * scale_y;
+	width = size_x * scale_x;
+	height = size_y * scale_y;
 	visible = *clip;
 	if (visual->clip) {
 		RECT inset;
@@ -1693,7 +1701,7 @@ static void collect(struct fills *fills, struct visual *visual, float origin_x, 
 		UnionRect(&fills->drawn, &fills->drawn, &area);
 	}
 	for (index = 0; index < visual->children->count; ++index)
-		collect(fills, visual->children->items[index], left, top, scale_x, scale_y, &visible, opacity);
+		collect(fills, visual->children->items[index], left, top, scale_x, scale_y, &visible, opacity, size_x, size_y);
 }
 
 struct canvas {
@@ -1922,7 +1930,7 @@ static void render(struct target *target, BOOL frame_only)
 	everything = client;
 	EnterCriticalSection(&lock);
 	if (target->root)
-		collect(&fills, target->root, 0, 0, 1, 1, &everything, 1);
+		collect(&fills, target->root, 0, 0, 1, 1, &everything, 1, (float)client.right, (float)client.bottom);
 	for (index = 0; index < fills.count; ++index)
 		if (fills.items[index].surface)
 			fills.items[index].surface->found = FALSE;
