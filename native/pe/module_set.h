@@ -79,10 +79,15 @@ public:
 	size_t bind_imports();
 	// Lets imports that name an API set contract resolve through the module that implements it.
 	void add_alias(std::string name, std::string target);
+	// Lets the exports a runtime library lacks come from another, as forwarders it does not list would: a library of the runtime's that
+	// stands in front of another (loaded from the runtime's file of that name, or found by name) passes it every name it does not serve. A
+	// library a program brings of its own does not.
+	void add_export_fallback(std::string name, std::string backend, std::string front_file);
 
 private:
 	std::map<std::string, std::unique_ptr<PEModule>> modules;
 	std::map<std::string, std::string> aliases;
+	std::map<std::string, std::pair<std::string, std::string>> export_fallbacks;
 	std::set<std::string> data_names;
 	std::set<std::string> movable_names;
 	bool adding_data = false;

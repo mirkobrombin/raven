@@ -24,6 +24,7 @@ void alias_api_sets(ModuleSet &modules);
 void forward_opengl_formats(ModuleSet &modules, PEModule &provider);
 std::optional<std::filesystem::path> graphics_component(std::string_view name, bool is_64);
 std::optional<std::filesystem::path> configured_d3d_library(std::string_view name, bool is_64);
+void add_component_fallbacks(ModuleSet &modules);
 void load_initial_dependencies(ModuleSet &modules,
 	const std::function<std::optional<ModuleBytes>(std::string_view)> &source,
 	std::span<const std::string_view> native_modules,bool is_64=true,bool tolerate_missing=false);

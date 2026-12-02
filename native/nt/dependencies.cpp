@@ -30,6 +30,12 @@ std::optional<std::filesystem::path> graphics_component(std::string_view name, b
 	return std::nullopt;
 }
 
+void add_component_fallbacks(ModuleSet &modules)
+{
+	// Raven's d3d11.dll serves the device creation functions and passes every other name to the d3d11.dll it is given.
+	modules.add_export_fallback("d3d11.dll", "d3d11-backend.dll", "raven-d3d11.dll");
+}
+
 std::optional<std::filesystem::path> configured_d3d_library(std::string_view name, bool is_64)
 {
 	static constexpr std::string_view libraries[]{"dxgi.dll", "d3d11.dll", "d3d10core.dll", "d3d10_1.dll",

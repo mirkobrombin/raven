@@ -386,6 +386,7 @@ int main(int argc, char **argv)
 			// and the system takes the memory back at once. Held by a static pointer, they stay reachable for leak checks.
 			static raven::ModuleSet *const kept_modules = new raven::ModuleSet;
 			auto &modules = *kept_modules;
+			raven::add_component_fallbacks(modules);
 			raven::PEModule *entry = nullptr;
 			for (int i = (run_modules || run_process) ? first_file : 2; i < last_file; ++i) {
 				auto bytes = read_program(argv[i], !entry && run_process);

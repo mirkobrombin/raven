@@ -201,6 +201,11 @@ PEModule &ModuleSet::add_data(std::string name, ModuleBytes bytes, std::function
 	}
 }
 
+void ModuleSet::add_export_fallback(std::string name, std::string backend, std::string front_file)
+{
+	export_fallbacks[module_name(std::move(name))] = {module_name(std::move(backend)), module_name(std::move(front_file))};
+}
+
 void ModuleSet::add_alias(std::string name, std::string target)
 {
 	name = module_name(std::move(name));
@@ -265,6 +270,9 @@ uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordin
 			return std::find(entry.names.begin(), entry.names.end(), name) != entry.names.end();
 		});
 	if (exported == target.exports.end() || !exported->address) {
+		if (const auto fallback = export_fallbacks.find(module); fallback != export_fallbacks.end() &&
+			(target.file.empty() || module_name(target.file.filename().string()) == fallback->second.second))
+			return resolve(fallback->second.first, std::move(name), ordinal, by_ordinal, chain, path);
 		throw std::runtime_error("missing PE export: " + module + "!" + (by_ordinal ? "#" + std::to_string(ordinal) : name));
 	}
 	if (!chain.emplace(module, exported->ordinal).second || chain.size() > 256)
