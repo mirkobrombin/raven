@@ -679,6 +679,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	registry.add("Ordinal2503", 6, [](ApiCall &call) { call.ret(1); });
 	registry.add("Ordinal2505", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("Ordinal2546", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("Ordinal2561", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("IsWindowInDestroy", 1, [this](ApiCall &call) {
 		const auto *window = std::as_const(objects).window(call[0]);
 		call.ret(window && window->destroying);
