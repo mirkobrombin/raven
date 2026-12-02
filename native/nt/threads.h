@@ -115,6 +115,10 @@ struct GuestThread {
 	// and how many turns the thread has taken in the runtime.
 	std::vector<uint32_t> waits_on;
 	std::atomic<uint64_t> turns{0};
+	// The thread that started this one and how many waits it had begun then: the new thread first runs once that one waits, ends, or
+	// has had a time slice (see NativeThreads::host_main).
+	std::shared_ptr<GuestThread> started_by;
+	uint64_t started_waits = 0;
 	// How many waits the thread has begun, in the runtime or outside: one that grew since a set woke it waits again.
 	std::atomic<uint64_t> waits{0};
 	// The thread's end as an object of the process's table of waits, made the first time a wait needs it (see NativeThreads::end_object)

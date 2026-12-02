@@ -259,6 +259,12 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 		{
 			// Under the gate as well as the turn: a host thread serving its guest beside the turn looks threads up by id (find_told).
 			std::lock_guard lock(gate);
+			if (!suspended && running)
+				for (const auto &creator : threads)
+					if (creator.get() == running) {
+						thread->started_by = creator;
+						thread->started_waits = creator->waits.load(std::memory_order_acquire);
+					}
 			threads.push_back(thread);
 		}
 		pthread_attr_t attributes;
@@ -1976,6 +1982,18 @@ void NativeThreads::host_main(GuestThread &thread)
 		if (thread.state != GuestThread::State::done)
 			throw;
 		adopted = false;
+	}
+	// On Windows a new thread takes a while to start, and the thread that made it goes on meanwhile: libraries count on it (DXVK's
+	// queue starts its threads, then makes a lock and a condition variable, and only then sets the time-out they read first). Every
+	// call costs more here, so the new thread first lets its maker go on until it waits or ends, or for as long as a time slice.
+	if (const auto by = std::exchange(thread.started_by, nullptr)) {
+		const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+		const auto made_away = [&] {
+			std::lock_guard lock(gate);
+			return by->waits.load(std::memory_order_acquire) != thread.started_waits || by->state == GuestThread::State::done;
+		};
+		while (!made_away() && std::chrono::steady_clock::now() < limit)
+			std::this_thread::sleep_for(std::chrono::microseconds(50));
 	}
 	if (adopted) {
 		// A thread created suspended starts once it is resumed: until then nothing puts it in line. Any other goes in line itself: the
