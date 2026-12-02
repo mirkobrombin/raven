@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cerrno>
 #include <fcntl.h>
@@ -590,6 +591,33 @@ std::vector<std::filesystem::path> msix_package_graph(const NativePrefix &prefix
 	return graph;
 }
 
+// What GetCurrentPackageInfo reports of an installed package from its manifest: PACKAGE_PROPERTY_FRAMEWORK, _RESOURCE, or _OPTIONAL
+// for a package that names the main package it belongs to.
+static uint32_t package_properties(const std::filesystem::path &folder)
+{
+	uint32_t properties = 0;
+#ifdef RAVEN_OPENSSL
+	const auto manifest = read_text_file(folder / "AppxManifest.xml");
+	std::string_view xml = manifest ? std::string_view(*manifest) : std::string_view();
+	while (auto tag = next_tag(xml)) {
+		if (tag->closing)
+			continue;
+		std::string_view text = xml.substr(0, xml.find('<'));
+		while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
+			text.remove_prefix(1);
+		while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+			text.remove_suffix(1);
+		if (tag->name == "Framework" && text == "true")
+			properties |= 0x1;
+		else if (tag->name == "ResourcePackage" && text == "true")
+			properties |= 0x2;
+		else if (tag->name == "MainPackageDependency")
+			properties |= 0x8;
+	}
+#endif
+	return properties;
+}
+
 void register_msix_api(ApiRegistry &registry, KernelContext &context)
 {
 	registry.add("RavenPublishPackage", 2, [&context](ApiCall &call) {
@@ -690,6 +718,67 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(call[1] + 16 + index * width, text);
 			call.put_wide(text, *fields[index], fields[index]->size() + 1);
 			text += (fields[index]->size() + 1) * sizeof(char16_t);
+		}
+		call.ret(0);
+	});
+	// The package graph of the process as PACKAGE_INFO records, packed to four bytes, followed by their strings: the head with
+	// PACKAGE_FILTER_HEAD, the packages it depends on with PACKAGE_FILTER_DIRECT, the optional ones among them with PACKAGE_FILTER_OPTIONAL,
+	// and the whole graph when no filter is given; paths only with PACKAGE_INFORMATION_FULL.
+	registry.add("GetCurrentPackageInfo", 4, [&context, app](ApiCall &call) {
+		if (!app) {
+			if (call[3])
+				call.store<uint32_t>(call[3], 0);
+			call.ret(15700);
+			return;
+		}
+		if (!call[1] || !call[3]) {
+			call.ret(87);
+			return;
+		}
+		const uint32_t flags = call.u32(0);
+		const bool every = !(flags & (0x10 | 0x20 | 0x20000)), full = flags & 0x100;
+		std::vector<std::pair<MsixApplication, uint32_t>> chosen;
+		const auto graph = msix_package_graph(context.paths.native_prefix(), *app);
+		for (size_t index = 0; index < graph.size(); ++index) {
+			auto record = package_record(graph[index]);
+			const uint32_t properties = package_properties(graph[index]);
+			if (record && (every || (index ? (flags & 0x20) || ((flags & 0x20000) && (properties & 0x8)) : flags & 0x10)))
+				chosen.emplace_back(std::move(*record), properties);
+		}
+		const size_t width = call.pointer_width(), id = width == 8 ? 32 : 20, size = width == 8 ? 80 : 52;
+		const auto texts = [full](const MsixApplication &package) {
+			return std::array{full ? &package.directory : nullptr, &package.full_name, &package.family, &package.name, &package.publisher,
+				&package.resource, &package.publisher_id};
+		};
+		size_t required = chosen.size() * size;
+		for (const auto &[package, properties] : chosen)
+			for (const auto *text : texts(package))
+				required += text ? (text->size() + 1) * sizeof(char16_t) : 0;
+		const auto capacity = call.load<uint32_t>(call[1]);
+		call.store<uint32_t>(call[1], uint32_t(required));
+		call.store<uint32_t>(call[3], uint32_t(chosen.size()));
+		if (!call[2] || capacity < required) {
+			call.ret(122);
+			return;
+		}
+		uint64_t record = call[2], text = call[2] + chosen.size() * size;
+		for (const auto &[package, properties] : chosen) {
+			call.store<uint32_t>(record, 0);
+			call.store<uint32_t>(record + 4, properties);
+			call.store<uint32_t>(record + id, 0);
+			call.store<uint32_t>(record + id + 4, package.architecture);
+			call.store<uint64_t>(record + id + 8, package.version);
+			// The path, full name and family name of PACKAGE_INFO, then the name, publisher, resource and publisher id of its PACKAGE_ID.
+			const auto values = texts(package);
+			for (size_t index = 0; index < values.size(); ++index) {
+				const uint64_t slot = index < 3 ? record + 8 + index * width : record + id + 16 + (index - 3) * width;
+				call.store_pointer(slot, values[index] ? text : 0);
+				if (values[index]) {
+					call.put_wide(text, *values[index], values[index]->size() + 1);
+					text += (values[index]->size() + 1) * sizeof(char16_t);
+				}
+			}
+			record += size;
 		}
 		call.ret(0);
 	});
