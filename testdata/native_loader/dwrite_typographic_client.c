@@ -1,6 +1,7 @@
 /* The system font collection of IDWriteFactory6 and IDWriteFactory7 in both family models: grouped by weight, stretch and style it is
    the collection of the older call; grouped by typographic family it has no more families, each font of a family names that family
-   again, and the names programs ask for are still found. The exit code names the first check that failed. */
+   again, and the names programs ask for are still found; and a text format made by axis values. The exit code names the first check that
+   failed. */
 #define INITGUID
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -25,7 +26,7 @@ static BOOL fonts_name_their_family(IDWriteFontCollection2 *collection)
 	for (UINT32 index = 0; index < IDWriteFontCollection2_GetFontFamilyCount(collection); ++index) {
 		IDWriteFontFamily *family = NULL;
 		WCHAR name[128], again[128];
-		if (FAILED(IDWriteFontCollection2_GetFontFamily(collection, index, &family)) || !family_name(family, name, 128))
+		if (FAILED(IDWriteFontCollection2_GetFontFamily(collection, index, (IDWriteFontFamily2 **)&family)) || !family_name(family, name, 128))
 			return FALSE;
 		for (UINT32 at = 0; at < IDWriteFontFamily_GetFontCount(family); ++at) {
 			IDWriteFont *font = NULL;
@@ -77,6 +78,13 @@ int raven_entry(void)
 		FAILED(IDWriteFactory7_GetSystemFontCollection(factory7, FALSE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &newest)) ||
 		IDWriteFontCollection3_GetFontFamilyCount(newest) != count)
 		return 7;
+	/* A text format asked for by axis values keeps them and chooses its fonts by the weight and slope they stand for. */
+	DWRITE_FONT_AXIS_VALUE axes[2] = {{DWRITE_FONT_AXIS_TAG_WEIGHT, 700.0f}, {DWRITE_FONT_AXIS_TAG_ITALIC, 1.0f}}, back[2] = {{0, 0}, {0, 0}};
+	IDWriteTextFormat3 *format = NULL;
+	if (FAILED(IDWriteFactory6_CreateTextFormat(factory, L"Arial", NULL, axes, 2, 12.0f, L"en-us", &format)) ||
+		IDWriteTextFormat3_GetFontWeight(format) != DWRITE_FONT_WEIGHT_BOLD || IDWriteTextFormat3_GetFontStyle(format) != DWRITE_FONT_STYLE_ITALIC ||
+		IDWriteTextFormat3_GetFontAxisValueCount(format) != 2 || FAILED(IDWriteTextFormat3_GetFontAxisValues(format, back, 2)) || back[1].value != 1.0f)
+		return 8;
 	/* The process ends here, so what it holds is not released one by one. */
 	return 0;
 }
