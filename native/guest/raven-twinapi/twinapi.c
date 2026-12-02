@@ -36,7 +36,7 @@
  * - Windows.Security.Cryptography.CryptographicBuffer and the hash, MAC and symmetric algorithms of its Core, in crypto.c.
  * - Windows.System.Threading.ThreadPool and ThreadPoolTimer, in threading.c.
  * - Windows.Foundation.Metadata.ApiInformation: a type is present when Raven registers a runtime class of that name, and so are its
- *   members; no API contract is reported present, so programs take the paths they keep for systems without one.
+ *   members; an API contract is present up to the version Windows 10 22H2 has.
  *
  * Asynchronous operations complete before they are returned and call a completion handler as soon as it is set. Events take handlers
  * and never raise them. A method this component does not serve, or an interface it does not have, is named in Raven's trace. */
@@ -942,11 +942,84 @@ static HRESULT WINAPI api_method_arity(void *iface, HSTRING type, HSTRING member
 	return answer_flag(out, registered(type));
 }
 
-static HRESULT WINAPI api_contract(void *iface, HSTRING contract, UINT16 major, boolean *out) { return answer_flag(out, FALSE); }
+/* The API contracts of Windows 10 2004 to 22H2 at their versions, as the SDK for 10.0.19041 lists them; each is at a minor version of 0. */
+static const struct {
+	const WCHAR *name;
+	UINT16 major;
+} contracts[] = {
+	{L"Windows.AI.MachineLearning.MachineLearningContract", 3}, {L"Windows.AI.MachineLearning.Preview.MachineLearningPreviewContract", 2},
+	{L"Windows.ApplicationModel.Activation.ActivatedEventsContract", 1},
+	{L"Windows.ApplicationModel.Activation.ActivationCameraSettingsContract", 1},
+	{L"Windows.ApplicationModel.Activation.ContactActivatedEventsContract", 1},
+	{L"Windows.ApplicationModel.Activation.WebUISearchActivatedEventsContract", 1},
+	{L"Windows.ApplicationModel.Background.BackgroundAlarmApplicationContract", 1},
+	{L"Windows.ApplicationModel.Calls.Background.CallsBackgroundContract", 2}, {L"Windows.ApplicationModel.Calls.CallsPhoneContract", 5},
+	{L"Windows.ApplicationModel.Calls.CallsVoipContract", 4}, {L"Windows.ApplicationModel.Calls.LockScreenCallContract", 1},
+	{L"Windows.ApplicationModel.CommunicationBlocking.CommunicationBlockingContract", 2},
+	{L"Windows.ApplicationModel.FullTrustAppContract", 1},
+	{L"Windows.ApplicationModel.Preview.InkWorkspace.PreviewInkWorkspaceContract", 1},
+	{L"Windows.ApplicationModel.Preview.Notes.PreviewNotesContract", 2},
+	{L"Windows.ApplicationModel.Resources.Management.ResourceIndexerContract", 2},
+	{L"Windows.ApplicationModel.Search.Core.SearchCoreContract", 1}, {L"Windows.ApplicationModel.Search.SearchContract", 1},
+	{L"Windows.ApplicationModel.SocialInfo.SocialInfoContract", 2}, {L"Windows.ApplicationModel.StartupTaskContract", 3},
+	{L"Windows.ApplicationModel.Wallet.WalletContract", 1}, {L"Windows.Devices.Custom.CustomDeviceContract", 1},
+	{L"Windows.Devices.DevicesLowLevelContract", 3}, {L"Windows.Devices.Portable.PortableDeviceContract", 1},
+	{L"Windows.Devices.Printers.Extensions.ExtensionsContract", 2}, {L"Windows.Devices.Printers.PrintersContract", 1},
+	{L"Windows.Devices.Scanners.ScannerDeviceContract", 1}, {L"Windows.Devices.SmartCards.SmartCardBackgroundTriggerContract", 3},
+	{L"Windows.Devices.SmartCards.SmartCardEmulatorContract", 6}, {L"Windows.Devices.Sms.LegacySmsApiContract", 1},
+	{L"Windows.Embedded.DeviceLockdown.DeviceLockdownContract", 1}, {L"Windows.Foundation.FoundationContract", 4},
+	{L"Windows.Foundation.UniversalApiContract", 10}, {L"Windows.Gaming.Input.GamingInputPreviewContract", 1},
+	{L"Windows.Gaming.Preview.GamesEnumerationContract", 2}, {L"Windows.Gaming.UI.GameChatOverlayContract", 1},
+	{L"Windows.Gaming.UI.GamingUIProviderContract", 1}, {L"Windows.Gaming.XboxLive.StorageApiContract", 1},
+	{L"Windows.Globalization.GlobalizationJapanesePhoneticAnalyzerContract", 1}, {L"Windows.Graphics.Printing3D.Printing3DContract", 4},
+	{L"Windows.Management.Deployment.Preview.DeploymentPreviewContract", 1},
+	{L"Windows.Management.Workplace.WorkplaceSettingsContract", 1}, {L"Windows.Media.AppBroadcasting.AppBroadcastingContract", 1},
+	{L"Windows.Media.AppRecording.AppRecordingContract", 1}, {L"Windows.Media.Capture.AppBroadcastContract", 2},
+	{L"Windows.Media.Capture.AppCaptureContract", 4}, {L"Windows.Media.Capture.AppCaptureMetadataContract", 1},
+	{L"Windows.Media.Capture.CameraCaptureUIContract", 1}, {L"Windows.Media.Capture.GameBarContract", 1},
+	{L"Windows.Media.Devices.CallControlContract", 1}, {L"Windows.Media.MediaControlContract", 1},
+	{L"Windows.Media.Playlists.PlaylistsContract", 1}, {L"Windows.Media.Protection.ProtectionRenewalContract", 1},
+	{L"Windows.Networking.Connectivity.WwanContract", 2}, {L"Windows.Networking.NetworkOperators.LegacyNetworkOperatorsContract", 1},
+	{L"Windows.Networking.NetworkOperators.NetworkOperatorsFdnContract", 1},
+	{L"Windows.Networking.Sockets.ControlChannelTriggerContract", 3}, {L"Windows.Networking.XboxLive.XboxLiveSecureSocketsContract", 1},
+	{L"Windows.Perception.Automation.Core.PerceptionAutomationCoreContract", 1}, {L"Windows.Phone.PhoneContract", 1},
+	{L"Windows.Phone.StartScreen.DualSimTileContract", 1}, {L"Windows.Security.EnterpriseData.EnterpriseDataContract", 5},
+	{L"Windows.Security.ExchangeActiveSyncProvisioning.EasContract", 1},
+	{L"Windows.Security.Isolation.IsolatedWindowsEnvironmentContract", 1}, {L"Windows.Services.Maps.GuidanceContract", 3},
+	{L"Windows.Services.Maps.LocalSearchContract", 4}, {L"Windows.Services.Store.StoreContract", 4},
+	{L"Windows.Services.TargetedContent.TargetedContentContract", 1}, {L"Windows.Storage.Provider.CloudFilesContract", 4},
+	{L"Windows.System.Profile.ProfileHardwareTokenContract", 1}, {L"Windows.System.Profile.ProfileRetailInfoContract", 1},
+	{L"Windows.System.Profile.ProfileSharedModeContract", 2},
+	{L"Windows.System.Profile.SystemManufacturers.SystemManufacturersContract", 3}, {L"Windows.System.SystemManagementContract", 7},
+	{L"Windows.System.UserProfile.UserProfileContract", 2}, {L"Windows.System.UserProfile.UserProfileLockScreenContract", 1},
+	{L"Windows.UI.ApplicationSettings.ApplicationsSettingsContract", 1}, {L"Windows.UI.Core.AnimationMetrics.AnimationMetricsContract", 1},
+	{L"Windows.UI.Core.CoreWindowDialogsContract", 1}, {L"Windows.UI.Shell.SecurityAppManagerContract", 1},
+	{L"Windows.UI.ViewManagement.ViewManagementViewScalingContract", 1}, {L"Windows.UI.WebUI.Core.WebUICommandBarContract", 1},
+	{L"Windows.UI.Xaml.Core.Direct.XamlDirectContract", 2}, {L"Windows.UI.Xaml.Hosting.HostingContract", 4},
+	{L"Windows.Web.Http.Diagnostics.HttpDiagnosticsContract", 2}
+};
+
+/* The version of a contract this system has, or 0 when it has none of that name. */
+static UINT16 contract_version(HSTRING contract)
+{
+	UINT32 length = 0;
+	const WCHAR *text = WindowsGetStringRawBuffer(contract, &length);
+	for (size_t index = 0; index < ARRAYSIZE(contracts); ++index)
+		if (CompareStringOrdinal(text, (int)length, contracts[index].name, -1, FALSE) == CSTR_EQUAL)
+			return contracts[index].major;
+	return 0;
+}
+
+static HRESULT WINAPI api_contract(void *iface, HSTRING contract, UINT16 major, boolean *out)
+{
+	const UINT16 version = contract_version(contract);
+	return answer_flag(out, version && major <= version);
+}
 
 static HRESULT WINAPI api_contract_minor(void *iface, HSTRING contract, UINT16 major, UINT16 minor, boolean *out)
 {
-	return answer_flag(out, FALSE);
+	const UINT16 version = contract_version(contract);
+	return answer_flag(out, version && (major < version || (major == version && !minor)));
 }
 
 TABLE(api_factory_table, 0, FACTORY);
