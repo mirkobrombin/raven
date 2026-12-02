@@ -84,3 +84,75 @@ static UINT32 bytes_required(const voice *self, double step, UINT32 frames)
 	}
 	return available >= needed ? 0 : (UINT32)(needed - available) * self->format.Format.nBlockAlign;
 }
+
+/* The voice's filter as XAudio2 describes it, a state-variable filter whose frequency and 1/Q its parameters give. */
+static void apply_filter(voice *self, float *frames, UINT32 count)
+{
+	const float frequency = self->filter.Frequency, damping = self->filter.OneOverQ;
+	for (UINT32 channel = 0; channel < self->channels; ++channel) {
+		float low = self->filter_state[channel * 2], band = self->filter_state[channel * 2 + 1];
+		for (UINT32 index = 0; index < count; ++index) {
+			float *sample = frames + index * self->channels + channel;
+			low += frequency * band;
+			const float high = *sample - low - damping * band;
+			band += frequency * high;
+			*sample = self->filter.Type == LowPassFilter ? low : self->filter.Type == BandPassFilter ? band :
+				self->filter.Type == HighPassFilter ? high : low + high;
+		}
+		self->filter_state[channel * 2] = low;
+		self->filter_state[channel * 2 + 1] = band;
+	}
+}
+
+/* Frames of the voice, filtered and scaled, into the inputs of its sends, all of which have count frames. */
+static void send_frames(voice *self, float *frames, UINT32 count)
+{
+	const UINT32 channels = self->channels;
+	if (self->flags & XAUDIO2_VOICE_USEFILTER)
+		apply_filter(self, frames, count);
+	for (UINT32 index = 0; index < count; ++index)
+		for (UINT32 channel = 0; channel < channels; ++channel)
+			frames[index * channels + channel] *= self->volume * self->channel_volumes[channel];
+	for (UINT32 each = 0; each < self->sends; ++each) {
+		voice *target = self->outputs[each].target;
+		const float *matrix = self->outputs[each].matrix;
+		for (UINT32 index = 0; index < count && index < target->input_frames; ++index) {
+			float *into = target->input + index * target->channels;
+			const float *from = frames + index * channels;
+			for (UINT32 out = 0; out < target->channels; ++out)
+				for (UINT32 in = 0; in < channels; ++in)
+					into[out] += matrix[out * channels + in] * from[in];
+		}
+	}
+}
+
+static void play_source(engine *owner, voice *self)
+{
+	const UINT32 channels = self->channels;
+	const UINT32 frames = self->sends ? self->outputs[0].target->input_frames : owner->mastering->input_frames;
+	const UINT32 target_rate = self->sends ? self->outputs[0].target->rate : owner->mastering->rate;
+	const double step = (double)self->rate * self->ratio / target_rate;
+	for (UINT32 index = 0; index < self->flushed_count; ++index)
+		CALL(self, OnBufferEnd, self->flushed[index]);
+	self->flushed_count = 0;
+	if (!self->started)
+		return;
+	CALL(self, OnVoiceProcessingPassStart, bytes_required(self, step, frames));
+	float *out = scratch(owner, channels * frames);
+	if (!out)
+		return;
+	float *before = self->last, *after = self->last + channels;
+	for (UINT32 index = 0; index < frames; ++index) {
+		while (self->position >= 1) {
+			memcpy(before, after, channels * sizeof(float));
+			if (!next_frame(self, after))
+				memset(after, 0, channels * sizeof(float));
+			self->position -= 1;
+		}
+		for (UINT32 channel = 0; channel < channels; ++channel)
+			out[index * channels + channel] = before[channel] + (after[channel] - before[channel]) * (float)self->position;
+		self->position += step;
+	}
+	send_frames(self, out, frames);
+	CALL(self, OnVoiceProcessingPassEnd);
+}
