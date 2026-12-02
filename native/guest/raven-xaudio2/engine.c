@@ -84,3 +84,95 @@ static HRESULT check_voice(engine *self, const XAUDIO2_EFFECT_CHAIN *effects)
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI engine_source(IXAudio2 *iface, IXAudio2SourceVoice **out, const WAVEFORMATEX *format, UINT32 flags, float max_ratio,
+	IXAudio2VoiceCallback *callback, const XAUDIO2_VOICE_SENDS *sends, const XAUDIO2_EFFECT_CHAIN *effects)
+{
+	engine *self = engine_from(iface);
+	voice *made = NULL;
+	if (!out || !format)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (max_ratio < XAUDIO2_MIN_FREQ_RATIO || max_ratio > XAUDIO2_MAX_FREQ_RATIO)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	DWORD mask = 0;
+	HRESULT result = check_voice(self, effects);
+	if (SUCCEEDED(result) && SUCCEEDED(result = source_format(format, &mask)))
+		result = voice_create(self, SOURCE_VOICE, format->nChannels, format->nSamplesPerSec, mask, flags, 0, sends, &made);
+	if (SUCCEEDED(result)) {
+		source_take_format(made, format);
+		made->callback = callback;
+		made->max_ratio = max_ratio;
+		made->ratio = 1;
+		made->position = 1;
+		*out = &made->iface.source;
+	}
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+static HRESULT WINAPI engine_submix(IXAudio2 *iface, IXAudio2SubmixVoice **out, UINT32 channels, UINT32 rate, UINT32 flags, UINT32 stage,
+	const XAUDIO2_VOICE_SENDS *sends, const XAUDIO2_EFFECT_CHAIN *effects)
+{
+	engine *self = engine_from(iface);
+	voice *made = NULL;
+	if (!out || !channels || channels > XAUDIO2_MAX_AUDIO_CHANNELS || rate < XAUDIO2_MIN_SAMPLE_RATE || rate > XAUDIO2_MAX_SAMPLE_RATE)
+		return E_INVALIDARG;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	HRESULT result = check_voice(self, effects);
+	if (SUCCEEDED(result) && SUCCEEDED(result = voice_create(self, SUBMIX_VOICE, channels, rate, 0, flags, stage, sends, &made)))
+		*out = &made->iface.submix;
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+/* The one mastering voice, of two channels and 48 kHz unless asked otherwise, as the engine's stream is; the device is the default one. */
+static HRESULT WINAPI engine_mastering(IXAudio2 *iface, IXAudio2MasteringVoice **out, UINT32 channels, UINT32 rate, UINT32 flags,
+	const WCHAR *device, const XAUDIO2_EFFECT_CHAIN *effects, AUDIO_STREAM_CATEGORY category)
+{
+	engine *self = engine_from(iface);
+	voice *made = NULL;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	channels = channels == XAUDIO2_DEFAULT_CHANNELS ? 2 : channels;
+	rate = rate == XAUDIO2_DEFAULT_SAMPLERATE ? 48000 : rate;
+	if (channels > XAUDIO2_MAX_AUDIO_CHANNELS || rate < XAUDIO2_MIN_SAMPLE_RATE || rate > XAUDIO2_MAX_SAMPLE_RATE ||
+		rate % XAUDIO2_QUANTUM_DENOMINATOR)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	HRESULT result = self->mastering ? XAUDIO2_E_INVALID_CALL : effects && effects->EffectCount ? E_NOTIMPL : S_OK;
+	if (SUCCEEDED(result))
+		result = voice_create(self, MASTERING_VOICE, channels, rate, 0, flags, 0, NULL, &made);
+	if (SUCCEEDED(result)) {
+		self->mastering = made;
+		if (FAILED(result = stream_open(self))) {
+			self->mastering = NULL;
+			voice_free(made);
+		} else
+			*out = &made->iface.mastering;
+	}
+	LeaveCriticalSection(&self->lock);
+	return result;
+}
+
+static HRESULT WINAPI engine_start(IXAudio2 *iface)
+{
+	engine *self = engine_from(iface);
+	EnterCriticalSection(&self->lock);
+	self->started = TRUE;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static void WINAPI engine_stop(IXAudio2 *iface)
+{
+	engine *self = engine_from(iface);
+	EnterCriticalSection(&self->lock);
+	self->started = FALSE;
+	LeaveCriticalSection(&self->lock);
+}
+
+static HRESULT WINAPI engine_commit(IXAudio2 *iface, UINT32 operation_set) { return S_OK; }
