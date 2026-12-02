@@ -6857,6 +6857,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(drag_drop_manager_fixture${width} ALL DEPENDS ${drag_drop_manager_client} twinapi_component)
                     add_test(NAME native_drag_drop_manager_x${width} COMMAND raven --run-process --execution=native ${drag_drop_manager_client})
                     set_tests_properties(native_drag_drop_manager_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # COM's memory streams for a window program that imports only the Windows Runtime and user32 and loads ole32 later.
+                    set(late_stream_client ${CMAKE_CURRENT_BINARY_DIR}/late-stream${width}.exe)
+                    add_custom_command(OUTPUT ${late_stream_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${late_stream_client} ${LOADER_SOURCES}/late_stream_client.c -lruntimeobject -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/late_stream_client.c VERBATIM)
+                    add_custom_target(late_stream_fixture${width} ALL DEPENDS ${late_stream_client})
+                    add_test(NAME native_late_stream_x${width} COMMAND raven --run-process --execution=native ${late_stream_client})
+                    set_tests_properties(native_late_stream_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Globalization.Calendar: fields, names, adding, setting, both clocks, other digits, copies and the zones.
                     set(calendar_client ${CMAKE_CURRENT_BINARY_DIR}/calendar-client${width}.exe)
                     add_custom_command(OUTPUT ${calendar_client}
