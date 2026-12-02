@@ -112,3 +112,71 @@ float *effects_run(voice *self, float *frames, UINT32 count)
 	}
 	return frames;
 }
+
+#define SELF voice *self = voice_from(iface); engine *owner = self->engine
+
+HRESULT WINAPI effect_chain(IXAudio2Voice *iface, const XAUDIO2_EFFECT_CHAIN *chain)
+{
+	SELF;
+	HRESULT result;
+	EnterCriticalSection(&owner->lock);
+	result = effects_set(self, chain, voice_processing_rate(self, NULL), FALSE);
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
+
+static HRESULT set_enabled(IXAudio2Voice *iface, UINT32 index, BOOL enabled)
+{
+	SELF;
+	HRESULT result = S_OK;
+	EnterCriticalSection(&owner->lock);
+	if (index < self->effect_count)
+		self->effects[index].enabled = enabled;
+	else
+		result = E_INVALIDARG;
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
+
+HRESULT WINAPI effect_enable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return set_enabled(iface, index, TRUE); }
+HRESULT WINAPI effect_disable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return set_enabled(iface, index, FALSE); }
+
+void WINAPI effect_state(IXAudio2Voice *iface, UINT32 index, BOOL *enabled)
+{
+	SELF;
+	EnterCriticalSection(&owner->lock);
+	if (enabled)
+		*enabled = index < self->effect_count && self->effects[index].enabled;
+	LeaveCriticalSection(&owner->lock);
+}
+
+/* The parameters of an effect that has IXAPOParameters, set and read under the engine's lock, so between processing passes. */
+HRESULT WINAPI effect_set_parameters(IXAudio2Voice *iface, UINT32 index, const void *parameters, UINT32 size, UINT32 operation_set)
+{
+	SELF;
+	HRESULT result = S_OK;
+	EnterCriticalSection(&owner->lock);
+	if (index >= self->effect_count || !parameters)
+		result = E_INVALIDARG;
+	else if (!self->effects[index].parameters)
+		result = XAUDIO2_E_INVALID_CALL;
+	else
+		IXAPOParameters_SetParameters(self->effects[index].parameters, parameters, size);
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
+
+HRESULT WINAPI effect_get_parameters(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size)
+{
+	SELF;
+	HRESULT result = S_OK;
+	EnterCriticalSection(&owner->lock);
+	if (index >= self->effect_count || !parameters)
+		result = E_INVALIDARG;
+	else if (!self->effects[index].parameters)
+		result = XAUDIO2_E_INVALID_CALL;
+	else
+		IXAPOParameters_GetParameters(self->effects[index].parameters, parameters, size);
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}

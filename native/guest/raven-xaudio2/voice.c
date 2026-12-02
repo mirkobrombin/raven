@@ -155,22 +155,6 @@ static HRESULT WINAPI voice_outputs(IXAudio2Voice *iface, const XAUDIO2_VOICE_SE
 	return result;
 }
 
-static HRESULT WINAPI voice_effects(IXAudio2Voice *iface, const XAUDIO2_EFFECT_CHAIN *chain)
-{
-	return chain && chain->EffectCount ? E_NOTIMPL : S_OK;
-}
-
-static HRESULT WINAPI voice_enable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return E_INVALIDARG; }
-static HRESULT WINAPI voice_disable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return E_INVALIDARG; }
-static void WINAPI voice_effect_state(IXAudio2Voice *iface, UINT32 index, BOOL *enabled) { if (enabled) *enabled = FALSE; }
-
-static HRESULT WINAPI voice_set_effect(IXAudio2Voice *iface, UINT32 index, const void *parameters, UINT32 size, UINT32 operation_set)
-{
-	return E_INVALIDARG;
-}
-
-static HRESULT WINAPI voice_get_effect(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size) { return E_INVALIDARG; }
-
 /* The filter of a voice made without XAUDIO2_VOICE_USEFILTER cannot be set, and reads as the default one. */
 static HRESULT WINAPI voice_set_filter(IXAudio2Voice *iface, const XAUDIO2_FILTER_PARAMETERS *parameters, UINT32 operation_set)
 {
@@ -296,8 +280,8 @@ static HRESULT WINAPI mastering_mask(IXAudio2MasteringVoice *iface, DWORD *out)
 	return S_OK;
 }
 
-#define VOICE_METHODS (void *)voice_details, (void *)voice_outputs, (void *)voice_effects, (void *)voice_enable, (void *)voice_disable, \
-	(void *)voice_effect_state, (void *)voice_set_effect, (void *)voice_get_effect, (void *)voice_set_filter, (void *)voice_get_filter, \
+#define VOICE_METHODS (void *)voice_details, (void *)voice_outputs, (void *)effect_chain, (void *)effect_enable, (void *)effect_disable, \
+	(void *)effect_state, (void *)effect_set_parameters, (void *)effect_get_parameters, (void *)voice_set_filter, (void *)voice_get_filter, \
 	(void *)voice_set_output_filter, (void *)voice_get_output_filter, (void *)voice_set_volume, (void *)voice_get_volume, \
 	(void *)voice_set_channels, (void *)voice_get_channels, (void *)voice_set_matrix, (void *)voice_get_matrix, (void *)voice_destroy
 

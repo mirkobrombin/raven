@@ -129,6 +129,13 @@ void voice_free(voice *voice);
 HRESULT effects_set(voice *voice, const XAUDIO2_EFFECT_CHAIN *chain, UINT32 rate, BOOL creating);
 void effects_free(voice *voice);
 float *effects_run(voice *voice, float *frames, UINT32 count);
+/* effects.c: the methods of every voice on its effects. */
+HRESULT WINAPI effect_chain(IXAudio2Voice *iface, const XAUDIO2_EFFECT_CHAIN *chain);
+HRESULT WINAPI effect_enable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set);
+HRESULT WINAPI effect_disable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set);
+void WINAPI effect_state(IXAudio2Voice *iface, UINT32 index, BOOL *enabled);
+HRESULT WINAPI effect_set_parameters(IXAudio2Voice *iface, UINT32 index, const void *parameters, UINT32 size, UINT32 operation_set);
+HRESULT WINAPI effect_get_parameters(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size);
 /* source.c: the methods of a source voice beyond those of every voice, and its format. */
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
 HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
