@@ -18,7 +18,12 @@ enum { JUSTIFY_CHARACTER = 2, JUSTIFY_BLANK = 4 };
 typedef struct {
 	const void *const *vtbl;
 	LONG refs;
+	const void *const *content_vtbl;
 } TextAnalyzer;
+
+/* The analyzer's private interface, which the Windows App SDK asks for to read the direction of a text from its content. */
+static const GUID IID_content_direction = {0xb7e6163e, 0x7f46, 0x43b4, {0x84, 0xb3, 0xe4, 0xe6, 0x24, 0x9c, 0x36, 0x5e}};
+#define ANALYZER_OF_CONTENT(self) ((TextAnalyzer *)((char *)(self) - offsetof(TextAnalyzer, content_vtbl)))
 
 /* To check: refuse IDWriteTextAnalyzer1 and 2 here and open a document in Word. It stops with error 47, and no_interface
  * prints both GUIDs to the trace (RAVEN_TRACE_DWRITE=1). */
@@ -30,6 +35,11 @@ static HRESULT STDMETHODCALLTYPE ta_query(IDWriteTextAnalyzer *self, REFIID iid,
 		same_guid(iid, &IID_IDWriteTextAnalyzer2)) {
 		InterlockedIncrement(&((TextAnalyzer *)self)->refs);
 		*out = self;
+		return S_OK;
+	}
+	if (same_guid(iid, &IID_content_direction)) {
+		InterlockedIncrement(&((TextAnalyzer *)self)->refs);
+		*out = &((TextAnalyzer *)self)->content_vtbl;
 		return S_OK;
 	}
 	*out = NULL;
@@ -529,6 +539,49 @@ static HRESULT STDMETHODCALLTYPE ta_check_feature(void *self, IDWriteFontFace *f
 	return S_OK;
 }
 
+/* The direction of a text from its content, as the bidirectional algorithm finds a paragraph's (rules P2 and P3): the first letter of a
+ * strong direction before the paragraph ends decides, and what an isolate holds does not count. A text with no such letter reads left to
+ * right and is ambiguous. */
+static HRESULT STDMETHODCALLTYPE content_direction(void *self, IDWriteTextAnalysisSource *source, UINT32 position, UINT32 length,
+	DWRITE_READING_DIRECTION *direction, WINBOOL *ambiguous)
+{
+	WCHAR *text;
+	UINT32 at, isolates = 0;
+	int found = -1;
+	if (!source || !direction || !ambiguous)
+		return E_INVALIDARG;
+	*direction = DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+	*ambiguous = TRUE;
+	if (!length)
+		return S_OK;
+	if (!(text = source_text(source, position, length)))
+		return E_OUTOFMEMORY;
+	for (at = 0; at < length && found < 0; ++at) {
+		const WCHAR c = text[at];
+		if (c == 0x0a || c == 0x0d || (c >= 0x1c && c <= 0x1e) || c == 0x85 || c == 0x2029)
+			break;
+		if (c >= 0x2066 && c <= 0x2068)
+			++isolates;
+		else if (c == 0x2069 && isolates)
+			--isolates;
+		else if (!isolates)
+			found = strong_direction(c);
+	}
+	FREE(text);
+	if (found >= 0) {
+		*direction = found ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+		*ambiguous = FALSE;
+	}
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE content_query(void *self, REFIID iid, void **out)
+{
+	return ta_query((IDWriteTextAnalyzer *)ANALYZER_OF_CONTENT(self), iid, out);
+}
+static ULONG STDMETHODCALLTYPE content_add_ref(void *self) { return ta_add_ref((IDWriteTextAnalyzer *)ANALYZER_OF_CONTENT(self)); }
+static ULONG STDMETHODCALLTYPE content_release(void *self) { return ta_release((IDWriteTextAnalyzer *)ANALYZER_OF_CONTENT(self)); }
+static const void *const content_vtbl[] = {content_query, content_add_ref, content_release, content_direction};
+
 /* In the order of IDWriteTextAnalyzer2, which continues IDWriteTextAnalyzer1 and IDWriteTextAnalyzer. */
 static const void *const text_analyzer_vtbl[] = {
 	ta_query, ta_add_ref, ta_release, ta_script, ta_bidi, ta_numbers, ta_breaks, ta_glyphs, ta_placements, ta_gdi_placements,
@@ -545,6 +598,7 @@ static HRESULT STDMETHODCALLTYPE factory_text_analyzer(IDWriteFactory2 *self, ID
 	if (!(object = ALLOC(sizeof(TextAnalyzer))))
 		return E_OUTOFMEMORY;
 	object->vtbl = text_analyzer_vtbl;
+	object->content_vtbl = content_vtbl;
 	object->refs = 1;
 	*analyzer = (IDWriteTextAnalyzer *)object;
 	return S_OK;
