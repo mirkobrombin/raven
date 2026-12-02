@@ -130,6 +130,8 @@ void register_schannel_api(ApiRegistry &registry, KernelContext &context);
 void register_child_process_api(ApiRegistry &registry, KernelContext &context);
 void register_winsock_api(ApiRegistry &registry, KernelContext &context);
 void register_alpc_api(ApiRegistry &registry, KernelContext &context);
+// The display driver thunks of gdi32: GPU resources shared between devices by global and NT handles (d3dkmt_api.cpp).
+void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context);
 // WinINet's synchronous HTTP client over host sockets and the host's OpenSSL.
 void register_wininet_api(ApiRegistry &registry, KernelContext &context);
 // SetFileCompletionNotificationModes for a socket handle or an AFD endpoint; false when the handle is neither.
