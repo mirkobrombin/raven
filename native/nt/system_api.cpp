@@ -789,7 +789,12 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		unique(call);
 		call.ret(0);
 	});
-	registry.add("IsDebuggerPresent", 0, [](ApiCall &call) { call.ret(0); });
+	// No debugger is attached. RAVEN_TRACE_DEBUGGER=1 says one is, so that libraries which write their failures for a debugger only
+	// (through OutputDebugString, which RAVEN_TRACE_DEBUG shows) write them.
+	registry.add("IsDebuggerPresent", 0, [](ApiCall &call) {
+		static const bool reported = std::getenv("RAVEN_TRACE_DEBUGGER") && std::string_view(std::getenv("RAVEN_TRACE_DEBUGGER")) == "1";
+		call.ret(reported ? 1 : 0);
+	});
 	registry.add("CheckRemoteDebuggerPresent", 2, [](ApiCall &call) {
 		call.store<uint32_t>(call[1], 0);
 		call.ret(1);
