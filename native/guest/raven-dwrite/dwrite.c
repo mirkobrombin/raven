@@ -4628,7 +4628,7 @@ static HRESULT STDMETHODCALLTYPE factory6_GetSystemFontCollection(IDWriteFactory
 #define factory7_GetSystemFontCollection factory6_GetSystemFontCollection
 
 
-/* References to a program's font file, by the file or by its path. */
+/* References to a program's font file, by the file or by its path, and a resource for one of its faces. */
 static HRESULT STDMETHODCALLTYPE factory3_file_face_reference(IDWriteFactory2 *self, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations,
 	IDWriteFontFaceReference **reference)
 {
@@ -4653,6 +4653,28 @@ static HRESULT STDMETHODCALLTYPE factory6_CreateFontFaceReference(IDWriteFactory
 {
 	return file_reference(file, index, simulations, values, count, reference);
 }
+static HRESULT STDMETHODCALLTYPE factory6_CreateFontResource(IDWriteFactory2 *self, IDWriteFontFile *file, UINT32 index, IDWriteFontResource **resource)
+{
+	WINBOOL supported = FALSE;
+	DWRITE_FONT_FILE_TYPE file_type;
+	DWRITE_FONT_FACE_TYPE face_type;
+	UINT32 faces = 0;
+	HRESULT result;
+	if (!resource)
+		return E_POINTER;
+	*resource = NULL;
+	if (!file)
+		return E_INVALIDARG;
+	/* A resource is of a face the file has. */
+	if (FAILED(result = IDWriteFontFile_Analyze(file, &supported, &file_type, &face_type, &faces)))
+		return result;
+	if (!supported)
+		return DWRITE_E_FILEFORMAT;
+	if (index >= faces)
+		return E_INVALIDARG;
+	*resource = make_resource(file, index);
+	return *resource ? S_OK : E_OUTOFMEMORY;
+}
 #define FACTORY_STUB(version, method) \
 	static HRESULT STDMETHODCALLTYPE factory##version##_##method(IDWriteFactory2 *self) { return unimplemented("IDWriteFactory" #version, #method); }
 FACTORY_STUB(4, ComputeGlyphOrigins)
@@ -4660,7 +4682,6 @@ FACTORY_STUB(5, CreateFontSetBuilder)
 FACTORY_STUB(5, CreateInMemoryFontFileLoader)
 FACTORY_STUB(5, CreateHttpFontFileLoader)
 FACTORY_STUB(5, UnpackFontFile)
-FACTORY_STUB(6, CreateFontResource)
 FACTORY_STUB(6, CreateFontCollectionFromFontSet)
 FACTORY_STUB(6, CreateFontSetBuilder)
 FACTORY_STUB(6, CreateTextFormat)
