@@ -57,6 +57,10 @@ static const IID iid_activated = {0xcf651713, 0xcd08, 0x4fd8, {0xb6, 0x97, 0xa2,
 static const IID iid_launch_activated = {0xfbc93e26, 0xa14a, 0x4b4f, {0x82, 0xb0, 0x33, 0xbe, 0xd9, 0x20, 0xaf, 0x52}};
 static const IID iid_prelaunch_activated = {0x0c44717b, 0x19f7, 0x48d6, {0xb0, 0x46, 0xcf, 0x22, 0x82, 0x6e, 0xaa, 0x74}};
 static const IID iid_view_activated = {0x930cef4b, 0xb829, 0x40fc, {0x88, 0xf4, 0x85, 0x13, 0xe8, 0xa6, 0x47, 0x38}};
+static const IID iid_protocol_activated = {0x6095f4dd, 0xb7c0, 0x46ab, {0x81, 0xfe, 0xd9, 0x0f, 0x36, 0xd0, 0x0d, 0x24}};
+
+/* The address the app was started with through a protocol its package declares; 15700 when it was not. */
+__declspec(dllimport) LONG WINAPI RavenActivationUri(UINT32 *length, WCHAR *address);
 static const IID iid_display_statics = {0xc6a02a6c, 0xd452, 0x44dc, {0xba, 0x07, 0x96, 0xf3, 0xc6, 0xad, 0xf9, 0xd1}};
 static const IID iid_display = {0xbed112ae, 0xadc3, 0x4dc9, {0xae, 0x65, 0x85, 0x1f, 0x4d, 0x7d, 0x47, 0x99}};
 static const IID iid_display2 = {0x4dcd0021, 0xfad1, 0x4b8e, {0x8e, 0xdf, 0x77, 0x58, 0x87, 0xb8, 0xbf, 0x19}};
@@ -1452,6 +1456,63 @@ static const WCHAR *command_tail(void)
 	return line;
 }
 
+/* The arguments of an activation through a protocol: Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs, with the address. */
+struct protocol {
+	struct object base;
+	void *uri;
+};
+
+static void destroy_protocol(struct object *base) { release(((struct protocol *)base)->uri); }
+
+static HRESULT WINAPI protocol_kind(void *iface, INT32 *out)
+{
+	if (!out)
+		return E_POINTER;
+	/* ActivationKind.Protocol */
+	*out = 4;
+	return S_OK;
+}
+
+static HRESULT WINAPI protocol_uri(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = ((struct protocol *)owner(iface))->uri);
+	return S_OK;
+}
+
+TABLE(protocol_table, 0, INSPECTABLE, (const void *)protocol_kind, (const void *)launch_previous, (const void *)launch_splash);
+TABLE(protocol_uri_table, 1, INSPECTABLE, (const void *)protocol_uri);
+TABLE(protocol_view_table, 2, INSPECTABLE, (const void *)launch_view);
+static const struct face_iid protocol_iids[] = {{&iid_activated, 0}, {&iid_protocol_activated, 1}, {&iid_view_activated, 2}, {NULL, 0}};
+static const struct kind protocol_kind_of = {"ProtocolActivatedEventArgs", L"Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs",
+	protocol_iids, destroy_protocol};
+
+/* The arguments of this activation: the protocol's when the app was opened through one, otherwise a launch's. */
+static struct object *activation_arguments(void)
+{
+	static const void *const *const launch_tables[] = {launch_table.slots, launch_text_table.slots, launch_prelaunch_table.slots,
+		launch_view_table.slots};
+	static const void *const *const protocol_tables[] = {protocol_table.slots, protocol_uri_table.slots, protocol_view_table.slots};
+	UINT32 length = 0;
+	if (RavenActivationUri(&length, NULL) == ERROR_INSUFFICIENT_BUFFER && length) {
+		WCHAR *address = HeapAlloc(GetProcessHeap(), 0, length * sizeof(WCHAR));
+		struct protocol *protocol = address && !RavenActivationUri(&length, address) ? make(sizeof *protocol, &protocol_kind_of, protocol_tables, 3) : NULL;
+		if (protocol && FAILED(uri_make(address, length - 1, &protocol->uri))) {
+			release(face_of(&protocol->base, 0));
+			protocol = NULL;
+		}
+		HeapFree(GetProcessHeap(), 0, address);
+		return protocol ? &protocol->base : NULL;
+	}
+	struct launch *launch = make(sizeof *launch, &launch_kind_of, launch_tables, 4);
+	if (!launch)
+		return NULL;
+	const WCHAR *tail = command_tail();
+	WindowsCreateString(tail, (UINT32)lstrlenW(tail), &launch->arguments);
+	return &launch->base;
+}
+
 /* Windows.ApplicationModel.Core.CoreApplicationView */
 static struct view *view_of(void *iface) { return (struct view *)owner(iface); }
 
@@ -1518,20 +1579,16 @@ static const struct kind view_kind = {"CoreApplicationView", L"Windows.Applicati
 /* The view's Activated event, raised once from the window's messages so the app sees it while it processes events, as on Windows. */
 static void window_activate_view(struct window *window)
 {
-	static const void *const *const tables[] = {launch_table.slots, launch_text_table.slots, launch_prelaunch_table.slots,
-		launch_view_table.slots};
 	struct view *view = current_view;
 	if (!view || view->window != window || window->activated)
 		return;
 	window->activated = TRUE;
-	struct launch *launch = make(sizeof *launch, &launch_kind_of, tables, 4);
-	if (!launch)
+	struct object *arguments = activation_arguments();
+	if (!arguments)
 		return;
-	const WCHAR *tail = command_tail();
-	WindowsCreateString(tail, (UINT32)lstrlenW(tail), &launch->arguments);
 	reference(face_of(&view->base, 0));
-	handlers_raise(&view->activated, face_of(&view->base, 0), face_of(&launch->base, 0));
-	release(face_of(&launch->base, 0));
+	handlers_raise(&view->activated, face_of(&view->base, 0), face_of(arguments, 0));
+	release(face_of(arguments, 0));
 	release(face_of(&view->base, 0));
 }
 

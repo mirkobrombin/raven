@@ -1,3 +1,4 @@
 LIBRARY ravenhost.dll
 EXPORTS
+	RavenActivationUri@8
 	RavenNotify@12
