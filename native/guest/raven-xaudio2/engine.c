@@ -176,3 +176,82 @@ static void WINAPI engine_stop(IXAudio2 *iface)
 }
 
 static HRESULT WINAPI engine_commit(IXAudio2 *iface, UINT32 operation_set) { return S_OK; }
+
+static void WINAPI engine_performance(IXAudio2 *iface, XAUDIO2_PERFORMANCE_DATA *out)
+{
+	engine *self = engine_from(iface);
+	if (!out)
+		return;
+	EnterCriticalSection(&self->lock);
+	*out = self->performance;
+	out->TotalSourceVoiceCount = out->ActiveSourceVoiceCount = out->ActiveSubmixVoiceCount = 0;
+	for (voice *each = self->voices; each; each = each->next)
+		if (each->kind == SOURCE_VOICE) {
+			++out->TotalSourceVoiceCount;
+			out->ActiveSourceVoiceCount += each->started;
+		} else if (each->kind == SUBMIX_VOICE)
+			++out->ActiveSubmixVoiceCount;
+	LeaveCriticalSection(&self->lock);
+}
+
+static void WINAPI engine_debug(IXAudio2 *iface, const XAUDIO2_DEBUG_CONFIGURATION *configuration, void *reserved) {}
+
+static const IXAudio2Vtbl engine_vtbl = {engine_query, engine_add, engine_release, engine_register, engine_unregister, engine_source,
+	engine_submix, engine_mastering, engine_start, engine_stop, engine_commit, engine_performance, engine_debug};
+
+/* IXAudio2Extension: the quantum of a processing pass, and the processor the engine runs on. */
+static engine *extension_engine(IXAudio2Extension *iface) { return CONTAINING_RECORD(iface, engine, IXAudio2Extension_iface); }
+
+static HRESULT WINAPI extension_query(IXAudio2Extension *iface, REFIID iid, void **out)
+{
+	return engine_query(&extension_engine(iface)->IXAudio2_iface, iid, out);
+}
+
+static ULONG WINAPI extension_add(IXAudio2Extension *iface) { return engine_add(&extension_engine(iface)->IXAudio2_iface); }
+static ULONG WINAPI extension_release(IXAudio2Extension *iface) { return engine_release(&extension_engine(iface)->IXAudio2_iface); }
+
+static void WINAPI extension_quantum(IXAudio2Extension *iface, UINT32 *numerator, UINT32 *denominator)
+{
+	if (numerator)
+		*numerator = XAUDIO2_QUANTUM_NUMERATOR;
+	if (denominator)
+		*denominator = XAUDIO2_QUANTUM_DENOMINATOR;
+}
+
+static void WINAPI extension_processor(IXAudio2Extension *iface, XAUDIO2_PROCESSOR *out)
+{
+	if (out)
+		*out = XAUDIO2_DEFAULT_PROCESSOR;
+}
+
+static const IXAudio2ExtensionVtbl extension_vtbl = {extension_query, extension_add, extension_release, extension_quantum,
+	extension_processor};
+
+HRESULT WINAPI XAudio2CreateWithVersionInfo(IXAudio2 **out, UINT32 flags, XAUDIO2_PROCESSOR processor, DWORD version)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	engine *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->IXAudio2_iface.lpVtbl = (IXAudio2Vtbl *)&engine_vtbl;
+	self->IXAudio2Extension_iface.lpVtbl = (IXAudio2ExtensionVtbl *)&extension_vtbl;
+	self->refs = 1;
+	self->started = TRUE;
+	InitializeCriticalSection(&self->lock);
+	*out = &self->IXAudio2_iface;
+	return S_OK;
+}
+
+HRESULT WINAPI XAudio2Create(IXAudio2 **out, UINT32 flags, XAUDIO2_PROCESSOR processor)
+{
+	return XAudio2CreateWithVersionInfo(out, flags, processor, 0);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
