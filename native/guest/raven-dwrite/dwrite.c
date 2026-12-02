@@ -1797,10 +1797,13 @@ typedef struct {
 
 typedef struct {
 	const IDWriteFontCollectionVtbl *vtbl;
+	DWRITE_FONT_FAMILY_MODEL model;
 } Collection;
 
-static Collection system_collection;
+static Collection system_collection = {NULL, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE},
+	typographic_collection = {NULL, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC};
 static IDWriteFontCollection *get_collection(void);
+static IDWriteFontCollection *get_model_collection(DWRITE_FONT_FAMILY_MODEL model);
 static IDWriteFont *make_font(FontEntry *entry, FamilyEntry *family);
 static IDWriteFontFamily *make_family(FamilyEntry *family);
 static IDWriteFontFaceReference *make_reference(FontEntry *entry);
@@ -1840,7 +1843,11 @@ static DWRITE_FONT_STYLE STDMETHODCALLTYPE font_style(IDWriteFont *self) { retur
 static WINBOOL STDMETHODCALLTYPE font_symbol(IDWriteFont *self) { return (FONT_OF(self)->entry->flags & 1) != 0; }
 static HRESULT STDMETHODCALLTYPE font_face_names(IDWriteFont *self, IDWriteLocalizedStrings **names)
 {
-	*names = make_strings(FONT_OF(self)->entry->face ? FONT_OF(self)->entry->face : L"Regular");
+	const FontEntry *entry = FONT_OF(self)->entry;
+	if (typographic_family(FONT_OF(self)->family) && entry->typographic_face && entry->typographic_face[0])
+		*names = make_strings(entry->typographic_face);
+	else
+		*names = make_strings(entry->face ? entry->face : L"Regular");
 	return *names ? S_OK : E_OUTOFMEMORY;
 }
 static HRESULT STDMETHODCALLTYPE font_info_strings(IDWriteFont *self, DWRITE_INFORMATIONAL_STRING_ID id, IDWriteLocalizedStrings **strings, WINBOOL *exists)
@@ -2060,7 +2067,8 @@ static ULONG STDMETHODCALLTYPE family_release(IDWriteFontFamily *self)
 }
 static HRESULT STDMETHODCALLTYPE family_collection(IDWriteFontFamily *self, IDWriteFontCollection **collection)
 {
-	*collection = get_collection();
+	*collection = get_model_collection(typographic_family(FAMILY_OF(self)->family) ? DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC
+		: DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE);
 	return S_OK;
 }
 static UINT32 STDMETHODCALLTYPE family_count_fonts(IDWriteFontFamily *self) { return FAMILY_OF(self)->family->count; }
@@ -2209,45 +2217,53 @@ static HRESULT STDMETHODCALLTYPE collection_query(IDWriteFontCollection *self, R
 }
 static ULONG STDMETHODCALLTYPE collection_add_ref(IDWriteFontCollection *self) { return 2; }
 static ULONG STDMETHODCALLTYPE collection_release(IDWriteFontCollection *self) { return 1; }
+/* The families of the collection's model. */
+static FamilyEntry *collection_list(IDWriteFontCollection *self, UINT32 *count)
+{
+	if (((Collection *)self)->model == DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC) {
+		ensure_typographic();
+		*count = typographic_count;
+		return typographic_families;
+	}
+	ensure_system();
+	*count = family_count;
+	return families;
+}
 static UINT32 STDMETHODCALLTYPE collection_count(IDWriteFontCollection *self)
 {
-	ensure_system();
-	return family_count;
+	UINT32 count;
+	collection_list(self, &count);
+	return count;
 }
 static HRESULT STDMETHODCALLTYPE collection_family(IDWriteFontCollection *self, UINT32 index, IDWriteFontFamily **family)
 {
-	ensure_system();
+	UINT32 count;
+	FamilyEntry *list = collection_list(self, &count);
 	*family = NULL;
-	if (index >= family_count)
+	if (index >= count)
 		return E_INVALIDARG;
-	*family = make_family(&families[index]);
+	*family = make_family(&list[index]);
 	return *family ? S_OK : E_OUTOFMEMORY;
 }
 static HRESULT STDMETHODCALLTYPE collection_find(IDWriteFontCollection *self, const WCHAR *name, UINT32 *index, WINBOOL *exists)
 {
-	UINT32 position;
-	ensure_system();
-	*index = UINT32_MAX;
-	*exists = FALSE;
-	for (position = 0; position < family_count; ++position)
-		if (wequal_fold(families[position].name, name)) {
-			*index = position;
-			*exists = TRUE;
-			break;
-		}
+	UINT32 count;
+	FamilyEntry *list = collection_list(self, &count), *found = list_find(list, count, name);
+	*index = found ? (UINT32)(found - list) : UINT32_MAX;
+	*exists = found != NULL;
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE collection_from_face(IDWriteFontCollection *self, IDWriteFontFace *face, IDWriteFont **font)
 {
 	Face *source = (Face *)face;
-	UINT32 position, entry;
-	ensure_system();
+	UINT32 position, entry, count;
+	FamilyEntry *list = collection_list(self, &count);
 	*font = NULL;
-	for (position = 0; position < family_count && source->data->path; ++position)
-		for (entry = 0; entry < families[position].count; ++entry) {
-			FontEntry *candidate = families[position].entries[entry];
+	for (position = 0; position < count && source->data->path; ++position)
+		for (entry = 0; entry < list[position].count; ++entry) {
+			FontEntry *candidate = list[position].entries[entry];
 			if (candidate->index == source->data->index && wequal_fold(candidate->path, source->data->path)) {
-				*font = make_font(candidate, &families[position]);
+				*font = make_font(candidate, &list[position]);
 				return *font ? S_OK : E_OUTOFMEMORY;
 			}
 		}
@@ -2268,7 +2284,8 @@ static HRESULT STDMETHODCALLTYPE collection_set(IDWriteFontCollection *self, IDW
 static HRESULT STDMETHODCALLTYPE collection2_matching(IDWriteFontCollection *self, const WCHAR *name, const DWRITE_FONT_AXIS_VALUE *values,
 	UINT32 count, IDWriteFontList2 **out)
 {
-	FamilyEntry *found = name ? find_family(name) : NULL;
+	UINT32 listed;
+	FamilyEntry *list = collection_list(self, &listed), *found = name ? list_find(list, listed, name) : NULL;
 	IDWriteFontFamily *family;
 	HRESULT result;
 	if (!out)
@@ -2282,7 +2299,7 @@ static HRESULT STDMETHODCALLTYPE collection2_matching(IDWriteFontCollection *sel
 	IDWriteFontFamily_Release(family);
 	return result;
 }
-static DWRITE_FONT_FAMILY_MODEL STDMETHODCALLTYPE collection2_model(IDWriteFontCollection *self) { return DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE; }
+static DWRITE_FONT_FAMILY_MODEL STDMETHODCALLTYPE collection2_model(IDWriteFontCollection *self) { return ((Collection *)self)->model; }
 static HANDLE STDMETHODCALLTYPE collection3_expiration(IDWriteFontCollection *self)
 {
 	static HANDLE never;
@@ -2317,8 +2334,16 @@ static IDWriteFontCollection *get_collection(void)
 		Collection_table_[IDWriteFontCollection1_GetFontSet] = (void *)collection_set;
 		Collection_table_[IDWriteFontCollection1_IDWriteFontCollection1_GetFontFamily] = (void *)collection_family;
 		system_collection.vtbl = (const IDWriteFontCollectionVtbl *)Collection_table_;
+		typographic_collection.vtbl = (const IDWriteFontCollectionVtbl *)Collection_table_;
 	}
 	return (IDWriteFontCollection *)&system_collection;
+}
+
+/* The system collection with its families grouped by weight, stretch and style, or by typographic family. */
+static IDWriteFontCollection *get_model_collection(DWRITE_FONT_FAMILY_MODEL model)
+{
+	IDWriteFontCollection *grouped = get_collection();
+	return model == DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC ? (IDWriteFontCollection *)&typographic_collection : grouped;
 }
 
 /* ---- font sets ---- */
@@ -4366,6 +4391,20 @@ static HRESULT STDMETHODCALLTYPE factory6_system_set(IDWriteFactory2 *self, WINB
 {
 	return factory3_system_set(self, set);
 }
+/* The system collection in either family model; every font is local, so with downloadable fonts it is the same. The collection answers
+   as IDWriteFontCollection2 and IDWriteFontCollection3 alike, so the newer factory's call is this one too. */
+static HRESULT STDMETHODCALLTYPE factory6_GetSystemFontCollection(IDWriteFactory2 *self, WINBOOL downloadable, DWRITE_FONT_FAMILY_MODEL model,
+	IDWriteFontCollection2 **collection)
+{
+	if (!collection)
+		return E_POINTER;
+	*collection = NULL;
+	if (model != DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC && model != DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE)
+		return E_INVALIDARG;
+	*collection = (IDWriteFontCollection2 *)get_model_collection(model);
+	return S_OK;
+}
+#define factory7_GetSystemFontCollection factory6_GetSystemFontCollection
 #define FACTORY_STUB(version, method) \
 	static HRESULT STDMETHODCALLTYPE factory##version##_##method(IDWriteFactory2 *self) { return unimplemented("IDWriteFactory" #version, #method); }
 FACTORY_STUB(4, ComputeGlyphOrigins)
@@ -4375,11 +4414,9 @@ FACTORY_STUB(5, CreateHttpFontFileLoader)
 FACTORY_STUB(5, UnpackFontFile)
 FACTORY_STUB(6, CreateFontFaceReference)
 FACTORY_STUB(6, CreateFontResource)
-FACTORY_STUB(6, GetSystemFontCollection)
 FACTORY_STUB(6, CreateFontCollectionFromFontSet)
 FACTORY_STUB(6, CreateFontSetBuilder)
 FACTORY_STUB(6, CreateTextFormat)
-FACTORY_STUB(7, GetSystemFontCollection)
 #undef FACTORY_STUB
 
 /* The table holds every factory version's methods: the first are those of the earlier interfaces, the rest report themselves unimplemented. */
