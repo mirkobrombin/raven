@@ -58,6 +58,8 @@ static const GUID property_set = {0x8a43ed9f, 0xf4e6, 0x4421, {0xac, 0xf9, 0x1d,
 static const GUID property_map = {0x1b0d3570, 0x0877, 0x5ec2, {0x8a, 0x2c, 0x3b, 0x95, 0x39, 0x50, 0x6a, 0xca}};
 static const GUID api_information = {0x997439fe, 0xf681, 0x4a11, {0xb4, 0x16, 0xc1, 0x3a, 0x47, 0xe8, 0xba, 0x36}};
 static const GUID property_iterable = {0xfe2f3d47, 0x5d47, 0x5499, {0x83, 0x74, 0x43, 0x0c, 0x7c, 0xda, 0x02, 0x04}};
+/* The private face of CoreApplication through which the Windows App SDK hears of the last unhandled error of the process. */
+static const GUID core_application_private = {0x17b0e613, 0x942a, 0x422d, {0x90, 0x4c, 0xf9, 0x0d, 0xc7, 0x1a, 0x7d, 0xae}};
 
 static object *statics(const WCHAR *name, const GUID *iid)
 {
@@ -192,6 +194,12 @@ static int check_metadata(void)
 		METHOD(api, 14, major_method)(api, &absent, 1, &found) != S_OK || found) return 140;
 	if (METHOD(api, 15, minor_method)(api, &foundation, 4, 0, &found) != S_OK || !found ||
 		METHOD(api, 15, minor_method)(api, &foundation, 4, 1, &found) != S_OK || found) return 141;
+
+	/* WinUI 3 takes a handler for the final unhandled error there and gives it back by its token, or does not start. */
+	object *core = statics(L"Windows.ApplicationModel.Core.CoreApplication", &core_application_private);
+	INT64 token = 0;
+	if (!core || METHOD(core, 11, HRESULT (WINAPI *)(object *, object *, INT64 *))(core, &handler, &token) != S_OK || !token) return 142;
+	if (METHOD(core, 12, HRESULT (WINAPI *)(object *, INT64))(core, token) != S_OK) return 143;
 
 	HMODULE types = LoadLibraryW(L"WinTypes.dll");
 	parse_function parse = types ? (parse_function)GetProcAddress(types, "RoParseTypeName") : NULL;
