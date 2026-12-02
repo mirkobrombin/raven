@@ -139,3 +139,98 @@ static HRESULT reverb_lock(builtin *self)
 	reverb_changed(self);
 	return S_OK;
 }
+
+static float line_read(const line *each, UINT32 back) { return each->data[(each->at + each->size - back % each->size) % each->size]; }
+
+static void line_write(line *each, float sample)
+{
+	each->data[each->at] = sample;
+	each->at = (each->at + 1) % each->size;
+}
+
+/* A Schroeder all-pass filter over a line, as diffuse as its coefficient. */
+static float allpass(line *each, float sample, float coefficient)
+{
+	const float delayed = line_read(each, each->length);
+	const float into = sample + coefficient * delayed;
+	line_write(each, into);
+	return delayed - coefficient * into;
+}
+
+static void reverb_process(builtin *self, const float *in, float *out, UINT32 frames, BOOL silent)
+{
+	reverb_state *state = self->state;
+	const UINT32 from = self->in_channels, to = self->out_channels;
+	for (UINT32 index = 0; index < frames; ++index) {
+		const float *frame = in + index * from;
+		float *into = out + index * to;
+		const float left = silent ? 0 : frame[0], right = silent ? 0 : frame[from - 1];
+		/* The room filter: a low-pass at its frequency, the rest scaled by its high-frequency gain, all by its main gain. */
+		const float mono = (left + right) / 2;
+		state->room += state->room_coefficient * (mono - state->room);
+		line_write(&state->input, state->room_main * (state->room + state->room_hf * (mono - state->room)));
+		float early = 0;
+		for (UINT32 tap = 0; tap < 4; ++tap)
+			early += (tap & 1 ? -1 : 1) * line_read(&state->input, state->early_at + (UINT32)(tap * state->early_spread));
+		early = allpass(state->allpasses + 1, allpass(state->allpasses, early * state->early_gain, state->early_diffusion),
+			state->early_diffusion);
+		float late = allpass(state->allpasses + 3, allpass(state->allpasses + 2, line_read(&state->input, state->late_at),
+			state->late_diffusion), state->late_diffusion);
+		float outputs[LINES], sum = 0;
+		for (int each = 0; each < LINES; ++each) {
+			outputs[each] = line_read(state->lines + each, state->lines[each].length) * state->line_gain[each];
+			state->damping[each] += state->damping_coefficient * (outputs[each] - state->damping[each]);
+			outputs[each] = state->damping[each];
+			sum += outputs[each];
+		}
+		float sides[2] = {0, 0};
+		for (int each = 0; each < LINES; ++each) {
+			line_write(state->lines + each, outputs[each] - sum * 2 / LINES + late / 2);
+			sides[each & 1] += (each & 2 ? -1 : 1) * outputs[each];
+		}
+		/* The late field's low and high bands around the EQ cutoffs, each with its gain. */
+		for (int side = 0; side < 2; ++side) {
+			state->low[side] += state->low_coefficient * (sides[side] - state->low[side]);
+			state->high[side] += state->high_coefficient * (sides[side] - state->high[side]);
+			sides[side] = state->late_gain * (state->low_gain * state->low[side] + (state->high[side] - state->low[side]) +
+				state->high_gain * (sides[side] - state->high[side])) + early;
+		}
+		const float wet = state->wet, dry = 1 - wet;
+		if (to == 1) {
+			into[0] = dry * left + wet * (sides[0] + sides[1]) / 2;
+			continue;
+		}
+		into[0] = dry * left + wet * sides[0];
+		into[1] = dry * right + wet * sides[1];
+		if (to == 6) {
+			into[2] = into[3] = 0;
+			for (int side = 0; side < 2; ++side) {
+				into[4 + side] = wet * line_read(state->rear + side, state->rear[side].length);
+				line_write(state->rear + side, sides[side]);
+			}
+		}
+	}
+}
+
+static void reverb_reset(builtin *self)
+{
+	reverb_state *state = self->state;
+	line *lines[] = {&state->input, state->lines, state->allpasses, state->rear};
+	const UINT32 counts[] = {1, LINES, ALLPASSES, 2};
+	for (int kind = 0; kind < 4; ++kind)
+		for (UINT32 index = 0; index < counts[kind]; ++index)
+			memset(lines[kind][index].data, 0, lines[kind][index].size * sizeof(float));
+	state->room = 0;
+	memset(state->damping, 0, sizeof state->damping);
+	memset(state->low, 0, sizeof state->low);
+	memset(state->high, 0, sizeof state->high);
+}
+
+static const builtin_class reverb = {&clsid_reverb, XAPO_FLAG_FRAMERATE_MUST_MATCH | XAPO_FLAG_BITSPERSAMPLE_MUST_MATCH |
+	XAPO_FLAG_BUFFERCOUNT_MUST_MATCH | XAPO_FLAG_INPLACE_SUPPORTED, sizeof(reverb_parameters), TRUE, reverb_formats, reverb_lock,
+	reverb_process, NULL, reverb_reset, reverb_valid, reverb_changed, NULL};
+
+HRESULT WINAPI CreateAudioReverb(IUnknown **out)
+{
+	return builtin_create(&reverb, &defaults, out);
+}
