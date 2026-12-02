@@ -208,7 +208,11 @@ int raven_entry(void)
 	check = install(manager, L"app.msix", S_OK);
 	if (check)
 		return check;
-	/* A framework package has no application: it installs for the packages that depend on it, as on Windows. */
+	/* A framework package has no application: it installs for the packages that depend on it, as on Windows. Its block map has the
+	 * hashes of whole files, which must match them. */
+	check = install(manager, L"framework-spoiled.msix", TRUST_E_BAD_DIGEST);
+	if (check)
+		return 90 + check;
 	check = install(manager, L"framework.msix", S_OK);
 	if (check)
 		return 70 + check;

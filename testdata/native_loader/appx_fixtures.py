@@ -120,14 +120,20 @@ class Writer:
         return bytes(self.data)
 
 
-def block_map(files):
-    out = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?><BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" '
+def block_map(files, file_hashes=False, wrong=False):
+    # With file_hashes, the form MakeAppx writes since 2021: each file also carries the hash of its whole content, in a namespace the
+    # map declares ignorable; wrong spoils that hash in the first file.
+    extra = 'xmlns:b4="http://schemas.microsoft.com/appx/2021/blockmap" IgnorableNamespaces="b4" ' if file_hashes else ""
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?><BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" ' + extra +
            'HashMethod="http://www.w3.org/2001/04/xmlenc#sha256">']
     for name, content, header, sizes in files:
         out.append(f'<File Name="{name}" Size="{len(content)}" LfhSize="{header}">')
         for index, offset in enumerate(range(0, len(content), BLOCK)):
             digest = base64.b64encode(hashlib.sha256(content[offset:offset + BLOCK]).digest()).decode()
             out.append(f'<Block Hash="{digest}"' + (f' Size="{sizes[index]}"' if sizes else "") + "/>")
+        if file_hashes:
+            whole = hashlib.sha256(content + (b"!" if wrong and name == files[0][0] else b"")).digest()
+            out.append(f'<b4:FileHash Hash="{base64.b64encode(whole).decode()}"/>')
         out.append("</File>")
     out.append("</BlockMap>")
     return "".join(out).encode()

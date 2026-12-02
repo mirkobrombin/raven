@@ -181,14 +181,14 @@ def sign(openssl, directory, every):
             (directory / name).unlink(missing_ok=True)
 
 
-def contents(entries):
-    # The package's files and the digests its signature covers.
+def contents(entries, **form):
+    # The package's files and the digests its signature covers; form is how its block map is written.
     writer = Writer()
     files = []
     for name, payload in entries:
         header, sizes = writer.add(name, payload, False)
         files.append((name, payload, header, sizes))
-    blocks = block_map(files)
+    blocks = block_map(files, **form)
     writer.add("AppxBlockMap.xml", blocks, False)
     writer.add("[Content_Types].xml", TYPES, False)
     records = bytes(writer.data)
@@ -205,11 +205,16 @@ def package(executable, view, arch, directory, openssl):
     writer, records, files, hashes = contents((("app.exe", executable), ("view.exe", view), ("Store.png", png(50)),
                                                ("Tile.png", png(150)), ("Small.png", png(44)), ("AppxManifest.xml", manifest)))
     # A framework package, as the Windows App SDK runtime is one: no application, only files other packages use.
-    framework, framework_records, _, framework_hashes = contents(
-        (("Store.png", png(50)), ("AppxManifest.xml", FRAMEWORK.format(publisher=PUBLISHER, arch=arch).encode())))
-    (stamped, unstamped), (framework_signature, _) = sign(openssl, directory, (hashes, framework_hashes))
+    # Its block map has the hashes of whole files, which the signature covers too: one that does not match its file is refused.
+    framework_files = (("Store.png", png(50)), ("AppxManifest.xml", FRAMEWORK.format(publisher=PUBLISHER, arch=arch).encode()))
+    framework, framework_records, _, framework_hashes = contents(framework_files, file_hashes=True)
+    spoiled, _, _, spoiled_hashes = contents(framework_files, file_hashes=True, wrong=True)
+    (stamped, unstamped), (framework_signature, _), (spoiled_signature, _) = sign(openssl, directory,
+                                                                                (hashes, framework_hashes, spoiled_hashes))
     framework.add("AppxSignature.p7x", framework_signature, False)
     (directory / "framework.msix").write_bytes(framework.finish())
+    spoiled.add("AppxSignature.p7x", spoiled_signature, False)
+    (directory / "framework-spoiled.msix").write_bytes(spoiled.finish())
     central = list(writer.central)
     writer.add("AppxSignature.p7x", unstamped, False)
     (directory / "app-expired.msix").write_bytes(writer.finish())
