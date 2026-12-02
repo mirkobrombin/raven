@@ -6839,6 +6839,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hstring_fixture${width} ALL DEPENDS ${hstring_client})
                     add_test(NAME native_hstring_x${width} COMMAND raven --run-process --execution=native ${hstring_client})
                     set_tests_properties(native_hstring_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # GetGeoInfoEx: a region by its codes, and the codes it does not know.
+                    set(region_client ${CMAKE_CURRENT_BINARY_DIR}/region-client${width}.exe)
+                    add_custom_command(OUTPUT ${region_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${region_client} ${LOADER_SOURCES}/region_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/region_client.c VERBATIM)
+                    add_custom_target(region_fixture${width} ALL DEPENDS ${region_client} twinapi_component)
+                    add_test(NAME native_region_x${width} COMMAND raven --run-process --execution=native ${region_client})
+                    set_tests_properties(native_region_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.Globalization.Calendar: fields, names, adding, setting, both clocks, other digits, copies and the zones.
                     set(calendar_client ${CMAKE_CURRENT_BINARY_DIR}/calendar-client${width}.exe)
                     add_custom_command(OUTPUT ${calendar_client}
