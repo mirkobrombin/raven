@@ -217,8 +217,10 @@ static HRESULT hand_out(struct node *self, const GUID *iid, void **out)
 	*out = NULL;
 	if (!self)
 		return S_OK;
-	if (!(found = face_of(self, iid)))
+	if (!(found = face_of(self, iid))) {
+		report_interface(self, iid);
 		return E_NOINTERFACE;
+	}
 	node_addref(self);
 	*out = found;
 	return S_OK;

@@ -4,7 +4,7 @@
  */
 /* Three interfaces of the device that Windows does not document, which the compositor of the Windows App SDK asks for on Windows 10:
  * one tells the number of the batch of changes being built and of the last batch done, one takes an event to set whenever a commit is
- * done, and one opens the visual a shared visual handle stands for. A fourth, on every visual, sets its size along each axis and the
+ * done, and one opens what a shared handle stands for: its visual, or the target whose root is that visual's content. A fourth, on every visual, sets its size along each axis and the
  * part of its parent's size it takes. Their names here say what they are seen to do; only the methods that compositor calls are
  * written, and every other one says so when called. */
 
@@ -14,7 +14,7 @@ static const GUID IID_device_shared = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 
 static const GUID IID_visual_sizes = {0x2c4eef28, 0x1bc0, 0x4736, {0xb7, 0xdd, 0xb6, 0x26, 0x92, 0xf9, 0xbd, 0x67}};
 
 /* The visual interface has at least 42 places: the last four written here are its last ones that compositor calls. */
-static void *device_batches_table[47], *device_commits_table[9], *device_shared_table[30], *visual_sizes_table[42];
+static void *device_batches_table[47], *device_commits_table[9], *device_shared_table[30], *visual_sizes_table[42], *shared_target_table[4];
 
 /* A method nobody wrote, named by its interface and its place in the table. */
 #define UNKNOWN(face, slot) \
@@ -96,7 +96,58 @@ static BOOL same_object(HANDLE first, HANDLE second)
 	return compare(first, second);
 }
 
-static HRESULT STDMETHODCALLTYPE device_shared_OpenVisual(void *iface, HANDLE handle, REFIID iid, void **out)
+/* The target a shared handle stands for: its root goes inside the shared visual, after what else that visual holds. */
+struct shared_target {
+	struct node node;
+	struct visual *host;
+	struct visual *root;
+};
+
+static void shared_target_destroy(struct node *node)
+{
+	struct shared_target *self = CONTAINING_RECORD(node, struct shared_target, node);
+	node_release(self->root ? &self->root->node : NULL);
+	node_release(&self->host->node);
+}
+
+static HRESULT STDMETHODCALLTYPE shared_target_SetRoot(void *iface, void *visual)
+{
+	struct shared_target *self = CONTAINING_RECORD(node_of(iface), struct shared_target, node);
+	struct visual *root = dcomp_visual(visual);
+	void *children = &self->host->children->node.faces[0];
+	HRESULT hr;
+	if (visual && !root)
+		return E_INVALIDARG;
+	if (self->root) {
+		collection_Remove(children, winrt_face(self->root));
+		node_release(&self->root->node);
+		self->root = NULL;
+	}
+	if (root) {
+		if (FAILED(hr = collection_insert(self->host->children, winrt_face(root), self->host->children->count)))
+			return hr;
+		node_addref(&root->node);
+		self->root = root;
+	}
+	return S_OK;
+}
+
+static HRESULT open_shared_target(struct visual *host, void **out)
+{
+	struct shared_target *self;
+	HRESULT hr;
+	if (!(self = ALLOC(sizeof(*self))))
+		return E_OUTOFMEMORY;
+	node_init(&self->node, L"Windows.UI.Composition.SharedTarget", shared_target_destroy);
+	node_add(&self->node, &IID_IDCompositionTarget, shared_target_table);
+	node_addref(&host->node);
+	self->host = host;
+	hr = hand_out(&self->node, &IID_IDCompositionTarget, out);
+	node_release(&self->node);
+	return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE device_shared_Open(void *iface, HANDLE handle, REFIID iid, void **out)
 {
 	struct dcomp_device *self = dcomp_device_of(iface);
 	struct shared_visual *entry;
@@ -136,7 +187,7 @@ static HRESULT STDMETHODCALLTYPE device_shared_OpenVisual(void *iface, HANDLE ha
 		shared_visuals = entry;
 		LeaveCriticalSection(&lock);
 	}
-	hr = hand_out(&visual->node, iid, out);
+	hr = IsEqualIID(iid, &IID_IDCompositionTarget) ? open_shared_target(visual, out) : hand_out(&visual->node, iid, out);
 	node_release(&visual->node);
 	return hr;
 }
@@ -215,5 +266,7 @@ static void build_private_tables(void)
 	device_batches_table[45] = device_batches_Done;
 	device_batches_table[46] = device_batches_Building;
 	device_commits_table[8] = device_commits_SetCompletionEvent;
-	device_shared_table[29] = device_shared_OpenVisual;
+	device_shared_table[29] = device_shared_Open;
+	set_unknown(shared_target_table);
+	shared_target_table[3] = shared_target_SetRoot;
 }
