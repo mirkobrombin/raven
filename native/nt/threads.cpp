@@ -265,6 +265,7 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 						thread->started_by = creator;
 						thread->started_waits = creator->waits.load(std::memory_order_acquire);
 						thread->started_at = std::chrono::steady_clock::now().time_since_epoch().count();
+						thread->starting.store(true, std::memory_order_relaxed);
 					}
 			threads.push_back(thread);
 		}
@@ -709,7 +710,7 @@ std::chrono::steady_clock::time_point NativeThreads::idle_until(std::chrono::ste
 				limit = std::min(limit, *thread->wake);
 			else
 				unannounced = true;
-		} else if (thread.get() != running && thread->state == GuestThread::State::ready) {
+		} else if (thread.get() != running && thread->state == GuestThread::State::ready && !thread->starting.load(std::memory_order_acquire)) {
 			return std::chrono::steady_clock::now();
 		}
 	return unannounced ? std::min(limit, std::chrono::steady_clock::now() + std::chrono::milliseconds(20)) : limit;
@@ -1608,7 +1609,8 @@ void NativeThreads::wake_ready(GuestThread *except, bool all)
 	std::vector<GuestThread *> due;
 	for (size_t step = 0; step < count; ++step) {
 		GuestThread *candidate = threads[(first + step) % count].get();
-		if (candidate == except || candidate->queued || candidate->parked || candidate->suspend_count > 0)
+		if (candidate == except || candidate->queued || candidate->parked || candidate->suspend_count > 0 ||
+			candidate->starting.load(std::memory_order_acquire))
 			continue;
 		if (candidate->state == GuestThread::State::waiting) {
 			// A condition that cannot be looked at from here is looked at by its own thread, which then sees why.
@@ -1992,21 +1994,22 @@ void NativeThreads::host_main(GuestThread &thread)
 	}
 	// On Windows a new thread takes a while to start, and the thread that made it goes on meanwhile: libraries count on it (DXVK's
 	// queue starts its threads, then makes a lock and a condition variable, and only then sets the time-out they read first). Every
-	// call costs more here, so the new thread first lets its maker go on until it waits or ends, or until it came back to the runtime
-	// and has run on its own for a while since, and no longer than a time slice in all.
-	if (const auto by = std::exchange(thread.started_by, nullptr)) {
+	// call costs more here, so the new thread first lets its maker go on until it waits, or until it came back to the runtime and has
+	// run on its own for a while since (as one that ended has), and no longer than a time slice in all. The look takes no lock and comes
+	// less often as it goes on: a program that starts hundreds of threads in a row has as many looking, and its maker needs the gate.
+	if (const auto by = std::exchange(thread.started_by, nullptr); by) {
 		constexpr int64_t alone = 300000;
 		const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
 		const auto made_away = [&] {
 			const int64_t entered = by->entered_at.load(std::memory_order_acquire), left = by->left_at.load(std::memory_order_acquire);
-			if (entered > thread.started_at && left > entered && std::chrono::steady_clock::now().time_since_epoch().count() - left >= alone)
-				return true;
-			std::lock_guard lock(gate);
-			return by->waits.load(std::memory_order_acquire) != thread.started_waits || by->state == GuestThread::State::done;
+			return by->waits.load(std::memory_order_acquire) != thread.started_waits ||
+				(entered > thread.started_at && left > entered && std::chrono::steady_clock::now().time_since_epoch().count() - left >= alone);
 		};
-		while (!made_away() && std::chrono::steady_clock::now() < limit)
-			std::this_thread::sleep_for(std::chrono::microseconds(50));
+		for (auto pause = std::chrono::microseconds(50); !made_away() && std::chrono::steady_clock::now() < limit;
+			pause = std::min(pause * 2, std::chrono::microseconds(400)))
+			std::this_thread::sleep_for(pause);
 	}
+	thread.starting.store(false, std::memory_order_release);
 	if (adopted) {
 		// A thread created suspended starts once it is resumed: until then nothing puts it in line. Any other goes in line itself: the
 		// thread that made it gives the runtime up at once, often before this host thread is there to be found (see wake_ready), and it

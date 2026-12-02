@@ -120,6 +120,8 @@ struct GuestThread {
 	std::shared_ptr<GuestThread> started_by;
 	uint64_t started_waits = 0;
 	int64_t started_at = 0;
+	// Set while the new thread lets its maker go on: it is not in line yet, and the turn must not be handed to it (see wake_ready).
+	std::atomic<bool> starting{false};
 	// When the thread last took the runtime and last gave it up, in nanoseconds of the steady clock.
 	std::atomic<int64_t> entered_at{0}, left_at{0};
 	// How many waits the thread has begun, in the runtime or outside: one that grew since a set woke it waits again.
