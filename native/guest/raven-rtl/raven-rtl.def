@@ -113,3 +113,4 @@ EXPORTS
  RavenIoCompletionWorker
  RavenThreadpoolIoWorker
  RavenThreadpoolWorker
+ __chkstk

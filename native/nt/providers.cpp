@@ -372,7 +372,8 @@ static bool guest_rtl_nt_api(std::string_view name)
 {
 	return name.find("GenericTable") != std::string_view::npos || name.find("CriticalSection") != std::string_view::npos ||
 		name.find("SRWLock") != std::string_view::npos || name.find("ConditionVariable") != std::string_view::npos ||
-		name == "RtlVirtualUnwind" || name == "RtlGrowFunctionTable" || name == "RtlWaitOnAddress" || name.starts_with("RtlWakeAddress");
+		name == "RtlVirtualUnwind" || name == "RtlGrowFunctionTable" || name == "RtlWaitOnAddress" || name.starts_with("RtlWakeAddress") ||
+		name == "__chkstk";
 }
 
 static bool call_stubs()
@@ -2313,7 +2314,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		// What the guest RTL answers for ntdll.dll is there from the start, for a library loaded later that imports it (clr.dll).
 		for (const auto &symbol : modules.all().at("raven-rtl.dll")->exports)
 			for (const auto &name : symbol.names)
-				if (symbol.forwarder.empty() && guest_rtl_nt_api(name) && name.starts_with("Rtl"))
+				if (symbol.forwarder.empty() && guest_rtl_nt_api(name) && (name.starts_with("Rtl") || name == "__chkstk"))
 					nt_names.push_back(rtl_names.emplace_back(name));
 	}
 	// Natives that the shared API registry implements.
