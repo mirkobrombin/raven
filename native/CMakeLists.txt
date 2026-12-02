@@ -7802,6 +7802,30 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_xaudio2_fx_x${width} COMMAND raven --run-process --execution=native ${xaudio2_fx_client})
                     set_tests_properties(native_xaudio2_fx_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # xWMA, decoded by GStreamer's libav plugin on the host: registered only where that decoder is installed.
+                    if(NOT DEFINED RAVEN_WMA_DECODER)
+                        find_program(RAVEN_GST_INSPECT gst-inspect-1.0)
+                        set(RAVEN_WMA_DECODER OFF)
+                        if(RAVEN_GST_INSPECT)
+                            execute_process(COMMAND ${RAVEN_GST_INSPECT} avdec_wmav2 RESULT_VARIABLE wma_missing OUTPUT_QUIET ERROR_QUIET)
+                            if(wma_missing EQUAL 0)
+                                set(RAVEN_WMA_DECODER ON)
+                            endif()
+                        endif()
+                    endif()
+                    if(RAVEN_WMA_DECODER)
+                        set(xaudio2_xwma_client ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}/xwma-client.exe)
+                        add_custom_command(OUTPUT ${xaudio2_xwma_client}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}
+                            COMMAND ${audio_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${audio_entry},--no-insert-timestamp
+                                -o ${xaudio2_xwma_client} ${LOADER_SOURCES}/xaudio2_xwma_client.c -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/xaudio2_xwma_client.c ${LOADER_SOURCES}/xaudio2fx_types.h VERBATIM)
+                        add_custom_target(xaudio2_xwma_fixture${width} ALL DEPENDS ${xaudio2_xwma_client} xaudio2_component)
+                        string(REPLACE "/" "\\" xwma_tone "Z:${LOADER_SOURCES}/xwma_tone.bin")
+                        add_test(NAME native_xaudio2_xwma_x${width} COMMAND raven --run-process --execution=native ${xaudio2_xwma_client} -- ${xwma_tone})
+                        set_tests_properties(native_xaudio2_xwma_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endif()
                     # X3DAudio: panning, distance, delay and Doppler of an emitter around a listener.
                     set(x3daudio_client ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}/x3daudio-client.exe)
                     add_custom_command(OUTPUT ${x3daudio_client}
