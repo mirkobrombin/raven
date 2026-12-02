@@ -98,3 +98,80 @@ static HRESULT WINAPI restricted_reference_text(face *iface, BSTR *out) { return
 static const void *const restricted_vtbl[] = {restricted_query, restricted_reference, restricted_release, restricted_details,
 	restricted_reference_text};
 
+static HRESULT WINAPI language_query(face *iface, REFIID iid, void **out) { return query(from_language(iface), iid, out); }
+static ULONG WINAPI language_reference(face *iface) { return InterlockedIncrement(&from_language(iface)->refs); }
+static ULONG WINAPI language_release(face *iface) { return release(from_language(iface)); }
+
+static HRESULT WINAPI language_exception(face *iface, IUnknown **out)
+{
+	restricted_error *self = from_language(iface);
+	if (!out)
+		return E_POINTER;
+	if ((*out = self->exception))
+		IUnknown_AddRef(self->exception);
+	return S_OK;
+}
+
+static const void *const language_vtbl[] = {language_query, language_reference, language_release, language_exception};
+
+static INIT_ONCE slot_once = INIT_ONCE_STATIC_INIT;
+static DWORD slot = TLS_OUT_OF_INDEXES;
+
+static BOOL CALLBACK make_slot(INIT_ONCE *once, void *parameter, void **context)
+{
+	slot = TlsAlloc();
+	return slot != TLS_OUT_OF_INDEXES;
+}
+
+/* The thread's error becomes `error`, any IRestrictedErrorInfo, whose reference the slot now holds. */
+static void keep(IUnknown *error)
+{
+	if (!InitOnceExecuteOnce(&slot_once, make_slot, NULL, NULL)) {
+		if (error)
+			IUnknown_Release(error);
+		return;
+	}
+	IUnknown *old = TlsGetValue(slot);
+	TlsSetValue(slot, error);
+	if (old)
+		IUnknown_Release(old);
+}
+
+void shell_trace(const char *line);
+
+static BOOL originate(HRESULT code, UINT32 length, const WCHAR *message, IUnknown *exception)
+{
+	if (SUCCEEDED(code))
+		return FALSE;
+	restricted_error *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return FALSE;
+	self->restricted.vtbl = restricted_vtbl;
+	self->language.vtbl = language_vtbl;
+	self->refs = 1;
+	self->code = code;
+	WCHAR *system = NULL;
+	if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)code, 0,
+			(WCHAR *)&system, 0, NULL)) {
+		self->description = SysAllocString(system);
+		LocalFree(system);
+	}
+	if (length)
+		self->message = SysAllocStringLen(message, length);
+	if ((self->exception = exception))
+		IUnknown_AddRef(exception);
+	char line[160];
+	int at = wsprintfA(line, "winrt: error %08lx originated", (unsigned long)code);
+	for (UINT32 index = 0; index < length && at < (int)sizeof line - 3; ++index) {
+		if (!index) {
+			line[at++] = ':';
+			line[at++] = ' ';
+		}
+		line[at++] = message[index] < 0x80 ? (char)message[index] : '?';
+	}
+	line[at] = 0;
+	shell_trace(line);
+	keep((IUnknown *)&self->restricted);
+	return TRUE;
+}
+
