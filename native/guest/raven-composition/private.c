@@ -46,6 +46,22 @@ static HRESULT STDMETHODCALLTYPE device_batches_Done(void *iface, UINT *batch)
 	return S_OK;
 }
 
+/* The device keeps its own copy of the event, which a later call replaces and NULL takes away. */
+static HRESULT STDMETHODCALLTYPE device_commits_SetCompletionEvent(void *iface, HANDLE event)
+{
+	struct dcomp_device *self = dcomp_device_of(iface);
+	HANDLE copy = NULL, old;
+	if (event && !DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+		return HRESULT_FROM_WIN32(GetLastError());
+	EnterCriticalSection(&lock);
+	old = self->completion;
+	self->completion = copy;
+	LeaveCriticalSection(&lock);
+	if (old)
+		CloseHandle(old);
+	return S_OK;
+}
+
 /* A commit is done when it returns: the batch it handed over is the last one done, and the event says so. */
 static void committed_batch(struct dcomp_device *self)
 {
@@ -84,4 +100,5 @@ static void build_private_tables(void)
 	set_unknown(device_shared_table);
 	device_batches_table[45] = device_batches_Done;
 	device_batches_table[46] = device_batches_Building;
+	device_commits_table[8] = device_commits_SetCompletionEvent;
 }

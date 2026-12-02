@@ -37,6 +37,7 @@ struct dcomp_device {
 	UINT batch; /* the batch of changes being built; the one before is the last done */
 	HANDLE completion; /* set whenever a commit is done */
 };
+
 static void committed_batch(struct dcomp_device *self);
 static void forget_device(struct dcomp_device *self);
 static void add_private_faces(struct dcomp_device *self);
