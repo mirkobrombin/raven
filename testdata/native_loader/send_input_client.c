@@ -135,5 +135,13 @@ int raven_entry(void)
 	const LPARAM where = seen[0].lparam;
 	if (!got(clicked, buttons, 3) || LOWORD(where) != 50 || HIWORD(where) != 60)
 		return 13;
-	return DestroyWindow(window) ? 0 : 14;
+	if (!DestroyWindow(window))
+		return 14;
+	// The mouse as a pointer is chosen once for the process: it stays off until enabled, and the choice cannot be taken back.
+	if (IsMouseInPointerEnabled() || !EnableMouseInPointer(TRUE) || !IsMouseInPointerEnabled())
+		return 15;
+	SetLastError(0);
+	if (EnableMouseInPointer(FALSE) || GetLastError() != ERROR_ACCESS_DENIED || !IsMouseInPointerEnabled())
+		return 16;
+	return 0;
 }
