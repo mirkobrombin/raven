@@ -1094,7 +1094,8 @@ static int check_package(void)
 		METHOD(*held, 2, release_method)(*held);
 	/* A library of the package graph loads by its name there; an absolute name, one that leaves the package or a reserved value fails. */
 	HMODULE packaged = LoadPackagedLibrary(L"raven-framework.dll", 0);
-	if (!packaged || !FreeLibrary(packaged) || LoadPackagedLibrary(L"raven-framework.dll", 1) || GetLastError() != ERROR_INVALID_PARAMETER ||
+	int (WINAPI *answer)(void) = packaged ? (int (WINAPI *)(void))GetProcAddress(packaged, "framework_answer") : NULL;
+	if (!answer || answer() != 42 || !FreeLibrary(packaged) || LoadPackagedLibrary(L"raven-framework.dll", 1) || GetLastError() != ERROR_INVALID_PARAMETER ||
 		LoadPackagedLibrary(L"C:\\Windows\\System32\\kernel32.dll", 0) || GetLastError() != ERROR_INVALID_PARAMETER ||
 		LoadPackagedLibrary(L"..\\raven-framework.dll", 0) || GetLastError() != ERROR_INVALID_PARAMETER)
 		return 52;

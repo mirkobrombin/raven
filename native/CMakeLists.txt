@@ -2273,7 +2273,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -Wl,--entry,${installer_entry},--no-insert-timestamp -o ${msix_fixture}/app.exe
                             ${msix_sources}/msix_application.c -lkernel32
                         COMMAND ${installer_compiler} -O1 -shared -nostdlib -nostartfiles -fno-stack-protector -fno-builtin
-                            -Wl,--kill-at,--no-insert-timestamp -o ${msix_fixture}/raven-framework.dll ${msix_sources}/msix_framework_library.c
+                            -Wl,--kill-at,--no-insert-timestamp -o ${msix_fixture}/raven-framework.dll ${msix_sources}/msix_framework_library.c -lmsvcrt
                         COMMAND ${installer_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -DMSIX_FULL_TRUST
                             -Wl,--entry,${installer_entry},--no-insert-timestamp -o ${msix_fixture}/client.exe
                             ${msix_sources}/msix_deployment_client.c -lruntimeobject -lshell32 -lkernel32
