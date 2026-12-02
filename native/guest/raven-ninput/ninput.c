@@ -456,3 +456,43 @@ EXPORT HRESULT WINAPI ProcessBufferedPacketsInteractionContext(HINTERACTIONCONTE
 	return self ? done(self, S_OK) : E_HANDLE;
 }
 
+/* No manipulation carries on by inertia here, so there is never any left to process. */
+EXPORT HRESULT WINAPI ProcessInertiaInteractionContext(HINTERACTIONCONTEXT handle)
+{
+	struct context *self = open_context(handle);
+	return self ? done(self, S_OK) : E_HANDLE;
+}
+
+/* Reset drops what was under way without a word; Stop ends it, so the program sees the manipulation close. */
+EXPORT HRESULT WINAPI ResetInteractionContext(HINTERACTIONCONTEXT handle)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	self->pressed = self->manipulating = FALSE;
+	self->taps = 0;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI StopInteractionContext(HINTERACTIONCONTEXT handle)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	finish(self, INTERACTION_FLAG_END);
+	self->taps = 0;
+	return done(self, S_OK);
+}
+
+EXPORT HRESULT WINAPI GetStateInteractionContext(HINTERACTIONCONTEXT handle, const POINTER_INFO *info, INTERACTION_STATE *state)
+{
+	if (!state)
+		return E_POINTER;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	*state = self->manipulating ? INTERACTION_STATE_IN_INTERACTION :
+		self->taps == 1 && (self->enabled[INTERACTION_ID_TAP] & INTERACTION_CONFIGURATION_FLAG_TAP_DOUBLE) &&
+		GetTickCount() - self->tap_time <= GetDoubleClickTime() ? INTERACTION_STATE_POSSIBLE_DOUBLE_TAP : INTERACTION_STATE_IDLE;
+	return done(self, S_OK);
+}

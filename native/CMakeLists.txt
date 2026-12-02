@@ -6615,6 +6615,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${bcp47langs_source} VERBATIM)
                 add_custom_target(bcp47langs_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bcp47langs.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47langs.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/bcp47langs.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47langs.dll)
+                # ninput.dll, the interaction contexts that turn pointer frames into taps and manipulations, for each width.
+                set(ninput_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ninput/ninput.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll
+                        ${ninput_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll
+                        ${ninput_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    DEPENDS ${ninput_source} VERBATIM)
+                add_custom_target(ninput_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll)
                 # bcp47mrm.dll, the language tag checks of the resource loader, for each width: Raven code on RFC 5646.
                 set(bcp47mrm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-bcp47mrm/bcp47mrm.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/bcp47mrm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47mrm.dll
@@ -7244,7 +7255,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
                             -o ${ninput_client} ${LOADER_SOURCES}/ninput_client.c -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/ninput_client.c VERBATIM)
-                    add_custom_target(ninput_fixture${width} ALL DEPENDS ${ninput_client})
+                    add_custom_target(ninput_fixture${width} ALL DEPENDS ${ninput_client} ninput_component)
                     add_test(NAME native_ninput_x${width} COMMAND raven --run-process --execution=native ${ninput_client})
                     set_tests_properties(native_ninput_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(exhaustion_client ${CMAKE_CURRENT_BINARY_DIR}/memory-exhaustion${width}.exe)
