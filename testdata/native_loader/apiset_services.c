@@ -117,5 +117,8 @@ int raven_entry(void)
 	if (!input_thread || !GetProcAddress(user_private, MAKEINTRESOURCEA(2503)) || !GetProcAddress(user_private, MAKEINTRESOURCEA(2505)))
 		return 20;
 	input_thread(1);
+	// One more is looked up in user32 itself by number.
+	if (!GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(2561)))
+		return 21;
 	return 0;
 }
