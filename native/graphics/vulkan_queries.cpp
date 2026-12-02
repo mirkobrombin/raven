@@ -1,4 +1,5 @@
 #include "vulkan_bridge.h"
+#include "nt/gpu_share.h"
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,20 @@ const Known *find_known(uint32_t type)
 		if (uint32_t(item.type) == type)
 			return &item;
 	return nullptr;
+}
+
+// Windows drivers name the display adapter a device runs on, which Direct3D layers open through D3DKMT; a host driver that names none
+// reports the one adapter D3DKMT offers.
+template<typename T> void name_adapter(std::vector<uint8_t> &bytes)
+{
+	T properties;
+	std::memcpy(&properties, bytes.data(), sizeof properties);
+	if (properties.deviceLUIDValid)
+		return;
+	std::memcpy(properties.deviceLUID, &gpu_adapter_luid, VK_LUID_SIZE);
+	properties.deviceNodeMask = 1;
+	properties.deviceLUIDValid = VK_TRUE;
+	std::memcpy(bytes.data(), &properties, sizeof properties);
 }
 
 }
@@ -133,6 +148,13 @@ bool VulkanBridge::dispatch_queries(std::string_view name)
 		vkGetPhysicalDeviceProperties2(handle, &properties);
 		process.write_memory(a[1] + offsetof(VkPhysicalDeviceProperties2, properties),
 			std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&properties.properties), sizeof(properties.properties)));
+		for (auto &entry : chain) {
+			const auto type = reinterpret_cast<const VkBaseOutStructure *>(entry.host.data())->sType;
+			if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES)
+				name_adapter<VkPhysicalDeviceIDProperties>(entry.host);
+			else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
+				name_adapter<VkPhysicalDeviceVulkan11Properties>(entry.host);
+		}
 		copy_back_chain(chain);
 	} else if (name == "vkGetPhysicalDeviceMemoryProperties2") {
 		auto chain = mirror_chain(head_check(a[1], VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, sizeof(VkPhysicalDeviceMemoryProperties2)), false);

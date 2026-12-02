@@ -38,6 +38,9 @@ private:
 	uint32_t number = 0;
 };
 
+// The LUID of the one display adapter the host's devices run on, as D3DKMT and the Vulkan devices report it.
+constexpr uint64_t gpu_adapter_luid = 0x52415645;
+
 // The resource a global number stands for while it lives; null for any other number.
 std::shared_ptr<GpuShare> global_gpu_share(uint32_t number);
 
