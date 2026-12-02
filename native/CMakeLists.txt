@@ -6789,6 +6789,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_d3d11_shared_x${width} COMMAND raven --run-process --execution=native ${shared_client})
                     set_tests_properties(native_d3d11_shared_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
+                    set(partner_client ${CMAKE_CURRENT_BINARY_DIR}/d3d11-partner${width}.exe)
+                    add_custom_command(OUTPUT ${partner_client}
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${partner_client} ${LOADER_SOURCES}/d3d11_partner_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d3d11_partner_client.c VERBATIM)
+                    add_custom_target(d3d11_partner_fixture${width} ALL DEPENDS ${partner_client})
+                    add_test(NAME native_d3d11_partner_x${width} COMMAND raven --run-process --execution=native ${partner_client})
+                    set_tests_properties(native_d3d11_partner_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${shared_environment}")
                 endforeach()
                 # coremessaging.dll, the dispatcher queues of the Windows Runtime and CreateDispatcherQueueController, for each width: Raven code
                 # on the public headers.
