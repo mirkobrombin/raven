@@ -6706,6 +6706,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(coremessaging_fixture${width} ALL DEPENDS ${coremessaging_client} coremessaging_component)
                     add_test(NAME native_coremessaging_x${width} COMMAND raven --run-process --execution=native ${coremessaging_client})
                     set_tests_properties(native_coremessaging_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(coreui_client ${CMAKE_CURRENT_BINARY_DIR}/coreui-client${width}.exe)
+                    add_custom_command(OUTPUT ${coreui_client}
+                        COMMAND ${coremessaging_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${coremessaging_entry},--no-insert-timestamp
+                            -o ${coreui_client} ${LOADER_SOURCES}/coreui_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/coreui_client.c VERBATIM)
+                    add_custom_target(coreui_fixture${width} ALL DEPENDS ${coreui_client} coremessaging_component)
+                    add_test(NAME native_coreui_x${width} COMMAND raven --run-process --execution=native ${coreui_client})
+                    set_tests_properties(native_coreui_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
                 # raven-twinapi.dll, system classes of the Windows Runtime for each width: Raven code on public metadata.
                 set(twinapi_source ${PROJECT_SOURCE_DIR}/native/guest/raven-twinapi)
