@@ -2595,11 +2595,35 @@ static HRESULT STDMETHODCALLTYPE reference_file(IDWriteFontFaceReference *self, 
 	*file = make_file(entry->path, (UINT32)((wlen(entry->path) + 1) * sizeof(WCHAR)), get_system_loader());
 	return *file ? S_OK : E_OUTOFMEMORY;
 }
+/* A program's file answers its size and time through the stream its loader opens. */
+static IDWriteFontFileStream *stream_of(IDWriteFontFile *file)
+{
+	IDWriteFontFileLoader *loader = NULL;
+	IDWriteFontFileStream *stream = NULL;
+	const void *key = NULL;
+	UINT32 key_size = 0;
+	if (SUCCEEDED(IDWriteFontFile_GetReferenceKey(file, &key, &key_size)) && SUCCEEDED(IDWriteFontFile_GetLoader(file, &loader))) {
+		if (FAILED(IDWriteFontFileLoader_CreateStreamFromKey(loader, key, key_size, &stream)))
+			stream = NULL;
+		IDWriteFontFileLoader_Release(loader);
+	}
+	return stream;
+}
 static UINT64 STDMETHODCALLTYPE reference_file_size(IDWriteFontFaceReference *self)
 {
 	WIN32_FILE_ATTRIBUTE_DATA attributes;
 	FontEntry *entry = ((Reference *)self)->entry;
-	if (!entry || !entry->path || !GetFileAttributesExW(entry->path, GetFileExInfoStandard, &attributes))
+	IDWriteFontFileStream *stream;
+	UINT64 size = 0;
+	if (!entry) {
+		if ((stream = stream_of(((Reference *)self)->file))) {
+			if (FAILED(IDWriteFontFileStream_GetFileSize(stream, &size)))
+				size = 0;
+			IDWriteFontFileStream_Release(stream);
+		}
+		return size;
+	}
+	if (!entry->path || !GetFileAttributesExW(entry->path, GetFileExInfoStandard, &attributes))
 		return 0;
 	return ((UINT64)attributes.nFileSizeHigh << 32) | attributes.nFileSizeLow;
 }
@@ -2607,10 +2631,22 @@ static HRESULT STDMETHODCALLTYPE reference_file_time(IDWriteFontFaceReference *s
 {
 	WIN32_FILE_ATTRIBUTE_DATA attributes;
 	FontEntry *entry = ((Reference *)self)->entry;
+	IDWriteFontFileStream *stream;
+	UINT64 written = 0;
 	if (!time)
 		return E_POINTER;
 	memset(time, 0, sizeof(*time));
-	if (entry && entry->path && GetFileAttributesExW(entry->path, GetFileExInfoStandard, &attributes))
+	if (!entry) {
+		if ((stream = stream_of(((Reference *)self)->file))) {
+			if (SUCCEEDED(IDWriteFontFileStream_GetLastWriteTime(stream, &written))) {
+				time->dwLowDateTime = (DWORD)written;
+				time->dwHighDateTime = (DWORD)(written >> 32);
+			}
+			IDWriteFontFileStream_Release(stream);
+		}
+		return S_OK;
+	}
+	if (entry->path && GetFileAttributesExW(entry->path, GetFileExInfoStandard, &attributes))
 		*time = attributes.ftLastWriteTime;
 	return S_OK;
 }
