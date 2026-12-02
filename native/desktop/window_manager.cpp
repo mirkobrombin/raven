@@ -543,7 +543,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			return;
 		}
 		switch (call.u32(1)) {
-		case 1: call.ret(window->parent); break;
+		// A top-level window, owned or not, has the desktop window for its parent.
+		case 1: call.ret(window->parent ? window->parent : desktop_window()); break;
 		case 2: call.ret(objects.window_root(call[0])); break;
 		case 3: {
 			auto root = objects.window_root(call[0]);

@@ -2787,12 +2787,18 @@ raven_prelude_window_ancestor:
 	add rax, r11
 	cmp qword ptr [rax], r8
 	jne .Lwindow_ancestor_slow
-	mov r10, qword ptr [rax + 0x58]
 	cmp edx, 0x1
-	jne .Lwindow_ancestor_4e
-	mov rax, r10
+	jne .Lwindow_ancestor_walk
+	mov rax, qword ptr [rax + 0x58]
+	test rax, rax
+	jne .Lwindow_ancestor_parent
+	mov rax, qword ptr [r10 + 0x740]
+	test rax, rax
+	je .Lwindow_ancestor_slow
+.Lwindow_ancestor_parent:
 	ret
-.Lwindow_ancestor_4e:
+.Lwindow_ancestor_walk:
+	mov r10, qword ptr [rax + 0x58]
 	test r10, r10
 	je .Lwindow_ancestor_5d
 	mov r8, r10
