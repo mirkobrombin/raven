@@ -676,6 +676,17 @@ static UINT64 stream_taken(struct stream *self)
 static DWORD WINAPI stream_worker(void *parameter)
 {
 	struct stream *self = parameter;
+	/* A microphone's stream tells the program each time a packet is filled. */
+	while (self->input) {
+		WaitForSingleObject(self->wave_event, INFINITE);
+		EnterCriticalSection(&self->lock);
+		const BOOL closing = self->closing;
+		if (self->started && self->event && capture_ready(self))
+			SetEvent(self->event);
+		LeaveCriticalSection(&self->lock);
+		if (closing)
+			return 0;
+	}
 	/* The wave output's event can come just before or after a period ends: the program is told once for each period, not for both. */
 	DWORD due = GetTickCount() + PERIOD / 10000;
 	for (;;) {
@@ -758,6 +769,7 @@ static void stream_close(struct stream *self)
 		stream_reap(self);
 		waveOutClose(self->wave);
 	}
+	capture_close(self);
 	if (self->wave_event)
 		CloseHandle(self->wave_event);
 	FREE(self->staging);
@@ -821,9 +833,21 @@ static HRESULT open_stream(struct stream *self, DWORD flags, REFERENCE_TIME dura
 	if (duration < 2 * PERIOD)
 		duration = 2 * PERIOD;
 	self->frames = (UINT32)((duration * format->nSamplesPerSec + 9999999) / 10000000);
-	self->staging = ALLOC((SIZE_T)self->frames * format->nBlockAlign);
 	self->wave_event = CreateEventW(NULL, FALSE, FALSE, NULL);
-	if (!self->staging || !self->wave_event)
+	if (!self->wave_event)
+		return E_OUTOFMEMORY;
+	if (self->input) {
+		const HRESULT opened = capture_open(self);
+		if (FAILED(opened))
+			return opened;
+		self->worker = CreateThread(NULL, 0, stream_worker, self, 0, NULL);
+		if (!self->worker)
+			return E_OUTOFMEMORY;
+		self->initialized = TRUE;
+		return S_OK;
+	}
+	self->staging = ALLOC((SIZE_T)self->frames * format->nBlockAlign);
+	if (!self->staging)
 		return E_OUTOFMEMORY;
 	/* The wave output takes what the format describes; an extensible format is handed over as it is. */
 	if (waveOutOpen(&self->wave, WAVE_MAPPER, format, (DWORD_PTR)self->wave_event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
@@ -853,7 +877,8 @@ static HRESULT WINAPI client_initialize(IAudioClient3 *iface, AUDCLNT_SHAREMODE 
 	if (!self->initialized) {
 		result = open_stream(self, flags, duration, format);
 		if (FAILED(result))
-			stream_close(self), self->worker = NULL, self->wave = NULL, self->wave_event = NULL, self->staging = NULL, self->format = NULL;
+			stream_close(self), self->worker = NULL, self->wave = NULL, self->wave_event = NULL, self->staging = NULL, self->format = NULL,
+				self->wave_in = NULL, self->packets = NULL;
 	}
 	LeaveCriticalSection(&self->lock);
 	return result;
@@ -890,7 +915,7 @@ static HRESULT WINAPI client_padding(IAudioClient3 *iface, UINT32 *padding)
 	if (!self->initialized)
 		return E_NOT_INITIALIZED;
 	EnterCriticalSection(&self->lock);
-	*padding = (UINT32)(self->written - stream_taken(self));
+	*padding = self->input ? capture_ready(self) : (UINT32)(self->written - stream_taken(self));
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
@@ -953,7 +978,10 @@ static HRESULT WINAPI client_start(IAudioClient3 *iface)
 	else {
 		self->started = TRUE;
 		InterlockedIncrement(&streams_started);
-		waveOutRestart(self->wave);
+		if (self->input)
+			waveInStart(self->wave_in);
+		else
+			waveOutRestart(self->wave);
 		if (self->event)
 			SetEvent(self->event);
 	}
@@ -973,7 +1001,10 @@ static HRESULT WINAPI client_stop(IAudioClient3 *iface)
 	else {
 		self->started = FALSE;
 		InterlockedDecrement(&streams_started);
-		waveOutPause(self->wave);
+		if (self->input)
+			waveInStop(self->wave_in);
+		else
+			waveOutPause(self->wave);
 	}
 	LeaveCriticalSection(&self->lock);
 	return result;
@@ -991,7 +1022,14 @@ static HRESULT WINAPI client_reset(IAudioClient3 *iface)
 		result = E_NOT_STOPPED;
 	else if (self->pending)
 		result = E_BUFFER_PENDING;
-	else {
+	else if (self->input) {
+		/* What was recorded and not read goes, and every packet waits to be filled again. */
+		waveInReset(self->wave_in);
+		for (UINT32 index = 0; index < self->packet_count; ++index)
+			waveInAddBuffer(self->wave_in, self->packets + index, sizeof(WAVEHDR));
+		self->head = 0;
+		self->released = 0;
+	} else {
 		++self->generation;
 		waveOutReset(self->wave);
 		waveOutPause(self->wave);
@@ -1025,10 +1063,12 @@ static HRESULT WINAPI client_service(IAudioClient3 *iface, REFIID iid, void **ou
 	*out = NULL;
 	if (!self->initialized)
 		return E_NOT_INITIALIZED;
-	if (same(iid, &IID_IAudioCaptureClient))
+	if (same(iid, self->input ? &IID_IAudioRenderClient : &IID_IAudioCaptureClient))
 		return E_WRONG_ENDPOINT_TYPE;
 	if (same(iid, &IID_IAudioRenderClient))
 		*out = &self->render;
+	else if (same(iid, &IID_IAudioCaptureClient))
+		*out = &self->capture;
 	else if (same(iid, &IID_IAudioClock))
 		*out = &self->clock;
 	else if (same(iid, &IID_IAudioStreamVolume))
@@ -1334,8 +1374,12 @@ static HRESULT WINAPI clock_position(IAudioClock *iface, UINT64 *position, UINT6
 	if (!position)
 		return E_POINTER;
 	EnterCriticalSection(&self->lock);
-	stream_taken(self);
-	*position = self->speaker * self->format->nBlockAlign;
+	if (self->input)
+		*position = (self->released + capture_ready(self)) * self->format->nBlockAlign;
+	else {
+		stream_taken(self);
+		*position = self->speaker * self->format->nBlockAlign;
+	}
 	LeaveCriticalSection(&self->lock);
 	if (counter) {
 		LARGE_INTEGER now, frequency;
@@ -1415,11 +1459,12 @@ static HRESULT WINAPI levels_get_all(IAudioStreamVolume *iface, UINT32 count, fl
 static IAudioStreamVolumeVtbl levels_table = {levels_query, levels_reference, levels_release, levels_count, levels_set, levels_get,
 	levels_set_all, levels_get_all};
 
-static HRESULT new_stream(void **out)
+static HRESULT new_stream(BOOL input, void **out)
 {
 	struct stream *self = ALLOC(sizeof(*self));
 	if (!self)
 		return E_OUTOFMEMORY;
+	self->input = input;
 	self->client.lpVtbl = &client_table;
 	self->render.lpVtbl = &render_table;
 	self->capture.lpVtbl = &capture_table;
@@ -1445,7 +1490,7 @@ static HRESULT WINAPI device_activate(IMMDevice *iface, REFIID iid, DWORD contex
 		return E_POINTER;
 	*out = NULL;
 	if (same(iid, &IID_IAudioClient) || same(iid, &IID_IAudioClient2) || same(iid, &IID_IAudioClient3))
-		return new_stream(out);
+		return new_stream(OWNER(struct device, device, iface)->flow == eCapture, out);
 	if (same(iid, &IID_IAudioSessionManager) || same(iid, &IID_IAudioSessionManager2)) {
 		*out = &session_manager;
 		return S_OK;
