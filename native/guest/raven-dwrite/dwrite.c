@@ -2661,6 +2661,28 @@ static IDWriteFontFaceReference *new_reference(FontEntry *entry, IDWriteFontFile
 }
 
 static IDWriteFontFaceReference *make_reference(FontEntry *entry) { return new_reference(entry, NULL, entry->index, DWRITE_FONT_SIMULATIONS_NONE); }
+/* A reference to a face of a program's file, with the axis values it is made with. */
+static HRESULT file_reference(IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations, const DWRITE_FONT_AXIS_VALUE *values,
+	UINT32 count, IDWriteFontFaceReference1 **out)
+{
+	Reference *reference;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!file || (count && !values) || (simulations & ~(DWRITE_FONT_SIMULATIONS_BOLD | DWRITE_FONT_SIMULATIONS_OBLIQUE)))
+		return E_INVALIDARG;
+	if (!(reference = (Reference *)new_reference(NULL, file, index, simulations)))
+		return E_OUTOFMEMORY;
+	if (count && !(reference->axes = ALLOC(count * sizeof(*values)))) {
+		reference_release((IDWriteFontFaceReference *)reference);
+		return E_OUTOFMEMORY;
+	}
+	if (count)
+		memcpy(reference->axes, values, count * sizeof(*values));
+	reference->axis_count = count;
+	*out = (IDWriteFontFaceReference1 *)reference;
+	return S_OK;
+}
 
 
 /* ---- the sets ---- */
@@ -4462,6 +4484,26 @@ static HRESULT STDMETHODCALLTYPE factory6_GetSystemFontCollection(IDWriteFactory
 #define factory7_GetSystemFontCollection factory6_GetSystemFontCollection
 
 
+/* References to a program's font file, by the file or by its path. */
+static HRESULT STDMETHODCALLTYPE factory3_file_face_reference(IDWriteFactory2 *self, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS simulations,
+	IDWriteFontFaceReference **reference)
+{
+	return file_reference(file, index, simulations, NULL, 0, (IDWriteFontFaceReference1 **)reference);
+}
+static HRESULT STDMETHODCALLTYPE factory3_path_face_reference(IDWriteFactory2 *self, const WCHAR *path, const FILETIME *time, UINT32 index,
+	DWRITE_FONT_SIMULATIONS simulations, IDWriteFontFaceReference **reference)
+{
+	IDWriteFontFile *file = NULL;
+	HRESULT result;
+	if (!reference)
+		return E_POINTER;
+	*reference = NULL;
+	if (FAILED(result = factory_file_reference(self, path, time, &file)))
+		return result;
+	result = file_reference(file, index, simulations, NULL, 0, (IDWriteFontFaceReference1 **)reference);
+	IDWriteFontFile_Release(file);
+	return result;
+}
 #define FACTORY_STUB(version, method) \
 	static HRESULT STDMETHODCALLTYPE factory##version##_##method(IDWriteFactory2 *self) { return unimplemented("IDWriteFactory" #version, #method); }
 FACTORY_STUB(4, ComputeGlyphOrigins)
@@ -4528,6 +4570,8 @@ static HRESULT create_factory(REFIID iid, IUnknown **out)
 		Factory_table_[IDWriteFactory2_GetSystemFontFallback] = (void *)factory2_fallback;
 		Factory_table_[IDWriteFactory2_CreateFontFallbackBuilder] = (void *)factory2_fallback_builder;
 		Factory_table_[IDWriteFactory3_GetSystemFontSet] = (void *)factory3_system_set;
+		Factory_table_[IDWriteFactory3_CreateFontFaceReference_] = (void *)factory3_file_face_reference;
+		Factory_table_[IDWriteFactory3_CreateFontFaceReference] = (void *)factory3_path_face_reference;
 		Factory_table_[IDWriteFactory3_IDWriteFactory3_GetSystemFontCollection] = (void *)factory3_system_collection;
 		Factory_table_[IDWriteFactory2_TranslateColorGlyphRun] = (void *)factory2_color_run;
 		Factory_table_[IDWriteFactory2_IDWriteFactory2_CreateCustomRenderingParams] = (void *)factory2_custom_params;
