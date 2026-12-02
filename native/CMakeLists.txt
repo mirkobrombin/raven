@@ -6888,6 +6888,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hstring_buffer_fixture${width} ALL DEPENDS ${hstring_buffer_client})
                     add_test(NAME native_hstring_buffer_x${width} COMMAND raven --run-process --execution=native ${hstring_buffer_client})
                     set_tests_properties(native_hstring_buffer_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The Direct2D factory's interface Windows does not document, which the Windows App SDK's compositor asks for.
+                    set(d2d1_private_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-private${width}.exe)
+                    add_custom_command(OUTPUT ${d2d1_private_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${d2d1_private_client} ${LOADER_SOURCES}/d2d1_private_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d2d1_private_client.c VERBATIM)
+                    add_custom_target(d2d1_private_fixture${width} ALL DEPENDS ${d2d1_private_client})
+                    add_test(NAME native_d2d1_private_x${width} COMMAND raven --run-process --execution=native ${d2d1_private_client})
+                    set_tests_properties(native_d2d1_private_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # ninput.dll's calls by number: where inertia leaves a context, and its pointer's velocity.
                     set(ninput_ordinals_client ${CMAKE_CURRENT_BINARY_DIR}/ninput-ordinals${width}.exe)
                     add_custom_command(OUTPUT ${ninput_ordinals_client}
