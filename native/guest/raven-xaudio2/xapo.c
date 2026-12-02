@@ -149,7 +149,7 @@ static void WINAPI parameters_set(IXAPOParameters *iface, const void *parameters
 {
 	builtin *self = from_parameters(iface);
 	EnterCriticalSection(&self->lock);
-	if (parameters && size == self->class->parameters_size && (!self->class->valid || self->class->valid(parameters))) {
+	if (parameters && size == self->class->parameters_size && (!self->class->valid || self->class->valid(self, parameters))) {
 		memcpy(self->parameters, parameters, size);
 		if (self->state && self->class->changed)
 			self->class->changed(self);

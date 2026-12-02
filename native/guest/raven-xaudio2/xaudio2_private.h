@@ -128,12 +128,13 @@ typedef struct builtin_class {
 	void (*process)(builtin *self, const float *in, float *out, UINT32 frames, BOOL silent);
 	HRESULT (*initialize)(builtin *self, const void *data, UINT32 size);
 	void (*reset)(builtin *self);
-	BOOL (*valid)(const void *parameters);
+	BOOL (*valid)(const builtin *self, const void *parameters);
 	void (*changed)(builtin *self);
 	void (*read)(builtin *self, void *parameters, UINT32 size);
 } builtin_class;
 
-/* One of them: its interfaces, the formats it is locked for, its parameters after it, and its state, which it allocates on the heap. */
+/* One of them: its interfaces, the formats it is locked for, a bound its initial data may set, as the echo's longest delay, its
+ * parameters after it, and its state, which it allocates on the heap. */
 struct builtin {
 	IXAPO IXAPO_iface;
 	IXAPOParameters IXAPOParameters_iface;
@@ -141,6 +142,7 @@ struct builtin {
 	const builtin_class *class;
 	CRITICAL_SECTION lock;
 	UINT32 in_channels, out_channels, rate, max_frames;
+	float bound;
 	void *parameters, *state;
 };
 

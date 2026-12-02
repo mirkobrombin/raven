@@ -28,7 +28,7 @@ static const GUID clsid_reverb = {0xc2633b16, 0x471b, 0x4498, {0xb8, 0xc5, 0x4f,
 static const reverb_parameters defaults = {100, 5, 5, 5, 5, 6, 6, 27, 27, 8, 8, 8, 4, 8, 4, 5000, 0, 0, 0, 0, 1, 100, 100, FALSE};
 
 /* The ranges xaudio2fx.h gives for each parameter. */
-static BOOL reverb_valid(const void *data)
+static BOOL reverb_valid(const builtin *self, const void *data)
 {
 	const reverb_parameters *p = data;
 	return p->wet_dry_mix >= 0 && p->wet_dry_mix <= 100 && p->reflections_delay <= 300 && p->reverb_delay <= 85 && p->rear_delay <= 5 &&
