@@ -2317,7 +2317,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					nt_names.push_back(rtl_names.emplace_back(name));
 	}
 	// Natives that the shared API registry implements.
-	for (const auto name : {"NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
+	for (const auto name : {"NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
 		"NtWriteFile", "NtQueryDirectoryFile", "ZwQueryDirectoryFile", "RtlNtStatusToDosError", "NtQueryObject", "NtMapViewOfSection", "NtUnmapViewOfSection",
 		"NtPowerInformation", "ZwPowerInformation",
 		"NtCreateIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",
@@ -2388,6 +2388,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"RtlEnumerateGenericTable", "RtlEnumerateGenericTableWithoutSplaying", "RtlGetElementGenericTable", "RtlNumberGenericTableElements",
 		"RtlIsGenericTableEmpty"})
 		if (std::find(nt_names.begin(),nt_names.end(),name)==nt_names.end()) nt_names.push_back(name);
+	// As in Windows, every native service is exported under its Zw name too, which answers as the Nt one.
+	for (size_t index = 0, count = nt_names.size(); index < count; ++index)
+		if (nt_names[index].starts_with("Nt") && nt_service_number("ntdll.dll", nt_names[index])) {
+			const std::string twin = "Zw" + std::string(nt_names[index].substr(2));
+			if (std::find(nt_names.begin(), nt_names.end(), twin) == nt_names.end())
+				nt_names.push_back(rtl_names.emplace_back(twin));
+		}
 	std::sort(nt_names.begin(),nt_names.end());
 	// Every Windows system library that a program may import gets a provider; names without a handler stop visibly when called.
 	std::vector<std::string> system_modules{"kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll", "comctl32.dll"};
