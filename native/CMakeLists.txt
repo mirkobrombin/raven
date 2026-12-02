@@ -7653,15 +7653,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
-                    ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c)
+                    ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c ${xaudio2_source}/xapo.c ${xaudio2_source}/meter.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -luuid -lole32 -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -luuid -lole32 -lucrtbase -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lole32 -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lole32 -lucrtbase -lkernel32 -lgcc
                     DEPENDS ${xaudio2_files} ${xaudio2_source}/xaudio2_private.h ${xaudio2_source}/xaudio2_9.def
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
