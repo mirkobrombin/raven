@@ -4,8 +4,8 @@
  */
 /* The package an app of the Windows Runtime was installed from, and the folders it keeps its data in:
  *
- * - Windows.ApplicationModel.Package.Current: the package of the running process, with its PackageId as kernel32's
- *   GetCurrentPackageId reports it and its installed folder; a process that runs from no package gets NO_PACKAGE, as on Windows.
+ * - Windows.ApplicationModel.Package.Current: the package of the running process, with its PackageId, installed folder and dependencies
+ *   as kernel32's GetCurrentPackageInfo reports its package graph; a process that runs from no package gets NO_PACKAGE, as on Windows.
  * - Windows.ApplicationModel.PackageCatalog: the catalog of the user's packages, or of the current package's for a packaged process,
  *   whose events keep their handlers; packages are installed by another process here, which raises none of them.
  * - Windows.Storage.ApplicationData.Current: the package's LocalState, RoamingState, TempState and LocalCache folders under
@@ -98,16 +98,8 @@ static HRESULT make_entry(const struct kind *kind, const void *const *const *tab
 	return S_OK;
 }
 
-/* Windows.ApplicationModel.PackageId: the identity GetCurrentPackageId reports, kept as it came. */
-struct package_id {
-	struct object base;
-	BYTE *buffer;
-	WCHAR full_name[PACKAGE_FULL_NAME_MAX_LENGTH + 1], family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
-};
-
-static const PACKAGE_ID *identity(void *iface) { return (const PACKAGE_ID *)((struct package_id *)owner(iface))->buffer; }
-
-static void destroy_package_id(struct object *base) { FREE(((struct package_id *)base)->buffer); }
+/* Windows.ApplicationModel.PackageId */
+static const PACKAGE_ID *identity(void *iface) { return &entry_info(iface)->packageId; }
 
 static HRESULT answer_text(const WCHAR *text, HSTRING *out)
 {
@@ -120,8 +112,8 @@ static HRESULT WINAPI id_name(void *iface, HSTRING *out) { return answer_text(id
 static HRESULT WINAPI id_resource(void *iface, HSTRING *out) { return answer_text(identity(iface)->resourceId, out); }
 static HRESULT WINAPI id_publisher(void *iface, HSTRING *out) { return answer_text(identity(iface)->publisher, out); }
 static HRESULT WINAPI id_publisher_id(void *iface, HSTRING *out) { return answer_text(identity(iface)->publisherId, out); }
-static HRESULT WINAPI id_full_name(void *iface, HSTRING *out) { return answer_text(((struct package_id *)owner(iface))->full_name, out); }
-static HRESULT WINAPI id_family(void *iface, HSTRING *out) { return answer_text(((struct package_id *)owner(iface))->family, out); }
+static HRESULT WINAPI id_full_name(void *iface, HSTRING *out) { return answer_text(entry_info(iface)->packageFullName, out); }
+static HRESULT WINAPI id_family(void *iface, HSTRING *out) { return answer_text(entry_info(iface)->packageFamilyName, out); }
 
 /* PackageVersion holds Major, Minor, Build and Revision in that order. */
 static HRESULT WINAPI id_version(void *iface, UINT16 *out)
@@ -148,7 +140,7 @@ static HRESULT WINAPI id_architecture(void *iface, INT32 *out)
 TABLE(package_id_table, 0, INSPECTABLE, (const void *)id_name, (const void *)id_version, (const void *)id_architecture,
 	(const void *)id_resource, (const void *)id_publisher, (const void *)id_publisher_id, (const void *)id_full_name, (const void *)id_family);
 static const struct face_iid package_id_iids[] = {{&iid_package_id, 0}, {NULL, 0}};
-static const struct kind package_id_kind = {"PackageId", L"Windows.ApplicationModel.PackageId", package_id_iids, destroy_package_id};
+static const struct kind package_id_kind = {"PackageId", L"Windows.ApplicationModel.PackageId", package_id_iids, destroy_entry};
 
 static HRESULT package_name(LONG (WINAPI *get)(UINT32 *, PWSTR), WCHAR *out, UINT32 capacity)
 {
@@ -156,45 +148,31 @@ static HRESULT package_name(LONG (WINAPI *get)(UINT32 *, PWSTR), WCHAR *out, UIN
 	return error == ERROR_SUCCESS ? S_OK : error == APPMODEL_ERROR_NO_PACKAGE ? NO_PACKAGE : HRESULT_FROM_WIN32(error);
 }
 
+/* Windows.ApplicationModel.Package: a package of the graph. */
+static HRESULT make_package(struct graph *graph, UINT32 index, void **out);
+
 static HRESULT WINAPI package_id(void *iface, void **out)
 {
 	static const void *const *const tables[] = {package_id_table.slots};
-	UINT32 size = 0;
+	const struct graph_entry *self = (const struct graph_entry *)owner(iface);
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	LONG error = GetCurrentPackageId(&size, NULL);
-	if (error != ERROR_INSUFFICIENT_BUFFER)
-		return error == APPMODEL_ERROR_NO_PACKAGE ? NO_PACKAGE : HRESULT_FROM_WIN32(error);
-	struct package_id *self = make(sizeof *self, &package_id_kind, tables, 1);
-	if (!self)
-		return E_OUTOFMEMORY;
-	HRESULT result = (self->buffer = ALLOC(size)) ? S_OK : E_OUTOFMEMORY;
-	if (SUCCEEDED(result) && (error = GetCurrentPackageId(&size, self->buffer)) != ERROR_SUCCESS)
-		result = HRESULT_FROM_WIN32(error);
-	if (SUCCEEDED(result))
-		result = package_name(GetCurrentPackageFullName, self->full_name, ARRAYSIZE(self->full_name));
-	if (SUCCEEDED(result))
-		result = package_name(GetCurrentPackageFamilyName, self->family, ARRAYSIZE(self->family));
-	if (FAILED(result)) {
-		release(face_of(&self->base, 0));
-		return result;
-	}
-	*out = face_of(&self->base, 0);
-	return S_OK;
+	return make_entry(&package_id_kind, tables, 1, self->graph, self->index, out);
 }
 
 static HRESULT WINAPI package_location(void *iface, void **out)
 {
-	WCHAR path[MAX_PATH];
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	const HRESULT result = package_name(GetCurrentPackagePath, path, ARRAYSIZE(path));
-	return FAILED(result) ? result : make_folder(path, out);
+	return make_folder(entry_info(iface)->path, out);
 }
 
-static HRESULT WINAPI package_is_framework(void *iface, boolean *out) { return answer_flag(out, FALSE); }
+static HRESULT WINAPI package_is_framework(void *iface, boolean *out)
+{
+	return answer_flag(out, (entry_info(iface)->flags & PACKAGE_PROPERTY_FRAMEWORK) != 0);
+}
 
 static HRESULT WINAPI package_dependencies(void *iface, void **out)
 {
@@ -205,21 +183,26 @@ static HRESULT WINAPI package_dependencies(void *iface, void **out)
 TABLE(package_table, 0, INSPECTABLE, (const void *)package_id, (const void *)package_location, (const void *)package_is_framework,
 	(const void *)package_dependencies);
 static const struct face_iid package_iids[] = {{&iid_package, 0}, {NULL, 0}};
-static const struct kind package_kind = {"Package", L"Windows.ApplicationModel.Package", package_iids, NULL};
-static struct object current_package = {{package_table.slots}, &package_kind, 1};
+static const struct kind package_kind = {"Package", L"Windows.ApplicationModel.Package", package_iids, destroy_entry};
 
-/* Package.Current: the one package of the process, for a process that runs from one. */
+static HRESULT make_package(struct graph *graph, UINT32 index, void **out)
+{
+	static const void *const *const tables[] = {package_table.slots};
+	return make_entry(&package_kind, tables, 1, graph, index, out);
+}
+
+/* Package.Current: the head of the graph, for a process that runs from a package. */
 static HRESULT WINAPI package_current(void *iface, void **out)
 {
-	WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+	struct graph *graph = NULL;
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	const HRESULT result = package_name(GetCurrentPackageFamilyName, family, ARRAYSIZE(family));
-	if (FAILED(result))
-		return result;
-	*out = face_of(&current_package, 0);
-	return S_OK;
+	HRESULT result = read_graph(PACKAGE_FILTER_HEAD, &graph);
+	if (SUCCEEDED(result))
+		result = graph->count ? make_package(graph, 0, out) : NO_PACKAGE;
+	drop_graph(graph);
+	return result;
 }
 
 TABLE(package_factory_table, 0, FACTORY);
