@@ -435,6 +435,16 @@ HRESULT decoder_create(const WCHAR *query, UINT32 length, void **out)
 	return result;
 }
 
+static HRESULT STDMETHODCALLTYPE decoder_factory_create(void *iface, HSTRING query, void **out)
+{
+	UINT32 length;
+	const WCHAR *characters = winrt_text(query, &length);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return decoder_create(characters, length, out);
+}
+
 static const IActivationFactoryVtbl activation_table = {WINRT_INSPECTABLE, (void *)factory_activate};
 static const __x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactoryVtbl create_table = {WINRT_INSPECTABLE, (void *)factory_create,
 	(void *)factory_relative};
@@ -454,6 +464,31 @@ HRESULT uri_factory(REFIID iid, void **out)
 	self->activation.table = &activation_table;
 	self->create.table = &create_table;
 	self->escape.table = &escape_table;
+	const HRESULT result = winrt_query(&self->activation, iid, out);
+	winrt_release(&self->activation);
+	return result;
+}
+
+/* The factory of WwwFormUrlDecoder: IActivationFactory (which cannot make one without a query) and IWwwFormUrlDecoderRuntimeClassFactory. */
+struct decoder_factory {
+	struct winrt_object base;
+	struct winrt_interface activation, create;
+};
+
+static const __x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClassFactoryVtbl decoder_create_table = {WINRT_INSPECTABLE,
+	(void *)decoder_factory_create};
+static const struct winrt_entry decoder_factory_entries[] = {
+	WINRT_ENTRY(struct decoder_factory, activation, IID_IActivationFactory),
+	WINRT_ENTRY(struct decoder_factory, create, IID___x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClassFactory), WINRT_END};
+static const struct winrt_class decoder_factory_kind = {L"Windows.Foundation.WwwFormUrlDecoder", decoder_factory_entries, NULL};
+
+HRESULT decoder_factory(REFIID iid, void **out)
+{
+	struct decoder_factory *self = winrt_new(&decoder_factory_kind, sizeof(*self), NULL);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->activation.table = &activation_table;
+	self->create.table = &decoder_create_table;
 	const HRESULT result = winrt_query(&self->activation, iid, out);
 	winrt_release(&self->activation);
 	return result;

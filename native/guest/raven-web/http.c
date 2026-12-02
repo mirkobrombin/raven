@@ -1126,6 +1126,8 @@ __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, IActi
 	*out = NULL;
 	if (CompareStringOrdinal(text, (int)length, L"Windows.Foundation.Uri", -1, FALSE) == CSTR_EQUAL)
 		return uri_factory(&IID_IActivationFactory, (void **)out);
+	if (CompareStringOrdinal(text, (int)length, L"Windows.Foundation.WwwFormUrlDecoder", -1, FALSE) == CSTR_EQUAL)
+		return decoder_factory(&IID_IActivationFactory, (void **)out);
 	if (CompareStringOrdinal(text, (int)length, L"Windows.Web.Http.Headers.HttpDateOrDeltaHeaderValue", -1, FALSE) == CSTR_EQUAL)
 		return date_or_delta_statics(&IID_IActivationFactory, (void **)out);
 	for (UINT32 index = 0; index < ARRAYSIZE(classes); ++index) {

@@ -35,6 +35,7 @@ HRESULT uri_factory(REFIID iid, void **out);
 HRESULT uri_text(uri_class *uri, HSTRING *out);
 /* Windows.Foundation.WwwFormUrlDecoder over a query, and its factory. */
 HRESULT decoder_create(const WCHAR *query, UINT32 length, void **out);
+HRESULT decoder_factory(REFIID iid, void **out);
 
 /* headers.c */
 enum headers_kind {
