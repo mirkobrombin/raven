@@ -149,7 +149,8 @@ static int check_package_path(void)
 	return 0;
 }
 
-static int launch(const WCHAR *target, BOOL exists)
+/* Opens the target; 0 when a program started and ended with the expected code. */
+static int launch_expecting(const WCHAR *target, BOOL exists, DWORD expected)
 {
 	SHELLEXECUTEINFOW info = {sizeof(info)};
 	info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
@@ -163,8 +164,10 @@ static int launch(const WCHAR *target, BOOL exists)
 	DWORD code = 1;
 	const BOOL finished = WaitForSingleObject(info.hProcess, 15000) == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &code);
 	CloseHandle(info.hProcess);
-	return finished ? (int)code + (code ? 30 : 0) : 23;
+	return finished ? (code == expected ? 0 : (int)code + 30) : 23;
 }
+
+static int launch(const WCHAR *target, BOOL exists) { return launch_expecting(target, exists, 0); }
 #endif
 
 int raven_entry(void)
@@ -248,7 +251,11 @@ int raven_entry(void)
 		return 100 + check;
 	/* Run again, it finds the settings the first run stored; its codes from 50 say so. */
 	check = launch(L"shell:AppsFolder\\" FAMILY L"!View", TRUE);
-	return check ? 100 + check : check_package_path();
+	if (check)
+		return 100 + check;
+	/* An address of the protocol the view declares starts the view, which is given that address. */
+	check = launch_expecting(L"raven-view-test:hello?from=client", TRUE, 99);
+	return check ? 200 + check : check_package_path();
 #else
 	const int check = install(manager, L"appx-good.msix", TRUST_E_NOSIGNATURE);
 	manager->lpVtbl->Release(manager);

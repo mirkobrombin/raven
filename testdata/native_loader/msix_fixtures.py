@@ -36,6 +36,7 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <Application Id="View" Executable="view.exe" EntryPoint="Raven.View.App">
       <uap:VisualElements DisplayName="Raven view test" Description="Raven view test" BackgroundColor="transparent"
                           Square150x150Logo="Tile.png" Square44x44Logo="Small.png" />
+      <Extensions><uap:Extension Category="windows.protocol"><uap:Protocol Name="raven-view-test" /></uap:Extension></Extensions>
     </Application>
   </Applications>
   <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>

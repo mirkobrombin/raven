@@ -41,6 +41,7 @@ static const GUID core_application = {0x0aacf7a4, 0x5e1d, 0x49df, {0x80, 0x34, 0
 static const GUID core_window_static = {0x4d239005, 0x3c2a, 0x41b1, {0x90, 0x22, 0x53, 0x6b, 0xb9, 0xcf, 0x93, 0xb1}};
 static const GUID core_window_interop = {0x45d64a29, 0xa63e, 0x4cb6, {0xb4, 0x98, 0x57, 0x81, 0xd2, 0x98, 0xcb, 0x4f}};
 static const GUID launch_activated = {0xfbc93e26, 0xa14a, 0x4b4f, {0x82, 0xb0, 0x33, 0xbe, 0xd9, 0x20, 0xaf, 0x52}};
+static const GUID protocol_activated = {0x6095f4dd, 0xb7c0, 0x46ab, {0x81, 0xfe, 0xd9, 0x0f, 0x36, 0xd0, 0x0d, 0x24}};
 static const GUID async_info = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID display_statics = {0xc6a02a6c, 0xd452, 0x44dc, {0xba, 0x07, 0x96, 0xf3, 0xc6, 0xad, 0xf9, 0xd1}};
 static const GUID display4 = {0xc972ce2f, 0x1242, 0x46be, {0xb5, 0x36, 0xe1, 0xaa, 0xfe, 0x9e, 0x7a, 0xcf}};
@@ -83,7 +84,7 @@ static int activated, window_activations, code_activations, sized, keys, charact
 static struct point pressed_at;
 static BYTE left_pressed;
 static FLOAT width_seen, height_seen;
-static int bounds_changes, consolidations, layouts, backs;
+static int bounds_changes, consolidations, layouts, backs, protocol;
 
 static void fail(int code)
 {
@@ -139,9 +140,25 @@ static HRESULT WINAPI delegate_invoke(struct delegate *self, object *sender, obj
 	case ON_VIEW_ACTIVATED: {
 		INT32 kind = -1;
 		object *launch = NULL, *found = NULL;
-		if (sender != app_view || METHOD(arguments, 6, number_method)(arguments, &kind) != S_OK || kind != 0)
+		if (sender != app_view || METHOD(arguments, 6, number_method)(arguments, &kind) != S_OK || (kind != 0 && kind != 4))
 			fail(30);
-		if (METHOD(arguments, 0, query_method)(arguments, &launch_activated, (void **)&launch) != S_OK)
+		/* Started through its protocol (ActivationKind.Protocol), the app is given the address it was opened with. */
+		if (kind == 4) {
+			object *uri = NULL;
+			void *text = NULL;
+			if (METHOD(arguments, 0, query_method)(arguments, &protocol_activated, (void **)&launch) != S_OK ||
+				METHOD(launch, 6, object_method)(launch, &uri) != S_OK || !uri ||
+				METHOD(uri, 6, HRESULT (WINAPI *)(object *, void **))(uri, &text) != S_OK ||
+				lstrcmpW(WindowsGetStringRawBuffer(text, NULL), L"raven-view-test:hello?from=client"))
+				fail(110);
+			else
+				protocol = 1;
+			WindowsDeleteString(text);
+			if (uri)
+				METHOD(uri, 2, release_method)(uri);
+			if (launch)
+				METHOD(launch, 2, release_method)(launch);
+		} else if (METHOD(arguments, 0, query_method)(arguments, &launch_activated, (void **)&launch) != S_OK)
 			fail(31);
 		else {
 			void *text = NULL;
@@ -1161,5 +1178,6 @@ int raven_entry(void)
 		return 5;
 	if (METHOD(core, 12, object_method)(core, &current) != (HRESULT)0x80070490 || current)
 		return 6;
-	return 0;
+	/* Its exit code tells the program that opened the address that the view was given it. */
+	return protocol ? 99 : 0;
 }
