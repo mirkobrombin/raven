@@ -620,7 +620,7 @@ static constexpr std::pair<std::string_view, uint8_t> kernel32_words[]{
 	{"InterlockedFlushSList",1},{"InterlockedIncrement",1},{"InterlockedOr64",3},{"InterlockedPopEntrySList",1},{"InterlockedPushEntrySList",2},{"InterlockedPushListSList",2},
 	{"InterlockedPushListSListEx",4},{"InterlockedXor64",3},{"InvalidateConsoleDIBits",2},{"IsApiSetImplemented",1},{"IsBadCodePtr",1},{"IsBadHugeReadPtr",2},{"IsBadHugeWritePtr",2},
 	{"IsBadReadPtr",2},{"IsBadStringPtrA",2},{"IsBadStringPtrW",2},{"IsBadWritePtr",2},{"IsCalendarLeapDay",5},{"IsCalendarLeapMonth",4},
-	{"IsCalendarLeapYear",3},{"IsDBCSLeadByte",1},{"IsDBCSLeadByteEx",2},{"IsDebuggerPresent",0},{"IsEnclaveTypeSupported",1},{"IsIoRingOpSupported",2},
+	{"IsCalendarLeapYear",3},{"IsDBCSLeadByte",1},{"IsDBCSLeadByteEx",2},{"IsDebuggerPresent",0},{"IsDeveloperModeEnabled",1},{"IsEnclaveTypeSupported",1},{"IsIoRingOpSupported",2},
 	{"IsNLSDefinedString",5},{"IsNativeVhdBoot",1},{"IsNormalizedString",3},{"IsProcessCritical",2},{"IsProcessInJob",3},{"IsProcessorFeaturePresent",1},
 	{"IsSystemResumeAutomatic",0},{"IsThreadAFiber",0},{"IsThreadpoolTimerSet",1},{"IsTimeZoneRedirectionEnabled",0},{"IsUserCetAvailableInEnvironment",1},{"IsValidCalDateTime",2},
 	{"IsValidCodePage",1},{"IsValidLanguageGroup",2},{"IsValidLocale",2},{"IsValidLocaleName",1},{"IsValidNLSVersion",3},{"IsWow64GuestMachineSupported",2},

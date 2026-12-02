@@ -645,7 +645,7 @@ static constexpr std::string_view kernel32_exports[]{
 	"InterlockedIncrement","InterlockedOr","InterlockedOr64","InterlockedPopEntrySList","InterlockedPushEntrySList","InterlockedPushListSList",
 	"InterlockedPushListSListEx","InterlockedXor","InterlockedXor64","InvalidateConsoleDIBits","IsApiSetImplemented","IsBadCodePtr","IsBadHugeReadPtr",
 	"IsBadHugeWritePtr","IsBadReadPtr","IsBadStringPtrA","IsBadStringPtrW","IsBadWritePtr","IsCalendarLeapDay",
-	"IsCalendarLeapMonth","IsCalendarLeapYear","IsDBCSLeadByte","IsDBCSLeadByteEx","IsDebuggerPresent","IsEnclaveTypeSupported",
+	"IsCalendarLeapMonth","IsCalendarLeapYear","IsDBCSLeadByte","IsDBCSLeadByteEx","IsDebuggerPresent","IsDeveloperModeEnabled","IsEnclaveTypeSupported",
 	"IsIoRingOpSupported","IsNLSDefinedString","IsNativeVhdBoot","IsNormalizedString","IsProcessCritical","IsProcessInJob",
 	"IsProcessorFeaturePresent","IsSystemResumeAutomatic","IsThreadAFiber","IsThreadpoolTimerSet","IsTimeZoneRedirectionEnabled","IsUserCetAvailableInEnvironment",
 	"IsValidCalDateTime","IsValidCodePage","IsValidLanguageGroup","IsValidLocale","IsValidLocaleName","IsValidNLSVersion",

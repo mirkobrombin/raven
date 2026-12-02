@@ -87,6 +87,24 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 	hive.set_allocator([&objects = context.objects, &hive] { return objects.reserve([&hive](uint64_t key) { hive.close(key); }); },
 		[&objects = context.objects](uint64_t key) { objects.release_reserved(key); });
 	const size_t handle_width = context.process.mode() == NativeMode::x86 ? 4 : 8;
+	// Developer mode is the AppModelUnlock policy value Settings turns on: on when it is a non-zero DWORD.
+	registry.add("IsDeveloperModeEnabled", 1, [&hive](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		uint64_t key = 0;
+		uint32_t type = 0;
+		std::vector<uint8_t> data;
+		bool enabled = false;
+		if (!hive.open(0x80000002, u"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock", key)) {
+			enabled = !hive.query(key, u"AllowDevelopmentWithoutDevLicense", type, data) && type == 4 && data.size() >= 4 &&
+				(data[0] | data[1] | data[2] | data[3]);
+			hive.close(key);
+		}
+		call.store<uint32_t>(call[0], enabled);
+		call.ret(0);
+	});
 	const auto text_of = [](ApiCall &call, uint64_t address, bool wide) {
 		if (!address)
 			return std::u16string();
