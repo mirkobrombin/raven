@@ -6678,6 +6678,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_composition_x${width} COMMAND raven --run-process --execution=native ${composition_client})
                     set_tests_properties(native_composition_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/composition-x${width}-prefix)
+                    # The visual sizes set through the interface Windows does not document, and the size relative to the parent's when drawn.
+                    set(composition_sizes_client ${CMAKE_CURRENT_BINARY_DIR}/composition-sizes${width}.exe)
+                    add_custom_command(OUTPUT ${composition_sizes_client}
+                        COMMAND ${composition_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${composition_entry},--no-insert-timestamp
+                            -o ${composition_sizes_client} ${LOADER_SOURCES}/composition_sizes_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/composition_sizes_client.c ${composition_source}/composition_interfaces.h VERBATIM)
+                    add_custom_target(composition_sizes_fixture${width} ALL DEPENDS ${composition_sizes_client} composition_component)
+                    add_test(NAME native_composition_sizes_x${width} COMMAND raven --run-process --execution=native ${composition_sizes_client})
+                    set_tests_properties(native_composition_sizes_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/composition-sizes-x${width}-prefix)
                     set(shared_visual_client ${CMAKE_CURRENT_BINARY_DIR}/composition-shared-visual${width}.exe)
                     add_custom_command(OUTPUT ${shared_visual_client}
                         COMMAND ${composition_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${composition_entry},--no-insert-timestamp
