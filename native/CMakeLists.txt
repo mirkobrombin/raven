@@ -3905,6 +3905,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_msvcrt_games_x${width} COMMAND raven --run-process --execution=native ${msvcrt_games_client})
                     set_tests_properties(native_msvcrt_games_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games-prefix${width})
+                    # XInputUap.dll, imported by the apps of the Windows Runtime instead of xinput1_4.dll.
+                    set(xinput_uap_client ${CMAKE_CURRENT_BINARY_DIR}/xinput-uap${width}.exe)
+                    add_custom_command(OUTPUT ${xinput_uap_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${xinput_uap_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/xinput_uap_client.c -lxinputuap -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/xinput_uap_client.c VERBATIM)
+                    add_custom_target(xinput_uap_fixture${width} ALL DEPENDS ${xinput_uap_client})
+                    add_test(NAME native_xinput_uap_x${width} COMMAND raven --run-process --execution=native ${xinput_uap_client})
+                    set_tests_properties(native_xinput_uap_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(shell_info_client ${CMAKE_CURRENT_BINARY_DIR}/shell-info${width}.exe)
                     add_custom_command(OUTPUT ${shell_info_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
