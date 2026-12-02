@@ -130,6 +130,7 @@
         "native/guest/raven-xaudio2/source.c",
         "native/guest/raven-xaudio2/stream.c",
         "native/guest/raven-xaudio2/voice.c",
+        "native/guest/raven-xaudio2/x3daudio.c",
         "native/guest/raven-xaudio2/xapo.c",
         "native/guest/raven-xaudio2/xaudio2_9.def",
         "native/guest/raven-xaudio2/xaudio2_private.h",
