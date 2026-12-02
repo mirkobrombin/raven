@@ -92,3 +92,32 @@ struct engine {
 
 static inline engine *engine_from(IXAudio2 *iface) { return CONTAINING_RECORD(iface, engine, IXAudio2_iface); }
 static inline voice *voice_from(void *iface) { return CONTAINING_RECORD(iface, voice, iface); }
+
+/* voice.c: a new voice of the engine with the methods of its kind, sending to the mastering voice unless sends says otherwise, and its
+ * end. */
+HRESULT voice_create(engine *engine, enum voice_kind kind, UINT32 channels, UINT32 rate, DWORD mask, UINT32 flags, UINT32 stage,
+	const XAUDIO2_VOICE_SENDS *sends, voice **out);
+HRESULT voice_set_outputs(voice *voice, const XAUDIO2_VOICE_SENDS *sends);
+void voice_free(voice *voice);
+/* source.c: the methods of a source voice beyond those of every voice, and its format. */
+HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
+HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
+HRESULT WINAPI source_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma);
+HRESULT WINAPI source_flush(IXAudio2SourceVoice *iface);
+HRESULT WINAPI source_discontinuity(IXAudio2SourceVoice *iface);
+HRESULT WINAPI source_exit_loop(IXAudio2SourceVoice *iface, UINT32 operation_set);
+void WINAPI source_state(IXAudio2SourceVoice *iface, XAUDIO2_VOICE_STATE *state, UINT32 flags);
+HRESULT WINAPI source_set_ratio(IXAudio2SourceVoice *iface, float ratio, UINT32 operation_set);
+void WINAPI source_get_ratio(IXAudio2SourceVoice *iface, float *ratio);
+HRESULT WINAPI source_set_rate(IXAudio2SourceVoice *iface, UINT32 rate);
+HRESULT source_format(const WAVEFORMATEX *format, DWORD *mask);
+void source_take_format(voice *voice, const WAVEFORMATEX *format);
+/* voice.c: the channel mask of a count of channels where a format gives none: mono, stereo, 2.1, quad, 4.1, 5.1, 6.1 and 7.1. */
+DWORD default_mask(UINT32 channels);
+/* mix.c: one processing pass of the engine into frames of the mastering voice's channels, and the callbacks of a source voice's queue. */
+void mix_pass(engine *engine, float *out);
+/* stream.c: the engine's stream of the mastering voice's format and the thread that fills it. */
+HRESULT stream_open(engine *engine);
+void stream_close(engine *engine);
+
+#endif
