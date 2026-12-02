@@ -200,6 +200,59 @@ int raven_entry(void)
 	if (uris->lpVtbl->CreateUri(uris, wanted, &uri) != E_INVALIDARG || uri)
 		return 17;
 	WindowsDeleteString(wanted);
+	/* The query of an address as name-value pairs, each decoded from UTF-8 percent escapes: the first of a repeated name is its value,
+	 * and a name the query lacks is refused. The class makes the same from a query string. */
+	__x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClass *decoder = NULL;
+	__FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry *pairs = NULL;
+	__x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderEntry *pair = NULL;
+	UINT32 pair_count = 0;
+	wanted = text(L"retroarch:?cmd=retroarch%20-L%20cores%5Cgme.dll&x=1&x=2&e%C3%A9=%E2%82%AC&flag");
+	if (FAILED(uris->lpVtbl->CreateUri(uris, wanted, &uri)) || FAILED(uri->lpVtbl->get_QueryParsed(uri, &decoder)) ||
+		FAILED(decoder->lpVtbl->QueryInterface(decoder, &IID___FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry, (void **)&pairs)) ||
+		FAILED(pairs->lpVtbl->get_Size(pairs, &pair_count)) || pair_count != 5)
+		return 18;
+	WindowsDeleteString(wanted);
+	if (FAILED(pairs->lpVtbl->GetAt(pairs, 0, &pair)) || FAILED(pair->lpVtbl->get_Name(pair, &value)) || !equals(value, L"cmd") ||
+		(WindowsDeleteString(value), FAILED(pair->lpVtbl->get_Value(pair, &value))) || !equals(value, L"retroarch -L cores\\gme.dll"))
+		return 19;
+	WindowsDeleteString(value);
+	pair->lpVtbl->Release(pair);
+	if (FAILED(pairs->lpVtbl->GetAt(pairs, 3, &pair)) || FAILED(pair->lpVtbl->get_Name(pair, &value)) || !equals(value, L"e\u00e9") ||
+		(WindowsDeleteString(value), FAILED(pair->lpVtbl->get_Value(pair, &value))) || !equals(value, L"\u20ac"))
+		return 20;
+	WindowsDeleteString(value);
+	pair->lpVtbl->Release(pair);
+	if (FAILED(pairs->lpVtbl->GetAt(pairs, 4, &pair)) || FAILED(pair->lpVtbl->get_Value(pair, &value)) || !equals(value, L"") ||
+		pairs->lpVtbl->GetAt(pairs, 5, &pair) != E_BOUNDS)
+		return 21;
+	wanted = text(L"x");
+	if (FAILED(decoder->lpVtbl->GetFirstValueByName(decoder, wanted, &value)) || !equals(value, L"1"))
+		return 22;
+	WindowsDeleteString(wanted);
+	WindowsDeleteString(value);
+	wanted = text(L"missing");
+	if (decoder->lpVtbl->GetFirstValueByName(decoder, wanted, &value) != E_INVALIDARG)
+		return 23;
+	WindowsDeleteString(wanted);
+	pairs->lpVtbl->Release(pairs);
+	decoder->lpVtbl->Release(decoder);
+	uri->lpVtbl->Release(uri);
+	uri = NULL;
+	__x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClassFactory *decoders = NULL;
+	name = text(L"Windows.Foundation.WwwFormUrlDecoder");
+	wanted = text(L"a=1&b=%41");
+	if (FAILED(RoGetActivationFactory(name, &IID___x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderRuntimeClassFactory, (void **)&decoders)) ||
+		FAILED(decoders->lpVtbl->CreateWwwFormUrlDecoder(decoders, wanted, &decoder)))
+		return 24;
+	WindowsDeleteString(wanted);
+	WindowsDeleteString(name);
+	wanted = text(L"b");
+	if (FAILED(decoder->lpVtbl->GetFirstValueByName(decoder, wanted, &value)) || !equals(value, L"A"))
+		return 25;
+	WindowsDeleteString(wanted);
+	WindowsDeleteString(value);
+	decoder->lpVtbl->Release(decoder);
+	decoders->lpVtbl->Release(decoders);
 
 	/* The filter, its cache control and the client. */
 	IInspectable *object = NULL;
