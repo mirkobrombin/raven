@@ -170,3 +170,98 @@ static HRESULT WINAPI voice_set_effect(IXAudio2Voice *iface, UINT32 index, const
 }
 
 static HRESULT WINAPI voice_get_effect(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size) { return E_INVALIDARG; }
+
+/* The filter of a voice made without XAUDIO2_VOICE_USEFILTER cannot be set, and reads as the default one. */
+static HRESULT WINAPI voice_set_filter(IXAudio2Voice *iface, const XAUDIO2_FILTER_PARAMETERS *parameters, UINT32 operation_set)
+{
+	SELF;
+	if (!(self->flags & XAUDIO2_VOICE_USEFILTER) || !parameters || parameters->Type > NotchFilter ||
+		parameters->Frequency < 0 || parameters->Frequency > XAUDIO2_MAX_FILTER_FREQUENCY || parameters->OneOverQ <= 0 ||
+		parameters->OneOverQ > XAUDIO2_MAX_FILTER_ONEOVERQ)
+		return XAUDIO2_E_INVALID_CALL;
+	LOCKED(self->filter = *parameters);
+	return S_OK;
+}
+
+static void WINAPI voice_get_filter(IXAudio2Voice *iface, XAUDIO2_FILTER_PARAMETERS *out)
+{
+	SELF;
+	if (out)
+		LOCKED(*out = self->filter);
+}
+
+/* Filters on a send are not available; the send keeps the default filter, which passes everything. */
+static HRESULT WINAPI voice_set_output_filter(IXAudio2Voice *iface, IXAudio2Voice *target, const XAUDIO2_FILTER_PARAMETERS *parameters,
+	UINT32 operation_set)
+{
+	return XAUDIO2_E_INVALID_CALL;
+}
+
+static void WINAPI voice_get_output_filter(IXAudio2Voice *iface, IXAudio2Voice *target, XAUDIO2_FILTER_PARAMETERS *out)
+{
+	const XAUDIO2_FILTER_PARAMETERS passing = {LowPassFilter, XAUDIO2_MAX_FILTER_FREQUENCY, XAUDIO2_DEFAULT_FILTER_ONEOVERQ};
+	if (out)
+		*out = passing;
+}
+
+static HRESULT WINAPI voice_set_volume(IXAudio2Voice *iface, float volume, UINT32 operation_set)
+{
+	SELF;
+	if (volume != volume || volume < -XAUDIO2_MAX_VOLUME_LEVEL || volume > XAUDIO2_MAX_VOLUME_LEVEL)
+		return E_INVALIDARG;
+	LOCKED(self->volume = volume);
+	return S_OK;
+}
+
+static void WINAPI voice_get_volume(IXAudio2Voice *iface, float *out)
+{
+	SELF;
+	if (out)
+		LOCKED(*out = self->volume);
+}
+
+static HRESULT WINAPI voice_set_channels(IXAudio2Voice *iface, UINT32 channels, const float *volumes, UINT32 operation_set)
+{
+	SELF;
+	if (channels != self->channels || !volumes)
+		return E_INVALIDARG;
+	for (UINT32 index = 0; index < channels; ++index)
+		if (volumes[index] != volumes[index] || volumes[index] < -XAUDIO2_MAX_VOLUME_LEVEL || volumes[index] > XAUDIO2_MAX_VOLUME_LEVEL)
+			return E_INVALIDARG;
+	LOCKED(memcpy(self->channel_volumes, volumes, channels * sizeof *volumes));
+	return S_OK;
+}
+
+static void WINAPI voice_get_channels(IXAudio2Voice *iface, UINT32 channels, float *out)
+{
+	SELF;
+	if (out && channels == self->channels)
+		LOCKED(memcpy(out, self->channel_volumes, channels * sizeof *out));
+}
+
+static HRESULT WINAPI voice_set_matrix(IXAudio2Voice *iface, IXAudio2Voice *target, UINT32 sources, UINT32 targets, const float *matrix,
+	UINT32 operation_set)
+{
+	SELF;
+	HRESULT result = S_OK;
+	if (!matrix)
+		return E_INVALIDARG;
+	EnterCriticalSection(&owner->lock);
+	send *found = send_for(self, target);
+	if (!found || sources != self->channels || targets != found->target->channels)
+		result = E_INVALIDARG;
+	else
+		memcpy(found->matrix, matrix, sources * targets * sizeof *matrix);
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
+
+static void WINAPI voice_get_matrix(IXAudio2Voice *iface, IXAudio2Voice *target, UINT32 sources, UINT32 targets, float *matrix)
+{
+	SELF;
+	EnterCriticalSection(&owner->lock);
+	const send *found = send_for(self, target);
+	if (found && matrix && sources == self->channels && targets == found->target->channels)
+		memcpy(matrix, found->matrix, sources * targets * sizeof *matrix);
+	LeaveCriticalSection(&owner->lock);
+}
