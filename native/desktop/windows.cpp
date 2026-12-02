@@ -3569,15 +3569,18 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			result=1;
 		}
 		// SendMessageCallbackW: a window of this thread answers at once and the callback follows its procedure; one of another thread
-		// answers in that thread without this one waiting. A broadcast reaches no window, as no other program's windows listen.
+		// answers in that thread without this one waiting. With no callback and 1 as its data the message waits as a sent one for a
+		// window of this thread too, as Windows has it, until the thread next looks at its messages. A broadcast reaches no window, as
+		// no other program's windows listen.
 		else if (name=="SendMessageCallbackW") {
 			const auto callback_arguments=process.api_arguments(6);
 			const auto *window=std::as_const(objects).window(args[0]);
 			const auto me=environment.thread_id();
+			const bool queued=!callback_arguments[4] && callback_arguments[5]==1;
 			if (args[0]==0xffff || args[0]==0xffffffffffffffffULL) result=1;
 			else if (!window) throw uint32_t(1400);
-			else if (window->thread && me && window->thread!=me) {
-				auto item=std::make_shared<SentMessage>(SentMessage{args[0],uint32_t(args[1]),args[2],args[3],0,window->thread});
+			else if ((window->thread && me && window->thread!=me) || (queued && (window->thread ? window->thread : me))) {
+				auto item=std::make_shared<SentMessage>(SentMessage{args[0],uint32_t(args[1]),args[2],args[3],0,window->thread ? window->thread : me});
 				item->from=me;
 				item->callback=callback_arguments[4];
 				item->data=callback_arguments[5];
