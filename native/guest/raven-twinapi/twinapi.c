@@ -27,6 +27,7 @@
  * - Windows.Globalization.DateTimeFormatting.DateTimeFormatter, in datetime.c.
  * - Windows.Globalization.Calendar with its time zone, in calendar.c.
  * - Windows.Globalization.GeographicRegion, in region.c.
+ * - Windows.ApplicationModel.DataTransfer.DragDrop.Core.CoreDragDropManager, in drag_drop.c.
  * - Windows.ApplicationModel.Resources.ResourceLoader over the app's resources.pri, in resources.c and pri.c, and the ResourceManager and
  *   ResourceContext of Windows.ApplicationModel.Resources.Core over the same index, in core.c.
  * - Windows.Storage.Pickers.FileOpenPicker, FileSavePicker and FolderPicker, in pickers.c.
@@ -1074,7 +1075,7 @@ static struct object *const classes[] = {&language_factory, &app_languages_facto
 	&message_dialog_class, &popup_menu_class, &ui_command_class, &ui_command_separator_class, &application_view_class,
 	&cryptographic_buffer_class, &hash_provider_class, &hash_names_class, &mac_provider_class, &mac_names_class, &cryptographic_engine_class,
 	&cipher_provider_class, &cipher_names_class, &thread_pool_class, &thread_pool_timer_class,
-	&storage_permissions_class, &date_time_formatter_class, &calendar_class, &geographic_region_class, &json_value_class, &json_object_class, &json_array_class, &json_error_class,
+	&storage_permissions_class, &date_time_formatter_class, &calendar_class, &geographic_region_class, &drag_drop_manager_class, &json_value_class, &json_object_class, &json_array_class, &json_error_class,
 	&xml_document_class, &xml_load_settings_class, &toast_manager_class, &toast_notification_class, &resource_loader_class,
 	&resource_manager_class, &resource_context_class};
 

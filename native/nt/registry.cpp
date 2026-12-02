@@ -312,6 +312,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.Globalization.DateTimeFormatting.DateTimeFormatter", u"raven-twinapi.dll"},
 		{u"Windows.Globalization.Calendar", u"raven-twinapi.dll"},
 		{u"Windows.Globalization.GeographicRegion", u"raven-twinapi.dll"},
+		{u"Windows.ApplicationModel.DataTransfer.DragDrop.Core.CoreDragDropManager", u"raven-twinapi.dll"},
 		{u"Windows.ApplicationModel.Resources.ResourceLoader", u"raven-twinapi.dll"},
 		{u"Windows.ApplicationModel.Resources.Core.ResourceManager", u"raven-twinapi.dll"},
 		{u"Windows.ApplicationModel.Resources.Core.ResourceContext", u"raven-twinapi.dll"},

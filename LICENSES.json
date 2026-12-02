@@ -422,6 +422,7 @@
         "native/guest/raven-twinapi/datetime.c",
         "native/guest/raven-twinapi/calendar.c",
         "native/guest/raven-twinapi/region.c",
+        "native/guest/raven-twinapi/drag_drop.c",
         "native/guest/raven-twinapi/json.c",
         "native/guest/raven-twinapi/xml.c",
         "native/guest/raven-twinapi/notifications.c",
