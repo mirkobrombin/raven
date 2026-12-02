@@ -403,6 +403,19 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("IsApiSetImplemented", 1, [](ApiCall &call) {
 		call.ret(call[0] && apiset_implemented(call.narrow(call[0], 256)));
 	});
+	// The same question in ntdll's form: a counted name, and the answer through a pointer.
+	registry.add("ApiSetQueryApiSetPresence", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const bool wide = call.pointer_width() == 8;
+		const uint16_t length = call.load<uint16_t>(call[0]);
+		const uint64_t text = wide ? call.load<uint64_t>(call[0] + 8) : call.load<uint32_t>(call[0] + 4);
+		const auto name = text ? call.wide(text, length / 2) : std::u16string();
+		call.store<uint8_t>(call[1], apiset_implemented(std::string(name.begin(), name.end())));
+		call.ret(0);
+	});
 	registry.add("GetSystemTimeAsFileTime", 1, [](ApiCall &call) { call.store<uint64_t>(call[0], now_ticks()); });
 	registry.add("GetSystemTimePreciseAsFileTime", 1, [](ApiCall &call) { call.store<uint64_t>(call[0], now_ticks()); });
 	registry.add("GetSystemTime", 1, [](ApiCall &call) { call.write(call[0], system_time(now_ticks())); });

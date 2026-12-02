@@ -9,6 +9,7 @@ namespace {
 struct ApiSetContract { std::string_view name, host; };
 
 constexpr ApiSetContract implemented_contracts[]{
+	{"api-ms-win-core-apiquery-l1-1-0", "ntdll.dll"},
 	{"api-ms-win-core-apiquery-l2-1-0", "kernel32.dll"},
 	{"api-ms-win-core-console-l1-1-0", "kernel32.dll"},
 	{"api-ms-win-core-file-l1-1-0", "kernel32.dll"},
@@ -58,7 +59,8 @@ std::string apiset_host(std::string_view name)
 	struct Family {
 		std::string_view prefix, host;
 	};
-	static constexpr std::array<Family, 32> families{{
+	static constexpr std::array<Family, 33> families{{
+		{"api-ms-win-core-featurestaging-", "shcore.dll"},
 		{"api-ms-win-core-registry-", "advapi32.dll"}, {"api-ms-win-security-", "advapi32.dll"}, {"api-ms-win-core-security-", "advapi32.dll"},
 		{"api-ms-win-eventing-", "advapi32.dll"}, {"api-ms-win-core-com-", "ole32.dll"}, {"api-ms-win-core-shlwapi-", "shlwapi.dll"},
 		{"api-ms-win-shell-", "shell32.dll"}, {"api-ms-win-core-shell-", "shell32.dll"}, {"ext-ms-win-ntuser-", "user32.dll"},
