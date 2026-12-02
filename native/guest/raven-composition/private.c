@@ -72,9 +72,89 @@ static void committed_batch(struct dcomp_device *self)
 	LeaveCriticalSection(&lock);
 }
 
-/* What a device leaves behind. */
+/* The visuals opened from shared handles: each keeps its own copy of the handle, and lives as long as the device that opened it. */
+struct shared_visual {
+	struct shared_visual *next;
+	HANDLE handle;
+	struct visual *visual;
+	struct dcomp_device *device;
+};
+static struct shared_visual *shared_visuals;
+
+/* kernelbase's CompareObjectHandles, which no import library has. */
+static BOOL same_object(HANDLE first, HANDLE second)
+{
+	typedef BOOL (WINAPI *compare_handles)(HANDLE, HANDLE);
+	static compare_handles compare;
+	if (!compare && !(compare = (compare_handles)GetProcAddress(LoadLibraryW(L"kernelbase.dll"), "CompareObjectHandles")))
+		return first == second;
+	return compare(first, second);
+}
+
+static HRESULT STDMETHODCALLTYPE device_shared_OpenVisual(void *iface, HANDLE handle, REFIID iid, void **out)
+{
+	struct dcomp_device *self = dcomp_device_of(iface);
+	struct shared_visual *entry;
+	struct visual *visual = NULL;
+	void *made;
+	HRESULT hr;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!handle)
+		return E_INVALIDARG;
+	EnterCriticalSection(&lock);
+	for (entry = shared_visuals; entry && !visual; entry = entry->next)
+		if (same_object(entry->handle, handle)) {
+			visual = entry->visual;
+			node_addref(&visual->node);
+		}
+	LeaveCriticalSection(&lock);
+	if (!visual) {
+		if (!(entry = ALLOC(sizeof(*entry))))
+			return E_OUTOFMEMORY;
+		if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &entry->handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+			FREE(entry);
+			return HRESULT_FROM_WIN32(GetLastError());
+		}
+		if (FAILED(hr = dcomp_device_CreateVisual(iface, &made))) {
+			CloseHandle(entry->handle);
+			FREE(entry);
+			return hr;
+		}
+		visual = dcomp_visual(made);
+		entry->visual = visual;
+		entry->device = self;
+		node_addref(&visual->node);
+		EnterCriticalSection(&lock);
+		entry->next = shared_visuals;
+		shared_visuals = entry;
+		LeaveCriticalSection(&lock);
+	}
+	hr = hand_out(&visual->node, iid, out);
+	node_release(&visual->node);
+	return hr;
+}
+
+/* What a device leaves behind: its event and the shared visuals it opened. */
 static void forget_device(struct dcomp_device *self)
 {
+	struct shared_visual **link = &shared_visuals, *entry, *gone = NULL;
+	EnterCriticalSection(&lock);
+	while ((entry = *link))
+		if (entry->device == self) {
+			*link = entry->next;
+			entry->next = gone;
+			gone = entry;
+		} else
+			link = &entry->next;
+	LeaveCriticalSection(&lock);
+	while ((entry = gone)) {
+		gone = entry->next;
+		CloseHandle(entry->handle);
+		node_release(&entry->visual->node);
+		FREE(entry);
+	}
 	if (self->completion)
 		CloseHandle(self->completion);
 }
@@ -101,4 +181,5 @@ static void build_private_tables(void)
 	device_batches_table[45] = device_batches_Done;
 	device_batches_table[46] = device_batches_Building;
 	device_commits_table[8] = device_commits_SetCompletionEvent;
+	device_shared_table[29] = device_shared_OpenVisual;
 }
