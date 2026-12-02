@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <fstream>
+#include <variant>
 #include <linux/fs.h>
 #include <map>
 #include <memory>
@@ -665,28 +666,46 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 				write_name(call, call[1], call[2], value);
 			});
 	}
-	registry.add("GetPackagePathByFullName", 3, [&context, write_name](ApiCall &call) {
-		if (!call[0] || !call[1]) {
-			call.ret(87);
-			return;
-		}
-		const auto name = call.wide(call[0], 129);
-		if (!identity_component(to_utf8(name))) {
-			call.ret(87);
-			return;
-		}
+	// The installed package a full name names: 87 for a missing or malformed name, 1168 when no package of that name is installed.
+	const auto installed = [&context](ApiCall &call, uint64_t name_at) -> std::variant<uint32_t, MsixApplication> {
+		if (!name_at)
+			return 87u;
+		const auto name = call.wide(name_at, 129);
+		if (!identity_component(to_utf8(name)))
+			return 87u;
 		std::error_code error;
 		for (std::filesystem::directory_iterator packages(msix_store(context.paths.native_prefix()), error), end; !error && packages != end;
 			packages.increment(error)) {
 			if (!equal_fold(from_utf8(packages->path().filename().string()), name) ||
 				!std::filesystem::is_directory(packages->symlink_status(error)) || error)
 				continue;
-			if (const auto package = package_record(packages->path())) {
-				write_name(call, call[1], call[2], &package->directory);
-				return;
-			}
+			if (auto package = package_record(packages->path()))
+				return std::move(*package);
 		}
-		call.ret(1168);
+		return 1168u;
+	};
+	registry.add("GetPackagePathByFullName", 3, [installed, write_name](ApiCall &call) {
+		const auto package = call[1] ? installed(call, call[0]) : 87u;
+		if (const auto *status = std::get_if<uint32_t>(&package))
+			return call.ret(*status);
+		write_name(call, call[1], call[2], &std::get<MsixApplication>(package).directory);
+	});
+	// GetSystemMetadataPathForPackage(full name, length, path): the folder the system keeps an installed package's metadata in.
+	registry.add("GetSystemMetadataPathForPackage", 3, [installed, write_name](ApiCall &call) {
+		const auto package = call[1] ? installed(call, call[0]) : 87u;
+		if (const auto *status = std::get_if<uint32_t>(&package))
+			return call.ret(*status);
+		const auto path = u"C:\\ProgramData\\Microsoft\\Windows\\AppRepository\\Packages\\" + std::get<MsixApplication>(package).full_name;
+		write_name(call, call[1], call[2], &path);
+	});
+	// GetEffectivePackageStatusForUserSid(full name, user, status): 0, no problem flag, for every installed package, which nothing here
+	// disables, tampers with or keeps from a user.
+	registry.add("GetEffectivePackageStatusForUserSid", 3, [installed](ApiCall &call) {
+		const auto package = call[2] ? installed(call, call[0]) : 87u;
+		if (const auto *status = std::get_if<uint32_t>(&package))
+			return call.ret(*status);
+		call.store<uint32_t>(call[2], 0);
+		call.ret(0);
 	});
 	registry.add("GetCurrentPackageId", 2, [app](ApiCall &call) {
 		if (!app) {
