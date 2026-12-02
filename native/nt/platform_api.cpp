@@ -582,8 +582,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("ImmAssociateContextEx", 3, [](ApiCall &call) { call.ret(0); });
 	registry.add("ImmGetDefaultIMEWnd", 1, [](ApiCall &call) { call.ret(0); });
 	registry.add("ImmIsIME", 1, [](ApiCall &call) { call.ret(0); });
-	// Turning input methods off for a thread succeeds: there are none to turn off.
+	// Turning input methods off, for a thread or the legacy ones of the process, succeeds: there are none to turn off.
 	registry.add("ImmDisableIME", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("ImmDisableLegacyIME", 0, [](ApiCall &call) { call.ret(1); });
 	registry.add("ImmGetCompositionStringW", 4, [](ApiCall &call) { call.ret(uint32_t(-1)); });
 	registry.add("ImmSetCompositionStringW", 6, [](ApiCall &call) { call.ret(0); });
 	registry.add("ImmSetCompositionWindow", 2, [](ApiCall &call) { call.ret(0); });
