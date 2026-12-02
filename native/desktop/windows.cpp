@@ -1377,6 +1377,24 @@ void NativeWindows::settle_focus_leave(bool now)
 	activate(0);
 }
 
+// A key of the keyboard, or one SendInput typed, to the focus window: its message, raw input and the key state the thread sees.
+void NativeWindows::deliver_key(const KeyboardKey &key,bool pressed,bool previous)
+{
+	const bool modifier=key.code>=0x10 && key.code<=0x12;
+	// A modifier already reported through the keymap state is not announced twice.
+	if (modifier && ((vk_delivered[key.code] & 0x80)!=0)==pressed) return;
+	// ALT makes a key a system key, unless CONTROL is held with it: CTRL+ALT combinations, AltGr among them, are ordinary keys.
+	const bool alt=key.code==0x12 || (vk_delivered[0x12] & 0x80),control=key.code==0x11 ? pressed : (vk_delivered[0x11] & 0x80)!=0;
+	const bool system=(alt && !control) || key.code==0x79;
+	const uint64_t flags=1 | (uint64_t(key.scan & 0xff)<<16) | (uint64_t(key.extended)<<24) | (system && alt ? uint64_t(1)<<29 : 0) |
+		(uint64_t(previous)<<30) | (uint64_t(!pressed)<<31);
+	const uint32_t message=system ? (pressed ? 0x104U : 0x105U) : (pressed ? 0x100U : 0x101U);
+	if (raw_keyboard.registered) raw_keyboard_input(key.scan,key.extended,pressed,key.code,message);
+	if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
+		queue({focus,key.code,flags,message,message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
+	record_key(vk_delivered,key.code&255,flags,pressed);
+}
+
 // A key the host reports, decoded with the keymap it came after; its release matches its press, as receive does.
 void NativeWindows::arrival_key(uint32_t code,bool pressed)
 {
@@ -1539,20 +1557,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		key_down[event.message]=pressed;
 		key_pressed[event.message]=pressed ? key : KeyboardKey{};
 		if (key.scan && key.scan<0x80) direct_input_change(RAVEN_INPUT_KEY,key.scan | (key.extended ? 0x80U : 0),pressed ? 0x80 : 0);
-		if (!key.code) return;
-		const bool modifier=key.code>=0x10 && key.code<=0x12;
-		// A modifier already reported through the keymap state is not announced twice.
-		if (modifier && ((vk_delivered[key.code] & 0x80)!=0)==pressed) return;
-		// ALT makes a key a system key, unless CONTROL is held with it: CTRL+ALT combinations, AltGr among them, are ordinary keys.
-		const bool alt=key.code==0x12 || (vk_delivered[0x12] & 0x80),control=key.code==0x11 ? pressed : (vk_delivered[0x11] & 0x80)!=0;
-		const bool system=(alt && !control) || key.code==0x79;
-		const uint64_t flags=1 | (uint64_t(key.scan)<<16) | (uint64_t(key.extended)<<24) | (system && alt ? uint64_t(1)<<29 : 0) |
-			(uint64_t(previous)<<30) | (uint64_t(!pressed)<<31);
-		const uint32_t message=system ? (pressed ? 0x104U : 0x105U) : (pressed ? 0x100U : 0x101U);
-		if (raw_keyboard.registered) raw_keyboard_input(key.scan,key.extended,pressed,key.code,message);
-		if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
-			queue({focus,key.code,flags,message,message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
-		record_key(vk_delivered,key.code&255,flags,pressed);
+		if (key.code) deliver_key(key,pressed,previous);
 		return;
 	}
 	if (event.kind==DesktopEventKind::resize) {

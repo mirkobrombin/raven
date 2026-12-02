@@ -440,6 +440,7 @@ private:
 	std::array<KeyboardKey,256> arrival_pressed{};
 	void note_arrival(const DesktopEvent &event);
 	void arrival_key(uint32_t code,bool pressed);
+	void deliver_key(const KeyboardKey &key,bool pressed,bool previous);
 	// Set while a host thread takes arriving input in, which leaves the screen as it is (see take_arriving_input).
 	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
