@@ -496,3 +496,29 @@ EXPORT HRESULT WINAPI GetStateInteractionContext(HINTERACTIONCONTEXT handle, con
 		GetTickCount() - self->tap_time <= GetDoubleClickTime() ? INTERACTION_STATE_POSSIBLE_DOUBLE_TAP : INTERACTION_STATE_IDLE;
 	return done(self, S_OK);
 }
+
+/* Two calls exported only by number, which DirectManipulation makes. #2500 tells where inertia would leave the context, as a translation
+ * and a scale; #2505 the velocity of its pointer over a span of time, which DirectManipulation only writes to its trace. The recogniser
+ * here starts no inertia and keeps no history of times, so the context stays where it is, at scale one, and its pointer is still. */
+HRESULT WINAPI inertia_end(HINTERACTIONCONTEXT handle, float *transform, UINT_PTR first, UINT_PTR second, UINT_PTR third)
+{
+	if (!transform)
+		return E_POINTER;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	transform[0] = transform[1] = 0;
+	transform[2] = 1;
+	return done(self, S_OK);
+}
+
+HRESULT WINAPI pointer_velocity(HINTERACTIONCONTEXT handle, UINT32 units, UINT_PTR pointer, UINT_PTR from, UINT_PTR to, float *velocity)
+{
+	if (!velocity)
+		return E_POINTER;
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	velocity[0] = velocity[1] = 0;
+	return done(self, S_OK);
+}

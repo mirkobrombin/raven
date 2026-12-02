@@ -455,6 +455,7 @@
         "native/guest/raven-coremessaging/coremessaging.c",
         "native/guest/raven-coremessaging/coreui.c",
         "native/guest/raven-ninput/ninput.c",
+        "native/guest/raven-ninput/ninput.def",
         "native/guest/raven-vbscript/README.md",
         "native/guest/raven-vbscript/builtins.c",
         "native/guest/raven-vbscript/engine.c",

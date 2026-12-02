@@ -6621,13 +6621,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/bcp47langs.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47langs.dll)
                 # ninput.dll, the interaction contexts that turn pointer frames into taps and manipulations, for each width.
                 set(ninput_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ninput/ninput.c)
+                # The calls ninput.dll exports only by number.
+                set(ninput_numbers ${PROJECT_SOURCE_DIR}/native/guest/raven-ninput/ninput.def)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll
-                        ${ninput_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
-                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll
-                        ${ninput_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
-                    DEPENDS ${ninput_source} VERBATIM)
+                        ${ninput_source} ${ninput_numbers} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll
+                        ${ninput_source} ${ninput_numbers} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    DEPENDS ${ninput_source} ${ninput_numbers} VERBATIM)
                 add_custom_target(ninput_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ninput.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ninput.dll)
                 # bcp47mrm.dll, the language tag checks of the resource loader, for each width: Raven code on RFC 5646.

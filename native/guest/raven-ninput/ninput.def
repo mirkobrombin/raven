@@ -1,0 +1,4 @@
+LIBRARY ninput.dll
+EXPORTS
+	inertia_end @2500 NONAME
+	pointer_velocity @2505 NONAME
