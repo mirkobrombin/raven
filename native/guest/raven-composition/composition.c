@@ -262,6 +262,7 @@ struct compositor {
 	BOOL pending;
 	BOOL committed; /* nothing shows before the first commit */
 	LONG frame_pending; /* a swap chain presented and the targets are not drawn again yet */
+	BOOL manual; /* a DirectComposition device's: changes show at its commits alone */
 };
 
 enum { BRUSH_COLOR, BRUSH_SURFACE };
@@ -969,6 +970,8 @@ static LRESULT CALLBACK messages_window(HWND window, UINT message, WPARAM wparam
 
 static void changed(struct compositor *self)
 {
+	if (self->manual)
+		return;
 	if (InterlockedCompareExchange((LONG *)&self->pending, TRUE, FALSE))
 		return;
 	node_addref(&self->node);
@@ -1458,14 +1461,11 @@ static HRESULT STDMETHODCALLTYPE interop_CreateGraphicsDevice(void *iface, IUnkn
 	return hr;
 }
 
-static HRESULT STDMETHODCALLTYPE desktop_CreateDesktopWindowTarget(void *iface, HWND window, BOOL topmost, void **out)
+/* A target that draws the compositor's tree into a window; a window has one. */
+static HRESULT make_target(struct compositor *compositor, HWND window, BOOL topmost, struct target **made)
 {
-	struct compositor *compositor = compositor_of(iface);
 	struct target *target;
-	HRESULT hr;
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
+	*made = NULL;
 	if (!IsWindow(window))
 		return E_INVALIDARG;
 	if (GetPropW(window, target_property))
@@ -1493,6 +1493,19 @@ static HRESULT STDMETHODCALLTYPE desktop_CreateDesktopWindowTarget(void *iface, 
 	target->next = compositor->targets;
 	compositor->targets = target;
 	LeaveCriticalSection(&lock);
+	*made = target;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE desktop_CreateDesktopWindowTarget(void *iface, HWND window, BOOL topmost, void **out)
+{
+	struct target *target;
+	HRESULT hr;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(hr = make_target(compositor_of(iface), window, topmost, &target)))
+		return hr;
 	hr = hand_out(&target->node, &IID_IDesktopWindowTarget, out);
 	node_release(&target->node);
 	return hr;
