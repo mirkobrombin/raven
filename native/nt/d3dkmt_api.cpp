@@ -169,6 +169,53 @@ void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context)
 		const auto at = layout("uppuuuu", call.pointer_width());
 		query(call, context.objects.object_as<GpuShare>(call.load_pointer(call[0] + at[1])), at);
 	});
+	// D3DKMTDestroyAllocation: hDevice, hResource, a list of allocations and its count. A resource goes with its allocations.
+	registry.add("D3DKMTDestroyAllocation", 1, [locals](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("uupu", call.pointer_width());
+		const uint64_t p = call[0], list = call.load_pointer(p + at[2]);
+		const uint32_t resource = call.load<uint32_t>(p + 4), count = call.load<uint32_t>(p + at[3]);
+		if (resource && !locals->find(resource, Local::Kind::resource))
+			return call.ret(invalid_parameter);
+		if (resource)
+			locals->erase(resource);
+		for (uint32_t index = 0; list && index < count && index < 4096; ++index)
+			locals->erase(call.load<uint32_t>(list + index * 4));
+		call.ret(success);
+	});
+	// D3DKMTEscape: hAdapter, hDevice, the type, flags, the driver's data and its size, hContext. The one escape served is the one that
+	// keeps a runtime's description with a resource it shares (D3DKMT_ESCAPE_UPDATE_RESOURCE_WINE, with the resource in hContext).
+	registry.add("D3DKMTEscape", 1, [locals](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("uuuupuu", call.pointer_width());
+		const uint64_t p = call[0], data = call.load_pointer(p + at[4]);
+		const uint32_t size = call.load<uint32_t>(p + at[5]);
+		if (call.load<uint32_t>(p + 8) != 0x80000000u)
+			return call.ret(not_supported);
+		const auto *resource = locals->find(call.load<uint32_t>(p + at[6]), Local::Kind::resource);
+		if (!resource || (size && !data) || size > 65536)
+			return call.ret(invalid_parameter);
+		resource->share->set_runtime_data(size ? call.read(data, size) : std::vector<uint8_t>{});
+		call.ret(success);
+	});
+	// D3DKMTShareObjects(count, handles, attributes, access, handle out): an NT handle to a resource. A keyed mutex or a synchronization
+	// object bundled with it, and a name for it, are not supported yet.
+	registry.add("D3DKMTShareObjects", 5, [locals, &context](ApiCall &call) {
+		const auto *resource = call.u32(0) == 1 && call[1] ? locals->find(call.load<uint32_t>(call[1]), Local::Kind::resource) : nullptr;
+		if (!resource || !call[4])
+			return call.ret(call.u32(0) == 1 ? invalid_parameter : not_supported);
+		if (call[2] && call.load_pointer(call[2] + 2 * call.pointer_width()))
+			return call.ret(not_supported);
+		const auto made = context.objects.add_object(resource->share);
+		if (made.status)
+			return call.ret(made.status);
+		if (call.u32(3))
+			context.objects.set_access(made.value, call.u32(3) & 0x10000000 ? 0x1f0001 : call.u32(3));
+		call.store_pointer(call[4], made.value);
+		call.ret(success);
+	});
 	// The display driver thunks Raven has no kernel graphics behind report that the request is not supported, and programs that probe
 	// them (to size video memory, for instance) fall back to what the graphics API reports. Each takes one pointer to its parameters.
 	for (const auto name : system_export_names("gdi32.dll"))
