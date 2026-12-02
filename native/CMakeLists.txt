@@ -7250,6 +7250,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(bcp47mrm_fixture${width} ALL DEPENDS ${bcp47mrm_client} bcp47mrm_component)
                     add_test(NAME native_bcp47mrm_x${width} COMMAND raven --run-process --execution=native ${bcp47mrm_client})
                     set_tests_properties(native_bcp47mrm_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(ntdll_crt_client ${CMAKE_CURRENT_BINARY_DIR}/ntdll-crt${width}.exe)
+                    add_custom_command(OUTPUT ${ntdll_crt_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${ntdll_crt_client} ${LOADER_SOURCES}/ntdll_crt_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/ntdll_crt_client.c VERBATIM)
+                    add_custom_target(ntdll_crt_fixture${width} ALL DEPENDS ${ntdll_crt_client})
+                    add_test(NAME native_ntdll_crt_x${width} COMMAND raven --run-process --execution=native ${ntdll_crt_client})
+                    set_tests_properties(native_ntdll_crt_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(ninput_client ${CMAKE_CURRENT_BINARY_DIR}/ninput${width}.exe)
                     add_custom_command(OUTPUT ${ninput_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
