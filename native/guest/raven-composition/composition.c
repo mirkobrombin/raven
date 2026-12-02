@@ -331,6 +331,8 @@ struct visual {
 	vector2 size, anchor;
 	/* The part of its parent's size added to its own when drawn, which the Windows App SDK sets through an interface of private.c. */
 	vector2 relative_size;
+	/* The number of the sink the visual's input goes to, which the Windows App SDK hands it through the same interface. */
+	UINT64 input_sink;
 	float opacity, angle;
 	boolean visible;
 	matrix4x4 transform;

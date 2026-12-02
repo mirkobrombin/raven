@@ -5,7 +5,7 @@
 /* Three interfaces of the device that Windows does not document, which the compositor of the Windows App SDK asks for on Windows 10:
  * one tells the number of the batch of changes being built and of the last batch done, one takes an event to set whenever a commit is
  * done, and one opens what a shared handle stands for: its visual, or the target whose root is that visual's content. A fourth, on every visual, sets its size along each axis and the
- * part of its parent's size it takes. Their names here say what they are seen to do; only the methods that compositor calls are
+ * part of its parent's size it takes, and takes the number of the sink its input goes to. Their names here say what they are seen to do; only the methods that compositor calls are
  * written, and every other one says so when called. */
 
 static const GUID IID_device_batches = {0x28d6ad3d, 0xee2a, 0x4bcd, {0x94, 0x19, 0x7d, 0x54, 0x80, 0x04, 0x35, 0xb1}};
@@ -26,8 +26,8 @@ UNKNOWN8(device_batches, 0) UNKNOWN8(device_batches, 1) UNKNOWN8(device_batches,
 UNKNOWN8(device_batches, 4) UNKNOWN8(device_batches, 5)
 UNKNOWN8(device_commits, 0) UNKNOWN(device_commits, 8)
 UNKNOWN8(device_shared, 0) UNKNOWN8(device_shared, 1) UNKNOWN8(device_shared, 2) UNKNOWN8(device_shared, 3)
-UNKNOWN8(visual_sizes, 0) UNKNOWN8(visual_sizes, 1) UNKNOWN8(visual_sizes, 2) UNKNOWN8(visual_sizes, 3) UNKNOWN(visual_sizes, 40)
-UNKNOWN(visual_sizes, 41)
+UNKNOWN8(visual_sizes, 0) UNKNOWN8(visual_sizes, 1) UNKNOWN8(visual_sizes, 2) UNKNOWN8(visual_sizes, 3) UNKNOWN8(visual_sizes, 4)
+UNKNOWN(visual_sizes, 50) UNKNOWN(visual_sizes, 51)
 #define SLOTS8(face, a) face##_##a##0, face##_##a##1, face##_##a##2, face##_##a##3, face##_##a##4, face##_##a##5, face##_##a##6, face##_##a##7
 
 /* The batch being built, which the next commit hands over: the one after the last batch done. */
@@ -231,6 +231,16 @@ VISUAL_SIZE(SizeY, size.Y)
 VISUAL_SIZE(RelativeSizeX, relative_size.X)
 VISUAL_SIZE(RelativeSizeY, relative_size.Y)
 
+/* The sink the visual's input goes to is a number the input layer chose, which the visual keeps. */
+static HRESULT STDMETHODCALLTYPE visual_sizes_SetInputSink(void *iface, UINT64 sink)
+{
+	struct visual *self = (struct visual *)node_of(iface);
+	EnterCriticalSection(&lock);
+	self->input_sink = sink;
+	LeaveCriticalSection(&lock);
+	return S_OK;
+}
+
 static void add_visual_sizes(struct visual *self)
 {
 	node_add(&self->node, &IID_visual_sizes, visual_sizes_table);
@@ -252,13 +262,16 @@ static void build_private_tables(void)
 	CopyMemory(device_batches_table, batches, sizeof(device_batches_table));
 	CopyMemory(device_commits_table, commits, sizeof(device_commits_table));
 	CopyMemory(device_shared_table, shared, sizeof(device_shared_table));
-	void *sizes[] = {SLOTS8(visual_sizes, 0), SLOTS8(visual_sizes, 1), SLOTS8(visual_sizes, 2), SLOTS8(visual_sizes, 3), visual_sizes_40,
-		visual_sizes_41};
+	void *sizes[] = {SLOTS8(visual_sizes, 0), SLOTS8(visual_sizes, 1), SLOTS8(visual_sizes, 2), SLOTS8(visual_sizes, 3),
+		SLOTS8(visual_sizes, 4), visual_sizes_50, visual_sizes_51};
+	_Static_assert(sizeof(batches) >= sizeof(device_batches_table) && sizeof(commits) >= sizeof(device_commits_table) &&
+		sizeof(shared) >= sizeof(device_shared_table) && sizeof(sizes) >= sizeof(visual_sizes_table), "a table copies past its slots");
 	CopyMemory(visual_sizes_table, sizes, sizeof(visual_sizes_table));
 	set_unknown(device_batches_table);
 	set_unknown(device_commits_table);
 	set_unknown(device_shared_table);
 	set_unknown(visual_sizes_table);
+	visual_sizes_table[35] = visual_sizes_SetInputSink;
 	visual_sizes_table[36] = visual_sizes_SizeX;
 	visual_sizes_table[37] = visual_sizes_SizeY;
 	visual_sizes_table[40] = visual_sizes_RelativeSizeX;
