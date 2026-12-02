@@ -66,7 +66,8 @@ NAMES_ONLY["atlthunk"] = ["AtlThunk_AllocateData", "AtlThunk_DataToCode", "AtlTh
 # combase.dll, Windows' COM and Windows Runtime base, has no import library in mingw-w64: the functions programs and the .NET runtime take from it.
 COMBASE_WORDS = {"CLSIDFromString": 2, "CoCreateFreeThreadedMarshaler": 2, "CoCreateGuid": 1, "CoCreateInstance": 5, "CoDecrementMTAUsage": 1, "CoGetApartmentType": 2,
                  "CoGetMalloc": 2, "CoIncrementMTAUsage": 1, "CoInitializeEx": 2, "CoTaskMemAlloc": 1, "CoTaskMemFree": 1, "CoTaskMemRealloc": 2,
-                 "CoUninitialize": 0, "GetErrorInfo": 2, "RoActivateInstance": 2, "RoGetActivationFactory": 3,
+                 "CoUninitialize": 0, "GetErrorInfo": 2, "RoActivateInstance": 2, "RoFailFastWithErrorContext": 1,
+                 "RoFailFastWithErrorContextInternal2": 3, "RoGetActivationFactory": 3,
                  "RoGetParameterizedTypeInstanceIID": 5, "RoInitialize": 1, "RoOriginateError": 2, "RoOriginateErrorW": 3,
                  "RoOriginateLanguageException": 3, "RoParseTypeName": 3, "RoResolveNamespace": 8, "RoUninitialize": 0, "SetErrorInfo": 2,
                  "StringFromGUID2": 3, "WindowsCompareStringOrdinal": 3, "WindowsCreateString": 3, "WindowsCreateStringReference": 4,

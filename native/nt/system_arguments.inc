@@ -2514,10 +2514,10 @@ static constexpr std::pair<std::string_view, uint8_t> dsound_words[]{
 static constexpr std::pair<std::string_view, uint8_t> combase_words[]{
 	{"CLSIDFromString",2},{"CoCreateFreeThreadedMarshaler",2},{"CoCreateGuid",1},{"CoCreateInstance",5},{"CoDecrementMTAUsage",1},{"CoGetApartmentType",2},
 	{"CoGetMalloc",2},{"CoIncrementMTAUsage",1},{"CoInitializeEx",2},{"CoTaskMemAlloc",1},{"CoTaskMemFree",1},{"CoTaskMemRealloc",2},
-	{"CoUninitialize",0},{"GetErrorInfo",2},{"RoActivateInstance",2},{"RoGetActivationFactory",3},{"RoGetParameterizedTypeInstanceIID",5},{"RoInitialize",1},
-	{"RoOriginateError",2},{"RoOriginateErrorW",3},{"RoOriginateLanguageException",3},{"RoParseTypeName",3},{"RoResolveNamespace",8},{"RoUninitialize",0},
-	{"SetErrorInfo",2},{"StringFromGUID2",3},{"WindowsCompareStringOrdinal",3},{"WindowsCreateString",3},{"WindowsCreateStringReference",4},{"WindowsDeleteString",1},
-	{"WindowsDuplicateString",2},{"WindowsGetStringLen",1},{"WindowsGetStringRawBuffer",2},{"WindowsIsStringEmpty",1},
+	{"CoUninitialize",0},{"GetErrorInfo",2},{"RoActivateInstance",2},{"RoFailFastWithErrorContext",1},{"RoFailFastWithErrorContextInternal2",3},{"RoGetActivationFactory",3},
+	{"RoGetParameterizedTypeInstanceIID",5},{"RoInitialize",1},{"RoOriginateError",2},{"RoOriginateErrorW",3},{"RoOriginateLanguageException",3},{"RoParseTypeName",3},
+	{"RoResolveNamespace",8},{"RoUninitialize",0},{"SetErrorInfo",2},{"StringFromGUID2",3},{"WindowsCompareStringOrdinal",3},{"WindowsCreateString",3},
+	{"WindowsCreateStringReference",4},{"WindowsDeleteString",1},{"WindowsDuplicateString",2},{"WindowsGetStringLen",1},{"WindowsGetStringRawBuffer",2},{"WindowsIsStringEmpty",1},
 };
 static constexpr std::pair<std::string_view, uint8_t> wer_words[]{
 	{"WerAddExcludedApplication",2},{"WerFreeString",1},{"WerRemoveExcludedApplication",2},{"WerReportAddDump",7},{"WerReportAddFile",4},{"WerReportCloseHandle",1},

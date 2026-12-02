@@ -112,3 +112,34 @@ HRESULT WINAPI RoActivateInstance(HSTRING name, IInspectable **out)
 	IActivationFactory_Release(factory);
 	return result;
 }
+
+/* The fail fast of the Windows Runtime: the process ends at once with a stowed exception, STATUS_STOWED_EXCEPTION with the stowed
+ * errors as its parameters, which a crash report reads the error from. The record of one error is laid out as winnt.h has it. */
+typedef struct
+{
+	ULONG size, signature;
+	HRESULT result;
+	ULONG form_and_thread;
+	void *address;
+	ULONG word_size, words;
+	void *trace;
+} stowed_error;
+
+#define STOWED_EXCEPTION 0xc000027bU
+#define STOWED_FORM_TEXT 2
+
+void WINAPI RoFailFastWithErrorContextInternal2(HRESULT error, ULONG count, void *errors)
+{
+	stowed_error own = {sizeof own, 0x53453031, error, (GetCurrentThreadId() << 2) | STOWED_FORM_TEXT};
+	void *list[1] = {&own};
+	EXCEPTION_RECORD record = {STOWED_EXCEPTION, EXCEPTION_NONCONTINUABLE};
+	record.NumberParameters = 2;
+	record.ExceptionInformation[0] = (ULONG_PTR)(count && errors ? errors : list);
+	record.ExceptionInformation[1] = count && errors ? count : 1;
+	RaiseFailFastException(&record, NULL, 0);
+}
+
+void WINAPI RoFailFastWithErrorContext(HRESULT error)
+{
+	RoFailFastWithErrorContextInternal2(error, 0, NULL);
+}
