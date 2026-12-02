@@ -10,11 +10,12 @@
 #include <audioclient.h>
 #include <dsound.h>
 #include <xaudio2.h>
+#include <x3daudio.h>
 #include <stddef.h>
 
 /* Plays or records one second of a tone through one audio API, for scripts/check-audio-tones.py, which records what the sound server
  * got and checks its frequency, length and gaps. The mode is the first argument; a recording mode takes the file to write as the second:
- *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm cap-wasapi cap-wavein cap-dsound
+ *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm x3daudio cap-wasapi cap-wavein cap-dsound
  * The exit code is 0, or the step that failed. */
 
 void *memset(void *target, int value, size_t size)
@@ -196,9 +197,10 @@ static int dsound(BOOL mix)
 }
 
 /* Plays a buffer through one XAudio2 2.9 source voice onto a stereo mastering voice at 48000 Hz, after `setup` has had its say over the
- * voice, then waits for its end and `tail` milliseconds more; `done` may check the voice before it goes. */
+ * voice, then waits for its end and `tail` milliseconds more; `watch` sees the voice every 5 ms while it plays, and once at the end. */
 typedef int (*voice_step)(IXAudio2SourceVoice *source, HMODULE library);
-static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 bytes, voice_step setup, voice_step done, DWORD tail)
+typedef int (*voice_watch)(IXAudio2SourceVoice *source, BOOL ended);
+static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 bytes, voice_step setup, voice_watch watch, DWORD tail)
 {
 	HMODULE library = LoadLibraryW(L"xaudio2_9.dll");
 	HRESULT (WINAPI *create)(IXAudio2 **, UINT32, XAUDIO2_PROCESSOR) = library ? (void *)GetProcAddress(library, "XAudio2Create") : NULL;
@@ -217,10 +219,11 @@ static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 byt
 		IXAudio2SourceVoice_GetState(source, &state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
 		if (!state.BuffersQueued) break;
 		if (spins > 1000) return 84;
+		if (watch) watch(source, FALSE);
 		Sleep(5);
 	}
 	Sleep(tail);
-	if (done && (failed = done(source, library))) return failed;
+	if (watch && (failed = watch(source, TRUE))) return failed;
 	IXAudio2SourceVoice_DestroyVoice(source);
 	IXAudio2MasteringVoice_DestroyVoice(master);
 	IXAudio2_Release(engine);
@@ -290,6 +293,32 @@ static int xaudio2_adpcm(void)
 	fill16(frames, 44100, 1, &wave);
 	adpcm_encode(frames, 44100);
 	return xaudio2_play(&adpcm_format.format, adpcm_blocks, sizeof adpcm_blocks, NULL, NULL, 300);
+}
+
+/* Pans the voice by X3DAudio, for an emitter a metre to the right of a listener facing ahead. */
+static int place_right(IXAudio2SourceVoice *source, HMODULE library)
+{
+	HRESULT (__cdecl *initialize)(UINT32, float, X3DAUDIO_HANDLE) = (void *)GetProcAddress(library, "X3DAudioInitialize");
+	void (__cdecl *calculate)(const X3DAUDIO_HANDLE, const X3DAUDIO_LISTENER *, const X3DAUDIO_EMITTER *, UINT32, X3DAUDIO_DSP_SETTINGS *) =
+		(void *)GetProcAddress(library, "X3DAudioCalculate");
+	X3DAUDIO_HANDLE handle;
+	float matrix[2];
+	const X3DAUDIO_LISTENER listener = {{0, 0, 1}, {0, 1, 0}, {0, 0, 0}, {0, 0, 0}, NULL};
+	X3DAUDIO_EMITTER emitter = {NULL, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}, {0, 0, 0}, 0, 0, 1};
+	emitter.CurveDistanceScaler = emitter.DopplerScaler = 1;
+	X3DAUDIO_DSP_SETTINGS settings = {matrix, NULL, 1, 2};
+	if (!initialize || !calculate || FAILED(initialize(SPEAKER_STEREO, X3DAUDIO_SPEED_OF_SOUND, handle))) return 85;
+	calculate(handle, &listener, &emitter, X3DAUDIO_CALCULATE_MATRIX, &settings);
+	return FAILED(IXAudio2SourceVoice_SetOutputMatrix(source, NULL, 1, 2, matrix, XAUDIO2_COMMIT_NOW)) ? 86 : 0;
+}
+
+/* XAudio2 2.9 with X3DAudio: a mono voice of 1000 Hz a metre to the right of the listener, so on the right speaker alone. */
+static int x3daudio(void)
+{
+	tone wave = tone_of(1000, 44100);
+	fill16(frames, 44100, 1, &wave);
+	const WAVEFORMATEX format = pcm(44100, 1, 16);
+	return xaudio2_play(&format, frames, 44100 * 2, place_right, NULL, 300);
 }
 
 static int playsound(void)
@@ -398,6 +427,7 @@ int raven_entry(void)
 	if (argument(line, L"playsound", &rest)) return playsound();
 	if (argument(line, L"xaudio2", &rest)) return xaudio2();
 	if (argument(line, L"xaudio2-adpcm", &rest)) return xaudio2_adpcm();
+	if (argument(line, L"x3daudio", &rest)) return x3daudio();
 	if (argument(line, L"cap-wasapi", &rest)) return capture_wasapi(rest);
 	if (argument(line, L"cap-wavein", &rest)) return capture_wavein(rest);
 	if (argument(line, L"cap-dsound", &rest)) return capture_dsound(rest);
