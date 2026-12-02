@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 
-SOURCES = ("address", "address_map", "heap", "kernel", "local", "memory", "tables", "unwind")
+SOURCES = ("address", "address_map", "heap", "kernel", "local", "memory", "splay", "tables", "unwind")
 
 
 def main():

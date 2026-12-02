@@ -151,3 +151,75 @@ PVOID NTAPI RtlLookupElementGenericTable(PRTL_GENERIC_TABLE table, PVOID buffer)
 	splay(table, node);
 	return DATA_OF(node);
 }
+
+BOOLEAN NTAPI RtlDeleteElementGenericTable(PRTL_GENERIC_TABLE table, PVOID buffer)
+{
+	RTL_GENERIC_COMPARE_RESULTS order = GenericLessThan;
+	PRTL_SPLAY_LINKS node = find(table, buffer, &order);
+	if (!node || order != GenericEqual)
+		return FALSE;
+	PRTL_SPLAY_LINKS left = node->LeftChild, right = node->RightChild;
+	if (!left || !right) {
+		hang(table, node, left ? left : right);
+	} else {
+		// The next element in order takes the place of the one leaving.
+		PRTL_SPLAY_LINKS next = lowest(right);
+		if (next->Parent != node) {
+			hang(table, next, next->RightChild);
+			next->RightChild = right;
+			right->Parent = next;
+		}
+		hang(table, node, next);
+		next->LeftChild = left;
+		left->Parent = next;
+	}
+	PLIST_ENTRY entry = LIST_OF(node);
+	entry->Blink->Flink = entry->Flink;
+	entry->Flink->Blink = entry->Blink;
+	table->OrderedPointer = &table->InsertOrderList;
+	table->WhichOrderedElement = 0;
+	table->NumberGenericTableElements--;
+	table->FreeRoutine(table, node);
+	return TRUE;
+}
+
+/* The elements in key order: the first after a restart, then the one after the last answered, which has gone to the root. */
+PVOID NTAPI RtlEnumerateGenericTable(PRTL_GENERIC_TABLE table, BOOLEAN restart)
+{
+	if (!table->TableRoot)
+		return NULL;
+	PRTL_SPLAY_LINKS node = restart ? lowest(table->TableRoot) : next_in_order(table->TableRoot);
+	if (!node)
+		return NULL;
+	splay(table, node);
+	return DATA_OF(node);
+}
+
+/* The elements in key order without moving them: the restart key holds the last one answered. */
+PVOID NTAPI RtlEnumerateGenericTableWithoutSplaying(PRTL_GENERIC_TABLE table, PVOID *restart_key)
+{
+	PRTL_SPLAY_LINKS node = *restart_key ? next_in_order(*restart_key) : lowest(table->TableRoot);
+	*restart_key = node;
+	return node ? DATA_OF(node) : NULL;
+}
+
+/* The element at an index of the insertion order, walked to from the one asked for last. */
+PVOID NTAPI RtlGetElementGenericTable(PRTL_GENERIC_TABLE table, ULONG index)
+{
+	if (index >= table->NumberGenericTableElements)
+		return NULL;
+	ULONG at = table->WhichOrderedElement;
+	PLIST_ENTRY entry = table->OrderedPointer;
+	// Position 0 is the list head; element n sits at position n + 1.
+	for (; at < index + 1; ++at)
+		entry = entry->Flink;
+	for (; at > index + 1; --at)
+		entry = entry->Blink;
+	table->OrderedPointer = entry;
+	table->WhichOrderedElement = at;
+	return DATA_OF(NODE_OF_LIST(entry));
+}
+
+ULONG NTAPI RtlNumberGenericTableElements(PRTL_GENERIC_TABLE table) { return table->NumberGenericTableElements; }
+
+BOOLEAN NTAPI RtlIsGenericTableEmpty(PRTL_GENERIC_TABLE table) { return !table->TableRoot; }

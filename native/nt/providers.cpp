@@ -2382,7 +2382,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"RtlInitializeGenericTableAvl", "RtlInsertElementGenericTableAvl", "RtlInsertElementGenericTableFullAvl", "RtlIsGenericTableEmptyAvl",
 		"RtlNumberGenericTableElementsAvl", "RtlLookupElementGenericTableAvl", "RtlLookupElementGenericTableFullAvl", "RtlEnumerateGenericTableAvl",
 		"RtlEnumerateGenericTableWithoutSplayingAvl", "RtlLookupFirstMatchingElementGenericTableAvl", "RtlGetElementGenericTableAvl",
-		"RtlDeleteElementGenericTableAvl"})
+		"RtlDeleteElementGenericTableAvl",
+		// The splay generic tables, which the composition libraries of the Windows App SDK import.
+		"RtlInitializeGenericTable", "RtlInsertElementGenericTable", "RtlLookupElementGenericTable", "RtlDeleteElementGenericTable",
+		"RtlEnumerateGenericTable", "RtlEnumerateGenericTableWithoutSplaying", "RtlGetElementGenericTable", "RtlNumberGenericTableElements",
+		"RtlIsGenericTableEmpty"})
 		if (std::find(nt_names.begin(),nt_names.end(),name)==nt_names.end()) nt_names.push_back(name);
 	std::sort(nt_names.begin(),nt_names.end());
 	// Every Windows system library that a program may import gets a provider; names without a handler stop visibly when called.
