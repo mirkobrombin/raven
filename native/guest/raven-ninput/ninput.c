@@ -271,3 +271,96 @@ EXPORT HRESULT WINAPI RemovePointerInteractionContext(HINTERACTIONCONTEXT handle
 	return done(self, E_INVALIDARG);
 }
 
+static void emit(struct context *self, INTERACTION_ID id, INTERACTION_FLAGS flags, float x, float y,
+	const INTERACTION_ARGUMENTS_MANIPULATION *manipulation, UINT32 taps)
+{
+	INTERACTION_CONTEXT_OUTPUT output;
+	memset(&output, 0, sizeof output);
+	output.interactionId = id;
+	output.interactionFlags = flags;
+	output.inputType = self->type;
+	output.x = x;
+	output.y = y;
+	if (manipulation)
+		output.arguments.manipulation = *manipulation;
+	else if (id == INTERACTION_ID_TAP)
+		output.arguments.tap.count = taps;
+	if (self->callback) {
+		self->callback(self->data, &output);
+	} else if (self->callback2) {
+		INTERACTION_CONTEXT_OUTPUT2 output2;
+		memset(&output2, 0, sizeof output2);
+		output2.interactionId = id;
+		output2.interactionFlags = flags;
+		output2.inputType = self->type;
+		output2.contactCount = output2.currentContactCount = 1;
+		output2.x = x;
+		output2.y = y;
+		memcpy(&output2.arguments, &output.arguments, sizeof output2.arguments);
+		self->callback2(self->data, &output2);
+	}
+}
+
+/* A manipulation by what the pointer moved since it was last seen and since it went down, on the axes configured. */
+static void manipulate(struct context *self, INTERACTION_FLAGS flags, float x, float y)
+{
+	const UINT32 enabled = self->enabled[INTERACTION_ID_MANIPULATION];
+	const float along_x = (enabled & INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X) ? 1.0f : 0.0f;
+	const float along_y = (enabled & INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y) ? 1.0f : 0.0f;
+	INTERACTION_ARGUMENTS_MANIPULATION manipulation;
+	memset(&manipulation, 0, sizeof manipulation);
+	manipulation.delta.translationX = (x - self->last_x) * along_x;
+	manipulation.delta.translationY = (y - self->last_y) * along_y;
+	manipulation.delta.scale = manipulation.cumulative.scale = 1.0f;
+	manipulation.cumulative.translationX = (x - self->down_x) * along_x;
+	manipulation.cumulative.translationY = (y - self->down_y) * along_y;
+	manipulation.railsState = MANIPULATION_RAILS_STATE_FREE;
+	emit(self, INTERACTION_ID_MANIPULATION, flags, x, y, &manipulation, 0);
+}
+
+/* The press ends: a manipulation under way is ended (or cancelled) where the pointer was last seen. */
+static void finish(struct context *self, INTERACTION_FLAGS flags)
+{
+	if (self->manipulating)
+		manipulate(self, flags, self->last_x, self->last_y);
+	self->pressed = self->manipulating = FALSE;
+}
+
+static BOOL looked_at(struct context *self, UINT32 pointer)
+{
+	if (!self->filter)
+		return TRUE;
+	for (UINT32 index = 0; index < self->added_count; index++)
+		if (self->added[index] == pointer)
+			return TRUE;
+	return FALSE;
+}
+
+static BOOL close_to(POINT a, POINT b, int across, int down)
+{
+	return a.x - b.x <= across && b.x - a.x <= across && a.y - b.y <= down && b.y - a.y <= down;
+}
+
+/* A tap of the first button, counted as the second of a double tap when those are asked for and it follows the last one in time and
+ * place; a secondary tap of the second. */
+static void tap(struct context *self, float x, float y)
+{
+	if (self->button == 2) {
+		if (self->enabled[INTERACTION_ID_SECONDARY_TAP] & INTERACTION_CONFIGURATION_FLAG_SECONDARY_TAP)
+			emit(self, INTERACTION_ID_SECONDARY_TAP, INTERACTION_FLAG_NONE, x, y, NULL, 0);
+		return;
+	}
+	const UINT32 enabled = self->enabled[INTERACTION_ID_TAP];
+	if (!(enabled & INTERACTION_CONFIGURATION_FLAG_TAP))
+		return;
+	const DWORD now = GetTickCount();
+	UINT32 count = 1;
+	if ((enabled & INTERACTION_CONFIGURATION_FLAG_TAP_DOUBLE) && self->taps == 1 && now - self->tap_time <= GetDoubleClickTime() &&
+		close_to(self->last, self->tap_at, GetSystemMetrics(SM_CXDOUBLECLK) / 2, GetSystemMetrics(SM_CYDOUBLECLK) / 2))
+		count = 2;
+	self->taps = count == 2 ? 0 : 1;
+	self->tap_time = now;
+	self->tap_at = self->last;
+	emit(self, INTERACTION_ID_TAP, INTERACTION_FLAG_NONE, x, y, NULL, count);
+}
+
