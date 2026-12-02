@@ -1,6 +1,5 @@
 #include "windows.h"
 #include <unistd.h>
-#include "nt/system_exports.h"
 #include "nt/child_process.h"
 #include "nt/text.h"
 
@@ -1511,16 +1510,6 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	};
 	registry.add("EnumDisplaySettingsA", 3, [=](ApiCall &call) { display_mode_ansi(call); });
 	registry.add("EnumDisplaySettingsExA", 4, [=](ApiCall &call) { display_mode_ansi(call); });
-	// There is no kernel graphics subsystem behind the host's display: the adapter thunks report that the request is not supported, and
-	// programs that probe them (to size video memory, for instance) fall back to what the graphics API reports.
-	for (const auto *thunk : {"D3DKMTOpenAdapterFromLuid", "D3DKMTOpenAdapterFromGdiDisplayName", "D3DKMTOpenAdapterFromHdc", "D3DKMTCloseAdapter",
-			"D3DKMTQueryAdapterInfo", "D3DKMTQueryVideoMemoryInfo", "D3DKMTEnumAdapters", "D3DKMTEnumAdapters2", "D3DKMTGetDeviceState",
-			"D3DKMTCreateDevice", "D3DKMTDestroyDevice", "D3DKMTWaitForVerticalBlankEvent", "D3DKMTCheckVidPnExclusiveOwnership"})
-		registry.add(thunk, 1, [](ApiCall &call) { call.ret(0xC00000BBU); });
-	// The same answer for every other thunk the library exports: each takes one pointer to its parameter structure.
-	for (const auto name : system_export_names("gdi32.dll"))
-		if (name.starts_with("D3DKMT") && !registry.has(name))
-			registry.add(name, 1, [](ApiCall &call) { call.ret(0xC00000BBU); });
 	// One adapter, and one monitor on it, for programs that ask which display they are on.
 	const auto display_device = [](ApiCall &call, bool wide) {
 		const size_t size = wide ? 840 : 424;

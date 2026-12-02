@@ -276,7 +276,8 @@ const std::map<std::string_view, uint32_t> &desktop_arguments()
 	for (const auto module : {"user32.dll", "gdi32.dll"})
 		for (const auto &item : host_exports(module))
 			counts.emplace(item.name, item.words);
-	// The display driver thunks each take one pointer to their parameter structure.
+	// The display driver thunks each take one pointer to their parameter structure, except the one that shares objects.
+	counts.emplace("D3DKMTShareObjects", 5);
 	for (const auto name : system_export_names("gdi32.dll"))
 		if (name.starts_with("D3DKMT"))
 			counts.emplace(name, 1);
@@ -288,12 +289,6 @@ const std::map<std::string_view, uint32_t> &desktop_arguments()
 // Services of libraries Raven does not implement yet fail visibly instead of reporting success.
 bool unsupported_library(NativeProcess &process, NativeEnvironment &environment, std::string_view name)
 {
-	// There is no kernel graphics subsystem behind the host's display: the thunks report that the request is not supported (STATUS_NOT_SUPPORTED).
-	if (name.starts_with("D3DKMT")) {
-		process.api_arguments(0);
-		process.return_api(0xC00000BBU);
-		return true;
-	}
 	const bool known = name == "PlaySoundW" || name == "ShellAboutW" || name == "InitCommonControlsEx";
 	if (!known)
 		return false;
@@ -1523,6 +1518,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return windows.post_message(window, message, wparam, lparam);
 	};
 	register_alpc_api(shared_api, kernel);
+	register_d3dkmt_api(shared_api, kernel);
 #ifdef RAVEN_OPENSSL
 	register_wininet_api(shared_api, kernel);
 #endif
