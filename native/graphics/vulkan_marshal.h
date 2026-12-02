@@ -102,6 +102,10 @@ public:
 
 	// vkAllocateMemory: kept beside the memory bookkeeping, with a create info that may carry a pNext chain.
 	uint64_t allocate_memory(const std::vector<uint64_t> &arguments);
+	// The host's drivers share memory as opaque file descriptors where Windows ones share it as opaque NT and global handles: the
+	// handle types a guest names become the descriptor type, and the descriptor type the host reports becomes both Windows ones.
+	static uint32_t host_memory_handle_types(uint32_t guest);
+	static uint32_t guest_memory_handle_types(uint32_t host);
 	// The hand-written object kind that stands for a handle type, when there is one.
 	static std::optional<VulkanBridge::Kind> kind_of(H type);
 

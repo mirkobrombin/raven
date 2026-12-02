@@ -31,6 +31,20 @@ static const GeneratedCommand *generated_command(std::string_view name)
 	return found != std::end(generated_commands) && name == found->name ? found : nullptr;
 }
 
+constexpr uint32_t windows_memory_handles = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
+
+uint32_t Marshal::host_memory_handle_types(uint32_t guest)
+{
+	return (guest & ~(windows_memory_handles | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)) |
+		(guest & windows_memory_handles ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT : 0);
+}
+
+uint32_t Marshal::guest_memory_handle_types(uint32_t host)
+{
+	return (host & ~(windows_memory_handles | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)) |
+		(host & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ? windows_memory_handles : 0);
+}
+
 uint64_t Marshal::allocate_memory(const std::vector<uint64_t> &a)
 {
 	context(H::VkDevice, a[0]);
