@@ -1,6 +1,6 @@
 /* The partner a Direct3D 11 device gives the DirectComposition WinUI ships, by the private interface 26c5dc23-e49c-4b0a-8f79-e7b1ac804d32:
-   every interface of the device answers it, the partner's first method of its own succeeds, the partner leads back to the device, and
-   the device's public interfaces still answer. Returns 0, or the number of the check that failed. */
+   every interface of the device answers it, the partner's first method of its own succeeds, the partner leads back to the device, the
+   device's public interfaces still answer, and the methods DirectComposition calls around its drawing into a texture of the device return. Returns 0, or the number of the check that failed. */
 #define INITGUID
 #define CINTERFACE
 #define COBJMACROS
@@ -15,6 +15,10 @@ typedef struct {
 	ULONG (STDMETHODCALLTYPE *AddRef)(partner *);
 	ULONG (STDMETHODCALLTYPE *Release)(partner *);
 	HRESULT (STDMETHODCALLTYPE *first)(partner *);
+	void *unused[2];
+	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, const RECT *);
+	void (STDMETHODCALLTYPE *after_drawing)(partner *, ID3D11Resource *);
+	void (STDMETHODCALLTYPE *made)(partner *, ID3D11Resource *);
 } partner_vtbl;
 struct partner {
 	const partner_vtbl *lpVtbl;
@@ -46,10 +50,29 @@ int raven_entry(void)
 	if (FAILED(from_dxgi->lpVtbl->QueryInterface(from_dxgi, &IID_ID3D11Device1, (void **)&device1)))
 		return 6;
 	ID3D11Device1_Release(device1);
+	D3D11_TEXTURE2D_DESC desc = {16, 16, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+		D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+	ID3D11Texture2D *texture = NULL;
+	const RECT area = {0, 1, 8, 9};
+	HMODULE owner = NULL, each = NULL;
+	const DWORD by_address = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+	if (!GetModuleHandleExW(by_address, (LPCWSTR)from_device->lpVtbl->first, &owner))
+		return 8;
+	void *const methods[3] = {from_device->lpVtbl->before_drawing, from_device->lpVtbl->after_drawing, from_device->lpVtbl->made};
+	for (int index = 0; index < 3; ++index)
+		if (!GetModuleHandleExW(by_address, (LPCWSTR)methods[index], &each) || each != owner ||
+			methods[index] == (void *)from_device->lpVtbl->first || methods[index] == methods[(index + 1) % 3])
+			return 9;
+	if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture)))
+		return 10;
+	from_device->lpVtbl->made(from_device, (ID3D11Resource *)texture);
+	from_device->lpVtbl->before_drawing(from_device, (ID3D11Resource *)texture, &area);
+	from_device->lpVtbl->after_drawing(from_device, (ID3D11Resource *)texture);
+	ID3D11Texture2D_Release(texture);
 	IUnknown_Release(back);
 	IUnknown_Release(identity);
 	from_dxgi->lpVtbl->Release(from_dxgi);
 	from_device->lpVtbl->Release(from_device);
 	IDXGIDevice_Release(dxgi);
-	return ID3D11Device_Release(device) == 0 ? 0 : 7;
+	return ID3D11Device_Release(device) == 0 ? 0 : 11;
 }
