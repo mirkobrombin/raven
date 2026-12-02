@@ -550,6 +550,59 @@ static void ensure_system(void)
 	InitOnceExecuteOnce(&system_once, build_system, NULL, NULL);
 }
 
+/* The families of the typographic model: every weight and width of a design in one family, named as the fonts name their design, or by
+   their weight-stretch-style family when they name none. The names programs ask for answer here too, as the family of the design the
+   font they stand for belongs to. */
+static FamilyEntry *typographic_families;
+static UINT32 typographic_count;
+static INIT_ONCE typographic_once = INIT_ONCE_STATIC_INIT;
+
+static const WCHAR *design_of(const FontEntry *entry)
+{
+	return entry->typographic && entry->typographic[0] ? entry->typographic : entry->family;
+}
+
+static BOOL CALLBACK build_typographic(PINIT_ONCE once, PVOID parameter, PVOID *context)
+{
+	UINT32 index;
+	ensure_system();
+	for (index = 0; index < font_count; ++index) {
+		const WCHAR *name = design_of(&font_entries[index]);
+		FamilyEntry *family;
+		if (!name || !name[0])
+			continue;
+		if (!(family = list_find(typographic_families, typographic_count, name)))
+			family = list_add(&typographic_families, &typographic_count, name);
+		if (family)
+			family_add(family, &font_entries[index]);
+	}
+	list_sort(typographic_families, typographic_count);
+	for (index = 0; index < sizeof(aliases) / sizeof(aliases[0]); ++index) {
+		FamilyEntry *target = alias_target(aliases[index][1]), *design, *alias;
+		UINT32 entry;
+		if (!target || !target->count || list_find(typographic_families, typographic_count, aliases[index][0]))
+			continue;
+		/* Adding a family can move the list, so the design is looked up again afterwards. */
+		if (!(alias = list_add(&typographic_families, &typographic_count, aliases[index][0])))
+			continue;
+		design = list_find(typographic_families, typographic_count, design_of(target->entries[0]));
+		for (entry = 0; design && entry < design->count; ++entry)
+			family_add(alias, design->entries[entry]);
+	}
+	return TRUE;
+}
+
+static void ensure_typographic(void)
+{
+	InitOnceExecuteOnce(&typographic_once, build_typographic, NULL, NULL);
+}
+
+/* Whether a family is one of the typographic model, whose fonts are named by their typographic face names. */
+static BOOL typographic_family(const FamilyEntry *family)
+{
+	return typographic_families && family >= typographic_families && family < typographic_families + typographic_count;
+}
+
 /* ---- font files: the bytes of one file, which every face opened from it shares ---- */
 /* A file is kept once while a face uses it. It is found again by its path, by the font file object it was read through, or by its
    bytes: a program's loader can serve one file under several keys (Chromium's font proxy gives each family its own). The host keeps one
