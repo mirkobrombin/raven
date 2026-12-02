@@ -61,7 +61,6 @@
 DEFINE_GUID(CLSID_RavenMMDeviceEnumerator, 0xbcde0395, 0xe52f, 0x467c, 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e);
 DEFINE_GUID(SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 DEFINE_GUID(SUBTYPE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
-DEFINE_GUID(ENDPOINT_GUID, 0x52415645, 0x4e00, 0x4155, 0x44, 0x49, 0x4f, 0x00, 0x00, 0x00, 0x00, 0x01);
 
 static const WCHAR render_id[] = L"{0.0.0.00000000}.{52415645-4e00-4155-4449-4f0000000001}";
 
@@ -156,7 +155,16 @@ static UINT32 format_size(const WAVEFORMATEX *format)
 static float session_level = 1.0f, endpoint_level = 1.0f;
 static BOOL session_muted, endpoint_muted;
 
-/* ---- Property store of the output device. ---- */
+/* ---- The devices, each with its property store. ---- */
+
+struct device {
+	IMMDevice device;
+	IMMEndpoint endpoint;
+	IPropertyStore store;
+	EDataFlow flow;
+	const WCHAR *id, *name, *description;
+	EndpointFormFactor form;
+};
 
 static const PROPERTYKEY *const device_keys[] = {&PKEY_Device_FriendlyName, &PKEY_Device_DeviceDesc, &PKEY_DeviceInterface_FriendlyName,
 	&PKEY_AudioEndpoint_FormFactor, &PKEY_AudioEndpoint_PhysicalSpeakers, &PKEY_AudioEndpoint_GUID, &PKEY_AudioEngine_DeviceFormat};
@@ -201,18 +209,19 @@ static HRESULT WINAPI store_key(IPropertyStore *iface, DWORD index, PROPERTYKEY 
 
 static HRESULT WINAPI store_value(IPropertyStore *iface, REFPROPERTYKEY key, PROPVARIANT *value)
 {
+	const struct device *device = OWNER(struct device, store, iface);
 	if (!key || !value)
 		return E_POINTER;
 	memset(value, 0, sizeof(*value));
 	const WCHAR *text = NULL;
 	if (same_key(key, &PKEY_Device_FriendlyName))
-		text = L"Speakers (Raven)";
+		text = device->name;
 	else if (same_key(key, &PKEY_Device_DeviceDesc))
-		text = L"Speakers";
+		text = device->description;
 	else if (same_key(key, &PKEY_DeviceInterface_FriendlyName))
 		text = L"Raven";
 	else if (same_key(key, &PKEY_AudioEndpoint_GUID))
-		text = render_id + 17;
+		text = device->id + 17;
 	if (text) {
 		value->vt = VT_LPWSTR;
 		value->pwszVal = task_text(text);
@@ -220,8 +229,8 @@ static HRESULT WINAPI store_value(IPropertyStore *iface, REFPROPERTYKEY key, PRO
 	}
 	if (same_key(key, &PKEY_AudioEndpoint_FormFactor)) {
 		value->vt = VT_UI4;
-		value->ulVal = Speakers;
-	} else if (same_key(key, &PKEY_AudioEndpoint_PhysicalSpeakers)) {
+		value->ulVal = device->form;
+	} else if (same_key(key, &PKEY_AudioEndpoint_PhysicalSpeakers) && device->flow == eRender) {
 		value->vt = VT_UI4;
 		value->ulVal = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
 	} else if (same_key(key, &PKEY_AudioEngine_DeviceFormat)) {
@@ -239,9 +248,8 @@ static HRESULT WINAPI store_value(IPropertyStore *iface, REFPROPERTYKEY key, PRO
 static HRESULT WINAPI store_set(IPropertyStore *iface, REFPROPERTYKEY key, REFPROPVARIANT value) { return STG_E_ACCESSDENIED; }
 static HRESULT WINAPI store_commit(IPropertyStore *iface) { return STG_E_ACCESSDENIED; }
 
-static IPropertyStoreVtbl store_table = {store_query, (void *)static_reference, (void *)static_release, store_count, store_key, store_value,
+static const IPropertyStoreVtbl store_table = {store_query, (void *)static_reference, (void *)static_release, store_count, store_key, store_value,
 	store_set, store_commit};
-static IPropertyStore device_store = {&store_table};
 
 /* ---- The session every stream of the process plays in, and its volume. ---- */
 
@@ -1282,9 +1290,8 @@ static HRESULT new_stream(void **out)
 
 /* ---- The output device. ---- */
 
-static HRESULT WINAPI endpoint_flow_query(IMMEndpoint *iface, REFIID iid, void **out);
-
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out);
+static HRESULT WINAPI endpoint_flow_query(IMMEndpoint *iface, REFIID iid, void **out);
 
 static HRESULT WINAPI device_activate(IMMDevice *iface, REFIID iid, DWORD context, PROPVARIANT *parameters, void **out)
 {
@@ -1308,11 +1315,11 @@ static HRESULT WINAPI device_properties(IMMDevice *iface, DWORD access, IPropert
 {
 	if (!out)
 		return E_POINTER;
-	*out = &device_store;
+	*out = &OWNER(struct device, device, iface)->store;
 	return S_OK;
 }
 
-static HRESULT WINAPI device_id(IMMDevice *iface, LPWSTR *id) { return text_out(render_id, id); }
+static HRESULT WINAPI device_id(IMMDevice *iface, LPWSTR *id) { return text_out(OWNER(struct device, device, iface)->id, id); }
 
 static HRESULT WINAPI device_state(IMMDevice *iface, DWORD *state)
 {
@@ -1322,32 +1329,31 @@ static HRESULT WINAPI device_state(IMMDevice *iface, DWORD *state)
 	return S_OK;
 }
 
-static IMMDeviceVtbl device_table = {device_query, (void *)static_reference, (void *)static_release, device_activate, device_properties,
-	device_id, device_state};
+static const IMMDeviceVtbl device_table = {device_query, (void *)static_reference, (void *)static_release, device_activate,
+	device_properties, device_id, device_state};
 
 static HRESULT WINAPI endpoint_flow(IMMEndpoint *iface, EDataFlow *flow)
 {
 	if (!flow)
 		return E_POINTER;
-	*flow = eRender;
+	*flow = OWNER(struct device, endpoint, iface)->flow;
 	return S_OK;
 }
 
-static IMMEndpointVtbl endpoint_flow_table = {endpoint_flow_query, (void *)static_reference, (void *)static_release, endpoint_flow};
+static const IMMEndpointVtbl endpoint_flow_table = {endpoint_flow_query, (void *)static_reference, (void *)static_release, endpoint_flow};
 
-static struct {
-	IMMDevice device;
-	IMMEndpoint endpoint;
-} speakers = {{&device_table}, {&endpoint_flow_table}};
+static struct device speakers = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
+	{(IPropertyStoreVtbl *)&store_table}, eRender, render_id, L"Speakers (Raven)", L"Speakers", Speakers};
 
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out)
 {
+	struct device *self = OWNER(struct device, device, iface);
 	if (!out)
 		return E_POINTER;
 	if (same(iid, &IID_IUnknown) || same(iid, &IID_IMMDevice))
-		*out = &speakers.device;
+		*out = &self->device;
 	else if (same(iid, &IID_IMMEndpoint))
-		*out = &speakers.endpoint;
+		*out = &self->endpoint;
 	else {
 		*out = NULL;
 		return E_NOINTERFACE;
@@ -1357,14 +1363,15 @@ static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out)
 
 static HRESULT WINAPI endpoint_flow_query(IMMEndpoint *iface, REFIID iid, void **out)
 {
-	return device_query(&speakers.device, iid, out);
+	return device_query(&OWNER(struct device, endpoint, iface)->device, iid, out);
 }
 
 /* ---- The list of output devices, the default one alone, or of input devices, none. ---- */
 
 struct list {
 	IMMDeviceCollection iface;
-	BOOL holds_speakers;
+	UINT count;
+	struct device *items[2];
 };
 
 static HRESULT WINAPI list_query(IMMDeviceCollection *iface, REFIID iid, void **out)
@@ -1383,23 +1390,24 @@ static HRESULT WINAPI list_count(IMMDeviceCollection *iface, UINT *count)
 {
 	if (!count)
 		return E_POINTER;
-	*count = OWNER(struct list, iface, iface)->holds_speakers ? 1 : 0;
+	*count = OWNER(struct list, iface, iface)->count;
 	return S_OK;
 }
 
 static HRESULT WINAPI list_item(IMMDeviceCollection *iface, UINT index, IMMDevice **device)
 {
+	const struct list *self = OWNER(struct list, iface, iface);
 	if (!device)
 		return E_POINTER;
 	*device = NULL;
-	if (index || !OWNER(struct list, iface, iface)->holds_speakers)
+	if (index >= self->count)
 		return E_INVALIDARG;
-	*device = &speakers.device;
+	*device = &self->items[index]->device;
 	return S_OK;
 }
 
-static IMMDeviceCollectionVtbl list_table = {list_query, (void *)static_reference, (void *)static_release, list_count, list_item};
-static struct list outputs = {{&list_table}, TRUE}, nothing = {{&list_table}, FALSE};
+static const IMMDeviceCollectionVtbl list_table = {list_query, (void *)static_reference, (void *)static_release, list_count, list_item};
+static struct list outputs = {{(IMMDeviceCollectionVtbl *)&list_table}, 1, {&speakers}}, nothing = {{(IMMDeviceCollectionVtbl *)&list_table}};
 
 /* ---- The enumerator. ---- */
 
@@ -1443,12 +1451,8 @@ static HRESULT WINAPI enumerator_device(IMMDeviceEnumerator *iface, LPCWSTR id, 
 	if (!id || !out)
 		return E_POINTER;
 	*out = NULL;
-	for (UINT32 index = 0;; ++index) {
-		if (id[index] != render_id[index])
-			return E_NOT_FOUND;
-		if (!id[index])
-			break;
-	}
+	if (lstrcmpW(id, render_id))
+		return E_NOT_FOUND;
 	*out = &speakers.device;
 	return S_OK;
 }
