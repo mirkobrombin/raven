@@ -14,6 +14,7 @@ namespace raven {
 class SectionObject : public KernelObject {
 public:
 	std::u16string_view type_name() const override { return u"Section"; }
+	std::u16string_view object_name() const override { return name; }
 	~SectionObject() override
 	{
 		if (descriptor < 0)

@@ -146,7 +146,7 @@ int open_named_section(const std::u16string &name, uint64_t size, bool create, b
 {
 	existed = false;
 	const auto directory = section_directory();
-	path = (directory / hex_text(name_hash(upper_utf8(name)))).string();
+	path = (directory / hex_text(name_hash(upper_utf8(object_manager_name(name))))).string();
 	// RAVEN_TRACE_NAMED shows the sections as it shows the other named objects (SharedFile::open).
 	static const bool traced = std::getenv("RAVEN_TRACE_NAMED") != nullptr;
 	struct Trace {
@@ -429,7 +429,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 					call.fail(error);
 					return;
 				}
-				mapping->name = name;
+				mapping->name = object_manager_name(name);
 				if (existed) {
 					struct stat metadata{};
 					::fstat(mapping->descriptor, &metadata);
@@ -456,7 +456,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		auto mapping = std::make_shared<SectionObject>();
-		mapping->name = call.wide(call[2], 260);
+		mapping->name = object_manager_name(call.wide(call[2], 260));
 		bool existed = false;
 		uint32_t error = 0;
 		mapping->descriptor = open_named_section(mapping->name, 0, false, existed, mapping->backing, error);
