@@ -65,16 +65,74 @@ static HRESULT STDMETHODCALLTYPE dcomp_target_SetRoot(void *iface, void *visual)
 	return target_put_Root(iface, winrt_face(root));
 }
 
-STUB1(dcomp_visual, SetOffsetX)
-STUB1(dcomp_visual, SetOffsetY)
-STUB3(dcomp_visual, AddVisual)
-STUB1(dcomp_visual, RemoveVisual)
-STUB0(dcomp_visual, RemoveAllVisuals)
-STUB1(dcomp_visual, SetBorderMode)
-STUB1(dcomp_visual, SetCompositeMode)
-STUB1(dcomp_visual, SetBackFaceVisibility)
-STUB1(dcomp_visual, SetBitmapInterpolationMode)
-STUB1(dcomp_visual, SetOpacityMode)
+static HRESULT STDMETHODCALLTYPE dcomp_visual_SetOffsetX(void *iface, float value)
+{
+	EnterCriticalSection(&lock);
+	visual_of(iface)->offset.X = value;
+	LeaveCriticalSection(&lock);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_visual_SetOffsetY(void *iface, float value)
+{
+	EnterCriticalSection(&lock);
+	visual_of(iface)->offset.Y = value;
+	LeaveCriticalSection(&lock);
+	return S_OK;
+}
+
+/* A child goes above or below a sibling, or with none above or below every other. */
+static HRESULT STDMETHODCALLTYPE dcomp_visual_AddVisual(void *iface, void *visual, BOOL above, void *reference)
+{
+	struct collection *children = visual_of(iface)->children;
+	struct visual *child = dcomp_visual(visual), *sibling = dcomp_visual(reference);
+	UINT at;
+	if (!child || (reference && !sibling))
+		return E_INVALIDARG;
+	if (!sibling)
+		at = above ? children->count : 0;
+	else if ((at = collection_find(children, winrt_face(sibling))) == UINT_MAX)
+		return E_INVALIDARG;
+	else if (above)
+		++at;
+	return collection_insert(children, winrt_face(child), at);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_visual_RemoveVisual(void *iface, void *visual)
+{
+	struct visual *child = dcomp_visual(visual);
+	return child ? collection_Remove(&visual_of(iface)->children->node.faces[0], winrt_face(child)) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_visual_RemoveAllVisuals(void *iface)
+{
+	return collection_RemoveAll(&visual_of(iface)->children->node.faces[0]);
+}
+
+/* The modes have Windows.UI.Composition's values less one, whose first value is Inherit; backface visibility's Inherit is -1. */
+#define DCOMP_MODE(name, field, last) \
+	static HRESULT STDMETHODCALLTYPE dcomp_visual_##name(void *iface, int mode) \
+	{ \
+		if (mode < -1 || mode > (last)) \
+			return E_INVALIDARG; \
+		visual_of(iface)->field = mode + 1; \
+		return S_OK; \
+	}
+DCOMP_MODE(SetBorderMode, border, 1)
+DCOMP_MODE(SetCompositeMode, composite, 2)
+DCOMP_MODE(SetBackFaceVisibility, backface, 1)
+
+/* How bitmaps are sampled and how opacity applies to a subtree do not change what is drawn here. */
+static HRESULT STDMETHODCALLTYPE dcomp_visual_SetBitmapInterpolationMode(void *iface, int mode)
+{
+	return mode < -1 || mode > 1 ? E_INVALIDARG : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_visual_SetOpacityMode(void *iface, int mode)
+{
+	return mode < -1 || mode > 1 ? E_INVALIDARG : S_OK;
+}
+
 STUB1(dcomp_visual, SetOffsetXAnimation)
 STUB1(dcomp_visual, SetOffsetYAnimation)
 STUB1(dcomp_visual, SetTransformObject)

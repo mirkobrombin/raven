@@ -114,8 +114,8 @@ STUB1(dcomp_device, CreateEffectGroup)
 STUB1(dcomp_device, CreateRectangleClip)
 STUB1(dcomp_device, CreateAnimation)
 
-STUB3(dcomp_device, CreateTargetForHwnd)
-STUB1(dcomp_device, CreateVisual)
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateTargetForHwnd(void *iface, HWND window, BOOL topmost, void **out);
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateVisual(void *iface, void **out);
 
 /* The methods both devices share, from Commit on, then those of the desktop device. */
 static void build_device_tables(void)

@@ -2244,6 +2244,7 @@ __declspec(dllexport) HRESULT WINAPI DCompositionBoostCompositorClock(BOOL enabl
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return live ? S_FALSE : S_OK; }
 
 #include "device.c"
+#include "visual.c"
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 {
@@ -2253,6 +2254,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 		InitializeCriticalSection(&onto_lock);
 		build_tables();
 		build_device_tables();
+		build_visual_tables();
 	}
 	return TRUE;
 }
