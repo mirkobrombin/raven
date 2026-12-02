@@ -1402,5 +1402,6 @@ __asm__(".section .drectve\n\t.ascii \""
 	SAME(strcpy_s) SAME(strncat_s) SAME(strncpy_s) SAME(terminate) SAME(tolower) SAME(towlower) SAME(wcscat_s) SAME(wcscpy_s)
 	SAME(wcsncat_s) SAME(wcsncpy_s) SAME(wcstoul) SAME(wmemcpy_s)
 	SAME(__stdio_common_vsprintf) SAME(_fpclass) SAME(_get_osfhandle) SAME(isalnum) SAME(isalpha) SAME(isdigit) SAME(isprint) SAME(toupper)
+	SAME(iswalnum) SAME(iswdigit) SAME(qsort_s) SAME(towupper)
 	"\"\n\t.text");
 #undef SAME
