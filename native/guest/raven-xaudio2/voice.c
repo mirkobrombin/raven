@@ -82,3 +82,91 @@ static BOOL sends_to(const voice *from, const voice *to)
 			return TRUE;
 	return FALSE;
 }
+
+/* The sends a voice is given: each to a submix voice of a later stage or to the mastering voice, all of one rate; none given means the
+ * mastering voice, and an empty list means none. */
+HRESULT voice_set_outputs(voice *self, const XAUDIO2_VOICE_SENDS *sends)
+{
+	engine *owner = self->engine;
+	XAUDIO2_SEND_DESCRIPTOR master = {0, &owner->mastering->iface.voice};
+	const XAUDIO2_VOICE_SENDS fallback = {1, &master};
+	if (self->kind == MASTERING_VOICE)
+		return sends && sends->SendCount ? XAUDIO2_E_INVALID_CALL : S_OK;
+	if (!sends)
+		sends = &fallback;
+	if (sends->SendCount && !sends->pSends)
+		return E_INVALIDARG;
+	for (UINT32 index = 0; index < sends->SendCount; ++index) {
+		const voice *target = sends->pSends[index].pOutputVoice ? voice_from(sends->pSends[index].pOutputVoice) : NULL;
+		if (!target || target == self || target->kind == SOURCE_VOICE || (self->kind == SUBMIX_VOICE && target->kind == SUBMIX_VOICE &&
+			target->stage <= self->stage) || target->rate != voice_from(sends->pSends[0].pOutputVoice)->rate)
+			return XAUDIO2_E_INVALID_CALL;
+	}
+	send *made = NULL;
+	if (sends->SendCount && !(made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sends->SendCount * sizeof *made)))
+		return E_OUTOFMEMORY;
+	for (UINT32 index = 0; index < sends->SendCount; ++index) {
+		voice *target = voice_from(sends->pSends[index].pOutputVoice);
+		made[index].target = target;
+		made[index].matrix = HeapAlloc(GetProcessHeap(), 0, self->channels * target->channels * sizeof(float));
+		if (!made[index].matrix) {
+			while (index--)
+				HeapFree(GetProcessHeap(), 0, made[index].matrix);
+			HeapFree(GetProcessHeap(), 0, made);
+			return E_OUTOFMEMORY;
+		}
+		default_matrix(self, target, made[index].matrix);
+	}
+	for (UINT32 index = 0; index < self->sends; ++index)
+		HeapFree(GetProcessHeap(), 0, self->outputs[index].matrix);
+	HeapFree(GetProcessHeap(), 0, self->outputs);
+	self->outputs = made;
+	self->sends = sends->SendCount;
+	return S_OK;
+}
+
+static send *send_for(voice *self, IXAudio2Voice *target)
+{
+	if (!target)
+		return self->sends == 1 ? self->outputs : NULL;
+	for (UINT32 index = 0; index < self->sends; ++index)
+		if (&self->outputs[index].target->iface.voice == target)
+			return self->outputs + index;
+	return NULL;
+}
+
+#define SELF voice *self = voice_from(iface); engine *owner = self->engine
+#define LOCKED(statement) do { EnterCriticalSection(&owner->lock); statement; LeaveCriticalSection(&owner->lock); } while (0)
+
+static void WINAPI voice_details(IXAudio2Voice *iface, XAUDIO2_VOICE_DETAILS *out)
+{
+	voice *self = voice_from(iface);
+	out->CreationFlags = self->flags;
+	out->ActiveFlags = self->flags;
+	out->InputChannels = self->channels;
+	out->InputSampleRate = self->rate;
+}
+
+static HRESULT WINAPI voice_outputs(IXAudio2Voice *iface, const XAUDIO2_VOICE_SENDS *sends)
+{
+	SELF;
+	HRESULT result;
+	LOCKED(result = voice_set_outputs(self, sends));
+	return result;
+}
+
+static HRESULT WINAPI voice_effects(IXAudio2Voice *iface, const XAUDIO2_EFFECT_CHAIN *chain)
+{
+	return chain && chain->EffectCount ? E_NOTIMPL : S_OK;
+}
+
+static HRESULT WINAPI voice_enable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return E_INVALIDARG; }
+static HRESULT WINAPI voice_disable(IXAudio2Voice *iface, UINT32 index, UINT32 operation_set) { return E_INVALIDARG; }
+static void WINAPI voice_effect_state(IXAudio2Voice *iface, UINT32 index, BOOL *enabled) { if (enabled) *enabled = FALSE; }
+
+static HRESULT WINAPI voice_set_effect(IXAudio2Voice *iface, UINT32 index, const void *parameters, UINT32 size, UINT32 operation_set)
+{
+	return E_INVALIDARG;
+}
+
+static HRESULT WINAPI voice_get_effect(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size) { return E_INVALIDARG; }
