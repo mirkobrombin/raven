@@ -671,6 +671,16 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		call.store<uint32_t>(call[1], window->display_affinity);
 		call.ret(1);
 	});
+	// GetWindowBand(window, band): the band of the z-order a window is in. Every window a program creates is in the band of the desktop's
+	// ordinary windows, ZBID_DESKTOP.
+	registry.add("GetWindowBand", 2, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0]) || !call[1]) {
+			call.fail(std::as_const(objects).window(call[0]) ? 87 : 1400);
+			return;
+		}
+		call.store<uint32_t>(call[1], 1);
+		call.ret(1);
+	});
 	// Windows here are never snapped into an arrangement.
 	registry.add("IsWindowArranged", 1, [](ApiCall &call) { call.ret(0); });
 	// The desktop does not create shell-managed frames for applications.
