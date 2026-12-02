@@ -1303,7 +1303,7 @@ static HRESULT STDMETHODCALLTYPE face_query(IDWriteFontFace *self, REFIID iid, v
 		return E_POINTER;
 	*out = NULL;
 	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteFontFace) || same_guid(iid, &IID_IDWriteFontFace1) || same_guid(iid, &IID_IDWriteFontFace2) ||
-		same_guid(iid, &IID_IDWriteFontFace3))
+		same_guid(iid, &IID_IDWriteFontFace3) || same_guid(iid, &IID_IDWriteFontFace4) || same_guid(iid, &IID_IDWriteFontFace5))
 		*out = face;
 	else
 		return no_interface(iid);
@@ -1712,8 +1712,64 @@ static HRESULT STDMETHODCALLTYPE face3_glyphs_local(IDWriteFontFace1 *self, cons
 	return S_OK;
 }
 
+/* IDWriteFontFace4: the faces are drawn from their outlines, TrueType or CFF, as IsColorFont says; there is no image data to give. */
+static DWRITE_GLYPH_IMAGE_FORMATS STDMETHODCALLTYPE face4_formats(IDWriteFontFace1 *self)
+{
+	static const UINT32 tags[] = {DWRITE_MAKE_OPENTYPE_TAG('g', 'l', 'y', 'f'), DWRITE_MAKE_OPENTYPE_TAG('C', 'F', 'F', ' '), DWRITE_MAKE_OPENTYPE_TAG('C', 'F', 'F', '2')};
+	static const DWRITE_GLYPH_IMAGE_FORMATS formats[] = {DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE, DWRITE_GLYPH_IMAGE_FORMATS_CFF, DWRITE_GLYPH_IMAGE_FORMATS_CFF};
+	DWRITE_GLYPH_IMAGE_FORMATS found = DWRITE_GLYPH_IMAGE_FORMATS_NONE;
+	UINT32 index;
+	for (index = 0; index < 3; ++index) {
+		DWORD length = RavenFontTable(FACE_OF1(self)->data->host, swap_tag(tags[index]), 0, NULL, 0);
+		if (length && length != 0xffffffffU)
+			found |= formats[index];
+	}
+	return found;
+}
+static HRESULT STDMETHODCALLTYPE face4_glyph_formats(IDWriteFontFace1 *self, UINT16 glyph, UINT32 first_ppem, UINT32 last_ppem, DWRITE_GLYPH_IMAGE_FORMATS *formats)
+{
+	*formats = face4_formats(self);
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE face4_image_data(IDWriteFontFace1 *self, UINT16 glyph, UINT32 ppem, DWRITE_GLYPH_IMAGE_FORMATS format, DWRITE_GLYPH_IMAGE_DATA *data,
+	void **context)
+{
+	memset(data, 0, sizeof(*data));
+	*context = NULL;
+	return E_INVALIDARG;
+}
+static void STDMETHODCALLTYPE face4_release_image(IDWriteFontFace1 *self, void *context) {}
+
+/* IDWriteFontFace5: the host reads every font at its default instance, so a face has no axes of its own to vary. */
+static IDWriteFontResource *make_resource(IDWriteFontFile *file, UINT32 index);
+static UINT32 STDMETHODCALLTYPE face5_axis_count(IDWriteFontFace1 *self) { return 0; }
+static HRESULT STDMETHODCALLTYPE face5_axis_values(IDWriteFontFace1 *self, DWRITE_FONT_AXIS_VALUE *values, UINT32 count) { return S_OK; }
+static WINBOOL STDMETHODCALLTYPE face5_has_variations(IDWriteFontFace1 *self) { return FALSE; }
+static HRESULT STDMETHODCALLTYPE face5_resource(IDWriteFontFace1 *self, IDWriteFontResource **resource)
+{
+	IDWriteFontFile *file = NULL;
+	UINT32 count = 1;
+	HRESULT result = face_files((IDWriteFontFace *)self, &count, &file);
+	*resource = NULL;
+	if (FAILED(result))
+		return result;
+	*resource = make_resource(file, FACE_OF1(self)->data->index);
+	IDWriteFontFile_Release(file);
+	return *resource ? S_OK : E_OUTOFMEMORY;
+}
 static const IDWriteFontFace1Vtbl *face_vtbl;
-static void *Face1_table_[IDWriteFontFace1_methods + 19];
+/* Two faces are equal when they are of the same font, by its data or its system path, with the same simulations. */
+static WINBOOL STDMETHODCALLTYPE face5_equals(IDWriteFontFace1 *self, IDWriteFontFace *other)
+{
+	const Face *one = FACE_OF1(self), *two = FACE_OF(other);
+	if (!other || two->vtbl != face_vtbl || one->simulations != two->simulations || one->data->index != two->data->index)
+		return FALSE;
+	if (one->data == two->data || (one->data->file && one->data->file == two->data->file))
+		return TRUE;
+	return one->data->path && two->data->path && wequal_fold(one->data->path, two->data->path);
+}
+
+static void *Face1_table_[IDWriteFontFace1_methods + 28];
 
 static void init_face_tables(void)
 {
@@ -1729,7 +1785,10 @@ static void init_face_tables(void)
 		static void *const face3_methods[] = {(void *)face3_reference, (void *)face3_panose, (void *)face3_weight, (void *)face3_stretch, (void *)face3_style,
 			(void *)face3_family_names, (void *)face3_face_names, (void *)face3_strings, (void *)face3_has_character, (void *)face3_recommended,
 			(void *)face3_character_local, (void *)face3_glyph_local, (void *)face3_characters_local, (void *)face3_glyphs_local};
+		static void *const face45_methods[] = {(void *)face4_glyph_formats, (void *)face4_formats, (void *)face4_image_data, (void *)face4_release_image,
+			(void *)face5_axis_count, (void *)face5_axis_values, (void *)face5_has_variations, (void *)face5_resource, (void *)face5_equals};
 		memcpy(Face1_table_ + IDWriteFontFace1_methods + 5, face3_methods, sizeof(face3_methods));
+		memcpy(Face1_table_ + IDWriteFontFace1_methods + 19, face45_methods, sizeof(face45_methods));
 	}
 	Face1_table_[IDWriteFontFace_QueryInterface] = (void *)face_query;
 	Face1_table_[IDWriteFontFace_AddRef] = (void *)face_add_ref;
