@@ -99,6 +99,10 @@ constexpr std::array shared_exports{
 	NativeX86System::Export{"kernel32.dll", "PathCchAppend", 3}, NativeX86System::Export{"kernel32.dll", "PathCchCombineEx", 5},
 	NativeX86System::Export{"kernel32.dll", "GetAppContainerNamedObjectPath", 5},
 	NativeX86System::Export{"ntdll.dll", "RtlGetAppContainerNamedObjectPath", 4},
+	// ntdll's C runtime string functions are cdecl: the caller takes its arguments off the stack.
+	NativeX86System::Export{"ntdll.dll", "wcslen", 0}, NativeX86System::Export{"ntdll.dll", "wcsncmp", 0},
+	NativeX86System::Export{"ntdll.dll", "_wcsicmp", 0}, NativeX86System::Export{"ntdll.dll", "iswspace", 0},
+	NativeX86System::Export{"ntdll.dll", "strcpy_s", 0},
 	NativeX86System::Export{"user32.dll", "AllowSetForegroundWindow", 1},
 	NativeX86System::Export{"user32.dll", "PeekMessageA", 5},
 	NativeX86System::Export{"user32.dll", "CallWindowProcA", 5}, NativeX86System::Export{"user32.dll", "DestroyCursor", 1},

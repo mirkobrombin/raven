@@ -1742,6 +1742,47 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		const int order = std::memcmp(left.data(), right.data(), left.size());
 		call.ret(uint64_t(int64_t(order < 0 ? -1 : order > 0 ? 1 : 0)));
 	});
+	// The wide string functions of ntdll's C runtime, compared as unsigned 16-bit units; the case-blind one folds A to Z only, as
+	// ntdll's does.
+	registry.add("wcslen", 1, [](ApiCall &call) { call.ret(call.wide(call[0], SIZE_MAX / 2 - 1).size()); });
+	const auto compare_wide = [](ApiCall &call, size_t limit, bool fold) {
+		const auto lower = [fold](uint16_t c) { return fold && c >= u'A' && c <= u'Z' ? uint16_t(c + 32) : c; };
+		for (size_t at = 0; at < limit; ++at) {
+			const uint16_t left = lower(call.load<uint16_t>(call[0] + at * 2)), right = lower(call.load<uint16_t>(call[1] + at * 2));
+			if (left != right || !left) {
+				call.ret(uint64_t(int64_t(left < right ? -1 : left > right ? 1 : 0)));
+				return;
+			}
+		}
+		call.ret(0);
+	};
+	registry.add("wcsncmp", 3, [compare_wide](ApiCall &call) { compare_wide(call, size_t(call[2]), false); });
+	registry.add("_wcsicmp", 2, [compare_wide](ApiCall &call) { compare_wide(call, SIZE_MAX / 2 - 1, true); });
+	// The white space of the C locale and the Unicode spaces of the Latin-1, general punctuation and CJK blocks.
+	registry.add("iswspace", 1, [](ApiCall &call) {
+		const uint16_t c = uint16_t(call[0]);
+		call.ret((c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
+			c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000);
+	});
+	// strcpy_s answers EINVAL for a missing argument and ERANGE when the text does not fit, emptying the target either way it can.
+	registry.add("strcpy_s", 3, [](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2]) {
+			if (call[0] && call[1])
+				call.store<uint8_t>(call[0], 0);
+			call.ret(22);
+			return;
+		}
+		const auto text = call.narrow(call[2], size_t(call[1]));
+		if (text.size() >= call[1]) {
+			call.store<uint8_t>(call[0], 0);
+			call.ret(34);
+			return;
+		}
+		auto bytes = std::vector<uint8_t>(text.begin(), text.end());
+		bytes.push_back(0);
+		call.write(call[0], bytes);
+		call.ret(0);
+	});
 	registry.add("MulDiv", 3, [](ApiCall &call) {
 		const int64_t a = call.i32(0), b = call.i32(1), c = call.i32(2);
 		if (!c) {

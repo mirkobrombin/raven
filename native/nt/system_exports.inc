@@ -2181,7 +2181,7 @@ static constexpr std::string_view ntdll_exports[]{
 	"ZwUnmapViewOfSection","ZwUnmapViewOfSectionEx","ZwUnsubscribeWnfStateChange","ZwUpdateWnfStateData","ZwVdmControl","ZwWaitForAlertByThreadId",
 	"ZwWaitForDebugEvent","ZwWaitForKeyedEvent","ZwWaitForMultipleObjects","ZwWaitForMultipleObjects32","ZwWaitForSingleObject","ZwWaitForWorkViaWorkerFactory",
 	"ZwWaitHighEventPair","ZwWaitLowEventPair","ZwWorkerFactoryWorkerReady","ZwWriteFile","ZwWriteFileGather","ZwWriteRequestData",
-	"ZwWriteVirtualMemory","ZwYieldExecution","vDbgPrintEx","vDbgPrintExWithPrefix",
+	"ZwWriteVirtualMemory","ZwYieldExecution","_wcsicmp","iswspace","strcpy_s","vDbgPrintEx","vDbgPrintExWithPrefix","wcslen","wcsncmp",
 };
 static constexpr std::string_view ktmw32_exports[]{
 	"CommitComplete","CommitEnlistment","CommitTransaction","CommitTransactionAsync","CreateEnlistment","CreateResourceManager",

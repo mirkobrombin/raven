@@ -42,6 +42,8 @@ EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBAS
 # only.
 EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP, *APP_MEMORY, *KERNELBASE})
 EXTRA["sfc"] = ["SfpDeleteCatalog", "SfpInstallCatalog"]
+# ntdll's C runtime string functions, which no import library defines; they are cdecl, so they have no argument words.
+EXTRA["ntdll"] = ["_wcsicmp", "iswspace", "strcpy_s", "wcslen", "wcsncmp"]
 EXTRA_WORDS["sfc"] = {"SfpDeleteCatalog": 1, "SfpInstallCatalog": 2, "SRSetRestorePoint": 2, "SRSetRestorePointA": 2, "SRSetRestorePointW": 2, "SfcGetNextProtectedFile": 2, "SfcIsFileProtected": 2,
                       "SfcWLEventLogoff": 1, "SfcWLEventLogon": 1, "SfpVerifyFile": 3}
 # uxtheme.dll's dark mode functions have numbers and no names, and Windows does not document them; the names and argument words are
