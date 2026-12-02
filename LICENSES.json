@@ -279,6 +279,7 @@
         "native/guest/raven-shell/shell.h",
         "native/guest/raven-shell/stream.c",
         "native/guest/raven-shell/winrt.c",
+        "native/guest/raven-shell/restricted.c",
         "native/guest/raven-shell/writable_choice.h",
         "native/guest/raven-storage/README.md",
         "native/guest/raven-storage/binding.c",
