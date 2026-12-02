@@ -339,27 +339,50 @@ static FamilyEntry *families;
 static UINT32 family_count;
 static INIT_ONCE system_once = INIT_ONCE_STATIC_INIT;
 
-static FamilyEntry *find_family(const WCHAR *name)
+static FamilyEntry *list_find(FamilyEntry *list, UINT32 count, const WCHAR *name)
 {
 	UINT32 index;
-	for (index = 0; index < family_count; ++index)
-		if (wequal_fold(families[index].name, name))
-			return &families[index];
+	for (index = 0; index < count; ++index)
+		if (wequal_fold(list[index].name, name))
+			return &list[index];
 	return NULL;
 }
 
-static FamilyEntry *add_family(const WCHAR *name)
+/* A new family at the end of a list, which can move the list. */
+static FamilyEntry *list_add(FamilyEntry **list, UINT32 *count, const WCHAR *name)
 {
-	FamilyEntry *grown = families ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, families, (family_count + 1) * sizeof(FamilyEntry))
+	FamilyEntry *grown = *list ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, *list, (*count + 1) * sizeof(FamilyEntry))
 		: ALLOC(sizeof(FamilyEntry));
 	if (!grown)
 		return NULL;
-	families = grown;
-	families[family_count].name = wdup(name);
-	families[family_count].entries = NULL;
-	families[family_count].count = families[family_count].capacity = 0;
-	return &families[family_count++];
+	*list = grown;
+	grown[*count].name = wdup(name);
+	grown[*count].entries = NULL;
+	grown[*count].count = grown[*count].capacity = 0;
+	return &grown[(*count)++];
 }
+
+/* Families are listed in name order, as DirectWrite does. */
+static void list_sort(FamilyEntry *list, UINT32 count)
+{
+	UINT32 outer, inner;
+	for (outer = 1; outer < count; ++outer)
+		for (inner = outer; inner > 0; --inner) {
+			WCHAR *a = list[inner - 1].name, *b = list[inner].name;
+			size_t position = 0;
+			FamilyEntry swap;
+			while (a[position] && fold(a[position]) == fold(b[position]))
+				++position;
+			if (fold(a[position]) <= fold(b[position]))
+				break;
+			swap = list[inner - 1];
+			list[inner - 1] = list[inner];
+			list[inner] = swap;
+		}
+}
+
+static FamilyEntry *find_family(const WCHAR *name) { return list_find(families, family_count, name); }
+static FamilyEntry *add_family(const WCHAR *name) { return list_add(&families, &family_count, name); }
 
 static void family_add(FamilyEntry *family, FontEntry *entry)
 {
@@ -490,24 +513,7 @@ static BOOL CALLBACK build_system(PINIT_ONCE once, PVOID parameter, PVOID *conte
 		if (records)
 			FREE(records);
 	}
-	/* Families are listed in name order, as DirectWrite does. */
-	{
-		UINT32 outer, inner;
-		for (outer = 1; outer < family_count; ++outer)
-			for (inner = outer; inner > 0; --inner) {
-				WCHAR *a = families[inner - 1].name, *b = families[inner].name;
-				size_t position = 0;
-				while (a[position] && fold(a[position]) == fold(b[position]))
-					++position;
-				if (fold(a[position]) > fold(b[position])) {
-					FamilyEntry swap = families[inner - 1];
-					families[inner - 1] = families[inner];
-					families[inner] = swap;
-				} else {
-					break;
-				}
-			}
-	}
+	list_sort(families, family_count);
 	/* A design whose regular face is missing still answers by its typographic name: Office installs Segoe UI Semilight and Calibri
 	   Light without Segoe UI or Calibri, and those faces keep the metrics of the design, which a free stand-in does not. */
 	for (index = 0; index < font_count; ++index) {
