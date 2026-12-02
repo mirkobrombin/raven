@@ -3,7 +3,9 @@
  * See LICENSES/MIT.txt.
  */
 /* The partner is an object of its own that holds the device. Its first method, which DirectComposition calls with the device locked before
- * it composes what the device drew, submits the work queued on the device's immediate context. Any other interface is the device's. */
+ * it composes what the device drew, submits the work queued on the device's immediate context. DirectComposition also tells it, with the
+ * device locked, when it made a texture it will draw into with Direct2D, before it draws into an area of one and after it drew: the work
+ * queued on the device before the drawing is submitted, so that it lands first. Any other interface is the device's. */
 #include "partner.h"
 
 static const IID partner_iid = {0x26c5dc23, 0xe49c, 0x4b0a, {0x8f, 0x79, 0xe7, 0xb1, 0xac, 0x80, 0x4d, 0x32}};
@@ -14,6 +16,11 @@ struct partner_table {
 	ULONG (STDMETHODCALLTYPE *AddRef)(partner *);
 	ULONG (STDMETHODCALLTYPE *Release)(partner *);
 	HRESULT (STDMETHODCALLTYPE *submit)(partner *);
+	/* Two methods DirectComposition has not been seen to call. */
+	HRESULT (STDMETHODCALLTYPE *unseen[2])(partner *);
+	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, const RECT *);
+	void (STDMETHODCALLTYPE *after_drawing)(partner *, ID3D11Resource *);
+	void (STDMETHODCALLTYPE *made)(partner *, ID3D11Resource *);
 };
 struct partner {
 	const struct partner_table *lpVtbl;
@@ -63,7 +70,27 @@ static HRESULT STDMETHODCALLTYPE partner_submit(partner *self)
 	return S_OK;
 }
 
-static const struct partner_table partner_table = {partner_query, partner_add, partner_release, partner_submit};
+static HRESULT STDMETHODCALLTYPE partner_unseen(partner *self)
+{
+	return E_NOTIMPL;
+}
+
+static void STDMETHODCALLTYPE partner_before_drawing(partner *self, ID3D11Resource *resource, const RECT *area)
+{
+	partner_submit(self);
+}
+
+static void STDMETHODCALLTYPE partner_after_drawing(partner *self, ID3D11Resource *resource)
+{
+	partner_submit(self);
+}
+
+static void STDMETHODCALLTYPE partner_made(partner *self, ID3D11Resource *resource)
+{
+}
+
+static const struct partner_table partner_table = {partner_query, partner_add, partner_release, partner_submit,
+	{partner_unseen, partner_unseen}, partner_before_drawing, partner_after_drawing, partner_made};
 
 HRESULT make_partner(ID3D11Device *device, void **object)
 {
