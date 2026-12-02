@@ -91,3 +91,63 @@ static void eq_reset(builtin *self) { memset(((eq_state *)self->state)->history,
 
 static const builtin_class equaliser = {&clsid_eq, FX_FLAGS, sizeof(eq_parameters), FALSE, fx_formats, eq_lock, eq_process, NULL,
 	eq_reset, eq_valid, eq_changed, NULL};
+
+/* FXMASTERINGLIMITER_PARAMETERS: how fast it lets go, from 1 to 20, and its loudness, from 1 to 1800 with 1000 the input's own. */
+typedef struct limiter_parameters {
+	UINT32 release, loudness;
+} limiter_parameters;
+
+static const limiter_parameters limiter_defaults = {6, 1000};
+
+static BOOL limiter_valid(const builtin *self, const void *data)
+{
+	const limiter_parameters *p = data;
+	return p->release >= 1 && p->release <= 20 && p->loudness >= 1 && p->loudness <= 1800;
+}
+
+/* The gain it applies now, and how much of the way back to none it comes each frame. */
+typedef struct limiter_state {
+	float gain, recovery;
+} limiter_state;
+
+/* It lets go over ten milliseconds a step of release. */
+static void limiter_changed(builtin *self)
+{
+	limiter_state *state = self->state;
+	state->recovery = 1 - (float)exp(-1000.0 / (10.0 * ((limiter_parameters *)self->parameters)->release * self->rate));
+}
+
+static HRESULT limiter_lock(builtin *self)
+{
+	if (!(self->state = HeapAlloc(GetProcessHeap(), 0, sizeof(limiter_state))))
+		return E_OUTOFMEMORY;
+	((limiter_state *)self->state)->gain = 1;
+	limiter_changed(self);
+	return S_OK;
+}
+
+/* The input made as loud as asked, then held under full scale: a frame that would pass it lowers the gain at once to fit, and the gain
+ * recovers towards none as the release says. */
+static void limiter_process(builtin *self, const float *in, float *out, UINT32 frames, BOOL silent)
+{
+	limiter_state *state = self->state;
+	const UINT32 channels = self->in_channels;
+	const float loudness = ((limiter_parameters *)self->parameters)->loudness / 1000.0f, ceiling = 0.999f;
+	for (UINT32 index = 0; index < frames; ++index) {
+		float peak = 0;
+		for (UINT32 channel = 0; channel < channels; ++channel) {
+			const float sample = silent ? 0 : fabsf(in[index * channels + channel]) * loudness;
+			peak = sample > peak ? sample : peak;
+		}
+		state->gain += state->recovery * (1 - state->gain);
+		if (peak * state->gain > ceiling)
+			state->gain = ceiling / peak;
+		for (UINT32 channel = 0; channel < channels; ++channel)
+			out[index * channels + channel] = silent ? 0 : in[index * channels + channel] * loudness * state->gain;
+	}
+}
+
+static void limiter_reset(builtin *self) { ((limiter_state *)self->state)->gain = 1; }
+
+static const builtin_class limiter = {&clsid_limiter, FX_FLAGS, sizeof(limiter_parameters), FALSE, fx_formats, limiter_lock,
+	limiter_process, NULL, limiter_reset, limiter_valid, limiter_changed, NULL};
