@@ -6,3 +6,4 @@ EXPORTS
 	RavenAudioStop@4
 	RavenAudioReset@4
 	RavenAudioClose@4
+	RavenWmaDecode@20

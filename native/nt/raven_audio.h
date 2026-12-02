@@ -53,6 +53,9 @@ __declspec(dllimport) BOOL WINAPI RavenAudioStart(HANDLE stream);
 __declspec(dllimport) BOOL WINAPI RavenAudioStop(HANDLE stream);
 __declspec(dllimport) BOOL WINAPI RavenAudioReset(HANDLE stream);
 __declspec(dllimport) BOOL WINAPI RavenAudioClose(HANDLE stream);
+/* xWMA packets decoded on the host into at most `frames` frames of interleaved floats, and how many it wrote; with no packets, 1 when the
+ * host can decode the format at all. */
+__declspec(dllimport) UINT WINAPI RavenWmaDecode(const WAVEFORMATEX *format, const BYTE *packets, UINT bytes, float *out, UINT frames);
 
 static inline UINT64 load64(const UINT64 *field) { return __atomic_load_n(field, __ATOMIC_ACQUIRE); }
 static inline void store64(UINT64 *field, UINT64 value) { __atomic_store_n(field, value, __ATOMIC_RELEASE); }

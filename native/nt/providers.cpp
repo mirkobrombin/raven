@@ -4050,6 +4050,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_shader_service(api_registry, kernel);
 	register_audio_service(api_registry, kernel);
 	register_link_service(api_registry, kernel);
+	register_wma_service(api_registry);
 	register_canvas_service(api_registry, kernel);
 	api_registry.set_kernel(true);
 	register_sync_api(api_registry, kernel);

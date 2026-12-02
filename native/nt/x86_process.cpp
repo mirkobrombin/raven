@@ -1530,6 +1530,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_sandbox_api(shared_api, kernel);
 	register_shader_service(shared_api, kernel);
 	register_audio_service(shared_api, kernel);
+	register_wma_service(shared_api);
 	// A 32-bit program runs under WOW64 on the 64-bit system Raven presents, its System32 being SysWOW64 until it switches redirection
 	// off. The value it keeps for the switch back is 1 when redirection was on.
 	shared_api.add("Wow64DisableWow64FsRedirection", 1, [&paths](ApiCall &call) {

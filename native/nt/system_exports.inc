@@ -2479,7 +2479,7 @@ static constexpr std::string_view ravenhost_exports[]{
 	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontTable",
 	"RavenGrantPath","RavenHostApps","RavenHostOpen","RavenInputRead","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenNotify","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenSandboxLog",
 	"RavenSandboxRead","RavenSandboxWrite","RavenShaderRelease","RavenShaderRequest","RavenShaderResult","RavenSnapshotDelete",
-	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWinRTClassLibrary",
+	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWinRTClassLibrary","RavenWmaDecode",
 };
 static constexpr std::string_view secur32_exports[]{
 	"AcceptSecurityContext","AcquireCredentialsHandleA","AcquireCredentialsHandleW","AddCredentialsA","AddCredentialsW","AddSecurityPackageA",
