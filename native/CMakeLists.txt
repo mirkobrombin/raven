@@ -7196,6 +7196,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endif()
+                # WASAPI capture: the input endpoint, its audio client and IAudioCaptureClient, for each width.
+                if(RAVEN_CONTROLS_COMPONENT_DIR)
+                    foreach(width 64 32)
+                        set(capture_compiler ${RAVEN_MINGW64})
+                        set(capture_entry raven_entry)
+                        if(width EQUAL 32)
+                            set(capture_compiler ${RAVEN_MINGW32})
+                            set(capture_entry _raven_entry)
+                        endif()
+                        set(capture_client ${CMAKE_CURRENT_BINARY_DIR}/wasapi-capture${width}.exe)
+                        add_custom_command(OUTPUT ${capture_client}
+                            COMMAND ${capture_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${capture_entry},--no-insert-timestamp
+                                -o ${capture_client} ${LOADER_SOURCES}/wasapi_capture_client.c -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/wasapi_capture_client.c VERBATIM)
+                        add_custom_target(wasapi_capture_fixture${width} ALL DEPENDS ${capture_client} media_component)
+                        add_test(NAME native_wasapi_capture_x${width} COMMAND raven --run-process --execution=native ${capture_client})
+                        set_tests_properties(native_wasapi_capture_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
+                endif()
                 # What resampledmo.dll makes of sound at another rate. COM finds its class through raven-shell.dll, as above.
                 if(RAVEN_CONTROLS_COMPONENT_DIR)
                     foreach(width 64 32)
