@@ -120,6 +120,12 @@ int raven_entry(void)
 	// One more is looked up in user32 itself by number.
 	if (!GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(2561)))
 		return 21;
+	// Windowing and input convert a point between two DPI awareness contexts by number, in place; every context here sees 96 DPI.
+	BOOL (WINAPI *convert_point)(POINT *, HANDLE, HANDLE) = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(2557));
+	POINT point = {123, -45};
+	if (!convert_point || !convert_point(&point, (HANDLE)(LONG_PTR)-4, (HANDLE)(LONG_PTR)-1) || point.x != 123 || point.y != -45 ||
+		convert_point(NULL, (HANDLE)(LONG_PTR)-4, (HANDLE)(LONG_PTR)-1))
+		return 21;
 	// A number user32 does not publish finds nothing, never an unrelated function: these are numbers Windows gives private exports.
 	for (WORD number = 2575; number < 3000; number++)
 		if (number != 2582 && number != 2546 && number != 2561 && number != 2574 && GetProcAddress(GetModuleHandleW(L"user32.dll"), MAKEINTRESOURCEA(number)))
