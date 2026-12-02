@@ -1,0 +1,91 @@
+/* The composition interface a Direct2D device context gives the DirectComposition WinUI ships, by the private interface
+   2ea67ed7-d42e-4c07-9dd5-a91ea23e01d2: over a bitmap of an alpha-only atlas texture it makes another view of the texture, takes the area
+   about to be drawn into and then none, and what is drawn through the view lands in the texture. Returns 0, or the number of the check
+   that failed. */
+#define INITGUID
+#define COBJMACROS
+#include <windows.h>
+#include <d3d11.h>
+#include <d2d1_3.h>
+
+DEFINE_GUID(composition_iid, 0x2ea67ed7, 0xd42e, 0x4c07, 0x9d, 0xd5, 0xa9, 0x1e, 0xa2, 0x3e, 0x01, 0xd2);
+
+typedef struct composition composition;
+typedef struct {
+	HRESULT (STDMETHODCALLTYPE *QueryInterface)(composition *, REFIID, void **);
+	ULONG (STDMETHODCALLTYPE *AddRef)(composition *);
+	ULONG (STDMETHODCALLTYPE *Release)(composition *);
+	void *unused[6];
+	void (STDMETHODCALLTYPE *drawing_area)(composition *, ID2D1Bitmap1 *, const RECT *);
+	void *unused_too[2];
+	HRESULT (STDMETHODCALLTYPE *view)(composition *, ID2D1Bitmap1 *, const D2D1_BITMAP_PROPERTIES1 *, ID2D1Bitmap1 **);
+} composition_vtbl;
+struct composition {
+	const composition_vtbl *lpVtbl;
+};
+
+typedef HRESULT (WINAPI *create_device_function)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
+	ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+typedef HRESULT (WINAPI *create_factory_function)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS *, void **);
+
+int raven_entry(void)
+{
+	create_device_function create_device = (create_device_function)GetProcAddress(LoadLibraryW(L"d3d11.dll"), "D3D11CreateDevice");
+	create_factory_function create_factory = (create_factory_function)GetProcAddress(LoadLibraryW(L"d2d1.dll"), "D2D1CreateFactory");
+	ID3D11Device *device3d = NULL; ID3D11DeviceContext *immediate = NULL; IDXGIDevice *dxgi = NULL;
+	ID2D1Factory1 *factory = NULL; ID2D1Device *device2d = NULL; ID2D1DeviceContext *context = NULL;
+	ID3D11Texture2D *atlas = NULL, *staging = NULL;
+	IDXGISurface *surface = NULL;
+	ID2D1Bitmap1 *bitmap = NULL, *view = NULL;
+	composition *atlases = NULL;
+	if (!create_device || !create_factory || FAILED(create_device(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+		NULL, 0, D3D11_SDK_VERSION, &device3d, NULL, &immediate)) || FAILED(ID3D11Device_QueryInterface(device3d, &IID_IDXGIDevice, (void **)&dxgi)) ||
+		FAILED(create_factory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory1, NULL, (void **)&factory)) ||
+		FAILED(ID2D1Factory1_CreateDevice(factory, dxgi, &device2d)) ||
+		FAILED(ID2D1Device_CreateDeviceContext(device2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context)))
+		return 1;
+	if (FAILED(IUnknown_QueryInterface((IUnknown *)context, &composition_iid, (void **)&atlases)) || !atlases)
+		return 2;
+	D3D11_TEXTURE2D_DESC desc = {16, 16, 1, 1, DXGI_FORMAT_A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+		D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+	D2D1_BITMAP_PROPERTIES1 properties = {{DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96, 96,
+		D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, NULL};
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &desc, NULL, &atlas)) ||
+		FAILED(ID3D11Texture2D_QueryInterface(atlas, &IID_IDXGISurface, (void **)&surface)) ||
+		FAILED(ID2D1DeviceContext_CreateBitmapFromDxgiSurface(context, surface, &properties, &bitmap)))
+		return 3;
+	properties.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+	if (FAILED(atlases->lpVtbl->view(atlases, bitmap, &properties, &view)) || !view)
+		return 4;
+	/* GetPixelSize and GetPixelFormat, the bitmap's sixth and seventh methods, give their structures back through a pointer. */
+	void *const *methods = *(void *const *const *)view;
+	D2D1_SIZE_U size = {0, 0};
+	D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_UNKNOWN};
+	((D2D1_SIZE_U *(STDMETHODCALLTYPE *)(ID2D1Bitmap1 *, D2D1_SIZE_U *))methods[5])(view, &size);
+	((D2D1_PIXEL_FORMAT *(STDMETHODCALLTYPE *)(ID2D1Bitmap1 *, D2D1_PIXEL_FORMAT *))methods[6])(view, &format);
+	if (size.width != 16 || size.height != 16 || format.format != DXGI_FORMAT_A8_UNORM)
+		return 5;
+	/* The view draws into the atlas: a clear to full coverage reaches the texture. */
+	const RECT area = {0, 0, 16, 16};
+	const D2D1_COLOR_F opaque = {0, 0, 0, 1};
+	atlases->lpVtbl->drawing_area(atlases, view, &area);
+	ID2D1DeviceContext_SetTarget(context, (void *)view);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_Clear((ID2D1RenderTarget *)context, &opaque);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)))
+		return 6;
+	atlases->lpVtbl->drawing_area(atlases, view, NULL);
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	desc.Usage = D3D11_USAGE_STAGING, desc.BindFlags = 0, desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &desc, NULL, &staging)))
+		return 7;
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)staging, (ID3D11Resource *)atlas);
+	if (FAILED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped)))
+		return 8;
+	const BYTE covered = ((const BYTE *)mapped.pData)[mapped.RowPitch * 5 + 7];
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
+	if (covered != 255)
+		return 9;
+	return 0;
+}

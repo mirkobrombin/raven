@@ -6821,6 +6821,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_d3d11_partner_x${width} COMMAND raven --run-process --execution=native ${partner_client})
                     set_tests_properties(native_d3d11_partner_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
+                    set(composition_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-composition${width}.exe)
+                    add_custom_command(OUTPUT ${composition_client}
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${composition_client} ${LOADER_SOURCES}/d2d1_composition_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d2d1_composition_client.c VERBATIM)
+                    add_custom_target(d2d1_composition_fixture${width} ALL DEPENDS ${composition_client})
+                    add_test(NAME native_d2d1_composition_x${width} COMMAND raven --run-process --execution=native ${composition_client})
+                    set_tests_properties(native_d2d1_composition_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${shared_environment}")
                 endforeach()
                 # coremessaging.dll, the dispatcher queues of the Windows Runtime and CreateDispatcherQueueController, for each width: Raven code
                 # on the public headers.
