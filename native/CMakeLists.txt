@@ -7774,7 +7774,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}
                         COMMAND ${audio_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${audio_entry},--no-insert-timestamp
                             -o ${xaudio2_meter_client} ${LOADER_SOURCES}/xaudio2_meter_client.c -lkernel32 -lgcc
-                        DEPENDS ${LOADER_SOURCES}/xaudio2_meter_client.c VERBATIM)
+                        DEPENDS ${LOADER_SOURCES}/xaudio2_meter_client.c ${LOADER_SOURCES}/xaudio2fx_types.h VERBATIM)
                     add_custom_target(xaudio2_meter_fixture${width} ALL DEPENDS ${xaudio2_meter_client} xaudio2_component)
                     add_test(NAME native_xaudio2_meter_x${width} COMMAND raven --run-process --execution=native ${xaudio2_meter_client})
                     set_tests_properties(native_xaudio2_meter_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null

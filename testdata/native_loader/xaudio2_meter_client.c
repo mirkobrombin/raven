@@ -6,13 +6,7 @@
 #include <windows.h>
 #include <mmreg.h>
 #include <xaudio2.h>
-
-#pragma pack(push, 1)
-typedef struct levels {
-	float *peaks, *rms;
-	UINT32 channels;
-} levels;
-#pragma pack(pop)
+#include "xaudio2fx_types.h"
 
 typedef struct adpcm_format {
 	WAVEFORMATEX format;
