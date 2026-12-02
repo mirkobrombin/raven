@@ -1781,6 +1781,25 @@ static IDWriteFontFace *make_face(FaceData *data, IDWriteFontFile *file, DWRITE_
 	return (IDWriteFontFace *)face;
 }
 
+/* A face of a font file the program serves. */
+static HRESULT face_from_file(IDWriteFontFile *source, UINT32 index, DWRITE_FONT_SIMULATIONS simulations, IDWriteFontFace **face)
+{
+	FontBytes *file = font_bytes_of_file((FontFile *)source);
+	FaceData *data;
+	*face = NULL;
+	if (!file)
+		return DWRITE_E_FILENOTFOUND;
+	data = face_data_create(file, index, NULL);
+	font_bytes_release(file);
+	if (!data)
+		return DWRITE_E_FILEFORMAT;
+	if (!(*face = make_face(data, source, simulations))) {
+		face_data_release(data);
+		return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
 /* ---- fonts and families ---- */
 typedef struct {
 	const IDWriteFont1Vtbl *vtbl;
@@ -4214,24 +4233,10 @@ static HRESULT STDMETHODCALLTYPE factory_custom_file_reference(IDWriteFactory2 *
 static HRESULT STDMETHODCALLTYPE factory_create_face(IDWriteFactory2 *self, DWRITE_FONT_FACE_TYPE type, UINT32 count, IDWriteFontFile *const *files, UINT32 index,
 	DWRITE_FONT_SIMULATIONS simulations, IDWriteFontFace **face)
 {
-	FontBytes *file;
-	FaceData *data;
 	*face = NULL;
 	if (count != 1 || !files || !files[0])
 		return E_INVALIDARG;
-	file = font_bytes_of_file((FontFile *)files[0]);
-	if (!file)
-		return DWRITE_E_FILENOTFOUND;
-	data = face_data_create(file, index, NULL);
-	font_bytes_release(file);
-	if (!data)
-		return DWRITE_E_FILEFORMAT;
-	*face = make_face(data, files[0], simulations);
-	if (!*face) {
-		face_data_release(data);
-		return E_OUTOFMEMORY;
-	}
-	return S_OK;
+	return face_from_file(files[0], index, simulations, face);
 }
 static HRESULT STDMETHODCALLTYPE factory_rendering_params(IDWriteFactory2 *self, IDWriteRenderingParams **params)
 {
