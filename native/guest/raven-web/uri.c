@@ -235,10 +235,10 @@ static int hex_value(WCHAR character)
 		character >= 'A' && character <= 'F' ? character - 'A' + 10 : -1;
 }
 
-static HRESULT STDMETHODCALLTYPE unescape_component(void *iface, HSTRING text, HSTRING *out)
+/* The text with its percent escapes decoded as UTF-8 octets; the other characters are taken as they are. */
+static HRESULT unescape(const WCHAR *characters, UINT32 length, HSTRING *out)
 {
-	UINT32 length, used = 0, wide;
-	const WCHAR *characters = winrt_text(text, &length);
+	UINT32 used = 0, wide;
 	/* Escapes are UTF-8 octets; the other characters are taken as they are. */
 	char *octets = WINRT_ALLOC((size_t)length * 3 + 1);
 	if (!octets)
@@ -268,6 +268,41 @@ static HRESULT STDMETHODCALLTYPE unescape_component(void *iface, HSTRING text, H
 	WINRT_FREE(decoded);
 	return result;
 }
+
+static HRESULT STDMETHODCALLTYPE unescape_component(void *iface, HSTRING text, HSTRING *out)
+{
+	UINT32 length;
+	const WCHAR *characters = winrt_text(text, &length);
+	return unescape(characters, length, out);
+}
+
+/* Windows.Foundation.WwwFormUrlDecoderEntry: one name-value pair of a query. */
+typedef __x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderEntry pair_class;
+typedef __FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry pairs_class;
+
+struct pair {
+	struct winrt_object base;
+	struct winrt_interface entry;
+	HSTRING name, value;
+};
+
+static struct pair *pair_of(void *iface) { return (struct pair *)winrt_object_of(iface); }
+
+static void pair_destroy(struct winrt_object *object)
+{
+	WindowsDeleteString(((struct pair *)object)->name);
+	WindowsDeleteString(((struct pair *)object)->value);
+}
+
+static HRESULT STDMETHODCALLTYPE pair_name(void *iface, HSTRING *out) { return out ? WindowsDuplicateString(pair_of(iface)->name, out) : E_POINTER; }
+static HRESULT STDMETHODCALLTYPE pair_value(void *iface, HSTRING *out) { return out ? WindowsDuplicateString(pair_of(iface)->value, out) : E_POINTER; }
+
+static const __x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderEntryVtbl pair_table = {WINRT_INSPECTABLE, (void *)pair_name, (void *)pair_value};
+static const struct winrt_entry pair_entries[] = {
+	WINRT_ENTRY(struct pair, entry, IID___x_ABI_CWindows_CFoundation_CIWwwFormUrlDecoderEntry), WINRT_END};
+static const struct winrt_class pair_kind = {L"Windows.Foundation.WwwFormUrlDecoderEntry", pair_entries, pair_destroy};
+static const struct winrt_items_kind pair_list = {&IID___FIVectorView_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry,
+	&IID___FIIterable_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry, &IID___FIIterator_1_Windows__CFoundation__CIWwwFormUrlDecoderEntry};
 
 static const IActivationFactoryVtbl activation_table = {WINRT_INSPECTABLE, (void *)factory_activate};
 static const __x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactoryVtbl create_table = {WINRT_INSPECTABLE, (void *)factory_create,
