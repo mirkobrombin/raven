@@ -6802,6 +6802,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(popups_fixture${width} ALL DEPENDS ${popups_client} twinapi_component)
                     add_test(NAME native_popups_x${width} COMMAND raven --run-process --execution=native ${popups_client})
                     set_tests_properties(native_popups_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # RoGetAgileReference: a reference resolved on another thread, and the arguments it refuses.
+                    set(agile_reference_client ${CMAKE_CURRENT_BINARY_DIR}/agile-reference-client${width}.exe)
+                    add_custom_command(OUTPUT ${agile_reference_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${agile_reference_client} ${LOADER_SOURCES}/agile_reference_client.c -lole32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/agile_reference_client.c VERBATIM)
+                    add_custom_target(agile_reference_fixture${width} ALL DEPENDS ${agile_reference_client} twinapi_component)
+                    add_test(NAME native_agile_reference_x${width} COMMAND raven --run-process --execution=native ${agile_reference_client})
+                    set_tests_properties(native_agile_reference_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows.System.Launcher: an address and a file opened with the program registered for them, which is the client itself.
                     set(system_launcher_client ${CMAKE_CURRENT_BINARY_DIR}/system-launcher-client${width}.exe)
                     add_custom_command(OUTPUT ${system_launcher_client}
