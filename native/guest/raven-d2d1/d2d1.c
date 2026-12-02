@@ -85,6 +85,9 @@ static UINT wic_depth(IWICBitmap *wic)
 	return 4;
 }
 
+/* The interface the DirectComposition WinUI ships asks a device context for, which no header declares (see composition_View). */
+static const GUID composition_iid = {0x2ea67ed7, 0xd42e, 0x4c07, {0x9d, 0xd5, 0xa9, 0x1e, 0xa2, 0x3e, 0x01, 0xd2}};
+
 /* The headers leave this one out. */
 DEFINE_GUID(IID_ID2D1HwndRenderTarget, 0x2cd90698, 0x12e2, 0x11dc, 0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9);
 
@@ -2577,6 +2580,7 @@ struct target {
 	void **primary;
 	void **context;
 	void **gdi;
+	void **composition;
 	LONG refs;
 	int kind;
 	IUnknown *factory;
@@ -2623,7 +2627,7 @@ static void target_failed(struct target *target)
 		target->error = D2DERR_INVALID_CALL;
 }
 
-static void **hwnd_table, **dcrt_table, **bitmaprt_table, **rt_table, **context_table, **context_secondary_table, **gdi_table;
+static void **hwnd_table, **dcrt_table, **bitmaprt_table, **rt_table, **context_table, **context_secondary_table, **gdi_table, **composition_table;
 
 static struct target *target_of(void *iface)
 {
@@ -2632,6 +2636,8 @@ static struct target *target_of(void *iface)
 		return CONTAINER(iface, struct target, context);
 	if (table == gdi_table)
 		return CONTAINER(iface, struct target, gdi);
+	if (table == composition_table)
+		return CONTAINER(iface, struct target, composition);
 	return iface;
 }
 
@@ -2654,6 +2660,8 @@ static HRESULT STDMETHODCALLTYPE target_QueryInterface(void *iface, REFIID riid,
 		found = &self->primary;
 	else if (same_guid(riid, &IID_ID2D1GdiInteropRenderTarget))
 		found = &self->gdi;
+	else if (same_guid(riid, &composition_iid) && self->kind == TARGET_CONTEXT)
+		found = &self->composition;
 	if (!found) {
 		*out = NULL;
 		return no_interface(riid);
@@ -3964,6 +3972,39 @@ static HRESULT STDMETHODCALLTYPE target_CreateBitmapFromDxgiSurface(void *iface,
 {
 	return bitmap_from_dxgi(target_of(iface), surface, properties, (struct bitmap **)out);
 }
+
+/* The composition interface of a device context. DirectComposition keeps its glyphs and small surfaces in atlases, textures it draws into
+   with Direct2D: it makes a bitmap over an atlas, asks this interface for another view of that bitmap's texture with properties of its
+   own (an alpha-only target over the atlas, for one), and names the area of the atlas it is about to draw into, and then no area, around
+   each drawing. The area only bounds what the drawing touches, which it already does. Its other methods have not been seen called: each
+   says so in the trace. */
+enum { COMPOSITION_METHODS = 32, COMPOSITION_DRAWING_AREA_SLOT = 9, COMPOSITION_VIEW_SLOT = 12 };
+
+static void STDMETHODCALLTYPE composition_DrawingArea(void *iface, ID2D1Bitmap1 *bitmap, const RECT *area)
+{
+}
+
+static HRESULT STDMETHODCALLTYPE composition_View(void *iface, ID2D1Bitmap1 *source, const D2D1_BITMAP_PROPERTIES1 *properties, ID2D1Bitmap1 **out)
+{
+	struct bitmap *bitmap = (struct bitmap *)source;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!bitmap || bitmap->base.vtbl != bitmap_table || !bitmap->dxgi)
+		return E_INVALIDARG;
+	return bitmap_from_dxgi(target_of(iface), bitmap->dxgi, properties, (struct bitmap **)out);
+}
+
+#define COMPOSITION_UNSEEN(n) static HRESULT STDMETHODCALLTYPE composition_unseen##n(void *iface) \
+	{ RavenTrace("d2d1: composition method " #n " is not implemented"); return E_NOTIMPL; }
+#define COMPOSITION_UNSEEN8(t) COMPOSITION_UNSEEN(t##0) COMPOSITION_UNSEEN(t##1) COMPOSITION_UNSEEN(t##2) COMPOSITION_UNSEEN(t##3) \
+	COMPOSITION_UNSEEN(t##4) COMPOSITION_UNSEEN(t##5) COMPOSITION_UNSEEN(t##6) COMPOSITION_UNSEEN(t##7)
+COMPOSITION_UNSEEN8() COMPOSITION_UNSEEN8(1) COMPOSITION_UNSEEN8(2) COMPOSITION_UNSEEN8(3)
+#define COMPOSITION_ENTRIES8(t) (void *)composition_unseen##t##0, (void *)composition_unseen##t##1, (void *)composition_unseen##t##2, \
+	(void *)composition_unseen##t##3, (void *)composition_unseen##t##4, (void *)composition_unseen##t##5, (void *)composition_unseen##t##6, \
+	(void *)composition_unseen##t##7
+static void *const composition_unseen[COMPOSITION_METHODS] = {COMPOSITION_ENTRIES8(), COMPOSITION_ENTRIES8(1), COMPOSITION_ENTRIES8(2),
+	COMPOSITION_ENTRIES8(3)};
 
 static HRESULT STDMETHODCALLTYPE target_CreateSharedBitmap(void *iface, REFIID riid, void *data, const D2D1_BITMAP_PROPERTIES *properties, ID2D1Bitmap **out)
 {
@@ -7952,6 +7993,7 @@ static struct target *make_target(IUnknown *factory, int kind, const D2D1_RENDER
 		kind == TARGET_CONTEXT ? context_table : rt_table;
 	self->context = context_secondary_table;
 	self->gdi = gdi_table;
+	self->composition = composition_table;
 	self->refs = 1;
 	self->kind = kind;
 	self->factory = factory;
@@ -8553,6 +8595,13 @@ static void build_tables(void)
 	gdi_table[2] = (void *)target_Release;
 	gdi_table[ID2D1GdiInteropRenderTarget_GetDC_slot] = (void *)gdi_GetDC;
 	gdi_table[ID2D1GdiInteropRenderTarget_ReleaseDC_slot] = (void *)gdi_ReleaseDC;
+	composition_table = ALLOC(COMPOSITION_METHODS * sizeof(void *));
+	memcpy(composition_table, composition_unseen, sizeof(composition_unseen));
+	composition_table[0] = (void *)target_QueryInterface;
+	composition_table[1] = (void *)target_AddRef;
+	composition_table[2] = (void *)target_Release;
+	composition_table[COMPOSITION_DRAWING_AREA_SLOT] = (void *)composition_DrawingArea;
+	composition_table[COMPOSITION_VIEW_SLOT] = (void *)composition_View;
 	bitmap_table[ID2D1Bitmap1_CopyFromRenderTarget_slot] = (void *)bitmap_CopyFromRenderTarget;
 
 	device_table = ALLOC(device_methods * sizeof(void *));
