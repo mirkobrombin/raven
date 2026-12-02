@@ -45,6 +45,7 @@ static const GUID async_info = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0
 static const GUID display_statics = {0xc6a02a6c, 0xd452, 0x44dc, {0xba, 0x07, 0x96, 0xf3, 0xc6, 0xad, 0xf9, 0xd1}};
 static const GUID display4 = {0xc972ce2f, 0x1242, 0x46be, {0xb5, 0x36, 0xe1, 0xaa, 0xfe, 0x9e, 0x7a, 0xcf}};
 static const GUID catalog_statics = {0xa18c9696, 0xe65b, 0x4634, {0xba, 0x21, 0x5e, 0x63, 0xeb, 0x72, 0x44, 0xa7}};
+static const GUID package4 = {0x65aed1ae, 0xb95b, 0x450c, {0x88, 0x2b, 0x62, 0x55, 0x18, 0x7f, 0x39, 0x7e}};
 static const GUID package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4, 0x96, 0x24, 0xde, 0xb7, 0x2f, 0x2d}};
 static const GUID data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const GUID storage_item = {0x4207a996, 0xca2f, 0x42f7, {0xbd, 0xe8, 0x8b, 0x10, 0x45, 0x7a, 0x7f, 0x30}};
@@ -970,6 +971,35 @@ static int check_package(void)
 	WindowsDeleteString(text);
 	if (METHOD(package, 7, object_method)(package, &location) != S_OK || !item_text(location, 12, path))
 		return 23;
+	/* The framework the app depends on is its one dependency: a framework, of its name and folder, neither optional nor unsigned. */
+	object *dependencies = NULL, *framework = NULL, *framework_id = NULL, *framework_location = NULL, *framework4 = NULL;
+	UINT32 count = 0;
+	BYTE flag = 1;
+	INT32 signature = -1;
+	WCHAR framework_path[MAX_PATH] = L"C:\\Program Files\\WindowsApps\\";
+	if (METHOD(package, 8, flag_method)(package, &flag) != S_OK || flag ||
+		METHOD(package, 9, object_method)(package, &dependencies) != S_OK || !dependencies ||
+		METHOD(dependencies, 7, HRESULT (WINAPI *)(object *, UINT32 *))(dependencies, &count) != S_OK || count != 1 ||
+		METHOD(dependencies, 6, HRESULT (WINAPI *)(object *, UINT32, object **))(dependencies, 0, &framework) != S_OK || !framework)
+		return 30;
+	if (METHOD(framework, 8, flag_method)(framework, &flag) != S_OK || !flag ||
+		METHOD(framework, 6, object_method)(framework, &framework_id) != S_OK ||
+		METHOD(framework_id, 6, HRESULT (WINAPI *)(object *, void **))(framework_id, &text) != S_OK ||
+		lstrcmpW(WindowsGetStringRawBuffer(text, NULL), L"Raven.MsixFramework"))
+		return 31;
+	WindowsDeleteString(text);
+	if (METHOD(framework_id, 12, HRESULT (WINAPI *)(object *, void **))(framework_id, &text) != S_OK ||
+		(lstrcatW(framework_path, WindowsGetStringRawBuffer(text, NULL)), FALSE) ||
+		METHOD(framework, 7, object_method)(framework, &framework_location) != S_OK || !item_text(framework_location, 12, framework_path))
+		return 39;
+	WindowsDeleteString(text);
+	if (METHOD(framework, 0, query_method)(framework, &package4, (void **)&framework4) != S_OK ||
+		METHOD(framework4, 7, flag_method)(framework4, &flag) != S_OK || flag ||
+		METHOD(framework4, 6, number_method)(framework4, &signature) != S_OK || signature != 1)
+		return 51;
+	for (object **held = (object *[]){framework4, framework_location, framework_id, framework, dependencies}, **end = held + 5; held < end;
+		++held)
+		METHOD(*held, 2, release_method)(*held);
 	/* LocalState under the user's local data, named so, and writable through its path. */
 	object *folder = NULL;
 	length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
