@@ -219,3 +219,20 @@ void WINAPI RoClearError(void)
 {
 	keep(NULL);
 }
+
+/* How the process reports the errors it originates, the RO_ERROR_REPORTING flags: through SetErrorInfo until told otherwise. */
+static LONG reporting_flags = 4;
+
+HRESULT WINAPI RoGetErrorReportingFlags(UINT32 *flags)
+{
+	if (!flags)
+		return E_POINTER;
+	*flags = (UINT32)InterlockedCompareExchange(&reporting_flags, 0, 0);
+	return S_OK;
+}
+
+HRESULT WINAPI RoSetErrorReportingFlags(UINT32 flags)
+{
+	InterlockedExchange(&reporting_flags, (LONG)flags);
+	return S_OK;
+}
