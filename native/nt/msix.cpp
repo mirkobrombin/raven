@@ -10,6 +10,7 @@
 #include <fstream>
 #include <linux/fs.h>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sys/syscall.h>
@@ -180,6 +181,8 @@ struct XmlTag {
 	std::string_view name;
 	std::map<std::string_view, std::string_view> attributes;
 	bool closing, empty;
+	// The namespace prefix the name was written with, empty for the default namespace.
+	std::string_view prefix = {};
 };
 
 std::optional<XmlTag> next_tag(std::string_view &xml)
@@ -204,10 +207,13 @@ std::optional<XmlTag> next_tag(std::string_view &xml)
 		if (!name_size || name_size == xml.npos)
 			break;
 		auto name = xml.substr(0, name_size);
-		if (const auto colon = name.find(':'); colon != name.npos)
+		std::string_view prefix;
+		if (const auto colon = name.find(':'); colon != name.npos) {
+			prefix = name.substr(0, colon);
 			name.remove_prefix(colon + 1);
+		}
 		xml.remove_prefix(name_size);
-		XmlTag tag{name, {}, closing, false};
+		XmlTag tag{name, {}, closing, false, prefix};
 		while (!xml.empty()) {
 			const size_t first = xml.find_first_not_of(spaces);
 			if (first == xml.npos)
@@ -282,12 +288,44 @@ std::optional<std::string> validate_block_map(const std::filesystem::path &stage
 	const auto root = next_tag(xml);
 	if (!root || root->name != "BlockMap" || root->closing || root->empty)
 		return std::nullopt;
+	// The elements of a namespace the map declares ignorable are skipped, as markup compatibility asks, except the hash of a whole file,
+	// which the block map of 2021 adds after a file's blocks and which must match the file.
+	std::set<std::string> ignorable;
+	const auto declared = attribute(*root, "IgnorableNamespaces");
+	for (std::string_view names = declared; !names.empty();) {
+		const auto end = std::min(names.find(' '), names.size());
+		if (end)
+			ignorable.emplace(names.substr(0, end));
+		names.remove_prefix(std::min(end + 1, names.size()));
+	}
+	const auto skipped = [&](const XmlTag &tag) {
+		if (tag.prefix.empty() || !ignorable.contains(std::string(tag.prefix)))
+			return false;
+		for (int depth = tag.empty ? 0 : 1; depth;) {
+			const auto inner = next_tag(xml);
+			if (!inner)
+				return false;
+			depth += inner->closing ? -1 : !inner->empty;
+		}
+		return true;
+	};
+	const auto file_hash = [&](const XmlTag &tag) {
+		const auto uri = root->attributes.find("xmlns:" + std::string(tag.prefix));
+		return tag.name == "FileHash" && tag.empty && uri != root->attributes.end() && uri->second == "http://schemas.microsoft.com/appx/2021/blockmap";
+	};
+	const auto decoded_hash = [&](const XmlTag &tag, std::array<uint8_t, EVP_MAX_MD_SIZE + 2> &decoded) {
+		const auto hash = attribute(tag, "Hash");
+		return hash.size() == (proof.block_map.size() + 2) / 3 * 4 &&
+			EVP_DecodeBlock(decoded.data(), reinterpret_cast<const unsigned char *>(hash.data()), int(hash.size())) >= 0;
+	};
 	bool ended = false;
 	while (auto file = next_tag(xml)) {
 		if (file->closing) {
 			ended = file->name == "BlockMap";
 			break;
 		}
+		if (skipped(*file))
+			continue;
 		auto name = attribute(*file, "Name");
 		auto size = attribute(*file, "Size");
 		uint64_t remaining = 0;
@@ -301,26 +339,35 @@ std::optional<std::string> validate_block_map(const std::filesystem::path &stage
 		if (!input)
 			return std::nullopt;
 		std::array<char, 65536> data;
+		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> whole(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+		if (!whole || EVP_DigestInit_ex(whole.get(), method, nullptr) != 1)
+			return std::nullopt;
 		while (remaining) {
 			const auto block = next_tag(xml);
-			if (!block || block->name != "Block" || block->closing || !block->empty)
-				return std::nullopt;
-			const auto hash = attribute(*block, "Hash");
 			std::array<uint8_t, EVP_MAX_MD_SIZE + 2> decoded{};
-			if (hash.size() != (proof.block_map.size() + 2) / 3 * 4 ||
-				EVP_DecodeBlock(decoded.data(), reinterpret_cast<const unsigned char *>(hash.data()), int(hash.size())) < 0)
+			if (!block || block->name != "Block" || !block->prefix.empty() || block->closing || !block->empty || !decoded_hash(*block, decoded))
 				return std::nullopt;
 			const size_t count = std::min<uint64_t>(data.size(), remaining);
 			if (!input.read(data.data(), std::streamsize(count)) ||
-				!digest_matches(method, data.data(), count, std::span(decoded).first(proof.block_map.size())))
+				!digest_matches(method, data.data(), count, std::span(decoded).first(proof.block_map.size())) ||
+				EVP_DigestUpdate(whole.get(), data.data(), count) != 1)
 				return std::nullopt;
 			remaining -= count;
 		}
 		if (input.peek() != std::ifstream::traits_type::eof())
 			return std::nullopt;
-		if (!file->empty) {
-			const auto close = next_tag(xml);
-			if (!close || !close->closing || close->name != "File")
+		for (bool hashed = false; !file->empty;) {
+			const auto inner = next_tag(xml);
+			if (inner && inner->closing && inner->name == "File" && inner->prefix.empty())
+				break;
+			std::array<uint8_t, EVP_MAX_MD_SIZE + 2> decoded{}, digest{};
+			unsigned length = 0;
+			if (inner && !inner->closing && file_hash(*inner)) {
+				if (hashed || !decoded_hash(*inner, decoded) || EVP_DigestFinal_ex(whole.get(), digest.data(), &length) != 1 ||
+					length != proof.block_map.size() || !std::equal(digest.begin(), digest.begin() + length, decoded.begin()))
+					return std::nullopt;
+				hashed = true;
+			} else if (!inner || inner->closing || !skipped(*inner))
 				return std::nullopt;
 		}
 	}
