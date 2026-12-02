@@ -18,25 +18,30 @@ typedef HRESULT (WINAPI *factory_function)(HSTRING, IActivationFactory **);
 
 static const IID activation_factory = {0x00000035, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
-/* A class nobody registered is named in Raven's trace, so the classes a program misses can be found. */
-static void trace_unregistered(HSTRING name)
+/* A line in Raven's trace, when Raven traces. */
+void shell_trace(const char *line)
 {
 	static void (WINAPI *raven_trace)(const char *);
 	static BOOL looked;
-	char line[200] = "winrt: no class ";
-	size_t at = 16;
-	UINT32 length = 0;
-	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
 	if (!looked) {
 		raven_trace = (void (WINAPI *)(const char *))GetProcAddress(LoadLibraryW(L"ravenhost.dll"), "RavenTrace");
 		looked = TRUE;
 	}
-	if (!raven_trace)
-		return;
+	if (raven_trace)
+		raven_trace(line);
+}
+
+/* A class nobody registered is named in Raven's trace, so the classes a program misses can be found. */
+static void trace_unregistered(HSTRING name)
+{
+	char line[200] = "winrt: no class ";
+	size_t at = 16;
+	UINT32 length = 0;
+	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
 	for (UINT32 index = 0; index < length && at < ARRAYSIZE(line) - 1; ++index)
 		line[at++] = text[index] < 0x80 ? (char)text[index] : '?';
 	line[at] = 0;
-	raven_trace(line);
+	shell_trace(line);
 }
 
 /* The library registered for a class, with environment variables expanded; FALSE when the class is not registered. */

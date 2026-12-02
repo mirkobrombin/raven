@@ -175,3 +175,47 @@ static BOOL originate(HRESULT code, UINT32 length, const WCHAR *message, IUnknow
 	return TRUE;
 }
 
+BOOL WINAPI RoOriginateErrorW(HRESULT code, UINT length, const WCHAR *message)
+{
+	return originate(code, message ? (length ? length : (UINT)lstrlenW(message)) : 0, message, NULL);
+}
+
+BOOL WINAPI RoOriginateError(HRESULT code, HSTRING message)
+{
+	UINT32 length = 0;
+	const WCHAR *text = WindowsGetStringRawBuffer(message, &length);
+	return originate(code, length, text, NULL);
+}
+
+BOOL WINAPI RoOriginateLanguageException(HRESULT code, HSTRING message, IUnknown *exception)
+{
+	UINT32 length = 0;
+	const WCHAR *text = WindowsGetStringRawBuffer(message, &length);
+	return originate(code, length, text, exception);
+}
+
+HRESULT WINAPI GetRestrictedErrorInfo(void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!InitOnceExecuteOnce(&slot_once, make_slot, NULL, NULL))
+		return S_FALSE;
+	if (!(*out = TlsGetValue(slot)))
+		return S_FALSE;
+	TlsSetValue(slot, NULL);
+	return S_OK;
+}
+
+HRESULT WINAPI SetRestrictedErrorInfo(IUnknown *info)
+{
+	if (info)
+		IUnknown_AddRef(info);
+	keep(info);
+	return S_OK;
+}
+
+void WINAPI RoClearError(void)
+{
+	keep(NULL);
+}
