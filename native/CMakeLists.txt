@@ -7802,6 +7802,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_xaudio2_fx_x${width} COMMAND raven --run-process --execution=native ${xaudio2_fx_client})
                     set_tests_properties(native_xaudio2_fx_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # X3DAudio: panning, distance, delay and Doppler of an emitter around a listener.
+                    set(x3daudio_client ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}/x3daudio-client.exe)
+                    add_custom_command(OUTPUT ${x3daudio_client}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/xaudio2-x${width}
+                        COMMAND ${audio_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${audio_entry},--no-insert-timestamp
+                            -o ${x3daudio_client} ${LOADER_SOURCES}/x3daudio_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/x3daudio_client.c VERBATIM)
+                    add_custom_target(x3daudio_fixture${width} ALL DEPENDS ${x3daudio_client} xaudio2_component)
+                    add_test(NAME native_x3daudio_x${width} COMMAND raven --run-process --execution=native ${x3daudio_client})
+                    set_tests_properties(native_x3daudio_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(dsound_load_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-load-x${width})
                     set(dsound_local_dir ${CMAKE_CURRENT_BINARY_DIR}/dsound-local-x${width})
                     set(dsound_load_client ${dsound_load_dir}/dsound-load-client.exe)
