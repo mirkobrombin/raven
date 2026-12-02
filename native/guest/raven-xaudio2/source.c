@@ -160,3 +160,31 @@ HRESULT WINAPI source_set_ratio(IXAudio2SourceVoice *iface, float ratio, UINT32 
 	LeaveCriticalSection(&owner->lock);
 	return S_OK;
 }
+
+void WINAPI source_get_ratio(IXAudio2SourceVoice *iface, float *ratio)
+{
+	SOURCE;
+	if (ratio) {
+		EnterCriticalSection(&owner->lock);
+		*ratio = self->ratio;
+		LeaveCriticalSection(&owner->lock);
+	}
+}
+
+/* A new rate of the same channels, for a voice with no buffers queued. */
+HRESULT WINAPI source_set_rate(IXAudio2SourceVoice *iface, UINT32 rate)
+{
+	SOURCE;
+	HRESULT result = S_OK;
+	if (rate < XAUDIO2_MIN_SAMPLE_RATE || rate > XAUDIO2_MAX_SAMPLE_RATE)
+		return E_INVALIDARG;
+	EnterCriticalSection(&owner->lock);
+	if (self->count)
+		result = XAUDIO2_E_INVALID_CALL;
+	else {
+		self->rate = self->format.Format.nSamplesPerSec = rate;
+		self->format.Format.nAvgBytesPerSec = rate * self->format.Format.nBlockAlign;
+	}
+	LeaveCriticalSection(&owner->lock);
+	return result;
+}
