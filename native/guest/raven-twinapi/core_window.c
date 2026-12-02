@@ -1852,8 +1852,9 @@ HRESULT application_run(IUnknown *source)
 		result = ((HRESULT (WINAPI *)(void *, HSTRING))method(app, 8))(app, entry);
 		WindowsDeleteString(entry);
 	}
+	/* The view's Activated is raised before Run, as on Windows, where Run follows a window the app activated from that event. */
 	if (SUCCEEDED(result)) {
-		PostMessageW(view->window->handle, activate_message, 0, 0);
+		SendMessageW(view->window->handle, activate_message, 0, 0);
 		result = ((HRESULT (WINAPI *)(void *))method(app, 9))(app);
 	}
 	((HRESULT (WINAPI *)(void *))method(app, 10))(app);
