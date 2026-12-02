@@ -7220,6 +7220,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(send_input_fixture${width} ALL DEPENDS ${send_input_client})
                     add_test(NAME native_send_input_x${width} COMMAND raven --run-process --execution=native ${send_input_client})
                     set_tests_properties(native_send_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(exhaustion_client ${CMAKE_CURRENT_BINARY_DIR}/memory-exhaustion${width}.exe)
+                    add_custom_command(OUTPUT ${exhaustion_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${exhaustion_client} ${LOADER_SOURCES}/memory_exhaustion_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/memory_exhaustion_client.c VERBATIM)
+                    add_custom_target(memory_exhaustion_fixture${width} ALL DEPENDS ${exhaustion_client})
+                    add_test(NAME native_memory_exhaustion_x${width} COMMAND raven --run-process --execution=native ${exhaustion_client})
+                    set_tests_properties(native_memory_exhaustion_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "exited with status 3221225495")
                 endforeach()
                 # WASAPI capture: the input endpoint, its audio client and IAudioCaptureClient, for each width.
                 if(RAVEN_CONTROLS_COMPONENT_DIR)
