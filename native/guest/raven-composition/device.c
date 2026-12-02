@@ -34,7 +34,12 @@ struct dcomp_device {
 	struct node node;
 	struct compositor *compositor;
 	IUnknown *rendering; /* the device that draws the surfaces, when the program gave one */
+	UINT batch; /* the batch of changes being built; the one before is the last done */
+	HANDLE completion; /* set whenever a commit is done */
 };
+static void committed_batch(struct dcomp_device *self);
+static void forget_device(struct dcomp_device *self);
+static void add_private_faces(struct dcomp_device *self);
 
 static void *IDCompositionDevice_table[28], *IDCompositionDesktopDevice_table[27];
 
@@ -46,6 +51,7 @@ static struct dcomp_device *dcomp_device_of(void *iface)
 static void dcomp_device_destroy(struct node *base)
 {
 	struct dcomp_device *self = (struct dcomp_device *)base;
+	forget_device(self);
 	if (self->rendering)
 		IUnknown_Release(self->rendering);
 	node_release(&self->compositor->node);
@@ -54,6 +60,7 @@ static void dcomp_device_destroy(struct node *base)
 static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(void *iface)
 {
 	commit(dcomp_device_of(iface)->compositor);
+	committed_batch(dcomp_device_of(iface));
 	return S_OK;
 }
 
@@ -163,6 +170,8 @@ static HRESULT create_device(IUnknown *rendering, REFIID iid, void **out)
 	node_add(&self->node, &IID_IDCompositionDesktopDevice, IDCompositionDesktopDevice_table);
 	node_add(&self->node, &IID_IDCompositionDevice2, IDCompositionDesktopDevice_table);
 	node_add(&self->node, &IID_IDCompositionDevice, IDCompositionDevice_table);
+	add_private_faces(self);
+	self->batch = 1;
 	if ((self->rendering = rendering))
 		IUnknown_AddRef(rendering);
 	hr = hand_out(&self->node, iid, out);

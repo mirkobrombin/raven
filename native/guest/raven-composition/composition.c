@@ -2245,6 +2245,7 @@ __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return live ? S_FAL
 
 #include "device.c"
 #include "visual.c"
+#include "private.c"
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 {
@@ -2255,6 +2256,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 		build_tables();
 		build_device_tables();
 		build_visual_tables();
+		build_private_tables();
 	}
 	return TRUE;
 }
