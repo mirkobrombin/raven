@@ -85,3 +85,45 @@ static HRESULT make_region(const struct geo_region *found, void **out)
 	*out = face_of(&self->base, 0);
 	return S_OK;
 }
+
+/* The user's home region, which Raven always has in its table. */
+static HRESULT WINAPI region_activate(void *iface, IInspectable **out)
+{
+	WCHAR code[LOCALE_NAME_MAX_LENGTH];
+	const struct geo_region *found;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const int length = GetUserDefaultGeoName(code, ARRAYSIZE(code));
+	if (length <= 1 || !(found = find_region(code, (UINT32)length - 1)))
+		return E_UNEXPECTED;
+	return make_region(found, (void **)out);
+}
+
+static HRESULT WINAPI region_create(void *iface, HSTRING code, void **out)
+{
+	UINT32 length = 0;
+	const struct geo_region *found;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const WCHAR *raw = WindowsGetStringRawBuffer(code, &length);
+	if (!length || !(found = find_region(raw, length)))
+		return E_INVALIDARG;
+	return make_region(found, out);
+}
+
+static HRESULT WINAPI region_supported(void *iface, HSTRING code, boolean *out)
+{
+	UINT32 length = 0;
+	const WCHAR *raw = WindowsGetStringRawBuffer(code, &length);
+	return answer_flag(out, length && find_region(raw, length));
+}
+
+TABLE(region_class_table, 0, INSPECTABLE, (const void *)region_activate);
+TABLE(region_factory_table, 1, INSPECTABLE, (const void *)region_create);
+TABLE(region_statics_table, 2, INSPECTABLE, (const void *)region_supported);
+static const struct face_iid region_class_iids[] = {{&iid_factory, 0}, {&iid_region_factory, 1}, {&iid_region_statics, 2}, {NULL, 0}};
+static const struct kind region_class_kind = {"GeographicRegion", L"Windows.Globalization.GeographicRegion", region_class_iids, NULL};
+struct object geographic_region_class = {{region_class_table.slots, region_factory_table.slots, region_statics_table.slots},
+	&region_class_kind, 1};

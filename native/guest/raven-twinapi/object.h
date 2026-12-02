@@ -167,6 +167,7 @@ extern struct object date_time_formatter_class;
  * the user's, for NULL) as Windows names them, the list of them an app reads back, and the numeral systems by name, each with the
  * digits it writes. */
 extern struct object calendar_class;
+extern struct object geographic_region_class;
 #define GLOBALIZATION_LANGUAGES 8
 HRESULT language_list(void *languages, WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 *count);
 HRESULT language_names(const WCHAR (*list)[LOCALE_NAME_MAX_LENGTH], UINT32 count, void **out);
