@@ -300,6 +300,10 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 	makecontext(&thread->context, reinterpret_cast<void (*)()>(&NativeThreads::trampoline), 2, unsigned(address & 0xffffffffU), unsigned(address >> 32));
 	thread->state = GuestThread::State::ready;
 	threads.push_back(thread);
+	// On Windows a new thread takes a while to start, and the thread that made it goes on meanwhile: libraries count on it (DXVK's
+	// queue starts two threads, then sets the time-out they read first). Making a thread costs far more here, so its maker gets a whole
+	// time slice once it is made rather than handing the processor over as soon as it goes back to its code.
+	process.restart_slice();
 	return thread;
 }
 

@@ -3814,6 +3814,11 @@ void NativeProcess::set_api_argument(size_t index, uint32_t value)
 	write_memory(registers.rsp + 4 + index * 4, bytes);
 }
 
+void NativeProcess::restart_slice()
+{
+	state->slice_started = std::chrono::steady_clock::now();
+}
+
 void NativeProcess::set_time_slicing(std::chrono::milliseconds slice, std::function<bool()> wanted, std::function<void()> yield)
 {
 	state->slice = slice;

@@ -288,6 +288,8 @@ public:
 	// Lets a guest that runs for `slice` without stopping be interrupted so that `yield` can give the processor to another thread; `wanted` says
 	// whether there is another thread to give it to.
 	void set_time_slicing(std::chrono::milliseconds slice, std::function<bool()> wanted, std::function<void()> yield);
+	// Gives the running thread a whole time slice from now.
+	void restart_slice();
 	// Runs `handler` as a call of the calling host thread's own guest thread, beside the turn: the arguments and the answer go through
 	// that thread's state as for a served call, and guest memory is reached as any host thread may reach it.
 	uint64_t serve_beside(std::vector<uint64_t> words, std::array<uint64_t, 4> floats, uint64_t stack, const std::function<void()> &handler,
