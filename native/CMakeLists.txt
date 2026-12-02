@@ -3266,6 +3266,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_OPENSSL_TOOL} smime -sign -binary -nodetach -md sha256 -signer signer.pem -inkey signer-key.pem
                         -in ${PROJECT_SOURCE_DIR}/testdata/native_loader/signer_layout_client.c -outform DER -out signed-message.der
                     WORKING_DIRECTORY ${signer_layout_folder} VERBATIM)
+                # One target owns the message, so the two widths never sign it at once with each other's key.
+                add_custom_target(signer_layout_message DEPENDS ${signer_layout_folder}/signed-message.der)
                 foreach(width 64 32)
                     if(width EQUAL 64)
                         set(signer_layout_compiler ${RAVEN_MINGW64})
@@ -3280,7 +3282,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             COMMAND ${signer_layout_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${signer_layout_entry},--no-insert-timestamp
                                 -o ${signer_layout_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/signer_layout_client.c -lcrypt32 -lkernel32 -lgcc
                             DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/signer_layout_client.c VERBATIM)
-                        add_custom_target(signer_layout_fixture${width} ALL DEPENDS ${signer_layout_client} ${signer_layout_folder}/signed-message.der)
+                        add_custom_target(signer_layout_fixture${width} ALL DEPENDS ${signer_layout_client})
+                        add_dependencies(signer_layout_fixture${width} signer_layout_message)
                         add_test(NAME native_signer_layout_x${width} COMMAND raven --run-process --execution=native ${signer_layout_client})
                         set_tests_properties(native_signer_layout_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                             ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/signer-layout-prefix${width}")
