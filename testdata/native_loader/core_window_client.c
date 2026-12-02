@@ -44,6 +44,7 @@ static const GUID launch_activated = {0xfbc93e26, 0xa14a, 0x4b4f, {0x82, 0xb0, 0
 static const GUID async_info = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID display_statics = {0xc6a02a6c, 0xd452, 0x44dc, {0xba, 0x07, 0x96, 0xf3, 0xc6, 0xad, 0xf9, 0xd1}};
 static const GUID display4 = {0xc972ce2f, 0x1242, 0x46be, {0xb5, 0x36, 0xe1, 0xaa, 0xfe, 0x9e, 0x7a, 0xcf}};
+static const GUID catalog_statics = {0xa18c9696, 0xe65b, 0x4634, {0xba, 0x21, 0x5e, 0x63, 0xeb, 0x72, 0x44, 0xa7}};
 static const GUID package_statics = {0x4e534bdf, 0x2960, 0x4878, {0x97, 0xa4, 0x96, 0x24, 0xde, 0xb7, 0x2f, 0x2d}};
 static const GUID data_statics = {0x5612147b, 0xe843, 0x45e3, {0x94, 0xd8, 0x06, 0x16, 0x9e, 0x3c, 0x8e, 0x17}};
 static const GUID storage_item = {0x4207a996, 0xca2f, 0x42f7, {0xbd, 0xe8, 0x8b, 0x10, 0x45, 0x7a, 0x7f, 0x30}};
@@ -916,9 +917,39 @@ static int check_access_cache(object *folder, const WCHAR *path, BOOL again)
 }
 #endif
 
+/* The catalog of packages, which an app watches for the packages it relies on being installed: the user's for any process, the current
+ * package's for a packaged app only. Each of its five events (staging, installing, updating, uninstalling, status) takes handlers. */
+static int check_catalog(void)
+{
+	object *catalogs = statics(L"Windows.ApplicationModel.PackageCatalog", &catalog_statics), *catalog = NULL;
+	if (!catalogs || METHOD(catalogs, 7, object_method)(catalogs, &catalog) != S_OK || !catalog)
+		return 36;
+	METHOD(catalog, 2, release_method)(catalog);
+	catalog = NULL;
+#ifdef MSIX_VIEW
+	if (METHOD(catalogs, 6, object_method)(catalogs, &catalog) != S_OK || !catalog)
+		return 37;
+	for (int event = 0; event < 5; ++event) {
+		INT64 token = 0;
+		if (METHOD(catalog, 6 + 2 * event, event_method)(catalog, (object *)&on_layout, &token) != S_OK || !token ||
+			METHOD(catalog, 7 + 2 * event, HRESULT (WINAPI *)(object *, INT64))(catalog, token) != S_OK)
+			return 38;
+	}
+	METHOD(catalog, 2, release_method)(catalog);
+#else
+	if (METHOD(catalogs, 6, object_method)(catalogs, &catalog) != (HRESULT)0x80073d54 || catalog)
+		return 37;
+#endif
+	METHOD(catalogs, 2, release_method)(catalogs);
+	return 0;
+}
+
 /* The app's package and the folders of its data: a packaged app has both, any other process neither. */
 static int check_package(void)
 {
+	const int catalog = check_catalog();
+	if (catalog)
+		return catalog;
 	object *packages = statics(L"Windows.ApplicationModel.Package", &package_statics), *package = NULL;
 	object *datas = statics(L"Windows.Storage.ApplicationData", &data_statics), *data = NULL;
 	if (!packages || !datas)
