@@ -9,7 +9,8 @@ fed a 700 Hz tone. Each result is checked for its frequency, length, gaps and sh
 plays two DirectSound buffers at once, 1000 Hz panned left and 1500 Hz panned right, and checks each channel for its own tone; the
 xaudio2 mode plays one XAudio2 voice of 1200 Hz on the left and 1800 Hz on the right, xaudio2-adpcm a voice of 1200 Hz in MS ADPCM, and x3daudio
 puts a voice of 1000 Hz to the listener's right, where the left channel must stay silent (a tone of 0); xaudio2-fx
-plays 1500 Hz through an equaliser that halves it and a volume meter that must see it halved, and xaudio2-reverb 900 Hz through the reverb.
+plays 1500 Hz through an equaliser that halves it and a volume meter that must see it halved, xaudio2-reverb 900 Hz through the reverb, and xwma
+1000 Hz from testdata/native_loader/xwma_tone.bin, packets of WMA version 2 that the host decodes (GStreamer's libav plugin).
 
 Needs a PulseAudio or PipeWire server (pactl, parecord, paplay), MinGW-w64 for both widths and numpy. It loads two null sinks and
 unloads them when it ends. A playback result is "silent" when the program ran but nothing reached the sink.
@@ -33,12 +34,14 @@ COMPILERS = {64: ("x86_64-w64-mingw32-gcc", "raven_entry"), 32: ("i686-w64-mingw
 # Mode, and the tone expected on the left and right channel.
 PLAYBACK = [("wasapi", 440, 440), ("waveout", 660, 660), ("dsound", 880, 880), ("playsound", 550, 550), ("mix", 1000, 1500),
             ("xaudio2", 1200, 1800), ("xaudio2-adpcm", 1200, 1200), ("x3daudio", 0, 1000),
-            ("xaudio2-fx", 1500, 1500), ("xaudio2-reverb", 900, 900)]
+            ("xaudio2-fx", 1500, 1500), ("xaudio2-reverb", 900, 900),
+            ("xwma", 1000, 1000)]
 # Seconds of sound a mode may last: the reverb rings on after its second of tone, and its tail, dipping in and out of silence as it
 # dies, is not searched for gaps.
 LENGTHS = {"xaudio2-reverb": (1.1, 3.0)}
 RECORDING = ["cap-wasapi", "cap-wavein", "cap-dsound"]
 FED = 700
+TONE_FILE = Path(__file__).resolve().parent.parent / "testdata/native_loader/xwma_tone.bin"
 RATE = 48000
 
 
@@ -114,7 +117,8 @@ def main():
                     recorder = subprocess.Popen(["parecord", "--device=tone_out.monitor", "--file-format=wav", "--format=s16le",
                                                  f"--rate={RATE}", "--channels=2", "--latency-msec=20", str(recording)])
                     time.sleep(0.5)
-                    failure = run(name, raven, program, [mode], work)
+                    extra = ["Z:" + str(TONE_FILE).replace("/", "\\")] if mode == "xwma" else []
+                    failure = run(name, raven, program, [mode, *extra], work)
                     time.sleep(1)
                     recorder.terminate(); recorder.wait()
                     if failure:

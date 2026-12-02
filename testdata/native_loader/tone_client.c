@@ -17,7 +17,7 @@
 /* Plays or records one second of a tone through one audio API, for scripts/check-audio-tones.py, which records what the sound server
  * got and checks its frequency, length and gaps. The mode is the first argument; a recording mode takes the file to write as the second:
  *   wasapi waveout dsound playsound mix xaudio2 xaudio2-adpcm x3daudio xaudio2-fx xaudio2-reverb
- *   cap-wasapi cap-wavein cap-dsound
+ *   xwma FILE cap-wasapi cap-wavein cap-dsound
  * The exit code is 0, or the step that failed. */
 
 void *memset(void *target, int value, size_t size)
@@ -198,11 +198,12 @@ static int dsound(BOOL mix)
 	return 0;
 }
 
-/* Plays a buffer through one XAudio2 2.9 source voice onto a stereo mastering voice at 48000 Hz, after `setup` has had its say over the
+/* Plays a buffer (with its packet table, for xWMA) through one XAudio2 2.9 source voice onto a stereo mastering voice at 48000 Hz, after `setup` has had its say over the
  * voice, then waits for its end and `tail` milliseconds more; `watch` sees the voice every 5 ms while it plays, and once at the end. */
 typedef int (*voice_step)(IXAudio2SourceVoice *source, HMODULE library);
 typedef int (*voice_watch)(IXAudio2SourceVoice *source, BOOL ended);
-static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 bytes, voice_step setup, voice_watch watch, DWORD tail)
+static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 bytes, const XAUDIO2_BUFFER_WMA *wma, voice_step setup,
+	voice_watch watch, DWORD tail)
 {
 	HMODULE library = LoadLibraryW(L"xaudio2_9.dll");
 	HRESULT (WINAPI *create)(IXAudio2 **, UINT32, XAUDIO2_PROCESSOR) = library ? (void *)GetProcAddress(library, "XAudio2Create") : NULL;
@@ -215,7 +216,7 @@ static int xaudio2_play(const WAVEFORMATEX *format, const void *data, UINT32 byt
 	if (FAILED(IXAudio2_CreateSourceVoice(engine, &source, format, 0, 2.0f, NULL, NULL, NULL))) return 82;
 	if (setup && (failed = setup(source, library))) return failed;
 	const XAUDIO2_BUFFER buffer = {XAUDIO2_END_OF_STREAM, bytes, data, 0, 0, 0, 0, 0, NULL};
-	if (FAILED(IXAudio2SourceVoice_SubmitSourceBuffer(source, &buffer, NULL)) || FAILED(IXAudio2SourceVoice_Start(source, 0, 0))) return 83;
+	if (FAILED(IXAudio2SourceVoice_SubmitSourceBuffer(source, &buffer, wma)) || FAILED(IXAudio2SourceVoice_Start(source, 0, 0))) return 83;
 	for (int spins = 0;; spins++) {
 		XAUDIO2_VOICE_STATE state;
 		IXAudio2SourceVoice_GetState(source, &state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
@@ -249,7 +250,7 @@ static WAVEFORMATEX stereo_tones(float left, float right)
 static int xaudio2(void)
 {
 	const WAVEFORMATEX format = stereo_tones(1200, 1800);
-	return xaudio2_play(&format, frames, sizeof frames, NULL, NULL, 300);
+	return xaudio2_play(&format, frames, sizeof frames, NULL, NULL, NULL, 300);
 }
 
 /* MS ADPCM, as XAudio2 takes it: mono blocks of 512 frames, each 262 bytes with its header, with the standard seven coefficient pairs. */
@@ -294,7 +295,7 @@ static int xaudio2_adpcm(void)
 	tone wave = tone_of(1200, 44100);
 	fill16(frames, 44100, 1, &wave);
 	adpcm_encode(frames, 44100);
-	return xaudio2_play(&adpcm_format.format, adpcm_blocks, sizeof adpcm_blocks, NULL, NULL, 300);
+	return xaudio2_play(&adpcm_format.format, adpcm_blocks, sizeof adpcm_blocks, NULL, NULL, NULL, 300);
 }
 
 /* Pans the voice by X3DAudio, for an emitter a metre to the right of a listener facing ahead. */
@@ -320,7 +321,7 @@ static int x3daudio(void)
 	tone wave = tone_of(1000, 44100);
 	fill16(frames, 44100, 1, &wave);
 	const WAVEFORMATEX format = pcm(44100, 1, 16);
-	return xaudio2_play(&format, frames, 44100 * 2, place_right, NULL, 300);
+	return xaudio2_play(&format, frames, 44100 * 2, NULL, place_right, NULL, 300);
 }
 
 /* Puts these effects on the voice, each keeping its two channels, and lets the chain hold them. */
@@ -363,7 +364,7 @@ static int metered(IXAudio2SourceVoice *source, BOOL ended)
 static int xaudio2_fx(void)
 {
 	const WAVEFORMATEX format = stereo_tones(1500, 1500);
-	return xaudio2_play(&format, frames, sizeof frames, equalise, metered, 300);
+	return xaudio2_play(&format, frames, sizeof frames, NULL, equalise, metered, 300);
 }
 
 /* CreateAudioReverb with its defaults, all wet, which rings on for a while after the voice ends. */
@@ -378,7 +379,27 @@ static int reverberate(IXAudio2SourceVoice *source, HMODULE library)
 static int xaudio2_reverb(void)
 {
 	const WAVEFORMATEX format = stereo_tones(900, 900);
-	return xaudio2_play(&format, frames, sizeof frames, reverberate, NULL, 2500);
+	return xaudio2_play(&format, frames, sizeof frames, NULL, reverberate, NULL, 2500);
+}
+
+/* XAudio2 2.9: the xWMA packets of a second of 1000 Hz in the file `path`, 22 packets of WMA version 2 of 278 bytes at 48 kb/s, each
+ * decoding to 2048 samples; the encoder's codec data follows the format. */
+static int xwma(const WCHAR *path)
+{
+	static BYTE packets[22 * 278];
+	static UINT32 decoded[22];
+	static const struct {
+		WAVEFORMATEX format;
+		BYTE codec[10];
+	} __attribute__((packed)) format = {{WAVE_FORMAT_WMAUDIO2, 1, 44100, 6000, 278, 16, 10}, {0, 0, 0, 0, 1, 0, 0, 0, 0, 0}};
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	DWORD read = 0;
+	if (file == INVALID_HANDLE_VALUE || !ReadFile(file, packets, sizeof packets, &read, NULL) || read != sizeof packets) return 89;
+	CloseHandle(file);
+	for (int index = 0; index < 22; index++)
+		decoded[index] = (index + 1) * 2048 * 2;
+	const XAUDIO2_BUFFER_WMA table = {decoded, 22};
+	return xaudio2_play(&format.format, packets, sizeof packets, &table, NULL, NULL, 300);
 }
 
 static int playsound(void)
@@ -490,6 +511,7 @@ int raven_entry(void)
 	if (argument(line, L"x3daudio", &rest)) return x3daudio();
 	if (argument(line, L"xaudio2-fx", &rest)) return xaudio2_fx();
 	if (argument(line, L"xaudio2-reverb", &rest)) return xaudio2_reverb();
+	if (argument(line, L"xwma", &rest)) return xwma(rest);
 	if (argument(line, L"cap-wasapi", &rest)) return capture_wasapi(rest);
 	if (argument(line, L"cap-wavein", &rest)) return capture_wavein(rest);
 	if (argument(line, L"cap-dsound", &rest)) return capture_dsound(rest);
