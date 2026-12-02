@@ -3719,6 +3719,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_waits_and_alerts COMMAND raven --run-process --execution=native ${NATIVE_WAIT_CLIENT})
             set_tests_properties(native_waits_and_alerts PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/native-wait-prefix)
+            # The thread alerts found by name in a program that does not import them.
+            set(ALERT_LOOKUP_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/alert-lookup.exe)
+            add_custom_command(OUTPUT ${ALERT_LOOKUP_CLIENT}
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${ALERT_LOOKUP_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/alert_lookup_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/alert_lookup_client.c VERBATIM)
+            add_custom_target(alert_lookup_fixture ALL DEPENDS ${ALERT_LOOKUP_CLIENT})
+            add_test(NAME native_alert_lookup COMMAND raven --run-process --execution=native ${ALERT_LOOKUP_CLIENT})
+            set_tests_properties(native_alert_lookup PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/alert-lookup-prefix)
             # The basic information of a child that has ended.
             set(EXITED_CHILD_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/exited-child.exe)
             add_custom_command(OUTPUT ${EXITED_CHILD_CLIENT}
