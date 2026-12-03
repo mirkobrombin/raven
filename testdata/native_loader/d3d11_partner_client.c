@@ -1,6 +1,7 @@
 /* The partner a Direct3D 11 device gives the DirectComposition WinUI ships, by the private interface 26c5dc23-e49c-4b0a-8f79-e7b1ac804d32:
    every interface of the device answers it, the partner's first method of its own succeeds, the partner leads back to the device, the
-   device's public interfaces still answer, and the methods DirectComposition calls around its drawing into a texture of the device return. Returns 0, or the number of the check that failed. */
+   device's public interfaces still answer, and the methods DirectComposition calls around its drawing into a texture of the device return
+   with the stack as it was. Returns 0, or the number of the check that failed. */
 #define INITGUID
 #define CINTERFACE
 #define COBJMACROS
@@ -16,7 +17,7 @@ typedef struct {
 	ULONG (STDMETHODCALLTYPE *Release)(partner *);
 	HRESULT (STDMETHODCALLTYPE *first)(partner *);
 	void *unused[2];
-	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, const RECT *);
+	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, RECT);
 	void (STDMETHODCALLTYPE *after_drawing)(partner *, ID3D11Resource *);
 	void (STDMETHODCALLTYPE *made)(partner *, ID3D11Resource *);
 } partner_vtbl;
@@ -66,7 +67,17 @@ int raven_entry(void)
 	if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture)))
 		return 10;
 	from_device->lpVtbl->made(from_device, (ID3D11Resource *)texture);
-	from_device->lpVtbl->before_drawing(from_device, (ID3D11Resource *)texture, &area);
+	/* The area comes by value: a 32-bit caller pushes it as four words, and the method pops all of them. */
+	ULONG_PTR before = 0, after = 0;
+#ifndef _WIN64
+	__asm__ volatile("movl %%esp, %0" : "=r"(before));
+#endif
+	from_device->lpVtbl->before_drawing(from_device, (ID3D11Resource *)texture, area);
+#ifndef _WIN64
+	__asm__ volatile("movl %%esp, %0" : "=r"(after));
+#endif
+	if (before != after)
+		return 12;
 	from_device->lpVtbl->after_drawing(from_device, (ID3D11Resource *)texture);
 	ID3D11Texture2D_Release(texture);
 	IUnknown_Release(back);
