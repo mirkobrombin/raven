@@ -241,3 +241,100 @@ static const ID3D11ModuleInstanceVtbl instance_vtbl = {instance_query, instance_
 	instance_bind_buffer_name, instance_bind_resource, instance_bind_resource_name, instance_bind_sampler, instance_bind_sampler_name,
 	instance_bind_view, instance_bind_view_name, instance_bind_view, instance_bind_view_name};
 
+/* Function linking graphs. Nodes name their graph by a number, so a node kept after its graph names nothing. */
+
+typedef struct {
+	ID3D11LinkingNode iface;
+	LONG refs;
+	LONG graph;
+	INT index;
+} node;
+
+typedef struct {
+	ID3D11FunctionLinkingGraph iface;
+	LONG refs;
+	LONG id;
+	BOOL has_inputs, has_outputs;
+	list inputs, outputs, calls, passes;
+	char *error;
+} graph;
+
+static LONG graphs_made;
+
+static HRESULT STDMETHODCALLTYPE node_query(ID3D11LinkingNode *iface, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ID3D11LinkingNode) || IsEqualGUID(riid, &IID_IUnknown)) {
+		*out = iface;
+		iface->lpVtbl->AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE node_add_ref(ID3D11LinkingNode *iface)
+{
+	return (ULONG)InterlockedIncrement(&((node *)iface)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE node_release(ID3D11LinkingNode *iface)
+{
+	const LONG refs = InterlockedDecrement(&((node *)iface)->refs);
+	if (!refs)
+		FREE(iface);
+	return (ULONG)refs;
+}
+
+static const ID3D11LinkingNodeVtbl node_vtbl = {node_query, node_add_ref, node_release};
+
+/* Nodes are numbered as the runtime numbers them: 0 the input signature, 1 the output signature, 2 on the calls. */
+static HRESULT new_node(graph *owner, INT index, ID3D11LinkingNode **out)
+{
+	node *object = ALLOC(sizeof(node));
+	if (!object)
+		return E_OUTOFMEMORY;
+	object->iface.lpVtbl = (ID3D11LinkingNodeVtbl *)&node_vtbl;
+	object->refs = 1;
+	object->graph = owner->id;
+	object->index = index;
+	*out = &object->iface;
+	return S_OK;
+}
+
+static HRESULT fail(graph *object, HRESULT result, const char *message)
+{
+	FREE(object->error);
+	object->error = copy_text(message);
+	return result;
+}
+
+static HRESULT STDMETHODCALLTYPE graph_query(ID3D11FunctionLinkingGraph *iface, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ID3D11FunctionLinkingGraph) || IsEqualGUID(riid, &IID_IUnknown)) {
+		*out = iface;
+		iface->lpVtbl->AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE graph_add_ref(ID3D11FunctionLinkingGraph *iface)
+{
+	return (ULONG)InterlockedIncrement(&((graph *)iface)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE graph_release(ID3D11FunctionLinkingGraph *iface)
+{
+	graph *object = (graph *)iface;
+	const LONG refs = InterlockedDecrement(&object->refs);
+	if (!refs) {
+		list_free(&object->inputs);
+		list_free(&object->outputs);
+		list_free(&object->calls);
+		list_free(&object->passes);
+		FREE(object->error);
+		FREE(object);
+	}
+	return (ULONG)refs;
+}
