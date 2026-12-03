@@ -70,12 +70,12 @@ void code_land(std::vector<uint8_t> &code, std::initializer_list<size_t> jumps)
 // and bump region do not depend on it, though only after a short spin: with threads that run in parallel the lock is often held for the
 // few instructions of another thread's call, and the runtime's path stops the guest. Free lists link through the third word of the block header, not the payload, so that a write
 // through a stale pointer after HeapFree, which the Windows heap survives, cannot redirect the next allocation.
-std::vector<uint8_t> alloc_prelude(uint32_t lock, uint32_t lists, uint32_t executable)
+std::vector<uint8_t> alloc_prelude(uint32_t lock, uint32_t lists, uint32_t process_heap)
 {
 	std::vector<uint8_t> code;
-	code_bytes(code, {0x8b, 0x44, 0x24, 0x04, 0x3d}); // mov eax,[esp+4]; cmp eax,executable
-	code_word(code, executable);
-	const auto foreign = code_jump(code, 0x74);
+	code_bytes(code, {0x8b, 0x44, 0x24, 0x04, 0x3d}); // mov eax,[esp+4]; cmp eax,process_heap
+	code_word(code, process_heap);
+	const auto foreign = code_jump(code, 0x75);
 	code_bytes(code, {0x8b, 0x44, 0x24, 0x0c, 0x8d, 0x48, 0xff, 0x81, 0xf9}); // mov eax,[esp+12]; lea ecx,[eax-1]; cmp ecx,limit
 	code_word(code, uint32_t(large_block) - 1);
 	const auto sized = code_jump(code, 0x77);
@@ -282,7 +282,7 @@ void NativeX86Compat::guest_heap()
 			code_word(body, uint32_t(process_heap_handle));
 			code_bytes(body, {0xc3});
 		} else if (api.first == "HeapAlloc")
-			body = alloc_prelude(uint32_t(lock), uint32_t(lists), uint32_t(executable_heap_handle));
+			body = alloc_prelude(uint32_t(lock), uint32_t(lists), uint32_t(process_heap_handle));
 		else if (api.first == "HeapFree")
 			body = free_prelude(uint32_t(lock), uint32_t(lists), uint32_t(guest_pages));
 		else
@@ -381,9 +381,30 @@ bool NativeX86Compat::dispatch(std::string_view name)
 		process.return_api(1);
 	} else if (api == "HeapSize") {
 		const auto args = process.api_arguments(3);
-		process.return_api(args[2] && global_block(args[2]) ? uint32_t(global_size(args[2])) : args[2] ? block_size(args[2]) : UINT32_MAX);
+		const auto heap = placed_heap(args[0]);
+		const auto block = heap ? heap->blocks.find(args[2]) : decltype(PlacedHeap::blocks)::iterator{};
+		if (heap)
+			process.return_api(block != heap->blocks.end() ? block->second : UINT32_MAX);
+		else
+			process.return_api(args[2] && global_block(args[2]) ? uint32_t(global_size(args[2])) : args[2] ? block_size(args[2]) : UINT32_MAX);
 	} else if (api == "HeapReAlloc") {
 		const auto args = process.api_arguments(4);
+		if (const auto heap = placed_heap(args[0])) {
+			const auto block = heap->blocks.find(args[2]);
+			const uint32_t size = uint32_t(args[3]);
+			uint64_t result = 0;
+			if (block != heap->blocks.end() && placed_span(size) == placed_span(block->second)) {
+				block->second = size;
+				result = args[2];
+			} else if (block != heap->blocks.end() && !(args[1] & 0x10) && (result = placed_alloc(*heap, size, args[1] & 0x8))) {
+				process.write_memory(result, process.read_memory(args[2], std::min(block->second, size)));
+				placed_free(*heap, args[2]);
+			}
+			if (!result)
+				environment.set_last_error(8);
+			process.return_api(result);
+			return true;
+		}
 		const bool global = global_block(args[2]);
 		const uint32_t old_size = global ? uint32_t(global_size(args[2])) : block_size(args[2]), size = uint32_t(args[3]);
 		// HEAP_REALLOC_IN_PLACE_ONLY, which _expand asks for: the caller keeps using the block, so it may only stay where it is.
