@@ -155,6 +155,103 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_ResumeDraw(void *iface)
 	return drawn_surface(iface)->being_drawn ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
 }
 
+/* Moves the part `scroll` names by an offset, keeping what lands inside `clip`; both default to the whole surface. */
+static HRESULT STDMETHODCALLTYPE dcomp_surface_Scroll(void *iface, const RECT *scroll, const RECT *clip, int dx, int dy)
+{
+	struct surface *self = drawn_surface(iface);
+	ID3D11Texture2D *texture = NULL, *copy = NULL;
+	ID3D11Device *device = NULL;
+	ID3D11DeviceContext *context = NULL;
+	ID3D10Multithread *guard;
+	D3D11_TEXTURE2D_DESC desc;
+	RECT whole, source, destination, kept;
+	HRESULT hr;
+	if (self->being_drawn)
+		return DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+	if (FAILED(hr = surface_buffer(self, 0, &texture)))
+		return hr;
+	SetRect(&whole, 0, 0, (int)self->width, (int)self->height);
+	if (!IntersectRect(&source, scroll ? scroll : &whole, &whole) || !IntersectRect(&kept, clip ? clip : &whole, &whole)) {
+		ID3D11Texture2D_Release(texture);
+		return S_OK;
+	}
+	destination = source;
+	OffsetRect(&destination, dx, dy);
+	if (!IntersectRect(&destination, &destination, &kept)) {
+		ID3D11Texture2D_Release(texture);
+		return S_OK;
+	}
+	source = destination;
+	OffsetRect(&source, -dx, -dy);
+	ID3D11Texture2D_GetDesc(texture, &desc);
+	ID3D11Texture2D_GetDevice(texture, &device);
+	ID3D11Device_GetImmediateContext(device, &context);
+	guard = hold_device(device);
+	/* Source and destination may overlap: the part goes through a copy of its own. */
+	desc.Width = (UINT)(source.right - source.left);
+	desc.Height = (UINT)(source.bottom - source.top);
+	desc.BindFlags = 0;
+	if (SUCCEEDED(hr = ID3D11Device_CreateTexture2D(device, &desc, NULL, &copy))) {
+		const D3D11_BOX from = {(UINT)source.left, (UINT)source.top, 0, (UINT)source.right, (UINT)source.bottom, 1};
+		ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)copy, 0, 0, 0, 0, (ID3D11Resource *)texture, 0, &from);
+		ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)texture, 0, (UINT)destination.left, (UINT)destination.top, 0,
+			(ID3D11Resource *)copy, 0, NULL);
+		ID3D11Texture2D_Release(copy);
+	}
+	release_device(guard);
+	ID3D11DeviceContext_Release(context);
+	ID3D11Device_Release(device);
+	ID3D11Texture2D_Release(texture);
+	if (SUCCEEDED(hr)) {
+		capture_frame(self, 0, &destination);
+		changed(self->compositor);
+	}
+	return hr;
+}
+
+/* A virtual surface keeps what it had where its old and new sizes overlap. */
+static HRESULT STDMETHODCALLTYPE dcomp_surface_Resize(void *iface, UINT width, UINT height)
+{
+	struct surface *self = drawn_surface(iface);
+	ID3D11Texture2D *old = NULL, *made = NULL;
+	ID3D11Device *device = self->device;
+	ID3D11DeviceContext *context = NULL;
+	ID3D10Multithread *guard;
+	HRESULT hr;
+	if (self->being_drawn)
+		return DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+	surface_buffer(self, 0, &old);
+	if (SUCCEEDED(hr = make_texture(device, width, height, self->format, &made)) && made && old) {
+		const D3D11_BOX overlap = {0, 0, 0, min(width, self->width), min(height, self->height), 1};
+		ID3D11Device_GetImmediateContext(device, &context);
+		guard = hold_device(device);
+		ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)made, 0, 0, 0, 0, (ID3D11Resource *)old, 0, &overlap);
+		release_device(guard);
+		ID3D11DeviceContext_Release(context);
+	}
+	if (SUCCEEDED(hr)) {
+		EnterCriticalSection(&lock);
+		if (self->texture)
+			ID3D11Texture2D_Release(self->texture);
+		self->texture = made;
+		self->width = made ? width : 0;
+		self->height = made ? height : 0;
+		LeaveCriticalSection(&lock);
+		if (made)
+			capture_frame(self, 0, NULL);
+		changed(self->compositor);
+	}
+	if (old)
+		ID3D11Texture2D_Release(old);
+	return hr;
+}
+
+/* Trimming says which parts a program still needs; the texture keeps them all. */
+static HRESULT STDMETHODCALLTYPE dcomp_surface_Trim(void *iface, const RECT *rectangles, UINT count)
+{
+	return count && !rectangles ? E_INVALIDARG : S_OK;
+}
+
 static void build_surface_tables(void)
 {
 	set_unknown(IDCompositionSurface_table);
