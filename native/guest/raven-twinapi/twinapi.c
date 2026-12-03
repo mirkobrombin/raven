@@ -18,6 +18,10 @@
  * - Windows.ApplicationModel.Core.CoreApplication: the process's one property set, and the view of an app it runs, which core_window.c
  *   makes with its core window; a desktop process that runs none has no view.
  * - Windows.ApplicationModel.DesignMode: a program never runs inside a designer, so neither design mode is on.
+ * - Windows.Media.Devices.MediaDevice: the default audio devices of each role as the device interfaces of their endpoints (the
+ *   \\?\SWD#MMDEVAPI#<endpoint>#{interface class} paths DeviceInformation and ActivateAudioInterfaceAsync take), from mmdevapi.dll's
+ *   default endpoints, or an empty string where there is none; the selectors that find each kind of
+ *   device by its interface class; device changes keep their handlers and are never raised, as the default device never changes.
  * - Windows.Foundation.PropertyValue: boxes of values, in value.c; Windows.Foundation.Collections.PropertySet, in map.c.
  * - Windows.Storage.StorageFile, StorageFolder, FileIO, Streams.Buffer and Streams.InMemoryRandomAccessStream, in storage.c.
  * - Windows.Storage.Streams.DataReader and DataWriter, in data.c.
@@ -47,6 +51,7 @@
 #include "../raven-winrt/winrt.h"
 #include <appmodel.h>
 #include <iphlpapi.h>
+#include <mmdeviceapi.h>
 
 /* Interfaces of the Windows Runtime, with the identifiers its metadata gives them; a parameterized one's identifier is derived from its
  * signature as the runtime derives it, and the signature is written beside it. */
@@ -58,6 +63,7 @@ static const IID iid_language_statics2 = {0x30199f6e, 0x914b, 0x4b2a, {0x9d, 0x6
 static const IID iid_application_languages = {0x75b40847, 0x0a4c, 0x4a92, {0x95, 0x65, 0xfd, 0x63, 0xc9, 0x5f, 0x7a, 0xed}};
 static const IID iid_design_mode = {0x2c3893cc, 0xf81a, 0x4e7a, {0xb8, 0x57, 0x76, 0xa8, 0x08, 0x87, 0xe1, 0x85}};
 static const IID iid_design_mode2 = {0x80cf8137, 0xb064, 0x4858, {0xbe, 0xc8, 0x3e, 0xba, 0x22, 0x35, 0x75, 0x35}};
+static const IID iid_media_device = {0xaa2d9a40, 0x909f, 0x4bba, {0xbf, 0x8b, 0x0c, 0x0d, 0x29, 0x6f, 0x14, 0xf0}};
 static const IID iid_retail_info = {0x0712c6b8, 0x8b92, 0x4f2a, {0x84, 0x99, 0x03, 0x1f, 0x17, 0x98, 0xd6, 0xef}};
 static const IID iid_shared_mode = {0x893df40e, 0xcad6, 0x4d50, {0x8c, 0x49, 0x6f, 0xcf, 0xc0, 0x3e, 0xdb, 0x29}};
 static const IID iid_shared_mode2 = {0x608988a4, 0xccf1, 0x4ee8, {0xa5, 0xe2, 0xfd, 0x6a, 0x1d, 0x0c, 0xfa, 0xc8}};
@@ -137,6 +143,85 @@ TABLE(design_statics2_table, 2, INSPECTABLE, (const void *)design_enabled);
 static const struct face_iid design_iids[] = {{&iid_factory, 0}, {&iid_design_mode, 1}, {&iid_design_mode2, 2}, {NULL, 0}};
 static const struct kind design_kind = {"DesignMode", L"Windows.ApplicationModel.DesignMode", design_iids, NULL};
 static struct object design_mode = {{design_factory_table.slots, design_statics_table.slots, design_statics2_table.slots}, &design_kind, 1};
+
+/* Windows.Media.Devices.MediaDevice */
+static const CLSID clsid_device_enumerator = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+static const IID iid_device_enumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+static const WCHAR render_class[] = L"{e6327cad-dcec-4949-ae8a-991e976a79d2}", capture_class[] = L"{2eef81be-33fa-4800-9670-1cd474972c3f}",
+	video_class[] = L"{e5323777-f976-4f5b-9b55-b94699c46e44}";
+static struct handlers capture_changed, render_changed;
+
+static HRESULT answer_text(const WCHAR *text, HSTRING *out)
+{
+	if (!out)
+		return E_POINTER;
+	return WindowsCreateString(text, (UINT32)lstrlenW(text), out);
+}
+
+static HRESULT selector(const WCHAR *interface_class, HSTRING *out)
+{
+	WCHAR text[200] = L"System.Devices.InterfaceClassGuid:=\"";
+	lstrcatW(text, interface_class);
+	lstrcatW(text, L"\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True");
+	return answer_text(text, out);
+}
+
+static HRESULT WINAPI capture_selector(void *iface, HSTRING *out) { return selector(capture_class, out); }
+static HRESULT WINAPI render_selector(void *iface, HSTRING *out) { return selector(render_class, out); }
+static HRESULT WINAPI video_selector(void *iface, HSTRING *out) { return selector(video_class, out); }
+
+/* The device interface of the default endpoint of a flow (eRender 0, eCapture 1) and AudioDeviceRole (Default 0 as eConsole, Communications
+ * 1 as eCommunications 2), or an empty string. */
+static HRESULT default_device(INT32 flow, INT32 role, const WCHAR *interface_class, HSTRING *out)
+{
+	static const WCHAR prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
+	IMMDeviceEnumerator *enumerator = NULL;
+	IMMDevice *device = NULL;
+	WCHAR *id = NULL;
+	HRESULT result = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (role != 0 && role != 1)
+		return E_INVALIDARG;
+	if (SUCCEEDED(CoCreateInstance(&clsid_device_enumerator, NULL, CLSCTX_ALL, &iid_device_enumerator, (void **)&enumerator)) &&
+		SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, (EDataFlow)flow, role ? eCommunications : eConsole, &device)) &&
+		SUCCEEDED(device->lpVtbl->GetId(device, &id)) && id) {
+		const size_t length = ARRAYSIZE(prefix) - 1 + lstrlenW(id) + 1 + lstrlenW(interface_class);
+		WCHAR *path = ALLOC((length + 1) * sizeof *path);
+		if (path) {
+			lstrcpyW(path, prefix);
+			lstrcatW(path, id);
+			lstrcatW(path, L"#");
+			lstrcatW(path, interface_class);
+			result = WindowsCreateString(path, (UINT32)length, out);
+			FREE(path);
+		} else
+			result = E_OUTOFMEMORY;
+	}
+	if (id)
+		CoTaskMemFree(id);
+	if (device)
+		device->lpVtbl->Release(device);
+	if (enumerator)
+		enumerator->lpVtbl->Release(enumerator);
+	return result;
+}
+
+static HRESULT WINAPI default_capture(void *iface, INT32 role, HSTRING *out) { return default_device(1, role, capture_class, out); }
+static HRESULT WINAPI default_render(void *iface, INT32 role, HSTRING *out) { return default_device(0, role, render_class, out); }
+static HRESULT WINAPI add_capture_changed(void *iface, void *handler, INT64 *token) { return handlers_add(&capture_changed, handler, token); }
+static HRESULT WINAPI remove_capture_changed(void *iface, INT64 token) { return handlers_remove(&capture_changed, token); }
+static HRESULT WINAPI add_render_changed(void *iface, void *handler, INT64 *token) { return handlers_add(&render_changed, handler, token); }
+static HRESULT WINAPI remove_render_changed(void *iface, INT64 token) { return handlers_remove(&render_changed, token); }
+
+TABLE(media_device_factory_table, 0, FACTORY);
+TABLE(media_device_statics_table, 1, INSPECTABLE, (const void *)capture_selector, (const void *)render_selector,
+	(const void *)video_selector, (const void *)default_capture, (const void *)default_render, (const void *)add_capture_changed,
+	(const void *)remove_capture_changed, (const void *)add_render_changed, (const void *)remove_render_changed);
+static const struct face_iid media_device_iids[] = {{&iid_factory, 0}, {&iid_media_device, 1}, {NULL, 0}};
+static const struct kind media_device_kind = {"MediaDevice", L"Windows.Media.Devices.MediaDevice", media_device_iids, NULL};
+static struct object media_device = {{media_device_factory_table.slots, media_device_statics_table.slots}, &media_device_kind, 1};
 
 TABLE(shared_factory_table, 0, FACTORY);
 TABLE(shared_statics_table, 1, INSPECTABLE, (const void *)shared_mode_enabled);
@@ -1065,7 +1150,7 @@ static const struct kind api_kind = {"ApiInformation", L"Windows.Foundation.Meta
 static struct object api_information = {{api_factory_table.slots, api_statics_table.slots}, &api_kind, 1};
 
 static struct object *const classes[] = {&language_factory, &app_languages_factory, &globalization_preferences, &retail_info, &shared_mode, &analytics_info, &network_information,
-	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &api_information,
+	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &media_device, &api_information,
 	&core_window_class, &core_cursor_class, &display_information_class, &navigation_manager_class,
 	&package_class, &package_catalog_class, &application_data_class, &property_value_class, &property_set_class, &composite_value_class,
 	&storage_file_class, &storage_folder_class, &file_io_class, &buffer_class, &memory_stream_class, &data_reader_class,

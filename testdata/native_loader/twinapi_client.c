@@ -104,6 +104,46 @@ typedef HRESULT (WINAPI *insert_method)(object *, void *, object *, BYTE *);
 typedef HRESULT (WINAPI *remove_method)(object *, void *);
 
 /* CoreApplication.Properties: one property set for the process, which keeps values, tells handlers of changes and iterates its pairs. */
+static const GUID media_device = {0xaa2d9a40, 0x909f, 0x4bba, {0xbf, 0x8b, 0x0c, 0x0d, 0x29, 0x6f, 0x14, 0xf0}};
+
+static BOOL text_starts(void *text, const WCHAR *prefix, const WCHAR *suffix)
+{
+	UINT32 length = 0;
+	const WCHAR *raw = WindowsGetStringRawBuffer(text, &length);
+	const UINT32 head = (UINT32)lstrlenW(prefix), tail = (UINT32)lstrlenW(suffix);
+	if (!raw || length < head + tail)
+		return FALSE;
+	for (UINT32 at = 0; at < head; ++at)
+		if (raw[at] != prefix[at])
+			return FALSE;
+	return !lstrcmpiW(raw + length - tail, suffix);
+}
+
+/* MediaDevice gives the device interface of each default audio endpoint and selectors by interface class. */
+static int check_media_device(void)
+{
+	typedef HRESULT (WINAPI *text_method)(object *, void **);
+	typedef HRESULT (WINAPI *role_method)(object *, INT32, void **);
+	object *devices = statics(L"Windows.Media.Devices.MediaDevice", &media_device);
+	void *text = NULL;
+	if (!devices) return 120;
+	if (METHOD(devices, 10, role_method)(devices, 0, &text) != S_OK ||
+		!text_starts(text, L"\\\\?\\SWD#MMDEVAPI#{0.0.0.00000000}.", L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}")) return 121;
+	WindowsDeleteString(text);
+	for (INT32 role = 0; role <= 1; ++role) {
+		if (METHOD(devices, 9, role_method)(devices, role, &text) != S_OK ||
+			!text_starts(text, L"\\\\?\\SWD#MMDEVAPI#{0.0.1.00000000}.", L"#{2eef81be-33fa-4800-9670-1cd474972c3f}")) return 122;
+		WindowsDeleteString(text);
+	}
+	text = (void *)1;
+	if (METHOD(devices, 10, role_method)(devices, 7, &text) != E_INVALIDARG || text) return 123;
+	if (METHOD(devices, 7, text_method)(devices, &text) != S_OK ||
+		!text_starts(text, L"System.Devices.InterfaceClassGuid:=\"{e6327cad", L"#True")) return 124;
+	WindowsDeleteString(text);
+	METHOD(devices, 2, release_method)(devices);
+	return 0;
+}
+
 static int check_properties(object *core)
 {
 	object *observable = NULL, *map = NULL, *iterable = NULL, *same = NULL;
@@ -558,5 +598,7 @@ int raven_entry(void)
 		failure = check_globalization();
 	if (!failure)
 		failure = check_property_values();
+	if (!failure)
+		failure = check_media_device();
 	return failure ? failure : check_property_sets();
 }
