@@ -8095,8 +8095,8 @@ static struct factory *factory_of(void *iface)
 }
 
 /* An interface of the factory that Windows does not document, which the compositor of the Windows App SDK asks for: it gives a flag
- * through the fourth method and does not look at the result. The flag is kept, and draws nothing differently here; the methods before
- * it say so when called. The interface has at least those four. */
+ * through the fourth method and does not look at the result, and makes its Direct2D device through the thirteenth. The flag is kept, and
+ * draws nothing differently here; the other methods say so when called. */
 static const GUID IID_factory_private = {0x6f72c0a2, 0x6db7, 0x46e9, {0x9b, 0x62, 0xb5, 0x8a, 0x23, 0xf4, 0x92, 0x8b}};
 
 static const GUID *const factory_iids[] = {&IID_ID2D1Factory, &IID_ID2D1Factory1, &IID_ID2D1Factory2, &IID_ID2D1Factory3, &IID_ID2D1Factory4,
@@ -8430,6 +8430,25 @@ static void STDMETHODCALLTYPE multithread_Leave(void *iface) { LeaveCriticalSect
 static HRESULT STDMETHODCALLTYPE private_method3(void *iface) { return unimplemented("factory private interface", "method 3"); }
 static HRESULT STDMETHODCALLTYPE private_method4(void *iface) { return unimplemented("factory private interface", "method 4"); }
 static HRESULT STDMETHODCALLTYPE private_method5(void *iface) { return unimplemented("factory private interface", "method 5"); }
+static HRESULT STDMETHODCALLTYPE private_method7(void *iface) { return unimplemented("factory private interface", "method 7"); }
+static HRESULT STDMETHODCALLTYPE private_method8(void *iface) { return unimplemented("factory private interface", "method 8"); }
+static HRESULT STDMETHODCALLTYPE private_method9(void *iface) { return unimplemented("factory private interface", "method 9"); }
+static HRESULT STDMETHODCALLTYPE private_method10(void *iface) { return unimplemented("factory private interface", "method 10"); }
+static HRESULT STDMETHODCALLTYPE private_method11(void *iface) { return unimplemented("factory private interface", "method 11"); }
+static HRESULT STDMETHODCALLTYPE private_method12(void *iface) { return unimplemented("factory private interface", "method 12"); }
+static HRESULT STDMETHODCALLTYPE private_method13(void *iface) { return unimplemented("factory private interface", "method 13"); }
+static HRESULT STDMETHODCALLTYPE private_method14(void *iface) { return unimplemented("factory private interface", "method 14"); }
+
+/* The compositor's device on a DXGI device, with flags of its own that change nothing drawn here. */
+static HRESULT STDMETHODCALLTYPE private_CreateDevice(void *iface, UINT flags, IDXGIDevice *dxgi, ID2D1Device **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!dxgi)
+		return E_INVALIDARG;
+	return make_device((IUnknown *)factory_of(iface), (IUnknown *)dxgi, out);
+}
 
 static HRESULT STDMETHODCALLTYPE private_SetFlag(void *iface, BOOL flag)
 {
@@ -8665,7 +8684,9 @@ static void build_tables(void)
 	multithread_table[ID2D1Multithread_Enter_slot] = (void *)multithread_Enter;
 	multithread_table[ID2D1Multithread_Leave_slot] = (void *)multithread_Leave;
 	static void *const private_methods[] = {(void *)factory_QueryInterface, (void *)factory_AddRef, (void *)factory_Release,
-		(void *)private_method3, (void *)private_method4, (void *)private_method5, (void *)private_SetFlag};
+		(void *)private_method3, (void *)private_method4, (void *)private_method5, (void *)private_SetFlag, (void *)private_method7,
+		(void *)private_method8, (void *)private_method9, (void *)private_method10, (void *)private_method11, (void *)private_method12,
+		(void *)private_method13, (void *)private_method14, (void *)private_CreateDevice};
 	private_table = make_table(private_methods, ARRAYSIZE(private_methods));
 }
 
