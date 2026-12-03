@@ -485,3 +485,84 @@ EXPORT HRESULT WINAPI D3DCreateFunctionLinkingGraph(UINT flags, ID3D11FunctionLi
 	*out = &object->iface;
 	return S_OK;
 }
+
+/* Linkers: the instances of libraries used, each held. */
+
+typedef struct {
+	ID3D11Linker iface;
+	LONG refs;
+	module_instance **used;
+	UINT count;
+} linker;
+
+static HRESULT STDMETHODCALLTYPE linker_query(ID3D11Linker *iface, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ID3D11Linker) || IsEqualGUID(riid, &IID_IUnknown)) {
+		*out = iface;
+		iface->lpVtbl->AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE linker_add_ref(ID3D11Linker *iface)
+{
+	return (ULONG)InterlockedIncrement(&((linker *)iface)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE linker_release(ID3D11Linker *iface)
+{
+	linker *object = (linker *)iface;
+	const LONG refs = InterlockedDecrement(&object->refs);
+	UINT at;
+	if (!refs) {
+		for (at = 0; at < object->count; ++at)
+			object->used[at]->iface.lpVtbl->Release(&object->used[at]->iface);
+		FREE(object->used);
+		FREE(object);
+	}
+	return (ULONG)refs;
+}
+
+static HRESULT STDMETHODCALLTYPE linker_link(ID3D11Linker *iface, ID3D11ModuleInstance *entry, const char *entry_name, const char *target,
+	UINT flags, ID3DBlob **shader, ID3DBlob **errors)
+{
+	linker *object = (linker *)iface;
+	const module_instance *program = (const module_instance *)entry;
+	request asked = {0};
+	UINT status, handle, at;
+	HRESULT result;
+	if (shader)
+		*shader = NULL;
+	if (errors)
+		*errors = NULL;
+	if (!entry || !target || !shader || entry->lpVtbl != &instance_vtbl)
+		return E_INVALIDARG;
+	if (!program->from_graph)
+		return unimplemented("ID3D11Linker::Link of a library function as the entry point");
+	put_word(&asked, MODE_LINK);
+	put_text(&asked, target);
+	put_word(&asked, object->count);
+	for (at = 0; at < object->count; ++at) {
+		const module_instance *used = object->used[at];
+		put_bytes(&asked, used->library->data, used->library->size);
+		put_text(&asked, used->space);
+		put_list(&asked, &used->buffers);
+		put_list(&asked, &used->resources);
+		put_list(&asked, &used->samplers);
+	}
+	put(&asked, program->graph.data, program->graph.size);
+	handle = send(&asked, &status, NULL);
+	if (!handle)
+		return E_OUTOFMEMORY;
+	if (status == DONE)
+		result = answer_part(handle, PART_CODE, FALSE, shader);
+	else {
+		result = E_FAIL;
+		if (errors)
+			answer_part(handle, PART_MESSAGES, TRUE, errors);
+	}
+	RavenShaderRelease(handle);
+	return result;
+}
