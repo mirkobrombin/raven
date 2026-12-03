@@ -44,6 +44,9 @@ target_compile_options(raven_shader PRIVATE -Wall -Wextra)
 add_executable(hlsl_compile_test shader/hlsl_compile_test.cpp)
 target_link_libraries(hlsl_compile_test PRIVATE raven_shader)
 add_test(NAME native_hlsl_compiler COMMAND hlsl_compile_test ${PROJECT_SOURCE_DIR}/testdata/hlsl ${CMAKE_CURRENT_BINARY_DIR}/hlsl-output)
+add_executable(shader_link_test shader/link_test.cpp)
+target_link_libraries(shader_link_test PRIVATE raven_shader)
+add_test(NAME native_shader_link COMMAND shader_link_test)
 set_tests_properties(native_hlsl_compiler PROPERTIES TIMEOUT 120)
 
 # The manifest of lavapipe, the software Vulkan driver tests run on: lvp_icd.json on Debian and Ubuntu, lvp_icd.x86_64.json on
