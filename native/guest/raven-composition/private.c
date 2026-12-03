@@ -96,18 +96,54 @@ static BOOL same_object(HANDLE first, HANDLE second)
 	return compare(first, second);
 }
 
-/* The target a shared handle stands for: its root goes inside the shared visual, after what else that visual holds. */
+/* The target a shared handle stands for: its root goes inside the shared visual, after what else that visual holds. The root may be
+ * another compositor's, which then shows in the windows of the shared visual's: the targets are kept in a list under the lock. */
 struct shared_target {
 	struct node node;
+	struct shared_target *next;
 	struct visual *host;
 	struct visual *root;
 };
+static struct shared_target *shared_targets;
 
 static void shared_target_destroy(struct node *node)
 {
-	struct shared_target *self = CONTAINING_RECORD(node, struct shared_target, node);
+	struct shared_target *self = CONTAINING_RECORD(node, struct shared_target, node), **link;
+	EnterCriticalSection(&lock);
+	for (link = &shared_targets; *link; link = &(*link)->next)
+		if (*link == self) {
+			*link = self->next;
+			break;
+		}
+	LeaveCriticalSection(&lock);
 	node_release(self->root ? &self->root->node : NULL);
 	node_release(&self->host->node);
+}
+
+/* A commit shows in the windows of the compositors that host the committing one's visuals through a shared target too, as one
+ * compositor draws them all. */
+static void show_hosts(struct compositor *compositor)
+{
+	struct compositor *hosts[8];
+	struct shared_target *target;
+	UINT count = 0, index;
+	EnterCriticalSection(&lock);
+	for (target = shared_targets; target; target = target->next) {
+		struct compositor *host = target->host->compositor;
+		if (!target->root || target->root->compositor != compositor || host == compositor || !host->committed)
+			continue;
+		for (index = 0; index < count && hosts[index] != host; ++index)
+			;
+		if (index == count && count < ARRAYSIZE(hosts)) {
+			node_addref(&host->node);
+			hosts[count++] = host;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	for (index = 0; index < count; ++index) {
+		show(hosts[index], FALSE);
+		node_release(&hosts[index]->node);
+	}
 }
 
 static HRESULT STDMETHODCALLTYPE shared_target_SetRoot(void *iface, void *visual)
@@ -142,6 +178,10 @@ static HRESULT open_shared_target(struct visual *host, void **out)
 	node_add(&self->node, &IID_IDCompositionTarget, shared_target_table);
 	node_addref(&host->node);
 	self->host = host;
+	EnterCriticalSection(&lock);
+	self->next = shared_targets;
+	shared_targets = self;
+	LeaveCriticalSection(&lock);
 	hr = hand_out(&self->node, &IID_IDCompositionTarget, out);
 	node_release(&self->node);
 	return hr;

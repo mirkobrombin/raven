@@ -970,6 +970,7 @@ static void commit(struct compositor *self)
 	self->committed = TRUE;
 	LeaveCriticalSection(&lock);
 	show(self, FALSE);
+	show_hosts(self);
 }
 
 /* Changes are announced once until the next commit: through the controller's CommitNeeded event when there is a controller, or by a
