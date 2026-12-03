@@ -6828,6 +6828,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_composition_swapchain_x64 PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${composition_swapchain_environment}")
                 endif()
+                # A DirectComposition surface drawn through Direct3D and shown as a visual's content, through DXVK over a Vulkan driver.
+                set(dcomp_surface_client ${CMAKE_CURRENT_BINARY_DIR}/dcomp-surface64.exe)
+                add_custom_command(OUTPUT ${dcomp_surface_client}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${dcomp_surface_client} ${LOADER_SOURCES}/dcomp_surface_client.c -lgdi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/dcomp_surface_client.c VERBATIM)
+                add_custom_target(dcomp_surface_fixture ALL DEPENDS ${dcomp_surface_client} composition_component)
+                if(RAVEN_DXVK_PE64_DIR AND EXISTS ${RAVEN_DXVK_PE64_DIR}/d3d11.dll)
+                    set(dcomp_surface_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dcomp-surface-x64-prefix RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE64_DIR})
+                    if(RAVEN_LAVAPIPE_ICD)
+                        list(APPEND dcomp_surface_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                    endif()
+                    add_test(NAME native_dcomp_surface_x64 COMMAND raven --run-process --execution=native ${dcomp_surface_client})
+                    set_tests_properties(native_dcomp_surface_x64 PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${dcomp_surface_environment}")
+                endif()
                 # A texture one device shares with another by an NT handle and by a global one, through DXVK over a Vulkan driver.
                 foreach(width 64 32)
                     if(width EQUAL 64)

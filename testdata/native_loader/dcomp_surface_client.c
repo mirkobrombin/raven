@@ -75,3 +75,86 @@ static BOOL fill(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11Textu
 	return TRUE;
 }
 
+int raven_entry(void)
+{
+	HMODULE library = LoadLibraryW(L"dcomp.dll"), d3d11 = LoadLibraryW(L"d3d11.dll");
+	create_device create = library ? (create_device)GetProcAddress(library, "DCompositionCreateDevice2") : NULL;
+	create_d3d make_d3d = d3d11 ? (create_d3d)GetProcAddress(d3d11, "D3D11CreateDevice") : NULL;
+	ID3D11Device *d3d = NULL;
+	ID3D11DeviceContext *context = NULL;
+	if (!create || !make_d3d || FAILED(make_d3d(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0,
+		D3D11_SDK_VERSION, &d3d, NULL, &context)))
+		return 1;
+	object *device = NULL, *factory = NULL, *none = (object *)1;
+	if (create(NULL, &iid_desktop, (void **)&device) != S_OK || !device)
+		return 2;
+	if (((factory_method)device->vtbl[DEVICE_FACTORY])(device, NULL, &none) != E_INVALIDARG || none)
+		return 3;
+	if (((factory_method)device->vtbl[DEVICE_FACTORY])(device, (IUnknown *)d3d, &factory) != S_OK || !factory)
+		return 4;
+
+	object *surface = NULL, *same = NULL;
+	if (((surface_method)factory->vtbl[FACTORY_SURFACE])(factory, 16, 16, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &surface) !=
+		S_OK || query(surface, &iid_surface, &same) != S_OK)
+		return 5;
+	release(same);
+	if (call(surface, SURFACE_END) != SURFACE_NOT_BEING_RENDERED)
+		return 6;
+	ID3D11Texture2D *texture = NULL, *again = NULL;
+	POINT offset = {-1, -1};
+	const RECT outside = {8, 8, 20, 20};
+	if (((begin_method)surface->vtbl[SURFACE_BEGIN])(surface, &outside, &IID_ID3D11Texture2D, (void **)&texture, &offset) != E_INVALIDARG || texture)
+		return 7;
+	if (((begin_method)surface->vtbl[SURFACE_BEGIN])(surface, NULL, &IID_ID3D11Texture2D, (void **)&texture, &offset) != S_OK || !texture ||
+		offset.x != 0 || offset.y != 0)
+		return 8;
+	if (((begin_method)surface->vtbl[SURFACE_BEGIN])(surface, NULL, &IID_ID3D11Texture2D, (void **)&again, &offset) != SURFACE_BEING_RENDERED)
+		return 9;
+	D3D11_TEXTURE2D_DESC desc;
+	ID3D11Texture2D_GetDesc(texture, &desc);
+	static const FLOAT red[4] = {1, 0, 0, 1};
+	if (desc.Width < 16 || desc.Height < 16 || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !fill(d3d, context, texture, red))
+		return 10;
+	ID3D11Texture2D_Release(texture);
+	if (call(surface, SURFACE_SUSPEND) != S_OK || call(surface, SURFACE_RESUME) != S_OK || call(surface, SURFACE_END) != S_OK)
+		return 11;
+	/* A draw of part of the surface says where in the texture that part is. */
+	const RECT right_half = {8, 0, 16, 16};
+	IDXGISurface *part = NULL;
+	if (((begin_method)surface->vtbl[SURFACE_BEGIN])(surface, &right_half, &IID_IDXGISurface, (void **)&part, &offset) != S_OK || !part ||
+		offset.x != 8 || offset.y != 0)
+		return 12;
+	IDXGISurface_Release(part);
+	if (call(surface, SURFACE_END) != S_OK)
+		return 13;
+
+	WNDCLASSW type = {0};
+	type.lpfnWndProc = DefWindowProcW;
+	type.hInstance = GetModuleHandleW(NULL);
+	type.hbrBackground = GetStockObject(WHITE_BRUSH);
+	type.lpszClassName = L"RavenDCompSurface";
+	RegisterClassW(&type);
+	HWND window = CreateWindowExW(0, type.lpszClassName, L"surface", WS_POPUP | WS_VISIBLE, 40, 40, 48, 48, NULL, NULL, type.hInstance, NULL);
+	if (!window)
+		return 14;
+	UpdateWindow(window);
+	object *target = NULL, *visual = NULL;
+	if (((target_method)device->vtbl[DEVICE_TARGET])(device, window, TRUE, &target) != S_OK ||
+		((make_method)device->vtbl[DEVICE_VISUAL])(device, &visual) != S_OK)
+		return 15;
+	if (((offset_method)visual->vtbl[VISUAL_OFFSET_X])(visual, 8) != S_OK || ((offset_method)visual->vtbl[VISUAL_OFFSET_Y])(visual, 8) != S_OK ||
+		((child_method)visual->vtbl[VISUAL_CONTENT])(visual, surface) != S_OK || ((child_method)target->vtbl[3])(target, visual) != S_OK ||
+		call(device, DEVICE_COMMIT) != S_OK)
+		return 16;
+	pump(300);
+	HDC dc = GetDC(window);
+	const COLORREF shown = GetPixel(dc, 12, 12), past = GetPixel(dc, 30, 30);
+	ReleaseDC(window, dc);
+	if (!matches(shown, 255, 0, 0))
+		return 17;
+	/* The content shows at its own size: past its 16 pixels the window shows what it paints. */
+	if (!matches(past, 255, 255, 255))
+		return 18;
+
+	return 0;
+}
