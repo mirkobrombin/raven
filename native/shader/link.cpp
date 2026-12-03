@@ -696,6 +696,71 @@ void Linking::place(const std::vector<Instance> &libraries)
 	}
 }
 
+// A register a row, inputs in order; a pixel shader writes each target to the register of its index.
+void Linking::sign()
+{
+	for (const auto &parameter : graph.inputs) {
+		input_registers.push_back(uint32_t(inputs.size()));
+		for (uint32_t r = 0; r < parameter.rows; ++r) {
+			auto element = element_of(parameter);
+			element.semantic_index += r;
+			element.reg = uint32_t(inputs.size());
+			element.used = element.mask;
+			inputs.push_back(element);
+		}
+	}
+	for (const auto &parameter : graph.outputs) {
+		const auto first = element_of(parameter);
+		const bool target_output = pixel && first.system_value == 64, depth = pixel && first.system_value == 65;
+		if (pixel && !target_output && !depth)
+			throw Failure{"a pixel shader writes only targets and depth, not " + parameter.semantic};
+		output_registers.push_back(depth ? ~0u : target_output ? first.semantic_index : uint32_t(outputs.size()));
+		for (uint32_t r = 0; r < parameter.rows; ++r) {
+			auto element = first;
+			element.semantic_index += r;
+			element.reg = depth ? ~0u : output_registers.back() + r;
+			for (const auto &other : outputs)
+				if (other.reg == element.reg)
+					throw Failure{"two outputs are written to one register"};
+			outputs.push_back(element);
+		}
+	}
+}
+
+const Parameter &Linking::parameter(int32_t node, int32_t index) const
+{
+	if (node == input_node || node == output_node) {
+		const auto &list = node == input_node ? graph.inputs : graph.outputs;
+		if (index < 0 || size_t(index) >= list.size())
+			throw Failure{"a value is passed to or from a signature parameter there is not"};
+		return list[size_t(index)];
+	}
+	if (node < 2 || size_t(node - 2) >= places.size())
+		throw Failure{"a value is passed to or from a node there is not"};
+	const Function &function = *places[size_t(node - 2)].function;
+	const size_t at = index == return_parameter ? 0 : size_t(index) + (function.returns ? 1 : 0);
+	if ((index == return_parameter && !function.returns) || index < return_parameter || at >= function.parameters.size())
+		throw Failure{function.name + " has no parameter " + std::to_string(index)};
+	return function.parameters[at];
+}
+
+// The components a pass reads and writes: all of them when it names none.
+void components(const Pass &pass, const Parameter &from, const Parameter &to, std::vector<uint32_t> &sources,
+	std::vector<uint32_t> &destinations)
+{
+	if (pass.source_swizzle.empty() && pass.destination_swizzle.empty()) {
+		if (from.columns != to.columns)
+			throw Failure{"the parameters " + from.name + " and " + to.name + " have different sizes"};
+		for (uint32_t c = 0; c < to.columns; ++c)
+			sources.push_back(c), destinations.push_back(c);
+		return;
+	}
+	sources = components_of(pass.source_swizzle.empty() ? std::string("xyzw", from.columns) : pass.source_swizzle, from.columns);
+	destinations = components_of(pass.destination_swizzle.empty() ? std::string("xyzw", to.columns) : pass.destination_swizzle, to.columns);
+	if (sources.size() != destinations.size())
+		throw Failure{"the swizzles of a passed value differ in length"};
+}
+
 }
 
 }
