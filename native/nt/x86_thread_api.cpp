@@ -10,9 +10,9 @@ namespace raven {
 
 namespace {
 
-constexpr std::array<std::pair<std::string_view, uint32_t>, 23> thread_exports{{
+constexpr std::array<std::pair<std::string_view, uint32_t>, 22> thread_exports{{
 	{"CreateThread", 6}, {"DeleteCriticalSection", 1}, {"EnterCriticalSection", 1}, {"ExitThread", 1}, {"GetCurrentThreadStackLimits", 2}, {"GetExitCodeThread", 2},
-	{"InitializeCriticalSection", 1}, {"InitializeCriticalSectionAndSpinCount", 2}, {"InitializeCriticalSectionEx", 3}, {"LeaveCriticalSection", 1}, {"ResumeThread", 1}, {"SetThreadPriority", 2},
+	{"InitializeCriticalSection", 1}, {"InitializeCriticalSectionAndSpinCount", 2}, {"InitializeCriticalSectionEx", 3}, {"LeaveCriticalSection", 1}, {"ResumeThread", 1},
 	// The ntdll forms of the same calls, which programs that name the RTL directly (vox.dll among them) import: a status instead of the
 	// last error, and the same host-side sections as the kernel32 forms, since a 32-bit section has no guest implementation.
 	{"RtlDeleteCriticalSection", 1}, {"RtlEnterCriticalSection", 1}, {"RtlInitializeCriticalSection", 1}, {"RtlInitializeCriticalSectionAndSpinCount", 2},
@@ -118,13 +118,6 @@ bool NativeX86Threads::dispatch(std::string_view name)
 		const auto previous = object->thread->suspend_count;
 		threads.resume(*object->thread);
 		process.return_api(uint32_t(previous));
-	} else if (name == "SetThreadPriority") {
-		const auto object = objects.object_as<ThreadObject>(args[0]);
-		// Entering or leaving background processing mode is no priority: the thread keeps the one it has.
-		const bool mode = args[1] == 0x10000 || args[1] == 0x20000;
-		if (object && !mode)
-			object->thread->priority = int32_t(args[1]);
-		process.return_api(object != nullptr);
 	} else if (name == "Sleep") {
 		const uint32_t milliseconds = uint32_t(args[0]);
 		if (!milliseconds) {
