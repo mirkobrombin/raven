@@ -182,5 +182,20 @@ int raven_entry(void)
 	ID3DBlob *refused = NULL;
 	if (SUCCEEDED(CALL(linker, Link, program, "main", "ps_2_0", 0, &refused, NULL)) || refused)
 		return 14;
+
+	CALL(text, Release);
+	CALL(shader, Release);
+	CALL(linker, Release);
+	CALL(empty, Release);
+	CALL(program, Release);
+	CALL(stranger, Release);
+	CALL(other, Release);
+	CALL(over, Release);
+	CALL(sample, Release);
+	CALL(outputs, Release);
+	CALL(inputs, Release);
+	CALL(graph, Release);
+	CALL(instance, Release);
+	CALL(module, Release);
 	return 0;
 }
