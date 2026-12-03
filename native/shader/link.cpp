@@ -217,6 +217,83 @@ uint32_t bound(const std::vector<Binding> &bindings, uint32_t slot, const std::s
 	throw Failure{what + " " + std::to_string(slot) + " of " + function.name + " is not bound"};
 }
 
+// Copies one operand of the function's program, with its relative indices, moving its registers where the placement says.
+void copy_operand(const std::vector<uint32_t> &in, size_t &at, size_t end, std::vector<uint32_t> &out, const Placement &place)
+{
+	const Function &function = *place.function;
+	auto next = [&]() {
+		if (at >= end)
+			throw Failure{function.name + " has an operand that runs past its instruction"};
+		return in[at++];
+	};
+	const uint32_t token = next();
+	const size_t token_at = out.size();
+	out.push_back(token);
+	for (uint32_t extended = token >> 31; extended;) {
+		const uint32_t more = next();
+		out.push_back(more);
+		extended = more >> 31;
+	}
+	const uint32_t type = token >> 12 & 0xff, components = token & 3;
+	if (type == sm4::immediate32 || type == 5) {
+		const uint32_t count = (components == 2 ? 4 : components == 1 ? 1 : 0) * (type == 5 ? 2 : 1);
+		for (uint32_t i = 0; i < count; ++i)
+			out.push_back(next());
+		return;
+	}
+	if (type != sm4::temp && type != sm4::input && type != sm4::output && type != sm4::indexable_temp && type != sm4::sampler &&
+		type != sm4::resource && type != sm4::constant_buffer && type != sm4::immediate_constant_buffer && type != sm4::null_register)
+		throw Failure{function.name + " uses registers of type " + std::to_string(type) + ", which a library function cannot"};
+	uint32_t written = token, moved_type = type, buffer_offset = 0;
+	for (uint32_t d = 0; d < (token >> 20 & 3); ++d) {
+		const uint32_t shift = 22 + 3 * d, representation = token >> shift & 7;
+		if (representation == 1 || representation == 4 || representation > 4)
+			throw Failure{function.name + " has an index of 64 bits"};
+		const bool relative = representation >= 2;
+		bool absolute = representation != 2;
+		uint32_t index = absolute ? next() : 0, add = 0;
+		auto fixed = [&](const char *what) {
+			if (relative)
+				throw Failure{function.name + " indexes " + what + " by a computed value"};
+		};
+		if (d == 0)
+			switch (type) {
+			case sm4::temp: fixed("temps"), index += place.temps; break;
+			case sm4::indexable_temp: fixed("indexable temps"), index += place.indexables; break;
+			case sm4::input:
+			case sm4::output: {
+				fixed("its parameters");
+				const auto &registers = type == sm4::input ? place.inputs : place.outputs;
+				if (index >= registers.size())
+					throw Failure{function.name + " uses a parameter register none of its parameters has"};
+				index = registers[index];
+				moved_type = sm4::temp;
+				break;
+			}
+			case sm4::sampler: fixed("samplers"), index = bound(place.instance->samplers, index, "sampler", function); break;
+			case sm4::resource: fixed("resources"), index = bound(place.instance->resources, index, "resource", function); break;
+			case sm4::constant_buffer:
+				fixed("constant buffers"), index = bound(place.instance->buffers, index, "constant buffer", function, &buffer_offset);
+				break;
+			case sm4::immediate_constant_buffer: add = place.constants; break;
+			}
+		else if (type == sm4::constant_buffer)
+			add = buffer_offset;
+		if (add && absolute)
+			index += add;
+		else if (add) {
+			index = add;
+			absolute = true;
+			written = (written & ~(7u << shift)) | 3u << shift;
+		}
+		if (absolute)
+			out.push_back(index);
+		if (relative)
+			copy_operand(in, at, end, out, place);
+	}
+	out[token_at] = (written & ~(0xffu << 12)) | moved_type << 12;
+}
+
 }
 
 }
