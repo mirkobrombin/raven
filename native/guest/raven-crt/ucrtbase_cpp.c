@@ -349,6 +349,14 @@ __attribute__((used)) double raven_sse2_exp(double x) { return exp(x); }
 __attribute__((used)) double raven_sse2_log(double x) { return log(x); }
 __attribute__((used)) double raven_sse2_log10(double x) { return log10(x); }
 __attribute__((used)) double raven_sse2_pow(double x, double y) { return pow(x, y); }
+__attribute__((used)) double raven_sse2_atan2(double y, double x) { return atan2(y, x); }
+__attribute__((used)) double raven_sse2_sin(double x) { return sin(x); }
+__attribute__((used)) double raven_sse2_cos(double x) { return cos(x); }
+__attribute__((used)) double raven_sse2_tan(double x) { return tan(x); }
+__attribute__((used)) double raven_sse2_asin(double x) { return asin(x); }
+__attribute__((used)) double raven_sse2_acos(double x) { return acos(x); }
+__attribute__((used)) double raven_sse2_atan(double x) { return atan(x); }
+__attribute__((used)) double raven_sse2_sqrt(double x) { return sqrt(x); }
 #define RAVEN_SSE2_UNARY(name, target) \
 	__asm__(".text\n.globl __libm_sse2_" name "_precise\n__libm_sse2_" name "_precise:\n\tsubl $8, %esp\n\tmovsd %xmm0, (%esp)\n" \
 		"\tcall _" target "\n\tfstpl (%esp)\n\tmovsd (%esp), %xmm0\n\taddl $8, %esp\n\tret\n" \
@@ -356,9 +364,19 @@ __attribute__((used)) double raven_sse2_pow(double x, double y) { return pow(x, 
 RAVEN_SSE2_UNARY("exp", "raven_sse2_exp")
 RAVEN_SSE2_UNARY("log", "raven_sse2_log")
 RAVEN_SSE2_UNARY("log10", "raven_sse2_log10")
-__asm__(".text\n.globl __libm_sse2_pow_precise\n__libm_sse2_pow_precise:\n\tsubl $16, %esp\n\tmovsd %xmm0, (%esp)\n\tmovsd %xmm1, 8(%esp)\n"
-	"\tcall _raven_sse2_pow\n\tfstpl (%esp)\n\tmovsd (%esp), %xmm0\n\taddl $16, %esp\n\tret\n"
-	".section .drectve\n\t.ascii \" -export:_libm_sse2_pow_precise\"\n\t.text\n");
+RAVEN_SSE2_UNARY("sin", "raven_sse2_sin")
+RAVEN_SSE2_UNARY("cos", "raven_sse2_cos")
+RAVEN_SSE2_UNARY("tan", "raven_sse2_tan")
+RAVEN_SSE2_UNARY("asin", "raven_sse2_asin")
+RAVEN_SSE2_UNARY("acos", "raven_sse2_acos")
+RAVEN_SSE2_UNARY("atan", "raven_sse2_atan")
+RAVEN_SSE2_UNARY("sqrt", "raven_sse2_sqrt")
+#define RAVEN_SSE2_BINARY(name, target) \
+	__asm__(".text\n.globl __libm_sse2_" name "_precise\n__libm_sse2_" name "_precise:\n\tsubl $16, %esp\n\tmovsd %xmm0, (%esp)\n" \
+		"\tmovsd %xmm1, 8(%esp)\n\tcall _" target "\n\tfstpl (%esp)\n\tmovsd (%esp), %xmm0\n\taddl $16, %esp\n\tret\n" \
+		".section .drectve\n\t.ascii \" -export:_libm_sse2_" name "_precise\"\n\t.text\n");
+RAVEN_SSE2_BINARY("pow", "raven_sse2_pow")
+RAVEN_SSE2_BINARY("atan2", "raven_sse2_atan2")
 #endif
 
 CRT size_t strcspn(const char *text, const char *reject)
