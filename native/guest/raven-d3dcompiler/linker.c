@@ -409,3 +409,79 @@ static HRESULT STDMETHODCALLTYPE graph_set_outputs(ID3D11FunctionLinkingGraph *i
 	graph *object = (graph *)iface;
 	return set_signature(object, &object->outputs, &object->has_outputs, 1, parameters, count, out);
 }
+
+/* The function is found at link time, in the library of the instance used with this namespace. */
+static HRESULT STDMETHODCALLTYPE graph_call(ID3D11FunctionLinkingGraph *iface, const char *space, ID3D11Module *prototype, const char *name,
+	ID3D11LinkingNode **out)
+{
+	graph *object = (graph *)iface;
+	if (!out || !name || !*name)
+		return E_INVALIDARG;
+	*out = NULL;
+	put_text(&object->calls.bytes, space ? space : "");
+	put_text(&object->calls.bytes, name);
+	if (object->calls.bytes.failed)
+		return E_OUTOFMEMORY;
+	++object->calls.count;
+	return new_node(object, (INT)object->calls.count + 1, out);
+}
+
+static HRESULT STDMETHODCALLTYPE graph_pass_swizzled(ID3D11FunctionLinkingGraph *iface, ID3D11LinkingNode *source, INT source_parameter,
+	const char *source_swizzle, ID3D11LinkingNode *destination, INT destination_parameter, const char *destination_swizzle)
+{
+	graph *object = (graph *)iface;
+	const node *from = (const node *)source, *to = (const node *)destination;
+	if (!from || !to || from->iface.lpVtbl != &node_vtbl || to->iface.lpVtbl != &node_vtbl || from->graph != object->id ||
+		to->graph != object->id)
+		return fail(object, E_INVALIDARG, "error: a value is passed between nodes of another graph\n");
+	put_word(&object->passes.bytes, (UINT)from->index);
+	put_word(&object->passes.bytes, (UINT)source_parameter);
+	put_text(&object->passes.bytes, source_swizzle);
+	put_word(&object->passes.bytes, (UINT)to->index);
+	put_word(&object->passes.bytes, (UINT)destination_parameter);
+	put_text(&object->passes.bytes, destination_swizzle);
+	if (object->passes.bytes.failed)
+		return E_OUTOFMEMORY;
+	++object->passes.count;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE graph_pass(ID3D11FunctionLinkingGraph *iface, ID3D11LinkingNode *source, INT source_parameter,
+	ID3D11LinkingNode *destination, INT destination_parameter)
+{
+	return graph_pass_swizzled(iface, source, source_parameter, NULL, destination, destination_parameter, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE graph_last_error(ID3D11FunctionLinkingGraph *iface, ID3DBlob **out)
+{
+	graph *object = (graph *)iface;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return object->error ? text_blob(object->error, length_of(object->error), out) : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE graph_generate_hlsl(ID3D11FunctionLinkingGraph *iface, UINT flags, ID3DBlob **out)
+{
+	if (out)
+		*out = NULL;
+	return unimplemented("ID3D11FunctionLinkingGraph::GenerateHlsl");
+}
+
+static const ID3D11FunctionLinkingGraphVtbl graph_vtbl = {graph_query, graph_add_ref, graph_release, graph_create_instance,
+	graph_set_inputs, graph_set_outputs, graph_call, graph_pass, graph_pass_swizzled, graph_last_error, graph_generate_hlsl};
+
+EXPORT HRESULT WINAPI D3DCreateFunctionLinkingGraph(UINT flags, ID3D11FunctionLinkingGraph **out)
+{
+	graph *object;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(object = ALLOC(sizeof(graph))))
+		return E_OUTOFMEMORY;
+	object->iface.lpVtbl = (ID3D11FunctionLinkingGraphVtbl *)&graph_vtbl;
+	object->refs = 1;
+	object->id = InterlockedIncrement(&graphs_made);
+	*out = &object->iface;
+	return S_OK;
+}

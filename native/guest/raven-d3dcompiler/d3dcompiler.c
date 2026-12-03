@@ -1309,13 +1309,6 @@ EXPORT HRESULT WINAPI D3DCreateLinker(ID3D11Linker **linker)
 	return unimplemented("D3DCreateLinker");
 }
 
-EXPORT HRESULT WINAPI D3DCreateFunctionLinkingGraph(UINT flags, ID3D11FunctionLinkingGraph **graph)
-{
-	if (graph)
-		*graph = NULL;
-	return unimplemented("D3DCreateFunctionLinkingGraph");
-}
-
 EXPORT HRESULT WINAPI D3DReflectLibrary(const void *data, SIZE_T size, REFIID riid, void **out)
 {
 	if (out)
