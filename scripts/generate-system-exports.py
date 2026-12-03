@@ -61,6 +61,11 @@ EXTRA_WORDS["loadperf"] = {"LoadPerfCounterTextStringsA": 2, "LoadPerfCounterTex
                            "UnloadPerfCounterTextStringsW": 2, "InstallPerfDllA": 3, "InstallPerfDllW": 3, "UpdatePerfNameFilesA": 4,
                            "UpdatePerfNameFilesW": 4, "SetServiceAsTrustedA": 2, "SetServiceAsTrustedW": 2, "BackupPerfRegistryToFileW": 2,
                            "RestorePerfRegistryFromFileW": 2}
+# user32's private entries that WinUI's input libraries look up by number, with the words their 32-bit callers push.
+USER32_PRIVATE = {"IsShellManagedWindow": 1, "Ordinal2503": 6, "Ordinal2505": 2, "Ordinal2546": 1, "Ordinal2557": 3, "Ordinal2561": 0,
+                  "Ordinal2582": 1}
+EXTRA["user32"] = sorted(USER32_PRIVATE)
+EXTRA_WORDS["user32"] = USER32_PRIVATE
 # Libraries whose file does not end in .dll.
 FILE_NAMES = {"winspool": "winspool.drv"}
 DIRECTORY = Path("/usr/x86_64-w64-mingw32/lib")
