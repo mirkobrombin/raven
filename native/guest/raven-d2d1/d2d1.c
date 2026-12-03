@@ -3835,6 +3835,12 @@ static void present(struct target *self)
 						ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, halves, width * 8, 0);
 						FREE(halves);
 					}
+				} else if (context && desc.Format == DXGI_FORMAT_A8_UNORM) {
+					/* An alpha-only texture takes the coverage alone, a byte a pixel; each pixel's byte lands at or before its own. */
+					UINT32 index;
+					for (index = 0; index < width * height; ++index)
+						pixels[index] = pixels[index * 4 + 3];
+					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, pixels, width, 0);
 				} else if (context)
 					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, pixels, width * 4, 0);
 				if (context)
