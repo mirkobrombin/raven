@@ -761,6 +761,75 @@ void components(const Pass &pass, const Parameter &from, const Parameter &to, st
 		throw Failure{"the swizzles of a passed value differ in length"};
 }
 
+void Linking::pass_into(int32_t node)
+{
+	const int32_t calls = int32_t(places.size());
+	auto rank = [&](int32_t at) { return at == input_node ? 0 : at == output_node ? calls + 1 : at - 1; };
+	for (const auto &pass : graph.passes) {
+		if (pass.destination != node)
+			continue;
+		if (rank(pass.source) >= rank(node))
+			throw Failure{"a value is passed from a node to one made before it"};
+		const Parameter &from = parameter(pass.source, pass.source_parameter), &to = parameter(node, pass.destination_parameter);
+		if (pass.source != input_node && (!(from.flags & 2) || from.first_out_register < 0))
+			throw Failure{"the parameter " + from.name + " gives no value"};
+		if (node != output_node && (!(to.flags & 1) || to.first_in_register < 0))
+			throw Failure{"the parameter " + to.name + " takes no value"};
+		if (from.rows != to.rows)
+			throw Failure{"the parameters " + from.name + " and " + to.name + " have different rows"};
+		std::vector<uint32_t> sources, destinations;
+		components(pass, from, to, sources, destinations);
+		for (uint32_t r = 0; r < to.rows; ++r) {
+			Location source, destination;
+			if (pass.source == input_node)
+				source = {sm4::input, input_registers[size_t(pass.source_parameter)] + r, 0};
+			else
+				source = {sm4::temp, places[size_t(pass.source - 2)].outputs.at(size_t(from.first_out_register) + r), uint32_t(from.first_out_component)};
+			if (node == output_node && output_registers[size_t(pass.destination_parameter)] == ~0u)
+				destination = {sm4::output_depth, 0, 0};
+			else if (node == output_node)
+				destination = {sm4::output, output_registers[size_t(pass.destination_parameter)] + r, 0};
+			else
+				destination = {sm4::temp, places[size_t(node - 2)].inputs.at(size_t(to.first_in_register) + r), uint32_t(to.first_in_component)};
+			emit_move(program, source, sources, destination, destinations);
+		}
+	}
+}
+
+}
+
+Result link(const Graph &graph, const std::vector<Instance> &libraries, const std::string &target)
+{
+	Result result;
+	try {
+		// The Direct3D 9 feature level forms are shader model 4.0 programs, as the compiler writes them.
+		const bool level9 = target.size() == 16 && target.compare(2, 13, "_4_0_level_9_") == 0 && (target[15] == '1' || target[15] == '3');
+		if ((target.size() != 6 && !level9) || target[2] != '_' || target[4] != '_' || (target.compare(0, 2, "ps") && target.compare(0, 2, "vs")) ||
+			target[3] < '4' || target[3] > '5' || target[5] < '0' || target[5] > (target[3] == '4' ? '1' : '0'))
+			throw Failure{"programs are linked for the pixel and vertex shader targets of shader models 4.0 to 5.0, not " + target};
+		const auto resolved = resolve_names(libraries);
+		Linking linking(graph, target[0] == 'p');
+		linking.place(resolved);
+		linking.sign();
+		for (const auto &pass : graph.passes)
+			if (pass.destination == input_node)
+				throw Failure{"a value is passed to the input signature"};
+		for (size_t k = 0; k < linking.places.size(); ++k) {
+			linking.pass_into(int32_t(k + 2));
+			linking.places[k].constants = uint32_t(linking.program.constants.size() / 4);
+			inline_function(linking.places[k], linking.program);
+		}
+		linking.pass_into(output_node);
+		result.code = assemble(graph, linking.places, linking.program, linking.inputs, linking.outputs, linking.pixel, uint32_t(target[3] - '0'),
+			uint32_t(target[5] - '0'));
+	} catch (const Failure &failure) {
+		result.failed = true;
+		result.messages = "error: " + failure.message + "\n";
+	} catch (const std::out_of_range &) {
+		result.failed = true;
+		result.messages = "error: a value is passed to a parameter register the function does not have\n";
+	}
+	return result;
 }
 
 }
