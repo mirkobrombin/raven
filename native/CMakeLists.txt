@@ -7644,6 +7644,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_test(NAME native_wasapi_capture_x${width} COMMAND raven --run-process --execution=native ${capture_client})
                         set_tests_properties(native_wasapi_capture_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                             PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        # WinRT audio: activate the render and capture paths returned by MediaDevice.
+                        set(winrt_audio_client ${CMAKE_CURRENT_BINARY_DIR}/winrt-audio${width}.exe)
+                        add_custom_command(OUTPUT ${winrt_audio_client}
+                            COMMAND ${capture_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,${capture_entry},--no-insert-timestamp
+                                -o ${winrt_audio_client} ${LOADER_SOURCES}/winrt_audio_client.c -lruntimeobject -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/winrt_audio_client.c VERBATIM)
+                        add_custom_target(winrt_audio_fixture${width} ALL DEPENDS ${winrt_audio_client} media_component twinapi_component)
+                        add_test(NAME native_winrt_audio_x${width} COMMAND raven --run-process --execution=native ${winrt_audio_client})
+                        set_tests_properties(native_winrt_audio_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endforeach()
                 endif()
                 # What resampledmo.dll makes of sound at another rate. COM finds its class through raven-shell.dll, as above.
