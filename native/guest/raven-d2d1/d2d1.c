@@ -20,6 +20,7 @@
 #include <d2d1_3.h>
 #include <d2d1effectauthor.h>
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
 #include <float.h>
@@ -1522,6 +1523,26 @@ static HRESULT make_stops(IUnknown *factory, const D2D1_GRADIENT_STOP *stops, UI
 	return S_OK;
 }
 
+/* The texture behind a DXGI surface, as `iid`. A surface made for a subresource of a texture, as the compositor of the Windows App SDK draws
+ * through, leads to it only through GetResource. */
+static HRESULT dxgi_texture(IDXGISurface *surface, REFIID iid, void **out)
+{
+	IDXGISurface2 *part = NULL;
+	UINT index = 0;
+	HRESULT hr;
+	if (SUCCEEDED(hr = IDXGISurface_QueryInterface(surface, iid, out)) ||
+		FAILED(IDXGISurface_QueryInterface(surface, &IID_IDXGISurface2, (void **)&part)))
+		return hr;
+	hr = IDXGISurface2_GetResource(part, iid, out, &index);
+	IDXGISurface2_Release(part);
+	if (SUCCEEDED(hr) && index) {
+		IUnknown_Release((IUnknown *)*out);
+		*out = NULL;
+		return unimplemented("IDXGISurface", "a surface for a subresource other than the first");
+	}
+	return hr;
+}
+
 /* ---- bitmaps: a host surface, its size in pixels and its resolution ---- */
 /* A drawing an effect made that waits for the texture behind a bitmap. A program that shows its picture through an effect on a surface
  * of its swap chain draws it every frame: run aside, read back, written into the pixels kept here and sent to the texture again when
@@ -3016,7 +3037,7 @@ static void read_texture(struct bitmap *bitmap, const RECT *wanted)
 	}
 	width = (UINT32)(area.right - area.left);
 	height = (UINT32)(area.bottom - area.top);
-	if (FAILED(IDXGISurface_QueryInterface(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
+	if (FAILED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
 		return;
 	ID3D11Texture2D_GetDesc(texture, &desc);
 	if (desc.SampleDesc.Count != 1 || desc.Width != bitmap->pixels.width || desc.Height != bitmap->pixels.height
@@ -3651,7 +3672,7 @@ static BOOL present_layers(struct bitmap *bitmap)
 {
 	ID3D11Texture2D *texture = NULL;
 	BOOL shown = FALSE;
-	if (!texture_drawable(bitmap) || FAILED(IDXGISurface_QueryInterface(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
+	if (!texture_drawable(bitmap) || FAILED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
 		return FALSE;
 	if (layer_show(bitmap->surface, &bitmap->shown, texture, FALSE)) {
 		shown = TRUE;
@@ -3747,7 +3768,7 @@ static void present(struct target *self)
 		/* The texture behind the surface takes the pixels through its device's immediate context; RGBA textures get their red and blue
 		 * swapped on the way. */
 		ID3D11Resource *resource = NULL;
-		if (SUCCEEDED(IDXGISurface_QueryInterface(bitmap->dxgi, &IID_ID3D11Resource, (void **)&resource))) {
+		if (SUCCEEDED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Resource, (void **)&resource))) {
 			ID3D11Device *device = NULL;
 			ID3D11DeviceContext *context = NULL;
 			DXGI_SURFACE_DESC desc;
@@ -7801,7 +7822,7 @@ static BOOL texture_drawable(struct bitmap *bitmap)
 	ID3D11Texture2D *texture = NULL;
 	D3D11_TEXTURE2D_DESC desc;
 	BOOL fits = FALSE;
-	if (!bitmap->dxgi || FAILED(IDXGISurface_QueryInterface(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
+	if (!bitmap->dxgi || FAILED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Texture2D, (void **)&texture)))
 		return FALSE;
 	ID3D11Texture2D_GetDesc(texture, &desc);
 	fits = (desc.BindFlags & D3D11_BIND_RENDER_TARGET) && desc.SampleDesc.Count == 1 && desc.Width == bitmap->pixels.width &&
