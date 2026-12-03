@@ -431,6 +431,60 @@ SignatureElement element_of(const Parameter &parameter)
 	return element;
 }
 
+uint32_t opcode(uint32_t op, size_t length, uint32_t controls = 0)
+{
+	return op | controls << 11 | uint32_t(length) << 24;
+}
+
+uint32_t mask_operand(uint32_t type, uint32_t mask)
+{
+	return 2 | mask << 4 | type << 12 | 1u << 20;
+}
+
+// The register of a parameter row and its first component, in the program.
+struct Location {
+	uint32_t type = sm4::temp, reg = 0, component = 0;
+};
+
+void emit_move(Program &program, const Location &from, const std::vector<uint32_t> &sources, const Location &to,
+	const std::vector<uint32_t> &destinations)
+{
+	uint32_t mask = 0, swizzle = 0;
+	for (size_t i = 0; i < destinations.size(); ++i) {
+		const uint32_t to_component = to.component + destinations[i], from_component = from.component + sources[i];
+		if (to_component > 3 || from_component > 3 || (mask >> to_component & 1))
+			throw Failure{"a value is passed to components a register does not have"};
+		mask |= 1u << to_component;
+	}
+	for (uint32_t c = 0, last = from.component + sources[0]; c < 4; ++c) {
+		for (size_t i = 0; i < destinations.size(); ++i)
+			if (to.component + destinations[i] == c)
+				last = from.component + sources[i];
+		swizzle |= last << (2 * c);
+	}
+	if (to.type == sm4::output_depth)
+		program.body.insert(program.body.end(), {opcode(opcode_mov, 4), 1u | to.type << 12});
+	else
+		program.body.insert(program.body.end(), {opcode(opcode_mov, 5), mask_operand(to.type, mask), to.reg});
+	program.body.insert(program.body.end(), {2u | 1u << 2 | swizzle << 4 | from.type << 12 | 1u << 20, from.reg});
+	++program.instructions;
+}
+
+std::vector<uint32_t> components_of(const std::string &swizzle, uint32_t columns)
+{
+	std::vector<uint32_t> components;
+	for (const char c : swizzle) {
+		const auto at = std::string("xyzw").find(c), color = std::string("rgba").find(c);
+		const size_t component = at != std::string::npos ? at : color;
+		if (component == std::string::npos || component >= columns)
+			throw Failure{"the swizzle " + swizzle + " names components the parameter does not have"};
+		components.push_back(uint32_t(component));
+	}
+	if (components.empty() || components.size() > 4)
+		throw Failure{"an empty or long swizzle"};
+	return components;
+}
+
 }
 
 }
