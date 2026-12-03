@@ -8015,7 +8015,36 @@ struct device {
 	IUnknown *dxgi;
 	UINT64 texture_memory;
 	D2D1_RENDERING_PRIORITY priority;
+	void **private_face;
 };
+
+/* An interface of the device that Windows does not document, which the compositor of the Windows App SDK asks for: its fourth method lets
+ * the resources of protected content go, and Raven keeps none. The methods before it say so when called. */
+static const GUID IID_device_private = {0x46fdbfea, 0x53f8, 0x440c, {0xb9, 0xe2, 0x81, 0xdf, 0xec, 0x61, 0x2a, 0x72}};
+static void **device_private_table;
+
+static struct device *device_of(void *iface)
+{
+	return *(void ***)iface == device_private_table ? CONTAINER(iface, struct device, private_face) : iface;
+}
+
+static HRESULT STDMETHODCALLTYPE device_QueryInterface(void *iface, REFIID riid, void **out)
+{
+	struct device *self = device_of(iface);
+	if (out && same_guid(riid, &IID_device_private)) {
+		InterlockedIncrement(&self->base.refs);
+		*out = &self->private_face;
+		return S_OK;
+	}
+	return object_QueryInterface(self, riid, out);
+}
+
+static ULONG STDMETHODCALLTYPE device_private_AddRef(void *iface) { return object_AddRef(device_of(iface)); }
+static ULONG STDMETHODCALLTYPE device_private_Release(void *iface) { return object_Release(device_of(iface)); }
+static HRESULT STDMETHODCALLTYPE device_private_method3(void *iface) { return unimplemented("device private interface", "method 3"); }
+static HRESULT STDMETHODCALLTYPE device_private_method4(void *iface) { return unimplemented("device private interface", "method 4"); }
+static HRESULT STDMETHODCALLTYPE device_private_method5(void *iface) { return unimplemented("device private interface", "method 5"); }
+static HRESULT STDMETHODCALLTYPE device_private_ClearProtectedResources(void *iface) { return S_OK; }
 
 static void device_destroy(struct object *base)
 {
@@ -8066,6 +8095,7 @@ static HRESULT make_device(IUnknown *factory, IUnknown *dxgi, ID2D1Device **out)
 	if (!self)
 		return E_OUTOFMEMORY;
 	object_init(&self->base, device_table, device_destroy, device_iids, 8, factory);
+	self->private_face = device_private_table;
 	self->dxgi = dxgi;
 	if (dxgi)
 		IUnknown_AddRef(dxgi);
@@ -8628,6 +8658,11 @@ static void build_tables(void)
 	device_table[ID2D1Device5_CreateDeviceContext_slot] = (void *)device_CreateDeviceContext;
 	device_table[ID2D1Device6_CreateDeviceContext_slot] = (void *)device_CreateDeviceContext;
 	set_resource(device_table);
+	device_table[0] = (void *)device_QueryInterface;
+	static void *const device_private_methods[] = {(void *)device_QueryInterface, (void *)device_private_AddRef,
+		(void *)device_private_Release, (void *)device_private_method3, (void *)device_private_method4, (void *)device_private_method5,
+		(void *)device_private_ClearProtectedResources};
+	device_private_table = make_table(device_private_methods, ARRAYSIZE(device_private_methods));
 	device_table[ID2D1Device4_CreateDeviceContext_slot] = (void *)device_CreateDeviceContext;
 	device_table[ID2D1Device4_SetMaximumTextureMemory_slot] = (void *)device_SetMaximumTextureMemory;
 	device_table[ID2D1Device4_GetMaximumTextureMemory_slot] = (void *)device_GetMaximumTextureMemory;
