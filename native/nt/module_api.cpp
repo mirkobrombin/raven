@@ -180,34 +180,36 @@ bool NativeModuleAPI::dispatch(std::string_view name)
 			const auto bytes = process.read_memory(address, 4);
 			return uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
 		};
-		const auto read64 = [&](uint64_t address) {
-			const auto bytes = process.read_memory(address, 8);
+		// The handle, the thunks and the name table hold pointers of the program's width.
+		const size_t width = entry.image.is_64 ? 8 : 4;
+		const auto read_pointer = [&](uint64_t address) {
+			const auto bytes = process.read_memory(address, width);
 			uint64_t value = 0;
-			std::memcpy(&value, bytes.data(), 8);
+			std::memcpy(&value, bytes.data(), width);
 			return value;
+		};
+		const auto write_pointer = [&](uint64_t address, uint64_t value) {
+			std::vector<uint8_t> bytes(width);
+			std::memcpy(bytes.data(), &value, width);
+			process.write_memory(address, bytes);
 		};
 		const auto descriptor = arguments[1];
 		const uint32_t name_rva = read32(descriptor + 4), handle_rva = read32(descriptor + 8), table_rva = read32(descriptor + 12),
 			names_rva = read32(descriptor + 16);
-		uint64_t handle = handle_rva ? read64(base + handle_rva) : 0;
+		uint64_t handle = handle_rva ? read_pointer(base + handle_rva) : 0;
 		if (!handle) {
 			const auto library = guest_name(base + name_rva, false);
 			handle = library ? load(*library) : 0;
-			if (handle && handle_rva) {
-				std::vector<uint8_t> bytes(8);
-				std::memcpy(bytes.data(), &handle, 8);
-				process.write_memory(base + handle_rva, bytes);
-			}
+			if (handle && handle_rva)
+				write_pointer(base + handle_rva, handle);
 		}
 		uint64_t result = 0;
 		if (handle) {
-			const uint64_t entry = read64(base + names_rva + (thunk - (base + table_rva)));
-			result = procedure(handle, entry >> 63 ? (entry & 0xffff) : base + uint32_t(entry) + 2);
+			const uint64_t named = read_pointer(base + names_rva + (thunk - (base + table_rva)));
+			result = procedure(handle, named >> (width * 8 - 1) ? (named & 0xffff) : base + uint32_t(named) + 2);
 		}
 		if (result) {
-			std::vector<uint8_t> bytes(8);
-			std::memcpy(bytes.data(), &result, 8);
-			process.write_memory(thunk, bytes);
+			write_pointer(thunk, result);
 		} else if (!handle) {
 			environment.set_last_error(126);
 		}
