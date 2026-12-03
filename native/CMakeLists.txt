@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # A 32-bit thread keeps its registers across a wait while another thread runs, as CoreMessaging waits on a reply.
+                set(x86_wait_registers_client ${CMAKE_CURRENT_BINARY_DIR}/x86-wait-registers/client.exe)
+                add_custom_command(OUTPUT ${x86_wait_registers_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-wait-registers
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_wait_registers_client} ${LOADER_SOURCES}/wait_registers_client.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/wait_registers_client.c VERBATIM)
+                add_custom_target(x86_wait_registers_fixture ALL DEPENDS ${x86_wait_registers_client})
+                add_test(NAME native_x86_wait_registers COMMAND raven --run-process --execution=native ${x86_wait_registers_client})
+                set_tests_properties(native_x86_wait_registers PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The 64-bit arithmetic and stack helpers of the 32-bit ntdll, as WinUI's input library imports them.
                 set(x86_ntdll_helpers_client ${CMAKE_CURRENT_BINARY_DIR}/x86-ntdll-helpers/client.exe)
                 add_custom_command(OUTPUT ${x86_ntdll_helpers_client}
