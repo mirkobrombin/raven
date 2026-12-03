@@ -1,6 +1,7 @@
 // DirectComposition surfaces as the Windows App SDK's compositor uses them: a surface factory over a Direct3D device, a surface drawn
 // between BeginDraw and EndDraw through the texture it hands out, shown as the content of a visual at its own size, and a virtual
-// surface resized. The exit code names the first check that failed.
+// surface resized. Another device shows a surface through a target opened from a shared handle, inside the visual the first device
+// opened from it, and its commit alone brings it to the window. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #define INITGUID
 #define CINTERFACE
@@ -12,6 +13,9 @@
 static const GUID iid_desktop = {0x5f4633fe, 0x1e08, 0x4cb8, {0x8c, 0x75, 0xce, 0x24, 0x33, 0x3f, 0x56, 0x02}};
 static const GUID iid_surface = {0xbb8a4953, 0x2c99, 0x4f5a, {0x96, 0xf5, 0x48, 0x19, 0x02, 0x7f, 0xa3, 0xac}};
 static const GUID iid_virtual_surface = {0xae471c51, 0x5f53, 0x4a24, {0x8d, 0x3e, 0xd0, 0xc3, 0x9c, 0x30, 0xb3, 0xf0}};
+static const GUID iid_shared = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 0xb6, 0x1d, 0x86, 0x65, 0xea, 0xb0}};
+static const GUID iid_target = {0xeacdd04c, 0x117e, 0x4e17, {0x88, 0xf4, 0xd1, 0xb1, 0x2b, 0x0e, 0x3d, 0x89}};
+static const GUID iid_visual = {0x4d93059d, 0x097b, 0x4651, {0x9a, 0x60, 0xf0, 0xf2, 0x51, 0x16, 0xe2, 0xf3}};
 
 #define SURFACE_BEING_RENDERED ((HRESULT)0x88980801)
 #define SURFACE_NOT_BEING_RENDERED ((HRESULT)0x88980802)
@@ -35,11 +39,15 @@ typedef HRESULT (WINAPI *target_method)(object *, HWND, BOOL, object **);
 typedef HRESULT (WINAPI *make_method)(object *, object **);
 typedef HRESULT (WINAPI *offset_method)(object *, float);
 typedef HRESULT (WINAPI *child_method)(object *, object *);
+typedef HRESULT (WINAPI *add_method)(object *, object *, BOOL, object *);
+typedef HRESULT (WINAPI *create_handle)(HANDLE *);
+typedef HRESULT (WINAPI *open_method)(object *, HANDLE, const GUID *, object **);
 
 enum { DEVICE_COMMIT = 3, DEVICE_VISUAL = 6, DEVICE_FACTORY = 7, DEVICE_TARGET = 24 };
 enum { FACTORY_SURFACE = 3, FACTORY_VIRTUAL = 4 };
 enum { SURFACE_BEGIN = 3, SURFACE_END, SURFACE_SUSPEND, SURFACE_RESUME, SURFACE_SCROLL, SURFACE_RESIZE, SURFACE_TRIM };
-enum { VISUAL_OFFSET_X = 4, VISUAL_OFFSET_Y = 6, VISUAL_CONTENT = 15 };
+enum { VISUAL_OFFSET_X = 4, VISUAL_OFFSET_Y = 6, VISUAL_CONTENT = 15, VISUAL_ADD = 16 };
+enum { SHARED_OPEN = 29 };
 
 static HRESULT query(object *self, const GUID *iid, object **out) { return ((query_method)self->vtbl[0])(self, iid, out); }
 static ULONG release(object *self) { return ((release_method)self->vtbl[2])(self); }
@@ -173,6 +181,46 @@ int raven_entry(void)
 	ID3D11Texture2D_Release(texture);
 	if (desc.Width < 32 || desc.Height < 24 || call(grown, SURFACE_END) != S_OK)
 		return 22;
+
+	/* The first device shows the shared visual 16 pixels right of the surface; the second fills it with green and commits alone. */
+	create_handle shared_handle = (create_handle)GetProcAddress(library, MAKEINTRESOURCEA(1040));
+	object *shared = NULL, *host = NULL, *other = NULL, *other_shared = NULL, *hosted = NULL, *other_factory = NULL, *green = NULL, *inside = NULL;
+	HANDLE handle = NULL;
+	if (!shared_handle || shared_handle(&handle) != S_OK || query(device, &iid_shared, &shared) != S_OK ||
+		((open_method)shared->vtbl[SHARED_OPEN])(shared, handle, &iid_visual, &host) != S_OK ||
+		((offset_method)host->vtbl[VISUAL_OFFSET_X])(host, 16) != S_OK || ((add_method)visual->vtbl[VISUAL_ADD])(visual, host, TRUE, NULL) != S_OK ||
+		call(device, DEVICE_COMMIT) != S_OK)
+		return 23;
+	if (create(NULL, &iid_desktop, (void **)&other) != S_OK || query(other, &iid_shared, &other_shared) != S_OK ||
+		((open_method)other_shared->vtbl[SHARED_OPEN])(other_shared, handle, &iid_target, &hosted) != S_OK ||
+		((factory_method)other->vtbl[DEVICE_FACTORY])(other, (IUnknown *)d3d, &other_factory) != S_OK ||
+		((surface_method)other_factory->vtbl[FACTORY_SURFACE])(other_factory, 8, 8, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &green) !=
+			S_OK)
+		return 24;
+	static const FLOAT green_color[4] = {0, 1, 0, 1};
+	if (((begin_method)green->vtbl[SURFACE_BEGIN])(green, NULL, &IID_ID3D11Texture2D, (void **)&texture, &offset) != S_OK ||
+		!fill(d3d, context, texture, green_color))
+		return 25;
+	ID3D11Texture2D_Release(texture);
+	if (call(green, SURFACE_END) != S_OK || ((make_method)other->vtbl[DEVICE_VISUAL])(other, &inside) != S_OK ||
+		((child_method)inside->vtbl[VISUAL_CONTENT])(inside, green) != S_OK || ((child_method)hosted->vtbl[3])(hosted, inside) != S_OK ||
+		call(other, DEVICE_COMMIT) != S_OK)
+		return 26;
+	pump(300);
+	dc = GetDC(window);
+	const COLORREF hosted_pixel = GetPixel(dc, 28, 12);
+	ReleaseDC(window, dc);
+	if (!matches(hosted_pixel, 0, 255, 0))
+		return 27;
+	release(inside);
+	release(green);
+	release(other_factory);
+	release(hosted);
+	release(other_shared);
+	release(other);
+	release(host);
+	release(shared);
+	CloseHandle(handle);
 
 	release(virtual_face);
 	release(grown);
