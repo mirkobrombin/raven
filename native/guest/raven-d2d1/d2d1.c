@@ -4840,6 +4840,11 @@ static void STDMETHODCALLTYPE context_SetTarget(void *iface, ID2D1Image *image)
 		unimplemented("ID2D1DeviceContext", "SetTarget to an image that is neither a bitmap nor a command list");
 		return;
 	}
+	/* What was drawn reaches the old target before another takes its place in the middle of a draw, as XAML leaves its text. */
+	if (self->drawing && self->bitmap && (ID2D1Bitmap *)self->bitmap != bitmap) {
+		flush_queue();
+		present(self);
+	}
 	if (self->bitmap)
 		object_Release(self->bitmap);
 	if (self->list)
