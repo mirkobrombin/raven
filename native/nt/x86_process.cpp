@@ -1508,6 +1508,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// File, memory, text and system handlers of the shared registry take 32-bit words as well; they get the same process services.
 	NativeHeap guest_heap(process, environment, modules, entry.image);
 	GuestAllocator allocator(memory, guest_heap);
+	compat.set_commit([&memory](uint64_t address, uint64_t size) { return memory.allocate_program(address, size, 0x1000, 4).status == 0; });
 	compat.set_global_blocks([&allocator](uint64_t address) { return allocator.size(address); }, [&allocator](uint64_t address) { return allocator.release(address); });
 	KernelContext kernel{process, environment, memory, allocator, kernel_objects, guest_threads, paths, modules, entry, *launch, invoke};
 	note_unload = [&process, &allocator, unloads = kernel.unloads](const PEModule &module) {

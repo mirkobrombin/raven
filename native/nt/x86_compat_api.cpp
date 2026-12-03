@@ -200,6 +200,59 @@ uint64_t NativeX86Compat::heap_alloc(uint32_t size, bool zero, bool executable)
 	return address;
 }
 
+static uint64_t placed_span(uint32_t size)
+{
+	return (uint64_t(std::max<uint32_t>(size, 1)) + 15) & ~uint64_t(15);
+}
+
+NativeX86Compat::PlacedHeap *NativeX86Compat::placed_heap(uint64_t handle)
+{
+	const auto found = placed.find(uint32_t(handle));
+	return found == placed.end() ? nullptr : &found->second;
+}
+
+uint64_t NativeX86Compat::placed_alloc(PlacedHeap &heap, uint32_t size, bool zero)
+{
+	const uint64_t need = placed_span(size);
+	const auto span = std::find_if(heap.spans.begin(), heap.spans.end(), [&](const auto &item) { return item.second >= need; });
+	if (span == heap.spans.end())
+		return 0;
+	const uint64_t address = span->first, end = address + need;
+	if (end > heap.committed) {
+		const uint64_t through = (end + 4095) & ~uint64_t(4095);
+		if (!commit || !commit(heap.committed, through - heap.committed))
+			return 0;
+		heap.committed = through;
+	}
+	if (span->second > need)
+		heap.spans.emplace(end, span->second - need);
+	heap.spans.erase(span);
+	heap.blocks.emplace(address, size);
+	if (zero)
+		process.write_memory(address, std::vector<uint8_t>(size_t(need)));
+	return address;
+}
+
+void NativeX86Compat::placed_free(PlacedHeap &heap, uint64_t address)
+{
+	const auto block = heap.blocks.find(address);
+	if (block == heap.blocks.end())
+		return;
+	uint64_t start = address, length = placed_span(block->second);
+	heap.blocks.erase(block);
+	auto after = heap.spans.lower_bound(start);
+	if (after != heap.spans.end() && after->first == start + length) {
+		length += after->second;
+		after = heap.spans.erase(after);
+	}
+	if (after != heap.spans.begin() && std::prev(after)->first + std::prev(after)->second == start) {
+		start = std::prev(after)->first;
+		length += std::prev(after)->second;
+		heap.spans.erase(std::prev(after));
+	}
+	heap.spans.emplace(start, length);
+}
+
 void NativeX86Compat::heap_free(uint64_t address)
 {
 	const uint32_t payload = block_size(address);
@@ -313,10 +366,15 @@ bool NativeX86Compat::dispatch(std::string_view name)
 		process.return_api(process_heap_handle);
 	} else if (api == "HeapAlloc") {
 		const auto args = process.api_arguments(3);
-		process.return_api(heap_alloc(uint32_t(args[2]), args[1] & 0x8, uint32_t(args[0]) == executable_heap_handle));
+		if (const auto heap = placed_heap(args[0]))
+			process.return_api(placed_alloc(*heap, uint32_t(args[2]), args[1] & 0x8));
+		else
+			process.return_api(heap_alloc(uint32_t(args[2]), args[1] & 0x8, uint32_t(args[0]) == executable_heap_handle));
 	} else if (api == "HeapFree") {
 		const auto args = process.api_arguments(3);
-		if (args[2] && global_block(args[2]))
+		if (const auto heap = placed_heap(args[0]))
+			placed_free(*heap, args[2]);
+		else if (args[2] && global_block(args[2]))
 			global_release(args[2]);
 		else if (args[2])
 			heap_free(args[2]);
@@ -363,12 +421,20 @@ bool NativeX86Compat::dispatch(std::string_view name)
 		process.api_arguments(2);
 		process.return_api(2);
 	} else if (api == "HeapCreate") {
-		// Every heap shares the process heap's arena, except those whose blocks must run code. RtlCreateHeap also names a base address,
-		// a reserve, a commit and a lock, which a shared arena has no use for.
+		// Every heap shares the process heap's arena, except those whose blocks must run code and those RtlCreateHeap builds over
+		// memory the program gives, whose blocks stay in it.
 		const auto args = process.api_arguments(name == "HeapCreate" ? 3 : 6);
-		process.return_api(args[0] & 0x40000 ? executable_heap_handle : process_heap_handle);
+		if (name == "RtlCreateHeap" && args[1]) {
+			const uint64_t base = uint32_t(args[1]), length = (args[2] ? args[2] : args[3]) & ~uint64_t(15);
+			auto &heap = placed[base] = {};
+			heap.committed = (base + std::min(args[3] ? args[3] : length, length) + 4095) & ~uint64_t(4095);
+			heap.spans.emplace(base, length);
+			process.return_api(base);
+		} else
+			process.return_api(args[0] & 0x40000 ? executable_heap_handle : process_heap_handle);
 	} else if (api == "HeapDestroy" || name == "FreeEnvironmentStringsA") {
-		process.api_arguments(1);
+		if (const auto args = process.api_arguments(1); api == "HeapDestroy")
+			placed.erase(uint32_t(args[0]));
 		process.return_api(name == "RtlDestroyHeap" ? 0 : 1);
 	} else if (name == "UnhandledExceptionFilter") {
 		// The last chance for an exception nothing handled: it is named, and the process ends as its handler asks.

@@ -26,6 +26,8 @@ public:
 	// the size of such a block (UINT64_MAX when it is not one) and how to give it back.
 	// The trap table, which the guest paths of the heap add their own way into the runtime to.
 	void set_traps(std::map<uint64_t, std::pair<std::string_view, uint32_t>> *table) { traps = table; }
+	// Commits memory a heap built over the program's own memory reached past what was committed.
+	void set_commit(std::function<bool(uint64_t, uint64_t)> commit) { this->commit = std::move(commit); }
 	void set_global_blocks(std::function<uint64_t(uint64_t)> size, std::function<bool(uint64_t)> release)
 	{
 		global_size = std::move(size);
@@ -43,6 +45,18 @@ private:
 		uint64_t region = 0, region_left = 0;
 	};
 	Arena arenas[2];
+	// A heap over memory the program gave RtlCreateHeap, named by that memory's address: its blocks are cut from it, first fit, and what
+	// the heap knows of them, their sizes and the spans still free, is kept here, so the memory holds only what the program wrote.
+	struct PlacedHeap {
+		uint64_t committed = 0;
+		std::map<uint64_t, uint64_t> spans;
+		std::map<uint64_t, uint32_t> blocks;
+	};
+	std::map<uint64_t, PlacedHeap> placed;
+	std::function<bool(uint64_t, uint64_t)> commit;
+	PlacedHeap *placed_heap(uint64_t handle);
+	uint64_t placed_alloc(PlacedHeap &heap, uint32_t size, bool zero);
+	void placed_free(PlacedHeap &heap, uint64_t address);
 	std::map<uint64_t, std::pair<std::string_view, uint32_t>> *traps = nullptr;
 	uint64_t guest_pages = 0;
 	void guest_heap();
