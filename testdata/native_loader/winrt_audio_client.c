@@ -9,6 +9,10 @@
 #include <winstring.h>
 #include <windows.media.devices.h>
 
+#ifndef E_ILLEGAL_METHOD_CALL
+#define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000EL)
+#endif
+
 typedef __x_ABI_CWindows_CMedia_CDevices_CIMediaDeviceStatics media_device_statics;
 typedef HRESULT (WINAPI *activate_async)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
 	IActivateAudioInterfaceAsyncOperation **);
@@ -73,8 +77,16 @@ static int open_endpoint(activate_async activate, HSTRING path, struct completio
 	completion->done = CreateEventW(NULL, TRUE, FALSE, NULL);
 	if (!completion->done)
 		return 1;
-	if (activate(WindowsGetStringRawBuffer(path, NULL), &IID_IAudioClient, NULL, &completion->iface, &operation) != S_OK || !operation)
+	if (activate(WindowsGetStringRawBuffer(path, NULL), &IID_IAudioClient, NULL, &completion->iface, &operation) != S_OK || !operation) {
+		CloseHandle(completion->done);
 		return 2;
+	}
+	/* CTest runs one guest thread at a time without time slicing. The worker cannot complete until the caller waits. */
+	HRESULT early_result = S_OK;
+	IUnknown *early_interface = NULL;
+	const HRESULT early = IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &early_result, &early_interface);
+	if (early_interface)
+		IUnknown_Release(early_interface);
 	const DWORD waited = WaitForSingleObject(completion->done, 10000);
 	IActivateAudioInterfaceAsyncOperation_Release(operation);
 	if (waited != WAIT_OBJECT_0)
@@ -87,6 +99,10 @@ static int open_endpoint(activate_async activate, HSTRING path, struct completio
 	IUnknown_Release(completion->activated);
 	if (queried != S_OK || !client)
 		return 5;
+	if (early != E_ILLEGAL_METHOD_CALL || early_interface) {
+		IAudioClient_Release(client);
+		return 7;
+	}
 	WAVEFORMATEX *format = NULL;
 	IUnknown *service = NULL;
 	const BOOL opened = IAudioClient_GetMixFormat(client, &format) == S_OK && format &&

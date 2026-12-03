@@ -7512,19 +7512,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_acm_x${width} COMMAND raven --run-process --execution=native ${acm_client})
                     set_tests_properties(native_acm_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
-                # What mmdevapi.dll answers to calls out of order and arguments out of range. COM finds its class through raven-shell.dll,
-                # which comes with the controls, and a 32-bit program has no wave output for a stream to play through yet.
+                # What mmdevapi.dll answers to calls out of order and arguments out of range, including async activation of both endpoints.
                 if(RAVEN_CONTROLS_COMPONENT_DIR)
-                    set(mmdevapi_client ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi-client64.exe)
-                    add_custom_command(OUTPUT ${mmdevapi_client}
-                        COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -fno-builtin
-                            -Wl,--entry,raven_entry,--no-insert-timestamp
-                            -o ${mmdevapi_client} ${LOADER_SOURCES}/mmdevapi_client.c -lole32 -luuid -lkernel32
-                        DEPENDS ${LOADER_SOURCES}/mmdevapi_client.c VERBATIM)
-                    add_custom_target(mmdevapi_fixture64 ALL DEPENDS ${mmdevapi_client} media_component)
-                    add_test(NAME native_mmdevapi_x64 COMMAND raven --run-process --execution=native ${mmdevapi_client})
-                    set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
-                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    foreach(width 64 32)
+                        set(mmdevapi_compiler ${RAVEN_MINGW64})
+                        set(mmdevapi_entry raven_entry)
+                        if(width EQUAL 32)
+                            set(mmdevapi_compiler ${RAVEN_MINGW32})
+                            set(mmdevapi_entry _raven_entry)
+                        endif()
+                        set(mmdevapi_client ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi-client${width}.exe)
+                        add_custom_command(OUTPUT ${mmdevapi_client}
+                            COMMAND ${mmdevapi_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,${mmdevapi_entry},--no-insert-timestamp
+                                -o ${mmdevapi_client} ${LOADER_SOURCES}/mmdevapi_client.c -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mmdevapi_client.c VERBATIM)
+                        add_custom_target(mmdevapi_fixture${width} ALL DEPENDS ${mmdevapi_client} media_component)
+                        add_test(NAME native_mmdevapi_x${width} COMMAND raven --run-process --execution=native ${mmdevapi_client})
+                        set_tests_properties(native_mmdevapi_x${width} PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
                 endif()
                 # SendInput: typed keys and mouse buttons reach the program's windows, for each width.
                 foreach(width 64 32)
@@ -7653,8 +7660,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             DEPENDS ${LOADER_SOURCES}/winrt_audio_client.c VERBATIM)
                         add_custom_target(winrt_audio_fixture${width} ALL DEPENDS ${winrt_audio_client} media_component twinapi_component)
                         add_test(NAME native_winrt_audio_x${width} COMMAND raven --run-process --execution=native ${winrt_audio_client})
-                        set_tests_properties(native_winrt_audio_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
-                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set_tests_properties(native_winrt_audio_x${width} PROPERTIES TIMEOUT 30
+                            ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_SERIAL=1;RAVEN_SLICE_MS=0" PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endforeach()
                 endif()
                 # What resampledmo.dll makes of sound at another rate. COM finds its class through raven-shell.dll, as above.

@@ -178,15 +178,23 @@ static HRESULT default_device(INT32 flow, INT32 role, const WCHAR *interface_cla
 	IMMDeviceEnumerator *enumerator = NULL;
 	IMMDevice *device = NULL;
 	WCHAR *id = NULL;
-	HRESULT result = S_OK;
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
 	if (role != 0 && role != 1)
 		return E_INVALIDARG;
-	if (SUCCEEDED(CoCreateInstance(&clsid_device_enumerator, NULL, CLSCTX_ALL, &iid_device_enumerator, (void **)&enumerator)) &&
-		SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, (EDataFlow)flow, role ? eCommunications : eConsole, &device)) &&
-		SUCCEEDED(device->lpVtbl->GetId(device, &id)) && id) {
+	HRESULT result = CoCreateInstance(&clsid_device_enumerator, NULL, CLSCTX_ALL, &iid_device_enumerator, (void **)&enumerator);
+	if (FAILED(result))
+		return result;
+	result = enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, (EDataFlow)flow, role ? eCommunications : eConsole, &device);
+	enumerator->lpVtbl->Release(enumerator);
+	if (result == HRESULT_FROM_WIN32(ERROR_NOT_FOUND))
+		return S_OK;
+	if (FAILED(result))
+		return result;
+	result = device->lpVtbl->GetId(device, &id);
+	device->lpVtbl->Release(device);
+	if (SUCCEEDED(result) && id) {
 		const size_t length = ARRAYSIZE(prefix) - 1 + lstrlenW(id) + 1 + lstrlenW(interface_class);
 		WCHAR *path = ALLOC((length + 1) * sizeof *path);
 		if (path) {
@@ -201,10 +209,6 @@ static HRESULT default_device(INT32 flow, INT32 role, const WCHAR *interface_cla
 	}
 	if (id)
 		CoTaskMemFree(id);
-	if (device)
-		device->lpVtbl->Release(device);
-	if (enumerator)
-		enumerator->lpVtbl->Release(enumerator);
 	return result;
 }
 
