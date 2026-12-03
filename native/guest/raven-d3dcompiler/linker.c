@@ -58,3 +58,88 @@ typedef struct {
 	request graph;
 	BOOL from_graph;
 } module_instance;
+
+static const ID3D11ModuleVtbl module_vtbl;
+static const ID3D11ModuleInstanceVtbl instance_vtbl;
+
+static HRESULT STDMETHODCALLTYPE module_query(ID3D11Module *iface, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ID3D11Module) || IsEqualGUID(riid, &IID_IUnknown)) {
+		*out = iface;
+		iface->lpVtbl->AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE module_add_ref(ID3D11Module *iface)
+{
+	return (ULONG)InterlockedIncrement(&((module *)iface)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE module_release(ID3D11Module *iface)
+{
+	const LONG refs = InterlockedDecrement(&((module *)iface)->refs);
+	if (!refs)
+		FREE(iface);
+	return (ULONG)refs;
+}
+
+static module_instance *new_instance(const char *space)
+{
+	module_instance *object = ALLOC(sizeof(module_instance));
+	if (!object)
+		return NULL;
+	object->iface.lpVtbl = (ID3D11ModuleInstanceVtbl *)&instance_vtbl;
+	object->refs = 1;
+	if (!(object->space = copy_text(space))) {
+		FREE(object);
+		return NULL;
+	}
+	return object;
+}
+
+static HRESULT STDMETHODCALLTYPE module_create_instance(ID3D11Module *iface, const char *space, ID3D11ModuleInstance **out)
+{
+	module_instance *object;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(object = new_instance(space)))
+		return E_OUTOFMEMORY;
+	object->library = (module *)iface;
+	iface->lpVtbl->AddRef(iface);
+	*out = &object->iface;
+	return S_OK;
+}
+
+static const ID3D11ModuleVtbl module_vtbl = {module_query, module_add_ref, module_release, module_create_instance};
+
+EXPORT HRESULT WINAPI D3DLoadModule(const void *data, SIZE_T size, ID3D11Module **out)
+{
+	request asked = {0};
+	UINT status, handle;
+	module *object;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!data || size < 32 || size > 0xffffffffu)
+		return E_INVALIDARG;
+	put_word(&asked, MODE_LIBRARY);
+	put_bytes(&asked, data, size);
+	handle = send(&asked, &status, NULL);
+	if (handle)
+		RavenShaderRelease(handle);
+	if (!handle || status != DONE)
+		return E_INVALIDARG;
+	if (!(object = ALLOC(sizeof(module) + size)))
+		return E_OUTOFMEMORY;
+	object->iface.lpVtbl = (ID3D11ModuleVtbl *)&module_vtbl;
+	object->refs = 1;
+	object->size = size;
+	object->data = (BYTE *)(object + 1);
+	memcpy(object->data, data, size);
+	*out = &object->iface;
+	return S_OK;
+}
