@@ -20,6 +20,158 @@ static IAudioClient *activate(IMMDevice *device)
 	return client;
 }
 
+/* A completion handler of ActivateAudioInterfaceAsync: it notes the thread and apartment it is called on and the operation's result. */
+struct handler {
+	IActivateAudioInterfaceCompletionHandler iface;
+	LONG references;
+	HANDLE done;
+	DWORD thread;
+	APTTYPE apartment;
+	HRESULT result;
+	IUnknown *activated;
+};
+
+static BOOL same_iid(REFIID left, REFIID right)
+{
+	const BYTE *a = (const BYTE *)left, *b = (const BYTE *)right;
+	for (int at = 0; at < 16; ++at)
+		if (a[at] != b[at])
+			return FALSE;
+	return TRUE;
+}
+
+static HRESULT WINAPI handler_query(IActivateAudioInterfaceCompletionHandler *iface, REFIID iid, void **out)
+{
+	if (!same_iid(iid, &IID_IUnknown) && !same_iid(iid, &IID_IActivateAudioInterfaceCompletionHandler) &&
+		!same_iid(iid, &IID_IAgileObject)) {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	*out = iface;
+	InterlockedIncrement(&((struct handler *)iface)->references);
+	return S_OK;
+}
+
+static ULONG WINAPI handler_reference(IActivateAudioInterfaceCompletionHandler *iface)
+{
+	return InterlockedIncrement(&((struct handler *)iface)->references);
+}
+
+static ULONG WINAPI handler_release(IActivateAudioInterfaceCompletionHandler *iface)
+{
+	return InterlockedDecrement(&((struct handler *)iface)->references);
+}
+
+static HRESULT WINAPI handler_completed(IActivateAudioInterfaceCompletionHandler *iface, IActivateAudioInterfaceAsyncOperation *operation)
+{
+	struct handler *self = (struct handler *)iface;
+	APTTYPEQUALIFIER qualifier;
+	self->thread = GetCurrentThreadId();
+	if (FAILED(CoGetApartmentType(&self->apartment, &qualifier)))
+		self->apartment = (APTTYPE)-2;
+	if (FAILED(IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &self->result, &self->activated)))
+		self->result = E_UNEXPECTED;
+	SetEvent(self->done);
+	return S_OK;
+}
+
+static IActivateAudioInterfaceCompletionHandlerVtbl handler_table = {handler_query, handler_reference, handler_release, handler_completed};
+
+typedef HRESULT (WINAPI *activate_async)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
+	IActivateAudioInterfaceAsyncOperation **);
+
+/* Activates IAudioClient on the device the path names; 0 when the handler heard the result expected from a worker of the MTA. */
+static int activate_through(activate_async activate, const WCHAR *path, HRESULT expected, BOOL capture)
+{
+	struct handler handler = {{&handler_table}, 1, CreateEventW(NULL, TRUE, FALSE, NULL), 0, APTTYPE_CURRENT, S_OK, NULL};
+	IActivateAudioInterfaceAsyncOperation *operation = NULL;
+	if (FAILED(activate(path, &IID_IAudioClient, NULL, &handler.iface, &operation)) || !operation)
+		return 1;
+	if (WaitForSingleObject(handler.done, 10000) != WAIT_OBJECT_0 || handler.thread == GetCurrentThreadId() || handler.apartment != APTTYPE_MTA)
+		return 2;
+	if (handler.result != expected || (SUCCEEDED(expected) != !!handler.activated))
+		return 3;
+	IAudioClient *client = NULL;
+	if (handler.activated && FAILED(IUnknown_QueryInterface(handler.activated, &IID_IAudioClient, (void **)&client)))
+		return 4;
+	int failure = 0;
+	if (capture) {
+		IAudioCaptureClient *input = NULL;
+		if (IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, &stereo, NULL) != S_OK ||
+			IAudioClient_GetService(client, &IID_IAudioCaptureClient, (void **)&input) != S_OK || !input)
+			failure = 6;
+		if (input)
+			IAudioCaptureClient_Release(input);
+	}
+	if (client)
+		IAudioClient_Release(client);
+	if (handler.activated)
+		IUnknown_Release(handler.activated);
+	IActivateAudioInterfaceAsyncOperation_Release(operation);
+	/* Windows lets the handler go once it has been called and the operation is released. */
+	for (int wait = 0; wait < 100 && handler.references != 1; ++wait)
+		Sleep(10);
+	CloseHandle(handler.done);
+	return handler.references == 1 ? failure : 5;
+}
+
+static const WCHAR render_class[] = L"{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+static const WCHAR capture_class[] = L"{2eef81be-33fa-4800-9670-1cd474972c3f}";
+
+/* Each endpoint can be activated by its default interface class, its endpoint ID, or the device interface MediaDevice returns. */
+static int activate_endpoint(activate_async activate, IMMDevice *device, BOOL capture)
+{
+	const WCHAR *interface_class = capture ? capture_class : render_class;
+	if (activate_through(activate, interface_class, S_OK, capture))
+		return 1;
+	LPWSTR id = NULL;
+	WCHAR path[160];
+	lstrcpyW(path, L"\\\\?\\SWD#MMDEVAPI#");
+	if (FAILED(IMMDevice_GetId(device, &id)) || !id)
+		return 2;
+	if (activate_through(activate, id, S_OK, capture))
+		return 3;
+	if (lstrlenW(path) + lstrlenW(id) + 1 + lstrlenW(interface_class) >= (int)ARRAYSIZE(path))
+		return 4;
+	lstrcatW(path, id);
+	CoTaskMemFree(id);
+	lstrcatW(path, L"#");
+	WCHAR *suffix = path + lstrlenW(path);
+	lstrcpyW(suffix, interface_class);
+	if (activate_through(activate, path, S_OK, capture))
+		return 5;
+	lstrcpyW(suffix, capture ? render_class : capture_class);
+	if (activate_through(activate, path, HRESULT_FROM_WIN32(ERROR_NOT_FOUND), FALSE))
+		return 6;
+	return 0;
+}
+
+/* ActivateAudioInterfaceAsync, by name and ordinal 17. The microphone's IAudioClient exposes IAudioCaptureClient. */
+static int activation(IMMDeviceEnumerator *enumerator, IMMDevice *speaker)
+{
+	HMODULE library = GetModuleHandleW(L"mmdevapi.dll");
+	activate_async activate = library ? (activate_async)(void *)GetProcAddress(library, "ActivateAudioInterfaceAsync") : NULL;
+	IActivateAudioInterfaceAsyncOperation *operation = (void *)1;
+	struct handler handler = {{&handler_table}, 1, NULL, 0, APTTYPE_CURRENT, S_OK, NULL};
+	if (!activate || (activate_async)(void *)GetProcAddress(library, (LPCSTR)17) != activate)
+		return 90;
+	IMMDevice *microphone = NULL;
+	if (IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eCapture, eConsole, &microphone) != S_OK || !microphone)
+		return 93;
+	const int output_failure = activate_endpoint(activate, speaker, FALSE);
+	if (output_failure)
+		return 100 + output_failure;
+	const int input_failure = activate_endpoint(activate, microphone, TRUE);
+	IMMDevice_Release(microphone);
+	if (input_failure)
+		return 110 + input_failure;
+	if (activate(L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", &IID_IAudioClient, NULL, &handler.iface, NULL) != E_POINTER)
+		return 94;
+	if (activate(L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", &IID_IAudioClient, NULL, NULL, &operation) != E_INVALIDARG || operation)
+		return 95;
+	return 0;
+}
+
 int raven_entry(void)
 {
 	IMMDeviceEnumerator *enumerator = NULL;
@@ -147,5 +299,5 @@ int raven_entry(void)
 	IAudioClient_Stop(playing);
 	IAudioRenderClient_Release(writer);
 	IAudioClient_Release(playing);
-	return 0;
+	return activation(enumerator, device);
 }

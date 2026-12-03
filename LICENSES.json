@@ -172,6 +172,8 @@
         "native/guest/raven-media/avrt.c",
         "native/guest/raven-media/mfplat.c",
         "native/guest/raven-media/mmdevapi.c",
+        "native/guest/raven-media/mmdevapi32.def",
+        "native/guest/raven-media/mmdevapi64.def",
         "native/guest/raven-media/msacm32.c",
         "native/guest/raven-media/resampledmo.c",
         "native/guest/raven-mscoree/mscoree.c",

@@ -10,7 +10,14 @@
  * mode and none is converted here. A stream hands each buffer the program releases to the wave output at once, paused until the program starts the
  * stream; the padding is what was released and not played yet, and the clock stands where the wave output says the speaker is. The
  * volumes of the session, the stream and the endpoint scale the samples as they are handed over.
- * Exclusive mode is refused, as on a device whose owner does not allow it, and notifications are accepted but never raised. */
+ * Exclusive mode is refused, as on a device whose owner does not allow it, and notifications are accepted but never raised.
+ *
+ * ActivateAudioInterfaceAsync, the way apps of the Windows Runtime reach these interfaces, activates an interface of the device a path
+ * names: either endpoint by its identifier or by its device interface (\\?\SWD#MMDEVAPI#<identifier>#<interface class>, as
+ * MediaDevice gives it), or the default device of either flow by the GUID of its device interface class
+ * (DEVINTERFACE_AUDIO_RENDER, DEVINTERFACE_AUDIO_CAPTURE), as StringFromIID writes it. As its documentation says, the completion handler
+ * is called from a worker thread of the multithreaded apartment once the result is known, and the operation gives that result: the
+ * interface, or why there is none (E_NOT_FOUND for a device that does not exist). The handler is held until it has been called. */
 #define INITGUID
 #define CINTERFACE
 #define COBJMACROS
@@ -1700,6 +1707,143 @@ __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID ii
 	if (!same(clsid, &CLSID_RavenMMDeviceEnumerator))
 		return CLASS_E_CLASSNOTAVAILABLE;
 	return factory_query(&factory, iid, out);
+}
+
+/* ---- ActivateAudioInterfaceAsync. ---- */
+
+/* DEVINTERFACE_AUDIO_RENDER and DEVINTERFACE_AUDIO_CAPTURE. */
+static const WCHAR default_render[] = L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}";
+static const WCHAR default_capture[] = L"{2EEF81BE-33FA-4800-9670-1CD474972C3F}";
+
+struct activation {
+	IActivateAudioInterfaceAsyncOperation operation;
+	LONG references;
+	IActivateAudioInterfaceCompletionHandler *handler;
+	HRESULT result;
+	IUnknown *activated;
+};
+
+static HRESULT WINAPI activation_query(IActivateAudioInterfaceAsyncOperation *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IActivateAudioInterfaceAsyncOperation) && !same(iid, &IID_IAgileObject))
+		return E_NOINTERFACE;
+	*out = iface;
+	IActivateAudioInterfaceAsyncOperation_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI activation_reference(IActivateAudioInterfaceAsyncOperation *iface)
+{
+	return InterlockedIncrement(&OWNER(struct activation, operation, iface)->references);
+}
+
+static ULONG WINAPI activation_release(IActivateAudioInterfaceAsyncOperation *iface)
+{
+	struct activation *self = OWNER(struct activation, operation, iface);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		if (self->handler)
+			IActivateAudioInterfaceCompletionHandler_Release(self->handler);
+		if (self->activated)
+			IUnknown_Release(self->activated);
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI activation_result(IActivateAudioInterfaceAsyncOperation *iface, HRESULT *result, IUnknown **activated)
+{
+	struct activation *self = OWNER(struct activation, operation, iface);
+	if (!result || !activated)
+		return E_POINTER;
+	*result = self->result;
+	if ((*activated = self->activated))
+		IUnknown_AddRef(self->activated);
+	return S_OK;
+}
+
+static IActivateAudioInterfaceAsyncOperationVtbl activation_table = {activation_query, activation_reference, activation_release,
+	activation_result};
+
+/* The worker: the handler is called in the multithreaded apartment, then let go. */
+static DWORD WINAPI complete_activation(void *parameter)
+{
+	struct activation *self = parameter;
+	const HRESULT apartment = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	IActivateAudioInterfaceCompletionHandler_ActivateCompleted(self->handler, &self->operation);
+	IActivateAudioInterfaceCompletionHandler_Release(self->handler);
+	self->handler = NULL;
+	if (SUCCEEDED(apartment))
+		CoUninitialize();
+	IActivateAudioInterfaceAsyncOperation_Release(&self->operation);
+	return 0;
+}
+
+static BOOL same_text(const WCHAR *left, const WCHAR *right)
+{
+	for (;; ++left, ++right) {
+		WCHAR a = *left >= L'a' && *left <= L'z' ? *left - 32 : *left, b = *right >= L'a' && *right <= L'z' ? *right - 32 : *right;
+		if (a != b)
+			return FALSE;
+		if (!a)
+			return TRUE;
+	}
+}
+
+static BOOL names_endpoint(const WCHAR *path, const struct device *device, const WCHAR *interface_class)
+{
+	if (same_text(path, device->id) || same_text(path, interface_class))
+		return TRUE;
+
+	static const WCHAR prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
+	WCHAR expected[160];
+	if (ARRAYSIZE(prefix) + lstrlenW(device->id) + 1 + lstrlenW(interface_class) > ARRAYSIZE(expected))
+		return FALSE;
+	lstrcpyW(expected, prefix);
+	lstrcatW(expected, device->id);
+	lstrcatW(expected, L"#");
+	lstrcatW(expected, interface_class);
+	return same_text(path, expected);
+}
+
+__declspec(dllexport) HRESULT WINAPI ActivateAudioInterfaceAsync(LPCWSTR path, REFIID iid, PROPVARIANT *parameters,
+	IActivateAudioInterfaceCompletionHandler *handler, IActivateAudioInterfaceAsyncOperation **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!path || !iid || !handler)
+		return E_INVALIDARG;
+	struct activation *self = ALLOC(sizeof(*self));
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->operation.lpVtbl = &activation_table;
+	self->references = 2;
+	InterlockedIncrement(&objects);
+	self->handler = handler;
+	IActivateAudioInterfaceCompletionHandler_AddRef(handler);
+	struct device *device = NULL;
+	if (names_endpoint(path, &speakers, default_render))
+		device = &speakers;
+	else if (names_endpoint(path, &microphone, default_capture))
+		device = &microphone;
+	self->result = device ? IMMDevice_Activate(&device->device, iid, CLSCTX_ALL, parameters, (void **)&self->activated) : E_NOT_FOUND;
+	if (FAILED(self->result) && self->activated) {
+		IUnknown_Release(self->activated);
+		self->activated = NULL;
+	}
+	if (!QueueUserWorkItem(complete_activation, self, WT_EXECUTEDEFAULT)) {
+		const HRESULT result = HRESULT_FROM_WIN32(GetLastError());
+		self->references = 1;
+		IActivateAudioInterfaceAsyncOperation_Release(&self->operation);
+		return result;
+	}
+	*out = &self->operation;
+	return S_OK;
 }
 
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
