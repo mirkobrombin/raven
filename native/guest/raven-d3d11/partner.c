@@ -18,7 +18,8 @@ struct partner_table {
 	HRESULT (STDMETHODCALLTYPE *submit)(partner *);
 	/* Two methods DirectComposition has not been seen to call. */
 	HRESULT (STDMETHODCALLTYPE *unseen[2])(partner *);
-	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, const RECT *);
+	/* The area comes by value. */
+	void (STDMETHODCALLTYPE *before_drawing)(partner *, ID3D11Resource *, RECT);
 	void (STDMETHODCALLTYPE *after_drawing)(partner *, ID3D11Resource *);
 	void (STDMETHODCALLTYPE *made)(partner *, ID3D11Resource *);
 };
@@ -75,7 +76,7 @@ static HRESULT STDMETHODCALLTYPE partner_unseen(partner *self)
 	return E_NOTIMPL;
 }
 
-static void STDMETHODCALLTYPE partner_before_drawing(partner *self, ID3D11Resource *resource, const RECT *area)
+static void STDMETHODCALLTYPE partner_before_drawing(partner *self, ID3D11Resource *resource, RECT area)
 {
 	partner_submit(self);
 }
