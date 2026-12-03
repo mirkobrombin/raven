@@ -22,7 +22,7 @@ std::optional<std::filesystem::path> graphics_component(std::string_view name, b
 		file = "raven-d3d11.dll";
 	else if (name == "dxgi.dll")
 		file = "raven-dxgi.dll";
-	else if (is_64 && name == "uianimation.dll")
+	else if (name == "uianimation.dll")
 		file = "raven-uianimation.dll";
 	else
 		return std::nullopt;

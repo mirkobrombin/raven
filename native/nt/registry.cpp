@@ -392,7 +392,7 @@ void NativeRegistry::register_event_logs()
 }
 
 // The Windows Animation classes of UIAnimation.dll (the manager, the transition library, the transition factory and the timer), which the runtime's own component
-// serves to 64-bit programs.
+// serves to programs of both widths.
 void NativeRegistry::register_animation_classes()
 {
 	static constexpr const char16_t *classes[] = {u"{4C1FC63A-695C-47E8-A339-1A194BE3D0B8}", u"{1D6322AD-AA85-4EF5-A828-86D71067D145}",

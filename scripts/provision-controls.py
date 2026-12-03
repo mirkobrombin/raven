@@ -30,7 +30,6 @@ def main():
     if x86:
         # The 32-bit C runtime component is built by the main build; the others are described here.
         wanted.discard("crt")
-        wanted.discard("uianimation")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     # The tools' temporary files go to a directory of their own, removed on exit, so none of them stays in the output.
@@ -270,8 +269,8 @@ def main():
         run([triple + "-gcc", "-c", *animation_flags, "-I" + str(animation_support), animation_support / "uianimation.c", "-o", animation_objects[0]])
         run([triple + "-gcc", "-c", *animation_flags, repo / "native/guest/raven-dwrite/crt.c", "-o", animation_objects[1]])
         (output / "raven-uianimation.def").write_text("NAME raven-uianimation.dll\nEXPORTS\nDllCanUnloadNow PRIVATE\nDllGetClassObject PRIVATE\n")
-        run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,0x1f9000000,--no-insert-timestamp", *link_extra,
-             "-o", output / "raven-uianimation.dll", *animation_objects, output / "raven-uianimation.def", "-L" + str(output), "-lravenhost",
+        run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,{0x1f900000 if x86 else 0x1f9000000:#x},--no-insert-timestamp",
+             *link_extra, "-o", output / "raven-uianimation.dll", *animation_objects, output / "raven-uianimation.def", "-L" + str(output), "-lravenhost",
              "-luuid", "-lkernel32", "-lgcc"])
     if "crt" in wanted:
         # The C runtime component: the Universal CRT entry points programs import from ucrtbase.dll.

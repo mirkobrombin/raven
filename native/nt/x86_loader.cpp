@@ -91,10 +91,10 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 				return read_all(component);
 			}
 		}
+		// Direct2D, DirectWrite and Windows Animation are named by the system directory's path, as on Windows, whatever file serves them.
 		if (const auto component = graphics_component(name, false)) {
 			identity = name;
-			file = *component;
-			return read_all(file);
+			return read_all(*component);
 		}
 		if (const auto configured = configured_d3d_library(name, false)) {
 			identity = name;
