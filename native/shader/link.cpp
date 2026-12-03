@@ -527,6 +527,92 @@ void reflect(const std::vector<Placement> &places, Program &program)
 		}
 }
 
+std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &places, Program &program,
+	const std::vector<SignatureElement> &inputs, const std::vector<SignatureElement> &outputs, bool pixel, uint32_t major, uint32_t minor)
+{
+	reflect(places, program);
+	std::vector<uint32_t> tokens{(pixel ? 0u : 1u) << 16 | major << 4 | minor, 0};
+	uint32_t declarations = 0;
+	auto declare = [&](std::initializer_list<uint32_t> declaration) {
+		tokens.insert(tokens.end(), declaration);
+		++declarations;
+	};
+	// Refactoring allowed, as the compiler marks the programs it writes.
+	declare({opcode(dcl_global_flags, 1, 1)});
+	if (!program.constants.empty()) {
+		declare({customdata | immediate_constant_buffer_class << 11, uint32_t(program.constants.size() + 2)});
+		tokens.insert(tokens.end(), program.constants.begin(), program.constants.end());
+	}
+	for (const auto *declared : {&program.buffers, &program.samplers, &program.resources})
+		for (const auto &[slot, declaration] : *declared) {
+			tokens.insert(tokens.end(), declaration.begin(), declaration.end());
+			++declarations;
+		}
+	size_t element = 0;
+	for (const auto &parameter : graph.inputs)
+		for (uint32_t r = 0; r < parameter.rows; ++r, ++element) {
+			const auto &input = inputs[element];
+			const uint32_t operand = mask_operand(sm4::input, input.mask), name = input.system_value;
+			if (pixel && !name) {
+				const uint32_t interpolation = parameter.interpolation ? parameter.interpolation : input.component_type == 3 ? 2 : 1;
+				declare({opcode(dcl_input_ps, 3, interpolation), operand, input.reg});
+			} else if (pixel && name >= 1 && name <= 5) {
+				const uint32_t interpolation = name == 1 && parameter.interpolation <= 2 ? 4 : parameter.interpolation ? parameter.interpolation : 2;
+				declare({opcode(dcl_input_ps_siv, 4, interpolation), operand, input.reg, name});
+			} else if (pixel && (name == 7 || name == 9 || name == 10))
+				declare({opcode(dcl_input_ps_sgv, 4), operand, input.reg, name});
+			else if (!pixel && !name)
+				declare({opcode(dcl_input, 3), operand, input.reg});
+			else if (!pixel && (name == 6 || name == 8))
+				declare({opcode(dcl_input_sgv, 4), operand, input.reg, name});
+			else
+				throw Failure{"the input " + parameter.semantic + " cannot be read by this stage"};
+		}
+	for (const auto &output : outputs) {
+		const uint32_t name = output.system_value;
+		if (pixel && name == 65)
+			declare({opcode(dcl_output, 2), 1u | uint32_t(sm4::output_depth) << 12});
+		else if (pixel || !name)
+			declare({opcode(dcl_output, 3), mask_operand(sm4::output, output.mask), output.reg});
+		else if (name >= 1 && name <= 5)
+			declare({opcode(dcl_output_siv, 4), mask_operand(sm4::output, output.mask), output.reg, name});
+		else
+			throw Failure{"the output " + output.semantic + " cannot be written by this stage"};
+	}
+	if (program.temps)
+		declare({opcode(dcl_temps, 2), program.temps});
+	for (const auto &declaration : program.indexable_declarations) {
+		tokens.insert(tokens.end(), declaration.begin(), declaration.end());
+		++declarations;
+	}
+	tokens.insert(tokens.end(), program.body.begin(), program.body.end());
+	tokens.push_back(opcode(opcode_ret, 1));
+	tokens[1] = uint32_t(tokens.size());
+
+	Generated generated;
+	generated.stage = pixel ? Stage::pixel : Stage::vertex;
+	generated.major = major;
+	generated.minor = minor;
+	generated.bindings = program.bindings;
+	generated.buffers = program.reflected;
+	std::vector<uint8_t> code(tokens.size() * 4);
+	std::memcpy(code.data(), tokens.data(), code.size());
+	Writer statistics;
+	std::vector<uint32_t> counts(major >= 5 ? 37 : 29);
+	counts[0] = program.instructions + 1;
+	counts[1] = program.temps;
+	counts[3] = declarations;
+	for (const auto count : counts)
+		statistics.u32(count);
+	std::vector<Chunk> chunks;
+	chunks.push_back({{'R', 'D', 'E', 'F'}, resource_definitions(generated, 0)});
+	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(inputs, false)});
+	chunks.push_back({{'O', 'S', 'G', 'N'}, signature(outputs, false)});
+	chunks.push_back({major >= 5 ? std::array<char, 4>{'S', 'H', 'E', 'X'} : std::array<char, 4>{'S', 'H', 'D', 'R'}, std::move(code)});
+	chunks.push_back({{'S', 'T', 'A', 'T'}, statistics.take()});
+	return container(chunks);
+}
+
 }
 
 }
