@@ -337,8 +337,12 @@ int raven_entry(void)
 	ID2D1DeviceContext_GetGlyphRunWorldBounds((ID2D1DeviceContext *)context5, origin, &run, DWRITE_MEASURING_MODE_NATURAL, &back_ink);
 	// The ink is as wide read either way, within the rounding of edges measured from different pens.
 	const float width_change = (back_ink.right - back_ink.left) - (ink.right - ink.left);
-	if (wide.left != ink.left * 2.0f || wide.bottom != ink.bottom * 2.0f || back_ink.right > 10.0f || width_change > 1e-4f || width_change < -1e-4f)
+	if (wide.left != ink.left * 2.0f || wide.bottom != ink.bottom * 2.0f)
 		return 41;
+	if (back_ink.right > 10.0f)
+		return 42;
+	if (width_change > 1e-4f || width_change < -1e-4f)
+		return 43;
 	IDWriteFontFace_Release(face);
 	IDWriteFont_Release(font);
 	IDWriteFontFamily_Release(family);
