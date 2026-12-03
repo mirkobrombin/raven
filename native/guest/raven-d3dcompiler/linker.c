@@ -338,3 +338,74 @@ static ULONG STDMETHODCALLTYPE graph_release(ID3D11FunctionLinkingGraph *iface)
 	}
 	return (ULONG)refs;
 }
+
+static HRESULT STDMETHODCALLTYPE graph_create_instance(ID3D11FunctionLinkingGraph *iface, ID3D11ModuleInstance **out, ID3DBlob **errors)
+{
+	graph *object = (graph *)iface;
+	module_instance *made;
+	if (errors)
+		*errors = NULL;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!object->has_inputs || !object->has_outputs)
+		return fail(object, E_FAIL, "error: the graph needs both its input and its output signature\n");
+	if (!(made = new_instance("")))
+		return E_OUTOFMEMORY;
+	made->from_graph = TRUE;
+	put_list(&made->graph, &object->inputs);
+	put_list(&made->graph, &object->outputs);
+	put_list(&made->graph, &object->calls);
+	put_list(&made->graph, &object->passes);
+	if (made->graph.failed) {
+		made->iface.lpVtbl->Release(&made->iface);
+		return E_OUTOFMEMORY;
+	}
+	*out = &made->iface;
+	return S_OK;
+}
+
+static HRESULT set_signature(graph *object, list *items, BOOL *set, INT index, const D3D11_PARAMETER_DESC *parameters, UINT count,
+	ID3D11LinkingNode **out)
+{
+	UINT at;
+	if (!out || (count && !parameters))
+		return E_INVALIDARG;
+	*out = NULL;
+	if (*set)
+		return fail(object, E_FAIL, "error: a graph's signature is set once\n");
+	for (at = 0; at < count; ++at) {
+		const D3D11_PARAMETER_DESC *parameter = &parameters[at];
+		put_text(&items->bytes, parameter->Name);
+		put_text(&items->bytes, parameter->SemanticName);
+		put_word(&items->bytes, parameter->Type);
+		put_word(&items->bytes, parameter->Class);
+		put_word(&items->bytes, parameter->Rows);
+		put_word(&items->bytes, parameter->Columns);
+		put_word(&items->bytes, parameter->InterpolationMode);
+		put_word(&items->bytes, parameter->Flags);
+		put_word(&items->bytes, parameter->FirstInRegister);
+		put_word(&items->bytes, parameter->FirstInComponent);
+		put_word(&items->bytes, parameter->FirstOutRegister);
+		put_word(&items->bytes, parameter->FirstOutComponent);
+	}
+	if (items->bytes.failed)
+		return E_OUTOFMEMORY;
+	items->count = count;
+	*set = TRUE;
+	return new_node(object, index, out);
+}
+
+static HRESULT STDMETHODCALLTYPE graph_set_inputs(ID3D11FunctionLinkingGraph *iface, const D3D11_PARAMETER_DESC *parameters, UINT count,
+	ID3D11LinkingNode **out)
+{
+	graph *object = (graph *)iface;
+	return set_signature(object, &object->inputs, &object->has_inputs, 0, parameters, count, out);
+}
+
+static HRESULT STDMETHODCALLTYPE graph_set_outputs(ID3D11FunctionLinkingGraph *iface, const D3D11_PARAMETER_DESC *parameters, UINT count,
+	ID3D11LinkingNode **out)
+{
+	graph *object = (graph *)iface;
+	return set_signature(object, &object->outputs, &object->has_outputs, 1, parameters, count, out);
+}
