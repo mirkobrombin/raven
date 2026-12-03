@@ -6,7 +6,7 @@
    the device. The composition interface's eleventh method clips what the context draws to a rectangle in pixels, whatever the
    transform, until it is given none. Its eighth method sets the context's target, and its sixteenth takes a batch of the compositor's own
    Direct3D drawing, an object whose fourth method renders it, which runs in its place among what the context draws. The device's private
-   interface trims its caches through its sixth method within a time and a size, saying whether it got under them. The compositor draws
+   interface trims its caches through its sixth method within a time and a 64-bit size, saying whether it got under them. The compositor draws
    through a surface made for a subresource of a texture, which leads to the texture only through GetResource. Returns 0, or the number
    of the check that failed. */
 #define INITGUID
@@ -23,7 +23,7 @@ DEFINE_GUID(factory_private_iid, 0x6f72c0a2, 0x6db7, 0x46e9, 0x9b, 0x62, 0xb5, 0
 typedef HRESULT (STDMETHODCALLTYPE *private_create_device)(IUnknown *, UINT, IDXGIDevice *, IUnknown **);
 typedef HRESULT (STDMETHODCALLTYPE *get_dxgi_device)(IUnknown *, IDXGIDevice **);
 typedef HRESULT (STDMETHODCALLTYPE *clear_protected)(IUnknown *);
-typedef HRESULT (STDMETHODCALLTYPE *trim_caches)(IUnknown *, UINT, UINT, BOOL *);
+typedef HRESULT (STDMETHODCALLTYPE *trim_caches)(IUnknown *, UINT, UINT64, BOOL *);
 
 typedef struct composition composition;
 typedef struct {
@@ -215,8 +215,17 @@ int raven_entry(void)
 	if (FAILED(IUnknown_QueryInterface(protection, &IID_ID2D1Device2, (void **)&back)) || back != device)
 		return 13;
 	IUnknown_Release(back);
+	/* A 32-bit caller pushes the size as two words, and the method pops all of them. */
 	BOOL trimmed = 7;
-	if (((trim_caches)(*(void ***)protection)[5])(protection, 2000, 0x280000, &trimmed) != S_OK || trimmed != TRUE)
+	ULONG_PTR before = 0, after = 0;
+#ifndef _WIN64
+	__asm__ volatile("movl %%esp, %0" : "=r"(before));
+#endif
+	HRESULT trim = ((trim_caches)(*(void ***)protection)[5])(protection, 2000, 0x280000, &trimmed);
+#ifndef _WIN64
+	__asm__ volatile("movl %%esp, %0" : "=r"(after));
+#endif
+	if (trim != S_OK || trimmed != TRUE || before != after)
 		return 18;
 	IUnknown_Release(protection);
 
