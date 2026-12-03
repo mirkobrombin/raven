@@ -245,6 +245,7 @@
         "native/guest/raven-rtl/memory.c",
         "native/guest/raven-rtl/ntdll-runtime.def",
         "native/guest/raven-rtl/raven-rtl.def",
+        "native/guest/raven-rtl/raven-tables32.def",
         "native/guest/raven-rtl/raven_rtl.h",
         "native/guest/raven-rtl/tables.c",
         "native/guest/raven-rtl/splay.c",

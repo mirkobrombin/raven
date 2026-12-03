@@ -30,6 +30,7 @@ void *memmove(void *target, const void *source, size_t size)
 	return target;
 }
 
+#ifdef __x86_64__
 /* ntdll's stack probe: rax holds the size a function is about to take from its stack, and every page of it below the caller's frame is
  * touched in order, so a guard page is met before the one past it. Every register but r10 and r11 is kept, rax included, as the caller
  * subtracts it from rsp next. */
@@ -50,3 +51,4 @@ __asm__(".globl __chkstk\n"
 	"\tpopq %rax\n"
 	"\tpopq %rcx\n"
 	"\tret\n");
+#endif

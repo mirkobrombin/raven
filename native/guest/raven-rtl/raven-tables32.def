@@ -1,0 +1,23 @@
+LIBRARY raven-tables.dll
+EXPORTS
+ RtlInitializeGenericTableAvl@20
+ RtlInsertElementGenericTableAvl@16
+ RtlInsertElementGenericTableFullAvl@24
+ RtlIsGenericTableEmptyAvl@4
+ RtlNumberGenericTableElementsAvl@4
+ RtlLookupElementGenericTableAvl@8
+ RtlLookupElementGenericTableFullAvl@16
+ RtlEnumerateGenericTableAvl@8
+ RtlEnumerateGenericTableWithoutSplayingAvl@8
+ RtlLookupFirstMatchingElementGenericTableAvl@12
+ RtlGetElementGenericTableAvl@8
+ RtlDeleteElementGenericTableAvl@8
+ RtlInitializeGenericTable@20
+ RtlInsertElementGenericTable@16
+ RtlLookupElementGenericTable@8
+ RtlDeleteElementGenericTable@8
+ RtlEnumerateGenericTable@8
+ RtlEnumerateGenericTableWithoutSplaying@8
+ RtlGetElementGenericTable@8
+ RtlNumberGenericTableElements@4
+ RtlIsGenericTableEmpty@4
