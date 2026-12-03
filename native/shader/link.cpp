@@ -172,4 +172,51 @@ std::optional<std::vector<Function>> read_library(std::span<const uint8_t> blob)
 	}
 }
 
+namespace {
+
+enum : uint32_t {
+	customdata = 53, opcode_mov = 54, opcode_ret = 62, opcode_retc = 63, dcl_resource = 88, dcl_constant_buffer = 89, dcl_sampler = 90,
+	dcl_input = 95, dcl_input_sgv = 96, dcl_input_ps = 98, dcl_input_ps_sgv = 99, dcl_input_ps_siv = 100, dcl_output = 101,
+	dcl_output_siv = 103, dcl_temps = 104, dcl_indexable_temp = 105, dcl_global_flags = 106, immediate_constant_buffer_class = 3
+};
+
+bool is_declaration(uint32_t op)
+{
+	return (op >= 88 && op <= 106) || (op >= 113 && op <= 120) || (op >= 143 && op <= 162) || op == 206;
+}
+
+// Where the registers of one called function go in the program: its temps, indexable temps and immediate constants after those of
+// the functions before it, and its parameter registers in temps of their own.
+struct Placement {
+	const Function *function = nullptr;
+	const Instance *instance = nullptr;
+	uint32_t temps = 0, indexables = 0, constants = 0;
+	std::vector<uint32_t> inputs, outputs;
+};
+
+// What the program gathers from the functions it calls.
+struct Program {
+	std::vector<uint32_t> body;
+	uint32_t instructions = 0, temps = 0, indexables = 0;
+	std::map<uint32_t, std::vector<uint32_t>> buffers, samplers, resources;
+	std::vector<std::vector<uint32_t>> indexable_declarations;
+	std::vector<uint32_t> constants;
+	std::vector<ReflectedBinding> bindings;
+	std::vector<ReflectedBuffer> reflected;
+};
+
+uint32_t bound(const std::vector<Binding> &bindings, uint32_t slot, const std::string &what, const Function &function,
+	uint32_t *offset = nullptr)
+{
+	for (const auto &binding : bindings)
+		if (slot >= binding.source && slot - binding.source < binding.count) {
+			if (offset)
+				*offset = binding.offset / 16;
+			return binding.destination + (slot - binding.source);
+		}
+	throw Failure{what + " " + std::to_string(slot) + " of " + function.name + " is not bound"};
+}
+
+}
+
 }
