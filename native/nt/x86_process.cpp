@@ -999,6 +999,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 #endif
 	windows.set_presentation(std::move(presentation));
 	desktop.set_updated([&](uint64_t window,const DesktopRect *area) { windows.drawing(window,area); });
+	// USER and GDI are served under the desktop lock, as on x64: the scheduler looks at waits on the desktop under it (NativeWindows::
+	// desktop_condition).
+	const auto desktop_dispatch = [&](std::string_view api) {
+		const DesktopScope desktop_scope;
+		return desktop.dispatch(api) || windows.dispatch(api);
+	};
 	// CoGetMalloc hands out one allocator object, whose methods are the task allocator's handlers.
 	uint64_t malloc_object = 0;
 	const auto malloc_dispatch = [&](std::string_view api) {
@@ -1437,7 +1443,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 #endif
 				 !object_api.dispatch(api) && !module_api.dispatch(api) && !resources.dispatch(api) &&
 				!memory.dispatch(api) && !kernel_string_api(process, environment, entry, *launch, api) &&
-				!shared_api.dispatch(process, environment, api, true) && !desktop.dispatch(api) && !windows.dispatch(api) && !profile.dispatch(api) &&
+				!shared_api.dispatch(process, environment, api, true) && !desktop_dispatch(api) && !profile.dispatch(api) &&
 				!crt.dispatch(api) && !unsupported_library(process, environment, api)) {
 				std::cerr << "raven: unimplemented native x86 API " << api << '\n';
 				if (api.starts_with("InitCommonControls") || api.starts_with("ImageList_"))
