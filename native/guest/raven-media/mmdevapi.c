@@ -35,6 +35,7 @@
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <stddef.h>
+#include "endpoint_path.h"
 
 #define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
 #define FREE(block) HeapFree(GetProcessHeap(), 0, (block))
@@ -1550,6 +1551,9 @@ static struct device speakers = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpoint
 static struct device microphone = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
 	{(IPropertyStoreVtbl *)&store_table}, eCapture, capture_id, L"Microphone (Raven Audio)", L"Microphone", Microphone};
 
+/* The default physical endpoint for a data flow. All roles currently use the same endpoint. */
+static struct device *default_endpoint(EDataFlow flow) { return flow == eCapture ? &microphone : &speakers; }
+
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out)
 {
 	struct device *self = OWNER(struct device, device, iface);
@@ -1647,7 +1651,7 @@ static HRESULT WINAPI enumerator_default(IMMDeviceEnumerator *iface, EDataFlow f
 	*out = NULL;
 	if ((flow != eRender && flow != eCapture) || (unsigned)role > eCommunications)
 		return E_INVALIDARG;
-	*out = flow == eCapture ? &microphone.device : &speakers.device;
+	*out = &default_endpoint(flow)->device;
 	return S_OK;
 }
 
@@ -1715,9 +1719,6 @@ __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID ii
 
 /* ---- ActivateAudioInterfaceAsync. ---- */
 
-/* DEVINTERFACE_AUDIO_RENDER and DEVINTERFACE_AUDIO_CAPTURE. */
-static const WCHAR default_render[] = L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}";
-static const WCHAR default_capture[] = L"{2EEF81BE-33FA-4800-9670-1CD474972C3F}";
 static const CLSID free_marshaler_class = {0x0000033a, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 
 struct activation {
@@ -1784,9 +1785,14 @@ static DWORD WINAPI complete_activation(void *parameter)
 {
 	struct activation *self = parameter;
 	const HRESULT apartment = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-	/* None of the interfaces we activate accepts extra parameters. Do not borrow the caller's PROPVARIANT. */
-	self->result = !self->device ? E_NOT_FOUND : self->has_parameters ? E_INVALIDARG :
-		IMMDevice_Activate(&self->device->device, &self->iid, CLSCTX_ALL, NULL, (void **)&self->activated);
+	/* If the worker cannot enter the MTA, complete with that failure without opening an endpoint. The handler is agile,
+	 * so it can still receive the failure on this thread. */
+	self->result = apartment;
+	if (SUCCEEDED(apartment)) {
+		/* None of the interfaces we activate accepts extra parameters. Do not borrow the caller's PROPVARIANT. */
+		self->result = !self->device ? E_NOT_FOUND : self->has_parameters ? E_INVALIDARG :
+			IMMDevice_Activate(&self->device->device, &self->iid, CLSCTX_ALL, NULL, (void **)&self->activated);
+	}
 	if (FAILED(self->result) && self->activated) {
 		IUnknown_Release(self->activated);
 		self->activated = NULL;
@@ -1817,31 +1823,19 @@ static BOOL agile_handler(IActivateAudioInterfaceCompletionHandler *handler)
 	return SUCCEEDED(result) && same(&clsid, &free_marshaler_class);
 }
 
-static BOOL same_text(const WCHAR *left, const WCHAR *right)
+static struct device *resolve_activation_path(const WCHAR *path)
 {
-	for (;; ++left, ++right) {
-		WCHAR a = *left >= L'a' && *left <= L'z' ? *left - 32 : *left, b = *right >= L'a' && *right <= L'z' ? *right - 32 : *right;
-		if (a != b)
-			return FALSE;
-		if (!a)
-			return TRUE;
+	if (CompareStringOrdinal(path, -1, audio_render_class, -1, TRUE) == CSTR_EQUAL)
+		return default_endpoint(eRender);
+	if (CompareStringOrdinal(path, -1, audio_capture_class, -1, TRUE) == CSTR_EQUAL)
+		return default_endpoint(eCapture);
+	for (UINT index = 0; index < both.count; ++index) {
+		struct device *device = both.items[index];
+		const WCHAR *interface_class = audio_interface_class(device->flow == eCapture);
+		if (CompareStringOrdinal(path, -1, device->id, -1, TRUE) == CSTR_EQUAL || audio_path_matches(path, device->id, interface_class))
+			return device;
 	}
-}
-
-static BOOL names_endpoint(const WCHAR *path, const struct device *device, const WCHAR *interface_class)
-{
-	if (same_text(path, device->id) || same_text(path, interface_class))
-		return TRUE;
-
-	static const WCHAR prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
-	WCHAR expected[160];
-	if (ARRAYSIZE(prefix) + lstrlenW(device->id) + 1 + lstrlenW(interface_class) > ARRAYSIZE(expected))
-		return FALSE;
-	lstrcpyW(expected, prefix);
-	lstrcatW(expected, device->id);
-	lstrcatW(expected, L"#");
-	lstrcatW(expected, interface_class);
-	return same_text(path, expected);
+	return NULL;
 }
 
 __declspec(dllexport) HRESULT WINAPI ActivateAudioInterfaceAsync(LPCWSTR path, REFIID iid, PROPVARIANT *parameters,
@@ -1852,12 +1846,8 @@ __declspec(dllexport) HRESULT WINAPI ActivateAudioInterfaceAsync(LPCWSTR path, R
 	*out = NULL;
 	if (!path || !iid || !handler)
 		return E_INVALIDARG;
-	struct device *device = NULL;
-	if (names_endpoint(path, &speakers, default_render))
-		device = &speakers;
-	else if (names_endpoint(path, &microphone, default_capture))
-		device = &microphone;
-	if (device == &microphone) {
+	struct device *device = resolve_activation_path(path);
+	if (device && device->flow == eCapture) {
 		APTTYPE apartment;
 		APTTYPEQUALIFIER qualifier;
 		if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || (apartment != APTTYPE_STA && apartment != APTTYPE_MAINSTA))

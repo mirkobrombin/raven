@@ -3,6 +3,7 @@
 
 /* Imported as programs import them, from the Windows Runtime's API set. */
 __declspec(dllimport) HRESULT WINAPI RoInitialize(int type);
+__declspec(dllimport) void WINAPI RoUninitialize(void);
 __declspec(dllimport) HRESULT WINAPI RoGetActivationFactory(void *name, const GUID *iid, void **factory);
 __declspec(dllimport) HRESULT WINAPI RoActivateInstance(void *name, void **instance);
 __declspec(dllimport) void WINAPI CoTaskMemFree(void *block);
@@ -103,7 +104,6 @@ typedef HRESULT (WINAPI *has_key_method)(object *, void *, BYTE *);
 typedef HRESULT (WINAPI *insert_method)(object *, void *, object *, BYTE *);
 typedef HRESULT (WINAPI *remove_method)(object *, void *);
 
-/* CoreApplication.Properties: one property set for the process, which keeps values, tells handlers of changes and iterates its pairs. */
 static const GUID media_device = {0xaa2d9a40, 0x909f, 0x4bba, {0xbf, 0x8b, 0x0c, 0x0d, 0x29, 0x6f, 0x14, 0xf0}};
 
 static BOOL text_starts(void *text, const WCHAR *prefix, const WCHAR *suffix)
@@ -117,6 +117,97 @@ static BOOL text_starts(void *text, const WCHAR *prefix, const WCHAR *suffix)
 		if (raw[at] != prefix[at])
 			return FALSE;
 	return !lstrcmpiW(raw + length - tail, suffix);
+}
+
+struct media_event_worker {
+	object handler;
+	object *devices;
+	HANDLE start;
+	LONG refs;
+};
+
+static ULONG WINAPI media_handler_addref(object *self)
+{
+	return InterlockedIncrement(&((struct media_event_worker *)self)->refs);
+}
+
+static ULONG WINAPI media_handler_release(object *self)
+{
+	return InterlockedDecrement(&((struct media_event_worker *)self)->refs);
+}
+
+static HRESULT WINAPI media_handler_invoke(object *self, object *sender, object *args) { return E_UNEXPECTED; }
+
+static void *media_handler_table[] = {(void *)handler_query, (void *)media_handler_addref, (void *)media_handler_release,
+	(void *)media_handler_invoke};
+
+/* Exercise both event lists from several apartments, keeping multiple subscriptions live at once. */
+static DWORD WINAPI media_events(void *parameter)
+{
+	typedef HRESULT (WINAPI *remove_event)(object *, INT64);
+	struct media_event_worker *self = parameter;
+	if (FAILED(RoInitialize(0)))
+		return 1;
+	DWORD failure = 1;
+	if (WaitForSingleObject(self->start, 5000) != WAIT_OBJECT_0)
+		goto done;
+	for (int round = 0; round < 16; ++round) {
+		INT64 tokens[2][24];
+		failure = 2;
+		for (int index = 0; index < 24; ++index)
+			for (int flow = 0; flow < 2; ++flow) {
+				tokens[flow][index] = 0;
+				if (METHOD(self->devices, 11 + flow * 2, event_method)(self->devices, &self->handler, &tokens[flow][index]) != S_OK ||
+					!tokens[flow][index])
+					goto done;
+			}
+		failure = 3;
+		if (InterlockedCompareExchange(&self->refs, 0, 0) != 49)
+			goto done;
+		failure = 4;
+		for (int index = 23; index >= 0; --index)
+			for (int flow = 1; flow >= 0; --flow)
+				if (METHOD(self->devices, 12 + flow * 2, remove_event)(self->devices, tokens[flow][index]) != S_OK)
+					goto done;
+		failure = 5;
+		if (InterlockedCompareExchange(&self->refs, 0, 0) != 1)
+			goto done;
+	}
+	failure = 0;
+done:
+	RoUninitialize();
+	return failure;
+}
+
+static int check_media_events(object *devices)
+{
+	/* Keep the delegates alive even on a failed test: a lost registration may still hold one. */
+	static struct media_event_worker workers[4];
+	HANDLE threads[ARRAYSIZE(workers)], start = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!start)
+		return 125;
+	for (size_t index = 0; index < ARRAYSIZE(workers); ++index) {
+		workers[index].handler.table = media_handler_table;
+		workers[index].devices = devices;
+		workers[index].start = start;
+		workers[index].refs = 1;
+		threads[index] = CreateThread(NULL, 0, media_events, &workers[index], 0, NULL);
+		if (!threads[index])
+			ExitProcess(125);
+	}
+	if (!SetEvent(start) || WaitForMultipleObjects(ARRAYSIZE(threads), threads, TRUE, 10000) != WAIT_OBJECT_0)
+		ExitProcess(126);
+	int failure = 0;
+	for (size_t index = 0; index < ARRAYSIZE(threads); ++index) {
+		DWORD status = 0;
+		if (!GetExitCodeThread(threads[index], &status))
+			failure = 127;
+		else if (status && !failure)
+			failure = 127 + (int)status;
+		CloseHandle(threads[index]);
+	}
+	CloseHandle(start);
+	return failure;
 }
 
 /* MediaDevice gives the device interface of each default audio endpoint and selectors by interface class. */
@@ -140,10 +231,12 @@ static int check_media_device(void)
 	if (METHOD(devices, 7, text_method)(devices, &text) != S_OK ||
 		!text_starts(text, L"System.Devices.InterfaceClassGuid:=\"{e6327cad", L"#True")) return 124;
 	WindowsDeleteString(text);
+	const int failure = check_media_events(devices);
 	METHOD(devices, 2, release_method)(devices);
-	return 0;
+	return failure;
 }
 
+/* CoreApplication.Properties: one property set for the process, which keeps values, tells handlers of changes and iterates its pairs. */
 static int check_properties(object *core)
 {
 	object *observable = NULL, *map = NULL, *iterable = NULL, *same = NULL;

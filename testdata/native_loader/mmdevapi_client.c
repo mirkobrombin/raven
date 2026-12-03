@@ -171,8 +171,37 @@ static int activate_endpoint(activate_async activate, IMMDevice *device, BOOL ca
 	return 0;
 }
 
+/* A separate STA owns its own enumerator and capture endpoint. No MTA interfaces cross into it. */
+static DWORD WINAPI capture_activation(void *parameter)
+{
+	activate_async activate = (activate_async)parameter;
+	if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)))
+		return 98;
+	struct handler handler = {.iface = {&handler_table}, .references = 1};
+	IActivateAudioInterfaceAsyncOperation *operation = (void *)1;
+	IMMDeviceEnumerator *enumerator = NULL;
+	IMMDevice *microphone = NULL;
+	DWORD failure = 0;
+	if (activate(capture_class, &IID_IAudioClient, NULL, &handler.iface, &operation) != E_ILLEGAL_METHOD_CALL || operation)
+		failure = 99;
+	else if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&enumerator)) ||
+		IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eCapture, eConsole, &microphone) != S_OK || !microphone)
+		failure = 109;
+	else {
+		const int input_failure = activate_endpoint(activate, microphone, TRUE);
+		if (input_failure)
+			failure = 110 + input_failure;
+	}
+	if (microphone)
+		IMMDevice_Release(microphone);
+	if (enumerator)
+		IMMDeviceEnumerator_Release(enumerator);
+	CoUninitialize();
+	return failure;
+}
+
 /* ActivateAudioInterfaceAsync, by name and ordinal 17. The microphone's IAudioClient exposes IAudioCaptureClient. */
-static int activation(IMMDeviceEnumerator *enumerator, IMMDevice *speaker)
+static int activation(IMMDevice *speaker)
 {
 	HMODULE library = GetModuleHandleW(L"mmdevapi.dll");
 	activate_async activate = library ? (activate_async)(void *)GetProcAddress(library, "ActivateAudioInterfaceAsync") : NULL;
@@ -194,20 +223,14 @@ static int activation(IMMDeviceEnumerator *enumerator, IMMDevice *speaker)
 	operation = (void *)1;
 	if (activate(capture_class, &IID_IAudioClient, NULL, &handler.iface, &operation) != E_ILLEGAL_METHOD_CALL || operation)
 		return 96;
-	CoUninitialize();
-	if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)))
-		return 98;
-	handler.agile = FALSE;
-	operation = (void *)1;
-	if (activate(capture_class, &IID_IAudioClient, NULL, &handler.iface, &operation) != E_ILLEGAL_METHOD_CALL || operation)
-		return 99;
-	IMMDevice *microphone = NULL;
-	if (IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eCapture, eConsole, &microphone) != S_OK || !microphone)
-		return 109;
-	const int input_failure = activate_endpoint(activate, microphone, TRUE);
-	IMMDevice_Release(microphone);
-	CoUninitialize();
-	return input_failure ? 110 + input_failure : 0;
+	HANDLE thread = CreateThread(NULL, 0, capture_activation, (void *)activate, 0, NULL);
+	DWORD status = 98;
+	if (thread) {
+		if (WaitForSingleObject(thread, 15000) == WAIT_OBJECT_0)
+			GetExitCodeThread(thread, &status);
+		CloseHandle(thread);
+	}
+	return (int)status;
 }
 
 int raven_entry(void)
@@ -337,5 +360,9 @@ int raven_entry(void)
 	IAudioClient_Stop(playing);
 	IAudioRenderClient_Release(writer);
 	IAudioClient_Release(playing);
-	return activation(enumerator, device);
+	const int failure = activation(device);
+	IMMDevice_Release(device);
+	IMMDeviceEnumerator_Release(enumerator);
+	CoUninitialize();
+	return failure;
 }
