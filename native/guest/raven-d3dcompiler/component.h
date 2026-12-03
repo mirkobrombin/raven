@@ -37,3 +37,15 @@ typedef struct {
 	size_t size, capacity;
 	BOOL failed;
 } request;
+
+size_t length_of(const char *text);
+BOOL same_text(const char *a, const char *b);
+HRESULT unimplemented(const char *name);
+HRESULT blob_of(const void *data, SIZE_T size, ID3DBlob **out);
+HRESULT text_blob(const char *text, size_t length, ID3DBlob **out);
+void put(request *out, const void *bytes, size_t size);
+void put_word(request *out, UINT value);
+void put_bytes(request *out, const void *bytes, size_t size);
+void put_text(request *out, const char *text);
+UINT send(request *out, UINT *status, UINT *system);
+HRESULT answer_part(UINT handle, UINT part, BOOL text, ID3DBlob **out);

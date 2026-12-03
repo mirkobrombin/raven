@@ -11,7 +11,7 @@
 #define INITGUID
 #include "component.h"
 
-static size_t length_of(const char *text)
+size_t length_of(const char *text)
 {
 	size_t length = 0;
 	while (text[length])
@@ -19,14 +19,14 @@ static size_t length_of(const char *text)
 	return length;
 }
 
-static BOOL same_text(const char *a, const char *b)
+BOOL same_text(const char *a, const char *b)
 {
 	while (*a && *a == *b)
 		++a, ++b;
 	return *a == *b;
 }
 
-static HRESULT unimplemented(const char *name)
+HRESULT unimplemented(const char *name)
 {
 	char text[128];
 	size_t at = 0, length;
@@ -97,7 +97,7 @@ static blob *new_blob(SIZE_T size)
 	return object;
 }
 
-static HRESULT blob_of(const void *data, SIZE_T size, ID3DBlob **out)
+HRESULT blob_of(const void *data, SIZE_T size, ID3DBlob **out)
 {
 	blob *object = new_blob(size);
 	*out = NULL;
@@ -110,7 +110,7 @@ static HRESULT blob_of(const void *data, SIZE_T size, ID3DBlob **out)
 }
 
 /* A text blob keeps its terminator inside the size, as the compiler's messages and listings do. */
-static HRESULT text_blob(const char *text, size_t length, ID3DBlob **out)
+HRESULT text_blob(const char *text, size_t length, ID3DBlob **out)
 {
 	blob *object = new_blob(length + 1);
 	*out = NULL;
@@ -134,7 +134,7 @@ EXPORT HRESULT WINAPI D3DCreateBlob(SIZE_T size, ID3DBlob **out)
 
 /* Requests. */
 
-static void put(request *out, const void *bytes, size_t size)
+void put(request *out, const void *bytes, size_t size)
 {
 	if (out->failed)
 		return;
@@ -156,24 +156,24 @@ static void put(request *out, const void *bytes, size_t size)
 	out->size += size;
 }
 
-static void put_word(request *out, UINT value)
+void put_word(request *out, UINT value)
 {
 	put(out, &value, 4);
 }
 
-static void put_bytes(request *out, const void *bytes, size_t size)
+void put_bytes(request *out, const void *bytes, size_t size)
 {
 	put_word(out, (UINT)size);
 	put(out, bytes, size);
 }
 
-static void put_text(request *out, const char *text)
+void put_text(request *out, const char *text)
 {
 	put_bytes(out, text ? text : "", text ? length_of(text) : 0);
 }
 
 /* Sends the request and frees it. Returns the answer's handle, or 0 when the runtime could not read it. */
-static UINT send(request *out, UINT *status, UINT *system)
+UINT send(request *out, UINT *status, UINT *system)
 {
 	UINT words[2] = {INVALID, 0}, handle = 0;
 	if (!out->failed && out->size <= 0xffffffffu)
@@ -189,7 +189,7 @@ static UINT send(request *out, UINT *status, UINT *system)
 }
 
 /* One part of an answer as a blob; an empty part gives no blob. */
-static HRESULT answer_part(UINT handle, UINT part, BOOL text, ID3DBlob **out)
+HRESULT answer_part(UINT handle, UINT part, BOOL text, ID3DBlob **out)
 {
 	const UINT size = RavenShaderResult(handle, part, NULL, 0);
 	blob *object;
