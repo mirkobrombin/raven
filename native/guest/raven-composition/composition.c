@@ -285,13 +285,15 @@ struct surface {
 	struct compositor *compositor;
 	IDXGISwapChain1 *swap_chain;
 	/* A surface DirectComposition draws into instead: the device and format it was made with, its texture, held and swapped under
-	 * the lock, its size, the part a draw is changing and whether one is. */
+	 * the lock, its size, the part a draw is changing and whether one is, and the parts drawn that the next commit shows. */
 	ID3D11Device *device;
 	DXGI_FORMAT format;
 	ID3D11Texture2D *texture;
 	UINT width, height;
 	RECT update;
 	BOOL being_drawn;
+	RECT awaited;
+	BOOL awaiting;
 	ID3D11Texture2D *staging;
 	UINT staging_width, staging_height;
 	struct surface *next_watched;
@@ -957,8 +959,12 @@ static void show(struct compositor *self, BOOL frame_only)
 	uncover(self);
 }
 
+static void capture_awaited(struct compositor *compositor);
+static void show_hosts(struct compositor *compositor);
+
 static void commit(struct compositor *self)
 {
+	capture_awaited(self);
 	EnterCriticalSection(&lock);
 	self->pending = FALSE;
 	self->committed = TRUE;
