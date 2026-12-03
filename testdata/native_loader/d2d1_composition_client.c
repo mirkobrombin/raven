@@ -329,6 +329,26 @@ int raven_entry(void)
 	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
 	if (kept != 255 || middle != 0)
 		return 29;
+	/* What the program writes into the texture with its device stays where Direct2D draws nothing, as the compositor writes the white
+	   pixel of the atlas. */
+	const BYTE half = 128;
+	const D3D11_BOX corner_box = {0, 0, 0, 1, 1, 1};
+	ID3D11DeviceContext_UpdateSubresource(immediate, (ID3D11Resource *)atlas, 0, &corner_box, &half, 1, 0);
+	atlases->lpVtbl->drawing_area(atlases, view, &inner);
+	ID2D1DeviceContext_SetTarget(context, (void *)view);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_Clear((ID2D1RenderTarget *)context, &opaque);
+	atlases->lpVtbl->drawing_area(atlases, view, NULL);
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)))
+		return 30;
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)staging, (ID3D11Resource *)atlas);
+	if (FAILED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped)))
+		return 30;
+	const BYTE written = ((const BYTE *)mapped.pData)[0], drawn = ((const BYTE *)mapped.pData)[mapped.RowPitch * 7 + 7];
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
+	if (written != half || drawn != 255)
+		return 30;
 	ID2D1SolidColorBrush_Release(paint);
 	IUnknown_Release((IUnknown *)part_bitmap);
 	IDXGISurface2_Release(part);
