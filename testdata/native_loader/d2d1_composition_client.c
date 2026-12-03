@@ -270,6 +270,20 @@ int raven_entry(void)
 	ID2D1DeviceContext_SetTarget(context, NULL);
 	if (pixel_at(immediate, canvas_staging, canvas, 8, 8) != 0xff0000ff)
 		return 25;
+	/* What is drawn before the target changes in the middle of a draw still reaches the old target, as XAML draws its text. */
+	const D2D1_COLOR_F yellow = {1, 1, 0, 1};
+	const D2D1_RECT_F square = {4, 4, 12, 12};
+	ID2D1SolidColorBrush *paint = NULL;
+	ID2D1DeviceContext_SetTarget(context, (void *)part_bitmap);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	if (FAILED(ID2D1RenderTarget_CreateSolidColorBrush((ID2D1RenderTarget *)context, &yellow, NULL, &paint)))
+		return 27;
+	ID2D1RenderTarget_FillRectangle((ID2D1RenderTarget *)context, &square, (ID2D1Brush *)paint);
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)) ||
+		pixel_at(immediate, canvas_staging, canvas, 8, 8) != 0xffffff00 || pixel_at(immediate, canvas_staging, canvas, 2, 2) != 0xff0000ff)
+		return 27;
+	ID2D1SolidColorBrush_Release(paint);
 	IUnknown_Release((IUnknown *)part_bitmap);
 	IDXGISurface2_Release(part);
 	IDXGIResource1_Release(resource);
