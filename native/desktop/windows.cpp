@@ -64,6 +64,7 @@ void NativeWindows::dump_windows()
 
 void NativeWindows::shutdown()
 {
+	const DesktopScope desktop_scope;
 	dump_windows();
 	try { flush_dirty(true); } catch (...) {}
 	for (const auto handle : objects.window_handles()) {
@@ -2966,6 +2967,7 @@ void NativeWindows::publish_windows()
 void NativeWindows::set_menu_table(uint8_t *table)
 {
 	menu_table=table;
+	const DesktopScope desktop_scope;
 	objects.touched_menus().overflow=true;
 	publish_menus();
 }
@@ -3080,6 +3082,7 @@ void NativeWindows::publish_menus()
 void NativeWindows::set_region_table(uint8_t *table)
 {
 	region_table=table;
+	const DesktopScope desktop_scope;
 	objects.touched_regions().overflow=true;
 	publish_regions();
 }
@@ -3131,6 +3134,7 @@ void NativeWindows::publish_regions()
 void NativeWindows::set_bitmap_table(uint8_t *table)
 {
 	bitmap_table=table;
+	const DesktopScope desktop_scope;
 	objects.touched_bitmaps().overflow=true;
 	publish_bitmaps();
 }
@@ -3211,6 +3215,7 @@ void NativeWindows::publish_bitmaps()
 void NativeWindows::set_system_table(uint8_t *table)
 {
 	system_table=table;
+	const DesktopScope desktop_scope;
 	for (int32_t index=0;index<128;++index) {
 		const uint32_t value=system_metric(objects.nonclient_metrics(),index);
 		std::memcpy(table+size_t(index)*4,&value,4);
@@ -3224,6 +3229,7 @@ void NativeWindows::set_system_table(uint8_t *table)
 void NativeWindows::set_dc_table(uint8_t *table)
 {
 	dc_table=table;
+	const DesktopScope desktop_scope;
 	objects.touched_dcs().overflow=true;
 	publish_dcs();
 }
@@ -3309,6 +3315,7 @@ void NativeWindows::set_deferred_tables(uint8_t *log,uint8_t *icons)
 {
 	deferred_log=log;
 	icon_table=icons;
+	const DesktopScope desktop_scope;
 	objects.touched_icons().overflow=true;
 	publish_icons();
 }
