@@ -141,7 +141,38 @@ STUB1(dcomp_visual, SetTransformParent)
 STUB1(dcomp_visual, SetEffect)
 STUB1(dcomp_visual, SetClipObject)
 STUB1(dcomp_visual, SetClip)
-STUB1(dcomp_visual, SetContent)
+
+/* A visual shows a surface DirectComposition draws into, or a swap chain, at its own size from the visual's offset. */
+static HRESULT STDMETHODCALLTYPE dcomp_visual_SetContent(void *iface, IUnknown *content)
+{
+	struct visual *self = visual_of(iface);
+	struct node *surface = content ? node_from(content, IDCompositionSurface_table) : NULL;
+	struct brush *brush = NULL;
+	void *made = NULL;
+	if (surface)
+		node_addref(surface);
+	else if (content) {
+		if (FAILED(interop_CreateCompositionSurfaceForSwapChain(&self->compositor->node.faces[0], content, &made)))
+			return E_INVALIDARG;
+		surface = node_of(made);
+	}
+	if (surface) {
+		if (!(brush = make_brush(self->compositor, BRUSH_SURFACE))) {
+			node_release(surface);
+			return E_OUTOFMEMORY;
+		}
+		brush->surface = surface;
+		brush->stretch = CompositionStretch_None;
+		brush->horizontal = brush->vertical = 0;
+	}
+	EnterCriticalSection(&lock);
+	node_release(self->brush ? &self->brush->node : NULL);
+	self->brush = brush;
+	self->content_sized = TRUE;
+	LeaveCriticalSection(&lock);
+	changed(self->compositor);
+	return S_OK;
+}
 
 static void build_visual_tables(void)
 {
