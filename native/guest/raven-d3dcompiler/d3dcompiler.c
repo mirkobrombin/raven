@@ -1290,7 +1290,7 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	return S_OK;
 }
 
-/* Parts of the library nothing in Raven compiles for: assembling, shader libraries and linking, compression and traces. */
+/* Parts of the library nothing in Raven compiles for: assembling, library reflection, compression and traces. */
 
 EXPORT HRESULT WINAPI D3DAssemble(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 	UINT flags, ID3DBlob **shader, ID3DBlob **errors)
@@ -1300,13 +1300,6 @@ EXPORT HRESULT WINAPI D3DAssemble(const void *data, SIZE_T size, const char *nam
 	if (errors)
 		*errors = NULL;
 	return unimplemented("D3DAssemble");
-}
-
-EXPORT HRESULT WINAPI D3DCreateLinker(ID3D11Linker **linker)
-{
-	if (linker)
-		*linker = NULL;
-	return unimplemented("D3DCreateLinker");
 }
 
 EXPORT HRESULT WINAPI D3DReflectLibrary(const void *data, SIZE_T size, REFIID riid, void **out)

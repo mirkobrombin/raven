@@ -566,3 +566,39 @@ static HRESULT STDMETHODCALLTYPE linker_link(ID3D11Linker *iface, ID3D11ModuleIn
 	RavenShaderRelease(handle);
 	return result;
 }
+
+static HRESULT STDMETHODCALLTYPE linker_use(ID3D11Linker *iface, ID3D11ModuleInstance *instance)
+{
+	linker *object = (linker *)iface;
+	module_instance **grown;
+	if (!instance || instance->lpVtbl != &instance_vtbl || !((module_instance *)instance)->library)
+		return E_INVALIDARG;
+	if (!(grown = GROW(object->used, (object->count + 1) * sizeof(*grown))))
+		return E_OUTOFMEMORY;
+	object->used = grown;
+	object->used[object->count++] = (module_instance *)instance;
+	instance->lpVtbl->AddRef(instance);
+	return S_OK;
+}
+
+/* Clip planes are written by vertex shaders, as SV_ClipDistance outputs from a constant buffer's planes. */
+static HRESULT STDMETHODCALLTYPE linker_clip_plane(ID3D11Linker *iface, UINT slot, UINT entry)
+{
+	return unimplemented("ID3D11Linker::AddClipPlaneFromCBuffer");
+}
+
+static const ID3D11LinkerVtbl linker_vtbl = {linker_query, linker_add_ref, linker_release, linker_link, linker_use, linker_clip_plane};
+
+EXPORT HRESULT WINAPI D3DCreateLinker(ID3D11Linker **out)
+{
+	linker *object;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(object = ALLOC(sizeof(linker))))
+		return E_OUTOFMEMORY;
+	object->iface.lpVtbl = (ID3D11LinkerVtbl *)&linker_vtbl;
+	object->refs = 1;
+	*out = &object->iface;
+	return S_OK;
+}
