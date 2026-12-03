@@ -485,6 +485,48 @@ std::vector<uint32_t> components_of(const std::string &swizzle, uint32_t columns
 	return components;
 }
 
+
+// The bindings and constant buffers reflection reports, of the slots the program declares, where the instances bound them.
+void reflect(const std::vector<Placement> &places, Program &program)
+{
+	for (const auto &place : places)
+		for (const auto &binding : place.function->bindings) {
+			const auto &list = binding.input_type == 0 ? place.instance->buffers : binding.input_type == 3 ? place.instance->samplers : place.instance->resources;
+			const auto &declared = binding.input_type == 0 ? program.buffers : binding.input_type == 3 ? program.samplers : program.resources;
+			const Binding *found = nullptr;
+			for (const auto &moved : list)
+				if (binding.bind_point >= moved.source && binding.bind_point - moved.source < moved.count)
+					found = &moved;
+			if (!found || !declared.contains(found->destination + (binding.bind_point - found->source)))
+				continue;
+			ReflectedBinding moved = binding;
+			moved.bind_point = found->destination + (binding.bind_point - found->source);
+			const auto same = std::find_if(program.bindings.begin(), program.bindings.end(), [&](const ReflectedBinding &other) {
+				return other.input_type == moved.input_type && other.bind_point == moved.bind_point;
+			});
+			const std::string name = same == program.bindings.end() ? moved.name : same->name;
+			if (same == program.bindings.end())
+				program.bindings.push_back(moved);
+			if (binding.input_type != 0)
+				continue;
+			for (const auto &buffer : place.function->buffers) {
+				if (buffer.name != binding.name)
+					continue;
+				auto kept = std::find_if(program.reflected.begin(), program.reflected.end(), [&](const ReflectedBuffer &other) { return other.name == name; });
+				if (kept == program.reflected.end()) {
+					program.reflected.push_back({name, 0, buffer.kind, {}});
+					kept = program.reflected.end() - 1;
+				}
+				for (auto variable : buffer.variables) {
+					variable.offset += found->offset;
+					kept->size = std::max(kept->size, buffer.size + found->offset);
+					if (std::none_of(kept->variables.begin(), kept->variables.end(), [&](const ReflectedVariable &other) { return other.name == variable.name; }))
+						kept->variables.push_back(variable);
+				}
+			}
+		}
+}
+
 }
 
 }
