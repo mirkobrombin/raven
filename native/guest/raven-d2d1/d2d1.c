@@ -1553,6 +1553,10 @@ static HRESULT dxgi_texture(IDXGISurface *surface, REFIID iid, void **out)
 enum { HELD_DRAWS = 4 };
 
 struct held_draw {
+	/* A batch of the compositor's own Direct3D drawing (see composition_Batch), held, and the pixels it may draw in; or an effect's
+	 * shader and its inputs. */
+	IUnknown *batch;
+	D3D11_RECT scissor;
 	const BYTE *code;
 	UINT32 size;
 	BYTE *constants;
@@ -1612,6 +1616,8 @@ static void held_forget(struct bitmap *bitmap)
 {
 	UINT32 index, input;
 	for (index = 0; index < bitmap->held_count; ++index) {
+		if (bitmap->held[index].batch)
+			IUnknown_Release(bitmap->held[index].batch);
 		FREE(bitmap->held[index].constants);
 		for (input = 0; input < SHADER_INPUTS; ++input)
 			FREE(bitmap->held[index].bytes[input]);
@@ -3590,6 +3596,32 @@ static void share_back(struct bitmap *bitmap)
 	FREE(pixels);
 }
 
+/* A batch draws where Direct2D's own drawing leaves the context's device: the texture behind the target bound, the whole of it in view,
+ * and the scissor rectangle its rasterizer states clip to over the pixels it may draw in. The batch's fourth method renders it. */
+static void render_batch(const struct held_draw *held, ID3D11Texture2D *texture)
+{
+	ID3D11Device *device = NULL;
+	ID3D11DeviceContext *context = NULL;
+	ID3D11RenderTargetView *view = NULL;
+	D3D11_TEXTURE2D_DESC desc;
+	ID3D11Texture2D_GetDesc(texture, &desc);
+	ID3D11Texture2D_GetDevice(texture, &device);
+	ID3D11Device_GetImmediateContext(device, &context);
+	if (SUCCEEDED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)texture, NULL, &view))) {
+		const D3D11_VIEWPORT viewport = {0, 0, (FLOAT)desc.Width, (FLOAT)desc.Height, 0, 1};
+		ID3D11DeviceContext_OMSetRenderTargets(context, 1, &view, NULL);
+		ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+		ID3D11DeviceContext_RSSetScissorRects(context, 1, &held->scissor);
+		if (FAILED(((HRESULT (STDMETHODCALLTYPE *)(IUnknown *))(*(void ***)held->batch)[3])(held->batch)))
+			unimplemented("composition", "a batch that failed to render");
+		ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
+		ID3D11RenderTargetView_Release(view);
+	} else
+		unimplemented("composition", "a batch over a texture that cannot be drawn into");
+	ID3D11DeviceContext_Release(context);
+	ID3D11Device_Release(device);
+}
+
 /* What a finished frame turns into: the window's pixels, the bound device context's, the Direct3D texture's or the WIC bitmap's. */
 /* The drawings kept for a texture are made in it, in their order, over the pixels that have just gone there; then what was drawn
  * after them is laid over, clear where nothing was (see held_draw). */
@@ -3600,6 +3632,10 @@ static void held_draw_each(struct bitmap *bitmap, ID3D11Texture2D *texture)
 		const struct held_draw *held = &bitmap->held[index];
 		struct shader_image images[SHADER_INPUTS];
 		UINT32 input;
+		if (held->batch) {
+			render_batch(held, texture);
+			continue;
+		}
 		for (input = 0; input < held->count; ++input) {
 			images[input] = held->images[input];
 			images[input].bytes = held->bytes[input];
@@ -4050,8 +4086,61 @@ static HRESULT STDMETHODCALLTYPE target_CreateBitmapFromDxgiSurface(void *iface,
    with Direct2D: it makes a bitmap over an atlas, asks this interface for another view of that bitmap's texture with properties of its
    own (an alpha-only target over the atlas, for one), and names the area of the atlas it is about to draw into, and then no area, around
    each drawing. The area only bounds what the drawing touches, which it already does. It also clips what is drawn to a rectangle in
-   pixels. Its other methods have not been seen called: each says so in the trace. The unseen ones are named in octal. */
-enum { COMPOSITION_METHODS = 32, COMPOSITION_DRAWING_AREA_SLOT = 9, COMPOSITION_CLIP_SLOT = 10, COMPOSITION_VIEW_SLOT = 12 };
+   pixels. It sets the context's target, and takes batches of the compositor's own Direct3D drawing, which run in their place among what
+   the context draws. Its other methods have not been seen called: each says so in the trace. The unseen ones are named in octal. */
+enum { COMPOSITION_METHODS = 32, COMPOSITION_TARGET_SLOT = 7, COMPOSITION_DRAWING_AREA_SLOT = 9, COMPOSITION_CLIP_SLOT = 10,
+	COMPOSITION_VIEW_SLOT = 12, COMPOSITION_BATCH_SLOT = 15 };
+
+static void STDMETHODCALLTYPE context_SetTarget(void *iface, ID2D1Image *image);
+static BOOL hold_start(struct target *self);
+static LONG float_edge(float value, BOOL up);
+
+/* The compositor gives its target with a second argument it has been seen to leave out. */
+static void STDMETHODCALLTYPE composition_Target(void *iface, ID2D1Bitmap1 *bitmap, const void *more)
+{
+	if (more)
+		unimplemented("composition", "a target with its second argument");
+	context_SetTarget(iface, (ID2D1Image *)bitmap);
+}
+
+/* A batch is an object whose fourth method renders Direct3D drawing the compositor set up, into the texture behind the target. It is held
+   with the drawings that wait for the texture, and runs among them when the frame ends: over what was drawn before it, under what is
+   drawn after it (see held_draw). */
+static void STDMETHODCALLTYPE composition_Batch(void *iface, IUnknown *batch)
+{
+	struct target *self = target_of(iface);
+	struct bitmap *onto = self->bitmap;
+	struct held_draw held;
+	if (!batch)
+		return;
+	if (!onto || !onto->dxgi) {
+		unimplemented("composition", "a batch for a target without a texture");
+		return;
+	}
+	/* With no room left, the frame so far goes to the texture first. */
+	if (onto->held_count == HELD_DRAWS) {
+		flush_queue();
+		present(self);
+	}
+	if (!hold_start(self)) {
+		unimplemented("composition", "a batch without pixels to draw after it");
+		return;
+	}
+	memset(&held, 0, sizeof(held));
+	held.batch = batch;
+	/* The pixels of the target within the composition clip in force. */
+	held.scissor.right = (LONG)onto->pixels.width;
+	held.scissor.bottom = (LONG)onto->pixels.height;
+	if (self->composition_clipped) {
+		held.scissor.left = max(held.scissor.left, float_edge(self->composition_rect.left, FALSE));
+		held.scissor.top = max(held.scissor.top, float_edge(self->composition_rect.top, FALSE));
+		held.scissor.right = min(held.scissor.right, float_edge(self->composition_rect.right, TRUE));
+		held.scissor.bottom = min(held.scissor.bottom, float_edge(self->composition_rect.bottom, TRUE));
+	}
+	IUnknown_AddRef(batch);
+	onto->held[onto->held_count++] = held;
+	self->drawn = TRUE;
+}
 
 static void STDMETHODCALLTYPE composition_DrawingArea(void *iface, ID2D1Bitmap1 *bitmap, const RECT *area)
 {
@@ -8758,6 +8847,8 @@ static void build_tables(void)
 	composition_table[0] = (void *)target_QueryInterface;
 	composition_table[1] = (void *)target_AddRef;
 	composition_table[2] = (void *)target_Release;
+	composition_table[COMPOSITION_TARGET_SLOT] = (void *)composition_Target;
+	composition_table[COMPOSITION_BATCH_SLOT] = (void *)composition_Batch;
 	composition_table[COMPOSITION_DRAWING_AREA_SLOT] = (void *)composition_DrawingArea;
 	composition_table[COMPOSITION_VIEW_SLOT] = (void *)composition_View;
 	composition_table[COMPOSITION_CLIP_SLOT] = (void *)composition_Clip;
