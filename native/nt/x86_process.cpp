@@ -433,6 +433,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				if (!image.is_64)
 					modules.add("ucrtbase.dll", std::move(*bytes));
 			}
+		// The generic tables of ntdll come from a guest component, as the guest RTL serves them to 64-bit programs.
+		if (!modules.all().contains("raven-tables.dll")) {
+			std::ifstream stream(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "raven-tables.dll", std::ios::binary);
+			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+			if (!bytes.empty())
+				modules.add("raven-tables.dll", std::move(bytes));
+		}
 	}
 	// What the graph imports from each system library by name. The runtime answers for all of it: a name that has a handler runs, a name that has
 	// none fails visibly when the program calls it, so a program loads whether or not every function it imports is implemented yet.
@@ -500,7 +507,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
 			{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 			{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-			{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}};
+			{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-tables.dll", "raven-tables."}};
 		for (const auto &rule : rules) {
 			if (library != rule.library)
 				continue;
