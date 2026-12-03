@@ -143,3 +143,101 @@ EXPORT HRESULT WINAPI D3DLoadModule(const void *data, SIZE_T size, ID3D11Module 
 	*out = &object->iface;
 	return S_OK;
 }
+
+/* Module instances. */
+
+static HRESULT STDMETHODCALLTYPE instance_query(ID3D11ModuleInstance *iface, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ID3D11ModuleInstance) || IsEqualGUID(riid, &IID_IUnknown)) {
+		*out = iface;
+		iface->lpVtbl->AddRef(iface);
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE instance_add_ref(ID3D11ModuleInstance *iface)
+{
+	return (ULONG)InterlockedIncrement(&((module_instance *)iface)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE instance_release(ID3D11ModuleInstance *iface)
+{
+	module_instance *object = (module_instance *)iface;
+	const LONG refs = InterlockedDecrement(&object->refs);
+	if (!refs) {
+		if (object->library)
+			object->library->iface.lpVtbl->Release(&object->library->iface);
+		list_free(&object->buffers);
+		list_free(&object->resources);
+		list_free(&object->samplers);
+		FREE(object->graph.data);
+		FREE(object->space);
+		FREE(object);
+	}
+	return (ULONG)refs;
+}
+
+/* A binding: the library's slot or the name it gives it, the program's slot, how many slots and the constant buffer's byte offset. */
+static HRESULT bind(ID3D11ModuleInstance *iface, list *items, UINT source, const char *name, UINT destination, UINT count, UINT offset)
+{
+	module_instance *object = (module_instance *)iface;
+	if (!object->library || (name && !*name) || !count)
+		return E_INVALIDARG;
+	put_word(&items->bytes, name ? 0 : source);
+	put_text(&items->bytes, name ? name : "");
+	put_word(&items->bytes, destination);
+	put_word(&items->bytes, count);
+	put_word(&items->bytes, offset);
+	if (items->bytes.failed)
+		return E_OUTOFMEMORY;
+	++items->count;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_buffer(ID3D11ModuleInstance *iface, UINT source, UINT destination, UINT offset)
+{
+	return bind(iface, &((module_instance *)iface)->buffers, source, NULL, destination, 1, offset);
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_buffer_name(ID3D11ModuleInstance *iface, const char *name, UINT destination, UINT offset)
+{
+	return name ? bind(iface, &((module_instance *)iface)->buffers, 0, name, destination, 1, offset) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_resource(ID3D11ModuleInstance *iface, UINT source, UINT destination, UINT count)
+{
+	return bind(iface, &((module_instance *)iface)->resources, source, NULL, destination, count, 0);
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_resource_name(ID3D11ModuleInstance *iface, const char *name, UINT destination, UINT count)
+{
+	return name ? bind(iface, &((module_instance *)iface)->resources, 0, name, destination, count, 0) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_sampler(ID3D11ModuleInstance *iface, UINT source, UINT destination, UINT count)
+{
+	return bind(iface, &((module_instance *)iface)->samplers, source, NULL, destination, count, 0);
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_sampler_name(ID3D11ModuleInstance *iface, const char *name, UINT destination, UINT count)
+{
+	return name ? bind(iface, &((module_instance *)iface)->samplers, 0, name, destination, count, 0) : E_INVALIDARG;
+}
+
+/* Unordered access views are written only by compute and pixel shaders of shader model 5, which the linker does not make. */
+static HRESULT STDMETHODCALLTYPE instance_bind_view(ID3D11ModuleInstance *iface, UINT source, UINT destination, UINT count)
+{
+	return unimplemented("ID3D11ModuleInstance::BindUnorderedAccessView");
+}
+
+static HRESULT STDMETHODCALLTYPE instance_bind_view_name(ID3D11ModuleInstance *iface, const char *name, UINT destination, UINT count)
+{
+	return unimplemented("ID3D11ModuleInstance::BindUnorderedAccessViewByName");
+}
+
+static const ID3D11ModuleInstanceVtbl instance_vtbl = {instance_query, instance_add_ref, instance_release, instance_bind_buffer,
+	instance_bind_buffer_name, instance_bind_resource, instance_bind_resource_name, instance_bind_sampler, instance_bind_sampler_name,
+	instance_bind_view, instance_bind_view_name, instance_bind_view, instance_bind_view_name};
+
