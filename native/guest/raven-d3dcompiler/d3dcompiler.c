@@ -9,31 +9,7 @@
  * opens it through the program's ID3DInclude (or from disk for D3D_COMPILE_STANDARD_FILE_INCLUDE) and asks again with every file read so
  * far attached. Reflection is read here, from the RDEF, signature and shader chunks of the container. */
 #define INITGUID
-#define CINTERFACE
-#define COBJMACROS
-#define WIN32_LEAN_AND_MEAN
-#define WINVER 0x0A00
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
-#include <d3dcompiler.h>
-#include <d3d11shader.h>
-#include <stddef.h>
-#include <string.h>
-
-#define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
-#define GROW(block, size) ((block) ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (block), (size)) : ALLOC(size))
-#define FREE(block) HeapFree(GetProcessHeap(), 0, (block))
-#define EXPORT __declspec(dllexport)
-
-__declspec(dllimport) void WINAPI RavenTrace(const char *text);
-__declspec(dllimport) UINT WINAPI RavenShaderRequest(const void *request, UINT size);
-__declspec(dllimport) UINT WINAPI RavenShaderResult(UINT handle, UINT part, void *buffer, UINT capacity);
-__declspec(dllimport) void WINAPI RavenShaderRelease(UINT handle);
-
-/* The runtime's request modes and answer states (native/nt/shader_service.cpp). */
-enum { MODE_COMPILE, MODE_PREPROCESS, MODE_PART, MODE_STRIP, MODE_SET_PART, MODE_DISASSEMBLE };
-enum { DONE, FAILED, NEEDS_INCLUDE, INVALID };
-enum { PART_CODE, PART_MESSAGES, PART_INCLUDE, PART_STATUS };
+#include "component.h"
 
 static size_t length_of(const char *text)
 {
@@ -156,13 +132,7 @@ EXPORT HRESULT WINAPI D3DCreateBlob(SIZE_T size, ID3DBlob **out)
 	return object ? S_OK : E_OUTOFMEMORY;
 }
 
-/* Requests: 32-bit words and length-prefixed byte strings. */
-
-typedef struct {
-	BYTE *data;
-	size_t size, capacity;
-	BOOL failed;
-} request;
+/* Requests. */
 
 static void put(request *out, const void *bytes, size_t size)
 {
