@@ -294,6 +294,78 @@ void copy_operand(const std::vector<uint32_t> &in, size_t &at, size_t end, std::
 	out[token_at] = (written & ~(0xffu << 12)) | moved_type << 12;
 }
 
+// A declaration of a slot, kept once: two functions may declare the same slot alike, and a constant buffer as large as the larger.
+void keep(std::map<uint32_t, std::vector<uint32_t>> &declared, std::vector<uint32_t> declaration, const std::string &what)
+{
+	if (declaration.size() < 3 || (declaration[1] >> 31))
+		throw Failure{"a " + what + " declaration of an unexpected form"};
+	auto [found, made] = declared.try_emplace(declaration[2], declaration);
+	if (made || found->second == declaration)
+		return;
+	if (what == "constant buffer" && declaration.size() == found->second.size() && declaration.size() >= 4) {
+		found->second[3] = std::max(found->second[3], declaration[3]);
+		return;
+	}
+	throw Failure{"two functions declare " + what + " " + std::to_string(declaration[2]) + " differently"};
+}
+
+void inline_function(const Placement &place, Program &program)
+{
+	const Function &function = *place.function;
+	const auto &code = function.program;
+	if (code.size() < 2 || code[1] > code.size() || code[1] < 2)
+		throw Failure{function.name + " has no whole program"};
+	const size_t length = code[1];
+	for (size_t at = 2; at < length;) {
+		const uint32_t token = code[at], op = token & 0x7ff;
+		const size_t size = op == customdata ? (at + 1 < length ? code[at + 1] : 0) : token >> 24 & 0x7f;
+		if (!size || size > length - at)
+			throw Failure{function.name + " has an instruction that runs past its program"};
+		const size_t end = at + size;
+		auto declaration = [&]() {
+			std::vector<uint32_t> copy{token};
+			size_t from = at + 1;
+			copy_operand(code, from, end, copy, place);
+			copy.insert(copy.end(), code.begin() + ptrdiff_t(from), code.begin() + ptrdiff_t(end));
+			return copy;
+		};
+		if (op == dcl_resource)
+			keep(program.resources, declaration(), "resource");
+		else if (op == dcl_sampler)
+			keep(program.samplers, declaration(), "sampler");
+		else if (op == dcl_constant_buffer)
+			keep(program.buffers, declaration(), "constant buffer");
+		else if (op == dcl_indexable_temp && size == 4)
+			program.indexable_declarations.push_back({token, code[at + 1] + place.indexables, code[at + 2], code[at + 3]});
+		else if (op == customdata && token >> 11 == immediate_constant_buffer_class)
+			program.constants.insert(program.constants.end(), code.begin() + ptrdiff_t(at + 2), code.begin() + ptrdiff_t(end));
+		else if (op == opcode_ret && end == length)
+			;
+		else if (op == opcode_ret || op == opcode_retc)
+			throw Failure{function.name + " returns before its end"};
+		else if (op == customdata || (op >= dcl_input && op <= dcl_global_flags))
+			;
+		else if (is_declaration(op))
+			throw Failure{function.name + " declares something a library function cannot (" + std::to_string(op) + ")"};
+		else {
+			std::vector<uint32_t> instruction{token};
+			size_t from = at + 1;
+			for (uint32_t extended = token >> 31; extended && from < end; ++from) {
+				instruction.push_back(code[from]);
+				extended = code[from] >> 31;
+			}
+			while (from < end)
+				copy_operand(code, from, end, instruction, place);
+			if (instruction.size() > 127)
+				throw Failure{function.name + " has an instruction too long to move"};
+			instruction[0] = (token & ~(0x7fu << 24)) | uint32_t(instruction.size()) << 24;
+			program.body.insert(program.body.end(), instruction.begin(), instruction.end());
+			++program.instructions;
+		}
+		at = end;
+	}
+}
+
 }
 
 }
