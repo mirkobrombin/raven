@@ -2637,6 +2637,10 @@ struct target {
 	BOOL composition_clipped;
 	D2D1_RECT_F composition_rect;
 	D2D1_ANTIALIAS_MODE composition_mode;
+	/* The part of one bitmap DirectComposition lets the program draw on, in pixels, under the composition clip while that bitmap is the
+	   target (see composition_DrawingArea). */
+	struct bitmap *area_bitmap; /* weak, only compared */
+	RECT area;
 	UINT32 base_pushes;
 	/* The clips and layers pushed, as they were sent and on the pixels they were pushed on, to push them again on pixels that grow
 	   under them. */
@@ -3405,18 +3409,37 @@ static void pop(struct target *self)
 	--self->pushed;
 }
 
-/* Pushes the composition clip under nothing else, in pixels whatever the transform. */
+/* The composition clip and the drawing area of the target, whichever are set, met in one rectangle; FALSE when neither is. */
+static BOOL base_clip(const struct target *self, D2D1_RECT_F *rect)
+{
+	const BOOL area = self->bitmap && self->bitmap == self->area_bitmap;
+	if (!self->composition_clipped && !area)
+		return FALSE;
+	*rect = self->composition_clipped ? self->composition_rect : (D2D1_RECT_F){-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX};
+	if (area) {
+		rect->left = max(rect->left, (float)self->area.left);
+		rect->top = max(rect->top, (float)self->area.top);
+		rect->right = min(rect->right, (float)self->area.right);
+		rect->bottom = min(rect->bottom, (float)self->area.bottom);
+	}
+	return TRUE;
+}
+
+/* Pushes the composition clip and drawing area under nothing else, in pixels whatever the transform, when either is set. */
 static void push_composition_clip(struct target *self)
 {
 	static const float still[6] = {1, 0, 0, 1, 0, 0};
 	struct command command;
+	D2D1_RECT_F rect;
+	if (!base_clip(self, &rect))
+		return;
 	command_start(self, &command, OP_PUSH_CLIP);
 	memcpy(command.transform, still, sizeof(still));
-	command.antialias = self->composition_mode == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-	command.rect[0] = self->composition_rect.left;
-	command.rect[1] = self->composition_rect.top;
-	command.rect[2] = self->composition_rect.right;
-	command.rect[3] = self->composition_rect.bottom;
+	command.antialias = self->composition_clipped && self->composition_mode == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+	command.rect[0] = rect.left;
+	command.rect[1] = rect.top;
+	command.rect[2] = rect.right;
+	command.rect[3] = rect.bottom;
 	send(self, &command, NULL);
 	keep_push(self, &command, NULL);
 	self->base_pushes = 1;
@@ -3898,7 +3921,7 @@ static void STDMETHODCALLTYPE target_BeginDraw(void *iface)
 	if (self->kind == TARGET_WIC && self->wic && self->bitmap == self->own)
 		read_wic(self);
 	self->drawn = FALSE;
-	if (self->composition_clipped && !self->pushed)
+	if (!self->pushed)
 		push_composition_clip(self);
 }
 
@@ -4148,8 +4171,24 @@ static void STDMETHODCALLTYPE composition_Batch(void *iface, IUnknown *batch)
 	self->drawn = TRUE;
 }
 
+/* Drawing on `bitmap` stays within `area` until it is given none; what was drawn before keeps the area it was drawn with, as XAML
+   takes the area away before it ends drawing its text into the atlas. */
 static void STDMETHODCALLTYPE composition_DrawingArea(void *iface, ID2D1Bitmap1 *bitmap, const RECT *area)
 {
+	struct target *self = target_of(iface);
+	struct pushed_state above[ARRAYSIZE(self->pushes)];
+	if (self->pushed > ARRAYSIZE(self->pushes)) {
+		unimplemented("composition", "a drawing area under more pushes than are kept");
+		return;
+	}
+	const BOOL drawing = self->drawing;
+	const UINT32 count = drawing ? lift_pushes(self, above) : 0;
+	self->area_bitmap = area ? (struct bitmap *)bitmap : NULL;
+	if (area)
+		self->area = *area;
+	if (drawing)
+		push_composition_clip(self);
+	restore_pushes(self, above, count);
 }
 
 /* A clip in pixels under everything the program pushes, kept from one drawing to the next until it is given none. */
@@ -4168,7 +4207,7 @@ static void STDMETHODCALLTYPE composition_Clip(void *iface, const D2D1_RECT_F *r
 		self->composition_rect = *rect;
 		self->composition_mode = mode;
 	}
-	if (drawing && rect)
+	if (drawing)
 		push_composition_clip(self);
 	restore_pushes(self, above, count);
 }
