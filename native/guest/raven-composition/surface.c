@@ -56,6 +56,105 @@ static HRESULT make_texture(ID3D11Device *device, UINT width, UINT height, DXGI_
 	return width && height ? ID3D11Device_CreateTexture2D(device, &desc, NULL, out) : S_OK;
 }
 
+/* A virtual surface may start empty and get its texture when it is resized. */
+static HRESULT make_drawn_surface(struct compositor *compositor, ID3D11Device *device, UINT width, UINT height, DXGI_FORMAT format,
+	DXGI_ALPHA_MODE alpha, BOOL virtual_surface, void **out)
+{
+	struct surface *surface;
+	HRESULT hr;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+		return E_INVALIDARG;
+	if (alpha != DXGI_ALPHA_MODE_PREMULTIPLIED && alpha != DXGI_ALPHA_MODE_IGNORE)
+		return E_INVALIDARG;
+	if ((!width || !height) && !virtual_surface)
+		return E_INVALIDARG;
+	if (!(surface = ALLOC(sizeof(*surface))))
+		return E_OUTOFMEMORY;
+	node_init(&surface->node, surface_name, surface_destroy);
+	node_add(&surface->node, &IID_IDCompositionSurface, IDCompositionSurface_table);
+	if (virtual_surface)
+		node_add(&surface->node, &IID_IDCompositionVirtualSurface, IDCompositionSurface_table);
+	node_add(&surface->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositionSurface, ICompositionSurface_table);
+	surface->compositor = compositor;
+	node_addref(&compositor->node);
+	surface->device = device;
+	ID3D11Device_AddRef(device);
+	surface->format = format;
+	if (FAILED(hr = make_texture(device, width, height, format, &surface->texture))) {
+		node_release(&surface->node);
+		return hr;
+	}
+	surface->width = surface->texture ? width : 0;
+	surface->height = surface->texture ? height : 0;
+	hr = hand_out(&surface->node, virtual_surface ? &IID_IDCompositionVirtualSurface : &IID_IDCompositionSurface, out);
+	node_release(&surface->node);
+	return hr;
+}
+
+static struct surface *drawn_surface(void *iface)
+{
+	return (struct surface *)node_of(iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(void *iface, const RECT *update, REFIID iid, void **out, POINT *offset)
+{
+	struct surface *self = drawn_surface(iface);
+	RECT part, whole;
+	HRESULT hr;
+	if (!out || !offset)
+		return E_INVALIDARG;
+	*out = NULL;
+	EnterCriticalSection(&lock);
+	SetRect(&whole, 0, 0, (int)self->width, (int)self->height);
+	part = update ? *update : whole;
+	if (self->being_drawn)
+		hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+	else if (!self->texture || IsRectEmpty(&part) || part.left < 0 || part.top < 0 || part.right > whole.right || part.bottom > whole.bottom)
+		hr = E_INVALIDARG;
+	else if (SUCCEEDED(hr = ID3D11Texture2D_QueryInterface(self->texture, iid, out))) {
+		self->being_drawn = TRUE;
+		self->update = part;
+		offset->x = part.left;
+		offset->y = part.top;
+	}
+	LeaveCriticalSection(&lock);
+	if (hr == E_NOINTERFACE)
+		return unimplemented("IDCompositionSurface", "BeginDraw for an interface other than the texture's");
+	return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(void *iface)
+{
+	struct surface *self = drawn_surface(iface);
+	RECT part;
+	EnterCriticalSection(&lock);
+	if (!self->being_drawn) {
+		LeaveCriticalSection(&lock);
+		return DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+	}
+	self->being_drawn = FALSE;
+	part = self->update;
+	LeaveCriticalSection(&lock);
+	capture_frame(self, 0, &part);
+	mark_presented(self);
+	changed(self->compositor);
+	return S_OK;
+}
+
+/* Suspending a draw lets a program use its device for something else meanwhile; the texture is the program's either way. */
+static HRESULT STDMETHODCALLTYPE dcomp_surface_SuspendDraw(void *iface)
+{
+	return drawn_surface(iface)->being_drawn ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_surface_ResumeDraw(void *iface)
+{
+	return drawn_surface(iface)->being_drawn ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+}
+
 static void build_surface_tables(void)
 {
 	set_unknown(IDCompositionSurface_table);
