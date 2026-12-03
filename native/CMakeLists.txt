@@ -3807,6 +3807,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_alert_lookup COMMAND raven --run-process --execution=native ${ALERT_LOOKUP_CLIENT})
             set_tests_properties(native_alert_lookup PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/alert-lookup-prefix)
+            # Thread priorities through the current thread's pseudo handle and through a real one.
+            set(THREAD_PRIORITY_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/thread-priority.exe)
+            add_custom_command(OUTPUT ${THREAD_PRIORITY_CLIENT}
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${THREAD_PRIORITY_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/thread_priority_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/thread_priority_client.c VERBATIM)
+            add_custom_target(thread_priority_fixture ALL DEPENDS ${THREAD_PRIORITY_CLIENT})
+            add_test(NAME native_thread_priority COMMAND raven --run-process --execution=native ${THREAD_PRIORITY_CLIENT})
+            set_tests_properties(native_thread_priority PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             # No debugger is reported, unless RAVEN_TRACE_DEBUGGER asks for one so that libraries write their failure logs.
             set(DEBUGGER_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/debugger.exe)
             add_custom_command(OUTPUT ${DEBUGGER_CLIENT}
@@ -5627,6 +5636,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(x86_alert_lookup_fixture ALL DEPENDS ${x86_alert_lookup_client})
                 add_test(NAME native_x86_alert_lookup COMMAND raven --run-process --execution=native ${x86_alert_lookup_client})
                 set_tests_properties(native_x86_alert_lookup PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # Thread priorities in a 32-bit program, CoreMessaging's among them.
+                set(x86_thread_priority_client ${CMAKE_CURRENT_BINARY_DIR}/x86-thread-priority/client.exe)
+                add_custom_command(OUTPUT ${x86_thread_priority_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-thread-priority
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_thread_priority_client} ${LOADER_SOURCES}/thread_priority_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/thread_priority_client.c VERBATIM)
+                add_custom_target(x86_thread_priority_fixture ALL DEPENDS ${x86_thread_priority_client})
+                add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
+                set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
                     COMMAND ${RAVEN_MINGW32} -c -O2 -w -ffreestanding -fno-builtin -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
