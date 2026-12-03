@@ -3,6 +3,7 @@
 #include "shader/d3dbc.h"
 #include "shader/dxbc.h"
 #include "shader/hlsl_compile.h"
+#include "shader/link.h"
 #include "shader/sm4.h"
 
 #include <cstring>
@@ -57,7 +58,7 @@ private:
 	size_t at = 0;
 };
 
-enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5 };
+enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5, link = 6, library = 7 };
 
 bool tag_is(const shader::Chunk &chunk, const char *tag) { return std::memcmp(chunk.tag.data(), tag, 4) == 0; }
 
@@ -86,6 +87,77 @@ void blob_part(const std::vector<shader::Chunk> &chunks, uint32_t part, ShaderRe
 		result.code = shader::container(picked);
 	else
 		result.code = picked[0].data;
+}
+
+shader::link::Parameter read_parameter(Reader &in)
+{
+	shader::link::Parameter parameter;
+	parameter.name = in.text();
+	parameter.semantic = in.text();
+	for (auto *value : {&parameter.type, &parameter.type_class, &parameter.rows, &parameter.columns, &parameter.interpolation, &parameter.flags})
+		*value = in.u32();
+	for (auto *value : {&parameter.first_in_register, &parameter.first_in_component, &parameter.first_out_register, &parameter.first_out_component})
+		*value = int32_t(in.u32());
+	return parameter;
+}
+
+template <typename Item, typename Read> std::vector<Item> read_list(Reader &in, Read read)
+{
+	std::vector<Item> items(in.u32());
+	for (auto &item : items)
+		item = read(in);
+	return items;
+}
+
+// The target, the libraries with their namespaces and bindings, then the graph, as raven-d3dcompiler's linker writes them.
+void link_program(Reader &in, ShaderResult &result)
+{
+	namespace link = shader::link;
+	const std::string target = in.text();
+	auto read_binding = [](Reader &from) {
+		link::Binding binding;
+		binding.source = from.u32();
+		binding.name = from.text();
+		binding.destination = from.u32();
+		binding.count = from.u32();
+		binding.offset = from.u32();
+		return binding;
+	};
+	std::vector<link::Instance> instances(in.u32());
+	for (auto &instance : instances) {
+		const auto blob = bytes_of(in.text());
+		auto functions = link::read_library(blob);
+		if (!functions)
+			throw std::runtime_error("a library that is not one");
+		instance.functions = std::move(*functions);
+		instance.space = in.text();
+		instance.buffers = read_list<link::Binding>(in, read_binding);
+		instance.resources = read_list<link::Binding>(in, read_binding);
+		instance.samplers = read_list<link::Binding>(in, read_binding);
+	}
+	link::Graph graph;
+	graph.inputs = read_list<link::Parameter>(in, read_parameter);
+	graph.outputs = read_list<link::Parameter>(in, read_parameter);
+	graph.calls = read_list<link::Call>(in, [](Reader &from) {
+		link::Call call;
+		call.space = from.text();
+		call.function = from.text();
+		return call;
+	});
+	graph.passes = read_list<link::Pass>(in, [](Reader &from) {
+		link::Pass pass;
+		pass.source = int32_t(from.u32());
+		pass.source_parameter = int32_t(from.u32());
+		pass.source_swizzle = from.text();
+		pass.destination = int32_t(from.u32());
+		pass.destination_parameter = int32_t(from.u32());
+		pass.destination_swizzle = from.text();
+		return pass;
+	});
+	auto linked = link::link(graph, instances, target);
+	result.status = linked.failed ? 1 : 0;
+	result.code = std::move(linked.code);
+	result.messages = std::move(linked.messages);
 }
 
 ShaderResult serve(const std::vector<uint8_t> &bytes)
@@ -142,7 +214,15 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 		result.messages = std::move(compiled.messages);
 		return result;
 	}
+	if (mode == Mode::link) {
+		link_program(in, result);
+		return result;
+	}
 	const auto blob = bytes_of(in.text());
+	if (mode == Mode::library) {
+		result.status = shader::link::read_library(blob) ? 0 : 3;
+		return result;
+	}
 	// Shader model 1 to 3 programs are bare tokens, not containers; only their listing is asked of them.
 	if (mode == Mode::disassemble && blob.size() >= 4 && blob.size() % 4 == 0) {
 		std::vector<uint32_t> tokens(blob.size() / 4);
