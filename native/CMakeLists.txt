@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # The splay and AVL generic tables of ntdll for a 32-bit program, as WinUI's composition libraries use them.
+                set(x86_generic_tables_client ${CMAKE_CURRENT_BINARY_DIR}/x86-generic-tables/client.exe)
+                add_custom_command(OUTPUT ${x86_generic_tables_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-generic-tables
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_generic_tables_client} ${LOADER_SOURCES}/generic_tables_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/generic_tables_client.c VERBATIM)
+                add_custom_target(x86_generic_tables_fixture ALL DEPENDS ${x86_generic_tables_client})
+                add_test(NAME native_x86_generic_tables COMMAND raven --run-process --execution=native ${x86_generic_tables_client})
+                set_tests_properties(native_x86_generic_tables PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The SSE2 math entry points of the 32-bit C runtime, with their arguments and results in xmm registers.
                 set(x86_sse2_math_client ${CMAKE_CURRENT_BINARY_DIR}/x86-sse2-math/client.exe)
                 add_custom_command(OUTPUT ${x86_sse2_math_client}
