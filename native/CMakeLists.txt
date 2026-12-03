@@ -6981,6 +6981,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(datetime_fixture${width} ALL DEPENDS ${datetime_client} twinapi_component)
                     add_test(NAME native_datetime_x${width} COMMAND raven --run-process --execution=native ${datetime_client})
                     set_tests_properties(native_datetime_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The input site of a content island and its activation configuration, whose two policies are kept as they are set.
+                    set(input_site_client ${CMAKE_CURRENT_BINARY_DIR}/input-site-client${width}.exe)
+                    add_custom_command(OUTPUT ${input_site_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${input_site_client} ${LOADER_SOURCES}/input_site_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/input_site_client.c VERBATIM)
+                    add_custom_target(input_site_fixture${width} ALL DEPENDS ${input_site_client} twinapi_component)
+                    add_test(NAME native_input_site_x${width} COMMAND raven --run-process --execution=native ${input_site_client})
+                    set_tests_properties(native_input_site_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # Windows Runtime strings shared with C++/WinRT and windows-rs: the layout with its count, copies that count, the program's own.
                     set(hstring_client ${CMAKE_CURRENT_BINARY_DIR}/hstring-client${width}.exe)
                     add_custom_command(OUTPUT ${hstring_client}
