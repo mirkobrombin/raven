@@ -47,6 +47,8 @@ private:
 	std::vector<std::string> order;
 };
 
+}
+
 std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams)
 {
 	const size_t entry = streams ? 28 : 24;
@@ -72,6 +74,8 @@ std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bo
 	return out.take();
 }
 
+namespace {
+
 uint32_t program_type(Stage stage)
 {
 	switch (stage) {
@@ -82,6 +86,8 @@ uint32_t program_type(Stage stage)
 	case Stage::domain: return 0x4453;
 	default: return 0x4353;
 	}
+}
+
 }
 
 // Resource definitions: constant buffers with their variables and types, the bound resources and the creator.
@@ -206,6 +212,8 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 	strings.write(out);
 	return out.take();
 }
+
+namespace {
 
 std::vector<uint8_t> statistics(const Generated &generated)
 {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hlsl_codegen.h"
 #include "hlsl_lexer.h"
 
 #include <cstdint>
@@ -34,5 +35,10 @@ CompileResult compile(const CompileRequest &request);
 
 // The source after preprocessing, as text, in `code`.
 CompileResult preprocess_text(const CompileRequest &request);
+
+// The bodies of a program's signature chunk (ISGN, OSGN, PCSG, or OSG5 with streams) and of its RDEF, which also take the stage and
+// shader model of the generated program; the linker writes its programs' with them.
+std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams);
+std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t flags);
 
 }
