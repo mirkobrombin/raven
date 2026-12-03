@@ -5709,16 +5709,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(x86_system_graphics_fixture ALL DEPENDS ${x86_system_graphics_client})
                 add_test(NAME native_x86_system_graphics COMMAND raven --run-process --execution=native ${x86_system_graphics_client})
                 set_tests_properties(native_x86_system_graphics PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
-                # The generic tables of ntdll for 32-bit programs, from the sources of the guest RTL that serves them to 64-bit ones.
+                # ntdll's generic tables and compiler helpers for 32-bit programs, from the sources of the guest RTL that serves 64-bit ones.
                 set(rtl_source ${PROJECT_SOURCE_DIR}/native/guest/raven-rtl)
-                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-tables.dll
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW32} -O2 -ffreestanding -fno-builtin -shared -nostdlib -I${rtl_source} -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
-                        -Wl,--kill-at,--entry,0,--image-base,0x1a100000,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-tables.dll
-                        ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven-tables32.def -lgcc
-                    DEPENDS ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven_rtl.h ${rtl_source}/raven-tables32.def VERBATIM)
-                add_custom_target(x86_tables_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-tables.dll)
-                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-tables.dll)
+                        -Wl,--kill-at,--entry,0,--image-base,0x1a100000,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll
+                        ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven-rtl32.def -lgcc
+                    DEPENDS ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven_rtl.h ${rtl_source}/raven-rtl32.def VERBATIM)
+                add_custom_target(x86_rtl_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll)
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
                     COMMAND ${RAVEN_MINGW32} -c -O2 -w -ffreestanding -fno-builtin -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven

@@ -433,12 +433,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				if (!image.is_64)
 					modules.add("ucrtbase.dll", std::move(*bytes));
 			}
-		// The generic tables of ntdll come from a guest component, as the guest RTL serves them to 64-bit programs.
-		if (!modules.all().contains("raven-tables.dll")) {
-			std::ifstream stream(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "raven-tables.dll", std::ios::binary);
+		// ntdll's generic tables and compiler helpers come from a guest component, as the guest RTL serves 64-bit programs.
+		if (!modules.all().contains("raven-rtl32.dll")) {
+			std::ifstream stream(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "raven-rtl32.dll", std::ios::binary);
 			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 			if (!bytes.empty())
-				modules.add("raven-tables.dll", std::move(bytes));
+				modules.add("raven-rtl32.dll", std::move(bytes));
 		}
 	}
 	// What the graph imports from each system library by name. The runtime answers for all of it: a name that has a handler runs, a name that has
@@ -507,7 +507,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
 			{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 			{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-			{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-tables.dll", "raven-tables."}};
+			{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-rtl32.dll", "raven-rtl32."}};
 		for (const auto &rule : rules) {
 			if (library != rule.library)
 				continue;

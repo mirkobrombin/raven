@@ -1,4 +1,4 @@
-LIBRARY raven-tables.dll
+LIBRARY raven-rtl32.dll
 EXPORTS
  RtlInitializeGenericTableAvl@20
  RtlInsertElementGenericTableAvl@16
