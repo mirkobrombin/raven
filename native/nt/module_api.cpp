@@ -130,6 +130,8 @@ bool NativeModuleAPI::dispatch(std::string_view name)
 			flags = extended ? uint32_t(arguments.at(2)) : 0;
 			const auto loaded = load(*decoded);
 			flags = 0;
+			if (!loaded && std::getenv("RAVEN_TRACE_FAIL"))
+				std::cerr << "raven: " << name << ' ' << *decoded << " fails, error " << environment.last_error() << '\n';
 			process.return_api(loaded);
 		}
 		return true;
