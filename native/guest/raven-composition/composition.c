@@ -284,6 +284,14 @@ struct surface {
 	struct node node;
 	struct compositor *compositor;
 	IDXGISwapChain1 *swap_chain;
+	/* A surface DirectComposition draws into instead: the device and format it was made with, its texture, held and swapped under
+	 * the lock, its size, the part a draw is changing and whether one is. */
+	ID3D11Device *device;
+	DXGI_FORMAT format;
+	ID3D11Texture2D *texture;
+	UINT width, height;
+	RECT update;
+	BOOL being_drawn;
 	ID3D11Texture2D *staging;
 	UINT staging_width, staging_height;
 	struct surface *next_watched;
@@ -333,6 +341,8 @@ struct visual {
 	vector2 relative_size;
 	/* The number of the sink the visual's input goes to, which the Windows App SDK hands it through the same interface. */
 	UINT64 input_sink;
+	/* A DirectComposition visual, as large as its content. */
+	BOOL content_sized;
 	float opacity, angle;
 	boolean visible;
 	matrix4x4 transform;
@@ -782,6 +792,10 @@ static void surface_destroy(struct node *base)
 		IDXGISwapChain1_Release(self->onto);
 	if (self->swap_chain)
 		IDXGISwapChain1_Release(self->swap_chain);
+	if (self->texture)
+		ID3D11Texture2D_Release(self->texture);
+	if (self->device)
+		ID3D11Device_Release(self->device);
 	node_release(&self->compositor->node);
 }
 
@@ -1125,6 +1139,19 @@ static void release_device(ID3D10Multithread *guard)
 	}
 }
 
+/* The texture a surface shows: buffer `index` of its swap chain, or the one DirectComposition draws into. */
+static HRESULT surface_buffer(struct surface *surface, UINT index, ID3D11Texture2D **out)
+{
+	*out = NULL;
+	if (surface->swap_chain)
+		return IDXGISwapChain1_GetBuffer(surface->swap_chain, index, &IID_ID3D11Texture2D, (void **)out);
+	EnterCriticalSection(&lock);
+	if ((*out = surface->texture))
+		ID3D11Texture2D_AddRef(*out);
+	LeaveCriticalSection(&lock);
+	return *out ? S_OK : E_FAIL;
+}
+
 /* The desktop compositor takes the back buffer as the program presents it, so the frame is copied out at that moment: afterwards the
  * Direct3D libraries may hand the same buffer back to the program to draw the next frame into. The frame is in buffer `index`: 0 while the
  * program presents it. */
@@ -1136,7 +1163,7 @@ static void capture_frame(struct surface *surface, UINT index, const RECT *dirty
 	ID3D10Multithread *guard;
 	D3D11_TEXTURE2D_DESC desc;
 	BOOL fresh = FALSE;
-	if (FAILED(IDXGISwapChain1_GetBuffer(surface->swap_chain, index, &IID_ID3D11Texture2D, (void **)&buffer)))
+	if (FAILED(surface_buffer(surface, index, &buffer)))
 		return;
 	ID3D11Texture2D_GetDesc(buffer, &desc);
 	ID3D11Texture2D_GetDevice(buffer, &device);
@@ -1645,6 +1672,24 @@ struct fills {
 	RECT drawn; /* what the visuals cover: only that goes into the window, so a tree with nothing to show leaves it as it is */
 };
 
+/* The size of a surface a visual shows as its content: the one DirectComposition draws into, or the swap chain's buffers. */
+static void content_size(const struct visual *visual, float *width, float *height)
+{
+	const struct surface *surface;
+	DXGI_SWAP_CHAIN_DESC1 desc;
+	*width = *height = 0;
+	if (!visual->brush || visual->brush->kind != BRUSH_SURFACE || !visual->brush->surface || visual->brush->surface->destroy != surface_destroy)
+		return;
+	surface = (const struct surface *)visual->brush->surface;
+	if (!surface->swap_chain) {
+		*width = (float)surface->width;
+		*height = (float)surface->height;
+	} else if (SUCCEEDED(IDXGISwapChain1_GetDesc1(surface->swap_chain, &desc))) {
+		*width = (float)desc.Width;
+		*height = (float)desc.Height;
+	}
+}
+
 /* A visual's size is its own and the part of its parent's it asks for; the parent of the root is the window's client area. */
 static void collect(struct fills *fills, struct visual *visual, float origin_x, float origin_y, float scale_x, float scale_y, const RECT *clip,
 	float opacity, float parent_width, float parent_height)
@@ -1657,6 +1702,8 @@ static void collect(struct fills *fills, struct visual *visual, float origin_x, 
 	opacity *= visual->opacity;
 	size_x = visual->size.X + visual->relative_size.X * parent_width;
 	size_y = visual->size.Y + visual->relative_size.Y * parent_height;
+	if (visual->content_sized)
+		content_size(visual, &size_x, &size_y);
 	left = origin_x + (visual->offset.X - visual->anchor.X * size_x) * scale_x;
 	top = origin_y + (visual->offset.Y - visual->anchor.Y * size_y) * scale_y;
 	scale_x *= visual->scale.X;
@@ -1855,10 +1902,10 @@ static void draw_swap_chain(struct canvas *canvas, const struct fill *fill)
 	float x0, y0, sx, sy;
 	INT x, y;
 	/* What shows is the frame taken when the program last presented; before its first present nothing does. */
-	if (FAILED(IDXGISwapChain1_GetBuffer(surface->swap_chain, 0, &IID_ID3D11Texture2D, (void **)&buffer)))
+	if (FAILED(surface_buffer(surface, 0, &buffer)))
 		return;
 	ID3D11Texture2D_GetDesc(buffer, &desc);
-	if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+	if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
 		static LONG reported;
 		if (!InterlockedExchange(&reported, 1))
 			unimplemented("ICompositionSurface", "drawing a swap chain that is neither 8-bit BGRA nor half-float RGBA");
@@ -1888,8 +1935,11 @@ static void draw_swap_chain(struct canvas *canvas, const struct fill *fill)
 					const INT source_x = (INT)((x + 0.5f - x0) / sx);
 					if (source_x < 0 || source_x >= (INT)desc.Width)
 						continue;
-					blend_pixel(&canvas->pixels[y * canvas->width + x], fade(desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ?
-						scrgb_pixel((const UINT16 *)row + (size_t)source_x * 4) : ((const DWORD *)row)[source_x], alpha));
+					DWORD pixel = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? scrgb_pixel((const UINT16 *)row + (size_t)source_x * 4) :
+						((const DWORD *)row)[source_x];
+					if (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+						pixel = (pixel & 0xff00ff00) | (pixel & 0xff) << 16 | (pixel >> 16 & 0xff);
+					blend_pixel(&canvas->pixels[y * canvas->width + x], fade(pixel, alpha));
 				}
 			}
 				ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)surface->staging, 0);
@@ -1907,7 +1957,7 @@ static void draw_swap_chain(struct canvas *canvas, const struct fill *fill)
 static BOOL covers_alone(const struct fill *fill, const RECT *client, BOOL covered)
 {
 	DXGI_SWAP_CHAIN_DESC1 desc;
-	return fill->opacity >= 1 && fill->left == 0 && fill->top == 0 &&
+	return fill->opacity >= 1 && fill->left == 0 && fill->top == 0 && fill->surface->swap_chain &&
 		SUCCEEDED(IDXGISwapChain1_GetDesc1(fill->surface->swap_chain, &desc)) && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
 		desc.AlphaMode == DXGI_ALPHA_MODE_IGNORE && desc.SampleDesc.Count == 1 &&
 		(covered || (EqualRect(&fill->area, client) && desc.Width == (UINT)client->right && desc.Height == (UINT)client->bottom &&
