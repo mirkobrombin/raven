@@ -1,8 +1,9 @@
 /* The composition interface a Direct2D device context gives the DirectComposition WinUI ships, by the private interface
    2ea67ed7-d42e-4c07-9dd5-a91ea23e01d2: over a bitmap of an alpha-only atlas texture it makes another view of the texture, takes the area
    about to be drawn into and then none, and what is drawn through the view lands in the texture. The factory's private interface
-   6f72c0a2-6db7-46e9-9b62-b58a23f4928b makes the compositor's Direct2D device on a DXGI device through its sixteenth method. Returns 0,
-   or the number of the check that failed. */
+   6f72c0a2-6db7-46e9-9b62-b58a23f4928b makes the compositor's Direct2D device on a DXGI device through its sixteenth method, and that
+   device's private interface 46fdbfea-53f8-440c-b9e2-81dfec612a72 lets its protected resources go through its seventh, leading back to
+   the device. Returns 0, or the number of the check that failed. */
 #define INITGUID
 #define COBJMACROS
 #include <windows.h>
@@ -10,10 +11,12 @@
 #include <d2d1_3.h>
 
 DEFINE_GUID(composition_iid, 0x2ea67ed7, 0xd42e, 0x4c07, 0x9d, 0xd5, 0xa9, 0x1e, 0xa2, 0x3e, 0x01, 0xd2);
+DEFINE_GUID(device_private_iid, 0x46fdbfea, 0x53f8, 0x440c, 0xb9, 0xe2, 0x81, 0xdf, 0xec, 0x61, 0x2a, 0x72);
 DEFINE_GUID(factory_private_iid, 0x6f72c0a2, 0x6db7, 0x46e9, 0x9b, 0x62, 0xb5, 0x8a, 0x23, 0xf4, 0x92, 0x8b);
 
 typedef HRESULT (STDMETHODCALLTYPE *private_create_device)(IUnknown *, UINT, IDXGIDevice *, IUnknown **);
 typedef HRESULT (STDMETHODCALLTYPE *get_dxgi_device)(IUnknown *, IDXGIDevice **);
+typedef HRESULT (STDMETHODCALLTYPE *clear_protected)(IUnknown *);
 
 typedef struct composition composition;
 typedef struct {
@@ -102,6 +105,14 @@ int raven_entry(void)
 	if (FAILED(((get_dxgi_device)(*(void ***)device)[14])(device, &under)) || under != dxgi)
 		return 11;
 	IDXGIDevice_Release(under);
+	IUnknown *protection = NULL, *back = NULL;
+	if (FAILED(IUnknown_QueryInterface(made, &device_private_iid, (void **)&protection)) || !protection)
+		return 12;
+	((clear_protected)(*(void ***)protection)[6])(protection);
+	if (FAILED(IUnknown_QueryInterface(protection, &IID_ID2D1Device2, (void **)&back)) || back != device)
+		return 13;
+	IUnknown_Release(back);
+	IUnknown_Release(protection);
 	IUnknown_Release(device);
 	IUnknown_Release(made);
 	IUnknown_Release(face);
