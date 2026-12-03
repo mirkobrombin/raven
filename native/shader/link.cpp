@@ -368,4 +368,69 @@ void inline_function(const Placement &place, Program &program)
 
 }
 
+namespace {
+
+// The temps and indexable temps a function declares.
+void measure(const Function &function, uint32_t &temps, uint32_t &indexables)
+{
+	const auto &code = function.program;
+	for (size_t at = 2; at < code.size() && at < code[1];) {
+		const uint32_t token = code[at], op = token & 0x7ff;
+		const size_t size = op == customdata ? (at + 1 < code.size() ? code[at + 1] : 0) : token >> 24 & 0x7f;
+		if (!size)
+			break;
+		if (op == dcl_temps && at + 1 < code.size())
+			temps = code[at + 1];
+		if (op == dcl_indexable_temp && at + 1 < code.size())
+			indexables = std::max(indexables, code[at + 1] + 1);
+		at += size;
+	}
+}
+
+// D3D_NAME of a system value semantic, zero for another.
+uint32_t system_value(const std::string &semantic)
+{
+	static const std::map<std::string, uint32_t> names{{"SV_POSITION", 1}, {"SV_CLIPDISTANCE", 2}, {"SV_CULLDISTANCE", 3},
+		{"SV_RENDERTARGETARRAYINDEX", 4}, {"SV_VIEWPORTARRAYINDEX", 5}, {"SV_VERTEXID", 6}, {"SV_PRIMITIVEID", 7}, {"SV_INSTANCEID", 8},
+		{"SV_ISFRONTFACE", 9}, {"SV_SAMPLEINDEX", 10}, {"SV_TARGET", 64}, {"SV_DEPTH", 65}};
+	std::string upper;
+	for (const char c : semantic)
+		upper += char(std::toupper(static_cast<unsigned char>(c)));
+	if (!upper.starts_with("SV_"))
+		return 0;
+	const auto found = names.find(upper);
+	if (found == names.end())
+		throw Failure{"the system value " + semantic + " cannot be linked"};
+	return found->second;
+}
+
+// A signature parameter's semantic and index: "TEXCOORD3" is TEXCOORD, 3.
+SignatureElement element_of(const Parameter &parameter)
+{
+	SignatureElement element;
+	size_t digits = parameter.semantic.size();
+	while (digits && std::isdigit(static_cast<unsigned char>(parameter.semantic[digits - 1])))
+		--digits;
+	if (!digits)
+		throw Failure{"the signature parameter " + parameter.name + " has no semantic"};
+	element.semantic = parameter.semantic.substr(0, digits);
+	element.semantic_index = digits < parameter.semantic.size() ? uint32_t(std::stoul(parameter.semantic.substr(digits))) : 0;
+	element.system_value = system_value(element.semantic);
+	// D3D_SVT_FLOAT 3, D3D_SVT_INT 2, D3D_SVT_UINT 19 and D3D_SVT_BOOL 1.
+	if (parameter.type == 3)
+		element.component_type = 3;
+	else if (parameter.type == 2)
+		element.component_type = 2;
+	else if (parameter.type == 19 || parameter.type == 1)
+		element.component_type = 1;
+	else
+		throw Failure{"the signature parameter " + parameter.name + " has a type a signature cannot carry"};
+	if (!parameter.columns || parameter.columns > 4 || !parameter.rows || parameter.rows > 4)
+		throw Failure{"the signature parameter " + parameter.name + " has no shape a register holds"};
+	element.mask = uint8_t((1u << parameter.columns) - 1);
+	return element;
+}
+
+}
+
 }
