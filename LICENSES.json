@@ -465,6 +465,7 @@
         "native/guest/raven-composition/dcomp64.def",
         "native/guest/raven-composition/device.c",
         "native/guest/raven-composition/private.c",
+        "native/guest/raven-composition/surface.c",
         "native/guest/raven-composition/visual.c",
         "native/guest/raven-coremessaging/coremessaging.c",
         "native/guest/raven-coremessaging/coreui.c",
