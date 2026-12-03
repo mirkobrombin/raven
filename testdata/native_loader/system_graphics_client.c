@@ -7,9 +7,14 @@ static int check(const wchar_t *name, const char *function, DWORD flags)
 	HMODULE library = LoadLibraryExW(name, NULL, flags);
 	if (!library || !GetProcAddress(library, function))
 		return 0;
-	// The path Windows reports is the system directory's.
+	// The path Windows reports is the system directory's, SysWOW64 for a 32-bit program on a 64-bit system.
 	wchar_t path[MAX_PATH], system[MAX_PATH];
-	const UINT length = GetSystemDirectoryW(system, MAX_PATH);
+	UINT length = 0;
+#ifndef _WIN64
+	length = GetSystemWow64DirectoryW(system, MAX_PATH);
+#endif
+	if (!length)
+		length = GetSystemDirectoryW(system, MAX_PATH);
 	if (!GetModuleFileNameW(library, path, MAX_PATH) || CompareStringOrdinal(path, length, system, length, TRUE) != CSTR_EQUAL)
 		return 0;
 	FreeLibrary(library);

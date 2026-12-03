@@ -5665,6 +5665,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(x86_capture_context_fixture ALL DEPENDS ${x86_capture_context_client})
                 add_test(NAME native_x86_capture_context COMMAND raven --run-process --execution=native ${x86_capture_context_client})
                 set_tests_properties(native_x86_capture_context PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # Direct2D, DirectWrite and Windows Animation in the system directory of a 32-bit program, as WinUI's CoreMessaging asks for them.
+                set(x86_system_graphics_client ${CMAKE_CURRENT_BINARY_DIR}/x86-system-graphics/client.exe)
+                add_custom_command(OUTPUT ${x86_system_graphics_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-system-graphics
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_system_graphics_client} ${LOADER_SOURCES}/system_graphics_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/system_graphics_client.c VERBATIM)
+                add_custom_target(x86_system_graphics_fixture ALL DEPENDS ${x86_system_graphics_client})
+                add_test(NAME native_x86_system_graphics COMMAND raven --run-process --execution=native ${x86_system_graphics_client})
+                set_tests_properties(native_x86_system_graphics PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
                     COMMAND ${RAVEN_MINGW32} -c -O2 -w -ffreestanding -fno-builtin -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
