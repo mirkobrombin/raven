@@ -93,4 +93,83 @@ ReflectedType read_type(std::span<const uint8_t> chunk, size_t at, bool sm5, int
 
 }
 
+void read_resource_definitions(std::span<const uint8_t> chunk, std::vector<ReflectedBinding> &bindings, std::vector<ReflectedBuffer> &buffers)
+{
+	const uint32_t buffer_count = load(chunk, 0), buffers_at = load(chunk, 4), binding_count = load(chunk, 8), bindings_at = load(chunk, 12);
+	// The longer layout of shader model 5, which newer compilers write for libraries of every model too, is marked after the creator.
+	const bool sm5 = chunk.size() >= 32 && (!std::memcmp(chunk.data() + 28, "RD11", 4) || load(chunk, 28) == 0x25441313);
+	const size_t binding_size = sm5 && load(chunk, 28) == 0x25441313 ? 40 : 32;
+	for (uint32_t i = 0; i < binding_count; ++i) {
+		const size_t at = bindings_at + size_t(i) * binding_size;
+		ReflectedBinding binding;
+		binding.name = text_at(chunk, load(chunk, at));
+		binding.input_type = load(chunk, at + 4);
+		binding.return_type = load(chunk, at + 8);
+		binding.dimension = load(chunk, at + 12);
+		binding.samples = load(chunk, at + 16);
+		binding.bind_point = load(chunk, at + 20);
+		binding.bind_count = load(chunk, at + 24);
+		binding.flags = load(chunk, at + 28);
+		bindings.push_back(binding);
+	}
+	for (uint32_t i = 0; i < buffer_count; ++i) {
+		const size_t at = buffers_at + size_t(i) * 24;
+		ReflectedBuffer buffer;
+		buffer.name = text_at(chunk, load(chunk, at));
+		const uint32_t variable_count = load(chunk, at + 4), variables_at = load(chunk, at + 8);
+		buffer.size = load(chunk, at + 12);
+		buffer.kind = load(chunk, at + 20);
+		for (uint32_t k = 0; k < variable_count; ++k) {
+			const size_t variable_at = variables_at + size_t(k) * (sm5 ? 40 : 24);
+			ReflectedVariable variable;
+			variable.name = text_at(chunk, load(chunk, variable_at));
+			variable.offset = load(chunk, variable_at + 4);
+			variable.size = load(chunk, variable_at + 8);
+			variable.used = load(chunk, variable_at + 12) & 2;
+			variable.type = read_type(chunk, load(chunk, variable_at + 16), sm5, 0);
+			buffer.variables.push_back(variable);
+		}
+		buffers.push_back(buffer);
+	}
+}
+
+std::optional<std::vector<Function>> read_library(std::span<const uint8_t> blob)
+{
+	try {
+		const auto chunks = read_container(blob);
+		const Chunk *header = find_chunk(chunks, "LIBH");
+		if (!header)
+			return std::nullopt;
+		const uint32_t count = load(header->data, 12), table = load(header->data, 16);
+		std::vector<Function> functions;
+		for (const auto &chunk : chunks) {
+			if (std::memcmp(chunk.tag.data(), "LIBF", 4))
+				continue;
+			if (functions.size() == count)
+				return std::nullopt;
+			Function function;
+			function.name = text_at(header->data, load(header->data, table + functions.size() * 8 + 4));
+			const auto parts = read_container(chunk.data);
+			const Chunk *program = find_chunk(parts, "SHDR"), *parameters = find_chunk(parts, "LFS0"), *resources = find_chunk(parts, "RDEF");
+			if (!program)
+				program = find_chunk(parts, "SHEX");
+			if (!program || !parameters || program->data.size() % 4)
+				return std::nullopt;
+			function.program.resize(program->data.size() / 4);
+			std::memcpy(function.program.data(), program->data.data(), program->data.size());
+			function.parameters = read_parameters(parameters->data);
+			// The return value is the first record, named after the function and only written.
+			function.returns = !function.parameters.empty() && function.parameters[0].flags == 2 && function.parameters[0].name == function.name;
+			if (resources)
+				read_resource_definitions(resources->data, function.bindings, function.buffers);
+			functions.push_back(std::move(function));
+		}
+		if (functions.size() != count)
+			return std::nullopt;
+		return functions;
+	} catch (const Failure &) {
+		return std::nullopt;
+	}
+}
+
 }
