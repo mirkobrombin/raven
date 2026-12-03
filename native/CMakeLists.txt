@@ -3816,6 +3816,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(thread_priority_fixture ALL DEPENDS ${THREAD_PRIORITY_CLIENT})
             add_test(NAME native_thread_priority COMMAND raven --run-process --execution=native ${THREAD_PRIORITY_CLIENT})
             set_tests_properties(native_thread_priority PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            # The registers RtlCaptureContext gives its caller.
+            set(CAPTURE_CONTEXT_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/capture-context.exe)
+            add_custom_command(OUTPUT ${CAPTURE_CONTEXT_CLIENT}
+                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${CAPTURE_CONTEXT_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/capture_context_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/capture_context_client.c VERBATIM)
+            add_custom_target(capture_context_fixture ALL DEPENDS ${CAPTURE_CONTEXT_CLIENT})
+            add_test(NAME native_capture_context COMMAND raven --run-process --execution=native ${CAPTURE_CONTEXT_CLIENT})
+            set_tests_properties(native_capture_context PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             # No debugger is reported, unless RAVEN_TRACE_DEBUGGER asks for one so that libraries write their failure logs.
             set(DEBUGGER_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/debugger.exe)
             add_custom_command(OUTPUT ${DEBUGGER_CLIENT}
@@ -5646,6 +5655,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(x86_thread_priority_fixture ALL DEPENDS ${x86_thread_priority_client})
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The registers RtlCaptureContext gives a 32-bit caller.
+                set(x86_capture_context_client ${CMAKE_CURRENT_BINARY_DIR}/x86-capture-context/client.exe)
+                add_custom_command(OUTPUT ${x86_capture_context_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-capture-context
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_capture_context_client} ${LOADER_SOURCES}/capture_context_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/capture_context_client.c VERBATIM)
+                add_custom_target(x86_capture_context_fixture ALL DEPENDS ${x86_capture_context_client})
+                add_test(NAME native_x86_capture_context COMMAND raven --run-process --execution=native ${x86_capture_context_client})
+                set_tests_properties(native_x86_capture_context PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
                     COMMAND ${RAVEN_MINGW32} -c -O2 -w -ffreestanding -fno-builtin -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
