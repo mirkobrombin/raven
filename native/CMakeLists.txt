@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # user32's private numbered entries pop what their 32-bit callers push, as WinUI's input libraries call them.
+                set(x86_user32_ordinals_client ${CMAKE_CURRENT_BINARY_DIR}/x86-user32-ordinals/client.exe)
+                add_custom_command(OUTPUT ${x86_user32_ordinals_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-user32-ordinals
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_user32_ordinals_client} ${LOADER_SOURCES}/user32_ordinals_client.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/user32_ordinals_client.c VERBATIM)
+                add_custom_target(x86_user32_ordinals_fixture ALL DEPENDS ${x86_user32_ordinals_client})
+                add_test(NAME native_x86_user32_ordinals COMMAND raven --run-process --execution=native ${x86_user32_ordinals_client})
+                set_tests_properties(native_x86_user32_ordinals PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # A 32-bit thread keeps its registers across a wait while another thread runs, as CoreMessaging waits on a reply.
                 set(x86_wait_registers_client ${CMAKE_CURRENT_BINARY_DIR}/x86-wait-registers/client.exe)
                 add_custom_command(OUTPUT ${x86_wait_registers_client}
