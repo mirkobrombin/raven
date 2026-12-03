@@ -7834,6 +7834,27 @@ static BOOL texture_drawable(struct bitmap *bitmap)
 
 /* What DrawImage draws of an effect: the part of its output that falls on the target, rendered and then drawn as a bitmap at its place,
  * through the target's transform as any image is. The corner of the part asked for goes to the offset, as for a bitmap. */
+/* The first drawing held for the target's texture sends what is drawn from then on to pixels of their own, clear, with the clips in
+ * force pushed on them too (see held_draw). False when there are no such pixels. */
+static BOOL hold_start(struct target *self)
+{
+	struct bitmap *onto = self->bitmap;
+	struct command clear;
+	UINT32 at;
+	if (onto->held_count)
+		return TRUE;
+	if (!onto->over && !(onto->over = RavenCanvasCreate(onto->pixels.width, onto->pixels.height)))
+		return FALSE;
+	command_start(self, &clear, OP_CLEAR);
+	put_matrix(clear.transform, &identity);
+	queue_command(self, onto->over, &clear, NULL, 0);
+	for (at = 0; at < self->pushed; ++at)
+		queue_command(self, onto->over, &self->pushes[at].command, self->pushes[at].data, self->pushes[at].size);
+	onto->over_shared = self->pushed;
+	onto->over_drawn = FALSE;
+	return TRUE;
+}
+
 static void draw_effect(struct target *self, struct effect *effect, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
 	D2D1_INTERPOLATION_MODE interpolation)
 {
@@ -7908,25 +7929,13 @@ static void draw_effect(struct target *self, struct effect *effect, const D2D1_P
 		if (held.count) {
 			held.x = held.drawn.left + (INT32)world._31;
 			held.y = held.drawn.top + (INT32)world._32;
-			if (!onto->held_count) {
-				/* What is drawn from here on starts on clear pixels of the target's size. */
-				struct command clear;
-				if (!onto->over && !(onto->over = RavenCanvasCreate(onto->pixels.width, onto->pixels.height))) {
-					FREE(held.constants);
-					for (at = 0; at < SHADER_INPUTS; ++at)
-						FREE(held.bytes[at]);
-					memset(&held, 0, sizeof(held));
-					bytes = effect_bytes(effect, links, count, &area, NULL);
-					goto drawn_aside;
-				}
-				command_start(self, &clear, OP_CLEAR);
-				put_matrix(clear.transform, &identity);
-				queue_command(self, onto->over, &clear, NULL, 0);
-				/* The clips in force hold for what is drawn from here on as well. */
-				for (at = 0; at < self->pushed; ++at)
-					queue_command(self, onto->over, &self->pushes[at].command, self->pushes[at].data, self->pushes[at].size);
-				onto->over_shared = self->pushed;
-				onto->over_drawn = FALSE;
+			if (!hold_start(self)) {
+				FREE(held.constants);
+				for (at = 0; at < SHADER_INPUTS; ++at)
+					FREE(held.bytes[at]);
+				memset(&held, 0, sizeof(held));
+				bytes = effect_bytes(effect, links, count, &area, NULL);
+				goto drawn_aside;
 			}
 			onto->held[onto->held_count++] = held;
 			self->drawn = TRUE;
