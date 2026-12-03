@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # A heap a 32-bit program builds over memory of its own, as DirectComposition builds the one it shares with its compositor.
+                set(x86_placed_heap_client ${CMAKE_CURRENT_BINARY_DIR}/x86-placed-heap/client.exe)
+                add_custom_command(OUTPUT ${x86_placed_heap_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-placed-heap
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_placed_heap_client} ${LOADER_SOURCES}/placed_heap_client.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/placed_heap_client.c VERBATIM)
+                add_custom_target(x86_placed_heap_fixture ALL DEPENDS ${x86_placed_heap_client})
+                add_test(NAME native_x86_placed_heap COMMAND raven --run-process --execution=native ${x86_placed_heap_client})
+                set_tests_properties(native_x86_placed_heap PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # Delay-loaded imports a 32-bit program resolves one at a time, as XAML resolves XmlLite's.
                 set(x86_delay_resolve_client ${CMAKE_CURRENT_BINARY_DIR}/x86-delay-resolve/client.exe)
                 add_custom_command(OUTPUT ${x86_delay_resolve_client}
