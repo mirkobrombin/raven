@@ -443,6 +443,44 @@ void __stdcall raven_raise_exception(DWORD code, DWORD flags, DWORD count, const
 	dispatch(&record, &context);
 }
 
+/* RtlCaptureContext for 32-bit programs: the caller's registers as they are when the call returns, its four bytes of argument taken off
+ * the stack. */
+__asm__(".globl _raven_capture_context@4\n"
+	"_raven_capture_context@4:\n\t"
+	"pushl %eax\n\t"
+	"movl 8(%esp), %eax\n\t"
+	"movl $0x10007, 0x00(%eax)\n\t"
+	"movl %edi, 0x9c(%eax)\n\t"
+	"movl %esi, 0xa0(%eax)\n\t"
+	"movl %ebx, 0xa4(%eax)\n\t"
+	"movl %edx, 0xa8(%eax)\n\t"
+	"movl %ecx, 0xac(%eax)\n\t"
+	"popl 0xb0(%eax)\n\t"
+	"movl %ebp, 0xb4(%eax)\n\t"
+	"movl (%esp), %ecx\n\t"
+	"movl %ecx, 0xb8(%eax)\n\t"
+	"pushfl\n\t"
+	"popl 0xc0(%eax)\n\t"
+	"leal 8(%esp), %ecx\n\t"
+	"movl %ecx, 0xc4(%eax)\n\t"
+	"movl %gs, %ecx\n\t"
+	"movl %ecx, 0x8c(%eax)\n\t"
+	"movl %fs, %ecx\n\t"
+	"movl %ecx, 0x90(%eax)\n\t"
+	"movl %es, %ecx\n\t"
+	"movl %ecx, 0x94(%eax)\n\t"
+	"movl %ds, %ecx\n\t"
+	"movl %ecx, 0x98(%eax)\n\t"
+	"movl %cs, %ecx\n\t"
+	"movl %ecx, 0xbc(%eax)\n\t"
+	"movl %ss, %ecx\n\t"
+	"movl %ecx, 0xc8(%eax)\n\t"
+	"movl 0xac(%eax), %ecx\n\t"
+	"movl 0xb0(%eax), %eax\n\t"
+	"ret $4");
+_Static_assert(offsetof(CONTEXT, Edi) == 0x9c && offsetof(CONTEXT, Eax) == 0xb0 && offsetof(CONTEXT, Esp) == 0xc4 && offsetof(CONTEXT, SegSs) == 0xc8,
+	"the offsets the capture writes");
+
 /* DebugBreak for 32-bit programs: a breakpoint instruction, which the runtime hands to the program as any other. */
 void __stdcall raven_debug_break(void)
 {

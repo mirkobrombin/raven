@@ -23,6 +23,7 @@ EXPORTS
 	??_7exception@@6B@ = raven_exception_vtable DATA
 	raven_raise_exception = raven_raise_exception@16
 	raven_debug_break = raven_debug_break@0
+	raven_capture_context = raven_capture_context@4
 	raven_unwind = raven_unwind@16
 	raven_dispatch_fault = raven_dispatch_fault@8
 	raven_create_fiber = raven_create_fiber@12
