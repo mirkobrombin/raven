@@ -5656,6 +5656,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # A library already loaded is the same image when asked for by its full path, as WinUI asks for CoreMessagingXP.
+                set(x86_path_once ${CMAKE_CURRENT_BINARY_DIR}/x86-path-once)
+                add_custom_command(OUTPUT ${x86_path_once}/client.exe ${x86_path_once}/path-once-import.dll ${x86_path_once}/path-once-later.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${x86_path_once}
+                    COMMAND ${RAVEN_MINGW32} -O1 -shared -nostdlib -fno-stack-protector -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${x86_path_once}/path-once-import.dll ${LOADER_SOURCES}/path_once_library.c -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} -O1 -shared -nostdlib -fno-stack-protector -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${x86_path_once}/path-once-later.dll ${LOADER_SOURCES}/path_once_library.c -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_path_once}/client.exe ${LOADER_SOURCES}/path_once_client.c ${x86_path_once}/path-once-import.dll -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/path_once_client.c ${LOADER_SOURCES}/path_once_library.c VERBATIM)
+                add_custom_target(x86_path_once_fixture ALL DEPENDS ${x86_path_once}/client.exe)
+                add_test(NAME native_x86_path_once COMMAND raven --run-process --execution=native ${x86_path_once}/client.exe)
+                set_tests_properties(native_x86_path_once PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The splay and AVL generic tables of ntdll for a 32-bit program, as WinUI's composition libraries use them.
                 set(x86_generic_tables_client ${CMAKE_CURRENT_BINARY_DIR}/x86-generic-tables/client.exe)
                 add_custom_command(OUTPUT ${x86_generic_tables_client}
