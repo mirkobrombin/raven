@@ -615,4 +615,87 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 
 }
 
+namespace {
+
+// Bindings made by name take the slot the library's functions bind that name to.
+std::vector<Instance> resolve_names(const std::vector<Instance> &libraries)
+{
+	auto resolved = libraries;
+	for (auto &instance : resolved) {
+		auto resolve = [&](std::vector<Binding> &bindings, auto kind, const char *what) {
+			for (auto &binding : bindings) {
+				if (binding.name.empty())
+					continue;
+				const ReflectedBinding *found = nullptr;
+				for (const auto &function : instance.functions)
+					for (const auto &reflected : function.bindings)
+						if (!found && reflected.name == binding.name && kind(reflected.input_type))
+							found = &reflected;
+				if (!found)
+					throw Failure{"no function of the library binds the " + std::string(what) + " " + binding.name};
+				binding.source = found->bind_point;
+			}
+		};
+		// D3D_SIT_CBUFFER 0 and D3D_SIT_SAMPLER 3; textures, texture buffers and read-only buffers are the rest a library may read.
+		resolve(instance.buffers, [](uint32_t type) { return type == 0; }, "constant buffer");
+		resolve(instance.samplers, [](uint32_t type) { return type == 3; }, "sampler");
+		resolve(instance.resources, [](uint32_t type) { return type != 0 && type != 3; }, "resource");
+	}
+	return resolved;
+}
+
+}
+
+namespace {
+
+// One link: where the calls' registers go, the signatures, and the program made so far.
+struct Linking {
+	Linking(const Graph &graph, bool pixel) : graph(graph), pixel(pixel) {}
+
+	const Graph &graph;
+	bool pixel = false;
+	Program program;
+	std::vector<Placement> places;
+	std::vector<SignatureElement> inputs, outputs;
+	// The first register of each signature parameter; ~0 for depth.
+	std::vector<uint32_t> input_registers, output_registers;
+
+	void place(const std::vector<Instance> &libraries);
+	void sign();
+	const Parameter &parameter(int32_t node, int32_t index) const;
+	void pass_into(int32_t node);
+};
+
+void Linking::place(const std::vector<Instance> &libraries)
+{
+	for (const auto &call : graph.calls) {
+		Placement place;
+		for (const auto &library : libraries)
+			for (const auto &function : library.functions)
+				if (!place.function && library.space == call.space && function.name == call.function)
+					place.function = &function, place.instance = &library;
+		if (!place.function)
+			throw Failure{"no library used in the namespace '" + call.space + "' has the function " + call.function};
+		uint32_t temps = 0, indexables = 0, in = 0, out = 0;
+		measure(*place.function, temps, indexables);
+		for (const auto &parameter : place.function->parameters) {
+			if ((parameter.flags & 1) && parameter.first_in_register >= 0)
+				in = std::max(in, uint32_t(parameter.first_in_register) + parameter.rows);
+			if ((parameter.flags & 2) && parameter.first_out_register >= 0)
+				out = std::max(out, uint32_t(parameter.first_out_register) + parameter.rows);
+		}
+		place.temps = program.temps;
+		place.indexables = program.indexables;
+		program.temps += temps;
+		program.indexables += indexables;
+		for (uint32_t i = 0; i < in; ++i)
+			place.inputs.push_back(program.temps++);
+		for (uint32_t i = 0; i < out; ++i)
+			place.outputs.push_back(program.temps++);
+		places.push_back(place);
+	}
+}
+
+}
+
 }
