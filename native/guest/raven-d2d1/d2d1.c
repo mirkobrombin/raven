@@ -1594,6 +1594,10 @@ struct bitmap {
 	/* For a bitmap over a Direct3D texture: whether Direct2D draws into it, so that its own pixels are the newer ones, the frame in
 	 * which the texture's pixels were last read and the areas read in it. */
 	BOOL targeted;
+	/* Where Direct2D may have changed the pixels since the texture last took them; the texture keeps the rest, which the program may
+	 * have written with its device as DirectComposition writes the white pixel of an atlas. */
+	BOOL changed_anywhere;
+	RECT changed;
 	LONG read_frame;
 	UINT32 read_count;
 	RECT read[256];
@@ -1684,6 +1688,7 @@ static HRESULT STDMETHODCALLTYPE bitmap_CopyFromMemory(void *iface, const D2D1_R
 {
 	struct bitmap *self = iface;
 	D2D1_RECT_U area = {0, 0, self->pixels.width, self->pixels.height};
+	self->changed_anywhere = TRUE;
 	if (rect)
 		area = *rect;
 	self->shared_taken = FALSE;
@@ -1833,6 +1838,7 @@ static HRESULT STDMETHODCALLTYPE bitmap_CopyFromBitmap(void *iface, const D2D1_P
 	if (!from)
 		return E_INVALIDARG;
 	share_in(from);
+	self->changed_anywhere = TRUE;
 	copy_surface(self->surface, from->surface, point, rect, from->pixels);
 	if (self->shared)
 		share_back(self);
@@ -2764,11 +2770,13 @@ static void command_start(const struct target *self, struct command *command, UI
 	command->opacity = 1;
 }
 
+static void mark_changed(struct target *self, const struct command *command);
 static void send(struct target *self, const struct command *command, const struct bytes *data)
 {
 	if (!self->bitmap)
 		return;
 	self->drawn = TRUE;
+	mark_changed(self, command);
 	/* A clear of the whole target does away with the drawings that wait for its texture; anything else drawn after them goes to the
 	   pixels laid over them. */
 	if (self->bitmap->held_count && command->op == OP_CLEAR && !self->pushed)
@@ -3425,6 +3433,28 @@ static BOOL base_clip(const struct target *self, D2D1_RECT_F *rect)
 	return TRUE;
 }
 
+/* A drawing can change the target only within the composition clip and drawing area under it, the whole target without them. */
+static LONG float_edge(float value, BOOL up);
+static void mark_changed(struct target *self, const struct command *command)
+{
+	struct bitmap *bitmap = self->bitmap;
+	D2D1_RECT_F rect;
+	if (command->op == OP_PUSH_CLIP || command->op == OP_PUSH_LAYER || command->op == OP_POP || bitmap->changed_anywhere)
+		return;
+	if (!self->base_pushes || !base_clip(self, &rect)) {
+		bitmap->changed_anywhere = TRUE;
+		return;
+	}
+	const RECT area = {max(float_edge(rect.left, FALSE), 0), max(float_edge(rect.top, FALSE), 0),
+		min(float_edge(rect.right, TRUE), (LONG)bitmap->pixels.width), min(float_edge(rect.bottom, TRUE), (LONG)bitmap->pixels.height)};
+	if (area.right <= area.left || area.bottom <= area.top)
+		return;
+	if (bitmap->changed.right <= bitmap->changed.left || bitmap->changed.bottom <= bitmap->changed.top)
+		bitmap->changed = area;
+	else
+		UnionRect(&bitmap->changed, &bitmap->changed, &area);
+}
+
 /* Pushes the composition clip and drawing area under nothing else, in pixels whatever the transform, when either is set. */
 static void push_composition_clip(struct target *self)
 {
@@ -3827,7 +3857,14 @@ static void present(struct target *self)
 		/* The texture behind the surface takes the pixels through its device's immediate context; RGBA textures get their red and blue
 		 * swapped on the way. */
 		ID3D11Resource *resource = NULL;
-		if (SUCCEEDED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Resource, (void **)&resource))) {
+		/* Only what Direct2D may have changed goes to the texture, so that what the program wrote there itself stays. */
+		const RECT whole = {0, 0, (LONG)width, (LONG)height};
+		const RECT changed = bitmap->changed_anywhere ? whole : bitmap->changed;
+		const D3D11_BOX box = {(UINT)max(changed.left, 0), (UINT)max(changed.top, 0), 0, (UINT)max(changed.right, 0), (UINT)max(changed.bottom, 0), 1};
+		const size_t first = (size_t)box.top * width + box.left;
+		bitmap->changed_anywhere = FALSE;
+		SetRectEmpty(&bitmap->changed);
+		if (box.right > box.left && box.bottom > box.top && SUCCEEDED(dxgi_texture(bitmap->dxgi, &IID_ID3D11Resource, (void **)&resource))) {
 			ID3D11Device *device = NULL;
 			ID3D11DeviceContext *context = NULL;
 			DXGI_SURFACE_DESC desc;
@@ -3855,7 +3892,7 @@ static void present(struct target *self)
 							halves[index * 4 + 2] = byte_half[pixels[index * 4]];
 							halves[index * 4 + 3] = byte_half[pixels[index * 4 + 3]];
 						}
-						ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, halves, width * 8, 0);
+						ID3D11DeviceContext_UpdateSubresource(context, resource, 0, &box, halves + first * 4, width * 8, 0);
 						FREE(halves);
 					}
 				} else if (context && desc.Format == DXGI_FORMAT_A8_UNORM) {
@@ -3863,9 +3900,9 @@ static void present(struct target *self)
 					UINT32 index;
 					for (index = 0; index < width * height; ++index)
 						pixels[index] = pixels[index * 4 + 3];
-					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, pixels, width, 0);
+					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, &box, pixels + first, width, 0);
 				} else if (context)
-					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, NULL, pixels, width * 4, 0);
+					ID3D11DeviceContext_UpdateSubresource(context, resource, 0, &box, pixels + first * 4, width * 4, 0);
 				if (context)
 					ID3D11DeviceContext_Release(context);
 				ID3D11Device_Release(device);
@@ -4168,6 +4205,7 @@ static void STDMETHODCALLTYPE composition_Batch(void *iface, IUnknown *batch)
 	}
 	IUnknown_AddRef(batch);
 	onto->held[onto->held_count++] = held;
+	onto->changed_anywhere = TRUE;
 	self->drawn = TRUE;
 }
 
@@ -4566,6 +4604,7 @@ static HRESULT STDMETHODCALLTYPE bitmap_CopyFromRenderTarget(void *iface, const 
 	struct target *from = target_of(source);
 	if (!from || !from->bitmap)
 		return E_INVALIDARG;
+	self->changed_anywhere = TRUE;
 	copy_surface(self->surface, from->bitmap->surface, point, rect, from->bitmap->pixels);
 	if (self->shared)
 		share_back(self);
@@ -4792,6 +4831,7 @@ static HRESULT STDMETHODCALLTYPE gdi_ReleaseDC(void *iface, const RECT *update)
 	const UINT32 width = self->bitmap ? self->bitmap->pixels.width : 0, height = self->bitmap ? self->bitmap->pixels.height : 0;
 	if (!self->gdi_dc)
 		return D2DERR_WRONG_STATE;
+	self->bitmap->changed_anywhere = TRUE;
 	canvas_pixels(self->bitmap->surface, 0, 0, width, height, self->gdi_bits, width * 4, 1);
 	SelectObject(self->gdi_dc, self->gdi_previous);
 	DeleteObject(self->gdi_bitmap);
@@ -8077,6 +8117,7 @@ static void draw_effect(struct target *self, struct effect *effect, const D2D1_P
 				goto drawn_aside;
 			}
 			onto->held[onto->held_count++] = held;
+			onto->changed_anywhere = TRUE;
 			self->drawn = TRUE;
 			return;
 		}
