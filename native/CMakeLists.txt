@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # The 64-bit arithmetic and stack helpers of the 32-bit ntdll, as WinUI's input library imports them.
+                set(x86_ntdll_helpers_client ${CMAKE_CURRENT_BINARY_DIR}/x86-ntdll-helpers/client.exe)
+                add_custom_command(OUTPUT ${x86_ntdll_helpers_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-ntdll-helpers
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_ntdll_helpers_client} ${LOADER_SOURCES}/ntdll_helpers_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/ntdll_helpers_client.c VERBATIM)
+                add_custom_target(x86_ntdll_helpers_fixture ALL DEPENDS ${x86_ntdll_helpers_client})
+                add_test(NAME native_x86_ntdll_helpers COMMAND raven --run-process --execution=native ${x86_ntdll_helpers_client})
+                set_tests_properties(native_x86_ntdll_helpers PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # A library already loaded is the same image when asked for by its full path, as WinUI asks for CoreMessagingXP.
                 set(x86_path_once ${CMAKE_CURRENT_BINARY_DIR}/x86-path-once)
                 add_custom_command(OUTPUT ${x86_path_once}/client.exe ${x86_path_once}/path-once-import.dll ${x86_path_once}/path-once-later.dll
