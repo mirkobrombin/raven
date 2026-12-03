@@ -38,6 +38,7 @@
 
 #include <unistd.h>
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <chrono>
 #include <csignal>
@@ -480,6 +481,14 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 					imported_names[library].insert(symbol.name);
 			}
 	}
+	// The guest components that implement part of a system library, which receive those calls directly as for 64-bit programs. A component
+	// that serves one library alone also gives it the names only it has.
+	struct Rule { const char *library, *component, *prefix; bool names = false; };
+	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"comdlg32.dll", "raven-shell.dll", "raven-shell."},
+		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
+		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
+		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
+		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true}};
 	// A library's own list of names together with the ones the graph imports from it.
 	const auto with_imports = [&](const std::string &library, std::span<const std::string_view> own) {
 		std::vector<std::string_view> merged(own.begin(), own.end());
@@ -489,6 +498,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		if (const auto found = imported_names.find(library); found != imported_names.end())
 			for (const auto &name : found->second)
 				merged.push_back(name);
+		// So does every name the guest component that serves it alone has, such as the helpers only the 32-bit ntdll exports.
+		for (const auto &rule : rules)
+			if (rule.names && library == rule.library)
+				if (const auto component = modules.all().find(rule.component); component != modules.all().end() && !component->second->runtime_api)
+					for (const auto &symbol : component->second->exports)
+						if (!symbol.names.empty())
+							merged.push_back(symbol.names.front());
 		std::sort(merged.begin(), merged.end());
 		merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
 		return merged;
@@ -502,12 +518,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	};
 	// A guest component that implements part of a system library receives those calls directly, as for 64-bit programs.
 	const auto overlay = [&](PEModule &provider, std::string_view library) {
-		struct Rule { const char *library, *component, *prefix; };
-		static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"comdlg32.dll", "raven-shell.dll", "raven-shell."},
-			{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
-			{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
-			{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-			{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-rtl32.dll", "raven-rtl32."}};
 		for (const auto &rule : rules) {
 			if (library != rule.library)
 				continue;
@@ -519,7 +529,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			for (auto &symbol : provider.exports)
 				if (!symbol.names.empty() && std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) == host_crt.end() &&
 					std::any_of(component->second->exports.begin(), component->second->exports.end(), [&](const auto &candidate) {
-						return candidate.forwarder.empty() && std::find(candidate.names.begin(), candidate.names.end(), symbol.names.front()) != candidate.names.end();
+						// A name the component passes on is taken too, unless it passes it back to the library it serves.
+						const auto target = candidate.forwarder.substr(0, candidate.forwarder.find('.'));
+						const bool back = !candidate.forwarder.empty() && library.size() > target.size() &&
+							std::equal(target.begin(), target.end(), library.begin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); }) &&
+							library.substr(target.size()) == ".dll";
+						return !back && std::find(candidate.names.begin(), candidate.names.end(), symbol.names.front()) != candidate.names.end();
 					}))
 					symbol.forwarder = rule.prefix + symbol.names.front();
 		}

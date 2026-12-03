@@ -21,3 +21,21 @@ EXPORTS
  RtlGetElementGenericTable@8
  RtlNumberGenericTableElements@4
  RtlIsGenericTableEmpty@4
+ _allmul=raven_allmul@16
+ _alldiv=raven_alldiv@16
+ _allrem=raven_allrem@16
+ _aulldiv=raven_aulldiv@16
+ _aullrem=raven_aullrem@16
+ _allshl=raven_allshl
+ _allshr=raven_allshr
+ _aullshr=raven_aullshr
+ _chkstk=raven_chkstk
+ _alloca_probe=raven_chkstk
+ memset
+ memcpy
+ memmove
+ ceil=ucrtbase.ceil
+ floor=ucrtbase.floor
+ _ftol=ucrtbase._ftol
+ _ftol2=ucrtbase._ftol2
+ _ftol2_sse=ucrtbase._ftol2_sse

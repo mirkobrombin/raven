@@ -5725,8 +5725,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW32} -O2 -ffreestanding -fno-builtin -shared -nostdlib -I${rtl_source} -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven
                         -Wl,--kill-at,--entry,0,--image-base,0x1a100000,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll
-                        ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven-rtl32.def -lgcc
-                    DEPENDS ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/raven_rtl.h ${rtl_source}/raven-rtl32.def VERBATIM)
+                        ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/x86_helpers.c ${rtl_source}/raven-rtl32.def -lgcc
+                    DEPENDS ${rtl_source}/splay.c ${rtl_source}/tables.c ${rtl_source}/memory.c ${rtl_source}/x86_helpers.c ${rtl_source}/raven_rtl.h ${rtl_source}/raven-rtl32.def VERBATIM)
                 add_custom_target(x86_rtl_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-rtl32.dll)
                 # The 32-bit C runtime component sits beside the runtime and is loaded when a 32-bit library imports ucrtbase or an API set.
