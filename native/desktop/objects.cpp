@@ -1,8 +1,10 @@
 #include "objects.h"
 #include "foreign_surface.h"
+#include "nt/desktop_lock.h"
 #include "nt/text.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <stdexcept>
 
@@ -475,6 +477,14 @@ DesktopWindow *DesktopObjects::window(uint64_t handle)
 		++window_generation;
 	}
 	return record;
+}
+
+void DesktopObjects::TableHold::check_whole()
+{
+	if (desktop_lock().held_whole())
+		return;
+	std::fprintf(stderr, "raven: the desktop's table is read without the desktop lock\n");
+	std::abort();
 }
 
 std::vector<uint64_t> DesktopObjects::window_handles() const

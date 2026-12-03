@@ -10,6 +10,7 @@
 #include "menu.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <shared_mutex>
 #include <stdexcept>
 #include <array>
@@ -445,8 +446,11 @@ private:
 	public:
 		TableHold(const DesktopObjects &owner, bool whole) : owner(owner)
 		{
-			if (!desktop_shared_depth)
+			if (!desktop_shared_depth) {
+				if (lock_checked)
+					check_whole();
 				return;
+			}
 			counted = true;
 			if (depth++) {
 				if (whole && !whole_held)
@@ -476,6 +480,9 @@ private:
 		bool counted = false;
 		static inline thread_local unsigned depth = 0;
 		static inline thread_local bool whole_held = false;
+		// RAVEN_CHECK_DESKTOP_LOCK stops the process when a thread reads the table holding the desktop lock neither way.
+		static inline const bool lock_checked = std::getenv("RAVEN_CHECK_DESKTOP_LOCK") != nullptr;
+		static void check_whole();
 	};
 	TouchedHandles windows_touched{}, menus_touched{}, bitmaps_touched{}, dcs_touched{}, icons_touched{}, regions_touched{};
 	// How many contexts each bitmap is selected into.
