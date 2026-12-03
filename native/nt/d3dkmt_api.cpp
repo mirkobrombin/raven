@@ -82,6 +82,25 @@ void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context)
 		locals->erase(adapter);
 		call.ret(success);
 	});
+	// D3DKMTQueryAdapterInfo: hAdapter, the type, the caller's data and its size. The adapter's driver is a WDDM 2.7 one that renders and
+	// displays and is never being updated; what else a driver tells of itself is not supported.
+	registry.add("D3DKMTQueryAdapterInfo", 1, [locals](ApiCall &call) {
+		constexpr uint32_t check_driver_update_status = 11, driver_version = 13, adapter_type = 15;
+		constexpr uint32_t wddm_2_7 = 2700, renders_and_displays = 3;
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const auto at = layout("uupu", call.pointer_width());
+		const uint64_t data = call.load_pointer(call[0] + at[2]);
+		const uint32_t type = call.load<uint32_t>(call[0] + at[1]), size = call.load<uint32_t>(call[0] + at[3]);
+		if (!locals->find(call.load<uint32_t>(call[0]), Local::Kind::adapter))
+			return call.ret(invalid_parameter);
+		if (type != check_driver_update_status && type != driver_version && type != adapter_type)
+			return call.ret(not_supported);
+		if (!data || size != 4)
+			return call.ret(invalid_parameter);
+		call.store<uint32_t>(data, type == driver_version ? wddm_2_7 : type == adapter_type ? renders_and_displays : 0);
+		call.ret(success);
+	});
 	registry.add("D3DKMTCreateDevice", 1, [locals](ApiCall &call) {
 		const uint32_t adapter = call[0] ? call.load<uint32_t>(call[0]) : 0;
 		if (!locals->find(adapter, Local::Kind::adapter))

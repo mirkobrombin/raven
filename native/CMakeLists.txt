@@ -2727,6 +2727,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(d3dkmt_contract_fixture_${installer_arch} ALL DEPENDS ${fixture}/d3dkmt-contract.exe)
                 add_test(NAME native_d3dkmt_contract_${installer_arch} COMMAND raven --run-process --execution=native ${fixture}/d3dkmt-contract.exe)
                 set_tests_properties(native_d3dkmt_contract_${installer_arch} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                add_custom_command(OUTPUT ${fixture}/d3dkmt-adapter-info.exe
+                    COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
+                        -o ${fixture}/d3dkmt-adapter-info.exe ${PROJECT_SOURCE_DIR}/testdata/native_loader/d3dkmt_adapter_info_client.c -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/d3dkmt_adapter_info_client.c VERBATIM)
+                add_custom_target(d3dkmt_adapter_info_fixture_${installer_arch} ALL DEPENDS ${fixture}/d3dkmt-adapter-info.exe)
+                add_test(NAME native_d3dkmt_adapter_info_${installer_arch} COMMAND raven --run-process --execution=native ${fixture}/d3dkmt-adapter-info.exe)
+                set_tests_properties(native_d3dkmt_adapter_info_${installer_arch} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 add_custom_command(OUTPUT ${fixture}/shell-managed-window.exe
                     COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
                         -o ${fixture}/shell-managed-window.exe ${PROJECT_SOURCE_DIR}/testdata/native_loader/shell_managed_window.c -luser32 -lkernel32
