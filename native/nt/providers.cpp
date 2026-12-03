@@ -3275,7 +3275,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	set_foreign_nudge(threads.remote_nudge());
 	windows.set_block([&threads](std::function<bool()> ready, std::optional<std::chrono::steady_clock::time_point> wake) {
 		HostWait waiting;
-		threads.block([ready = std::move(ready)] { const DesktopScope desktop_scope; return ready(); }, wake, false, false, true);
+		threads.block(std::move(ready), wake, false, false, true);
 	});
 	windows.set_tell([&threads](uint32_t thread) { threads.tell(thread); });
 	threads.add_end_listener([&windows](uint32_t thread) { const DesktopScope desktop_scope; windows.thread_ended(thread); });

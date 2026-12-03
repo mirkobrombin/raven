@@ -1522,8 +1522,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	guest_threads.set_watched([reactor = kernel.reactor](std::vector<pollfd> &descriptors) { reactor->watch(descriptors); });
 	kernel.reactor->set_watch_added([&guest_threads](int descriptor, short events) { guest_threads.watch_added(descriptor, events); });
 	// Waits that also wake for messages ask the window system, and the window system sleeps as the scheduler does.
-	kernel.queue_status = [&windows](uint32_t thread,uint32_t mask,bool clear) { return windows.queue_status(thread,mask,clear); };
-	kernel.present_frames = [&windows] { return windows.present_frames(); };
+	// The scheduler looks at a waiting thread's condition after the thread gave the desktop lock up with the runtime: what looks at the
+	// windows' queues takes it again.
+	kernel.queue_status = [&windows](uint32_t thread,uint32_t mask,bool clear) {
+		const DesktopScope desktop_scope;
+		return windows.queue_status(thread,mask,clear);
+	};
+	kernel.present_frames = [&windows] { const DesktopScope desktop_scope; return windows.present_frames(); };
 	// Another process's message wakes a waiting thread when it lands, not at its next look.
 	set_foreign_nudge(guest_threads.remote_nudge());
 	kernel.module_named = [&module_api](uint64_t address, bool wide) { return module_api.module_handle(address, wide); };

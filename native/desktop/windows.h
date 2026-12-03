@@ -46,7 +46,12 @@ public:
 	bool shown(uint64_t window);
 	void set_deadline(std::chrono::steady_clock::time_point deadline);
 	// Parks a message waiter while other guest threads run, until input arrives or the next timer is due.
-	void set_message_wait(std::function<void(std::function<bool()>,std::chrono::steady_clock::time_point)> wait) { message_wait = std::move(wait); }
+	void set_message_wait(std::function<void(std::function<bool()>,std::chrono::steady_clock::time_point)> wait)
+	{
+		message_wait = [wait = std::move(wait)](std::function<bool()> ready, std::chrono::steady_clock::time_point until) {
+			wait(desktop_condition(std::move(ready)), until);
+		};
+	}
 	// Told when a thread takes a message of the mouse or the keyboard from its queue, for the scheduler to favor that thread.
 	void set_input_taken(std::function<void()> taken) { input_taken = std::move(taken); }
 	// How a thread waiting for messages sleeps when every other thread waits too: until the time `until` allows for the other threads,
@@ -60,7 +65,12 @@ public:
 	}
 	// Blocks the calling guest thread until the condition holds while the others run (a message sent to another thread's window).
 	// Waits, letting the other threads run, until ready answers true or, when given, the time comes.
-	void set_block(std::function<void(std::function<bool()>, std::optional<std::chrono::steady_clock::time_point>)> block) { block_hook = std::move(block); }
+	void set_block(std::function<void(std::function<bool()>, std::optional<std::chrono::steady_clock::time_point>)> block)
+	{
+		block_hook = [block = std::move(block)](std::function<bool()> ready, std::optional<std::chrono::steady_clock::time_point> wake) {
+			block(desktop_condition(std::move(ready)), wake);
+		};
+	}
 	// Wakes a guest thread whose wait for its messages, or for the answer to one it sent, may have ended: its queue changed, a window of
 	// it needs painting, or its message was answered. Those waits look again only when told, or for input, timers and other processes.
 	void set_tell(std::function<void(uint32_t)> tell)
@@ -376,6 +386,9 @@ private:
 	bool dumped=false;
 	std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
 	std::chrono::steady_clock::time_point deadline;
+	// The scheduler looks at a waiting thread's condition from the thread that holds the runtime, or from the waiting thread itself, after
+	// it gave the desktop lock up, while calls beside the runtime change the desktop under the lock shared: a condition takes it again.
+	static std::function<bool()> desktop_condition(std::function<bool()> ready);
 	std::function<void(std::function<bool()>,std::chrono::steady_clock::time_point)> message_wait;
 	std::function<void()> input_taken;
 	std::function<std::chrono::steady_clock::time_point(std::chrono::steady_clock::time_point)> idle_until;

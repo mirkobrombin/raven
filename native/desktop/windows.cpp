@@ -3385,6 +3385,14 @@ void NativeWindows::publish_words()
 	}
 }
 
+std::function<bool()> NativeWindows::desktop_condition(std::function<bool()> ready)
+{
+	return [ready = std::move(ready)] {
+		const DesktopScope desktop_scope;
+		return ready();
+	};
+}
+
 void NativeWindows::api_left()
 {
 	// What the returning call touched is written now: the call is over, so no pointer of its can change it later.
