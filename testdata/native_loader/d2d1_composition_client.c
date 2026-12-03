@@ -310,6 +310,25 @@ int raven_entry(void)
 	IDXGISurface_Release(alpha_surface);
 	ID3D11Texture2D_Release(alpha_staging);
 	ID3D11Texture2D_Release(alpha);
+	/* A clear stays inside the drawing area the compositor gives, even when the area is taken away and the target changed before the
+	   draw ends, as XAML draws its text: the atlas keeps the white pixel the compositor put in its corner. */
+	const RECT inner = {2, 2, 14, 14};
+	const D2D1_COLOR_F clear = {0, 0, 0, 0};
+	atlases->lpVtbl->drawing_area(atlases, view, &inner);
+	ID2D1DeviceContext_SetTarget(context, (void *)view);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_Clear((ID2D1RenderTarget *)context, &clear);
+	atlases->lpVtbl->drawing_area(atlases, view, NULL);
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)))
+		return 29;
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)staging, (ID3D11Resource *)atlas);
+	if (FAILED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped)))
+		return 29;
+	const BYTE kept = ((const BYTE *)mapped.pData)[0], middle = ((const BYTE *)mapped.pData)[mapped.RowPitch * 7 + 7];
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
+	if (kept != 255 || middle != 0)
+		return 29;
 	ID2D1SolidColorBrush_Release(paint);
 	IUnknown_Release((IUnknown *)part_bitmap);
 	IDXGISurface2_Release(part);
