@@ -113,11 +113,15 @@ int raven_entry(void)
 	D3D11_TEXTURE2D_DESC desc;
 	ID3D11Texture2D_GetDesc(texture, &desc);
 	static const FLOAT red[4] = {1, 0, 0, 1};
-	if (desc.Width < 16 || desc.Height < 16 || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !fill(d3d, context, texture, red))
+	if (desc.Width < 16 || desc.Height < 16 || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM)
 		return 10;
-	ID3D11Texture2D_Release(texture);
 	if (call(surface, SURFACE_SUSPEND) != S_OK || call(surface, SURFACE_RESUME) != S_OK || call(surface, SURFACE_END) != S_OK)
 		return 11;
+	/* What a program's device draws shows at the next commit, even when the device only runs it after EndDraw, as a compositor that
+	   batches its drawing does. */
+	if (!fill(d3d, context, texture, red))
+		return 10;
+	ID3D11Texture2D_Release(texture);
 	/* A draw of part of the surface says where in the texture that part is. */
 	const RECT right_half = {8, 0, 16, 16};
 	IDXGISurface *part = NULL;
