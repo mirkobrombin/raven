@@ -8302,7 +8302,7 @@ struct device {
 };
 
 /* An interface of the device that Windows does not document, which the compositor of the Windows App SDK asks for: its third method trims
- * the device's caches within a time and a size and its fourth lets the resources of protected content go. Raven's device keeps neither,
+ * the device's caches within a time and a 64-bit size and its fourth lets the resources of protected content go. Raven's device keeps neither,
  * so it is always under both. The methods before them say so when called. */
 static const GUID IID_device_private = {0x46fdbfea, 0x53f8, 0x440c, {0xb9, 0xe2, 0x81, 0xdf, 0xec, 0x61, 0x2a, 0x72}};
 static void **device_private_table;
@@ -8327,7 +8327,7 @@ static ULONG STDMETHODCALLTYPE device_private_AddRef(void *iface) { return objec
 static ULONG STDMETHODCALLTYPE device_private_Release(void *iface) { return object_Release(device_of(iface)); }
 static HRESULT STDMETHODCALLTYPE device_private_method3(void *iface) { return unimplemented("device private interface", "method 3"); }
 static HRESULT STDMETHODCALLTYPE device_private_method4(void *iface) { return unimplemented("device private interface", "method 4"); }
-static HRESULT STDMETHODCALLTYPE device_private_TrimCaches(void *iface, UINT milliseconds, UINT bytes, BOOL *under)
+static HRESULT STDMETHODCALLTYPE device_private_TrimCaches(void *iface, UINT milliseconds, UINT64 bytes, BOOL *under)
 {
 	if (under)
 		*under = TRUE;
