@@ -6318,6 +6318,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(d3dcompiler_fixture${width} ALL DEPENDS ${d3dcompiler_client} d3dcompiler_component)
                     add_test(NAME native_d3dcompiler_x${width} COMMAND raven --run-process --execution=native ${d3dcompiler_client})
                     set_tests_properties(native_d3dcompiler_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(linker_client ${CMAKE_CURRENT_BINARY_DIR}/shader-linker-client${width}.exe)
+                    add_custom_command(OUTPUT ${linker_client}
+                        COMMAND ${d3dcompiler_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${d3dcompiler_entry},--no-insert-timestamp
+                            -o ${linker_client} ${LOADER_SOURCES}/shader_linker_client.c -ld3dcompiler_47 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/shader_linker_client.c VERBATIM)
+                    add_custom_target(shader_linker_fixture${width} ALL DEPENDS ${linker_client} d3dcompiler_component)
+                    add_test(NAME native_shader_linker_x${width} COMMAND raven --run-process --execution=native ${linker_client})
+                    set_tests_properties(native_shader_linker_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
                 # raven-accprop.dll, the AccPropServices class of oleacc for each width: Raven code on the public headers.
                 set(accprop_source ${PROJECT_SOURCE_DIR}/native/guest/raven-accprop)

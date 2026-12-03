@@ -98,3 +98,89 @@ static UINT function(BYTE *out, const UINT *program, UINT program_size, const ch
 	UINT sizes[] = {parameters(described, names, values, count), program_size};
 	return container(out, tags, parts, sizes, 2);
 }
+
+static void make_library(void)
+{
+	/* Type, class, rows, columns, interpolation, flags (1 in, 2 out), then the first in and out register and component. */
+	static const UINT sample_values[][10] = {{3, 1, 1, 4, 0, 2, -1, -1, 0, 0}, {3, 1, 1, 2, 0, 1, 0, 0, -1, -1}};
+	static const UINT over_values[][10] = {{3, 1, 1, 4, 0, 2, -1, -1, 0, 0}, {3, 1, 1, 4, 0, 1, 0, 0, -1, -1}, {3, 1, 1, 4, 0, 1, 1, 0, -1, -1}};
+	static const char *const sample_names[] = {"Sample", "uv"}, *const over_names[] = {"Over", "top", "bottom"};
+	/* LIBH: a version, the creator and flags, the count and offset of the table, then each function's flags and name. */
+	static const UINT header_words[] = {1, 0, 0, 2, 20, 0, 36, 0, 43};
+	static BYTE first[512], second[512], header[64];
+	UINT at = 0;
+	for (UINT index = 0; index < sizeof(header_words) / 4; ++index)
+		at = word(header, at, header_words[index]);
+	at = put(header, put(header, at, "Sample", 7), "Over", 5);
+	const char *tags[] = {"LIBF", "LIBF", "LIBH"};
+	BYTE *parts[] = {first, second, header};
+	UINT sizes[] = {function(first, sample_program, sizeof(sample_program), sample_names, sample_values, 2),
+		function(second, over_program, sizeof(over_program), over_names, over_values, 3), (at + 3) & ~3u};
+	library_size = container(library, tags, parts, sizes, 3);
+}
+
+static D3D11_PARAMETER_DESC parameter(const char *name, const char *semantic, UINT columns, UINT flags)
+{
+	D3D11_PARAMETER_DESC made = {name, semantic, D3D_SVT_FLOAT, D3D_SVC_VECTOR, 1, columns, D3D_INTERPOLATION_UNDEFINED, flags, 0, 0, 0, 0};
+	return made;
+}
+
+int raven_entry(void)
+{
+	ID3D11Module *module = NULL;
+	ID3D11ModuleInstance *instance = NULL, *program = NULL;
+	ID3D11FunctionLinkingGraph *graph = NULL, *other = NULL;
+	ID3D11LinkingNode *inputs = NULL, *outputs = NULL, *sample = NULL, *over = NULL, *stranger = NULL;
+	ID3D11Linker *linker = NULL, *empty = NULL;
+	ID3DBlob *shader = NULL, *errors = NULL, *text = NULL;
+	make_library();
+	if (SUCCEEDED(D3DLoadModule(sample_program, sizeof(sample_program), &module)) || module)
+		return 1;
+	if (FAILED(D3DLoadModule(library, library_size, &module)) || !module)
+		return 2;
+	if (FAILED(CALL(module, CreateInstance, "", &instance)) || FAILED(CALL(instance, BindResource, 0, 3, 1)) ||
+		FAILED(CALL(instance, BindSampler, 0, 1, 1)))
+		return 3;
+
+	D3D11_PARAMETER_DESC in[] = {parameter("position", "SV_Position", 4, D3D_PF_IN), parameter("uv", "TEXCOORD0", 2, D3D_PF_IN)};
+	D3D11_PARAMETER_DESC out[] = {parameter("color", "SV_Target", 4, D3D_PF_OUT)};
+	if (FAILED(D3DCreateFunctionLinkingGraph(0, &graph)) || FAILED(CALL(graph, SetInputSignature, in, 2, &inputs)) ||
+		FAILED(CALL(graph, SetOutputSignature, out, 1, &outputs)))
+		return 4;
+	if (FAILED(CALL(graph, CallFunction, "", module, "Sample", &sample)) || FAILED(CALL(graph, CallFunction, "", module, "Over", &over)))
+		return 5;
+	if (FAILED(CALL(graph, PassValue, inputs, 1, sample, 0)) || FAILED(CALL(graph, PassValue, sample, D3D_RETURN_PARAMETER_INDEX, over, 0)) ||
+		FAILED(CALL(graph, PassValue, inputs, 0, over, 1)) ||
+		FAILED(CALL(graph, PassValueWithSwizzle, over, D3D_RETURN_PARAMETER_INDEX, "xyzw", outputs, 0, "xyzw")))
+		return 6;
+	if (SUCCEEDED(CALL(graph, SetInputSignature, in, 2, &stranger)) || FAILED(CALL(graph, GetLastError, &errors)) || !errors ||
+		!contains(CALL(errors, GetBufferPointer), CALL(errors, GetBufferSize), "set once"))
+		return 7;
+	CALL(errors, Release);
+	errors = NULL;
+	if (FAILED(D3DCreateFunctionLinkingGraph(0, &other)) || FAILED(CALL(other, SetInputSignature, in, 2, &stranger)) ||
+		SUCCEEDED(CALL(graph, PassValue, stranger, 0, over, 1)))
+		return 8;
+	if (FAILED(CALL(graph, CreateModuleInstance, &program, NULL)) || !program)
+		return 9;
+
+	if (FAILED(D3DCreateLinker(&empty)) || SUCCEEDED(CALL(empty, Link, program, "main", "ps_4_0", 0, &shader, &errors)) || shader || !errors ||
+		!contains(CALL(errors, GetBufferPointer), CALL(errors, GetBufferSize), "the function Sample"))
+		return 10;
+	CALL(errors, Release);
+	errors = NULL;
+	if (FAILED(D3DCreateLinker(&linker)) || FAILED(CALL(linker, UseLibrary, instance)) ||
+		FAILED(CALL(linker, Link, program, "main", "ps_4_0", 0, &shader, &errors)) || !shader)
+		return 11;
+	if (FAILED(D3DDisassemble(CALL(shader, GetBufferPointer), CALL(shader, GetBufferSize), 0, NULL, &text)) || !text)
+		return 12;
+	const char *listing = CALL(text, GetBufferPointer);
+	const SIZE_T length = CALL(text, GetBufferSize);
+	if (!contains(listing, length, "t3") || !contains(listing, length, "dcl_sampler s1") ||
+		!contains(listing, length, "sample r1.xyzw, r0.xyxx, t3.xyzw, s1") || !contains(listing, length, "mov o0.xyzw"))
+		return 13;
+	ID3DBlob *refused = NULL;
+	if (SUCCEEDED(CALL(linker, Link, program, "main", "ps_2_0", 0, &refused, NULL)) || refused)
+		return 14;
+	return 0;
+}
