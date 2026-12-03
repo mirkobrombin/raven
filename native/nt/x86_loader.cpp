@@ -129,6 +129,11 @@ PEModule *NativeX86Loader::bring(const std::string &requested)
 		const auto base = name.substr(slash + 1);
 		if (const auto found = modules.all().find(base); found != modules.all().end() && found->second->runtime_api)
 			return found->second.get();
+		// One image per file: a library already loaded by its name, or as an import, is the one its full path names.
+		if (const auto found = modules.all().find(base); found != modules.all().end())
+			if (const auto here = path_key(name))
+				if (found->second->file.empty() ? path_key(base) == here : lowered(found->second->file.string()) == *here)
+					return found->second.get();
 		auto folder = name.substr(0, slash);
 		for (auto &character : folder)
 			if (character == '/')
