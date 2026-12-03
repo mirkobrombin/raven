@@ -280,7 +280,7 @@ extern struct object resource_loader_class;
 /* Windows.ApplicationModel.Resources.Core: ResourceManager and ResourceContext, from core.c. */
 extern struct object resource_manager_class, resource_context_class;
 /* Windows.UI.Internal.Input.InputSite, from input_site.c. */
-extern struct object input_site_class;
+extern struct object input_site_class, activation_configuration_class;
 /* Values read from and written to streams, from data.c. */
 extern struct object data_reader_class, data_writer_class;
 /* The folder %LOCALAPPDATA%\Packages\<family name>\<leaf> of the running package, made when missing, into a MAX_PATH buffer. */

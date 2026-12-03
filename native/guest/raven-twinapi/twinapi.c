@@ -1077,7 +1077,7 @@ static struct object *const classes[] = {&language_factory, &app_languages_facto
 	&cipher_provider_class, &cipher_names_class, &thread_pool_class, &thread_pool_timer_class,
 	&storage_permissions_class, &date_time_formatter_class, &calendar_class, &geographic_region_class, &drag_drop_manager_class, &json_value_class, &json_object_class, &json_array_class, &json_error_class,
 	&xml_document_class, &xml_load_settings_class, &toast_manager_class, &toast_notification_class, &resource_loader_class,
-	&resource_manager_class, &resource_context_class, &input_site_class};
+	&resource_manager_class, &resource_context_class, &input_site_class, &activation_configuration_class};
 
 __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, IActivationFactory **out)
 {
