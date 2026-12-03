@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # The SSE2 math entry points of the 32-bit C runtime, with their arguments and results in xmm registers.
+                set(x86_sse2_math_client ${CMAKE_CURRENT_BINARY_DIR}/x86-sse2-math/client.exe)
+                add_custom_command(OUTPUT ${x86_sse2_math_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-sse2-math
+                    COMMAND ${RAVEN_MINGW32} -O1 -msse2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_sse2_math_client} ${LOADER_SOURCES}/sse2_math_client.c -lkernel32 -lgcc
+                    DEPENDS ${LOADER_SOURCES}/sse2_math_client.c VERBATIM)
+                add_custom_target(x86_sse2_math_fixture ALL DEPENDS ${x86_sse2_math_client})
+                add_test(NAME native_x86_sse2_math COMMAND raven --run-process --execution=native ${x86_sse2_math_client})
+                set_tests_properties(native_x86_sse2_math PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 set(x86_capture_context_client ${CMAKE_CURRENT_BINARY_DIR}/x86-capture-context/client.exe)
                 add_custom_command(OUTPUT ${x86_capture_context_client}
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-capture-context
