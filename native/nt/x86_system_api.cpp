@@ -18,6 +18,13 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "TryAcquireSRWLockShared", 1}, Export{"kernel32.dll", "InitializeConditionVariable", 1},
 	Export{"kernel32.dll", "SleepConditionVariableSRW", 4}, Export{"kernel32.dll", "WakeConditionVariable", 1},
 	Export{"kernel32.dll", "WakeAllConditionVariable", 1}, Export{"kernel32.dll", "WaitOnAddress", 4}, Export{"kernel32.dll", "WakeByAddressSingle", 1},
+	// The ntdll forms of the same locks and variables, which WinUI's composition imports from the RTL directly: the same host-side
+	// tables, so a lock taken by one form is released by the other.
+	Export{"ntdll.dll", "RtlInitializeSRWLock", 1}, Export{"ntdll.dll", "RtlAcquireSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlAcquireSRWLockShared", 1},
+	Export{"ntdll.dll", "RtlReleaseSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlReleaseSRWLockShared", 1},
+	Export{"ntdll.dll", "RtlTryAcquireSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlTryAcquireSRWLockShared", 1},
+	Export{"ntdll.dll", "RtlInitializeConditionVariable", 1}, Export{"ntdll.dll", "RtlWakeConditionVariable", 1},
+	Export{"ntdll.dll", "RtlWakeAllConditionVariable", 1},
 	Export{"kernel32.dll", "WakeByAddressAll", 1}, Export{"kernel32.dll", "TlsAlloc", 0}, Export{"kernel32.dll", "TlsFree", 1},
 	Export{"kernel32.dll", "TlsGetValue", 1}, Export{"kernel32.dll", "TlsSetValue", 2},
 	Export{"kernel32.dll", "GetCurrentThread", 0}, Export{"kernel32.dll", "SuspendThread", 1},
@@ -84,12 +91,20 @@ bool NativeX86System::dispatch(std::string_view name)
 	if (known == exported.end())
 		return false;
 	const auto args = process.api_arguments(known->words);
+	if (known->module == "ntdll.dll" && name.starts_with("Rtl"))
+		name.remove_prefix(3);
 	const auto fail = [&](uint32_t error, uint64_t value = 0) {
 		environment.set_last_error(error);
 		process.return_api(value);
 	};
+	// The state lives in the host tables, but the word is cleared as Windows clears it, for code that reads it to tell a fresh lock.
+	const auto clear_word = [&] {
+		const uint32_t zero = 0;
+		process.write_memory(args[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&zero), sizeof zero));
+	};
 	if (name == "InitializeSRWLock") {
 		locks.erase(args[0]);
+		clear_word();
 		process.return_api(0);
 	} else if (name == "AcquireSRWLockExclusive") {
 		lock_exclusive(args[0]);
@@ -118,6 +133,7 @@ bool NativeX86System::dispatch(std::string_view name)
 		process.return_api(free);
 	} else if (name == "InitializeConditionVariable") {
 		sleepers.erase(args[0]);
+		clear_word();
 		process.return_api(0);
 	} else if (name == "SleepConditionVariableSRW") {
 		const bool shared = args[3] & 1;
