@@ -882,6 +882,28 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const size_t commit_limit=(std::getenv("RAVEN_COMMIT_LIMIT_MB") ? size_t(std::strtoull(std::getenv("RAVEN_COMMIT_LIMIT_MB"),nullptr,10)) : size_t(512))*1024*1024;
 	NativeMemory memory(process,environment,commit_limit);
 	register_images(memory, modules);
+	// The windows and the Vulkan bridge outlive the threads, as a 64-bit program's do: a thread still inside a window or a driver call when
+	// the program ends is torn down before what it was using.
+	DesktopObjects desktop_objects;
+	NativeDesktop desktop(process, environment, desktop_objects, resources);
+	// LoadImage with LR_LOADFROMFILE reads an icon, cursor or bitmap file the program names, as a 64-bit program's does.
+	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {
+		const auto resolved = paths.resolve(path);
+		std::error_code error;
+		if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host, error))
+			return std::nullopt;
+		std::ifstream stream(resolved->host, std::ios::binary);
+		if (!stream)
+			return std::nullopt;
+		return std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+	});
+	// The built-in bitmaps, icons and cursors of user32 live in the component when it is there.
+	if (const auto component = modules.all().find("raven-user32.dll"); component != modules.all().end() && !component->second->runtime_api)
+		desktop.set_oem_module(component->second->loaded.base());
+	NativeWindows windows(process, environment, desktop_objects);
+#ifdef RAVEN_VULKAN_THUNK32
+	VulkanBridge vulkan(process, modules);
+#endif
 	// Declared first so that it outlives the threads, which release their blocks through it when they are torn down.
 	NativeX86Tls static_tls(process);
 	NativeThreads guest_threads(process, environment, memory, nullptr, deadline);
@@ -945,23 +967,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		HostWait waiting;
 		guest_threads.block(std::move(ready), std::nullopt);
 	});
-	DesktopObjects desktop_objects;
-	NativeDesktop desktop(process, environment, desktop_objects, resources);
-	// LoadImage with LR_LOADFROMFILE reads an icon, cursor or bitmap file the program names, as a 64-bit program's does.
-	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {
-		const auto resolved = paths.resolve(path);
-		std::error_code error;
-		if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host, error))
-			return std::nullopt;
-		std::ifstream stream(resolved->host, std::ios::binary);
-		if (!stream)
-			return std::nullopt;
-		return std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-	});
-	// The built-in bitmaps, icons and cursors of user32 live in the component when it is there.
-	if (const auto component = modules.all().find("raven-user32.dll"); component != modules.all().end() && !component->second->runtime_api)
-		desktop.set_oem_module(component->second->loaded.base());
-	NativeWindows windows(process, environment, desktop_objects);
 	// Registry handlers whose arguments carry no pointer-width structures also serve 32-bit programs.
 	ApiRegistry shared_api;
 	windows.register_api(shared_api);
@@ -985,7 +990,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		shared_names.insert(name);
 	windows.set_deadline(deadline);
 #ifdef RAVEN_VULKAN_THUNK32
-	VulkanBridge vulkan(process, modules);
 	vulkan.set_handle_table(kernel_objects);
 	vulkan.set_surface_source({[&windows](uint64_t window) { return windows.host_surface(window,true); },
 		[&windows](uint64_t window) { windows.release_host_surface(window); },
