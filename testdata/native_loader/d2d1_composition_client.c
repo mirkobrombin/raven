@@ -4,7 +4,10 @@
    6f72c0a2-6db7-46e9-9b62-b58a23f4928b makes the compositor's Direct2D device on a DXGI device through its sixteenth method, and that
    device's private interface 46fdbfea-53f8-440c-b9e2-81dfec612a72 lets its protected resources go through its seventh, leading back to
    the device. The composition interface's eleventh method clips what the context draws to a rectangle in pixels, whatever the
-   transform, until it is given none. Returns 0, or the number of the check that failed. */
+   transform, until it is given none. Its eighth method sets the context's target, and its sixteenth takes a batch of the compositor's own
+   Direct3D drawing, an object whose fourth method renders it, which runs in its place among what the context draws. The device's private
+   interface trims its caches through its sixth method within a time and a size, saying whether it got under them. Returns 0, or the
+   number of the check that failed. */
 #define INITGUID
 #define COBJMACROS
 #include <windows.h>
@@ -18,21 +21,79 @@ DEFINE_GUID(factory_private_iid, 0x6f72c0a2, 0x6db7, 0x46e9, 0x9b, 0x62, 0xb5, 0
 typedef HRESULT (STDMETHODCALLTYPE *private_create_device)(IUnknown *, UINT, IDXGIDevice *, IUnknown **);
 typedef HRESULT (STDMETHODCALLTYPE *get_dxgi_device)(IUnknown *, IDXGIDevice **);
 typedef HRESULT (STDMETHODCALLTYPE *clear_protected)(IUnknown *);
+typedef HRESULT (STDMETHODCALLTYPE *trim_caches)(IUnknown *, UINT, UINT, BOOL *);
 
 typedef struct composition composition;
 typedef struct {
 	HRESULT (STDMETHODCALLTYPE *QueryInterface)(composition *, REFIID, void **);
 	ULONG (STDMETHODCALLTYPE *AddRef)(composition *);
 	ULONG (STDMETHODCALLTYPE *Release)(composition *);
-	void *unused[6];
+	void *unused[4];
+	void (STDMETHODCALLTYPE *target)(composition *, ID2D1Bitmap1 *, const void *);
+	void *unused_eighth;
 	void (STDMETHODCALLTYPE *drawing_area)(composition *, ID2D1Bitmap1 *, const RECT *);
 	void (STDMETHODCALLTYPE *clip)(composition *, const D2D1_RECT_F *, D2D1_ANTIALIAS_MODE);
 	void *unused_too;
 	HRESULT (STDMETHODCALLTYPE *view)(composition *, ID2D1Bitmap1 *, const D2D1_BITMAP_PROPERTIES1 *, ID2D1Bitmap1 **);
+	void *unused_after[2];
+	void (STDMETHODCALLTYPE *batch)(composition *, IUnknown *);
 } composition_vtbl;
 struct composition {
 	const composition_vtbl *lpVtbl;
 };
+
+/* A batch of Direct3D drawing: it clears the texture it is given to green and counts its renders and references. */
+struct batch {
+	const void *const *vtbl;
+	LONG refs, renders;
+	UINT scissors;
+	D3D11_RECT scissor;
+	ID3D11Device *device;
+	ID3D11DeviceContext *immediate;
+	ID3D11Texture2D *texture;
+};
+
+static HRESULT STDMETHODCALLTYPE batch_QueryInterface(struct batch *self, REFIID iid, void **out)
+{
+	const UINT64 *asked = (const UINT64 *)iid, *known = (const UINT64 *)&IID_IUnknown;
+	if (asked[0] != known[0] || asked[1] != known[1])
+		return *out = NULL, E_NOINTERFACE;
+	++self->refs;
+	*out = self;
+	return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE batch_AddRef(struct batch *self) { return ++self->refs; }
+static ULONG STDMETHODCALLTYPE batch_Release(struct batch *self) { return --self->refs; }
+
+static HRESULT STDMETHODCALLTYPE batch_Render(struct batch *self)
+{
+	static const FLOAT green[4] = {0, 1, 0, 1};
+	ID3D11RenderTargetView *view = NULL;
+	++self->renders;
+	/* The batch draws within the scissor rectangle it finds, as the compositor's rasterizer states clip to it. */
+	self->scissors = 1;
+	ID3D11DeviceContext_RSGetScissorRects(self->immediate, &self->scissors, &self->scissor);
+	if (FAILED(ID3D11Device_CreateRenderTargetView(self->device, (ID3D11Resource *)self->texture, NULL, &view)))
+		return E_FAIL;
+	ID3D11DeviceContext_ClearRenderTargetView(self->immediate, view, green);
+	ID3D11RenderTargetView_Release(view);
+	return S_OK;
+}
+
+static const void *const batch_vtbl[] = {batch_QueryInterface, batch_AddRef, batch_Release, batch_Render};
+
+static DWORD pixel_at(ID3D11DeviceContext *immediate, ID3D11Texture2D *staging, ID3D11Texture2D *texture, UINT x, UINT y)
+{
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	DWORD value = 0;
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)staging, (ID3D11Resource *)texture);
+	if (FAILED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped)))
+		return 1;
+	value = *(const DWORD *)((const BYTE *)mapped.pData + mapped.RowPitch * y + x * 4);
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
+	return value;
+}
 
 typedef HRESULT (WINAPI *create_device_function)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
 	ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
@@ -152,7 +213,32 @@ int raven_entry(void)
 	if (FAILED(IUnknown_QueryInterface(protection, &IID_ID2D1Device2, (void **)&back)) || back != device)
 		return 13;
 	IUnknown_Release(back);
+	BOOL trimmed = 7;
+	if (((trim_caches)(*(void ***)protection)[5])(protection, 2000, 0x280000, &trimmed) != S_OK || trimmed != TRUE)
+		return 18;
 	IUnknown_Release(protection);
+
+	/* The eighth method sets the target as SetTarget does. */
+	IUnknown *now = NULL;
+	atlases->lpVtbl->target(atlases, canvas_bitmap, NULL);
+	ID2D1DeviceContext_GetTarget(context, (void *)&now);
+	if (now != (IUnknown *)canvas_bitmap)
+		return 19;
+	IUnknown_Release(now);
+	/* A batch runs where it was given: over the red cleared before it, under the white filled after it. */
+	struct batch batch = {batch_vtbl, 1, 0, 0, {0}, device3d, immediate, canvas};
+	const D2D1_COLOR_F red = {1, 0, 0, 1};
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_Clear((ID2D1RenderTarget *)context, &red);
+	atlases->lpVtbl->batch(atlases, (IUnknown *)&batch);
+	ID2D1RenderTarget_FillRectangle((ID2D1RenderTarget *)context, &pixels, (ID2D1Brush *)white);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)) || batch.renders != 1)
+		return 20;
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	if (pixel_at(immediate, canvas_staging, canvas, 8, 8) != 0xff00ff00 || pixel_at(immediate, canvas_staging, canvas, 2, 2) != 0xffffffff)
+		return 21;
+	if (batch.refs != 1 || batch.scissors != 1 || batch.scissor.left || batch.scissor.top || batch.scissor.right != 16 || batch.scissor.bottom != 16)
+		return 22;
 	IUnknown_Release(device);
 	IUnknown_Release(made);
 	IUnknown_Release(face);
