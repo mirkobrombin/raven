@@ -252,8 +252,57 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_Trim(void *iface, const RECT *rec
 	return count && !rectangles ? E_INVALIDARG : S_OK;
 }
 
+static struct surface_factory *surface_factory_of(void *iface)
+{
+	return (struct surface_factory *)node_of(iface);
+}
+
+static HRESULT STDMETHODCALLTYPE surface_factory_CreateSurface(void *iface, UINT width, UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha,
+	void **out)
+{
+	struct surface_factory *self = surface_factory_of(iface);
+	return make_drawn_surface(self->compositor, self->device, width, height, format, alpha, FALSE, out);
+}
+
+static HRESULT STDMETHODCALLTYPE surface_factory_CreateVirtualSurface(void *iface, UINT width, UINT height, DXGI_FORMAT format,
+	DXGI_ALPHA_MODE alpha, void **out)
+{
+	struct surface_factory *self = surface_factory_of(iface);
+	return make_drawn_surface(self->compositor, self->device, width, height, format, alpha, TRUE, out);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateSurfaceFactory(void *iface, IUnknown *rendering, void **out)
+{
+	struct compositor *compositor = dcomp_device_of(iface)->compositor;
+	struct surface_factory *factory;
+	ID3D11Device *device;
+	HRESULT hr;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (FAILED(hr = rendering_device(rendering, &device)))
+		return hr;
+	if (!(factory = ALLOC(sizeof(*factory)))) {
+		ID3D11Device_Release(device);
+		return E_OUTOFMEMORY;
+	}
+	node_init(&factory->node, surface_factory_name, surface_factory_destroy);
+	node_add(&factory->node, &IID_IDCompositionSurfaceFactory, IDCompositionSurfaceFactory_table);
+	factory->compositor = compositor;
+	node_addref(&compositor->node);
+	factory->device = device;
+	hr = hand_out(&factory->node, &IID_IDCompositionSurfaceFactory, out);
+	node_release(&factory->node);
+	return hr;
+}
+
 static void build_surface_tables(void)
 {
+	void *surface[] = {dcomp_surface_BeginDraw, dcomp_surface_EndDraw, dcomp_surface_SuspendDraw, dcomp_surface_ResumeDraw, dcomp_surface_Scroll,
+		dcomp_surface_Resize, dcomp_surface_Trim};
 	set_unknown(IDCompositionSurface_table);
 	set_unknown(IDCompositionSurfaceFactory_table);
+	CopyMemory(IDCompositionSurface_table + 3, surface, sizeof(surface));
+	IDCompositionSurfaceFactory_table[3] = surface_factory_CreateSurface;
+	IDCompositionSurfaceFactory_table[4] = surface_factory_CreateVirtualSurface;
 }

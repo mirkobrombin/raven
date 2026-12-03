@@ -106,7 +106,6 @@ STUB5(dcomp_device, CreateSurface)
 STUB5(dcomp_device, CreateVirtualSurface)
 STUB2(dcomp_device, CreateSurfaceFromHandle)
 STUB2(dcomp_device, CreateSurfaceFromHwnd)
-STUB2(dcomp_device, CreateSurfaceFactory)
 STUB1(dcomp_device, CreateTranslateTransform)
 STUB1(dcomp_device, CreateScaleTransform)
 STUB1(dcomp_device, CreateRotateTransform)
@@ -124,6 +123,7 @@ STUB1(dcomp_device, CreateAnimation)
 
 static HRESULT STDMETHODCALLTYPE dcomp_device_CreateTargetForHwnd(void *iface, HWND window, BOOL topmost, void **out);
 static HRESULT STDMETHODCALLTYPE dcomp_device_CreateVisual(void *iface, void **out);
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateSurfaceFactory(void *iface, IUnknown *rendering, void **out);
 
 /* The methods both devices share, from Commit on, then those of the desktop device. */
 static void build_device_tables(void)
