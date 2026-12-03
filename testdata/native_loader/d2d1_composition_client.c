@@ -6,12 +6,14 @@
    the device. The composition interface's eleventh method clips what the context draws to a rectangle in pixels, whatever the
    transform, until it is given none. Its eighth method sets the context's target, and its sixteenth takes a batch of the compositor's own
    Direct3D drawing, an object whose fourth method renders it, which runs in its place among what the context draws. The device's private
-   interface trims its caches through its sixth method within a time and a size, saying whether it got under them. Returns 0, or the
-   number of the check that failed. */
+   interface trims its caches through its sixth method within a time and a size, saying whether it got under them. The compositor draws
+   through a surface made for a subresource of a texture, which leads to the texture only through GetResource. Returns 0, or the number
+   of the check that failed. */
 #define INITGUID
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <d2d1_3.h>
 
 DEFINE_GUID(composition_iid, 0x2ea67ed7, 0xd42e, 0x4c07, 0x9d, 0xd5, 0xa9, 0x1e, 0xa2, 0x3e, 0x01, 0xd2);
@@ -239,6 +241,38 @@ int raven_entry(void)
 		return 21;
 	if (batch.refs != 1 || batch.scissors != 1 || batch.scissor.left || batch.scissor.top || batch.scissor.right != 16 || batch.scissor.bottom != 16)
 		return 22;
+	/* Under the composition clip it finds that clip. */
+	const D2D1_RECT_F corner = {2, 3, 10, 7};
+	struct batch clipped = {batch_vtbl, 1, 0, 0, {0}, device3d, immediate, canvas};
+	ID2D1DeviceContext_SetTarget(context, (void *)canvas_bitmap);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	atlases->lpVtbl->clip(atlases, &corner, D2D1_ANTIALIAS_MODE_ALIASED);
+	atlases->lpVtbl->batch(atlases, (IUnknown *)&clipped);
+	atlases->lpVtbl->clip(atlases, NULL, D2D1_ANTIALIAS_MODE_ALIASED);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)) || clipped.renders != 1 || clipped.scissors != 1 ||
+		clipped.scissor.left != 2 || clipped.scissor.top != 3 || clipped.scissor.right != 10 || clipped.scissor.bottom != 7)
+		return 26;
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	/* A target over a subresource surface draws into the texture it was made for. */
+	IDXGIResource1 *resource = NULL;
+	IDXGISurface2 *part = NULL;
+	ID2D1Bitmap1 *part_bitmap = NULL;
+	if (FAILED(ID3D11Texture2D_QueryInterface(canvas, &IID_IDXGIResource1, (void **)&resource)) ||
+		FAILED(IDXGIResource1_CreateSubresourceSurface(resource, 0, &part)) ||
+		FAILED(ID2D1DeviceContext_CreateBitmapFromDxgiSurface(context, (IDXGISurface *)part, &canvas_properties, &part_bitmap)))
+		return 23;
+	const D2D1_COLOR_F blue = {0, 0, 1, 1};
+	ID2D1DeviceContext_SetTarget(context, (void *)part_bitmap);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_Clear((ID2D1RenderTarget *)context, &blue);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)))
+		return 24;
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	if (pixel_at(immediate, canvas_staging, canvas, 8, 8) != 0xff0000ff)
+		return 25;
+	IUnknown_Release((IUnknown *)part_bitmap);
+	IDXGISurface2_Release(part);
+	IDXGIResource1_Release(resource);
 	IUnknown_Release(device);
 	IUnknown_Release(made);
 	IUnknown_Release(face);
