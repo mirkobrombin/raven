@@ -5656,6 +5656,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_thread_priority COMMAND raven --run-process --execution=native ${x86_thread_priority_client})
                 set_tests_properties(native_x86_thread_priority PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # The registers RtlCaptureContext gives a 32-bit caller.
+                # The ntdll forms of the slim reader/writer lock calls in a 32-bit program, as WinUI's composition imports them.
+                set(x86_rtl_srw_client ${CMAKE_CURRENT_BINARY_DIR}/x86-rtl-srw/client.exe)
+                add_custom_command(OUTPUT ${x86_rtl_srw_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86-rtl-srw
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${x86_rtl_srw_client} ${LOADER_SOURCES}/rtl_srw_client.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/rtl_srw_client.c VERBATIM)
+                add_custom_target(x86_rtl_srw_fixture ALL DEPENDS ${x86_rtl_srw_client})
+                add_test(NAME native_x86_rtl_srw COMMAND raven --run-process --execution=native ${x86_rtl_srw_client})
+                set_tests_properties(native_x86_rtl_srw PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 # user32's private numbered entries pop what their 32-bit callers push, as WinUI's input libraries call them.
                 set(x86_user32_ordinals_client ${CMAKE_CURRENT_BINARY_DIR}/x86-user32-ordinals/client.exe)
                 add_custom_command(OUTPUT ${x86_user32_ordinals_client}
