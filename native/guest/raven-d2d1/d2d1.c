@@ -8091,8 +8091,9 @@ struct device {
 	void **private_face;
 };
 
-/* An interface of the device that Windows does not document, which the compositor of the Windows App SDK asks for: its fourth method lets
- * the resources of protected content go, and Raven keeps none. The methods before it say so when called. */
+/* An interface of the device that Windows does not document, which the compositor of the Windows App SDK asks for: its third method trims
+ * the device's caches within a time and a size and its fourth lets the resources of protected content go. Raven's device keeps neither,
+ * so it is always under both. The methods before them say so when called. */
 static const GUID IID_device_private = {0x46fdbfea, 0x53f8, 0x440c, {0xb9, 0xe2, 0x81, 0xdf, 0xec, 0x61, 0x2a, 0x72}};
 static void **device_private_table;
 
@@ -8116,7 +8117,12 @@ static ULONG STDMETHODCALLTYPE device_private_AddRef(void *iface) { return objec
 static ULONG STDMETHODCALLTYPE device_private_Release(void *iface) { return object_Release(device_of(iface)); }
 static HRESULT STDMETHODCALLTYPE device_private_method3(void *iface) { return unimplemented("device private interface", "method 3"); }
 static HRESULT STDMETHODCALLTYPE device_private_method4(void *iface) { return unimplemented("device private interface", "method 4"); }
-static HRESULT STDMETHODCALLTYPE device_private_method5(void *iface) { return unimplemented("device private interface", "method 5"); }
+static HRESULT STDMETHODCALLTYPE device_private_TrimCaches(void *iface, UINT milliseconds, UINT bytes, BOOL *under)
+{
+	if (under)
+		*under = TRUE;
+	return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE device_private_ClearProtectedResources(void *iface) { return S_OK; }
 
 static void device_destroy(struct object *base)
@@ -8734,7 +8740,7 @@ static void build_tables(void)
 	set_resource(device_table);
 	device_table[0] = (void *)device_QueryInterface;
 	static void *const device_private_methods[] = {(void *)device_QueryInterface, (void *)device_private_AddRef,
-		(void *)device_private_Release, (void *)device_private_method3, (void *)device_private_method4, (void *)device_private_method5,
+		(void *)device_private_Release, (void *)device_private_method3, (void *)device_private_method4, (void *)device_private_TrimCaches,
 		(void *)device_private_ClearProtectedResources};
 	device_private_table = make_table(device_private_methods, ARRAYSIZE(device_private_methods));
 	device_table[ID2D1Device4_CreateDeviceContext_slot] = (void *)device_CreateDeviceContext;
