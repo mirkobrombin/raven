@@ -152,6 +152,59 @@ int main()
 	check(first.bindings.size() == 2 && first.bindings[1].name == "texture0" && first.bindings[1].dimension == 4, "Sample's bindings");
 	check((*functions)[1].buffers.size() == 1 && (*functions)[1].buffers[0].variables[0].name == "tint", "Tint's constant buffer");
 	check(!link::read_library(bytes_of({1, 2, 3})), "bytes that are not a library");
+
+	link::Instance instance;
+	instance.functions = *functions;
+	instance.resources = {{0, 3, 1, 0}};
+	instance.samplers = {{0, 1, 1, 0}};
+	instance.buffers = {{0, 2, 1, 32}};
+	link::Graph graph;
+	link::Parameter position = parameter("position", 4, 1, 0, -1), uv = parameter("uv", 2, 1, 0, -1), color = parameter("color", 4, 2, -1, 0);
+	position.semantic = "SV_Position", uv.semantic = "TEXCOORD0", color.semantic = "SV_Target";
+	graph.inputs = {position, uv};
+	graph.outputs = {color};
+	graph.calls = {{"", "Sample"}, {"", "Tint"}, {"", "Over"}};
+	graph.passes = {{link::input_node, 1, "", 2, 0, ""}, {2, link::return_parameter, "", 4, 0, ""}, {3, link::return_parameter, "", 4, 1, ""},
+		{4, link::return_parameter, "", link::output_node, 0, ""}};
+	const auto linked = link::link(graph, {instance}, "ps_4_0");
+	check(!linked.failed, "the graph links");
+	const std::string expected = "ps_4_0\ndcl_global_flags (0x1)\ndcl_constant_buffer cb[2][3].xyzw\ndcl_sampler s1\n"
+		"dcl_resource (0x3) t3, 21845\ndcl_input_ps_siv (0x4) v0.xyzw, 1\ndcl_input_ps (0x2) v1.xy\ndcl_output o0.xyzw\ndcl_temps 7\n"
+		"mov r0.xy, v1.xyyy\nsample r1.xyzw, r0.xyxx, t3.xyzw, s1\nmov r2.xyzw, cb[2][2].xyzw\nmov r4.xyzw, r1.xyzw\nmov r5.xyzw, r2.xyzw\n"
+		"add r3.x, -r4.w, l(0x3f800000)\nmad r6.xyzw, r3.xxxx, r5.xyzw, r4.xyzw\nmov o0.xyzw, r6.xyzw\nret\n";
+	const auto text = program_text(linked.code);
+	check(text == expected, "the linked program");
+	if (text != expected)
+		std::printf("%s", text.c_str());
+	std::vector<ReflectedBinding> bindings;
+	std::vector<ReflectedBuffer> buffers;
+	for (const auto &chunk : read_container(linked.code))
+		if (!std::memcmp(chunk.tag.data(), "RDEF", 4))
+			link::read_resource_definitions(chunk.data, bindings, buffers);
+	check(bindings.size() == 3 && bindings[0].name == "sampler0" && bindings[0].bind_point == 1 && bindings[1].bind_point == 3 &&
+		bindings[2].name == "Tints" && bindings[2].bind_point == 2, "the program's bindings are where the instance put them");
+	check(buffers.size() == 1 && buffers[0].size == 48 && buffers[0].variables[0].offset == 32, "the constant buffer starts at its offset");
+
+	auto swizzled = graph;
+	swizzled.passes.back() = {4, link::return_parameter, "w", link::output_node, 0, "y"};
+	check(program_text(link::link(swizzled, {instance}, "ps_4_0").code).find("mov o0.y, r6.wwww") != std::string::npos, "a swizzled pass");
+	auto unbound = instance;
+	unbound.resources.clear();
+	const auto missing = link::link(graph, {unbound}, "ps_4_0");
+	check(missing.failed && missing.messages.find("resource 0 of Sample is not bound") != std::string::npos, "an unbound resource");
+	auto named = instance;
+	named.resources = {{0, 4, 1, 0, "texture0"}};
+	check(program_text(link::link(graph, {named}, "ps_4_0").code).find("t4.xyzw, s1") != std::string::npos, "a resource bound by name");
+	named.resources[0].name = "texture9";
+	check(link::link(graph, {named}, "ps_4_0").messages.find("binds the resource texture9") != std::string::npos, "an unknown name");
+	auto backwards = graph;
+	backwards.passes.push_back({4, link::return_parameter, "", 2, 0, ""});
+	check(link::link(backwards, {instance}, "ps_4_0").failed, "a value passed to an earlier call");
+	auto elsewhere = graph;
+	elsewhere.calls[1].space = "other";
+	check(link::link(elsewhere, {instance}, "ps_4_0").messages.find("the function Tint") != std::string::npos, "a call into another namespace");
+	check(program_text(link::link(graph, {instance}, "ps_4_0_level_9_3").code).starts_with("ps_4_0\n"), "a Direct3D 9 feature level target");
+	check(link::link(graph, {instance}, "ps_2_0").failed, "a target of shader model 2");
 	std::printf(failures ? "%d failed\n" : "linking passed\n", failures);
 	return failures ? 1 : 0;
 }
