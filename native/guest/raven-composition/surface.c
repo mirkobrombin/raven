@@ -296,6 +296,34 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_CreateSurfaceFactory(void *iface, 
 	return hr;
 }
 
+/* A device made with a rendering device makes surfaces over it, as a factory over it does. */
+static HRESULT device_surface(void *iface, UINT width, UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha, BOOL virtual_surface,
+	void **out)
+{
+	struct dcomp_device *self = dcomp_device_of(iface);
+	ID3D11Device *device;
+	HRESULT hr;
+	if (out)
+		*out = NULL;
+	if (FAILED(hr = rendering_device(self->rendering, &device)))
+		return hr;
+	hr = make_drawn_surface(self->compositor, device, width, height, format, alpha, virtual_surface, out);
+	ID3D11Device_Release(device);
+	return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateSurface(void *iface, UINT width, UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha,
+	void **out)
+{
+	return device_surface(iface, width, height, format, alpha, FALSE, out);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_device_CreateVirtualSurface(void *iface, UINT width, UINT height, DXGI_FORMAT format,
+	DXGI_ALPHA_MODE alpha, void **out)
+{
+	return device_surface(iface, width, height, format, alpha, TRUE, out);
+}
+
 static void build_surface_tables(void)
 {
 	void *surface[] = {dcomp_surface_BeginDraw, dcomp_surface_EndDraw, dcomp_surface_SuspendDraw, dcomp_surface_ResumeDraw, dcomp_surface_Scroll,
