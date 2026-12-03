@@ -3,7 +3,8 @@
    about to be drawn into and then none, and what is drawn through the view lands in the texture. The factory's private interface
    6f72c0a2-6db7-46e9-9b62-b58a23f4928b makes the compositor's Direct2D device on a DXGI device through its sixteenth method, and that
    device's private interface 46fdbfea-53f8-440c-b9e2-81dfec612a72 lets its protected resources go through its seventh, leading back to
-   the device. Returns 0, or the number of the check that failed. */
+   the device. The composition interface's eleventh method clips what the context draws to a rectangle in pixels, whatever the
+   transform, until it is given none. Returns 0, or the number of the check that failed. */
 #define INITGUID
 #define COBJMACROS
 #include <windows.h>
@@ -25,7 +26,8 @@ typedef struct {
 	ULONG (STDMETHODCALLTYPE *Release)(composition *);
 	void *unused[6];
 	void (STDMETHODCALLTYPE *drawing_area)(composition *, ID2D1Bitmap1 *, const RECT *);
-	void *unused_too[2];
+	void (STDMETHODCALLTYPE *clip)(composition *, const D2D1_RECT_F *, D2D1_ANTIALIAS_MODE);
+	void *unused_too;
 	HRESULT (STDMETHODCALLTYPE *view)(composition *, ID2D1Bitmap1 *, const D2D1_BITMAP_PROPERTIES1 *, ID2D1Bitmap1 **);
 } composition_vtbl;
 struct composition {
@@ -95,6 +97,44 @@ int raven_entry(void)
 	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)staging, 0);
 	if (covered != 255)
 		return 9;
+	ID3D11Texture2D *canvas = NULL;
+	IDXGISurface *canvas_surface = NULL;
+	ID2D1Bitmap1 *canvas_bitmap = NULL;
+	ID2D1SolidColorBrush *white = NULL;
+	const D2D1_COLOR_F light = {1, 1, 1, 1};
+	D3D11_TEXTURE2D_DESC canvas_desc = {16, 16, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+		D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+	D2D1_BITMAP_PROPERTIES1 canvas_properties = {{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96, 96,
+		D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, NULL};
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &canvas_desc, NULL, &canvas)) ||
+		FAILED(ID3D11Texture2D_QueryInterface(canvas, &IID_IDXGISurface, (void **)&canvas_surface)) ||
+		FAILED(ID2D1DeviceContext_CreateBitmapFromDxgiSurface(context, canvas_surface, &canvas_properties, &canvas_bitmap)) ||
+		FAILED(ID2D1RenderTarget_CreateSolidColorBrush((ID2D1RenderTarget *)context, &light, NULL, &white)))
+		return 14;
+	const D2D1_RECT_F pixels = {0, 0, 4, 4}, everything = {0, 0, 16, 16};
+	const D2D1_MATRIX_3X2_F twice = {2, 0, 0, 2, 0, 0}, same = {1, 0, 0, 1, 0, 0};
+	ID2D1DeviceContext_SetTarget(context, (void *)canvas_bitmap);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)context, &twice);
+	atlases->lpVtbl->clip(atlases, &pixels, D2D1_ANTIALIAS_MODE_ALIASED);
+	ID2D1RenderTarget_FillRectangle((ID2D1RenderTarget *)context, &everything, (ID2D1Brush *)white);
+	atlases->lpVtbl->clip(atlases, NULL, D2D1_ANTIALIAS_MODE_ALIASED);
+	ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)context, &same);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)))
+		return 15;
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	ID3D11Texture2D *canvas_staging = NULL;
+	canvas_desc.Usage = D3D11_USAGE_STAGING, canvas_desc.BindFlags = 0, canvas_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &canvas_desc, NULL, &canvas_staging)))
+		return 16;
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)canvas_staging, (ID3D11Resource *)canvas);
+	if (FAILED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)canvas_staging, 0, D3D11_MAP_READ, 0, &mapped)))
+		return 16;
+	const DWORD inside = *(const DWORD *)((const BYTE *)mapped.pData + mapped.RowPitch * 2 + 8);
+	const DWORD outside = *(const DWORD *)((const BYTE *)mapped.pData + mapped.RowPitch * 6 + 24);
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)canvas_staging, 0);
+	if (inside != 0xffffffff || outside)
+		return 17;
 	IUnknown *face = NULL, *made = NULL, *device = NULL;
 	IDXGIDevice *under = NULL;
 	if (FAILED(ID2D1Factory1_QueryInterface(factory, &factory_private_iid, (void **)&face)) || !face ||
