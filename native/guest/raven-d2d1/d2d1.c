@@ -2606,6 +2606,11 @@ struct target {
 	BOOL drawn;
 	HRESULT error;
 	UINT32 pushed;
+	/* DirectComposition's clip, in pixels, under what the program pushes: the first of the pushes while it is set (see composition_Clip). */
+	BOOL composition_clipped;
+	D2D1_RECT_F composition_rect;
+	D2D1_ANTIALIAS_MODE composition_mode;
+	UINT32 base_pushes;
 	/* The clips and layers pushed, as they were sent and on the pixels they were pushed on, to push them again on pixels that grow
 	   under them. */
 	struct pushed_state {
@@ -3364,13 +3369,56 @@ static void STDMETHODCALLTYPE target_PushLayer1(void *iface, const D2D1_LAYER_PA
 static void pop(struct target *self)
 {
 	struct command command;
-	if (!self->pushed)
+	if (self->pushed <= self->base_pushes)
 		return;
 	command_start(self, &command, OP_POP);
 	send(self, &command, NULL);
 	if (self->pushed <= ARRAYSIZE(self->pushes) && self->pushes[self->pushed - 1].data)
 		FREE(self->pushes[self->pushed - 1].data);
 	--self->pushed;
+}
+
+/* Pushes the composition clip under nothing else, in pixels whatever the transform. */
+static void push_composition_clip(struct target *self)
+{
+	static const float still[6] = {1, 0, 0, 1, 0, 0};
+	struct command command;
+	command_start(self, &command, OP_PUSH_CLIP);
+	memcpy(command.transform, still, sizeof(still));
+	command.antialias = self->composition_mode == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+	command.rect[0] = self->composition_rect.left;
+	command.rect[1] = self->composition_rect.top;
+	command.rect[2] = self->composition_rect.right;
+	command.rect[3] = self->composition_rect.bottom;
+	send(self, &command, NULL);
+	keep_push(self, &command, NULL);
+	self->base_pushes = 1;
+}
+
+/* Takes off what the program pushed and the composition clip under it, keeping the program's pushes in `above`, top first; returns how
+   many it kept. */
+static UINT32 lift_pushes(struct target *self, struct pushed_state *above)
+{
+	UINT32 count = 0;
+	while (self->pushed > self->base_pushes) {
+		above[count] = self->pushes[self->pushed - 1];
+		self->pushes[self->pushed - 1].data = NULL;
+		pop(self);
+		++count;
+	}
+	self->base_pushes = 0;
+	pop(self);
+	return count;
+}
+
+static void restore_pushes(struct target *self, struct pushed_state *above, UINT32 count)
+{
+	while (count) {
+		struct pushed_state *state = &above[--count];
+		struct bytes data = {state->data, state->size, state->size};
+		send(self, &state->command, state->data ? &data : NULL);
+		keep_push(self, &state->command, state->data ? &data : NULL);
+	}
 }
 
 static void STDMETHODCALLTYPE target_PopLayer(void *iface) { pop(target_of(iface)); }
@@ -3787,6 +3835,8 @@ static void STDMETHODCALLTYPE target_BeginDraw(void *iface)
 	if (self->kind == TARGET_WIC && self->wic && self->bitmap == self->own)
 		read_wic(self);
 	self->drawn = FALSE;
+	if (self->composition_clipped && !self->pushed)
+		push_composition_clip(self);
 }
 
 static HRESULT STDMETHODCALLTYPE target_EndDraw(void *iface, D2D1_TAG *tag1, D2D1_TAG *tag2)
@@ -3795,10 +3845,12 @@ static HRESULT STDMETHODCALLTYPE target_EndDraw(void *iface, D2D1_TAG *tag1, D2D
 	HRESULT result;
 	flush_queue();
 	result = self->drawing ? self->error : D2DERR_WRONG_STATE;
-	if (self->pushed && SUCCEEDED(result))
+	if (self->pushed > self->base_pushes && SUCCEEDED(result))
 		result = D2DERR_POP_CALL_DID_NOT_MATCH_PUSH;
-	while (self->pushed)
+	while (self->pushed > self->base_pushes)
 		pop(self);
+	self->base_pushes = 0;
+	pop(self);
 	present(self);
 	self->drawing = FALSE;
 	if (tag1) *tag1 = self->tag1;
@@ -3976,12 +4028,33 @@ static HRESULT STDMETHODCALLTYPE target_CreateBitmapFromDxgiSurface(void *iface,
 /* The composition interface of a device context. DirectComposition keeps its glyphs and small surfaces in atlases, textures it draws into
    with Direct2D: it makes a bitmap over an atlas, asks this interface for another view of that bitmap's texture with properties of its
    own (an alpha-only target over the atlas, for one), and names the area of the atlas it is about to draw into, and then no area, around
-   each drawing. The area only bounds what the drawing touches, which it already does. Its other methods have not been seen called: each
-   says so in the trace. */
-enum { COMPOSITION_METHODS = 32, COMPOSITION_DRAWING_AREA_SLOT = 9, COMPOSITION_VIEW_SLOT = 12 };
+   each drawing. The area only bounds what the drawing touches, which it already does. It also clips what is drawn to a rectangle in
+   pixels. Its other methods have not been seen called: each says so in the trace. The unseen ones are named in octal. */
+enum { COMPOSITION_METHODS = 32, COMPOSITION_DRAWING_AREA_SLOT = 9, COMPOSITION_CLIP_SLOT = 10, COMPOSITION_VIEW_SLOT = 12 };
 
 static void STDMETHODCALLTYPE composition_DrawingArea(void *iface, ID2D1Bitmap1 *bitmap, const RECT *area)
 {
+}
+
+/* A clip in pixels under everything the program pushes, kept from one drawing to the next until it is given none. */
+static void STDMETHODCALLTYPE composition_Clip(void *iface, const D2D1_RECT_F *rect, D2D1_ANTIALIAS_MODE mode)
+{
+	struct target *self = target_of(iface);
+	struct pushed_state above[ARRAYSIZE(self->pushes)];
+	if (self->pushed > ARRAYSIZE(self->pushes)) {
+		unimplemented("composition", "a clip under more pushes than are kept");
+		return;
+	}
+	const BOOL drawing = self->drawing;
+	const UINT32 count = drawing ? lift_pushes(self, above) : 0;
+	self->composition_clipped = rect != NULL;
+	if (rect) {
+		self->composition_rect = *rect;
+		self->composition_mode = mode;
+	}
+	if (drawing && rect)
+		push_composition_clip(self);
+	restore_pushes(self, above, count);
 }
 
 static HRESULT STDMETHODCALLTYPE composition_View(void *iface, ID2D1Bitmap1 *source, const D2D1_BITMAP_PROPERTIES1 *properties, ID2D1Bitmap1 **out)
@@ -8651,6 +8724,7 @@ static void build_tables(void)
 	composition_table[2] = (void *)target_Release;
 	composition_table[COMPOSITION_DRAWING_AREA_SLOT] = (void *)composition_DrawingArea;
 	composition_table[COMPOSITION_VIEW_SLOT] = (void *)composition_View;
+	composition_table[COMPOSITION_CLIP_SLOT] = (void *)composition_Clip;
 	bitmap_table[ID2D1Bitmap1_CopyFromRenderTarget_slot] = (void *)bitmap_CopyFromRenderTarget;
 
 	device_table = ALLOC(device_methods * sizeof(void *));
