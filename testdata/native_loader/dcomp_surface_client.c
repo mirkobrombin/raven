@@ -156,5 +156,29 @@ int raven_entry(void)
 	if (!matches(past, 255, 255, 255))
 		return 18;
 
+	object *grown = NULL, *virtual_face = NULL;
+	if (((surface_method)factory->vtbl[FACTORY_VIRTUAL])(factory, 8, 8, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &grown) != S_OK ||
+		query(grown, &iid_virtual_surface, &virtual_face) != S_OK)
+		return 19;
+	if (((resize_method)grown->vtbl[SURFACE_RESIZE])(grown, 32, 24) != S_OK || ((trim_method)grown->vtbl[SURFACE_TRIM])(grown, NULL, 0) != S_OK)
+		return 20;
+	const RECT corner = {16, 8, 32, 24};
+	if (((begin_method)grown->vtbl[SURFACE_BEGIN])(grown, &corner, &IID_ID3D11Texture2D, (void **)&texture, &offset) != S_OK || !texture)
+		return 21;
+	ID3D11Texture2D_GetDesc(texture, &desc);
+	ID3D11Texture2D_Release(texture);
+	if (desc.Width < 32 || desc.Height < 24 || call(grown, SURFACE_END) != S_OK)
+		return 22;
+
+	release(virtual_face);
+	release(grown);
+	release(visual);
+	release(target);
+	DestroyWindow(window);
+	release(surface);
+	release(factory);
+	release(device);
+	ID3D11DeviceContext_Release(context);
+	ID3D11Device_Release(d3d);
 	return 0;
 }
