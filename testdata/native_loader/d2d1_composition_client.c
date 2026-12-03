@@ -283,6 +283,33 @@ int raven_entry(void)
 	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)) ||
 		pixel_at(immediate, canvas_staging, canvas, 8, 8) != 0xffffff00 || pixel_at(immediate, canvas_staging, canvas, 2, 2) != 0xff0000ff)
 		return 27;
+	/* An alpha-only texture takes one byte a pixel, as XAML's text atlas does: a row of the square reads four opaque bytes at bytes 8 to
+	   11 and four clear ones at 0 to 3. */
+	D3D11_TEXTURE2D_DESC alpha_desc = canvas_desc;
+	D2D1_BITMAP_PROPERTIES1 alpha_properties = canvas_properties;
+	ID3D11Texture2D *alpha = NULL, *alpha_staging = NULL;
+	IDXGISurface *alpha_surface = NULL;
+	ID2D1Bitmap1 *alpha_bitmap = NULL;
+	alpha_desc.Format = alpha_properties.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
+	alpha_desc.Usage = D3D11_USAGE_DEFAULT, alpha_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, alpha_desc.CPUAccessFlags = 0;
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &alpha_desc, NULL, &alpha)) ||
+		FAILED(ID3D11Texture2D_QueryInterface(alpha, &IID_IDXGISurface, (void **)&alpha_surface)) ||
+		FAILED(ID2D1DeviceContext_CreateBitmapFromDxgiSurface(context, alpha_surface, &alpha_properties, &alpha_bitmap)))
+		return 28;
+	alpha_desc.Usage = D3D11_USAGE_STAGING, alpha_desc.BindFlags = 0, alpha_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	if (FAILED(ID3D11Device_CreateTexture2D(device3d, &alpha_desc, NULL, &alpha_staging)))
+		return 28;
+	ID2D1DeviceContext_SetTarget(context, (void *)alpha_bitmap);
+	ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)context);
+	ID2D1RenderTarget_FillRectangle((ID2D1RenderTarget *)context, &square, (ID2D1Brush *)paint);
+	if (FAILED(ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)context, NULL, NULL)) ||
+		pixel_at(immediate, alpha_staging, alpha, 2, 8) != 0xffffffff || pixel_at(immediate, alpha_staging, alpha, 0, 8) != 0)
+		return 28;
+	ID2D1DeviceContext_SetTarget(context, NULL);
+	IUnknown_Release((IUnknown *)alpha_bitmap);
+	IDXGISurface_Release(alpha_surface);
+	ID3D11Texture2D_Release(alpha_staging);
+	ID3D11Texture2D_Release(alpha);
 	ID2D1SolidColorBrush_Release(paint);
 	IUnknown_Release((IUnknown *)part_bitmap);
 	IDXGISurface2_Release(part);
