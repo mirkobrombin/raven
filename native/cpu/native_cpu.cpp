@@ -3675,8 +3675,16 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 					int ignored = 0;
 					while (agent::wait(child.pid(), &ignored, 0) == -1 && errno == EINTR) {}
 				}
-				if (agent::request(PTRACE_GETREGS, child.pid(), 0, &where) == 0)
+				if (agent::request(PTRACE_GETREGS, child.pid(), 0, &where) == 0) {
 					std::cerr << "raven: guest timeout at rip=0x" << std::hex << where.rip << " rsp=0x" << where.rsp << std::dec << '\n';
+					// Where the instruction is: the mapping that holds it, which names an image's file or is anonymous, as a stub is.
+					std::ifstream maps("/proc/" + std::to_string(child.pid()) + "/maps");
+					for (std::string line; std::getline(maps, line);) {
+						unsigned long long low = 0, high = 0;
+						if (std::sscanf(line.c_str(), "%llx-%llx", &low, &high) == 2 && where.rip >= low && where.rip < high)
+							std::cerr << "raven: guest timeout in " << line << '\n';
+					}
+				}
 			}
 			child.stop();
 			return {NativeStop::timeout, 0, 0, 0};
