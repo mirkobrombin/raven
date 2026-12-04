@@ -8,6 +8,8 @@ source is kept: a file identical to one of a downloaded package, or named like o
 provenance.json."""
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +19,19 @@ REPOSITORY = "https://github.com/microsoft/microsoft-ui-xaml.git"
 COMMIT = "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867"
 FLAVORS = {"x64": "x64fre", "x86": "x86fre"}
 CONFIGURATION = "Release"
+# Parts of the runtime that are not open source; the build copies some of them next to its own output.
+CLOSED = ("microsoft.internal.frameworkudk", "microsoft.ui.xaml.internal", "microsoft.windowsappruntime", "microsoft.ui.composition",
+          "microsoft.ui.input", "microsoft.ui.windowing", "microsoft.ui.content", "microsoft.ui.dispatching", "coremessagingxp",
+          "dcompi", "dwmcorei", "marshal", "wuceffectsi", "interactiveexperiences", "microsoft.directmanipulation", "microsoft.ui.dll",
+          "microsoft.inputstatemanager", "microsoft.web.webview2", "webview2loader")
+
+
+def digest(path):
+    state = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            state.update(block)
+    return state.hexdigest()
 
 
 def fetch(source):
@@ -49,6 +64,42 @@ def build(source, arch):
     subprocess.run(["cmd", "/c", " && ".join(steps)], cwd=source, env=env, check=True)
 
 
+def closed_digests(source):
+    # Every file of every package the build downloaded, wherever NuGet put it.
+    known = set()
+    for root in (source / "packages", source.parent / "packages"):
+        if root.is_dir():
+            known.update(digest(path) for path in root.rglob("*") if path.is_file() and path.suffix.lower() in (".dll", ".winmd", ".pri", ".exe"))
+    return known
+
+
+def collect(source, arch, output):
+    payload = source / "BuildOutput" / "packaging" / CONFIGURATION / "runtimes-framework" / f"win-{arch}"
+    if not payload.is_dir():
+        raise RuntimeError(f"the build left no runtime payload at {payload}")
+    known = closed_digests(source)
+    kept, left = [], []
+    for path in sorted(payload.rglob("*")):
+        if not path.is_file():
+            continue
+        name = path.relative_to(payload).as_posix()
+        sha = digest(path)
+        if sha in known or any(path.name.lower().startswith(prefix) for prefix in CLOSED):
+            left.append(dict(file=name, sha256=sha))
+            continue
+        target = output / "bin" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        kept.append(dict(file=name, sha256=sha))
+    if not any(entry["file"].lower().endswith("microsoft.ui.xaml.dll") for entry in kept):
+        raise RuntimeError("the build produced no Microsoft.UI.Xaml.dll")
+    for notice in ("LICENSE", "NOTICE.md"):
+        shutil.copy2(source / notice, output / notice)
+    (output / "provenance.json").write_text(json.dumps(dict(
+        project="microsoft-ui-xaml", repository=REPOSITORY, commit=COMMIT, license="MIT", arch=arch, configuration=CONFIGURATION,
+        built=kept, left_out=left), indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build the pinned microsoft-ui-xaml from source on Windows")
     parser.add_argument("--arch", choices=sorted(FLAVORS), required=True)
@@ -61,6 +112,7 @@ def main():
     output.mkdir(parents=True)
     fetch(source)
     build(source, args.arch)
+    collect(source, args.arch, output)
     print(output)
 
 
