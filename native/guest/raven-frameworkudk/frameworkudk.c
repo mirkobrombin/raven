@@ -98,3 +98,90 @@ __declspec(dllexport) HRESULT WINAPI Mui_PropagateApplicationLanguages(void)
 {
 	return S_OK;
 }
+
+__declspec(dllexport) HRESULT WINAPI TextInput_SetKeyboardSkin(int skin, HWND window)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI TextInput_SetTextPrediction(HWND window)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI TextInputProxy_putInputSettings(IUnknown *context, DWORD settings)
+{
+	return context ? S_OK : E_INVALIDARG;
+}
+
+__declspec(dllexport) HRESULT WINAPI Theming_TryEnableHostBackdropBrush(HWND window)
+{
+	return IsWindow(window) ? S_OK : E_INVALIDARG;
+}
+
+__declspec(dllexport) HRESULT WINAPI BackButtonIntegration_RegisterListener(void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI BackButtonIntegration_UnregisterListener(void *listener)
+{
+	return S_OK;
+}
+
+/* No back button exists to press, so no listener handles it. */
+__declspec(dllexport) HRESULT WINAPI BackButtonIntegration_InjectBackButtonPress(BOOL *handled)
+{
+	if (!handled)
+		return E_POINTER;
+	*handled = FALSE;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI WindowPositionChanged_RegisterListener(void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI WindowPositionChanged_UnregisterListener(void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI InputPaneFramework_RegisterListener(IUnknown *pane, void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI InputPaneFramework_UnregisterListener(IUnknown *pane, void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI InputPaneFramework_Advise(IUnknown *pane, IUnknown *window, void *handler, DWORD *cookie)
+{
+	if (!cookie)
+		return E_POINTER;
+	*cookie = 1;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI FrameworkInputView_RegisterListener(IUnknown *view, void *listener)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI FrameworkInputView_UnregisterListener(IUnknown *view, void *listener)
+{
+	return S_OK;
+}
+
+/* No tool attaches to the visual tree through the diagnostics port. */
+__declspec(dllexport) HRESULT WINAPI VisualDiagnosticsPort_Register(const WCHAR *endpoint, void *callback, void *context)
+{
+	return S_OK;
+}
+
+__declspec(dllexport) void WINAPI VisualDiagnosticsPort_Unregister(void)
+{
+}
