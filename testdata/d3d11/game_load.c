@@ -154,3 +154,52 @@ void __stdcall entry(void)
 		if (!(workers[index] = CreateThread(NULL, 0, worker, (void *)(ULONG_PTR)(index + 1), 0, NULL)))
 			fail("worker", HRESULT_FROM_WIN32(GetLastError()));
 
+	UINT stride = sizeof(struct vertex), offset = 0;
+	const float tile_wide = (float)WIDE / COLUMNS, tile_high = (float)HIGH / (DRAWS / COLUMNS);
+	LARGE_INTEGER frequency, start, end;
+	QueryPerformanceFrequency(&frequency);
+	int keys = 0;
+	for (int frame_number = 0; frame_number < WARM + FRAMES; ++frame_number) {
+		if (frame_number == WARM)
+			QueryPerformanceCounter(&start);
+		ReleaseSemaphore(start_work, WORKERS, NULL);
+		for (int key = 0; key < 8; ++key)
+			keys += (GetAsyncKeyState(VK_LEFT + key % 4) & 0x8000) != 0;
+		const float clear[4] = {0.1f, 0.1f, 0.2f + 0.3f * (float)(frame_number % 32) / 31, 1.0f};
+		ID3D11DeviceContext_OMSetRenderTargets(context, 1, &target, NULL);
+		ID3D11DeviceContext_ClearRenderTargetView(context, target, clear);
+		ID3D11DeviceContext_IASetInputLayout(context, layout);
+		ID3D11DeviceContext_IASetVertexBuffers(context, 0, 1, &quad, &stride, &offset);
+		ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11DeviceContext_VSSetShader(context, vs, NULL, 0);
+		ID3D11DeviceContext_PSSetShader(context, ps, NULL, 0);
+		ID3D11DeviceContext_PSSetSamplers(context, 0, 1, &sampler);
+		for (int draw = 0; draw < DRAWS; ++draw) {
+			D3D11_MAPPED_SUBRESOURCE mapped;
+			CHECK("map", ID3D11DeviceContext_Map(context, (ID3D11Resource *)constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+			float *tint = mapped.pData;
+			tint[0] = 0.5f + 0.5f * (float)((draw + frame_number) % 16) / 15;
+			tint[1] = 0.5f + 0.5f * (float)(draw % 7) / 6;
+			tint[2] = 1.0f;
+			tint[3] = 1.0f;
+			ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)constants, 0);
+			ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &constants);
+			ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &views[(draw + frame_number) % TEXTURES]);
+			D3D11_VIEWPORT viewport = {tile_wide * (float)(draw % COLUMNS), tile_high * (float)(draw / COLUMNS), tile_wide, tile_high, 0, 1};
+			ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+			ID3D11DeviceContext_Draw(context, 6, 0);
+		}
+		for (int index = 0; index < WORKERS; ++index)
+			WaitForSingleObject(work_done, INFINITE);
+		CHECK("present", IDXGISwapChain_Present(swap, 0, 0));
+		pump();
+	}
+	QueryPerformanceCounter(&end);
+	stopping = 1;
+	ReleaseSemaphore(start_work, WORKERS, NULL);
+	WaitForMultipleObjects(WORKERS, workers, TRUE, 5000);
+	char text[96];
+	wsprintfA(text, "%d %lu %d %d", FRAMES, (unsigned long)((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart), DRAWS, WORKERS);
+	write_text(L"C:\\game_load.txt", text);
+	ExitProcess(keys < 0 ? 2 : 0);
+}
