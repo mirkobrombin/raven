@@ -74,3 +74,86 @@ def iid_of(signature):
     return f"{first:08x}-{second:04x}-{third:04x}-{rest[:4]}-{rest[4:]}"
 
 
+class Catalog:
+    """Every type the metadata files define, by full name, and what the type system makes of them."""
+
+    def __init__(self, paths):
+        self.types = {}
+        for path in paths:
+            for definition in winmd.Metadata(path).types():
+                self.types.setdefault(definition.full_name, definition)
+        KNOWN.update(self.types)
+
+    def kind(self, name):
+        definition = self.types[name]
+        if definition.is_interface:
+            return "interface"
+        return {"System.Enum": "enum", "System.ValueType": "struct", "System.MulticastDelegate": "delegate"}.get(definition.extends, "class")
+
+    def signature(self, ty):
+        if ty.kind == "primitive":
+            return PRIMITIVES[ty.name]
+        if ty.kind == "generic":
+            definition = self.types[ty.name]
+            return "pinterface({" + definition.guid + "};" + ";".join(self.signature(argument) for argument in ty.arguments) + ")"
+        if ty.name == "System.Guid":
+            return "g16"
+        definition = self.types[ty.name]
+        kind = self.kind(ty.name)
+        if kind == "interface":
+            return "{" + definition.guid + "}"
+        if kind == "delegate":
+            return "delegate({" + definition.guid + "})"
+        if kind == "enum":
+            flags = any(name == "System.FlagsAttribute" for name, _ in definition.attributes)
+            return f"enum({ty.name};{'u4' if flags else 'i4'})"
+        if kind == "struct":
+            return f"struct({ty.name};" + ";".join(self.signature(field) for _, field, _ in definition.fields) + ")"
+        return f"rc({ty.name};" + self.signature(parse(definition.default_interface)) + ")"
+
+    def iid(self, ty):
+        """The identifier of an interface or delegate, generic instances included."""
+        if ty.kind == "generic":
+            return iid_of(self.signature(ty))
+        definition = self.types[ty.name]
+        if self.kind(ty.name) == "class":
+            default = parse(definition.default_interface)
+            return self.iid(default) if default.kind == "generic" else self.types[default.name].guid
+        return definition.guid
+
+
+def substitute(ty, bindings):
+    """A type with a generic definition's parameters replaced by an instance's arguments."""
+    if ty.kind == "parameter":
+        bound = bindings[ty.name]
+        return winmd.Type(bound.kind, bound.name, bound.arguments, bound.element, ty.byref)
+    if ty.kind == "generic":
+        return winmd.Type("generic", ty.name, tuple(substitute(argument, bindings) for argument in ty.arguments), None, ty.byref)
+    if ty.kind == "array":
+        return winmd.Type("array", "", (), substitute(ty.element, bindings), ty.byref)
+    return ty
+
+
+def swapped(ty):
+    """The type the other side names: Windows.UI.Xaml's types become Microsoft.UI.Xaml's, generic arguments included."""
+    if ty.kind == "generic":
+        return winmd.Type("generic", ty.name, tuple(swapped(argument) for argument in ty.arguments), None, ty.byref)
+    if ty.kind == "array":
+        return winmd.Type("array", "", (), swapped(ty.element), ty.byref)
+    if ty.kind == "named":
+        return winmd.Type("named", to_microsoft(ty.name), (), None, ty.byref)
+    return ty
+
+
+def to_windows(name):
+    for windows, microsoft in SWAPPED:
+        if name.startswith(microsoft + "."):
+            twin = windows + name[len(microsoft):]
+            return twin if twin in KNOWN else name
+    return name
+
+
+def mapped(name):
+    return to_microsoft(name) != name
+
+
