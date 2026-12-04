@@ -267,6 +267,18 @@ def build(plan):
             plan.faces[str(presented)] = face
 
 
+# Methods written by hand in native/guest/raven-xaml/manual.c, by the interface that presents them: those whose twin takes other
+# arguments or does not do what UWP's does, and those with no twin that a UWP app calls.
+MANUAL = {"Microsoft.UI.Xaml.IApplicationOverrides.OnLaunched": "manual_launched",
+          "Windows.UI.Xaml.IWindowStatics.get_Current": "manual_window_current",
+          "Windows.UI.Xaml.IApplication.add_Suspending": "manual_event_add", "Windows.UI.Xaml.IApplication.remove_Suspending": "manual_event_remove",
+          "Windows.UI.Xaml.IApplication.add_Resuming": "manual_event_add", "Windows.UI.Xaml.IApplication.remove_Resuming": "manual_event_remove",
+          "Windows.UI.Xaml.IApplication2.add_LeavingBackground": "manual_event_add",
+          "Windows.UI.Xaml.IApplication2.remove_LeavingBackground": "manual_event_remove",
+          "Windows.UI.Xaml.IApplication2.add_EnteredBackground": "manual_event_add",
+          "Windows.UI.Xaml.IApplication2.remove_EnteredBackground": "manual_event_remove",
+          "Windows.UI.Xaml.IApplication2.get_RequiresPointerMode": "manual_pointer_mode_get",
+          "Windows.UI.Xaml.IApplication2.put_RequiresPointerMode": "manual_pointer_mode_put"}
 C_PRIMITIVES = {"bool": "BYTE", "char16": "WCHAR", "u8": "BYTE", "i16": "INT16", "u16": "UINT16", "i32": "INT32", "u32": "UINT32",
                 "i64": "INT64", "u64": "UINT64", "f32": "float", "f64": "double", "string": "HSTRING", "object": "void *"}
 
@@ -367,10 +379,16 @@ class Writer:
         return body
 
     def write(self):
-        functions, tables, entries = [], [], []
+        functions, tables, entries, declared = [], [], [], set()
         for number, (key, face) in enumerate(sorted(self.plan.faces.items())):
             names = []
             for index, (method, found) in enumerate(face.methods):
+                manual = MANUAL.get(f"{face.presented}.{method.name}")
+                if manual:
+                    names.append(manual)
+                    parameters = "".join(f", {ctype}" for ctype, _, _ in self.arguments(method))
+                    declared.add(f"HRESULT STDMETHODCALLTYPE {manual}(struct face *self{parameters});")
+                    continue
                 names.append(f"f{number}_{index}")
                 functions += self.thunk(names[-1], face, method, found)
             base = "FACE_DELEGATE" if face.delegate else "FACE_INSPECTABLE"
@@ -385,6 +403,7 @@ class Writer:
             lines += [f"struct {tag} {{ /* {name} */"] + fields + ["};"]
         for text, symbol in self.iids.items():
             lines.append(f"static const GUID {symbol} = {c_guid(text)};")
+        lines += sorted(declared)
         lines += [""] + functions + tables + ["", f"const struct face_kind face_kinds[{len(entries)}] = {{"]
         lines += [line for _, line in sorted(entries)] + ["};", f"const unsigned face_kind_count = {len(entries)};", ""]
         return "\n".join(lines)
