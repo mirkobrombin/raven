@@ -31,6 +31,7 @@ struct dcomp_device {
 	IUnknown *rendering; /* the device that draws the surfaces, when the program gave one */
 	UINT batch; /* the batch of changes being built; the one before is the last done */
 	HANDLE completion; /* set whenever a commit is done */
+	IUnknown *partner; /* an interop compositor's: what its maker gave to be told of changes */
 };
 
 static void committed_batch(struct dcomp_device *self);
@@ -50,6 +51,9 @@ static void dcomp_device_destroy(struct node *base)
 	forget_device(self);
 	if (self->rendering)
 		IUnknown_Release(self->rendering);
+	if (self->partner)
+		IUnknown_Release(self->partner);
+	self->compositor->outer = NULL;
 	node_release(&self->compositor->node);
 }
 
@@ -149,8 +153,9 @@ static void build_device_tables(void)
 	CopyMemory(IDCompositionDesktopDevice_table + 24, desktop, sizeof(desktop));
 }
 
-/* DCompositionCreateDevice, 2 and 3: a device on its own compositor, drawing surfaces with the device given, when there is one. */
-static HRESULT create_device(IUnknown *rendering, REFIID iid, void **out)
+/* DCompositionCreateDevice, 2 and 3: a device on its own compositor, drawing surfaces with the device given, when there is one. An interop
+ * compositor is such a device that is also its compositor, answering the compositor's interfaces as well. */
+static HRESULT create_device(IUnknown *rendering, BOOL interop, IUnknown *partner, REFIID iid, void **out)
 {
 	struct dcomp_device *self;
 	HRESULT hr;
@@ -169,6 +174,15 @@ static HRESULT create_device(IUnknown *rendering, REFIID iid, void **out)
 	node_add(&self->node, &IID_IDCompositionDevice2, IDCompositionDesktopDevice_table);
 	node_add(&self->node, &IID_IDCompositionDevice, IDCompositionDevice_table);
 	add_private_faces(self);
+	if (interop) {
+		if ((self->partner = partner))
+			IUnknown_AddRef(partner);
+		self->compositor->outer = &self->node;
+		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositionObject, ICompositionObject_table);
+		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositor, ICompositor_table);
+		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositorInterop, ICompositorInterop_table);
+		node_add(&self->node, &IID___x_ABI_CWindows_CFoundation_CIClosable, IClosable_table);
+	}
 	self->batch = 1;
 	if ((self->rendering = rendering))
 		IUnknown_AddRef(rendering);
@@ -179,15 +193,15 @@ static HRESULT create_device(IUnknown *rendering, REFIID iid, void **out)
 
 __declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice(IUnknown *dxgi, REFIID iid, void **out)
 {
-	return create_device(dxgi, iid, out);
+	return create_device(dxgi, FALSE, NULL, iid, out);
 }
 
 __declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering, REFIID iid, void **out)
 {
-	return create_device(rendering, iid, out);
+	return create_device(rendering, FALSE, NULL, iid, out);
 }
 
 __declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering, REFIID iid, void **out)
 {
-	return create_device(rendering, iid, out);
+	return create_device(rendering, FALSE, NULL, iid, out);
 }

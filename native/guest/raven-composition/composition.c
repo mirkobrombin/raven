@@ -50,7 +50,7 @@ static HRESULT unimplemented(const char *iface, const char *method)
 #include "composition_tables.h"
 
 /* ---- objects: one object answers several interfaces, each through a face that holds its table ---- */
-#define FACES 10
+#define FACES 16
 
 struct node;
 struct face {
@@ -278,6 +278,7 @@ struct compositor {
 	BOOL committed; /* nothing shows before the first commit */
 	LONG frame_pending; /* a swap chain presented and the targets are not drawn again yet */
 	BOOL manual; /* a DirectComposition device's: changes show at its commits alone */
+	struct node *outer; /* weak: the interop compositor that is this one, which its objects name as theirs */
 };
 
 enum { BRUSH_COLOR, BRUSH_SURFACE };
@@ -386,7 +387,8 @@ static struct compositor *compositor_of_object(void *iface)
 
 static HRESULT STDMETHODCALLTYPE object_get_Compositor(void *iface, void **out)
 {
-	return hand_out(&compositor_of_object(iface)->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositor, out);
+	struct compositor *compositor = compositor_of_object(iface);
+	return hand_out(compositor->outer ? compositor->outer : &compositor->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositor, out);
 }
 
 static HRESULT STDMETHODCALLTYPE object_get_Dispatcher(void *iface, void **out)
@@ -930,9 +932,13 @@ static const WCHAR messages_class[] = L"RavenCompositionMessages";
 #define WM_RAVEN_COMMIT (WM_APP + 0x5a1)
 #define WM_RAVEN_FRAME (WM_APP + 0x5a2)
 
+static const WCHAR dcomp_device_name[25];
+
+/* A compositor's methods reach it through its own node, or through the device of an interop compositor, which keeps it. */
 static struct compositor *compositor_of(void *iface)
 {
-	return (struct compositor *)node_of(iface);
+	struct node *self = node_of(iface);
+	return self->name == dcomp_device_name ? compositor_of_object(iface) : (struct compositor *)self;
 }
 
 static void commit(struct compositor *self);
@@ -2213,6 +2219,16 @@ struct factory {
 	const WCHAR *name;
 };
 
+/* Microsoft.UI.Composition's compositor factory also makes interop compositors, through an interface Windows does not document, which
+ * Microsoft.UI.Xaml asks it for: its first method takes a rendering device, an object to tell of changes and the interface wanted, and
+ * is seen called with no rendering device for IDCompositionDevice2. */
+static const GUID IID_interop_factory = {0xffcdc0ea, 0xb528, 0x4bfa, {0xa3, 0x15, 0x2f, 0x11, 0xf1, 0xc5, 0xe8, 0xf9}};
+static const WCHAR microsoft_compositor_name[36];
+struct interop_factory {
+	void **table;
+};
+static struct interop_factory interop_factory;
+
 static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void **out)
 {
 	if (!out)
@@ -2220,6 +2236,10 @@ static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void 
 	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
 		IsEqualIID(iid, &IID_IActivationFactory)) {
 		*out = iface;
+		return S_OK;
+	}
+	if (IsEqualIID(iid, &IID_interop_factory) && ((struct factory *)iface)->name == microsoft_compositor_name) {
+		*out = &interop_factory;
 		return S_OK;
 	}
 	*out = NULL;
@@ -2251,6 +2271,45 @@ static HRESULT WINAPI factory_trust(IActivationFactory *iface, TrustLevel *level
 	*level = BaseTrust;
 	return S_OK;
 }
+
+static HRESULT create_device(IUnknown *rendering, BOOL interop, IUnknown *partner, REFIID iid, void **out);
+
+static HRESULT WINAPI interop_factory_query(void *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
+		IsEqualIID(iid, &IID_interop_factory)) {
+		*out = iface;
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG WINAPI interop_factory_reference(void *iface) { return 2; }
+static ULONG WINAPI interop_factory_release(void *iface) { return 1; }
+static HRESULT WINAPI interop_factory_iids(void *iface, ULONG *count, IID **iids) { return factory_iids(NULL, count, iids); }
+static HRESULT WINAPI interop_factory_trust(void *iface, TrustLevel *level) { return factory_trust(NULL, level); }
+
+static HRESULT WINAPI interop_factory_name(void *iface, HSTRING *name)
+{
+	return name ? WindowsCreateString(microsoft_compositor_name, ARRAYSIZE(microsoft_compositor_name) - 1, name) : E_POINTER;
+}
+
+static HRESULT WINAPI interop_factory_create(void *iface, IUnknown *rendering, IUnknown *partner, REFIID iid, void **out)
+{
+	return create_device(rendering, TRUE, partner, iid, out);
+}
+
+static HRESULT WINAPI interop_factory_other(void *iface)
+{
+	return unimplemented("interop compositor factory", "second method");
+}
+
+static void *interop_factory_table[] = {interop_factory_query, interop_factory_reference, interop_factory_release, interop_factory_iids,
+	interop_factory_name, interop_factory_trust, interop_factory_create, interop_factory_other};
+static struct interop_factory interop_factory = {interop_factory_table};
 
 static HRESULT WINAPI factory_activate(IActivationFactory *iface, IInspectable **out)
 {
