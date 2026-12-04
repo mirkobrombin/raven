@@ -1176,6 +1176,104 @@ static HRESULT WINAPI exit_deferral_complete(exit_deferral *self)
 static const struct exit_deferral_table exit_deferral_table = {exit_deferral_query, exit_deferral_reference, exit_deferral_release,
 	exit_deferral_iids, exit_deferral_name, exit_deferral_trust, exit_deferral_complete};
 
+static HRESULT new_exit_deferral(IInspectable **out)
+{
+	exit_deferral *self = ALLOC(sizeof *self);
+	*out = (IInspectable *)self;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->lpVtbl = &exit_deferral_table;
+	self->refs = 1;
+	InterlockedIncrement(&objects);
+	return S_OK;
+}
+
+enum { continue_on_quit = 1, quit_only_local_loop = 2 };
+
+/* RunEventLoop: the thread's messages until EnqueueEventLoopExit's request reaches this loop, the innermost, or WM_QUIT does unless the
+ * options say to go on; then until the deferral, if any, completes. A quit goes on to the loops outside unless the options keep it here. */
+static HRESULT run_loop(struct queue *queue, UINT32 options, exit_deferral *deferral)
+{
+	if (GetCurrentThreadId() != queue->thread)
+		return RPC_E_WRONG_THREAD;
+	BOOL quitting = FALSE, got;
+	WPARAM quit = 0;
+	MSG message;
+	queue->loops++;
+	while ((got = GetMessageW(&message, NULL, 0, 0)) != -1) {
+		if (!got) {
+			if (options & continue_on_quit)
+				continue;
+			quitting = TRUE;
+			quit = message.wParam;
+			break;
+		}
+		if (message.hwnd == queue->window && message.message == WM_QUEUE_EXIT_LOOP)
+			break;
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	if (deferral)
+		deferral->thread = queue->thread;
+	while (deferral && !deferral->completed && (got = GetMessageW(&message, NULL, 0, 0)) != -1) {
+		if (!got) {
+			quitting = TRUE;
+			quit = message.wParam;
+			continue;
+		}
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	queue->loops--;
+	if (quitting && !(options & quit_only_local_loop))
+		PostQuitMessage((int)quit);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_three_query(ms_queue3 *iface, REFIID iid, void **out) { return face_query(FACE(iface, three), iid, out); }
+static ULONG WINAPI face_three_reference(ms_queue3 *iface) { return InterlockedIncrement(&FACE(iface, three)->refs); }
+static ULONG WINAPI face_three_release(ms_queue3 *iface) { return face_release(FACE(iface, three)); }
+static HRESULT WINAPI face_three_iids(ms_queue3 *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
+static HRESULT WINAPI face_three_name(ms_queue3 *iface, HSTRING *name) { return inspectable_name(ms_queue_class, name); }
+static HRESULT WINAPI face_three_trust(ms_queue3 *iface, TrustLevel *level) { return inspectable_trust(level); }
+
+static HRESULT WINAPI face_enqueue_exit(ms_queue3 *iface)
+{
+	struct queue *queue = FACE(iface, three)->queue;
+	return queue->shut == 2 || PostMessageW(queue->window, WM_QUEUE_EXIT_LOOP, 0, 0) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* The thread's Windows.System queue is this same queue. */
+static HRESULT WINAPI face_ensure_system(ms_queue3 *iface) { return S_OK; }
+
+static HRESULT WINAPI face_run(ms_queue3 *iface) { return run_loop(FACE(iface, three)->queue, 0, NULL); }
+
+static HRESULT WINAPI face_run_with(ms_queue3 *iface, UINT32 options, IInspectable *given)
+{
+	exit_deferral *deferral = NULL;
+	if (given && FAILED(IInspectable_QueryInterface(given, &ms_exit_deferral_iid, (void **)&deferral)))
+		return E_INVALIDARG;
+	const HRESULT result = run_loop(FACE(iface, three)->queue, options, deferral);
+	if (deferral)
+		deferral->lpVtbl->release(deferral);
+	return result;
+}
+
+static HRESULT WINAPI face_add_framework_starting(ms_queue3 *iface, void *handler, token *out)
+{
+	return handlers_add(&FACE(iface, three)->framework_starting, handler, out);
+}
+
+static HRESULT WINAPI face_remove_framework_starting(ms_queue3 *iface, token value)
+{
+	return handlers_remove(&FACE(iface, three)->framework_starting, value);
+}
+
+static HRESULT WINAPI face_add_framework_completed(ms_queue3 *iface, void *handler, token *out)
+{
+	return handlers_add(&FACE(iface, three)->framework_completed, handler, out);
+}
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 /* IDispatcherQueueController2 of Microsoft.UI.Dispatching. */
 typedef struct controller2 controller2;
