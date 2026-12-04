@@ -329,12 +329,17 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.Web.Http.HttpMethod", u"raven-web.dll"}, {u"Windows.Web.Http.HttpRequestMessage", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpResponseMessage", u"raven-web.dll"}, {u"Windows.Web.Http.Filters.HttpBaseProtocolFilter", u"raven-web.dll"},
 		{u"Windows.Web.Http.Headers.HttpDateOrDeltaHeaderValue", u"raven-web.dll"}};
+	// The classes are added as the seed is, in memory, and the hive written once if any was missing: thousands of them appended one by
+	// one would cost a new prefix seconds.
+	seeding = true;
+	bool added = false;
 	const auto add = [&](const std::u16string &name, const std::u16string &library) {
 		for (const bool wow : {false, true}) {
 			const std::u16string path = std::u16string(wow ? u"SOFTWARE\\Wow6432Node" : u"SOFTWARE") +
 				u"\\Microsoft\\WindowsRuntime\\ActivatableClassId\\" + name;
 			if (keys.contains(fold(u"HKEY_LOCAL_MACHINE\\" + path)))
 				continue;
+			added = true;
 			uint64_t key = 0;
 			uint32_t disposition = 0;
 			if (create(0x80000002ULL, path, key, disposition))
@@ -361,6 +366,9 @@ void NativeRegistry::register_runtime_classes()
 			if (!line.empty() && line.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._") == std::string::npos)
 				add(std::u16string(line.begin(), line.end()), library);
 	}
+	seeding = false;
+	if (added)
+		save();
 }
 
 // The machine's environment, which installers extend (a program's folder added to Path) and the system reads when it starts a session.
