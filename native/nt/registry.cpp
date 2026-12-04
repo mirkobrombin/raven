@@ -323,6 +323,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.ApplicationModel.Resources.Core.ResourceContext", u"raven-twinapi.dll"},
 		{u"Microsoft.Windows.ApplicationModel.Resources.ResourceManager", u"raven-twinapi.dll"},
 		{u"Microsoft.Windows.ApplicationModel.Resources.KnownResourceQualifierName", u"raven-twinapi.dll"},
+		{u"Microsoft.Windows.ApplicationModel.Resources.ResourceLoader", u"raven-twinapi.dll"},
 		{u"Windows.Foundation.Uri", u"raven-web.dll"}, {u"Windows.Foundation.WwwFormUrlDecoder", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpClient", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpMethod", u"raven-web.dll"}, {u"Windows.Web.Http.HttpRequestMessage", u"raven-web.dll"},

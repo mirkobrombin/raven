@@ -283,6 +283,8 @@ extern struct object resource_loader_class;
 extern struct object resource_manager_class, resource_context_class;
 /* Microsoft.Windows.ApplicationModel.Resources: ResourceManager and KnownResourceQualifierName, from mrt.c. */
 extern struct object mrt_manager_class, mrt_known_names_class;
+/* Microsoft.Windows.ApplicationModel.Resources.ResourceLoader, from resources.c. */
+extern struct object mrt_loader_class;
 /* Windows.UI.Internal.Input.InputSite, from input_site.c. */
 extern struct object input_site_class, activation_configuration_class;
 /* Values read from and written to streams, from data.c. */

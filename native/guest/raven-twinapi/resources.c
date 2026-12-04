@@ -351,3 +351,57 @@ static const struct kind loader_class_kind = {"ResourceLoader", L"Windows.Applic
 struct object resource_loader_class = {{loader_class_table.slots, loader_factory_table.slots, loader_statics_table.slots,
 	loader_statics2_table.slots, loader_statics3_table.slots, loader_statics4_table.slots}, &loader_class_kind, 1};
 
+/* ---- Microsoft.Windows.ApplicationModel.Resources.ResourceLoader, the Windows App SDK's: the same loader, of an index the app may name ---- */
+
+static const IID iid_mrt_loader = {0xbc3f76bf, 0xda46, 0x54cd, {0x87, 0x15, 0x8b, 0x8a, 0xaf, 0x16, 0xea, 0xac}};
+static const IID iid_mrt_loader_factory = {0x871f83aa, 0xfb34, 0x50d6, {0xb9, 0xb9, 0x2c, 0x35, 0xf3, 0xff, 0xc0, 0x04}};
+static const IID iid_mrt_loader_statics = {0xec9c894a, 0x1466, 0x5f2f, {0x8e, 0xee, 0xa7, 0x0c, 0xbb, 0x2b, 0x51, 0xbb}};
+
+TABLE(mrt_loader_table, 0, INSPECTABLE, (const void *)loader_string, (const void *)loader_uri_string);
+static const struct face_iid mrt_loader_iids[] = {{&iid_mrt_loader, 0}, {NULL, 0}};
+static const struct kind mrt_loader_kind = {"ResourceLoader", L"Microsoft.Windows.ApplicationModel.Resources.ResourceLoader", mrt_loader_iids,
+	destroy_loader};
+static const void *const *const mrt_loader_tables[] = {mrt_loader_table.slots};
+
+static HRESULT WINAPI mrt_loader_activate(void *iface, IInspectable **out)
+{
+	return out ? make_loader_of(NULL, NULL, &mrt_loader_kind, mrt_loader_tables, 1, (void **)out) : E_POINTER;
+}
+
+/* A loader of the index in a file, for a subtree of its primary map: Resources for none. */
+static HRESULT mrt_loader_of_file(HSTRING file, HSTRING subtree, void **out)
+{
+	struct resource_index *index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = resource_index_open_named(file, &index);
+	return SUCCEEDED(result) ? make_loader_of(index, subtree, &mrt_loader_kind, mrt_loader_tables, 1, out) : result;
+}
+
+static HRESULT WINAPI mrt_loader_of_file_default(void *iface, HSTRING file, void **out) { return mrt_loader_of_file(file, NULL, out); }
+
+static HRESULT WINAPI mrt_loader_of_file_map(void *iface, HSTRING file, HSTRING subtree, void **out)
+{
+	return WindowsGetStringLen(subtree) ? mrt_loader_of_file(file, subtree, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI mrt_loader_default_path(void *iface, HSTRING *out)
+{
+	WCHAR path[MAX_PATH];
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = index_path(path);
+	return FAILED(result) ? result : WindowsCreateString(path, (UINT32)lstrlenW(path), out);
+}
+
+TABLE(mrt_loader_class_table, 0, INSPECTABLE, (const void *)mrt_loader_activate);
+TABLE(mrt_loader_factory_table, 1, INSPECTABLE, (const void *)mrt_loader_of_file_default, (const void *)mrt_loader_of_file_map);
+TABLE(mrt_loader_statics_table, 2, INSPECTABLE, (const void *)mrt_loader_default_path);
+static const struct face_iid mrt_loader_class_iids[] = {{&iid_factory, 0}, {&iid_mrt_loader_factory, 1}, {&iid_mrt_loader_statics, 2},
+	{NULL, 0}};
+static const struct kind mrt_loader_class_kind = {"ResourceLoader", L"Microsoft.Windows.ApplicationModel.Resources.ResourceLoader",
+	mrt_loader_class_iids, NULL};
+struct object mrt_loader_class = {{mrt_loader_class_table.slots, mrt_loader_factory_table.slots, mrt_loader_statics_table.slots},
+	&mrt_loader_class_kind, 1};
