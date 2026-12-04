@@ -6851,6 +6851,50 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-appx/appxpackaging.h VERBATIM)
                 add_custom_target(deployment_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-deployment.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-deployment.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-deployment.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-deployment.dll)
+                # Windows.UI.Xaml.dll, UWP's XAML framework, for each width: faces over microsoft-ui-xaml (scripts/provision-xaml.py), which
+                # scripts/generate-uwp-xaml.py writes from Windows.winmd and the Microsoft.UI.Xaml.winmd that build wrote, with the list of the
+                # classes the prefix's registry gives to it. microsoft-ui-xaml's binaries ship in raven-xaml beside it.
+                set(RAVEN_METADATA_DIR "" CACHE PATH "Directory holding the metadata scripts/provision-metadata.py downloads")
+                set(RAVEN_XAML_COMPONENT_DIR "" CACHE PATH "Directory holding microsoft-ui-xaml built by scripts/provision-xaml.py --arch x64")
+                set(RAVEN_XAML32_COMPONENT_DIR "" CACHE PATH "Directory holding microsoft-ui-xaml built by scripts/provision-xaml.py --arch x86")
+                if(RAVEN_METADATA_DIR AND RAVEN_XAML_COMPONENT_DIR AND RAVEN_XAML32_COMPONENT_DIR)
+                    set(xaml_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaml)
+                    set(xaml_generated ${CMAKE_CURRENT_BINARY_DIR}/raven-xaml)
+                    set(xaml_classes ${CMAKE_CURRENT_BINARY_DIR}/winrt-classes/Windows.UI.Xaml.dll.classes)
+                    add_custom_command(OUTPUT ${xaml_generated}/faces.c ${xaml_classes}
+                        COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/generate-uwp-xaml.py --windows ${RAVEN_METADATA_DIR}/Windows.winmd
+                            --microsoft ${RAVEN_XAML_COMPONENT_DIR}/Microsoft.UI.Xaml.winmd ${RAVEN_METADATA_DIR}/Microsoft.UI.winmd --output ${xaml_generated}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/winrt-classes
+                        COMMAND ${CMAKE_COMMAND} -E copy ${xaml_generated}/Windows.UI.Xaml.dll.classes ${xaml_classes}
+                        DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-uwp-xaml.py ${PROJECT_SOURCE_DIR}/scripts/winmd.py VERBATIM)
+                    set(xaml_sources ${xaml_source}/xaml.c ${xaml_source}/face.c ${xaml_generated}/faces.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    set(xaml_libraries -lruntimeobject -luser32 -lkernel32 -lgcc)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -I${xaml_source} -Wl,--entry,DllMain,--gc-sections,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${xaml_sources} ${xaml_libraries}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -I${xaml_source} -Wl,--entry,_DllMain@12,--kill-at,--gc-sections,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll ${xaml_sources} ${xaml_libraries}
+                        DEPENDS ${xaml_sources} ${xaml_source}/face.h VERBATIM)
+                    set(xaml_outputs ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll ${xaml_classes})
+                    foreach(width 64 32)
+                        set(xaml_component ${RAVEN_XAML_COMPONENT_DIR})
+                        set(xaml_target ${CMAKE_CURRENT_BINARY_DIR}/raven-xaml)
+                        if(width EQUAL 32)
+                            set(xaml_component ${RAVEN_XAML32_COMPONENT_DIR})
+                            set(xaml_target ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-xaml)
+                        endif()
+                        file(GLOB xaml_binaries LIST_DIRECTORIES false RELATIVE ${xaml_component}/bin/native ${xaml_component}/bin/native/*)
+                        foreach(binary IN LISTS xaml_binaries)
+                            add_custom_command(OUTPUT ${xaml_target}/${binary}
+                                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${xaml_component}/bin/native/${binary} ${xaml_target}/${binary}
+                                DEPENDS ${xaml_component}/bin/native/${binary} VERBATIM)
+                            list(APPEND xaml_outputs ${xaml_target}/${binary})
+                        endforeach()
+                    endforeach()
+                    add_custom_target(xaml_component ALL DEPENDS ${xaml_outputs})
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${xaml_outputs})
+                endif()
                 # raven-web.dll, the HTTP classes of the Windows Runtime (Windows.Web.Http, its Headers and Filters) and Windows.Foundation.Uri,
                 # for each width: Raven code over WinINet, on the C declarations scripts/generate-winrt-header.py writes from Microsoft's
                 # published metadata (native/guest/raven-web/windows.web.http.h and native/guest/raven-winrt/foundation.h).
