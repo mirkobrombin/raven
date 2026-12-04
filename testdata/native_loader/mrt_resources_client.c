@@ -1,8 +1,8 @@
 // Microsoft.Windows.ApplicationModel.Resources as Microsoft.UI.Xaml uses it, over the resources.pri beside the program that
 // scripts/generate-pri-fixture.py writes, for a user who reads English (United States): a manager of the app's index and one of a file
 // named relative to the program, the main map's values by name with and without a context whose language the app sets, the values a
-// map does not hold, subtrees, a value by its index, files and embedded data, a candidate's qualifiers and the qualifiers' names. The exit
-// code names the first check that failed.
+// map does not hold, subtrees, a value by its index, files and embedded data, a candidate's qualifiers and the qualifiers' names, and
+// loaders of the app's index and of a file. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <roapi.h>
@@ -25,11 +25,16 @@ typedef HRESULT (WINAPI *at_method)(object *, UINT32, object **);
 typedef HRESULT (WINAPI *lookup_method)(object *, HSTRING, HSTRING *);
 typedef HRESULT (WINAPI *insert_method)(object *, HSTRING, HSTRING, boolean *);
 typedef HRESULT (WINAPI *bytes_method)(object *, UINT32 *, BYTE **);
+typedef HRESULT (WINAPI *text_method)(object *, HSTRING, HSTRING *);
+typedef HRESULT (WINAPI *two_names_method)(object *, HSTRING, HSTRING, object **);
 
 static const GUID factory_iid = {0x00000035, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID manager_iid = {0xac2291ef, 0x81be, 0x5c99, {0xa0, 0xae, 0xbc, 0xee, 0x01, 0x80, 0xb8, 0xa8}};
 static const GUID manager_factory_iid = {0xd6acf18f, 0x458a, 0x535b, {0xa5, 0xc4, 0xac, 0x2d, 0xc4, 0xe4, 0x90, 0x99}};
 static const GUID known_names_iid = {0xdd6cdedc, 0x559b, 0x50c8, {0xac, 0x53, 0x82, 0xfe, 0x21, 0xf9, 0x15, 0xf3}};
+static const GUID loader_iid = {0xbc3f76bf, 0xda46, 0x54cd, {0x87, 0x15, 0x8b, 0x8a, 0xaf, 0x16, 0xea, 0xac}};
+static const GUID loader_factory_iid = {0x871f83aa, 0xfb34, 0x50d6, {0xb9, 0xb9, 0x2c, 0x35, 0xf3, 0xff, 0xc0, 0x04}};
+static const GUID loader_statics_iid = {0xec9c894a, 0x1466, 0x5f2f, {0x8e, 0xee, 0xa7, 0x0c, 0xbb, 0x2b, 0x51, 0xbb}};
 // IMap<String, String>.
 static const GUID strings_iid = {0xf6d1f700, 0x49c2, 0x52ae, {0x81, 0x54, 0x82, 0x6f, 0x99, 0x08, 0x77, 0x3c}};
 
@@ -135,5 +140,21 @@ int raven_entry(void)
 	HSTRING name = NULL;
 	if (!known || FAILED(CALL(known, 10, string_method)(known, &name)) || lstrcmpW(WindowsGetStringRawBuffer(name, NULL), L"Language"))
 		return 9;
+
+	const WCHAR *loader_name = L"Microsoft.Windows.ApplicationModel.Resources.ResourceLoader";
+	object *loader_class = factory_of(loader_name, &factory_iid), *loader_made = NULL, *loader, *of_file = NULL;
+	object *loader_maker = factory_of(loader_name, &loader_factory_iid), *loader_statics = factory_of(loader_name, &loader_statics_iid);
+	HSTRING greeting = NULL, rooted = NULL, only = NULL, missing = NULL, path = NULL;
+	if (!loader_class || FAILED(CALL(loader_class, 6, get_method)(loader_class, &loader_made)) || !(loader = as(loader_made, &loader_iid)) ||
+		FAILED(CALL(loader, 6, text_method)(loader, text(L"Greeting"), &greeting)) || lstrcmpW(WindowsGetStringRawBuffer(greeting, NULL), L"Hello") ||
+		FAILED(CALL(loader, 6, text_method)(loader, text(L"/Resources/Greeting"), &rooted)) ||
+		lstrcmpW(WindowsGetStringRawBuffer(rooted, NULL), L"Hello") ||
+		FAILED(CALL(loader, 6, text_method)(loader, text(L"Missing"), &missing)) || WindowsGetStringLen(missing))
+		return 10;
+	if (!loader_maker || FAILED(CALL(loader_maker, 7, two_names_method)(loader_maker, text(L"resources.pri"), text(L"Resources"), &of_file)) ||
+		FAILED(CALL(of_file, 6, text_method)(of_file, text(L"Only"), &only)) || lstrcmpW(WindowsGetStringRawBuffer(only, NULL), L"plain") ||
+		!loader_statics || FAILED(CALL(loader_statics, 6, string_method)(loader_statics, &path)) ||
+		lstrcmpiW(WindowsGetStringRawBuffer(path, NULL) + WindowsGetStringLen(path) - 14, L"\\resources.pri"))
+		return 11;
 	return 0;
 }
