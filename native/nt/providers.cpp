@@ -2795,6 +2795,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	size_t debug_bytes=0;
 	KernelContext *kernel_ptr=nullptr;
 	NativeThreads *threads_ptr=nullptr;
+	// A program that ran out of time says where its main thread was: the last API it called and the guest frames that led there.
+	const auto told_stop = [&](const NativeResult &result) {
+		if (result.stop == NativeStop::timeout && kernel_ptr && kernel_ptr->describe_stack)
+			std::cerr << "raven: out of time, last API " << (*api_in_progress ? api_in_progress : "none") << ", guest stack" <<
+				kernel_ptr->describe_stack() << '\n';
+		return result;
+	};
 	auto last_service=std::chrono::steady_clock::now();
 	const auto invoke = [&](uint64_t address, std::span<const uint64_t> arguments) {
 		// The guest code runs without the desktop lock, as Windows leaves USER over a callback; the calls it makes take it again.
@@ -4750,7 +4757,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		entry_tls_ready=true;
 		const auto result = invoke(program_start(modules, entry), {});
 		if (result.stop != NativeStop::returned)
-			return result;
+			return told_stop(result);
 		cleanup_started=true; loading=true;
 		kernel_ptr->shutdown_in_progress=true;
 		const auto tls_detach = notify_tls(entry, 0);
@@ -4766,7 +4773,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	} catch (const ProcessExit &request) {
 		return exit_result(request);
 	} catch (const NativeResult &stopped) {
-		return stopped;
+		return told_stop(stopped);
 	}
 }
 
