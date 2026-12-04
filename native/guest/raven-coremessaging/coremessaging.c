@@ -1274,6 +1274,15 @@ static HRESULT WINAPI face_add_framework_completed(ms_queue3 *iface, void *handl
 	return handlers_add(&FACE(iface, three)->framework_completed, handler, out);
 }
 
+static HRESULT WINAPI face_remove_framework_completed(ms_queue3 *iface, token value)
+{
+	return handlers_remove(&FACE(iface, three)->framework_completed, value);
+}
+
+static const struct ms_queue3_table face_three_table = {face_three_query, face_three_reference, face_three_release, face_three_iids,
+	face_three_name, face_three_trust, face_enqueue_exit, face_ensure_system, face_run, face_run_with, face_add_framework_starting,
+	face_remove_framework_starting, face_add_framework_completed, face_remove_framework_completed};
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 /* IDispatcherQueueController2 of Microsoft.UI.Dispatching. */
 typedef struct controller2 controller2;
@@ -1292,25 +1301,32 @@ struct controller2 {
 /* A controller of Microsoft.UI.Dispatching answers its interfaces and hands out the queue's object of that namespace. */
 struct controller {
 	controller_iface iface;
+	controller2 second;
 	LONG refs;
 	struct queue *queue;
 	HANDLE thread;
+	BOOL microsoft;
 };
 
 #define CONTROLLER(iface) ((struct controller *)((char *)(iface) - offsetof(struct controller, iface)))
+#define CONTROLLER2(iface) ((struct controller *)((char *)(iface) - offsetof(struct controller, second)))
 
 static HRESULT WINAPI controller_query(controller_iface *iface, REFIID iid, void **out)
 {
 	if (!out)
 		return E_POINTER;
+	struct controller *self = CONTROLLER(iface);
 	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
-		IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueController)) {
+		IsEqualIID(iid, self->microsoft ? &ms_controller_iid : &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueController))
 		*out = iface;
-		InterlockedIncrement(&CONTROLLER(iface)->refs);
-		return S_OK;
+	else if (self->microsoft && IsEqualIID(iid, &ms_controller2_iid))
+		*out = &self->second;
+	else {
+		*out = NULL;
+		return E_NOINTERFACE;
 	}
-	*out = NULL;
-	return E_NOINTERFACE;
+	InterlockedIncrement(&self->refs);
+	return S_OK;
 }
 
 static ULONG WINAPI controller_reference(controller_iface *iface) { return InterlockedIncrement(&CONTROLLER(iface)->refs); }
@@ -1330,15 +1346,24 @@ static ULONG WINAPI controller_release(controller_iface *iface)
 }
 
 static HRESULT WINAPI controller_iids(controller_iface *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
-static HRESULT WINAPI controller_name(controller_iface *iface, HSTRING *name) { return inspectable_name(controller_class, name); }
+static HRESULT WINAPI controller_name(controller_iface *iface, HSTRING *name)
+{
+	return inspectable_name(CONTROLLER(iface)->microsoft ? ms_controller_class : controller_class, name);
+}
 static HRESULT WINAPI controller_trust(controller_iface *iface, TrustLevel *level) { return inspectable_trust(level); }
 
 static HRESULT WINAPI controller_queue(controller_iface *iface, queue1 **out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = &CONTROLLER(iface)->queue->one;
-	queue_reference(CONTROLLER(iface)->queue);
+	struct controller *self = CONTROLLER(iface);
+	if (self->microsoft) {
+		struct ms_queue *face = face_of(self->queue);
+		*out = face ? &face->one : NULL;
+		return face ? S_OK : E_OUTOFMEMORY;
+	}
+	*out = &self->queue->one;
+	queue_reference(self->queue);
 	return S_OK;
 }
 
@@ -1356,6 +1381,42 @@ static HRESULT WINAPI controller_shutdown(controller_iface *iface, action_iface 
 
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueControllerVtbl controller_table = {controller_query, controller_reference,
 	controller_release, controller_iids, controller_name, controller_trust, controller_queue, controller_shutdown};
+
+static HRESULT WINAPI second_query(controller2 *iface, REFIID iid, void **out) { return controller_query(&CONTROLLER2(iface)->iface, iid, out); }
+static ULONG WINAPI second_reference(controller2 *iface) { return controller_reference(&CONTROLLER2(iface)->iface); }
+static ULONG WINAPI second_release(controller2 *iface) { return controller_release(&CONTROLLER2(iface)->iface); }
+static HRESULT WINAPI second_iids(controller2 *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
+static HRESULT WINAPI second_name(controller2 *iface, HSTRING *name) { return inspectable_name(ms_controller_class, name); }
+static HRESULT WINAPI second_trust(controller2 *iface, TrustLevel *level) { return inspectable_trust(level); }
+
+/* ShutdownQueue returns once the queue has shut down: on its own thread it runs the queue's work meanwhile, which may complete the
+ * deferrals its handlers took. */
+static HRESULT WINAPI second_shutdown(controller2 *iface)
+{
+	struct queue *queue = CONTROLLER2(iface)->queue;
+	struct action *action = new_action();
+	if (!action || !(action->signal = CreateEventW(NULL, TRUE, FALSE, NULL))) {
+		if (action)
+			action_release(action);
+		return E_OUTOFMEMORY;
+	}
+	shutdown_request(queue, action);
+	if (GetCurrentThreadId() != queue->thread)
+		WaitForSingleObject(action->signal, INFINITE);
+	MSG message;
+	BOOL got = 1;
+	while (!action->done && (got = GetMessageW(&message, NULL, 0, 0)) > 0) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	if (!got)
+		PostQuitMessage((int)message.wParam);
+	action_release(action);
+	return S_OK;
+}
+
+static const struct controller2_table second_table = {second_query, second_reference, second_release, second_iids, second_name,
+	second_trust, second_shutdown};
 
 /* A dedicated thread: it makes its queue, hands it over, and runs its message loop until the queue is shut down. */
 struct start {
@@ -1390,7 +1451,7 @@ static DWORD WINAPI dedicated_thread(void *context)
 	return 0;
 }
 
-static HRESULT new_controller(DWORD type, DWORD apartment, controller_iface **out)
+static HRESULT new_controller(DWORD type, DWORD apartment, BOOL microsoft, controller_iface **out)
 {
 	if (!out)
 		return E_POINTER;
@@ -1399,6 +1460,8 @@ static HRESULT new_controller(DWORD type, DWORD apartment, controller_iface **ou
 	if (!self)
 		return E_OUTOFMEMORY;
 	self->iface.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueueControllerVtbl *)&controller_table;
+	self->second.lpVtbl = &second_table;
+	self->microsoft = microsoft;
 	self->refs = 1;
 	if (type == DQTYPE_THREAD_CURRENT) {
 		// A thread has one queue.
@@ -1434,7 +1497,7 @@ __declspec(dllexport) HRESULT WINAPI CreateDispatcherQueueController(DispatcherQ
 	if (options.dwSize != sizeof options || (options.threadType != DQTYPE_THREAD_DEDICATED && options.threadType != DQTYPE_THREAD_CURRENT) ||
 		options.apartmentType > DQTAT_COM_STA)
 		return E_INVALIDARG;
-	return new_controller(options.threadType, options.apartmentType, out);
+	return new_controller(options.threadType, options.apartmentType, FALSE, out);
 }
 
 /* The activation factories: DispatcherQueue's statics give the calling thread's queue, the controller's make one on a thread of its own. */
@@ -1443,6 +1506,8 @@ struct factory {
 	const WCHAR *name;
 	const IID *statics_iid;
 	const void *statics;
+	/* What ActivateInstance makes, for the one class that has a default constructor. */
+	HRESULT (*activate)(IInspectable **);
 };
 
 static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void **out);
@@ -1451,7 +1516,14 @@ static ULONG WINAPI factory_release(IActivationFactory *iface) { return 1; }
 static HRESULT WINAPI factory_iids(IActivationFactory *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
 static HRESULT WINAPI factory_name(IActivationFactory *iface, HSTRING *name) { return inspectable_name(((struct factory *)iface)->name, name); }
 static HRESULT WINAPI factory_trust(IActivationFactory *iface, TrustLevel *level) { return inspectable_trust(level); }
-static HRESULT WINAPI factory_activate(IActivationFactory *iface, IInspectable **out) { return E_NOTIMPL; }
+static HRESULT WINAPI factory_activate(IActivationFactory *iface, IInspectable **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const struct factory *self = (struct factory *)iface;
+	return self->activate ? self->activate(out) : E_NOTIMPL;
+}
 
 static IActivationFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_iids, factory_name, factory_trust,
 	factory_activate};
@@ -1478,7 +1550,9 @@ static HRESULT WINAPI controller_statics_name(controller_statics *iface, HSTRING
 
 static HRESULT WINAPI controller_statics_create(controller_statics *iface, controller_iface **out)
 {
-	return new_controller(DQTYPE_THREAD_DEDICATED, DQTAT_COM_NONE, out);
+	return new_controller(DQTYPE_THREAD_DEDICATED, DQTAT_COM_NONE, FALSE, out);
+}
+
 }
 
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueStaticsVtbl queue_statics_table = {(void *)statics_query, (void *)statics_reference,
