@@ -56,6 +56,7 @@ typedef struct DispatcherQueueOptions {
 #define WM_QUEUE_WORK (WM_APP + 0x51)
 #define WM_QUEUE_SHUTDOWN (WM_APP + 0x52)
 #define WM_QUEUE_EXIT_LOOP (WM_APP + 0x53)
+#define WM_QUEUE_TIMER (WM_APP + 0x54)
 
 static const WCHAR queue_class[] = L"Windows.System.DispatcherQueue";
 static const WCHAR controller_class[] = L"Windows.System.DispatcherQueueController";
@@ -498,14 +499,30 @@ static UINT interval_ms(const struct timer *self)
 	return ms < USER_TIMER_MINIMUM ? USER_TIMER_MINIMUM : ms > USER_TIMER_MAXIMUM ? USER_TIMER_MAXIMUM : (UINT)ms;
 }
 
+/* A window's timer belongs to the window's thread, so a timer started, changed or stopped on another thread has the queue's thread
+ * set it as it then stands. Lifetime: the message holds a reference to the timer until the queue's thread has handled it. */
+static void timer_post(struct timer *self)
+{
+	self->iface.lpVtbl->AddRef(&self->iface);
+	if (!PostMessageW(self->queue->window, WM_QUEUE_TIMER, (WPARAM)self, 0))
+		self->iface.lpVtbl->Release(&self->iface);
+}
+
+static BOOL timer_here(const struct timer *self)
+{
+	return GetCurrentThreadId() == self->queue->thread;
+}
+
 static HRESULT WINAPI timer_put_interval(timer_iface *iface, time_span value)
 {
 	struct timer *self = TIMER(iface);
 	if (value.Duration < 0)
 		return E_INVALIDARG;
 	self->interval = value.Duration;
-	if (self->running)
+	if (self->running && timer_here(self))
 		SetTimer(self->queue->window, (UINT_PTR)self, interval_ms(self), NULL);
+	else if (self->running)
+		timer_post(self);
 	return S_OK;
 }
 
@@ -534,12 +551,15 @@ static HRESULT WINAPI timer_put_repeating(timer_iface *iface, boolean value)
 static HRESULT WINAPI timer_start(timer_iface *iface)
 {
 	struct timer *self = TIMER(iface);
-	if (!SetTimer(self->queue->window, (UINT_PTR)self, interval_ms(self), NULL))
+	const BOOL here = timer_here(self);
+	if (here && !SetTimer(self->queue->window, (UINT_PTR)self, interval_ms(self), NULL))
 		return HRESULT_FROM_WIN32(GetLastError());
 	if (!self->running) {
 		self->running = TRUE;
 		InterlockedIncrement(&self->refs);
 	}
+	if (!here)
+		timer_post(self);
 	return S_OK;
 }
 
@@ -548,8 +568,11 @@ static HRESULT WINAPI timer_stop(timer_iface *iface)
 	struct timer *self = TIMER(iface);
 	if (!self->running)
 		return S_OK;
-	KillTimer(self->queue->window, (UINT_PTR)self);
 	self->running = FALSE;
+	if (timer_here(self))
+		KillTimer(self->queue->window, (UINT_PTR)self);
+	else
+		timer_post(self);
 	timer_release(iface);
 	return S_OK;
 }
@@ -598,6 +621,15 @@ static LRESULT CALLBACK queue_window(HWND window, UINT message, WPARAM wparam, L
 	}
 	if (message == WM_TIMER && wparam) {
 		tick((struct timer *)wparam);
+		return 0;
+	}
+	if (message == WM_QUEUE_TIMER) {
+		struct timer *timer = (struct timer *)wparam;
+		if (timer->running)
+			SetTimer(window, (UINT_PTR)timer, interval_ms(timer), NULL);
+		else
+			KillTimer(window, (UINT_PTR)timer);
+		timer->iface.lpVtbl->Release(&timer->iface);
 		return 0;
 	}
 	if (message == WM_QUEUE_SHUTDOWN) {
