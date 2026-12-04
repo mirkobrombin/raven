@@ -4,8 +4,8 @@
 The upstream build runs only with Visual Studio's tools, so this recipe runs on a Windows runner and follows the steps of upstream's own
 GitHub build (.github/scripts/build-pr.ps1 at the pinned commit). The build downloads closed Microsoft packages it compiles and links
 against (FrameworkUdk, InteractiveExperiences, Foundation); none of their files may leave this recipe. Only what the build produced from
-source is kept: a program or resource file the build did not write itself, or one named like those closed parts, is left out and
-listed in provenance.json."""
+source is kept: a file not among the products upstream declares, or one the build did not write itself, is left out and listed in
+provenance.json."""
 
 import argparse
 import hashlib
@@ -19,14 +19,14 @@ REPOSITORY = "https://github.com/microsoft/microsoft-ui-xaml.git"
 COMMIT = "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867"
 FLAVORS = {"x64": "x64fre", "x86": "x86fre"}
 CONFIGURATION = "Release"
-# Parts of the runtime that are not open source; the build copies some of them next to its own output.
-CLOSED = ("microsoft.internal.frameworkudk", "microsoft.ui.xaml.internal", "microsoft.windowsappruntime", "microsoft.ui.composition",
-          "microsoft.ui.input", "microsoft.ui.windowing", "microsoft.ui.content", "microsoft.ui.dispatching", "coremessagingxp",
-          "dcompi", "dwmcorei", "marshal", "wuceffectsi", "interactiveexperiences", "microsoft.directmanipulation", "microsoft.ui.dll",
-          "microsoft.inputstatemanager", "microsoft.web.webview2", "webview2loader", "winuiedit", "dwmscenei", "mrm",
-          "microsoft.graphics.display", "microsoft.ui.designer", "microsoft.ui.xaml.controls.charts")
-# Files a build can produce; any of them the build did not produce came from a downloaded package.
-BINARIES = (".dll", ".winmd", ".pri", ".exe", ".mui")
+# What the build makes from source, as upstream's eng/productmetadata.props lists it; everything else in the payload is closed, from a
+# package (the other languages' resources come from an internal localization package).
+PRODUCTS = ("native/microsoft.ui.xaml.dll", "native/microsoft.ui.xaml.phone.dll", "native/microsoft.ui.xaml.controls.dll",
+            "native/microsoft.ui.xaml.controls.pri", "native/microsoft.ui.xaml.controls.tabular.dll",
+            "native/microsoft.ui.xaml.controls.tabular.pri", "native/microsoft.ui.xaml.resources.common.dll",
+            "native/microsoft.ui.xaml.resources.19h1.dll", "native/en-us/microsoft.ui.xaml.dll.mui",
+            "native/en-us/microsoft.ui.xaml.phone.dll.mui")
+ASSETS = "native/microsoft.ui.xaml/assets/"
 
 
 def digest(path):
@@ -70,11 +70,8 @@ def build(source, arch):
 
 
 def built_digests(source):
-    # Every program and resource file the build wrote outside its packaging folder; packaging also copies the closed packages' files.
-    output = source / "BuildOutput"
-    packaging = output / "packaging"
-    return {digest(path) for path in output.rglob("*")
-            if path.is_file() and path.suffix.lower() in BINARIES and packaging not in path.parents}
+    # The compilers and linkers write under obj; the build also copies the closed packages' files into its bin and packaging folders.
+    return {digest(path) for path in (source / "BuildOutput" / "obj").rglob("*") if path.is_file()}
 
 
 def collect(source, arch, output):
@@ -88,15 +85,17 @@ def collect(source, arch, output):
             continue
         name = path.relative_to(payload).as_posix()
         sha = digest(path)
-        if (path.suffix.lower() in BINARIES and sha not in built) or any(path.name.lower().startswith(prefix) for prefix in CLOSED):
+        product = name.lower() in PRODUCTS and sha in built
+        if not product and not name.lower().startswith(ASSETS):
             left.append(dict(file=name, sha256=sha))
             continue
         target = output / "bin" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
         kept.append(dict(file=name, sha256=sha))
-    if not any(entry["file"].lower().endswith("microsoft.ui.xaml.dll") for entry in kept):
-        raise RuntimeError("the build produced no Microsoft.UI.Xaml.dll")
+    missing = set(PRODUCTS) - {entry["file"].lower() for entry in kept}
+    if missing:
+        raise RuntimeError(f"the payload lacks these products of the build: {', '.join(sorted(missing))}")
     for notice in ("LICENSE", "NOTICE.md"):
         shutil.copy2(source / notice, output / notice)
     (output / "provenance.json").write_text(json.dumps(dict(
