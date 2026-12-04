@@ -153,3 +153,68 @@ HRESULT STDMETHODCALLTYPE manual_launched(struct face *self, void *arguments)
 	return result;
 }
 
+/* Windows.UI.Xaml.IWindowStatics.get_Current. Lifetime: the thread's window keeps one reference for as long as the process runs. */
+HRESULT STDMETHODCALLTYPE manual_window_current(struct face *self, void **out)
+{
+	static const WCHAR name[] = L"Microsoft.UI.Xaml.Window";
+	static LONG slot = (LONG)TLS_OUT_OF_INDEXES;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (slot == (LONG)TLS_OUT_OF_INDEXES) {
+		const DWORD made = TlsAlloc();
+		if (InterlockedCompareExchange(&slot, (LONG)made, (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES)
+			TlsFree(made);
+	}
+	void *window = TlsGetValue((DWORD)slot);
+	if (!window) {
+		void *factory = NULL, *maker = NULL, *inner = NULL, *instance = NULL;
+		HRESULT result = xaml_factory(name, ARRAYSIZE(name) - 1, &factory);
+		if (SUCCEEDED(result))
+			result = IUnknown_QueryInterface((IUnknown *)factory, &iid_microsoft_window_factory, &maker);
+		face_release(factory);
+		if (SUCCEEDED(result))
+			result = METHOD(maker, 6, composer)(maker, NULL, &inner, &instance);
+		face_release(maker);
+		face_release(inner);
+		if (SUCCEEDED(result))
+			result = face_cross_out(instance, &iid_window, &window);
+		if (FAILED(result))
+			return result;
+		TlsSetValue((DWORD)slot, window);
+	}
+	IUnknown_AddRef((IUnknown *)window);
+	*out = window;
+	return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE manual_event_add(struct face *self, void *handler, INT64 *token)
+{
+	static LONG64 next;
+	if (!token)
+		return E_POINTER;
+	*token = InterlockedIncrement64(&next);
+	return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE manual_event_remove(struct face *self, INT64 token)
+{
+	return S_OK;
+}
+
+/* RequiresPointerMode: whether the app asks for a pointer on Xbox, where it would otherwise be moved by focus; kept and given back. */
+static LONG pointer_mode;
+
+HRESULT STDMETHODCALLTYPE manual_pointer_mode_get(struct face *self, INT32 *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = pointer_mode;
+	return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE manual_pointer_mode_put(struct face *self, INT32 value)
+{
+	InterlockedExchange(&pointer_mode, value);
+	return S_OK;
+}
