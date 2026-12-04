@@ -767,7 +767,8 @@
       "revision": "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867",
       "provenance": "scripts/provision-xaml.py builds the pinned https://github.com/microsoft/microsoft-ui-xaml on a Windows runner, with Raven's own patches to it applied first, and writes provenance.json beside the binaries, with upstream's LICENSE and NOTICE.md",
       "paths": [
-        "native/guest/raven-xaml/mux/interface-face.patch"
+        "native/guest/raven-xaml/mux/interface-face.patch",
+        "native/guest/raven-xaml/mux/sdk-feature-band.patch"
       ],
       "source_terms": "MIT",
       "distribution_license": "MIT",
