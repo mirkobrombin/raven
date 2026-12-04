@@ -185,3 +185,82 @@ static HRESULT build_page(void)
 	return 0;
 }
 
+/* The app: IInspectable and IApplicationOverrides of its own, everything else from the Application it composes. */
+static HRESULT WINAPI app_query(object *self, const GUID *iid, void **out)
+{
+	if (same(iid, &unknown_iid) || same(iid, &inspectable_iid) || same(iid, &iid_IApplicationOverrides)) {
+		*out = self;
+		return S_OK;
+	}
+	return METHOD(inner_application, 0, query_method)(inner_application, iid, out);
+}
+
+static ULONG WINAPI app_count(object *self)
+{
+	return 1;
+}
+
+static HRESULT WINAPI app_iids(object *self, ULONG *count, GUID **iids)
+{
+	*count = 0;
+	*iids = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI app_class_name(object *self, void **name)
+{
+	*name = string(L"Raven.XamlFixture.App");
+	return S_OK;
+}
+
+static HRESULT WINAPI app_trust(object *self, INT32 *level)
+{
+	*level = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI app_launched(object *self, object *arguments)
+{
+	const HRESULT built = build_page();
+	if (built)
+		fail((int)built);
+	return S_OK;
+}
+
+/* The other activations: the base class does nothing on them, and neither does the app. */
+static HRESULT WINAPI app_other(object *self, object *arguments)
+{
+	return S_OK;
+}
+
+/* The overrides' slots are filled when the app starts. */
+static void *app_table[IApplicationOverrides_OnWindowCreated + 1] = {app_query, app_count, app_count, app_iids, app_class_name, app_trust};
+static object app = {app_table};
+
+static HRESULT WINAPI on_start(object *self, object *parameters)
+{
+	object *applications = factory(L"Windows.UI.Xaml.Application", &iid_IApplicationFactory), *instance = NULL;
+	if (!applications || FAILED(METHOD(applications, IApplicationFactory_CreateInstance, compose_method)(applications, &app,
+		&inner_application, &instance)) || !inner_application)
+		fail(3);
+	return S_OK;
+}
+
+static void *start_table[] = {delegate_query, delegate_count, delegate_count, [ApplicationInitializationCallback_Invoke] = on_start};
+static object start_callback = {start_table};
+
+int raven_entry(void)
+{
+	if (FAILED(RoInitialize(1)))
+		return 15;
+	for (int slot = 6; slot <= IApplicationOverrides_OnWindowCreated; slot++)
+		app_table[slot] = slot == IApplicationOverrides_OnLaunched ? (void *)app_launched : (void *)app_other;
+	object *applications = factory(L"Windows.UI.Xaml.Application", &iid_IApplicationStatics);
+	if (!applications)
+		return 1;
+	if (FAILED(METHOD(applications, IApplicationStatics_Start, set_method)(applications, &start_callback)))
+		return 2;
+	if (failed)
+		return failed;
+	return loaded ? 0 : 16;
+}
