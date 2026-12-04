@@ -761,13 +761,14 @@
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-web/windows.web.http.h",
-        "native/guest/raven-winrt/foundation.h"
+        "native/guest/raven-winrt/foundation.h",
+        "testdata/native_loader/uwp_xaml.h"
       ],
       "license": "MIT",
       "review": "reviewed",
       "revision": "58217a690d6256ee229044a174de67d72d28bc35",
-      "provenance": "Interface identifiers, method order, signatures, structures, enumerations and the type signatures generic instances are identified by, from Microsoft's Windows metadata as distributed by https://github.com/microsoft/windows-rs (MIT OR Apache-2.0, used under MIT; Copyright (c) Microsoft Corporation), written by scripts/generate-winrt-header.py",
-      "boundary": "C declarations compiled into the PE guest components raven-web.dll and its test, and the shared raven-winrt plumbing. No code."
+      "provenance": "Interface identifiers, method order, signatures, structures, enumerations and the type signatures generic instances are identified by, from Microsoft's Windows metadata as distributed by https://github.com/microsoft/windows-rs (MIT OR Apache-2.0, used under MIT; Copyright (c) Microsoft Corporation), written by scripts/generate-winrt-header.py and, for the UWP XAML fixture's identifiers and method slots, scripts/generate-xaml-fixture-header.py",
+      "boundary": "C declarations compiled into the PE guest components raven-web.dll and its test, the shared raven-winrt plumbing and the UWP XAML test fixture. No code."
     },
     {
       "name": "Windows Runtime metadata description",

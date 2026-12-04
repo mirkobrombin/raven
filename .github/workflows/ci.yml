@@ -93,6 +93,9 @@ jobs:
       - name: Test the Windows Runtime metadata reader
         run: python3 scripts/test_winmd.py
 
+      - name: Check the UWP XAML fixture's generated header
+        run: python3 scripts/generate-xaml-fixture-header.py --check
+
       - name: Parse shell tools
         shell: bash
         run: |
