@@ -24,7 +24,10 @@ TARGET = ROOT / "native/guest/raven-composition/microsoft_identities.h"
 # The Windows.UI.Composition interfaces whose tables serve their twins too.
 INTERFACES = ("IVisual", "IContainerVisual", "ISpriteVisual", "IVisualCollection", "ICompositionBrush", "ICompositionColorBrush",
               "ICompositionSurfaceBrush", "ICompositionSurface", "ICompositionGraphicsDevice", "ICompositionDrawingSurface",
-              "ICompositionClip", "IInsetClip", "ICompositionPropertySet", "ICompositionScopedBatch")
+              "ICompositionClip", "IInsetClip", "ICompositionPropertySet", "ICompositionScopedBatch", "ICompositionEasingFunctionStatics",
+              "ICompositionEasingFunction", "ILinearEasingFunction", "ICubicBezierEasingFunction", "IStepEasingFunction", "IBackEasingFunction",
+              "IBounceEasingFunction", "ICircleEasingFunction", "IElasticEasingFunction", "IExponentialEasingFunction", "IPowerEasingFunction",
+              "ISineEasingFunction")
 # The interfaces whose twin lacks one of their methods, a Windows one the twin has no use for: the twin's table is theirs without it.
 RESHAPED = ("ICompositionObject", "ICompositor")
 # The namespaces whose types are the same on both sides: the twins' own, and the DirectX enumerations, which have the same values.
@@ -59,6 +62,8 @@ def render(windows, microsoft):
         if shape(twin) != shape(own):
             raise SystemExit(f"Microsoft.UI.Composition.{name} differs from its Windows twin: it needs a table of its own")
         lines.append(f"\t{{{identifier(twin.guid)}, {identifier(own.guid)}}}, /* {name} */")
+    lines += ["};", "", "/* Each interface's place above, for the ones the headers of the toolchain do not declare. */", "enum {"]
+    lines += [f"\tidentity_{name}," for name in INTERFACES]
     lines += ["};", "", "/* The twins that lack one method of their Windows interface: its place in the table, counting IInspectable's six. */",
               "struct reshaped {", "\tGUID microsoft, windows;", "\tUINT dropped;", "};", "",
               "static const struct reshaped microsoft_reshaped[] = {"]
