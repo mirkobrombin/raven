@@ -246,3 +246,75 @@ class Metadata:
     def rows(self, table):
         return (self.row(table, index) for index in range(1, self.counts[table] + 1))
 
+    def string(self, offset):
+        start, _ = self.streams["#Strings"]
+        end = self.data.index(b"\0", start + offset)
+        return self.data[start + offset:end].decode()
+
+    def blob(self, offset):
+        start, _ = self.streams["#Blob"]
+        reader = _Reader(self.data, start + offset)
+        length = reader.compressed()
+        return self.data[reader.offset:reader.offset + length]
+
+    def guid(self, index):
+        start, _ = self.streams["#GUID"]
+        return self.data[start + (index - 1) * 16:start + index * 16]
+
+    def type_name(self, table, index):
+        """The full name of a TypeDef or TypeRef, with its generic arguments for a TypeSpec."""
+        if table == "TypeDef":
+            _, name, namespace, *_ = self.row("TypeDef", index)
+        elif table == "TypeRef":
+            _, name, namespace = self.row("TypeRef", index)
+        elif table == "TypeSpec":
+            return str(self._type(_Reader(self.blob(self.row("TypeSpec", index)[0]))))
+        else:
+            return ""
+        namespace, name = self.string(namespace), self.string(name)
+        return f"{namespace}.{name}" if namespace else name
+
+    def _type(self, reader, generics=()):
+        element = reader.take(1)
+        if element == 0x10:
+            return Type(**{**self._type(reader, generics).__dict__, "byref": True})
+        if element in ELEMENTS:
+            return Type("primitive", ELEMENTS[element])
+        if element in (0x11, 0x12):
+            coded = reader.compressed()
+            table = ("TypeDef", "TypeRef", "TypeSpec")[coded & 3]
+            return Type("named", self.type_name(table, coded >> 2))
+        if element == 0x15:
+            base = self._type(reader, generics)
+            arguments = tuple(self._type(reader, generics) for _ in range(reader.compressed()))
+            return Type("generic", base.name, arguments)
+        if element == 0x13:
+            number = reader.compressed()
+            return Type("parameter", generics[number] if number < len(generics) else f"T{number}")
+        if element == 0x1d:
+            return Type("array", element=self._type(reader, generics))
+        if element == 0x1f or element == 0x20:
+            reader.compressed()
+            return self._type(reader, generics)
+        raise ValueError(f"unsupported element type {element:#x} in {self.path}")
+
+    def method_signature(self, blob, generics=()):
+        reader = _Reader(blob)
+        convention = reader.take(1)
+        if convention & 0x10:
+            reader.compressed()
+        count = reader.compressed()
+        returns = self._type(reader, generics)
+        return returns, [self._type(reader, generics) for _ in range(count)]
+
+    def field_signature(self, blob, generics=()):
+        reader = _Reader(blob)
+        if reader.take(1) != 0x06:
+            raise ValueError("not a field signature")
+        return self._type(reader, generics)
+
+    def _range(self, table, column, index):
+        start = self.row("TypeDef", index)[column]
+        end = self.row("TypeDef", index + 1)[column] if index < self.counts["TypeDef"] else self.counts[table] + 1
+        return range(start, end)
+
