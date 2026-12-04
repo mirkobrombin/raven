@@ -2688,8 +2688,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 		}
 	}
-	// The prefix's registry is read before a warm host stops: each start forked from it reads only what changed since.
-	NativeRegistry hive(NativePrefix::from_environment().registry_file());
+	// The prefix's registry is read before a warm host stops: each start forked from it reads only what changed since. The runtime's
+	// components are in place first, as the registry registers the classes their lists name.
+	const auto prefix = NativePrefix::from_environment();
+	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
+	NativeRegistry hive(prefix.registry_file());
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3238,8 +3241,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		}
 		return result;
 	};
-	const auto prefix = NativePrefix::from_environment();
-	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
 	NativePaths paths(prefix);
 	if (launch && !launch->directory.empty())
 		paths.set_current(launch->directory);
