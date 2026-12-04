@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Easing functions, which shape how a key frame animation moves between its key frames: CompositionEasingFunction's statics make one
+ * of each kind for a compositor, and each keeps what it was made with, as its properties give back. Microsoft.UI.Composition's are the
+ * same objects, through the twins of their interfaces. */
+
+enum easing_kind { EASING_LINEAR, EASING_CUBIC_BEZIER, EASING_STEP, EASING_BACK, EASING_BOUNCE, EASING_CIRCLE, EASING_ELASTIC,
+	EASING_EXPONENTIAL, EASING_POWER, EASING_SINE };
+
+struct easing {
+	struct node node;
+	struct compositor *compositor; /* right after the node, as every kind keeps it */
+	enum easing_kind kind;
+	INT32 mode; /* CompositionEasingFunctionMode: in, out, or in and out */
+	vector2 point1, point2;
+	INT32 count; /* bounces, oscillations or steps */
+	float amount; /* amplitude, bounciness, springiness, exponent or power */
+	INT32 initial_step, final_step;
+	boolean initial_single, final_single;
+};
+
+static const WCHAR *const easing_names[] = {L"Windows.UI.Composition.LinearEasingFunction", L"Windows.UI.Composition.CubicBezierEasingFunction",
+	L"Windows.UI.Composition.StepEasingFunction", L"Windows.UI.Composition.BackEasingFunction",
+	L"Windows.UI.Composition.BounceEasingFunction", L"Windows.UI.Composition.CircleEasingFunction",
+	L"Windows.UI.Composition.ElasticEasingFunction", L"Windows.UI.Composition.ExponentialEasingFunction",
+	L"Windows.UI.Composition.PowerEasingFunction", L"Windows.UI.Composition.SineEasingFunction"};
+static const UINT easing_interfaces[] = {identity_ILinearEasingFunction, identity_ICubicBezierEasingFunction, identity_IStepEasingFunction,
+	identity_IBackEasingFunction, identity_IBounceEasingFunction, identity_ICircleEasingFunction, identity_IElasticEasingFunction,
+	identity_IExponentialEasingFunction, identity_IPowerEasingFunction, identity_ISineEasingFunction};
+
+static struct easing *easing_of(void *iface)
+{
+	return (struct easing *)node_of(iface);
+}
+
+static void easing_destroy(struct node *base)
+{
+	node_release(&((struct easing *)base)->compositor->node);
+}
+
+#define EASING_GETTER(name, type, field) \
+	static HRESULT STDMETHODCALLTYPE easing_##name(void *iface, type *out) \
+	{ \
+		if (!out) \
+			return E_POINTER; \
+		*out = easing_of(iface)->field; \
+		return S_OK; \
+	}
+#define EASING_SETTER(name, type, field) \
+	static HRESULT STDMETHODCALLTYPE easing_##name(void *iface, type value) \
+	{ \
+		easing_of(iface)->field = value; \
+		return S_OK; \
+	}
+
+EASING_GETTER(get_Mode, INT32, mode)
+EASING_GETTER(get_ControlPoint1, vector2, point1)
+EASING_GETTER(get_ControlPoint2, vector2, point2)
+EASING_GETTER(get_Count, INT32, count)
+EASING_GETTER(get_Amount, float, amount)
+EASING_GETTER(get_FinalStep, INT32, final_step)
+EASING_SETTER(put_FinalStep, INT32, final_step)
+EASING_GETTER(get_InitialStep, INT32, initial_step)
+EASING_SETTER(put_InitialStep, INT32, initial_step)
+EASING_GETTER(get_FinalSingle, boolean, final_single)
+EASING_SETTER(put_FinalSingle, boolean, final_single)
+EASING_GETTER(get_InitialSingle, boolean, initial_single)
+EASING_SETTER(put_InitialSingle, boolean, initial_single)
+EASING_SETTER(put_Count, INT32, count)
+
+/* IInspectable's six methods, then each interface's own, as the metadata orders them. */
+static void *easing_base_table[6], *easing_linear_table[6], *easing_bezier_table[8], *easing_step_table[16], *easing_mode_table[7],
+	*easing_mode_amount_table[8], *easing_mode_count_amount_table[9];
+static void **const easing_tables[] = {easing_linear_table, easing_bezier_table, easing_step_table, easing_mode_amount_table,
+	easing_mode_count_amount_table, easing_mode_table, easing_mode_count_amount_table, easing_mode_amount_table, easing_mode_amount_table,
+	easing_mode_table};
+
+static void build_easing_tables(void)
+{
+	void **tables[] = {easing_base_table, easing_linear_table, easing_bezier_table, easing_step_table, easing_mode_table,
+		easing_mode_amount_table, easing_mode_count_amount_table};
+	void *step[] = {easing_get_FinalStep, easing_put_FinalStep, easing_get_InitialStep, easing_put_InitialStep, easing_get_FinalSingle,
+		easing_put_FinalSingle, easing_get_InitialSingle, easing_put_InitialSingle, easing_get_Count, easing_put_Count};
+	UINT index;
+	for (index = 0; index < ARRAYSIZE(tables); ++index)
+		set_inspectable(tables[index]);
+	easing_bezier_table[6] = easing_get_ControlPoint1;
+	easing_bezier_table[7] = easing_get_ControlPoint2;
+	for (index = 0; index < ARRAYSIZE(step); ++index)
+		easing_step_table[6 + index] = step[index];
+	easing_mode_table[6] = easing_mode_amount_table[6] = easing_mode_count_amount_table[6] = easing_get_Mode;
+	easing_mode_amount_table[7] = easing_get_Amount;
+	easing_mode_count_amount_table[7] = easing_get_Count;
+	easing_mode_count_amount_table[8] = easing_get_Amount;
+}
