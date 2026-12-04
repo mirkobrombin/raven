@@ -88,13 +88,23 @@ def built_digests(source):
     return {digest(path) for path in (source / "BuildOutput" / "obj").rglob("*") if path.is_file()}
 
 
+def tlog_text(log):
+    # Most tools write their .tlog files in UTF-16 with a byte order mark; some write them in UTF-16 without one, or in UTF-8.
+    data = log.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if len(data) > 1 and data[1:2] == b"\0":
+        return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
 def package_inputs(source):
-    # The compilers and linkers log every file they read in their .tlog files (UTF-16, one upper-case path a line). The ones under the
+    # The compilers and linkers log every file they read in their .tlog files (one upper-case path a line). The ones under the
     # packages folder are what the products took from packages, closed or open: headers compiled in and libraries linked in.
     packages = str(source / "packages").upper() + "\\"
     found = {}
     for log in (source / "BuildOutput" / "obj").rglob("*.read.*.tlog"):
-        for line in log.read_text(encoding="utf-16", errors="replace").splitlines():
+        for line in tlog_text(log).splitlines():
             line = line.strip().lstrip("^")
             if line.startswith(packages):
                 package, _, rest = line[len(packages):].partition("\\")
