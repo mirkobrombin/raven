@@ -995,7 +995,105 @@ static void shutdown_request(struct queue *queue, struct action *action)
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueVtbl face_one_table;
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl face_two_table;
 static const struct ms_queue3_table face_three_table;
+
+static struct ms_queue *living_face(struct queue *queue)
+{
+	EnterCriticalSection(&queues_lock);
+	struct ms_queue *face = queue->face;
+	if (face)
+		InterlockedIncrement(&face->refs);
+	LeaveCriticalSection(&queues_lock);
+	return face;
+}
+
+static struct ms_queue *face_of(struct queue *queue)
+{
+	struct ms_queue *face = living_face(queue), *made = NULL;
+	if (face || !(made = ALLOC(sizeof *made)))
+		return face;
+	made->one.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueueVtbl *)&face_one_table;
+	made->two.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl *)&face_two_table;
+	made->three.lpVtbl = &face_three_table;
+	made->refs = 1;
+	made->queue = queue;
+	handlers_init(&made->starting);
+	handlers_init(&made->completed);
+	handlers_init(&made->framework_starting);
+	handlers_init(&made->framework_completed);
+	EnterCriticalSection(&queues_lock);
+	if ((face = queue->face))
+		InterlockedIncrement(&face->refs);
+	else
+		queue->face = made;
+	LeaveCriticalSection(&queues_lock);
+	if (face) {
+		handlers_free(&made->starting);
+		handlers_free(&made->completed);
+		handlers_free(&made->framework_starting);
+		handlers_free(&made->framework_completed);
+		FREE(made);
+		return face;
+	}
+	queue_reference(queue);
+	InterlockedIncrement(&objects);
+	return made;
+}
+
+static ULONG face_release(struct ms_queue *self)
+{
+	EnterCriticalSection(&queues_lock);
+	const ULONG refs = InterlockedDecrement(&self->refs);
+	if (!refs)
+		self->queue->face = NULL;
+	LeaveCriticalSection(&queues_lock);
+	if (!refs) {
+		handlers_free(&self->starting);
+		handlers_free(&self->completed);
+		handlers_free(&self->framework_starting);
+		handlers_free(&self->framework_completed);
+		queue_release(self->queue);
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return refs;
+}
+
+static HRESULT face_query(struct ms_queue *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
+		IsEqualIID(iid, &ms_queue_iid))
+		*out = &self->one;
+	else if (IsEqualIID(iid, &ms_queue2_iid))
+		*out = &self->two;
+	else if (IsEqualIID(iid, &ms_queue3_iid))
+		*out = &self->three;
+	else {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	InterlockedIncrement(&self->refs);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_one_query(queue1 *iface, REFIID iid, void **out) { return face_query(FACE(iface, one), iid, out); }
+static ULONG WINAPI face_one_reference(queue1 *iface) { return InterlockedIncrement(&FACE(iface, one)->refs); }
+static ULONG WINAPI face_one_release(queue1 *iface) { return face_release(FACE(iface, one)); }
+static HRESULT WINAPI face_one_name(queue1 *iface, HSTRING *name) { return inspectable_name(ms_queue_class, name); }
+
+static HRESULT WINAPI face_create_timer(queue1 *iface, timer_iface **out)
+{
+	return out ? new_timer(FACE(iface, one)->queue, TRUE, out) : E_POINTER;
+}
+
+static HRESULT WINAPI face_enqueue(queue1 *iface, work_handler *work, boolean *out) { return enqueue(FACE(iface, one)->queue, work, out); }
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
+/* IDispatcherQueueController2 of Microsoft.UI.Dispatching. */
+typedef struct controller2 controller2;
+struct controller2 {
+	const struct controller2_table {
 struct controller {
 	controller_iface iface;
 	LONG refs;
