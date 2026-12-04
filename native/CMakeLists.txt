@@ -6969,10 +6969,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lruntimeobject -lole32 -lgdi32 -lmsimg32
                         -luser32 -lkernel32 -lgcc
                     DEPENDS ${composition_source}/composition.c ${composition_source}/composition_tables.h ${composition_source}/composition_interfaces.h
+                        ${composition_source}/microsoft_identities.h
                         ${composition_source}/device.c ${composition_source}/surface.c ${composition_source}/visual.c ${composition_source}/private.c ${composition_source}/dcomp64.def ${composition_source}/dcomp32.def
                         VERBATIM)
-                add_custom_target(composition_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll)
-                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll)
+                # dcompi.dll, where the Windows App SDK keeps Microsoft.UI.Composition: its compositor is dcomp.dll's.
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dcompi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcompi.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dcompi.dll
+                        ${composition_source}/dcompi.def
+                    COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dcompi.dll
+                        ${composition_source}/dcompi.def
+                    DEPENDS ${composition_source}/dcompi.def VERBATIM)
+                add_custom_target(composition_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/dcompi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcompi.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll
                 foreach(width 64 32)
                     set(composition_client ${CMAKE_CURRENT_BINARY_DIR}/composition-client${width}.exe)
                     if(width EQUAL 64)

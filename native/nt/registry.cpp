@@ -253,6 +253,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"Microsoft.UI.Dispatching.DispatcherQueue", u"CoreMessagingXP.dll"},
 		{u"Microsoft.UI.Dispatching.DispatcherQueueController", u"CoreMessagingXP.dll"},
 		{u"Microsoft.UI.Dispatching.DispatcherExitDeferral", u"CoreMessagingXP.dll"},
+		{u"Microsoft.UI.Composition.Compositor", u"dcompi.dll"},
 		{u"Windows.Management.Deployment.PackageManager", u"raven-deployment.dll"},
 		{u"Windows.UI.ViewManagement.UISettings", u"raven-uisettings.dll"},
 		{u"Windows.UI.Composition.Compositor", u"dcomp.dll"},

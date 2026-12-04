@@ -1,0 +1,3 @@
+LIBRARY dcompi.dll
+EXPORTS
+	DllGetActivationFactory = dcomp.DllGetActivationFactory
