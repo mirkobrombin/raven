@@ -264,3 +264,64 @@ void __stdcall entry(void)
 	shared.quad.SizeInBytes = sizeof vertices;
 	shared.quad.StrideInBytes = sizeof(struct vertex);
 
+	ID3D12CommandAllocator *allocator = NULL;
+	CHECK("allocator", ID3D12Device_CreateCommandAllocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&allocator));
+	ID3D12GraphicsCommandList *begin = NULL, *end_list = NULL;
+	CHECK("begin list", ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, NULL, &IID_ID3D12GraphicsCommandList, (void **)&begin));
+	D3D12_RESOURCE_DESC texture_desc = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, TEXELS, TEXELS, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
+		D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+	for (int texture = 0; texture < TEXTURES; ++texture) {
+		CHECK("texture", ID3D12Device_CreateCommittedResource(device, &default_heap, D3D12_HEAP_FLAG_NONE, &texture_desc, D3D12_RESOURCE_STATE_COPY_DEST,
+			NULL, &IID_ID3D12Resource, (void **)&shared.textures[texture]));
+		D3D12_TEXTURE_COPY_LOCATION destination = {shared.textures[texture], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+		D3D12_TEXTURE_COPY_LOCATION source = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+		source.PlacedFootprint.Offset = texels_start + texture_bytes * texture;
+		source.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		source.PlacedFootprint.Footprint.Width = TEXELS;
+		source.PlacedFootprint.Footprint.Height = TEXELS;
+		source.PlacedFootprint.Footprint.Depth = 1;
+		source.PlacedFootprint.Footprint.RowPitch = 256;
+		ID3D12GraphicsCommandList_CopyTextureRegion(begin, &destination, 0, 0, 0, &source, NULL);
+		barrier(begin, shared.textures[texture], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	}
+	CHECK("close upload", ID3D12GraphicsCommandList_Close(begin));
+	ID3D12Fence *fence = NULL;
+	CHECK("fence", ID3D12Device_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&fence));
+	HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	UINT64 fence_value = 1;
+	ID3D12CommandQueue_ExecuteCommandLists(queue, 1, (ID3D12CommandList **)&begin);
+	CHECK("signal upload", ID3D12CommandQueue_Signal(queue, fence, fence_value));
+	CHECK("completion upload", ID3D12Fence_SetEventOnCompletion(fence, fence_value, event));
+	if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0)
+		fail("wait upload", 0);
+	CHECK("end list", ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, NULL, &IID_ID3D12GraphicsCommandList, (void **)&end_list));
+	CHECK("close end list", ID3D12GraphicsCommandList_Close(end_list));
+
+	shared.heaps[0] = heap_of(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, DRAWS, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, "view heap");
+	shared.heaps[1] = heap_of(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, "sampler heap");
+	shared.heaps[0]->lpVtbl->GetCPUDescriptorHandleForHeapStart(shared.heaps[0], &shared.views);
+	shared.heaps[0]->lpVtbl->GetGPUDescriptorHandleForHeapStart(shared.heaps[0], &shared.views_gpu);
+	shared.view_step = ID3D12Device_GetDescriptorHandleIncrementSize(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	D3D12_CPU_DESCRIPTOR_HANDLE sampler;
+	shared.heaps[1]->lpVtbl->GetCPUDescriptorHandleForHeapStart(shared.heaps[1], &sampler);
+	shared.heaps[1]->lpVtbl->GetGPUDescriptorHandleForHeapStart(shared.heaps[1], &shared.sampler_gpu);
+	D3D12_SAMPLER_DESC sampler_desc = {D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+		D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0, 1, D3D12_COMPARISON_FUNC_NEVER, {0, 0, 0, 0}, 0, D3D12_FLOAT32_MAX};
+	ID3D12Device_CreateSampler(device, &sampler_desc, sampler);
+
+	start_work = CreateSemaphoreW(NULL, 0, WORKERS, NULL);
+	work_done = CreateSemaphoreW(NULL, 0, WORKERS, NULL);
+	if (!start_work || !work_done)
+		fail("semaphores", HRESULT_FROM_WIN32(GetLastError()));
+	HANDLE threads[WORKERS];
+	for (int index = 0; index < WORKERS; ++index) {
+		workers[index].index = index;
+		CHECK("worker allocator", ID3D12Device_CreateCommandAllocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator,
+			(void **)&workers[index].allocator));
+		CHECK("worker list", ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, workers[index].allocator, NULL,
+			&IID_ID3D12GraphicsCommandList, (void **)&workers[index].list));
+		CHECK("close worker list", ID3D12GraphicsCommandList_Close(workers[index].list));
+		if (!(threads[index] = CreateThread(NULL, 0, worker_thread, &workers[index], 0, NULL)))
+			fail("worker", HRESULT_FROM_WIN32(GetLastError()));
+	}
+
