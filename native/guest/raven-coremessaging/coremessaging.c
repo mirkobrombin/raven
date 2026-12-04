@@ -1553,6 +1553,50 @@ static HRESULT WINAPI controller_statics_create(controller_statics *iface, contr
 	return new_controller(DQTYPE_THREAD_DEDICATED, DQTAT_COM_NONE, FALSE, out);
 }
 
+static HRESULT WINAPI ms_queue_statics_name(queue_statics *iface, HSTRING *name) { return inspectable_name(ms_queue_class, name); }
+
+static HRESULT WINAPI ms_queue_statics_current(queue_statics *iface, queue1 **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	struct queue *queue = queue_of_thread(GetCurrentThreadId());
+	if (!queue)
+		return S_OK;
+	struct ms_queue *face = face_of(queue);
+	queue_release(queue);
+	*out = face ? &face->one : NULL;
+	return face ? S_OK : E_OUTOFMEMORY;
+}
+
+/* IDispatcherQueueControllerStatics of Microsoft.UI.Dispatching, which can also give the calling thread a queue. */
+typedef struct ms_controller_statics ms_controller_statics;
+struct ms_controller_statics {
+	const struct ms_controller_statics_table {
+		HRESULT (WINAPI *query)(void *, REFIID, void **);
+		ULONG (WINAPI *reference)(void *);
+		ULONG (WINAPI *release)(void *);
+		HRESULT (WINAPI *iids)(void *, ULONG *, IID **);
+		HRESULT (WINAPI *name)(ms_controller_statics *, HSTRING *);
+		HRESULT (WINAPI *trust)(void *, TrustLevel *);
+		HRESULT (WINAPI *create_dedicated)(ms_controller_statics *, controller_iface **);
+		HRESULT (WINAPI *create_current)(ms_controller_statics *, controller_iface **);
+	} *lpVtbl;
+};
+
+static HRESULT WINAPI ms_controller_statics_name(ms_controller_statics *iface, HSTRING *name)
+{
+	return inspectable_name(ms_controller_class, name);
+}
+
+static HRESULT WINAPI ms_controller_statics_dedicated(ms_controller_statics *iface, controller_iface **out)
+{
+	return new_controller(DQTYPE_THREAD_DEDICATED, DQTAT_COM_NONE, TRUE, out);
+}
+
+static HRESULT WINAPI ms_controller_statics_current(ms_controller_statics *iface, controller_iface **out)
+{
+	return new_controller(DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE, TRUE, out);
 }
 
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueStaticsVtbl queue_statics_table = {(void *)statics_query, (void *)statics_reference,
@@ -1562,10 +1606,19 @@ static const __x_ABI_CWindows_CSystem_CIDispatcherQueueControllerStaticsVtbl con
 	controller_statics_create};
 static queue_statics queue_statics_object = {(__x_ABI_CWindows_CSystem_CIDispatcherQueueStaticsVtbl *)&queue_statics_table};
 static controller_statics controller_statics_object = {(__x_ABI_CWindows_CSystem_CIDispatcherQueueControllerStaticsVtbl *)&controller_statics_table};
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueueStaticsVtbl ms_queue_statics_table = {(void *)statics_query, (void *)statics_reference,
+	(void *)statics_release, (void *)statics_iids, ms_queue_statics_name, (void *)statics_trust, ms_queue_statics_current};
+static const struct ms_controller_statics_table ms_controller_statics_table = {statics_query, statics_reference, statics_release,
+	statics_iids, ms_controller_statics_name, statics_trust, ms_controller_statics_dedicated, ms_controller_statics_current};
+static queue_statics ms_queue_statics_object = {(__x_ABI_CWindows_CSystem_CIDispatcherQueueStaticsVtbl *)&ms_queue_statics_table};
+static ms_controller_statics ms_controller_statics_object = {&ms_controller_statics_table};
 
 static struct factory factories[] = {
 	{{&factory_table}, queue_class, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueStatics, &queue_statics_object},
 	{{&factory_table}, controller_class, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueControllerStatics, &controller_statics_object},
+	{{&factory_table}, ms_queue_class, &ms_queue_statics_iid, &ms_queue_statics_object},
+	{{&factory_table}, ms_controller_class, &ms_controller_statics_iid, &ms_controller_statics_object},
+	{{&factory_table}, ms_deferral_class, NULL, NULL, new_exit_deferral},
 };
 
 static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void **out)
@@ -1578,7 +1631,7 @@ static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void 
 		*out = iface;
 		return S_OK;
 	}
-	if (IsEqualIID(iid, self->statics_iid)) {
+	if (self->statics_iid && IsEqualIID(iid, self->statics_iid)) {
 		*out = (void *)self->statics;
 		return S_OK;
 	}
