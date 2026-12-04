@@ -54,11 +54,29 @@ typedef struct DispatcherQueueOptions {
 
 #define WM_QUEUE_WORK (WM_APP + 0x51)
 #define WM_QUEUE_SHUTDOWN (WM_APP + 0x52)
+#define WM_QUEUE_EXIT_LOOP (WM_APP + 0x53)
 
 static const WCHAR queue_class[] = L"Windows.System.DispatcherQueue";
 static const WCHAR controller_class[] = L"Windows.System.DispatcherQueueController";
 static const WCHAR timer_class[] = L"Windows.System.DispatcherQueueTimer";
 static const WCHAR window_class[] = L"RavenDispatcherQueue";
+
+/* Microsoft.UI.Dispatching, the Windows App SDK's dispatcher queues: the same queues, its interfaces laid out as Windows.System's, with
+ * IDispatcherQueue3, IDispatcherQueueController2 and DispatcherExitDeferral besides. */
+static const WCHAR ms_queue_class[] = L"Microsoft.UI.Dispatching.DispatcherQueue";
+static const WCHAR ms_controller_class[] = L"Microsoft.UI.Dispatching.DispatcherQueueController";
+static const WCHAR ms_timer_class[] = L"Microsoft.UI.Dispatching.DispatcherQueueTimer";
+static const WCHAR ms_deferral_class[] = L"Microsoft.UI.Dispatching.DispatcherExitDeferral";
+static const IID ms_queue_iid = {0xf6ebf8fa, 0xbe1c, 0x5bf6, {0xa4, 0x67, 0x73, 0xda, 0x28, 0x73, 0x8a, 0xe8}};
+static const IID ms_queue2_iid = {0x0cf48751, 0xf1ac, 0x59b8, {0xba, 0x52, 0x6c, 0xe7, 0xa1, 0x44, 0x4d, 0x6f}};
+static const IID ms_queue3_iid = {0x14a7a175, 0x5c27, 0x5a35, {0xb0, 0x79, 0x21, 0x96, 0x0c, 0xf7, 0x64, 0xa8}};
+static const IID ms_controller_iid = {0xbce8178d, 0x2183, 0x584c, {0x9e, 0x5b, 0xf9, 0x36, 0x6f, 0x6a, 0xe4, 0x84}};
+static const IID ms_controller2_iid = {0x4c68ee2a, 0x1cb1, 0x5591, {0xa3, 0xa2, 0x9b, 0x59, 0x0b, 0x8f, 0x8b, 0x9a}};
+static const IID ms_timer_iid = {0xad4d63fd, 0x88fe, 0x541f, {0xac, 0x11, 0xbf, 0x2d, 0xc1, 0xed, 0x2c, 0xe5}};
+static const IID ms_starting_iid = {0x32519be5, 0x072b, 0x5660, {0xa7, 0x0e, 0x88, 0x35, 0xc9, 0xb8, 0x15, 0x7d}};
+static const IID ms_queue_statics_iid = {0xcd3382ea, 0xa455, 0x5124, {0xb6, 0x3a, 0xca, 0x40, 0xd3, 0x4c, 0xa2, 0x3c}};
+static const IID ms_controller_statics_iid = {0xf18d6145, 0x722b, 0x593d, {0xbc, 0xf2, 0xa6, 0x1e, 0x71, 0x3f, 0x00, 0x37}};
+static const IID ms_exit_deferral_iid = {0x910b5aac, 0x3310, 0x563e, {0x84, 0x18, 0xf3, 0x00, 0x55, 0x79, 0x72, 0x9e}};
 static LONG objects, tokens;
 static HINSTANCE module;
 
@@ -201,9 +219,46 @@ struct queue {
 	struct handlers starting, completed;
 	/* The operations to complete when it has shut down, each holding a reference; under queues_lock. */
 	struct action *waiting;
+	/* Its Microsoft.UI.Dispatching object while one lives, which holds a reference to the queue; under queues_lock. */
+	struct ms_queue *face;
+	/* How many RunEventLoop calls run on its thread. */
+	LONG loops;
 };
 
 #define QUEUE(iface, member) ((struct queue *)((char *)(iface) - offsetof(struct queue, member)))
+
+/* IDispatcherQueue3 of Microsoft.UI.Dispatching. */
+typedef struct ms_queue3 ms_queue3;
+struct ms_queue3 {
+	const struct ms_queue3_table {
+		HRESULT (WINAPI *query)(ms_queue3 *, REFIID, void **);
+		ULONG (WINAPI *reference)(ms_queue3 *);
+		ULONG (WINAPI *release)(ms_queue3 *);
+		HRESULT (WINAPI *iids)(ms_queue3 *, ULONG *, IID **);
+		HRESULT (WINAPI *name)(ms_queue3 *, HSTRING *);
+		HRESULT (WINAPI *trust)(ms_queue3 *, TrustLevel *);
+		HRESULT (WINAPI *enqueue_exit)(ms_queue3 *);
+		HRESULT (WINAPI *ensure_system)(ms_queue3 *);
+		HRESULT (WINAPI *run)(ms_queue3 *);
+		HRESULT (WINAPI *run_with)(ms_queue3 *, UINT32, IInspectable *);
+		HRESULT (WINAPI *add_framework_starting)(ms_queue3 *, void *, token *);
+		HRESULT (WINAPI *remove_framework_starting)(ms_queue3 *, token);
+		HRESULT (WINAPI *add_framework_completed)(ms_queue3 *, void *, token *);
+		HRESULT (WINAPI *remove_framework_completed)(ms_queue3 *, token);
+	} *lpVtbl;
+};
+
+/* A queue as Microsoft.UI.Dispatching hands it out, an object of its own as on Windows, with the handlers of its own events. */
+struct ms_queue {
+	queue1 one;
+	queue2 two;
+	ms_queue3 three;
+	LONG refs;
+	struct queue *queue;
+	struct handlers starting, completed, framework_starting, framework_completed;
+};
+
+#define FACE(iface, member) ((struct ms_queue *)((char *)(iface) - offsetof(struct ms_queue, member)))
 
 /* The live queues, so that a thread finds its own: a queue leaves the list under the lock as its last reference goes, so a reference
  * taken under the lock is never one to a queue being freed. */
@@ -228,7 +283,7 @@ struct timer {
 	LONG refs;
 	struct queue *queue;
 	INT64 interval;
-	BOOL running, repeating;
+	BOOL running, repeating, microsoft;
 	struct handlers tick;
 };
 
@@ -237,6 +292,8 @@ struct timer {
 static LRESULT CALLBACK queue_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 static void shutdown_start(struct queue *queue);
 static void shutdown_finish(struct queue *queue);
+static struct ms_queue *living_face(struct queue *queue);
+static ULONG face_release(struct ms_queue *self);
 
 static HRESULT queue_query(struct queue *self, REFIID iid, void **out)
 {
@@ -292,13 +349,13 @@ static HRESULT WINAPI one_iids(queue1 *iface, ULONG *count, IID **iids) { return
 static HRESULT WINAPI one_name(queue1 *iface, HSTRING *name) { return inspectable_name(queue_class, name); }
 static HRESULT WINAPI one_trust(queue1 *iface, TrustLevel *level) { return inspectable_trust(level); }
 
-static HRESULT new_timer(struct queue *queue, timer_iface **out);
+static HRESULT new_timer(struct queue *queue, BOOL microsoft, timer_iface **out);
 
 static HRESULT WINAPI one_create_timer(queue1 *iface, timer_iface **out)
 {
 	if (!out)
 		return E_POINTER;
-	return new_timer(QUEUE(iface, one), out);
+	return new_timer(QUEUE(iface, one), FALSE, out);
 }
 
 // The work keeps a reference until it has run; a queue that is shutting down takes no more, and answers FALSE.
@@ -388,7 +445,7 @@ static HRESULT WINAPI timer_query(timer_iface *iface, REFIID iid, void **out)
 	if (!out)
 		return E_POINTER;
 	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
-		IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueTimer)) {
+		IsEqualIID(iid, TIMER(iface)->microsoft ? &ms_timer_iid : &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueTimer)) {
 		*out = iface;
 		InterlockedIncrement(&TIMER(iface)->refs);
 		return S_OK;
@@ -413,7 +470,10 @@ static ULONG WINAPI timer_release(timer_iface *iface)
 }
 
 static HRESULT WINAPI timer_iids(timer_iface *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
-static HRESULT WINAPI timer_name(timer_iface *iface, HSTRING *name) { return inspectable_name(timer_class, name); }
+static HRESULT WINAPI timer_name(timer_iface *iface, HSTRING *name)
+{
+	return inspectable_name(TIMER(iface)->microsoft ? ms_timer_class : timer_class, name);
+}
 static HRESULT WINAPI timer_trust(timer_iface *iface, TrustLevel *level) { return inspectable_trust(level); }
 
 static HRESULT WINAPI timer_get_interval(timer_iface *iface, time_span *out)
@@ -494,7 +554,7 @@ static const __x_ABI_CWindows_CSystem_CIDispatcherQueueTimerVtbl timer_table = {
 	timer_name, timer_trust, timer_get_interval, timer_put_interval, timer_get_running, timer_get_repeating, timer_put_repeating,
 	timer_start, timer_stop, (void *)timer_add_tick, timer_remove_tick};
 
-static HRESULT new_timer(struct queue *queue, timer_iface **out)
+static HRESULT new_timer(struct queue *queue, BOOL microsoft, timer_iface **out)
 {
 	struct timer *self = ALLOC(sizeof *self);
 	if (!self)
@@ -503,6 +563,7 @@ static HRESULT new_timer(struct queue *queue, timer_iface **out)
 	self->refs = 1;
 	self->queue = queue;
 	self->repeating = TRUE;
+	self->microsoft = microsoft;
 	queue_reference(queue);
 	handlers_init(&self->tick);
 	InterlockedIncrement(&objects);
@@ -558,6 +619,8 @@ struct action {
 	BOOL closed;
 	LONG done, invoked;
 	struct action *next;
+	/* Set when it completes, for a caller that waits on it; the action's own. */
+	HANDLE signal;
 };
 
 #define ACTION(iface, member) ((struct action *)((char *)(iface) - offsetof(struct action, member)))
@@ -585,6 +648,8 @@ static ULONG action_release(struct action *self)
 	if (!refs) {
 		if (self->handler)
 			self->handler->lpVtbl->Release(self->handler);
+		if (self->signal)
+			CloseHandle(self->signal);
 		FREE(self);
 		InterlockedDecrement(&objects);
 	}
@@ -621,6 +686,8 @@ static HRESULT WINAPI action_put_completed(action_iface *iface, action_handler *
 static void finish_action(struct action *self)
 {
 	InterlockedExchange(&self->done, 1);
+	if (self->signal)
+		SetEvent(self->signal);
 	if (self->handler && !InterlockedExchange(&self->invoked, 1))
 		self->handler->lpVtbl->Invoke(self->handler, &self->action, Completed);
 }
@@ -808,7 +875,7 @@ static HRESULT WINAPI starting_query(starting_args *iface, REFIID iid, void **ou
 	if (!out)
 		return E_POINTER;
 	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IInspectable) && !IsEqualIID(iid, &IID_IAgileObject) &&
-		!IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs)) {
+		!IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs) && !IsEqualIID(iid, &ms_starting_iid)) {
 		*out = NULL;
 		return E_NOINTERFACE;
 	}
@@ -859,7 +926,14 @@ static void shutdown_finish(struct queue *queue)
 	struct action *waiting = queue->waiting;
 	queue->waiting = NULL;
 	LeaveCriticalSection(&queues_lock);
+	struct ms_queue *face = living_face(queue);
+	if (face)
+		raise_event(&face->framework_completed, &face->one, NULL);
 	raise_event(&queue->completed, &queue->one, NULL);
+	if (face) {
+		raise_event(&face->completed, &face->one, NULL);
+		face_release(face);
+	}
 	while (waiting) {
 		struct action *next = waiting->next;
 		finish_action(waiting);
@@ -887,6 +961,12 @@ static void shutdown_start(struct queue *queue)
 	queue_reference(queue);
 	InterlockedIncrement(&objects);
 	raise_event(&queue->starting, &queue->one, &self->iface);
+	struct ms_queue *face = living_face(queue);
+	if (face) {
+		raise_event(&face->starting, &face->one, &self->iface);
+		raise_event(&face->framework_starting, &face->one, &self->iface);
+		face_release(face);
+	}
 	shutdown_step(self);
 	shutdown_release(self);
 }
@@ -911,6 +991,10 @@ static void shutdown_request(struct queue *queue, struct action *action)
 		post_shutdown(queue, FALSE);
 }
 
+/* The Microsoft.UI.Dispatching object of a queue, made the first time it is asked for and given a reference. */
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueueVtbl face_one_table;
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl face_two_table;
+static const struct ms_queue3_table face_three_table;
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 struct controller {
 	controller_iface iface;
