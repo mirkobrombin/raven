@@ -387,7 +387,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\ci\components\${{ matrix.component }}
-          key: component-${{ matrix.component }}-${{ hashFiles('scripts/provision-xaml.py') }}
+          key: component-${{ matrix.component }}-${{ hashFiles('scripts/provision-xaml.py', 'native/guest/raven-xaml/mux/*.patch') }}
 
       - name: Provision ${{ matrix.component }}
         if: steps.cache.outputs.cache-hit != 'true'

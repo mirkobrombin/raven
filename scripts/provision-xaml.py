@@ -5,7 +5,8 @@ The upstream build runs only with Visual Studio's tools, so this recipe runs on 
 GitHub build (.github/scripts/build-pr.ps1 at the pinned commit). The build downloads closed Microsoft packages it compiles and links
 against (FrameworkUdk, InteractiveExperiences, Foundation); none of their files may leave this recipe. Only what the build produced from
 source is kept: a file not among the products upstream declares, or one the build did not write itself, is left out and listed in
-provenance.json."""
+provenance.json. Raven's changes to the source, the patches in native/guest/raven-xaml/mux, are applied before the build and listed there
+too."""
 
 import argparse
 import hashlib
@@ -27,6 +28,7 @@ PRODUCTS = ("native/microsoft.ui.xaml.dll", "native/microsoft.ui.xaml.phone.dll"
             "native/microsoft.ui.xaml.resources.19h1.dll", "native/en-us/microsoft.ui.xaml.dll.mui",
             "native/en-us/microsoft.ui.xaml.phone.dll.mui")
 ASSETS = "native/microsoft.ui.xaml/assets/"
+PATCHES = Path(__file__).resolve().parents[1] / "native/guest/raven-xaml/mux"
 
 
 def digest(path):
@@ -47,6 +49,16 @@ def fetch(source):
     subprocess.run(["git", "-C", str(source), "remote", "add", "origin", REPOSITORY], check=True)
     subprocess.run(["git", "-C", str(source), "fetch", "-q", "--depth", "1", "origin", COMMIT], check=True)
     subprocess.run(["git", "-C", str(source), "checkout", "-q", "FETCH_HEAD"], check=True)
+
+
+def patch(source):
+    """Applies Raven's patches to the index, whose files have the repository's line ends, and writes them out as the checkout's own."""
+    applied = []
+    for change in sorted(PATCHES.glob("*.patch")):
+        subprocess.run(["git", "-C", str(source), "apply", "--cached", str(change)], check=True)
+        applied.append(dict(file=change.name, sha256=digest(change)))
+    subprocess.run(["git", "-C", str(source), "checkout", "--", "."], check=True)
+    return applied
 
 
 def build(source, arch):
@@ -88,7 +100,7 @@ def package_inputs(source):
     return {package: sorted(files) for package, files in sorted(found.items())}
 
 
-def collect(source, arch, output):
+def collect(source, arch, output, patches):
     payload = source / "BuildOutput" / "packaging" / CONFIGURATION / "runtimes-framework" / f"win-{arch}"
     if not payload.is_dir():
         raise RuntimeError(f"the build left no runtime payload at {payload}")
@@ -135,7 +147,7 @@ def collect(source, arch, output):
         shutil.copy2(source / notice, output / notice)
     (output / "provenance.json").write_text(json.dumps(dict(
         project="microsoft-ui-xaml", repository=REPOSITORY, commit=COMMIT, license="MIT", arch=arch, configuration=CONFIGURATION,
-        built=kept, left_out=left), indent=2) + "\n")
+        patches=patches, built=kept, left_out=left), indent=2) + "\n")
 
 
 def main():
@@ -149,8 +161,9 @@ def main():
     shutil.rmtree(output, ignore_errors=True)
     output.mkdir(parents=True)
     fetch(source)
+    patches = patch(source)
     build(source, args.arch)
-    collect(source, args.arch, output)
+    collect(source, args.arch, output, patches)
     print(output)
 
 

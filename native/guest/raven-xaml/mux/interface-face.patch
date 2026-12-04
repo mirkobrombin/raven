@@ -1,0 +1,35 @@
+diff --git a/dxaml/xcp/components/com/inc/ComBase.h b/dxaml/xcp/components/com/inc/ComBase.h
+index 6e7e597d..65a1e75b 100644
+--- a/dxaml/xcp/components/com/inc/ComBase.h
++++ b/dxaml/xcp/components/com/inc/ComBase.h
+@@ -149,7 +149,7 @@ namespace ctl
+             }
+             else
+             {
+-                return E_NOINTERFACE;
++                return QueryInterfaceFace(iid, ppObject);
+             }
+ 
+             *ppObject = pInterface;
+@@ -158,6 +158,21 @@ namespace ctl
+             return S_OK;
+         }
+ 
++        // An interface the object does not know may be one of its faces in another namespace, which a library loaded before it makes
++        // when it exports RavenInterfaceFace: Raven's Windows.UI.Xaml.dll gives these objects their Windows.UI.Xaml interfaces. The
++        // face holds a reference to the object and answers IUnknown and IInspectable with the object's own.
++        _Check_return_ HRESULT QueryInterfaceFace(_In_ REFIID iid, _Outptr_ void** ppObject)
++        {
++            using face_maker = HRESULT (WINAPI *)(IInspectable *, REFIID, void **);
++            static const face_maker face = []() -> face_maker
++            {
++                const HMODULE module = GetModuleHandleW(L"Windows.UI.Xaml.dll");
++                return module ? reinterpret_cast<face_maker>(GetProcAddress(module, "RavenInterfaceFace")) : nullptr;
++            }();
++            *ppObject = nullptr;
++            return face ? face(static_cast<IInspectable *>(this), iid, ppObject) : E_NOINTERFACE;
++        }
++
+         ctl::ComPtr<IWeakReference> GetWeakReferenceImpl()
+         {
+             Details::WeakReferenceImpl* weakRef = nullptr;
