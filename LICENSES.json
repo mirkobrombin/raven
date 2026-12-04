@@ -471,6 +471,7 @@
         "native/guest/raven-composition/visual.c",
         "native/guest/raven-coremessaging/coremessaging.c",
         "native/guest/raven-coremessaging/coreui.c",
+        "native/guest/raven-coremessaging/coremessagingxp.def",
         "native/guest/raven-frameworkudk/frameworkudk.c",
         "native/guest/raven-frameworkudk/frameworkudk.def",
         "native/guest/raven-frameworkudk/windowing_core.c",

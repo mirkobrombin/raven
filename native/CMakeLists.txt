@@ -6917,17 +6917,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # Microsoft.Internal.FrameworkUdk.dll and Microsoft.UI.Windowing.Core.dll, the system services Microsoft.UI.Xaml imports by name.
                 set(frameworkudk_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/frameworkudk.c ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/frameworkudk.def)
                 set(windowing_core_source ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/windowing_core.c)
-                set(frameworkudk_outputs ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.Internal.FrameworkUdk.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.Internal.FrameworkUdk.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.UI.Windowing.Core.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.UI.Windowing.Core.dll)
+                set(frameworkudk_outputs ${CMAKE_CURRENT_BINARY_DIR}/microsoft.internal.frameworkudk.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/microsoft.internal.frameworkudk.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/microsoft.ui.windowing.core.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/microsoft.ui.windowing.core.dll)
                 add_custom_command(OUTPUT ${frameworkudk_outputs}
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
-                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.Internal.FrameworkUdk.dll
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/microsoft.internal.frameworkudk.dll
                         ${frameworkudk_sources} -luser32 -lkernel32
-                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.Internal.FrameworkUdk.dll
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/microsoft.internal.frameworkudk.dll
                         ${frameworkudk_sources} -luser32 -lkernel32
-                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.UI.Windowing.Core.dll
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/microsoft.ui.windowing.core.dll
                         ${windowing_core_source} -lkernel32
-                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.UI.Windowing.Core.dll
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/microsoft.ui.windowing.core.dll
                         ${windowing_core_source} -lkernel32
                     DEPENDS ${frameworkudk_sources} ${windowing_core_source} VERBATIM)
                 add_custom_target(frameworkudk_component ALL DEPENDS ${frameworkudk_outputs})
@@ -7130,8 +7130,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessaging.dll
                         ${coremessaging_source}/coremessaging.c ${coremessaging_source}/coreui.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lruntimeobject -luser32 -lkernel32 -lgcc
                     DEPENDS ${coremessaging_source}/coremessaging.c ${coremessaging_source}/coreui.c VERBATIM)
-                add_custom_target(coremessaging_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/coremessaging.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessaging.dll)
-                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/coremessaging.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessaging.dll)
+                # CoreMessagingXP.dll, where the Windows App SDK keeps Microsoft.UI.Dispatching: its exports are coremessaging.dll's.
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/coremessagingxp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessagingxp.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/coremessagingxp.dll
+                        ${coremessaging_source}/coremessagingxp.def
+                    COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessagingxp.dll
+                        ${coremessaging_source}/coremessagingxp.def
+                    DEPENDS ${coremessaging_source}/coremessagingxp.def VERBATIM)
+                add_custom_target(coremessaging_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/coremessaging.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessaging.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/coremessagingxp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessagingxp.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/coremessaging.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessaging.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/coremessagingxp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/coremessagingxp.dll)
                 foreach(width 64 32)
                     set(coremessaging_client ${CMAKE_CURRENT_BINARY_DIR}/coremessaging-client${width}.exe)
                     if(width EQUAL 64)
@@ -7149,6 +7159,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(coremessaging_fixture${width} ALL DEPENDS ${coremessaging_client} coremessaging_component)
                     add_test(NAME native_coremessaging_x${width} COMMAND raven --run-process --execution=native ${coremessaging_client})
                     set_tests_properties(native_coremessaging_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(dispatching_client ${CMAKE_CURRENT_BINARY_DIR}/dispatching-client${width}.exe)
+                    add_custom_command(OUTPUT ${dispatching_client}
+                        COMMAND ${coremessaging_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${coremessaging_entry},--no-insert-timestamp
+                            -o ${dispatching_client} ${LOADER_SOURCES}/dispatching_client.c -lruntimeobject -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dispatching_client.c VERBATIM)
+                    add_custom_target(dispatching_fixture${width} ALL DEPENDS ${dispatching_client} coremessaging_component)
+                    add_test(NAME native_dispatching_x${width} COMMAND raven --run-process --execution=native ${dispatching_client})
+                    set_tests_properties(native_dispatching_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(coreui_client ${CMAKE_CURRENT_BINARY_DIR}/coreui-client${width}.exe)
                     add_custom_command(OUTPUT ${coreui_client}
                         COMMAND ${coremessaging_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${coremessaging_entry},--no-insert-timestamp

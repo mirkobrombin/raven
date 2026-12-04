@@ -250,6 +250,9 @@ void NativeRegistry::register_runtime_classes()
 	// and post work to the dispatcher queue of a thread.
 	static constexpr std::pair<const char16_t *, const char16_t *> runtime_classes[] = {
 		{u"Windows.System.DispatcherQueue", u"coremessaging.dll"}, {u"Windows.System.DispatcherQueueController", u"coremessaging.dll"},
+		{u"Microsoft.UI.Dispatching.DispatcherQueue", u"CoreMessagingXP.dll"},
+		{u"Microsoft.UI.Dispatching.DispatcherQueueController", u"CoreMessagingXP.dll"},
+		{u"Microsoft.UI.Dispatching.DispatcherExitDeferral", u"CoreMessagingXP.dll"},
 		{u"Windows.Management.Deployment.PackageManager", u"raven-deployment.dll"},
 		{u"Windows.UI.ViewManagement.UISettings", u"raven-uisettings.dll"},
 		{u"Windows.UI.Composition.Compositor", u"dcomp.dll"},
