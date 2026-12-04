@@ -28,7 +28,7 @@ static DWORD WINAPI reader(LPVOID unused)
 		last = coarse;
 		last_precise = precise;
 		last_ticks = ticks;
-		if ((DWORD)ticks - GetTickCount() > 1000) {
+		if (GetTickCount() - (DWORD)ticks > 1000) {
 			InterlockedCompareExchange(&failed, 2, 0);
 			return 1;
 		}
