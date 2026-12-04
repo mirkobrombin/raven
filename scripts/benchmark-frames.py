@@ -126,19 +126,30 @@ def main():
     subprocess.run([str(args.wine), "wineboot", "-u"], env=warm_env, capture_output=True, timeout=300)
     subprocess.run([str(wineserver(args.wine)), "-k"], env=warm_env, capture_output=True, timeout=60)
     measurements = []
-    for runtime in ("raven", "wine"):
-        for index in range(repeats):
-            prefix = work / f"prefix-{runtime}-{index}"
-            if runtime == "wine":
-                shutil.copytree(warm, prefix, symlinks=True)
-            rate = run_once(runtime, raven, wine, program_dir / "present_rate.exe", prefix, work, index)
-            measurements.append(dict(runtime=runtime, trial=index + 1, frames_per_second=rate))
-            if rate:
-                rates[runtime].append(rate)
-    (work / "samples.json").write_text(json.dumps(measurements, indent=2) + "\n")
-    print(f"{'runtime':8} {'frames per second':>18}  runs")
-    for runtime, values in rates.items():
-        print(f"{runtime:8} {statistics.median(values):18.1f}  {len(values)}/{repeats}" if values else f"{runtime:8} {'-':>18}  0/{repeats}")
+    rates = {name: {"raven": [], "wine": []} for name in selected}
+    for name in selected:
+        program = program_dir / Path(WORKLOADS[name][0]).name
+        for trial in range(args.repeats):
+            for runtime in ("raven", "wine") if trial % 2 == 0 else ("wine", "raven"):
+                prefix = args.work / f"prefix-{name}-{runtime}-{trial}"
+                if runtime == "wine":
+                    shutil.copytree(warm, prefix, symlinks=True)
+                rate = run_once(runtime, args.raven, args.wine, program, WORKLOADS[name][1], prefix, args.work, args.gpu)
+                shutil.rmtree(prefix, ignore_errors=True)
+                measurements.append(dict(workload=name, runtime=runtime, trial=trial + 1, frames_per_second=rate))
+                if rate:
+                    rates[name][runtime].append(rate)
+    summary = {"vulkan": "host driver" if args.gpu else "lavapipe", "raven_sha256": digest(args.raven),
+               "dlls": {path.name: digest(path) for path in sorted(program_dir.glob("*.dll"))}, "trials": measurements}
+    (args.work / "samples.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"Vulkan: {summary['vulkan']}")
+    print(f"{'workload':13} {'runtime':8} {'median fps':>11} {'slowest':>9} {'fastest':>9}  runs")
+    for name in selected:
+        for runtime, values in rates[name].items():
+            if values:
+                print(f"{name:13} {runtime:8} {statistics.median(values):11.1f} {min(values):9.1f} {max(values):9.1f}  {len(values)}/{args.repeats}")
+            else:
+                print(f"{name:13} {runtime:8} {'-':>11} {'-':>9} {'-':>9}  0/{args.repeats}")
 
 
 if __name__ == "__main__":
