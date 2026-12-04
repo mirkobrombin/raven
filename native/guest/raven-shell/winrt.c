@@ -104,10 +104,11 @@ HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 			line[at++] = *from < 0x80 ? (char)*from : '?';
 		for (const char *joint = " loaded as "; *joint; ++joint)
 			line[at++] = *joint;
-		for (DWORD index = 0; index < length && at < ARRAYSIZE(line) - 1; ++index)
+		for (DWORD index = 0; index < length && at < ARRAYSIZE(line) - 2; ++index)
 			line[at++] = loaded[index] < 0x80 ? (char)loaded[index] : '?';
+		line[at++] = '\n';
 		line[at] = 0;
-		shell_trace(line);
+		OutputDebugStringA(line);
 		return CO_E_ERRORINDLL;
 	}
 	HRESULT result = get(name, &factory);
