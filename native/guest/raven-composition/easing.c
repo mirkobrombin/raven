@@ -95,3 +95,74 @@ static void build_easing_tables(void)
 	easing_mode_count_amount_table[7] = easing_get_Count;
 	easing_mode_count_amount_table[8] = easing_get_Amount;
 }
+
+static struct easing *make_easing(void *owner, enum easing_kind kind, INT32 mode)
+{
+	struct easing *self;
+	if (!owner || !(self = ALLOC(sizeof(*self))))
+		return NULL;
+	self->compositor = compositor_of(owner);
+	node_addref(&self->compositor->node);
+	self->kind = kind;
+	self->mode = mode;
+	node_init(&self->node, easing_names[kind], easing_destroy);
+	node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositionObject, ICompositionObject_table);
+	node_add(&self->node, &microsoft_identities[identity_ICompositionEasingFunction].windows, easing_base_table);
+	node_add(&self->node, &microsoft_identities[easing_interfaces[kind]].windows, easing_tables[kind]);
+	return self;
+}
+
+/* Hands out a new easing function through its own interface, or fails as Windows does when there is no owner. */
+static HRESULT easing_out(struct easing *made, void *owner, void **out)
+{
+	HRESULT hr;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!owner)
+		return E_INVALIDARG;
+	if (!made)
+		return E_OUTOFMEMORY;
+	hr = hand_out(&made->node, &microsoft_identities[easing_interfaces[made->kind]].windows, out);
+	node_release(&made->node);
+	return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateCubicBezier(void *iface, void *owner, vector2 point1, vector2 point2, void **out)
+{
+	struct easing *made = make_easing(owner, EASING_CUBIC_BEZIER, 0);
+	if (made) {
+		made->point1 = point1;
+		made->point2 = point2;
+	}
+	return easing_out(made, owner, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateLinear(void *iface, void *owner, void **out)
+{
+	return easing_out(make_easing(owner, EASING_LINEAR, 0), owner, out);
+}
+
+/* A step easing function has one step unless told otherwise, and its final step is the last of them. */
+static HRESULT STDMETHODCALLTYPE easing_CreateStepCount(void *iface, void *owner, INT32 count, void **out)
+{
+	struct easing *made = make_easing(owner, EASING_STEP, 0);
+	if (made)
+		made->count = made->final_step = count;
+	return easing_out(made, owner, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateStep(void *iface, void *owner, void **out)
+{
+	return easing_CreateStepCount(iface, owner, 1, out);
+}
+
+static HRESULT easing_make_with(enum easing_kind kind, void *owner, INT32 mode, INT32 count, float amount, void **out)
+{
+	struct easing *made = make_easing(owner, kind, mode);
+	if (made) {
+		made->count = count;
+		made->amount = amount;
+	}
+	return easing_out(made, owner, out);
+}
