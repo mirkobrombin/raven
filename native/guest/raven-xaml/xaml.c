@@ -14,17 +14,24 @@
 
 typedef HRESULT (WINAPI *factory_getter)(HSTRING name, void **factory);
 
+/* A library that cannot be loaded or has no factory says so to a debugger, with the path asked for and the error. */
 static factory_getter getter_of(const WCHAR *library)
 {
 	static const WCHAR folder[] = L"\\raven-xaml\\";
 	WCHAR path[MAX_PATH];
+	char line[MAX_PATH + 64];
 	const UINT length = GetSystemDirectoryW(path, MAX_PATH);
 	if (!length || length + ARRAYSIZE(folder) + lstrlenW(library) >= MAX_PATH)
 		return NULL;
 	lstrcpyW(path + length, folder);
 	lstrcatW(path, library);
 	const HMODULE module = LoadLibraryW(path);
-	return module ? (factory_getter)GetProcAddress(module, "DllGetActivationFactory") : NULL;
+	const factory_getter getter = module ? (factory_getter)GetProcAddress(module, "DllGetActivationFactory") : NULL;
+	if (!getter) {
+		wsprintfA(line, "Windows.UI.Xaml: %ls %s, error %lu\n", path, module ? "has no factory" : "did not load", GetLastError());
+		OutputDebugStringA(line);
+	}
+	return getter;
 }
 
 __declspec(dllexport) HRESULT WINAPI RavenInterfaceFace(IUnknown *owner, REFIID iid, void **out)
@@ -46,6 +53,13 @@ HRESULT xaml_factory(const WCHAR *name, UINT32 length, void **factory)
 	for (unsigned index = 0; index < ARRAYSIZE(libraries) && FAILED(result); ++index) {
 		const factory_getter getter = getter_of(libraries[index]);
 		result = getter ? getter(held, factory) : CLASS_E_CLASSNOTAVAILABLE;
+		if (getter && FAILED(result) && result != CLASS_E_CLASSNOTAVAILABLE) {
+			char line[256];
+			WCHAR shown[128];
+			lstrcpynW(shown, name, (int)(length < ARRAYSIZE(shown) ? length + 1 : ARRAYSIZE(shown)));
+			wsprintfA(line, "Windows.UI.Xaml: %ls of %ls failed with %08lx\n", shown, libraries[index], (unsigned long)result);
+			OutputDebugStringA(line);
+		}
 	}
 	WindowsDeleteString(held);
 	return result;
