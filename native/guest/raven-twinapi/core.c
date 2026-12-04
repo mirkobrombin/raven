@@ -131,14 +131,29 @@ struct context {
 	struct string_map *values;
 };
 
+/* The kind and tables of the objects of a namespace: Windows.ApplicationModel.Resources.Core here, and the Windows App SDK's
+ * Microsoft.Windows.ApplicationModel.Resources in mrt.c, whose maps, candidates and contexts are these same objects with other faces. */
+struct flavor {
+	const struct kind *kind;
+	const void *const *const *tables;
+	size_t count;
+};
+
+struct flavors {
+	struct flavor map, candidate, context;
+};
+
+static const struct flavors core_flavors;
+
 static const struct kind context_kind;
+static void destroy_context(struct object *base);
 
 static struct context *context_of(void *iface) { return (struct context *)owner(iface); }
 
 /* A context of ours behind any interface, or NULL. */
 static struct context *own_context(void *iface)
 {
-	return iface && method(iface, 0) == (void *)object_query && owner(iface)->kind == &context_kind ? context_of(iface) : NULL;
+	return iface && method(iface, 0) == (void *)object_query && owner(iface)->kind->destroy == destroy_context ? context_of(iface) : NULL;
 }
 
 static void destroy_context(struct object *base) { release(string_map_face(((struct context *)base)->values)); }
@@ -158,7 +173,7 @@ static HRESULT reset_all(struct context *self)
 	return result;
 }
 
-static HRESULT context_new(BOOL fill, struct context **out);
+static HRESULT context_new(BOOL fill, const struct flavor *flavor, struct context **out);
 
 /* The values of a context for choosing candidates; a context of another component, or none, is the default one. */
 static HRESULT context_values(struct context *self, struct pri_context *out)
@@ -232,7 +247,7 @@ static HRESULT WINAPI context_clone(void *iface, void **out)
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	HRESULT result = context_new(FALSE, &copy);
+	HRESULT result = context_new(FALSE, &core_flavors.context, &copy);
 	if (FAILED(result))
 		return result;
 	result = string_map_each(context_of(iface)->values, copy_value, copy);
@@ -312,11 +327,10 @@ static const struct kind context_kind = {"ResourceContext", L"Windows.Applicatio
 	destroy_context};
 
 /* A new context, with the values a new one starts with when filled. */
-static HRESULT context_new(BOOL fill, struct context **out)
+static HRESULT context_new(BOOL fill, const struct flavor *flavor, struct context **out)
 {
-	static const void *const *const tables[] = {context_table.slots};
 	*out = NULL;
-	struct context *self = make(sizeof *self, &context_kind, tables, 1);
+	struct context *self = make(sizeof *self, flavor->kind, flavor->tables, flavor->count);
 	if (!self)
 		return E_OUTOFMEMORY;
 	HRESULT result = (self->values = string_map_make(TRUE)) ? S_OK : E_OUTOFMEMORY;
@@ -337,7 +351,7 @@ static HRESULT view_result;
 
 static BOOL CALLBACK make_view_context(INIT_ONCE *once, void *parameter, void **context)
 {
-	view_result = context_new(TRUE, &view_context);
+	view_result = context_new(TRUE, &core_flavors.context, &view_context);
 	return TRUE;
 }
 
@@ -565,11 +579,10 @@ static const struct kind candidate_kind = {"ResourceCandidate", L"Windows.Applic
 
 /* A candidate of an item weighed against the values. */
 static HRESULT candidate_new(struct resource_index *index, struct pri_item item, UINT32 number, const struct pri_context *values,
-	struct candidate **out)
+	const struct flavor *flavor, struct candidate **out)
 {
-	static const void *const *const tables[] = {candidate_table.slots, candidate2_table.slots, candidate3_table.slots};
 	*out = NULL;
-	struct candidate *self = make(sizeof *self, &candidate_kind, tables, ARRAYSIZE(tables));
+	struct candidate *self = make(sizeof *self, flavor->kind, flavor->tables, flavor->count);
 	if (!self)
 		return E_OUTOFMEMORY;
 	resource_index_reference(self->index = index);
@@ -586,14 +599,15 @@ static HRESULT candidate_new(struct resource_index *index, struct pri_item item,
 }
 
 /* The candidate of an item that suits the values best, through IResourceCandidate. */
-static HRESULT resolve(struct resource_index *index, struct pri_item item, const struct pri_context *values, void **out)
+static HRESULT resolve(struct resource_index *index, struct pri_item item, const struct pri_context *values, const struct flavor *flavor,
+	void **out)
 {
 	struct candidate *best;
 	UINT32 number;
 	*out = NULL;
 	HRESULT result = pri_resolve(index->pri, item, values, &number);
 	if (SUCCEEDED(result))
-		result = candidate_new(index, item, number, values, &best);
+		result = candidate_new(index, item, number, values, flavor, &best);
 	if (SUCCEEDED(result))
 		*out = face_of(&best->base, 0);
 	return result;
@@ -609,7 +623,7 @@ static HRESULT candidates(struct resource_index *index, struct pri_item item, co
 	UINT32 made = 0;
 	for (UINT32 number = 0; number < count && SUCCEEDED(result); ++number) {
 		struct candidate *candidate;
-		if (FAILED(result = candidate_new(index, item, number, values, &candidate)))
+		if (FAILED(result = candidate_new(index, item, number, values, &core_flavors.candidate, &candidate)))
 			break;
 		if (suiting && candidate->choice.rank < 0) {
 			release(face_of(&candidate->base, 0));
@@ -699,7 +713,7 @@ static HRESULT named_resolve(void *iface, void *context, void **out)
 	*out = NULL;
 	HRESULT result = named_call(context, &values);
 	if (SUCCEEDED(result))
-		result = resolve(self->index, self->item, values, out);
+		result = resolve(self->index, self->item, values, &core_flavors.candidate, out);
 	FREE(values);
 	return result;
 }
@@ -741,6 +755,7 @@ struct resource_map {
 	UINT32 map;
 	WCHAR prefix[NAME_CAPACITY];
 	UINT32 prefix_length;
+	const struct flavors *flavors;
 };
 
 static struct resource_map *map_of(void *iface) { return (struct resource_map *)owner(iface); }
@@ -802,7 +817,7 @@ static HRESULT map_value(void *iface, HSTRING name, void *context, void **out)
 	if (SUCCEEDED(result))
 		result = named_call(context, &values);
 	if (SUCCEEDED(result)) {
-		result = resolve(self->index, item, values, out);
+		result = resolve(self->index, item, values, &self->flavors->candidate, out);
 		FREE(values);
 	}
 	return result;
@@ -815,7 +830,8 @@ static HRESULT WINAPI map_get_value_for(void *iface, HSTRING name, void *context
 	return context ? map_value(iface, name, context, out) : E_INVALIDARG;
 }
 
-static HRESULT map_new(struct resource_index *index, UINT32 map, const WCHAR *prefix, struct resource_map **out);
+static HRESULT map_new(struct resource_index *index, UINT32 map, const WCHAR *prefix, const struct flavors *flavors,
+	struct resource_map **out);
 
 static HRESULT WINAPI map_subtree(void *iface, HSTRING name, void **out)
 {
@@ -830,7 +846,7 @@ static HRESULT WINAPI map_subtree(void *iface, HSTRING name, void **out)
 	UINT32 length = (UINT32)lstrlenW(prefix);
 	while (length && prefix[length - 1] == L'/')
 		prefix[--length] = 0;
-	if (FAILED(result = map_new(self->index, self->map, prefix, &below)))
+	if (FAILED(result = map_new(self->index, self->map, prefix, self->flavors, &below)))
 		return result;
 	/* A subtree holds at least one item. */
 	BOOL found = FALSE;
@@ -925,17 +941,24 @@ TABLE(map_iterable_table, 2, INSPECTABLE, (const void *)map_first);
 static const struct face_iid map_iids[] = {{&iid_map, 0}, {&iid_named_map_view, 1}, {&iid_named_pair_iterable, 2}, {NULL, 0}};
 static const struct kind map_kind = {"ResourceMap", L"Windows.ApplicationModel.Resources.Core.ResourceMap", map_iids, destroy_map};
 
-static HRESULT map_new(struct resource_index *index, UINT32 map, const WCHAR *prefix, struct resource_map **out)
+static const void *const *const core_map_tables[] = {map_table.slots, map_view_table.slots, map_iterable_table.slots};
+static const void *const *const core_candidate_tables[] = {candidate_table.slots, candidate2_table.slots, candidate3_table.slots};
+static const void *const *const core_context_tables[] = {context_table.slots};
+static const struct flavors core_flavors = {{&map_kind, core_map_tables, ARRAYSIZE(core_map_tables)},
+	{&candidate_kind, core_candidate_tables, ARRAYSIZE(core_candidate_tables)}, {&context_kind, core_context_tables, 1}};
+
+static HRESULT map_new(struct resource_index *index, UINT32 map, const WCHAR *prefix, const struct flavors *flavors,
+	struct resource_map **out)
 {
-	static const void *const *const tables[] = {map_table.slots, map_view_table.slots, map_iterable_table.slots};
 	*out = NULL;
 	if (lstrlenW(prefix) >= NAME_CAPACITY)
 		return E_INVALIDARG;
-	struct resource_map *self = make(sizeof *self, &map_kind, tables, ARRAYSIZE(tables));
+	struct resource_map *self = make(sizeof *self, flavors->map.kind, flavors->map.tables, flavors->map.count);
 	if (!self)
 		return E_OUTOFMEMORY;
 	resource_index_reference(self->index = index);
 	self->map = map;
+	self->flavors = flavors;
 	lstrcpyW(self->prefix, prefix);
 	self->prefix_length = (UINT32)lstrlenW(prefix);
 	*out = self;
@@ -982,7 +1005,7 @@ static HRESULT WINAPI manager_main_map(void *iface, void **out)
 	*out = NULL;
 	HRESULT result = app_resource_index(&app);
 	if (SUCCEEDED(result))
-		result = map_new(app, pri_primary_map(app->pri), L"", &map);
+		result = map_new(app, pri_primary_map(app->pri), L"", &core_flavors, &map);
 	if (SUCCEEDED(result))
 		*out = face_of(&map->base, 0);
 	return result;
@@ -1014,7 +1037,7 @@ static HRESULT WINAPI manager_all_maps(void *iface, void **out)
 			if (taken)
 				continue;
 			struct resource_map *made_map;
-			if (FAILED(result = map_new(list[at], map, L"", &made_map)))
+			if (FAILED(result = map_new(list[at], map, L"", &core_flavors, &made_map)))
 				break;
 			entries[made].value = face_of(&made_map->base, 0);
 			if (FAILED(result = WindowsCreateString(name, (UINT32)lstrlenW(name), &entries[made].key))) {
@@ -1170,7 +1193,7 @@ static HRESULT WINAPI manager_subtrees_for_package(void *iface, HSTRING package,
 				continue;
 			const UINT32 first = made;
 			struct resource_map *subtree;
-			if (SUCCEEDED(result = map_new(list[at], map, L"", &subtree)))
+			if (SUCCEEDED(result = map_new(list[at], map, L"", &core_flavors, &subtree)))
 				items[made++] = face_of(&subtree->base, 0);
 			for (UINT32 item = 0; item < pri_item_count(list[at]->pri, map) && SUCCEEDED(result); ++item) {
 				const WCHAR *name = pri_item_name(list[at]->pri, (struct pri_item){map, item});
@@ -1185,7 +1208,7 @@ static HRESULT WINAPI manager_subtrees_for_package(void *iface, HSTRING package,
 				BOOL taken = FALSE;
 				for (UINT32 other = first + 1; other < made && !taken; ++other)
 					taken = CompareStringOrdinal(map_of(items[other])->prefix, -1, prefix, -1, TRUE) == CSTR_EQUAL;
-				if (!taken && SUCCEEDED(result = map_new(list[at], map, prefix, &subtree)))
+				if (!taken && SUCCEEDED(result = map_new(list[at], map, prefix, &core_flavors, &subtree)))
 					items[made++] = face_of(&subtree->base, 0);
 			}
 		}
@@ -1244,7 +1267,7 @@ static HRESULT answer_context(struct context *context, HRESULT result, void **ou
 static HRESULT WINAPI context_activate(void *iface, IInspectable **out)
 {
 	struct context *context;
-	return out ? answer_context(context, context_new(TRUE, &context), (void **)out) : E_POINTER;
+	return out ? answer_context(context, context_new(TRUE, &core_flavors.context, &context), (void **)out) : E_POINTER;
 }
 
 static HRESULT WINAPI context_matching(void *iface, void *qualifiers, void **out)
@@ -1253,7 +1276,7 @@ static HRESULT WINAPI context_matching(void *iface, void *qualifiers, void **out
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	HRESULT result = context_new(TRUE, &context);
+	HRESULT result = context_new(TRUE, &core_flavors.context, &context);
 	if (SUCCEEDED(result) && FAILED(result = each_item(qualifiers, FALSE, match_qualifier, context)))
 		release(face_of(&context->base, 0));
 	return answer_context(context, result, out);
@@ -1264,7 +1287,7 @@ static HRESULT WINAPI context_for_view(void *iface, void **out) { return manager
 static HRESULT WINAPI context_independent(void *iface, void **out)
 {
 	struct context *context;
-	return out ? answer_context(context, context_new(TRUE, &context), out) : E_POINTER;
+	return out ? answer_context(context, context_new(TRUE, &core_flavors.context, &context), out) : E_POINTER;
 }
 
 static HRESULT set_global(HSTRING key, HSTRING value)
