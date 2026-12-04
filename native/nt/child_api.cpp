@@ -464,14 +464,25 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 				const size_t width = call.pointer_width();
 				const uint64_t information = call[0] + (width == 8 ? 32 : 20);
 				const uint64_t list = call.load_pointer(information), count = call.load_pointer(information + width);
-				// Each error's result, and where it was raised when it says so (the address after its form and thread).
+				// Each error's result, and where it was raised when it says so (the address after its form and thread). An error of the
+				// stack trace form (1) without an address says where through the stack captured when it was raised: its word count and
+				// pointer follow the address and the word size.
 				for (uint64_t index = 0; index < count && index < 4; ++index) {
 					const uint64_t error = call.load_pointer(list + index * width), address = call.load_pointer(error + 16);
 					char text[32];
 					std::snprintf(text, sizeof text, " %08x", call.load<uint32_t>(error + 8));
 					stowed += text;
-					if (address && context.describe_address)
+					if (!context.describe_address)
+						continue;
+					if (address) {
 						stowed += " at " + context.describe_address(address);
+						continue;
+					}
+					if ((call.load<uint32_t>(error + 12) & 3) != 1)
+						continue;
+					const uint64_t words = call.load<uint32_t>(error + 16 + width + 4), trace = call.load_pointer(error + 16 + width + 8);
+					for (uint64_t frame = 0; trace && frame < words && frame < 6; ++frame)
+						stowed += (frame ? " " : " at ") + context.describe_address(call.load_pointer(trace + frame * width));
 				}
 			} catch (const ApiFault &) {
 			}
