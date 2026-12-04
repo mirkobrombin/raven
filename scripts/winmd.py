@@ -157,3 +157,92 @@ class _Reader:
         return value
 
 
+class Metadata:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.data = self.path.read_bytes()
+        root = self._metadata_root()
+        self.streams = self._streams(root)
+        self._tables()
+
+    def _metadata_root(self):
+        data = self.data
+        pe = struct.unpack_from("<I", data, 0x3c)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError(f"{self.path} is not a PE file")
+        sections = struct.unpack_from("<H", data, pe + 6)[0]
+        optional = struct.unpack_from("<H", data, pe + 20)[0]
+        magic = struct.unpack_from("<H", data, pe + 24)[0]
+        directories = pe + 24 + (96 if magic == 0x10b else 112)
+        cli = struct.unpack_from("<I", data, directories + 14 * 8)[0]
+        self._sections = [struct.unpack_from("<IIII", data, pe + 24 + optional + index * 40 + 8)
+                          for index in range(sections)]
+        header = self._offset(cli)
+        return self._offset(struct.unpack_from("<I", data, header + 8)[0])
+
+    def _offset(self, rva):
+        for size, address, _, raw in self._sections:
+            if address <= rva < address + max(size, 1):
+                return rva - address + raw
+        raise ValueError(f"address {rva:#x} lies in no section of {self.path}")
+
+    def _streams(self, root):
+        length = struct.unpack_from("<I", self.data, root + 12)[0]
+        position = root + 16 + length + 2
+        count = struct.unpack_from("<H", self.data, position)[0]
+        position += 2
+        streams = {}
+        for _ in range(count):
+            offset, size = struct.unpack_from("<II", self.data, position)
+            end = self.data.index(b"\0", position + 8)
+            name = self.data[position + 8:end].decode()
+            streams[name] = (root + offset, size)
+            position += 8 + (end - position - 8 + 4) // 4 * 4
+        return streams
+
+    def _tables(self):
+        start, _ = self.streams.get("#~") or self.streams["#-"]
+        reader = _Reader(self.data, start + 6)
+        sizes = reader.take(1)
+        reader.take(1)
+        present = reader.take(8)
+        reader.take(8)
+        self.counts = {name: (reader.take(4) if present >> index & 1 else 0) for index, name in enumerate(NAMES)}
+        heap = {"s": 4 if sizes & 1 else 2, "g": 4 if sizes & 2 else 2, "b": 4 if sizes & 4 else 2}
+
+        def width(column):
+            if column.isdigit():
+                return int(column)
+            if column in heap:
+                return heap[column]
+            kind, target = column.split(":")
+            if kind == "t":
+                return 2 if self.counts[target] < 1 << 16 else 4
+            tables = CODED[target]
+            bits = (len(tables) - 1).bit_length()
+            return 2 if max(self.counts.get(name, 0) for name in tables if name) < 1 << (16 - bits) else 4
+
+        self.layout = {}
+        position = reader.offset
+        for name, columns in TABLES:
+            widths = [width(column) for column in columns]
+            self.layout[name] = (position, sum(widths), widths, columns)
+            position += sum(widths) * self.counts[name]
+
+    def row(self, table, index):
+        """The columns of row index (1-based) of table, with coded indexes as (table, row)."""
+        position, size, widths, columns = self.layout[table]
+        reader = _Reader(self.data, position + (index - 1) * size)
+        values = []
+        for column, width in zip(columns, widths):
+            value = reader.take(width)
+            if column.startswith("c:"):
+                tables = CODED[column[2:]]
+                bits = (len(tables) - 1).bit_length()
+                value = (tables[value & ((1 << bits) - 1)], value >> bits)
+            values.append(value)
+        return values
+
+    def rows(self, table):
+        return (self.row(table, index) for index in range(1, self.counts[table] + 1))
+
