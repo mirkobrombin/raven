@@ -729,10 +729,19 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		const auto block = context.unloads->block(call.process, context.allocator, call.pointer_width() == 8);
 		call.ret(block ? block + UnloadTrace::ring : 0);
 	});
-	registry.add("RtlCaptureStackBackTrace", 4, [](ApiCall &call) {
+	// The callers' return addresses, after the frames skipped; the hash, when asked for, is their sum, as Windows makes it.
+	registry.add("RtlCaptureStackBackTrace", 4, [&context](ApiCall &call) {
+		const uint32_t skip = call.u32(0), wanted = call.u32(1);
+		auto frames = context.capture_stack && wanted ? context.capture_stack(size_t(skip) + wanted) : std::vector<uint64_t>();
+		frames.erase(frames.begin(), frames.begin() + std::min<size_t>(skip, frames.size()));
+		uint32_t hash = 0;
+		for (size_t index = 0; index < frames.size(); ++index) {
+			call.store_pointer(call[2] + index * call.pointer_width(), frames[index]);
+			hash += uint32_t(frames[index]);
+		}
 		if (call[3])
-			call.store<uint32_t>(call[3], 0);
-		call.ret(0);
+			call.store<uint32_t>(call[3], hash);
+		call.ret(frames.size());
 	});
 
 	// The window station and desktop: one of each, always visible.

@@ -907,20 +907,17 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 		}
 		exceptions->raise(std::move(record), std::move(origin), [fault] { return fault; });
 	};
-	context.describe_stack = [&context, &unwinder] {
-		std::string text;
+	context.capture_stack = [&context, &unwinder](size_t count) {
+		std::vector<uint64_t> frames;
 		try {
 			auto bytes = context_from_process(context.process.context());
 			// Skip the API stub: the first frame is the guest code that called it.
 			unwinder.unwind_leaf(bytes);
-			for (int frame = 0; frame < 24; ++frame) {
+			while (frames.size() < count) {
 				const uint64_t pc = context_rip(bytes);
-				const auto *module = unwinder.module_at(pc);
-				if (!module)
+				if (!unwinder.module_at(pc))
 					break;
-				char buffer[96];
-				std::snprintf(buffer, sizeof buffer, " %s+%llx", module->name.c_str(), (unsigned long long)(pc - module->loaded.base()));
-				text += buffer;
+				frames.push_back(pc);
 				const auto function = unwinder.lookup(pc);
 				if (!function)
 					unwinder.unwind_leaf(bytes);
@@ -928,6 +925,16 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 					unwinder.unwind(0, pc, *function, bytes);
 			}
 		} catch (const std::exception &) {
+		}
+		return frames;
+	};
+	context.describe_stack = [&context, &unwinder] {
+		std::string text;
+		for (const uint64_t pc : context.capture_stack(24)) {
+			const auto *module = unwinder.module_at(pc);
+			char buffer[96];
+			std::snprintf(buffer, sizeof buffer, " %s+%llx", module->name.c_str(), (unsigned long long)(pc - module->loaded.base()));
+			text += buffer;
 		}
 		return text;
 	};
