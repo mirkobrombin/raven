@@ -448,6 +448,7 @@
         "native/guest/raven-twinapi/mrt.c",
         "native/guest/raven-xaml/face.c",
         "native/guest/raven-xaml/face.h",
+        "native/guest/raven-xaml/manual.c",
         "native/guest/raven-xaml/xaml.c",
         "native/guest/raven-twinapi/ravenhost32.def",
         "native/guest/raven-twinapi/ravenhost64.def",

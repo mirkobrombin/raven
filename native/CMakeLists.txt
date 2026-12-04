@@ -6867,7 +6867,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/winrt-classes
                         COMMAND ${CMAKE_COMMAND} -E copy ${xaml_generated}/Windows.UI.Xaml.dll.classes ${xaml_classes}
                         DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-uwp-xaml.py ${PROJECT_SOURCE_DIR}/scripts/winmd.py VERBATIM)
-                    set(xaml_sources ${xaml_source}/xaml.c ${xaml_source}/face.c ${xaml_generated}/faces.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    set(xaml_sources ${xaml_source}/xaml.c ${xaml_source}/face.c ${xaml_source}/manual.c ${xaml_generated}/faces.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                     set(xaml_libraries -lruntimeobject -luser32 -lkernel32 -lgcc)
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
@@ -6894,6 +6894,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     endforeach()
                     add_custom_target(xaml_component ALL DEPENDS ${xaml_outputs})
                     set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${xaml_outputs})
+                    # A UWP XAML app as Visual Studio's blank template writes one, in C: Application.Start, OnLaunched, Window.Current and a page
+                    # of a TextBlock, a Button, a TextBox and a ListView, which it checks once layout has run.
+                    foreach(width 64 32)
+                        set(uwp_xaml_compiler ${RAVEN_MINGW64})
+                        set(uwp_xaml_entry raven_entry)
+                        if(width EQUAL 32)
+                            set(uwp_xaml_compiler ${RAVEN_MINGW32})
+                            set(uwp_xaml_entry _raven_entry)
+                        endif()
+                        set(uwp_xaml_client ${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-client${width}.exe)
+                        add_custom_command(OUTPUT ${uwp_xaml_client}
+                            COMMAND ${uwp_xaml_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${uwp_xaml_entry},--no-insert-timestamp
+                                -o ${uwp_xaml_client} ${LOADER_SOURCES}/uwp_xaml_client.c -lruntimeobject -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/uwp_xaml_client.c ${LOADER_SOURCES}/uwp_xaml.h VERBATIM)
+                        add_custom_target(uwp_xaml_fixture${width} ALL DEPENDS ${uwp_xaml_client} xaml_component twinapi_component)
+                        add_test(NAME native_uwp_xaml_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${uwp_xaml_client})
+                        set_tests_properties(native_uwp_xaml_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-prefix${width})
+                    endforeach()
                 endif()
                 # raven-web.dll, the HTTP classes of the Windows Runtime (Windows.Web.Http, its Headers and Filters) and Windows.Foundation.Uri,
                 # for each width: Raven code over WinINet, on the C declarations scripts/generate-winrt-header.py writes from Microsoft's
