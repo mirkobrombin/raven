@@ -3,7 +3,8 @@
 #include <dbghelp.h>
 
 /* A crash reporter's walk of its own stack: three nested calls capture their context and StackWalk64 goes up through each caller, frame
-   by frame, then stops at the end of the stack. The exit code names the first check that failed. */
+   by frame, then stops at the end of the stack; RtlCaptureStackBackTrace gives the same callers. The exit code names the first check that
+   failed. */
 
 static int walk(void);
 
@@ -49,6 +50,19 @@ static __declspec(noinline) int walk(void)
 	for (int index = 1; index < count; ++index)
 		if (stacks[index] <= stacks[index - 1])
 			return 4;
+	/* A capture of the callers' return addresses gives the same frames from the caller up, skips those asked, and sums them. */
+	void *back[8];
+	DWORD hash = 0, sum = 0;
+	const USHORT captured = RtlCaptureStackBackTrace(0, 8, back, &hash);
+	if (captured < 4 || !inside((DWORD64)back[0], walk) || !inside((DWORD64)back[1], innermost) || !inside((DWORD64)back[2], middle) ||
+		!inside((DWORD64)back[3], outer))
+		return 6;
+	for (USHORT index = 0; index < captured; ++index)
+		sum += (DWORD)(DWORD64)back[index];
+	if (hash != sum)
+		return 7;
+	if (RtlCaptureStackBackTrace(2, 1, back, NULL) != 1 || !inside((DWORD64)back[0], middle))
+		return 8;
 	/* Another machine is refused. */
 	SecureZeroMemory(&frame, sizeof frame);
 	RtlCaptureContext(&context);
