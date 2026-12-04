@@ -626,6 +626,8 @@
         "native/guest/raven-winrt/winrt.c",
         "native/guest/raven-winrt/stream.c",
         "native/guest/raven-winrt/winrt.h",
+        "native/guest/raven-winrt/weak.c",
+        "native/guest/raven-winrt/weak.h",
         "native/guest/raven-winscard/winscard.c",
         "native/guest/raven-wmi/wmi.c",
         "native/guest/raven-wshom/README.md",
