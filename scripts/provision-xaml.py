@@ -74,6 +74,20 @@ def built_digests(source):
     return {digest(path) for path in (source / "BuildOutput" / "obj").rglob("*") if path.is_file()}
 
 
+def package_inputs(source):
+    # The compilers and linkers log every file they read in their .tlog files (UTF-16, one upper-case path a line). The ones under the
+    # packages folder are what the products took from packages, closed or open: headers compiled in and libraries linked in.
+    packages = str(source / "packages").upper() + "\\"
+    found = {}
+    for log in (source / "BuildOutput" / "obj").rglob("*.read.*.tlog"):
+        for line in log.read_text(encoding="utf-16", errors="replace").splitlines():
+            line = line.strip().lstrip("^")
+            if line.startswith(packages):
+                package, _, rest = line[len(packages):].partition("\\")
+                found.setdefault(package.lower(), set()).add(rest.lower().replace("\\", "/"))
+    return {package: sorted(files) for package, files in sorted(found.items())}
+
+
 def collect(source, arch, output):
     payload = source / "BuildOutput" / "packaging" / CONFIGURATION / "runtimes-framework" / f"win-{arch}"
     if not payload.is_dir():
@@ -115,6 +129,8 @@ def collect(source, arch, output):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(linked, target)
             kept.append(dict(file="symbols/" + linked.name, sha256=digest(linked)))
+    # Kept beside the products, not among them: the list says which package files the build compiled or linked into them.
+    (output / "package-inputs.json").write_text(json.dumps(package_inputs(source), indent=1) + "\n")
     for notice in ("LICENSE", "NOTICE.md"):
         shutil.copy2(source / notice, output / notice)
     (output / "provenance.json").write_text(json.dumps(dict(
