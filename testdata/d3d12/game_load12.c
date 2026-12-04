@@ -78,3 +78,91 @@ static void barrier(ID3D12GraphicsCommandList *list, ID3D12Resource *resource, D
 	ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &item);
 }
 
+/* Records draws index, index + WORKERS, ... of the frame into the worker's list. */
+static void record(struct worker_state *worker)
+{
+	const struct frame_state *frame = &shared;
+	ID3D12GraphicsCommandList *list = worker->list;
+	if (FAILED(ID3D12CommandAllocator_Reset(worker->allocator)) || FAILED(ID3D12GraphicsCommandList_Reset(list, worker->allocator, frame->state))) {
+		InterlockedExchange(&failed, 1);
+		return;
+	}
+	ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 2, (ID3D12DescriptorHeap **)frame->heaps);
+	ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, frame->root);
+	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 1, frame->sampler_gpu);
+	ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &frame->target, FALSE, NULL);
+	ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, &frame->quad);
+	const float tile_wide = (float)WIDE / COLUMNS, tile_high = (float)HIGH / (DRAWS / COLUMNS);
+	D3D12_SHADER_RESOURCE_VIEW_DESC view_desc = {DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 2, 3)};
+	view_desc.Texture2D.MipLevels = 1;
+	for (int draw = worker->index; draw < DRAWS; draw += WORKERS) {
+		D3D12_CPU_DESCRIPTOR_HANDLE view = {frame->views.ptr + (SIZE_T)draw * frame->view_step};
+		ID3D12Device_CreateShaderResourceView(frame->device, frame->textures[(draw + frame->frame_number) % TEXTURES], &view_desc, view);
+		D3D12_GPU_DESCRIPTOR_HANDLE view_gpu = {frame->views_gpu.ptr + (UINT64)draw * frame->view_step};
+		ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 0, view_gpu);
+		const float tint[4] = {0.5f + 0.5f * (float)((draw + frame->frame_number) % 16) / 15, 0.5f + 0.5f * (float)(draw % 7) / 6, 1.0f, 1.0f};
+		ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(list, 2, 4, tint, 0);
+		D3D12_VIEWPORT viewport = {tile_wide * (float)(draw % COLUMNS), tile_high * (float)(draw / COLUMNS), tile_wide, tile_high, 0, 1};
+		D3D12_RECT scissor = {(LONG)viewport.TopLeftX, (LONG)viewport.TopLeftY, (LONG)(viewport.TopLeftX + tile_wide), (LONG)(viewport.TopLeftY + tile_high)};
+		ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
+		ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &scissor);
+		ID3D12GraphicsCommandList_DrawInstanced(list, 6, 1, 0, 0);
+	}
+	if (FAILED(ID3D12GraphicsCommandList_Close(list)))
+		InterlockedExchange(&failed, 1);
+}
+
+static DWORD WINAPI worker_thread(void *parameter)
+{
+	struct worker_state *worker = parameter;
+	for (;;) {
+		WaitForSingleObject(start_work, INFINITE);
+		if (stopping)
+			return 0;
+		record(worker);
+		ReleaseSemaphore(work_done, 1, NULL);
+	}
+}
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_DESTROY) {
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void pump(void)
+{
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+}
+
+static ID3D12DescriptorHeap *heap_of(ID3D12Device *device, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, D3D12_DESCRIPTOR_HEAP_FLAGS flags, const char *step)
+{
+	D3D12_DESCRIPTOR_HEAP_DESC desc = {type, count, flags, 0};
+	ID3D12DescriptorHeap *heap = NULL;
+	CHECK(step, ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap, (void **)&heap));
+	return heap;
+}
+
+void __stdcall entry(void)
+{
+	HINSTANCE instance = GetModuleHandleW(NULL);
+	WNDCLASSEXW class_info = {sizeof class_info, 0, procedure, 0, 0, instance, NULL, LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), (HBRUSH)(COLOR_WINDOW + 1), NULL, L"RavenGameLoad12", NULL};
+	RegisterClassExW(&class_info);
+	RECT frame_rect = {0, 0, WIDE, HIGH};
+	AdjustWindowRect(&frame_rect, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE);
+	HWND window = CreateWindowExW(0, L"RavenGameLoad12", L"Direct3D 12 game load", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 0, 0,
+		frame_rect.right - frame_rect.left, frame_rect.bottom - frame_rect.top, NULL, NULL, instance, NULL);
+	if (!window)
+		fail("window", 0);
+	ShowWindow(window, SW_SHOW);
+	UpdateWindow(window);
+	pump();
+
