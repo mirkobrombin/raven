@@ -116,3 +116,72 @@ static HRESULT WINAPI on_loaded(object *self, object *sender, object *arguments)
 	return S_OK;
 }
 
+/* A delegate as an object of its own: IUnknown's three methods, then Invoke. */
+static HRESULT WINAPI delegate_query(object *self, const GUID *iid, void **out)
+{
+	*out = self;
+	return S_OK;
+}
+
+static ULONG WINAPI delegate_count(object *self)
+{
+	return 1;
+}
+
+static void *loaded_table[] = {delegate_query, delegate_count, delegate_count, [RoutedEventHandler_Invoke] = on_loaded};
+static object loaded_handler = {loaded_table};
+
+static object *add(object *panel_children, object *control)
+{
+	if (control && FAILED(METHOD(panel_children, IVector_Append, set_method)(panel_children, control)))
+		fail(7);
+	return control;
+}
+
+static HRESULT build_page(void)
+{
+	object *panel = compose(L"Windows.UI.Xaml.Controls.StackPanel", &iid_IStackPanelFactory, &iid_IPanel), *children = NULL;
+	if (!panel || FAILED(METHOD(panel, IPanel_get_Children, object_method)(panel, &children)) || !children)
+		return 5;
+	void *name = string(L"Windows.UI.Xaml.Controls.TextBlock");
+	object *made = NULL;
+	RoActivateInstance(name, (void **)&made);
+	WindowsDeleteString(name);
+	text_block = add(children, as(made, &iid_IUIElement));
+	object *block = as(made, &iid_ITextBlock);
+	if (!block || FAILED(METHOD(block, ITextBlock_put_Text, string_method)(block, string(L"Raven"))))
+		return 6;
+	button = add(children, compose(L"Windows.UI.Xaml.Controls.Button", &iid_IButtonFactory, &iid_IUIElement));
+	object *content = as(button, &iid_IContentControl);
+	object *values = factory(L"Windows.Foundation.PropertyValue", &iid_IPropertyValueStatics), *label = NULL;
+	if (!content || !values || FAILED(METHOD(values, IPropertyValueStatics_CreateString, HRESULT (WINAPI *)(object *, void *, object **))(
+		values, string(L"Press"), &label)) || FAILED(METHOD(content, IContentControl_put_Content, set_method)(content, label)))
+		return 6;
+	text_box = add(children, compose(L"Windows.UI.Xaml.Controls.TextBox", &iid_ITextBoxFactory, &iid_IUIElement));
+	object *box = as(text_box, &iid_ITextBox);
+	if (!box || FAILED(METHOD(box, ITextBox_put_Text, string_method)(box, string(L"typed"))))
+		return 6;
+	list_view = add(children, compose(L"Windows.UI.Xaml.Controls.ListView", &iid_IListViewFactory, &iid_IUIElement));
+	object *items_control = as(list_view, &iid_IItemsControl), *items = NULL;
+	if (!items_control || FAILED(METHOD(items_control, IItemsControl_get_Items, object_method)(items_control, &items)) || !items)
+		return 6;
+	static const WCHAR *const entries[] = {L"First", L"Second", L"Third"};
+	for (int index = 0; index < 3; index++) {
+		object *entry = NULL;
+		METHOD(values, IPropertyValueStatics_CreateString, HRESULT (WINAPI *)(object *, void *, object **))(values, string(entries[index]), &entry);
+		add(items, entry);
+	}
+	object *page = as(panel, &iid_IFrameworkElement);
+	INT64 token = 0;
+	if (!page || FAILED(METHOD(page, IFrameworkElement_add_Loaded, event_method)(page, &loaded_handler, &token)))
+		return 8;
+	object *windows = factory(L"Windows.UI.Xaml.Window", &iid_IWindowStatics), *window = NULL;
+	if (!windows || FAILED(METHOD(windows, IWindowStatics_get_Current, object_method)(windows, &window)) || !window)
+		return 4;
+	if (FAILED(METHOD(window, IWindow_put_Content, set_method)(window, as(panel, &iid_IUIElement))))
+		return 13;
+	if (FAILED(METHOD(window, IWindow_Activate, plain_method)(window)))
+		return 14;
+	return 0;
+}
+
