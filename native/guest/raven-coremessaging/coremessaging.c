@@ -850,6 +850,67 @@ static HRESULT WINAPI starting_deferral(starting_args *iface, deferral_iface **o
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgsVtbl starting_table = {starting_query, starting_reference,
 	starting_release, starting_iids, starting_name, starting_trust, starting_deferral};
 
+/* On the queue's thread: it stops taking work, its handlers hear that it has shut down, the operations waiting on that complete, and a
+ * thread of its own leaves its loop once the work already posted has run. */
+static void shutdown_finish(struct queue *queue)
+{
+	EnterCriticalSection(&queues_lock);
+	queue->shut = 2;
+	struct action *waiting = queue->waiting;
+	queue->waiting = NULL;
+	LeaveCriticalSection(&queues_lock);
+	raise_event(&queue->completed, &queue->one, NULL);
+	while (waiting) {
+		struct action *next = waiting->next;
+		finish_action(waiting);
+		action_release(waiting);
+		waiting = next;
+	}
+	if (queue->dedicated)
+		PostQuitMessage(0);
+}
+
+/* On the queue's thread: its handlers hear that it is shutting down, and it finishes once they have completed their deferrals. */
+static void shutdown_start(struct queue *queue)
+{
+	if (InterlockedCompareExchange(&queue->shut, 1, 0))
+		return;
+	struct shutdown *self = ALLOC(sizeof *self);
+	if (!self) {
+		raise_event(&queue->starting, &queue->one, NULL);
+		shutdown_finish(queue);
+		return;
+	}
+	self->iface.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgsVtbl *)&starting_table;
+	self->refs = self->pending = 1;
+	self->queue = queue;
+	queue_reference(queue);
+	InterlockedIncrement(&objects);
+	raise_event(&queue->starting, &queue->one, &self->iface);
+	shutdown_step(self);
+	shutdown_release(self);
+}
+
+/* The shutdown runs on the queue's thread, at once when that is the caller's; the action, given a reference, completes with it. */
+static void shutdown_request(struct queue *queue, struct action *action)
+{
+	EnterCriticalSection(&queues_lock);
+	const BOOL over = queue->shut == 2;
+	if (action && !over) {
+		InterlockedIncrement(&action->refs);
+		action->next = queue->waiting;
+		queue->waiting = action;
+	}
+	LeaveCriticalSection(&queues_lock);
+	if (over) {
+		if (action)
+			finish_action(action);
+	} else if (GetCurrentThreadId() == queue->thread)
+		shutdown_start(queue);
+	else
+		post_shutdown(queue, FALSE);
+}
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 struct controller {
 	controller_iface iface;
@@ -903,21 +964,16 @@ static HRESULT WINAPI controller_queue(controller_iface *iface, queue1 **out)
 	return S_OK;
 }
 
-// The queue stops taking work, its handlers hear that it is shutting down and then that it has, and a thread of its own leaves its loop
-// once the work already posted has run.
 static HRESULT WINAPI controller_shutdown(controller_iface *iface, action_iface **out)
 {
-	struct controller *self = CONTROLLER(iface);
 	if (!out)
 		return E_POINTER;
-	*out = NULL;
-	if (!InterlockedExchange(&self->queue->shut, 1)) {
-		raise_event(&self->queue->starting, &self->queue->one, NULL);
-		raise_event(&self->queue->completed, &self->queue->one, NULL);
-		if (self->thread)
-			PostThreadMessageW(self->queue->thread, WM_QUIT, 0, 0);
-	}
-	return completed_action(out);
+	struct action *action = new_action();
+	*out = action ? &action->action : NULL;
+	if (!action)
+		return E_OUTOFMEMORY;
+	shutdown_request(CONTROLLER(iface)->queue, action);
+	return S_OK;
 }
 
 static const __x_ABI_CWindows_CSystem_CIDispatcherQueueControllerVtbl controller_table = {controller_query, controller_reference,
@@ -944,6 +1000,7 @@ static DWORD WINAPI dedicated_thread(void *context)
 	SetEvent(start->ready);
 	if (!queue)
 		return 1;
+	queue->dedicated = TRUE;
 	MSG message;
 	while (GetMessageW(&message, NULL, 0, 0) > 0) {
 		TranslateMessage(&message);
