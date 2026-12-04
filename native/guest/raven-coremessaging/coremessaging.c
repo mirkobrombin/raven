@@ -1089,11 +1089,109 @@ static HRESULT WINAPI face_create_timer(queue1 *iface, timer_iface **out)
 
 static HRESULT WINAPI face_enqueue(queue1 *iface, work_handler *work, boolean *out) { return enqueue(FACE(iface, one)->queue, work, out); }
 
+static HRESULT WINAPI face_enqueue_priority(queue1 *iface, __x_ABI_CWindows_CSystem_CDispatcherQueuePriority priority, work_handler *work,
+	boolean *out)
+{
+	return enqueue(FACE(iface, one)->queue, work, out);
+}
+
+static HRESULT WINAPI face_add_starting(queue1 *iface, void *handler, token *out) { return handlers_add(&FACE(iface, one)->starting, handler, out); }
+static HRESULT WINAPI face_remove_starting(queue1 *iface, token value) { return handlers_remove(&FACE(iface, one)->starting, value); }
+static HRESULT WINAPI face_add_completed(queue1 *iface, void *handler, token *out) { return handlers_add(&FACE(iface, one)->completed, handler, out); }
+static HRESULT WINAPI face_remove_completed(queue1 *iface, token value) { return handlers_remove(&FACE(iface, one)->completed, value); }
+
+static HRESULT WINAPI face_two_query(queue2 *iface, REFIID iid, void **out) { return face_query(FACE(iface, two), iid, out); }
+static ULONG WINAPI face_two_reference(queue2 *iface) { return InterlockedIncrement(&FACE(iface, two)->refs); }
+static ULONG WINAPI face_two_release(queue2 *iface) { return face_release(FACE(iface, two)); }
+static HRESULT WINAPI face_two_name(queue2 *iface, HSTRING *name) { return inspectable_name(ms_queue_class, name); }
+
+static HRESULT WINAPI face_access(queue2 *iface, boolean *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = GetCurrentThreadId() == FACE(iface, two)->queue->thread;
+	return S_OK;
+}
+
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueueVtbl face_one_table = {face_one_query, face_one_reference, face_one_release,
+	(void *)one_iids, face_one_name, (void *)one_trust, face_create_timer, face_enqueue, face_enqueue_priority, (void *)face_add_starting,
+	face_remove_starting, (void *)face_add_completed, face_remove_completed};
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl face_two_table = {face_two_query, face_two_reference, face_two_release,
+	(void *)two_iids, face_two_name, (void *)two_trust, face_access};
+
+/* DispatcherExitDeferral: while one given to RunEventLoop is not completed, the loop runs on after it has been asked to end. */
+typedef struct exit_deferral exit_deferral;
+struct exit_deferral {
+	const struct exit_deferral_table {
+		HRESULT (WINAPI *query)(exit_deferral *, REFIID, void **);
+		ULONG (WINAPI *reference)(exit_deferral *);
+		ULONG (WINAPI *release)(exit_deferral *);
+		HRESULT (WINAPI *iids)(exit_deferral *, ULONG *, IID **);
+		HRESULT (WINAPI *name)(exit_deferral *, HSTRING *);
+		HRESULT (WINAPI *trust)(exit_deferral *, TrustLevel *);
+		HRESULT (WINAPI *complete)(exit_deferral *);
+	} *lpVtbl;
+	LONG refs, completed;
+	/* The thread whose loop waits on it, woken when it completes. */
+	DWORD thread;
+};
+
+static HRESULT WINAPI exit_deferral_query(exit_deferral *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IInspectable) && !IsEqualIID(iid, &IID_IAgileObject) &&
+		!IsEqualIID(iid, &ms_exit_deferral_iid)) {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	*out = self;
+	InterlockedIncrement(&self->refs);
+	return S_OK;
+}
+
+static ULONG WINAPI exit_deferral_reference(exit_deferral *self) { return InterlockedIncrement(&self->refs); }
+
+static ULONG WINAPI exit_deferral_release(exit_deferral *self)
+{
+	const ULONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI exit_deferral_iids(exit_deferral *self, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
+static HRESULT WINAPI exit_deferral_name(exit_deferral *self, HSTRING *name) { return inspectable_name(ms_deferral_class, name); }
+static HRESULT WINAPI exit_deferral_trust(exit_deferral *self, TrustLevel *level) { return inspectable_trust(level); }
+
+static HRESULT WINAPI exit_deferral_complete(exit_deferral *self)
+{
+	if (!InterlockedExchange(&self->completed, 1) && self->thread)
+		PostThreadMessageW(self->thread, WM_NULL, 0, 0);
+	return S_OK;
+}
+
+static const struct exit_deferral_table exit_deferral_table = {exit_deferral_query, exit_deferral_reference, exit_deferral_release,
+	exit_deferral_iids, exit_deferral_name, exit_deferral_trust, exit_deferral_complete};
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 /* IDispatcherQueueController2 of Microsoft.UI.Dispatching. */
 typedef struct controller2 controller2;
 struct controller2 {
 	const struct controller2_table {
+		HRESULT (WINAPI *query)(controller2 *, REFIID, void **);
+		ULONG (WINAPI *reference)(controller2 *);
+		ULONG (WINAPI *release)(controller2 *);
+		HRESULT (WINAPI *iids)(controller2 *, ULONG *, IID **);
+		HRESULT (WINAPI *name)(controller2 *, HSTRING *);
+		HRESULT (WINAPI *trust)(controller2 *, TrustLevel *);
+		HRESULT (WINAPI *shutdown_queue)(controller2 *);
+	} *lpVtbl;
+};
+
+/* A controller of Microsoft.UI.Dispatching answers its interfaces and hands out the queue's object of that namespace. */
 struct controller {
 	controller_iface iface;
 	LONG refs;
