@@ -26,6 +26,7 @@
 #include <windows.ui.composition.h>
 #include <windows.ui.composition.interop.h>
 #include "composition_interfaces.h"
+#include "microsoft_identities.h"
 
 #define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
 #define GROW(block, size) ((block) ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (block), (size)) : ALLOC(size))
@@ -82,15 +83,27 @@ static void *face_of(struct node *self, const GUID *iid)
 	for (index = 0; index < self->count; ++index)
 		if (IsEqualIID(iid, self->iids[index]))
 			return &self->faces[index];
+	/* A Microsoft.UI.Composition interface whose methods are its Windows twin's is answered by the twin's face. */
+	for (index = 0; index < ARRAYSIZE(microsoft_identities); ++index)
+		if (IsEqualIID(iid, &microsoft_identities[index].microsoft))
+			return face_of(self, &microsoft_identities[index].windows);
 	return NULL;
 }
 
+/* The tables of the Microsoft.UI.Composition twins that lack a method of their Windows interface, in microsoft_reshaped's order; build_tables
+ * fills them. */
+static void **reshaped_tables[ARRAYSIZE(microsoft_reshaped)];
+
 static void node_add(struct node *self, const GUID *iid, void **table)
 {
+	UINT index;
 	self->faces[self->count].table = table;
 	self->faces[self->count].node = self;
 	self->iids[self->count] = iid;
 	++self->count;
+	for (index = 0; index < ARRAYSIZE(microsoft_reshaped); ++index)
+		if (IsEqualIID(iid, &microsoft_reshaped[index].windows))
+			node_add(self, &microsoft_reshaped[index].microsoft, reshaped_tables[index]);
 }
 
 static void *node_init(struct node *self, const WCHAR *name, void (*destroy)(struct node *))
@@ -2180,6 +2193,18 @@ static void build_tables(void)
 	ICompositorController_table[ICompositorController_Commit_slot] = (void *)controller_Commit;
 	ICompositorController_table[ICompositorController_add_CommitNeeded_slot] = (void *)controller_add_CommitNeeded;
 	ICompositorController_table[ICompositorController_remove_CommitNeeded_slot] = (void *)controller_remove_CommitNeeded;
+
+	/* The twins' tables are the Windows ones less the method they lack, so they are copied once the Windows ones are complete. */
+	static void *object_twin[ICompositionObject_methods - 1], *compositor_twin[ICompositor_methods - 1];
+	void **twins[] = {object_twin, compositor_twin}, **sources[] = {ICompositionObject_table, ICompositor_table};
+	const UINT counts[] = {ICompositionObject_methods, ICompositor_methods};
+	for (index = 0; index < ARRAYSIZE(microsoft_reshaped); ++index) {
+		UINT from, to = 0;
+		for (from = 0; from < counts[index]; ++from)
+			if (from != microsoft_reshaped[index].dropped)
+				twins[index][to++] = sources[index][from];
+		reshaped_tables[index] = twins[index];
+	}
 }
 
 /* ---- activation ---- */
@@ -2250,7 +2275,10 @@ static HRESULT WINAPI factory_activate(IActivationFactory *iface, IInspectable *
 
 static IActivationFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_iids, factory_name, factory_trust,
 	factory_activate};
-static struct factory factories[] = {{{&factory_table}, controller_name}, {{&factory_table}, compositor_name}};
+/* Microsoft.UI.Composition's compositor, which dcompi.dll hands out from here, is the same one. */
+static const WCHAR microsoft_compositor_name[] = L"Microsoft.UI.Composition.Compositor";
+static struct factory factories[] = {{{&factory_table}, controller_name}, {{&factory_table}, compositor_name},
+	{{&factory_table}, microsoft_compositor_name}};
 
 __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, IActivationFactory **out)
 {
