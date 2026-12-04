@@ -185,3 +185,60 @@ __declspec(dllexport) HRESULT WINAPI VisualDiagnosticsPort_Register(const WCHAR 
 __declspec(dllexport) void WINAPI VisualDiagnosticsPort_Unregister(void)
 {
 }
+
+/* The handler for CoreApplication's last chance at an unhandled error: one at a time, held until it is unregistered. */
+static IUnknown *final_error_handler;
+
+__declspec(dllexport) HRESULT WINAPI FinalUnhandledErrorDetected_RegisterHandler(IUnknown *handler, INT64 *token)
+{
+	if (!handler || !token)
+		return E_INVALIDARG;
+	handler->lpVtbl->AddRef(handler);
+	IUnknown *previous = InterlockedExchangePointer((void **)&final_error_handler, handler);
+	if (previous)
+		previous->lpVtbl->Release(previous);
+	*token = (INT64)(ULONG_PTR)handler;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI FinalUnhandledErrorDetected_UnregisterHandler(INT64 *token)
+{
+	if (!token)
+		return E_INVALIDARG;
+	IUnknown *handler = InterlockedCompareExchangePointer((void **)&final_error_handler, NULL, (void *)(ULONG_PTR)*token);
+	if (handler && (INT64)(ULONG_PTR)handler == *token)
+		handler->lpVtbl->Release(handler);
+	*token = 0;
+	return S_OK;
+}
+
+/* Element sounds play through Raven's audio graph whether or not it is asked for spatial audio. */
+__declspec(dllexport) HRESULT WINAPI AudioGraphSettingsExtension_SetUseSpatialAudioApi(IUnknown *settings, BOOLEAN use)
+{
+	return settings ? S_OK : E_INVALIDARG;
+}
+
+/* The media player's private requests and events behind MediaPlayerElement and its transport controls are refused for now: the stack
+ * argument sizes below keep 32-bit callers balanced all the same. */
+#define REFUSED(name, ...) \
+	__declspec(dllexport) HRESULT WINAPI name(__VA_ARGS__) \
+	{ \
+		return E_NOTIMPL; \
+	}
+
+REFUSED(MediaPlayerExtension_GetVideoSwapchainHandle, IUnknown *player, HANDLE *swap_chain)
+REFUSED(MediaPlayerExtension_GetCurrentMediaPlaybackItem, IUnknown *player, IUnknown **item)
+REFUSED(MediaPlayerExtension_GetMediaPlayerCastingRenderLocation, IUnknown *player, int *location)
+REFUSED(MediaPlayerExtension_AddCastingRenderLocationChanged, IUnknown *player, IUnknown *handler, INT64 *token)
+REFUSED(MediaPlayerExtension_RemoveCastingRenderLocationChanged, IUnknown *player, INT64 token)
+REFUSED(MediaPlayerExtension_AddIsLoopingEnabledChanged, IUnknown *player, IUnknown *handler, INT64 *token)
+REFUSED(MediaPlayerExtension_RemoveIsLoopingEnabledChanged, IUnknown *player, INT64 token)
+REFUSED(MediaPlaybackListExtension_AddAutoRepeatChanged, IUnknown *list, IUnknown *handler, INT64 *token)
+REFUSED(MediaPlaybackListExtension_RemoveAutoRepeatChanged, IUnknown *list, INT64 token)
+REFUSED(MediaPlaybackSessionExtension_IsPlaybackRateSupported, IUnknown *session, double rate, BOOLEAN *supported)
+REFUSED(MediaPlaybackDataSourceExtension_SendPlaybackPositionChangeRequest, IUnknown *player, INT64 position)
+REFUSED(MediaPlaybackDataSourceExtension_SendPlaybackRateChangeRequest, IUnknown *player, double rate)
+REFUSED(MediaPlaybackDataSourceExtension_SendMediaPlaybackCommand, IUnknown *player, int command)
+REFUSED(MediaPlaybackDataSourceExtension_SendRepeatModeChangeRequest, IUnknown *player, int mode)
+REFUSED(TimedMetadataTrackExtension_AddCueEntered, IUnknown *track, IUnknown *handler, INT64 *token)
+REFUSED(TimedMetadataTrackExtension_RemoveCueEntered, IUnknown *track, INT64 token)
