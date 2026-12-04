@@ -329,8 +329,8 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.Web.Http.HttpMethod", u"raven-web.dll"}, {u"Windows.Web.Http.HttpRequestMessage", u"raven-web.dll"},
 		{u"Windows.Web.Http.HttpResponseMessage", u"raven-web.dll"}, {u"Windows.Web.Http.Filters.HttpBaseProtocolFilter", u"raven-web.dll"},
 		{u"Windows.Web.Http.Headers.HttpDateOrDeltaHeaderValue", u"raven-web.dll"}};
-	for (const bool wow : {false, true})
-		for (const auto &[name, library] : runtime_classes) {
+	const auto add = [&](const std::u16string &name, const std::u16string &library) {
+		for (const bool wow : {false, true}) {
 			const std::u16string path = std::u16string(wow ? u"SOFTWARE\\Wow6432Node" : u"SOFTWARE") +
 				u"\\Microsoft\\WindowsRuntime\\ActivatableClassId\\" + name;
 			if (keys.contains(fold(u"HKEY_LOCAL_MACHINE\\" + path)))
@@ -345,6 +345,22 @@ void NativeRegistry::register_runtime_classes()
 				set(key, word, 4, zero);
 			close(key);
 		}
+	};
+	for (const auto &[name, library] : runtime_classes)
+		add(name, library);
+	// The classes of components whose list the build writes from metadata, as winrt-classes/<library>.classes beside the prefix's
+	// registry, one class a line: Windows.UI.Xaml's hundreds.
+	std::error_code error;
+	for (const auto &entry : std::filesystem::directory_iterator(file.parent_path() / "winrt-classes", error)) {
+		if (entry.path().extension() != ".classes")
+			continue;
+		const auto stem = entry.path().stem().string();
+		const std::u16string library(stem.begin(), stem.end());
+		std::ifstream list(entry.path());
+		for (std::string line; std::getline(list, line);)
+			if (!line.empty() && line.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._") == std::string::npos)
+				add(std::u16string(line.begin(), line.end()), library);
+	}
 }
 
 // The machine's environment, which installers extend (a program's folder added to Path) and the system reads when it starts a session.

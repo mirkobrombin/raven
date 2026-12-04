@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <system_error>
+#include <tuple>
 #include <vector>
 #include <stdexcept>
 #include <string>
@@ -68,11 +69,23 @@ void NativePrefix::place_runtime_components(const std::filesystem::path &runtime
 			if (entry.path().extension() == ".winmd")
 				std::filesystem::copy_file(entry.path(), target / entry.path().filename(), std::filesystem::copy_options::update_existing, error);
 	}
-	// The page engine of the web controls and the WebView2 runtime over it are too large to copy into every prefix, so the system
-	// directory links to the runtime's.
-	for (const auto &[folder, name] : {std::pair{"cef", "raven-cef"}, std::pair{"webview", "raven-webview"}}) {
+	// The lists of Windows Runtime classes the build wrote for components it generates, which the prefix's registry registers.
+	{
 		std::error_code error;
-		const auto target = runtime / folder, link = windows / "system32" / name;
+		const auto source = runtime / "winrt-classes", target = directory / "winrt-classes";
+		if (std::filesystem::is_directory(source, error)) {
+			std::filesystem::create_directories(target, error);
+			for (const auto &entry : std::filesystem::directory_iterator(source, error))
+				if (entry.path().extension() == ".classes")
+					std::filesystem::copy_file(entry.path(), target / entry.path().filename(), std::filesystem::copy_options::update_existing, error);
+		}
+	}
+	// The page engine of the web controls and the WebView2 runtime over it are too large to copy into every prefix, and so is
+	// microsoft-ui-xaml, which Windows.UI.Xaml.dll loads from raven-xaml: the system directories link to the runtime's.
+	for (const auto &[folder, name, system] : {std::tuple{"cef", "raven-cef", "system32"}, std::tuple{"webview", "raven-webview", "system32"},
+			std::tuple{"raven-xaml", "raven-xaml", "system32"}, std::tuple{"x86/raven-xaml", "raven-xaml", "syswow64"}}) {
+		std::error_code error;
+		const auto target = runtime / folder, link = windows / system / name;
 		if (!std::filesystem::is_directory(target, error))
 			continue;
 		if (std::filesystem::is_symlink(link, error) && std::filesystem::read_symlink(link, error) != target)
