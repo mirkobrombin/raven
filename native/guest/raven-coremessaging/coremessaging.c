@@ -692,7 +692,93 @@ static struct action *new_action(void)
 	self->info.lpVtbl = (IAsyncInfoVtbl *)&info_table;
 	self->refs = 1;
 	InterlockedIncrement(&objects);
-	*out = &self->action;
+	return self;
+}
+
+/* A shutdown, as ShutdownStarting's handlers receive it: each deferral they take holds it back, and the queue goes on running its work,
+ * until the deferral is completed. */
+typedef __x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs starting_args;
+typedef __x_ABI_CWindows_CFoundation_CIDeferral deferral_iface;
+
+struct shutdown {
+	starting_args iface;
+	LONG refs, pending;
+	struct queue *queue;
+};
+
+struct deferral {
+	deferral_iface iface;
+	__x_ABI_CWindows_CFoundation_CIClosable closable;
+	LONG refs, completed;
+	struct shutdown *shutdown;
+};
+
+#define SHUTDOWN(iface) ((struct shutdown *)((char *)(iface) - offsetof(struct shutdown, iface)))
+#define DEFERRAL(iface, member) ((struct deferral *)((char *)(iface) - offsetof(struct deferral, member)))
+
+static ULONG shutdown_release(struct shutdown *self)
+{
+	const ULONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		queue_release(self->queue);
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return refs;
+}
+
+/* A step of the shutdown sent to the queue's thread, which the message holds a reference for. */
+static void post_shutdown(struct queue *queue, BOOL finish)
+{
+	queue_reference(queue);
+	if (!PostMessageW(queue->window, WM_QUEUE_SHUTDOWN, finish, (LPARAM)queue))
+		queue_release(queue);
+}
+
+/* The last deferral lets the shutdown finish, on the queue's thread. */
+static void shutdown_step(struct shutdown *self)
+{
+	if (InterlockedDecrement(&self->pending))
+		return;
+	if (GetCurrentThreadId() == self->queue->thread)
+		shutdown_finish(self->queue);
+	else
+		post_shutdown(self->queue, TRUE);
+}
+
+static HRESULT deferral_query(struct deferral *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) || IsEqualIID(iid, &IID_IAgileObject) ||
+		IsEqualIID(iid, &IID___x_ABI_CWindows_CFoundation_CIDeferral))
+		*out = &self->iface;
+	else if (IsEqualIID(iid, &IID___x_ABI_CWindows_CFoundation_CIClosable))
+		*out = &self->closable;
+	else {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	InterlockedIncrement(&self->refs);
+	return S_OK;
+}
+
+static ULONG deferral_release(struct deferral *self)
+{
+	ULONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		shutdown_release(self->shutdown);
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return refs;
+}
+
+// Completing and closing are the same, and only the first counts.
+static HRESULT deferral_complete(struct deferral *self)
+{
+	if (!InterlockedExchange(&self->completed, 1))
+		shutdown_step(self->shutdown);
 	return S_OK;
 }
 
