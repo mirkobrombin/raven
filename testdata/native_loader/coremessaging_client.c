@@ -1,6 +1,6 @@
 // A dispatcher queue runs the work posted to it on its own thread, through that thread's message loop, as paint.net's setup makes one
 // for its window thread before it shows anything: a queue for the calling thread and one on a thread of its own, the queue a thread
-// finds as its own, a timer of the queue, and shutting it down. The exit code names the first check that failed.
+// finds as its own, a timer of the queue, and shutting it down, held back by a deferral. The exit code names the first check that failed.
 #define INITGUID
 #define CINTERFACE
 #define COBJMACROS
@@ -58,6 +58,20 @@ static HRESULT WINAPI counter_tick(void *iface, void *sender, void *args)
 
 static const void *work_table[] = {(void *)counter_query, (void *)counter_reference, (void *)counter_release, (void *)counter_work};
 static const void *tick_table[] = {(void *)counter_query, (void *)counter_reference, (void *)counter_release, (void *)counter_tick};
+
+/* ShutdownStarting's handler takes a deferral and keeps it. */
+struct holder {
+	const void *table;
+	__x_ABI_CWindows_CFoundation_CIDeferral *deferral;
+};
+
+static HRESULT WINAPI holder_starting(void *iface, void *sender, __x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs *args)
+{
+	struct holder *self = iface;
+	return args ? __x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs_GetDeferral(args, &self->deferral) : E_POINTER;
+}
+
+static const void *holder_table[] = {(void *)counter_query, (void *)counter_reference, (void *)counter_release, (void *)holder_starting};
 
 // The thread's messages for up to a second, or until the counter reaches the calls wanted.
 static void pump(struct counter *counter, LONG calls)
@@ -132,14 +146,29 @@ int raven_entry(void)
 		return 11;
 	__x_ABI_CWindows_CSystem_CIDispatcherQueueTimer_Release(clock);
 
-	// Shut down, the queue takes no more work and the operation has completed.
+	// Shutting down waits on the deferral its handler took, and the queue runs its work meanwhile.
+	struct holder holder = {holder_table, NULL};
+	struct counter completions = {tick_table, 0, 0, NULL}, late = {work_table, 0, 0, NULL};
 	__x_ABI_CWindows_CFoundation_CIAsyncAction *action = NULL;
 	IAsyncInfo *info = NULL;
 	AsyncStatus status = Started;
-	if (FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueueController_ShutdownQueueAsync(current, &action)) || !action ||
+	if (FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueue_add_ShutdownStarting(queue, (void *)&holder, &token)) ||
+		FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueue_add_ShutdownCompleted(queue, (void *)&completions, &token)) ||
+		FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueueController_ShutdownQueueAsync(current, &action)) || !action ||
 		FAILED(__x_ABI_CWindows_CFoundation_CIAsyncAction_QueryInterface(action, &IID_IAsyncInfo, (void **)&info)) ||
-		FAILED(IAsyncInfo_get_Status(info, &status)) || status != Completed)
+		FAILED(IAsyncInfo_get_Status(info, &status)) || status != Started || !holder.deferral || completions.calls)
+		return 16;
+	if (FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueue_TryEnqueue(queue, (work *)&late, &flag)) || !flag)
+		return 17;
+	pump(&late, 1);
+	if (late.calls != 1)
+		return 17;
+
+	// Once the deferral completes, the queue has shut down, takes no more work and the operation has completed.
+	if (FAILED(__x_ABI_CWindows_CFoundation_CIDeferral_Complete(holder.deferral)) || FAILED(IAsyncInfo_get_Status(info, &status)) ||
+		status != Completed || completions.calls != 1)
 		return 12;
+	__x_ABI_CWindows_CFoundation_CIDeferral_Release(holder.deferral);
 	if (FAILED(__x_ABI_CWindows_CSystem_CIDispatcherQueue_TryEnqueue(queue, (work *)&posted, &flag)) || flag)
 		return 13;
 
