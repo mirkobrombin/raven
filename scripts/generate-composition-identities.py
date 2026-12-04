@@ -27,9 +27,9 @@ INTERFACES = ("IVisual", "IContainerVisual", "ISpriteVisual", "IVisualCollection
               "ICompositionClip", "IInsetClip", "ICompositionPropertySet", "ICompositionScopedBatch", "ICompositionEasingFunctionStatics",
               "ICompositionEasingFunction", "ILinearEasingFunction", "ICubicBezierEasingFunction", "IStepEasingFunction", "IBackEasingFunction",
               "IBounceEasingFunction", "ICircleEasingFunction", "IElasticEasingFunction", "IExponentialEasingFunction", "IPowerEasingFunction",
-              "ISineEasingFunction", "ICompositor2")
+              "ISineEasingFunction", "ICompositor2", "ICompositor5", "ICompositor6")
 # Listed interfaces the toolchain's headers do not declare: their tables start as stubs, written from the metadata.
-STUBBED = ("ICompositor2",)
+STUBBED = ("ICompositor2", "ICompositor5", "ICompositor6")
 # Structures passed by value, in the 32-bit words a 32-bit caller pushes for them.
 STRUCTURES = {"Windows.Foundation.Numerics.Vector2": 2, "Windows.Foundation.Numerics.Vector3": 3, "Windows.Foundation.Numerics.Vector4": 4,
               "Windows.Foundation.Numerics.Quaternion": 4, "Windows.Foundation.Numerics.Matrix3x2": 6, "Windows.UI.Color": 1,

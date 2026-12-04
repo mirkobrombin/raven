@@ -38,6 +38,8 @@ static const struct identity microsoft_identities[] = {
 	{{0x0268a272, 0xea06, 0x5fb0, {0x8d, 0xef, 0x49, 0x72, 0x6b, 0xce, 0xe3, 0x9b}}, {0xc3ff53d6, 0x138b, 0x5815, {0x89, 0x1a, 0xb7, 0xf6, 0x15, 0xcc, 0xc5, 0x63}}}, /* IPowerEasingFunction */
 	{{0x7fccb5f8, 0xcb0e, 0x5a01, {0xa2, 0x6b, 0x98, 0x88, 0x0f, 0xf4, 0x9d, 0xc6}}, {0xf1b518bf, 0x9563, 0x5474, {0xbd, 0x13, 0x44, 0xb2, 0xdf, 0x4b, 0x1d, 0x58}}}, /* ISineEasingFunction */
 	{{0xa9ffedad, 0x3982, 0x576d, {0xa3, 0x8a, 0xc8, 0x88, 0xff, 0x60, 0x58, 0x19}}, {0x735081dc, 0x5e24, 0x45da, {0xa3, 0x8f, 0xe3, 0x2c, 0xc3, 0x49, 0xa9, 0xa0}}}, /* ICompositor2 */
+	{{0xbb52d644, 0xa030, 0x5c19, {0xb8, 0x83, 0x57, 0x7d, 0xed, 0x73, 0x9a, 0xe7}}, {0x48ea31ad, 0x7fcd, 0x4076, {0xa7, 0x9c, 0x90, 0xcc, 0x4b, 0x85, 0x2c, 0x9b}}}, /* ICompositor5 */
+	{{0x5fd20200, 0xc188, 0x5737, {0xb5, 0x67, 0x5e, 0x61, 0x74, 0x1a, 0xf1, 0x9c}}, {0x7a38b2bd, 0xcec8, 0x4eeb, {0x83, 0x0f, 0xd8, 0xd0, 0x7a, 0xed, 0xeb, 0xc3}}}, /* ICompositor6 */
 };
 
 /* Each interface's place above, for the ones the headers of the toolchain do not declare. */
@@ -69,6 +71,8 @@ enum {
 	identity_IPowerEasingFunction,
 	identity_ISineEasingFunction,
 	identity_ICompositor2,
+	identity_ICompositor5,
+	identity_ICompositor6,
 };
 
 /* The twins that lack one method of their Windows interface: its place in the table, counting IInspectable's six. */
@@ -126,4 +130,91 @@ static void *ICompositor2_table[19] = {NULL, NULL, NULL, NULL, NULL, NULL,
 	(void *)ICompositor2_stub_16,
 	(void *)ICompositor2_stub_17,
 	(void *)ICompositor2_stub_18,
+};
+
+enum {
+	ICompositor5_get_Comment_slot = 6,
+	ICompositor5_put_Comment_slot = 7,
+	ICompositor5_get_GlobalPlaybackRate_slot = 8,
+	ICompositor5_put_GlobalPlaybackRate_slot = 9,
+	ICompositor5_CreateBounceScalarAnimation_slot = 10,
+	ICompositor5_CreateBounceVector2Animation_slot = 11,
+	ICompositor5_CreateBounceVector3Animation_slot = 12,
+	ICompositor5_CreateContainerShape_slot = 13,
+	ICompositor5_CreateEllipseGeometry_slot = 14,
+	ICompositor5_CreateLineGeometry_slot = 15,
+	ICompositor5_CreatePathGeometry_slot = 16,
+	ICompositor5_CreatePathGeometry_17_slot = 17,
+	ICompositor5_CreatePathKeyFrameAnimation_slot = 18,
+	ICompositor5_CreateRectangleGeometry_slot = 19,
+	ICompositor5_CreateRoundedRectangleGeometry_slot = 20,
+	ICompositor5_CreateShapeVisual_slot = 21,
+	ICompositor5_CreateSpriteShape_slot = 22,
+	ICompositor5_CreateSpriteShape_23_slot = 23,
+	ICompositor5_CreateViewBox_slot = 24,
+	ICompositor5_RequestCommitAsync_slot = 25,
+	ICompositor5_methods = 26
+};
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_6(void *self, DWORD a0) { return unimplemented("ICompositor5", "get_Comment"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_7(void *self, DWORD a0) { return unimplemented("ICompositor5", "put_Comment"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_8(void *self, DWORD a0) { return unimplemented("ICompositor5", "get_GlobalPlaybackRate"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_9(void *self, DWORD a0) { return unimplemented("ICompositor5", "put_GlobalPlaybackRate"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_10(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateBounceScalarAnimation"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_11(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateBounceVector2Animation"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_12(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateBounceVector3Animation"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_13(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateContainerShape"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_14(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateEllipseGeometry"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_15(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateLineGeometry"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_16(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreatePathGeometry"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_17(void *self, DWORD a0, DWORD a1) { return unimplemented("ICompositor5", "CreatePathGeometry_17"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_18(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreatePathKeyFrameAnimation"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_19(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateRectangleGeometry"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_20(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateRoundedRectangleGeometry"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_21(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateShapeVisual"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_22(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateSpriteShape"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_23(void *self, DWORD a0, DWORD a1) { return unimplemented("ICompositor5", "CreateSpriteShape_23"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_24(void *self, DWORD a0) { return unimplemented("ICompositor5", "CreateViewBox"); }
+static HRESULT STDMETHODCALLTYPE ICompositor5_stub_25(void *self, DWORD a0) { return unimplemented("ICompositor5", "RequestCommitAsync"); }
+static void *ICompositor5_table[26] = {NULL, NULL, NULL, NULL, NULL, NULL,
+	(void *)ICompositor5_stub_6,
+	(void *)ICompositor5_stub_7,
+	(void *)ICompositor5_stub_8,
+	(void *)ICompositor5_stub_9,
+	(void *)ICompositor5_stub_10,
+	(void *)ICompositor5_stub_11,
+	(void *)ICompositor5_stub_12,
+	(void *)ICompositor5_stub_13,
+	(void *)ICompositor5_stub_14,
+	(void *)ICompositor5_stub_15,
+	(void *)ICompositor5_stub_16,
+	(void *)ICompositor5_stub_17,
+	(void *)ICompositor5_stub_18,
+	(void *)ICompositor5_stub_19,
+	(void *)ICompositor5_stub_20,
+	(void *)ICompositor5_stub_21,
+	(void *)ICompositor5_stub_22,
+	(void *)ICompositor5_stub_23,
+	(void *)ICompositor5_stub_24,
+	(void *)ICompositor5_stub_25,
+};
+
+enum {
+	ICompositor6_CreateGeometricClip_slot = 6,
+	ICompositor6_CreateGeometricClip_7_slot = 7,
+	ICompositor6_CreateRedirectVisual_slot = 8,
+	ICompositor6_CreateRedirectVisual_9_slot = 9,
+	ICompositor6_CreateBooleanKeyFrameAnimation_slot = 10,
+	ICompositor6_methods = 11
+};
+static HRESULT STDMETHODCALLTYPE ICompositor6_stub_6(void *self, DWORD a0) { return unimplemented("ICompositor6", "CreateGeometricClip"); }
+static HRESULT STDMETHODCALLTYPE ICompositor6_stub_7(void *self, DWORD a0, DWORD a1) { return unimplemented("ICompositor6", "CreateGeometricClip_7"); }
+static HRESULT STDMETHODCALLTYPE ICompositor6_stub_8(void *self, DWORD a0) { return unimplemented("ICompositor6", "CreateRedirectVisual"); }
+static HRESULT STDMETHODCALLTYPE ICompositor6_stub_9(void *self, DWORD a0, DWORD a1) { return unimplemented("ICompositor6", "CreateRedirectVisual_9"); }
+static HRESULT STDMETHODCALLTYPE ICompositor6_stub_10(void *self, DWORD a0) { return unimplemented("ICompositor6", "CreateBooleanKeyFrameAnimation"); }
+static void *ICompositor6_table[11] = {NULL, NULL, NULL, NULL, NULL, NULL,
+	(void *)ICompositor6_stub_6,
+	(void *)ICompositor6_stub_7,
+	(void *)ICompositor6_stub_8,
+	(void *)ICompositor6_stub_9,
+	(void *)ICompositor6_stub_10,
 };
