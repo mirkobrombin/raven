@@ -52,11 +52,13 @@ def fetch(source):
 
 
 def patch(source):
-    """Applies Raven's patches to the index, whose files have the repository's line ends, and writes them out as the checkout's own."""
+    """Applies Raven's patches to the index, whose files have the repository's line ends, and writes them out as the checkout's own.
+    A checkout of Raven on Windows may give the patches CRLF line ends, which the index's lines do not have."""
     applied = []
     for change in sorted(PATCHES.glob("*.patch")):
-        subprocess.run(["git", "-C", str(source), "apply", "--cached", str(change)], check=True)
-        applied.append(dict(file=change.name, sha256=digest(change)))
+        text = change.read_bytes().replace(b"\r\n", b"\n")
+        subprocess.run(["git", "-C", str(source), "apply", "--cached", "-"], input=text, check=True)
+        applied.append(dict(file=change.name, sha256=hashlib.sha256(text).hexdigest()))
     subprocess.run(["git", "-C", str(source), "checkout", "--", "."], check=True)
     return applied
 
