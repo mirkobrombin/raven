@@ -348,7 +348,7 @@ class Writer:
         others = self.arguments(twin)
         body = [head, "{", f"\tvoid *target = self->targets[{target}];", "\tHRESULT hr;"]
         passed, after, releases = [], [], []
-        for index, ((ctype, how, ty), (_, _, other)) in enumerate(zip(presented, others)):
+        for index, ((ctype, how, ty), (other_ctype, _, other)) in enumerate(zip(presented, others)):
             if how == "outer" or how == "in" and str(ty) != str(other):
                 body.append(f"\tvoid *c{index} = NULL;")
                 passed.append(f"c{index}")
@@ -357,6 +357,11 @@ class Writer:
                 body.append(f"\tvoid *c{index} = NULL;")
                 passed.append(f"&c{index}")
                 after.append((index, ty))
+            elif ctype != other_ctype and ctype.startswith("struct ") and not ctype.endswith("*"):
+                # Twin structures have the same fields, which the plan checked; only their C types differ.
+                passed.append(f"*({other_ctype} *)&a{index}")
+            elif ctype != other_ctype:
+                passed.append(f"({other_ctype})a{index}")
             else:
                 passed.append(f"a{index}")
         body.append("\tif (!target)")
