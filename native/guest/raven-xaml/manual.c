@@ -68,3 +68,88 @@ static ULONG launch_drop(struct launch *self)
 	return (ULONG)left;
 }
 
+static HRESULT STDMETHODCALLTYPE launch_query_launch(void *iface, REFIID iid, void **out) { return launch_query(launch_of(iface, FALSE), iid, out); }
+static HRESULT STDMETHODCALLTYPE launch_query_activated(void *iface, REFIID iid, void **out) { return launch_query(launch_of(iface, TRUE), iid, out); }
+static ULONG STDMETHODCALLTYPE launch_add_launch(void *iface) { return (ULONG)InterlockedIncrement(&launch_of(iface, FALSE)->refs); }
+static ULONG STDMETHODCALLTYPE launch_add_activated(void *iface) { return (ULONG)InterlockedIncrement(&launch_of(iface, TRUE)->refs); }
+static ULONG STDMETHODCALLTYPE launch_drop_launch(void *iface) { return launch_drop(launch_of(iface, FALSE)); }
+static ULONG STDMETHODCALLTYPE launch_drop_activated(void *iface) { return launch_drop(launch_of(iface, TRUE)); }
+
+static HRESULT STDMETHODCALLTYPE launch_iids(void *iface, ULONG *count, GUID **iids)
+{
+	*count = 0;
+	*iids = NULL;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE launch_class_name(void *iface, HSTRING *name)
+{
+	static const WCHAR text[] = L"Windows.ApplicationModel.Activation.LaunchActivatedEventArgs";
+	return WindowsCreateString(text, ARRAYSIZE(text) - 1, name);
+}
+
+static HRESULT STDMETHODCALLTYPE launch_trust(void *iface, int *level)
+{
+	*level = 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE launch_arguments(void *iface, HSTRING *out)
+{
+	return WindowsDuplicateString(launch_of(iface, FALSE)->arguments, out);
+}
+
+static HRESULT STDMETHODCALLTYPE launch_tile(void *iface, HSTRING *out)
+{
+	static const WCHAR text[] = L"App";
+	return WindowsCreateString(text, ARRAYSIZE(text) - 1, out);
+}
+
+/* ActivationKind.Launch and ApplicationExecutionState.NotRunning: a desktop process starts once, from nothing. */
+static HRESULT STDMETHODCALLTYPE launch_zero(void *iface, INT32 *out)
+{
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE launch_splash(void *iface, void **out)
+{
+	*out = NULL;
+	return S_OK;
+}
+
+static const void *const launch_table[] = {(const void *)launch_query_launch, (const void *)launch_add_launch, (const void *)launch_drop_launch,
+	(const void *)launch_iids, (const void *)launch_class_name, (const void *)launch_trust, (const void *)launch_arguments, (const void *)launch_tile};
+static const void *const activated_table[] = {(const void *)launch_query_activated, (const void *)launch_add_activated,
+	(const void *)launch_drop_activated, (const void *)launch_iids, (const void *)launch_class_name, (const void *)launch_trust,
+	(const void *)launch_zero, (const void *)launch_zero, (const void *)launch_splash};
+
+/* Microsoft.UI.Xaml.IApplicationOverrides.OnLaunched over the app's Windows.UI.Xaml.IApplicationOverrides: OnLaunched is its slot 7. */
+HRESULT STDMETHODCALLTYPE manual_launched(struct face *self, void *arguments)
+{
+	void *target = self->targets[0], *microsoft = NULL, *uwp = NULL;
+	HSTRING text = NULL;
+	if (arguments && SUCCEEDED(IUnknown_QueryInterface((IUnknown *)arguments, &iid_microsoft_launch, &microsoft))) {
+		METHOD(microsoft, 6, string_getter)(microsoft, &text);
+		METHOD(microsoft, 7, object_getter)(microsoft, &uwp);
+		face_release(microsoft);
+	}
+	if (!uwp) {
+		struct launch *made = HeapAlloc(GetProcessHeap(), 0, sizeof *made);
+		if (!made) {
+			WindowsDeleteString(text);
+			return E_OUTOFMEMORY;
+		}
+		made->launch_table = launch_table;
+		made->activated_table = activated_table;
+		made->refs = 1;
+		made->arguments = text;
+		text = NULL;
+		uwp = &made->launch_table;
+	}
+	WindowsDeleteString(text);
+	const HRESULT result = METHOD(target, 7, object_taker)(target, uwp);
+	face_release(uwp);
+	return result;
+}
+
