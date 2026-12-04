@@ -445,6 +445,7 @@
         "native/guest/raven-twinapi/pri.c",
         "native/guest/raven-twinapi/resources.c",
         "native/guest/raven-twinapi/core.c",
+        "native/guest/raven-twinapi/mrt.c",
         "native/guest/raven-twinapi/ravenhost32.def",
         "native/guest/raven-twinapi/ravenhost64.def",
         "native/guest/raven-twinapi/known.c",
