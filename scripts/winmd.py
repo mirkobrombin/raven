@@ -82,3 +82,78 @@ ELEMENTS = {0x01: "void", 0x02: "bool", 0x03: "char16", 0x04: "i8", 0x05: "u8", 
 INTERFACE = 0x20
 SEMANTICS = {0x1: "setter", 0x2: "getter", 0x8: "adder", 0x10: "remover"}
 
+
+@dataclass(frozen=True)
+class Type:
+    """A type as a signature names it: a primitive, a named type with generic arguments, a generic parameter, or an array of one."""
+    kind: str
+    name: str = ""
+    arguments: tuple = ()
+    element: object = None
+    byref: bool = False
+
+    def __str__(self):
+        text = self.name
+        if self.kind == "generic":
+            text = f"{self.name}<{', '.join(str(argument) for argument in self.arguments)}>"
+        elif self.kind == "array":
+            text = f"{self.element}[]"
+        return ("ref " if self.byref else "") + text
+
+
+@dataclass
+class Method:
+    name: str
+    flags: int
+    returns: Type
+    parameters: list = field(default_factory=list)
+    semantics: str = ""
+
+
+@dataclass
+class TypeDefinition:
+    namespace: str
+    name: str
+    flags: int
+    extends: str
+    guid: str = ""
+    interfaces: list = field(default_factory=list)
+    methods: list = field(default_factory=list)
+    fields: list = field(default_factory=list)
+    generics: list = field(default_factory=list)
+    attributes: list = field(default_factory=list)
+
+    @property
+    def full_name(self):
+        return f"{self.namespace}.{self.name}" if self.namespace else self.name
+
+    @property
+    def is_interface(self):
+        return bool(self.flags & INTERFACE)
+
+
+class _Reader:
+    def __init__(self, data, offset=0):
+        self.data = data
+        self.offset = offset
+
+    def take(self, size):
+        value = int.from_bytes(self.data[self.offset:self.offset + size], "little")
+        self.offset += size
+        return value
+
+    def compressed(self):
+        # ECMA-335 II.23.2: one, two or four bytes, told apart by the first byte's top bits.
+        first = self.data[self.offset]
+        if first & 0x80 == 0:
+            self.offset += 1
+            return first
+        if first & 0xc0 == 0x80:
+            value = ((first & 0x3f) << 8) | self.data[self.offset + 1]
+            self.offset += 2
+            return value
+        value = ((first & 0x1f) << 24) | (self.data[self.offset + 1] << 16) | (self.data[self.offset + 2] << 8) | self.data[self.offset + 3]
+        self.offset += 4
+        return value
+
+
