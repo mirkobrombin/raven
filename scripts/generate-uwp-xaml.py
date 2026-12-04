@@ -390,3 +390,63 @@ class Writer:
         return "\n".join(lines)
 
 
+def mapped_presented(face):
+    """Whether the face presents a Windows interface: only those may a microsoft-ui-xaml object ask for."""
+    return "Windows.UI" in str(face.presented) and "Microsoft.UI" not in str(face.presented)
+
+
+def guid_bytes(text):
+    import uuid
+    return uuid.UUID(text).bytes_le
+
+
+def c_guid(text):
+    parts = text.split("-")
+    rest = parts[3] + parts[4]
+    return "{0x" + parts[0] + ", 0x" + parts[1] + ", 0x" + parts[2] + ", {" + ", ".join("0x" + rest[i:i + 2] for i in range(0, 16, 2)) + "}}"
+
+
+def classes(catalog):
+    """The runtime classes of Windows.UI.Xaml that microsoft-ui-xaml has under its own name, which the library serves."""
+    return sorted(name for name, definition in catalog.types.items()
+                  if any(name.startswith(windows + ".") for windows, _ in SWAPPED[:1]) and not definition.generics
+                  and catalog.kind(name) == "class" and definition.default_interface and to_microsoft(name) != name
+                  and catalog.kind(to_microsoft(name)) == "class")
+
+
+def check(catalog):
+    """The identifiers of generic instances the toolchain's headers also give."""
+    string, inspectable = winmd.Type("primitive", "string"), winmd.Type("primitive", "object")
+    queue = winmd.Type("named", "Windows.System.DispatcherQueue")
+    known = {winmd.Type("generic", "Windows.Foundation.Collections.IIterable`1", (string,)): "e2fcc7c1-3bfc-5a0b-b2b0-72e769d1cb7e",
+             winmd.Type("generic", "Windows.Foundation.TypedEventHandler`2", (queue, inspectable)): "fe79f855-2f40-5b88-a0c3-4c042a05dd05",
+             winmd.Type("generic", "Windows.Foundation.TypedEventHandler`2",
+                        (queue, winmd.Type("named", "Windows.System.DispatcherQueueShutdownStartingEventArgs"))):
+             "b58b5e24-e1c6-528e-9d99-07ec8829dea5"}
+    for ty, expected in known.items():
+        found = catalog.iid(ty)
+        if found != expected:
+            raise SystemExit(f"{ty} has identifier {found}, not {expected}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--windows", type=Path, required=True, help="Windows.winmd")
+    parser.add_argument("--microsoft", type=Path, nargs="+", required=True, help="Microsoft.UI.Xaml.winmd and the metadata it refers to")
+    parser.add_argument("--output", type=Path, help="the folder the sources go to")
+    args = parser.parse_args()
+    catalog = Catalog([args.windows, *args.microsoft])
+    check(catalog)
+    plan = Plan(catalog)
+    build(plan)
+    total = sum(len(face.methods) for face in plan.faces.values())
+    served = sum(1 for face in plan.faces.values() for _, found in face.methods if found)
+    print(f"{len(plan.faces)} faces, {served} of {total} methods served, {len(plan.generics)} generic instances")
+    if args.output:
+        args.output.mkdir(parents=True, exist_ok=True)
+        (args.output / "faces.c").write_text(Writer(plan).write())
+        (args.output / "Windows.UI.Xaml.dll.classes").write_text("".join(f"{name}\n" for name in classes(catalog)))
+
+
+if __name__ == "__main__":
+    main()
