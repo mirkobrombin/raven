@@ -106,7 +106,7 @@ static HRESULT WINAPI pair_value(void *iface, IInspectable **out)
 
 TABLE(pair_table, 0, INSPECTABLE, (const void *)pair_key, (const void *)pair_value);
 
-static HRESULT pair_out(const struct map_types *types, const struct entry *entry, void **out)
+HRESULT typed_pair(const struct map_types *types, const struct entry *entry, void **out)
 {
 	static const void *const *const tables[] = {pair_table.slots};
 	struct pair *self = make(sizeof *self, &types->pair, tables, 1);
@@ -121,7 +121,7 @@ static HRESULT WINAPI pair_current(void *iface, void **out)
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	return self->at < self->pairs->count ? pair_out(self->pairs->types, &self->pairs->entries[self->at], out) : E_BOUNDS;
+	return self->at < self->pairs->count ? typed_pair(self->pairs->types, &self->pairs->entries[self->at], out) : E_BOUNDS;
 }
 
 static HRESULT WINAPI pair_has_current(void *iface, boolean *out)
@@ -144,7 +144,7 @@ static HRESULT WINAPI pair_many(void *iface, UINT32 capacity, void **items, UINT
 	if (!actual || (capacity && !items))
 		return E_POINTER;
 	for (*actual = 0; *actual < capacity && self->at < self->pairs->count; ++*actual, ++self->at) {
-		const HRESULT result = pair_out(self->pairs->types, &self->pairs->entries[self->at], &items[*actual]);
+		const HRESULT result = typed_pair(self->pairs->types, &self->pairs->entries[self->at], &items[*actual]);
 		if (FAILED(result))
 			return result;
 	}

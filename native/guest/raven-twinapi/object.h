@@ -329,6 +329,8 @@ struct map_types {
 };
 void map_types_init(struct map_types *types);
 HRESULT typed_map_view(const struct map_types *types, const struct entry *entries, UINT32 count, void **out);
+/* One IKeyValuePair<String, V> of the types, holding its own copy of the entry. */
+HRESULT typed_pair(const struct map_types *types, const struct entry *entry, void **out);
 /* A new, empty IMap<String, V> of the types, kept in insertion order, with one reference: a property set that answers only the map
  * and its IIterable, through map_face. */
 struct property_set *typed_map_make(const struct map_types *types);
