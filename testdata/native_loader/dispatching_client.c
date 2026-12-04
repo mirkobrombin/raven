@@ -1,6 +1,7 @@
 // Microsoft.UI.Dispatching as Microsoft.UI.Xaml reaches it, through CoreMessagingXP.dll's DllGetActivationFactory: a queue for the
 // calling thread, the Windows.System queue the thread then also has, RunEventLoop ended by EnqueueEventLoopExit and held by a
-// DispatcherExitDeferral, a timer, and ShutdownQueue raising its four events in order. The exit code names the first check that failed.
+// DispatcherExitDeferral, a timer, ShutdownQueue raising its four events in order, and a weak reference to the queue, which resolves to
+// it while it lives and to nothing once it has gone. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winstring.h>
@@ -19,6 +20,8 @@ typedef HRESULT (WINAPI *plain_method)(object *);
 typedef HRESULT (WINAPI *enqueue_method)(object *, object *, boolean *);
 typedef HRESULT (WINAPI *run_method)(object *, UINT32, object *);
 typedef HRESULT (WINAPI *event_method)(object *, object *, INT64 *);
+typedef HRESULT (WINAPI *resolve_method)(object *, const GUID *, object **);
+typedef ULONG (WINAPI *release_method)(object *);
 
 static const GUID controller_statics_iid = {0xf18d6145, 0x722b, 0x593d, {0xbc, 0xf2, 0xa6, 0x1e, 0x71, 0x3f, 0x00, 0x37}};
 static const GUID controller2_iid = {0x4c68ee2a, 0x1cb1, 0x5591, {0xa3, 0xa2, 0x9b, 0x59, 0x0b, 0x8f, 0x8b, 0x9a}};
@@ -26,6 +29,8 @@ static const GUID queue3_iid = {0x14a7a175, 0x5c27, 0x5a35, {0xb0, 0x79, 0x21, 0
 static const GUID starting_iid = {0x32519be5, 0x072b, 0x5660, {0xa7, 0x0e, 0x88, 0x35, 0xc9, 0xb8, 0x15, 0x7d}};
 static const GUID system_queue_iid = {0x603e88e4, 0xa338, 0x4ffe, {0xa4, 0x57, 0xa5, 0xcf, 0xb9, 0xce, 0xb8, 0x99}};
 static const GUID system_statics_iid = {0xa96d83d7, 0x9371, 0x4517, {0x92, 0x45, 0xd0, 0x82, 0x4a, 0xc1, 0x2c, 0x74}};
+static const GUID queue_iid = {0xf6ebf8fa, 0xbe1c, 0x5bf6, {0xa4, 0x67, 0x73, 0xda, 0x28, 0x73, 0x8a, 0xe8}};
+static const GUID weak_source_iid = {0x00000038, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID activation_factory_iid = {0x00000035, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 static object *queue, *queue3, *deferral, *starting_args;
@@ -178,5 +183,19 @@ int raven_entry(void)
 		return 13;
 	if (FAILED(METHOD(queue, 7, enqueue_method)(queue, &work_a_object, &posted)) || posted)
 		return 14;
+
+	object *source = NULL, *weak = NULL, *resolved = NULL;
+	if (FAILED(METHOD(queue, 0, query_method)(queue, &weak_source_iid, (void **)&source)) || FAILED(METHOD(source, 3, make_method)(source, &weak)) ||
+		!weak || FAILED(METHOD(weak, 3, resolve_method)(weak, &queue_iid, &resolved)) || resolved != queue)
+		return 15;
+	METHOD(resolved, 2, release_method)(resolved);
+	METHOD(source, 2, release_method)(source);
+	METHOD(controller2, 2, release_method)(controller2);
+	METHOD(controller, 2, release_method)(controller);
+	METHOD(timer, 2, release_method)(timer);
+	METHOD(queue3, 2, release_method)(queue3);
+	METHOD(queue, 2, release_method)(queue);
+	if (FAILED(METHOD(weak, 3, resolve_method)(weak, &queue_iid, &resolved)) || resolved)
+		return 16;
 	return 0;
 }
