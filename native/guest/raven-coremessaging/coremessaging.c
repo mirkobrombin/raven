@@ -53,6 +53,7 @@ typedef struct DispatcherQueueOptions {
 } DispatcherQueueOptions;
 
 #define WM_QUEUE_WORK (WM_APP + 0x51)
+#define WM_QUEUE_SHUTDOWN (WM_APP + 0x52)
 
 static const WCHAR queue_class[] = L"Windows.System.DispatcherQueue";
 static const WCHAR controller_class[] = L"Windows.System.DispatcherQueueController";
@@ -194,8 +195,12 @@ struct queue {
 	LONG refs;
 	HWND window;
 	DWORD thread;
+	/* 0 while it runs, 1 while its shutdown waits on deferrals, 2 once it has shut down. */
 	LONG shut;
+	BOOL dedicated;
 	struct handlers starting, completed;
+	/* The operations to complete when it has shut down, each holding a reference; under queues_lock. */
+	struct action *waiting;
 };
 
 #define QUEUE(iface, member) ((struct queue *)((char *)(iface) - offsetof(struct queue, member)))
@@ -209,7 +214,7 @@ static struct queue *queue_of_thread(DWORD thread)
 {
 	EnterCriticalSection(&queues_lock);
 	struct queue *found = queues;
-	while (found && (found->thread != thread || found->shut))
+	while (found && (found->thread != thread || found->shut == 2))
 		found = found->next;
 	if (found)
 		InterlockedIncrement(&found->refs);
@@ -230,6 +235,8 @@ struct timer {
 #define TIMER(iface) ((struct timer *)((char *)(iface) - offsetof(struct timer, iface)))
 
 static LRESULT CALLBACK queue_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+static void shutdown_start(struct queue *queue);
+static void shutdown_finish(struct queue *queue);
 
 static HRESULT queue_query(struct queue *self, REFIID iid, void **out)
 {
@@ -300,7 +307,7 @@ static HRESULT enqueue(struct queue *self, work_handler *work, boolean *out)
 	if (!work || !out)
 		return E_POINTER;
 	*out = FALSE;
-	if (self->shut)
+	if (self->shut == 2)
 		return S_OK;
 	work->lpVtbl->AddRef(work);
 	if (!PostMessageW(self->window, WM_QUEUE_WORK, 0, (LPARAM)work)) {
@@ -365,6 +372,7 @@ static struct queue *new_queue(void)
 		FREE(self);
 		return NULL;
 	}
+	SetWindowLongPtrW(self->window, GWLP_USERDATA, (LONG_PTR)self);
 	EnterCriticalSection(&queues_lock);
 	self->next = queues;
 	queues = self;
@@ -524,6 +532,15 @@ static LRESULT CALLBACK queue_window(HWND window, UINT message, WPARAM wparam, L
 		tick((struct timer *)wparam);
 		return 0;
 	}
+	if (message == WM_QUEUE_SHUTDOWN) {
+		struct queue *queue = (struct queue *)lparam;
+		if (wparam)
+			shutdown_finish(queue);
+		else
+			shutdown_start(queue);
+		queue_release(queue);
+		return 0;
+	}
 	if (message == WM_CLOSE) {
 		DestroyWindow(window);
 		return 0;
@@ -531,13 +548,16 @@ static LRESULT CALLBACK queue_window(HWND window, UINT message, WPARAM wparam, L
 	return DefWindowProcW(window, message, wparam, lparam);
 }
 
-/* The operation ShutdownQueueAsync answers, IAsyncAction with IAsyncInfo: complete from the start. */
+/* The operation ShutdownQueueAsync answers, IAsyncAction with IAsyncInfo: it completes when the queue has shut down. Its handler runs
+ * once, on the thread that completes it or, set after that, on the thread that sets it. */
 struct action {
 	action_iface action;
 	IAsyncInfo info;
 	LONG refs;
 	action_handler *handler;
 	BOOL closed;
+	LONG done, invoked;
+	struct action *next;
 };
 
 #define ACTION(iface, member) ((struct action *)((char *)(iface) - offsetof(struct action, member)))
@@ -581,19 +601,28 @@ static HRESULT WINAPI action_name(action_iface *iface, HSTRING *name)
 }
 static HRESULT WINAPI action_trust(action_iface *iface, TrustLevel *level) { return inspectable_trust(level); }
 
-// The handler may be set once; the operation has already completed, so it runs at once on the thread that sets it.
 static HRESULT WINAPI action_put_completed(action_iface *iface, action_handler *handler)
 {
 	struct action *self = ACTION(iface, action);
 	if (self->closed)
 		return E_ILLEGAL_METHOD_CALL;
-	if (self->handler)
-		return E_ILLEGAL_DELEGATE_ASSIGNMENT;
 	if (!handler)
 		return S_OK;
 	handler->lpVtbl->AddRef(handler);
-	self->handler = handler;
-	return handler->lpVtbl->Invoke(handler, iface, Completed);
+	if (InterlockedCompareExchangePointer((void **)&self->handler, handler, NULL)) {
+		handler->lpVtbl->Release(handler);
+		return E_ILLEGAL_DELEGATE_ASSIGNMENT;
+	}
+	if (self->done && !InterlockedExchange(&self->invoked, 1))
+		return handler->lpVtbl->Invoke(handler, iface, Completed);
+	return S_OK;
+}
+
+static void finish_action(struct action *self)
+{
+	InterlockedExchange(&self->done, 1);
+	if (self->handler && !InterlockedExchange(&self->invoked, 1))
+		self->handler->lpVtbl->Invoke(self->handler, &self->action, Completed);
 }
 
 static HRESULT WINAPI action_get_completed(action_iface *iface, action_handler **out)
@@ -631,7 +660,7 @@ static HRESULT WINAPI info_status(IAsyncInfo *iface, AsyncStatus *out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = Completed;
+	*out = ACTION(iface, info)->done ? Completed : Started;
 	return S_OK;
 }
 
@@ -654,11 +683,11 @@ static HRESULT WINAPI info_close(IAsyncInfo *iface)
 static const IAsyncInfoVtbl info_table = {info_query, info_reference, info_release, info_iids, info_name, info_trust, info_id, info_status,
 	info_error, info_cancel, info_close};
 
-static HRESULT completed_action(action_iface **out)
+static struct action *new_action(void)
 {
 	struct action *self = ALLOC(sizeof *self);
 	if (!self)
-		return E_OUTOFMEMORY;
+		return NULL;
 	self->action.lpVtbl = (__x_ABI_CWindows_CFoundation_CIAsyncActionVtbl *)&action_table;
 	self->info.lpVtbl = (IAsyncInfoVtbl *)&info_table;
 	self->refs = 1;
