@@ -660,17 +660,10 @@ static HRESULT STDMETHODCALLTYPE collection_InsertAtTop(void *iface, void *child
 	return collection_insert(self, child, self->count);
 }
 
-static HRESULT STDMETHODCALLTYPE collection_Remove(void *iface, void *child)
+/* Takes the child at an index out of the collection. Called with the lock held, which it leaves. */
+static void collection_take(struct collection *self, UINT at)
 {
-	struct collection *self = collection_of(iface);
-	struct visual *removed;
-	UINT at;
-	EnterCriticalSection(&lock);
-	if ((at = collection_find(self, child)) == UINT_MAX) {
-		LeaveCriticalSection(&lock);
-		return E_INVALIDARG;
-	}
-	removed = self->items[at];
+	struct visual *removed = self->items[at];
 	MoveMemory(self->items + at, self->items + at + 1, (self->count - at - 1) * sizeof(*self->items));
 	--self->count;
 	removed->parent = NULL;
@@ -678,15 +671,33 @@ static HRESULT STDMETHODCALLTYPE collection_Remove(void *iface, void *child)
 	if (self->owner)
 		changed(self->owner->compositor);
 	node_release(&removed->node);
+}
+
+static HRESULT STDMETHODCALLTYPE collection_Remove(void *iface, void *child)
+{
+	struct collection *self = collection_of(iface);
+	UINT at;
+	EnterCriticalSection(&lock);
+	if ((at = collection_find(self, child)) == UINT_MAX) {
+		LeaveCriticalSection(&lock);
+		return E_INVALIDARG;
+	}
+	collection_take(self, at);
 	return S_OK;
 }
 
+/* The children go last first, by index: which face of a visual is its IVisual depends on the interfaces it answers. */
 static HRESULT STDMETHODCALLTYPE collection_RemoveAll(void *iface)
 {
 	struct collection *self = collection_of(iface);
-	while (self->count)
-		collection_Remove(iface, &self->items[self->count - 1]->node.faces[1]);
-	return S_OK;
+	for (;;) {
+		EnterCriticalSection(&lock);
+		if (!self->count) {
+			LeaveCriticalSection(&lock);
+			return S_OK;
+		}
+		collection_take(self, self->count - 1);
+	}
 }
 
 /* ---- brushes, clips and surfaces ---- */
