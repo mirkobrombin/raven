@@ -85,3 +85,83 @@ ULONG STDMETHODCALLTYPE face_drop(struct face *self)
 	}
 	return (ULONG)left;
 }
+
+HRESULT STDMETHODCALLTYPE face_query(struct face *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!compare_guid(iid, self->kind->iid)) {
+		face_add(self);
+		*out = self;
+		return S_OK;
+	}
+	const HRESULT result = IUnknown_QueryInterface(self->owner, iid, out);
+	return result == E_NOINTERFACE ? face_make(self->owner, iid, FALSE, out) : result;
+}
+
+HRESULT STDMETHODCALLTYPE face_iids(struct face *self, ULONG *count, GUID **iids)
+{
+	IInspectable *owner = query(self->owner, &iid_inspectable);
+	if (!owner)
+		return E_NOTIMPL;
+	const HRESULT result = IInspectable_GetIids(owner, count, iids);
+	IInspectable_Release(owner);
+	return result;
+}
+
+/* A Windows.UI.Xaml face names the owner's class in Windows.UI.Xaml when microsoft-ui-xaml names it in Microsoft.UI.Xaml. */
+HRESULT STDMETHODCALLTYPE face_class_name(struct face *self, HSTRING *name)
+{
+	static const WCHAR microsoft[] = L"Microsoft.UI.Xaml", windows[] = L"Windows.UI.Xaml";
+	IInspectable *owner = query(self->owner, &iid_inspectable);
+	if (!name)
+		return E_POINTER;
+	*name = NULL;
+	if (!owner)
+		return E_NOTIMPL;
+	HSTRING found = NULL;
+	HRESULT result = IInspectable_GetRuntimeClassName(owner, &found);
+	IInspectable_Release(owner);
+	UINT32 length = 0;
+	const WCHAR *text = WindowsGetStringRawBuffer(found, &length);
+	const UINT32 prefix = ARRAYSIZE(microsoft) - 1;
+	if (SUCCEEDED(result) && self->kind->windows && length >= prefix && !memcmp(text, microsoft, prefix * sizeof(WCHAR)) &&
+		(length == prefix || text[prefix] == L'.')) {
+		WCHAR renamed[MAX_PATH];
+		const UINT32 kept = ARRAYSIZE(windows) - 1, rest = length - prefix;
+		if (kept + rest < MAX_PATH) {
+			memcpy(renamed, windows, kept * sizeof(WCHAR));
+			memcpy(renamed + kept, text + prefix, rest * sizeof(WCHAR));
+			result = WindowsCreateString(renamed, kept + rest, name);
+			WindowsDeleteString(found);
+			return result;
+		}
+	}
+	*name = found;
+	return result;
+}
+
+HRESULT STDMETHODCALLTYPE face_trust(struct face *self, int *level)
+{
+	if (!level)
+		return E_POINTER;
+	*level = 0;
+	return S_OK;
+}
+
+HRESULT face_cross(void *object, REFIID iid, void **out)
+{
+	*out = NULL;
+	if (!object)
+		return S_OK;
+	const HRESULT result = IUnknown_QueryInterface((IUnknown *)object, iid, out);
+	return result == E_NOINTERFACE ? face_make(object, iid, FALSE, out) : result;
+}
+
+HRESULT face_cross_out(void *object, REFIID iid, void **out)
+{
+	const HRESULT result = face_cross(object, iid, out);
+	face_release(object);
+	return result;
+}
+
