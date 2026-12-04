@@ -4,8 +4,8 @@
 The upstream build runs only with Visual Studio's tools, so this recipe runs on a Windows runner and follows the steps of upstream's own
 GitHub build (.github/scripts/build-pr.ps1 at the pinned commit). The build downloads closed Microsoft packages it compiles and links
 against (FrameworkUdk, InteractiveExperiences, Foundation); none of their files may leave this recipe. Only what the build produced from
-source is kept: a file identical to one of a downloaded package, or named like one of those closed parts, is left out and listed in
-provenance.json."""
+source is kept: a program or resource file the build did not write itself, or one named like those closed parts, is left out and
+listed in provenance.json."""
 
 import argparse
 import hashlib
@@ -23,7 +23,10 @@ CONFIGURATION = "Release"
 CLOSED = ("microsoft.internal.frameworkudk", "microsoft.ui.xaml.internal", "microsoft.windowsappruntime", "microsoft.ui.composition",
           "microsoft.ui.input", "microsoft.ui.windowing", "microsoft.ui.content", "microsoft.ui.dispatching", "coremessagingxp",
           "dcompi", "dwmcorei", "marshal", "wuceffectsi", "interactiveexperiences", "microsoft.directmanipulation", "microsoft.ui.dll",
-          "microsoft.inputstatemanager", "microsoft.web.webview2", "webview2loader")
+          "microsoft.inputstatemanager", "microsoft.web.webview2", "webview2loader", "winuiedit", "dwmscenei", "mrm",
+          "microsoft.graphics.display", "microsoft.ui.designer", "microsoft.ui.xaml.controls.charts")
+# Files a build can produce; any of them the build did not produce came from a downloaded package.
+BINARIES = (".dll", ".winmd", ".pri", ".exe", ".mui")
 
 
 def digest(path):
@@ -66,27 +69,26 @@ def build(source, arch):
     subprocess.run(["cmd", "/c", " && ".join(steps)], cwd=source, env=env, check=True)
 
 
-def closed_digests(source):
-    # Every file of every package the build downloaded, wherever NuGet put it.
-    known = set()
-    for root in (source / "packages", source.parent / "packages"):
-        if root.is_dir():
-            known.update(digest(path) for path in root.rglob("*") if path.is_file() and path.suffix.lower() in (".dll", ".winmd", ".pri", ".exe"))
-    return known
+def built_digests(source):
+    # Every program and resource file the build wrote outside its packaging folder; packaging also copies the closed packages' files.
+    output = source / "BuildOutput"
+    packaging = output / "packaging"
+    return {digest(path) for path in output.rglob("*")
+            if path.is_file() and path.suffix.lower() in BINARIES and packaging not in path.parents}
 
 
 def collect(source, arch, output):
     payload = source / "BuildOutput" / "packaging" / CONFIGURATION / "runtimes-framework" / f"win-{arch}"
     if not payload.is_dir():
         raise RuntimeError(f"the build left no runtime payload at {payload}")
-    known = closed_digests(source)
+    built = built_digests(source)
     kept, left = [], []
     for path in sorted(payload.rglob("*")):
         if not path.is_file():
             continue
         name = path.relative_to(payload).as_posix()
         sha = digest(path)
-        if sha in known or any(path.name.lower().startswith(prefix) for prefix in CLOSED):
+        if (path.suffix.lower() in BINARIES and sha not in built) or any(path.name.lower().startswith(prefix) for prefix in CLOSED):
             left.append(dict(file=name, sha256=sha))
             continue
         target = output / "bin" / name
