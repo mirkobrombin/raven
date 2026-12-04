@@ -40,7 +40,9 @@ def fetch(source):
         return
     source.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(source), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(source), "fetch", "-q", "--depth", "1", REPOSITORY, COMMIT], check=True)
+    # SourceLink reads the repository address from the origin remote and fails the build without one.
+    subprocess.run(["git", "-C", str(source), "remote", "add", "origin", REPOSITORY], check=True)
+    subprocess.run(["git", "-C", str(source), "fetch", "-q", "--depth", "1", "origin", COMMIT], check=True)
     subprocess.run(["git", "-C", str(source), "checkout", "-q", "FETCH_HEAD"], check=True)
 
 
