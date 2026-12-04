@@ -2228,6 +2228,9 @@ struct interop_factory {
 	void **table;
 };
 static struct interop_factory interop_factory;
+/* CompositionEasingFunction's statics (easing.c), which its factory answers with. */
+static struct node easing_statics;
+static const WCHAR easing_class_name[49], microsoft_easing_class_name[51];
 
 static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void **out)
 {
@@ -2242,6 +2245,9 @@ static HRESULT WINAPI factory_query(IActivationFactory *iface, REFIID iid, void 
 		*out = &interop_factory;
 		return S_OK;
 	}
+	if ((((struct factory *)iface)->name == easing_class_name || ((struct factory *)iface)->name == microsoft_easing_class_name) &&
+		(*out = face_of(&easing_statics, iid)))
+		return S_OK;
 	*out = NULL;
 	return E_NOINTERFACE;
 }
@@ -2317,6 +2323,8 @@ static HRESULT WINAPI factory_activate(IActivationFactory *iface, IInspectable *
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
+	if (self->name == easing_class_name || self->name == microsoft_easing_class_name)
+		return E_NOTIMPL;
 	if (self->name == controller_name) {
 		struct controller *controller = make_controller();
 		if (!controller)
@@ -2336,8 +2344,10 @@ static IActivationFactoryVtbl factory_table = {factory_query, factory_reference,
 	factory_activate};
 /* Microsoft.UI.Composition's compositor, which dcompi.dll hands out from here, is the same one. */
 static const WCHAR microsoft_compositor_name[] = L"Microsoft.UI.Composition.Compositor";
+static const WCHAR easing_class_name[] = L"Windows.UI.Composition.CompositionEasingFunction";
+static const WCHAR microsoft_easing_class_name[] = L"Microsoft.UI.Composition.CompositionEasingFunction";
 static struct factory factories[] = {{{&factory_table}, controller_name}, {{&factory_table}, compositor_name},
-	{{&factory_table}, microsoft_compositor_name}};
+	{{&factory_table}, microsoft_compositor_name}, {{&factory_table}, easing_class_name}, {{&factory_table}, microsoft_easing_class_name}};
 
 __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, IActivationFactory **out)
 {
@@ -2400,6 +2410,7 @@ __declspec(dllexport) HRESULT WINAPI DCompositionBoostCompositorClock(BOOL enabl
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return live ? S_FALSE : S_OK; }
 
 #include "device.c"
+#include "easing.c"
 #include "surface.c"
 #include "visual.c"
 #include "private.c"
@@ -2415,6 +2426,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 		build_surface_tables();
 		build_visual_tables();
 		build_private_tables();
+		build_easing_tables();
+		build_easing_statics();
 	}
 	return TRUE;
 }

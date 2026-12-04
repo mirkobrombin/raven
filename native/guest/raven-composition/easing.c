@@ -166,3 +166,55 @@ static HRESULT easing_make_with(enum easing_kind kind, void *owner, INT32 mode, 
 	}
 	return easing_out(made, owner, out);
 }
+
+static HRESULT STDMETHODCALLTYPE easing_CreateBack(void *iface, void *owner, INT32 mode, float amplitude, void **out)
+{
+	return easing_make_with(EASING_BACK, owner, mode, 0, amplitude, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateBounce(void *iface, void *owner, INT32 mode, INT32 bounces, float bounciness, void **out)
+{
+	return easing_make_with(EASING_BOUNCE, owner, mode, bounces, bounciness, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateCircle(void *iface, void *owner, INT32 mode, void **out)
+{
+	return easing_make_with(EASING_CIRCLE, owner, mode, 0, 0, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateElastic(void *iface, void *owner, INT32 mode, INT32 oscillations, float springiness,
+	void **out)
+{
+	return easing_make_with(EASING_ELASTIC, owner, mode, oscillations, springiness, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateExponential(void *iface, void *owner, INT32 mode, float exponent, void **out)
+{
+	return easing_make_with(EASING_EXPONENTIAL, owner, mode, 0, exponent, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreatePower(void *iface, void *owner, INT32 mode, float power, void **out)
+{
+	return easing_make_with(EASING_POWER, owner, mode, 0, power, out);
+}
+
+static HRESULT STDMETHODCALLTYPE easing_CreateSine(void *iface, void *owner, INT32 mode, void **out)
+{
+	return easing_make_with(EASING_SINE, owner, mode, 0, 0, out);
+}
+
+/* CompositionEasingFunction's statics: one object, alive as long as the library. */
+static void *easing_statics_table[17];
+static struct node easing_statics;
+
+static void build_easing_statics(void)
+{
+	void *makers[] = {easing_CreateCubicBezier, easing_CreateLinear, easing_CreateStep, easing_CreateStepCount, easing_CreateBack,
+		easing_CreateBounce, easing_CreateCircle, easing_CreateElastic, easing_CreateExponential, easing_CreatePower, easing_CreateSine};
+	UINT index;
+	set_inspectable(easing_statics_table);
+	for (index = 0; index < ARRAYSIZE(makers); ++index)
+		easing_statics_table[6 + index] = makers[index];
+	node_init(&easing_statics, L"Windows.UI.Composition.CompositionEasingFunction", NULL);
+	node_add(&easing_statics, &microsoft_identities[identity_ICompositionEasingFunctionStatics].windows, easing_statics_table);
+}
