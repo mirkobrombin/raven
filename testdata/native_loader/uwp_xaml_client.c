@@ -56,12 +56,29 @@ static void *string(const WCHAR *text)
 	return made;
 }
 
+/* Says which class failed and how, for the test's log: the name, then the result in hexadecimal. */
+static void report(const WCHAR *name, HRESULT result)
+{
+	char line[160];
+	int length = 0;
+	while (*name && length < 120)
+		line[length++] = (char)*name++;
+	line[length++] = ' ';
+	for (int shift = 28; shift >= 0; shift -= 4)
+		line[length++] = "0123456789abcdef"[((unsigned)result >> shift) & 15];
+	line[length++] = '\n';
+	line[length] = 0;
+	OutputDebugStringA(line);
+}
+
 static object *factory(const WCHAR *name, const GUID *iid)
 {
 	void *class_name = string(name);
 	object *found = NULL;
 	const HRESULT result = RoGetActivationFactory(class_name, iid, (void **)&found);
 	WindowsDeleteString(class_name);
+	if (FAILED(result))
+		report(name, result);
 	return SUCCEEDED(result) ? found : NULL;
 }
 

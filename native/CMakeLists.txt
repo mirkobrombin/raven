@@ -6911,7 +6911,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(uwp_xaml_fixture${width} ALL DEPENDS ${uwp_xaml_client} xaml_component twinapi_component)
                         add_test(NAME native_uwp_xaml_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${uwp_xaml_client})
                         set_tests_properties(native_uwp_xaml_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
-                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-prefix${width})
+                            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-prefix${width};RAVEN_TRACE_DEBUG=1")
                     endforeach()
                 endif()
                 # raven-web.dll, the HTTP classes of the Windows Runtime (Windows.Web.Http, its Headers and Filters) and Windows.Foundation.Uri,
