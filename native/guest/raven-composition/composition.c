@@ -97,6 +97,11 @@ static void **reshaped_tables[ARRAYSIZE(microsoft_reshaped)];
 static void node_add(struct node *self, const GUID *iid, void **table)
 {
 	UINT index;
+	/* Past the room for faces an interface goes unanswered, and says so. */
+	if (self->count == FACES) {
+		unimplemented("a node with no room for", "one more interface");
+		return;
+	}
 	self->faces[self->count].table = table;
 	self->faces[self->count].node = self;
 	self->iids[self->count] = iid;
@@ -934,6 +939,14 @@ static const WCHAR messages_class[] = L"RavenCompositionMessages";
 
 static const WCHAR dcomp_device_name[25];
 
+/* The later versions of ICompositor, which a compositor answers and an interop compositor too. */
+static void add_compositor_versions(struct node *self)
+{
+	node_add(self, &microsoft_identities[identity_ICompositor2].windows, ICompositor2_table);
+	node_add(self, &microsoft_identities[identity_ICompositor5].windows, ICompositor5_table);
+	node_add(self, &microsoft_identities[identity_ICompositor6].windows, ICompositor6_table);
+}
+
 /* A compositor's methods reach it through its own node, or through the device of an interop compositor, which keeps it. */
 static struct compositor *compositor_of(void *iface)
 {
@@ -1053,6 +1066,7 @@ static struct compositor *make_compositor(void)
 	node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositorInterop, ICompositorInterop_table);
 	node_add(&self->node, &IID_ICompositorDesktopInterop, ICompositorDesktopInterop_table);
 	node_add(&self->node, &IID___x_ABI_CWindows_CFoundation_CIClosable, IClosable_table);
+	add_compositor_versions(&self->node);
 	self->messages = CreateWindowExW(0, messages_class, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
 	return self;
 }
@@ -2100,7 +2114,7 @@ static void build_tables(void)
 		IVisualCollection_table, ICompositionBrush_table, ICompositionColorBrush_table, ICompositionSurfaceBrush_table,
 		ICompositionSurface_table, ICompositionTarget_table, ICompositionGraphicsDevice_table, ICompositionDrawingSurface_table,
 		ICompositionClip_table, IInsetClip_table, ICompositionPropertySet_table, ICompositionScopedBatch_table, IClosable_table,
-		ICompositorController_table, IDesktopWindowTarget_table};
+		ICompositorController_table, IDesktopWindowTarget_table, ICompositor2_table, ICompositor5_table, ICompositor6_table};
 	UINT index;
 	for (index = 0; index < ARRAYSIZE(inspectable); ++index)
 		set_inspectable(inspectable[index]);
@@ -2199,8 +2213,12 @@ static void build_tables(void)
 	ICompositorController_table[ICompositorController_Commit_slot] = (void *)controller_Commit;
 	ICompositorController_table[ICompositorController_add_CommitNeeded_slot] = (void *)controller_add_CommitNeeded;
 	ICompositorController_table[ICompositorController_remove_CommitNeeded_slot] = (void *)controller_remove_CommitNeeded;
+}
 
-	/* The twins' tables are the Windows ones less the method they lack, so they are copied once the Windows ones are complete. */
+/* The twins' tables are the Windows ones less the method they lack, so they are copied once every file has completed the Windows ones. */
+static void build_twin_tables(void)
+{
+	UINT index;
 	static void *object_twin[ICompositionObject_methods - 1], *compositor_twin[ICompositor_methods - 1];
 	void **twins[] = {object_twin, compositor_twin}, **sources[] = {ICompositionObject_table, ICompositor_table};
 	const UINT counts[] = {ICompositionObject_methods, ICompositor_methods};
@@ -2428,6 +2446,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 		build_private_tables();
 		build_easing_tables();
 		build_easing_statics();
+		build_twin_tables();
 	}
 	return TRUE;
 }

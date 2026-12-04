@@ -203,6 +203,27 @@ static HRESULT STDMETHODCALLTYPE easing_CreateSine(void *iface, void *owner, INT
 	return easing_make_with(EASING_SINE, owner, mode, 0, 0, out);
 }
 
+/* The compositor's own ways to make some of them, which it is the owner of. */
+static HRESULT STDMETHODCALLTYPE compositor_CreateCubicBezierEasingFunction(void *iface, vector2 point1, vector2 point2, void **out)
+{
+	return easing_CreateCubicBezier(NULL, iface, point1, point2, out);
+}
+
+static HRESULT STDMETHODCALLTYPE compositor_CreateLinearEasingFunction(void *iface, void **out)
+{
+	return easing_CreateLinear(NULL, iface, out);
+}
+
+static HRESULT STDMETHODCALLTYPE compositor_CreateStepEasingFunction(void *iface, void **out)
+{
+	return easing_CreateStep(NULL, iface, out);
+}
+
+static HRESULT STDMETHODCALLTYPE compositor_CreateStepEasingFunctionWithCount(void *iface, INT32 count, void **out)
+{
+	return easing_CreateStepCount(NULL, iface, count, out);
+}
+
 /* CompositionEasingFunction's statics: one object, alive as long as the library. */
 static void *easing_statics_table[17];
 static struct node easing_statics;
@@ -215,6 +236,10 @@ static void build_easing_statics(void)
 	set_inspectable(easing_statics_table);
 	for (index = 0; index < ARRAYSIZE(makers); ++index)
 		easing_statics_table[6 + index] = makers[index];
+	ICompositor_table[ICompositor_CreateCubicBezierEasingFunction_slot] = (void *)compositor_CreateCubicBezierEasingFunction;
+	ICompositor_table[ICompositor_CreateLinearEasingFunction_slot] = (void *)compositor_CreateLinearEasingFunction;
+	ICompositor2_table[ICompositor2_CreateStepEasingFunction_slot] = (void *)compositor_CreateStepEasingFunction;
+	ICompositor2_table[ICompositor2_CreateStepEasingFunction_18_slot] = (void *)compositor_CreateStepEasingFunctionWithCount;
 	node_init(&easing_statics, L"Windows.UI.Composition.CompositionEasingFunction", NULL);
 	node_add(&easing_statics, &microsoft_identities[identity_ICompositionEasingFunctionStatics].windows, easing_statics_table);
 }

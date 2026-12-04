@@ -182,6 +182,7 @@ static HRESULT create_device(IUnknown *rendering, BOOL interop, IUnknown *partne
 		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositor, ICompositor_table);
 		node_add(&self->node, &IID___x_ABI_CWindows_CUI_CComposition_CICompositorInterop, ICompositorInterop_table);
 		node_add(&self->node, &IID___x_ABI_CWindows_CFoundation_CIClosable, IClosable_table);
+		add_compositor_versions(&self->node);
 	}
 	self->batch = 1;
 	if ((self->rendering = rendering))
