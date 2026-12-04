@@ -24,6 +24,7 @@ GPLv3 license applied to every file.
 | DXVK, if bundled | zlib license and upstream notices; pinned version in `native/graphics/backends.json` |
 | vkd3d-proton, if bundled | LGPL-2.1-or-later and upstream notices; pinned version in the same record |
 | SQLite (`winsqlite3.dll`), if bundled | Public domain (SPDX `blessing`); unmodified amalgamation pinned in `scripts/provision-sqlite.py` |
+| microsoft-ui-xaml (WinUI), the base of Windows.UI.Xaml, if bundled | MIT; built from the commit pinned in `scripts/provision-xaml.py`, which keeps upstream's LICENSE and NOTICE.md and leaves out every closed Microsoft file |
 | Windows Runtime interface declarations | MIT (Microsoft's metadata from windows-rs); `native/guest/raven-web/windows.web.http.h`, `native/guest/raven-winrt/foundation.h` |
 | Windows packaging interface declarations | MIT (Microsoft's metadata from windows-rs); `native/guest/raven-appx/appxpackaging.h` |
 | VST 3 interface headers, compiled into `raven-vsthost.exe` and `raven-vst.so` | MIT; Steinberg's pluginterfaces tree pinned in `scripts/provision-vst3.py`, which keeps its LICENSE.txt |

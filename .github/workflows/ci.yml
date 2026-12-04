@@ -350,6 +350,57 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # Windows.UI.Xaml starts from microsoft-ui-xaml, whose build needs Visual Studio: the only job on a Windows runner.
+  xaml:
+    name: Provision ${{ matrix.component }}
+    needs: [commits, files, licenses, scripts]
+    runs-on: windows-2022
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: xaml
+            arch: x64
+          - component: xaml32
+            arch: x86
+    env:
+      COMPONENT: ${{ matrix.component }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore component
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\ci\components\${{ matrix.component }}
+          key: component-${{ matrix.component }}-${{ hashFiles('scripts/provision-xaml.py') }}
+
+      - name: Provision ${{ matrix.component }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python scripts/provision-xaml.py --arch "$env:ARCH" --output "C:\ci\components\$env:COMPONENT"
+
+      - name: Pack component
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /c/ci/archives
+          tar -C /c/ci/components -cf - "${COMPONENT}" | zstd -T0 -3 -q -o "/c/ci/archives/${COMPONENT}.tar.zst"
+          du -sh "/c/ci/components/${COMPONENT}" "/c/ci/archives/${COMPONENT}.tar.zst"
+
+      # Not a component- artifact yet: nothing built on Linux takes it, and the build job must not wait for this one.
+      - name: Upload component
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xaml-${{ matrix.component }}
+          path: C:\ci\archives\${{ matrix.component }}.tar.zst
+          retention-days: 3
+          if-no-files-found: error
+
   compliance:
     name: Compliance
     needs: [commits, files, licenses, scripts]
@@ -713,7 +764,7 @@ jobs:
 
   report:
     name: Report
-    needs: [commits, files, licenses, scripts, models, kernel-waits, provision, portable, compliance, build, test, ntsync]
+    needs: [commits, files, licenses, scripts, models, kernel-waits, provision, xaml, portable, compliance, build, test, ntsync]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5

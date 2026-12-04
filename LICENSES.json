@@ -749,6 +749,15 @@
       "boundary": "PE guest component (winsqlite3.dll) built unmodified from the public-domain amalgamation, loaded into the supervised Windows process. No native linking into the Linux host."
     },
     {
+      "name": "microsoft-ui-xaml (WinUI)",
+      "review": "reviewed",
+      "revision": "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867",
+      "provenance": "scripts/provision-xaml.py builds the pinned https://github.com/microsoft/microsoft-ui-xaml on a Windows runner and writes provenance.json beside the binaries, with upstream's LICENSE and NOTICE.md",
+      "source_terms": "MIT",
+      "distribution_license": "MIT",
+      "boundary": "PE guest component built from source, loaded into the supervised Windows process. No native linking into the Linux host. Closed Microsoft packages the build links against are never kept: provenance.json lists every file left out."
+    },
+    {
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-web/windows.web.http.h",
