@@ -165,3 +165,83 @@ HRESULT face_cross_out(void *object, REFIID iid, void **out)
 	return result;
 }
 
+/* An app's outer object, as microsoft-ui-xaml holds the controlling object of one of its classes the app composed.
+ *
+ * Lifetime: aggregation makes the app's object own the inner one, which keeps a pointer to this outer without a reference, so the
+ * outer holds none to the app's object either and counts nothing of its own: AddRef and Release are the app object's. It lives as
+ * long as the process, as the app's object gives no word of its end. */
+struct outer {
+	const void *const *table;
+	IUnknown *app;
+};
+
+static HRESULT STDMETHODCALLTYPE outer_query(struct outer *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!compare_guid(iid, &iid_unknown) || !compare_guid(iid, &iid_inspectable)) {
+		IUnknown_AddRef(self->app);
+		*out = self;
+		return S_OK;
+	}
+	/* An override the app may implement: a face of the app's own interface, so that microsoft-ui-xaml calls the app's override. */
+	const struct face_kind *kind = face_kind_of(iid);
+	if (kind && kind->outer_first && SUCCEEDED(face_make((IUnknown *)self, iid, FALSE, out)))
+		return S_OK;
+	const HRESULT result = IUnknown_QueryInterface(self->app, iid, out);
+	return result == E_NOINTERFACE && kind ? face_make((IUnknown *)self, iid, FALSE, out) : result;
+}
+
+static ULONG STDMETHODCALLTYPE outer_add(struct outer *self)
+{
+	return IUnknown_AddRef(self->app);
+}
+
+static ULONG STDMETHODCALLTYPE outer_drop(struct outer *self)
+{
+	return IUnknown_Release(self->app);
+}
+
+static HRESULT STDMETHODCALLTYPE outer_iids(struct outer *self, ULONG *count, GUID **iids)
+{
+	IInspectable *app = query(self->app, &iid_inspectable);
+	const HRESULT result = app ? IInspectable_GetIids(app, count, iids) : E_NOTIMPL;
+	face_release(app);
+	return result;
+}
+
+static HRESULT STDMETHODCALLTYPE outer_class_name(struct outer *self, HSTRING *name)
+{
+	IInspectable *app = query(self->app, &iid_inspectable);
+	const HRESULT result = app ? IInspectable_GetRuntimeClassName(app, name) : E_NOTIMPL;
+	face_release(app);
+	return result;
+}
+
+static const void *const outer_table[] = {(const void *)outer_query, (const void *)outer_add, (const void *)outer_drop,
+	(const void *)outer_iids, (const void *)outer_class_name, (const void *)face_trust};
+
+HRESULT face_outer(void *object, void **out)
+{
+	*out = NULL;
+	if (!object)
+		return S_OK;
+	struct outer *self = HeapAlloc(GetProcessHeap(), 0, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->table = outer_table;
+	self->app = object;
+	/* The reference the caller drops after the call is the app object's, as every other on the outer. */
+	IUnknown_AddRef(self->app);
+	*out = self;
+	return S_OK;
+}
+
+HRESULT face_missing(struct face *self, const char *method)
+{
+	char line[512];
+	wsprintfA(line, "Windows.UI.Xaml: %s is not implemented\n", method);
+	OutputDebugStringA(line);
+	return E_NOTIMPL;
+}
