@@ -1,32 +1,59 @@
 #!/usr/bin/env python3
-"""Compare how fast Raven and Wine present Direct3D 11 frames from the same program on the same compositor and driver.
+"""Compare how fast Raven and Wine render frames from the same program on the same compositor and Vulkan driver.
 
-testdata/d3d11/present_rate.exe draws a triangle into a swap chain and presents it without waiting for the display, 2000 times after a
-warm-up, timing those presents with the performance counter; it writes the frame count and the microseconds they took. That gives the
-presentation rate of the whole path (DXVK, the Vulkan driver and the compositor) for a 256 by 256 window. Each runtime runs REPEATS times
-on its own isolated headless compositor and the table shows the median.
+Workloads, each timing its own frames with the performance counter after a warm-up and writing the count and the microseconds they took:
+  present_rate  testdata/d3d11/present_rate.exe presents a triangle 2000 times at 256 by 256 without waiting for the display: the
+                presentation path alone (DXVK, the Vulkan driver and the compositor)
+  game_load     testdata/d3d11/game_load.exe, a Direct3D 11 frame shaped like a game's: six worker threads woken and waited for
+                with semaphores, the keyboard polled, 400 textured draws each with its own constant buffer and viewport, 600 frames
+                at 1280 by 720
+  game_load12   testdata/d3d12/game_load12.exe, the same frame in Direct3D 12 through vkd3d-proton: six threads record 480 draws
+                into command lists of their own, the render thread executes them, presents and waits for a fence
 
-usage: benchmark-frames.py RAVEN WINE TESTDATA DXVK_PE64_DIRECTORY WORKDIR [REPEATS]
+Both runtimes load the same DXVK and vkd3d-proton DLLs from the program's directory. The runtimes alternate trial by trial, Raven first
+on even trials and Wine first on odd ones, so a change in the machine's load weighs on both; every trial starts from a fresh prefix on
+its own isolated headless compositor. The table shows the median frame rate with the slowest and fastest trial, and samples.json in
+WORKDIR keeps every trial. By default Vulkan is Mesa's lavapipe, which gives the same figures on any machine; --gpu uses the host's
+driver instead.
+
+usage: benchmark-frames.py RAVEN WINE TESTDATA DXVK_PE64_DIRECTORY WORKDIR [REPEATS] [--vkd3d VKD3D_PE64_DIRECTORY] [--gpu]
+                           [--workload NAME]...
 """
 
 from pathlib import Path
+import argparse
+import hashlib
 import json
 import os
 import shutil
 import statistics
 import subprocess
-import sys
 import time
 from lavapipe import icd as lavapipe_icd
 
+# Workload: program, the file it writes in C:\, and whether it needs vkd3d-proton.
+WORKLOADS = {
+    "present_rate": ("d3d11/present_rate.exe", "present_rate.txt", False),
+    "game_load": ("d3d11/game_load.exe", "game_load.txt", False),
+    "game_load12": ("d3d12/game_load12.exe", "game_load12.txt", True),
+}
 
-def run_once(runtime, raven, wine, program, prefix, work, index):
+
+def wineserver(wine):
+    return next((path for path in (wine.with_name("wineserver"), Path("/usr/lib/x86_64-linux-gnu/wine/wineserver"), Path("/usr/lib/wine/wineserver"))
+                 if path.exists()), wine.with_name("wineserver"))
+
+
+def run_once(runtime, raven, wine, program, marker_name, prefix, work, gpu):
+    """One trial: the frame count divided by the seconds the program timed, or None when it did not write a result."""
     runtime_dir = Path(f"/run/user/{os.getuid()}/raven-labwc-bench")
     runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name in ("wayland-0", "wayland-0.lock"):
         (runtime_dir / name).unlink(missing_ok=True)
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "TMPDIR": os.environ.get("TMPDIR", str(work)), "XDG_RUNTIME_DIR": str(runtime_dir),
-           "WAYLAND_DISPLAY": "wayland-0", "VK_DRIVER_FILES": str(lavapipe_icd()), "LP_NUM_THREADS": "2"}
+           "WAYLAND_DISPLAY": "wayland-0"}
+    if not gpu:
+        env |= {"VK_DRIVER_FILES": str(lavapipe_icd()), "LP_NUM_THREADS": "2"}
     compositor = subprocess.Popen(["labwc"], env=env | {"WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": "1"},
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -37,20 +64,20 @@ def run_once(runtime, raven, wine, program, prefix, work, index):
         time.sleep(0.5)
         if runtime == "raven":
             env["RAVEN_PREFIX"] = str(prefix)
-            command = [str(raven), "--run-process", "--execution=native", "--timeout-ms=100000", "--desktop=wayland", str(program)]
+            command = [str(raven), "--run-process", "--execution=native", "--timeout-ms=300000", "--desktop=wayland", str(program)]
         else:
-            env |= {"WINEPREFIX": str(prefix), "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree=;mshtml=;d3d11,dxgi,d3d10core=n"}
+            env |= {"WINEPREFIX": str(prefix), "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree=;mshtml=;d3d11,dxgi,d3d10core,d3d12,d3d12core=n"}
             command = [str(wine), str(program)]
-        marker = prefix / "drive_c" / "present_rate.txt"
+        marker = prefix / "drive_c" / marker_name
         marker.unlink(missing_ok=True)
         process = subprocess.Popen(command, env=env, cwd=program.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.time() + float(os.environ.get("RAVEN_BENCH_TIMEOUT", "120"))
+            deadline = time.time() + float(os.environ.get("RAVEN_BENCH_TIMEOUT", "300"))
             while time.time() < deadline and process.poll() is None and not marker.exists():
                 time.sleep(0.05)
             time.sleep(0.2)
             fields = marker.read_text().split() if marker.exists() else []
-            if len(fields) != 2 or not fields[0].isdigit():
+            if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit() or not int(fields[1]):
                 return None
             return int(fields[0]) / (int(fields[1]) / 1e6)
         finally:
@@ -60,31 +87,44 @@ def run_once(runtime, raven, wine, program, prefix, work, index):
             except subprocess.TimeoutExpired:
                 process.kill()
             if runtime == "wine":
-                subprocess.run([str(wine.with_name("wineserver") if wine.with_name("wineserver").exists() else "/usr/lib/x86_64-linux-gnu/wine/wineserver"), "-k"],
-                               env=env, capture_output=True, timeout=60)
+                subprocess.run([str(wineserver(wine)), "-k"], env=env, capture_output=True, timeout=60)
     finally:
         compositor.terminate()
         compositor.wait(10)
 
 
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def main():
-    raven, wine, testdata, dxvk, work = (Path(value).resolve() for value in sys.argv[1:6])
-    repeats = int(sys.argv[6]) if len(sys.argv) > 6 else 3
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    program_dir = work / "program"
+    parser = argparse.ArgumentParser(description="Compare Raven and Wine frame rates on the same programs.")
+    for name in ("raven", "wine", "testdata", "dxvk", "work"):
+        parser.add_argument(name, type=lambda value: Path(value).resolve())
+    parser.add_argument("repeats", type=int, nargs="?", default=3)
+    parser.add_argument("--vkd3d", type=lambda value: Path(value).resolve(), help="vkd3d-proton's PE64 directory, for game_load12")
+    parser.add_argument("--gpu", action="store_true", help="use the host's Vulkan driver instead of lavapipe")
+    parser.add_argument("--workload", action="append", choices=sorted(WORKLOADS), help="run only these workloads (repeatable)")
+    args = parser.parse_args()
+    selected = args.workload or ["present_rate"]
+    if any(WORKLOADS[name][2] for name in selected) and not args.vkd3d:
+        parser.error("game_load12 needs --vkd3d")
+    shutil.rmtree(args.work, ignore_errors=True)
+    args.work.mkdir(parents=True)
+    program_dir = args.work / "program"
     program_dir.mkdir()
     for name in ("d3d11.dll", "dxgi.dll", "d3d10core.dll"):
-        shutil.copy(dxvk / name, program_dir / name)
-    shutil.copy(testdata / "d3d11" / "present_rate.exe", program_dir / "present_rate.exe")
-    warm = work / "wine-warm"
+        shutil.copy(args.dxvk / name, program_dir / name)
+    if args.vkd3d:
+        for name in ("d3d12.dll", "d3d12core.dll"):
+            shutil.copy(args.vkd3d / name, program_dir / name)
+    for name in selected:
+        shutil.copy(args.testdata / WORKLOADS[name][0], program_dir / Path(WORKLOADS[name][0]).name)
+    # Wine is measured on a prefix wineboot initialised beforehand, so no trial pays for that.
+    warm = args.work / "wine-warm"
     warm_env = {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "WINEPREFIX": str(warm), "WINEDEBUG": "-all"}
-    subprocess.run([str(wine), "wineboot", "-u"], env=warm_env, capture_output=True, timeout=300)
-    server = wine.with_name("wineserver")
-    if not server.exists():
-        server = Path("/usr/lib/x86_64-linux-gnu/wine/wineserver")
-    subprocess.run([str(server), "-k"], env=warm_env, capture_output=True, timeout=60)
-    rates = {"raven": [], "wine": []}
+    subprocess.run([str(args.wine), "wineboot", "-u"], env=warm_env, capture_output=True, timeout=300)
+    subprocess.run([str(wineserver(args.wine)), "-k"], env=warm_env, capture_output=True, timeout=60)
     measurements = []
     for runtime in ("raven", "wine"):
         for index in range(repeats):
