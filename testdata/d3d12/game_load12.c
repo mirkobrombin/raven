@@ -325,3 +325,51 @@ void __stdcall entry(void)
 			fail("worker", HRESULT_FROM_WIN32(GetLastError()));
 	}
 
+	ID3D12CommandList *lists[WORKERS + 2];
+	lists[0] = (ID3D12CommandList *)begin;
+	for (int index = 0; index < WORKERS; ++index)
+		lists[index + 1] = (ID3D12CommandList *)workers[index].list;
+	lists[WORKERS + 1] = (ID3D12CommandList *)end_list;
+	LARGE_INTEGER frequency, start, end;
+	QueryPerformanceFrequency(&frequency);
+	int keys = 0;
+	for (int frame_number = 0; frame_number < WARM + FRAMES; ++frame_number) {
+		if (frame_number == WARM)
+			QueryPerformanceCounter(&start);
+		const UINT index = IDXGISwapChain3_GetCurrentBackBufferIndex(swap);
+		shared.target = rtv[index];
+		shared.frame_number = frame_number;
+		ReleaseSemaphore(start_work, WORKERS, NULL);
+		for (int key = 0; key < 8; ++key)
+			keys += (GetAsyncKeyState(VK_LEFT + key % 4) & 0x8000) != 0;
+		CHECK("reset allocator", ID3D12CommandAllocator_Reset(allocator));
+		CHECK("reset begin", ID3D12GraphicsCommandList_Reset(begin, allocator, NULL));
+		barrier(begin, back[index], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		const float clear[4] = {0.1f, 0.1f, 0.2f + 0.3f * (float)(frame_number % 32) / 31, 1.0f};
+		ID3D12GraphicsCommandList_ClearRenderTargetView(begin, rtv[index], clear, 0, NULL);
+		CHECK("close begin", ID3D12GraphicsCommandList_Close(begin));
+		CHECK("reset end", ID3D12GraphicsCommandList_Reset(end_list, allocator, NULL));
+		barrier(end_list, back[index], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+		CHECK("close end", ID3D12GraphicsCommandList_Close(end_list));
+		for (int worker = 0; worker < WORKERS; ++worker)
+			WaitForSingleObject(work_done, INFINITE);
+		if (failed)
+			fail("record", 0);
+		ID3D12CommandQueue_ExecuteCommandLists(queue, WORKERS + 2, lists);
+		CHECK("present", IDXGISwapChain3_Present(swap, 0, 0));
+		++fence_value;
+		CHECK("signal", ID3D12CommandQueue_Signal(queue, fence, fence_value));
+		CHECK("completion", ID3D12Fence_SetEventOnCompletion(fence, fence_value, event));
+		if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0)
+			fail("wait", 0);
+		pump();
+	}
+	QueryPerformanceCounter(&end);
+	stopping = 1;
+	ReleaseSemaphore(start_work, WORKERS, NULL);
+	WaitForMultipleObjects(WORKERS, threads, TRUE, 5000);
+	char text[96];
+	wsprintfA(text, "%d %lu %d %d", FRAMES, (unsigned long)((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart), DRAWS, WORKERS);
+	write_text(L"C:\\game_load12.txt", text);
+	ExitProcess(keys < 0 ? 2 : 0);
+}
