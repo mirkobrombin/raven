@@ -90,6 +90,9 @@ jobs:
       - name: Test the downloads of pinned files
         run: python3 scripts/test_downloads.py
 
+      - name: Test the Windows Runtime metadata reader
+        run: python3 scripts/test_winmd.py
+
       - name: Parse shell tools
         shell: bash
         run: |
