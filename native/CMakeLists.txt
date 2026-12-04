@@ -6909,7 +6909,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         if(NOT uwp_xaml_dxvk OR NOT EXISTS ${uwp_xaml_dxvk}/d3d11.dll)
                             continue()
                         endif()
-                        set(uwp_xaml_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-prefix${width} RAVEN_TRACE_DEBUG=1
+                        set(uwp_xaml_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/uwp-xaml-prefix${width} RAVEN_TRACE_DEBUG=1 RAVEN_TRACE_DWRITE=1
                             RAVEN_D3D_DIRECTORY=${uwp_xaml_dxvk})
                         if(RAVEN_LAVAPIPE_ICD)
                             list(APPEND uwp_xaml_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})

@@ -94,8 +94,22 @@ HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 	if (!module)
 		return CO_E_DLLNOTFOUND;
 	factory_function get = (factory_function)GetProcAddress(module, "DllGetActivationFactory");
-	if (!get)
+	if (!get) {
+		/* The library registered and the file the loader gave for it, which differ when a module of that name was already in place. */
+		char line[2 * MAX_PATH + 64] = "winrt: no DllGetActivationFactory in ";
+		WCHAR loaded[MAX_PATH];
+		size_t at = lstrlenA(line);
+		const DWORD length = GetModuleFileNameW(module, loaded, MAX_PATH);
+		for (const WCHAR *from = library; *from && at < MAX_PATH + 40; ++from)
+			line[at++] = *from < 0x80 ? (char)*from : '?';
+		for (const char *joint = " loaded as "; *joint; ++joint)
+			line[at++] = *joint;
+		for (DWORD index = 0; index < length && at < ARRAYSIZE(line) - 1; ++index)
+			line[at++] = loaded[index] < 0x80 ? (char)loaded[index] : '?';
+		line[at] = 0;
+		shell_trace(line);
 		return CO_E_ERRORINDLL;
+	}
 	HRESULT result = get(name, &factory);
 	if (FAILED(result))
 		return result;
