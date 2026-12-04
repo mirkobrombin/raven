@@ -248,25 +248,10 @@ static HRESULT WINAPI mrt_manager_activate(void *iface, IInspectable **out)
 static HRESULT WINAPI mrt_manager_of_file(void *iface, HSTRING name, void **out)
 {
 	struct resource_index *index;
-	WCHAR path[MAX_PATH];
-	UINT32 length = 0;
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
-	if (!length)
-		return E_INVALIDARG;
-	UINT32 used = 0;
-	if (!(length >= 2 && text[1] == L':') && text[0] != L'\\' && text[0] != L'/') {
-		used = GetModuleFileNameW(NULL, path, MAX_PATH);
-		while (used && path[used - 1] != L'\\' && path[used - 1] != L'/')
-			--used;
-	}
-	if (used + length >= MAX_PATH)
-		return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
-	memcpy(path + used, text, (SIZE_T)length * sizeof(WCHAR));
-	path[used + length] = 0;
-	const HRESULT result = resource_index_open(path, &index);
+	const HRESULT result = resource_index_open_named(name, &index);
 	return SUCCEEDED(result) ? mrt_manager_new(index, out) : result;
 }
 

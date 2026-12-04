@@ -273,6 +273,8 @@ struct resource_index {
 };
 HRESULT app_resource_index(struct resource_index **out);
 HRESULT resource_index_open(const WCHAR *path, struct resource_index **out);
+/* The index in a file the app names; a relative name is beside the program. */
+HRESULT resource_index_open_named(HSTRING name, struct resource_index **out);
 void resource_index_reference(struct resource_index *index);
 void resource_index_release(struct resource_index *index);
 /* Windows.ApplicationModel.Resources.ResourceLoader, from resources.c. */

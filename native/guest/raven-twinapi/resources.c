@@ -124,6 +124,28 @@ HRESULT app_resource_index(struct resource_index **out)
 	return index_result;
 }
 
+/* The index in a file; a relative name is beside the program. */
+HRESULT resource_index_open_named(HSTRING name, struct resource_index **out)
+{
+	WCHAR path[MAX_PATH];
+	UINT32 length = 0;
+	*out = NULL;
+	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
+	if (!length)
+		return E_INVALIDARG;
+	UINT32 used = 0;
+	if (!(length >= 2 && text[1] == L':') && text[0] != L'\\' && text[0] != L'/') {
+		used = GetModuleFileNameW(NULL, path, MAX_PATH);
+		while (used && path[used - 1] != L'\\' && path[used - 1] != L'/')
+			--used;
+	}
+	if (used + length >= MAX_PATH)
+		return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	memcpy(path + used, text, (SIZE_T)length * sizeof(WCHAR));
+	path[used + length] = 0;
+	return resource_index_open(path, out);
+}
+
 /* A string of the index by its full name in a map, for the user's languages and the display the program runs on. */
 static HRESULT index_string(const WCHAR *map, const WCHAR *name, HSTRING *out)
 {
