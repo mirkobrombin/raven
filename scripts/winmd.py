@@ -318,3 +318,75 @@ class Metadata:
         end = self.row("TypeDef", index + 1)[column] if index < self.counts["TypeDef"] else self.counts[table] + 1
         return range(start, end)
 
+    def types(self):
+        """Every TypeDef but the module's own, with its members decoded."""
+        interfaces, attributes, generics, semantics = {}, {}, {}, {}
+        for owner, (table, index) in self.rows("InterfaceImpl"):
+            interfaces.setdefault(owner, []).append(self.type_name(table, index))
+        for (table, index), (kind, constructor), value in self.rows("CustomAttribute"):
+            if table == "TypeDef":
+                attributes.setdefault(index, []).append((self._attribute_name(kind, constructor), self.blob(value)))
+        for _, _, (table, index), name in self.rows("GenericParam"):
+            if table == "TypeDef":
+                generics.setdefault(index, []).append(self.string(name))
+        for flags, method, _ in self.rows("MethodSemantics"):
+            semantics[method] = SEMANTICS.get(flags, "")
+        for index in range(2, self.counts["TypeDef"] + 1):
+            flags, name, namespace, (table, base), _, _ = self.row("TypeDef", index)
+            definition = TypeDefinition(self.string(namespace), self.string(name), flags, self.type_name(table, base) if base else "")
+            definition.interfaces = interfaces.get(index, [])
+            definition.generics = generics.get(index, [])
+            definition.attributes = attributes.get(index, [])
+            for attribute, value in definition.attributes:
+                if attribute == "Windows.Foundation.Metadata.GuidAttribute" and len(value) >= 18:
+                    definition.guid = _guid(value[2:18])
+            for method in self._range("MethodDef", 5, index):
+                _, _, method_flags, method_name, signature, _ = self.row("MethodDef", method)
+                returns, parameters = self.method_signature(self.blob(signature), definition.generics)
+                names = self._parameter_names(method)
+                definition.methods.append(Method(self.string(method_name), method_flags, returns,
+                                                 list(zip(names + [""] * (len(parameters) - len(names)), parameters)),
+                                                 semantics.get(method, "")))
+            for entry in self._range("Field", 4, index):
+                _, field_name, signature = self.row("Field", entry)
+                definition.fields.append((self.string(field_name), self.field_signature(self.blob(signature), definition.generics),
+                                          self._constant("Field", entry)))
+            yield definition
+
+    def _parameter_names(self, method):
+        start = self.row("MethodDef", method)[5]
+        end = self.row("MethodDef", method + 1)[5] if method < self.counts["MethodDef"] else self.counts["Param"] + 1
+        names = []
+        for index in range(start, end):
+            _, sequence, name = self.row("Param", index)
+            if sequence:
+                names.append(self.string(name))
+        return names
+
+    def _constant(self, table, index):
+        if not hasattr(self, "_constants"):
+            # The first column holds the element type in its low byte and a padding byte.
+            self._constants = {parent: (kind & 0xff, value) for kind, parent, value in self.rows("Constant")}
+        found = self._constants.get((table, index))
+        if not found:
+            return None
+        kind, value = found
+        data = self.blob(value)
+        size = {0x02: 1, 0x04: 1, 0x05: 1, 0x06: 2, 0x07: 2, 0x08: 4, 0x09: 4, 0x0a: 8, 0x0b: 8}.get(kind)
+        return int.from_bytes(data[:size], "little", signed=kind in (0x04, 0x06, 0x08, 0x0a)) if size else data
+
+    def _attribute_name(self, table, index):
+        if table == "MemberRef":
+            parent, _, _ = self.row("MemberRef", index)
+            return self.type_name(*parent)
+        if table == "MethodDef":
+            for owner in range(1, self.counts["TypeDef"] + 1):
+                if index in self._range("MethodDef", 5, owner):
+                    return self.type_name("TypeDef", owner)
+        return ""
+
+
+def _guid(data):
+    first, second, third = struct.unpack_from("<IHH", data)
+    rest = data[8:16].hex()
+    return f"{first:08x}-{second:04x}-{third:04x}-{rest[:4]}-{rest[4:]}"
