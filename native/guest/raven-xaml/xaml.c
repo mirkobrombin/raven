@@ -34,10 +34,26 @@ __declspec(dllexport) HRESULT WINAPI RavenInterfaceFace(IUnknown *owner, REFIID 
 	return face_make(owner, iid, TRUE, out);
 }
 
+HRESULT xaml_factory(const WCHAR *name, UINT32 length, void **factory)
+{
+	static const WCHAR *const libraries[] = {L"Microsoft.ui.xaml.dll", L"Microsoft.UI.Xaml.Controls.dll"};
+	HSTRING held = NULL;
+	*factory = NULL;
+	HRESULT result = WindowsCreateString(name, length, &held);
+	if (FAILED(result))
+		return result;
+	result = CLASS_E_CLASSNOTAVAILABLE;
+	for (unsigned index = 0; index < ARRAYSIZE(libraries) && FAILED(result); ++index) {
+		const factory_getter getter = getter_of(libraries[index]);
+		result = getter ? getter(held, factory) : CLASS_E_CLASSNOTAVAILABLE;
+	}
+	WindowsDeleteString(held);
+	return result;
+}
+
 __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, void **factory)
 {
 	static const WCHAR windows[] = L"Windows.UI.Xaml", microsoft[] = L"Microsoft.UI.Xaml";
-	static const WCHAR *const libraries[] = {L"Microsoft.ui.xaml.dll", L"Microsoft.UI.Xaml.Controls.dll"};
 	UINT32 length = 0;
 	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
 	const UINT32 prefix = ARRAYSIZE(windows) - 1, renamed_prefix = ARRAYSIZE(microsoft) - 1;
@@ -50,17 +66,7 @@ __declspec(dllexport) HRESULT WINAPI DllGetActivationFactory(HSTRING name, void 
 	WCHAR renamed[MAX_PATH];
 	memcpy(renamed, microsoft, renamed_prefix * sizeof(WCHAR));
 	memcpy(renamed + renamed_prefix, text + prefix, (length - prefix) * sizeof(WCHAR));
-	HSTRING twin = NULL;
-	HRESULT result = WindowsCreateString(renamed, renamed_prefix + length - prefix, &twin);
-	if (FAILED(result))
-		return result;
-	result = CLASS_E_CLASSNOTAVAILABLE;
-	for (unsigned index = 0; index < ARRAYSIZE(libraries) && FAILED(result); ++index) {
-		const factory_getter getter = getter_of(libraries[index]);
-		result = getter ? getter(twin, factory) : CLASS_E_CLASSNOTAVAILABLE;
-	}
-	WindowsDeleteString(twin);
-	return result;
+	return xaml_factory(renamed, renamed_prefix + length - prefix, factory);
 }
 
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void)

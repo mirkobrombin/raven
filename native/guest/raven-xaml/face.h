@@ -63,4 +63,7 @@ HRESULT face_outer(void *object, void **out);
 void face_release(void *object);
 HRESULT face_missing(struct face *self, const char *method);
 
+/* microsoft-ui-xaml's activation factory of a class, by its name in Microsoft.UI.Xaml, from xaml.c. */
+HRESULT xaml_factory(const WCHAR *name, UINT32 length, void **factory);
+
 #endif
