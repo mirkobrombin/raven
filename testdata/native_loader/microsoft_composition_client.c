@@ -2,7 +2,8 @@
 // Microsoft interfaces, among them ICompositor without CreateTargetForCurrentView and ICompositionObject without get_Dispatcher, and the
 // visuals it makes answer theirs, keep a size and take children. CompositionEasingFunction's statics make easing functions that keep
 // what they were made with, and the compositor's factory makes an interop compositor: a DirectComposition device that is also a compositor,
-// whose visuals name it as theirs. The exit code names the first check that failed.
+// whose visuals name it as theirs. Both answer the later versions of ICompositor, and the compositor makes easing functions itself.
+// The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winstring.h>
@@ -39,6 +40,11 @@ static const GUID bezier_iid = {0x35e7fcde, 0xf9ce, 0x590a, {0x8b, 0x88, 0x64, 0
 static const GUID bounce_iid = {0xfa11f3c0, 0x697b, 0x562f, {0xaf, 0x46, 0xc6, 0xaf, 0x66, 0x6b, 0x6e, 0xc4}};
 static const GUID interop_factory_iid = {0xffcdc0ea, 0xb528, 0x4bfa, {0xa3, 0x15, 0x2f, 0x11, 0xf1, 0xc5, 0xe8, 0xf9}};
 static const GUID device2_iid = {0x75f6468d, 0x1b8e, 0x447c, {0x9b, 0xc6, 0x75, 0xfe, 0xa8, 0x0b, 0x5b, 0x25}};
+static const GUID compositor2_iid = {0xa9ffedad, 0x3982, 0x576d, {0xa3, 0x8a, 0xc8, 0x88, 0xff, 0x60, 0x58, 0x19}};
+static const GUID compositor5_iid = {0xbb52d644, 0xa030, 0x5c19, {0xb8, 0x83, 0x57, 0x7d, 0xed, 0x73, 0x9a, 0xe7}};
+static const GUID compositor6_iid = {0x5fd20200, 0xc188, 0x5737, {0xb5, 0x67, 0x5e, 0x61, 0x74, 0x1a, 0xf1, 0x9c}};
+static const GUID step_iid = {0xc7b1d4cf, 0xc562, 0x56b3, {0xb4, 0xe6, 0xb2, 0x13, 0x26, 0x16, 0x5f, 0x71}};
+static const GUID linear_iid = {0x79bfeef6, 0x70c7, 0x50a6, {0xbb, 0x3a, 0x0e, 0x96, 0x36, 0x14, 0x86, 0x95}};
 static const GUID unknown_iid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 static object *as(object *self, const GUID *iid)
@@ -110,5 +116,14 @@ int raven_entry(void)
 		FAILED(METHOD(as(made_visual, &object_iid), 6, make_method)(as(made_visual, &object_iid), &named)) ||
 		as(named, &unknown_iid) != as(device, &unknown_iid))
 		return 12;
+
+	object *compositor2 = as(made, &compositor2_iid), *step = NULL, *linear = NULL;
+	INT32 steps = 0;
+	if (!compositor2 || !as(made, &compositor5_iid) || !as(made, &compositor6_iid) || !as(device, &compositor2_iid) ||
+		FAILED(METHOD(compositor2, 17, make_method)(compositor2, &step)) ||
+		FAILED(METHOD(as(step, &step_iid), 14, count_method)(as(step, &step_iid), &steps)) || steps != 1)
+		return 13;
+	if (FAILED(METHOD(compositor, 17, make_method)(compositor, &linear)) || !as(linear, &linear_iid))
+		return 14;
 	return 0;
 }
