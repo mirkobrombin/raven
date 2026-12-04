@@ -96,3 +96,23 @@ static double actual(object *control, int slot)
 	return value;
 }
 
+/* Loaded: layout has run over the page; each control has a size, the list its items. */
+static HRESULT WINAPI on_loaded(object *self, object *sender, object *arguments)
+{
+	loaded++;
+	if (actual(text_block, IFrameworkElement_get_ActualWidth) <= 0 || actual(text_block, IFrameworkElement_get_ActualHeight) <= 0)
+		fail(9);
+	if (actual(button, IFrameworkElement_get_ActualWidth) <= 0 || actual(text_box, IFrameworkElement_get_ActualWidth) <= 0 ||
+		actual(list_view, IFrameworkElement_get_ActualHeight) <= 0)
+		fail(10);
+	object *items_control = as(list_view, &iid_IItemsControl), *items = NULL;
+	UINT32 count = 0;
+	if (!items_control || FAILED(METHOD(items_control, IItemsControl_get_Items, object_method)(items_control, &items)) || !items ||
+		FAILED(METHOD(items, IVector_get_Size, count_method)(items, &count)) || count != 3)
+		fail(11);
+	object *application = as(inner_application, &iid_IApplication);
+	if (!application || FAILED(METHOD(application, IApplication_Exit, plain_method)(application)))
+		fail(12);
+	return S_OK;
+}
+
