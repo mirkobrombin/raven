@@ -91,5 +91,49 @@ int raven_entry(void)
 	if (value_of(main, L"Resources/Missing") ||
 		FAILED(CALL(main, 13, by_name_method)(main, text(L"Resources/Missing"), &nothing)) || nothing)
 		return 3;
+
+	object *resources = NULL, *pair = NULL, *first = NULL, *none = (object *)1;
+	UINT32 count = 0;
+	HSTRING key = NULL;
+	if (FAILED(CALL(main, 8, by_name_method)(main, text(L"Resources"), &resources)) || !resources ||
+		FAILED(CALL(resources, 6, size_method)(resources, &count)) || count != 6 ||
+		FAILED(CALL(resources, 11, at_method)(resources, 0, &pair)) || FAILED(CALL(pair, 6, string_method)(pair, &key)) ||
+		lstrcmpW(WindowsGetStringRawBuffer(key, NULL), L"Greeting") || FAILED(CALL(pair, 7, get_method)(pair, &first)) ||
+		!value_is(first, L"Hello") || FAILED(CALL(main, 8, by_name_method)(main, text(L"Nothing"), &none)) || none)
+		return 4;
+
+	object *context = NULL, *values = NULL, *strings, *italian = NULL;
+	boolean replaced;
+	if (FAILED(CALL(manager, 7, get_method)(manager, &context)) || FAILED(CALL(context, 6, get_method)(context, &values)) ||
+		!(strings = as(values, &strings_iid)) ||
+		FAILED(CALL(strings, 10, insert_method)(strings, text(L"Language"), text(L"it-IT"), &replaced)) ||
+		FAILED(CALL(main, 14, by_name_for_method)(main, text(L"Resources/Greeting"), context, &italian)) || !value_is(italian, L"Ciao"))
+		return 5;
+
+	object *logo = value_of(main, L"Files/Assets/logo.txt"), *blob = value_of(main, L"Resources/Blob");
+	INT32 kind = -1;
+	UINT32 size = 0;
+	BYTE *bytes = NULL;
+	if (!logo || FAILED(CALL(logo, 8, number_method)(logo, &kind)) || kind != 1 || !ends_with(logo, L"\\Assets\\logo.scale-100.txt") ||
+		!blob || FAILED(CALL(blob, 8, number_method)(blob, &kind)) || kind != 2 || FAILED(CALL(blob, 7, bytes_method)(blob, &size, &bytes)) ||
+		size != 5 || bytes[0] != 0 || bytes[2] != 2 || bytes[4] != 0xff)
+		return 6;
+
+	object *qualifiers = NULL;
+	HSTRING language = NULL;
+	if (FAILED(CALL(italian, 9, get_method)(italian, &qualifiers)) ||
+		FAILED(CALL(qualifiers, 6, lookup_method)(qualifiers, text(L"Language"), &language)) ||
+		lstrcmpiW(WindowsGetStringRawBuffer(language, NULL), L"it-IT"))
+		return 7;
+
+	object *by_file = factory_of(class_name, &manager_factory_iid), *other = NULL, *other_main = NULL;
+	if (!by_file || FAILED(CALL(by_file, 6, by_name_method)(by_file, text(L"resources.pri"), &other)) ||
+		FAILED(CALL(other, 6, get_method)(other, &other_main)) || !value_is(value_of(other_main, L"Resources/Only"), L"plain"))
+		return 8;
+
+	object *known = factory_of(L"Microsoft.Windows.ApplicationModel.Resources.KnownResourceQualifierName", &known_names_iid);
+	HSTRING name = NULL;
+	if (!known || FAILED(CALL(known, 10, string_method)(known, &name)) || lstrcmpW(WindowsGetStringRawBuffer(name, NULL), L"Language"))
+		return 9;
 	return 0;
 }
