@@ -96,6 +96,12 @@ def collect(source, arch, output):
     missing = set(PRODUCTS) - {entry["file"].lower() for entry in kept}
     if missing:
         raise RuntimeError(f"the payload lacks these products of the build: {', '.join(sorted(missing))}")
+    # The public metadata MIDL wrote from upstream's interface definitions, which Raven's Windows.UI.Xaml is generated against.
+    metadata = sorted((source / "BuildOutput" / "obj").glob("*/MergedWinMD/Merged/Microsoft.UI.Xaml.winmd"))
+    if len(metadata) != 1:
+        raise RuntimeError(f"expected one merged Microsoft.UI.Xaml.winmd, found {len(metadata)}")
+    shutil.copy2(metadata[0], output / "Microsoft.UI.Xaml.winmd")
+    kept.append(dict(file="Microsoft.UI.Xaml.winmd", sha256=digest(metadata[0])))
     for notice in ("LICENSE", "NOTICE.md"):
         shutil.copy2(source / notice, output / notice)
     (output / "provenance.json").write_text(json.dumps(dict(
