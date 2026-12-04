@@ -92,3 +92,92 @@ static const struct face_iid mrt_candidate_iids[] = {{&iid_mrt_candidate, 0}, {N
 static const struct kind mrt_candidate_kind = {"ResourceCandidate", L"Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate",
 	mrt_candidate_iids, destroy_candidate};
 
+/* ---- maps ---- */
+
+/* A name the map does not hold, or a context not of ours: the Try methods answer nothing for the first alone. */
+static BOOL missing_resource(HRESULT result)
+{
+	return FAILED(result) && result != E_POINTER && result != E_OUTOFMEMORY && result != E_INVALIDARG;
+}
+
+static HRESULT WINAPI mrt_map_value(void *iface, HSTRING name, void **out) { return map_value(iface, name, NULL, out); }
+
+static HRESULT WINAPI mrt_map_value_for(void *iface, HSTRING name, void *context, void **out)
+{
+	return context ? map_value(iface, name, context, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI mrt_map_try_value(void *iface, HSTRING name, void **out)
+{
+	const HRESULT result = map_value(iface, name, NULL, out);
+	return missing_resource(result) ? S_OK : result;
+}
+
+static HRESULT WINAPI mrt_map_try_value_for(void *iface, HSTRING name, void *context, void **out)
+{
+	const HRESULT result = mrt_map_value_for(iface, name, context, out);
+	return missing_resource(result) ? S_OK : result;
+}
+
+static HRESULT WINAPI mrt_map_try_subtree(void *iface, HSTRING name, void **out)
+{
+	const HRESULT result = map_subtree(iface, name, out);
+	return missing_resource(result) ? S_OK : result;
+}
+
+/* The index-th resource below the map, in the order of the index, with its value for the context, as IKeyValuePair<String, Candidate>. */
+static HRESULT mrt_map_at(void *iface, UINT32 index, void *context, void **out)
+{
+	struct resource_map *self = map_of(iface);
+	struct pri_context *values;
+	struct entry entry = {NULL, NULL};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	InitOnceExecuteOnce(&mrt_types_once, init_mrt_types, NULL, NULL);
+	for (UINT32 item = 0, seen = 0; item < pri_item_count(self->index->pri, self->map); ++item) {
+		const struct pri_item at = {self->map, item};
+		const WCHAR *name = name_below(self, pri_item_name(self->index->pri, at));
+		if (!name || seen++ != index)
+			continue;
+		HRESULT result = named_call(context, &values);
+		if (SUCCEEDED(result)) {
+			result = resolve(self->index, at, values, &self->flavors->candidate, (void **)&entry.value);
+			FREE(values);
+		}
+		if (SUCCEEDED(result) && SUCCEEDED(result = WindowsCreateString(name, (UINT32)lstrlenW(name), &entry.key)))
+			result = typed_pair(&mrt_candidate_types, &entry, out);
+		WindowsDeleteString(entry.key);
+		release(entry.value);
+		return result;
+	}
+	return E_BOUNDS;
+}
+
+static HRESULT WINAPI mrt_map_at_default(void *iface, UINT32 index, void **out) { return mrt_map_at(iface, index, NULL, out); }
+
+static HRESULT WINAPI mrt_map_at_for(void *iface, UINT32 index, void *context, void **out)
+{
+	return context ? mrt_map_at(iface, index, context, out) : E_INVALIDARG;
+}
+
+TABLE(mrt_map_table, 0, INSPECTABLE, (const void *)map_size, (const void *)map_subtree, (const void *)mrt_map_try_subtree,
+	(const void *)mrt_map_value, (const void *)mrt_map_value_for, (const void *)mrt_map_at_default, (const void *)mrt_map_at_for,
+	(const void *)mrt_map_try_value, (const void *)mrt_map_try_value_for);
+static const struct face_iid mrt_map_iids[] = {{&iid_mrt_map, 0}, {NULL, 0}};
+static const struct kind mrt_map_kind = {"ResourceMap", L"Microsoft.Windows.ApplicationModel.Resources.ResourceMap", mrt_map_iids, destroy_map};
+
+/* ---- contexts ---- */
+
+TABLE(mrt_context_table, 0, INSPECTABLE, (const void *)context_qualifier_values);
+TABLE(mrt_context2_table, 1, INSPECTABLE);
+static const struct face_iid mrt_context_iids[] = {{&iid_mrt_context, 0}, {&iid_mrt_context2, 1}, {NULL, 0}};
+static const struct kind mrt_context_kind = {"ResourceContext", L"Microsoft.Windows.ApplicationModel.Resources.ResourceContext",
+	mrt_context_iids, destroy_context};
+
+static const void *const *const mrt_map_tables[] = {mrt_map_table.slots};
+static const void *const *const mrt_candidate_tables[] = {mrt_candidate_table.slots};
+static const void *const *const mrt_context_tables[] = {mrt_context_table.slots, mrt_context2_table.slots};
+static const struct flavors mrt_flavors = {{&mrt_map_kind, mrt_map_tables, 1}, {&mrt_candidate_kind, mrt_candidate_tables, 1},
+	{&mrt_context_kind, mrt_context_tables, 2}};
+
