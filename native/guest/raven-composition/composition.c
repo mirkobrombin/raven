@@ -26,7 +26,6 @@
 #include <windows.ui.composition.h>
 #include <windows.ui.composition.interop.h>
 #include "composition_interfaces.h"
-#include "microsoft_identities.h"
 
 #define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
 #define GROW(block, size) ((block) ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (block), (size)) : ALLOC(size))
@@ -48,6 +47,7 @@ static HRESULT unimplemented(const char *iface, const char *method)
 }
 
 #include "composition_tables.h"
+#include "microsoft_identities.h"
 
 /* ---- objects: one object answers several interfaces, each through a face that holds its table ---- */
 #define FACES 16

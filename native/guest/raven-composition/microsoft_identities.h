@@ -37,6 +37,7 @@ static const struct identity microsoft_identities[] = {
 	{{0xdf29ecc1, 0x3ffc, 0x565f, {0x9d, 0x6c, 0x53, 0x35, 0x86, 0x90, 0x81, 0x06}}, {0x6f7d1a51, 0x98d2, 0x5638, {0xa3, 0x4a, 0x00, 0x48, 0x65, 0x54, 0xc7, 0x50}}}, /* IExponentialEasingFunction */
 	{{0x0268a272, 0xea06, 0x5fb0, {0x8d, 0xef, 0x49, 0x72, 0x6b, 0xce, 0xe3, 0x9b}}, {0xc3ff53d6, 0x138b, 0x5815, {0x89, 0x1a, 0xb7, 0xf6, 0x15, 0xcc, 0xc5, 0x63}}}, /* IPowerEasingFunction */
 	{{0x7fccb5f8, 0xcb0e, 0x5a01, {0xa2, 0x6b, 0x98, 0x88, 0x0f, 0xf4, 0x9d, 0xc6}}, {0xf1b518bf, 0x9563, 0x5474, {0xbd, 0x13, 0x44, 0xb2, 0xdf, 0x4b, 0x1d, 0x58}}}, /* ISineEasingFunction */
+	{{0xa9ffedad, 0x3982, 0x576d, {0xa3, 0x8a, 0xc8, 0x88, 0xff, 0x60, 0x58, 0x19}}, {0x735081dc, 0x5e24, 0x45da, {0xa3, 0x8f, 0xe3, 0x2c, 0xc3, 0x49, 0xa9, 0xa0}}}, /* ICompositor2 */
 };
 
 /* Each interface's place above, for the ones the headers of the toolchain do not declare. */
@@ -67,6 +68,7 @@ enum {
 	identity_IExponentialEasingFunction,
 	identity_IPowerEasingFunction,
 	identity_ISineEasingFunction,
+	identity_ICompositor2,
 };
 
 /* The twins that lack one method of their Windows interface: its place in the table, counting IInspectable's six. */
@@ -78,4 +80,50 @@ struct reshaped {
 static const struct reshaped microsoft_reshaped[] = {
 	{{0x0e583d49, 0xfb5e, 0x5481, {0xa4, 0x26, 0xd3, 0xc4, 0x1e, 0x05, 0x9a, 0x5a}}, {0xbcb4ad45, 0x7609, 0x4550, {0x93, 0x4f, 0x16, 0x00, 0x2a, 0x68, 0xfd, 0xed}}, 7}, /* ICompositionObject less get_Dispatcher */
 	{{0x95213c13, 0xc4cb, 0x57de, {0xb2, 0x67, 0xd2, 0x1a, 0xb9, 0x01, 0xae, 0x38}}, {0xb403ca50, 0x7f8c, 0x4e83, {0x98, 0x5f, 0xcc, 0x45, 0x06, 0x00, 0x36, 0xd8}}, 25}, /* ICompositor less CreateTargetForCurrentView */
+};
+
+/* The stubbed interfaces' tables: the component fills IInspectable's six slots, and each method it writes. */
+enum {
+	ICompositor2_CreateAmbientLight_slot = 6,
+	ICompositor2_CreateAnimationGroup_slot = 7,
+	ICompositor2_CreateBackdropBrush_slot = 8,
+	ICompositor2_CreateDistantLight_slot = 9,
+	ICompositor2_CreateDropShadow_slot = 10,
+	ICompositor2_CreateImplicitAnimationCollection_slot = 11,
+	ICompositor2_CreateLayerVisual_slot = 12,
+	ICompositor2_CreateMaskBrush_slot = 13,
+	ICompositor2_CreateNineGridBrush_slot = 14,
+	ICompositor2_CreatePointLight_slot = 15,
+	ICompositor2_CreateSpotLight_slot = 16,
+	ICompositor2_CreateStepEasingFunction_slot = 17,
+	ICompositor2_CreateStepEasingFunction_18_slot = 18,
+	ICompositor2_methods = 19
+};
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_6(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateAmbientLight"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_7(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateAnimationGroup"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_8(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateBackdropBrush"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_9(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateDistantLight"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_10(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateDropShadow"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_11(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateImplicitAnimationCollection"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_12(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateLayerVisual"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_13(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateMaskBrush"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_14(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateNineGridBrush"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_15(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreatePointLight"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_16(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateSpotLight"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_17(void *self, DWORD a0) { return unimplemented("ICompositor2", "CreateStepEasingFunction"); }
+static HRESULT STDMETHODCALLTYPE ICompositor2_stub_18(void *self, DWORD a0, DWORD a1) { return unimplemented("ICompositor2", "CreateStepEasingFunction_18"); }
+static void *ICompositor2_table[19] = {NULL, NULL, NULL, NULL, NULL, NULL,
+	(void *)ICompositor2_stub_6,
+	(void *)ICompositor2_stub_7,
+	(void *)ICompositor2_stub_8,
+	(void *)ICompositor2_stub_9,
+	(void *)ICompositor2_stub_10,
+	(void *)ICompositor2_stub_11,
+	(void *)ICompositor2_stub_12,
+	(void *)ICompositor2_stub_13,
+	(void *)ICompositor2_stub_14,
+	(void *)ICompositor2_stub_15,
+	(void *)ICompositor2_stub_16,
+	(void *)ICompositor2_stub_17,
+	(void *)ICompositor2_stub_18,
 };
