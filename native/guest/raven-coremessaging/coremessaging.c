@@ -782,6 +782,74 @@ static HRESULT deferral_complete(struct deferral *self)
 	return S_OK;
 }
 
+static HRESULT WINAPI deferral_query_one(deferral_iface *iface, REFIID iid, void **out) { return deferral_query(DEFERRAL(iface, iface), iid, out); }
+static ULONG WINAPI deferral_reference(deferral_iface *iface) { return InterlockedIncrement(&DEFERRAL(iface, iface)->refs); }
+static ULONG WINAPI deferral_release_one(deferral_iface *iface) { return deferral_release(DEFERRAL(iface, iface)); }
+static HRESULT WINAPI deferral_iids(deferral_iface *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
+static HRESULT WINAPI deferral_name(deferral_iface *iface, HSTRING *name) { return inspectable_name(L"Windows.Foundation.Deferral", name); }
+static HRESULT WINAPI deferral_trust(deferral_iface *iface, TrustLevel *level) { return inspectable_trust(level); }
+static HRESULT WINAPI deferral_complete_one(deferral_iface *iface) { return deferral_complete(DEFERRAL(iface, iface)); }
+
+static HRESULT WINAPI closable_query(__x_ABI_CWindows_CFoundation_CIClosable *iface, REFIID iid, void **out)
+{
+	return deferral_query(DEFERRAL(iface, closable), iid, out);
+}
+static ULONG WINAPI closable_reference(__x_ABI_CWindows_CFoundation_CIClosable *iface) { return InterlockedIncrement(&DEFERRAL(iface, closable)->refs); }
+static ULONG WINAPI closable_release(__x_ABI_CWindows_CFoundation_CIClosable *iface) { return deferral_release(DEFERRAL(iface, closable)); }
+static HRESULT WINAPI closable_close(__x_ABI_CWindows_CFoundation_CIClosable *iface) { return deferral_complete(DEFERRAL(iface, closable)); }
+
+static const __x_ABI_CWindows_CFoundation_CIDeferralVtbl deferral_table = {deferral_query_one, deferral_reference, deferral_release_one,
+	deferral_iids, deferral_name, deferral_trust, deferral_complete_one};
+static const __x_ABI_CWindows_CFoundation_CIClosableVtbl closable_table = {closable_query, closable_reference, closable_release,
+	(void *)deferral_iids, (void *)deferral_name, (void *)deferral_trust, closable_close};
+
+static HRESULT WINAPI starting_query(starting_args *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IInspectable) && !IsEqualIID(iid, &IID_IAgileObject) &&
+		!IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgs)) {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	*out = iface;
+	InterlockedIncrement(&SHUTDOWN(iface)->refs);
+	return S_OK;
+}
+static ULONG WINAPI starting_reference(starting_args *iface) { return InterlockedIncrement(&SHUTDOWN(iface)->refs); }
+static ULONG WINAPI starting_release(starting_args *iface)
+{
+	return shutdown_release(SHUTDOWN(iface));
+}
+static HRESULT WINAPI starting_iids(starting_args *iface, ULONG *count, IID **iids) { return inspectable_iids(count, iids); }
+static HRESULT WINAPI starting_name(starting_args *iface, HSTRING *name)
+{
+	return inspectable_name(L"Windows.System.DispatcherQueueShutdownStartingEventArgs", name);
+}
+static HRESULT WINAPI starting_trust(starting_args *iface, TrustLevel *level) { return inspectable_trust(level); }
+
+static HRESULT WINAPI starting_deferral(starting_args *iface, deferral_iface **out)
+{
+	struct shutdown *shutdown = SHUTDOWN(iface);
+	if (!out)
+		return E_POINTER;
+	struct deferral *self = ALLOC(sizeof *self);
+	*out = self ? &self->iface : NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.lpVtbl = (__x_ABI_CWindows_CFoundation_CIDeferralVtbl *)&deferral_table;
+	self->closable.lpVtbl = (__x_ABI_CWindows_CFoundation_CIClosableVtbl *)&closable_table;
+	self->refs = 1;
+	self->shutdown = shutdown;
+	InterlockedIncrement(&shutdown->refs);
+	InterlockedIncrement(&shutdown->pending);
+	InterlockedIncrement(&objects);
+	return S_OK;
+}
+
+static const __x_ABI_CWindows_CSystem_CIDispatcherQueueShutdownStartingEventArgsVtbl starting_table = {starting_query, starting_reference,
+	starting_release, starting_iids, starting_name, starting_trust, starting_deferral};
+
 /* The controller: the queue it made, and the thread it started for it when it is a dedicated one. */
 struct controller {
 	controller_iface iface;
