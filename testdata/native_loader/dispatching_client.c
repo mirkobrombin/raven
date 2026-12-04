@@ -96,3 +96,87 @@ static HRESULT WINAPI note(object *self, char mark, object *args)
 	return S_OK;
 }
 
+static HRESULT WINAPI on_starting(object *self, object *sender, object *args) { return note(self, 'S', args); }
+static HRESULT WINAPI on_framework_starting(object *self, object *sender, object *args) { return note(self, 'F', NULL); }
+static HRESULT WINAPI on_framework_completed(object *self, object *sender, object *args) { return note(self, 'f', NULL); }
+static HRESULT WINAPI on_completed(object *self, object *sender, object *args) { return note(self, 'C', NULL); }
+
+static void *starting_table[] = {any_query, one, one, on_starting};
+static void *framework_starting_table[] = {any_query, one, one, on_framework_starting};
+static void *framework_completed_table[] = {any_query, one, one, on_framework_completed};
+static void *completed_table[] = {any_query, one, one, on_completed};
+static object starting_handler = {starting_table}, framework_starting_handler = {framework_starting_table};
+static object framework_completed_handler = {framework_completed_table}, completed_handler = {completed_table};
+
+static object *factory(get_factory get, const WCHAR *name, const GUID *iid)
+{
+	object *made = NULL, *wanted = NULL;
+	HSTRING class_name = text(name);
+	const HRESULT result = get(class_name, &made);
+	WindowsDeleteString(class_name);
+	if (FAILED(result) || FAILED(METHOD(made, 0, query_method)(made, iid, (void **)&wanted)))
+		return NULL;
+	return wanted;
+}
+
+int raven_entry(void)
+{
+	HMODULE xp = LoadLibraryW(L"CoreMessagingXP.dll"), system = LoadLibraryW(L"coremessaging.dll");
+	get_factory get = xp ? (get_factory)GetProcAddress(xp, "DllGetActivationFactory") : NULL;
+	get_factory get_system = system ? (get_factory)GetProcAddress(system, "DllGetActivationFactory") : NULL;
+	if (!get || !get_system)
+		return 1;
+	object *statics = factory(get, L"Microsoft.UI.Dispatching.DispatcherQueueController", &controller_statics_iid), *controller = NULL;
+	if (!statics || FAILED(METHOD(statics, 7, make_method)(statics, &controller)) || !controller)
+		return 2;
+	if (FAILED(METHOD(controller, 6, make_method)(controller, &queue)) || !queue || !named(queue, L"Microsoft.UI.Dispatching.DispatcherQueue"))
+		return 3;
+	object *other = NULL;
+	if (SUCCEEDED(METHOD(queue, 0, query_method)(queue, &system_queue_iid, (void **)&other)))
+		return 4;
+	object *system_statics = factory(get_system, L"Windows.System.DispatcherQueue", &system_statics_iid), *system_queue = NULL;
+	if (!system_statics || FAILED(METHOD(system_statics, 6, make_method)(system_statics, &system_queue)) || !system_queue)
+		return 5;
+
+	// RunEventLoop ends at A's request.
+	boolean posted = FALSE;
+	if (FAILED(METHOD(queue, 0, query_method)(queue, &queue3_iid, (void **)&queue3)) ||
+		FAILED(METHOD(queue, 7, enqueue_method)(queue, &work_a_object, &posted)) || !posted || FAILED(METHOD(queue3, 8, plain_method)(queue3)) ||
+		calls_a != 1 || calls_b)
+		return 6;
+
+	// Held by a deferral, the loop runs on after A's request until B, posted after that request, completes it; a completed deferral holds
+	// nothing.
+	post_b = 1;
+	object *deferral_factory = factory(get, L"Microsoft.UI.Dispatching.DispatcherExitDeferral", &activation_factory_iid);
+	if (!deferral_factory || FAILED(METHOD(deferral_factory, 6, make_method)(deferral_factory, &deferral)) || !deferral)
+		return 7;
+	if (FAILED(METHOD(queue, 7, enqueue_method)(queue, &work_a_object, &posted)) || FAILED(METHOD(queue3, 9, run_method)(queue3, 0, deferral)) ||
+		calls_a != 2 || calls_b != 1)
+		return 8;
+	calls_a = calls_b = 0;
+	if (FAILED(METHOD(queue, 7, enqueue_method)(queue, &work_a_object, &posted)) || FAILED(METHOD(queue3, 9, run_method)(queue3, 0, deferral)) ||
+		calls_a != 1 || calls_b)
+		return 9;
+
+	object *timer = NULL;
+	if (FAILED(METHOD(queue, 6, make_method)(queue, &timer)) || !timer || !named(timer, L"Microsoft.UI.Dispatching.DispatcherQueueTimer"))
+		return 10;
+
+	// ShutdownQueue raises ShutdownStarting, FrameworkShutdownStarting, FrameworkShutdownCompleted and ShutdownCompleted in that order.
+	INT64 token = 0;
+	object *controller2 = NULL;
+	if (FAILED(METHOD(queue, 9, event_method)(queue, &starting_handler, &token)) ||
+		FAILED(METHOD(queue, 11, event_method)(queue, &completed_handler, &token)) ||
+		FAILED(METHOD(queue3, 10, event_method)(queue3, &framework_starting_handler, &token)) ||
+		FAILED(METHOD(queue3, 12, event_method)(queue3, &framework_completed_handler, &token)))
+		return 11;
+	if (FAILED(METHOD(controller, 0, query_method)(controller, &controller2_iid, (void **)&controller2)) ||
+		FAILED(METHOD(controller2, 6, plain_method)(controller2)))
+		return 12;
+	if (lstrcmpA(order, "SFfC") || !starting_args)
+		return 13;
+	if (FAILED(METHOD(queue, 7, enqueue_method)(queue, &work_a_object, &posted)) || posted)
+		return 14;
+	return 0;
+}
