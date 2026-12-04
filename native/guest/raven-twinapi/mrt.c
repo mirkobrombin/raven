@@ -181,3 +181,99 @@ static const void *const *const mrt_context_tables[] = {mrt_context_table.slots,
 static const struct flavors mrt_flavors = {{&mrt_map_kind, mrt_map_tables, 1}, {&mrt_candidate_kind, mrt_candidate_tables, 1},
 	{&mrt_context_kind, mrt_context_tables, 2}};
 
+/* ---- managers ---- */
+
+struct mrt_manager {
+	struct object base;
+	struct resource_index *index;
+};
+
+static struct mrt_manager *mrt_manager_of(void *iface) { return (struct mrt_manager *)owner(iface); }
+static void destroy_mrt_manager(struct object *base) { resource_index_release(((struct mrt_manager *)base)->index); }
+
+static HRESULT WINAPI mrt_manager_main_map(void *iface, void **out)
+{
+	struct resource_index *index = mrt_manager_of(iface)->index;
+	struct resource_map *map;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = map_new(index, pri_primary_map(index->pri), L"", &mrt_flavors, &map);
+	if (SUCCEEDED(result))
+		*out = face_of(&map->base, 0);
+	return result;
+}
+
+static HRESULT WINAPI mrt_manager_context(void *iface, void **out)
+{
+	struct context *context;
+	return out ? answer_context(context, context_new(TRUE, &mrt_flavors.context, &context), out) : E_POINTER;
+}
+
+TABLE(mrt_manager_table, 0, INSPECTABLE, (const void *)mrt_manager_main_map, (const void *)mrt_manager_context, (const void *)event_add,
+	(const void *)event_remove);
+TABLE(mrt_manager2_table, 1, INSPECTABLE);
+static const struct face_iid mrt_manager_iids[] = {{&iid_mrt_manager, 0}, {&iid_mrt_manager2, 1}, {NULL, 0}};
+static const struct kind mrt_manager_kind = {"ResourceManager", L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager",
+	mrt_manager_iids, destroy_mrt_manager};
+
+static HRESULT mrt_manager_new(struct resource_index *index, void **out)
+{
+	static const void *const *const tables[] = {mrt_manager_table.slots, mrt_manager2_table.slots};
+	struct mrt_manager *self = make(sizeof *self, &mrt_manager_kind, tables, ARRAYSIZE(tables));
+	if (!self) {
+		resource_index_release(index);
+		return E_OUTOFMEMORY;
+	}
+	self->index = index;
+	*out = face_of(&self->base, 0);
+	return S_OK;
+}
+
+static HRESULT WINAPI mrt_manager_activate(void *iface, IInspectable **out)
+{
+	struct resource_index *app;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	HRESULT result = app_resource_index(&app);
+	if (SUCCEEDED(result)) {
+		resource_index_reference(app);
+		result = mrt_manager_new(app, (void **)out);
+	}
+	return result;
+}
+
+/* A manager of the index in a file; a relative name is beside the program. */
+static HRESULT WINAPI mrt_manager_of_file(void *iface, HSTRING name, void **out)
+{
+	struct resource_index *index;
+	WCHAR path[MAX_PATH];
+	UINT32 length = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
+	if (!length)
+		return E_INVALIDARG;
+	UINT32 used = 0;
+	if (!(length >= 2 && text[1] == L':') && text[0] != L'\\' && text[0] != L'/') {
+		used = GetModuleFileNameW(NULL, path, MAX_PATH);
+		while (used && path[used - 1] != L'\\' && path[used - 1] != L'/')
+			--used;
+	}
+	if (used + length >= MAX_PATH)
+		return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	memcpy(path + used, text, (SIZE_T)length * sizeof(WCHAR));
+	path[used + length] = 0;
+	const HRESULT result = resource_index_open(path, &index);
+	return SUCCEEDED(result) ? mrt_manager_new(index, out) : result;
+}
+
+TABLE(mrt_manager_class_table, 0, INSPECTABLE, (const void *)mrt_manager_activate);
+TABLE(mrt_manager_factory_table, 1, INSPECTABLE, (const void *)mrt_manager_of_file);
+static const struct face_iid mrt_manager_class_iids[] = {{&iid_factory, 0}, {&iid_mrt_manager_factory, 1}, {NULL, 0}};
+static const struct kind mrt_manager_class_kind = {"ResourceManager", L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager",
+	mrt_manager_class_iids, NULL};
+struct object mrt_manager_class = {{mrt_manager_class_table.slots, mrt_manager_factory_table.slots}, &mrt_manager_class_kind, 1};
+
