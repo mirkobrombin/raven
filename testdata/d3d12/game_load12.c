@@ -166,3 +166,101 @@ void __stdcall entry(void)
 	UpdateWindow(window);
 	pump();
 
+	ID3D12Device *device = NULL;
+	CHECK("device", D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device));
+	shared.device = device;
+	D3D12_COMMAND_QUEUE_DESC queue_desc = {D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
+	ID3D12CommandQueue *queue = NULL;
+	CHECK("queue", ID3D12Device_CreateCommandQueue(device, &queue_desc, &IID_ID3D12CommandQueue, (void **)&queue));
+	IDXGIFactory4 *factory = NULL;
+	CHECK("factory", CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory));
+	DXGI_SWAP_CHAIN_DESC1 swap_desc = {WIDE, HIGH, DXGI_FORMAT_R8G8B8A8_UNORM, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, BUFFERS,
+		DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_ALPHA_MODE_UNSPECIFIED, 0};
+	IDXGISwapChain1 *swap1 = NULL;
+	CHECK("swap chain", IDXGIFactory4_CreateSwapChainForHwnd(factory, (IUnknown *)queue, window, &swap_desc, NULL, NULL, &swap1));
+	IDXGISwapChain3 *swap = NULL;
+	CHECK("swap chain 3", IDXGISwapChain1_QueryInterface(swap1, &IID_IDXGISwapChain3, (void **)&swap));
+
+	ID3D12DescriptorHeap *rtv_heap = heap_of(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, BUFFERS, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, "rtv heap");
+	D3D12_CPU_DESCRIPTOR_HANDLE rtv[BUFFERS];
+	rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(rtv_heap, &rtv[0]);
+	rtv[1].ptr = rtv[0].ptr + ID3D12Device_GetDescriptorHandleIncrementSize(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+	ID3D12Resource *back[BUFFERS];
+	for (UINT index = 0; index < BUFFERS; ++index) {
+		CHECK("back buffer", IDXGISwapChain3_GetBuffer(swap, index, &IID_ID3D12Resource, (void **)&back[index]));
+		ID3D12Device_CreateRenderTargetView(device, back[index], NULL, rtv[index]);
+	}
+
+	/* Root signature: a table with the texture, a table with the sampler and four root constants for the tint, as tex.hlsl reads them. */
+	D3D12_DESCRIPTOR_RANGE view_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+	D3D12_DESCRIPTOR_RANGE sampler_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+	D3D12_ROOT_PARAMETER parameters[3] = {0};
+	parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	parameters[0].DescriptorTable.NumDescriptorRanges = 1;
+	parameters[0].DescriptorTable.pDescriptorRanges = &view_range;
+	parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+	parameters[1].DescriptorTable.pDescriptorRanges = &sampler_range;
+	parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	parameters[2].Constants.Num32BitValues = 4;
+	parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	D3D12_ROOT_SIGNATURE_DESC root_desc = {3, parameters, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+	ID3DBlob *serialized = NULL, *errors = NULL;
+	CHECK("serialize root signature", D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors));
+	CHECK("root signature", ID3D12Device_CreateRootSignature(device, 0, ID3D10Blob_GetBufferPointer(serialized), ID3D10Blob_GetBufferSize(serialized),
+		&IID_ID3D12RootSignature, (void **)&shared.root));
+	D3D12_INPUT_ELEMENT_DESC elements[] = {
+		{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+		{"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+	};
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline = {0};
+	pipeline.pRootSignature = shared.root;
+	pipeline.VS.pShaderBytecode = tex5_vs;
+	pipeline.VS.BytecodeLength = sizeof(tex5_vs);
+	pipeline.PS.pShaderBytecode = tex5_ps;
+	pipeline.PS.BytecodeLength = sizeof(tex5_ps);
+	pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+	pipeline.SampleMask = 0xffffffffu;
+	pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+	pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+	pipeline.RasterizerState.DepthClipEnable = TRUE;
+	pipeline.InputLayout.pInputElementDescs = elements;
+	pipeline.InputLayout.NumElements = 2;
+	pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	pipeline.NumRenderTargets = 1;
+	pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+	pipeline.SampleDesc.Count = 1;
+	CHECK("pipeline", ID3D12Device_CreateGraphicsPipelineState(device, &pipeline, &IID_ID3D12PipelineState, (void **)&shared.state));
+
+	/* The quad and the texels of every texture go through one upload buffer: the quad first, then each texture's rows 256 bytes apart. */
+	D3D12_HEAP_PROPERTIES default_heap = {D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+	D3D12_HEAP_PROPERTIES upload_heap = {D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+	const UINT64 texture_bytes = 256 * TEXELS, texels_start = 512;
+	D3D12_RESOURCE_DESC upload_desc = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, texels_start + texture_bytes * TEXTURES, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+		D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+	ID3D12Resource *upload = NULL;
+	CHECK("upload buffer", ID3D12Device_CreateCommittedResource(device, &upload_heap, D3D12_HEAP_FLAG_NONE, &upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ,
+		NULL, &IID_ID3D12Resource, (void **)&upload));
+	BYTE *mapped = NULL;
+	CHECK("map upload", ID3D12Resource_Map(upload, 0, NULL, (void **)&mapped));
+	const struct vertex vertices[6] = {{-1, -1, 0.5f, 0, 1}, {-1, 1, 0.5f, 0, 0}, {1, 1, 0.5f, 1, 0}, {-1, -1, 0.5f, 0, 1}, {1, 1, 0.5f, 1, 0},
+		{1, -1, 0.5f, 1, 1}};
+	for (unsigned index = 0; index < sizeof vertices; ++index)
+		mapped[index] = ((const BYTE *)vertices)[index];
+	for (int texture = 0; texture < TEXTURES; ++texture)
+		for (int row = 0; row < TEXELS; ++row)
+			for (int column = 0; column < TEXELS; ++column) {
+				BYTE *texel = mapped + texels_start + texture_bytes * texture + row * 256 + column * 4;
+				const int light = ((row / 8 + column / 8) & 1) == 0;
+				texel[0] = (BYTE)(light ? 255 : 40 * texture);
+				texel[1] = (BYTE)(light ? 32 * texture : 64);
+				texel[2] = (BYTE)(light ? 128 : 255 - 30 * texture);
+				texel[3] = 255;
+			}
+	ID3D12Resource_Unmap(upload, 0, NULL);
+	shared.quad.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(upload);
+	shared.quad.SizeInBytes = sizeof vertices;
+	shared.quad.StrideInBytes = sizeof(struct vertex);
+
