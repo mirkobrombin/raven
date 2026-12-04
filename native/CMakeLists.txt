@@ -6983,6 +6983,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(composition_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/dcompi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcompi.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dcomp.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcomp.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/dcompi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dcompi.dll)
                 foreach(width 64 32)
                     set(composition_client ${CMAKE_CURRENT_BINARY_DIR}/composition-client${width}.exe)
                     if(width EQUAL 64)
@@ -7001,6 +7002,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_composition_x${width} COMMAND raven --run-process --execution=native ${composition_client})
                     set_tests_properties(native_composition_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/composition-x${width}-prefix)
+                    # Microsoft.UI.Composition through dcompi.dll, as Microsoft.UI.Xaml reaches it.
+                    set(microsoft_composition_client ${CMAKE_CURRENT_BINARY_DIR}/microsoft-composition-client${width}.exe)
+                    add_custom_command(OUTPUT ${microsoft_composition_client}
+                        COMMAND ${composition_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${composition_entry},--no-insert-timestamp
+                            -o ${microsoft_composition_client} ${LOADER_SOURCES}/microsoft_composition_client.c -lruntimeobject -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/microsoft_composition_client.c VERBATIM)
+                    add_custom_target(microsoft_composition_fixture${width} ALL DEPENDS ${microsoft_composition_client} composition_component)
+                    add_test(NAME native_microsoft_composition_x${width} COMMAND raven --run-process --execution=native ${microsoft_composition_client})
+                    set_tests_properties(native_microsoft_composition_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/microsoft-composition-x${width}-prefix)
                     # The visual sizes set through the interface Windows does not document, and the size relative to the parent's when drawn.
                     set(composition_sizes_client ${CMAKE_CURRENT_BINARY_DIR}/composition-sizes${width}.exe)
                     add_custom_command(OUTPUT ${composition_sizes_client}
