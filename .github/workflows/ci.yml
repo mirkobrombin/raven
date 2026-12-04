@@ -96,6 +96,9 @@ jobs:
       - name: Check the UWP XAML fixture's generated header
         run: python3 scripts/generate-xaml-fixture-header.py --check
 
+      - name: Check the Microsoft.UI.Composition identities
+        run: python3 scripts/generate-composition-identities.py --check
+
       - name: Parse shell tools
         shell: bash
         run: |
