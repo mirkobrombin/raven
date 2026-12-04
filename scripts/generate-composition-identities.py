@@ -13,12 +13,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import downloads
+from metadata_pins import MICROSOFT_UI as MICROSOFT, REVISION, WINDOWS
 import winmd
-
-REVISION = "58217a690d6256ee229044a174de67d72d28bc35"
-SOURCE = f"https://raw.githubusercontent.com/microsoft/windows-rs/{REVISION}/crates"
-WINDOWS = (f"{SOURCE}/libs/default/Windows.winmd", "734989decbeedd83d514794b5d4cc2a94edf735d18b7b5d24b7a76443e8826b5")
-MICROSOFT = (f"{SOURCE}/tools/reactor-metadata/winmd/Microsoft.UI.winmd", "f70326853a3244cbdc647e690e538d1769752136df8548dacb2e0f8c804327b1")
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "native/guest/raven-composition/microsoft_identities.h"
 # The Windows.UI.Composition interfaces whose tables serve their twins too.
