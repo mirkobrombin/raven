@@ -213,3 +213,61 @@ def shape(method, swap):
     return (method.name, str(convert(method.returns)), tuple(str(convert(kind)) for _, kind in method.parameters))
 
 
+def build(plan):
+    """The faces of every interface and delegate of the swapped namespaces, both ways, and of the generic instances they use."""
+    catalog = plan.catalog
+    named = {}
+    for name, definition in catalog.types.items():
+        if definition.generics or not definition.guid or catalog.kind(name) not in ("interface", "delegate"):
+            continue
+        side = ("windows" if any(name.startswith(w + ".") for w, _ in SWAPPED) else
+                "microsoft" if any(name.startswith(m + ".") for _, m in SWAPPED) else None)
+        if side:
+            named.setdefault((side, to_microsoft(version_less(name)) if side == "windows" else version_less(name)), []).append(name)
+    for (side, base), names in named.items():
+        others = named.get(("microsoft" if side == "windows" else "windows", base), [])
+        for name in names:
+            ty = winmd.Type("named", name)
+            delegate = catalog.kind(name) == "delegate"
+            face = Face(ty, catalog.iid(ty), delegate)
+            # The witness: the twin of the interface without its version, which an object must have for the face to be made.
+            witness = to_microsoft(version_less(name)) if side == "windows" else to_windows(name)
+            if witness == name or witness not in catalog.types or catalog.kind(witness) != catalog.kind(name):
+                plan.unmatched[name] = "no twin"
+                continue
+            face.targets.append(witness)
+            offered = {}
+            for other in others:
+                for slot, method in enumerate(plan.methods(winmd.Type("named", other))):
+                    offered.setdefault(shape(method, side == "microsoft"), (other, (3 if delegate else 6) + slot, method))
+            for method in plan.methods(ty):
+                found = offered.get(shape(method, side == "windows"))
+                if found and found[0] not in face.targets:
+                    face.targets.append(found[0])
+                face.methods.append((method, found and (face.targets.index(found[0]), found[1], found[2])))
+                for used in [method.returns] + [kind for _, kind in method.parameters]:
+                    plan.note_generic(used.element if used.kind == "array" else used)
+            plan.faces[name] = face
+    for text, ty in list(plan.generics.items()):
+        if not any(argument.kind == "named" and mapped(argument.name) or plan.crosses(argument) and "Windows.UI" in str(argument)
+                   for argument in ty.arguments) or "Microsoft.UI" in text:
+            continue
+        twin = swapped(ty)
+        try:
+            catalog.iid(twin)
+        except KeyError:
+            plan.unmatched[text] = "no twin"
+            continue
+        for presented, target in ((ty, twin), (twin, ty)):
+            delegate = catalog.kind(ty.name) == "delegate"
+            face = Face(presented, catalog.iid(presented), delegate)
+            face.targets = [target]
+            for slot, (method, twin) in enumerate(zip(plan.methods(presented), plan.methods(target))):
+                face.methods.append((method, (0, (3 if delegate else 6) + slot, twin)))
+            plan.faces[str(presented)] = face
+
+
+C_PRIMITIVES = {"bool": "BYTE", "char16": "WCHAR", "u8": "BYTE", "i16": "INT16", "u16": "UINT16", "i32": "INT32", "u32": "UINT32",
+                "i64": "INT64", "u64": "UINT64", "f32": "float", "f64": "double", "string": "HSTRING", "object": "void *"}
+
+
