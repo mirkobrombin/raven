@@ -19,6 +19,7 @@
 #include <activation.h>
 #include <asyncinfo.h>
 #include <windows.system.h>
+#include "../raven-winrt/weak.h"
 
 #ifndef E_ILLEGAL_METHOD_CALL
 #define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000EL)
@@ -223,6 +224,7 @@ struct queue {
 	struct ms_queue *face;
 	/* How many RunEventLoop calls run on its thread. */
 	LONG loops;
+	struct winrt_weak_source source;
 };
 
 #define QUEUE(iface, member) ((struct queue *)((char *)(iface) - offsetof(struct queue, member)))
@@ -256,6 +258,7 @@ struct ms_queue {
 	LONG refs;
 	struct queue *queue;
 	struct handlers starting, completed, framework_starting, framework_completed;
+	struct winrt_weak_source source;
 };
 
 #define FACE(iface, member) ((struct ms_queue *)((char *)(iface) - offsetof(struct ms_queue, member)))
@@ -304,6 +307,8 @@ static HRESULT queue_query(struct queue *self, REFIID iid, void **out)
 		*out = &self->one;
 	else if (IsEqualIID(iid, &IID___x_ABI_CWindows_CSystem_CIDispatcherQueue2))
 		*out = &self->two;
+	else if (IsEqualIID(iid, &IID_IWeakReferenceSource))
+		*out = &self->source.iface;
 	else {
 		*out = NULL;
 		return E_NOINTERFACE;
@@ -329,6 +334,7 @@ static ULONG queue_release(struct queue *self)
 			}
 	LeaveCriticalSection(&queues_lock);
 	if (!refs) {
+		winrt_weak_source_end(&self->source);
 		// The window belongs to the queue's thread; a thread that has ended took it along.
 		if (self->window && GetCurrentThreadId() == self->thread)
 			DestroyWindow(self->window);
@@ -419,6 +425,7 @@ static struct queue *new_queue(void)
 	self->one.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueueVtbl *)&one_table;
 	self->two.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl *)&two_table;
 	self->refs = 1;
+	winrt_weak_source_init(&self->source, (IUnknown *)&self->one, &self->refs);
 	self->thread = GetCurrentThreadId();
 	handlers_init(&self->starting);
 	handlers_init(&self->completed);
@@ -1015,6 +1022,7 @@ static struct ms_queue *face_of(struct queue *queue)
 	made->two.lpVtbl = (__x_ABI_CWindows_CSystem_CIDispatcherQueue2Vtbl *)&face_two_table;
 	made->three.lpVtbl = &face_three_table;
 	made->refs = 1;
+	winrt_weak_source_init(&made->source, (IUnknown *)&made->one, &made->refs);
 	made->queue = queue;
 	handlers_init(&made->starting);
 	handlers_init(&made->completed);
@@ -1047,6 +1055,7 @@ static ULONG face_release(struct ms_queue *self)
 		self->queue->face = NULL;
 	LeaveCriticalSection(&queues_lock);
 	if (!refs) {
+		winrt_weak_source_end(&self->source);
 		handlers_free(&self->starting);
 		handlers_free(&self->completed);
 		handlers_free(&self->framework_starting);
@@ -1069,6 +1078,8 @@ static HRESULT face_query(struct ms_queue *self, REFIID iid, void **out)
 		*out = &self->two;
 	else if (IsEqualIID(iid, &ms_queue3_iid))
 		*out = &self->three;
+	else if (IsEqualIID(iid, &IID_IWeakReferenceSource))
+		*out = &self->source.iface;
 	else {
 		*out = NULL;
 		return E_NOINTERFACE;
