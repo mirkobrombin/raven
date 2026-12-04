@@ -390,6 +390,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     target_compile_definitions(raven_cpu PUBLIC RAVEN_OPENGL_WAYLAND=1)
                 endif()
             endif()
+        else()
+            # Without the host's EGL, GL and GLU the build still succeeds, but the OpenGL bridge is left out.
+            message(WARNING "EGL, GL and GLU not found: the OpenGL bridge is not built, and 64-bit programs stop at their first OpenGL "
+                "call, such as ChoosePixelFormat or wglCreateContext, with \"unimplemented native API\". Install the development "
+                "packages that provide egl, gl and glu to pkg-config, as the README lists, and configure again.")
         endif()
         pkg_check_modules(XKBCOMMON QUIET IMPORTED_TARGET xkbcommon)
         pkg_check_modules(PIXMAN QUIET IMPORTED_TARGET pixman-1)
