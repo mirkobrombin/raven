@@ -271,3 +271,57 @@ C_PRIMITIVES = {"bool": "BYTE", "char16": "WCHAR", "u8": "BYTE", "i16": "INT16",
                 "i64": "INT64", "u64": "UINT64", "f32": "float", "f64": "double", "string": "HSTRING", "object": "void *"}
 
 
+class Writer:
+    """The C of the faces: one function per method of each face, its table, and the list of faces by identifier."""
+
+    def __init__(self, plan):
+        self.plan = plan
+        self.catalog = plan.catalog
+        self.iids = {}
+        self.structures = {}
+        self.lines = []
+
+    def iid(self, text):
+        if text not in self.iids:
+            self.iids[text] = f"iid_{len(self.iids)}"
+        return self.iids[text]
+
+    def structure(self, name):
+        if name not in self.structures:
+            fields = [f"\t{self.value(kind)} f{index};" for index, (_, kind, _) in enumerate(self.catalog.types[name].fields)]
+            self.structures[name] = (f"s_{len(self.structures)}", fields)
+        return self.structures[name][0]
+
+    def value(self, ty):
+        """The C type an argument of this type is passed as."""
+        if ty.kind == "primitive":
+            return C_PRIMITIVES[ty.name]
+        if ty.kind != "named" or ty.name not in self.catalog.types:
+            return "void *"
+        if ty.name == "System.Guid":
+            return "GUID"
+        kind = self.catalog.kind(ty.name)
+        if kind == "enum":
+            return "UINT32" if any(name == "System.FlagsAttribute" for name, _ in self.catalog.types[ty.name].attributes) else "INT32"
+        if kind == "struct":
+            return "struct " + self.structure(ty.name)
+        return "void *"
+
+    def arguments(self, method):
+        """Each argument as the ABI passes it: (C type, how it crosses, the type it is on its own side); an array is two arguments,
+        and what the method gives back is a last argument it writes."""
+        found = []
+        for name, kind in method.parameters + ([("", winmd.Type(method.returns.kind, method.returns.name, method.returns.arguments,
+                                                                 method.returns.element, True))] if str(method.returns) != "void" else []):
+            if kind.kind == "array":
+                element = self.value(kind.element)
+                found += [("UINT32 *" if kind.byref else "UINT32", "pass", None),
+                          (element + (" **" if kind.byref else " *"), "pass" if not self.plan.crosses(kind.element) else "array", None)]
+            elif kind.byref:
+                found.append((self.value(kind) + " *", "out" if self.plan.crosses(kind) else "pass", kind))
+            elif name == "baseInterface" and str(kind) == "object":
+                found.append(("void *", "outer", kind))
+            else:
+                found.append((self.value(kind), "in" if self.plan.crosses(kind) else "pass", kind))
+        return found
+
