@@ -102,6 +102,19 @@ def collect(source, arch, output):
         raise RuntimeError(f"expected one merged Microsoft.UI.Xaml.winmd, found {len(metadata)}")
     shutil.copy2(metadata[0], output / "Microsoft.UI.Xaml.winmd")
     kept.append(dict(file="Microsoft.UI.Xaml.winmd", sha256=digest(metadata[0])))
+    # The linker's symbols for the libraries kept, written from the same sources, so a failure inside them can be read by function.
+    for entry in list(kept):
+        stem = Path(entry["file"]).stem.lower()
+        if not entry["file"].lower().endswith(".dll"):
+            continue
+        # A compiler's own file of the same name may sit beside the linker's, which is the largest.
+        symbols = [path for path in (source / "BuildOutput" / "obj").rglob("*.pdb") if path.stem.lower() == stem]
+        if symbols:
+            linked = max(symbols, key=lambda path: path.stat().st_size)
+            target = output / "symbols" / linked.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(linked, target)
+            kept.append(dict(file="symbols/" + linked.name, sha256=digest(linked)))
     for notice in ("LICENSE", "NOTICE.md"):
         shutil.copy2(source / notice, output / notice)
     (output / "provenance.json").write_text(json.dumps(dict(
