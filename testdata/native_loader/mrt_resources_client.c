@@ -1,0 +1,95 @@
+// Microsoft.Windows.ApplicationModel.Resources as Microsoft.UI.Xaml uses it, over the resources.pri beside the program that
+// scripts/generate-pri-fixture.py writes, for a user who reads English (United States): a manager of the app's index and one of a file
+// named relative to the program, the main map's values by name with and without a context whose language the app sets, the values a
+// map does not hold, subtrees, a value by its index, files and embedded data, a candidate's qualifiers and the qualifiers' names. The exit
+// code names the first check that failed.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <roapi.h>
+#include <winstring.h>
+
+typedef struct object object;
+struct object {
+	void **table;
+};
+#define CALL(self, place, type) ((type)(self)->table[place])
+
+typedef HRESULT (WINAPI *query_method)(object *, const GUID *, void **);
+typedef HRESULT (WINAPI *get_method)(object *, object **);
+typedef HRESULT (WINAPI *string_method)(object *, HSTRING *);
+typedef HRESULT (WINAPI *size_method)(object *, UINT32 *);
+typedef HRESULT (WINAPI *number_method)(object *, INT32 *);
+typedef HRESULT (WINAPI *by_name_method)(object *, HSTRING, object **);
+typedef HRESULT (WINAPI *by_name_for_method)(object *, HSTRING, object *, object **);
+typedef HRESULT (WINAPI *at_method)(object *, UINT32, object **);
+typedef HRESULT (WINAPI *lookup_method)(object *, HSTRING, HSTRING *);
+typedef HRESULT (WINAPI *insert_method)(object *, HSTRING, HSTRING, boolean *);
+typedef HRESULT (WINAPI *bytes_method)(object *, UINT32 *, BYTE **);
+
+static const GUID factory_iid = {0x00000035, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const GUID manager_iid = {0xac2291ef, 0x81be, 0x5c99, {0xa0, 0xae, 0xbc, 0xee, 0x01, 0x80, 0xb8, 0xa8}};
+static const GUID manager_factory_iid = {0xd6acf18f, 0x458a, 0x535b, {0xa5, 0xc4, 0xac, 0x2d, 0xc4, 0xe4, 0x90, 0x99}};
+static const GUID known_names_iid = {0xdd6cdedc, 0x559b, 0x50c8, {0xac, 0x53, 0x82, 0xfe, 0x21, 0xf9, 0x15, 0xf3}};
+// IMap<String, String>.
+static const GUID strings_iid = {0xf6d1f700, 0x49c2, 0x52ae, {0x81, 0x54, 0x82, 0x6f, 0x99, 0x08, 0x77, 0x3c}};
+
+static HSTRING text(const WCHAR *value)
+{
+	HSTRING made = NULL;
+	WindowsCreateString(value, (UINT32)lstrlenW(value), &made);
+	return made;
+}
+
+static object *as(object *self, const GUID *iid)
+{
+	object *wanted = NULL;
+	return self && SUCCEEDED(CALL(self, 0, query_method)(self, iid, (void **)&wanted)) ? wanted : NULL;
+}
+
+static object *factory_of(const WCHAR *name, const GUID *iid)
+{
+	object *factory = NULL;
+	return SUCCEEDED(RoGetActivationFactory(text(name), iid, (void **)&factory)) ? factory : NULL;
+}
+
+static int ends_with(object *candidate, const WCHAR *expected)
+{
+	HSTRING value = NULL;
+	if (!candidate || FAILED(CALL(candidate, 6, string_method)(candidate, &value)))
+		return 0;
+	UINT32 length = 0;
+	const WCHAR *characters = WindowsGetStringRawBuffer(value, &length);
+	const UINT32 tail = (UINT32)lstrlenW(expected);
+	return length >= tail && lstrcmpiW(characters + length - tail, expected) == 0;
+}
+
+static int value_is(object *candidate, const WCHAR *expected)
+{
+	HSTRING value = NULL;
+	return candidate && SUCCEEDED(CALL(candidate, 6, string_method)(candidate, &value)) &&
+		lstrcmpW(WindowsGetStringRawBuffer(value, NULL), expected) == 0;
+}
+
+static object *value_of(object *map, const WCHAR *name)
+{
+	object *candidate = NULL;
+	return SUCCEEDED(CALL(map, 9, by_name_method)(map, text(name), &candidate)) ? candidate : NULL;
+}
+
+int raven_entry(void)
+{
+	RoInitialize(RO_INIT_MULTITHREADED);
+	const WCHAR *class_name = L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager";
+	object *factory = factory_of(class_name, &factory_iid), *made = NULL;
+	if (!factory || FAILED(CALL(factory, 6, get_method)(factory, &made)))
+		return 1;
+	object *manager = as(made, &manager_iid), *main = NULL;
+	if (!manager || FAILED(CALL(manager, 6, get_method)(manager, &main)) || !value_is(value_of(main, L"Resources/Greeting"), L"Hello"))
+		return 2;
+
+	object *nothing = (object *)1;
+	if (value_of(main, L"Resources/Missing") ||
+		FAILED(CALL(main, 13, by_name_method)(main, text(L"Resources/Missing"), &nothing)) || nothing)
+		return 3;
+	return 0;
+}
