@@ -277,3 +277,25 @@ static const struct kind mrt_manager_class_kind = {"ResourceManager", L"Microsof
 	mrt_manager_class_iids, NULL};
 struct object mrt_manager_class = {{mrt_manager_class_table.slots, mrt_manager_factory_table.slots}, &mrt_manager_class_kind, 1};
 
+/* ---- the qualifiers' names ---- */
+
+#define KNOWN_NAME(name) \
+	static HRESULT WINAPI known_##name(void *iface, HSTRING *out) { return out ? winrt_string(L## #name, out) : E_POINTER; }
+KNOWN_NAME(Contrast)
+KNOWN_NAME(Custom)
+KNOWN_NAME(DeviceFamily)
+KNOWN_NAME(HomeRegion)
+KNOWN_NAME(Language)
+KNOWN_NAME(LayoutDirection)
+KNOWN_NAME(Scale)
+KNOWN_NAME(TargetSize)
+KNOWN_NAME(Theme)
+
+TABLE(mrt_known_class_table, 0, FACTORY);
+TABLE(mrt_known_statics_table, 1, INSPECTABLE, (const void *)known_Contrast, (const void *)known_Custom, (const void *)known_DeviceFamily,
+	(const void *)known_HomeRegion, (const void *)known_Language, (const void *)known_LayoutDirection, (const void *)known_Scale,
+	(const void *)known_TargetSize, (const void *)known_Theme);
+static const struct face_iid mrt_known_class_iids[] = {{&iid_factory, 0}, {&iid_mrt_known_names, 1}, {NULL, 0}};
+static const struct kind mrt_known_class_kind = {"KnownResourceQualifierName",
+	L"Microsoft.Windows.ApplicationModel.Resources.KnownResourceQualifierName", mrt_known_class_iids, NULL};
+struct object mrt_known_names_class = {{mrt_known_class_table.slots, mrt_known_statics_table.slots}, &mrt_known_class_kind, 1};

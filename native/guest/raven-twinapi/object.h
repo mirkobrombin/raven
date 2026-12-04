@@ -279,6 +279,8 @@ void resource_index_release(struct resource_index *index);
 extern struct object resource_loader_class;
 /* Windows.ApplicationModel.Resources.Core: ResourceManager and ResourceContext, from core.c. */
 extern struct object resource_manager_class, resource_context_class;
+/* Microsoft.Windows.ApplicationModel.Resources: ResourceManager and KnownResourceQualifierName, from mrt.c. */
+extern struct object mrt_manager_class, mrt_known_names_class;
 /* Windows.UI.Internal.Input.InputSite, from input_site.c. */
 extern struct object input_site_class, activation_configuration_class;
 /* Values read from and written to streams, from data.c. */

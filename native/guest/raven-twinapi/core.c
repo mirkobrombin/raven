@@ -1352,3 +1352,5 @@ static const struct kind context_class_kind = {"ResourceContext", L"Windows.Appl
 	context_class_iids, NULL};
 struct object resource_context_class = {{context_class_table.slots, context_statics_table.slots, context_statics2_table.slots,
 	context_statics3_table.slots, context_statics4_table.slots}, &context_class_kind, 1};
+
+#include "mrt.c"
