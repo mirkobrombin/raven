@@ -304,6 +304,15 @@ class Writer:
             self.structures[name] = (f"s_{len(self.structures)}", fields)
         return self.structures[name][0]
 
+    def layout(self, ctype):
+        """A C type with each structure written out as the shapes of its fields, so twins compare equal when their layouts are."""
+        bare = ctype.rstrip(" *")
+        if not bare.startswith("struct "):
+            return ctype
+        fields = next(fields for tag, fields in self.structures.values() if tag == bare[len("struct "):])
+        inner = ",".join(self.layout(line.strip().rsplit(" ", 1)[0]) for line in fields)
+        return "{" + inner + "}" + ctype[len(bare):]
+
     def value(self, ty):
         """The C type an argument of this type is passed as."""
         if ty.kind == "primitive":
@@ -341,6 +350,9 @@ class Writer:
         presented = self.arguments(method)
         parameters = "".join(f", {ctype} a{index}" for index, (ctype, _, _) in enumerate(presented))
         head = f"static HRESULT STDMETHODCALLTYPE {name}(struct face *self{parameters})"
+        if found and any(ctype != other and self.layout(ctype) != self.layout(other)
+                         for (ctype, how, _), (other, _, _) in zip(presented, self.arguments(found[2])) if how == "pass"):
+            found = None
         if not found or any(how == "array" for _, how, _ in presented):
             label = f"{face.presented}.{method.name}"
             return [head, "{", f'\treturn face_missing(self, "{label}");', "}", ""]
@@ -358,7 +370,7 @@ class Writer:
                 passed.append(f"&c{index}")
                 after.append((index, ty))
             elif ctype != other_ctype and ctype.startswith("struct ") and not ctype.endswith("*"):
-                # Twin structures have the same fields, which the plan checked; only their C types differ.
+                # Twin structures have the same layout, checked above; only their C types differ.
                 passed.append(f"*({other_ctype} *)&a{index}")
             elif ctype != other_ctype:
                 passed.append(f"({other_ctype})a{index}")
