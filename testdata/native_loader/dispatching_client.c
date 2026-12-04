@@ -1,7 +1,8 @@
 // Microsoft.UI.Dispatching as Microsoft.UI.Xaml reaches it, through CoreMessagingXP.dll's DllGetActivationFactory: a queue for the
 // calling thread, the Windows.System queue the thread then also has, RunEventLoop ended by EnqueueEventLoopExit and held by a
-// DispatcherExitDeferral, a timer, ShutdownQueue raising its four events in order, and a weak reference to the queue, which resolves to
-// it while it lives and to nothing once it has gone. The exit code names the first check that failed.
+// DispatcherExitDeferral, a timer that another thread starts ticking on the queue's thread, ShutdownQueue raising its four events in
+// order, and a weak reference to the queue, which resolves to it while it lives and to nothing once it has gone. The exit code names
+// the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winstring.h>
@@ -113,6 +114,44 @@ static void *completed_table[] = {any_query, one, one, on_completed};
 static object starting_handler = {starting_table}, framework_starting_handler = {framework_starting_table};
 static object framework_completed_handler = {framework_completed_table}, completed_handler = {completed_table};
 
+/* The timer's tick: where it ran, then the end of the loop that waits for it. */
+static DWORD tick_thread;
+static int ticks, gave_up;
+
+static HRESULT WINAPI on_tick(object *self, object *sender, object *args)
+{
+	ticks++;
+	tick_thread = GetCurrentThreadId();
+	METHOD(queue3, 6, plain_method)(queue3);
+	return S_OK;
+}
+
+static void *tick_table[] = {any_query, one, one, on_tick};
+static object tick_handler = {tick_table};
+
+/* Ends the loop when the tick never comes. */
+static HRESULT WINAPI give_up(object *self)
+{
+	if (!ticks) {
+		gave_up = 1;
+		METHOD(queue3, 6, plain_method)(queue3);
+	}
+	return S_OK;
+}
+
+static void *give_up_table[] = {any_query, one, one, give_up};
+static object give_up_object = {give_up_table};
+
+/* Another thread starts the timer, as microsoft-ui-xaml's render thread does to have the UI thread ticked. */
+static DWORD WINAPI start_elsewhere(void *timer)
+{
+	boolean posted = FALSE;
+	METHOD(timer, 11, plain_method)(timer);
+	Sleep(3000);
+	METHOD(queue, 7, enqueue_method)(queue, &give_up_object, &posted);
+	return 0;
+}
+
 static object *factory(get_factory get, const WCHAR *name, const GUID *iid)
 {
 	object *made = NULL, *wanted = NULL;
@@ -167,6 +206,19 @@ int raven_entry(void)
 	object *timer = NULL;
 	if (FAILED(METHOD(queue, 6, make_method)(queue, &timer)) || !timer || !named(timer, L"Microsoft.UI.Dispatching.DispatcherQueueTimer"))
 		return 10;
+	// Started from another thread, the timer ticks on the queue's thread.
+	INT64 tick_token = 0;
+	if (FAILED(METHOD(timer, 10, HRESULT (WINAPI *)(object *, boolean))(timer, FALSE)) ||
+		FAILED(METHOD(timer, 7, HRESULT (WINAPI *)(object *, INT64))(timer, 0)) ||
+		FAILED(METHOD(timer, 13, event_method)(timer, &tick_handler, &tick_token)))
+		return 17;
+	HANDLE starter = CreateThread(NULL, 0, start_elsewhere, timer, 0, NULL);
+	if (!starter || FAILED(METHOD(queue3, 8, plain_method)(queue3)))
+		return 18;
+	WaitForSingleObject(starter, INFINITE);
+	CloseHandle(starter);
+	if (gave_up || ticks != 1 || tick_thread != GetCurrentThreadId())
+		return 19;
 
 	// ShutdownQueue raises ShutdownStarting, FrameworkShutdownStarting, FrameworkShutdownCompleted and ShutdownCompleted in that order.
 	INT64 token = 0;
