@@ -6914,6 +6914,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${bcp47langs_source} VERBATIM)
                 add_custom_target(bcp47langs_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/bcp47langs.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47langs.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/bcp47langs.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/bcp47langs.dll)
+                # Microsoft.Internal.FrameworkUdk.dll and Microsoft.UI.Windowing.Core.dll, the system services Microsoft.UI.Xaml imports by name.
+                set(frameworkudk_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/frameworkudk.c ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/frameworkudk.def)
+                set(windowing_core_source ${PROJECT_SOURCE_DIR}/native/guest/raven-frameworkudk/windowing_core.c)
+                set(frameworkudk_outputs ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.Internal.FrameworkUdk.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.Internal.FrameworkUdk.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.UI.Windowing.Core.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.UI.Windowing.Core.dll)
+                add_custom_command(OUTPUT ${frameworkudk_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.Internal.FrameworkUdk.dll
+                        ${frameworkudk_sources} -luser32 -lkernel32
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.Internal.FrameworkUdk.dll
+                        ${frameworkudk_sources} -luser32 -lkernel32
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/Microsoft.UI.Windowing.Core.dll
+                        ${windowing_core_source} -lkernel32
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Microsoft.UI.Windowing.Core.dll
+                        ${windowing_core_source} -lkernel32
+                    DEPENDS ${frameworkudk_sources} ${windowing_core_source} VERBATIM)
+                add_custom_target(frameworkudk_component ALL DEPENDS ${frameworkudk_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${frameworkudk_outputs})
                 # ninput.dll, the interaction contexts that turn pointer frames into taps and manipulations, for each width.
                 set(ninput_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ninput/ninput.c)
                 # The calls ninput.dll exports only by number.

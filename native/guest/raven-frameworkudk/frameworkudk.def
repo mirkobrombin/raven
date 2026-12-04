@@ -1,0 +1,2 @@
+EXPORTS
+	Mui_GetFontFallbackLanguageList = bcp47langs.GetFontFallbackLanguageList
