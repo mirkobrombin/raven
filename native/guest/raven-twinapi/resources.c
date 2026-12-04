@@ -146,12 +146,11 @@ HRESULT resource_index_open_named(HSTRING name, struct resource_index **out)
 	return resource_index_open(path, out);
 }
 
-/* A string of the index by its full name in a map, for the user's languages and the display the program runs on. */
-static HRESULT index_string(const WCHAR *map, const WCHAR *name, HSTRING *out)
+/* A string of an index, the app's for none, by its full name in a map, for the user's languages and the display the program runs on. */
+static HRESULT index_string(struct resource_index *index, const WCHAR *map, const WCHAR *name, HSTRING *out)
 {
 	struct pri_context context;
-	struct resource_index *index;
-	HRESULT result = app_resource_index(&index);
+	HRESULT result = index ? S_OK : app_resource_index(&index);
 	if (SUCCEEDED(result))
 		result = pri_context_default(&context);
 	if (SUCCEEDED(result))
@@ -161,6 +160,7 @@ static HRESULT index_string(const WCHAR *map, const WCHAR *name, HSTRING *out)
 
 struct loader {
 	struct object base;
+	struct resource_index *index;
 	WCHAR scope[NAME_CAPACITY];
 };
 
@@ -194,7 +194,7 @@ static HRESULT WINAPI loader_string(void *iface, HSTRING resource, HSTRING *out)
 		memcpy(name + used + 1, text, length * sizeof(WCHAR));
 		name[used + 1 + length] = 0;
 	}
-	const HRESULT result = index_string(NULL, name, out);
+	const HRESULT result = index_string(loader_of(iface)->index, NULL, name, out);
 	return result == NOT_NAMED ? S_OK : result;
 }
 
@@ -211,7 +211,7 @@ static int hex_digit(WCHAR character)
 
 /* The resource an ms-resource URI names: the map is its host, and its path, escapes undone, is from the root of the map when it starts
  * with a slash and under Resources when it does not. */
-static HRESULT uri_string(uri_type *uri, HSTRING *out)
+static HRESULT uri_string(struct resource_index *index, uri_type *uri, HSTRING *out)
 {
 	if (!out)
 		return E_POINTER;
@@ -253,7 +253,7 @@ static HRESULT uri_string(uri_type *uri, HSTRING *out)
 			result = E_INVALIDARG;
 		if (SUCCEEDED(result)) {
 			name[used + made] = 0;
-			result = index_string(WindowsGetStringRawBuffer(host, NULL), name, out);
+			result = index_string(index, WindowsGetStringRawBuffer(host, NULL), name, out);
 		}
 	}
 	WindowsDeleteString(scheme);
@@ -262,25 +262,22 @@ static HRESULT uri_string(uri_type *uri, HSTRING *out)
 	return result;
 }
 
-static HRESULT WINAPI loader_uri_string(void *iface, uri_type *uri, HSTRING *out) { return uri_string(uri, out); }
+static HRESULT WINAPI loader_uri_string(void *iface, uri_type *uri, HSTRING *out) { return uri_string(loader_of(iface)->index, uri, out); }
 
 TABLE(loader_table, 0, INSPECTABLE, (const void *)loader_string);
 TABLE(loader2_table, 1, INSPECTABLE, (const void *)loader_uri_string);
 static const struct face_iid loader_iids[] = {{&iid_loader, 0}, {&iid_loader2, 1}, {NULL, 0}};
-/* A loader holds nothing beyond itself: the index stays open for the process. */
-static void destroy_loader(struct object *base) {}
+static void destroy_loader(struct object *base) { resource_index_release(((struct loader *)base)->index); }
 static const struct kind loader_kind = {"ResourceLoader", L"Windows.ApplicationModel.Resources.ResourceLoader", loader_iids, destroy_loader};
 
-/* A loader for a subtree of the primary map, Resources for none. */
-static HRESULT make_loader(HSTRING name, void **out)
+/* A loader of a kind for a subtree of the primary map of an index, Resources for none. It takes over the caller's reference to the index
+ * given, and uses the app's index, kept for the process, for none. */
+static HRESULT make_loader_of(struct resource_index *index, HSTRING name, const struct kind *kind, const void *const *const *tables,
+	size_t count, void **out)
 {
-	if (!out)
-		return E_POINTER;
 	*out = NULL;
 	UINT32 length = 0;
 	const WCHAR *text = name ? WindowsGetStringRawBuffer(name, &length) : NULL;
-	if (name && !length)
-		return E_INVALIDARG;
 	if (!text) {
 		text = L"Resources";
 		length = (UINT32)lstrlenW(text);
@@ -289,25 +286,37 @@ static HRESULT make_loader(HSTRING name, void **out)
 		++text, --length;
 	while (length && text[length - 1] == L'/')
 		--length;
-	if (!length || length >= NAME_CAPACITY)
-		return E_INVALIDARG;
-	struct resource_index *index;
-	const HRESULT result = app_resource_index(&index);
-	if (FAILED(result))
-		return result;
-	static const void *const *const tables[] = {loader_table.slots, loader2_table.slots};
-	struct loader *self = make(sizeof *self, &loader_kind, tables, ARRAYSIZE(tables));
-	if (!self)
-		return E_OUTOFMEMORY;
+	HRESULT result = !length || length >= NAME_CAPACITY ? E_INVALIDARG : S_OK;
+	if (SUCCEEDED(result) && !index && SUCCEEDED(result = app_resource_index(&index)))
+		resource_index_reference(index);
+	struct loader *self = SUCCEEDED(result) ? make(sizeof *self, kind, tables, count) : NULL;
+	if (!self) {
+		if (index)
+			resource_index_release(index);
+		return FAILED(result) ? result : E_OUTOFMEMORY;
+	}
+	self->index = index;
 	memcpy(self->scope, text, length * sizeof(WCHAR));
 	self->scope[length] = 0;
 	*out = face_of(&self->base, 0);
 	return S_OK;
 }
 
+static HRESULT make_loader(HSTRING name, void **out)
+{
+	static const void *const *const tables[] = {loader_table.slots, loader2_table.slots};
+	if (!out)
+		return E_POINTER;
+	if (name && !WindowsGetStringLen(name)) {
+		*out = NULL;
+		return E_INVALIDARG;
+	}
+	return make_loader_of(NULL, name, &loader_kind, tables, ARRAYSIZE(tables), out);
+}
+
 static HRESULT WINAPI loader_activate(void *iface, IInspectable **out) { return make_loader(NULL, (void **)out); }
 static HRESULT WINAPI loader_by_name(void *iface, HSTRING name, void **out) { return name ? make_loader(name, out) : E_INVALIDARG; }
-static HRESULT WINAPI loader_reference(void *iface, uri_type *uri, HSTRING *out) { return uri_string(uri, out); }
+static HRESULT WINAPI loader_reference(void *iface, uri_type *uri, HSTRING *out) { return uri_string(NULL, uri, out); }
 static HRESULT WINAPI loader_for_view(void *iface, void **out) { return make_loader(NULL, out); }
 static HRESULT WINAPI loader_for_view_named(void *iface, HSTRING name, void **out) { return name ? make_loader(name, out) : E_INVALIDARG; }
 static HRESULT WINAPI loader_for_context(void *iface, IInspectable *context, void **out) { return make_loader(NULL, out); }
@@ -341,3 +350,4 @@ static const struct face_iid loader_class_iids[] = {{&iid_factory, 0}, {&iid_loa
 static const struct kind loader_class_kind = {"ResourceLoader", L"Windows.ApplicationModel.Resources.ResourceLoader", loader_class_iids, NULL};
 struct object resource_loader_class = {{loader_class_table.slots, loader_factory_table.slots, loader_statics_table.slots,
 	loader_statics2_table.slots, loader_statics3_table.slots, loader_statics4_table.slots}, &loader_class_kind, 1};
+
