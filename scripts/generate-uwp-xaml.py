@@ -157,3 +157,59 @@ def mapped(name):
     return to_microsoft(name) != name
 
 
+class Plan:
+    """The faces the library needs: for each interface one side presents, which methods of the other side's interfaces serve it."""
+
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.faces = {}
+        self.generics = {}
+        self.unmatched = {}
+
+    def methods(self, ty):
+        """An interface's or delegate's methods, with a generic instance's arguments in place of its parameters."""
+        definition = self.catalog.types[ty.name]
+        if ty.kind != "generic":
+            return definition.methods if self.catalog.kind(ty.name) == "interface" else [m for m in definition.methods if m.name == "Invoke"]
+        bindings = dict(zip(definition.generics, ty.arguments))
+        methods = definition.methods if definition.is_interface else [m for m in definition.methods if m.name == "Invoke"]
+        return [winmd.Method(m.name, m.flags, substitute(m.returns, bindings), [(n, substitute(k, bindings)) for n, k in m.parameters],
+                             m.semantics) for m in methods]
+
+    def crosses(self, ty):
+        """Whether an object of this type is one side's and needs the other's interface: an interface, class or delegate of the
+        swapped namespaces, or a generic instance with one among its arguments."""
+        if ty.kind == "generic":
+            return any(self.crosses(argument) or (argument.kind == "named" and mapped(argument.name)) for argument in ty.arguments)
+        if ty.kind == "named" and ty.name in self.catalog.types and mapped(ty.name):
+            return self.catalog.kind(ty.name) in ("interface", "class", "delegate")
+        return False
+
+    def note_generic(self, ty):
+        bare = winmd.Type(ty.kind, ty.name, ty.arguments)
+        if bare.kind == "generic" and self.crosses(bare) and str(bare) not in self.generics:
+            self.generics[str(bare)] = bare
+            for method in self.methods(bare):
+                for used in [method.returns] + [k for _, k in method.parameters]:
+                    self.note_generic(used.element if used.kind == "array" else used)
+
+
+def version_less(name):
+    """An interface's name without its version: WinUI 3 merged IUIElement2 to IUIElement10 into IUIElement."""
+    return re.sub(r"\d+$", "", name)
+
+
+class Face:
+    """One interface presented over others: for each of its methods, the target interface and the slot that serves it, or None."""
+
+    def __init__(self, presented, iid, delegate):
+        self.presented, self.iid, self.delegate = presented, iid, delegate
+        self.targets = []
+        self.methods = []
+
+
+def shape(method, swap):
+    convert = swapped if swap else (lambda ty: ty)
+    return (method.name, str(convert(method.returns)), tuple(str(convert(kind)) for _, kind in method.parameters))
+
+
