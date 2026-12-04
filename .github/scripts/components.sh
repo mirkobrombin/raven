@@ -36,6 +36,9 @@ case "${1:-}" in
 -DRAVEN_SKIA_LIBRARY=${components}/text/cpu-fonts/libskia.a
 -DRAVEN_FONT_DIRECTORY=${components}/text/fonts
 -DRAVEN_TESTDATA_DIR=${components}/testdata
+-DRAVEN_METADATA_DIR=${components}/metadata
+-DRAVEN_XAML_COMPONENT_DIR=${components}/xaml
+-DRAVEN_XAML32_COMPONENT_DIR=${components}/xaml32
 EOF
         ;;
     *)

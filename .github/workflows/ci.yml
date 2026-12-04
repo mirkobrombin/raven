@@ -282,6 +282,10 @@ jobs:
             arguments: --output
             recipe: scripts/provision-fixtures.py
             sources: testdata/**
+          - component: metadata
+            arguments: --output
+            recipe: scripts/provision-metadata.py
+            sources: scripts/metadata_pins.py
     env:
       COMPONENT: ${{ matrix.component }}
       RECIPE: ${{ matrix.recipe }}
@@ -401,11 +405,11 @@ jobs:
           tar -C /c/ci/components -cf - "${COMPONENT}" | zstd -T0 -3 -q -o "/c/ci/archives/${COMPONENT}.tar.zst"
           du -sh "/c/ci/components/${COMPONENT}" "/c/ci/archives/${COMPONENT}.tar.zst"
 
-      # Not a component- artifact yet: nothing built on Linux takes it, and the build job must not wait for this one.
+      # The build takes it: Windows.UI.Xaml.dll is generated from the metadata it holds and ships beside its binaries.
       - name: Upload component
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: xaml-${{ matrix.component }}
+          name: component-${{ matrix.component }}
           path: C:\ci\archives\${{ matrix.component }}.tar.zst
           retention-days: 3
           if-no-files-found: error
@@ -556,7 +560,7 @@ jobs:
 
   build:
     name: Build
-    needs: [provision, portable]
+    needs: [provision, portable, xaml]
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     container:
