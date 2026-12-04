@@ -122,6 +122,7 @@ class TypeDefinition:
     fields: list = field(default_factory=list)
     generics: list = field(default_factory=list)
     attributes: list = field(default_factory=list)
+    default_interface: str = ""
 
     @property
     def full_name(self):
@@ -320,12 +321,16 @@ class Metadata:
 
     def types(self):
         """Every TypeDef but the module's own, with its members decoded."""
-        interfaces, attributes, generics, semantics = {}, {}, {}, {}
-        for owner, (table, index) in self.rows("InterfaceImpl"):
+        interfaces, attributes, generics, semantics, defaults = {}, {}, {}, {}, {}
+        implemented = list(self.rows("InterfaceImpl"))
+        for owner, (table, index) in implemented:
             interfaces.setdefault(owner, []).append(self.type_name(table, index))
         for (table, index), (kind, constructor), value in self.rows("CustomAttribute"):
             if table == "TypeDef":
                 attributes.setdefault(index, []).append((self._attribute_name(kind, constructor), self.blob(value)))
+            elif table == "InterfaceImpl" and self._attribute_name(kind, constructor) == "Windows.Foundation.Metadata.DefaultAttribute":
+                owner, (implemented_table, implemented_index) = implemented[index - 1]
+                defaults[owner] = self.type_name(implemented_table, implemented_index)
         for _, _, (table, index), name in self.rows("GenericParam"):
             if table == "TypeDef":
                 generics.setdefault(index, []).append(self.string(name))
@@ -337,6 +342,7 @@ class Metadata:
             definition.interfaces = interfaces.get(index, [])
             definition.generics = generics.get(index, [])
             definition.attributes = attributes.get(index, [])
+            definition.default_interface = defaults.get(index, "")
             for attribute, value in definition.attributes:
                 if attribute == "Windows.Foundation.Metadata.GuidAttribute" and len(value) >= 18:
                     definition.guid = _guid(value[2:18])
