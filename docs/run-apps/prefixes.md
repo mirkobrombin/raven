@@ -94,3 +94,97 @@ With the [desktop and installer components](/docs/get-started/installation/#desk
 These are the implementations supplied by Raven and its open source components. Their names do not imply that every option of the Windows programs is implemented. A minimal build may omit them; check the component setup if an executable is missing.
 
 ### Open the settings panel
+
+```sh
+build/native/raven --run-process --execution=native \
+  --desktop=wayland build/native/control.exe
+```
+
+Open a particular page by passing `System`, `Personalization`, `Apps` or `Raven` after `--`:
+
+```sh
+build/native/raven --run-process --execution=native \
+  --desktop=wayland build/native/control.exe -- Apps
+```
+
+The Apps page reads the prefix's installed-program registrations. The Raven page stores tracing and compatibility options in that prefix's registry. Restart an application to pick up changed runtime options; an explicitly set environment variable takes precedence over its registry setting.
+
+### Import registry settings
+
+```sh
+build/native/raven --run-process --execution=native \
+  --stdio=inherit build/native/regedit.exe \
+  -- /s 'Z:\path\to\settings.reg'
+```
+
+Use a Windows path for a guest program's file arguments. In this example, `Z:\path\to\settings.reg` refers to `/path/to/settings.reg` on Linux. Take a snapshot first if you need to undo an import.
+
+### Install an MSI package
+
+```sh
+build/native/raven --run-process --execution=native \
+  --desktop=wayland build/native/msiexec.exe \
+  -- /i 'Z:\path\to\application.msi'
+```
+
+For a COM DLL that needs manual registration:
+
+```sh
+build/native/raven --run-process --execution=native \
+  --stdio=inherit build/native/regsvr32.exe \
+  -- 'C:\Program Files\App\component.dll'
+```
+
+Use the corresponding tool under `build/native/x86/` when registering a 32-bit DLL.
+
+### Install application dependencies
+
+Raven provides the integration for supported Windows features, not Microsoft's redistributable packages. Supply the package an application needs, such as a Visual C++ Redistributable or .NET Framework installer, and run it in the same prefix as the application, using the [normal installer command](/docs/get-started/first-application/#install-it).
+
+For .NET Framework 3.5, the supplied DISM implementation accepts the full `dotnetfx35.exe` package or an extracted source directory:
+
+```sh
+build/native/raven --run-process --execution=native \
+  --stdio=inherit build/native/dism.exe \
+  -- /Online /Get-Features
+
+build/native/raven --run-process --execution=native \
+  --stdio=inherit build/native/dism.exe \
+  -- /Online /Enable-Feature /FeatureName:NetFx3 \
+  '/Source:Z:\path\to\dotnetfx35.exe'
+```
+
+The graphical feature prompt is available through `fondue.exe -- /enable-feature:NetFx3`. It asks you to select a local package when no source is configured. This feature support does not install .NET Framework 4.x automatically or guarantee that every managed application works.
+
+## Snapshots
+
+```sh
+build/native/raven --snapshot-prefix before-update
+build/native/raven --list-snapshots
+```
+
+A snapshot's name is a timestamp followed by your label. Unchanged files are shared with earlier snapshots through hard links, so taking one is quick and cheap.
+
+## Restore
+
+The most recent snapshot:
+
+```sh
+build/native/raven --restore-prefix
+```
+
+A specific one, by the name `--list-snapshots` prints:
+
+```sh
+build/native/raven --restore-prefix SNAPSHOT_NAME
+```
+
+Close the applications using the prefix first. Raven saves the state it replaces as a new snapshot, so a restore can be undone too.
+
+## Automatic snapshots before installers
+
+Raven attempts a snapshot before running a recognised installer and retains up to ten automatic snapshots. Recognition and snapshot creation can fail. A child installer may rely on the outer installer's checkpoint, if one was created. Take a manual snapshot before an installation you need to undo, check that the command succeeds and confirm its name with `--list-snapshots` before proceeding.
+
+## Reproducing a problem
+
+A new, empty prefix is the cleanest way to show a problem to someone else: it rules out anything other programs installed. It is a tool for that moment, not a requirement for everyday use.
