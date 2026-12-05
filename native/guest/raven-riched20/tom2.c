@@ -8,7 +8,6 @@
 #define LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextRange *iface, __VA_ARGS__) { ALIVE(SELF(iface)); return E_NOTIMPL; }
 
 #define tomAllowFinalEOP 8
-#define tomClientCoord 256
 
 static void client_to_screen(re_editor *editor, POINT *point)
 {
