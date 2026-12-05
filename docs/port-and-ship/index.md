@@ -27,4 +27,11 @@ Raven runs the same binaries Windows runs, 64-bit and 32-bit, installed by the s
 2. Run your own installer in it, exactly as a user would, and start the program it installs.
 3. If something fails, `raven --inspect-imports` lists the libraries and functions your program needs; the first missing one is the thing to report.
 
-The pages that follow in this section cover packaging an application with Raven, the installers and redistributables it supports, graphics choices, UWP and WinUI applications, and testing your application on Raven in continuous integration.
+## In this section and nearby
+
+| Page | What it covers |
+| --- | --- |
+| [Packaged apps, UWP and the Windows Runtime](/docs/port-and-ship/packaged-apps/) | MSIX packages, package identity, and the Windows Runtime classes Raven provides |
+| [Installers and runtimes](/docs/run-apps/installers/) | How your installer runs, the runtimes it may install, and the programs tested through their installers |
+| [Graphics](/docs/how-it-works/graphics/) | What your Direct3D, Vulkan or OpenGL calls become |
+| [Command-line reference](/docs/reference/command-line/) | Running your program, inspecting its imports and exports |
