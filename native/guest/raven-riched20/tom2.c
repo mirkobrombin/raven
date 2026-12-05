@@ -5,7 +5,17 @@
 // what a selection answers, then the methods below in their documented order.
 
 #define SELF(object) CONTAINING_RECORD((ITextRange *)(object), text_range, iface)
-#define LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextRange *iface, __VA_ARGS__) { ALIVE(SELF(iface)); return E_NOTIMPL; }
+// A method no caller has needed yet says so once in the debug output, so the one to write next is known.
+static void lacking(const char *name, LONG *told)
+{
+	if (InterlockedExchange(told, 1))
+		return;
+	char line[96];
+	wsprintfA(line, "riched20: %s not implemented\n", name);
+	OutputDebugStringA(line);
+}
+
+#define LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextRange *iface, __VA_ARGS__) { static LONG told; ALIVE(SELF(iface)); lacking(#name, &told); return E_NOTIMPL; }
 
 #define tomAllowFinalEOP 8
 
@@ -270,7 +280,7 @@ const void *tom_range2_table(void)
 
 #define DOC(object) CONTAINING_RECORD((ITextDocument *)(object), rich_ole, document)
 #define DOC_ALIVE(self) do { if (!(self)->editor) return CO_E_RELEASED; } while (0)
-#define DOC_LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextDocument *iface, __VA_ARGS__) { DOC_ALIVE(DOC(iface)); return E_NOTIMPL; }
+#define DOC_LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextDocument *iface, __VA_ARGS__) { static LONG told; DOC_ALIVE(DOC(iface)); lacking(#name, &told); return E_NOTIMPL; }
 #define DOC_GET(get, field) \
 	static HRESULT STDMETHODCALLTYPE get(ITextDocument *iface, LONG *out) \
 	{ DOC_ALIVE(DOC(iface)); if (!out) return E_INVALIDARG; *out = DOC(iface)->field; return S_OK; }
