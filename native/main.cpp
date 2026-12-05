@@ -333,8 +333,25 @@ int main(int argc, char **argv)
 		raven::start_warm_host(argc, argv);
 #endif
 	int first_file=3;
-	auto timeout=std::chrono::milliseconds(5000);
-	bool timeout_given=false;
+	// "none" is a program that runs for as long as it is used, as a plugin a host keeps loaded: the run has no limit of its own.
+	const auto limit=[](std::string_view value) -> std::optional<std::chrono::milliseconds> {
+		if (value=="none") return unlimited_run;
+		uint64_t milliseconds=0;
+		const auto parsed=std::from_chars(value.data(),value.data()+value.size(),milliseconds);
+		if (parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size() || milliseconds<1 || milliseconds>86400000) return std::nullopt;
+		return std::chrono::milliseconds(milliseconds);
+	};
+	// A program runs until it ends, as on Windows. --timeout-ms gives one run a limit, and RAVEN_TIMEOUT_MS every run that names none,
+	// as the test suite does.
+	auto timeout=unlimited_run;
+	if (const char *value=std::getenv("RAVEN_TIMEOUT_MS")) {
+		const auto given=limit(value);
+		if (!given) {
+			std::cerr << "raven: RAVEN_TIMEOUT_MS must be 1..86400000 milliseconds or none\n";
+			return 2;
+		}
+		timeout=*given;
+	}
 	bool wayland=false,x11=false;
 	bool inherited_stdio=false;
 	// A program started by another one carries the command line and the directory its parent chose.
@@ -345,17 +362,12 @@ int main(int argc, char **argv)
 	for (bool more=run_process;more && argc>first_file;) {
 		const std::string_view option=argv[first_file];
 		if (option.starts_with("--timeout-ms=")) {
-			const std::string_view value=option.substr(13);
-			uint64_t milliseconds=0;
-			const auto parsed=std::from_chars(value.data(),value.data()+value.size(),milliseconds);
-			// "none" is a program that runs for as long as it is used, as a plugin a host keeps loaded: the run has no limit of its own.
-			if (value=="none") milliseconds=uint64_t(unlimited_run.count());
-			else if (parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size() || milliseconds<1 || milliseconds>86400000) {
+			const auto given=limit(option.substr(13));
+			if (!given) {
 				std::cerr << "raven: native timeout must be 1..86400000 milliseconds or none\n";
 				return 2;
 			}
-			timeout=std::chrono::milliseconds(milliseconds);
-			timeout_given=true;
+			timeout=*given;
 		}
 		else if (option=="--desktop=wayland") { wayland=true; x11=false; }
 		else if (option=="--desktop=x11") { x11=true; wayland=false; }
@@ -1059,14 +1071,9 @@ int main(int argc, char **argv)
 									later_folders.push_back(resolved->host);
 						}
 						// A console program started from a terminal has the terminal for its console, as Windows gives a console program the
-						// console it was started from, and runs for as long as it is used.
-						if (!inherited_stdio && handle_channel_fd<0 && entry->image.subsystem==3 && (::isatty(0) || ::isatty(1))) {
+						// console it was started from.
+						if (!inherited_stdio && handle_channel_fd<0 && entry->image.subsystem==3 && (::isatty(0) || ::isatty(1)))
 							inherited_stdio=true;
-							if (!timeout_given) {
-								timeout=std::chrono::milliseconds(86400000);
-								pass_options();
-							}
-						}
 						if (inherited_stdio) launch->standard_fds={0,1,guest_error_fd};
 					}
 					if (!entry->image.is_64)

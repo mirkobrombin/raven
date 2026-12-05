@@ -9843,3 +9843,10 @@ foreach(component IN LISTS runtime_components)
     string(APPEND runtime_component_lines "${component}\n")
 endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/runtime-components.txt CONTENT "${runtime_component_lines}")
+
+# A run has no time limit of its own; the suite's runs end after five seconds unless a test gives its own limit (see RAVEN_TIMEOUT_MS
+# in main.cpp), and the scripts a test starts pass the same limit to theirs.
+get_property(raven_tests DIRECTORY PROPERTY TESTS)
+if(raven_tests)
+    set_property(TEST ${raven_tests} APPEND PROPERTY ENVIRONMENT RAVEN_TIMEOUT_MS=5000)
+endif()
