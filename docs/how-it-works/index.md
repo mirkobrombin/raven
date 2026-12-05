@@ -17,6 +17,7 @@ Raven is not an emulator and not a virtual machine. A Windows program's machine 
 | [Windows, input and drawing](/docs/how-it-works/desktop/) | The window manager inside Raven, frames, GDI, visual styles, input, and windows shared between processes |
 | [Graphics](/docs/how-it-works/graphics/) | DXVK and vkd3d-proton, the Vulkan bridge, presentation, OpenGL, Direct2D and the HLSL compiler |
 | [Files and the registry](/docs/how-it-works/files-and-registry/) | Drives, case, layers on the file system, pipes, and one registry shared by every process |
+| [Audio](/docs/how-it-works/audio/) | One stream engine on your sound server, and WinMM, DirectSound, WASAPI and XAudio2 on top of it |
 
 ## The parts
 

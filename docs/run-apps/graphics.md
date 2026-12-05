@@ -1,6 +1,6 @@
 ---
 title: "Graphics and desktop"
-order: 2
+order: 3
 description: "Windows through Wayland, Direct3D through Vulkan."
 ---
 Raven draws application windows on your Wayland desktop and runs Direct3D on Vulkan: DXVK for Direct3D 8 to 11, vkd3d-proton for Direct3D 12.
