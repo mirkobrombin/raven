@@ -77,3 +77,70 @@ Each of these adds lines to the program's error output. `RAVEN_TRACE_FILE=path` 
 | `RAVEN_TRACE_X86_THREADS` | Prefixes each 32-bit call with its thread. |
 | `RAVEN_TRACE_DEBUG` | The messages a program sends to a debugger with `OutputDebugString`. Raven plays the debugger. |
 | `RAVEN_LIST_SERVED` | A file name: writes every system function the runtime answers, one `LIBRARY!NAME` per line, and ends the run. The [API reference](/docs/reference/api/) is made from it. |
+
+### Faults and exceptions
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_TRACE_EXCEPTIONS` | Every exception as it is raised, before any handler sees it, with the code addresses on its stack; also who ends a process with a failure. |
+| `RAVEN_TRACE_FAULT` | Each processor fault as it is handed to the program, with the module it happened in. |
+| `RAVEN_TRACE_SEH` | How structured exception handling walks the stack and which handler it calls. |
+| `RAVEN_TRACE_STACK` | The stack of a breakpoint that is no function of a library. |
+| `RAVEN_BACKTRACE` | The registers and stack of an exception nothing handles, and where in the runtime a fault of the runtime itself happened. |
+
+### Threads and waits
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_TRACE_WAITS` | Whether waits use `/dev/ntsync`, and what each wait for several objects is given. |
+| `RAVEN_TRACE_TIMEOUTS` | Waits that end by their time-out, from that many milliseconds on. |
+| `RAVEN_TRACE_SHARED` | Each set and take of an event shared with another process. |
+| `RAVEN_TRACE_GUEST_EVENTS` | How many event sets and resets the program made itself. |
+| `RAVEN_DUMP_THREADS_ON` | A file name: whenever it is touched, every process lists its threads, their state and the wait each is in. |
+
+### Files, memory and objects
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_TRACE_PATHS` | How many times folders were checked while paths were resolved. |
+| `RAVEN_TRACE_IO` | Each file read. |
+| `RAVEN_TRACE_MEMORY` | Every virtual memory request, with its arguments and the status it got. |
+| `RAVEN_TRACE_HANDLES` | Each handle as it is made, and the call that made it. |
+| `RAVEN_TRACE_NAMED` | Each named object a process opens or creates, and the file that holds it. |
+| `RAVEN_TRACE_CONFINE` | That the Landlock confinement took effect, and how many threads were already running outside it. |
+
+### Windows, input and graphics
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_TRACE_MSG` | Window messages, and what each retrieval of the queue returns. |
+| `RAVEN_TRACE_PAINT` | Painting and invalidation. |
+| `RAVEN_TRACE_ACTIVATION` | The active window, and what `GetForegroundWindow` answers. |
+| `RAVEN_TRACE_KEYS` | Keyboard input as it arrives from the desktop. |
+| `RAVEN_TRACE_TIME` | Pointer events stamped as the desktop hands them over. |
+| `RAVEN_TRACE_CURSOR`, `RAVEN_TRACE_NC`, `RAVEN_TRACE_TIMERS` | Cursors, window frames and timers. |
+| `RAVEN_DUMP_WINDOWS` | Lists the windows once, after nine seconds or the number of seconds given. |
+| `RAVEN_DUMP_WINDOWS_ON` | A file name: whenever it is touched, every process lists its windows. |
+| `RAVEN_TRACE_PRESENT` | Why a swap chain was refused. |
+| `RAVEN_TRACE_FPS` | Frames presented per second. |
+| `RAVEN_TRACE_DWRITE` | Fonts DirectWrite looks for and finds. |
+| `RAVEN_DUMP_HLSL` | A folder: shaders that fail to compile are written there with their macros. |
+| `RAVEN_TRACE_X11` | The X11 desktop's requests and events. |
+
+### Network and security
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_TRACE_SOCKETS` | Socket calls. |
+| `RAVEN_TRACE_WININET` | WinINet requests. |
+| `RAVEN_TRACE_SCHANNEL` | TLS handshakes. |
+| `RAVEN_TRACE_BCRYPT` | Cryptography calls. |
+| `RAVEN_TRACE_AUTHENTICODE` | What a code signature check found, and the time the signature was judged at. |
+
+### Performance
+
+| Variable | What it reports |
+| --- | --- |
+| `RAVEN_CYCLES` | Every that many seconds, what calls cost in processor cycles: crossing to the runtime, waiting for it, being served and going back. |
+| `RAVEN_PROFILE` | `1`: at the end, how many times each function was called and how long the runtime spent on it, and how long the program ran between calls. A number above 1 prints the same every that many seconds. `RAVEN_PROFILE_ROWS` sets how many rows. |
+| `RAVEN_SAMPLE_GUEST` | Every five seconds, where the program spent its running time, by module and 256-byte block. A program name in place of `1` samples only that program. |
