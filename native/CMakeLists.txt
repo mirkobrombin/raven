@@ -9845,8 +9845,16 @@ endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/runtime-components.txt CONTENT "${runtime_component_lines}")
 
 # A run has no time limit of its own; the suite's runs end after five seconds unless a test gives its own limit (see RAVEN_TIMEOUT_MS
-# in main.cpp), and the scripts a test starts pass the same limit to theirs.
+# in main.cpp), and the scripts a test starts pass the same limit to theirs. A Vulkan test runs on lavapipe where there is no GPU,
+# whose instance can take seconds to come up on a loaded machine: its run gets the test's own budget, less the time to report.
 get_property(raven_tests DIRECTORY PROPERTY TESTS)
-if(raven_tests)
-    set_property(TEST ${raven_tests} APPEND PROPERTY ENVIRONMENT RAVEN_TIMEOUT_MS=5000)
-endif()
+foreach(raven_test IN LISTS raven_tests)
+    set(raven_test_limit 5000)
+    if(raven_test MATCHES "^native_vulkan_")
+        get_test_property(${raven_test} TIMEOUT raven_test_budget)
+        if(raven_test_budget AND raven_test_budget GREATER 10)
+            math(EXPR raven_test_limit "(${raven_test_budget} - 5) * 1000")
+        endif()
+    endif()
+    set_property(TEST ${raven_test} APPEND PROPERTY ENVIRONMENT RAVEN_TIMEOUT_MS=${raven_test_limit})
+endforeach()
