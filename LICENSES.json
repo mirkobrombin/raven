@@ -389,6 +389,7 @@
         "native/guest/raven-hlink/hlink.c",
         "native/guest/raven-hlink/hlink.def",
         "native/guest/raven-riched20/README.md",
+        "native/guest/raven-riched20/d2d.c",
         "native/guest/raven-riched20/doc.c",
         "native/guest/raven-riched20/edit.c",
         "native/guest/raven-riched20/exports.txt",

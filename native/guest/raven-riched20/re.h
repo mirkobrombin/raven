@@ -250,6 +250,8 @@ struct re_canvas
 
 void re_paint(re_editor *editor, HDC dc, const RECT *update);
 void re_paint_canvas(re_editor *editor, re_canvas *canvas, const RECT *update);
+// Draws on an ID2D1RenderTarget, measuring on a DC of its own.
+HRESULT re_paint_d2d(re_editor *editor, void *target, const RECT *update);
 void re_view_rect(re_editor *editor, RECT *out);
 void re_request_resize(re_editor *editor);
 void re_update_caret(re_editor *editor);
