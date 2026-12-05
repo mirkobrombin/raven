@@ -313,3 +313,90 @@ static HRESULT STDMETHODCALLTYPE doc_window(ITextDocument *iface, LONG *out)
 	return S_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE doc_quiet(ITextDocument *iface, LONG value)
+{
+	(void)value;
+	DOC_ALIVE(DOC(iface));
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_quiet_void(ITextDocument *iface)
+{
+	DOC_ALIVE(DOC(iface));
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_beep(ITextDocument *iface)
+{
+	DOC_ALIVE(DOC(iface));
+	MessageBeep(MB_OK);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_get_property(ITextDocument *iface, LONG type, LONG *out)
+{
+	(void)type;
+	DOC_ALIVE(DOC(iface));
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_set_property(ITextDocument *iface, LONG type, LONG value)
+{
+	(void)type; (void)value;
+	DOC_ALIVE(DOC(iface));
+	return E_INVALIDARG;
+}
+
+DOC_GET(doc_get_typography, typography)
+
+static HRESULT STDMETHODCALLTYPE doc_set_typography(ITextDocument *iface, LONG options, LONG mask)
+{
+	DOC_ALIVE(DOC(iface));
+	DOC(iface)->typography = (DOC(iface)->typography & ~mask) | (options & mask);
+	return S_OK;
+}
+
+// The version of the text object model, as Windows 8's rich edit gives it.
+static HRESULT STDMETHODCALLTYPE doc_version(ITextDocument *iface, LONG *out)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0x08000000;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_check_limit(ITextDocument *iface, LONG count, LONG *exceed)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!exceed)
+		return E_INVALIDARG;
+	re_editor *editor = DOC(iface)->editor;
+	LONG over = editor->doc.length - 1 + count - editor->limit;
+	*exceed = over > 0 ? over : 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_client_rect(ITextDocument *iface, LONG type, LONG *left, LONG *top, LONG *right, LONG *bottom)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!left || !top || !right || !bottom)
+		return E_INVALIDARG;
+	re_editor *editor = DOC(iface)->editor;
+	RECT view;
+	re_view_rect(editor, &view);
+	POINT corners[2] = {{view.left, view.top}, {view.right, view.bottom}};
+	if (!(type & tomClientCoord)) {
+		client_to_screen(editor, &corners[0]);
+		client_to_screen(editor, &corners[1]);
+	}
+	*left = corners[0].x;
+	*top = corners[0].y;
+	*right = corners[1].x;
+	*bottom = corners[1].y;
+	return S_OK;
+}
+
