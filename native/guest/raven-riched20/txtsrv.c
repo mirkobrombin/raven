@@ -14,6 +14,9 @@ DEFINE_GUID(IID_ITextSelection, 0x8cc497c1, 0xa1df, 0x11ce, 0x80, 0x98, 0x00, 0x
 DEFINE_GUID(IID_ITextFont, 0x8cc497c3, 0xa1df, 0x11ce, 0x80, 0x98, 0x00, 0xaa, 0x00, 0x47, 0xbe, 0x5d);
 DEFINE_GUID(IID_ITextPara, 0x8cc497c4, 0xa1df, 0x11ce, 0x80, 0x98, 0x00, 0xaa, 0x00, 0x47, 0xbe, 0x5d);
 DEFINE_GUID(IID_ITextHost2, 0x13e670f5, 0x1a5a, 0x11cf, 0xab, 0xeb, 0x00, 0xaa, 0x00, 0xb6, 0x5e, 0xa1);
+DEFINE_GUID(IID_ITextServices2, 0x8d33f741, 0xcf58, 0x11ce, 0xa8, 0x9d, 0x00, 0xaa, 0x00, 0x6c, 0xad, 0xc5);
+DEFINE_GUID(IID_ITextDocument2, 0xc241f5e0, 0x7206, 0x11d8, 0xa2, 0xc7, 0x00, 0xa0, 0xd1, 0xd6, 0xc6, 0xb3);
+DEFINE_GUID(IID_IRicheditWindowlessAccessibility, 0x983e572d, 0x20cd, 0x460b, 0x91, 0x04, 0x83, 0x11, 0x15, 0x92, 0xdd, 0x10);
 
 typedef struct text_services
 {
@@ -50,6 +53,9 @@ typedef struct ITextServicesVtbl
 	HRESULT (RE_THIS *TxGetDropTarget)(void *, IDropTarget **);
 	HRESULT (RE_THIS *OnTxPropertyBitsChange)(void *, DWORD, DWORD);
 	HRESULT (RE_THIS *TxGetCachedSize)(void *, DWORD *, DWORD *);
+	// ITextServices2
+	HRESULT (RE_THIS *TxGetNaturalSize2)(void *, DWORD, HDC, HDC, DVTARGETDEVICE *, DWORD, const SIZEL *, LONG *, LONG *, LONG *);
+	HRESULT (RE_THIS *TxDrawD2D)(void *, void *, LPCRECTL, LPRECT, LONG);
 } ITextServicesVtbl;
 
 static void read_host_settings(text_services *self, DWORD mask)
@@ -109,7 +115,7 @@ static HRESULT query_inner(text_services *self, REFIID iid, void **out)
 	*out = NULL;
 	if (IsEqualIID(iid, &IID_IUnknown))
 		*out = &self->inner;
-	else if (IsEqualIID(iid, &IID_ITextServices))
+	else if (IsEqualIID(iid, &IID_ITextServices) || IsEqualIID(iid, &IID_ITextServices2))
 		*out = &self->services_vtbl;
 	else if (IsEqualIID(iid, &IID_IRichEditOle) || IsEqualIID(iid, &IID_ITextDocument) || IsEqualIID(iid, &IID_ITextDocument2Old_)) {
 		if (!self->editor.ole && FAILED(re_ole_create(&self->editor, self->outer, &self->editor.ole)))
@@ -178,8 +184,16 @@ static HRESULT RE_THIS services_send(void *iface, UINT message, WPARAM wparam, L
 	}
 	if (result)
 		*result = value;
-	if (!handled)
+	if (!handled) {
+		// Messages a windowless host sends that are not known yet, once each, for the debug output.
+		static LONG told[64];
+		if (message >= WM_USER && message < WM_USER + 64 * 32 && !(InterlockedOr(&told[(message - WM_USER) / 32], 1 << (message - WM_USER) % 32) & 1 << (message - WM_USER) % 32)) {
+			char line[64];
+			wsprintfA(line, "riched20: message WM_USER+%u not handled\n", message - WM_USER);
+			OutputDebugStringA(line);
+		}
 		return S_FALSE;
+	}
 	if (message == EM_SETTEXTMODE && FAILED((HRESULT)value))
 		return S_OK;
 	return S_OK;
@@ -380,11 +394,44 @@ static HRESULT RE_THIS services_cached_size(void *iface, DWORD *width, DWORD *he
 	return S_OK;
 }
 
+static HRESULT RE_THIS services_natural_size2(void *iface, DWORD aspect, HDC draw, HDC target, DVTARGETDEVICE *device, DWORD mode, const SIZEL *extent, LONG *width, LONG *height, LONG *ascent)
+{
+	re_editor *editor = &FROM_SERVICES(iface)->editor;
+	HRESULT hr = services_natural_size(iface, aspect, draw, target, device, mode, extent, width, height);
+	if (SUCCEEDED(hr) && ascent)
+		*ascent = editor->layout.count ? editor->layout.lines[0].ascent : 0;
+	return hr;
+}
+
+// Out of place the caller says where the document is; the update rectangle is what needs drawing again.
+static HRESULT RE_THIS services_draw_d2d(void *iface, void *target, LPCRECTL bounds, LPRECT update, LONG view)
+{
+	text_services *self = FROM_SERVICES(iface);
+	if (!target)
+		return E_INVALIDARG;
+	if (view == TXTVIEW_ACTIVE && re_ole_frozen(&self->editor))
+		return E_UNEXPECTED;
+	if (bounds && !self->editor.in_place) {
+		self->editor.client = *(const RECT *)bounds;
+		self->editor.client_valid = TRUE;
+	}
+	if (!self->editor.layout.count)
+		re_layout_update(&self->editor);
+	RECT area;
+	if (update)
+		area = *update;
+	else if (bounds)
+		area = *(const RECT *)bounds;
+	else
+		re_view_rect(&self->editor, &area);
+	return re_paint_d2d(&self->editor, target, &area);
+}
+
 static const ITextServicesVtbl services_vtbl = {
 	services_query, services_add_ref, services_release, services_send, services_draw, services_h_scroll, services_v_scroll,
 	services_set_cursor, services_hit, services_activate, services_deactivate, services_no_op, services_no_op, services_get_text,
 	services_set_text, services_target_x, services_baseline, services_natural_size, services_drop_target, services_bits_change,
-	services_cached_size,
+	services_cached_size, services_natural_size2, services_draw_d2d,
 };
 
 STDAPI CreateTextServices(IUnknown *outer, ITextHost *host, IUnknown **out)
@@ -410,5 +457,21 @@ STDAPI CreateTextServices(IUnknown *outer, ITextHost *host, IUnknown **out)
 	self->editor.limit = 32767;
 	read_host_settings(self, TXTBIT_RICHTEXT | TXTBIT_MULTILINE | TXTBIT_READONLY | TXTBIT_USEPASSWORD | TXTBIT_HIDESELECTION | TXTBIT_WORDWRAP | TXTBIT_MAXLENGTHCHANGE | TXTBIT_CHARFORMATCHANGE | TXTBIT_PARAFORMATCHANGE);
 	*out = &self->inner;
+	return S_OK;
+}
+
+// The host goes away before the services do: nothing calls it afterwards.
+STDAPI ShutdownTextServices(IUnknown *services)
+{
+	ITextServices *found = NULL;
+	if (!services || FAILED(IUnknown_QueryInterface(services, &IID_ITextServices, (void **)&found)))
+		return E_INVALIDARG;
+	re_editor *editor = &FROM_SERVICES(found)->editor;
+	if (editor->callback) {
+		editor->callback->lpVtbl->Release(editor->callback);
+		editor->callback = NULL;
+	}
+	editor->host = NULL;
+	IUnknown_Release((IUnknown *)found);
 	return S_OK;
 }

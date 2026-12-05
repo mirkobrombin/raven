@@ -7,3 +7,7 @@ IID_ITextHost2 @7 DATA
 REExtendedRegisterClass @8
 RichEdit10ANSIWndProc @9
 RichEditANSIWndProc @10
+ShutdownTextServices @11
+IID_ITextServices2 @12 DATA
+IID_ITextDocument2 @13 DATA
+IID_IRicheditWindowlessAccessibility @14 DATA
