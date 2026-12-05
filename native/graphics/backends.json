@@ -12,15 +12,15 @@
                "sha256": "01015a228ec73ec4f27cdc614a840656aa2d09e59fcec1cdb2b624bce9e41565"}
   },
   "vkd3d-proton": {
-    "version": "3.1",
-    "archive": "vkd3d-proton-3.1.tar.zst",
-    "size": 5665978,
-    "url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst",
-    "sha256": "b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b",
-    "archive_root": "vkd3d-proton-3.1",
+    "version": "3.2",
+    "archive": "vkd3d-proton-3.2.tar.zst",
+    "size": 5739576,
+    "url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.2/vkd3d-proton-3.2.tar.zst",
+    "sha256": "48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b",
+    "archive_root": "vkd3d-proton-3.2",
     "architectures": {"pe32": "x86", "pe64": "x64"},
     "dlls": ["d3d12.dll", "d3d12core.dll"],
     "source": {"repository": "https://github.com/HansKristian-Work/vkd3d-proton",
-               "commit": "4522cc1a8b1347f1ab1b0f7b14a23ed9444d95d1"}
+               "commit": "16ff748bd71a8662ac993fdf66f79370357608c4"}
   }
 }
