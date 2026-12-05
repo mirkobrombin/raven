@@ -77,3 +77,76 @@ static HRESULT STDMETHODCALLTYPE get_char2(ITextRange *iface, LONG *out, LONG of
 	return S_OK;
 }
 
+// Without tomAllowFinalEOP a range that reaches the end leaves out the story's final mark.
+static HRESULT STDMETHODCALLTYPE get_text2(ITextRange *iface, LONG flags, BSTR *out)
+{
+	text_range *self = SELF(iface);
+	OUT_ALIVE(self, out);
+	LONG start, end;
+	tom_range_ends(self, &start, &end);
+	const re_doc *doc = &self->owner->editor->doc;
+	if (!(flags & tomAllowFinalEOP) && end >= doc->length && end > start)
+		end = doc->length - 1;
+	*out = start < end ? SysAllocStringLen(doc->text + start, end - start) : SysAllocString(L"");
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT STDMETHODCALLTYPE set_text2(ITextRange *iface, LONG flags, BSTR text)
+{
+	(void)flags;
+	return ITextRange_SetText(iface, text);
+}
+
+static HRESULT STDMETHODCALLTYPE get_property(ITextRange *iface, LONG type, LONG *out)
+{
+	(void)type;
+	OUT_ALIVE(SELF(iface), out);
+	*out = 0;
+	return E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE set_property(ITextRange *iface, LONG type, LONG value)
+{
+	(void)type; (void)value;
+	ALIVE(SELF(iface));
+	return E_INVALIDARG;
+}
+
+LACKING(get_cells, IUnknown **out)
+LACKING(get_column, IUnknown **out)
+LACKING(get_font2, void **out)
+LACKING(set_font2, void *font)
+LACKING(get_formatted2, ITextRange **out)
+LACKING(get_para2, void **out)
+LACKING(set_para2, void *para)
+LACKING(get_row, void **out)
+LACKING(get_start_para, LONG *out)
+LACKING(get_table, IUnknown **out)
+LACKING(get_url, BSTR *out)
+LACKING(set_url, BSTR url)
+LACKING(add_subrange, LONG first, LONG last, LONG activate)
+LACKING(build_up_math, LONG flags)
+LACKING(delete_subrange, LONG first, LONG limit)
+LACKING(find, ITextRange *range, LONG count, LONG flags, LONG *delta)
+LACKING(get_drop_cap, LONG *line, LONG *position)
+LACKING(get_inline_object, LONG *a, LONG *b, LONG *c, LONG *d, LONG *e, LONG *f, LONG *g, LONG *h, LONG *i)
+LACKING(get_rect, LONG type, LONG *left, LONG *top, LONG *right, LONG *bottom, LONG *hit)
+LACKING(insert_table, LONG columns, LONG rows, LONG autofit)
+LACKING(linearize, LONG flags)
+LACKING(set_drop_cap, LONG line, LONG position)
+LACKING(set_inline_object, LONG a, LONG b, LONG c, LONG d, LONG e, LONG f, LONG g, LONG h)
+LACKING(math_function_type, BSTR text, LONG *out)
+LACKING(insert_image, LONG width, LONG height, LONG ascent, LONG type, BSTR text, IStream *stream)
+
+static HRESULT STDMETHODCALLTYPE hex_to_unicode(ITextRange *iface)
+{
+	ALIVE(SELF(iface));
+	return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE unicode_to_hex(ITextRange *iface)
+{
+	ALIVE(SELF(iface));
+	return E_NOTIMPL;
+}
+
