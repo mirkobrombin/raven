@@ -52,19 +52,66 @@ The program raised an exception nothing handled: an access violation (`c0000005`
 
 A crash is usually the result of an earlier answer the program did not expect. `RAVEN_TRACE_API=1` prints every call Raven answers (`RAVEN_TRACE_X86=1` for a 32-bit program), and the last ones before the crash are the lead; `RAVEN_TRACE_EXCEPTIONS=1` prints each exception as it is raised, with the code addresses on its stack. [Environment variables](/docs/reference/environment-variables/#diagnostics) lists the other traces. Report the crash with the lines Raven printed.
 
-## The program closes after a fixed time
-
-A run ends on its own only when a limit was given. Check the command for `--timeout-ms` and the environment for `RAVEN_TIMEOUT_MS`, which gives every run a limit; Raven's test suite sets it to five seconds.
-
 ## No window appears
 
-Check that the command has `--desktop=wayland` and that you run it from your desktop session:
+**On Wayland**, check that the command has `--desktop=wayland` and that you run it from your desktop session:
 
 ```sh
 printf '%s\n' "$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR"
 ```
 
-If both are set, try one of the Direct3D test programs from the build to tell a graphics setup problem from a problem in the application.
+Both must be set. `cannot connect native Wayland presentation` means Raven reached no compositor there. `Wayland compositor lacks required presentation protocols` means your compositor lacks one of the protocols Raven needs: the compositor, shared memory and the XDG shell.
+
+**On X11**, use `--desktop=x11` and check that `DISPLAY` is set. The X11 desktop is experimental.
+
+Some programs show nothing until they finish loading, or start minimised to the tray. If the program is still running (it has not returned to the prompt) wait, and check the tray.
+
+## The program cannot see your files
+
+A program sees only its own folder, the files you name on its command line, and what you choose in its file dialogs; everything else on your Linux system is refused, and the refusal is written to `sandbox.log` in the prefix:
+
+```sh
+tail ~/.local/share/raven/default/sandbox.log
+```
+
+Each line has the time, the program, what it tried and the path. To give a program a folder for good, add it in the control panel or in `sandbox.conf` in the prefix:
+
+```text
+read /home/you/Music
+write /home/you/Documents/Projects
+```
+
+`read` and `write` apply to every program of the prefix; `app-read` and `app-write` to one. Granted paths appear under `Z:` at their Linux spelling. See [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/).
+
+## No sound
+
+Raven plays through your sound server with the PulseAudio protocol. Check that one is running and answers:
+
+```sh
+pactl info
+```
+
+With PipeWire, its PulseAudio service (`pipewire-pulse`) must be running. Without a sound server, programs run silently and keep their timing. `RAVEN_AUDIO=null` does the same on purpose.
+
+## Black window or slow graphics
+
+Direct3D and Vulkan programs need a working Vulkan driver on your system:
+
+```sh
+vulkaninfo --summary
+```
+
+It should list your graphics card. If it lists only `llvmpipe`, Vulkan runs on the processor: programs work, but games are slow. Install your card's Vulkan driver (Mesa's `mesa-vulkan-drivers`, or your vendor's).
+
+With a build from source, Direct3D also needs DXVK and vkd3d-proton configured; see [Graphics](/docs/run-apps/graphics/). The nightly build has them.
+
+## The program runs, but slowly
+
+Raven is fastest on Linux 5.11 or later, where the program's system calls reach Raven directly. On an older kernel, or with `RAVEN_PTRACE=1` set, every call goes through a debugger and programs are much slower. Check your kernel with `uname -r`.
+
+## The program closes after a fixed time
+
+A run ends on its own only when a limit was given. Check the command for `--timeout-ms` and the environment for `RAVEN_TIMEOUT_MS`, which gives every run a limit; Raven's test suite sets it to five seconds.
 
 ## The file is not recognised
 
@@ -76,22 +123,20 @@ build/native/raven --inspect /path/to/program.exe
 
 and download it again from the vendor if it is not a PE file.
 
-## The installer finishes but the program does not start
-
-Start the installed program in the prefix you installed it into: the default one, or the one `RAVEN_PREFIX` named during the installation. `build/native/raven --inspect-imports` shows the libraries and functions it needs; the first missing one Raven reports is the thing to mention in a bug report. Check the [compatibility page](/docs/run-apps/compatibility/) for the same version.
-
 ## Text is missing or wrong
 
-Note which program, window and text. If you added or moved fonts on the host after creating the prefix, a fresh prefix picks up the current ones.
+Note which program, window and text. If you added or moved fonts on your system after creating the prefix, a fresh prefix picks up the current ones.
 
 ## A prefix broke after an installation
 
-Close its programs and list the available snapshots. If a checkpoint from before the installation exists, restore it by name. Automatic installer snapshots are attempted, so a checkpoint may be missing:
+Close its programs and list the available snapshots. Raven takes one before each installer it recognises; restore the one from before the installation:
 
 ```sh
 build/native/raven --list-snapshots
 build/native/raven --restore-prefix SNAPSHOT_NAME
 ```
+
+To undo only what one program changed, discard its layer instead; see [Installers and runtimes](/docs/run-apps/installers/#remove-a-program).
 
 ## A download fails while configuring
 
@@ -99,4 +144,9 @@ The build checks every pinned download against its hash. A failure usually means
 
 ## Report a problem
 
-[Open an issue](https://github.com/mirkobrombin/raven/issues) with your Raven revision, distribution, kernel, graphics driver, the application and its version, the exact command, and the terminal output. For a window or drawing problem, add a screenshot.
+[Open an issue](https://github.com/mirkobrombin/raven/issues) with:
+
+- the Raven revision (`SOURCE.txt` of the nightly build, or `git rev-parse HEAD`), your distribution, kernel and graphics driver;
+- the program and its version, and where it comes from;
+- the exact command, and everything Raven printed;
+- for a window or drawing problem, a screenshot.
