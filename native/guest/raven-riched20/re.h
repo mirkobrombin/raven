@@ -162,6 +162,7 @@ struct re_editor
 	CHARFORMAT2W insert_format;	// what the next typed text looks like
 	BOOL has_insert_format;
 	INT notify_lock;
+	DWORD recorded;			// CN_NEWUNDO and CN_NEWREDO since the host was last told of a change
 	LONG refs;
 	IUnknown *outer;
 	BOOL client_valid;

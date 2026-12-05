@@ -54,7 +54,18 @@ static HRESULT RE_THIS host_extent(ITextHost *self, LPSIZEL out) { return E_NOTI
 static HRESULT RE_THIS host_char_change(ITextHost *self, const CHARFORMATW *format) { return S_OK; }
 static HRESULT RE_THIS host_para_change(ITextHost *self, const PARAFORMAT *format) { return S_OK; }
 static HRESULT RE_THIS host_bits(ITextHost *self, DWORD mask, DWORD *bits) { *bits = mask & (TXTBIT_RICHTEXT | TXTBIT_MULTILINE | TXTBIT_WORDWRAP); return S_OK; }
-static HRESULT RE_THIS host_notify(ITextHost *self, DWORD code, void *data) { return S_OK; }
+/* Every EN_CHANGE carries what changed, as microsoft-ui-xaml's text boxes read it. */
+static int changes, bad_changes;
+static HRESULT RE_THIS host_notify(ITextHost *self, DWORD code, void *data)
+{
+	if (code == EN_CHANGE) {
+		const CHANGENOTIFY *change = data;
+		changes++;
+		if (!change || (change->dwChangeType & (CN_TEXTCHANGED | CN_NEWUNDO)) != (CN_TEXTCHANGED | CN_NEWUNDO))
+			bad_changes++;
+	}
+	return S_OK;
+}
 static HIMC RE_THIS host_imm(ITextHost *self) { return NULL; }
 static void RE_THIS host_imm_release(ITextHost *self, HIMC context) {}
 
@@ -173,6 +184,14 @@ int raven_entry(void)
 		return 18;
 	SERVICE(font, 2, ULONG (STDMETHODCALLTYPE *)(void *))(font);
 	SERVICE(para, 2, ULONG (STDMETHODCALLTYPE *)(void *))(para);
+	/* Text typed at the end, undoably, tells the host that the text changed and that it can be undone. */
+	typedef HRESULT (RE_THIS *send_function)(void *, UINT, WPARAM, LPARAM, LRESULT *);
+	LRESULT ignored = 0;
+	SERVICE(services, 3, send_function)(services, EM_SETEVENTMASK, 0, ENM_CHANGE, &ignored);
+	SERVICE(services, 3, send_function)(services, EM_SETSEL, -1, -1, &ignored);
+	SERVICE(services, 3, send_function)(services, EM_REPLACESEL, TRUE, (LPARAM)L"!", &ignored);
+	if (!changes || bad_changes)
+		return 19;
 	void *objects[] = {selection, hit, range, document};
 	for (int index = 0; index < 4; index++)
 		SERVICE(objects[index], 2, ULONG (STDMETHODCALLTYPE *)(void *))(objects[index]);

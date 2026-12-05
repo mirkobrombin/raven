@@ -40,6 +40,14 @@ enum TXTVIEW { TXTVIEW_ACTIVE = 0, TXTVIEW_INACTIVE = 1 };
 #define TXTBIT_CLIENTRECTCHANGE 0x100000
 #define TXTBIT_USECURRENTBKG 0x200000
 
+// What EN_CHANGE hands a windowless host.
+enum CHANGETYPE { CN_GENERIC = 0, CN_TEXTCHANGED = 1, CN_NEWUNDO = 2, CN_NEWREDO = 4 };
+typedef struct CHANGENOTIFY
+{
+	DWORD dwChangeType;
+	void *pvCookieData;
+} CHANGENOTIFY;
+
 typedef struct ITextHost ITextHost;
 typedef struct ITextHost ITextHost2;
 typedef struct ITextServices ITextServices;

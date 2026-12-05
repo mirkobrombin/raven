@@ -19,8 +19,11 @@ void re_undo_clear(re_undo_list *list)
 	memset(list, 0, sizeof(*list));
 }
 
-static re_undo_item *push_undo(re_undo_list *list)
+static re_undo_list *record_list(re_editor *editor);
+
+static re_undo_item *push_undo(re_editor *editor)
 {
+	re_undo_list *list = record_list(editor);
 	if (list->count == list->capacity) {
 		INT capacity = list->capacity ? list->capacity * 2 : 16;
 		re_undo_item *grown = re_realloc(list->items, capacity * sizeof(re_undo_item));
@@ -31,6 +34,7 @@ static re_undo_item *push_undo(re_undo_list *list)
 	}
 	re_undo_item *item = &list->items[list->count++];
 	memset(item, 0, sizeof(*item));
+	editor->recorded |= list == &editor->redo ? CN_NEWREDO : CN_NEWUNDO;
 	return item;
 }
 
@@ -87,7 +91,7 @@ void re_undo_format(re_editor *editor)
 		return;
 	if (!editor->in_undo)
 		re_undo_clear(&editor->redo);
-	re_undo_item *item = push_undo(record_list(editor));
+	re_undo_item *item = push_undo(editor);
 	if (!item)
 		return;
 	item->kind = UNDO_FORMAT;
@@ -110,7 +114,7 @@ BOOL re_replace(re_editor *editor, INT at, INT remove, const WCHAR *text, INT le
 	if (undoable && record_allowed(editor)) {
 		if (!editor->in_undo)
 			re_undo_clear(&editor->redo);
-		re_undo_item *item = push_undo(record_list(editor));
+		re_undo_item *item = push_undo(editor);
 		if (item) {
 			item->kind = UNDO_EDIT;
 			item->at = at;
@@ -245,8 +249,11 @@ void re_notify_change(re_editor *editor)
 	if (editor->notify_lock)
 		return;
 	if (editor->host) {
+		// A windowless host is told what changed: microsoft-ui-xaml's text boxes read it on every change.
+		CHANGENOTIFY change = {CN_TEXTCHANGED | editor->recorded, NULL};
+		editor->recorded = 0;
 		if (editor->event_mask & ENM_CHANGE)
-			ITextHost_TxNotify(editor->host, EN_CHANGE, NULL);
+			ITextHost_TxNotify(editor->host, EN_CHANGE, &change);
 		return;
 	}
 	if (!editor->hwnd)
