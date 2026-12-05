@@ -463,6 +463,19 @@ public:
 		const auto *module = unwinder.module_at(context_rip(origin));
 		std::fprintf(stderr, "raven: unhandled exception %08x at %llx (%s+%llx)\n", code, (unsigned long long)context_rip(origin),
 			module ? module->name.c_str() : "unknown", module ? (unsigned long long)(context_rip(origin) - module->loaded.base()) : 0ULL);
+		// Code outside every module is most often a call through a null or freed pointer: the return address on top of the stack names
+		// the caller.
+		if (!module) {
+			uint64_t rsp = 0, caller = 0;
+			std::memcpy(&rsp, origin.data() + 0x98, 8);
+			try {
+				const auto top = context.process.read_memory(rsp, 8);
+				std::memcpy(&caller, top.data(), 8);
+			} catch (const std::exception &) {
+			}
+			if (const auto *from = unwinder.module_at(caller))
+				std::fprintf(stderr, "raven: called from %s+%llx\n", from->name.c_str(), (unsigned long long)(caller - from->loaded.base()));
+		}
 		if (std::getenv("RAVEN_BACKTRACE")) {
 			// Registers and the code addresses found on the stack, which is enough to name the callers of a fault.
 			const auto reg = [&](size_t at) { uint64_t value = 0; std::memcpy(&value, origin.data() + at, 8); return value; };
