@@ -2709,9 +2709,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// A start a warm host forked ahead has no time limit until its request comes (warm_ready below).
 	auto deadline = std::chrono::steady_clock::now() + (warm_waiting() ? std::chrono::milliseconds(86400000) : timeout);
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);
-	if (vulkan_inprocess)
-		std::fprintf(stderr, "raven: Vulkan in the program's process: %zu commands\n", place_vulkan_in_guest(process,
-			*modules.all().at("vulkan-1.dll"), runtime_directory / RAVEN_VULKAN_INPROCESS_LIBRARY));
+	// Placed silently by default; RAVEN_VULKAN_INPROCESS=1 asks for it by name, and is told that it took place.
+	if (vulkan_inprocess) {
+		const size_t placed = place_vulkan_in_guest(process, *modules.all().at("vulkan-1.dll"),
+			runtime_directory / RAVEN_VULKAN_INPROCESS_LIBRARY);
+		if (const char *setting = std::getenv("RAVEN_VULKAN_INPROCESS"); setting && std::string_view(setting) == "1")
+			std::fprintf(stderr, "raven: Vulkan in the program's process: %zu commands\n", placed);
+	}
 	const bool has_launch = launch.has_value();
 	if (!launch) {
 		NativeLaunch initial;
