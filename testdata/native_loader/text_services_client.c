@@ -114,6 +114,10 @@ int raven_entry(void)
 		return 3;
 	if (FAILED(SERVICE(services, 14, HRESULT (RE_THIS *)(void *, LPCWSTR))(services, L"Raven")))
 		return 4;
+	LRESULT dpi_set = 0;
+	if (FAILED(SERVICE(services, 3, HRESULT (RE_THIS *)(void *, UINT, WPARAM, LPARAM, LRESULT *))(services, WM_USER + 328, 96, 96, &dpi_set))
+		|| !dpi_set)
+		return 16;
 	LONG width = 200, height = 0, ascent = 0;
 	SIZEL extent = {0, 0};
 	HDC dc = GetDC(NULL);
@@ -135,7 +139,8 @@ int raven_entry(void)
 		return 6;
 	if (glyphs != 5 || bad_runs || !fills || clips)
 		return 7;
-	/* The whole story as a range: its text without the final mark, the client point of its start, the empty range at that point. */
+	/* The whole story as a range: its text without the final mark, the client point of its start inside the client area, and the
+	   empty range at that point. */
 	void *document = NULL, *range = NULL, *hit = NULL, *selection = NULL;
 	BSTR text = NULL;
 	LONG x = -1, y = -1, at = -1;
@@ -147,9 +152,9 @@ int raven_entry(void)
 		return 12;
 	SysFreeString(text);
 	if (FAILED(SERVICE(range, 54, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG *, LONG *))(range, tomStart | tomClientCoord, &x, &y))
-		|| x != 0 || y != 0)
+		|| x < 0 || x >= client.right || y < 0 || y >= client.bottom)
 		return 13;
-	if (FAILED(SERVICE(document, 54, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG, LONG, void **))(document, 1, 1, tomClientCoord, &hit))
+	if (FAILED(SERVICE(document, 54, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG, LONG, void **))(document, x + 1, y + 1, tomClientCoord, &hit))
 		|| !hit || FAILED(SERVICE(hit, 14, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(hit, &at)) || at != 0)
 		return 14;
 	if (FAILED(SERVICE(document, 38, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(document, &selection)) || !selection)
