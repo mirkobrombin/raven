@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 
 namespace raven {
 
@@ -202,10 +203,21 @@ PEModule *NativeX86Loader::bring(const std::string &requested)
 			record_missing(symbol);
 			continue;
 		}
-		try {
-			modules.resolve(symbol);
-		} catch (const std::runtime_error &) {
-			record_missing(symbol);
+		// An export forwarded to a library nothing has loaded yet brings that library in, as an import of its own would.
+		std::set<std::string> brought;
+		for (;;) {
+			try {
+				modules.resolve(symbol);
+			} catch (const std::runtime_error &error) {
+				const std::string_view message = error.what();
+				if (message.starts_with("missing PE module: ")) {
+					const std::string target(message.substr(19));
+					if (brought.insert(target).second && bring(target))
+						continue;
+				}
+				record_missing(symbol);
+			}
+			break;
 		}
 	}
 	importer_context = outer;
