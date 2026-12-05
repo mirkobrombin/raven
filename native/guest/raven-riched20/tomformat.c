@@ -321,7 +321,7 @@ static HRESULT STDMETHODCALLTYPE font_query_iface(ITextFont *iface, REFIID iid, 
 	if (!out)
 		return E_INVALIDARG;
 	*out = NULL;
-	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextFont))
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextFont) || IsEqualIID(iid, &IID_ITextFont2))
 		*out = iface;
 	if (!*out)
 		return E_NOINTERFACE;
@@ -614,7 +614,74 @@ static HRESULT STDMETHODCALLTYPE font_set_space_extension(ITextFont *iface, floa
 	return value == 0.0f ? S_OK : E_NOTIMPL;
 }
 
-static const ITextFontVtbl font_vtbl = {
+// The CFE_ effects of the first character, and which of them the whole range agrees on.
+static HRESULT STDMETHODCALLTYPE font_get_effects(ITextFont *iface, LONG *value, LONG *mask)
+{
+	text_font *self = FONT(iface);
+	if (!value || !mask)
+		return E_INVALIDARG;
+	if (RELEASED(self))
+		return CO_E_RELEASED;
+	CHARFORMAT2W format;
+	font_snapshot(self, &format);
+	*value = (LONG)format.dwEffects;
+	*mask = (LONG)(format.dwMask & CFM_EFFECTS2);
+	for (DWORD bit = 1; bit; bit <<= 1)
+		if ((*mask & bit) && font_effect_of(self, bit) == tomUndefined)
+			*mask &= ~bit;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE font_set_effects(ITextFont *iface, LONG value, LONG mask)
+{
+	if (RELEASED(FONT(iface)))
+		return CO_E_RELEASED;
+	CHARFORMAT2W change = {.cbSize = sizeof(change), .dwMask = (DWORD)mask & CFM_EFFECTS2, .dwEffects = (DWORD)value & (DWORD)mask};
+	return font_store(FONT(iface), &change);
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_effects2(ITextFont *iface, LONG *value, LONG *mask)
+{
+	if (!mask)
+		return E_INVALIDARG;
+	*mask = 0;
+	return font_get_effects2_value(iface, value);
+}
+
+static HRESULT STDMETHODCALLTYPE font_set_effects2(ITextFont *iface, LONG value, LONG mask)
+{
+	return font_set_effects2_value(iface, value & mask);
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_property(ITextFont *iface, LONG type, LONG *out)
+{
+	(void)type;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return RELEASED(FONT(iface)) ? CO_E_RELEASED : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_property_info(ITextFont *iface, LONG index, LONG *type, LONG *value)
+{
+	(void)index;
+	if (!type || !value)
+		return E_INVALIDARG;
+	*type = *value = 0;
+	return RELEASED(FONT(iface)) ? CO_E_RELEASED : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE font_set_property(ITextFont *iface, LONG type, LONG value)
+{
+	(void)type; (void)value;
+	return RELEASED(FONT(iface)) ? CO_E_RELEASED : E_INVALIDARG;
+}
+
+static const struct
+{
+	ITextFontVtbl font;
+	const void *font2[47];
+} font_vtbl = {{
 	font_query_iface, font_add_ref, font_release, font_type_info_count, font_type_info, font_ids, font_invoke,
 	font_get_duplicate, font_set_duplicate, font_can_change, font_is_equal, font_reset,
 	font_get_style, font_set_style, font_get_all_caps, font_set_all_caps, font_get_animation, font_set_animation,
@@ -625,7 +692,16 @@ static const ITextFontVtbl font_vtbl = {
 	font_get_shadow, font_set_shadow, font_get_size, font_set_size, font_get_small_caps, font_set_small_caps,
 	font_get_spacing, font_set_spacing, font_get_strike, font_set_strike, font_get_subscript, font_set_subscript,
 	font_get_superscript, font_set_superscript, font_get_underline, font_set_underline, font_get_weight, font_set_weight,
-};
+}, {
+	font_get_count, font_get_ligatures, font_set_ligatures, font_get_space_alpha, font_set_space_alpha, font_get_space_numeric,
+	font_set_space_numeric, font_get_space_parens, font_set_space_parens, font_get_char_rep, font_set_char_rep, font_get_compression,
+	font_set_compression, font_get_cookie, font_set_cookie, font_get_double_strike, font_set_double_strike, font_get_duplicate,
+	font_set_duplicate, font_get_link_type, font_get_math_zone, font_set_math_zone, font_get_width_pairs, font_set_width_pairs,
+	font_get_width_space, font_set_width_space, font_get_old_numbers, font_set_old_numbers, font_get_overlapping,
+	font_set_overlapping, font_get_sub_super, font_set_sub_super, font_get_scaling, font_set_scaling, font_get_space_extension,
+	font_set_space_extension, font_get_underline_mode, font_set_underline_mode, font_get_effects, font_get_effects2,
+	font_get_property, font_get_property_info, font_is_equal, font_set_effects, font_set_effects2, font_set_property,
+}};
 
 static HRESULT font_create_detached(const CHARFORMAT2W *value, ITextFont **out)
 {

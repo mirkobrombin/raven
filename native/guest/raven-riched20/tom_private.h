@@ -7,7 +7,7 @@
 #define RE_OBJECT RE_OBJECT_MARK
 
 extern const IID IID_ITextDocument2Old_;
-extern const IID IID_ITextRange2, IID_ITextSelection2, IID_ITextDocument2;
+extern const IID IID_ITextRange2, IID_ITextSelection2, IID_ITextDocument2, IID_ITextFont2, IID_ITextPara2;
 
 typedef struct text_range text_range;
 
