@@ -32,6 +32,8 @@ Raven runs the same binaries Windows runs, 64-bit and 32-bit, installed by the s
 | Page | What it covers |
 | --- | --- |
 | [Packaged apps, UWP and the Windows Runtime](/docs/port-and-ship/packaged-apps/) | MSIX packages, package identity, and the Windows Runtime classes Raven provides |
+| [Debug your application on Raven](/docs/port-and-ship/debugging/) | What your application needs, what it calls and where it fails |
+| [Test your application in CI](/docs/port-and-ship/testing-in-ci/) | Your Windows tests on Linux runners, windows included |
 | [Installers and runtimes](/docs/run-apps/installers/) | How your installer runs, the runtimes it may install, and the programs tested through their installers |
 | [Graphics](/docs/how-it-works/graphics/) | What your Direct3D, Vulkan or OpenGL calls become |
 | [Command-line reference](/docs/reference/command-line/) | Running your program, inspecting its imports and exports |
