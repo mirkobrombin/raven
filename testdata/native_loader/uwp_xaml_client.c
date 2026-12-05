@@ -173,21 +173,23 @@ static HRESULT build_page(void)
 	text_block = add(children, as(made, &iid_IUIElement));
 	object *block = as(made, &iid_ITextBlock);
 	if (!block || FAILED(METHOD(block, ITextBlock_put_Text, string_method)(block, string(L"Raven"))))
-		return 6;
+		return 20;
 	button = add(children, compose(L"Windows.UI.Xaml.Controls.Button", &iid_IButtonFactory, &iid_IUIElement));
 	object *content = as(button, &iid_IContentControl);
 	object *values = factory(L"Windows.Foundation.PropertyValue", &iid_IPropertyValueStatics), *label = NULL;
 	if (!content || !values || FAILED(METHOD(values, IPropertyValueStatics_CreateString, HRESULT (WINAPI *)(object *, void *, object **))(
-		values, string(L"Press"), &label)) || FAILED(METHOD(content, IContentControl_put_Content, set_method)(content, label)))
-		return 6;
+		values, string(L"Press"), &label)))
+		return 21;
+	if (FAILED(METHOD(content, IContentControl_put_Content, set_method)(content, label)))
+		return 22;
 	text_box = add(children, compose(L"Windows.UI.Xaml.Controls.TextBox", &iid_ITextBoxFactory, &iid_IUIElement));
 	object *box = as(text_box, &iid_ITextBox);
 	if (!box || FAILED(METHOD(box, ITextBox_put_Text, string_method)(box, string(L"typed"))))
-		return 6;
+		return 23;
 	list_view = add(children, compose(L"Windows.UI.Xaml.Controls.ListView", &iid_IListViewFactory, &iid_IUIElement));
 	object *items_control = as(list_view, &iid_IItemsControl), *items = NULL;
 	if (!items_control || FAILED(METHOD(items_control, IItemsControl_get_Items, object_method)(items_control, &items)) || !items)
-		return 6;
+		return 24;
 	static const WCHAR *const entries[] = {L"First", L"Second", L"Third"};
 	for (int index = 0; index < 3; index++) {
 		object *entry = NULL;
