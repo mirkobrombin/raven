@@ -159,6 +159,20 @@ int raven_entry(void)
 		return 14;
 	if (FAILED(SERVICE(document, 38, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(document, &selection)) || !selection)
 		return 15;
+	/* The range's font keeps a cookie through ITextFont2; its paragraph tells its effects, right to left among them, through ITextPara2. */
+	void *font = NULL, *para = NULL;
+	LONG cookie = 0, effects = -1, known = 0;
+	const int font2 = sizeof(ITextFontVtbl) / sizeof(void *), para2 = sizeof(ITextParaVtbl) / sizeof(void *);
+	if (FAILED(SERVICE(range, 68 + 5, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(range, &font)) || !font
+		|| FAILED(SERVICE(font, font2 + 14, HRESULT (STDMETHODCALLTYPE *)(void *, LONG))(font, 42))
+		|| FAILED(SERVICE(font, font2 + 13, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(font, &cookie)) || cookie != 42)
+		return 17;
+	if (FAILED(SERVICE(range, 68 + 11, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(range, &para)) || !para
+		|| FAILED(SERVICE(para, para2 + 11, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *, LONG *))(para, &effects, &known))
+		|| (effects & PFE_RTLPARA) || !(known & PFE_RTLPARA))
+		return 18;
+	SERVICE(font, 2, ULONG (STDMETHODCALLTYPE *)(void *))(font);
+	SERVICE(para, 2, ULONG (STDMETHODCALLTYPE *)(void *))(para);
 	void *objects[] = {selection, hit, range, document};
 	for (int index = 0; index < 4; index++)
 		SERVICE(objects[index], 2, ULONG (STDMETHODCALLTYPE *)(void *))(objects[index]);
