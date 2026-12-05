@@ -6899,6 +6899,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             set(xaml_component ${RAVEN_XAML32_COMPONENT_DIR})
                             set(xaml_target ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-xaml)
                         endif()
+                        # WinUIEdit.dll, which the text boxes load from beside microsoft-ui-xaml: Raven's rich edit under that name.
+                        set(winuiedit_compiler ${RAVEN_MINGW64})
+                        set(winuiedit_flags)
+                        if(width EQUAL 32)
+                            set(winuiedit_compiler ${RAVEN_MINGW32})
+                            set(winuiedit_flags -Wl,--kill-at)
+                        endif()
+                        add_custom_command(OUTPUT ${xaml_target}/WinUIEdit.dll
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${xaml_target}
+                            COMMAND ${winuiedit_compiler} -shared -nostdlib ${winuiedit_flags} -Wl,--entry,0,--no-insert-timestamp -o ${xaml_target}/WinUIEdit.dll
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-winuiedit/winuiedit.c ${PROJECT_SOURCE_DIR}/native/guest/raven-winuiedit/winuiedit.def
+                            DEPENDS ${PROJECT_SOURCE_DIR}/native/guest/raven-winuiedit/winuiedit.c ${PROJECT_SOURCE_DIR}/native/guest/raven-winuiedit/winuiedit.def
+                            VERBATIM)
+                        list(APPEND xaml_outputs ${xaml_target}/WinUIEdit.dll)
                         file(GLOB xaml_binaries LIST_DIRECTORIES false RELATIVE ${xaml_component}/bin/native ${xaml_component}/bin/native/*)
                         foreach(binary IN LISTS xaml_binaries)
                             add_custom_command(OUTPUT ${xaml_target}/${binary}

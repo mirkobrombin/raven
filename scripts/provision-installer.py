@@ -559,7 +559,7 @@ def main():
     (output / "msftedit.def").write_text("LIBRARY msftedit.dll\nEXPORTS\n" + "".join(
         f"\t{name} = riched20.{name}{' DATA' if name.startswith('IID_') else ''}\n" for name in ("CreateTextServices", "IID_IRichEditOle",
         "IID_IRichEditOleCallback", "IID_ITextHost", "IID_ITextHost2", "IID_ITextServices", "REExtendedRegisterClass", "RichEdit10ANSIWndProc",
-        "RichEditANSIWndProc")))
+        "RichEditANSIWndProc", "ShutdownTextServices", "IID_ITextServices2", "IID_ITextDocument2", "IID_IRicheditWindowlessAccessibility")))
     next_base[0] -= 0x400000 if x86 else 0x4000000
     link("msftedit.dll", next_base[0], [compile_object(support / "msftedit.c", "msftedit", plain)], output / "msftedit.def",
          ["-L" + str(output), *[f"-l{library}" for library in ("riched20", "kernel32", "gcc")]])

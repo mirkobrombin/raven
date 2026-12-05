@@ -406,6 +406,8 @@
         "native/guest/raven-riched20/tomformat.c",
         "native/guest/raven-riched20/txtsrv.c",
         "native/guest/raven-riched20/window.c",
+        "native/guest/raven-winuiedit/winuiedit.c",
+        "native/guest/raven-winuiedit/winuiedit.def",
         "native/guest/raven-rpcrt4/README.md",
         "native/guest/raven-rpcrt4/exports.txt",
         "native/guest/raven-rpcrt4/ndr.c",

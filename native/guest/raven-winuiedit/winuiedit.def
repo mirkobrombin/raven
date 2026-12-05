@@ -1,0 +1,11 @@
+; WinUIEdit.dll, the rich edit microsoft-ui-xaml's text boxes draw with, loaded from its own directory: Raven's rich edit serves it.
+LIBRARY WinUIEdit.dll
+EXPORTS
+	CreateTextServices = riched20.CreateTextServices
+	ShutdownTextServices = riched20.ShutdownTextServices
+	IID_ITextServices = riched20.IID_ITextServices DATA
+	IID_ITextServices2 = riched20.IID_ITextServices2 DATA
+	IID_ITextHost = riched20.IID_ITextHost DATA
+	IID_ITextHost2 = riched20.IID_ITextHost2 DATA
+	IID_ITextDocument2 = riched20.IID_ITextDocument2 DATA
+	IID_IRicheditWindowlessAccessibility = riched20.IID_IRicheditWindowlessAccessibility DATA
