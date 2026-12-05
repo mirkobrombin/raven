@@ -1,5 +1,6 @@
 ---
 title: "Your first application"
+order: 2
 description: "Run an installer and start the program it installs."
 ---
 ## Before you start

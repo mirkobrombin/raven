@@ -1,5 +1,6 @@
 ---
 title: "Prefixes and snapshots"
+order: 1
 description: "Where installed programs live, when another prefix is worth it, Raven's built-in tools and snapshots."
 ---
 A prefix is the Windows installation programs see: its drives, registry, settings and installed programs. You do not have to choose one. Without `RAVEN_PREFIX`, Raven uses `$HOME/.local/share/raven/default`, and every program you install goes there, as it would on one Windows PC.

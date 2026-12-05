@@ -1,29 +1,31 @@
 ---
 title: "How Raven works"
-description: "What happens between a Windows program and Linux: execution, the system services Raven provides, and where each part lives in the source."
+description: "What happens between a Windows program and Linux: how its code runs, how its calls are answered, how its threads wait, and how the sandbox keeps it in its place."
 applies: ["Raven contributors", "Curious users"]
 ---
-Raven is not an emulator and not a virtual machine. A Windows program's own machine code runs directly on your CPU, inside a sandbox where it cannot reach Linux. Every call it makes to the system is answered by Raven, which plays the part of the Windows kernel and its services.
+Raven is not an emulator and not a virtual machine. A Windows program's machine code runs directly on your processor, in a Linux process of its own where it cannot reach Linux. Every request it makes to the system is answered by Raven, which plays the part of the Windows kernel and its system libraries.
+
+## In this section
+
+| Page | What it explains |
+| --- | --- |
+| [Execution](/docs/how-it-works/execution/) | The two processes behind every program, the agent that hands its stops to the runtime, and how 32-bit programs run |
+| [How calls are answered](/docs/how-it-works/system-calls/) | The libraries a program gets, the three paths a call takes to its answer, and what a missing function does |
+| [Threads and waits](/docs/how-it-works/threads-and-waits/) | Parallel threads, the turn and what is served beside it, and waits on `/dev/ntsync` checked against a TLA+ specification |
+| [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/) | What a program sees of your files, the Landlock confinement under it, and what each program owns in a shared prefix |
 
 ## The parts
 
 | Part | What it does | Source |
 | --- | --- | --- |
 | Launcher | Parses the command line, prepares the prefix and starts the program | `native/main.cpp`, `native/launcher.cpp` |
-| Execution | Runs the program's code on the CPU, 64-bit and 32-bit side by side | `native/cpu/`, `native/nt/` |
-| NT layer | Processes, threads, memory, files, the registry, synchronisation | `native/nt/` |
-| Loader | Reads executables and libraries, resolves their imports and side-by-side assemblies | `native/pe/`, `native/nt/` |
+| Execution | Runs the program's code on the processor, 64-bit and 32-bit side by side | `native/cpu/` |
+| NT layer | Processes, threads, memory, files, the registry, synchronisation, the sandbox | `native/nt/` |
+| Waits | Events, mutexes, semaphores and waits, on `/dev/ntsync` or Raven's own table | `native/waits/`, `native/model/` |
+| Loader | Reads executables and libraries, resolves their imports and side-by-side assemblies | `native/pe/`, `native/peparse/`, `native/nt/` |
 | System libraries | Raven's own Windows DLLs, built from its sources | `native/guest/` |
 | Desktop | Windows, input and drawing on Wayland, or the experimental X11 desktop | `native/desktop/` |
-| Graphics | Direct3D through Vulkan: DXVK for 8 to 11, vkd3d-proton for 12, presented on the desktop | `native/graphics/`, provisioned components |
-
-## The sandbox
-
-A program sees only the files it is given: its own folder, paths on its command line and what is chosen in its file dialogs. On kernels with Landlock, Raven also confines itself to the prefix, its own files, the system's libraries and devices, and the paths granted to the program.
-
-## Programs and what they own
-
-When an installer ends, what it made belongs to the program it installed. Each program writes what it owns in place for every program to see; what it changes anywhere else in the prefix goes to a layer only it sees. Documents, temporary folders and the registry keys Windows reads for every program stay shared.
+| Graphics | Direct3D through Vulkan: DXVK for 8 to 11, vkd3d-proton for 12; OpenGL; presentation on the desktop | `native/graphics/`, `native/shader/` |
 
 > [!NOTE]
-> The pages of this section go part by part through the source. Each one links to the files it describes, so you can read the code next to the explanation.
+> Each page of this section links to the files it describes, so you can read the code next to the explanation.

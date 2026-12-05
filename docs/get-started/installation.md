@@ -1,5 +1,6 @@
 ---
 title: "Installation"
+order: 1
 description: "Build Raven from source on Linux x86_64."
 ---
 Raven is built from source for now. Prebuilt releases are on the way.

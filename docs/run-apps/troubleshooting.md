@@ -1,5 +1,6 @@
 ---
 title: "Troubleshooting"
+order: 9
 description: "What to check when a program does not start, and how to report it."
 ---
 ## The program closes after a fixed time

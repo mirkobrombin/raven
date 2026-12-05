@@ -1,5 +1,6 @@
 ---
 title: "Command-line reference"
+order: 1
 description: "The launcher, the inspection modes and the prefix commands."
 ---
 The examples run from the source folder with Raven built in `build/native/raven`.
@@ -69,6 +70,8 @@ The desktop and installer components provide `control.exe`, `regedit.exe`, `msie
 The [built-in tools guide](/docs/run-apps/prefixes/#built-in-tools) covers their purpose and launch commands, including .NET Framework 3.5 feature installation from a local package.
 
 ## Environment
+
+The variables a run usually needs. [Environment variables](/docs/reference/environment-variables/) lists every variable Raven reads.
 
 | Variable | Role |
 | --- | --- |

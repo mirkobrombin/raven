@@ -1,5 +1,6 @@
 ---
 title: "Glossary"
+order: 9
 description: "The words these pages use, in one place."
 ---
 ## Prefix

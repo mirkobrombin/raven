@@ -1,5 +1,6 @@
 ---
 title: "Application compatibility"
+order: 5
 description: "The applications tested so far, installed from their own installers."
 ---
 Installer-based applications below were tested with the vendor's own installer in a fresh prefix; portable programs were launched directly. The table records which stages completed. Each stage that works earns 25 points: installation, start, main window, and a real workflow where one has been automated.

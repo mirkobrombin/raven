@@ -1,5 +1,6 @@
 ---
 title: "Benchmarks"
+order: 9
 description: "Comparisons with Wine and Soda, the controlled ClassiCube results and reproduction commands."
 ---
 Raven is compared here with Wine 11.0 and Soda 11.0-32-experimental, on the same machine and the same programs.
