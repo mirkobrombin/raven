@@ -91,8 +91,22 @@ HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 	}
 	/* The library stays loaded for the objects it makes, as the runtime keeps it until the apartment ends. */
 	HMODULE module = LoadLibraryExW(library, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-	if (!module)
+	if (!module) {
+		WCHAR line[MAX_PATH + 64] = L"winrt: ";
+		const DWORD error = GetLastError();
+		lstrcatW(line, library);
+		lstrcatW(line, L" did not load, error ");
+		WCHAR digits[12], *at = digits + ARRAYSIZE(digits) - 1;
+		*at = 0;
+		DWORD value = error;
+		do
+			*--at = (WCHAR)(L'0' + value % 10);
+		while (value /= 10);
+		lstrcatW(line, at);
+		lstrcatW(line, L"\n");
+		OutputDebugStringW(line);
 		return CO_E_DLLNOTFOUND;
+	}
 	factory_function get = (factory_function)GetProcAddress(module, "DllGetActivationFactory");
 	if (!get) {
 		/* The library registered and the file the loader gave for it, which differ when a module of that name was already in place. */
