@@ -43,9 +43,10 @@ cmake --build build -j2
 Then run an installer, or any program:
 
 ```sh
-export RAVEN_PREFIX="$HOME/.local/share/raven/my-app"
-build/native/raven --run-process --execution=native --timeout-ms=600000 --desktop=wayland setup.exe
+build/native/raven --run-process --execution=native --desktop=wayland setup.exe
 ```
+
+The program runs until it ends, as on Windows; `--timeout-ms=N` gives a run a limit.
 
 This minimal build runs console programs and simple windows. Installers and most desktop programs also need the common controls, the shell dialogs and the installer services, which Raven builds from its own sources and, for the installer services, pinned upstream libraries, for both 64-bit and 32-bit programs. Without them a program stops at its first call into them, such as `InitCommonControls`:
 
@@ -74,7 +75,7 @@ DXVK and vkd3d-proton are only needed for Direct3D programs and games. The Micro
 
 On an X11 session, `--desktop=x11` takes the place of `--desktop=wayland`. The X11 desktop is experimental; `-DRAVEN_DESKTOP_WAYLAND=OFF` builds Raven without Wayland at all.
 
-`RAVEN_PREFIX` is the Windows installation the program sees, with its own `C:` drive and registry. Programs installed in the same prefix see each other, as they would on one Windows machine; a separate prefix is only needed to keep a program fully apart from the others. Raven takes a snapshot of the prefix before every installer, and `build/native/raven --restore-prefix` brings it back. When the installer ends, what it made belongs to the program it installed; a program nothing installed is known by its executable, and owns the folder it runs from inside the prefix. Each program writes what it owns, and whatever it makes where nothing was, in place for every program to see; what it changes anywhere else in the prefix goes to a layer only it sees, which `build/native/raven --discard-layer NAME` or the control panel throws away (`--list-apps` names the programs). The person's documents, the temporary folders and the registry keys Windows reads for every program, such as Run, Uninstall and file types, stay shared.
+Programs run in a prefix, the Windows installation they see, with its own `C:` drive and registry: `$HOME/.local/share/raven/default`, or the one `RAVEN_PREFIX` names. Programs installed in the same prefix see each other, as they would on one Windows machine; a separate prefix is only needed to keep a program fully apart from the others. Raven takes a snapshot of the prefix before every installer, and `build/native/raven --restore-prefix` brings it back. When the installer ends, what it made belongs to the program it installed; a program nothing installed is known by its executable, and owns the folder it runs from inside the prefix. Each program writes what it owns, and whatever it makes where nothing was, in place for every program to see; what it changes anywhere else in the prefix goes to a layer only it sees, which `build/native/raven --discard-layer NAME` or the control panel throws away (`--list-apps` names the programs). The person's documents, the temporary folders and the registry keys Windows reads for every program, such as Run, Uninstall and file types, stay shared.
 
 A program sees none of your Linux files except the ones you hand it: its own folder, the host paths on its command line, and what you choose in its file dialogs, which appear under `Z:` at their usual spelling. The file dialog runs apart from the program, sees your whole computer while you choose, and grants the program only the file or folder you chose. Anything else the program asks for is refused and noted in the prefix's `sandbox.log`.
 
