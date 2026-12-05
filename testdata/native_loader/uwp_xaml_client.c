@@ -31,6 +31,7 @@ typedef HRESULT (WINAPI *compose_method)(object *, object *, object **, object *
 typedef HRESULT (WINAPI *event_method)(object *, object *, INT64 *);
 
 static const GUID unknown_iid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const GUID agile_iid = {0x94ea2b94, 0xe9cc, 0x49e0, {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}};
 static const GUID inspectable_iid = {0xaf86e2e0, 0xb12d, 0x4c6a, {0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90}};
 
 static int failed, loaded;
@@ -143,11 +144,19 @@ static HRESULT WINAPI on_loaded(object *self, object *sender, object *arguments)
 	return S_OK;
 }
 
-/* A delegate as an object of its own: IUnknown's three methods, then Invoke. */
+/* A delegate as an object of its own: IUnknown's three methods, then Invoke. It answers IUnknown, IAgileObject and its own
+ * interface only, as WinUI asks every object it holds for IReferenceTrackerTarget. */
+static object loaded_handler, start_callback;
+
 static HRESULT WINAPI delegate_query(object *self, const GUID *iid, void **out)
 {
-	*out = self;
-	return S_OK;
+	const GUID *own = self == &loaded_handler ? &iid_RoutedEventHandler : &iid_ApplicationInitializationCallback;
+	if (same(iid, &unknown_iid) || same(iid, &agile_iid) || same(iid, own)) {
+		*out = self;
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
 }
 
 static ULONG WINAPI delegate_count(object *self)
