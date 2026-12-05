@@ -249,3 +249,67 @@ const void *tom_range2_table(void)
 	InitOnceExecuteOnce(&once, build_range2, NULL, NULL);
 	return range2_table;
 }
+
+// ---- ITextDocument2, after what ITextDocument answers ----
+
+#define DOC(object) CONTAINING_RECORD((ITextDocument *)(object), rich_ole, document)
+#define DOC_ALIVE(self) do { if (!(self)->editor) return CO_E_RELEASED; } while (0)
+#define DOC_LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextDocument *iface, __VA_ARGS__) { DOC_ALIVE(DOC(iface)); return E_NOTIMPL; }
+#define DOC_GET(get, field) \
+	static HRESULT STDMETHODCALLTYPE get(ITextDocument *iface, LONG *out) \
+	{ DOC_ALIVE(DOC(iface)); if (!out) return E_INVALIDARG; *out = DOC(iface)->field; return S_OK; }
+#define DOC_VALUE(get, set, field) \
+	DOC_GET(get, field) \
+	static HRESULT STDMETHODCALLTYPE set(ITextDocument *iface, LONG value) { DOC_ALIVE(DOC(iface)); DOC(iface)->field = value; return S_OK; }
+
+DOC_VALUE(doc_get_caret_type, doc_set_caret_type, caret_type)
+DOC_VALUE(doc_get_notification_mode, doc_set_notification_mode, notification_mode)
+
+static HRESULT STDMETHODCALLTYPE doc_selection2(ITextDocument *iface, ITextSelection **out)
+{
+	return ITextDocument_GetSelection(iface, out);
+}
+
+// Which end is active does not matter to a range, only where it lies.
+static HRESULT STDMETHODCALLTYPE doc_range2(ITextDocument *iface, LONG active, LONG anchor, ITextRange **out)
+{
+	return ITextDocument_Range(iface, active < anchor ? active : anchor, active < anchor ? anchor : active, out);
+}
+
+static HRESULT STDMETHODCALLTYPE doc_range_from_point2(ITextDocument *iface, LONG x, LONG y, LONG type, ITextRange **out)
+{
+	rich_ole *self = DOC(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	DOC_ALIVE(self);
+	return tom_range_from_point(self, x, y, type, out);
+}
+
+static HRESULT STDMETHODCALLTYPE doc_east_asian_flags(ITextDocument *iface, LONG *out)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_generator(ITextDocument *iface, BSTR *out)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!out)
+		return E_INVALIDARG;
+	*out = SysAllocString(L"Raven rich edit");
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT STDMETHODCALLTYPE doc_window(ITextDocument *iface, LONG *out)
+{
+	DOC_ALIVE(DOC(iface));
+	if (!out)
+		return E_INVALIDARG;
+	*out = (LONG)(LONG_PTR)DOC(iface)->editor->hwnd;
+	return S_OK;
+}
+

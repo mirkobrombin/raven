@@ -25,6 +25,7 @@ typedef struct rich_ole
 	text_range *selection;
 	struct client_site *sites;
 	LONG frozen;
+	LONG caret_type, notification_mode, typography;	// ITextDocument2 settings, kept for who reads them back
 } rich_ole;
 
 // What a range and a selection share; a selection keeps its ends in the editor.
