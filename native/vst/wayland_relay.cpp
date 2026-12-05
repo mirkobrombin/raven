@@ -621,8 +621,10 @@ const wl_seat_listener Relay::seat_listener{
 	},
 	[](void *, wl_seat *, const char *) {}};
 
-const wl_pointer_listener Relay::pointer_listener{
-	[](void *data, wl_pointer *, uint32_t, wl_surface *entered, wl_fixed_t x, wl_fixed_t y) {
+// The seat is bound at version 5, so the members a newer libwayland adds after axis_discrete stay null; named, they build with any.
+const wl_pointer_listener Relay::pointer_listener = [] {
+	wl_pointer_listener listener{};
+	listener.enter = [](void *data, wl_pointer *, uint32_t, wl_surface *entered, wl_fixed_t x, wl_fixed_t y) {
 		auto &relay = *static_cast<Relay *>(data);
 		relay.leave_pointer();
 		Surface *const surface = relay.ours(entered);
@@ -636,38 +638,38 @@ const wl_pointer_listener Relay::pointer_listener{
 			if (version >= 5)
 				wl_pointer_send_frame(device);
 		});
-	},
-	[](void *data, wl_pointer *, uint32_t, wl_surface *) { static_cast<Relay *>(data)->leave_pointer(); },
-	[](void *data, wl_pointer *, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+	};
+	listener.leave = [](void *data, wl_pointer *, uint32_t, wl_surface *) { static_cast<Relay *>(data)->leave_pointer(); };
+	listener.motion = [](void *data, wl_pointer *, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
 		auto &relay = *static_cast<Relay *>(data);
 		if (relay.pointer_focus)
 			relay.each(relay.pointers, [&](wl_resource *device, int) { wl_pointer_send_motion(device, time, x, y); });
-	},
-	[](void *data, wl_pointer *, uint32_t, uint32_t time, uint32_t button, uint32_t state) {
+	};
+	listener.button = [](void *data, wl_pointer *, uint32_t, uint32_t time, uint32_t button, uint32_t state) {
 		auto &relay = *static_cast<Relay *>(data);
 		if (relay.pointer_focus)
 			relay.each(relay.pointers, [&](wl_resource *device, int) {
 				wl_pointer_send_button(device, wl_display_next_serial(relay.server), time, button, state);
 			});
-	},
-	[](void *data, wl_pointer *, uint32_t time, uint32_t axis, wl_fixed_t value) {
+	};
+	listener.axis = [](void *data, wl_pointer *, uint32_t time, uint32_t axis, wl_fixed_t value) {
 		auto &relay = *static_cast<Relay *>(data);
 		if (relay.pointer_focus)
 			relay.each(relay.pointers, [&](wl_resource *device, int) { wl_pointer_send_axis(device, time, axis, value); });
-	},
-	[](void *data, wl_pointer *) {
+	};
+	listener.frame = [](void *data, wl_pointer *) {
 		auto &relay = *static_cast<Relay *>(data);
 		if (relay.pointer_focus)
 			relay.each(relay.pointers, [&](wl_resource *device, int version) {
 				if (version >= 5)
 					wl_pointer_send_frame(device);
 			});
-	},
-	[](void *, wl_pointer *, uint32_t) {},
-	[](void *, wl_pointer *, uint32_t, uint32_t) {},
-	[](void *, wl_pointer *, uint32_t, int32_t) {},
-	nullptr,
-	nullptr};
+	};
+	listener.axis_source = [](void *, wl_pointer *, uint32_t) {};
+	listener.axis_stop = [](void *, wl_pointer *, uint32_t, uint32_t) {};
+	listener.axis_discrete = [](void *, wl_pointer *, uint32_t, int32_t) {};
+	return listener;
+}();
 
 const wl_keyboard_listener Relay::keyboard_listener{
 	[](void *data, wl_keyboard *, uint32_t format, int32_t descriptor, uint32_t size) {
