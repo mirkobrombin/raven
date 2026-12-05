@@ -1,0 +1,7 @@
+; The exports of the 64-bit mmdevapi.dll. ActivateAudioInterfaceAsync is at the ordinal 17 that programs built against the Windows SDK's
+; mmdevapi.lib import it by.
+LIBRARY mmdevapi.dll
+EXPORTS
+ActivateAudioInterfaceAsync @17
+DllCanUnloadNow
+DllGetClassObject

@@ -7148,12 +7148,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_DLLTOOL32} -k -d ${twinapi_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-twinapi32.a
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-twinapi.dll
                         ${twinapi_source}/twinapi.c ${twinapi_source}/object.c ${twinapi_source}/core_window.c ${twinapi_source}/package.c
-                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/drag_drop.c ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c ${winrt_source}/winrt.c ${winrt_source}/stream.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-twinapi64.a -lruntimeobject -liphlpapi -lbcrypt -lshell32 -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/media_device.c ${twinapi_source}/drag_drop.c ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c ${winrt_source}/winrt.c ${winrt_source}/stream.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-twinapi64.a -lruntimeobject -liphlpapi -lbcrypt -lshell32 -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-twinapi.dll
                         ${twinapi_source}/twinapi.c ${twinapi_source}/object.c ${twinapi_source}/core_window.c ${twinapi_source}/package.c
-                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/drag_drop.c ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c ${winrt_source}/winrt.c ${winrt_source}/stream.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-twinapi32.a -lruntimeobject -liphlpapi -lbcrypt -lshell32 -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/media_device.c ${twinapi_source}/drag_drop.c ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c ${winrt_source}/winrt.c ${winrt_source}/stream.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-twinapi32.a -lruntimeobject -liphlpapi -lbcrypt -lshell32 -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
                     DEPENDS ${twinapi_source}/twinapi.c ${twinapi_source}/object.c ${twinapi_source}/object.h ${twinapi_source}/core_window.c ${twinapi_source}/package.c
-                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/drag_drop.c ${PROJECT_SOURCE_DIR}/native/nt/geo_regions.inc ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c
+                        ${twinapi_source}/value.c ${twinapi_source}/map.c ${twinapi_source}/settings.c ${twinapi_source}/storage.c ${twinapi_source}/data.c ${twinapi_source}/streams.c ${twinapi_source}/known.c ${twinapi_source}/pickers.c ${twinapi_source}/launcher.c ${twinapi_source}/clipboard.c ${twinapi_source}/popups.c ${twinapi_source}/view.c ${twinapi_source}/crypto.c ${twinapi_source}/threading.c ${twinapi_source}/accesscache.c ${twinapi_source}/datetime.c ${twinapi_source}/calendar.c ${twinapi_source}/region.c ${twinapi_source}/media_device.c ${twinapi_source}/drag_drop.c ${PROJECT_SOURCE_DIR}/native/nt/geo_regions.inc ${twinapi_source}/json.c ${twinapi_source}/xml.c ${twinapi_source}/notifications.c ${twinapi_source}/pri.c ${twinapi_source}/resources.c ${twinapi_source}/core.c ${twinapi_source}/input_site.c
+                        ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h
                         ${twinapi_source}/ravenhost64.def ${twinapi_source}/ravenhost32.def
                         ${winrt_source}/winrt.c ${winrt_source}/stream.c ${winrt_source}/winrt.h ${winrt_source}/foundation.h VERBATIM)
                 add_custom_target(twinapi_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-twinapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-twinapi.dll)
@@ -7670,9 +7671,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                         ${media_source}/mfplat.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -lkernel32
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll
-                        ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lwinmm -luuid -lkernel32 -lgcc
+                        ${media_source}/mmdevapi.c ${media_source}/mmdevapi64.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
-                        ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lwinmm -luuid -lkernel32 -lgcc
+                        ${media_source}/mmdevapi.c ${media_source}/mmdevapi32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll
                         ${media_source}/msacm32.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
@@ -7681,7 +7682,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
-                    DEPENDS ${media_source}/avrt.c ${media_source}/mfplat.c ${media_source}/mmdevapi.c ${media_source}/msacm32.c ${media_source}/resampledmo.c
+                    DEPENDS ${media_source}/avrt.c ${media_source}/mfplat.c ${media_source}/mmdevapi.c ${media_source}/endpoint_path.h ${media_source}/mmdevapi32.def ${media_source}/mmdevapi64.def ${media_source}/msacm32.c ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -7714,19 +7715,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_acm_x${width} COMMAND raven --run-process --execution=native ${acm_client})
                     set_tests_properties(native_acm_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
-                # What mmdevapi.dll answers to calls out of order and arguments out of range. COM finds its class through raven-shell.dll,
-                # which comes with the controls, and a 32-bit program has no wave output for a stream to play through yet.
+                # What mmdevapi.dll answers to calls out of order and arguments out of range, including async activation of both endpoints.
                 if(RAVEN_CONTROLS_COMPONENT_DIR)
-                    set(mmdevapi_client ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi-client64.exe)
-                    add_custom_command(OUTPUT ${mmdevapi_client}
-                        COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -fno-builtin
-                            -Wl,--entry,raven_entry,--no-insert-timestamp
-                            -o ${mmdevapi_client} ${LOADER_SOURCES}/mmdevapi_client.c -lole32 -luuid -lkernel32
-                        DEPENDS ${LOADER_SOURCES}/mmdevapi_client.c VERBATIM)
-                    add_custom_target(mmdevapi_fixture64 ALL DEPENDS ${mmdevapi_client} media_component)
-                    add_test(NAME native_mmdevapi_x64 COMMAND raven --run-process --execution=native ${mmdevapi_client})
-                    set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
-                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    foreach(width 64 32)
+                        set(mmdevapi_compiler ${RAVEN_MINGW64})
+                        set(mmdevapi_entry raven_entry)
+                        if(width EQUAL 32)
+                            set(mmdevapi_compiler ${RAVEN_MINGW32})
+                            set(mmdevapi_entry _raven_entry)
+                        endif()
+                        set(mmdevapi_client ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi-client${width}.exe)
+                        add_custom_command(OUTPUT ${mmdevapi_client}
+                            COMMAND ${mmdevapi_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,${mmdevapi_entry},--no-insert-timestamp
+                                -o ${mmdevapi_client} ${LOADER_SOURCES}/mmdevapi_client.c -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mmdevapi_client.c VERBATIM)
+                        add_custom_target(mmdevapi_fixture${width} ALL DEPENDS ${mmdevapi_client} media_component)
+                        add_test(NAME native_mmdevapi_x${width} COMMAND raven --run-process --execution=native ${mmdevapi_client})
+                        set_tests_properties(native_mmdevapi_x${width} PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
                 endif()
                 # SendInput: typed keys and mouse buttons reach the program's windows, for each width.
                 foreach(width 64 32)
@@ -7846,6 +7854,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_test(NAME native_wasapi_capture_x${width} COMMAND raven --run-process --execution=native ${capture_client})
                         set_tests_properties(native_wasapi_capture_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                             PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        # WinRT audio: activate the render and capture paths returned by MediaDevice.
+                        set(winrt_audio_client ${CMAKE_CURRENT_BINARY_DIR}/winrt-audio${width}.exe)
+                        add_custom_command(OUTPUT ${winrt_audio_client}
+                            COMMAND ${capture_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,${capture_entry},--no-insert-timestamp
+                                -o ${winrt_audio_client} ${LOADER_SOURCES}/winrt_audio_client.c -lruntimeobject -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/winrt_audio_client.c VERBATIM)
+                        add_custom_target(winrt_audio_fixture${width} ALL DEPENDS ${winrt_audio_client} media_component twinapi_component)
+                        add_test(NAME native_winrt_audio_x${width} COMMAND raven --run-process --execution=native ${winrt_audio_client})
+                        set_tests_properties(native_winrt_audio_x${width} PROPERTIES TIMEOUT 30
+                            ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_SERIAL=1;RAVEN_SLICE_MS=0" PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endforeach()
                 endif()
                 # What resampledmo.dll makes of sound at another rate. COM finds its class through raven-shell.dll, as above.

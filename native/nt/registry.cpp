@@ -263,7 +263,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"Windows.Security.Authentication.OnlineId.OnlineIdSystemAuthenticator", u"raven-twinapi.dll"},
 		{u"Windows.Security.Authentication.OnlineId.OnlineIdServiceTicketRequest", u"raven-twinapi.dll"},
 		{u"Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager", u"raven-twinapi.dll"},
-		{u"Windows.ApplicationModel.Core.CoreApplication", u"raven-twinapi.dll"}, {u"Windows.ApplicationModel.DesignMode", u"raven-twinapi.dll"},
+		{u"Windows.ApplicationModel.Core.CoreApplication", u"raven-twinapi.dll"}, {u"Windows.ApplicationModel.DesignMode", u"raven-twinapi.dll"}, {u"Windows.Media.Devices.MediaDevice", u"raven-twinapi.dll"},
 		{u"Windows.UI.Core.CoreWindow", u"raven-twinapi.dll"}, {u"Windows.UI.Core.CoreCursor", u"raven-twinapi.dll"},
 		{u"Windows.UI.Core.SystemNavigationManager", u"raven-twinapi.dll"},
 		{u"Windows.Graphics.Display.DisplayInformation", u"raven-twinapi.dll"},

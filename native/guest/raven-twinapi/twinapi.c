@@ -18,6 +18,7 @@
  * - Windows.ApplicationModel.Core.CoreApplication: the process's one property set, and the view of an app it runs, which core_window.c
  *   makes with its core window; a desktop process that runs none has no view.
  * - Windows.ApplicationModel.DesignMode: a program never runs inside a designer, so neither design mode is on.
+ * - Windows.Media.Devices.MediaDevice: the default audio endpoints and the selectors for media devices, in media_device.c.
  * - Windows.Foundation.PropertyValue: boxes of values, in value.c; Windows.Foundation.Collections.PropertySet, in map.c.
  * - Windows.Storage.StorageFile, StorageFolder, FileIO, Streams.Buffer and Streams.InMemoryRandomAccessStream, in storage.c.
  * - Windows.Storage.Streams.DataReader and DataWriter, in data.c.
@@ -1065,7 +1066,7 @@ static const struct kind api_kind = {"ApiInformation", L"Windows.Foundation.Meta
 static struct object api_information = {{api_factory_table.slots, api_statics_table.slots}, &api_kind, 1};
 
 static struct object *const classes[] = {&language_factory, &app_languages_factory, &globalization_preferences, &retail_info, &shared_mode, &analytics_info, &network_information,
-	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &api_information,
+	&online_id, &ticket_request_factory, &web_core, &core_application, &design_mode, &media_device_class, &api_information,
 	&core_window_class, &core_cursor_class, &display_information_class, &navigation_manager_class,
 	&package_class, &package_catalog_class, &application_data_class, &property_value_class, &property_set_class, &composite_value_class,
 	&storage_file_class, &storage_folder_class, &file_io_class, &buffer_class, &memory_stream_class, &data_reader_class,
