@@ -776,7 +776,7 @@ static HRESULT STDMETHODCALLTYPE para_query_iface(ITextPara *iface, REFIID iid, 
 	if (!out)
 		return E_INVALIDARG;
 	*out = NULL;
-	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextPara))
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextPara) || IsEqualIID(iid, &IID_ITextPara2))
 		*out = iface;
 	if (!*out)
 		return E_NOINTERFACE;
@@ -1042,7 +1042,69 @@ static HRESULT STDMETHODCALLTYPE para_get_tab(ITextPara *iface, LONG index, floa
 	return S_OK;
 }
 
-static const ITextParaVtbl para_vtbl = {
+// ---- ITextPara2, after what ITextPara answers ----
+
+#define PARA_FIXED(get, set, fixed) \
+	static HRESULT STDMETHODCALLTYPE get(ITextPara *iface, LONG *out) \
+	{ if (!out) return E_INVALIDARG; if (RELEASED(PARA(iface))) return CO_E_RELEASED; *out = fixed; return S_OK; } \
+	static HRESULT STDMETHODCALLTYPE set(ITextPara *iface, LONG value) \
+	{ if (RELEASED(PARA(iface))) return CO_E_RELEASED; return value == fixed || value == tomUndefined ? S_OK : E_NOTIMPL; }
+
+PARA_FIXED(para_get_font_alignment, para_set_font_alignment, 0)
+PARA_FIXED(para_get_hanging, para_set_hanging, tomFalse)
+PARA_FIXED(para_get_snap, para_set_snap, tomFalse)
+PARA_FIXED(para_get_trim, para_set_trim, tomFalse)
+
+static HRESULT STDMETHODCALLTYPE para_get_borders(ITextPara *iface, IUnknown **out)
+{
+	if (out)
+		*out = NULL;
+	return RELEASED(PARA(iface)) ? CO_E_RELEASED : E_NOTIMPL;
+}
+
+// The PFE_ effects of the paragraph, the right-to-left one among them; all of them are known for every paragraph.
+static HRESULT STDMETHODCALLTYPE para_get_effects(ITextPara *iface, LONG *value, LONG *mask)
+{
+	text_para *self = PARA(iface);
+	if (!value || !mask)
+		return E_INVALIDARG;
+	if (RELEASED(self))
+		return CO_E_RELEASED;
+	PARAFORMAT2 format;
+	para_snapshot(self, &format);
+	*value = format.wEffects;
+	*mask = (LONG)((format.dwMask & PFM_EFFECTS) >> 16);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE para_set_effects(ITextPara *iface, LONG value, LONG mask)
+{
+	if (RELEASED(PARA(iface)))
+		return CO_E_RELEASED;
+	PARAFORMAT2 change = {.cbSize = sizeof(change), .dwMask = ((DWORD)mask << 16) & PFM_EFFECTS, .wEffects = (WORD)(value & mask)};
+	return para_store(PARA(iface), &change);
+}
+
+static HRESULT STDMETHODCALLTYPE para_get_property(ITextPara *iface, LONG type, LONG *out)
+{
+	(void)type;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return RELEASED(PARA(iface)) ? CO_E_RELEASED : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE para_set_property(ITextPara *iface, LONG type, LONG value)
+{
+	(void)type; (void)value;
+	return RELEASED(PARA(iface)) ? CO_E_RELEASED : E_INVALIDARG;
+}
+
+static const struct
+{
+	ITextParaVtbl para;
+	const void *para2[16];
+} para_vtbl = {{
 	para_query_iface, para_add_ref, para_release, para_type_info_count, para_type_info, para_ids, para_invoke,
 	para_get_duplicate, para_set_duplicate, para_can_change, para_is_equal, para_reset,
 	para_get_style, para_set_style, para_get_alignment, para_set_alignment, para_get_hyphenation, para_set_hyphenation,
@@ -1053,7 +1115,11 @@ static const ITextParaVtbl para_vtbl = {
 	para_get_page_break, para_set_page_break, para_get_right_indent, para_set_right_indent, para_set_indents, para_set_line_spacing,
 	para_get_space_after, para_set_space_after, para_get_space_before, para_set_space_before, para_get_widow, para_set_widow,
 	para_get_tab_count, para_add_tab, para_clear_tabs, para_delete_tab, para_get_tab,
-};
+}, {
+	para_get_borders, para_get_duplicate, para_set_duplicate, para_get_font_alignment, para_set_font_alignment, para_get_hanging,
+	para_set_hanging, para_get_snap, para_set_snap, para_get_trim, para_set_trim, para_get_effects, para_get_property, para_is_equal,
+	para_set_effects, para_set_property,
+}};
 
 HRESULT tom_para_create(text_range *range, ITextPara **out)
 {
