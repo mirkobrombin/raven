@@ -1,9 +1,12 @@
 // Windowless rich edit as microsoft-ui-xaml's text boxes drive it: text services made for a host of the program's own, asked for
-// ITextServices2, given text, measured with TxGetNaturalSize2, then shut down. The same exports come through msftedit.dll. The exit code names the first check that failed.
+// ITextServices2, given text, measured with TxGetNaturalSize2 and drawn with TxDrawD2D on a render target that records what it is
+// asked to draw, then shut down. The same exports come through msftedit.dll. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <richedit.h>
 #include <imm.h>
+#include <d2d1.h>
+#include <dwrite.h>
 #include "host.h"
 
 static const GUID iid_text_services2 = {0x8d33f741, 0xcf58, 0x11ce, {0xa8, 0x9d, 0x00, 0xaa, 0x00, 0x6c, 0xad, 0xc5}};
@@ -60,6 +63,35 @@ static const ITextHostVtbl host_table = {host_query, host_count, host_count, hos
 	host_imm_release, host_long};
 static ITextHost host = {&host_table};
 
+/* The render target: only what drawing a document calls is answered; it counts rectangles, glyphs and clips. */
+static int fills, glyphs, clips, bad_runs;
+static const void *brush_table[] = {host_query, host_count, host_count};
+static struct { const void **table; } brush = {brush_table};
+
+static HRESULT STDMETHODCALLTYPE target_brush(void *self, const D2D1_COLOR_F *color, const D2D1_BRUSH_PROPERTIES *properties, void **out)
+{
+	*out = &brush;
+	return S_OK;
+}
+
+static void STDMETHODCALLTYPE target_fill(void *self, const D2D1_RECT_F *area, void *paint) { fills++; }
+
+static void STDMETHODCALLTYPE target_glyphs(void *self, D2D1_POINT_2F origin, const DWRITE_GLYPH_RUN *run, void *paint, DWRITE_MEASURING_MODE mode)
+{
+	if (!run->fontFace || !run->glyphOffsets || !run->glyphAdvances || run->fontEmSize <= 0 || origin.y <= 0 || origin.y > 40)
+		bad_runs++;
+	for (UINT32 index = 0; index < run->glyphCount; index++)
+		if (!run->glyphIndices[index] || run->glyphAdvances[index] <= 0)
+			bad_runs++;
+	glyphs += run->glyphCount;
+}
+
+static void STDMETHODCALLTYPE target_clip(void *self, const D2D1_RECT_F *area, D2D1_ANTIALIAS_MODE mode) { clips++; }
+static void STDMETHODCALLTYPE target_unclip(void *self) { clips--; }
+
+static const void *target_table[57];
+static struct { const void **table; } target = {target_table};
+
 typedef HRESULT (WINAPI *create_function)(IUnknown *, ITextHost *, IUnknown **);
 typedef HRESULT (WINAPI *shutdown_function)(IUnknown *);
 #define SERVICE(object, slot, type) ((type)(*(void ***)(object))[slot])
@@ -87,6 +119,19 @@ int raven_entry(void)
 	ReleaseDC(NULL, dc);
 	if (FAILED(measured) || width <= 0 || height <= 0 || ascent <= 0)
 		return 5;
+	target_table[0] = host_query;
+	target_table[1] = target_table[2] = host_count;
+	target_table[8] = target_brush;
+	target_table[17] = target_fill;
+	target_table[29] = target_glyphs;
+	target_table[45] = target_clip;
+	target_table[46] = target_unclip;
+	RECTL bounds = {0, 0, 200, 40};
+	RECT update = {0, 0, 200, 40};
+	if (FAILED(SERVICE(services, 22, HRESULT (RE_THIS *)(void *, void *, LPCRECTL, LPRECT, LONG))(services, &target, &bounds, &update, 0)))
+		return 6;
+	if (glyphs != 5 || bad_runs || !fills || clips)
+		return 7;
 	if (FAILED(shutdown(made)))
 		return 8;
 	SERVICE(services, 2, ULONG (STDMETHODCALLTYPE *)(void *))(services);

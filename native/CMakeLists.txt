@@ -2612,6 +2612,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_richedit_${installer_arch} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${fixture}/richedit.exe)
                 set_tests_properties(native_richedit_${installer_arch} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT RAVEN_PREFIX=${fixture}/richedit-prefix)
+                # Windowless rich edit through ITextServices2, drawn on a Direct2D render target as microsoft-ui-xaml's text boxes draw it.
+                add_custom_command(OUTPUT ${fixture}/text-services.exe
+                    COMMAND ${installer_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
+                        -I${PROJECT_SOURCE_DIR}/native/guest/raven-riched20 -o ${fixture}/text-services.exe
+                        ${PROJECT_SOURCE_DIR}/testdata/native_loader/text_services_client.c -luser32 -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/text_services_client.c VERBATIM)
+                add_custom_target(text_services_fixture_${installer_arch} ALL DEPENDS ${fixture}/text-services.exe)
+                add_test(NAME native_text_services_${installer_arch} COMMAND raven --run-process --execution=native --timeout-ms=60000
+                    ${fixture}/text-services.exe)
+                set_tests_properties(native_text_services_${installer_arch} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    ENVIRONMENT RAVEN_PREFIX=${fixture}/text-services-prefix)
                 # Messages from the program's own message table, with inserts from a va_list, as installers write their logs.
                 list(GET installer_compiler 0 installer_driver)
                 # The tools beside the compiler, or on the path when it is reached through a wrapper directory such as ccache's.
