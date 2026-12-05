@@ -1,14 +1,14 @@
 ---
 title: "Command-line reference"
 order: 1
-description: "The launcher, the inspection modes and the prefix commands."
+description: "The launcher, the inspection modes, the prefix commands and the installed-program commands."
 ---
 The examples run from the source folder with Raven built in `build/native/raven`.
 
 ## Run a program
 
 ```text
-raven --run-process --execution=native [--timeout-ms=N] [--desktop=wayland] [--stdio=inherit] program.exe [library.dll ...] [-- argument ...]
+raven --run-process --execution=native [--timeout-ms=N] [--desktop=wayland|x11] [--stdio=inherit] [--elevated] program.exe [library.dll ...] [-- argument ...]
 ```
 
 | Option | Meaning |
@@ -16,8 +16,9 @@ raven --run-process --execution=native [--timeout-ms=N] [--desktop=wayland] [--s
 | `--run-process` | Start a Windows process |
 | `--execution=native` | Run its code directly on the CPU |
 | `--timeout-ms=N` | A limit for the run, 1 to 86400000 ms, or `none`; without it the program runs until it ends |
-| `--desktop=wayland` | Show its windows on your Wayland desktop |
+| `--desktop=wayland` | Show its windows on your Wayland desktop; `--desktop=x11` uses the experimental X11 desktop |
 | `--stdio=inherit` | Connect it to your terminal |
+| `--elevated` | Start it elevated, as after a User Account Control prompt |
 | `library.dll` | Extra libraries to load with the program |
 | `--` | Everything after it goes to the program |
 
@@ -62,6 +63,17 @@ raven --restore-prefix [snapshot-name]
 ```
 
 They act on the prefix in `RAVEN_PREFIX`, or the default one. Without a name, `--restore-prefix` restores the newest snapshot. See [prefixes and snapshots](/docs/run-apps/prefixes/).
+
+## Installed programs
+
+```text
+raven --list-apps
+raven --discard-layer program
+```
+
+`--list-apps` prints the programs installations recorded in the prefix. `--discard-layer` throws away what one of them changed outside what it owns. See [Installers and runtimes](/docs/run-apps/installers/#remove-a-program).
+
+The options ending in `-fd=`, `--grant-read=`, `--grant-write=`, `--parent-program=`, `--parent-identity=` and `--noninteractive` are passed by Raven to the processes it starts for a program; they are not meant to be typed. To let a program reach your files, use `sandbox.conf` or the file dialog (see [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/)).
 
 ## Settings and installation tools
 
