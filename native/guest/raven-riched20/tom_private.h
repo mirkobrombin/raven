@@ -45,6 +45,8 @@ extern const ITextDocumentVtbl tom_document_vtbl;
 #define TOM_SELECTION_SLOTS 68
 extern const void *const tom_selection_table;
 const void *tom_range2_table(void);
+HRESULT tom_point(text_range *range, LONG type, LONG *x, LONG *y);
+HRESULT tom_range_from_point(rich_ole *owner, LONG x, LONG y, LONG type, ITextRange **out);
 
 #define ALIVE(self) do { if (!(self)->owner || !(self)->owner->editor) return CO_E_RELEASED; } while (0)
 #define OUT_ALIVE(self, pointer) do { ALIVE(self); if (!(pointer)) return E_INVALIDARG; } while (0)

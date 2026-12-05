@@ -1021,9 +1021,10 @@ static HRESULT STDMETHODCALLTYPE range_change_case(ITextRange *iface, LONG type)
 
 static HRESULT STDMETHODCALLTYPE range_get_point(ITextRange *iface, LONG type, LONG *x, LONG *y)
 {
-	(void)type; (void)x; (void)y;
 	ALIVE(RANGE_SELF(iface));
-	return E_NOTIMPL;
+	if (!x || !y)
+		return E_INVALIDARG;
+	return tom_point(RANGE_SELF(iface), type, x, y);
 }
 
 static HRESULT STDMETHODCALLTYPE range_set_point(ITextRange *iface, LONG x, LONG y, LONG type, LONG extend)
@@ -1428,10 +1429,13 @@ static HRESULT STDMETHODCALLTYPE doc_range(ITextDocument *iface, LONG first, LON
 
 static HRESULT STDMETHODCALLTYPE doc_range_point(ITextDocument *iface, LONG x, LONG y, ITextRange **out)
 {
-	(void)iface; (void)x; (void)y;
-	if (out)
-		*out = NULL;
-	return E_NOTIMPL;
+	rich_ole *self = DOC_SELF(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->editor)
+		return CO_E_RELEASED;
+	return tom_range_from_point(self, x, y, 0, out);
 }
 
 const ITextDocumentVtbl tom_document_vtbl = {

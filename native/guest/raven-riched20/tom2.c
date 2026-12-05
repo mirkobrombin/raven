@@ -8,6 +8,55 @@
 #define LACKING(name, ...) static HRESULT STDMETHODCALLTYPE name(ITextRange *iface, __VA_ARGS__) { ALIVE(SELF(iface)); return E_NOTIMPL; }
 
 #define tomAllowFinalEOP 8
+#define tomClientCoord 256
+
+static void client_to_screen(re_editor *editor, POINT *point)
+{
+	if (editor->host)
+		editor->host->lpVtbl->TxClientToScreen(editor->host, point);
+	else if (editor->hwnd)
+		ClientToScreen(editor->hwnd, point);
+}
+
+// Where a range's start (tomStart) or end is drawn, at its line's top, baseline or bottom as TA_ flags of the type ask; on the
+// screen unless tomClientCoord asks for the client area.
+HRESULT tom_point(text_range *range, LONG type, LONG *x, LONG *y)
+{
+	re_editor *editor = range->owner->editor;
+	LONG start, end;
+	tom_range_ends(range, &start, &end);
+	LONG at = type & tomStart ? start : end;
+	if (!editor->layout.count)
+		re_layout_update(editor);
+	POINT point;
+	INT height;
+	re_position(editor, at, FALSE, &point, &height);
+	if ((type & TA_BASELINE) == TA_BASELINE && editor->layout.count)
+		point.y += editor->layout.lines[re_line_at(&editor->layout, at, FALSE)].ascent;
+	else if ((type & TA_BASELINE) == TA_BOTTOM)
+		point.y += height;
+	if (!(type & tomClientCoord))
+		client_to_screen(editor, &point);
+	*x = point.x;
+	*y = point.y;
+	return S_OK;
+}
+
+HRESULT tom_range_from_point(rich_ole *owner, LONG x, LONG y, LONG type, ITextRange **out)
+{
+	re_editor *editor = owner->editor;
+	POINT point = {x, y};
+	if (!(type & tomClientCoord)) {
+		if (editor->host)
+			editor->host->lpVtbl->TxScreenToClient(editor->host, &point);
+		else if (editor->hwnd)
+			ScreenToClient(editor->hwnd, &point);
+	}
+	if (!editor->layout.count)
+		re_layout_update(editor);
+	INT at = re_char_from_point(editor, point.x, point.y, NULL);
+	return tom_range_create(owner, at, at, out);
+}
 
 static HRESULT STDMETHODCALLTYPE get_cch(ITextRange *iface, LONG *out)
 {
