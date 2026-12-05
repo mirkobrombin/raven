@@ -146,6 +146,33 @@ static HRESULT STDMETHODCALLTYPE set_text2(ITextRange *iface, LONG flags, BSTR t
 	return ITextRange_SetText(iface, text);
 }
 
+// The box from the top of the start's line to the bottom of the end's; a range over several lines spans the whole view.
+static HRESULT STDMETHODCALLTYPE get_rect(ITextRange *iface, LONG type, LONG *left, LONG *top, LONG *right, LONG *bottom, LONG *hit)
+{
+	text_range *self = SELF(iface);
+	ALIVE(self);
+	if (!left || !top || !right || !bottom)
+		return E_INVALIDARG;
+	LONG flags = type & tomClientCoord, end_x, end_top;
+	tom_point(self, tomStart | TA_TOP | flags, left, top);
+	tom_point(self, TA_TOP | flags, &end_x, &end_top);
+	tom_point(self, TA_BOTTOM | flags, right, bottom);
+	if (end_top != *top) {
+		RECT view;
+		re_view_rect(self->owner->editor, &view);
+		POINT sides[2] = {{view.left, view.top}, {view.right, view.top}};
+		if (!flags) {
+			client_to_screen(self->owner->editor, &sides[0]);
+			client_to_screen(self->owner->editor, &sides[1]);
+		}
+		*left = sides[0].x;
+		*right = sides[1].x;
+	}
+	if (hit)
+		*hit = 0;
+	return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE get_property(ITextRange *iface, LONG type, LONG *out)
 {
 	(void)type;
@@ -179,7 +206,6 @@ LACKING(delete_subrange, LONG first, LONG limit)
 LACKING(find, ITextRange *range, LONG count, LONG flags, LONG *delta)
 LACKING(get_drop_cap, LONG *line, LONG *position)
 LACKING(get_inline_object, LONG *a, LONG *b, LONG *c, LONG *d, LONG *e, LONG *f, LONG *g, LONG *h, LONG *i)
-LACKING(get_rect, LONG type, LONG *left, LONG *top, LONG *right, LONG *bottom, LONG *hit)
 LACKING(insert_table, LONG columns, LONG rows, LONG autofit)
 LACKING(linearize, LONG flags)
 LACKING(set_drop_cap, LONG line, LONG position)
