@@ -97,10 +97,14 @@ static object *compose(const WCHAR *name, const GUID *factory_iid, const GUID *i
 	/* CreateInstance is the first method of every composable class's factory. */
 	const HRESULT result = METHOD(maker, IButtonFactory_CreateInstance, compose_method)(maker, NULL, &inner, &instance);
 	METHOD(maker, 2, release_method)(maker);
-	if (FAILED(result) || !instance)
+	if (FAILED(result) || !instance) {
+		report(name, result);
 		return NULL;
-	METHOD(instance, 0, query_method)(instance, iid, (void **)&wanted);
+	}
+	const HRESULT found = METHOD(instance, 0, query_method)(instance, iid, (void **)&wanted);
 	METHOD(instance, 2, release_method)(instance);
+	if (FAILED(found))
+		report(name, found);
 	return wanted;
 }
 
@@ -184,8 +188,13 @@ static HRESULT build_page(void)
 		return 22;
 	text_box = add(children, compose(L"Windows.UI.Xaml.Controls.TextBox", &iid_ITextBoxFactory, &iid_IUIElement));
 	object *box = as(text_box, &iid_ITextBox);
-	if (!box || FAILED(METHOD(box, ITextBox_put_Text, string_method)(box, string(L"typed"))))
+	if (!box)
 		return 23;
+	const HRESULT typed = METHOD(box, ITextBox_put_Text, string_method)(box, string(L"typed"));
+	if (FAILED(typed)) {
+		report(L"TextBox.Text", typed);
+		return 25;
+	}
 	list_view = add(children, compose(L"Windows.UI.Xaml.Controls.ListView", &iid_IListViewFactory, &iid_IUIElement));
 	object *items_control = as(list_view, &iid_IItemsControl), *items = NULL;
 	if (!items_control || FAILED(METHOD(items_control, IItemsControl_get_Items, object_method)(items_control, &items)) || !items)
