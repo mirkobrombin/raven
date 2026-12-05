@@ -7,7 +7,7 @@
 #define RE_OBJECT RE_OBJECT_MARK
 
 extern const IID IID_ITextDocument2Old_;
-extern const IID IID_ITextRange2, IID_ITextSelection2;
+extern const IID IID_ITextRange2, IID_ITextSelection2, IID_ITextDocument2;
 
 typedef struct text_range text_range;
 
@@ -46,6 +46,7 @@ extern const ITextDocumentVtbl tom_document_vtbl;
 #define TOM_SELECTION_SLOTS 68
 extern const void *const tom_selection_table;
 const void *tom_range2_table(void);
+const void *tom_document2_table(void);
 HRESULT tom_point(text_range *range, LONG type, LONG *x, LONG *y);
 HRESULT tom_range_from_point(rich_ole *owner, LONG x, LONG y, LONG type, ITextRange **out);
 

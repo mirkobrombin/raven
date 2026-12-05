@@ -13,7 +13,8 @@ static HRESULT STDMETHODCALLTYPE inner_query(IUnknown *iface, REFIID iid, void *
 		*out = &self->inner;
 	else if (IsEqualIID(iid, &IID_IRichEditOle))
 		*out = &self->ole;
-	else if (IsEqualIID(iid, &IID_ITextDocument) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextDocument2Old_))
+	else if (IsEqualIID(iid, &IID_ITextDocument) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextDocument2Old_)
+		|| IsEqualIID(iid, &IID_ITextDocument2))
 		*out = &self->document;
 	if (!*out)
 		return E_NOINTERFACE;
@@ -508,7 +509,7 @@ HRESULT re_ole_create(re_editor *editor, IUnknown *controlling, IUnknown **out)
 	self->controlling = controlling ? controlling : &self->inner;
 	self->inner.lpVtbl = (IUnknownVtbl *)&inner_vtbl;
 	self->ole.lpVtbl = (IRichEditOleVtbl *)&ole_vtbl;
-	self->document.lpVtbl = (ITextDocumentVtbl *)&tom_document_vtbl;
+	self->document.lpVtbl = (ITextDocumentVtbl *)tom_document2_table();
 	self->refs = 1;
 	self->editor = editor;
 	*out = &self->inner;

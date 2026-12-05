@@ -119,7 +119,8 @@ static HRESULT query_inner(text_services *self, REFIID iid, void **out)
 		*out = &self->inner;
 	else if (IsEqualIID(iid, &IID_ITextServices) || IsEqualIID(iid, &IID_ITextServices2))
 		*out = &self->services_vtbl;
-	else if (IsEqualIID(iid, &IID_IRichEditOle) || IsEqualIID(iid, &IID_ITextDocument) || IsEqualIID(iid, &IID_ITextDocument2Old_)) {
+	else if (IsEqualIID(iid, &IID_IRichEditOle) || IsEqualIID(iid, &IID_ITextDocument) || IsEqualIID(iid, &IID_ITextDocument2Old_)
+		|| IsEqualIID(iid, &IID_ITextDocument2)) {
 		if (!self->editor.ole && FAILED(re_ole_create(&self->editor, self->outer, &self->editor.ole)))
 			return E_OUTOFMEMORY;
 		return IUnknown_QueryInterface(self->editor.ole, iid, out);

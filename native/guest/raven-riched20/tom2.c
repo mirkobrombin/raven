@@ -400,3 +400,52 @@ static HRESULT STDMETHODCALLTYPE doc_client_rect(ITextDocument *iface, LONG type
 	return S_OK;
 }
 
+DOC_LACKING(doc_displays, IUnknown **out)
+DOC_LACKING(doc_get_font, void **out)
+DOC_LACKING(doc_set_font, void *font)
+DOC_LACKING(doc_get_para, void **out)
+DOC_LACKING(doc_set_para, void *para)
+DOC_LACKING(doc_story_ranges2, IUnknown **out)
+DOC_LACKING(doc_attach_filter, IUnknown *filter)
+DOC_LACKING(doc_call_manager, IUnknown **out)
+DOC_LACKING(doc_effect_color, LONG index, COLORREF *out)
+DOC_LACKING(doc_imm_context, LONG *out)
+DOC_LACKING(doc_preferred_font, LONG at, LONG page, LONG option, LONG current_page, LONG current_size, BSTR *name, LONG *family, LONG *size)
+DOC_LACKING(doc_strings, IUnknown **out)
+DOC_LACKING(doc_release_call_manager, IUnknown *manager)
+DOC_LACKING(doc_release_imm_context, LONG context)
+DOC_LACKING(doc_set_effect_color, LONG index, LONG value)
+DOC_LACKING(doc_math_properties, LONG *out)
+DOC_LACKING(doc_set_math_properties, LONG options, LONG mask)
+DOC_LACKING(doc_active_story, IUnknown **out)
+DOC_LACKING(doc_set_active_story, IUnknown *story)
+DOC_LACKING(doc_main_story, IUnknown **out)
+DOC_LACKING(doc_new_story, IUnknown **out)
+DOC_LACKING(doc_story, LONG index, IUnknown **out)
+
+static const void *const document2_methods[] = {
+	doc_get_caret_type, doc_set_caret_type, doc_displays, doc_get_font, doc_set_font, doc_get_para, doc_set_para, doc_east_asian_flags,
+	doc_generator, doc_quiet, doc_get_notification_mode, doc_set_notification_mode, doc_selection2, doc_story_ranges2,
+	doc_get_typography, doc_version, doc_window, doc_attach_filter, doc_check_limit, doc_call_manager, doc_client_rect,
+	doc_effect_color, doc_imm_context, doc_preferred_font, doc_get_property, doc_strings, doc_quiet, doc_range2,
+	doc_range_from_point2, doc_release_call_manager, doc_release_imm_context, doc_set_effect_color, doc_set_property,
+	doc_set_typography, doc_beep, doc_quiet, doc_quiet_void, doc_math_properties, doc_set_math_properties, doc_active_story,
+	doc_set_active_story, doc_main_story, doc_new_story, doc_story,
+};
+
+static const void *document2_table[sizeof(ITextDocumentVtbl) / sizeof(void *) + ARRAYSIZE(document2_methods)];
+
+static BOOL CALLBACK build_document2(INIT_ONCE *once, void *parameter, void **context)
+{
+	(void)once; (void)parameter; (void)context;
+	memcpy(document2_table, &tom_document_vtbl, sizeof(ITextDocumentVtbl));
+	memcpy(document2_table + sizeof(ITextDocumentVtbl) / sizeof(void *), document2_methods, sizeof(document2_methods));
+	return TRUE;
+}
+
+const void *tom_document2_table(void)
+{
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	InitOnceExecuteOnce(&once, build_document2, NULL, NULL);
+	return document2_table;
+}
