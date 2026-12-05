@@ -58,7 +58,7 @@ The nightly build changes every day. To keep your results reproducible, download
 
 ## Tests with windows
 
-A program that opens windows needs a Wayland compositor, which a runner does not have. A headless one does: it shows nothing, but your program gets real windows, input and frames, and you can take screenshots. Raven's own tests use labwc:
+A program that opens windows needs a Wayland compositor, which a runner does not have. A headless one does: it shows nothing, but your program gets real windows, input and frames, and you can take screenshots. Raven's own tests use labwc, packaged from Ubuntu 24.04 on; on an older runner, build it or use another wlroots compositor with a headless backend:
 
 ```sh
 sudo apt-get install -y labwc grim
