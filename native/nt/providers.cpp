@@ -3050,6 +3050,38 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (threads_ptr)
 					threads_ptr->serve();
 			}
+			// RAVEN_LIST_SERVED=PATH writes, at the program's first call, every function of the system libraries that the host answers, one
+			// LIBRARY!NAME per line, and ends the run: the reference documentation is made from it. A name is answered when a handler is
+			// registered under it or when a dispatcher touches the call under the probe, computed names and adapters included.
+			if (static const char *const listing = std::getenv("RAVEN_LIST_SERVED"); listing) {
+				const auto answers = [&](const std::string &name) {
+					if (api_registry.has(name) || desktop_api.has(name))
+						return true;
+					process.begin_probe();
+					const struct End { NativeProcess &process; ~End() { process.end_probe(); } } end{process};
+					try {
+						const DesktopScope scope;
+						const WindowCallScope window(windows);
+						return environment.dispatch(name) || module_api.dispatch(name) || resources.dispatch(name) || memory.dispatch(name) ||
+							object_api.dispatch(name) || heap.dispatch(name) || desktop.dispatch(name) || windows.dispatch(name)
+#ifdef RAVEN_VULKAN
+							|| vulkan.dispatch(name) || presenter.dispatch(name)
+#endif
+							;
+					} catch (const ApiProbed &) {
+						return true;
+					} catch (const std::exception &error) {
+						std::cerr << "raven: probing " << name << ": " << error.what() << '\n';
+						return false;
+					}
+				};
+				std::ofstream out(listing);
+				for (const auto library : system_library_names())
+					for (const auto name : system_export_names(library))
+						if (answers(std::string(name)))
+							out << library << '!' << name << '\n';
+				return NativeResult{NativeStop::exited, 0, 0, 0};
+			}
 			bool dispatched;
 			api_in_progress = api_name.c_str();
 			// A Vulkan call takes the desktop lock itself where it reaches a window (see set_surface_source): it waits for the device
