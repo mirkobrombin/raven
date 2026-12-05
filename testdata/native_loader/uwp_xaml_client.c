@@ -43,10 +43,16 @@ static BOOL same(const GUID *left, const GUID *right)
 	return a[0] == b[0] && a[1] == b[1];
 }
 
+// The app stays in its message loop when a step fails, so the step is also written where the debug output shows it.
 static void fail(int code)
 {
-	if (!failed)
-		failed = code;
+	char text[] = "uwp_xaml_client: step 00 failed\n";
+	if (failed)
+		return;
+	failed = code;
+	text[22] = (char)('0' + code / 10 % 10);
+	text[23] = (char)('0' + code % 10);
+	OutputDebugStringA(text);
 }
 
 static void *string(const WCHAR *text)
