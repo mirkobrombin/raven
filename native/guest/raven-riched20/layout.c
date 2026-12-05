@@ -463,7 +463,7 @@ static COLORREF text_color(const re_editor *editor, const CHARFORMAT2W *format)
 }
 
 // Draws one line's stretch that shares a run and a selection state.
-static void draw_piece(re_editor *editor, HDC dc, measure *state, const re_line *line, INT start, INT count, INT *x, INT top, BOOL selected)
+static void draw_piece(re_editor *editor, re_canvas *canvas, measure *state, const re_line *line, INT start, INT count, INT *x, INT top, BOOL selected)
 {
 	const re_doc *doc = &editor->doc;
 	const PARAFORMAT2 *para = &doc->paras[line->para].format;
@@ -471,7 +471,7 @@ static void draw_piece(re_editor *editor, HDC dc, measure *state, const re_line 
 	const CHARFORMAT2W *format = &doc->runs[run].format;
 	measure_font(state, run);
 	INT baseline = top + line->ascent - state->metrics.tmAscent;
-	INT dpi = GetDeviceCaps(dc, LOGPIXELSY);
+	INT dpi = GetDeviceCaps(state->dc, LOGPIXELSY);
 	if (format->dwEffects & CFE_SUBSCRIPT)
 		baseline += state->metrics.tmHeight / 3;
 	if (format->dwEffects & CFE_SUPERSCRIPT)
@@ -480,9 +480,6 @@ static void draw_piece(re_editor *editor, HDC dc, measure *state, const re_line 
 	COLORREF fore = selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : text_color(editor, format);
 	COLORREF back = selected ? GetSysColor(COLOR_HIGHLIGHT) : format->crBackColor;
 	BOOL opaque = selected || !(format->dwEffects & CFE_AUTOBACKCOLOR);
-	SetTextColor(dc, fore);
-	SetBkColor(dc, back);
-	SetBkMode(dc, opaque ? OPAQUE : TRANSPARENT);
 	INT i = 0;
 	while (i < count) {
 		INT j = i;
@@ -497,11 +494,12 @@ static void draw_piece(re_editor *editor, HDC dc, measure *state, const re_line 
 		INT width = stretch_width(state, start + i, j - i, para, *x - (line->x - line->x));
 		measure_font(state, run);
 		if (object) {
-			re_ole_draw(editor, dc, start + i, *x, top + line->ascent);
+			if (canvas->on_dc)
+				re_ole_draw(editor, canvas->dc, start + i, *x, top + line->ascent);
 		} else if (tab) {
 			if (opaque) {
 				RECT area = {*x, top, *x + width, top + line->height};
-				ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &area, NULL, 0, NULL);
+				canvas->fill(canvas, &area, back);
 			}
 		} else if (editor->password) {
 			INT n = j - i;
@@ -509,18 +507,18 @@ static void draw_piece(re_editor *editor, HDC dc, measure *state, const re_line 
 			if (hidden) {
 				for (INT k = 0; k < n; k++)
 					hidden[k] = editor->password;
-				TextOutW(dc, *x, baseline, hidden, n);
+				canvas->text(canvas, *x, baseline, hidden, n, fore, back, opaque);
 				re_free(hidden);
 			}
 		} else {
-			TextOutW(dc, *x, baseline, doc->text + start + i, j - i);
+			canvas->text(canvas, *x, baseline, doc->text + start + i, j - i, fore, back, opaque);
 		}
 		*x += width;
 		i = j;
 	}
 }
 
-static void draw_line(re_editor *editor, HDC dc, measure *state, const re_line *line, INT left, INT top, BOOL selection, INT sel_start, INT sel_end)
+static void draw_line(re_editor *editor, re_canvas *canvas, measure *state, const re_line *line, INT left, INT top, BOOL selection, INT sel_start, INT sel_end)
 {
 	const re_doc *doc = &editor->doc;
 	INT x = left + line->x;
@@ -541,12 +539,44 @@ static void draw_line(re_editor *editor, HDC dc, measure *state, const re_line *
 		if (count > 0 && doc->text[stop - 1] == RE_CR)
 			count--;
 		if (count > 0)
-			draw_piece(editor, dc, state, line, at, count, &x, top, selected);
+			draw_piece(editor, canvas, state, line, at, count, &x, top, selected);
 		at = stop;
 	}
 }
 
+static void gdi_fill(re_canvas *canvas, const RECT *area, COLORREF color)
+{
+	HBRUSH brush = CreateSolidBrush(color);
+	FillRect(canvas->dc, area, brush);
+	DeleteObject(brush);
+}
+
+static void gdi_text(re_canvas *canvas, INT x, INT top, const WCHAR *text, INT count, COLORREF fore, COLORREF back, BOOL opaque)
+{
+	SetTextColor(canvas->dc, fore);
+	SetBkColor(canvas->dc, back);
+	SetBkMode(canvas->dc, opaque ? OPAQUE : TRANSPARENT);
+	TextOutW(canvas->dc, x, top, text, count);
+}
+
+static void gdi_clip(re_canvas *canvas, const RECT *area)
+{
+	canvas->saved = SaveDC(canvas->dc);
+	IntersectClipRect(canvas->dc, area->left, area->top, area->right, area->bottom);
+}
+
+static void gdi_unclip(re_canvas *canvas)
+{
+	RestoreDC(canvas->dc, canvas->saved);
+}
+
 void re_paint(re_editor *editor, HDC dc, const RECT *update)
+{
+	re_canvas canvas = {dc, TRUE, gdi_fill, gdi_text, gdi_clip, gdi_unclip, 0};
+	re_paint_canvas(editor, &canvas, update);
+}
+
+void re_paint_canvas(re_editor *editor, re_canvas *canvas, const RECT *update)
 {
 	RECT view;
 	re_view_rect(editor, &view);
@@ -555,23 +585,14 @@ void re_paint(re_editor *editor, HDC dc, const RECT *update)
 	enum TXTBACKSTYLE back_style = TXTBACK_OPAQUE;
 	if (editor->host)
 		ITextHost_TxGetBackStyle(editor->host, &back_style);
-	if (!(editor->ex_style & WS_EX_TRANSPARENT) && back_style != TXTBACK_TRANSPARENT) {
-		HBRUSH brush = CreateSolidBrush(back);
-		RECT fill;
-		if (update)
-			fill = *update;
-		else
-			fill = view;
-		FillRect(dc, &fill, brush);
-		DeleteObject(brush);
-	}
-	INT saved = SaveDC(dc);
-	IntersectClipRect(dc, view.left, view.top, view.right, view.bottom);
+	if (!(editor->ex_style & WS_EX_TRANSPARENT) && back_style != TXTBACK_TRANSPARENT)
+		canvas->fill(canvas, update ? update : &view, back);
+	canvas->clip(canvas, &view);
 	INT sel_start = editor->sel_start < editor->sel_end ? editor->sel_start : editor->sel_end;
 	INT sel_end = editor->sel_start < editor->sel_end ? editor->sel_end : editor->sel_start;
 	BOOL selection = sel_start != sel_end && (editor->focused || !editor->hide_selection);
 	measure state;
-	measure_begin(&state, dc, editor);
+	measure_begin(&state, canvas->dc, editor);
 	for (INT i = 0; i < editor->layout.count; i++) {
 		const re_line *line = &editor->layout.lines[i];
 		INT top = view.top + line->y - editor->scroll_y;
@@ -579,10 +600,10 @@ void re_paint(re_editor *editor, HDC dc, const RECT *update)
 			break;
 		if (top + line->height <= view.top)
 			continue;
-		draw_line(editor, dc, &state, line, view.left - editor->scroll_x, top, selection, sel_start, sel_end);
+		draw_line(editor, canvas, &state, line, view.left - editor->scroll_x, top, selection, sel_start, sel_end);
 	}
 	measure_end(&state);
-	RestoreDC(dc, saved);
+	canvas->unclip(canvas);
 }
 
 void re_invalidate(re_editor *editor)

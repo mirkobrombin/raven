@@ -234,7 +234,22 @@ void re_layout_document(re_editor *editor, HDC dc, re_layout *out, INT width, IN
 INT re_line_at(const re_layout *layout, INT at, BOOL at_line_start);
 void re_position(re_editor *editor, INT at, BOOL at_line_start, POINT *out, INT *height);
 INT re_char_from_point(re_editor *editor, INT x, INT y, BOOL *at_line_start);
+// Where a document is drawn: a device context, or another surface that draws the same pieces. Text is measured on dc either way, with
+// the piece's font selected into it.
+typedef struct re_canvas re_canvas;
+struct re_canvas
+{
+	HDC dc;
+	BOOL on_dc; // whether what is drawn on dc shows, so embedded objects can draw themselves there
+	void (*fill)(re_canvas *canvas, const RECT *area, COLORREF color);
+	void (*text)(re_canvas *canvas, INT x, INT top, const WCHAR *text, INT count, COLORREF fore, COLORREF back, BOOL opaque);
+	void (*clip)(re_canvas *canvas, const RECT *area);
+	void (*unclip)(re_canvas *canvas);
+	INT saved;
+};
+
 void re_paint(re_editor *editor, HDC dc, const RECT *update);
+void re_paint_canvas(re_editor *editor, re_canvas *canvas, const RECT *update);
 void re_view_rect(re_editor *editor, RECT *out);
 void re_request_resize(re_editor *editor);
 void re_update_caret(re_editor *editor);
