@@ -1001,7 +1001,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         set_tests_properties(native_image_checksum PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
     endif()
     # The Linux half of the VST 3 bridge, built when RAVEN_VST3_SDK_DIRECTORY names the output of scripts/provision-vst3.py: raven-vst.so,
-    # the plugin a Linux host loads, which runs the Windows plugin under Raven.
+    # the plugin a Linux host loads, which runs the Windows plugin under Raven; raven --add-vst makes one for a Windows plugin.
     # A host loads it into its own process, so a release builds it with the portable host binaries.
     set(RAVEN_VST3_SDK_DIRECTORY "" CACHE PATH "Directory holding the VST 3 interface headers provisioned by scripts/provision-vst3.py")
     if(RAVEN_VST3_SDK_DIRECTORY)
@@ -9345,6 +9345,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             # A Linux host loads the bridged plugin, which runs the test plugin under Raven: classes, parameters, states and audio blocks.
             add_test(NAME native_vst_bridge COMMAND vst_bridge_test ${vst_bridged}/Contents/x86_64-linux/RavenGainBridged.so 500)
             set_tests_properties(native_vst_bridge PROPERTIES TIMEOUT 60
+                PASS_REGULAR_EXPRESSION "first block: 0.500 0.500\ncontroller gain: 0.250\nblocks: 500.*\nbridge: done"
+                ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+            # The same through a plugin raven --add-vst made, from the files a release ships.
+            set(vst_made ${CMAKE_CURRENT_BINARY_DIR}/vst-made)
+            add_test(NAME native_vst_bridge_made COMMAND sh -c "rm -rf \"$1\" && \"$2\" --add-vst \"$3\" \"$1\" && \"$4\" \"$1/RavenGain.vst3/Contents/x86_64-linux/RavenGain.so\" 500"
+                sh ${vst_made} $<TARGET_FILE:raven> ${vst_bundle} $<TARGET_FILE:vst_bridge_test>)
+            set_tests_properties(native_vst_bridge_made PROPERTIES TIMEOUT 60
                 PASS_REGULAR_EXPRESSION "first block: 0.500 0.500\ncontroller gain: 0.250\nblocks: 500.*\nbridge: done"
                 ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
             # The plugin's editor in a window of a Linux host on an isolated X server, with its edits coming back through the host's run loop.

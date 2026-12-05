@@ -193,6 +193,58 @@ static void show_fault(int signal)
 // within the steady clock's range wherever it is added to the present.
 static constexpr std::chrono::milliseconds unlimited_run{std::chrono::hours(24 * 365 * 100)};
 
+// raven --add-vst PLUGIN.vst3 [FOLDER]: the Linux VST 3 plugin that runs a Windows one under this Raven, a bundle of the same name in FOLDER
+// (~/.vst3 by default, where Linux hosts look) holding raven-vst.so and the raven-bridge.conf that names the Windows plugin, the raven
+// command and the prefix RAVEN_PREFIX names, if any (vst/plugin.cpp).
+static int add_vst(int argc, char **argv)
+{
+	namespace fs = std::filesystem;
+	if (argc < 3 || argc > 4) {
+		std::cerr << "usage: raven --add-vst PLUGIN.vst3 [FOLDER]\n";
+		return 2;
+	}
+	const auto runtime = fs::read_symlink("/proc/self/exe").parent_path();
+	for (const auto *name : {"raven", "raven-vst.so", "raven-vsthost.exe"})
+		if (!fs::is_regular_file(runtime / name)) {
+			std::cerr << "raven: " << (runtime / name).string() << " is missing: this build has no VST 3 bridge\n";
+			return 1;
+		}
+	std::error_code error;
+	const auto plugin = fs::canonical(argv[2], error);
+	const char *home = std::getenv("HOME");
+	if (error || (argc < 4 && (!home || !*home))) {
+		std::cerr << "raven: " << (error ? std::string(argv[2]) + " does not exist" : "HOME is not set; name a folder") << '\n';
+		return 1;
+	}
+	const auto folder = fs::weakly_canonical(fs::absolute(argc > 3 ? fs::path(argv[3]) : fs::path(home) / ".vst3"));
+	const auto name = plugin.stem().string();
+	const auto bundle = folder / (name + ".vst3");
+	if (std::mismatch(bundle.begin(), bundle.end(), plugin.begin(), plugin.end()).first == bundle.end()) {
+		std::cerr << "raven: " << plugin.string() << " is in " << bundle.string() << "; name another folder\n";
+		return 1;
+	}
+	fs::create_directories(bundle / "Contents" / "x86_64-linux", error);
+	if (!error)
+		fs::create_directories(bundle / "Contents" / "Resources", error);
+	if (!error)
+		fs::copy_file(runtime / "raven-vst.so", bundle / "Contents" / "x86_64-linux" / (name + ".so"), fs::copy_options::overwrite_existing, error);
+	if (error) {
+		std::cerr << "raven: cannot write " << bundle.string() << ": " << error.message() << '\n';
+		return 1;
+	}
+	std::ofstream settings(bundle / "Contents" / "Resources" / "raven-bridge.conf");
+	settings << "plugin=" << plugin.string() << "\nraven=" << (runtime / "raven").string() << '\n';
+	if (const char *prefix = std::getenv("RAVEN_PREFIX"); prefix && *prefix)
+		settings << "prefix=" << fs::weakly_canonical(fs::absolute(prefix)).string() << '\n';
+	settings.close();
+	if (!settings) {
+		std::cerr << "raven: cannot write the settings of " << bundle.string() << '\n';
+		return 1;
+	}
+	std::cout << bundle.string() << '\n';
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	// A Windows program keeps as many files, pipes and sockets open as it needs, far past the soft limit a session may start programs
@@ -228,6 +280,8 @@ int main(int argc, char **argv)
 		(::sched_getaffinity(0, sizeof usable, &usable) != 0 || CPU_COUNT(&usable) > 1))
 		::setenv("RAVEN_PARALLEL", "1", 1);
 	const std::string mode = argc > 1 ? argv[1] : "";
+	if (mode == "--add-vst")
+		return add_vst(argc, argv);
 	// A restart of Windows: the moves and deletions installers left for it, then the programs that run once at the next logon.
 	if (mode == "--reboot") {
 		const auto done = raven::simulate_restart(raven::NativePrefix::from_environment(), std::filesystem::read_symlink("/proc/self/exe"));
