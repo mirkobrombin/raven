@@ -319,8 +319,6 @@ HRESULT tom_client_site_create(rich_ole *owner, IOleClientSite **out)
 
 // ---- ranges ----
 
-#define ALIVE(self) do { if (!(self)->owner || !(self)->owner->editor) return CO_E_RELEASED; } while (0)
-#define OUT_ALIVE(self, pointer) do { ALIVE(self); if (!(pointer)) return E_INVALIDARG; } while (0)
 
 static HRESULT STDMETHODCALLTYPE range_query(ITextRange *iface, REFIID iid, void **out)
 {

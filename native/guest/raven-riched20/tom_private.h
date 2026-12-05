@@ -34,10 +34,14 @@ struct text_range
 	rich_ole *owner;
 	LONG start, end;
 	BOOL is_selection;
+	LONG gravity;			// tomGravityUI and the others: only kept, as nothing here lays out by it yet
 	text_range *next;
 };
 
 extern const ITextDocumentVtbl tom_document_vtbl;
+
+#define ALIVE(self) do { if (!(self)->owner || !(self)->owner->editor) return CO_E_RELEASED; } while (0)
+#define OUT_ALIVE(self, pointer) do { ALIVE(self); if (!(pointer)) return E_INVALIDARG; } while (0)
 
 HRESULT tom_client_site_create(rich_ole *owner, IOleClientSite **out);
 void tom_detach(rich_ole *self);

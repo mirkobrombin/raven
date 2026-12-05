@@ -401,6 +401,7 @@
         "native/guest/raven-riched20/richole.c",
         "native/guest/raven-riched20/rtf.c",
         "native/guest/raven-riched20/tom.c",
+        "native/guest/raven-riched20/tom2.c",
         "native/guest/raven-riched20/tom_library.idl",
         "native/guest/raven-riched20/tom_private.h",
         "native/guest/raven-riched20/tomformat.c",
