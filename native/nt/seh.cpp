@@ -475,6 +475,17 @@ public:
 			}
 			if (const auto *from = unwinder.module_at(caller))
 				std::fprintf(stderr, "raven: called from %s+%llx\n", from->name.c_str(), (unsigned long long)(caller - from->loaded.base()));
+			// A method missing from a COM object's table: the object the call was made on, and where its table lives.
+			uint64_t object = 0, table = 0;
+			std::memcpy(&object, origin.data() + 0x80, 8);
+			try {
+				const auto first = context.process.read_memory(object, 8);
+				std::memcpy(&table, first.data(), 8);
+			} catch (const std::exception &) {
+			}
+			const auto *owner = unwinder.module_at(table);
+			std::fprintf(stderr, "raven: on object %llx, table %llx (%s+%llx)\n", (unsigned long long)object, (unsigned long long)table,
+				owner ? owner->name.c_str() : "unknown", owner ? (unsigned long long)(table - owner->loaded.base()) : 0ULL);
 		}
 		if (std::getenv("RAVEN_BACKTRACE")) {
 			// Registers and the code addresses found on the stack, which is enough to name the callers of a fault.
