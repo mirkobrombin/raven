@@ -1,15 +1,18 @@
 // Windowless rich edit as microsoft-ui-xaml's text boxes drive it: text services made for a host of the program's own, asked for
 // ITextServices2, given text, measured with TxGetNaturalSize2 and drawn with TxDrawD2D on a render target that records what it is
-// asked to draw, then shut down. The same exports come through msftedit.dll. The exit code names the first check that failed.
+// asked to draw, read back through the text object model 2 as the text boxes read it, then shut down. The same exports come through
+// msftedit.dll. The exit code names the first check that failed.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <richedit.h>
 #include <imm.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <tom.h>
 #include "host.h"
 
 static const GUID iid_text_services2 = {0x8d33f741, 0xcf58, 0x11ce, {0xa8, 0x9d, 0x00, 0xaa, 0x00, 0x6c, 0xad, 0xc5}};
+static const GUID iid_text_document2 = {0xc241f5e0, 0x7206, 0x11d8, {0xa2, 0xc7, 0x00, 0xa0, 0xd1, 0xd6, 0xc6, 0xb3}};
 
 /* The host: a 200 by 40 client area, word-wrapped Arial at 12 points, an opaque background. */
 static const RECT client = {0, 0, 200, 40};
@@ -132,6 +135,28 @@ int raven_entry(void)
 		return 6;
 	if (glyphs != 5 || bad_runs || !fills || clips)
 		return 7;
+	/* The whole story as a range: its text without the final mark, the client point of its start, the empty range at that point. */
+	void *document = NULL, *range = NULL, *hit = NULL, *selection = NULL;
+	BSTR text = NULL;
+	LONG x = -1, y = -1, at = -1;
+	if (FAILED(made->lpVtbl->QueryInterface(made, &iid_text_document2, &document)) || !document)
+		return 10;
+	if (FAILED(SERVICE(document, 53, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG, void **))(document, tomForward, 0, &range)) || !range)
+		return 11;
+	if (FAILED(SERVICE(range, 96, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, BSTR *))(range, 0, &text)) || !text || lstrcmpW(text, L"Raven"))
+		return 12;
+	SysFreeString(text);
+	if (FAILED(SERVICE(range, 54, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG *, LONG *))(range, tomStart | tomClientCoord, &x, &y))
+		|| x != 0 || y != 0)
+		return 13;
+	if (FAILED(SERVICE(document, 54, HRESULT (STDMETHODCALLTYPE *)(void *, LONG, LONG, LONG, void **))(document, 1, 1, tomClientCoord, &hit))
+		|| !hit || FAILED(SERVICE(hit, 14, HRESULT (STDMETHODCALLTYPE *)(void *, LONG *))(hit, &at)) || at != 0)
+		return 14;
+	if (FAILED(SERVICE(document, 38, HRESULT (STDMETHODCALLTYPE *)(void *, void **))(document, &selection)) || !selection)
+		return 15;
+	void *objects[] = {selection, hit, range, document};
+	for (int index = 0; index < 4; index++)
+		SERVICE(objects[index], 2, ULONG (STDMETHODCALLTYPE *)(void *))(objects[index]);
 	if (FAILED(shutdown(made)))
 		return 8;
 	SERVICE(services, 2, ULONG (STDMETHODCALLTYPE *)(void *))(services);
