@@ -75,6 +75,9 @@ struct NativeThreadState {
 };
 
 // Images must outlive this stopped/resumable x86-64 Linux process.
+// What a handler meets when it reads or answers the call while a probe is open (see NativeProcess::begin_probe).
+struct ApiProbed {};
+
 class NativeProcess {
 public:
 	NativeProcess(std::span<LoadedImage *const> images, const std::string &bootstrap,
@@ -301,6 +304,10 @@ public:
 	// Low 64 bits of XMM0 to XMM3, where an x64 caller passes the first four floating-point arguments.
 	std::array<uint64_t, 4> api_float_arguments() const;
 	void return_api(uint64_t value);
+	// While a probe is open, a handler's first touch of the call, reading its arguments or answering it, throws ApiProbed: a dispatcher
+	// can be asked whether it serves a name without serving it.
+	void begin_probe() { probing = true; }
+	void end_probe() { probing = false; }
 	// The stack pointer the call in progress was made with.
 	uint64_t api_stack_pointer() const;
 	// The 64-bit thread whose call is in progress, as its GS base tells.
@@ -354,6 +361,7 @@ private:
 	AgentRoom agent_room();
 	struct State;
 	std::unique_ptr<State> state;
+	bool probing = false;
 	void install_segment(uint32_t entry, uint64_t base);
 	uint64_t memory_syscall(uint64_t number, uint64_t a1, uint64_t a2, uint64_t a3 = 0,
 		uint64_t a4 = 0, uint64_t a5 = 0, uint64_t a6 = 0);

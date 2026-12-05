@@ -2400,6 +2400,8 @@ uint64_t NativeProcess::thread_base() const
 
 uint64_t NativeProcess::api_stack_pointer() const
 {
+	if (probing)
+		throw ApiProbed{};
 	state->require_stopped();
 	if (waiting.task)
 		return waiting.stack;
@@ -3805,6 +3807,8 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 
 void NativeProcess::set_api_argument(size_t index, uint32_t value)
 {
+	if (probing)
+		throw ApiProbed{};
 	state->require_stopped();
 	if (!state->side().awaiting_api || state->mode != NativeMode::x86 || index > 127)
 		throw std::runtime_error("native argument rewrite requires a pending x86 API call");
@@ -4156,6 +4160,8 @@ uint64_t NativeProcess::end_translated_call()
 
 std::vector<uint64_t> NativeProcess::api_arguments(size_t count) const
 {
+	if (probing)
+		throw ApiProbed{};
 	state->require_stopped();
 	if (state->side().translated_words && state->side().callbacks.size() == state->side().translated_depth) {
 		auto words = *state->side().translated_words;
@@ -4214,6 +4220,8 @@ std::vector<uint64_t> NativeProcess::api_arguments(size_t count) const
 
 std::array<uint64_t, 4> NativeProcess::api_float_arguments() const
 {
+	if (probing)
+		throw ApiProbed{};
 	state->require_stopped();
 	if (state->side().translated_words && state->side().callbacks.size() == state->side().translated_depth)
 		return state->side().translated_floats;
@@ -4265,6 +4273,8 @@ void NativeProcess::complete_debug_print(uint64_t instruction)
 
 void NativeProcess::return_api(uint64_t value)
 {
+	if (probing)
+		throw ApiProbed{};
 	state->require_stopped();
 	if (state->side().translated_words && state->side().callbacks.size() == state->side().translated_depth) {
 		state->side().translated_result = value;
