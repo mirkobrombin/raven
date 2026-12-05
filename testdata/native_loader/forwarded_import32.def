@@ -1,0 +1,4 @@
+; An export of Microsoft.Internal.FrameworkUdk.dll that the library forwards to bcp47langs.dll.
+LIBRARY microsoft.internal.frameworkudk.dll
+EXPORTS
+	Mui_GetFontFallbackLanguageList@16

@@ -7007,6 +7007,35 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${frameworkudk_sources} ${windowing_core_source} VERBATIM)
                 add_custom_target(frameworkudk_component ALL DEPENDS ${frameworkudk_outputs})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${frameworkudk_outputs})
+                # An import whose library forwards it to a library the program does not import, which the loader brings in for it.
+                find_program(RAVEN_DLLTOOL x86_64-w64-mingw32-dlltool)
+                find_program(RAVEN_DLLTOOL32 i686-w64-mingw32-dlltool)
+                foreach(width 64 32)
+                    set(forwarded_compiler ${RAVEN_MINGW64})
+                    set(forwarded_dlltool ${RAVEN_DLLTOOL})
+                    set(forwarded_entry raven_entry)
+                    if(width EQUAL 32)
+                        set(forwarded_compiler ${RAVEN_MINGW32})
+                        set(forwarded_dlltool ${RAVEN_DLLTOOL32} -k)
+                        set(forwarded_entry _raven_entry)
+                    endif()
+                    if(NOT forwarded_compiler OR NOT forwarded_dlltool)
+                        continue()
+                    endif()
+                    set(forwarded_client ${CMAKE_CURRENT_BINARY_DIR}/forwarded-import${width}.exe)
+                    add_custom_command(OUTPUT ${forwarded_client}
+                        COMMAND ${forwarded_dlltool} -d ${PROJECT_SOURCE_DIR}/testdata/native_loader/forwarded_import${width}.def
+                            -l ${CMAKE_CURRENT_BINARY_DIR}/forwarded-import${width}.a
+                        COMMAND ${forwarded_compiler} -O1 -nostdlib -fno-builtin -fno-stack-protector -Wl,--entry,${forwarded_entry},--no-insert-timestamp
+                            -o ${forwarded_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/forwarded_import_client.c
+                            ${CMAKE_CURRENT_BINARY_DIR}/forwarded-import${width}.a -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/forwarded_import_client.c
+                            ${PROJECT_SOURCE_DIR}/testdata/native_loader/forwarded_import${width}.def VERBATIM)
+                    add_custom_target(forwarded_import_fixture${width} ALL DEPENDS ${forwarded_client})
+                    add_test(NAME native_forwarded_import_x${width} COMMAND raven --run-process --execution=native ${forwarded_client})
+                    set_tests_properties(native_forwarded_import_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/forwarded-import-prefix${width})
+                endforeach()
                 # ninput.dll, the interaction contexts that turn pointer frames into taps and manipulations, for each width.
                 set(ninput_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ninput/ninput.c)
                 # The calls ninput.dll exports only by number.
