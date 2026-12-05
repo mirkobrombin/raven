@@ -323,6 +323,9 @@ int raven_entry(void)
 		!found || FAILED(IDWriteFontCollection_GetFontFamily(fonts, family_index, &family)) || FAILED(IDWriteFontFamily_GetFont(family, 0, &font)) ||
 		FAILED(IDWriteFont_CreateFontFace(font, &face)) || FAILED(IDWriteFontFace_GetGlyphIndices(face, &letter, 1, &glyph)) || !glyph)
 		return 39;
+	/* A family lists its upright fonts before its italic ones, wherever the system keeps their files. */
+	if (IDWriteFont_GetStyle(font) != DWRITE_FONT_STYLE_NORMAL)
+		return 44;
 	DWRITE_GLYPH_RUN run = {face, 20.0f, 1, &glyph, NULL, NULL, FALSE, 0};
 	D2D1_POINT_2F origin = {10.0f, 40.0f};
 	D2D1_RECT_F ink = {0}, wide = {0}, back_ink = {0};

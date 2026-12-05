@@ -390,6 +390,36 @@ static FamilyEntry *list_add(FamilyEntry **list, UINT32 *count, const WCHAR *nam
 	return &grown[(*count)++];
 }
 
+/* A family lists its fonts by stretch, then style, then weight, as DirectWrite does, whatever order the host found their files in; the
+   path and the index in the file part fonts the three leave equal. */
+static int font_order(const FontEntry *a, const FontEntry *b)
+{
+	const WCHAR *x = a->path ? a->path : L"", *y = b->path ? b->path : L"";
+	if (a->stretch != b->stretch)
+		return a->stretch < b->stretch ? -1 : 1;
+	if (a->style != b->style)
+		return a->style < b->style ? -1 : 1;
+	if (a->weight != b->weight)
+		return a->weight < b->weight ? -1 : 1;
+	while (*x && *x == *y)
+		++x, ++y;
+	if (*x != *y)
+		return *x < *y ? -1 : 1;
+	return a->index < b->index ? -1 : a->index > b->index;
+}
+
+static void fonts_sort(FamilyEntry *list, UINT32 count)
+{
+	UINT32 family, outer, inner;
+	for (family = 0; family < count; ++family)
+		for (outer = 1; outer < list[family].count; ++outer)
+			for (inner = outer; inner > 0 && font_order(list[family].entries[inner - 1], list[family].entries[inner]) > 0; --inner) {
+				FontEntry *swap = list[family].entries[inner - 1];
+				list[family].entries[inner - 1] = list[family].entries[inner];
+				list[family].entries[inner] = swap;
+			}
+}
+
 /* Families are listed in name order, as DirectWrite does. */
 static void list_sort(FamilyEntry *list, UINT32 count)
 {
@@ -570,6 +600,7 @@ static BOOL CALLBACK build_system(PINIT_ONCE once, PVOID parameter, PVOID *conte
 					family_add(alias, target->entries[entry]);
 		}
 	}
+	fonts_sort(families, family_count);
 	return TRUE;
 }
 
@@ -617,6 +648,7 @@ static BOOL CALLBACK build_typographic(PINIT_ONCE once, PVOID parameter, PVOID *
 		for (entry = 0; design && entry < design->count; ++entry)
 			family_add(alias, design->entries[entry]);
 	}
+	fonts_sort(typographic_families, typographic_count);
 	return TRUE;
 }
 
