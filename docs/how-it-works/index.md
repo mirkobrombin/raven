@@ -13,6 +13,10 @@ Raven is not an emulator and not a virtual machine. A Windows program's machine 
 | [How calls are answered](/docs/how-it-works/system-calls/) | The libraries a program gets, the three paths a call takes to its answer, and what a missing function does |
 | [Threads and waits](/docs/how-it-works/threads-and-waits/) | Parallel threads, the turn and what is served beside it, and waits on `/dev/ntsync` checked against a TLA+ specification |
 | [Sandbox and layers](/docs/how-it-works/sandbox-and-layers/) | What a program sees of your files, the Landlock confinement under it, and what each program owns in a shared prefix |
+| [Loading programs and libraries](/docs/how-it-works/loader/) | The PE reader, the library search order, API sets, side-by-side assemblies and .NET programs |
+| [Windows, input and drawing](/docs/how-it-works/desktop/) | The window manager inside Raven, frames, GDI, visual styles, input, and windows shared between processes |
+| [Graphics](/docs/how-it-works/graphics/) | DXVK and vkd3d-proton, the Vulkan bridge, presentation, OpenGL, Direct2D and the HLSL compiler |
+| [Files and the registry](/docs/how-it-works/files-and-registry/) | Drives, case, layers on the file system, pipes, and one registry shared by every process |
 
 ## The parts
 
