@@ -16,7 +16,7 @@ ctest --test-dir build -R d2d1         # run the tests whose name matches
 
 Which tests exist depends on what your build found: a test whose libraries, components or inputs are missing is not registered, or is skipped.
 
-The tests that show windows start their own headless compositor (labwc) in `/run/user/<uid>/raven-labwc-runtime`, or `raven-labwc-gpu` for the variants on your graphics card, and never use your desktop. Set `RAVEN_TEST_RUNTIME` to another folder so two runs on one machine do not share a compositor.
+The tests that show windows start their own headless compositor (labwc) in a `raven-labwc-runtime` folder of your user's runtime directory, or `raven-labwc-gpu` for the variants on your graphics card, and never use your desktop. Set `RAVEN_TEST_RUNTIME` to another folder so two runs on one machine do not share a compositor.
 
 Each test run gets `RAVEN_TIMEOUT_MS=5000` unless the test sets its own limit, so a test that hangs fails instead of holding the suite.
 
