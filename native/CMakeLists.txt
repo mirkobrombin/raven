@@ -6853,7 +6853,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-deployment.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-deployment.dll)
                 # Windows.UI.Xaml.dll, UWP's XAML framework, for each width: faces over microsoft-ui-xaml (scripts/provision-xaml.py), which
                 # scripts/generate-uwp-xaml.py writes from Windows.winmd and the Microsoft.UI.Xaml.winmd that build wrote, with the list of the
-                # classes the prefix's registry gives to it. microsoft-ui-xaml's binaries ship in raven-xaml beside it.
+                # classes the prefix's registry gives to it. microsoft-ui-xaml's binaries ship in raven-xaml beside it. The file is named in lower
+                # case, as the loader looks for the runtime's components.
                 set(RAVEN_METADATA_DIR "" CACHE PATH "Directory holding the metadata scripts/provision-metadata.py downloads")
                 set(RAVEN_XAML_COMPONENT_DIR "" CACHE PATH "Directory holding microsoft-ui-xaml built by scripts/provision-xaml.py --arch x64")
                 set(RAVEN_XAML32_COMPONENT_DIR "" CACHE PATH "Directory holding microsoft-ui-xaml built by scripts/provision-xaml.py --arch x86")
@@ -6869,14 +6870,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-uwp-xaml.py ${PROJECT_SOURCE_DIR}/scripts/winmd.py VERBATIM)
                     set(xaml_sources ${xaml_source}/xaml.c ${xaml_source}/face.c ${xaml_source}/manual.c ${xaml_generated}/faces.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                     set(xaml_libraries -lruntimeobject -luser32 -lkernel32 -lgcc)
-                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/windows.ui.xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/windows.ui.xaml.dll
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                         COMMAND ${RAVEN_MINGW64} ${accprop_flags} -I${xaml_source} -Wl,--entry,DllMain,--gc-sections,--no-insert-timestamp
-                            -o ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${xaml_sources} ${xaml_libraries}
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/windows.ui.xaml.dll ${xaml_sources} ${xaml_libraries}
                         COMMAND ${RAVEN_MINGW32} ${accprop_flags} -I${xaml_source} -Wl,--entry,_DllMain@12,--kill-at,--gc-sections,--no-insert-timestamp
-                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll ${xaml_sources} ${xaml_libraries}
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/windows.ui.xaml.dll ${xaml_sources} ${xaml_libraries}
                         DEPENDS ${xaml_sources} ${xaml_source}/face.h VERBATIM)
-                    set(xaml_outputs ${CMAKE_CURRENT_BINARY_DIR}/Windows.UI.Xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/Windows.UI.Xaml.dll ${xaml_classes})
+                    set(xaml_outputs ${CMAKE_CURRENT_BINARY_DIR}/windows.ui.xaml.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/windows.ui.xaml.dll ${xaml_classes})
                     foreach(width 64 32)
                         set(xaml_component ${RAVEN_XAML_COMPONENT_DIR})
                         set(xaml_target ${CMAKE_CURRENT_BINARY_DIR}/raven-xaml)
