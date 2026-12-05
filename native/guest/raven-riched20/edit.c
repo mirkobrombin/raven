@@ -140,7 +140,7 @@ static BOOL play_step(re_editor *editor, re_undo_list *from, INT mode)
 	INT group = from->items[from->count - 1].group;
 	INT saved_group = editor->undo_group;
 	editor->in_undo = mode;
-	editor->undo_group = ++editor->undo_group;
+	++editor->undo_group;
 	INT sel_start = editor->sel_start, sel_end = editor->sel_end;
 	while (from->count && from->items[from->count - 1].group == group) {
 		re_undo_item item = from->items[--from->count];
