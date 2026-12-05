@@ -779,6 +779,7 @@ LRESULT re_format_range(re_editor *editor, FORMATRANGE *range, BOOL render)
 	INT first = re_line_at(&layout, start, TRUE), reached = start;
 	INT origin = first < layout.count ? layout.lines[first].y : 0;
 	INT left = MulDiv(range->rc.left, dpi_x, 1440), top = MulDiv(range->rc.top, dpi_y, 1440);
+	re_canvas canvas = {dc, TRUE, gdi_fill, gdi_text, gdi_clip, gdi_unclip, 0};
 	measure state;
 	measure_begin(&state, dc, editor);
 	for (INT i = first; i < layout.count; i++) {
@@ -788,7 +789,7 @@ LRESULT re_format_range(re_editor *editor, FORMATRANGE *range, BOOL render)
 		if (line->y - origin + line->height > bottom_limit)
 			break;
 		if (render)
-			draw_line(editor, dc, &state, line, left, top + line->y - origin, FALSE, 0, 0);
+			draw_line(editor, &canvas, &state, line, left, top + line->y - origin, FALSE, 0, 0);
 		reached = line->start + line->length;
 	}
 	measure_end(&state);
