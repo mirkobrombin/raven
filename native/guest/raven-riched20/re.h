@@ -137,6 +137,8 @@ struct re_editor
 	INT dpi_x, dpi_y;		// EM_SETDPI: the resolution the host lays text out at; zero takes the device's own
 	DWORD edit_style, edit_style_ex;	// SES_ and SES_EX_ flags, kept for who reads them back
 	WORD bidi_effects;		// BOE_ flags of EM_SETBIDIOPTIONS
+	LONG touch_options[8];		// EM_SETTOUCHOPTIONS, by RTO_ number
+	float touch_scale;		// EM_SETTOUCHSCALE: the size of the touch handles against the text
 	RECT format_rect;		// EM_SETRECT
 	BOOL has_format_rect;
 	INT margin_left, margin_right;

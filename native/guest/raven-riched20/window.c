@@ -2,9 +2,13 @@
 #include "re.h"
 #include <commctrl.h>
 
-// The rich edit of Windows 8 and later takes the resolution to lay text out at; the toolkit headers here predate it.
+// The rich edit of Windows 8 and later takes the resolution to lay text out at and the size of its touch handles; the toolkit
+// headers here predate both.
 #ifndef EM_SETDPI
 #define EM_SETDPI (WM_USER + 328)
+#endif
+#ifndef EM_SETTOUCHSCALE
+#define EM_SETTOUCHSCALE (WM_USER + 338)
 #endif
 
 static HINSTANCE module;
@@ -1943,6 +1947,17 @@ LRESULT re_message(re_editor *editor, UINT message, WPARAM wparam, LPARAM lparam
 		editor->dpi_y = (INT)lparam;
 		re_refresh(editor);
 		return 1;
+	case EM_SETTOUCHSCALE:
+		if (!lparam)
+			return 0;
+		editor->touch_scale = *(const float *)lparam;
+		return 1;
+	case EM_SETTOUCHOPTIONS:
+		if (wparam < ARRAYSIZE(editor->touch_options))
+			editor->touch_options[wparam] = (LONG)lparam;
+		return 0;
+	case EM_GETTOUCHOPTIONS:
+		return wparam < ARRAYSIZE(editor->touch_options) ? editor->touch_options[wparam] : 0;
 	case EM_SETEDITSTYLE:
 		editor->edit_style = (editor->edit_style & ~(DWORD)lparam) | ((DWORD)wparam & (DWORD)lparam);
 		return editor->edit_style;
