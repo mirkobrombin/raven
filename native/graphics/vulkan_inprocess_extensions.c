@@ -129,6 +129,18 @@ static void answer(struct enumerate_record *r, int (*dropped)(const char *), con
 	free(all);
 }
 
+// Whether the driver offers an extension, of the instance (no device in the record) or of a device.
+static int offered(struct enumerate_record *listing, const char *name)
+{
+	uint32_t count = 0;
+	VkExtensionProperties *const all = driver_extensions(listing, 0, &count);
+	int found = 0;
+	for (uint32_t index = 0; all && index < count && !found; ++index)
+		found = !strcmp(all[index].extensionName, name);
+	free(all);
+	return found;
+}
+
 static uint64_t linux_instance_extensions(void *record)
 {
 	answer(record, instance_dropped, own_instance, COUNT(own_instance));
@@ -172,10 +184,15 @@ static uint64_t linux_create_instance(void *record)
 		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
 		return 0;
 	}
+	// VK_KHR_surface stays when the driver has it: the layout swap chain images are presented in (VK_KHR_swapchain, kept on devices
+	// below) depends on it, and programs move their images into that layout whatever shows them.
+	struct enumerate_record listing = {0, 0, 0, 0, VK_SUCCESS};
 	uint32_t count = 0;
-	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index)
-		if (!instance_dropped(info.ppEnabledExtensionNames[index]))
-			names[count++] = info.ppEnabledExtensionNames[index];
+	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index) {
+		const char *const name = info.ppEnabledExtensionNames[index];
+		if (!instance_dropped(name) || (!strcmp(name, VK_KHR_SURFACE_EXTENSION_NAME) && offered(&listing, name)))
+			names[count++] = name;
+	}
 	info.enabledExtensionCount = count;
 	info.ppEnabledExtensionNames = names;
 	r->result = ((PFN_vkCreateInstance)driver_command("vkCreateInstance"))(&info, 0, r->made);
@@ -220,10 +237,16 @@ static uint64_t linux_create_device(void *record)
 		r->result = listing.result != VK_SUCCESS ? listing.result : VK_ERROR_OUT_OF_HOST_MEMORY;
 		return 0;
 	}
+	// VK_KHR_swapchain stays when the driver has it, for the present layout of images; the swap chains themselves remain the library's.
 	uint32_t count = 0;
-	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index)
-		if (!device_dropped(info.ppEnabledExtensionNames[index]))
-			names[count++] = info.ppEnabledExtensionNames[index];
+	for (uint32_t index = 0; index < info.enabledExtensionCount; ++index) {
+		const char *const name = info.ppEnabledExtensionNames[index];
+		int kept = !device_dropped(name);
+		for (uint32_t offer = 0; offer < offered_count && !kept && !strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME); ++offer)
+			kept = !strcmp(offered[offer].extensionName, name);
+		if (kept)
+			names[count++] = name;
+	}
 	for (size_t index = 0; index < COUNT(sharing); ++index) {
 		int has = listed(names, count, sharing[index]);
 		for (uint32_t offer = 0; offer < offered_count && !has; ++offer)
