@@ -65,3 +65,48 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DRAVEN_ROOT_CERTIFICATE_DIRECTORY="$RAVEN_COMPONENTS_DIR/roots"
 cmake --build build -j2
 ```
+
+Skia and its qualified fonts are separate inputs: these scripts do not build or download them. To enable that text-rendering path, supply all three of `RAVEN_SKIA_SOURCE`, `RAVEN_SKIA_LIBRARY` and `RAVEN_FONT_DIRECTORY` in the same CMake configuration. The library must be a font-enabled CPU build compatible with the supplied source. This remains a manual part of the setup.
+
+Graphics DLLs and the pinned libpng build have their own provisioning scripts:
+
+```sh
+python3 scripts/provision-graphics.py --help
+python3 scripts/provision-libpng.py --help
+```
+
+The scripts check their pinned inputs. `provision-libpng.py` prints the `PNG_LIBRARY_RELEASE` and `PNG_PNG_INCLUDE_DIR` arguments to add to CMake. The [graphics page](/docs/run-apps/graphics/#get-the-components) covers DXVK and vkd3d-proton, including the runtime DLL path needed when launching an application. CMake enables what it finds; omitted components leave their features and tests unavailable.
+
+## Component variables
+
+| CMake variable | Points to |
+| --- | --- |
+| `RAVEN_DXVK_PE64_DIR` | 64-bit DXVK DLLs |
+| `RAVEN_DXVK_PE32_DIR` | 32-bit DXVK DLLs |
+| `RAVEN_VKD3D_PE64_DIR` | 64-bit vkd3d-proton DLLs |
+| `RAVEN_SKIA_SOURCE` | The pinned Skia source |
+| `RAVEN_SKIA_LIBRARY` | The font-enabled CPU Skia library |
+| `RAVEN_FONT_DIRECTORY` | The Liberation fonts |
+| `RAVEN_ROOT_CERTIFICATE_DIRECTORY` | Certificates from `provision-roots.py` |
+| `RAVEN_INSTALLER_COMPONENT_DIR` | 64-bit installer components |
+| `RAVEN_INSTALLER32_COMPONENT_DIR` | 32-bit installer components |
+| `RAVEN_CONTROLS_COMPONENT_DIR` | 64-bit common controls |
+| `RAVEN_CONTROLS32_COMPONENT_DIR` | 32-bit common controls |
+| `RAVEN_TEXT_COMPONENT_PATH` | The text layout component |
+| `RAVEN_RTL_COMPONENT_PATH` | The RTL component |
+
+The Skia and font variables go together: CMake requires the source headers and library to exist and checks the font hashes. It does not verify a Skia source revision or library hash.
+
+## Run the tests
+
+```sh
+ctest --test-dir build --output-on-failure -j1
+```
+
+The October 23, 2026 audit recorded 276 passes and eight failures out of 284 tests. Its publication reference was `21fa2aa2284c8cce9f3b9ae811ee65fcd5134fbf`; it used `RelWithDebInfo`, sanitizers disabled, the provisioned graphics, text and installer components, supplied test applications, qualified font-hash cache overrides and serial CTest execution. The [historical result and tested binary hash](/docs/contribute/#historical-test-result) describe the configuration and the limits of its revision record. This is not a result for the current build: run CTest on your own checkout.
+
+## Update
+
+Pull the new source, then run the configure and build commands again. Take a [prefix snapshot](/docs/run-apps/prefixes/) before trying a new build on an application you care about.
+
+Next: [your first application](/docs/get-started/first-application/).
