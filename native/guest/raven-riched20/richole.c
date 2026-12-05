@@ -255,8 +255,8 @@ BOOL re_ole_object_size(re_editor *editor, HDC dc, INT at, SIZE *out)
 	const REOBJECT *object = object_at(editor, at);
 	if (!object)
 		return FALSE;
-	out->cx = re_zoomed(editor, MulDiv(object->sizel.cx, GetDeviceCaps(dc, LOGPIXELSX), 2540));
-	out->cy = re_zoomed(editor, MulDiv(object->sizel.cy, GetDeviceCaps(dc, LOGPIXELSY), 2540));
+	out->cx = re_zoomed(editor, MulDiv(object->sizel.cx, re_dpi(editor, dc, LOGPIXELSX), 2540));
+	out->cy = re_zoomed(editor, MulDiv(object->sizel.cy, re_dpi(editor, dc, LOGPIXELSY), 2540));
 	return TRUE;
 }
 

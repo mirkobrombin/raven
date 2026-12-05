@@ -21,7 +21,7 @@ HFONT re_create_font(const CHARFORMAT2W *format, HDC dc, const re_editor *editor
 {
 	LOGFONTW description;
 	memset(&description, 0, sizeof(description));
-	INT dpi = GetDeviceCaps(dc, LOGPIXELSY);
+	INT dpi = re_dpi(editor, dc, LOGPIXELSY);
 	if (dpi <= 0)
 		dpi = 96;
 	INT height = twips_to_pixels(format->yHeight, dpi);
@@ -88,15 +88,13 @@ static void measure_end(measure *state)
 
 static INT default_tab_width(const measure *state)
 {
-	INT dpi = GetDeviceCaps(state->dc, LOGPIXELSX);
+	INT dpi = re_dpi(state->editor, state->dc, LOGPIXELSX);
 	return re_zoomed(state->editor, MulDiv(720, dpi > 0 ? dpi : 96, 1440));
 }
 
 static INT next_tab(const measure *state, const PARAFORMAT2 *para, INT x)
 {
-	INT dpi = GetDeviceCaps(state->dc, LOGPIXELSX);
-	if (dpi <= 0)
-		dpi = 96;
+	INT dpi = re_dpi(state->editor, state->dc, LOGPIXELSX);
 	for (INT i = 0; i < para->cTabCount && i < MAX_TAB_STOPS; i++) {
 		INT stop = re_zoomed(state->editor, MulDiv(para->rgxTabs[i] & 0xffffff, dpi, 1440));
 		if (stop > x)
@@ -206,7 +204,7 @@ void re_layout_document(re_editor *editor, HDC dc, re_layout *out, INT width, IN
 	out->count = 0;
 	out->total_height = 0;
 	out->widest = 0;
-	INT dpi_x = GetDeviceCaps(dc, LOGPIXELSX), dpi_y = GetDeviceCaps(dc, LOGPIXELSY);
+	INT dpi_x = re_dpi(editor, dc, LOGPIXELSX), dpi_y = re_dpi(editor, dc, LOGPIXELSY);
 	if (dpi_x <= 0)
 		dpi_x = 96;
 	if (dpi_y <= 0)
@@ -361,7 +359,7 @@ void re_layout_update(re_editor *editor)
 		return;
 	INT width = view.right - view.left;
 	if (editor->target_width)
-		width = MulDiv(editor->target_width, GetDeviceCaps(dc, LOGPIXELSX), 1440);
+		width = MulDiv(editor->target_width, re_dpi(editor, dc, LOGPIXELSX), 1440);
 	re_layout_document(editor, dc, &editor->layout, width, 1, 1);
 	release_editor_dc(editor, dc);
 	if (editor->event_mask & ENM_REQUESTRESIZE)
@@ -412,6 +410,15 @@ void re_position(re_editor *editor, INT at, BOOL at_line_start, POINT *out, INT 
 	out->y = view.top + line->y - editor->scroll_y;
 	if (height)
 		*height = line->height;
+}
+
+// The resolution text is laid out at: the one the host set with EM_SETDPI, else the device's.
+INT re_dpi(const re_editor *editor, HDC dc, INT axis)
+{
+	INT dpi = !editor ? 0 : axis == LOGPIXELSX ? editor->dpi_x : editor->dpi_y;
+	if (dpi <= 0)
+		dpi = GetDeviceCaps(dc, axis);
+	return dpi > 0 ? dpi : 96;
 }
 
 INT re_char_from_point(re_editor *editor, INT x, INT y, BOOL *at_line_start)
@@ -471,7 +478,7 @@ static void draw_piece(re_editor *editor, re_canvas *canvas, measure *state, con
 	const CHARFORMAT2W *format = &doc->runs[run].format;
 	measure_font(state, run);
 	INT baseline = top + line->ascent - state->metrics.tmAscent;
-	INT dpi = GetDeviceCaps(state->dc, LOGPIXELSY);
+	INT dpi = re_dpi(editor, state->dc, LOGPIXELSY);
 	if (format->dwEffects & CFE_SUBSCRIPT)
 		baseline += state->metrics.tmHeight / 3;
 	if (format->dwEffects & CFE_SUPERSCRIPT)
@@ -770,8 +777,8 @@ LRESULT re_format_range(re_editor *editor, FORMATRANGE *range, BOOL render)
 	INT bottom_limit = MulDiv(range->rc.bottom - range->rc.top, dpi_y, 1440);
 	re_layout layout;
 	memset(&layout, 0, sizeof(layout));
-	INT zoom_num = editor->zoom_num, zoom_den = editor->zoom_den;
-	editor->zoom_num = editor->zoom_den = 0;
+	INT zoom_num = editor->zoom_num, zoom_den = editor->zoom_den, set_x = editor->dpi_x, set_y = editor->dpi_y;
+	editor->zoom_num = editor->zoom_den = editor->dpi_x = editor->dpi_y = 0;
 	re_layout_document(editor, target, &layout, width, 1, 1);
 	INT start = range->chrg.cpMin, stop = range->chrg.cpMax < 0 ? editor->doc.length : range->chrg.cpMax;
 	if (stop > editor->doc.length)
@@ -795,6 +802,8 @@ LRESULT re_format_range(re_editor *editor, FORMATRANGE *range, BOOL render)
 	measure_end(&state);
 	editor->zoom_num = zoom_num;
 	editor->zoom_den = zoom_den;
+	editor->dpi_x = set_x;
+	editor->dpi_y = set_y;
 	re_layout_free(&layout);
 	if (reached > editor->doc.length - 1 && start < reached)
 		reached = stop > editor->doc.length - 1 ? editor->doc.length : reached;

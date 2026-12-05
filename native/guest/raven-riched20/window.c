@@ -2,6 +2,11 @@
 #include "re.h"
 #include <commctrl.h>
 
+// The rich edit of Windows 8 and later takes the resolution to lay text out at; the toolkit headers here predate it.
+#ifndef EM_SETDPI
+#define EM_SETDPI (WM_USER + 328)
+#endif
+
 static HINSTANCE module;
 
 HINSTANCE re_instance(void)
@@ -1930,6 +1935,35 @@ LRESULT re_message(re_editor *editor, UINT message, WPARAM wparam, LPARAM lparam
 		editor->zoom_den = den;
 		re_refresh(editor);
 		return 1;
+	}
+	case EM_SETDPI:
+		if ((INT)wparam <= 0 || (INT)lparam <= 0)
+			return 0;
+		editor->dpi_x = (INT)wparam;
+		editor->dpi_y = (INT)lparam;
+		re_refresh(editor);
+		return 1;
+	case EM_SETEDITSTYLE:
+		editor->edit_style = (editor->edit_style & ~(DWORD)lparam) | ((DWORD)wparam & (DWORD)lparam);
+		return editor->edit_style;
+	case EM_GETEDITSTYLE:
+		return editor->edit_style;
+	case EM_SETEDITSTYLEEX:
+		editor->edit_style_ex = (editor->edit_style_ex & ~(DWORD)lparam) | ((DWORD)wparam & (DWORD)lparam);
+		return editor->edit_style_ex;
+	case EM_GETEDITSTYLEEX:
+		return editor->edit_style_ex;
+	case EM_SETBIDIOPTIONS: {
+		const BIDIOPTIONS *options = (const BIDIOPTIONS *)lparam;
+		if (options && options->cbSize >= sizeof(*options))
+			editor->bidi_effects = (editor->bidi_effects & ~options->wMask) | (options->wEffects & options->wMask);
+		return 0;
+	}
+	case EM_GETBIDIOPTIONS: {
+		BIDIOPTIONS *options = (BIDIOPTIONS *)lparam;
+		if (options && options->cbSize >= sizeof(*options))
+			options->wEffects = editor->bidi_effects & options->wMask;
+		return 0;
 	}
 	case EM_FORMATRANGE:
 		return re_format_range(editor, (FORMATRANGE *)lparam, (BOOL)wparam);

@@ -134,6 +134,9 @@ struct re_editor
 	BOOL back_system;
 	INT scroll_x, scroll_y;
 	INT zoom_num, zoom_den;
+	INT dpi_x, dpi_y;		// EM_SETDPI: the resolution the host lays text out at; zero takes the device's own
+	DWORD edit_style, edit_style_ex;	// SES_ and SES_EX_ flags, kept for who reads them back
+	WORD bidi_effects;		// BOE_ flags of EM_SETBIDIOPTIONS
 	RECT format_rect;		// EM_SETRECT
 	BOOL has_format_rect;
 	INT margin_left, margin_right;
@@ -234,6 +237,7 @@ void re_layout_document(re_editor *editor, HDC dc, re_layout *out, INT width, IN
 INT re_line_at(const re_layout *layout, INT at, BOOL at_line_start);
 void re_position(re_editor *editor, INT at, BOOL at_line_start, POINT *out, INT *height);
 INT re_char_from_point(re_editor *editor, INT x, INT y, BOOL *at_line_start);
+INT re_dpi(const re_editor *editor, HDC dc, INT axis);
 // Where a document is drawn: a device context, or another surface that draws the same pieces. Text is measured on dc either way, with
 // the piece's font selected into it.
 typedef struct re_canvas re_canvas;
