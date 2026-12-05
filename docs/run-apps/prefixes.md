@@ -33,7 +33,7 @@ The prefix is separate from the Linux runtime that runs the application. It does
 | `drive_c/Users/` | Windows user folders |
 | `registry.dat` | Raven's persistent registry data |
 
-Raven creates the initial folders automatically. The Windows Fonts folder contains links to available host fonts. On process startup, the launcher copies the system tools available beside the runtime into the prefix and registers the supplied COM components when needed. Which components are available depends on your [build configuration](/docs/get-started/installation/#desktop-and-graphics).
+Raven creates the initial folders automatically. The Windows Fonts folder contains links to available host fonts. On process startup, the launcher copies the system tools available beside the runtime into the prefix and registers the supplied COM components when needed. Which components are available depends on your build: the nightly build has them all, a build from source the [components](/docs/contribute/building/#the-components) it was configured with.
 
 ## How it differs from a Wine prefix
 
@@ -81,7 +81,7 @@ RAVEN_PREFIX="$HOME/.local/share/raven/experiment" \
 
 ## Built-in tools
 
-With the [desktop and installer components](/docs/get-started/installation/#desktop-and-graphics) configured, the build places these programs beside `build/native/raven`. Run them through Raven in the prefix you want to manage: the default one, or the one `RAVEN_PREFIX` names.
+The nightly build has these programs in `runtime/`; a build from source with the [installer and desktop components](/docs/contribute/building/#the-components) places them beside `build/native/raven`. Run them through Raven in the prefix you want to manage: the default one, or the one `RAVEN_PREFIX` names.
 
 | Program | Use |
 | --- | --- |

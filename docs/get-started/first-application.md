@@ -5,7 +5,7 @@ description: "Run an installer and start the program it installs."
 ---
 ## Before you start
 
-Complete the [desktop component setup](/docs/get-started/installation/#desktop-and-graphics) first. Direct3D applications also need the [graphics DLLs and runtime path](/docs/run-apps/graphics/#get-the-components).
+[Install Raven](/docs/get-started/installation/) first. The nightly build has everything a desktop program needs; a build from source needs [its components](/docs/contribute/building/#the-components) as well. The commands below write `build/native/raven`; with the nightly build, type `raven`.
 
 Programs go into Raven's default prefix, `$HOME/.local/share/raven/default`, which Raven creates the first time it runs. You need nothing else: programs installed there see each other as they would on one Windows PC, and each keeps its own changes apart. [Why one prefix is enough](/docs/run-apps/prefixes/#why-one-prefix-is-enough) explains how Raven divides it between programs, and how to use a separate prefix if you ever want one.
 
@@ -31,6 +31,19 @@ build/native/raven --run-process --execution=native \
 ```
 
 The program runs until it ends, as on Windows. `--timeout-ms=N` gives a run a limit in milliseconds, which is useful in scripts.
+
+## Start it from your desktop
+
+Raven does not add installed programs to your desktop's menu yet. To start one from the menu, write a desktop entry for it, for example `~/.local/share/applications/app-raven.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=App (Raven)
+Exec=raven --run-process --execution=native --desktop=wayland "/home/you/.local/share/raven/default/drive_c/Program Files/App/app.exe"
+```
+
+Use the full path to `raven` if it is not on the path your desktop starts programs with.
 
 ## Console programs
 
