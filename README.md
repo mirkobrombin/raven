@@ -97,11 +97,10 @@ Some tests need software Raven cannot redistribute; point `RAVEN_MINESWEEPER`, `
 Windows VST 3 plugins run in Linux hosts (DAWs) through a bridge: a Linux plugin that runs the Windows one under Raven and shows its editor inside the host's window. The nightly bundle ships it in `runtime/`; a build from source makes it when `-DRAVEN_VST3_SDK_DIRECTORY` names the output of `python3 scripts/provision-vst3.py --output components/vst3`. For each plugin:
 
 ```sh
-export RAVEN_PREFIX="$HOME/.local/share/raven/plugins"
-runtime/raven-vst-bridge /path/to/Plugin.vst3
+runtime/raven --add-vst /path/to/Plugin.vst3
 ```
 
-This writes `~/.vst3/Plugin.vst3`, which the host finds on its next scan. A plugin that comes with an installer is installed in the same prefix first, and the `.vst3` it installed under the prefix's `drive_c` is the one to bridge. ARA, the extension some plugins use to read the host's tracks, is not supported yet.
+This writes `~/.vst3/Plugin.vst3`, which the host finds on its next scan; run it again if you move Raven. A plugin that comes with an installer is installed with Raven first, and the `.vst3` it installed under the prefix's `drive_c` is the one to add, with the same `RAVEN_PREFIX`. ARA, the extension some plugins use to read the host's tracks, is not supported yet.
 
 ## What works today
 
