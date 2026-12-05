@@ -150,3 +150,27 @@ static HRESULT STDMETHODCALLTYPE unicode_to_hex(ITextRange *iface)
 	return E_NOTIMPL;
 }
 
+static const void *const range2_methods[] = {
+	get_cch, get_cells, get_column, get_count, get_duplicate2, get_font2, set_font2, get_formatted2, set_formatted2, get_gravity,
+	set_gravity, get_para2, set_para2, get_row, get_start_para, get_table, get_url, set_url, add_subrange, build_up_math,
+	delete_subrange, find, get_char2, get_drop_cap, get_inline_object, get_property, get_rect, get_subrange, get_text2,
+	hex_to_unicode, insert_table, linearize, set_active_subrange, set_drop_cap, set_property, set_text2, unicode_to_hex,
+	set_inline_object, math_function_type, insert_image,
+};
+
+static const void *range2_table[TOM_SELECTION_SLOTS + ARRAYSIZE(range2_methods)];
+
+static BOOL CALLBACK build_range2(INIT_ONCE *once, void *parameter, void **context)
+{
+	(void)once; (void)parameter; (void)context;
+	memcpy(range2_table, tom_selection_table, TOM_SELECTION_SLOTS * sizeof(void *));
+	memcpy(range2_table + TOM_SELECTION_SLOTS, range2_methods, sizeof(range2_methods));
+	return TRUE;
+}
+
+const void *tom_range2_table(void)
+{
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	InitOnceExecuteOnce(&once, build_range2, NULL, NULL);
+	return range2_table;
+}

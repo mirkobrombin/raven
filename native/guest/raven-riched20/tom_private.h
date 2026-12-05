@@ -7,6 +7,7 @@
 #define RE_OBJECT RE_OBJECT_MARK
 
 extern const IID IID_ITextDocument2Old_;
+extern const IID IID_ITextRange2, IID_ITextSelection2;
 
 typedef struct text_range text_range;
 
@@ -39,6 +40,11 @@ struct text_range
 };
 
 extern const ITextDocumentVtbl tom_document_vtbl;
+
+// What a selection answers, slot for slot, and the table every range and the selection use (tom2.c).
+#define TOM_SELECTION_SLOTS 68
+extern const void *const tom_selection_table;
+const void *tom_range2_table(void);
 
 #define ALIVE(self) do { if (!(self)->owner || !(self)->owner->editor) return CO_E_RELEASED; } while (0)
 #define OUT_ALIVE(self, pointer) do { ALIVE(self); if (!(pointer)) return E_INVALIDARG; } while (0)

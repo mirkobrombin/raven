@@ -327,7 +327,8 @@ static HRESULT STDMETHODCALLTYPE range_query(ITextRange *iface, REFIID iid, void
 		return E_INVALIDARG;
 	*out = NULL;
 	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &IID_ITextRange)
-		|| (self->is_selection && IsEqualIID(iid, &IID_ITextSelection)))
+		|| IsEqualIID(iid, &IID_ITextRange2) || (self->is_selection && (IsEqualIID(iid, &IID_ITextSelection)
+		|| IsEqualIID(iid, &IID_ITextSelection2))))
 		*out = iface;
 	if (!*out)
 		return E_NOINTERFACE;
@@ -1064,23 +1065,12 @@ static HRESULT STDMETHODCALLTYPE range_embedded(ITextRange *iface, IUnknown **ou
 	return E_NOTIMPL;
 }
 
-static const ITextRangeVtbl range_vtbl = {
-	range_query, range_add_ref, range_release, range_type_info_count, range_type_info, range_ids, range_invoke,
-	range_get_text, range_set_text, range_get_char, range_set_char, range_duplicate, range_formatted, range_set_formatted,
-	range_get_start, range_set_start, range_get_end, range_set_end, range_get_font, range_set_font, range_get_para, range_set_para,
-	range_story_length, range_story_type, range_collapse, range_expand, range_get_index, range_set_index, range_set_range,
-	range_in_range, range_in_story, range_is_equal, range_select, range_start_of, range_end_of, range_move, range_move_start,
-	range_move_end, range_move_while, range_move_start_while, range_move_end_while, range_move_until, range_move_start_until,
-	range_move_end_until, range_find_text, range_find_text_start, range_find_text_end, range_delete, range_cut, range_copy,
-	range_paste, range_can_paste, range_can_edit, range_change_case, range_get_point, range_set_point, range_scroll, range_embedded,
-};
-
 HRESULT tom_range_create(rich_ole *owner, LONG start, LONG end, ITextRange **out)
 {
 	text_range *self = re_calloc(sizeof(*self));
 	if (!self)
 		return E_OUTOFMEMORY;
-	self->iface.lpVtbl = (ITextRangeVtbl *)&range_vtbl;
+	self->iface.lpVtbl = (ITextRangeVtbl *)tom_range2_table();
 	self->refs = 1;
 	self->owner = owner;
 	self->next = owner->ranges;
@@ -1098,7 +1088,7 @@ static HRESULT STDMETHODCALLTYPE sel_get_flags(ITextSelection *iface, LONG *out)
 {
 	text_range *self = SEL_SELF(iface);
 	OUT_ALIVE(self, out);
-	*out = self->owner->editor->sel_start <= self->owner->editor->sel_end ? 0 : tomSelStartActive;
+	*out = !self->is_selection || self->owner->editor->sel_start <= self->owner->editor->sel_end ? 0 : tomSelStartActive;
 	return S_OK;
 }
 
@@ -1181,6 +1171,9 @@ static const struct
 	sel_get_flags, sel_set_flags, sel_get_type, sel_move_left, sel_move_right, sel_move_up, sel_move_down, sel_home, sel_end, sel_type_text,
 };
 
+const void *const tom_selection_table = &selection_vtbl;
+_Static_assert(sizeof(selection_vtbl) == TOM_SELECTION_SLOTS * sizeof(void *), "a selection's table has 68 slots");
+
 HRESULT tom_selection_get(rich_ole *owner, ITextSelection **out)
 {
 	if (owner->selection) {
@@ -1191,7 +1184,7 @@ HRESULT tom_selection_get(rich_ole *owner, ITextSelection **out)
 	text_range *self = re_calloc(sizeof(*self));
 	if (!self)
 		return E_OUTOFMEMORY;
-	self->iface.lpVtbl = (ITextRangeVtbl *)&selection_vtbl;
+	self->iface.lpVtbl = (ITextRangeVtbl *)tom_range2_table();
 	self->refs = 2;
 	self->owner = owner;
 	self->is_selection = TRUE;
