@@ -4373,7 +4373,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(vulkan_bridge_test vulkan_pe_fixture raven-bootstrap)
             add_test(NAME native_vulkan_contract COMMAND vulkan_bridge_test
                 $<TARGET_FILE:raven-bootstrap> ${VULKAN_FIXTURES}/client.exe)
-            set_tests_properties(native_vulkan_contract PROPERTIES TIMEOUT 20 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
+            set_tests_properties(native_vulkan_contract PROPERTIES TIMEOUT 20 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
             add_test(NAME native_vulkan_cli COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/client.exe)
             set_tests_properties(native_vulkan_cli PROPERTIES TIMEOUT 20
                 PASS_REGULAR_EXPRESSION "Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
@@ -4392,7 +4393,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_vulkan_extensions_x64 PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
                 add_test(NAME native_vulkan_queued_extensions_x64 COMMAND ${Python3_EXECUTABLE}
                     ${PROJECT_SOURCE_DIR}/scripts/native-queued-vulkan.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/extensions64.exe)
-                set_tests_properties(native_vulkan_queued_extensions_x64 PROPERTIES TIMEOUT 30)
+                set_tests_properties(native_vulkan_queued_extensions_x64 PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
                 add_custom_command(OUTPUT ${VULKAN_FIXTURES}/mapped-range64.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
                         -idirafter ${Vulkan_INCLUDE_DIRS}
@@ -4457,7 +4458,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/parallel-vulkan64.exe
                         --beside vkCmdFillBuffer,vkCmdPipelineBarrier,vkBeginCommandBuffer,vkEndCommandBuffer,vkResetCommandBuffer)
                     set_tests_properties(native_parallel_vulkan_x64 PROPERTIES TIMEOUT 120 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-vulkan-x64-prefix")
+                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-vulkan-x64-prefix")
                     # A thread that submits and signals a timeline semaphore and one that waits for it, as Direct3D over Vulkan hands its
                     # frames on: submitting, resetting the pool and the waits are answered beside the turn too.
                     add_custom_command(OUTPUT ${VULKAN_FIXTURES}/parallel-vulkan-queue64.exe
@@ -4473,7 +4474,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/parallel-vulkan-queue64.exe
                         --beside vkQueueSubmit,vkWaitSemaphores,vkResetCommandPool,vkGetSemaphoreCounterValue)
                     set_tests_properties(native_parallel_vulkan_queue_x64 PROPERTIES TIMEOUT 120 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-vulkan-queue-x64-prefix")
+                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-vulkan-queue-x64-prefix")
                     # In a serial process the waits reach the bridge through their served stubs, which cannot block there.
                     add_test(NAME native_vulkan_queue_serial_x64 COMMAND raven --run-process --execution=native --timeout-ms=60000
                         ${VULKAN_FIXTURES}/parallel-vulkan-queue64.exe)
