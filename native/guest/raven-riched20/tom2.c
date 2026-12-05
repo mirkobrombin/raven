@@ -99,6 +99,27 @@ static HRESULT STDMETHODCALLTYPE set_formatted2(ITextRange *iface, ITextRange *f
 	return ITextRange_SetFormattedText(iface, from);
 }
 
+// Fonts and paragraphs answer ITextFont2 and ITextPara2 with the same objects.
+static HRESULT STDMETHODCALLTYPE get_font2(ITextRange *iface, ITextFont **out)
+{
+	return ITextRange_GetFont(iface, out);
+}
+
+static HRESULT STDMETHODCALLTYPE set_font2(ITextRange *iface, ITextFont *font)
+{
+	return ITextRange_SetFont(iface, font);
+}
+
+static HRESULT STDMETHODCALLTYPE get_para2(ITextRange *iface, ITextPara **out)
+{
+	return ITextRange_GetPara(iface, out);
+}
+
+static HRESULT STDMETHODCALLTYPE set_para2(ITextRange *iface, ITextPara *para)
+{
+	return ITextRange_SetPara(iface, para);
+}
+
 static HRESULT STDMETHODCALLTYPE get_gravity(ITextRange *iface, LONG *out)
 {
 	OUT_ALIVE(SELF(iface), out);
@@ -189,11 +210,7 @@ static HRESULT STDMETHODCALLTYPE set_property(ITextRange *iface, LONG type, LONG
 
 LACKING(get_cells, IUnknown **out)
 LACKING(get_column, IUnknown **out)
-LACKING(get_font2, void **out)
-LACKING(set_font2, void *font)
 LACKING(get_formatted2, ITextRange **out)
-LACKING(get_para2, void **out)
-LACKING(set_para2, void *para)
 LACKING(get_row, void **out)
 LACKING(get_start_para, LONG *out)
 LACKING(get_table, IUnknown **out)
