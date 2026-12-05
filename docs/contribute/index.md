@@ -1,56 +1,32 @@
 ---
 title: "Development and licenses"
-description: "Find your way around the source, run the tests and contribute."
+description: "Build Raven, run and write its tests, add what a program is missing, and know the rules and licenses a contribution follows."
 ---
-Raven is written in C++20 and lives in `native/`. The `cmd/`, `pkg/` and `internal/` folders hold its first implementation, in Go; new work goes into `native/`.
+Raven is written mostly in C++20, with its PE reader and its waits in Rust, its Windows libraries in C, and its tools in Python. Everything lives in one repository: [github.com/mirkobrombin/raven](https://github.com/mirkobrombin/raven).
 
-## Source layout
+## In this section
 
-| Path | What it contains |
+| Page | What it covers |
 | --- | --- |
-| `native/main.cpp` | The launcher |
-| `native/nt` | NT services: processes, threads, objects, files, the registry, prefixes and snapshots |
-| `native/cpu` | The supervised guest process |
-| `native/graphics` | Vulkan bridge, Wayland presentation and drawing |
-| `native/upstream` | Components from other projects, each with its notices |
-| `scripts` | Provisioning, test programs, benchmarks and application checks |
-| `docs` | Benchmark charts and measurements |
-
-## Build and test
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build -j2
-ctest --test-dir build --output-on-failure -j1
-```
-
-`ctest --test-dir build -N` lists the tests, and `-R PATTERN` runs a subset. Which tests exist depends on the components your build found.
-
-## Historical test result
-
-On October 23, 2026, the recorded CTest run passed 276 of 284 tests, with eight failures and no skipped tests. This is a historical result, not a claim about the current build.
-
-| Field | Recorded configuration |
-| --- | --- |
-| Publication revision associated with the audit | `21fa2aa2284c8cce9f3b9ae811ee65fcd5134fbf` |
-| Build | `RelWithDebInfo`, `RAVEN_SANITIZERS=OFF`, two build workers |
-| Test command | `ctest --test-dir build --output-on-failure -j1` |
-| Components | Font-enabled CPU Skia, Liberation fonts with qualified font-hash cache overrides, libpng, Wayland tools, 32/64-bit DXVK, 64-bit vkd3d-proton, installer and common-control components, RTL and certificate roots |
-| Additional inputs | .NET Framework 3.5 and 4.8, XNA, Visual C++ redistributables and Minesweeper supplied separately |
-| Tested runtime SHA-256 | `8fa0aadace441e65471350de3c0eaf52d3bfa5c3af95b933d154c65b1b0fe197` |
-
-The revision identifies the publication associated with that audit. The retained result does not establish an exact clean-checkout source revision for the tested binary; the font cache overrides were part of the test configuration. Do not use this count as a prediction for another revision or configuration.
-
-The failures were `native_cpu_contracts`, `native_compatible_bitmap_contract`, `native_memory_contract`, `native_d3d12_present_gpu`, `native_d3d12_fullscreen_gpu`, `native_d3d11_present_gpu`, `native_d3d11_fullscreen_gpu` and `native_x86_d3d11_present_gpu`. The last five reported `isolated compositor did not start`; that error alone does not establish a hardware GPU requirement.
-
-## Programs supplied separately
-
-Some tests use software Raven cannot redistribute. Point these variables at your own copies: `RAVEN_MINESWEEPER`, `RAVEN_NETFX_INSTALLER`, `RAVEN_NETFX35_PACKAGE`, `RAVEN_XNA_INSTALLER` and `RAVEN_REDIST_DIRECTORY`; the Go checks also read `RAVEN_NOTEPAD` and `RAVEN_DXBALL`. Tests whose input is missing are skipped.
+| [Building Raven](/docs/contribute/building/) | What a build needs, the minimal build, the components, the options and the source tree |
+| [Tests](/docs/contribute/tests/) | Running the suite, the kinds of tests, writing one, and what the continuous integration checks |
+| [Adding a function or a library](/docs/contribute/adding-code/) | Where a missing function goes, call handlers in the runtime, and Raven's own Windows libraries |
 
 ## Contributing
 
-The most useful contribution is one program that does not work, the command that shows it and what you expected. A small test program that reproduces the same behaviour is even better. For window and drawing changes, include a screenshot.
+The most useful contribution is one program that does not work, the command that shows it, and what you expected. A small test program that reproduces the same behaviour is even better. For window and drawing changes, include a screenshot.
+
+For code, [CONTRIBUTING.md](https://github.com/mirkobrombin/raven/blob/main/CONTRIBUTING.md) is the rule. In short:
+
+- one problem per pull request, with the build options, the tests you ran and their results;
+- commit messages as `type: describe the change`, with a lowercase type such as `feat`, `fix`, `docs` or `test`;
+- a test that reproduces the bug, for both 32-bit and 64-bit callers where the function exists in both;
+- for performance, measurements before and after with the same workload;
+- no proprietary Windows source, leaked material, or disassembly of Windows components; public documentation, specifications and observed behaviour are what a contribution is written from;
+- code from Wine, ReactOS or other projects only where its license allows, with its origin and notices kept.
 
 ## Licenses
 
-Raven's own code is under the MIT License. The components in `native/upstream` and the files derived from them keep their own licenses and notices (GPL, LGPL, BSD, libpng, Unicode and Skia), and a build that includes them follows those terms too. The bitmap font from Go Mono carries the Bigelow & Holmes notice. The website font has its license in `/fonts/LICENSE.txt`.
+Raven's Linux runtime is licensed under GPL-3.0-or-later. Its own Windows libraries, the ones listed in [LICENSES.json](https://github.com/mirkobrombin/raven/blob/main/LICENSES.json), remain under the MIT License. The components in `native/upstream` and the files derived from them keep their own licenses and notices (GPL, LGPL, MIT, BSD, libpng, Unicode and Skia), and a build that includes them follows those terms too. Earlier MIT grants remain valid.
+
+[LICENSES.md](https://github.com/mirkobrombin/raven/blob/main/LICENSES.md) records the boundaries between components and what distributing them requires; [packaging](https://github.com/mirkobrombin/raven/blob/main/docs/packaging.md) describes how to ship the corresponding sources and notices with a build.
