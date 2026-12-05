@@ -173,14 +173,19 @@ const std::vector<FastStub> &fast_stubs()
 
 }
 
-// RAVEN_VULKAN_INPROCESS=1 runs a program's Vulkan calls in its own process, in a guest born with the host's C library:
-// none of them is served, queued or answered beside the turn, since none reaches the runtime.
-// Only a guest whose tasks the agent holds can let Linux code make its own system calls.
+// A program's Vulkan calls run in its own process, in a guest born with the host's C library, when the runtime was built with that
+// library and its bootstrap: none of them is served, queued or answered beside the turn, since none reaches the runtime.
+// RAVEN_VULKAN_INPROCESS=0 keeps them on the bridge. Only a guest whose tasks the agent holds can let Linux code make its own system calls.
 static bool vulkan_inprocess_requested()
 {
 	static const bool requested = [] {
 		const char *setting = std::getenv("RAVEN_VULKAN_INPROCESS");
-		return setting && std::string_view(setting) == "1" && NativeProcess::agent_runs(NativeMode::x64) &&
+		if (setting && std::string_view(setting) == "0")
+			return false;
+		std::error_code error;
+		const auto runtime = std::filesystem::read_symlink("/proc/self/exe", error).parent_path();
+		return !error && std::filesystem::exists(runtime / "raven-bootstrap-linux", error) &&
+			std::filesystem::exists(runtime / RAVEN_VULKAN_INPROCESS_LIBRARY, error) && NativeProcess::agent_runs(NativeMode::x64) &&
 			NativeProcess::agent_holds_tasks();
 	}();
 	return requested;
