@@ -404,6 +404,8 @@ void re_format_merge(CHARFORMAT2W *format, const CHARFORMAT2W *with)
 		format->bAnimation = with->bAnimation;
 	if (mask & CFM_REVAUTHOR)
 		format->bRevAuthor = with->bRevAuthor;
+	if (mask & CFM_COOKIE)
+		format->dwCookie = with->dwCookie;
 	format->dwMask = CFM_ALL2;
 }
 
