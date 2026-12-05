@@ -61,34 +61,19 @@ The rest of this documentation writes `build/native/raven`, the path of a build 
 
 **Update** by downloading and unpacking the new archive over the old one. Your programs and settings are in the prefix, not in this folder, so they stay.
 
-## Get the source
+## Build from source
 
 ```sh
 git clone https://github.com/mirkobrombin/raven.git
 cd raven
-```
-
-## Build
-
-```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j2
 ```
 
-The first configuration downloads pinned releases of Notepad++, SQLite and BusyBox for the tests and checks their SHA-256 hashes. The runtime ends up in `build/native/raven`; there is nothing to install system-wide, and the rest of this documentation uses that path.
-
 This minimal build runs console programs and simple windows. Installers and most desktop programs also need the components Raven builds from its sources and pinned upstream libraries: the common controls, the installer services, the text component and the graphics libraries. [Building Raven](/docs/contribute/building/) lists what a build needs, the provisioning scripts and their CMake options, and the [README](https://github.com/mirkobrombin/raven#installation) has the full command.
 
-## Run the tests
+The runtime is `build/native/raven`; nothing is installed system-wide. To update, pull the source and build again. Take a [snapshot](/docs/run-apps/prefixes/) of your prefix before trying a new build on a program you care about.
 
-```sh
-ctest --test-dir build --output-on-failure -j1
-```
+## Next
 
-The October 23, 2026 audit recorded 276 passes and eight failures out of 284 tests. Its publication reference was `21fa2aa2284c8cce9f3b9ae811ee65fcd5134fbf`; it used `RelWithDebInfo`, sanitizers disabled, the provisioned graphics, text and installer components, supplied test applications, qualified font-hash cache overrides and serial CTest execution. The [historical result and tested binary hash](/docs/contribute/#historical-test-result) describe the configuration and the limits of its revision record. This is not a result for the current build: run CTest on your own checkout.
-
-## Update
-
-Pull the new source, then run the configure and build commands again. Take a [prefix snapshot](/docs/run-apps/prefixes/) before trying a new build on an application you care about.
-
-Next: [your first application](/docs/get-started/first-application/).
+[Run your first program](/docs/get-started/first-application/).
