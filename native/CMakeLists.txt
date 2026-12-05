@@ -4044,6 +4044,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_stat_x${width} COMMAND raven --run-process --execution=native ${ucrt_stat_client})
                     set_tests_properties(native_ucrt_stat_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-stat-prefix${width})
+                    # strtoimax, strtoumax, wcstoimax and wcstoumax, as PPTXCompressor imports strtoumax.
+                    set(ucrt_intmax_client ${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax${width}.exe)
+                    add_custom_command(OUTPUT ${ucrt_intmax_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ucrt_intmax_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_intmax_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_intmax_client.c VERBATIM)
+                    add_custom_target(ucrt_intmax_fixture${width} ALL DEPENDS ${ucrt_intmax_client})
+                    add_test(NAME native_ucrt_intmax_x${width} COMMAND raven --run-process --execution=native ${ucrt_intmax_client})
+                    set_tests_properties(native_ucrt_intmax_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax-prefix${width})
                     # The msvcrt.dll entry points the games of Windows 7 import.
                     set(msvcrt_games_client ${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games${width}.exe)
                     add_custom_command(OUTPUT ${msvcrt_games_client}

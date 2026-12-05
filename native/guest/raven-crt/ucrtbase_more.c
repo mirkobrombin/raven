@@ -1289,6 +1289,9 @@ CRT unsigned long long _wcstoui64(const wchar_t *text, wchar_t **end, int base) 
 CRT long long wcstoll(const wchar_t *text, wchar_t **end, int base) { return _wcstoi64(text, end, base); }
 CRT long long _wcstoll_l(const wchar_t *text, wchar_t **end, int base, _locale_t locale) { return _wcstoi64(text, end, base); }
 CRT unsigned long long _wcstoull_l(const wchar_t *text, wchar_t **end, int base, _locale_t locale) { return wcstoull(text, end, base); }
+/* intmax_t and uintmax_t are long long and unsigned long long, so the <inttypes.h> conversions are the 64-bit ones under other names. */
+__asm__(".section .drectve\n\t.ascii \" -export:strtoimax=strtoll -export:strtoumax=strtoull -export:wcstoimax=wcstoll"
+	" -export:wcstoumax=wcstoull\"\n\t.text");
 CRT long double wcstold(const wchar_t *text, wchar_t **end) { return raven_wcstod(text, end); }
 CRT long long _wtoll(const wchar_t *text) { return _wcstoi64(text, NULL, 10); }
 CRT long _wtol(const wchar_t *text) { return wcstol(text, NULL, 10); }
