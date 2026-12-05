@@ -31,7 +31,7 @@ The tested setup also uses libpng 1.6.59, a CPU build of Skia with the Liberatio
 
 ## Installation
 
-Raven is built from source for now:
+The quickest way to try it is the [nightly build](https://github.com/mirkobrombin/raven/releases/tag/nightly): unpack it and run `runtime/raven`, as [Installation](https://useraven.org/docs/get-started/installation/) explains. To build Raven from source:
 
 ```sh
 git clone https://github.com/mirkobrombin/raven.git
