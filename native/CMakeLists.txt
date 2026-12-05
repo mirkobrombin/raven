@@ -1000,6 +1000,31 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_test(NAME native_image_checksum COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/checksum-client.exe)
         set_tests_properties(native_image_checksum PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
     endif()
+    # The Linux half of the VST 3 bridge, built when RAVEN_VST3_SDK_DIRECTORY names the output of scripts/provision-vst3.py: raven-vst.so,
+    # the plugin a Linux host loads, which runs the Windows plugin under Raven.
+    # A host loads it into its own process, so a release builds it with the portable host binaries.
+    set(RAVEN_VST3_SDK_DIRECTORY "" CACHE PATH "Directory holding the VST 3 interface headers provisioned by scripts/provision-vst3.py")
+    if(RAVEN_VST3_SDK_DIRECTORY)
+        if(NOT EXISTS "${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/funknown.h")
+            message(FATAL_ERROR "RAVEN_VST3_SDK_DIRECTORY must be the output of scripts/provision-vst3.py")
+        endif()
+        set(vst_source ${PROJECT_SOURCE_DIR}/native/guest/raven-vsthost)
+        set(vst_interfaces ${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/funknown.cpp ${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/coreiids.cpp)
+        add_library(raven_vst MODULE vst/plugin.cpp ${vst_source}/interfaces.cpp ${vst_interfaces})
+        target_include_directories(raven_vst PRIVATE ${RAVEN_VST3_SDK_DIRECTORY} ${CMAKE_CURRENT_SOURCE_DIR})
+        set_target_properties(raven_vst PROPERTIES PREFIX "" OUTPUT_NAME raven-vst CXX_VISIBILITY_PRESET hidden)
+        target_compile_options(raven_vst PRIVATE -Wno-format)
+        target_link_libraries(raven_vst PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+        # A Wayland host's editors show through the plugin's own compositor for the runtime (vst/wayland_relay.h).
+        if(TARGET raven_wayland AND WAYLAND_SERVER_FOUND)
+            target_sources(raven_vst PRIVATE vst/wayland_relay.cpp ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c
+                ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-server-protocol.h)
+            target_include_directories(raven_vst PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+            target_compile_definitions(raven_vst PRIVATE RAVEN_VST_WAYLAND)
+            target_link_libraries(raven_vst PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_SERVER)
+        endif()
+        set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-vst.so)
+    endif()
     if(RAVEN_MINGW64)
         set(NCCREATE_CHILD ${CMAKE_CURRENT_BINARY_DIR}/nccreate-child.exe)
         add_custom_command(OUTPUT ${NCCREATE_CHILD}
@@ -9276,17 +9301,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
             endif()
         endif()
-        # The VST 3 bridge, built when RAVEN_VST3_SDK_DIRECTORY names the output of scripts/provision-vst3.py, which holds the interface
-        # headers: raven-vsthost.exe, its Windows side; raven-vst.so, the Linux plugin that runs it; a Windows plugin to test them with.
-        set(RAVEN_VST3_SDK_DIRECTORY "" CACHE PATH "Directory holding the VST 3 interface headers provisioned by scripts/provision-vst3.py")
+        # The VST 3 bridge's Windows side, raven-vsthost.exe, and a Windows plugin to test the bridge with.
         find_program(RAVEN_MINGW64_CXX x86_64-w64-mingw32-g++)
         find_program(RAVEN_DLLTOOL x86_64-w64-mingw32-dlltool)
-        if(RAVEN_VST3_SDK_DIRECTORY AND RAVEN_MINGW64_CXX AND RAVEN_DLLTOOL)
-            if(NOT EXISTS "${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/funknown.h")
-                message(FATAL_ERROR "RAVEN_VST3_SDK_DIRECTORY must be the output of scripts/provision-vst3.py")
-            endif()
-            set(vst_source ${PROJECT_SOURCE_DIR}/native/guest/raven-vsthost)
-            set(vst_interfaces ${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/funknown.cpp ${RAVEN_VST3_SDK_DIRECTORY}/pluginterfaces/base/coreiids.cpp)
+        if(TARGET raven_vst AND RAVEN_MINGW64_CXX AND RAVEN_DLLTOOL)
             set(vst_host ${CMAKE_CURRENT_BINARY_DIR}/raven-vsthost.exe)
             add_custom_command(OUTPUT ${vst_host}
                 COMMAND ${RAVEN_DLLTOOL} -d ${vst_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-vst64.a
@@ -9302,19 +9320,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     -o ${vst_bundle}/Contents/x86_64-win/RavenGain.vst3 ${PROJECT_SOURCE_DIR}/testdata/native_vst/gain_plugin.cpp ${vst_interfaces} -lole32 -lgdi32 -luser32
                 DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_vst/gain_plugin.cpp VERBATIM)
             add_custom_target(vst_bridge ALL DEPENDS ${vst_host} ${vst_bundle}/Contents/x86_64-win/RavenGain.vst3)
-            add_library(raven_vst MODULE vst/plugin.cpp ${vst_source}/interfaces.cpp ${vst_interfaces})
-            target_include_directories(raven_vst PRIVATE ${RAVEN_VST3_SDK_DIRECTORY} ${CMAKE_CURRENT_SOURCE_DIR})
-            set_target_properties(raven_vst PROPERTIES PREFIX "" OUTPUT_NAME raven-vst CXX_VISIBILITY_PRESET hidden)
-            target_compile_options(raven_vst PRIVATE -Wno-format)
-            target_link_libraries(raven_vst PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
-            # A Wayland host's editors show through the plugin's own compositor for the runtime (vst/wayland_relay.h).
-            if(TARGET raven_wayland AND WAYLAND_SERVER_FOUND)
-                target_sources(raven_vst PRIVATE vst/wayland_relay.cpp ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c
-                    ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-server-protocol.h)
-                target_include_directories(raven_vst PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-                target_compile_definitions(raven_vst PRIVATE RAVEN_VST_WAYLAND)
-                target_link_libraries(raven_vst PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_SERVER)
-            endif()
+            set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${vst_host})
             add_executable(vst_bridge_test vst/bridge_test.cpp ${vst_source}/interfaces.cpp ${vst_interfaces})
             target_include_directories(vst_bridge_test PRIVATE ${RAVEN_VST3_SDK_DIRECTORY} ${CMAKE_CURRENT_SOURCE_DIR})
             target_compile_options(vst_bridge_test PRIVATE -Wno-format)
@@ -9808,7 +9814,7 @@ foreach(target IN LISTS host_feature_targets)
     string(APPEND host_features "${target}: $<JOIN:$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>, >\n")
 endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/host-features.txt CONTENT "${host_features}")
-# The guest components built here, one path a line under this build directory, which scripts/package-native.py ships beside the runtime.
+# The components built here, one path a line under this build directory, which scripts/package-native.py ships beside the runtime.
 get_property(runtime_components GLOBAL PROPERTY RAVEN_RUNTIME_COMPONENTS)
 set(runtime_component_lines "")
 foreach(component IN LISTS runtime_components)

@@ -488,8 +488,9 @@ jobs:
             /opt/ci/components/libpng
             /opt/ci/components/openssl
             /opt/ci/components/mingw32
+            /opt/ci/components/vst3
           key: portable-components-${{ hashFiles('scripts/provision-text.py', 'scripts/provision-libpng.py', 'scripts/provision-openssl.py',
-            'scripts/provision-mingw32-layout.py') }}
+            'scripts/provision-mingw32-layout.py', 'scripts/provision-vst3.py') }}
 
       - name: Provision linked components
         if: steps.cache.outputs.cache-hit != 'true'
@@ -499,6 +500,7 @@ jobs:
           python3 scripts/provision-libpng.py --output "${COMPONENTS}/libpng"
           python3 scripts/provision-openssl.py --jobs 4 --output "${COMPONENTS}/openssl"
           python3 scripts/provision-mingw32-layout.py --output "${COMPONENTS}/mingw32"
+          python3 scripts/provision-vst3.py --output "${COMPONENTS}/vst3"
           python3 scripts/provision-text.py --jobs 4 --output "${COMPONENTS}/text"
           cd "${COMPONENTS}/text/skia"
           find . -mindepth 1 -maxdepth 1 ! -name include ! -name src ! -name modules ! -name LICENSE -exec rm -rf {} +
@@ -525,15 +527,15 @@ jobs:
 
       - name: Build
         # Every file that does not build is listed in one run: the older libraries here are where these binaries break first.
-        run: cmake --build "${BUILD}" -j "$(nproc)" --target raven raven-runtime -- -k
+        run: cmake --build "${BUILD}" -j "$(nproc)" --target raven raven-runtime raven_vst -- -k
 
       - name: Check portability
-        run: python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime"
+        run: python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so"
 
       - name: Pack host binaries
         run: |
           tar -C "${BUILD}/native" -cf /opt/ci/portable.tar --transform 's/^host-features.txt$/portable-features.txt/' raven raven-runtime \
-            host-features.txt
+            raven-vst.so host-features.txt
 
       - name: Upload host binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -610,7 +612,7 @@ jobs:
         run: |
           tar -C "${BUILD}/native" -m -xf /opt/ci/portable/portable.tar
           diff -u "${BUILD}/native/host-features.txt" "${BUILD}/native/portable-features.txt"
-          python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime"
+          python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so"
 
       - name: Seal
         run: python3 scripts/package-native.py seal --source "${GITHUB_WORKSPACE}" --build "${BUILD}"
