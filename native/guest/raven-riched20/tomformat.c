@@ -50,7 +50,7 @@ static HRESULT tom_bool_value(LONG value, LONG current, BOOL *out)
 typedef enum
 {
 	FONT_ANIMATION, FONT_BACK, FONT_FORE, FONT_LANGUAGE, FONT_STYLE, FONT_UNDERLINE, FONT_WEIGHT,
-	FONT_KERNING, FONT_POSITION, FONT_SIZE, FONT_SPACING,
+	FONT_KERNING, FONT_POSITION, FONT_SIZE, FONT_SPACING, FONT_COOKIE,
 } font_value;
 
 static LONG font_read(const CHARFORMAT2W *format, font_value which)
@@ -70,6 +70,7 @@ static LONG font_read(const CHARFORMAT2W *format, font_value which)
 	case FONT_POSITION: return format->yOffset;
 	case FONT_SIZE: return format->yHeight;
 	case FONT_SPACING: return format->sSpacing;
+	case FONT_COOKIE: return (LONG)format->dwCookie;
 	}
 	return tomUndefined;
 }
@@ -123,6 +124,10 @@ static void font_write(CHARFORMAT2W *format, font_value which, LONG value)
 	case FONT_SPACING:
 		format->dwMask |= CFM_SPACING;
 		format->sSpacing = (SHORT)value;
+		break;
+	case FONT_COOKIE:
+		format->dwMask |= CFM_COOKIE;
+		format->dwCookie = (DWORD)value;
 		break;
 	}
 }
@@ -191,6 +196,7 @@ static DWORD font_value_mask(font_value which)
 	case FONT_POSITION: return CFM_OFFSET;
 	case FONT_SIZE: return CFM_SIZE;
 	case FONT_SPACING: return CFM_SPACING;
+	case FONT_COOKIE: return CFM_COOKIE;
 	}
 	return 0;
 }
@@ -537,6 +543,75 @@ static HRESULT STDMETHODCALLTYPE font_set_name(ITextFont *iface, BSTR name)
 	CHARFORMAT2W change = {.cbSize = sizeof(change), .dwMask = CFM_FACE};
 	lstrcpynW(change.szFaceName, name, LF_FACESIZE);
 	return font_store(self, &change);
+}
+
+// ---- ITextFont2, after what ITextFont answers ----
+
+// Typography riched20 does not lay out by: each reads its default, and only the default can be set.
+#define FONT_FIXED(get, set, fixed) \
+	static HRESULT STDMETHODCALLTYPE get(ITextFont *iface, LONG *out) \
+	{ if (!out) return E_INVALIDARG; if (RELEASED(FONT(iface))) return CO_E_RELEASED; *out = fixed; return S_OK; } \
+	static HRESULT STDMETHODCALLTYPE set(ITextFont *iface, LONG value) \
+	{ if (RELEASED(FONT(iface))) return CO_E_RELEASED; return value == fixed || value == tomUndefined ? S_OK : E_NOTIMPL; }
+
+FONT_FIXED(font_get_ligatures, font_set_ligatures, tomFalse)
+FONT_FIXED(font_get_space_alpha, font_set_space_alpha, tomFalse)
+FONT_FIXED(font_get_space_numeric, font_set_space_numeric, tomFalse)
+FONT_FIXED(font_get_space_parens, font_set_space_parens, tomFalse)
+FONT_FIXED(font_get_char_rep, font_set_char_rep, 0)
+FONT_FIXED(font_get_compression, font_set_compression, 0)
+FONT_FIXED(font_get_double_strike, font_set_double_strike, tomFalse)
+FONT_FIXED(font_get_math_zone, font_set_math_zone, tomFalse)
+FONT_FIXED(font_get_width_pairs, font_set_width_pairs, tomFalse)
+FONT_FIXED(font_get_width_space, font_set_width_space, tomFalse)
+FONT_FIXED(font_get_old_numbers, font_set_old_numbers, tomFalse)
+FONT_FIXED(font_get_overlapping, font_set_overlapping, tomFalse)
+FONT_FIXED(font_get_sub_super, font_set_sub_super, tomFalse)
+FONT_FIXED(font_get_scaling, font_set_scaling, 100)
+FONT_FIXED(font_get_underline_mode, font_set_underline_mode, 0)
+FONT_FIXED(font_get_effects2_value, font_set_effects2_value, 0)
+
+// The count of extra properties a font carries, which GetPropertyInfo would list: none here.
+static HRESULT STDMETHODCALLTYPE font_get_count(ITextFont *iface, LONG *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	if (RELEASED(FONT(iface)))
+		return CO_E_RELEASED;
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_cookie(ITextFont *iface, LONG *out)
+{
+	return font_get_value(FONT(iface), FONT_COOKIE, out);
+}
+
+static HRESULT STDMETHODCALLTYPE font_set_cookie(ITextFont *iface, LONG value)
+{
+	return font_set_value(FONT(iface), FONT_COOKIE, value);
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_link_type(ITextFont *iface, LONG *out)
+{
+	return font_get_compression(iface, out);
+}
+
+static HRESULT STDMETHODCALLTYPE font_get_space_extension(ITextFont *iface, float *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	if (RELEASED(FONT(iface)))
+		return CO_E_RELEASED;
+	*out = 0.0f;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE font_set_space_extension(ITextFont *iface, float value)
+{
+	if (RELEASED(FONT(iface)))
+		return CO_E_RELEASED;
+	return value == 0.0f ? S_OK : E_NOTIMPL;
 }
 
 static const ITextFontVtbl font_vtbl = {
