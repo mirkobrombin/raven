@@ -51,6 +51,11 @@ constexpr std::array<std::pair<std::string_view, uint16_t>, 12> dsound_ordinals{
 	{"DirectSoundCaptureCreate", 6}, {"DirectSoundCaptureEnumerateA", 7}, {"DirectSoundCaptureEnumerateW", 8}, {"GetDeviceID", 9},
 	{"DirectSoundFullDuplexCreate", 10}, {"DirectSoundCreate8", 11}, {"DirectSoundCaptureCreate8", 12},
 }};
+// XInput 1.3 keeps the numbers of its DirectX release, which games built with that SDK import it by (Skyrim Special Edition: 2 to 4).
+constexpr std::array<std::pair<std::string_view, uint16_t>, 7> xinput1_3_ordinals{{
+	{"XInputGetState", 2}, {"XInputSetState", 3}, {"XInputGetCapabilities", 4}, {"XInputEnable", 5}, {"XInputGetDSoundAudioDeviceGuids", 6},
+	{"XInputGetBatteryInformation", 7}, {"XInputGetKeystroke", 8},
+}};
 // The system file checker's catalog functions have numbers and no names.
 constexpr std::array<std::pair<std::string_view, uint16_t>, 2> sfc_ordinals{{{"SfpInstallCatalog", 8}, {"SfpDeleteCatalog", 9}}};
 // uxtheme.dll's dark mode functions, which programs take by these numbers.
@@ -109,6 +114,8 @@ std::span<const std::pair<std::string_view, uint16_t>> system_export_ordinals(st
 		return dsound_ordinals;
 	if (dll == "sfc.dll")
 		return sfc_ordinals;
+	if (dll == "xinput1_3.dll")
+		return xinput1_3_ordinals;
 	if (dll == "uxtheme.dll")
 		return uxtheme_ordinals;
 	if (dll == "wldap32.dll")

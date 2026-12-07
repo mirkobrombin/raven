@@ -4732,6 +4732,31 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         endfunction()
         raven_kernel_fixture(kernel-file kernel_files_client.c 0x1b1000000 "-lkernel32")
         raven_kernel_fixture(kernel-ansi kernel_ansi_client.c 0x1b5000000 "-lkernel32;-ladvapi32")
+        # A game's import of XInput 1.3 by number (xinput_ordinal_client.c), through an import library that names the numbers alone.
+        if(RAVEN_DLLTOOL)
+            add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal.exe
+                COMMAND ${RAVEN_DLLTOOL} -d ${LOADER_SOURCES}/xinput1_3_ordinals.def -l ${CMAKE_CURRENT_BINARY_DIR}/xinput1_3_ordinals.a
+                COMMAND ${RAVEN_MINGW64} -O1 -nostdlib -fno-stack-protector -fno-builtin -mno-stack-arg-probe -Wl,--entry,raven_entry,--image-base,0x1d3000000
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal.exe ${LOADER_SOURCES}/xinput_ordinal_client.c ${CMAKE_CURRENT_BINARY_DIR}/xinput1_3_ordinals.a -lkernel32
+                DEPENDS ${LOADER_SOURCES}/xinput_ordinal_client.c ${LOADER_SOURCES}/xinput1_3_ordinals.def VERBATIM)
+            add_custom_target(xinput_ordinal_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal.exe)
+            add_test(NAME native_xinput_ordinals COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal.exe)
+            set_tests_properties(native_xinput_ordinals PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_xinput_ordinals)
+        endif()
+        # The same import from a 32-bit game, whose names carry the stdcall argument size.
+        find_program(RAVEN_DLLTOOL32 i686-w64-mingw32-dlltool)
+        if(RAVEN_MINGW32 AND RAVEN_DLLTOOL32)
+            add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal32.exe
+                COMMAND ${RAVEN_DLLTOOL32} -k -d ${LOADER_SOURCES}/xinput1_3_ordinals32.def -l ${CMAKE_CURRENT_BINARY_DIR}/xinput1_3_ordinals32.a
+                COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,_raven_entry,--no-insert-timestamp
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal32.exe ${LOADER_SOURCES}/xinput_ordinal_client.c ${CMAKE_CURRENT_BINARY_DIR}/xinput1_3_ordinals32.a -lkernel32
+                DEPENDS ${LOADER_SOURCES}/xinput_ordinal_client.c ${LOADER_SOURCES}/xinput1_3_ordinals32.def VERBATIM)
+            add_custom_target(xinput_ordinal32_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal32.exe)
+            add_test(NAME native_x86_xinput_ordinals COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/xinput-ordinal32.exe)
+            set_tests_properties(native_x86_xinput_ordinals PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_x86_xinput_ordinals)
+        endif()
         # Names in folders the runtime has read are found without looking at the folder again: the hot path's 20000 lookups check it
         # a handful of times, and changes made under one spelling are seen under another at once.
         raven_kernel_fixture(path-case path_case_client.c 0x1b5000000 "-lkernel32")
