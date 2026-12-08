@@ -516,6 +516,34 @@ bool NativePaths::changeable(const std::filesystem::path &host) const
 	return in_prefix(host) || sandbox().access(host) == Sandbox::Access::write;
 }
 
+std::optional<std::filesystem::path> NativePaths::real_folder(const std::filesystem::path &folder) const
+{
+	std::error_code error;
+	// A folder held open (/proc/self/fd/N) is read once, as its descriptor names it: looked up again by that name, it could be another.
+	const auto real = folder.native().starts_with("/proc/self/fd/") ? std::filesystem::read_symlink(folder, error) :
+		std::filesystem::weakly_canonical(folder, error);
+	if (error)
+		return std::nullopt;
+	for (const auto &root : {prefix.root(), app_layer().active() ? layer_root() : std::filesystem::path()}) {
+		if (root.empty())
+			continue;
+		const auto inside = real.lexically_relative(std::filesystem::weakly_canonical(root, error));
+		if (!error && !inside.empty() && *inside.begin() != "..")
+			return inside == "." ? root : root / inside;
+	}
+	return std::nullopt;
+}
+
+bool NativePaths::in_drives(const std::filesystem::path &host) const
+{
+	for (const auto &root : {prefix.root(), app_layer().active() ? layer_root() : std::filesystem::path()}) {
+		const auto inside = root.empty() ? std::filesystem::path() : host.lexically_normal().lexically_relative(root);
+		if (const auto drive = inside.empty() ? std::string() : inside.begin()->string(); drive.size() == 7 && drive.starts_with("drive_"))
+			return true;
+	}
+	return false;
+}
+
 bool NativePaths::in_prefix(const std::filesystem::path &host) const
 {
 	const auto within = [&](const std::string &root) {
@@ -687,12 +715,21 @@ bool NativePaths::prepare_change(Resolved &resolved, bool copy, bool tree) const
 		else if (std::filesystem::is_directory(status))
 			std::filesystem::create_directory(target, error);
 		else if (std::filesystem::is_symlink(status)) {
-			// A relative link keeps pointing where it did in the prefix.
+			// A relative link keeps pointing where it did in the prefix, from the folders the host really finds. The copy's folder is held
+			// from the check to the link, as the link functions hold theirs.
 			auto content = std::filesystem::read_symlink(resolved.host, error);
-			if (!error && content.is_relative())
-				content = (resolved.host.parent_path() / content).lexically_normal().lexically_relative(target.parent_path());
-			if (!error)
-				std::filesystem::create_symlink(content, target, error);
+			const int held = ::open(target.parent_path().c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+			if (!error && content.is_relative()) {
+				const auto from = real_folder(resolved.host.parent_path());
+				const auto to = held < 0 ? std::nullopt : real_folder("/proc/self/fd/" + std::to_string(held));
+				const auto place = from ? (*from / content).lexically_normal() : std::filesystem::path();
+				content = to && in_drives(place) ? place.lexically_relative(*to) : std::filesystem::path();
+			}
+			const bool made = !error && held >= 0 && !content.empty() && !::symlinkat(content.c_str(), held, target.filename().c_str());
+			if (held >= 0)
+				::close(held);
+			if (!made)
+				return false;
 		}
 		else {
 			std::filesystem::copy_file(resolved.host, target, std::filesystem::copy_options::overwrite_existing, error);

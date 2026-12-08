@@ -57,7 +57,14 @@ public:
 	bool listed(const std::filesystem::path &host) const;
 	// Whether a host file or folder may be changed: everything in the prefix's drives, only what the sandbox grants for writing on Z:.
 	bool changeable(const std::filesystem::path &host) const;
-	// Whether a host path lies in the prefix's drives, or in the layer of the program's own, without following links.
+	// A folder of the prefix, or of the program's layer, where the host really finds it with the links on its way followed, spelled from
+	// the root it lies in; none when it lies in neither. The host resolves a relative link from there.
+	std::optional<std::filesystem::path> real_folder(const std::filesystem::path &folder) const;
+	// Whether a host path lies in a drive of the prefix or of the program's layer, without following links: not in the prefix's own
+	// files beside them (the registry, the package stores). Where a link may lead.
+	bool in_drives(const std::filesystem::path &host) const;
+	// Whether a host path lies in the prefix (its drives and its own files: the registry, the keys, the package stores), or in the layer
+	// of the program's own, without following links.
 	bool in_prefix(const std::filesystem::path &host) const;
 	// The layer of an installed program (apps.h): the host path that holds a prefix file or folder for it, its layer's copy when there is one.
 	std::filesystem::path preferred(const std::filesystem::path &host) const;
