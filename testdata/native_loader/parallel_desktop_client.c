@@ -131,6 +131,10 @@ int raven_entry(void)
 			return 3;
 	while (ready < 4)
 		Sleep(1);
+	// The process's first look at a queue takes the desktop whole. The main thread makes it before the threads start: a thread whose
+	// first look came before another's was done would take it whole as well.
+	MSG first;
+	PeekMessageW(&first, NULL, 0, 0, PM_NOREMOVE);
 	SetEvent(start);
 	if (WaitForMultipleObjects(4, threads, TRUE, 30000) != WAIT_OBJECT_0)
 		return 4;
