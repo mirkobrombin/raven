@@ -81,10 +81,6 @@ uint64_t NativeWindows::successor(uint64_t leaving) const
 	const auto *record = std::as_const(objects).window(owner);
 	if (!record || owner == leaving || record->destroying || !record->visible || (record->style & ws_disabled))
 		return 0;
-	// An owner on another thread is not activated synchronously here: WPF's SplashScreen hides its window on its own thread while
-	// the main thread waits for it, so a sent WM_WINDOWPOSCHANGING to the owner deadlocked both.
-	if (record->thread && window->thread && record->thread != window->thread)
-		return 0;
 	return owner;
 }
 

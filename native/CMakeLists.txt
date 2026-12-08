@@ -6042,6 +6042,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(cross_window_fixture${width} ALL DEPENDS ${cross_window_client})
                     add_test(NAME native_cross_window_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${cross_window_client})
                     set_tests_properties(native_cross_window_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # A layered window updated from another thread while its owner waits without a message loop (layered_cross_thread_client.c).
+                    set(layered_cross_thread_client ${CMAKE_CURRENT_BINARY_DIR}/layered-cross-thread${width}.exe)
+                    add_custom_command(OUTPUT ${layered_cross_thread_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${layered_cross_thread_client} ${LOADER_SOURCES}/layered_cross_thread_client.c -lgdi32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/layered_cross_thread_client.c VERBATIM)
+                    add_custom_target(layered_cross_thread_fixture${width} ALL DEPENDS ${layered_cross_thread_client})
+                    add_test(NAME native_layered_cross_thread_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${layered_cross_thread_client})
+                    set_tests_properties(native_layered_cross_thread_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/layered-cross-thread-prefix${width})
                     set(rebar_rows_client ${CMAKE_CURRENT_BINARY_DIR}/rebar-rows${width}.exe)
                     add_custom_command(OUTPUT ${rebar_rows_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
