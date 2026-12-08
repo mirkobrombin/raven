@@ -14,9 +14,9 @@ import downloads
 
 
 # The SQLite release winsqlite3.dll is built from: the amalgamation, public domain. sqlite.org publishes SHA3-256 hashes.
-VERSION = "3540100"
+VERSION = "3550000"
 URL = f"https://www.sqlite.org/2026/sqlite-amalgamation-{VERSION}.zip"
-SHA3_256 = "92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30"
+SHA3_256 = "d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214"
 # Windows' own build of SQLite: the public interface under its unsuffixed names, threads serialized, memory from the Win32 heap.
 DEFINES = ("-DSQLITE_API=__declspec(dllexport)", "-DSQLITE_OS_WIN=1", "-DSQLITE_THREADSAFE=1", "-DSQLITE_WIN32_MALLOC",
            "-DSQLITE_OMIT_LOAD_EXTENSION")
