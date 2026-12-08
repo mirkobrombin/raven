@@ -759,7 +759,7 @@
         "RAVEN_SQLITE_COMPONENT_DIR"
       ],
       "review": "reviewed",
-      "revision": "3.54.1",
+      "revision": "3.55.0",
       "provenance": "scripts/provision-sqlite.py and the provenance.json it writes beside winsqlite3.dll",
       "source_terms": "blessing",
       "distribution_license": "blessing",
