@@ -12,6 +12,15 @@
 static volatile LONG ready;
 static HANDLE start;
 static DWORD *pixels[THREADS];
+// What a thread drew with. The main thread gives it back once every thread has drawn: that takes the desktop lock whole, which the
+// drawing of the other threads would wait for.
+struct drawn {
+	HDC target, source;
+	HBITMAP target_bitmap, source_bitmap;
+	HGDIOBJ target_old, source_old;
+	HBRUSH brush;
+};
+static struct drawn made[THREADS];
 
 static DWORD WINAPI draw(void *parameter)
 {
@@ -53,13 +62,7 @@ static DWORD WINAPI draw(void *parameter)
 	const DWORD expected_top = (DWORD)GetRValue(color) << 16 | (DWORD)GetGValue(color) << 8 | GetBValue(color);
 	if ((pixels[index][0] & 0xffffff) != expected_top || (pixels[index][(SIZE - 1) * SIZE] & 0xffffff) != ((ROUNDS - 1) & 1 ? 0 : 0xffffff))
 		return 17;
-	SelectObject(target, target_old);
-	SelectObject(source, source_old);
-	DeleteObject(target_bitmap);
-	DeleteObject(source_bitmap);
-	DeleteObject(brush);
-	DeleteDC(target);
-	DeleteDC(source);
+	made[index] = (struct drawn){target, source, target_bitmap, source_bitmap, target_old, source_old, brush};
 	return 0;
 }
 
@@ -86,6 +89,15 @@ int raven_entry(void)
 		DWORD code = 0;
 		if (!GetExitCodeThread(threads[index], &code) || code)
 			return 100 + index * 20 + (int)code;
+	}
+	for (int index = 0; index < THREADS; ++index) {
+		SelectObject(made[index].target, made[index].target_old);
+		SelectObject(made[index].source, made[index].source_old);
+		DeleteObject(made[index].target_bitmap);
+		DeleteObject(made[index].source_bitmap);
+		DeleteObject(made[index].brush);
+		DeleteDC(made[index].target);
+		DeleteDC(made[index].source);
 	}
 	return 0;
 }
