@@ -4030,7 +4030,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${ucrt_python_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_python_client.c -lkernel32
                         DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_python_client.c VERBATIM)
                     add_custom_target(ucrt_python_fixture${width} ALL DEPENDS ${ucrt_python_client})
-                    add_test(NAME native_ucrt_python_x${width} COMMAND raven --run-process --execution=native ${ucrt_python_client})
+                    # It starts over ten processes, which takes most of the suite's five seconds on a CI runner.
+                    add_test(NAME native_ucrt_python_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${ucrt_python_client})
                     set_tests_properties(native_ucrt_python_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-python-prefix${width})
                     # The C runtime entry points the EA app's launchers and services import, and a reopened standard stream.
@@ -5569,7 +5570,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     FAIL_REGULAR_EXPRESSION "conditions looked at [0-9][0-9][0-9]+ times"
                     ENVIRONMENT "RAVEN_TRACE_WAITS=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/event-pingpong32-prefix")
                 foreach(mode default parallel)
-                    add_test(NAME native_kernel_threads_x32_${mode} COMMAND raven --run-process --execution=native
+                    # The run takes most of the suite's five seconds on a CI runner.
+                    add_test(NAME native_kernel_threads_x32_${mode} COMMAND raven --run-process --execution=native --timeout-ms=20000
                         ${CMAKE_CURRENT_BINARY_DIR}/kernel-threads32.exe)
                     set_tests_properties(native_kernel_threads_x32_${mode} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/kernel-threads32-${mode}-prefix")
