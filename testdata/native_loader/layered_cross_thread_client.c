@@ -2,7 +2,8 @@
 // message loop). UpdateLayeredWindow moves the window, and the move must not wait for the owner thread to answer a message: the
 // owner is not pumping, so it never would, and both threads hang. This is the shape a WPF program shows at startup when another
 // thread fades its splash window while the main thread waits for it. The exit code names the first check that failed:
-// 3 means the update did not return within the time allowed (the hang), 4 that it returned an error, 5 that the window did not move.
+// 3 means the update did not return within the time allowed (the hang), 4 that it returned an error, 5 that the window did not move,
+// 6 that it did not get the size asked for.
 // Without arguments the update leaves the window where it is and changes only its picture (a fade, as a splash screen does); with
 // "move" it also puts the window somewhere else, and with "resize" it changes its size too.
 #include <windows.h>
@@ -78,6 +79,9 @@ int raven_entry(void)
 	RECT bounds;
 	if (!GetWindowRect(layered, &bounds) || bounds.left != (move ? 300 : 10) || bounds.top != (move ? 200 : 10))
 		return 5;
+	// The size is the one asked for with "resize" and the window's own otherwise.
+	if (bounds.right - bounds.left != (resize ? resized : image_size) || bounds.bottom - bounds.top != (resize ? resized : image_size))
+		return 6;
 	DestroyWindow(layered);
 	return 0;
 }

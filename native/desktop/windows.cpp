@@ -1289,6 +1289,7 @@ void NativeWindows::thread_ended(uint32_t thread)
 		if (item->thread!=thread || item->taken) return false;
 		item->result=0;
 		item->done=true;
+		if (item->release) process.unmap_memory(item->release);
 		tell(item->from);
 		return true;
 	});
@@ -1312,6 +1313,7 @@ void NativeWindows::serve_sent()
 			}
 			const bool stale=item->activation && (item->message==7 ? focus : active)!=item->window;
 			item->result=!stale && objects.window(item->window) ? send(item->window,item->message,item->wparam,item->lparam) : 0;
+			if (item->release) process.unmap_memory(std::exchange(item->release,0));
 			if (item->callback) {
 				auto back=std::make_shared<SentMessage>(*item);
 				back->thread=item->from;
@@ -1321,6 +1323,7 @@ void NativeWindows::serve_sent()
 				queue_changed(item->from,0x40);
 			}
 		} catch (...) {
+			if (item->release) process.unmap_memory(std::exchange(item->release,0));
 			item->done=true;
 			std::erase(sent,item);
 			tell(item->from);
@@ -2181,19 +2184,25 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 	return result.value;
 }
 
-void NativeWindows::notify(uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam)
+void NativeWindows::notify(uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam, uint64_t release)
 {
 	const auto *window=std::as_const(objects).window(handle);
-	if (!window) return;
+	if (!window) {
+		if (release) process.unmap_memory(release);
+		return;
+	}
 	if (const auto me=environment.thread_id(); window->thread && me && window->thread!=me && block_hook) {
 		// Windows sends activation and focus synchronously, so they never reach a window that has lost them again. A queued one that
 		// arrives after another window took them is dropped: a dialog would otherwise take the focus back for its control.
 		const bool activation=((message==0x86 || message==6) && (wparam&0xffff)) || message==7;
-		sent.push_back(std::make_shared<SentMessage>(SentMessage{handle,message,wparam,lparam,0,window->thread,false,false,activation}));
+		auto item=std::make_shared<SentMessage>(SentMessage{handle,message,wparam,lparam,0,window->thread,false,false,activation});
+		item->release=release;
+		sent.push_back(item);
 		queue_changed(window->thread,0x40);
 		return;
 	}
-	send(handle,message,wparam,lparam);
+	try { send(handle,message,wparam,lparam); } catch (...) { if (release) process.unmap_memory(release); throw; }
+	if (release) process.unmap_memory(release);
 }
 
 // The window that becomes active comes to the top of the stacking, as on Windows, and the windows it owns stay above it in their order;

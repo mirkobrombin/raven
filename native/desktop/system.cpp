@@ -130,7 +130,12 @@ void NativeWindows::recalculate_client(uint64_t handle,int32_t previous_width,in
 			write_le(std::span<uint8_t>(bytes), position + pointer * 2 + index * 4, uint32_t(place[index]), 4);
 		write_le(std::span<uint8_t>(bytes), position + pointer * 2 + 16, 0x20 | 0x4 | 0x10, 4);
 		process.write_memory(scratch, bytes);
-		send(handle, 0x83, 1, scratch);
+		// A window of another thread is not waited for either (see place_window): its frame is worked out by the default rule.
+		if (window->thread && environment.thread_id() && window->thread != environment.thread_id()) {
+			const uint64_t arguments[]{handle, 0x83, 1, scratch};
+			default_message(arguments);
+		} else
+			send(handle, 0x83, 1, scratch);
 		window = objects.window(handle);
 		if (!window)
 			throw std::runtime_error("window was destroyed during frame calculation");

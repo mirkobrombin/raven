@@ -252,11 +252,17 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		const int32_t ox = parent ? parent->x : 0, oy = parent ? parent->y : 0;
 		return DesktopRect{rect.left - ox, rect.top - oy, rect.right - ox, rect.bottom - oy};
 	};
+	// A window of another thread is not waited for: that thread may sit in a plain wait for this one (a WPF SplashScreen fades its
+	// window from its own thread while the main thread waits for it). Windows does the same: it changes the window and tells its
+	// thread afterwards, so WM_WINDOWPOSCHANGING, which the window could only answer from its own thread, is not sent, and
+	// WM_WINDOWPOSCHANGED is queued for it.
+	const auto caller = environment.thread_id();
+	const bool foreign = window->thread && caller && window->thread != caller;
 	// WM_WINDOWPOSCHANGING lets the window veto or adjust the change before it happens.
 	auto requested = relative(outer);
 	uint32_t effective = flags;
 	uint64_t after = insert_after;
-	if (!(flags & swp_nosendchanging)) {
+	if (!(flags & swp_nosendchanging) && !foreign) {
 		const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
 		try {
 			std::vector<uint8_t> bytes(layout.size);
@@ -435,6 +441,11 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		store(layout.pointer * 2 + 12, uint32_t(rel.bottom - rel.top), 4);
 		store(layout.flags, (effective & ~(swp_nomove | swp_nosize | 0x1800U)) | (shifted ? 0 : swp_nomove) | (resized ? 0 : swp_nosize) | client_flags, 4);
 		process.write_memory(scratch, bytes);
+		if (foreign) {
+			// The scratch memory stays mapped until the window's thread has taken the message.
+			notify(handle, 0x47, 0, scratch, scratch);
+			return;
+		}
 		send(handle, 0x47, 0, scratch);
 	} catch (...) {
 		process.unmap_memory(scratch);
@@ -1165,12 +1176,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		if (extent)
 			outer.right = outer.left + std::max(call.load<int32_t>(extent), 0), outer.bottom = outer.top + std::max(call.load<int32_t>(extent + 4), 0);
 		try {
-			// A layered window updated from a thread that doesn't own it is moved without sending WM_WINDOWPOSCHANGING, which would
-			// wait for the owner thread (WPF SplashScreen: the main thread is in a plain wait).
-			const bool foreign = window->thread && environment.thread_id() && window->thread != environment.thread_id();
-			if ((destination || extent) && (outer.left != window->outer.left || outer.top != window->outer.top ||
-					outer.right != window->outer.right || outer.bottom != window->outer.bottom || !foreign))
-				place_window(handle, outer, 0, swp_nozorder | swp_noactivate | (foreign ? swp_nosendchanging : 0));
+			if (destination || extent)
+				place_window(handle, outer, 0, swp_nozorder | swp_noactivate);
 			const auto *source = source_dc ? std::as_const(objects).dc(source_dc) : nullptr;
 			const auto *image = source ? std::as_const(objects).bitmap(source->bitmap) : nullptr;
 			if (!image || image->depth != 32) {

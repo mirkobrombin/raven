@@ -6049,9 +6049,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${layered_cross_thread_client} ${LOADER_SOURCES}/layered_cross_thread_client.c -lgdi32 -luser32 -lkernel32
                         DEPENDS ${LOADER_SOURCES}/layered_cross_thread_client.c VERBATIM)
                     add_custom_target(layered_cross_thread_fixture${width} ALL DEPENDS ${layered_cross_thread_client})
-                    add_test(NAME native_layered_cross_thread_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${layered_cross_thread_client})
-                    set_tests_properties(native_layered_cross_thread_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
-                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/layered-cross-thread-prefix${width})
+                    # Without an argument only the picture changes, as a splash screen's fade does; "move" puts the window elsewhere,
+                    # "resize" changes its size too.
+                    foreach(layered_variant picture move resize)
+                        if(layered_variant STREQUAL picture)
+                            set(layered_arguments "")
+                        else()
+                            set(layered_arguments -- ${layered_variant})
+                        endif()
+                        add_test(NAME native_layered_cross_thread_${layered_variant}_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${layered_cross_thread_client} ${layered_arguments})
+                        set_tests_properties(native_layered_cross_thread_${layered_variant}_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/layered-cross-thread-prefix${width}-${layered_variant})
+                    endforeach()
                     set(rebar_rows_client ${CMAKE_CURRENT_BINARY_DIR}/rebar-rows${width}.exe)
                     add_custom_command(OUTPUT ${rebar_rows_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
