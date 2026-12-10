@@ -31,7 +31,10 @@ typedef struct chunk {
 
 C_ASSERT(sizeof(chunk) == UNIT);
 
-/* A free chunk's payload links it into its bin. */
+/* The end of a free chunk's payload links it into its bin. Its start stays as the program left it, as on Windows, where a block used after it
+ * was freed still holds what was written there: games call a method of an object they freed.
+ * shortcut: in a chunk of MIN_UNITS the links fill the whole payload, so a block of 16 bytes or less loses its start; raise MIN_UNITS to 3 when
+ * a program uses so small an object after freeing it. */
 typedef struct free_links {
 	struct free_links *next, *previous;
 } free_links;
@@ -92,10 +95,22 @@ static unsigned bin_of(SIZE_T units)
 	return index < BIN_COUNT ? index : BIN_COUNT - 1;
 }
 
+static free_links *links_of(chunk *block)
+{
+	return (free_links *)(block + block->units) - 1;
+}
+
+/* A chunk in a bin always has a neighbour after it, whose header names its size: the last chunk of a segment goes back to the top instead. */
+static chunk *chunk_of_links(free_links *links)
+{
+	chunk *after = (chunk *)(links + 1);
+	return after - after->previous_units;
+}
+
 static void bin_insert(heap *owner, chunk *block)
 {
 	unsigned bin = bin_of(block->units);
-	free_links *head = &owner->bins[bin], *links = (free_links *)(block + 1);
+	free_links *head = &owner->bins[bin], *links = links_of(block);
 	links->next = head->next;
 	links->previous = head;
 	head->next->previous = links;
@@ -105,7 +120,7 @@ static void bin_insert(heap *owner, chunk *block)
 
 static void bin_remove(heap *owner, chunk *block)
 {
-	free_links *links = (free_links *)(block + 1);
+	free_links *links = links_of(block);
 	links->previous->next = links->next;
 	links->next->previous = links->previous;
 	unsigned bin = bin_of(block->units);
@@ -220,7 +235,8 @@ static void note_size(segment *item, chunk *block)
 		item->last_units = block->units;
 }
 
-/* Takes what the block needs and gives the rest back to the bins, joined with a free neighbour so two free chunks never touch. */
+/* Takes what the block needs and gives the rest back to the bins, or to the top when it ends the segment, joined with a free neighbour so
+ * two free chunks never touch. */
 static void trim_chunk(heap *owner, segment *item, chunk *block, SIZE_T units)
 {
 	if (block->units - units < MIN_UNITS)
@@ -235,8 +251,14 @@ static void trim_chunk(heap *owner, segment *item, chunk *block, SIZE_T units)
 	if ((PUCHAR)after < item->top && after->state == state_free) {
 		bin_remove(owner, after);
 		rest->units += after->units;
+		after = next_chunk(rest);
 	}
-	note_size(item, rest);
+	if ((PUCHAR)after >= item->top) {
+		item->top = (PUCHAR)rest;
+		item->last_units = block->units;
+		return;
+	}
+	after->previous_units = rest->units;
 	bin_insert(owner, rest);
 }
 
@@ -247,7 +269,7 @@ static chunk *take_from_bins(heap *owner, SIZE_T units)
 	if (bin >= EXACT_BINS) {
 		unsigned looked = 0;
 		for (free_links *links = owner->bins[bin].next; links != &owner->bins[bin] && looked < 16; links = links->next, looked++) {
-			chunk *block = (chunk *)links - 1;
+			chunk *block = chunk_of_links(links);
 			if (block->units >= units) {
 				bin_remove(owner, block);
 				return block;
@@ -262,7 +284,7 @@ static chunk *take_from_bins(heap *owner, SIZE_T units)
 		if (!bits)
 			continue;
 		unsigned found = word * 64 + (unsigned)__builtin_ctzll(bits);
-		chunk *block = (chunk *)owner->bins[found].next - 1;
+		chunk *block = chunk_of_links(owner->bins[found].next);
 		bin_remove(owner, block);
 		return block;
 	}
