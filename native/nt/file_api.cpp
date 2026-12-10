@@ -753,7 +753,30 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(disposition == 1 ? 80 : 5);
 				return;
 			}
-			const int descriptor = open_host(resolved->host, O_RDONLY | O_DIRECTORY);
+			int descriptor = open_host(resolved->host, O_RDONLY | O_DIRECTORY);
+			// A runtime started inside another one's confinement opens host folders inside it, so it cannot open a folder the program only
+			// passes through on the way to a grant: the handle then serves reading the folder's metadata alone, as a stat of it needs
+			// (FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE), and MAXIMUM_ALLOWED gets these.
+			// shortcut: such a runtime still cannot list the folder, nor reach a folder granted after it started; broker through the
+			// outermost runtime when a program needs that.
+			constexpr uint32_t read_metadata = 0x001200a8U, maximum_allowed = 0x02000000U;
+			if (descriptor < 0 && errno == EACCES && !(access & ~(read_metadata | maximum_allowed)) &&
+				sandbox().access(resolved->host) == Sandbox::Access::traverse) {
+				descriptor = ::open(resolved->host.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+				// The folder opened must still be one the program passes through, whatever a link swapped meanwhile, as the broker checks.
+				// A name that cannot be read fails too: access() of an empty path is traverse.
+				if (descriptor >= 0) {
+					std::error_code unnamed;
+					const auto real = std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(descriptor), unnamed);
+					if (unnamed || sandbox().access(real) != Sandbox::Access::traverse) {
+						::close(descriptor);
+						descriptor = -1;
+						errno = EACCES;
+					}
+				}
+				if (access & maximum_allowed)
+					access = read_metadata;
+			}
 			if (descriptor < 0) {
 				call.set_last_error(error_of(errno));
 				return;
@@ -2955,6 +2978,11 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(resolved->exists ? 267 : missing(*resolved));
 			return;
 		}
+		// As ReadDirectoryChangesW: a host folder the program only passes through on the way to a grant cannot be watched.
+		if (!paths.in_prefix(resolved->host) && sandbox().access(resolved->host) == Sandbox::Access::traverse) {
+			call.set_last_error(5);
+			return;
+		}
 		uint32_t mask = IN_ONLYDIR;
 		if (filter & 3)
 			mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF;
@@ -3020,6 +3048,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		if (!file->directory || !filter || (filter & ~0x17fU) || !call[1] || call[7]) {
 			call.fail(call[7] ? 50 : 87);
+			return;
+		}
+		// Watching takes the right to list the folder (FILE_LIST_DIRECTORY), which a host folder the program only passes through on the
+		// way to a grant never gives.
+		if (!(context.objects.access_of(call[0]) & (0x80000000U | 0x10000000U | 0x02000000U | 0x1U)) ||
+			(!context.paths.in_prefix(file->path) && sandbox().access(file->path) == Sandbox::Access::traverse)) {
+			call.fail(5);
 			return;
 		}
 		if (!file->directory_watch) {
