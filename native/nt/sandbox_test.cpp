@@ -72,6 +72,12 @@ int main()
 	// A program that is running sees a grant recorded meanwhile.
 	check(dialog.record(root / "home/user/.ssh", true, u"C:\\Tools\\Other.exe"), "the second grant is not recorded");
 	check(other.access(root / "home/user/.ssh/id") == Access::write, "a grant recorded while the program runs is not seen");
+	// A "write" line grants every program; a program's own line and a grant for this run grant only that program.
+	raven::Sandbox run;
+	run.grant(root / "home/user/Pictures", true);
+	run.load(root / "prefix");
+	check(other.shared(root / "home/user/Documents/letters") && !other.shared(root / "home/user/.ssh/id") &&
+		!run.shared(root / "home/user/Pictures/dog.png"), "a grant of one program is shared with every program");
 	check(!sandbox.open_address("file:///etc/passwd") && !sandbox.open_address("https://example.org/a b") &&
 		!sandbox.open_address("javascript:alert(1)"), "an address that is not a web or mail one leaves the sandbox");
 

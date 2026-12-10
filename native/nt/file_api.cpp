@@ -2127,12 +2127,21 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.add("CreateHardLinkW", 3, [&, resolve, resolve_change, missing](ApiCall &call) {
 		auto link = resolve_change(call, call.wide(call[0]));
-		const auto existing = link ? resolve(call, call.wide(call[1])) : std::nullopt;
+		auto existing = link ? resolve(call, call.wide(call[1])) : std::nullopt;
 		if (!link || !existing)
 			return;
-		if (!paths.in_prefix(existing->host) || !paths.in_prefix(link->host)) {
+		// A hard link joins only two places the program may write: through the new name it could change a file it may only read.
+		// shortcut: a link from a grant for this run, which the programs it starts get too, into a lasting grant outlasts them; the
+		// confinement allows such a link to the program's own host calls too. Upgrade if grants must be withdrawn from files.
+		if (!existing->writable) {
 			sandbox().refuse(existing->host, "link");
 			call.fail(5);
+			return;
+		}
+		// A host file gets no name in the prefix, which would outlast the grant that let the program reach it: the two are different
+		// drives, which no hard link joins.
+		if (paths.in_prefix(link->host) && !paths.in_prefix(existing->host)) {
+			call.fail(17);
 			return;
 		}
 		if (!existing->exists) {
@@ -2143,12 +2152,42 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
-		if (link->parent_exists && !paths.prepare_change(*link, false)) {
+		// Nor does a name in a folder that a "write" line grants every program join a file only this program reaches: one of an
+		// "app-write" line, of a grant for this run (and the programs it starts) or of its layer, which a prefix file it does not own is
+		// copied to below. shortcut: as above, only this call keeps the rule; the confinement allows such a link to the program's own
+		// host calls. Upgrade with the one above.
+		if (sandbox().shared(link->host) && !paths.shared(existing->host) && !sandbox().shared(existing->host)) {
+			sandbox().refuse(link->host, "link");
 			call.fail(5);
 			return;
 		}
-		if (::link(existing->host.c_str(), link->host.c_str())) {
-			call.fail(error_of(errno, !link->parent_exists));
+		// The usual reasons link() fails are found before the copy below, which they would make for nothing: a missing folder, a folder
+		// to link, or a new name on another file system than the source. The new name's folder may not be there yet: a name the program
+		// deleted from the prefix comes back in its layer, whose folder prepare_change() makes.
+		struct stat source{}, folder{};
+		if (!link->parent_exists || ::lstat(existing->host.c_str(), &source)) {
+			call.fail(link->parent_exists ? error_of(errno) : 3);
+			return;
+		}
+		if (S_ISDIR(source.st_mode) || (!::stat(link->host.parent_path().c_str(), &folder) && source.st_dev != folder.st_dev)) {
+			call.fail(S_ISDIR(source.st_mode) ? 5 : 17);
+			return;
+		}
+		// A prefix file the program does not own is copied to its layer first, as for a write, and the new name joins the copy. A failed
+		// link removes that copy, so the source name still follows the shared file; resolve() gives a layer copy made before, so a host
+		// that changes here is a fresh copy.
+		const auto shared_host = existing->host;
+		const bool prepared = paths.prepare_change(*existing) && paths.prepare_change(*link, false);
+		if (!prepared || ::link(existing->host.c_str(), link->host.c_str())) {
+			const uint32_t error = prepared ? error_of(errno) : 5;
+			std::error_code ignored;
+			if (existing->host != shared_host)
+				std::filesystem::remove(existing->host, ignored);
+			// A name the program deleted from the prefix stays deleted. shortcut: a new prefix name stays the program's, so it later
+			// changes in place what another program makes there, as after prepare_change()'s other callers fail; upgrade with a way to
+			// drop a claim.
+			app_layer().hide(link->host);
+			call.fail(error);
 			return;
 		}
 		call.ret(1);

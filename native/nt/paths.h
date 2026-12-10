@@ -59,6 +59,9 @@ public:
 	bool changeable(const std::filesystem::path &host) const;
 	// Whether a host path lies in the prefix's drives, or in the layer of the program's own, without following links.
 	bool in_prefix(const std::filesystem::path &host) const;
+	// Whether every program of the prefix sees a host path as it is: in the prefix's drives, neither in the program's layer nor a file
+	// it does not own, which a change copies to its layer (prepare_change).
+	bool shared(const std::filesystem::path &host) const;
 	// The layer of an installed program (apps.h): the host path that holds a prefix file or folder for it, its layer's copy when there is one.
 	std::filesystem::path preferred(const std::filesystem::path &host) const;
 	// What a folder holds only on the other side of the layer: in the layer for a prefix folder, in the prefix for a layer folder, less

@@ -55,6 +55,8 @@ public:
 	// The access the program has to a host path, its symbolic links followed: a granted path or anything under it, a folder that leads to
 	// a grant, or nothing.
 	Access access(const std::filesystem::path &host) const;
+	// Whether every program may write a host path: a "write" line of sandbox.conf grants it, not only a grant for this program or run.
+	bool shared(const std::filesystem::path &host) const;
 	// Notes a refused path in the prefix's sandbox.log, which the control panel shows.
 	void refuse(const std::filesystem::path &host, std::string_view operation) const;
 	// Opens a web or mail address with the host's handler, through the desktop portal when there is one: the only addresses that leave
