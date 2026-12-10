@@ -326,7 +326,7 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 		}
 		if (loading.empty())
 			return root->loaded.base();
-		modules.bind_imports();
+		modules.bind_imports([&](const PEModule &module) { return std::find(loading.begin(), loading.end(), &module) != loading.end(); });
 		for (auto item = loading.rbegin(); item != loading.rend(); ++item) {
 			process.map_image((*item)->loaded);
 			mapped = true;
@@ -404,7 +404,7 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			loading = std::exchange(staged, {});
 		if (trace())
 			std::cerr << "raven: cannot load " << name << ": " << failure.what() << '\n';
-		// An image that never reached the guest must not stay in the set, or every later import binding would trip over it.
+		// An image that never reached the guest must not stay in the set, or a later load would find it by name, never mapped or bound.
 		if (!mapped)
 			for (auto item = loading.rbegin(); item != loading.rend(); ++item)
 				modules.remove(**item);
