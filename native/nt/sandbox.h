@@ -28,8 +28,9 @@ public:
 	};
 
 	// Reads the prefix's sandbox.conf, and again whenever it changes. A line "read PATH" or "write PATH" grants a path to every program,
-	// "app-read PROGRAM<tab>PATH" and "app-write PROGRAM<tab>PATH" to one program, and "network off" or "app-network-off PROGRAM" take
-	// the network away. A line "link SCHEME" lets the Linux desktop hand the prefix SCHEME: addresses (see publish_links).
+	// "app-read PROGRAM<tab>PATH" and "app-write PROGRAM<tab>PATH" to one program and the programs it starts, "network off" takes the
+	// network away from every program and "app-network-off PROGRAM" from one program and the programs it starts. A line "link SCHEME" lets
+	// the Linux desktop hand the prefix SCHEME: addresses (see publish_links).
 	void load(const std::filesystem::path &prefix);
 	// The program this runtime runs, by the Windows path of its executable, which the grants of one program are matched against.
 	void set_program(std::u16string program);
@@ -38,6 +39,9 @@ public:
 	// The program whose runtime started this one, as that runtime names it: the program a trusted file dialog serves.
 	void set_parent(std::u16string value) { parent_program = std::move(value); }
 	const std::u16string &parent() const { return parent_program; }
+	// A program whose runtime started this one, directly or through others: its own lines of sandbox.conf apply to this program too, as a
+	// Windows program's token goes to the programs it starts.
+	void add_creator(std::u16string value);
 	bool trusted() const { return trusted_program; }
 	// A grant for this run, handed over at launch and to the programs it starts.
 	void grant(const std::filesystem::path &host, bool write);
@@ -88,20 +92,23 @@ public:
 	// prefix with rundll32's ShellExec_RunDLL, as ShellExecute opens it there, with this runtime's window system.
 	void publish_links() const;
 	// The access another program of the prefix has: the program that started this one, whose files a bridge to a Linux program passes on.
-	Access access_as(const std::filesystem::path &host, std::u16string_view other) const;
+	// With `descendant`, this runtime's program started `other`, directly or through others, so its own lines reach `other` too.
+	Access access_as(const std::filesystem::path &host, std::u16string_view other, bool descendant = false) const;
 	// Opens host files and addresses with a Linux program the prefix exposes, for the program that started this one: only what that
 	// program reaches. False when the program is not exposed or a path is refused.
 	bool open_on_host(std::string_view name, const std::vector<std::string> &targets) const;
-	// What open_on_host does on the host, for the program `caller`; with `own`, only what this runtime's own program reaches as well,
-	// for a runtime started inside its confinement that names its caller.
+	// What open_on_host does on the host, for the program `caller`; with `own`, for a runtime started inside its confinement that names
+	// its caller: this runtime's program started the caller, and the caller gets only what that program reaches as well.
 	bool launch_on_host(std::string_view name, const std::vector<std::string> &targets, std::u16string_view caller, bool own) const;
-	// The launch options a child runtime needs to keep the grants of this run.
-	std::vector<std::string> child_options() const;
+	// The launch options a child runtime needs to keep the grants of this run, and the names of this program and its creators; for a
+	// trusted child, or from a trusted program, only the name of the program it serves.
+	std::vector<std::string> child_options(bool trusted_child) const;
 
 private:
 	void refresh() const;
 	std::filesystem::path directory;
 	std::u16string program, parent_program;
+	std::vector<std::u16string> creators;
 	bool trusted_program = false;
 	std::vector<Grant> session, system;
 	mutable std::vector<Grant> configured;
