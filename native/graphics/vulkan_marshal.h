@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vulkan_bridge.h"
+#include "cpu/call_cycles.h"
 
 #include <array>
 #include <optional>
@@ -74,14 +75,25 @@ public:
 	void require_null(uint64_t pointer) const;
 	float float_argument(const std::array<uint64_t, 4> &registers, const std::vector<uint64_t> &words, size_t index) const;
 	double double_argument(const std::array<uint64_t, 4> &registers, const std::vector<uint64_t> &words, size_t index) const;
+	// name: a literal, as the entry points a thread found are kept by its address.
 	template<typename F> F proc(const char *name)
 	{
+		// The entry point this thread found last for this type, by bridge, device and name: a call finds its function with no lock and no
+		// string, where threads that record at once would take turns on procedures_lock. One slot for each type, as each thread pays for
+		// every slot: commands of one type recorded in turn (the dynamic state setters that take one VkBool32) still take the lock.
+		struct Recent { uint64_t bridge; uint64_t device; const char *name; PFN_vkVoidFunction function; };
+		static thread_local Recent slot;
+		if (host_device && slot.bridge == bridge.identity && slot.device == device_token && slot.name == name)
+			return reinterpret_cast<F>(slot.function);
+		CallCycles::instance().looked_up();
 		// Device-specific entry points stay with their device, including when the driver reuses a destroyed device's handle.
 		auto *const procedures = host_device ? &bridge.devices.at(device_token).procedures : nullptr;
 		if (procedures) {
 			const std::lock_guard lock(bridge.procedures_lock);
-			if (const auto found = procedures->find(name); found != procedures->end())
+			if (const auto found = procedures->find(name); found != procedures->end()) {
+				slot = {bridge.identity, device_token, name, found->second};
 				return reinterpret_cast<F>(found->second);
+			}
 		}
 		const auto lookup = [&](const char *spelling) {
 			return host_device ? vkGetDeviceProcAddr(host_device, spelling) : vkGetInstanceProcAddr(host_instance, spelling);
@@ -96,6 +108,7 @@ public:
 		if (procedures) {
 			const std::lock_guard lock(bridge.procedures_lock);
 			procedures->emplace(name, function);
+			slot = {bridge.identity, device_token, name, function};
 		}
 		return reinterpret_cast<F>(function);
 	}

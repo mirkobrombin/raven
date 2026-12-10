@@ -61,6 +61,9 @@
 
 namespace raven {
 
+// A generated Vulkan command (graphics/vulkan_bridge.h), named here for builds without Vulkan too.
+struct GeneratedCommand;
+
 // A whole host file in one read: libraries such as a browser's main DLL run to hundreds of megabytes, and reading them a character at
 // a time through a stream iterator cost seconds in every process that loads them.
 static std::vector<uint8_t> read_host_file(const std::filesystem::path &path)
@@ -338,7 +341,8 @@ static bool beside_api(std::string_view module, std::string_view name)
 	if (module == "ravenhost.dll")
 		return name == "RavenLinkWait" || name == "RavenLinkWake";
 	// Recording into a command buffer, writing descriptors, submitting the work and waiting for it, which only read the Vulkan bridge's
-	// tables (see VulkanBridge::dispatch_beside).
+	// tables (see VulkanBridge::dispatch_beside). A generated command answers each name, found once (VulkanBridge::beside_route), unless a
+	// hand-written one takes it by its name.
 	if (module == "vulkan-1.dll")
 		return !vulkan_inprocess_requested() && (name.starts_with("vkCmd") || vulkan_beside_api(name));
 	static constexpr std::array<std::string_view, 13> files{"ReadFile", "WriteFile", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
@@ -3638,13 +3642,18 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// Vulkan's recording calls beside the turn: the bridge's handler runs on the calling thread's own state, sharing the bridge's tables
 	// with the other threads that record (see VulkanBridge::dispatch_beside). A call that fails to decode goes the usual way, which
 	// reports it; the driver has not been called then.
-	std::function<std::optional<uint64_t>(const std::string &, const uint64_t *)> graphics_beside;
+	std::function<std::optional<uint64_t>(std::string_view, const GeneratedCommand *, const uint64_t *)> graphics_beside;
+	// The Vulkan calls the generated commands answer, found once for each stub rather than by name for each call.
+	std::unordered_map<uint64_t, const GeneratedCommand *> vulkan_routes;
 #ifdef RAVEN_VULKAN
-	graphics_beside = [&process, &vulkan](const std::string &name, const uint64_t *arguments) -> std::optional<uint64_t> {
+	for (const auto &[stub, name] : beside_names)
+		if (const auto *route = name.starts_with("vk") ? VulkanBridge::beside_route(name) : nullptr)
+			vulkan_routes.emplace(stub, route);
+	graphics_beside = [&process, &vulkan](std::string_view name, const GeneratedCommand *route, const uint64_t *arguments) -> std::optional<uint64_t> {
 		bool known = false;
 		try {
 			const auto result = process.serve_beside({arguments[0], arguments[1], arguments[2], arguments[3]},
-				{arguments[5], arguments[6], arguments[7], arguments[8]}, arguments[4] + 40, [&] { known = vulkan.dispatch_beside(name); });
+				{arguments[5], arguments[6], arguments[7], arguments[8]}, arguments[4] + 40, [&] { known = vulkan.dispatch_beside(name, route); });
 			return known ? std::optional<uint64_t>(result) : std::nullopt;
 		} catch (...) {
 			return std::nullopt;
@@ -3673,8 +3682,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		!mutex_stubs.empty() || !beside_names.empty()))
 		process.set_concurrent_served([&process, &environment, &api_registry, &threads, &kernel_objects, &kernel, &memory, event_stubs, address_stubs,
 			address_wait_stubs, semaphore_stubs, mutex_stubs, multiple_stubs, beside_names, &windows, &desktop_objects, &desktop_api, graphics_beside,
-			sleep_beside](uint64_t stub,
+			sleep_beside, vulkan_routes](uint64_t stub,
 			const uint64_t *arguments) -> std::optional<uint64_t> {
+			if (const auto routed = vulkan_routes.find(stub); routed != vulkan_routes.end())
+				return graphics_beside(std::string_view(), routed->second, arguments);
 			// A call of a subsystem with a lock of its own runs its usual handler here; the arguments past the four in registers are on the
 			// guest's stack above their home space.
 			if (const auto named = beside_names.find(stub); named != beside_names.end()) {
@@ -3699,7 +3710,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (named->second == "NtQueryEvent")
 					return NativeObjectAPI::query_alone(process, kernel_objects, arguments);
 				if (named->second.starts_with("vk"))
-					return graphics_beside ? graphics_beside(named->second, arguments) : std::nullopt;
+					return graphics_beside ? graphics_beside(named->second, nullptr, arguments) : std::nullopt;
 				// The window manager's handlers are the desktop's registry; the others are the runtime's.
 				const bool desktop_call = desktop_beside_api(named->second) || gdi_beside_api(named->second);
 				const auto entry = (desktop_call ? desktop_api : api_registry).find(named->second);
@@ -3955,14 +3966,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #ifdef RAVEN_VULKAN
 	// The Vulkan commands a thread queued, which it drains itself before its next call beside the turn; the record holds every argument.
 	if (process.parallel() && std::getenv("RAVEN_QUEUED_GRAPHICS"))
-		process.set_concurrent_queued([&process, &vulkan, beside_names](uint64_t stub, const uint64_t *record) -> std::optional<uint64_t> {
+		process.set_concurrent_queued([&process, &vulkan, beside_names, vulkan_routes](uint64_t stub, const uint64_t *record) -> std::optional<uint64_t> {
 			const auto named = beside_names.find(stub);
 			if (named == beside_names.end() || !named->second.starts_with("vk"))
 				return std::nullopt;
+			const auto routed = vulkan_routes.find(stub);
 			bool known = false;
 			try {
 				const auto result = process.serve_beside({record, record + 8}, {record[8], record[9], record[10], record[11]}, 0,
-					[&] { known = vulkan.dispatch_beside(named->second); }, true);
+					[&] { known = vulkan.dispatch_beside(named->second, routed == vulkan_routes.end() ? nullptr : routed->second); }, true);
 				return known ? std::optional<uint64_t>(result) : std::nullopt;
 			} catch (...) {
 				return std::nullopt;

@@ -4053,6 +4053,7 @@ bool NativeProcess::drain_queued_alone(uint64_t *block)
 		if (!std::binary_search(state->queued_stubs.begin(), state->queued_stubs.end(), record[0]) ||
 			!state->concurrent_queued(record[0], record + 1))
 			return false;
+		CallCycles::instance().queued(record[0]);
 		__atomic_fetch_add(&state->queued_calls, 1, __ATOMIC_RELAXED);
 		__atomic_store_n(&block[ServedQueue::tail], ++tail, __ATOMIC_RELEASE);
 	}
@@ -4102,6 +4103,7 @@ bool NativeProcess::drain_queued_calls(bool all)
 			throw std::runtime_error("native served queue contains a synchronous or unknown call");
 		serve_call(stub, {record[1], record[2], record[3], record[4], record[5], record[6], record[7], record[8]},
 			{record[9], record[10], record[11], record[12]}, 0, true);
+		CallCycles::instance().queued(stub);
 		__atomic_fetch_add(&state->queued_calls, 1, __ATOMIC_RELAXED);
 		__atomic_store_n(&block[ServedQueue::tail], ++tail, __ATOMIC_RELEASE);
 	}
