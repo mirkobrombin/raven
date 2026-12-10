@@ -4527,6 +4527,28 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_vulkan_hidden_present_serial_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                     ENVIRONMENT "RAVEN_SERIAL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/hidden-present-serial-x64-prefix;${RAVEN_PRESENT_VALIDATION}")
+                # A pipeline compile blocks only its own thread: the other thread's Vulkan calls go on meanwhile.
+                add_custom_command(OUTPUT ${VULKAN_FIXTURES}/pipeline-turn64.exe
+                    COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
+                        -idirafter ${Vulkan_INCLUDE_DIRS} -I${PROJECT_SOURCE_DIR}/testdata/native_cpu
+                        -Wl,--entry,raven_entry,--image-base,0x18e000000
+                        -o ${VULKAN_FIXTURES}/pipeline-turn64.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/pipeline_turn_client.c
+                        ${VULKAN_FIXTURES}/vulkan.a -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/pipeline_turn_client.c ${PROJECT_SOURCE_DIR}/testdata/native_cpu/vulkan_compute_spirv.h
+                        ${VULKAN_FIXTURES}/vulkan.a VERBATIM)
+                add_custom_target(vulkan_pipeline_turn64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/pipeline-turn64.exe)
+                add_dependencies(vulkan_pipeline_turn64_fixture vulkan_import64)
+                if(RAVEN_LAVAPIPE_ICD)
+                    add_test(NAME native_vulkan_pipeline_turn_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/pipeline-turn64.exe)
+                    set_tests_properties(native_vulkan_pipeline_turn_x64 PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_x64")
+                    # The serial host ends a thread without unwinding it: its wait on a host thread must not hold the process's end.
+                    add_test(NAME native_vulkan_pipeline_turn_serial_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/pipeline-turn64.exe -- ended)
+                    set_tests_properties(native_vulkan_pipeline_turn_serial_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "RAVEN_SERIAL=1;VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_serial_x64")
+                endif()
                 add_custom_command(OUTPUT ${VULKAN_FIXTURES}/foreign-present64.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
                         -idirafter ${Vulkan_INCLUDE_DIRS}

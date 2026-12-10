@@ -95,7 +95,8 @@ public:
 		shadow_from_device(device, cached_memory);
 	}
 	// How a guest thread waits while the others run: `park` returns true once the condition holds, or false once the wake time, when
-	// there is one, has passed; `wake` may be called from any host thread to have the scheduler look at the conditions again.
+	// there is one, has passed; `wake` may be called from any host thread, even one that outlives the scheduler, to have the scheduler look
+	// at the conditions again.
 	using Park = std::function<bool(std::function<bool()>, std::optional<std::chrono::steady_clock::time_point>)>;
 	void set_blocking(Park park_thread, std::function<void()> wake_scheduler)
 	{
@@ -154,6 +155,8 @@ private:
 	std::function<void()> wake;
 	struct Workers;
 	std::shared_ptr<Workers> workers;
+	// Set when the bridge goes: a detached wait whose thread ended without unwinding (serial host) stops at its next slice.
+	std::atomic<bool> ending{false};
 	std::map<uint64_t, VkInstance> instances;
 	struct Physical { VkPhysicalDevice handle; uint64_t instance; };
 	std::map<uint64_t, Physical> physical;

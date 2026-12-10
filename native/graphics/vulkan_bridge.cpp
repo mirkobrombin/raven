@@ -138,7 +138,13 @@ struct VulkanBridge::Workers {
 		std::lock_guard hold(lock);
 		jobs.push_back(std::move(job));
 		if (jobs.size() > idle)
-			threads.emplace_back([this] { loop(); });
+			try {
+				threads.emplace_back([this] { loop(); });
+			} catch (...) {
+				// The call fails with the exception, so no worker may run its work later.
+				jobs.pop_back();
+				throw;
+			}
 		signal.notify_one();
 	}
 
@@ -188,8 +194,12 @@ VkResult VulkanBridge::detached(const std::function<VkResult()> &work, std::atom
 		std::atomic<bool> done{false};
 	};
 	const auto call = std::make_shared<Call>();
-	workers->run([call, &work, notify = wake] {
-		call->status = work();
+	// The job keeps its own copy of the work, and the work its own copies of what it reads: a serial host frees an ended thread's frame
+	// without unwinding it (see NativeThreads::reap).
+	workers->run([call, owned = work, notify = wake]() mutable {
+		call->status = owned();
+		// The copies go before the caller goes on: what they hold may go with the device the caller destroys next.
+		owned = nullptr;
 		call->done.store(true, std::memory_order_release);
 		if (notify)
 			notify();
@@ -237,21 +247,22 @@ VkResult VulkanBridge::detached_wait(const std::function<VkResult(uint64_t)> &wa
 				throw std::runtime_error("a Vulkan wait beside the turn was called away");
 		}
 	}
-	std::atomic<bool> cancelled{false};
+	const auto cancelled = std::make_shared<std::atomic<bool>>(false);
 	const auto start = std::chrono::steady_clock::now();
-	return detached([&] {
+	return detached([=, this] {
 		for (;;) {
 			const auto spent = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
 			const uint64_t left = spent >= timeout ? 0 : timeout - spent;
 			const VkResult status = wait(std::min(left, slice));
-			if (status != VK_TIMEOUT || left <= slice || cancelled.load())
+			if (status != VK_TIMEOUT || left <= slice || cancelled->load() || ending.load())
 				return status;
 		}
-	}, &cancelled);
+	}, cancelled.get());
 }
 
 VulkanBridge::~VulkanBridge()
 {
+	ending.store(true);
 	workers.reset();
 	while (!devices.empty())
 		destroy_device(devices.begin()->first);
