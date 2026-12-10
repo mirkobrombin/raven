@@ -263,7 +263,7 @@ if (name == "vkFreeMemory") {
 				// RAVEN_VULKAN_SHADOW gives every mapping a shadow, as on a driver whose mappings cannot be shared.
 				static const bool shadowed = std::getenv("RAVEN_VULKAN_SHADOW") != nullptr;
 				if (memory.coherent && !shadowed)
-					if (const auto mapping = map_gpu_memory(process, host, size_t(size))) {
+					if (const auto mapping = map_gpu_memory(process, host, size_t(size), memory.kept.get())) {
 						shadow = mapping->address;
 						memory.mapping_base = mapping->base;
 					}

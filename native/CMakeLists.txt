@@ -322,6 +322,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         endif()
         target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/shared_gpu_memory.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
             graphics/vulkan_present.cpp)
+        # The Vulkan driver's mappings reach the mmap of graphics/shared_gpu_memory.cpp only where the program exports it.
+        target_link_options(raven_cpu INTERFACE -Wl,--export-dynamic-symbol=mmap,--export-dynamic-symbol=mmap64)
         # 32-bit programs reach the bridge through tables built with an i686 compiler, which also lays out Vulkan structures for them.
         find_program(RAVEN_MINGW32_VULKAN i686-w64-mingw32-gcc)
         if(VULKAN_GENERATED_SOURCES AND RAVEN_MINGW32_VULKAN)
