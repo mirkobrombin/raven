@@ -4128,6 +4128,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_registry_api(api_registry, kernel, hive);
 	register_service_api(api_registry, kernel, hive);
 	register_shell_api(api_registry, kernel, hive);
+	register_steam_service(api_registry, kernel, hive);
 	NativeProfile profile(process, environment, prefix);
 	register_profile_api(api_registry, profile);
 	register_ansi_adapters(api_registry);
@@ -4226,14 +4227,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		const auto found = paths.find_library(has_launch ? launch->image_path : std::u16string(), from_utf8(name), true, 0x200);
 		return found && found->exists ? std::variant<uint32_t, std::string>(to_utf8(paths.dos(found->host))) : 126u;
 	});
-	module_api.set_loader([&](std::string name) -> uint64_t {
+	std::function<uint64_t(std::string)> load_library;
+	module_api.set_loader(load_library = [&](std::string name) -> uint64_t {
 		await_loader();
 		// DONT_RESOLVE_DLL_REFERENCES maps the library alone: its imports are not followed and it is not started, so even an image of
 		// managed code alone loads, as the runtime of .NET 2.0 loads its class library. A library loaded as a data file or for its
 		// resources is mapped the same way, whatever its width and even when it is a program, and stays out of the loader's list.
 		const uint32_t flags = module_api.load_flags();
 		const bool as_data = flags & 0x62;
-		const bool unresolved = (flags & 1) || as_data;
+		bool unresolved = (flags & 1) || as_data;
 		if (name.empty()) {
 			environment.set_last_error(126);
 			return 0;
@@ -4295,6 +4297,25 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			name = host;
 		if ((flags & 0x1f00) == 0x800 && modules.all().contains("system32-" + name))
 			name = "system32-" + name;
+		// Steam's own steamclient64.dll, which the runtime puts where Proton puts it, runs as Proton runs it: mapped alone, since its
+		// imports name Steam's own libraries, and never started. The bridge component loaded after it makes its exports and entry point
+		// jump to the bridge's. A program's own steamclient64.dll (an emulator's, a server's) and a load that maps alone, as data or
+		// with search flags load as they did.
+		const auto steam_copy = [&] {
+			auto dos = to_utf8(paths.dos(explicit_files.at(name)));
+			for (auto &character : dos)
+				if (character >= 'A' && character <= 'Z')
+					character = static_cast<char>(character + ('a' - 'A'));
+			return dos == "c:\\program files (x86)\\steam\\steamclient64.dll";
+		};
+		const bool steam_client = name == "steamclient64.dll" && explicit_files.contains(name) && !modules.all().contains(name) &&
+			!(flags & 0x1f63) && steam_copy();
+		// The bridge redirects the copy as it starts: a bridge already started would leave the copy with its imports unbound.
+		if (steam_client && modules.all().contains("raven-steamclient.dll")) {
+			environment.set_last_error(126);
+			return 0;
+		}
+		unresolved = unresolved || steam_client;
 		const auto existing = modules.all().find(name);
 		// Other threads waited above, so a load already under way is this thread's own: a library starting up loads another, as
 		// Windows lets it. A library that is in the process already, even one the outer load has not started yet, is handed back.
@@ -4586,6 +4607,12 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 			++references.at(&root);
 			loading = nested;
+			if (steam_client) {
+				if (!load_library("raven-steamclient.dll"))
+					throw LoadFailure{126};
+				// It is never unloaded: a second map would not be redirected again.
+				pinned.insert(&root);
+			}
 			return root.loaded.base();
 		} catch (const NativeResult &) {
 			// A fault or timeout is terminal; never execute extra guest cleanup.
