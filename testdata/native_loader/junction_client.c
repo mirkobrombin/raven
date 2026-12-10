@@ -3,7 +3,7 @@
 
 // Reparse points through DeviceIoControl: an empty directory becomes a mount point (a junction) to another directory, whose file is
 // then reached through it; FSCTL_GET_REPARSE_POINT reads the junction back, FSCTL_DELETE_REPARSE_POINT leaves an empty directory, and
-// a plain file is not a reparse point. Returns 0, or the number of the check that failed.
+// a plain file is not a reparse point. Links made through a junction stay in the prefix. Returns 0, or the number of the check that failed.
 static void append(WCHAR *to, const WCHAR *text)
 {
 	while (*to)
@@ -23,6 +23,175 @@ static int ends_with(const WCHAR *text, unsigned length, const WCHAR *tail)
 		if (text[length - count + index] != tail[index])
 			return 0;
 	return 1;
+}
+
+// Makes an open empty file or directory a reparse point: a mount point, or a symbolic link (relative with flags 1). REPARSE_DATA_BUFFER:
+// the substitute name, then an empty print name.
+static BOOL set_reparse(HANDLE handle, DWORD tag, const WCHAR *name, DWORD flags)
+{
+	static __attribute__((aligned(8))) BYTE data[1024];
+	const USHORT at = tag == IO_REPARSE_TAG_MOUNT_POINT ? 16 : 20;
+	USHORT length = 0;
+	while (name[length])
+		++length;
+	USHORT *words = (USHORT *)(data + 4);
+	*(DWORD *)data = tag;
+	words[0] = (USHORT)(at - 8 + (length + 2) * 2);
+	words[1] = words[2] = words[5] = 0;
+	words[3] = (USHORT)(length * 2);
+	words[4] = (USHORT)((length + 1) * 2);
+	*(DWORD *)(data + 16) = flags;
+	WCHAR *names = (WCHAR *)(data + at);
+	for (USHORT index = 0; index < length; ++index)
+		names[index] = name[index];
+	names[length] = names[length + 1] = 0;
+	DWORD returned = 0;
+	return DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, data, 8 + words[0], NULL, 0, &returned, NULL);
+}
+
+static int reads_inside(const WCHAR *path)
+{
+	char text[8] = {0};
+	DWORD count = 0;
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return 0;
+	const BOOL read = ReadFile(file, text, sizeof text - 1, &count, NULL);
+	CloseHandle(file);
+	return read && !lstrcmpA(text, "inside");
+}
+
+// A relative link is resolved as Windows resolves it: from the folder that really holds it, its ".." by name, none past the drive's root
+// (MS-FSCC 2.1.2.4). C:\raven-links\d\...\d\j (32 folders d) is a junction to C:\, so 33 ".." from inside j leave drive_c: refused. A
+// link into j and back out with ".." leads to C:\raven-links\etc\passwd. A hard link that would carry a relative link out is refused
+// and leaves no name; one to a relative link inside is that link. A link in a host folder granted for writing may still be made to a
+// place in the prefix, and a link to the prefix's own files beside its drives is refused.
+static int link_checks(void)
+{
+	static WCHAR base[] = L"C:\\raven-links", folder[MAX_PATH], path[MAX_PATH], up[160], down[240];
+	append(folder, base);
+	append(folder, L"\\etc");
+	CreateDirectoryW(base, NULL);
+	CreateDirectoryW(folder, NULL);
+	append(path, folder);
+	append(path, L"\\passwd");
+	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	DWORD written;
+	if (file == INVALID_HANDLE_VALUE || !WriteFile(file, "inside", 6, &written, NULL))
+		return 15;
+	CloseHandle(file);
+	folder[0] = 0;
+	append(folder, base);
+	for (int level = 0; level < 32; ++level) {
+		append(folder, L"\\d");
+		append(down, L"d\\");
+		CreateDirectoryW(folder, NULL);
+	}
+	for (int level = 0; level < 33; ++level)
+		append(up, L"..\\");
+	append(up, L"etc\\passwd");
+	append(down, L"j\\");
+	append(down, up);
+	append(folder, L"\\j");
+	if (!CreateDirectoryW(folder, NULL))
+		return 16;
+	HANDLE junction = CreateFileW(folder, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (junction == INVALID_HANDLE_VALUE || !set_reparse(junction, IO_REPARSE_TAG_MOUNT_POINT, L"\\??\\C:\\", 0))
+		return 17;
+	CloseHandle(junction);
+	// Through FSCTL_SET_REPARSE_POINT and CreateSymbolicLinkW, in j: 33 ".." from drive_c.
+	path[0] = 0;
+	append(path, folder);
+	append(path, L"\\raven-link-a");
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return 18;
+	const BOOL linked = set_reparse(file, IO_REPARSE_TAG_SYMLINK, up, 1);
+	DWORD error = GetLastError();
+	CloseHandle(file);
+	if (linked || error != ERROR_ACCESS_DENIED)
+		return 19;
+	path[0] = 0;
+	append(path, folder);
+	append(path, L"\\raven-link-b");
+	if (CreateSymbolicLinkW(path, up, 0) || GetLastError() != ERROR_ACCESS_DENIED)
+		return 20;
+	// A link to j, then out of it: by name C:\raven-links\etc\passwd.
+	path[0] = 0;
+	append(path, base);
+	append(path, L"\\through");
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (file == INVALID_HANDLE_VALUE || !set_reparse(file, IO_REPARSE_TAG_SYMLINK, down, 1))
+		return 21;
+	CloseHandle(file);
+	if (!reads_inside(path))
+		return 22;
+	// In C:\raven-links\d\...\d, 33 ".." lead to C:\ by name; a hard link to that link in C:\raven-links would lead out of the prefix.
+	WCHAR *end = folder;
+	while (*end)
+		++end;
+	end[-2] = 0;
+	path[0] = 0;
+	append(path, folder);
+	append(path, L"\\deep");
+	if (!CreateSymbolicLinkW(path, up, 0))
+		return 23;
+	if (CreateHardLinkW(L"C:\\raven-links\\hard", path, NULL) || GetLastError() != ERROR_ACCESS_DENIED ||
+		GetFileAttributesW(L"C:\\raven-links\\hard") != INVALID_FILE_ATTRIBUTES)
+		return 24;
+	// A hard link to a relative link that stays inside is that link: a second name of the link itself, not of its target.
+	if (!CreateSymbolicLinkW(L"C:\\raven-links\\near", L"etc\\passwd", 0) || !CreateHardLinkW(L"C:\\raven-links\\near2", L"C:\\raven-links\\near", NULL) ||
+		!(GetFileAttributesW(L"C:\\raven-links\\near2") & FILE_ATTRIBUTE_REPARSE_POINT) || !reads_inside(L"C:\\raven-links\\near2"))
+		return 28;
+	BY_HANDLE_FILE_INFORMATION about;
+	file = CreateFileW(L"C:\\raven-links\\near2", 0, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	const BOOL known = file != INVALID_HANDLE_VALUE && GetFileInformationByHandle(file, &about);
+	CloseHandle(file);
+	if (!known || about.nNumberOfLinks != 2)
+		return 29;
+	// The last word of the command line: a host folder granted for writing, as Z:<prefix>.granted; the prefix is granted too.
+	const WCHAR *line = GetCommandLineW(), *granted = line;
+	for (; *line; ++line)
+		if (*line == L' ')
+			granted = line + 1;
+	path[0] = 0;
+	append(path, granted);
+	append(path, L"\\raven-z-link");
+	if (granted[0] != L'Z' || !CreateSymbolicLinkW(path, L"C:\\raven-links\\etc\\passwd", 0))
+		return 25;
+	// A junction to the prefix's trusted package publishers, which the program may not change, by its Z: path.
+	path[0] = 0;
+	append(path, L"\\??\\");
+	append(path, granted);
+	end = path;
+	while (*end)
+		++end;
+	end[-8] = 0;
+	append(path, L"\\msix-trusted-publishers");
+	folder[0] = 0;
+	append(folder, base);
+	append(folder, L"\\publishers");
+	if (!CreateDirectoryW(folder, NULL))
+		return 26;
+	junction = CreateFileW(folder, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (junction == INVALID_HANDLE_VALUE)
+		return 26;
+	const BOOL published = set_reparse(junction, IO_REPARSE_TAG_MOUNT_POINT, path, 0);
+	error = GetLastError();
+	CloseHandle(junction);
+	if (published || error != ERROR_ACCESS_DENIED)
+		return 27;
+	// A symbolic link and a hard link to the prefix's registry, by its Z: path.
+	path[0] = 0;
+	append(path, granted);
+	end = path;
+	while (*end)
+		++end;
+	end[-8] = 0;
+	append(path, L"\\registry.dat");
+	if (CreateSymbolicLinkW(L"C:\\raven-links\\reg", path, 0) || GetLastError() != ERROR_ACCESS_DENIED)
+		return 30;
+	return CreateHardLinkW(L"C:\\raven-links\\key", path, NULL) || GetLastError() != ERROR_ACCESS_DENIED ? 31 : 0;
 }
 
 int raven_entry(void)
@@ -46,33 +215,17 @@ int raven_entry(void)
 	if (created == INVALID_HANDLE_VALUE || !WriteFile(created, "hi", 2, &written, NULL))
 		return 3;
 	CloseHandle(created);
-	// REPARSE_DATA_BUFFER for a mount point: the substitute name \??\<target>, then an empty print name.
 	static WCHAR substitute[MAX_PATH + 40];
 	append(substitute, L"\\??\\");
 	append(substitute, target);
-	USHORT length = 0;
-	while (substitute[length])
-		++length;
-	DWORD *tag = (DWORD *)buffer;
-	USHORT *words = (USHORT *)(buffer + 4);
-	tag[0] = IO_REPARSE_TAG_MOUNT_POINT;
-	words[0] = (USHORT)(8 + (length + 2) * 2);
-	words[1] = 0;
-	words[2] = 0;
-	words[3] = (USHORT)(length * 2);
-	words[4] = (USHORT)((length + 1) * 2);
-	words[5] = 0;
-	WCHAR *names = (WCHAR *)(buffer + 16);
-	for (USHORT index = 0; index < length; ++index)
-		names[index] = substitute[index];
-	names[length] = names[length + 1] = 0;
 	HANDLE directory = CreateFileW(link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 	if (directory == INVALID_HANDLE_VALUE)
 		return 4;
-	DWORD returned = 0;
-	if (!DeviceIoControl(directory, FSCTL_SET_REPARSE_POINT, buffer, 8 + words[0], NULL, 0, &returned, NULL))
+	if (!set_reparse(directory, IO_REPARSE_TAG_MOUNT_POINT, substitute, 0))
 		return 5;
 	CloseHandle(directory);
+	DWORD returned = 0, *tag = (DWORD *)buffer;
+	USHORT *words = (USHORT *)(buffer + 4);
 	if (!(GetFileAttributesW(link) & FILE_ATTRIBUTE_REPARSE_POINT))
 		return 6;
 	append(inside, link);
@@ -105,5 +258,5 @@ int raven_entry(void)
 	DeleteFileW(file);
 	RemoveDirectoryW(link);
 	RemoveDirectoryW(target);
-	return 0;
+	return link_checks();
 }

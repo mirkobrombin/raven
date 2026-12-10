@@ -63,6 +63,22 @@ int open_host(const std::filesystem::path &host, int flags, mode_t mode = 0)
 	return descriptor;
 }
 
+// A folder held open from a check to a change in it, made by its descriptor: a junction swapped into its path meanwhile cannot move the
+// change to another folder.
+struct HeldFolder {
+	int descriptor;
+	explicit HeldFolder(const std::filesystem::path &folder) : descriptor(::open(folder.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)) {}
+	HeldFolder(const HeldFolder &) = delete;
+	HeldFolder &operator=(const HeldFolder &) = delete;
+	~HeldFolder()
+	{
+		if (descriptor >= 0)
+			::close(descriptor);
+	}
+	// The folder's name through its descriptor, which the host follows to wherever the folder is now.
+	std::filesystem::path proc() const { return "/proc/self/fd/" + std::to_string(descriptor); }
+};
+
 constexpr uint64_t invalid_handle = UINT64_MAX;
 constexpr uint32_t attribute_readonly = 0x1, attribute_hidden = 0x2, attribute_directory = 0x10, attribute_archive = 0x20,
 	attribute_normal = 0x80, attribute_reparse = 0x400;
@@ -656,6 +672,18 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		return resolved;
 	};
 	const auto missing = [&](const NativePaths::Resolved &resolved) { return resolved.parent_exists ? 2U : 3U; };
+	// A relative link's target as Windows finds it: from the folder that really holds the link, with its ".." taken by name, and none
+	// past the drive's root (MS-FSCC 2.1.2.4; "Creating Symbolic Links" on learn.microsoft.com). Kept that way, without "..": the host
+	// would follow a link on the way before a ".." after it. Spelled as the host names it, since its lookup through the link does not
+	// ignore case. None when it leaves the drives, a leading "\" among them.
+	const auto relative_target = [&](const std::filesystem::path &folder, const std::u16string &text) -> std::optional<std::filesystem::path> {
+		auto slashed = to_utf8(text);
+		std::replace(slashed.begin(), slashed.end(), '\\', '/');
+		if (!paths.in_drives(folder / slashed))
+			return std::nullopt;
+		const auto found = paths.resolve(paths.dos(folder) + u"\\" + text);
+		return found && !found->denied ? std::optional(found->host) : std::nullopt;
+	};
 
 	// CreateFileW and CreateFile2 open the same way; each reads its own arguments, the security attributes among them.
 	const auto create_file = [&, resolve, missing](ApiCall &call, const std::u16string &name, uint32_t access, uint32_t disposition, uint32_t flags,
@@ -1476,7 +1504,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	// the host file system, as from a volume whose driver lacks them, and nothing comes back.
 	constexpr uint32_t fsctl_set_reparse_point = 0x900a4, fsctl_get_reparse_point = 0x900a8, fsctl_delete_reparse_point = 0x900ac;
 	constexpr uint32_t tag_mount_point = 0xa0000003U, tag_symbolic_link = 0xa000000cU;
-	registry.add("DeviceIoControl", 8, [&, file_of](ApiCall &call) {
+	registry.add("DeviceIoControl", 8, [&, file_of, relative_target](ApiCall &call) {
 		const uint32_t code = call.u32(1);
 		if (call[6])
 			call.store<uint32_t>(call[6], 0);
@@ -1583,43 +1611,45 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		const bool relative = tag == tag_symbolic_link && (flags & 1);
 		if (!relative && substitute.starts_with(u"\\??\\"))
 			substitute = substitute.substr(4);
-		std::filesystem::path content;
-		if (relative) {
-			auto text = substitute;
-			for (auto &character : text)
-				if (character == u'\\')
-					character = u'/';
-			content = to_utf8(text);
-		} else {
-			const auto target = paths.resolve(substitute);
-			if (!target) {
-				call.fail(123);
-				return;
-			}
-			content = target->host;
+		const auto absolute = relative ? std::nullopt : paths.resolve(substitute);
+		if (!relative && !absolute) {
+			call.fail(123);
+			return;
 		}
 		if (link) {
 			call.fail(4391);
 			return;
 		}
-		// A link leads only to a place in the prefix: one out of it would outlast the grant that let the program see the place.
-		if (!paths.changeable(file->path) || !paths.in_prefix((file->path.parent_path() / content).lexically_normal())) {
-			sandbox().refuse(content, "link");
+		const HeldFolder parent(file->path.parent_path());
+		const auto name = file->path.filename();
+		struct stat named{};
+		if (parent.descriptor < 0 || ::fstatat(parent.descriptor, name.c_str(), &named, AT_SYMLINK_NOFOLLOW)) {
+			call.fail(error_of(errno));
+			return;
+		}
+		// A link leads only into the prefix's drives: one out of them would outlast the grant that let the program see the place, or reach
+		// the prefix's own files. A relative one is resolved from the folder it really is in, which a link on the way to its name can make
+		// another folder.
+		const auto folder = relative ? paths.real_folder(parent.proc()) : std::optional(std::filesystem::path());
+		const auto target = !folder ? std::nullopt : relative ? relative_target(*folder, substitute) : std::optional(absolute->host);
+		if (!target || !paths.changeable(file->path) || !paths.in_drives(*target)) {
+			sandbox().refuse(target ? *target : file->path, "link");
 			call.fail(5);
 			return;
 		}
+		const auto content = relative ? target->lexically_relative(*folder) : *target;
 		// A mount point goes on an empty directory, a symbolic link on any file or directory that is empty.
 		std::error_code error;
-		const bool directory = S_ISDIR(own.st_mode);
+		const bool directory = S_ISDIR(named.st_mode);
 		if (tag == tag_mount_point && !directory) {
 			call.fail(267);
 			return;
 		}
-		if (directory ? !std::filesystem::is_empty(file->path, error) : own.st_size != 0) {
+		if (directory ? !std::filesystem::is_empty(parent.proc() / name, error) : named.st_size != 0) {
 			call.fail(145);
 			return;
 		}
-		if ((directory ? ::rmdir(file->path.c_str()) : ::unlink(file->path.c_str())) || ::symlink(content.c_str(), file->path.c_str())) {
+		if (::unlinkat(parent.descriptor, name.c_str(), directory ? AT_REMOVEDIR : 0) || ::symlinkat(content.c_str(), parent.descriptor, name.c_str())) {
 			call.fail(error_of(errno));
 			return;
 		}
@@ -2089,7 +2119,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// A symbolic link becomes a host one. A relative target stays relative to the link's directory, so the tree it lives in can move;
 	// the target is spelled as the host names it, since the host lookup through the link does not ignore case.
-	registry.add("CreateSymbolicLinkW", 3, [&, resolve, resolve_change](ApiCall &call) {
+	registry.add("CreateSymbolicLinkW", 3, [&, resolve, resolve_change, relative_target](ApiCall &call) {
 		const auto link_name = paths.full(call.wide(call[0]));
 		const auto target_name = call.wide(call[1]);
 		auto link = link_name.empty() ? std::nullopt : resolve_change(call, link_name);
@@ -2100,16 +2130,15 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		const bool relative = !(target_name.size() > 1 && target_name[1] == u':') && target_name[0] != u'\\';
-		const auto separator = link_name.find_last_of(u'\\');
-		const auto target = resolve(call, relative ? paths.full(link_name.substr(0, separator + 1) + target_name) : target_name);
-		if (!target)
+		const auto absolute = relative ? std::nullopt : resolve(call, target_name);
+		if (!relative && !absolute)
 			return;
 		if (link->exists) {
 			call.set_last_error(183);
 			return;
 		}
-		if (!paths.in_prefix(target->host)) {
-			sandbox().refuse(target->host, "link");
+		if (absolute && !paths.in_drives(absolute->host)) {
+			sandbox().refuse(absolute->host, "link");
 			call.fail(5);
 			return;
 		}
@@ -2118,8 +2147,21 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(5);
 			return;
 		}
-		const auto content = relative ? target->host.lexically_relative(link->host.parent_path()) : target->host;
-		if (::symlink(content.c_str(), link->host.c_str())) {
+		// A relative link is resolved from the folder it really is in, which a link on the way to its name can make another folder.
+		const HeldFolder parent(link->host.parent_path());
+		if (parent.descriptor < 0) {
+			call.fail(error_of(errno, !link->parent_exists));
+			return;
+		}
+		const auto folder = relative ? paths.real_folder(parent.proc()) : std::optional(std::filesystem::path());
+		const auto target = !folder ? std::nullopt : relative ? relative_target(*folder, target_name) : std::optional(absolute->host);
+		if (!target) {
+			sandbox().refuse(link->host, "link");
+			call.fail(5);
+			return;
+		}
+		const auto content = relative ? target->lexically_relative(*folder) : *target;
+		if (::symlinkat(content.c_str(), parent.descriptor, link->host.filename().c_str())) {
 			call.fail(error_of(errno, !link->parent_exists));
 			return;
 		}
@@ -2130,7 +2172,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		const auto existing = link ? resolve(call, call.wide(call[1])) : std::nullopt;
 		if (!link || !existing)
 			return;
-		if (!paths.in_prefix(existing->host) || !paths.in_prefix(link->host)) {
+		if (!paths.in_drives(existing->host) || !paths.in_prefix(link->host)) {
 			sandbox().refuse(existing->host, "link");
 			call.fail(5);
 			return;
@@ -2147,8 +2189,34 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(5);
 			return;
 		}
-		if (::link(existing->host.c_str(), link->host.c_str())) {
+		// The source is held as it is, a symbolic link not followed, and linked through its descriptor, as linkat(2) documents for one
+		// (AT_EMPTY_PATH needs a capability): what is checked is what gets linked. A hard link to a relative symbolic link is that link in
+		// another folder, so from there it must still lead into the prefix's drives.
+		const HeldFolder parent(link->host.parent_path());
+		const int source = ::open(existing->host.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+		struct stat held{};
+		if (parent.descriptor < 0 || source < 0 || ::fstat(source, &held)) {
 			call.fail(error_of(errno, !link->parent_exists));
+			if (source >= 0)
+				::close(source);
+			return;
+		}
+		char text[4096];
+		const auto length = S_ISLNK(held.st_mode) ? ::readlinkat(source, "", text, sizeof text) : 0;
+		const std::filesystem::path content(std::string(text, size_t(std::max<ssize_t>(length, 0))));
+		const auto folder = paths.real_folder(parent.proc());
+		if (length < 0 || (content.is_relative() && length > 0 && (!folder || !paths.in_drives(*folder / content)))) {
+			::close(source);
+			sandbox().refuse(existing->host, "link");
+			call.fail(5);
+			return;
+		}
+		const int linked = ::linkat(AT_FDCWD, ("/proc/self/fd/" + std::to_string(source)).c_str(), parent.descriptor,
+			link->host.filename().c_str(), AT_SYMLINK_FOLLOW);
+		const int failure = errno;
+		::close(source);
+		if (linked) {
+			call.fail(error_of(failure, !link->parent_exists));
 			return;
 		}
 		call.ret(1);
