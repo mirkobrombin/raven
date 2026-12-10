@@ -4508,6 +4508,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                         ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/vulkan-event-x64-prefix")
                 endif()
+                # Descriptor writes the program keeps in heap memory: an update reads each page of them once, not each field.
+                add_custom_command(OUTPUT ${VULKAN_FIXTURES}/descriptor-copies64.exe
+                    COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe -idirafter ${Vulkan_INCLUDE_DIRS}
+                        -Wl,--entry,raven_entry,--image-base,0x18e000000
+                        -o ${VULKAN_FIXTURES}/descriptor-copies64.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/descriptor_copies_client.c
+                        ${VULKAN_FIXTURES}/vulkan.a -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/descriptor_copies_client.c ${VULKAN_FIXTURES}/vulkan.a VERBATIM)
+                add_custom_target(vulkan_descriptor_copies64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/descriptor-copies64.exe)
+                add_dependencies(vulkan_descriptor_copies64_fixture vulkan_import64)
+                if(RAVEN_LAVAPIPE_ICD AND Python3_Interpreter_FOUND)
+                    # Its writes and their infos lie on one page: one copy an update. An update the runtime refused and served again makes two.
+                    add_test(NAME native_vulkan_descriptor_copies_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
+                        $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/descriptor-copies64.exe --copies vkUpdateDescriptorSets:1)
+                    set_tests_properties(native_vulkan_descriptor_copies_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_descriptor_copies_x64")
+                endif()
                 add_custom_target(vulkan_hidden_present64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/hidden-present64.exe)
                 add_dependencies(vulkan_hidden_present64_fixture vulkan_import64)
                 add_test(NAME native_vulkan_hidden_present_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe)

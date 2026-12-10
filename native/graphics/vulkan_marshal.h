@@ -118,6 +118,9 @@ public:
 private:
 	// Growing the list moves the owning vectors, preserving their buffers and the pointers passed to the driver.
 	std::vector<std::vector<uint8_t>> arena;
+	// The pages read_into copied; an empty copy marks a page the guest cannot read whole. write keeps them current, but the bridge's
+	// own store<> does not: a handler reads nothing back through the Marshal after such a store.
+	mutable std::vector<std::pair<uint64_t, std::vector<uint8_t>>> pages;
 };
 
 }
