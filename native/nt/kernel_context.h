@@ -49,6 +49,10 @@ struct KernelContext {
 	// Top-level exception filter installed by the program (SetUnhandledExceptionFilter).
 	uint64_t unhandled_filter = 0;
 	bool shutdown_in_progress = false;
+	// Threads another process started here (CreateRemoteThread) before the main thread initialized the process, as into a program started
+	// suspended: on Windows the first thread to run initialises the process, so they wait until it is and then run.
+	std::vector<uint32_t> early_threads;
+	bool initialized = false;
 	// Wakes the threads that wait on an address (WakeByAddressSingle with all false, WakeByAddressAll with it true) from a host thread
 	// that does not hold the turn, and tells whether one woke; the waiters are looked at again (set by the synchronization handlers).
 	std::function<bool(uint64_t, bool)> wake_address_beside;

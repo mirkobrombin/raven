@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <sys/mman.h>
 
 namespace raven {
@@ -49,12 +50,15 @@ bool NativeX86Threads::dispatch(std::string_view name)
 	const auto args = process.api_arguments(known->second);
 	if (name == "CreateThread") {
 		const uint32_t flags = uint32_t(args[4]);
-		// Security attributes only govern inheritance into child processes, which a thread handle of this process never reaches.
 		if (flags & ~uint32_t(0x4 | 0x10000)) {
 			environment.set_last_error(87);
 			process.return_api(0);
 			return true;
 		}
+		// Of the security attributes only bInheritHandle counts, after the length and the descriptor pointer.
+		uint32_t inherit = 0;
+		if (args[0])
+			std::memcpy(&inherit, process.read_memory(args[0] + 8, 4).data(), 4);
 		std::shared_ptr<GuestThread> thread;
 		try {
 			thread = threads.create(args[2], args[3], args[1] ? args[1] : 1024 * 1024, flags & 4);
@@ -71,6 +75,7 @@ bool NativeX86Threads::dispatch(std::string_view name)
 			process.return_api(0);
 			return true;
 		}
+		objects.set_inherit(made.value, inherit != 0);
 		if (args[5]) {
 			const uint32_t id = thread->id;
 			process.write_memory(args[5], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&id), 4));
@@ -79,7 +84,7 @@ bool NativeX86Threads::dispatch(std::string_view name)
 	} else if (name == "ExitThread") {
 		threads.exit_current(uint32_t(args[0]));
 	} else if (name == "GetExitCodeThread") {
-		// A thread of another process reports through the pipe its process writes the exit code to.
+		// A thread of another process reports through the socket its process writes the exit code to.
 		if (const auto remote = objects.object_as<RemoteThreadObject>(args[0])) {
 			const uint32_t code = remote->code().value_or(still_active);
 			process.write_memory(args[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&code), 4));

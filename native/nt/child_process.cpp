@@ -444,13 +444,15 @@ bool children_running()
 	return live.load() > 0;
 }
 
-void wait_suspended_process(int descriptor, NativeObjects &objects)
+bool wait_suspended_process(int descriptor, NativeObjects &objects, const std::function<bool()> &stop)
 {
 	if (descriptor < 0)
-		return;
+		return true;
 	::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 	for (;;) {
 		receive_handles(objects);
+		if (stop && stop())
+			return false;
 		pollfd gate{descriptor, POLLIN, 0};
 		const int ready = ::poll(&gate, 1, 10);
 		if (ready < 0 && errno == EINTR)
@@ -459,6 +461,7 @@ void wait_suspended_process(int descriptor, NativeObjects &objects)
 			break;
 	}
 	::close(descriptor);
+	return true;
 }
 
 namespace {
