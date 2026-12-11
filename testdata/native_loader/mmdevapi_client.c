@@ -21,6 +21,16 @@ static IAudioClient *activate(IMMDevice *device)
 }
 
 /* ---- ActivateAudioInterfaceAsync ---- */
+/* The tests link no C library: GUIDs are compared here. */
+static BOOL same_iid(REFIID left, REFIID right)
+{
+	const BYTE *a = (const BYTE *)left, *b = (const BYTE *)right;
+	for (size_t index = 0; index < sizeof(GUID); ++index)
+		if (a[index] != b[index])
+			return FALSE;
+	return TRUE;
+}
+
 #ifndef E_ILLEGAL_METHOD_CALL
 #define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000EL)
 #endif
@@ -45,7 +55,7 @@ static HRESULT WINAPI completion_query(IActivateAudioInterfaceCompletionHandler 
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IActivateAudioInterfaceCompletionHandler))
+	if (!same_iid(iid, &IID_IUnknown) && !same_iid(iid, &IID_IActivateAudioInterfaceCompletionHandler))
 		return E_NOINTERFACE;
 	*out = iface;
 	return S_OK;
@@ -266,8 +276,7 @@ int raven_entry(void)
 		FAILED(IMMDevice_GetId(other, &input)) || !(completed_event = CreateEventW(NULL, TRUE, FALSE, NULL)))
 		return 90;
 	static const WCHAR prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
-	PROPVARIANT parameters;
-	ZeroMemory(&parameters, sizeof parameters);
+	PROPVARIANT parameters = {0};
 	static const WCHAR render_class[] = L"{e6327cad-dcec-4949-ae8a-991e976a79d2}", capture_class[] = L"{2eef81be-33fa-4800-9670-1cd474972c3f}";
 	WCHAR path[200], input_path[200];
 	lstrcpyW(path, prefix);
