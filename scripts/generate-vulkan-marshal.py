@@ -565,6 +565,15 @@ def emit(registry, selected, state, output, classify_member, declared):
             table.append((exported, target))
             continue
         counts[target] = True
+        # Stage bookkeeping for the whole descriptor set batch before its one driver call.
+        if target == "vkAllocateDescriptorSets":
+            command_code.append(
+                "static uint64_t cmd_vkAllocateDescriptorSets(VulkanBridge &, Marshal &m, const std::vector<uint64_t> &a, const std::array<uint64_t, 4> &)\n{\n"
+                "\tm.context(H::VkDevice, a[0]);\n"
+                "\tconst auto *info = a[1] ? decode_array_VkDescriptorSetAllocateInfo(m, a[1], 1) : nullptr;\n"
+                "\treturn static_cast<uint32_t>(m.allocate_descriptor_sets(info, a[2]));\n}\n")
+            table.append((exported, target))
+            continue
         lines = []
         names_map = {}
         first = params[0]
@@ -661,19 +670,8 @@ def emit(registry, selected, state, output, classify_member, declared):
                     # Before the driver call: a call beside the turn that fails is served again in the turn, which would make the objects twice.
                     decl.append(f"\tif (a[{i}]) m.check_writable(a[{i}], ({length}) * 8);")
                     # Swapchain images belong to the swapchain: the guest sees one stable token per image and never owns the host image.
-                    # A descriptor set's token is listed under its pool, which drops it again (see VulkanBridge::sets).
-                    issue = {"vkGetSwapchainImagesKHR": f"swapchain_image_token(H::{base}, reinterpret_cast<uint64_t>({v}[k]))",
-                             "vkAllocateDescriptorSets": f"set_token(v_pAllocateInfo->descriptorPool, {v}[k])"}.get(
-                        target, f"new_token(H::{base}, reinterpret_cast<uint64_t>({v}[k]))")
-                    store = f"for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, m.{issue});"
-                    if target == "vkAllocateDescriptorSets":
-                        # Host memory running out after the driver allocated is the call's error, with every handle null as Vulkan asks:
-                        # served again, the call would allocate twice. The pool keeps the sets, and the table their records, until it is
-                        # reset. An array another thread unmaps or protects after the check makes a store throw: the turn ends the run, and a
-                        # call beside the turn goes to the turn (see graphics_beside).
-                        clear = f"for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, 0);"
-                        store = f"try {{ {store} }} catch (const std::bad_alloc &) {{ result = static_cast<uint32_t>(VK_ERROR_OUT_OF_HOST_MEMORY); {clear} }}"
-                    post.append(f"\tif (a[{i}] && success) {store}")
+                    issue = "swapchain_image_token" if target == "vkGetSwapchainImagesKHR" else "new_token"
+                    post.append(f"\tif (a[{i}] && success) for (size_t k = 0; k < {length}; ++k) m.store<uint64_t>(a[{i}] + k * 8, m.{issue}(H::{base}, reinterpret_cast<uint64_t>({v}[k])));")
                 else:
                     decl.append(f"\t{param.type} {v} = nullptr;\n\tif (!a[{i}]) throw std::runtime_error(\"{target} needs an output handle\");\n\tm.check_writable(a[{i}], 8);")
                     if target == "vkCreateDescriptorUpdateTemplate":
