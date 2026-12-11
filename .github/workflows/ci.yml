@@ -397,6 +397,11 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: python scripts/provision-xaml.py --arch "$env:ARCH" --output "C:\ci\components\$env:COMPONENT"
 
+      # What a release ships beside the libraries: the source they were built from, at the pinned commit and with the same patches.
+      - name: Keep the component's source
+        shell: bash
+        run: python .github/scripts/xaml_source.py https://github.com/microsoft/microsoft-ui-xaml.git native/guest/raven-xaml/mux "C:/ci/components/$COMPONENT"
+
       - name: Pack component
         shell: bash
         run: |
