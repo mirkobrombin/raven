@@ -103,7 +103,7 @@ uint64_t Marshal::host(H type, uint64_t token) const
 	case H::VkDescriptorSet: {
 		const std::shared_lock hold(bridge.sets_lock);
 		const auto f = bridge.sets.find(token);
-		return f == bridge.sets.end() ? fail() : reinterpret_cast<uint64_t>(f->second.handle);
+		return f == bridge.sets.end() || !f->second.handle ? fail() : reinterpret_cast<uint64_t>(f->second.handle);
 	}
 	default: break;
 	}
@@ -193,17 +193,76 @@ uint64_t Marshal::token(H type, uint64_t host_handle)
 	return new_token(type, host_handle);
 }
 
-uint64_t Marshal::set_token(VkDescriptorPool pool, VkDescriptorSet set)
+VkResult Marshal::allocate_descriptor_sets(const VkDescriptorSetAllocateInfo *info, uint64_t output)
 {
-	if (!set)
-		return 0;
-	const std::unique_lock hold(bridge.sets_lock);
-	const auto token_value = bridge.next_handle++;
-	// Bucket first: a failed insert leaves no record its pool's reset would miss.
-	bridge.pool_sets[{device_token, reinterpret_cast<uint64_t>(pool)}].insert(token_value);
-	bridge.sets.emplace(token_value, VulkanBridge::Set{set, device_token});
-	bridge.most_sets = std::max(bridge.most_sets, bridge.sets.size());
-	return token_value;
+	if (!info || !output)
+		throw std::runtime_error("vkAllocateDescriptorSets needs allocation info and output handles");
+	const size_t count = info->descriptorSetCount;
+	check_writable(output, count * sizeof(uint64_t));
+	const auto clear_output = [&] {
+		const std::array<uint64_t, 32> zero{};
+		for (size_t index = 0; index < count; index += zero.size())
+			write(output + index * sizeof(uint64_t), zero.data(), std::min(count - index, zero.size()) * sizeof(uint64_t));
+	};
+
+	const auto key = std::pair{device_token, reinterpret_cast<uint64_t>(info->descriptorPool)};
+	std::vector<uint64_t> tokens;
+	const auto discard = [&](auto pool, size_t touched, bool new_pool) {
+		for (size_t index = 0; index < touched; ++index) {
+			pool->second.erase(tokens[index]);
+			bridge.sets.erase(tokens[index]);
+		}
+		if (new_pool)
+			bridge.pool_sets.erase(pool);
+	};
+	PFN_vkAllocateDescriptorSets function;
+	VkDescriptorSet *host_sets;
+	bool new_pool;
+	try {
+		function = proc<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+		host_sets = make<VkDescriptorSet>(count);
+		tokens.resize(count);
+		// A pool may not permit individual frees. Prepare every record before calling the driver, so a bridge allocation
+		// failure cannot consume sets the guest was never given. A null handle is not yet visible to lookups.
+		const std::unique_lock hold(bridge.sets_lock);
+		const auto [pool, inserted] = bridge.pool_sets.try_emplace(key);
+		new_pool = inserted;
+		size_t touched = 0;
+		try {
+			for (auto &token : tokens) {
+				token = bridge.next_handle++;
+				++touched;
+				pool->second.insert(token);
+				bridge.sets.emplace(token, VulkanBridge::Set{VK_NULL_HANDLE, device_token});
+			}
+		} catch (...) {
+			discard(pool, touched, new_pool);
+			throw;
+		}
+		bridge.pending_sets += count;
+	} catch (const std::bad_alloc &) {
+		clear_output();
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	// Vulkan requires the guest to synchronize uses of this pool. Other pools can call the driver concurrently.
+	const auto status = function(host_device, info, host_sets);
+	{
+		const std::unique_lock hold(bridge.sets_lock);
+		bridge.pending_sets -= count;
+		if (status == VK_SUCCESS) {
+			for (size_t index = 0; index < count; ++index)
+				bridge.sets.find(tokens[index])->second.handle = host_sets[index];
+			bridge.most_sets = std::max(bridge.most_sets, bridge.sets.size() - bridge.pending_sets);
+		} else {
+			discard(bridge.pool_sets.find(key), count, new_pool);
+		}
+	}
+	if (status == VK_SUCCESS)
+		write(output, tokens.data(), count * sizeof(uint64_t));
+	else
+		clear_output();
+	return status;
 }
 
 void Marshal::forget_sets(VkDescriptorPool pool, const std::vector<uint64_t> &tokens)

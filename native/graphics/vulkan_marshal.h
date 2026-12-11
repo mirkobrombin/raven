@@ -35,7 +35,7 @@ public:
 	uint64_t new_token(H type, uint64_t host);
 	// A descriptor set's token, listed under its pool; the records go when the sets are freed (the guest's `tokens`) or the pool is reset
 	// or destroyed.
-	uint64_t set_token(VkDescriptorPool pool, VkDescriptorSet set);
+	VkResult allocate_descriptor_sets(const VkDescriptorSetAllocateInfo *info, uint64_t output);
 	void forget_sets(VkDescriptorPool pool, const std::vector<uint64_t> &tokens);
 	void forget_pool_sets(VkDescriptorPool pool, bool destroyed);
 	// The token of an image a swapchain owns: stable across queries, and never destroyed on the guest's behalf.

@@ -216,7 +216,7 @@ private:
 	std::unordered_map<uint64_t, Set> sets;
 	// The tokens of each pool's sets, by the device's token and the pool's host handle; the most sets the table held at once.
 	std::map<std::pair<uint64_t, uint64_t>, std::unordered_set<uint64_t>> pool_sets;
-	size_t most_sets = 0;
+	size_t pending_sets = 0, most_sets = 0;
 	bool dispatch_enumerate(std::string_view name);
 	bool dispatch_hand(std::string_view name);
 	SurfaceSource surface_source;

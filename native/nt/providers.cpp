@@ -3637,10 +3637,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	}
 	// Vulkan's recording calls beside the turn: the bridge's handler runs on the calling thread's own state, sharing the bridge's tables
 	// with the other threads that record (see VulkanBridge::dispatch_beside). A call that fails goes the usual way, which reports it. The
-	// driver has not been called then: handlers check their output arrays first, and a set allocation answers host memory running out
-	// after the driver call with its error. Only an array another thread unmaps or protects between the check and the store fails after it;
-	// the usual way's check then ends the run, or allocates the sets again if the array was writable again (the pool keeps the first ones
-	// until it is reset).
+	// driver has not been called then: handlers check their output arrays first, and a set allocation prepares its records before the
+	// driver call as well. This assumes the caller keeps the output array writable for the duration of the call.
 	std::function<std::optional<uint64_t>(const std::string &, const uint64_t *)> graphics_beside;
 #ifdef RAVEN_VULKAN
 	graphics_beside = [&process, &vulkan](const std::string &name, const uint64_t *arguments) -> std::optional<uint64_t> {
