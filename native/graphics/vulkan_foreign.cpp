@@ -384,17 +384,23 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 		if (!fences.empty()) {
 			const auto spent=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
 			// The wait holds its fences: the frames before it may be retired meanwhile.
-			status=detached_wait([device=target->device,fences](uint64_t slice) {
-				std::vector<VkFence> handles;
-				for (const auto &fence:fences) handles.push_back(fence.get());
-				return vkWaitForFences(device,uint32_t(handles.size()),handles.data(),VK_TRUE,slice);
+			std::vector<VkFence> handles;
+			handles.reserve(fences.size());
+			for (const auto &fence:fences) handles.push_back(fence.get());
+			status=detached_wait([&](uint64_t slice) {
+				// A window can change while its queued present is still waiting for the GPU.
+				if (shown()) return VK_SUCCESS;
+				if (const auto failed=target->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) return failed;
+				return vkWaitForFences(target->device,uint32_t(handles.size()),handles.data(),VK_TRUE,slice);
 			},spent>=a[3] ? 0 : a[3]-spent);
 			if (status==VK_SUCCESS) {
 				const std::lock_guard hold(images_lock);
 				target->retire();
 			}
 		}
-		if (status==VK_SUCCESS && !shown()) status=target->failed.load(std::memory_order_acquire);
+		// A terminal state can also arrive during the last wait slice.
+		if ((status==VK_SUCCESS || status==VK_TIMEOUT) && !shown())
+			if (const auto failed=target->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) status=failed;
 		process.return_api(static_cast<uint32_t>(status));
 		return true;
 	}
