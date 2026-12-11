@@ -282,6 +282,10 @@ int raven_entry(void)
 		activate_by(activate, render_class, S_OK, NULL) ? 3 : activate_by(activate, input_path, S_OK, NULL) ? 4 :
 		activate_by(activate, capture_class, S_OK, NULL) ? 5 : activate_by(activate, L"{0.0.0.00000000}.{no-endpoint}", E_NOT_FOUND, NULL) ? 6 :
 		activate_by(activate, identifier, E_INVALIDARG, &parameters) ? 7 : 0;
+	IActivateAudioInterfaceAsyncOperation *refused = (IActivateAudioInterfaceAsyncOperation *)1;
+	if (!failure && (activate(NULL, &IID_IAudioClient, NULL, &handler.iface, &refused) != E_INVALIDARG || refused ||
+		activate(identifier, &IID_IAudioClient, NULL, NULL, &refused) != E_INVALIDARG))
+		failure = 8;
 	CoTaskMemFree(identifier);
 	CoTaskMemFree(input);
 	CloseHandle(completed_event);
