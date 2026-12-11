@@ -15,6 +15,32 @@ typedef __x_ABI_CWindows_CMedia_CDevices_CIMediaDeviceStatics media_device_stati
 typedef HRESULT (WINAPI *activate_async)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
 	IActivateAudioInterfaceAsyncOperation **);
 
+/* The tests link no C library: GUIDs and text are compared here. */
+static BOOL same_iid(REFIID left, REFIID right)
+{
+	const BYTE *a = (const BYTE *)left, *b = (const BYTE *)right;
+	for (size_t index = 0; index < sizeof(GUID); ++index)
+		if (a[index] != b[index])
+			return FALSE;
+	return TRUE;
+}
+
+static BOOL starts_with(const WCHAR *text, const WCHAR *prefix)
+{
+	for (; *prefix; ++text, ++prefix)
+		if (*text != *prefix)
+			return FALSE;
+	return TRUE;
+}
+
+static BOOL holds(const WCHAR *text, const WCHAR *part)
+{
+	for (; *text; ++text)
+		if (starts_with(text, part))
+			return TRUE;
+	return FALSE;
+}
+
 struct completion {
 	IActivateAudioInterfaceCompletionHandler iface;
 	HANDLE done;
@@ -27,7 +53,7 @@ static HRESULT WINAPI completion_query(IActivateAudioInterfaceCompletionHandler 
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IActivateAudioInterfaceCompletionHandler))
+	if (!same_iid(iid, &IID_IUnknown) && !same_iid(iid, &IID_IActivateAudioInterfaceCompletionHandler))
 		return E_NOINTERFACE;
 	*out = iface;
 	return S_OK;
@@ -99,16 +125,16 @@ int _raven_entry(void)
 		devices->lpVtbl->GetDefaultAudioCaptureId(devices, 1, &input) != S_OK || WindowsIsStringEmpty(input) ? 2 :
 		devices->lpVtbl->GetDefaultAudioRenderId(devices, 2, &selector) != E_INVALIDARG || selector ? 3 : 0;
 	selector = NULL;
-	if (!failure && (devices->lpVtbl->GetAudioRenderSelector(devices, &selector) != S_OK || !wcsstr(WindowsGetStringRawBuffer(selector, NULL),
-		L"System.Devices.InterfaceClassGuid:=\"{e6327cad-dcec-4949-ae8a-991e976a79d2}\"")))
+	if (!failure && (devices->lpVtbl->GetAudioRenderSelector(devices, &selector) != S_OK ||
+		!holds(WindowsGetStringRawBuffer(selector, NULL), L"System.Devices.InterfaceClassGuid:=\"{e6327cad-dcec-4949-ae8a-991e976a79d2}\"")))
 		failure = 4;
 	devices->lpVtbl->Release(devices);
 	HMODULE library = GetModuleHandleW(L"mmdevapi.dll");
 	activate_async activate = library ? (activate_async)(void *)GetProcAddress(library, "ActivateAudioInterfaceAsync") : NULL;
 	if (!failure && (!activate || (activate_async)(void *)GetProcAddress(library, (LPCSTR)17) != activate))
 		failure = 6;
-	if (!failure && (wcsncmp(WindowsGetStringRawBuffer(output, NULL), path_prefix, ARRAYSIZE(path_prefix) - 1) ||
-		wcsncmp(WindowsGetStringRawBuffer(input, NULL), path_prefix, ARRAYSIZE(path_prefix) - 1)))
+		!starts_with(WindowsGetStringRawBuffer(output, NULL), path_prefix) ||
+		!starts_with(WindowsGetStringRawBuffer(input, NULL), path_prefix)))
 		failure = 7;
 	if (!failure)
 		failure = open_endpoint(activate, output, &IID_IAudioRenderClient) ? 10 : open_endpoint(activate, input, &IID_IAudioCaptureClient) ? 20 : 0;
