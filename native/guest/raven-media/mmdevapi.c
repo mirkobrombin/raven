@@ -10,7 +10,9 @@
  * mode and none is converted here. A stream hands each buffer the program releases to the wave output at once, paused until the program starts the
  * stream; the padding is what was released and not played yet, and the clock stands where the wave output says the speaker is. The
  * volumes of the session, the stream and the endpoint scale the samples as they are handed over.
- * Exclusive mode is refused, as on a device whose owner does not allow it, and notifications are accepted but never raised. */
+ * Exclusive mode is refused, as on a device whose owner does not allow it, and notifications are accepted but never raised.
+ * ActivateAudioInterfaceAsync activates an endpoint's interfaces for Windows Runtime programs, by the device interface path
+ * Windows.Media.Devices.MediaDevice gives, and calls the program's handler from a thread of the multithreaded apartment. */
 #define INITGUID
 #define CINTERFACE
 #define COBJMACROS
@@ -27,6 +29,7 @@
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <stddef.h>
+#include "endpoint_path.h"
 
 #define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
 #define FREE(block) HeapFree(GetProcessHeap(), 0, (block))
@@ -1734,6 +1737,8 @@ struct activation {
 	LONG references;
 	volatile LONG completed;
 	IActivateAudioInterfaceCompletionHandler *handler;
+	/* Why no interface is activated, when the path names none or the call brings parameters. */
+	HRESULT missing;
 	struct device *device;
 	IID iid;
 	HRESULT result;
@@ -1788,6 +1793,66 @@ static ULONG WINAPI activation_reference(IActivateAudioInterfaceAsyncOperation *
 
 static IActivateAudioInterfaceAsyncOperationVtbl activation_table = {activation_query, activation_reference, activation_release,
 	activation_result};
+
+/* The thread Windows 10 calls the handler from: one of the multithreaded apartment's. */
+static DWORD WINAPI complete_activation(void *parameter)
+{
+	struct activation *self = parameter;
+	self->result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	if (SUCCEEDED(self->result)) {
+		if (self->device)
+			self->result = IMMDevice_Activate(&self->device->device, &self->iid, CLSCTX_ALL, NULL, (void **)&self->activated);
+		else
+			self->result = self->missing;
+		CoUninitialize();
+	}
+	InterlockedExchange(&self->completed, 1);
+	IActivateAudioInterfaceCompletionHandler_ActivateCompleted(self->handler, &self->iface);
+	activation_release(&self->iface);
+	return 0;
+}
+
+/* The endpoint a device interface path names: either one by its identifier or by its path, or the default of a flow by the
+ * interface class of that flow alone. A path that names no endpoint gives no device, and the activation ends E_NOT_FOUND. */
+static struct device *path_device(const WCHAR *path)
+{
+	struct device *const endpoints[] = {&speakers, &microphone};
+	for (int index = 0; index < 2; ++index)
+		if (CompareStringOrdinal(path, -1, endpoints[index]->id, -1, TRUE) == CSTR_EQUAL ||
+			endpoint_path_names(path, endpoints[index]->id) ||
+			CompareStringOrdinal(path, -1, flow_interface_class(index), -1, TRUE) == CSTR_EQUAL)
+			return endpoints[index];
+	return NULL;
+}
+
+/* Every interface of an endpoint is activated without parameters; a call that brings some gets none of them. */
+__declspec(dllexport) HRESULT WINAPI ActivateAudioInterfaceAsync(LPCWSTR path, REFIID iid, PROPVARIANT *parameters,
+	IActivateAudioInterfaceCompletionHandler *handler, IActivateAudioInterfaceAsyncOperation **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!path || !iid || !handler)
+		return E_INVALIDARG;
+	struct activation *self = ALLOC(sizeof(*self));
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.lpVtbl = &activation_table;
+	self->references = 2;
+	self->handler = handler;
+	self->missing = parameters ? E_INVALIDARG : E_NOT_FOUND;
+	self->device = parameters ? NULL : path_device(path);
+	self->iid = *iid;
+	IActivateAudioInterfaceCompletionHandler_AddRef(handler);
+	InterlockedIncrement(&objects);
+	if (!QueueUserWorkItem(complete_activation, self, WT_EXECUTEDEFAULT)) {
+		self->references = 1;
+		activation_release(&self->iface);
+		return HRESULT_FROM_WIN32(GetLastError());
+	}
+	*out = &self->iface;
+	return S_OK;
+}
 
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
 
