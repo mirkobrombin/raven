@@ -47,6 +47,7 @@
 #define E_EVENTHANDLE_NOT_SET ((HRESULT)0x88890014L)
 #define E_INVALID_DEVICE_PERIOD ((HRESULT)0x88890020L)
 #define E_NOT_FOUND ((HRESULT)0x80070490L)
+#define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000EL)
 #define S_BUFFER_EMPTY ((HRESULT)0x08890001L)
 #define STREAM_EVENTS 0x00040000
 #define STREAM_LOOPBACK 0x00020000
@@ -1723,6 +1724,70 @@ __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID ii
 		return CLASS_E_CLASSNOTAVAILABLE;
 	return factory_query(&factory, iid, out);
 }
+
+/* ---- ActivateAudioInterfaceAsync, by which a program of the Windows Runtime reaches a device's interfaces. ---- */
+
+/* One activation, from the call to the moment the program lets go of the operation it got. The operation holds the handler and
+ * the interface it activated until then, so a handler may read the result after it was called. */
+struct activation {
+	IActivateAudioInterfaceAsyncOperation iface;
+	LONG references;
+	volatile LONG completed;
+	IActivateAudioInterfaceCompletionHandler *handler;
+	struct device *device;
+	IID iid;
+	HRESULT result;
+	IUnknown *activated;
+};
+
+static HRESULT WINAPI activation_query(IActivateAudioInterfaceAsyncOperation *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IActivateAudioInterfaceAsyncOperation) && !same(iid, &IID_IAgileObject))
+		return E_NOINTERFACE;
+	*out = iface;
+	InterlockedIncrement(&OWNER(struct activation, iface, iface)->references);
+	return S_OK;
+}
+
+static ULONG WINAPI activation_release(IActivateAudioInterfaceAsyncOperation *iface)
+{
+	struct activation *self = OWNER(struct activation, iface, iface);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		if (self->activated)
+			IUnknown_Release(self->activated);
+		IActivateAudioInterfaceCompletionHandler_Release(self->handler);
+		FREE(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI activation_result(IActivateAudioInterfaceAsyncOperation *iface, HRESULT *result, IUnknown **activated)
+{
+	struct activation *self = OWNER(struct activation, iface, iface);
+	if (!result || !activated)
+		return E_POINTER;
+	*activated = NULL;
+	/* The result is known from the moment the handler is called, and not before. */
+	if (!InterlockedCompareExchange(&self->completed, 0, 0))
+		return E_ILLEGAL_METHOD_CALL;
+	*result = self->result;
+	if (self->activated)
+		IUnknown_AddRef(*activated = self->activated);
+	return S_OK;
+}
+
+static ULONG WINAPI activation_reference(IActivateAudioInterfaceAsyncOperation *iface)
+{
+	return InterlockedIncrement(&OWNER(struct activation, iface, iface)->references);
+}
+
+static IActivateAudioInterfaceAsyncOperationVtbl activation_table = {activation_query, activation_reference, activation_release,
+	activation_result};
 
 __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
 
