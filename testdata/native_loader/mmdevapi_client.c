@@ -20,6 +20,84 @@ static IAudioClient *activate(IMMDevice *device)
 	return client;
 }
 
+/* ---- ActivateAudioInterfaceAsync ---- */
+#ifndef E_ILLEGAL_METHOD_CALL
+#define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000EL)
+#endif
+#ifndef E_NOT_FOUND
+#define E_NOT_FOUND ((HRESULT)0x80070490L)
+#endif
+typedef HRESULT (WINAPI *activate_async)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
+	IActivateAudioInterfaceAsyncOperation **);
+
+/* A handler that is neither agile nor kept by reference, as a plain one may be on Windows 10: it is called all the same. */
+struct completion {
+	IActivateAudioInterfaceCompletionHandler iface;
+	DWORD thread;
+	HRESULT result;
+	IUnknown *activated;
+};
+
+static HANDLE completed_event;
+
+static HRESULT WINAPI completion_query(IActivateAudioInterfaceCompletionHandler *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IActivateAudioInterfaceCompletionHandler))
+		return E_NOINTERFACE;
+	*out = iface;
+	return S_OK;
+}
+
+static ULONG WINAPI completion_reference(IActivateAudioInterfaceCompletionHandler *iface) { return 1; }
+
+static HRESULT WINAPI completion_done(IActivateAudioInterfaceCompletionHandler *iface, IActivateAudioInterfaceAsyncOperation *operation)
+{
+	struct completion *self = (struct completion *)iface;
+	self->thread = GetCurrentThreadId();
+	const HRESULT result = IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &self->result, &self->activated);
+	SetEvent(completed_event);
+	return result;
+}
+
+static IActivateAudioInterfaceCompletionHandlerVtbl completion_table = {completion_query, completion_reference, completion_reference,
+	completion_done};
+static struct completion handler = {{&completion_table}, 0, E_PENDING, NULL};
+
+/* Activates the audio client of the endpoint a path names: the result is not known before the handler is called, and the handler is
+ * called on another thread with the result a program expects for that path. */
+static int activate_by(activate_async activate, LPCWSTR path, HRESULT expected, PROPVARIANT *parameters)
+{
+	IActivateAudioInterfaceAsyncOperation *operation = NULL;
+	if (activate(path, &IID_IAudioClient, parameters, &handler.iface, &operation) != S_OK || !operation)
+		return 1;
+	HRESULT early = S_OK;
+	IUnknown *early_interface = NULL;
+	const HRESULT before = IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &early, &early_interface);
+	const DWORD waited = WaitForSingleObject(completed_event, 10000);
+	ResetEvent(completed_event);
+	IActivateAudioInterfaceAsyncOperation_Release(operation);
+	if (waited != WAIT_OBJECT_0)
+		return 2;
+	if (before != E_ILLEGAL_METHOD_CALL || early_interface)
+		return 3;
+	if (handler.result != expected || handler.thread != GetCurrentThreadId())
+		return 4;
+	if (expected != S_OK)
+		return handler.activated ? 5 : 0;
+	IAudioClient *client = NULL;
+	const HRESULT queried = handler.activated ? IUnknown_QueryInterface(handler.activated, &IID_IAudioClient, (void **)&client) : E_POINTER;
+	if (handler.activated)
+		IUnknown_Release(handler.activated);
+	handler.activated = NULL;
+	if (queried != S_OK)
+		return 6;
+	IAudioClient_Release(client);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	IMMDeviceEnumerator *enumerator = NULL;
@@ -179,5 +257,34 @@ int raven_entry(void)
 		return 87;
 	IAudioRenderClient_Release(writer);
 	IAudioClient_Release(ahead);
-	return 0;
+
+	/* The endpoint by its identifier, by the path MediaDevice gives, and by the class of its flow alone; the microphone the same way.
+	 * A path that names nothing, and a call with parameters, end with their reasons. */
+	activate_async activate = (activate_async)(void *)GetProcAddress(GetModuleHandleW(L"mmdevapi.dll"), "ActivateAudioInterfaceAsync");
+	LPWSTR identifier = NULL, input = NULL;
+	if (!activate || FAILED(IMMDevice_GetId(device, &identifier)) || FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eCapture, eConsole, &other)) ||
+		FAILED(IMMDevice_GetId(other, &input)) || !(completed_event = CreateEventW(NULL, TRUE, FALSE, NULL)))
+		return 90;
+	static const WCHAR prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
+	PROPVARIANT parameters;
+	ZeroMemory(&parameters, sizeof parameters);
+	static const WCHAR render_class[] = L"{e6327cad-dcec-4949-ae8a-991e976a79d2}", capture_class[] = L"{2eef81be-33fa-4800-9670-1cd474972c3f}";
+	WCHAR path[200], input_path[200];
+	lstrcpyW(path, prefix);
+	lstrcatW(path, identifier);
+	lstrcatW(path, L"#");
+	lstrcatW(path, render_class);
+	lstrcpyW(input_path, prefix);
+	lstrcatW(input_path, input);
+	lstrcatW(input_path, L"#");
+	lstrcatW(input_path, capture_class);
+	int failure = activate_by(activate, identifier, S_OK, NULL) ? 1 : activate_by(activate, path, S_OK, NULL) ? 2 :
+		activate_by(activate, render_class, S_OK, NULL) ? 3 : activate_by(activate, input_path, S_OK, NULL) ? 4 :
+		activate_by(activate, capture_class, S_OK, NULL) ? 5 : activate_by(activate, L"{0.0.0.00000000}.{no-endpoint}", E_NOT_FOUND, NULL) ? 6 :
+		activate_by(activate, identifier, E_INVALIDARG, &parameters) ? 7 : 0;
+	CoTaskMemFree(identifier);
+	CoTaskMemFree(input);
+	CloseHandle(completed_event);
+	IMMDevice_Release(other);
+	return failure ? 90 + failure : 0;
 }
