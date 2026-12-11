@@ -797,6 +797,14 @@ int main(int argc, char **argv)
 						if (std::find(std::begin(raven::runtime_components), std::end(raven::runtime_components), name) != std::end(raven::runtime_components))
 							if (const auto component = component_directory / name; std::filesystem::exists(component))
 								return read_module(component.c_str());
+						// The C runtime is the runtime's own as well, whichever copy a program ships beside it or an installer, the Visual C++
+						// one for instance, leaves in the system directory: that copy lacks what Raven's answers.
+						if (name=="ucrtbase.dll") {
+							// A 32-bit program gets the 32-bit build of the component.
+							const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "ucrtbase.dll" : "ucrtbase32.dll");
+							if (std::filesystem::exists(component))
+								return read_module(component.c_str());
+						}
 						// A library an assembly of the context in effect declares comes from that assembly's folder before any other place, as
 						// Windows redirects it.
 						if (const auto folder = raven::activation_contexts().library_folder(name))
@@ -825,12 +833,6 @@ int main(int argc, char **argv)
 							std::end(raven::fallback_components))
 							if (const auto component = component_directory / name; std::filesystem::exists(component))
 								return read_module(component.c_str());
-						if (!selected && name=="ucrtbase.dll") {
-							// A 32-bit program gets the 32-bit build of the component.
-							const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "ucrtbase.dll" : "ucrtbase32.dll");
-							if (std::filesystem::exists(component))
-								return read_module(component.c_str());
-						}
 						if (!selected)
 							if (const auto component = raven::graphics_component(name, entry->image.is_64))
 								return read_module(component->c_str());
