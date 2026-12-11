@@ -69,3 +69,37 @@ static HRESULT default_endpoint(EDataFlow flow, INT32 role, HSTRING *out)
 
 static HRESULT WINAPI default_capture(void *iface, INT32 role, HSTRING *out) { return default_endpoint(eCapture, role, out); }
 static HRESULT WINAPI default_render(void *iface, INT32 role, HSTRING *out) { return default_endpoint(eRender, role, out); }
+
+/* The handlers of a change of the default endpoint, under one lock for both lists. */
+static SRWLOCK changed_lock = SRWLOCK_INIT;
+static struct handlers capture_changed, render_changed;
+
+static HRESULT add_handler(struct handlers *list, void *handler, INT64 *token)
+{
+	AcquireSRWLockExclusive(&changed_lock);
+	const HRESULT result = handlers_add(list, handler, token);
+	ReleaseSRWLockExclusive(&changed_lock);
+	return result;
+}
+
+static HRESULT remove_handler(struct handlers *list, INT64 token)
+{
+	AcquireSRWLockExclusive(&changed_lock);
+	const HRESULT result = handlers_remove(list, token);
+	ReleaseSRWLockExclusive(&changed_lock);
+	return result;
+}
+
+static HRESULT WINAPI add_capture_changed(void *iface, void *handler, INT64 *token) { return add_handler(&capture_changed, handler, token); }
+static HRESULT WINAPI remove_capture_changed(void *iface, INT64 token) { return remove_handler(&capture_changed, token); }
+static HRESULT WINAPI add_render_changed(void *iface, void *handler, INT64 *token) { return add_handler(&render_changed, handler, token); }
+static HRESULT WINAPI remove_render_changed(void *iface, INT64 token) { return remove_handler(&render_changed, token); }
+
+/* IMediaDeviceStatics: the three selectors, the two default endpoints, then a pair to add and remove a handler of each change. */
+TABLE(media_device_factory_table, 0, FACTORY);
+TABLE(media_device_statics_table, 1, INSPECTABLE, (const void *)capture_selector, (const void *)render_selector,
+	(const void *)video_selector, (const void *)default_capture, (const void *)default_render, (const void *)add_capture_changed,
+	(const void *)remove_capture_changed, (const void *)add_render_changed, (const void *)remove_render_changed);
+static const struct face_iid media_device_iids[] = {{&iid_factory, 0}, {&iid_media_device, 1}, {NULL, 0}};
+static const struct kind media_device_kind = {"MediaDevice", L"Windows.Media.Devices.MediaDevice", media_device_iids, NULL};
+struct object media_device_class = {{media_device_factory_table.slots, media_device_statics_table.slots}, &media_device_kind, 1};
