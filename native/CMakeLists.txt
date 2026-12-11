@@ -4405,6 +4405,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_vulkan_queued_extensions_x64 COMMAND ${Python3_EXECUTABLE}
                     ${PROJECT_SOURCE_DIR}/scripts/native-queued-vulkan.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/extensions64.exe)
                 set_tests_properties(native_vulkan_queued_extensions_x64 PROPERTIES TIMEOUT 30)
+                if(RAVEN_LAVAPIPE_ICD)
+                    # Every set gets a token of its own, so the bridge's set table stays small only as it drops the records of freed sets
+                    # and of reset and destroyed pools; the validation layer, where it is installed, checks the fixture's calls.
+                    set(RAVEN_SET_TOKENS_LAYER "")
+                    if(RAVEN_VULKAN_VALIDATION_LAYER)
+                        set(RAVEN_SET_TOKENS_LAYER ";VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation")
+                    endif()
+                    add_test(NAME native_vulkan_set_tokens_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/extensions64.exe)
+                    set_tests_properties(native_vulkan_set_tokens_x64 PROPERTIES TIMEOUT 20
+                        PASS_REGULAR_EXPRESSION "vulkan: at most 3 descriptor sets at once.*Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_TRACE_API=1${RAVEN_SET_TOKENS_LAYER}")
+                    # Allocating sets is answered beside the turn.
+                    add_test(NAME native_parallel_descriptor_sets_x64 COMMAND ${Python3_EXECUTABLE}
+                        ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/extensions64.exe
+                        --beside vkAllocateDescriptorSets)
+                    set_tests_properties(native_parallel_descriptor_sets_x64 PROPERTIES TIMEOUT 120 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-descriptor-sets-x64-prefix")
+                endif()
                 add_custom_command(OUTPUT ${VULKAN_FIXTURES}/mapped-range64.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
                         -idirafter ${Vulkan_INCLUDE_DIRS}

@@ -75,7 +75,6 @@ std::optional<VulkanBridge::Kind> Marshal::kind_of(H type)
 	case H::VkPipelineLayout: return Kind::pipeline_layout;
 	case H::VkPipeline: return Kind::pipeline;
 	case H::VkDescriptorPool: return Kind::pool;
-	case H::VkDescriptorSet: return Kind::set;
 	case H::VkImage: return Kind::image;
 	case H::VkImageView: return Kind::image_view;
 	case H::VkSemaphore: return Kind::semaphore;
@@ -101,6 +100,11 @@ uint64_t Marshal::host(H type, uint64_t token) const
 	case H::VkBuffer: { const auto f = bridge.buffers.find(token); return f == bridge.buffers.end() ? fail() : reinterpret_cast<uint64_t>(f->second.handle); }
 	case H::VkDeviceMemory: { const auto f = bridge.memories.find(token); return f == bridge.memories.end() ? fail() : reinterpret_cast<uint64_t>(f->second.handle); }
 	case H::VkFence: { const auto f = bridge.fences.find(token); return f == bridge.fences.end() ? fail() : reinterpret_cast<uint64_t>(f->second.handle); }
+	case H::VkDescriptorSet: {
+		const std::shared_lock hold(bridge.sets_lock);
+		const auto f = bridge.sets.find(token);
+		return f == bridge.sets.end() || !f->second.handle ? fail() : reinterpret_cast<uint64_t>(f->second.handle);
+	}
 	default: break;
 	}
 	if (kind_of(type)) {
@@ -189,6 +193,105 @@ uint64_t Marshal::token(H type, uint64_t host_handle)
 	return new_token(type, host_handle);
 }
 
+VkResult Marshal::allocate_descriptor_sets(const VkDescriptorSetAllocateInfo *info, uint64_t output)
+{
+	if (!info || !output)
+		throw std::runtime_error("vkAllocateDescriptorSets needs allocation info and output handles");
+	const size_t count = info->descriptorSetCount;
+	check_writable(output, count * sizeof(uint64_t));
+	const auto clear_output = [&] {
+		const std::array<uint64_t, 32> zero{};
+		for (size_t index = 0; index < count; index += zero.size())
+			write(output + index * sizeof(uint64_t), zero.data(), std::min(count - index, zero.size()) * sizeof(uint64_t));
+	};
+
+	const auto key = std::pair{device_token, reinterpret_cast<uint64_t>(info->descriptorPool)};
+	std::vector<uint64_t> tokens;
+	const auto discard = [&](auto pool, size_t touched, bool new_pool) {
+		for (size_t index = 0; index < touched; ++index) {
+			pool->second.erase(tokens[index]);
+			bridge.sets.erase(tokens[index]);
+		}
+		if (new_pool)
+			bridge.pool_sets.erase(pool);
+	};
+	PFN_vkAllocateDescriptorSets function;
+	VkDescriptorSet *host_sets;
+	bool new_pool;
+	try {
+		function = proc<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+		host_sets = make<VkDescriptorSet>(count);
+		tokens.resize(count);
+		// A pool may not permit individual frees. Prepare every record before calling the driver, so a bridge allocation
+		// failure cannot consume sets the guest was never given. A null handle is not yet visible to lookups.
+		const std::unique_lock hold(bridge.sets_lock);
+		const auto [pool, inserted] = bridge.pool_sets.try_emplace(key);
+		new_pool = inserted;
+		size_t touched = 0;
+		try {
+			for (auto &token : tokens) {
+				token = bridge.next_handle++;
+				++touched;
+				pool->second.insert(token);
+				bridge.sets.emplace(token, VulkanBridge::Set{VK_NULL_HANDLE, device_token});
+			}
+		} catch (...) {
+			discard(pool, touched, new_pool);
+			throw;
+		}
+		bridge.pending_sets += count;
+	} catch (const std::bad_alloc &) {
+		clear_output();
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	// Vulkan requires the guest to synchronize uses of this pool. Other pools can call the driver concurrently.
+	const auto status = function(host_device, info, host_sets);
+	{
+		const std::unique_lock hold(bridge.sets_lock);
+		bridge.pending_sets -= count;
+		if (status == VK_SUCCESS) {
+			for (size_t index = 0; index < count; ++index)
+				bridge.sets.find(tokens[index])->second.handle = host_sets[index];
+			bridge.most_sets = std::max(bridge.most_sets, bridge.sets.size() - bridge.pending_sets);
+		} else {
+			discard(bridge.pool_sets.find(key), count, new_pool);
+		}
+	}
+	if (status == VK_SUCCESS)
+		write(output, tokens.data(), count * sizeof(uint64_t));
+	else
+		clear_output();
+	return status;
+}
+
+void Marshal::forget_sets(VkDescriptorPool pool, const std::vector<uint64_t> &tokens)
+{
+	const std::unique_lock hold(bridge.sets_lock);
+	const auto found = bridge.pool_sets.find({device_token, reinterpret_cast<uint64_t>(pool)});
+	if (found == bridge.pool_sets.end())
+		return;
+	// Only the pool's own sets: a token of another pool keeps its record.
+	for (const auto token_value : tokens)
+		if (found->second.erase(token_value))
+			bridge.sets.erase(token_value);
+}
+
+void Marshal::forget_pool_sets(VkDescriptorPool pool, bool destroyed)
+{
+	const std::unique_lock hold(bridge.sets_lock);
+	const auto found = bridge.pool_sets.find({device_token, reinterpret_cast<uint64_t>(pool)});
+	if (found == bridge.pool_sets.end())
+		return;
+	for (const auto token_value : found->second)
+		bridge.sets.erase(token_value);
+	// A reset pool keeps the buckets of its set for the sets it hands out next.
+	if (destroyed)
+		bridge.pool_sets.erase(found);
+	else
+		found->second.clear();
+}
+
 void Marshal::forget(uint64_t token_value)
 {
 	if (const auto surface = bridge.surface_windows.find(token_value); surface != bridge.surface_windows.end()) {
@@ -226,7 +329,7 @@ void Marshal::write(uint64_t address, const void *source, size_t size) const
 
 void Marshal::check_writable(uint64_t address, size_t size) const
 {
-	process.write_memory(address, process.read_memory(address, size));
+	process.validate_write_memory(address, size);
 }
 
 std::string Marshal::read_string(uint64_t address) const

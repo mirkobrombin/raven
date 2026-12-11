@@ -75,7 +75,24 @@ unsigned int raven_entry(void)
 	VkDescriptorSet set = VK_NULL_HANDLE;
 	if (vkCreateDescriptorPool(device, &descriptor_pool_info, 0, &descriptor_pool) != VK_SUCCESS) return 14;
 	VkDescriptorSetAllocateInfo set_allocate = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, descriptor_pool, 1, &set_layout};
-	if (vkAllocateDescriptorSets(device, &set_allocate, &set) != VK_SUCCESS) return 15;
+	/* Each round resets a pool, frees a set and allocates one in its place, and destroys a pool: the bridge drops the records of those
+	 * sets, so its table holds at most three sets (native_vulkan_set_tokens_x64), and four if it kept the freed set's. */
+	VkDescriptorPoolSize scratch_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4};
+	VkDescriptorPoolCreateInfo scratch_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+		2, 1, &scratch_size};
+	VkDescriptorSetLayout scratch_layouts[2] = {set_layout, set_layout};
+	for (uint32_t round = 0; round < 64; ++round) {
+		VkDescriptorPool scratch = VK_NULL_HANDLE;
+		VkDescriptorSet scratch_sets[2];
+		if (vkResetDescriptorPool(device, descriptor_pool, 0) != VK_SUCCESS || vkAllocateDescriptorSets(device, &set_allocate, &set) != VK_SUCCESS ||
+			vkCreateDescriptorPool(device, &scratch_info, 0, &scratch) != VK_SUCCESS) return 15;
+		VkDescriptorSetAllocateInfo scratch_allocate = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, scratch, 2, scratch_layouts};
+		if (vkAllocateDescriptorSets(device, &scratch_allocate, scratch_sets) != VK_SUCCESS ||
+			vkFreeDescriptorSets(device, scratch, 1, scratch_sets) != VK_SUCCESS) return 32;
+		scratch_allocate.descriptorSetCount = 1;
+		if (vkAllocateDescriptorSets(device, &scratch_allocate, scratch_sets) != VK_SUCCESS) return 32;
+		vkDestroyDescriptorPool(device, scratch, 0);
+	}
 	VkDescriptorBufferInfo buffers[2] = {{buffer, 0, 256}, {buffer, 4096, 256}};
 	VkDescriptorUpdateTemplateEntry entries[2] = {{0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, sizeof buffers[0]},
 		{1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sizeof buffers[0], sizeof buffers[0]}};
@@ -99,8 +116,9 @@ unsigned int raven_entry(void)
 	VkRenderPassCreateInfo2 pass_info = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, 0, 0, 0, 0, 2, subpasses};
 	VkRenderPass pass = VK_NULL_HANDLE;
 	if (create_pass(device, &pass_info, 0, &pass) != VK_SUCCESS) return 19;
-	VkFramebufferCreateInfo framebuffer_info = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, 0, VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT,
-		pass, 0, 0, 16, 16, 1};
+	VkFramebufferAttachmentsCreateInfo framebuffer_attachments = {VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO};
+	VkFramebufferCreateInfo framebuffer_info = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, &framebuffer_attachments,
+		VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, pass, 0, 0, 16, 16, 1};
 	VkFramebuffer framebuffer = VK_NULL_HANDLE;
 	if (vkCreateFramebuffer(device, &framebuffer_info, 0, &framebuffer) != VK_SUCCESS) return 20;
 	VkCommandPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, 0};
