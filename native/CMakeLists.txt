@@ -4067,6 +4067,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_intmax_x${width} COMMAND raven --run-process --execution=native ${ucrt_intmax_client})
                     set_tests_properties(native_ucrt_intmax_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax-prefix${width})
+                    # The same program with Microsoft's ucrtbase.dll left in the system directory by the Visual C++ redistributable.
+                    add_test(NAME native_ucrt_own_despite_copy_x${width} COMMAND ${Python3_EXECUTABLE}
+                        ${PROJECT_SOURCE_DIR}/scripts/native-ucrt-copy.py $<TARGET_FILE:raven> ${ucrt_intmax_client}
+                        ${CMAKE_CURRENT_BINARY_DIR}/ucrt-own-prefix${width} $<IF:$<EQUAL:${width},64>,system32,syswow64>)
+                    set_tests_properties(native_ucrt_own_despite_copy_x${width} PROPERTIES TIMEOUT 90)
                     # The msvcrt.dll entry points the games of Windows 7 import.
                     set(msvcrt_games_client ${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games${width}.exe)
                     add_custom_command(OUTPUT ${msvcrt_games_client}
