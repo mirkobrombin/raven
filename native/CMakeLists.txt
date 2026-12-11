@@ -7963,6 +7963,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endif()
+                # What a Windows Runtime program hears through: MediaDevice's default endpoints, opened with ActivateAudioInterfaceAsync,
+                # for each width. The handler is not agile and the program is in the multithreaded apartment, as Windows 10 allows.
+                foreach(width 64 32)
+                    set(winrt_audio_client ${CMAKE_CURRENT_BINARY_DIR}/winrt-audio-client${width}.exe)
+                    if(width EQUAL 64)
+                        set(winrt_audio_compiler ${RAVEN_MINGW64})
+                        set(winrt_audio_entry raven_entry)
+                    else()
+                        set(winrt_audio_compiler ${RAVEN_MINGW32})
+                        set(winrt_audio_entry _raven_entry)
+                    endif()
+                    add_custom_command(OUTPUT ${winrt_audio_client}
+                        COMMAND ${winrt_audio_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${winrt_audio_entry},--no-insert-timestamp
+                            -o ${winrt_audio_client} ${LOADER_SOURCES}/winrt_audio_client.c -lruntimeobject -lole32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/winrt_audio_client.c VERBATIM)
+                    add_custom_target(winrt_audio_fixture${width} ALL DEPENDS ${winrt_audio_client} media_component twinapi_component)
+                    add_test(NAME native_winrt_audio_x${width} COMMAND raven --run-process --execution=native ${winrt_audio_client})
+                    set_tests_properties(native_winrt_audio_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_SERIAL=1;RAVEN_SLICE_MS=0"
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # SendInput: typed keys and mouse buttons reach the program's windows, for each width.
                 foreach(width 64 32)
                     set(send_input_compiler ${RAVEN_MINGW64})
