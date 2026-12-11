@@ -280,55 +280,6 @@ unsigned int raven_entry(void)
 	if (waits && wait_present(device, swaps[0], image_counts[0] + 4, 0) != VK_TIMEOUT) return 36;
 	/* Nor by a wait that runs out: it waits for the present, then for its time. */
 	if (waits && wait_present(device, swaps[0], image_counts[0] + 4, 1000000ULL) != VK_TIMEOUT) return 37;
-	/* That present follows other work on its queue, which waits for a timeline semaphore the program signals from the host only after
-	 * the present, which the specification allows. The present returns without waiting for the work, and its frame is not reported
-	 * shown before the work is done: the bridge's fence for it signals after the commands submitted before it. A present that does not
-	 * return in 2 s fails the check, after the signal that lets it return. The frame itself is drawn before. */
-	if (waits) {
-		PFN_vkSignalSemaphore signal = (PFN_vkSignalSemaphore)vkGetDeviceProcAddr(device, "vkSignalSemaphore");
-		VkSemaphoreTypeCreateInfo timeline_type = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, 0, VK_SEMAPHORE_TYPE_TIMELINE, 0};
-		VkSemaphoreCreateInfo timeline_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timeline_type};
-		VkSemaphore timeline = VK_NULL_HANDLE;
-		uint32_t index = 0;
-		if (!signal || vkCreateSemaphore(device, &timeline_info, 0, &timeline) != VK_SUCCESS ||
-			vkAcquireNextImageKHR(device, swaps[0], UINT64_MAX, VK_NULL_HANDLE, fence, &index) != VK_SUCCESS ||
-			vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS || vkResetFences(device, 1, &fence) != VK_SUCCESS)
-			return 39;
-		VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-		VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-			VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, images[0][index], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-		if (vkResetCommandBuffer(command, 0) != VK_SUCCESS || vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return 39;
-		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0, 1, &barrier);
-		VkSubmitInfo drawn = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &command, 0, 0};
-		if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(queue, 1, &drawn, VK_NULL_HANDLE) != VK_SUCCESS ||
-			vkQueueWaitIdle(queue) != VK_SUCCESS)
-			return 39;
-		VkCommandBuffer other = VK_NULL_HANDLE;
-		VkMemoryBarrier memory = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT};
-		if (vkAllocateCommandBuffers(device, &allocate, &other) != VK_SUCCESS || vkBeginCommandBuffer(other, &begin) != VK_SUCCESS) return 39;
-		vkCmdPipelineBarrier(other, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory, 0, 0, 0, 0);
-		const uint64_t released = 1, late_id = image_counts[0] + 4;
-		VkTimelineSemaphoreSubmitInfo values = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, 0, 1, &released, 0, 0};
-		VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-		VkSubmitInfo held_back = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &values, 1, &timeline, &stage, 1, &other, 0, 0};
-		if (vkEndCommandBuffer(other) != VK_SUCCESS || vkQueueSubmit(queue, 1, &held_back, VK_NULL_HANDLE) != VK_SUCCESS) return 39;
-		VkPresentIdKHR late_numbered = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, 0, 1, &late_id};
-		VkPresentInfoKHR late = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, &late_numbered, 0, 0, 1, &swaps[0], &index, 0};
-		late_queue = queue;
-		late_present = &late;
-		HANDLE presenter = CreateThread(NULL, 0, present_late, NULL, 0, NULL);
-		const DWORD returned = presenter ? WaitForSingleObject(presenter, 2000) : WAIT_FAILED;
-		const VkResult before = wait_present(device, swaps[0], late_id, 0);
-		VkSemaphoreSignalInfo release = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, 0, timeline, released};
-		DWORD shown = 0;
-		if (signal(device, &release) != VK_SUCCESS || !presenter || WaitForSingleObject(presenter, 5000) != WAIT_OBJECT_0 ||
-			!GetExitCodeThread(presenter, &shown) || !shown || returned != WAIT_OBJECT_0)
-			return 39;
-		CloseHandle(presenter);
-		if (before != VK_TIMEOUT || wait_present(device, swaps[0], late_id, 5000000000ULL) != VK_SUCCESS || vkQueueWaitIdle(queue) != VK_SUCCESS)
-			return 40;
-		vkDestroySemaphore(device, timeline, 0);
-	}
 	/* A second thread acquires over another hidden window while this one presents. An acquire and a present of two swap chains
 	 * are not something a program keeps apart, so Raven must not let them meet on the queue: the validation layer tells when
 	 * two threads use it at once. */
@@ -363,21 +314,89 @@ unsigned int raven_entry(void)
 	DWORD taken = 0;
 	if (WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 || !GetExitCodeThread(thread, &taken) || !taken) return 24;
 	CloseHandle(thread);
-	/* A wait for a frame not presented yet ends once the swap chain is out of date, here when its window shows. This is a check of
-	 * robustness: the wait and the acquire use the swap chain at once, which the specification leaves to the program to avoid. */
-	late_wait = wait_present;
-	late_swap = swaps[0];
-	late_frame = image_counts[0] + 5;
-	HANDLE waiter = waits ? CreateThread(NULL, 0, wait_late, NULL, 0, NULL) : NULL;
-	if (waits && (!waiter || WaitForSingleObject(waiter, 100) != WAIT_TIMEOUT)) return 41;
-	ShowWindow(windows[0], SW_SHOWNOACTIVATE);
-	uint32_t stale = 0;
-	if (vkAcquireNextImageKHR(device, swaps[0], 0, acquired[0], 0, &stale) != VK_ERROR_OUT_OF_DATE_KHR) return 21;
-	DWORD ended = 0;
-	if (waiter && (WaitForSingleObject(waiter, 10000) != WAIT_OBJECT_0 || !GetExitCodeThread(waiter, &ended) ||
-			(VkResult)ended != VK_ERROR_OUT_OF_DATE_KHR))
-		return 41;
-	if (waiter) CloseHandle(waiter);
+	/* Each present follows work blocked on a timeline semaphore. It must return without waiting for that work.
+	 * The first numbered wait completes normally after releasing the GPU. For the second, showing the window
+	 * makes this hidden swapchain out of date while its last numbered present is only queued, not complete. */
+	for (uint32_t terminal = 0; waits && terminal < 2; ++terminal) {
+		PFN_vkSignalSemaphore signal = (PFN_vkSignalSemaphore)vkGetDeviceProcAddr(device, "vkSignalSemaphore");
+		VkSemaphoreTypeCreateInfo timeline_type = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, 0, VK_SEMAPHORE_TYPE_TIMELINE, 0};
+		VkSemaphoreCreateInfo timeline_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timeline_type};
+		VkSemaphore timeline = VK_NULL_HANDLE;
+		uint32_t index = 0;
+		if (!signal || vkCreateSemaphore(device, &timeline_info, 0, &timeline) != VK_SUCCESS ||
+			vkAcquireNextImageKHR(device, swaps[0], UINT64_MAX, VK_NULL_HANDLE, fence, &index) != VK_SUCCESS ||
+			vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS || vkResetFences(device, 1, &fence) != VK_SUCCESS)
+			return 39;
+		VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+		VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+			VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, images[0][index], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+		if (vkResetCommandBuffer(command, 0) != VK_SUCCESS || vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return 39;
+		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0, 1, &barrier);
+		VkSubmitInfo drawn = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &command, 0, 0};
+		if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(queue, 1, &drawn, VK_NULL_HANDLE) != VK_SUCCESS ||
+			vkQueueWaitIdle(queue) != VK_SUCCESS)
+			return 39;
+		VkCommandBuffer other = VK_NULL_HANDLE;
+		VkMemoryBarrier memory = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT};
+		if (vkAllocateCommandBuffers(device, &allocate, &other) != VK_SUCCESS || vkBeginCommandBuffer(other, &begin) != VK_SUCCESS) return 39;
+		vkCmdPipelineBarrier(other, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory, 0, 0, 0, 0);
+		const uint64_t released = 1, late_id = image_counts[0] + 4 + terminal;
+		VkTimelineSemaphoreSubmitInfo values = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, 0, 1, &released, 0, 0};
+		VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		VkSubmitInfo held_back = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &values, 1, &timeline, &stage, 1, &other, 0, 0};
+		if (vkEndCommandBuffer(other) != VK_SUCCESS || vkQueueSubmit(queue, 1, &held_back, VK_NULL_HANDLE) != VK_SUCCESS) return 39;
+		VkPresentIdKHR late_numbered = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, 0, 1, &late_id};
+		VkPresentInfoKHR late = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, &late_numbered, 0, 0, 1, &swaps[0], &index, 0};
+		late_queue = queue;
+		late_present = &late;
+		HANDLE presenter = CreateThread(NULL, 0, present_late, NULL, 0, NULL);
+		const DWORD returned = presenter ? WaitForSingleObject(presenter, 2000) : WAIT_FAILED;
+		const VkResult before = wait_present(device, swaps[0], late_id, 0);
+		HANDLE waiter = NULL;
+		unsigned int terminal_result = terminal ? 41 : 0;
+		if (terminal && returned == WAIT_OBJECT_0 && before == VK_TIMEOUT) {
+			late_wait = wait_present;
+			late_swap = swaps[0];
+			late_frame = late_id;
+			waiter = CreateThread(NULL, 0, wait_late, NULL, 0, NULL);
+			const DWORD pending = waiter ? WaitForSingleObject(waiter, 100) : WAIT_FAILED;
+			ShowWindow(windows[0], SW_SHOWNOACTIVATE);
+			uint32_t stale = 0;
+			const VkResult acquire = vkAcquireNextImageKHR(device, swaps[0], 0, acquired[0], 0, &stale);
+			const VkResult after = wait_present(device, swaps[0], late_id, 0);
+			const VkResult completed = wait_present(device, swaps[0], late_id - 1, 0);
+			const DWORD completed_early = waiter ? WaitForSingleObject(waiter, 1000) : WAIT_FAILED;
+			DWORD ended = 0;
+			if (pending != WAIT_TIMEOUT || acquire != VK_ERROR_OUT_OF_DATE_KHR)
+				terminal_result = 41;
+			else if (completed_early != WAIT_OBJECT_0 || !GetExitCodeThread(waiter, &ended) || (VkResult)ended != VK_ERROR_OUT_OF_DATE_KHR)
+				terminal_result = 42;
+			else if (after != VK_ERROR_OUT_OF_DATE_KHR || completed != VK_SUCCESS)
+				terminal_result = 43;
+			else terminal_result = 0;
+		}
+		/* Release the GPU even if a present or a wait did not return as expected. */
+		VkSemaphoreSignalInfo release = {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, 0, timeline, released};
+		DWORD shown = 0;
+		if (signal(device, &release) != VK_SUCCESS || !presenter || WaitForSingleObject(presenter, 5000) != WAIT_OBJECT_0 ||
+			!GetExitCodeThread(presenter, &shown) || !shown || returned != WAIT_OBJECT_0)
+			return 39;
+		CloseHandle(presenter);
+		if (waiter) {
+			if (WaitForSingleObject(waiter, 6000) != WAIT_OBJECT_0) return 41;
+			CloseHandle(waiter);
+		}
+		if (before != VK_TIMEOUT || (!terminal && wait_present(device, swaps[0], late_id, 5000000000ULL) != VK_SUCCESS) ||
+			vkQueueWaitIdle(queue) != VK_SUCCESS)
+			return 40;
+		vkDestroySemaphore(device, timeline, 0);
+		if (terminal_result) return terminal_result;
+	}
+	if (!waits) {
+		ShowWindow(windows[0], SW_SHOWNOACTIVATE);
+		uint32_t stale = 0;
+		if (vkAcquireNextImageKHR(device, swaps[0], 0, acquired[0], 0, &stale) != VK_ERROR_OUT_OF_DATE_KHR) return 21;
+	}
 	VkSwapchainKHR again = VK_NULL_HANDLE;
 	if (targets == 2) {
 		VkSurfaceCapabilitiesKHR shown_caps;
