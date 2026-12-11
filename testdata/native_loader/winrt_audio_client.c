@@ -79,3 +79,42 @@ static int open_endpoint(activate_async activate, HSTRING path, REFIID service)
 		CloseHandle(handler.done);
 	return failure;
 }
+
+#ifdef _WIN64
+int raven_entry(void)
+#else
+int _raven_entry(void)
+#endif
+{
+	static const WCHAR class_name[] = L"Windows.Media.Devices.MediaDevice", path_prefix[] = L"\\\\?\\SWD#MMDEVAPI#";
+	HSTRING_HEADER header;
+	HSTRING name, selector = NULL, output = NULL, input = NULL;
+	media_device_statics *devices = NULL;
+	if (FAILED(RoInitialize(RO_INIT_MULTITHREADED)) || FAILED(WindowsCreateStringReference(class_name, ARRAYSIZE(class_name) - 1, &header, &name)))
+		return 1;
+	if (RoGetActivationFactory(name, &IID___x_ABI_CWindows_CMedia_CDevices_CIMediaDeviceStatics, (void **)&devices) != S_OK || !devices)
+		return 2;
+	/* AudioDeviceRole.Default is 0 and Communications is 1; a role that does not exist is refused. */
+	int failure = devices->lpVtbl->GetDefaultAudioRenderId(devices, 0, &output) != S_OK || WindowsIsStringEmpty(output) ? 1 :
+		devices->lpVtbl->GetDefaultAudioCaptureId(devices, 1, &input) != S_OK || WindowsIsStringEmpty(input) ? 2 :
+		devices->lpVtbl->GetDefaultAudioRenderId(devices, 2, &selector) != E_INVALIDARG || selector ? 3 : 0;
+	selector = NULL;
+	if (!failure && (devices->lpVtbl->GetAudioRenderSelector(devices, &selector) != S_OK || !wcsstr(WindowsGetStringRawBuffer(selector, NULL),
+		L"System.Devices.InterfaceClassGuid:=\"{e6327cad-dcec-4949-ae8a-991e976a79d2}\"")))
+		failure = 4;
+	devices->lpVtbl->Release(devices);
+	HMODULE library = GetModuleHandleW(L"mmdevapi.dll");
+	activate_async activate = library ? (activate_async)(void *)GetProcAddress(library, "ActivateAudioInterfaceAsync") : NULL;
+	if (!failure && (!activate || (activate_async)(void *)GetProcAddress(library, (LPCSTR)17) != activate))
+		failure = 6;
+	if (!failure && (wcsncmp(WindowsGetStringRawBuffer(output, NULL), path_prefix, ARRAYSIZE(path_prefix) - 1) ||
+		wcsncmp(WindowsGetStringRawBuffer(input, NULL), path_prefix, ARRAYSIZE(path_prefix) - 1)))
+		failure = 7;
+	if (!failure)
+		failure = open_endpoint(activate, output, &IID_IAudioRenderClient) ? 10 : open_endpoint(activate, input, &IID_IAudioCaptureClient) ? 20 : 0;
+	WindowsDeleteString(selector);
+	WindowsDeleteString(output);
+	WindowsDeleteString(input);
+	RoUninitialize();
+	return failure;
+}
