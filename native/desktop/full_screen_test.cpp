@@ -1,5 +1,7 @@
 #include "nt/providers.h"
+#include <array>
 #include <fstream>
+#include <optional>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -25,7 +27,10 @@ int main(int argc,char **argv)
 		raven::ModuleSet modules; auto &entry=modules.add("full-screen.exe",bytes);
 		std::map<uint64_t,std::string> titles;
 		std::vector<std::pair<uint64_t,bool>> asked;
+		using Clip=std::optional<std::array<int32_t,4>>;
+		std::vector<std::pair<uint64_t,Clip>> clips;
 		raven::DesktopPresentation presentation;
+		presentation.confine=[&](uint64_t handle,Clip clip) { clips.emplace_back(handle,clip); };
 		presentation.present=[&](uint64_t handle,std::string_view title,uint32_t,uint32_t,std::span<const uint8_t>) { titles[handle]=title; };
 		presentation.remove=[&](uint64_t) {};
 		presentation.screen_size=[&] { return std::optional<std::pair<int32_t,int32_t>>{{800,600}}; };
@@ -41,6 +46,9 @@ int main(int argc,char **argv)
 		};
 		const auto full=named("full screen"),maximized=named("maximized");
 		check(full && maximized,"the fixture's windows were not shown");
+		const std::vector<std::pair<uint64_t,Clip>> expected{
+			{full,std::array{0,0,800,600}},{full,std::nullopt},{full,std::array{10,20,100,150}},{full,std::nullopt}};
+		check(clips==expected,"the host did not confine and release the pointer on the full-screen window alone");
 		size_t entered=asked.size(),left=asked.size();
 		for (size_t index=0;index<asked.size();++index) {
 			if (asked[index].first==full && asked[index].second && entered==asked.size()) entered=index;

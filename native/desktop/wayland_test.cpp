@@ -1,4 +1,5 @@
 #include "wayland.h"
+#include "pointer-constraints-unstable-v1-server-protocol.h"
 #include "relative-pointer-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 #include <wayland-server.h>
@@ -27,6 +28,8 @@ static void check(bool value,const char *message)
 struct Compositor {
 	struct Shell { wl_resource *shell=nullptr,*role=nullptr,*parent=nullptr; bool popup=false,grab=false,denied=false,configured=false; uint32_t adjustment=0; };
 	wl_display *display=wl_display_create();
+	wl_resource *seat=nullptr;
+	std::atomic<int> confinements{0};
 	wl_resource *keyboard=nullptr,*focused=nullptr,*pointer=nullptr,*relative=nullptr;
 	std::map<wl_resource *,Shell> surfaces;
 	// How each positioner lets the compositor move a popup that would not fit, and what the newest popup was given.
@@ -100,7 +103,10 @@ static wl_resource *make(Compositor &compositor,wl_client *client,const wl_inter
 template<const wl_interface *interface> static void bind(wl_client *client,void *data,uint32_t version,uint32_t id)
 {
 	auto *resource=make(*static_cast<Compositor *>(data),client,interface,int(version),id);
-	if (interface==&wl_seat_interface) wl_seat_send_capabilities(resource,WL_SEAT_CAPABILITY_POINTER|WL_SEAT_CAPABILITY_KEYBOARD);
+	if (interface==&wl_seat_interface) {
+		static_cast<Compositor *>(data)->seat=resource;
+		wl_seat_send_capabilities(resource,WL_SEAT_CAPABILITY_POINTER|WL_SEAT_CAPABILITY_KEYBOARD);
+	}
 }
 
 static int dispatch(const void *data,void *target,uint32_t,const wl_message *message,wl_argument *arguments)
@@ -121,7 +127,14 @@ static int dispatch(const void *data,void *target,uint32_t,const wl_message *mes
 	if (request=="wl_seat.get_keyboard") compositor.keyboard=made;
 	else if (request=="wl_seat.get_pointer") compositor.pointer=made;
 	else if (request=="zwp_relative_pointer_manager_v1.get_relative_pointer") compositor.relative=made;
-	else if (request=="xdg_wm_base.get_xdg_surface") {
+	else if (request=="zwp_pointer_constraints_v1.confine_pointer" && object(2)==compositor.pointer) {
+		// Remove the first pointer and offer a new one while the program still wants confinement.
+		if (++compositor.confinements==1) {
+			compositor.pointer=nullptr;
+			wl_seat_send_capabilities(compositor.seat,WL_SEAT_CAPABILITY_KEYBOARD);
+			wl_seat_send_capabilities(compositor.seat,WL_SEAT_CAPABILITY_POINTER|WL_SEAT_CAPABILITY_KEYBOARD);
+		}
+	} else if (request=="xdg_wm_base.get_xdg_surface") {
 		wl_resource_set_user_data(made,object(1));
 		compositor.surfaces[object(1)].shell=made;
 	} else if (request=="xdg_surface.get_toplevel" || request=="xdg_surface.get_popup") {
@@ -236,6 +249,10 @@ static void exercise(raven::DesktopPresentation &desktop,Compositor &compositor)
 	check(pointed(2)==std::pair{15,13},"relative motion alone did not move the cursor");
 	check(pointed(3)==std::pair{40,30},"motion to a place did not put the cursor there");
 	check(pointed(4)==std::pair{63,47},"relative motion took the cursor out of the window");
+	desktop.confine(1,std::array{1,1,50,30});
+	for (int attempt=0;attempt<50 && compositor.confinements<2;++attempt) desktop.poll(std::chrono::milliseconds(10));
+	check(compositor.confinements==2,"the replacement pointer lost its confinement");
+	desktop.confine(1,std::nullopt);
 	// Before any press the compositor refuses the grab; the popup it dismissed is forgotten, so that the same window can show it later.
 	bool refused=false;
 	try { desktop.popup(2,1,4,4,16,16,menu); } catch (const std::runtime_error &) { refused=true; }
@@ -337,6 +354,7 @@ int main()
 		!wl_global_create(compositor.display,&wl_subcompositor_interface,1,&compositor,bind<&wl_subcompositor_interface>) ||
 		!wl_global_create(compositor.display,&xdg_wm_base_interface,1,&compositor,bind<&xdg_wm_base_interface>) ||
 		!wl_global_create(compositor.display,&wl_seat_interface,5,&compositor,bind<&wl_seat_interface>) ||
+		!wl_global_create(compositor.display,&zwp_pointer_constraints_v1_interface,1,&compositor,bind<&zwp_pointer_constraints_v1_interface>) ||
 		!wl_global_create(compositor.display,&zwp_relative_pointer_manager_v1_interface,1,&compositor,
 			bind<&zwp_relative_pointer_manager_v1_interface>) ||
 		!wl_client_create(compositor.display,sockets[0])) {

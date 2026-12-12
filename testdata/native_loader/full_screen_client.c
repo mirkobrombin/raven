@@ -33,11 +33,14 @@ int raven_entry(void)
 	ShowWindow(full,SW_SHOW);
 	UpdateWindow(full);
 	settle();
+	const RECT screen={0,0,width,height},part={10,20,100,150};
+	if (!ClipCursor(&screen) || !ClipCursor(NULL) || !ClipCursor(&part) || !ClipCursor(NULL)) return 5;
 	HWND maximized=CreateWindowExW(0,L"raven.full.screen",L"maximized",WS_OVERLAPPEDWINDOW,50,50,300,200,NULL,NULL,definition.hInstance,NULL);
 	if (!maximized) return 3;
 	ShowWindow(maximized,SW_MAXIMIZE);
 	UpdateWindow(maximized);
 	settle();
+	if (!ClipCursor(&screen) || !ClipCursor(NULL)) return 6;
 	if (!SetWindowPos(full,NULL,100,100,400,300,SWP_NOZORDER | SWP_NOACTIVATE)) return 4;
 	UpdateWindow(full);
 	settle();
