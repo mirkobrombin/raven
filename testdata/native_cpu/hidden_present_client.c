@@ -60,9 +60,9 @@ static DWORD WINAPI present_late(void *unused)
 }
 
 /* Waits for a frame on its own thread. Returns the result of the wait. */
-static DWORD WINAPI wait_late(void *unused)
+static DWORD WINAPI wait_late(void *entered)
 {
-	(void)unused;
+	if (entered && !SetEvent(entered)) return (DWORD)VK_ERROR_UNKNOWN;
 	return (DWORD)late_wait(device, late_swap, late_frame, 5000000000ULL);
 }
 
@@ -71,9 +71,11 @@ static DWORD WINAPI wait_late(void *unused)
  * date, so the program makes another over the same surface.
  * With "mixed" on the command line, which needs a desktop, each present also carries a swap chain over a window that is shown, and
  * the swap chain made again once the hidden window shows takes frames for the screen.
- * With "waits", for a driver known to offer present waits, the bridge must offer them too. */
+ * With "waits", for a driver known to offer present waits, the bridge must offer them too.
+ * With "ended", the serial host ends a thread while it waits for a queued frame. */
 unsigned int raven_entry(void)
 {
+	const int end_waiter = argument("ended");
 	const uint32_t targets = argument("mixed") ? 2 : 1;
 	HWND windows[2] = {CreateWindowExW(0, L"STATIC", L"hidden", WS_OVERLAPPEDWINDOW, 0, 0, 96, 72, NULL, NULL, NULL, NULL), NULL};
 	if (targets == 2)
@@ -128,6 +130,7 @@ unsigned int raven_entry(void)
 		waits |= !lstrcmpA(offered[i].extensionName, "VK_KHR_present_wait");
 	}
 	if ((waits && !ids) || (argument("waits") && !waits)) return 30;
+	if (end_waiter && !waits) return 45;
 	VkPhysicalDeviceTimelineSemaphoreFeatures timeline_features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
 	VkPhysicalDevicePresentWaitFeaturesKHR wait_features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, &timeline_features};
 	VkPhysicalDevicePresentIdFeaturesKHR id_features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, &wait_features};
@@ -354,11 +357,23 @@ unsigned int raven_entry(void)
 		const VkResult before = wait_present(device, swaps[0], late_id, 0);
 		HANDLE waiter = NULL;
 		unsigned int terminal_result = terminal ? 41 : 0;
-		if (terminal && returned == WAIT_OBJECT_0 && before == VK_TIMEOUT) {
+		if ((terminal || end_waiter) && returned == WAIT_OBJECT_0 && before == VK_TIMEOUT) {
 			late_wait = wait_present;
 			late_swap = swaps[0];
 			late_frame = late_id;
-			waiter = CreateThread(NULL, 0, wait_late, NULL, 0, NULL);
+			HANDLE entered = end_waiter ? CreateEventW(NULL, TRUE, FALSE, NULL) : NULL;
+			waiter = CreateThread(NULL, 0, wait_late, entered, 0, NULL);
+			if (end_waiter) {
+				/* Keep the GPU blocked for two more wait slices after the scheduler frees the thread's stack. */
+				if (!entered || !waiter || WaitForSingleObject(entered, 5000) != WAIT_OBJECT_0 ||
+					WaitForSingleObject(waiter, 100) != WAIT_TIMEOUT || !TerminateThread(waiter, 0) ||
+					WaitForSingleObject(waiter, 5000) != WAIT_OBJECT_0 ||
+					wait_present(device, swaps[0], late_id, 100000000ULL) != VK_TIMEOUT)
+					terminal_result = 44;
+				if (entered) CloseHandle(entered);
+			}
+		}
+		if (terminal && waiter) {
 			const DWORD pending = waiter ? WaitForSingleObject(waiter, 100) : WAIT_FAILED;
 			ShowWindow(windows[0], SW_SHOWNOACTIVATE);
 			uint32_t stale = 0;
@@ -391,6 +406,8 @@ unsigned int raven_entry(void)
 			return 40;
 		vkDestroySemaphore(device, timeline, 0);
 		if (terminal_result) return terminal_result;
+		/* The bridge joins the worker before it destroys the device. */
+		if (end_waiter) return 0;
 	}
 	if (!waits) {
 		ShowWindow(windows[0], SW_SHOWNOACTIVATE);
