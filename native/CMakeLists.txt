@@ -3804,7 +3804,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     cd \"$P/drive_c\"
                     run() {
                         rm -rf raven-links raven-link-a raven-link-b \"$G/raven-z-link\"
-                        result=$(\"$R\" --run-process --execution=native --grant-write=\"$G\" --grant-write=\"$P\" \"$1\" -- \"Z:$G\")
+                        result=$(\"$R\" --run-process --execution=native --grant-write=\"$G\" --grant-write=\"$P\" \"$1\" -- \"Z:$G\") || { echo \"$result\"; exit 1; }
                         echo \"$result\"
                         echo \"$result\" | grep -q 'Native entry returned 0 '
                     }

@@ -29,7 +29,7 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "TlsGetValue", 1}, Export{"kernel32.dll", "TlsSetValue", 2},
 	Export{"kernel32.dll", "GetCurrentThread", 0}, Export{"kernel32.dll", "SuspendThread", 1},
 	Export{"kernel32.dll", "GetThreadContext", 2}, Export{"kernel32.dll", "SetThreadContext", 2},
-	Export{"kernel32.dll", "DeviceIoControl", 8}, Export{"kernel32.dll", "GetProcessAffinityMask", 3},
+	Export{"kernel32.dll", "GetProcessAffinityMask", 3},
 	Export{"kernel32.dll", "SetProcessAffinityMask", 2}, Export{"kernel32.dll", "GetSystemInfo", 1}, Export{"kernel32.dll", "VirtualQuery", 3},
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
 	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
@@ -251,8 +251,6 @@ bool NativeX86System::dispatch(std::string_view name)
 		}
 	} else if (name == "GetThreadContext" || name == "SetThreadContext") {
 		fail(50);
-	} else if (name == "DeviceIoControl") {
-		fail(1);
 	} else if (name == "GetProcessAffinityMask") {
 		if (args[1])
 			write32(args[1], 0xf);
