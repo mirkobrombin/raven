@@ -323,7 +323,7 @@ uint64_t steam_method(SteamCall &c, uint32_t method)
 		return uint64_t(std::make_unsigned_t<int8_t>(r));
 	}
 	case 2: { // SteamClient020::ConnectToGlobalUser
-		const auto r = c.call<int32_t, int32_t>(2, int32_t(c.word(0)));
+		const auto r = c.connect_user(2);
 		return uint64_t(std::make_unsigned_t<int32_t>(r));
 	}
 	case 3: { // SteamClient020::CreateLocalUser
@@ -500,7 +500,7 @@ uint64_t steam_method(SteamCall &c, uint32_t method)
 		return uint64_t(std::make_unsigned_t<int8_t>(r));
 	}
 	case 44: { // SteamClient017::ConnectToGlobalUser
-		const auto r = c.call<int32_t, int32_t>(2, int32_t(c.word(0)));
+		const auto r = c.connect_user(2);
 		return uint64_t(std::make_unsigned_t<int32_t>(r));
 	}
 	case 45: { // SteamClient017::CreateLocalUser
@@ -655,7 +655,7 @@ uint64_t steam_method(SteamCall &c, uint32_t method)
 		return uint64_t(std::make_unsigned_t<int8_t>(r));
 	}
 	case 81: { // SteamClient014::ConnectToGlobalUser
-		const auto r = c.call<int32_t, int32_t>(2, int32_t(c.word(0)));
+		const auto r = c.connect_user(2);
 		return uint64_t(std::make_unsigned_t<int32_t>(r));
 	}
 	case 82: { // SteamClient014::CreateLocalUser

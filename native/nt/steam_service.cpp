@@ -175,6 +175,21 @@ public:
 	{
 		return (*reinterpret_cast<R (***)(void *, A...)>(self))[slot](self, arguments...);
 	}
+	// ConnectToGlobalUser points NVIDIA's driver at Steam's cache, outside the confinement. Keep the folder the runtime can write.
+	int32_t connect_user(size_t slot)
+	{
+		constexpr auto key = "__GL_SHADER_DISK_CACHE_PATH";
+		const char *before = confined() ? std::getenv(key) : nullptr;
+		const std::string cache = before ? before : "";
+		const auto user = call<int32_t, int32_t>(slot, int32_t(word(0)));
+		// Replace an existing entry only. Adding one can move the environment while another thread reads it on older glibc.
+		if (!cache.empty()) {
+			const char *current = std::getenv(key);
+			if (current && cache != current && ::setenv(key, cache.c_str(), 1))
+				std::fprintf(stderr, "raven: cannot restore the NVIDIA shader cache path: %s\n", std::strerror(errno));
+		}
+		return user;
+	}
 	GuestText text(uint64_t address) const { return {address ? api.narrow(address) : std::string(), address != 0}; }
 	// A DOS path of the program as the host's path Steam reads. Steam reads outside the confinement, so it gets only a path the runtime
 	// itself can open for reading, as the runtime opens a file (the broker for a grant made later); any other reaches it empty. A link of

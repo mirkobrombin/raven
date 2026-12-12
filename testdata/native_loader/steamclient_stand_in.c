@@ -46,10 +46,27 @@ static struct object client, user, friends, utils, stats, apps, screenshots;
 
 static int32_t create_pipe(void *self) { return pipe_handle; }
 static bool release_pipe(void *self, int32_t pipe) { return pipe == pipe_handle; }
-static int32_t connect_user(void *self, int32_t pipe) { return pipe == pipe_handle ? user_handle : 0; }
+
+/* Steam selects its own shader cache when it connects the user. The next call must see the confined cache again. */
+static int32_t connect_user(void *self, int32_t pipe)
+{
+	if (pipe != pipe_handle)
+		return 0;
+	const char *expected = getenv("RAVEN_TEST_STEAM_CACHE");
+	if (expected) {
+		const char *path = getenv("__GL_SHADER_DISK_CACHE_PATH");
+		if (!path || strcmp(path, expected) || setenv("__GL_SHADER_DISK_CACHE_PATH", "/fake/steam-cache", 1))
+			return 0;
+	}
+	return user_handle;
+}
 
 static void *user_interface(void *self, int32_t handle, int32_t pipe, const char *version, const char *wanted, struct object *object)
 {
+	const char *expected = getenv("RAVEN_TEST_STEAM_CACHE");
+	const char *path = getenv("__GL_SHADER_DISK_CACHE_PATH");
+	if (expected && (!path || strcmp(path, expected)))
+		return NULL;
 	return handle == user_handle && pipe == pipe_handle && !strcmp(version, wanted) ? object : NULL;
 }
 

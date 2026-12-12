@@ -232,6 +232,8 @@ def main():
             ret_host = HOST_SCALARS.get(result, result)
         call = 'c.call<%s%s>(%d%s)' % (ret_host, ''.join(', ' + normalize_host(k) for k, _ in arguments), linux_slot,
                                       ''.join(', ' + a for a in host_args))
+        if name == 'ConnectToGlobalUser':
+            call = 'c.connect_user(%d)' % linux_slot
         if name == 'GetAPICallResult':
             lines = ['return c.call_result(%d);' % linux_slot]
         elif struct_return:

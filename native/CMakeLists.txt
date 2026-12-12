@@ -6721,6 +6721,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/${test}")
                 endforeach()
                 set_tests_properties(native_steam_bridge_escape PROPERTIES SKIP_RETURN_CODE 77)
+                set_property(TEST native_steam_bridge_escape APPEND PROPERTY ENVIRONMENT
+                    "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home/.cache" "RAVEN_TEST_STEAM_CACHE=${CMAKE_CURRENT_BINARY_DIR}/steam-home/.cache/raven-nvidia")
                 set_tests_properties(native_steam_bridge_packed PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-packed-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_packed")
                 # A steamclient64.dll the runtime did not put in the prefix (a Windows Steam's) stays as it is, even when Steam's is newer.
