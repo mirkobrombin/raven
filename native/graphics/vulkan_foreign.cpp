@@ -359,7 +359,7 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 		const auto target=found->second;
 		// The wait reads only the swapchain, which it holds; other threads take the tables before the images.
 		const TablesRelease release(*this);
-		const auto shown=[&] { return target->presented_id.load(std::memory_order_acquire)>=a[2]; };
+		const auto shown=[target,id=a[2]] { return target->presented_id.load(std::memory_order_acquire)>=id; };
 		const auto presented=[&] {
 			const std::lock_guard look(images_lock);
 			return shown() || target->failed.load(std::memory_order_acquire)!=VK_SUCCESS ||
@@ -383,15 +383,15 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 		}
 		if (!fences.empty()) {
 			const auto spent=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
-			// The wait holds its fences: the frames before it may be retired meanwhile.
+			// The worker can outlive the waiting thread. It holds the fences even if another thread retires the frames.
 			std::vector<VkFence> handles;
 			handles.reserve(fences.size());
 			for (const auto &fence:fences) handles.push_back(fence.get());
-			status=detached_wait([&](uint64_t slice) {
+			status=detached_wait([target,shown,fences=std::move(fences),handles=std::move(handles)](uint64_t slice) {
 				// A window can change while its queued present is still waiting for the GPU.
 				if (shown()) return VK_SUCCESS;
 				if (const auto failed=target->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) return failed;
-				return vkWaitForFences(target->device,uint32_t(handles.size()),handles.data(),VK_TRUE,slice);
+				return vkWaitForFences(target->device,uint32_t(fences.size()),handles.data(),VK_TRUE,slice);
 			},spent>=a[3] ? 0 : a[3]-spent);
 			if (status==VK_SUCCESS) {
 				const std::lock_guard hold(images_lock);

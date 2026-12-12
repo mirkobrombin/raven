@@ -4668,6 +4668,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                         ENVIRONMENT "RAVEN_SERIAL=1;VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_serial_x64")
                 endif()
+                # Give the serial thread its own mapping so a worker that reads the freed stack faults. Code 45 means no present waits.
+                add_test(NAME native_vulkan_ended_present_wait_serial_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000
+                    ${VULKAN_FIXTURES}/hidden-present64.exe -- ended)
+                set_tests_properties(native_vulkan_ended_present_wait_serial_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    SKIP_REGULAR_EXPRESSION "Native entry returned 45 "
+                    ENVIRONMENT "RAVEN_SERIAL=1;MALLOC_MMAP_THRESHOLD_=131072;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ended-present-wait-x64-prefix")
                 add_custom_command(OUTPUT ${VULKAN_FIXTURES}/foreign-present64.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
                         -idirafter ${Vulkan_INCLUDE_DIRS}
