@@ -191,7 +191,24 @@ static int link_checks(void)
 	append(path, L"\\registry.dat");
 	if (CreateSymbolicLinkW(L"C:\\raven-links\\reg", path, 0) || GetLastError() != ERROR_ACCESS_DENIED)
 		return 30;
-	return CreateHardLinkW(L"C:\\raven-links\\key", path, NULL) || GetLastError() != ERROR_ACCESS_DENIED ? 31 : 0;
+	if (CreateHardLinkW(L"C:\\raven-links\\key", path, NULL) || GetLastError() != ERROR_ACCESS_DENIED)
+		return 31;
+	// Moving a relative link or its parent folder to a shallower folder must not let its target leave the drives.
+	if (!CreateDirectoryW(L"C:\\raven-links\\d1", NULL) || !CreateDirectoryW(L"C:\\raven-links\\d1\\d2", NULL) ||
+		!CreateSymbolicLinkW(L"C:\\raven-links\\d1\\d2\\m", L"..\\..\\..\\etc\\passwd", 0))
+		return 32;
+	if (MoveFileW(L"C:\\raven-links\\d1\\d2\\m", L"C:\\raven-links\\m") || GetLastError() != ERROR_ACCESS_DENIED ||
+		GetFileAttributesW(L"C:\\raven-links\\m") != INVALID_FILE_ATTRIBUTES)
+		return 33;
+	if (MoveFileW(L"C:\\raven-links\\d1\\d2", L"C:\\raven-links\\d2_moved") || GetLastError() != ERROR_ACCESS_DENIED ||
+		GetFileAttributesW(L"C:\\raven-links\\d2_moved") != INVALID_FILE_ATTRIBUTES)
+		return 34;
+	// A relative link moved to a shallower folder where its target still stays in the drives succeeds.
+	if (!CreateSymbolicLinkW(L"C:\\raven-links\\d1\\d2\\safe", L"..\\..\\etc\\passwd", 0) ||
+		!MoveFileW(L"C:\\raven-links\\d1\\d2\\safe", L"C:\\raven-links\\d1\\safe") ||
+		!(GetFileAttributesW(L"C:\\raven-links\\d1\\safe") & FILE_ATTRIBUTE_REPARSE_POINT))
+		return 35;
+	return 0;
 }
 
 int raven_entry(void)

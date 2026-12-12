@@ -79,6 +79,39 @@ struct HeldFolder {
 	std::filesystem::path proc() const { return "/proc/self/fd/" + std::to_string(descriptor); }
 };
 
+// A moved relative symbolic link keeps its text, so moving it or its parent folder to a shallower directory can make it leave the drives.
+bool rename_keeps_links_in_drives(const NativePaths &paths, const std::filesystem::path &from, const std::filesystem::path &to)
+{
+	std::error_code error;
+	const auto status = std::filesystem::symlink_status(from, error);
+	if (error)
+		return true;
+	if (!std::filesystem::is_symlink(status) && !std::filesystem::is_directory(status))
+		return true;
+	const auto dest_parent = paths.real_folder(to.parent_path());
+	const auto link_ok = [&](const std::filesystem::path &link, const std::filesystem::path &new_parent) {
+		std::error_code read_error;
+		const auto target = std::filesystem::read_symlink(link, read_error);
+		if (read_error)
+			return false;
+		if (target.is_absolute())
+			return true;
+		return dest_parent && paths.in_drives((new_parent / target).lexically_normal());
+	};
+	if (std::filesystem::is_symlink(status))
+		return link_ok(from, dest_parent ? *dest_parent : std::filesystem::path());
+	for (const auto &entry : std::filesystem::recursive_directory_iterator(from, std::filesystem::directory_options::skip_permission_denied, error)) {
+		std::error_code entry_error;
+		if (!entry.is_symlink(entry_error))
+			continue;
+		const auto relative = entry.path().lexically_relative(from);
+		const auto new_parent = dest_parent ? (*dest_parent / to.filename() / relative).parent_path() : std::filesystem::path();
+		if (!link_ok(entry.path(), new_parent))
+			return false;
+	}
+	return !error;
+}
+
 constexpr uint64_t invalid_handle = UINT64_MAX;
 constexpr uint32_t attribute_readonly = 0x1, attribute_hidden = 0x2, attribute_directory = 0x10, attribute_archive = 0x20,
 	attribute_normal = 0x80, attribute_reparse = 0x400;
@@ -1816,6 +1849,11 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(183);
 				return;
 			}
+			if (!rename_keeps_links_in_drives(paths, file->path, target->host)) {
+				sandbox().refuse(target->host, "link");
+				call.fail(5);
+				return;
+			}
 			if (!paths.prepare_change(*target, false)) {
 				call.fail(5);
 				return;
@@ -2385,6 +2423,11 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
+		if (!rename_keeps_links_in_drives(paths, from->host, to->host)) {
+			sandbox().refuse(to->host, "link");
+			call.fail(5);
+			return;
+		}
 		// An installed program moves its own copy of a file it does not own: the prefix's stays, hidden from it.
 		if (!paths.prepare_change(*from, true, true) || (to->parent_exists && !paths.prepare_change(*to, false))) {
 			call.fail(5);
@@ -2416,6 +2459,11 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
+		if (!rename_keeps_links_in_drives(paths, from->host, to->host)) {
+			sandbox().refuse(to->host, "link");
+			call.fail(5);
+			return;
+		}
 		if (!paths.prepare_change(*from, true, true) || (to->parent_exists && !paths.prepare_change(*to, false))) {
 			call.fail(5);
 			return;
@@ -2438,6 +2486,11 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		if (!replacement->exists) {
 			call.set_last_error(1177);
+			return;
+		}
+		if (!rename_keeps_links_in_drives(paths, replacement->host, replaced->host)) {
+			sandbox().refuse(replaced->host, "link");
+			call.fail(5);
 			return;
 		}
 		if (!paths.prepare_change(*replaced) || !paths.prepare_change(*replacement)) {
