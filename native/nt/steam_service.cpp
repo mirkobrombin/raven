@@ -175,18 +175,20 @@ public:
 	{
 		return (*reinterpret_cast<R (***)(void *, A...)>(self))[slot](self, arguments...);
 	}
-	// ConnectToGlobalUser points NVIDIA's driver at Steam's cache, outside the confinement. Keep the folder the runtime can write.
+	// ConnectToGlobalUser points the drivers at Steam's cache, outside the confinement.
 	int32_t connect_user(size_t slot)
 	{
-		constexpr auto key = "__GL_SHADER_DISK_CACHE_PATH";
-		const char *before = confined() ? std::getenv(key) : nullptr;
-		const std::string cache = before ? before : "";
+		std::vector<std::pair<const char *, std::string>> caches;
+		if (confined())
+			for (const char *key : {"__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR"})
+				if (const char *path = std::getenv(key))
+					caches.emplace_back(key, path);
 		const auto user = call<int32_t, int32_t>(slot, int32_t(word(0)));
-		// Replace an existing entry only. Adding one can move the environment while another thread reads it on older glibc.
-		if (!cache.empty()) {
+		// Adding an entry can move the environment while another thread reads it on older glibc.
+		for (const auto &[key, path] : caches) {
 			const char *current = std::getenv(key);
-			if (current && cache != current && ::setenv(key, cache.c_str(), 1))
-				std::fprintf(stderr, "raven: cannot restore the NVIDIA shader cache path: %s\n", std::strerror(errno));
+			if (current && path != current && ::setenv(key, path.c_str(), 1))
+				std::fprintf(stderr, "raven: cannot restore %s: %s\n", key, std::strerror(errno));
 		}
 		return user;
 	}

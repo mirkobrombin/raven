@@ -536,8 +536,12 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 	}
 	broker_socket = pair[0];
 	// Set here, after the broker is forked: the host programs the broker starts keep the host's own cache.
-	if (!cache.empty())
+	if (!cache.empty()) {
 		::setenv("__GL_SHADER_DISK_CACHE_PATH", (cache / "raven-nvidia").c_str(), 1);
+		// Mesa adds its own subfolder. Make its default explicit before Steam can replace it, and keep any user override.
+		if (::setenv("MESA_SHADER_CACHE_DIR", cache.c_str(), 0))
+			std::fprintf(stderr, "raven: cannot set the Mesa shader cache path: %s\n", std::strerror(errno));
+	}
 	if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || ::syscall(SYS_landlock_restrict_self, ruleset, 0)) {
 		::close(ruleset);
 		return false;

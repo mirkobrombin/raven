@@ -6710,19 +6710,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # The prefix links to a host file the program has no grant for: its path reaches Steam empty. The confinement is what keeps
                 # the runtime from opening that file, so without it (no Landlock, RAVEN_NO_CONFINE=1) the test is skipped.
                 # shortcut: a source tree under a folder the confinement lets the runtime read (/tmp, /opt) fails it; skip there too if a build needs it.
-                add_test(NAME native_steam_bridge_escape COMMAND sh -c "mkdir -p \"$3/drive_c\" && ln -sfn \"$4\" \"$3/drive_c/escape\" || exit 1; out=$(RAVEN_WARM=0 RAVEN_TRACE_CONFINE=1 \"$1\" --run-process --execution=native \"$2\" -- escape 2>&1); echo \"$out\"; case \"$out\" in *\"raven: confined\"*) ;; *\"Native entry returned\"*) exit 77 ;; esac"
-                    escape $<TARGET_FILE:raven> ${steam_client} ${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_escape ${PROJECT_SOURCE_DIR}/CMakeLists.txt)
+                foreach(test native_steam_bridge_escape native_steam_bridge_cache_override)
+                    set(steam_mesa "unset MESA_SHADER_CACHE_DIR")
+                    if(test STREQUAL "native_steam_bridge_cache_override")
+                        set(steam_mesa "export MESA_SHADER_CACHE_DIR=\"$RAVEN_TEST_MESA_CACHE\"")
+                    endif()
+                    add_test(NAME ${test} COMMAND sh -c "${steam_mesa}; mkdir -p \"$3/drive_c\" && ln -sfn \"$4\" \"$3/drive_c/escape\" || exit 1; out=$(RAVEN_WARM=0 RAVEN_TRACE_CONFINE=1 \"$1\" --run-process --execution=native \"$2\" -- escape 2>&1); echo \"$out\"; case \"$out\" in *\"raven: confined\"*) ;; *\"Native entry returned\"*) exit 77 ;; esac"
+                        escape $<TARGET_FILE:raven> ${steam_client} ${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/${test} ${PROJECT_SOURCE_DIR}/CMakeLists.txt)
+                endforeach()
                 # Steam's client is refused when the bridge started before it or has no room for its jumps.
                 add_test(NAME native_steam_bridge_started_first COMMAND raven --run-process --execution=native ${steam_client} -- started-first)
                 add_test(NAME native_steam_bridge_packed COMMAND raven --run-process --execution=native ${steam_client} -- refused)
                 add_test(NAME native_steam_bridge_own COMMAND raven --run-process --execution=native ${steam_client} -- own)
-                foreach(test native_steam_bridge native_steam_bridge_started_first native_steam_bridge_own native_steam_bridge_escape)
+                foreach(test native_steam_bridge native_steam_bridge_started_first native_steam_bridge_own native_steam_bridge_escape native_steam_bridge_cache_override)
                     set_tests_properties(${test} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/${test}")
                 endforeach()
-                set_tests_properties(native_steam_bridge_escape PROPERTIES SKIP_RETURN_CODE 77)
-                set_property(TEST native_steam_bridge_escape APPEND PROPERTY ENVIRONMENT
+                set_tests_properties(native_steam_bridge_escape native_steam_bridge_cache_override PROPERTIES SKIP_RETURN_CODE 77)
+                set_property(TEST native_steam_bridge_escape native_steam_bridge_cache_override APPEND PROPERTY ENVIRONMENT
                     "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-home/.cache" "RAVEN_TEST_STEAM_CACHE=${CMAKE_CURRENT_BINARY_DIR}/steam-home/.cache/raven-nvidia")
+                set_property(TEST native_steam_bridge_escape APPEND PROPERTY ENVIRONMENT "RAVEN_TEST_MESA_CACHE=${CMAKE_CURRENT_BINARY_DIR}/steam-home/.cache")
+                set_property(TEST native_steam_bridge_cache_override APPEND PROPERTY ENVIRONMENT "RAVEN_TEST_MESA_CACHE=${CMAKE_CURRENT_BINARY_DIR}/steam-home/custom")
                 set_tests_properties(native_steam_bridge_packed PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT "HOME=${CMAKE_CURRENT_BINARY_DIR}/steam-packed-home;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_steam_bridge_packed")
                 # A steamclient64.dll the runtime did not put in the prefix (a Windows Steam's) stays as it is, even when Steam's is newer.

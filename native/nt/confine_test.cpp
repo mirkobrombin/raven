@@ -123,17 +123,27 @@ int main(int count, char **arguments)
 	// A cache folder under a folder the program writes, here the prefix, can be a link that an earlier run planted, and so can a link
 	// there that the cache folder leads through: the cache folders then get no rules, and none is made where the link points.
 	std::filesystem::create_directories(root / "home/.config/fontconfig");
+	std::filesystem::create_directories(root / "custom/mesa_shader_cache_db");
 	std::filesystem::create_directory_symlink(root / "home/.config", root / "prefix/cache");
 	std::filesystem::create_directory_symlink(root / "prefix/cache", root / "home/cache");
 	for (const char *planted_cache : {"prefix/cache", "home/cache"})
 		if (const pid_t planted = ::fork(); planted == 0) {
 			::setenv("XDG_CACHE_HOME", (root / planted_cache).c_str(), 1);
-			std::_Exit(raven::confine(root / "prefix") && !opens(root / "home/.config/fontconfig/fonts.conf", O_WRONLY | O_CREAT) &&
-				!std::filesystem::exists(root / "home/.config/raven-roots") ? 0 : 1);
+			// A custom Mesa path stays in the environment and grants no access to its target.
+			const auto explicit_cache = root / "custom";
+			::setenv("MESA_SHADER_CACHE_DIR", explicit_cache.c_str(), 1);
+			check(raven::confine(root / "prefix"), "the runtime is not confined");
+			const char *mesa = std::getenv("MESA_SHADER_CACHE_DIR");
+			check(mesa && mesa == explicit_cache.string(), "the runtime replaced the explicit Mesa cache folder");
+			check(!opens(explicit_cache / "mesa_shader_cache_db/index", O_WRONLY | O_CREAT) && errno == EACCES,
+				"the runtime writes a Mesa cache outside its grants");
+			check(!opens(root / "home/.config/fontconfig/fonts.conf", O_WRONLY | O_CREAT) &&
+				!std::filesystem::exists(root / "home/.config/raven-roots"), "the confined runtime writes where a link on the way to its cache folder points");
+			std::_Exit(0);
 		} else {
 			int planted_status = 0;
 			::waitpid(planted, &planted_status, 0);
-			check(WIFEXITED(planted_status) && !WEXITSTATUS(planted_status), "the confined runtime writes where a link on the way to its cache folder points");
+			check(WIFEXITED(planted_status) && !WEXITSTATUS(planted_status), "the cache confinement check failed");
 		}
 
 	::setenv("RAVEN_PREFIX", (root / "prefix").c_str(), 1);
@@ -167,6 +177,7 @@ int main(int count, char **arguments)
 	::setenv("RAVEN_D3D_DIRECTORY", ((root / "dxvk").string() + ":" + (root / "vkd3d").string()).c_str(), 1);
 	// The person's cache folder, where the graphics drivers keep their shader caches; nvidia is the one the host's programs share.
 	::setenv("XDG_CACHE_HOME", (root / "cache").c_str(), 1);
+	::unsetenv("MESA_SHADER_CACHE_DIR");
 	std::filesystem::create_directories(root / "cache/nvidia");
 	// A link someone planted at a cache leaf, to a folder the confinement keeps closed.
 	std::filesystem::create_directory_symlink(root / "home/.gnupg", root / "cache/fontconfig");
@@ -190,6 +201,9 @@ int main(int count, char **arguments)
 	const char *nvidia_cache = std::getenv("__GL_SHADER_DISK_CACHE_PATH");
 	check(nvidia_cache && nvidia_cache == (root / "cache/raven-nvidia").string() && opens(root / "cache/raven-nvidia/index", O_WRONLY | O_CREAT),
 		"the confined runtime cannot write NVIDIA's shader cache");
+	const char *mesa_cache = std::getenv("MESA_SHADER_CACHE_DIR");
+	check(mesa_cache && mesa_cache == (root / "cache").string() && opens(root / "cache/mesa_shader_cache_db/index", O_WRONLY | O_CREAT),
+		"the confined runtime cannot write Mesa's shader cache");
 	check(!opens(root / "cache/nvidia/index", O_WRONLY | O_CREAT) && errno == EACCES, "the confined runtime writes the shader cache the host's programs share");
 	check(!opens(root / "cache/fontconfig/key", O_WRONLY | O_CREAT) && errno == EACCES, "the confined runtime writes through a link at a cache leaf");
 
