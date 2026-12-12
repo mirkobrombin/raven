@@ -497,7 +497,7 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 	// raven-nvidia holds NVIDIA's shader cache: the one the host's programs share stays closed to the program.
 	// A link at one of these names gets no rule: a program that can write the cache folder could point it at any folder.
 	if (!cache.empty() && !replaceable(cache, writable))
-		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "fontconfig", "raven-roots", "raven-nvidia"}) {
+		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "mesa_shader_cache_sf", "fontconfig", "raven-roots", "raven-nvidia"}) {
 			std::filesystem::create_directories(cache / kept, error);
 			allow(ruleset, cache / kept, all, all, O_NOFOLLOW | O_DIRECTORY);
 		}
