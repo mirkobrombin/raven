@@ -185,14 +185,14 @@ void VulkanBridge::images_moved()
 	if (wake) wake();
 }
 
-VkResult VulkanBridge::detached_present(VkQueue queue,const std::function<VkResult()> &work)
+VkResult VulkanBridge::detached_present(VkQueue queue,std::function<VkResult()> work,uint64_t device)
 {
 	auto &use=queue_use(queue);
 	{
 		const std::lock_guard hold(images_lock);
 		++use.presents;
 	}
-	return detached([&use, this, work] {
+	return detached([&use, this, work=std::move(work)] {
 		VkResult status;
 		{
 			const std::lock_guard submitting(use.submission);
@@ -204,7 +204,7 @@ VkResult VulkanBridge::detached_present(VkQueue queue,const std::function<VkResu
 		}
 		images_moved();
 		return status;
-	});
+	},nullptr,device);
 }
 
 std::optional<VkDeviceMemory> VulkanBridge::own_image_memory(uint64_t swapchain,uint32_t index) const
@@ -356,13 +356,15 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 		if (found==foreign_swapchains.end()) return false;
 		Marshal marshal(*this,process);
 		marshal.context(H::VkDevice,a[0]);
-		const auto target=found->second;
-		// The wait reads only the swapchain, which it holds; other threads take the tables before the images.
+		const std::weak_ptr<ForeignSwapchain> weak=found->second;
+		// Keep only a weak handle across parks so an ended serial stack cannot keep a swapchain alive. Other threads take the tables before the images.
 		const TablesRelease release(*this);
-		const auto shown=[target,id=a[2]] { return target->presented_id.load(std::memory_order_acquire)>=id; };
+		const auto shown=[id=a[2]](const ForeignSwapchain &target) { return target.presented_id.load(std::memory_order_acquire)>=id; };
 		const auto presented=[&] {
+			const auto target=weak.lock();
+			if (!target) return true;
 			const std::lock_guard look(images_lock);
-			return shown() || target->failed.load(std::memory_order_acquire)!=VK_SUCCESS ||
+			return shown(*target) || target->failed.load(std::memory_order_acquire)!=VK_SUCCESS ||
 				(!target->numbered.empty() && target->numbered.back().first>=a[2]);
 		};
 		const auto start=std::chrono::steady_clock::now();
@@ -373,13 +375,20 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 			if (!a[3] || !park || !park(presented,wake_at)) status=VK_TIMEOUT;
 		}
 		std::vector<std::shared_ptr<VkFence_T>> fences;
+		uint64_t device_token=0;
+		std::shared_ptr<ForeignSwapchain> target;
 		if (status==VK_SUCCESS) {
-			const std::lock_guard hold(images_lock);
-			target->retire();
-			const auto last=std::find_if(target->numbered.begin(),target->numbered.end(),[&](const auto &item) { return item.first>=a[2]; });
-			if (!shown() && last!=target->numbered.end())
-				for (auto item=target->numbered.begin();item!=std::next(last);++item)
-					if (item->second) fences.push_back(item->second);
+			target=weak.lock();
+			if (!target) status=VK_ERROR_OUT_OF_DATE_KHR;
+			else {
+				device_token=target->device_token;
+				const std::lock_guard hold(images_lock);
+				target->retire();
+				const auto last=std::find_if(target->numbered.begin(),target->numbered.end(),[&](const auto &item) { return item.first>=a[2]; });
+				if (!shown(*target) && last!=target->numbered.end())
+					for (auto item=target->numbered.begin();item!=std::next(last);++item)
+						if (item->second) fences.push_back(item->second);
+			}
 		}
 		if (!fences.empty()) {
 			const auto spent=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
@@ -387,20 +396,24 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 			std::vector<VkFence> handles;
 			handles.reserve(fences.size());
 			for (const auto &fence:fences) handles.push_back(fence.get());
-			status=detached_wait([target,shown,fences=std::move(fences),handles=std::move(handles)](uint64_t slice) {
+			status=detached_wait([target=std::move(target),id=a[2],fences=std::move(fences),handles=std::move(handles)](uint64_t slice) {
 				// A window can change while its queued present is still waiting for the GPU.
-				if (shown()) return VK_SUCCESS;
+				if (target->presented_id.load(std::memory_order_acquire)>=id) return VK_SUCCESS;
 				if (const auto failed=target->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) return failed;
-				return vkWaitForFences(target->device,uint32_t(fences.size()),handles.data(),VK_TRUE,slice);
-			},spent>=a[3] ? 0 : a[3]-spent);
-			if (status==VK_SUCCESS) {
-				const std::lock_guard hold(images_lock);
-				target->retire();
-			}
+				return vkWaitForFences(target->device,uint32_t(handles.size()),handles.data(),VK_TRUE,slice);
+			},spent>=a[3] ? 0 : a[3]-spent,device_token);
+			if (status==VK_SUCCESS)
+				if (const auto live=weak.lock()) {
+					const std::lock_guard hold(images_lock);
+					live->retire();
+				}
+		} else {
+			target.reset();
 		}
 		// A terminal state can also arrive during the last wait slice.
-		if ((status==VK_SUCCESS || status==VK_TIMEOUT) && !shown())
-			if (const auto failed=target->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) status=failed;
+		if (status==VK_SUCCESS || status==VK_TIMEOUT)
+			if (const auto live=weak.lock(); live && !shown(*live))
+				if (const auto failed=live->failed.load(std::memory_order_acquire);failed!=VK_SUCCESS) status=failed;
 		process.return_api(static_cast<uint32_t>(status));
 		return true;
 	}
@@ -419,6 +432,9 @@ bool VulkanBridge::dispatch_own(std::string_view name)
 
 void VulkanBridge::release_foreign_swapchains(uint64_t device)
 {
+	for (const auto &[token,target]:foreign_swapchains)
+		if (target->device_token==device) target->failed.store(VK_ERROR_DEVICE_LOST,std::memory_order_release);
+	wait_device_workers(device);
 	std::erase_if(foreign_swapchains,[&](const auto &item) { return item.second->device_token==device; });
 	// The device is idle (see destroy_device): its fences are signalled.
 	const std::lock_guard hold(images_lock);
@@ -430,6 +446,8 @@ void VulkanBridge::forget_foreign_swapchain(uint64_t token)
 	const auto found=foreign_swapchains.find(token);
 	if (found==foreign_swapchains.end()) return;
 	auto &target=*found->second;
+	VkResult expected=VK_SUCCESS;
+	target.failed.compare_exchange_strong(expected,VK_ERROR_OUT_OF_DATE_KHR,std::memory_order_release);
 	{
 		const std::lock_guard hold(images_lock);
 		for (auto &item:target.numbered)
@@ -494,8 +512,11 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 	}
 	// One batch consumes the present's waits once, including waits shared with host swapchains in the same present.
 	// The host present follows the completed batch without waiting on those binary semaphores a second time.
+	std::vector<uint32_t> frame_places;
+	frame_places.reserve(frames.size());
+	for (const auto &frame:frames) frame_places.push_back(frame.place);
 	const auto presented=std::make_shared<bool>(false);
-	const auto status=detached_present(queue.handle,[=,this]() mutable -> VkResult {
+	const auto status=detached_present(queue.handle,[=,this,frames=std::move(frames)]() mutable -> VkResult {
 		// The job reads its own copies, and the chain points into them (see VulkanBridge::detached).
 		ids.pPresentIds=id_values.empty() ? nullptr : id_values.data();
 		group.pDeviceMasks=masks.empty() ? nullptr : masks.data();
@@ -598,10 +619,10 @@ std::optional<VkResult> VulkanBridge::present_foreign(uint64_t queue_token,const
 		if (info.pResults)
 			for (size_t i=0;i<results.size();++i) info.pResults[host_places[i]]=results[i];
 		return result;
-	});
+	},queue.device);
 	// A present that ran out of memory had no effect: the frames after it may still be shown.
 	if (!*presented && (status==VK_ERROR_DEVICE_LOST || status==VK_ERROR_SURFACE_LOST_KHR || status==VK_ERROR_OUT_OF_DATE_KHR))
-		for (const auto &frame:frames) end_present_waits(tokens[frame.place],status);
+		for (const auto place:frame_places) end_present_waits(tokens[place],status);
 	if (!*presented && info.pResults) std::fill_n(info.pResults,info.swapchainCount,status);
 	return status;
 }

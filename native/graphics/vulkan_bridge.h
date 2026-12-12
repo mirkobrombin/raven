@@ -108,9 +108,9 @@ public:
 	// Runs a driver call that can take long, such as a present, on a host thread of its own; the guest thread that made it waits for it
 	// while the process's other threads go on, as they do on Windows. When the guest thread is made to leave meanwhile, `cancel` is set
 	// and the call is waited for, since it reads what the thread's frame decoded.
-	VkResult detached(const std::function<VkResult()> &work, std::atomic<bool> *cancel = nullptr);
+	VkResult detached(std::function<VkResult()> work, std::atomic<bool> *cancel = nullptr, uint64_t device = 0);
 	// A wait the driver does with `timeout` in nanoseconds, detached the same way unless it only polls.
-	VkResult detached_wait(const std::function<VkResult(uint64_t slice)> &wait, uint64_t timeout);
+	VkResult detached_wait(std::function<VkResult(uint64_t slice)> wait, uint64_t timeout, uint64_t device = 0);
 
 private:
 	NativeProcess &process;
@@ -157,6 +157,7 @@ private:
 	std::function<void()> wake;
 	struct Workers;
 	std::shared_ptr<Workers> workers;
+	void wait_device_workers(uint64_t device);
 	// Set when the bridge goes: a detached wait whose thread ended without unwinding (serial host) stops at its next slice.
 	std::atomic<bool> ending{false};
 	std::map<uint64_t, VkInstance> instances;
@@ -276,7 +277,7 @@ private:
 	std::mutex images_lock;
 	std::condition_variable images_changed;
 	void images_moved();
-	VkResult detached_present(VkQueue queue,const std::function<VkResult()> &work);
+	VkResult detached_present(VkQueue queue,std::function<VkResult()> work,uint64_t device=0);
 	void release_foreign_swapchains(uint64_t device);
 	// Ends the waits for the frames not shown yet of a swapchain the bridge keeps, with the status that ends its presents.
 	void end_present_waits(uint64_t swapchain,VkResult status);

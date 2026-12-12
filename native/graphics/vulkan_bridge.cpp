@@ -125,17 +125,23 @@ void VulkanBridge::destroy_object(const VkDevice &device, const Object &object)
 
 // Host threads for driver calls that block: as many as there are calls in flight, kept for the ones that follow.
 struct VulkanBridge::Workers {
+	struct Job {
+		std::function<void()> run;
+		uint64_t device = 0;
+	};
 	std::mutex lock;
 	std::condition_variable signal;
-	std::deque<std::function<void()>> jobs;
+	std::condition_variable drained;
+	std::deque<Job> jobs;
+	std::map<uint64_t, size_t> device_jobs;
 	std::vector<std::thread> threads;
 	size_t idle = 0;
 	bool stopping = false;
 
-	void run(std::function<void()> job)
+	void run(std::function<void()> job, uint64_t device = 0)
 	{
 		std::lock_guard hold(lock);
-		jobs.push_back(std::move(job));
+		jobs.push_back({std::move(job), device});
 		if (jobs.size() > idle)
 			try {
 				threads.emplace_back([this] { loop(); });
@@ -144,6 +150,8 @@ struct VulkanBridge::Workers {
 				jobs.pop_back();
 				throw;
 			}
+		if (device)
+			++device_jobs[device];
 		signal.notify_one();
 	}
 
@@ -159,9 +167,24 @@ struct VulkanBridge::Workers {
 			auto job = std::move(jobs.front());
 			jobs.pop_front();
 			hold.unlock();
-			job();
+			job.run();
+			// Drop captured device owners before wait_device() can observe the job as finished.
+			job.run = nullptr;
 			hold.lock();
+			if (job.device) {
+				const auto found = device_jobs.find(job.device);
+				if (found != device_jobs.end() && --found->second == 0) {
+					device_jobs.erase(found);
+					drained.notify_all();
+				}
+			}
 		}
+	}
+
+	void wait_device(uint64_t device)
+	{
+		std::unique_lock hold(lock);
+		drained.wait(hold, [this, device] { return !device_jobs.contains(device); });
 	}
 
 	~Workers()
@@ -176,7 +199,13 @@ struct VulkanBridge::Workers {
 	}
 };
 
-VkResult VulkanBridge::detached(const std::function<VkResult()> &work, std::atomic<bool> *cancel)
+void VulkanBridge::wait_device_workers(uint64_t device)
+{
+	if (workers)
+		workers->wait_device(device);
+}
+
+VkResult VulkanBridge::detached(std::function<VkResult()> work, std::atomic<bool> *cancel, uint64_t device)
 {
 	if (!park)
 		return work();
@@ -195,14 +224,14 @@ VkResult VulkanBridge::detached(const std::function<VkResult()> &work, std::atom
 	const auto call = std::make_shared<Call>();
 	// The job keeps its own copy of the work, and the work its own copies of what it reads: a serial host frees an ended thread's frame
 	// without unwinding it (see NativeThreads::reap).
-	workers->run([call, owned = work, notify = wake]() mutable {
+	workers->run([call, owned = std::move(work), notify = wake]() mutable {
 		call->status = owned();
 		// The copies go before the caller goes on: what they hold may go with the device the caller destroys next.
 		owned = nullptr;
 		call->done.store(true, std::memory_order_release);
 		if (notify)
 			notify();
-	});
+	}, device);
 	try {
 		const TablesRelease release(*this);
 		park([&call] { return call->done.load(std::memory_order_acquire); }, std::nullopt);
@@ -217,7 +246,7 @@ VkResult VulkanBridge::detached(const std::function<VkResult()> &work, std::atom
 	return call->status;
 }
 
-VkResult VulkanBridge::detached_wait(const std::function<VkResult(uint64_t)> &wait, uint64_t timeout)
+VkResult VulkanBridge::detached_wait(std::function<VkResult(uint64_t)> wait, uint64_t timeout, uint64_t device)
 {
 	if (!park || timeout == 0)
 		return wait(timeout);
@@ -246,9 +275,10 @@ VkResult VulkanBridge::detached_wait(const std::function<VkResult(uint64_t)> &wa
 				throw std::runtime_error("a Vulkan wait beside the turn was called away");
 		}
 	}
-	const auto cancelled = std::make_shared<std::atomic<bool>>(false);
+	auto cancelled = std::make_shared<std::atomic<bool>>(false);
+	auto *const cancel = cancelled.get();
 	const auto start = std::chrono::steady_clock::now();
-	return detached([=, this] {
+	return detached([wait = std::move(wait), cancelled = std::move(cancelled), timeout, start, slice, this] {
 		for (;;) {
 			const auto spent = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
 			const uint64_t left = spent >= timeout ? 0 : timeout - spent;
@@ -256,7 +286,7 @@ VkResult VulkanBridge::detached_wait(const std::function<VkResult(uint64_t)> &wa
 			if (status != VK_TIMEOUT || left <= slice || cancelled->load() || ending.load())
 				return status;
 		}
-	}, cancelled.get());
+	}, cancel, device);
 }
 
 VulkanBridge::~VulkanBridge()

@@ -418,8 +418,7 @@ unsigned int raven_entry(void)
 			return 40;
 		vkDestroySemaphore(device, timeline, 0);
 		if (terminal_result) return terminal_result;
-		/* The bridge joins the worker before it destroys the device. */
-		if (end_waiter) return 0;
+		if (end_waiter) break;
 	}
 	if (!waits) {
 		ShowWindow(windows[0], SW_SHOWNOACTIVATE);
