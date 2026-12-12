@@ -3816,9 +3816,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_junction${suffix} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "PASS: "
                     ENVIRONMENT RAVEN_PREFIX=${prefix})
             endfunction()
-            junction_test("" ${RAVEN_MINGW64} "raven_entry,--image-base,0x1ea900000")
+            junction_test("" "${RAVEN_MINGW64}" "raven_entry,--image-base,0x1ea900000")
             if(RAVEN_MINGW32)
-                junction_test(_x32 ${RAVEN_MINGW32} _raven_entry)
+                junction_test(_x32 "${RAVEN_MINGW32}" _raven_entry)
             endif()
             # The fibers of a 64-bit program, which the guest RTL component serves for kernel32.
             set(FIBER_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/fiber64.exe)
