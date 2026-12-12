@@ -317,8 +317,7 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 		call.write(call[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect.data()), 16));
 		call.ret(1);
 	});
-	// Confining the cursor keeps the host pointer in the part of the program's window the rectangle covers (holding it still when the
-	// rectangle is a point); the whole screen or no rectangle lets it go.
+	// The guest screen can cover just one host output. A full-screen program can confine the pointer to that output.
 	registry.add("ClipCursor", 1, [this](ApiCall &call) {
 		const auto &screen = objects.nonclient_metrics();
 		std::optional<std::array<int32_t, 4>> rect;
@@ -335,6 +334,9 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 				return;
 			}
 			if (value[0] > 0 || value[1] > 0 || value[2] < int32_t(screen.screen_x) || value[3] < int32_t(screen.screen_y))
+				rect = value;
+			else if (const auto *window = std::as_const(objects).window(active);
+				window && !window->parent && objects.window_visible(active) && full_screen(*window))
 				rect = value;
 		}
 		uint64_t window = 0;

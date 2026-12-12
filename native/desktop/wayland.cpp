@@ -153,7 +153,9 @@ struct WaylandPresentation::State {
 	// compositor may report a mouse by relative motion alone for a while (labwc over a full screen game), and the cursor follows it.
 	int64_t frame_x=0,frame_y=0;
 	bool moved_relatively=false,moved_to_place=false;
+	// The requested rectangle survives a change of pointer on the seat.
 	uint64_t constrained_window=0;
+	std::array<int32_t,4> constraint{};
 #ifdef RAVEN_WAYLAND_VIEWPORTER
 	wp_viewporter *viewporter=nullptr;
 #endif
@@ -277,14 +279,17 @@ struct WaylandPresentation::State {
 	void release_constraint() {
 		if (confined) { zwp_confined_pointer_v1_destroy(confined); confined=nullptr; }
 		if (locked) { zwp_locked_pointer_v1_destroy(locked); locked=nullptr; }
-		constrained_window=0;
 	}
 
 	void confine(uint64_t handle,std::optional<std::array<int32_t,4>> rectangle) {
 		release_constraint();
+		constrained_window=0;
 		const auto found=surfaces.find(handle);
-		if (rectangle && constraints && pointer && found!=surfaces.end() && !found->second->is_popup) {
-			const auto &value=*rectangle;
+		if (rectangle && constraints && found!=surfaces.end() && !found->second->is_popup) {
+			constrained_window=handle;
+			constraint=*rectangle;
+			if (!pointer) return;
+			const auto &value=constraint;
 			if (value[2]-value[0]<=2 && value[3]-value[1]<=2) {
 				locked=zwp_pointer_constraints_v1_lock_pointer(constraints,found->second->proxy,pointer,nullptr,ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
 			} else {
@@ -293,7 +298,6 @@ struct WaylandPresentation::State {
 				confined=zwp_pointer_constraints_v1_confine_pointer(constraints,found->second->proxy,pointer,region,ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
 				wl_region_destroy(region);
 			}
-			constrained_window=handle;
 		}
 		if (display) wl_display_flush(display);
 	}
@@ -444,6 +448,7 @@ struct WaylandPresentation::State {
 			wl_pointer_add_listener(state.pointer,&listener,&state);
 			state.watch_relative_motion();
 			state.watch_cursor_shape();
+			if (state.constrained_window) state.confine(state.constrained_window,state.constraint);
 		} else if (!(flags & WL_SEAT_CAPABILITY_POINTER) && state.pointer) {
 			state.release_constraint();
 			if (state.relative) { zwp_relative_pointer_v1_destroy(state.relative); state.relative=nullptr; }
@@ -1334,7 +1339,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 		if (state->pointer_window==handle) state->pointer_window=0;
 		if (state->keyboard_window==handle) state->keyboard_window=0;
 		std::erase_if(state->pending,[&](const DesktopEvent &event) { return event.window==handle; });
-		if (state->constrained_window==handle) state->release_constraint();
+		if (state->constrained_window==handle) state->confine(handle,std::nullopt);
 		std::erase_if(state->overlays,[&](const auto &entry) { return entry.second->root==handle; });
 		if (state->surfaces.erase(handle) && state->display) state->sync();
 	},
