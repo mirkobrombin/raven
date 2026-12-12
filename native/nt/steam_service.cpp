@@ -175,11 +175,11 @@ public:
 	{
 		return (*reinterpret_cast<R (***)(void *, A...)>(self))[slot](self, arguments...);
 	}
-	// ConnectToGlobalUser points the drivers at Steam's cache, outside the confinement.
+	// ConnectToGlobalUser points the drivers at Steam's cache. A child inherits its parent's confinement.
 	int32_t connect_user(size_t slot)
 	{
 		std::vector<std::pair<const char *, std::string>> caches;
-		if (confined())
+		if (confined() || host_brokered())
 			for (const char *key : {"__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR"})
 				if (const char *path = std::getenv(key))
 					caches.emplace_back(key, path);

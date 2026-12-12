@@ -132,6 +132,8 @@ int raven_entry(void)
 	void *utils = ((void *(*)(void *, int, const char *))((struct object *)client)->vtable[9])(client, pipe, "SteamUtils010");
 	if (!steam_user || !friends || !stats || !utils || METHOD(client, 5, user_interface)(client, user, pipe, "SteamUser021") != steam_user)
 		return 5;
+	if (!lstrcmpA(test, "cache-child"))
+		return 0;
 	if (METHOD(client, 5, user_interface)(client, user, pipe, "SteamUser020"))
 		return 6;
 
@@ -199,5 +201,20 @@ int raven_entry(void)
 	/* The objects of a released pipe are gone: the runtime no longer calls them. */
 	if (!METHOD(client, 1, release_method)(client, pipe) || METHOD(friends, 0, name_method)(friends))
 		return 21;
+	/* A child inherits the confinement. The stand-in checks both shader cache paths again after the child connects. */
+	if (!lstrcmpA(test, "escape")) {
+		char command[] = "steam-client.exe cache-child";
+		STARTUPINFOA startup = {sizeof startup};
+		PROCESS_INFORMATION process;
+		length = GetModuleFileNameA(NULL, path, MAX_PATH);
+		if (!length || length >= MAX_PATH || !CreateProcessA(path, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+			return 29;
+		CloseHandle(process.hThread);
+		DWORD code;
+		const BOOL exited = WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+		CloseHandle(process.hProcess);
+		if (!exited || code)
+			return 30;
+	}
 	return 0;
 }
