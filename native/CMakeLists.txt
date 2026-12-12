@@ -3786,20 +3786,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_test(NAME native_nt_create_file COMMAND raven --run-process --execution=native ${NT_CREATE_FILE_CLIENT})
             set_tests_properties(native_nt_create_file PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/nt-create-file-prefix")
-            # Junctions through FSCTL_SET_REPARSE_POINT, read back and removed, and a file that is no reparse point.
-            set(JUNCTION_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/junction.exe)
-            add_custom_command(OUTPUT ${JUNCTION_CLIENT}
-                COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector
-                    -Wl,--entry,raven_entry,--image-base,0x1ea900000,--no-insert-timestamp
-                    -o ${JUNCTION_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/junction_client.c -lkernel32
-                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/junction_client.c VERBATIM)
-            add_custom_target(junction_fixture ALL DEPENDS ${JUNCTION_CLIENT})
-            # Run from C:\windows, where a program has no layer of its own, and from outside the prefix, with one, each with a host folder
-            # and the prefix granted for writing. Before each run the links of the one before go, removed without following them.
-            add_test(NAME native_junction COMMAND sh -c "set -e; R=\"$1\"; P=\"$2\"; mkdir -p \"$2/drive_c/windows\"; cd \"$2/drive_c\"; G=\"$2.granted\"; mkdir -p \"$G\"; run() { rm -rf raven-links raven-link-a raven-link-b \"$G/raven-z-link\"; \"$R\" --run-process --execution=native --grant-write=\"$G\" --grant-write=\"$P\" \"$1\" -- \"Z:$G\" | grep -q \"Native entry returned 0 \" || { echo FAIL: \"$1\"; exit 1; }; }; cp \"$3\" windows/junction.exe; run \"$2/drive_c/windows/junction.exe\"; run \"$3\"; echo PASS: links stay in the prefix"
-                junction $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/junction-prefix ${JUNCTION_CLIENT})
-            set_tests_properties(native_junction PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "PASS: "
-                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/junction-prefix)
+            function(junction_test suffix compiler entry)
+                # Junctions through FSCTL_SET_REPARSE_POINT, read back and removed, and a file that is no reparse point.
+                set(client ${CMAKE_CURRENT_BINARY_DIR}/junction${suffix}.exe)
+                set(prefix ${CMAKE_CURRENT_BINARY_DIR}/junction-prefix${suffix})
+                add_custom_command(OUTPUT ${client}
+                    COMMAND ${compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                        -Wl,--entry,${entry},--no-insert-timestamp
+                        -o ${client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/junction_client.c -lkernel32
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/junction_client.c VERBATIM)
+                add_custom_target(junction_fixture${suffix} ALL DEPENDS ${client})
+                # Run from C:\windows, where a program has no layer of its own, and from outside the prefix, with one, each with a host folder
+                # and the prefix granted for writing. Before each run the links of the one before go, removed without following them.
+                add_test(NAME native_junction${suffix} COMMAND sh -c "set -e
+                    R=\"$1\"; P=\"$2\"; G=\"$2.granted\"
+                    mkdir -p \"$P/drive_c/windows\" \"$G\"
+                    cd \"$P/drive_c\"
+                    run() {
+                        rm -rf raven-links raven-link-a raven-link-b \"$G/raven-z-link\"
+                        result=$(\"$R\" --run-process --execution=native --grant-write=\"$G\" --grant-write=\"$P\" \"$1\" -- \"Z:$G\")
+                        echo \"$result\"
+                        echo \"$result\" | grep -q 'Native entry returned 0 '
+                    }
+                    cp \"$3\" windows/junction.exe
+                    run \"$P/drive_c/windows/junction.exe\"
+                    run \"$3\"
+                    echo PASS: links stay in the prefix"
+                    junction $<TARGET_FILE:raven> ${prefix} ${client})
+                set_tests_properties(native_junction${suffix} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "PASS: "
+                    ENVIRONMENT RAVEN_PREFIX=${prefix})
+            endfunction()
+            junction_test("" ${RAVEN_MINGW64} "raven_entry,--image-base,0x1ea900000")
+            if(RAVEN_MINGW32)
+                junction_test(_x32 ${RAVEN_MINGW32} _raven_entry)
+            endif()
             # The fibers of a 64-bit program, which the guest RTL component serves for kernel32.
             set(FIBER_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/fiber64.exe)
             add_custom_command(OUTPUT ${FIBER_CLIENT}
