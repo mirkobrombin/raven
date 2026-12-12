@@ -59,6 +59,12 @@ static DWORD WINAPI present_late(void *unused)
 	return vkQueuePresentKHR(late_queue, late_present) == VK_SUCCESS;
 }
 
+static DWORD WINAPI next_thread(void *unused)
+{
+	(void)unused;
+	return 0;
+}
+
 /* Waits for a frame on its own thread. Returns the result of the wait. */
 static DWORD WINAPI wait_late(void *entered)
 {
@@ -367,8 +373,14 @@ unsigned int raven_entry(void)
 				/* Keep the GPU blocked for two more wait slices after the scheduler frees the thread's stack. */
 				if (!entered || !waiter || WaitForSingleObject(entered, 5000) != WAIT_OBJECT_0 ||
 					WaitForSingleObject(waiter, 100) != WAIT_TIMEOUT || !TerminateThread(waiter, 0) ||
-					WaitForSingleObject(waiter, 5000) != WAIT_OBJECT_0 ||
-					wait_present(device, swaps[0], late_id, 100000000ULL) != VK_TIMEOUT)
+					WaitForSingleObject(waiter, 5000) != WAIT_OBJECT_0)
+					terminal_result = 44;
+				/* The serial scheduler reaps ended threads when it creates the next one. */
+				HANDLE next = CreateThread(NULL, 0, next_thread, NULL, 0, NULL);
+				if (!next || WaitForSingleObject(next, 5000) != WAIT_OBJECT_0)
+					terminal_result = 44;
+				if (next) CloseHandle(next);
+				if (wait_present(device, swaps[0], late_id, 100000000ULL) != VK_TIMEOUT)
 					terminal_result = 44;
 				if (entered) CloseHandle(entered);
 			}
