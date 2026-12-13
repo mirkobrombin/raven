@@ -7169,6 +7169,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 DEPENDS ${xaml_component}/bin/native/${binary} VERBATIM)
                             list(APPEND xaml_outputs ${xaml_target}/${binary})
                         endforeach()
+                        # Upstream's MIT license and notices, which the release carries beside the binaries they cover.
+                        foreach(notice LICENSE NOTICE.md)
+                            add_custom_command(OUTPUT ${xaml_target}/${notice}
+                                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${xaml_component}/${notice} ${xaml_target}/${notice}
+                                DEPENDS ${xaml_component}/${notice} VERBATIM)
+                            list(APPEND xaml_outputs ${xaml_target}/${notice})
+                        endforeach()
                     endforeach()
                     add_custom_target(xaml_component ALL DEPENDS ${xaml_outputs})
                     set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${xaml_outputs})
