@@ -107,14 +107,15 @@ static chunk *chunk_of_links(free_links *links)
 	return after - after->previous_units;
 }
 
+/* Append to the bin tail (FIFO) so a recently freed block stays intact longer before reuse. */
 static void bin_insert(heap *owner, chunk *block)
 {
 	unsigned bin = bin_of(block->units);
 	free_links *head = &owner->bins[bin], *links = links_of(block);
-	links->next = head->next;
-	links->previous = head;
-	head->next->previous = links;
-	head->next = links;
+	links->next = head;
+	links->previous = head->previous;
+	head->previous->next = links;
+	head->previous = links;
 	owner->bin_bits[bin / 64] |= 1ull << (bin % 64);
 }
 

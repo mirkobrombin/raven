@@ -33,6 +33,15 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved)
 		/* While kept holds it in its bin, the freed block serves the next block of its size, its start still intact. */
 		UINT64 *again=HeapAlloc(private,0,64);
 		if (again!=freed || again[0]!=0x1122334455667788ull || !HeapFree(private,0,again) || !HeapFree(private,0,kept)) return FALSE;
+		/* Non-adjacent freed blocks of the same size are reused in FIFO order so a recently freed block stays intact longer. */
+		UINT64 *first=HeapAlloc(private,0,64), *guard1=HeapAlloc(private,0,64),
+			*second=HeapAlloc(private,0,64), *guard2=HeapAlloc(private,0,64);
+		if (!first || !guard1 || !second || !guard2) return FALSE;
+		if (!HeapFree(private,0,first) || !HeapFree(private,0,second)) return FALSE;
+		UINT64 *reused1=HeapAlloc(private,0,64), *reused2=HeapAlloc(private,0,64);
+		if (reused1!=first || reused2!=second || !HeapFree(private,0,reused1) || !HeapFree(private,0,reused2) ||
+			!HeapFree(private,0,guard1) || !HeapFree(private,0,guard2))
+			return FALSE;
 		/* The last block shrinks and gives the rest back to the top: the next block starts inside its old space. */
 		BYTE *last=HeapAlloc(private,0,4096);
 		if (!last) return FALSE;
