@@ -72,7 +72,10 @@ vkd3d-proton, which is LGPL-2.1-or-later, need it: `scripts/provision-graphics.p
 keeps vkd3d-proton's source at the pinned commit with every submodule it builds
 with, and DXVK's source archive, beside their notices. Inputs under permissive
 terms ship with their notices in `LICENSES/` and need no source archive: Skia and
-libpng linked into the runtime, SQLite, and the fonts.
+libpng linked into the runtime, SQLite, and the fonts. microsoft-ui-xaml, which
+`scripts/provision-xaml.py` builds under MIT, needs none either: its upstream
+`LICENSE` and `NOTICE.md` go in `runtime/raven-xaml` and `runtime/x86/raven-xaml`
+beside its binaries.
 
 Configured Liberation fonts are included in `runtime/fonts`, which the executable
 finds beside itself. Their copyright and OFL terms are included in `LICENSES/`.

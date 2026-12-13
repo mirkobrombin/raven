@@ -93,6 +93,9 @@ jobs:
       - name: Test the Windows Runtime metadata reader
         run: python3 scripts/test_winmd.py
 
+      - name: Test the source materials of the configured components
+        run: python3 scripts/test_package_native.py
+
       - name: Check the UWP XAML fixture's generated header
         run: python3 scripts/generate-xaml-fixture-header.py --check
 
