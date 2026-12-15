@@ -10,19 +10,28 @@ usage: xaml_source.py UPSTREAM PATCHES OUTPUT
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
 COMMIT = "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867"
 
 
+def clear_readonly(action, path, exc_info):
+    """Git marks its packed objects read-only; Windows then refuses to delete them until the bit is cleared."""
+    if os.path.exists(path):
+        os.chmod(path, stat.S_IWRITE)
+        action(path)
+
+
 def main():
     upstream = sys.argv[1]
     patches, output = (Path(value) for value in sys.argv[2:4])
     work = output.parent / (output.name + "-source-tree")
-    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(work, onexc=clear_readonly)
     work.mkdir(parents=True)
     git = ["git", "-C", str(work)]
     subprocess.run([*git, "init", "-q"], check=True)
@@ -37,7 +46,7 @@ def main():
     archive = output / f"microsoft-ui-xaml-{COMMIT[:12]}-source.tar.gz"
     with gzip.open(archive, "wb") as file:
         file.write(subprocess.check_output([*git, "archive", "--format=tar", tree]))
-    shutil.rmtree(work)
+    shutil.rmtree(work, onexc=clear_readonly)
     recipe = json.loads((output / "provenance.json").read_text())
     recipe["source"] = dict(repository=upstream, commit=COMMIT, patches=applied)
     (output / "provenance.json").write_text(json.dumps(recipe, indent=2) + "\n")
