@@ -81,8 +81,20 @@ static struct completion handler = {{&completion_table}, 0, E_PENDING, NULL};
 static int activate_by(activate_async activate, LPCWSTR path, HRESULT expected, PROPVARIANT *parameters)
 {
 	IActivateAudioInterfaceAsyncOperation *operation = NULL;
-	if (activate(path, &IID_IAudioClient, parameters, &handler.iface, &operation) != S_OK || !operation)
+	const HRESULT started = activate(path, &IID_IAudioClient, parameters, &handler.iface, &operation);
+	if (started != S_OK || !operation) {
+		char line[64] = "DIAG started=0x", *digits = line + 15;
+		for (int shift = 28; shift >= 0; shift -= 4)
+			*digits++ = "0123456789abcdef"[(started >> shift) & 0xf];
+		*digits++ = ' ';
+		*digits++ = 'o';
+		*digits++ = '=';
+		*digits++ = operation ? '1' : '0';
+		*digits++ = '\n';
+		DWORD written;
+		WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, (DWORD)(digits - line), &written, NULL);
 		return 1;
+	}
 	HRESULT early = S_OK;
 	IUnknown *early_interface = NULL;
 	const HRESULT before = IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &early, &early_interface);
