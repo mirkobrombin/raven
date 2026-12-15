@@ -78,66 +78,32 @@ static struct completion handler = {{&completion_table}, 0, E_PENDING, NULL};
 
 /* Activates the audio client of the endpoint a path names: the result is not known before the handler is called, and the handler is
  * called on another thread with the result a program expects for that path. */
-static void diag(const char *tag, DWORD a, DWORD b)
-{
-	char line[96], *digits = line;
-	for (const char *letter = tag; *letter; ++letter)
-		*digits++ = *letter;
-	*digits++ = ' ';
-	*digits++ = 'a';
-	*digits++ = '=';
-	for (int shift = 28; shift >= 0; shift -= 4)
-		*digits++ = "0123456789abcdef"[(a >> shift) & 0xf];
-	*digits++ = ' ';
-	*digits++ = 'b';
-	*digits++ = '=';
-	for (int shift = 28; shift >= 0; shift -= 4)
-		*digits++ = "0123456789abcdef"[(b >> shift) & 0xf];
-	*digits++ = '\n';
-	DWORD written;
-	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, (DWORD)(digits - line), &written, NULL);
-}
-
 static int activate_by(activate_async activate, LPCWSTR path, HRESULT expected, PROPVARIANT *parameters)
 {
 	IActivateAudioInterfaceAsyncOperation *operation = NULL;
-	const HRESULT started = activate(path, &IID_IAudioClient, parameters, &handler.iface, &operation);
-	if (started != S_OK || !operation) {
-		diag("DIAG1", (DWORD)started, operation ? 1 : 0);
+	if (activate(path, &IID_IAudioClient, parameters, &handler.iface, &operation) != S_OK || !operation)
 		return 1;
-	}
 	HRESULT early = S_OK;
 	IUnknown *early_interface = NULL;
 	const HRESULT before = IActivateAudioInterfaceAsyncOperation_GetActivateResult(operation, &early, &early_interface);
 	const DWORD waited = WaitForSingleObject(completed_event, 10000);
 	ResetEvent(completed_event);
 	IActivateAudioInterfaceAsyncOperation_Release(operation);
-	if (waited != WAIT_OBJECT_0) {
-		diag("DIAG2", waited, 0);
+	if (waited != WAIT_OBJECT_0)
 		return 2;
-	}
-	if (before != E_ILLEGAL_METHOD_CALL || early_interface) {
-		diag("DIAG3", (DWORD)before, early_interface ? 1 : 0);
+	if (before != E_ILLEGAL_METHOD_CALL || early_interface)
 		return 3;
-	}
-	if (handler.result != expected || handler.thread != GetCurrentThreadId()) {
-		diag("DIAG4", (DWORD)handler.result, handler.thread);
+	if (handler.result != expected || handler.thread == GetCurrentThreadId())
 		return 4;
-	}
-	if (expected != S_OK) {
-		if (handler.activated)
-			diag("DIAG5", 0, 0);
+	if (expected != S_OK)
 		return handler.activated ? 5 : 0;
-	}
 	IAudioClient *client = NULL;
 	const HRESULT queried = handler.activated ? IUnknown_QueryInterface(handler.activated, &IID_IAudioClient, (void **)&client) : E_POINTER;
 	if (handler.activated)
 		IUnknown_Release(handler.activated);
 	handler.activated = NULL;
-	if (queried != S_OK) {
-		diag("DIAG6", (DWORD)queried, 0);
+	if (queried != S_OK)
 		return 6;
-	}
 	IAudioClient_Release(client);
 	return 0;
 }
