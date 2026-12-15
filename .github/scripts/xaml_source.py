@@ -19,13 +19,14 @@ COMMIT = "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867"
 
 
 def main():
-    upstream, patches, output = (Path(value) for value in sys.argv[1:4])
+    upstream = sys.argv[1]
+    patches, output = (Path(value) for value in sys.argv[2:4])
     work = output.parent / (output.name + "-source-tree")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     git = ["git", "-C", str(work)]
     subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "fetch", "-q", "--depth", "1", str(upstream), COMMIT], check=True)
+    subprocess.run([*git, "fetch", "-q", "--depth", "1", upstream, COMMIT], check=True)
     subprocess.run([*git, "checkout", "-q", "FETCH_HEAD"], check=True)
     applied = []
     for change in sorted(patches.glob("*.patch")):
@@ -38,7 +39,7 @@ def main():
         file.write(subprocess.check_output([*git, "archive", "--format=tar", tree]))
     shutil.rmtree(work)
     recipe = json.loads((output / "provenance.json").read_text())
-    recipe["source"] = dict(repository=str(upstream), commit=COMMIT, patches=applied)
+    recipe["source"] = dict(repository=upstream, commit=COMMIT, patches=applied)
     (output / "provenance.json").write_text(json.dumps(recipe, indent=2) + "\n")
     (output / "licenses").mkdir(exist_ok=True)
     for notice in ("LICENSE", "NOTICE.md"):
