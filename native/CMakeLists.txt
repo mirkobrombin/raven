@@ -8156,7 +8156,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${mmdevapi_client} ${LOADER_SOURCES}/mmdevapi_client.c -lole32 -luuid -lkernel32
                         DEPENDS ${LOADER_SOURCES}/mmdevapi_client.c VERBATIM)
                     add_custom_target(mmdevapi_fixture64 ALL DEPENDS ${mmdevapi_client} media_component)
-                    add_test(NAME native_mmdevapi_x64 COMMAND raven --run-process --execution=native ${mmdevapi_client})
+                    add_test(NAME native_mmdevapi_x64 COMMAND raven --run-process --execution=native --stdio=inherit ${mmdevapi_client})
                     set_tests_properties(native_mmdevapi_x64 PROPERTIES TIMEOUT 20 ENVIRONMENT RAVEN_AUDIO=null
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endif()
