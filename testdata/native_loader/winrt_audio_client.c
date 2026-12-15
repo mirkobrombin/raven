@@ -133,7 +133,7 @@ int _raven_entry(void)
 	activate_async activate = library ? (activate_async)(void *)GetProcAddress(library, "ActivateAudioInterfaceAsync") : NULL;
 	if (!failure && (!activate || (activate_async)(void *)GetProcAddress(library, (LPCSTR)17) != activate))
 		failure = 6;
-		!starts_with(WindowsGetStringRawBuffer(output, NULL), path_prefix) ||
+	if (!failure && (!starts_with(WindowsGetStringRawBuffer(output, NULL), path_prefix) ||
 		!starts_with(WindowsGetStringRawBuffer(input, NULL), path_prefix)))
 		failure = 7;
 	if (!failure)
