@@ -4500,13 +4500,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_vulkan_set_tokens_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/extensions64.exe)
                     set_tests_properties(native_vulkan_set_tokens_x64 PROPERTIES TIMEOUT 20
                         PASS_REGULAR_EXPRESSION "vulkan: at most 3 descriptor sets at once.*Native entry returned 0 " FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_TRACE_API=1${RAVEN_SET_TOKENS_LAYER}")
-                    # Allocating sets is answered beside the turn.
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_TRACE_API=1;RAVEN_VULKAN_INPROCESS=0${RAVEN_SET_TOKENS_LAYER}")
+                    # Allocating sets is answered beside the turn: a bridge concept, so this test keeps the bridge.
                     add_test(NAME native_parallel_descriptor_sets_x64 COMMAND ${Python3_EXECUTABLE}
                         ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/extensions64.exe
                         --beside vkAllocateDescriptorSets)
                     set_tests_properties(native_parallel_descriptor_sets_x64 PROPERTIES TIMEOUT 120 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-descriptor-sets-x64-prefix")
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/parallel-descriptor-sets-x64-prefix")
                 endif()
                 add_custom_command(OUTPUT ${VULKAN_FIXTURES}/mapped-range64.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -mno-stack-arg-probe
@@ -4642,14 +4642,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_vulkan_call_routes_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
                         $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/call-routes64.exe --lookups vkCmdSetStencilReference:100)
                     set_tests_properties(native_vulkan_call_routes_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_x64")
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_x64")
                     # The ring of queued calls holds 16: of 10,000 calls, about 600 reach the runtime when it is full. The runtime must serve
                     # the others from the ring (RAVEN_PROFILE counts them), so dropped records fail the test.
                     add_test(NAME native_vulkan_call_routes_queued_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
                         $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/call-routes64.exe --lookups vkCmdSetStencilReference:100
                         --reaches-at-most vkCmdSetStencilReference:1000 --queued-at-least 9000)
                     set_tests_properties(native_vulkan_call_routes_queued_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_PROFILE=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_queued_x64")
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_PROFILE=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_call_routes_queued_x64")
                 endif()
                 # Where the host's driver offers present waits, the program asks for them too.
                 set(HIDDEN_PRESENT_COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe)
@@ -7471,6 +7471,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         list(APPEND shared_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
                     endif()
                     add_test(NAME native_d3d11_shared_x${width} COMMAND raven --run-process --execution=native ${shared_client})
+                    # A real Win32 handle has no Linux driver to export one: in-process keeps the bridge for this until it emulates its own
+                    # NT handle over the exported memory fd.
+                    list(APPEND shared_environment RAVEN_VULKAN_INPROCESS=0)
                     set_tests_properties(native_d3d11_shared_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
                     set(partner_client ${CMAKE_CURRENT_BINARY_DIR}/d3d11-partner${width}.exe)
