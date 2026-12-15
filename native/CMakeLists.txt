@@ -8935,6 +8935,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${RAVEN_NETFX_INSTALLER} ${dotnet_fixtures} ${CMAKE_CURRENT_BINARY_DIR}/dotnet-setup-evidence)
                     set_tests_properties(native_dotnet_setup48 PROPERTIES TIMEOUT 3000 PASS_REGULAR_EXPRESSION "PASS: ")
                 endif()
+                # The .NET Framework 4.8.1 offline installer, run the same way bootstrappers run it (scripts/native-dotnet-setup.py, issue 243).
+                set(RAVEN_NETFX481_INSTALLER "" CACHE FILEPATH "ndp481-x86-x64-allos-enu.exe as Microsoft publishes it")
+                if(RAVEN_PIL_PYTHON AND RAVEN_MCS AND RAVEN_NETFX481_INSTALLER AND EXISTS ${RAVEN_NETFX481_INSTALLER})
+                    if(NOT TARGET dotnet_fixtures)
+                        set(dotnet481_fixtures ${CMAKE_CURRENT_BINARY_DIR}/dotnet481-fixtures)
+                        add_custom_command(OUTPUT ${dotnet481_fixtures}/hello64.exe
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${dotnet481_fixtures}
+                            COMMAND ${RAVEN_MCS} -sdk:4.5 -platform:x64 -out:${dotnet481_fixtures}/hello64.exe ${PROJECT_SOURCE_DIR}/testdata/dotnet/hello.cs
+                            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/dotnet/hello.cs VERBATIM)
+                        add_custom_target(dotnet481_fixtures ALL DEPENDS ${dotnet481_fixtures}/hello64.exe)
+                        set(dotnet481_programs ${dotnet481_fixtures})
+                    else()
+                        set(dotnet481_programs ${dotnet_fixtures})
+                    endif()
+                    add_test(NAME native_dotnet_setup481 COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-dotnet-setup.py
+                        $<TARGET_FILE:raven> ${RAVEN_NETFX481_INSTALLER} ${dotnet481_programs} ${CMAKE_CURRENT_BINARY_DIR}/dotnet481-setup-evidence)
+                    set_tests_properties(native_dotnet_setup481 PROPERTIES TIMEOUT 3000 PASS_REGULAR_EXPRESSION "PASS: ")
+                endif()
                 # VLC 3.0.21 from the installer VideoLAN publishes, checked against its SHA-256 (scripts/native-vlc.py): installed silent in a
                 # fresh prefix, then a video opened from its Open dialog, played, paused, seeked, made quieter, shown fullscreen and back.
                 set(RAVEN_VLC_INSTALLER "" CACHE FILEPATH "vlc-3.0.21-win64.exe as VideoLAN publishes it")
