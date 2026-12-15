@@ -4625,7 +4625,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_vulkan_descriptor_copies_x64 COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py
                         $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/descriptor-copies64.exe --copies vkUpdateDescriptorSets:1)
                     set_tests_properties(native_vulkan_descriptor_copies_x64 PROPERTIES TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_descriptor_copies_x64")
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_descriptor_copies_x64")
                 endif()
                 add_custom_target(vulkan_hidden_present64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/hidden-present64.exe)
                 add_dependencies(vulkan_hidden_present64_fixture vulkan_import64)
@@ -4668,7 +4668,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/scripts/native-parallel-cycles.py $<TARGET_FILE:raven> ${VULKAN_FIXTURES}/hidden-present64.exe
                         --beside vkQueuePresentKHR,vkAcquireNextImageKHR)
                     set_tests_properties(native_vulkan_hidden_present_parallel_x64 PROPERTIES TIMEOUT 120 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/hidden-present-parallel-x64-prefix")
+                        ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/hidden-present-parallel-x64-prefix")
                 endif()
                 add_test(NAME native_vulkan_hidden_present_serial_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe)
                 set_tests_properties(native_vulkan_hidden_present_serial_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
