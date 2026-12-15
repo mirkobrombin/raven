@@ -602,13 +602,23 @@ jobs:
           key: ccache-${{ github.sha }}
           restore-keys: ccache-
 
+      # Issue 243: the real .NET Framework 4.8.1 offline installer, run through native_dotnet_setup481 below.
+      - name: Download the .NET Framework 4.8.1 offline installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /opt/ci/netfx
+          curl -fsSL -o /opt/ci/netfx/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305"
+          echo "c0ca2e0c9cd18a24a0a77369a13fae2c2c4e8bc83355dd24e5ddc00f9d791fe3  /opt/ci/netfx/NDP481-x86-x64-AllOS-ENU.exe" | sha256sum -c -
+
       - name: Configure
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t options < <(.github/scripts/components.sh options)
           cmake -S . -B "${BUILD}" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache "${options[@]}"
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DRAVEN_NETFX481_INSTALLER=/opt/ci/netfx/NDP481-x86-x64-AllOS-ENU.exe "${options[@]}"
 
       # The build is recorded as docs/packaging.md asks, so the nightly can bundle this very tree once the shards passed on it.
       - name: Prepare
