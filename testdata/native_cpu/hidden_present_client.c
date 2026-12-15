@@ -453,6 +453,7 @@ unsigned int raven_entry(void)
 	}
 	vkDestroyFence(device, idle_fence, 0);
 	vkDestroyFence(device, fence, 0);
+	vkDestroyFence(device, rendered, 0);
 	vkDestroySemaphore(device, finished, 0);
 	vkDestroySemaphore(device, acquired[1], 0);
 	vkDestroySemaphore(device, acquired[0], 0);
