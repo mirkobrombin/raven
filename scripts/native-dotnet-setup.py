@@ -47,6 +47,7 @@ def main():
     result = setup_result(prefix)
     print(f"setup ended with status {code} after {seconds:.0f} s: {result}")
     if code not in (0, 3010):
+        print((evidence / "setup.log").read_text(errors="replace")[-4000:])
         raise RuntimeError(f"the installer ended with status {code}")
     if "successfully" not in result:
         raise RuntimeError("the setup log does not report a successful installation")
