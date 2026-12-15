@@ -264,9 +264,15 @@ bool VulkanPresenter::open_target(Shown &item)
 		close_target(item);
 		return false;
 	}
+	// Only the plain colour space: an uncommon one, such as pass-through, needs an extension this instance never enables.
 	VkSurfaceFormatKHR format = formats.front();
 	for (const auto &candidate : formats)
-		if (candidate.format == item.format)
+		if (candidate.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+			format = candidate;
+			break;
+		}
+	for (const auto &candidate : formats)
+		if (candidate.format == item.format && candidate.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
 			format = candidate;
 	item.target_extent = capabilities.currentExtent.width != UINT32_MAX ? capabilities.currentExtent : item.extent;
 	uint32_t images = std::max(capabilities.minImageCount + 1, 2u);
