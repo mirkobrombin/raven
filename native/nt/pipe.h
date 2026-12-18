@@ -96,8 +96,8 @@ std::optional<std::u16string> pipe_name_of(std::u16string_view path);
 // The name of the pipe an OBJECT_ATTRIBUTES leads to, by the names the native API has for pipes, by the directory of pipes or by a server
 // end it is opened relative to; empty for that directory itself, and nothing when it leads elsewhere.
 std::optional<std::u16string> pipe_object_name(KernelContext &context, ApiCall &call, uint64_t attributes);
-// CreateFile on a pipe path; false when the path names no pipe.
-bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags);
+// CreateFile on a pipe path, with the SECURITY_ATTRIBUTES pointer the call passed; false when the path names no pipe.
+bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags, uint64_t security);
 // ReadFile and WriteFile on a pipe handle; false when the handle is no pipe.
 bool transfer_pipe(KernelContext &context, ApiCall &call, bool reading);
 // NtReadFile and NtWriteFile on a pipe handle, with their event and IO_STATUS_BLOCK; false when the handle is no pipe.

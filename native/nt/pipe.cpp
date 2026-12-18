@@ -421,7 +421,7 @@ bool ensure_pipe_connected(PipeObject &pipe)
 	return true;
 }
 
-bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags)
+bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags, uint64_t security)
 {
 	const auto name = pipe_name_of(path);
 	if (!name)
@@ -435,7 +435,7 @@ bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view
 		return true;
 	}
 	auto pipe = make_client(descriptor, access, flags, type, *name);
-	pipe->inherit = inheritable_handle(call, optional_argument(call, 3));
+	pipe->inherit = inheritable_handle(call, security);
 	const auto made = context.objects.add_object(pipe);
 	if (made.status) {
 		call.set_last_error(error_not_enough_memory);

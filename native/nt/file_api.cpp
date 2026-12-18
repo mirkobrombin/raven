@@ -724,7 +724,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	// CreateFileW and CreateFile2 open the same way; each reads its own arguments, the security attributes among them.
 	const auto create_file = [&, resolve, missing](ApiCall &call, const std::u16string &name, uint32_t access, uint32_t disposition, uint32_t flags,
 		uint64_t security) {
-		if (open_pipe_client(context, call, name, access, flags) || open_mailslot(context, call, name, access, flags))
+		if (open_pipe_client(context, call, name, access, flags, security) || open_mailslot(context, call, name, access, flags))
 			return;
 		call.ret(invalid_handle);
 		if (disposition < 1 || disposition > 5) {
