@@ -211,6 +211,7 @@ uint32_t status_from_error(uint32_t error)
 	case 112: return 0xc000007fU;
 	case 123: return 0xc0000033U;
 	case 145: return 0xc0000101U;
+	case 231: return 0xc00000aeU;
 	case 267: return 0xc0000103U;
 	default: return 0xc0000001U;
 	}
@@ -1259,6 +1260,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			path = directory->dos_path + (name.empty() ? u"" : u"\\" + name);
 		} else if (name.starts_with(u"\\??\\UNC\\") || name.starts_with(u"\\DosDevices\\UNC\\")) {
 			path = u"\\" + name.substr(name.find(u"UNC\\") + 3);
+		} else if (pipe_name_of(name)) {
+			// \??\pipe\NAME keeps its namespace: CreateFileW opens it as a pipe, a bridge's among them.
+			path = name;
 		} else if (name.starts_with(u"\\??\\")) {
 			path = name.substr(4);
 		} else if (name.starts_with(u"\\DosDevices\\")) {

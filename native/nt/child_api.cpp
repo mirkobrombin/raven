@@ -1,6 +1,7 @@
 #include "child_process.h"
 #include "file_objects.h"
 #include "kernel_context.h"
+#include "pipe.h"
 #include "security_attributes.h"
 #include "text.h"
 
@@ -296,6 +297,11 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 					const auto widened = width == 4 && handle == 0xffffffffULL ? UINT64_MAX : handle;
 					if (widened == UINT64_MAX || !widened)
 						continue;
+					// A bridge connection stays in its process (see PipeObject::describe).
+					if (const auto pipe = objects.object_as<PipeObject>(widened); pipe && pipe->bridge) {
+						call.fail(5);
+						return;
+					}
 					const int descriptor = descriptor_of(widened);
 					if (descriptor < 0) {
 						call.fail(6);
@@ -341,6 +347,10 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 						std::fprintf(stderr, "raven: listed handle %llx (%s) is not inheritable\n", static_cast<unsigned long long>(handle),
 							object ? std::string(object->type_name().begin(), object->type_name().end()).c_str() : "none");
 					call.fail(87);
+					return;
+				}
+				if (const auto pipe = std::dynamic_pointer_cast<PipeObject>(object); listed && pipe && pipe->bridge) {
+					call.fail(5);
 					return;
 				}
 				if (!object || !object->describe(record)) {

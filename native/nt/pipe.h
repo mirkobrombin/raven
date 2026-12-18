@@ -38,6 +38,9 @@ public:
 	~PipeObject() override;
 	bool describe(InheritedHandle &record) const override
 	{
+		// A connection to a host bridge stays in the process that opened it: the process it would go to may hold another grant, or none.
+		if (bridge)
+			return false;
 		// A server end that no client has opened yet hands over the socket its clients connect to, and waits for them there.
 		if (descriptor < 0) {
 			if (!server || !listener || listener->descriptor < 0)
@@ -63,7 +66,7 @@ public:
 	bool overlapped() const { return flags & 0x40000000U; }
 	std::shared_ptr<PipeListener> listener;
 	// message_mode is the type of the pipe; read_messages how this handle reads it.
-	bool server = false, connected = false, message_mode = false, read_messages = false, inherit = false;
+	bool server = false, connected = false, message_mode = false, read_messages = false, inherit = false, bridge = false;
 	std::u16string name;
 	// The unread rest of a message that did not fit the buffer of the read that took it.
 	std::vector<uint8_t> carry;

@@ -58,6 +58,39 @@ static bool reaches(const sockaddr_un &address, socklen_t length)
 	return done;
 }
 
+// One request on a broker channel, framed as the runtime frames it, with `descriptor` attached when there is one: the answer's value and
+// errno, and in `rest` what follows them.
+static std::pair<int64_t, int> ask_broker(int channel, const std::string &request, int descriptor = -1, std::string *rest = nullptr)
+{
+	iovec data{const_cast<char *>(request.data()), request.size()};
+	alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+	msghdr message{};
+	message.msg_iov = &data;
+	message.msg_iovlen = 1;
+	if (descriptor >= 0) {
+		message.msg_control = control;
+		message.msg_controllen = sizeof(control);
+		auto *header = CMSG_FIRSTHDR(&message);
+		header->cmsg_level = SOL_SOCKET;
+		header->cmsg_type = SCM_RIGHTS;
+		header->cmsg_len = CMSG_LEN(sizeof(int));
+		std::memcpy(CMSG_DATA(header), &descriptor, sizeof(int));
+	}
+	char reply[4096];
+	if (::sendmsg(channel, &message, MSG_NOSIGNAL) != ssize_t(request.size()))
+		return {-2, 0};
+	const auto got = ::recv(channel, reply, sizeof(reply), 0);
+	if (got < 12)
+		return {-2, 0};
+	int64_t value;
+	int error;
+	std::memcpy(&value, reply, 8);
+	std::memcpy(&error, reply + 8, 4);
+	if (rest)
+		rest->assign(reply + 12, size_t(got - 12));
+	return {value, error};
+}
+
 // A runtime the confined one starts, as a program of its own: it confines itself in turn and opens a document with a Linux program of
 // the prefix. It holds nothing of the runtime that started it but the channel it was handed, as a runtime started by exec does.
 static int inner_runtime(const std::filesystem::path &root, const char *channel)
@@ -345,6 +378,40 @@ int main(int count, char **arguments)
 	::waitpid(inner, &inner_status, 0);
 	::close(channel);
 	check(WIFEXITED(inner_status) && !WEXITSTATUS(inner_status), "the inner runtime failed");
+
+	// Host bridges. A linked channel may probe and open them, not take the launch's policy; a frame cut short, or one that brings a
+	// descriptor, is refused with that descriptor closed, and the broker goes on.
+	const int early = raven::host_broker_channel();
+	check(early >= 0, "the broker hands no channel for the bridge requests");
+	check(ask_broker(early, "praven-sample") == std::pair<int64_t, int>(-1, EACCES), "a broker answers for a bridge before the launch's policy");
+	check(ask_broker(early, "B") == std::pair<int64_t, int>(-1, EACCES), "a linked broker takes the launch's bridge policy");
+	check(ask_broker(early, "p" + std::string(70000, 'a')) == std::pair<int64_t, int>(-1, EMSGSIZE), "the broker takes a request cut short");
+	int ends[2];
+	check(::pipe2(ends, O_CLOEXEC) == 0, "the test cannot make a pipe");
+	check(ask_broker(early, "braven-sample", ends[1]) == std::pair<int64_t, int>(-1, EINVAL), "the broker takes a bridge open that brings a descriptor");
+	::close(ends[1]);
+	char nothing;
+	check(::read(ends[0], &nothing, 1) == 0, "the broker keeps a descriptor that came with a bridge request");
+	::close(ends[0]);
+	check(ask_broker(early, "braven-sample") == std::pair<int64_t, int>(-1, EACCES), "the broker stopped serving after refused requests");
+	// The launch's policy is read once: a declared name without a manifest is reserved and opens nothing, and a later sandbox.conf does
+	// not change it. A linked broker forked after that shares it; one forked before keeps none.
+	std::ofstream(root / "prefix/sandbox.conf") << "bridge raven-sample\n";
+	raven::start_bridges(root / "prefix");
+	check(raven::bridge_reserved(u"RAVEN-Sample") && !raven::bridge_reserved(u"raven-other"), "the launch reserves the wrong pipe names");
+	check(raven::bridge_probe(u"raven-sample") == ENOENT, "a bridge without a manifest is not reported absent");
+	check(raven::bridge_open(u"raven-sample") < 0 && errno == ENOENT, "a bridge without a manifest opens");
+	std::ofstream(root / "prefix/sandbox.conf") << "bridge raven-later\n";
+	raven::start_bridges(root / "prefix");
+	check(raven::bridge_reserved(u"raven-sample") && !raven::bridge_reserved(u"raven-later"), "the launch's bridges change while it runs");
+	const int later = raven::host_broker_channel();
+	std::string names;
+	check(later >= 0 && ask_broker(later, "p", -1, &names) == std::pair<int64_t, int>(1, 0) && names == std::string("raven-sample\0", 13),
+		"a linked broker does not share the launch's bridges");
+	check(ask_broker(later, "praven-sample") == std::pair<int64_t, int>(-1, ENOENT), "a linked broker reports a bridge without a route");
+	check(ask_broker(early, "praven-sample") == std::pair<int64_t, int>(-1, EACCES), "a broker linked before the launch's policy answers for bridges");
+	::close(later);
+	::close(early);
 	std::cout << "confined\n";
 	return 0;
 }

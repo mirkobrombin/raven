@@ -1,9 +1,12 @@
 #include "confine.h"
 #include "apps.h"
+#include "bridge.h"
 #include "sandbox.h"
 #include "text.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -12,9 +15,13 @@
 #include <fcntl.h>
 #include <linux/landlock.h>
 #include <mutex>
+#include <new>
 #include <poll.h>
+#include <set>
 #include <spawn.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -31,6 +38,8 @@ int broker_socket = -1;
 // The channel to the broker of the outermost confined runtime, handed by the runtime that started this one (see host_broker_channel).
 int outer_socket = -1;
 bool is_confined = false;
+// The prefix a broker serves, as confine() was given it.
+std::filesystem::path broker_prefix;
 
 std::mutex &broker_lock()
 {
@@ -56,7 +65,7 @@ constexpr uint64_t read_rights = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_
 constexpr uint64_t run_rights = read_rights | LANDLOCK_ACCESS_FS_EXECUTE;
 
 enum : char { request_open = 'o', request_spawn = 's', request_address = 'a', request_host = 'h', request_change = 'c', request_link = 'l',
-	request_host_for = 'f', request_notice = 'n' };
+	request_host_for = 'f', request_notice = 'n', request_bridges = 'B', request_bridge_probe = 'p', request_bridge_open = 'b' };
 
 bool send_message(int socket, const std::string &bytes, const std::vector<int> &descriptors)
 {
@@ -91,16 +100,24 @@ bool receive_message(int socket, std::string &bytes, std::vector<int> &descripto
 	message.msg_controllen = control.size();
 	ssize_t received;
 	do received = ::recvmsg(socket, &message, MSG_CMSG_CLOEXEC); while (received < 0 && errno == EINTR);
+	descriptors.clear();
 	if (received <= 0)
 		return false;
 	bytes.resize(size_t(received));
-	descriptors.clear();
 	for (auto *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header))
 		if (header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
 			const size_t count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
 			const auto *first = reinterpret_cast<const int *>(CMSG_DATA(header));
 			descriptors.insert(descriptors.end(), first, first + count);
 		}
+	// A message cut short, of its bytes or of its descriptors, is refused whole, with every descriptor that did come.
+	if (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
+		for (const int descriptor : descriptors)
+			::close(descriptor);
+		descriptors.clear();
+		errno = EMSGSIZE;
+		return false;
+	}
 	return true;
 }
 
@@ -113,12 +130,16 @@ std::string answer(int64_t value, int error)
 	return bytes;
 }
 
-// Asks a broker and waits for its answer, with the descriptors it sends back.
-int64_t ask_on(int socket, std::mutex &lock, const std::string &request, const std::vector<int> &descriptors, std::vector<int> &returned)
+// Asks a broker and waits for its answer, with the descriptors it sends back and, in `rest`, what follows the answer.
+int64_t ask_on(int socket, std::mutex &lock, const std::string &request, const std::vector<int> &descriptors, std::vector<int> &returned,
+	std::string *rest = nullptr)
 {
 	std::lock_guard guard(lock);
 	std::string bytes;
 	if (socket < 0 || !send_message(socket, request, descriptors) || !receive_message(socket, bytes, returned) || bytes.size() < 12) {
+		for (const int descriptor : returned)
+			::close(descriptor);
+		returned.clear();
 		errno = EACCES;
 		return -1;
 	}
@@ -126,13 +147,15 @@ int64_t ask_on(int socket, std::mutex &lock, const std::string &request, const s
 	int error;
 	std::memcpy(&value, bytes.data(), 8);
 	std::memcpy(&error, bytes.data() + 8, 4);
+	if (rest)
+		*rest = bytes.substr(12);
 	errno = error;
 	return value;
 }
 
-int64_t ask(const std::string &request, const std::vector<int> &descriptors, std::vector<int> &returned)
+int64_t ask(const std::string &request, const std::vector<int> &descriptors, std::vector<int> &returned, std::string *rest = nullptr)
 {
-	return ask_on(broker_socket, broker_lock(), request, descriptors, returned);
+	return ask_on(broker_socket, broker_lock(), request, descriptors, returned, rest);
 }
 
 // The parts of a request, each ended by a zero, after its kind.
@@ -284,6 +307,117 @@ void spawn_for(int socket, const std::string &bytes, std::vector<int> &descripto
 		::close(process);
 }
 
+// The host bridges of a launch (bridge.h), in its brokers: the outer broker reads the policy once, when the runtime starts its program,
+// and each linked broker forked after that shares it.
+struct Bridges {
+	bool active = false;
+	BridgePolicy policy;
+	std::string session;
+	// The helpers this broker started that still run.
+	std::set<pid_t> helpers;
+	// The limits count every helper of the launch: the brokers share this page, as each linked one is forked from the outer one.
+	struct Shared {
+		std::atomic<int> live{0}, started{0};
+		std::atomic<int64_t> second{0};
+	} *shared = nullptr;
+} bridges;
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free, "the brokers share these counts");
+constexpr int helpers_at_once = 32, helpers_per_second = 64;
+
+// The answer that lists the reserved pipe names, each ended by a zero.
+void send_bridges(int socket)
+{
+	std::string names;
+	for (const auto &name : bridges.policy.reserved)
+		names += name + '\0';
+	send_message(socket, answer(int64_t(bridges.policy.reserved.size()), 0) + names, {});
+}
+
+// The runtime's request when it starts its program: the policy of this launch, read once.
+void start_bridges_for(int socket)
+{
+	if (!bridges.active) {
+		void *page = ::mmap(nullptr, sizeof(Bridges::Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+		unsigned long long random[2];
+		if (page == MAP_FAILED || ::getrandom(random, sizeof(random), 0) != ssize_t(sizeof(random))) {
+			send_message(socket, answer(-1, EAGAIN), {});
+			return;
+		}
+		bridges.shared = new (page) Bridges::Shared;
+		char session[33];
+		std::snprintf(session, sizeof(session), "%016llx%016llx", random[0], random[1]);
+		bridges.session = session;
+		bridges.policy = read_bridge_policy(broker_prefix, true);
+		bridges.active = true;
+	}
+	send_bridges(socket);
+}
+
+// Whether a helper may start now, and with `take` counts it as started: at most helpers_at_once run, and helpers_per_second start in a
+// second, in the whole launch.
+bool room_for_helper(bool take)
+{
+	auto &shared = *bridges.shared;
+	timespec now{};
+	::clock_gettime(CLOCK_MONOTONIC, &now);
+	if (int64_t second = shared.second; second != now.tv_sec && shared.second.compare_exchange_strong(second, now.tv_sec))
+		shared.started = 0;
+	if (!take)
+		return shared.live < helpers_at_once && shared.started < helpers_per_second;
+	if (shared.live.fetch_add(1) < helpers_at_once && shared.started.fetch_add(1) < helpers_per_second)
+		return true;
+	--shared.live;
+	return false;
+}
+
+// A bridge's name, or none for the list of reserved names: whether a helper would take an open now (probe), or a connection to a new
+// helper (open). No descriptor comes with the request, and the answer to an open carries exactly one, the connected end of a socket pair
+// that does not block; a failure carries none and its errno: EACCES before the launch's policy was read, ENOENT for a name without a
+// route, EBUSY while the launch runs as many helpers as it may.
+void bridge_for(int socket, const std::string &bytes, const std::vector<int> &descriptors)
+{
+	const auto name = bytes.substr(1);
+	if (!descriptors.empty() || (name.empty() ? bytes[0] != request_bridge_probe : !bridge_token(name))) {
+		send_message(socket, answer(-1, EINVAL), {});
+		return;
+	}
+	if (!bridges.active) {
+		send_message(socket, answer(-1, EACCES), {});
+		return;
+	}
+	if (name.empty()) {
+		send_bridges(socket);
+		return;
+	}
+	const auto route = bridges.policy.routes.find(name);
+	if (route == bridges.policy.routes.end() || !room_for_helper(bytes[0] == request_bridge_open)) {
+		send_message(socket, answer(-1, route == bridges.policy.routes.end() ? ENOENT : EBUSY), {});
+		return;
+	}
+	if (bytes[0] == request_bridge_probe) {
+		send_message(socket, answer(0, 0), {});
+		return;
+	}
+	int pair[2];
+	pid_t helper = -1;
+	if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+		if (::fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0)
+			helper = start_bridge_helper(route->second, pair[1], broker_prefix, bridges.session);
+		::close(pair[1]);
+		if (helper < 0)
+			::close(pair[0]);
+	}
+	if (helper < 0) {
+		--bridges.shared->live;
+		send_message(socket, answer(-1, EAGAIN), {});
+		return;
+	}
+	// The helper is not waited for: its start, and whatever it starts in turn, happen while the broker serves other requests.
+	bridges.helpers.insert(helper);
+	send_message(socket, answer(0, 0), {pair[0]});
+	::close(pair[0]);
+}
+
 [[noreturn]] void serve(int socket, bool linked);
 
 // A channel to this broker for a runtime started inside the confinement: a process of its own, outside the confinement as the broker is,
@@ -299,6 +433,8 @@ void link_for(int socket)
 	if (server == 0) {
 		::close(pair[0]);
 		::close(socket);
+		// The helpers of the parent broker are not children of this one, which neither reaps nor counts them.
+		bridges.helpers.clear();
 		// Outlives the parent launcher/broker so surviving children keep their outer broker until their own socket closes.
 		serve(pair[1], true);
 	}
@@ -314,14 +450,24 @@ void link_for(int socket)
 	for (;;) {
 		pollfd entry{socket, POLLIN, 0};
 		const int ready = ::poll(&entry, 1, 1000);
-		// The trusted programs it started are its children: none is left a zombie.
-		while (::waitpid(-1, nullptr, WNOHANG) > 0) {}
+		// The trusted programs and the bridge helpers it started are its children: none is left a zombie.
+		for (pid_t ended; (ended = ::waitpid(-1, nullptr, WNOHANG)) > 0;)
+			if (bridges.helpers.erase(ended))
+				--bridges.shared->live;
 		if (ready <= 0)
 			continue;
 		std::string bytes;
 		std::vector<int> descriptors;
-		if (!receive_message(socket, bytes, descriptors))
+		if (!receive_message(socket, bytes, descriptors)) {
+			if (errno == EMSGSIZE) {
+				send_message(socket, answer(-1, EMSGSIZE), {});
+				continue;
+			}
+			// The helpers still running finish their sessions; the launch's limits no longer count them.
+			if (bridges.shared)
+				bridges.shared->live -= int(bridges.helpers.size());
 			::_exit(0);
+		}
 		if (bytes.size() >= 1 && bytes[0] == request_link) {
 			for (const int descriptor : descriptors)
 				::close(descriptor);
@@ -337,8 +483,12 @@ void link_for(int socket)
 				parts.erase(parts.begin(), parts.begin() + 2);
 				send_message(socket, answer(sandbox().launch_on_host(name, parts, from_utf8(caller), true) ? 1 : 0, 0), {});
 			}
-		} else if (linked && (bytes.empty() || (bytes[0] != request_address && bytes[0] != request_notice)))
+		} else if (!bytes.empty() && (bytes[0] == request_bridge_probe || bytes[0] == request_bridge_open))
+			bridge_for(socket, bytes, descriptors);
+		else if (linked && (bytes.empty() || (bytes[0] != request_address && bytes[0] != request_notice)))
 			send_message(socket, answer(-1, EACCES), {});
+		else if (bytes.size() == 1 && bytes[0] == request_bridges && descriptors.empty())
+			start_bridges_for(socket);
 		else if (bytes.size() >= 9 && bytes[0] == request_open)
 			open_for(socket, bytes);
 		else if (bytes.size() >= 2 && bytes[0] == request_spawn)
@@ -513,6 +663,7 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		allow(ruleset, grant.host, grant.write ? all : read_rights, all);
 
 	// The broker starts before the confinement and stays outside it.
+	broker_prefix = prefix;
 	int pair[2];
 	if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
 		::close(ruleset);
@@ -537,6 +688,9 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		::setenv("__GL_SHADER_DISK_CACHE_PATH", (cache / "raven-nvidia").c_str(), 1);
 	if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || ::syscall(SYS_landlock_restrict_self, ruleset, 0)) {
 		::close(ruleset);
+		// An unconfined runtime keeps no broker: its end of the channel closing ends the broker.
+		::close(broker_socket);
+		broker_socket = -1;
 		return false;
 	}
 	::close(ruleset);
@@ -750,6 +904,92 @@ bool forwarded_notice(std::string_view application, std::string_view title, std:
 	for (const int descriptor : returned)
 		::close(descriptor);
 	return shown;
+}
+
+namespace {
+
+// The pipe names this launch reserves for bridges, set once before the program runs, and the broker that opens them.
+std::vector<std::string> reserved_bridges;
+enum class BridgeBroker { none, own, outer } bridge_broker = BridgeBroker::none;
+
+// The name as bridges are declared: lowercase ASCII, which is the only case a bridge's name can match in; empty for any other name.
+std::string bridge_name(std::u16string_view name)
+{
+	std::string folded;
+	for (const char16_t character : name) {
+		if (character > 0x7f)
+			return {};
+		folded += char(character >= 'A' && character <= 'Z' ? character + 32 : character);
+	}
+	return folded;
+}
+
+int64_t ask_bridge(char kind, std::u16string_view name, std::vector<int> &returned)
+{
+	const std::string request = kind + bridge_name(name);
+	if (bridge_broker == BridgeBroker::own)
+		return ask(request, {}, returned);
+	if (bridge_broker == BridgeBroker::outer)
+		return ask_on(outer_socket, outer_lock(), request, {}, returned);
+	errno = EACCES;
+	return -1;
+}
+
+}
+
+void start_bridges(const std::filesystem::path &prefix)
+{
+	// The list of the broker outside every confinement, as host_broker_channel picks it: the policy it read for this launch. An unconfined
+	// runtime reads only the names, and opens none.
+	std::vector<int> returned;
+	std::string names;
+	int64_t count = -1;
+	if (outer_socket >= 0)
+		count = ask_on(outer_socket, outer_lock(), std::string(1, request_bridge_probe), {}, returned, &names);
+	else if (is_confined)
+		count = ask(std::string(1, request_bridges), {}, returned, &names);
+	for (const int descriptor : returned)
+		::close(descriptor);
+	std::vector<std::string> listed;
+	for (size_t at = 0, end; count >= 0 && (end = names.find('\0', at)) != names.npos; at = end + 1)
+		listed.push_back(names.substr(at, end - at));
+	if (count >= 0 && int64_t(listed.size()) == count && std::all_of(listed.begin(), listed.end(), bridge_token)) {
+		reserved_bridges = std::move(listed);
+		bridge_broker = outer_socket >= 0 ? BridgeBroker::outer : BridgeBroker::own;
+	} else {
+		reserved_bridges = read_bridge_policy(prefix, false).reserved;
+		bridge_broker = BridgeBroker::none;
+	}
+	std::sort(reserved_bridges.begin(), reserved_bridges.end());
+}
+
+bool bridge_reserved(std::u16string_view name)
+{
+	return std::binary_search(reserved_bridges.begin(), reserved_bridges.end(), bridge_name(name));
+}
+
+int bridge_probe(std::u16string_view name)
+{
+	std::vector<int> returned;
+	const auto result = ask_bridge(request_bridge_probe, name, returned);
+	for (const int descriptor : returned)
+		::close(descriptor);
+	return result == 0 ? 0 : errno;
+}
+
+int bridge_open(std::u16string_view name)
+{
+	std::vector<int> returned;
+	const auto result = ask_bridge(request_bridge_open, name, returned);
+	const int error = errno;
+	struct stat status{};
+	if (result == 0 && returned.size() == 1 && ::fstat(returned[0], &status) == 0 && S_ISSOCK(status.st_mode) &&
+		::fcntl(returned[0], F_SETFL, O_NONBLOCK) == 0)
+		return returned[0];
+	for (const int descriptor : returned)
+		::close(descriptor);
+	errno = result == 0 ? EPROTO : error;
+	return -1;
 }
 
 }

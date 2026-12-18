@@ -52,6 +52,18 @@ bool forwarded_host(std::string_view name, const std::vector<std::string> &targe
 bool forwarded_address(std::string_view address);
 bool forwarded_notice(std::string_view application, std::string_view title, std::string_view text);
 
+// Host bridges (bridge.h). Takes the bridges of this launch, before its program runs: from the broker of a confined runtime, which reads
+// the policy for the launch then, or from the outer broker for a runtime started inside a confinement. A runtime without either only
+// reads the names the prefix reserves and opens no bridge. A runtime started later keeps the policy its launch took.
+void start_bridges(const std::filesystem::path &prefix);
+// Whether a pipe name, after "\\.\pipe\", is a bridge of this launch: such a pipe never reaches a server of the prefix.
+bool bridge_reserved(std::u16string_view name);
+// Whether a helper would take an open of the bridge now, without starting one: 0, or EACCES when this runtime has no broker that opens
+// bridges, ENOENT when no helper serves the name, EBUSY while the launch runs as many helpers as it may.
+int bridge_probe(std::u16string_view name);
+// A connection to a new helper of the bridge, a socket that does not block; -1 with errno set as for bridge_probe otherwise.
+int bridge_open(std::u16string_view name);
+
 // Whether a program image is one of the runtime's trusted programs: its control panel or its file dialog, in the runtime's own folder.
 bool trusted_image(const std::filesystem::path &image);
 

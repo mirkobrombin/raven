@@ -696,6 +696,11 @@ int main(int argc, char **argv)
 					if (started_alone && !raven::sandbox().trusted() && !std::getenv("RAVEN_PREFIX_SETUP"))
 						raven::warm_defer([root = std::filesystem::absolute(prefix.root()).lexically_normal(),
 							abstract = x11 || (!std::getenv("WAYLAND_DISPLAY") && std::getenv("DISPLAY"))] { raven::confine(root, abstract); });
+					// The host bridges of this launch are taken after the confinement, and in a start a warm host forked ahead only once its
+					// request came: a start waiting for one runs nothing of a bridge, and sees the sandbox.conf of the start it serves.
+					raven::warm_defer([root = std::filesystem::absolute(prefix.root()).lexically_normal()] {
+						raven::warm_when_ready([root] { raven::start_bridges(root); });
+					});
 					// The libraries installed for every program, in the system directory of the program's width.
 					const auto system_directory = prefix.root() / "drive_c" / "windows" / (entry->image.is_64 ? "system32" : "syswow64");
 					// The program's own manifest names the side-by-side assemblies its libraries come from; it is read from the file, as the

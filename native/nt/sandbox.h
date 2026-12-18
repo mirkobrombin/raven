@@ -33,7 +33,8 @@ public:
 	// Reads the prefix's sandbox.conf, and again whenever it changes. A line "read PATH" or "write PATH" grants a path to every program,
 	// "app-read PROGRAM<tab>PATH" and "app-write PROGRAM<tab>PATH" to one program and the programs it starts, "network off" takes the
 	// network away from every program and "app-network-off PROGRAM" from one program and the programs it starts. A line "link SCHEME" lets
-	// the Linux desktop hand the prefix SCHEME: addresses (see publish_links).
+	// the Linux desktop hand the prefix SCHEME: addresses (see publish_links). Lines "bridge" and "bridge-off" declare host bridges,
+	// which the broker reads itself (bridge.h).
 	void load(const std::filesystem::path &prefix);
 	// The program this runtime runs, by the Windows path of its executable, which the grants of one program are matched against.
 	void set_program(std::u16string program);
