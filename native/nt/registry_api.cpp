@@ -874,6 +874,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 		case 0: call.ret(0); break;
 		case 0xc0000034U: case 0xc000003aU: call.ret(2); break;
 		case 0xc0000022U: call.ret(5); break;
+		case 0xc00000aeU: call.ret(231); break;
 		case 0xc000000dU: call.ret(87); break;
 		case 0xc0000017U: call.ret(8); break;
 		case 0xc0000023U: call.ret(122); break;

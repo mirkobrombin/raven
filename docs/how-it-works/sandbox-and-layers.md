@@ -31,6 +31,21 @@ What cannot be known in advance, a grant made later through the file dialog, goe
 
 Where the kernel can, abstract Unix sockets outside the confinement are closed too. `RAVEN_TRACE_CONFINE=1` tells whether the confinement took effect.
 
+## Host bridges
+
+A host bridge is a named pipe that a Linux helper serves instead of a program of the prefix. Software outside Raven installs the helper. A line in `sandbox.conf` declares the bridge for one prefix:
+
+- `bridge ID` declares the pipe `\\.\pipe\ID`. `bridge ID<tab>PIPE` declares a pipe with a different name.
+- `bridge-off ID` keeps the pipe name for the bridge but opens nothing.
+
+IDs and pipe names are 1 to 64 characters: lowercase letters, digits, `_` and `-`, and they start with a letter or a digit. Windows programs can use any case.
+
+The manifest `/usr/share/raven/bridges/ID.conf` names the helper, in `key = value` lines: `helper = /absolute/path`, and `pipe = NAME` when the pipe name is not the ID. Root must own the manifest, the helper and each folder above them, and only root can write to them. Raven does not follow symbolic links there.
+
+A declared pipe always belongs to the bridge. No program of the prefix can serve it (`CreateNamedPipe` fails with error 5), and Raven never connects it to a server of the prefix. Each open starts a new helper through the broker, with one end of a new socket as descriptor 3. When no helper can take the open, the open fails: error 2 when the manifest or the helper is missing or not valid, 5 without the confinement or a broker, and 231 when the launch already runs 32 helpers. `WaitNamedPipe` asks the broker and starts no helper. A bridge is a byte stream, so `CallNamedPipe` fails with error 87, as on Windows for a byte-type pipe. A bridge handle stays in the process that opened it. Other processes open the bridge themselves.
+
+The broker reads `sandbox.conf` and the manifests once, when a program starts from the host. The processes that this program starts use the same bridges until they end. A change to `sandbox.conf` applies at the next start from the host.
+
 ## What each program owns
 
 Programs in one prefix see one another, as on a Windows machine: an add-in finds the program it extends, a launcher finds the games it installed. What keeps them apart is ownership.
@@ -55,6 +70,7 @@ Some things are everyone's and never go to a layer: your documents, the temporar
 | --- | --- |
 | `native/nt/sandbox.cpp`, `sandbox.h` | Grants, `sandbox.conf`, trusted programs |
 | `native/nt/confine.cpp`, `confine.h` | The Landlock confinement and the broker |
+| `native/nt/bridge.cpp`, `bridge.h` | Host bridges: declarations, manifests, helpers |
 | `native/nt/apps.cpp`, `apps.h` | Program identity, ownership, layers |
 | `native/nt/snapshot.cpp` | Snapshots before installations |
 | `native/nt/paths.h`, `paths.cpp` | Drives, `Z:`, and how a Windows path becomes a Linux one |

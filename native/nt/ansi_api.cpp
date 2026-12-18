@@ -105,6 +105,7 @@ const Adapter adapters[] = {
 	{"CreateProcessA", {0, 1, 7}},
 	{"CreateNamedPipeA", {0}},
 	{"WaitNamedPipeA", {0}},
+	{"CallNamedPipeA", {0}},
 	{"CreateSemaphoreA", {3}},
 	{"CreateFileMappingA", {5}},
 	{"OpenFileMappingA", {2}},

@@ -2,6 +2,7 @@
 #include "access_token.h"
 #include "child_process.h"
 #include "composition_visual.h"
+#include "confine.h"
 #include "event.h"
 #include "mutex.h"
 
@@ -119,7 +120,9 @@ std::shared_ptr<KernelObject> object_from_record(const InheritedHandle &item)
 		return std::make_shared<FileObject>(item.descriptor, item.access, item.bits & 1, std::filesystem::path(item.path), item.text, item.flags & ~0x04000000U);
 	}
 	if (item.kind == "pipe" && (item.bits & 8)) {
-		// A server end that waits for its client: the listening socket came instead of a connection.
+		// A server end that waits for its client: the listening socket came instead of a connection. None serves a bridge's pipe here.
+		if (bridge_reserved(item.text))
+			return nullptr;
 		auto pipe = std::make_shared<PipeObject>(-1, item.access, item.flags);
 		pipe->listener = adopt_pipe_listener(item.descriptor, item.path, int(item.size >> 32), uint32_t(item.size));
 		pipe->server = true;

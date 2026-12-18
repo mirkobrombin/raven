@@ -1,6 +1,7 @@
 #include "pipe.h"
 
 #include "child_process.h"
+#include "confine.h"
 #include "host_names.h"
 #include "local_socket.h"
 #include "kernel_context.h"
@@ -27,7 +28,8 @@ namespace {
 
 constexpr uint32_t error_access_denied = 5, error_invalid_parameter = 87, error_file_not_found = 2, error_broken_pipe = 109, error_no_data = 232,
 	error_more_data = 234, error_pipe_busy = 231, error_pipe_connected = 535, error_pipe_listening = 536, error_not_connected = 233, error_io_pending = 997,
-	error_aborted = 995, error_io_incomplete = 996, error_not_found = 1168, error_invalid_function = 1, error_not_enough_memory = 8;
+	error_aborted = 995, error_io_incomplete = 996, error_not_found = 1168, error_invalid_function = 1, error_not_enough_memory = 8,
+	error_sem_timeout = 121;
 constexpr uint32_t status_pending = 0x103;
 constexpr uint32_t file_flag_first_pipe_instance = 0x00080000U, pipe_type_message = 4;
 constexpr uint64_t invalid_handle = UINT64_MAX;
@@ -304,6 +306,25 @@ int connect_to(const std::u16string &name, int &type, uint32_t &error)
 	return -1;
 }
 
+// The Windows error for a bridge that took no open (see bridge_probe).
+uint32_t bridge_error(int cause)
+{
+	return cause == EACCES ? error_access_denied : cause == EBUSY ? error_pipe_busy : error_file_not_found;
+}
+
+// A connection to a pipe: to a bridge's helper for a name the launch reserves, which never falls back to a server of the prefix, or else
+// to the prefix's server.
+int connect_any(const std::u16string &name, int &type, uint32_t &error)
+{
+	if (!bridge_reserved(name))
+		return connect_to(name, type, error);
+	type = SOCK_STREAM;
+	const int descriptor = bridge_open(name);
+	if (descriptor < 0)
+		error = bridge_error(errno);
+	return descriptor;
+}
+
 // Whether any process of the prefix serves the pipe.
 bool pipe_exists(KernelContext &context, const std::u16string &name)
 {
@@ -390,7 +411,7 @@ bool ensure_pipe_connected(PipeObject &pipe)
 	return true;
 }
 
-bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags)
+bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags, uint64_t security)
 {
 	const auto name = pipe_name_of(path);
 	if (!name)
@@ -398,13 +419,14 @@ bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view
 	call.ret(invalid_handle);
 	int type = SOCK_STREAM;
 	uint32_t error = 0;
-	const int descriptor = connect_to(*name, type, error);
+	const int descriptor = connect_any(*name, type, error);
 	if (descriptor < 0) {
 		call.set_last_error(error);
 		return true;
 	}
 	auto pipe = make_client(descriptor, access, flags, type, *name);
-	pipe->inherit = inheritable_handle(call, optional_argument(call, 3));
+	pipe->bridge = bridge_reserved(*name);
+	pipe->inherit = inheritable_handle(call, security);
 	const auto made = context.objects.add_object(pipe);
 	if (made.status) {
 		call.set_last_error(error_not_enough_memory);
@@ -528,6 +550,11 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(error_invalid_parameter);
 			return;
 		}
+		// A bridge's pipe has no server in the prefix.
+		if (bridge_reserved(*name)) {
+			call.set_last_error(error_access_denied);
+			return;
+		}
 		const bool message = type & pipe_type_message;
 		const auto address = pipe_address(*name);
 		std::shared_ptr<PipeListener> listener;
@@ -644,6 +671,26 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		const auto name = pipe_name_of(call.wide(call[0], 260));
 		if (!name) {
 			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (bridge_reserved(*name)) {
+			// The broker answers without starting a helper; a bridge whose helpers are all taken is asked again until the time is up.
+			// NMPWAIT_USE_DEFAULT_WAIT waits the 50 ms of a pipe whose server set no time.
+			const uint32_t milliseconds = call.u32(1);
+			const auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds ? milliseconds : 50);
+			for (int state; (state = bridge_probe(*name));) {
+				if (state != EBUSY) {
+					call.fail(bridge_error(state));
+					return;
+				}
+				if (milliseconds != UINT32_MAX && std::chrono::steady_clock::now() >= wake) {
+					call.fail(error_sem_timeout);
+					return;
+				}
+				HostWait waiting;
+				context.threads.block([] { return false; }, std::min(wake, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)));
+			}
+			call.ret(1);
 			return;
 		}
 		if (!pipe_exists(context, *name)) {
@@ -785,6 +832,12 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		const auto name = pipe_name_of(call.wide(call[0], 260));
 		if (!name) {
 			call.fail(error_invalid_parameter);
+			return;
+		}
+		// A bridge is a byte stream, which CallNamedPipe refuses as Windows does a byte-type pipe; no helper starts for it.
+		if (bridge_reserved(*name)) {
+			const int state = bridge_probe(*name);
+			call.fail(state ? bridge_error(state) : error_invalid_parameter);
 			return;
 		}
 		int type = SOCK_STREAM;
