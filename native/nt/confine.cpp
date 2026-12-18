@@ -299,7 +299,7 @@ void link_for(int socket)
 	if (server == 0) {
 		::close(pair[0]);
 		::close(socket);
-		::prctl(PR_SET_PDEATHSIG, SIGKILL);
+		// Outlives the parent launcher/broker so surviving children keep their outer broker until their own socket closes.
 		serve(pair[1], true);
 	}
 	::close(pair[1]);
@@ -322,9 +322,12 @@ void link_for(int socket)
 		std::vector<int> descriptors;
 		if (!receive_message(socket, bytes, descriptors))
 			::_exit(0);
-		if (bytes.size() >= 1 && bytes[0] == request_link)
+		if (bytes.size() >= 1 && bytes[0] == request_link) {
+			for (const int descriptor : descriptors)
+				::close(descriptor);
+			descriptors.clear();
 			link_for(socket);
-		else if (linked && bytes.size() >= 2 && bytes[0] == request_host_for) {
+		} else if (linked && bytes.size() >= 2 && bytes[0] == request_host_for) {
 			// The program's name, the program that asked for it, then each target.
 			auto parts = request_parts(bytes);
 			if (parts.size() < 2)

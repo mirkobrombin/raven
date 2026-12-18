@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <linux/landlock.h>
+#include <poll.h>
 #include <cstddef>
 #include <cstring>
 #include <sys/socket.h>
@@ -82,8 +83,63 @@ static int inner_runtime(const std::filesystem::path &root, const char *channel)
 	return 0;
 }
 
+// A child runtime that outlives the confined launcher that started it: waits until the launcher has exited, then still uses its
+// linked broker for host requests and nested links.
+static int surviving_inner(const std::filesystem::path &root, int channel, int sync_read, int result_write)
+{
+	char go = 0;
+	check(::read(sync_read, &go, 1) == 1 && go == 'g', "the surviving child did not receive the start signal");
+	::close(sync_read);
+	raven::adopt_host_broker(channel);
+	raven::sandbox().set_program(u"C:\\Program Files\\Raven\\Host\\Viewer.exe");
+	raven::sandbox().set_parent(u"C:\\Tools\\Editor.exe");
+	raven::sandbox().load(root / "prefix");
+	check(raven::confine(root / "prefix"), "the surviving child is not confined");
+	check(raven::sandbox().open_on_host("Viewer", {}), "the surviving child cannot open with a Linux program after launcher exit");
+	check(!raven::sandbox().open_on_host("Viewer", {(root / "home/.ssh/id").string()}),
+		"the surviving child hands a Linux program a file neither program reaches");
+	const int nested = raven::host_broker_channel();
+	check(nested >= 0, "the surviving child cannot obtain a nested broker channel");
+	::close(nested);
+	const char ok = '0';
+	check(::write(result_write, &ok, 1) == 1, "the surviving child could not report its result");
+	::close(result_write);
+	return 0;
+}
+
+static int surviving_launcher(const std::filesystem::path &root, int sync_read, int result_write)
+{
+	raven::sandbox().set_program(u"C:\\Tools\\Editor.exe");
+	raven::sandbox().load(root / "prefix");
+	check(raven::confine(root / "prefix"), "the launcher is not confined");
+	const int channel = raven::host_broker_channel();
+	check(channel >= 0, "the launcher could not obtain a linked broker channel");
+	char self[4096];
+	const auto length = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+	check(length > 0, "the launcher cannot name itself");
+	self[length] = '\0';
+	const pid_t child = ::fork();
+	if (child == 0) {
+		::fcntl(channel, F_SETFD, 0);
+		::fcntl(sync_read, F_SETFD, 0);
+		::fcntl(result_write, F_SETFD, 0);
+		const std::string tree = root.string(), handed = std::to_string(channel),
+			sync = std::to_string(sync_read), result = std::to_string(result_write);
+		::execl(self, self, "--surviving-inner", tree.c_str(), handed.c_str(), sync.c_str(), result.c_str(), nullptr);
+		std::_Exit(127);
+	}
+	::close(channel);
+	::close(sync_read);
+	::close(result_write);
+	return child > 0 ? 0 : 1;
+}
+
 int main(int count, char **arguments)
 {
+	if (count >= 6 && std::string_view(arguments[1]) == "--surviving-inner")
+		return surviving_inner(arguments[2], std::atoi(arguments[3]), std::atoi(arguments[4]), std::atoi(arguments[5]));
+	if (count >= 5 && std::string_view(arguments[1]) == "--launcher")
+		return surviving_launcher(arguments[2], std::atoi(arguments[3]), std::atoi(arguments[4]));
 	if (count >= 3 && std::string_view(arguments[1]) == "--inner")
 		return inner_runtime(arguments[2], count >= 4 ? arguments[3] : nullptr);
 	if (::syscall(SYS_landlock_create_ruleset, nullptr, 0, LANDLOCK_CREATE_RULESET_VERSION) < 1) {
@@ -112,6 +168,54 @@ int main(int count, char **arguments)
 	std::filesystem::permissions(root / "host/bin/gio", std::filesystem::perms::owner_all);
 	::setenv("XDG_DATA_HOME", (root / "host").c_str(), 1);
 	::setenv("PATH", ((root / "host/bin").string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin")).c_str(), 1);
+
+	char self[4096];
+	const auto length = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+	check(length > 0, "the test cannot name itself");
+	self[length] = '\0';
+
+	// A child runtime started inside confinement must keep its linked broker after the parent launcher exits.
+	{
+		std::ofstream(root / "prefix/sandbox.conf") << "host-app Viewer\tviewer\n";
+		std::filesystem::remove(root / "launched");
+		int sync_pipe[2], result_pipe[2];
+		check(::pipe2(sync_pipe, O_CLOEXEC) == 0 && ::pipe2(result_pipe, O_CLOEXEC) == 0, "cannot create surviving-child test pipes");
+		const pid_t launcher = ::fork();
+		if (launcher == 0) {
+			::close(sync_pipe[1]);
+			::close(result_pipe[0]);
+			::fcntl(sync_pipe[0], F_SETFD, 0);
+			::fcntl(result_pipe[1], F_SETFD, 0);
+			::setenv("XDG_CACHE_HOME", (root / "launcher-cache").c_str(), 1);
+			const std::string tree = root.string(), sync = std::to_string(sync_pipe[0]), result = std::to_string(result_pipe[1]);
+			::execl(self, self, "--launcher", tree.c_str(), sync.c_str(), result.c_str(), nullptr);
+			std::_Exit(127);
+		}
+		::close(sync_pipe[0]);
+		::close(result_pipe[1]);
+		int launcher_status = 0;
+		::waitpid(launcher, &launcher_status, 0);
+		check(WIFEXITED(launcher_status) && !WEXITSTATUS(launcher_status), "the surviving-child launcher failed");
+		// Give the kernel a moment to deliver PDEATHSIG if the linked broker still dies with the launcher.
+		::usleep(50000);
+		const char go = 'g';
+		check(::write(sync_pipe[1], &go, 1) == 1, "cannot signal surviving child");
+		::close(sync_pipe[1]);
+		char result = 0;
+		const auto got = ::read(result_pipe[0], &result, 1);
+		check(got == 1 && result == '0', "the surviving child lost its linked broker after launcher exit");
+		// Every broker in the chain inherited result_write by fork, so EOF proves the child and its linked broker both exited.
+		pollfd closed{result_pipe[0], POLLIN, 0};
+		char eof = 0;
+		check(::poll(&closed, 1, 2000) == 1 && ::read(result_pipe[0], &eof, 1) == 0,
+			"the linked broker did not exit after its surviving child exited");
+		::close(result_pipe[0]);
+		for (int waited = 0; waited < 100 && !std::filesystem::exists(root / "launched"); ++waited)
+			::usleep(10000);
+		check(std::filesystem::exists(root / "launched"), "the surviving child's host launch left no output");
+		std::filesystem::remove(root / "prefix/sandbox.conf");
+		std::filesystem::remove(root / "launched");
+	}
 
 	// A host service on an abstract name, and one on a socket file in a folder the confinement leaves open.
 	sockaddr_un abstract_address{}, file_address{};
@@ -223,10 +327,6 @@ int main(int count, char **arguments)
 		check(!reaches(abstract_address, abstract_length), "the confined runtime reaches an abstract socket outside");
 
 	// The broker starts only the runtime's trusted programs.
-	char self[4096];
-	const auto length = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
-	check(length > 0, "the test cannot name itself");
-	self[length] = '\0';
 	const auto started = raven::brokered_spawn({std::string(self, size_t(length)), "/bin/sh"}, {});
 	check(started.first < 0, "the broker starts a program that is not the runtime's trusted one");
 	// A runtime started inside the confinement opens a document with a Linux program of the prefix: its own broker is inside the
