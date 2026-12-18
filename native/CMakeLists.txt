@@ -644,12 +644,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_executable(providers_test nt/providers_test.cpp)
     target_link_libraries(providers_test PRIVATE raven_cpu)
     add_dependencies(providers_test raven-bootstrap)
+    # The contract's served thread calls the stub the bridge lays out for vkCmdDrawIndexed in vulkan-1.dll, so the runs with the agent keep
+    # the bridge; without the agent (RAVEN_PTRACE) Vulkan never runs in the program's process.
     add_test(NAME native_provider_contract COMMAND providers_test $<TARGET_FILE:raven-bootstrap>)
-    set_tests_properties(native_provider_contract PROPERTIES TIMEOUT 15)
+    set_tests_properties(native_provider_contract PROPERTIES TIMEOUT 15 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
     add_test(NAME native_provider_contract_threaded COMMAND providers_test $<TARGET_FILE:raven-bootstrap>)
     add_test(NAME native_provider_contract_ptrace COMMAND providers_test $<TARGET_FILE:raven-bootstrap>)
     set_tests_properties(native_provider_contract_ptrace PROPERTIES TIMEOUT 30 ENVIRONMENT "RAVEN_PTRACE=1;RAVEN_PARALLEL=1")
-    set_tests_properties(native_provider_contract_threaded PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_PARALLEL=1)
+    set_tests_properties(native_provider_contract_threaded PROPERTIES TIMEOUT 30 ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_VULKAN_INPROCESS=0")
     add_test(NAME native_parallel_served_contract COMMAND providers_test $<TARGET_FILE:raven-bootstrap> --parallel-served)
     set_tests_properties(native_parallel_served_contract PROPERTIES TIMEOUT 15 ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_COROUTINE_HOST=1")
     add_executable(shapes_test desktop/shapes_test.cpp)
@@ -4539,10 +4541,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(vulkan_fresh_map64_fixture ALL DEPENDS ${VULKAN_FIXTURES}/fresh-map64.exe)
                     add_dependencies(vulkan_fresh_map64_fixture vulkan_import64)
                     # Lavapipe carves its allocations from one file, so a new allocation can hold bytes a freed one held. Its mappings
-                    # can be shared with the guest: RAVEN_VULKAN_SHADOW takes the shadow path NVIDIA's mappings need.
+                    # can be shared with the guest: RAVEN_VULKAN_SHADOW takes the shadow path NVIDIA's mappings need. The shadow is the
+                    # bridge's, so this keeps the bridge; in the program's process the driver's own mapping shows what it holds.
                     add_test(NAME native_vulkan_fresh_map_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/fresh-map64.exe)
                     set_tests_properties(native_vulkan_fresh_map_x64 PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
-                        FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-" ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_VULKAN_SHADOW=1")
+                        FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                        ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;RAVEN_VULKAN_SHADOW=1;RAVEN_VULKAN_INPROCESS=0")
                 endif()
                 # Lavapipe's host-visible memory is all coherent: the runtime treats it as not, so the flushes and invalidations it sends
                 # for such memory reach the validation layer.
@@ -4699,11 +4703,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_vulkan_pipeline_turn_x64 PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                         ENVIRONMENT "VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_x64")
-                    # The serial host ends a thread without unwinding it: its wait on a host thread must not hold the process's end.
+                    # The serial host ends a thread without unwinding it: its wait on a host thread must not hold the process's end. That
+                    # wait is the bridge's, so this keeps the bridge.
                     add_test(NAME native_vulkan_pipeline_turn_serial_x64 COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/pipeline-turn64.exe -- ended)
                     set_tests_properties(native_vulkan_pipeline_turn_serial_x64 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
-                        ENVIRONMENT "RAVEN_SERIAL=1;VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_serial_x64")
+                        ENVIRONMENT "RAVEN_SERIAL=1;VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD};LP_NUM_THREADS=2;MESA_SHADER_CACHE_DISABLE=true;RAVEN_VULKAN_INPROCESS=0;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_vulkan_pipeline_turn_serial_x64")
                 endif()
                 # Give the serial thread its own mapping so a worker that reads the freed stack faults. Code 45 means no present waits.
                 add_test(NAME native_vulkan_ended_present_wait_serial_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000
@@ -4886,9 +4891,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_executable(environment_test nt/environment_test.cpp)
         target_link_libraries(environment_test PRIVATE raven_cpu)
         add_dependencies(environment_test environment_pe_fixtures raven-bootstrap)
+        # It runs one module graph twice. Vulkan in the program's process writes its entries over the stubs of that graph's vulkan-1.dll,
+        # which the runtime, starting one process each time, never runs again, so the test keeps the bridge.
         add_test(NAME native_environment_contract COMMAND environment_test $<TARGET_FILE:raven-bootstrap>
             ${CALLBACK_FIXTURES}/environment.exe ${CALLBACK_FIXTURES}/kernel32.dll)
-        set_tests_properties(native_environment_contract PROPERTIES TIMEOUT 15)
+        set_tests_properties(native_environment_contract PROPERTIES TIMEOUT 15 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
         add_test(NAME native_process_cli COMMAND raven --run-process --execution=native ${CALLBACK_FIXTURES}/environment.exe)
         set_tests_properties(native_process_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
 
@@ -5591,8 +5598,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_executable(startup_test nt/startup_test.cpp)
         target_link_libraries(startup_test PRIVATE raven_cpu)
         add_dependencies(startup_test startup_info_fixture raven-bootstrap)
+        # One module graph runs twice, so the test keeps the Vulkan bridge, as native_environment_contract does.
         add_test(NAME native_startup_information COMMAND startup_test $<TARGET_FILE:raven-bootstrap> ${CMAKE_CURRENT_BINARY_DIR}/startup-info.exe)
-        set_tests_properties(native_startup_information PROPERTIES TIMEOUT 30)
+        set_tests_properties(native_startup_information PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/file-client.exe
             COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
                 -Wl,--entry,raven_entry,--no-insert-timestamp
@@ -9696,8 +9704,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_executable(process_parameters_test nt/process_parameters_test.cpp)
         target_link_libraries(process_parameters_test PRIVATE raven_cpu)
         add_dependencies(process_parameters_test parameter_pe_fixtures raven-bootstrap)
+        # One module graph runs three times, so the test keeps the Vulkan bridge, as native_environment_contract does.
         add_test(NAME native_process_parameters COMMAND process_parameters_test $<TARGET_FILE:raven-bootstrap> ${PARAMETER_FIXTURES})
-        set_tests_properties(native_process_parameters PROPERTIES TIMEOUT 30)
+        set_tests_properties(native_process_parameters PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
         find_program(RAVEN_LLD_LINK NAMES lld-link lld-link-21)
         if(RAVEN_LLD_LINK)
             execute_process(COMMAND ${RAVEN_MINGW64} -print-file-name=libkernel32.a
