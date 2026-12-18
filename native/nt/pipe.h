@@ -89,8 +89,8 @@ bool ensure_pipe_connected(PipeObject &pipe);
 void register_pipe_api(ApiRegistry &registry, KernelContext &context);
 // The Windows form of a pipe path, "\\.\pipe\name": the name without the prefix, or nothing for any other path.
 std::optional<std::u16string> pipe_name_of(std::u16string_view path);
-// CreateFile on a pipe path; false when the path names no pipe.
-bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags);
+// CreateFile on a pipe path, with the SECURITY_ATTRIBUTES pointer the call passed; false when the path names no pipe.
+bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags, uint64_t security);
 // ReadFile and WriteFile on a pipe handle; false when the handle is no pipe.
 bool transfer_pipe(KernelContext &context, ApiCall &call, bool reading);
 // NtReadFile and NtWriteFile on a pipe handle, with their event and IO_STATUS_BLOCK; false when the handle is no pipe.
