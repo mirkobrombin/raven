@@ -586,9 +586,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     # The guest with the host's C library, where Linux libraries such as the Vulkan loader live beside the Windows code.
     add_executable(raven-bootstrap-linux cpu/bootstrap_linux.c cpu/bootstrap_gate.S)
     target_include_directories(raven-bootstrap-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -fno-stack-protector -mfsgsbase)
+    # Position-independent, so the kernel places it, and the C library's heap after it, two thirds of the way up the address space, far
+    # from the addresses Windows programs ask for. Not every compiler builds one by default: Fedora's GCC links it at 0x400000, the base
+    # the C# compilers give 64-bit programs, and the heap follows it.
+    target_compile_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -fno-stack-protector -mfsgsbase -fPIE)
     # Bound at load: Windows code, with FS at 0, calls in, and the dynamic linker's lazy resolution reads the thread block.
-    target_link_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -pthread -Wl,-z,now)
+    target_link_options(raven-bootstrap-linux PRIVATE -fno-sanitize=all -pthread -pie -Wl,-z,now)
     target_link_libraries(raven-bootstrap-linux PRIVATE ${CMAKE_DL_LIBS})
     # The Vulkan commands that run in the guest's own process, for a guest born with the host's C library.
     if(Vulkan_FOUND AND RAVEN_VULKAN_CORE_HEADER AND Python3_Interpreter_FOUND)
@@ -5041,6 +5044,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             PASS_REGULAR_EXPRESSION "Native entry returned 0 "
             FAIL_REGULAR_EXPRESSION "profile: [^\n]*(LocateXStateFeature|RtlGrowFunctionTable|Local[A-Z]|Global[A-Z])"
             ENVIRONMENT "RAVEN_PROFILE=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/guest-rtl-calls-prefix")
+        # A 64-bit program based at 0x400000, as .NET programs are, loads at its base in a process born with the host's C library, which
+        # every 64-bit program is when Vulkan runs in its process (low_base_client.c).
+        raven_kernel_fixture(low-base low_base_client.c 0x400000 "-lkernel32")
+        add_test(NAME native_low_base_x64 COMMAND raven --run-process --execution=native --timeout-ms=30000 ${CMAKE_CURRENT_BINARY_DIR}/low-base.exe)
+        set_tests_properties(native_low_base_x64 PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/low-base-prefix")
         # The tests of waits run in a third mode, table, on the host's own table of objects even where /dev/ntsync opens, so both ways of
         # keeping kernel objects are tested on a machine that has the kernel's.
         # Waking the threads that wait on an address goes beside the turn in parallel mode, and no wake is lost (address_beside_client.c).
