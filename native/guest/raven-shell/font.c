@@ -145,3 +145,86 @@ static void each_font(Listing *listing, const WCHAR *family, FONTENUMPROCW proc)
 	lstrcpynW(filter.lfFaceName, family, LF_FACESIZE);
 	EnumFontFamiliesExW(listing->dialog->dc, &filter, proc, (LPARAM)listing, 0);
 }
+
+/* Chooses the entry with this data; the first one when there is none and one has to be chosen. */
+static void choose_data(HWND window, int id, LPARAM data, BOOL any)
+{
+	for (int at = (int)ask(window, id, CB_GETCOUNT, 0, 0) - 1; at >= 0; --at)
+		if (ask(window, id, CB_GETITEMDATA, (WPARAM)at, 0) == data) {
+			ask(window, id, CB_SETCURSEL, (WPARAM)at, 0);
+			return;
+		}
+	if (any)
+		ask(window, id, CB_SETCURSEL, 0, 0);
+}
+
+/* The sample is written in the font as it stands. */
+static void show_sample(HWND window, FontDialog *dialog)
+{
+	LOGFONTW font = dialog->font;
+	const HFONT before = dialog->sample;
+	font.lfHeight = -MulDiv(dialog->tenths, dialog->dpi, 720);
+	dialog->sample = CreateFontIndirectW(&font);
+	ask(window, stc5, WM_SETFONT, (WPARAM)dialog->sample, TRUE);
+	if (before)
+		DeleteObject(before);
+}
+
+/* The styles, sizes and scripts of the chosen family, keeping the ones that were chosen when it has them. */
+static void show_family(HWND window, FontDialog *dialog)
+{
+	Listing listing = {window, dialog};
+	static const WCHAR *const names[4] = {L"Regular", L"Bold", L"Italic", L"Bold Italic"};
+	const BOOL bold = dialog->font.lfWeight >= FW_SEMIBOLD, italic = dialog->font.lfItalic != 0;
+	WCHAR text[16];
+	dialog->filling = TRUE;
+	for (int id = cmb2; id <= cmb5; ++id)
+		if (id != cmb4)
+			ask(window, id, CB_RESETCONTENT, 0, 0);
+	each_font(&listing, dialog->font.lfFaceName, each_style);
+	for (int index = 0; index < 4; ++index)
+		if (listing.scalable && !listing.met[index] && !(dialog->request->Flags & CF_NOSIMULATIONS))
+			add_entry(window, cmb2, names[index], STYLE(index & 1 ? FW_BOLD : FW_NORMAL, index >> 1, 1));
+	if (listing.scalable) {
+		for (int index = 0; index < (int)sizeof point_sizes; ++index) {
+			const int size = point_sizes[index];
+			if (dialog->request->Flags & CF_LIMITSIZE && (size < dialog->request->nSizeMin || size > dialog->request->nSizeMax))
+				continue;
+			size_text(size * 10, text);
+			add_entry(window, cmb3, text, size * 10);
+		}
+	} else {
+		each_font(&listing, dialog->font.lfFaceName, each_size);
+	}
+	each_font(&listing, dialog->font.lfFaceName, each_script);
+	choose_data(window, cmb2, STYLE(dialog->font.lfWeight, italic, 0), FALSE);
+	for (int simulated = 0; simulated < 2 && ask(window, cmb2, CB_GETCURSEL, 0, 0) == CB_ERR; ++simulated)
+		choose_data(window, cmb2, STYLE(bold ? FW_BOLD : FW_NORMAL, italic, simulated), simulated);
+	choose_data(window, cmb5, dialog->font.lfCharSet, TRUE);
+	size_text(dialog->tenths, text);
+	choose_data(window, cmb3, dialog->tenths, FALSE);
+	SetDlgItemTextW(window, cmb3, text);
+	dialog->filling = FALSE;
+}
+
+/* What the controls say becomes the font. */
+static void read_controls(HWND window, FontDialog *dialog)
+{
+	WCHAR text[16];
+	const LPARAM style = chosen(window, cmb2, STYLE(FW_NORMAL, 0, 0));
+	const LRESULT at = ask(window, cmb2, CB_GETCURSEL, 0, 0), size = ask(window, cmb3, CB_GETCURSEL, 0, 0);
+	dialog->font.lfWeight = LOWORD(style);
+	dialog->font.lfItalic = (style >> 16 & 1) != 0;
+	dialog->style[0] = 0;
+	if (at != CB_ERR && ask(window, cmb2, CB_GETLBTEXTLEN, (WPARAM)at, 0) < LF_FACESIZE)
+		ask(window, cmb2, CB_GETLBTEXT, (WPARAM)at, (LPARAM)dialog->style);
+	/* A size picked in the list is told before the field shows it. */
+	GetDlgItemTextW(window, cmb3, text, ARRAYSIZE(text));
+	dialog->tenths = dialog->filling && size != CB_ERR ? (int)chosen(window, cmb3, 0) : size_value(text);
+	dialog->font.lfCharSet = (BYTE)chosen(window, cmb5, dialog->font.lfCharSet);
+	if (dialog->request->Flags & CF_EFFECTS) {
+		dialog->font.lfStrikeOut = IsDlgButtonChecked(window, chx1) == BST_CHECKED;
+		dialog->font.lfUnderline = IsDlgButtonChecked(window, chx2) == BST_CHECKED;
+		dialog->color = (COLORREF)chosen(window, cmb4, dialog->color);
+	}
+}
