@@ -449,3 +449,96 @@ NTSTATUS NTAPI HidP_GetUsagesEx(HIDP_REPORT_TYPE kind, USHORT collection, PUSAGE
 {
 	return pressed(kind, 0, collection, NULL, list, length, preparsed, report, size);
 }
+
+ULONG NTAPI HidP_MaxUsageListLength(HIDP_REPORT_TYPE kind, USAGE page, PHIDP_PREPARSED_DATA preparsed)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const struct control *control;
+	ULONG count, most = 0;
+	if (check(data, kind, NULL, 0) != HIDP_STATUS_SUCCESS)
+		return 0;
+	for (control = controls_of(data, kind, &count); count--; ++control)
+		if (control->flags & is_button && matches(control, page, 0, 0))
+			most += control->count;
+	return most;
+}
+
+/* Presses a button or lets it go. */
+static NTSTATUS change_usage(const struct preparsed *data, HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, char *report, BOOL set)
+{
+	const struct control *control;
+	NTSTATUS status = HIDP_STATUS_USAGE_NOT_FOUND;
+	ULONG count;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		const ULONG start = first_bit(control);
+		if (!(control->flags & is_button) || !matches(control, page, collection, usage))
+			continue;
+		if (control->report != (UCHAR)report[0]) {
+			status = HIDP_STATUS_INCOMPATIBLE_REPORT_ID;
+			continue;
+		}
+		if (!(control->flags & is_array)) {
+			put_bits(report, start + (usage - control->usage_low) * control->size, control->size, set);
+			return HIDP_STATUS_SUCCESS;
+		}
+		/* An array takes the button in a free place, and has it in one of them to let go. */
+		for (ULONG place = 0; place < control->count; ++place) {
+			const USAGE held = array_usage(control, report, place);
+			if (held == usage && set)
+				return HIDP_STATUS_SUCCESS;
+			if (held == (set ? 0 : usage)) {
+				put_bits(report, start + place * control->size, control->size, set ? (ULONG)(usage - control->usage_low + control->range[0]) : 0);
+				return HIDP_STATUS_SUCCESS;
+			}
+		}
+		return set ? HIDP_STATUS_BUFFER_TOO_SMALL : HIDP_STATUS_BUTTON_NOT_PRESSED;
+	}
+	return status;
+}
+
+static NTSTATUS change_usages(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, const USAGE *list, ULONG *length, PHIDP_PREPARSED_DATA preparsed, char *report, ULONG size, BOOL set)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, size);
+	for (ULONG index = 0; status == HIDP_STATUS_SUCCESS && index < *length; ++index) {
+		status = change_usage(data, kind, page, collection, list[index], report, set);
+		/* How many were done before the one that could not be. */
+		if (status != HIDP_STATUS_SUCCESS)
+			*length = index;
+	}
+	return status;
+}
+
+NTSTATUS NTAPI HidP_SetUsages(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, PUSAGE list, PULONG length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	return change_usages(kind, page, collection, list, length, preparsed, report, size, TRUE);
+}
+
+NTSTATUS NTAPI HidP_UnsetUsages(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, PUSAGE list, PULONG length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	return change_usages(kind, page, collection, list, length, preparsed, report, size, FALSE);
+}
+
+static BOOL holds(const USAGE *list, ULONG length, USAGE usage)
+{
+	for (ULONG index = 0; index < length && list[index]; ++index)
+		if (list[index] == usage)
+			return TRUE;
+	return FALSE;
+}
+
+NTSTATUS NTAPI HidP_UsageListDifference(PUSAGE before, PUSAGE now, PUSAGE released, PUSAGE made, ULONG length)
+{
+	ULONG gone = 0, come = 0;
+	for (ULONG index = 0; index < length && before[index]; ++index)
+		if (!holds(now, length, before[index]))
+			released[gone++] = before[index];
+	for (ULONG index = 0; index < length && now[index]; ++index)
+		if (!holds(before, length, now[index]))
+			made[come++] = now[index];
+	while (gone < length)
+		released[gone++] = 0;
+	while (come < length)
+		made[come++] = 0;
+	return HIDP_STATUS_SUCCESS;
+}
