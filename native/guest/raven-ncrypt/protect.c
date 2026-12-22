@@ -185,3 +185,64 @@ SECURITY_STATUS WINAPI NCryptStreamClose(void *handle)
 	give_back(stream);
 	return ERROR_SUCCESS;
 }
+
+/* The secret is worked on as a whole when its last part has come. */
+SECURITY_STATUS WINAPI NCryptStreamUpdate(void *handle, const BYTE *data, SIZE_T size, BOOL last)
+{
+	struct stream *stream = handle;
+	BYTE *whole, *result = NULL;
+	ULONG result_size;
+	SECURITY_STATUS status;
+	if (!stream || stream->magic != STREAM_MAGIC)
+		return NTE_INVALID_HANDLE;
+	if (size > 0x7fffffff - stream->size)
+		return NTE_INVALID_PARAMETER;
+	whole = take(stream->size + size + 1);
+	if (!whole)
+		return NTE_NO_MEMORY;
+	if (stream->data) {
+		memcpy(whole, stream->data, stream->size);
+		SecureZeroMemory(stream->data, stream->size);
+		give_back(stream->data);
+	}
+	if (size)
+		memcpy(whole + stream->size, data, size);
+	stream->data = whole;
+	stream->size += size;
+	if (!last)
+		return ERROR_SUCCESS;
+	if (stream->opens)
+		status = NCryptUnprotectSecret(NULL, 0, stream->data, (ULONG)stream->size, NULL, NULL, &result, &result_size);
+	else
+		status = NCryptProtectSecret(stream->descriptor, 0, stream->data, (ULONG)stream->size, NULL, NULL, &result, &result_size);
+	if (status == ERROR_SUCCESS)
+		status = stream->target.output(stream->target.context, result, result_size, TRUE);
+	LocalFree(result);
+	return status;
+}
+
+/* No names stand for rules on this machine, and nothing here can vouch for a key as a security chip does. */
+SECURITY_STATUS WINAPI NCryptQueryProtectionDescriptorName(LPCWSTR name, LPWSTR rule, SIZE_T *size, DWORD flags)
+{
+	return NTE_NOT_FOUND;
+}
+
+SECURITY_STATUS WINAPI NCryptRegisterProtectionDescriptorName(LPCWSTR name, LPCWSTR rule, DWORD flags)
+{
+	return NTE_NOT_SUPPORTED;
+}
+
+SECURITY_STATUS WINAPI NCryptCreateClaim(NCRYPT_KEY_HANDLE key, NCRYPT_KEY_HANDLE authority, DWORD kind, NCryptBufferDesc *list, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	return key_of(key) ? NTE_NOT_SUPPORTED : NTE_INVALID_HANDLE;
+}
+
+SECURITY_STATUS WINAPI NCryptVerifyClaim(NCRYPT_KEY_HANDLE key, NCRYPT_KEY_HANDLE authority, DWORD kind, NCryptBufferDesc *list, PBYTE claim, DWORD size, NCryptBufferDesc *out, DWORD flags)
+{
+	return key_of(key) ? NTE_NOT_SUPPORTED : NTE_INVALID_HANDLE;
+}
+
+SECURITY_STATUS WINAPI NCryptKeyDerivation(NCRYPT_KEY_HANDLE key, NCryptBufferDesc *list, PUCHAR out, DWORD room, DWORD *needed, ULONG flags)
+{
+	return key_of(key) ? NTE_NOT_SUPPORTED : NTE_INVALID_HANDLE;
+}
