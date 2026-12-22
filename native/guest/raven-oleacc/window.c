@@ -181,3 +181,83 @@ static ULONG WINAPI accessible_Release(IAccessible *iface)
 		HeapFree(GetProcessHeap(), 0, object);
 	return (ULONG)refs;
 }
+
+/* Programs call the methods themselves; the names for scripts would come from a type library. */
+static HRESULT WINAPI accessible_GetTypeInfoCount(IAccessible *iface, UINT *count)
+{
+	if (!count)
+		return E_POINTER;
+	*count = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI accessible_GetTypeInfo(IAccessible *iface, UINT index, LCID locale, ITypeInfo **info) { return E_NOTIMPL; }
+
+static HRESULT WINAPI accessible_GetIDsOfNames(IAccessible *iface, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *identifiers) { return DISP_E_UNKNOWNNAME; }
+
+static HRESULT WINAPI accessible_Invoke(IAccessible *iface, DISPID member, REFIID riid, LCID locale, WORD flags, DISPPARAMS *arguments, VARIANT *result, EXCEPINFO *exception, UINT *wrong)
+{
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static HRESULT WINAPI accessible_get_accParent(IAccessible *iface, IDispatch **parent)
+{
+	const struct window_object *object = from_accessible(iface);
+	HWND above;
+	if (!parent)
+		return E_POINTER;
+	*parent = NULL;
+	if (object->identifier != OBJID_WINDOW)
+		return window_object(object->window, (DWORD)OBJID_WINDOW, &IID_IDispatch, (void **)parent);
+	above = GetAncestor(object->window, GA_PARENT);
+	return above ? window_object(above, (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)parent) : S_FALSE;
+}
+
+static HRESULT WINAPI accessible_get_accChildCount(IAccessible *iface, LONG *count)
+{
+	if (!count)
+		return E_POINTER;
+	*count = child_count(from_accessible(iface));
+	return S_OK;
+}
+
+static HRESULT WINAPI accessible_get_accChild(IAccessible *iface, VARIANT child, IDispatch **out)
+{
+	const struct window_object *object = from_accessible(iface);
+	HWND window;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (V_VT(&child) != VT_I4)
+		return E_INVALIDARG;
+	if (item_of(object, &child) > 0)
+		return S_FALSE;
+	/* The parts of a window go by the numbers of their objects, which are negative, or by their place. */
+	if (object->identifier == OBJID_WINDOW && (V_I4(&child) < 0 || V_I4(&child) == 1))
+		return window_object(object->window, V_I4(&child) < 0 ? (DWORD)V_I4(&child) : (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)out);
+	window = V_I4(&child) > 0 ? child_window(object, V_I4(&child) - 1) : NULL;
+	return window ? window_object(window, (DWORD)OBJID_WINDOW, &IID_IDispatch, (void **)out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI accessible_get_accName(IAccessible *iface, VARIANT child, BSTR *name)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	HWND from = object->window;
+	if (!name)
+		return E_POINTER;
+	*name = NULL;
+	if (item < 0)
+		return E_INVALIDARG;
+	if (item) {
+		const LRESULT length = SendMessageW(object->window, LB_GETTEXTLEN, item - 1, 0);
+		*name = length >= 0 ? SysAllocStringLen(NULL, (UINT)length) : NULL;
+		if (*name)
+			SendMessageW(object->window, LB_GETTEXT, item - 1, (LPARAM)*name);
+	} else {
+		if (is_labelled(class_role(object->window)))
+			from = label_of(object->window);
+		*name = from ? plain_text(window_text(from)) : NULL;
+	}
+	return *name ? S_OK : S_FALSE;
+}
