@@ -91,3 +91,98 @@ BOOL add_text(struct text *to, const WCHAR *part)
 {
 	return add_part(to, part ? part : L"", part ? lstrlenW(part) : 0);
 }
+
+BOOL add_number(struct text *to, ULONGLONG value)
+{
+	WCHAR digits[24];
+	int at = ARRAYSIZE(digits);
+	do {
+		digits[--at] = (WCHAR)(L'0' + value % 10);
+		value /= 10;
+	} while (value);
+	return add_part(to, digits + at, ARRAYSIZE(digits) - at);
+}
+
+BOOL add_bytes(struct bytes *to, const void *data, SIZE_T size)
+{
+	if (to->start + to->length + size > to->room) {
+		const SIZE_T room = to->length + size > to->room / 2 ? (to->length + size) * 2 : to->room;
+		BYTE *moved = room == to->room ? to->data : take(room);
+		if (!moved)
+			return FALSE;
+		memmove(moved, to->data + to->start, to->length);
+		if (moved != to->data)
+			give_back(to->data);
+		to->data = moved;
+		to->room = room;
+		to->start = 0;
+	}
+	memcpy(to->data + to->start + to->length, data, size);
+	to->length += size;
+	return TRUE;
+}
+
+SIZE_T take_bytes(struct bytes *from, void *out, SIZE_T size)
+{
+	if (size > from->length)
+		size = from->length;
+	if (size)
+		memcpy(out, from->data + from->start, size);
+	from->start += size;
+	from->length -= size;
+	return size;
+}
+
+void clear_bytes(struct bytes *bytes)
+{
+	give_back(bytes->data);
+	memset(bytes, 0, sizeof *bytes);
+}
+
+/* Compares without case, as schemes, hosts and header names do. */
+BOOL starts_with(const WCHAR *text, const WCHAR *start)
+{
+	const int length = lstrlenW(start);
+	return lstrlenW(text) >= length && CompareStringOrdinal(text, length, start, length, TRUE) == CSTR_EQUAL;
+}
+
+const WCHAR *find_character(const WCHAR *text, WCHAR character)
+{
+	while (*text && *text != character)
+		++text;
+	return *text ? text : NULL;
+}
+
+ULONGLONG read_number(const WCHAR *text)
+{
+	ULONGLONG value = 0;
+	while (*text == L' ')
+		++text;
+	for (; *text >= L'0' && *text <= L'9'; ++text)
+		value = value * 10 + (*text - L'0');
+	return value;
+}
+
+/* The path of a request as it goes to the server: what may not stand there is written as its UTF-8 bytes behind percent signs. */
+WCHAR *escape_path(const WCHAR *path)
+{
+	struct text text = {0};
+	if (path[0] != L'/' && !add_text(&text, L"/"))
+		return NULL;
+	while (*path) {
+		static const WCHAR digits[] = L"0123456789ABCDEF";
+		const int units = *path >= 0xd800 && *path < 0xdc00 && path[1] ? 2 : 1;
+		if (*path > 0x20 && *path < 0x7f) {
+			add_part(&text, path, 1);
+		} else {
+			BYTE bytes[8];
+			const int size = WideCharToMultiByte(CP_UTF8, 0, path, units, (char *)bytes, sizeof bytes, NULL, NULL);
+			for (int index = 0; index < size; ++index) {
+				const WCHAR code[3] = {L'%', digits[bytes[index] >> 4], digits[bytes[index] & 15]};
+				add_part(&text, code, 3);
+			}
+		}
+		path += units;
+	}
+	return text.data;
+}
