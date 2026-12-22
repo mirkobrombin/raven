@@ -408,7 +408,9 @@ static HRESULT named_by_file(IBindCtx *context, LPCOLESTR name, ULONG *eaten, IM
 			IUnknown *object = running_object(context, *out);
 			if (object)
 				IUnknown_Release(object);
-			if (object || GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) {
+			/* A folder is what the name stands for only when nothing follows it. */
+			const DWORD kind = GetFileAttributesW(full);
+			if (object || (kind != INVALID_FILE_ATTRIBUTES && (!(kind & FILE_ATTRIBUTE_DIRECTORY) || !name[length]))) {
 				*eaten = (ULONG)length;
 				return S_OK;
 			}
