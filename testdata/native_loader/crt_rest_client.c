@@ -164,3 +164,62 @@ static int __cdecl print(char *out, const char *format, ...)
 	va_end(arguments);
 	return length;
 }
+
+static void text(void)
+{
+	typedef struct { long long quotient, remainder; } division;
+	FROM(char *, _strnset, (char *, int, size_t));
+	FROM(int, _wcsset_s, (wchar_t *, size_t, wchar_t));
+	FROM(char *, _strerror, (const char *));
+	FROM(wchar_t *, _wcserror, (int));
+	FROM(wchar_t *, __wcserror, (const wchar_t *));
+	FROM(char *, strerror, (int));
+	FROM(int, _set_errno, (int));
+	FROM(void, _makepath, (char *, const char *, const char *, const char *, const char *));
+	unsigned (__cdecl *const rotate)(unsigned, int) = (unsigned (__cdecl *)(unsigned, int))take("_rotl");
+	unsigned long long (__cdecl *const rotate_wide)(unsigned long long, int) = (unsigned long long (__cdecl *)(unsigned long long, int))take("_rotr64");
+	FROM(unsigned long, _byteswap_ulong, (unsigned long));
+	FROM(division, lldiv, (long long, long long));
+	FROM(division, imaxdiv, (long long, long long));
+	FROM(size_t, wcsrtombs, (char *, const wchar_t **, size_t, void *));
+	FROM(int, wctob, (unsigned short));
+	FROM(unsigned short, wctrans, (const char *));
+	FROM(unsigned short, towctrans, (unsigned short, unsigned short));
+	FROM(void *, _lsearch, (const void *, void *, unsigned *, unsigned, int (__cdecl *)(const void *, const void *)));
+	FROM(void *, _aligned_malloc, (size_t, size_t));
+	FROM(void *, _aligned_recalloc, (void *, size_t, size_t, size_t));
+	FROM(void, _aligned_free, (void *));
+	FROM(int, _atoi_l, (const char *, void *));
+	FROM(int, _set_printf_count_output, (int));
+	char line[64], *block;
+	wchar_t wide[8] = L"abc";
+	const wchar_t *from = L"xyz";
+	int table[4] = {3, 5}, key = 7;
+	unsigned count = 2;
+	const unsigned short *classes = (const unsigned short *)take("_wctype");
+	lstrcpyA(line, "abcdef");
+	CHECK(same(_strnset(line, 'x', 2), "xxcdef") && !_wcsset_s(wide, 8, L'q') && same_wide(wide, L"qqq"));
+	_set_errno(2);
+	lstrcpyA(line, "open: ");
+	lstrcatA(line, strerror(2));
+	lstrcatA(line, "\n");
+	CHECK(same(_strerror("open"), line) && same(_strerror(NULL), line + 6) && lstrlenW(_wcserror(2)) == lstrlenA(strerror(2)));
+	CHECK(lstrlenW(__wcserror(L"open")) == lstrlenA(line));
+	_makepath(line, "c", "\\one", "two", "txt");
+	CHECK(same(line, "c:\\one\\two.txt"));
+	CHECK(rotate(0x80000001u, 1) == 3 && rotate_wide(1, 1) == 0x8000000000000000ull && _byteswap_ulong(0x01020304) == 0x04030201);
+	CHECK(lldiv(-7, 2).quotient == -3 && lldiv(-7, 2).remainder == -1 && imaxdiv(1ll << 40, 1 << 20).quotient == 1 << 20);
+	CHECK(wcsrtombs(NULL, &from, 0, NULL) == 3 && from && wcsrtombs(line, &from, sizeof line, NULL) == 3 && !from && same(line, "xyz"));
+	CHECK(wctob('a') == 'a' && wctob(0x4e2d) == -1 && towctrans('a', wctrans("toupper")) == 'A' && towctrans('A', wctrans("tolower")) == 'a');
+	CHECK(_lsearch(&key, table, &count, sizeof key, by_value) == &table[2] && count == 3 && table[2] == 7);
+	CHECK(_lsearch(&key, table, &count, sizeof key, by_value) == &table[2] && count == 3);
+	block = _aligned_malloc(16, 64);
+	CHECK(block && !((ULONG_PTR)block & 63));
+	FillMemory(block, 16, 9);
+	block = _aligned_recalloc(block, 40, 4, 64);
+	CHECK(block && !((ULONG_PTR)block & 63) && block[15] == 9 && !block[159]);
+	_aligned_free(block);
+	CHECK(_atoi_l("41", NULL) == 41 && classes[1 + 'a'] == 0x182 && classes[1 + ' '] == 0x48);
+	CHECK(!_set_printf_count_output(1) && print(line, "ab%n%d", &key, 5) == 3 && key == 2 && same(line, "ab5"));
+	CHECK(_set_printf_count_output(0) == 1);
+}
