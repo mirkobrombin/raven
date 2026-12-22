@@ -95,3 +95,91 @@ NATIVE_C(int) vsprintf_s(char *text, size_t room, const char *format, va_list ar
 {
 	return whole(check_narrow(text, room, TRUNCATE, format, arguments), room, text, sizeof *text);
 }
+
+NATIVE_C(int) vswprintf_s(WCHAR *text, size_t room, const WCHAR *format, va_list arguments)
+{
+	return whole(check_wide(text, room, TRUNCATE, format, arguments), room, text, sizeof *text);
+}
+
+NATIVE_C(int) sprintf(char *text, const char *format, ...) { WITH_ARGUMENTS(vsprintf(text, format, arguments)); }
+NATIVE_C(int) swprintf(WCHAR *text, const WCHAR *format, ...) { WITH_ARGUMENTS(_vswprintf(text, format, arguments)); }
+NATIVE_C(int) _swprintf(WCHAR *text, const WCHAR *format, ...) { WITH_ARGUMENTS(_vswprintf(text, format, arguments)); }
+
+NATIVE_C(int) _snprintf(char *text, size_t room, const char *format, ...)
+{
+	WITH_ARGUMENTS(write_narrow(OLD_TERMINATOR, text, room, format, arguments));
+}
+
+NATIVE_C(int) _snwprintf(WCHAR *text, size_t room, const WCHAR *format, ...) { WITH_ARGUMENTS(_vsnwprintf(text, room, format, arguments)); }
+NATIVE_C(int) sprintf_s(char *text, size_t room, const char *format, ...) { WITH_ARGUMENTS(vsprintf_s(text, room, format, arguments)); }
+NATIVE_C(int) swprintf_s(WCHAR *text, size_t room, const WCHAR *format, ...) { WITH_ARGUMENTS(vswprintf_s(text, room, format, arguments)); }
+
+NATIVE_C(int) _snprintf_s(char *text, size_t room, size_t count, const char *format, ...)
+{
+	WITH_ARGUMENTS(check_narrow(text, room, count, format, arguments));
+}
+
+NATIVE_C(int) _snwprintf_s(WCHAR *text, size_t room, size_t count, const WCHAR *format, ...)
+{
+	WITH_ARGUMENTS(check_wide(text, room, count, format, arguments));
+}
+
+static int read_narrow(const char *text, const char *format, va_list arguments)
+{
+	narrow_reader reader = (narrow_reader)runtime("__stdio_common_vsscanf");
+	return reader ? reader(0, text, TRUNCATE, format, NULL, arguments) : -1;
+}
+
+NATIVE_C(int) sscanf(const char *text, const char *format, ...) { WITH_ARGUMENTS(read_narrow(text, format, arguments)); }
+
+/* A drive, a folder with its last separator, a name and an extension with its dot, each where the caller has a buffer for it. */
+typedef struct {
+	int drive, folder, name, extension, end;
+} path_parts;
+
+#define SPLIT(function, character) \
+	static path_parts function(const character *path) \
+	{ \
+		path_parts parts = {0}; \
+		int at = path[0] && path[1] == ':' ? 2 : 0, dot = -1; \
+		parts.drive = parts.folder = parts.name = at; \
+		for (; path[at]; ++at) { \
+			if (path[at] == '\\' || path[at] == '/') { \
+				parts.name = at + 1; \
+				dot = -1; \
+			} else if (path[at] == '.') { \
+				dot = at; \
+			} \
+		} \
+		parts.extension = dot < 0 ? at : dot; \
+		parts.end = at; \
+		return parts; \
+	}
+
+SPLIT(split_narrow, char)
+SPLIT(split_wide, WCHAR)
+
+static void copy_part(char *target, const char *path, int start, int end)
+{
+	if (target) {
+		CopyMemory(target, path + start, end - start);
+		target[end - start] = 0;
+	}
+}
+
+NATIVE_C(void) _splitpath(const char *path, char *drive, char *folder, char *name, char *extension)
+{
+	const path_parts parts = split_narrow(path);
+	copy_part(drive, path, 0, parts.drive);
+	copy_part(folder, path, parts.folder, parts.name);
+	copy_part(name, path, parts.name, parts.extension);
+	copy_part(extension, path, parts.extension, parts.end);
+}
+
+#define INVALID_ERROR 22
+#define RANGE_ERROR 34
+
+static int fits(const void *target, size_t room, int length)
+{
+	return !target ? (room ? INVALID_ERROR : 0) : !room ? INVALID_ERROR : (size_t)length >= room ? RANGE_ERROR : 0;
+}
