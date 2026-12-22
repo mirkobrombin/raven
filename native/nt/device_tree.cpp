@@ -325,3 +325,22 @@ std::u16string display_driver_version(uint16_t vendor, const std::string &kernel
 	}
 	return vendor == 0x8086 ? u"32.0.101.6913" : vendor == 0x1002 ? u"32.0.21013.1000" : u"32.0.100.1000";
 }
+
+std::vector<HostDevice> read_device_tree(const DeviceSources &sources)
+{
+	std::vector<HostDevice> tree(1);
+	tree[0].instance = u"HTREE\\ROOT\\0";
+	tree[0].setup = &setup_class(u"Computer");
+	add_pci_devices(tree, sources);
+	add_disks(tree, sources);
+	add_controllers(tree, sources);
+	std::map<std::u16string, uint32_t> drivers;
+	for (size_t index = 1; index < tree.size(); ++index) {
+		auto &device = tree[index];
+		const auto number = std::to_string(drivers[device.setup->name]++);
+		device.driver = guid_text(device.setup->guid) + u"\\" + std::u16string(4 - std::min<size_t>(number.size(), 4), u'0') + from_utf8(number);
+	}
+	return tree;
+}
+
+}
