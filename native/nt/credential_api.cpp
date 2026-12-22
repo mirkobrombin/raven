@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <sys/file.h>
 #include <unistd.h>
 
@@ -253,6 +254,84 @@ private:
 	std::vector<std::pair<size_t, size_t>> pointers;
 };
 
+}
+
+void register_credential_api(ApiRegistry &registry, KernelContext &context)
+{
+	const auto text_at = [&context](const ApiCall &call, uint64_t address, bool wide) {
+		return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), context.launch.ansi_code_page);
+	};
+	const auto guarded = [](ApiCall &call, const std::function<void()> &body) {
+		try {
+			body();
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	};
+	for (const bool wide : {true, false}) {
+		// CredRead(target, type, flags, credential)
+		registry.add(wide ? "CredReadW" : "CredReadA", 4, [=, &context](ApiCall &call) {
+			guarded(call, [&] {
+				if (!call[0] || !call[3] || !call.u32(1) || call.u32(2))
+					throw error_invalid_parameter;
+				CredentialStore store;
+				const auto found = store.find(text_at(call, call[0], wide), call.u32(1));
+				call.store_pointer(call[3], 0);
+				if (found == store.entries.end())
+					throw error_not_found;
+				Block block(context, call.pointer_width(), wide);
+				block.add(*found);
+				call.store_pointer(call[3], block.give(call));
+				call.ret(1);
+			});
+		});
+		// CredEnumerate(filter, flags, count, credentials): every credential whose target the filter names, a trailing star standing for
+		// anything; every one of the user's without a filter.
+		registry.add(wide ? "CredEnumerateW" : "CredEnumerateA", 4, [=, &context](ApiCall &call) {
+			guarded(call, [&] {
+				if (!call[2] || !call[3])
+					throw error_invalid_parameter;
+				if (call.u32(1) > 1 || (call.u32(1) && call[0]))
+					throw uint32_t(1004);  // ERROR_INVALID_FLAGS
+				auto filter = text_at(call, call[0], wide);
+				const bool open = !call[0] || filter.ends_with(u'*');
+				if (filter.ends_with(u'*'))
+					filter.pop_back();
+				CredentialStore store;
+				std::erase_if(store.entries, [&](const Credential &entry) {
+					return open ? !equal_fold(entry.target.substr(0, filter.size()), filter) : !equal_fold(entry.target, filter);
+				});
+				call.store<uint32_t>(call[2], uint32_t(store.entries.size()));
+				call.store_pointer(call[3], 0);
+				if (store.entries.empty())
+					throw error_not_found;
+				Block block(context, call.pointer_width(), wide);
+				const size_t list = block.reserve(store.entries.size() * call.pointer_width());
+				for (size_t i = 0; i < store.entries.size(); ++i)
+					block.refer(list + i * call.pointer_width(), block.add(store.entries[i]));
+				call.store_pointer(call[3], block.give(call));
+				call.ret(1);
+			});
+		});
+		registry.add(wide ? "CredDeleteW" : "CredDeleteA", 3, [=](ApiCall &call) {
+			guarded(call, [&] {
+				if (!call[0] || !call.u32(1) || call.u32(2))
+					throw error_invalid_parameter;
+				CredentialStore store;
+				const auto found = store.find(text_at(call, call[0], wide), call.u32(1));
+				if (found == store.entries.end())
+					throw error_not_found;
+				store.entries.erase(found);
+				if (!store.save())
+					throw uint32_t(5);
+				call.ret(1);
+			});
+		});
+	}
+	registry.add("CredFree", 1, [&context](ApiCall &call) {
+		if (call[0])
+			context.allocator.release(call[0]);
+	});
 }
 
 }
