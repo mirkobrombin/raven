@@ -376,13 +376,13 @@ static bool beside_api(std::string_view module, std::string_view name)
 // thread answers it in the thread's block, and the guest stops only when the host thread was not looking or the call needs it stopped.
 // RAVEN_TRAPPED_CALLS=1 keeps those calls on their breakpoints, for comparing the two.
 // What the guest RTL answers for ntdll.dll: the generic AVL tables, critical sections, SRW locks, condition variables, waits on an
-// address, frame unwinding and the growth of code generators' function tables.
+// address, frame unwinding, the growth of code generators' function tables and the lock of a heap.
 static bool guest_rtl_nt_api(std::string_view name)
 {
 	return name.find("GenericTable") != std::string_view::npos || name.find("CriticalSection") != std::string_view::npos ||
 		name.find("SRWLock") != std::string_view::npos || name.find("ConditionVariable") != std::string_view::npos ||
 		name == "RtlVirtualUnwind" || name == "RtlGrowFunctionTable" || name == "RtlWaitOnAddress" || name.starts_with("RtlWakeAddress") ||
-		name == "__chkstk";
+		name == "RtlLockHeap" || name == "RtlUnlockHeap" || name == "__chkstk";
 }
 
 static bool call_stubs()
@@ -4108,6 +4108,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_route_api(api_registry, kernel);
 	register_winsock_lookup_api(api_registry, kernel);
 	register_winsock_catalog_api(api_registry);
+	register_locale_format_api(api_registry, kernel);
+	register_resource_list_api(api_registry, kernel);
+	register_kernel_calls_api(api_registry, kernel);
 	register_credential_api(api_registry, kernel);
 	register_pipe_api(api_registry, kernel);
 	register_job_api(api_registry, kernel);

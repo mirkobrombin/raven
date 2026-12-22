@@ -122,6 +122,12 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context);
 void register_thread_api(ApiRegistry &registry, KernelContext &context);
 void register_memory_api(ApiRegistry &registry, KernelContext &context);
 void register_text_api(ApiRegistry &registry, KernelContext &context);
+// Numbers, amounts of money and the lists of the locale's calendars, formats and languages.
+void register_locale_format_api(ApiRegistry &registry, KernelContext &context);
+// EnumResourceTypes, EnumResourceNames and EnumResourceLanguages.
+void register_resource_list_api(ApiRegistry &registry, KernelContext &context);
+// The calls of kernel32 that stand on other calls or name things this system does not have.
+void register_kernel_calls_api(ApiRegistry &registry, KernelContext &context);
 // The console functions over the host terminal.
 void register_console_api(ApiRegistry &registry, KernelContext &context);
 // ReadFile on the console's input: a line, or typed characters, as ReadConsoleA reads them. False for any other handle.

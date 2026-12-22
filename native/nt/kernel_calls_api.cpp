@@ -312,3 +312,55 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 		call.ret(1);
 	});
 	registry.add("SetThreadUILanguage", 1, [](ApiCall &call) { call.ret(call[0] & 0xffff ? call[0] & 0xffff : 0x409); });
+
+	// ---- reports and snapshots of processes: none is taken ----
+	registry.add("WerGetFlags", 2, [](ApiCall &call) {
+		if (call[1])
+			call.store<uint32_t>(call[1], 0);
+		call.ret(call[1] ? 0 : 0x80070057U);
+	});
+	registry.add("ApplicationRecoveryInProgress", 1, [](ApiCall &call) {
+		if (call[0])
+			call.store<uint32_t>(call[0], 0);
+		call.ret(call[0] ? 0 : 0x80070057U);
+	});
+	registry.add("ApplicationRecoveryFinished", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("PssCaptureSnapshot", 4, [](ApiCall &call) { call.ret(error_not_supported); });
+	for (const auto &[name, arguments] : {std::pair{"PssFreeSnapshot", 2U}, std::pair{"PssQuerySnapshot", 4U}, std::pair{"PssWalkSnapshot", 5U},
+			std::pair{"PssDuplicateSnapshot", 5U}, std::pair{"PssWalkMarkerCreate", 2U}, std::pair{"PssWalkMarkerFree", 1U}})
+		registry.add(name, arguments, [](ApiCall &call) { call.ret(error_invalid_handle); });
+	// The host keeps no page file for programs to list, and the pages of a working set are its own business.
+	for (const auto *name : {"K32EnumPageFilesW", "K32EnumPageFilesA"})
+		registry.add(name, 2, [](ApiCall &call) { call.ret(1); });
+	registry.add("K32EmptyWorkingSet", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("K32QueryWorkingSet", 3, [](ApiCall &call) {
+		if (call.u32(2) < call.pointer_width()) {
+			call.fail(24);
+			return;
+		}
+		call.store_pointer(call[1], 0);
+		call.ret(1);
+	});
+	registry.add("CheckTokenMembershipEx", 4, [&registry](ApiCall &call) {
+		auto inner = call.with({call[0], call[1], call[3]});
+		registry.find("CheckTokenMembership")->second(inner);
+		call.ret(inner.result);
+	});
+	// The heap of a 32-bit program is the host's: one, and nothing in it to visit. A 64-bit program's own answers these in the guest.
+	registry.add("GetProcessHeaps", 2, [&context](ApiCall &call) {
+		if (call.u32(0))
+			call.store_pointer(call[1], context.environment.process_heap());
+		call.ret(1);
+	});
+	registry.add("HeapLock", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("HeapUnlock", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("HeapWalk", 2, [](ApiCall &call) { call.fail(259); });
+}
+
+void register_kernel_calls_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_file_calls(registry, context);
+	register_process_calls(registry, context);
+}
+
+}
