@@ -89,3 +89,95 @@ static HWND child_window(const struct window_object *object, LONG index)
 		child = GetWindow(child, GW_HWNDNEXT);
 	return child;
 }
+
+static LONG child_count(const struct window_object *object)
+{
+	LONG count = list_items(object);
+	/* The window's one child of interest is its client; the parts of the frame are asked for by their numbers. */
+	if (object->identifier == OBJID_WINDOW)
+		return 1;
+	if (!count)
+		while (child_window(object, count))
+			++count;
+	return count;
+}
+
+/* CHILDID_SELF is 0, an item of a list its number from 1; -1 for a child the object does not have. */
+static LONG item_of(const struct window_object *object, const VARIANT *child)
+{
+	if (V_VT(child) != VT_I4 && V_VT(child) != VT_EMPTY)
+		return -1;
+	if (V_VT(child) == VT_EMPTY || !V_I4(child))
+		return 0;
+	return V_I4(child) > 0 && V_I4(child) <= list_items(object) ? V_I4(child) : -1;
+}
+
+/* The text of a window in memory of the process heap. */
+static WCHAR *window_text(HWND window)
+{
+	const int length = (int)SendMessageW(window, WM_GETTEXTLENGTH, 0, 0);
+	WCHAR *text = length > 0 ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (length + 1) * sizeof(WCHAR)) : NULL;
+	if (text)
+		SendMessageW(window, WM_GETTEXT, length + 1, (LPARAM)text);
+	return text;
+}
+
+/* A control's text without the marks of its keyboard shortcut. */
+static BSTR plain_text(WCHAR *text)
+{
+	BSTR result;
+	WCHAR *to = text;
+	if (!text)
+		return NULL;
+	for (const WCHAR *from = text; *from; ++from) {
+		if (*from == L'&' && !*++from)
+			break;
+		*to++ = *from;
+	}
+	*to = 0;
+	result = SysAllocString(text);
+	HeapFree(GetProcessHeap(), 0, text);
+	return result;
+}
+
+/* A control that shows what the user enters is named by the text before it in the dialog. */
+static HWND label_of(HWND window)
+{
+	HWND label = GetWindow(window, GW_HWNDPREV);
+	return label && class_role(label) == ROLE_SYSTEM_STATICTEXT ? label : NULL;
+}
+
+static BOOL is_labelled(DWORD role)
+{
+	return role == ROLE_SYSTEM_TEXT || role == ROLE_SYSTEM_COMBOBOX || role == ROLE_SYSTEM_LIST || role == ROLE_SYSTEM_SLIDER || role == ROLE_SYSTEM_PROGRESSBAR ||
+		role == ROLE_SYSTEM_OUTLINE || role == ROLE_SYSTEM_HOTKEYFIELD || role == ROLE_SYSTEM_IPADDRESS;
+}
+
+static HRESULT WINAPI accessible_QueryInterface(IAccessible *iface, REFIID riid, void **out)
+{
+	struct window_object *object = from_accessible(iface);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDispatch) || IsEqualIID(riid, &IID_IAccessible))
+		*out = &object->accessible;
+	else if (IsEqualIID(riid, &IID_IOleWindow))
+		*out = &object->ole_window;
+	else if (IsEqualIID(riid, &IID_IEnumVARIANT))
+		*out = &object->children;
+	else
+		return E_NOINTERFACE;
+	InterlockedIncrement(&object->refs);
+	return S_OK;
+}
+
+static ULONG WINAPI accessible_AddRef(IAccessible *iface) { return (ULONG)InterlockedIncrement(&from_accessible(iface)->refs); }
+
+static ULONG WINAPI accessible_Release(IAccessible *iface)
+{
+	struct window_object *object = from_accessible(iface);
+	const LONG refs = InterlockedDecrement(&object->refs);
+	if (!refs)
+		HeapFree(GetProcessHeap(), 0, object);
+	return (ULONG)refs;
+}
