@@ -1241,8 +1241,6 @@ CRT double log1p(double x)
 
 CRT float expm1f(float x) { return (float)expm1(x); }
 CRT float log1pf(float x) { return (float)log1p(x); }
-CRT long double expm1l(long double x) { return expm1((double)x); }
-CRT long double log1pl(long double x) { return log1p((double)x); }
 
 CRT float powf(float x, float y) { return (float)raven_pow(x, y); }
 CRT double pow(double x, double y) { return raven_pow(x, y); }

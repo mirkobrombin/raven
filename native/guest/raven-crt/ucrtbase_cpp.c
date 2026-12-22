@@ -313,7 +313,7 @@ CRT wchar_t *_ui64tow(unsigned long long value, wchar_t *to, int radix)
 }
 
 CRT double _wtof(const wchar_t *text) { return text ? raven_wcstod(text, NULL) : 0.0; }
-CRT int _ldsign(long double x) { return __builtin_signbit(x) ? 0x8000 : 0; }
+CRT int _ldsign(double x) { return __builtin_signbit(x) ? 0x8000 : 0; }
 CRT int __initialize_lconv_for_unsigned_char(void) { return 0; }
 
 /* At most count characters, or as many as fit when count is _TRUNCATE: a result cut short returns -1, and one that does not fit the
@@ -524,32 +524,15 @@ CRT wint_t btowc(int c)
 	return MultiByteToWideChar(CP_ACP, 0, &byte, 1, &wide, 1) == 1 ? wide : 0xffff;
 }
 
-/* The character classes of the C locale for bytes, with one entry before them for EOF. */
-CRT const unsigned short *__pctype_func(void)
-{
-	static unsigned short table[257];
-	if (!table[1 + 'a']) {
-		for (int c = 0; c < 256; ++c) {
-			unsigned short flags = 0;
-			if (c >= 'A' && c <= 'Z')
-				flags |= 0x1 | 0x100 | (c <= 'F' ? 0x80 : 0);
-			if (c >= 'a' && c <= 'z')
-				flags |= 0x2 | 0x100 | (c <= 'f' ? 0x80 : 0);
-			if (c >= '0' && c <= '9')
-				flags |= 0x4 | 0x80;
-			if (c == ' ' || (c >= 9 && c <= 13))
-				flags |= 0x8;
-			if (c == ' ' || c == '\t')
-				flags |= 0x40;
-			if (c > 32 && c < 127 && !(flags & 0x107))
-				flags |= 0x10;
-			if (c < 32 || c == 127)
-				flags |= 0x20;
-			table[1 + c] = flags;
-		}
-	}
-	return table + 1;
-}
+/* The character classes of the C locale, with one entry before them for EOF: upper 1, lower 2, digit 4, space 8, punctuation 16, control 32,
+ * blank 64, hexadecimal 128 and letter 256. Wide characters below 256 have the same. */
+#define CLASS(first, last) [(first) + 1 ... (last) + 1]
+const unsigned short raven_character_classes[257] = {CLASS(0, 8) = 0x20, CLASS(9, 9) = 0x68, CLASS(10, 13) = 0x28, CLASS(14, 31) = 0x20,
+	CLASS(' ', ' ') = 0x48, CLASS('!', '/') = 0x10, CLASS('0', '9') = 0x84, CLASS(':', '@') = 0x10, CLASS('A', 'F') = 0x181, CLASS('G', 'Z') = 0x101,
+	CLASS('[', '`') = 0x10, CLASS('a', 'f') = 0x182, CLASS('g', 'z') = 0x102, CLASS('{', '~') = 0x10, CLASS(127, 127) = 0x20};
+#undef CLASS
+__asm__(".section .drectve\n\t.ascii \" -export:_wctype=raven_character_classes,DATA\"\n\t.text");
+CRT const unsigned short *__pctype_func(void) { return raven_character_classes + 1; }
 
 /* The C locale: no collation code page, no locale names, and nothing to lock. */
 CRT unsigned ___lc_collate_cp_func(void) { return 0; }

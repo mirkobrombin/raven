@@ -1241,7 +1241,6 @@ CRT char *_get_narrow_winmain_command_line(void)
 
 /* ---- startup and termination ---- */
 
-CRT int _seh_filter_exe(unsigned long code, void *pointers) { return _seh_filter_dll(code, pointers); }
 CRT unsigned _set_abort_behavior(unsigned flags, unsigned mask) { return 0; }
 
 static void (__cdecl *quick_exit_functions[32])(void);
@@ -1306,7 +1305,6 @@ CRT unsigned long long _wcstoull_l(const wchar_t *text, wchar_t **end, int base,
 /* intmax_t and uintmax_t are long long and unsigned long long, so the <inttypes.h> conversions are the 64-bit ones under other names. */
 __asm__(".section .drectve\n\t.ascii \" -export:strtoimax=strtoll -export:strtoumax=strtoull -export:wcstoimax=wcstoll"
 	" -export:wcstoumax=wcstoull\"\n\t.text");
-CRT long double wcstold(const wchar_t *text, wchar_t **end) { return raven_wcstod(text, end); }
 CRT long long _wtoll(const wchar_t *text) { return _wcstoi64(text, NULL, 10); }
 CRT long _wtol(const wchar_t *text) { return wcstol(text, NULL, 10); }
 CRT long long atoll(const char *text) { return strtoll(text, NULL, 10); }
@@ -1364,8 +1362,7 @@ CRT char *strtok_s(char *text, const char *delimiters, char **context)
 
 CRT char *strtok(char *text, const char *delimiters)
 {
-	static char *context;
-	return strtok_s(text, delimiters, &context);
+	return strtok_s(text, delimiters, &thread_errors()->token);
 }
 
 /* strncpy_s copies at most count characters and always terminates; _TRUNCATE copies what fits. */
@@ -1499,7 +1496,6 @@ CRT float exp2f(float x) { return (float)pow(2.0, x); }
 CRT double exp2(double x) { return pow(2.0, x); }
 CRT float log10f(float x) { return (float)log10(x); }
 CRT double log2(double x) { return log(x) / 0.69314718055994530942; }
-CRT long double log2l(long double x) { return log2((double)x); }
 CRT float log2f(float x) { return (float)log2(x); }
 CRT float _hypotf(float x, float y) { return (float)_hypot(x, y); }
 
@@ -1508,9 +1504,6 @@ CRT int _dpcomp(double x, double y) { return x < y ? 1 : x == y ? 2 : x > y ? 4 
 CRT int _fdpcomp(float x, float y) { return _dpcomp(x, y); }
 CRT int _dsign(double x) { return __builtin_signbit(x) ? 0x8000 : 0; }
 CRT int _fdsign(float x) { return __builtin_signbit(x) ? 0x8000 : 0; }
-
-/* No floating point exception is pending when a program asks; operations here do not record them for the C library. */
-CRT unsigned _statusfp(void) { return 0; }
 
 /* ---- what the Office Click-to-Run client imports besides ---- */
 CRT int __stdio_common_vfwprintf_s(unsigned long long options, void *stream, const wchar_t *text, void *locale, va_list arguments)

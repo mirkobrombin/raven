@@ -608,28 +608,6 @@ CRT int _fpclass(double x)
 	return negative ? 0x20 : 0x40;
 }
 
-/* The exception flags the floating point unit has raised, as _SW_ bits, which reading them clears: the SSE unit's on 64 bits, the x87's on
- * 32 bits. */
-CRT unsigned int _clearfp(void)
-{
-	unsigned int raised;
-#ifdef __x86_64__
-	unsigned int state;
-	__asm__ volatile ("stmxcsr %0" : "=m"(state));
-	raised = state & 0x3f;
-	state &= ~0x3fU;
-	__asm__ volatile ("ldmxcsr %0" : : "m"(state));
-#else
-	unsigned short status;
-	__asm__ volatile ("fnstsw %0\n\tfnclex" : "=m"(status));
-	raised = status & 0x3f;
-#endif
-	return ((raised & 0x01) ? 0x10 : 0) | ((raised & 0x02) ? 0x80000 : 0) | ((raised & 0x04) ? 0x08 : 0) | ((raised & 0x08) ? 0x04 : 0) |
-		((raised & 0x10) ? 0x02 : 0) | ((raised & 0x20) ? 0x01 : 0);
-}
-
-CRT unsigned int _control87(unsigned int value, unsigned int mask) { return _controlfp(value, mask); }
-
 /* ---- the older conversions and helpers of msvcrt ---- */
 
 /* An unsigned value in a radix from 2 to 36, with a minus sign when asked. */
@@ -811,8 +789,6 @@ void *raven_pioinfo[64] = {
 struct { intptr_t handle; char flags, pipe; } raven_badioinfo = {-1, 0, 10};
 __asm__(".section .drectve\n\t.ascii \" -export:__pioinfo=raven_pioinfo,DATA -export:__badioinfo=raven_badioinfo,DATA\"\n\t.text");
 
-/* The filter msvcrt's startup code runs exceptions through: without signal handlers installed, every exception goes on to the next frame. */
-CRT int _XcptFilter(unsigned long code, EXCEPTION_POINTERS *pointers) { return EXCEPTION_CONTINUE_SEARCH; }
 
 /* ---- the file system, as msvcrt's POSIX names see it ---- */
 

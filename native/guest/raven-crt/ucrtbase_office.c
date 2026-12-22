@@ -32,8 +32,6 @@ CRT float nanf(const char *tag)
 	return v.value;
 }
 
-CRT long double nanl(const char *tag) { return nan(tag); }
-
 /* The next representable value toward y: one step of the bit pattern, which is ordered like the magnitudes it encodes. */
 CRT double nextafter(double x, double y)
 {
@@ -187,7 +185,6 @@ CRT void _fpreset(void)
 	__asm__ volatile("ldmxcsr %0" : : "m"(status));
 }
 
-CRT void _set_controlfp(unsigned value, unsigned mask) { _controlfp(value, mask); }
 CRT int _set_FMA3_enable(int enable) { return 0; }
 CRT short _dtest(double *x) { return _dclass(*x); }
 CRT short _fdtest(float *x) { return _fdclass(*x); }
@@ -492,9 +489,8 @@ CRT size_t wcscspn(const wchar_t *text, const wchar_t *stops)
 /* The conforming three argument form; a program that passes no context shares one per process, as the older form did. */
 CRT wchar_t *wcstok(wchar_t *text, const wchar_t *separators, wchar_t **context)
 {
-	static wchar_t *shared;
 	if (!context)
-		context = &shared;
+		context = &thread_errors()->wide_token;
 	return wcstok_s(text, separators, context);
 }
 
@@ -1111,7 +1107,7 @@ CRT wchar_t *_wsetlocale(int category, const wchar_t *name)
 	return result;
 }
 
-CRT int __uncaught_exception(void) { return 0; }
+CRT int __uncaught_exception(void) { return thread_errors()->throwing != 0; }
 
 /* Undecorated names are not produced; callers fall back to the decorated one. */
 CRT char *__unDName(char *out, const char *name, int size, void *allocate, void *release, unsigned short flags) { return NULL; }
@@ -1181,19 +1177,6 @@ CRT float sinhf(float x) { return (float)sinh(x); }
 CRT float acoshf(float x) { return (float)acosh(x); }
 CRT float asinhf(float x) { return (float)asinh(x); }
 CRT float atanhf(float x) { return (float)atanh(x); }
-
-/* The exception flags live in both units: the low six bits of the x87 status word and of MXCSR. */
-CRT int feclearexcept(int flags)
-{
-	unsigned status;
-	if (flags & ~0x3f)
-		return 1;
-	__asm__ volatile("fnclex");
-	__asm__ volatile("stmxcsr %0" : "=m"(status));
-	status &= ~(unsigned)flags;
-	__asm__ volatile("ldmxcsr %0" : : "m"(status));
-	return 0;
-}
 
 /* The usable size of an aligned block: what is left of its allocation past the aligned start. */
 CRT size_t _aligned_msize(void *block, size_t alignment, size_t offset)
@@ -1328,11 +1311,6 @@ CRT void *_memccpy(void *to, const void *from, int stop, size_t count)
 			return a;
 	}
 	return NULL;
-}
-
-CRT int _mbsnbcpy_s(unsigned char *to, size_t size, const unsigned char *from, size_t count)
-{
-	return strncpy_s((char *)to, size, (const char *)from, count);
 }
 
 CRT int mblen(const char *text, size_t count)
