@@ -519,3 +519,96 @@ __declspec(dllexport) HRESULT WINAPI MFCreate2DMediaBuffer(DWORD width, DWORD he
 	*out = &image->face;
 	return S_OK;
 }
+
+__declspec(dllexport) HRESULT WINAPI MFCreateDXGISurfaceBuffer(REFIID iid, IUnknown *surface, UINT subresource, WINBOOL bottom_up, IMFMediaBuffer **out)
+{
+	D3D11_TEXTURE2D_DESC description;
+	const image_format *format = NULL;
+	ID3D11Texture2D *texture;
+	image_buffer *image;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!surface || !guid_equal(iid, &IID_ID3D11Texture2D) || FAILED(IUnknown_QueryInterface(surface, &IID_ID3D11Texture2D, (void **)&texture)))
+		return E_INVALIDARG;
+	ID3D11Texture2D_GetDesc(texture, &description);
+	for (size_t index = 0; index < ARRAYSIZE(formats) && !format; ++index)
+		if (formats[index].dxgi != DXGI_FORMAT_UNKNOWN && formats[index].dxgi == description.Format)
+			format = &formats[index];
+	status = subresource < description.MipLevels * description.ArraySize ? make_image(format, max(description.Width >> subresource % description.MipLevels, 1),
+		max(description.Height >> subresource % description.MipLevels, 1), bottom_up, &image) : E_INVALIDARG;
+	if (FAILED(status)) {
+		ID3D11Texture2D_Release(texture);
+		return status;
+	}
+	image->texture = texture;
+	image->subresource = subresource;
+	status = MFCreateAttributes(&image->unknowns, 0);
+	if (FAILED(status))
+		image_release(&image->face);
+	else
+		*out = &image->face;
+	return status;
+}
+
+/* A part of another buffer ----------------------------------------------------------------------------------- */
+
+typedef struct {
+	IMFMediaBuffer face;
+	LONG references;
+	IMFMediaBuffer *whole;
+	DWORD offset, length, current;
+} buffer_part;
+
+static HRESULT WINAPI part_query(IMFMediaBuffer *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!guid_equal(iid, &IID_IUnknown) && !guid_equal(iid, &IID_IMFMediaBuffer))
+		return E_NOINTERFACE;
+	*out = self;
+	IMFMediaBuffer_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI part_reference(IMFMediaBuffer *self) { return (ULONG)InterlockedIncrement(&((buffer_part *)self)->references); }
+
+static ULONG WINAPI part_release(IMFMediaBuffer *self)
+{
+	buffer_part *part = (buffer_part *)self;
+	const LONG left = InterlockedDecrement(&part->references);
+	if (left)
+		return (ULONG)left;
+	IMFMediaBuffer_Release(part->whole);
+	LocalFree(part);
+	return 0;
+}
+
+static HRESULT WINAPI part_lock(IMFMediaBuffer *self, BYTE **data, DWORD *longest, DWORD *current)
+{
+	buffer_part *part = (buffer_part *)self;
+	HRESULT status;
+	if (!data)
+		return E_POINTER;
+	status = IMFMediaBuffer_Lock(part->whole, data, NULL, NULL);
+	if (FAILED(status))
+		return status;
+	*data += part->offset;
+	if (longest)
+		*longest = part->length;
+	if (current)
+		*current = part->current;
+	return S_OK;
+}
+
+static HRESULT WINAPI part_unlock(IMFMediaBuffer *self) { return IMFMediaBuffer_Unlock(((buffer_part *)self)->whole); }
+
+static HRESULT WINAPI part_current(IMFMediaBuffer *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((buffer_part *)self)->current;
+	return S_OK;
+}
