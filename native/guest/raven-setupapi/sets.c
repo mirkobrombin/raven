@@ -458,3 +458,93 @@ BOOL WINAPI SetupDiGetDeviceInterfacePropertyW(HDEVINFO handle, PSP_DEVICE_INTER
 		}
 	return fail(ERROR_INVALID_PARAMETER);
 }
+
+/* What the class key of a driver tells, written when the key is first opened. */
+static void describe_driver(HKEY key, DEVINST node)
+{
+	static const struct {
+		const WCHAR *name;
+		const DEVPROPKEY *property;
+	} values[] = {{L"DriverDesc", &DEVPKEY_Device_DriverDesc}, {L"DriverVersion", &DEVPKEY_Device_DriverVersion}, {L"ProviderName", &DEVPKEY_Device_DriverProvider}};
+	WCHAR text[256];
+	for (DWORD index = 0; index < ARRAYSIZE(values); ++index) {
+		ULONG size = sizeof text;
+		DEVPROPTYPE type;
+		if (CM_Get_DevNode_PropertyW(node, values[index].property, &type, (BYTE *)text, &size, 0) == CR_SUCCESS)
+			RegSetValueExW(key, values[index].name, 0, REG_SZ, (BYTE *)text, size);
+	}
+	RegSetValueExW(key, L"DriverDate", 0, REG_SZ, (const BYTE *)L"1-1-2025", 9 * sizeof(WCHAR));
+}
+
+HKEY WINAPI SetupDiOpenDevRegKey(HDEVINFO handle, PSP_DEVINFO_DATA data, DWORD scope, DWORD profile, DWORD kind, REGSAM access)
+{
+	const struct device_item *item = item_at(handle, data);
+	WCHAR path[400], name[MAX_DEVICE_ID_LEN];
+	ULONG size = sizeof name;
+	DWORD made = 0;
+	HKEY key;
+	if (!item)
+		return INVALID_HANDLE_VALUE;
+	if (kind == DIREG_DRV && CM_Get_DevNode_Registry_PropertyW(item->node, CM_DRP_DRIVER, NULL, name, &size, 0) == CR_SUCCESS) {
+		lstrcpyW(path, L"System\\CurrentControlSet\\Control\\Class\\");
+		lstrcatW(path, name);
+	} else if (kind == DIREG_DEV && CM_Get_Device_IDW(item->node, name, ARRAYSIZE(name), 0) == CR_SUCCESS) {
+		lstrcpyW(path, L"System\\CurrentControlSet\\Enum\\");
+		lstrcatW(path, name);
+		lstrcatW(path, L"\\Device Parameters");
+	} else {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return INVALID_HANDLE_VALUE;
+	}
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &made) != ERROR_SUCCESS) {
+		SetLastError(ERROR_KEY_DOES_NOT_EXIST);
+		return INVALID_HANDLE_VALUE;
+	}
+	if (kind == DIREG_DRV)
+		describe_driver(key, item->node);
+	return key;
+}
+
+BOOL WINAPI SetupDiOpenDeviceInfoW(HDEVINFO handle, PCWSTR instance, HWND parent, DWORD flags, PSP_DEVINFO_DATA data)
+{
+	struct device_set *set = set_of(handle);
+	struct device_item *item;
+	DEVINST node;
+	if (!set)
+		return FALSE;
+	if (!instance || !finish(CM_Locate_DevNodeW(&node, (WCHAR *)instance, 0)) || !(item = add_device(set, node)))
+		return instance ? FALSE : fail(ERROR_INVALID_PARAMETER);
+	return !data || give_device(item, data);
+}
+
+BOOL WINAPI SetupDiOpenDeviceInfoA(HDEVINFO handle, PCSTR instance, HWND parent, DWORD flags, PSP_DEVINFO_DATA data)
+{
+	WCHAR wide[MAX_DEVICE_ID_LEN] = L"";
+	if (!instance || !MultiByteToWideChar(CP_ACP, 0, instance, -1, wide, ARRAYSIZE(wide)))
+		return fail(ERROR_INVALID_PARAMETER);
+	return SetupDiOpenDeviceInfoW(handle, wide, parent, flags, data);
+}
+
+BOOL WINAPI SetupDiOpenDeviceInterfaceW(HDEVINFO handle, PCWSTR path, DWORD flags, PSP_DEVICE_INTERFACE_DATA data)
+{
+	struct device_set *set = set_of(handle);
+	struct interface_item *item;
+	GUID guid;
+	ULONG size = sizeof guid;
+	DEVPROPTYPE type;
+	if (!set)
+		return FALSE;
+	if (!path || !finish(CM_Get_Device_Interface_PropertyW(path, &DEVPKEY_DeviceInterface_ClassGuid, &type, (BYTE *)&guid, &size, 0)) || !(item = add_interface(set, &guid, path)))
+		return path ? FALSE : fail(ERROR_INVALID_PARAMETER);
+	return !data || give_interface(item, data);
+}
+
+BOOL WINAPI SetupDiOpenDeviceInterfaceA(HDEVINFO handle, PCSTR path, DWORD flags, PSP_DEVICE_INTERFACE_DATA data)
+{
+	WCHAR *wide = path ? setup_to_wide(path) : NULL;
+	const BOOL opened = SetupDiOpenDeviceInterfaceW(handle, wide, flags, data);
+	const DWORD error = GetLastError();
+	setup_free(wide);
+	SetLastError(error);
+	return opened;
+}
