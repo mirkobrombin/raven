@@ -74,3 +74,83 @@ static HRESULT split(moniker *self, IMoniker *left, IMoniker **before, IMoniker 
 	*last = self->parts[self->count - 1];
 	return result;
 }
+
+/* An object of the class a file belongs to reads the file itself, or the storage it is. */
+static HRESULT open_file(moniker *self, IBindCtx *context, REFIID iid, void **out)
+{
+	const BIND_OPTS2 options = options_of(context);
+	IPersistFile *file;
+	IPersistStorage *stored;
+	IStorage *storage;
+	CLSID clsid;
+	HRESULT result = GetClassFile(self->text, &clsid);
+	if (FAILED(result))
+		return GetFileAttributesW(self->text) == INVALID_FILE_ATTRIBUTES ? MK_E_CANTOPENFILE : result;
+	result = CoCreateInstance(&clsid, NULL, options.dwClassContext, &IID_IPersistFile, (void **)&file);
+	if (SUCCEEDED(result)) {
+		result = IPersistFile_Load(file, self->text, options.grfMode);
+		if (SUCCEEDED(result))
+			return give((IUnknown *)file, context, iid, out);
+		IPersistFile_Release(file);
+		return result;
+	}
+	if (result != E_NOINTERFACE || FAILED(CoCreateInstance(&clsid, NULL, options.dwClassContext, &IID_IPersistStorage, (void **)&stored)))
+		return result;
+	result = StgOpenStorage(self->text, NULL, options.grfMode | STGM_SHARE_EXCLUSIVE, NULL, 0, &storage);
+	if (SUCCEEDED(result)) {
+		result = IPersistStorage_Load(stored, storage);
+		IStorage_Release(storage);
+	}
+	if (SUCCEEDED(result))
+		return give((IUnknown *)stored, context, iid, out);
+	IPersistStorage_Release(stored);
+	return result;
+}
+
+/* A file after another moniker is opened by the class that one leads to. */
+static HRESULT open_file_with(moniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	const BIND_OPTS2 options = options_of(context);
+	IClassFactory *factory;
+	IPersistFile *file;
+	HRESULT result = IMoniker_BindToObject(left, context, NULL, &IID_IClassFactory, (void **)&factory);
+	if (FAILED(result))
+		return result;
+	result = IClassFactory_CreateInstance(factory, NULL, &IID_IPersistFile, (void **)&file);
+	IClassFactory_Release(factory);
+	if (FAILED(result))
+		return result;
+	result = IPersistFile_Load(file, self->text, options.grfMode);
+	if (SUCCEEDED(result))
+		return give((IUnknown *)file, context, iid, out);
+	IPersistFile_Release(file);
+	return result;
+}
+
+/* How long an item's container may take, from the deadline of the binding. */
+static DWORD speed_of(IBindCtx *context)
+{
+	const BIND_OPTS2 options = options_of(context);
+	if (!options.dwTickCountDeadline)
+		return BINDSPEED_INDEFINITE;
+	return options.dwTickCountDeadline > 2500 ? BINDSPEED_MODERATE : BINDSPEED_IMMEDIATE;
+}
+
+static HRESULT container_of(IBindCtx *context, IMoniker *left, IOleItemContainer **out)
+{
+	return left ? IMoniker_BindToObject(left, context, NULL, &IID_IOleItemContainer, (void **)out) : E_INVALIDARG;
+}
+
+static HRESULT class_object(moniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	const BIND_OPTS2 options = options_of(context);
+	IClassActivator *activator;
+	if (!left)
+		return CoGetClassObject(&self->clsid, options.dwClassContext, NULL, iid, out);
+	HRESULT result = IMoniker_BindToObject(left, context, NULL, &IID_IClassActivator, (void **)&activator);
+	if (FAILED(result))
+		return result;
+	result = IClassActivator_GetClassObject(activator, &self->clsid, options.dwClassContext, options.locale, iid, out);
+	IClassActivator_Release(activator);
+	return result;
+}
