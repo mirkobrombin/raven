@@ -94,3 +94,96 @@ typedef struct {
 	void *data;
 	ULONG size;
 } query;
+
+static NTSTATUS NTAPI count_text(const WCHAR *name, ULONG type, void *data, ULONG size, void *context, void *entry)
+{
+	*(ULONG *)context += type == REG_SZ ? size / sizeof(WCHAR) - 1 : 1000;
+	return 0;
+}
+
+static int check_registry(void)
+{
+	static const WCHAR key[] = L"\\Registry\\Machine\\Software\\RavenNative", list[] = L"one\0three\0";
+	ULONG number = 7, read = 0, missing = 0, fallback = 9, length = 0;
+	if (NATIVE(NTSTATUS, RtlCreateRegistryKey, ULONG, const WCHAR *)(0, key) ||
+		NATIVE(NTSTATUS, RtlWriteRegistryValue, ULONG, const WCHAR *, const WCHAR *, ULONG, const void *, ULONG)(0, key, L"n", REG_DWORD, &number, 4) ||
+		NATIVE(NTSTATUS, RtlWriteRegistryValue, ULONG, const WCHAR *, const WCHAR *, ULONG, const void *, ULONG)(0, key, L"l", REG_MULTI_SZ, list, sizeof list))
+		return 1;
+	query table[] = {{NULL, 0x20, L"n", &read}, {NULL, 0x20, L"none", &missing, REG_DWORD, &fallback, 4}, {count_text, 0, L"l"}, {0}};
+	if (NATIVE(NTSTATUS, RtlQueryRegistryValues, ULONG, const WCHAR *, query *, void *, void *)(0, key, table, &length, NULL))
+		return 2;
+	return read != 7 ? 3 : missing != 9 ? 4 : length != 8 ? 5 : 0;
+}
+
+static int check_objects(void)
+{
+	UNICODE_STRING root = TEXT_OF(L"\\??"), drive = TEXT_OF(L"C:"), known = TEXT_OF(L"\\KnownDlls"), missing = TEXT_OF(L"\\None"), target;
+	OBJECT_ATTRIBUTES attributes = {sizeof attributes, NULL, &root, 0x40};
+	HANDLE directory, link;
+	WCHAR text[128];
+	BYTE buffer[1024];
+	ULONG context = 0, used;
+	if (NATIVE(NTSTATUS, NtOpenDirectoryObject, HANDLE *, ULONG, OBJECT_ATTRIBUTES *)(&directory, 3, &attributes))
+		return 1;
+	attributes.RootDirectory = directory;
+	attributes.ObjectName = &drive;
+	target = (UNICODE_STRING){0, sizeof text, text};
+	if (NATIVE(NTSTATUS, NtOpenSymbolicLinkObject, HANDLE *, ULONG, OBJECT_ATTRIBUTES *)(&link, 1, &attributes) ||
+		NATIVE(NTSTATUS, NtQuerySymbolicLinkObject, HANDLE, UNICODE_STRING *, ULONG *)(link, &target, NULL) || text[0] != '\\' || text[1] != 'D')
+		return 2;
+	attributes.RootDirectory = NULL;
+	attributes.ObjectName = &missing;
+	if (NATIVE(NTSTATUS, NtOpenDirectoryObject, HANDLE *, ULONG, OBJECT_ATTRIBUTES *)(&link, 3, &attributes) != (NTSTATUS)0xc0000034)
+		return 3;
+	attributes.ObjectName = &known;
+	if (NATIVE(NTSTATUS, NtOpenDirectoryObject, HANDLE *, ULONG, OBJECT_ATTRIBUTES *)(&link, 3, &attributes))
+		return 4;
+	int found = 0;
+	for (;;) {
+		const NTSTATUS status = NATIVE(NTSTATUS, NtQueryDirectoryObject, HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *)
+			(link, buffer, sizeof buffer, TRUE, FALSE, &context, &used);
+		if (status == (NTSTATUS)0x8000001a)
+			break;
+		if (status || context > 100)
+			return 5;
+		found += !lstrcmpiW(((UNICODE_STRING *)buffer)->Buffer, L"kernel32.dll");
+	}
+	return found == 1 ? 0 : 6;
+}
+
+static int check_data(void)
+{
+	static BYTE plain[10000], packed[12000], again[10000], work[8192];
+	static const BYTE md5[] = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72};
+	static const BYTE sha[] = {0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d};
+	/* The example of the published description of the format. */
+	static const BYTE sample[] = {0x38, 0xb0, 0x88, 0x46, 0x23, 0x20, 0x00, 0x20, 0x47, 0x20, 0x41, 0x00, 0x10, 0xa2, 0x47, 0x01, 0xa0, 0x45, 0x20, 0x44,
+		0x00, 0x08, 0x45, 0x01, 0x50, 0x79, 0x00, 0xc0, 0x45, 0x20, 0x05, 0x24, 0x13, 0x88, 0x05, 0xb4, 0x02, 0x4a, 0x44, 0xef, 0x03, 0x58, 0x02, 0x8c,
+		0x09, 0x16, 0x01, 0x48, 0x45, 0x00, 0xbe, 0x00, 0x9e, 0x00, 0x04, 0x01, 0x18, 0x90, 0x00};
+	ULONG size = 0, back = 0, context[64], digest[5];
+	for (int index = 0; index < (int)sizeof plain; ++index)
+		plain[index] = (BYTE)(index < 5000 ? index / 7 % 50 : (index * 2654435761U) >> 13);
+	if (NATIVE(NTSTATUS, RtlCompressBuffer, USHORT, BYTE *, ULONG, BYTE *, ULONG, ULONG, ULONG *, void *)
+			(2, plain, sizeof plain, packed, sizeof packed, 4096, &size, work) || size >= sizeof plain)
+		return 1;
+	if (NATIVE(NTSTATUS, RtlDecompressBuffer, USHORT, BYTE *, ULONG, BYTE *, ULONG, ULONG *)(2, again, sizeof again, packed, size, &back) ||
+		back != sizeof plain || !same(plain, again, sizeof plain))
+		return 2;
+	if (NATIVE(NTSTATUS, RtlDecompressBuffer, USHORT, BYTE *, ULONG, const BYTE *, ULONG, ULONG *)(2, again, sizeof again, sample, sizeof sample, &back) ||
+		!same(again, "F# F# G A A G F# E D D E F# F# E E F# F# G A A ", 47))
+		return 3;
+	NATIVE(void, MD5Init, void *)(context);
+	NATIVE(void, MD5Update, void *, const void *, ULONG)(context, "abc", 3);
+	NATIVE(void, MD5Final, void *)(context);
+	if (!same((BYTE *)context + 88, md5, 16))
+		return 4;
+	NATIVE(void, A_SHAInit, void *)(context);
+	NATIVE(void, A_SHAUpdate, void *, const void *, ULONG)(context, "abc", 3);
+	NATIVE(void, A_SHAFinal, void *, ULONG *)(context, digest);
+	return same(digest, sha, 20) ? 0 : 5;
+}
+
+static int __cdecl by_value(const void *left, const void *right)
+{
+	return *(const int *)left - *(const int *)right;
+}
