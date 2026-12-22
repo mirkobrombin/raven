@@ -93,3 +93,98 @@ NATIVE(NTSTATUS) RtlSetCurrentDirectory_U(const UNICODE_STRING *path)
 	release(copy);
 	return status;
 }
+
+/* The native name of a file: \??\ before the full path, with a share under UNC and a path that names the device kept as it is. */
+static NTSTATUS native_name(const WCHAR *path, UNICODE_STRING *result, WCHAR **file)
+{
+	static const WCHAR local[] = L"\\??\\", share[] = L"\\??\\UNC\\";
+	WCHAR *full = NULL;
+	const ULONG device = path ? RtlIsDosDeviceName_U(path) : 0;
+	if (!path || !*path)
+		return STATUS_OBJECT_NAME_INVALID;
+	const WCHAR *rest = path, *prefix = local;
+	const BOOL literal = separator(path[0]) && (separator(path[1]) || path[1] == '?') && path[2] == '?' && separator(path[3]);
+	if (literal) {
+		rest = path + 4;
+	} else if (device) {
+		rest = path + HIWORD(device) / sizeof(WCHAR);
+	} else {
+		const DWORD count = GetFullPathNameW(path, 0, NULL, NULL);
+		if (!count)
+			return last_status();
+		if (!(full = allocate(((SIZE_T)count + 1) * sizeof(WCHAR))))
+			return STATUS_NO_MEMORY;
+		GetFullPathNameW(path, count + 1, full, NULL);
+		rest = full;
+		if (separator(full[0]) && separator(full[1])) {
+			const BOOL dotted = full[2] == '.' && separator(full[3]);
+			prefix = dotted ? local : share;
+			rest = full + (dotted ? 4 : 2);
+		}
+	}
+	const SIZE_T count = device && !literal ? LOWORD(device) / sizeof(WCHAR) : (SIZE_T)lstrlenW(rest), before = lstrlenW(prefix);
+	const SIZE_T size = (before + count + 1) * sizeof(WCHAR);
+	WCHAR *text = size > 0xffff ? NULL : allocate(size);
+	if (text) {
+		CopyMemory(text, prefix, before * sizeof(WCHAR));
+		CopyMemory(text + before, rest, count * sizeof(WCHAR));
+		*result = (UNICODE_STRING){(USHORT)(size - sizeof(WCHAR)), (USHORT)size, text};
+		if (file) {
+			WCHAR *last = text + before + count;
+			while (last > text && last[-1] != '\\')
+				--last;
+			*file = *last ? last : NULL;
+		}
+	}
+	release(full);
+	return text ? STATUS_SUCCESS : size > 0xffff ? STATUS_NAME_TOO_LONG : STATUS_NO_MEMORY;
+}
+
+NATIVE(NTSTATUS) RtlDosPathNameToNtPathName_U_WithStatus(const WCHAR *path, UNICODE_STRING *result, WCHAR **file, CURDIR *directory)
+{
+	if (directory)
+		ZeroMemory(directory, sizeof *directory);
+	return native_name(path, result, file);
+}
+
+NATIVE(BOOLEAN) RtlDosPathNameToNtPathName_U(const WCHAR *path, UNICODE_STRING *result, WCHAR **file, CURDIR *directory)
+{
+	return NT_SUCCESS(RtlDosPathNameToNtPathName_U_WithStatus(path, result, file, directory));
+}
+
+/* No directory handle is kept for the current directory, so a relative name is always given whole, which is an answer too. */
+NATIVE(NTSTATUS) RtlDosPathNameToRelativeNtPathName_U_WithStatus(const WCHAR *path, UNICODE_STRING *result, WCHAR **file, RTL_RELATIVE_NAME *relative)
+{
+	if (relative)
+		ZeroMemory(relative, sizeof *relative);
+	return native_name(path, result, file);
+}
+
+NATIVE(BOOLEAN) RtlDosPathNameToRelativeNtPathName_U(const WCHAR *path, UNICODE_STRING *result, WCHAR **file, RTL_RELATIVE_NAME *relative)
+{
+	return NT_SUCCESS(RtlDosPathNameToRelativeNtPathName_U_WithStatus(path, result, file, relative));
+}
+
+NATIVE(void) RtlReleaseRelativeName(RTL_RELATIVE_NAME *relative)
+{
+}
+
+NATIVE(ULONG) RtlGetLongestNtPathLength(void)
+{
+	return MAX_PATH + 17;
+}
+
+NATIVE(BOOLEAN) RtlDoesFileExists_U(const WCHAR *path)
+{
+	return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+NATIVE(ULONG) RtlDosSearchPath_U(const WCHAR *folders, const WCHAR *name, const WCHAR *extension, ULONG size, WCHAR *buffer, WCHAR **file)
+{
+	return SearchPathW(folders, name, extension, size / sizeof(WCHAR), buffer, file) * sizeof(WCHAR);
+}
+
+NATIVE(NTSTATUS) RtlSetSearchPathMode(ULONG flags)
+{
+	return done(SetSearchPathMode(flags));
+}
