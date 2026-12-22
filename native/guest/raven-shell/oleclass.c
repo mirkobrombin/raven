@@ -96,3 +96,98 @@ HRESULT WINAPI OleRegGetUserType(REFCLSID clsid, DWORD form, LPOLESTR *type)
 	raven_class_key(clsid, L"", key);
 	return raven_class_value(key, NULL, text, MAX_PATH) ? raven_task_text(text, type) : REGDB_E_READREGDB;
 }
+
+HRESULT WINAPI OleRegGetMiscStatus(REFCLSID clsid, DWORD aspect, DWORD *status)
+{
+	WCHAR key[MAX_PATH], subkey[40], text[32];
+	const WCHAR *at = text;
+	if (!clsid || !status)
+		return E_INVALIDARG;
+	*status = 0;
+	if (!class_exists(clsid))
+		return REGDB_E_CLASSNOTREG;
+	wsprintfW(subkey, L"\\MiscStatus\\%u", aspect);
+	raven_class_key(clsid, subkey, key);
+	if (!raven_class_value(key, NULL, text, 32)) {
+		raven_class_key(clsid, L"\\MiscStatus", key);
+		if (!raven_class_value(key, NULL, text, 32))
+			return S_OK;
+	}
+	*status = (DWORD)number_at(&at);
+	return S_OK;
+}
+
+/* --- The verbs of a class. --- */
+
+typedef struct {
+	OLEVERB verb;
+	WCHAR name[64];
+} class_verb;
+
+typedef struct {
+	IEnumOLEVERB iface;
+	LONG refs;
+	ULONG count, next;
+	class_verb verbs[];
+} verb_list;
+
+static const IEnumOLEVERBVtbl verb_vtbl;
+
+static verb_list *new_verb_list(ULONG count)
+{
+	verb_list *list = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *list + count * sizeof(class_verb));
+	if (list) {
+		list->iface.lpVtbl = (IEnumOLEVERBVtbl *)&verb_vtbl;
+		list->refs = 1;
+		list->count = count;
+	}
+	return list;
+}
+
+static HRESULT WINAPI verbs_QueryInterface(IEnumOLEVERB *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IEnumOLEVERB) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumOLEVERB_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI verbs_AddRef(IEnumOLEVERB *iface)
+{
+	return InterlockedIncrement(&((verb_list *)iface)->refs);
+}
+
+static ULONG WINAPI verbs_Release(IEnumOLEVERB *iface)
+{
+	const LONG refs = InterlockedDecrement(&((verb_list *)iface)->refs);
+	if (!refs)
+		HeapFree(GetProcessHeap(), 0, iface);
+	return refs;
+}
+
+static HRESULT WINAPI verbs_Next(IEnumOLEVERB *iface, ULONG wanted, OLEVERB *out, ULONG *fetched)
+{
+	verb_list *self = (verb_list *)iface;
+	ULONG given = 0;
+	if (!out || (wanted > 1 && !fetched))
+		return E_INVALIDARG;
+	for (; given < wanted && self->next < self->count; ++given, ++self->next) {
+		out[given] = self->verbs[self->next].verb;
+		if (FAILED(raven_task_text(self->verbs[self->next].name, &out[given].lpszVerbName)))
+			break;
+	}
+	if (fetched)
+		*fetched = given;
+	return given == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI verbs_Skip(IEnumOLEVERB *iface, ULONG count)
+{
+	verb_list *self = (verb_list *)iface;
+	const ULONG left = self->count - self->next;
+	self->next += count < left ? count : left;
+	return count <= left ? S_OK : S_FALSE;
+}
