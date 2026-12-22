@@ -169,3 +169,82 @@ static void let_go(voice *voice)
 	voice->released = TRUE;
 	voice->rising = FALSE;
 }
+
+static void note_on(synth *synth, BYTE number, BYTE note, BYTE velocity)
+{
+	const BOOL drums = number == 9;
+	/* The same note struck again takes the place of the one that sounds, and a closed hi-hat silences the open one. */
+	for (int index = 0; index < VOICES; ++index) {
+		voice *each = &synth->voices[index];
+		if (each->active && each->channel == number && (each->note == note || (drums && (note == 42 || note == 44) && each->note == 46)))
+			let_go(each);
+	}
+	voice *voice = take_voice(synth);
+	memset(voice, 0, sizeof *voice);
+	voice->active = voice->rising = TRUE;
+	voice->channel = number;
+	voice->note = note;
+	voice->age = ++synth->age;
+	voice->patch = &families[synth->channels[number].program >> 3];
+	voice->gain = (float)velocity * (float)velocity / 16129.0f;
+	if (drums) {
+		const drum drum = drum_of(note);
+		patch *own = &synth->drums[voice - synth->voices];
+		*own = (patch){1.0f, 0.0f, 0.0f, 0.001f, drum.decay, 0.0f, drum.decay};
+		voice->patch = own;
+		voice->noise = drum.noise;
+		voice->slide = drum.from / drum.pitch - 1.0f;
+	}
+	voice->depth = voice->patch->depth;
+	voice->depth_fall = voice->patch->depth_time > 0.0f ? fall_over(synth, voice->patch->depth_time) : 1.0f;
+	voice->rise = 1.0f / (voice->patch->attack * synth->rate);
+	voice->fall = fall_over(synth, voice->patch->decay);
+	voice->let_go = fall_over(synth, voice->patch->release);
+}
+
+static void note_off(synth *synth, BYTE number, BYTE note)
+{
+	for (int index = 0; index < VOICES; ++index) {
+		voice *voice = &synth->voices[index];
+		if (!voice->active || voice->released || voice->channel != number || voice->note != note)
+			continue;
+		/* A drum rings out by itself. */
+		if (number == 9)
+			continue;
+		if (synth->channels[number].sustained)
+			voice->held = TRUE;
+		else
+			let_go(voice);
+	}
+}
+
+void synth_silence(synth *synth, BOOL at_once)
+{
+	for (int index = 0; index < VOICES; ++index) {
+		if (at_once)
+			synth->voices[index].active = FALSE;
+		else if (synth->voices[index].active)
+			let_go(&synth->voices[index]);
+	}
+}
+
+BOOL synth_sounding(const synth *synth)
+{
+	for (int index = 0; index < VOICES; ++index)
+		if (synth->voices[index].active)
+			return TRUE;
+	return FALSE;
+}
+
+static void end_channel(synth *synth, BYTE number, BOOL at_once)
+{
+	for (int index = 0; index < VOICES; ++index) {
+		voice *voice = &synth->voices[index];
+		if (!voice->active || voice->channel != number)
+			continue;
+		if (at_once)
+			voice->active = FALSE;
+		else
+			let_go(voice);
+	}
+}
