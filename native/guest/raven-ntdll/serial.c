@@ -67,3 +67,50 @@ static DWORD whole_speed(DWORD speed)
 			return speeds[index][1];
 	return speed;
 }
+
+/* 9600,n,8,1 with an x or a p for the flow control. */
+static BOOL read_old_settings(const WCHAR *text, DCB *settings)
+{
+	DWORD value;
+	if (!read_count(&text, &value))
+		return FALSE;
+	settings->BaudRate = whole_speed(value);
+	settings->StopBits = settings->BaudRate == 110 ? TWOSTOPBITS : ONESTOPBIT;
+	settings->ByteSize = 7;
+	set_parity('E', settings);
+	for (int part = 0; part < 4; ++part) {
+		while (*text == ' ')
+			++text;
+		if (!*text)
+			break;
+		if (*text++ != ',')
+			return FALSE;
+		while (*text == ' ')
+			++text;
+		if (is_end(*text))
+			continue;
+		if (part == 0 ? !set_parity(*text++, settings) : part == 2 && !set_stop_bits(&text, settings))
+			return FALSE;
+		if (part == 1) {
+			if (!read_count(&text, &value) || value < 5 || value > 8)
+				return FALSE;
+			settings->ByteSize = (BYTE)value;
+		}
+		if (part == 3) {
+			const WCHAR flow = upper_character(*text++);
+			if (flow != 'X' && flow != 'P')
+				return FALSE;
+			settings->fInX = settings->fOutX = flow == 'X';
+			settings->fOutxCtsFlow = settings->fOutxDsrFlow = flow == 'P';
+			settings->fDtrControl = flow == 'P' ? DTR_CONTROL_HANDSHAKE : DTR_CONTROL_ENABLE;
+			settings->fRtsControl = flow == 'P' ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_ENABLE;
+			return !*text;
+		}
+	}
+	if (*text)
+		return FALSE;
+	settings->fInX = settings->fOutX = settings->fOutxCtsFlow = settings->fOutxDsrFlow = FALSE;
+	settings->fDtrControl = DTR_CONTROL_ENABLE;
+	settings->fRtsControl = RTS_CONTROL_ENABLE;
+	return TRUE;
+}
