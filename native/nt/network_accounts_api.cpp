@@ -87,3 +87,79 @@ bool add_user(RecordBlock &block, uint32_t level, const std::u16string &name)
 	block.end();
 	return true;
 }
+
+// GROUP_INFO_0 to 3 of the group every account of the computer is in.
+bool add_global_group(RecordBlock &block, uint32_t level)
+{
+	constexpr uint32_t enabled = 7;
+	block.text(u"None");
+	if (level)
+		block.text(u"Ordinary users");
+	if (level == 2)
+		block.number(users_group);
+	else if (level == 3)
+		block.bytes(make_sid(5, {21, 1000, 1000, 1000, users_group}));
+	if (level >= 2)
+		block.number(enabled);
+	block.end();
+	return level <= 3;
+}
+
+// Each handler keeps a copy of its own.
+class NetworkAccounts {
+public:
+	NetworkAccounts(ApiRegistry &registry, KernelContext &context) : registry(registry), context(context) {}
+
+	void add_all()
+	{
+		add_users();
+		add_groups();
+		add_computer();
+		add_domains();
+		add_empty_lists();
+		add_refusals();
+	}
+
+private:
+	using Fill = std::function<uint32_t(ApiCall &, RecordBlock &)>;
+
+	// Whether a server is this computer, by any of its names.
+	static bool here(ApiCall &call, uint64_t address)
+	{
+		if (!address)
+			return true;
+		auto name = call.wide(address, 256);
+		while (name.starts_with(u'\\'))
+			name.erase(0, 1);
+		char host[256] = {};
+		::gethostname(host, sizeof host - 1);
+		const auto full = from_utf8(host);
+		return name.empty() || name == u"." || equal_fold(name, u"localhost") || name == u"127.0.0.1" || equal_fold(name, full) || equal_fold(name, full.substr(0, full.find(u'.'))) ||
+			equal_fold(name, computer_name());
+	}
+
+	// A list or a structure in a block NetApiBufferFree gives back, whose address goes to an argument; with a list the numbers of its
+	// entries follow, after the length the program would like it to have.
+	void give(const char *name, uint32_t arguments, size_t buffer, bool list, Fill fill)
+	{
+		registry.add(name, arguments, [*this, buffer, list, fill = std::move(fill)](ApiCall &call) {
+			if (!call[buffer] || (list && (!call[buffer + 2] || !call[buffer + 3]))) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			call.store_pointer(call[buffer], 0);
+			RecordBlock block(call.pointer_width());
+			uint32_t status = here(call, call[0]) ? fill(call, block) : error_bad_network_path;
+			if (!status && (block.count() || !list)) {
+				const auto address = block.place(call, context.allocator);
+				call.store_pointer(call[buffer], address);
+				status = address ? 0 : error_out_of_memory;
+			}
+			if (list)
+				for (const size_t index : {buffer + 2, buffer + 3})
+					call.store<uint32_t>(call[index], status ? 0 : uint32_t(block.count()));
+			call.ret(status);
+		});
+	}
+
+	bool is_user(ApiCall &call, uint64_t name) const { return name && equal_fold(call.wide(name, 256), context.paths.user_name()); }
