@@ -370,3 +370,39 @@ NATIVE(NTSTATUS) RtlUTF8ToUnicodeN(WCHAR *target, ULONG size, ULONG *used, const
 	*used = count * sizeof(WCHAR);
 	return full ? STATUS_BUFFER_TOO_SMALL : bad ? STATUS_SOME_NOT_MAPPED : STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) RtlUnicodeToUTF8N(char *target, ULONG size, ULONG *used, const WCHAR *source, ULONG length)
+{
+	const ULONG units = length / sizeof(WCHAR);
+	ULONG count = 0;
+	BOOL bad = FALSE, full = FALSE;
+	if (!source)
+		return STATUS_INVALID_PARAMETER_4;
+	if (!used)
+		return STATUS_INVALID_PARAMETER;
+	if (target && (length & 1))
+		return STATUS_INVALID_PARAMETER_5;
+	for (ULONG index = 0; index < units; ++index) {
+		ULONG character = source[index];
+		if ((character & 0xfc00) == 0xd800 && index + 1 < units && (source[index + 1] & 0xfc00) == 0xdc00) {
+			character = 0x10000 + ((character & 0x3ff) << 10) + (source[++index] & 0x3ff);
+		} else if ((character & 0xf800) == 0xd800) {
+			character = 0xfffd;
+			bad = TRUE;
+		}
+		const ULONG bytes = character < 0x80 ? 1 : character < 0x800 ? 2 : character < 0x10000 ? 3 : 4;
+		if (target && count + bytes > size) {
+			full = TRUE;
+			break;
+		}
+		if (target) {
+			static const BYTE lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
+			for (ULONG byte = bytes - 1; byte; --byte, character >>= 6)
+				target[count + byte] = (char)(0x80 | (character & 0x3f));
+			target[count] = (char)(lead[bytes] | character);
+		}
+		count += bytes;
+	}
+	*used = count;
+	return full ? STATUS_BUFFER_TOO_SMALL : bad ? STATUS_SOME_NOT_MAPPED : STATUS_SUCCESS;
+}
