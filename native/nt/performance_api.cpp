@@ -715,3 +715,86 @@ void register_paths(ApiRegistry &registry)
 		registry.add("PdhExpandWildCardPath" + letter, 5, [expand_path](ApiCall &call) { expand_path(call, call[1], call[2], call[3]); });
 	}
 }
+
+void register_lists(ApiRegistry &registry)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		const auto text = [wide](ApiCall &call, uint64_t address) {
+			return !address ? std::u16string() : wide ? call.wide(address, 1024) : from_ansi(call.narrow(address, 1024), 1252);
+		};
+		registry.add("PdhConnectMachine" + letter, 1, [&registry, text](ApiCall &call) { call.ret(here(registry, call, text(call, call[0])) ? 0 : no_machine); });
+		registry.add("PdhEnumObjects" + letter, 6, [&registry, text, wide](ApiCall &call) {
+			if (!here(registry, call, text(call, call[1])))
+				call.ret(no_machine);
+			else
+				call.ret(call[3] ? give(call, call[2], call[3], string_list(object_names()), wide) : invalid_argument);
+		});
+		// PdhEnumObjectItems(source, machine, object, counters, their size, instances, their size, detail, flags)
+		registry.add("PdhEnumObjectItems" + letter, 9, [&registry, text, wide](ApiCall &call) {
+			const auto object = text(call, call[2]);
+			std::vector<std::u16string> names, instances;
+			for (const auto &info : counters) {
+				if (!equal_fold(object, info.object))
+					continue;
+				if (names.empty())
+					for (const auto &[instance, sample] : measure(registry, call, info))
+						if (!instance.empty())
+							instances.push_back(instance);
+				names.push_back(info.name);
+			}
+			if (names.empty() || !call[4] || !call[6]) {
+				call.ret(names.empty() ? no_object : invalid_argument);
+				return;
+			}
+			const auto first = give(call, call[3], call[4], string_list(names), wide);
+			// An object without instances needs no room for them.
+			if (instances.empty()) {
+				call.store<uint32_t>(call[6], 0);
+				call.ret(first);
+				return;
+			}
+			const auto second = give(call, call[5], call[6], string_list(instances), wide);
+			call.ret(first ? first : second);
+		});
+		registry.add("PdhLookupPerfNameByIndex" + letter, 4, [text, wide](ApiCall &call) {
+			const uint32_t wanted = call.u32(1);
+			for (const auto &info : counters)
+				if (wanted && call[3] && (info.object_index == wanted || info.index == wanted)) {
+					call.ret(give(call, call[2], call[3], std::u16string(info.object_index == wanted ? info.object : info.name) + u'\0', wide));
+					return;
+				}
+			call.ret(call[3] ? string_not_found : invalid_argument);
+		});
+		registry.add("PdhLookupPerfIndexByName" + letter, 3, [text](ApiCall &call) {
+			const auto wanted = text(call, call[1]);
+			for (const auto &info : counters) {
+				const uint32_t index = equal_fold(wanted, info.object) ? info.object_index : equal_fold(wanted, info.name) ? info.index : 0;
+				if (index && call[2]) {
+					call.store<uint32_t>(call[2], index);
+					call.ret(0);
+					return;
+				}
+			}
+			call.ret(call[2] ? string_not_found : invalid_argument);
+		});
+	}
+	registry.add("PdhGetDllVersion", 1, [](ApiCall &call) {
+		constexpr uint32_t version = 0x0503;
+		if (call[0])
+			call.store<uint32_t>(call[0], version);
+		call.ret(call[0] ? 0 : invalid_argument);
+	});
+}
+
+}
+
+void register_performance_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_queries(registry, context);
+	register_values(registry, context);
+	register_paths(registry);
+	register_lists(registry);
+}
+
+}
