@@ -93,3 +93,95 @@ SECURITY_STATUS WINAPI NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *out, LPCWST
 	*out = (NCRYPT_PROV_HANDLE)provider;
 	return ERROR_SUCCESS;
 }
+
+SECURITY_STATUS WINAPI NCryptIsAlgSupported(NCRYPT_PROV_HANDLE provider, LPCWSTR name, DWORD flags)
+{
+	return !is_provider(provider) ? NTE_INVALID_HANDLE : find_algorithm(name) ? ERROR_SUCCESS : NTE_NOT_SUPPORTED;
+}
+
+SECURITY_STATUS WINAPI NCryptEnumAlgorithms(NCRYPT_PROV_HANDLE provider, DWORD operations, DWORD *count, NCryptAlgorithmName **out, DWORD flags)
+{
+	NCryptAlgorithmName *list;
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!count || !out)
+		return NTE_INVALID_PARAMETER;
+	list = take(sizeof *list * ARRAYSIZE(algorithms));
+	if (!list)
+		return NTE_NO_MEMORY;
+	*count = 0;
+	for (DWORD index = 0; index < ARRAYSIZE(algorithms); ++index) {
+		if (operations && !(operations & algorithms[index].operations))
+			continue;
+		list[*count].pszName = (WCHAR *)algorithms[index].name;
+		list[*count].dwClass = algorithms[index].interface_id;
+		list[(*count)++].dwAlgOperations = algorithms[index].operations;
+	}
+	*out = list;
+	return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptEnumStorageProviders(DWORD *count, NCryptProviderName **out, DWORD flags)
+{
+	static const WCHAR *const names[] = {MS_KEY_STORAGE_PROVIDER, MS_SMART_CARD_KEY_STORAGE_PROVIDER, MS_PLATFORM_KEY_STORAGE_PROVIDER};
+	NCryptProviderName *list;
+	if (!count || !out)
+		return NTE_INVALID_PARAMETER;
+	list = take(sizeof *list * ARRAYSIZE(names));
+	if (!list)
+		return NTE_NO_MEMORY;
+	for (*count = 0; *count < ARRAYSIZE(names); ++*count) {
+		list[*count].pszName = (WCHAR *)names[*count];
+		list[*count].pszComment = (WCHAR *)L"";
+	}
+	*out = list;
+	return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptFreeBuffer(PVOID block)
+{
+	give_back(block);
+	return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptFreeObject(NCRYPT_HANDLE handle)
+{
+	struct key *key = key_of(handle);
+	if (key) {
+		free_key(key);
+	} else if (is_provider(handle)) {
+		((struct provider *)handle)->magic = 0;
+		give_back((void *)handle);
+	} else if (handle && ((struct secret *)handle)->magic == SECRET_MAGIC) {
+		struct secret *secret = (struct secret *)handle;
+		BCryptDestroySecret(secret->handle);
+		secret->magic = 0;
+		give_back(secret);
+	} else {
+		return NTE_INVALID_HANDLE;
+	}
+	return ERROR_SUCCESS;
+}
+
+/* A change of the keys is a change of their folder. */
+SECURITY_STATUS WINAPI NCryptNotifyChangeKey(NCRYPT_PROV_HANDLE provider, HANDLE *event, DWORD flags)
+{
+	WCHAR folder[MAX_PATH];
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!event)
+		return NTE_INVALID_PARAMETER;
+	if (flags & NCRYPT_UNREGISTER_NOTIFY_FLAG)
+		return FindCloseChangeNotification(*event) ? ERROR_SUCCESS : NTE_INVALID_HANDLE;
+	if (!(flags & NCRYPT_REGISTER_NOTIFY_FLAG))
+		return FindNextChangeNotification(*event) ? ERROR_SUCCESS : NTE_INVALID_HANDLE;
+	if (!key_folder(flags & NCRYPT_MACHINE_KEY_FLAG, folder))
+		return NTE_INTERNAL_ERROR;
+	*event = FindFirstChangeNotificationW(folder, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+	return *event == INVALID_HANDLE_VALUE ? NTE_INTERNAL_ERROR : ERROR_SUCCESS;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	return TRUE;
+}
