@@ -153,3 +153,89 @@ EXPORT MMRESULT WINAPI joySetThreshold(UINT id, UINT threshold)
 	joysticks[id].threshold = threshold;
 	return JOYERR_NOERROR;
 }
+
+static UINT distance(UINT from, UINT to) { return from > to ? from - to : to - from; }
+
+/* The timer of a captured joystick. The messages exist for the first two alone, and tell of four buttons. */
+static void CALLBACK joystick_look(HWND unused, UINT message, UINT_PTR timer, DWORD time)
+{
+	EnterCriticalSection(&joystick_lock);
+	UINT id = 0;
+	while (id < 2 && (!joysticks[id].window || joysticks[id].timer != timer))
+		++id;
+	if (id == 2) {
+		LeaveCriticalSection(&joystick_lock);
+		return;
+	}
+	joystick *const stick = &joysticks[id];
+	const HWND window = stick->window;
+	const JOYINFO before = stick->last;
+	JOYINFO now;
+	const MMRESULT result = joyGetPos(id, &now);
+	const UINT threshold = stick->threshold;
+	const BOOL moved = !result && (!stick->changes_only || distance(before.wXpos, now.wXpos) > threshold || distance(before.wYpos, now.wYpos) > threshold);
+	const BOOL slid = !result && (!stick->changes_only || distance(before.wZpos, now.wZpos) > threshold);
+	if (!result) {
+		stick->last.wButtons = now.wButtons;
+		if (moved)
+			stick->last.wXpos = now.wXpos, stick->last.wYpos = now.wYpos;
+		if (slid)
+			stick->last.wZpos = now.wZpos;
+	}
+	LeaveCriticalSection(&joystick_lock);
+	BOOL(WINAPI *is_window)(HWND) = (void *)user32_function("IsWindow");
+	LRESULT(WINAPI *send)(HWND, UINT, WPARAM, LPARAM) = (void *)user32_function("SendMessageW");
+	if (!is_window || !send || !is_window(window)) {
+		joyReleaseCapture(id);
+		return;
+	}
+	if (result)
+		return;
+	const LPARAM place = MAKELPARAM(now.wXpos, now.wYpos);
+	for (UINT button = 0; button < 4; ++button)
+		if ((before.wButtons ^ now.wButtons) & (1u << button))
+			send(window, (now.wButtons & (1u << button) ? MM_JOY1BUTTONDOWN : MM_JOY1BUTTONUP) + id,
+				(JOY_BUTTON1CHG << button) | (now.wButtons & 0xf), place);
+	if (moved)
+		send(window, MM_JOY1MOVE + id, now.wButtons & 0xf, place);
+	if (slid)
+		send(window, MM_JOY1ZMOVE + id, now.wButtons & 0xf, MAKELPARAM(now.wZpos, 0));
+}
+
+EXPORT MMRESULT WINAPI joySetCapture(HWND window, UINT id, UINT period, BOOL changed)
+{
+	BOOL(WINAPI *is_window)(HWND) = (void *)user32_function("IsWindow");
+	UINT_PTR(WINAPI *set_timer)(HWND, UINT_PTR, UINT, TIMERPROC) = (void *)user32_function("SetTimer");
+	JOYINFO now;
+	if (id >= 2 || !is_window || !set_timer || !is_window(window))
+		return JOYERR_PARMS;
+	const MMRESULT result = joyGetPos(id, &now);
+	if (result)
+		return result;
+	EnterCriticalSection(&joystick_lock);
+	joystick *const stick = &joysticks[id];
+	const BOOL free = !stick->window;
+	if (free) {
+		stick->timer = set_timer(NULL, 0, period < 10 ? 10 : period > 1000 ? 1000 : period, joystick_look);
+		stick->window = stick->timer ? window : NULL;
+		stick->changes_only = changed;
+		stick->last = now;
+	}
+	const BOOL taken = free && stick->window;
+	LeaveCriticalSection(&joystick_lock);
+	return taken ? JOYERR_NOERROR : JOYERR_NOCANDO;
+}
+
+EXPORT MMRESULT WINAPI joyReleaseCapture(UINT id)
+{
+	BOOL(WINAPI *kill_timer)(HWND, UINT_PTR) = (void *)user32_function("KillTimer");
+	if (id >= RAVEN_GAMEPADS)
+		return JOYERR_PARMS;
+	EnterCriticalSection(&joystick_lock);
+	if (joysticks[id].window && kill_timer)
+		kill_timer(NULL, joysticks[id].timer);
+	joysticks[id].window = NULL;
+	joysticks[id].timer = 0;
+	LeaveCriticalSection(&joystick_lock);
+	return JOYERR_NOERROR;
+}

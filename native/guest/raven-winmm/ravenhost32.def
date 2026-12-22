@@ -7,3 +7,5 @@ EXPORTS
 	RavenAudioReset@4
 	RavenAudioClose@4
 	RavenWmaDecode@20
+	RavenGamepadRead@8
+	RavenGamepadRumble@12
