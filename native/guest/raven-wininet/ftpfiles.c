@@ -462,3 +462,24 @@ HINTERNET WINAPI FtpFindFirstFileA(HINTERNET name, LPCSTR pattern, WIN32_FIND_DA
 	const struct job job = {.remote = widen(pattern), .out = out, .flags = flags, .context = context};
 	return (HINTERNET)dispatch(name, &job, find_first);
 }
+
+static BOOL find_next(HINTERNET name, void *out, BOOL wide)
+{
+	struct handle *found = hold(name, INTERNET_HANDLE_TYPE_FTP_FIND);
+	WIN32_FIND_DATAW next;
+	BOOL more;
+	if (!found)
+		return FALSE;
+	/* The whole listing is here already, so this never waits. */
+	EnterCriticalSection(&found->lock);
+	more = ftp_next(found, &next);
+	LeaveCriticalSection(&found->lock);
+	release(found);
+	if (!more)
+		return fail(ERROR_NO_MORE_FILES);
+	give_found(&next, out, wide);
+	return TRUE;
+}
+
+BOOL WINAPI InternetFindNextFileW(HINTERNET name, LPVOID out) { return find_next(name, out, TRUE); }
+BOOL WINAPI InternetFindNextFileA(HINTERNET name, LPVOID out) { return find_next(name, out, FALSE); }
