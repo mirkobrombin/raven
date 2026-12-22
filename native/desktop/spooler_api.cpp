@@ -149,3 +149,71 @@ void document_properties(ApiCall &call, bool wide)
 		call.write(call[3], settings->mode(printer->name, wide));
 	call.ret(1);
 }
+
+// DeviceCapabilities(printer, port, capability, output, mode): a number, or with an output as many entries as there are.
+void capabilities(ApiCall &call, bool wide)
+{
+	const auto printer = find_printer(text_of(call, call[0], wide));
+	const auto settings = settings_of(call, call[4], wide);
+	if (!printer || !settings) {
+		call.fail(printer ? error_invalid_parameter : error_invalid_printer, failed_capability);
+		return;
+	}
+	const auto papers = printer_papers();
+	const uint64_t output = call[3];
+	const auto name_at = [&](size_t index, size_t characters, const std::string &name) {
+		if (wide)
+			call.put_wide(output + index * characters * 2, from_utf8(name), characters);
+		else
+			call.put_narrow(output + index * characters, name, characters);
+	};
+	const auto point = [](int32_t across, int32_t down) { return uint64_t(uint32_t(uint16_t(across)) | uint32_t(uint16_t(down)) << 16); };
+	switch (call.u32(2)) {
+	case 1: call.ret(0x1b903); return;                                   // DC_FIELDS
+	case 2:                                                              // DC_PAPERS
+		for (size_t index = 0; output && index < papers.size(); ++index)
+			call.store<uint16_t>(output + index * 2, uint16_t(papers[index].number));
+		call.ret(papers.size());
+		return;
+	case 3:                                                              // DC_PAPERSIZE
+		for (size_t index = 0; output && index < papers.size(); ++index) {
+			call.store<int32_t>(output + index * 8, papers[index].width);
+			call.store<int32_t>(output + index * 8 + 4, papers[index].height);
+		}
+		call.ret(papers.size());
+		return;
+	case 4: call.ret(point(500, 500)); return;                           // DC_MINEXTENT
+	case 5: call.ret(point(2970, 4200)); return;                         // DC_MAXEXTENT
+	case 6:                                                              // DC_BINS: DMBIN_AUTO
+		if (output)
+			call.store<uint16_t>(output, 7);
+		call.ret(1);
+		return;
+	case 7: case 22: call.ret(1); return;                                // DC_DUPLEX, DC_COLLATE
+	case 8: call.ret(wide ? PrinterSettings::wide_size : PrinterSettings::narrow_size); return;  // DC_SIZE
+	case 9: call.ret(0); return;                                         // DC_EXTRA
+	case 10: call.ret(0x0401); return;                                   // DC_VERSION
+	case 11: call.ret(1); return;                                        // DC_DRIVER
+	case 12:                                                             // DC_BINNAMES
+		if (output)
+			name_at(0, 24, "Automatic");
+		call.ret(1);
+		return;
+	case 13:                                                             // DC_ENUMRESOLUTIONS
+		if (output) {
+			call.store<uint32_t>(output, uint32_t(settings->resolution()));
+			call.store<uint32_t>(output + 4, uint32_t(settings->resolution()));
+		}
+		call.ret(1);
+		return;
+	case 16:                                                             // DC_PAPERNAMES
+		for (size_t index = 0; output && index < papers.size(); ++index)
+			name_at(index, 64, papers[index].name);
+		call.ret(papers.size());
+		return;
+	case 17: call.ret(90); return;                                       // DC_ORIENTATION
+	case 18: call.ret(999); return;                                      // DC_COPIES
+	case 32: call.ret(1); return;                                        // DC_COLORDEVICE
+	default: call.ret(failed_capability); return;
+	}
+}
