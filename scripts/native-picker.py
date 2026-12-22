@@ -3,8 +3,8 @@
 
 testdata/native_loader/picker_client.c asks for a file to open, once through GetOpenFileName and once through the dialog object whose
 event handler learns the choice, and then for a place to save; then the same through the pickers of the Windows Runtime, and for the
-folder their folder picker starts in. The dialog shows the host's files; the person types the path of one and confirms. The program
-may read the file it opened but not change it, and may write the one it saves; a file FileOpenPicker gives it may read and write.
+folder their folder picker and SHBrowseForFolder start in. The dialog shows the host's files; the person types the path of one and
+confirms. The program may read the file it opened but not change it, and may write the one it saves; a file FileOpenPicker gives it may read and write.
 The exit code of the program says which part went wrong.
 
 usage: native-picker.py RAVEN PICKER_EXE WORKDIR
@@ -23,6 +23,8 @@ FAILURES = {
     11: "the dialog returned a file in the prefix instead of the host file, or FolderPicker another folder than Documents",
     12: "the file open dialog object could not be created",
     13: "the dialog did not tell the program's event handler what was chosen",
+    14: "the Documents folder is not known",
+    15: "SHBrowseForFolder did not tell its callback, or the name it gave is not that of the folder",
     20: "the program could not write the file it chose to save",
     30: "the program could not open the file it chose",
     31: "the program read something else than the chosen file",
@@ -108,11 +110,12 @@ def main():
             if (host / "winrt-saved.txt").read_bytes() != b"saved":
                 raise SystemExit("the file the program saved through FileSavePicker is not on the host")
             pick(raven, fixture, work / "prefix", "Select Folder", None, ["--winrt", "--winrt-folder"])
+            pick(raven, fixture, work / "prefix", "Choose a place", None, ["--browse"])
         finally:
             if compositor:
                 compositor.terminate()
     print("a host file picked in the dialog was readable but not writable after Open, also through the event handler, and written after Save As;"
-          " the same through FileSavePicker, while FileOpenPicker gave its file to write as well, and the Documents folder FolderPicker starts in was written into")
+          " the same through FileSavePicker, while FileOpenPicker gave its file to write as well, and the Documents folder FolderPicker and SHBrowseForFolder start in was written into")
 
 
 if __name__ == "__main__":

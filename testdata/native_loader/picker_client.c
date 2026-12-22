@@ -1,6 +1,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <roapi.h>
 #include <winstring.h>
@@ -9,7 +10,7 @@
    change it; a file FileOpenPicker gives it may also change, as Windows gives a picked file to read and write. With --save it asks where to save: it may then write the file. With --events it asks to open a file through the dialog
    object and learns the choice only in the handler's OnFileOk, as Qt does. With --winrt, --winrt-save and --winrt-folder it asks the same
    through FileOpenPicker and FileSavePicker of the Windows Runtime, and takes the Documents folder FolderPicker starts in, which it may
-   write into. The exit code says which part went wrong. */
+   write into; with --browse it takes that folder through SHBrowseForFolder. The exit code says which part went wrong. */
 
 static BOOL option(const WCHAR *line, const WCHAR *name)
 {
@@ -222,11 +223,55 @@ static int pick_winrt(BOOL save, BOOL folder, WCHAR *path)
 	return failed;
 }
 
+/* A folder picked is the program's to write into. */
+static int write_inside(const WCHAR *path)
+{
+	WCHAR inside[MAX_PATH + 16];
+	DWORD written = 0;
+	lstrcpyW(inside, path);
+	lstrcatW(inside, L"\\inside.txt");
+	HANDLE file = CreateFileW(inside, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return 50;
+	const BOOL done = WriteFile(file, "inside", 6, &written, NULL) && written == 6;
+	CloseHandle(file);
+	return done ? 0 : 51;
+}
+
+static int told;
+
+/* Starts the dialog in the folder it is given, as programs do once it tells them it is there. */
+static int CALLBACK browse_callback(HWND window, UINT message, LPARAM value, LPARAM data)
+{
+	if (message == BFFM_INITIALIZED)
+		SendMessageW(window, BFFM_SETSELECTIONW, TRUE, data);
+	told |= message == BFFM_INITIALIZED ? 1 : message == BFFM_SELCHANGED && value ? 2 : 0;
+	return 0;
+}
+
+/* The folder SHBrowseForFolder starts in. */
+static int browse_folder(void)
+{
+	WCHAR documents[MAX_PATH], path[MAX_PATH], name[MAX_PATH];
+	BROWSEINFOW request = {NULL, NULL, name, L"Choose a place", BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE, browse_callback, (LPARAM)documents};
+	PIDLIST_ABSOLUTE list;
+	if (FAILED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, documents)))
+		return 14;
+	if (!(list = SHBrowseForFolderW(&request)))
+		return 10;
+	if (told != 3 || !SHGetPathFromIDListW(list, path) || !lstrlenW(name) || lstrcmpiW(path + lstrlenW(path) - lstrlenW(name), name))
+		return 15;
+	CoTaskMemFree(list);
+	return lstrcmpiW(name, L"Documents") ? 11 : write_inside(path);
+}
+
 int raven_entry(void)
 {
 	const BOOL save = option(GetCommandLineW(), L"--save") || option(GetCommandLineW(), L"--winrt-save");
 	WCHAR path[MAX_PATH] = {0};
 	OPENFILENAMEW request = {sizeof request};
+	if (option(GetCommandLineW(), L"--browse"))
+		return browse_folder();
 	request.lpstrFile = path;
 	request.nMaxFile = MAX_PATH;
 	request.lpstrFilter = L"Text\0*.txt\0All files\0*.*\0";
@@ -240,19 +285,8 @@ int raven_entry(void)
 		const int length = lstrlenW(path);
 		if (folder ? length < 10 || lstrcmpiW(path + length - 10, L"\\Documents") : path[0] == L'C' || path[0] == L'c')
 			return 11;
-		if (folder) {
-			/* A folder picked is the program's to write into. */
-			WCHAR inside[MAX_PATH + 16];
-			lstrcpyW(inside, path);
-			lstrcatW(inside, L"\\inside.txt");
-			HANDLE file = CreateFileW(inside, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-			if (file == INVALID_HANDLE_VALUE)
-				return 50;
-			DWORD written = 0;
-			const BOOL done = WriteFile(file, "inside", 6, &written, NULL) && written == 6;
-			CloseHandle(file);
-			return done ? 0 : 51;
-		}
+		if (folder)
+			return write_inside(path);
 	} else if (option(GetCommandLineW(), L"--events")) {
 		const int failed = choose_with_events(path);
 		if (failed)
