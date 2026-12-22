@@ -419,3 +419,90 @@ static void CALLBACK waiting_over(void *parameter, BOOLEAN timed_out)
 	UnregisterWaitEx(item->wait, NULL);
 	free_waiting(item);
 }
+
+static HRESULT wait_for(HANDLE event, DWORD milliseconds, DWORD queue, IMFAsyncResult *result, MFWORKITEM_KEY *key)
+{
+	waiting_item *item;
+	BOOL registered;
+	if (!result)
+		return E_INVALIDARG;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->result = result;
+	item->queue = queue;
+	/* The lock keeps the item from being taken before it knows its wait. */
+	AcquireSRWLockExclusive(&waiting_lock);
+	if (!event && !never)
+		never = CreateEventW(NULL, TRUE, FALSE, NULL);
+	item->key = ++last_key ? last_key : ++last_key;
+	registered = RegisterWaitForSingleObject(&item->wait, event ? event : never, waiting_over, (void *)(ULONG_PTR)item->key, milliseconds, WT_EXECUTEONLYONCE);
+	if (registered) {
+		IMFAsyncResult_AddRef(result);
+		item->next = waiting;
+		waiting = item;
+		if (key)
+			*key = item->key;
+	}
+	ReleaseSRWLockExclusive(&waiting_lock);
+	if (!registered)
+		LocalFree(item);
+	return registered ? S_OK : E_OUTOFMEMORY;
+}
+
+/* A time is given in milliseconds below zero. */
+__declspec(dllexport) HRESULT WINAPI MFScheduleWorkItemEx(IMFAsyncResult *result, INT64 timeout, MFWORKITEM_KEY *key)
+{
+	const UINT64 wait = (UINT64)(timeout < 0 ? -timeout : timeout);
+	return wait_for(NULL, wait >= INFINITE ? INFINITE - 1 : (DWORD)wait, MFASYNC_CALLBACK_QUEUE_TIMER, result, key);
+}
+
+__declspec(dllexport) HRESULT WINAPI MFScheduleWorkItem(IMFAsyncCallback *callback, IUnknown *state, INT64 timeout, MFWORKITEM_KEY *key)
+{
+	IMFAsyncResult *result;
+	HRESULT status = callback ? MFCreateAsyncResult(NULL, callback, state, &result) : E_INVALIDARG;
+	if (FAILED(status))
+		return status;
+	status = MFScheduleWorkItemEx(result, timeout, key);
+	IMFAsyncResult_Release(result);
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFPutWaitingWorkItem(HANDLE event, LONG priority, IMFAsyncResult *result, MFWORKITEM_KEY *key)
+{
+	(void)priority;
+	return event && result ? wait_for(event, INFINITE, queue_of(result), result, key) : E_INVALIDARG;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCancelWorkItem(MFWORKITEM_KEY key)
+{
+	waiting_item *item = key >> 32 ? NULL : take_waiting((DWORD)key);
+	if (!item)
+		return MF_E_NOT_FOUND;
+	UnregisterWaitEx(item->wait, NULL);
+	free_waiting(item);
+	return S_OK;
+}
+
+static void CALLBACK period_over(void *parameter, BOOLEAN timed_out)
+{
+	const DWORD key = (DWORD)(ULONG_PTR)parameter;
+	period_callback callback = NULL;
+	IUnknown *context = NULL;
+	waiting_item *item;
+	(void)timed_out;
+	AcquireSRWLockShared(&waiting_lock);
+	for (item = waiting; item && item->key != key; item = item->next)
+		;
+	if (item) {
+		callback = item->periodic;
+		if ((context = item->context))
+			IUnknown_AddRef(context);
+	}
+	ReleaseSRWLockShared(&waiting_lock);
+	if (callback)
+		callback(context);
+	if (context)
+		IUnknown_Release(context);
+}
