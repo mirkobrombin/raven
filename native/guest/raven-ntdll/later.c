@@ -253,3 +253,90 @@ NATIVE(NTSTATUS) RtlPinAtomInAtomTable(atom_table *table, ATOM atom)
 	ReleaseSRWLockExclusive(&table->lock);
 	return found ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
 }
+
+/* The length is bytes, on return without the terminator; a name longer than the room is cut. */
+NATIVE(NTSTATUS) RtlQueryAtomInAtomTable(atom_table *table, ATOM atom, ULONG *uses, ULONG *pinned, WCHAR *name, ULONG *length)
+{
+	WCHAR text[256];
+	ULONG count = 1, held = 1;
+	if (!atom)
+		return STATUS_INVALID_PARAMETER;
+	if (atom < FIRST_ATOM) {
+		WCHAR *end = text + 8;
+		ULONG digits = atom;
+		int length = 1;
+		for (*--end = 0; digits; digits /= 10, ++length)
+			*--end = (WCHAR)('0' + digits % 10);
+		*--end = '#';
+		MoveMemory(text, end, (length + 1) * sizeof(WCHAR));
+	} else {
+		AcquireSRWLockShared(&table->lock);
+		const BOOL found = in_table(table, atom);
+		if (found) {
+			lstrcpyW(text, table->atoms[atom - FIRST_ATOM].name);
+			count = table->atoms[atom - FIRST_ATOM].uses & ~PINNED;
+			held = table->atoms[atom - FIRST_ATOM].uses & PINNED ? 1 : 0;
+		}
+		ReleaseSRWLockShared(&table->lock);
+		if (!found)
+			return STATUS_INVALID_HANDLE;
+	}
+	if (uses)
+		*uses = count;
+	if (pinned)
+		*pinned = held;
+	if (!name || !length)
+		return STATUS_SUCCESS;
+	const ULONG size = lstrlenW(text) * sizeof(WCHAR), room = *length;
+	*length = size;
+	if (room < sizeof(WCHAR))
+		return STATUS_BUFFER_TOO_SMALL;
+	*length = min(size, (room & ~1U) - (ULONG)sizeof(WCHAR));
+	CopyMemory(name, text, *length);
+	name[*length / sizeof(WCHAR)] = 0;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlGetUserPreferredUILanguages(ULONG flags, ULONG unused, ULONG *count, WCHAR *languages, ULONG *room)
+{
+	return done(GetUserPreferredUILanguages(flags, count, languages, room));
+}
+
+NATIVE(NTSTATUS) RtlGetSystemPreferredUILanguages(ULONG flags, ULONG unused, ULONG *count, WCHAR *languages, ULONG *room)
+{
+	return done(GetSystemPreferredUILanguages(flags, count, languages, room));
+}
+
+NATIVE(NTSTATUS) RtlGetThreadPreferredUILanguages(ULONG flags, ULONG *count, WCHAR *languages, ULONG *room)
+{
+	return done(GetThreadPreferredUILanguages(flags, count, languages, room));
+}
+
+NATIVE(NTSTATUS) RtlGetProcessPreferredUILanguages(ULONG flags, ULONG *count, WCHAR *languages, ULONG *room)
+{
+	return done(GetProcessPreferredUILanguages(flags, count, languages, room));
+}
+
+NATIVE(NTSTATUS) RtlSetThreadPreferredUILanguages(ULONG flags, const WCHAR *languages, ULONG *count)
+{
+	return done(SetThreadPreferredUILanguages(flags, languages, count));
+}
+
+NATIVE(NTSTATUS) RtlSetProcessPreferredUILanguages(ULONG flags, const WCHAR *languages, ULONG *count)
+{
+	return done(SetProcessPreferredUILanguages(flags, languages, count));
+}
+
+NATIVE(BOOLEAN) RtlGetProductInfo(ULONG major, ULONG minor, ULONG pack_major, ULONG pack_minor, ULONG *product)
+{
+	return (BOOLEAN)GetProductInfo(major, minor, pack_major, pack_minor, product);
+}
+
+NATIVE(NTSTATUS) NtQueryPerformanceCounter(LARGE_INTEGER *counter, LARGE_INTEGER *frequency)
+{
+	if (frequency)
+		QueryPerformanceFrequency(frequency);
+	return done(QueryPerformanceCounter(counter));
+}
+
+#define LOGICAL_PROCESSORS 107
