@@ -87,3 +87,61 @@ static int check_controls(HWND button, HWND edit, HWND list)
 	IAccessible_Release(object);
 	return 0;
 }
+
+static int check_window(HWND window, HWND button)
+{
+	IAccessible *client = client_of(window), *frame = NULL, *first = NULL;
+	VARIANT children[8], role;
+	IDispatch *parent = NULL;
+	LONG obtained = 0;
+	HWND found = NULL;
+	TITLEBARINFO title = {sizeof title};
+	if (!client || AccessibleChildren(client, 0, 8, children, &obtained) != S_FALSE || obtained != 4 || V_VT(&children[0]) != VT_DISPATCH)
+		return 30;
+	if (IDispatch_QueryInterface(V_DISPATCH(&children[0]), &IID_IAccessible, (void **)&first) != S_OK || WindowFromAccessibleObject(first, &found) != S_OK || found != button)
+		return 31;
+	IAccessible_Release(first);
+	while (obtained--)
+		VariantClear(&children[obtained]);
+	if (IAccessible_get_accParent(client, &parent) != S_OK || IDispatch_QueryInterface(parent, &IID_IAccessible, (void **)&frame) != S_OK ||
+		IAccessible_get_accRole(frame, number(0), &role) != S_OK || V_I4(&role) != ROLE_SYSTEM_WINDOW)
+		return 32;
+	IDispatch_Release(parent);
+	IAccessible_Release(frame);
+	if (!GetTitleBarInfo(window, &title) || title.rcTitleBar.right <= title.rcTitleBar.left || title.rgstate[5] || !(title.rgstate[4] & STATE_SYSTEM_INVISIBLE))
+		return 33;
+	/* The window answers with an object of its own, here the one of its button. */
+	offered = client_of(button);
+	first = client_of(window);
+	if (!first || IAccessible_get_accRole(first, number(0), &role) != S_OK || V_I4(&role) != ROLE_SYSTEM_CHECKBUTTON)
+		return 34;
+	IAccessible_Release(first);
+	IAccessible_Release(offered);
+	offered = NULL;
+	return IAccessible_Release(client) ? 35 : 0;
+}
+
+int raven_entry(void)
+{
+	static WNDCLASSW description;
+	HWND window, button, edit, list;
+	int failed = check_words();
+	if (failed)
+		return failed;
+	description.lpfnWndProc = procedure;
+	description.lpszClassName = L"AccessibleClient";
+	RegisterClassW(&description);
+	window = CreateWindowExW(0, description.lpszClassName, L"Accessible", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 20, 400, 300, NULL, NULL, NULL, NULL);
+	button = CreateWindowExW(0, L"Button", L"&Remember me", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 10, 10, 120, 20, window, NULL, NULL, NULL);
+	CreateWindowExW(0, L"Static", L"&Name:", WS_CHILD | WS_VISIBLE, 10, 40, 60, 20, window, NULL, NULL, NULL);
+	edit = CreateWindowExW(0, L"Edit", L"typed", WS_CHILD | WS_VISIBLE, 80, 40, 100, 20, window, NULL, NULL, NULL);
+	list = CreateWindowExW(0, L"ListBox", NULL, WS_CHILD | WS_VISIBLE, 10, 80, 100, 80, window, NULL, NULL, NULL);
+	if (!window || !button || !edit || !list)
+		return 1;
+	SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L"first");
+	SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L"second");
+	if (!(failed = check_controls(button, edit, list)))
+		failed = check_window(window, button);
+	DestroyWindow(window);
+	return failed;
+}
