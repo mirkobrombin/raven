@@ -48,6 +48,7 @@ private:
 	// The value of an axis between its ends, from 0 to 65535; its middle when the device has no such axis.
 	int32_t scaled(uint16_t code) const;
 	int32_t hat(uint16_t code) const;
+	RavenGamepad joystick(RavenGamepad pad) const;
 	std::vector<bool> keys = std::vector<bool>(0x300);
 	std::array<int32_t, 0x40> values{};
 	// The codes of the right stick and of the triggers, which drivers place differently, and of the buttons Xbox calls X and Y.

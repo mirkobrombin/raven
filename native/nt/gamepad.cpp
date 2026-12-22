@@ -112,4 +112,88 @@ XInputPad Gamepad::xinput() const
 	return pad;
 }
 
+// A joystick, wheel or pad of another kind: its axes, buttons and hats in the order of their codes.
+RavenGamepad Gamepad::joystick(RavenGamepad pad) const
+{
+	static constexpr uint16_t places[RAVEN_AXES] = {ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_THROTTLE, ABS_RUDDER};
+	for (uint32_t place = 0; place < RAVEN_AXES; ++place)
+		if (description.axes[places[place]]) {
+			pad.axes[place] = scaled(places[place]);
+			pad.axis_mask |= uint16_t(1U << place);
+		}
+	// A wheel's own axes take the places its device leaves free.
+	for (const uint16_t code : {uint16_t(ABS_WHEEL), uint16_t(ABS_GAS), uint16_t(ABS_BRAKE)})
+		for (uint32_t place = 0; description.axes[code] && place < RAVEN_AXES; ++place)
+			if (!(pad.axis_mask >> place & 1)) {
+				pad.axes[place] = scaled(code);
+				pad.axis_mask |= uint16_t(1U << place);
+				break;
+			}
+	const auto put_buttons = [&](size_t from, size_t to) {
+		for (size_t code = from; code < to; ++code)
+			if (description.keys[code] && pad.button_count < 128) {
+				if (keys[code])
+					pad.buttons[pad.button_count / 32] |= 1U << (pad.button_count % 32);
+				++pad.button_count;
+			}
+	};
+	put_buttons(BTN_JOYSTICK, BTN_DIGI);
+	put_buttons(BTN_MISC, BTN_MOUSE);
+	put_buttons(BTN_TRIGGER_HAPPY, BTN_TRIGGER_HAPPY + 40);
+	for (uint16_t code = ABS_HAT0X; code <= ABS_HAT3X; code = uint16_t(code + 2))
+		if (description.axes[code] || (code == ABS_HAT0X && description.keys[BTN_DPAD_UP]))
+			pad.hats[pad.hat_count++] = hat(code);
+	return pad;
+}
+
+RavenGamepad Gamepad::directinput() const
+{
+	RavenGamepad pad{};
+	pad.sequence = sequence;
+	pad.flags = (description.standard() ? RAVEN_GAMEPAD_STANDARD : 0) | (description.rumble ? RAVEN_GAMEPAD_RUMBLE : 0);
+	pad.vendor = description.vendor;
+	pad.product = description.product;
+	pad.version = description.version;
+	for (size_t i = 0; i < std::min<size_t>(description.name.size(), 63); ++i)
+		pad.name[i] = uint8_t(description.name[i]) < 0x80 ? uint8_t(description.name[i]) : '?';
+	const auto put_axis = [&pad](uint32_t place, int32_t value) {
+		pad.axes[place] = value;
+		pad.axis_mask |= uint16_t(1U << place);
+	};
+	const auto put_button = [&pad](bool down) {
+		if (pad.button_count == 128)
+			return;
+		if (down)
+			pad.buttons[pad.button_count / 32] |= 1U << (pad.button_count % 32);
+		++pad.button_count;
+	};
+	if (description.standard()) {
+		pad.hat_count = 1;
+		pad.hats[0] = hat(ABS_HAT0X);
+		put_axis(RAVEN_AXIS_X, scaled(ABS_X));
+		put_axis(RAVEN_AXIS_Y, scaled(ABS_Y));
+		const auto state = xinput();
+		if (description.vendor == vendor_sony) {
+			// The order a PlayStation controller has on Windows: square, cross, circle, triangle, and the triggers as axes of their own.
+			put_axis(RAVEN_AXIS_Z, scaled(right_x));
+			put_axis(RAVEN_AXIS_RZ, scaled(right_y));
+			put_axis(RAVEN_AXIS_RX, state.left_trigger * 257);
+			put_axis(RAVEN_AXIS_RY, state.right_trigger * 257);
+			for (const uint16_t code : {uint16_t(BTN_WEST), uint16_t(BTN_SOUTH), uint16_t(BTN_EAST), uint16_t(BTN_NORTH), uint16_t(BTN_TL), uint16_t(BTN_TR),
+					 uint16_t(BTN_TL2), uint16_t(BTN_TR2), uint16_t(BTN_SELECT), uint16_t(BTN_START), uint16_t(BTN_THUMBL), uint16_t(BTN_THUMBR), uint16_t(BTN_MODE)})
+				put_button(keys[code]);
+			return pad;
+		}
+		// An Xbox controller's: the triggers pull one axis from its middle to either end.
+		put_axis(RAVEN_AXIS_RX, scaled(right_x));
+		put_axis(RAVEN_AXIS_RY, scaled(right_y));
+		put_axis(RAVEN_AXIS_Z, std::clamp(0x8000 + (int32_t(state.left_trigger) - state.right_trigger) * 128, 0, 65535));
+		for (const uint16_t code : {uint16_t(BTN_SOUTH), uint16_t(BTN_EAST), button_x, button_y, uint16_t(BTN_TL), uint16_t(BTN_TR), uint16_t(BTN_SELECT),
+				 uint16_t(BTN_START), uint16_t(BTN_THUMBL), uint16_t(BTN_THUMBR)})
+			put_button(keys[code]);
+		return pad;
+	}
+	return joystick(pad);
+}
+
 }
