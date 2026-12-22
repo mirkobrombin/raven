@@ -246,3 +246,94 @@ static MCIERROR command_open(DWORD_PTR flags, MCI_OPEN_PARMSW *params)
 	/* A new wave has an empty name for its element. */
 	return device_open(driver, path && *path ? path : NULL, alias, FALSE, &params->wDeviceID);
 }
+
+/* Plays between the times given, from where the device stands to its end without them. */
+static MCIERROR command_play(mci_device *device, DWORD_PTR flags, const MCI_PLAY_PARMS *params)
+{
+	DWORD from = device->position, to = device->length;
+	if (flags & (MCI_FROM | MCI_TO) && !params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if ((flags & MCI_FROM && !device->driver->to_units(device, device->format, params->dwFrom, &from)) ||
+		(flags & MCI_TO && !device->driver->to_units(device, device->format, params->dwTo, &to)))
+		return MCIERR_BAD_TIME_FORMAT;
+	if (from > device->length || to > device->length || (flags & MCI_FROM && flags & MCI_TO && from > to))
+		return MCIERR_OUTOFRANGE;
+	/* A paused device that is told to play goes on from where it is. */
+	if (device->mode == MCI_MODE_PAUSE && !(flags & (MCI_FROM | MCI_TO))) {
+		to = device->until;
+		from = device->driver->position(device);
+	} else if (device->mode == MCI_MODE_PLAY && !(flags & MCI_FROM)) {
+		from = device->driver->position(device);
+	}
+	halt(device, flags & MCI_NOTIFY ? MCI_NOTIFY_SUPERSEDED : MCI_NOTIFY_ABORTED);
+	if (from > to)
+		from = to;
+	device->until = to;
+	device->position = from;
+	if (from == to) {
+		device->notified = flags & MCI_NOTIFY && params ? (HWND)params->dwCallback : NULL;
+		settle(device, MCI_NOTIFY_SUCCESSFUL);
+		return 0;
+	}
+	ResetEvent(device->idle);
+	const MCIERROR result = device->driver->start(device, from, to);
+	if (result) {
+		SetEvent(device->idle);
+		return result;
+	}
+	device->mode = MCI_MODE_PLAY;
+	SetEvent(device->progress);
+	return 0;
+}
+
+static MCIERROR command_record(mci_device *device, DWORD_PTR flags, const MCI_RECORD_PARMS *params)
+{
+	DWORD from = device->position, to = 0xffffffff;
+	if (!device->driver->record)
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (flags & (MCI_FROM | MCI_TO) && !params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if ((flags & MCI_FROM && !device->driver->to_units(device, device->format, params->dwFrom, &from)) ||
+		(flags & MCI_TO && !device->driver->to_units(device, device->format, params->dwTo, &to)))
+		return MCIERR_BAD_TIME_FORMAT;
+	if (from > device->length || from > to)
+		return MCIERR_OUTOFRANGE;
+	halt(device, flags & MCI_NOTIFY ? MCI_NOTIFY_SUPERSEDED : MCI_NOTIFY_ABORTED);
+	device->until = to;
+	ResetEvent(device->idle);
+	const MCIERROR result = device->driver->record(device, flags, from, to);
+	if (result)
+		SetEvent(device->idle);
+	else
+		device->mode = MCI_MODE_RECORD;
+	return result;
+}
+
+static MCIERROR command_seek(mci_device *device, DWORD_PTR flags, const MCI_SEEK_PARMS *params)
+{
+	DWORD to = 0;
+	const DWORD_PTR wanted = flags & (MCI_TO | MCI_SEEK_TO_START | MCI_SEEK_TO_END);
+	if (!wanted)
+		return MCIERR_MISSING_PARAMETER;
+	if (wanted & (wanted - 1))
+		return MCIERR_FLAGS_NOT_COMPATIBLE;
+	if (wanted == MCI_TO && !params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (wanted == MCI_TO && !device->driver->to_units(device, device->format, params->dwTo, &to))
+		return MCIERR_BAD_TIME_FORMAT;
+	if (wanted == MCI_SEEK_TO_END)
+		to = device->length;
+	if (to > device->length)
+		return MCIERR_OUTOFRANGE;
+	halt(device, MCI_NOTIFY_ABORTED);
+	device->position = to;
+	return 0;
+}
+
+static DWORD position_of(mci_device *device)
+{
+	if (device->mode == MCI_MODE_STOP)
+		return device->position;
+	const DWORD at = device->driver->position(device);
+	return at > device->until ? device->until : at;
+}
