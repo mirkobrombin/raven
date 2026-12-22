@@ -86,3 +86,101 @@ DibSize dib_size(const ApiCall &call, uint64_t info, uint32_t usage, std::option
 }
 
 }
+
+void NativeDesktop::register_metafile_images(ApiRegistry &registry)
+{
+	const auto wrap = [this, &registry](std::string_view name, uint32_t arguments, RecordBody body) {
+		wrap_recorded(registry, objects, name, arguments, std::move(body));
+	};
+	const auto source_of = [this](const Recording &recording, uint64_t handle) -> DesktopDC & {
+		auto *source = objects.dc(handle);
+		// A metafile context holds records, and no pixels to read.
+		if (!source || source == &recording.dc || source->recorder)
+			throw uint32_t(6);
+		return *source;
+	};
+	wrap("PatBlt", 6, [](Recording &recording) {
+		const auto &call = recording.call;
+		record_pattern(recording, {call.i32(1), call.i32(2), call.i32(3), call.i32(4)}, call.u32(5));
+	});
+	wrap("BitBlt", 9, [this, source_of](Recording &recording) {
+		const auto &call = recording.call;
+		const Transfer to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		if (!uses_source(call.u32(8))) {
+			record_pattern(recording, to, call.u32(8));
+			return;
+		}
+		record_image(recording, emr_stretchblt, to, read_image(objects, source_of(recording, call[5]), recording.dc, call.i32(6), call.i32(7), to.width, to.height),
+			call.u32(8));
+	});
+	struct Scaled {
+		const char *name;
+		uint32_t type;
+	};
+	for (const auto &scaled : {Scaled{"StretchBlt", emr_stretchblt}, Scaled{"GdiAlphaBlend", emr_alphablend}, Scaled{"GdiTransparentBlt", emr_transparentblt}})
+		wrap(scaled.name, 11, [this, source_of, type = scaled.type](Recording &recording) {
+			const auto &call = recording.call;
+			const Transfer to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+			if (type == emr_stretchblt && !uses_source(call.u32(10))) {
+				record_pattern(recording, to, call.u32(10));
+				return;
+			}
+			auto image = read_image(objects, source_of(recording, call[5]), recording.dc, call.i32(6), call.i32(7), call.i32(8), call.i32(9));
+			// 16-bit Windows has no such records: the pixels that are not the transparent colour go through a mask, and a blend is copied.
+			if (!recording.file.enhanced && type == emr_transparentblt) {
+				const uint32_t clear = color_red(call.u32(10)) << 16 | color_green(call.u32(10)) << 8 | color_blue(call.u32(10));
+				auto mask = image;
+				for (size_t i = 0; i < image.pixels.size(); ++i) {
+					const bool shown = (image.pixels[i] & 0xffffff) != clear;
+					mask.pixels[i] = shown ? 0 : 0xffffff;
+					if (!shown)
+						image.pixels[i] = 0;
+				}
+				record_image(recording, type, to, mask, rop_srcand);
+				record_image(recording, type, to, image, rop_srcpaint);
+				return;
+			}
+			record_image(recording, type, to, image, !recording.file.enhanced && type == emr_alphablend ? rop_srccopy : call.u32(10));
+		});
+	// MaskBlt and PlgBlt, whose records hold the mask as a second image. 16-bit Windows has neither: the image is copied, as far as its
+	// place is a rectangle.
+	const auto masked = [](RecordFields &fields, Recording &recording, uint32_t fixed, const RecordedImage &image, const RecordedImage &mask, int32_t x, int32_t y) {
+		const auto header = image.header(), bits = image.bits();
+		const auto shape = mask.pixels.empty() ? std::vector<uint8_t>() : mask.header(), shape_bits = mask.pixels.empty() ? std::vector<uint8_t>() : mask.bits();
+		const auto first = uint32_t(fixed + header.size()), second = uint32_t(first + bits.size()), third = uint32_t(second + shape.size());
+		fields.f32(1).f32(0).f32(0).f32(1).f32(0).f32(0).u32(recording.dc.background_color).u32(0);
+		fields.u32(fixed).u32(uint32_t(header.size())).u32(first).u32(uint32_t(bits.size())).i32(x).i32(y).u32(0);
+		fields.u32(shape.empty() ? 0 : second).u32(uint32_t(shape.size())).u32(shape.empty() ? 0 : third).u32(uint32_t(shape_bits.size()));
+		fields.raw(header).raw(bits).raw(shape).raw(shape_bits);
+	};
+	wrap("MaskBlt", 12, [this, source_of, masked](Recording &recording) {
+		const auto &call = recording.call;
+		const Transfer to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		const auto image = read_image(objects, source_of(recording, call[5]), recording.dc, call.i32(6), call.i32(7), to.width, to.height);
+		if (!recording.file.enhanced || !call[8]) {
+			record_image(recording, emr_stretchblt, to, image, call.u32(11) & 0xffffff);
+			return;
+		}
+		RecordFields fields;
+		fields.rect(recording.cover(logical_rect(to))).i32(to.x).i32(to.y).i32(to.width).i32(to.height).u32(call.u32(11)).i32(0).i32(0);
+		masked(fields, recording, 128, image, read_mask(objects, call[8], call.i32(9), call.i32(10), image.width, image.height), 0, 0);
+		recording.file.add(emr_maskblt, fields);
+	});
+	wrap("PlgBlt", 10, [this, source_of, masked](Recording &recording) {
+		const auto &call = recording.call;
+		std::array<int32_t, 6> at;
+		for (size_t i = 0; i < at.size(); ++i)
+			at[i] = call.load<int32_t>(call[1] + i * 4);
+		const auto image = read_image(objects, source_of(recording, call[2]), recording.dc, call.i32(3), call.i32(4), call.i32(5), call.i32(6));
+		if (!recording.file.enhanced) {
+			record_image(recording, emr_stretchblt, {at[0], at[1], at[2] - at[0], at[5] - at[1]}, image, rop_srccopy);
+			return;
+		}
+		const int32_t last_x = at[2] + at[4] - at[0], last_y = at[3] + at[5] - at[1];
+		RecordFields fields;
+		fields.rect(recording.cover({std::min({at[0], at[2], at[4], last_x}), std::min({at[1], at[3], at[5], last_y}), std::max({at[0], at[2], at[4], last_x}),
+			std::max({at[1], at[3], at[5], last_y})}));
+		for (const auto value : at)
+			fields.i32(value);
+		fields.i32(0).i32(0).i32(image.width).i32(image.height);
+		masked(fields, recording, 140, image, call[7] ? read_mask(objects, call[7], call.i32(8), call.i32(9), image.width, image.height) : RecordedImage{}, 0, 0);
