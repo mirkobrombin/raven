@@ -167,3 +167,87 @@ HRESULT WINAPI AccessibleChildren(IAccessible *container, LONG start, LONG count
 	}
 	return *obtained == count ? S_OK : S_FALSE;
 }
+
+/* Goes from an object to the one of its children at a point as long as there is one. */
+HRESULT WINAPI AccessibleObjectFromPoint(POINT point, IAccessible **object, VARIANT *child)
+{
+	HWND window = WindowFromPoint(point);
+	IAccessible *found = NULL;
+	HRESULT result;
+	if (!object || !child)
+		return E_INVALIDARG;
+	*object = NULL;
+	VariantInit(child);
+	if (!window)
+		return E_FAIL;
+	result = window_object(window, (DWORD)OBJID_WINDOW, &IID_IAccessible, (void **)&found);
+	for (int depth = 0; SUCCEEDED(result) && depth < 64; ++depth) {
+		IAccessible *inner = NULL;
+		VARIANT hit;
+		VariantInit(&hit);
+		if (IAccessible_accHitTest(found, point.x, point.y, &hit) != S_OK || V_VT(&hit) != VT_DISPATCH || !V_DISPATCH(&hit)) {
+			V_VT(child) = VT_I4;
+			V_I4(child) = V_VT(&hit) == VT_I4 ? V_I4(&hit) : CHILDID_SELF;
+			break;
+		}
+		V_VT(child) = VT_I4;
+		V_I4(child) = CHILDID_SELF;
+		result = IDispatch_QueryInterface(V_DISPATCH(&hit), &IID_IAccessible, (void **)&inner);
+		VariantClear(&hit);
+		if (SUCCEEDED(result)) {
+			IAccessible_Release(found);
+			found = inner;
+		}
+	}
+	*object = found;
+	return found ? S_OK : result;
+}
+
+HRESULT WINAPI AccessibleObjectFromEvent(HWND window, DWORD identifier, DWORD number, IAccessible **object, VARIANT *child)
+{
+	IDispatch *inner = NULL;
+	IAccessible *own = NULL;
+	HRESULT result;
+	if (!object || !child)
+		return E_INVALIDARG;
+	*object = NULL;
+	V_VT(child) = VT_I4;
+	V_I4(child) = (LONG)number;
+	result = AccessibleObjectFromWindow(window, identifier, &IID_IAccessible, (void **)object);
+	if (FAILED(result) || !number)
+		return result;
+	if (IAccessible_get_accChild(*object, *child, &inner) == S_OK && inner) {
+		if (SUCCEEDED(IDispatch_QueryInterface(inner, &IID_IAccessible, (void **)&own))) {
+			IAccessible_Release(*object);
+			*object = own;
+			V_I4(child) = CHILDID_SELF;
+		}
+		IDispatch_Release(inner);
+	}
+	return S_OK;
+}
+
+void WINAPI GetOleaccVersionInfo(DWORD *version, DWORD *build)
+{
+	if (version)
+		*version = MAKELONG(0, 7);
+	if (build)
+		*build = 0;
+}
+
+HANDLE WINAPI GetProcessHandleFromHwnd(HWND window)
+{
+	DWORD process = 0;
+	return GetWindowThreadProcessId(window, &process) ? OpenProcess(PROCESS_DUP_HANDLE | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | SYNCHRONIZE, FALSE, process) : NULL;
+}
+
+BOOL WINAPI AccSetRunningUtilityState(HWND window, DWORD mask, DWORD state) { return TRUE; }
+
+HRESULT WINAPI AccNotifyTouchInteraction(HWND window, HWND destination, POINT origin) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		InitializeCriticalSection(&guard);
+	return TRUE;
+}
