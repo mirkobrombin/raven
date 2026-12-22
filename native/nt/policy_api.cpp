@@ -348,3 +348,75 @@ void register_service_lists(ApiRegistry &registry, KernelContext &context, Nativ
 	// The database of services is never locked for long: whoever asks gets the lock.
 	registry.add("LockServiceDatabase", 1, [](ApiCall &call) { call.ret(call[0]); });
 	registry.add("UnlockServiceDatabase", 1, [](ApiCall &call) { call.ret(call[0] != 0); });
+	registry.add("QueryServiceLockStatusW", 4, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const std::vector<uint8_t> status(3 * width);
+		call.store<uint32_t>(call[3], uint32_t(status.size()));
+		if (call.u32(2) < status.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[1], status);
+		call.ret(1);
+	});
+}
+
+void register_refusals(ApiRegistry &registry)
+{
+	// The machine is the host's: a program does not turn it off.
+	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"InitiateSystemShutdownW", 5}, {"InitiateSystemShutdownA", 5}, {"InitiateSystemShutdownExW", 6},
+			{"InitiateSystemShutdownExA", 6}})
+		registry.add(name, count, [](ApiCall &call) { call.fail(error_access_denied); });
+	for (const char *name : {"AbortSystemShutdownW", "AbortSystemShutdownA"})
+		registry.add(name, 1, [](ApiCall &call) { call.fail(error_no_shutdown_in_progress); });
+	// There is no other account to log on as.
+	registry.add("LogonUserExW", 10, [](ApiCall &call) { call.fail(error_logon_failure); });
+	registry.add("CreateProcessWithLogonW", 11, [](ApiCall &call) { call.fail(error_logon_failure); });
+	// The host's file systems encrypt no file for a user.
+	for (const char *name : {"FileEncryptionStatusW", "FileEncryptionStatusA"})
+		registry.add(name, 2, [](ApiCall &call) {
+			constexpr uint32_t not_supported = 8;
+			call.store<uint32_t>(call[1], not_supported);
+			call.ret(1);
+		});
+	registry.add("EncryptionDisable", 2, [](ApiCall &call) { call.ret(1); });
+	registry.add("OpenEncryptedFileRawW", 3, [](ApiCall &call) { call.ret(error_not_encrypted); });
+	registry.add("CloseEncryptedFileRaw", 1, [](ApiCall &) {});
+}
+
+}
+
+void register_policy_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	register_policy(registry, context, hive);
+	register_tracing(registry);
+	register_crypto_providers(registry);
+	register_service_lists(registry, context, hive);
+	register_refusals(registry);
+	registry.add("LookupPrivilegeDisplayNameW", 5, [](ApiCall &call) {
+		static const std::pair<std::u16string_view, const char16_t *> texts[] = {
+			{u"SeAssignPrimaryTokenPrivilege", u"Replace a process level token"}, {u"SeLockMemoryPrivilege", u"Lock pages in memory"},
+			{u"SeIncreaseQuotaPrivilege", u"Adjust memory quotas for a process"}, {u"SeTcbPrivilege", u"Act as part of the operating system"},
+			{u"SeSecurityPrivilege", u"Manage auditing and security log"}, {u"SeTakeOwnershipPrivilege", u"Take ownership of files or other objects"},
+			{u"SeLoadDriverPrivilege", u"Load and unload device drivers"}, {u"SeSystemtimePrivilege", u"Change the system time"},
+			{u"SeIncreaseBasePriorityPrivilege", u"Increase scheduling priority"}, {u"SeBackupPrivilege", u"Back up files and directories"},
+			{u"SeRestorePrivilege", u"Restore files and directories"}, {u"SeShutdownPrivilege", u"Shut down the system"}, {u"SeDebugPrivilege", u"Debug programs"},
+			{u"SeAuditPrivilege", u"Generate security audits"}, {u"SeSystemEnvironmentPrivilege", u"Modify firmware environment values"},
+			{u"SeChangeNotifyPrivilege", u"Bypass traverse checking"}, {u"SeRemoteShutdownPrivilege", u"Force shutdown from a remote system"},
+			{u"SeUndockPrivilege", u"Remove computer from docking station"}, {u"SeManageVolumePrivilege", u"Perform volume maintenance tasks"},
+			{u"SeImpersonatePrivilege", u"Impersonate a client after authentication"}, {u"SeCreateGlobalPrivilege", u"Create global objects"},
+			{u"SeIncreaseWorkingSetPrivilege", u"Increase a process working set"}, {u"SeTimeZonePrivilege", u"Change the time zone"},
+			{u"SeCreateSymbolicLinkPrivilege", u"Create symbolic links"}};
+		const auto name = call.wide(call[1], 128);
+		for (const auto &[known, text] : texts)
+			if (equal_fold(known, name)) {
+				if (call[4])
+					call.store<uint32_t>(call[4], 0x409);
+				answer_text(call, call[2], call[3], text, true);
+				return;
+			}
+		call.fail(error_no_such_privilege);
+	});
+}
+
+}
