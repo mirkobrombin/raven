@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * The waveaudio type of the MCI: a WAVE file held in memory, played through a wave output, recorded into through a wave input and saved.
+ * Its units are frames.
+ */
+#include "mci.h"
+
+#define BLOCKS 4
+
+typedef struct wave_media {
+	WAVEFORMATEXTENSIBLE format;
+	BYTE *samples;
+	DWORD bytes;
+	/* The frame that playing or recording began at. */
+	DWORD from;
+	HWAVEOUT out;
+	WAVEHDR header;
+	/* Recording: the blocks the input fills in turn, and what they have brought so far. */
+	HWAVEIN in;
+	WAVEHDR blocks[BLOCKS];
+	BYTE *block_data, *taken;
+	DWORD taken_bytes, taken_room;
+	BOOL overwrite;
+} wave_media;
+
+static void settle_format(WAVEFORMATEX *format)
+{
+	format->nBlockAlign = (WORD)(format->nChannels * format->wBitsPerSample / 8);
+	format->nAvgBytesPerSec = format->nSamplesPerSec * format->nBlockAlign;
+}
+
+static MCIERROR wave_open(mci_device *device)
+{
+	wave_media *media = device->media = ALLOC(sizeof *media);
+	if (!media)
+		return MCIERR_OUT_OF_MEMORY;
+	WAVEFORMATEX *format = &media->format.Format;
+	if (!device->path) {
+		*format = (WAVEFORMATEX){WAVE_FORMAT_PCM, 1, 11025, 0, 0, 8, 0};
+		settle_format(format);
+		return 0;
+	}
+	DWORD size, length;
+	const BYTE *samples;
+	BYTE *data = mci_read(device->path, &size);
+	if (!data)
+		return GetFileAttributesW(device->path) == INVALID_FILE_ATTRIBUTES ? MCIERR_FILE_NOT_FOUND : MCIERR_FILE_READ;
+	MCIERROR result = MCIERR_INVALID_FILE;
+	if (parse_wave(data, size, &media->format, &samples, &length)) {
+		media->samples = ALLOC(length);
+		result = media->samples ? 0 : MCIERR_OUT_OF_MEMORY;
+	}
+	if (!result) {
+		memcpy(media->samples, samples, length);
+		media->bytes = length;
+		device->length = length / format->nBlockAlign;
+	}
+	FREE(data);
+	return result;
+}
+
+static void wave_close(mci_device *device)
+{
+	wave_media *media = device->media;
+	if (media->samples)
+		FREE(media->samples);
+	FREE(media);
+}
+
+static MCIERROR wave_start(mci_device *device, DWORD from, DWORD to)
+{
+	wave_media *media = device->media;
+	const WAVEFORMATEX *format = &media->format.Format;
+	const MMRESULT opened = waveOutOpen(&media->out, WAVE_MAPPER, format, (DWORD_PTR)device->progress, 0, CALLBACK_EVENT);
+	if (opened) {
+		media->out = NULL;
+		return opened == WAVERR_BADFORMAT ? MCIERR_WAVE_OUTPUTSUNSUITABLE : MCIERR_WAVE_OUTPUTSINUSE;
+	}
+	media->from = from;
+	memset(&media->header, 0, sizeof media->header);
+	media->header.lpData = (char *)media->samples + from * format->nBlockAlign;
+	media->header.dwBufferLength = (to - from) * format->nBlockAlign;
+	waveOutPrepareHeader(media->out, &media->header, sizeof media->header);
+	waveOutWrite(media->out, &media->header, sizeof media->header);
+	return 0;
+}
+
+static void wave_pause(mci_device *device, BOOL paused)
+{
+	const wave_media *media = device->media;
+	if (paused)
+		waveOutPause(media->out);
+	else
+		waveOutRestart(media->out);
+}
