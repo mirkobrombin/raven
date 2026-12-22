@@ -872,6 +872,12 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 				roots.push_back(handle);
 		enumerate(call, roots, call[0], call[1]);
 	});
+	// EnumDesktopWindows(desktop, routine, parameter): one desktop has every window.
+	registry.add("EnumDesktopWindows", 3, [this, enumerate](ApiCall &call) {
+		auto roots = top_level_windows();
+		std::reverse(roots.begin(), roots.end());
+		enumerate(call, roots, call[1], call[2]);
+	});
 	registry.add("EnumThreadWindows", 3, [this, enumerate](ApiCall &call) {
 		auto roots = top_level_windows();
 		std::reverse(roots.begin(), roots.end());

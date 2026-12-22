@@ -1920,6 +1920,11 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 
 void NativeDesktop::register_image_api(ApiRegistry &registry)
 {
+	// CreateIconFromResource(bits, size, icon, version): the image at its own size.
+	registry.add("CreateIconFromResource", 4, [this](ApiCall &call) {
+		const uint64_t words[] = {call[0], call[1], call[2], call[3], 0, 0, 0};
+		call.ret(create(words));
+	});
 	const auto guarded = [](ApiCall &call, uint64_t failure, const std::function<void()> &body) {
 		try {
 			body();

@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <map>
 #include <new>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 #include <utility>
@@ -885,6 +886,40 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(found->second);
 	});
+	registry.add("SwitchDesktop", 1, [&objects](ApiCall &call) {
+		if (objects.object_as<Desktop>(call[0]))
+			call.ret(1);
+		else
+			call.fail(6);
+	});
+	// EnumWindowStations(routine, parameter) and EnumDesktops(station, routine, parameter): the name of each, the first ones among them,
+	// until the routine returns FALSE.
+	for (const bool stationed : {true, false})
+		for (const bool wide : {true, false})
+			registry.add(std::string(stationed ? "EnumWindowStations" : "EnumDesktops") + (wide ? "W" : "A"), stationed ? 2 : 3,
+				[&context, table = stationed ? stations : desktops, stationed, wide](ApiCall &call) {
+				std::set<std::u16string> names{stationed ? u"WinSta0" : u"Default"};
+				for (const auto &[name, handle] : *table)
+					names.insert(name);
+				const uint64_t routine = call[stationed ? 0 : 1], parameter = call[stationed ? 1 : 2];
+				const uint64_t place = context.allocator.allocate(1024);
+				uint64_t answer = 1;
+				for (const auto &name : names) {
+					if (wide)
+						call.put_wide(place, name, 512);
+					else
+						call.put_narrow(place, to_ansi(name, 1252), 1024);
+					const uint64_t arguments[] = {place, parameter};
+					const auto result = context.call(routine, arguments);
+					if (result.stop != NativeStop::returned)
+						throw result;
+					answer = uint32_t(result.value);
+					if (!answer)
+						break;
+				}
+				context.allocator.release(place);
+				call.ret(answer);
+			});
 	// OpenInputDesktop: the desktop that takes the input, the default one, as a handle of the caller's own that it closes with CloseDesktop.
 	registry.add("OpenInputDesktop", 3, [&objects](ApiCall &call) {
 		const auto desktop = std::make_shared<Desktop>();
