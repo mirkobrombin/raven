@@ -95,3 +95,46 @@ std::vector<uint8_t> interface_row(const HostInterface &entry, uint32_t family)
 	row.put(160, 30000u);
 	return row.bytes;
 }
+
+std::u16string guid_text(std::span<const uint8_t> guid)
+{
+	static constexpr size_t order[] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+	std::u16string text = u"{";
+	for (size_t at = 0; at < std::size(order); ++at) {
+		if (at == 4 || at == 6 || at == 8 || at == 10)
+			text += u'-';
+		text += u"0123456789ABCDEF"[guid[order[at]] >> 4];
+		text += u"0123456789ABCDEF"[guid[order[at]] & 15];
+	}
+	return text + u'}';
+}
+
+std::optional<std::array<uint8_t, 16>> guid_of(std::u16string_view text)
+{
+	static constexpr size_t order[] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+	std::array<uint8_t, 16> guid{};
+	size_t digits = 0;
+	if (text.size() != 38 || text.front() != u'{' || text.back() != u'}')
+		return std::nullopt;
+	for (size_t at = 1; at < 37; ++at) {
+		if (at == 9 || at == 14 || at == 19 || at == 24) {
+			if (text[at] != u'-')
+				return std::nullopt;
+			continue;
+		}
+		const auto digit = text[at] | 32;
+		const int value = text[at] >= u'0' && text[at] <= u'9' ? text[at] - u'0' : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10 : -1;
+		if (value < 0)
+			return std::nullopt;
+		auto &byte = guid[order[digits / 2]];
+		byte = uint8_t(byte << 4 | value);
+		++digits;
+	}
+	return guid;
+}
+
+}
+
+void register_route_api(ApiRegistry &registry, KernelContext &context)
+{
+	const auto family_of = [](const ApiCall &call, size_t at) { return call.u32(at) == 0 || call.u32(at) == windows_inet || call.u32(at) == windows_inet6; };
