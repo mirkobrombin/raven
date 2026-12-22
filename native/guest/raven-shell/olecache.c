@@ -416,3 +416,99 @@ static void name_of_stream(ULONG number, WCHAR *name)
 	name[9] = (WCHAR)('0' + number / 10 % 10);
 	name[10] = (WCHAR)('0' + number % 10);
 }
+
+static HRESULT WINAPI persist_GetClassID(IPersistStorage *iface, CLSID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = SELF(iface, persist)->clsid;
+	return S_OK;
+}
+
+static HRESULT WINAPI persist_IsDirty(IPersistStorage *iface)
+{
+	return SELF(iface, persist)->dirty ? S_OK : S_FALSE;
+}
+
+static void hold_storage(data_cache *self, IStorage *storage)
+{
+	if (storage)
+		IStorage_AddRef(storage);
+	if (self->storage)
+		IStorage_Release(self->storage);
+	self->storage = storage;
+}
+
+static HRESULT WINAPI persist_InitNew(IPersistStorage *iface, IStorage *storage)
+{
+	data_cache *self = SELF(iface, persist);
+	if (self->storage)
+		return CO_E_ALREADYINITIALIZED;
+	hold_storage(self, storage);
+	self->dirty = TRUE;
+	return S_OK;
+}
+
+/* The bitmap file or the placeable metafile older programs keep a picture without a program as. */
+static void load_contents(data_cache *self, IStorage *storage)
+{
+	const static_kind kind = raven_static_class(&self->clsid);
+	FORMATETC format = {CF_DIB, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+	STGMEDIUM medium = {0};
+	BITMAPFILEHEADER header;
+	IStream *stream;
+	STATSTG stat;
+	if (kind != STATIC_DIB || find_entry(self, &format) || FAILED(IStorage_OpenStream(storage, L"CONTENTS", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream)))
+		return;
+	if (SUCCEEDED(IStream_Stat(stream, &stat, STATFLAG_NONAME)) && SUCCEEDED(raven_read(stream, &header, sizeof header)) && header.bfType == 0x4d42) {
+		const ULONG size = stat.cbSize.LowPart - sizeof header;
+		medium.hGlobal = GlobalAlloc(GMEM_MOVEABLE, size);
+		medium.tymed = TYMED_HGLOBAL;
+		void *data = medium.hGlobal ? GlobalLock(medium.hGlobal) : NULL;
+		entry *item = data && SUCCEEDED(raven_read(stream, data, size)) ? new_entry(self, &format, 0) : NULL;
+		if (data)
+			GlobalUnlock(medium.hGlobal);
+		if (item)
+			item->medium = medium;
+		else if (medium.hGlobal)
+			GlobalFree(medium.hGlobal);
+	}
+	IStream_Release(stream);
+}
+
+static HRESULT WINAPI persist_Load(IPersistStorage *iface, IStorage *storage)
+{
+	data_cache *self = SELF(iface, persist);
+	WCHAR name[16];
+	ULONG number;
+	IStream *stream;
+	if (!storage)
+		return E_INVALIDARG;
+	if (self->storage)
+		return CO_E_ALREADYINITIALIZED;
+	for (number = 0; number < 1000; ++number) {
+		FORMATETC format;
+		STGMEDIUM medium;
+		DWORD flags;
+		name_of_stream(number, name);
+		if (FAILED(IStorage_OpenStream(storage, name, NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream)))
+			break;
+		if (SUCCEEDED(raven_load_picture(stream, &format, &flags, &medium))) {
+			entry *item = find_entry(self, &format);
+			if (!item)
+				item = new_entry(self, &format, flags);
+			if (item) {
+				clear_medium(item);
+				item->medium = medium;
+				item->view = !format.cfFormat;
+			} else {
+				ReleaseStgMedium(&medium);
+			}
+		}
+		IStream_Release(stream);
+	}
+	load_contents(self, storage);
+	hold_storage(self, storage);
+	self->dirty = FALSE;
+	return S_OK;
+}
