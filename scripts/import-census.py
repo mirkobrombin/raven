@@ -159,3 +159,59 @@ def census(package: str, work: Path) -> tuple[str, dict[str, set[str]], str]:
         return package, {}, str(error) or type(error).__name__
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def main() -> int:
+    packages = [line.split("#")[0].strip() for line in Path(sys.argv[1]).read_text().splitlines()]
+    packages = [package for package in packages if package]
+    served: dict[str, set[str]] = collections.defaultdict(set)
+    for line in Path(sys.argv[2]).read_text().splitlines():
+        library, _, name = line.partition("!")
+        served[library.lower()].add(name)
+    shared: set[str] = set()
+    for path in Path(sys.argv[3]).rglob("*.dll"):
+        names = exports(path)
+        served[path.name.lower()] |= names
+        # A component answers for the libraries it stands behind, whatever their names are.
+        if path.name.lower().startswith("raven-"):
+            shared |= names
+    everything = shared.union(*served.values())
+    work = Path(sys.argv[4])
+    work.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda package: census(package, work), packages))
+
+    missing: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
+    absent: dict[str, list[str]] = collections.defaultdict(list)
+    read, clean = 0, 0
+    for package, found, problem in results:
+        if problem:
+            print(f"{package}: {problem}", file=sys.stderr)
+            continue
+        read += 1
+        lacking = 0
+        for library, names in found.items():
+            known = everything if library.startswith(("api-ms-", "ext-ms-")) else served.get(library, set()) | shared
+            if library not in served and not library.startswith(("api-ms-", "ext-ms-")):
+                absent[library].append(package)
+                continue
+            for name in names - known:
+                missing[library, name].append(package)
+                lacking += 1
+        clean += not lacking
+    ranked = sorted(missing.items(), key=lambda item: (-len(item[1]), item[0]))
+    print(f"## Imports Raven does not answer\n\n{read} of {len(packages)} programs read; {clean} import nothing that is missing.\n")
+    print("| Function | Library | Programs | Such as |\n|---|---|---:|---|")
+    for (library, name), users in ranked[:SHOWN]:
+        print(f"| `{name}` | {library} | {len(users)} | {', '.join(sorted(users)[:3])} |")
+    print("\n| Library nobody provides | Programs | Such as |\n|---|---:|---|")
+    for library, users in sorted(absent.items(), key=lambda item: (-len(item[1]), item[0]))[:80]:
+        print(f"| {library} | {len(users)} | {', '.join(sorted(users)[:3])} |")
+    (work / "census.json").write_text(json.dumps({"missing": [[library, name, sorted(users)] for (library, name), users in ranked],
+                                                  "absent": {library: sorted(users) for library, users in sorted(absent.items())},
+                                                  "skipped": {package: problem for package, _, problem in results if problem}}, indent=1))
+    return 0 if read else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
