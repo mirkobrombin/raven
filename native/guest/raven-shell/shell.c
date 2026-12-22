@@ -61,12 +61,9 @@ typedef struct {
 	WCHAR path[MAX_PATH];
 } Item;
 
-typedef struct {
-	IShellItemArrayVtbl *vtbl;
-	LONG refs;
-	UINT count;
-	IShellItem *items[MAX_RESULTS];
-} ItemArray;
+/* What an item binds to, and arrays of items (itemarray.c). */
+HRESULT raven_bind_item(const WCHAR *path, REFGUID handler, REFIID iid, void **out);
+HRESULT raven_item_array(IShellItem *const *items, DWORD count, REFIID iid, void **out);
 
 static BOOL same_iid(REFIID a, REFIID b)
 {
@@ -97,8 +94,7 @@ static ULONG STDMETHODCALLTYPE item_release(IShellItem2 *self)
 
 static HRESULT STDMETHODCALLTYPE item_bind(IShellItem2 *self, IBindCtx *context, REFGUID handler, REFIID iid, void **out)
 {
-	*out = NULL;
-	return E_NOTIMPL;
+	return raven_bind_item(((Item *)self)->path, handler, iid, out);
 }
 
 static HRESULT STDMETHODCALLTYPE item_parent(IShellItem2 *self, IShellItem **parent);
@@ -377,56 +373,6 @@ static HRESULT STDMETHODCALLTYPE item_parent(IShellItem2 *self, IShellItem **par
 	return make_item(dir, parent);
 }
 
-static HRESULT STDMETHODCALLTYPE array_query(IShellItemArray *self, REFIID iid, void **out)
-{
-	if (same_iid(iid, &IID_IUnknown) || same_iid(iid, &IID_IShellItemArray)) {
-		*out = self;
-		InterlockedIncrement(&((ItemArray *)self)->refs);
-		return S_OK;
-	}
-	*out = NULL;
-	return E_NOINTERFACE;
-}
-
-static ULONG STDMETHODCALLTYPE array_add_ref(IShellItemArray *self) { return (ULONG)InterlockedIncrement(&((ItemArray *)self)->refs); }
-
-static ULONG STDMETHODCALLTYPE array_release(IShellItemArray *self)
-{
-	ItemArray *array = (ItemArray *)self;
-	LONG left = InterlockedDecrement(&array->refs);
-	if (!left) {
-		UINT index;
-		for (index = 0; index < array->count; ++index)
-			IShellItem_Release(array->items[index]);
-		HeapFree(GetProcessHeap(), 0, array);
-	}
-	return (ULONG)left;
-}
-
-static HRESULT STDMETHODCALLTYPE array_bind(IShellItemArray *s, IBindCtx *c, REFGUID h, REFIID i, void **o) { *o = NULL; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE array_store(IShellItemArray *s, GETPROPERTYSTOREFLAGS f, REFIID i, void **o) { *o = NULL; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE array_descriptions(IShellItemArray *s, REFPROPERTYKEY k, REFIID i, void **o) { *o = NULL; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE array_attributes(IShellItemArray *s, SIATTRIBFLAGS f, SFGAOF m, SFGAOF *o) { *o = 0; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE array_count(IShellItemArray *self, DWORD *count) { *count = ((ItemArray *)self)->count; return S_OK; }
-
-static HRESULT STDMETHODCALLTYPE array_item(IShellItemArray *self, DWORD index, IShellItem **item)
-{
-	ItemArray *array = (ItemArray *)self;
-	if (index >= array->count) {
-		*item = NULL;
-		return E_INVALIDARG;
-	}
-	*item = array->items[index];
-	IShellItem_AddRef(*item);
-	return S_OK;
-}
-
-static HRESULT STDMETHODCALLTYPE array_enum(IShellItemArray *s, IEnumShellItems **o) { *o = NULL; return E_NOTIMPL; }
-
-static IShellItemArrayVtbl array_vtbl = {
-	array_query, array_add_ref, array_release, array_bind, array_store, array_descriptions, array_attributes, array_count, array_item, array_enum
-};
-
 /* IFileDialog ----------------------------------------------------------------------------------------------- */
 
 typedef struct {
@@ -571,6 +517,11 @@ static HRESULT item_path(IShellItem *item, WCHAR *out)
 	return S_OK;
 }
 
+HRESULT raven_item_path(IShellItem *item, WCHAR *out)
+{
+	return item_path(item, out);
+}
+
 static HRESULT STDMETHODCALLTYPE fd_set_folder(void *self, IShellItem *item)
 {
 	WCHAR path[MAX_PATH];
@@ -636,24 +587,21 @@ static HRESULT STDMETHODCALLTYPE fd_set_filter(void *self, IShellItemFilter *fil
 static HRESULT STDMETHODCALLTYPE fd_get_results(void *self, IShellItemArray **array)
 {
 	DialogState *state = &dialog_of(self)->state;
-	ItemArray *created;
-	if (!state->has_result) {
-		*array = NULL;
+	IShellItem *items[MAX_RESULTS];
+	UINT count = 0;
+	HRESULT result = S_OK;
+	*array = NULL;
+	if (!state->has_result)
 		return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-	}
-	created = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ItemArray));
-	if (!created)
-		return E_OUTOFMEMORY;
-	created->vtbl = &array_vtbl;
-	created->refs = 1;
 	/* Every chosen file, or the one result of a dialog that chose a single path. */
-	for (created->count = 0; created->count < (state->result_count ? state->result_count : 1); ++created->count)
-		if (FAILED(make_item(state->result_count ? state->results[created->count] : state->result, &created->items[created->count]))) {
-			IShellItemArray_Release((IShellItemArray *)created);
-			return E_OUTOFMEMORY;
-		}
-	*array = (IShellItemArray *)created;
-	return S_OK;
+	while (count < (state->result_count ? state->result_count : 1) && SUCCEEDED(result))
+		if (SUCCEEDED(result = make_item(state->result_count ? state->results[count] : state->result, &items[count])))
+			++count;
+	if (SUCCEEDED(result))
+		result = raven_item_array(items, count, &IID_IShellItemArray, (void **)array);
+	while (count)
+		IShellItem_Release(items[--count]);
+	return result;
 }
 
 static HRESULT STDMETHODCALLTYPE fd_not_implemented() { return E_NOTIMPL; }
