@@ -5,6 +5,7 @@
 /* Raven shell component: ChooseFont. Three lists show the families, the styles of the family and its sizes; below are the effects, the
  * script and a sample. The control numbers are those of dlgs.h, which programs use in templates and hooks of their own. */
 #include "commdlg.h"
+#include <stddef.h>
 
 typedef struct FontDialog {
 	/* The program's request; in the ANSI form the font and the style's name are in its code page. */
@@ -306,7 +307,7 @@ static void give(FontDialog *dialog, CHOOSEFONTW *request)
 }
 
 /* Takes the font of the controls, unless something is missing or out of the limits, which is said. */
-static BOOL accept(HWND window, FontDialog *dialog)
+static BOOL accept_font(HWND window, FontDialog *dialog)
 {
 	CHOOSEFONTW *request = dialog->request;
 	const WCHAR *wrong = NULL;
@@ -340,7 +341,7 @@ static BOOL command(HWND window, FontDialog *dialog, int id, int code)
 {
 	switch (id) {
 	case IDOK:
-		if (accept(window, dialog))
+		if (accept_font(window, dialog))
 			EndDialog(window, IDOK);
 		return TRUE;
 	case IDCANCEL:
