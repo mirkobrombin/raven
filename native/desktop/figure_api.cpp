@@ -180,6 +180,88 @@ void NativeDesktop::register_figure_api(ApiRegistry &registry)
 			call.ret(1);
 		});
 	});
+	// The polygons of PolyPolygon and CreatePolyPolygonRgn: their points one after the other, and how many each has.
+	const auto read_polygons = [](const ApiCall &call, uint64_t points, uint64_t counts, uint32_t polygons) {
+		if (!polygons || polygons > 65536)
+			throw uint32_t(87);
+		std::vector<Figure> figures;
+		for (uint32_t i = 0; i < polygons; ++i) {
+			const auto count = call.load<uint32_t>(counts + uint64_t(i) * 4);
+			if (count < 2)
+				throw uint32_t(87);
+			figures.push_back(read_figure(call, points, count));
+			points += uint64_t(count) * 8;
+		}
+		return figures;
+	};
+	registry.add("PolyPolygon", 4, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			enclose(dc, read_polygons(call, call[1], call[2], call.u32(3)));
+			call.ret(1);
+		});
+	});
+	registry.add("CreatePolyPolygonRgn", 4, [=, this](ApiCall &call) {
+		try {
+			if (call.u32(3) != 1 && call.u32(3) != 2)
+				throw uint32_t(87);
+			const auto handle = objects.add(polygon_region(read_polygons(call, call[0], call[1], call.u32(2)), call.u32(3) == 1));
+			if (!handle)
+				throw uint32_t(8);
+			call.ret(handle);
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	});
+	// ExtFloodFill(dc, x, y, color, type): fills with the brush from a point, over every pixel joined to it that does not have the color
+	// (FLOODFILLBORDER, 0) or that has it (FLOODFILLSURFACE, 1). FloodFill is the first.
+	const auto flood = [this](DesktopDC &dc, int64_t x, int64_t y, uint32_t color, bool surface) {
+		Painter painter(objects, dc);
+		const int64_t width = painter.bitmap.width, height = painter.bitmap.height;
+		const auto inside = [&](int64_t px, int64_t py) { return painter.visible(px, py) && (painter.read(px, py) == color) == surface; };
+		x += dc.origin_x;
+		y += dc.origin_y;
+		if (!inside(x, y))
+			throw uint32_t(87);
+		// The runs are found before any is filled, as the brush may paint the very color the fill looks for.
+		std::vector<bool> taken(size_t(width * height));
+		std::vector<std::pair<int64_t, int64_t>> pending{{x, y}};
+		std::vector<DesktopRect> runs;
+		while (!pending.empty()) {
+			const auto [px, py] = pending.back();
+			pending.pop_back();
+			if (taken[size_t(py * width + px)])
+				continue;
+			int64_t left = px, right = px + 1;
+			while (inside(left - 1, py)) --left;
+			while (inside(right, py)) ++right;
+			for (int64_t at = left; at < right; ++at) {
+				taken[size_t(py * width + at)] = true;
+				for (const int64_t next : {py - 1, py + 1})
+					if (inside(at, next) && !taken[size_t(next * width + at)] && (at == left || !inside(at - 1, next)))
+						pending.push_back({at, next});
+			}
+			runs.push_back({int32_t(left), int32_t(py), int32_t(right), int32_t(py + 1)});
+		}
+		for (const auto &run : runs)
+			painter.fill(int64_t(run.left) - dc.origin_x, int64_t(run.top) - dc.origin_y, int64_t(run.right) - dc.origin_x,
+				int64_t(run.bottom) - dc.origin_y, selected_brush(objects, dc));
+		if (painter.changed() && dc.leased)
+			drew(dc);
+	};
+	registry.add("ExtFloodFill", 5, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (call.u32(4) > 1)
+				throw uint32_t(87);
+			flood(dc, call.i32(1), call.i32(2), call.u32(3) & 0xffffff, call.u32(4) == 1);
+			call.ret(1);
+		});
+	});
+	registry.add("FloodFill", 4, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			flood(dc, call.i32(1), call.i32(2), call.u32(3) & 0xffffff, false);
+			call.ret(1);
+		});
+	});
 }
 
 }
