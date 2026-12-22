@@ -565,3 +565,25 @@ UINT WINAPI GetWinMetaFileBits(HENHMETAFILE metafile, UINT size, LPBYTE bytes, I
 			CopyMemory(rows + row * stride + column * 3, (BYTE *)pixels + (row * width + column) * 4, 3);
 	SelectObject(canvas, previous);
 	DeleteObject(bitmap);
+	DeleteDC(canvas);
+	at += image->rdSize * 2;
+	((METARECORD *)at)->rdSize = 3;
+	((METARECORD *)at)->rdFunction = 0;
+	at += 6;
+	METAHEADER *head = (METAHEADER *)bytes;
+	head->mtType = 1;
+	head->mtHeaderSize = sizeof *head / 2;
+	head->mtVersion = 0x300;
+	head->mtSize = (at - bytes) / 2;
+	head->mtNoObjects = 0;
+	head->mtMaxRecord = image->rdSize > (comment + PIECE_SIZE) / 2 ? image->rdSize : (comment + PIECE_SIZE) / 2;
+	head->mtNoParameters = 0;
+	/* All the words of the file add up to nothing. */
+	WORD sum = 0;
+	for (UINT i = 0; i < head->mtSize; ++i)
+		sum += ((const WORD *)bytes)[i];
+	if (sum_field)
+		*sum_field = (WORD)-sum;
+	gdi_free(file);
+	return at - bytes;
+}
