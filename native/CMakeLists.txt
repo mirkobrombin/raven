@@ -3598,6 +3598,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_metafile_x${width} COMMAND raven --run-process --execution=native ${metafile_client})
                     set_tests_properties(native_metafile_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/metafile-prefix${width})
+                    set(endpoint_client ${CMAKE_CURRENT_BINARY_DIR}/endpoint${width}.exe)
+                    add_custom_command(OUTPUT ${endpoint_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${endpoint_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/endpoint_client.c -liphlpapi -lws2_32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/endpoint_client.c VERBATIM)
+                    add_custom_target(endpoint_fixture_x${width} ALL DEPENDS ${endpoint_client})
+                    add_test(NAME native_endpoint_x${width} COMMAND raven --run-process --execution=native ${endpoint_client})
+                    set_tests_properties(native_endpoint_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/endpoint-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector

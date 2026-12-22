@@ -85,3 +85,88 @@ static int endpoints(void)
 	closesocket(udp);
 	return 0;
 }
+
+static int counters(void)
+{
+	MIB_IPSTATS ip;
+	MIB_TCPSTATS tcp;
+	MIB_UDPSTATS udp;
+	MIB_ICMP icmp;
+	if (GetIpStatistics(&ip) != NO_ERROR || !ip.dwNumIf || !ip.dwNumAddr || !ip.dwDefaultTTL || (ip.dwForwarding != 1 && ip.dwForwarding != 2))
+		return 30;
+	if (GetTcpStatistics(&tcp) != NO_ERROR || tcp.dwRtoMin > tcp.dwRtoMax || GetTcpStatisticsEx(&tcp, 99) != ERROR_INVALID_PARAMETER)
+		return 31;
+	if (GetUdpStatisticsEx(&udp, AF_INET) != NO_ERROR || GetIcmpStatistics(&icmp) != NO_ERROR || GetUdpStatistics(NULL) != ERROR_INVALID_PARAMETER)
+		return 32;
+	return 0;
+}
+
+static int interfaces(void)
+{
+	MIB_IPINTERFACE_TABLE *table;
+	if (GetIpInterfaceTable(AF_INET, &table) != NO_ERROR || !table->NumEntries)
+		return 40;
+	NET_LUID luid = {0};
+	ULONG index = 0;
+	for (ULONG at = 0; at < table->NumEntries; ++at)
+		if (table->Table[at].InterfaceLuid.Info.IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+			luid = table->Table[at].InterfaceLuid;
+			index = table->Table[at].InterfaceIndex;
+		}
+	FreeMibTable(table);
+	if (!index)
+		return 41;
+	GUID guid;
+	NET_LUID back;
+	WCHAR alias[257];
+	if (ConvertInterfaceLuidToGuid(&luid, &guid) != NO_ERROR || ConvertInterfaceGuidToLuid(&guid, &back) != NO_ERROR || back.Value != luid.Value)
+		return 42;
+	if (ConvertInterfaceLuidToAlias(&luid, alias, 1) != ERROR_NOT_ENOUGH_MEMORY || ConvertInterfaceLuidToAlias(&luid, alias, 257) != NO_ERROR ||
+		ConvertInterfaceAliasToLuid(alias, &back) != NO_ERROR || back.Value != luid.Value)
+		return 43;
+	MIB_IPINTERFACE_ROW row;
+	InitializeIpInterfaceEntry(&row);
+	row.Family = AF_INET;
+	row.InterfaceIndex = index;
+	if (GetIpInterfaceEntry(&row) != NO_ERROR || row.InterfaceLuid.Value != luid.Value || !row.NlMtu || !row.Connected)
+		return 44;
+	MIB_UNICASTIPADDRESS_ROW address;
+	InitializeUnicastIpAddressEntry(&address);
+	address.Address.Ipv4.sin_family = AF_INET;
+	address.Address.Ipv4.sin_addr.s_addr = loopback;
+	address.InterfaceLuid = luid;
+	if (GetUnicastIpAddressEntry(&address) != NO_ERROR || address.OnLinkPrefixLength != 8 || address.InterfaceIndex != index)
+		return 45;
+	MIB_IPFORWARD_TABLE2 *routes;
+	if (GetIpForwardTable2(AF_UNSPEC, &routes) != NO_ERROR || !routes->NumEntries)
+		return 46;
+	BOOL found = FALSE;
+	for (ULONG at = 0; at < routes->NumEntries; ++at)
+		if (routes->Table[at].InterfaceIndex == index && routes->Table[at].DestinationPrefix.Prefix.si_family == AF_INET) {
+			MIB_IPFORWARD_ROW2 same = routes->Table[at];
+			same.Metric = 12345;
+			found = same.DestinationPrefix.PrefixLength == 8 && same.Loopback && GetIpForwardEntry2(&same) == NO_ERROR && same.Metric != 12345;
+		}
+	FreeMibTable(routes);
+	if (!found)
+		return 47;
+	MIB_IPNET_TABLE2 *neighbours;
+	if (GetIpNetTable2(AF_UNSPEC, &neighbours) != NO_ERROR)
+		return 48;
+	FreeMibTable(neighbours);
+	HANDLE notification = NULL;
+	if (NotifyIpInterfaceChange(AF_UNSPEC, changed, &told, TRUE, &notification) != NO_ERROR || told != 1 || CancelMibChangeNotify2(notification) != NO_ERROR)
+		return 49;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	WSADATA start;
+	if (WSAStartup(MAKEWORD(2, 2), &start))
+		return 1;
+	int failed = endpoints();
+	if (!failed)
+		failed = counters();
+	return failed ? failed : interfaces();
+}
