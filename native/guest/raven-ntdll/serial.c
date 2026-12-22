@@ -114,3 +114,74 @@ static BOOL read_old_settings(const WCHAR *text, DCB *settings)
 	settings->fRtsControl = RTS_CONTROL_ENABLE;
 	return TRUE;
 }
+
+/* One name=value of the new form; what the text does not name stays as it was. */
+static BOOL read_setting(const WCHAR **text, DCB *settings, COMMTIMEOUTS *timeouts)
+{
+	DWORD value;
+	BOOL on;
+	if (skip_word(text, L"BAUD=")) {
+		if (!read_count(text, &value))
+			return FALSE;
+		settings->BaudRate = whole_speed(value);
+		return TRUE;
+	}
+	if (skip_word(text, L"PARITY="))
+		return **text && set_parity(*(*text)++, settings);
+	if (skip_word(text, L"DATA=")) {
+		if (!read_count(text, &value) || value < 5 || value > 8)
+			return FALSE;
+		settings->ByteSize = (BYTE)value;
+		return TRUE;
+	}
+	if (skip_word(text, L"STOP="))
+		return set_stop_bits(text, settings);
+	if (skip_word(text, L"TO=")) {
+		if (!read_switch(text, &on))
+			return FALSE;
+		if (timeouts) {
+			ZeroMemory(timeouts, sizeof *timeouts);
+			timeouts->WriteTotalTimeoutConstant = on ? 60000 : 0;
+		}
+		return TRUE;
+	}
+	if (skip_word(text, L"XON=")) {
+		if (!read_switch(text, &on))
+			return FALSE;
+		settings->fInX = settings->fOutX = on;
+		return TRUE;
+	}
+	if (skip_word(text, L"ODSR=")) {
+		if (!read_switch(text, &on))
+			return FALSE;
+		settings->fOutxDsrFlow = on;
+		return TRUE;
+	}
+	if (skip_word(text, L"OCTS=")) {
+		if (!read_switch(text, &on))
+			return FALSE;
+		settings->fOutxCtsFlow = on;
+		return TRUE;
+	}
+	if (skip_word(text, L"IDSR=")) {
+		if (!read_switch(text, &on))
+			return FALSE;
+		settings->fDsrSensitivity = on;
+		return TRUE;
+	}
+	if (skip_word(text, L"DTR=")) {
+		const BOOL handshake = skip_word(text, L"HS");
+		if (!handshake && !read_switch(text, &on))
+			return FALSE;
+		settings->fDtrControl = handshake ? DTR_CONTROL_HANDSHAKE : on ? DTR_CONTROL_ENABLE : DTR_CONTROL_DISABLE;
+		return TRUE;
+	}
+	if (skip_word(text, L"RTS=")) {
+		const BOOL handshake = skip_word(text, L"HS"), toggle = !handshake && skip_word(text, L"TG");
+		if (!handshake && !toggle && !read_switch(text, &on))
+			return FALSE;
+		settings->fRtsControl = handshake ? RTS_CONTROL_HANDSHAKE : toggle ? RTS_CONTROL_TOGGLE : on ? RTS_CONTROL_ENABLE : RTS_CONTROL_DISABLE;
+		return TRUE;
+	}
+	return FALSE;
+}
