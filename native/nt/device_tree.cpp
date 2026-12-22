@@ -156,3 +156,79 @@ const PciKind &pci_kind(uint32_t code)
 	// The last kind takes every code.
 	return *std::find_if(std::begin(kinds), std::end(kinds), [&](const auto &kind) { return (code & kind.mask) == kind.value; });
 }
+
+void add_pci_devices(std::vector<HostDevice> &tree, const DeviceSources &sources)
+{
+	const auto directories = entries(sources.sys / "bus/pci/devices");
+	std::set<PciNames::Identity> identities;
+	for (const auto &directory : directories)
+		identities.emplace(uint16_t(number_in(directory / "vendor")), uint16_t(number_in(directory / "device")));
+	const auto &names = pci_names(sources.names, identities);
+	std::vector<std::pair<bool, HostDevice>> found;
+	for (const auto &directory : directories) {
+		unsigned domain = 0, bus = 0, slot = 0, function = 0;
+		if (std::sscanf(directory.filename().c_str(), "%x:%x:%x.%x", &domain, &bus, &slot, &function) != 4)
+			continue;
+		const auto vendor = uint16_t(number_in(directory / "vendor")), number = uint16_t(number_in(directory / "device"));
+		const uint32_t code = number_in(directory / "class"), revision = number_in(directory / "revision");
+		const auto &kind = pci_kind(code);
+		const auto subsystem = hexadecimal(number_in(directory / "subsystem_device"), 4) + hexadecimal(number_in(directory / "subsystem_vendor"), 4);
+		const auto [maker, name] = names.find({vendor, number});
+		HostDevice device;
+		device.setup = &setup_class(kind.setup);
+		const auto base = u"PCI\\VEN_" + hexadecimal(vendor, 4) + u"&DEV_" + hexadecimal(number, 4);
+		device.hardware = {base + u"&SUBSYS_" + subsystem + u"&REV_" + hexadecimal(revision, 2), base + u"&SUBSYS_" + subsystem, base + u"&CC_" + hexadecimal(code, 6),
+			base + u"&CC_" + hexadecimal(code >> 8, 4)};
+		device.compatible = {base + u"&REV_" + hexadecimal(revision, 2), base, u"PCI\\CC_" + hexadecimal(code, 6), u"PCI\\CC_" + hexadecimal(code >> 8, 4)};
+		// The last part tells devices with the same identifiers apart: the place on the bus, which stays from one start to the next.
+		device.instance = device.hardware[0] + u"\\" + hexadecimal(domain, 1) + u"&" + hexadecimal(bus, 2) + u"&0&" + hexadecimal(slot << 3 | function, 2);
+		device.maker = maker.empty() ? u"(Standard system devices)" : from_utf8(maker);
+		device.description = name.empty() ? std::u16string(kind.description) : kind.setup == u"Display" ? from_utf8(maker + " " + name) : from_utf8(name);
+		device.bus = bus;
+		device.address = slot << 16 | function;
+		device.location = from_utf8("PCI bus " + std::to_string(bus) + ", device " + std::to_string(slot) + ", function " + std::to_string(function));
+		if (kind.setup == u"Display") {
+			device.driver_version = display_driver_version(vendor, first_line(sources.sys / "module/nvidia/version"));
+			device.interfaces.push_back({display_interface, interface_path(device.instance, display_interface)});
+		} else {
+			device.driver_version = u"10.0.19041.1";
+		}
+		device.driver_provider = kind.setup == u"Display" ? device.maker : u"Microsoft";
+		// The adapter the firmware started on is the first one of its class.
+		found.emplace_back(kind.setup == u"Display" && first_line(directory / "boot_vga") == "1", std::move(device));
+	}
+	std::stable_sort(found.begin(), found.end(), [](const auto &left, const auto &right) { return left.first > right.first; });
+	for (auto &[first, device] : found)
+		tree.push_back(std::move(device));
+}
+
+void add_disks(std::vector<HostDevice> &tree, const DeviceSources &sources)
+{
+	uint32_t place = 0;
+	for (const auto &directory : entries(sources.sys / "block")) {
+		std::error_code error;
+		// Disks made of files or of memory have no device below them.
+		if (!fs::exists(directory / "device", error))
+			continue;
+		auto model = first_line(directory / "device/model");
+		if (model.empty())
+			model = "Disk";
+		std::u16string identifier;
+		for (const auto letter : from_utf8(model))
+			identifier += letter == u' ' || letter == u'\\' || letter == u'#' || letter == u'/' || letter == u',' ? u'_' : letter;
+		const auto name = directory.filename().string();
+		HostDevice device;
+		device.setup = &setup_class(u"DiskDrive");
+		device.hardware = {u"SCSI\\Disk" + identifier, u"GenDisk"};
+		device.compatible = {u"SCSI\\Disk", u"SCSI\\RAW"};
+		device.instance = u"SCSI\\Disk&Prod_" + identifier + u"\\4&" + hexadecimal(place, 8) + u"&0&000000";
+		device.description = u"Disk drive";
+		device.maker = u"(Standard disk drives)";
+		device.location = from_utf8("Bus Number 0, Target Id " + std::to_string(place) + ", LUN 0");
+		device.address = place++;
+		device.driver_version = u"10.0.19041.1";
+		device.driver_provider = u"Microsoft";
+		device.interfaces.push_back({disk_interface, interface_path(device.instance, disk_interface)});
+		tree.push_back(std::move(device));
+	}
+}
