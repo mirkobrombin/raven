@@ -1638,6 +1638,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_wave_api(shared_api, kernel);
 	register_profile_api(shared_api, profile);
 	register_ansi_adapters(shared_api);
+	register_ansi_files(shared_api);
 	register_legacy_file_api(shared_api);
 	windows.set_message_wait([&guest_threads](std::function<bool()> ready,std::chrono::steady_clock::time_point until) {
 		HostWait waiting;

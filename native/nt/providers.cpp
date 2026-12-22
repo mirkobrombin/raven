@@ -4187,6 +4187,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	NativeProfile profile(process, environment, prefix);
 	register_profile_api(api_registry, profile);
 	register_ansi_adapters(api_registry);
+	register_ansi_adapters(desktop_api);
+	register_ansi_files(api_registry);
 	register_legacy_file_api(api_registry);
 	std::vector<const PEModule *> attached;
 	attached.reserve(order.size());

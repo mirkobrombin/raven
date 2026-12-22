@@ -156,9 +156,7 @@ const Adapter adapters[] = {
 	{"OpenDesktopA", {0}},
 	{"SetUserObjectInformationA", {}},
 	{"FindWindowExA", {2, 3}, -1, -1, -1, -1, -1, 0, false, -1, true},
-	{"LoadAcceleratorsA", {1}, -1, -1, -1, -1, -1, 0, false, -1, true},
 	{"CreateAcceleratorTableA", {}},
-	{"TranslateAcceleratorA", {}},
 	{"CallMsgFilterA", {}},
 	{"GetKeyNameTextA", {}, 1, 2},
 	{"GetMenuStringA", {}, 2, 3},
@@ -341,6 +339,10 @@ void register_ansi_adapters(ApiRegistry &registry)
 		});
 	}
 	registry.set_desktop(false);
+}
+
+void register_ansi_files(ApiRegistry &registry)
+{
 	register_temp_file_name(registry);
 	registry.add("SetFileApisToOEM", 0, [](ApiCall &call) { file_apis_oem = true; call.ret(0); });
 	registry.add("SetFileApisToANSI", 0, [](ApiCall &call) { file_apis_oem = false; call.ret(0); });
