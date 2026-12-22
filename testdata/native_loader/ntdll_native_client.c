@@ -277,3 +277,18 @@ static int check_memory(void)
 	memory[0x1ffff] = 1;
 	return VirtualFree(memory, 0, MEM_RELEASE) ? 0 : 2;
 }
+
+int raven_entry(void)
+{
+	static int (*const checks[])(void) = {check_names, check_paths, check_environment, check_registry, check_objects, check_data, check_library, check_loader,
+		check_pool, check_memory};
+	ntdll = GetModuleHandleW(L"ntdll.dll");
+	LoadLibraryW(L"advapi32.dll");
+	LoadLibraryW(L"kernelbase.dll");
+	for (int index = 0; index < (int)ARRAYSIZE(checks); ++index) {
+		const int failed = checks[index]();
+		if (failed)
+			return (index + 1) * 100 + failed;
+	}
+	return 0;
+}
