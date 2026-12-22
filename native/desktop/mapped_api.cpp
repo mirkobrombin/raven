@@ -278,3 +278,57 @@ void NativeDesktop::register_mapped_api(ApiRegistry &registry)
 		const auto &forward = drawing.map.forward;
 		const double x = call.i32(1), y = call.i32(2);
 		drawing.answer(drawing.handler, {call[0], word(int32_t(std::lround(x * forward[0] + y * forward[2]))),
+			word(int32_t(std::lround(x * forward[1] + y * forward[3])))});
+	});
+	wrap("GradientFill", [](MappedDrawing &drawing) {
+		auto &call = drawing.call;
+		const uint32_t count = call.u32(2), meshes = call.u32(4), mode = call.u32(5);
+		if (mode > 2 || count > 65536 || meshes > 65536 || !call[1] || !call[3])
+			throw uint32_t(87);
+		// TRIVERTEX: x and y, then four 16-bit channels.
+		auto vertices = call.read(call[1], size_t(count) * 16);
+		const auto place = [&](size_t vertex, const std::array<int32_t, 2> &at) { std::memcpy(vertices.data() + vertex * 16, at.data(), 8); };
+		const auto position = [&](size_t vertex) {
+			std::array<int32_t, 2> at;
+			std::memcpy(at.data(), vertices.data() + vertex * 16, 8);
+			return at;
+		};
+		if (mode == 2 || drawing.map.upright) {
+			for (size_t i = 0; i < count; ++i) {
+				const auto at = position(i);
+				place(i, drawing.map.point(at[0], at[1]));
+			}
+			drawing.answer(drawing.handler, {call[0], call.lend(std::move(vertices)), count, call[3], meshes, mode});
+			return;
+		}
+		// A turned rectangle is two triangles, whose colours run along the same axis.
+		std::vector<uint8_t> corners;
+		std::vector<uint32_t> triangles;
+		for (uint32_t i = 0; i < meshes; ++i) {
+			const uint32_t first = call.load<uint32_t>(call[3] + uint64_t(i) * 8), second = call.load<uint32_t>(call[3] + uint64_t(i) * 8 + 4);
+			if (first >= count || second >= count)
+				throw uint32_t(87);
+			const auto a = position(first), b = position(second);
+			const auto [left, right] = std::minmax({a[0], b[0]});
+			const auto [top, bottom] = std::minmax({a[1], b[1]});
+			const auto base = uint32_t(corners.size() / 16);
+			for (const auto &[x, y, later] : {std::tuple{left, top, false}, std::tuple{right, top, mode == 0}, std::tuple{right, bottom, true},
+					std::tuple{left, bottom, mode == 1}}) {
+				const auto at = drawing.map.point(x, y);
+				const auto *bytes = reinterpret_cast<const uint8_t *>(at.data());
+				corners.insert(corners.end(), bytes, bytes + 8);
+				const auto *color = vertices.data() + size_t(later ? second : first) * 16 + 8;
+				corners.insert(corners.end(), color, color + 8);
+			}
+			for (const uint32_t corner : {0, 1, 2, 0, 2, 3})
+				triangles.push_back(base + corner);
+		}
+		const auto total = corners.size() / 16;
+		const auto points = call.lend(std::move(corners)), mesh = lend_values(call, triangles);
+		drawing.answer(drawing.handler, {call[0], points, total, mesh, triangles.size() / 3, 2});
+	});
+	register_mapped_images(registry);
+	register_mapped_text(registry);
+}
+
+}
