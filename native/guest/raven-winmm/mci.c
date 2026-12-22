@@ -729,7 +729,7 @@ EXPORT BOOL WINAPI mciSetDriverData(MCIDEVICEID id, DWORD_PTR data)
 	return device != NULL;
 }
 
-EXPORT BOOL WINAPI mciDriverNotify(HWND window, MCIDEVICEID id, UINT status)
+EXPORT BOOL WINAPI mciDriverNotify(HANDLE window, MCIDEVICEID id, UINT status)
 {
 	notify_window(window, id, status);
 	return TRUE;

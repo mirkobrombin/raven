@@ -58,7 +58,7 @@ int raven_entry(void)
 
 	done = CreateEventW(NULL, FALSE, FALSE, NULL);
 	HANDLE thread = NULL;
-	if (mmTaskCreate(task, &thread, 5) || !thread)
+	if (mmTaskCreate((LPTASKCALLBACK)task, &thread, 5) || !thread)
 		return 8;
 	/* The task has no queue to be signalled in until it waits. */
 	for (int tries = 0; tries < 500 && !mmTaskSignal(GetThreadId(thread)); ++tries)

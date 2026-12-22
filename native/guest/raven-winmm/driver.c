@@ -222,7 +222,7 @@ static MMRESULT rename_result(BOOL done)
 	if (done)
 		return MMSYSERR_NOERROR;
 	const DWORD error = GetLastError();
-	return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? MMIOERR_FILENOTFOUND : MMIOERR_CANNOTSAVE;
+	return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? MMIOERR_FILENOTFOUND : MMIOERR_CANNOTWRITE;
 }
 
 EXPORT MMRESULT WINAPI mmioRenameW(LPCWSTR from, LPCWSTR to, LPCMMIOINFO info, DWORD flags)
