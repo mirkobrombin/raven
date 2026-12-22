@@ -332,3 +332,95 @@ static HRESULT WINAPI accessible_get_accRole(IAccessible *iface, VARIANT child, 
 	V_I4(role) = item ? ROLE_SYSTEM_LISTITEM : object_role(object);
 	return S_OK;
 }
+
+static HRESULT WINAPI accessible_get_accState(IAccessible *iface, VARIANT child, VARIANT *state)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	const DWORD style = (DWORD)GetWindowLongW(object->window, GWL_STYLE);
+	const DWORD role = object_role(object);
+	DWORD bits = 0;
+	if (!state)
+		return E_POINTER;
+	V_VT(state) = VT_EMPTY;
+	if (item < 0)
+		return E_INVALIDARG;
+	if (style & WS_DISABLED)
+		bits |= STATE_SYSTEM_UNAVAILABLE;
+	else if (object->identifier == OBJID_CLIENT && role != ROLE_SYSTEM_STATICTEXT && role != ROLE_SYSTEM_GROUPING && role != ROLE_SYSTEM_GRAPHIC)
+		bits |= STATE_SYSTEM_FOCUSABLE;
+	if (!IsWindowVisible(object->window))
+		bits |= STATE_SYSTEM_INVISIBLE;
+	if (item) {
+		bits |= STATE_SYSTEM_SELECTABLE;
+		if (SendMessageW(object->window, LB_GETSEL, item - 1, 0) > 0)
+			bits |= STATE_SYSTEM_SELECTED;
+	} else if (object->identifier == OBJID_WINDOW) {
+		bits |= (style & WS_THICKFRAME ? STATE_SYSTEM_SIZEABLE : 0) | ((style & WS_CAPTION) == WS_CAPTION ? STATE_SYSTEM_MOVEABLE : 0);
+	} else if (object->identifier == OBJID_CLIENT) {
+		GUITHREADINFO thread = {sizeof thread};
+		if (GetGUIThreadInfo(GetWindowThreadProcessId(object->window, NULL), &thread) && thread.hwndFocus == object->window)
+			bits |= STATE_SYSTEM_FOCUSED;
+		if (role == ROLE_SYSTEM_CHECKBUTTON || role == ROLE_SYSTEM_RADIOBUTTON || role == ROLE_SYSTEM_PUSHBUTTON) {
+			const LRESULT button = SendMessageW(object->window, BM_GETSTATE, 0, 0);
+			bits |= ((button & 3) == BST_CHECKED ? STATE_SYSTEM_CHECKED : 0) | ((button & 3) == BST_INDETERMINATE ? STATE_SYSTEM_MIXED : 0) | (button & BST_PUSHED ? STATE_SYSTEM_PRESSED : 0);
+			if (role == ROLE_SYSTEM_PUSHBUTTON && (style & BS_TYPEMASK) == BS_DEFPUSHBUTTON)
+				bits |= STATE_SYSTEM_DEFAULT;
+		} else if (role == ROLE_SYSTEM_TEXT) {
+			bits |= (style & ES_READONLY ? STATE_SYSTEM_READONLY : 0) | (style & ES_PASSWORD ? STATE_SYSTEM_PROTECTED : 0);
+		} else if (role == ROLE_SYSTEM_STATICTEXT || role == ROLE_SYSTEM_PROGRESSBAR) {
+			bits |= STATE_SYSTEM_READONLY;
+		}
+	}
+	V_VT(state) = VT_I4;
+	V_I4(state) = (LONG)bits;
+	return S_OK;
+}
+
+static HRESULT WINAPI accessible_get_accKeyboardShortcut(IAccessible *iface, VARIANT child, BSTR *shortcut)
+{
+	const struct window_object *object = from_accessible(iface);
+	HWND from = object->window;
+	WCHAR keys[] = L"Alt+?", *text;
+	const HRESULT known = nothing(object, &child, shortcut);
+	if (known != S_FALSE || object->identifier == OBJID_WINDOW)
+		return known;
+	if (is_labelled(class_role(from)))
+		from = label_of(from);
+	text = from ? window_text(from) : NULL;
+	for (const WCHAR *at = text; at && *at; ++at) {
+		if (*at != L'&')
+			continue;
+		if (at[1] && at[1] != L'&') {
+			keys[4] = at[1];
+			CharLowerBuffW(keys + 4, 1);
+			*shortcut = SysAllocString(keys);
+			break;
+		}
+		if (!*++at)
+			break;
+	}
+	if (text)
+		HeapFree(GetProcessHeap(), 0, text);
+	return *shortcut ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI accessible_get_accFocus(IAccessible *iface, VARIANT *child)
+{
+	const struct window_object *object = from_accessible(iface);
+	GUITHREADINFO thread = {sizeof thread};
+	if (!child)
+		return E_POINTER;
+	V_VT(child) = VT_EMPTY;
+	if (!GetGUIThreadInfo(GetWindowThreadProcessId(object->window, NULL), &thread) || !thread.hwndFocus)
+		return S_FALSE;
+	if (thread.hwndFocus == object->window) {
+		V_VT(child) = VT_I4;
+		V_I4(child) = CHILDID_SELF;
+		return S_OK;
+	}
+	if (!IsChild(object->window, thread.hwndFocus))
+		return S_FALSE;
+	V_VT(child) = VT_DISPATCH;
+	return window_object(thread.hwndFocus, (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)&V_DISPATCH(child));
+}
