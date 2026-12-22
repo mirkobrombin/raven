@@ -176,3 +176,97 @@ DWORD ftp_command(struct handle *connection, const char *verb, const WCHAR *argu
 		*code = number;
 	return error ? error : number >= 400 ? ERROR_INTERNET_EXTENDED_ERROR : 0;
 }
+
+/* Reaches the server and logs in. */
+DWORD ftp_connect(struct handle *connection)
+{
+	const WCHAR *user = connection->user && connection->user[0] ? connection->user : L"anonymous";
+	const WCHAR *password = connection->password ? connection->password : connection->user && connection->user[0] ? L"" : L"anonymous@";
+	ADDRINFOW hints = {0}, *found = NULL;
+	struct text port = {0};
+	struct ftp *ftp;
+	DWORD error, code = 0;
+	ftp = take(sizeof *ftp);
+	if (!ftp)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	InitializeCriticalSection(&ftp->lock);
+	ftp->control = INVALID_SOCKET;
+	connection->ftp = ftp;
+	announce(connection, connection);
+	hints.ai_socktype = SOCK_STREAM;
+	add_number(&port, connection->port ? connection->port : INTERNET_DEFAULT_FTP_PORT);
+	error = GetAddrInfoW(connection->host, port.data, &hints, &found) ? ERROR_INTERNET_NAME_NOT_RESOLVED : 0;
+	give_back(port.data);
+	if (error)
+		return error;
+	for (const ADDRINFOW *at = found; at && ftp->control == INVALID_SOCKET && !connection->closed; at = at->ai_next)
+		ftp->control = reach(at->ai_addr, (int)at->ai_addrlen, connection);
+	FreeAddrInfoW(found);
+	if (ftp->control == INVALID_SOCKET)
+		return ERROR_INTERNET_CANNOT_CONNECT;
+	/* A server that is not ready yet says so first. */
+	do
+		error = read_answer(connection, &code, NULL);
+	while (!error && code < 200);
+	if (error)
+		return error;
+	if (code >= 300)
+		return ERROR_INTERNET_EXTENDED_ERROR;
+	error = ftp_command(connection, "USER", user, &code, NULL);
+	if (!error && code == 331)
+		error = ftp_command(connection, "PASS", password, &code, NULL);
+	return code == 530 ? ERROR_INTERNET_LOGIN_FAILURE : error;
+}
+
+/* ---- transfers ---- */
+
+/* The number after the last of the given signs that has digits behind it. */
+static const char *skip_to_digit(const char *text)
+{
+	while (*text && !is_digit((BYTE)*text))
+		++text;
+	return text;
+}
+
+static DWORD decimal(const char **text)
+{
+	DWORD value = 0;
+	for (; is_digit((BYTE)**text) && value < 1000000; ++*text)
+		value = value * 10 + (**text - '0');
+	return value;
+}
+
+/* Asks the server for a port to connect to. Only the port is taken from the answer: the address is that of the server itself, which behind a
+ * translation of addresses is not the one it believes to have, and must not be somebody else's. */
+static SOCKET open_passive(struct handle *connection, struct sockaddr_storage *server, int length)
+{
+	const BOOL extended = server->ss_family == AF_INET6;
+	const char *at;
+	char *answer = NULL;
+	DWORD port = 0, code;
+	if (ftp_command(connection, extended ? "EPSV" : "PASV", NULL, &code, &answer) || !answer || code / 100 != 2) {
+		give_back(answer);
+		return INVALID_SOCKET;
+	}
+	for (at = answer + 4; *at && *at != '('; ++at)
+		;
+	at = skip_to_digit(*at ? at : answer + 4);
+	if (extended) {
+		port = decimal(&at);
+	} else {
+		DWORD parts[6] = {0};
+		for (int index = 0; index < 6; ++index) {
+			parts[index] = decimal(&at);
+			at = skip_to_digit(at);
+		}
+		port = (parts[4] & 255) << 8 | (parts[5] & 255);
+	}
+	give_back(answer);
+	if (!port || port > 65535)
+		return INVALID_SOCKET;
+	if (extended)
+		((struct sockaddr_in6 *)server)->sin6_port = htons((u_short)port);
+	else
+		((struct sockaddr_in *)server)->sin_port = htons((u_short)port);
+	return reach((const struct sockaddr *)server, length, connection);
+}
