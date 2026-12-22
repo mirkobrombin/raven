@@ -90,3 +90,31 @@ static int providers(void)
 		++count;
 	return count == 2 && type == PROV_RSA_AES && GetLastError() == ERROR_NO_MORE_ITEMS ? 0 : 41;
 }
+
+static int services(void)
+{
+	WCHAR key[64], path[] = L"C:\\service.exe";
+	DWORD needed = 0, count = 0, resume = 0, size = 64;
+	const SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+	const SC_HANDLE service = CreateServiceW(manager, L"RavenListed", L"Raven listed service", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
+	int found = 0;
+	if (!service)
+		return 50;
+	if (!GetServiceKeyNameW(manager, L"Raven listed service", key, &size) || lstrcmpW(key, L"RavenListed"))
+		return 51;
+	if (EnumServicesStatusW(manager, SERVICE_WIN32, SERVICE_STATE_ALL, NULL, 0, &needed, &count, &resume) || GetLastError() != ERROR_MORE_DATA || !needed || needed > sizeof buffer)
+		return 52;
+	resume = 0;
+	if (!EnumServicesStatusW(manager, SERVICE_WIN32, SERVICE_STATE_ALL, buffer.services, sizeof buffer, &needed, &count, &resume))
+		return 53;
+	for (DWORD at = 0; at < count; ++at)
+		found |= !lstrcmpW(buffer.services[at].lpServiceName, L"RavenListed") && buffer.services[at].ServiceStatus.dwCurrentState == SERVICE_STOPPED;
+	return found && DeleteService(service) && CloseServiceHandle(service) && CloseServiceHandle(manager) ? 0 : 54;
+}
+
+int raven_entry(void)
+{
+	int failed;
+	(void)((failed = descriptors()) || (failed = rights()) || (failed = policy()) || (failed = providers()) || (failed = services()));
+	return failed;
+}
