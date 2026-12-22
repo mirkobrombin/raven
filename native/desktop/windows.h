@@ -616,6 +616,12 @@ private:
 	uint64_t next_hook=0x7e000000;
 	bool has_hook(int32_t id) const;
 	uint64_t call_hooks(int32_t id,int32_t code,uint64_t wparam,uint64_t lparam,uint64_t after=0);
+	// The hook each thread is in, whose successor CallNextHookEx runs when a program names none.
+	std::map<uint32_t,uint64_t> running_hooks;
+	// Shows the hooks of sent messages one about to reach its window, and then what the window answered.
+	void show_sent(int32_t id,uint64_t handle,uint32_t message,uint64_t wparam,uint64_t lparam,uint64_t result);
+	// The next message sent is one DispatchMessage delivers, which those hooks do not see.
+	bool dispatching=false;
 	// In-process clipboard: each format maps to the global memory handle the owner supplied.
 	std::map<uint32_t,uint64_t> clipboard_data;
 	uint64_t clipboard_window=0,clipboard_owner=0;

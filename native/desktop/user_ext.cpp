@@ -136,12 +136,35 @@ uint64_t NativeWindows::call_hooks(int32_t id, int32_t code, uint64_t wparam, ui
 			continue;
 		}
 		const uint64_t arguments[] = {uint64_t(uint32_t(code)), wparam, lparam};
+		const auto me = environment.thread_id();
+		const auto outer = std::exchange(running_hooks[me], hook.handle);
 		const auto result = invoke(hook.procedure, arguments);
+		if (outer)
+			running_hooks[me] = outer;
+		else
+			running_hooks.erase(me);
 		if (result.stop != NativeStop::returned)
 			throw result;
 		return result.value;
 	}
 	return 0;
+}
+
+void NativeWindows::show_sent(int32_t id, uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam, uint64_t result)
+{
+	// CWPSTRUCT, and CWPRETSTRUCT with the answer in front of the same fields.
+	const size_t width = process.mode() == NativeMode::x86 ? 4 : 8;
+	std::vector<uint8_t> bytes;
+	const auto add = [&](uint64_t value) { bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&value), reinterpret_cast<const uint8_t *>(&value) + width); };
+	if (id == 12)
+		add(result);
+	add(lparam);
+	add(wparam);
+	add(message);
+	add(handle);
+	const auto at = scratch_allocate(bytes.size());
+	process.write_memory(at, bytes);
+	call_hooks(id, 0, 1, at);
 }
 
 void NativeWindows::caret_sync()
@@ -839,12 +862,15 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.ret(1);
 	});
 	registry.add("CallNextHookEx", 4, [this](ApiCall &call) {
-		const auto found = std::find_if(hooks.begin(), hooks.end(), [&](const Hook &hook) { return hook.handle == call[0]; });
+		// The hook the thread is in counts, not the one the program names, which may be none.
+		const auto running = running_hooks.find(environment.thread_id());
+		const auto current = running != running_hooks.end() ? running->second : call[0];
+		const auto found = std::find_if(hooks.begin(), hooks.end(), [&](const Hook &hook) { return hook.handle == current; });
 		if (found == hooks.end()) {
 			call.ret(0);
 			return;
 		}
-		call.ret(call_hooks(found->id, call.i32(1), call[2], call[3], call[0]));
+		call.ret(call_hooks(found->id, call.i32(1), call[2], call[3], current));
 	});
 	registry.add("CallMsgFilterW", 2, [this](ApiCall &call) {
 		call.ret(call_hooks(-1, call.i32(1), 0, call[0]));

@@ -2138,6 +2138,7 @@ uint16_t NativeWindows::atom(uint64_t name, uint64_t instance)
 
 uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam)
 {
+	const bool posted=std::exchange(dispatching,false);
 	const auto *window=std::as_const(objects).window(handle);
 	if (!window) {
 		// A window of another process answers from its own message loop; SendMessage waits as long as the owner lives.
@@ -2169,6 +2170,10 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 		}
 		return item->result;
 	}
+	if (!posted && has_hook(4)) {
+		show_sent(4,handle,message,wparam,lparam,0);
+		if (!(window=std::as_const(objects).window(handle))) return 0;
+	}
 	const auto procedure=window->procedure;
 	const uint64_t arguments[]{handle,message,wparam,lparam};
 	// The desktop window belongs to the system and has no guest procedure.
@@ -2183,6 +2188,7 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 	// The trace also says how long the procedure kept the message, to find the ones a program is slow on.
 	if (traced) fprintf(stderr,"msg %llx %x -> %llx in %lld ms\n",(unsigned long long)handle,message,(unsigned long long)result.value,
 		(long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count());
+	if (!posted && has_hook(12)) show_sent(12,handle,message,wparam,lparam,result.value);
 	return result.value;
 }
 
@@ -3686,6 +3692,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 				result=0;
 			} else if (read(bytes,0,layout.pointer)) {
 				const auto target=read(bytes,0,layout.pointer);
+				dispatching=true;
 				result=send(target,message,read(bytes,layout.wparam,layout.pointer),read(bytes,layout.lparam,layout.pointer));
 			}
 		}
