@@ -153,6 +153,8 @@ void register_host_api(ApiRegistry &registry, KernelContext &context);
 void register_network_api(ApiRegistry &registry, KernelContext &context);
 // The credentials programs keep for the user (CredWrite and its family).
 void register_credential_api(ApiRegistry &registry, KernelContext &context);
+// XInput and the host's game controllers.
+void register_gamepad_api(ApiRegistry &registry);
 void register_job_api(ApiRegistry &registry, KernelContext &context);
 // winmm wave output through the host sound server.
 void register_wave_api(ApiRegistry &registry, KernelContext &context);
