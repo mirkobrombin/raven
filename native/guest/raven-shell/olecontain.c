@@ -548,3 +548,100 @@ HRESULT WINAPI OleDraw(LPUNKNOWN object, DWORD aspect, HDC dc, LPCRECT bounds)
 	IViewObject_Release(view);
 	return result;
 }
+
+/* --- Running. --- */
+
+/* An object without the interface has no state apart from running. */
+static IRunnableObject *runnable_of(IUnknown *object)
+{
+	IRunnableObject *runnable;
+	return SUCCEEDED(IUnknown_QueryInterface(object, &IID_IRunnableObject, (void **)&runnable)) ? runnable : NULL;
+}
+
+WINBOOL WINAPI OleIsRunning(LPOLEOBJECT object)
+{
+	IRunnableObject *runnable = object ? runnable_of((IUnknown *)object) : NULL;
+	if (!runnable)
+		return object != NULL;
+	const BOOL running = IRunnableObject_IsRunning(runnable);
+	IRunnableObject_Release(runnable);
+	return running;
+}
+
+HRESULT WINAPI OleLockRunning(LPUNKNOWN object, WINBOOL lock, WINBOOL last_closes)
+{
+	if (!object)
+		return E_INVALIDARG;
+	IRunnableObject *runnable = runnable_of(object);
+	if (!runnable)
+		return CoLockObjectExternal(object, lock, last_closes);
+	const HRESULT result = IRunnableObject_LockRunning(runnable, lock, last_closes);
+	IRunnableObject_Release(runnable);
+	return result;
+}
+
+HRESULT WINAPI OleSetContainedObject(LPUNKNOWN object, WINBOOL contained)
+{
+	if (!object)
+		return E_INVALIDARG;
+	IRunnableObject *runnable = runnable_of(object);
+	if (!runnable)
+		return S_OK;
+	const HRESULT result = IRunnableObject_SetContainedObject(runnable, contained);
+	IRunnableObject_Release(runnable);
+	return result;
+}
+
+HRESULT WINAPI OleNoteObjectVisible(LPUNKNOWN object, WINBOOL visible)
+{
+	return object ? CoLockObjectExternal(object, visible, TRUE) : E_INVALIDARG;
+}
+
+/* --- An object loaded with its interfaces in one call. --- */
+
+static HRESULT query_all(IUnknown *object, DWORD count, MULTI_QI *results)
+{
+	DWORD index, found = 0;
+	for (index = 0; index < count; ++index) {
+		results[index].hr = IUnknown_QueryInterface(object, results[index].pIID, (void **)&results[index].pItf);
+		found += SUCCEEDED(results[index].hr);
+	}
+	IUnknown_Release(object);
+	return found == count ? S_OK : found ? CO_S_NOTALLINTERFACES : E_NOINTERFACE;
+}
+
+HRESULT WINAPI CoGetInstanceFromFile(COSERVERINFO *machine, CLSID *clsid, IUnknown *outer, DWORD context, DWORD mode, OLECHAR *path, DWORD count, MULTI_QI *results)
+{
+	IPersistFile *file;
+	CLSID found;
+	if (!path || !count || !results)
+		return E_INVALIDARG;
+	HRESULT result = clsid ? S_OK : GetClassFile(path, &found);
+	if (SUCCEEDED(result))
+		result = CoCreateInstance(clsid ? clsid : &found, outer, context, &IID_IPersistFile, (void **)&file);
+	if (FAILED(result))
+		return result;
+	result = IPersistFile_Load(file, path, mode);
+	if (SUCCEEDED(result))
+		return query_all((IUnknown *)file, count, results);
+	IPersistFile_Release(file);
+	return result;
+}
+
+HRESULT WINAPI CoGetInstanceFromIStorage(COSERVERINFO *machine, CLSID *clsid, IUnknown *outer, DWORD context, IStorage *storage, DWORD count, MULTI_QI *results)
+{
+	IPersistStorage *persist;
+	CLSID found;
+	if (!storage || !count || !results)
+		return E_INVALIDARG;
+	HRESULT result = clsid ? S_OK : ReadClassStg(storage, &found);
+	if (SUCCEEDED(result))
+		result = CoCreateInstance(clsid ? clsid : &found, outer, context, &IID_IPersistStorage, (void **)&persist);
+	if (FAILED(result))
+		return result;
+	result = IPersistStorage_Load(persist, storage);
+	if (SUCCEEDED(result))
+		return query_all((IUnknown *)persist, count, results);
+	IPersistStorage_Release(persist);
+	return result;
+}
