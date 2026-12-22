@@ -351,3 +351,69 @@ OWN(int, _set_SSE2_enable)(int enable) { return enable != 0; }
 OWN(void, _crt_debugger_hook)(int reserved) {}
 
 /* ---- handlers ---- */
+
+OWN(new_handler, _query_new_handler)(void) { return current_new_handler; }
+OWN(terminate_handler, _get_terminate)(void) { return current_terminate_handler ? current_terminate_handler : abort; }
+OWN(terminate_handler, _get_unexpected)(void)
+{
+	void *const own = thread_errors()->unexpected;
+	return own ? (terminate_handler)own : terminate;
+}
+OWN(terminate_handler, set_unexpected)(terminate_handler handler)
+{
+	const terminate_handler previous = raven_crt__get_unexpected();
+	thread_errors()->unexpected = (void *)handler;
+	return previous;
+}
+
+OWN(terminate_handler, _get_purecall_handler)(void) { return purecall_handler; }
+OWN(terminate_handler, _set_purecall_handler)(terminate_handler handler)
+{
+	const terminate_handler previous = purecall_handler;
+	purecall_handler = handler;
+	return previous;
+}
+
+OWN(invalid_parameter_handler, _get_thread_local_invalid_parameter_handler)(void)
+{
+	return invalid_parameter_slot == TLS_OUT_OF_INDEXES ? NULL : (invalid_parameter_handler)TlsGetValue(invalid_parameter_slot);
+}
+
+/* The signal an exception of the processor stands for: its handler runs once, and the program goes on where the exception left it. Without a
+ * handler, or when the exception stands for none, it goes on to the next frame. */
+static int exception_signal(unsigned long code, EXCEPTION_POINTERS *pointers)
+{
+	static const struct { unsigned long code; int signal, detail; } known[] = {{EXCEPTION_ACCESS_VIOLATION, 11, 0}, {EXCEPTION_ILLEGAL_INSTRUCTION, 4, 0},
+		{EXCEPTION_PRIV_INSTRUCTION, 4, 0}, {EXCEPTION_FLT_DENORMAL_OPERAND, 8, 0x82}, {EXCEPTION_FLT_DIVIDE_BY_ZERO, 8, 0x83},
+		{EXCEPTION_FLT_INEXACT_RESULT, 8, 0x86}, {EXCEPTION_FLT_INVALID_OPERATION, 8, 0x81}, {EXCEPTION_FLT_OVERFLOW, 8, 0x84},
+		{EXCEPTION_FLT_STACK_CHECK, 8, 0x8a}, {EXCEPTION_FLT_UNDERFLOW, 8, 0x85}};
+	ErrorState *const state = thread_errors();
+	for (size_t at = 0; at < sizeof known / sizeof *known; ++at) {
+		if (known[at].code != code)
+			continue;
+		const signal_handler handler = signal_handlers[known[at].signal];
+		if (!handler)
+			return EXCEPTION_CONTINUE_SEARCH;
+		if (handler == (signal_handler)(ULONG_PTR)1)
+			return EXCEPTION_CONTINUE_EXECUTION;
+		void *const outer = state->exception_pointers;
+		const int code_before = state->float_code;
+		state->exception_pointers = pointers;
+		state->float_code = known[at].detail;
+		signal_handlers[known[at].signal] = NULL;
+		/* The handler of floating point signals takes the kind of the exception besides. */
+		((void (__cdecl *)(int, int))handler)(known[at].signal, known[at].detail);
+		state->exception_pointers = outer;
+		state->float_code = code_before;
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* The filters that programs' startup code runs exceptions through. */
+OWN(int, _XcptFilter)(unsigned long code, EXCEPTION_POINTERS *pointers) { return exception_signal(code, pointers); }
+OWN(int, _seh_filter_exe)(unsigned long code, EXCEPTION_POINTERS *pointers) { return exception_signal(code, pointers); }
+
+/* What a handler for floating point exceptions asks: which one it was, and the exception itself. */
+OWN(int *, __fpecode)(void) { return &thread_errors()->float_code; }
+OWN(void **, __pxcptinfoptrs)(void) { return &thread_errors()->exception_pointers; }
