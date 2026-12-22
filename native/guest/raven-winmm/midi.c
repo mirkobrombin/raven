@@ -384,3 +384,63 @@ EXPORT MMRESULT WINAPI midiStreamOpen(LPHMIDISTRM out, LPUINT id, DWORD count, D
 		*id = 0;
 	return result;
 }
+
+EXPORT MMRESULT WINAPI midiStreamClose(HMIDISTRM handle) { return midi_close(handle); }
+
+/* ----- Messages ----- */
+
+EXPORT MMRESULT WINAPI midiOutShortMsg(HMIDIOUT handle, DWORD message)
+{
+	midi_out *output = midi_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	synth_message(output->synth, message);
+	SetEvent(output->wake);
+	LeaveCriticalSection(&output->lock);
+	return MMSYSERR_NOERROR;
+}
+
+/* Marks a buffer ready or no longer so. */
+static MMRESULT set_prepared(HMIDIOUT handle, MIDIHDR *header, UINT size, BOOL prepared)
+{
+	if (!midi_known(handle))
+		return MMSYSERR_INVALHANDLE;
+	/* Programs of Windows 3.1 pass the structure without its last members. */
+	if (!header || size < offsetof(MIDIHDR, dwOffset) || !header->lpData)
+		return MMSYSERR_INVALPARAM;
+	if (header->dwFlags & MHDR_INQUEUE)
+		return MIDIERR_STILLPLAYING;
+	if (prepared)
+		header->dwFlags = (header->dwFlags & ~MHDR_DONE) | MHDR_PREPARED;
+	else
+		header->dwFlags &= ~MHDR_PREPARED;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutPrepareHeader(HMIDIOUT handle, LPMIDIHDR header, UINT size) { return set_prepared(handle, header, size, TRUE); }
+EXPORT MMRESULT WINAPI midiOutUnprepareHeader(HMIDIOUT handle, LPMIDIHDR header, UINT size) { return set_prepared(handle, header, size, FALSE); }
+
+/* The synthesizer takes the bytes at once, so the buffer is done when the call returns. */
+EXPORT MMRESULT WINAPI midiOutLongMsg(HMIDIOUT handle, LPMIDIHDR header, UINT size)
+{
+	midi_out *output = midi_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	MMRESULT result = MMSYSERR_NOERROR;
+	if (!header || size < offsetof(MIDIHDR, dwOffset) || !header->lpData)
+		result = MMSYSERR_INVALPARAM;
+	else if (!(header->dwFlags & MHDR_PREPARED))
+		result = MIDIERR_UNPREPARED;
+	else if (header->dwFlags & MHDR_INQUEUE)
+		result = MIDIERR_STILLPLAYING;
+	if (!result) {
+		play_bytes(output->synth, (const BYTE *)header->lpData, header->dwBufferLength);
+		header->dwFlags |= MHDR_DONE;
+	}
+	const notify notify = output->notify;
+	SetEvent(output->wake);
+	LeaveCriticalSection(&output->lock);
+	if (!result)
+		notify_send(&notify, (HANDLE)handle, MOM_DONE, (DWORD_PTR)header, 0);
+	return result;
+}
