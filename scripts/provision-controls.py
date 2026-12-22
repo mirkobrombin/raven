@@ -160,8 +160,13 @@ def main():
     run([triple + "-gcc", "-c", *shell_flags, "-fno-builtin", "-D_USER32_", "-DRAVEN_FORMAT_SHLWAPI", own_user32 / "format.c", "-o", shell_objects[16]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "dragdrop.c", "-o", shell_objects[17]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "restricted.c", "-o", shell_objects[18]])
+    # The common dialogs of comdlg32.dll beside the file dialog.
+    for source in ("commdlg", "color", "font", "find"):
+        shell_objects.append(objects / f"shell_{source}.o")
+        run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
     shell_defined = decorated(shell_objects)
-    shell_names = ("GetRunningObjectTable", "CreateItemMoniker", "CoCreateInstance", "CoCreateInstanceEx", "CoGetClassObject", "CoGetTreatAsClass", "CoGetMalloc", "SHCreateItemFromParsingName", "SHGetPropertyStoreForWindow", "PropVariantClear", "SHAppBarMessage", "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError", "GetFileTitleW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
+    shell_names = ("GetRunningObjectTable", "CreateItemMoniker", "CoCreateInstance", "CoCreateInstanceEx", "CoGetClassObject", "CoGetTreatAsClass", "CoGetMalloc", "SHCreateItemFromParsingName", "SHGetPropertyStoreForWindow", "PropVariantClear", "SHAppBarMessage", "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError", "GetFileTitleW", "GetOpenFileNameA", "GetSaveFileNameA", "GetFileTitleA", "ChooseColorA", "ChooseColorW",
+                   "ChooseFontA", "ChooseFontW", "FindTextA", "FindTextW", "ReplaceTextA", "ReplaceTextW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
                    "SHCreateStreamOnFileA", "SHCreateStreamOnFileW", "SHCreateStreamOnFileEx", "SHCreateMemStream", "PropVariantCopy", "CoGetContextToken", "CoGetObjectContext", "CoGetDefaultContext", "ExtractIconExW", "ExtractIconW", "SHDefExtractIconW", "UiaGetReservedNotSupportedValue", "UiaGetReservedMixedAttributeValue", "SHGetMalloc",
                    "OpenRegStream", "SHOpenRegStreamW", "SHOpenRegStreamA", "SHOpenRegStream2W", "SHOpenRegStream2A", "InitNetworkAddressControl",
                    "RoGetActivationFactory", "RoActivateInstance", "RoGetAgileReference", "RoFailFastWithErrorContext", "RoFailFastWithErrorContextInternal2", "CoCreateFreeThreadedMarshaler",
