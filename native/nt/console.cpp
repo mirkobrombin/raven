@@ -399,8 +399,18 @@ void CursorTracker::control_sequence(char final)
 		return;
 	}
 	const int cell = y * width + x, row = y * width;
+	const bool scrolls = y >= top && y <= bottom;
 	wrap_pending = false;
 	switch (final) {
+	case 'J': shown.erase(numbers[0] ? 0 : cell, numbers[0] == 1 ? cell + 1 : numbers[0] == 3 ? 0 : width * height, colours); break;
+	case 'K': shown.erase(numbers[0] ? row : cell, numbers[0] == 1 ? cell + 1 : row + width, colours); break;
+	case 'X': shown.erase(cell, std::min(cell + count, row + width), colours); break;
+	case '@': shown.shift(x, y, count, colours); break;
+	case 'P': shown.shift(x, y, -count, colours); break;
+	case 'S': shown.scroll(top, bottom, count, colours); break;
+	case 'T': shown.scroll(top, bottom, -count, colours); break;
+	case 'L': if (scrolls) shown.scroll(y, bottom, -count, colours); break;
+	case 'M': if (scrolls) shown.scroll(y, bottom, count, colours); break;
 	case 'A': y = int16_t(y - count); break;
 	case 'B': case 'e': y = int16_t(y + count); break;
 	case 'C': case 'a': x = int16_t(x + count); break;
@@ -412,7 +422,16 @@ void CursorTracker::control_sequence(char final)
 	case 'H': case 'f': y = int16_t(count - 1); x = int16_t(second - 1); break;
 	case 's': if (numbers.size() == 1 && !numbers[0]) { saved_x = x; saved_y = y; } break;
 	case 'u': x = saved_x; y = saved_y; break;
-	case 'r': x = 0; y = 0; break;
+	case 'r':
+		top = int16_t(std::min(count, int(height)) - 1);
+		bottom = int16_t(numbers.size() > 1 && numbers[1] ? std::min(numbers[1], int(height)) - 1 : height - 1);
+		if (top >= bottom) {
+			top = 0;
+			bottom = int16_t(height - 1);
+		}
+		x = 0;
+		y = 0;
+		break;
 	default: break;
 	}
 	clamp();
@@ -426,7 +445,7 @@ void CursorTracker::feed(std::string_view bytes, bool return_on_newline)
 		case State::text:
 			// A UTF-8 character takes its cells once its last byte is here; one broken off early takes a cell, as its replacement does.
 			if (!character.empty() && (value & 0xc0) != 0x80) {
-				print(1);
+				print(U'\ufffd', 1);
 				character.clear();
 			}
 			if (value >= 0x80) {
@@ -434,7 +453,7 @@ void CursorTracker::feed(std::string_view bytes, bool return_on_newline)
 				char32_t decoded;
 				const size_t used = utf8_character(character, 0, decoded);
 				if (used) {
-					print(character_cells(decoded));
+					print(decoded, character_cells(decoded));
 					character.clear();
 				}
 				break;
@@ -452,7 +471,7 @@ void CursorTracker::feed(std::string_view bytes, bool return_on_newline)
 			case '\t': x = int16_t(std::min<int>((x / 8 + 1) * 8, width - 1)); break;
 			default:
 				if (value >= 0x20 && value != 0x7f)
-					print(1);
+					print(value, 1);
 			}
 			break;
 		case State::escape:
@@ -461,12 +480,17 @@ void CursorTracker::feed(std::string_view bytes, bool return_on_newline)
 			case '[': state = State::control; parameters.clear(); break;
 			case ']': case 'P': case 'X': case '^': case '_': state = State::string; break;
 			case '(': case ')': case '*': case '+': case '#': case '%': state = State::designate; break;
-			case '7': saved_x = x; saved_y = y; break;
-			case '8': x = saved_x; y = saved_y; wrap_pending = false; break;
+			case '7': saved_x = x; saved_y = y; saved_colours = colours; break;
+			case '8': x = saved_x; y = saved_y; colours = saved_colours; wrap_pending = false; break;
 			case 'D': line_feed(); break;
 			case 'E': x = 0; line_feed(); break;
-			case 'M': if (y > 0) --y; break;
-			case 'c': x = y = 0; wrap_pending = false; break;
+			case 'M': reverse_line_feed(); break;
+			case 'c':
+				x = y = 0;
+				wrap_pending = false;
+				colours = 7;
+				clear();
+				break;
 			default: break;
 			}
 			break;
@@ -609,6 +633,23 @@ TerminalConsole::~TerminalConsole()
 	restore();
 	if (original_descriptor >= 0)
 		::close(original_descriptor);
+	if (hidden_master >= 0)
+		::close(hidden_master);
+}
+
+TerminalConsole::Screen &TerminalConsole::screen_of(int descriptor)
+{
+	const auto found = made.find(descriptor);
+	return found == made.end() ? first : found->second;
+}
+
+bool TerminalConsole::emit(Screen &screen, int descriptor, std::string_view bytes)
+{
+	if (&screen != active) {
+		screen.behind = true;
+		return true;
+	}
+	return hidden_master >= 0 || write_all(descriptor, bytes);
 }
 
 void TerminalConsole::remember(int descriptor)
@@ -626,10 +667,12 @@ void TerminalConsole::restore()
 {
 	if (original && original_descriptor >= 0)
 		::tcsetattr(original_descriptor, TCSADRAIN, &*original);
-	if (original_descriptor >= 0) {
-		if (colours != 7)
+	if (original_descriptor >= 0 && hidden_master < 0) {
+		if (active != &first)
+			write_all(original_descriptor, "\x1b[?1049l");
+		if (active->colours != 7)
 			write_all(original_descriptor, "\x1b[0m");
-		if (!visible)
+		if (!active->visible)
 			write_all(original_descriptor, "\x1b[?25h");
 	}
 }
@@ -638,7 +681,8 @@ void TerminalConsole::restore_from_signal()
 {
 	if (original && original_descriptor >= 0) {
 		::tcsetattr(original_descriptor, TCSANOW, &*original);
-		[[maybe_unused]] const auto written = ::write(original_descriptor, "\x1b[0m\x1b[?25h", 10);
+		[[maybe_unused]] ssize_t written = active == &first ? 0 : ::write(original_descriptor, "\x1b[?1049l", 8);
+		written = ::write(original_descriptor, "\x1b[0m\x1b[?25h", 10);
 	}
 }
 
@@ -685,7 +729,14 @@ bool TerminalConsole::set_input_mode(int descriptor, uint32_t mode)
 
 void TerminalConsole::set_output_mode(int descriptor, uint32_t mode)
 {
-	output = mode;
+	auto &screen = screen_of(descriptor);
+	screen.output = mode;
+	if (&screen == active)
+		apply_newline_mode(descriptor, mode);
+}
+
+void TerminalConsole::apply_newline_mode(int descriptor, uint32_t mode)
+{
 	termios settings{};
 	if (::tcgetattr(descriptor, &settings))
 		return;
@@ -700,7 +751,7 @@ void TerminalConsole::set_output_mode(int descriptor, uint32_t mode)
 
 bool TerminalConsole::write(int descriptor, std::string_view bytes)
 {
-	const bool written = write_all(descriptor, bytes);
+	const bool written = emit(screen_of(descriptor), descriptor, bytes);
 	note_output(descriptor, bytes);
 	return written;
 }
@@ -713,23 +764,28 @@ bool TerminalConsole::write_text(int descriptor, std::string_view bytes)
 void TerminalConsole::follow_size(int descriptor)
 {
 	const auto window = size(descriptor);
-	if (sized && window.columns == tracker.columns() && window.rows == tracker.rows())
+	auto &screen = screen_of(descriptor);
+	auto &tracker = screen.tracker;
+	if (screen.sized && window.columns == tracker.columns() && window.rows == tracker.rows())
 		return;
 	tracker.resize(window.columns, window.rows);
-	if (!sized)
+	if (!screen.sized)
 		// Until the terminal says otherwise, the cursor starts a line at the bottom, where a shell leaves it after a while.
 		tracker.place(0, int16_t(window.rows - 1));
 	else
-		stale = true;
-	sized = true;
+		screen.stale = true;
+	screen.sized = true;
 }
 
 void TerminalConsole::note_output(int descriptor, std::string_view bytes)
 {
 	follow_size(descriptor);
 	termios settings{};
-	const bool return_on_newline = ::tcgetattr(descriptor, &settings) || ((settings.c_oflag & OPOST) && (settings.c_oflag & ONLCR));
-	tracker.feed(bytes, return_on_newline);
+	auto &screen = screen_of(descriptor);
+	// The terminal's own setting is the active screen buffer's.
+	const bool return_on_newline = &screen != active ? (screen.output & 0xc) != 0xc :
+		::tcgetattr(descriptor, &settings) || ((settings.c_oflag & OPOST) && (settings.c_oflag & ONLCR));
+	screen.tracker.feed(bytes, return_on_newline);
 }
 
 void TerminalConsole::gather(int descriptor, bool raw)
@@ -780,6 +836,8 @@ bool TerminalConsole::line_ready(int descriptor)
 {
 	if (!line.empty())
 		return true;
+	// What a program put into the input reads as typed; the terminal did not see it, so its echo is written here.
+	if (auto typed = to_utf8(take_characters(SIZE_MAX)); !typed.empty()) {
 	if (pending.find('\n') == pending.npos && !line_complete)
 		gather(descriptor, false);
 	const auto newline = pending.find('\n');
