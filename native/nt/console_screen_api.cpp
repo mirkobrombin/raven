@@ -94,3 +94,78 @@ void read_output(ApiCall &call, int descriptor, bool wide)
 	store_rectangle(call, call[4], transfer.area);
 	call.ret(1);
 }
+
+void write_output(ApiCall &call, int descriptor, bool wide)
+{
+	auto &console = TerminalConsole::instance();
+	const auto transfer = transfer_of(call, console.cells(descriptor));
+	std::vector<ConsoleCell> changed;
+	for (int row = transfer.area.top; row <= transfer.area.bottom && !transfer.area.empty(); ++row) {
+		const auto records = call.read(call[1] + transfer.at(transfer.area.left, row), size_t(transfer.area.right - transfer.area.left + 1) * 4);
+		for (size_t at = 0; at < records.size(); at += 4) {
+			auto cell = load_cell(records.data() + at, wide, console.output_code_page);
+			// A character outside the basic plane comes as its two surrogates in two cells, which it fills.
+			if (at && cell.character >= 0xdc00 && cell.character < 0xe000 && changed.back().character >= 0xd800 && changed.back().character < 0xdc00) {
+				changed.back().character = 0x10000 + ((changed.back().character - 0xd800) << 10) + (cell.character - 0xdc00);
+				cell.trailing = true;
+			}
+			changed.push_back(cell);
+		}
+	}
+	const bool written = transfer.area.empty() || console.write_cells(descriptor, transfer.area, changed);
+	store_rectangle(call, call[4], transfer.area);
+	call.ret(written);
+}
+
+// The cells from one on, in reading order, that the calls on runs of characters or attributes reach; false for a start outside.
+bool run_of(ApiCall &call, const ConsoleCells &cells, uint32_t place, uint32_t wanted, int &first, uint32_t &count)
+{
+	const auto start = cell_of(place);
+	if (!whole_screen(cells).contains(start.column, start.row)) {
+		call.fail(87);
+		return false;
+	}
+	first = start.row * cells.columns() + start.column;
+	count = std::min(wanted, uint32_t(cells.columns() * cells.rows() - first));
+	return true;
+}
+
+void read_characters(ApiCall &call, int descriptor, bool wide)
+{
+	auto &console = TerminalConsole::instance();
+	const auto &cells = console.cells(descriptor);
+	int first;
+	uint32_t count;
+	if (!run_of(call, cells, call.u32(3), call.u32(2), first, count))
+		return;
+	std::vector<uint8_t> bytes(size_t(count) * (wide ? 2 : 1));
+	for (uint32_t at = 0; at < count; ++at) {
+		uint8_t record[4];
+		store_cell(record, cells.at((first + int(at)) % cells.columns(), (first + int(at)) / cells.columns()), wide, console.output_code_page);
+		std::memcpy(bytes.data() + size_t(at) * (wide ? 2 : 1), record, wide ? 2 : 1);
+	}
+	call.write(call[1], bytes);
+	call.store<uint32_t>(call[4], count);
+	call.ret(1);
+}
+
+// Draws a run of cells again in other colours: `colour` gives the one for each. Cells the runtime does not know keep theirs.
+bool recolour(int descriptor, int first, uint32_t count, const auto &colour)
+{
+	auto &console = TerminalConsole::instance();
+	const auto &cells = console.cells(descriptor);
+	if (!count)
+		return true;
+	const int columns = cells.columns(), last = first + int(count) - 1;
+	const ConsoleRectangle area{0, first / columns, columns - 1, last / columns};
+	std::vector<ConsoleCell> changed;
+	for (int at = area.top * columns; at < (area.bottom + 1) * columns; ++at) {
+		auto cell = cells.at(at % columns, at / columns);
+		if (at < first || at > last)
+			cell.known = false;
+		else
+			cell.attribute = uint16_t(colour(uint32_t(at - first)) & ~half_bits);
+		changed.push_back(cell);
+	}
+	return console.write_cells(descriptor, area, changed);
+}
