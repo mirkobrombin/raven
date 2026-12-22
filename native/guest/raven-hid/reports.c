@@ -270,3 +270,85 @@ NTSTATUS NTAPI HidP_InitializeReportForID(HIDP_REPORT_TYPE kind, UCHAR number, P
 	}
 	return found ? HIDP_STATUS_SUCCESS : HIDP_STATUS_REPORT_DOES_NOT_EXIST;
 }
+
+/* The value of a usage among the controls that match, the ones in this report; what is wrong when there is none. */
+static const struct control *find_value(const struct preparsed *data, HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, const char *report, NTSTATUS *status)
+{
+	const struct control *control;
+	ULONG count;
+	*status = HIDP_STATUS_USAGE_NOT_FOUND;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		if (control->flags & is_button || !matches(control, page, collection, usage))
+			continue;
+		*status = HIDP_STATUS_INCOMPATIBLE_REPORT_ID;
+		if (control->report != (UCHAR)report[0])
+			continue;
+		*status = HIDP_STATUS_SUCCESS;
+		return control;
+	}
+	return NULL;
+}
+
+static ULONG value_bit(const struct control *control, USAGE usage)
+{
+	return first_bit(control) + (control->flags & is_range ? usage - control->usage_low : 0) * control->size;
+}
+
+NTSTATUS NTAPI HidP_GetUsageValue(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PULONG value, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	if (status != HIDP_STATUS_SUCCESS || !(control = find_value(data, kind, page, collection, usage, report, &status)))
+		return status;
+	if (!(control->flags & is_range) && control->count > 1)
+		return HIDP_STATUS_IS_VALUE_ARRAY;
+	*value = get_bits(report, value_bit(control, usage), control->size);
+	return HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_SetUsageValue(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, ULONG value, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	if (status != HIDP_STATUS_SUCCESS || !(control = find_value(data, kind, page, collection, usage, report, &status)))
+		return status;
+	if (!(control->flags & is_range) && control->count > 1)
+		return HIDP_STATUS_IS_VALUE_ARRAY;
+	put_bits(report, value_bit(control, usage), control->size, value);
+	return HIDP_STATUS_SUCCESS;
+}
+
+/* A value below zero fills only its own bits. */
+static LONG signed_value(const struct control *control, ULONG value)
+{
+	if (control->range[1] < 0 && control->size < 32 && value >> (control->size - 1) & 1)
+		value |= ~0u << control->size;
+	return (LONG)value;
+}
+
+NTSTATUS NTAPI HidP_GetScaledUsageValue(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PLONG value, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	LONG low, high, logical;
+	if (status != HIDP_STATUS_SUCCESS || !(control = find_value(data, kind, page, collection, usage, report, &status)))
+		return status;
+	if (!(control->flags & is_range) && control->count > 1)
+		return HIDP_STATUS_IS_VALUE_ARRAY;
+	logical = signed_value(control, get_bits(report, value_bit(control, usage), control->size));
+	low = control->range[3];
+	high = control->range[4];
+	*value = 0;
+	/* Without a physical range the logical one counts. */
+	if (!low && !high)
+		low = control->range[1], high = control->range[2];
+	if (control->range[2] <= control->range[1] || high <= low)
+		return HIDP_STATUS_BAD_LOG_PHY_VALUES;
+	if (logical < control->range[1] || logical > control->range[2])
+		return control->range[0] & 1 ? HIDP_STATUS_NULL : HIDP_STATUS_VALUE_OUT_OF_RANGE;
+	*value = (LONG)(((LONGLONG)logical - control->range[1]) * ((LONGLONG)high - low) / ((LONGLONG)control->range[2] - control->range[1]) + low);
+	return HIDP_STATUS_SUCCESS;
+}
