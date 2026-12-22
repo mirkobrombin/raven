@@ -345,3 +345,93 @@ static void read_size(struct ftp_file *file, const char *answer)
 			return;
 		}
 }
+
+/* Starts a transfer on the connection a new handle was opened on. */
+DWORD ftp_open(struct handle *file, const char *verb, const WCHAR *argument, DWORD type, BOOL writing)
+{
+	struct handle *const connection = file->parent;
+	struct sockaddr_storage server;
+	int length = sizeof server;
+	BOOL active = FALSE;
+	SOCKET data;
+	char *answer = NULL;
+	DWORD error, code = 0;
+	if (!connection->ftp)
+		return ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+	error = ftp_command(connection, (type & FTP_TRANSFER_TYPE_MASK) == FTP_TRANSFER_TYPE_ASCII ? "TYPE A" : "TYPE I", NULL, NULL, NULL);
+	if (error)
+		return error;
+	file->ftp_file = take(sizeof *file->ftp_file);
+	if (!file->ftp_file)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	file->ftp_file->data = INVALID_SOCKET;
+	file->ftp_file->writing = writing;
+	if (!writing && argument && (type & FTP_TRANSFER_TYPE_MASK) != FTP_TRANSFER_TYPE_ASCII && !lstrcmpA(verb, "RETR") &&
+		!ftp_command(connection, "SIZE", argument, &code, &answer) && answer && code == 213) {
+		const char *at = skip_to_digit(answer + 3);
+		for (; is_digit((BYTE)*at); ++at)
+			file->ftp_file->size = file->ftp_file->size * 10 + (*at - '0');
+		file->ftp_file->has_size = TRUE;
+	}
+	give_back(answer);
+	if (getpeername(connection->ftp->control, (struct sockaddr *)&server, &length))
+		return socket_error();
+	data = open_passive(connection, &server, length);
+	if (data == INVALID_SOCKET && !(connection->flags & INTERNET_FLAG_PASSIVE)) {
+		data = open_active(connection);
+		active = TRUE;
+	}
+	if (data == INVALID_SOCKET)
+		return ERROR_INTERNET_CANNOT_CONNECT;
+	file->ftp_file->data = data;
+	error = ftp_command(connection, verb, argument, &code, &answer);
+	if (!error && code / 100 != 1)
+		error = ERROR_INTERNET_EXTENDED_ERROR;
+	if (!error && active) {
+		const SOCKET came = wait_socket(data, connection->connect_timeout, FALSE) ? accept(data, NULL, NULL) : INVALID_SOCKET;
+		close_data(file);
+		if (came == INVALID_SOCKET)
+			error = ERROR_INTERNET_CANNOT_CONNECT;
+		else
+			set_timeouts(came, file);
+		file->ftp_file->data = came;
+	}
+	if (!error) {
+		if (!file->ftp_file->has_size)
+			read_size(file->ftp_file, answer);
+		connection->ftp->transfer = file;
+	} else {
+		close_data(file);
+	}
+	give_back(answer);
+	return error;
+}
+
+/* Closes a transfer's connection, which ends a file that is sent, and reads what the server says about it. */
+DWORD ftp_end(struct handle *file)
+{
+	struct ftp *const ftp = file->parent->ftp;
+	DWORD error = 0, code = 0;
+	if (!file->ftp_file || file->ftp_file->ended)
+		return 0;
+	file->ftp_file->ended = TRUE;
+	close_data(file);
+	if (!ftp)
+		return 0;
+	EnterCriticalSection(&ftp->lock);
+	if (ftp->transfer == file) {
+		error = read_answer(file->parent, &code, NULL);
+		ftp->transfer = NULL;
+	}
+	LeaveCriticalSection(&ftp->lock);
+	return error ? error : code >= 400 ? ERROR_INTERNET_EXTENDED_ERROR : 0;
+}
+
+/* Ends what another thread waits for on a connection or a transfer. */
+void ftp_abort(struct handle *handle)
+{
+	if (handle->ftp_file && handle->ftp_file->data != INVALID_SOCKET)
+		shutdown(handle->ftp_file->data, SD_BOTH);
+	if (handle->ftp && handle->ftp->control != INVALID_SOCKET)
+		shutdown(handle->ftp->control, SD_RECEIVE);
+}
