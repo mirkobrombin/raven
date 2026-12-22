@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -9,6 +10,12 @@ namespace raven {
 
 // Public export names of a Windows system library, empty when Raven knows no such library.
 std::span<const std::string_view> system_export_names(std::string_view dll);
+// Whether a name of the native API component is one of ntdll.dll itself, and not of a library above it that the component serves too.
+bool native_api_name(std::string_view name);
+// The name a function answers under: a Zw name of ntdll.dll is the service's Nt name.
+std::string service_name(std::string_view library, std::string_view name);
+// What kernelbase.dll alone has of the native API component, which the public lists of names do not know.
+inline constexpr std::string_view kernelbase_memory[]{"VirtualAlloc2", "VirtualAlloc2FromApp"};
 // Names that Windows also publishes under a fixed ordinal, which programs may import without a name.
 std::span<const std::pair<std::string_view, uint16_t>> system_export_ordinals(std::string_view dll);
 // The stdcall argument words of a function of a 32-bit system library, from the library's own decorated symbol; UINT32_MAX when it has none

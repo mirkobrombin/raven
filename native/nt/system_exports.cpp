@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdlib>
 #include <limits>
+#include <unordered_set>
 #include <vector>
 
 namespace raven {
@@ -80,6 +81,27 @@ std::span<const std::string_view> system_export_names(std::string_view dll)
 		if (name == dll)
 			return exports;
 	return {};
+}
+
+bool native_api_name(std::string_view name)
+{
+	// The names only the libraries above ntdll.dll have.
+	static const auto others = [] {
+		std::unordered_set<std::string_view> names(std::begin(kernelbase_memory), std::end(kernelbase_memory));
+		for (const auto library : {"kernel32.dll", "kernelbase.dll", "advapi32.dll"}) {
+			const auto exports = system_export_names(library);
+			names.insert(exports.begin(), exports.end());
+		}
+		for (const auto own : system_export_names("ntdll.dll"))
+			names.erase(own);
+		return names;
+	}();
+	return !others.contains(name);
+}
+
+std::string service_name(std::string_view library, std::string_view name)
+{
+	return library == "ntdll.dll" && name.starts_with("Zw") ? "Nt" + std::string(name.substr(2)) : std::string(name);
 }
 
 // The Windows numbers of a library's exports, as its specification records them, with the pins above added for names it lacks.
