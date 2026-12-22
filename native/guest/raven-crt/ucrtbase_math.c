@@ -361,3 +361,89 @@ static double bessel_far(int order, double x, int second)
 	}
 	return sqrt(2 / (PI * x)) * (second ? p * sin(phase) + q * cos(phase) : p * cos(phase) - q * sin(phase));
 }
+
+static double bessel_first(int order, double x)
+{
+	double values[2];
+	if (x == 0)
+		return order ? 0 : 1;
+	if (x - x != 0)
+		return x == x ? 0 : x;
+	if (x > 25)
+		return bessel_far(order, x, 0);
+	bessel_down(x, values, 1);
+	return values[order];
+}
+
+/* Neumann's series gives the second kind from the first. */
+static double bessel_second(int order, double x)
+{
+	double values[82], sum = 0;
+	if (x != x)
+		return x;
+	if (x <= 0) {
+		set_errno(x == 0 ? 34 : 33);
+		return x == 0 ? -1.0 / 0.0 : 0.0 / 0.0;
+	}
+	if (x - x != 0)
+		return 0;
+	if (x > 25)
+		return bessel_far(order, x, 1);
+	bessel_down(x, values, 81);
+	for (int at = 1; at <= 40; ++at) {
+		const double term = order ? values[2 * at + 1] * (2 * at + 1) / ((double)at * (at + 1)) : values[2 * at] * 2 / at;
+		sum += at & 1 ? -term : term;
+	}
+	return order ? 2 / PI * ((log(x / 2) + EULER_GAMMA - 1) * values[1] - sum - values[0] / x) : 2 / PI * ((log(x / 2) + EULER_GAMMA) * values[0] - sum);
+}
+
+OWN(double, _j0)(double x) { return bessel_first(0, fabs(x)); }
+OWN(double, _j1)(double x) { return x < 0 ? -bessel_first(1, -x) : bessel_first(1, x); }
+OWN(double, _y0)(double x) { return bessel_second(0, x); }
+OWN(double, _y1)(double x) { return bessel_second(1, x); }
+
+/* Higher orders: upwards from the first two where that is stable, which is up to the argument for the first kind and always for the second. */
+static double bessel_up(int order, double x, double before, double here)
+{
+	for (int at = 1; at < order && here - here == 0; ++at) {
+		const double next = 2 * at / x * here - before;
+		before = here;
+		here = next;
+	}
+	return order ? here : before;
+}
+
+OWN(double, _jn)(int order, double x)
+{
+	const int odd = order & 1;
+	double sign = 1;
+	if (order < 0) {
+		order = -order;
+		sign = odd ? -1 : 1;
+	}
+	if (x < 0) {
+		x = -x;
+		sign = odd ? -sign : sign;
+	}
+	if (order < 2 || x == 0 || x - x != 0)
+		return sign * (order > 1 && x == x ? 0 : bessel_first(order ? 1 : 0, x));
+	if (order <= x)
+		return sign * bessel_up(order, x, bessel_first(0, x), bessel_first(1, x));
+	double *values = malloc(((size_t)order + 1) * sizeof *values);
+	if (!values)
+		return 0;
+	bessel_down(x, values, order);
+	const double result = values[order];
+	free(values);
+	return sign * result;
+}
+
+OWN(double, _yn)(int order, double x)
+{
+	const double sign = order < 0 && (order & 1) ? -1 : 1;
+	if (order < 0)
+		order = -order;
+	return sign * (order < 2 || !(x > 0) ? bessel_second(order ? 1 : 0, x) : bessel_up(order, x, bessel_second(0, x), bessel_second(1, x)));
+}
+#undef PI
+#undef EULER_GAMMA
