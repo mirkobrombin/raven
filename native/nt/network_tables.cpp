@@ -89,3 +89,71 @@ void read_counters(const char *file, std::map<std::string, uint64_t> &counters)
 }
 
 }
+
+std::vector<HostEndpoint> host_endpoints(bool udp, bool v6)
+{
+	std::vector<HostEndpoint> entries;
+	std::ifstream table(std::string("/proc/net/") + (udp ? "udp" : "tcp") + (v6 ? "6" : ""));
+	std::string line;
+	std::getline(table, line);
+	std::map<uint64_t, uint32_t> owners;
+	bool owners_read = false;
+	while (std::getline(table, line)) {
+		std::istringstream fields(line);
+		std::string slot, local, remote, state, queues, timer, retransmits, uid, timeout, inode;
+		if (!(fields >> slot >> local >> remote >> state >> queues >> timer >> retransmits >> uid >> timeout >> inode))
+			continue;
+		HostEndpoint entry;
+		const auto address = [&](const std::string &text, NetworkAddress &out, uint32_t &port) {
+			const auto colon = text.find(':');
+			read_words(text.substr(0, colon), out);
+			port = uint32_t(std::stoul(text.substr(colon + 1), nullptr, 16));
+		};
+		address(local, entry.local, entry.local_port);
+		address(remote, entry.remote, entry.remote_port);
+		entry.state = udp ? 0 : windows_tcp_state(unsigned(std::stoul(state, nullptr, 16)));
+		if (const uint64_t node = std::stoull(inode)) {
+			if (!owners_read) {
+				owners = socket_owners();
+				owners_read = true;
+			}
+			if (const auto found = owners.find(node); found != owners.end())
+				entry.pid = found->second;
+		}
+		entries.push_back(entry);
+	}
+	return entries;
+}
+
+std::vector<HostAddress> host_addresses(uint32_t family)
+{
+	std::vector<HostAddress> result;
+	ifaddrs *list = nullptr;
+	if (::getifaddrs(&list))
+		return result;
+	for (const auto *entry = list; entry; entry = entry->ifa_next) {
+		if (!entry->ifa_addr || !entry->ifa_netmask)
+			continue;
+		const bool v6 = entry->ifa_addr->sa_family == AF_INET6;
+		if ((!v6 && entry->ifa_addr->sa_family != AF_INET) || (family && family != (v6 ? windows_inet6 : windows_inet)))
+			continue;
+		HostAddress address;
+		address.family = v6 ? windows_inet6 : windows_inet;
+		address.interface = ::if_nametoindex(entry->ifa_name);
+		NetworkAddress mask{};
+		if (v6) {
+			const auto *full = reinterpret_cast<const sockaddr_in6 *>(entry->ifa_addr);
+			std::memcpy(address.address.data(), &full->sin6_addr, 16);
+			std::memcpy(mask.data(), &reinterpret_cast<const sockaddr_in6 *>(entry->ifa_netmask)->sin6_addr, 16);
+			address.scope = full->sin6_scope_id;
+		} else {
+			std::memcpy(address.address.data(), &reinterpret_cast<const sockaddr_in *>(entry->ifa_addr)->sin_addr, 4);
+			std::memcpy(mask.data(), &reinterpret_cast<const sockaddr_in *>(entry->ifa_netmask)->sin_addr, 4);
+		}
+		for (const auto byte : mask)
+			address.prefix = uint8_t(address.prefix + std::popcount(byte));
+		result.push_back(address);
+	}
+	::freeifaddrs(list);
+	return result;
+}
