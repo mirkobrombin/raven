@@ -121,5 +121,7 @@ std::vector<uint8_t> rsa_private_blob(EVP_PKEY *key, bool signing);
 void answer_sized(ApiCall &call, uint64_t buffer, uint64_t size, std::span<const uint8_t> bytes);
 
 void register_certificates_api(ApiRegistry &registry, KernelContext &context);
+void register_certificate_codec_api(ApiRegistry &registry, KernelContext &context);
+void register_certificate_names_api(ApiRegistry &registry, KernelContext &context);
 
 }

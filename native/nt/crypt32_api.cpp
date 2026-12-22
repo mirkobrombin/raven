@@ -1661,87 +1661,6 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	// CryptDecodeObject: the encoded structures signature readers take apart: a signer of a message (a countersignature), a UTC time and
-	// an octet string. With CRYPT_DECODE_ALLOC_FLAG, CryptDecodeObjectEx places the result in memory it allocates.
-	const auto decode = [signer_image, &allocator](ApiCall &call, uint64_t type, uint64_t data, uint32_t size, bool allocate, uint64_t out,
-		uint64_t size_at) {
-		constexpr uint64_t utc_time = 17, octet_string = 25, signer_info = 500;
-		if (type > 0xffff) {
-			const auto name = call.narrow(type, 80);
-			type = name == "1.2.840.113549.1.9.5" ? utc_time : 0;
-		}
-		const auto bytes = call.read(data, size);
-		const size_t width = call.pointer_width();
-		std::function<std::vector<uint8_t>(uint64_t)> build;
-		if (type == signer_info) {
-			const unsigned char *at = bytes.data();
-			auto parsed = std::shared_ptr<PKCS7_SIGNER_INFO>(d2i_PKCS7_SIGNER_INFO(nullptr, &at, long(bytes.size())), PKCS7_SIGNER_INFO_free);
-			if (parsed)
-				build = [parsed, signer_image, width](uint64_t base) { return signer_image(parsed.get(), base, width); };
-		} else if (type == utc_time) {
-			const unsigned char *at = bytes.data();
-			if (ASN1_TIME *time = d2i_ASN1_TIME(nullptr, &at, long(bytes.size()))) {
-				const uint64_t ticks = filetime_of(time);
-				ASN1_TIME_free(time);
-				build = [ticks](uint64_t) {
-					std::vector<uint8_t> image(8);
-					std::memcpy(image.data(), &ticks, 8);
-					return image;
-				};
-			}
-		} else if (type == octet_string) {
-			const unsigned char *at = bytes.data();
-			if (ASN1_OCTET_STRING *octets = d2i_ASN1_OCTET_STRING(nullptr, &at, long(bytes.size()))) {
-				std::vector<uint8_t> content = asn1_bytes(octets);
-				ASN1_OCTET_STRING_free(octets);
-				build = [content, width](uint64_t base) {
-					std::vector<uint8_t> image(width * 2 + content.size());
-					const uint32_t length = uint32_t(content.size());
-					const uint64_t pointer = base + width * 2;
-					std::memcpy(image.data(), &length, 4);
-					std::memcpy(image.data() + width, &pointer, width);
-					std::memcpy(image.data() + width * 2, content.data(), content.size());
-					return image;
-				};
-			}
-		}
-		if (!build) {
-			call.fail(type ? 0x8009310bU : 0x80092002U);
-			return;
-		}
-		if (allocate) {
-			const auto measured = build(0);
-			const auto block = allocator.allocate(measured.size(), true);
-			if (!block) {
-				call.fail(8);
-				return;
-			}
-			call.write(block, build(block));
-			call.store_pointer(out, block);
-			if (size_at)
-				call.store<uint32_t>(size_at, uint32_t(measured.size()));
-			call.ret(1);
-			return;
-		}
-		const auto measured = build(0);
-		const uint32_t capacity = call.load<uint32_t>(size_at);
-		call.store<uint32_t>(size_at, uint32_t(measured.size()));
-		if (!out) {
-			call.ret(1);
-			return;
-		}
-		if (capacity < measured.size()) {
-			call.fail(234);
-			return;
-		}
-		call.write(out, build(out));
-		call.ret(1);
-	};
-	registry.add("CryptDecodeObject", 7, [decode](ApiCall &call) { decode(call, call[1], call[2], call.u32(3), false, call[5], call[6]); });
-	registry.add("CryptDecodeObjectEx", 8, [decode](ApiCall &call) {
-		constexpr uint32_t allocate_flag = 0x8000;
-		decode(call, call[1], call[2], call.u32(3), call.u32(4) & allocate_flag, call[6], call[7]);
-	});
 	registry.add("CryptMsgClose", 1, [&objects](ApiCall &call) {
 		if (objects.object_as<CryptMessage>(call[0]))
 			objects.close(call[0]);
@@ -2057,6 +1976,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		return true;
 	};
 	register_certificates_api(registry, context);
+	register_certificate_codec_api(registry, context);
+	register_certificate_names_api(registry, context);
 	registry.add("CryptProtectData", 7, [blob_in, blob_out](ApiCall &call) {
 		const auto plain = blob_in(call, call[0]);
 		if (!plain || !call[6]) {
