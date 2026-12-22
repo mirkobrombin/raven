@@ -392,3 +392,101 @@ private:
 			out.push_back(uint8_t(uint32_t(value) >> shift));
 		return whole_number(std::move(out), false);
 	}
+	// The shortest form of a number that starts with its most significant byte.
+	static Bytes whole_number(Bytes value, bool is_natural)
+	{
+		if (value.empty() || (is_natural && value[0] & 0x80))
+			value.insert(value.begin(), 0);
+		size_t drop = 0;
+		while (drop + 1 < value.size() && ((!value[drop] && !(value[drop + 1] & 0x80)) || (value[drop] == 0xff && value[drop + 1] & 0x80)))
+			++drop;
+		value.erase(value.begin(), value.begin() + ptrdiff_t(drop));
+		return value;
+	}
+	std::optional<Bytes> named(uint8_t tag, uint64_t text, bool optional)
+	{
+		if (!text)
+			return optional ? std::optional(Bytes()) : std::nullopt;
+		const auto content = identifier_content(narrow(text));
+		return content.empty() ? std::nullopt : std::optional(element(tag, content));
+	}
+	std::optional<Bytes> bit_string(const Schema &schema, uint64_t at)
+	{
+		auto value = blob(at);
+		auto unused = uint8_t(load(at + 2 * width, 4) & 7);
+		if (value.empty() && schema.optional)
+			return value;
+		if (schema.op == Op::signature && !keep_signature)
+			std::reverse(value.begin(), value.end());
+		if (schema.op == Op::trimmed) {
+			if (!value.empty())
+				value.back() &= uint8_t(0xff << unused);
+			while (!value.empty() && !value.back())
+				value.pop_back();
+			for (unused = 0; !value.empty() && !(value.back() >> unused & 1);)
+				++unused;
+		}
+		if (!value.empty())
+			value.back() &= uint8_t(0xff << unused);
+		value.insert(value.begin(), value.empty() ? 0 : unused);
+		return element(schema.tag, value);
+	}
+	std::optional<Bytes> fields(const Schema &schema, uint64_t at)
+	{
+		Bytes content;
+		const auto places = shape(schema, width).places;
+		for (size_t part = 0; part < places.size(); ++part) {
+			const auto encoded = encode(schema.parts[part], at + places[part]);
+			if (!encoded)
+				return std::nullopt;
+			content.insert(content.end(), encoded->begin(), encoded->end());
+		}
+		return element(schema.tag, content);
+	}
+	std::optional<Bytes> items(const Schema &schema, uint64_t at)
+	{
+		const auto count = uint32_t(load(at, 4));
+		const uint64_t first = load(at + width, width);
+		if ((!count && schema.optional) || count > 0x10000)
+			return count ? std::nullopt : std::optional(Bytes());
+		std::vector<Bytes> encoded;
+		const size_t size = shape(schema.parts[0], width).size;
+		for (uint32_t index = 0; index < count; ++index) {
+			auto item = encode(schema.parts[0], first + index * size);
+			if (!item)
+				return std::nullopt;
+			encoded.push_back(std::move(*item));
+		}
+		// The members of a set stand in the order of their encodings.
+		if (schema.tag == tag_set)
+			std::sort(encoded.begin(), encoded.end());
+		Bytes content;
+		for (const auto &item : encoded)
+			content.insert(content.end(), item.begin(), item.end());
+		return element(schema.tag, content);
+	}
+	std::optional<Bytes> alternative_name(uint64_t at)
+	{
+		const auto choice = uint32_t(load(at, 4));
+		const uint64_t held = at + width;
+		if (choice < 1 || choice > 9)
+			return std::nullopt;
+		const auto tag = [choice](bool constructed) { return context(uint8_t(choice - 1), constructed); };
+		switch (choice) {
+		case 1: {
+			const uint64_t other = load(held, width);
+			const auto kind = named(tag_identifier, load(other, width), false);
+			if (!kind)
+				return std::nullopt;
+			auto content = *kind;
+			const auto value = element(context(0, true), blob(other + width));
+			content.insert(content.end(), value.begin(), value.end());
+			return element(tag(true), content);
+		}
+		case 4:
+		case 5:
+		case 6: return element(tag(true), blob(held));
+		case 8: return element(tag(false), blob(held));
+		case 9: return named(tag(false), load(held, width), false);
+		default: {
+			Bytes text;
