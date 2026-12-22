@@ -91,3 +91,40 @@ static int connections(void)
 	closesocket(listener);
 	return 0;
 }
+
+static int catalogue(void)
+{
+	static BYTE buffer[8192];
+	DWORD size = sizeof(buffer);
+	INT error = -1, length = 260;
+	WCHAR path[260];
+	WCHAR own[256];
+	GUID provider;
+	const int count = WSCEnumProtocols(NULL, (WSAPROTOCOL_INFOW *)buffer, &size, &error);
+	if (count < 2)
+		return 30;
+	provider = ((const WSAPROTOCOL_INFOW *)buffer)->ProviderId;
+	if (WSCGetProviderPath(&provider, path, &length, &error) || error || !path[0])
+		return 31;
+	provider.Data1 ^= 1;
+	if (WSCGetProviderPath(&provider, path, &length, &error) != SOCKET_ERROR || error != WSAEINVAL)
+		return 32;
+	size = 0;
+	if (WSAEnumNameSpaceProvidersW(&size, NULL) != SOCKET_ERROR || WSAGetLastError() != WSAEFAULT || !size)
+		return 33;
+	if (WSAEnumNameSpaceProvidersW(&size, (WSANAMESPACE_INFOW *)buffer) != 1 || ((const WSANAMESPACE_INFOW *)buffer)->dwNameSpace != NS_DNS ||
+		((const WSANAMESPACE_INFOW *)buffer)->lpszIdentifier[0] != L'T')
+		return 34;
+	return GetHostNameW(own, 256) || !own[0] ? 35 : 0;
+}
+
+int raven_entry(void)
+{
+	WSADATA start;
+	if (WSAStartup(MAKEWORD(2, 2), &start))
+		return 1;
+	int failed = lookups();
+	if (!failed)
+		failed = connections();
+	return failed ? failed : catalogue();
+}
