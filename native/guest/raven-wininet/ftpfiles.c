@@ -183,3 +183,101 @@ static DWORD open_transfer(struct job *job, const char *verb, const WCHAR *argum
 	*out = file;
 	return 0;
 }
+
+static DWORD give_handle(struct job *job, struct handle *file)
+{
+	file->context = job->context;
+	job->result = (DWORD_PTR)file->name;
+	notify(file, INTERNET_STATUS_HANDLE_CREATED, &file->name, sizeof file->name);
+	release(file);
+	return 0;
+}
+
+static DWORD open_file(struct job *job)
+{
+	const BOOL writing = (job->access & GENERIC_WRITE) != 0;
+	struct handle *file;
+	const DWORD error = open_transfer(job, writing ? "STOR" : "RETR", job->remote, writing, &file);
+	return error ? error : give_handle(job, file);
+}
+
+static HINTERNET open_named(HINTERNET name, WCHAR *remote, DWORD access, DWORD flags, DWORD_PTR context)
+{
+	struct job job = {.remote = remote, .access = access, .flags = flags, .context = context};
+	if (!remote || (access != GENERIC_READ && access != GENERIC_WRITE) || (flags & FTP_TRANSFER_TYPE_MASK) == FTP_TRANSFER_TYPE_MASK) {
+		give_back(remote);
+		return (void *)(ULONG_PTR)fail(ERROR_INVALID_PARAMETER);
+	}
+	return (HINTERNET)dispatch(name, &job, open_file);
+}
+
+HINTERNET WINAPI FtpOpenFileW(HINTERNET name, LPCWSTR remote, DWORD access, DWORD flags, DWORD_PTR context)
+{
+	return open_named(name, copy_text(remote), access, flags, context);
+}
+
+HINTERNET WINAPI FtpOpenFileA(HINTERNET name, LPCSTR remote, DWORD access, DWORD flags, DWORD_PTR context)
+{
+	return open_named(name, widen(remote), access, flags, context);
+}
+
+DWORD WINAPI FtpGetFileSize(HINTERNET name, DWORD *high)
+{
+	struct handle *file = hold(name, INTERNET_HANDLE_TYPE_FTP_FILE);
+	DWORD low = INVALID_FILE_SIZE;
+	if (!file)
+		return low;
+	if (file->ftp_file && file->ftp_file->has_size) {
+		low = (DWORD)file->ftp_file->size;
+		if (high)
+			*high = (DWORD)(file->ftp_file->size >> 32);
+		SetLastError(ERROR_SUCCESS);
+	} else {
+		SetLastError(ERROR_INTERNET_EXTENDED_ERROR);
+	}
+	release(file);
+	return low;
+}
+
+static DWORD get_file(struct job *job)
+{
+	HANDLE local = CreateFileW(job->other, GENERIC_WRITE, 0, NULL, job->refuse ? CREATE_NEW : CREATE_ALWAYS, job->attributes, NULL);
+	struct handle *file;
+	DWORD error;
+	if (local == INVALID_HANDLE_VALUE)
+		return GetLastError();
+	error = open_transfer(job, "RETR", job->remote, FALSE, &file);
+	while (!error) {
+		BYTE part[16384];
+		DWORD got = 0, put;
+		error = ftp_read(file, part, sizeof part, &got);
+		if (got && !WriteFile(local, part, got, &put, NULL))
+			error = GetLastError();
+		if (!got)
+			break;
+	}
+	if (file) {
+		close_handle(file);
+		release(file);
+	}
+	CloseHandle(local);
+	if (error)
+		DeleteFileW(job->other);
+	return error;
+}
+
+static BOOL get_named(HINTERNET name, WCHAR *remote, WCHAR *local, BOOL refuse, DWORD attributes, DWORD flags, DWORD_PTR context)
+{
+	struct job job = {.remote = remote, .other = local, .refuse = refuse, .attributes = attributes, .flags = flags, .context = context};
+	if (!remote || !local) {
+		give_back(remote);
+		give_back(local);
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	return dispatch(name, &job, get_file) != 0;
+}
+
+BOOL WINAPI FtpGetFileW(HINTERNET name, LPCWSTR remote, LPCWSTR local, BOOL refuse, DWORD attributes, DWORD flags, DWORD_PTR context)
+{
+	return get_named(name, copy_text(remote), copy_text(local), refuse, attributes, flags, context);
+}
