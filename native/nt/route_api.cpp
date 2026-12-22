@@ -138,3 +138,95 @@ std::optional<std::array<uint8_t, 16>> guid_of(std::u16string_view text)
 void register_route_api(ApiRegistry &registry, KernelContext &context)
 {
 	const auto family_of = [](const ApiCall &call, size_t at) { return call.u32(at) == 0 || call.u32(at) == windows_inet || call.u32(at) == windows_inet6; };
+
+	// ---- names of interfaces; the GUID and the alias are the ones mib_if_row2 gives ----
+	registry.add("ConvertInterfaceLuidToGuid", 2, [](ApiCall &call) {
+		const auto entry = call[0] && call[1] ? named_interface(call, call[0], call[0]) : std::nullopt;
+		if (entry) {
+			const auto row = mib_if_row2(*entry);
+			call.write(call[1], std::span(row).subspan(12, 16));
+		}
+		call.ret(!call[0] || !call[1] ? error_invalid_parameter : entry ? 0 : 2);
+	});
+	registry.add("ConvertInterfaceGuidToLuid", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto guid = call.read(call[0], 16);
+		for (const auto &entry : host_interfaces())
+			if (const auto row = mib_if_row2(entry); std::equal(guid.begin(), guid.end(), row.begin() + 12)) {
+				call.store<uint64_t>(call[1], interface_luid(entry.type, entry.index));
+				call.ret(0);
+				return;
+			}
+		call.ret(2);
+	});
+	registry.add("ConvertInterfaceLuidToAlias", 3, [](ApiCall &call) {
+		const auto entry = call[0] && call[1] ? named_interface(call, call[0], call[0]) : std::nullopt;
+		if (!entry || call[2] <= entry->name.size()) {
+			call.ret(entry ? 8 : call[0] && call[1] ? 2 : error_invalid_parameter);
+			return;
+		}
+		call.put_wide(call[1], std::u16string(entry->name.begin(), entry->name.end()), size_t(call[2]));
+		call.ret(0);
+	});
+	registry.add("ConvertInterfaceAliasToLuid", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto alias = call.wide(call[0], 257);
+		for (const auto &entry : host_interfaces())
+			if (std::u16string(entry.name.begin(), entry.name.end()) == alias) {
+				call.store<uint64_t>(call[1], interface_luid(entry.type, entry.index));
+				call.ret(0);
+				return;
+			}
+		call.ret(123);
+	});
+	for (const bool wide : {false, true}) {
+		registry.add(wide ? "ConvertGuidToStringW" : "ConvertGuidToStringA", 3, [wide](ApiCall &call) {
+			const auto text = guid_text(call.read(call[0], 16));
+			if (call.u32(2) <= text.size()) {
+				call.ret(122);
+				return;
+			}
+			if (wide)
+				call.put_wide(call[1], text, call.u32(2));
+			else
+				call.put_narrow(call[1], std::string(text.begin(), text.end()), call.u32(2));
+			call.ret(0);
+		});
+		registry.add(wide ? "ConvertStringToGuidW" : "ConvertStringToGuidA", 2, [wide](ApiCall &call) {
+			std::u16string text;
+			if (wide) {
+				text = call.wide(call[0], 64);
+			} else {
+				const auto narrow = call.narrow(call[0], 64);
+				text.assign(narrow.begin(), narrow.end());
+			}
+			const auto guid = guid_of(text);
+			if (guid)
+				call.write(call[1], *guid);
+			call.ret(guid ? 0 : error_invalid_parameter);
+		});
+	}
+	// GetAdapterIndex(\DEVICE\TCPIP_{GUID}, index).
+	registry.add("GetAdapterIndex", 2, [](ApiCall &call) {
+		const auto name = call.wide(call[0], 257);
+		const auto start = name.find(u'{');
+		const auto guid = start == std::u16string::npos ? std::nullopt : guid_of(std::u16string_view(name).substr(start));
+		for (const auto &entry : host_interfaces())
+			if (const auto row = mib_if_row2(entry); guid && std::equal(guid->begin(), guid->end(), row.begin() + 12)) {
+				call.store<uint32_t>(call[1], entry.index);
+				call.ret(0);
+				return;
+			}
+		call.ret(2);
+	});
+	registry.add("GetIfEntry2Ex", 2, [&registry](ApiCall &call) {
+		auto plain = call.with({call[1]});
+		registry.find("GetIfEntry2")->second(plain);
+		call.ret(plain.result);
+	});
