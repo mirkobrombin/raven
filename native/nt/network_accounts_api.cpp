@@ -163,3 +163,49 @@ private:
 	}
 
 	bool is_user(ApiCall &call, uint64_t name) const { return name && equal_fold(call.wide(name, 256), context.paths.user_name()); }
+
+	void add_users()
+	{
+		give("NetUserGetInfo", 4, 3, false, [*this](ApiCall &call, RecordBlock &block) {
+			return !is_user(call, call[1]) ? user_not_found : add_user(block, call.u32(2), context.paths.user_name()) ? 0 : error_invalid_level;
+		});
+		give("NetUserEnum", 8, 3, true, [*this](ApiCall &call, RecordBlock &block) {
+			constexpr uint32_t normal = 2;
+			// A filter that leaves out ordinary accounts leaves none.
+			if (call.u32(2) && !(call.u32(2) & normal))
+				return 0U;
+			return add_user(block, call.u32(1), context.paths.user_name()) ? 0 : error_invalid_level;
+		});
+		give("NetUserGetGroups", 7, 3, true, [*this](ApiCall &call, RecordBlock &block) {
+			if (!is_user(call, call[1]) || call.u32(2) > 1)
+				return call.u32(2) > 1 ? error_invalid_level : user_not_found;
+			block.text(u"None");
+			if (call.u32(2))
+				block.number(7);
+			block.end();
+			return 0U;
+		});
+		give("NetUserGetLocalGroups", 8, 4, true, [*this](ApiCall &call, RecordBlock &block) {
+			if (call.u32(2) || !call[1])
+				return call.u32(2) ? error_invalid_level : error_invalid_parameter;
+			// The account may come after the name of the computer.
+			auto name = call.wide(call[1], 256);
+			name.erase(0, name.rfind(u'\\') + 1);
+			if (!equal_fold(name, context.paths.user_name()))
+				return user_not_found;
+			for (const auto &group : local_groups)
+				if (group.holds_user)
+					block.text(group.name).end();
+			return 0U;
+		});
+		give("NetUserModalsGet", 3, 2, false, [](ApiCall &call, RecordBlock &block) {
+			constexpr uint32_t days = 86400, minutes = 60, standalone = 3;
+			switch (call.u32(1)) {
+			case 0: block.numbers({0, 42 * days, 0, never, 0}); return 0U;
+			case 1: block.number(standalone).text(u""); return 0U;
+			case 2: block.text(computer_name()).bytes(make_sid(5, {21, 1000, 1000, 1000})); return 0U;
+			case 3: block.numbers({30 * minutes, 30 * minutes, 0}); return 0U;
+			default: return error_invalid_level;
+			}
+		});
+	}
