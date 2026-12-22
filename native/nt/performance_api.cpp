@@ -429,3 +429,66 @@ std::vector<std::u16string> expand(const ApiRegistry &registry, ApiCall &call, c
 	}
 	return paths;
 }
+
+void register_queries(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		registry.add("PdhOpenQuery" + letter, 3, [&objects](ApiCall &call) {
+			if (!call[2]) {
+				call.ret(invalid_argument);
+				return;
+			}
+			// Logs of counters are written by the performance monitor alone.
+			if (call[0]) {
+				call.ret(function_not_found);
+				return;
+			}
+			auto query = std::make_shared<PerformanceQuery>();
+			query->user_data = call[1];
+			const auto made = objects.add_object(std::move(query));
+			call.store_pointer(call[2], made.status ? 0 : made.value);
+			call.ret(made.status ? invalid_handle : 0);
+		});
+		for (const char *name : {"PdhAddCounter", "PdhAddEnglishCounter"})
+			registry.add(name + letter, 4, [&registry, &objects, wide](ApiCall &call) {
+				const auto query = objects.object_as<PerformanceQuery>(call[0]);
+				if (!query || !call[1] || !call[3]) {
+					call.ret(query ? invalid_argument : invalid_handle);
+					return;
+				}
+				const auto path = parse_path(wide ? call.wide(call[1], 2048) : from_ansi(call.narrow(call[1], 2048), 1252));
+				auto counter = std::make_shared<PerformanceCounter>();
+				uint32_t status = invalid_path;
+				if (path && !here(registry, call, path->machine))
+					status = no_machine;
+				else if (path)
+					counter->info = find_counter(*path, status);
+				if (!status) {
+					counter->path = *path;
+					counter->user_data = call[2];
+					// An instance that is not there now may come later, but an object with instances needs one named.
+					const bool single = measure(registry, call, *counter->info).contains(u"");
+					if (single)
+						counter->path.instance.clear();
+					else if (path->instance.empty())
+						status = no_instance;
+				}
+				if (status) {
+					call.ret(status);
+					return;
+				}
+				const auto made = objects.add_object(std::move(counter));
+				if (!made.status)
+					query->handles.push_back(made.value);
+				call.store_pointer(call[3], made.status ? 0 : made.value);
+				call.ret(made.status ? invalid_handle : 0);
+			});
+	}
+	registry.add("PdhRemoveCounter", 1, [&objects](ApiCall &call) {
+		const bool known = objects.object_as<PerformanceCounter>(call[0]) != nullptr;
+		if (known)
+			objects.close(call[0]);
+		call.ret(known ? 0 : invalid_handle);
+	});
