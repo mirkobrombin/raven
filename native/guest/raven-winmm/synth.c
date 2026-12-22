@@ -87,3 +87,85 @@ void synth_init(void)
 		ratio *= 1.0005777895065548;
 	}
 }
+
+SIZE_T synth_size(void) { return sizeof(synth); }
+
+static void reset_channels(synth *synth)
+{
+	for (int index = 0; index < 16; ++index) {
+		channel *channel = &synth->channels[index];
+		memset(channel, 0, sizeof *channel);
+		channel->volume = 100;
+		channel->expression = 127;
+		channel->pan = 64;
+		channel->range = 200;
+		channel->parameter_high = channel->parameter_low = 127;
+	}
+}
+
+void synth_start(synth *synth, UINT rate)
+{
+	synth->rate = (float)rate;
+	synth->random = 0x12345678;
+	synth->master = 1.0f;
+	reset_channels(synth);
+}
+
+/* The hertz of a pitch in cents above the lowest note. */
+static float hertz(int pitch)
+{
+	pitch = pitch < 0 ? 0 : pitch > 14399 ? 14399 : pitch;
+	return 8.1757989f * (float)(1 << (pitch / 1200)) * cents[pitch % 1200];
+}
+
+/* What a level is multiplied by at each frame to fall to about a third in the time given. */
+static float fall_over(const synth *synth, float seconds)
+{
+	const float frames = seconds * synth->rate;
+	return frames > 1.0f ? 1.0f - 1.0f / frames : 0.0f;
+}
+
+static drum drum_of(BYTE note)
+{
+	switch (note) {
+	case 35: case 36:
+		return (drum){48.0f, 150.0f, 0.05f, 0.14f};
+	case 37: case 39: case 38: case 40:
+		return (drum){185.0f, 240.0f, 0.75f, 0.09f};
+	case 42: case 44: case 54: case 69: case 70: case 82:
+		return (drum){7000.0f, 7000.0f, 0.95f, 0.025f};
+	case 46: case 73:
+		return (drum){7000.0f, 7000.0f, 0.95f, 0.16f};
+	case 49: case 51: case 52: case 53: case 55: case 57: case 59:
+		return (drum){5200.0f, 5200.0f, 0.9f, 0.5f};
+	case 41: case 43: case 45: case 47: case 48: case 50: {
+		const float pitch = 75.0f + 13.0f * (float)(note - 41);
+		return (drum){pitch, pitch * 1.6f, 0.1f, 0.2f};
+	}
+	default: {
+		const float pitch = hertz(note * 100 + 1200);
+		return (drum){pitch, pitch, 0.1f, 0.08f};
+	}
+	}
+}
+
+/* A voice that is free, or the one least heard: a released note first, then the oldest. */
+static voice *take_voice(synth *synth)
+{
+	voice *chosen = &synth->voices[0];
+	for (int index = 0; index < VOICES; ++index) {
+		voice *each = &synth->voices[index];
+		if (!each->active)
+			return each;
+		if (each->released != chosen->released ? each->released : each->age - synth->age < chosen->age - synth->age)
+			chosen = each;
+	}
+	return chosen;
+}
+
+static void let_go(voice *voice)
+{
+	voice->held = FALSE;
+	voice->released = TRUE;
+	voice->rising = FALSE;
+}
