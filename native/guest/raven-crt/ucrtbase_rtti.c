@@ -178,3 +178,92 @@ static size_t readable_name(const char *mangled, char *out)
 	}
 	return strlen(strcpy(out, *mangled == '.' ? mangled + 1 : mangled));
 }
+
+OWN(const char *, __std_type_info_name)(type_data *data, PSLIST_HEADER made)
+{
+	if (data->readable)
+		return data->readable;
+	made_name *name = malloc(sizeof *name + 2 * strlen(data->mangled) + 24);
+	if (!name)
+		return NULL;
+	readable_name(data->mangled, name->text);
+	char *const winner = InterlockedCompareExchangePointer((void **)&data->readable, name->text, NULL);
+	if (winner) {
+		free(name);
+		return winner;
+	}
+	InterlockedPushEntrySList(made, &name->link);
+	return name->text;
+}
+
+OWN(int, __std_type_info_compare)(const type_data *a, const type_data *b) { return a == b ? 0 : strcmp(a->mangled + 1, b->mangled + 1); }
+
+/* The hash of the public Fowler, Noll and Vo function, at the width of a pointer. */
+OWN(size_t, __std_type_info_hash)(const type_data *data)
+{
+#ifdef _WIN64
+	size_t value = 14695981039346656037ULL;
+	const size_t prime = 1099511628211ULL;
+#else
+	size_t value = 2166136261U;
+	const size_t prime = 16777619U;
+#endif
+	for (const char *at = data->mangled + 1; *at; ++at)
+		value = (value ^ (unsigned char)*at) * prime;
+#ifdef _WIN64
+	value ^= value >> 32;
+#endif
+	return value;
+}
+
+/* ---- exceptions ---- */
+
+typedef void (__cdecl *exception_translator)(unsigned, EXCEPTION_POINTERS *);
+
+/* What turns the other exceptions of a thread into C++ ones: it throws, and the function that asked catches what it threw. */
+OWN(exception_translator, _set_se_translator)(exception_translator translator)
+{
+	const exception_translator previous = (exception_translator)thread_errors()->translator;
+	thread_errors()->translator = (void *)translator;
+	return previous;
+}
+
+OWN(int *, __processing_throw)(void) { return &thread_errors()->throwing; }
+
+/* The objects that catch blocks hold on this thread, innermost first: one that an outer block holds too is not the inner one's to
+ * destroy. */
+typedef struct held_object {
+	void *object;
+	struct held_object *outer;
+} held_object;
+
+OWN(held_object *, _CreateFrameInfo)(held_object *held, void *object)
+{
+	held->object = object;
+	held->outer = thread_errors()->held;
+	thread_errors()->held = held;
+	return held;
+}
+
+OWN(void, _FindAndUnlinkFrame)(held_object *held)
+{
+	for (held_object **at = &thread_errors()->held; *at; at = &(*at)->outer)
+		if (*at == held) {
+			*at = held->outer;
+			return;
+		}
+}
+
+OWN(int, _IsExceptionObjectToBeDestroyed)(const void *object)
+{
+	for (const held_object *at = thread_errors()->held; at; at = at->outer)
+		if (at->object == object)
+			return 0;
+	return 1;
+}
+
+static int cxx_record(const EXCEPTION_RECORD *record)
+{
+	return record && record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 3 && record->ExceptionInformation[0] >= CXX_MAGIC_FIRST &&
+		record->ExceptionInformation[0] <= CXX_MAGIC_LAST;
+}
