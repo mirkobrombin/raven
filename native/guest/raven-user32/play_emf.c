@@ -415,3 +415,57 @@ static BOOL play_mapping(player *play, HDC dc, const ENHMETARECORD *record)
 	apply_mapping(play, dc);
 	return TRUE;
 }
+
+/* The records that change the other state of the context; FALSE for any other. */
+static BOOL play_state(player *play, HDC dc, const ENHMETARECORD *record)
+{
+	const LONG *values = (const LONG *)record->dParm;
+	switch (record->iType) {
+	case EMR_SAVEDC: {
+		mapping *saved = gdi_allocate(sizeof *saved);
+		if (saved && SaveDC(dc)) {
+			*saved = play->map;
+			play->map.saved = saved;
+		} else
+			gdi_free(saved);
+		return TRUE;
+	}
+	case EMR_RESTOREDC: restore(play, dc, values[0]); return TRUE;
+	case EMR_SETBKMODE: SetBkMode(dc, values[0]); return TRUE;
+	case EMR_SETPOLYFILLMODE: SetPolyFillMode(dc, values[0]); return TRUE;
+	case EMR_SETROP2: SetROP2(dc, values[0]); return TRUE;
+	case EMR_SETSTRETCHBLTMODE: SetStretchBltMode(dc, values[0]); return TRUE;
+	case EMR_SETTEXTALIGN: SetTextAlign(dc, values[0]); return TRUE;
+	case EMR_SETTEXTCOLOR: SetTextColor(dc, values[0]); return TRUE;
+	case EMR_SETBKCOLOR: SetBkColor(dc, values[0]); return TRUE;
+	case EMR_SETBRUSHORGEX: SetBrushOrgEx(dc, values[0], values[1], NULL); return TRUE;
+	case EMR_SETMAPPERFLAGS: SetMapperFlags(dc, values[0]); return TRUE;
+	case EMR_SETARCDIRECTION: SetArcDirection(dc, values[0]); return TRUE;
+	case EMR_SETMITERLIMIT: {
+		/* The limit is a number of its own in the files of Windows and a float in others. */
+		FLOAT limit;
+		CopyMemory(&limit, values, sizeof limit);
+		SetMiterLimit(dc, values[0] < 0x10000 ? (FLOAT)values[0] : limit, NULL);
+		return TRUE;
+	}
+	case EMR_SETLAYOUT: SetLayout(dc, values[0]); return TRUE;
+	case EMR_SETTEXTJUSTIFICATION: SetTextJustification(dc, values[0], values[1]); return TRUE;
+	case EMR_MOVETOEX: MoveToEx(dc, values[0], values[1], NULL); return TRUE;
+	case EMR_OFFSETCLIPRGN: OffsetClipRgn(dc, values[0], values[1]); return TRUE;
+	case EMR_EXCLUDECLIPRECT: ExcludeClipRect(dc, values[0], values[1], values[2], values[3]); return TRUE;
+	case EMR_INTERSECTCLIPRECT: IntersectClipRect(dc, values[0], values[1], values[2], values[3]); return TRUE;
+	case EMR_EXTSELECTCLIPRGN: select_clip(play, dc, (const EMREXTSELECTCLIPRGN *)record); return TRUE;
+	case EMR_BEGINPATH: BeginPath(dc); return TRUE;
+	case EMR_ENDPATH: EndPath(dc); return TRUE;
+	case EMR_CLOSEFIGURE: CloseFigure(dc); return TRUE;
+	case EMR_FLATTENPATH: FlattenPath(dc); return TRUE;
+	case EMR_WIDENPATH: WidenPath(dc); return TRUE;
+	case EMR_ABORTPATH: AbortPath(dc); return TRUE;
+	case EMR_SELECTCLIPPATH:
+		SelectClipPath(dc, values[0]);
+		if (play->clip)
+			ExtSelectClipRgn(dc, play->clip, RGN_AND);
+		return TRUE;
+	}
+	return FALSE;
+}
