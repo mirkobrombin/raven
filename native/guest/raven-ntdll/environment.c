@@ -159,3 +159,15 @@ NATIVE(NTSTATUS) RtlExpandEnvironmentStrings(WCHAR *block, const WCHAR *source, 
 	target[count] = 0;
 	return STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) RtlExpandEnvironmentStrings_U(WCHAR *block, const UNICODE_STRING *source, UNICODE_STRING *target, ULONG *needed)
+{
+	SIZE_T count = 0;
+	const NTSTATUS status = RtlExpandEnvironmentStrings(block, source->Buffer, source->Length / sizeof(WCHAR), target->Buffer,
+		target->MaximumLength / sizeof(WCHAR), &count);
+	if (needed)
+		*needed = (ULONG)(count * sizeof(WCHAR));
+	if (NT_SUCCESS(status))
+		target->Length = (USHORT)((count - 1) * sizeof(WCHAR));
+	return status;
+}
