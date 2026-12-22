@@ -156,3 +156,86 @@ static WCHAR *names_in(int kind, const WCHAR **type)
 		CopyMemory(copy, names, size);
 	return copy;
 }
+
+/* The entries come first, with an empty one after the last, and their texts behind them; `*context` is the number of the next one. */
+NATIVE(NTSTATUS) NtQueryDirectoryObject(HANDLE directory, DIRECTORY_INFORMATION *buffer, ULONG size, BOOLEAN single, BOOLEAN restart, ULONG *context,
+	ULONG *used)
+{
+	const WCHAR *type;
+	int kind = PROGRAM_OWN;
+	if (!recall(directory, &kind, NULL))
+		return STATUS_INVALID_HANDLE;
+	WCHAR *names = names_in(kind, &type), *at = names;
+	if (!names)
+		return STATUS_NO_MEMORY;
+	ULONG skip = restart ? 0 : *context, count = 0, needed = sizeof *buffer;
+	const ULONG first = skip, type_size = (lstrlenW(type) + 1) * sizeof(WCHAR);
+	while (*at && skip--)
+		at += lstrlenW(at) + 1;
+	const WCHAR *start = at;
+	BOOL more = FALSE;
+	for (; *at; at += lstrlenW(at) + 1) {
+		const ULONG entry = sizeof *buffer + (lstrlenW(at) + 1) * sizeof(WCHAR) + type_size;
+		if (needed + entry > size || (single && count)) {
+			more = TRUE;
+			if (!count)
+				needed += entry;
+			break;
+		}
+		needed += entry;
+		++count;
+	}
+	WCHAR *text = (WCHAR *)(buffer + count + 1);
+	at = (WCHAR *)start;
+	for (ULONG index = 0; index < count; ++index) {
+		const USHORT length = (USHORT)(lstrlenW(at) * sizeof(WCHAR));
+		buffer[index].Name = (UNICODE_STRING){length, (USHORT)(length + sizeof(WCHAR)), text};
+		CopyMemory(text, at, length + sizeof(WCHAR));
+		text += length / sizeof(WCHAR) + 1;
+		buffer[index].TypeName = (UNICODE_STRING){(USHORT)(type_size - sizeof(WCHAR)), (USHORT)type_size, text};
+		CopyMemory(text, type, type_size);
+		text += type_size / sizeof(WCHAR);
+		at += length / sizeof(WCHAR) + 1;
+	}
+	release(names);
+	if (used)
+		*used = needed;
+	if (!count)
+		return more ? STATUS_BUFFER_TOO_SMALL : STATUS_NO_MORE_ENTRIES;
+	ZeroMemory(&buffer[count], sizeof *buffer);
+	*context = first + count;
+	return more && !single ? STATUS_MORE_ENTRIES : STATUS_SUCCESS;
+}
+
+/* The links are the drives and devices of DOS and the folder of the known libraries. */
+NATIVE(NTSTATUS) NtOpenSymbolicLinkObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	static const WCHAR *const prefixes[] = {L"\\??\\", L"\\GLOBAL??\\", L"\\DosDevices\\"};
+	WCHAR *name, target[MAX_PATH] = L"";
+	NTSTATUS status = name_of(attributes, &name);
+	if (!NT_SUCCESS(status))
+		return status;
+	const WCHAR *device = NULL;
+	int kind = PROGRAM_OWN;
+	if (attributes->RootDirectory && recall(attributes->RootDirectory, &kind, NULL)) {
+		device = kind == GLOBAL_DEVICES ? name : NULL;
+	} else {
+		for (SIZE_T index = 0; index < ARRAYSIZE(prefixes); ++index)
+			if (CompareStringOrdinal(name, lstrlenW(prefixes[index]), prefixes[index], -1, TRUE) == CSTR_EQUAL)
+				device = name + lstrlenW(prefixes[index]);
+	}
+	if (device)
+		QueryDosDeviceW(device, target, ARRAYSIZE(target));
+	else if (CompareStringOrdinal(name, -1, L"\\KnownDlls\\KnownDllPath", -1, TRUE) == CSTR_EQUAL)
+		GetSystemDirectoryW(target, ARRAYSIZE(target));
+	else if (CompareStringOrdinal(name, -1, L"\\KnownDlls32\\KnownDllPath", -1, TRUE) == CSTR_EQUAL && !GetSystemWow64DirectoryW(target, ARRAYSIZE(target)))
+		GetSystemDirectoryW(target, ARRAYSIZE(target));
+	release(name);
+	if (!*target)
+		return STATUS_OBJECT_NAME_NOT_FOUND;
+	WCHAR *link = allocate((lstrlenW(target) + 1) * sizeof(WCHAR));
+	if (!link)
+		return STATUS_NO_MEMORY;
+	lstrcpyW(link, target);
+	return remember(handle, PROGRAM_OWN, link);
+}
