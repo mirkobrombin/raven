@@ -163,3 +163,80 @@ static NTSTATUS store_direct(const RTL_QUERY_REGISTRY_TABLE *entry, ULONG type, 
 	CopyMemory(words + 2, data, size);
 	return STATUS_SUCCESS;
 }
+
+/* Hands one value on: a list of strings goes one string at a time and an expandable one expanded, unless the entry says otherwise. */
+static NTSTATUS hand_on(const RTL_QUERY_REGISTRY_TABLE *entry, const WCHAR *name, ULONG type, BYTE *data, ULONG size, void *context, WCHAR *environment)
+{
+	WCHAR *expanded = NULL;
+	NTSTATUS status = STATUS_SUCCESS;
+	if (type == REG_EXPAND_SZ && !(entry->Flags & QUERY_NOEXPAND)) {
+		SIZE_T needed = 0;
+		const SIZE_T length = lstrlenW((WCHAR *)data);
+		RtlExpandEnvironmentStrings(environment, (WCHAR *)data, length, NULL, 0, &needed);
+		if (!(expanded = allocate(needed * sizeof(WCHAR))))
+			return STATUS_NO_MEMORY;
+		RtlExpandEnvironmentStrings(environment, (WCHAR *)data, length, expanded, needed, &needed);
+		data = (BYTE *)expanded;
+		size = (ULONG)(needed * sizeof(WCHAR));
+		type = REG_SZ;
+	}
+	if (entry->Flags & QUERY_DIRECT) {
+		status = store_direct(entry, type, data, size);
+	} else if (type == REG_MULTI_SZ && !(entry->Flags & QUERY_NOEXPAND)) {
+		for (WCHAR *text = (WCHAR *)data; *text && NT_SUCCESS(status); text += lstrlenW(text) + 1)
+			status = entry->QueryRoutine(name, REG_SZ, text, (lstrlenW(text) + 1) * sizeof(WCHAR), context, entry->EntryContext);
+	} else {
+		status = entry->QueryRoutine(name, type, data, size, context, entry->EntryContext);
+	}
+	release(expanded);
+	return status == STATUS_BUFFER_TOO_SMALL && !(entry->Flags & QUERY_DIRECT) ? STATUS_SUCCESS : status;
+}
+
+static NTSTATUS default_value(const RTL_QUERY_REGISTRY_TABLE *entry, void *context, WCHAR *environment)
+{
+	const ULONG type = entry->DefaultType & 0xff;
+	ULONG size = entry->DefaultLength;
+	if (type == REG_NONE)
+		return entry->Flags & QUERY_REQUIRED ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_SUCCESS;
+	if (!size && (type == REG_SZ || type == REG_EXPAND_SZ))
+		size = (lstrlenW(entry->DefaultData) + 1) * sizeof(WCHAR);
+	return hand_on(entry, entry->Name, type, entry->DefaultData, size, context, environment);
+}
+
+static NTSTATUS named_value(HKEY key, const RTL_QUERY_REGISTRY_TABLE *entry, void *context, WCHAR *environment)
+{
+	DWORD type, size = 0;
+	if (RegQueryValueExW(key, entry->Name, NULL, &type, NULL, &size))
+		return default_value(entry, context, environment);
+	/* Two characters more end a string, or a list, that was stored without its end. */
+	BYTE *data = allocate(size + 2 * sizeof(WCHAR));
+	if (!data)
+		return STATUS_NO_MEMORY;
+	NTSTATUS status = key_status(RegQueryValueExW(key, entry->Name, NULL, &type, data, &size));
+	if (NT_SUCCESS(status))
+		status = hand_on(entry, entry->Name, type, data, size, context, environment);
+	if (NT_SUCCESS(status) && (entry->Flags & QUERY_DELETE))
+		RegDeleteValueW(key, entry->Name);
+	release(data);
+	return status;
+}
+
+static NTSTATUS every_value(HKEY key, const RTL_QUERY_REGISTRY_TABLE *entry, void *context, WCHAR *environment)
+{
+	DWORD longest = 0, largest = 0, index = 0;
+	NTSTATUS status = key_status(RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &longest, &largest, NULL, NULL));
+	WCHAR *name = allocate((longest + 1) * sizeof(WCHAR));
+	BYTE *data = allocate(largest + 2 * sizeof(WCHAR));
+	if (!name || !data)
+		status = STATUS_NO_MEMORY;
+	while (NT_SUCCESS(status)) {
+		DWORD length = longest + 1, size = largest, type;
+		ZeroMemory(data, largest + 2 * sizeof(WCHAR));
+		if (RegEnumValueW(key, index++, name, &length, NULL, &type, data, &size))
+			break;
+		status = hand_on(entry, name, type, data, size, context, environment);
+	}
+	release(name);
+	release(data);
+	return NT_SUCCESS(status) && index == 1 && (entry->Flags & QUERY_REQUIRED) ? STATUS_OBJECT_NAME_NOT_FOUND : status;
+}
