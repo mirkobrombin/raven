@@ -181,3 +181,83 @@ NATIVE(ULONG) EtwEventWriteString(REGHANDLE handle, UCHAR level, ULONGLONG keywo
 }
 
 NATIVE(ULONG) EtwEventActivityIdControl(ULONG control, GUID *activity) { return EventActivityIdControl(control, activity); }
+
+NATIVE(NTSTATUS) RtlLcidToLocaleName(LCID locale, UNICODE_STRING *name, ULONG flags, BOOLEAN make)
+{
+	WCHAR text[LOCALE_NAME_MAX_LENGTH];
+	const int count = LCIDToLocaleName(locale, text, ARRAYSIZE(text), flags ? LOCALE_ALLOW_NEUTRAL_NAMES : 0);
+	if (!count)
+		return STATUS_INVALID_PARAMETER_1;
+	if (make)
+		return RtlCreateUnicodeString(name, text) ? STATUS_SUCCESS : STATUS_NO_MEMORY;
+	if (count * sizeof(WCHAR) > name->MaximumLength)
+		return STATUS_BUFFER_TOO_SMALL;
+	CopyMemory(name->Buffer, text, count * sizeof(WCHAR));
+	name->Length = (USHORT)((count - 1) * sizeof(WCHAR));
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlLocaleNameToLcid(const WCHAR *name, LCID *locale, ULONG flags)
+{
+	*locale = LocaleNameToLCID(name, flags & 2 ? LOCALE_ALLOW_NEUTRAL_NAMES : 0);
+	return *locale ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER_1;
+}
+
+NATIVE(BOOLEAN) RtlIsValidLocaleName(const WCHAR *name, ULONG flags) { return (BOOLEAN)IsValidLocaleName(name); }
+
+NATIVE(NTSTATUS) NtQueryDefaultLocale(BOOLEAN user, LCID *locale)
+{
+	*locale = user ? GetUserDefaultLCID() : GetSystemDefaultLCID();
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtQueryDefaultUILanguage(LANGID *language)
+{
+	*language = GetUserDefaultUILanguage();
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtQueryInstallUILanguage(LANGID *language)
+{
+	*language = GetSystemDefaultUILanguage();
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlNormalizeString(ULONG form, const WCHAR *source, int length, WCHAR *target, int *room)
+{
+	const int count = NormalizeString((NORM_FORM)form, source, length, target, *room);
+	const DWORD error = GetLastError();
+	if (count <= 0) {
+		*room = -count;
+		return error == ERROR_INSUFFICIENT_BUFFER ? STATUS_BUFFER_TOO_SMALL : error ? status_of(error) : STATUS_SUCCESS;
+	}
+	*room = count;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlIsNormalizedString(ULONG form, const WCHAR *text, int length, BOOLEAN *normal)
+{
+	*normal = (BOOLEAN)IsNormalizedString((NORM_FORM)form, text, length);
+	return STATUS_SUCCESS;
+}
+
+static NTSTATUS converted(int count, int *room)
+{
+	const DWORD error = GetLastError();
+	*room = count;
+	return count ? STATUS_SUCCESS : error == ERROR_INSUFFICIENT_BUFFER ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_IDN_NORMALIZATION;
+}
+
+NATIVE(NTSTATUS) RtlIdnToAscii(DWORD flags, const WCHAR *source, int length, WCHAR *target, int *room)
+{
+	return converted(IdnToAscii(flags, source, length, target, *room), room);
+}
+
+NATIVE(NTSTATUS) RtlIdnToUnicode(DWORD flags, const WCHAR *source, int length, WCHAR *target, int *room)
+{
+	return converted(IdnToUnicode(flags, source, length, target, *room), room);
+}
+
+/* The transaction of a thread, for the files it opens; nothing here starts one. */
+NATIVE(HANDLE) RtlGetCurrentTransaction(void) { return NULL; }
+NATIVE(BOOL) RtlSetCurrentTransaction(HANDLE transaction) { return !transaction; }
