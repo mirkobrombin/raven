@@ -10,6 +10,10 @@
 #include <objbase.h>
 #include <string.h>
 
+#ifndef CM_GETIDLIST_FILTER_CLASS
+#define CM_GETIDLIST_FILTER_CLASS 0x200
+#endif
+
 #define SET_MAGIC 0x56444652
 
 struct device_item {
@@ -31,6 +35,8 @@ struct device_set {
 	struct interface_item **interfaces;
 	DWORD device_count, interface_count;
 };
+
+static const GUID no_class;
 
 static BOOL fail(DWORD error)
 {
@@ -308,7 +314,7 @@ BOOL WINAPI SetupDiGetDeviceInfoListClass(HDEVINFO handle, LPGUID guid)
 	struct device_set *set = set_of(handle);
 	if (!set)
 		return FALSE;
-	if (IsEqualGUID(&set->class_guid, &GUID_NULL))
+	if (IsEqualGUID(&set->class_guid, &no_class))
 		return fail(ERROR_NO_ASSOCIATED_CLASS);
 	*guid = set->class_guid;
 	return TRUE;
