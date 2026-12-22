@@ -548,3 +548,53 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceA(HDEVINFO handle, PCSTR path, DWORD flags
 	SetLastError(error);
 	return opened;
 }
+
+BOOL WINAPI SetupDiDeleteDeviceInfo(HDEVINFO handle, PSP_DEVINFO_DATA data)
+{
+	struct device_item *item = item_at(handle, data);
+	struct device_set *set = handle;
+	DWORD index = 0;
+	if (!item)
+		return FALSE;
+	while (set->devices[index] != item)
+		++index;
+	memmove(&set->devices[index], &set->devices[index + 1], (--set->device_count - index) * sizeof *set->devices);
+	setup_free(item);
+	return TRUE;
+}
+
+BOOL WINAPI SetupDiDeleteDeviceInterfaceData(HDEVINFO handle, PSP_DEVICE_INTERFACE_DATA data)
+{
+	struct device_set *set = set_of(handle);
+	if (!set)
+		return FALSE;
+	for (DWORD index = 0; data && index < set->interface_count; ++index)
+		if ((ULONG_PTR)set->interfaces[index] == data->Reserved) {
+			setup_free(set->interfaces[index]);
+			memmove(&set->interfaces[index], &set->interfaces[index + 1], (--set->interface_count - index) * sizeof *set->interfaces);
+			return TRUE;
+		}
+	return fail(ERROR_INVALID_PARAMETER);
+}
+
+BOOL WINAPI SetupDiGetDeviceInstallParamsW(HDEVINFO handle, PSP_DEVINFO_DATA data, PSP_DEVINSTALL_PARAMS_W parameters)
+{
+	const struct device_item *item = item_at(handle, data);
+	if (!item)
+		return FALSE;
+	if (!parameters || parameters->cbSize != sizeof *parameters)
+		return fail(ERROR_INVALID_USER_BUFFER);
+	*parameters = item->install;
+	return TRUE;
+}
+
+BOOL WINAPI SetupDiGetDeviceInstallParamsA(HDEVINFO handle, PSP_DEVINFO_DATA data, PSP_DEVINSTALL_PARAMS_A parameters)
+{
+	if (!item_at(handle, data))
+		return FALSE;
+	if (!parameters || parameters->cbSize != sizeof *parameters)
+		return fail(ERROR_INVALID_USER_BUFFER);
+	memset(parameters, 0, sizeof *parameters);
+	parameters->cbSize = sizeof *parameters;
+	return TRUE;
+}
