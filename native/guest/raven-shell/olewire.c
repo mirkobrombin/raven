@@ -383,3 +383,21 @@ BYTE *__RPC_USER SNB_UserUnmarshal(ULONG *flags, BYTE *buffer, SNB *names)
 	*names = list;
 	return at + size;
 }
+
+void __RPC_USER SNB_UserFree(ULONG *flags, SNB *names)
+{
+	CoTaskMemFree(*names);
+	*names = NULL;
+}
+
+/* --- Results. --- */
+
+HRESULT WINAPI CoMarshalHresult(LPSTREAM stream, HRESULT value)
+{
+	return stream ? raven_write(stream, &value, sizeof value) : E_INVALIDARG;
+}
+
+HRESULT WINAPI CoUnmarshalHresult(LPSTREAM stream, HRESULT *value)
+{
+	return stream && value ? raven_read(stream, value, sizeof *value) : E_INVALIDARG;
+}
