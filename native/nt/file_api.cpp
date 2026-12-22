@@ -1263,7 +1263,17 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			return 0;
 		}
 		std::u16string path;
-		if (root) {
+		if (const auto pipe = pipe_object_name(context, call, attributes_block)) {
+			if (pipe->empty()) {
+				const auto made = context.objects.add_object(std::make_shared<PipeDirectory>());
+				if (made.status)
+					return made.status;
+				call.store_pointer(call[0], made.value);
+				set_status(0, 1);
+				return 0;
+			}
+			path = u"\\\\.\\pipe\\" + *pipe;
+		} else if (root) {
 			const auto directory = file_of(root);
 			if (!directory || !directory->directory)
 				return 0xc0000008U;
@@ -1346,6 +1356,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			case 4: information = 3; break;
 			case 5: information = existed ? 3 : 2; break;
 			}
+			// OBJ_INHERIT.
+			if (call.load<uint32_t>(attributes_block + 3 * width) & 2)
+				context.objects.set_inherit(handle, true);
 			call.store_pointer(call[0], handle);
 			set_status(0, information);
 			call.set_last_error(before);
