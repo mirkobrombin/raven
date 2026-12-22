@@ -93,3 +93,65 @@ HGLOBAL WINAPI OleMetafilePictFromIconAndLabel(HICON icon, LPOLESTR label, LPOLE
 	GlobalUnlock(memory);
 	return memory;
 }
+
+/* "file,index": where the file ends, and the index after it. */
+static int split_index(WCHAR *text)
+{
+	WCHAR *at, *comma = NULL;
+	int index = 0;
+	for (at = text; *at; ++at)
+		if (*at == ',')
+			comma = at;
+	if (!comma)
+		return 0;
+	*comma++ = 0;
+	const BOOL negative = *comma == '-';
+	for (comma += negative; *comma >= '0' && *comma <= '9'; ++comma)
+		index = index * 10 + (*comma - '0');
+	return negative ? -index : index;
+}
+
+HGLOBAL WINAPI OleGetIconOfClass(REFCLSID clsid, LPOLESTR label, WINBOOL label_is_type)
+{
+	WCHAR key[MAX_PATH], path[MAX_PATH] = L"";
+	HICON icon = NULL;
+	LPOLESTR type = NULL;
+	int index = 0;
+	if (!clsid)
+		return NULL;
+	raven_class_key(clsid, L"\\DefaultIcon", key);
+	if (raven_class_value(key, NULL, path, MAX_PATH)) {
+		index = split_index(path);
+		ExtractIconExW(path, index, &icon, NULL, 1);
+	}
+	const BOOL extracted = icon != NULL;
+	if (!icon)
+		icon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+	if (label_is_type && FAILED(OleRegGetUserType(clsid, USERCLASSTYPE_SHORT, &type)))
+		type = NULL;
+	HGLOBAL made = OleMetafilePictFromIconAndLabel(icon, label_is_type ? type : label, path, (UINT)index);
+	CoTaskMemFree(type);
+	if (extracted)
+		DestroyIcon(icon);
+	return made;
+}
+
+HGLOBAL WINAPI OleGetIconOfFile(LPOLESTR path, WINBOOL label_is_file)
+{
+	SHFILEINFOW info;
+	const WCHAR *name = path;
+	int at;
+	if (!path)
+		return NULL;
+	for (at = 0; path[at]; ++at)
+		if (path[at] == '\\' || path[at] == '/')
+			name = path + at + 1;
+	ZeroMemory(&info, sizeof info);
+	const DWORD attributes = GetFileAttributesW(path);
+	SHGetFileInfoW(path, attributes == INVALID_FILE_ATTRIBUTES ? FILE_ATTRIBUTE_NORMAL : attributes, &info, sizeof info,
+		SHGFI_ICON | SHGFI_LARGEICON | (attributes == INVALID_FILE_ATTRIBUTES ? SHGFI_USEFILEATTRIBUTES : 0));
+	HGLOBAL made = OleMetafilePictFromIconAndLabel(info.hIcon ? info.hIcon : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION), label_is_file ? (LPOLESTR)name : NULL, path, 0);
+	if (info.hIcon)
+		DestroyIcon(info.hIcon);
+	return made;
+}
