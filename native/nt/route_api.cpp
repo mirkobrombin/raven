@@ -327,3 +327,63 @@ void register_route_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("InitializeUnicastIpAddressEntry", 1, [](ApiCall &call) {
 		call.write(call[0], Row(80).put(44, 1u << 4).put(48, 1u << 4).put(52, UINT32_MAX).put(56, UINT32_MAX).put(60, uint8_t(255)).bytes);
 	});
+	registry.add("GetUnicastIpAddressEntry", 1, [](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto entry = named_interface(call, call[0] + 32, call[0] + 40);
+		const auto wanted = call.read(call[0], 28);
+		for (const auto &address : host_addresses(wanted[0])) {
+			const size_t start = address.family == windows_inet6 ? 8 : 4, size = address.family == windows_inet6 ? 16 : 4;
+			if (!entry || address.interface != entry->index || !std::equal(address.address.begin(), address.address.begin() + ptrdiff_t(size), wanted.begin() + ptrdiff_t(start)))
+				continue;
+			// Preferred, and for ever, as GetUnicastIpAddressTable gives it.
+			Row row(80);
+			row.put(0, socket_address(address.family, address.address, 0, address.scope)).put(32, interface_luid(entry->type, entry->index));
+			row.put(40, entry->index).put(52, UINT32_MAX).put(56, UINT32_MAX).put(60, address.prefix).put(64, 4u).put(68, address.scope);
+			call.write(call[0], row.bytes);
+			call.ret(0);
+			return;
+		}
+		call.ret(error_not_found);
+	});
+
+	// ---- changes ----
+	// Notify(family, callback, context, whether to call at once, handle): the callback runs once with nothing in it when asked for
+	// (MibInitialNotification). Later changes of the host's network are not told.
+	const auto notify = [=, &context](ApiCall &call) {
+		if (!call[1] || !call[4] || !family_of(call, 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		call.store_pointer(call[4], 0x6e746600);
+		if (call.u32(3) & 0xff) {
+			const uint64_t arguments[] = {call[2], 0, 3};
+			if (const auto result = context.call(call[1], arguments); result.stop != NativeStop::returned)
+				throw result;
+		}
+		call.ret(0);
+	};
+	for (const auto *name : {"NotifyIpInterfaceChange", "NotifyRouteChange2", "NotifyUnicastIpAddressChange"})
+		registry.add(name, 5, notify);
+	registry.add("CancelMibChangeNotify2", 1, [](ApiCall &call) { call.ret(call[0] == 0x6e746600 ? 0 : error_invalid_parameter); });
+	registry.add("GetCurrentThreadCompartmentId", 0, [](ApiCall &call) { call.ret(1); });
+	registry.add("SetCurrentThreadCompartmentId", 1, [](ApiCall &call) { call.ret(call.u32(0) <= 1 ? 0 : error_invalid_parameter); });
+	registry.add("GetUniDirectionalAdapterInfo", 2, [](ApiCall &call) { call.ret(232); });
+	// The network is the host's: a program changes it as little as one that is no administrator's does on Windows.
+	struct Change {
+		const char *name;
+		uint32_t arguments;
+	};
+	for (const auto &change : {Change{"AddIPAddress", 5}, Change{"DeleteIPAddress", 1}, Change{"CreateIpForwardEntry", 1}, Change{"DeleteIpForwardEntry", 1},
+			Change{"SetIpForwardEntry", 1}, Change{"CreateIpForwardEntry2", 1}, Change{"DeleteIpForwardEntry2", 1}, Change{"SetIpForwardEntry2", 1},
+			Change{"CreateIpNetEntry", 1}, Change{"DeleteIpNetEntry", 1}, Change{"SetIpNetEntry", 1}, Change{"FlushIpNetTable", 1},
+			Change{"CreateIpNetEntry2", 1}, Change{"DeleteIpNetEntry2", 1}, Change{"SetIpNetEntry2", 1}, Change{"FlushIpNetTable2", 2},
+			Change{"CreateProxyArpEntry", 3}, Change{"DeleteProxyArpEntry", 3}, Change{"SetIfEntry", 1}, Change{"SetIpInterfaceEntry", 1},
+			Change{"CreateUnicastIpAddressEntry", 1}, Change{"DeleteUnicastIpAddressEntry", 1}, Change{"SetUnicastIpAddressEntry", 1},
+			Change{"IpReleaseAddress", 1}, Change{"IpRenewAddress", 1}, Change{"EnableRouter", 2}, Change{"UnenableRouter", 2}})
+		registry.add(change.name, change.arguments, [](ApiCall &call) { call.ret(error_access_denied); });
+}
+
+}
