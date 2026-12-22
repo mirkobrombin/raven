@@ -168,3 +168,69 @@ static void report_bytes(to_unicode_args *args, INT length, INT offset, converte
 	for (INT *at = offsets; at && at < args->offsets; ++at)
 		*at = offset < 0 ? -1 : *at + offset;
 }
+
+ICU(void) ucnv_toUnicode(UConverter *converter, UChar **target, const UChar *target_limit, const char **source, const char *source_limit, INT *offsets, UBool flush, UErrorCode *status)
+{
+	if (!status || U_FAILED(*status))
+		return;
+	if (!converter || !target || !source || *target > target_limit || *source > source_limit) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return;
+	}
+	to_unicode_args args = {sizeof args, flush, converter, *source, source_limit, *target, target_limit, offsets};
+	const char *const start = *source;
+	const INT waiting = converter->units_left_count;
+	converter->units_left_count = 0;
+	if (waiting) {
+		UChar units[ARRAYSIZE(converter->units_left)];
+		CopyMemory(units, converter->units_left, waiting * sizeof *units);
+		put_units(&args, units, waiting, -1, status);
+	}
+	while (!U_FAILED(*status)) {
+		UChar32 c = 0;
+		converter_reason reason = reason_illegal;
+		INT used = converter->count ? decode_character(converter, converter->bytes, converter->count, &c, &reason) : 0;
+		if (!used && args.source < args.source_limit) {
+			if (args.target == args.target_limit) {
+				*status = U_BUFFER_OVERFLOW_ERROR;
+				break;
+			}
+			converter->bytes[converter->count++] = (BYTE)*args.source++;
+			continue;
+		}
+		const INT offset = (INT)(args.source - start) - converter->count;
+		if (!used) {
+			if (!flush || !converter->count)
+				break;
+			*status = U_TRUNCATED_CHAR_FOUND;
+			report_bytes(&args, converter->count, offset < 0 ? -1 : offset, reason_illegal, status);
+		} else if (used < 0) {
+			*status = reason == reason_unassigned ? U_INVALID_CHAR_FOUND : U_ILLEGAL_CHAR_FOUND;
+			report_bytes(&args, -used, offset < 0 ? -1 : offset, reason, status);
+		} else {
+			converter->count -= used;
+			MoveMemory(converter->bytes, converter->bytes + used, converter->count);
+			if (c == U_SENTINEL)
+				continue;
+			const UChar units[2] = {(UChar)(c < 0x10000 ? c : 0xd800 + ((c - 0x10000) >> 10)), (UChar)(0xdc00 + ((c - 0x10000) & 0x3ff))};
+			put_units(&args, units, c < 0x10000 ? 1 : 2, offset < 0 ? -1 : offset, status);
+		}
+	}
+	*source = args.source;
+	*target = args.target;
+	/* The end of a text leaves the converter ready for another. */
+	if (flush && !U_FAILED(*status))
+		ucnv_resetToUnicode(converter);
+}
+
+static void report_units(from_unicode_args *args, UChar32 c, INT offset, converter_reason reason, UErrorCode *status)
+{
+	UConverter *converter = args->converter;
+	INT *const offsets = args->offsets;
+	converter->wrong_unit_count = c < 0x10000 ? 1 : 2;
+	converter->wrong_units[0] = (UChar)(c < 0x10000 ? c : 0xd800 + ((c - 0x10000) >> 10));
+	converter->wrong_units[1] = (UChar)(0xdc00 + ((c - 0x10000) & 0x3ff));
+	converter->from_callback(converter->from_context, args, converter->wrong_units, converter->wrong_unit_count, c, reason, status);
+	for (INT *at = offsets; at && at < args->offsets; ++at)
+		*at = offset < 0 ? -1 : *at + offset;
+}
