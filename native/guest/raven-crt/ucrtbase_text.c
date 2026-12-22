@@ -266,3 +266,88 @@ static void *move_aligned(void *block, size_t size, size_t alignment, size_t off
 }
 
 OWN(void *, _aligned_offset_realloc)(void *block, size_t size, size_t alignment, size_t offset) { return move_aligned(block, size, alignment, offset); }
+
+/* What a grown block gains is zero: all past the caller's old bytes, which the alignment's slack may exceed. */
+OWN(void *, _aligned_offset_recalloc)(void *block, size_t count, size_t size, size_t alignment, size_t offset)
+{
+	if (size && count > (size_t)-1 / size) {
+		set_errno(12);
+		return NULL;
+	}
+	const size_t total = count * size, old = block ? _aligned_msize(block, alignment, offset) : 0;
+	char *moved = move_aligned(block, total, alignment, offset);
+	if (moved && old < total)
+		memset(moved + old, 0, total - old);
+	return moved;
+}
+
+OWN(void *, _aligned_recalloc)(void *block, size_t count, size_t size, size_t alignment)
+{
+	return raven_crt__aligned_offset_recalloc(block, count, size, alignment, 0);
+}
+
+/* ---- the program itself ---- */
+
+static wchar_t *wide_program_path(void)
+{
+	static wchar_t path[MAX_PATH];
+	if (!path[0])
+		GetModuleFileNameW(NULL, path, MAX_PATH);
+	return path;
+}
+
+OWN(int, _get_wpgmptr)(wchar_t **out)
+{
+	if (!out) {
+		set_errno(22);
+		return 22;
+	}
+	*out = wide_program_path();
+	return 0;
+}
+
+OWN(wchar_t **, __p__wpgmptr)(void)
+{
+	static wchar_t *program;
+	program = program ? program : wide_program_path();
+	return &program;
+}
+
+OWN(char **, __p__pgmptr)(void)
+{
+	static char *program;
+	if (!program)
+		_get_pgmptr(&program);
+	return &program;
+}
+
+OWN(char **, __p__acmdln)(void) { return &_acmdln; }
+OWN(wchar_t **, __p__wcmdln)(void) { return &_wcmdln; }
+
+OWN(int, _get_fmode)(int *mode)
+{
+	if (!mode) {
+		set_errno(22);
+		return 22;
+	}
+	*mode = *__p__fmode();
+	return 0;
+}
+
+OWN(uintptr_t, __threadhandle)(void) { return (uintptr_t)GetCurrentThread(); }
+OWN(unsigned long, __threadid)(void) { return GetCurrentThreadId(); }
+
+OWN(int, _get_printf_count_output)(void) { return counts_printed; }
+OWN(int, _set_printf_count_output)(int enable)
+{
+	const int previous = counts_printed;
+	counts_printed = enable != 0;
+	return previous;
+}
+
+/* The runtime chooses its instructions by itself, and says so. */
+OWN(int, _get_FMA3_enable)(void) { return 0; }
+OWN(int, _set_SSE2_enable)(int enable) { return enable != 0; }
+OWN(void, _crt_debugger_hook)(int reserved) {}
+
+/* ---- handlers ---- */
