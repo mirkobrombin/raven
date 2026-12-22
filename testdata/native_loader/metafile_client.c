@@ -73,3 +73,91 @@ static int CALLBACK count_plain(HDC dc, HANDLETABLE *table, METARECORD *record, 
 	++((tally *)data)->records;
 	return 1;
 }
+
+static int check_enhanced(void)
+{
+	static const WCHAR description[] = L"Program\0Picture\0";
+	WCHAR text[32];
+	static ENHMETAHEADER header;
+	HDC dc = CreateEnhMetaFileW(NULL, NULL, NULL, description);
+	if (!dc || GetObjectType(dc) != OBJ_ENHMETADC)
+		return 10;
+	draw(dc);
+	HENHMETAFILE metafile = CloseEnhMetaFile(dc);
+	if (!metafile || GetObjectType(metafile) != OBJ_ENHMETAFILE)
+		return 11;
+	if (GetEnhMetaFileHeader(metafile, sizeof header, &header) < 88 || header.iType != EMR_HEADER || header.dSignature != ENHMETA_SIGNATURE)
+		return 12;
+	if (header.rclBounds.left != 0 || header.rclBounds.top != 0 || header.rclBounds.right < 58 || header.rclBounds.right > 60 || header.rclBounds.bottom != 39)
+		return 13;
+	if (GetEnhMetaFileBits(metafile, 0, NULL) != header.nBytes || GetEnhMetaFileDescriptionW(metafile, 32, text) != 17 || text[0] != L'P' || text[8] != L'P' ||
+		text[9] != L'i')
+		return 14;
+	tally seen = {0};
+	if (!EnumEnhMetaFile(NULL, metafile, count_enhanced, &seen, NULL) || seen.records != (int)header.nRecords || seen.first != EMR_HEADER ||
+		seen.last != EMR_EOF || seen.handles != header.nHandles)
+		return 15;
+	/* At its own size, at twice that, and with the canvas as it was afterwards. */
+	const RECT bounds = {header.rclBounds.left, header.rclBounds.top, header.rclBounds.right + 1, header.rclBounds.bottom + 1};
+	RECT twice = {0, 0, bounds.right * 2, bounds.bottom * 2};
+	clear();
+	SetTextColor(canvas, blue);
+	if (!PlayEnhMetaFile(canvas, metafile, &bounds) || !drawn(1))
+		return 16;
+	clear();
+	if (!PlayEnhMetaFile(canvas, metafile, &twice) || !drawn(2) || GetTextColor(canvas) != blue || GetMapMode(canvas) != MM_TEXT)
+		return 17;
+	/* A copy through its bytes in memory, and one through a file. */
+	BYTE *bytes = HeapAlloc(GetProcessHeap(), 0, header.nBytes);
+	if (!bytes || GetEnhMetaFileBits(metafile, header.nBytes, bytes) != header.nBytes)
+		return 18;
+	HENHMETAFILE again = SetEnhMetaFileBits(header.nBytes, bytes);
+	clear();
+	if (!again || !PlayEnhMetaFile(canvas, again, &bounds) || !drawn(1) || !DeleteEnhMetaFile(again))
+		return 19;
+	HENHMETAFILE filed = CopyEnhMetaFileW(metafile, L"picture.emf"), read = GetEnhMetaFileW(L"picture.emf");
+	clear();
+	if (!filed || !read || !PlayEnhMetaFile(canvas, read, &bounds) || !drawn(1) || !DeleteEnhMetaFile(filed) || !DeleteEnhMetaFile(read) ||
+		!DeleteFileW(L"picture.emf"))
+		return 20;
+	bytes[40] ^= 1;
+	if (SetEnhMetaFileBits(header.nBytes, bytes) || DeleteEnhMetaFile(read))
+		return 21;
+	HeapFree(GetProcessHeap(), 0, bytes);
+	return DeleteEnhMetaFile(metafile) ? 0 : 22;
+}
+
+static int check_plain(void)
+{
+	tally seen = {0};
+	HDC dc = CreateMetaFileW(NULL);
+	if (!dc || GetObjectType(dc) != OBJ_METADC)
+		return 30;
+	draw(dc);
+	HMETAFILE metafile = CloseMetaFile(dc);
+	const UINT size = metafile ? GetMetaFileBitsEx(metafile, 0, NULL) : 0;
+	if (!metafile || GetObjectType(metafile) != OBJ_METAFILE || size < sizeof(METAHEADER))
+		return 31;
+	BYTE *bytes = HeapAlloc(GetProcessHeap(), 0, size);
+	if (!bytes || GetMetaFileBitsEx(metafile, size, bytes) != size)
+		return 32;
+	const METAHEADER *header = (const METAHEADER *)bytes;
+	if (header->mtType != 1 || header->mtHeaderSize != 9 || header->mtVersion != 0x300 || header->mtSize * 2 != size || header->mtNoObjects < 3)
+		return 33;
+	if (!EnumMetaFile(NULL, metafile, count_plain, (LPARAM)&seen) || seen.records < 10)
+		return 34;
+	clear();
+	if (!PlayMetaFile(canvas, metafile) || !drawn(1))
+		return 35;
+	/* An enhanced one made from it, one hundredth of a millimetre a unit, comes out at the size asked for. */
+	const HDC screen = GetDC(NULL);
+	const METAFILEPICT picture = {MM_ANISOTROPIC, MulDiv(60, GetDeviceCaps(screen, HORZSIZE) * 100, GetDeviceCaps(screen, HORZRES)),
+		MulDiv(40, GetDeviceCaps(screen, VERTSIZE) * 100, GetDeviceCaps(screen, VERTRES)), NULL};
+	ReleaseDC(NULL, screen);
+	HENHMETAFILE enhanced = SetWinMetaFileBits(size, bytes, NULL, &picture);
+	if (!enhanced || GetObjectType(enhanced) != OBJ_ENHMETAFILE)
+		return 36;
+	DeleteEnhMetaFile(enhanced);
+	HeapFree(GetProcessHeap(), 0, bytes);
+	return DeleteMetaFile(metafile) ? 0 : 37;
+}
