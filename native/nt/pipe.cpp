@@ -604,6 +604,40 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		call.set_last_error(error);
 		call.ret(handle);
 	});
+	// The native form: the directions follow from what clients may share, and a pipe without a name, made in the directory of pipes, gets
+	// one of its own that only its handle leads to (how Rust's standard library makes the pipes of a child process).
+	registry.add("NtCreateNamedPipeFile", 14, [create_pipe, &context, unnamed = std::make_shared<uint32_t>()](ApiCall &call) {
+		constexpr uint32_t file_open = 1, file_create = 2, file_open_if = 3, object_inherit = 2;
+		const size_t width = call.pointer_width();
+		const uint32_t share = call.u32(4), disposition = call.u32(5), options = call.u32(6), limit = call.u32(10);
+		const auto given = pipe_object_name(context, call, call[2]);
+		if (!call[0] || !call[3] || !(share & 3) || disposition < file_open || disposition > file_open_if || !limit) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		if (!given) {
+			call.ret(0xc000003bU);
+			return;
+		}
+		const auto name = given->empty() ? from_utf8("raven-unnamed-" + std::to_string(::getpid()) + "-" + std::to_string(++*unnamed)) : *given;
+		const bool present = pipe_exists(context, name);
+		if (disposition == file_open && !present) {
+			call.ret(0xc0000034U);
+			return;
+		}
+		const uint32_t mode = ((share & 2) ? 1U : 0U) | ((share & 1) ? 2U : 0U) | ((options & 0x30) ? 0U : 0x40000000U) |
+			(disposition == file_create ? file_flag_first_pipe_instance : 0U);
+		const uint32_t type = (call.u32(7) & 1 ? pipe_type_message : 0U) | (call.u32(8) & 1 ? 2U : 0U);
+		const auto [handle, error] = create_pipe(name, mode, type, limit, call.load<uint32_t>(call[2] + 3 * width) & object_inherit);
+		if (error) {
+			call.ret(status_of(error));
+			return;
+		}
+		call.store_pointer(call[0], handle);
+		// FILE_OPENED for another instance, FILE_CREATED for the first.
+		put_word(call.process, call[3], 0, width);
+		put_word(call.process, call[3] + width, present ? 1 : 2, width);
+		call.ret(0);
 	});
 	registry.add("ConnectNamedPipe", 2, [&context, pipe_of](ApiCall &call) {
 		const auto pipe = pipe_of(call[0]);
@@ -706,7 +740,7 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 			call.store<uint32_t>(call[4], pipe->listener ? pipe->listener->maximum : 255);
 		call.ret(1);
 	});
-	registry.add("GetNamedPipeHandleState", 7, [pipe_of](ApiCall &call) {
+	const auto handle_state = [&context, pipe_of](ApiCall &call, bool wide) {
 		const auto pipe = pipe_of(call[0]);
 		if (!pipe) {
 			call.fail(6);
@@ -716,12 +750,31 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 			call.store<uint32_t>(call[1], pipe->read_messages ? 2 : 0);
 		if (call[2])
 			call.store<uint32_t>(call[2], pipe->listener ? pipe->listener->instances : 1);
+		// Bytes go to the other end as they are written, on one machine, so nothing is collected for a while first.
 		if (call[3])
 			call.store<uint32_t>(call[3], 0);
 		if (call[4])
 			call.store<uint32_t>(call[4], 0);
+		// The user at the other end, whom a server may ask for once a client is there; every process here runs as one user.
+		if (call[5]) {
+			const auto user = context.paths.user_name();
+			if (!pipe->server || !pipe->connected) {
+				call.fail(pipe->server ? error_not_connected : error_invalid_parameter);
+				return;
+			}
+			if (user.size() >= call.u32(6)) {
+				call.fail(error_insufficient_buffer);
+				return;
+			}
+			if (wide)
+				call.put_wide(call[5], user, call.u32(6));
+			else
+				call.put_narrow(call[5], to_utf8(user), call.u32(6));
+		}
 		call.ret(1);
-	});
+	};
+	registry.add("GetNamedPipeHandleStateW", 7, [handle_state](ApiCall &call) { handle_state(call, true); });
+	registry.add("GetNamedPipeHandleStateA", 7, [handle_state](ApiCall &call) { handle_state(call, false); });
 	const auto peer_process = [pipe_of](ApiCall &call) {
 		const auto pipe = pipe_of(call[0]);
 		if (!pipe || !call[1]) {
