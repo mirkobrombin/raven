@@ -173,3 +173,92 @@ static DWORD WINAPI work(void *parameter)
 		CoUninitialize();
 	return 0;
 }
+
+/* With the lock held. */
+static work_queue *add_queue(DWORD id, DWORD limit, BOOL window, const WCHAR *class)
+{
+	work_queue *queue = LocalAlloc(LPTR, sizeof *queue);
+	if (!queue)
+		return NULL;
+	if (class && (queue->class = LocalAlloc(LMEM_FIXED, (lstrlenW(class) + 1) * sizeof(WCHAR))))
+		lstrcpyW(queue->class, class);
+	if ((class && !queue->class) || !(queue->ready = CreateSemaphoreW(NULL, 0, MAXLONG, NULL))) {
+		LocalFree(queue->class);
+		LocalFree(queue);
+		return NULL;
+	}
+	queue->id = id;
+	queue->references = 1;
+	queue->limit = limit;
+	queue->window = window;
+	queue->next = queues;
+	queues = queue;
+	return queue;
+}
+
+/* With the lock held. The platform's own queues are there from the start; they are made at their first use. */
+static work_queue *find_queue(DWORD id)
+{
+	work_queue *queue = queues;
+	while (queue && queue->id != id)
+		queue = queue->next;
+	if (queue || id & MFASYNC_CALLBACK_QUEUE_PRIVATE_MASK || !id || id == 6 || id > MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION)
+		return queue;
+	return add_queue(id, id == MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION ? LONG_FUNCTION_THREADS : SHARED_THREADS, FALSE, NULL);
+}
+
+/* The queue takes a reference on the result. */
+static HRESULT put_item(DWORD id, LONG priority, IMFAsyncResult *result)
+{
+	work_item *item, **place;
+	work_queue *queue;
+	HRESULT status = S_OK;
+	if (!result || !((MFASYNCRESULT *)result)->pCallback)
+		return E_INVALIDARG;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->result = result;
+	item->priority = priority;
+	AcquireSRWLockExclusive(&queues_lock);
+	if (!(queue = find_queue(id)))
+		status = MF_E_INVALID_WORKQUEUE;
+	else if (queue->threads - queue->busy <= queue->waiting && queue->threads < queue->limit) {
+		HANDLE thread = CreateThread(NULL, 0, work, queue, 0, NULL);
+		if (thread) {
+			++queue->threads;
+			CloseHandle(thread);
+		} else if (!queue->threads)
+			status = E_OUTOFMEMORY;
+	}
+	if (SUCCEEDED(status)) {
+		IMFAsyncResult_AddRef(result);
+		for (place = &queue->first; *place && (*place)->priority >= priority; place = &(*place)->next)
+			;
+		item->next = *place;
+		*place = item;
+		++queue->waiting;
+		ReleaseSemaphore(queue->ready, 1, NULL);
+	}
+	ReleaseSRWLockExclusive(&queues_lock);
+	if (FAILED(status))
+		LocalFree(item);
+	return status;
+}
+
+static HRESULT put_callback(DWORD id, LONG priority, IMFAsyncCallback *callback, IUnknown *state)
+{
+	IMFAsyncResult *result;
+	HRESULT status = callback ? MFCreateAsyncResult(NULL, callback, state, &result) : E_INVALIDARG;
+	if (FAILED(status))
+		return status;
+	status = put_item(id, priority, result);
+	IMFAsyncResult_Release(result);
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFPutWorkItem(DWORD queue, IMFAsyncCallback *callback, IUnknown *state) { return put_callback(queue, 0, callback, state); }
+__declspec(dllexport) HRESULT WINAPI MFPutWorkItem2(DWORD queue, LONG priority, IMFAsyncCallback *callback, IUnknown *state) { return put_callback(queue, priority, callback, state); }
+__declspec(dllexport) HRESULT WINAPI MFPutWorkItemEx(DWORD queue, IMFAsyncResult *result) { return put_item(queue, 0, result); }
+__declspec(dllexport) HRESULT WINAPI MFPutWorkItemEx2(DWORD queue, LONG priority, IMFAsyncResult *result) { return put_item(queue, priority, result); }
