@@ -256,3 +256,99 @@ static void WINAPI sink_OnRename(IAdviseSink *iface, IMoniker *name)
 	if (self->listeners)
 		IOleAdviseHolder_SendOnRename(self->listeners, name);
 }
+
+static void WINAPI sink_OnSave(IAdviseSink *iface)
+{
+	handler *self = SELF(iface, sink);
+	if (self->listeners)
+		IOleAdviseHolder_SendOnSave(self->listeners);
+}
+
+static void WINAPI sink_OnClose(IAdviseSink *iface)
+{
+	handler *self = SELF(iface, sink);
+	IUnknown *outer = self->outer;
+	IUnknown_AddRef(outer);
+	if (self->listeners)
+		IOleAdviseHolder_SendOnClose(self->listeners);
+	stop(self);
+	IUnknown_Release(outer);
+}
+
+/* --- The object as the document sees it. --- */
+
+static HRESULT WINAPI object_SetClientSite(IOleObject *iface, IOleClientSite *site)
+{
+	handler *self = SELF(iface, object);
+	hold(&self->site, site);
+	return self->server && !self->linked ? IOleObject_SetClientSite(self->server, site) : S_OK;
+}
+
+static HRESULT WINAPI object_GetClientSite(IOleObject *iface, IOleClientSite **out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = self->site;
+	if (*out)
+		IOleClientSite_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI object_SetHostNames(IOleObject *iface, LPCOLESTR application, LPCOLESTR document)
+{
+	handler *self = SELF(iface, object);
+	CoTaskMemFree(self->application);
+	CoTaskMemFree(self->document);
+	self->application = self->document = NULL;
+	if (application)
+		raven_task_text(application, &self->application);
+	if (document)
+		raven_task_text(document, &self->document);
+	return self->server && !self->linked ? IOleObject_SetHostNames(self->server, application, document) : S_OK;
+}
+
+static HRESULT WINAPI object_Close(IOleObject *iface, DWORD save)
+{
+	handler *self = SELF(iface, object);
+	HRESULT result = S_OK;
+	if (!self->server)
+		return S_OK;
+	/* What a link leads to is not closed with the link. */
+	if (!self->linked)
+		result = IOleObject_Close(self->server, save);
+	stop(self);
+	return result;
+}
+
+static HRESULT WINAPI object_SetMoniker(IOleObject *iface, DWORD which, IMoniker *name)
+{
+	handler *self = SELF(iface, object);
+	return self->server && !self->linked ? IOleObject_SetMoniker(self->server, which, name) : S_OK;
+}
+
+static HRESULT WINAPI object_GetMoniker(IOleObject *iface, DWORD assign, DWORD which, IMoniker **out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->server && !self->linked)
+		return IOleObject_GetMoniker(self->server, assign, which, out);
+	return self->site ? IOleClientSite_GetMoniker(self->site, assign, which, out) : E_UNEXPECTED;
+}
+
+static HRESULT WINAPI object_InitFromData(IOleObject *iface, IDataObject *data, BOOL creation, DWORD reserved)
+{
+	handler *self = SELF(iface, object);
+	return self->server ? IOleObject_InitFromData(self->server, data, creation, reserved) : OLE_E_NOTRUNNING;
+}
+
+static HRESULT WINAPI object_GetClipboardData(IOleObject *iface, DWORD reserved, IDataObject **out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->server ? IOleObject_GetClipboardData(self->server, reserved, out) : OLE_E_NOTRUNNING;
+}
