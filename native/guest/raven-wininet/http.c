@@ -323,3 +323,80 @@ DWORD open_data_file(struct handle *request)
 	request->file_name = copy_text(file);
 	return 0;
 }
+
+/* Notes a file that has the whole answer in the cache. */
+static void commit_file(struct handle *request)
+{
+	FILETIME expires = {0}, modified = {0};
+	struct text url = {0}, head = {0};
+	const WCHAR *text, *extension = NULL;
+	if (request->file == INVALID_HANDLE_VALUE)
+		return;
+	CloseHandle(request->file);
+	request->file = INVALID_HANDLE_VALUE;
+	if ((request->flags & INTERNET_FLAG_NO_CACHE_WRITE) || request->status != HTTP_STATUS_OK || lstrcmpiW(request->verb, L"GET"))
+		return;
+	if ((text = find_header(&request->answered, L"Expires", 0)))
+		parse_time(text, &expires);
+	if ((text = find_header(&request->answered, L"Last-Modified", 0)))
+		parse_time(text, &modified);
+	for (const WCHAR *at = request->file_name; *at; ++at)
+		extension = *at == L'\\' ? NULL : *at == L'.' ? at + 1 : extension;
+	add_text(&head, L"HTTP/1.1 200 OK\r\n");
+	for (DWORD index = 0; index < request->answered.count; ++index)
+		if (lstrcmpiW(request->answered.list[index].name, L"Set-Cookie")) {
+			add_text(&head, request->answered.list[index].name);
+			add_text(&head, L": ");
+			add_text(&head, request->answered.list[index].value);
+			add_text(&head, L"\r\n");
+		}
+	add_text(&head, L"\r\n");
+	request_url(request, &url);
+	CommitUrlCacheEntryW(url.data, request->file_name, expires, modified, NORMAL_CACHE_ENTRY, head.data, (DWORD)head.length, extension, NULL);
+	give_back(url.data);
+	give_back(head.data);
+}
+
+/* Reads from the server at a place InternetSetFilePointer moved to: the rest is asked for with a Range header, and what comes before it in an
+ * answer that has everything all the same is skipped. */
+static DWORD reopen(struct handle *request)
+{
+	struct text range = {0};
+	WCHAR *head = NULL;
+	const WCHAR *space;
+	ULONGLONG skip = request->position;
+	DWORD error, status;
+	end_request(request);
+	request->moved = request->complete = FALSE;
+	if (request->has_size && request->position >= request->size) {
+		request->complete = TRUE;
+		return 0;
+	}
+	add_text(&range, L"Range: bytes=");
+	add_number(&range, request->position);
+	add_text(&range, L"-\r\n");
+	error = exchange(request, range.data, NULL, 0, &head);
+	give_back(range.data);
+	if (error)
+		return error;
+	space = find_character(head, L' ');
+	status = space ? (DWORD)read_number(space + 1) : 0;
+	give_back(head);
+	if (status == HTTP_STATUS_PARTIAL_CONTENT)
+		return 0;
+	if (status != HTTP_STATUS_OK) {
+		request->complete = TRUE;
+		return status == 416 ? 0 : ERROR_HTTP_INVALID_SERVER_RESPONSE;
+	}
+	while (skip) {
+		BYTE dropped[4096];
+		DWORD got = 0;
+		error = read_wire(request->wire, dropped, skip < sizeof dropped ? (DWORD)skip : sizeof dropped, &got);
+		if (error || !got) {
+			request->complete = TRUE;
+			return error;
+		}
+		skip -= got;
+	}
+	return 0;
+}
