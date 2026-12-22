@@ -178,3 +178,50 @@ HRESULT WINAPI OleSetMenuDescriptor(HOLEMENU handle, HWND frame, HWND object, LP
 		GlobalUnlock((HGLOBAL)handle);
 	return entry ? S_OK : descriptor ? E_OUTOFMEMORY : E_INVALIDARG;
 }
+
+/* --- Accelerators. --- */
+
+static BOOL held(int key)
+{
+	return GetKeyState(key) < 0;
+}
+
+BOOL WINAPI IsAccelerator(HACCEL table, int count, LPMSG message, WORD *command)
+{
+	ACCEL *keys;
+	int index;
+	BOOL found = FALSE;
+	const BOOL key = message && (message->message == WM_KEYDOWN || message->message == WM_SYSKEYDOWN);
+	const BOOL character = message && (message->message == WM_CHAR || message->message == WM_SYSCHAR);
+	if (!table || count <= 0 || (!key && !character))
+		return FALSE;
+	keys = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)count * sizeof *keys);
+	if (!keys)
+		return FALSE;
+	count = CopyAcceleratorTableW(table, keys, count);
+	for (index = 0; index < count && !found; ++index) {
+		if (keys[index].key != (WORD)message->wParam || !(keys[index].fVirt & FVIRTKEY) != character)
+			continue;
+		/* Shift and Control are part of a virtual key and already in a character; Alt tells of both. */
+		if (key)
+			found = !(keys[index].fVirt & FSHIFT) == !held(VK_SHIFT) && !(keys[index].fVirt & FCONTROL) == !held(VK_CONTROL) &&
+				!(keys[index].fVirt & FALT) == !held(VK_MENU);
+		else
+			found = !(keys[index].fVirt & FALT) == (message->message == WM_CHAR);
+		if (found && command)
+			*command = keys[index].cmd;
+	}
+	HeapFree(GetProcessHeap(), 0, keys);
+	return found;
+}
+
+/* The keys of the container, offered by the object that has the focus. */
+HRESULT WINAPI OleTranslateAccelerator(LPOLEINPLACEFRAME frame, LPOLEINPLACEFRAMEINFO info, LPMSG message)
+{
+	WORD command = 0;
+	if (!frame || !info || !message)
+		return E_INVALIDARG;
+	if (!IsAccelerator(info->haccel, (int)info->cAccelEntries, message, &command))
+		return S_FALSE;
+	return IOleInPlaceFrame_TranslateAccelerator(frame, message, command);
+}
