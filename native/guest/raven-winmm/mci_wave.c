@@ -314,3 +314,40 @@ static MCIERROR wave_set(mci_device *device, DWORD_PTR flags, const void *params
 	media->format.Format = made;
 	return 0;
 }
+
+static MCIERROR wave_save(mci_device *device, const WCHAR *path)
+{
+	const wave_media *media = device->media;
+	const WAVEFORMATEX *format = &media->format.Format;
+	struct { char riff[4]; DWORD size; char wave[4], fmt[4]; DWORD format_size; } start;
+	struct { char data[4]; DWORD size; } samples;
+	const DWORD format_size = format->wFormatTag == WAVE_FORMAT_PCM ? 16 : sizeof *format + format->cbSize, pad = media->bytes & 1;
+	memcpy(start.riff, "RIFF", 4);
+	memcpy(start.wave, "WAVE", 4);
+	memcpy(start.fmt, "fmt ", 4);
+	memcpy(samples.data, "data", 4);
+	start.size = 4 + 8 + format_size + 8 + media->bytes + pad;
+	start.format_size = format_size;
+	samples.size = media->bytes;
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return MCIERR_FILE_NOT_SAVED;
+	DWORD done;
+	const BOOL written = WriteFile(file, &start, sizeof start, &done, NULL) && WriteFile(file, format, format_size, &done, NULL) &&
+		WriteFile(file, &samples, sizeof samples, &done, NULL) && (!media->bytes || WriteFile(file, media->samples, media->bytes, &done, NULL)) &&
+		(!pad || WriteFile(file, "", 1, &done, NULL));
+	CloseHandle(file);
+	if (!written)
+		return MCIERR_FILE_WRITE;
+	WCHAR *name = mci_copy(path);
+	if (name) {
+		if (device->path)
+			FREE(device->path);
+		device->path = name;
+	}
+	return 0;
+}
+
+const mci_driver mci_wave = {L"waveaudio", L"Wave Audio", MCI_DEVTYPE_WAVEFORM_AUDIO, MCI_FORMAT_MILLISECONDS, wave_open, wave_close,
+	wave_start, wave_stop, wave_pause, wave_position, wave_finished, wave_to_units, wave_from_units, wave_status, wave_set, wave_record,
+	wave_save};
