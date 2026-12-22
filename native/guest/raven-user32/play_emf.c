@@ -340,3 +340,78 @@ static void hold(HANDLETABLE *table, UINT handles, DWORD index, HGDIOBJ object)
 		DeleteObject(table->objectHandle[index]);
 	table->objectHandle[index] = object;
 }
+
+static void restore(player *play, HDC dc, int level)
+{
+	if (level >= 0)
+		return;
+	RestoreDC(dc, level);
+	for (; level < 0 && play->map.saved; ++level) {
+		mapping *saved = play->map.saved;
+		play->map = *saved;
+		gdi_free(saved);
+	}
+	apply_mapping(play, dc);
+}
+
+/* The records that change the mapping of the metafile; FALSE for any other. */
+static BOOL play_mapping(player *play, HDC dc, const ENHMETARECORD *record)
+{
+	mapping *map = &play->map;
+	const LONG *values = (const LONG *)record->dParm;
+	XFORM given;
+	switch (record->iType) {
+	case EMR_SETMAPMODE:
+		set_mode(play, values[0]);
+		break;
+	case EMR_SETWINDOWORGEX:
+		map->window_origin.x = values[0];
+		map->window_origin.y = values[1];
+		break;
+	case EMR_SETVIEWPORTORGEX:
+		map->viewport_origin.x = values[0];
+		map->viewport_origin.y = values[1];
+		break;
+	case EMR_SETWINDOWEXTEX:
+		if (scales(map) && values[0] && values[1]) {
+			map->window.cx = values[0];
+			map->window.cy = values[1];
+		}
+		break;
+	case EMR_SETVIEWPORTEXTEX:
+		if (scales(map) && values[0] && values[1]) {
+			map->viewport.cx = values[0];
+			map->viewport.cy = values[1];
+		}
+		break;
+	case EMR_SCALEWINDOWEXTEX:
+	case EMR_SCALEVIEWPORTEXTEX: {
+		SIZE *extent = record->iType == EMR_SCALEWINDOWEXTEX ? &map->window : &map->viewport;
+		if (scales(map) && values[0] && values[1] && values[2] && values[3]) {
+			extent->cx = MulDiv(extent->cx, values[0], values[1]);
+			extent->cy = MulDiv(extent->cy, values[2], values[3]);
+			extent->cx = extent->cx ? extent->cx : 1;
+			extent->cy = extent->cy ? extent->cy : 1;
+		}
+		break;
+	}
+	case EMR_SETWORLDTRANSFORM:
+		CopyMemory(&map->world, values, sizeof(XFORM));
+		break;
+	case EMR_MODIFYWORLDTRANSFORM:
+		CopyMemory(&given, values, sizeof given);
+		if (values[6] == MWT_IDENTITY)
+			map->world = identity;
+		else if (values[6] == MWT_LEFTMULTIPLY)
+			map->world = multiply(&given, &map->world);
+		else if (values[6] == MWT_RIGHTMULTIPLY)
+			map->world = multiply(&map->world, &given);
+		else
+			map->world = given;
+		break;
+	default:
+		return FALSE;
+	}
+	apply_mapping(play, dc);
+	return TRUE;
+}
