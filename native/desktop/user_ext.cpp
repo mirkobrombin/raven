@@ -251,7 +251,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		const auto last=retrieved.find(environment.thread_id());
 		call.ret(last!=retrieved.end() ? last->second.time : 0);
 	});
-	registry.add("mouse_event", 5, [](ApiCall &call) { call.ret(0); });
 	registry.add("DragDetect", 3, [](ApiCall &call) { call.ret(0); });
 	registry.add("SetWindowContextHelpId", 2, [](ApiCall &call) { call.ret(1); });
 	// No WinHelp viewer comes with Windows any more, nor with Raven: HELP_QUIT, which MFC frames send as they close, finds no help open
@@ -707,6 +706,15 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	};
 	registry.add("VkKeyScanW", 1, key_scan);
 	registry.add("VkKeyScanExW", 2, key_scan);
+	const auto key_scan_ansi = [key_scan](ApiCall &call) {
+		const char narrow = char(call.u32(0));
+		const auto wide = from_ansi(std::string(1, narrow), 1252);
+		auto inner = call.with({wide.empty() ? 0U : uint32_t(wide[0]), 0});
+		key_scan(inner);
+		call.ret(inner.result);
+	};
+	registry.add("VkKeyScanA", 1, key_scan_ansi);
+	registry.add("VkKeyScanExA", 2, key_scan_ansi);
 	registry.add("GetKeyNameTextW", 3, [](ApiCall &call) {
 		const uint32_t scan = (call.u32(0) >> 16) & 0xff;
 		const bool extended = call.u32(0) & (1U << 24);
@@ -1088,6 +1096,40 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		return call_wide(call, window, message, wparam, lparam);
 	};
 	registry.add("SendMessageA", 4, [=](ApiCall &call) { call.ret(send_ansi(call, call[0], call.u32(1), call[2], call[3])); });
+	// The waiting and notifying forms: SendMessageTimeout(window, message, first, second, flags, time, answer), as the wide one does it.
+	registry.add("SendMessageTimeoutA", 7, [=, this](ApiCall &call) {
+		std::optional<uint64_t> answer = 0;
+		if (call[0] != 0xffff && call[0] != UINT64_MAX && call[0] != UINT32_MAX) {
+			if (std::as_const(objects).window(call[0]))
+				answer = send_ansi(call, call[0], call.u32(1), call[2], call[3]);
+			else if (foreign_window_size(call[0]))
+				answer = send_foreign(call[0], call.u32(1), call[2], call[3], std::chrono::milliseconds(call.u32(5)));
+			else {
+				call.fail(1400);
+				return;
+			}
+		}
+		if (!answer) {
+			call.fail(1460);
+			return;
+		}
+		if (call[6])
+			call.store_pointer(call[6], *answer);
+		call.ret(1);
+	});
+	// A window of the calling thread takes a notification at once, so text in it is still there; another thread's gets it in its queue.
+	registry.add("SendNotifyMessageA", 4, [=, this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		try {
+			if (window && (!window->thread || window->thread == environment.thread_id()))
+				send_ansi(call, call[0], call.u32(1), call[2], call[3]);
+			else if (call[0] != 0xffff && call[0] != UINT64_MAX && call[0] != UINT32_MAX)
+				post(call[0], call.u32(1), call[2], call[3]);
+			call.ret(1);
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	});
 	registry.add("PostMessageA", 4, [=, this](ApiCall &call) {
 		auto wparam = call[2];
 		if ((call.u32(1) == 0x102 || call.u32(1) == 0x106) && wparam < 0x100)
