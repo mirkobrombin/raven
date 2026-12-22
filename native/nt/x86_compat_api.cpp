@@ -24,7 +24,7 @@ constexpr std::array<std::pair<std::string_view, uint32_t>, 34> compat_exports{{
 	{"ExitWindowsEx", 2}, {"RealizePalette", 1},
 }};
 
-constexpr uint64_t process_heap_handle = 0x00150000, executable_heap_handle = 0x00160000, heap_region = 1 << 20, large_block = 256 << 10, header = 16;
+constexpr uint64_t process_heap_handle = NativeEnvironment::x86_process_heap, executable_heap_handle = 0x00160000, heap_region = 1 << 20, large_block = 256 << 10, header = 16;
 constexpr size_t slot_bytes = 2048, slot_count = 4;
 
 uint32_t read_word(const std::vector<uint8_t> &bytes, size_t offset)

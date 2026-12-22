@@ -298,6 +298,7 @@ void NativeEnvironment::x86_constructor(uint64_t image_base, uint32_t process_id
 		thread_ids[thread_block] = thread_id;
 		field(process, thread_block + 0x30, process_block, 4);
 		field(process, process_block + 0x08, image_base, 4);
+		field(process, process_block + 0x18, x86_process_heap, 4);
 		field(process, process_block + 0x70, uint64_t(-int64_t(2592000) * 10000000), 8);
 		// The loader lock, as for x64: a free critical section in the PEB page, named at PEB+0xa0.
 		field(process, process_block + 0x800 + 0x04, UINT32_MAX, 4);
@@ -395,7 +396,9 @@ void NativeEnvironment::publish_process_heap(uint64_t heap)
 uint64_t NativeEnvironment::process_heap() const
 {
 	require_current();
-	const auto bytes=process.read_memory(process_block+0x30,8);
+	const bool narrow=process.mode()==NativeMode::x86;
+	auto bytes=process.read_memory(process_block+(narrow ? 0x18 : 0x30),narrow ? 4 : 8);
+	bytes.resize(8);
 	uint64_t heap=0;
 	for (size_t index=0; index<8; ++index) heap|=uint64_t(bytes[index])<<(index*8);
 	return heap;

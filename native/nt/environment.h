@@ -57,7 +57,9 @@ public:
 	void set_last_error(uint32_t error);
 	uint64_t prepare_heaps();
 	void publish_process_heap(uint64_t heap);
+	// The heap the PEB names: the one published above, or the handle every 32-bit program has.
 	uint64_t process_heap() const;
+	static constexpr uint32_t x86_process_heap = 0x00150000;
 	void prepare_parameters(const NativeLaunch &launch,
 		std::array<uint64_t,3> standard_handles={UINT64_MAX,UINT64_MAX,UINT64_MAX});
 	// Per-thread TEB for guest threads beyond the first (x64). The block is not current until set_current names it.
