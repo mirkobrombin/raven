@@ -175,8 +175,8 @@ def main():
     run([triple + "-gcc", "-c", *shell_flags, "-fno-builtin", "-D_USER32_", "-DRAVEN_FORMAT_SHLWAPI", own_user32 / "format.c", "-o", shell_objects[16]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "dragdrop.c", "-o", shell_objects[17]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "restricted.c", "-o", shell_objects[18]])
-    # The common dialogs of comdlg32.dll beside the file dialog.
-    for source in ("commdlg", "color", "font", "find"):
+    # The common dialogs of comdlg32.dll beside the file dialog, and the paths shlwapi fits to a width.
+    for source in ("commdlg", "color", "font", "find", "compact"):
         shell_objects.append(objects / f"shell_{source}.o")
         run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
     shell_defined = decorated(shell_objects)
@@ -188,7 +188,7 @@ def main():
                    "SHGetDesktopFolder", "SHCreateItemFromIDList", "SHCreateShellItem", "CreateFileMoniker", "SHLoadIndirectString", "SHGetPropertyStoreFromParsingName", "ILGetSize", "ILGetNext", "ILFindLastID", "ILClone", "ILCloneFirst", "ILCombine", "ILFree", "ILCreateFromPathW", "SHILCreateFromPath", "SHParseDisplayName", "SHBindToParent", "SHGetDataFromIDListW", "ILIsEqual",
                    "CreateErrorInfo", "SetErrorInfo", "GetErrorInfo", "CoWaitForMultipleHandles", "OleGetClipboard", "OleSetClipboard", "ReleaseStgMedium", "OleRun",
                    "CoRegisterClassObject", "CoRevokeClassObject", "CoResumeClassObjects", "CoSuspendClassObjects", "CoAddRefServerProcess", "CoReleaseServerProcess",
-                   "SHGetFileInfoW", "SHGetFileInfoA", "wnsprintfW", "wnsprintfA", "wvnsprintfW", "wvnsprintfA",
+                   "SHGetFileInfoW", "SHGetFileInfoA", "PathCompactPathW", "PathCompactPathA", "PathSetDlgItemPathW", "PathSetDlgItemPathA", "wnsprintfW", "wnsprintfA", "wvnsprintfW", "wvnsprintfA",
                    "RegisterDragDrop", "RevokeDragDrop", "DoDragDrop", "OleDuplicateData",
                    "RoOriginateError", "RoOriginateErrorW", "RoOriginateLanguageException", "GetRestrictedErrorInfo", "SetRestrictedErrorInfo", "RoClearError",
                    "RoGetErrorReportingFlags", "RoSetErrorReportingFlags")

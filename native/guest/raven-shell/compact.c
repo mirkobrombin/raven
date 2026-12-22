@@ -87,3 +87,34 @@ BOOL WINAPI PathCompactPathA(HDC dc, LPSTR path, UINT width)
 	WideCharToMultiByte(CP_ACP, 0, wide, -1, path, MAX_PATH, NULL, NULL);
 	return found;
 }
+
+/* The path goes to a control of a dialog in the control's font. */
+void WINAPI PathSetDlgItemPathW(HWND dialog, int identifier, LPCWSTR path)
+{
+	WCHAR text[MAX_PATH];
+	RECT client;
+	HWND control = GetDlgItem(dialog, identifier);
+	HFONT font;
+	HGDIOBJ before;
+	HDC dc;
+	if (!control)
+		return;
+	copy_text(text, MAX_PATH, path);
+	GetClientRect(control, &client);
+	dc = GetDC(control);
+	font = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
+	before = font ? SelectObject(dc, font) : NULL;
+	PathCompactPathW(dc, text, client.right);
+	if (before)
+		SelectObject(dc, before);
+	ReleaseDC(control, dc);
+	SetWindowTextW(control, text);
+}
+
+void WINAPI PathSetDlgItemPathA(HWND dialog, int identifier, LPCSTR path)
+{
+	WCHAR wide[MAX_PATH] = L"";
+	if (path)
+		MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH);
+	PathSetDlgItemPathW(dialog, identifier, wide);
+}
