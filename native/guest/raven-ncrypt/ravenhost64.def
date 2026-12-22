@@ -1,0 +1,4 @@
+LIBRARY ravenhost.dll
+EXPORTS
+	RavenReadKeyFile
+	RavenWriteKeyFile
