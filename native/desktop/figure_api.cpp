@@ -45,17 +45,17 @@ std::vector<std::pair<int32_t, int32_t>> rounded(const Figure &figure)
 
 void NativeDesktop::register_figure_api(ApiRegistry &registry)
 {
-	// Runs a drawing handler on its context, translating thrown Windows errors into last-error and a zero return.
-	const auto on_context = [this](ApiCall &call, const std::function<void(DesktopDC &)> &body) {
+	// Runs a drawing handler on its context, translating thrown Windows errors into last-error and the failure value.
+	const auto on_context = [this](ApiCall &call, const std::function<void(DesktopDC &)> &body, uint64_t failure = 0) {
 		try {
 			auto *dc = objects.dc(call[0]);
 			if (!dc)
 				throw uint32_t(6);
 			body(*dc);
 		} catch (const uint32_t &error) {
-			call.fail(error);
+			call.fail(error, failure);
 		} catch (const std::bad_alloc &) {
-			call.fail(8);
+			call.fail(8, failure);
 		}
 	};
 	// Records an open figure or strokes it with the pen; drawing to the current position moves it to the end of the figure.
@@ -259,6 +259,40 @@ void NativeDesktop::register_figure_api(ApiRegistry &registry)
 	registry.add("FloodFill", 4, [=](ApiCall &call) {
 		on_context(call, [&](DesktopDC &dc) {
 			flood(dc, call.i32(1), call.i32(2), call.u32(3) & 0xffffff, false);
+			call.ret(1);
+		});
+	});
+	// GetPath(dc, points, types, count): the points of the finished path and what each does (PT_MOVETO 6, PT_LINETO 2, with
+	// PT_CLOSEFIGURE 1 on the last of a closed figure); how many there are when the count is zero. The curves are already lines.
+	registry.add("GetPath", 4, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!dc.path || dc.path->open)
+				throw uint32_t(1003);
+			std::vector<int32_t> points;
+			std::vector<uint8_t> types;
+			for (const auto &figure : dc.path->figures) {
+				const bool closed = figure.size() > 2 && figure.front() == figure.back();
+				for (size_t i = 0; i < figure.size() - closed; ++i) {
+					points.push_back(int32_t(std::lround(figure[i][0])));
+					points.push_back(int32_t(std::lround(figure[i][1])));
+					types.push_back(i ? 2 : 6);
+				}
+				if (closed)
+					types.back() |= 1;
+			}
+			if (call.i32(3)) {
+				if (call.i32(3) < 0 || size_t(call.i32(3)) < types.size())
+					throw uint32_t(87);
+				call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(points.data()), points.size() * 4));
+				call.write(call[2], types);
+			}
+			call.ret(types.size());
+		}, uint64_t(-1));
+	});
+	registry.add("FlattenPath", 1, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!dc.path || dc.path->open)
+				throw uint32_t(1003);
 			call.ret(1);
 		});
 	});
