@@ -265,3 +265,97 @@ static HRESULT WINAPI handler_set_current(IMFMediaTypeHandler *self, IMFMediaTyp
 		IMFMediaType_Release(before);
 	return S_OK;
 }
+
+static HRESULT WINAPI handler_current(IMFMediaTypeHandler *self, IMFMediaType **out)
+{
+	stream_descriptor *stream = stream_of_handler(self);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&stream->lock);
+	if ((*out = stream->current))
+		IMFMediaType_AddRef(*out);
+	LeaveCriticalSection(&stream->lock);
+	return *out ? S_OK : MF_E_NOT_INITIALIZED;
+}
+
+/* The major type of the current type, or of the first the stream has. */
+static HRESULT WINAPI handler_major(IMFMediaTypeHandler *self, GUID *out)
+{
+	IMFMediaType *type;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(handler_current(self, &type)) && FAILED(handler_get(self, 0, &type)))
+		return MF_E_ATTRIBUTENOTFOUND;
+	status = IMFMediaType_GetGUID(type, &MF_MT_MAJOR_TYPE, out);
+	IMFMediaType_Release(type);
+	return status;
+}
+
+static IMFMediaTypeHandlerVtbl handler_table = {
+	handler_query, handler_reference, handler_release, handler_supported, handler_count, handler_get, handler_set_current, handler_current, handler_major
+};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateStreamDescriptor(DWORD id, DWORD count, IMFMediaType **types, IMFStreamDescriptor **out)
+{
+	stream_descriptor *stream;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!count || !types || count > MAXLONG / sizeof *types)
+		return E_INVALIDARG;
+	if (!(stream = LocalAlloc(LPTR, offsetof(stream_descriptor, types) + count * sizeof *types)))
+		return E_OUTOFMEMORY;
+	stream->face.lpVtbl = &stream_table;
+	stream->handler.lpVtbl = &handler_table;
+	stream->references = 1;
+	stream->id = id;
+	InitializeCriticalSection(&stream->lock);
+	status = MFCreateAttributes(&stream->attributes, 0);
+	for (DWORD index = 0; SUCCEEDED(status) && index < count; ++index) {
+		if (!types[index])
+			status = E_INVALIDARG;
+		else {
+			IMFMediaType_AddRef(stream->types[index] = types[index]);
+			stream->count = index + 1;
+		}
+	}
+	if (FAILED(status)) {
+		stream_release(&stream->face);
+		return status;
+	}
+	*out = &stream->face;
+	return S_OK;
+}
+
+/* Presentations ---------------------------------------------------------------------------------------------- */
+
+typedef struct {
+	IMFStreamDescriptor *stream;
+	BOOL selected;
+} presented_stream;
+
+typedef struct {
+	IMFPresentationDescriptor face;
+	IMFAttributes *attributes;
+	LONG references;
+	DWORD count;
+	presented_stream streams[];
+} presentation_descriptor;
+
+FORWARD_ATTRIBUTES(presentation, IMFPresentationDescriptor, presentation_descriptor)
+
+static HRESULT WINAPI presentation_query(IMFPresentationDescriptor *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!guid_equal(iid, &IID_IUnknown) && !guid_equal(iid, &IID_IMFAttributes) && !guid_equal(iid, &IID_IMFPresentationDescriptor))
+		return E_NOINTERFACE;
+	*out = self;
+	IMFPresentationDescriptor_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI presentation_reference(IMFPresentationDescriptor *self) { return (ULONG)InterlockedIncrement(&((presentation_descriptor *)self)->references); }
