@@ -93,3 +93,91 @@ enum class Op {
 	value,       // CERT_NAME_VALUE, text in the form its type has
 	wide_value,  // the same with all text as UTF-16
 };
+
+struct Schema {
+	Op op;
+	uint8_t tag = 0;
+	std::vector<Schema> parts{};
+	bool optional = false;
+	// The parts in the order the structure has them, where it is another than the encoding's.
+	std::vector<size_t> order{};
+	Schema maybe(uint8_t other = 0) const
+	{
+		Schema copy = *this;
+		copy.optional = true;
+		copy.tag = other ? other : tag;
+		return copy;
+	}
+};
+
+const Schema any{Op::any}, identifier{Op::identifier, tag_identifier}, number{Op::number, tag_integer}, integer{Op::integer, tag_integer}, natural{Op::natural, tag_integer}, octets{Op::octets, tag_octets},
+	bits{Op::bits, tag_bits}, boolean{Op::boolean, tag_boolean}, moment{Op::time}, alternative{Op::alternative};
+
+Schema record(std::vector<Schema> fields) { return {Op::record, tag_sequence, std::move(fields)}; }
+Schema list(Schema item, uint8_t tag = tag_sequence) { return {Op::list, tag, {std::move(item)}}; }
+Schema wrapped(uint8_t tag, Schema inner) { return {Op::wrapped, tag, {std::move(inner)}, true}; }
+
+const std::map<uint32_t, Schema> &schemas()
+{
+	static const std::map<uint32_t, Schema> known = [] {
+		const auto algorithm = record({identifier, Schema{Op::parameters, 0, {}, true}}), key = record({algorithm, bits}), extensions = list(record({identifier, boolean.maybe(), octets}));
+		const auto attribute = record({identifier, list(any, tag_set)}), names = list(alternative);
+		const auto name = [](Op op) { return list(list(record({identifier, Schema{op}}), tag_set)); };
+		return std::map<uint32_t, Schema>{
+			{1, record({any, algorithm, Schema{Op::signature, tag_bits}})},
+			{2, record({wrapped(context(0, true), number), integer, algorithm, any, record({moment, moment}), any, key, bits.maybe(context(1, false)), bits.maybe(context(2, false)),
+				wrapped(context(3, true), extensions)})},
+			{3, record({number.maybe(), algorithm, any, moment, moment.maybe(), list(record({integer, moment, extensions.maybe()})).maybe(), wrapped(context(0, true), extensions)})},
+			{4, record({number, any, key, list(attribute, context(0, true))})},
+			{5, extensions},
+			{6, Schema{Op::value}},
+			{7, name(Op::value)},
+			{8, key},
+			{9, record({octets.maybe(context(0, false)), wrapped(context(1, true), wrapped(context(4, true), any)), integer.maybe(context(2, false))})},
+			{12, names},
+			{13, record({bits, Schema{Op::flagged, tag_integer, {}, true}, list(any).maybe(context(0, true))})},
+			{14, bits},
+			{15, record({boolean.maybe(), Schema{Op::flagged, tag_integer, {}, true}})},
+			{16, list(record({identifier, list(record({identifier, any.maybe()})).maybe()}))},
+			{17, moment},
+			{20, name(Op::wide_value)},
+			{22, attribute},
+			{24, Schema{Op::wide_value}},
+			{25, octets},
+			{26, bits},
+			{27, number},
+			{28, integer},
+			{29, Schema{Op::number, tag_enumerated}},
+			{30, moment},
+			{31, record({octets.maybe(context(0, false)), names.maybe(context(1, true)), integer.maybe(context(2, false))})},
+			{32, list(record({identifier, alternative}))},
+			{33, record({identifier, wrapped(context(0, true), any)})},
+			{34, list(any)},
+			{35, list(record({Schema{Op::point_name, context(0, true), {names}, true}, bits.maybe(context(1, false)), names.maybe(context(2, true))}))},
+			{36, list(identifier)},
+			{38, natural},
+			{39, record({natural, natural, natural})},
+			{44, record({number, algorithm, octets, Schema{Op::pointer, context(0, true), {list(attribute, context(0, true))}, true}})},
+			{45, record({algorithm, octets})},
+			{47, record({natural, natural})},
+			{48, list(attribute, tag_set)},
+			{51, Schema{Op::trimmed, tag_bits}},
+			{56, list(record({identifier, identifier}))},
+			{64, record({identifier, number, Schema{Op::flagged, tag_integer, {}, true}})},
+			{73, identifier},
+			{74, algorithm},
+			{rsa_private_numbers, record({number, natural, natural, natural, natural, natural, natural, natural, natural})},
+			// The signer of a message, whose structure has the signature before the attributes.
+			{500, Schema{Op::record, tag_sequence, {number, record({any, integer}), algorithm, list(attribute, context(0, true)).maybe(), algorithm, octets,
+				list(attribute, context(1, true)).maybe()}, false, {0, 1, 2, 4, 5, 3, 6}}},
+			{82, record({number, octets, wrapped(context(0, true), identifier), wrapped(context(1, true), bits)})},
+		};
+	}();
+	return known;
+}
+
+struct Shape {
+	size_t size, alignment;
+	// Where the parts of a record are.
+	std::vector<size_t> places{};
+};
