@@ -308,3 +308,49 @@ static void control(synth *synth, BYTE number, BYTE controller, BYTE value)
 		break;
 	}
 }
+
+void synth_message(synth *synth, DWORD message)
+{
+	const BYTE number = message & 0x0f, first = message >> 8 & 0x7f, second = message >> 16 & 0x7f;
+	switch (message & 0xf0) {
+	case 0x80:
+		note_off(synth, number, first);
+		break;
+	case 0x90:
+		if (second)
+			note_on(synth, number, first, second);
+		else
+			note_off(synth, number, first);
+		break;
+	case 0xb0:
+		control(synth, number, first, second);
+		break;
+	case 0xc0:
+		synth->channels[number].program = first;
+		break;
+	case 0xe0:
+		synth->channels[number].bend = ((second << 7 | first) - 8192) * synth->channels[number].range / 8192;
+		break;
+	case 0xf0:
+		if ((message & 0xff) == 0xff) {
+			synth_silence(synth, TRUE);
+			reset_channels(synth);
+		}
+		break;
+	}
+}
+
+void synth_exclusive(synth *synth, const BYTE *data, DWORD size)
+{
+	static const BYTE general[] = {0xf0, 0x7e}, gs[] = {0xf0, 0x41}, xg[] = {0xf0, 0x43}, volume[] = {0xf0, 0x7f};
+	const BOOL reset = (size >= 6 && !memcmp(data, general, 2) && data[3] == 0x09 && (data[4] == 1 || data[4] == 3)) ||
+		(size >= 11 && !memcmp(data, gs, 2) && data[3] == 0x42 && data[4] == 0x12 && data[5] == 0x40 && !data[6] && data[7] == 0x7f) ||
+		(size >= 9 && !memcmp(data, xg, 2) && data[3] == 0x4c && !data[4] && !data[5] && data[6] == 0x7e);
+	if (reset) {
+		synth_silence(synth, TRUE);
+		reset_channels(synth);
+		synth->master = 1.0f;
+	} else if (size >= 8 && !memcmp(data, volume, 2) && data[3] == 0x04 && data[4] == 0x01) {
+		synth->master = (float)((data[6] & 0x7f) << 7 | (data[5] & 0x7f)) / 16383.0f;
+	}
+}
