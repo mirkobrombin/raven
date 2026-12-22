@@ -175,3 +175,96 @@ SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
 	key->ready = status == ERROR_SUCCESS;
 	return status;
 }
+
+SECURITY_STATUS WINAPI NCryptOpenKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE *out, LPCWSTR name, DWORD spec, DWORD flags)
+{
+	WCHAR path[MAX_PATH];
+	struct key *key;
+	SECURITY_STATUS status;
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!out || !name || !*name)
+		return NTE_INVALID_PARAMETER;
+	if (!key_file(name, flags & NCRYPT_MACHINE_KEY_FLAG, path, NULL) || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		return NTE_BAD_KEYSET;
+	status = open_saved_key(provider, path, &key);
+	if (status == ERROR_SUCCESS)
+		*out = (NCRYPT_KEY_HANDLE)key;
+	return status;
+}
+
+/* The handle goes with the key. */
+SECURITY_STATUS WINAPI NCryptDeleteKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
+{
+	struct key *key = key_of(handle);
+	WCHAR path[MAX_PATH];
+	if (!key)
+		return NTE_INVALID_HANDLE;
+	if (key->saved && key_file(key->name, key->machine, path, NULL) && !DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND)
+		return NTE_PERM;
+	free_key(key);
+	return ERROR_SUCCESS;
+}
+
+BOOL WINAPI NCryptIsKeyHandle(NCRYPT_KEY_HANDLE handle)
+{
+	return key_of(handle) != NULL;
+}
+
+/* Finds the names again on every call, so a key that comes or goes in between does no harm; the state is how many there were. */
+SECURITY_STATUS WINAPI NCryptEnumKeys(NCRYPT_PROV_HANDLE provider, LPCWSTR scope, NCryptKeyName **out, PVOID *state, DWORD flags)
+{
+	WCHAR folder[MAX_PATH], path[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	HANDLE search;
+	DWORD *seen, index = 0;
+	SECURITY_STATUS status = NTE_NO_MORE_ITEMS;
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!out || !state)
+		return NTE_INVALID_PARAMETER;
+	if (!*state && !(*state = take(sizeof *seen)))
+		return NTE_NO_MEMORY;
+	seen = *state;
+	if (!key_folder(flags & NCRYPT_MACHINE_KEY_FLAG, folder))
+		return NTE_NO_MORE_ITEMS;
+	lstrcpyW(path, folder);
+	lstrcatW(path, L"\\*");
+	search = FindFirstFileW(path, &found);
+	if (search == INVALID_HANDLE_VALUE)
+		return NTE_NO_MORE_ITEMS;
+	do {
+		struct key *key;
+		NCryptKeyName *name;
+		if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || index++ < *seen || lstrlenW(found.cFileName) != 40)
+			continue;
+		*seen = index;
+		lstrcpyW(path, folder);
+		lstrcatW(path, L"\\");
+		lstrcatW(path, found.cFileName);
+		if (open_saved_key(provider, path, &key) != ERROR_SUCCESS)
+			continue;
+		name = take(sizeof *name + (lstrlenW(key->name) + 1) * sizeof(WCHAR));
+		if (name) {
+			name->pszName = (WCHAR *)(name + 1);
+			lstrcpyW(name->pszName, key->name);
+			name->pszAlgid = (WCHAR *)key->algorithm->name;
+			name->dwLegacyKeySpec = key->spec;
+			name->dwFlags = key->machine ? NCRYPT_MACHINE_KEY_FLAG : 0;
+			*out = name;
+		}
+		free_key(key);
+		status = name ? ERROR_SUCCESS : NTE_NO_MEMORY;
+		break;
+	} while (FindNextFileW(search, &found));
+	FindClose(search);
+	return status;
+}
+
+static const NCryptBuffer *parameter(const NCryptBufferDesc *list, DWORD type)
+{
+	for (DWORD index = 0; list && index < list->cBuffers; ++index)
+		if (list->pBuffers[index].BufferType == type)
+			return &list->pBuffers[index];
+	return NULL;
+}
