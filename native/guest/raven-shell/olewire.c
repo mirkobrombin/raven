@@ -193,3 +193,95 @@ BYTE *__RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *flags, BYTE *buffer, CLIPFORMAT
 void __RPC_USER CLIPFORMAT_UserFree(ULONG *flags, CLIPFORMAT *format)
 {
 }
+
+/* --- Interfaces: the size of what the marshaller wrote, and that. --- */
+
+ULONG __RPC_USER WdtpInterfacePointer_UserSize(ULONG *flags, ULONG context, ULONG start, IUnknown *object, REFIID iid)
+{
+	ULONG size = 0;
+	if (object)
+		CoGetMarshalSizeMax(&size, iid, object, LOWORD(context), NULL, MSHLFLAGS_NORMAL);
+	return aligned(start, 4) + 4 + size;
+}
+
+BYTE *__RPC_USER WdtpInterfacePointer_UserMarshal(ULONG *flags, ULONG context, BYTE *buffer, IUnknown *object, REFIID iid)
+{
+	const LARGE_INTEGER start = {{0}};
+	ULARGE_INTEGER end;
+	ULONG size = 0;
+	IStream *stream;
+	BYTE *at = aligned_in(buffer, 4);
+	if (object && SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stream))) {
+		const HRESULT result = CoMarshalInterface(stream, iid, object, LOWORD(context), NULL, MSHLFLAGS_NORMAL);
+		if (SUCCEEDED(result)) {
+			IStream_Seek(stream, start, STREAM_SEEK_CUR, &end);
+			IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+			size = end.LowPart;
+			raven_read(stream, at + 4, size);
+		}
+		IStream_Release(stream);
+		if (FAILED(result))
+			RaiseException(result, 0, 0, NULL);
+	}
+	return put_number(at, size) + size;
+}
+
+BYTE *__RPC_USER WdtpInterfacePointer_UserUnmarshal(ULONG *flags, BYTE *buffer, IUnknown **object, REFIID iid)
+{
+	const LARGE_INTEGER start = {{0}};
+	IStream *stream;
+	ULONG size;
+	BYTE *at = get_number(aligned_in(buffer, 4), &size);
+	*object = NULL;
+	if (size && SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stream))) {
+		HRESULT result = raven_write(stream, at, size);
+		IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+		if (SUCCEEDED(result))
+			result = CoUnmarshalInterface(stream, iid, (void **)object);
+		IStream_Release(stream);
+		if (FAILED(result))
+			RaiseException(result, 0, 0, NULL);
+	}
+	return at + size;
+}
+
+void __RPC_USER WdtpInterfacePointer_UserFree(IUnknown *object)
+{
+	if (object)
+		IUnknown_Release(object);
+}
+
+/* --- Media: the kind, what it holds, and the object that releases it. --- */
+
+/* The format whose copy the handle of a medium is. */
+static CLIPFORMAT format_of(DWORD medium)
+{
+	switch (medium) {
+	case TYMED_GDI:
+		return CF_BITMAP;
+	case TYMED_MFPICT:
+		return CF_METAFILEPICT;
+	case TYMED_ENHMF:
+		return CF_ENHMETAFILE;
+	default:
+		return CF_DIB;
+	}
+}
+
+static const IID *interface_of(DWORD medium)
+{
+	return medium == TYMED_ISTREAM ? &IID_IStream : medium == TYMED_ISTORAGE ? &IID_IStorage : NULL;
+}
+
+ULONG __RPC_USER STGMEDIUM_UserSize(ULONG *flags, ULONG start, STGMEDIUM *medium)
+{
+	ULONG at = aligned(start, 4) + 4;
+	const IID *iid = interface_of(medium->tymed);
+	if (iid)
+		at = WdtpInterfacePointer_UserSize(flags, *flags, at, (IUnknown *)medium->pstm, iid);
+	else if (medium->tymed == TYMED_FILE)
+		at += 4 + (medium->lpszFileName ? (ULONG)(lstrlenW(medium->lpszFileName) + 1) * sizeof(WCHAR) : 0);
+	else if (medium->tymed != TYMED_NULL)
+		at = data_size(flags, at, format_of(medium->tymed), medium->hGlobal);
+	return WdtpInterfacePointer_UserSize(flags, *flags, at, medium->pUnkForRelease, &IID_IUnknown);
+}
