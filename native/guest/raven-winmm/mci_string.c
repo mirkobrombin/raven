@@ -563,3 +563,89 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 		mci_command(id, MCI_CLOSE, 0, NULL);
 	return result;
 }
+
+EXPORT MCIERROR WINAPI mciSendStringW(LPCWSTR command, LPWSTR out, UINT size, HWND window)
+{
+	answer answer = {out, size, 0};
+	words words;
+	if (!command)
+		return MCIERR_MISSING_COMMAND_STRING;
+	if (out && size)
+		*out = 0;
+	MCIERROR result = cut(command, &words);
+	if (!result)
+		result = run_words(&words, window, &answer);
+	if (words.text)
+		FREE(words.text);
+	return result ? result : answer.result;
+}
+
+EXPORT MCIERROR WINAPI mciSendStringA(LPCSTR command, LPSTR out, UINT size, HWND window)
+{
+	if (!command)
+		return MCIERR_MISSING_COMMAND_STRING;
+	const int length = MultiByteToWideChar(CP_ACP, 0, command, -1, NULL, 0);
+	WCHAR *wide = length > 0 ? ALLOC((SIZE_T)length * sizeof *wide) : NULL, *text = out && size ? ALLOC((SIZE_T)size * sizeof *text) : NULL;
+	MCIERROR result = MCIERR_OUT_OF_MEMORY;
+	if (wide && (text || !out || !size)) {
+		MultiByteToWideChar(CP_ACP, 0, command, -1, wide, length);
+		result = mciSendStringW(wide, text, text ? size : 0, window);
+		if (text && !WideCharToMultiByte(CP_ACP, 0, text, -1, out, (int)size, NULL, NULL))
+			out[size - 1] = 0;
+	}
+	if (wide)
+		FREE(wide);
+	if (text)
+		FREE(text);
+	return result;
+}
+
+/* The texts from MCIERR_BASE on; a gap is a number no error has. */
+static const WCHAR *const errors[] = {
+	NULL, L"The device ID is not one of an open device.", NULL, L"The command has a word the device does not know.", NULL,
+	L"The command is not known.", L"The device has a hardware problem.", L"The device is not open or not known.", L"There is not enough memory.",
+	L"The device name is already used as an alias by this program.", L"The driver of the device cannot be loaded.",
+	L"No command was given.", L"The answer does not fit in the buffer given for it.", L"The command needs a text after one of its words.",
+	L"A number in the command is not valid.", L"The command could not be read.", L"The device driver has an internal problem.",
+	L"The command needs a parameter that is missing.", L"The device does not know this command.", L"The file cannot be found.",
+	L"The device is not ready.", L"The Media Control Interface has an internal problem.", L"The device driver has a problem.",
+	L"The command cannot be used with 'all'.", L"More than one device reported an error.", L"The file's extension has no device type.",
+	L"A parameter is out of the range of the command.", NULL, L"The parameters cannot be used together.", NULL, L"The file cannot be saved.",
+	L"The command needs a device type.", L"The device is being closed.", L"The alias is already used by this program.",
+	L"A constant in the command is not valid.", L"The device is in use; open it as shareable each time.",
+	L"The command needs the name of a device, a file or an alias.", L"The device does not count time in this format.",
+	L"A quotation mark is not closed.", L"A word is given twice.", L"The file cannot be played by this device.",
+	L"The command came with no parameter block.", L"A file without a name cannot be saved.", L"A new file needs an alias.",
+	L"'notify' cannot be used with a device opened by the command itself.", L"No file name can be used with this device.",
+	L"The device cannot do this now.", L"The command cannot be used with a device it would open itself.", L"The file name is not valid.",
+	L"The command has something after its end.", L"The device is not installed on this system.", L"The CD drive cannot be read.",
+	L"The CD drive cannot be set.", L"The drive cannot be changed.", L"The device name is too long.", L"The device number is too long.",
+	L"The command needs a number after one of its words.", NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	L"Every wave output that can play this file is in use.", L"The wave output chosen is in use.", L"Every wave input that can record this is in use.",
+	L"The wave input chosen is in use.", L"Any wave output may be used.", L"Any wave input may be used.",
+	L"No wave output can play this file.", L"The wave output chosen cannot play this file.", L"No wave input can record in this format.",
+	L"The wave input chosen cannot record in this format.", NULL, NULL, NULL, NULL, NULL, NULL,
+	L"The time formats of the song pointer and SMPTE cannot be used for one another.", L"The MIDI port is in use.", L"The MIDI port does not exist.",
+	L"The MIDI mapper has no device.", L"The MIDI port has a problem.", L"No timer is left.", L"No MIDI port was chosen.",
+	L"There is no MIDI device on this system.", NULL, NULL, L"There is no window to show the file in.", L"The window cannot be made.",
+	L"The file cannot be read.", L"The file cannot be written.", L"The media has no identity."};
+
+EXPORT BOOL WINAPI mciGetErrorStringW(MCIERROR error, LPWSTR text, UINT size)
+{
+	const DWORD index = LOWORD(error) - MCIERR_BASE;
+	if (!text || !size)
+		return FALSE;
+	const BOOL known = !error || (LOWORD(error) >= MCIERR_BASE && index < sizeof errors / sizeof *errors && errors[index]);
+	lstrcpynW(text, !error ? L"The command was carried out." : known ? errors[index] : L"", (int)size);
+	return known;
+}
+
+EXPORT BOOL WINAPI mciGetErrorStringA(MCIERROR error, LPSTR text, UINT size)
+{
+	WCHAR wide[128];
+	if (!text || !size)
+		return FALSE;
+	const BOOL known = mciGetErrorStringW(error, wide, 128);
+	ascii_from_wide(text, size, wide);
+	return known;
+}
