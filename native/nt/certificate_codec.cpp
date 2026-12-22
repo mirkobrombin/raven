@@ -274,3 +274,77 @@ std::optional<uint64_t> time_ticks(const Cursor::Element &found)
 	const int64_t total = (int64_t(sys_days{date}.time_since_epoch().count()) + epoch_days) * 86400 + hour * 3600 + (minute - offset) * 60 + seconds;
 	return total < 0 ? std::nullopt : std::optional(uint64_t(total) * second);
 }
+
+Bytes big_endian_text(const std::u16string &text)
+{
+	Bytes out;
+	for (const auto character : text) {
+		out.push_back(uint8_t(character >> 8));
+		out.push_back(uint8_t(character));
+	}
+	return out;
+}
+
+class Encoder {
+public:
+	Encoder(size_t width, bool keep_signature, const ReadMemory &read) : width(width), keep_signature(keep_signature), read(read) {}
+
+	// Nothing for a structure that cannot be encoded, no bytes for an optional part that is not there.
+	std::optional<Bytes> encode(const Schema &schema, uint64_t at)
+	{
+		switch (schema.op) {
+		case Op::any: return blob(at);
+		case Op::parameters: {
+			// The identifier stands before them. The signatures over elliptic curves leave them out, all others write a null.
+			const auto value = blob(at);
+			return !value.empty() || narrow(load(at - width, width)).starts_with("1.2.840.10045.4.") ? value : Bytes{tag_null, 0};
+		}
+		case Op::identifier: return named(schema.tag, load(at, width), schema.optional);
+		case Op::number: return schema.optional && !load(at, 4) ? Bytes() : element(schema.tag, minimal(int32_t(load(at, 4))));
+		case Op::flagged: return load(at, 4) ? element(schema.tag, minimal(int32_t(load(at + 4, 4)))) : Bytes();
+		case Op::boolean: return schema.optional && !load(at, 4) ? Bytes() : element(schema.tag, {uint8_t(load(at, 4) ? 0xff : 0)});
+		case Op::integer:
+		case Op::natural: {
+			auto value = blob(at);
+			if (value.empty() && schema.optional)
+				return value;
+			std::reverse(value.begin(), value.end());
+			return element(schema.tag, whole_number(std::move(value), schema.op == Op::natural));
+		}
+		case Op::octets: {
+			const auto value = blob(at);
+			return value.empty() && schema.optional ? value : element(schema.tag, value);
+		}
+		case Op::bits:
+		case Op::trimmed:
+		case Op::signature: return bit_string(schema, at);
+		case Op::time: {
+			const uint64_t ticks = load(at, 8);
+			bool generalized = false;
+			if (!ticks && schema.optional)
+				return Bytes();
+			const auto text = time_text(ticks, generalized);
+			return element(generalized ? tag_time : tag_utc, Bytes(text.begin(), text.end()));
+		}
+		case Op::wrapped: {
+			// What is not there is left out with its wrapping.
+			const auto inner = encode(schema.parts[0].maybe(), at);
+			return inner && !inner->empty() ? std::optional(element(schema.tag, *inner)) : inner;
+		}
+		case Op::pointer: return load(at, width) ? encode(schema.parts[0], load(at, width)) : Bytes();
+		case Op::record: return fields(schema, at);
+		case Op::list: return items(schema, at);
+		case Op::alternative: return alternative_name(at);
+		case Op::point_name: {
+			if (load(at, 4) != 1)
+				return load(at, 4) ? std::nullopt : std::optional(Bytes());
+			auto name = schema.parts[0];
+			name.tag = context(0, true);
+			const auto inner = encode(name, at + width);
+			return inner ? std::optional(element(schema.tag, *inner)) : std::nullopt;
+		}
+		case Op::value:
+		case Op::wide_value: return text_value(at, schema.op == Op::wide_value);
+		}
+		return std::nullopt;
+	}
