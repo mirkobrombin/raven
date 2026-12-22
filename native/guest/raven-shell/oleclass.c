@@ -353,3 +353,94 @@ HRESULT WINAPI OleSetAutoConvert(REFCLSID original, REFCLSID replacement)
 		return REGDB_E_CLASSNOTREG;
 	return write_class(original, L"\\AutoConvertTo", IsEqualGUID(replacement, &GUID_NULL) || IsEqualGUID(original, replacement) ? NULL : replacement);
 }
+
+/* The object in a storage becomes one of the class its own is converted to, which reads the data as it finds it. */
+HRESULT WINAPI OleDoAutoConvert(IStorage *storage, LPCLSID replacement)
+{
+	CLSID original;
+	CLIPFORMAT format = 0;
+	LPOLESTR type = NULL;
+	if (!storage || !replacement)
+		return E_INVALIDARG;
+	*replacement = GUID_NULL;
+	HRESULT result = ReadClassStg(storage, &original);
+	if (FAILED(result))
+		return result;
+	*replacement = original;
+	result = OleGetAutoConvert(&original, replacement);
+	if (FAILED(result)) {
+		*replacement = original;
+		return result;
+	}
+	result = WriteClassStg(storage, replacement);
+	if (FAILED(result))
+		return result;
+	ReadFmtUserTypeStg(storage, &format, NULL);
+	OleRegGetUserType(replacement, USERCLASSTYPE_FULL, &type);
+	result = WriteFmtUserTypeStg(storage, format, type ? type : (LPOLESTR)L"");
+	CoTaskMemFree(type);
+	return SUCCEEDED(result) ? SetConvertStg(storage, TRUE) : result;
+}
+
+/* --- The class of a file. --- */
+
+/* The bytes a text of hexadecimal digits stands for; how many there are, or -1. */
+static int bytes_of(const WCHAR *text, BYTE *bytes, int capacity)
+{
+	int count = 0;
+	for (; *text == ' '; ++text)
+		;
+	for (; *text && *text != ' '; ++text, ++count) {
+		const WCHAR digit = *text | 0x20;
+		const int value = *text >= '0' && *text <= '9' ? *text - '0' : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10 : -1;
+		if (value < 0 || count / 2 >= capacity)
+			return -1;
+		bytes[count / 2] = (BYTE)(count & 1 ? bytes[count / 2] | value : value << 4);
+	}
+	return count & 1 ? -1 : count / 2;
+}
+
+/* "offset, size, mask, value": whether the bytes of the file at the offset, from its end when that is negative, are the value where the
+ * mask has ones. */
+static BOOL pattern_matches(HANDLE file, WCHAR *pattern)
+{
+	BYTE mask[64], value[64], found[64];
+	const WCHAR *at = next_part(&pattern);
+	const LONG offset = number_at(&at);
+	at = next_part(&pattern);
+	const LONG size = number_at(&at);
+	const int masked = bytes_of(next_part(&pattern), mask, 64), valued = bytes_of(next_part(&pattern), value, 64);
+	DWORD done = 0;
+	LONG index;
+	if (size <= 0 || size > 64 || valued != size || (masked && masked != size))
+		return FALSE;
+	if (SetFilePointer(file, offset, NULL, offset < 0 ? FILE_END : FILE_BEGIN) == INVALID_SET_FILE_POINTER || !ReadFile(file, found, (DWORD)size, &done, NULL) || done != (DWORD)size)
+		return FALSE;
+	for (index = 0; index < size; ++index)
+		if ((found[index] & (masked ? mask[index] : 0xff)) != value[index])
+			return FALSE;
+	return TRUE;
+}
+
+/* The class whose patterns under HKEY_CLASSES_ROOT\FileType one of the file's matches. */
+static BOOL class_of_contents(HANDLE file, CLSID *clsid)
+{
+	WCHAR name[40], pattern[16], text[MAX_PATH];
+	HKEY types, type;
+	DWORD index, at, room = 40;
+	BOOL found = FALSE;
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"FileType", 0, KEY_READ, &types))
+		return FALSE;
+	for (index = 0; !found && !RegEnumKeyExW(types, index, name, &room, NULL, NULL, NULL, NULL); ++index, room = 40) {
+		if (RegOpenKeyExW(types, name, 0, KEY_READ, &type))
+			continue;
+		room = 16;
+		for (at = 0; !found && !RegEnumKeyExW(type, at, pattern, &room, NULL, NULL, NULL, NULL); ++at, room = 16) {
+			LONG size = sizeof text;
+			found = !RegQueryValueW(type, pattern, text, &size) && pattern_matches(file, text) && SUCCEEDED(CLSIDFromString(name, clsid));
+		}
+		RegCloseKey(type);
+	}
+	RegCloseKey(types);
+	return found;
+}
