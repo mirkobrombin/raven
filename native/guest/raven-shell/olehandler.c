@@ -910,3 +910,71 @@ static HRESULT WINAPI link_Update(IOleLink *iface, IBindCtx *context)
 	const HRESULT result = run(self, context);
 	return FAILED(result) ? result : object_Update(&self->object);
 }
+
+static IUnknownVtbl inner_table = {inner_QueryInterface, inner_AddRef, inner_Release};
+static IOleObjectVtbl object_table = {object_QueryInterface, object_AddRef, object_Release, object_SetClientSite, object_GetClientSite, object_SetHostNames,
+	object_Close, object_SetMoniker, object_GetMoniker, object_InitFromData, object_GetClipboardData, object_DoVerb, object_EnumVerbs, object_Update,
+	object_IsUpToDate, object_GetUserClassID, object_GetUserType, object_SetExtent, object_GetExtent, object_Advise, object_Unadvise, object_EnumAdvise,
+	object_GetMiscStatus, object_SetColorScheme};
+static IRunnableObjectVtbl runnable_table = {runnable_QueryInterface, runnable_AddRef, runnable_Release, runnable_GetRunningClass, runnable_Run,
+	runnable_IsRunning, runnable_LockRunning, runnable_SetContainedObject};
+static IDataObjectVtbl data_table = {data_QueryInterface, data_AddRef, data_Release, data_GetData, data_GetDataHere, data_QueryGetData, data_GetCanonicalFormatEtc,
+	data_SetData, data_EnumFormatEtc, data_DAdvise, data_DUnadvise, data_EnumDAdvise};
+static IPersistStorageVtbl persist_table = {persist_QueryInterface, persist_AddRef, persist_Release, persist_GetClassID, persist_IsDirty, persist_InitNew, persist_Load,
+	persist_Save, persist_SaveCompleted, persist_HandsOffStorage};
+static IOleLinkVtbl link_table = {link_QueryInterface, link_AddRef, link_Release, link_SetUpdateOptions, link_GetUpdateOptions, link_SetSourceMoniker,
+	link_GetSourceMoniker, link_SetSourceDisplayName, link_GetSourceDisplayName, link_BindToSource, link_BindIfRunning, link_GetBoundSource, link_UnbindSource,
+	link_Update};
+static IAdviseSinkVtbl sink_table = {sink_QueryInterface, sink_AddRef, sink_Release, sink_OnDataChange, sink_OnViewChange, sink_OnRename, sink_OnSave, sink_OnClose};
+
+/* An interface of the cache, whose reference the handler does not keep: it is one of its own, as the cache belongs to it. */
+static HRESULT borrow(handler *self, REFIID iid, void **out)
+{
+	const HRESULT result = IUnknown_QueryInterface(self->cache, iid, out);
+	if (SUCCEEDED(result))
+		IUnknown_Release(self->outer);
+	return result;
+}
+
+HRESULT WINAPI OleCreateEmbeddingHelper(REFCLSID clsid, LPUNKNOWN outer, DWORD flags, LPCLASSFACTORY factory, REFIID iid, LPVOID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!clsid || (outer && !IsEqualIID(iid, &IID_IUnknown)) || (flags & EMBDHLP_INPROC_SERVER && !factory))
+		return E_INVALIDARG;
+	handler *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->inner.lpVtbl = &inner_table;
+	self->object.lpVtbl = &object_table;
+	self->runnable.lpVtbl = &runnable_table;
+	self->data.lpVtbl = &data_table;
+	self->persist.lpVtbl = &persist_table;
+	self->link.lpVtbl = &link_table;
+	self->sink.lpVtbl = &sink_table;
+	self->refs = 1;
+	self->outer = outer ? outer : &self->inner;
+	self->clsid = *clsid;
+	self->picture = raven_static_class(clsid);
+	self->linked = IsEqualCLSID(clsid, &raven_link_class);
+	self->update = OLEUPDATE_ALWAYS;
+	if (flags & EMBDHLP_INPROC_SERVER)
+		hold(&self->factory, factory);
+	HRESULT result = CreateDataCache(self->outer, clsid, &IID_IUnknown, (void **)&self->cache);
+	if (SUCCEEDED(result))
+		result = borrow(self, &IID_IDataObject, (void **)&self->cached);
+	if (SUCCEEDED(result))
+		result = borrow(self, &IID_IPersistStorage, (void **)&self->cache_persist);
+	if (SUCCEEDED(result))
+		result = borrow(self, &IID_IOleCacheControl, (void **)&self->control);
+	if (SUCCEEDED(result))
+		result = IUnknown_QueryInterface(&self->inner, iid, out);
+	IUnknown_Release(&self->inner);
+	return result;
+}
+
+HRESULT WINAPI OleCreateDefaultHandler(REFCLSID clsid, LPUNKNOWN outer, REFIID iid, LPVOID *out)
+{
+	return OleCreateEmbeddingHelper(clsid, outer, EMBDHLP_INPROC_HANDLER | EMBDHLP_CREATENOW, NULL, iid, out);
+}
