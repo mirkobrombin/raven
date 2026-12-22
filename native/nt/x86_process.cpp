@@ -10,6 +10,7 @@
 #include "profile_api.h"
 #include "registry.h"
 #include "desktop/api.h"
+#include "desktop/printer.h"
 #include "desktop/windows.h"
 #include "api.h"
 #include "ansi_api.h"
@@ -982,6 +983,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_context_api(shared_api);
 	desktop.register_placed_images(shared_api);
 	desktop.register_metafile_api(shared_api);
+	desktop.register_printer_api(shared_api);
+	register_spooler_api(shared_api);
 	desktop.register_metafile_records(shared_api);
 	NativeX86Compat compat(process, environment, windows);
 	compat.set_traps(&traps);

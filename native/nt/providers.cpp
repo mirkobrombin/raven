@@ -32,6 +32,7 @@
 #include "registry.h"
 #include "system_exports.h"
 #include "desktop/api.h"
+#include "desktop/printer.h"
 #include "desktop/windows.h"
 #include "cpu/served_queue.h"
 #include "cpu/preludes.h"
@@ -4161,6 +4162,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	desktop.register_context_api(desktop_api);
 	desktop.register_placed_images(desktop_api);
 	desktop.register_metafile_api(desktop_api);
+	desktop.register_printer_api(desktop_api);
+	register_spooler_api(desktop_api);
 	desktop.register_metafile_records(desktop_api);
 	apply_registry_settings(hive);
 	__atomic_store_n(&served_block[theme_state / 8], classic_theme() ? 1 : 2, __ATOMIC_RELEASE);
