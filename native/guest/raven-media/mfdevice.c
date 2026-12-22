@@ -166,3 +166,84 @@ static HRESULT WINAPI manager_open(IMFDXGIDeviceManager *self, HANDLE *out)
 	LeaveCriticalSection(&manager->lock);
 	return status;
 }
+
+/* A new device makes the handles opened for the one before stale: their holders open them again. */
+static HRESULT WINAPI manager_reset(IMFDXGIDeviceManager *self, IUnknown *device, UINT token)
+{
+	device_manager *manager = (device_manager *)self;
+	IUnknown *before;
+	if (!device || token != manager->token)
+		return E_INVALIDARG;
+	IUnknown_AddRef(device);
+	EnterCriticalSection(&manager->lock);
+	before = manager->device;
+	manager->device = device;
+	for (size_t index = 0; index < manager->count; ++index)
+		if (manager->handles[index] != HANDLE_FREE)
+			manager->handles[index] = HANDLE_STALE;
+	manager->depth = 0;
+	manager->owner = 0;
+	WakeAllConditionVariable(&manager->unlocked);
+	LeaveCriticalSection(&manager->lock);
+	if (before)
+		IUnknown_Release(before);
+	return S_OK;
+}
+
+static HRESULT WINAPI manager_test(IMFDXGIDeviceManager *self, HANDLE handle)
+{
+	device_manager *manager = (device_manager *)self;
+	HRESULT status;
+	EnterCriticalSection(&manager->lock);
+	status = check_handle(manager, handle);
+	LeaveCriticalSection(&manager->lock);
+	return status;
+}
+
+static HRESULT WINAPI manager_unlock(IMFDXGIDeviceManager *self, HANDLE handle, WINBOOL save)
+{
+	device_manager *manager = (device_manager *)self;
+	handle_state *place;
+	HRESULT status = S_OK;
+	(void)save;
+	EnterCriticalSection(&manager->lock);
+	place = place_of(manager, handle);
+	if (!place)
+		status = E_HANDLE;
+	else if (*place == HANDLE_LOCKED) {
+		*place = HANDLE_OPEN;
+		let_go(manager);
+	} else if (*place == HANDLE_OPEN)
+		status = E_INVALIDARG;
+	LeaveCriticalSection(&manager->lock);
+	return status;
+}
+
+static IMFDXGIDeviceManagerVtbl manager_table = {
+	manager_query, manager_reference, manager_release, manager_close, manager_service, manager_lock, manager_open, manager_reset, manager_test, manager_unlock
+};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateDXGIDeviceManager(UINT *token, IMFDXGIDeviceManager **out)
+{
+	static LONG last_token;
+	device_manager *manager;
+	if (!token || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(manager = LocalAlloc(LPTR, sizeof *manager)))
+		return E_OUTOFMEMORY;
+	manager->face.lpVtbl = &manager_table;
+	manager->references = 1;
+	manager->token = (GetTickCount() << 8) + (UINT)InterlockedIncrement(&last_token);
+	InitializeCriticalSection(&manager->lock);
+	InitializeConditionVariable(&manager->unlocked);
+	*token = manager->token;
+	*out = &manager->face;
+	return S_OK;
+}
+
+/* The manager the whole process shares, there while someone holds it. */
+static SRWLOCK shared_lock = SRWLOCK_INIT;
+static IMFDXGIDeviceManager *shared;
+static UINT shared_token;
+static unsigned shared_holders;
