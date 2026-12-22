@@ -655,4 +655,40 @@ DesktopRegion polygon_region(const std::vector<Figure> &polygons, bool even_odd)
 	return region;
 }
 
+Figure flatten_curves(const Figure &points)
+{
+	Figure lines{points.front()};
+	for (size_t i = 0; i + 3 < points.size(); i += 3)
+		for (int step = 1; step <= 16; ++step) {
+			const double t = step / 16.0, u = 1 - t;
+			const double weights[4] = {u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t};
+			std::array<double, 2> point{};
+			for (size_t control = 0; control < 4; ++control)
+				for (size_t axis = 0; axis < 2; ++axis)
+					point[axis] += weights[control] * points[i + control][axis];
+			lines.push_back(point);
+		}
+	return lines;
+}
+
+bool record_figure(DesktopDC &dc, Figure figure, bool closed)
+{
+	if (!dc.path || !dc.path->open)
+		return false;
+	auto &figures = dc.path->figures;
+	if (closed)
+		figure.push_back(figure.front());
+	if (!closed && !figures.empty() && !figures.back().empty() && figures.back().back() == figure.front()) {
+		figures.back().insert(figures.back().end(), figure.begin() + 1, figure.end());
+		return true;
+	}
+	if (!figures.empty() && figures.back().empty())
+		figures.pop_back();
+	figures.push_back(std::move(figure));
+	// The empty figure keeps what comes next from continuing a closed one.
+	if (closed)
+		figures.push_back({});
+	return true;
+}
+
 }

@@ -75,4 +75,10 @@ using Figure = std::vector<std::array<double, 2>>;
 // them together, each polygon closed back to its first point.
 DesktopRegion polygon_region(const std::vector<Figure> &polygons, bool even_odd);
 
+// The lines a chain of cubic Bezier curves is drawn as: its first point, then three points for each curve.
+Figure flatten_curves(const Figure &points);
+// Adds a figure to the path of a context whose path bracket is open, instead of drawing it; false when none is. One that starts where the
+// last open figure of the path ends continues it, and a closed one gets its first point again at its end.
+bool record_figure(DesktopDC &dc, Figure figure, bool closed);
+
 }
