@@ -231,3 +231,100 @@ static HRESULT finish_array(IShellItem **items, DWORD count, HRESULT result, REF
 	HeapFree(GetProcessHeap(), 0, items);
 	return result;
 }
+
+/* What a folder holds, as an enumerator of items. */
+static HRESULT enumerate_folder(const WCHAR *path, REFIID iid, void **out)
+{
+	WCHAR name[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	IShellItem **items = NULL, **more;
+	IShellItemArray *array;
+	DWORD count = 0, room = 0;
+	HRESULT result = S_OK;
+	HANDLE search;
+	join_path(name, MAX_PATH, path, L"*");
+	search = FindFirstFileW(name, &found);
+	if (search != INVALID_HANDLE_VALUE) {
+		do {
+			if (!lstrcmpW(found.cFileName, L".") || !lstrcmpW(found.cFileName, L"..") || found.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
+				continue;
+			if (count == room) {
+				room = room ? 2 * room : 32;
+				more = items ? HeapReAlloc(GetProcessHeap(), 0, items, room * sizeof *items) : HeapAlloc(GetProcessHeap(), 0, room * sizeof *items);
+				if (!more) {
+					result = E_OUTOFMEMORY;
+					break;
+				}
+				items = more;
+			}
+			join_path(name, MAX_PATH, path, found.cFileName);
+			if (SUCCEEDED(raven_item_from_path(name, &IID_IShellItem, (void **)&items[count])))
+				++count;
+		} while (FindNextFileW(search, &found));
+		FindClose(search);
+	}
+	result = finish_array(items, count, result, &IID_IShellItemArray, (void **)&array);
+	if (FAILED(result))
+		return result;
+	result = IShellItemArray_BindToHandler(array, NULL, &BHID_EnumItems, iid, out);
+	IShellItemArray_Release(array);
+	return result;
+}
+
+HRESULT raven_bind_item(const WCHAR *path, REFGUID handler, REFIID iid, void **out)
+{
+	PathList paths = {NULL};
+	IStream *stream;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(handler, &BHID_SFObject))
+		return GetFileAttributesW(path) & FILE_ATTRIBUTE_DIRECTORY ? raven_folder(path, iid, out) : E_NOINTERFACE;
+	if (IsEqualGUID(handler, &BHID_EnumItems) || IsEqualGUID(handler, &BHID_StorageEnum))
+		return enumerate_folder(path, iid, out);
+	if (IsEqualGUID(handler, &BHID_DataObject) || (IsEqualGUID(handler, &BHID_SFUIObject) && IsEqualIID(iid, &IID_IDataObject)))
+		return raven_add_path(&paths, path) ? raven_files_object(&paths, NULL, iid, out) : E_OUTOFMEMORY;
+	if (!IsEqualGUID(handler, &BHID_Stream))
+		return MK_E_NOOBJECT;
+	result = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, NULL, &stream);
+	if (SUCCEEDED(result)) {
+		result = IStream_QueryInterface(stream, iid, out);
+		IStream_Release(stream);
+	}
+	return result;
+}
+
+HRESULT WINAPI SHCreateShellItemArray(PCIDLIST_ABSOLUTE parent, IShellFolder *folder, UINT count, PCUITEMID_CHILD_ARRAY children, IShellItemArray **out)
+{
+	IShellItem **items;
+	HRESULT result = S_OK;
+	UINT made = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if ((!parent && !folder) || !count || !children)
+		return E_INVALIDARG;
+	if (!(items = HeapAlloc(GetProcessHeap(), 0, count * sizeof *items)))
+		return E_OUTOFMEMORY;
+	while (made < count && SUCCEEDED(result = SHCreateItemWithParent(parent, folder, children[made], &IID_IShellItem, (void **)&items[made])))
+		++made;
+	return finish_array(items, made, result, &IID_IShellItemArray, (void **)out);
+}
+
+HRESULT WINAPI SHCreateShellItemArrayFromIDLists(UINT count, PCIDLIST_ABSOLUTE_ARRAY lists, IShellItemArray **out)
+{
+	IShellItem **items;
+	HRESULT result = S_OK;
+	UINT made = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!count || !lists)
+		return E_INVALIDARG;
+	if (!(items = HeapAlloc(GetProcessHeap(), 0, count * sizeof *items)))
+		return E_OUTOFMEMORY;
+	while (made < count && SUCCEEDED(result = SHCreateItemWithParent(NULL, NULL, (PCUITEMID_CHILD)lists[made], &IID_IShellItem, (void **)&items[made])))
+		++made;
+	return finish_array(items, made, result, &IID_IShellItemArray, (void **)out);
+}
