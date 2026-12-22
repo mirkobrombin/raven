@@ -426,3 +426,69 @@ static void read_buffers_later(struct task *task)
 	const DWORD error = read_buffers(task->handle, work->buffers, work->wait);
 	complete(task->handle, !error, error);
 }
+
+BOOL WINAPI InternetReadFileExW(HINTERNET name, INTERNET_BUFFERSW *buffers, DWORD flags, DWORD_PTR context)
+{
+	struct handle *file;
+	DWORD error;
+	if (!buffers || buffers->dwStructSize != sizeof *buffers)
+		return fail(ERROR_INVALID_PARAMETER);
+	file = hold_file(name);
+	if (!file)
+		return FALSE;
+	if (runs_later(file, file->context) && !(flags & IRF_SYNC) && !file->complete) {
+		struct request_task *work = new_task();
+		if (work) {
+			work->buffers = buffers;
+			work->wait = !(flags & IRF_NO_WAIT);
+			run_later(file, &work->task, read_buffers_later);
+		}
+		release(file);
+		return fail(work ? ERROR_IO_PENDING : ERROR_NOT_ENOUGH_MEMORY);
+	}
+	error = read_buffers(file, buffers, !(flags & IRF_NO_WAIT));
+	release(file);
+	SetLastError(error);
+	return !error;
+}
+
+BOOL WINAPI InternetReadFileExA(HINTERNET name, INTERNET_BUFFERSA *buffers, DWORD flags, DWORD_PTR context)
+{
+	return InternetReadFileExW(name, (INTERNET_BUFFERSW *)buffers, flags, context);
+}
+
+static void ask_later(struct task *task)
+{
+	struct request_task *work = (struct request_task *)task;
+	DWORD size = 0;
+	const DWORD error = available(task->handle, &size);
+	if (work->count)
+		*work->count = size;
+	complete(task->handle, !error, error);
+}
+
+BOOL WINAPI InternetQueryDataAvailable(HINTERNET name, DWORD *size, DWORD flags, DWORD_PTR context)
+{
+	struct handle *file;
+	DWORD error, ready = 0;
+	if (flags)
+		return fail(ERROR_INVALID_PARAMETER);
+	file = hold_file(name);
+	if (!file)
+		return FALSE;
+	if (runs_later(file, file->context) && !file->complete) {
+		struct request_task *work = new_task();
+		if (work) {
+			work->count = size;
+			run_later(file, &work->task, ask_later);
+		}
+		release(file);
+		return fail(work ? ERROR_IO_PENDING : ERROR_NOT_ENOUGH_MEMORY);
+	}
+	error = available(file, &ready);
+	if (size)
+		*size = ready;
+	release(file);
+	SetLastError(error);
+	return !error;
+}
