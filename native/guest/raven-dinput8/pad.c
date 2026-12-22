@@ -165,3 +165,93 @@ void pad_object_name(const device_object *object, WCHAR *name, int size)
 		lstrcpynW(name, text, size);
 	}
 }
+
+/* ----- Properties ----- */
+
+/* The properties of one axis; the header was checked for its size and names the object. */
+static HRESULT axis_get(const pad_ring *ring, ULONG_PTR property, DWORD axis, DIPROPHEADER *header)
+{
+	switch (property) {
+	case (ULONG_PTR)DIPROP_RANGE:
+		((DIPROPRANGE *)header)->lMin = ring->low[axis];
+		((DIPROPRANGE *)header)->lMax = ring->high[axis];
+		return DI_OK;
+	case (ULONG_PTR)DIPROP_LOGICALRANGE:
+	case (ULONG_PTR)DIPROP_PHYSICALRANGE:
+		((DIPROPRANGE *)header)->lMin = DEFAULT_LOW;
+		((DIPROPRANGE *)header)->lMax = DEFAULT_HIGH;
+		return DI_OK;
+	case (ULONG_PTR)DIPROP_DEADZONE:
+		((DIPROPDWORD *)header)->dwData = ring->dead[axis];
+		return DI_OK;
+	case (ULONG_PTR)DIPROP_SATURATION:
+		((DIPROPDWORD *)header)->dwData = ring->saturation[axis];
+		return DI_OK;
+	case (ULONG_PTR)DIPROP_GRANULARITY:
+		((DIPROPDWORD *)header)->dwData = 1;
+		return DI_OK;
+	default:
+		return DIERR_UNSUPPORTED;
+	}
+}
+
+HRESULT pad_get_property(const device *owner, ULONG_PTR property, int index, DIPROPHEADER *header)
+{
+	const pad_ring *ring = owner->pad;
+	if (index >= 0)
+		return owner->objects[index].type & DIDFT_AXIS ? axis_get(ring, property, owner->objects[index].code, header) : DIERR_UNSUPPORTED;
+	switch (property) {
+	case (ULONG_PTR)DIPROP_JOYSTICKID:
+		((DIPROPDWORD *)header)->dwData = owner->place;
+		return DI_OK;
+	case (ULONG_PTR)DIPROP_VIDPID:
+		((DIPROPDWORD *)header)->dwData = MAKELONG(ring->last.vendor, ring->last.product);
+		return DI_OK;
+	default:
+		return DIERR_UNSUPPORTED;
+	}
+}
+
+HRESULT pad_set_property(device *owner, ULONG_PTR property, int index, const DIPROPHEADER *header)
+{
+	pad_ring *ring = owner->pad;
+	const DWORD number = ((const DIPROPDWORD *)header)->dwData;
+	const DIPROPRANGE *range = (const DIPROPRANGE *)header;
+	if (property == (ULONG_PTR)DIPROP_RANGE ? range->lMin > range->lMax : number > WHOLE)
+		return DIERR_INVALIDPARAM;
+	if (index >= 0 && !(owner->objects[index].type & DIDFT_AXIS))
+		return DIERR_UNSUPPORTED;
+	/* A property of the device as a whole is one of each axis. */
+	for (DWORD axis = 0; axis < RAVEN_AXES; ++axis) {
+		if (index >= 0 && owner->objects[index].code != axis)
+			continue;
+		if (property == (ULONG_PTR)DIPROP_RANGE) {
+			ring->low[axis] = range->lMin;
+			ring->high[axis] = range->lMax;
+		} else if (property == (ULONG_PTR)DIPROP_DEADZONE) {
+			ring->dead[axis] = number;
+		} else {
+			ring->saturation[axis] = number;
+		}
+	}
+	return DI_OK;
+}
+
+/* The size of the structure a property of controllers comes in, 0 for a property they do not have. */
+DWORD pad_property_size(ULONG_PTR property)
+{
+	switch (property) {
+	case (ULONG_PTR)DIPROP_RANGE:
+	case (ULONG_PTR)DIPROP_LOGICALRANGE:
+	case (ULONG_PTR)DIPROP_PHYSICALRANGE:
+		return sizeof(DIPROPRANGE);
+	case (ULONG_PTR)DIPROP_DEADZONE:
+	case (ULONG_PTR)DIPROP_SATURATION:
+	case (ULONG_PTR)DIPROP_GRANULARITY:
+	case (ULONG_PTR)DIPROP_JOYSTICKID:
+	case (ULONG_PTR)DIPROP_VIDPID:
+		return sizeof(DIPROPDWORD);
+	default:
+		return 0;
+	}
+}
