@@ -201,3 +201,88 @@ static HRESULT read_exactly(IStream *stream, void *out, ULONG size)
 	const HRESULT status = IStream_Read(stream, out, size, &given);
 	return FAILED(status) ? status : given == size ? S_OK : MF_E_UNEXPECTED;
 }
+
+__declspec(dllexport) HRESULT WINAPI MFSerializeAttributesToStream(IMFAttributes *attributes, DWORD options, IStream *stream)
+{
+	UINT32 size;
+	UINT8 *bytes;
+	HRESULT status;
+	if (!attributes || !stream)
+		return E_POINTER;
+	status = MFGetAttributesAsBlobSize(attributes, &size);
+	if (FAILED(status))
+		return status;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, size)))
+		return E_OUTOFMEMORY;
+	status = MFGetAttributesAsBlob(attributes, bytes, size);
+	if (SUCCEEDED(status))
+		status = IStream_Write(stream, &size, sizeof size, NULL);
+	if (SUCCEEDED(status))
+		status = IStream_Write(stream, bytes, size, NULL);
+	LocalFree(bytes);
+	return SUCCEEDED(status) && options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF ? write_objects(attributes, stream) : status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFDeserializeAttributesFromStream(IMFAttributes *attributes, DWORD options, IStream *stream)
+{
+	UINT32 size, count = 0;
+	UINT8 *bytes;
+	HRESULT status;
+	if (!attributes || !stream)
+		return E_POINTER;
+	status = read_exactly(stream, &size, sizeof size);
+	if (FAILED(status))
+		return status;
+	if (size < sizeof(blob_header) || size > MAXLONG)
+		return MF_E_UNEXPECTED;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, size)))
+		return E_OUTOFMEMORY;
+	status = read_exactly(stream, bytes, size);
+	if (SUCCEEDED(status))
+		status = MFInitAttributesFromBlob(attributes, bytes, size);
+	LocalFree(bytes);
+	if (SUCCEEDED(status) && options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF)
+		status = read_exactly(stream, &count, sizeof count);
+	while (SUCCEEDED(status) && count--) {
+		IUnknown *object;
+		GUID key;
+		status = read_exactly(stream, &key, sizeof key);
+		if (SUCCEEDED(status) && SUCCEEDED(status = CoUnmarshalInterface(stream, &IID_IUnknown, (void **)&object))) {
+			status = IMFAttributes_SetUnknown(attributes, &key, object);
+			IUnknown_Release(object);
+		}
+	}
+	return status;
+}
+
+/* Wrapped media types ---------------------------------------------------------------------------------------- */
+
+__declspec(dllexport) HRESULT WINAPI MFWrapMediaType(IMFMediaType *original, REFGUID major, REFGUID subtype, IMFMediaType **out)
+{
+	IMFMediaType *type;
+	UINT8 *bytes = NULL;
+	UINT32 size;
+	HRESULT status;
+	if (!original || !out)
+		return E_POINTER;
+	*out = NULL;
+	status = MFGetAttributesAsBlobSize((IMFAttributes *)original, &size);
+	if (FAILED(status) || FAILED(status = MFCreateMediaType(&type)))
+		return status;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, size)))
+		status = E_OUTOFMEMORY;
+	if (SUCCEEDED(status))
+		status = MFGetAttributesAsBlob((IMFAttributes *)original, bytes, size);
+	if (SUCCEEDED(status))
+		status = IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, major);
+	if (SUCCEEDED(status))
+		status = IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, subtype);
+	if (SUCCEEDED(status))
+		status = IMFMediaType_SetBlob(type, &MF_MT_WRAPPED_TYPE, bytes, size);
+	LocalFree(bytes);
+	if (FAILED(status))
+		IMFMediaType_Release(type);
+	else
+		*out = type;
+	return status;
+}
