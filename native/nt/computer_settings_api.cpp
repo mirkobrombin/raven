@@ -186,3 +186,13 @@ void register_cipher_suites(ApiRegistry &registry, KernelContext &context)
 }
 
 }
+
+void register_computer_settings_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_power_plan(registry, context);
+	register_profiles(registry);
+	register_network_user(registry, context);
+	register_cipher_suites(registry, context);
+}
+
+}
