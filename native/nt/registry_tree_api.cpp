@@ -306,3 +306,70 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 		});
 	}
 	// RegRenameKey(key, subkey, name): the key and all it holds move to the new name beside the old one.
+	registry.add("RegRenameKey", 3, [&hive, wow64](ApiCall &call) {
+		const auto path = call[1] ? registry_view(wow64, call[0], call.wide(call[1], 16384), 0) : std::u16string();
+		const auto name = call[2] ? call.wide(call[2], 256) : std::u16string();
+		if (path.empty() || name.empty() || name.find(u'\\') != name.npos) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto parent = path.find_last_of(u'\\');
+		const auto renamed = (parent == path.npos ? std::u16string() : path.substr(0, parent + 1)) + name;
+		HiveKey content;
+		uint32_t status = 0;
+		{
+			Branch source(hive, call[0]), target(hive, call[0]);
+			status = source.open(path);
+			if (!status && !target.open(renamed))
+				status = error_already_exists;
+			if (!status)
+				content = read_branch(hive, source.key);
+		}
+		if (!status) {
+			Branch target(hive, call[0]);
+			status = target.create(renamed);
+			if (!status)
+				status = write_branch(hive, target.key, content);
+		}
+		call.ret(status ? status : hive.remove_tree(call[0], path));
+	});
+	// Keys keep no descriptor of their own: a new one is accepted for any key that is open, as for the runtime's other objects.
+	registry.add("RegSetKeySecurity", 3, [&hive](ApiCall &call) {
+		NativeRegistry::Info info;
+		call.ret(!call[2] ? error_invalid_parameter : hive.info(call[0], info));
+	});
+	// RegQueryMultipleValues(key, values, count, buffer, size): the data one after another in the buffer, each VALENT saying where its own is.
+	registry.add("RegQueryMultipleValuesW", 5, [&hive](ApiCall &call) {
+		const size_t width = call.pointer_width(), record = 4 * width;
+		std::vector<std::pair<uint32_t, std::vector<uint8_t>>> found(call.u32(2));
+		size_t total = 0;
+		for (size_t index = 0; index < found.size(); ++index) {
+			const auto name = call.load_pointer(call[1] + index * record);
+			if (const auto status = hive.query(call[0], name ? call.wide(name, 16384) : std::u16string(), found[index].first, found[index].second)) {
+				call.ret(status);
+				return;
+			}
+			total += (found[index].second.size() + 3) / 4 * 4;
+		}
+		const uint32_t capacity = call.load<uint32_t>(call[4]);
+		call.store<uint32_t>(call[4], uint32_t(total));
+		if (!call[3] || capacity < total) {
+			call.ret(error_more_data);
+			return;
+		}
+		uint64_t at = call[3];
+		for (size_t index = 0; index < found.size(); ++index) {
+			const auto &[type, data] = found[index];
+			const auto place = call[1] + index * record;
+			call.store<uint32_t>(place + width, uint32_t(data.size()));
+			call.store_pointer(place + 2 * width, at);
+			call.store<uint32_t>(place + 3 * width, type);
+			if (!data.empty())
+				call.write(at, data);
+			at += (data.size() + 3) / 4 * 4;
+		}
+		call.ret(0);
+	});
+}
+
+}
