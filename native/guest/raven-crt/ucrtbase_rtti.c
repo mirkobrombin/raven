@@ -96,3 +96,85 @@ OWN(const void *, __RTtypeid)(const void *object)
 OWN(void *, __RTCastToVoid)(void *object) { return object ? whole_object(object, locator_of(object)) : NULL; }
 
 static int same_type(const cxx_type *a, const cxx_type *b) { return a == b || !strcmp(a->mangled, b->mangled); }
+
+/* The part of the wanted type: one that holds the given part as a public base, or else the only one a public base of the whole object is,
+ * when the given part is public there too. */
+OWN(void *, __RTDynamicCast)(void *object, long table_offset, void *from, void *to, int reference)
+{
+	if (!object)
+		return NULL;
+	const type_locator *locator = locator_of(object);
+	const char *const base __attribute__((unused)) = locator_base(locator);
+	const type_hierarchy *hierarchy = DESCRIBED(base, locator->hierarchy);
+	const type_reference *bases = DESCRIBED(base, hierarchy->bases);
+	char *const whole = whole_object(object, locator), *const part = (char *)object - table_offset;
+	void *sibling = NULL;
+	int part_public = 0;
+	for (unsigned at = 0; at < hierarchy->count; ++at) {
+		const type_base *item = DESCRIBED(base, bases[at]);
+		const cxx_type *type = DESCRIBED(base, item->type);
+		char *const place = adjusted(&item->offsets, whole);
+		if (place == part && same_type(type, from) && !(item->attributes & BASE_HIDDEN))
+			part_public = 1;
+		if (!same_type(type, to))
+			continue;
+		for (unsigned inner = at; inner <= at + item->contained && inner < hierarchy->count; ++inner) {
+			const type_base *held = DESCRIBED(base, bases[inner]);
+			if (same_type(DESCRIBED(base, held->type), from) && adjusted(&held->offsets, whole) == (void *)part && !(held->attributes & BASE_PRIVATE))
+				return place;
+		}
+		if (!(item->attributes & (BASE_HIDDEN | BASE_AMBIGUOUS)))
+			sibling = place;
+	}
+	if (sibling && part_public)
+		return sibling;
+	if (reference)
+		throw_standard(".?AVbad_cast@std@@", "Bad dynamic_cast!");
+	return NULL;
+}
+
+OWN(void *, __AdjustPointer)(void *object, const cxx_offsets *offsets) { return adjusted(offsets, object); }
+
+/* ---- type names ---- */
+
+/* The data of a type: its readable name once made, and the decorated one. */
+typedef struct { char *readable; char mangled[1]; } type_data;
+typedef struct { SLIST_ENTRY link; char text[1]; } made_name;
+
+/* Writes the readable form of a plain class, structure, union or enumeration name: ".?AVInner@Outer@@" is "class Outer::Inner". Names with
+ * template arguments, functions and pointers keep their decorated form. */
+static size_t readable_name(const char *mangled, char *out)
+{
+	static const struct { const char *start, *word; } kinds[] = {{".?AV", "class "}, {".?AU", "struct "}, {".?AT", "union "}, {".?AW4", "enum "}};
+	static const struct { char code[4]; const char *word; } plain[] = {{".H", "int"}, {".I", "unsigned int"}, {".D", "char"}, {".E", "unsigned char"},
+		{".C", "signed char"}, {".F", "short"}, {".G", "unsigned short"}, {".J", "long"}, {".K", "unsigned long"}, {"._J", "__int64"},
+		{"._K", "unsigned __int64"}, {"._N", "bool"}, {"._W", "wchar_t"}, {".M", "float"}, {".N", "double"}, {".O", "long double"}, {".X", "void"}};
+	for (size_t at = 0; at < sizeof plain / sizeof *plain; ++at)
+		if (!strcmp(mangled, plain[at].code))
+			return strlen(strcpy(out, plain[at].word));
+	for (size_t at = 0; at < sizeof kinds / sizeof *kinds; ++at) {
+		const size_t start = strlen(kinds[at].start), length = strlen(mangled);
+		if (strncmp(mangled, kinds[at].start, start) || length < start + 3 || strcmp(mangled + length - 2, "@@") || strchr(mangled + start, '?') ||
+			strstr(mangled + start, "@@") != mangled + length - 2)
+			continue;
+		char *to = out + strlen(strcpy(out, kinds[at].word));
+		/* The parts stand innermost first. */
+		for (const char *end = mangled + length - 2; end > mangled + start;) {
+			const char *part = end;
+			while (part > mangled + start && part[-1] != '@')
+				--part;
+			if (*part >= '0' && *part <= '9')
+				break;
+			memcpy(to, part, (size_t)(end - part));
+			to += end - part;
+			if (part == mangled + start) {
+				*to = 0;
+				return (size_t)(to - out);
+			}
+			*to++ = ':';
+			*to++ = ':';
+			end = part - 1;
+		}
+	}
+	return strlen(strcpy(out, *mangled == '.' ? mangled + 1 : mangled));
+}
