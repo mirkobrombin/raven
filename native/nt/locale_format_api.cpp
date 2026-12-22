@@ -96,3 +96,58 @@ void write_formatted(ApiCall &call, bool wide, bool currency)
 		call.put_narrow(call[4], narrow, size_t(capacity));
 	call.ret(needed);
 }
+
+// The arguments an enumeration routine hears around each string: those after it.
+using Extra = std::vector<uint64_t>;
+
+// Hands each string to the program's routine until it answers FALSE.
+void enumerate(KernelContext &context, ApiCall &call, uint64_t routine, const std::vector<std::u16string> &values, bool wide, const Extra &extra)
+{
+	if (!routine) {
+		call.fail(87);
+		return;
+	}
+	for (const auto &value : values) {
+		std::vector<uint8_t> bytes((value.size() + 1) * 2);
+		if (wide) {
+			std::memcpy(bytes.data(), value.data(), value.size() * 2);
+		} else {
+			const auto narrow = to_ansi(value, ansi_page);
+			bytes.assign(narrow.begin(), narrow.end());
+			bytes.push_back(0);
+		}
+		const uint64_t text = context.allocator.allocate(bytes.size());
+		if (!text) {
+			call.fail(8);
+			return;
+		}
+		call.write(text, bytes);
+		std::vector<uint64_t> arguments{text};
+		arguments.insert(arguments.end(), extra.begin(), extra.end());
+		const auto result = context.call(routine, arguments);
+		if (result.stop != NativeStop::returned)
+			throw result;
+		context.allocator.release(text);
+		if (!uint32_t(result.value))
+			break;
+	}
+	call.ret(1);
+}
+
+// DATE_SHORTDATE, DATE_LONGDATE, DATE_YEARMONTH or DATE_MONTHDAY as the kind of calendar data that lists its formats.
+uint32_t date_kind(uint32_t flags) { return flags & 2 ? 6 : flags & 8 ? 0x2f : flags & 0x80 ? 0x38 : 5; }
+
+// The long time formats, or without seconds (TIME_NOSECONDS) the short ones.
+std::vector<std::u16string> time_formats(uint32_t flags)
+{
+	return flags & 2 ? std::vector<std::u16string>{u"h:mm tt", u"hh:mm tt", u"H:mm", u"HH:mm"} :
+		std::vector<std::u16string>{u"h:mm:ss tt", u"hh:mm:ss tt", u"H:mm:ss", u"HH:mm:ss"};
+}
+
+// The values of a kind for the Gregorian calendar or for every calendar (ENUM_ALL_CALENDARS); another calendar has none.
+std::vector<std::u16string> calendar_list(uint32_t calendar, uint32_t type)
+{
+	return calendar == 1 || calendar == UINT32_MAX ? calendar_values(type) : std::vector<std::u16string>{};
+}
+
+}
