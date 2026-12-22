@@ -92,3 +92,86 @@ static DWORD find_parts(const WCHAR *text, DWORD length, struct parts *parts)
 }
 
 /* ---- the parts as the other files use them ---- */
+
+static WCHAR *decoded_part(const WCHAR *text, struct part part)
+{
+	WCHAR *copy;
+	if (part.start == part.end)
+		return NULL;
+	copy = copy_part(text + part.start, part.end - part.start);
+	if (copy)
+		UrlUnescapeW(copy, NULL, NULL, URL_UNESCAPE_INPLACE);
+	return copy;
+}
+
+DWORD split_url(const WCHAR *text, struct url *url)
+{
+	struct parts parts;
+	const DWORD length = lstrlenW(text), error = find_parts(text, length, &parts);
+	DWORD end = parts.path.end;
+	memset(url, 0, sizeof *url);
+	if (error)
+		return error;
+	/* What follows a number sign is for the program, not for the server. */
+	while (end < length && text[end] != L'#')
+		++end;
+	url->scheme = parts.number;
+	url->port = parts.port;
+	url->host = copy_part(text + parts.host.start, parts.host.end - parts.host.start);
+	url->user = decoded_part(text, parts.user);
+	url->password = decoded_part(text, parts.password);
+	if (end == parts.path.start || text[parts.path.start] == L'?') {
+		struct text path = {0};
+		add_text(&path, L"/");
+		add_part(&path, text + parts.path.start, end - parts.path.start);
+		url->path = path.data;
+	} else {
+		url->path = copy_part(text + parts.path.start, end - parts.path.start);
+	}
+	return url->host && url->path ? 0 : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+void clear_url(struct url *url)
+{
+	give_back(url->host);
+	give_back(url->user);
+	give_back(url->password);
+	give_back(url->path);
+	memset(url, 0, sizeof *url);
+}
+
+/* ---- InternetCrackUrl ---- */
+
+static DWORD decode_in_place(void *text, DWORD length, BOOL wide)
+{
+	if (wide)
+		UrlUnescapeW(text, NULL, NULL, URL_UNESCAPE_INPLACE);
+	else
+		UrlUnescapeA(text, NULL, NULL, URL_UNESCAPE_INPLACE);
+	return wide ? lstrlenW(text) : lstrlenA(text);
+}
+
+/* A part is copied when the program gave a buffer, pointed at inside the URL when it gave only a length, and left alone when both are zero. */
+static BOOL give_part(const void *text, struct part part, void **pointer, DWORD *room, BOOL wide, BOOL decode)
+{
+	const DWORD length = part.end - part.start, unit = wide ? sizeof(WCHAR) : 1;
+	const BYTE *const start = (const BYTE *)text + (SIZE_T)part.start * unit;
+	if (!*pointer) {
+		if (*room) {
+			*pointer = length ? (void *)start : NULL;
+			*room = length;
+		}
+		return TRUE;
+	}
+	if (*room < length + 1) {
+		*room = length + 1;
+		return FALSE;
+	}
+	memcpy(*pointer, start, length * unit);
+	if (wide)
+		((WCHAR *)*pointer)[length] = 0;
+	else
+		((char *)*pointer)[length] = 0;
+	*room = decode ? decode_in_place(*pointer, length, wide) : length;
+	return TRUE;
+}
