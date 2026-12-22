@@ -6,6 +6,7 @@
  * Direct3D 11 texture, and a part of another buffer. */
 #include "mfplat.h"
 #include <d3d11.h>
+#include <mmsystem.h>
 
 /* Layouts ---------------------------------------------------------------------------------------------------- */
 
