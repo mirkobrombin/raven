@@ -15,7 +15,8 @@ bool native_api_name(std::string_view name);
 // The name a function answers under: a Zw name of ntdll.dll is the service's Nt name.
 std::string service_name(std::string_view library, std::string_view name);
 // What kernelbase.dll alone has of the native API component, which the public lists of names do not know.
-inline constexpr std::string_view kernelbase_memory[]{"VirtualAlloc2", "VirtualAlloc2FromApp"};
+inline constexpr std::string_view kernelbase_only[]{"VirtualAlloc2", "VirtualAlloc2FromApp", "VerifyPackageFullName",
+	"VerifyPackageFamilyName", "VerifyPackageId", "VerifyPackageRelativeApplicationId", "VerifyApplicationUserModelId"};
 // Names that Windows also publishes under a fixed ordinal, which programs may import without a name.
 std::span<const std::pair<std::string_view, uint16_t>> system_export_ordinals(std::string_view dll);
 // The stdcall argument words of a function of a 32-bit system library, from the library's own decorated symbol; UINT32_MAX when it has none

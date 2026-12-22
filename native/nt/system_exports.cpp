@@ -87,7 +87,7 @@ bool native_api_name(std::string_view name)
 {
 	// The names only the libraries above ntdll.dll have.
 	static const auto others = [] {
-		std::unordered_set<std::string_view> names(std::begin(kernelbase_memory), std::end(kernelbase_memory));
+		std::unordered_set<std::string_view> names(std::begin(kernelbase_only), std::end(kernelbase_only));
 		for (const auto library : {"kernel32.dll", "kernelbase.dll", "advapi32.dll"}) {
 			const auto exports = system_export_names(library);
 			names.insert(exports.begin(), exports.end());

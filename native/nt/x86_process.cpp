@@ -503,7 +503,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		const auto published = system_export_names(library == "kernelbase.dll" ? "kernel32.dll" : library);
 		merged.insert(merged.end(), published.begin(), published.end());
 		if (library == "kernelbase.dll" && modules.all().contains("raven-ntdll.dll"))
-			merged.insert(merged.end(), std::begin(kernelbase_memory), std::end(kernelbase_memory));
+			merged.insert(merged.end(), std::begin(kernelbase_only), std::end(kernelbase_only));
 		if (const auto found = imported_names.find(library); found != imported_names.end())
 			for (const auto &name : found->second)
 				merged.push_back(name);

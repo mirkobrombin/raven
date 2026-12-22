@@ -2481,7 +2481,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		if (library == "kernel32.dll")
 			symbols.push_back("RcConsolidateFrames");
 		if (name == "kernelbase.dll" && modules.all().contains("raven-ntdll.dll"))
-			symbols.insert(symbols.end(), std::begin(kernelbase_memory), std::end(kernelbase_memory));
+			symbols.insert(symbols.end(), std::begin(kernelbase_only), std::end(kernelbase_only));
 		// Windows keeps the waits on an address in kernelbase.dll alone. A program that looks for them in kernel32.dll (VLC among them)
 		// takes their absence for an older system and sets up its own waits; finding them there it skips that and calls what it never set.
 		// kernel32.dll lends them only to a program that imports them from it, as some import libraries have it do.
