@@ -87,3 +87,86 @@ static BOOL draw_bitmap16(HDC dc, const WORD *header, const int *to, const int *
 	DeleteObject(bitmap);
 	return done;
 }
+
+/* The image transfers. Their numbers come with the last argument first: the operation, the source, then the place it goes to. */
+static BOOL draw_transfer(HDC dc, const METARECORD *record, UINT count)
+{
+	const WORD *words = record->rdParm;
+	const DWORD operation = wide(words);
+	const WORD type = record->rdFunction;
+	const BOOL scaled = type == META_STRETCHBLT || type == META_DIBSTRETCHBLT || type == META_STRETCHDIB, usage = type == META_STRETCHDIB;
+	const UINT fixed = 2 + usage + (scaled ? 8 : 6);
+	const WORD *field = words + 2 + usage;
+	int to[4], from[4] = {0};
+	/* A transfer without a source has a word that says nothing where its image would be. */
+	const BOOL source = record->rdSize != (DWORD)((type >> 8) + 3);
+	if (count < fixed)
+		return FALSE;
+	if (scaled) {
+		from[3] = (SHORT)field[0];
+		from[2] = (SHORT)field[1];
+		field += 2;
+	}
+	from[1] = (SHORT)field[0];
+	from[0] = (SHORT)field[1];
+	field += 2;
+	if (!source && !scaled && count > fixed)
+		++field;
+	to[3] = (SHORT)field[0];
+	to[2] = (SHORT)field[1];
+	to[1] = (SHORT)field[2];
+	to[0] = (SHORT)field[3];
+	if (!scaled) {
+		from[2] = to[2];
+		from[3] = to[3];
+	}
+	if (!source)
+		return PatBlt(dc, to[0], to[1], to[2], to[3], operation);
+	const WORD *data = words + fixed;
+	if (type == META_BITBLT || type == META_STRETCHBLT)
+		return draw_bitmap16(dc, data, to, from, operation);
+	const BITMAPINFO *info = (const BITMAPINFO *)data;
+	const UINT colors = usage ? words[2] : DIB_RGB_COLORS;
+	const BYTE *bits = (const BYTE *)info + bitmap_header_size(info, colors);
+	if (usage)
+		return StretchDIBits(dc, to[0], to[1], to[2], to[3], from[0], from[1], from[2], from[3], bits, info, colors, operation) != GDI_ERROR;
+	record_image image;
+	if (!open_image(&image, info, bits, colors))
+		return FALSE;
+	BOOL done = StretchBlt(dc, to[0], to[1], to[2], to[3], image.dc, from[0], from[1], from[2], from[3], operation);
+	close_image(&image);
+	return done;
+}
+
+static POINT *points_of(const WORD *words, UINT count)
+{
+	POINT *points = gdi_allocate((SIZE_T)count * sizeof(POINT));
+	for (UINT i = 0; points && i < count; ++i) {
+		points[i].x = (SHORT)words[i * 2];
+		points[i].y = (SHORT)words[i * 2 + 1];
+	}
+	return points;
+}
+
+static BOOL draw_points(HDC dc, WORD type, const WORD *words, UINT count)
+{
+	UINT figures = type == META_POLYPOLYGON ? words[0] : 1, total = type == META_POLYPOLYGON ? 0 : words[0];
+	const WORD *first = words + 1 + (type == META_POLYPOLYGON ? figures : 0);
+	BOOL done = FALSE;
+	if (1 + figures > count)
+		return FALSE;
+	INT *counts = gdi_allocate((SIZE_T)figures * sizeof(INT));
+	for (UINT i = 0; counts && type == META_POLYPOLYGON && i < figures; ++i) {
+		counts[i] = words[1 + i];
+		total += counts[i];
+	}
+	if (counts && (first - words) + total * 2 <= count) {
+		POINT *points = points_of(first, total);
+		if (points)
+			done = type == META_POLYPOLYGON ? PolyPolygon(dc, points, counts, figures) : type == META_POLYGON ? Polygon(dc, points, total) :
+				Polyline(dc, points, total);
+		gdi_free(points);
+	}
+	gdi_free(counts);
+	return done;
+}
