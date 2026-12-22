@@ -169,3 +169,97 @@ HRESULT WINAPI SHGetIDListFromObject(IUnknown *object, PIDLIST_ABSOLUTE *out)
 }
 
 /* Items ------------------------------------------------------------------------------------------------------ */
+
+HRESULT WINAPI SHCreateItemWithParent(PCIDLIST_ABSOLUTE parent, IShellFolder *folder, PCUITEMID_CHILD child, REFIID iid, void **out)
+{
+	HRESULT (WINAPI *create)(PCIDLIST_ABSOLUTE, IShellFolder *, PCUITEMID_CHILD, IShellItem **) = SHCreateShellItem;
+	IShellItem *item;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	result = create(parent, folder, child, &item);
+	if (FAILED(result))
+		return result;
+	result = IShellItem_QueryInterface(item, iid, out);
+	IShellItem_Release(item);
+	return result;
+}
+
+HRESULT WINAPI SHCreateItemFromRelativeName(IShellItem *parent, PCWSTR name, IBindCtx *context, REFIID iid, void **out)
+{
+	WCHAR path[MAX_PATH];
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!parent || !name)
+		return E_INVALIDARG;
+	result = raven_item_path(parent, path);
+	if (FAILED(result))
+		return result;
+	join_path(path, MAX_PATH, path, name);
+	return raven_item_from_path(path, iid, out);
+}
+
+/* The item of a known folder, or one below it by its name. */
+HRESULT WINAPI SHCreateItemInKnownFolder(REFKNOWNFOLDERID folder, DWORD flags, PCWSTR name, REFIID iid, void **out)
+{
+	HRESULT (WINAPI *path_of)(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR *) = raven_system_call("SHGetKnownFolderPath");
+	WCHAR path[MAX_PATH];
+	PWSTR found = NULL;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	result = path_of ? path_of(folder, flags, NULL, &found) : E_FAIL;
+	if (FAILED(result))
+		return result;
+	copy_text(path, MAX_PATH, found);
+	CoTaskMemFree(found);
+	if (name)
+		join_path(path, MAX_PATH, path, name);
+	return raven_item_from_path(path, iid, out);
+}
+
+HRESULT WINAPI SHGetKnownFolderItem(REFKNOWNFOLDERID folder, KNOWN_FOLDER_FLAG flags, HANDLE token, REFIID iid, void **out)
+{
+	return SHCreateItemInKnownFolder(folder, flags, NULL, iid, out);
+}
+
+HRESULT WINAPI SHGetItemFromDataObject(IDataObject *object, DATAOBJ_GET_ITEM_FLAGS flags, REFIID iid, void **out)
+{
+	IShellItemArray *items;
+	IShellItem *item;
+	DWORD count = 0;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	result = SHCreateShellItemArrayFromDataObject(object, &IID_IShellItemArray, (void **)&items);
+	if (FAILED(result))
+		return result;
+	IShellItemArray_GetCount(items, &count);
+	result = flags & DOGIF_ONLY_IF_ONE && count != 1 ? E_FAIL : IShellItemArray_GetItemAt(items, 0, &item);
+	IShellItemArray_Release(items);
+	if (FAILED(result))
+		return result;
+	result = IShellItem_QueryInterface(item, iid, out);
+	IShellItem_Release(item);
+	return result;
+}
+
+HRESULT WINAPI SHGetItemFromObject(IUnknown *object, REFIID iid, void **out)
+{
+	PIDLIST_ABSOLUTE list;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	result = SHGetIDListFromObject(object, &list);
+	if (FAILED(result))
+		return result;
+	result = SHCreateItemFromIDList(list, iid, out);
+	ILFree((PIDLIST_RELATIVE)list);
+	return result;
+}
