@@ -214,3 +214,89 @@ public:
 			throw Damaged{};
 		return key(word<uint32_t>(file, 36), 0);
 	}
+
+private:
+	template<typename T> static T word(std::span<const uint8_t> bytes, size_t at)
+	{
+		if (at > bytes.size() || bytes.size() - at < sizeof(T))
+			throw Damaged{};
+		T value;
+		std::memcpy(&value, bytes.data() + at, sizeof(T));
+		return value;
+	}
+	std::span<const uint8_t> cell(uint32_t offset) const
+	{
+		const auto bins = file.subspan(base_block);
+		const int64_t size = -int64_t(word<int32_t>(bins, offset));
+		if (size < 8 || size > int64_t(bins.size() - offset))
+			throw Damaged{};
+		return bins.subspan(offset + 4, size_t(size) - 4);
+	}
+	static std::span<const uint8_t> part(std::span<const uint8_t> bytes, size_t at, size_t size)
+	{
+		if (at > bytes.size() || bytes.size() - at < size)
+			throw Damaged{};
+		return bytes.subspan(at, size);
+	}
+	static std::u16string name(std::span<const uint8_t> bytes, bool compressed)
+	{
+		if (compressed)
+			return {bytes.begin(), bytes.end()};
+		std::u16string text(bytes.size() / 2, 0);
+		std::memcpy(text.data(), bytes.data(), text.size() * 2);
+		return text;
+	}
+
+	HiveKey::Value value(uint32_t offset) const
+	{
+		const auto entry = cell(offset);
+		if (std::memcmp(part(entry, 0, 2).data(), "vk", 2))
+			throw Damaged{};
+		HiveKey::Value result{name(part(entry, 20, word<uint16_t>(entry, 2)), word<uint16_t>(entry, 16) & 1), word<uint32_t>(entry, 12), {}};
+		const uint32_t size = word<uint32_t>(entry, 4), where = word<uint32_t>(entry, 8);
+		if (size & resident) {
+			const auto data = part(entry, 8, std::min(size & ~resident, 4U));
+			result.data.assign(data.begin(), data.end());
+			return result;
+		}
+		if (!size)
+			return result;
+		const auto data = cell(where);
+		if (size <= data.size()) {
+			result.data.assign(data.begin(), data.begin() + ptrdiff_t(size));
+			return result;
+		}
+		// Data longer than a cell of the later versions lies in pieces, which a list names.
+		constexpr size_t piece = 16344;
+		if (std::memcmp(part(data, 0, 2).data(), "db", 2))
+			throw Damaged{};
+		const auto pieces = cell(word<uint32_t>(data, 4));
+		for (uint16_t index = 0; index < word<uint16_t>(data, 2) && result.data.size() < size; ++index) {
+			const auto next = cell(word<uint32_t>(pieces, index * 4U));
+			const auto taken = part(next, 0, std::min({piece, next.size(), size - result.data.size()}));
+			result.data.insert(result.data.end(), taken.begin(), taken.end());
+		}
+		if (result.data.size() != size)
+			throw Damaged{};
+		return result;
+	}
+
+	void subkeys(uint32_t offset, size_t depth, std::vector<HiveKey> &out)
+	{
+		const auto list = cell(offset);
+		const auto kind = part(list, 0, 2);
+		const uint16_t count = word<uint16_t>(list, 2);
+		if (depth > deepest)
+			throw Damaged{};
+		const bool lists = !std::memcmp(kind.data(), "ri", 2);
+		const bool hashed = !std::memcmp(kind.data(), "lf", 2) || !std::memcmp(kind.data(), "lh", 2);
+		if (!lists && !hashed && std::memcmp(kind.data(), "li", 2))
+			throw Damaged{};
+		for (uint16_t index = 0; index < count; ++index) {
+			const auto next = word<uint32_t>(list, 4 + index * (hashed ? 8U : 4U));
+			if (lists)
+				subkeys(next, depth + 1, out);
+			else
+				out.push_back(key(next, depth + 1));
+		}
+	}
