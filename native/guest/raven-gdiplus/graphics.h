@@ -62,7 +62,7 @@ typedef struct
 	HDC temp_dc;
 	HBITMAP temp_bitmap, temp_old;
 	BOOL kept;		// the section is the graphics' own and stays
-	INT dc_x, dc_y, logical_x, logical_y;
+	INT dc_x, dc_y;
 	RECT area;
 } gp_surface;
 

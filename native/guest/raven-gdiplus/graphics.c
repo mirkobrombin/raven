@@ -636,10 +636,12 @@ static void surface_size(const GpGraphics *graphics, INT *width, INT *height)
 		return;
 	}
 	if (GetClipBox(graphics->dc, &box) != ERROR) {
-		POINT origin = dc_origin(graphics);
-		if (box.right + origin.x > 0 && box.bottom + origin.y > 0) {
-			*width = box.right + origin.x;
-			*height = box.bottom + origin.y;
+		GpMatrix context;
+		dc_matrix(graphics, &context);
+		corners_box(&context, (REAL)box.left, (REAL)box.top, (REAL)box.right, (REAL)box.bottom, &box);
+		if (box.right > 0 && box.bottom > 0) {
+			*width = box.right;
+			*height = box.bottom;
 			return;
 		}
 	}
@@ -658,8 +660,10 @@ BOOL gp_clip_bounds(const GpGraphics *graphics, RECT *out)
 		GpRectF bounds;
 		if (!gp_region_bounds(graphics->clip, &bounds))
 			return FALSE;
-		POINT origin = dc_origin(graphics);
-		RECT clip = {(LONG)gp_floor(bounds.X) + origin.x, (LONG)gp_floor(bounds.Y) + origin.y, (LONG)gp_ceil(bounds.X + bounds.Width) + origin.x, (LONG)gp_ceil(bounds.Y + bounds.Height) + origin.y};
+		GpMatrix context;
+		RECT clip;
+		dc_matrix(graphics, &context);
+		corners_box(&context, bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height, &clip);
 		if (!IntersectRect(&box, &box, &clip))
 			return FALSE;
 	}
@@ -675,10 +679,11 @@ BYTE *gp_clip_mask(const GpGraphics *graphics, const RECT *area)
 	BYTE *mask = gp_alloc((SIZE_T)width * height);
 	if (!mask)
 		return NULL;
-	POINT origin = dc_origin(graphics);
+	GpMatrix to_clip;
+	dc_inverse(graphics, &to_clip);
 	for (INT y = 0; y < height; y++) {
 		for (INT x = 0; x < width; x++)
-			mask[(SIZE_T)y * width + x] = gp_region_contains(graphics->clip, area->left - origin.x + x + 0.5f, area->top - origin.y + y + 0.5f) ? 255 : 0;
+			mask[(SIZE_T)y * width + x] = clip_contains(graphics, &to_clip, area->left + x + 0.5f, area->top + y + 0.5f) ? 255 : 0;
 	}
 	return mask;
 }
@@ -767,10 +772,10 @@ GpStatus gp_surface_begin(GpGraphics *graphics, gp_surface *surface, const RECT 
 		}
 		surface->temp_old = SelectObject(surface->temp_dc, surface->temp_bitmap);
 	}
-	POINT origin = dc_origin(graphics);
-	surface->logical_x = area->left - origin.x;
-	surface->logical_y = area->top - origin.y;
-	BitBlt(surface->temp_dc, 0, 0, width, height, graphics->dc, surface->logical_x, surface->logical_y, SRCCOPY);
+	POINT origin;
+	const int saved = enter_pixels(graphics->dc, &origin);
+	BitBlt(surface->temp_dc, 0, 0, width, height, graphics->dc, area->left - origin.x, area->top - origin.y, SRCCOPY);
+	leave_pixels(graphics->dc, saved);
 	surface->pixels = bits;
 	surface->stride = row * 4;
 	surface->width = width;
@@ -785,7 +790,10 @@ void gp_surface_end(gp_surface *surface)
 {
 	if (!surface->temp_dc)
 		return;
-	BitBlt(surface->graphics->dc, surface->logical_x, surface->logical_y, surface->width, surface->height, surface->temp_dc, 0, 0, SRCCOPY);
+	POINT origin;
+	const int saved = enter_pixels(surface->graphics->dc, &origin);
+	BitBlt(surface->graphics->dc, surface->dc_x - origin.x, surface->dc_y - origin.y, surface->width, surface->height, surface->temp_dc, 0, 0, SRCCOPY);
+	leave_pixels(surface->graphics->dc, saved);
 	if (surface->kept) {
 		surface->graphics->work_busy = FALSE;
 		return;
@@ -1717,8 +1725,8 @@ GpStatus GDIPAPI GdipSetClipHrgn(GpGraphics *graphics, HRGN handle, CombineMode 
 	if (status != Ok)
 		return status;
 	// A handle counts the context's pixels.
-	POINT origin = dc_origin(graphics);
-	GpMatrix to_clip = {{1.0f, 0.0f, 0.0f, 1.0f, (REAL)-origin.x, (REAL)-origin.y}};
+	GpMatrix to_clip;
+	dc_inverse(graphics, &to_clip);
 	status = gp_region_transform(region, &to_clip);
 	if (status == Ok)
 		status = GdipCombineRegionRegion(graphics->clip, region, mode);
@@ -1891,8 +1899,9 @@ GpStatus GDIPAPI GdipIsVisiblePoint(GpGraphics *graphics, REAL x, REAL y, BOOL *
 	surface_size(graphics, &width, &height);
 	// A point belongs to the pixel it rounds to.
 	REAL x_pixel = gp_floor(point.X + 0.5f), y_pixel = gp_floor(point.Y + 0.5f);
-	POINT origin = dc_origin(graphics);
-	*out = x_pixel >= 0.0f && y_pixel >= 0.0f && x_pixel < width && y_pixel < height && gp_region_contains(graphics->clip, x_pixel - origin.x, y_pixel - origin.y);
+	GpMatrix to_clip;
+	dc_inverse(graphics, &to_clip);
+	*out = x_pixel >= 0.0f && y_pixel >= 0.0f && x_pixel < width && y_pixel < height && clip_contains(graphics, &to_clip, x_pixel, y_pixel);
 	return Ok;
 }
 
@@ -1916,17 +1925,17 @@ GpStatus GDIPAPI GdipIsVisibleRect(GpGraphics *graphics, REAL x, REAL y, REAL wi
 		*out = FALSE;
 		return Ok;
 	}
-	GpPointF corners[2] = {{x, y}, {x + width, y + height}};
 	GpMatrix to_device;
+	RECT box;
 	gp_world_to_device(graphics, &to_device);
-	gp_matrix_apply(&to_device, corners, 2);
-	RECT box = {(LONG)gp_floor(corners[0].X), (LONG)gp_floor(corners[0].Y), (LONG)gp_ceil(corners[1].X), (LONG)gp_ceil(corners[1].Y)};
+	corners_box(&to_device, x, y, x + width, y + height, &box);
 	*out = FALSE;
 	if (IntersectRect(&box, &box, &limit)) {
-		POINT origin = dc_origin(graphics);
+		GpMatrix to_clip;
+		dc_inverse(graphics, &to_clip);
 		for (INT py = box.top; py < box.bottom && !*out; py++) {
 			for (INT px = box.left; px < box.right && !*out; px++)
-				*out = gp_region_contains(graphics->clip, px - origin.x + 0.5f, py - origin.y + 0.5f);
+				*out = clip_contains(graphics, &to_clip, px + 0.5f, py + 0.5f);
 		}
 	}
 	return Ok;
