@@ -276,3 +276,97 @@ NATIVE(ULONG) RtlUnicodeStringToOemSize(const UNICODE_STRING *text)
 {
 	return narrow_size(CP_OEMCP, text) + 1;
 }
+
+NATIVE(ULONG) RtlxUnicodeStringToOemSize(const UNICODE_STRING *text)
+{
+	return RtlUnicodeStringToOemSize(text);
+}
+
+NATIVE(WCHAR) RtlAnsiCharToUnicodeChar(char **text)
+{
+	WCHAR character = 0;
+	MultiByteToWideChar(CP_ACP, 0, *text, 1, &character, 1);
+	++*text;
+	return character;
+}
+
+NATIVE(NTSTATUS) RtlMultiByteToUnicodeN(WCHAR *target, ULONG size, ULONG *used, const char *source, ULONG length)
+{
+	return widen(CP_ACP, target, size, used, source, length);
+}
+
+NATIVE(NTSTATUS) RtlMultiByteToUnicodeSize(ULONG *size, const char *source, ULONG length)
+{
+	*size = length ? (ULONG)MultiByteToWideChar(CP_ACP, 0, source, (int)length, NULL, 0) * sizeof(WCHAR) : 0;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlOemToUnicodeN(WCHAR *target, ULONG size, ULONG *used, const char *source, ULONG length)
+{
+	return widen(CP_OEMCP, target, size, used, source, length);
+}
+
+NATIVE(NTSTATUS) RtlUnicodeToOemN(char *target, ULONG size, ULONG *used, const WCHAR *source, ULONG length)
+{
+	return narrow(CP_OEMCP, FALSE, target, size, used, source, length);
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeToMultiByteN(char *target, ULONG size, ULONG *used, const WCHAR *source, ULONG length)
+{
+	return narrow(CP_ACP, TRUE, target, size, used, source, length);
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeToOemN(char *target, ULONG size, ULONG *used, const WCHAR *source, ULONG length)
+{
+	return narrow(CP_OEMCP, TRUE, target, size, used, source, length);
+}
+
+/* The next character of UTF-8, or U+FFFD with `*bad` set for bytes that are none, of which the longest valid start is taken. */
+static ULONG next_character(const BYTE **at, const BYTE *end, BOOL *bad)
+{
+	const BYTE first = *(*at)++;
+	if (first < 0x80)
+		return first;
+	const int more = first >= 0xc2 && first <= 0xdf ? 1 : (first & 0xf0) == 0xe0 ? 2 : first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+	ULONG value = more == 1 ? first & 0x1f : more == 2 ? first & 0x0f : first & 0x07;
+	/* The second byte has a narrower range after some first ones: no overlong forms, no surrogates, nothing past U+10FFFF. */
+	BYTE low = first == 0xe0 ? 0xa0 : first == 0xf0 ? 0x90 : 0x80, high = first == 0xed ? 0x9f : first == 0xf4 ? 0x8f : 0xbf;
+	int index = 0;
+	for (; index < more && *at < end && **at >= low && **at <= high; ++index) {
+		value = value << 6 | (*(*at)++ & 0x3f);
+		low = 0x80;
+		high = 0xbf;
+	}
+	if (more && index == more)
+		return value;
+	*bad = TRUE;
+	return 0xfffd;
+}
+
+NATIVE(NTSTATUS) RtlUTF8ToUnicodeN(WCHAR *target, ULONG size, ULONG *used, const char *source, ULONG length)
+{
+	const BYTE *at = (const BYTE *)source, *end = at + length;
+	const ULONG room = size / sizeof(WCHAR);
+	ULONG count = 0;
+	BOOL bad = FALSE, full = FALSE;
+	if (!source)
+		return STATUS_INVALID_PARAMETER_4;
+	if (!used)
+		return STATUS_INVALID_PARAMETER;
+	while (at < end) {
+		const ULONG character = next_character(&at, end, &bad), units = character >= 0x10000 ? 2 : 1;
+		if (target && count + units > room) {
+			full = TRUE;
+			break;
+		}
+		if (target && units == 2) {
+			target[count] = (WCHAR)(0xd7c0 + (character >> 10));
+			target[count + 1] = (WCHAR)(0xdc00 | (character & 0x3ff));
+		} else if (target) {
+			target[count] = (WCHAR)character;
+		}
+		count += units;
+	}
+	*used = count * sizeof(WCHAR);
+	return full ? STATUS_BUFFER_TOO_SMALL : bad ? STATUS_SOME_NOT_MAPPED : STATUS_SUCCESS;
+}
