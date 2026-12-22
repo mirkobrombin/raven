@@ -125,6 +125,72 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 			std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return ntohl(a[4]) < ntohl(b[4]); });
 		give_table(call, rows);
 	});
+	// GetBestRoute(destination, source, row): the route with the longest mask that holds the destination, the lowest metric first.
+	registry.add("GetBestRoute", 3, [](ApiCall &call) {
+		if (!call[2]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto rows = route_rows();
+		const std::vector<uint32_t> *best = nullptr;
+		for (const auto &row : rows)
+			if ((call.u32(0) & row[1]) == row[0] && (!best || std::pair(ntohl(row[1]), ~row[9]) > std::pair(ntohl((*best)[1]), ~(*best)[9])))
+				best = &row;
+		if (!best) {
+			call.ret(1232);  // ERROR_HOST_UNREACHABLE
+			return;
+		}
+		call.write(call[2], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(best->data()), best->size() * 4));
+		call.ret(0);
+	});
+	// SendARP(destination, source, hardware address, its length): the address of the host's own interface or of a neighbour the kernel knows.
+	registry.add("SendARP", 4, [](ApiCall &call) {
+		if (!call[2] || !call[3] || call.load<uint32_t>(call[3]) < 6) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		std::vector<uint8_t> found;
+		for (const auto &row : address_rows())
+			if (row[0] == call.u32(0))
+				for (const auto &interface : host_interfaces())
+					if (interface.index == row[1] && interface.hardware_length)
+						found.assign(interface.hardware, interface.hardware + 6);
+		for (const auto &row : neighbour_rows())
+			if (found.empty() && row[4] == call.u32(0) && row[5] != 2)
+				found.assign(reinterpret_cast<const uint8_t *>(&row[2]), reinterpret_cast<const uint8_t *>(&row[2]) + 6);
+		if (found.empty()) {
+			call.ret(67);  // ERROR_BAD_NET_NAME: nothing answers for the address
+			return;
+		}
+		call.write(call[2], found);
+		call.store<uint32_t>(call[3], 6);
+		call.ret(0);
+	});
+	// GetInterfaceInfo(info, size): the count, then for each interface that is not the loopback its index and a 128-character name.
+	registry.add("GetInterfaceInfo", 2, [](ApiCall &call) {
+		std::vector<std::vector<uint32_t>> rows;
+		for (const auto &interface : host_interfaces()) {
+			if (interface.type == if_type_loopback)
+				continue;
+			std::vector<uint32_t> row(65, 0);
+			row[0] = interface.index;
+			// The name mib_if_row gives the interface, which both calls spell the same.
+			std::memcpy(row.data() + 1, mib_if_row(interface).data(), 254);
+			rows.push_back(std::move(row));
+		}
+		give_table(call, rows);
+	});
+	registry.add("GetFriendlyIfIndex", 1, [](ApiCall &call) { call.ret(call.u32(0)); });
+	registry.add("if_nametoindex", 1, [](ApiCall &call) { call.ret(call[0] ? ::if_nametoindex(call.narrow(call[0], 256).c_str()) : 0); });
+	registry.add("if_indextoname", 2, [](ApiCall &call) {
+		char name[IF_NAMESIZE] = {};
+		if (!call[1] || !::if_indextoname(call.u32(0), name)) {
+			call.ret(0);
+			return;
+		}
+		call.put_narrow(call[1], name, 256);
+		call.ret(call[1]);
+	});
 	(void)context;
 }
 
