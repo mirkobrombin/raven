@@ -353,3 +353,97 @@ static BYTE narrow_character(WCHAR character)
 	char narrow[2] = "";
 	return WideCharToMultiByte(CP_ACP, 0, &character, 1, narrow, 2, NULL, NULL) == 1 ? (BYTE)narrow[0] : 0;
 }
+
+UINT WINAPI GetOutlineTextMetricsA(HDC dc, UINT size, LPOUTLINETEXTMETRICA result)
+{
+	const UINT wide_size = GetOutlineTextMetricsW(dc, 0, NULL);
+	OUTLINETEXTMETRICW *wide = wide_size ? gdi_allocate(wide_size) : NULL;
+	UINT needed = sizeof(OUTLINETEXTMETRICA);
+	if (!wide || !GetOutlineTextMetricsW(dc, wide_size, wide)) {
+		gdi_free(wide);
+		return 0;
+	}
+	const WCHAR *names[4] = {NULL, NULL, NULL, NULL};
+	PSTR *const offsets[4] = {&wide->otmpFamilyName, &wide->otmpFaceName, &wide->otmpStyleName, &wide->otmpFullName};
+	for (int i = 0; i < 4; ++i)
+		if (*offsets[i]) {
+			names[i] = (const WCHAR *)((const BYTE *)wide + (ULONG_PTR)*offsets[i]);
+			needed += WideCharToMultiByte(CP_ACP, 0, names[i], -1, NULL, 0, NULL, NULL);
+		}
+	if (!result) {
+		gdi_free(wide);
+		return needed;
+	}
+	OUTLINETEXTMETRICA *metrics = gdi_allocate(needed);
+	if (!metrics) {
+		gdi_free(wide);
+		return 0;
+	}
+	const TEXTMETRICW *text = &wide->otmTextMetrics;
+	/* The structures differ in the four characters, and in what comes after them by their size. */
+	CopyMemory(&metrics->otmTextMetrics, text, FIELD_OFFSET(TEXTMETRICW, tmFirstChar));
+	metrics->otmTextMetrics.tmFirstChar = narrow_character(text->tmFirstChar);
+	metrics->otmTextMetrics.tmLastChar = text->tmLastChar > 0xff ? 0xff : narrow_character(text->tmLastChar);
+	metrics->otmTextMetrics.tmDefaultChar = narrow_character(text->tmDefaultChar);
+	metrics->otmTextMetrics.tmBreakChar = narrow_character(text->tmBreakChar);
+	metrics->otmTextMetrics.tmItalic = text->tmItalic;
+	metrics->otmTextMetrics.tmUnderlined = text->tmUnderlined;
+	metrics->otmTextMetrics.tmStruckOut = text->tmStruckOut;
+	metrics->otmTextMetrics.tmPitchAndFamily = text->tmPitchAndFamily;
+	metrics->otmTextMetrics.tmCharSet = text->tmCharSet;
+	metrics->otmPanoseNumber = wide->otmPanoseNumber;
+	CopyMemory(&metrics->otmfsSelection, &wide->otmfsSelection,
+		FIELD_OFFSET(OUTLINETEXTMETRICW, otmpFamilyName) - FIELD_OFFSET(OUTLINETEXTMETRICW, otmfsSelection));
+	metrics->otmSize = needed;
+	PSTR *const targets[4] = {&metrics->otmpFamilyName, &metrics->otmpFaceName, &metrics->otmpStyleName, &metrics->otmpFullName};
+	UINT at = sizeof *metrics;
+	for (int i = 0; i < 4; ++i)
+		if (names[i]) {
+			*targets[i] = (PSTR)(ULONG_PTR)at;
+			at += WideCharToMultiByte(CP_ACP, 0, names[i], -1, (char *)metrics + at, needed - at, NULL, NULL);
+		}
+	const UINT copied = size < needed ? size : needed;
+	CopyMemory(result, metrics, copied);
+	gdi_free(metrics);
+	gdi_free(wide);
+	return copied;
+}
+
+BOOL WINAPI GetRasterizerCaps(LPRASTERIZER_STATUS status, UINT size)
+{
+	const RASTERIZER_STATUS known = {sizeof known, TT_AVAILABLE | TT_ENABLED, 0};
+	if (!status || !size) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	CopyMemory(status, &known, size < sizeof known ? size : sizeof known);
+	return TRUE;
+}
+
+/* The families when there is no name, and the fonts of the one there is, as the later function lists them too. */
+int WINAPI EnumFontsA(HDC dc, LPCSTR face, FONTENUMPROCA callback, LPARAM data)
+{
+	return EnumFontFamiliesA(dc, face, callback, data);
+}
+
+/* The origin of the brush is kept by hand since Windows 95. */
+BOOL WINAPI FixBrushOrgEx(HDC dc, int x, int y, LPPOINT previous) { return FALSE; }
+int WINAPI GdiSetBatchLimit(DWORD limit) { return 20; }
+DWORD WINAPI GdiGetBatchLimit(void) { return 20; }
+
+/* Nothing draws after the call that started it has returned, so there is nothing to cancel. */
+BOOL WINAPI CancelDC(HDC dc) { return GetObjectType(dc) != 0; }
+int WINAPI DrawEscape(HDC dc, int escape, int size, LPCSTR bytes) { return 0; }
+
+/* The compositor owns the ramps of the screen: only the plain one, which is there already, can be set. */
+static WORD plain_ramp(UINT step) { return (WORD)(step << 8 | step); }
+
+BOOL WINAPI GetDeviceGammaRamp(HDC dc, LPVOID ramps)
+{
+	WORD *values = ramps;
+	if (!values || GetObjectType(dc) != OBJ_DC)
+		return FALSE;
+	for (UINT i = 0; i < 3 * 256; ++i)
+		values[i] = plain_ramp(i & 0xff);
+	return TRUE;
+}
