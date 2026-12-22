@@ -342,3 +342,80 @@ __declspec(dllexport) HRESULT WINAPI MFUnlockWorkQueue(DWORD id)
 	ReleaseSRWLockExclusive(&queues_lock);
 	return queue ? S_OK : MF_E_INVALID_WORKQUEUE;
 }
+
+/* The queue of a class of the multimedia scheduler, one for all who name the class. */
+__declspec(dllexport) HRESULT WINAPI MFLockSharedWorkQueue(PCWSTR class, LONG priority, DWORD *task, DWORD *out)
+{
+	work_queue *queue;
+	(void)priority;
+	(void)task;
+	if (!class || !out)
+		return E_INVALIDARG;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&queues_lock);
+	for (queue = queues; queue; queue = queue->next)
+		if (queue->class && !lstrcmpiW(queue->class, class))
+			break;
+	if (queue)
+		++queue->references;
+	else if ((queue = add_queue(last_queue + 0x10000, SHARED_THREADS, FALSE, class)))
+		last_queue = queue->id;
+	*out = queue ? queue->id : 0;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : E_OUTOFMEMORY;
+}
+
+/* Work that waits for a time or an event --------------------------------------------------------------------- */
+
+/* The header declares this without the calling convention Windows gives it. */
+typedef void (CALLBACK *period_callback)(IUnknown *context);
+
+typedef struct waiting_item {
+	struct waiting_item *next;
+	DWORD key;
+	HANDLE wait;
+	IMFAsyncResult *result;
+	DWORD queue;
+	period_callback periodic;
+	IUnknown *context;
+} waiting_item;
+
+enum { PERIOD_MILLISECONDS = 10 };
+
+static SRWLOCK waiting_lock = SRWLOCK_INIT;
+static waiting_item *waiting;
+static DWORD last_key;
+static HANDLE never; /* an event nobody sets, for the items that wait for a time only */
+
+static waiting_item *take_waiting(DWORD key)
+{
+	waiting_item *item, **place;
+	AcquireSRWLockExclusive(&waiting_lock);
+	for (place = &waiting; *place && (*place)->key != key; place = &(*place)->next)
+		;
+	if ((item = *place))
+		*place = item->next;
+	ReleaseSRWLockExclusive(&waiting_lock);
+	return item;
+}
+
+static void free_waiting(waiting_item *item)
+{
+	if (item->result)
+		IMFAsyncResult_Release(item->result);
+	if (item->context)
+		IUnknown_Release(item->context);
+	LocalFree(item);
+}
+
+static void CALLBACK waiting_over(void *parameter, BOOLEAN timed_out)
+{
+	waiting_item *item = take_waiting((DWORD)(ULONG_PTR)parameter);
+	(void)timed_out;
+	if (!item)
+		return;
+	put_item(item->queue, 0, item->result);
+	UnregisterWaitEx(item->wait, NULL);
+	free_waiting(item);
+}
