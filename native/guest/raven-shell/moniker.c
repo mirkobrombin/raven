@@ -489,3 +489,86 @@ static HRESULT relative_path(const moniker *self, const moniker *other, IMoniker
 	HeapFree(GetProcessHeap(), 0, path);
 	return result;
 }
+
+HRESULT WINAPI MonikerRelativePathTo(LPMONIKER from, LPMONIKER to, LPMONIKER *out, WINBOOL reserved)
+{
+	IMoniker **left, **right, *up = NULL, *down = NULL, *anti = NULL;
+	ULONG left_count, right_count, shared = 0, index;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!from || !to)
+		return E_INVALIDARG;
+	const moniker *self = raven_moniker_of(from), *other = raven_moniker_of(to);
+	if (self && other && self->kind == KIND_FILE && other->kind == KIND_FILE)
+		return relative_path(self, other, out);
+	left_count = parts_of(from);
+	right_count = parts_of(to);
+	left = HeapAlloc(GetProcessHeap(), 0, (left_count + right_count) * sizeof *left);
+	if (!left)
+		return E_OUTOFMEMORY;
+	right = left + left_count;
+	add_parts(left, from);
+	add_parts(right, to);
+	while (shared < left_count && shared < right_count && IMoniker_IsEqual(left[shared], right[shared]) == S_OK)
+		++shared;
+	if (!shared) {
+		*out = to;
+		IMoniker_AddRef(to);
+		result = MK_S_HIM;
+	} else {
+		result = raven_compose(right + shared, right_count - shared, &down);
+		for (index = shared; SUCCEEDED(result) && index < left_count; ++index) {
+			IMoniker *longer = NULL;
+			result = CreateAntiMoniker(&anti);
+			if (SUCCEEDED(result)) {
+				result = CreateGenericComposite(anti, up, &longer);
+				IMoniker_Release(anti);
+			}
+			if (up)
+				IMoniker_Release(up);
+			up = longer;
+		}
+		if (SUCCEEDED(result))
+			result = CreateGenericComposite(up, down, out);
+		if (up)
+			IMoniker_Release(up);
+		if (down)
+			IMoniker_Release(down);
+	}
+	for (index = 0; index < left_count + right_count; ++index)
+		IMoniker_Release(left[index]);
+	HeapFree(GetProcessHeap(), 0, left);
+	return result;
+}
+
+static HRESULT WINAPI moniker_RelativePathTo(IMoniker *iface, IMoniker *other, IMoniker **out)
+{
+	return MonikerRelativePathTo(iface, other, out, TRUE);
+}
+
+/* --- Names. --- */
+
+static HRESULT composite_name(const moniker *self, IBindCtx *context, LPOLESTR *out)
+{
+	LPOLESTR name = NULL, part, longer;
+	ULONG index;
+	for (index = 0; index < self->count; ++index) {
+		const HRESULT result = IMoniker_GetDisplayName(self->parts[index], context, NULL, &part);
+		longer = SUCCEEDED(result) ? CoTaskMemRealloc(name, ((name ? lstrlenW(name) : 0) + lstrlenW(part) + 1) * sizeof(WCHAR)) : NULL;
+		if (!longer) {
+			CoTaskMemFree(name);
+			if (SUCCEEDED(result))
+				CoTaskMemFree(part);
+			return SUCCEEDED(result) ? E_OUTOFMEMORY : result;
+		}
+		if (!name)
+			longer[0] = 0;
+		name = longer;
+		lstrcatW(name, part);
+		CoTaskMemFree(part);
+	}
+	*out = name;
+	return S_OK;
+}
