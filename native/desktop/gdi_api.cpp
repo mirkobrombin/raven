@@ -1044,8 +1044,12 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			auto &dc = require_dc(call, 0);
 			if (!dc.path || !dc.path->open || dc.path->figures.empty())
 				throw uint32_t(1003);
-			// The next point starts a figure of its own.
-			dc.path->figures.push_back({});
+			auto &figure = dc.path->figures.back();
+			if (!figure.empty()) {
+				figure.push_back(figure.front());
+				// The next point starts a figure of its own.
+				dc.path->figures.push_back({});
+			}
 			call.ret(1);
 		});
 	});
@@ -1093,18 +1097,20 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				}
 				if ((types[size_t(index)] & 1) && !closed && !figures.empty()) {
 					current = figures.back().front();
-					if (!dc.path || !dc.path->open)
-						figures.back().push_back(current);
+					figures.back().push_back(current);
 					closed = true;
 				}
 			}
 			dc.position_x = int32_t(std::lround(current[0]));
 			dc.position_y = int32_t(std::lround(current[1]));
 			if (dc.path && dc.path->open) {
-				if (!dc.path->figures.empty() && dc.path->figures.back().empty())
-					dc.path->figures.pop_back();
 				for (auto &figure : figures)
-					dc.path->figures.push_back(std::move(figure));
+					if (figure.size() > 2 && figure.front() == figure.back()) {
+						figure.pop_back();
+						record_figure(dc, std::move(figure), true);
+					} else {
+						record_figure(dc, std::move(figure), false);
+					}
 				call.ret(1);
 				return;
 			}
@@ -1120,8 +1126,8 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			call.ret(1);
 		});
 	});
-	// FillPath, StrokePath and StrokeAndFillPath(dc): the closed path filled with the brush as the polygon fill mode says, its figures
-	// outlined, closed, with the pen, or both; the path is used up.
+	// FillPath, StrokePath and StrokeAndFillPath(dc): the finished path filled with the brush as the polygon fill mode says, its figures
+	// outlined with the pen, or both, which closes them; the path is used up.
 	const auto draw_path = [=, this](ApiCall &call, bool fill, bool stroke) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
@@ -1141,7 +1147,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 					for (const auto &point : figure)
 						points.push_back({int32_t(std::lround(point[0])), int32_t(std::lround(point[1]))});
 					if (points.size() > 1)
-						painter.polyline(points, selected_pen(objects, dc), true);
+						painter.polyline(points, selected_pen(objects, dc), fill);
 				}
 			if (painter.changed())
 				touched(dc);
@@ -1273,13 +1279,20 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	});
 
 	// ---- shapes ----
+	// Inside a path bracket a shape is recorded as a figure of the path and nothing is drawn.
+	const auto recording = [](const DesktopDC &dc) { return dc.path && dc.path->open; };
 	registry.add("Rectangle", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
-			Painter painter(objects, dc);
 			int64_t left = call.i32(1), top = call.i32(2), right = call.i32(3), bottom = call.i32(4);
 			if (right < left) std::swap(left, right);
 			if (bottom < top) std::swap(top, bottom);
+			const double x0 = double(left), y0 = double(top), x1 = double(right - 1), y1 = double(bottom - 1);
+			if (recording(dc) && record_figure(dc, {{x1, y0}, {x0, y0}, {x0, y1}, {x1, y1}}, true)) {
+				call.ret(1);
+				return;
+			}
+			Painter painter(objects, dc);
 			const auto &brush = selected_brush(objects, dc);
 			const auto &pen = selected_pen(objects, dc);
 			if (right > left && bottom > top) {
@@ -1299,6 +1312,10 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	registry.add("RoundRect", 7, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
+			if (recording(dc) && record_figure(dc, rounded_figure(call.i32(1), call.i32(2), call.i32(3), call.i32(4), std::abs(call.i32(5)), std::abs(call.i32(6))), true)) {
+				call.ret(1);
+				return;
+			}
 			Painter painter(objects, dc);
 			painter.ellipse(call.i32(1), call.i32(2), call.i32(3), call.i32(4), std::abs(call.i32(5)), std::abs(call.i32(6)), true);
 			if (painter.changed())
@@ -1309,6 +1326,10 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	registry.add("Ellipse", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
+			if (recording(dc) && record_figure(dc, rounded_figure(call.i32(1), call.i32(2), call.i32(3), call.i32(4), call.i32(3) - call.i32(1), call.i32(4) - call.i32(2)), true)) {
+				call.ret(1);
+				return;
+			}
 			Painter painter(objects, dc);
 			painter.ellipse(call.i32(1), call.i32(2), call.i32(3), call.i32(4), 0, 0, false);
 			if (painter.changed())
@@ -1330,12 +1351,22 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		}
 		return points;
 	};
+	const auto figure_of = [](std::span<const std::pair<int32_t, int32_t>> points) {
+		Figure figure;
+		for (const auto &[x, y] : points)
+			figure.push_back({double(x), double(y)});
+		return figure;
+	};
 	registry.add("Polygon", 3, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const auto points = read_points(call, call[1], call.i32(2));
 			if (points.size() < 2)
 				throw uint32_t(87);
+			if (recording(dc) && record_figure(dc, figure_of(points), true)) {
+				call.ret(1);
+				return;
+			}
 			Painter painter(objects, dc);
 			painter.polygon(points);
 			if (painter.changed())
@@ -1349,6 +1380,10 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			const auto points = read_points(call, call[1], call.i32(2));
 			if (points.size() < 2)
 				throw uint32_t(87);
+			if (recording(dc) && record_figure(dc, figure_of(points), false)) {
+				call.ret(1);
+				return;
+			}
 			Painter painter(objects, dc);
 			painter.polyline(points, selected_pen(objects, dc), false);
 			if (painter.changed())
@@ -1363,12 +1398,14 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			if (points.empty())
 				throw uint32_t(87);
 			points.insert(points.begin(), {dc.position_x, dc.position_y});
-			Painter painter(objects, dc);
-			painter.polyline(points, selected_pen(objects, dc), false);
+			if (!recording(dc) || !record_figure(dc, figure_of(points), false)) {
+				Painter painter(objects, dc);
+				painter.polyline(points, selected_pen(objects, dc), false);
+				if (painter.changed())
+					touched(dc);
+			}
 			dc.position_x = points.back().first;
 			dc.position_y = points.back().second;
-			if (painter.changed())
-				touched(dc);
 			call.ret(1);
 		});
 	});
@@ -1385,6 +1422,10 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				uint32_t count;
 				std::memcpy(&count, counts.data() + size_t(i) * 4, 4);
 				const auto points = read_points(call, cursor, int32_t(count));
+				if (recording(dc) && !points.empty() && record_figure(dc, figure_of(points), false)) {
+					cursor += uint64_t(count) * 8;
+					continue;
+				}
 				painter.polyline(points, selected_pen(objects, dc), false);
 				cursor += uint64_t(count) * 8;
 			}
@@ -1396,13 +1437,16 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	registry.add("LineTo", 3, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
-			Painter painter(objects, dc);
-			Painter::Stroke stroke;
-			painter.line(dc.position_x, dc.position_y, call.i32(1), call.i32(2), selected_pen(objects, dc), false, stroke);
+			const std::pair<int32_t, int32_t> ends[2] = {{dc.position_x, dc.position_y}, {call.i32(1), call.i32(2)}};
+			if (!recording(dc) || !record_figure(dc, figure_of(ends), false)) {
+				Painter painter(objects, dc);
+				Painter::Stroke stroke;
+				painter.line(ends[0].first, ends[0].second, ends[1].first, ends[1].second, selected_pen(objects, dc), false, stroke);
+				if (painter.changed())
+					touched(dc);
+			}
 			dc.position_x = call.i32(1);
 			dc.position_y = call.i32(2);
-			if (painter.changed())
-				touched(dc);
 			call.ret(1);
 		});
 	});
