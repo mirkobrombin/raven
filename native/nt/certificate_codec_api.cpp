@@ -174,3 +174,93 @@ void decode(ApiCall &call, KernelContext &context, uint64_t parameters, uint64_t
 	else
 		call.fail(error_bad_tag);
 }
+
+// The lines CryptFormatObject writes about an extension; none for one it does not know.
+std::vector<std::u16string> describe(uint32_t type, const Bytes &encoded)
+{
+	const auto image = type && has_structure(type) ? decode_structure(type, encoded, 8, false) : std::nullopt;
+	if (!image)
+		return {};
+	const HostStructure held(*image);
+	std::vector<std::u16string> lines;
+	const auto pairs = [](const Bytes &bytes, const char *between) {
+		std::string text;
+		char pair[4];
+		for (const auto byte : bytes) {
+			std::snprintf(pair, sizeof pair, "%02x", byte);
+			text += (text.empty() ? "" : between) + std::string(pair);
+		}
+		return widen_ascii(text);
+	};
+	switch (type) {
+	case 12: // the other names
+		for (uint32_t index = 0; index < held.number(0); ++index) {
+			const size_t entry = held.pointer(8) + index * 24;
+			switch (held.number(entry)) {
+			case 2: lines.push_back(u"RFC822 Name=" + held.wide(held.pointer(entry + 8))); break;
+			case 3: lines.push_back(u"DNS Name=" + held.wide(held.pointer(entry + 8))); break;
+			case 7: lines.push_back(u"URL=" + held.wide(held.pointer(entry + 8))); break;
+			case 8: {
+				const auto address = held.blob(entry + 8);
+				std::string text;
+				for (const auto byte : address)
+					text += (text.empty() ? "" : ".") + std::to_string(byte);
+				lines.push_back(u"IP Address=" + (address.size() == 4 ? widen_ascii(text) : pairs(address, " ")));
+				break;
+			}
+			case 9: lines.push_back(u"Registered ID=" + widen_ascii(held.narrow(held.pointer(entry + 8)))); break;
+			default: return {};
+			}
+		}
+		break;
+	case 14: { // the uses of the key
+		static constexpr std::u16string_view uses[] = {u"Digital Signature", u"Non-Repudiation", u"Key Encipherment", u"Data Encipherment", u"Key Agreement", u"Certificate Signing",
+			u"Off-line CRL Signing, CRL Signing", u"Encipher Only", u"Decipher Only"};
+		const auto bits = held.blob(0);
+		std::u16string text;
+		for (size_t index = 0; index < std::size(uses); ++index)
+			if (index / 8 < bits.size() && bits[index / 8] >> (7 - index % 8) & 1)
+				text += (text.empty() ? u"" : u", ") + std::u16string(uses[index]);
+		lines.push_back((text.empty() ? u"Unknown Key Usage" : text) + u" (" + pairs(bits, " ") + u")");
+		break;
+	}
+	case 15: // the basic constraints
+		lines.push_back(held.number(0) ? u"Subject Type=CA" : u"Subject Type=End Entity");
+		lines.push_back(u"Path Length Constraint=" + (held.number(4) ? widen_ascii(std::to_string(held.number(8))) : u"None"));
+		break;
+	case 25: lines.push_back(pairs(held.blob(0), "")); break;
+	case 36: // the purposes
+		for (uint32_t index = 0; index < held.number(0); ++index) {
+			const auto name = held.narrow(held.pointer(held.pointer(8) + index * 8));
+			const auto *known = find_identifier(name, 7);
+			lines.push_back((known ? std::u16string(known->name) : u"Unknown Key Usage") + u" (" + widen_ascii(name) + u")");
+		}
+		break;
+	default: break;
+	}
+	return lines;
+}
+
+void format(ApiCall &call)
+{
+	constexpr uint32_t multi_line = 1, no_hexadecimal = 0x10;
+	const bool lines = call.u32(2) & multi_line;
+	const auto encoded = call.read(call[5], call.u32(6));
+	std::u16string text;
+	for (const auto &line : describe(structure_type(call, call[4]), encoded))
+		text += lines ? line + u"\r\n" : (text.empty() ? u"" : u", ") + line;
+	if (text.empty()) {
+		if (call.u32(2) & no_hexadecimal) {
+			call.fail(error_file_not_found);
+			return;
+		}
+		for (const auto byte : encoded) {
+			char pair[4];
+			std::snprintf(pair, sizeof pair, "%02x", byte);
+			text += (text.empty() ? u"" : u" ") + widen_ascii(pair);
+		}
+	}
+	Bytes answered((text.size() + 1) * 2);
+	std::memcpy(answered.data(), text.data(), text.size() * 2);
+	answer_sized(call, call[7], call[8], answered);
+}
