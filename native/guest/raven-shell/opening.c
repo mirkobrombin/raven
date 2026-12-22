@@ -180,3 +180,79 @@ HRESULT WINAPI SHGetImageList(int kind, REFIID iid, void **out)
 /* The recycle bin -------------------------------------------------------------------------------------------- */
 
 static const WCHAR bin[] = L"C:\\$Recycle.Bin";
+
+/* How many bytes the files below a folder have; deletes them on the way when asked to. */
+static ULONGLONG walk_bin(const WCHAR *folder, BOOL delete, DWORD *items)
+{
+	WCHAR path[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	ULONGLONG size = 0;
+	HANDLE search;
+	join_path(path, MAX_PATH, folder, L"*");
+	search = FindFirstFileW(path, &found);
+	if (search == INVALID_HANDLE_VALUE)
+		return 0;
+	do {
+		const BOOL link = found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT, directory = found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+		if (!lstrcmpW(found.cFileName, L".") || !lstrcmpW(found.cFileName, L"..") || !lstrcmpiW(found.cFileName, L"desktop.ini"))
+			continue;
+		if (items)
+			++*items;
+		join_path(path, MAX_PATH, folder, found.cFileName);
+		if (!directory)
+			size += (ULONGLONG)found.nFileSizeHigh << 32 | found.nFileSizeLow;
+		/* A link is taken away itself; what it leads to is not in the bin. */
+		if (directory && !link)
+			size += walk_bin(path, delete, NULL);
+		if (delete && found.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+			SetFileAttributesW(path, found.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+		if (delete && !(directory ? RemoveDirectoryW(path) : DeleteFileW(path)))
+			SetLastError(ERROR_ACCESS_DENIED);
+	} while (FindNextFileW(search, &found));
+	FindClose(search);
+	return size;
+}
+
+/* The one bin is that of drive C:. */
+static BOOL has_bin(const WCHAR *root) { return !root || !*root || (*root | 32) == L'c'; }
+
+HRESULT WINAPI SHQueryRecycleBinW(LPCWSTR root, SHQUERYRBINFO *out)
+{
+	DWORD items = 0;
+	if (!out || out->cbSize < sizeof *out)
+		return E_INVALIDARG;
+	out->i64Size = has_bin(root) ? walk_bin(bin, FALSE, &items) : 0;
+	out->i64NumItems = items;
+	return S_OK;
+}
+
+HRESULT WINAPI SHQueryRecycleBinA(LPCSTR root, SHQUERYRBINFO *out)
+{
+	const WCHAR wide[2] = {root ? *root : 0};
+	return SHQueryRecycleBinW(wide, out);
+}
+
+HRESULT WINAPI SHEmptyRecycleBinW(HWND window, LPCWSTR root, DWORD flags)
+{
+	DWORD items = 0;
+	if (has_bin(root))
+		walk_bin(bin, FALSE, &items);
+	if (!items)
+		return E_UNEXPECTED;
+	if (!(flags & SHERB_NOCONFIRMATION) &&
+		MessageBoxW(window, L"Are you sure you want to permanently delete all the items in the Recycle Bin?", L"Empty Recycle Bin", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+		return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+	walk_bin(bin, TRUE, NULL);
+	items = 0;
+	walk_bin(bin, FALSE, &items);
+	return items ? HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) : S_OK;
+}
+
+HRESULT WINAPI SHEmptyRecycleBinA(HWND window, LPCSTR root, DWORD flags)
+{
+	const WCHAR wide[2] = {root ? *root : 0};
+	return SHEmptyRecycleBinW(window, wide, flags);
+}
+
+/* The file operations give no mappings of names, so there is never one to free. */
+void WINAPI SHFreeNameMappings(HANDLE mappings) {}
