@@ -7180,6 +7180,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${hid_sources} VERBATIM)
                 add_custom_target(hid_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
+                # ncrypt.dll, the key storage over bcrypt.dll, for each width.
+                set(ncrypt_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ncrypt)
+                set(ncrypt_sources ${ncrypt_source}/provider.c ${ncrypt_source}/keys.c ${ncrypt_source}/files.c ${ncrypt_source}/properties.c ${ncrypt_source}/protect.c ${ncrypt_source}/ncrypt.def)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_DLLTOOL} -d ${ncrypt_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ncrypt64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${ncrypt_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ncrypt32.a
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll
+                        ${ncrypt_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ncrypt64.a -lbcrypt -lcrypt32 -ladvapi32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll
+                        ${ncrypt_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ncrypt32.a -lbcrypt -lcrypt32 -ladvapi32 -lkernel32 -lgcc
+                    DEPENDS ${ncrypt_sources} ${ncrypt_source}/storage.h ${ncrypt_source}/ravenhost64.def ${ncrypt_source}/ravenhost32.def VERBATIM)
+                add_custom_target(ncrypt_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll)
                 # raven-d3d11.dll, the d3d11.dll in front of the one the runtime is given, for each width.
                 set(d3d11_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/d3d11.c ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll
@@ -7286,6 +7300,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hid_fixture${width} ALL DEPENDS ${hid_client} hid_component)
                     add_test(NAME native_hid_x${width} COMMAND raven --run-process --execution=native ${hid_client})
                     set_tests_properties(native_hid_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(ncrypt_client ${CMAKE_CURRENT_BINARY_DIR}/ncrypt-client${width}.exe)
+                    add_custom_command(OUTPUT ${ncrypt_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
+                            -o ${ncrypt_client} ${LOADER_SOURCES}/ncrypt_client.c -lncrypt -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/ncrypt_client.c VERBATIM)
+                    add_custom_target(ncrypt_fixture${width} ALL DEPENDS ${ncrypt_client} ncrypt_component)
+                    add_test(NAME native_ncrypt_x${width} COMMAND raven --run-process --execution=native ${ncrypt_client})
+                    set_tests_properties(native_ncrypt_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ncrypt-client-prefix${width})
                     set(stream_client ${CMAKE_CURRENT_BINARY_DIR}/stream-client${width}.exe)
                     add_custom_command(OUTPUT ${stream_client}
                         COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
