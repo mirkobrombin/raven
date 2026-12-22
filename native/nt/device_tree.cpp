@@ -76,3 +76,83 @@ std::vector<fs::path> entries(const fs::path &directory)
 	std::sort(found.begin(), found.end());
 	return found;
 }
+
+// The names of makers and of their devices, from the list every distribution has: a line for a maker, and a line after a tab for each of its
+// devices.
+class PciNames {
+public:
+	using Identity = std::pair<uint16_t, uint16_t>;
+	// The names of these devices, taken in one reading of the list, which has tens of thousands of lines.
+	PciNames(const std::vector<fs::path> &lists, const std::set<Identity> &wanted)
+	{
+		std::ifstream file;
+		for (const auto &list : lists)
+			if (file.open(list); file.is_open())
+				break;
+		std::set<uint16_t> makers;
+		for (const auto &[vendor, device] : wanted)
+			makers.insert(vendor);
+		uint16_t vendor = 0;
+		std::string maker;
+		for (std::string line; std::getline(file, line);) {
+			// Classes of devices, "C 03", come after the last maker.
+			if (line.starts_with("C "))
+				break;
+			if (line.empty() || line[0] == '#' || (line[0] == '\t' && (maker.empty() || line.size() <= 7 || line[1] == '\t')))
+				continue;
+			const auto number = uint16_t(std::strtoul(line.c_str() + (line[0] == '\t'), nullptr, 16));
+			if (line[0] == '\t') {
+				if (wanted.contains({vendor, number}))
+					names[{vendor, number}].second = line.substr(7);
+				continue;
+			}
+			vendor = number;
+			maker = line.size() > 6 && makers.contains(vendor) ? line.substr(6) : std::string();
+			if (!maker.empty())
+				for (const auto &identity : wanted)
+					if (identity.first == vendor)
+						names[identity].first = maker;
+		}
+	}
+	// The maker's name and the device's, empty when the list does not have them.
+	std::pair<std::string, std::string> find(Identity identity) const
+	{
+		const auto found = names.find(identity);
+		return found == names.end() ? std::pair<std::string, std::string>() : found->second;
+	}
+
+private:
+	std::map<Identity, std::pair<std::string, std::string>> names;
+};
+
+const PciNames &pci_names(const std::vector<fs::path> &lists, const std::set<PciNames::Identity> &wanted)
+{
+	// The devices of a computer hardly change, so the list is read again only when they do.
+	static std::mutex guard;
+	static std::map<std::pair<std::vector<fs::path>, std::set<PciNames::Identity>>, PciNames> known;
+	const std::lock_guard hold(guard);
+	const auto found = known.find({lists, wanted});
+	return found != known.end() ? found->second : known.try_emplace({lists, wanted}, lists, wanted).first->second;
+}
+
+std::u16string interface_path(std::u16string_view instance, const Guid &guid)
+{
+	std::u16string path = u"\\\\?\\";
+	for (const auto letter : instance)
+		path += letter == u'\\' ? u'#' : letter;
+	return path + u"#" + guid_text(guid);
+}
+
+struct PciKind {
+	uint32_t mask, value;
+	std::u16string_view setup, description;
+};
+
+const PciKind &pci_kind(uint32_t code)
+{
+	static const PciKind kinds[] = {{0xff0000, 0x030000, u"Display", u"Display adapter"}, {0xff0000, 0x020000, u"Net", u"Network controller"},
+		{0xff0000, 0x040000, u"Media", u"Audio device"}, {0xffff00, 0x0c0300, u"USB", u"USB host controller"}, {0xffff00, 0x010800, u"SCSIAdapter", u"NVM Express controller"},
+		{0xff0000, 0x010000, u"HDC", u"Storage controller"}, {0xffff00, 0x060400, u"System", u"PCI-to-PCI bridge"}, {0, 0, u"System", u"PCI device"}};
+	// The last kind takes every code.
+	return *std::find_if(std::begin(kinds), std::end(kinds), [&](const auto &kind) { return (code & kind.mask) == kind.value; });
+}
