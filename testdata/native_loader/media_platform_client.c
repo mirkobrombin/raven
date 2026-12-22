@@ -238,3 +238,75 @@ static DWORD WINAPI lock_elsewhere(void *parameter)
 	IUnknown *device;
 	return (DWORD)IMFDXGIDeviceManager_LockDevice((IMFDXGIDeviceManager *)arguments[0], arguments[1], &IID_IUnknown, (void **)&device, FALSE);
 }
+
+/* Any object stands for the device here; the manager only hands it on. */
+static int try_manager(IUnknown *a, IUnknown *b)
+{
+	IMFDXGIDeviceManager *manager;
+	IUnknown *device;
+	HANDLE handle, second, thread;
+	DWORD code;
+	UINT token;
+	if (MFLockDXGIDeviceManager(&token, &manager) || IMFDXGIDeviceManager_OpenDeviceHandle(manager, &handle) != (HRESULT)0x80041000 || IMFDXGIDeviceManager_ResetDevice(manager, a, token + 1) != E_INVALIDARG ||
+		IMFDXGIDeviceManager_ResetDevice(manager, a, token) || IMFDXGIDeviceManager_OpenDeviceHandle(manager, &handle) || IMFDXGIDeviceManager_OpenDeviceHandle(manager, &second) || handle == second)
+		return 50;
+	if (IMFDXGIDeviceManager_LockDevice(manager, handle, &IID_IUnknown, (void **)&device, FALSE) || device != a)
+		return 51;
+	IUnknown_Release(device);
+	void *arguments[2] = {manager, second};
+	thread = CreateThread(NULL, 0, lock_elsewhere, arguments, 0, NULL);
+	if (WaitForSingleObject(thread, 5000) || !GetExitCodeThread(thread, &code) || code != 0x80041002)
+		return 52;
+	CloseHandle(thread);
+	if (IMFDXGIDeviceManager_UnlockDevice(manager, handle, FALSE) || IMFDXGIDeviceManager_UnlockDevice(manager, handle, FALSE) != E_INVALIDARG || IMFDXGIDeviceManager_ResetDevice(manager, b, token) ||
+		IMFDXGIDeviceManager_TestDevice(manager, handle) != (HRESULT)0x80041001 || IMFDXGIDeviceManager_CloseDeviceHandle(manager, handle) || IMFDXGIDeviceManager_TestDevice(manager, handle) != E_HANDLE)
+		return 53;
+	IMFDXGIDeviceManager_Release(manager);
+	return MFUnlockDXGIDeviceManager() || MFUnlockDXGIDeviceManager() != E_UNEXPECTED ? 54 : 0;
+}
+
+/* Writes an image through its lines and reads it back without space between them, then the other way. */
+static int try_image(IMFMediaBuffer *buffer, DWORD width, DWORD height, BOOL bottom_up)
+{
+	IMF2DBuffer2 *flat;
+	BYTE *first, *start, *bytes;
+	DWORD length, longest;
+	LONG pitch;
+	if (IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer2, (void **)&flat) || IMF2DBuffer2_Lock2DSize(flat, MF2DBuffer_LockFlags_Write, &first, &pitch, &start, &length))
+		return 1;
+	for (DWORD y = 0; y < height; ++y)
+		for (DWORD x = 0; x < width * 4; ++x)
+			first[(LONG)y * pitch + (LONG)x] = (BYTE)(y * 16 + x);
+	if (IMFMediaBuffer_Lock(buffer, &bytes, NULL, NULL) != MF_E_INVALIDREQUEST || IMF2DBuffer2_Unlock2D(flat) || IMFMediaBuffer_Lock(buffer, &bytes, &longest, NULL) || longest != width * 4 * height)
+		return 2;
+	for (DWORD y = 0; y < height; ++y)
+		for (DWORD x = 0; x < width * 4; ++x)
+			if (bytes[(bottom_up ? height - 1 - y : y) * width * 4 + x] != (BYTE)(y * 16 + x))
+				return 3;
+	bytes[0] = 0xee;
+	if (IMF2DBuffer2_Lock2D(flat, &first, &pitch) != MF_E_UNEXPECTED || IMFMediaBuffer_Unlock(buffer) || IMF2DBuffer2_Lock2DSize(flat, MF2DBuffer_LockFlags_Read, &first, &pitch, &start, &length) ||
+		first[bottom_up ? (LONG)(height - 1) * pitch : 0] != 0xee || IMF2DBuffer2_Unlock2D(flat) || IMF2DBuffer2_Unlock2D(flat) != HRESULT_FROM_WIN32(ERROR_WAS_UNLOCKED))
+		return 4;
+	IMF2DBuffer2_Release(flat);
+	return 0;
+}
+
+static int try_images(void)
+{
+	IMFMediaBuffer *buffer, *part;
+	BYTE *whole, *inside;
+	DWORD longest;
+	int failed;
+	if (MFCreate2DMediaBuffer(5, 3, MFVideoFormat_RGB32.Data1, FALSE, &buffer) || (failed = try_image(buffer, 5, 3, FALSE)) || IMFMediaBuffer_Release(buffer))
+		return 60 + failed;
+	if (MFCreate2DMediaBuffer(5, 3, MFVideoFormat_RGB32.Data1, TRUE, &buffer) || (failed = try_image(buffer, 5, 3, TRUE)) || IMFMediaBuffer_Release(buffer))
+		return 65 + failed;
+	if (MFCreateMemoryBuffer(100, &buffer) || MFCreateMediaBufferWrapper(buffer, 90, 11, &part) != E_INVALIDARG || MFCreateMediaBufferWrapper(buffer, 40, 20, &part) || IMFMediaBuffer_Lock(buffer, &whole, NULL, NULL) ||
+		IMFMediaBuffer_Lock(part, &inside, &longest, NULL) || inside != whole + 40 || longest != 20)
+		return 70;
+	IMFMediaBuffer_Unlock(part);
+	IMFMediaBuffer_Unlock(buffer);
+	return IMFMediaBuffer_Release(part) || IMFMediaBuffer_Release(buffer) ? 71 : 0;
+}
+
+typedef HRESULT (WINAPI *create_d3d)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
