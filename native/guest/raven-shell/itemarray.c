@@ -328,3 +328,37 @@ HRESULT WINAPI SHCreateShellItemArrayFromIDLists(UINT count, PCIDLIST_ABSOLUTE_A
 		++made;
 	return finish_array(items, made, result, &IID_IShellItemArray, (void **)out);
 }
+
+HRESULT WINAPI SHCreateShellItemArrayFromShellItem(IShellItem *item, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return item ? raven_item_array(&item, 1, iid, out) : E_INVALIDARG;
+}
+
+/* The files a data object carries, as a drop or a paste gives them. */
+HRESULT WINAPI SHCreateShellItemArrayFromDataObject(IDataObject *object, REFIID iid, void **out)
+{
+	FORMATETC format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+	STGMEDIUM medium;
+	WCHAR path[MAX_PATH];
+	IShellItem **items;
+	HRESULT result;
+	UINT count, made = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!object)
+		return E_INVALIDARG;
+	result = IDataObject_GetData(object, &format, &medium);
+	if (FAILED(result))
+		return result;
+	count = DragQueryFileW(medium.hGlobal, 0xffffffff, NULL, 0);
+	items = HeapAlloc(GetProcessHeap(), 0, (count + 1) * sizeof *items);
+	result = !items ? E_OUTOFMEMORY : count ? S_OK : E_FAIL;
+	for (; made < count && SUCCEEDED(result); made += SUCCEEDED(result))
+		result = DragQueryFileW(medium.hGlobal, made, path, MAX_PATH) ? raven_item_from_path(path, &IID_IShellItem, (void **)&items[made]) : E_FAIL;
+	ReleaseStgMedium(&medium);
+	return items ? finish_array(items, made, result, iid, out) : result;
+}
