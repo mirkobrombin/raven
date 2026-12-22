@@ -94,3 +94,82 @@ __declspec(dllexport) HRESULT WINAPI MFCreateAsyncResult(IUnknown *object, IMFAs
 /* Queues ----------------------------------------------------------------------------------------------------- */
 
 enum { IDLE_MILLISECONDS = 10000, SHARED_THREADS = 4, LONG_FUNCTION_THREADS = 16 };
+
+typedef struct work_item {
+	struct work_item *next;
+	IMFAsyncResult *result;
+	LONG priority;
+} work_item;
+
+typedef struct work_queue {
+	struct work_queue *next;
+	DWORD id;
+	LONG references;
+	DWORD limit, threads, busy, waiting;
+	HANDLE ready; /* a semaphore, raised once for every item */
+	work_item *first;
+	BOOL window, closed;
+	WCHAR *class;
+} work_queue;
+
+static SRWLOCK queues_lock = SRWLOCK_INIT;
+static work_queue *queues;
+static DWORD last_queue;
+
+static void free_queue(work_queue *queue)
+{
+	CloseHandle(queue->ready);
+	LocalFree(queue->class);
+	LocalFree(queue);
+}
+
+static void pump_messages(void)
+{
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+}
+
+static DWORD WINAPI work(void *parameter)
+{
+	work_queue *queue = parameter;
+	const HRESULT apartment = CoInitializeEx(NULL, queue->window ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED);
+	for (;;) {
+		const DWORD woken = queue->window ? MsgWaitForMultipleObjects(1, &queue->ready, FALSE, INFINITE, QS_ALLINPUT)
+			: WaitForSingleObject(queue->ready, IDLE_MILLISECONDS);
+		work_item *item;
+		BOOL last;
+		if (queue->window && woken == WAIT_OBJECT_0 + 1) {
+			pump_messages();
+			continue;
+		}
+		AcquireSRWLockExclusive(&queues_lock);
+		if ((item = queue->first)) {
+			queue->first = item->next;
+			--queue->waiting;
+			++queue->busy;
+		} else if (woken == WAIT_OBJECT_0 && !queue->closed) {
+			/* Another thread took the item this one was woken for. */
+			ReleaseSRWLockExclusive(&queues_lock);
+			continue;
+		} else {
+			last = !--queue->threads && queue->closed;
+			ReleaseSRWLockExclusive(&queues_lock);
+			if (last)
+				free_queue(queue);
+			break;
+		}
+		ReleaseSRWLockExclusive(&queues_lock);
+		IMFAsyncCallback_Invoke(((MFASYNCRESULT *)item->result)->pCallback, item->result);
+		IMFAsyncResult_Release(item->result);
+		LocalFree(item);
+		AcquireSRWLockExclusive(&queues_lock);
+		--queue->busy;
+		ReleaseSRWLockExclusive(&queues_lock);
+	}
+	if (SUCCEEDED(apartment))
+		CoUninitialize();
+	return 0;
+}
