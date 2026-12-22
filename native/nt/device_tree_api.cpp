@@ -307,3 +307,87 @@ std::u16string interface_names(const std::vector<HostDevice> &tree, const Guid &
 					names.push_back(item.path);
 	return joined(names);
 }
+
+void register_lists(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more, bool wide)
+{
+	const auto name_at = [wide](ApiCall &call, uint64_t address) { return !address ? std::u16string() : wide ? call.wide(address, 256) : from_utf8(call.narrow(address, 256)); };
+	// A list ends with an empty text, and an empty one is that alone.
+	registry.add("CM_Get_Device_ID_List" + end, 4 + more, [=](ApiCall &call) {
+		call.ret(give_text(call, *device_names(*nodes->devices(), name_at(call, call[0]), call.u32(3)) + u'\0', wide, call[1], call.u32(2)));
+	});
+	registry.add("CM_Get_Device_ID_List_Size" + end, 3 + more, [=](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		call.store<uint32_t>(call[0], uint32_t(device_names(*nodes->devices(), name_at(call, call[1]), call.u32(2))->size() + 1));
+		call.ret(success);
+	});
+	registry.add("CM_Get_Device_Interface_List" + end, 5 + more, [=](ApiCall &call) {
+		if (!call[0] || !call[2] || !call.u32(3)) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		call.ret(give_text(call, interface_names(*nodes->devices(), guid_at(call, call[0]), name_at(call, call[1])) + u'\0', wide, call[2], call.u32(3)));
+	});
+	registry.add("CM_Get_Device_Interface_List_Size" + end, 4 + more, [=](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		call.store<uint32_t>(call[0], uint32_t(interface_names(*nodes->devices(), guid_at(call, call[1]), name_at(call, call[2])).size() + 1));
+		call.ret(success);
+	});
+}
+
+void register_relations(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	// All devices are children of the root.
+	registry.add("CM_Get_Parent" + end, 3 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(1));
+		if (!device || device == &tree->front() || !call[0]) {
+			call.ret(call[0] ? no_such_node : invalid_pointer);
+			return;
+		}
+		call.store<uint32_t>(call[0], nodes->number_of(tree->front().instance));
+		call.ret(success);
+	});
+	for (const bool child : {true, false})
+		registry.add((child ? "CM_Get_Child" : "CM_Get_Sibling") + end, 3 + more, [nodes, child](ApiCall &call) {
+			const auto tree = nodes->devices();
+			const auto *device = nodes->find(*tree, call.u32(1));
+			const size_t place = device ? size_t(device - tree->data()) : 0;
+			if (!call[0] || !device || child != (place == 0) || place + 1 >= tree->size()) {
+				call.ret(call[0] ? no_such_node : invalid_pointer);
+				return;
+			}
+			call.store<uint32_t>(call[0], nodes->number_of((*tree)[place + 1].instance));
+			call.ret(success);
+		});
+	registry.add("CM_Get_Depth" + end, 3 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(1));
+		if (device && call[0])
+			call.store<uint32_t>(call[0], device == &tree->front() ? 0 : 1);
+		call.ret(!call[0] ? invalid_pointer : device ? success : no_such_node);
+	});
+	registry.add("CM_Get_Device_ID_Size" + end, 3 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(1));
+		if (call[0])
+			call.store<uint32_t>(call[0], device ? uint32_t(device->instance.size()) : 0);
+		call.ret(!call[0] ? invalid_pointer : device ? success : no_such_node);
+	});
+	registry.add("CM_Get_DevNode_Status" + end, 4 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		if (!call[0] || !call[1] || !nodes->find(*tree, call.u32(2))) {
+			call.ret(call[0] && call[1] ? no_such_node : invalid_pointer);
+			return;
+		}
+		// Its driver is loaded, and it is started.
+		call.store<uint32_t>(call[0], 0x0180200a);
+		call.store<uint32_t>(call[1], 0);
+		call.ret(success);
+	});
+}
