@@ -10,7 +10,9 @@
 #include "system_exports.h"
 
 #ifdef RAVEN_OPENSSL
+#include "certificates.h"
 #include <openssl/evp.h>
+#include <openssl/rsa.h>
 #endif
 #include <sys/random.h>
 #include <sys/sysinfo.h>
@@ -65,9 +67,19 @@ struct CryptState {
 	// with the provider after the handle the import gave is destroyed.
 	std::map<uint64_t, uint64_t> hash_provider;
 	std::map<std::pair<uint64_t, uint32_t>, Key> user_keys;
+	// The key containers a program named, with the pairs they hold, and the container of each provider that opened one.
+	std::map<std::u16string, std::map<uint32_t, Key>> containers;
+	std::map<uint64_t, std::u16string> container_of;
 	// Where each provider's enumeration of algorithms has got to.
 	std::map<uint64_t, size_t> enumeration;
 	uint64_t next = 0x1000;
+
+	void keep_pair(uint64_t provider, uint32_t use, const Key &key)
+	{
+		user_keys[{provider, use}] = key;
+		if (const auto named = container_of.find(provider); named != container_of.end())
+			containers[named->second][use] = key;
+	}
 };
 
 // The session key algorithms the AES provider has: the length of their secret in bytes when it is fixed (zero takes it from the flags or
@@ -2072,9 +2084,30 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 
 	// CryptoAPI hashing over the digests Raven implements.
 	auto crypt = std::make_shared<CryptState>();
+	// CryptAcquireContext(provider, container, name, type, flags). A named container is there once a program made it, for as long as the
+	// process runs; the default one always is.
 	registry.add("CryptAcquireContextW", 5, [crypt](ApiCall &call) {
+		constexpr uint32_t new_key_set = 8, delete_key_set = 0x10, verify_context = 0xf0000000;
+		constexpr uint32_t bad_key_set = 0x80090016, key_set_exists = 0x8009000f;
+		const uint32_t flags = call.u32(4);
+		const auto container = call[1] && !(flags & verify_context) ? call.wide(call[1], 512) : std::u16string();
+		const bool known = container.empty() || crypt->containers.contains(container);
+		if (flags & new_key_set ? known && !container.empty() : !known) {
+			call.fail(known ? key_set_exists : bad_key_set);
+			return;
+		}
+		if (flags & delete_key_set) {
+			crypt->containers.erase(container);
+			call.ret(1);
+			return;
+		}
 		const auto handle = crypt->next++;
 		crypt->providers[handle] = 1;
+		if (!container.empty()) {
+			crypt->container_of[handle] = container;
+			for (const auto &[use, key] : crypt->containers[container])
+				crypt->user_keys[{handle, use}] = key;
+		}
 		call.store_pointer(call[0], handle);
 		call.ret(1);
 	});
@@ -2113,6 +2146,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		crypt->providers.erase(call[0]);
+		crypt->container_of.erase(call[0]);
 		std::erase_if(crypt->user_keys, [&](const auto &entry) { return entry.first.first == call[0]; });
 		call.ret(1);
 	});
@@ -2286,7 +2320,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			key.private_blob.assign(blob.begin(), blob.begin() + 20 + length + 5 * half + length);
 		}
 		if (pair)
-			crypt->user_keys[{provider, key.pair_algorithm == 0x2400 ? 2U : 1U}] = key;
+			crypt->keep_pair(provider, key.pair_algorithm == 0x2400 ? 2U : 1U, key);
 		crypt->keys[handle] = std::move(key);
 		call.store_pointer(out, handle);
 		call.ret(1);
@@ -2399,7 +2433,20 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// CryptGenKey(provider, algorithm, flags, key): a random session key, as long as the high word of the flags says in bits or as the
 	// algorithm's default; key pairs are not generated.
-	registry.add("CryptGenKey", 4, [crypt](ApiCall &call) {
+	registry.add("CryptGenKey", 4, [crypt, import_key](ApiCall &call) {
+#ifdef RAVEN_OPENSSL
+		// A key pair, for exchange (1 or CALG_RSA_KEYX) or for signing (2 or CALG_RSA_SIGN), which stays in the provider's container.
+		if (const uint32_t pair = call.u32(1); crypt->providers.contains(call[0]) && (pair == 1 || pair == 2 || pair == 0xa400 || pair == 0x2400)) {
+			const uint32_t length = call.u32(2) >> 16 ? call.u32(2) >> 16 : 1024;
+			const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> made(length % 16 || length > 16384 ? nullptr : EVP_RSA_gen(size_t(length)), EVP_PKEY_free);
+			const auto blob = made ? rsa_private_blob(made.get(), pair == 2 || pair == 0x2400) : std::vector<uint8_t>();
+			if (blob.empty())
+				call.fail(0x80090009U);
+			else
+				import_key(call, call[0], blob, 0, call[3]);
+			return;
+		}
+#endif
 		const auto *algorithm = session_algorithm(call.u32(1));
 		if (!crypt->providers.contains(call[0]) || !algorithm) {
 			call.fail(crypt->providers.contains(call[0]) ? 0x80090008U : 6);
