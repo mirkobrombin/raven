@@ -16,10 +16,11 @@
 #include <objbase.h>
 #include <ctxtcall.h>
 
+#include "classes.h"
+
 typedef HRESULT (WINAPI *class_object_function)(REFCLSID, REFIID, void **);
 
-/* The key of a class: "CLSID\{XXXXXXXX-...}" followed by a subkey. */
-static void class_key(REFCLSID clsid, const WCHAR *subkey, WCHAR *key)
+void raven_class_key(REFCLSID clsid, const WCHAR *subkey, WCHAR *key)
 {
 	WCHAR text[40];
 	StringFromGUID2(clsid, text, 40);
@@ -28,9 +29,7 @@ static void class_key(REFCLSID clsid, const WCHAR *subkey, WCHAR *key)
 	lstrcatW(key, subkey);
 }
 
-/* A value of a key under HKEY_CLASSES_ROOT, the default one without a name, with environment variables expanded; FALSE when there is
- * none. */
-static BOOL named_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
+BOOL raven_class_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
 {
 	WCHAR raw[MAX_PATH];
 	DWORD type = 0, size = sizeof raw;
@@ -50,7 +49,7 @@ static BOOL named_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD
 
 static BOOL class_value(const WCHAR *key, WCHAR *value, DWORD capacity)
 {
-	return named_value(key, NULL, value, capacity);
+	return raven_class_value(key, NULL, value, capacity);
 }
 
 /* The service that serves a class, as HKEY_CLASSES_ROOT\AppID\{application} names it with its LocalService value, and the arguments
@@ -58,14 +57,14 @@ static BOOL class_value(const WCHAR *key, WCHAR *value, DWORD capacity)
 static BOOL class_service(REFCLSID clsid, WCHAR *service, WCHAR *parameters, DWORD capacity)
 {
 	WCHAR key[MAX_PATH], application[64];
-	class_key(clsid, L"", key);
-	if (!named_value(key, L"AppID", application, 64))
+	raven_class_key(clsid, L"", key);
+	if (!raven_class_value(key, L"AppID", application, 64))
 		return FALSE;
 	lstrcpyW(key, L"AppID\\");
 	lstrcatW(key, application);
-	if (!named_value(key, L"LocalService", service, MAX_PATH))
+	if (!raven_class_value(key, L"LocalService", service, MAX_PATH))
 		return FALSE;
-	if (parameters && !named_value(key, L"ServiceParameters", parameters, capacity))
+	if (parameters && !raven_class_value(key, L"ServiceParameters", parameters, capacity))
 		parameters[0] = 0;
 	return TRUE;
 }
@@ -356,7 +355,7 @@ ULONG WINAPI CoReleaseServerProcess(void)
 static BOOL server_command(REFCLSID clsid, WCHAR *command, DWORD capacity)
 {
 	WCHAR key[MAX_PATH];
-	class_key(clsid, L"\\LocalServer32", key);
+	raven_class_key(clsid, L"\\LocalServer32", key);
 	if (!class_value(key, command, capacity - 16) || !command[0])
 		return FALSE;
 	lstrcatW(command, L" -Embedding");
@@ -444,7 +443,7 @@ HRESULT raven_registered_class_object(REFCLSID clsid, DWORD context, REFIID iid,
 	if (SUCCEEDED(offered_object(clsid, context, iid, out)))
 		return S_OK;
 	const BOOL in_process = (context & (CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER)) != 0;
-	class_key(clsid, L"\\InprocServer32", key);
+	raven_class_key(clsid, L"\\InprocServer32", key);
 	/* The context in effect comes before the registry, as Windows looks there first. A class of a service that also names a library
 	 * is served from that library in the caller's process. */
 	if (!(in_process && context_library(clsid, library, MAX_PATH)) &&
@@ -484,7 +483,7 @@ HRESULT WINAPI CoGetTreatAsClass(REFCLSID original, LPCLSID result)
 	if (!original || !result)
 		return E_INVALIDARG;
 	*result = *original;
-	class_key(original, L"\\TreatAs", key);
+	raven_class_key(original, L"\\TreatAs", key);
 	if (!class_value(key, text, MAX_PATH))
 		return S_FALSE;
 	if (FAILED(CLSIDFromString(text, result))) {
