@@ -172,3 +172,27 @@ void NativeWindows::register_pointer_api(ApiRegistry &registry)
 			{"GetGestureExtraArgs", 3}, {"CloseGestureInfoHandle", 1}})
 		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	// Touch and pen input of a program's own making has nowhere to go.
+	for (const auto &[name, words] : Names{{"InitializeTouchInjection", 2}, {"InjectTouchInput", 2}, {"CreateSyntheticPointerDevice", 3},
+			{"InjectSyntheticPointerInput", 3}})
+		registry.add(name, words, [](ApiCall &call) { call.fail(error_not_implemented); });
+	registry.add("DestroySyntheticPointerDevice", 1, [](ApiCall &) {});
+	registry.add("EvaluateProximityToRect", 3, [](ApiCall &call) {
+		const double left = call.load<int32_t>(call[0]), top = call.load<int32_t>(call[0] + 4), right = call.load<int32_t>(call[0] + 8),
+			bottom = call.load<int32_t>(call[0] + 12);
+		evaluate(call, {{left, top}, {right, top}, {right, bottom}, {left, bottom}}, call[1], call[2]);
+	});
+	registry.add("EvaluateProximityToPolygon", 4, [](ApiCall &call) {
+		std::vector<Point> shape;
+		for (uint32_t index = 0; index < std::min(call.u32(0), 4096u); ++index)
+			shape.push_back({double(call.load<int32_t>(call[1] + index * 8)), double(call.load<int32_t>(call[1] + index * 8 + 4))});
+		if (shape.size() < 3)
+			call.fail(error_invalid_parameter);
+		else
+			evaluate(call, shape, call[2], call[3]);
+	});
+	// The calls that came before SendInput: mouse_event(flags, x, y, data, extra) and keybd_event(key, scan, flags, extra).
+	registry.add("mouse_event", 5, [this](ApiCall &call) { type_mouse(call.i32(1), call.i32(2), call.u32(3), call.u32(0)); });
+	registry.add("keybd_event", 4, [this](ApiCall &call) { type_key(call.u32(0) & 0xff, call.u32(1) & 0xff, call.u32(2) & 3); });
+}
+
+}
