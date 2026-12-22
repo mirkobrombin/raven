@@ -77,3 +77,70 @@ std::u16string lowered(std::u16string_view name)
 			letter = char16_t(letter + 32);
 	return lower;
 }
+
+// The devices of this moment. A device keeps its number, which programs hold on to, while the process lasts.
+class DeviceNodes {
+public:
+	std::shared_ptr<const std::vector<HostDevice>> devices()
+	{
+		const std::lock_guard hold(guard);
+		return read();
+	}
+	uint32_t number_of(std::u16string_view instance)
+	{
+		const std::lock_guard hold(guard);
+		return number(instance);
+	}
+	const HostDevice *find(const std::vector<HostDevice> &tree, uint32_t node)
+	{
+		const std::lock_guard hold(guard);
+		const auto found = std::find_if(tree.begin(), tree.end(), [&](const auto &device) { return number(device.instance) == node; });
+		return found == tree.end() ? nullptr : &*found;
+	}
+
+private:
+	uint32_t number(std::u16string_view instance)
+	{
+		return numbers.try_emplace(lowered(instance), uint32_t(numbers.size() + 1)).first->second;
+	}
+	// Hardware is looked at again when a second has passed, for controllers plugged in while the program runs.
+	std::shared_ptr<const std::vector<HostDevice>> read()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!current || now - taken > std::chrono::seconds(1)) {
+			current = std::make_shared<const std::vector<HostDevice>>(read_device_tree());
+			taken = now;
+		}
+		return current;
+	}
+	std::mutex guard;
+	std::map<std::u16string, uint32_t> numbers;
+	std::shared_ptr<const std::vector<HostDevice>> current;
+	std::chrono::steady_clock::time_point taken;
+};
+
+// A property of the group all devices have, by the number it has there.
+std::optional<DeviceValue> common_property(const HostDevice &device, uint32_t property)
+{
+	const bool pci = device.instance.starts_with(u"PCI\\");
+	switch (property) {
+	case 2: return text_value(device.description);
+	case 3: return texts_value(device.hardware);
+	case 4: return device.compatible.empty() ? std::nullopt : std::optional(texts_value(device.compatible));
+	case 9: return text_value(device.setup->name);
+	case 10: return guid_value(device.setup->guid);
+	case 11: return text_value(device.driver);
+	case 12: return number_value(0);
+	case 13: return text_value(device.maker);
+	case 14: return device.name.empty() ? std::nullopt : std::optional(text_value(device.name));
+	case 15: return device.location.empty() ? std::nullopt : std::optional(text_value(device.location));
+	case 17: return number_value(device.setup->name == u"HIDClass" ? 0xa0 : 0);
+	case 21: return pci ? std::optional(guid_value(pci_bus)) : std::nullopt;
+	case 22: return pci ? std::optional(number_value(5)) : std::nullopt;
+	case 23: return pci ? std::optional(number_value(device.bus)) : std::nullopt;
+	case 24: return text_value(device.instance.substr(0, device.instance.find(u'\\')));
+	case 30: return number_value(device.address);
+	case 36: return number_value(0);
+	default: return std::nullopt;
+	}
+}
