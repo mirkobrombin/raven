@@ -96,3 +96,96 @@ INT encode_character(UConverter *converter, UChar32 c, char *bytes)
 		return encode_in_page(converter, c, bytes);
 	}
 }
+
+/* The bytes after the first of a UTF-8 character narrow with it, so that no character has two forms and none is a surrogate. */
+static INT decode_utf8(const BYTE *bytes, INT count, UChar32 *c)
+{
+	const BYTE first = bytes[0];
+	if (first < 0x80) {
+		*c = first;
+		return 1;
+	}
+	if (first < 0xc2 || first > 0xf4)
+		return -1;
+	const INT length = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+	UChar32 value = first & (0x7f >> length);
+	for (INT index = 1; index < length; ++index) {
+		if (index == count)
+			return 0;
+		const BYTE low = index > 1 ? 0x80 : first == 0xe0 ? 0xa0 : first == 0xf0 ? 0x90 : 0x80;
+		const BYTE high = index > 1 ? 0xbf : first == 0xed ? 0x9f : first == 0xf4 ? 0x8f : 0xbf;
+		if (bytes[index] < low || bytes[index] > high)
+			return -index;
+		value = value << 6 | (bytes[index] & 0x3f);
+	}
+	*c = value;
+	return length;
+}
+
+static INT decode_wide(UConverter *converter, const BYTE *bytes, INT count, UChar32 *c)
+{
+	const INT size = converter->kind->form == form_utf16 ? 2 : 4;
+	if (count < size)
+		return 0;
+	if (converter->read_order == order_marked) {
+		/* Without a mark the high byte comes first. */
+		const BOOL little = get_word(bytes, size, FALSE) == 0xfeff, big = get_word(bytes, size, TRUE) == 0xfeff;
+		converter->read_order = little ? order_little : order_big;
+		if (little || big) {
+			*c = U_SENTINEL;
+			return size;
+		}
+	}
+	const BOOL big = converter->read_order == order_big;
+	const UINT value = get_word(bytes, size, big);
+	*c = (UChar32)value;
+	if (size == 4)
+		return value > 0x10ffff || (value >= 0xd800 && value < 0xe000) ? -4 : 4;
+	if (value < 0xd800 || value >= 0xe000)
+		return 2;
+	if (value >= 0xdc00)
+		return -2;
+	if (count < 4)
+		return 0;
+	const UINT low = get_word(bytes + 2, 2, big);
+	if (low < 0xdc00 || low >= 0xe000)
+		return -2;
+	*c = 0x10000 + (UChar32)((value - 0xd800) << 10 | (low - 0xdc00));
+	return 4;
+}
+
+static INT decode_in_page(UConverter *converter, const BYTE *bytes, INT count, UChar32 *c, converter_reason *reason)
+{
+	const UINT page = converter->kind->page;
+	UChar units[2];
+	INT length = 1;
+	if (bytes[0] < 0x80) {
+		*c = bytes[0];
+		return 1;
+	}
+	if (converter->widest == 1) {
+		const UChar *table = page_table(converter);
+		*c = table ? table[bytes[0] - 0x80] : 0xffff;
+		if (*c != 0xffff)
+			return 1;
+		*reason = reason_unassigned;
+		return -1;
+	}
+	for (INT index = 0; index + 1 < (INT)sizeof converter->leads && converter->leads[index]; index += 2)
+		if (bytes[0] >= converter->leads[index] && bytes[0] <= converter->leads[index + 1])
+			length = 2;
+	if (page == 54936 && bytes[0] >= 0x81 && bytes[0] <= 0xfe)
+		length = count > 1 && bytes[1] >= 0x30 && bytes[1] <= 0x39 ? 4 : 2;
+	if (count < length)
+		return 0;
+	const INT got = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, (const char *)bytes, length, units, 2);
+	if (got == 1 || (got == 2 && units[0] >= 0xd800 && units[0] < 0xdc00)) {
+		*c = icu_at(units, got, 0, NULL);
+		return length;
+	}
+	/* A second byte that is a character by itself was not meant to end this one. */
+	if (length > 1 && bytes[1] < 0x40)
+		return -1;
+	*reason = length > 1 ? reason_unassigned : reason_illegal;
+	return -length;
+}
