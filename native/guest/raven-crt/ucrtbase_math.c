@@ -447,3 +447,18 @@ OWN(double, _yn)(int order, double x)
 }
 #undef PI
 #undef EULER_GAMMA
+
+/* The names 32-bit compilers call with the argument in XMM0, and the second in XMM1, for a result in XMM0. */
+#ifdef __i386__
+#define REGISTER_CALL(name, size, move, store) \
+	__asm__(".section .drectve\n\t.ascii \" -export:__libm_sse2_" #name " -export:_o___libm_sse2_" #name "=__libm_sse2_" #name "\"\n\t.text\n" \
+		".globl ___libm_sse2_" #name "\n___libm_sse2_" #name ":\n\t" \
+		"subl $" #size " * 2, %esp\n\t" move " %xmm0, (%esp)\n\t" move " %xmm1, " #size "(%esp)\n\t" \
+		"call _" #name "\n\t" store " (%esp)\n\t" move " (%esp), %xmm0\n\taddl $" #size " * 2, %esp\n\tret");
+#define REGISTER_DOUBLE(name) REGISTER_CALL(name, 8, "movsd", "fstpl")
+#define REGISTER_FLOAT(name) REGISTER_CALL(name, 4, "movss", "fstps")
+REGISTER_DOUBLE(acos) REGISTER_DOUBLE(asin) REGISTER_DOUBLE(atan) REGISTER_DOUBLE(atan2) REGISTER_DOUBLE(cos) REGISTER_DOUBLE(exp)
+REGISTER_DOUBLE(log) REGISTER_DOUBLE(log10) REGISTER_DOUBLE(pow) REGISTER_DOUBLE(sin) REGISTER_DOUBLE(tan)
+REGISTER_FLOAT(acosf) REGISTER_FLOAT(asinf) REGISTER_FLOAT(atanf) REGISTER_FLOAT(cosf) REGISTER_FLOAT(expf) REGISTER_FLOAT(logf)
+REGISTER_FLOAT(log10f) REGISTER_FLOAT(powf) REGISTER_FLOAT(sinf) REGISTER_FLOAT(tanf)
+#endif
