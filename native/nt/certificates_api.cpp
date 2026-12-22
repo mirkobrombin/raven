@@ -414,3 +414,60 @@ void register_comparisons(ApiRegistry &registry)
 		verify(call, encoded, issuer != by_nobody ? issuer_key(call, issuer, call[5]) : own ? shared_key(X509_get_pubkey(own.get())) : Key());
 	});
 }
+
+void register_stores(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	registry.add("CertAddStoreToCollection", 4, [&objects](ApiCall &call) {
+		const auto collection = objects.object_as<CertificateStore>(call[0]), member = objects.object_as<CertificateStore>(call[1]);
+		if (!collection || !member || collection == member) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		collection->members.push_back(member);
+		call.ret(1);
+	});
+	registry.add("CertRemoveStoreFromCollection", 2, [&objects](ApiCall &call) {
+		const auto collection = objects.object_as<CertificateStore>(call[0]), member = objects.object_as<CertificateStore>(call[1]);
+		if (collection && member)
+			if (const auto at = std::find(collection->members.begin(), collection->members.end(), member); at != collection->members.end())
+				collection->members.erase(at);
+	});
+	// A store changes only when the program changes it, so there is nothing to synchronize or to write out.
+	registry.add("CertControlStore", 4, [&objects](ApiCall &call) {
+		if (!objects.object_as<CertificateStore>(call[0]))
+			call.fail(error_invalid_handle);
+		else if (!call.u32(2) || call.u32(2) > 5)
+			call.fail(error_invalid_parameter);
+		else
+			call.ret(1);
+	});
+	// The context is released whether or not its store still holds the certificate.
+	registry.add("CertDeleteCertificateFromStore", 1, [&objects, &registry](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(1);
+			return;
+		}
+		if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
+			store->remove(certificate_encoding(call, call[0]));
+		serve(registry, call, "CertFreeCertificateContext", {call[0]});
+		call.ret(1);
+	});
+	// No store holds a revocation or a trust list.
+	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"CertEnumCRLsInStore", 2}, {"CertFindCRLInStore", 6}, {"CertGetCRLFromStore", 4},
+			{"CertEnumCTLsInStore", 2}, {"CertFindCTLInStore", 6}})
+		registry.add(name, count, [&objects](ApiCall &call) { call.fail(objects.object_as<CertificateStore>(call[0]) ? error_not_found : error_invalid_handle); });
+	for (const char *name : {"CertFreeCRLContext", "CertFreeCTLContext"})
+		registry.add(name, 1, [](ApiCall &call) { call.ret(1); });
+	// Every chain is built by the default engine, which a null handle names as well.
+	registry.add("CertCreateCertificateChainEngine", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store_pointer(call[1], 1);
+		call.ret(1);
+	});
+	registry.add("CertFreeCertificateChainEngine", 1, [](ApiCall &) {});
+	// CertFindChainInStore(store, encoding, flags, type, parameters, previous): the chains of certificates whose private key is here, for one
+	// of the issuers and the use that CERT_CHAIN_FIND_BY_ISSUER_PARA names.
