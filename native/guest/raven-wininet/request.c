@@ -492,3 +492,67 @@ BOOL WINAPI InternetQueryDataAvailable(HINTERNET name, DWORD *size, DWORD flags,
 	SetLastError(error);
 	return !error;
 }
+
+DWORD WINAPI InternetSetFilePointer(HINTERNET name, LONG distance, PVOID high, DWORD method, DWORD_PTR context)
+{
+	struct handle *request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	LONGLONG place;
+	DWORD error = 0;
+	if (!request)
+		return INVALID_SET_FILE_POINTER;
+	place = high ? (LONGLONG)((ULONGLONG)*(LONG *)high << 32 | (DWORD)distance) : distance;
+	if (!request->status || request->decode)
+		error = ERROR_INTERNET_INVALID_OPERATION;
+	else if (method == FILE_CURRENT)
+		place += request->position;
+	else if (method == FILE_END && request->has_size)
+		place += request->size;
+	else if (method != FILE_BEGIN)
+		error = ERROR_INVALID_PARAMETER;
+	if (!error && place < 0)
+		error = ERROR_NEGATIVE_SEEK;
+	if (!error && (ULONGLONG)place != request->position) {
+		if (request->source != INVALID_HANDLE_VALUE) {
+			LARGE_INTEGER to;
+			to.QuadPart = place;
+			SetFilePointerEx(request->source, to, NULL, FILE_BEGIN);
+		} else {
+			request->moved = TRUE;
+		}
+		request->position = place;
+	}
+	release(request);
+	SetLastError(error);
+	if (error)
+		return INVALID_SET_FILE_POINTER;
+	if (high)
+		*(LONG *)high = (LONG)(place >> 32);
+	return (DWORD)place;
+}
+
+/* ---- the file of an answer ---- */
+
+BOOL WINAPI InternetLockRequestFile(HINTERNET name, HANDLE *lock)
+{
+	struct handle *request;
+	if (!lock)
+		return fail(ERROR_INVALID_PARAMETER);
+	request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	if (!request)
+		return FALSE;
+	if (!request->file_name)
+		open_data_file(request);
+	/* An open file is what keeps it from going away. */
+	*lock = request->file_name ? CreateFileW(request->file_name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+	release(request);
+	if (*lock == INVALID_HANDLE_VALUE) {
+		*lock = NULL;
+		return fail(ERROR_FILE_NOT_FOUND);
+	}
+	return TRUE;
+}
+
+BOOL WINAPI InternetUnlockRequestFile(HANDLE lock)
+{
+	return CloseHandle(lock);
+}
