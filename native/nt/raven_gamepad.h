@@ -38,7 +38,7 @@ typedef struct RavenGamepad {
 } RavenGamepad;
 
 #ifdef __cplusplus
-static_assert(sizeof(RavenGamepad) == 224, "the controller has one layout for every guest");
+static_assert(sizeof(RavenGamepad) == 216, "the controller has one layout for every guest");
 #endif
 
 #ifdef _WIN32

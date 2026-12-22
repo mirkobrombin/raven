@@ -1,6 +1,7 @@
 #include "gamepad.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <linux/input.h>
 
@@ -83,6 +84,32 @@ int32_t Gamepad::hat(uint16_t code) const
 		y = int(keys[BTN_DPAD_DOWN]) - int(keys[BTN_DPAD_UP]);
 	}
 	return directions[y + 1][x + 1];
+}
+
+XInputPad Gamepad::xinput() const
+{
+	XInputPad pad;
+	const int32_t direction = hat(ABS_HAT0X);
+	const auto points = [direction](int32_t towards) {
+		const int32_t apart = std::abs(direction - towards);
+		return direction >= 0 && std::min(apart, 36000 - apart) < 9000;
+	};
+	const std::pair<bool, uint16_t> buttons[] = {{points(0), 0x0001}, {points(18000), 0x0002}, {points(27000), 0x0004}, {points(9000), 0x0008},
+		{keys[BTN_START], 0x0010}, {keys[BTN_SELECT], 0x0020}, {keys[BTN_THUMBL], 0x0040}, {keys[BTN_THUMBR], 0x0080}, {keys[BTN_TL], 0x0100},
+		{keys[BTN_TR], 0x0200}, {keys[BTN_MODE], 0x0400}, {keys[BTN_SOUTH], 0x1000}, {keys[BTN_EAST], 0x2000}, {keys[button_x], 0x4000},
+		{keys[button_y], 0x8000}};
+	for (const auto &[down, bit] : buttons)
+		if (down)
+			pad.buttons |= bit;
+	// Triggers that are only buttons are pulled all the way.
+	pad.left_trigger = description.axes[left_trigger] ? uint8_t(scaled(left_trigger) >> 8) : keys[BTN_TL2] ? 255 : 0;
+	pad.right_trigger = description.axes[right_trigger] ? uint8_t(scaled(right_trigger) >> 8) : keys[BTN_TR2] ? 255 : 0;
+	// Up is the larger value here, and down in the device.
+	pad.left_x = int16_t(scaled(ABS_X) - 0x8000);
+	pad.left_y = int16_t(0x7fff - scaled(ABS_Y));
+	pad.right_x = int16_t(scaled(right_x) - 0x8000);
+	pad.right_y = int16_t(0x7fff - scaled(right_y));
+	return pad;
 }
 
 }
