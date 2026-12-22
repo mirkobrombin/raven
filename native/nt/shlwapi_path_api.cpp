@@ -121,3 +121,60 @@ void register_forms(ApiRegistry &registry)
 		call.ret(stem > 8 || rest > 3 || name.find(u' ') != name.npos || (dot != name.npos && name.find(u'.', dot + 1) != name.npos));
 	});
 }
+
+void register_system_folders(ApiRegistry &registry)
+{
+	constexpr uint32_t read_only = 1, system = 4, folder = 16;
+	registry.add("PathIsSystemFolderW", 2, [&registry](ApiCall &call) {
+		const auto attributes = call[0] ? uint32_t(serve(registry, call, "GetFileAttributesW", {call[0]})) : call.u32(1);
+		call.ret(attributes != UINT32_MAX && attributes & folder && attributes & (read_only | system));
+	});
+	for (const bool make : {true, false})
+		registry.add(make ? "PathMakeSystemFolderW" : "PathUnmakeSystemFolderW", 1, [&registry, make](ApiCall &call) {
+			const auto attributes = uint32_t(serve(registry, call, "GetFileAttributesW", {call[0]}));
+			if (attributes == UINT32_MAX || !(attributes & folder)) {
+				call.ret(0);
+				return;
+			}
+			call.ret(serve(registry, call, "SetFileAttributesW", {call[0], make ? attributes | system : attributes & ~(system | read_only)}));
+		});
+	// The start of the path becomes the variable whose folder it is, the longest there is.
+	registry.add("PathUnExpandEnvStringsW", 3, [&registry](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(0);
+			return;
+		}
+		const auto path = call.wide(call[0]);
+		std::u16string best, folder_name;
+		for (const char16_t *name : {u"%USERPROFILE%", u"%ALLUSERSPROFILE%", u"%ProgramFiles%", u"%SystemRoot%", u"%SystemDrive%"}) {
+			const auto value_at = call.lend(std::vector<uint8_t>(path_room * 2));
+			serve(registry, call, "ExpandEnvironmentStringsW", {lend_text(call, name), value_at, path_room});
+			const auto value = call.wide(value_at);
+			const bool under = !value.empty() && value != name && path.size() >= value.size() && equal_fold(path.substr(0, value.size()), value) &&
+				(path.size() == value.size() || path[value.size()] == u'\\');
+			if (under && value.size() > folder_name.size()) {
+				best = name;
+				folder_name = value;
+			}
+		}
+		const auto shorter = best + path.substr(folder_name.size());
+		if (best.empty() || shorter.size() >= call.u32(2)) {
+			call.ret(0);
+			return;
+		}
+		call.put_wide(call[1], shorter, call.u32(2));
+		call.ret(1);
+	});
+	// The type of content the registry gives for the extension.
+	registry.add("PathIsContentTypeW", 2, [&registry](ApiCall &call) {
+		constexpr uint32_t text_types = 0x0006;
+		const auto path = call[0] ? call.wide(call[0]) : std::u16string();
+		const auto extension = path.substr(extension_at(path));
+		const auto data = call.lend(std::vector<uint8_t>(path_room * 2)), size = call.lend({8, 2, 0, 0});
+		if (extension.empty() || !call[1] || serve(registry, call, "RegGetValueW", {0x80000000, lend_text(call, extension), lend_text(call, u"Content Type"), text_types, 0, data, size})) {
+			call.ret(0);
+			return;
+		}
+		call.ret(equal_fold(call.wide(data), call.wide(call[1])));
+	});
+}
