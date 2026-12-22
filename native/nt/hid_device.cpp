@@ -90,3 +90,101 @@ bool HidPort::cancel(uint64_t overlapped)
 			read->cancelled = found = true;
 	return found;
 }
+
+bool open_hid_device(KernelContext &context, ApiCall &call, const std::u16string &path, uint32_t access, uint32_t flags, bool inherit)
+{
+	constexpr std::u16string_view start = u"\\\\?\\hid#", other = u"\\\\.\\hid#";
+	if (path.size() < start.size() || (!equal_fold(std::u16string_view(path).substr(0, start.size()), start) && !equal_fold(std::u16string_view(path).substr(0, other.size()), other)))
+		return false;
+	const auto tree = read_device_tree();
+	const auto found = std::find_if(tree.begin(), tree.end(), [&](const auto &device) {
+		return !device.node.empty() && std::any_of(device.interfaces.begin(), device.interfaces.end(), [&](const auto &item) {
+			return item.guid == hid_interface && equal_fold(std::u16string_view(item.path).substr(4), std::u16string_view(path).substr(4));
+		});
+	});
+	if (found == tree.end()) {
+		call.fail(2, invalid_handle);
+		return true;
+	}
+	// A program that only asks what the device is opens it without any access, which the host has no word for.
+	const bool reads = access & 0x90000001U, writes = access & 0x50000002U;
+	const int descriptor = ::open(found->node.c_str(), (writes ? O_RDWR : O_RDONLY) | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0 && (reads || writes)) {
+		call.fail(windows_error(errno), invalid_handle);
+		return true;
+	}
+	auto port = std::make_shared<HidPort>();
+	std::ifstream report("/sys/class/hidraw/" + found->node.filename().string() + "/device/report_descriptor", std::ios::binary);
+	const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(report), {}};
+	if (auto layout = parse_hid_report(bytes))
+		port->layout = std::move(*layout);
+	port->preparsed = port->layout.preparsed();
+	port->name = found->name;
+	port->serial = found->serial;
+	port->vendor = found->vendor;
+	port->product = found->product;
+	auto file = std::make_shared<FileObject>(descriptor, access, false, found->node, path, flags);
+	file->hid = std::move(port);
+	const auto made = context.objects.add_object(file);
+	if (!made.status && inherit)
+		context.objects.set_inherit(made.value, true);
+	call.ret(made.status ? invalid_handle : made.value);
+	call.set_last_error(made.status ? 8 : 0);
+	return true;
+}
+
+void read_hid_report(KernelContext &context, ApiCall &call, const std::shared_ptr<FileObject> &file)
+{
+	const auto port = file->hid;
+	const uint64_t buffer = call[1], count_at = call[3], overlapped = call[4];
+	const uint32_t length = port->layout.length[0];
+	if (count_at)
+		call.store<uint32_t>(count_at, 0);
+	if ((!count_at && !overlapped) || call.u32(2) < length || !length) {
+		call.fail(!count_at && !overlapped ? 87 : length ? 1784 : 1);
+		return;
+	}
+	auto report = take_report(file->descriptor, port->layout);
+	const bool asynchronous = overlapped && file->flags & overlapped_flag;
+	if (report && report->empty() && !asynchronous) {
+		HostWait waiting;
+		context.threads.block([&] {
+			report = take_report(file->descriptor, port->layout);
+			return !report || !report->empty();
+		}, std::nullopt, false, true);
+	}
+	if (!report || !report->empty() || !asynchronous) {
+		if (report)
+			call.write(buffer, *report);
+		answer(context, call, *file, count_at, overlapped, report ? 0 : 1167, report ? report->size() : 0);
+		return;
+	}
+	const size_t width = call.pointer_width();
+	call.store_pointer(overlapped, 0x103);
+	call.store_pointer(overlapped + width, 0);
+	auto read = std::make_shared<HidPort::Waiting>(HidPort::Waiting{overlapped});
+	{
+		const std::lock_guard hold(port->lock);
+		port->waiting.push_back(read);
+	}
+	const std::weak_ptr<FileObject> handle = file;
+	context.reactor->add([&context, handle, port, read, buffer, overlapped, width, completion = file->port, key = file->key]() {
+		const auto file = handle.lock();
+		std::optional<std::vector<uint8_t>> report;
+		if (file && !read->cancelled) {
+			report = take_report(file->descriptor, port->layout);
+			if (report && report->empty())
+				return false;
+		}
+		{
+			const std::lock_guard hold(port->lock);
+			std::erase(port->waiting, read);
+		}
+		if (report)
+			context.process.write_memory(buffer, *report);
+		// A closed handle and a cancelled read end alike; a device that was pulled out says so.
+		finish_pending_io(context, completion, key, overlapped, width, report ? 0 : !file || read->cancelled ? 995 : 1167, report ? report->size() : 0);
+		return true;
+	}, file->descriptor, short(POLLIN));
+	call.fail(997);
+}
