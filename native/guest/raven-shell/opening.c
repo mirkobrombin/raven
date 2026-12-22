@@ -91,3 +91,92 @@ static WCHAR *task_wide(const char *text)
 		MultiByteToWideChar(CP_ACP, 0, text, -1, copy, length);
 	return copy;
 }
+
+/* The structure of the narrow call has the layout of the wide one; only its texts differ. */
+BOOL WINAPI ShellExecuteExA(SHELLEXECUTEINFOA *request)
+{
+	BOOL (WINAPI *execute)(SHELLEXECUTEINFOW *) = raven_system_call("ShellExecuteExW");
+	SHELLEXECUTEINFOW wide;
+	WCHAR *texts[5];
+	BOOL result;
+	DWORD error;
+	if (!execute || !request || request->cbSize != sizeof *request) {
+		SetLastError(ERROR_ACCESS_DENIED);
+		return FALSE;
+	}
+	CopyMemory(&wide, request, sizeof wide);
+	wide.lpVerb = texts[0] = task_wide(request->lpVerb);
+	wide.lpFile = texts[1] = task_wide(request->lpFile);
+	wide.lpParameters = texts[2] = task_wide(request->lpParameters);
+	wide.lpDirectory = texts[3] = task_wide(request->lpDirectory);
+	wide.lpClass = texts[4] = (request->fMask & SEE_MASK_CLASSKEY) == SEE_MASK_CLASSNAME ? task_wide(request->lpClass) : NULL;
+	result = execute(&wide);
+	error = GetLastError();
+	request->hInstApp = wide.hInstApp;
+	request->hProcess = wide.hProcess;
+	for (int index = 0; index < ARRAYSIZE(texts); ++index)
+		HeapFree(GetProcessHeap(), 0, texts[index]);
+	SetLastError(error);
+	return result;
+}
+
+static HRESULT open_path(HWND window, const WCHAR *path)
+{
+	BOOL (WINAPI *execute)(SHELLEXECUTEINFOW *) = raven_system_call("ShellExecuteExW");
+	SHELLEXECUTEINFOW request = {sizeof request};
+	request.hwnd = window;
+	request.lpFile = path;
+	request.nShow = SW_SHOWNORMAL;
+	return !execute ? E_FAIL : execute(&request) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* Opens a folder. Without items the list names the item to show, and its folder is opened. */
+HRESULT WINAPI SHOpenFolderAndSelectItems(PCIDLIST_ABSOLUTE folder, UINT count, PCUITEMID_CHILD_ARRAY items, DWORD flags)
+{
+	WCHAR path[MAX_PATH];
+	if (!folder || (count && !items) || !raven_list_path(L"", (PCUIDLIST_RELATIVE)folder, path, MAX_PATH))
+		return E_INVALIDARG;
+	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	if (!count)
+		parent_directory(path);
+	return open_path(NULL, path);
+}
+
+HRESULT WINAPI SHOpenWithDialog(HWND window, const OPENASINFO *request)
+{
+	return request && request->pcszFile ? open_path(window, request->pcszFile) : E_INVALIDARG;
+}
+
+/* No window of a file manager holds the program, so there is none to keep alive. */
+HRESULT WINAPI SHGetInstanceExplorer(IUnknown **out)
+{
+	*out = NULL;
+	return E_FAIL;
+}
+
+void WINAPI SHSetInstanceExplorer(IUnknown *object) {}
+
+/* Pictures --------------------------------------------------------------------------------------------------- */
+
+UINT WINAPI ExtractIconExA(LPCSTR file, int index, HICON *large, HICON *small, UINT count)
+{
+	WCHAR path[MAX_PATH];
+	return file && widen(file, path, MAX_PATH) ? shell_icons(path, index, large, small, count) : 0;
+}
+
+/* The lists of the system's pictures: the small one, and the large one for all the others. */
+HRESULT WINAPI SHGetImageList(int kind, REFIID iid, void **out)
+{
+	HRESULT (WINAPI *query)(HIMAGELIST, REFIID, void **) = (void *)GetProcAddress(LoadLibraryW(L"comctl32.dll"), "HIMAGELIST_QueryInterface");
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (kind < 0 || kind > SHIL_LAST)
+		return E_INVALIDARG;
+	return query ? query(system_icons(kind == SHIL_SMALL || kind == SHIL_SYSSMALL), iid, out) : E_FAIL;
+}
+
+/* The recycle bin -------------------------------------------------------------------------------------------- */
+
+static const WCHAR bin[] = L"C:\\$Recycle.Bin";
