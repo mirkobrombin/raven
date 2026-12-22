@@ -7,7 +7,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
+/* The header leaves out how this one is called. */
+#define DnsValidateName_W undecorated_DnsValidateName_W
 #include <windns.h>
+#undef DnsValidateName_W
+
+__declspec(dllimport) DNS_STATUS WINAPI DnsValidateName_W(LPCWSTR name, DNS_NAME_FORMAT format);
 
 static union {
 	DNS_MESSAGE_BUFFER message;
