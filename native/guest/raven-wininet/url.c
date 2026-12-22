@@ -175,3 +175,63 @@ static BOOL give_part(const void *text, struct part part, void **pointer, DWORD 
 	*room = decode ? decode_in_place(*pointer, length, wide) : length;
 	return TRUE;
 }
+
+/* The two forms of the structure differ only in what their pointers point at. */
+static BOOL crack(const void *text, const WCHAR *units, DWORD length, DWORD flags, URL_COMPONENTSW *out, BOOL wide)
+{
+	const BOOL decode = (flags & (ICU_DECODE | ICU_ESCAPE)) != 0;
+	struct parts parts;
+	const DWORD error = find_parts(units, length, &parts);
+	BOOL fits;
+	if (error)
+		return fail(error);
+	/* A program that does not ask for the extra information gets it with the path, as it sends the path on. */
+	if (!out->lpszExtraInfo && !out->dwExtraInfoLength)
+		parts.path.end = length;
+	fits = give_part(text, parts.scheme, (void **)&out->lpszScheme, &out->dwSchemeLength, wide, FALSE);
+	fits &= give_part(text, parts.host, (void **)&out->lpszHostName, &out->dwHostNameLength, wide, decode);
+	fits &= give_part(text, parts.user, (void **)&out->lpszUserName, &out->dwUserNameLength, wide, decode);
+	fits &= give_part(text, parts.password, (void **)&out->lpszPassword, &out->dwPasswordLength, wide, decode);
+	fits &= give_part(text, parts.path, (void **)&out->lpszUrlPath, &out->dwUrlPathLength, wide, decode);
+	fits &= give_part(text, parts.extra, (void **)&out->lpszExtraInfo, &out->dwExtraInfoLength, wide, decode);
+	out->nScheme = parts.number;
+	out->nPort = parts.port;
+	return fits ? TRUE : fail(ERROR_INSUFFICIENT_BUFFER);
+}
+
+BOOL WINAPI InternetCrackUrlW(LPCWSTR text, DWORD length, DWORD flags, URL_COMPONENTSW *out)
+{
+	if (!text || !out || out->dwStructSize != sizeof *out)
+		return fail(ERROR_INVALID_PARAMETER);
+	return crack(text, text, length ? length : (DWORD)lstrlenW(text), flags, out, TRUE);
+}
+
+BOOL WINAPI InternetCrackUrlA(LPCSTR text, DWORD length, DWORD flags, URL_COMPONENTSA *out)
+{
+	WCHAR *units;
+	BOOL result;
+	DWORD error;
+	if (!text || !out || out->dwStructSize != sizeof *out)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!length)
+		length = lstrlenA(text);
+	units = take((length + 1) * sizeof(WCHAR));
+	if (!units)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	/* One unit for each byte, so that the places found are those in the program's text. */
+	for (DWORD index = 0; index < length; ++index)
+		units[index] = (BYTE)text[index];
+	result = crack(text, units, length, flags, (URL_COMPONENTSW *)out, FALSE);
+	error = GetLastError();
+	give_back(units);
+	SetLastError(error);
+	return result;
+}
+
+/* ---- InternetCreateUrl ---- */
+
+static void add_component(struct text *url, const WCHAR *start, DWORD length)
+{
+	if (start)
+		add_part(url, start, length ? length : (DWORD)lstrlenW(start));
+}
