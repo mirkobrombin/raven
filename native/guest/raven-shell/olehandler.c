@@ -544,3 +544,101 @@ static HRESULT WINAPI data_GetDataHere(IDataObject *iface, FORMATETC *format, ST
 	handler *self = SELF(iface, data);
 	return self->server_data ? IDataObject_GetDataHere(self->server_data, format, medium) : OLE_E_NOTRUNNING;
 }
+
+static HRESULT WINAPI data_QueryGetData(IDataObject *iface, FORMATETC *format)
+{
+	handler *self = SELF(iface, data);
+	const HRESULT result = IDataObject_QueryGetData(self->cached, format);
+	return FAILED(result) && self->server_data ? IDataObject_QueryGetData(self->server_data, format) : result;
+}
+
+static HRESULT WINAPI data_GetCanonicalFormatEtc(IDataObject *iface, FORMATETC *format, FORMATETC *out)
+{
+	handler *self = SELF(iface, data);
+	return self->server_data ? IDataObject_GetCanonicalFormatEtc(self->server_data, format, out) : OLE_E_NOTRUNNING;
+}
+
+static HRESULT WINAPI data_SetData(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium, BOOL given)
+{
+	handler *self = SELF(iface, data);
+	return self->server_data ? IDataObject_SetData(self->server_data, format, medium, given) : IDataObject_SetData(self->cached, format, medium, given);
+}
+
+static HRESULT WINAPI data_EnumFormatEtc(IDataObject *iface, DWORD direction, IEnumFORMATETC **out)
+{
+	handler *self = SELF(iface, data);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->server_data)
+		return IDataObject_EnumFormatEtc(self->server_data, direction, out);
+	return self->picture ? IDataObject_EnumFormatEtc(self->cached, direction, out) : OleRegEnumFormatEtc(&self->clsid, direction, out);
+}
+
+static HRESULT WINAPI data_DAdvise(IDataObject *iface, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection)
+{
+	handler *self = SELF(iface, data);
+	const HRESULT result = self->data_listeners ? S_OK : CreateDataAdviseHolder(&self->data_listeners);
+	return FAILED(result) ? result : IDataAdviseHolder_Advise(self->data_listeners, iface, format, flags, sink, connection);
+}
+
+static HRESULT WINAPI data_DUnadvise(IDataObject *iface, DWORD connection)
+{
+	handler *self = SELF(iface, data);
+	return self->data_listeners ? IDataAdviseHolder_Unadvise(self->data_listeners, connection) : OLE_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI data_EnumDAdvise(IDataObject *iface, IEnumSTATDATA **out)
+{
+	handler *self = SELF(iface, data);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->data_listeners ? IDataAdviseHolder_EnumAdvise(self->data_listeners, out) : S_OK;
+}
+
+/* --- Its storage. --- */
+
+/* The start of the stream "\1Ole" of [MS-OLEDS]: what every object has, and the source of a link after it. */
+typedef struct {
+	DWORD version, linked, update, reserved, reserved_source;
+} ole_header;
+
+/* A moniker after its size, which is 0 for none. */
+static HRESULT save_source(IStream *stream, IMoniker *source)
+{
+	LARGE_INTEGER to = {{0}};
+	ULARGE_INTEGER start, end;
+	DWORD size = 0;
+	HRESULT result = raven_write(stream, &size, 4);
+	if (FAILED(result) || !source)
+		return result;
+	IStream_Seek(stream, to, STREAM_SEEK_CUR, &start);
+	result = OleSaveToStream((IPersistStream *)source, stream);
+	if (FAILED(result))
+		return result;
+	IStream_Seek(stream, to, STREAM_SEEK_CUR, &end);
+	size = (DWORD)(end.QuadPart - start.QuadPart);
+	to.QuadPart = start.QuadPart - 4;
+	IStream_Seek(stream, to, STREAM_SEEK_SET, NULL);
+	result = raven_write(stream, &size, 4);
+	to.QuadPart = end.QuadPart;
+	IStream_Seek(stream, to, STREAM_SEEK_SET, NULL);
+	return result;
+}
+
+static HRESULT load_source(IStream *stream, IMoniker **out)
+{
+	LARGE_INTEGER to = {{0}};
+	ULARGE_INTEGER start;
+	DWORD size;
+	HRESULT result = raven_read(stream, &size, 4);
+	*out = NULL;
+	if (FAILED(result) || !size)
+		return result;
+	IStream_Seek(stream, to, STREAM_SEEK_CUR, &start);
+	result = OleLoadFromStream(stream, &IID_IMoniker, (void **)out);
+	to.QuadPart = start.QuadPart + size;
+	IStream_Seek(stream, to, STREAM_SEEK_SET, NULL);
+	return result;
+}
