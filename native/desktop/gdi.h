@@ -57,6 +57,7 @@ std::pair<uint32_t, bool> brush_color_at(const DesktopBrush &brush, const Deskto
 
 // What GetDeviceCaps answers for a device context; throws a Windows error code when it has no bitmap.
 uint32_t device_caps(const DesktopObjects &objects, const DesktopDC &dc, int32_t index);
+uint32_t printer_caps(const PrinterDevice &device, int32_t index);
 
 // Raster-operation transfer between device contexts (source may be null for pattern operations); true when pixels changed.
 // Bytes per row, and the COLORREF of one pixel of a row, for a bitmap of any depth.

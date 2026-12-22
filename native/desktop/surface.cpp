@@ -26,7 +26,11 @@ uint64_t NativeDesktop::create_dc(uint64_t source)
 		environment.set_last_error(6);
 		return 0;
 	}
-	const auto dc = objects.add(DesktopDC{0x10000,0x10000});
+	DesktopDC made{0x10000,0x10000};
+	// A memory context answers for the device it is compatible with.
+	if (source)
+		made.printer = objects.dc(source)->printer;
+	const auto dc = objects.add(std::move(made));
 	if (!dc)
 		environment.set_last_error(8);
 	return dc;
@@ -49,6 +53,7 @@ bool NativeDesktop::delete_dc(uint64_t handle)
 	const auto *dc = objects.dc(handle);
 	if (!dc || dc->window)
 		return false;
+	drop_page(handle);
 	return objects.erase(handle);
 }
 

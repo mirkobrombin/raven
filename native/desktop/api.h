@@ -36,6 +36,8 @@ public:
 	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
 	void register_metafile_api(ApiRegistry &registry);
 	void register_metafile_records(ApiRegistry &registry);
+	// The contexts that print, and the documents made with them.
+	void register_printer_api(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
 	static std::span<const std::string_view> user_exports();
 	static std::span<const std::string_view> gdi_exports();
@@ -114,6 +116,9 @@ private:
 	uint64_t get_bits(std::span<const uint64_t> arguments);
 	uint64_t create_dc(uint64_t source);
 	bool delete_dc(uint64_t handle);
+	uint64_t open_device(ApiCall &call, bool wide);
+	bool end_page(uint64_t handle);
+	void drop_page(uint64_t handle);
 	uint64_t select(uint64_t dc, uint64_t bitmap);
 	uint64_t create_section(std::span<const uint64_t> arguments);
 	uint64_t compatible_bitmap(std::span<const uint64_t> arguments);

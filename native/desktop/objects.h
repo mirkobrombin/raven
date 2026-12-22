@@ -76,6 +76,7 @@ struct DesktopMetafile {
 };
 
 class MetafileRecorder;
+struct PrinterDevice;
 
 struct DesktopFont {
 	std::array<uint8_t,92> definition{};
@@ -190,6 +191,9 @@ struct DesktopDC {
 	std::vector<DesktopDCState> saved{};
 	// A metafile context records what is drawn on it here; its state is kept as any context's.
 	std::shared_ptr<MetafileRecorder> recorder{};
+	// The printer this context prints on, or whose sheets a memory context is compatible with.
+	std::shared_ptr<PrinterDevice> printer{};
+	bool printing=false;
 	// Clip coordinates belong to the DC, not its bitmap backing.
 	bool contains(int64_t x,int64_t y) const
 	{

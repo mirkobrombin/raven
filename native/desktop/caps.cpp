@@ -1,5 +1,6 @@
 #include "api.h"
 #include "mapping.h"
+#include "printer.h"
 
 #include <algorithm>
 #include <new>
@@ -23,6 +24,8 @@ uint32_t device_caps(const DesktopObjects &objects, const DesktopDC &dc, int32_t
 {
 	if (!objects.bitmap(dc.bitmap))
 		throw uint32_t(6);
+	if (dc.printer)
+		return printer_caps(*dc.printer, index);
 	const auto &screen = objects.nonclient_metrics();
 	// Every context answers for the device it is compatible with, the display: a memory DC reports the screen, not the bitmap
 	// selected into it, as Windows memory DCs do.
