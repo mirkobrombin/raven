@@ -774,3 +774,29 @@ static IOleCache2Vtbl cache_table = {cache_QueryInterface, cache_AddRef, cache_R
 	cache_UpdateCache, cache_DiscardCache};
 static IOleCacheControlVtbl control_table = {control_QueryInterface, control_AddRef, control_Release, control_OnRun, control_OnStop};
 static IAdviseSinkVtbl sink_table = {sink_QueryInterface, sink_AddRef, sink_Release, sink_OnDataChange, sink_OnViewChange, sink_OnRename, sink_OnSave, sink_OnClose};
+
+HRESULT WINAPI CreateDataCache(LPUNKNOWN outer, REFCLSID clsid, REFIID iid, LPVOID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer && !IsEqualIID(iid, &IID_IUnknown))
+		return E_INVALIDARG;
+	data_cache *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->inner.lpVtbl = &inner_table;
+	self->data.lpVtbl = &data_table;
+	self->persist.lpVtbl = &persist_table;
+	self->view.lpVtbl = &view_table;
+	self->cache.lpVtbl = &cache_table;
+	self->control.lpVtbl = &control_table;
+	self->sink.lpVtbl = &sink_table;
+	self->refs = 1;
+	self->outer = outer ? outer : &self->inner;
+	if (clsid)
+		self->clsid = *clsid;
+	const HRESULT result = IUnknown_QueryInterface(&self->inner, iid, out);
+	IUnknown_Release(&self->inner);
+	return result;
+}
