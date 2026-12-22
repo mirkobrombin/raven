@@ -84,3 +84,49 @@ static int check_find(HWND owner)
 	request.wFindWhatLen = 0;
 	return FindTextW(&request) || CommDlgExtendedError() != FRERR_BUFFERLENGTHZERO ? 28 : 0;
 }
+
+int raven_entry(void)
+{
+	WNDCLASSW kind = {0, owner_proc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"CommonDialogOwner"};
+	find_message = RegisterWindowMessageW(FINDMSGSTRINGW);
+	RegisterClassW(&kind);
+	const HWND owner = CreateWindowW(L"CommonDialogOwner", L"Owner", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, NULL, NULL, NULL, NULL);
+	CHOOSECOLORW color = {sizeof color, owner, NULL, RGB(255, 0, 0), custom, CC_RGBINIT | CC_FULLOPEN | CC_ENABLEHOOK, 77, color_hook};
+	if (!ChooseColorW(&color) || !hooked)
+		return 1;
+	if (color.rgbResult != RGB(0, 0, 255) || custom[0] != RGB(0, 0, 255) || CommDlgExtendedError())
+		return 2;
+	color.lStructSize = 4;
+	if (ChooseColorW(&color) || CommDlgExtendedError() != CDERR_STRUCTSIZE)
+		return 3;
+	color.lStructSize = sizeof color;
+	color.lpfnHook = NULL;
+	if (ChooseColorW(&color) || CommDlgExtendedError() != CDERR_NOHOOK)
+		return 4;
+
+	const HDC screen = GetDC(NULL);
+	const int dpi = GetDeviceCaps(screen, LOGPIXELSY);
+	ReleaseDC(NULL, screen);
+	LOGFONTW font = {-MulDiv(12, dpi, 72), 0, 0, 0, FW_BOLD, FALSE, TRUE, FALSE, DEFAULT_CHARSET};
+	CHOOSEFONTW choice = {sizeof choice, owner, NULL, &font, 0, CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_EFFECTS | CF_ENABLEHOOK, RGB(255, 0, 0), 0, font_hook};
+	hooked = FALSE;
+	if (!ChooseFontW(&choice) || !hooked)
+		return 10;
+	if (choice.iPointSize != 200 || font.lfHeight != -MulDiv(20, dpi, 72) || !font.lfFaceName[0])
+		return 11;
+	if (!font.lfUnderline || font.lfStrikeOut || choice.rgbColors != RGB(255, 0, 0) || !(choice.nFontType & SCREEN_FONTTYPE))
+		return 12;
+	choice.Flags |= CF_LIMITSIZE;
+	choice.nSizeMin = 10;
+	choice.nSizeMax = 5;
+	if (ChooseFontW(&choice) || CommDlgExtendedError() != CFERR_MAXLESSTHANMIN)
+		return 13;
+
+	char title[16];
+	if (GetFileTitleA("C:\\folder\\file.txt", title, sizeof title) || lstrcmpA(title, "file.txt") || GetFileTitleA("C:\\folder\\file.txt", title, 4) != 9)
+		return 14;
+	OPENFILENAMEA open = {12};
+	if (GetOpenFileNameA(&open) || CommDlgExtendedError() != CDERR_STRUCTSIZE)
+		return 15;
+	return check_find(owner);
+}

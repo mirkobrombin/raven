@@ -3568,6 +3568,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_driver_x${width} COMMAND raven --run-process --execution=native ${driver_client})
                     set_tests_properties(native_driver_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/driver-prefix${width})
+                    set(common_dialogs_client ${CMAKE_CURRENT_BINARY_DIR}/common-dialogs${width}.exe)
+                    add_custom_command(OUTPUT ${common_dialogs_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${common_dialogs_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/common_dialogs_client.c -lcomdlg32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/common_dialogs_client.c VERBATIM)
+                    add_custom_target(common_dialogs_fixture_x${width} ALL DEPENDS ${common_dialogs_client})
+                    add_test(NAME native_common_dialogs_x${width} COMMAND raven --run-process --execution=native ${common_dialogs_client})
+                    set_tests_properties(native_common_dialogs_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/common-dialogs-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
