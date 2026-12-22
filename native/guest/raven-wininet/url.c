@@ -235,3 +235,99 @@ static void add_component(struct text *url, const WCHAR *start, DWORD length)
 	if (start)
 		add_part(url, start, length ? length : (DWORD)lstrlenW(start));
 }
+
+static WCHAR *create_url(const URL_COMPONENTSW *parts, DWORD flags)
+{
+	INTERNET_SCHEME scheme = parts->nScheme;
+	INTERNET_PORT usual = 0;
+	struct text url = {0};
+	const WCHAR *name = NULL;
+	if (parts->lpszScheme)
+		add_component(&url, parts->lpszScheme, parts->dwSchemeLength);
+	else if (scheme == INTERNET_SCHEME_DEFAULT)
+		scheme = INTERNET_SCHEME_HTTP;
+	for (DWORD index = 0; index < ARRAYSIZE(schemes); ++index)
+		if (parts->lpszScheme ? !lstrcmpiW(url.data, schemes[index].name) : schemes[index].scheme == scheme) {
+			name = schemes[index].name;
+			usual = schemes[index].port;
+			scheme = schemes[index].scheme;
+		}
+	if (!parts->lpszScheme)
+		add_text(&url, name);
+	add_text(&url, scheme == INTERNET_SCHEME_MAILTO || scheme == INTERNET_SCHEME_NEWS || scheme == INTERNET_SCHEME_JAVASCRIPT ||
+		scheme == INTERNET_SCHEME_VBSCRIPT ? L":" : L"://");
+	if (parts->lpszHostName) {
+		if (parts->lpszUserName) {
+			add_component(&url, parts->lpszUserName, parts->dwUserNameLength);
+			if (parts->lpszPassword) {
+				add_text(&url, L":");
+				add_component(&url, parts->lpszPassword, parts->dwPasswordLength);
+			}
+			add_text(&url, L"@");
+		}
+		add_component(&url, parts->lpszHostName, parts->dwHostNameLength);
+		if (parts->nPort && parts->nPort != usual) {
+			add_text(&url, L":");
+			add_number(&url, parts->nPort);
+		}
+		if (parts->lpszUrlPath && parts->lpszUrlPath[0] && parts->lpszUrlPath[0] != L'/')
+			add_text(&url, L"/");
+	}
+	if (parts->lpszUrlPath)
+		add_component(&url, parts->lpszUrlPath, parts->dwUrlPathLength);
+	if (parts->lpszExtraInfo)
+		add_component(&url, parts->lpszExtraInfo, parts->dwExtraInfoLength);
+	if (flags & ICU_ESCAPE) {
+		WCHAR escaped[INTERNET_MAX_URL_LENGTH];
+		DWORD size = ARRAYSIZE(escaped);
+		if (SUCCEEDED(UrlEscapeW(url.data, escaped, &size, URL_ESCAPE_SPACES_ONLY))) {
+			give_back(url.data);
+			return copy_text(escaped);
+		}
+	}
+	return url.data;
+}
+
+BOOL WINAPI InternetCreateUrlW(URL_COMPONENTSW *parts, DWORD flags, LPWSTR buffer, DWORD *size)
+{
+	WCHAR *url;
+	BOOL result;
+	if (!parts || parts->dwStructSize != sizeof *parts || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	url = create_url(parts, flags);
+	result = url ? give_text(url, buffer, size, TRUE, TRUE) : fail(ERROR_NOT_ENOUGH_MEMORY);
+	give_back(url);
+	return result;
+}
+
+BOOL WINAPI InternetCreateUrlA(URL_COMPONENTSA *parts, DWORD flags, LPSTR buffer, DWORD *size)
+{
+	URL_COMPONENTSW wide = {sizeof wide};
+	WCHAR *url;
+	BOOL result;
+	if (!parts || parts->dwStructSize != sizeof *parts || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	wide.nScheme = parts->nScheme;
+	wide.nPort = parts->nPort;
+	/* The converted texts are whole, so their lengths stay zero. */
+#define WIDE(text, length) (parts->text ? widen_part(parts->text, parts->length ? parts->length : (DWORD)-1) : NULL)
+	wide.lpszScheme = WIDE(lpszScheme, dwSchemeLength);
+	wide.lpszHostName = WIDE(lpszHostName, dwHostNameLength);
+	wide.lpszUserName = WIDE(lpszUserName, dwUserNameLength);
+	wide.lpszPassword = WIDE(lpszPassword, dwPasswordLength);
+	wide.lpszUrlPath = WIDE(lpszUrlPath, dwUrlPathLength);
+	wide.lpszExtraInfo = WIDE(lpszExtraInfo, dwExtraInfoLength);
+#undef WIDE
+	url = create_url(&wide, flags);
+	result = url ? give_text(url, buffer, size, FALSE, TRUE) : fail(ERROR_NOT_ENOUGH_MEMORY);
+	give_back(url);
+	give_back(wide.lpszScheme);
+	give_back(wide.lpszHostName);
+	give_back(wide.lpszUserName);
+	give_back(wide.lpszPassword);
+	give_back(wide.lpszUrlPath);
+	give_back(wide.lpszExtraInfo);
+	return result;
+}
+
+/* ---- canonical forms ---- */
