@@ -42,6 +42,25 @@ static int menus(void)
 	return DestroyMenu(menu) ? 0 : 33;
 }
 
+static int accelerators(void)
+{
+	static ACCEL key = {FVIRTKEY, VK_F5, 7};
+	static MSG message;
+	const HWND window = CreateWindowExA(0, "STATIC", "narrow window", 0, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
+	const HACCEL table = CreateAcceleratorTableA(&key, 1);
+	if (!window || FindWindowExA(NULL, NULL, "STATIC", "narrow window") != window)
+		return 35;
+	message.hwnd = window;
+	message.message = WM_KEYDOWN;
+	message.wParam = VK_F5;
+	if (!table || !TranslateAcceleratorA(window, table, &message))
+		return 36;
+	message.wParam = VK_F6;
+	if (TranslateAcceleratorA(window, table, &message) || LoadAcceleratorsA(NULL, "no such table"))
+		return 37;
+	return DestroyAcceleratorTable(table) && DestroyWindow(window) ? 0 : 38;
+}
+
 static int security(void)
 {
 	char name[64];
@@ -57,5 +76,7 @@ int raven_entry(void)
 	int failed = files();
 	if (!failed)
 		failed = menus();
+	if (!failed)
+		failed = accelerators();
 	return failed ? failed : security();
 }
