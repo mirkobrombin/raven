@@ -49,6 +49,13 @@ uint8_t *ApiCall::lent_at(uint64_t address, size_t size) const
 	return (*loans)[index].data() + offset;
 }
 
+size_t ApiCall::readable(uint64_t address, size_t wanted) const
+{
+	if (!lent_at(address, 1))
+		return wanted;
+	return std::min<size_t>(wanted, lent(address).size() - (address - first_loan) % loan_range);
+}
+
 std::span<const uint8_t> ApiCall::lent(uint64_t address) const
 {
 	return loans->at((address - first_loan) / loan_range);
@@ -190,8 +197,10 @@ std::u16string ApiCall::wide(uint64_t address, size_t limit) const
 	std::u16string text;
 	// Read page-bounded chunks so a string ending just before unmapped memory is still readable.
 	while (text.size() <= limit) {
-		const size_t room = 4096 - (address + text.size() * 2) % 4096;
-		const auto bytes = read(address + text.size() * 2, room & 1 ? room - 1 : room);
+		const uint64_t at_address = address + text.size() * 2;
+		const size_t room = readable(at_address, 4096 - at_address % 4096);
+		// A character that lies across two pages is read whole.
+		const auto bytes = read(at_address, std::max<size_t>(room & ~size_t(1), 2));
 		for (size_t at = 0; at + 1 < bytes.size(); at += 2) {
 			const char16_t character = char16_t(bytes[at] | bytes[at + 1] << 8);
 			if (!character)
@@ -207,7 +216,7 @@ std::string ApiCall::narrow(uint64_t address, size_t limit) const
 {
 	std::string text;
 	while (text.size() <= limit) {
-		const size_t room = 4096 - (address + text.size()) % 4096;
+		const size_t room = readable(address + text.size(), 4096 - (address + text.size()) % 4096);
 		const auto bytes = read(address + text.size(), room);
 		for (const auto byte : bytes) {
 			if (!byte)

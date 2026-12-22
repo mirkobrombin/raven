@@ -80,6 +80,8 @@ public:
 
 private:
 	uint8_t *lent_at(uint64_t address, size_t size) const;
+	// How many of the bytes wanted at an address can be read at once: a loan ends where its bytes do.
+	size_t readable(uint64_t address, size_t wanted) const;
 	std::vector<uint64_t> arguments;
 	std::shared_ptr<std::vector<std::vector<uint8_t>>> loans;
 };
