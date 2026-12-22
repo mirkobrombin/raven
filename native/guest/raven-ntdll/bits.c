@@ -94,3 +94,82 @@ NATIVE(ULONG) RtlFindNextForwardRunClear(const RTL_BITMAP *map, ULONG from, ULON
 {
 	return next_run(map, from, FALSE, start);
 }
+
+NATIVE(ULONG) RtlFindNextForwardRunSet(const RTL_BITMAP *map, ULONG from, ULONG *start)
+{
+	return next_run(map, from, TRUE, start);
+}
+
+NATIVE(ULONG) RtlFindLastBackwardRunClear(const RTL_BITMAP *map, ULONG from, ULONG *start)
+{
+	return run_before(map, from, FALSE, start);
+}
+
+NATIVE(ULONG) RtlFindLastBackwardRunSet(const RTL_BITMAP *map, ULONG from, ULONG *start)
+{
+	return run_before(map, from, TRUE, start);
+}
+
+NATIVE(ULONG) RtlFindLongestRunClear(const RTL_BITMAP *map, ULONG *start)
+{
+	return longest_run(map, FALSE, start);
+}
+
+NATIVE(ULONG) RtlFindLongestRunSet(const RTL_BITMAP *map, ULONG *start)
+{
+	return longest_run(map, TRUE, start);
+}
+
+NATIVE(ULONG) RtlFindClearRuns(const RTL_BITMAP *map, RTL_BITMAP_RUN *runs, ULONG room, BOOLEAN longest)
+{
+	return list_runs(map, FALSE, runs, room, longest);
+}
+
+NATIVE(ULONG) RtlFindSetRuns(const RTL_BITMAP *map, RTL_BITMAP_RUN *runs, ULONG room, BOOLEAN longest)
+{
+	return list_runs(map, TRUE, runs, room, longest);
+}
+
+/* The start of `count` set bits in a row, looked for from the hint on and then from the beginning. */
+NATIVE(ULONG) RtlFindSetBits(const RTL_BITMAP *map, ULONG count, ULONG hint)
+{
+	if (hint >= map->SizeOfBitMap)
+		hint = 0;
+	if (!count)
+		return hint & ~7U;
+	for (int pass = 0; pass < (hint ? 2 : 1); ++pass) {
+		ULONG at = pass ? 0 : hint, start, length;
+		while ((length = next_run(map, at, TRUE, &start))) {
+			if (length >= count)
+				return start;
+			at = start + length;
+		}
+	}
+	return NONE;
+}
+
+NATIVE(ULONG) RtlFindSetBitsAndClear(RTL_BITMAP *map, ULONG count, ULONG hint)
+{
+	const ULONG start = RtlFindSetBits(map, count, hint);
+	for (ULONG index = 0; start != NONE && index < count; ++index)
+		map->Buffer[(start + index) / 32] &= ~(1U << ((start + index) & 31));
+	return start;
+}
+
+NATIVE(ULONG) RtlNumberOfClearBits(const RTL_BITMAP *map)
+{
+	ULONG count = 0;
+	for (ULONG index = 0; index < map->SizeOfBitMap; ++index)
+		count += !bit(map, index);
+	return count;
+}
+
+NATIVE(char) RtlFindLeastSignificantBit(ULONGLONG value)
+{
+	return (char)(value ? __builtin_ctzll(value) : -1);
+}
+
+NATIVE(char) RtlFindMostSignificantBit(ULONGLONG value)
+{
+	return (char)(value ? 63 - __builtin_clzll(value) : -1);
+}
