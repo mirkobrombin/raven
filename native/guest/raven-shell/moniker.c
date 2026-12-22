@@ -572,3 +572,93 @@ static HRESULT composite_name(const moniker *self, IBindCtx *context, LPOLESTR *
 	*out = name;
 	return S_OK;
 }
+
+static HRESULT WINAPI moniker_GetDisplayName(IMoniker *iface, IBindCtx *context, IMoniker *left, LPOLESTR *out)
+{
+	const moniker *self = (moniker *)iface;
+	WCHAR name[64];
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	switch (self->kind) {
+	case KIND_COMPOSITE:
+		return composite_name(self, context, out);
+	case KIND_ANTI:
+		return raven_task_text(L"\\..", out);
+	case KIND_CLASS:
+	case KIND_NEW:
+		/* "clsid:" is followed by the class without its braces, and "new:" by the class with them; both end with a colon or nothing. */
+		lstrcpyW(name, self->kind == KIND_CLASS ? L"clsid:" : L"new:");
+		StringFromGUID2(&self->clsid, name + lstrlenW(name), 40);
+		if (self->kind == KIND_CLASS) {
+			MoveMemory(name + 6, name + 7, 36 * sizeof(WCHAR));
+			lstrcpyW(name + 42, L":");
+		}
+		return raven_task_text(name, out);
+	case KIND_POINTER:
+		return E_NOTIMPL;
+	default:
+		*out = CoTaskMemAlloc((lstrlenW(self->delimiter) + lstrlenW(self->text) + 1) * sizeof(WCHAR));
+		if (!*out)
+			return E_OUTOFMEMORY;
+		lstrcpyW(*out, self->delimiter);
+		lstrcatW(*out, self->text);
+		return S_OK;
+	}
+}
+
+static HRESULT WINAPI moniker_ParseDisplayName(IMoniker *iface, IBindCtx *context, IMoniker *left, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	if (!out || !eaten)
+		return E_POINTER;
+	*out = NULL;
+	*eaten = 0;
+	return context && name ? raven_moniker_parse((moniker *)iface, context, left, name, eaten, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI moniker_IsSystemMoniker(IMoniker *iface, DWORD *out)
+{
+	const moniker *self = (moniker *)iface;
+	if (!out)
+		return E_POINTER;
+	*out = self->kind == KIND_NEW ? MKSYS_NONE : (DWORD)self->kind;
+	return self->kind == KIND_NEW ? S_FALSE : S_OK;
+}
+
+const IMonikerVtbl raven_moniker_table = {moniker_QueryInterface, moniker_AddRef, moniker_Release, moniker_GetClassID, moniker_IsDirty, moniker_Load, moniker_Save,
+	moniker_GetSizeMax, moniker_BindToObject, moniker_BindToStorage, moniker_Reduce, moniker_ComposeWith, moniker_Enum, moniker_IsEqual, moniker_Hash,
+	moniker_IsRunning, moniker_GetTimeOfLastChange, moniker_Inverse, moniker_CommonPrefixWith, moniker_RelativePathTo, moniker_GetDisplayName,
+	moniker_ParseDisplayName, moniker_IsSystemMoniker};
+
+/* --- The calls that make them. --- */
+
+HRESULT WINAPI CreateFileMoniker(LPCOLESTR path, IMoniker **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return path ? raven_new_moniker(KIND_FILE, NULL, path, NULL, NULL, out) : MK_E_SYNTAX;
+}
+
+HRESULT WINAPI CreateItemMoniker(LPCOLESTR delimiter, LPCOLESTR item, IMoniker **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return item ? raven_new_moniker(KIND_ITEM, delimiter, item, NULL, NULL, out) : MK_E_SYNTAX;
+}
+
+HRESULT WINAPI CreateAntiMoniker(LPMONIKER *out)
+{
+	return out ? raven_new_moniker(KIND_ANTI, NULL, NULL, NULL, NULL, out) : E_POINTER;
+}
+
+HRESULT WINAPI CreatePointerMoniker(LPUNKNOWN object, LPMONIKER *out)
+{
+	return out ? raven_new_moniker(KIND_POINTER, NULL, NULL, NULL, object, out) : E_POINTER;
+}
+
+HRESULT WINAPI CreateClassMoniker(REFCLSID clsid, LPMONIKER *out)
+{
+	return out && clsid ? raven_new_moniker(KIND_CLASS, NULL, NULL, clsid, NULL, out) : E_POINTER;
+}
