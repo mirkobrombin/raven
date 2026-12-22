@@ -90,3 +90,88 @@ SECURITY_STATUS load_blob(struct key *key, const WCHAR *type, BYTE *blob, DWORD 
 		measure(key);
 	return security_status(status);
 }
+
+SECURITY_STATUS copy_blob(const struct key *key, const WCHAR *type, BYTE **blob, DWORD *size)
+{
+	NTSTATUS status = BCryptExportKey(key->handle, NULL, type, NULL, 0, size, 0);
+	if (status)
+		return security_status(status);
+	*blob = take(*size);
+	if (!*blob)
+		return NTE_NO_MEMORY;
+	status = BCryptExportKey(key->handle, NULL, type, *blob, *size, size, 0);
+	if (status)
+		give_back(*blob);
+	return security_status(status);
+}
+
+SECURITY_STATUS WINAPI NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE *out, LPCWSTR algorithm_name, LPCWSTR name, DWORD spec, DWORD flags)
+{
+	const struct algorithm *algorithm = find_algorithm(algorithm_name);
+	struct key *key;
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!out || !algorithm_name || (name && lstrlenW(name) >= NAME_LENGTH))
+		return NTE_INVALID_PARAMETER;
+	if (!algorithm)
+		return NTE_NOT_SUPPORTED;
+	if (name && !(flags & NCRYPT_OVERWRITE_KEY_FLAG) && key_exists(name, flags & NCRYPT_MACHINE_KEY_FLAG))
+		return NTE_EXISTS;
+	key = new_key(provider, algorithm, name, flags);
+	if (!key)
+		return NTE_NO_MEMORY;
+	key->spec = spec;
+	*out = (NCRYPT_KEY_HANDLE)key;
+	return ERROR_SUCCESS;
+}
+
+static SECURITY_STATUS make(struct key *key)
+{
+	BCRYPT_ALG_HANDLE algorithm;
+	SECURITY_STATUS status;
+	NTSTATUS made;
+	if (chooses_curve(key->algorithm) && !key->curve[0])
+		return NTE_INVALID_PARAMETER;
+	status = open_algorithm(key, &algorithm);
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (is_cipher(key)) {
+		BYTE secret[32];
+		made = BCryptGenRandom(NULL, secret, key->bits / 8, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+		if (!made)
+			made = BCryptGenerateSymmetricKey(algorithm, &key->handle, NULL, 0, secret, key->bits / 8, 0);
+		SecureZeroMemory(secret, sizeof secret);
+		if (!made)
+			made = BCryptSetProperty(key->handle, BCRYPT_CHAINING_MODE, (BYTE *)key->mode, (lstrlenW(key->mode) + 1) * sizeof(WCHAR), 0);
+	} else {
+		made = BCryptGenerateKeyPair(algorithm, &key->handle, key->bits, 0);
+		if (!made)
+			made = BCryptFinalizeKeyPair(key->handle, 0);
+	}
+	BCryptCloseAlgorithmProvider(algorithm, 0);
+	if (!made) {
+		key->secret = TRUE;
+		measure(key);
+	} else if (key->handle) {
+		BCryptDestroyKey(key->handle);
+		key->handle = NULL;
+	}
+	return security_status(made);
+}
+
+SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
+{
+	struct key *key = key_of(handle);
+	SECURITY_STATUS status = ERROR_SUCCESS;
+	if (!key)
+		return NTE_INVALID_HANDLE;
+	if (key->ready)
+		return NTE_BAD_KEY_STATE;
+	/* An import that was left open has its key already. */
+	if (!key->handle)
+		status = make(key);
+	if (status == ERROR_SUCCESS && key->name[0])
+		status = save_key(key);
+	key->ready = status == ERROR_SUCCESS;
+	return status;
+}
