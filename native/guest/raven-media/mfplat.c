@@ -5,17 +5,8 @@
 /* Raven Media Foundation component: mfplat.dll, the samples, media types and buffers media libraries carry their data in.
  *
  * These objects only hold attributes and bytes, so they are complete without a media pipeline behind them. */
-#define INITGUID
-#define COBJMACROS
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <mfapi.h>
-#include <mferror.h>
-#include <mfobjects.h>
-#include <propvarutil.h>
+#include "mfplat.h"
 #include <strmif.h>
-#include <stdint.h>
-#include <string.h>
 
 static const GUID format_wave_format_ex = {0x05589f81, 0xc356, 0x11ce, {0xbf, 0x01, 0x00, 0xaa, 0x00, 0x55, 0x59, 0x5a}};
 static const GUID subtype_adpcm = {0x00000002, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
@@ -49,6 +40,7 @@ typedef struct attribute {
 
 typedef struct mf_object {
 	union {
+		IMFAttributes store;
 		IMFMediaType media_type;
 		IMFSample sample;
 	};
@@ -70,11 +62,6 @@ typedef struct media_buffer {
 	BYTE *allocation, *data;
 	DWORD max_length, current_length, lock_count;
 } media_buffer;
-
-static BOOL guid_equal(REFGUID left, REFGUID right)
-{
-	return !memcmp(left, right, sizeof(GUID));
-}
 
 static size_t wide_length(const WCHAR *text)
 {
@@ -692,6 +679,24 @@ static HRESULT WINAPI prefix##_CopyAllItems(iface_type *self, IMFAttributes *des
 
 ATTRIBUTE_WRAPPERS(type, IMFMediaType, object_from_type(self))
 ATTRIBUTE_WRAPPERS(sample, IMFSample, object_from_sample(self))
+ATTRIBUTE_WRAPPERS(store, IMFAttributes, ((mf_object *)self))
+
+static HRESULT WINAPI store_query(IMFAttributes *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!guid_equal(iid, &IID_IUnknown) && !guid_equal(iid, &IID_IMFAttributes))
+		return E_NOINTERFACE;
+	*out = self;
+	object_addref((mf_object *)self);
+	return S_OK;
+}
+
+static ULONG WINAPI store_reference(IMFAttributes *self) { return object_addref((mf_object *)self); }
+static ULONG WINAPI store_release(IMFAttributes *self) { return object_release((mf_object *)self); }
+
+static IMFAttributesVtbl store_table = {store_query, store_reference, store_release, ATTRIBUTE_METHODS(store)};
 
 static HRESULT WINAPI type_QueryInterface(IMFMediaType *self, REFIID iid, void **out)
 {
@@ -726,18 +731,49 @@ static HRESULT WINAPI type_IsCompressedFormat(IMFMediaType *self, WINBOOL *compr
 	return status;
 }
 
+/* Whether two types agree on one GUID: both have the same, or neither has any. */
+static BOOL same_guid(IMFMediaType *left, IMFMediaType *right, REFGUID key)
+{
+	GUID a, b;
+	const HRESULT first = IMFMediaType_GetGUID(left, key, &a), second = IMFMediaType_GetGUID(right, key, &b);
+	return SUCCEEDED(first) ? SUCCEEDED(second) && guid_equal(&a, &b) : FAILED(second);
+}
+
+/* Tells in which respects the types are equal. The data of the formats is when neither contradicts the other's. */
 static HRESULT WINAPI type_IsEqual(IMFMediaType *self, IMFMediaType *other, DWORD *flags)
 {
-	if (!other)
+	const DWORD all = MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_DATA | MF_MEDIATYPE_EQUAL_FORMAT_USER_DATA;
+	GUID major;
+	BOOL equal = FALSE, same_data = FALSE;
+	PROPVARIANT data;
+	HRESULT status;
+	DWORD found = 0;
+	if (!other || !flags)
 		return E_POINTER;
-	BOOL equal = FALSE;
-	const HRESULT status = type_Compare(self, (IMFAttributes *)other, MF_ATTRIBUTES_MATCH_ALL_ITEMS, &equal);
+	*flags = 0;
+	if (FAILED(IMFMediaType_GetGUID(self, &MF_MT_MAJOR_TYPE, &major)) || FAILED(IMFMediaType_GetGUID(other, &MF_MT_MAJOR_TYPE, &major)))
+		return E_INVALIDARG;
+	if (same_guid(self, other, &MF_MT_MAJOR_TYPE))
+		found |= MF_MEDIATYPE_EQUAL_MAJOR_TYPES;
+	if (same_guid(self, other, &MF_MT_SUBTYPE))
+		found |= MF_MEDIATYPE_EQUAL_FORMAT_TYPES;
+	status = type_Compare(self, (IMFAttributes *)other, MF_ATTRIBUTES_MATCH_OUR_ITEMS, &equal);
+	if (SUCCEEDED(status) && !equal)
+		status = type_Compare(self, (IMFAttributes *)other, MF_ATTRIBUTES_MATCH_THEIR_ITEMS, &equal);
 	if (FAILED(status))
 		return status;
-	if (flags)
-		*flags = equal ? MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_DATA |
-			MF_MEDIATYPE_EQUAL_FORMAT_USER_DATA : 0;
-	return equal ? S_OK : S_FALSE;
+	if (equal)
+		found |= MF_MEDIATYPE_EQUAL_FORMAT_DATA;
+	PropVariantInit(&data);
+	if (SUCCEEDED(IMFMediaType_GetItem(other, &MF_MT_USER_DATA, &data)))
+		type_CompareItem(self, &MF_MT_USER_DATA, &data, &same_data);
+	else
+		same_data = FAILED(type_GetItem(self, &MF_MT_USER_DATA, NULL));
+	PropVariantClear(&data);
+	if (same_data)
+		found |= MF_MEDIATYPE_EQUAL_FORMAT_USER_DATA;
+	*flags = found;
+	return found == all ? S_OK : S_FALSE;
 }
 
 static HRESULT WINAPI type_GetRepresentation(IMFMediaType *self, GUID representation, LPVOID *out)
@@ -1078,7 +1114,12 @@ static IMFMediaBufferVtbl media_buffer_vtable = {
 	buffer_SetCurrentLength, buffer_GetMaxLength
 };
 
-static volatile LONG startup_count;
+static volatile LONG startup_count, platform_locks;
+
+BOOL platform_running(void)
+{
+	return startup_count > 0 || platform_locks > 0;
+}
 
 __declspec(dllexport) HRESULT WINAPI MFStartup(ULONG version, DWORD flags)
 {
@@ -1096,11 +1137,16 @@ __declspec(dllexport) HRESULT WINAPI MFShutdown(void)
 	LONG current = InterlockedCompareExchange(&startup_count, 0, 0);
 	while (current > 0) {
 		const LONG previous = InterlockedCompareExchange(&startup_count, current - 1, current);
-		if (previous == current)
+		if (previous == current) {
+			if (!platform_running())
+				cancel_waiting_items();
 			return S_OK;
+		}
 		current = previous;
 	}
 	return MF_E_SHUTDOWN;
+}
+
 }
 
 static HRESULT create_buffer(DWORD max_length, DWORD alignment, IMFMediaBuffer **out)
