@@ -999,38 +999,13 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(made.value);
 	});
-	// The device sets here are empty: enumerating their devices ends at once, and every interface list holds only its terminator.
+	// The device sets here are empty: enumerating their devices ends at once.
 	registry.add("SetupDiEnumDeviceInfo", 3, [&objects](ApiCall &call) {
 		if (!objects.object_as<DeviceInfoSet>(call[0])) {
 			call.fail(6, 0);
 			return;
 		}
 		call.fail(error_no_more_items, 0);
-	});
-	for (const char *name : {"CM_Get_Device_Interface_List_SizeW", "CM_Get_Device_Interface_List_SizeA"})
-		registry.add(name, 4, [](ApiCall &call) {
-			if (!call[0]) {
-				call.ret(3);
-				return;
-			}
-			call.store<uint32_t>(call[0], 1);
-			call.ret(0);
-		});
-	registry.add("CM_Get_Device_Interface_ListW", 5, [](ApiCall &call) {
-		if (!call[2] || !call.u32(3)) {
-			call.ret(3);
-			return;
-		}
-		call.store<uint16_t>(call[2], 0);
-		call.ret(0);
-	});
-	registry.add("CM_Get_Device_Interface_ListA", 5, [](ApiCall &call) {
-		if (!call[2] || !call.u32(3)) {
-			call.ret(3);
-			return;
-		}
-		call.store<uint8_t>(call[2], 0);
-		call.ret(0);
 	});
 	registry.add("SetupDiEnumDeviceInterfaces", 5, [&objects](ApiCall &call) {
 		if (!objects.object_as<DeviceInfoSet>(call[0])) {
@@ -1769,12 +1744,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(row.data() + 80, &forever, 4);
 		call.write(call[5], row);
 		call.ret(0);
-	});
-	// The class of human interface devices; none is present.
-	registry.add("HidD_GetHidGuid", 1, [](ApiCall &call) {
-		static const uint8_t guid[16] = {0xb2, 0x55, 0x1e, 0x4d, 0x6f, 0xf1, 0xcf, 0x11, 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30};
-		if (call[0])
-			call.write(call[0], std::span<const uint8_t>(guid, 16));
 	});
 	// Device interface notifications are accepted and never sent.
 	registry.add("CM_Register_Notification", 4, [&objects](ApiCall &call) {

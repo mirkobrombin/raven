@@ -34,7 +34,7 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
 	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
 	Export{"user32.dll", "ChangeDisplaySettingsExW", 5},
-	Export{"user32.dll", "DisplayConfigGetDeviceInfo", 1}, Export{"user32.dll", "EnumDisplayDevicesA", 4},
+	Export{"user32.dll", "DisplayConfigGetDeviceInfo", 1},
 	Export{"user32.dll", "SetProcessDPIAware", 0},
 	Export{"advapi32.dll", "AllocateLocallyUniqueId", 1}, Export{"advapi32.dll", "RegNotifyChangeKeyValue", 5},
 	Export{"setupapi.dll", "SetupDiEnumDeviceInterfaces", 5}, Export{"setupapi.dll", "SetupDiGetClassDevsW", 4},
@@ -320,29 +320,6 @@ bool NativeX86System::dispatch(std::string_view name)
 		process.return_api(0);
 	} else if (name == "DisplayConfigGetDeviceInfo") {
 		process.return_api(50);
-	} else if (name == "EnumDisplayDevicesA") {
-		// One adapter, and one monitor on it.
-		if (uint32_t(args[1]) != 0 || !args[2] || read32(args[2]) != 424) {
-			process.return_api(0);
-		} else {
-			std::vector<uint8_t> device(424);
-			const auto text = [&](size_t offset, std::string_view value) { std::copy(value.begin(), value.end(), device.begin() + offset); };
-			device[0] = 424 & 0xff;
-			device[1] = 424 >> 8;
-			if (args[0]) {
-				text(4, "\\\\.\\DISPLAY1\\Monitor0");
-				text(36, "Raven Monitor");
-				device[164] = 3;
-				text(168, "MONITOR\\RAVEN0000");
-			} else {
-				text(4, "\\\\.\\DISPLAY1");
-				text(36, "Raven Display");
-				device[164] = 5;
-				text(168, "PCI\\VEN_1AF4&DEV_1050");
-			}
-			process.write_memory(args[2], device);
-			process.return_api(1);
-		}
 	} else if (name == "SetProcessDPIAware") {
 		process.return_api(1);
 	} else if (name == "AllocateLocallyUniqueId") {

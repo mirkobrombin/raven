@@ -118,6 +118,7 @@ void register_dns_api(ApiRegistry &registry, KernelContext &context);
 void register_network_accounts_api(ApiRegistry &registry, KernelContext &context);
 void register_logon_api(ApiRegistry &registry, KernelContext &context);
 void register_absent_services_api(ApiRegistry &registry);
+void register_device_tree_api(ApiRegistry &registry);
 void register_computer_settings_api(ApiRegistry &registry, KernelContext &context);
 void register_image_directory_api(ApiRegistry &registry);
 void register_shlwapi_settings_api(ApiRegistry &registry);

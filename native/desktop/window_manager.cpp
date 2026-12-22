@@ -1,6 +1,7 @@
 #include "windows.h"
 #include <unistd.h>
 #include "nt/child_process.h"
+#include "nt/device_tree.h"
 #include "nt/text.h"
 
 #include <algorithm>
@@ -1530,7 +1531,19 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	};
 	registry.add("EnumDisplaySettingsA", 3, [=](ApiCall &call) { display_mode_ansi(call); });
 	registry.add("EnumDisplaySettingsExA", 4, [=](ApiCall &call) { display_mode_ansi(call); });
-	// One adapter, and one monitor on it, for programs that ask which display they are on.
+	// One adapter, and one monitor on it, for programs that ask which display they are on. The adapter is the first of the devices the
+	// configuration manager lists, so that a program finds the same one there.
+	static const auto adapter = [] {
+		struct { std::string name = "Raven Display", identifier = "PCI\\VEN_1AF4&DEV_1050", key; } found;
+		for (const auto &device : read_device_tree())
+			if (device.setup->name == u"Display") {
+				found.name = to_utf8(device.description).substr(0, 127);
+				found.identifier = to_utf8(device.hardware[0]);
+				found.key = "\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\" + to_utf8(device.driver);
+				break;
+			}
+		return found;
+	}();
 	const auto display_device = [](ApiCall &call, bool wide) {
 		const size_t size = wide ? 840 : 424;
 		if (call.u32(1) != 0 || !call[2] || call.load<uint32_t>(call[2]) != size) {
@@ -1548,9 +1561,11 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		record[1] = uint8_t(size >> 8);
 		const size_t name = 4, description = wide ? 68 : 36, flags = wide ? 324 : 164, identifier = wide ? 328 : 168;
 		put(name, monitor ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1");
-		put(description, monitor ? "Raven Monitor" : "Raven Display");
+		put(description, monitor ? "Raven Monitor" : adapter.name);
 		record[flags] = monitor ? 3 : 5;
-		put(identifier, monitor ? "MONITOR\\RAVEN0000" : "PCI\\VEN_1AF4&DEV_1050");
+		put(identifier, monitor ? "MONITOR\\RAVEN0000" : adapter.identifier);
+		if (!monitor)
+			put(identifier + (wide ? 256 : 128), adapter.key);
 		call.write(call[2], record);
 		call.ret(1);
 	};

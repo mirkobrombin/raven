@@ -4177,6 +4177,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_network_accounts_api(api_registry, kernel);
 	register_logon_api(api_registry, kernel);
 	register_absent_services_api(api_registry);
+	register_device_tree_api(api_registry);
 	register_computer_settings_api(api_registry, kernel);
 	register_image_directory_api(api_registry);
 	register_shlwapi_settings_api(api_registry);
