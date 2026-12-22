@@ -95,3 +95,87 @@ static void put_bits(char *report, ULONG at, ULONG count, ULONG value)
 			report[(at + bit) / 8] &= ~mask;
 	}
 }
+
+static ULONG first_bit(const struct control *control)
+{
+	return control->byte * 8 + control->bit;
+}
+
+/* The usage a place of an array of buttons holds, 0 for none. */
+static USAGE array_usage(const struct control *control, const char *report, ULONG place)
+{
+	const LONG value = (LONG)get_bits(report, first_bit(control) + place * control->size, control->size);
+	const LONG usage = value - control->range[0] + control->usage_low;
+	return value >= control->range[0] && value <= control->range[1] && usage <= control->usage_high ? (USAGE)usage : 0;
+}
+
+static ULONG usages(const struct control *control)
+{
+	return control->usage_high - control->usage_low + 1u;
+}
+
+NTSTATUS NTAPI HidP_GetCaps(PHIDP_PREPARSED_DATA preparsed, PHIDP_CAPS caps)
+{
+	const struct preparsed *data = parsed(preparsed);
+	USHORT *numbers;
+	if (!data)
+		return HIDP_STATUS_INVALID_PREPARSED_DATA;
+	memset(caps, 0, sizeof *caps);
+	caps->Usage = data->usage;
+	caps->UsagePage = data->page;
+	caps->InputReportByteLength = data->kinds[0].length;
+	caps->OutputReportByteLength = data->kinds[1].length;
+	caps->FeatureReportByteLength = data->kinds[2].length;
+	caps->NumberLinkCollectionNodes = data->collections;
+	/* The buttons, the values and the data of each kind, one kind after the other. */
+	numbers = &caps->NumberInputButtonCaps;
+	for (ULONG kind = 0; kind < 3; ++kind, numbers += 3) {
+		ULONG count;
+		const struct control *control = controls_of(data, kind, &count);
+		for (; count--; ++control) {
+			++numbers[control->flags & is_button ? 0 : 1];
+			numbers[2] += (USHORT)usages(control);
+		}
+	}
+	return HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_GetLinkCollectionNodes(PHIDP_LINK_COLLECTION_NODE nodes, PULONG length, PHIDP_PREPARSED_DATA preparsed)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const struct collection *collection;
+	const ULONG room = *length;
+	if (!data)
+		return HIDP_STATUS_INVALID_PREPARSED_DATA;
+	*length = data->collections;
+	if (room < data->collections)
+		return HIDP_STATUS_BUFFER_TOO_SMALL;
+	collection = (const struct collection *)((const char *)data->controls + data->collections_at);
+	for (ULONG index = 0; index < data->collections; ++index, ++collection, ++nodes) {
+		memset(nodes, 0, sizeof *nodes);
+		nodes->LinkUsage = collection->usage;
+		nodes->LinkUsagePage = collection->page;
+		nodes->Parent = collection->parent;
+		nodes->NumberOfChildren = collection->children;
+		nodes->NextSibling = collection->sibling;
+		nodes->FirstChild = collection->child;
+		nodes->CollectionType = collection->type & 0xff;
+	}
+	return HIDP_STATUS_SUCCESS;
+}
+
+static void describe_button(const struct control *control, HIDP_BUTTON_CAPS *caps)
+{
+	memset(caps, 0, sizeof *caps);
+	caps->UsagePage = control->page;
+	caps->ReportID = control->report;
+	caps->BitField = (USHORT)control->field;
+	caps->LinkCollection = control->collection;
+	caps->LinkUsage = control->collection_usage;
+	caps->LinkUsagePage = control->collection_page;
+	caps->IsRange = !!(control->flags & is_range);
+	caps->IsStringRange = !!(control->flags & has_strings);
+	caps->IsDesignatorRange = !!(control->flags & has_designators);
+	caps->IsAbsolute = !!(control->flags & is_absolute);
+	memcpy(&caps->Range, &control->usage_low, sizeof caps->Range);
+}
