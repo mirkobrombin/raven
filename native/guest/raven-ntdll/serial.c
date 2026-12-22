@@ -185,3 +185,67 @@ static BOOL read_setting(const WCHAR **text, DCB *settings, COMMTIMEOUTS *timeou
 	}
 	return FALSE;
 }
+
+NATIVE(BOOL) BuildCommDCBAndTimeoutsW(const WCHAR *text, DCB *settings, COMMTIMEOUTS *timeouts)
+{
+	DCB result = *settings;
+	BOOL worked = TRUE;
+	DWORD port;
+	while (*text == ' ')
+		++text;
+	/* The device may come first, with or without a colon. */
+	if (skip_word(&text, L"COM")) {
+		worked = read_count(&text, &port) && port;
+		while (*text == ':' || *text == ' ')
+			++text;
+	}
+	result.DCBlength = sizeof result;
+	if (worked && *text >= '0' && *text <= '9') {
+		worked = read_old_settings(text, &result);
+	} else {
+		while (worked && *text) {
+			worked = read_setting(&text, &result, timeouts) && is_end(*text);
+			while (*text && is_end(*text))
+				++text;
+		}
+	}
+	if (!worked) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	*settings = result;
+	return TRUE;
+}
+
+NATIVE(BOOL) BuildCommDCBW(const WCHAR *text, DCB *settings) { return BuildCommDCBAndTimeoutsW(text, settings, NULL); }
+
+NATIVE(BOOL) BuildCommDCBAndTimeoutsA(const char *text, DCB *settings, COMMTIMEOUTS *timeouts)
+{
+	const int count = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *wide = allocate((count + 1) * sizeof(WCHAR));
+	if (!wide) {
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return FALSE;
+	}
+	MultiByteToWideChar(CP_ACP, 0, text, -1, wide, count);
+	const BOOL worked = BuildCommDCBAndTimeoutsW(wide, settings, timeouts);
+	release(wide);
+	return worked;
+}
+
+NATIVE(BOOL) BuildCommDCBA(const char *text, DCB *settings) { return BuildCommDCBAndTimeoutsA(text, settings, NULL); }
+
+/* Nothing waits in front of a character here, so the next one written is the next one sent. */
+NATIVE(BOOL) TransmitCommChar(HANDLE port, char character)
+{
+	OVERLAPPED later = {.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)};
+	DWORD count = 0;
+	BOOL worked = later.hEvent != NULL && WriteFile(port, &character, 1, &count, &later);
+	if (!worked && later.hEvent && GetLastError() == ERROR_IO_PENDING)
+		worked = GetOverlappedResult(port, &later, &count, TRUE);
+	const DWORD error = GetLastError();
+	if (later.hEvent)
+		CloseHandle(later.hEvent);
+	SetLastError(error);
+	return worked && count == 1;
+}
