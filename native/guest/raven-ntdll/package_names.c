@@ -184,3 +184,99 @@ NATIVE(LONG) VerifyPackageFamilyName(const WCHAR *name)
 	package_name package;
 	return read_family(name, &package) ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
 }
+
+NATIVE(LONG) VerifyPackageId(const PACKAGE_ID *id)
+{
+	package_name package;
+	return read_id(id, &package) ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}
+
+NATIVE(LONG) VerifyPackageRelativeApplicationId(const WCHAR *name) { return is_application(name) ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER; }
+
+NATIVE(LONG) PackageFamilyNameFromFullName(const WCHAR *name, UINT32 *length, WCHAR *family)
+{
+	package_name package;
+	return length && read_full_name(name, &package) ? write_family(&package, length, family) : ERROR_INVALID_PARAMETER;
+}
+
+NATIVE(LONG) PackageFamilyNameFromId(const PACKAGE_ID *id, UINT32 *length, WCHAR *family)
+{
+	package_name package;
+	return length && read_id(id, &package) ? write_family(&package, length, family) : ERROR_INVALID_PARAMETER;
+}
+
+NATIVE(LONG) PackageFullNameFromId(const PACKAGE_ID *id, UINT32 *length, WCHAR *name)
+{
+	WCHAR text[full_length + 1], version[version_length + 1];
+	const WCHAR *architecture = NULL;
+	package_name package;
+	if (!length || !read_id(id, &package))
+		return ERROR_INVALID_PARAMETER;
+	for (SIZE_T index = 0; index < ARRAYSIZE(architectures); ++index)
+		if (architectures[index].number == package.architecture)
+			architecture = architectures[index].name;
+	if (!architecture)
+		return ERROR_INVALID_PARAMETER;
+	const USHORT parts[] = {package.version.Major, package.version.Minor, package.version.Build, package.version.Revision};
+	WCHAR *at = version;
+	for (int index = 0; index < 4; ++index) {
+		WCHAR digits[6], *digit = &digits[5];
+		ULONG value = parts[index];
+		*digit = 0;
+		do
+			*--digit = (WCHAR)('0' + value % 10);
+		while (value /= 10);
+		at = append(append(at, index ? L"." : L""), digit);
+	}
+	at = append(append(append(append(text, package.name), L"_"), version), L"_");
+	append(append(append(append(append(at, architecture), L"_"), package.resource), L"_"), package.publisher);
+	return write_text(text, length, name);
+}
+
+/* With PACKAGE_INFORMATION_FULL only an installed package has an answer, which GetPackageId gives to the package itself. */
+NATIVE(LONG) PackageIdFromFullName(const WCHAR *name, UINT32 flags, UINT32 *size, BYTE *buffer)
+{
+	package_name package;
+	if (!size || (flags && flags != PACKAGE_INFORMATION_FULL) || !read_full_name(name, &package))
+		return ERROR_INVALID_PARAMETER;
+	if (flags)
+		return ERROR_NOT_FOUND;
+	const UINT32 room = *size;
+	const UINT32 needed = sizeof(PACKAGE_ID) + (lstrlenW(package.name) + lstrlenW(package.resource) + publisher_length + 3) * sizeof(WCHAR);
+	*size = needed;
+	if (room < needed)
+		return ERROR_INSUFFICIENT_BUFFER;
+	if (!buffer)
+		return ERROR_INVALID_PARAMETER;
+	PACKAGE_ID *id = (PACKAGE_ID *)buffer;
+	WCHAR *text = (WCHAR *)(id + 1);
+	ZeroMemory(id, sizeof *id);
+	id->processorArchitecture = package.architecture;
+	id->version = package.version;
+	id->name = text;
+	text = append(text, package.name) + 1;
+	id->resourceId = text;
+	text = append(text, package.resource) + 1;
+	id->publisherId = text;
+	append(text, package.publisher);
+	return ERROR_SUCCESS;
+}
+
+NATIVE(LONG) PackageNameAndPublisherIdFromFamilyName(const WCHAR *family, UINT32 *name_size, WCHAR *name, UINT32 *id_size, WCHAR *id)
+{
+	package_name package;
+	if (!name_size || !id_size || !read_family(family, &package))
+		return ERROR_INVALID_PARAMETER;
+	const LONG first = write_text(package.name, name_size, name), second = write_text(package.publisher, id_size, id);
+	return first ? first : second;
+}
+
+NATIVE(LONG) FormatApplicationUserModelId(const WCHAR *family, const WCHAR *application, UINT32 *length, WCHAR *result)
+{
+	WCHAR text[family_length + 1 + application_length + 1];
+	package_name package;
+	if (!length || !read_family(family, &package) || !is_application(application))
+		return ERROR_INVALID_PARAMETER;
+	append(append(append(text, family), L"!"), application);
+	return write_text(text, length, result);
+}
