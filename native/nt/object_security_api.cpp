@@ -91,3 +91,71 @@ std::optional<Descriptor> descriptor_at(ApiCall &call, uint64_t address)
 		found.dacl = acl_at(call, field(3));
 	return found;
 }
+
+// What an object of the runtime answers: the account owns it, and its list is null.
+Descriptor open_object()
+{
+	return {dacl_present, user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), {}, {}};
+}
+
+// Hands a descriptor to a caller that learns the size it needs from a buffer that is too small.
+void answer_descriptor(ApiCall &call, const std::vector<uint8_t> &bytes, uint64_t buffer, uint32_t size, uint64_t needed)
+{
+	if (needed)
+		call.store<uint32_t>(needed, uint32_t(bytes.size()));
+	if (!buffer || size < bytes.size()) {
+		call.fail(error_insufficient_buffer);
+		return;
+	}
+	call.write(buffer, bytes);
+	call.ret(1);
+}
+
+}
+
+void register_object_security_api(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	auto &allocator = context.allocator;
+	const auto known = [&objects](uint64_t handle) { return handle == current_process || handle == current_thread || objects.object(handle); };
+	for (const bool wide : {true, false})
+		registry.add(wide ? "GetFileSecurityW" : "GetFileSecurityA", 5, [&registry, &allocator, wide](ApiCall &call) {
+			constexpr uint32_t file_object = 1;
+			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), 1252);
+			std::vector<uint8_t> text((name.size() + 1) * 2);
+			std::memcpy(text.data(), name.data(), name.size() * 2);
+			const auto block = call.lend(std::vector<uint8_t>(call.pointer_width()));
+			if (const auto status = serve(registry, call, "GetNamedSecurityInfoW", {call.lend(std::move(text)), file_object, 0xf, 0, 0, 0, 0, block})) {
+				call.fail(uint32_t(status));
+				return;
+			}
+			const auto found = descriptor_at(call, call.load_pointer(block));
+			allocator.release(call.load_pointer(block));
+			answer_descriptor(call, found->image(call.u32(1)), call[2], call.u32(3), call[4]);
+		});
+	registry.add("GetKernelObjectSecurity", 5, [&registry, &allocator, &objects, known](ApiCall &call) {
+		constexpr uint32_t file_object = 1;
+		if (!known(call[0])) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		auto found = open_object();
+		if (objects.object_as<FileObject>(call[0])) {
+			const auto block = call.lend(std::vector<uint8_t>(call.pointer_width()));
+			if (!serve(registry, call, "GetSecurityInfo", {call[0], file_object, 0xf, 0, 0, 0, 0, block})) {
+				found = *descriptor_at(call, call.load_pointer(block));
+				allocator.release(call.load_pointer(block));
+			}
+		}
+		answer_descriptor(call, found.image(call.u32(1)), call[2], call.u32(3), call[4]);
+	});
+	// Objects keep no descriptor of their own, so a new one is accepted for any object that exists.
+	registry.add("SetKernelObjectSecurity", 3, [known](ApiCall &call) {
+		if (!known(call[0]))
+			call.fail(error_invalid_handle);
+		else if (!descriptor_at(call, call[2]))
+			call.fail(error_invalid_descriptor);
+		else
+			call.ret(1);
+	});
+	// MakeAbsoluteSD(relative, absolute, size, dacl, size, sacl, size, owner, size, group, size): each part goes to a buffer of its own.
