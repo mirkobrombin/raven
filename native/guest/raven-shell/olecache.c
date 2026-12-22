@@ -690,3 +690,87 @@ static HRESULT WINAPI cache_EnumCache(IOleCache2 *iface, IEnumSTATDATA **out)
 	}
 	return raven_enum_connections(rows, count, out);
 }
+
+static HRESULT WINAPI cache_UpdateCache(IOleCache2 *iface, IDataObject *object, DWORD which, void *reserved)
+{
+	data_cache *self = SELF(iface, cache);
+	entry *item, *next;
+	ULONG updated = 0, tried = 0;
+	if (!object)
+		object = self->running;
+	if (!object)
+		return OLE_E_NOTRUNNING;
+	for (item = self->entries; item; item = next) {
+		const BOOL blank = item->medium.tymed == TYMED_NULL;
+		next = item->next;
+		const DWORD kind = item->flags & ADVF_NODATA ? UPDFCACHE_NODATACACHE : item->flags & ADVFCACHE_ONSAVE ? UPDFCACHE_ONSAVECACHE :
+			item->flags & ADVF_DATAONSTOP ? UPDFCACHE_ONSTOPCACHE : UPDFCACHE_NORMALCACHE;
+		if (!(which & kind) && !(which & UPDFCACHE_IFBLANK && blank))
+			continue;
+		if (which & UPDFCACHE_ONLYIFBLANK && !blank)
+			continue;
+		++tried;
+		updated += SUCCEEDED(fetch(self, item, object));
+	}
+	return tried && !updated ? CACHE_E_NOCACHE_UPDATED : updated < tried ? CACHE_S_SOMECACHES_NOTUPDATED : S_OK;
+}
+
+static HRESULT WINAPI cache_InitCache(IOleCache2 *iface, IDataObject *object)
+{
+	return object ? cache_UpdateCache(iface, object, UPDFCACHE_ALL, NULL) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI cache_SetData(IOleCache2 *iface, FORMATETC *format, STGMEDIUM *medium, BOOL given)
+{
+	data_cache *self = SELF(iface, cache);
+	entry *item;
+	if (!format || !medium)
+		return E_INVALIDARG;
+	item = find_entry(self, format);
+	for (entry *at = self->entries; !item && at; at = at->next)
+		if (at->view && at->format.dwAspect == format->dwAspect && raven_picture_medium(format->cfFormat))
+			item = at;
+	return item ? keep(self, item, format, medium, given) : OLE_E_BLANK;
+}
+
+static HRESULT WINAPI cache_DiscardCache(IOleCache2 *iface, DWORD how)
+{
+	data_cache *self = SELF(iface, cache);
+	entry *item;
+	HRESULT result = S_OK;
+	if (how == DISCARDCACHE_SAVEIFDIRTY && self->storage)
+		result = persist_Save(&self->persist, self->storage, TRUE);
+	for (item = self->entries; SUCCEEDED(result) && item; item = item->next)
+		clear_medium(item);
+	return result;
+}
+
+static HRESULT WINAPI control_OnRun(IOleCacheControl *iface, IDataObject *object)
+{
+	data_cache *self = SELF(iface, control);
+	entry *item;
+	if (self->running)
+		return S_OK;
+	self->running = object;
+	for (item = self->entries; item; item = item->next)
+		follow(self, item);
+	return S_OK;
+}
+
+static HRESULT WINAPI control_OnStop(IOleCacheControl *iface)
+{
+	stop_following(SELF(iface, control));
+	return S_OK;
+}
+
+static IUnknownVtbl inner_table = {inner_QueryInterface, inner_AddRef, inner_Release};
+static IDataObjectVtbl data_table = {data_QueryInterface, data_AddRef, data_Release, data_GetData, data_GetDataHere, data_QueryGetData, data_GetCanonicalFormatEtc,
+	data_SetData, data_EnumFormatEtc, data_DAdvise, data_DUnadvise, data_EnumDAdvise};
+static IPersistStorageVtbl persist_table = {persist_QueryInterface, persist_AddRef, persist_Release, persist_GetClassID, persist_IsDirty, persist_InitNew, persist_Load,
+	persist_Save, persist_SaveCompleted, persist_HandsOffStorage};
+static IViewObject2Vtbl view_table = {view_QueryInterface, view_AddRef, view_Release, view_Draw, view_GetColorSet, view_Freeze, view_Unfreeze, view_SetAdvise,
+	view_GetAdvise, view_GetExtent};
+static IOleCache2Vtbl cache_table = {cache_QueryInterface, cache_AddRef, cache_Release, cache_Cache, cache_Uncache, cache_EnumCache, cache_InitCache, cache_SetData,
+	cache_UpdateCache, cache_DiscardCache};
+static IOleCacheControlVtbl control_table = {control_QueryInterface, control_AddRef, control_Release, control_OnRun, control_OnStop};
+static IAdviseSinkVtbl sink_table = {sink_QueryInterface, sink_AddRef, sink_Release, sink_OnDataChange, sink_OnViewChange, sink_OnRename, sink_OnSave, sink_OnClose};
