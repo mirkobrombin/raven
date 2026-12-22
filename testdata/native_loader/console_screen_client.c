@@ -94,3 +94,51 @@ static int screens(void)
 		return 33;
 	return SetConsoleActiveScreenBuffer(other) ? 34 : 0;
 }
+
+static int typed(void)
+{
+	INPUT_RECORD keys[3], back[4];
+	WCHAR line[16];
+	DWORD count = 0;
+	SecureZeroMemory(keys, sizeof keys);
+	for (unsigned at = 0; at < 3; ++at) {
+		keys[at].EventType = KEY_EVENT;
+		keys[at].Event.KeyEvent.bKeyDown = TRUE;
+		keys[at].Event.KeyEvent.wRepeatCount = 1;
+		keys[at].Event.KeyEvent.uChar.UnicodeChar = L"hi\r"[at];
+	}
+	keys[2].Event.KeyEvent.wVirtualKeyCode = VK_RETURN;
+	if (!WriteConsoleInputW(input, keys, 3, &count) || count != 3 || !GetNumberOfConsoleInputEvents(input, &count) || count != 3)
+		return 40;
+	if (!PeekConsoleInputW(input, back, 4, &count) || count != 3 || back[2].Event.KeyEvent.wVirtualKeyCode != VK_RETURN)
+		return 41;
+	if (!ReadConsoleW(input, line, 16, &count, NULL) || count != 4 || line[0] != L'h' || line[3] != L'\n')
+		return 42;
+	return 0;
+}
+
+static BOOL WINAPI hear(DWORD event)
+{
+	InterlockedExchange(&heard, (LONG)event);
+	return TRUE;
+}
+
+int raven_entry(void)
+{
+	int failed = session();
+	if (!failed)
+		failed = cells();
+	if (!failed)
+		failed = screens();
+	if (!failed)
+		failed = typed();
+	if (failed)
+		return failed;
+	if (!SetConsoleCtrlHandler(hear, TRUE) || !GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0))
+		return 50;
+	for (int wait = 0; wait < 1000 && heard < 0; ++wait)
+		Sleep(10);
+	if (heard != CTRL_BREAK_EVENT)
+		return 51;
+	return FreeConsole() && !FreeConsole() ? 0 : 52;
+}

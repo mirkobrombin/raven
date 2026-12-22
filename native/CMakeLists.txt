@@ -3640,6 +3640,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_narrow_x${width} COMMAND raven --run-process --execution=native ${narrow_client})
                     set_tests_properties(native_narrow_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/narrow-prefix${width})
+                    # A session of its own has no terminal, whatever the tests are started from.
+                    set(console_screen_client ${CMAKE_CURRENT_BINARY_DIR}/console-screen${width}.exe)
+                    add_custom_command(OUTPUT ${console_screen_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp,--subsystem,windows
+                            -o ${console_screen_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/console_screen_client.c  -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/console_screen_client.c VERBATIM)
+                    add_custom_target(console_screen_fixture_x${width} ALL DEPENDS ${console_screen_client})
+                    add_test(NAME native_console_screen_x${width} COMMAND setsid -w $<TARGET_FILE:raven> --run-process --execution=native ${console_screen_client})
+                    set_tests_properties(native_console_screen_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/console-screen-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
