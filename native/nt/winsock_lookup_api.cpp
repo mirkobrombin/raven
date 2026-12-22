@@ -170,3 +170,86 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 		deliver(request, target, record ? 0 : wsano_data, record.value_or(std::vector<uint8_t>()));
 		call.ret(request);
 	};
+	for (const bool by_name : {true, false}) {
+		registry.add(by_name ? "WSAAsyncGetServByName" : "WSAAsyncGetServByPort", 6, [answer, by_name](ApiCall &call) {
+			const auto protocol = call[3] ? call.narrow(call[3], 32) : std::string();
+			const auto *wanted = call[3] ? protocol.c_str() : nullptr;
+			servent entry{}, *found = nullptr;
+			std::array<char, 1024> buffer{};
+			if (by_name)
+				getservbyname_r(call.narrow(call[2], 256).c_str(), wanted, &entry, buffer.data(), buffer.size(), &found);
+			else
+				getservbyport_r(int(uint16_t(call.u32(2))), wanted, &entry, buffer.data(), buffer.size(), &found);
+			answer(call, {call[0], call.u32(1), call[4], call.u32(5)}, found ? std::optional(service_record(*found, call[4], call.pointer_width())) : std::nullopt);
+		});
+		registry.add(by_name ? "WSAAsyncGetProtoByName" : "WSAAsyncGetProtoByNumber", 5, [answer, by_name](ApiCall &call) {
+			protoent entry{}, *found = nullptr;
+			std::array<char, 1024> buffer{};
+			if (by_name)
+				getprotobyname_r(call.narrow(call[2], 256).c_str(), &entry, buffer.data(), buffer.size(), &found);
+			else
+				getprotobynumber_r(call.i32(2), &entry, buffer.data(), buffer.size(), &found);
+			answer(call, {call[0], call.u32(1), call[3], call.u32(4)}, found ? std::optional(protocol_record(*found, call[3], call.pointer_width())) : std::nullopt);
+		});
+	}
+	registry.add("WSACancelAsyncRequest", 1, [requests](ApiCall &call) {
+		const auto found = requests->pending.find(call.u32(0));
+		if (found == requests->pending.end()) {
+			call.fail(call.u32(0) && call.u32(0) <= requests->last ? wsaealready : wsaeinval, UINT64_MAX);
+			return;
+		}
+		found->second->cancelled = true;
+		requests->pending.erase(found);
+		call.ret(0);
+	});
+
+	// ---- connecting by name ----
+	// WSAConnectByName(socket, node, service, local size, local, remote size, remote, time-out, reserved): each address of the name is
+	// tried until one answers. A socket of IPv6 takes the addresses of IPv4 in their mapped form.
+	const auto connect_by_name = [&registry, &objects](ApiCall &call, bool wide) {
+		const auto socket = objects.object_as<SocketObject>(call[0]);
+		if (!socket || !call[1] || !call[2]) {
+			call.fail(socket ? wsaeinval : wsaenotsock);
+			return;
+		}
+		const auto text = [&](uint64_t address) { return wide ? to_utf8(call.wide(address, 1025)) : call.narrow(address, 1025); };
+		sockaddr_storage own{};
+		socklen_t size = sizeof own;
+		::getsockname(socket->descriptor, reinterpret_cast<sockaddr *>(&own), &size);
+		addrinfo hints{}, *found = nullptr;
+		hints.ai_family = own.ss_family;
+		hints.ai_socktype = socket->type & 0xf;
+		hints.ai_flags = own.ss_family == AF_INET6 ? AI_V4MAPPED | AI_ALL : 0;
+		if (!sandbox().network() && text(call[1]) != "localhost")
+			hints.ai_flags |= AI_NUMERICHOST;
+		if (const int status = ::getaddrinfo(text(call[1]).c_str(), text(call[2]).c_str(), &hints, &found)) {
+			call.fail(status == EAI_AGAIN ? 11002 : status == EAI_SERVICE ? 10109 : 11001);
+			return;
+		}
+		uint32_t error = wsaenetunreach;
+		bool connected = false;
+		for (const auto *entry = found; entry && !connected; entry = entry->ai_next) {
+			std::vector<uint8_t> address(reinterpret_cast<const uint8_t *>(entry->ai_addr), reinterpret_cast<const uint8_t *>(entry->ai_addr) + entry->ai_addrlen);
+			if (entry->ai_family == AF_INET6)
+				address[0] = 23;
+			auto lender = call.with({});
+			const uint64_t name = lender.lend(std::move(address));
+			auto attempt = lender.with({call[0], name, entry->ai_addrlen});
+			registry.find("connect")->second(attempt);
+			connected = attempt.result == 0;
+			error = connected ? 0 : call.last_error();
+		}
+		::freeaddrinfo(found);
+		if (!connected) {
+			call.fail(error);
+			return;
+		}
+		for (const auto &[name, length_at, address_at] : {std::tuple{"getsockname", 3, 4}, std::tuple{"getpeername", 5, 6}})
+			if (call[size_t(length_at)] && call[size_t(address_at)]) {
+				auto ask = call.with({call[0], call[size_t(address_at)], call[size_t(length_at)]});
+				registry.find(name)->second(ask);
+			}
+		call.ret(1);
+	};
+	registry.add("WSAConnectByNameW", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, true); });
+	registry.add("WSAConnectByNameA", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, false); });
