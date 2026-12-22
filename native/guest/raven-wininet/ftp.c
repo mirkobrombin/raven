@@ -435,3 +435,73 @@ void ftp_abort(struct handle *handle)
 	if (handle->ftp && handle->ftp->control != INVALID_SOCKET)
 		shutdown(handle->ftp->control, SD_RECEIVE);
 }
+
+void ftp_release(struct handle *handle)
+{
+	if (handle->ftp_file) {
+		ftp_end(handle);
+		give_back(handle->ftp_file);
+	}
+	if (handle->listing) {
+		clear_bytes(&handle->listing->lines);
+		give_back(handle->listing->pattern);
+		give_back(handle->listing);
+	}
+	if (handle->ftp) {
+		DWORD sent = 0;
+		if (handle->ftp->control != INVALID_SOCKET) {
+			send_all(handle->ftp->control, "QUIT\r\n", 6, &sent);
+			closesocket(handle->ftp->control);
+		}
+		clear_bytes(&handle->ftp->received);
+		DeleteCriticalSection(&handle->ftp->lock);
+		give_back(handle->ftp);
+	}
+	handle->ftp_file = NULL;
+	handle->listing = NULL;
+	handle->ftp = NULL;
+}
+
+/* ---- reading and writing ---- */
+
+DWORD ftp_read(struct handle *file, void *buffer, DWORD size, DWORD *got)
+{
+	if (!file->ftp_file || file->ftp_file->writing)
+		return ERROR_ACCESS_DENIED;
+	while (*got < size && !file->ftp_file->ended) {
+		const int part = recv(file->ftp_file->data, (char *)buffer + *got, (int)(size - *got), 0);
+		if (part > 0) {
+			*got += part;
+			file->position += part;
+			continue;
+		}
+		if (part < 0)
+			return *got ? 0 : file->closed ? ERROR_INTERNET_OPERATION_CANCELLED : socket_error();
+		file->complete = TRUE;
+		return ftp_end(file);
+	}
+	return 0;
+}
+
+DWORD ftp_write(struct handle *file, const void *buffer, DWORD size, DWORD *put)
+{
+	if (!file->ftp_file || !file->ftp_file->writing || file->ftp_file->ended)
+		return ERROR_ACCESS_DENIED;
+	return send_all(file->ftp_file->data, buffer, size, put);
+}
+
+DWORD ftp_available(struct handle *file, DWORD *available)
+{
+	u_long waiting = 0;
+	char first;
+	if (!file->ftp_file || file->ftp_file->writing)
+		return ERROR_ACCESS_DENIED;
+	if (file->ftp_file->ended)
+		return 0;
+	/* Waits until there is something, or the end. */
+	if (recv(file->ftp_file->data, &first, 1, MSG_PEEK) < 0)
+		return socket_error();
+	ioctlsocket(file->ftp_file->data, FIONREAD, &waiting);
+	*available = waiting;
+	return 0;
+}
