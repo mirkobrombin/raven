@@ -180,3 +180,75 @@ static void tell(IMFAsyncResult *subscriber)
 	MFInvokeCallback(subscriber);
 	IMFAsyncResult_Release(subscriber);
 }
+
+static HRESULT WINAPI queue_get(IMFMediaEventQueue *self, DWORD flags, IMFMediaEvent **out)
+{
+	event_queue *queue = queue_of_events(self);
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&queue->lock);
+	if (!queue->closed && queue->subscriber)
+		status = MF_E_MULTIPLE_SUBSCRIBERS;
+	else {
+		while (!queue->first && !queue->closed && !(flags & MF_EVENT_FLAG_NO_WAIT))
+			SleepConditionVariableCS(&queue->filled, &queue->lock, INFINITE);
+		if (queue->closed)
+			status = MF_E_SHUTDOWN;
+		else if (queue->first)
+			*out = take_event(queue);
+		else
+			status = MF_E_NO_EVENTS_AVAILABLE;
+	}
+	LeaveCriticalSection(&queue->lock);
+	return status;
+}
+
+static HRESULT WINAPI queue_begin(IMFMediaEventQueue *self, IMFAsyncCallback *callback, IUnknown *state)
+{
+	event_queue *queue = queue_of_events(self);
+	IMFAsyncResult *told = NULL;
+	HRESULT status;
+	if (!callback)
+		return E_INVALIDARG;
+	EnterCriticalSection(&queue->lock);
+	if (queue->closed)
+		status = MF_E_SHUTDOWN;
+	else if (queue->subscriber) {
+		if (((MFASYNCRESULT *)queue->subscriber)->pCallback != callback)
+			status = MF_E_MULTIPLE_SUBSCRIBERS;
+		else
+			status = IMFAsyncResult_GetStateNoAddRef(queue->subscriber) == state ? MF_S_MULTIPLE_BEGIN : MF_E_MULTIPLE_BEGIN;
+	} else if (SUCCEEDED(status = MFCreateAsyncResult(NULL, callback, state, &queue->subscriber))) {
+		queue->notified = FALSE;
+		told = subscriber_to_tell(queue);
+	}
+	LeaveCriticalSection(&queue->lock);
+	tell(told);
+	return status;
+}
+
+static HRESULT WINAPI queue_end(IMFMediaEventQueue *self, IMFAsyncResult *result, IMFMediaEvent **out)
+{
+	event_queue *queue = queue_of_events(self);
+	IMFAsyncResult *done = NULL;
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&queue->lock);
+	if (queue->closed)
+		status = MF_E_SHUTDOWN;
+	else if (!result || result != queue->subscriber || !queue->first)
+		status = E_FAIL;
+	else {
+		*out = take_event(queue);
+		done = queue->subscriber;
+		queue->subscriber = NULL;
+	}
+	LeaveCriticalSection(&queue->lock);
+	if (done)
+		IMFAsyncResult_Release(done);
+	return status;
+}
