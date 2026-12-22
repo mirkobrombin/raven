@@ -257,3 +257,83 @@ static BOOL play_objects(HDC dc, HANDLETABLE *table, const METARECORD *record, U
 	hold_first(table, handles, object ? object : CreatePen(PS_NULL, 0, 0));
 	return TRUE;
 }
+
+BOOL WINAPI PlayMetaFileRecord(HDC dc, LPHANDLETABLE table, LPMETARECORD record, UINT handles)
+{
+	const WORD *words = record->rdParm;
+	const UINT count = record->rdSize >= 3 ? record->rdSize - 3 : 0;
+	const int first = count ? (SHORT)words[0] : 0, second = count > 1 ? (SHORT)words[1] : 0, third = count > 2 ? (SHORT)words[2] : 0,
+		fourth = count > 3 ? (SHORT)words[3] : 0;
+	if (play_objects(dc, table, record, count, handles))
+		return TRUE;
+	switch (record->rdFunction) {
+	case META_SETBKCOLOR: return SetBkColor(dc, wide(words)) != CLR_INVALID;
+	case META_SETTEXTCOLOR: return SetTextColor(dc, wide(words)) != CLR_INVALID;
+	case META_SETBKMODE: return SetBkMode(dc, first) != 0;
+	case META_SETMAPMODE: return SetMapMode(dc, first) != 0;
+	case META_SETROP2: return SetROP2(dc, first) != 0;
+	case META_SETPOLYFILLMODE: return SetPolyFillMode(dc, first) != 0;
+	case META_SETSTRETCHBLTMODE: return SetStretchBltMode(dc, first) != 0;
+	case META_SETTEXTCHAREXTRA: SetTextCharacterExtra(dc, first); return TRUE;
+	case META_SETTEXTJUSTIFICATION: return SetTextJustification(dc, second, first);
+	case META_SETTEXTALIGN: return SetTextAlign(dc, words[0]) != GDI_ERROR;
+	case META_SETMAPPERFLAGS: return SetMapperFlags(dc, wide(words)) != GDI_ERROR;
+	case META_SETLAYOUT: return SetLayout(dc, wide(words)) != GDI_ERROR;
+	case META_SETWINDOWORG: return SetWindowOrgEx(dc, second, first, NULL);
+	case META_SETWINDOWEXT: return SetWindowExtEx(dc, second, first, NULL);
+	case META_SETVIEWPORTORG: return SetViewportOrgEx(dc, second, first, NULL);
+	case META_SETVIEWPORTEXT: return SetViewportExtEx(dc, second, first, NULL);
+	case META_OFFSETWINDOWORG: return OffsetWindowOrgEx(dc, second, first, NULL);
+	case META_OFFSETVIEWPORTORG: return OffsetViewportOrgEx(dc, second, first, NULL);
+	case META_SCALEWINDOWEXT: return ScaleWindowExtEx(dc, fourth, third, second, first, NULL);
+	case META_SCALEVIEWPORTEXT: return ScaleViewportExtEx(dc, fourth, third, second, first, NULL);
+	case META_SAVEDC: return SaveDC(dc) != 0;
+	case META_RESTOREDC: return RestoreDC(dc, first);
+	case META_MOVETO: return MoveToEx(dc, second, first, NULL);
+	case META_LINETO: return LineTo(dc, second, first);
+	case META_RECTANGLE: return Rectangle(dc, fourth, third, second, first);
+	case META_ELLIPSE: return Ellipse(dc, fourth, third, second, first);
+	case META_ROUNDRECT: return RoundRect(dc, (SHORT)words[5], (SHORT)words[4], fourth, third, second, first);
+	case META_ARC: return Arc(dc, (SHORT)words[7], (SHORT)words[6], (SHORT)words[5], (SHORT)words[4], fourth, third, second, first);
+	case META_CHORD: return Chord(dc, (SHORT)words[7], (SHORT)words[6], (SHORT)words[5], (SHORT)words[4], fourth, third, second, first);
+	case META_PIE: return Pie(dc, (SHORT)words[7], (SHORT)words[6], (SHORT)words[5], (SHORT)words[4], fourth, third, second, first);
+	case META_POLYGON:
+	case META_POLYLINE:
+	case META_POLYPOLYGON: return count && draw_points(dc, record->rdFunction, words, count);
+	case META_EXCLUDECLIPRECT: return ExcludeClipRect(dc, fourth, third, second, first) != ERROR;
+	case META_INTERSECTCLIPRECT: return IntersectClipRect(dc, fourth, third, second, first) != ERROR;
+	case META_OFFSETCLIPRGN: return OffsetClipRgn(dc, second, first) != ERROR;
+	case META_PATBLT: return PatBlt(dc, (SHORT)words[5], (SHORT)words[4], fourth, third, wide(words));
+	case META_SETPIXEL: return SetPixelV(dc, fourth, third, wide(words));
+	case META_FLOODFILL: return ExtFloodFill(dc, fourth, third, wide(words), FLOODFILLBORDER);
+	case META_EXTFLOODFILL: return ExtFloodFill(dc, (SHORT)words[4], fourth, wide(words + 1), words[0]);
+	case META_TEXTOUT: {
+		const WORD *place = words + 1 + (words[0] + 1) / 2;
+		return place + 2 <= words + count && TextOutA(dc, (SHORT)place[1], (SHORT)place[0], (const char *)(words + 1), words[0]);
+	}
+	case META_EXTTEXTOUT: return count >= 4 && draw_extended_text(dc, words, count);
+	case META_BITBLT:
+	case META_STRETCHBLT:
+	case META_DIBBITBLT:
+	case META_DIBSTRETCHBLT:
+	case META_STRETCHDIB: return draw_transfer(dc, record, count);
+	case META_SETDIBTODEV: {
+		const BITMAPINFO *info = (const BITMAPINFO *)(words + 9);
+		return SetDIBitsToDevice(dc, (SHORT)words[8], (SHORT)words[7], words[6], words[5], (SHORT)words[4], (SHORT)words[3], words[2], words[1],
+			(const BYTE *)info + bitmap_header_size(info, words[0]), info, words[0]) != 0;
+	}
+	case META_FILLREGION:
+		return words[0] < handles && words[1] < handles && FillRgn(dc, table->objectHandle[words[1]], table->objectHandle[words[0]]);
+	case META_FRAMEREGION:
+		return words[2] < handles && words[3] < handles && FrameRgn(dc, table->objectHandle[words[3]], table->objectHandle[words[2]], second, first);
+	case META_INVERTREGION: return words[0] < handles && InvertRgn(dc, table->objectHandle[words[0]]);
+	case META_PAINTREGION: return words[0] < handles && PaintRgn(dc, table->objectHandle[words[0]]);
+	}
+	/* Escapes and what is not known here draw nothing. */
+	return TRUE;
+}
+
+static int CALLBACK play_each(HDC dc, HANDLETABLE *table, METARECORD *record, int handles, LPARAM data)
+{
+	return PlayMetaFileRecord(dc, table, record, handles) || TRUE;
+}
