@@ -230,3 +230,100 @@ void register_route_api(ApiRegistry &registry, KernelContext &context)
 		registry.find("GetIfEntry2")->second(plain);
 		call.ret(plain.result);
 	});
+
+	// ---- routes, neighbours, interfaces and addresses ----
+	registry.add("GetIpForwardTable2", 2, [=, &context](ApiCall &call) {
+		if (!call[1] || !family_of(call, 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto interfaces = host_interfaces();
+		std::vector<std::vector<uint8_t>> rows;
+		for (const auto &route : host_routes(call.u32(0)))
+			rows.push_back(route_row(route, interfaces));
+		give_mib_table(call, context.allocator, call[1], rows);
+	});
+	// GetIpForwardEntry2 finds the route by its interface, destination and next hop.
+	registry.add("GetIpForwardEntry2", 1, [](ApiCall &call) {
+		const auto entry = call[0] ? named_interface(call, call[0], call[0] + 8) : std::nullopt;
+		if (!entry) {
+			call.ret(call[0] ? 2 : error_invalid_parameter);
+			return;
+		}
+		const auto wanted = call.read(call[0] + 12, 60);
+		const auto interfaces = host_interfaces();
+		for (const auto &route : host_routes(0)) {
+			const auto row = route_row(route, interfaces);
+			// The prefix with its length, then the next hop; what fills the structure up says nothing.
+			if (route.interface == entry->index && std::equal(wanted.begin(), wanted.begin() + 29, row.begin() + 12) &&
+				std::equal(wanted.begin() + 32, wanted.end(), row.begin() + 44)) {
+				call.write(call[0], row);
+				call.ret(0);
+				return;
+			}
+		}
+		call.ret(error_not_found);
+	});
+	registry.add("GetIpNetTable2", 2, [=, &context](ApiCall &call) {
+		if (!call[1] || !family_of(call, 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto interfaces = host_interfaces();
+		std::vector<std::vector<uint8_t>> rows;
+		for (const auto &neighbour : host_neighbours(call.u32(0)))
+			rows.push_back(neighbour_row(neighbour, interfaces));
+		give_mib_table(call, context.allocator, call[1], rows);
+	});
+	registry.add("GetIpNetEntry2", 1, [](ApiCall &call) {
+		const auto entry = call[0] ? named_interface(call, call[0] + 32, call[0] + 28) : std::nullopt;
+		if (!entry) {
+			call.ret(call[0] ? 2 : error_invalid_parameter);
+			return;
+		}
+		const auto wanted = call.read(call[0], 28);
+		const auto interfaces = host_interfaces();
+		for (const auto &neighbour : host_neighbours(wanted[0]))
+			if (const auto row = neighbour_row(neighbour, interfaces); neighbour.interface == entry->index && std::equal(wanted.begin(), wanted.end(), row.begin())) {
+				call.write(call[0], row);
+				call.ret(0);
+				return;
+			}
+		call.ret(error_not_found);
+	});
+	registry.add("GetIpInterfaceTable", 2, [=, &context](ApiCall &call) {
+		if (!call[1] || !family_of(call, 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		std::vector<std::vector<uint8_t>> rows;
+		const auto interfaces = host_interfaces();
+		for (const auto family : {windows_inet, windows_inet6}) {
+			if (call.u32(0) && call.u32(0) != family)
+				continue;
+			// An interface without an address of the family does not speak it.
+			const auto addresses = host_addresses(family);
+			for (const auto &entry : interfaces)
+				if (std::any_of(addresses.begin(), addresses.end(), [&](const HostAddress &address) { return address.interface == entry.index; }))
+					rows.push_back(interface_row(entry, family));
+		}
+		give_mib_table(call, context.allocator, call[1], rows);
+	});
+	registry.add("GetIpInterfaceEntry", 1, [](ApiCall &call) {
+		const uint32_t family = call[0] ? call.load<uint16_t>(call[0]) : 0;
+		if (family != windows_inet && family != windows_inet6) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto entry = named_interface(call, call[0] + 8, call[0] + 16);
+		if (entry)
+			call.write(call[0], interface_row(*entry, family));
+		call.ret(entry ? 0 : error_not_found);
+	});
+	registry.add("InitializeIpInterfaceEntry", 1, [](ApiCall &call) { call.write(call[0], Row(168).bytes); });
+	registry.add("InitializeIpForwardEntry", 1, [](ApiCall &call) {
+		call.write(call[0], Row(104).put(76, UINT32_MAX).put(80, UINT32_MAX).put(84, UINT32_MAX).put(88, 3u).put(95, uint8_t(1)).bytes);
+	});
+	registry.add("InitializeUnicastIpAddressEntry", 1, [](ApiCall &call) {
+		call.write(call[0], Row(80).put(44, 1u << 4).put(48, 1u << 4).put(52, UINT32_MAX).put(56, UINT32_MAX).put(60, uint8_t(255)).bytes);
+	});
