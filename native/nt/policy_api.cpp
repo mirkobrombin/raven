@@ -1,6 +1,6 @@
 #include "access_token.h"
-#include "kernel_context.h"
 #include "protected_data.h"
+#include "record_block.h"
 #include "registry.h"
 #include "text.h"
 
@@ -54,58 +54,19 @@ std::u16string counted_text(ApiCall &call, uint64_t address)
 	return text;
 }
 
-// A block the program frees on its own: an LSA_UNICODE_STRING, what else its structure holds, and the bytes they point at.
-class PolicyBlock {
-public:
-	explicit PolicyBlock(size_t width) : width(width) {}
-	void text(const std::u16string &value)
-	{
-		const auto size = uint16_t(value.size() * 2), room = uint16_t(size + 2);
-		std::vector<uint8_t> data(room);
-		std::memcpy(data.data(), value.data(), size);
-		const size_t at = fixed.size();
-		fixed.resize(at + width);
-		std::memcpy(fixed.data() + at, &size, 2);
-		std::memcpy(fixed.data() + at + 2, &room, 2);
-		pointer(std::move(data));
-	}
-	void pointer(std::vector<uint8_t> data)
-	{
-		links.emplace_back(fixed.size(), std::move(data));
-		fixed.resize(fixed.size() + width);
-	}
-	void bytes(size_t count) { fixed.resize(fixed.size() + count); }
-	uint64_t place(ApiCall &call, GuestAllocator &allocator) const
-	{
-		auto image = fixed;
-		size_t total = fixed.size();
-		for (const auto &[at, data] : links)
-			total += (data.size() + 7) / 8 * 8;
-		const auto block = allocator.allocate(total, true);
-		if (!block)
-			return 0;
-		for (const auto &[at, data] : links) {
-			const uint64_t address = data.empty() ? 0 : block + image.size();
-			std::memcpy(image.data() + at, &address, width);
-			image.insert(image.end(), data.begin(), data.end());
-			image.resize((image.size() + 7) / 8 * 8);
-		}
-		call.write(block, image);
-		return block;
-	}
-
-private:
-	const size_t width;
-	std::vector<uint8_t> fixed;
-	std::vector<std::pair<size_t, std::vector<uint8_t>>> links;
-};
+// An LSA_UNICODE_STRING.
+void counted(RecordBlock &block, const std::u16string &value)
+{
+	const auto size = uint16_t(value.size() * 2);
+	block.half(size).half(uint16_t(size + 2)).text(value);
+}
 
 void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
 {
 	auto &allocator = context.allocator;
 	// LsaQueryInformationPolicy(policy, class, information): the machine belongs to no domain, so its accounts are its own.
 	registry.add("LsaQueryInformationPolicy", 3, [&registry, &allocator](ApiCall &call) {
-		constexpr uint32_t primary_domain = 3, account_domain = 5, server_role = 6, dns_domain = 12;
+		constexpr uint32_t primary_domain = 3, account_domain = 5, server_role = 6, dns_domain = 12, primary_server = 3;
 		if (!call[2]) {
 			call.ret(status_invalid_parameter);
 			return;
@@ -113,25 +74,25 @@ void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegist
 		const auto name = call.lend(std::vector<uint8_t>(512)), size = call.lend({0, 1, 0, 0});
 		serve(registry, call, "GetComputerNameW", {name, size});
 		const auto computer = call.wide(name);
-		PolicyBlock block(call.pointer_width());
+		RecordBlock block(call.pointer_width());
 		switch (call.u32(1)) {
 		case primary_domain:
-			block.text(u"WORKGROUP");
-			block.pointer({});
+			counted(block, u"WORKGROUP");
+			block.nothing();
 			break;
 		case account_domain:
-			block.text(computer);
-			block.pointer(make_sid(5, {21, 1000, 1000, 1000}));
+			counted(block, computer);
+			block.bytes(make_sid(5, {21, 1000, 1000, 1000}));
 			break;
 		case server_role:
-			block.pointer({});
+			block.number(primary_server);
 			break;
 		case dns_domain:
-			block.text(u"WORKGROUP");
-			block.text(u"");
-			block.text(u"");
-			block.bytes(16);
-			block.pointer({});
+			counted(block, u"WORKGROUP");
+			counted(block, u"");
+			counted(block, u"");
+			block.numbers({0, 0, 0, 0});
+			block.nothing();
 			break;
 		default:
 			call.ret(status_access_denied);
@@ -181,8 +142,8 @@ void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegist
 		}
 		std::u16string secret(plain->size() / 2, 0);
 		std::memcpy(secret.data(), plain->data(), secret.size() * 2);
-		PolicyBlock block(call.pointer_width());
-		block.text(secret);
+		RecordBlock block(call.pointer_width());
+		counted(block, secret);
 		const auto made = block.place(call, allocator);
 		call.store_pointer(call[2], made);
 		call.ret(made ? 0 : status_no_memory);
