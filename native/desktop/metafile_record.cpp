@@ -93,3 +93,55 @@ void record_plain(const Recording &recording, uint32_t type, const char *argumen
 	}
 	recording.file.add(type, fields);
 }
+
+// The points of a call and the logical rectangle they span.
+struct Points {
+	std::vector<int32_t> values;
+	DesktopRect box{INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN};
+	bool small = true;
+
+	Points(const ApiCall &call, uint64_t address, uint64_t count)
+	{
+		if (count > 1048576)
+			throw uint32_t(87);
+		values.resize(count * 2);
+		const auto bytes = call.read(address, values.size() * 4);
+		std::memcpy(values.data(), bytes.data(), bytes.size());
+		for (size_t i = 0; i < values.size(); i += 2)
+			include(values[i], values[i + 1]);
+	}
+	void include(int32_t x, int32_t y)
+	{
+		box = {std::min(box.left, x), std::min(box.top, y), std::max(box.right, x), std::max(box.bottom, y)};
+		small = small && x == int16_t(x) && y == int16_t(y);
+	}
+	void write(RecordFields &fields, bool narrow) const
+	{
+		for (const auto value : values)
+			narrow ? fields.u16(uint32_t(value)) : fields.i32(value);
+	}
+};
+
+// The records of points as 16-bit numbers come as many after the ones of 32 bits in every call.
+constexpr uint32_t narrow_points = 83;
+
+RecordFields region_data(const DesktopRegion &region)
+{
+	const auto rectangles = region.rectangles();
+	RecordFields fields;
+	fields.u32(32).u32(1).u32(uint32_t(rectangles.size())).u32(uint32_t(rectangles.size() * 16));
+	fields.rect(region.empty() ? DesktopRect{} : region.bounds());
+	for (const auto &rectangle : rectangles)
+		fields.rect(rectangle);
+	return fields;
+}
+
+uint32_t require_object(const Recording &recording, DesktopObjects &objects, uint64_t handle)
+{
+	const auto number = record_object(recording.file, objects, handle);
+	if (!number)
+		throw uint32_t(6);
+	return *number;
+}
+
+}
