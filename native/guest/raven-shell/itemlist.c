@@ -263,3 +263,24 @@ HRESULT WINAPI SHGetItemFromObject(IUnknown *object, REFIID iid, void **out)
 	ILFree((PIDLIST_RELATIVE)list);
 	return result;
 }
+
+HRESULT WINAPI SHBindToObject(IShellFolder *folder, PCUIDLIST_RELATIVE list, IBindCtx *context, REFIID iid, void **out)
+{
+	IShellFolder *from = folder;
+	HRESULT result = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!from)
+		result = SHGetDesktopFolder(&from);
+	if (FAILED(result))
+		return result;
+	result = list && list->mkid.cb ? IShellFolder_BindToObject(from, list, context, iid, out) : IShellFolder_QueryInterface(from, iid, out);
+	if (!folder)
+		IShellFolder_Release(from);
+	return result;
+}
+
+HRESULT WINAPI SHCLSIDFromString(PCWSTR text, CLSID *out) { return CLSIDFromString(text, out); }
+LPVOID WINAPI SHAlloc(SIZE_T size) { return CoTaskMemAlloc(size); }
+void WINAPI SHFree(LPVOID block) { CoTaskMemFree(block); }
