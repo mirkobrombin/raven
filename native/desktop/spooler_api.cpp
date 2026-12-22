@@ -88,3 +88,64 @@ public:
 		call.ret(1);
 		return true;
 	}
+
+private:
+	struct Field {
+		size_t size;
+		uint64_t value;
+		std::vector<uint8_t> bytes;
+	};
+	ApiCall &call;
+	const bool wide;
+	const size_t width;
+	std::vector<Field> fields;
+};
+
+std::u16string text_of(ApiCall &call, uint64_t address, bool wide)
+{
+	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), 1252);
+}
+
+std::optional<PrinterSettings> settings_of(ApiCall &call, uint64_t address, bool wide)
+{
+	PrinterSettings settings;
+	if (!address)
+		return settings;
+	const size_t size = call.load<uint16_t>(address + (wide ? 68 : 36));
+	if (!settings.merge(call.read(address, std::min<size_t>(size, wide ? PrinterSettings::wide_size : PrinterSettings::narrow_size)), wide))
+		return std::nullopt;
+	return settings;
+}
+
+std::optional<Sandbox::Printer> printer_of(ApiCall &call)
+{
+	auto printer = opened_printer(call[0]);
+	if (!printer)
+		call.fail(error_invalid_handle);
+	return printer;
+}
+
+// DocumentProperties(window, printer, name, output, input, mode): the size of a DEVMODE, or one with the printer's settings and what the
+// input changes of them. A program that asks for the dialogue gets the settings as they are.
+void document_properties(ApiCall &call, bool wide)
+{
+	constexpr uint32_t mode_copy = 2, mode_modify = 8;
+	const auto printer = opened_printer(call[1]) ? opened_printer(call[1]) : find_printer(text_of(call, call[2], wide));
+	const uint32_t mode = call.u32(5);
+	if (!printer) {
+		call.fail(error_invalid_printer, UINT32_MAX);
+		return;
+	}
+	if (!mode) {
+		call.ret(wide ? PrinterSettings::wide_size : PrinterSettings::narrow_size);
+		return;
+	}
+	const auto settings = settings_of(call, mode & mode_modify ? call[4] : 0, wide);
+	if (!settings) {
+		call.fail(error_invalid_parameter, UINT32_MAX);
+		return;
+	}
+	if ((mode & mode_copy) && call[3])
+		call.write(call[3], settings->mode(printer->name, wide));
+	call.ret(1);
+}
