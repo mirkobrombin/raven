@@ -93,3 +93,92 @@ NATIVE(BOOLEAN) RtlTimeToSecondsSince1970(const LARGE_INTEGER *time, ULONG *seco
 {
 	return seconds_since(time, TO_1970, seconds);
 }
+
+NATIVE(BOOLEAN) RtlTimeToSecondsSince1980(const LARGE_INTEGER *time, ULONG *seconds)
+{
+	return seconds_since(time, TO_1980, seconds);
+}
+
+NATIVE(void) RtlSecondsSince1970ToTime(ULONG seconds, LARGE_INTEGER *time)
+{
+	time->QuadPart = (seconds + TO_1970) * PER_SECOND;
+}
+
+NATIVE(void) RtlSecondsSince1980ToTime(ULONG seconds, LARGE_INTEGER *time)
+{
+	time->QuadPart = (seconds + TO_1980) * PER_SECOND;
+}
+
+NATIVE(NTSTATUS) RtlSystemTimeToLocalTime(const LARGE_INTEGER *system, LARGE_INTEGER *local)
+{
+	return done(FileTimeToLocalFileTime((const FILETIME *)system, (FILETIME *)local));
+}
+
+NATIVE(NTSTATUS) RtlLocalTimeToSystemTime(const LARGE_INTEGER *local, LARGE_INTEGER *system)
+{
+	return done(LocalFileTimeToFileTime((const FILETIME *)local, (FILETIME *)system));
+}
+
+/* RTL_TIME_ZONE_INFORMATION is laid out as TIME_ZONE_INFORMATION. */
+NATIVE(NTSTATUS) RtlQueryTimeZoneInformation(TIME_ZONE_INFORMATION *zone)
+{
+	return done(GetTimeZoneInformation(zone) != TIME_ZONE_ID_INVALID);
+}
+
+NATIVE(NTSTATUS) RtlQueryDynamicTimeZoneInformation(DYNAMIC_TIME_ZONE_INFORMATION *zone)
+{
+	return done(GetDynamicTimeZoneInformation(zone) != TIME_ZONE_ID_INVALID);
+}
+
+NATIVE(NTSTATUS) RtlSetTimeZoneInformation(const TIME_ZONE_INFORMATION *zone)
+{
+	return done(SetTimeZoneInformation(zone));
+}
+
+NATIVE(LONGLONG) RtlGetSystemTimePrecise(void)
+{
+	LARGE_INTEGER now;
+	GetSystemTimePreciseAsFileTime((FILETIME *)&now);
+	return now.QuadPart;
+}
+
+NATIVE(BOOL) RtlQueryUnbiasedInterruptTime(ULONGLONG *time)
+{
+	return QueryUnbiasedInterruptTime(time);
+}
+
+NATIVE(NTSTATUS) NtQuerySystemTime(LARGE_INTEGER *time)
+{
+	if (!time)
+		return STATUS_ACCESS_VIOLATION;
+	GetSystemTimeAsFileTime((FILETIME *)time);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(ULONG) NtGetTickCount(void)
+{
+	return GetTickCount();
+}
+
+/* The clock ticks every half millisecond whatever a program asks for, the finest Windows offers. */
+NATIVE(NTSTATUS) NtQueryTimerResolution(ULONG *coarsest, ULONG *finest, ULONG *current)
+{
+	if (!coarsest || !finest || !current)
+		return STATUS_ACCESS_VIOLATION;
+	*coarsest = 156250;
+	*finest = *current = 5000;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtSetTimerResolution(ULONG wanted, BOOLEAN set, ULONG *current)
+{
+	static LONG asked;
+	if (!current)
+		return STATUS_ACCESS_VIOLATION;
+	*current = 5000;
+	if (set) {
+		InterlockedExchange(&asked, 1);
+		return STATUS_SUCCESS;
+	}
+	return InterlockedExchange(&asked, 0) ? STATUS_SUCCESS : STATUS_TIMER_RESOLUTION_NOT_SET;
+}
