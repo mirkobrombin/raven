@@ -172,3 +172,65 @@ static void WINAPI sink_close(IAdviseSink *self)
 
 static IDataObjectVtbl object_table;
 static IAdviseSinkVtbl sink_table;
+
+static int listeners(void)
+{
+	IDataObject object = {&object_table};
+	IAdviseSink sink = {&sink_table};
+	IDataAdviseHolder *holder;
+	IOleAdviseHolder *document;
+	IEnumSTATDATA *listed;
+	STATDATA item;
+	FORMATETC format = {CF_TEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+	DWORD plain = 0, once = 0, quiet = 0;
+	object_table.AddRef = (void *)stays;
+	object_table.Release = (void *)stays;
+	object_table.GetData = object_get;
+	sink_table.QueryInterface = sink_query;
+	sink_table.AddRef = (void *)stays;
+	sink_table.Release = (void *)stays;
+	sink_table.OnDataChange = sink_change;
+	sink_table.OnRename = sink_rename;
+	sink_table.OnSave = sink_save;
+	sink_table.OnClose = sink_close;
+	if (CreateDataAdviseHolder(&holder) || IDataAdviseHolder_Advise(holder, &object, &format, ADVF_PRIMEFIRST | ADVF_ONLYONCE, &sink, &once) || once || changes != 1 || with_data != 1)
+		return 40;
+	if (IDataAdviseHolder_Advise(holder, &object, &format, 0, &sink, &plain) || IDataAdviseHolder_Advise(holder, &object, &format, ADVF_ONLYONCE, &sink, &once) ||
+		IDataAdviseHolder_Advise(holder, &object, &format, ADVF_NODATA | ADVF_DATAONSTOP, &sink, &quiet) || !plain || once == plain || quiet == once)
+		return 41;
+	if (IDataAdviseHolder_SendOnDataChange(holder, &object, 0, 0) || changes != 4 || with_data != 3)
+		return 42;
+	if (IDataAdviseHolder_SendOnDataChange(holder, &object, 0, 0) || changes != 6 || with_data != 4)
+		return 43;
+	if (IDataAdviseHolder_SendOnDataChange(holder, &object, 0, ADVF_DATAONSTOP) || changes != 7 || with_data != 5)
+		return 44;
+	if (IDataAdviseHolder_EnumAdvise(holder, &listed) || IEnumSTATDATA_Next(listed, 1, &item, NULL) || item.dwConnection != plain || item.pAdvSink != &sink ||
+		IEnumSTATDATA_Skip(listed, 1) || IEnumSTATDATA_Next(listed, 1, &item, NULL) != S_FALSE)
+		return 45;
+	IEnumSTATDATA_Release(listed);
+	if (IDataAdviseHolder_Unadvise(holder, plain) || IDataAdviseHolder_Unadvise(holder, plain) != OLE_E_NOCONNECTION || IDataAdviseHolder_Release(holder))
+		return 46;
+	if (CreateOleAdviseHolder(&document) || IOleAdviseHolder_Advise(document, &sink, &plain) || IOleAdviseHolder_SendOnRename(document, NULL) ||
+		IOleAdviseHolder_SendOnSave(document) || IOleAdviseHolder_SendOnClose(document) || renames != 1 || saves != 1 || closes != 1)
+		return 47;
+	return IOleAdviseHolder_Unadvise(document, plain) || IOleAdviseHolder_Release(document) ? 48 : 0;
+}
+
+static int commands[2], popups[2];
+
+static LRESULT CALLBACK count_messages(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	const int which = (int)GetWindowLongPtrW(window, GWLP_USERDATA);
+	if (message == WM_COMMAND)
+		++commands[which];
+	if (message == WM_INITMENUPOPUP)
+		++popups[which];
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void deliver(void)
+{
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		DispatchMessageW(&message);
+}
