@@ -57,29 +57,33 @@ static char *whole_object(const void *object, const type_locator *locator)
 
 /* ---- the exceptions of the casts ---- */
 
-/* Throws an exception of the standard library derived from std::exception, described here as the compiler would. */
-static void __attribute__((noreturn)) throw_standard(const char *name, const char *message)
+enum { BAD_TYPEID, BAD_CAST, EXCEPTION, STANDARD_TYPES };
+
+/* Throws an exception of the standard library derived from std::exception, described here as the compiler would. Each has a description of
+ * its own, as one may be thrown while the other is being handled. */
+static void __attribute__((noreturn)) throw_standard(int kind, const char *message)
 {
-	static struct { const void *vtable; char *readable; char mangled[32]; } types[2] = {{0}, {0, 0, ".?AVexception@std@@"}};
-	static cxx_catchable catchable[2];
-	static struct { int count; type_reference types[2]; } list;
-	static cxx_throw_info info;
+	static struct { const void *vtable; char *readable; char mangled[24]; } types[STANDARD_TYPES] = {
+		{0, 0, ".?AVbad_typeid@std@@"}, {0, 0, ".?AVbad_cast@std@@"}, {0, 0, ".?AVexception@std@@"}};
+	static cxx_catchable catchable[STANDARD_TYPES];
+	static struct { int count; type_reference types[2]; } lists[EXCEPTION];
+	static cxx_throw_info infos[EXCEPTION];
 	const char *const base __attribute__((unused)) = __ImageBase;
 	exception_object object;
 	static SRWLOCK lock = SRWLOCK_INIT;
 	AcquireSRWLockExclusive(&lock);
-	strcpy(types[0].mangled, name);
-	list.count = 2;
-	for (int at = 0; at < 2; ++at) {
+	for (int at = 0; at < STANDARD_TYPES; ++at) {
 		types[at].vtable = raven_type_info_vtable;
 		catchable[at] = (cxx_catchable){0, REFER(base, &types[at]), {0, -1, 0}, sizeof object, REFER(base, raven_exception_copy)};
-		list.types[at] = REFER(base, &catchable[at]);
 	}
-	info.destructor = REFER(base, raven_exception_destroy);
-	info.catchable = REFER(base, &list);
+	lists[kind].count = 2;
+	lists[kind].types[0] = REFER(base, &catchable[kind]);
+	lists[kind].types[1] = REFER(base, &catchable[EXCEPTION]);
+	infos[kind].destructor = REFER(base, raven_exception_destroy);
+	infos[kind].catchable = REFER(base, &lists[kind]);
 	ReleaseSRWLockExclusive(&lock);
 	set_message(&object, message);
-	raven_cxx_throw(&object, &info);
+	raven_cxx_throw(&object, &infos[kind]);
 	__builtin_unreachable();
 }
 
@@ -88,7 +92,7 @@ static void __attribute__((noreturn)) throw_standard(const char *name, const cha
 OWN(const void *, __RTtypeid)(const void *object)
 {
 	if (!object)
-		throw_standard(".?AVbad_typeid@std@@", "Attempted a typeid of nullptr pointer!");
+		throw_standard(BAD_TYPEID, "Attempted a typeid of nullptr pointer!");
 	const type_locator *locator = locator_of(object);
 	return DESCRIBED(locator_base(locator), locator->type);
 }
@@ -129,7 +133,7 @@ OWN(void *, __RTDynamicCast)(void *object, long table_offset, void *from, void *
 	if (sibling && part_public)
 		return sibling;
 	if (reference)
-		throw_standard(".?AVbad_cast@std@@", "Bad dynamic_cast!");
+		throw_standard(BAD_CAST, "Bad dynamic_cast!");
 	return NULL;
 }
 
@@ -141,9 +145,20 @@ OWN(void *, __AdjustPointer)(void *object, const cxx_offsets *offsets) { return 
 typedef struct { char *readable; char mangled[1]; } type_data;
 typedef struct { SLIST_ENTRY link; char text[1]; } made_name;
 
+/* Copies a text as far as there is room, and answers how much of it was copied. */
+static size_t put_word(char *out, size_t room, const char *word)
+{
+	size_t length = strlen(word);
+	if (length >= room)
+		length = room - 1;
+	memcpy(out, word, length);
+	out[length] = 0;
+	return length;
+}
+
 /* Writes the readable form of a plain class, structure, union or enumeration name: ".?AVInner@Outer@@" is "class Outer::Inner". Names with
  * template arguments, functions and pointers keep their decorated form. */
-static size_t readable_name(const char *mangled, char *out)
+static size_t readable_name(const char *mangled, char *out, size_t room)
 {
 	static const struct { const char *start, *word; } kinds[] = {{".?AV", "class "}, {".?AU", "struct "}, {".?AT", "union "}, {".?AW4", "enum "}};
 	static const struct { char code[4]; const char *word; } plain[] = {{".H", "int"}, {".I", "unsigned int"}, {".D", "char"}, {".E", "unsigned char"},
@@ -151,13 +166,13 @@ static size_t readable_name(const char *mangled, char *out)
 		{"._K", "unsigned __int64"}, {"._N", "bool"}, {"._W", "wchar_t"}, {".M", "float"}, {".N", "double"}, {".O", "long double"}, {".X", "void"}};
 	for (size_t at = 0; at < sizeof plain / sizeof *plain; ++at)
 		if (!strcmp(mangled, plain[at].code))
-			return strlen(strcpy(out, plain[at].word));
+			return put_word(out, room, plain[at].word);
 	for (size_t at = 0; at < sizeof kinds / sizeof *kinds; ++at) {
 		const size_t start = strlen(kinds[at].start), length = strlen(mangled);
 		if (strncmp(mangled, kinds[at].start, start) || length < start + 3 || strcmp(mangled + length - 2, "@@") || strchr(mangled + start, '?') ||
 			strstr(mangled + start, "@@") != mangled + length - 2)
 			continue;
-		char *to = out + strlen(strcpy(out, kinds[at].word));
+		char *to = out + put_word(out, room, kinds[at].word);
 		/* The parts stand innermost first. */
 		for (const char *end = mangled + length - 2; end > mangled + start;) {
 			const char *part = end;
@@ -176,17 +191,19 @@ static size_t readable_name(const char *mangled, char *out)
 			end = part - 1;
 		}
 	}
-	return strlen(strcpy(out, *mangled == '.' ? mangled + 1 : mangled));
+	return put_word(out, room, *mangled == '.' ? mangled + 1 : mangled);
 }
 
 OWN(const char *, __std_type_info_name)(type_data *data, PSLIST_HEADER made)
 {
 	if (data->readable)
 		return data->readable;
-	made_name *name = malloc(sizeof *name + 2 * strlen(data->mangled) + 24);
+	/* Each part takes at most one character more than in the decorated name, and the word before them seven. */
+	const size_t room = 2 * strlen(data->mangled) + 24;
+	made_name *name = malloc(sizeof *name + room);
 	if (!name)
 		return NULL;
-	readable_name(data->mangled, name->text);
+	readable_name(data->mangled, name->text, room);
 	char *const winner = InterlockedCompareExchangePointer((void **)&data->readable, name->text, NULL);
 	if (winner) {
 		free(name);
