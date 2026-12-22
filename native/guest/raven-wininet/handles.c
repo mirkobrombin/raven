@@ -140,3 +140,97 @@ struct handle *hold(HINTERNET name, DWORD kind)
 	}
 	return found;
 }
+
+void release(struct handle *handle)
+{
+	struct handle *parent;
+	if (!handle || InterlockedDecrement(&handle->references))
+		return;
+	notify(handle, INTERNET_STATUS_HANDLE_CLOSING, &handle->name, sizeof handle->name);
+	end_request(handle);
+	ftp_release(handle);
+	close_line(handle->line);
+	clear_headers(&handle->sent);
+	clear_headers(&handle->answered);
+	clear_bytes(&handle->upload);
+	give_back(handle->user);
+	give_back(handle->password);
+	give_back(handle->agent);
+	give_back(handle->proxy);
+	give_back(handle->bypass);
+	give_back(handle->host);
+	give_back(handle->verb);
+	give_back(handle->path);
+	give_back(handle->status_text);
+	give_back(handle->version);
+	give_back(handle->file_name);
+	DeleteCriticalSection(&handle->lock);
+	parent = handle->parent;
+	give_back(handle);
+	release(parent);
+}
+
+static BOOL unname(struct handle *handle)
+{
+	const DWORD own = (DWORD)(((ULONG_PTR)handle->name - FIRST_NAME) / 4);
+	BOOL named;
+	EnterCriticalSection(&table_lock);
+	named = table[own] == handle;
+	if (named)
+		table[own] = NULL;
+	LeaveCriticalSection(&table_lock);
+	return named;
+}
+
+/* Leaves a handle to what was opened on it, with which it goes. */
+void forget_name(struct handle *handle)
+{
+	if (unname(handle))
+		release(handle);
+}
+
+static BOOL opened_on(const struct handle *handle, const struct handle *ancestor)
+{
+	while (handle->parent && handle->parent != ancestor)
+		handle = handle->parent;
+	return handle->parent != NULL;
+}
+
+/* Takes the name of a handle away, after those of what was opened on it, and ends the exchange it waits for. */
+void close_handle(struct handle *handle)
+{
+	for (;;) {
+		struct handle *child = NULL;
+		EnterCriticalSection(&table_lock);
+		for (DWORD index = 0; index < table_room && !child; ++index)
+			if (table[index] && opened_on(table[index], handle)) {
+				child = table[index];
+				InterlockedIncrement(&child->references);
+			}
+		LeaveCriticalSection(&table_lock);
+		if (!child)
+			break;
+		close_handle(child);
+		release(child);
+	}
+	if (!unname(handle))
+		return;
+	InterlockedExchange(&handle->closed, TRUE);
+	/* An operation in progress on another thread ends with this; one that is not finds nothing to end. */
+	EnterCriticalSection(&handle->lock);
+	if (handle->wire)
+		abort_wire(handle->wire);
+	ftp_abort(handle);
+	LeaveCriticalSection(&handle->lock);
+	release(handle);
+}
+
+BOOL WINAPI InternetCloseHandle(HINTERNET name)
+{
+	struct handle *handle = hold(name, 0);
+	if (!handle)
+		return FALSE;
+	close_handle(handle);
+	release(handle);
+	return TRUE;
+}
