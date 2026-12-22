@@ -435,3 +435,100 @@ static BOOL wanted(const struct cache_entry *entry, const WCHAR *pattern, DWORD 
 		return (entry->type & URLHISTORY_CACHE_ENTRY) != 0;
 	return pattern ? !(entry->type & (COOKIE_CACHE_ENTRY | URLHISTORY_CACHE_ENTRY)) : TRUE;
 }
+
+static BOOL next_entry(HANDLE handle, void *buffer, DWORD *size, BOOL wide)
+{
+	struct search *search = handle;
+	if (!search || search->magic != SEARCH_MAGIC || !search->urls)
+		return fail(ERROR_INVALID_HANDLE);
+	if (!size)
+		return fail(ERROR_INVALID_PARAMETER);
+	while (search->at < search->count) {
+		if (get_entry(search->urls[search->at], buffer, size, FALSE, wide)) {
+			++search->at;
+			return TRUE;
+		}
+		/* An entry that needs more room is given again. */
+		if (GetLastError() != ERROR_FILE_NOT_FOUND)
+			return FALSE;
+		++search->at;
+	}
+	return fail(ERROR_NO_MORE_ITEMS);
+}
+
+static HANDLE find_first(const WCHAR *pattern, DWORD filter, GROUPID group, void *buffer, DWORD *size, BOOL wide)
+{
+	struct search *search = take(sizeof *search);
+	DWORD count = 0;
+	if (!search)
+		return NULL;
+	open_index();
+	for (const struct cache_entry *entry = first_entry(); entry; entry = entry->next)
+		count += wanted(entry, pattern, filter, group);
+	search->magic = SEARCH_MAGIC;
+	search->urls = take((count + 1) * sizeof *search->urls);
+	for (const struct cache_entry *entry = first_entry(); entry && search->urls; entry = entry->next)
+		if (wanted(entry, pattern, filter, group))
+			search->urls[search->count++] = copy_text(entry->url);
+	close_index(FALSE);
+	if (next_entry(search, buffer, size, wide))
+		return search;
+	count = GetLastError();
+	FindCloseUrlCache(search);
+	SetLastError(count);
+	return NULL;
+}
+
+HANDLE WINAPI FindFirstUrlCacheEntryW(LPCWSTR pattern, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size) { return find_first(pattern, 0, 0, entry, size, TRUE); }
+
+HANDLE WINAPI FindFirstUrlCacheEntryA(LPCSTR pattern, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size)
+{
+	WCHAR *wide = widen(pattern);
+	const HANDLE found = find_first(wide, 0, 0, entry, size, FALSE);
+	give_back(wide);
+	return found;
+}
+
+HANDLE WINAPI FindFirstUrlCacheEntryExW(LPCWSTR pattern, DWORD flags, DWORD filter, GROUPID group, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size,
+	LPVOID attributes, DWORD *attributes_size, LPVOID reserved)
+{
+	return find_first(pattern, filter, group, entry, size, TRUE);
+}
+
+HANDLE WINAPI FindFirstUrlCacheEntryExA(LPCSTR pattern, DWORD flags, DWORD filter, GROUPID group, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size,
+	LPVOID attributes, DWORD *attributes_size, LPVOID reserved)
+{
+	WCHAR *wide = widen(pattern);
+	const HANDLE found = find_first(wide, filter, group, entry, size, FALSE);
+	give_back(wide);
+	return found;
+}
+
+BOOL WINAPI FindNextUrlCacheEntryW(HANDLE search, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size) { return next_entry(search, entry, size, TRUE); }
+BOOL WINAPI FindNextUrlCacheEntryA(HANDLE search, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size) { return next_entry(search, entry, size, FALSE); }
+
+BOOL WINAPI FindNextUrlCacheEntryExW(HANDLE search, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size, LPVOID attributes, DWORD *attributes_size, LPVOID reserved)
+{
+	return next_entry(search, entry, size, TRUE);
+}
+
+BOOL WINAPI FindNextUrlCacheEntryExA(HANDLE search, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size, LPVOID attributes, DWORD *attributes_size, LPVOID reserved)
+{
+	return next_entry(search, entry, size, FALSE);
+}
+
+BOOL WINAPI FindCloseUrlCache(HANDLE handle)
+{
+	struct search *search = handle;
+	if (!search || search->magic != SEARCH_MAGIC)
+		return fail(ERROR_INVALID_HANDLE);
+	search->magic = 0;
+	for (DWORD index = 0; search->urls && index < search->count; ++index)
+		give_back(search->urls[index]);
+	give_back(search->urls);
+	give_back(search->ids);
+	give_back(search);
+	return TRUE;
+}
+
+/* ---- groups ---- */
