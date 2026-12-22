@@ -280,3 +280,99 @@ NATIVE_C(int) _wcsupr_s(WCHAR *text, size_t room)
 		_wcsupr(text);
 	return error;
 }
+
+/* Reads a number as strtol does; a value past `limit` stays there and `*over` says so. */
+static ULONGLONG read_number(const WCHAR *text, WCHAR **end, int base, ULONGLONG limit, BOOL signed_value, BOOL *minus, BOOL *over)
+{
+	const WCHAR *at = text;
+	ULONGLONG value = 0;
+	int digits = 0;
+	*over = FALSE;
+	while (*at == ' ' || (*at >= 9 && *at <= 13))
+		++at;
+	*minus = *at == '-';
+	if (*at == '-' || *at == '+')
+		++at;
+	if ((base == 0 || base == 16) && at[0] == '0' && (at[1] == 'x' || at[1] == 'X')) {
+		at += 2;
+		base = 16;
+	} else if (!base) {
+		base = *at == '0' ? 8 : 10;
+	}
+	if (signed_value && *minus)
+		++limit;
+	for (;; ++at, ++digits) {
+		const WCHAR character = upper(*at);
+		const int digit = character >= '0' && character <= '9' ? character - '0' : character >= 'A' && character <= 'Z' ? character - 'A' + 10 : 36;
+		if (digit >= base)
+			break;
+		if (value > (limit - digit) / base)
+			*over = TRUE;
+		else
+			value = value * base + digit;
+	}
+	if (end)
+		*end = (WCHAR *)(digits ? at : text);
+	return *over ? limit : value;
+}
+
+NATIVE_C(long) wcstol(const WCHAR *text, WCHAR **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, MAXLONG, TRUE, &minus, &over);
+	return (long)(minus ? 0 - value : value);
+}
+
+NATIVE_C(unsigned long) wcstoul(const WCHAR *text, WCHAR **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, MAXDWORD, FALSE, &minus, &over);
+	return (unsigned long)(minus && !over ? 0 - value : value);
+}
+
+NATIVE_C(__int64) _wcstoi64(const WCHAR *text, WCHAR **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, MAXLONGLONG, TRUE, &minus, &over);
+	return (__int64)(minus ? 0 - value : value);
+}
+
+NATIVE_C(unsigned __int64) _wcstoui64(const WCHAR *text, WCHAR **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, ~0ULL, FALSE, &minus, &over);
+	return minus && !over ? 0 - value : value;
+}
+
+NATIVE_C(int) _wtoi(const WCHAR *text) { return (int)wcstol(text, NULL, 10); }
+NATIVE_C(long) _wtol(const WCHAR *text) { return wcstol(text, NULL, 10); }
+NATIVE_C(__int64) _wtoi64(const WCHAR *text) { return _wcstoi64(text, NULL, 10); }
+
+/* The digits of a value from the end of a buffer; answers where they start. */
+static WCHAR *write_number(WCHAR *end, ULONGLONG value, int base, BOOL minus)
+{
+	*--end = 0;
+	do
+		*--end = L"0123456789abcdefghijklmnopqrstuvwxyz"[value % base];
+	while (value /= base);
+	if (minus)
+		*--end = '-';
+	return end;
+}
+
+static WCHAR *put_number(WCHAR *text, ULONGLONG value, int base, BOOL minus)
+{
+	WCHAR digits[66];
+	return wcscpy(text, write_number(digits + 66, minus ? 0 - value : value, base, minus));
+}
+
+static int put_checked(WCHAR *text, size_t room, ULONGLONG value, int base, BOOL minus)
+{
+	WCHAR digits[66];
+	if (!text || !room)
+		return SMALLEST_ERROR;
+	*text = 0;
+	if (base < 2 || base > 36)
+		return SMALLEST_ERROR;
+	return copy_whole(text, room, 0, write_number(digits + 66, minus ? 0 - value : value, base, minus));
+}
