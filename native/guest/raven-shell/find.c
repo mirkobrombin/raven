@@ -70,3 +70,76 @@ static void start(HWND window, FindDialog *dialog)
 		ShowWindow(GetDlgItem(window, pshHelp), SW_HIDE);
 	enable_buttons(window);
 }
+
+/* Tells the program what the dialog holds and which button was pressed. */
+static void tell(HWND window, FindDialog *dialog, DWORD action)
+{
+	FINDREPLACEW *request = dialog->request;
+	request->Flags &= ~(DWORD)(FR_FINDNEXT | FR_REPLACE | FR_REPLACEALL | FR_DIALOGTERM | FR_WHOLEWORD | FR_MATCHCASE | (dialog->replace ? 0 : FR_DOWN));
+	request->Flags |= action | (IsDlgButtonChecked(window, chx1) == BST_CHECKED ? FR_WHOLEWORD : 0) |
+		(IsDlgButtonChecked(window, chx2) == BST_CHECKED ? FR_MATCHCASE : 0) | (dialog->replace || IsDlgButtonChecked(window, rad2) == BST_CHECKED ? FR_DOWN : 0);
+	if (action != FR_DIALOGTERM) {
+		if (dialog->wide)
+			GetDlgItemTextW(window, edt1, request->lpstrFindWhat, request->wFindWhatLen);
+		else
+			GetDlgItemTextA(window, edt1, (char *)request->lpstrFindWhat, request->wFindWhatLen);
+		if (dialog->replace && dialog->wide)
+			GetDlgItemTextW(window, edt2, request->lpstrReplaceWith, request->wReplaceWithLen);
+		else if (dialog->replace)
+			GetDlgItemTextA(window, edt2, (char *)request->lpstrReplaceWith, request->wReplaceWithLen);
+	}
+	SendMessageW(request->hwndOwner, dialog->message, 0, (LPARAM)request);
+}
+
+static BOOL command(HWND window, FindDialog *dialog, int id, int code)
+{
+	switch (id) {
+	case IDOK:
+		tell(window, dialog, FR_FINDNEXT);
+		return TRUE;
+	case psh1:
+	case psh2:
+		if (dialog->replace)
+			tell(window, dialog, id == psh1 ? FR_REPLACE : FR_REPLACEALL);
+		return dialog->replace;
+	case IDCANCEL:
+		tell(window, dialog, FR_DIALOGTERM);
+		DestroyWindow(window);
+		return TRUE;
+	case pshHelp:
+		ask_help(window, dialog->request->hwndOwner, dialog->request);
+		return TRUE;
+	case edt1:
+		if (code == EN_CHANGE)
+			enable_buttons(window);
+		return FALSE;
+	}
+	return FALSE;
+}
+
+static INT_PTR CALLBACK find_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	FindDialog *dialog = dialog_of(window);
+	if (message == WM_INITDIALOG) {
+		dialog = (FindDialog *)lparam;
+		start(window, dialog);
+	}
+	if (!dialog)
+		return FALSE;
+	if (dialog->request->Flags & FR_ENABLEHOOK && message != WM_NCDESTROY) {
+		const INT_PTR answer = (INT_PTR)dialog->request->lpfnHook(window, message, wparam, message == WM_INITDIALOG ? (LPARAM)dialog->request : lparam);
+		if (answer || message == WM_INITDIALOG)
+			return answer;
+	}
+	switch (message) {
+	case WM_INITDIALOG:
+		return TRUE;
+	case WM_COMMAND:
+		return command(window, dialog, LOWORD(wparam), HIWORD(wparam));
+	case WM_NCDESTROY:
+		RemovePropW(window, L"RavenFindDialog");
+		FREE(dialog);
+		return FALSE;
+	}
+	return FALSE;
+}
