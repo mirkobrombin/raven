@@ -107,3 +107,83 @@ static void play_bytes(synth *synth, const BYTE *data, DWORD size)
 		at += count;
 	}
 }
+
+/* ----- The stream's events ----- */
+
+static double frames_per_tick(const midi_out *output)
+{
+	/* A division with its high bit set counts ticks of film frames, otherwise those of a quarter note. */
+	if (output->division & 0x8000)
+		return (double)MIDI_RATE / ((double)(256 - (output->division >> 8 & 0xff)) * (double)(output->division & 0xff));
+	return (double)output->tempo * MIDI_RATE / (1000000.0 * (double)output->division);
+}
+
+static void add_report(midi_out *output, UINT message, MIDIHDR *header, DWORD offset)
+{
+	output->reports[output->report_count++] = (report){message, header, offset};
+}
+
+static void finish_first(midi_out *output)
+{
+	MIDIHDR *header = output->first;
+	output->first = header->lpNext;
+	if (!output->first)
+		output->last = NULL;
+	output->offset = 0;
+	header->lpNext = NULL;
+	header->dwFlags = (header->dwFlags & ~MHDR_INQUEUE) | MHDR_DONE;
+	add_report(output, MOM_DONE, header, 0);
+}
+
+/* The event at the stream's place, NULL past the end of the buffer or when what is left cannot hold one. */
+static const MIDIEVENT *next_event(const midi_out *output, DWORD *size)
+{
+	const MIDIHDR *header = output->first;
+	const DWORD fixed = offsetof(MIDIEVENT, dwParms), left = header->dwBytesRecorded - output->offset;
+	if (output->offset >= header->dwBytesRecorded || left < fixed)
+		return NULL;
+	const MIDIEVENT *event = (const MIDIEVENT *)(header->lpData + output->offset);
+	const DWORD length = event->dwEvent & MEVT_F_LONG ? MEVT_EVENTPARM(event->dwEvent) : 0;
+	*size = fixed + ((length + 3) & ~3u);
+	return length <= left - fixed ? event : NULL;
+}
+
+/* Plays the events due now; the frames until the next, at most limit. */
+static UINT play_due(midi_out *output, UINT limit)
+{
+	/* Two reports at the most for an event, its own and its buffer's end. */
+	while (output->first && output->report_count + 2 <= REPORTS) {
+		DWORD size;
+		const MIDIEVENT *event = next_event(output, &size);
+		if (!event) {
+			finish_first(output);
+			continue;
+		}
+		if (!output->timed) {
+			output->until += event->dwDeltaTime * frames_per_tick(output);
+			output->timed = TRUE;
+		}
+		if (output->until >= 1.0)
+			return output->until < limit ? (UINT)output->until : limit;
+		output->timed = FALSE;
+		const DWORD value = MEVT_EVENTPARM(event->dwEvent);
+		switch (MEVT_EVENTTYPE(event->dwEvent) & (BYTE)~(MEVT_F_CALLBACK >> 24)) {
+		case MEVT_SHORTMSG:
+			synth_message(output->synth, value);
+			break;
+		case MEVT_LONGMSG:
+			play_bytes(output->synth, (const BYTE *)event->dwParms, value);
+			break;
+		case MEVT_TEMPO:
+			if (value)
+				output->tempo = value;
+			break;
+		}
+		if (event->dwEvent & MEVT_F_CALLBACK)
+			add_report(output, MOM_POSITIONCB, output->first, output->offset);
+		output->offset += size;
+		if (output->offset >= output->first->dwBytesRecorded)
+			finish_first(output);
+	}
+	return limit;
+}
