@@ -80,3 +80,92 @@ BOOL WINAPI ILIsParent(PCIDLIST_ABSOLUTE parent, PCIDLIST_ABSOLUTE child, BOOL i
 			return FALSE;
 	return rest != NULL;
 }
+
+/* The items of the child's list after those that lead to the parent. */
+PUIDLIST_RELATIVE WINAPI ILFindChild(PIDLIST_ABSOLUTE parent, PCIDLIST_ABSOLUTE child)
+{
+	PCUIDLIST_RELATIVE at = (PCUIDLIST_RELATIVE)child;
+	WCHAR folder[MAX_PATH], path[MAX_PATH] = L"";
+	if (!parent || !child || !raven_list_path(L"", (PCUIDLIST_RELATIVE)parent, folder, MAX_PATH))
+		return NULL;
+	while (lstrcmpiW(folder, path)) {
+		PITEMID_CHILD item;
+		BOOL known;
+		if (!at->mkid.cb || !(item = ILCloneFirst(at)))
+			return NULL;
+		known = raven_list_path(path, (PCUIDLIST_RELATIVE)item, path, MAX_PATH);
+		ILFree((PIDLIST_RELATIVE)item);
+		if (!known)
+			return NULL;
+		at = (PCUIDLIST_RELATIVE)((const BYTE *)at + at->mkid.cb);
+	}
+	return (PUIDLIST_RELATIVE)at;
+}
+
+BOOL WINAPI SHGetPathFromIDListA(PCIDLIST_ABSOLUTE list, LPSTR out)
+{
+	BOOL (WINAPI *path_of)(PCIDLIST_ABSOLUTE, LPWSTR) = raven_system_call("SHGetPathFromIDListW");
+	WCHAR path[MAX_PATH];
+	if (out)
+		*out = 0;
+	return out && list && path_of && path_of(list, path) && WideCharToMultiByte(CP_ACP, 0, path, -1, out, MAX_PATH, NULL, NULL);
+}
+
+HRESULT WINAPI SHGetFolderLocation(HWND window, int folder, HANDLE token, DWORD reserved, PIDLIST_ABSOLUTE *out)
+{
+	HRESULT (WINAPI *location)(HWND, int, PIDLIST_ABSOLUTE *) = raven_system_call("SHGetSpecialFolderLocation");
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return location ? location(window, folder, out) : E_FAIL;
+}
+
+HRESULT WINAPI SHGetNameFromIDList(PCIDLIST_ABSOLUTE list, SIGDN kind, PWSTR *out)
+{
+	IShellItem *item;
+	HRESULT result;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	result = SHCreateItemFromIDList(list, &IID_IShellItem, (void **)&item);
+	if (FAILED(result))
+		return result;
+	result = IShellItem_GetDisplayName(item, kind, out);
+	IShellItem_Release(item);
+	return result;
+}
+
+/* The list of an object that knows its own place: a folder, an item or a data object of one file. */
+HRESULT WINAPI SHGetIDListFromObject(IUnknown *object, PIDLIST_ABSOLUTE *out)
+{
+	IPersistFolder2 *folder;
+	IDataObject *data;
+	IShellItem *item;
+	WCHAR path[MAX_PATH];
+	HRESULT result;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!object)
+		return E_NOINTERFACE;
+	if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IPersistFolder2, (void **)&folder))) {
+		result = IPersistFolder2_GetCurFolder(folder, out);
+		IPersistFolder2_Release(folder);
+		return result;
+	}
+	result = IUnknown_QueryInterface(object, &IID_IShellItem, (void **)&item);
+	if (FAILED(result) && SUCCEEDED(IUnknown_QueryInterface(object, &IID_IDataObject, (void **)&data))) {
+		result = SHGetItemFromDataObject(data, DOGIF_ONLY_IF_ONE, &IID_IShellItem, (void **)&item);
+		IDataObject_Release(data);
+	}
+	if (FAILED(result))
+		return E_NOINTERFACE;
+	result = raven_item_path(item, path);
+	IShellItem_Release(item);
+	if (FAILED(result))
+		return result;
+	*out = ILCreateFromPathW(path);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+/* Items ------------------------------------------------------------------------------------------------------ */
