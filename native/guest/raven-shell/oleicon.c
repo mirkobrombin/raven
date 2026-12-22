@@ -3,6 +3,7 @@
  * See LICENSES/MIT.txt.
  */
 /* Raven shell component: the pictures of objects shown as an icon with a label under it. */
+#define _SHELL32_
 #include <windows.h>
 #include <ole2.h>
 #include <shellapi.h>

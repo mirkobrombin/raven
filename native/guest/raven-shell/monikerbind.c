@@ -6,6 +6,7 @@
  * documents of Office keep links in. */
 #define CINTERFACE
 #define COBJMACROS
+#define _SHLWAPI_
 #include <windows.h>
 #include <ole2.h>
 #include <shlwapi.h>
