@@ -40,3 +40,101 @@ DeviceSize size_of(const DesktopObjects &objects, const DesktopDC &dc)
 }
 
 }
+
+void NativeDesktop::register_mapping_api(ApiRegistry &registry)
+{
+	const auto add = [this, &registry](std::string_view name, uint32_t words, std::function<void(ApiCall &, DesktopDC &)> body) {
+		registry.add(name, words, [this, body = std::move(body)](ApiCall &call) {
+			auto *dc = objects.dc(call[0]);
+			if (!dc)
+				throw uint32_t(6);
+			body(call, *dc);
+		});
+	};
+	const auto put_pair = [](const ApiCall &call, uint64_t address, int32_t x, int32_t y) {
+		if (address) {
+			call.store<int32_t>(address, x);
+			call.store<int32_t>(address + 4, y);
+		}
+	};
+	add("GetMapMode", 1, [](ApiCall &call, DesktopDC &dc) { call.ret(dc.mapping.mode); });
+	add("SetMapMode", 2, [this](ApiCall &call, DesktopDC &dc) {
+		const auto previous = dc.mapping.mode;
+		if (call.u32(1) == previous) {
+			call.ret(previous);
+			return;
+		}
+		if (!set_map_mode(dc, call.u32(1), size_of(objects, dc)))
+			throw uint32_t(87);
+		call.ret(previous);
+	});
+	// The extents belong to the program in MM_ISOTROPIC and MM_ANISOTROPIC alone; the other modes keep theirs, and the calls succeed.
+	struct Extents {
+		int32_t DesktopMapping::*x, DesktopMapping::*y;
+	};
+	const Extents window{&DesktopMapping::window_width, &DesktopMapping::window_height};
+	const Extents viewport{&DesktopMapping::viewport_width, &DesktopMapping::viewport_height};
+	const auto set_extents = [this](DesktopDC &dc, const Extents &which, int32_t x, int32_t y) {
+		if (dc.mapping.mode < 7)
+			return true;
+		if (!x || !y)
+			return false;
+		dc.mapping.*which.x = x;
+		dc.mapping.*which.y = y;
+		if (dc.mapping.mode == 7)
+			keep_isotropic(dc, size_of(objects, dc));
+		settle_mapping(dc);
+		return true;
+	};
+	for (const auto &[name, which] : {std::pair{"SetWindowExtEx", window}, std::pair{"SetViewportExtEx", viewport}})
+		add(name, 4, [=](ApiCall &call, DesktopDC &dc) {
+			put_pair(call, call[3], dc.mapping.*which.x, dc.mapping.*which.y);
+			call.ret(set_extents(dc, which, call.i32(1), call.i32(2)));
+		});
+	for (const auto &[name, which] : {std::pair{"GetWindowExtEx", window}, std::pair{"GetViewportExtEx", viewport}})
+		add(name, 2, [=](ApiCall &call, DesktopDC &dc) {
+			put_pair(call, call[1], dc.mapping.*which.x, dc.mapping.*which.y);
+			call.ret(1);
+		});
+	// Scale...ExtEx(dc, x numerator, x denominator, y numerator, y denominator, previous): an extent never scales away to nothing.
+	for (const auto &[name, which] : {std::pair{"ScaleWindowExtEx", window}, std::pair{"ScaleViewportExtEx", viewport}})
+		add(name, 6, [=](ApiCall &call, DesktopDC &dc) {
+			const int32_t x = dc.mapping.*which.x, y = dc.mapping.*which.y;
+			put_pair(call, call[5], x, y);
+			if (dc.mapping.mode < 7) {
+				call.ret(1);
+				return;
+			}
+			if (!call.i32(1) || !call.i32(2) || !call.i32(3) || !call.i32(4))
+				throw uint32_t(87);
+			const auto scaled = [](int32_t extent, int32_t numerator, int32_t denominator) {
+				const auto value = int32_t(int64_t(extent) * numerator / denominator);
+				return value ? value : 1;
+			};
+			call.ret(set_extents(dc, which, scaled(x, call.i32(1), call.i32(2)), scaled(y, call.i32(3), call.i32(4))));
+		});
+	// The origins, set or moved: the window's is a logical point, the viewport's the device point it lies on.
+	struct Origin {
+		int32_t DesktopDC::*x, DesktopDC::*y;
+	};
+	const Origin window_origin{&DesktopDC::window_org_x, &DesktopDC::window_org_y};
+	const Origin viewport_origin{&DesktopDC::viewport_org_x, &DesktopDC::viewport_org_y};
+	struct Mover {
+		const char *name;
+		Origin origin;
+		bool offset;
+	};
+	for (const auto &mover : {Mover{"SetWindowOrgEx", window_origin, false}, Mover{"SetViewportOrgEx", viewport_origin, false},
+			Mover{"OffsetWindowOrgEx", window_origin, true}, Mover{"OffsetViewportOrgEx", viewport_origin, true}})
+		add(mover.name, 4, [=](ApiCall &call, DesktopDC &dc) {
+			auto &x = dc.*mover.origin.x, &y = dc.*mover.origin.y;
+			put_pair(call, call[3], x, y);
+			x = call.i32(1) + (mover.offset ? x : 0);
+			y = call.i32(2) + (mover.offset ? y : 0);
+			settle_mapping(dc);
+			call.ret(1);
+		});
+	for (const auto &[name, origin] : {std::pair{"GetWindowOrgEx", window_origin}, std::pair{"GetViewportOrgEx", viewport_origin}})
+		add(name, 2, [=](ApiCall &call, DesktopDC &dc) {
+			put_pair(call, call[1], dc.*origin.x, dc.*origin.y);
+			call.ret(1);
