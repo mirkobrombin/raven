@@ -95,3 +95,89 @@ DeviceMap::DeviceMap(const DesktopDC &dc)
 	scale_x = std::hypot(forward[0], forward[1]);
 	scale_y = std::hypot(forward[2], forward[3]);
 }
+
+std::array<int32_t, 2> DeviceMap::point(double x, double y) const
+{
+	const auto at = exact(x, y);
+	return {whole(at[0]), whole(at[1])};
+}
+
+std::array<int32_t, 2> DeviceMap::logical(double x, double y) const
+{
+	const auto back = inverse(forward);
+	if (!back)
+		return {0, 0};
+	const auto at = apply(*back, x, y);
+	return {whole(at[0]), whole(at[1])};
+}
+
+std::vector<std::array<double, 2>> DeviceMap::corners(const DesktopRect &r) const
+{
+	return {exact(r.left, r.top), exact(r.right, r.top), exact(r.right, r.bottom), exact(r.left, r.bottom)};
+}
+
+DesktopRect DeviceMap::box(const DesktopRect &r) const
+{
+	return around({exact(r.left, r.top), exact(r.right, r.top), exact(r.right, r.bottom), exact(r.left, r.bottom)});
+}
+
+DesktopRect DeviceMap::logical_box(const DesktopRect &r) const
+{
+	const auto back = inverse(forward);
+	if (!back)
+		return {0, 0, 0, 0};
+	return around({apply(*back, r.left, r.top), apply(*back, r.right, r.top), apply(*back, r.right, r.bottom), apply(*back, r.left, r.bottom)});
+}
+
+DesktopRegion DeviceMap::region(const DesktopRegion &source) const
+{
+	DesktopRegion result;
+	for (const auto &rect : source.rectangles()) {
+		if (upright) {
+			if (const auto mapped = box(rect); mapped.left < mapped.right && mapped.top < mapped.bottom)
+				result.add(mapped);
+		} else {
+			for (const auto &run : polygon_region({corners(rect)}, true).rectangles())
+				result.add(run);
+		}
+	}
+	return result;
+}
+
+int32_t DeviceMap::width(int32_t value) const
+{
+	return whole(value * scale_x);
+}
+
+int32_t DeviceMap::height(int32_t value) const
+{
+	return whole(value * scale_y);
+}
+
+const DesktopFont *context_font(const DesktopObjects &objects, const DesktopDC &dc)
+{
+	const auto *font = objects.font(dc.font);
+	if (!font || !dc.mapped)
+		return font;
+	thread_local DesktopFont mapped;
+	mapped = *font;
+	const DeviceMap map(dc);
+	// LOGFONT: height, width, escapement and orientation, the angles in tenths of a degree counterclockwise.
+	std::array<int32_t, 4> measures;
+	std::memcpy(measures.data(), mapped.definition.data(), sizeof(measures));
+	// A font never shrinks to height zero, which would ask for the default size.
+	const auto scaled = [](int32_t value, double scale) {
+		const auto size = whole(value * scale);
+		return size || !value ? size : value < 0 ? -1 : 1;
+	};
+	measures[0] = scaled(measures[0], map.scale_y);
+	measures[1] = scaled(measures[1], map.scale_x);
+	// Only the world transform turns text; a mapping whose y axis points up leaves it upright.
+	if (dc.world[1] != 0 || dc.world[2] != 0 || (dc.world[0] < 0 && dc.world[3] < 0)) {
+		const auto turn = whole(std::atan2(-map.forward[1], map.forward[0]) * 1800 / std::numbers::pi);
+		measures[2] = (measures[2] + turn + 3600) % 3600;
+		measures[3] = (measures[3] + turn + 3600) % 3600;
+	}
+	std::memcpy(mapped.definition.data(), measures.data(), sizeof(measures));
+	return &mapped;
+}
