@@ -444,3 +444,51 @@ EXPORT MMRESULT WINAPI midiOutLongMsg(HMIDIOUT handle, LPMIDIHDR header, UINT si
 		notify_send(&notify, (HANDLE)handle, MOM_DONE, (DWORD_PTR)header, 0);
 	return result;
 }
+
+/* Takes every buffer off the queue, in their order through lpNext, for hand_back once the lock is gone. */
+static MIDIHDR *take_queue(midi_out *output)
+{
+	MIDIHDR *taken = output->first;
+	output->first = output->last = NULL;
+	output->offset = 0;
+	output->timed = FALSE;
+	output->until = 0.0;
+	return taken;
+}
+
+static void hand_back(const notify *notify, HANDLE handle, MIDIHDR *header)
+{
+	while (header) {
+		MIDIHDR *next = header->lpNext;
+		header->lpNext = NULL;
+		header->dwFlags = (header->dwFlags & ~MHDR_INQUEUE) | MHDR_DONE;
+		notify_send(notify, handle, MOM_DONE, (DWORD_PTR)header, 0);
+		header = next;
+	}
+}
+
+static MMRESULT stop(void *handle, BOOL stream_only)
+{
+	midi_out *output = midi_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	if (stream_only && !output->sequenced) {
+		LeaveCriticalSection(&output->lock);
+		return MMSYSERR_INVALHANDLE;
+	}
+	MIDIHDR *taken = take_queue(output);
+	output->running = FALSE;
+	output->ticks = 0.0;
+	output->frames = 0;
+	for (DWORD channel = 0; channel < 16; ++channel)
+		synth_message(output->synth, 0x40b0 | channel);
+	synth_silence(output->synth, FALSE);
+	const notify notify = output->notify;
+	SetEvent(output->wake);
+	LeaveCriticalSection(&output->lock);
+	hand_back(&notify, handle, taken);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutReset(HMIDIOUT handle) { return stop(handle, FALSE); }
+EXPORT MMRESULT WINAPI midiStreamStop(HMIDISTRM handle) { return stop(handle, TRUE); }
