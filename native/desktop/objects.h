@@ -112,7 +112,7 @@ struct DesktopDCState {
 	int32_t origin_x=0,origin_y=0,position_x=0,position_y=0;
 	std::optional<DesktopRect> bounds{};
 	int32_t brush_org_x=0,brush_org_y=0,window_org_x=0,window_org_y=0,viewport_org_x=0,viewport_org_y=0;
-	uint32_t graphics_mode=1,stretch_mode=1;
+	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 };
 
@@ -146,6 +146,8 @@ struct DesktopDC {
 	uint32_t graphics_mode=1;
 	// BLACKONWHITE until SetStretchBltMode; StretchBlt resamples the same way whatever the mode.
 	uint32_t stretch_mode=1;
+	// AD_COUNTERCLOCKWISE until SetArcDirection.
+	uint32_t arc_direction=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 	// The path a BeginPath bracket records: its figures as logical points, each closed when it becomes a region. Open while the
 	// bracket lasts; EndPath closes it for PathToRegion.

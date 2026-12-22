@@ -691,4 +691,16 @@ bool record_figure(DesktopDC &dc, Figure figure, bool closed)
 	return true;
 }
 
+Figure arc_figure(double center_x, double center_y, double radius_x, double radius_y, double start, double sweep)
+{
+	// Lines about two pixels long, which no eye tells from the curve.
+	const int steps = int(std::clamp(std::ceil(std::abs(sweep) * std::max(radius_x, radius_y) / 2), 8.0, 4096.0));
+	Figure lines;
+	for (int step = 0; step <= steps; ++step) {
+		const double angle = start + sweep * step / steps;
+		lines.push_back({center_x + radius_x * std::cos(angle), center_y - radius_y * std::sin(angle)});
+	}
+	return lines;
+}
+
 }

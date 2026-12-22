@@ -81,4 +81,7 @@ Figure flatten_curves(const Figure &points);
 // last open figure of the path ends continues it, and a closed one gets its first point again at its end.
 bool record_figure(DesktopDC &dc, Figure figure, bool closed);
 
+// The lines an arc of an ellipse is drawn as, from an angle over a sweep in radians, both counterclockwise as seen on the screen.
+Figure arc_figure(double center_x, double center_y, double radius_x, double radius_y, double start, double sweep);
+
 }

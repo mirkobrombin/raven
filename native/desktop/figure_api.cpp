@@ -4,6 +4,8 @@
 
 #include <cmath>
 #include <cstring>
+#include <numbers>
+#include <utility>
 
 // The figures of GDI made of curves or of several polygons, drawn with the pen and brush of a context or recorded in its open path.
 
@@ -74,6 +76,59 @@ void NativeDesktop::register_figure_api(ApiRegistry &registry)
 			if (call.u32(2) < 4 || call.u32(2) % 3 != 1)
 				throw uint32_t(87);
 			stroke(dc, flatten_curves(read_figure(call, call[1], call.u32(2))), false);
+			call.ret(1);
+		});
+	});
+	registry.add("PolyBezierTo", 3, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!call.u32(2) || call.u32(2) % 3)
+				throw uint32_t(87);
+			auto points = read_figure(call, call[1], call.u32(2));
+			points.insert(points.begin(), {double(dc.position_x), double(dc.position_y)});
+			stroke(dc, flatten_curves(points), true);
+			call.ret(1);
+		});
+	});
+	registry.add("GetArcDirection", 1, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) { call.ret(dc.arc_direction); });
+	});
+	registry.add("SetArcDirection", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (call.u32(1) != 1 && call.u32(1) != 2)
+				throw uint32_t(87);
+			call.ret(std::exchange(dc.arc_direction, call.u32(1)));
+		});
+	});
+	// Arc, ArcTo, Chord and Pie(dc, left, top, right, bottom, start x, start y, end x, end y): the part of the ellipse in the rectangle
+	// between the rays from its centre through the start and the end point, in the arc direction of the context.
+	const auto elliptical = [](const ApiCall &call, const DesktopDC &dc) {
+		auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
+		auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
+		// The right and bottom edges are not part of the rectangle.
+		const double rx = (double(right) - left - 1) / 2, ry = (double(bottom) - top - 1) / 2;
+		if (rx <= 0 || ry <= 0)
+			return Figure{};
+		const double cx = left + rx, cy = top + ry;
+		const auto angle = [&](int32_t x, int32_t y) { return std::atan2((cy - y) / ry, (x - cx) / rx); };
+		const double start = angle(call.i32(5), call.i32(6)), turn = dc.arc_direction == 2 ? -1 : 1;
+		double sweep = (angle(call.i32(7), call.i32(8)) - start) * turn;
+		if (sweep <= 0)
+			sweep += 2 * std::numbers::pi;
+		return arc_figure(cx, cy, rx, ry, start, sweep * turn);
+	};
+	registry.add("Arc", 9, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (const auto figure = elliptical(call, dc); !figure.empty())
+				stroke(dc, figure, false);
+			call.ret(1);
+		});
+	});
+	registry.add("ArcTo", 9, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (auto figure = elliptical(call, dc); !figure.empty()) {
+				figure.insert(figure.begin(), {double(dc.position_x), double(dc.position_y)});
+				stroke(dc, figure, true);
+			}
 			call.ret(1);
 		});
 	});
