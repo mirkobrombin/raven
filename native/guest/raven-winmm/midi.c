@@ -285,3 +285,102 @@ static DWORD WINAPI midi_main(void *parameter)
 			WaitForMultipleObjects(2, events, FALSE, active ? 100 : INFINITE);
 	}
 }
+
+/* ----- Opening and closing ----- */
+
+static MMRESULT midi_open(midi_out **out, UINT id, DWORD_PTR callback, DWORD_PTR instance, DWORD flags, BOOL sequenced)
+{
+	static const WAVEFORMATEX format = {WAVE_FORMAT_PCM, 2, MIDI_RATE, MIDI_RATE * 4, 4, 16, 0};
+	if (!out)
+		return MMSYSERR_INVALPARAM;
+	*out = NULL;
+	if (!synth_id(id))
+		return MMSYSERR_BADDEVICEID;
+	midi_out *made = ALLOC(sizeof *made);
+	if (!made)
+		return MMSYSERR_NOMEM;
+	InitializeCriticalSection(&made->lock);
+	MMRESULT result = notify_init(&made->notify, callback, instance, flags);
+	if (!result) {
+		made->period = CreateEventW(NULL, FALSE, FALSE, NULL);
+		made->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+		made->synth = ALLOC(synth_size());
+		result = made->period && made->wake && made->synth ? MMSYSERR_NOERROR : MMSYSERR_NOMEM;
+	}
+	if (!result && !(made->stream = RavenAudioOpen(&format, 0, 0, 0, made->period, &made->shared)))
+		result = MMSYSERR_ERROR;
+	if (!result) {
+		made->ring = (short *)((BYTE *)made->shared + RAVEN_AUDIO_DATA_OFFSET);
+		made->volume = 0xffffffff;
+		made->sequenced = sequenced;
+		made->division = 24;
+		made->tempo = 500000;
+		synth_start(made->synth, MIDI_RATE);
+		made->thread = CreateThread(NULL, 64 * 1024, midi_main, made, 0, &made->thread_id);
+		result = made->thread ? MMSYSERR_NOERROR : MMSYSERR_NOMEM;
+	}
+	if (result) {
+		midi_free(made);
+		return result;
+	}
+	SetThreadPriority(made->thread, THREAD_PRIORITY_TIME_CRITICAL);
+	EnterCriticalSection(&midi_lock);
+	made->next = outputs;
+	outputs = made;
+	LeaveCriticalSection(&midi_lock);
+	*out = made;
+	notify_send(&made->notify, (HANDLE)made, MOM_OPEN, 0, 0);
+	return MMSYSERR_NOERROR;
+}
+
+static MMRESULT midi_close(void *handle)
+{
+	midi_out *output = midi_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	if (output->first) {
+		LeaveCriticalSection(&output->lock);
+		return MIDIERR_STILLPLAYING;
+	}
+	if (output->started)
+		RavenAudioStop(output->stream);
+	output->started = FALSE;
+	output->closing = TRUE;
+	/* Closed from a callback, the device's own thread frees it once the callback returns. */
+	const BOOL on_worker = GetCurrentThreadId() == output->thread_id;
+	output->closed_by_worker = on_worker;
+	const notify notify = output->notify;
+	SetEvent(output->wake);
+	LeaveCriticalSection(&output->lock);
+	EnterCriticalSection(&midi_lock);
+	for (midi_out **link = &outputs; *link; link = &(*link)->next)
+		if (*link == output) {
+			*link = output->next;
+			break;
+		}
+	LeaveCriticalSection(&midi_lock);
+	if (!on_worker) {
+		WaitForSingleObject(output->thread, INFINITE);
+		CloseHandle(output->thread);
+		midi_free(output);
+	}
+	notify_send(&notify, (HANDLE)handle, MOM_CLOSE, 0, 0);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutOpen(LPHMIDIOUT out, UINT id, DWORD_PTR callback, DWORD_PTR instance, DWORD flags)
+{
+	return midi_open((midi_out **)out, id, callback, instance, flags, FALSE);
+}
+
+EXPORT MMRESULT WINAPI midiOutClose(HMIDIOUT handle) { return midi_close(handle); }
+
+EXPORT MMRESULT WINAPI midiStreamOpen(LPHMIDISTRM out, LPUINT id, DWORD count, DWORD_PTR callback, DWORD_PTR instance, DWORD flags)
+{
+	if (!id || count != 1)
+		return MMSYSERR_INVALPARAM;
+	const MMRESULT result = midi_open((midi_out **)out, *id, callback, instance, flags, TRUE);
+	if (!result)
+		*id = 0;
+	return result;
+}
