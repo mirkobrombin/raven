@@ -88,3 +88,98 @@ static int copy_checked(char *target, size_t room, size_t start, const char *sou
 	target[start + copied] = 0;
 	return cut ? TRUNCATED : 0;
 }
+
+/* Without a count the whole string has to fit. */
+static int copy_whole(char *target, size_t room, size_t start, const char *source)
+{
+	const int error = copy_checked(target, room, start, source, TRUNCATE);
+	if (error != TRUNCATED)
+		return error;
+	*target = 0;
+	return RANGE_ERROR;
+}
+
+static int append(char *target, size_t room, const char *source, size_t count, BOOL whole)
+{
+	const size_t start = target ? strnlen(target, room) : 0;
+	if (target && room && start == room) {
+		*target = 0;
+		return SMALLEST_ERROR;
+	}
+	return whole ? copy_whole(target, room, start, source) : copy_checked(target, room, start, source, count);
+}
+
+NATIVE_C(int) strcpy_s(char *target, size_t room, const char *source) { return copy_whole(target, room, 0, source); }
+NATIVE_C(int) strcat_s(char *target, size_t room, const char *source) { return append(target, room, source, 0, TRUE); }
+
+NATIVE_C(int) strncpy_s(char *target, size_t room, const char *source, size_t count)
+{
+	return !target && !room && !count ? 0 : copy_checked(target, room, 0, source, count);
+}
+
+NATIVE_C(int) strncat_s(char *target, size_t room, const char *source, size_t count)
+{
+	return !target && !room && !count ? 0 : append(target, room, source, count, FALSE);
+}
+
+NATIVE_C(char *) strchr(const char *text, int character)
+{
+	for (;; ++text) {
+		if (*text == (char)character)
+			return (char *)text;
+		if (!*text)
+			return NULL;
+	}
+}
+
+NATIVE_C(char *) strrchr(const char *text, int character)
+{
+	const char *last = NULL;
+	do
+		if (*text == (char)character)
+			last = text;
+	while (*text++);
+	return (char *)last;
+}
+
+static BOOL one_of(char character, const char *set)
+{
+	while (*set && *set != character)
+		++set;
+	return *set != 0;
+}
+
+NATIVE_C(size_t) strspn(const char *text, const char *set)
+{
+	size_t count = 0;
+	while (text[count] && one_of(text[count], set))
+		++count;
+	return count;
+}
+
+NATIVE_C(size_t) strcspn(const char *text, const char *set)
+{
+	size_t count = 0;
+	while (text[count] && !one_of(text[count], set))
+		++count;
+	return count;
+}
+
+NATIVE_C(char *) strpbrk(const char *text, const char *set)
+{
+	text += strcspn(text, set);
+	return *text ? (char *)text : NULL;
+}
+
+NATIVE_C(char *) strstr(const char *text, const char *part)
+{
+	for (;; ++text) {
+		size_t count = 0;
+		while (part[count] && text[count] == part[count])
+			++count;
+		if (!part[count])
+			return (char *)text;
+		if (!*text)
+			return NULL;
+	}
+}
