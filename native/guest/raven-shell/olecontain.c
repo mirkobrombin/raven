@@ -85,3 +85,96 @@ static HRESULT settle(IUnknown *object, IOleClientSite *site, IStorage *storage,
 	}
 	return result;
 }
+
+/* Keeps the pictures that were asked for, which takes a running object to draw them, and tells the caller of its changes. */
+static HRESULT keep_pictures(IUnknown *object, const request *wanted)
+{
+	FORMATETC view = {0, NULL, DVASPECT_CONTENT, -1, (DWORD)-1};
+	const BOOL formats = wanted->render == OLERENDER_FORMAT;
+	const ULONG count = formats ? wanted->count : 1;
+	IOleCache *cache;
+	IDataObject *data;
+	ULONG index;
+	if (wanted->render != OLERENDER_DRAW && !formats)
+		return S_OK;
+	HRESULT result = OleRun(object);
+	if (FAILED(result))
+		return result;
+	if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IOleCache, (void **)&cache))) {
+		for (index = 0; index < count && SUCCEEDED(result); ++index)
+			result = IOleCache_Cache(cache, formats || (wanted->count && wanted->formats) ? &wanted->formats[index] : &view,
+				ADVF_PRIMEFIRST | (wanted->flags && index < wanted->count ? wanted->flags[index] : 0), NULL);
+		IOleCache_Release(cache);
+	}
+	if (SUCCEEDED(result) && wanted->sink && formats && SUCCEEDED(IUnknown_QueryInterface(object, &IID_IDataObject, (void **)&data))) {
+		for (index = 0; index < count; ++index) {
+			DWORD connection = 0;
+			IDataObject_DAdvise(data, &wanted->formats[index], wanted->flags ? wanted->flags[index] : 0, wanted->sink, &connection);
+			if (wanted->connections)
+				wanted->connections[index] = connection;
+		}
+		IDataObject_Release(data);
+	}
+	return SUCCEEDED(result) ? S_OK : result;
+}
+
+/* Hands the object out when all went well, and lets go of it in any case. */
+static HRESULT hand_out(IUnknown *object, const request *wanted, HRESULT result)
+{
+	if (SUCCEEDED(result))
+		result = IUnknown_QueryInterface(object, wanted->iid, wanted->out);
+	IUnknown_Release(object);
+	return result;
+}
+
+static HRESULT create(REFCLSID clsid, const request *wanted)
+{
+	IUnknown *object;
+	if (!valid(wanted) || !clsid)
+		return E_INVALIDARG;
+	HRESULT result = make_object(clsid, FALSE, &object);
+	if (FAILED(result))
+		return result;
+	WriteClassStg(wanted->storage, clsid);
+	result = settle(object, wanted->site, wanted->storage, FALSE);
+	if (SUCCEEDED(result))
+		result = keep_pictures(object, wanted);
+	return hand_out(object, wanted, result);
+}
+
+static HRESULT load(const request *wanted)
+{
+	IUnknown *object;
+	CLSID clsid, other;
+	HRESULT result = ReadClassStg(wanted->storage, &clsid);
+	if (FAILED(result))
+		return result;
+	if (OleGetAutoConvert(&clsid, &other) == S_OK && SUCCEEDED(OleDoAutoConvert(wanted->storage, &other)))
+		clsid = other;
+	result = make_object(&clsid, TRUE, &object);
+	if (FAILED(result))
+		return result;
+	result = settle(object, wanted->site, wanted->storage, TRUE);
+	if (SUCCEEDED(result))
+		result = keep_pictures(object, wanted);
+	return hand_out(object, wanted, result);
+}
+
+/* --- From a file. --- */
+
+static HRESULT data_into(IDataObject *data, const WCHAR *name, IStorage *storage)
+{
+	FORMATETC format = {(CLIPFORMAT)RegisterClipboardFormatW(name), NULL, DVASPECT_CONTENT, -1, TYMED_ISTORAGE};
+	STGMEDIUM medium = {TYMED_ISTORAGE};
+	medium.pstg = storage;
+	HRESULT result = IDataObject_GetDataHere(data, &format, &medium);
+	if (SUCCEEDED(result))
+		return result;
+	ZeroMemory(&medium, sizeof medium);
+	result = IDataObject_GetData(data, &format, &medium);
+	if (FAILED(result))
+		return result;
+	result = medium.tymed == TYMED_ISTORAGE ? IStorage_CopyTo(medium.pstg, 0, NULL, NULL, storage) : DV_E_TYMED;
+	ReleaseStgMedium(&medium);
+	return result;
+}
