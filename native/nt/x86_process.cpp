@@ -1584,6 +1584,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_network_api(shared_api, kernel);
 	register_endpoint_api(shared_api, kernel);
 	register_route_api(shared_api, kernel);
+	register_winsock_lookup_api(shared_api, kernel);
+	register_winsock_catalog_api(shared_api);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);

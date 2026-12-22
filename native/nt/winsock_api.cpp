@@ -455,7 +455,13 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		return made.value;
 	};
 	registry.add("socket", 3, [make_socket](ApiCall &call) { call.ret(make_socket(call, call.i32(0), call.i32(1), call.i32(2))); });
-	const auto make_wsa = [make_socket](ApiCall &call) {
+	const auto make_wsa = [make_socket, socket_of](ApiCall &call) {
+		// A WSAPROTOCOL_INFO that WSADuplicateSocket filled in names a socket made already, for one call to take.
+		if (const uint64_t shared = call[3] ? call.load<uint32_t>(call[3] + 112) : 0; shared && socket_of(shared)) {
+			call.store<uint32_t>(call[3] + 112, 0);
+			call.ret(shared);
+			return;
+		}
 		int family = call.i32(0) ? call.i32(0) : AF_INET, type = call.i32(1) ? call.i32(1) : SOCK_STREAM, protocol = call.i32(2);
 		// FROM_PROTOCOL_INFO (-1) takes the value from the WSAPROTOCOL_INFO given, as WSAEnumProtocols describes the provider.
 		if (call[3]) {
@@ -2924,76 +2930,6 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				call.put_narrow(call[3], text, capacity);
 			call.ret(0);
 		});
-	// WSAEnumProtocols(protocols, buffer, length): the base TCP and UDP providers of IPv4 and IPv6, each as a WSAPROTOCOL_INFO with
-	// the service flags, provider identifiers and names the Microsoft provider publishes; a list of protocol numbers narrows them.
-	const auto enumerate_protocols = [](ApiCall &call, bool wide) {
-		struct Protocol {
-			uint32_t service_flags, catalog;
-			bool version6;
-			int32_t type, protocol;
-			uint32_t message_size;
-			const char *name;
-		};
-		static constexpr Protocol protocols[] = {
-			{0x20066, 1001, false, 1, 6, 0, "MSAFD Tcpip [TCP/IP]"},
-			{0x20609, 1002, false, 2, 17, 0xfff7, "MSAFD Tcpip [UDP/IP]"},
-			{0x20066, 1003, true, 1, 6, 0, "MSAFD Tcpip [TCP/IPv6]"},
-			{0x20609, 1004, true, 2, 17, 0xfff7, "MSAFD Tcpip [UDP/IPv6]"},
-		};
-		static constexpr std::array<uint8_t, 16> provider4{0xa0, 0x1a, 0x0f, 0xe7, 0x8b, 0xab, 0xcf, 0x11, 0x8c, 0xa3, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92};
-		static constexpr std::array<uint8_t, 16> provider6{0xc0, 0xb0, 0xea, 0xf9, 0xd4, 0x26, 0xd0, 0x11, 0xbb, 0xbf, 0x00, 0xaa, 0x00, 0x6c, 0x34, 0xe4};
-		std::vector<int32_t> wanted;
-		if (call[0])
-			for (uint64_t at = call[0];; at += 4) {
-				const auto value = call.load<int32_t>(at);
-				if (!value || wanted.size() == 64)
-					break;
-				wanted.push_back(value);
-			}
-		const size_t entry = wide ? 628 : 372;
-		std::vector<uint8_t> bytes;
-		size_t count = 0;
-		for (const auto &protocol : protocols) {
-			if (call[0] && std::find(wanted.begin(), wanted.end(), protocol.protocol) == wanted.end())
-				continue;
-			std::vector<uint8_t> info(entry);
-			const auto put = [&info](size_t at, uint32_t value) { std::memcpy(info.data() + at, &value, 4); };
-			put(0, protocol.service_flags);
-			put(16, 0x8);
-			std::memcpy(info.data() + 20, (protocol.version6 ? provider6 : provider4).data(), 16);
-			put(36, protocol.catalog);
-			put(40, 1);
-			put(72, 2);
-			put(76, protocol.version6 ? 23 : 2);
-			put(80, protocol.version6 ? 28 : 16);
-			put(84, protocol.version6 ? 28 : 16);
-			put(88, uint32_t(protocol.type));
-			put(92, uint32_t(protocol.protocol));
-			put(108, protocol.message_size);
-			for (size_t at = 0; protocol.name[at]; ++at) {
-				if (wide)
-					info[116 + at * 2] = uint8_t(protocol.name[at]);
-				else
-					info[116 + at] = uint8_t(protocol.name[at]);
-			}
-			bytes.insert(bytes.end(), info.begin(), info.end());
-			++count;
-		}
-		const uint32_t capacity = call[2] ? call.load<uint32_t>(call[2]) : 0;
-		if (!call[2]) {
-			call.fail(wsaefault, UINT64_MAX);
-			return;
-		}
-		if (!call[1] || capacity < bytes.size()) {
-			call.store<uint32_t>(call[2], uint32_t(bytes.size()));
-			call.fail(10055, UINT64_MAX);
-			return;
-		}
-		call.write(call[1], bytes);
-		call.ret(count);
-	};
-	registry.add("WSAEnumProtocolsW", 3, [enumerate_protocols](ApiCall &call) { enumerate_protocols(call, true); });
-	registry.add("WSAEnumProtocolsA", 3, [enumerate_protocols](ApiCall &call) { enumerate_protocols(call, false); });
 	registry.add("WSAStartup", 2, [](ApiCall &call) {
 		if (!call[1]) {
 			call.ret(10014);
