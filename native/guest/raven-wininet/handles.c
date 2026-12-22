@@ -319,3 +319,87 @@ static DWORD WINAPI work(void *argument)
 	release(handle);
 	return 0;
 }
+
+/* Leaves a task to a thread of the pool. The caller answers its program FALSE with the error set here. */
+BOOL run_later(struct handle *handle, struct task *task, void (*run)(struct task *))
+{
+	BOOL start;
+	task->next = NULL;
+	task->handle = handle;
+	task->run = run;
+	EnterCriticalSection(&handle->lock);
+	if (handle->first)
+		handle->last->next = task;
+	else
+		handle->first = task;
+	handle->last = task;
+	start = !handle->working;
+	handle->working = TRUE;
+	LeaveCriticalSection(&handle->lock);
+	if (start) {
+		InterlockedIncrement(&handle->references);
+		if (!QueueUserWorkItem(work, handle, WT_EXECUTELONGFUNCTION))
+			work(handle);
+	}
+	return fail(ERROR_IO_PENDING);
+}
+
+/* ---- sessions and connections ---- */
+
+HINTERNET WINAPI InternetOpenW(LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWSTR bypass, DWORD flags)
+{
+	struct handle *session;
+	HINTERNET name;
+	if (access == INTERNET_OPEN_TYPE_PROXY && (!proxy || !proxy[0]))
+		return (void *)(ULONG_PTR)fail(ERROR_INVALID_PARAMETER);
+	session = make_handle(INTERNET_HANDLE_TYPE_INTERNET, NULL, flags, 0);
+	if (!session)
+		return (void *)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
+	session->agent = copy_text(agent ? agent : L"");
+	session->access = access;
+	session->proxy = copy_text(proxy);
+	session->bypass = copy_text(bypass);
+	session->line = open_line(session->agent);
+	name = session->name;
+	release(session);
+	SetLastError(ERROR_SUCCESS);
+	return name;
+}
+
+HINTERNET WINAPI InternetOpenA(LPCSTR agent, DWORD access, LPCSTR proxy, LPCSTR bypass, DWORD flags)
+{
+	WCHAR *wide_agent = widen(agent), *wide_proxy = widen(proxy), *wide_bypass = widen(bypass);
+	const HINTERNET name = InternetOpenW(wide_agent, access, wide_proxy, wide_bypass, flags);
+	give_back(wide_agent);
+	give_back(wide_proxy);
+	give_back(wide_bypass);
+	return name;
+}
+
+/* Tells how the server of a connection is found and reached, once for each connection. */
+void announce(struct handle *handle, struct handle *connection)
+{
+	ADDRINFOW hints = {0}, *found = NULL;
+	WCHAR address[64];
+	DWORD size = ARRAYSIZE(address);
+	if (!handle->callback || !handle->context || connection->announced)
+		return;
+	connection->announced = TRUE;
+	notify_text(handle, INTERNET_STATUS_RESOLVING_NAME, connection->host);
+	hints.ai_socktype = SOCK_STREAM;
+	if (GetAddrInfoW(connection->host, NULL, &hints, &found) || !found)
+		return;
+	if (!WSAAddressToStringW(found->ai_addr, (DWORD)found->ai_addrlen, NULL, address, &size)) {
+		notify_text(handle, INTERNET_STATUS_NAME_RESOLVED, address);
+		notify_text(handle, INTERNET_STATUS_CONNECTING_TO_SERVER, address);
+		notify_text(handle, INTERNET_STATUS_CONNECTED_TO_SERVER, address);
+	}
+	FreeAddrInfoW(found);
+}
+
+/* Reaching an FTP server, whose session starts with the connection. */
+static void connect_later(struct task *task)
+{
+	const DWORD error = ftp_connect(task->handle);
+	complete(task->handle, error ? 0 : (DWORD_PTR)task->handle->name, error);
+}
