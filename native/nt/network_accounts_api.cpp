@@ -267,3 +267,87 @@ private:
 			return 0U;
 		});
 	}
+
+	void add_computer()
+	{
+		give("NetServerGetInfo", 3, 2, false, [*this](ApiCall &call, RecordBlock &block) {
+			constexpr uint32_t nt = 500, workstation = 0x1003, no_disconnect = never;
+			const uint32_t level = call.u32(1);
+			if (level < 100 || level > 102)
+				return error_invalid_level;
+			const auto version = activation_contexts().system_version();
+			block.number(nt).text(computer_name());
+			if (level > 100)
+				block.numbers({version.major, version.minor, workstation}).text(u"");
+			if (level > 101)
+				block.numbers({10, no_disconnect, 1, 240, 3000, 0}).text(u"C:\\");
+			return 0U;
+		});
+		give("NetWkstaUserEnum", 7, 2, true, [*this](ApiCall &call, RecordBlock &block) {
+			if (call.u32(1) > 1)
+				return error_invalid_level;
+			block.text(context.paths.user_name());
+			if (call.u32(1))
+				block.text(computer_name()).text(u"").text(computer_name());
+			block.end();
+			return 0U;
+		});
+		give("NetWkstaUserGetInfo", 3, 2, false, [*this](ApiCall &call, RecordBlock &block) {
+			constexpr uint32_t other_domains = 1101;
+			const uint32_t level = call.u32(1);
+			if (level > 1 && level != other_domains)
+				return error_invalid_level;
+			block.text(level == other_domains ? u"" : context.paths.user_name());
+			if (level == 1)
+				block.text(computer_name()).text(u"").text(computer_name());
+			return 0U;
+		});
+		// NetValidateName(server, name, account, password, type): no domain has a name here, any other is free.
+		registry.add("NetValidateName", 5, [](ApiCall &call) {
+			constexpr uint32_t domain = 3;
+			call.ret(!call[1] ? error_invalid_parameter : call.u32(4) == domain ? error_no_such_domain : 0);
+		});
+		registry.add("NetApiBufferAllocate", 2, [*this](ApiCall &call) {
+			const auto block = call[1] ? context.allocator.allocate(std::max(1U, call.u32(0)), true) : 0;
+			if (call[1])
+				call.store_pointer(call[1], block);
+			call.ret(block ? 0 : call[1] ? error_out_of_memory : error_invalid_parameter);
+		});
+	}
+
+	void add_domains()
+	{
+		registry.add("NetGetDCName", 3, [](ApiCall &call) { call.ret(domain_not_found); });
+		registry.add("NetGetAnyDCName", 3, [](ApiCall &call) { call.ret(error_no_such_domain); });
+		for (const char *name : {"DsGetDcNameW", "DsGetDcNameA"})
+			registry.add(name, 6, [](ApiCall &call) { call.ret(error_no_such_domain); });
+		// DSROLE_PRIMARY_DOMAIN_INFO_BASIC, the state of an upgrade or of a change of role: a workstation of its own, and neither.
+		registry.add("DsRoleGetPrimaryDomainInformation", 3, [*this](ApiCall &call) {
+			constexpr uint32_t basic = 1, upgrade = 2, operation = 3;
+			const uint32_t level = call.u32(1);
+			if (!call[2] || level < basic || level > operation) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			RecordBlock block(call.pointer_width());
+			block.number(0);
+			if (level == upgrade)
+				block.number(0);
+			else if (level == basic)
+				block.number(0).text(u"WORKGROUP").nothing().nothing().numbers({0, 0, 0, 0});
+			const auto address = block.place(call, context.allocator);
+			call.store_pointer(call[2], address);
+			call.ret(address ? 0 : error_out_of_memory);
+		});
+		registry.add("DsRoleFreeMemory", 1, [*this](ApiCall &call) {
+			if (call[0])
+				context.allocator.release(call[0]);
+		});
+		registry.add("NetGetAadJoinInformation", 2, [](ApiCall &call) {
+			constexpr uint32_t invalid_argument = 0x80070057;
+			if (call[1])
+				call.store_pointer(call[1], 0);
+			call.ret(call[1] ? 0 : invalid_argument);
+		});
+		registry.add("NetFreeAadJoinInformation", 1, [](ApiCall &) {});
+	}
