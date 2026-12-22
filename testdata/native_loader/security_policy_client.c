@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * Whole security descriptors, the rights a list gives, the local policy and its secrets, the cryptographic providers and the services. The
+ * exit code names the first check that failed. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <aclapi.h>
+#include <ntsecapi.h>
+#include <sddl.h>
+#include <wincrypt.h>
+
+static union {
+	SECURITY_DESCRIPTOR head;
+	ENUM_SERVICE_STATUSW services[1];
+	BYTE bytes[16384];
+} buffer, absolute;
+static BYTE owner[128], group[128], list[1024], system_list[128];
+
+static int descriptors(void)
+{
+	DWORD needed = 0, sizes[5] = {sizeof absolute, sizeof list, sizeof system_list, sizeof owner, sizeof group};
+	BOOL present, defaulted;
+	PACL dacl = NULL;
+	PSID who = NULL;
+	if (GetFileSecurityW(L"C:\\Windows", OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL, 0, &needed) || GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed > sizeof buffer)
+		return 10;
+	if (!GetFileSecurityW(L"C:\\Windows", OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &buffer, sizeof buffer, &needed) || GetSecurityDescriptorLength(&buffer) != needed)
+		return 11;
+	if (!GetSecurityDescriptorOwner(&buffer, &who, &defaulted) || !who || !GetSecurityDescriptorGroup(&buffer, &who, &defaulted) || who || !GetSecurityDescriptorDacl(&buffer, &present, &dacl, &defaulted) || !present || !dacl->AceCount)
+		return 12;
+	if (GetFileSecurityW(L"C:\\No such file", OWNER_SECURITY_INFORMATION, &buffer, sizeof buffer, &needed) || GetLastError() != ERROR_FILE_NOT_FOUND)
+		return 13;
+	if (!GetFileSecurityW(L"C:\\Windows", 7, &buffer, sizeof buffer, &needed) || !MakeAbsoluteSD(&buffer, &absolute, &sizes[0], (PACL)list, &sizes[1], (PACL)system_list, &sizes[2], owner, &sizes[3], group, &sizes[4]))
+		return 14;
+	if (!IsValidSecurityDescriptor(&absolute) || absolute.head.Owner != owner || absolute.head.Dacl != (PACL)list || sizes[2])
+		return 15;
+	if (!GetKernelObjectSecurity(GetCurrentProcess(), OWNER_SECURITY_INFORMATION, &buffer, sizeof buffer, &needed) || !SetKernelObjectSecurity(GetCurrentProcess(), OWNER_SECURITY_INFORMATION, &buffer))
+		return 16;
+	return 0;
+}
+
+static int rights(void)
+{
+	SID_IDENTIFIER_AUTHORITY world = SECURITY_WORLD_SID_AUTHORITY;
+	PSID everyone, account;
+	TRUSTEEW trustee = {0};
+	ACCESS_MASK mask = 0;
+	DWORD size = sizeof group;
+	if (!AllocateAndInitializeSid(&world, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &everyone) || !InitializeAcl((PACL)list, sizeof list, ACL_REVISION))
+		return 20;
+	if (!AddAccessDeniedAce((PACL)list, ACL_REVISION, FILE_WRITE_DATA, everyone) || !AddAccessAllowedAce((PACL)list, ACL_REVISION, FILE_READ_DATA | FILE_WRITE_DATA, everyone))
+		return 21;
+	trustee.TrusteeForm = TRUSTEE_IS_SID;
+	trustee.ptstrName = everyone;
+	if (GetEffectiveRightsFromAclW((PACL)list, &trustee, &mask) || mask != FILE_READ_DATA)
+		return 22;
+	if (!ConvertStringSidToSidW(L"S-1-5-21-1-2-3-500", &account) || !GetWindowsAccountDomainSid(account, group, &size) || *GetSidSubAuthorityCount(group) != 4)
+		return 23;
+	return GetWindowsAccountDomainSid(everyone, group, &size) ? 24 : 0;
+}
+
+static int policy(void)
+{
+	LSA_OBJECT_ATTRIBUTES attributes = {sizeof attributes};
+	LSA_HANDLE handle;
+	POLICY_ACCOUNT_DOMAIN_INFO *domain;
+	LSA_UNICODE_STRING name = {8, 10, L"Test"}, secret = {12, 14, L"secret"}, *kept;
+	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+	if (LsaOpenPolicy(NULL, &attributes, POLICY_VIEW_LOCAL_INFORMATION, &handle) || LsaQueryInformationPolicy(handle, PolicyAccountDomainInformation, (void **)&domain))
+		return 30;
+	if (!GetComputerNameW(computer, &size) || domain->DomainName.Length != size * 2 || !IsValidSid(domain->DomainSid) || LsaFreeMemory(domain))
+		return 31;
+	if (LsaStorePrivateData(handle, &name, &secret) || LsaRetrievePrivateData(handle, &name, &kept) || kept->Length != 12 || lstrcmpW(kept->Buffer, L"secret") || LsaFreeMemory(kept))
+		return 32;
+	if (LsaStorePrivateData(handle, &name, NULL) || !LsaRetrievePrivateData(handle, &name, &kept))
+		return 33;
+	return LsaClose(handle) ? 34 : 0;
+}
+
+static int providers(void)
+{
+	WCHAR name[128];
+	DWORD type = 0, size = 0, count = 0;
+	if (!CryptEnumProvidersW(0, NULL, 0, &type, NULL, &size) || type != PROV_RSA_FULL || size > sizeof name || !CryptEnumProvidersW(0, NULL, 0, &type, name, &size) || (DWORD)(lstrlenW(name) + 1) * 2 != size)
+		return 40;
+	for (size = sizeof name; CryptEnumProviderTypesW(count, NULL, 0, &type, name, &size); size = sizeof name)
+		++count;
+	return count == 2 && type == PROV_RSA_AES && GetLastError() == ERROR_NO_MORE_ITEMS ? 0 : 41;
+}
