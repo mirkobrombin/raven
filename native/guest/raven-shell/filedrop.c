@@ -349,3 +349,82 @@ static HRESULT WINAPI files_set(IDataObject *face, FORMATETC *format, STGMEDIUM 
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI files_formats(IDataObject *face, DWORD direction, IEnumFORMATETC **out)
+{
+	files_object *self = (files_object *)face;
+	FORMATETC formats[64];
+	ULONG count = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (direction != DATADIR_GET)
+		return E_NOTIMPL;
+	for (int index = 0; index < own_formats; ++index) {
+		const FORMATETC own = {format_number(index), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+		formats[count++] = own;
+	}
+	for (const stored_format *entry = self->stored; entry && count < ARRAYSIZE(formats); entry = entry->next)
+		if (own_format(&entry->format) < 0)
+			formats[count++] = entry->format;
+	return raven_enum_formats(formats, count, out);
+}
+
+static HRESULT WINAPI files_advise(IDataObject *face, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection) { return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT WINAPI files_unadvise(IDataObject *face, DWORD connection) { return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT WINAPI files_advises(IDataObject *face, IEnumSTATDATA **out) { return OLE_E_ADVISENOTSUPPORTED; }
+
+static const IDataObjectVtbl files_table = {files_query, files_reference, files_release, files_get, files_get_here, files_has, files_canonical, files_set, files_formats, files_advise, files_unadvise, files_advises};
+
+HRESULT raven_files_object(PathList *paths, IDataObject *inner, REFIID iid, void **out)
+{
+	files_object *self = paths->count ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self) : NULL;
+	HRESULT result;
+	*out = NULL;
+	if (!self) {
+		result = paths->count ? E_OUTOFMEMORY : E_INVALIDARG;
+		HeapFree(GetProcessHeap(), 0, paths->text);
+		return result;
+	}
+	self->face.lpVtbl = (IDataObjectVtbl *)&files_table;
+	self->references = 1;
+	self->paths = *paths;
+	if ((self->inner = inner))
+		IDataObject_AddRef(inner);
+	result = IDataObject_QueryInterface(&self->face, iid, out);
+	IDataObject_Release(&self->face);
+	return result;
+}
+
+/* The paths of items of a folder; without items, the folder itself. */
+static HRESULT collect(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, PathList *paths)
+{
+	WCHAR path[MAX_PATH];
+	BOOL done = count || raven_add_path(paths, base);
+	for (UINT index = 0; index < count && done; ++index)
+		done = raven_list_path(base, (PCUIDLIST_RELATIVE)items[index], path, MAX_PATH) && raven_add_path(paths, path);
+	if (!done)
+		HeapFree(GetProcessHeap(), 0, paths->text);
+	return done ? S_OK : E_INVALIDARG;
+}
+
+HRESULT raven_bind_items(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out)
+{
+	PathList paths = {NULL};
+	const HRESULT result = collect(base, count, items, &paths);
+	return FAILED(result) ? result : raven_files_object(&paths, NULL, iid, out);
+}
+
+HRESULT WINAPI SHCreateDataObject(PCIDLIST_ABSOLUTE folder, UINT count, PCUITEMID_CHILD_ARRAY items, IDataObject *inner, REFIID iid, void **out)
+{
+	WCHAR base[MAX_PATH];
+	PathList paths = {NULL};
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!raven_list_path(L"", (PCUIDLIST_RELATIVE)folder, base, MAX_PATH) || (count && !items) || (!count && !base[0]))
+		return E_INVALIDARG;
+	result = collect(base, count, items, &paths);
+	return FAILED(result) ? result : raven_files_object(&paths, inner, iid, out);
+}
