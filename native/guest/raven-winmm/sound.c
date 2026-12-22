@@ -170,7 +170,7 @@ static const BYTE *find_sound(const WCHAR *name, HMODULE module, DWORD flags, BY
 }
 
 /* The format and the samples of a RIFF WAVE image. */
-static BOOL parse_wave(const BYTE *data, DWORD size, WAVEFORMATEXTENSIBLE *format, const BYTE **samples, DWORD *length)
+BOOL parse_wave(const BYTE *data, DWORD size, WAVEFORMATEXTENSIBLE *format, const BYTE **samples, DWORD *length)
 {
 	if (size < 12 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4))
 		return FALSE;

@@ -52,4 +52,7 @@ MMRESULT midi_error_text_ascii(MMRESULT error, char *text, UINT size);
 float master_volume(void);
 void wave_volumes_changed(void);
 
+/* The format and the samples of a RIFF WAVE image, FALSE when it is none or holds no sample. */
+BOOL parse_wave(const BYTE *data, DWORD size, WAVEFORMATEXTENSIBLE *format, const BYTE **samples, DWORD *length);
+
 void ascii_from_wide(char *target, size_t size, const WCHAR *source);
