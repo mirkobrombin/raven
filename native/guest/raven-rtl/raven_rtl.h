@@ -43,6 +43,8 @@ PVOID NTAPI RtlReAllocateHeap(PVOID handle, ULONG flags, PVOID block, SIZE_T siz
 BOOLEAN NTAPI RtlFreeHeap(PVOID handle, ULONG flags, PVOID block);
 SIZE_T NTAPI RtlSizeHeap(PVOID handle, ULONG flags, PVOID block);
 PVOID NTAPI RtlDestroyHeap(PVOID handle);
+BOOLEAN NTAPI RtlLockHeap(PVOID handle);
+BOOLEAN NTAPI RtlUnlockHeap(PVOID handle);
 PVOID NTAPI RtlCreateHeap(ULONG flags, PVOID base, SIZE_T reserve, SIZE_T commit, PVOID lock, PRTL_HEAP_PARAMETERS parameters);
 
 /* A map from block addresses to addresses (address_map.c). */

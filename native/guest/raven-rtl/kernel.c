@@ -65,6 +65,22 @@ SIZE_T WINAPI RavenHeapSize(HANDLE heap, ULONG flags, LPCVOID block)
 	return size;
 }
 
+BOOL WINAPI RavenHeapLock(HANDLE heap)
+{
+	if (RtlLockHeap(heap))
+		return TRUE;
+	LAST_ERROR = ERROR_INVALID_PARAMETER;
+	return FALSE;
+}
+
+BOOL WINAPI RavenHeapUnlock(HANDLE heap)
+{
+	if (RtlUnlockHeap(heap))
+		return TRUE;
+	LAST_ERROR = ERROR_NOT_LOCKED;
+	return FALSE;
+}
+
 HANDLE WINAPI RavenGetProcessHeap(VOID)
 {
 	return PEB_PROCESS_HEAP;

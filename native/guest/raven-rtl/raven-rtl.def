@@ -7,10 +7,16 @@ EXPORTS
  RtlSizeHeap
  RtlFreeHeap
  RtlDestroyHeap
+ RtlLockHeap
+ RtlUnlockHeap
  HeapAlloc=RavenHeapAlloc
  HeapReAlloc=RavenHeapReAlloc
  HeapFree=RavenHeapFree
  HeapSize=RavenHeapSize
+ HeapLock=RavenHeapLock
+ HeapUnlock=RavenHeapUnlock
+ HeapWalk=RavenHeapWalk
+ GetProcessHeaps=RavenGetProcessHeaps
  GetProcessHeap=RavenGetProcessHeap
  LocalAlloc=RavenLocalAlloc
  GlobalAlloc=RavenLocalAlloc
