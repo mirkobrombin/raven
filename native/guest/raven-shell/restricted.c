@@ -30,6 +30,8 @@ struct restricted_error {
 	IUnknown *exception;
 };
 
+typedef HRESULT (WINAPI *details_method)(face *, BSTR *, HRESULT *, BSTR *, BSTR *);
+
 static restricted_error *from_restricted(face *iface) { return CONTAINING_RECORD(iface, restricted_error, restricted); }
 static restricted_error *from_language(face *iface) { return CONTAINING_RECORD(iface, restricted_error, language); }
 
@@ -234,5 +236,78 @@ HRESULT WINAPI RoGetErrorReportingFlags(UINT32 *flags)
 HRESULT WINAPI RoSetErrorReportingFlags(UINT32 flags)
 {
 	InterlockedExchange(&reporting_flags, (LONG)flags);
+	return S_OK;
+}
+
+/* A failure passed on as another one: the thread's error is of the new result from then on, with the message given for it. */
+BOOL WINAPI RoTransformErrorW(HRESULT before, HRESULT after, UINT length, const WCHAR *message)
+{
+	return before == after || (SUCCEEDED(before) && SUCCEEDED(after)) ? FALSE : RoOriginateErrorW(after, length, message);
+}
+
+BOOL WINAPI RoTransformError(HRESULT before, HRESULT after, HSTRING message)
+{
+	return before == after || (SUCCEEDED(before) && SUCCEEDED(after)) ? FALSE : RoOriginateError(after, message);
+}
+
+/* The result an error of the thread was kept for. */
+static BOOL kept_for(IUnknown *error, HRESULT code)
+{
+	BSTR description = NULL, message = NULL, capability = NULL;
+	HRESULT kept = S_OK;
+	face *restricted;
+	if (!error || FAILED(IUnknown_QueryInterface(error, &iid_restricted, (void **)&restricted)))
+		return FALSE;
+	const details_method details = (details_method)restricted->vtbl[3];
+	const HRESULT result = details(restricted, &description, &kept, &message, &capability);
+	SysFreeString(description);
+	SysFreeString(message);
+	SysFreeString(capability);
+	IUnknown_Release((IUnknown *)restricted);
+	return SUCCEEDED(result) && kept == code;
+}
+
+/* Takes the thread's error when it is of this result, else makes one of it; the thread is left without one. */
+HRESULT WINAPI RoGetMatchingRestrictedErrorInfo(HRESULT code, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!InitOnceExecuteOnce(&slot_once, make_slot, NULL, NULL) || (!kept_for(TlsGetValue(slot), code) && !RoOriginateErrorW(code, 0, NULL)))
+		return S_FALSE;
+	return GetRestrictedErrorInfo(out);
+}
+
+/* The context of an error is in the error the thread keeps, which is made here when there is none of this result. */
+HRESULT WINAPI RoCaptureErrorContext(HRESULT code)
+{
+	if (SUCCEEDED(code) || !InitOnceExecuteOnce(&slot_once, make_slot, NULL, NULL))
+		return S_OK;
+	if (!kept_for(TlsGetValue(slot), code))
+		RoOriginateErrorW(code, 0, NULL);
+	return S_OK;
+}
+
+/* Errors are followed from call to call only for a debugger. */
+BOOL WINAPI IsErrorPropagationEnabled(void)
+{
+	return FALSE;
+}
+
+/* An event handler that failed and an error nobody handled are told to the application's own listener, which does not exist outside a
+ * packaged application; the trace names them. */
+HRESULT WINAPI RoReportFailedDelegate(IUnknown *delegate, IUnknown *info)
+{
+	if (!delegate || !info)
+		return E_INVALIDARG;
+	shell_trace("winrt: an event handler failed");
+	return S_OK;
+}
+
+HRESULT WINAPI RoReportUnhandledError(IUnknown *info)
+{
+	if (!info)
+		return E_INVALIDARG;
+	shell_trace("winrt: an error was not handled");
 	return S_OK;
 }
