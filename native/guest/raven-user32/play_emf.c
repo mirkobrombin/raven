@@ -614,3 +614,97 @@ static BOOL play_figures(HDC dc, const ENHMETARECORD *record)
 	/* Records this does not know, colour management's among them, change nothing that is drawn. */
 	return TRUE;
 }
+
+BOOL WINAPI PlayEnhMetaFileRecord(HDC dc, LPHANDLETABLE table, const ENHMETARECORD *record, UINT handles)
+{
+	if (!record || !table) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	player *play = CONTAINING_RECORD(table, player, table);
+	if (play_mapping(play, dc, record) || play_state(play, dc, record) || play_objects(dc, table, record, handles))
+		return TRUE;
+	const BYTE *base = (const BYTE *)record;
+	switch (record->iType) {
+	case EMR_FILLRGN:
+	case EMR_FRAMERGN:
+	case EMR_INVERTRGN:
+	case EMR_PAINTRGN:
+		return play_region(dc, table, record, handles);
+	case EMR_BITBLT:
+	case EMR_STRETCHBLT:
+	case EMR_MASKBLT:
+	case EMR_ALPHABLEND:
+	case EMR_TRANSPARENTBLT:
+		return draw_image(dc, record);
+	case EMR_PLGBLT:
+		return draw_parallelogram(dc, (const EMRPLGBLT *)record);
+	case EMR_STRETCHDIBITS: {
+		const EMRSTRETCHDIBITS *image = (const EMRSTRETCHDIBITS *)record;
+		return StretchDIBits(dc, image->xDest, image->yDest, image->cxDest, image->cyDest, image->xSrc, image->ySrc, image->cxSrc, image->cySrc,
+			image->offBitsSrc ? base + image->offBitsSrc : NULL, image->offBmiSrc ? (const BITMAPINFO *)(base + image->offBmiSrc) : NULL, image->iUsageSrc,
+			image->dwRop) != GDI_ERROR;
+	}
+	case EMR_SETDIBITSTODEVICE: {
+		const EMRSETDIBITSTODEVICE *image = (const EMRSETDIBITSTODEVICE *)record;
+		return SetDIBitsToDevice(dc, image->xDest, image->yDest, image->cxSrc, image->cySrc, image->xSrc, image->ySrc, image->iStartScan, image->cScans,
+			base + image->offBitsSrc, (const BITMAPINFO *)(base + image->offBmiSrc), image->iUsageSrc) != 0;
+	}
+	case EMR_EXTTEXTOUTA:
+	case EMR_EXTTEXTOUTW:
+		return draw_text(dc, record, &((const EMREXTTEXTOUTW *)record)->emrtext);
+	case EMR_POLYTEXTOUTA:
+	case EMR_POLYTEXTOUTW: {
+		const EMRPOLYTEXTOUTW *many = (const EMRPOLYTEXTOUTW *)record;
+		ENHMETARECORD *each = (ENHMETARECORD *)record;
+		const DWORD type = record->iType;
+		BOOL done = TRUE;
+		each->iType = type == EMR_POLYTEXTOUTA ? EMR_EXTTEXTOUTA : EMR_EXTTEXTOUTW;
+		for (LONG i = 0; i < many->cStrings; ++i)
+			done = draw_text(dc, each, &many->aemrtext[i]) && done;
+		each->iType = type;
+		return done;
+	}
+	case EMR_SMALLTEXTOUT:
+		return draw_small_text(dc, record);
+	}
+	return play_figures(dc, record);
+}
+
+/* The place of the picture: its frame, in pixels of the device it was made for, over the rectangle, both with the edges they have. */
+static void place_picture(player *play, HDC dc, const ENHMETAHEADER *header, const RECT *rect)
+{
+	XFORM world = identity;
+	play->picture = identity;
+	if (rect) {
+		double left = (double)header->rclFrame.left * header->szlDevice.cx / (header->szlMillimeters.cx * 100.0);
+		double top = (double)header->rclFrame.top * header->szlDevice.cy / (header->szlMillimeters.cy * 100.0);
+		double width = (double)(header->rclFrame.right - header->rclFrame.left) * header->szlDevice.cx / (header->szlMillimeters.cx * 100.0);
+		double height = (double)(header->rclFrame.bottom - header->rclFrame.top) * header->szlDevice.cy / (header->szlMillimeters.cy * 100.0);
+		double x = width ? (rect->right - rect->left) / width : 1, y = height ? (rect->bottom - rect->top) / height : 1;
+		play->picture.eM11 = (FLOAT)x;
+		play->picture.eM22 = (FLOAT)y;
+		play->picture.eDx = (FLOAT)(rect->left - left * x);
+		play->picture.eDy = (FLOAT)(rect->top - top * y);
+	}
+	if (GetGraphicsMode(dc) == GM_ADVANCED && GetWorldTransform(dc, &world))
+		play->picture = multiply(&play->picture, &world);
+}
+
+static void start_state(HDC dc)
+{
+	SetGraphicsMode(dc, GM_ADVANCED);
+	SelectObject(dc, GetStockObject(BLACK_PEN));
+	SelectObject(dc, GetStockObject(WHITE_BRUSH));
+	SelectObject(dc, GetStockObject(DEVICE_DEFAULT_FONT));
+	SetBkMode(dc, OPAQUE);
+	SetBkColor(dc, RGB(255, 255, 255));
+	SetTextColor(dc, RGB(0, 0, 0));
+	SetTextAlign(dc, TA_LEFT | TA_TOP);
+	SetROP2(dc, R2_COPYPEN);
+	SetPolyFillMode(dc, ALTERNATE);
+	SetStretchBltMode(dc, BLACKONWHITE);
+	SetArcDirection(dc, AD_COUNTERCLOCKWISE);
+	SetBrushOrgEx(dc, 0, 0, NULL);
+	MoveToEx(dc, 0, 0, NULL);
+}
