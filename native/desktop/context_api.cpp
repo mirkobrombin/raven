@@ -83,3 +83,101 @@ std::vector<Figure> widened(const std::vector<Figure> &figures, const DesktopPen
 #endif
 
 }
+
+void NativeDesktop::register_context_api(ApiRegistry &registry)
+{
+	const auto on_context = [this](ApiCall &call, const std::function<void(DesktopDC &)> &body, uint64_t failure = 0) {
+		try {
+			auto *dc = objects.dc(call[0]);
+			if (!dc)
+				throw uint32_t(6);
+			body(*dc);
+		} catch (const uint32_t &error) {
+			call.fail(error, failure);
+		} catch (const std::bad_alloc &) {
+			call.fail(8, failure);
+		}
+	};
+	const auto on_palette = [this](ApiCall &call, const std::function<void(DesktopPalette &)> &body) {
+		if (auto *palette = objects.palette(call[0]))
+			body(*palette);
+		else
+			call.fail(6);
+	};
+
+	// ---- text spacing ----
+	registry.add("SetTextCharacterExtra", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) { call.ret(uint32_t(std::exchange(dc.spacing.character, call.i32(1)))); }, 0x80000000);
+	});
+	registry.add("GetTextCharacterExtra", 1, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) { call.ret(uint32_t(dc.spacing.character)); }, 0x80000000);
+	});
+	// SetTextJustification(dc, width, spaces): no spaces, or no width, ends it.
+	registry.add("SetTextJustification", 3, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			dc.spacing.breaks_width = call.i32(2) ? call.i32(1) : 0;
+			dc.spacing.breaks = call.i32(1) ? call.i32(2) : 0;
+			call.ret(1);
+		});
+	});
+	// The aspect ratio of raster fonts, which are all taken: the flags are kept by nothing that draws.
+	registry.add("SetMapperFlags", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &) {
+			if (call.u32(1) & ~1U)
+				throw uint32_t(87);
+			call.ret(0);
+		}, clr_invalid);
+	});
+	registry.add("GetAspectRatioFilterEx", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &) {
+			call.store<uint64_t>(call[1], 0);
+			call.ret(1);
+		});
+	});
+
+	// ---- pens and paths ----
+	registry.add("GetMiterLimit", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			call.store<float>(call[1], dc.miter_limit);
+			call.ret(1);
+		});
+	});
+	registry.add("SetMiterLimit", 3, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const auto limit = std::bit_cast<float>(call.u32(1));
+			if (!(limit >= 1))
+				throw uint32_t(87);
+			if (call[2])
+				call.store<float>(call[2], dc.miter_limit);
+			dc.miter_limit = limit;
+			call.ret(1);
+		});
+	});
+	registry.add("WidenPath", 1, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const auto &pen = selected_pen(objects, dc);
+			if (!dc.path || dc.path->open || (!pen.geometric && pen.width <= 1))
+				throw uint32_t(1003);
+#ifdef RAVEN_SKIA
+			dc.path->figures = widened(dc.path->figures, pen, dc.miter_limit);
+			call.ret(1);
+#else
+			throw uint32_t(120);
+#endif
+		});
+	});
+
+	// ---- what the context has ----
+	registry.add("GetDCBrushColor", 1, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &) { call.ret(objects.brush(desktop_stock_brush + 6)->color); }, clr_invalid);
+	});
+	registry.add("GetDCPenColor", 1, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &) { call.ret(objects.pen(desktop_stock_pen + 3)->color); }, clr_invalid);
+	});
+	// Where the context starts on the screen: a window's client area, or nothing for a surface in memory.
+	registry.add("GetDCOrgEx", 2, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			int32_t x = 0, y = 0;
+			if (const auto *root = dc.window ? std::as_const(objects).window(objects.window_root(dc.window)) : nullptr) {
+				x = root->outer.left + dc.origin_x - dc.user_dx;
+				y = root->outer.top + dc.origin_y - dc.user_dy;
