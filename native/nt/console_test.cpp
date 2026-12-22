@@ -127,6 +127,21 @@ static void tracking()
 	at(0, 0, "a scrolling region homes the cursor");
 	tracker.feed("ab\n", false);
 	at(2, 1, "a line feed without the carriage return");
+	const auto row = [&tracker](int number) {
+		std::u32string text;
+		for (int column = 0; column < tracker.columns(); ++column)
+			text += tracker.cells().at(column, number).character;
+		return text.substr(0, text.find_last_not_of(U' ') + 1);
+	};
+	tracker.feed("\x1b[r\x1b[0;91;44m\x1b[2J\x1b[Habc\x1b[2;1Hdef\x1b[5;1Hlast");
+	check(row(0) == U"abc" && row(1) == U"def" && row(4) == U"last", "the cells do not show what was written");
+	check(tracker.cells().at(0, 0).attribute == 0x1c && tracker.cells().at(9, 2).attribute == 0x1c, "the cells lost their colours");
+	tracker.feed("\n");
+	check(row(0) == U"def" && row(3) == U"last" && row(4).empty(), "a line feed on the last row did not scroll the cells");
+	tracker.feed("\x1b[1;2H\x1b[P\x1b[2;3r\x1b[2;1Hxy\x1b[3;1Hz\n");
+	check(row(0) == U"df" && row(1) == U"z" && row(3) == U"last", "a deleted character or a scrolling region moved the wrong cells");
+	tracker.feed("\x1b[?1049hother\x1b[?1049l");
+	check(row(0) == U"df", "the alternate screen did not give the ordinary one back");
 	check(raven::character_cells(U'a') == 1 && raven::character_cells(0x4e2d) == 2 && raven::character_cells(0x301) == 0,
 		"character widths differ");
 }
