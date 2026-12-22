@@ -255,3 +255,101 @@ HRESULT WINAPI OleRegEnumVerbs(REFCLSID clsid, IEnumOLEVERB **out)
 	*out = &list->iface;
 	return S_OK;
 }
+
+/* The formats a class gives or takes: subkeys of DataFormats\GetSet whose text is "format, aspects, media, directions", with a format
+ * known by its number or by its name. */
+HRESULT WINAPI OleRegEnumFormatEtc(REFCLSID clsid, DWORD direction, IEnumFORMATETC **out)
+{
+	FORMATETC formats[32];
+	WCHAR key[MAX_PATH], name[16], text[128];
+	HKEY handle;
+	ULONG count = 0;
+	DWORD index;
+	if (!clsid || !out || (direction != DATADIR_GET && direction != DATADIR_SET))
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!class_exists(clsid))
+		return REGDB_E_CLASSNOTREG;
+	raven_class_key(clsid, L"\\DataFormats\\GetSet", key);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &handle))
+		return REGDB_E_KEYMISSING;
+	for (index = 0; count < 32; ++index) {
+		WCHAR *rest = text, *format;
+		const WCHAR *at;
+		DWORD room = 16;
+		LONG size = sizeof text;
+		if (RegEnumKeyExW(handle, index, name, &room, NULL, NULL, NULL, NULL))
+			break;
+		if (RegQueryValueW(handle, name, text, &size))
+			continue;
+		at = format = next_part(&rest);
+		const LONG number = number_at(&at);
+		formats[count].cfFormat = (CLIPFORMAT)(*format && !*at ? number : (LONG)RegisterClipboardFormatW(format));
+		formats[count].ptd = NULL;
+		formats[count].lindex = -1;
+		at = next_part(&rest);
+		formats[count].dwAspect = (DWORD)number_at(&at);
+		at = next_part(&rest);
+		formats[count].tymed = (DWORD)number_at(&at);
+		at = next_part(&rest);
+		if ((DWORD)number_at(&at) & direction)
+			++count;
+	}
+	RegCloseKey(handle);
+	return raven_enum_formats(formats, count, out);
+}
+
+/* --- Classes that take the place of others. --- */
+
+static HRESULT write_class(REFCLSID clsid, const WCHAR *subkey, REFCLSID value)
+{
+	WCHAR key[MAX_PATH], text[40];
+	raven_class_key(clsid, subkey, key);
+	if (!value) {
+		const LONG status = RegDeleteKeyW(HKEY_CLASSES_ROOT, key);
+		return status && status != ERROR_FILE_NOT_FOUND ? REGDB_E_WRITEREGDB : S_OK;
+	}
+	StringFromGUID2(value, text, 40);
+	return RegSetValueW(HKEY_CLASSES_ROOT, key, REG_SZ, text, lstrlenW(text)) ? REGDB_E_WRITEREGDB : S_OK;
+}
+
+static BOOL read_class(REFCLSID clsid, const WCHAR *subkey, CLSID *value)
+{
+	WCHAR key[MAX_PATH], text[40];
+	raven_class_key(clsid, subkey, key);
+	return raven_class_value(key, NULL, text, 40) && SUCCEEDED(CLSIDFromString(text, value));
+}
+
+/* A null class ends the emulation, or gives way to the one the class was installed with; so does the class itself. */
+HRESULT WINAPI CoTreatAsClass(REFCLSID original, REFCLSID replacement)
+{
+	CLSID installed;
+	if (!original || !replacement)
+		return E_INVALIDARG;
+	if (!class_exists(original))
+		return REGDB_E_CLASSNOTREG;
+	if (IsEqualGUID(original, replacement))
+		return write_class(original, L"\\TreatAs", NULL);
+	if (!IsEqualGUID(replacement, &GUID_NULL))
+		return write_class(original, L"\\TreatAs", replacement);
+	return write_class(original, L"\\TreatAs", read_class(original, L"\\AutoTreatAs", &installed) ? &installed : NULL);
+}
+
+HRESULT WINAPI OleGetAutoConvert(REFCLSID original, LPCLSID replacement)
+{
+	if (!original || !replacement)
+		return E_INVALIDARG;
+	*replacement = GUID_NULL;
+	if (!class_exists(original))
+		return REGDB_E_CLASSNOTREG;
+	return read_class(original, L"\\AutoConvertTo", replacement) ? S_OK : REGDB_E_KEYMISSING;
+}
+
+HRESULT WINAPI OleSetAutoConvert(REFCLSID original, REFCLSID replacement)
+{
+	if (!original || !replacement)
+		return E_INVALIDARG;
+	if (!class_exists(original))
+		return REGDB_E_CLASSNOTREG;
+	return write_class(original, L"\\AutoConvertTo", IsEqualGUID(replacement, &GUID_NULL) || IsEqualGUID(original, replacement) ? NULL : replacement);
+}
