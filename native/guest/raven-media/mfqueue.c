@@ -262,3 +262,83 @@ __declspec(dllexport) HRESULT WINAPI MFPutWorkItem(DWORD queue, IMFAsyncCallback
 __declspec(dllexport) HRESULT WINAPI MFPutWorkItem2(DWORD queue, LONG priority, IMFAsyncCallback *callback, IUnknown *state) { return put_callback(queue, priority, callback, state); }
 __declspec(dllexport) HRESULT WINAPI MFPutWorkItemEx(DWORD queue, IMFAsyncResult *result) { return put_item(queue, 0, result); }
 __declspec(dllexport) HRESULT WINAPI MFPutWorkItemEx2(DWORD queue, LONG priority, IMFAsyncResult *result) { return put_item(queue, priority, result); }
+
+/* The queue a callback asks to run on; most do not say and get the standard one. */
+static DWORD queue_of(IMFAsyncResult *result)
+{
+	IMFAsyncCallback *callback = ((MFASYNCRESULT *)result)->pCallback;
+	DWORD flags = 0, queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+	if (!callback || FAILED(IMFAsyncCallback_GetParameters(callback, &flags, &queue)) || queue == MFASYNC_CALLBACK_QUEUE_UNDEFINED)
+		return MFASYNC_CALLBACK_QUEUE_STANDARD;
+	return queue;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFInvokeCallback(IMFAsyncResult *result)
+{
+	return result ? put_item(queue_of(result), 0, result) : E_INVALIDARG;
+}
+
+static HRESULT make_queue(DWORD limit, BOOL window, DWORD *out)
+{
+	work_queue *queue;
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&queues_lock);
+	queue = add_queue(last_queue + 0x10000, limit, window, NULL);
+	if (queue)
+		*out = last_queue = queue->id;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : E_OUTOFMEMORY;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFAllocateWorkQueueEx(MFASYNC_WORKQUEUE_TYPE type, DWORD *out)
+{
+	if (type != MF_STANDARD_WORKQUEUE && type != MF_WINDOW_WORKQUEUE && type != MF_MULTITHREADED_WORKQUEUE)
+		return E_INVALIDARG;
+	return make_queue(type == MF_MULTITHREADED_WORKQUEUE ? SHARED_THREADS : 1, type == MF_WINDOW_WORKQUEUE, out);
+}
+
+__declspec(dllexport) HRESULT WINAPI MFAllocateWorkQueue(DWORD *out) { return make_queue(1, FALSE, out); }
+
+/* A queue whose items run one after the other, whatever queue is below it: this one has a thread of its own. */
+__declspec(dllexport) HRESULT WINAPI MFAllocateSerialWorkQueue(DWORD target, DWORD *out)
+{
+	work_queue *queue;
+	AcquireSRWLockExclusive(&queues_lock);
+	queue = find_queue(target);
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? make_queue(1, FALSE, out) : MF_E_INVALID_WORKQUEUE;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFLockWorkQueue(DWORD id)
+{
+	work_queue *queue;
+	AcquireSRWLockExclusive(&queues_lock);
+	if ((queue = find_queue(id)))
+		++queue->references;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : MF_E_INVALID_WORKQUEUE;
+}
+
+/* The items still in a queue nobody holds any more run before its threads end. */
+__declspec(dllexport) HRESULT WINAPI MFUnlockWorkQueue(DWORD id)
+{
+	work_queue *queue, **place;
+	AcquireSRWLockExclusive(&queues_lock);
+	queue = find_queue(id);
+	if (queue && queue->id & MFASYNC_CALLBACK_QUEUE_PRIVATE_MASK && !--queue->references) {
+		for (place = &queues; *place != queue; place = &(*place)->next)
+			;
+		*place = queue->next;
+		queue->closed = TRUE;
+		if (queue->threads)
+			ReleaseSemaphore(queue->ready, (LONG)queue->threads, NULL);
+		else
+			free_queue(queue);
+	}
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : MF_E_INVALID_WORKQUEUE;
+}
