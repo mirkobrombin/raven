@@ -251,3 +251,82 @@ static void copy_linear(image_buffer *image, BYTE *linear, BOOL out)
 	else
 		copy_planes(image->format, image->width, image->height, image->start, image->pitch, first, stride);
 }
+
+static HRESULT WINAPI image_lock(IMFMediaBuffer *self, BYTE **data, DWORD *longest, DWORD *current)
+{
+	image_buffer *image = (image_buffer *)self;
+	HRESULT status = S_OK;
+	if (!data)
+		return E_POINTER;
+	EnterCriticalSection(&image->lock);
+	if (image->flat_locks)
+		status = MF_E_INVALIDREQUEST;
+	else if (!image->linear_locks) {
+		if (!(image->linear = LocalAlloc(LMEM_FIXED, image->length)))
+			status = E_OUTOFMEMORY;
+		else if (SUCCEEDED(status = map_image(image, FALSE))) {
+			copy_linear(image, image->linear, TRUE);
+			unmap_image(image);
+		} else {
+			LocalFree(image->linear);
+			image->linear = NULL;
+		}
+	}
+	if (SUCCEEDED(status)) {
+		++image->linear_locks;
+		*data = image->linear;
+		if (longest)
+			*longest = image->length;
+		if (current)
+			*current = image->current;
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI image_unlock(IMFMediaBuffer *self)
+{
+	image_buffer *image = (image_buffer *)self;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&image->lock);
+	if (!image->linear_locks)
+		status = HRESULT_FROM_WIN32(ERROR_WAS_UNLOCKED);
+	else if (!--image->linear_locks) {
+		if (SUCCEEDED(status = map_image(image, TRUE))) {
+			copy_linear(image, image->linear, FALSE);
+			unmap_image(image);
+		}
+		LocalFree(image->linear);
+		image->linear = NULL;
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI image_current(IMFMediaBuffer *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((image_buffer *)self)->current;
+	return S_OK;
+}
+
+static HRESULT WINAPI image_set_current(IMFMediaBuffer *self, DWORD length)
+{
+	((image_buffer *)self)->current = length;
+	return S_OK;
+}
+
+static HRESULT WINAPI image_longest(IMFMediaBuffer *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((image_buffer *)self)->length;
+	return S_OK;
+}
+
+static IMFMediaBufferVtbl image_table = {image_query, image_reference, image_release, image_lock, image_unlock, image_current, image_set_current, image_longest};
+
+static HRESULT WINAPI flat_query(IMF2DBuffer2 *self, REFIID iid, void **out) { return image_query(&image_of_flat(self)->face, iid, out); }
+static ULONG WINAPI flat_reference(IMF2DBuffer2 *self) { return image_reference(&image_of_flat(self)->face); }
+static ULONG WINAPI flat_release(IMF2DBuffer2 *self) { return image_release(&image_of_flat(self)->face); }
