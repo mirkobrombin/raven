@@ -256,4 +256,39 @@ GamepadSet &gamepads()
 
 }
 
+std::optional<RavenGamepad> read_gamepad(uint32_t place)
+{
+	auto &set = gamepads();
+	const std::lock_guard guard(set.lock);
+	const auto *found = set.at(place);
+	return found ? std::optional(found->pad.directinput()) : std::nullopt;
+}
+
+std::optional<std::pair<XInputPad, uint32_t>> read_player(uint32_t player, bool &rumble)
+{
+	auto &set = gamepads();
+	const std::lock_guard guard(set.lock);
+	const auto *found = set.player(player);
+	if (!found)
+		return std::nullopt;
+	rumble = found->pad.description.rumble;
+	return std::pair(found->pad.xinput(), found->pad.sequence);
+}
+
+bool rumble_gamepad(uint32_t place, uint16_t low, uint16_t high)
+{
+	auto &set = gamepads();
+	const std::lock_guard guard(set.lock);
+	auto *found = set.at(place);
+	return found && found->rumble(low, high);
+}
+
+bool rumble_player(uint32_t player, uint16_t low, uint16_t high)
+{
+	auto &set = gamepads();
+	const std::lock_guard guard(set.lock);
+	auto *found = set.player(player);
+	return found && found->rumble(low, high);
+}
+
 }
