@@ -308,3 +308,22 @@ NATIVE(NTSTATUS) RtlFindMessage(HMODULE module, ULONG type, ULONG language, ULON
 	}
 	return STATUS_MESSAGE_NOT_FOUND;
 }
+
+/* The relocations of one page, each a kind in its upper four bits and an offset below; the next block follows them. */
+NATIVE(IMAGE_BASE_RELOCATION *) LdrProcessRelocationBlock(void *page, UINT count, USHORT *relocations, INT_PTR delta)
+{
+	for (; count; --count, ++relocations) {
+		void *place = (BYTE *)page + (*relocations & 0xfff);
+		switch (*relocations >> 12) {
+		case IMAGE_REL_BASED_ABSOLUTE: break;
+		case IMAGE_REL_BASED_HIGH: *(USHORT *)place += HIWORD(delta); break;
+		case IMAGE_REL_BASED_LOW: *(USHORT *)place += LOWORD(delta); break;
+		case IMAGE_REL_BASED_HIGHLOW: *(ULONG *)place += (ULONG)delta; break;
+#ifdef _WIN64
+		case IMAGE_REL_BASED_DIR64: *(INT_PTR *)place += delta; break;
+#endif
+		default: return NULL;
+		}
+	}
+	return (IMAGE_BASE_RELOCATION *)relocations;
+}
