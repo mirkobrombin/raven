@@ -446,3 +446,101 @@ static HRESULT WINAPI object_GetExtent(IOleObject *iface, DWORD aspect, SIZEL *s
 	}
 	return result;
 }
+
+static HRESULT WINAPI object_Advise(IOleObject *iface, IAdviseSink *sink, DWORD *connection)
+{
+	handler *self = SELF(iface, object);
+	if (!connection)
+		return E_INVALIDARG;
+	*connection = 0;
+	const HRESULT result = self->listeners ? S_OK : CreateOleAdviseHolder(&self->listeners);
+	return FAILED(result) ? result : IOleAdviseHolder_Advise(self->listeners, sink, connection);
+}
+
+static HRESULT WINAPI object_Unadvise(IOleObject *iface, DWORD connection)
+{
+	handler *self = SELF(iface, object);
+	return self->listeners ? IOleAdviseHolder_Unadvise(self->listeners, connection) : OLE_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI object_EnumAdvise(IOleObject *iface, IEnumSTATDATA **out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->listeners ? IOleAdviseHolder_EnumAdvise(self->listeners, out) : S_OK;
+}
+
+static HRESULT WINAPI object_GetMiscStatus(IOleObject *iface, DWORD aspect, DWORD *out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	if (self->picture) {
+		*out = OLEMISC_STATIC | OLEMISC_CANTLINKINSIDE;
+		return S_OK;
+	}
+	HRESULT result = self->server ? IOleObject_GetMiscStatus(self->server, aspect, out) : OLE_S_USEREG;
+	if (result == OLE_S_USEREG)
+		result = OleRegGetMiscStatus(&self->clsid, aspect, out);
+	if (self->linked) {
+		*out |= OLEMISC_ISLINKOBJECT | OLEMISC_CANTLINKINSIDE;
+		result = S_OK;
+	}
+	return result;
+}
+
+static HRESULT WINAPI object_SetColorScheme(IOleObject *iface, LOGPALETTE *palette)
+{
+	handler *self = SELF(iface, object);
+	return self->server ? IOleObject_SetColorScheme(self->server, palette) : OLE_E_NOTRUNNING;
+}
+
+/* --- Its running. --- */
+
+static HRESULT WINAPI runnable_GetRunningClass(IRunnableObject *iface, CLSID *out)
+{
+	handler *self = SELF(iface, runnable);
+	if (!out)
+		return E_POINTER;
+	*out = self->clsid;
+	return self->server ? S_OK : E_UNEXPECTED;
+}
+
+static HRESULT WINAPI runnable_Run(IRunnableObject *iface, IBindCtx *context)
+{
+	return run(SELF(iface, runnable), context);
+}
+
+static BOOL WINAPI runnable_IsRunning(IRunnableObject *iface)
+{
+	return SELF(iface, runnable)->server != NULL;
+}
+
+static HRESULT WINAPI runnable_LockRunning(IRunnableObject *iface, BOOL lock, BOOL last_closes)
+{
+	handler *self = SELF(iface, runnable);
+	return self->server ? CoLockObjectExternal((IUnknown *)self->server, lock, last_closes) : lock ? run(self, NULL) : S_OK;
+}
+
+static HRESULT WINAPI runnable_SetContainedObject(IRunnableObject *iface, BOOL contained)
+{
+	return S_OK;
+}
+
+/* --- Its data. --- */
+
+static HRESULT WINAPI data_GetData(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	handler *self = SELF(iface, data);
+	const HRESULT result = IDataObject_GetData(self->cached, format, medium);
+	return FAILED(result) && self->server_data ? IDataObject_GetData(self->server_data, format, medium) : FAILED(result) && !self->picture ? OLE_E_NOTRUNNING : result;
+}
+
+static HRESULT WINAPI data_GetDataHere(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	handler *self = SELF(iface, data);
+	return self->server_data ? IDataObject_GetDataHere(self->server_data, format, medium) : OLE_E_NOTRUNNING;
+}
