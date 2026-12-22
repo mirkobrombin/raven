@@ -88,3 +88,67 @@ void directory_data(ApiCall &call, uint64_t found_section)
 		call.store_pointer(found_section, section);
 	call.ret(call[0] + ((call.u32(1) & 0xff) ? address : offset));
 }
+
+// IMAGEHLP_MODULE64: the size the caller gives says which of its versions it is, and nothing is written past it.
+void describe_module(const ApiRegistry &registry, ApiCall &call, bool wide)
+{
+	const size_t second = call.pointer_width() == 4 ? 2 : 1;
+	const uint64_t address = second == 2 ? call[1] | call[2] << 32 : call[1], result = call[second + 1];
+	const uint32_t unit = wide ? 2 : 1, name_at = 36, image_at = name_at + 32 * unit, loaded_at = image_at + 256 * unit;
+	const uint32_t room = result ? call.load<uint32_t>(result) : 0;
+	if (room < loaded_at) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	constexpr uint32_t from_address = 4, keep_count = 2;
+	const auto module = call.lend(std::vector<uint8_t>(8)), path_at = call.lend(std::vector<uint8_t>(1024));
+	if (!serve(registry, call, "GetModuleHandleExW", {from_address | keep_count, address, module})) {
+		call.fail(error_module_not_found);
+		return;
+	}
+	const uint64_t base = call.load_pointer(module);
+	const ImageHeaders image(call, base);
+	if (!image) {
+		call.fail(error_invalid_address);
+		return;
+	}
+	serve(registry, call, "GetModuleFileNameW", {base, path_at, 512});
+	const auto path = call.wide(path_at);
+	auto name = path.substr(path.rfind(u'\\') + 1);
+	name = name.substr(0, std::min<size_t>(name.rfind(u'.'), 31));
+	std::vector<uint8_t> rest(room - 8);
+	call.write(result + 8, rest);
+	call.store<uint64_t>(result + 8, base);
+	call.store<uint32_t>(result + 16, image.image_size());
+	call.store<uint32_t>(result + 20, image.stamp());
+	call.store<uint32_t>(result + 24, image.checksum());
+	const auto put = [&](uint32_t at, const std::u16string &text, uint32_t capacity) {
+		if (room < at + capacity * unit)
+			return;
+		if (wide)
+			call.put_wide(result + at, text, capacity);
+		else
+			call.put_narrow(result + at, to_ansi(text, 1252), capacity);
+	};
+	put(name_at, name, 32);
+	put(image_at, path, 256);
+	put(loaded_at, path, 256);
+	call.ret(1);
+}
+
+}
+
+void register_image_directory_api(ApiRegistry &registry)
+{
+	// ImageDirectoryEntryToData(base, loaded as an image, entry, size), and the section it is in.
+	registry.add("ImageDirectoryEntryToData", 4, [](ApiCall &call) { directory_data(call, 0); });
+	registry.add("ImageDirectoryEntryToDataEx", 5, [](ApiCall &call) { directory_data(call, call[4]); });
+	registry.add("SymGetModuleInfo64", 4, [&registry](ApiCall &call) { describe_module(registry, call, false); });
+	registry.add("SymGetModuleInfoW64", 4, [&registry](ApiCall &call) { describe_module(registry, call, true); });
+	// Modules are looked up as they are asked for, so there is no list to take one from or to bring up to date.
+	registry.add("SymUnloadModule64", 3, [](ApiCall &call) { call.ret(1); });
+	registry.add("SymUnloadModule", 2, [](ApiCall &call) { call.ret(1); });
+	registry.add("SymRefreshModuleList", 1, [](ApiCall &call) { call.ret(1); });
+}
+
+}
