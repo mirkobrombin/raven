@@ -5,6 +5,8 @@
 #include "text.h"
 
 #ifdef RAVEN_OPENSSL
+#include "key_files.h"
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -534,6 +536,13 @@ std::vector<uint8_t> rsa_blob(EVP_PKEY *key, uint32_t magic)
 		blob.insert(blob.end(), d.begin(), d.end());
 	}
 	return blob;
+}
+
+// The types that stand for a public or a private key of any algorithm, as the one that belongs to the algorithm.
+std::u16string blob_type(Kind kind, std::u16string type)
+{
+	const std::u16string start = kind == Kind::rsa ? u"RSA" : kind == Kind::dh ? u"DH" : u"ECC";
+	return type == u"PUBLICBLOB" || type == u"PRIVATEBLOB" ? start + type : type;
 }
 
 EVP_PKEY *dh_key(const std::vector<uint8_t> &parameters, const uint8_t *public_value, const uint8_t *private_value)
@@ -1212,7 +1221,7 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 
 	registry.add("BCryptExportKey", 7, [answer, trace](ApiCall &call) {
 		auto key = table().get<Key>(call[0]);
-		const auto type = call[2] ? call.wide(call[2], 64) : std::u16string();
+		auto type = call[2] ? call.wide(call[2], 64) : std::u16string();
 		trace("bcrypt: export %s\n", to_utf8(type).c_str());
 		if (!key) {
 			call.ret(status_invalid_handle);
@@ -1220,6 +1229,7 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 		}
 		std::vector<uint8_t> blob;
 		const auto kind = key->algorithm->kind;
+		type = blob_type(kind, type);
 		const bool private_blob = type == u"ECCPRIVATEBLOB" || type == u"RSAPRIVATEBLOB" || type == u"RSAFULLPRIVATEBLOB" || type == u"DHPRIVATEBLOB";
 		if (kind == Kind::cipher && (type == u"KeyDataBlob" || type == u"OpaqueKeyBlob")) {
 			const uint32_t header[3] = {0x4d42444b, 1, uint32_t(key->secret.size())}; // KDBM, version 1
@@ -1249,6 +1259,8 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 					d = bn_param(key->pair, OSSL_PKEY_PARAM_PRIV_KEY, size);
 				blob.insert(blob.end(), d.begin(), d.end());
 			}
+		} else if (kind == Kind::rsa && (type == u"CAPIPUBLICBLOB" || type == u"CAPIPRIVATEBLOB")) {
+			blob = capi_blob(rsa_blob(key->pair, type == u"CAPIPUBLICBLOB" ? magic_rsa_public : magic_rsa_full));
 		} else if (kind == Kind::rsa && (type == u"RSAPUBLICBLOB" || private_blob)) {
 			blob = rsa_blob(key->pair, type == u"RSAPUBLICBLOB" ? magic_rsa_public : type == u"RSAPRIVATEBLOB" ? magic_rsa_private : magic_rsa_full);
 		} else if (kind == Kind::dh && (type == u"DHPUBLICBLOB" || type == u"DHPRIVATEBLOB")) {
@@ -1277,12 +1289,13 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 
 	registry.add("BCryptImportKeyPair", 7, [trace](ApiCall &call) {
 		auto algorithm = algorithm_of(call[0]);
-		const auto type = call[2] ? call.wide(call[2], 64) : std::u16string();
+		auto type = call[2] ? call.wide(call[2], 64) : std::u16string();
 		trace("bcrypt: import %s\n", to_utf8(type).c_str());
 		if (!algorithm || !call[3]) {
 			call.ret(algorithm ? status_invalid_parameter : status_invalid_handle);
 			return;
 		}
+		type = blob_type(algorithm->kind, type);
 		const auto blob = call.read(call[4], call.u32(5));
 		auto key = std::make_shared<Key>();
 		key->algorithm = algorithm;
@@ -1307,6 +1320,8 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 			key->pair = ec_key(group, blob.data() + 8, blob.data() + 8 + size, size, private_blob ? blob.data() + 8 + 2 * size : nullptr);
 		} else if (algorithm->kind == Kind::rsa && (type == u"RSAPUBLICBLOB" || type == u"RSAPRIVATEBLOB" || type == u"RSAFULLPRIVATEBLOB")) {
 			key->pair = rsa_key(blob, type != u"RSAPUBLICBLOB");
+		} else if (algorithm->kind == Kind::rsa && (type == u"CAPIPUBLICBLOB" || type == u"CAPIPRIVATEBLOB")) {
+			key->pair = rsa_key(cng_blob(blob), type == u"CAPIPRIVATEBLOB");
 		} else if (algorithm->kind == Kind::dh && (type == u"DHPUBLICBLOB" || type == u"DHPRIVATEBLOB")) {
 			const size_t size = header[1];
 			const bool private_blob = type == u"DHPRIVATEBLOB";
@@ -1334,6 +1349,47 @@ void register_bcrypt_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.store_pointer(call[3], added);
 		call.ret(status_success);
+	});
+
+	// RavenWriteKeyFile(key, password, its bytes, iterations, salt, its bytes, buffer, size, needed size): the PKCS #8 file of a key pair,
+	// sealed when there is a password. Key storage has the format where the primitives have none.
+	registry.add("RavenWriteKeyFile", 9, [answer](ApiCall &call) {
+		const auto key = table().get<Key>(call[0]);
+		if (!key || !key->pair) {
+			call.ret(status_invalid_handle);
+			return;
+		}
+		std::optional<KeySeal> seal;
+		if (call[1])
+			seal = KeySeal{to_utf8(call.wide(call[1], call.u32(2) / 2)), call[4] ? call.read(call[4], call.u32(5)) : std::vector<uint8_t>(), int(std::clamp(call.u32(3), 1U, 10000000U))};
+		const auto file = write_pkcs8(key->pair, seal);
+		call.ret(file.empty() ? status_not_supported : answer(call, call[6], call.u32(7), call[8], file));
+	});
+	// RavenReadKeyFile(file, size, password, its bytes, key): the key pair of such a file, for signatures when the file says so and for
+	// agreements otherwise where the algorithm leaves the choice.
+	registry.add("RavenReadKeyFile", 5, [](ApiCall &call) {
+		const auto read = read_pkcs8(call.read(call[0], call.u32(1)), call[2] ? std::optional(to_utf8(call.wide(call[2], call.u32(3) / 2))) : std::nullopt);
+		auto key = std::make_shared<Key>();
+		key->pair = read.key;
+		if (!read.key) {
+			call.ret(read.locked ? status_data_error : status_invalid_parameter);
+			return;
+		}
+		if (EVP_PKEY_is_a(read.key, "RSA")) {
+			key->algorithm = make_algorithm(u"RSA", 0);
+		} else if (EVP_PKEY_is_a(read.key, "EC")) {
+			key->curve = key_group(read.key);
+			const std::u16string size = key->curve == "prime256v1" ? u"_P256" : key->curve == "secp384r1" ? u"_P384" : key->curve == "secp521r1" ? u"_P521" : u"";
+			key->algorithm = make_algorithm((read.signs ? u"ECDSA" : u"ECDH") + size, 0);
+			key->algorithm->curve = key->curve;
+		} else {
+			call.ret(status_not_supported);
+			return;
+		}
+		const auto added = table().add(key);
+		if (added)
+			call.store_pointer(call[4], added);
+		call.ret(added ? status_success : status_no_memory);
 	});
 
 	registry.add("BCryptImportKey", 9, [symmetric_key, trace](ApiCall &call) {

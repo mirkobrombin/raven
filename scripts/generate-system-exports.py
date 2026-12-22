@@ -83,7 +83,7 @@ NAMES_ONLY = {"ravenhost": ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo"
                             "RavenShaderRequest", "RavenShaderResult", "RavenShaderRelease",
                             "RavenGrantPath", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
                             "RavenAudioOpen", "RavenAudioSetEvent", "RavenAudioStart", "RavenAudioStop", "RavenAudioReset", "RavenAudioClose", "RavenLinkMap", "RavenLinkWait", "RavenLinkWake", "RavenMetafileClose", "RavenMetafileCreate", "RavenEmbedWindow", "RavenNotify", "RavenInputRead", "RavenGamepadRead", "RavenGamepadRumble", "RavenWmaDecode",
-                            "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenVerifyPackageSignature", "RavenWinRTClassLibrary"]}
+                            "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
 # win32u.dll, the calls into the window manager's kernel side, has no import library in mingw-w64: the private calls programs look up.
 NAMES_ONLY["win32u"] = ["NtCreateCompositionInputSink"]
 # atlthunk.dll, the window procedure thunks of Windows 10, has no import library in mingw-w64; its four functions are listed here.
@@ -135,7 +135,7 @@ NAMES_ONLY_WORDS = {**COMBASE_WORDS, **WINTYPES_WORDS, **SLC_WORDS, **SPPC_WORDS
                     "RavenGrantPath": 2, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
                     "RavenAudioOpen": 6, "RavenAudioSetEvent": 2, "RavenAudioStart": 1, "RavenAudioStop": 1, "RavenAudioReset": 1, "RavenAudioClose": 1,
                     "RavenLinkMap": 1, "RavenLinkWait": 3, "RavenLinkWake": 1, "RavenMetafileClose": 3, "RavenMetafileCreate": 5, "RavenEmbedWindow": 2, "RavenInputRead": 4, "RavenGamepadRead": 2, "RavenGamepadRumble": 3, "RavenWmaDecode": 5,
-                    "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenVerifyPackageSignature": 5, "RavenWinRTClassLibrary": 3}
+                    "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenReadKeyFile": 5, "RavenVerifyPackageSignature": 5, "RavenWinRTClassLibrary": 3, "RavenWriteKeyFile": 9}
 
 
 def exports(library):

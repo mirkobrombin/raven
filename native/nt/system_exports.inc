@@ -2477,9 +2477,9 @@ static constexpr std::string_view ravenhost_exports[]{
 	"RavenActivationUri","RavenAppDiscard","RavenAppList","RavenAudioClose","RavenAudioOpen","RavenAudioReset","RavenAudioSetEvent","RavenAudioStart","RavenAudioStop","RavenCanvasBatch","RavenCanvasBounds","RavenCanvasChanged","RavenCanvasCreate","RavenCanvasDestroy","RavenCanvasDraw",
 	"RavenCanvasPixels","RavenCanvasSize","RavenCreateSharedVisual","RavenEmbedWindow","RavenFontClose","RavenFontGlyphs","RavenFontInfo","RavenFontMetrics",
 	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontTable",
-	"RavenGamepadRead","RavenGamepadRumble","RavenGrantPath","RavenHostApps","RavenHostOpen","RavenInputRead","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenMetafileClose","RavenMetafileCreate","RavenNotify","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenSandboxLog",
+	"RavenGamepadRead","RavenGamepadRumble","RavenGrantPath","RavenHostApps","RavenHostOpen","RavenInputRead","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenMetafileClose","RavenMetafileCreate","RavenNotify","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenReadKeyFile","RavenSandboxLog",
 	"RavenSandboxRead","RavenSandboxWrite","RavenShaderRelease","RavenShaderRequest","RavenShaderResult","RavenSnapshotDelete",
-	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWinRTClassLibrary","RavenWmaDecode",
+	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWinRTClassLibrary","RavenWmaDecode","RavenWriteKeyFile",
 };
 static constexpr std::string_view secur32_exports[]{
 	"AcceptSecurityContext","AcquireCredentialsHandleA","AcquireCredentialsHandleW","AddCredentialsA","AddCredentialsW","AddSecurityPackageA",
