@@ -3,9 +3,11 @@
 `shell.c` is Raven code, built by `scripts/provision-controls.py` into `raven-shell.dll` on the
 public Windows headers. It supplies what the system libraries of the guest cannot answer on their own:
 
-- the common file dialogs: `GetOpenFileNameW`, `GetSaveFileNameW` and the `IFileOpenDialog` /
+- the common file dialogs: `GetOpenFileName`, `GetSaveFileName` and the `IFileOpenDialog` /
   `IFileSaveDialog` objects (with `IFileDialogCustomize` check boxes), all driven by one dialog
   template assembled in memory and shown by the dialog manager of the user32 component;
+- the other common dialogs of `comdlg32.dll`: `ChooseColor` (`color.c`), `ChooseFont` (`font.c`), `FindText` and `ReplaceText` (`find.c`), with
+  the control numbers, hooks, templates and registered messages programs know them by;
 - shell items (`IShellItem`, `IShellItemArray`) and `SHCreateItemFromParsingName`;
 - the class registry behind `CoCreateInstance`, which creates the file dialog classes.
 - `ExtractIconExW` and `ExtractIconW`: the icons of a program, a library or an .ico file, at the system's large and small sizes.
