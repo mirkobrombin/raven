@@ -104,6 +104,12 @@ struct DesktopPen {
 	bool geometric=false;
 };
 
+// SetMapMode and the extents of the window and the viewport it, or the program, set. MM_TEXT maps one to one.
+struct DesktopMapping {
+	uint32_t mode=1;
+	int32_t window_width=1,window_height=1,viewport_width=1,viewport_height=1;
+};
+
 // Attributes SaveDC keeps and RestoreDC puts back.
 struct DesktopDCState {
 	uint64_t bitmap=0,font=0,brush=0,pen=0;
@@ -114,6 +120,9 @@ struct DesktopDCState {
 	int32_t brush_org_x=0,brush_org_y=0,window_org_x=0,window_org_y=0,viewport_org_x=0,viewport_org_y=0;
 	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1;
 	std::array<float,6> world{1,0,0,1,0,0};
+	DesktopMapping mapping{};
+	bool mapped=false;
+	int32_t user_dx=0,user_dy=0;
 };
 
 struct DesktopDC {
@@ -141,14 +150,16 @@ struct DesktopDC {
 	int32_t brush_org_x=0,brush_org_y=0,window_org_x=0,window_org_y=0,viewport_org_x=0,viewport_org_y=0;
 	// Window and viewport origins move logical coordinates; this offset is what they contributed to origin_x and origin_y.
 	int32_t user_dx=0,user_dy=0;
-	// GM_COMPATIBLE until SetGraphicsMode; the world transform (XFORM order) is kept for programs that read it back, and drawing
-	// does not apply it.
+	// GM_COMPATIBLE until SetGraphicsMode, which lets a program set the world transform (XFORM order).
 	uint32_t graphics_mode=1;
 	// BLACKONWHITE until SetStretchBltMode; StretchBlt resamples the same way whatever the mode.
 	uint32_t stretch_mode=1;
 	// AD_COUNTERCLOCKWISE until SetArcDirection.
 	uint32_t arc_direction=1;
 	std::array<float,6> world{1,0,0,1,0,0};
+	DesktopMapping mapping{};
+	// The mapping or the world transform does more than move: logical coordinates are converted before drawing (see settle_mapping).
+	bool mapped=false;
 	// The path a BeginPath bracket records: its figures as logical points, each closed when it becomes a region. Open while the
 	// bracket lasts; EndPath closes it for PathToRegion.
 	struct Path {
