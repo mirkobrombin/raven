@@ -60,3 +60,101 @@ static void register_file_calls(ApiRegistry &registry, KernelContext &context)
 		context.objects.close(handle);
 		return true;
 	};
+	for (const bool wide : {true, false}) {
+		// The bytes the file takes on the disk, the high half through the pointer.
+		registry.add(wide ? "GetCompressedFileSizeW" : "GetCompressedFileSizeA", 2, [with_file, wide](ApiCall &call) {
+			uint64_t size = 0;
+			if (!with_file(call, wide, 0x80, [&size](int descriptor) {
+					struct stat status{};
+					if (!::fstat(descriptor, &status))
+						size = uint64_t(status.st_blocks) * 512;
+				})) {
+				call.ret(UINT32_MAX);
+				return;
+			}
+			if (call[1])
+				call.store<uint32_t>(call[1], uint32_t(size >> 32));
+			call.set_last_error(0);
+			call.ret(uint32_t(size));
+		});
+		// SCS_32BIT_BINARY, SCS_DOS_BINARY, SCS_WOW_BINARY or SCS_64BIT_BINARY; anything else is no program.
+		registry.add(wide ? "GetBinaryTypeW" : "GetBinaryTypeA", 2, [with_file, wide](ApiCall &call) {
+			std::optional<uint32_t> type;
+			if (!with_file(call, wide, 0x80000000U, [&type](int descriptor) {
+					uint8_t header[64] = {}, signature[26] = {};
+					if (::pread(descriptor, header, sizeof header, 0) != ssize_t(sizeof header) || header[0] != 'M' || header[1] != 'Z')
+						return;
+					uint32_t offset;
+					std::memcpy(&offset, header + 60, 4);
+					const bool read = ::pread(descriptor, signature, sizeof signature, off_t(offset)) == ssize_t(sizeof signature);
+					if (read && !std::memcmp(signature, "PE\0\0", 4)) {
+						// A library is no program; the magic number of the optional header tells the width.
+						if (!(signature[23] & 0x20))
+							type = signature[24] == 0x0b && signature[25] == 0x02 ? 6 : 0;
+					} else {
+						type = read && signature[0] == 'N' && signature[1] == 'E' ? 2 : 1;
+					}
+				}))
+				return;
+			if (!type || !call[1]) {
+				call.fail(type ? error_invalid_parameter : 193);
+				return;
+			}
+			call.store<uint32_t>(call[1], *type);
+			call.ret(1);
+		});
+	}
+	// win.ini, the file in the Windows folder that the calls without a file name read and write.
+	struct ProfileCall {
+		const char *name, *base;
+		uint32_t arguments;
+		bool wide;
+	};
+	for (const auto &profile : {ProfileCall{"GetProfileStringW", "GetPrivateProfileStringW", 5, true}, ProfileCall{"GetProfileStringA", "GetPrivateProfileStringA", 5, false},
+			ProfileCall{"GetProfileIntW", "GetPrivateProfileIntW", 3, true}, ProfileCall{"GetProfileIntA", "GetPrivateProfileIntA", 3, false},
+			ProfileCall{"GetProfileSectionW", "GetPrivateProfileSectionW", 3, true}, ProfileCall{"GetProfileSectionA", "GetPrivateProfileSectionA", 3, false},
+			ProfileCall{"WriteProfileStringW", "WritePrivateProfileStringW", 3, true}, ProfileCall{"WriteProfileStringA", "WritePrivateProfileStringA", 3, false},
+			ProfileCall{"WriteProfileSectionW", "WritePrivateProfileSectionW", 2, true}, ProfileCall{"WriteProfileSectionA", "WritePrivateProfileSectionA", 2, false}})
+		registry.add(profile.name, profile.arguments, [&registry, &context, profile](ApiCall &call) {
+			std::vector<uint64_t> words;
+			for (uint32_t at = 0; at < profile.arguments; ++at)
+				words.push_back(call[at]);
+			const uint64_t file = context.allocator.allocate(16);
+			if (profile.wide)
+				call.put_wide(file, u"win.ini", 8);
+			else
+				call.put_narrow(file, "win.ini", 8);
+			words.push_back(file);
+			auto inner = call.with(std::move(words));
+			registry.find(profile.base)->second(inner);
+			context.allocator.release(file);
+			call.ret(inner.result);
+		});
+	// Drives, mount points and the length of a file beyond its data are the administrator's to set.
+	struct Refusal {
+		const char *name;
+		uint32_t arguments, error;
+	};
+	for (const auto &refusal : {Refusal{"DefineDosDeviceW", 3, error_access_denied}, Refusal{"DefineDosDeviceA", 3, error_access_denied},
+			Refusal{"SetVolumeMountPointW", 2, error_access_denied}, Refusal{"SetVolumeMountPointA", 2, error_access_denied},
+			Refusal{"DeleteVolumeMountPointW", 1, error_access_denied}, Refusal{"DeleteVolumeMountPointA", 1, error_access_denied},
+			Refusal{"SetFileValidData", 3, error_privilege_not_held}, Refusal{"SetSystemTime", 1, error_privilege_not_held},
+			Refusal{"SetLocalTime", 1, error_privilege_not_held}, Refusal{"SetTimeZoneInformation", 1, error_privilege_not_held},
+			Refusal{"SetSystemPowerState", 2, error_privilege_not_held}, Refusal{"SetSystemFileCacheSize", 3, error_privilege_not_held},
+			Refusal{"SetComputerNameExW", 2, error_access_denied}, Refusal{"AllocateUserPhysicalPages", 3, error_privilege_not_held},
+			Refusal{"FreeUserPhysicalPages", 3, error_invalid_parameter}, Refusal{"MapUserPhysicalPages", 3, error_invalid_parameter},
+			Refusal{"SetFirmwareEnvironmentVariableW", 4, error_privilege_not_held}, Refusal{"GetFirmwareEnvironmentVariableW", 4, error_privilege_not_held},
+			// No program is debugged by another here, and no thread waits in a call that another could cancel.
+			Refusal{"DebugActiveProcess", 1, error_access_denied}, Refusal{"DebugBreakProcess", 1, error_access_denied},
+			Refusal{"DebugActiveProcessStop", 1, error_invalid_parameter}, Refusal{"DebugSetProcessKillOnExit", 1, error_invalid_handle},
+			Refusal{"WaitForDebugEvent", 2, error_invalid_handle}, Refusal{"WaitForDebugEventEx", 2, error_invalid_handle},
+			Refusal{"ContinueDebugEvent", 3, error_invalid_parameter}, Refusal{"CancelSynchronousIo", 1, error_not_found},
+			Refusal{"Wow64GetThreadContext", 2, error_invalid_parameter}, Refusal{"Wow64SetThreadContext", 2, error_invalid_parameter},
+			Refusal{"GetThreadSelectorEntry", 3, error_not_supported}})
+		registry.add(refusal.name, refusal.arguments, [error = refusal.error](ApiCall &call) { call.fail(error); });
+	// Tape drives answer their error instead of setting it; there is none to have a handle to.
+	for (const auto &[name, arguments] : {std::pair{"PrepareTape", 3U}, std::pair{"EraseTape", 3U}, std::pair{"WriteTapemark", 4U}, std::pair{"CreateTapePartition", 4U},
+			std::pair{"GetTapeStatus", 1U}, std::pair{"GetTapeParameters", 4U}, std::pair{"SetTapeParameters", 3U}, std::pair{"GetTapePosition", 5U},
+			std::pair{"SetTapePosition", 6U}})
+		registry.add(name, arguments, [](ApiCall &call) { call.ret(error_invalid_handle); });
+}
