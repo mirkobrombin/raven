@@ -256,3 +256,91 @@ NATIVE_C(int) _strupr_s(char *text, size_t room)
 		_strupr(text);
 	return error;
 }
+
+/* Reads a number as strtol does; a value past `limit` stays there and `*over` says so. */
+static ULONGLONG read_number(const char *text, char **end, int base, ULONGLONG limit, BOOL signed_value, BOOL *minus, BOOL *over)
+{
+	const char *at = text;
+	ULONGLONG value = 0;
+	int digits = 0;
+	*over = FALSE;
+	while (*at == ' ' || (*at >= 9 && *at <= 13))
+		++at;
+	*minus = *at == '-';
+	if (*at == '-' || *at == '+')
+		++at;
+	if ((base == 0 || base == 16) && at[0] == '0' && (at[1] == 'x' || at[1] == 'X')) {
+		at += 2;
+		base = 16;
+	} else if (!base) {
+		base = *at == '0' ? 8 : 10;
+	}
+	if (signed_value && *minus)
+		++limit;
+	for (;; ++at, ++digits) {
+		const char character = upper(*at);
+		const int digit = character >= '0' && character <= '9' ? character - '0' : character >= 'A' && character <= 'Z' ? character - 'A' + 10 : 36;
+		if (digit >= base)
+			break;
+		if (value > (limit - digit) / base)
+			*over = TRUE;
+		else
+			value = value * base + digit;
+	}
+	if (end)
+		*end = (char *)(digits ? at : text);
+	return *over ? limit : value;
+}
+
+NATIVE_C(long) strtol(const char *text, char **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, MAXLONG, TRUE, &minus, &over);
+	return (long)(minus ? 0 - value : value);
+}
+
+NATIVE_C(unsigned long) strtoul(const char *text, char **end, int base)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, end, base, MAXDWORD, FALSE, &minus, &over);
+	return (unsigned long)(minus && !over ? 0 - value : value);
+}
+
+NATIVE_C(int) atoi(const char *text) { return (int)strtol(text, NULL, 10); }
+NATIVE_C(long) atol(const char *text) { return strtol(text, NULL, 10); }
+
+NATIVE_C(__int64) _atoi64(const char *text)
+{
+	BOOL minus, over;
+	const ULONGLONG value = read_number(text, NULL, 10, MAXLONGLONG, TRUE, &minus, &over);
+	return (__int64)(minus ? 0 - value : value);
+}
+
+/* The digits of a value from the end of a buffer; answers where they start. */
+static char *write_number(char *end, ULONGLONG value, int base, BOOL minus)
+{
+	*--end = 0;
+	do
+		*--end = (char)"0123456789abcdefghijklmnopqrstuvwxyz"[value % base];
+	while (value /= base);
+	if (minus)
+		*--end = '-';
+	return end;
+}
+
+static char *put_number(char *text, ULONGLONG value, int base, BOOL minus)
+{
+	char digits[66];
+	return strcpy(text, write_number(digits + 66, minus ? 0 - value : value, base, minus));
+}
+
+static int put_checked(char *text, size_t room, ULONGLONG value, int base, BOOL minus)
+{
+	char digits[66];
+	if (!text || !room)
+		return SMALLEST_ERROR;
+	*text = 0;
+	if (base < 2 || base > 36)
+		return SMALLEST_ERROR;
+	return copy_whole(text, room, 0, write_number(digits + 66, minus ? 0 - value : value, base, minus));
+}
