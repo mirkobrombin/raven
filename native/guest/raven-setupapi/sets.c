@@ -277,3 +277,98 @@ HDEVINFO WINAPI SetupDiGetClassDevsA(const GUID *guid, PCSTR enumerator, HWND pa
 {
 	return SetupDiGetClassDevsExA(guid, enumerator, parent, flags, NULL, NULL, NULL);
 }
+
+BOOL WINAPI SetupDiEnumDeviceInfo(HDEVINFO handle, DWORD index, PSP_DEVINFO_DATA data)
+{
+	struct device_set *set = set_of(handle);
+	if (!set)
+		return FALSE;
+	if (!data)
+		return fail(ERROR_INVALID_PARAMETER);
+	return index < set->device_count ? give_device(set->devices[index], data) : fail(ERROR_NO_MORE_ITEMS);
+}
+
+BOOL WINAPI SetupDiEnumDeviceInterfaces(HDEVINFO handle, PSP_DEVINFO_DATA device, const GUID *guid, DWORD index, PSP_DEVICE_INTERFACE_DATA data)
+{
+	struct device_set *set = set_of(handle);
+	if (!set)
+		return FALSE;
+	if (!guid || !data || (device && device->cbSize != sizeof *device))
+		return fail(ERROR_INVALID_PARAMETER);
+	for (DWORD at = 0; at < set->interface_count; ++at) {
+		const struct interface_item *item = set->interfaces[at];
+		if (IsEqualGUID(&item->guid, guid) && (!device || device->DevInst == item->node) && !index--)
+			return give_interface(item, data);
+	}
+	return fail(ERROR_NO_MORE_ITEMS);
+}
+
+BOOL WINAPI SetupDiGetDeviceInfoListClass(HDEVINFO handle, LPGUID guid)
+{
+	struct device_set *set = set_of(handle);
+	if (!set)
+		return FALSE;
+	if (IsEqualGUID(&set->class_guid, &GUID_NULL))
+		return fail(ERROR_NO_ASSOCIATED_CLASS);
+	*guid = set->class_guid;
+	return TRUE;
+}
+
+static BOOL list_detail(HDEVINFO handle, void *detail, DWORD expected)
+{
+	struct device_set *set = set_of(handle);
+	SP_DEVINFO_LIST_DETAIL_DATA_W *out = detail;
+	if (!set)
+		return FALSE;
+	if (!out || out->cbSize != expected)
+		return fail(ERROR_INVALID_USER_BUFFER);
+	memset(out, 0, expected);
+	out->cbSize = expected;
+	out->ClassGuid = set->class_guid;
+	return TRUE;
+}
+
+BOOL WINAPI SetupDiGetDeviceInfoListDetailW(HDEVINFO handle, PSP_DEVINFO_LIST_DETAIL_DATA_W detail)
+{
+	return list_detail(handle, detail, sizeof *detail);
+}
+
+BOOL WINAPI SetupDiGetDeviceInfoListDetailA(HDEVINFO handle, PSP_DEVINFO_LIST_DETAIL_DATA_A detail)
+{
+	return list_detail(handle, detail, sizeof *detail);
+}
+
+/* The path follows the size of the structure, which callers give as their compiler lays it out. */
+static BOOL interface_detail(HDEVINFO handle, SP_DEVICE_INTERFACE_DATA *data, void *detail, DWORD fixed, DWORD size, DWORD *required, SP_DEVINFO_DATA *device, BOOL wide)
+{
+	struct device_set *set = set_of(handle);
+	const struct interface_item *item = NULL;
+	DWORD needed;
+	if (!set)
+		return FALSE;
+	for (DWORD index = 0; data && index < set->interface_count; ++index)
+		if ((ULONG_PTR)set->interfaces[index] == data->Reserved)
+			item = set->interfaces[index];
+	if (!item || (detail && *(DWORD *)detail != fixed) || (!detail && size))
+		return fail(!item ? ERROR_INVALID_PARAMETER : ERROR_INVALID_USER_BUFFER);
+	needed = sizeof(DWORD) + (lstrlenW(item->path) + 1) * (wide ? sizeof(WCHAR) : 1);
+	/* A buffer is never smaller than the structure itself. */
+	if (needed < fixed)
+		needed = fixed;
+	if (required)
+		*required = needed;
+	if (device && !give_device(item_of(set, item->node), device))
+		return FALSE;
+	if (size < needed)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	if (wide)
+		lstrcpyW(((SP_DEVICE_INTERFACE_DETAIL_DATA_W *)detail)->DevicePath, item->path);
+	else
+		WideCharToMultiByte(CP_ACP, 0, item->path, -1, ((SP_DEVICE_INTERFACE_DETAIL_DATA_A *)detail)->DevicePath, size - sizeof(DWORD), NULL, NULL);
+	return TRUE;
+}
+
+BOOL WINAPI SetupDiGetDeviceInterfaceDetailW(HDEVINFO handle, PSP_DEVICE_INTERFACE_DATA data, PSP_DEVICE_INTERFACE_DETAIL_DATA_W detail, DWORD size, PDWORD required, PSP_DEVINFO_DATA device)
+{
+	return interface_detail(handle, data, detail, sizeof *detail, size, required, device, TRUE);
+}
