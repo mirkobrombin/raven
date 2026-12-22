@@ -187,3 +187,101 @@ static UINT play_due(midi_out *output, UINT limit)
 	}
 	return limit;
 }
+
+/* ----- Rendering ----- */
+
+static float side_volume(DWORD first, DWORD second, BOOL right)
+{
+	const WORD one = right ? HIWORD(first) : LOWORD(first), other = right ? HIWORD(second) : LOWORD(second);
+	return (float)one / 65535.0f * ((float)other / 65535.0f) * master_volume();
+}
+
+/* Renders until three periods wait to be played. The engine runs only while something sounds or a stream has events. */
+static void render(midi_out *output)
+{
+	RavenAudioShared *shared = output->shared;
+	UINT64 written = load64(&shared->write_frames);
+	if (!(output->running && output->first) && !synth_sounding(output->synth)) {
+		if (output->started && load64(&shared->position_frames) >= written) {
+			RavenAudioStop(output->stream);
+			output->started = FALSE;
+		}
+		return;
+	}
+	const UINT64 ahead = written - load64(&shared->read_frames);
+	const UINT wanted = shared->period_frames * 3 < shared->buffer_frames ? shared->period_frames * 3 : shared->buffer_frames;
+	UINT room = ahead < wanted ? wanted - (UINT)ahead : 0;
+	const float left = side_volume(output->volume, synth_volume, FALSE), right = side_volume(output->volume, synth_volume, TRUE);
+	while (room) {
+		UINT frames = room;
+		BOOL clocked = output->running && output->first;
+		if (clocked) {
+			frames = play_due(output, room);
+			clocked = output->first != NULL;
+			/* With no place for another report the thread tells the program what there is, then comes back. */
+			if (output->report_count + 2 > REPORTS)
+				break;
+		}
+		const UINT start = (UINT)(written % shared->buffer_frames);
+		if (frames > shared->buffer_frames - start)
+			frames = shared->buffer_frames - start;
+		synth_render(output->synth, output->ring + start * 2, frames, left, right);
+		if (clocked) {
+			output->until -= frames;
+			output->ticks += frames / frames_per_tick(output);
+			output->frames += frames;
+		}
+		written += frames;
+		room -= frames;
+	}
+	store64(&shared->write_frames, written);
+	if (!output->started)
+		output->started = RavenAudioStart(output->stream);
+}
+
+static void midi_free(midi_out *output)
+{
+	if (output->stream)
+		RavenAudioClose(output->stream);
+	if (output->period)
+		CloseHandle(output->period);
+	if (output->wake)
+		CloseHandle(output->wake);
+	if (output->synth)
+		FREE(output->synth);
+	DeleteCriticalSection(&output->lock);
+	FREE(output);
+}
+
+static DWORD WINAPI midi_main(void *parameter)
+{
+	midi_out *output = parameter;
+	const HANDLE events[2] = {output->period, output->wake};
+	report reports[REPORTS];
+	for (;;) {
+		EnterCriticalSection(&output->lock);
+		if (output->closing) {
+			const BOOL free_here = output->closed_by_worker;
+			LeaveCriticalSection(&output->lock);
+			if (free_here) {
+				CloseHandle(output->thread);
+				midi_free(output);
+			}
+			return 0;
+		}
+		render(output);
+		const UINT count = output->report_count;
+		memcpy(reports, output->reports, count * sizeof *reports);
+		output->report_count = 0;
+		const BOOL active = output->started;
+		LeaveCriticalSection(&output->lock);
+		/* The device lives on until this thread leaves, even when a callback closes it. */
+		for (UINT index = 0; index < count; ++index) {
+			if (reports[index].message == MOM_POSITIONCB)
+				reports[index].header->dwOffset = reports[index].offset;
+			notify_send(&output->notify, (HANDLE)output, reports[index].message, (DWORD_PTR)reports[index].header, 0);
+		}
+		if (!count)
+			WaitForMultipleObjects(2, events, FALSE, active ? 100 : INFINITE);
+	}
+}
