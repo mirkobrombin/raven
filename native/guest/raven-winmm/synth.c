@@ -354,3 +354,85 @@ void synth_exclusive(synth *synth, const BYTE *data, DWORD size)
 		synth->master = (float)((data[6] & 0x7f) << 7 | (data[5] & 0x7f)) / 16383.0f;
 	}
 }
+
+static float sine(DWORD phase)
+{
+	const DWORD index = phase >> 22;
+	const float part = (float)(phase & 0x3fffff) / 4194304.0f;
+	return sines[index] + (sines[index + 1] - sines[index]) * part;
+}
+
+/* The share of a turn a pitch makes in a frame, in 32 bits; what the ear cannot hear is held below half a turn. */
+static DWORD step_of(const synth *synth, float pitch)
+{
+	const float share = pitch / synth->rate;
+	return (DWORD)((share < 0.49f ? share : 0.49f) * 4294967296.0f);
+}
+
+/* Adds a voice to the frames; pairs of floats. */
+static void render_voice(synth *synth, voice *voice, float *mix, UINT frames)
+{
+	const channel *channel = &synth->channels[voice->channel];
+	const BOOL drums = voice->channel == 9;
+	const float loudness = (float)(channel->volume * channel->expression) / 16129.0f;
+	const float gain = voice->gain * loudness * loudness * 0.25f, pan = (float)channel->pan / 127.0f;
+	const float left = gain * (1.0f - pan), right = gain * pan;
+	const float pitch = drums ? drum_of(voice->note).pitch : hertz(voice->note * 100 + channel->bend + channel->tuning);
+	const float sustain = voice->patch->sustain;
+	const DWORD modulator = step_of(synth, pitch * voice->patch->ratio);
+	for (UINT frame = 0; frame < frames; ++frame) {
+		if (voice->rising) {
+			voice->level += voice->rise;
+			if (voice->level >= 1.0f) {
+				voice->level = 1.0f;
+				voice->rising = FALSE;
+			}
+		} else if (voice->released) {
+			voice->level *= voice->let_go;
+		} else {
+			voice->level = sustain + (voice->level - sustain) * voice->fall;
+		}
+		if (!voice->rising && voice->level < 0.0005f) {
+			voice->active = FALSE;
+			return;
+		}
+		/* A turn is 2 pi: a depth in radians becomes a share of the 32 bits of the phase. */
+		const float bent = voice->depth * sine(voice->modulator) * 683565275.6f;
+		float sample = sine(voice->carrier + (DWORD)(LONG)bent);
+		if (voice->noise > 0.0f) {
+			synth->random = synth->random * 1664525u + 1013904223u;
+			sample = sample * (1.0f - voice->noise) + (float)(LONG)synth->random / 2147483648.0f * voice->noise;
+		}
+		sample *= voice->level;
+		mix[frame * 2] += sample * left;
+		mix[frame * 2 + 1] += sample * right;
+		voice->carrier += step_of(synth, pitch * (1.0f + voice->slide));
+		voice->modulator += modulator;
+		voice->depth *= voice->depth_fall;
+		voice->slide *= 0.9985f;
+	}
+}
+
+static short to_sample(float value)
+{
+	value *= 32767.0f;
+	return (short)(value > 32767.0f ? 32767.0f : value < -32768.0f ? -32768.0f : value);
+}
+
+void synth_render(synth *synth, short *out, UINT frames, float left, float right)
+{
+	float mix[128];
+	while (frames) {
+		const UINT some = frames < 64 ? frames : 64;
+		memset(mix, 0, sizeof mix);
+		for (int index = 0; index < VOICES; ++index)
+			if (synth->voices[index].active)
+				render_voice(synth, &synth->voices[index], mix, some);
+		for (UINT frame = 0; frame < some; ++frame) {
+			out[frame * 2] = to_sample(mix[frame * 2] * left * synth->master);
+			out[frame * 2 + 1] = to_sample(mix[frame * 2 + 1] * right * synth->master);
+		}
+		out += some * 2;
+		frames -= some;
+	}
+}

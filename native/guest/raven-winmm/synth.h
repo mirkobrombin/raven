@@ -20,7 +20,7 @@ void synth_message(synth *synth, DWORD message);
 void synth_exclusive(synth *synth, const BYTE *data, DWORD size);
 /* Ends every note, at once or as a key is let go. */
 void synth_silence(synth *synth, BOOL at_once);
-/* Adds nothing to what out holds: writes frames pairs of samples, scaled by the volume of each side from 0 to 1. */
+/* Writes frames pairs of samples, scaled by the volume of each side from 0 to 1. */
 void synth_render(synth *synth, short *out, UINT frames, float left, float right);
 /* Whether anything still sounds. */
 BOOL synth_sounding(const synth *synth);
