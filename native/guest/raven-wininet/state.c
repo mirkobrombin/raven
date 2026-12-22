@@ -96,3 +96,93 @@ BOOL WINAPI InternetCheckConnectionA(LPCSTR address, DWORD flags, DWORD reserved
 	SetLastError(error);
 	return reached;
 }
+
+/* ---- modems ---- */
+
+BOOL WINAPI InternetAutodial(DWORD flags, HWND owner) { return has_route() ? TRUE : fail(ERROR_INTERNET_DISCONNECTED); }
+BOOL WINAPI InternetAutodialHangup(DWORD reserved) { return TRUE; }
+BOOL WINAPI InternetGoOnlineW(LPWSTR url, HWND owner, DWORD flags) { return InternetAutodial(flags, owner); }
+BOOL WINAPI InternetGoOnlineA(LPSTR url, HWND owner, DWORD flags) { return InternetAutodial(flags, owner); }
+BOOL WINAPI InternetGoOnline(LPSTR url, HWND owner, DWORD flags) { return InternetAutodial(flags, owner); }
+
+static DWORD dial(DWORD_PTR *connection)
+{
+	if (!connection)
+		return ERROR_INVALID_PARAMETER;
+	*connection = 0;
+	return ERROR_INTERNET_CANNOT_CONNECT;
+}
+
+DWORD WINAPI InternetDialW(HWND owner, LPWSTR name, DWORD flags, DWORD_PTR *connection, DWORD reserved) { return dial(connection); }
+DWORD WINAPI InternetDialA(HWND owner, LPSTR name, DWORD flags, DWORD_PTR *connection, DWORD reserved) { return dial(connection); }
+
+DWORD WINAPI InternetDial(HWND owner, LPSTR name, DWORD flags, DWORD *connection, DWORD reserved)
+{
+	DWORD_PTR none;
+	if (connection)
+		*connection = 0;
+	return dial(connection ? &none : NULL);
+}
+
+DWORD WINAPI InternetHangUp(DWORD_PTR connection, DWORD reserved) { return ERROR_INVALID_HANDLE; }
+BOOL WINAPI InternetSetDialStateW(LPCWSTR name, DWORD state, DWORD reserved) { return fail(ERROR_CALL_NOT_IMPLEMENTED); }
+BOOL WINAPI InternetSetDialStateA(LPCSTR name, DWORD state, DWORD reserved) { return fail(ERROR_CALL_NOT_IMPLEMENTED); }
+BOOL WINAPI InternetSetDialState(LPCSTR name, DWORD state, DWORD reserved) { return fail(ERROR_CALL_NOT_IMPLEMENTED); }
+
+/* ---- what the user decided about the cookies of sites ---- */
+
+static const WCHAR decisions[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\P3P\\History";
+
+BOOL WINAPI InternetSetPerSiteCookieDecisionW(LPCWSTR host, DWORD decision)
+{
+	HKEY key, site;
+	LONG error;
+	if (!host || !host[0] || find_character(host, L'\\') || decision > COOKIE_STATE_REJECT)
+		return fail(ERROR_INVALID_PARAMETER);
+	error = RegCreateKeyExW(HKEY_CURRENT_USER, decisions, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+	if (error)
+		return fail(error);
+	if (decision == COOKIE_STATE_UNKNOWN) {
+		RegDeleteKeyW(key, host);
+	} else if (!(error = RegCreateKeyExW(key, host, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &site, NULL))) {
+		error = RegSetValueExW(site, NULL, 0, REG_DWORD, (const BYTE *)&decision, sizeof decision);
+		RegCloseKey(site);
+	}
+	RegCloseKey(key);
+	return error ? fail(error) : TRUE;
+}
+
+BOOL WINAPI InternetSetPerSiteCookieDecisionA(LPCSTR host, DWORD decision)
+{
+	WCHAR *wide = widen(host);
+	const BOOL done = InternetSetPerSiteCookieDecisionW(wide, decision);
+	give_back(wide);
+	return done;
+}
+
+BOOL WINAPI InternetGetPerSiteCookieDecisionW(LPCWSTR host, unsigned long *decision)
+{
+	DWORD size = sizeof *decision;
+	HKEY key, site;
+	LONG error;
+	if (!host || !decision)
+		return fail(ERROR_INVALID_PARAMETER);
+	error = RegOpenKeyExW(HKEY_CURRENT_USER, decisions, 0, KEY_READ, &key);
+	if (error)
+		return fail(error);
+	error = RegOpenKeyExW(key, host, 0, KEY_READ, &site);
+	if (!error) {
+		error = RegQueryValueExW(site, NULL, NULL, NULL, (BYTE *)decision, &size);
+		RegCloseKey(site);
+	}
+	RegCloseKey(key);
+	return error ? fail(error) : TRUE;
+}
+
+BOOL WINAPI InternetGetPerSiteCookieDecisionA(LPCSTR host, unsigned long *decision)
+{
+	WCHAR *wide = widen(host);
+	const BOOL done = InternetGetPerSiteCookieDecisionW(wide, decision);
+	give_back(wide);
+	return done;
+}
