@@ -319,3 +319,100 @@ void NativeDesktop::register_metafile_images(ApiRegistry &registry)
 			record_image(recording, 0, to, image, rop_srcpaint);
 		});
 }
+
+void NativeDesktop::register_metafile_text(ApiRegistry &registry)
+{
+	struct Text {
+		int32_t x, y;
+		uint32_t options;
+		std::optional<DesktopRect> rect;
+		uint64_t address;
+		int32_t count;
+		uint64_t advances;
+		bool ansi;
+	};
+	const auto measure = [&registry](bool ansi) { return registry.find(ansi ? "GetTextExtentExPointA" : "GetTextExtentExPointW")->second; };
+	const auto record = [measure = std::array{measure(false), measure(true)}](Recording &recording, const Text &text) {
+		auto &call = recording.call;
+		auto &dc = recording.dc;
+		if (text.count < 0 || text.count > 65536)
+			throw uint32_t(87);
+		const auto count = size_t(text.count);
+		const size_t unit = text.ansi && !(text.options & 0x10) ? 1 : 2;
+		const auto characters = count ? call.read(text.address, count * unit) : std::vector<uint8_t>();
+		// Where each character ends and the size of the text, as the font of the context gives them.
+		std::vector<int32_t> advances(count);
+		int32_t width = 0, height = 0;
+		if (count) {
+			const auto ends = call.lend(std::vector<uint8_t>(count * 4)), size = call.lend(std::vector<uint8_t>(8));
+			auto measuring = call.with({call[0], text.address, uint64_t(count), 0, 0, ends, size});
+			measure[text.ansi](measuring);
+			height = call.load<int32_t>(size + 4);
+			for (size_t i = 0, last = 0; i < count; ++i) {
+				const auto end = call.load<int32_t>(ends + i * 4);
+				advances[i] = end - int32_t(last);
+				last = size_t(end);
+			}
+		}
+		const size_t step = text.options & 0x2000 ? 8 : 4;
+		for (size_t i = 0; text.advances && i < count; ++i)
+			advances[i] = call.load<int32_t>(text.advances + i * step);
+		for (const auto advance : advances)
+			width += advance;
+		// The box of the text around the point it hangs from.
+		const int32_t x = dc.text_align & 1 ? dc.position_x : text.x, y = dc.text_align & 1 ? dc.position_y : text.y;
+		const int32_t left = (dc.text_align & 6) == 6 ? x - width / 2 : dc.text_align & 2 ? x - width : x;
+		const int32_t top = (dc.text_align & 24) == 24 ? y - height * 4 / 5 : dc.text_align & 8 ? y - height : y;
+		DesktopRect box{left, top, left + width, top + height};
+		if (text.rect && text.options & 2)
+			box = {std::min(box.left, text.rect->left), std::min(box.top, text.rect->top), std::max(box.right, text.rect->right), std::max(box.bottom, text.rect->bottom)};
+		const auto pixels = recording.cover(box);
+		RecordFields fields;
+		if (recording.file.enhanced) {
+			constexpr uint32_t fixed = 76;
+			const auto after = uint32_t((characters.size() + 3) / 4 * 4);
+			const auto &device = recording.file.device;
+			const auto scale = [](int32_t millimetres, int32_t pixels) { return 100.0 * millimetres / std::max(pixels, 1); };
+			fields.rect(pixels).u32(dc.graphics_mode).f32(scale(device.millimetres_x, device.pixels_x)).f32(scale(device.millimetres_y, device.pixels_y));
+			fields.i32(text.x).i32(text.y).u32(uint32_t(count)).u32(fixed).u32(text.options & ~0x2000U).rect(text.rect.value_or(DesktopRect{0, 0, -1, -1}));
+			fields.u32(fixed + after).raw(characters).align(4);
+			for (const auto advance : advances)
+				fields.i32(advance);
+			recording.file.add(unit == 1 ? emr_exttextouta : emr_exttextoutw, fields);
+			return;
+		}
+		if (text.options & 0x10)
+			return;
+		std::vector<uint8_t> narrow;
+		for (size_t i = 0; i < characters.size(); i += unit)
+			narrow.push_back(unit == 1 || !characters[i + 1] ? characters[i] : uint8_t('?'));
+		if (!text.advances && !text.rect) {
+			fields.u16(uint32_t(count)).raw(narrow).align(2).u16(uint32_t(text.y)).u16(uint32_t(text.x));
+			recording.file.add(meta_textout, fields);
+			return;
+		}
+		fields.u16(uint32_t(text.y)).u16(uint32_t(text.x)).u16(uint32_t(count)).u16(text.options & 6);
+		if (text.rect && text.options & 6)
+			fields.u16(uint32_t(text.rect->left)).u16(uint32_t(text.rect->top)).u16(uint32_t(text.rect->right)).u16(uint32_t(text.rect->bottom));
+		fields.raw(narrow).align(2);
+		if (text.advances)
+			for (const auto advance : advances)
+				fields.u16(uint32_t(advance));
+		recording.file.add(meta_exttextout, fields);
+	};
+	for (const bool ansi : {false, true}) {
+		wrap_recorded(registry, objects, ansi ? "TextOutA" : "TextOutW", 5, [record, ansi](Recording &recording) {
+			const auto &call = recording.call;
+			record(recording, {call.i32(1), call.i32(2), 0, std::nullopt, call[3], call.i32(4), 0, ansi});
+		});
+		wrap_recorded(registry, objects, ansi ? "ExtTextOutA" : "ExtTextOutW", 8, [record, ansi](Recording &recording) {
+			const auto &call = recording.call;
+			std::optional<DesktopRect> rect;
+			if (call[4])
+				rect = read_rectangle(call, call[4]);
+			record(recording, {call.i32(1), call.i32(2), call.u32(3), rect, call[5], call.i32(6), call[7], ansi});
+		});
+	}
+}
+
+}
