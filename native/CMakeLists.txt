@@ -3528,6 +3528,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_gamepad_x${width} COMMAND raven --run-process --execution=native ${gamepad_client})
                     set_tests_properties(native_gamepad_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/gamepad-prefix${width};RAVEN_GAMEPAD_RECORDING=${PROJECT_SOURCE_DIR}/testdata/native_loader/gamepad_recording.txt")
+                    set(midi_client ${CMAKE_CURRENT_BINARY_DIR}/midi${width}.exe)
+                    add_custom_command(OUTPUT ${midi_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${midi_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/midi_client.c -lwinmm -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/midi_client.c VERBATIM)
+                    add_custom_target(midi_fixture_x${width} ALL DEPENDS ${midi_client})
+                    add_test(NAME native_midi_x${width} COMMAND raven --run-process --execution=native ${midi_client})
+                    set_tests_properties(native_midi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/midi-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
