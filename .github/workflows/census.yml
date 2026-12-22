@@ -33,7 +33,10 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends 7zip innoextract binutils-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends 7zip innoextract binutils-mingw-w64-x86-64 \
+            libfreetype6 libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libglu1-mesa libwayland-client0 libwayland-egl1 \
+            libpixman-1-0 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libxcb-xfixes0 libxcb-xinput0 libopengl0 \
+            libpulse0
 
       - name: Download the nightly
         env:
