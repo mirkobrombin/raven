@@ -408,3 +408,101 @@ static BOOL ends_with_private(const WCHAR *type)
 	return !lstrcmpW(type, BCRYPT_PRIVATE_KEY_BLOB) || !lstrcmpW(type, L"RSAPRIVATEBLOB") || !lstrcmpW(type, L"RSAFULLPRIVATEBLOB") || !lstrcmpW(type, L"ECCPRIVATEBLOB") ||
 		!lstrcmpW(type, L"DHPRIVATEBLOB") || !lstrcmpW(type, LEGACY_RSAPRIVATE_BLOB);
 }
+
+static SECURITY_STATUS export_cipher(const struct key *key, BYTE *out, DWORD room, DWORD *needed)
+{
+	BYTE *plain, *blob;
+	DWORD size;
+	const DWORD name = (lstrlenW(key->algorithm->name) + 1) * sizeof(WCHAR), start = sizeof(BCRYPT_KEY_DATA_BLOB_HEADER);
+	NCRYPT_KEY_BLOB_HEADER header = {sizeof header, NCRYPT_CIPHER_KEY_BLOB_MAGIC, name, key->bits / 8};
+	SECURITY_STATUS status = copy_blob(key, BCRYPT_KEY_DATA_BLOB, &plain, &size);
+	if (status != ERROR_SUCCESS)
+		return status;
+	header.cbKeyData = size - start;
+	blob = take(sizeof header + name + header.cbKeyData);
+	if (blob) {
+		memcpy(blob, &header, sizeof header);
+		memcpy(blob + sizeof header, key->algorithm->name, name);
+		memcpy(blob + sizeof header + name, plain + start, header.cbKeyData);
+		status = give(blob, sizeof header + name + header.cbKeyData, out, room, needed);
+		SecureZeroMemory(blob, sizeof header + name + header.cbKeyData);
+	}
+	SecureZeroMemory(plain, size);
+	give_back(plain);
+	give_back(blob);
+	return blob ? status : NTE_NO_MEMORY;
+}
+
+SECURITY_STATUS WINAPI NCryptExportKey(NCRYPT_KEY_HANDLE handle, NCRYPT_KEY_HANDLE wrapping, LPCWSTR type, NCryptBufferDesc *list, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	const struct key *key = key_of(handle);
+	const NCryptBuffer *password = parameter(list, NCRYPTBUFFER_PKCS_SECRET), *sealing = parameter(list, NCRYPTBUFFER_PKCS_ALG_PARAM);
+	DWORD size = 0;
+	NTSTATUS status;
+	if (!key)
+		return NTE_INVALID_HANDLE;
+	if (!type || !needed)
+		return NTE_INVALID_PARAMETER;
+	if (!key->ready)
+		return NTE_BAD_KEY_STATE;
+	if (wrapping)
+		return NTE_NOT_SUPPORTED;
+	if (!lstrcmpW(type, NCRYPT_PKCS8_PRIVATE_KEY_BLOB)) {
+		/* A sealed file may leave where the bare key may not. */
+		const DWORD allowed = NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG | (password ? NCRYPT_ALLOW_EXPORT_FLAG : 0);
+		const CRYPT_PKCS12_PBE_PARAMS *pbe = sealing && sealing->cbBuffer >= sizeof *pbe ? sealing->pvBuffer : NULL;
+		if (!key->secret || !(key->policy & allowed))
+			return NTE_NOT_SUPPORTED;
+		if (pbe && pbe->cbSalt > sealing->cbBuffer - sizeof *pbe)
+			return NTE_INVALID_PARAMETER;
+		status = RavenWriteKeyFile(key->handle, password ? password->pvBuffer : NULL, password ? password->cbBuffer : 0, pbe ? pbe->iIterations : 2048, pbe && pbe->cbSalt ? (const BYTE *)(pbe + 1) : NULL,
+			pbe ? pbe->cbSalt : 0, out, room, &size);
+		*needed = size;
+		return security_status(status);
+	}
+	if (is_cipher(key))
+		return lstrcmpW(type, NCRYPT_CIPHER_KEY_BLOB) || !(key->policy & NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG) ? NTE_NOT_SUPPORTED : export_cipher(key, out, room, needed);
+	if (ends_with_private(type) && (!key->secret || !(key->policy & NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG)))
+		return NTE_NOT_SUPPORTED;
+	status = BCryptExportKey(key->handle, NULL, type, out, room, &size, 0);
+	*needed = size;
+	return security_status(status);
+}
+
+/* A key of CryptoAPI becomes one of these when its provider lets it out. */
+SECURITY_STATUS WINAPI NCryptTranslateHandle(NCRYPT_PROV_HANDLE *provider_out, NCRYPT_KEY_HANDLE *out, HCRYPTPROV legacy, HCRYPTKEY legacy_key, DWORD spec, DWORD flags)
+{
+	HCRYPTKEY pair = legacy_key;
+	NCRYPT_PROV_HANDLE provider;
+	BYTE *blob = NULL;
+	DWORD size = 0;
+	SECURITY_STATUS status;
+	if (!out || (!legacy && !legacy_key))
+		return NTE_INVALID_PARAMETER;
+	if (!legacy_key && !CryptGetUserKey(legacy, spec ? spec : AT_KEYEXCHANGE, &pair))
+		return GetLastError();
+	if (CryptExportKey(pair, 0, PRIVATEKEYBLOB, 0, NULL, &size) && (blob = take(size)) && CryptExportKey(pair, 0, PRIVATEKEYBLOB, 0, blob, &size))
+		status = NCryptOpenStorageProvider(&provider, NULL, 0);
+	else
+		status = blob || !size ? (SECURITY_STATUS)GetLastError() : NTE_NO_MEMORY;
+	if (status == ERROR_SUCCESS) {
+		status = NCryptImportKey(provider, 0, LEGACY_RSAPRIVATE_BLOB, NULL, out, blob, size, 0);
+		if (status == ERROR_SUCCESS && provider_out)
+			*provider_out = provider;
+		else if (status != ERROR_SUCCESS)
+			NCryptFreeObject(provider);
+	}
+	if (blob)
+		SecureZeroMemory(blob, size);
+	give_back(blob);
+	if (!legacy_key)
+		CryptDestroyKey(pair);
+	return status;
+}
+
+/* The key when it is finished and has what the work takes. */
+static SECURITY_STATUS usable(NCRYPT_KEY_HANDLE handle, BOOL secret, struct key **key)
+{
+	*key = key_of(handle);
+	return !*key ? NTE_INVALID_HANDLE : !(*key)->ready ? NTE_BAD_KEY_STATE : secret && !(*key)->secret ? NTE_NO_KEY : ERROR_SUCCESS;
+}
