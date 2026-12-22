@@ -542,3 +542,99 @@ NTSTATUS NTAPI HidP_UsageListDifference(PUSAGE before, PUSAGE now, PUSAGE releas
 		made[come++] = 0;
 	return HIDP_STATUS_SUCCESS;
 }
+
+ULONG NTAPI HidP_MaxDataListLength(HIDP_REPORT_TYPE kind, PHIDP_PREPARSED_DATA preparsed)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const struct control *control;
+	ULONG count, most = 0;
+	if (check(data, kind, NULL, 0) != HIDP_STATUS_SUCCESS)
+		return 0;
+	for (control = controls_of(data, kind, &count); count--; ++control)
+		most += control->flags & is_button ? control->count : usages(control);
+	return most;
+}
+
+/* The pressed buttons and all values of a report, by their numbers. */
+NTSTATUS NTAPI HidP_GetData(HIDP_REPORT_TYPE kind, PHIDP_DATA list, PULONG length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const NTSTATUS status = check(data, kind, report, size);
+	const struct control *control;
+	const ULONG room = *length;
+	ULONG count;
+	if (status != HIDP_STATUS_SUCCESS)
+		return status;
+	*length = 0;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		const BOOL button = control->flags & is_button, several = control->flags & (is_range | is_array);
+		/* A usage with several values is no single datum. */
+		if (control->report != (UCHAR)report[0] || (!button && !several && control->count > 1))
+			continue;
+		for (ULONG place = 0; place < control->count; ++place) {
+			const USAGE usage = control->flags & is_array ? array_usage(control, report, place) : (USAGE)(control->usage_low + (several ? place : 0));
+			const ULONG value = control->flags & is_array ? usage != 0 : get_bits(report, first_bit(control) + place * control->size, control->size);
+			if (button && !value)
+				continue;
+			if (*length < room) {
+				memset(&list[*length], 0, sizeof *list);
+				list[*length].DataIndex = (USHORT)(control->data_low + usage - control->usage_low);
+				if (button)
+					list[*length].On = TRUE;
+				else
+					list[*length].RawValue = value;
+			}
+			++*length;
+		}
+	}
+	return *length > room ? HIDP_STATUS_BUFFER_TOO_SMALL : HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_SetData(HIDP_REPORT_TYPE kind, PHIDP_DATA list, PULONG length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, size);
+	for (ULONG index = 0; status == HIDP_STATUS_SUCCESS && index < *length; ++index) {
+		ULONG count;
+		const struct control *control = controls_of(data, kind, &count);
+		while (count && (list[index].DataIndex < control->data_low || list[index].DataIndex > control->data_high))
+			--count, ++control;
+		if (!count) {
+			status = HIDP_STATUS_DATA_INDEX_NOT_FOUND;
+		} else if (control->report != (UCHAR)report[0]) {
+			status = HIDP_STATUS_INCOMPATIBLE_REPORT_ID;
+		} else {
+			const USAGE usage = (USAGE)(control->usage_low + list[index].DataIndex - control->data_low);
+			if (control->flags & is_button)
+				status = change_usage(data, kind, control->page, control->collection, usage, report, list[index].On);
+			else if (control->count > 1 && !(control->flags & is_range))
+				status = HIDP_STATUS_IS_VALUE_ARRAY;
+			else
+				put_bits(report, value_bit(control, usage), control->size, list[index].RawValue);
+		}
+		if (status != HIDP_STATUS_SUCCESS)
+			*length = index;
+	}
+	return status;
+}
+
+/* The reader keeps no items it does not know, so no control has any. */
+NTSTATUS NTAPI HidP_GetExtendedAttributes(HIDP_REPORT_TYPE kind, USHORT index, PHIDP_PREPARSED_DATA preparsed, PHIDP_EXTENDED_ATTRIBUTES attributes, PULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const NTSTATUS status = check(data, kind, NULL, 0);
+	const ULONG room = *length;
+	if (status != HIDP_STATUS_SUCCESS)
+		return status;
+	*length = FIELD_OFFSET(HIDP_EXTENDED_ATTRIBUTES, Data);
+	if (room < *length)
+		return HIDP_STATUS_BUFFER_TOO_SMALL;
+	memset(attributes, 0, *length);
+	return HIDP_STATUS_SUCCESS;
+}
+
+/* The keyboard is no HID device here, and its keys come as messages. */
+NTSTATUS NTAPI HidP_TranslateUsagesToI8042ScanCodes(PUSAGE list, ULONG length, HIDP_KEYBOARD_DIRECTION direction, PHIDP_KEYBOARD_MODIFIER_STATE state, PHIDP_INSERT_SCANCODES insert, PVOID context)
+{
+	return HIDP_STATUS_I8042_TRANS_UNKNOWN;
+}
