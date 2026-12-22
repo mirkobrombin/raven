@@ -96,3 +96,86 @@ std::vector<uint8_t> PrinterSettings::mode(const std::string &printer, bool wide
 		text(form_at - shift, sheet->name);
 	return bytes;
 }
+
+std::array<int32_t, 2> PrinterSettings::size() const
+{
+	const auto *sheet = paper_of(paper);
+	const auto &usual = sheet ? *sheet : *paper_of(9);
+	const int32_t across = width ? width : usual.width, down = length ? length : usual.height;
+	return orientation == 2 ? std::array{down, across} : std::array{across, down};
+}
+
+std::array<int32_t, 2> PrinterSettings::pixels() const
+{
+	const auto [across, down] = size();
+	const int64_t density = resolution();
+	return {std::clamp(int32_t(across * density / 254), 1, 8192), std::clamp(int32_t(down * density / 254), 1, 8192)};
+}
+
+int32_t PrinterSettings::resolution() const
+{
+	// 64 MB of pixels is the most a bitmap holds: 300 dots to an inch fit up to somewhat more than a Legal sheet.
+	const auto [across, down] = size();
+	return int64_t(across) * down <= 2600 * 4000 ? 300 : 150;
+}
+
+std::vector<uint8_t> run_lengths(std::span<const uint8_t> bytes)
+{
+	std::vector<uint8_t> packed;
+	for (size_t at = 0; at < bytes.size();) {
+		size_t run = 1;
+		while (run < 128 && at + run < bytes.size() && bytes[at + run] == bytes[at])
+			++run;
+		if (run >= 3) {
+			packed.push_back(uint8_t(257 - run));
+			packed.push_back(bytes[at]);
+			at += run;
+			continue;
+		}
+		// Bytes as they are, up to where three alike begin.
+		size_t end = at + run;
+		while (end < bytes.size() && end - at < 128 && !(end + 2 < bytes.size() && bytes[end] == bytes[end + 1] && bytes[end] == bytes[end + 2]))
+			++end;
+		packed.push_back(uint8_t(end - at - 1));
+		packed.insert(packed.end(), bytes.begin() + ptrdiff_t(at), bytes.begin() + ptrdiff_t(end));
+		at = end;
+	}
+	packed.push_back(128);
+	return packed;
+}
+
+void PrintedDocument::add_page(std::span<const uint8_t> pixels, int32_t width, int32_t height, int32_t resolution)
+{
+	Sheet sheet{width, height, resolution, 0, 0, 0, 0, true, {}};
+	int32_t left = width, right = 0, top = height, bottom = 0;
+	for (int32_t row = 0; row < height; ++row)
+		for (int32_t column = 0; column < width; ++column) {
+			const uint8_t *pixel = pixels.data() + (size_t(row) * size_t(width) + size_t(column)) * 4;
+			if ((pixel[0] & pixel[1] & pixel[2]) == 0xff)
+				continue;
+			left = std::min(left, column);
+			right = std::max(right, column + 1);
+			top = std::min(top, row);
+			bottom = row + 1;
+			sheet.grey = sheet.grey && pixel[0] == pixel[1] && pixel[1] == pixel[2];
+		}
+	if (left < right) {
+		sheet.left = left;
+		sheet.top = top;
+		sheet.columns = right - left;
+		sheet.rows = bottom - top;
+		std::vector<uint8_t> samples;
+		samples.reserve(size_t(sheet.columns) * size_t(sheet.rows) * (sheet.grey ? 1 : 3));
+		for (int32_t row = top; row < bottom; ++row)
+			for (int32_t column = left; column < right; ++column) {
+				const uint8_t *pixel = pixels.data() + (size_t(row) * size_t(width) + size_t(column)) * 4;
+				samples.push_back(pixel[2]);
+				if (!sheet.grey) {
+					samples.push_back(pixel[1]);
+					samples.push_back(pixel[0]);
+				}
+			}
+		sheet.image = run_lengths(samples);
+	}
+	sheets.push_back(std::move(sheet));
+}
