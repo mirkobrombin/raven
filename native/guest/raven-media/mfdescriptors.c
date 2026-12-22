@@ -168,3 +168,100 @@ static HRESULT WINAPI stream_query(IMFStreamDescriptor *self, REFIID iid, void *
 }
 
 static ULONG WINAPI stream_reference(IMFStreamDescriptor *self) { return (ULONG)InterlockedIncrement(&((stream_descriptor *)self)->references); }
+
+static ULONG WINAPI stream_release(IMFStreamDescriptor *self)
+{
+	stream_descriptor *stream = (stream_descriptor *)self;
+	const LONG left = InterlockedDecrement(&stream->references);
+	if (left)
+		return (ULONG)left;
+	for (DWORD index = 0; index < stream->count; ++index)
+		if (stream->types[index])
+			IMFMediaType_Release(stream->types[index]);
+	if (stream->current)
+		IMFMediaType_Release(stream->current);
+	if (stream->attributes)
+		IMFAttributes_Release(stream->attributes);
+	DeleteCriticalSection(&stream->lock);
+	LocalFree(stream);
+	return 0;
+}
+
+static HRESULT WINAPI stream_id(IMFStreamDescriptor *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((stream_descriptor *)self)->id;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_handler(IMFStreamDescriptor *self, IMFMediaTypeHandler **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = &((stream_descriptor *)self)->handler;
+	IMFStreamDescriptor_AddRef(self);
+	return S_OK;
+}
+
+static IMFStreamDescriptorVtbl stream_table = {stream_query, stream_reference, stream_release, ATTRIBUTE_METHODS(stream), stream_id, stream_handler};
+
+static HRESULT WINAPI handler_query(IMFMediaTypeHandler *self, REFIID iid, void **out)
+{
+	return stream_query(&stream_of_handler(self)->face, iid, out);
+}
+
+static ULONG WINAPI handler_reference(IMFMediaTypeHandler *self) { return stream_reference(&stream_of_handler(self)->face); }
+static ULONG WINAPI handler_release(IMFMediaTypeHandler *self) { return stream_release(&stream_of_handler(self)->face); }
+
+static HRESULT WINAPI handler_supported(IMFMediaTypeHandler *self, IMFMediaType *type, IMFMediaType **closest)
+{
+	const DWORD wanted = MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_TYPES;
+	stream_descriptor *stream = stream_of_handler(self);
+	DWORD flags;
+	if (!type)
+		return E_POINTER;
+	if (closest)
+		*closest = NULL;
+	for (DWORD index = 0; index < stream->count; ++index)
+		if (SUCCEEDED(IMFMediaType_IsEqual(stream->types[index], type, &flags)) && (flags & wanted) == wanted)
+			return S_OK;
+	return MF_E_INVALIDMEDIATYPE;
+}
+
+static HRESULT WINAPI handler_count(IMFMediaTypeHandler *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = stream_of_handler(self)->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI handler_get(IMFMediaTypeHandler *self, DWORD index, IMFMediaType **out)
+{
+	stream_descriptor *stream = stream_of_handler(self);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (index >= stream->count)
+		return MF_E_NO_MORE_TYPES;
+	*out = stream->types[index];
+	IMFMediaType_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI handler_set_current(IMFMediaTypeHandler *self, IMFMediaType *type)
+{
+	stream_descriptor *stream = stream_of_handler(self);
+	IMFMediaType *before;
+	if (!type)
+		return E_POINTER;
+	IMFMediaType_AddRef(type);
+	EnterCriticalSection(&stream->lock);
+	before = stream->current;
+	stream->current = type;
+	LeaveCriticalSection(&stream->lock);
+	if (before)
+		IMFMediaType_Release(before);
+	return S_OK;
+}
