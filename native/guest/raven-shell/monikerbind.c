@@ -154,3 +154,101 @@ static HRESULT class_object(moniker *self, IBindCtx *context, IMoniker *left, RE
 	IClassActivator_Release(activator);
 	return result;
 }
+
+HRESULT raven_bind_object(moniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	IOleItemContainer *container;
+	IMoniker *before, *last;
+	IUnknown *object;
+	HRESULT result;
+	if (self->kind == KIND_FILE || self->kind == KIND_COMPOSITE || (self->kind == KIND_ITEM && left)) {
+		object = running_with(self, context, left);
+		if (object)
+			return give(object, context, iid, out);
+	}
+	switch (self->kind) {
+	case KIND_FILE:
+		return left ? open_file_with(self, context, left, iid, out) : open_file(self, context, iid, out);
+	case KIND_ITEM:
+		result = container_of(context, left, &container);
+		if (FAILED(result))
+			return result;
+		result = IOleItemContainer_GetObject(container, self->text, speed_of(context), context, iid, out);
+		IOleItemContainer_Release(container);
+		return result;
+	case KIND_POINTER:
+		return self->object ? IUnknown_QueryInterface(self->object, iid, out) : E_UNEXPECTED;
+	case KIND_CLASS:
+		return class_object(self, context, left, iid, out);
+	case KIND_NEW: {
+		const BIND_OPTS2 options = options_of(context);
+		if (IsEqualIID(iid, &IID_IClassFactory))
+			return class_object(self, context, NULL, iid, out);
+		return CoCreateInstance(&self->clsid, NULL, options.dwClassContext, iid, out);
+	}
+	case KIND_COMPOSITE:
+		if (!self->count)
+			return E_UNEXPECTED;
+		result = split(self, left, &before, &last);
+		if (FAILED(result))
+			return result;
+		result = IMoniker_BindToObject(last, context, before, iid, out);
+		if (before)
+			IMoniker_Release(before);
+		return result;
+	default:
+		return E_NOTIMPL;
+	}
+}
+
+HRESULT raven_bind_storage(moniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	const BIND_OPTS2 options = options_of(context);
+	IOleItemContainer *container;
+	IMoniker *before, *last;
+	HRESULT result;
+	switch (self->kind) {
+	case KIND_FILE:
+		if (IsEqualIID(iid, &IID_IStorage))
+			return StgOpenStorage(self->text, NULL, options.grfMode | (options.grfMode & 0x70 ? 0 : STGM_SHARE_EXCLUSIVE), NULL, 0, (IStorage **)out);
+		if (IsEqualIID(iid, &IID_IStream))
+			return SHCreateStreamOnFileEx(self->text, options.grfMode, 0, FALSE, NULL, (IStream **)out);
+		return E_NOINTERFACE;
+	case KIND_ITEM:
+		result = container_of(context, left, &container);
+		if (FAILED(result))
+			return result;
+		result = IOleItemContainer_GetObjectStorage(container, self->text, context, iid, out);
+		IOleItemContainer_Release(container);
+		return result;
+	case KIND_COMPOSITE:
+		if (!self->count)
+			return E_UNEXPECTED;
+		result = split(self, left, &before, &last);
+		if (FAILED(result))
+			return result;
+		result = IMoniker_BindToStorage(last, context, before, iid, out);
+		if (before)
+			IMoniker_Release(before);
+		return result;
+	case KIND_ANTI:
+		return E_NOTIMPL;
+	default:
+		return raven_bind_object(self, context, left, iid, out);
+	}
+}
+
+HRESULT raven_moniker_running(moniker *self, IBindCtx *context, IMoniker *left, IMoniker *newly)
+{
+	if (newly)
+		return IMoniker_IsEqual(&self->iface, newly);
+	if (self->kind == KIND_POINTER)
+		return S_OK;
+	if (self->kind == KIND_ANTI || self->kind == KIND_CLASS || self->kind == KIND_NEW)
+		return S_FALSE;
+	IUnknown *object = running_with(self, context, left);
+	if (!object)
+		return S_FALSE;
+	IUnknown_Release(object);
+	return S_OK;
+}
