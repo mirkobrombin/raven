@@ -26,6 +26,8 @@ public Windows headers. It supplies what the system libraries of the guest canno
 - `SHBrowseForFolder` (`browse.c`), which chooses the folder in the file dialog.
 - who opens a document, showing it in its folder, and the recycle bin of drive C: (`opening.c`).
 - what the registry says of an embedded class (`oleclass.c`): its names, verbs, formats and replacements, and the class of a file.
+- the monikers of the system (`moniker.c`): files, items, classes, pointers, new objects and their composites; what they lead to, how
+  names become monikers and their form in a stream are in `monikerbind.c`.
 - the holders of an object's listeners (`oleadvise.c`), the menu bar and keys it shares with its container (`olemenu.c`), and the small
   calls about threads, libraries and proxies (`comcalls.c`).
 - the known folder manager (`knownfolder.c`): `IKnownFolderManager` and `IKnownFolder` for the standard folders, with their

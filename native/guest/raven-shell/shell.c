@@ -717,6 +717,8 @@ static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 HRESULT raven_make_shell_link(REFIID iid, void **out);
 HRESULT raven_make_known_folder_manager(REFIID iid, void **out);
 HRESULT raven_make_global_interface_table(REFIID iid, void **out);
+BOOL raven_moniker_class(REFCLSID clsid);
+HRESULT raven_make_moniker(REFCLSID clsid, REFIID iid, void **out);
 HRESULT raven_create_registered(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **out);
 HRESULT raven_registered_class_object(REFCLSID clsid, DWORD context, REFIID iid, void **out);
 
@@ -864,6 +866,8 @@ static HRESULT make_builtin(REFCLSID clsid, REFIID iid, void **out, BOOL *served
 		return raven_make_known_folder_manager(iid, out);
 	if (same_iid(clsid, &global_interface_table_class))
 		return raven_make_global_interface_table(iid, out);
+	if (raven_moniker_class(clsid))
+		return raven_make_moniker(clsid, iid, out);
 	*served = FALSE;
 	return REGDB_E_CLASSNOTREG;
 }
@@ -909,7 +913,7 @@ static BOOL builtin_class(REFCLSID clsid)
 {
 	return same_iid(clsid, &CLSID_FileOpenDialog) || same_iid(clsid, &CLSID_FileSaveDialog) || same_iid(clsid, &CLSID_ShellLink) ||
 		same_iid(clsid, &CLSID_TaskbarList) || same_iid(clsid, &CLSID_KnownFolderManager) || same_iid(clsid, &global_options_class) ||
-		same_iid(clsid, &global_interface_table_class);
+		same_iid(clsid, &global_interface_table_class) || raven_moniker_class(clsid);
 }
 
 
