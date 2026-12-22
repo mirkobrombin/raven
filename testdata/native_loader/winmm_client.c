@@ -199,14 +199,14 @@ static int devices(void)
 {
 	if (!PlaySoundW(NULL, NULL, 0) || !PlaySoundA(NULL, NULL, SND_PURGE) || !sndPlaySoundW(NULL, 0)) return 30;
 	if (PlaySoundA("raven-missing-sound.wav", NULL, SND_ASYNC | SND_FILENAME | SND_NODEFAULT)) return 31;
-	if (midiOutGetNumDevs() || midiInGetNumDevs() || auxGetNumDevs()) return 32;
+	if (midiOutGetNumDevs() != 1 || midiInGetNumDevs() || auxGetNumDevs()) return 32;
 	MIDIOUTCAPSW caps;
-	if (midiOutGetDevCapsW(0, &caps, sizeof caps) != MMSYSERR_BADDEVICEID) return 33;
+	if (midiOutGetDevCapsW(1, &caps, sizeof caps) != MMSYSERR_BADDEVICEID) return 33;
 	HMIDIOUT out = (HMIDIOUT)1;
-	if (midiOutOpen(&out, 0, 0, 0, CALLBACK_NULL) != MMSYSERR_BADDEVICEID || out) return 34;
+	if (midiOutOpen(&out, 1, 0, 0, CALLBACK_NULL) != MMSYSERR_BADDEVICEID || out) return 34;
 	if (mmsystemGetVersion() != 0x030a) return 35;
 	out = (HMIDIOUT)1;
-	if (midiOutOpen(&out, MIDI_MAPPER, 0, 0, CALLBACK_NULL) != MIDIERR_NODEVICE || out) return 36;
+	if (midiOutOpen(&out, MIDI_MAPPER, 0, 0, CALLBACK_NULL) || !out || midiOutClose(out)) return 36;
 	HMIDIIN in = (HMIDIIN)1;
 	if (midiInOpen(&in, 0, 0, 0, CALLBACK_NULL) != MMSYSERR_BADDEVICEID || in) return 37;
 	in = (HMIDIIN)1;

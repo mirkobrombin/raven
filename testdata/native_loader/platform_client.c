@@ -446,9 +446,9 @@ int raven_entry(void)
 		return 241;
 	CoTaskMemFree(folder);
 	{
-		/* No MIDI port: none is listed, and the mapper finds no device behind it. */
+		/* The synthesizer is the one MIDI output, which the mapper opens, and there is no input. */
 		HMIDIOUT output = (HMIDIOUT)1;
-		if (midiInGetNumDevs() || midiOutGetNumDevs() || midiOutOpen(&output, MIDI_MAPPER, 0, 0, CALLBACK_NULL) != MIDIERR_NODEVICE || output)
+		if (midiInGetNumDevs() || midiOutGetNumDevs() != 1 || midiOutOpen(&output, MIDI_MAPPER, 0, 0, CALLBACK_NULL) || !output || midiOutClose(output))
 			return 242;
 	}
 	if ((size = known_folder_manager()))
