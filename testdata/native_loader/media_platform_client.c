@@ -75,3 +75,70 @@ static BOOL wait_calls(LONG count)
 			return FALSE;
 	return TRUE;
 }
+
+static int try_queues(IUnknown *a, IUnknown *b, IUnknown *c)
+{
+	IMFAsyncResult *result;
+	IUnknown *object;
+	MFWORKITEM_KEY key;
+	HANDLE event;
+	DWORD queue, shared, again;
+	if (MFCreateAsyncResult(a, &callback, NULL, &result) || IMFAsyncResult_GetState(result, &object) != E_POINTER || IMFAsyncResult_GetObject(result, &object) || object != a)
+		return 10;
+	IUnknown_Release(object);
+	IMFAsyncResult_SetStatus(result, E_ABORT);
+	if (IMFAsyncResult_GetStatus(result) != E_ABORT || MFInvokeCallback(result) || !wait_calls(1))
+		return 11;
+	/* A queue of its own runs its items one after the other. */
+	calls = 0;
+	if (MFAllocateWorkQueue(&queue) || MFPutWorkItem(queue, &callback, a) || MFPutWorkItem(queue, &callback, b) || MFPutWorkItem(queue, &callback, c) || !wait_calls(3) ||
+		seen[0] != a || seen[1] != b || seen[2] != c)
+		return 12;
+	if (MFUnlockWorkQueue(queue) || MFPutWorkItem(queue, &callback, a) != MF_E_INVALID_WORKQUEUE)
+		return 13;
+	const DWORD start = GetTickCount();
+	if (MFScheduleWorkItem(&callback, b, -100, &key) || !wait_calls(1) || GetTickCount() - start < 80 || MFCancelWorkItem(key) != MF_E_NOT_FOUND)
+		return 14;
+	if (MFScheduleWorkItem(&callback, b, -60000, &key) || MFCancelWorkItem(key) || WaitForSingleObject(called, 50) != WAIT_TIMEOUT)
+		return 15;
+	event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (MFPutWaitingWorkItem(event, 0, result, &key) || WaitForSingleObject(called, 50) != WAIT_TIMEOUT || !SetEvent(event) || !wait_calls(1))
+		return 16;
+	if (MFLockSharedWorkQueue(L"Audio", 0, NULL, &shared) || MFLockSharedWorkQueue(L"Audio", 0, NULL, &again) || shared != again || MFUnlockWorkQueue(shared) || MFUnlockWorkQueue(shared))
+		return 17;
+	IMFAsyncResult_Release(result);
+	return 0;
+}
+
+static int try_events(IUnknown *a, IUnknown *b)
+{
+	IMFMediaEvent *event;
+	MediaEventType type;
+	PROPVARIANT value;
+	HRESULT status;
+	if (MFCreateEventQueue(&event_source) || IMFMediaEventQueue_GetEvent(event_source, MF_EVENT_FLAG_NO_WAIT, &event) != MF_E_NO_EVENTS_AVAILABLE)
+		return 20;
+	PropVariantInit(&value);
+	value.vt = VT_UI4;
+	value.ulVal = 77;
+	if (IMFMediaEventQueue_QueueEventParamVar(event_source, MESessionStarted, &some_key, S_FALSE, &value) || IMFMediaEventQueue_GetEvent(event_source, 0, &event) ||
+		IMFMediaEvent_GetType(event, &type) || type != MESessionStarted || IMFMediaEvent_GetStatus(event, &status) || status != S_FALSE)
+		return 21;
+	value.vt = VT_EMPTY;
+	if (IMFMediaEvent_GetValue(event, &value) || value.vt != VT_UI4 || value.ulVal != 77 || IMFMediaEvent_SetUINT32(event, &some_key, 5) || IMFMediaEvent_Release(event))
+		return 22;
+	if (IMFMediaEventQueue_BeginGetEvent(event_source, &callback, a) || IMFMediaEventQueue_BeginGetEvent(event_source, &callback, a) != MF_S_MULTIPLE_BEGIN ||
+		IMFMediaEventQueue_BeginGetEvent(event_source, &callback, b) != MF_E_MULTIPLE_BEGIN || IMFMediaEventQueue_BeginGetEvent(event_source, &other_callback, a) != MF_E_MULTIPLE_SUBSCRIBERS ||
+		IMFMediaEventQueue_GetEvent(event_source, MF_EVENT_FLAG_NO_WAIT, &event) != MF_E_MULTIPLE_SUBSCRIBERS)
+		return 23;
+	if (IMFMediaEventQueue_QueueEventParamUnk(event_source, MENewStream, &no_key, S_OK, a) || !wait_calls(1) || last_end || IMFMediaEvent_GetValue(last_event, &value) || value.vt != VT_UNKNOWN || value.punkVal != a)
+		return 24;
+	PropVariantClear(&value);
+	IMFMediaEvent_Release(last_event);
+	if (IMFMediaEventQueue_BeginGetEvent(event_source, &callback, a) || IMFMediaEventQueue_Shutdown(event_source) || !wait_calls(1) || last_end != MF_E_SHUTDOWN ||
+		IMFMediaEventQueue_GetEvent(event_source, 0, &event) != MF_E_SHUTDOWN)
+		return 25;
+	IMFMediaEventQueue_Release(event_source);
+	event_source = NULL;
+	return 0;
+}
