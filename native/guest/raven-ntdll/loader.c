@@ -90,3 +90,67 @@ NATIVE(NTSTATUS) LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
 	release(copy);
 	return *address ? STATUS_SUCCESS : name ? STATUS_ENTRYPOINT_NOT_FOUND : STATUS_ORDINAL_NOT_FOUND;
 }
+
+NATIVE(NTSTATUS) LdrGetDllFullName(HMODULE module, UNICODE_STRING *name)
+{
+	const ULONG room = name->MaximumLength / sizeof(WCHAR);
+	const DWORD count = GetModuleFileNameW(module, name->Buffer, room);
+	if (!count)
+		return room ? STATUS_DLL_NOT_FOUND : STATUS_BUFFER_TOO_SMALL;
+	name->Length = (USHORT)(count * sizeof(WCHAR));
+	return count == room && GetLastError() == ERROR_INSUFFICIENT_BUFFER ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) LdrSetDllDirectory(const UNICODE_STRING *folder)
+{
+	WCHAR *copy = folder->Buffer ? copy_counted(folder) : NULL;
+	const NTSTATUS status = folder->Buffer && !copy ? STATUS_NO_MEMORY : done(SetDllDirectoryW(copy));
+	release(copy);
+	return status;
+}
+
+NATIVE(NTSTATUS) LdrGetDllDirectory(UNICODE_STRING *folder)
+{
+	const DWORD count = GetDllDirectoryW(folder->MaximumLength / sizeof(WCHAR), folder->Buffer);
+	const BOOL small = count * sizeof(WCHAR) >= folder->MaximumLength;
+	folder->Length = (USHORT)(count * sizeof(WCHAR));
+	return small ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) LdrAddDllDirectory(const UNICODE_STRING *folder, void **cookie)
+{
+	WCHAR *copy = copy_counted(folder);
+	if (!copy)
+		return STATUS_NO_MEMORY;
+	*cookie = (void *)AddDllDirectory(copy);
+	const NTSTATUS status = done(*cookie != NULL);
+	release(copy);
+	return status;
+}
+
+NATIVE(NTSTATUS) LdrRemoveDllDirectory(void *cookie) { return done(RemoveDllDirectory((DLL_DIRECTORY_COOKIE)cookie)); }
+NATIVE(NTSTATUS) LdrSetDefaultDllDirectories(ULONG flags) { return done(SetDefaultDllDirectories(flags)); }
+
+NATIVE(NTSTATUS) LdrFindEntryForAddress(const void *address, LDR_ENTRY **entry)
+{
+	const LIST_ENTRY *head = &((PEB_START *)RtlGetCurrentPeb())->Ldr->InLoadOrderModuleList;
+	for (LIST_ENTRY *at = head->Flink; at != head; at = at->Flink) {
+		LDR_ENTRY *module = CONTAINING_RECORD(at, LDR_ENTRY, InLoadOrderLinks);
+		if ((const BYTE *)address >= (const BYTE *)module->DllBase && (const BYTE *)address < (const BYTE *)module->DllBase + module->SizeOfImage) {
+			*entry = module;
+			return STATUS_SUCCESS;
+		}
+	}
+	return STATUS_NO_MORE_ENTRIES;
+}
+
+NATIVE(NTSTATUS) LdrEnumerateLoadedModules(void *reserved, void (NTAPI *routine)(const LDR_ENTRY *, void *, BOOLEAN *), void *context)
+{
+	BOOLEAN stop = FALSE;
+	if (reserved || !routine)
+		return STATUS_INVALID_PARAMETER;
+	const LIST_ENTRY *head = &((PEB_START *)RtlGetCurrentPeb())->Ldr->InLoadOrderModuleList;
+	for (LIST_ENTRY *at = head->Flink; at != head && !stop; at = at->Flink)
+		routine(CONTAINING_RECORD(at, LDR_ENTRY, InLoadOrderLinks), context, &stop);
+	return STATUS_SUCCESS;
+}
