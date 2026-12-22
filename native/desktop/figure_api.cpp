@@ -43,6 +43,20 @@ std::vector<std::pair<int32_t, int32_t>> rounded(const Figure &figure)
 
 }
 
+Figure elliptical_figure(double left, double top, double right, double bottom, std::array<double, 2> from, std::array<double, 2> to, bool clockwise)
+{
+	const double rx = (right - left) / 2, ry = (bottom - top) / 2;
+	if (rx <= 0 || ry <= 0)
+		return {};
+	const double cx = left + rx, cy = top + ry;
+	const auto angle = [&](const std::array<double, 2> &point) { return std::atan2((cy - point[1]) / ry, (point[0] - cx) / rx); };
+	const double start = angle(from), turn = clockwise ? -1 : 1;
+	double sweep = (angle(to) - start) * turn;
+	if (sweep <= 0)
+		sweep += 2 * std::numbers::pi;
+	return arc_figure(cx, cy, rx, ry, start, sweep * turn);
+}
+
 void NativeDesktop::register_figure_api(ApiRegistry &registry)
 {
 	// Runs a drawing handler on its context, translating thrown Windows errors into last-error and the failure value.
@@ -103,19 +117,11 @@ void NativeDesktop::register_figure_api(ApiRegistry &registry)
 	// Arc, ArcTo, Chord and Pie(dc, left, top, right, bottom, start x, start y, end x, end y): the part of the ellipse in the rectangle
 	// between the rays from its centre through the start and the end point, in the arc direction of the context.
 	const auto elliptical = [](const ApiCall &call, const DesktopDC &dc) {
-		auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
-		auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
+		const auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
+		const auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
 		// The right and bottom edges are not part of the rectangle.
-		const double rx = (double(right) - left - 1) / 2, ry = (double(bottom) - top - 1) / 2;
-		if (rx <= 0 || ry <= 0)
-			return Figure{};
-		const double cx = left + rx, cy = top + ry;
-		const auto angle = [&](int32_t x, int32_t y) { return std::atan2((cy - y) / ry, (x - cx) / rx); };
-		const double start = angle(call.i32(5), call.i32(6)), turn = dc.arc_direction == 2 ? -1 : 1;
-		double sweep = (angle(call.i32(7), call.i32(8)) - start) * turn;
-		if (sweep <= 0)
-			sweep += 2 * std::numbers::pi;
-		return arc_figure(cx, cy, rx, ry, start, sweep * turn);
+		return elliptical_figure(left, top, double(right) - 1, double(bottom) - 1, {double(call.i32(5)), double(call.i32(6))},
+			{double(call.i32(7)), double(call.i32(8))}, dc.arc_direction == 2);
 	};
 	registry.add("Arc", 9, [=](ApiCall &call) {
 		on_context(call, [&](DesktopDC &dc) {
