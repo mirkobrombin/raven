@@ -78,7 +78,7 @@ static int check_shapes(HDC dc)
 		return 30;
 	/* The pen is two logical units wide, eight pixels. */
 	plain(dc);
-	if (GetPixel(dc, 60, 30) != red || GetPixel(dc, 41, 30) != black || GetPixel(dc, 60, 45) != red || GetPixel(dc, 90, 30) != white)
+	if (GetPixel(dc, 60, 30) != red || GetPixel(dc, 41, 30) != black || GetPixel(dc, 60, 39) != black || GetPixel(dc, 60, 50) != white || GetPixel(dc, 90, 30) != white)
 		return 31;
 	SelectObject(dc, old);
 	DeleteObject(pen);
