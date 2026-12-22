@@ -2991,18 +2991,23 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.put_wide(call[1], full, capacity);
 		call.ret(capacity > full.size() ? full.size() : full.size() + 1);
 	});
-	// SearchPath: the program's directory, the current directory, the system directories, then the path named by the caller.
+	// SearchPath: the directories the caller lists, or else the program's, the current, the system ones and those of PATH. A name that says
+	// where the file is, from a drive, the root or the current directory, is looked for only there.
 	registry.add("SearchPathW", 6, [&, resolve, missing, file_of, copy_file](ApiCall &call) {
 		auto file = call.wide(call[1]);
 		if (file.empty()) {
 			call.fail(87);
 			return;
 		}
-		if (call[2] && file.find(u'.') == std::u16string::npos)
+		std::replace(file.begin(), file.end(), u'/', u'\\');
+		if (call[2] && file.find(u'.', file.find_last_of(u'\\') + 1) == std::u16string::npos)
 			file += call.wide(call[2]);
+		const bool placed = (file.size() > 1 && file[1] == u':') || file.starts_with(u'\\') || file.starts_with(u".\\") || file.starts_with(u"..\\");
 		std::vector<std::u16string> directories;
-		if (call[0]) {
-			directories.push_back(call.wide(call[0]));
+		if (placed) {
+			directories.push_back({});
+		} else if (call[0]) {
+			directories = NativePaths::path_folders(call.wide(call[0], 32768));
 		} else {
 			const auto &image = context.launch.image_path;
 			const auto slash = image.find_last_of(u'\\');
@@ -3011,10 +3016,12 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			directories.push_back(paths.current());
 			directories.push_back(u"C:\\Windows\\System32");
 			directories.push_back(u"C:\\Windows");
+			for (auto &folder : paths.search_folders())
+				directories.push_back(std::move(folder));
 		}
 		for (const auto &directory : directories) {
 			std::u16string candidate = directory;
-			if (candidate.empty() || candidate.back() != u'\\')
+			if (!placed && (candidate.empty() || candidate.back() != u'\\'))
 				candidate.push_back(u'\\');
 			candidate += file;
 			const auto resolved = paths.resolve(candidate);
