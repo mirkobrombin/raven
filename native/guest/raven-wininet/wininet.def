@@ -292,3 +292,6 @@ EXPORTS
 	UrlCacheRetrieveEntryFile = unserved_4
 	UrlCacheRetrieveEntryStream = unserved_5
 	UrlCacheServer = unserved_0
+	UrlCacheSetGlobalLimit = unserved_3
+	UrlCacheUpdateEntryExtraData = unserved_4
+	UrlZonesDetach = unserved_0
