@@ -7309,6 +7309,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ncrypt_x${width} COMMAND raven --run-process --execution=native ${ncrypt_client})
                     set_tests_properties(native_ncrypt_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ncrypt-client-prefix${width})
+                    set(certificate_codec_client ${CMAKE_CURRENT_BINARY_DIR}/certificate-codec-client${width}.exe)
+                    add_custom_command(OUTPUT ${certificate_codec_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
+                            -o ${certificate_codec_client} ${LOADER_SOURCES}/certificate_codec_client.c -lcrypt32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/certificate_codec_client.c VERBATIM)
+                    add_custom_target(certificate_codec_fixture${width} ALL DEPENDS ${certificate_codec_client})
+                    add_test(NAME native_certificate_codec_x${width} COMMAND raven --run-process --execution=native ${certificate_codec_client})
+                    set_tests_properties(native_certificate_codec_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/certificate-codec-client-prefix${width})
                     set(stream_client ${CMAKE_CURRENT_BINARY_DIR}/stream-client${width}.exe)
                     add_custom_command(OUTPUT ${stream_client}
                         COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
