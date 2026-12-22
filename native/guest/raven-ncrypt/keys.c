@@ -597,3 +597,16 @@ SECURITY_STATUS WINAPI NCryptSecretAgreement(NCRYPT_KEY_HANDLE own, NCRYPT_KEY_H
 		give_back(secret);
 	return status;
 }
+
+SECURITY_STATUS WINAPI NCryptDeriveKey(NCRYPT_SECRET_HANDLE handle, LPCWSTR derivation, NCryptBufferDesc *list, PBYTE out, DWORD room, DWORD *needed, ULONG flags)
+{
+	const struct secret *secret = (const struct secret *)handle;
+	DWORD size = 0;
+	NTSTATUS status;
+	if (!secret || secret->magic != SECRET_MAGIC)
+		return NTE_INVALID_HANDLE;
+	status = BCryptDeriveKey(secret->handle, derivation, list, out, room, &size, flags & KDF_USE_SECRET_AS_HMAC_KEY_FLAG);
+	if (needed)
+		*needed = size;
+	return security_status(status);
+}
