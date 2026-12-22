@@ -89,3 +89,95 @@ HINTERNET WINAPI HttpOpenRequestA(HINTERNET parent, LPCSTR verb, LPCSTR path, LP
 }
 
 /* ---- sending ---- */
+
+static void send_later(struct task *task)
+{
+	struct request_task *work = (struct request_task *)task;
+	const DWORD error = perform(task->handle, work->body, work->size);
+	if (work->owned)
+		give_back((void *)work->body);
+	complete(task->handle, !error, error);
+}
+
+/* Sends a request now or later. A body that is owned here is freed when it is sent. */
+static BOOL send_request(struct handle *request, const void *body, DWORD size, BOOL owned)
+{
+	DWORD error;
+	if (runs_later(request, request->context)) {
+		struct request_task *work = new_task();
+		if (!work)
+			return fail(ERROR_NOT_ENOUGH_MEMORY);
+		work->body = body;
+		work->size = size;
+		work->owned = owned;
+		return run_later(request, &work->task, send_later);
+	}
+	error = perform(request, body, size);
+	if (owned)
+		give_back((void *)body);
+	SetLastError(error);
+	return !error;
+}
+
+BOOL WINAPI HttpSendRequestW(HINTERNET name, LPCWSTR lines, DWORD length, LPVOID body, DWORD size)
+{
+	struct handle *request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	BOOL result;
+	if (!request)
+		return FALSE;
+	if (lines && length)
+		put_lines(&request->sent, lines, length == (DWORD)-1 ? (SIZE_T)lstrlenW(lines) : length, HTTP_ADDREQ_FLAG_ADD | HTTP_ADDREQ_FLAG_REPLACE);
+	result = send_request(request, body, body ? size : 0, FALSE);
+	release(request);
+	return result;
+}
+
+BOOL WINAPI HttpSendRequestA(HINTERNET name, LPCSTR lines, DWORD length, LPVOID body, DWORD size)
+{
+	WCHAR *wide = lines && length ? widen_part(lines, length) : NULL;
+	const BOOL result = HttpSendRequestW(name, wide, wide ? (DWORD)-1 : 0, body, size);
+	const DWORD error = GetLastError();
+	give_back(wide);
+	SetLastError(error);
+	return result;
+}
+
+/* Starts a request whose body comes through InternetWriteFile; it goes to the server with HttpEndRequest. */
+static BOOL begin_request(HINTERNET name, const WCHAR *lines, SIZE_T length, const void *body, DWORD size)
+{
+	struct handle *request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	BOOL result = TRUE;
+	if (!request)
+		return FALSE;
+	if (lines && length)
+		put_lines(&request->sent, lines, length, HTTP_ADDREQ_FLAG_ADD | HTTP_ADDREQ_FLAG_REPLACE);
+	clear_bytes(&request->upload);
+	request->gathering = TRUE;
+	if (body && size)
+		result = add_bytes(&request->upload, body, size);
+	release(request);
+	SetLastError(result ? ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY);
+	return result;
+}
+
+BOOL WINAPI HttpSendRequestExW(HINTERNET name, INTERNET_BUFFERSW *in, INTERNET_BUFFERSW *out, DWORD flags, DWORD_PTR context)
+{
+	if (in && in->dwStructSize != sizeof *in)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!in || !in->lpcszHeader)
+		return begin_request(name, NULL, 0, in ? in->lpvBuffer : NULL, in ? in->dwBufferLength : 0);
+	return begin_request(name, in->lpcszHeader, in->dwHeadersLength == (DWORD)-1 ? (DWORD)lstrlenW(in->lpcszHeader) : in->dwHeadersLength, in->lpvBuffer,
+		in->dwBufferLength);
+}
+
+BOOL WINAPI HttpSendRequestExA(HINTERNET name, INTERNET_BUFFERSA *in, INTERNET_BUFFERSA *out, DWORD flags, DWORD_PTR context)
+{
+	WCHAR *lines;
+	BOOL result;
+	if (in && in->dwStructSize != sizeof *in)
+		return fail(ERROR_INVALID_PARAMETER);
+	lines = in && in->lpcszHeader ? widen_part(in->lpcszHeader, in->dwHeadersLength) : NULL;
+	result = begin_request(name, lines, lines ? lstrlenW(lines) : 0, in ? in->lpvBuffer : NULL, in ? in->dwBufferLength : 0);
+	give_back(lines);
+	return result;
+}
