@@ -91,3 +91,77 @@ static const WCHAR *read_unix(const WCHAR *line, const SYSTEMTIME *now, WIN32_FI
 		++at;
 	return *at ? at + 1 : NULL;
 }
+
+/* "01-05-24  12:30PM       <DIR>          name" */
+static const WCHAR *read_dos(const WCHAR *line, WIN32_FIND_DATAW *out)
+{
+	SYSTEMTIME time = {0};
+	const WCHAR *at = line;
+	if (!digit(line[0]) || !digit(line[1]) || line[2] != L'-' || !digit(line[3]) || !digit(line[4]) || line[5] != L'-')
+		return NULL;
+	time.wMonth = (WORD)read_number(line);
+	time.wDay = (WORD)read_number(line + 3);
+	time.wYear = (WORD)read_number(line + 6);
+	if (time.wYear < 100)
+		time.wYear += time.wYear < 70 ? 2000 : 1900;
+	at = next_word(at);
+	time.wHour = (WORD)read_number(at);
+	if (find_character(at, L':'))
+		time.wMinute = (WORD)read_number(find_character(at, L':') + 1);
+	for (; *at && !blank(*at); ++at) {
+		if ((*at == L'P' || *at == L'p') && time.wHour < 12)
+			time.wHour += 12;
+		else if ((*at == L'A' || *at == L'a') && time.wHour == 12)
+			time.wHour = 0;
+	}
+	SystemTimeToFileTime(&time, &out->ftLastWriteTime);
+	at = next_word(at);
+	out->dwFileAttributes = *at == L'<' ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+	if (digit(*at))
+		put_size(out, read_number(at));
+	at = next_word(at);
+	return *at ? at : NULL;
+}
+
+static BOOL read_entry(struct listing *listing, WCHAR *line, WIN32_FIND_DATAW *out)
+{
+	const WCHAR *name;
+	WCHAR *end;
+	memset(out, 0, sizeof *out);
+	name = read_unix(line, &listing->now, out);
+	if (!name)
+		name = read_dos(line, out);
+	if (!name || !lstrcmpW(name, L".") || !lstrcmpW(name, L".."))
+		return FALSE;
+	if (*line == L'l' && (end = StrStrW(name, L" -> ")))
+		*end = 0;
+	if (lstrlenW(name) >= MAX_PATH || (listing->pattern && !PathMatchSpecW(name, listing->pattern)))
+		return FALSE;
+	memcpy(out->cFileName, name, (lstrlenW(name) + 1) * sizeof(WCHAR));
+	return TRUE;
+}
+
+/* The next file of a listing; false at its end. */
+BOOL ftp_next(struct handle *handle, WIN32_FIND_DATAW *out)
+{
+	struct listing *const listing = handle->listing;
+	while (listing && listing->lines.length) {
+		const char *const start = (const char *)listing->lines.data + listing->lines.start;
+		SIZE_T length = 0, whole;
+		WCHAR *line;
+		BOOL found;
+		while (length < listing->lines.length && start[length] != '\n')
+			++length;
+		whole = length < listing->lines.length ? length + 1 : length;
+		if (length && start[length - 1] == '\r')
+			--length;
+		line = length ? widen_part(start, (DWORD)length) : NULL;
+		found = line && read_entry(listing, line, out);
+		give_back(line);
+		listing->lines.start += whole;
+		listing->lines.length -= whole;
+		if (found)
+			return TRUE;
+	}
+	return FALSE;
+}
