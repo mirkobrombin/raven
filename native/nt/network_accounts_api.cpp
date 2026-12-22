@@ -209,3 +209,61 @@ private:
 			}
 		});
 	}
+
+	void add_groups()
+	{
+		give("NetGroupEnum", 7, 2, true, [](ApiCall &call, RecordBlock &block) { return add_global_group(block, call.u32(1)) ? 0 : error_invalid_level; });
+		give("NetGroupGetInfo", 4, 3, false, [](ApiCall &call, RecordBlock &block) {
+			if (!call[1] || !equal_fold(call.wide(call[1], 256), u"None"))
+				return group_not_found;
+			return add_global_group(block, call.u32(2)) ? 0 : error_invalid_level;
+		});
+		give("NetGroupGetUsers", 8, 3, true, [*this](ApiCall &call, RecordBlock &block) {
+			if (!call[1] || !equal_fold(call.wide(call[1], 256), u"None") || call.u32(2) > 1)
+				return call.u32(2) > 1 ? error_invalid_level : group_not_found;
+			block.text(context.paths.user_name());
+			if (call.u32(2))
+				block.number(7);
+			block.end();
+			return 0U;
+		});
+		const auto add_local = [](RecordBlock &block, uint32_t level, const Group &group) {
+			block.text(group.name);
+			if (level)
+				block.text(group.comment);
+			block.end();
+		};
+		give("NetLocalGroupEnum", 7, 2, true, [add_local](ApiCall &call, RecordBlock &block) {
+			if (call.u32(1) > 1)
+				return error_invalid_level;
+			for (const auto &group : local_groups)
+				add_local(block, call.u32(1), group);
+			return 0U;
+		});
+		give("NetLocalGroupGetInfo", 4, 3, false, [add_local](ApiCall &call, RecordBlock &block) {
+			const auto *group = call[1] ? find_group(call.wide(call[1], 256)) : nullptr;
+			if (!group || call.u32(2) > 1)
+				return group ? error_invalid_level : group_not_found;
+			add_local(block, call.u32(2), *group);
+			return 0U;
+		});
+		// LOCALGROUP_MEMBERS_INFO_0 to 3: the account by its SID, its name or both.
+		give("NetLocalGroupGetMembers", 8, 3, true, [*this](ApiCall &call, RecordBlock &block) {
+			constexpr uint32_t a_user = 1;
+			const auto *group = call[1] ? find_group(call.wide(call[1], 256)) : nullptr;
+			const uint32_t level = call.u32(2);
+			if (!group || level > 3)
+				return group ? error_invalid_level : error_no_such_alias;
+			if (!group->holds_user)
+				return 0U;
+			const auto user = context.paths.user_name(), full = computer_name() + u'\\' + user;
+			if (level != 3)
+				block.bytes(user_sid());
+			if (level == 1 || level == 2)
+				block.number(a_user);
+			if (level)
+				block.text(level == 1 ? user : full);
+			block.end();
+			return 0U;
+		});
+	}
