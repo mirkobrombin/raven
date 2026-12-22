@@ -93,3 +93,14 @@ std::vector<uint8_t> MetafileRecorder::finish_enhanced() const
 	file.u32(emr_eof).u32(last).u32(0).u32(16).u32(last);
 	return file.data();
 }
+
+std::vector<uint8_t> MetafileRecorder::finish_windows() const
+{
+	RecordFields file;
+	const auto size = uint32_t((18 + records.size() + 6) / 2);
+	file.u16(1).u16(9).u16(0x300).u32(size).u16(uint32_t(objects.size())).u32(std::max(largest, 6U) / 2).u16(0);
+	file.raw(records).u32(3).u16(meta_eof);
+	return file.data();
+}
+
+}
