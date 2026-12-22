@@ -79,3 +79,91 @@ static int check_names(void)
 	CHECK(!open_converter("no such encoding", &status) && status == 4);
 	return 0;
 }
+
+/* A character cut in two by the buffers, one outside the first plane, and a byte that is wrong. */
+static int check_pieces(void)
+{
+	static const char text[] = "a\xe2\x82\xac\xf0\x9f\x98\x80\xff" "b";
+	static const WCHAR expected[] = {'a', 0x20ac, 0xd83d, 0xde00, 0xfffd, 'b'};
+	WCHAR units[16], *target = units;
+	int offsets[16], status = 0;
+	const char *source = text;
+	UConverter *converter = open_converter("utf-8", &status);
+	CHECK(converter && !status && widest(converter) == 3 && !lstrcmpA(get_name(converter, &status), "UTF-8"));
+	to_unicode(converter, &target, units + 16, &source, text + 3, NULL, FALSE, &status);
+	CHECK(!status && target == units + 1 && source == text + 3 && to_pending(converter, &status) == 2);
+	/* The second half of the pair waits for the next buffer. */
+	to_unicode(converter, &target, units + 3, &source, text + 10, NULL, TRUE, &status);
+	CHECK(status == 15 && target == units + 3);
+	status = 0;
+	to_unicode(converter, &target, units + 16, &source, text + 10, offsets, TRUE, &status);
+	CHECK(!status && target == units + 6 && same(units, expected, sizeof expected) && offsets[0] == -1);
+	close_converter(converter);
+	return 0;
+}
+
+static void __cdecl write_question(const void *context, to_args *args, const char *bytes, int length, int reason, int *status)
+{
+	*status = reason == 1 && length == 1 && (BYTE)*bytes == 0xc3 && context == &open_converter ? 0 : 99;
+	write_units(args, L"?", 1, 0, status);
+}
+
+static int check_callbacks(void)
+{
+	WCHAR units[8], *target = units;
+	char bytes[8], *out = bytes;
+	const char *source = "\xc3(";
+	const WCHAR *text = L"a\x20ac";
+	int status = 0;
+	to_callback old = NULL;
+	from_callback old_from = NULL;
+	UConverter *converter = open_converter("UTF-8", &status);
+	set_to(converter, write_question, &open_converter, &old, NULL, &status);
+	to_unicode(converter, &target, units + 8, &source, source + 2, NULL, TRUE, &status);
+	CHECK(!status && old && target == units + 2 && units[0] == '?' && units[1] == '(');
+	close_converter(converter);
+	CHECK((converter = open_converter("ISO-8859-1", &status)) != NULL);
+	CHECK(from_all(converter, bytes, sizeof bytes, text, 2, &status) == 2 && !status && bytes[0] == 'a' && bytes[1] == 0x1a);
+	set_from(converter, stop, NULL, &old_from, NULL, &status);
+	from_unicode(converter, &out, bytes + 8, &text, text + 2, NULL, TRUE, &status);
+	CHECK(status == 10 && out == bytes + 1 && old_from);
+	close_converter(converter);
+	return 0;
+}
+
+static int check_encodings(void)
+{
+	char bytes[16];
+	WCHAR units[16];
+	int status = 0;
+	UConverter *converter = open_converter("UTF-16", &status);
+	CHECK(from_all(converter, bytes, sizeof bytes, L"a", 1, &status) == 4 && same(bytes, "\xff\xfe" "a\0", 4));
+	CHECK(to_all(converter, units, 16, "\xfe\xff\0a", 4, &status) == 1 && units[0] == 'a');
+	CHECK(to_all(converter, units, 16, "\0a", 2, &status) == 1 && units[0] == 'a');
+	close_converter(converter);
+	converter = open_converter("windows-1251", &status);
+	CHECK(converter && to_all(converter, units, 16, "\xc4\xe0", 2, &status) == 2 && units[0] == 0x414 && units[1] == 0x430);
+	CHECK(from_all(converter, bytes, sizeof bytes, L"\x414\x430", 2, &status) == 2 && same(bytes, "\xc4\xe0", 2));
+	/* The length comes even when the text does not fit. */
+	CHECK(from_all(converter, bytes, 1, L"\x414\x430", 2, &status) == 2 && status == 15);
+	status = 0;
+	close_converter(converter);
+	if (!IsValidCodePage(932))
+		return 0;
+	converter = open_converter("Shift_JIS", &status);
+	CHECK(converter && widest(converter) == 2 && to_all(converter, units, 16, "\x93\xfa\x96{", 4, &status) == 2 && units[0] == 0x65e5 && units[1] == 0x672c);
+	CHECK(from_all(converter, bytes, sizeof bytes, L"\x65e5\x672c", 2, &status) == 4 && same(bytes, "\x93\xfa\x96{", 4) && !status);
+	close_converter(converter);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	int (*const checks[])(void) = {load, check_names, check_pieces, check_callbacks, check_encodings};
+	for (SIZE_T index = 0; index < ARRAYSIZE(checks); ++index) {
+		const int failed = checks[index]();
+		if (failed)
+			return failed;
+	}
+	return 0;
+}
