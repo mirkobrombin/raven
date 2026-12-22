@@ -140,3 +140,88 @@ static int try_extensions(void)
 		return 33;
 	return 0;
 }
+
+static int try_whole(void)
+{
+	static const BYTE null[] = {5, 0};
+	BYTE serial[2] = {0x34, 0x12}, name[64], key[4] = {1, 2, 3, 4}, value[2] = {5, 0}, sign[3] = {1, 2, 3}, *inside;
+	CERT_EXTENSION extension = {(LPSTR)"1.2.3", TRUE, {2, value}};
+	static CERT_INFO info = {CERT_V3};
+	static CRL_ENTRY entry;
+	static CRL_INFO list = {CRL_V2};
+	static CERT_SIGNED_CONTENT_INFO whole;
+	DWORD name_size = sizeof name, hash_size = 32, inside_size;
+	BYTE hash[32], other[32];
+	if (!CertStrToNameA(ENCODING, "CN=Whole", CERT_X500_NAME_STR, NULL, name, &name_size, NULL))
+		return 40;
+	info.SerialNumber.cbData = 2;
+	info.SerialNumber.pbData = serial;
+	info.SignatureAlgorithm.pszObjId = info.SubjectPublicKeyInfo.Algorithm.pszObjId = (LPSTR)szOID_RSA_RSA;
+	info.Issuer.cbData = info.Subject.cbData = name_size;
+	info.Issuer.pbData = info.Subject.pbData = name;
+	info.NotBefore.dwHighDateTime = info.NotAfter.dwHighDateTime = 0x01d00000;
+	info.SubjectPublicKeyInfo.PublicKey.cbData = 4;
+	info.SubjectPublicKeyInfo.PublicKey.pbData = key;
+	info.cExtension = 1;
+	info.rgExtension = &extension;
+	if (!encode(X509_CERT_TO_BE_SIGNED, &info))
+		return 41;
+	/* The certificate around it, whose parts are found inside of the whole. */
+	inside = LocalAlloc(LPTR, size);
+	inside_size = size;
+	for (hash_size = 0; hash_size < size; ++hash_size)
+		inside[hash_size] = encoded[hash_size];
+	hash_size = 32;
+	whole.ToBeSigned.cbData = size;
+	whole.ToBeSigned.pbData = inside;
+	whole.SignatureAlgorithm.pszObjId = (LPSTR)szOID_ECDSA_SHA256;
+	whole.Signature.cbData = 3;
+	whole.Signature.pbData = sign;
+	if (!encode(X509_CERT, &whole) || encoded[size - 3] != 3 || encoded[size - 1] != 1)
+		return 42;
+	if (!decode(X509_CERT_TO_BE_SIGNED) || held.info.dwVersion != CERT_V3 || held.info.SerialNumber.cbData != 2 || !same(held.info.SerialNumber.pbData, serial, 2) || held.info.Subject.cbData != name_size ||
+		held.info.SignatureAlgorithm.Parameters.cbData != 2 || !same(held.info.SignatureAlgorithm.Parameters.pbData, null, 2) || held.info.SubjectPublicKeyInfo.PublicKey.cbData != 4)
+		return 43;
+	if (held.info.cExtension != 1 || lstrcmpA(held.info.rgExtension->pszObjId, "1.2.3") || !held.info.rgExtension->fCritical || held.info.rgExtension->Value.cbData != 2 || held.info.IssuerUniqueId.cbData)
+		return 44;
+	if (!CryptEncodeObject(ENCODING, X509_CERT_TO_BE_SIGNED, &held.info, again, &held_size) || held_size != inside_size || !same(again, inside, inside_size))
+		return 45;
+	LocalFree(inside);
+	entry.SerialNumber = info.SerialNumber;
+	list.SignatureAlgorithm = info.SignatureAlgorithm;
+	list.Issuer = info.Issuer;
+	list.ThisUpdate = entry.RevocationDate = info.NotBefore;
+	list.cCRLEntry = 1;
+	list.rgCRLEntry = &entry;
+	if (!encode(X509_CERT_CRL_TO_BE_SIGNED, &list) || !decode(X509_CERT_CRL_TO_BE_SIGNED) || held.list.dwVersion != CRL_V2 || held.list.NextUpdate.dwHighDateTime || held.list.cCRLEntry != 1 ||
+		held.list.rgCRLEntry->SerialNumber.cbData != 2 || held.list.cExtension)
+		return 46;
+	if (!CryptHashCertificate(0, 0, 0, sign, 3, hash, &hash_size) || hash_size != 20)
+		return 47;
+	hash_size = 32;
+	if (!CryptHashCertificate(0, CALG_SHA_256, 0, sign, 3, hash, &hash_size) || hash_size != 32 || !CryptHashCertificate2(L"SHA256", 0, NULL, sign, 3, other, &hash_size) || !same(hash, other, 32) || hash[0] != 3)
+		return 48;
+	if (CertOIDToAlgId(szOID_RSA_RSA) != CALG_RSA_KEYX || lstrcmpA(CertAlgIdToOID(CALG_SHA1), szOID_OIWSEC_sha1) || CertAlgIdToOID(1))
+		return 49;
+	return 0;
+}
+
+static int try_keys(void)
+{
+	struct {
+		BLOBHEADER header;
+		RSAPUBKEY key;
+		BYTE modulus[4];
+	} blob = {{PUBLICKEYBLOB, CUR_BLOB_VERSION, 0, CALG_RSA_KEYX}, {0x31415352, 32, 65537}, {1, 2, 3, 0x84}};
+	static const BYTE wanted[] = {0x30, 12, 2, 5, 0, 0x84, 3, 2, 1, 2, 3, 1, 0, 1};
+	if (!encode(RSA_CSP_PUBLICKEYBLOB, &blob) || size != sizeof wanted || !same(encoded, wanted, size))
+		return 50;
+	return !decode(szOID_RSA_RSA) || held_size != sizeof blob || !same(held.bytes, &blob, sizeof blob) ? 51 : 0;
+}
+
+int raven_entry(void)
+{
+	int failed;
+	(void)((failed = try_small()) || (failed = try_names()) || (failed = try_extensions()) || (failed = try_whole()) || (failed = try_keys()));
+	return failed;
+}
