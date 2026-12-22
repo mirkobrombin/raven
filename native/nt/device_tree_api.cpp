@@ -391,3 +391,85 @@ void register_relations(ApiRegistry &registry, const Nodes &nodes, const std::st
 		call.ret(success);
 	});
 }
+
+void register_properties(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	registry.add("CM_Get_DevNode_Property" + (end.empty() ? "W" : end + "W"), 6 + more, [nodes](ApiCall &call) {
+		if (!call[1] || !call[2] || !call[4]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		const auto value = device ? device_property(*tree, *device, guid_at(call, call[1]), call.load<uint32_t>(call[1] + 16)) : std::nullopt;
+		call.store<uint32_t>(call[2], value ? value->type : 0);
+		if (!value)
+			call.store<uint32_t>(call[4], 0);
+		call.ret(!device ? no_such_node : value ? give(call, value->bytes, call[3], call[4]) : no_such_value);
+	});
+	registry.add("CM_Get_DevNode_Property_Keys" + end, 4 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		if (!device || !call[2]) {
+			call.ret(call[2] ? no_such_node : invalid_pointer);
+			return;
+		}
+		const auto keys = property_keys(*tree, *device);
+		const auto room = call.load<uint32_t>(call[2]);
+		call.store<uint32_t>(call[2], uint32_t(keys.size()));
+		for (size_t index = 0; call[1] && room >= keys.size() && index < keys.size(); ++index) {
+			call.write(call[1] + index * 20, keys[index].first);
+			call.store<uint32_t>(call[1] + index * 20 + 16, keys[index].second);
+		}
+		call.ret(call[1] && room >= keys.size() ? success : buffer_small);
+	});
+	// What an interface says of itself: its class, that it is there, and the device it belongs to.
+	registry.add("CM_Get_Device_Interface_Property" + (end.empty() ? "W" : end + "W"), 6 + more, [nodes](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2] || !call[4]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		const auto path = lowered(call.wide(call[0], 1024));
+		const auto group = guid_at(call, call[1]);
+		const auto property = call.load<uint32_t>(call[1] + 16);
+		const auto tree = nodes->devices();
+		std::optional<DeviceValue> value;
+		bool known = false;
+		for (const auto &device : *tree)
+			for (const auto &item : device.interfaces)
+				if (lowered(item.path) == path) {
+					known = true;
+					if (group == identity_group && property == 256)
+						value = text_value(device.instance);
+					else if (group == interface_group && property == 2)
+						value = text_value(device.name.empty() ? device.description : device.name);
+					else if (group == interface_group && property == 3)
+						value = DeviceValue{byte_boolean, {0xff}};
+					else if (group == interface_group && property == 4)
+						value = guid_value(item.guid);
+				}
+		call.store<uint32_t>(call[2], value ? value->type : 0);
+		if (!value)
+			call.store<uint32_t>(call[4], 0);
+		call.ret(!known ? no_such_interface : value ? give(call, value->bytes, call[3], call[4]) : no_such_value);
+	});
+}
+
+}
+
+void register_device_tree_api(ApiRegistry &registry)
+{
+	const auto nodes = std::make_shared<DeviceNodes>();
+	// The Ex forms name a computer in their last argument, which can only be this one.
+	for (const bool extended : {false, true}) {
+		const std::string end = extended ? "_Ex" : "";
+		register_relations(registry, nodes, end, extended);
+		register_properties(registry, nodes, end, extended);
+		for (const bool wide : {false, true}) {
+			register_nodes(registry, nodes, end + (wide ? "W" : "A"), extended, wide);
+			register_lists(registry, nodes, end + (wide ? "W" : "A"), extended, wide);
+		}
+	}
+}
+
+}
