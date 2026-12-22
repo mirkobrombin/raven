@@ -8,6 +8,7 @@ void sound_init(void);
 void joystick_init(void);
 void midi_init(void);
 void mci_init(void);
+void driver_init(void);
 
 FARPROC user32_function(const char *name)
 {
@@ -87,6 +88,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 		joystick_init();
 		midi_init();
 		mci_init();
+		driver_init();
 	}
 	return TRUE;
 }

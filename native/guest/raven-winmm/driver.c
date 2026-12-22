@@ -176,3 +176,70 @@ static DWORD WINAPI run_task(void *parameter)
 	task.proc(task.param);
 	return 0;
 }
+
+/* A task is a thread, its handle the thread's id; a blocked one waits for a message of its own. */
+EXPORT UINT WINAPI mmTaskCreate(task_proc proc, HANDLE *handle, DWORD_PTR param)
+{
+	task *made = proc ? ALLOC(sizeof *made) : NULL;
+	if (!made)
+		return MMSYSERR_NOMEM;
+	*made = (task){proc, param};
+	const HANDLE thread = CreateThread(NULL, 0, run_task, made, 0, NULL);
+	if (!thread) {
+		FREE(made);
+		return MMSYSERR_NOMEM;
+	}
+	if (handle)
+		*handle = thread;
+	else
+		CloseHandle(thread);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT DWORD WINAPI mmGetCurrentTask(void) { return GetCurrentThreadId(); }
+EXPORT VOID WINAPI mmTaskYield(void) { Sleep(0); }
+
+EXPORT VOID WINAPI mmTaskBlock(DWORD id)
+{
+	BOOL(WINAPI *get)(LPMSG, HWND, UINT, UINT) = (void *)user32_function("GetMessageW");
+	LRESULT(WINAPI *dispatch)(const MSG *) = (void *)user32_function("DispatchMessageW");
+	MSG message;
+	while (get && dispatch && get(&message, NULL, 0, 0) > 0) {
+		if (!message.hwnd && message.message == WM_USER)
+			break;
+		dispatch(&message);
+	}
+}
+
+EXPORT BOOL WINAPI mmTaskSignal(DWORD id)
+{
+	BOOL(WINAPI *post)(DWORD, UINT, WPARAM, LPARAM) = (void *)user32_function("PostThreadMessageW");
+	return post && post(id, WM_USER, 0, 0);
+}
+
+static MMRESULT rename_result(BOOL done)
+{
+	if (done)
+		return MMSYSERR_NOERROR;
+	const DWORD error = GetLastError();
+	return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? MMIOERR_FILENOTFOUND : MMIOERR_CANNOTSAVE;
+}
+
+EXPORT MMRESULT WINAPI mmioRenameW(LPCWSTR from, LPCWSTR to, LPCMMIOINFO info, DWORD flags)
+{
+	return from && to ? rename_result(MoveFileW(from, to)) : MMSYSERR_INVALPARAM;
+}
+
+EXPORT MMRESULT WINAPI mmioRenameA(LPCSTR from, LPCSTR to, LPCMMIOINFO info, DWORD flags)
+{
+	return from && to ? rename_result(MoveFileA(from, to)) : MMSYSERR_INVALPARAM;
+}
+
+EXPORT MMRESULT WINAPI timeGetSystemTime(LPMMTIME time, UINT size)
+{
+	if (!time || size < sizeof *time)
+		return TIMERR_STRUCT;
+	time->wType = TIME_MS;
+	time->u.ms = timeGetTime();
+	return TIMERR_NOERROR;
+}

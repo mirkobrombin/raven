@@ -543,6 +543,7 @@
         "native/guest/raven-windowscodecs/wic.h",
         "native/guest/raven-windowscodecs/wuffs.c",
         "native/guest/raven-windowscodecs/zlib.c",
+        "native/guest/raven-winmm/driver.c",
         "native/guest/raven-winmm/joystick.c",
         "native/guest/raven-winmm/main.c",
         "native/guest/raven-winmm/mci.c",
