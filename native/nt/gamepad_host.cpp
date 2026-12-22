@@ -14,6 +14,7 @@
 #include <sstream>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <tuple>
 #include <unistd.h>
 
 // The controllers the host's kernel has, read from its event devices.
@@ -101,6 +102,77 @@ private:
 	const bool writable;
 	ff_effect effect = [] { ff_effect made{}; made.id = -1; return made; }();
 };
+
+std::unique_ptr<OpenGamepad> open_gamepad(const std::string &path)
+{
+	bool writable = true;
+	int descriptor = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0) {
+		writable = false;
+		descriptor = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	}
+	if (descriptor < 0)
+		return nullptr;
+	InputDescription description;
+	Bits<KEY_CNT> keys;
+	Bits<ABS_CNT> axes;
+	Bits<FF_CNT> effects;
+	input_id identity{};
+	char name[128] = {};
+	::ioctl(descriptor, EVIOCGBIT(EV_KEY, sizeof keys.bytes), keys.bytes.data());
+	::ioctl(descriptor, EVIOCGBIT(EV_ABS, sizeof axes.bytes), axes.bytes.data());
+	::ioctl(descriptor, EVIOCGBIT(EV_FF, sizeof effects.bytes), effects.bytes.data());
+	::ioctl(descriptor, EVIOCGID, &identity);
+	::ioctl(descriptor, EVIOCGNAME(sizeof name - 1), name);
+	description.vendor = identity.vendor;
+	description.product = identity.product;
+	description.version = identity.version;
+	description.name = name;
+	description.rumble = effects[FF_RUMBLE];
+	for (size_t code = 0; code < KEY_CNT; ++code)
+		description.keys[code] = keys[code];
+	for (uint16_t code = 0; code < ABS_CNT; ++code)
+		if (input_absinfo info{}; axes[code] && ::ioctl(descriptor, EVIOCGABS(code), &info) >= 0)
+			description.axes[code] = InputDescription::Range{info.minimum, info.maximum};
+	if (!description.controller()) {
+		::close(descriptor);
+		return nullptr;
+	}
+	return std::make_unique<OpenGamepad>(descriptor, writable, std::move(description));
+}
+
+// A controller from a text file instead of a device: "device VENDOR PRODUCT NAME", then its "key CODE" and "axis CODE LOW HIGH" lines, then
+// "press CODE", "release CODE" and "move CODE VALUE" for the state it is in. The codes are linux/input.h's, all numbers may be hexadecimal.
+std::unique_ptr<OpenGamepad> recorded_gamepad(const char *path)
+{
+	std::ifstream file(path);
+	InputDescription description;
+	std::vector<std::tuple<std::string, uint32_t, int32_t>> state;
+	for (std::string line; std::getline(file, line);) {
+		std::istringstream words(line);
+		std::string kind, first, second, third;
+		words >> kind >> first >> second;
+		const auto number = [](const std::string &text) { return int32_t(std::strtol(text.c_str(), nullptr, 0)); };
+		const auto code = uint32_t(number(first));
+		if (kind == "device") {
+			description.vendor = uint16_t(code);
+			description.product = uint16_t(number(second));
+			std::getline(words >> std::ws, description.name);
+		} else if (kind == "key" && code < KEY_CNT) {
+			description.keys[code] = true;
+		} else if (kind == "axis" && code < ABS_CNT && words >> third) {
+			description.axes[code] = InputDescription::Range{number(second), number(third)};
+		} else if (kind == "press" || kind == "release" || kind == "move") {
+			state.push_back({kind, code, number(second)});
+		}
+	}
+	if (!description.controller())
+		return nullptr;
+	auto made = std::make_unique<OpenGamepad>(-1, false, std::move(description));
+	for (const auto &[kind, code, value] : state)
+		kind == "move" ? made->pad.axis(uint16_t(code), value) : made->pad.key(uint16_t(code), kind == "press");
+	return made;
+}
 
 }
 
