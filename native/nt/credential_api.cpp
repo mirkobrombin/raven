@@ -164,6 +164,95 @@ private:
 	int lock = -1;
 };
 
+// Where the fields of a CREDENTIAL and of a CREDENTIAL_ATTRIBUTE sit for a pointer width.
+struct Layout {
+	explicit Layout(size_t width) : width(width) {}
+	size_t width;
+	size_t target = 8, comment = 8 + width, written = 8 + 2 * width, secret_size = 16 + 2 * width, secret = width == 4 ? 28 : 40,
+		persist = secret + width, attribute_count = persist + 4, attributes = persist + 8, alias = attributes + width, user = alias + width,
+		record = user + width;
+	size_t attribute_flags = width, attribute_size = width + 4, attribute_value = width + 8, attribute = 2 * width + 8;
+};
+
+// Credentials laid out in one block of the program's memory, which CredFree gives back whole.
+class Block {
+public:
+	Block(KernelContext &context, size_t width, bool wide) : context(context), layout(width), wide(wide) {}
+	size_t reserve(size_t size)
+	{
+		bytes.resize((bytes.size() + 7) & ~size_t(7));
+		const size_t at = bytes.size();
+		bytes.resize(at + size);
+		return at;
+	}
+	void number(size_t at, uint64_t value, size_t size) { std::memcpy(bytes.data() + at, &value, size); }
+	// Puts the data at the end of the block and its address, known once the block is allocated, in the field.
+	void point(size_t field, const void *data, size_t size)
+	{
+		const size_t at = reserve(size);
+		if (size)
+			std::memcpy(bytes.data() + at, data, size);
+		pointers.push_back({field, at});
+	}
+	void text(size_t field, const std::u16string &value, bool always = false)
+	{
+		if (value.empty() && !always)
+			return;
+		if (wide)
+			return point(field, value.c_str(), value.size() * 2 + 2);
+		const auto narrow = to_ansi(value, context.launch.ansi_code_page);
+		point(field, narrow.c_str(), narrow.size() + 1);
+	}
+	void refer(size_t field, size_t at) { pointers.push_back({field, at}); }
+	size_t add(const Credential &entry)
+	{
+		const size_t at = reserve(layout.record);
+		number(at, entry.flags, 4);
+		number(at + 4, entry.type, 4);
+		text(at + layout.target, entry.target, true);
+		text(at + layout.comment, entry.comment);
+		number(at + layout.written, entry.written, 8);
+		number(at + layout.secret_size, entry.secret.size(), 4);
+		if (!entry.secret.empty())
+			point(at + layout.secret, entry.secret.data(), entry.secret.size());
+		number(at + layout.persist, entry.persist, 4);
+		number(at + layout.attribute_count, entry.attributes.size(), 4);
+		text(at + layout.alias, entry.alias);
+		text(at + layout.user, entry.user);
+		if (entry.attributes.empty())
+			return at;
+		const size_t list = reserve(entry.attributes.size() * layout.attribute);
+		refer(at + layout.attributes, list);
+		for (size_t i = 0; i < entry.attributes.size(); ++i) {
+			const auto &attribute = entry.attributes[i];
+			const size_t record = list + i * layout.attribute;
+			text(record, attribute.keyword, true);
+			number(record + layout.attribute_flags, attribute.flags, 4);
+			number(record + layout.attribute_size, attribute.value.size(), 4);
+			point(record + layout.attribute_value, attribute.value.data(), attribute.value.size());
+		}
+		return at;
+	}
+	uint64_t give(ApiCall &call)
+	{
+		const auto base = context.allocator.allocate(bytes.size(), true);
+		if (!base)
+			throw uint32_t(8);
+		for (const auto &[field, at] : pointers)
+			number(field, base + at, layout.width);
+		call.write(base, bytes);
+		return base;
+	}
+
+	KernelContext &context;
+	const Layout layout;
+
+private:
+	const bool wide;
+	std::vector<uint8_t> bytes;
+	std::vector<std::pair<size_t, size_t>> pointers;
+};
+
 }
 
 }
