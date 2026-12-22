@@ -94,3 +94,10 @@ static int system_calls(void)
 	Sleep(100);
 	return GetSystemTimes(NULL, (FILETIME *)&later, NULL) && later.QuadPart > kernel.QuadPart ? 0 : 32;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	(void)((failed = queries()) || (failed = paths()) || (failed = system_calls()));
+	return failed;
+}
