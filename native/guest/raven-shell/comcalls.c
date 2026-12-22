@@ -89,3 +89,97 @@ HRESULT WINAPI CoGetState(IUnknown **state)
 		IUnknown_AddRef(*state);
 	return *state ? S_OK : S_FALSE;
 }
+
+HRESULT WINAPI CoSetState(IUnknown *state)
+{
+	thread_record *own = record();
+	if (!own)
+		return E_OUTOFMEMORY;
+	IUnknown *old = own->state;
+	if (state)
+		IUnknown_AddRef(state);
+	own->state = state;
+	if (old)
+		IUnknown_Release(old);
+	return S_OK;
+}
+
+HRESULT WINAPI CoEnableCallCancellation(void *reserved)
+{
+	thread_record *own = record();
+	if (reserved)
+		return E_INVALIDARG;
+	if (!own)
+		return E_OUTOFMEMORY;
+	++own->cancellation;
+	return S_OK;
+}
+
+HRESULT WINAPI CoDisableCallCancellation(void *reserved)
+{
+	thread_record *own = record();
+	if (reserved)
+		return E_INVALIDARG;
+	if (!own || !own->cancellation)
+		return CO_E_CANCEL_DISABLED;
+	--own->cancellation;
+	return S_OK;
+}
+
+/* The hooks of a process see the calls that leave its machine, and none does. */
+HRESULT WINAPI CoRegisterChannelHook(REFGUID extension, IChannelHook *hook)
+{
+	if (!extension || !hook)
+		return E_INVALIDARG;
+	IChannelHook_AddRef(hook);
+	return S_OK;
+}
+
+/* Any program may bring its window to the front here, so there is no right to pass on. */
+HRESULT WINAPI CoAllowSetForegroundWindow(IUnknown *object, void *reserved)
+{
+	return object && !reserved ? S_OK : E_INVALIDARG;
+}
+
+/* --- Proxies. --- */
+
+HRESULT WINAPI CoQueryProxyBlanket(IUnknown *proxy, DWORD *authentication, DWORD *authorization, LPOLESTR *principal, DWORD *level, DWORD *impersonation, void **identity,
+	DWORD *capabilities)
+{
+	IClientSecurity *security;
+	if (!proxy)
+		return E_INVALIDARG;
+	HRESULT result = IUnknown_QueryInterface(proxy, &IID_IClientSecurity, (void **)&security);
+	if (FAILED(result))
+		return result;
+	result = IClientSecurity_QueryBlanket(security, proxy, authentication, authorization, principal, level, impersonation, identity, capabilities);
+	IClientSecurity_Release(security);
+	return result;
+}
+
+HRESULT WINAPI CoCopyProxy(IUnknown *proxy, IUnknown **copy)
+{
+	IClientSecurity *security;
+	if (!proxy || !copy)
+		return E_INVALIDARG;
+	*copy = NULL;
+	HRESULT result = IUnknown_QueryInterface(proxy, &IID_IClientSecurity, (void **)&security);
+	if (FAILED(result))
+		return result;
+	result = IClientSecurity_CopyProxy(security, proxy, copy);
+	IClientSecurity_Release(security);
+	return result;
+}
+
+/* An object that can be loaded without running is connected while it runs; any other is as long as it exists. */
+BOOL WINAPI CoIsHandlerConnected(IUnknown *object)
+{
+	IRunnableObject *runnable;
+	if (!object)
+		return FALSE;
+	if (FAILED(IUnknown_QueryInterface(object, &IID_IRunnableObject, (void **)&runnable)))
+		return TRUE;
+	const BOOL running = IRunnableObject_IsRunning(runnable);
+	IRunnableObject_Release(runnable);
+	return running;
+}
