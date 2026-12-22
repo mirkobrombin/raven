@@ -216,3 +216,99 @@ std::vector<HostRoute> host_routes(uint32_t family)
 	}
 	return routes;
 }
+
+std::vector<HostNeighbour> host_neighbours(uint32_t family)
+{
+	std::vector<HostNeighbour> result;
+	const int descriptor = ::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (descriptor < 0)
+		return result;
+	struct {
+		nlmsghdr header;
+		ndmsg message;
+	} request{};
+	request.header.nlmsg_len = sizeof request;
+	request.header.nlmsg_type = RTM_GETNEIGH;
+	request.header.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	request.message.ndm_family = family == windows_inet6 ? AF_INET6 : family ? AF_INET : AF_UNSPEC;
+	bool more = ::send(descriptor, &request, sizeof request, 0) == ssize_t(sizeof request);
+	alignas(nlmsghdr) uint8_t buffer[32768];
+	while (more) {
+		auto left = ::recv(descriptor, buffer, sizeof buffer, 0);
+		if (left <= 0)
+			break;
+		for (const auto *header = reinterpret_cast<const nlmsghdr *>(buffer); NLMSG_OK(header, left); header = NLMSG_NEXT(header, left)) {
+			if (header->nlmsg_type == NLMSG_DONE || header->nlmsg_type == NLMSG_ERROR) {
+				more = false;
+				break;
+			}
+			const auto *message = static_cast<const ndmsg *>(NLMSG_DATA(header));
+			if (message->ndm_family != AF_INET && message->ndm_family != AF_INET6)
+				continue;
+			HostNeighbour neighbour;
+			neighbour.family = message->ndm_family == AF_INET6 ? windows_inet6 : windows_inet;
+			neighbour.interface = uint32_t(message->ndm_ifindex);
+			neighbour.state = message->ndm_state;
+			auto size = int(header->nlmsg_len - NLMSG_LENGTH(sizeof *message));
+			for (const auto *part = reinterpret_cast<const rtattr *>(message + 1); RTA_OK(part, size); part = RTA_NEXT(part, size)) {
+				const auto *bytes = static_cast<const uint8_t *>(RTA_DATA(part));
+				const size_t length = RTA_PAYLOAD(part);
+				if (part->rta_type == NDA_DST)
+					std::memcpy(neighbour.address.data(), bytes, std::min(length, neighbour.address.size()));
+				else if (part->rta_type == NDA_LLADDR)
+					neighbour.hardware.assign(bytes, bytes + std::min<size_t>(length, 32));
+			}
+			// Addresses that need no neighbour, such as the loopback and multicast ones, are no entries of the table.
+			if (!(neighbour.state & NUD_NOARP))
+				result.push_back(std::move(neighbour));
+		}
+	}
+	::close(descriptor);
+	return result;
+}
+
+std::map<std::string, uint64_t> host_counters()
+{
+	std::map<std::string, uint64_t> counters;
+	read_counters("/proc/net/snmp", counters);
+	std::ifstream table("/proc/net/snmp6");
+	std::string name;
+	uint64_t value;
+	while (table >> name >> value)
+		counters[name] = value;
+	return counters;
+}
+
+std::array<uint8_t, 28> socket_address(uint32_t family, const NetworkAddress &address, uint32_t port, uint32_t scope)
+{
+	std::array<uint8_t, 28> bytes{};
+	bytes[0] = uint8_t(family);
+	bytes[2] = uint8_t(port >> 8);
+	bytes[3] = uint8_t(port);
+	if (family == windows_inet6) {
+		std::memcpy(bytes.data() + 8, address.data(), 16);
+		std::memcpy(bytes.data() + 24, &scope, 4);
+	} else {
+		std::memcpy(bytes.data() + 4, address.data(), 4);
+	}
+	return bytes;
+}
+
+void give_mib_table(ApiCall &call, GuestAllocator &allocator, uint64_t output, const std::vector<std::vector<uint8_t>> &rows)
+{
+	std::vector<uint8_t> table(8, 0);
+	const uint32_t count = uint32_t(rows.size());
+	std::memcpy(table.data(), &count, 4);
+	for (const auto &row : rows)
+		table.insert(table.end(), row.begin(), row.end());
+	const uint64_t block = allocator.allocate(table.size(), false);
+	if (!block) {
+		call.ret(8);
+		return;
+	}
+	call.write(block, table);
+	call.store_pointer(output, block);
+	call.ret(0);
+}
+
+}
