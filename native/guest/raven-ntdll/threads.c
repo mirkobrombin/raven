@@ -90,3 +90,95 @@ NATIVE(NTSTATUS) NtResumeThread(HANDLE thread, ULONG *count) { return counted(Re
 NATIVE(NTSTATUS) NtAlertResumeThread(HANDLE thread, ULONG *count) { return counted(ResumeThread(thread), count); }
 NATIVE(NTSTATUS) NtGetContextThread(HANDLE thread, CONTEXT *context) { return done(GetThreadContext(thread, context)); }
 NATIVE(NTSTATUS) NtSetContextThread(HANDLE thread, const CONTEXT *context) { return done(SetThreadContext(thread, context)); }
+
+NATIVE(NTSTATUS) NtTerminateThread(HANDLE thread, NTSTATUS status)
+{
+	if (!thread || GetThreadId(thread) == GetCurrentThreadId())
+		ExitThread((DWORD)status);
+	return done(TerminateThread(thread, (DWORD)status));
+}
+
+/* Without a process the call ends the other threads, which the process's own end does as well. */
+NATIVE(NTSTATUS) NtTerminateProcess(HANDLE process, NTSTATUS status)
+{
+	return process ? done(TerminateProcess(process, (UINT)status)) : STATUS_SUCCESS;
+}
+
+static NTSTATUS each_thread(HANDLE process, BOOL resume)
+{
+	const DWORD id = GetProcessId(process);
+	THREADENTRY32 entry = {sizeof entry};
+	if (!id)
+		return last_status();
+	const HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (list == INVALID_HANDLE_VALUE)
+		return last_status();
+	for (BOOL more = Thread32First(list, &entry); more; more = Thread32Next(list, &entry)) {
+		if (entry.th32OwnerProcessID != id || entry.th32ThreadID == GetCurrentThreadId())
+			continue;
+		const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID);
+		if (!thread)
+			continue;
+		if (resume)
+			ResumeThread(thread);
+		else
+			SuspendThread(thread);
+		CloseHandle(thread);
+	}
+	CloseHandle(list);
+	/* The caller's own thread stops last, with everything else done. */
+	if (!resume && id == GetCurrentProcessId())
+		SuspendThread(GetCurrentThread());
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtSuspendProcess(HANDLE process) { return each_thread(process, FALSE); }
+NATIVE(NTSTATUS) NtResumeProcess(HANDLE process) { return each_thread(process, TRUE); }
+
+/* The native call queued to a thread has three arguments where the Win32 one has one. */
+typedef struct {
+	void (NTAPI *routine)(ULONG_PTR, ULONG_PTR, ULONG_PTR);
+	ULONG_PTR arguments[3];
+} queued_call;
+
+static void CALLBACK run_queued(ULONG_PTR parameter)
+{
+	const queued_call call = *(queued_call *)parameter;
+	release((void *)parameter);
+	call.routine(call.arguments[0], call.arguments[1], call.arguments[2]);
+}
+
+NATIVE(NTSTATUS) NtQueueApcThread(HANDLE thread, void (NTAPI *routine)(ULONG_PTR, ULONG_PTR, ULONG_PTR), ULONG_PTR first, ULONG_PTR second, ULONG_PTR third)
+{
+	if (GetProcessIdOfThread(thread) != GetCurrentProcessId())
+		return GetProcessIdOfThread(thread) ? STATUS_ACCESS_DENIED : STATUS_INVALID_HANDLE;
+	queued_call *call = allocate(sizeof *call);
+	if (!call)
+		return STATUS_NO_MEMORY;
+	*call = (queued_call){routine, {first, second, third}};
+	if (QueueUserAPC(run_queued, thread, (ULONG_PTR)call))
+		return STATUS_SUCCESS;
+	const NTSTATUS status = last_status();
+	release(call);
+	return status;
+}
+
+NATIVE(BOOL) RtlIsCurrentProcess(HANDLE process) { return process == GetCurrentProcess() || own(process); }
+NATIVE(BOOL) RtlIsCurrentThread(HANDLE thread) { return thread == GetCurrentThread() || GetThreadId(thread) == GetCurrentThreadId(); }
+
+NATIVE(void *) RtlGetCurrentPeb(void)
+{
+#ifdef _WIN64
+	return (void *)__readgsqword(0x60);
+#else
+	return (void *)__readfsdword(0x30);
+#endif
+}
+
+NATIVE(BOOLEAN) RtlIsProcessorFeaturePresent(ULONG feature) { return (BOOLEAN)IsProcessorFeaturePresent(feature); }
+NATIVE(void *) RtlEncodePointer(void *pointer) { return EncodePointer(pointer); }
+NATIVE(void *) RtlDecodePointer(void *pointer) { return DecodePointer(pointer); }
+NATIVE(void *) RtlEncodeSystemPointer(void *pointer) { return EncodeSystemPointer(pointer); }
+NATIVE(void *) RtlDecodeSystemPointer(void *pointer) { return DecodeSystemPointer(pointer); }
+NATIVE(void) RtlSetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER filter) { SetUnhandledExceptionFilter(filter); }
+NATIVE(void) NtFlushProcessWriteBuffers(void) { FlushProcessWriteBuffers(); }
