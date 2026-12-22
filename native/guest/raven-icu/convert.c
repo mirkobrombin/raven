@@ -93,3 +93,78 @@ static BOOL may_replace(const void *context, converter_reason reason)
 {
 	return reason <= reason_irregular && (!context || (*(const char *)context == 'i' && reason == reason_unassigned));
 }
+
+ICU(void) UCNV_TO_U_CALLBACK_SUBSTITUTE(const void *context, to_unicode_args *args, const char *bytes, INT length, converter_reason reason, UErrorCode *status)
+{
+	(void)bytes;
+	(void)length;
+	if (!may_replace(context, reason))
+		return;
+	*status = U_ZERO_ERROR;
+	ucnv_cbToUWriteSub(args, 0, status);
+}
+
+ICU(void) UCNV_FROM_U_CALLBACK_SUBSTITUTE(const void *context, from_unicode_args *args, const UChar *units, INT length, UChar32 c, converter_reason reason, UErrorCode *status)
+{
+	(void)units;
+	(void)length;
+	if (!may_replace(context, reason) && !(reason == reason_unassigned && is_ignorable(c)))
+		return;
+	*status = U_ZERO_ERROR;
+	if (reason != reason_unassigned || !is_ignorable(c))
+		ucnv_cbFromUWriteSub(args, 0, status);
+}
+
+ICU(void) UCNV_TO_U_CALLBACK_SKIP(const void *context, to_unicode_args *args, const char *bytes, INT length, converter_reason reason, UErrorCode *status)
+{
+	(void)args;
+	(void)bytes;
+	(void)length;
+	if (may_replace(context, reason))
+		*status = U_ZERO_ERROR;
+}
+
+ICU(void) UCNV_FROM_U_CALLBACK_SKIP(const void *context, from_unicode_args *args, const UChar *units, INT length, UChar32 c, converter_reason reason, UErrorCode *status)
+{
+	(void)args;
+	(void)units;
+	(void)length;
+	if (may_replace(context, reason) || (reason == reason_unassigned && is_ignorable(c)))
+		*status = U_ZERO_ERROR;
+}
+
+/* The error stays, and with it the conversion ends there. */
+ICU(void) UCNV_TO_U_CALLBACK_STOP(const void *context, to_unicode_args *args, const char *bytes, INT length, converter_reason reason, UErrorCode *status)
+{
+	(void)context;
+	(void)args;
+	(void)bytes;
+	(void)length;
+	(void)reason;
+	(void)status;
+}
+
+ICU(void) UCNV_FROM_U_CALLBACK_STOP(const void *context, from_unicode_args *args, const UChar *units, INT length, UChar32 c, converter_reason reason, UErrorCode *status)
+{
+	(void)context;
+	(void)args;
+	(void)units;
+	(void)length;
+	if (reason == reason_unassigned && is_ignorable(c))
+		*status = U_ZERO_ERROR;
+}
+
+/* Takes the bytes in the converter that make no character out of it and asks the callback about them. */
+static void report_bytes(to_unicode_args *args, INT length, INT offset, converter_reason reason, UErrorCode *status)
+{
+	UConverter *converter = args->converter;
+	CopyMemory(converter->wrong_bytes, converter->bytes, length);
+	converter->wrong_byte_count = length;
+	converter->count -= length;
+	MoveMemory(converter->bytes, converter->bytes + length, converter->count);
+	INT *const offsets = args->offsets;
+	converter->to_callback(converter->to_context, args, converter->wrong_bytes, length, reason, status);
+	/* What a callback writes counts from the character it was asked about. */
+	for (INT *at = offsets; at && at < args->offsets; ++at)
+		*at = offset < 0 ? -1 : *at + offset;
+}
