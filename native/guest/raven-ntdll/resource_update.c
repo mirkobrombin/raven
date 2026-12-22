@@ -138,3 +138,87 @@ int section_at(const image *file, DWORD address)
 	}
 	return -1;
 }
+
+/* Reads one level of the resource directory at `offset` and those below it into the list. */
+static BOOL read_level(update *result, const image *file, const BYTE *base, DWORD size, DWORD offset, int level, resource_key *keys)
+{
+	const IMAGE_RESOURCE_DIRECTORY *directory = (const IMAGE_RESOURCE_DIRECTORY *)(base + offset);
+	if (offset > size || size - offset < sizeof *directory)
+		return FALSE;
+	const DWORD count = directory->NumberOfNamedEntries + directory->NumberOfIdEntries;
+	const IMAGE_RESOURCE_DIRECTORY_ENTRY *entries = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(directory + 1);
+	if ((size - offset - sizeof *directory) / sizeof *entries < count)
+		return FALSE;
+	for (DWORD index = 0; index < count; ++index) {
+		const IMAGE_RESOURCE_DIRECTORY_ENTRY *entry = &entries[index];
+		BOOL worked = FALSE;
+		keys[level] = (resource_key){NULL, entry->Id};
+		if (entry->NameIsString) {
+			const DWORD place = entry->NameOffset;
+			if (place > size - sizeof(WORD) || *(const WORD *)(base + place) > (size - place) / sizeof(WCHAR) - 1 ||
+				!make_key(&keys[level], (const WCHAR *)(base + place) + 1, *(const WORD *)(base + place)))
+				return FALSE;
+		}
+		if (level < 2 && entry->DataIsDirectory) {
+			worked = read_level(result, file, base, size, entry->OffsetToDirectory, level + 1, keys);
+		} else if (level == 2 && !entry->DataIsDirectory && entry->OffsetToData <= size - sizeof(IMAGE_RESOURCE_DATA_ENTRY)) {
+			const IMAGE_RESOURCE_DATA_ENTRY *data = (const IMAGE_RESOURCE_DATA_ENTRY *)(base + entry->OffsetToData);
+			const int place = section_at(file, data->OffsetToData);
+			const IMAGE_SECTION_HEADER *section = place < 0 ? NULL : &file->sections[place];
+			const DWORD inside = section ? data->OffsetToData - section->VirtualAddress : 0;
+			resource item = {.page = data->CodePage, .size = data->Size};
+			if (section && inside <= section->SizeOfRawData && data->Size <= section->SizeOfRawData - inside && (item.data = allocate(data->Size + 1))) {
+				CopyMemory(item.data, file->bytes + section->PointerToRawData + inside, data->Size);
+				worked = TRUE;
+				for (int key = 0; key < 3 && worked; ++key)
+					if (keys[key].text)
+						worked = make_key(&item.keys[key], keys[key].text, lstrlenW(keys[key].text));
+					else
+						item.keys[key].number = keys[key].number;
+				worked = worked && put_resource(result, &item);
+			}
+		}
+		release(keys[level].text);
+		keys[level].text = NULL;
+		if (!worked)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL read_resources(update *result, const image *file)
+{
+	const int place = section_at(file, file->directories[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress);
+	resource_key keys[3] = {{0}};
+	if (place < 0)
+		return TRUE;
+	const IMAGE_SECTION_HEADER *section = &file->sections[place];
+	const DWORD inside = file->directories[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress - section->VirtualAddress;
+	return inside < section->SizeOfRawData &&
+		read_level(result, file, file->bytes + section->PointerToRawData + inside, section->SizeOfRawData - inside, 0, 0, keys);
+}
+
+BYTE *read_file(const WCHAR *path, DWORD *size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	LARGE_INTEGER length;
+	BYTE *bytes = NULL;
+	if (file == INVALID_HANDLE_VALUE)
+		return NULL;
+	if (GetFileSizeEx(file, &length) && length.QuadPart < 0x7fffffff && (bytes = allocate((SIZE_T)length.QuadPart + 1)) &&
+		!ReadFile(file, bytes, (DWORD)length.QuadPart, size, NULL)) {
+		release(bytes);
+		bytes = NULL;
+	}
+	CloseHandle(file);
+	return bytes;
+}
+
+void free_update(update *file)
+{
+	for (SIZE_T index = 0; index < file->count; ++index)
+		free_resource(&file->list[index]);
+	release(file->list);
+	release(file->path);
+	release(file);
+}
