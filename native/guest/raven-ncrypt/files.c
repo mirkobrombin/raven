@@ -75,3 +75,73 @@ static BOOL is_kept(const struct property *property)
 {
 	return property->flags & (NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG);
 }
+
+SECURITY_STATUS save_key(struct key *key)
+{
+	WCHAR path[MAX_PATH], fresh[MAX_PATH];
+	struct header *header;
+	DATA_BLOB plain, sealed = {0};
+	HANDLE file;
+	BOOL good;
+	SECURITY_STATUS status = copy_blob(key, key->algorithm->private_blob, &plain.pbData, &plain.cbData);
+	if (status != ERROR_SUCCESS)
+		return status;
+	good = CryptProtectData(&plain, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN | (key->machine ? CRYPTPROTECT_LOCAL_MACHINE : 0), &sealed);
+	SecureZeroMemory(plain.pbData, plain.cbData);
+	give_back(plain.pbData);
+	header = good && key_file(key->name, key->machine, path, NULL) ? take(sizeof *header) : NULL;
+	if (!header) {
+		LocalFree(sealed.pbData);
+		return NTE_INTERNAL_ERROR;
+	}
+	header->magic = FILE_MAGIC;
+	header->bits = key->bits;
+	header->policy = key->policy;
+	header->usage = key->usage;
+	header->spec = key->spec;
+	header->machine = key->machine;
+	header->sealed_size = sealed.cbData;
+	lstrcpyW(header->algorithm, key->algorithm->name);
+	lstrcpyW(header->curve, key->curve);
+	lstrcpyW(header->mode, key->mode);
+	lstrcpyW(header->name, key->name);
+	for (const struct property *property = key->properties; property; property = property->next)
+		header->properties += is_kept(property);
+	/* A key that is written again stays whole until the new file is there. */
+	lstrcpyW(fresh, path);
+	lstrcatW(fresh, L".new");
+	file = CreateFileW(fresh, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	good = file != INVALID_HANDLE_VALUE && put(file, header, sizeof *header) && put(file, sealed.pbData, sealed.cbData);
+	for (const struct property *property = key->properties; good && property; property = property->next) {
+		struct saved_property saved = {property->flags, property->size};
+		if (!is_kept(property))
+			continue;
+		lstrcpyW(saved.name, property->name);
+		good = put(file, &saved, sizeof saved) && put(file, property->data, property->size);
+	}
+	if (file != INVALID_HANDLE_VALUE)
+		CloseHandle(file);
+	good = good && MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING);
+	if (!good)
+		DeleteFileW(fresh);
+	LocalFree(sealed.pbData);
+	give_back(header);
+	key->saved = good;
+	return good ? ERROR_SUCCESS : NTE_PERM;
+}
+
+static BYTE *whole_file(const WCHAR *path, DWORD *size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	BYTE *data = NULL;
+	DWORD got;
+	if (file == INVALID_HANDLE_VALUE)
+		return NULL;
+	*size = GetFileSize(file, NULL);
+	if (*size >= sizeof(struct header) && *size < 0x1000000 && (data = take(*size)) && (!ReadFile(file, data, *size, &got, NULL) || got != *size)) {
+		give_back(data);
+		data = NULL;
+	}
+	CloseHandle(file);
+	return data;
+}
