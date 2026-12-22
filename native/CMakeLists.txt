@@ -3856,6 +3856,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_native_pipe_x${width} COMMAND raven --run-process --execution=native ${native_pipe_client})
                     set_tests_properties(native_native_pipe_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/native-pipe-prefix${width})
+                    set(kernel_names_client ${CMAKE_CURRENT_BINARY_DIR}/kernel-names${width}.exe)
+                    add_custom_command(OUTPUT ${kernel_names_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${kernel_names_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/kernel_names_client.c  -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/kernel_names_client.c VERBATIM)
+                    add_custom_target(kernel_names_fixture_x${width} ALL DEPENDS ${kernel_names_client})
+                    add_test(NAME native_kernel_names_x${width} COMMAND raven --run-process --execution=native ${kernel_names_client})
+                    set_tests_properties(native_kernel_names_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/kernel-names-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -8886,7 +8896,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${ntdll_source}/loader.c ${ntdll_source}/locks.c ${ntdll_source}/memory.c ${ntdll_source}/narrow.c
                     ${ntdll_source}/numbers.c ${ntdll_source}/objects.c ${ntdll_source}/paths.c ${ntdll_source}/pool.c
                     ${ntdll_source}/registry.c ${ntdll_source}/services.c ${ntdll_source}/status.c ${ntdll_source}/strings.c
-                    ${ntdll_source}/threads.c ${ntdll_source}/time.c)
+                    ${ntdll_source}/threads.c ${ntdll_source}/time.c ${ntdll_source}/language_groups.c ${ntdll_source}/package_names.c
+                    ${ntdll_source}/resource_update.c ${ntdll_source}/resource_write.c ${ntdll_source}/serial.c ${ntdll_source}/streams.c)
                 # The functions of these libraries that the component has itself are its own, not imports.
                 set(ntdll_flags ${accprop_flags} -D_NTSYSTEM_= -D_KERNEL32_= -D_ADVAPI32_=)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll
@@ -8894,7 +8905,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${ntdll_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lntdll -ladvapi32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${ntdll_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll
                         ${ntdll_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lntdll -ladvapi32 -lkernel32 -lgcc
-                    DEPENDS ${ntdll_files} ${ntdll_source}/ntdll_private.h VERBATIM)
+                    DEPENDS ${ntdll_files} ${ntdll_source}/ntdll_private.h ${ntdll_source}/resource_update.h VERBATIM)
                 add_custom_target(ntdll_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
                 # dsound.dll for each width: DirectSound's devices, buffers and capture, mixed by a guest thread into one stream of the engine.
