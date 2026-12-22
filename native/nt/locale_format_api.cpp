@@ -151,3 +151,76 @@ std::vector<std::u16string> calendar_list(uint32_t calendar, uint32_t type)
 }
 
 }
+
+static void register_locale_lists(ApiRegistry &registry, KernelContext &context)
+{
+	for (const bool wide : {true, false}) {
+		const auto add = [&registry, wide](const std::string &name, uint32_t arguments, auto handler) {
+			registry.add(name + (wide ? "W" : "A"), arguments, std::move(handler));
+		};
+		// The one user interface language: by number unless the flags ask for its name.
+		add("EnumUILanguages", 3, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], {call.u32(1) & 8 ? u"en-US" : u"0409"}, wide, {call[2]});
+		});
+		add("EnumSystemLocales", 2, [&context, wide](ApiCall &call) { enumerate(context, call, call[0], {u"00000409"}, wide, {}); });
+		add("EnumSystemCodePages", 2, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], {u"437", u"850", u"1200", u"1201", u"1252", u"20127", u"28591", u"65001"}, wide, {});
+		});
+		// Function(routine, locale, calendar, type), where the Ex form tells the routine the calendar of each value.
+		add("EnumCalendarInfo", 4, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], calendar_list(call.u32(2), call.u32(3)), wide, {});
+		});
+		add("EnumCalendarInfoEx", 4, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], calendar_list(call.u32(2), call.u32(3)), wide, {1});
+		});
+		add("EnumDateFormats", 3, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], calendar_values(date_kind(call.u32(2))), wide, {});
+		});
+		add("EnumDateFormatsEx", 3, [&context, wide](ApiCall &call) {
+			enumerate(context, call, call[0], calendar_values(date_kind(call.u32(2))), wide, {1});
+		});
+		add("EnumTimeFormats", 3, [&context, wide](ApiCall &call) { enumerate(context, call, call[0], time_formats(call.u32(2)), wide, {}); });
+	}
+	// EnumCalendarInfoExEx(routine, locale, calendar, reserved, type, parameter), EnumDateFormatsExEx and EnumTimeFormatsEx(routine, locale,
+	// flags, parameter) name the locale instead of numbering it.
+	registry.add("EnumCalendarInfoExEx", 6, [&context](ApiCall &call) {
+		enumerate(context, call, call[0], calendar_list(call.u32(2), call.u32(4)), true, {1, 0, call[5]});
+	});
+	registry.add("EnumDateFormatsExEx", 4, [&context](ApiCall &call) {
+		enumerate(context, call, call[0], calendar_values(date_kind(call.u32(2))), true, {1, call[3]});
+	});
+	registry.add("EnumTimeFormatsEx", 4, [&context](ApiCall &call) {
+		enumerate(context, call, call[0], time_formats(call.u32(2)), true, {call[3]});
+	});
+	registry.add("EnumSystemLocalesEx", 4, [&context](ApiCall &call) {
+		if (!call[0] || call[3]) {
+			call.fail(87);
+			return;
+		}
+		const uint32_t flags = call.u32(1);
+		if (flags & ~0x3fU) {
+			call.fail(1004);
+			return;
+		}
+		// The locale data contains en-US only: a built-in specific locale, without custom or alternate-sort data.
+		if (((flags & 0xf) && !(flags & 1)) || ((flags & 0x30) && !(flags & 0x20))) {
+			call.ret(1);
+			return;
+		}
+		enumerate(context, call, call[0], {u"en-US"}, true, {0x21, call[2]});
+	});
+}
+
+void register_locale_format_api(ApiRegistry &registry, KernelContext &context)
+{
+	// The locale is a number in the W and A forms and a name in the Ex one; either way it is the one there is.
+	for (const bool currency : {false, true}) {
+		const std::string name = currency ? "GetCurrencyFormat" : "GetNumberFormat";
+		registry.add(name + "W", 6, [currency](ApiCall &call) { write_formatted(call, true, currency); });
+		registry.add(name + "Ex", 6, [currency](ApiCall &call) { write_formatted(call, true, currency); });
+		registry.add(name + "A", 6, [currency](ApiCall &call) { write_formatted(call, false, currency); });
+	}
+	register_locale_lists(registry, context);
+}
+
+}
