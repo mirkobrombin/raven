@@ -28,7 +28,7 @@ namespace {
 
 constexpr uint32_t error_access_denied = 5, error_invalid_parameter = 87, error_file_not_found = 2, error_broken_pipe = 109, error_no_data = 232,
 	error_more_data = 234, error_pipe_busy = 231, error_pipe_connected = 535, error_pipe_listening = 536, error_not_connected = 233, error_io_pending = 997,
-	error_aborted = 995, error_io_incomplete = 996, error_not_found = 1168, error_invalid_function = 1, error_not_enough_memory = 8;
+	error_aborted = 995, error_io_incomplete = 996, error_not_found = 1168, error_invalid_function = 1, error_not_enough_memory = 8, error_insufficient_buffer = 122;
 constexpr uint32_t status_pending = 0x103;
 constexpr uint32_t file_flag_first_pipe_instance = 0x00080000U, pipe_type_message = 4;
 constexpr uint64_t invalid_handle = UINT64_MAX;
@@ -54,6 +54,9 @@ uint32_t status_of(uint32_t error)
 	case error_no_data: return 0xc00000b1U;
 	case error_pipe_listening: return 0xc00000b3U;
 	case error_more_data: return 0x80000005U;
+	case error_access_denied: return 0xc0000022U;
+	case error_pipe_busy: return 0xc00000abU;
+	case error_not_enough_memory: return 0xc0000017U;
 	default: return 0xc0070000U | (error & 0xffff);
 	}
 }
@@ -344,6 +347,32 @@ std::optional<std::u16string> pipe_name_of(std::u16string_view path)
 	return std::nullopt;
 }
 
+std::optional<std::u16string> pipe_object_name(KernelContext &context, ApiCall &call, uint64_t attributes)
+{
+	const size_t width = call.pointer_width();
+	if (!attributes)
+		return std::nullopt;
+	const uint64_t root = call.load_pointer(attributes + width), block = call.load_pointer(attributes + 2 * width);
+	std::u16string name(block ? call.load<uint16_t>(block) / 2 : 0, u'\0');
+	if (!name.empty()) {
+		const auto bytes = call.read(call.load_pointer(block + width), name.size() * 2);
+		std::memcpy(name.data(), bytes.data(), bytes.size());
+	}
+	if (root) {
+		if (context.objects.object_as<PipeDirectory>(root))
+			return name;
+		// Opened relative to a server end, without a name of its own, is the client of that pipe.
+		const auto server = context.objects.object_as<PipeObject>(root);
+		return server && server->server && name.empty() ? std::optional(server->name) : std::nullopt;
+	}
+	if (equal_fold(name, u"\\Device\\NamedPipe"))
+		return std::u16string();
+	for (const std::u16string_view prefix : {u"\\Device\\NamedPipe\\", u"\\??\\pipe\\", u"\\DosDevices\\pipe\\"})
+		if (name.size() >= prefix.size() && equal_fold(std::u16string_view(name).substr(0, prefix.size()), prefix))
+			return name.substr(prefix.size());
+	return std::nullopt;
+}
+
 namespace {
 
 std::mutex adopted_mutex;
@@ -521,16 +550,11 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 	auto &objects = context.objects;
 	const auto pipe_of = [&objects](uint64_t handle) { return objects.object_as<PipeObject>(handle); };
 
-	registry.add("CreateNamedPipeW", 8, [&context, &objects](ApiCall &call) {
-		const auto name = pipe_name_of(call.wide(call[0], 260));
-		const uint32_t mode = call.u32(1), type = call.u32(2), limit = call.u32(3);
-		call.ret(invalid_handle);
-		if (!name || name->empty() || !(mode & 3) || (limit == 0 || (limit > 255 && limit != UINT32_MAX))) {
-			call.set_last_error(error_invalid_parameter);
-			return;
-		}
+	// Makes a server end of a pipe with CreateNamedPipe's modes; the handle, or an error.
+	const auto create_pipe = [&context, &objects](const std::u16string &name, uint32_t mode, uint32_t type, uint32_t limit, bool inherit) {
+		const auto failed = [](uint32_t error) { return std::pair<uint64_t, uint32_t>{invalid_handle, error}; };
 		const bool message = type & pipe_type_message;
-		const auto address = pipe_address(*name);
+		const auto address = pipe_address(name);
 		std::shared_ptr<PipeListener> listener;
 		if (const auto found = context.pipes->listeners.find(address); found != context.pipes->listeners.end())
 			listener = found->second.lock();
@@ -538,25 +562,19 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 			listener = adopted_listener(address);
 		if (listener) {
 			// More instances of a pipe the process already serves.
-			if (mode & file_flag_first_pipe_instance) {
-				call.set_last_error(error_access_denied);
-				return;
-			}
-			if (listener->instances >= listener->maximum || (listener->type == SOCK_SEQPACKET) != message) {
-				call.set_last_error(error_pipe_busy);
-				return;
-			}
+			if (mode & file_flag_first_pipe_instance)
+				return failed(error_access_denied);
+			if (listener->instances >= listener->maximum || (listener->type == SOCK_SEQPACKET) != message)
+				return failed(error_pipe_busy);
 		} else {
 			listener = std::make_shared<PipeListener>();
 			listener->type = message ? SOCK_SEQPACKET : SOCK_STREAM;
 			listener->maximum = limit == UINT32_MAX ? 255 : limit;
 			listener->address = address;
 			listener->descriptor = ::socket(AF_UNIX, listener->type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-			if (listener->descriptor < 0 || bind_local_socket(listener->descriptor, address) || ::listen(listener->descriptor, 128)) {
-				// A pipe of that name that another process serves has a first instance already.
-				call.set_last_error(errno == EADDRINUSE ? ((mode & file_flag_first_pipe_instance) ? error_access_denied : error_pipe_busy) : error_not_enough_memory);
-				return;
-			}
+			// A pipe of that name that another process serves has a first instance already.
+			if (listener->descriptor < 0 || bind_local_socket(listener->descriptor, address) || ::listen(listener->descriptor, 128))
+				return failed(errno != EADDRINUSE ? error_not_enough_memory : (mode & file_flag_first_pipe_instance) ? error_access_denied : error_pipe_busy);
 			context.pipes->listeners[address] = listener;
 		}
 		const uint32_t access = ((mode & 1) ? 0x80000000U : 0) | ((mode & 2) ? 0x40000000U : 0);
@@ -565,18 +583,27 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		pipe->listener = listener;
 		pipe->message_mode = message;
 		pipe->read_messages = message && (type & 2);
-		pipe->name = *name;
-		pipe->inherit = inheritable_handle(call, call[7]);
+		pipe->name = name;
+		pipe->inherit = inherit;
 		++listener->instances;
 		const auto made = objects.add_object(pipe);
-		if (made.status) {
-			call.set_last_error(error_not_enough_memory);
+		if (made.status)
+			return failed(error_not_enough_memory);
+		if (inherit)
+			objects.set_inherit(made.value, true);
+		return std::pair<uint64_t, uint32_t>{made.value, 0};
+	};
+	registry.add("CreateNamedPipeW", 8, [create_pipe](ApiCall &call) {
+		const auto name = pipe_name_of(call.wide(call[0], 260));
+		const uint32_t mode = call.u32(1), limit = call.u32(3);
+		if (!name || name->empty() || !(mode & 3) || (limit == 0 || (limit > 255 && limit != UINT32_MAX))) {
+			call.fail(error_invalid_parameter, invalid_handle);
 			return;
 		}
-		if (pipe->inherit)
-			objects.set_inherit(made.value, true);
-		call.set_last_error(0);
-		call.ret(made.value);
+		const auto [handle, error] = create_pipe(*name, mode, call.u32(2), limit, inheritable_handle(call, call[7]));
+		call.set_last_error(error);
+		call.ret(handle);
+	});
 	});
 	registry.add("ConnectNamedPipe", 2, [&context, pipe_of](ApiCall &call) {
 		const auto pipe = pipe_of(call[0]);
