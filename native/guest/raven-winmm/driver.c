@@ -92,3 +92,87 @@ EXPORT HDRVR WINAPI OpenDriver(LPCWSTR name, LPCWSTR section, LPARAM param)
 	driver_free(made);
 	return NULL;
 }
+
+static WCHAR *widened(const char *text)
+{
+	const int length = text ? MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0) : 0;
+	WCHAR *wide = length > 0 ? ALLOC((SIZE_T)length * sizeof *wide) : NULL;
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, length);
+	return wide;
+}
+
+/* Not in the public headers, and exported all the same. */
+EXPORT HDRVR WINAPI OpenDriverA(LPCSTR name, LPCSTR section, LPARAM param)
+{
+	WCHAR *wide_name = widened(name), *wide_section = widened(section);
+	const HDRVR made = OpenDriver(wide_name, wide_section, param);
+	if (wide_name)
+		FREE(wide_name);
+	if (wide_section)
+		FREE(wide_section);
+	return made;
+}
+
+EXPORT LRESULT WINAPI SendDriverMessage(HDRVR handle, UINT message, LPARAM first, LPARAM second)
+{
+	const driver *driver = driver_of(handle);
+	return driver ? driver->proc(driver->id, handle, message, first, second) : 0;
+}
+
+EXPORT LRESULT WINAPI CloseDriver(HDRVR handle, LPARAM first, LPARAM second)
+{
+	driver *driver = driver_of(handle);
+	if (!driver || !driver->proc(driver->id, handle, DRV_CLOSE, first, second))
+		return FALSE;
+	driver_free(driver);
+	return TRUE;
+}
+
+EXPORT HMODULE WINAPI GetDriverModuleHandle(HDRVR handle)
+{
+	const driver *driver = driver_of(handle);
+	return driver ? driver->module : NULL;
+}
+
+EXPORT DWORD WINAPI GetDriverFlags(HDRVR handle) { return driver_of(handle) ? 0x80000000 : 0; }
+
+EXPORT LRESULT WINAPI DefDriverProc(DWORD_PTR id, HDRVR handle, UINT message, LPARAM first, LPARAM second)
+{
+	/* The messages every driver is told of and may leave alone. */
+	return message == DRV_LOAD || message == DRV_ENABLE || message == DRV_DISABLE || message == DRV_FREE || message == DRV_INSTALL ? 1 : 0;
+}
+
+EXPORT BOOL WINAPI DriverCallback(DWORD_PTR callback, DWORD flags, HDRVR handle, DWORD message, DWORD_PTR user, DWORD_PTR first,
+	DWORD_PTR second)
+{
+	const notify notify = {(flags & 7) << 16, callback, user};
+	if (!callback || !(flags & 7))
+		return FALSE;
+	notify_send(&notify, (HANDLE)handle, message, first, second);
+	return TRUE;
+}
+
+/* ----- Names winmm.dll has had since before Windows 95 ----- */
+
+EXPORT HDRVR WINAPI DrvOpen(LPCWSTR name, LPCWSTR section, LPARAM param) { return OpenDriver(name, section, param); }
+EXPORT HDRVR WINAPI DrvOpenA(LPCSTR name, LPCSTR section, LPARAM param) { return OpenDriverA(name, section, param); }
+EXPORT LRESULT WINAPI DrvClose(HDRVR handle, LPARAM first, LPARAM second) { return CloseDriver(handle, first, second); }
+EXPORT LRESULT WINAPI DrvSendMessage(HDRVR handle, UINT message, LPARAM first, LPARAM second) { return SendDriverMessage(handle, message, first, second); }
+EXPORT LRESULT WINAPI DrvDefDriverProc(DWORD_PTR id, HDRVR handle, UINT message, LPARAM first, LPARAM second) { return DefDriverProc(id, handle, message, first, second); }
+EXPORT HMODULE WINAPI DrvGetModuleHandle(HDRVR handle) { return GetDriverModuleHandle(handle); }
+
+typedef VOID(CALLBACK *task_proc)(DWORD_PTR);
+
+typedef struct task {
+	task_proc proc;
+	DWORD_PTR param;
+} task;
+
+static DWORD WINAPI run_task(void *parameter)
+{
+	const task task = *(struct task *)parameter;
+	FREE(parameter);
+	task.proc(task.param);
+	return 0;
+}
