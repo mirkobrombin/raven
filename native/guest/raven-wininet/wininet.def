@@ -194,3 +194,101 @@ EXPORTS
 	InternetGoOnlineA
 	InternetGoOnlineW
 	InternetHangUp
+	InternetInitializeAutoProxyDll = unserved_1
+	InternetLockRequestFile
+	InternetOpenA
+	InternetOpenUrlA
+	InternetOpenUrlW
+	InternetOpenW
+	InternetQueryDataAvailable
+	InternetQueryFortezzaStatus = unserved_2
+	InternetQueryOptionA
+	InternetQueryOptionW
+	InternetReadFile
+	InternetReadFileExA
+	InternetReadFileExW
+	InternetSecurityProtocolToStringA = unserved_4
+	InternetSecurityProtocolToStringW = unserved_4
+	InternetSetCookieA
+	InternetSetCookieEx2 = unserved_5
+	InternetSetCookieExA
+	InternetSetCookieExW
+	InternetSetCookieW
+	InternetSetDialState
+	InternetSetDialStateA
+	InternetSetDialStateW
+	InternetSetFilePointer
+	InternetSetOptionA
+	InternetSetOptionExA
+	InternetSetOptionExW
+	InternetSetOptionW
+	InternetSetPerSiteCookieDecisionA
+	InternetSetPerSiteCookieDecisionW
+	InternetSetStatusCallback
+	InternetSetStatusCallbackA
+	InternetSetStatusCallbackW
+	InternetShowSecurityInfoByURL = unserved_2
+	InternetShowSecurityInfoByURLA = unserved_2
+	InternetShowSecurityInfoByURLW = unserved_2
+	InternetTimeFromSystemTime
+	InternetTimeFromSystemTimeA
+	InternetTimeFromSystemTimeW
+	InternetTimeToSystemTime
+	InternetTimeToSystemTimeA
+	InternetTimeToSystemTimeW
+	InternetUnlockRequestFile
+	InternetWriteFile
+	InternetWriteFileExA
+	InternetWriteFileExW
+	IsHostInProxyBypassList
+	IsUrlCacheEntryExpiredA
+	IsUrlCacheEntryExpiredW
+	LoadUrlCacheContent = unserved_0
+	ParseX509EncodedCertificateForListBoxEntry = unserved_4
+	PrivacyGetZonePreferenceW = unserved_5
+	PrivacySetZonePreferenceW = unserved_4
+	ReadUrlCacheEntryStream
+	ReadUrlCacheEntryStreamEx = unserved_5
+	RegisterUrlCacheNotification = unserved_6
+	ResumeSuspendedDownload = unserved_2
+	RetrieveUrlCacheEntryFileA
+	RetrieveUrlCacheEntryFileW
+	RetrieveUrlCacheEntryStreamA
+	RetrieveUrlCacheEntryStreamW
+	RunOnceUrlCache = unserved_4
+	SetUrlCacheConfigInfoA = unserved_2
+	SetUrlCacheConfigInfoW = unserved_2
+	SetUrlCacheEntryGroup
+	SetUrlCacheEntryGroupA
+	SetUrlCacheEntryGroupW
+	SetUrlCacheEntryInfoA
+	SetUrlCacheEntryInfoW
+	SetUrlCacheGroupAttributeA
+	SetUrlCacheGroupAttributeW
+	SetUrlCacheHeaderData = unserved_2
+	ShowCertificate = unserved_2
+	ShowClientAuthCerts = unserved_1
+	ShowSecurityInfo = unserved_2
+	ShowX509EncodedCertificate = unserved_3
+	UnlockUrlCacheEntryFile
+	UnlockUrlCacheEntryFileA
+	UnlockUrlCacheEntryFileW
+	UnlockUrlCacheEntryStream
+	UpdateUrlCacheContentPath = unserved_1
+	UrlCacheCheckEntriesExist = unserved_3
+	UrlCacheCloseEntryHandle = unserved_1
+	UrlCacheContainerSetEntryMaximumAge = unserved_2
+	UrlCacheCreateContainer = unserved_6
+	UrlCacheFindFirstEntry = unserved_7
+	UrlCacheFindNextEntry = unserved_2
+	UrlCacheFreeEntryInfo = unserved_1
+	UrlCacheFreeGlobalSpace = unserved_3
+	UrlCacheGetContentPaths = unserved_2
+	UrlCacheGetEntryInfo = unserved_3
+	UrlCacheGetGlobalCacheSize = unserved_3
+	UrlCacheGetGlobalLimit = unserved_2
+	UrlCacheReadEntryStream = unserved_6
+	UrlCacheReloadSettings = unserved_0
+	UrlCacheRetrieveEntryFile = unserved_4
+	UrlCacheRetrieveEntryStream = unserved_5
+	UrlCacheServer = unserved_0
