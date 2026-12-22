@@ -76,3 +76,48 @@ static int check_sets(DWORD count)
 	}
 	return SetupDiDestroyDeviceInfoList(set) && !SetupDiEnumDeviceInfo(NULL, 0, &device) && GetLastError() == ERROR_INVALID_HANDLE ? 0 : 29;
 }
+
+static int check_interfaces(void)
+{
+	static BYTE buffer[2048];
+	SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail = (void *)buffer;
+	SP_DEVICE_INTERFACE_DATA place = {sizeof place};
+	SP_DEVINFO_DATA device = {sizeof device};
+	HDEVINFO set = SetupDiGetClassDevsW(&disk_interface, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+	ULONG size = 0, listed = 0;
+	DWORD index, needed;
+	if (CM_Get_Device_Interface_List_SizeW(&size, (GUID *)&disk_interface, NULL, 0) != CR_SUCCESS || CM_Get_Device_Interface_ListW((GUID *)&disk_interface, NULL, names, 32768, 0) != CR_SUCCESS)
+		return 30;
+	for (const WCHAR *name = names; *name; name += lstrlenW(name) + 1)
+		++listed;
+	for (index = 0; SetupDiEnumDeviceInterfaces(set, NULL, &disk_interface, index, &place); ++index) {
+		if (SetupDiGetDeviceInterfaceDetailW(set, &place, NULL, 0, &needed, NULL) || GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed > sizeof buffer)
+			return 31;
+		detail->cbSize = sizeof *detail;
+		if (!SetupDiGetDeviceInterfaceDetailW(set, &place, detail, needed, NULL, &device) || detail->DevicePath[0] != L'\\' || detail->DevicePath[2] != L'?' || !device.DevInst)
+			return 32;
+	}
+	return index == listed && SetupDiDestroyDeviceInfoList(set) ? 0 : 33;
+}
+
+static int check_display(void)
+{
+	DISPLAY_DEVICEW adapter = {sizeof adapter};
+	SP_DEVINFO_DATA device = {sizeof device};
+	HDEVINFO set = SetupDiGetClassDevsW(&display_class, NULL, NULL, DIGCF_PRESENT);
+	DWORD type;
+	/* Without an adapter the program sees Raven's own. */
+	if (!EnumDisplayDevicesW(NULL, 0, &adapter, 0) || !(adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || !adapter.DeviceID[0])
+		return 40;
+	if (SetupDiEnumDeviceInfo(set, 0, &device) && (!SetupDiGetDeviceRegistryPropertyW(set, &device, SPDRP_HARDWAREID, &type, (BYTE *)other, sizeof other, NULL) || lstrcmpW(other, adapter.DeviceID)))
+		return 41;
+	return SetupDiDestroyDeviceInfoList(set) ? 0 : 42;
+}
+
+int raven_entry(void)
+{
+	DWORD count = 0;
+	int failed;
+	(void)((failed = check_tree(&count)) || (failed = check_sets(count)) || (failed = check_interfaces()) || (failed = check_display()));
+	return failed;
+}
