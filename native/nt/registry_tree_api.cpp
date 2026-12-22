@@ -122,3 +122,101 @@ std::u16string folded(std::u16string text)
 }
 
 }
+
+void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	const bool wow64 = context.process.mode() == NativeMode::x86;
+	const auto loaded = std::make_shared<LoadedHives>();
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		const auto text = [wide](ApiCall &call, size_t index) {
+			return !call[index] ? std::u16string() : wide ? call.wide(call[index], 16384) : from_ansi(call.narrow(call[index], 16384), 1252);
+		};
+		const auto subkey = [wow64, text](ApiCall &call, size_t index) { return registry_view(wow64, call[0], text(call, index), 0); };
+		// RegSetValue(key, subkey, type, text, size) keeps a text as the subkey's default value, whatever size the caller tells.
+		registry.add("RegSetValue" + letter, 5, [&hive, text, subkey](ApiCall &call) {
+			if (call.u32(2) != type_text || !call[3]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			Branch branch(hive, call[0]);
+			const auto status = branch.create(subkey(call, 1));
+			const auto value = text(call, 3) + u'\0';
+			call.ret(status ? status : hive.set(branch.key, u"", type_text, std::span(reinterpret_cast<const uint8_t *>(value.data()), value.size() * 2)));
+		});
+		registry.add("RegDeleteKeyValue" + letter, 3, [&hive, text, subkey](ApiCall &call) {
+			Branch branch(hive, call[0]);
+			const auto status = branch.open(subkey(call, 1));
+			call.ret(status ? status : hive.remove_value(branch.key, text(call, 2)));
+		});
+		// RegCopyTree(source, subkey, destination): what the source holds is read whole first, so it may be copied below itself.
+		registry.add("RegCopyTree" + letter, 3, [&hive, subkey](ApiCall &call) {
+			Branch branch(hive, call[0]);
+			const auto status = branch.open(subkey(call, 1));
+			call.ret(status ? status : write_branch(hive, call[2], read_branch(hive, branch.key)));
+		});
+		// The registry of this computer alone can be reached.
+		registry.add("RegConnectRegistry" + letter, 3, [text, &registry](ApiCall &call) {
+			auto computer = text(call, 0);
+			computer.erase(0, computer.find_first_not_of(u'\\'));
+			const auto known = registry.find("GetComputerNameW");
+			const auto size = call.lend({0, 1, 0, 0}), name = call.lend(std::vector<uint8_t>(512));
+			auto ask = call.with({name, size});
+			if (known)
+				known->second(ask);
+			if (!computer.empty() && computer != u"." && folded(computer) != folded(call.wide(name))) {
+				call.ret(error_bad_net_path);
+				return;
+			}
+			call.store_pointer(call[2], call[1]);
+			call.ret(0);
+		});
+		const auto save = [&hive, &context, text](ApiCall &call) {
+			const auto resolved = context.paths.resolve(text(call, 1));
+			NativeRegistry::Info info;
+			const auto status = hive.info(call[0], info);
+			if (status || !resolved || !resolved->parent_exists || resolved->exists) {
+				call.ret(status ? status : !resolved || !resolved->parent_exists ? error_path_not_found : error_already_exists);
+				return;
+			}
+			auto branch = read_branch(hive, call[0]);
+			branch.name = info.path.substr(info.path.find_last_of(u'\\') + 1);
+			call.ret(write_file(resolved->host, hive_image(branch)) ? 0 : error_access_denied);
+		};
+		registry.add("RegSaveKey" + letter, 3, save);
+		registry.add("RegSaveKeyEx" + letter, 4, save);
+		const auto read = [&context, text](ApiCall &call, size_t index, HiveKey &branch, std::filesystem::path &path) -> uint32_t {
+			const auto resolved = context.paths.resolve(text(call, index));
+			if (!resolved || !resolved->exists)
+				return resolved && resolved->parent_exists ? error_file_not_found : error_path_not_found;
+			auto parsed = parse_hive(file_bytes(resolved->host));
+			if (!parsed)
+				return error_bad_database;
+			branch = std::move(*parsed);
+			path = resolved->host;
+			return 0;
+		};
+		// RegRestoreKey(key, file, flags): the key ends up with what the file holds and nothing else.
+		registry.add("RegRestoreKey" + letter, 3, [&hive, read](ApiCall &call) {
+			HiveKey branch;
+			std::filesystem::path path;
+			auto status = read(call, 1, branch, path);
+			if (!status)
+				status = hive.remove_tree(call[0], u"");
+			call.ret(status ? status : write_branch(hive, call[0], branch));
+		});
+		registry.add("RegLoadKey" + letter, 3, [&hive, loaded, read, text](ApiCall &call) {
+			const auto name = text(call, 1);
+			if ((uint32_t(call[0]) != 0x80000002U && uint32_t(call[0]) != 0x80000003U) || name.empty()) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			HiveKey branch;
+			std::filesystem::path path;
+			auto status = read(call, 2, branch, path);
+			const std::lock_guard guard(loaded->lock);
+			const std::pair place{uint64_t(uint32_t(call[0])), folded(name)};
+			if (!status && loaded->files.contains(place))
+				status = error_already_exists;
+			Branch shown(hive, call[0]);
+			if (!status)
