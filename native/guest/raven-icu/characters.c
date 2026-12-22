@@ -189,3 +189,17 @@ static INT decode_in_page(UConverter *converter, const BYTE *bytes, INT count, U
 	*reason = length > 1 ? reason_unassigned : reason_illegal;
 	return -length;
 }
+
+INT decode_character(UConverter *converter, const BYTE *bytes, INT count, UChar32 *c, converter_reason *reason)
+{
+	*reason = reason_illegal;
+	switch (converter->kind->form) {
+	case form_utf8:
+		return decode_utf8(bytes, count, c);
+	case form_utf16:
+	case form_utf32:
+		return decode_wide(converter, bytes, count, c);
+	default:
+		return decode_in_page(converter, bytes, count, c, reason);
+	}
+}
