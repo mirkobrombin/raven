@@ -337,3 +337,75 @@ static DWORD position_of(mci_device *device)
 	const DWORD at = device->driver->position(device);
 	return at > device->until ? device->until : at;
 }
+
+static MCIERROR command_status(mci_device *device, DWORD_PTR flags, MCI_STATUS_PARMS *params)
+{
+	DWORD value = 0;
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (!(flags & MCI_STATUS_ITEM))
+		return MCIERR_MISSING_PARAMETER;
+	/* A wave and a song are each one track. */
+	if (flags & MCI_TRACK && params->dwTrack != 1)
+		return MCIERR_OUTOFRANGE;
+	switch (params->dwItem) {
+	case MCI_STATUS_LENGTH:
+		device->driver->from_units(device, device->format, device->length, &value);
+		break;
+	case MCI_STATUS_POSITION:
+		device->driver->from_units(device, device->format, flags & (MCI_STATUS_START | MCI_TRACK) ? 0 : position_of(device), &value);
+		break;
+	case MCI_STATUS_NUMBER_OF_TRACKS:
+	case MCI_STATUS_CURRENT_TRACK:
+	case MCI_STATUS_MEDIA_PRESENT:
+	case MCI_STATUS_READY:
+		value = 1;
+		break;
+	case MCI_STATUS_MODE:
+		value = device->mode;
+		break;
+	case MCI_STATUS_TIME_FORMAT:
+		value = device->format;
+		break;
+	default:
+		return device->driver->status(device, params->dwItem, &params->dwReturn);
+	}
+	params->dwReturn = value;
+	return 0;
+}
+
+static MCIERROR command_set(mci_device *device, DWORD_PTR flags, const MCI_SET_PARMS *params)
+{
+	DWORD units;
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & MCI_SET_TIME_FORMAT) {
+		if (!device->driver->to_units(device, params->dwTimeFormat, 0, &units))
+			return MCIERR_BAD_TIME_FORMAT;
+		device->format = params->dwTimeFormat;
+	}
+	if (flags & (MCI_SET_DOOR_OPEN | MCI_SET_DOOR_CLOSED | MCI_SET_VIDEO))
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	/* The bits below are every type's; what is left is the driver's. */
+	flags &= ~(DWORD_PTR)0xffff;
+	return flags ? device->driver->set(device, flags, params) : 0;
+}
+
+static MCIERROR put_text(const WCHAR *text, WCHAR *out, DWORD size)
+{
+	if (!out || !size)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	lstrcpynW(out, text, (int)size);
+	return (DWORD)lstrlenW(text) < size ? 0 : MCIERR_PARAM_OVERFLOW;
+}
+
+static MCIERROR command_info(mci_device *device, DWORD_PTR flags, MCI_INFO_PARMSW *params)
+{
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & MCI_INFO_PRODUCT)
+		return put_text(device->driver->product, params->lpstrReturn, params->dwRetSize);
+	if (flags & MCI_INFO_FILE)
+		return put_text(device->path ? device->path : L"", params->lpstrReturn, params->dwRetSize);
+	return flags & (MCI_INFO_NAME | MCI_INFO_COPYRIGHT | MCI_INFO_MEDIA_UPC | MCI_INFO_MEDIA_IDENTITY) ? MCIERR_UNSUPPORTED_FUNCTION : MCIERR_MISSING_PARAMETER;
+}
