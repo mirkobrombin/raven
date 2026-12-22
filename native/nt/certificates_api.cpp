@@ -190,3 +190,81 @@ std::optional<bool> signed_by(std::span<const uint8_t> encoded, EVP_PKEY *key)
 }
 
 }
+
+std::vector<uint8_t> CertificateProperties::value(const std::vector<uint8_t> &certificate, uint32_t property)
+{
+	const std::lock_guard guard(lock);
+	const auto known = values.find(certificate);
+	if (known == values.end() || !known->second.contains(property))
+		return {};
+	return known->second.at(property);
+}
+
+std::shared_ptr<EVP_PKEY> CertificateProperties::key(const std::vector<uint8_t> &certificate)
+{
+	const std::lock_guard guard(lock);
+	const auto known = keys.find(certificate);
+	return known == keys.end() ? nullptr : known->second;
+}
+
+CertificateProperties &certificate_properties()
+{
+	static CertificateProperties properties;
+	return properties;
+}
+
+X509Pointer parse_certificate(std::span<const uint8_t> bytes)
+{
+	const unsigned char *at = bytes.data();
+	return X509Pointer(d2i_X509(nullptr, &at, long(bytes.size())), X509_free);
+}
+
+std::vector<uint8_t> certificate_encoding(ApiCall &call, uint64_t certificate)
+{
+	const size_t width = call.pointer_width();
+	return call.read(call.load_pointer(certificate + width), call.load<uint32_t>(certificate + 2 * width));
+}
+
+std::vector<uint8_t> blob_bytes(ApiCall &call, uint64_t blob)
+{
+	const auto size = blob ? call.load<uint32_t>(blob) : 0;
+	return size ? call.read(call.load_pointer(blob + call.pointer_width()), size) : std::vector<uint8_t>();
+}
+
+std::vector<uint8_t> der_value(uint8_t tag, std::span<const uint8_t> content)
+{
+	std::vector<uint8_t> bytes{tag};
+	if (content.size() < 0x80) {
+		bytes.push_back(uint8_t(content.size()));
+	} else {
+		std::vector<uint8_t> length;
+		for (size_t value = content.size(); value; value >>= 8)
+			length.insert(length.begin(), uint8_t(value));
+		bytes.push_back(uint8_t(0x80 | length.size()));
+		bytes.insert(bytes.end(), length.begin(), length.end());
+	}
+	bytes.insert(bytes.end(), content.begin(), content.end());
+	return bytes;
+}
+
+std::vector<uint8_t> der_identifier(const std::string &text)
+{
+	const std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> object(OBJ_txt2obj(text.c_str(), 1), ASN1_OBJECT_free);
+	return object ? der_encoding(i2d_ASN1_OBJECT, object.get()) : std::vector<uint8_t>();
+}
+
+std::vector<uint8_t> encoded_public_key(ApiCall &call, uint64_t information)
+{
+	const size_t width = call.pointer_width();
+	auto algorithm = der_identifier(call.narrow(call.load_pointer(information), 80));
+	if (algorithm.empty())
+		return {};
+	const auto parameters = blob_bytes(call, information + width), key = blob_bytes(call, information + 3 * width);
+	algorithm.insert(algorithm.end(), parameters.begin(), parameters.end());
+	std::vector<uint8_t> bits{uint8_t(call.load<uint32_t>(information + 5 * width))};
+	bits.insert(bits.end(), key.begin(), key.end());
+	auto content = der_value(0x30, algorithm);
+	const auto encoded = der_value(0x03, bits);
+	content.insert(content.end(), encoded.begin(), encoded.end());
+	return der_value(0x30, content);
+}
