@@ -228,3 +228,79 @@ static void read_controls(HWND window, FontDialog *dialog)
 		dialog->color = (COLORREF)chosen(window, cmb4, dialog->color);
 	}
 }
+
+static void hide_unless(HWND window, int id, BOOL shown)
+{
+	if (!shown && GetDlgItem(window, id))
+		ShowWindow(GetDlgItem(window, id), SW_HIDE);
+}
+
+static void start(HWND window, FontDialog *dialog)
+{
+	const DWORD flags = dialog->request->Flags;
+	Listing listing = {window, dialog};
+	SetPropW(window, L"RavenFontDialog", dialog);
+	dialog->filling = TRUE;
+	each_font(&listing, L"", each_family);
+	for (int index = 0; index < 16; ++index)
+		add_entry(window, cmb4, named_colors[index].name, named_colors[index].color);
+	/* A color that has no name is offered all the same. */
+	choose_data(window, cmb4, dialog->color, FALSE);
+	if (ask(window, cmb4, CB_GETCURSEL, 0, 0) == CB_ERR) {
+		add_entry(window, cmb4, L"Custom", dialog->color);
+		choose_data(window, cmb4, dialog->color, TRUE);
+	}
+	CheckDlgButton(window, chx1, dialog->font.lfStrikeOut ? BST_CHECKED : BST_UNCHECKED);
+	CheckDlgButton(window, chx2, dialog->font.lfUnderline ? BST_CHECKED : BST_UNCHECKED);
+	static const int effects[] = {grp1, chx1, chx2, stc4, cmb4};
+	for (int index = 0; index < 5; ++index)
+		hide_unless(window, effects[index], (flags & CF_EFFECTS) != 0);
+	hide_unless(window, psh3, (flags & CF_APPLY) != 0);
+	hide_unless(window, pshHelp, (flags & CF_SHOWHELP) != 0);
+	if (flags & (CF_NOSCRIPTSEL | CF_SELECTSCRIPT) && GetDlgItem(window, cmb5))
+		EnableWindow(GetDlgItem(window, cmb5), FALSE);
+	LRESULT at = ask(window, cmb1, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)dialog->font.lfFaceName);
+	if (at == CB_ERR)
+		at = 0;
+	if (ask(window, cmb1, CB_GETLBTEXTLEN, (WPARAM)at, 0) < LF_FACESIZE)
+		ask(window, cmb1, CB_GETLBTEXT, (WPARAM)at, (LPARAM)dialog->font.lfFaceName);
+	ask(window, cmb1, CB_SETCURSEL, (WPARAM)at, 0);
+	show_family(window, dialog);
+	if (flags & CF_USESTYLE) {
+		const LRESULT style = ask(window, cmb2, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)dialog->style);
+		if (style != CB_ERR)
+			ask(window, cmb2, CB_SETCURSEL, (WPARAM)style, 0);
+	}
+	read_controls(window, dialog);
+	show_sample(window, dialog);
+	if (flags & CF_NOFACESEL)
+		ask(window, cmb1, CB_SETCURSEL, (WPARAM)-1, 0);
+	if (flags & CF_NOSTYLESEL)
+		ask(window, cmb2, CB_SETCURSEL, (WPARAM)-1, 0);
+	if (flags & CF_NOSIZESEL) {
+		ask(window, cmb3, CB_SETCURSEL, (WPARAM)-1, 0);
+		SetDlgItemTextW(window, cmb3, L"");
+	}
+}
+
+/* Writes the font into the program's request, in its character set. */
+static void give(FontDialog *dialog, CHOOSEFONTW *request)
+{
+	const LOGFONTW *font = &dialog->font;
+	request->iPointSize = dialog->tenths;
+	if (request->Flags & CF_EFFECTS)
+		request->rgbColors = dialog->color;
+	if (dialog->wide) {
+		*request->lpLogFont = *font;
+	} else {
+		LOGFONTA *narrow = (LOGFONTA *)request->lpLogFont;
+		CopyMemory(narrow, font, offsetof(LOGFONTA, lfFaceName));
+		narrow_into(narrow->lfFaceName, LF_FACESIZE, font->lfFaceName);
+	}
+	if (request->Flags & CF_USESTYLE && request->lpszStyle) {
+		if (dialog->wide)
+			lstrcpyW(request->lpszStyle, dialog->style);
+		else
+			narrow_into((char *)request->lpszStyle, LF_FACESIZE, dialog->style);
+	}
+}
