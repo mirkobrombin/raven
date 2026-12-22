@@ -65,3 +65,95 @@ static int check_modes(HDC dc)
 	plain(dc);
 	return 0;
 }
+
+static int check_shapes(HDC dc)
+{
+	RECT rect = {10, 10, 20, 15}, box;
+	POINT point;
+	const HPEN pen = CreatePen(PS_SOLID, 2, black);
+	const HGDIOBJ old = SelectObject(dc, pen);
+	clear(dc);
+	scale(dc, 4, 2);
+	if (!Rectangle(dc, 10, 10, 20, 20))
+		return 30;
+	/* The pen is two logical units wide, eight pixels. */
+	plain(dc);
+	if (GetPixel(dc, 60, 30) != red || GetPixel(dc, 41, 30) != black || GetPixel(dc, 60, 45) != red || GetPixel(dc, 90, 30) != white)
+		return 31;
+	SelectObject(dc, old);
+	DeleteObject(pen);
+
+	clear(dc);
+	scale(dc, 4, 2);
+	if (!MoveToEx(dc, 5, 5, NULL) || !LineTo(dc, 25, 5) || !GetCurrentPositionEx(dc, &point) || point.x != 25 || point.y != 5)
+		return 32;
+	plain(dc);
+	if (GetPixel(dc, 21, 10) != black || GetPixel(dc, 98, 10) != black || GetPixel(dc, 102, 10) != white || !GetCurrentPositionEx(dc, &point) || point.x != 25)
+		return 33;
+
+	clear(dc);
+	scale(dc, 4, 2);
+	FillRect(dc, &rect, (HBRUSH)GetStockObject(BLACK_BRUSH));
+	if (SetPixel(dc, 1, 1, red) != red || GetPixel(dc, 1, 1) != red)
+		return 34;
+	plain(dc);
+	if (GetPixel(dc, 40, 20) != black || GetPixel(dc, 79, 29) != black || GetPixel(dc, 80, 29) != white || GetPixel(dc, 39, 20) != white || GetPixel(dc, 4, 2) != red)
+		return 35;
+
+	/* Clipping is set in logical units and stays on its pixels. */
+	clear(dc);
+	scale(dc, 4, 2);
+	if (!IntersectClipRect(dc, 5, 5, 15, 15) || !GetClipBox(dc, &box) || box.left != 5 || box.top != 5 || box.right != 15 || box.bottom != 15)
+		return 36;
+	plain(dc);
+	if (!GetClipBox(dc, &box) || box.left != 20 || box.top != 10 || box.right != 60 || box.bottom != 30)
+		return 37;
+	SetViewportOrgEx(dc, 10, 5, NULL);
+	if (!GetClipBox(dc, &box) || box.left != 10 || box.top != 5 || !IntersectClipRect(dc, 20, 0, 90, 90))
+		return 38;
+	SetViewportOrgEx(dc, 0, 0, NULL);
+	if (!GetClipBox(dc, &box) || box.left != 30 || box.top != 10 || box.right != 60)
+		return 39;
+	SelectClipRgn(dc, NULL);
+	return 0;
+}
+
+static int check_images(HDC dc)
+{
+	const HDC memory = CreateCompatibleDC(dc);
+	const HBITMAP bitmap = CreateCompatibleBitmap(dc, 4, 4);
+	const HGDIOBJ old = SelectObject(memory, bitmap);
+	const RECT top = {0, 0, 4, 2}, bottom = {0, 2, 4, 4};
+	const HBRUSH ink = CreateSolidBrush(green);
+	static const DWORD lines[4] = {0x000000ff, 0x000000ff, 0x00ff0000, 0x00ff0000};
+	BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 1, -4, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0, 0, 0, 0}}};
+	FillRect(memory, &top, (HBRUSH)GetStockObject(BLACK_BRUSH));
+	FillRect(memory, &bottom, ink);
+	DeleteObject(ink);
+	clear(dc);
+	scale(dc, 5, 10);
+	if (!BitBlt(dc, 1, 1, 4, 4, memory, 0, 0, SRCCOPY))
+		return 50;
+	if (StretchDIBits(dc, 10, 1, 2, 4, 0, 0, 1, 4, lines, &info, DIB_RGB_COLORS, SRCCOPY) <= 0 || !PatBlt(dc, 20, 1, 2, 2, BLACKNESS))
+		return 51;
+	plain(dc);
+	if (GetPixel(dc, 5, 10) != black || GetPixel(dc, 24, 29) != black || GetPixel(dc, 24, 30) != green || GetPixel(dc, 5, 49) != green || GetPixel(dc, 25, 20) != white)
+		return 52;
+	if (GetPixel(dc, 50, 10) != RGB(0, 0, 255) || GetPixel(dc, 59, 49) != red || GetPixel(dc, 60, 49) != white)
+		return 53;
+	if (GetPixel(dc, 100, 10) != black || GetPixel(dc, 109, 29) != black || GetPixel(dc, 110, 29) != white)
+		return 54;
+	/* With y upwards an image drawn to a negative height stands upright. */
+	clear(dc);
+	scale(dc, 1, -1);
+	SetViewportOrgEx(dc, 0, 100, NULL);
+	if (!StretchBlt(dc, 10, 50, 40, -40, memory, 0, 0, 4, 4, SRCCOPY))
+		return 55;
+	plain(dc);
+	if (GetPixel(dc, 20, 55) != black || GetPixel(dc, 20, 85) != green)
+		return 56;
+	SelectObject(memory, old);
+	DeleteObject(bitmap);
+	DeleteDC(memory);
+	return 0;
+}
