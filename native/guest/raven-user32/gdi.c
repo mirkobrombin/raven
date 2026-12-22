@@ -276,3 +276,80 @@ done:
 	gdi_free(table);
 	return found;
 }
+
+DWORD WINAPI GetKerningPairsW(HDC dc, DWORD count, LPKERNINGPAIR pairs)
+{
+	if (pairs && !count) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	return kerning_pairs(dc, count, pairs);
+}
+
+DWORD WINAPI GetKerningPairsA(HDC dc, DWORD count, LPKERNINGPAIR pairs)
+{
+	/* Only the pairs whose characters the code page of the font has. */
+	CHARSETINFO charset;
+	DWORD total = GetKerningPairsW(dc, 0, NULL), found = 0;
+	if (!total || (pairs && !count))
+		return 0;
+	if (!TranslateCharsetInfo((DWORD *)(ULONG_PTR)GetTextCharset(dc), &charset, TCI_SRCCHARSET))
+		charset.ciACP = CP_ACP;
+	KERNINGPAIR *wide = gdi_allocate((SIZE_T)total * sizeof(KERNINGPAIR));
+	total = wide ? GetKerningPairsW(dc, total, wide) : 0;
+	for (DWORD i = 0; i < total; ++i) {
+		BYTE first[2] = {0}, second[2] = {0};
+		BOOL lost = FALSE, missing = FALSE;
+		BOOL *used = charset.ciACP == CP_UTF8 ? NULL : &lost, *used_too = charset.ciACP == CP_UTF8 ? NULL : &missing;
+		if (WideCharToMultiByte(charset.ciACP, 0, &wide[i].wFirst, 1, (char *)first, 2, NULL, used) != 1 ||
+			WideCharToMultiByte(charset.ciACP, 0, &wide[i].wSecond, 1, (char *)second, 2, NULL, used_too) != 1 || lost || missing)
+			continue;
+		if (pairs) {
+			if (found >= count)
+				break;
+			pairs[found].wFirst = first[0];
+			pairs[found].wSecond = second[0];
+			pairs[found].iKernAmount = wide[i].iKernAmount;
+		}
+		++found;
+	}
+	gdi_free(wide);
+	return found;
+}
+
+int WINAPI GetTextFaceA(HDC dc, int count, LPSTR name)
+{
+	WCHAR face[LF_FACESIZE];
+	if (!GetTextFaceW(dc, LF_FACESIZE, face))
+		return 0;
+	const int needed = WideCharToMultiByte(CP_ACP, 0, face, -1, NULL, 0, NULL, NULL);
+	if (!name)
+		return needed;
+	if (count <= 0)
+		return 0;
+	char narrow[LF_FACESIZE * 3];
+	const int length = WideCharToMultiByte(CP_ACP, 0, face, -1, narrow, sizeof narrow, NULL, NULL);
+	const int copied = length < count ? length : count;
+	CopyMemory(name, narrow, copied);
+	name[copied - 1] = 0;
+	return copied;
+}
+
+DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT character, UINT format, LPGLYPHMETRICS metrics, DWORD size, LPVOID bytes, const MAT2 *matrix)
+{
+	if (!(format & GGO_GLYPH_INDEX)) {
+		/* A character of two bytes comes with the lead byte above the other one. */
+		const char narrow[2] = {character > 0xff ? (char)(character >> 8) : (char)character, (char)character};
+		WCHAR wide = 0;
+		if (!MultiByteToWideChar(CP_ACP, 0, narrow, character > 0xff ? 2 : 1, &wide, 1))
+			return GDI_ERROR;
+		character = wide;
+	}
+	return GetGlyphOutlineW(dc, character, format, metrics, size, bytes, matrix);
+}
+
+static BYTE narrow_character(WCHAR character)
+{
+	char narrow[2] = "";
+	return WideCharToMultiByte(CP_ACP, 0, &character, 1, narrow, 2, NULL, NULL) == 1 ? (BYTE)narrow[0] : 0;
+}
