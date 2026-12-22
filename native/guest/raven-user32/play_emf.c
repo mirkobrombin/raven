@@ -167,3 +167,88 @@ static POINT *wide_points(const POINTS *points, DWORD count)
 	}
 	return wide;
 }
+
+static BOOL draw_points(HDC dc, DWORD type, const POINT *points, DWORD count)
+{
+	switch (type) {
+	case EMR_POLYBEZIER:
+		return PolyBezier(dc, points, count);
+	case EMR_POLYGON:
+		return Polygon(dc, points, count);
+	case EMR_POLYLINE:
+		return Polyline(dc, points, count);
+	case EMR_POLYBEZIERTO:
+		return PolyBezierTo(dc, points, count);
+	default:
+		return PolylineTo(dc, points, count);
+	}
+}
+
+/* EMR_BITBLT and the transfers like it. */
+static BOOL draw_image(HDC dc, const ENHMETARECORD *header)
+{
+	const EMRSTRETCHBLT *record = (const EMRSTRETCHBLT *)header;
+	const BYTE *base = (const BYTE *)header;
+	BOOL plain = header->iType == EMR_BITBLT || header->iType == EMR_MASKBLT;
+	record_image image, mask = {0};
+	BOOL done;
+	if (!record->offBmiSrc)
+		return PatBlt(dc, record->xDest, record->yDest, record->cxDest, record->cyDest, record->dwRop);
+	if (!open_image(&image, (const BITMAPINFO *)(base + record->offBmiSrc), base + record->offBitsSrc, record->iUsageSrc))
+		return FALSE;
+	if (record->xformSrc.eM11 != 1 || record->xformSrc.eM12 || record->xformSrc.eM21 || record->xformSrc.eM22 != 1 || record->xformSrc.eDx || record->xformSrc.eDy) {
+		SetGraphicsMode(image.dc, GM_ADVANCED);
+		SetWorldTransform(image.dc, &record->xformSrc);
+	}
+	int width = plain ? record->cxDest : record->cxSrc, height = plain ? record->cyDest : record->cySrc;
+	if (header->iType == EMR_ALPHABLEND) {
+		BLENDFUNCTION blend;
+		CopyMemory(&blend, &record->dwRop, sizeof blend);
+		done = GdiAlphaBlend(dc, record->xDest, record->yDest, record->cxDest, record->cyDest, image.dc, record->xSrc, record->ySrc, width, height, blend);
+	} else if (header->iType == EMR_TRANSPARENTBLT) {
+		done = GdiTransparentBlt(dc, record->xDest, record->yDest, record->cxDest, record->cyDest, image.dc, record->xSrc, record->ySrc, width, height,
+			record->dwRop);
+	} else if (header->iType == EMR_MASKBLT && ((const EMRMASKBLT *)header)->offBmiMask) {
+		const EMRMASKBLT *masked = (const EMRMASKBLT *)header;
+		if (open_image(&mask, (const BITMAPINFO *)(base + masked->offBmiMask), base + masked->offBitsMask, masked->iUsageMask)) {
+			HBITMAP bits = CreateBitmap(mask.width, mask.height, 1, 1, NULL);
+			HDC copy = CreateCompatibleDC(NULL);
+			HGDIOBJ previous = SelectObject(copy, bits);
+			BitBlt(copy, 0, 0, mask.width, mask.height, mask.dc, 0, 0, SRCCOPY);
+			SelectObject(copy, previous);
+			DeleteDC(copy);
+			done = MaskBlt(dc, record->xDest, record->yDest, width, height, image.dc, record->xSrc, record->ySrc, bits, masked->xMask, masked->yMask,
+				masked->dwRop);
+			DeleteObject(bits);
+			close_image(&mask);
+		} else
+			done = FALSE;
+	} else {
+		done = StretchBlt(dc, record->xDest, record->yDest, record->cxDest, record->cyDest, image.dc, record->xSrc, record->ySrc, width, height, record->dwRop);
+	}
+	close_image(&image);
+	return done;
+}
+
+static BOOL draw_parallelogram(HDC dc, const EMRPLGBLT *record)
+{
+	const BYTE *base = (const BYTE *)record;
+	record_image image, mask = {0};
+	HBITMAP bits = NULL;
+	if (!record->offBmiSrc || !open_image(&image, (const BITMAPINFO *)(base + record->offBmiSrc), base + record->offBitsSrc, record->iUsageSrc))
+		return FALSE;
+	if (record->offBmiMask && open_image(&mask, (const BITMAPINFO *)(base + record->offBmiMask), base + record->offBitsMask, record->iUsageMask)) {
+		HDC copy = CreateCompatibleDC(NULL);
+		bits = CreateBitmap(mask.width, mask.height, 1, 1, NULL);
+		HGDIOBJ previous = SelectObject(copy, bits);
+		BitBlt(copy, 0, 0, mask.width, mask.height, mask.dc, 0, 0, SRCCOPY);
+		SelectObject(copy, previous);
+		DeleteDC(copy);
+		close_image(&mask);
+	}
+	BOOL done = PlgBlt(dc, (const POINT *)record->aptlDest, image.dc, record->xSrc, record->ySrc, record->cxSrc, record->cySrc, bits, record->xMask, record->yMask);
+	if (bits)
+		DeleteObject(bits);
+	close_image(&image);
+	return done;
+}
