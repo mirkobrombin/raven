@@ -89,3 +89,95 @@ RecordedImage read_mask(const DesktopObjects &objects, uint64_t handle, int32_t 
 	}
 	return mask;
 }
+
+void NativeDesktop::register_placed_images(ApiRegistry &registry)
+{
+	const auto add = [this, &registry](const char *name, uint32_t arguments, const std::function<void(ApiCall &, DesktopDC &)> &body) {
+		registry.add(name, arguments, [=, this](ApiCall &call) {
+			try {
+				auto *dc = objects.dc(call[0]);
+				if (!dc)
+					throw uint32_t(6);
+				body(call, *dc);
+				call.ret(1);
+			} catch (const uint32_t &error) {
+				call.fail(error);
+			} catch (const std::bad_alloc &) {
+				call.fail(8);
+			}
+		});
+	};
+	const auto source_of = [this](uint64_t handle) -> DesktopDC & {
+		auto *source = objects.dc(handle);
+		if (!source)
+			throw uint32_t(6);
+		return *source;
+	};
+	const auto finish = [this](const DesktopDC &dc, const Painter &painter) {
+		if (painter.changed() && dc.leased)
+			drew(dc);
+	};
+	// GdiTransparentBlt(dc, x, y, width, height, source, x, y, width, height, color): all but the pixels of the colour. It never mirrors.
+	add("GdiTransparentBlt", 11, [=, this](ApiCall &call, DesktopDC &dc) {
+		if (call.i32(3) < 0 || call.i32(4) < 0 || call.i32(8) < 0 || call.i32(9) < 0)
+			throw uint32_t(87);
+		const auto image = read_image(objects, source_of(call[5]), dc, call.i32(6), call.i32(7), call.i32(8), call.i32(9));
+		const uint32_t clear = call.u32(10) & 0xffffff;
+		Painter painter(objects, dc);
+		each_pixel(dc, placed(dc, call.i32(1), call.i32(2), call.i32(3), call.i32(4)), image.width, image.height,
+			[&](int64_t x, int64_t y, int32_t column, int32_t row) {
+				const auto color = color_of(image.pixels[size_t(row) * size_t(image.width) + size_t(column)]);
+				if (color != clear)
+					painter.plot(x, y, color, 13);
+			});
+		finish(dc, painter);
+	});
+	// msimg32's TransparentBlt is the same under its older name.
+	registry.add("TransparentBlt", 11, [&registry](ApiCall &call) { registry.find("GdiTransparentBlt")->second(call); });
+	// MaskBlt(dc, x, y, width, height, source, x, y, mask, mask x, mask y, operations): the operation in the low part where the mask is set,
+	// and the one whose code is in the high byte where it is not.
+	add("MaskBlt", 12, [=, this, &registry](ApiCall &call, DesktopDC &dc) {
+		const uint32_t operations = call.u32(11);
+		if (!call[8]) {
+			auto whole = call.with({call[0], call[1], call[2], call[3], call[4], call[5], call[6], call[7], operations & 0xffffff});
+			registry.find("BitBlt")->second(whole);
+			if (!whole.result)
+				throw uint32_t(87);
+			return;
+		}
+		const auto image = read_image(objects, source_of(call[5]), dc, call.i32(6), call.i32(7), call.i32(3), call.i32(4));
+		const auto mask = read_mask(objects, call[8], call.i32(9), call.i32(10), image.width, image.height);
+		const auto &brush = selected_brush(objects, dc);
+		const int64_t brush_x = int64_t(dc.origin_x) + dc.brush_org_x, brush_y = int64_t(dc.origin_y) + dc.brush_org_y;
+		Painter painter(objects, dc);
+		each_pixel(dc, placed(dc, call.i32(1), call.i32(2), call.i32(3), call.i32(4)), image.width, image.height,
+			[&](int64_t x, int64_t y, int32_t column, int32_t row) {
+				if (!painter.visible(x, y))
+					return;
+				const size_t at = size_t(row) * size_t(image.width) + size_t(column);
+				const auto present = painter.read(x, y);
+				const auto [ink, paints] = brush_color_at(brush, dc, x - brush_x, y - brush_y);
+				painter.plot(x, y, combine(mask.pixels[at] ? operations : operations >> 8, paints ? ink : present, color_of(image.pixels[at]), present), 13);
+			});
+		finish(dc, painter);
+	});
+	// PlgBlt(dc, three corners, source, x, y, width, height, mask, mask x, mask y): only where the mask is set, when there is one.
+	add("PlgBlt", 10, [=, this](ApiCall &call, DesktopDC &dc) {
+		std::array<std::array<double, 2>, 3> corners;
+		for (size_t i = 0; i < corners.size(); ++i)
+			corners[i] = {double(call.load<int32_t>(call[1] + i * 8)), double(call.load<int32_t>(call[1] + i * 8 + 4))};
+		const auto image = read_image(objects, source_of(call[2]), dc, call.i32(3), call.i32(4), call.i32(5), call.i32(6));
+		std::optional<RecordedImage> mask;
+		if (call[7])
+			mask = read_mask(objects, call[7], call.i32(8), call.i32(9), image.width, image.height);
+		Painter painter(objects, dc);
+		each_pixel(dc, placed(dc, corners), image.width, image.height, [&](int64_t x, int64_t y, int32_t column, int32_t row) {
+			const size_t at = size_t(row) * size_t(image.width) + size_t(column);
+			if (!mask || mask->pixels[at])
+				painter.plot(x, y, color_of(image.pixels[at]), 13);
+		});
+		finish(dc, painter);
+	});
+}
+
+}
