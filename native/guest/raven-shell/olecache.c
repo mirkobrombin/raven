@@ -250,3 +250,73 @@ static ULONG WINAPI inner_AddRef(IUnknown *iface)
 {
 	return InterlockedIncrement(&SELF(iface, inner)->refs);
 }
+
+static ULONG WINAPI inner_Release(IUnknown *iface)
+{
+	data_cache *self = SELF(iface, inner);
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (refs)
+		return refs;
+	self->refs = 1;
+	stop_following(self);
+	while (self->entries)
+		drop_entry(self, self->entries);
+	if (self->storage)
+		IStorage_Release(self->storage);
+	if (self->viewer)
+		IAdviseSink_Release(self->viewer);
+	HeapFree(GetProcessHeap(), 0, self);
+	return 0;
+}
+
+/* --- What the object says while it runs. --- */
+
+static HRESULT WINAPI sink_QueryInterface(IAdviseSink *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAdviseSink) ? iface : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI sink_AddRef(IAdviseSink *iface)
+{
+	return 2;
+}
+
+static ULONG WINAPI sink_Release(IAdviseSink *iface)
+{
+	return 1;
+}
+
+static void WINAPI sink_OnDataChange(IAdviseSink *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	data_cache *self = SELF(iface, sink);
+	entry *item = find_entry(self, format);
+	if (!item)
+		return;
+	if (medium && medium->tymed != TYMED_NULL)
+		keep(self, item, format, medium, FALSE);
+	else if (self->running && !(item->flags & ADVF_NODATA))
+		fetch(self, item, self->running);
+	else
+		view_changed(self, item->format.dwAspect);
+}
+
+static void WINAPI sink_OnViewChange(IAdviseSink *iface, DWORD aspect, LONG index)
+{
+}
+
+static void WINAPI sink_OnRename(IAdviseSink *iface, IMoniker *name)
+{
+}
+
+static void WINAPI sink_OnSave(IAdviseSink *iface)
+{
+}
+
+static void WINAPI sink_OnClose(IAdviseSink *iface)
+{
+}
+
+/* --- Data. --- */
