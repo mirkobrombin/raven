@@ -96,3 +96,63 @@ BOOLEAN NTAPI HidD_GetInputReport(HANDLE device, PVOID report, ULONG length)
 {
 	return ask(device, HID_CODE(104, METHOD_OUT_DIRECT), report, length, report, length);
 }
+
+BOOLEAN NTAPI HidD_SetOutputReport(HANDLE device, PVOID report, ULONG length)
+{
+	return ask(device, HID_CODE(101, METHOD_IN_DIRECT), report, length, NULL, 0);
+}
+
+BOOLEAN NTAPI HidD_GetNumInputBuffers(HANDLE device, PULONG count)
+{
+	return ask(device, HID_CODE(104, METHOD_BUFFERED), NULL, 0, count, sizeof *count);
+}
+
+BOOLEAN NTAPI HidD_SetNumInputBuffers(HANDLE device, ULONG count)
+{
+	return ask(device, HID_CODE(105, METHOD_BUFFERED), &count, sizeof count, NULL, 0);
+}
+
+BOOLEAN NTAPI HidD_GetManufacturerString(HANDLE device, PVOID text, ULONG length)
+{
+	return ask(device, HID_CODE(110, METHOD_OUT_DIRECT), NULL, 0, text, length);
+}
+
+BOOLEAN NTAPI HidD_GetProductString(HANDLE device, PVOID text, ULONG length)
+{
+	return ask(device, HID_CODE(111, METHOD_OUT_DIRECT), NULL, 0, text, length);
+}
+
+BOOLEAN NTAPI HidD_GetSerialNumberString(HANDLE device, PVOID text, ULONG length)
+{
+	return ask(device, HID_CODE(112, METHOD_OUT_DIRECT), NULL, 0, text, length);
+}
+
+BOOLEAN NTAPI HidD_GetIndexedString(HANDLE device, ULONG index, PVOID text, ULONG length)
+{
+	return ask(device, HID_CODE(120, METHOD_OUT_DIRECT), &index, sizeof index, text, length);
+}
+
+BOOLEAN NTAPI HidD_GetPhysicalDescriptor(HANDLE device, PVOID descriptor, ULONG length)
+{
+	return ask(device, HID_CODE(102, METHOD_OUT_DIRECT), NULL, 0, descriptor, length);
+}
+
+BOOLEAN NTAPI HidD_GetMsGenreDescriptor(HANDLE device, PVOID descriptor, ULONG length)
+{
+	return ask(device, HID_CODE(121, METHOD_OUT_DIRECT), NULL, 0, descriptor, length);
+}
+
+BOOLEAN NTAPI HidD_GetConfiguration(HANDLE device, PHIDD_CONFIGURATION configuration, ULONG length)
+{
+	return ask(device, HID_CODE(100, METHOD_BUFFERED), NULL, 0, configuration, length);
+}
+
+BOOLEAN NTAPI HidD_SetConfiguration(HANDLE device, PHIDD_CONFIGURATION configuration, ULONG length)
+{
+	return ask(device, HID_CODE(101, METHOD_BUFFERED), configuration, length, NULL, 0);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	return TRUE;
+}
