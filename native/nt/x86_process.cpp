@@ -1564,6 +1564,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_policy_api(shared_api, kernel, registry);
 	register_object_security_api(shared_api, kernel);
 	register_performance_api(shared_api, kernel);
+	register_dns_api(shared_api, kernel);
 	register_service_api(shared_api, kernel, registry);
 	register_shell_api(shared_api, kernel, registry);
 	register_shlwapi_api(shared_api, kernel);
