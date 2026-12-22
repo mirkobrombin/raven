@@ -7,6 +7,7 @@
 #include "host_names.h"
 #include "file_objects.h"
 #include "kernel_context.h"
+#include "object_identifiers.h"
 #include "system_exports.h"
 
 #ifdef RAVEN_OPENSSL
@@ -2737,36 +2738,17 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("CryptSignHashW", 6, sign_hash);
 	registry.add("CryptSignHashA", 6, sign_hash);
-	// The object identifiers of the algorithms above, as CryptFindOIDInfo describes them: CRYPT_OID_INFO with the OID, its name, its
-	// group (1 hashes, 3 public keys, 4 signatures), its ALG_ID, extra information (a signature's public key algorithm) and the CNG
-	// names. The table is written once into the program's memory and stays there, as the system's does.
-	struct OidEntry {
-		const char *oid;
-		std::u16string_view name;
-		uint32_t group, algorithm, extra;
-		std::u16string_view cng, cng_extra;
-	};
-	static constexpr OidEntry oid_entries[] = {
-		{"1.2.840.113549.2.5", u"md5", 1, 0x8003, 0, u"MD5", u""},
-		{"1.3.14.3.2.26", u"sha1", 1, 0x8004, 0, u"SHA1", u""},
-		{"2.16.840.1.101.3.4.2.1", u"sha256", 1, 0x800c, 0, u"SHA256", u""},
-		{"2.16.840.1.101.3.4.2.2", u"sha384", 1, 0x800d, 0, u"SHA384", u""},
-		{"2.16.840.1.101.3.4.2.3", u"sha512", 1, 0x800e, 0, u"SHA512", u""},
-		{"1.2.840.113549.1.1.1", u"RSA", 3, 0xa400, 0, u"RSA", u""},
-		{"1.2.840.113549.1.1.4", u"md5RSA", 4, 0x8003, 0x2400, u"MD5", u"RSA"},
-		{"1.2.840.113549.1.1.5", u"sha1RSA", 4, 0x8004, 0x2400, u"SHA1", u"RSA"},
-		{"1.2.840.113549.1.1.11", u"sha256RSA", 4, 0x800c, 0x2400, u"SHA256", u"RSA"},
-		{"1.2.840.113549.1.1.12", u"sha384RSA", 4, 0x800d, 0x2400, u"SHA384", u"RSA"},
-		{"1.2.840.113549.1.1.13", u"sha512RSA", 4, 0x800e, 0x2400, u"SHA512", u"RSA"},
-	};
+	// CryptFindOIDInfo describes an object identifier with CRYPT_OID_INFO. The table is written once into the program's memory and stays
+	// there, as the system's does.
+	const auto oid_entries = object_identifiers();
 	auto oid_table = std::make_shared<uint64_t>(0);
-	registry.add("CryptFindOIDInfo", 3, [oid_table, &context](ApiCall &call) {
+	registry.add("CryptFindOIDInfo", 3, [oid_table, oid_entries, &context](ApiCall &call) {
 		const size_t width = call.pointer_width();
 		// cbSize, pszOID, pwszName, dwGroupId, Algid, ExtraInfo (cbData, pbData), pwszCNGAlgid, pwszCNGExtraAlgid.
 		const size_t oid_at = width, name_at = 2 * width, group_at = 3 * width, algorithm_at = group_at + 4, extra_size_at = group_at + 8,
 			extra_at = width == 8 ? 40 : 24, cng_at = extra_at + width, cng_extra_at = cng_at + width, entry_size = cng_extra_at + width;
 		constexpr size_t text_room = 64;
-		const size_t count = std::size(oid_entries), strings_at = count * entry_size;
+		const size_t count = oid_entries.size(), strings_at = count * entry_size;
 		if (!*oid_table) {
 			const uint64_t base = context.allocator.allocate(strings_at + count * (text_room * 7), true);
 			if (!base) {
