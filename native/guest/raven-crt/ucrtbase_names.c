@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* The names of the runtime that are another function's: a program that imports one gets that function. Included by ucrtbase.c, last. */
+
+/* The same function under another name, and the forms for a long double, which is a double here. */
+__asm__(".section .drectve\n\t.ascii \""
+	" -export:_Exit=_exit -export:__pwctype_func=__pctype_func -export:__std_exception_copy=raven_std_exception_copy"
+	" -export:__std_exception_destroy=raven_std_exception_destroy -export:__std_type_info_destroy_list=raven_std_type_info_destroy_list"
+	" -export:_fgetchar=getchar -export:_fgetwchar=raven_crt_getwchar -export:_fputchar=putchar -export:_fputwchar=raven_crt_putwchar"
+	" -export:_ldpcomp=_dpcomp -export:_libm_sse2_acos_precise=acos -export:_libm_sse2_asin_precise=asin -export:_libm_sse2_atan_precise=atan"
+	" -export:_libm_sse2_cos_precise=cos -export:_libm_sse2_exp_precise=exp -export:_libm_sse2_log10_precise=log10 -export:_libm_sse2_log_precise=log"
+	" -export:_libm_sse2_pow_precise=pow -export:_libm_sse2_sin_precise=sin -export:_libm_sse2_sqrt_precise=sqrt -export:_libm_sse2_tan_precise=tan"
+	" -export:_longjmpex=longjmp -export:_nextafterf=nextafterf -export:acoshl=acosh -export:asinhl=asinh -export:atanhl=atanh -export:cbrtl=cbrt"
+	" -export:copysignl=copysign -export:erfcl=erfc -export:erfl=erf -export:exp2l=exp2 -export:fdiml=raven_crt_fdim -export:fmal=fma"
+	" -export:fmaxl=fmax -export:fminl=fmin -export:ilogbl=ilogb -export:imaxabs=llabs -export:imaxdiv=raven_crt_lldiv -export:is_wctype=iswctype"
+	" -export:llrintl=llrint -export:logb=_logb -export:logbf=raven_crt__logbf -export:logbl=_logb -export:lrintl=lrint -export:lroundl=lround"
+	" -export:nearbyintl=nearbyint -export:nextafterl=nextafter -export:nexttoward=nextafter -export:nexttowardl=nextafter"
+	" -export:remainderl=remainder -export:remquol=raven_crt_remquo -export:rintl=rint -export:roundl=round -export:scalbln=scalbn"
+	" -export:scalblnf=scalbnf -export:scalblnl=scalbn -export:scalbnl=scalbn -export:tgammal=tgamma -export:truncl=trunc -export:log2l=log2"
+	" -export:log1pl=log1p -export:expm1l=expm1 -export:nanl=nan"
+	"\"\n\t.text");
+
+/* The functions that take a locale after their other arguments: every locale orders and classifies text the same way here. */
+__asm__(".section .drectve\n\t.ascii \""
+	" -export:_atodbl_l=raven_crt__atodbl -export:_atoflt_l=raven_crt__atoflt -export:_atoi64_l=_atoi64 -export:_atoi_l=atoi -export:_atol_l=atol"
+	" -export:_atoldbl_l=raven_crt__atoldbl -export:_atoll_l=atoll -export:_isalnum_l=isalnum -export:_isalpha_l=isalpha -export:_isblank_l=isblank"
+	" -export:_iscntrl_l=iscntrl -export:_isdigit_l=isdigit -export:_isgraph_l=isgraph -export:_isleadbyte_l=isleadbyte -export:_islower_l=islower"
+	" -export:_ismbbkana_l=raven_crt__ismbbkana -export:_ismbblead_l=_ismbblead -export:_ismbbtrail_l=raven_crt__ismbbtrail"
+	" -export:_ismbcalnum_l=_ismbcalnum -export:_ismbcalpha_l=_ismbcalpha -export:_ismbcdigit_l=_ismbcdigit"
+	" -export:_ismbcgraph_l=raven_crt__ismbcgraph -export:_ismbchira_l=raven_crt__ismbchira -export:_ismbckata_l=raven_crt__ismbckata"
+	" -export:_ismbcl0_l=raven_crt__ismbcl0 -export:_ismbcl1_l=raven_crt__ismbcl1 -export:_ismbcl2_l=raven_crt__ismbcl2"
+	" -export:_ismbclegal_l=raven_crt__ismbclegal -export:_ismbclower_l=raven_crt__ismbclower -export:_ismbcprint_l=_ismbcprint"
+	" -export:_ismbcpunct_l=raven_crt__ismbcpunct -export:_ismbcspace_l=_ismbcspace -export:_ismbcsymbol_l=raven_crt__ismbcsymbol"
+	" -export:_ismbcupper_l=raven_crt__ismbcupper -export:_ismbslead_l=_ismbslead -export:_ismbstrail_l=raven_crt__ismbstrail"
+	" -export:_isprint_l=isprint -export:_ispunct_l=ispunct -export:_isspace_l=isspace -export:_isupper_l=isupper -export:_iswalnum_l=iswalnum"
+	" -export:_iswalpha_l=iswalpha -export:_iswblank_l=iswblank -export:_iswcntrl_l=iswcntrl -export:_iswctype_l=iswctype"
+	" -export:_iswgraph_l=iswgraph -export:_iswspace_l=iswspace -export:_iswxdigit_l=iswxdigit -export:_isxdigit_l=isxdigit"
+	" -export:_mbbtombc_l=raven_crt__mbbtombc -export:_mbbtype_l=raven_crt__mbbtype -export:_mbccpy_l=raven_crt__mbccpy"
+	" -export:_mbccpy_s_l=raven_crt__mbccpy_s -export:_mbcjistojms_l=raven_crt__mbcjistojms -export:_mbcjmstojis_l=raven_crt__mbcjmstojis"
+	" -export:_mbclen_l=_mbclen -export:_mbctohira_l=raven_crt__mbctohira -export:_mbctokata_l=raven_crt__mbctokata -export:_mbctolower_l=_mbctolower"
+	" -export:_mbctombb_l=raven_crt__mbctombb -export:_mbctoupper_l=_mbctoupper -export:_mblen_l=mblen -export:_mbsbtype_l=raven_crt__mbsbtype"
+	" -export:_mbscat_s_l=raven_crt__mbscat_s -export:_mbschr_l=_mbschr -export:_mbscmp_l=_mbscmp -export:_mbscoll_l=_mbscoll"
+	" -export:_mbscpy_s_l=raven_crt__mbscpy_s -export:_mbscspn_l=_mbscspn -export:_mbsdec_l=_mbsdec -export:_mbsicmp_l=_mbsicmp"
+	" -export:_mbsicoll_l=_mbsicoll -export:_mbsinc_l=_mbsinc -export:_mbslen_l=raven_crt__mbslen -export:_mbslwr_l=raven_crt__mbslwr"
+	" -export:_mbslwr_s_l=_mbslwr_s -export:_mbsnbcat_l=raven_crt__mbsnbcat -export:_mbsnbcat_s_l=raven_crt__mbsnbcat_s -export:_mbsnbcmp_l=_mbsnbcmp"
+	" -export:_mbsnbcnt_l=raven_crt__mbsnbcnt -export:_mbsnbcoll_l=raven_crt__mbsnbcoll -export:_mbsnbcpy_l=raven_crt__mbsnbcpy"
+	" -export:_mbsnbcpy_s_l=raven_crt__mbsnbcpy_s -export:_mbsnbicmp_l=_mbsnbicmp -export:_mbsnbicoll_l=raven_crt__mbsnbicoll"
+	" -export:_mbsnbset_l=raven_crt__mbsnbset -export:_mbsncat_l=raven_crt__mbsncat -export:_mbsnccnt_l=raven_crt__mbsnccnt"
+	" -export:_mbsncmp_l=raven_crt__mbsncmp -export:_mbsncpy_l=raven_crt__mbsncpy -export:_mbsncpy_s_l=raven_crt__mbsncpy_s"
+	" -export:_mbsnextc_l=raven_crt__mbsnextc -export:_mbsnicmp_l=raven_crt__mbsnicmp -export:_mbsnlen_l=raven_crt__mbsnlen"
+	" -export:_mbsnset_l=raven_crt__mbsnset -export:_mbspbrk_l=_mbspbrk -export:_mbsrchr_l=_mbsrchr -export:_mbsrev_l=_mbsrev"
+	" -export:_mbsset_l=raven_crt__mbsset -export:_mbsspn_l=_mbsspn -export:_mbsspnp_l=raven_crt__mbsspnp -export:_mbstok_l=raven_crt__mbstok"
+	" -export:_mbstok_s_l=_mbstok_s -export:_mbstowcs_l=mbstowcs -export:_mbstowcs_s_l=mbstowcs_s -export:_mbstrlen_l=_mbstrlen"
+	" -export:_mbsupr_l=raven_crt__mbsupr -export:_mbsupr_s_l=_mbsupr_s -export:_memicmp_l=_memicmp -export:_strcoll_l=strcoll"
+	" -export:_stricoll_l=raven_crt__stricoll -export:_strlwr_l=_strlwr -export:_strlwr_s_l=_strlwr_s -export:_strncoll_l=raven_crt__strncoll"
+	" -export:_strnicoll_l=raven_crt__strnicoll -export:_strtoimax_l=raven_strtoi64_l -export:_strtol_l=strtol -export:_strtoll_l=strtoll"
+	" -export:_strtoul_l=strtoul -export:_strtoull_l=strtoull -export:_strtoumax_l=raven_strtoui64_l -export:_strupr_l=_strupr"
+	" -export:_strupr_s_l=_strupr_s -export:_strxfrm_l=strxfrm -export:_tolower_l=raven_crt__tolower -export:_toupper_l=raven_crt__toupper"
+	" -export:_wcscoll_l=wcscoll -export:_wcsicoll_l=_wcsicoll -export:_wcslwr_l=_wcslwr -export:_wcslwr_s_l=_wcslwr_s"
+	" -export:_wcsncoll_l=raven_crt__wcsncoll -export:_wcsnicoll_l=raven_crt__wcsnicoll -export:_wcstof_l=raven_wcstof -export:_wcstoi64_l=_wcstoi64"
+	" -export:_wcstoimax_l=_wcstoi64 -export:_wcstold_l=raven_crt_wcstold -export:_wcstombs_l=wcstombs -export:_wcstombs_s_l=wcstombs_s"
+	" -export:_wcstoui64_l=_wcstoui64 -export:_wcstoumax_l=_wcstoui64 -export:_wcsupr_l=_wcsupr -export:_wcsupr_s_l=_wcsupr_s"
+	" -export:_wcsxfrm_l=wcsxfrm -export:_wctomb_l=wctomb -export:_wctomb_s_l=wctomb_s -export:_wtoi64_l=_wtoi64 -export:_wtoi_l=_wtoi"
+	" -export:_wtol_l=_wtol -export:_wtoll_l=_wtoll"
+	"\"\n\t.text");
+
+/* The functions for a stream the caller has locked, whose lock the ordinary ones can take again. */
+__asm__(".section .drectve\n\t.ascii \""
+	" -export:_fclose_nolock=fclose -export:_fflush_nolock=fflush -export:_fgetc_nolock=fgetc -export:_fgetwc_nolock=fgetwc"
+	" -export:_fputc_nolock=fputc -export:_fputwc_nolock=fputwc -export:_fread_nolock_s=fread_s -export:_getc_nolock=getc"
+	" -export:_getch_nolock=_getch -export:_getche_nolock=_getche -export:_getwc_nolock=getwc -export:_getwch_nolock=_getwch"
+	" -export:_getwche_nolock=_getwche -export:_putc_nolock=putc -export:_putch_nolock=_putch -export:_putwc_nolock=putwc"
+	" -export:_putwch_nolock=_putwch -export:_ungetc_nolock=ungetc -export:_ungetch_nolock=_ungetch -export:_ungetwc_nolock=ungetwc"
+	" -export:_ungetwch_nolock=_ungetwch"
+	"\"\n\t.text");
