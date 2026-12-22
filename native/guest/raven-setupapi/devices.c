@@ -10,42 +10,6 @@
 /* Device classes are registry data under Control\Class, and these queries answer from there. */
 
 #define CLASS_ROOT L"System\\CurrentControlSet\\Control\\Class"
-	if (!set)
-		return FALSE;
-	set->magic = 0;
-	setup_free(set);
-	return TRUE;
-}
-
-BOOL WINAPI SetupDiEnumDeviceInfo(HDEVINFO handle, DWORD index, PSP_DEVINFO_DATA data)
-{
-	if (!set_of(handle))
-		return FALSE;
-	SetLastError(ERROR_NO_MORE_ITEMS);
-	return FALSE;
-}
-
-BOOL WINAPI SetupDiEnumDeviceInterfaces(HDEVINFO handle, PSP_DEVINFO_DATA device, const GUID *guid, DWORD index, PSP_DEVICE_INTERFACE_DATA data)
-{
-	if (!set_of(handle))
-		return FALSE;
-	SetLastError(ERROR_NO_MORE_ITEMS);
-	return FALSE;
-}
-
-BOOL WINAPI SetupDiGetDeviceInfoListClass(HDEVINFO handle, LPGUID guid)
-{
-	struct device_set *set = set_of(handle);
-
-	if (!set)
-		return FALSE;
-	if (!set->has_class) {
-		SetLastError(ERROR_NO_ASSOCIATED_CLASS);
-		return FALSE;
-	}
-	*guid = set->class_guid;
-	return TRUE;
-}
 
 /* Classes. */
 
