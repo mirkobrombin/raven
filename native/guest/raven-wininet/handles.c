@@ -66,3 +66,77 @@ static BOOL last_response(DWORD *error, void *buffer, DWORD *size, BOOL wide)
 
 BOOL WINAPI InternetGetLastResponseInfoA(DWORD *error, LPSTR buffer, DWORD *size) { return last_response(error, buffer, size, FALSE); }
 BOOL WINAPI InternetGetLastResponseInfoW(DWORD *error, LPWSTR buffer, DWORD *size) { return last_response(error, buffer, size, TRUE); }
+
+/* A new handle, counted once for the table and once for the caller. */
+struct handle *make_handle(DWORD kind, struct handle *parent, DWORD flags, DWORD_PTR context)
+{
+	struct handle *handle = take(sizeof *handle);
+	DWORD index;
+	if (!handle)
+		return NULL;
+	handle->references = 2;
+	handle->kind = kind;
+	handle->flags = flags;
+	handle->context = context;
+	handle->connect_timeout = 60000;
+	handle->send_timeout = handle->receive_timeout = 30000;
+	handle->file = handle->source = INVALID_HANDLE_VALUE;
+	InitializeCriticalSection(&handle->lock);
+	if (parent) {
+		InterlockedIncrement(&parent->references);
+		handle->parent = parent;
+		handle->callback = parent->callback;
+		handle->wide_callback = parent->wide_callback;
+		handle->connect_timeout = parent->connect_timeout;
+		handle->send_timeout = parent->send_timeout;
+		handle->receive_timeout = parent->receive_timeout;
+		handle->decode = parent->decode;
+	}
+	EnterCriticalSection(&table_lock);
+	for (index = 0; index < table_room && table[index]; ++index)
+		;
+	if (index == table_room) {
+		const DWORD room = table_room ? table_room * 2 : 64;
+		struct handle **grown = take(room * sizeof *grown);
+		if (grown) {
+			if (table)
+				memcpy(grown, table, table_room * sizeof *grown);
+			give_back(table);
+			table = grown;
+			table_room = room;
+		}
+	}
+	if (index < table_room) {
+		table[index] = handle;
+		handle->name = (HINTERNET)(ULONG_PTR)(FIRST_NAME + index * 4);
+	}
+	LeaveCriticalSection(&table_lock);
+	if (!handle->name) {
+		if (parent)
+			InterlockedDecrement(&parent->references);
+		DeleteCriticalSection(&handle->lock);
+		give_back(handle);
+		return NULL;
+	}
+	return handle;
+}
+
+/* The handle a name stands for, counted; of the given kind unless that is zero. */
+struct handle *hold(HINTERNET name, DWORD kind)
+{
+	const DWORD index = (DWORD)(((ULONG_PTR)name - FIRST_NAME) / 4);
+	struct handle *found = NULL;
+	EnterCriticalSection(&table_lock);
+	if ((ULONG_PTR)name >= FIRST_NAME && !(((ULONG_PTR)name - FIRST_NAME) & 3) && index < table_room)
+		found = table[index];
+	if (found && (!kind || found->kind == kind))
+		InterlockedIncrement(&found->references);
+	LeaveCriticalSection(&table_lock);
+	if (!found) {
+		SetLastError(ERROR_INVALID_HANDLE);
+	} else if (kind && found->kind != kind) {
+		SetLastError(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+		found = NULL;
+	}
+	return found;
+}
