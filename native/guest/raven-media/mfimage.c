@@ -182,3 +182,72 @@ static ULONG WINAPI image_release(IMFMediaBuffer *self)
 	LocalFree(image);
 	return 0;
 }
+
+static HRESULT make_staging(image_buffer *image)
+{
+	D3D11_TEXTURE2D_DESC description;
+	ID3D11Device *device;
+	HRESULT status;
+	ID3D11Texture2D_GetDesc(image->texture, &description);
+	description.Width = max(description.Width >> image->subresource % description.MipLevels, 1);
+	description.Height = max(description.Height >> image->subresource % description.MipLevels, 1);
+	description.MipLevels = description.ArraySize = 1;
+	description.SampleDesc.Count = 1;
+	description.SampleDesc.Quality = 0;
+	description.Usage = D3D11_USAGE_STAGING;
+	description.BindFlags = 0;
+	description.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+	description.MiscFlags = 0;
+	ID3D11Texture2D_GetDevice(image->texture, &device);
+	status = ID3D11Device_CreateTexture2D(device, &description, NULL, &image->staging);
+	if (SUCCEEDED(status))
+		ID3D11Device_GetImmediateContext(device, &image->context);
+	ID3D11Device_Release(device);
+	return status;
+}
+
+/* With the lock held: makes the first line and the pitch known. */
+static HRESULT map_image(image_buffer *image, BOOL write)
+{
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	HRESULT status = S_OK;
+	if (!image->maps && image->texture) {
+		if (!image->staging)
+			status = make_staging(image);
+		if (SUCCEEDED(status)) {
+			ID3D11DeviceContext_CopySubresourceRegion(image->context, (ID3D11Resource *)image->staging, 0, 0, 0, 0, (ID3D11Resource *)image->texture, image->subresource, NULL);
+			status = ID3D11DeviceContext_Map(image->context, (ID3D11Resource *)image->staging, 0, D3D11_MAP_READ_WRITE, 0, &mapped);
+		}
+		if (FAILED(status))
+			return status;
+		image->start = mapped.pData;
+		image->pitch = (LONG)mapped.RowPitch;
+		image->written = FALSE;
+	} else if (!image->maps && image->bottom_up)
+		image->start = image->pixels + (ptrdiff_t)-image->pitch * (image->height - 1);
+	else if (!image->maps)
+		image->start = image->pixels;
+	++image->maps;
+	image->written |= write;
+	return S_OK;
+}
+
+static void unmap_image(image_buffer *image)
+{
+	if (--image->maps || !image->texture)
+		return;
+	ID3D11DeviceContext_Unmap(image->context, (ID3D11Resource *)image->staging, 0);
+	if (image->written)
+		ID3D11DeviceContext_CopySubresourceRegion(image->context, (ID3D11Resource *)image->texture, image->subresource, 0, 0, 0, (ID3D11Resource *)image->staging, 0, NULL);
+}
+
+/* Between the image and its bytes without space between the lines, while mapped. */
+static void copy_linear(image_buffer *image, BYTE *linear, BOOL out)
+{
+	const LONG stride = image->bottom_up ? -(LONG)image->stride : (LONG)image->stride;
+	BYTE *first = image->bottom_up ? linear + (size_t)image->stride * (image->height - 1) : linear;
+	if (out)
+		copy_planes(image->format, image->width, image->height, first, stride, image->start, image->pitch);
+	else
+		copy_planes(image->format, image->width, image->height, image->start, image->pitch, first, stride);
+}
