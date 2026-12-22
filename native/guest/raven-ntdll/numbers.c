@@ -190,3 +190,79 @@ NATIVE(SIZE_T) RtlCompareMemory(const void *left, const void *right, SIZE_T leng
 		++same;
 	return same;
 }
+
+NATIVE(SIZE_T) RtlCompareMemoryUlong(const ULONG *memory, SIZE_T length, ULONG pattern)
+{
+	SIZE_T same = 0;
+	while (same < length / sizeof(ULONG) && memory[same] == pattern)
+		++same;
+	return same * sizeof(ULONG);
+}
+
+NATIVE(void) RtlFillMemoryUlong(ULONG *memory, SIZE_T length, ULONG pattern)
+{
+	for (SIZE_T index = 0; index < length / sizeof(ULONG); ++index)
+		memory[index] = pattern;
+}
+
+#undef RtlCopyMemory
+NATIVE(void) RtlCopyMemory(void *target, const void *source, SIZE_T length)
+{
+	MoveMemory(target, source, length);
+}
+
+NATIVE(void) RtlCopyMemoryNonTemporal(void *target, const void *source, SIZE_T length)
+{
+	MoveMemory(target, source, length);
+}
+
+#ifdef _WIN64
+NATIVE(USHORT) RtlUshortByteSwap(USHORT value)
+{
+	return (USHORT)(value << 8 | value >> 8);
+}
+
+NATIVE(ULONG) RtlUlongByteSwap(ULONG value)
+{
+	return __builtin_bswap32(value);
+}
+
+NATIVE(ULONGLONG) RtlUlonglongByteSwap(ULONGLONG value)
+{
+	return __builtin_bswap64(value);
+}
+#else
+/* 64-bit arithmetic by call, for compilers of 32-bit programs that had none. */
+NATIVE(LONGLONG) RtlLargeIntegerAdd(LONGLONG left, LONGLONG right) { return (LONGLONG)((ULONGLONG)left + (ULONGLONG)right); }
+NATIVE(LONGLONG) RtlLargeIntegerSubtract(LONGLONG left, LONGLONG right) { return (LONGLONG)((ULONGLONG)left - (ULONGLONG)right); }
+NATIVE(LONGLONG) RtlLargeIntegerNegate(LONGLONG value) { return (LONGLONG)(0 - (ULONGLONG)value); }
+NATIVE(LONGLONG) RtlLargeIntegerShiftLeft(LONGLONG value, UCHAR count) { return (LONGLONG)((ULONGLONG)value << (count & 63)); }
+NATIVE(LONGLONG) RtlLargeIntegerShiftRight(LONGLONG value, UCHAR count) { return (LONGLONG)((ULONGLONG)value >> (count & 63)); }
+NATIVE(LONGLONG) RtlLargeIntegerArithmeticShift(LONGLONG value, UCHAR count) { return value >> (count & 63); }
+NATIVE(LONGLONG) RtlConvertLongToLargeInteger(LONG value) { return value; }
+NATIVE(ULONGLONG) RtlConvertUlongToLargeInteger(ULONG value) { return value; }
+NATIVE(LONGLONG) RtlEnlargedIntegerMultiply(LONG left, LONG right) { return (LONGLONG)left * right; }
+NATIVE(ULONGLONG) RtlEnlargedUnsignedMultiply(ULONG left, ULONG right) { return (ULONGLONG)left * right; }
+NATIVE(LONGLONG) RtlExtendedIntegerMultiply(LONGLONG left, LONG right) { return left * right; }
+
+NATIVE(ULONG) RtlEnlargedUnsignedDivide(ULONGLONG value, ULONG divisor, ULONG *rest)
+{
+	if (rest)
+		*rest = (ULONG)(value % divisor);
+	return (ULONG)(value / divisor);
+}
+
+NATIVE(ULONGLONG) RtlExtendedLargeIntegerDivide(ULONGLONG value, ULONG divisor, ULONG *rest)
+{
+	if (rest)
+		*rest = (ULONG)(value % divisor);
+	return value / divisor;
+}
+
+NATIVE(ULONGLONG) RtlLargeIntegerDivide(ULONGLONG value, ULONGLONG divisor, ULONGLONG *rest)
+{
+	if (rest)
+		*rest = value % divisor;
+	return value / divisor;
+}
+#endif
