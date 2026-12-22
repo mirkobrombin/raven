@@ -181,3 +181,86 @@ void NativeDesktop::register_context_api(ApiRegistry &registry)
 			if (const auto *root = dc.window ? std::as_const(objects).window(objects.window_root(dc.window)) : nullptr) {
 				x = root->outer.left + dc.origin_x - dc.user_dx;
 				y = root->outer.top + dc.origin_y - dc.user_dy;
+			}
+			call.store<int32_t>(call[1], x);
+			call.store<int32_t>(call[1] + 4, y);
+			call.ret(1);
+		});
+	});
+	registry.add("PtVisible", 3, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const auto at = DeviceMap(dc).point(call.i32(1), call.i32(2));
+			call.ret(dc.contains(int64_t(at[0]) + dc.origin_x, int64_t(at[1]) + dc.origin_y));
+		}, clr_invalid);
+	});
+	registry.add("SetPixelV", 4, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const auto at = DeviceMap(dc).point(call.i32(1), call.i32(2));
+			Painter painter(objects, dc);
+			painter.plot(int64_t(at[0]) + dc.origin_x, int64_t(at[1]) + dc.origin_y, call.u32(3) & 0xffffff);
+			if (painter.changed() && dc.leased)
+				drew(dc);
+			call.ret(1);
+		});
+	});
+	// PaintRgn fills with the brush selected, and InvertRgn turns the pixels over, which is how any brush draws in R2_NOT.
+	registry.add("PaintRgn", 2, [=, &registry](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			auto fill = call.with({call[0], call[1], dc.brush});
+			registry.find("FillRgn")->second(fill);
+			call.ret(fill.result);
+		});
+	});
+	registry.add("InvertRgn", 2, [=, &registry](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const auto record = [&](uint32_t mode) {
+				RecordFields fields;
+				if (dc.recorder && dc.recorder->enhanced)
+					dc.recorder->add(emr_setrop2, fields.u32(mode));
+			};
+			const auto mode = std::exchange(dc.rop2, 6);
+			record(6);
+			auto fill = call.with({call[0], call[1], desktop_stock_brush + 4});
+			registry.find("FillRgn")->second(fill);
+			dc.rop2 = mode;
+			record(mode);
+			call.ret(fill.result);
+		});
+	});
+
+	// ---- palettes ----
+	registry.add("SetPaletteEntries", 4, [=](ApiCall &call) {
+		on_palette(call, [&](DesktopPalette &palette) {
+			const size_t start = call.u32(1), total = palette.entries.size(), count = start < total ? std::min<size_t>(call.u32(2), total - start) : 0;
+			for (size_t i = 0; i < count; ++i)
+				palette.entries[start + i] = call.load<uint32_t>(call[3] + i * 4) & 0xffffff;
+			call.ret(count);
+		});
+	});
+	// Colours are never drawn through a palette of the screen here, so an animation changes the entries alone.
+	registry.add("AnimatePalette", 4, [=](ApiCall &call) {
+		on_palette(call, [&](DesktopPalette &palette) {
+			const size_t start = call.u32(1), total = palette.entries.size(), count = start < total ? std::min<size_t>(call.u32(2), total - start) : 0;
+			for (size_t i = 0; i < count; ++i)
+				palette.entries[start + i] = call.load<uint32_t>(call[3] + i * 4) & 0xffffff;
+			call.ret(1);
+		});
+	});
+	registry.add("ResizePalette", 2, [=](ApiCall &call) {
+		on_palette(call, [&](DesktopPalette &palette) {
+			if (!call.u32(1) || call.u32(1) > 1024) {
+				call.fail(87);
+				return;
+			}
+			palette.entries.resize(call.u32(1));
+			call.ret(1);
+		});
+	});
+	registry.add("UpdateColors", 1, [=](ApiCall &call) { on_context(call, [&](DesktopDC &) { call.ret(1); }); });
+	// The screen has true colours and no palette.
+	registry.add("GetSystemPaletteEntries", 4, [=](ApiCall &call) { on_context(call, [&](DesktopDC &) { call.ret(0); }); });
+	registry.add("SetSystemPaletteUse", 2, [=](ApiCall &call) { on_context(call, [&](DesktopDC &) { call.ret(0); }); });
+	registry.add("GdiGradientFill", 6, [&registry](ApiCall &call) { registry.find("GradientFill")->second(call); });
+}
+
+}
