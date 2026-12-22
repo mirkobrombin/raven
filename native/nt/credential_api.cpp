@@ -332,6 +332,71 @@ void register_credential_api(ApiRegistry &registry, KernelContext &context)
 		if (call[0])
 			context.allocator.release(call[0]);
 	});
+	// CredWrite(credential, flags): replaces the credential of the same target and type; CRED_PRESERVE_CREDENTIAL_BLOB (1) keeps its secret.
+	for (const bool wide : {true, false})
+		registry.add(wide ? "CredWriteW" : "CredWriteA", 2, [=](ApiCall &call) {
+			guarded(call, [&] {
+				const Layout layout(call.pointer_width());
+				if (!call[0] || call.u32(1) > 1)
+					throw call[0] ? uint32_t(1004) : error_invalid_parameter;
+				const uint64_t from = call[0];
+				const auto text = [&](size_t field) { return text_at(call, call.load_pointer(from + field), wide); };
+				Credential entry;
+				entry.flags = call.load<uint32_t>(from);
+				entry.type = call.load<uint32_t>(from + 4);
+				entry.persist = call.load<uint32_t>(from + layout.persist);
+				entry.target = text(layout.target);
+				entry.comment = text(layout.comment);
+				entry.alias = text(layout.alias);
+				entry.user = text(layout.user);
+				const auto size = call.load<uint32_t>(from + layout.secret_size), count = call.load<uint32_t>(from + layout.attribute_count);
+				if (entry.target.empty() || !entry.type || entry.type > 7 || !entry.persist || entry.persist > persist_enterprise || count > 64)
+					throw error_invalid_parameter;
+				if (size > 2560)
+					throw uint32_t(1783);  // RPC_X_BAD_STUB_DATA, past CRED_MAX_CREDENTIAL_BLOB_SIZE
+				if (size)
+					entry.secret = call.read(call.load_pointer(from + layout.secret), size);
+				for (uint32_t i = 0; i < count; ++i) {
+					const uint64_t at = call.load_pointer(from + layout.attributes) + i * layout.attribute;
+					const auto length = call.load<uint32_t>(at + layout.attribute_size);
+					if (length > 256)
+						throw error_invalid_parameter;
+					entry.attributes.push_back({text_at(call, call.load_pointer(at), wide), call.load<uint32_t>(at + layout.attribute_flags),
+						length ? call.read(call.load_pointer(at + layout.attribute_value), length) : std::vector<uint8_t>()});
+				}
+				const auto now = std::chrono::system_clock::now().time_since_epoch();
+				entry.written = filetime_epoch_offset + uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()) / 100;
+				CredentialStore store;
+				if (entry.persist == persist_session)
+					entry.session = store.session;
+				const auto found = store.find(entry.target, entry.type);
+				if (call.u32(1)) {
+					if (found == store.entries.end())
+						throw error_not_found;
+					entry.secret = found->secret;
+				}
+				if (found == store.entries.end())
+					store.entries.push_back(std::move(entry));
+				else
+					*found = std::move(entry);
+				if (!store.save())
+					throw uint32_t(5);
+				call.ret(1);
+			});
+		});
+	// CredGetSessionTypes(count, persistence): how long a credential of each type may be kept.
+	registry.add("CredGetSessionTypes", 2, [](ApiCall &call) {
+		if (!call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		for (uint32_t type = 0; type < std::min<uint32_t>(call.u32(0), 8); ++type)
+			call.store<uint32_t>(call[1] + type * 4, type ? persist_enterprise : 0);
+		call.ret(1);
+	});
+	// No user name here is a certificate or another credential written as text.
+	for (const auto *name : {"CredIsMarshaledCredentialW", "CredIsMarshaledCredentialA"})
+		registry.add(name, 1, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 }
 
 }
