@@ -437,3 +437,45 @@ static void add_stream(presentation_descriptor *presentation, IMFStreamDescripto
 	presentation->streams[presentation->count].stream = stream;
 	presentation->streams[presentation->count++].selected = selected;
 }
+
+/* The clone has its own attributes and selection; the streams are the same objects. */
+static HRESULT WINAPI presentation_clone(IMFPresentationDescriptor *self, IMFPresentationDescriptor **out)
+{
+	presentation_descriptor *presentation = (presentation_descriptor *)self, *clone;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	status = make_presentation(presentation->count, &clone);
+	if (FAILED(status))
+		return status;
+	for (DWORD index = 0; index < presentation->count; ++index)
+		add_stream(clone, presentation->streams[index].stream, presentation->streams[index].selected);
+	status = IMFAttributes_CopyAllItems(presentation->attributes, clone->attributes);
+	if (FAILED(status))
+		presentation_release(&clone->face);
+	else
+		*out = &clone->face;
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreatePresentationDescriptor(DWORD count, IMFStreamDescriptor **streams, IMFPresentationDescriptor **out)
+{
+	presentation_descriptor *presentation;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (count && !streams)
+		return E_INVALIDARG;
+	for (DWORD index = 0; index < count; ++index)
+		if (!streams[index])
+			return E_INVALIDARG;
+	status = make_presentation(count, &presentation);
+	if (FAILED(status))
+		return status;
+	for (DWORD index = 0; index < count; ++index)
+		add_stream(presentation, streams[index], FALSE);
+	*out = &presentation->face;
+	return S_OK;
+}
