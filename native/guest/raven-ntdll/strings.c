@@ -171,3 +171,40 @@ NATIVE(LONG) RtlCompareUnicodeStrings(const WCHAR *left, SIZE_T left_length, con
 
 #define HASH_DEFAULT 0
 #define HASH_X65599 1
+
+NATIVE(NTSTATUS) RtlHashUnicodeString(const UNICODE_STRING *text, BOOLEAN ignore_case, ULONG algorithm, ULONG *hash)
+{
+	if (!text || !hash)
+		return STATUS_INVALID_PARAMETER;
+	if (algorithm != HASH_DEFAULT && algorithm != HASH_X65599)
+		return STATUS_INVALID_PARAMETER;
+	*hash = 0;
+	for (USHORT index = 0; index < text->Length / sizeof(WCHAR); ++index)
+		*hash = *hash * 65599 + folded(text->Buffer[index], ignore_case);
+	return STATUS_SUCCESS;
+}
+
+#define FIND_FROM_END 1
+#define FIND_OTHERS 2
+#define FIND_ANY_CASE 4
+
+/* The place of the first character that is in a set, or is not: the offset past it from the start, or its own from the end. */
+NATIVE(NTSTATUS) RtlFindCharInUnicodeString(ULONG flags, const UNICODE_STRING *text, const UNICODE_STRING *set, USHORT *position)
+{
+	const int count = text->Length / sizeof(WCHAR), members = set->Length / sizeof(WCHAR);
+	*position = 0;
+	if (flags & ~(FIND_FROM_END | FIND_OTHERS | FIND_ANY_CASE))
+		return STATUS_INVALID_PARAMETER;
+	for (int step = 0; step < count; ++step) {
+		const int at = flags & FIND_FROM_END ? count - 1 - step : step;
+		const WCHAR wanted = folded(text->Buffer[at], (flags & FIND_ANY_CASE) != 0);
+		int member = 0;
+		while (member < members && folded(set->Buffer[member], (flags & FIND_ANY_CASE) != 0) != wanted)
+			++member;
+		if ((member < members) == !(flags & FIND_OTHERS)) {
+			*position = (USHORT)((flags & FIND_FROM_END ? at : at + 1) * sizeof(WCHAR));
+			return STATUS_SUCCESS;
+		}
+	}
+	return STATUS_NOT_FOUND;
+}
