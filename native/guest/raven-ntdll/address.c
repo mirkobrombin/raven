@@ -190,3 +190,92 @@ static void widen(WCHAR *wide, const char *text, int room)
 		wide[index] = (BYTE)text[index];
 	wide[index] = 0;
 }
+
+NATIVE(NTSTATUS) RtlIpv4StringToAddressW(const WCHAR *text, BOOLEAN strict, const WCHAR **end, ipv4 *address)
+{
+	const WCHAR *at = text;
+	const NTSTATUS status = get_ipv4(&at, strict, address->bytes);
+	*end = at;
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlIpv4StringToAddressA(const char *text, BOOLEAN strict, const char **end, ipv4 *address)
+{
+	WCHAR wide[80];
+	const WCHAR *at = wide;
+	widen(wide, text, ARRAYSIZE(wide));
+	const NTSTATUS status = get_ipv4(&at, strict, address->bytes);
+	*end = text + (at - wide);
+	return status;
+}
+
+/* The whole text is the address with an optional port, answered in network order. */
+NATIVE(NTSTATUS) RtlIpv4StringToAddressExW(const WCHAR *text, BOOLEAN strict, ipv4 *address, USHORT *port)
+{
+	ULONGLONG value = 0;
+	if (!text || !address || !port)
+		return STATUS_INVALID_PARAMETER;
+	const NTSTATUS status = get_ipv4(&text, strict, address->bytes);
+	if (!NT_SUCCESS(status))
+		return status;
+	if (*text == ':') {
+		++text;
+		if (!get_number(&text, FALSE, &value) || !value || value > 0xffff)
+			return STATUS_INVALID_PARAMETER;
+	}
+	if (*text)
+		return STATUS_INVALID_PARAMETER;
+	*port = (USHORT)(value << 8 | value >> 8);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlIpv4StringToAddressExA(const char *text, BOOLEAN strict, ipv4 *address, USHORT *port)
+{
+	WCHAR wide[80];
+	if (!text)
+		return STATUS_INVALID_PARAMETER;
+	widen(wide, text, ARRAYSIZE(wide));
+	return RtlIpv4StringToAddressExW(wide, strict, address, port);
+}
+
+__declspec(dllimport) NTSTATUS NTAPI RtlIpv6StringToAddressW(const WCHAR *text, const WCHAR **end, ipv6 *address);
+
+/* An address, or with a port one in brackets: [address%scope]:port. */
+NATIVE(NTSTATUS) RtlIpv6StringToAddressExW(const WCHAR *text, ipv6 *address, ULONG *scope, USHORT *port)
+{
+	ULONGLONG zone = 0, value = 0;
+	if (!text || !address || !scope || !port)
+		return STATUS_INVALID_PARAMETER;
+	const BOOL bracketed = *text == '[';
+	const NTSTATUS status = RtlIpv6StringToAddressW(text + bracketed, &text, address);
+	if (!NT_SUCCESS(status))
+		return status;
+	if (*text == '%') {
+		++text;
+		if (!get_number(&text, TRUE, &zone))
+			return STATUS_INVALID_PARAMETER;
+	}
+	if (bracketed) {
+		if (*text++ != ']')
+			return STATUS_INVALID_PARAMETER;
+		if (*text == ':') {
+			++text;
+			if (!get_number(&text, FALSE, &value) || !value || value > 0xffff)
+				return STATUS_INVALID_PARAMETER;
+		}
+	}
+	if (*text)
+		return STATUS_INVALID_PARAMETER;
+	*scope = (ULONG)zone;
+	*port = (USHORT)(value << 8 | value >> 8);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlIpv6StringToAddressExA(const char *text, ipv6 *address, ULONG *scope, USHORT *port)
+{
+	WCHAR wide[80];
+	if (!text)
+		return STATUS_INVALID_PARAMETER;
+	widen(wide, text, ARRAYSIZE(wide));
+	return RtlIpv6StringToAddressExW(wide, address, scope, port);
+}
