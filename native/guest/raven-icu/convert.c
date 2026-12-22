@@ -234,3 +234,71 @@ static void report_units(from_unicode_args *args, UChar32 c, INT offset, convert
 	for (INT *at = offsets; at && at < args->offsets; ++at)
 		*at = offset < 0 ? -1 : *at + offset;
 }
+
+ICU(void) ucnv_fromUnicode(UConverter *converter, char **target, const char *target_limit, const UChar **source, const UChar *source_limit, INT *offsets, UBool flush, UErrorCode *status)
+{
+	char bytes[8];
+	if (!status || U_FAILED(*status))
+		return;
+	if (!converter || !target || !source || *target > target_limit || *source > source_limit) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return;
+	}
+	from_unicode_args args = {sizeof args, flush, converter, *source, source_limit, *target, target_limit, offsets};
+	const UChar *const start = *source;
+	const INT waiting = converter->bytes_left_count;
+	converter->bytes_left_count = 0;
+	if (waiting) {
+		char left[sizeof converter->bytes_left];
+		CopyMemory(left, converter->bytes_left, waiting);
+		put_bytes(&args, left, waiting, -1, status);
+	}
+	while (!U_FAILED(*status)) {
+		const BOOL more = args.source < args.source_limit;
+		if (!more && (!flush || !converter->high))
+			break;
+		if (args.target == args.target_limit) {
+			*status = U_BUFFER_OVERFLOW_ERROR;
+			break;
+		}
+		/* Text in units wider than a byte starts with a mark of their order when its name does not tell it. */
+		if (converter->kind->order == order_marked && !converter->mark_written) {
+			converter->mark_written = TRUE;
+			put_bytes(&args, bytes, encode_character(converter, 0xfeff, bytes), -1, status);
+			continue;
+		}
+		UChar32 c = converter->high;
+		const INT offset = (INT)(args.source - start) - (c ? 1 : 0);
+		converter->high = 0;
+		if (!more) {
+			*status = U_TRUNCATED_CHAR_FOUND;
+			report_units(&args, c, offset, reason_illegal, status);
+			continue;
+		}
+		if (!c) {
+			c = *args.source++;
+			if (c >= 0xd800 && c < 0xdc00) {
+				converter->high = (UChar)c;
+				continue;
+			}
+		} else if (*args.source >= 0xdc00 && *args.source < 0xe000) {
+			c = 0x10000 + ((c - 0xd800) << 10) + (*args.source++ - 0xdc00);
+		}
+		if (c >= 0xd800 && c < 0xe000) {
+			*status = U_ILLEGAL_CHAR_FOUND;
+			report_units(&args, c, offset, reason_illegal, status);
+			continue;
+		}
+		const INT count = encode_character(converter, c, bytes);
+		if (count) {
+			put_bytes(&args, bytes, count, offset, status);
+		} else {
+			*status = U_INVALID_CHAR_FOUND;
+			report_units(&args, c, offset, reason_unassigned, status);
+		}
+	}
+	*source = args.source;
+	*target = args.target;
+	if (flush && !U_FAILED(*status))
+		ucnv_resetFromUnicode(converter);
+}
