@@ -300,3 +300,78 @@ private:
 				out.push_back(key(next, depth + 1));
 		}
 	}
+
+	HiveKey key(uint32_t offset, size_t depth)
+	{
+		const auto entry = cell(offset);
+		if (depth > deepest || ++keys > most_keys || std::memcmp(part(entry, 0, 2).data(), "nk", 2))
+			throw Damaged{};
+		HiveKey result;
+		result.name = name(part(entry, 76, word<uint16_t>(entry, 72)), word<uint16_t>(entry, 2) & 0x20);
+		if (word<uint32_t>(entry, 20))
+			subkeys(word<uint32_t>(entry, 28), depth, result.keys);
+		if (const uint32_t count = word<uint32_t>(entry, 36)) {
+			const auto list = cell(word<uint32_t>(entry, 40));
+			for (uint32_t index = 0; index < count; ++index)
+				result.values.push_back(value(word<uint32_t>(list, size_t(index) * 4)));
+		}
+		return result;
+	}
+
+	const std::span<const uint8_t> file;
+	size_t keys = 0;
+};
+
+}
+
+std::vector<uint8_t> hive_image(const HiveKey &root)
+{
+	return Writer().file(root);
+}
+
+std::optional<HiveKey> parse_hive(std::span<const uint8_t> file)
+{
+	try {
+		return Reader(file).root();
+	} catch (const Damaged &) {
+		return std::nullopt;
+	}
+}
+
+HiveKey read_branch(NativeRegistry &registry, uint64_t key)
+{
+	HiveKey branch;
+	std::u16string name;
+	HiveKey::Value value;
+	for (uint32_t index = 0; !registry.enum_value(key, index, value.name, value.type, value.data); ++index)
+		branch.values.push_back(value);
+	for (uint32_t index = 0; !registry.enum_key(key, index, name); ++index) {
+		uint64_t child = 0;
+		if (registry.open(key, name, child))
+			continue;
+		branch.keys.push_back(read_branch(registry, child));
+		branch.keys.back().name = name;
+		registry.close(child);
+	}
+	return branch;
+}
+
+uint32_t write_branch(NativeRegistry &registry, uint64_t key, const HiveKey &branch)
+{
+	for (const auto &value : branch.values)
+		if (const auto failed = registry.set(key, value.name, value.type, value.data))
+			return failed;
+	for (const auto &child : branch.keys) {
+		uint64_t made = 0;
+		uint32_t disposition = 0;
+		if (const auto failed = registry.create(key, child.name, made, disposition))
+			return failed;
+		const auto failed = write_branch(registry, made, child);
+		registry.close(made);
+		if (failed)
+			return failed;
+	}
+	return 0;
+}
+
+}
