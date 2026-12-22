@@ -421,3 +421,49 @@ static HENHMETAFILE carried_metafile(const BYTE *bytes, UINT size)
 	gdi_free(whole);
 	return made;
 }
+
+HENHMETAFILE WINAPI SetWinMetaFileBits(UINT size, const BYTE *bytes, HDC reference, const METAFILEPICT *picture)
+{
+	HMETAFILE metafile = SetMetaFileBitsEx(size, bytes);
+	if (!metafile)
+		return NULL;
+	HENHMETAFILE made = carried_metafile(bytes, size);
+	if (made) {
+		DeleteMetaFile(metafile);
+		return made;
+	}
+	HDC screen = reference ? reference : GetDC(NULL);
+	const int pixels_x = GetDeviceCaps(screen, HORZRES), pixels_y = GetDeviceCaps(screen, VERTRES);
+	const int millimetres_x = GetDeviceCaps(screen, HORZSIZE), millimetres_y = GetDeviceCaps(screen, VERTSIZE);
+	const int mode = picture ? picture->mm : MM_ANISOTROPIC;
+	const BOOL scales = mode == MM_ANISOTROPIC || mode == MM_ISOTROPIC;
+	RECT frame = {0, 0, picture ? picture->xExt : 0, picture ? picture->yExt : 0};
+	/* Extents that scale give the size of the picture in hundredths of a millimetre; negative ones give a proportion alone. */
+	const BOOL sized = scales && frame.right > 0 && frame.bottom > 0;
+	HDC dc = CreateEnhMetaFileW(screen, NULL, sized ? &frame : NULL, NULL);
+	if (dc) {
+		if (scales) {
+			const int width = sized ? MulDiv(frame.right, pixels_x, millimetres_x * 100) : pixels_x;
+			const int height = sized ? MulDiv(frame.bottom, pixels_y, millimetres_y * 100) : pixels_y;
+			SetMapMode(dc, mode);
+			SetViewportExtEx(dc, width ? width : 1, height ? height : 1, NULL);
+			SetWindowExtEx(dc, width ? width : 1, height ? height : 1, NULL);
+		} else
+			SetMapMode(dc, mode);
+		PlayMetaFile(dc, metafile);
+		made = CloseEnhMetaFile(dc);
+	}
+	if (!reference)
+		ReleaseDC(NULL, screen);
+	DeleteMetaFile(metafile);
+	return made;
+}
+
+static void add_record(BYTE **at, WORD function, const WORD *words, UINT count)
+{
+	METARECORD *record = (METARECORD *)*at;
+	record->rdSize = 3 + count;
+	record->rdFunction = function;
+	CopyMemory(record->rdParm, words, count * 2);
+	*at += record->rdSize * 2;
+}
