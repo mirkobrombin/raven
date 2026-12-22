@@ -101,7 +101,7 @@ void register_logon_api(ApiRegistry &registry, KernelContext &context)
 		::gethostname(host, sizeof host - 1);
 		const auto end = std::string_view(host).substr(0, std::string_view(host).find('.'));
 		RecordBlock block(call.pointer_width());
-		describe_session(block, call.pointer_width() == 8 ? 264 : 184, context.paths.user_name(), std::u16string(end.begin(), end.end()));
+		describe_session(block, call.pointer_width() == 8 ? 272 : 184, context.paths.user_name(), std::u16string(end.begin(), end.end()));
 		const auto made = block.place(call, allocator);
 		call.store_pointer(call[1], made);
 		call.ret(made ? 0 : status_no_memory);
