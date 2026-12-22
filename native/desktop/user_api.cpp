@@ -273,12 +273,6 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	// Only the window that switches between applications describes its items, and no window of the desktop is one.
 	registry.add("GetAltTabInfoW", 5, [](ApiCall &call) { call.fail(1400); });
 	registry.add("GetAltTabInfoA", 5, [](ApiCall &call) { call.fail(1400); });
-	// No accessibility server runs, so there are no standard accessible objects to hand out.
-	registry.add("CreateStdAccessibleObject", 4, [](ApiCall &call) {
-		if (call[3])
-			call.store_pointer(call[3], 0);
-		call.ret(0x80004001U);
-	});
 	// When the user last gave input, in GetTickCount's clock; the session counts as just used.
 	registry.add("GetLastInputInfo", 1, [&registry](ApiCall &call) {
 		if (!call[0] || call.load<uint32_t>(call[0]) != 8) {

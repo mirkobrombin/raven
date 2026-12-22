@@ -7136,6 +7136,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${hlink_source}/hlink.c ${hlink_source}/hlink.def VERBATIM)
                 add_custom_target(hlink_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/hlink.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hlink.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/hlink.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hlink.dll)
+                # oleacc.dll, the accessible objects of windows, for each width.
+                set(oleacc_source ${PROJECT_SOURCE_DIR}/native/guest/raven-oleacc)
+                set(oleacc_sources ${oleacc_source}/oleacc.c ${oleacc_source}/window.c ${oleacc_source}/texts.c ${oleacc_source}/oleacc.def)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll
+                        ${oleacc_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -loleaut32 -luuid -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll
+                        ${oleacc_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -loleaut32 -luuid -luser32 -lkernel32 -lgcc
+                    DEPENDS ${oleacc_sources} ${oleacc_source}/oleacc.h VERBATIM)
+                add_custom_target(oleacc_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll)
                 # raven-d3d11.dll, the d3d11.dll in front of the one the runtime is given, for each width.
                 set(d3d11_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/d3d11.c ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll
@@ -7226,6 +7238,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(hlink_fixture${width} ALL DEPENDS ${hlink_client} hlink_component)
                     add_test(NAME native_hlink_x${width} COMMAND raven --run-process --execution=native ${hlink_client})
                     set_tests_properties(native_hlink_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(accessible_client ${CMAKE_CURRENT_BINARY_DIR}/accessible-client${width}.exe)
+                    add_custom_command(OUTPUT ${accessible_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
+                            -o ${accessible_client} ${LOADER_SOURCES}/accessible_client.c -loleacc -loleaut32 -luuid -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/accessible_client.c VERBATIM)
+                    add_custom_target(accessible_fixture${width} ALL DEPENDS ${accessible_client} oleacc_component)
+                    add_test(NAME native_accessible_x${width} COMMAND raven --run-process --execution=native ${accessible_client})
+                    set_tests_properties(native_accessible_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(stream_client ${CMAKE_CURRENT_BINARY_DIR}/stream-client${width}.exe)
                     add_custom_command(OUTPUT ${stream_client}
                         COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
