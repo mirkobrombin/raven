@@ -167,3 +167,50 @@ private:
 		put32(offset + 64, uint32_t(longest_data));
 		return offset;
 	}
+
+	// The list of a key's subkeys in the order of their names, each with the first four characters of it; a long one is a list of lists.
+	uint32_t subkeys(const std::vector<const HiveKey *> &order, uint32_t parent)
+	{
+		constexpr size_t most = 500;
+		std::vector<uint32_t> lists;
+		for (size_t start = 0; start < order.size(); start += most) {
+			const size_t count = std::min(most, order.size() - start);
+			const auto list = cell(4 + count * 8);
+			lists.push_back(list);
+			text(list, "lf");
+			put16(list + 2, uint16_t(count));
+			for (size_t index = 0; index < count; ++index) {
+				const auto &child = *order[start + index];
+				const auto name = name_bytes(child.name);
+				if (narrow(child.name))
+					std::copy_n(name.begin(), std::min<size_t>(name.size(), 4), at(list + 8 + uint32_t(index) * 8));
+				const auto made = key(child, parent);
+				put32(list + 4 + uint32_t(index) * 8, made);
+			}
+		}
+		if (lists.size() == 1)
+			return lists.front();
+		const auto top = cell(4 + lists.size() * 4);
+		text(top, "ri");
+		put16(top + 2, uint16_t(lists.size()));
+		for (size_t index = 0; index < lists.size(); ++index)
+			put32(top + 4 + uint32_t(index) * 4, lists[index]);
+		return top;
+	}
+
+	std::vector<uint8_t> bytes;
+	uint32_t security = 0, keys = 0;
+};
+
+struct Damaged {};
+
+class Reader {
+public:
+	explicit Reader(std::span<const uint8_t> file) : file(file) {}
+
+	HiveKey root()
+	{
+		if (file.size() < base_block + bin_header || std::memcmp(file.data(), "regf", 4) || word<uint32_t>(file, 20) != 1)
+			throw Damaged{};
+		return key(word<uint32_t>(file, 36), 0);
+	}
