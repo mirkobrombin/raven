@@ -178,3 +178,96 @@ void register_system_folders(ApiRegistry &registry)
 		call.ret(equal_fold(call.wide(data), call.wide(call[1])));
 	});
 }
+
+void register_strings(ApiRegistry &registry, KernelContext &context)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		const auto text = [wide](ApiCall &call, uint64_t address) {
+			return !address ? std::u16string() : wide ? call.wide(address, SIZE_MAX / 4) : widen_ascii(call.narrow(address, SIZE_MAX / 4));
+		};
+		// How many characters from the start are in the set, or are not.
+		registry.add("StrSpn" + letter, 2, [text](ApiCall &call) {
+			const auto value = text(call, call[0]);
+			call.ret(std::min(value.find_first_not_of(text(call, call[1])), value.size()));
+		});
+		registry.add("StrCSpn" + letter, 2, [text](ApiCall &call) {
+			const auto value = text(call, call[0]);
+			call.ret(std::min(value.find_first_of(text(call, call[1])), value.size()));
+		});
+		registry.add("StrIsIntlEqual" + letter, 4, [text](ApiCall &call) {
+			const auto first = text(call, call[1]).substr(0, call.u32(3)), second = text(call, call[2]).substr(0, call.u32(3));
+			call.ret(call.u32(0) ? first == second : equal_fold(first, second));
+		});
+		registry.add("StrCmpNIC" + letter, 3, [text](ApiCall &call) {
+			const auto first = text(call, call[0]).substr(0, call.u32(2)), second = text(call, call[1]).substr(0, call.u32(2));
+			call.ret(uint32_t(compare_fold(first, second)));
+		});
+		// StrFormatKBSize(number, buffer, room): whole kilobytes, a part counting as one, in groups of three digits.
+		registry.add("StrFormatKBSize" + letter, 4, [wide](ApiCall &call) {
+			const size_t next = call.pointer_width() == 4 ? 2 : 1;
+			const uint64_t size = next == 2 ? call[0] | call[1] << 32 : call[0];
+			auto digits = std::to_string(size / 1024 + (size % 1024 != 0));
+			for (size_t at = digits.size(); at > 3; at -= 3)
+				digits.insert(at - 3, 1, ',');
+			digits += " KB";
+			if (!call[next] || !call.u32(next + 1)) {
+				call.ret(0);
+				return;
+			}
+			if (wide)
+				call.put_wide(call[next], widen_ascii(digits), call.u32(next + 1));
+			else
+				call.put_narrow(call[next], digits, call.u32(next + 1));
+			call.ret(call[next]);
+		});
+	}
+	registry.add("StrCatBuffW", 3, [](ApiCall &call) {
+		const auto text = call.wide(call[0]);
+		if (text.size() < call.u32(2))
+			call.put_wide(call[0] + text.size() * 2, call.wide(call[1]), call.u32(2) - text.size());
+		call.ret(call[0]);
+	});
+	registry.add("ChrCmpIW", 2, [](ApiCall &call) { call.ret(fold_case(char16_t(call.u32(0))) != fold_case(char16_t(call.u32(1)))); });
+	registry.add("SHIsLowMemoryMachine", 1, [](ApiCall &call) { call.ret(0); });
+	// A STRRET holds text of its own, the place of it in the item it belongs to, or the characters themselves.
+	const auto returned = [&allocator = context.allocator](ApiCall &call, uint64_t from, uint64_t item) {
+		constexpr uint32_t wide_text = 0, offset = 1, characters = 2;
+		const uint32_t kind = call.load<uint32_t>(from);
+		const uint64_t data = from + call.pointer_width();
+		std::u16string text;
+		if (kind == wide_text) {
+			if (const auto address = call.load_pointer(data)) {
+				text = call.wide(address);
+				allocator.release(address);
+				call.store_pointer(data, 0);
+			}
+		} else if (kind == offset && item) {
+			text = from_ansi(call.narrow(item + call.load<uint32_t>(data)), 1252);
+		} else if (kind == characters) {
+			text = from_ansi(call.narrow(data, path_room), 1252);
+		}
+		return text;
+	};
+	registry.add("StrRetToStrW", 3, [returned, &allocator = context.allocator](ApiCall &call) {
+		constexpr uint32_t out_of_memory = 0x8007000e;
+		const auto text = returned(call, call[0], call[1]);
+		const auto copy = allocator.allocate((text.size() + 1) * 2);
+		if (copy)
+			put_path(call, copy, text);
+		call.store_pointer(call[2], copy);
+		call.ret(copy ? 0 : out_of_memory);
+	});
+	for (const bool wide : {true, false})
+		registry.add(wide ? "StrRetToBufW" : "StrRetToBufA", 4, [returned, wide](ApiCall &call) {
+			constexpr uint32_t insufficient_buffer = 0x8007007a;
+			const auto text = returned(call, call[0], call[1]);
+			if (wide)
+				call.put_wide(call[2], text, call.u32(3));
+			else
+				call.put_narrow(call[2], to_ansi(text, 1252), call.u32(3));
+			call.ret(text.size() < call.u32(3) ? 0 : insufficient_buffer);
+		});
+}
+
+}
