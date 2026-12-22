@@ -1,0 +1,79 @@
+#include "device_tree.h"
+#include "kernel_context.h"
+#include "text.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+
+// cfgmgr32.dll over the host's devices.
+
+namespace raven {
+
+namespace {
+
+enum Answer : uint32_t {
+	success = 0, invalid_pointer = 3, invalid_flag = 4, no_such_node = 0xd, buffer_small = 0x1a, invalid_identifier = 0x1e, failure = 0x13, no_such_value = 0x25,
+	no_such_interface = 0x37,
+};
+
+constexpr Guid device_group{0x4e, 0x25, 0x5c, 0xa4, 0x1c, 0xdf, 0xfd, 0x4e, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0};
+constexpr Guid relation_group{0xc5, 0xa6, 0x40, 0x43, 0xfa, 0x93, 0x06, 0x47, 0x97, 0x2c, 0x7b, 0x64, 0x80, 0x08, 0xa5, 0xa7};
+constexpr Guid identity_group{0xc8, 0x4f, 0xc3, 0x78, 0x4a, 0x10, 0xca, 0x4a, 0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57};
+constexpr Guid presence_group{0x7e, 0x94, 0x0b, 0x54, 0x40, 0x8b, 0xbc, 0x45, 0xa8, 0xa2, 0x6a, 0x0b, 0x89, 0x4c, 0xbd, 0xa2};
+constexpr Guid driver_group{0xdd, 0x65, 0xb8, 0xa8, 0x3d, 0x2e, 0x94, 0x40, 0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6};
+constexpr Guid name_group{0x30, 0xf1, 0x25, 0xb7, 0xef, 0x47, 0x1a, 0x10, 0xa5, 0xf1, 0x02, 0x60, 0x8c, 0x9e, 0xeb, 0xac};
+constexpr Guid interface_group{0x6e, 0x51, 0x6e, 0x02, 0x14, 0xb8, 0x4b, 0x41, 0x83, 0xcd, 0x85, 0x6d, 0x6f, 0xef, 0x48, 0x22};
+constexpr Guid pci_bus{0xb4, 0xe3, 0xeb, 0xc8, 0x04, 0x36, 0xd1, 0x11, 0xa3, 0x2a, 0x00, 0xc0, 0x4f, 0xa3, 0x59, 0xf0};
+
+enum ValueType : uint32_t { byte_boolean = 0x11, whole_number = 7, identifier = 0xd, text = 0x12, texts = 0x2012, file_time = 0x10 };
+
+struct DeviceValue {
+	uint32_t type;
+	std::vector<uint8_t> bytes;
+};
+
+DeviceValue text_value(std::u16string_view value)
+{
+	std::vector<uint8_t> bytes((value.size() + 1) * 2);
+	std::memcpy(bytes.data(), value.data(), value.size() * 2);
+	return {text, std::move(bytes)};
+}
+
+DeviceValue number_value(uint32_t value)
+{
+	std::vector<uint8_t> bytes(4);
+	std::memcpy(bytes.data(), &value, 4);
+	return {whole_number, std::move(bytes)};
+}
+
+std::u16string joined(const std::vector<std::u16string> &list)
+{
+	std::u16string all;
+	for (const auto &item : list)
+		all += item + u'\0';
+	return all;
+}
+
+// The end of the list adds a character after that of its last text.
+DeviceValue texts_value(const std::vector<std::u16string> &list)
+{
+	auto value = text_value(joined(list));
+	value.type = texts;
+	return value;
+}
+
+DeviceValue guid_value(const Guid &guid) { return {identifier, {guid.begin(), guid.end()}}; }
+
+std::u16string lowered(std::u16string_view name)
+{
+	std::u16string lower(name);
+	for (auto &letter : lower)
+		if (letter >= u'A' && letter <= u'Z')
+			letter = char16_t(letter + 32);
+	return lower;
+}
