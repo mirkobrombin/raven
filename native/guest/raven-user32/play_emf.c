@@ -539,3 +539,78 @@ static BOOL play_region(HDC dc, HANDLETABLE *table, const ENHMETARECORD *record,
 	DeleteObject(region);
 	return done;
 }
+
+static BOOL play_figures(HDC dc, const ENHMETARECORD *record)
+{
+	const LONG *values = (const LONG *)record->dParm;
+	const DWORD type = record->iType;
+	POINT *points;
+	BOOL done;
+	switch (type) {
+	case EMR_POLYBEZIER:
+	case EMR_POLYGON:
+	case EMR_POLYLINE:
+	case EMR_POLYBEZIERTO:
+	case EMR_POLYLINETO:
+		return draw_points(dc, type, (const POINT *)((const EMRPOLYLINE *)record)->aptl, ((const EMRPOLYLINE *)record)->cptl);
+	case EMR_POLYBEZIER16:
+	case EMR_POLYGON16:
+	case EMR_POLYLINE16:
+	case EMR_POLYBEZIERTO16:
+	case EMR_POLYLINETO16:
+		points = wide_points(((const EMRPOLYLINE16 *)record)->apts, ((const EMRPOLYLINE16 *)record)->cpts);
+		done = points && draw_points(dc, type - (EMR_POLYBEZIER16 - EMR_POLYBEZIER), points, ((const EMRPOLYLINE16 *)record)->cpts);
+		gdi_free(points);
+		return done;
+	case EMR_POLYPOLYLINE:
+	case EMR_POLYPOLYGON: {
+		const EMRPOLYPOLYLINE *many = (const EMRPOLYPOLYLINE *)record;
+		const POINT *first = (const POINT *)(many->aPolyCounts + many->nPolys);
+		return type == EMR_POLYPOLYLINE ? PolyPolyline(dc, first, many->aPolyCounts, many->nPolys) :
+			PolyPolygon(dc, first, (const INT *)many->aPolyCounts, many->nPolys);
+	}
+	case EMR_POLYPOLYLINE16:
+	case EMR_POLYPOLYGON16: {
+		const EMRPOLYPOLYLINE16 *many = (const EMRPOLYPOLYLINE16 *)record;
+		points = wide_points((const POINTS *)(many->aPolyCounts + many->nPolys), many->cpts);
+		done = points && (type == EMR_POLYPOLYLINE16 ? PolyPolyline(dc, points, many->aPolyCounts, many->nPolys) :
+			PolyPolygon(dc, points, (const INT *)many->aPolyCounts, many->nPolys));
+		gdi_free(points);
+		return done;
+	}
+	case EMR_POLYDRAW: {
+		const EMRPOLYDRAW *draw = (const EMRPOLYDRAW *)record;
+		return PolyDraw(dc, (const POINT *)draw->aptl, (const BYTE *)(draw->aptl + draw->cptl), draw->cptl);
+	}
+	case EMR_POLYDRAW16: {
+		const EMRPOLYDRAW16 *draw = (const EMRPOLYDRAW16 *)record;
+		points = wide_points(draw->apts, draw->cpts);
+		done = points && PolyDraw(dc, points, (const BYTE *)(draw->apts + draw->cpts), draw->cpts);
+		gdi_free(points);
+		return done;
+	}
+	case EMR_LINETO: return LineTo(dc, values[0], values[1]);
+	case EMR_RECTANGLE: return Rectangle(dc, values[0], values[1], values[2], values[3]);
+	case EMR_ELLIPSE: return Ellipse(dc, values[0], values[1], values[2], values[3]);
+	case EMR_ROUNDRECT: return RoundRect(dc, values[0], values[1], values[2], values[3], values[4], values[5]);
+	case EMR_ARC: return Arc(dc, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
+	case EMR_ARCTO: return ArcTo(dc, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
+	case EMR_CHORD: return Chord(dc, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
+	case EMR_PIE: return Pie(dc, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
+	case EMR_ANGLEARC: {
+		const EMRANGLEARC *arc = (const EMRANGLEARC *)record;
+		return AngleArc(dc, arc->ptlCenter.x, arc->ptlCenter.y, arc->nRadius, arc->eStartAngle, arc->eSweepAngle);
+	}
+	case EMR_FILLPATH: return FillPath(dc);
+	case EMR_STROKEPATH: return StrokePath(dc);
+	case EMR_STROKEANDFILLPATH: return StrokeAndFillPath(dc);
+	case EMR_SETPIXELV: return SetPixelV(dc, values[0], values[1], values[2]);
+	case EMR_EXTFLOODFILL: return ExtFloodFill(dc, values[0], values[1], values[2], values[3]);
+	case EMR_GRADIENTFILL: {
+		const EMRGRADIENTFILL *fill = (const EMRGRADIENTFILL *)record;
+		return GdiGradientFill(dc, (TRIVERTEX *)fill->Ver, fill->nVer, (void *)(fill->Ver + fill->nVer), fill->nTri, fill->ulMode);
+	}
+	}
+	/* Records this does not know, colour management's among them, change nothing that is drawn. */
+	return TRUE;
+}
