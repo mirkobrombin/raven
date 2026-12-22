@@ -240,3 +240,46 @@ static NTSTATUS every_value(HKEY key, const RTL_QUERY_REGISTRY_TABLE *entry, voi
 	release(data);
 	return NT_SUCCESS(status) && index == 1 && (entry->Flags & QUERY_REQUIRED) ? STATUS_OBJECT_NAME_NOT_FOUND : status;
 }
+
+/* The table's entries in turn, each for one value, all values, a key below or a call without a value, until one of them fails. */
+NATIVE(NTSTATUS) RtlQueryRegistryValues(ULONG relative, const WCHAR *path, RTL_QUERY_REGISTRY_TABLE *table, void *context, WCHAR *environment)
+{
+	HKEY top, key;
+	NTSTATUS status = open_place(relative, path, KEY_READ, FALSE, &top);
+	if (!NT_SUCCESS(status))
+		return status;
+	key = top;
+	for (const RTL_QUERY_REGISTRY_TABLE *entry = table; NT_SUCCESS(status) && (entry->QueryRoutine || (entry->Flags & (QUERY_SUBKEY | QUERY_DIRECT))); ++entry) {
+		if ((entry->Flags & QUERY_DIRECT) && (!entry->Name || (entry->Flags & QUERY_SUBKEY) || entry->QueryRoutine)) {
+			status = STATUS_INVALID_PARAMETER;
+			break;
+		}
+		if ((entry->Flags & (QUERY_SUBKEY | QUERY_TOPKEY)) && key != top) {
+			RegCloseKey(key);
+			key = top;
+		}
+		if (entry->Flags & QUERY_SUBKEY) {
+			status = entry->Name ? key_status(RegOpenKeyExW(top, entry->Name, 0, KEY_READ, &key)) : STATUS_INVALID_PARAMETER;
+			if (!NT_SUCCESS(status)) {
+				key = top;
+				if (!(entry->Flags & QUERY_REQUIRED) && status == STATUS_OBJECT_NAME_NOT_FOUND)
+					status = STATUS_SUCCESS;
+			} else if (entry->QueryRoutine) {
+				status = every_value(key, entry, context, environment);
+			}
+		} else if (entry->Flags & QUERY_NOVALUE) {
+			status = entry->QueryRoutine(NULL, REG_NONE, NULL, 0, context, entry->EntryContext);
+		} else {
+			status = entry->Name ? named_value(key, entry, context, environment) : every_value(key, entry, context, environment);
+		}
+	}
+	if (key != top)
+		RegCloseKey(key);
+	close_place(relative, top);
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlQueryRegistryValuesEx(ULONG relative, const WCHAR *path, RTL_QUERY_REGISTRY_TABLE *table, void *context, WCHAR *environment)
+{
+	return RtlQueryRegistryValues(relative, path, table, context, environment);
+}
