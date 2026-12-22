@@ -95,3 +95,100 @@ NATIVE(void) RtlCopyLuidAndAttributesArray(ULONG count, const LUID_AND_ATTRIBUTE
 {
 	CopyMemory(target, source, count * sizeof *source);
 }
+
+NATIVE(BOOL) AreAllAccessesGranted(DWORD granted, DWORD desired) { return (granted & desired) == desired; }
+NATIVE(BOOLEAN) RtlAreAllAccessesGranted(DWORD granted, DWORD desired) { return (granted & desired) == desired; }
+NATIVE(BOOLEAN) RtlAreAnyAccessesGranted(DWORD granted, DWORD desired) { return (granted & desired) != 0; }
+
+NATIVE(void) RtlMapGenericMask(DWORD *mask, const GENERIC_MAPPING *mapping)
+{
+	MapGenericMask(mask, (GENERIC_MAPPING *)mapping);
+}
+
+NATIVE(NTSTATUS) RtlCreateAcl(ACL *acl, DWORD size, DWORD revision)
+{
+	if (size < sizeof(ACL))
+		return STATUS_BUFFER_TOO_SMALL;
+	if (revision < MIN_ACL_REVISION || revision > MAX_ACL_REVISION || size > 0xffff)
+		return STATUS_INVALID_PARAMETER;
+	*acl = (ACL){.AclRevision = (BYTE)revision, .AclSize = (WORD)(size & ~3U)};
+	return STATUS_SUCCESS;
+}
+
+NATIVE(BOOLEAN) RtlValidAcl(ACL *acl)
+{
+	return (BOOLEAN)IsValidAcl(acl);
+}
+
+/* The place after the last entry; none, with success, when the entries fill the list, and failure when they pass its end. */
+NATIVE(BOOLEAN) RtlFirstFreeAce(ACL *acl, void **place)
+{
+	BYTE *at = (BYTE *)(acl + 1), *const end = (BYTE *)acl + acl->AclSize;
+	*place = NULL;
+	for (WORD index = 0; index < acl->AceCount; ++index) {
+		if (at + sizeof(ACE_HEADER) > end)
+			return FALSE;
+		at += ((ACE_HEADER *)at)->AceSize;
+	}
+	if (at < end)
+		*place = at;
+	return at <= end;
+}
+
+NATIVE(BOOL) FindFirstFreeAce(ACL *acl, void **place)
+{
+	return RtlFirstFreeAce(acl, place);
+}
+
+/* One entry at the end of a list: its type and flags, the rights, the object types an object entry names, and whom it is about. */
+static NTSTATUS add_entry(ACL *acl, DWORD revision, BYTE type, DWORD flags, DWORD mask, const GUID *object, const GUID *inherited, PSID sid)
+{
+	void *place;
+	if (!sid || !IsValidSid(sid))
+		return STATUS_INVALID_SID;
+	if (revision > MAX_ACL_REVISION || acl->AclRevision > MAX_ACL_REVISION)
+		return STATUS_REVISION_MISMATCH;
+	if (!RtlFirstFreeAce(acl, &place))
+		return STATUS_INVALID_ACL;
+	const BOOL about_object = type >= ACCESS_ALLOWED_OBJECT_ACE_TYPE && type <= SYSTEM_AUDIT_OBJECT_ACE_TYPE;
+	const DWORD length = GetLengthSid(sid);
+	const DWORD size = sizeof(ACE_HEADER) + sizeof(DWORD) + (about_object ? sizeof(DWORD) + (object ? sizeof *object : 0) + (inherited ? sizeof *inherited : 0) : 0) + length;
+	if (!place || (BYTE *)place + size > (BYTE *)acl + acl->AclSize)
+		return STATUS_ALLOTTED_SPACE_EXCEEDED;
+	*(ACE_HEADER *)place = (ACE_HEADER){type, (BYTE)flags, (WORD)size};
+	DWORD *words = (DWORD *)((ACE_HEADER *)place + 1);
+	*words++ = mask;
+	if (about_object) {
+		*words++ = (object ? ACE_OBJECT_TYPE_PRESENT : 0) | (inherited ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0);
+		for (int index = 0; index < 2; ++index) {
+			const GUID *guid = index ? inherited : object;
+			if (guid) {
+				CopyMemory(words, guid, sizeof *guid);
+				words += sizeof *guid / sizeof *words;
+			}
+		}
+	}
+	CopySid(length, words, sid);
+	acl->AclRevision = (BYTE)max(acl->AclRevision, revision);
+	++acl->AceCount;
+	return STATUS_SUCCESS;
+}
+
+static BOOL worked(NTSTATUS status)
+{
+	if (status == STATUS_ALLOTTED_SPACE_EXCEEDED)
+		SetLastError(ERROR_ALLOTTED_SPACE_EXCEEDED);
+	else if (!NT_SUCCESS(status))
+		SetLastError(status == STATUS_INVALID_SID ? ERROR_INVALID_SID : status == STATUS_INVALID_ACL ? ERROR_INVALID_ACL : ERROR_REVISION_MISMATCH);
+	return NT_SUCCESS(status);
+}
+
+static DWORD audited(DWORD flags, BOOL success, BOOL failure)
+{
+	return flags | (success ? SUCCESSFUL_ACCESS_ACE_FLAG : 0) | (failure ? FAILED_ACCESS_ACE_FLAG : 0);
+}
+
+NATIVE(NTSTATUS) RtlAddAccessAllowedAceEx(ACL *acl, DWORD revision, DWORD flags, DWORD mask, PSID sid)
+{
+	return add_entry(acl, revision, ACCESS_ALLOWED_ACE_TYPE, flags, mask, NULL, NULL, sid);
+}
