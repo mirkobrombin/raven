@@ -348,3 +348,90 @@ struct stream {
 	HANDLE file;
 	WCHAR *url;
 };
+
+static HANDLE open_stream(WCHAR *url, void *entry, DWORD *size, BOOL wide)
+{
+	const INTERNET_CACHE_ENTRY_INFOW *const info = entry;
+	struct stream *stream;
+	HANDLE file;
+	if (!size || !url || !get_entry(url, entry, size, TRUE, wide)) {
+		if (!size || !url)
+			SetLastError(ERROR_INVALID_PARAMETER);
+		give_back(url);
+		return NULL;
+	}
+	file = wide ? CreateFileW(info->lpszLocalFileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL) :
+		CreateFileA((const char *)info->lpszLocalFileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	stream = file == INVALID_HANDLE_VALUE ? NULL : take(sizeof *stream);
+	if (!stream) {
+		UnlockUrlCacheEntryFileW(url, 0);
+		give_back(url);
+		return NULL;
+	}
+	stream->magic = STREAM_MAGIC;
+	stream->file = file;
+	stream->url = url;
+	return stream;
+}
+
+HANDLE WINAPI RetrieveUrlCacheEntryStreamW(LPCWSTR url, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size, BOOL random, DWORD reserved)
+{
+	return open_stream(copy_text(url), entry, size, TRUE);
+}
+
+HANDLE WINAPI RetrieveUrlCacheEntryStreamA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size, BOOL random, DWORD reserved)
+{
+	return open_stream(widen(url), entry, size, FALSE);
+}
+
+BOOL WINAPI ReadUrlCacheEntryStream(HANDLE handle, DWORD place, LPVOID buffer, DWORD *size, DWORD reserved)
+{
+	const struct stream *stream = handle;
+	if (!stream || stream->magic != STREAM_MAGIC)
+		return fail(ERROR_INVALID_HANDLE);
+	if (!size || !buffer)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (SetFilePointer(stream->file, place, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
+		return FALSE;
+	return ReadFile(stream->file, buffer, *size, size, NULL);
+}
+
+BOOL WINAPI UnlockUrlCacheEntryStream(HANDLE handle, DWORD reserved)
+{
+	struct stream *stream = handle;
+	if (!stream || stream->magic != STREAM_MAGIC)
+		return fail(ERROR_INVALID_HANDLE);
+	stream->magic = 0;
+	CloseHandle(stream->file);
+	UnlockUrlCacheEntryFileW(stream->url, 0);
+	give_back(stream->url);
+	give_back(stream);
+	return TRUE;
+}
+
+/* ---- looking through the cache ---- */
+
+#define SEARCH_MAGIC 0x68637273u
+
+/* The addresses found when the search began; one that went since is passed over. */
+struct search {
+	DWORD magic, count, at;
+	WCHAR **urls;
+	GROUPID *ids;
+};
+
+static BOOL wanted(const struct cache_entry *entry, const WCHAR *pattern, DWORD filter, GROUPID group)
+{
+	BOOL grouped = !group;
+	if (entry->doomed)
+		return FALSE;
+	for (DWORD index = 0; index < ENTRY_GROUPS; ++index)
+		grouped |= group && entry->groups[index] == group;
+	if (!grouped || (filter && !(entry->type & filter)))
+		return FALSE;
+	if (pattern && starts_with(pattern, L"cookie:"))
+		return (entry->type & COOKIE_CACHE_ENTRY) != 0;
+	if (pattern && starts_with(pattern, L"visited:"))
+		return (entry->type & URLHISTORY_CACHE_ENTRY) != 0;
+	return pattern ? !(entry->type & (COOKIE_CACHE_ENTRY | URLHISTORY_CACHE_ENTRY)) : TRUE;
+}
