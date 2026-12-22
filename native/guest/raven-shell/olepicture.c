@@ -400,3 +400,92 @@ typedef struct {
 	LONG index;
 	DWORD flags, reserved, width, height, size;
 } stored_picture;
+
+HRESULT raven_save_picture(IStream *stream, const FORMATETC *format, DWORD flags, const STGMEDIUM *medium)
+{
+	const DWORD device = 4;
+	SIZEL extent = {0};
+	stored_picture stored = {format->dwAspect, format->lindex, flags};
+	BYTE *bytes = bytes_of(format->cfFormat, medium, &stored.size);
+	raven_picture_extent(format->cfFormat, medium, &extent);
+	stored.width = (DWORD)extent.cx;
+	stored.height = (DWORD)extent.cy;
+	HRESULT result = save_format(stream, format->cfFormat);
+	if (SUCCEEDED(result))
+		result = raven_write(stream, &device, 4);
+	if (SUCCEEDED(result))
+		result = raven_write(stream, &stored, sizeof stored);
+	if (SUCCEEDED(result))
+		result = raven_write(stream, bytes, stored.size);
+	HeapFree(GetProcessHeap(), 0, bytes);
+	return result;
+}
+
+HRESULT raven_load_picture(IStream *stream, FORMATETC *format, DWORD *flags, STGMEDIUM *medium)
+{
+	stored_picture stored;
+	LARGE_INTEGER past = {{0}};
+	STATSTG stat;
+	DWORD device;
+	ZeroMemory(medium, sizeof *medium);
+	ZeroMemory(format, sizeof *format);
+	HRESULT result = load_format(stream, &format->cfFormat);
+	if (SUCCEEDED(result))
+		result = raven_read(stream, &device, 4);
+	if (SUCCEEDED(result) && device > 4) {
+		past.QuadPart = device - 4;
+		result = IStream_Seek(stream, past, STREAM_SEEK_CUR, NULL);
+	}
+	if (SUCCEEDED(result))
+		result = raven_read(stream, &stored, sizeof stored);
+	if (SUCCEEDED(result))
+		result = IStream_Stat(stream, &stat, STATFLAG_NONAME);
+	if (FAILED(result))
+		return result;
+	format->dwAspect = stored.aspect;
+	format->lindex = stored.index;
+	format->tymed = raven_picture_medium(format->cfFormat);
+	if (!format->tymed)
+		format->tymed = TYMED_HGLOBAL;
+	*flags = stored.flags;
+	/* An entry kept without its picture is as good as any other. */
+	if (!stored.size)
+		return S_OK;
+	if (stored.size > stat.cbSize.QuadPart)
+		return STG_E_READFAULT;
+	const SIZEL extent = {(LONG)stored.width, (LONG)stored.height};
+	BYTE *bytes = HeapAlloc(GetProcessHeap(), 0, stored.size);
+	result = bytes ? raven_read(stream, bytes, stored.size) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		result = medium_from(format->cfFormat, bytes, stored.size, &extent, medium);
+	HeapFree(GetProcessHeap(), 0, bytes);
+	return result;
+}
+
+/* --- Pictures without a program. --- */
+
+static const CLSID static_classes[] = {
+	[STATIC_METAFILE] = {0x00000315, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}},
+	[STATIC_DIB] = {0x00000316, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}},
+	[STATIC_ENHANCED] = {0x00000319, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}},
+};
+const CLSID raven_link_class = {0x00000300, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+
+static_kind raven_static_class(REFCLSID clsid)
+{
+	int kind;
+	for (kind = STATIC_METAFILE; kind <= STATIC_ENHANCED; ++kind)
+		if (IsEqualCLSID(clsid, &static_classes[kind]))
+			return (static_kind)kind;
+	return STATIC_NONE;
+}
+
+const CLSID *raven_class_of_static(static_kind kind)
+{
+	return &static_classes[kind];
+}
+
+BOOL raven_handler_class(REFCLSID clsid)
+{
+	return raven_static_class(clsid) != STATIC_NONE || IsEqualCLSID(clsid, &raven_link_class);
+}
