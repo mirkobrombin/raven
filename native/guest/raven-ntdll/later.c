@@ -340,3 +340,95 @@ NATIVE(NTSTATUS) NtQueryPerformanceCounter(LARGE_INTEGER *counter, LARGE_INTEGER
 }
 
 #define LOGICAL_PROCESSORS 107
+
+NATIVE(NTSTATUS) NtQuerySystemInformationEx(ULONG kind, const void *input, ULONG input_size, void *information, ULONG size, ULONG *used)
+{
+	if (kind != LOGICAL_PROCESSORS)
+		return STATUS_INVALID_INFO_CLASS;
+	if (!input || input_size < sizeof(ULONG))
+		return STATUS_INVALID_PARAMETER;
+	DWORD length = size;
+	const NTSTATUS status = done(GetLogicalProcessorInformationEx(*(const LOGICAL_PROCESSOR_RELATIONSHIP *)input, information, &length));
+	if (used)
+		*used = length;
+	return status == STATUS_BUFFER_TOO_SMALL ? STATUS_INFO_LENGTH_MISMATCH : status;
+}
+
+NATIVE(void *) VirtualAlloc2(HANDLE process, void *base, SIZE_T size, ULONG type, ULONG protection, MEM_EXTENDED_PARAMETER *parameters, ULONG count);
+__declspec(dllimport) NTSTATUS NTAPI NtAllocateVirtualMemory(HANDLE process, void **base, ULONG_PTR zeroes, SIZE_T *size, ULONG type, ULONG protection);
+__declspec(dllimport) NTSTATUS NTAPI NtCreateSection(HANDLE *section, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, const LARGE_INTEGER *size,
+	ULONG protection, ULONG kind, HANDLE file);
+__declspec(dllimport) NTSTATUS NTAPI NtMapViewOfSection(HANDLE section, HANDLE process, void **base, ULONG_PTR zeroes, SIZE_T commit, LARGE_INTEGER *offset,
+	SIZE_T *size, ULONG inherit, ULONG type, ULONG protection);
+__declspec(dllimport) NTSTATUS NTAPI NtUnmapViewOfSection(HANDLE process, void *base);
+
+/* The extended parameters place memory within bounds or on a node; without any the older calls do the same. */
+NATIVE(NTSTATUS) NtAllocateVirtualMemoryEx(HANDLE process, void **base, SIZE_T *size, ULONG type, ULONG protection, void *parameters, ULONG count)
+{
+	if (count) {
+		void *made = VirtualAlloc2(process, *base, *size, type, protection, parameters, count);
+		if (made)
+			*base = made;
+		return done(made != NULL);
+	}
+	return NtAllocateVirtualMemory(process, base, 0, size, type, protection);
+}
+
+NATIVE(NTSTATUS) NtCreateSectionEx(HANDLE *section, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, const LARGE_INTEGER *size, ULONG protection,
+	ULONG kind, HANDLE file, void *parameters, ULONG count)
+{
+	return NtCreateSection(section, access, attributes, size, protection, kind, file);
+}
+
+NATIVE(NTSTATUS) NtMapViewOfSectionEx(HANDLE section, HANDLE process, void **base, LARGE_INTEGER *offset, SIZE_T *size, ULONG type, ULONG protection,
+	void *parameters, ULONG count)
+{
+	return count ? STATUS_NOT_SUPPORTED : NtMapViewOfSection(section, process, base, 0, 0, offset, size, 2, type, protection);
+}
+
+NATIVE(NTSTATUS) NtUnmapViewOfSectionEx(HANDLE process, void *base, ULONG flags) { return NtUnmapViewOfSection(process, base); }
+
+NATIVE(BOOLEAN) RtlEqualComputerName(const UNICODE_STRING *left, const UNICODE_STRING *right)
+{
+	return CompareStringOrdinal(left->Buffer, left->Length / sizeof(WCHAR), right->Buffer, right->Length / sizeof(WCHAR), TRUE) == CSTR_EQUAL;
+}
+
+NATIVE(BOOLEAN) RtlEqualDomainName(const UNICODE_STRING *left, const UNICODE_STRING *right) { return RtlEqualComputerName(left, right); }
+
+NATIVE(NTSTATUS) RtlFormatMessage(const WCHAR *message, ULONG width, BOOLEAN ignore, BOOLEAN ansi, BOOLEAN array, va_list *arguments, WCHAR *buffer,
+	ULONG size, ULONG *used)
+{
+	const DWORD flags = FORMAT_MESSAGE_FROM_STRING | (ignore ? FORMAT_MESSAGE_IGNORE_INSERTS : 0) | (array ? FORMAT_MESSAGE_ARGUMENT_ARRAY : 0) | (width & 0xff);
+	if (ansi)
+		return STATUS_NOT_SUPPORTED;
+	const DWORD count = FormatMessageW(flags, message, 0, 0, buffer, size / sizeof(WCHAR), arguments);
+	if (used)
+		*used = count ? (count + 1) * sizeof(WCHAR) : 0;
+	return count ? STATUS_SUCCESS : GetLastError() == ERROR_INSUFFICIENT_BUFFER ? STATUS_BUFFER_OVERFLOW : last_status();
+}
+
+NATIVE(NTSTATUS) RtlFindActivationContextSectionString(ULONG flags, const GUID *extension, ULONG kind, const UNICODE_STRING *name, ACTCTX_SECTION_KEYED_DATA *data)
+{
+	WCHAR *text = copy_counted(name);
+	if (!text)
+		return STATUS_NO_MEMORY;
+	const NTSTATUS status = done(FindActCtxSectionStringW(flags, extension, kind, text, data));
+	release(text);
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlFindActivationContextSectionGuid(ULONG flags, const GUID *extension, ULONG kind, const GUID *key, ACTCTX_SECTION_KEYED_DATA *data)
+{
+	return done(FindActCtxSectionGuid(flags, extension, kind, key, data));
+}
+
+NATIVE(NTSTATUS) RtlWow64EnableFsRedirectionEx(ULONG disable, ULONG *before)
+{
+	void *old = NULL;
+	const BOOL worked = disable ? Wow64DisableWow64FsRedirection(&old) : Wow64RevertWow64FsRedirection(NULL);
+	if (before)
+		*before = old != NULL;
+	return done(worked);
+}
+
+NATIVE(NTSTATUS) RtlWow64EnableFsRedirection(BOOLEAN enable) { return RtlWow64EnableFsRedirectionEx(!enable, NULL); }
