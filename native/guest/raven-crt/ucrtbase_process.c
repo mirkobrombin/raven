@@ -157,3 +157,99 @@ OWN(void, _sleep)(unsigned long duration) { Sleep(duration ? duration : 1); }
 OWN(void, _seterrormode)(int mode) { SetErrorMode((UINT)mode); }
 
 /* ---- searches ---- */
+
+/* The file itself, or in one of the folders a variable lists; an empty path when there is none. */
+OWN(int, _wsearchenv_s)(const wchar_t *file, const wchar_t *variable, wchar_t *path, size_t size)
+{
+	if (!path || !size || !file) {
+		if (path && size)
+			*path = 0;
+		set_errno(22);
+		return 22;
+	}
+	*path = 0;
+	const wchar_t *folders = *file && GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES && variable ? _wgetenv(variable) : NULL;
+	wchar_t found[MAX_PATH];
+	DWORD length = 0;
+	if (*file && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES)
+		length = GetFullPathNameW(file, MAX_PATH, found, NULL);
+	else if (*file && folders)
+		length = SearchPathW(folders, file, NULL, MAX_PATH, found, NULL);
+	const int error = !length || length >= MAX_PATH ? 2 : length >= size ? 34 : 0;
+	if (error)
+		set_errno(error);
+	else
+		memcpy(path, found, (length + 1) * sizeof *path);
+	return error;
+}
+
+OWN(void, _wsearchenv)(const wchar_t *file, const wchar_t *variable, wchar_t *path) { raven_crt__wsearchenv_s(file, variable, path, MAX_PATH); }
+
+OWN(int, _searchenv_s)(const char *file, const char *variable, char *path, size_t size)
+{
+	wchar_t found[MAX_PATH], *wide_file = file ? widen(file) : NULL, *wide_variable = variable ? widen(variable) : NULL;
+	int error = raven_crt__wsearchenv_s(wide_file, wide_variable, found, MAX_PATH);
+	free(wide_file);
+	free(wide_variable);
+	if (!path || !size)
+		error = 22;
+	else if (error || !WideCharToMultiByte(CP_ACP, 0, found, -1, path, (int)size, NULL, NULL)) {
+		*path = 0;
+		error = error ? error : 34;
+	}
+	if (error)
+		set_errno(error);
+	return error;
+}
+
+OWN(void, _searchenv)(const char *file, const char *variable, char *path) { raven_crt__searchenv_s(file, variable, path, MAX_PATH); }
+
+/* The finds with 32-bit times: attributes, three times, the size and the name. */
+#define FOUND_WITH(name, time_type, size_type, character) \
+	typedef struct { \
+		unsigned attributes; \
+		time_type created, accessed, written; \
+		size_type size; \
+		character name_text[260]; \
+	} name;
+FOUND_WITH(FoundLong, long, unsigned long, char)
+FOUND_WITH(FoundLongWide, long, unsigned long, wchar_t)
+FOUND_WITH(FoundWide64i32, long long, unsigned long, wchar_t)
+
+#define FIND_WITH(suffix, letters, found_type, data_type, first, next) \
+	static void fill_##found_type(found_type *out, const data_type *data) \
+	{ \
+		out->attributes = data->dwFileAttributes; \
+		out->created = file_time_to_unix(data->ftCreationTime); \
+		out->accessed = file_time_to_unix(data->ftLastAccessTime); \
+		out->written = file_time_to_unix(data->ftLastWriteTime); \
+		out->size = data->nFileSizeLow; \
+		memcpy(out->name_text, data->cFileName, sizeof out->name_text); \
+	} \
+	OWN(intptr_t, letters##findfirst##suffix)(const void *pattern, found_type *out) \
+	{ \
+		data_type data; \
+		const HANDLE search = pattern && out ? first(pattern, &data) : INVALID_HANDLE_VALUE; \
+		if (search == INVALID_HANDLE_VALUE) { \
+			if (pattern && out) \
+				windows_failure(); \
+			else \
+				set_errno(22); \
+			return -1; \
+		} \
+		fill_##found_type(out, &data); \
+		return (intptr_t)search; \
+	} \
+	OWN(int, letters##findnext##suffix)(intptr_t search, found_type *out) \
+	{ \
+		data_type data; \
+		if (!out || !next((HANDLE)search, &data)) { \
+			set_errno(out ? 2 : 22); \
+			return -1; \
+		} \
+		fill_##found_type(out, &data); \
+		return 0; \
+	}
+FIND_WITH(32, _, FoundLong, WIN32_FIND_DATAA, FindFirstFileA, FindNextFileA)
+FIND_WITH(32, _w, FoundLongWide, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
+FIND_WITH(64i32, _w, FoundWide64i32, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
