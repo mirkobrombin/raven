@@ -152,3 +152,22 @@ static int try_secret(void)
 	LocalFree(sealed);
 	return NCryptCloseProtectionDescriptor(found) ? 53 : 0;
 }
+
+int raven_entry(void)
+{
+	NCRYPT_PROV_HANDLE provider;
+	NCryptAlgorithmName *algorithms;
+	DWORD count, kind;
+	int failed;
+	if (NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0) || NCryptIsKeyHandle(provider))
+		return 1;
+	if (NCryptIsAlgSupported(provider, NCRYPT_RSA_ALGORITHM, 0) || NCryptIsAlgSupported(provider, L"none", 0) != NTE_NOT_SUPPORTED)
+		return 2;
+	if (NCryptEnumAlgorithms(provider, NCRYPT_SIGNATURE_OPERATION, &count, &algorithms, 0) || count < 4 || NCryptFreeBuffer(algorithms))
+		return 3;
+	if (NCryptGetProperty(provider, NCRYPT_IMPL_TYPE_PROPERTY, (BYTE *)&kind, 4, &count, 0) || kind != NCRYPT_IMPL_SOFTWARE_FLAG)
+		return 4;
+	if ((failed = try_named(provider)) || (failed = try_files(provider)) || (failed = try_agreement(provider)) || (failed = try_secret()))
+		return failed;
+	return NCryptFreeObject(provider) ? 5 : 0;
+}
