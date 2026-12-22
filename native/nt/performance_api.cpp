@@ -543,3 +543,82 @@ void register_queries(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 }
+
+void register_values(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	// The first instance a path with wildcards matches answers for it.
+	const auto instance_of = [](const PerformanceCounter &counter) {
+		const auto found = counter.instances();
+		return found.empty() ? counter.path.instance : found.front();
+	};
+	registry.add("PdhGetFormattedCounterValue", 4, [&objects, instance_of](ApiCall &call) {
+		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+		if (!counter || !call[3]) {
+			call.ret(counter ? invalid_argument : invalid_handle);
+			return;
+		}
+		if (call[2])
+			call.store<uint32_t>(call[2], counter->info->type());
+		const auto [status, bits] = format(*counter, instance_of(*counter), call.u32(1));
+		call.store<uint32_t>(call[3], status);
+		call.store<uint64_t>(call[3] + 8, bits);
+		call.ret(!counter->collections ? no_data : status == no_instance ? invalid_data : status);
+	});
+	registry.add("PdhGetRawCounterValue", 3, [&objects, instance_of](ApiCall &call) {
+		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+		if (!counter || !call[2]) {
+			call.ret(counter ? invalid_argument : invalid_handle);
+			return;
+		}
+		if (call[1])
+			call.store<uint32_t>(call[1], counter->info->type());
+		const auto found = counter->now.find(instance_of(*counter));
+		std::vector<uint8_t> raw(40);
+		const uint32_t status = found == counter->now.end() ? no_data : 0, count = 1;
+		const uint64_t first = status ? 0 : found->second.value, second = status ? 0 : found->second.base;
+		std::memcpy(raw.data(), &status, 4);
+		std::memcpy(raw.data() + 4, &counter->time, 8);
+		std::memcpy(raw.data() + 16, &first, 8);
+		std::memcpy(raw.data() + 24, &second, 8);
+		std::memcpy(raw.data() + 32, &count, 4);
+		call.write(call[2], raw);
+		call.ret(0);
+	});
+	for (const bool wide : {true, false})
+		// PdhGetFormattedCounterArray(counter, format, size, count, items): each item's name and value, the names after all items.
+		registry.add(std::string("PdhGetFormattedCounterArray") + (wide ? "W" : "A"), 5, [&objects, wide](ApiCall &call) {
+			const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+			if (!counter || !call[2] || !call[3]) {
+				call.ret(counter ? invalid_argument : invalid_handle);
+				return;
+			}
+			if (!counter->collections) {
+				call.ret(no_data);
+				return;
+			}
+			constexpr size_t item = 24;
+			const auto names = counter->instances();
+			std::vector<uint8_t> bytes(names.size() * item);
+			for (size_t index = 0; index < names.size(); ++index) {
+				const uint64_t at = call[4] + bytes.size();
+				const auto [status, bits] = format(*counter, names[index], call.u32(1));
+				std::memcpy(bytes.data() + index * item, &at, call.pointer_width());
+				std::memcpy(bytes.data() + index * item + 8, &status, 4);
+				std::memcpy(bytes.data() + index * item + 16, &bits, 8);
+				const auto text = names[index] + u'\0';
+				const auto narrow = to_ansi(text, 1252);
+				const auto *data = wide ? reinterpret_cast<const uint8_t *>(text.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
+				bytes.insert(bytes.end(), data, data + (wide ? text.size() * 2 : narrow.size()));
+			}
+			const uint32_t capacity = call.load<uint32_t>(call[2]);
+			call.store<uint32_t>(call[2], uint32_t(bytes.size()));
+			call.store<uint32_t>(call[3], uint32_t(names.size()));
+			if (!call[4] || capacity < bytes.size()) {
+				call.ret(more_data);
+				return;
+			}
+			call.write(call[4], bytes);
+			call.ret(0);
+		});
+}
