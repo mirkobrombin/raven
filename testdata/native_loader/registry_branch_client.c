@@ -57,7 +57,7 @@ static int files(HKEY key)
 
 static int strings(HKEY key)
 {
-	WCHAR name[MAX_PATH + 8] = L"@";
+	static WCHAR name[MAX_PATH + 8] = L"@";
 	DWORD needed = 0;
 	GetModuleFileNameW(NULL, name + 1, MAX_PATH);
 	lstrcatW(name, L",-9");

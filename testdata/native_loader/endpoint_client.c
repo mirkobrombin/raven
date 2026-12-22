@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <stddef.h>
 
 static const ULONG loopback = 0x0100007f;
 static BYTE buffer[1 << 20];
