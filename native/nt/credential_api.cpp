@@ -83,6 +83,87 @@ struct Reader {
 	}
 };
 
+// The store, read when it is made and held against the other processes of the prefix until it goes.
+class CredentialStore {
+public:
+	CredentialStore() : path(NativePrefix::from_environment().root() / "credentials.bin"), session(this_session())
+	{
+		const auto guard = path.string() + ".lock";
+		lock = ::open(guard.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+		if (lock >= 0)
+			::flock(lock, LOCK_EX);
+		std::ifstream file(path, std::ios::binary);
+		const std::vector<uint8_t> sealed{std::istreambuf_iterator<char>(file), {}};
+		const auto plain = open_data(sealed, {});
+		if (!plain)
+			return;
+		try {
+			Reader reader{*plain};
+			while (!reader.bytes.empty()) {
+				Credential entry;
+				entry.flags = uint32_t(reader.number());
+				entry.type = uint32_t(reader.number());
+				entry.persist = uint32_t(reader.number());
+				entry.written = reader.number();
+				for (auto *text : {&entry.target, &entry.comment, &entry.alias, &entry.user, &entry.session})
+					*text = reader.text();
+				entry.secret = reader.data();
+				for (uint64_t count = reader.number(); count; --count) {
+					auto keyword = reader.text();
+					const auto flags = uint32_t(reader.number());
+					entry.attributes.push_back({std::move(keyword), flags, reader.data()});
+				}
+				if (entry.session.empty() || entry.session == session)
+					entries.push_back(std::move(entry));
+			}
+		} catch (const uint32_t &) {
+		}
+	}
+	~CredentialStore()
+	{
+		if (lock >= 0)
+			::close(lock);
+	}
+	CredentialStore(const CredentialStore &) = delete;
+	CredentialStore &operator=(const CredentialStore &) = delete;
+
+	std::vector<Credential>::iterator find(std::u16string_view target, uint32_t type)
+	{
+		return std::find_if(entries.begin(), entries.end(), [&](const Credential &entry) { return entry.type == type && equal_fold(entry.target, target); });
+	}
+	bool save() const
+	{
+		Writer writer;
+		for (const auto &entry : entries) {
+			for (const uint64_t number : {uint64_t(entry.flags), uint64_t(entry.type), uint64_t(entry.persist), entry.written})
+				writer.number(number);
+			for (const auto *text : {&entry.target, &entry.comment, &entry.alias, &entry.user, &entry.session})
+				writer.text(*text);
+			writer.data(entry.secret);
+			writer.number(entry.attributes.size());
+			for (const auto &attribute : entry.attributes) {
+				writer.text(attribute.keyword);
+				writer.number(attribute.flags);
+				writer.data(attribute.value);
+			}
+		}
+		const auto sealed = seal_data(writer.bytes, {});
+		const auto next = path.string() + ".new";
+		const int descriptor = ::open(next.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		if (sealed.empty() || descriptor < 0)
+			return false;
+		const bool written = ::write(descriptor, sealed.data(), sealed.size()) == ssize_t(sealed.size());
+		return !::close(descriptor) && written && !::rename(next.c_str(), path.c_str());
+	}
+
+	std::filesystem::path path;
+	std::u16string session;
+	std::vector<Credential> entries;
+
+private:
+	int lock = -1;
+};
+
 }
 
 }
