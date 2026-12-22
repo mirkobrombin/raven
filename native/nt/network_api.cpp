@@ -340,6 +340,65 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	};
 	registry.add("IcmpSendEcho", 8, [echo](ApiCall &call) { echo(call, call.u32(1), 2); });
+	// IcmpSendEcho2 and IcmpSendEcho2Ex put an event, a routine and its context, and the second a source address, before the destination.
+	// The echo is over when the call returns; one that is to end later sets the event or queues the routine, and says it is pending.
+	auto status_block = std::make_shared<uint64_t>(0);
+	const auto echo_later = [&context, echo, status_block](ApiCall &call, size_t destination) {
+		echo(call, call.u32(destination), destination + 1);
+		const auto replies = call.result;
+		if (!call[1] && !call[2])
+			return;
+		if (!replies && call.last_error() < 11000)
+			return;
+		if (!replies) {
+			// The reply buffer carries the reason, as nothing else reaches the program.
+			call.store<uint32_t>(call[destination + 4], call.u32(destination));
+			call.store<uint32_t>(call[destination + 4] + 4, call.last_error());
+		}
+		if (!*status_block)
+			*status_block = context.allocator.allocate(16, true);
+		if (call[2])
+			context.threads.queue_apc(context.threads.current(), {call[2], 0, {call[3], *status_block, 0}});
+		else
+			context.objects.set_event(call[1], true);
+		call.fail(997);
+	};
+	registry.add("IcmpSendEcho2", 11, [echo_later](ApiCall &call) { echo_later(call, 4); });
+	registry.add("IcmpSendEcho2Ex", 12, [echo_later](ApiCall &call) { echo_later(call, 5); });
+	registry.add("IcmpParseReplies", 2, [](ApiCall &call) {
+		if (!call[0] || call.u32(1) < 28) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto status = call.load<uint32_t>(call[0] + 4);
+		if (status == 11010)
+			call.fail(status);
+		else
+			call.ret(1);
+	});
+	// gethostbyname and gethostbyaddr answer with one HOSTENT for each thread, which its next lookup writes over, as Winsock's.
+	auto host_blocks = std::make_shared<std::map<uint32_t, uint64_t>>();
+	const auto give_host = [&context, host_blocks](ApiCall &call, const std::string &name, const std::vector<uint32_t> &addresses) {
+		auto &block = (*host_blocks)[context.threads.current().id];
+		if (!block)
+			block = context.allocator.allocate(1024, true);
+		// The record, the empty list of aliases, the list of addresses, the addresses, then the name.
+		const size_t width = call.pointer_width(), count = std::min<size_t>(addresses.size(), 32);
+		const uint64_t aliases = block + 4 * width, list = aliases + width, values = list + 33 * width, text = values + 32 * 4;
+		call.store_pointer(block, text);
+		call.store_pointer(block + width, aliases);
+		call.store<uint16_t>(block + 2 * width, AF_INET);
+		call.store<uint16_t>(block + 2 * width + 2, 4);
+		call.store_pointer(block + 2 * width + (width == 4 ? 4 : 8), list);
+		call.store_pointer(aliases, 0);
+		for (size_t i = 0; i < count; ++i) {
+			call.store<uint32_t>(values + i * 4, addresses[i]);
+			call.store_pointer(list + i * width, values + i * 4);
+		}
+		call.store_pointer(list + count * width, 0);
+		call.put_narrow(text, name.substr(0, 255), 256);
+		call.ret(block);
+	};
 	(void)context;
 }
 
