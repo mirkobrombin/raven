@@ -223,3 +223,100 @@ static UINT64 ticks_time(const song *song, DWORD ticks, DWORD tempo)
 		return (UINT64)ticks * 1000000 / ((256 - (song->division >> 8 & 0xff)) * (song->division & 0xff));
 	return (UINT64)ticks * tempo / song->division;
 }
+
+/* The time of a tick, or with a time to reach, the tick it falls in. */
+static UINT64 walk(const song *song, DWORD tick, UINT64 reach, DWORD *reached)
+{
+	UINT64 time = 0;
+	DWORD at = 0, tempo = 500000;
+	for (DWORD index = 0; index <= song->count; ++index) {
+		const song_event *event = &song->events[index];
+		const BOOL last = index == song->count;
+		if (!last && MEVT_EVENTTYPE(event->event) != MEVT_TEMPO)
+			continue;
+		const DWORD until = last || event->tick > tick ? tick : event->tick;
+		const UINT64 span = ticks_time(song, until - at, tempo);
+		if (reached && time + span >= reach) {
+			const UINT64 whole = until - at;
+			*reached = at + (span ? (DWORD)((reach - time) * whole / span) : 0);
+			return reach;
+		}
+		time += span;
+		at = until;
+		if (last || event->tick >= tick)
+			break;
+		if (MEVT_EVENTPARM(event->event))
+			tempo = MEVT_EVENTPARM(event->event);
+	}
+	if (reached)
+		*reached = at;
+	return time;
+}
+
+static DWORD film_rate(DWORD format)
+{
+	return format == MCI_FORMAT_SMPTE_24 ? 24 : format == MCI_FORMAT_SMPTE_25 ? 25 : format == MCI_FORMAT_SMPTE_30 || format == MCI_FORMAT_SMPTE_30DROP ? 30 : 0;
+}
+
+static BOOL song_to_units(mci_device *device, DWORD format, DWORD value, DWORD *units)
+{
+	const song *song = device->media;
+	const DWORD rate = film_rate(format);
+	UINT64 time = (UINT64)value * 1000;
+	if (format == MCI_SEQ_FORMAT_SONGPTR && !(song->division & 0x8000)) {
+		*units = (DWORD)((UINT64)value * song->division / 4);
+		/* The last whole sixteenth stands for the very end. */
+		if (value && value == (DWORD)((UINT64)device->length * 4 / song->division))
+			*units = device->length;
+		return TRUE;
+	}
+	if (rate)
+		time = ((value & 0xff) * 3600 + (value >> 8 & 0xff) * 60 + (value >> 16 & 0xff)) * 1000000ull + (UINT64)(value >> 24) * 1000000 / rate;
+	else if (format != MCI_FORMAT_MILLISECONDS)
+		return FALSE;
+	*units = 0;
+	if (!song->events || !time)
+		return TRUE;
+	const UINT64 whole = walk(song, device->length, 0, NULL);
+	if (time / 1000 == whole / 1000)
+		*units = device->length;
+	else if (time > whole)
+		*units = 0xffffffff;
+	else
+		walk(song, device->length, time, units);
+	return TRUE;
+}
+
+static BOOL song_from_units(mci_device *device, DWORD format, DWORD units, DWORD *value)
+{
+	const song *song = device->media;
+	const DWORD rate = film_rate(format);
+	if (format == MCI_SEQ_FORMAT_SONGPTR) {
+		*value = (DWORD)((UINT64)units * 4 / song->division);
+		return TRUE;
+	}
+	const UINT64 time = song->events ? walk(song, units, 0, NULL) : 0;
+	const DWORD seconds = (DWORD)(time / 1000000);
+	*value = !rate ? (DWORD)(time / 1000) : seconds / 3600 | seconds / 60 % 60 << 8 | seconds % 60 << 16 | (DWORD)(time % 1000000 * rate / 1000000) << 24;
+	return TRUE;
+}
+
+/* ----- Playing ----- */
+
+/* An event of the stream: three numbers, then the bytes of a long one filled up to a whole number. */
+static BYTE *put_event(BYTE *at, DWORD delta, const song_event *event)
+{
+	MIDIEVENT *out = (MIDIEVENT *)at;
+	const BOOL headed = event->data && event->event & MEVT_F_CALLBACK;
+	const DWORD size = event->data ? MEVT_EVENTPARM(event->event) + headed : 0;
+	out->dwDeltaTime = delta;
+	out->dwStreamID = 0;
+	out->dwEvent = event->data ? MEVT_F_LONG | size : event->event;
+	if (size) {
+		BYTE *bytes = (BYTE *)out->dwParms;
+		if (headed)
+			*bytes++ = 0xf0;
+		memcpy(bytes, event->data, size - headed);
+	}
+	return at + offsetof(MIDIEVENT, dwParms) + ((size + 3) & ~3u);
+}
