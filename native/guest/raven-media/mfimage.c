@@ -330,3 +330,99 @@ static IMFMediaBufferVtbl image_table = {image_query, image_reference, image_rel
 static HRESULT WINAPI flat_query(IMF2DBuffer2 *self, REFIID iid, void **out) { return image_query(&image_of_flat(self)->face, iid, out); }
 static ULONG WINAPI flat_reference(IMF2DBuffer2 *self) { return image_reference(&image_of_flat(self)->face); }
 static ULONG WINAPI flat_release(IMF2DBuffer2 *self) { return image_release(&image_of_flat(self)->face); }
+
+static HRESULT WINAPI flat_lock_size(IMF2DBuffer2 *self, MF2DBuffer_LockFlags flags, BYTE **first, LONG *pitch, BYTE **start, DWORD *length)
+{
+	image_buffer *image = image_of_flat(self);
+	HRESULT status;
+	if (!first || !pitch || !start || !length)
+		return E_POINTER;
+	EnterCriticalSection(&image->lock);
+	/* The bytes a program holds without space between the lines would be written over these. */
+	status = image->linear_locks ? MF_E_UNEXPECTED : map_image(image, (flags & MF2DBuffer_LockFlags_LockTypeMask) != MF2DBuffer_LockFlags_Read);
+	if (SUCCEEDED(status)) {
+		++image->flat_locks;
+		*first = image->start;
+		*pitch = image->pitch;
+		*start = image->pitch < 0 ? image->start + (ptrdiff_t)image->pitch * (image->height - 1) : image->start;
+		*length = (DWORD)size_of(image->format, magnitude(image->pitch), image->height);
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI flat_lock(IMF2DBuffer2 *self, BYTE **first, LONG *pitch)
+{
+	BYTE *start;
+	DWORD length;
+	return flat_lock_size(self, MF2DBuffer_LockFlags_ReadWrite, first, pitch, &start, &length);
+}
+
+static HRESULT WINAPI flat_unlock(IMF2DBuffer2 *self)
+{
+	image_buffer *image = image_of_flat(self);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&image->lock);
+	if (!image->flat_locks)
+		status = HRESULT_FROM_WIN32(ERROR_WAS_UNLOCKED);
+	else {
+		--image->flat_locks;
+		unmap_image(image);
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI flat_first_line(IMF2DBuffer2 *self, BYTE **first, LONG *pitch)
+{
+	image_buffer *image = image_of_flat(self);
+	HRESULT status = S_OK;
+	if (!first || !pitch)
+		return E_POINTER;
+	EnterCriticalSection(&image->lock);
+	if (!image->flat_locks)
+		status = HRESULT_FROM_WIN32(ERROR_WAS_UNLOCKED);
+	else {
+		*first = image->start;
+		*pitch = image->pitch;
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI flat_is_contiguous(IMF2DBuffer2 *self, WINBOOL *out)
+{
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	*out = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI flat_length(IMF2DBuffer2 *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = image_of_flat(self)->length;
+	return S_OK;
+}
+
+static HRESULT copy_contiguous(image_buffer *image, BYTE *bytes, DWORD size, BOOL out)
+{
+	HRESULT status;
+	if (!bytes)
+		return E_POINTER;
+	if (size < image->length)
+		return E_INVALIDARG;
+	EnterCriticalSection(&image->lock);
+	status = image->linear_locks ? MF_E_UNEXPECTED : map_image(image, !out);
+	if (SUCCEEDED(status)) {
+		copy_linear(image, bytes, out);
+		unmap_image(image);
+	}
+	LeaveCriticalSection(&image->lock);
+	return status;
+}
+
+static HRESULT WINAPI flat_copy_to(IMF2DBuffer2 *self, BYTE *bytes, DWORD size) { return copy_contiguous(image_of_flat(self), bytes, size, TRUE); }
+static HRESULT WINAPI flat_copy_from(IMF2DBuffer2 *self, const BYTE *bytes, DWORD size) { return copy_contiguous(image_of_flat(self), (BYTE *)bytes, size, FALSE); }
