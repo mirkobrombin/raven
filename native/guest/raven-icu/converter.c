@@ -83,3 +83,99 @@ ICU(void) ucnv_close(UConverter *converter)
 	icu_free(converter->table);
 	icu_free(converter);
 }
+
+/* A copy with its own state. The caller's memory is never big enough to be used, which callers have to expect. */
+ICU(UConverter *) ucnv_safeClone(const UConverter *converter, void *memory, INT *size, UErrorCode *status)
+{
+	(void)memory;
+	if (U_FAILED(*status))
+		return NULL;
+	if (!converter) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return NULL;
+	}
+	if (size && !*size) {
+		*size = 1;
+		return NULL;
+	}
+	UConverter *copy = icu_alloc(sizeof *copy);
+	if (!copy) {
+		*status = U_MEMORY_ALLOCATION_ERROR;
+		return NULL;
+	}
+	*copy = *converter;
+	copy->table = NULL;
+	return copy;
+}
+
+ICU(UConverter *) ucnv_clone(const UConverter *converter, UErrorCode *status) { return ucnv_safeClone(converter, NULL, NULL, status); }
+
+ICU(const char *) ucnv_getName(const UConverter *converter, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return NULL;
+	if (converter)
+		return converter->kind->name;
+	*status = U_ILLEGAL_ARGUMENT_ERROR;
+	return NULL;
+}
+
+ICU(signed char) ucnv_getMaxCharSize(const UConverter *converter) { return (signed char)converter->widest; }
+
+ICU(signed char) ucnv_getMinCharSize(const UConverter *converter)
+{
+	return converter->kind->form == form_utf16 ? 2 : converter->kind->form == form_utf32 ? 4 : 1;
+}
+
+ICU(INT) ucnv_getCCSID(const UConverter *converter, UErrorCode *status)
+{
+	return U_FAILED(*status) ? -1 : (INT)converter->kind->page;
+}
+
+ICU(void) ucnv_getSubstChars(const UConverter *converter, char *bytes, signed char *length, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (*length < converter->substitute_length) {
+		*status = U_INDEX_OUTOFBOUNDS_ERROR;
+		return;
+	}
+	CopyMemory(bytes, converter->substitute, converter->substitute_length);
+	*length = (signed char)converter->substitute_length;
+}
+
+ICU(void) ucnv_setSubstChars(UConverter *converter, const char *bytes, signed char length, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (length < 0 || length > (INT)sizeof converter->substitute) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return;
+	}
+	CopyMemory(converter->substitute, bytes, length);
+	converter->substitute_length = length;
+}
+
+ICU(void) ucnv_getInvalidChars(const UConverter *converter, char *bytes, signed char *length, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (*length < converter->wrong_byte_count) {
+		*status = U_INDEX_OUTOFBOUNDS_ERROR;
+		return;
+	}
+	CopyMemory(bytes, converter->wrong_bytes, converter->wrong_byte_count);
+	*length = (signed char)converter->wrong_byte_count;
+}
+
+ICU(void) ucnv_getInvalidUChars(const UConverter *converter, UChar *units, signed char *length, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (*length < converter->wrong_unit_count) {
+		*status = U_INDEX_OUTOFBOUNDS_ERROR;
+		return;
+	}
+	CopyMemory(units, converter->wrong_units, converter->wrong_unit_count * sizeof *units);
+	*length = (signed char)converter->wrong_unit_count;
+}
