@@ -727,3 +727,70 @@ static BOOL give_segment(heap *owner, segment *item, PROCESS_HEAP_ENTRY *entry)
 	return TRUE;
 }
 
+/* What lies in the segment from an address on: a chunk, or the range not committed yet, or the segment after it. */
+static BOOL give_from(heap *owner, segment *item, PUCHAR address, PROCESS_HEAP_ENTRY *entry)
+{
+	if (address < item->top) {
+		chunk *block = (chunk *)address;
+		entry->lpData = block + 1;
+		entry->cbData = (DWORD)(block->units * UNIT - sizeof(chunk) - block->slack);
+		entry->cbOverhead = (BYTE)(sizeof(chunk) + (block->slack < 0xff - sizeof(chunk) ? block->slack : 0xff - sizeof(chunk)));
+		entry->wFlags = block->state == state_busy ? PROCESS_HEAP_ENTRY_BUSY : 0;
+		return TRUE;
+	}
+	if (item->committed == item->end)
+		return give_segment(owner, item->next, entry);
+	entry->lpData = item->committed;
+	entry->cbData = (DWORD)(item->end - item->committed);
+	entry->wFlags = PROCESS_HEAP_UNCOMMITTED_RANGE;
+	return TRUE;
+}
+
+/* The entry after the one given, or the first for one without an address. An address that belongs to nothing here is ERROR_INVALID_PARAMETER,
+ * and past the last entry comes ERROR_NO_MORE_ITEMS. */
+BOOL WINAPI RavenHeapWalk(HANDLE handle, LPPROCESS_HEAP_ENTRY entry)
+{
+	heap *owner = heap_of(handle);
+	if (!owner || !entry) {
+		LAST_ERROR = ERROR_INVALID_PARAMETER;
+		return FALSE;
+	}
+	const PUCHAR last = entry->lpData;
+	const WORD kind = entry->wFlags;
+	BOOL found = FALSE, known = !last;
+	heap_lock(owner, 0);
+	RtlZeroMemory(entry, sizeof(*entry));
+	if (!last)
+		found = give_segment(owner, owner->segments, entry);
+	for (segment *item = owner->segments; item && !known; item = item->next) {
+		if (kind & PROCESS_HEAP_REGION && last == item->base) {
+			known = TRUE;
+			found = give_from(owner, item, item->base, entry);
+		} else if (kind & PROCESS_HEAP_UNCOMMITTED_RANGE && last >= item->base && last <= item->end) {
+			known = TRUE;
+			found = give_segment(owner, item->next, entry);
+		} else if (last > item->base && last < item->top) {
+			known = TRUE;
+			found = give_from(owner, item, (PUCHAR)next_chunk((chunk *)last - 1), entry);
+		}
+	}
+	large_block *large = known ? NULL : large_of(owner, last);
+	if (large) {
+		known = TRUE;
+		found = give_large(large->next, entry);
+	}
+	heap_unlock(owner, 0);
+	if (!found)
+		LAST_ERROR = known ? ERROR_NO_MORE_ITEMS : ERROR_INVALID_PARAMETER;
+	return found;
+}
+
+DWORD WINAPI RavenGetProcessHeaps(DWORD capacity, PHANDLE handles)
+{
+	RavenAcquireSRWLockExclusive((PRTL_SRWLOCK)&process_heaps_lock);
+	const ULONG count = PEB_NUMBER_OF_HEAPS;
+	for (ULONG index = 0; index < count && count <= capacity; index++)
+		handles[index] = PEB_PROCESS_HEAPS[index];
+	RavenReleaseSRWLockExclusive((PRTL_SRWLOCK)&process_heaps_lock);
+	return count;
+}
