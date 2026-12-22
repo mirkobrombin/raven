@@ -320,3 +320,99 @@ static void WINAPI sink_OnClose(IAdviseSink *iface)
 }
 
 /* --- Data. --- */
+
+static HRESULT WINAPI data_GetData(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	data_cache *self = SELF(iface, data);
+	if (!format || !medium)
+		return E_INVALIDARG;
+	ZeroMemory(medium, sizeof *medium);
+	entry *item = find_entry(self, format);
+	if (!item)
+		return DV_E_FORMATETC;
+	if (item->medium.tymed == TYMED_NULL)
+		return OLE_E_BLANK;
+	if (format->cfFormat != CF_BITMAP)
+		return format->tymed & item->medium.tymed ? raven_copy_medium(&item->format, &item->medium, medium) : DV_E_TYMED;
+	const BITMAPINFOHEADER *header = format->tymed & TYMED_GDI ? GlobalLock(item->medium.hGlobal) : NULL;
+	if (!header)
+		return DV_E_TYMED;
+	const RECTL whole = {0, 0, header->biWidth, header->biHeight < 0 ? -header->biHeight : header->biHeight};
+	GlobalUnlock(item->medium.hGlobal);
+	HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+	medium->hBitmap = CreateCompatibleBitmap(screen, whole.right, whole.bottom);
+	HGDIOBJ before = SelectObject(dc, medium->hBitmap);
+	const HRESULT result = raven_draw_picture(CF_DIB, &item->medium, dc, &whole);
+	SelectObject(dc, before);
+	DeleteDC(dc);
+	ReleaseDC(NULL, screen);
+	medium->tymed = TYMED_GDI;
+	if (FAILED(result))
+		ReleaseStgMedium(medium);
+	return result;
+}
+
+static HRESULT WINAPI data_GetDataHere(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI data_QueryGetData(IDataObject *iface, FORMATETC *format)
+{
+	if (!format)
+		return E_INVALIDARG;
+	entry *item = find_entry(SELF(iface, data), format);
+	return item ? item->medium.tymed == TYMED_NULL ? OLE_E_BLANK : S_OK : DV_E_FORMATETC;
+}
+
+static HRESULT WINAPI data_GetCanonicalFormatEtc(IDataObject *iface, FORMATETC *format, FORMATETC *out)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI data_SetData(IDataObject *iface, FORMATETC *format, STGMEDIUM *medium, BOOL given)
+{
+	return IOleCache2_SetData(&SELF(iface, data)->cache, format, medium, given);
+}
+
+static HRESULT WINAPI data_EnumFormatEtc(IDataObject *iface, DWORD direction, IEnumFORMATETC **out)
+{
+	data_cache *self = SELF(iface, data);
+	FORMATETC formats[32];
+	const entry *item;
+	ULONG count = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (direction != DATADIR_GET)
+		return E_NOTIMPL;
+	for (item = self->entries; item && count < ARRAYSIZE(formats); item = item->next)
+		if (item->medium.tymed != TYMED_NULL)
+			formats[count++] = item->format;
+	return raven_enum_formats(formats, count, out);
+}
+
+static HRESULT WINAPI data_DAdvise(IDataObject *iface, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection)
+{
+	return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT WINAPI data_DUnadvise(IDataObject *iface, DWORD connection)
+{
+	return OLE_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI data_EnumDAdvise(IDataObject *iface, IEnumSTATDATA **out)
+{
+	return OLE_E_ADVISENOTSUPPORTED;
+}
+
+/* --- The storage. --- */
+
+static void name_of_stream(ULONG number, WCHAR *name)
+{
+	lstrcpyW(name, L"\002OlePres000");
+	name[8] = (WCHAR)('0' + number / 100 % 10);
+	name[9] = (WCHAR)('0' + number / 10 % 10);
+	name[10] = (WCHAR)('0' + number % 10);
+}
