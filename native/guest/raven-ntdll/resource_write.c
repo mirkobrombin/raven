@@ -273,3 +273,12 @@ NATIVE(HANDLE) BeginUpdateResourceA(const char *path, BOOL discard)
 	release(wide);
 	return handle;
 }
+
+NATIVE(BOOL) UpdateResourceA(HANDLE handle, const char *type, const char *name, WORD language, void *data, DWORD size)
+{
+	WCHAR *wide_type = IS_INTRESOURCE(type) ? NULL : widened(type), *wide_name = IS_INTRESOURCE(name) ? NULL : widened(name);
+	const BOOL worked = UpdateResourceW(handle, wide_type ? wide_type : (const WCHAR *)type, wide_name ? wide_name : (const WCHAR *)name, language, data, size);
+	release(wide_type);
+	release(wide_name);
+	return worked;
+}
