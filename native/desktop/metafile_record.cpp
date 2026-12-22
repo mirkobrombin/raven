@@ -341,3 +341,52 @@ void NativeDesktop::register_metafile_records(ApiRegistry &registry)
 			if (!recording.file.enhanced || !recording.dc.path)
 				return;
 			// The path is kept in the units the context draws in: pixels of a mapped one.
+			DesktopRect box{INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN};
+			for (const auto &figure : recording.dc.path->figures)
+				for (const auto &point : figure) {
+					const auto x = int32_t(std::lround(point[0])), y = int32_t(std::lround(point[1]));
+					box = {std::min(box.left, x), std::min(box.top, y), std::max(box.right, x + 1), std::max(box.bottom, y + 1)};
+				}
+			if (box.left > box.right)
+				return;
+			if (!recording.dc.mapped)
+				box = {box.left + recording.dc.user_dx, box.top + recording.dc.user_dy, box.right + recording.dc.user_dx, box.bottom + recording.dc.user_dy};
+			recording.file.cover(box);
+			RecordFields fields;
+			recording.file.add(type, fields.rect({box.left, box.top, box.right - 1, box.bottom - 1}));
+		});
+
+	// ---- regions ----
+	for (const bool frame : {false, true})
+		wrap(frame ? "FrameRgn" : "FillRgn", frame ? 5 : 3, [this, frame](Recording &recording) {
+			const auto &call = recording.call;
+			const auto *region = objects.region(call[1]);
+			if (!region)
+				throw uint32_t(6);
+			if (!recording.file.enhanced)
+				return;
+			const auto number = require_object(recording, objects, call[2]);
+			const auto data = region_data(*region);
+			RecordFields fields;
+			fields.rect(recording.cover(region->bounds())).u32(uint32_t(data.size())).u32(number);
+			if (frame)
+				fields.u32(call.u32(3)).u32(call.u32(4));
+			recording.file.add(frame ? emr_framergn : emr_fillrgn, fields.raw(data.data()));
+		});
+	for (const bool extended : {false, true})
+		wrap(extended ? "ExtSelectClipRgn" : "SelectClipRgn", extended ? 3 : 2, [this, extended](Recording &recording) {
+			const auto &call = recording.call;
+			const auto *region = objects.region(call[1]);
+			if (call[1] && !region)
+				throw uint32_t(6);
+			if (!recording.file.enhanced)
+				return;
+			RecordFields data;
+			if (region)
+				data = region_data(*region);
+			RecordFields fields;
+			recording.file.add(emr_extselectcliprgn, fields.u32(uint32_t(data.size())).u32(extended ? call.u32(2) : 5).raw(data.data()));
+		});
+}
+
+}
