@@ -3561,7 +3561,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set(driver_client ${CMAKE_CURRENT_BINARY_DIR}/driver${width}.exe)
                     add_custom_command(OUTPUT ${driver_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
-                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -Wl,--entry,${remote_entry},--kill-at,--no-insert-timestamp
                             -o ${driver_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/driver_client.c -lwinmm -luser32 -lkernel32 -lgcc
                         DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/driver_client.c VERBATIM)
                     add_custom_target(driver_fixture_x${width} ALL DEPENDS ${driver_client})
