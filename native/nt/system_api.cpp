@@ -1750,13 +1750,15 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		if (types & 8) good = good && compare(3, 2, requested[4]);
 		return good;
 	};
-	registry.add("VerifyVersionInfoW", 3, [verify_version](ApiCall &call) {
-		if (!verify_version(call, false)) {
-			call.fail(1150);
-			return;
-		}
-		call.ret(1);
-	});
+	// The two forms differ only in the text of the service pack, which is not compared.
+	for (const char *name : {"VerifyVersionInfoW", "VerifyVersionInfoA"})
+		registry.add(name, 3, [verify_version](ApiCall &call) {
+			if (!verify_version(call, false)) {
+				call.fail(1150);
+				return;
+			}
+			call.ret(1);
+		});
 	// The native form answers STATUS_REVISION_MISMATCH where the Win32 one fails with ERROR_OLD_WIN_VERSION.
 	registry.add("RtlVerifyVersionInfo", 3, [verify_version](ApiCall &call) { call.ret(verify_version(call, true) ? 0 : 0xc0000059U); });
 	// kernel32's memory exports: moving, filling and clearing a block of the program's memory.
