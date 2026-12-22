@@ -3,12 +3,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-enum { SIZE = 100 };
+enum { SIDE = 100 };
 static const COLORREF white = RGB(255, 255, 255), black = RGB(0, 0, 0), red = RGB(255, 0, 0);
 
 static void clear(HDC dc)
 {
-	PatBlt(dc, 0, 0, SIZE, SIZE, WHITENESS);
+	PatBlt(dc, 0, 0, SIDE, SIDE, WHITENESS);
 }
 
 int raven_entry(void)
@@ -16,8 +16,8 @@ int raven_entry(void)
 	static BITMAPINFO info;
 	void *bits = NULL;
 	info.bmiHeader.biSize = sizeof(info.bmiHeader);
-	info.bmiHeader.biWidth = SIZE;
-	info.bmiHeader.biHeight = -SIZE;
+	info.bmiHeader.biWidth = SIDE;
+	info.bmiHeader.biHeight = -SIDE;
 	info.bmiHeader.biPlanes = 1;
 	info.bmiHeader.biBitCount = 32;
 	const HDC dc = CreateCompatibleDC(NULL);
