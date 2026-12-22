@@ -348,3 +348,47 @@ public:
 		}
 		return std::nullopt;
 	}
+
+private:
+	uint64_t load(uint64_t at, size_t size)
+	{
+		uint64_t value = 0;
+		const auto bytes = read(at, size);
+		std::memcpy(&value, bytes.data(), std::min(size, bytes.size()));
+		return value;
+	}
+	Bytes blob(uint64_t at)
+	{
+		const auto size = size_t(load(at, 4));
+		const uint64_t data = load(at + width, width);
+		return size && data ? read(data, size) : Bytes();
+	}
+	std::string narrow(uint64_t at)
+	{
+		std::string text;
+		for (; text.size() < 256; ++at) {
+			const auto character = char(load(at, 1));
+			if (!character)
+				break;
+			text += character;
+		}
+		return text;
+	}
+	std::u16string wide(uint64_t at)
+	{
+		std::u16string text;
+		for (; at && text.size() < 0x10000; at += 2) {
+			const auto character = char16_t(load(at, 2));
+			if (!character)
+				break;
+			text += character;
+		}
+		return text;
+	}
+	static Bytes minimal(int32_t value)
+	{
+		Bytes out;
+		for (int shift = 24; shift >= 0; shift -= 8)
+			out.push_back(uint8_t(uint32_t(value) >> shift));
+		return whole_number(std::move(out), false);
+	}
