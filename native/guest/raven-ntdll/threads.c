@@ -182,3 +182,47 @@ NATIVE(void *) RtlEncodeSystemPointer(void *pointer) { return EncodeSystemPointe
 NATIVE(void *) RtlDecodeSystemPointer(void *pointer) { return DecodeSystemPointer(pointer); }
 NATIVE(void) RtlSetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER filter) { SetUnhandledExceptionFilter(filter); }
 NATIVE(void) NtFlushProcessWriteBuffers(void) { FlushProcessWriteBuffers(); }
+
+/* Pages stay in memory for the calling process; the range answered is whole pages, as on Windows. */
+static NTSTATUS lock_range(HANDLE process, void **address, SIZE_T *size, BOOL lock)
+{
+	if (!own(process))
+		return STATUS_ACCESS_DENIED;
+	const ULONG_PTR first = (ULONG_PTR)*address & ~(ULONG_PTR)0xfff, end = ((ULONG_PTR)*address + *size + 0xfff) & ~(ULONG_PTR)0xfff;
+	*address = (void *)first;
+	*size = end - first;
+	return done(lock ? VirtualLock(*address, *size) : VirtualUnlock(*address, *size));
+}
+
+NATIVE(NTSTATUS) NtLockVirtualMemory(HANDLE process, void **address, SIZE_T *size, ULONG options) { return lock_range(process, address, size, TRUE); }
+NATIVE(NTSTATUS) NtUnlockVirtualMemory(HANDLE process, void **address, SIZE_T *size, ULONG options) { return lock_range(process, address, size, FALSE); }
+
+NATIVE(NTSTATUS) NtFlushVirtualMemory(HANDLE process, const void **address, SIZE_T *size, IO_STATUS_BLOCK *result)
+{
+	return own(process) ? done(FlushViewOfFile(*address, *size)) : STATUS_ACCESS_DENIED;
+}
+
+/* What the previous state was, then the new one: the flags of SetThreadExecutionState. */
+NATIVE(NTSTATUS) NtSetThreadExecutionState(EXECUTION_STATE state, EXECUTION_STATE *before)
+{
+	*before = SetThreadExecutionState(state);
+	return *before ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+#define PROCESS_INFORMATION_PRIORITY 18
+#define PROCESS_INFORMATION_AFFINITY 21
+
+/* The settings that have a Win32 call go through it; the others only tune how Windows schedules or reports, and are taken as they are. */
+NATIVE(NTSTATUS) NtSetInformationProcess(HANDLE process, ULONG kind, void *information, ULONG size)
+{
+	if (kind == PROCESS_INFORMATION_AFFINITY)
+		return size == sizeof(DWORD_PTR) ? done(SetProcessAffinityMask(process, *(DWORD_PTR *)information)) : STATUS_INFO_LENGTH_MISMATCH;
+	if (kind == PROCESS_INFORMATION_PRIORITY) {
+		static const DWORD classes[] = {0, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS,
+			BELOW_NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS};
+		const BYTE wanted = size == 2 ? ((const BYTE *)information)[1] : 0;
+		return size != 2 ? STATUS_INFO_LENGTH_MISMATCH : !wanted || wanted >= ARRAYSIZE(classes) ? STATUS_INVALID_PARAMETER :
+			done(SetPriorityClass(process, classes[wanted]));
+	}
+	return GetProcessId(process) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+}
