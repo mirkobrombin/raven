@@ -2838,8 +2838,9 @@ void NativeWindows::set_window_table(uint8_t *table)
 	publish_windows();
 }
 
-// The fixed part of a window's record: everything but its handle and properties.
-static void window_fields(const DesktopWindow &window,uint8_t *record)
+// The fixed part of a window's record: everything but its handle and properties. While a hook watches sent messages no record names the
+// window's thread, so the guest asks the runtime to send them instead of calling the procedure itself.
+static void window_fields(const DesktopWindow &window,uint8_t *record,bool sends_hooked)
 {
 	const auto put=[&](size_t offset,auto value) { std::memcpy(record+offset,&value,sizeof(value)); };
 	put(8,window.userdata); put(16,window.procedure); put(24,window.instance);
@@ -2850,7 +2851,7 @@ static void window_fields(const DesktopWindow &window,uint8_t *record)
 	put(88,window.parent);
 	put(NativeWindows::window_origin,window.x); put(NativeWindows::window_origin+4,window.y);
 	// The thread that made the window, zero while the runtime has to say which it is, and the process.
-	put(NativeWindows::window_owner,window.thread); put(NativeWindows::window_owner+4,uint32_t(::getpid()));
+	put(NativeWindows::window_owner,sends_hooked ? 0U : uint32_t(window.thread)); put(NativeWindows::window_owner+4,uint32_t(::getpid()));
 	// Extra bytes beyond the record are read by the runtime.
 	const bool extra=window.extra.size()<=NativeWindows::window_extra_bytes;
 	put(80,uint32_t(extra ? window.extra.size() : 0));
@@ -2871,7 +2872,7 @@ void NativeWindows::publish_window_record(uint64_t handle,const DesktopWindow *w
 	if (occupant && occupant!=handle && std::as_const(objects).window(occupant))
 		return;
 	put(0,uint64_t(0));
-	window_fields(*window,record);
+	window_fields(*window,record,sends_hooked());
 	// Properties named by an atom are keyed "#" and its number in decimal; up to four of them travel with the record.
 	uint32_t count=0;
 	for (const auto &[key,value] : window->properties) {
@@ -2984,7 +2985,7 @@ void NativeWindows::publish_windows()
 		std::memcpy(&occupant,record,8);
 		if (occupant!=handle) continue;
 		alignas(8) uint8_t fields[window_record];
-		window_fields(*window,fields);
+		window_fields(*window,fields,sends_hooked());
 		const size_t extra=window->extra.size()<=window_extra_bytes ? window->extra.size() : 0;
 		if (std::memcmp(fields+8,record+8,76) || std::memcmp(fields+88,record+88,8) || (extra && std::memcmp(fields+160,record+160,extra)) ||
 			std::memcmp(fields+window_owner,record+window_owner,16))

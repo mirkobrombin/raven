@@ -615,6 +615,9 @@ private:
 	std::vector<Hook> hooks;
 	uint64_t next_hook=0x7e000000;
 	bool has_hook(int32_t id) const;
+	// Whether any thread's hook sees sent messages, and the change of the windows' records that follows one coming or going.
+	bool sends_hooked() const;
+	void sent_hooks_changed(int32_t id);
 	uint64_t call_hooks(int32_t id,int32_t code,uint64_t wparam,uint64_t lparam,uint64_t after=0);
 	// The hook each thread is in, whose successor CallNextHookEx runs when a program names none.
 	std::map<uint32_t,uint64_t> running_hooks;

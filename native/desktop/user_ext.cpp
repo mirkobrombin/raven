@@ -107,6 +107,22 @@ bool NativeWindows::has_hook(int32_t id) const
 	return std::any_of(hooks.begin(), hooks.end(), [&](const Hook &hook) { return hook.id == id && hook_applies(hook); });
 }
 
+static bool sees_sent(int32_t id)
+{
+	return id == 4 || id == 12; // WH_CALLWNDPROC, WH_CALLWNDPROCRET
+}
+
+bool NativeWindows::sends_hooked() const
+{
+	return std::any_of(hooks.begin(), hooks.end(), [](const Hook &hook) { return sees_sent(hook.id); });
+}
+
+void NativeWindows::sent_hooks_changed(int32_t id)
+{
+	if (sees_sent(id))
+		objects.touched_windows().overflow = true;
+}
+
 void NativeWindows::publish_hooks()
 {
 	if (!quiet_table)
@@ -818,6 +834,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		Hook hook{++next_hook, id, call[1], call.u32(3)};
 		hooks.insert(hooks.begin(), hook);
 		publish_hooks();
+		sent_hooks_changed(id);
 		call.ret(hook.handle);
 	});
 	registry.add("SetWindowsHookExA", 4, [this](ApiCall &call) {
@@ -829,6 +846,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		Hook hook{++next_hook, id, call[1], call.u32(3)};
 		hooks.insert(hooks.begin(), hook);
 		publish_hooks();
+		sent_hooks_changed(id);
 		call.ret(hook.handle);
 	});
 	// AnimateWindow shows or hides at once: the slide, roll and blend effects only change how the transition looks. Showing a visible
@@ -853,13 +871,16 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.ret(1);
 	});
 	registry.add("UnhookWindowsHookEx", 1, [this](ApiCall &call) {
-		const auto before = hooks.size();
-		std::erase_if(hooks, [&](const Hook &hook) { return hook.handle == call[0]; });
-		publish_hooks();
-		if (before == hooks.size())
+		const auto found = std::find_if(hooks.begin(), hooks.end(), [&](const Hook &hook) { return hook.handle == call[0]; });
+		if (found == hooks.end()) {
 			call.fail(1404);
-		else
-			call.ret(1);
+			return;
+		}
+		const auto id = found->id;
+		hooks.erase(found);
+		publish_hooks();
+		sent_hooks_changed(id);
+		call.ret(1);
 	});
 	registry.add("CallNextHookEx", 4, [this](ApiCall &call) {
 		// The hook the thread is in counts, not the one the program names, which may be none.
