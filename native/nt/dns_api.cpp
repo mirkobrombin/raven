@@ -132,3 +132,72 @@ uint32_t give_records(ApiCall &call, GuestAllocator &allocator, const std::vecto
 	list = records.empty() ? 0 : built.place(call, allocator);
 	return records.empty() || list ? 0 : error_out_of_memory;
 }
+
+// What the name servers answer, or the host's own files where they know nothing of a name.
+uint32_t ask(const std::string &name, uint16_t type, std::vector<dns::Record> &records)
+{
+	if (dns::encode_name(name).empty())
+		return invalid_name_character;
+	dns::Answer answer{no_servers, {}};
+	if (sandbox().network())
+		answer = dns::query(name, type);
+	records = std::move(answer.message.records);
+	const bool answered = std::any_of(records.begin(), records.end(), [](const auto &record) { return record.section == 1; });
+	if (answer.status || !answered) {
+		if (type == dns::type_a)
+			if (const auto found = resolve_host(name); !found.error) {
+				records.clear();
+				for (const auto address : found.addresses) {
+					dns::Record record;
+					record.name = name;
+					record.type = type;
+					record.section = 1;
+					record.data.resize(4);
+					std::memcpy(record.data.data(), &address, 4);
+					records.push_back(std::move(record));
+				}
+				return 0;
+			}
+		records.clear();
+		return answer.status ? answer.status : no_records;
+	}
+	return 0;
+}
+
+// Names are letters, digits and hyphens between dots; other characters work but are no host names.
+uint32_t validate_name(const std::string &name, uint32_t format)
+{
+	constexpr uint32_t domain = 0, domain_label = 1, host_full = 2, host_label = 3, wildcard = 4, service = 5;
+	if (name.empty() || format > service)
+		return name.empty() ? error_invalid_name : error_invalid_parameter;
+	if (dns::encode_name(name).empty())
+		return error_invalid_name;
+	const auto dot = name.find('.');
+	if ((format == domain_label || format == host_label) && dot != name.npos)
+		return error_invalid_name;
+	auto rest = name;
+	if (format == wildcard) {
+		if (!name.starts_with("*") || (name.size() > 1 && name[1] != '.'))
+			return invalid_name_character;
+		rest.erase(0, 1);
+	} else if (format == service) {
+		if (!name.starts_with('_'))
+			return invalid_name_character;
+	}
+	if (rest.find_first_of(" {|}~[\\]^':;<=>?@!\"#$%`()+/,*&") != rest.npos)
+		return invalid_name_character;
+	const bool plain = std::all_of(rest.begin(), rest.end(), [](char character) {
+		return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '-' || character == '.';
+	});
+	const bool numeric = rest.find_first_not_of("0123456789") == rest.npos;
+	return plain && !(numeric && (format == domain || format == host_full || format == host_label)) ? 0 : not_rfc_name;
+}
+
+// Without case and without the dot that ends a full name.
+bool same_name(std::string first, std::string second)
+{
+	for (auto *name : {&first, &second})
+		if (name->ends_with('.'))
+			name->pop_back();
+	return equal_fold(from_utf8(first), from_utf8(second));
+}
