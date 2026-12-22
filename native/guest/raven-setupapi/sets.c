@@ -180,3 +180,100 @@ HDEVINFO WINAPI SetupDiCreateDeviceInfoList(const GUID *guid, HWND parent)
 {
 	return SetupDiCreateDeviceInfoListExW(guid, parent, NULL, NULL);
 }
+
+BOOL WINAPI SetupDiDestroyDeviceInfoList(HDEVINFO handle)
+{
+	struct device_set *set = set_of(handle);
+	if (!set)
+		return FALSE;
+	set->magic = 0;
+	while (set->device_count)
+		setup_free(set->devices[--set->device_count]);
+	while (set->interface_count)
+		setup_free(set->interfaces[--set->interface_count]);
+	setup_free(set->devices);
+	setup_free(set->interfaces);
+	setup_free(set);
+	return TRUE;
+}
+
+/* Both kinds of list are texts one after the other, up to an empty one. */
+static void fill_devices(struct device_set *set, const WCHAR *filter, ULONG flags)
+{
+	ULONG size = 0;
+	WCHAR *names = NULL;
+	if (CM_Get_Device_ID_List_SizeW(&size, filter, flags) == CR_SUCCESS)
+		names = setup_alloc(size * sizeof(WCHAR));
+	if (names && CM_Get_Device_ID_ListW(filter, names, size, flags) == CR_SUCCESS)
+		for (const WCHAR *name = names; *name; name += lstrlenW(name) + 1) {
+			DEVINST node;
+			/* The root itself is no device of a set. */
+			if (CM_Locate_DevNodeW(&node, (WCHAR *)name, 0) == CR_SUCCESS && (filter || CompareStringOrdinal(name, 6, L"HTREE\\", 6, TRUE) != CSTR_EQUAL))
+				add_device(set, node);
+		}
+	setup_free(names);
+}
+
+static void fill_interfaces(struct device_set *set, const GUID *guid, WCHAR *instance)
+{
+	ULONG size = 0;
+	WCHAR *paths = NULL;
+	if (CM_Get_Device_Interface_List_SizeW(&size, (GUID *)guid, instance, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS)
+		paths = setup_alloc(size * sizeof(WCHAR));
+	if (paths && CM_Get_Device_Interface_ListW((GUID *)guid, instance, paths, size, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS)
+		for (const WCHAR *path = paths; *path; path += lstrlenW(path) + 1)
+			add_interface(set, guid, path);
+	setup_free(paths);
+}
+
+HDEVINFO WINAPI SetupDiGetClassDevsExW(const GUID *guid, PCWSTR enumerator, HWND parent, DWORD flags, HDEVINFO existing, PCWSTR machine, PVOID reserved)
+{
+	/* The classes of interfaces the devices here have. */
+	static const GUID classes[] = {{0x4d1e55b2, 0xf16f, 0x11cf, {0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30}}, {0x5b0405ca, 0x51a2, 0x4ce2, {0xa3, 0x82, 0xf1, 0xcd, 0x07, 0x86, 0x1d, 0x9c}},
+		{0x53f56307, 0xb6bf, 0x11d0, {0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b}}};
+	struct device_set *set;
+	WCHAR text[40];
+	HDEVINFO handle;
+	if (!guid && !(flags & DIGCF_ALLCLASSES)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return INVALID_HANDLE_VALUE;
+	}
+	handle = existing && existing != INVALID_HANDLE_VALUE ? existing : SetupDiCreateDeviceInfoListExW(flags & (DIGCF_ALLCLASSES | DIGCF_DEVICEINTERFACE) ? NULL : guid, parent, machine, reserved);
+	if (handle == INVALID_HANDLE_VALUE || !(set = set_of(handle)))
+		return INVALID_HANDLE_VALUE;
+	if (flags & DIGCF_DEVICEINTERFACE) {
+		/* The enumerator is the name of one device here. */
+		if (!(flags & DIGCF_ALLCLASSES))
+			fill_interfaces(set, guid, (WCHAR *)enumerator);
+		else
+			for (DWORD index = 0; index < ARRAYSIZE(classes); ++index)
+				fill_interfaces(set, &classes[index], (WCHAR *)enumerator);
+	} else if (flags & DIGCF_ALLCLASSES) {
+		fill_devices(set, enumerator, enumerator ? CM_GETIDLIST_FILTER_ENUMERATOR : CM_GETIDLIST_FILTER_NONE);
+	} else {
+		StringFromGUID2(guid, text, ARRAYSIZE(text));
+		fill_devices(set, text, CM_GETIDLIST_FILTER_CLASS);
+	}
+	SetLastError(ERROR_SUCCESS);
+	return handle;
+}
+
+HDEVINFO WINAPI SetupDiGetClassDevsExA(const GUID *guid, PCSTR enumerator, HWND parent, DWORD flags, HDEVINFO existing, PCSTR machine, PVOID reserved)
+{
+	WCHAR *wide = enumerator ? setup_to_wide(enumerator) : NULL;
+	HDEVINFO handle = SetupDiGetClassDevsExW(guid, wide, parent, flags, existing, machine && *machine ? L"?" : NULL, reserved);
+	const DWORD error = GetLastError();
+	setup_free(wide);
+	SetLastError(error);
+	return handle;
+}
+
+HDEVINFO WINAPI SetupDiGetClassDevsW(const GUID *guid, PCWSTR enumerator, HWND parent, DWORD flags)
+{
+	return SetupDiGetClassDevsExW(guid, enumerator, parent, flags, NULL, NULL, NULL);
+}
+
+HDEVINFO WINAPI SetupDiGetClassDevsA(const GUID *guid, PCSTR enumerator, HWND parent, DWORD flags)
+{
+	return SetupDiGetClassDevsExA(guid, enumerator, parent, flags, NULL, NULL, NULL);
+}
