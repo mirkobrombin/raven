@@ -91,3 +91,93 @@ static BOOL CALLBACK hear_calendar(LPWSTR text, CALID calendar)
 	heard += calendar == CAL_GREGORIAN && text[0];
 	return TRUE;
 }
+
+static int lists(void)
+{
+	if (!EnumCalendarInfoW(hear, LOCALE_USER_DEFAULT, ENUM_ALL_CALENDARS, CAL_SMONTHNAME1) || heard != 1 || !same(first, L"January"))
+		return 30;
+	heard = 0;
+	if (!EnumCalendarInfoExW(hear_calendar, LOCALE_USER_DEFAULT, CAL_GREGORIAN, CAL_SSHORTDATE) || heard < 2)
+		return 31;
+	heard = 0;
+	/* The routine that answers FALSE hears no more. */
+	if (!EnumTimeFormatsA(hear_narrow, LOCALE_USER_DEFAULT, 0) || heard != 1 || lstrcmpA(first_narrow, "h:mm:ss tt"))
+		return 32;
+	heard = 0;
+	if (!EnumSystemLocalesA(hear_narrow, LCID_INSTALLED) || heard != 1 || lstrcmpA(first_narrow, "00000409"))
+		return 33;
+	heard = 0;
+	return EnumDateFormatsW(hear, LOCALE_USER_DEFAULT, DATE_SHORTDATE) && heard > 1 ? 0 : 34;
+}
+
+static BOOL CALLBACK hear_language(HMODULE module, LPCWSTR type, LPCWSTR name, WORD found, LONG_PTR parameter)
+{
+	(void)module;
+	if (type != (LPCWSTR)RT_RCDATA || name != MAKEINTRESOURCEW(101) || parameter != 77)
+		return FALSE;
+	language = found;
+	++heard;
+	return TRUE;
+}
+
+static BOOL CALLBACK stop_types(HMODULE module, LPWSTR type, LONG_PTR parameter)
+{
+	(void)module;
+	(void)type;
+	*(unsigned *)parameter += 1;
+	return FALSE;
+}
+
+static int resources(void)
+{
+	unsigned types = 0;
+	const HMODULE module = GetModuleHandleW(NULL);
+	heard = 0;
+	if (!EnumResourceLanguagesW(module, (LPCWSTR)RT_RCDATA, MAKEINTRESOURCEW(101), hear_language, 77) || heard != 2 || language != 0x40c)
+		return 40;
+	if (EnumResourceLanguagesW(module, (LPCWSTR)RT_RCDATA, L"#100", hear_language, 77) || GetLastError() != ERROR_RESOURCE_NAME_NOT_FOUND)
+		return 41;
+	if (EnumResourceTypesW(module, stop_types, (LONG_PTR)&types) || types != 1 || GetLastError() != ERROR_RESOURCE_ENUM_USER_STOP)
+		return 42;
+	return 0;
+}
+
+static volatile LONG ran;
+static HANDLE done;
+
+static VOID CALLBACK pool_callback(PTP_CALLBACK_INSTANCE instance, PVOID context)
+{
+	(void)instance;
+	InterlockedExchange(&ran, *(LONG *)context);
+	SetEvent(done);
+}
+
+static int files(void)
+{
+	WCHAR folder[MAX_PATH], from[MAX_PATH + 16], to[MAX_PATH + 16], text[32];
+	DWORD type = 99, high = 99;
+	LONG value = 5;
+	if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"kc", 0, from))
+		return 50;
+	lstrcpyW(to, from);
+	lstrcatW(to, L".two");
+	if (CopyFile2(from, to, NULL) != S_OK || CopyFile2(from, to, &(COPYFILE2_EXTENDED_PARAMETERS){.dwSize = sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+			.dwCopyFlags = COPY_FILE_FAIL_IF_EXISTS}) != HRESULT_FROM_WIN32(ERROR_FILE_EXISTS))
+		return 51;
+	if (GetBinaryTypeW(from, &type) || GetLastError() != ERROR_BAD_EXE_FORMAT || GetCompressedFileSizeW(from, &high) || high)
+		return 52;
+	DeleteFileW(from);
+	DeleteFileW(to);
+	if (!GetModuleFileNameW(NULL, from, MAX_PATH) || !GetBinaryTypeW(from, &type) || type != (sizeof(void *) == 8 ? SCS_64BIT_BINARY : SCS_32BIT_BINARY))
+		return 53;
+	if (!WriteProfileStringW(L"raven test", L"key", L"value") || GetProfileStringW(L"raven test", L"key", L"", text, 32) != 5 || !same(text, L"value"))
+		return 54;
+	if (!WriteProfileStringW(L"raven test", NULL, NULL) || GetProfileIntW(L"raven test", L"key", 7) != 7)
+		return 55;
+	done = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (!TrySubmitThreadpoolCallback(pool_callback, &value, NULL) || WaitForSingleObject(done, 10000) || ran != 5)
+		return 56;
+	if (GetProcessIdOfThread(GetCurrentThread()) != GetCurrentProcessId())
+		return 57;
+	return NeedCurrentDirectoryForExePathW(L"dir\\name.exe") ? 0 : 58;
+}
