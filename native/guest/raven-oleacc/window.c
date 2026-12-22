@@ -616,3 +616,93 @@ static HRESULT WINAPI ole_window_QueryInterface(IOleWindow *iface, REFIID riid, 
 static ULONG WINAPI ole_window_AddRef(IOleWindow *iface) { return accessible_AddRef(&from_ole_window(iface)->accessible); }
 
 static ULONG WINAPI ole_window_Release(IOleWindow *iface) { return accessible_Release(&from_ole_window(iface)->accessible); }
+
+static HRESULT WINAPI ole_window_GetWindow(IOleWindow *iface, HWND *window)
+{
+	if (!window)
+		return E_POINTER;
+	*window = from_ole_window(iface)->window;
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_window_ContextSensitiveHelp(IOleWindow *iface, BOOL enter) { return E_NOTIMPL; }
+
+static IOleWindowVtbl ole_window_table = {ole_window_QueryInterface, ole_window_AddRef, ole_window_Release, ole_window_GetWindow, ole_window_ContextSensitiveHelp};
+
+static HRESULT WINAPI children_QueryInterface(IEnumVARIANT *iface, REFIID riid, void **out) { return accessible_QueryInterface(&from_children(iface)->accessible, riid, out); }
+
+static ULONG WINAPI children_AddRef(IEnumVARIANT *iface) { return accessible_AddRef(&from_children(iface)->accessible); }
+
+static ULONG WINAPI children_Release(IEnumVARIANT *iface) { return accessible_Release(&from_children(iface)->accessible); }
+
+static HRESULT WINAPI children_Next(IEnumVARIANT *iface, ULONG count, VARIANT *children, ULONG *fetched)
+{
+	struct window_object *object = from_children(iface);
+	const ULONG total = (ULONG)child_count(object), items = (ULONG)list_items(object);
+	ULONG got = 0;
+	if (!children)
+		return E_POINTER;
+	for (; got < count && object->next < total; ++object->next) {
+		VARIANT place;
+		V_VT(&place) = VT_I4;
+		V_I4(&place) = (LONG)object->next + 1;
+		children[got] = place;
+		if (!items) {
+			V_VT(&children[got]) = VT_DISPATCH;
+			if (accessible_get_accChild(&object->accessible, place, &V_DISPATCH(&children[got])) != S_OK)
+				continue;
+		}
+		++got;
+	}
+	if (fetched)
+		*fetched = got;
+	return got == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI children_Skip(IEnumVARIANT *iface, ULONG count)
+{
+	struct window_object *object = from_children(iface);
+	const ULONG total = (ULONG)child_count(object), left = total > object->next ? total - object->next : 0;
+	object->next += count < left ? count : left;
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI children_Reset(IEnumVARIANT *iface)
+{
+	from_children(iface)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI children_Clone(IEnumVARIANT *iface, IEnumVARIANT **out)
+{
+	const struct window_object *object = from_children(iface);
+	const HRESULT result = create_window_object(object->window, object->identifier, &IID_IEnumVARIANT, (void **)out);
+	if (SUCCEEDED(result))
+		from_children(*out)->next = object->next;
+	return result;
+}
+
+static IEnumVARIANTVtbl children_table = {children_QueryInterface, children_AddRef, children_Release, children_Next, children_Skip, children_Reset, children_Clone};
+
+HRESULT create_window_object(HWND window, LONG identifier, REFIID riid, void **out)
+{
+	struct window_object *object;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsWindow(window))
+		return E_INVALIDARG;
+	object = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *object);
+	if (!object)
+		return E_OUTOFMEMORY;
+	object->accessible.lpVtbl = &accessible_table;
+	object->ole_window.lpVtbl = &ole_window_table;
+	object->children.lpVtbl = &children_table;
+	object->refs = 1;
+	object->window = window;
+	object->identifier = identifier;
+	result = accessible_QueryInterface(&object->accessible, riid, out);
+	accessible_Release(&object->accessible);
+	return result;
+}
