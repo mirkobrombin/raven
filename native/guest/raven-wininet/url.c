@@ -331,3 +331,37 @@ BOOL WINAPI InternetCreateUrlA(URL_COMPONENTSA *parts, DWORD flags, LPSTR buffer
 }
 
 /* ---- canonical forms ---- */
+
+/* The flags of the two libraries have the same numbers, except that WinINet encodes unless told not to and shlwapi only when told to. */
+static DWORD shell_flags(DWORD flags)
+{
+	const DWORD same = URL_NO_META | URL_ESCAPE_SPACES_ONLY | URL_UNESCAPE | URL_BROWSER_MODE | URL_ESCAPE_PERCENT;
+	return URL_WININET_COMPATIBILITY | (flags & same) | (flags & ICU_NO_ENCODE ? 0 : URL_ESCAPE_UNSAFE) | (flags & ICU_ESCAPE ? URL_UNESCAPE : 0);
+}
+
+static BOOL answer(HRESULT result)
+{
+	if (SUCCEEDED(result))
+		return TRUE;
+	return fail(result == E_POINTER ? ERROR_INSUFFICIENT_BUFFER : result == E_INVALIDARG ? ERROR_INVALID_PARAMETER : ERROR_INTERNET_INVALID_URL);
+}
+
+BOOL WINAPI InternetCanonicalizeUrlW(LPCWSTR url, LPWSTR buffer, DWORD *size, DWORD flags)
+{
+	return answer(UrlCanonicalizeW(url, buffer, size, shell_flags(flags)));
+}
+
+BOOL WINAPI InternetCanonicalizeUrlA(LPCSTR url, LPSTR buffer, DWORD *size, DWORD flags)
+{
+	return answer(UrlCanonicalizeA(url, buffer, size, shell_flags(flags)));
+}
+
+BOOL WINAPI InternetCombineUrlW(LPCWSTR base, LPCWSTR relative, LPWSTR buffer, DWORD *size, DWORD flags)
+{
+	return answer(UrlCombineW(base, relative, buffer, size, shell_flags(flags)));
+}
+
+BOOL WINAPI InternetCombineUrlA(LPCSTR base, LPCSTR relative, LPSTR buffer, DWORD *size, DWORD flags)
+{
+	return answer(UrlCombineA(base, relative, buffer, size, shell_flags(flags)));
+}
