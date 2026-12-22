@@ -24,6 +24,7 @@
 #include <stddef.h>
 
 #include "shell.h"
+#include "commdlg.h"
 
 /* RAVEN_TRACE_SHELL names a file that receives one line per interface request and dialog call. */
 static void trace(const char *text, const GUID *iid)
@@ -1171,6 +1172,7 @@ static BOOL classic_dialog(OPENFILENAMEW *request, BOOL save)
 {
 	DialogState *state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DialogState));
 	BOOL accepted;
+	set_dialog_error(state ? 0 : CDERR_MEMALLOCFAILURE);
 	if (!state)
 		return FALSE;
 	state->save = save;
@@ -1211,8 +1213,7 @@ static BOOL classic_dialog(OPENFILENAMEW *request, BOOL save)
 		if (!out || needed > request->nMaxFile) {
 			if (out && request->nMaxFile >= 2)
 				*(WORD *)out = (WORD)needed;
-			accepted = FALSE;
-			SetLastError(ERROR_INSUFFICIENT_BUFFER);
+			accepted = dialog_failure(FNERR_BUFFERTOOSMALL);
 		} else {
 			lstrcpyW(out, state->dir);
 			at = lstrlenW(out) + 1;
@@ -1230,8 +1231,7 @@ static BOOL classic_dialog(OPENFILENAMEW *request, BOOL save)
 		const size_t length = lstrlenW(state->result), ends = (request->Flags & OFN_ALLOWMULTISELECT) ? 2 : 1;
 		if (!request->lpstrFile || length + ends > request->nMaxFile) {
 			request->nMaxFile = (DWORD)(length + ends);
-			accepted = FALSE;
-			SetLastError(ERROR_INSUFFICIENT_BUFFER);
+			accepted = dialog_failure(FNERR_BUFFERTOOSMALL);
 		} else {
 			const WCHAR *name = file_part(state->result);
 			const WCHAR *dot = NULL;
@@ -1254,7 +1254,6 @@ static BOOL classic_dialog(OPENFILENAMEW *request, BOOL save)
 
 BOOL WINAPI GetOpenFileNameW(LPOPENFILENAMEW request) { return classic_dialog(request, FALSE); }
 BOOL WINAPI GetSaveFileNameW(LPOPENFILENAMEW request) { return classic_dialog(request, TRUE); }
-DWORD WINAPI CommDlgExtendedError(void) { return 0; }
 
 short WINAPI GetFileTitleW(LPCWSTR file, LPWSTR title, WORD size)
 {
