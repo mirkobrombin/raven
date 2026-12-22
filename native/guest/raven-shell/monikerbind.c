@@ -607,3 +607,74 @@ static HRESULT load_file(moniker *self, IStream *stream)
 	HeapFree(GetProcessHeap(), 0, path);
 	return result;
 }
+
+/* Each text of an item: its size, the text in the code page, and in Unicode after it when that says more. */
+static HRESULT save_text(const WCHAR *text, IStream *stream)
+{
+	ULONG size;
+	BOOL whole;
+	char *narrow = narrowed(text, &size, &whole);
+	if (!narrow)
+		return E_OUTOFMEMORY;
+	const ULONG bytes = whole ? 0 : (ULONG)lstrlenW(text) * sizeof(WCHAR), total = size + bytes;
+	HRESULT result = put(stream, &total, 4);
+	if (SUCCEEDED(result))
+		result = put(stream, narrow, size);
+	if (SUCCEEDED(result))
+		result = put(stream, text, bytes);
+	HeapFree(GetProcessHeap(), 0, narrow);
+	return result;
+}
+
+static HRESULT load_text(WCHAR **text, IStream *stream)
+{
+	ULONG total;
+	const HRESULT result = get(stream, &total, 4);
+	if (FAILED(result))
+		return result;
+	BYTE *block = read_block(stream, total);
+	if (!block)
+		return STG_E_READFAULT;
+	const ULONG size = (ULONG)lstrlenA((const char *)block) + 1;
+	WCHAR *wide = NULL;
+	if (total > size) {
+		wide = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total - size + sizeof(WCHAR));
+		if (wide)
+			CopyMemory(wide, block + size, (total - size) & ~1u);
+	} else {
+		wide = widened((const char *)block);
+	}
+	HeapFree(GetProcessHeap(), 0, block);
+	if (!wide)
+		return E_OUTOFMEMORY;
+	HeapFree(GetProcessHeap(), 0, *text);
+	*text = wide;
+	return S_OK;
+}
+
+HRESULT raven_moniker_save(moniker *self, IStream *stream)
+{
+	const ULONG one = 1, none = 0;
+	ULONG index;
+	HRESULT result;
+	switch (self->kind) {
+	case KIND_FILE:
+		return save_file(self, stream);
+	case KIND_ITEM:
+		result = save_text(self->delimiter, stream);
+		return SUCCEEDED(result) ? save_text(self->text, stream) : result;
+	case KIND_ANTI:
+		return put(stream, &one, 4);
+	case KIND_CLASS:
+	case KIND_NEW:
+		result = put(stream, &self->clsid, sizeof self->clsid);
+		return SUCCEEDED(result) ? put(stream, &none, 4) : result;
+	case KIND_COMPOSITE:
+		result = put(stream, &self->count, 4);
+		for (index = 0; SUCCEEDED(result) && index < self->count; ++index)
+			result = OleSaveToStream((IPersistStream *)self->parts[index], stream);
+		return result;
+	default:
+		return E_NOTIMPL;
+	}
+}
