@@ -607,3 +607,86 @@ static HRESULT WINAPI view_SetAdvise(IViewObject2 *iface, DWORD aspects, DWORD f
 		IAdviseSink_OnViewChange(sink, aspects, -1);
 	return S_OK;
 }
+
+static HRESULT WINAPI view_GetAdvise(IViewObject2 *iface, DWORD *aspects, DWORD *flags, IAdviseSink **sink)
+{
+	data_cache *self = SELF(iface, view);
+	if (aspects)
+		*aspects = self->view_aspect;
+	if (flags)
+		*flags = self->view_flags;
+	if (sink) {
+		*sink = self->viewer;
+		if (*sink)
+			IAdviseSink_AddRef(*sink);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI view_GetExtent(IViewObject2 *iface, DWORD aspect, LONG index, DVTARGETDEVICE *device, SIZEL *out)
+{
+	if (!out)
+		return E_POINTER;
+	out->cx = out->cy = 0;
+	const entry *item = visible_entry(SELF(iface, view), aspect);
+	return item && raven_picture_extent(item->format.cfFormat, &item->medium, out) ? S_OK : OLE_E_BLANK;
+}
+
+/* --- What is kept. --- */
+
+static HRESULT WINAPI cache_Cache(IOleCache2 *iface, FORMATETC *format, DWORD flags, DWORD *connection)
+{
+	data_cache *self = SELF(iface, cache);
+	FORMATETC wanted;
+	if (!format)
+		return E_INVALIDARG;
+	wanted = *format;
+	if (wanted.cfFormat == CF_BITMAP) {
+		wanted.cfFormat = CF_DIB;
+		wanted.tymed = TYMED_HGLOBAL;
+	}
+	const DWORD medium = raven_picture_medium(wanted.cfFormat);
+	if (wanted.cfFormat && medium && !(wanted.tymed & medium))
+		return DV_E_TYMED;
+	entry *item = find_entry(self, &wanted);
+	const BOOL known = item != NULL;
+	if (!item)
+		item = new_entry(self, &wanted, flags);
+	if (!item)
+		return E_OUTOFMEMORY;
+	item->flags = flags;
+	item->view = item->view || !wanted.cfFormat;
+	self->dirty = TRUE;
+	if (connection)
+		*connection = item->id;
+	follow(self, item);
+	return known ? CACHE_S_SAMECACHE : wanted.cfFormat && !medium ? CACHE_S_FORMATETC_NOTSUPPORTED : S_OK;
+}
+
+static HRESULT WINAPI cache_Uncache(IOleCache2 *iface, DWORD connection)
+{
+	data_cache *self = SELF(iface, cache);
+	entry *item;
+	for (item = self->entries; item; item = item->next)
+		if (item->id == connection) {
+			drop_entry(self, item);
+			self->dirty = TRUE;
+			return S_OK;
+		}
+	return OLE_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI cache_EnumCache(IOleCache2 *iface, IEnumSTATDATA **out)
+{
+	data_cache *self = SELF(iface, cache);
+	const entry *item;
+	STATDATA rows[32];
+	ULONG count = 0;
+	if (!out)
+		return E_POINTER;
+	for (item = self->entries; item && count < ARRAYSIZE(rows); item = item->next) {
+		const STATDATA row = {item->format, item->flags, NULL, item->id};
+		rows[count++] = row;
+	}
+	return raven_enum_connections(rows, count, out);
+}
