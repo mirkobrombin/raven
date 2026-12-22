@@ -177,3 +177,52 @@ static DWORD ask_question(HWND owner, struct handle *request, const struct quest
 		request->security |= question->security;
 	return ERROR_SUCCESS;
 }
+
+DWORD WINAPI InternetErrorDlg(HWND owner, HINTERNET name, DWORD error, DWORD flags, LPVOID *data)
+{
+	struct handle *request = name ? hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST) : NULL;
+	DWORD result = error;
+	if (name && !request)
+		return ERROR_INVALID_HANDLE;
+	if (!owner && !(flags & FLAGS_ERROR_UI_FLAGS_NO_UI)) {
+		release(request);
+		return ERROR_INVALID_HANDLE;
+	}
+	/* A request that was answered may have failed all the same: the status tells that a password is wanted. */
+	if (request && (error == ERROR_INTERNET_INCORRECT_PASSWORD || error == ERROR_INTERNET_LOGIN_FAILURE ||
+		(error == ERROR_SUCCESS && (flags & FLAGS_ERROR_UI_FILTER_FOR_ERRORS)))) {
+		const BOOL proxy = request->status == HTTP_STATUS_PROXY_AUTH_REQ;
+		result = ERROR_SUCCESS;
+		if ((proxy || request->status == HTTP_STATUS_DENIED) && !(flags & FLAGS_ERROR_UI_FLAGS_NO_UI) && ask_credentials(owner, request, proxy))
+			result = ERROR_INTERNET_FORCE_RETRY;
+	}
+	for (DWORD index = 0; index < ARRAYSIZE(questions); ++index)
+		if (questions[index].error == error)
+			result = ask_question(owner, request, &questions[index], flags);
+	release(request);
+	return result;
+}
+
+/* ---- going from one page to another ---- */
+
+static DWORD confirm_crossing(HWND owner, const WCHAR *from, const WCHAR *to, BOOL post)
+{
+	const BOOL was_secure = from && starts_with(from, L"https:"), secure = to && starts_with(to, L"https:");
+	if (!was_secure || secure)
+		return ERROR_SUCCESS;
+	return ask_question(owner, NULL, &questions[post ? 8 : 6], 0);
+}
+
+DWORD WINAPI InternetConfirmZoneCrossingW(HWND owner, LPWSTR from, LPWSTR to, BOOL post) { return confirm_crossing(owner, from, to, post); }
+
+DWORD WINAPI InternetConfirmZoneCrossingA(HWND owner, LPSTR from, LPSTR to, BOOL post)
+{
+	WCHAR *wide_from = widen(from), *wide_to = widen(to);
+	const DWORD answer = confirm_crossing(owner, wide_from, wide_to, post);
+	give_back(wide_from);
+	give_back(wide_to);
+	return answer;
+}
+
+#undef InternetConfirmZoneCrossing
+DWORD WINAPI InternetConfirmZoneCrossing(HWND owner, LPSTR from, LPSTR to, BOOL post) { return InternetConfirmZoneCrossingA(owner, from, to, post); }
