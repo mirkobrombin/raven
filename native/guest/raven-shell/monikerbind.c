@@ -12,6 +12,7 @@
 
 #include "classes.h"
 #include "moniker.h"
+#include "oleobject.h"
 
 static BIND_OPTS2 options_of(IBindCtx *context)
 {
@@ -481,18 +482,6 @@ HRESULT WINAPI CoGetObject(LPCWSTR name, BIND_OPTS *options, REFIID iid, void **
 
 /* --- Streams. --- */
 
-static HRESULT get(IStream *stream, void *to, ULONG size)
-{
-	ULONG done = 0;
-	const HRESULT result = IStream_Read(stream, to, size, &done);
-	return FAILED(result) ? result : done == size ? S_OK : STG_E_READFAULT;
-}
-
-static HRESULT put(IStream *stream, const void *from, ULONG size)
-{
-	return size ? IStream_Write(stream, from, size, NULL) : S_OK;
-}
-
 /* A text in the code page, with its end, and whether that says all of it. */
 static char *narrowed(const WCHAR *text, ULONG *size, BOOL *whole)
 {
@@ -519,7 +508,7 @@ static WCHAR *widened(const char *text)
 static BYTE *read_block(IStream *stream, ULONG size)
 {
 	BYTE *block = size <= 0x20000 ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2) : NULL;
-	if (block && size && FAILED(get(stream, block, size))) {
+	if (block && size && FAILED(raven_read(stream, block, size))) {
 		HeapFree(GetProcessHeap(), 0, block);
 		block = NULL;
 	}
@@ -543,21 +532,21 @@ static HRESULT save_file(const moniker *self, IStream *stream)
 		return E_OUTOFMEMORY;
 	bytes = (ULONG)lstrlenW(path) * sizeof(WCHAR);
 	total = whole ? 0 : bytes + 6;
-	HRESULT result = put(stream, &up, 2);
+	HRESULT result = raven_write(stream, &up, 2);
 	if (SUCCEEDED(result))
-		result = put(stream, &size, 4);
+		result = raven_write(stream, &size, 4);
 	if (SUCCEEDED(result))
-		result = put(stream, narrow, size);
+		result = raven_write(stream, narrow, size);
 	if (SUCCEEDED(result))
-		result = put(stream, mark, sizeof mark);
+		result = raven_write(stream, mark, sizeof mark);
 	if (SUCCEEDED(result))
-		result = put(stream, &total, 4);
+		result = raven_write(stream, &total, 4);
 	if (SUCCEEDED(result) && total) {
-		result = put(stream, &bytes, 4);
+		result = raven_write(stream, &bytes, 4);
 		if (SUCCEEDED(result))
-			result = put(stream, &characters, 2);
+			result = raven_write(stream, &characters, 2);
 		if (SUCCEEDED(result))
-			result = put(stream, path, bytes);
+			result = raven_write(stream, path, bytes);
 	}
 	HeapFree(GetProcessHeap(), 0, narrow);
 	return result;
@@ -569,9 +558,9 @@ static HRESULT load_file(moniker *self, IStream *stream)
 	WCHAR *path;
 	WORD up, characters;
 	ULONG size, total, bytes = 0;
-	HRESULT result = get(stream, &up, 2);
+	HRESULT result = raven_read(stream, &up, 2);
 	if (SUCCEEDED(result))
-		result = get(stream, &size, 4);
+		result = raven_read(stream, &size, 4);
 	if (FAILED(result))
 		return result;
 	narrow = read_block(stream, size);
@@ -579,15 +568,15 @@ static HRESULT load_file(moniker *self, IStream *stream)
 		return STG_E_READFAULT;
 	path = widened((const char *)narrow);
 	HeapFree(GetProcessHeap(), 0, narrow);
-	result = path ? get(stream, mark, sizeof mark) : E_OUTOFMEMORY;
+	result = path ? raven_read(stream, mark, sizeof mark) : E_OUTOFMEMORY;
 	if (SUCCEEDED(result))
-		result = get(stream, &total, 4);
+		result = raven_read(stream, &total, 4);
 	if (SUCCEEDED(result) && total) {
 		HeapFree(GetProcessHeap(), 0, path);
 		path = NULL;
-		result = get(stream, &bytes, 4);
+		result = raven_read(stream, &bytes, 4);
 		if (SUCCEEDED(result))
-			result = get(stream, &characters, 2);
+			result = raven_read(stream, &characters, 2);
 		if (SUCCEEDED(result) && !(path = (WCHAR *)read_block(stream, bytes)))
 			result = STG_E_READFAULT;
 	}
@@ -617,11 +606,11 @@ static HRESULT save_text(const WCHAR *text, IStream *stream)
 	if (!narrow)
 		return E_OUTOFMEMORY;
 	const ULONG bytes = whole ? 0 : (ULONG)lstrlenW(text) * sizeof(WCHAR), total = size + bytes;
-	HRESULT result = put(stream, &total, 4);
+	HRESULT result = raven_write(stream, &total, 4);
 	if (SUCCEEDED(result))
-		result = put(stream, narrow, size);
+		result = raven_write(stream, narrow, size);
 	if (SUCCEEDED(result))
-		result = put(stream, text, bytes);
+		result = raven_write(stream, text, bytes);
 	HeapFree(GetProcessHeap(), 0, narrow);
 	return result;
 }
@@ -629,7 +618,7 @@ static HRESULT save_text(const WCHAR *text, IStream *stream)
 static HRESULT load_text(WCHAR **text, IStream *stream)
 {
 	ULONG total;
-	const HRESULT result = get(stream, &total, 4);
+	const HRESULT result = raven_read(stream, &total, 4);
 	if (FAILED(result))
 		return result;
 	BYTE *block = read_block(stream, total);
@@ -664,13 +653,13 @@ HRESULT raven_moniker_save(moniker *self, IStream *stream)
 		result = save_text(self->delimiter, stream);
 		return SUCCEEDED(result) ? save_text(self->text, stream) : result;
 	case KIND_ANTI:
-		return put(stream, &one, 4);
+		return raven_write(stream, &one, 4);
 	case KIND_CLASS:
 	case KIND_NEW:
-		result = put(stream, &self->clsid, sizeof self->clsid);
-		return SUCCEEDED(result) ? put(stream, &none, 4) : result;
+		result = raven_write(stream, &self->clsid, sizeof self->clsid);
+		return SUCCEEDED(result) ? raven_write(stream, &none, 4) : result;
 	case KIND_COMPOSITE:
-		result = put(stream, &self->count, 4);
+		result = raven_write(stream, &self->count, 4);
 		for (index = 0; SUCCEEDED(result) && index < self->count; ++index)
 			result = OleSaveToStream((IPersistStream *)self->parts[index], stream);
 		return result;
@@ -691,13 +680,13 @@ HRESULT raven_moniker_load(moniker *self, IStream *stream)
 		result = load_text(&self->delimiter, stream);
 		return SUCCEEDED(result) ? load_text(&self->text, stream) : result;
 	case KIND_ANTI:
-		return get(stream, &count, 4);
+		return raven_read(stream, &count, 4);
 	case KIND_CLASS:
 	case KIND_NEW:
-		result = get(stream, &self->clsid, sizeof self->clsid);
-		return SUCCEEDED(result) ? get(stream, &count, 4) : result;
+		result = raven_read(stream, &self->clsid, sizeof self->clsid);
+		return SUCCEEDED(result) ? raven_read(stream, &count, 4) : result;
 	case KIND_COMPOSITE:
-		result = get(stream, &count, 4);
+		result = raven_read(stream, &count, 4);
 		if (FAILED(result) || self->count || !count || count > 1024)
 			return FAILED(result) ? result : E_UNEXPECTED;
 		parts = HeapAlloc(GetProcessHeap(), 0, count * sizeof *parts);
