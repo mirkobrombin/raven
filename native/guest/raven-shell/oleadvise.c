@@ -359,7 +359,7 @@ static HRESULT WINAPI document_EnumAdvise(IOleAdviseHolder *iface, IEnumSTATDATA
 
 enum document_event { RENAMED, SAVED, CLOSED };
 
-static HRESULT send(IOleAdviseHolder *iface, enum document_event event, IMoniker *name)
+static HRESULT tell_all(IOleAdviseHolder *iface, enum document_event event, IMoniker *name)
 {
 	IEnumSTATDATA *listeners;
 	STATDATA item;
@@ -383,17 +383,17 @@ static HRESULT send(IOleAdviseHolder *iface, enum document_event event, IMoniker
 
 static HRESULT WINAPI document_SendOnRename(IOleAdviseHolder *iface, IMoniker *name)
 {
-	return send(iface, RENAMED, name);
+	return tell_all(iface, RENAMED, name);
 }
 
 static HRESULT WINAPI document_SendOnSave(IOleAdviseHolder *iface)
 {
-	return send(iface, SAVED, NULL);
+	return tell_all(iface, SAVED, NULL);
 }
 
 static HRESULT WINAPI document_SendOnClose(IOleAdviseHolder *iface)
 {
-	return send(iface, CLOSED, NULL);
+	return tell_all(iface, CLOSED, NULL);
 }
 
 static const IOleAdviseHolderVtbl document_vtbl = {document_QueryInterface, document_AddRef, document_Release, document_Advise, document_Unadvise,
