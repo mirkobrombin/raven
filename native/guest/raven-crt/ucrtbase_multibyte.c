@@ -175,3 +175,100 @@ static size_t mb_span(const unsigned char *text, size_t count)
 		at += mb_size(at);
 	return (size_t)(at - text);
 }
+
+/* The bytes of the whole characters within the first `bytes` of a text. */
+static size_t mb_whole(const unsigned char *text, size_t bytes)
+{
+	size_t done = 0;
+	while (done < bytes && text[done] && done + mb_size(text + done) <= bytes)
+		done += mb_size(text + done);
+	return done;
+}
+
+OWN(size_t, _mbslen)(const unsigned char *text)
+{
+	size_t count = 0;
+	for (; *text; text += mb_size(text))
+		++count;
+	return count;
+}
+
+OWN(size_t, _mbsnlen)(const unsigned char *text, size_t bytes)
+{
+	size_t count = 0;
+	for (size_t at = 0; at < bytes; at += at + 1 < bytes ? mb_size(text + at) : 1, ++count)
+		if (!text[at])
+			return count;
+	return bytes;
+}
+
+/* Characters in the first bytes, and bytes in the first characters. */
+OWN(size_t, _mbsnccnt)(const unsigned char *text, size_t bytes)
+{
+	size_t count = 0;
+	for (size_t at = 0; at < bytes && text[at]; at += mb_size(text + at))
+		if (at + mb_size(text + at) <= bytes)
+			++count;
+	return count;
+}
+
+OWN(size_t, _mbsnbcnt)(const unsigned char *text, size_t count) { return mb_span(text, count); }
+OWN(unsigned char *, _mbsninc)(const unsigned char *text, size_t count) { return text ? (unsigned char *)text + mb_span(text, count) : NULL; }
+
+OWN(unsigned char *, _mbsspnp)(const unsigned char *text, const unsigned char *set)
+{
+	text += _mbsspn(text, set);
+	return *text ? (unsigned char *)text : NULL;
+}
+
+/* ---- comparisons by characters ---- */
+
+static int mb_compare_characters(const unsigned char *a, const unsigned char *b, size_t count, int fold)
+{
+	for (; count--; a += mb_size(a), b += mb_size(b)) {
+		const unsigned x = fold ? mb_lower(mb_code(a)) : mb_code(a), y = fold ? mb_lower(mb_code(b)) : mb_code(b);
+		if (x != y)
+			return x < y ? -1 : 1;
+		if (!x)
+			break;
+	}
+	return 0;
+}
+
+OWN(int, _mbsncmp)(const unsigned char *a, const unsigned char *b, size_t count) { return mb_compare_characters(a, b, count, 0); }
+OWN(int, _mbsnicmp)(const unsigned char *a, const unsigned char *b, size_t count) { return mb_compare_characters(a, b, count, 1); }
+
+/* ---- copies ---- */
+
+/* Copies the bytes of the first characters and fills what is left of the count with zeros, as strncpy does. */
+OWN(unsigned char *, _mbsncpy)(unsigned char *to, const unsigned char *from, size_t count)
+{
+	unsigned char *at = to;
+	for (; count && *from; --count) {
+		const size_t size = mb_size(from);
+		memcpy(at, from, size);
+		at += size;
+		from += size;
+	}
+	memset(at, 0, count);
+	return to;
+}
+
+OWN(unsigned char *, _mbsnbcpy)(unsigned char *to, const unsigned char *from, size_t bytes)
+{
+	const size_t whole = mb_whole(from, bytes);
+	memcpy(to, from, whole);
+	memset(to + whole, 0, bytes - whole);
+	return to;
+}
+
+static unsigned char *mb_append(unsigned char *to, const unsigned char *from, size_t bytes)
+{
+	unsigned char *end = to + strlen((char *)to);
+	/* A lead byte that lost its trail gives way to what is appended. */
+	if (end > to && _ismbslead(to, end - 1))
+		--end;
+	memcpy(end, from, bytes);
+	end[bytes] = 0;
+	return to;
+}
