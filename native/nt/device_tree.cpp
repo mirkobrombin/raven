@@ -232,3 +232,96 @@ void add_disks(std::vector<HostDevice> &tree, const DeviceSources &sources)
 		tree.push_back(std::move(device));
 	}
 }
+
+void add_controllers(std::vector<HostDevice> &tree, const DeviceSources &sources)
+{
+	for (const auto &directory : entries(sources.sys / "class/hidraw")) {
+		std::ifstream report(directory / "device/report_descriptor", std::ios::binary);
+		const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(report), {}};
+		const auto layout = parse_hid_report(bytes);
+		if (!layout || !layout->controller())
+			continue;
+		unsigned bus = 0, vendor = 0, product = 0;
+		std::string name, serial;
+		std::ifstream event(directory / "device/uevent");
+		for (std::string line; std::getline(event, line);) {
+			if (line.starts_with("HID_ID="))
+				std::sscanf(line.c_str() + 7, "%x:%x:%x", &bus, &vendor, &product);
+			else if (line.starts_with("HID_NAME="))
+				name = line.substr(9);
+			else if (line.starts_with("HID_UNIQ="))
+				serial = line.substr(9);
+		}
+		const auto file = directory.filename().string();
+		const auto place = uint32_t(std::strtoul(file.c_str() + std::min<size_t>(file.size(), 6), nullptr, 10));
+		HostDevice device;
+		device.setup = &setup_class(u"HIDClass");
+		// Bluetooth devices carry the class of their service in place of "VID_", as programs that tell the two apart expect.
+		const auto identifier = bus == 5 ? u"HID\\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002" + hexadecimal(vendor, 4) + u"_PID&" + hexadecimal(product, 4) :
+			u"HID\\VID_" + hexadecimal(vendor, 4) + u"&PID_" + hexadecimal(product, 4);
+		device.hardware = {identifier, u"HID_DEVICE_SYSTEM_GAME", u"HID_DEVICE_UP:0001_U:" + hexadecimal(layout->usage, 4), u"HID_DEVICE"};
+		device.instance = identifier + u"\\7&" + hexadecimal(place, 8) + u"&0&0000";
+		device.description = u"HID-compliant game controller";
+		device.maker = u"(Standard system devices)";
+		device.address = place;
+		device.driver_version = u"10.0.19041.1";
+		device.driver_provider = u"Microsoft";
+		device.interfaces.push_back({hid_interface, interface_path(device.instance, hid_interface)});
+		device.node = sources.dev / file;
+		device.name = from_utf8(name);
+		device.serial = from_utf8(serial);
+		device.vendor = uint16_t(vendor);
+		device.product = uint16_t(product);
+		tree.push_back(std::move(device));
+	}
+}
+
+}
+
+std::u16string guid_text(const Guid &guid, bool capitals)
+{
+	static constexpr size_t order[] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+	std::u16string text = u"{";
+	for (size_t index = 0; index < std::size(order); ++index) {
+		if (index == 4 || index == 6 || index == 8 || index == 10)
+			text += u'-';
+		for (const auto letter : hexadecimal(guid[order[index]], 2))
+			text += !capitals && letter >= u'A' ? char16_t(letter + 32) : letter;
+	}
+	return text + u"}";
+}
+
+const SetupClass *find_setup_class(std::u16string_view name)
+{
+	const auto &classes = setup_classes();
+	const auto found = std::find_if(classes.begin(), classes.end(), [&](const auto &item) { return lowered(item.name) == lowered(name); });
+	return found == classes.end() ? nullptr : &*found;
+}
+
+const SetupClass *find_setup_class(const Guid &guid)
+{
+	const auto &classes = setup_classes();
+	const auto found = std::find_if(classes.begin(), classes.end(), [&](const auto &item) { return item.guid == guid; });
+	return found == classes.end() ? nullptr : &*found;
+}
+
+const SetupClass &setup_class(std::u16string_view name)
+{
+	const auto *found = find_setup_class(name);
+	return found ? *found : setup_classes().front();
+}
+
+std::u16string display_driver_version(uint16_t vendor, const std::string &kernel_version)
+{
+	// NVIDIA's 570.86 is the 32.0.15.7086 of Windows: the last five digits of the two are the same.
+	if (vendor == 0x10de) {
+		unsigned major = 0, minor = 0;
+		if (std::sscanf(kernel_version.c_str(), "%u.%u", &major, &minor) != 2)
+			major = 570, minor = 86;
+		const uint32_t digits = major * 100 + minor % 100;
+		auto last = std::to_string(digits % 10000);
+		last.insert(0, 4 - last.size(), '0');
+		return from_utf8("32.0." + std::to_string(10 + digits / 10000) + "." + last);
+	}
+	return vendor == 0x8086 ? u"32.0.101.6913" : vendor == 0x1002 ? u"32.0.21013.1000" : u"32.0.100.1000";
+}
