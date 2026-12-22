@@ -1004,6 +1004,10 @@ int main(int argc, char **argv)
 					if (const auto acm = component_directory / "raven-msacm32.dll"; !modules.all().contains("raven-msacm32.dll") &&
 						std::filesystem::exists(acm))
 						modules.add("raven-msacm32.dll", read_file(acm.c_str()));
+					// So does the part of the native API that stands on the Win32 one, which programs look up by name while they run.
+					if (const auto native_api = component_directory / "raven-ntdll.dll"; !modules.all().contains("raven-ntdll.dll") &&
+						std::filesystem::exists(native_api))
+						modules.add("raven-ntdll.dll", read_file(native_api.c_str()));
 					if (entry->image.is_64)
 						load_component("ucrtbase.dll", {"ucrtbase.dll", "api-ms-win-crt-*"});
 					raven::DesktopPresentation presentation;
