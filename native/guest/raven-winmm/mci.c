@@ -478,3 +478,97 @@ static MCIERROR command_sysinfo(DWORD_PTR flags, MCI_SYSINFO_PARMSW *params)
 		return MCIERR_MISSING_PARAMETER;
 	return name ? put_text(name, params->lpstrReturn, params->dwRetSize) : MCIERR_OUTOFRANGE;
 }
+
+static MCIERROR command_device(mci_device *device, UINT message, DWORD_PTR flags, void *params)
+{
+	switch (message) {
+	case MCI_CLOSE:
+		device_close(device);
+		return 0;
+	case MCI_PLAY:
+		return command_play(device, flags, params);
+	case MCI_RECORD:
+		return command_record(device, flags, params);
+	case MCI_STOP:
+		halt(device, MCI_NOTIFY_ABORTED);
+		return 0;
+	case MCI_PAUSE:
+	case MCI_RESUME:
+		if (device->mode == (message == MCI_PAUSE ? MCI_MODE_PLAY : MCI_MODE_PAUSE)) {
+			device->driver->pause(device, message == MCI_PAUSE);
+			device->mode = message == MCI_PAUSE ? MCI_MODE_PAUSE : MCI_MODE_PLAY;
+			return 0;
+		}
+		return device->mode == (message == MCI_PAUSE ? MCI_MODE_PAUSE : MCI_MODE_PLAY) ? 0 : MCIERR_NONAPPLICABLE_FUNCTION;
+	case MCI_SEEK:
+		return command_seek(device, flags, params);
+	case MCI_STATUS:
+		return command_status(device, flags, params);
+	case MCI_SET:
+		return command_set(device, flags, params);
+	case MCI_INFO:
+		return command_info(device, flags, params);
+	case MCI_GETDEVCAPS:
+		return command_capability(device, flags, params);
+	case MCI_CUE:
+	case MCI_BREAK:
+		return 0;
+	case MCI_SAVE: {
+		const WCHAR *path = flags & MCI_SAVE_FILE && params ? ((MCI_SAVE_PARMSW *)params)->lpfilename : device->path;
+		if (!device->driver->save)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		return path ? device->driver->save(device, path) : MCIERR_FILENAME_REQUIRED;
+	}
+	default:
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+}
+
+/* Waits for what the command began, without the lock; the device may close meanwhile. */
+static void wait_idle(MCIDEVICEID id)
+{
+	EnterCriticalSection(&mci_lock);
+	const mci_device *device = mci_find(id);
+	HANDLE idle = NULL;
+	if (device)
+		DuplicateHandle(GetCurrentProcess(), device->idle, GetCurrentProcess(), &idle, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	LeaveCriticalSection(&mci_lock);
+	if (idle) {
+		WaitForSingleObject(idle, INFINITE);
+		CloseHandle(idle);
+	}
+}
+
+MCIERROR mci_command(MCIDEVICEID id, UINT message, DWORD_PTR flags, void *params)
+{
+	const BOOL plays = message == MCI_PLAY || message == MCI_RECORD;
+	const HWND window = flags & MCI_NOTIFY && params ? (HWND)((MCI_GENERIC_PARMS *)params)->dwCallback : NULL;
+	MCIERROR result = 0;
+	EnterCriticalSection(&mci_lock);
+	if (message == MCI_OPEN) {
+		result = params ? command_open(flags, params) : MCIERR_NULL_PARAMETER_BLOCK;
+		if (!result)
+			id = ((MCI_OPEN_PARMSW *)params)->wDeviceID;
+	} else if (message == MCI_SYSINFO) {
+		result = command_sysinfo(flags, params);
+	} else if (id == MCI_ALL_DEVICE_ID) {
+		if (message == MCI_STATUS || message == MCI_INFO || message == MCI_GETDEVCAPS)
+			result = MCIERR_CANNOT_USE_ALL;
+		for (mci_device *device = devices, *next; device && !result; device = next) {
+			next = device->next;
+			if (!device->closing)
+				result = command_device(device, message, flags, params);
+		}
+	} else {
+		mci_device *device = mci_find(id);
+		result = device ? command_device(device, message, flags, params) : MCIERR_INVALID_DEVICE_ID;
+		if (!result && plays && device->mode != MCI_MODE_STOP)
+			device->notified = window;
+	}
+	LeaveCriticalSection(&mci_lock);
+	if (!result && !plays)
+		notify_window(window, id, MCI_NOTIFY_SUCCESSFUL);
+	if (!result && plays && flags & MCI_WAIT)
+		wait_idle(id);
+	return result;
+}
