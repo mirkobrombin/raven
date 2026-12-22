@@ -252,3 +252,90 @@ HRESULT raven_moniker_running(moniker *self, IBindCtx *context, IMoniker *left, 
 	IUnknown_Release(object);
 	return S_OK;
 }
+
+HRESULT raven_moniker_changed(moniker *self, IBindCtx *context, IMoniker *left, FILETIME *out)
+{
+	IRunningObjectTable *table;
+	IMoniker *whole = NULL, *before, *last;
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	HRESULT result = joined(self, left, &whole);
+	if (SUCCEEDED(result))
+		result = context ? IBindCtx_GetRunningObjectTable(context, &table) : GetRunningObjectTable(0, &table);
+	if (SUCCEEDED(result)) {
+		result = IRunningObjectTable_GetTimeOfLastChange(table, whole, out);
+		IRunningObjectTable_Release(table);
+	}
+	if (whole)
+		IMoniker_Release(whole);
+	if (SUCCEEDED(result))
+		return result;
+	switch (self->kind) {
+	case KIND_FILE:
+		if (!GetFileAttributesExW(self->text, GetFileExInfoStandard, &data))
+			return MK_E_NOOBJECT;
+		*out = data.ftLastWriteTime;
+		return S_OK;
+	case KIND_ITEM:
+		/* An item that does not run changed last when its container did. */
+		return left ? IMoniker_GetTimeOfLastChange(left, context, NULL, out) : MK_E_NOTBINDABLE;
+	case KIND_COMPOSITE:
+		if (!self->count || FAILED(result = split(self, left, &before, &last)))
+			return self->count ? result : E_UNEXPECTED;
+		result = IMoniker_GetTimeOfLastChange(last, context, before, out);
+		if (before)
+			IMoniker_Release(before);
+		return result;
+	default:
+		return E_NOTIMPL;
+	}
+}
+
+/* --- Names. --- */
+
+/* A class that reads the names of its objects does so in its class object, else in an object of its own. */
+static HRESULT class_parser(REFCLSID clsid, IParseDisplayName **out)
+{
+	const HRESULT result = CoGetClassObject(clsid, CLSCTX_ALL, NULL, &IID_IParseDisplayName, (void **)out);
+	return SUCCEEDED(result) ? result : CoCreateInstance(clsid, NULL, CLSCTX_ALL, &IID_IParseDisplayName, (void **)out);
+}
+
+HRESULT raven_moniker_parse(moniker *self, IBindCtx *context, IMoniker *left, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	IParseDisplayName *parser = NULL;
+	CLSID clsid;
+	HRESULT result = E_FAIL;
+	if (self->kind == KIND_FILE && !left && SUCCEEDED(GetClassFile(self->text, &clsid)))
+		result = class_parser(&clsid, &parser);
+	if (FAILED(result))
+		result = raven_bind_object(self, context, left, &IID_IParseDisplayName, (void **)&parser);
+	if (FAILED(result))
+		return result;
+	result = IParseDisplayName_ParseDisplayName(parser, context, name, eaten, out);
+	IParseDisplayName_Release(parser);
+	return result;
+}
+
+/* Whether the name starts with a word and a colon, regardless of case; where it goes on, or nothing. */
+static const WCHAR *after_word(const WCHAR *name, const WCHAR *word)
+{
+	for (; *word; ++name, ++word)
+		if ((*name | 0x20) != *word)
+			return NULL;
+	return *name == ':' ? name + 1 : NULL;
+}
+
+/* A class written with its braces or without them, which ends before a colon, a "!" or the end of the text. */
+static const WCHAR *class_at(const WCHAR *text, CLSID *clsid)
+{
+	WCHAR buffer[64];
+	int length = 0;
+	const BOOL bare = *text != '{';
+	if (bare)
+		buffer[length++] = '{';
+	for (; *text && *text != ':' && *text != '!' && length < 60; ++text)
+		buffer[length++] = *text;
+	if (bare)
+		buffer[length++] = '}';
+	buffer[length] = 0;
+	return SUCCEEDED(CLSIDFromString(buffer, clsid)) ? text : NULL;
+}
