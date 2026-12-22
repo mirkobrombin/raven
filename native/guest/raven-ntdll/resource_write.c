@@ -183,3 +183,93 @@ static BOOL write_parts(const WCHAR *path, const image *file, DWORD end, DWORD b
 	CloseHandle(target);
 	return worked;
 }
+
+static BOOL write_update(const update *result)
+{
+	image file = {0};
+	DWORD size = 0;
+	BYTE *resources = lay_out(result, 0, &size);
+	BOOL worked = FALSE;
+	release(resources);
+	if (!resources || !(file.bytes = read_file(result->path, &file.size)))
+		return FALSE;
+	if (!read_headers(&file)) {
+		release(file.bytes);
+		SetLastError(ERROR_BAD_EXE_FORMAT);
+		return FALSE;
+	}
+	const int place = place_section(&file, size);
+	if (place < 0) {
+		release(file.bytes);
+		SetLastError(ERROR_EXE_MARKED_INVALID);
+		return FALSE;
+	}
+	IMAGE_SECTION_HEADER *section = &file.sections[place];
+	const DWORD step = file.optional->FileAlignment, old = section->SizeOfRawData;
+	/* What follows moves by whole steps of the file's alignment. */
+	const DWORD raw = size > old ? old + aligned(size - old, step) : old - (old - size) / step * step;
+	DWORD end = section->PointerToRawData;
+	if (!old) {
+		/* A new section's data follows that of the others, before whatever else the file has at its end. */
+		end = file.optional->SizeOfHeaders;
+		for (int index = 0; index < file.header->NumberOfSections; ++index)
+			if (file.sections[index].SizeOfRawData)
+				end = max(end, file.sections[index].PointerToRawData + file.sections[index].SizeOfRawData);
+		section->PointerToRawData = aligned(end, step);
+	}
+	const DWORD before = section->PointerToRawData, from = end + old, moved = before - end + raw - old;
+	/* While the sections are still where the file has them. */
+	move_debug_data(&file, from, moved);
+	for (int index = 0; index < file.header->NumberOfSections; ++index)
+		if (index != place)
+			move_pointer(&file.sections[index].PointerToRawData, from, moved);
+	move_pointer(&file.header->PointerToSymbolTable, from, moved);
+	move_pointer(&file.directories[IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress, from, moved);
+	section->SizeOfRawData = raw;
+	file.directories[IMAGE_DIRECTORY_ENTRY_RESOURCE] = (IMAGE_DATA_DIRECTORY){section->VirtualAddress, size};
+	file.optional->SizeOfInitializedData += raw - old;
+	DWORD whole = 0;
+	for (int index = 0; index < file.header->NumberOfSections; ++index)
+		whole = max(whole, aligned(file.sections[index].VirtualAddress + max(file.sections[index].Misc.VirtualSize, file.sections[index].SizeOfRawData),
+			file.optional->SectionAlignment));
+	file.optional->SizeOfImage = whole;
+	file.optional->CheckSum = 0;
+	if ((resources = lay_out(result, section->VirtualAddress, &size)))
+		worked = write_parts(result->path, &file, end, before, resources, size, raw, from);
+	release(resources);
+	release(file.bytes);
+	return worked;
+}
+
+NATIVE(BOOL) EndUpdateResourceW(HANDLE handle, BOOL discard)
+{
+	if (!handle) {
+		SetLastError(ERROR_INVALID_HANDLE);
+		return FALSE;
+	}
+	const BOOL worked = discard || write_update(handle);
+	const DWORD error = GetLastError();
+	free_update(handle);
+	if (!worked)
+		SetLastError(error);
+	return worked;
+}
+
+NATIVE(BOOL) EndUpdateResourceA(HANDLE handle, BOOL discard) { return EndUpdateResourceW(handle, discard); }
+
+static WCHAR *widened(const char *text)
+{
+	const int count = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *wide = allocate((count + 1) * sizeof(WCHAR));
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, count);
+	return wide;
+}
+
+NATIVE(HANDLE) BeginUpdateResourceA(const char *path, BOOL discard)
+{
+	WCHAR *wide = widened(path);
+	const HANDLE handle = wide ? BeginUpdateResourceW(wide, discard) : NULL;
+	release(wide);
+	return handle;
+}
