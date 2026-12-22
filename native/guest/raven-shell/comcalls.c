@@ -183,3 +183,63 @@ BOOL WINAPI CoIsHandlerConnected(IUnknown *object)
 	IRunnableObject_Release(runnable);
 	return running;
 }
+
+HRESULT WINAPI IsValidInterface(void *object)
+{
+	void **table = object;
+	return object && !IsBadReadPtr(object, sizeof(void *)) && !IsBadReadPtr(*table, 3 * sizeof(void *)) && !IsBadCodePtr(*(FARPROC *)*table) ? S_OK : E_INVALIDARG;
+}
+
+HRESULT WINAPI CoCreateInstanceFromApp(REFCLSID clsid, IUnknown *outer, DWORD context, void *reserved, DWORD count, MULTI_QI *results)
+{
+	return reserved ? E_INVALIDARG : CoCreateInstanceEx(clsid, outer, context, NULL, count, results);
+}
+
+/* --- Libraries. --- */
+
+HINSTANCE WINAPI CoLoadLibrary(LPOLESTR name, BOOL free_with_com)
+{
+	return LoadLibraryExW(name, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+void WINAPI CoFreeLibrary(HINSTANCE library)
+{
+	FreeLibrary(library);
+}
+
+void WINAPI CoFreeAllLibraries(void)
+{
+	CoFreeUnusedLibraries();
+}
+
+/* --- Times and values. --- */
+
+HRESULT WINAPI CoFileTimeNow(FILETIME *now)
+{
+	if (!now)
+		return E_INVALIDARG;
+	GetSystemTimeAsFileTime(now);
+	return S_OK;
+}
+
+BOOL WINAPI CoFileTimeToDosDateTime(FILETIME *time, LPWORD date, LPWORD hour)
+{
+	return FileTimeToDosDateTime(time, date, hour);
+}
+
+BOOL WINAPI CoDosDateTimeToFileTime(WORD date, WORD hour, FILETIME *time)
+{
+	return DosDateTimeToFileTime(date, hour, time);
+}
+
+HRESULT WINAPI FreePropVariantArray(ULONG count, PROPVARIANT *values)
+{
+	HRESULT result = S_OK;
+	ULONG index;
+	if (count && !values)
+		return E_INVALIDARG;
+	for (index = 0; index < count; ++index)
+		if (FAILED(PropVariantClear(&values[index])))
+			result = STG_E_INVALIDPARAMETER;
+	return result;
+}
