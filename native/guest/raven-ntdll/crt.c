@@ -95,3 +95,97 @@ NATIVE_C(void *) _memccpy(void *target, const void *source, int value, size_t si
 			return out;
 	return NULL;
 }
+
+NATIVE_C(int) _memicmp(const void *left, const void *right, size_t size)
+{
+	const BYTE *a = left, *b = right;
+	for (; size; --size, ++a, ++b)
+		if (tolower(*a) != tolower(*b))
+			return tolower(*a) - tolower(*b);
+	return 0;
+}
+
+static int move_checked(void *target, size_t room, const void *source, size_t size, BOOL clear)
+{
+	if (!size)
+		return 0;
+	if (!target)
+		return INVALID_ERROR;
+	if (source && size <= room) {
+		MoveMemory(target, source, size);
+		return 0;
+	}
+	if (clear)
+		ZeroMemory(target, room);
+	return source ? RANGE_ERROR : INVALID_ERROR;
+}
+
+NATIVE_C(int) memcpy_s(void *target, size_t room, const void *source, size_t size) { return move_checked(target, room, source, size, TRUE); }
+NATIVE_C(int) memmove_s(void *target, size_t room, const void *source, size_t size) { return move_checked(target, room, source, size, FALSE); }
+
+typedef int (__cdecl *comparer)(const void *left, const void *right);
+typedef int (__cdecl *context_comparer)(void *context, const void *left, const void *right);
+
+/* The two kinds of comparer go through one call: without a context the function itself is the context. */
+static int __cdecl plain_comparer(void *context, const void *left, const void *right)
+{
+	return ((comparer)context)(left, right);
+}
+
+static void swap_items(BYTE *left, BYTE *right, size_t size)
+{
+	while (size--) {
+		const BYTE value = *left;
+		*left++ = *right;
+		*right++ = value;
+	}
+}
+
+/* A heap sort, which needs no memory and has no bad case. */
+static void sort(BYTE *base, size_t count, size_t size, context_comparer compare, void *context)
+{
+	if (count < 2)
+		return;
+	for (size_t start = count / 2, end = count; end > 1;) {
+		if (start)
+			--start;
+		else
+			swap_items(base, base + --end * size, size);
+		for (size_t root = start, child; (child = root * 2 + 1) < end; root = child) {
+			if (child + 1 < end && compare(context, base + child * size, base + (child + 1) * size) < 0)
+				++child;
+			if (compare(context, base + root * size, base + child * size) >= 0)
+				break;
+			swap_items(base + root * size, base + child * size, size);
+		}
+	}
+}
+
+NATIVE_C(void) qsort(void *base, size_t count, size_t size, comparer compare) { sort(base, count, size, plain_comparer, (void *)compare); }
+NATIVE_C(void) qsort_s(void *base, size_t count, size_t size, context_comparer compare, void *context) { sort(base, count, size, compare, context); }
+
+static void *search(const void *key, const BYTE *base, size_t count, size_t size, context_comparer compare, void *context)
+{
+	while (count) {
+		const BYTE *middle = base + count / 2 * size;
+		const int order = compare(context, key, middle);
+		if (!order)
+			return (void *)middle;
+		if (order > 0) {
+			base = middle + size;
+			--count;
+		}
+		count /= 2;
+	}
+	return NULL;
+}
+
+NATIVE_C(void *) bsearch(const void *key, const void *base, size_t count, size_t size, comparer compare)
+{
+	return search(key, base, count, size, plain_comparer, (void *)compare);
+}
+
+NATIVE_C(void *) bsearch_s(const void *key, const void *base, size_t count, size_t size, context_comparer compare, void *context)
+{
+	return search(key, base, count, size, compare, context);
+}
