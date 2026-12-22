@@ -519,6 +519,9 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 	};
 	registry.add("Shell_NotifyIconW", 2, [notify_icon](ApiCall &call) { notify_icon(call, true); });
 	registry.add("Shell_NotifyIconA", 2, [notify_icon](ApiCall &call) { notify_icon(call, false); });
+	// Where an icon of the notification area is on the screen. No desktop tells where it shows it, as Windows has no place for one it does
+	// not know.
+	registry.add("Shell_NotifyIconGetRect", 2, [](ApiCall &call) { call.ret(call[0] && call[1] ? 0x80004005U : 0x80070057U); });
 	// RavenNotify(application, title, text): a notification the runtime's own components show, a Windows Runtime toast among them, under the
 	// name they give or the program's. Nonzero when something was started to show it.
 	registry.add("RavenNotify", 3, [program_name](ApiCall &call) {
@@ -635,10 +638,6 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		call.ret(0x80040154U);
 	});
 	registry.add("IsUserAnAdmin", 0, [](ApiCall &call) { call.ret(process_elevated() ? 1 : 0); });
-	registry.add("DragQueryFileW", 4, [](ApiCall &call) { call.ret(0); });
-	registry.add("DragQueryPoint", 2, [](ApiCall &call) { call.ret(0); });
-	registry.add("DragFinish", 1, [](ApiCall &) {});
-	registry.add("DragAcceptFiles", 2, [](ApiCall &) {});
 	// Opens a program, a folder, a document or a URL the way the shell does. The result is the value ShellExecute reports: above 32 on
 	// success, otherwise the error. A program that is started is handed back through `started`.
 	// The command a program of the prefix registered for a kind of file (".txt") or of address ("https") and a verb, as the registry keeps
@@ -884,7 +883,12 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 					const auto bin = paths.resolve_change(u"C:\\$Recycle.Bin", false);
 					if (bin) {
 						std::filesystem::create_directories(bin->host, error);
-						std::filesystem::rename(source->host, bin->host / source->host.filename(), error);
+						// An item of that name deleted before stays in the bin beside this one.
+						auto place = bin->host / source->host.filename();
+						for (unsigned number = 2; std::filesystem::exists(std::filesystem::symlink_status(place, error)); ++number)
+							place = bin->host / (source->host.stem().string() + " (" + std::to_string(number) + ")" + source->host.extension().string());
+						error.clear();
+						std::filesystem::rename(source->host, place, error);
 					}
 					if (!bin || error) {
 						error.clear();
