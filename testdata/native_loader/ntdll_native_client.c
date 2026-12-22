@@ -187,3 +187,93 @@ static int __cdecl by_value(const void *left, const void *right)
 {
 	return *(const int *)left - *(const int *)right;
 }
+
+static int check_library(void)
+{
+	WCHAR wide[32], *state = NULL;
+	char text[32];
+	int numbers[] = {5, -3, 9, 0, 5, 2, 8, -7};
+	void *table = NULL;
+	USHORT atom = 0, again = 0;
+	if (NATIVE_C(int, _snwprintf, WCHAR *, size_t, const WCHAR *, ...)(wide, 32, L"%s-%d-%04x", L"a", -5, 0xab) != 9 || lstrcmpW(wide, L"a--5-00ab"))
+		return 1;
+	if (NATIVE_C(int, sprintf_s, char *, size_t, const char *, ...)(text, 32, "%u/%s", 42, "x") != 4 || lstrcmpA(text, "42/x"))
+		return 2;
+	NATIVE_C(void, qsort, void *, size_t, size_t, void *)(numbers, 8, 4, by_value);
+	for (int index = 1; index < 8; ++index)
+		if (numbers[index - 1] > numbers[index])
+			return 3;
+	lstrcpyW(wide, L",one,,two");
+	if (lstrcmpW(NATIVE_C(WCHAR *, wcstok_s, WCHAR *, const WCHAR *, WCHAR **)(wide, L",", &state), L"one") ||
+		lstrcmpW(NATIVE_C(WCHAR *, wcstok_s, WCHAR *, const WCHAR *, WCHAR **)(NULL, L",", &state), L"two"))
+		return 4;
+	if (NATIVE_C(long, strtol, const char *, char **, int)(" -0x1Fz", NULL, 0) != -31 || NATIVE_C(int, strcpy_s, char *, size_t, const char *)(text, 3, "abc") != 34)
+		return 5;
+	if (NATIVE_C(int, _wsplitpath_s, const WCHAR *, WCHAR *, size_t, WCHAR *, size_t, WCHAR *, size_t, WCHAR *, size_t)
+			(L"C:\\a\\b.c.d", NULL, 0, NULL, 0, wide, 32, NULL, 0) || lstrcmpW(wide, L"b.c"))
+		return 6;
+	if (NATIVE(NTSTATUS, RtlCreateAtomTable, ULONG, void **)(37, &table) || NATIVE(NTSTATUS, RtlAddAtomToAtomTable, void *, const WCHAR *, USHORT *)(table, L"Tea", &atom) ||
+		NATIVE(NTSTATUS, RtlLookupAtomInAtomTable, void *, const WCHAR *, USHORT *)(table, L"TEA", &again) || atom < 0xc000 || atom != again)
+		return 7;
+	return 0;
+}
+
+static int check_loader(void)
+{
+	UNICODE_STRING name = TEXT_OF(L"kernel32.dll");
+	struct {
+		USHORT length, room;
+		const char *text;
+	} function = {12, 13, "GetTickCount"};
+	HMODULE module = NULL;
+	void *address = NULL;
+	ULONG size = 0;
+	if (NATIVE(NTSTATUS, LdrGetDllHandle, void *, ULONG *, UNICODE_STRING *, HMODULE *)(NULL, NULL, &name, &module) || module != GetModuleHandleW(L"kernel32.dll"))
+		return 1;
+	if (NATIVE(NTSTATUS, LdrGetProcedureAddress, HMODULE, void *, ULONG, void **)(module, &function, 0, &address) || !address)
+		return 2;
+	if (!NATIVE(void *, RtlImageDirectoryEntryToData, HMODULE, BOOLEAN, USHORT, ULONG *)(GetModuleHandleW(NULL), TRUE, 1, &size) || !size)
+		return 3;
+	return 0;
+}
+
+static HANDLE entered;
+
+static void CALLBACK let_go(TP_CALLBACK_INSTANCE *instance, void *event, TP_WORK *work)
+{
+	SetEventWhenCallbackReturns(instance, event);
+	/* Not before the callback returns. */
+	if (WaitForSingleObject(event, 50) == WAIT_TIMEOUT)
+		SetEvent(entered);
+}
+
+static int check_pool(void)
+{
+	const HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	entered = CreateEventW(NULL, FALSE, FALSE, NULL);
+	TP_WORK *work = CreateThreadpoolWork(let_go, event, NULL);
+	for (int turn = 0; turn < 2; ++turn) {
+		SubmitThreadpoolWork(work);
+		if (WaitForSingleObject(entered, 5000) || WaitForSingleObject(event, 5000))
+			return 1 + turn;
+	}
+	return 0;
+}
+
+static int check_memory(void)
+{
+	struct {
+		void *lowest, *highest;
+		SIZE_T alignment;
+	} bounds = {(void *)0x20000000, (void *)0x5fffffff, 0x100000};
+	struct {
+		ULONG64 type;
+		ULONG64 value;
+	} parameter = {1, (ULONG_PTR)&bounds};
+	void *(WINAPI *allocate)(HANDLE, void *, SIZE_T, ULONG, ULONG, void *, ULONG) = (void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "VirtualAlloc2");
+	BYTE *memory = allocate(NULL, NULL, 0x20000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, &parameter, 1);
+	if (!memory || ((ULONG_PTR)memory & 0xfffff) || (ULONG_PTR)memory < 0x20000000 || (ULONG_PTR)memory + 0x1ffff > 0x5fffffff)
+		return 1;
+	memory[0x1ffff] = 1;
+	return VirtualFree(memory, 0, MEM_RELEASE) ? 0 : 2;
+}
