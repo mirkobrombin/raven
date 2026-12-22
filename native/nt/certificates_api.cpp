@@ -93,3 +93,100 @@ uint64_t now_ticks()
 	const auto now = std::chrono::system_clock::now().time_since_epoch();
 	return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 100) + 116444736000000000ULL;
 }
+
+// The uses a certificate's extended key usage names, as dotted identifiers; nothing when it names none.
+std::optional<std::vector<std::string>> key_uses(X509 *certificate)
+{
+	const std::unique_ptr<EXTENDED_KEY_USAGE, decltype(&EXTENDED_KEY_USAGE_free)> uses(certificate ?
+		static_cast<EXTENDED_KEY_USAGE *>(X509_get_ext_d2i(certificate, NID_ext_key_usage, nullptr, nullptr)) : nullptr, EXTENDED_KEY_USAGE_free);
+	if (!uses)
+		return std::nullopt;
+	std::vector<std::string> names;
+	for (int index = 0; index < sk_ASN1_OBJECT_num(uses.get()); ++index) {
+		char text[80] = {};
+		OBJ_obj2txt(text, sizeof text, sk_ASN1_OBJECT_value(uses.get(), index), 1);
+		names.push_back(text);
+	}
+	return names;
+}
+
+// Serves a call through another function of the registry.
+uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
+{
+	const auto found = registry.find(name);
+	if (!found)
+		return 0;
+	auto inner = call.with(std::move(arguments));
+	found->second(inner);
+	return inner.result;
+}
+
+std::vector<uint8_t> number_bytes(EVP_PKEY *key, const char *name, size_t size)
+{
+	std::vector<uint8_t> bytes(size);
+	BIGNUM *number = nullptr;
+	const bool found = EVP_PKEY_get_bn_param(key, name, &number) == 1 && BN_bn2lebinpad(number, bytes.data(), int(size)) == int(size);
+	BN_clear_free(number);
+	return found ? bytes : std::vector<uint8_t>();
+}
+
+// Older PFX files seal their certificates with RC2, which OpenSSL keeps in a provider of its own.
+void allow_older_ciphers()
+{
+	static const bool loaded = [] {
+		OSSL_PROVIDER_load(nullptr, "legacy");
+		return OSSL_PROVIDER_load(nullptr, "default") != nullptr;
+	}();
+	(void)loaded;
+}
+
+using Pfx = std::unique_ptr<PKCS12, decltype(&PKCS12_free)>;
+
+Pfx parse_pfx(std::span<const uint8_t> bytes)
+{
+	const unsigned char *at = bytes.data();
+	return Pfx(d2i_PKCS12(nullptr, &at, long(bytes.size())), PKCS12_free);
+}
+
+// The password a PFX file opens with: files without one were written with none or with an empty text, which differ.
+std::optional<std::string> pfx_password(PKCS12 *file, const std::string &password)
+{
+	allow_older_ciphers();
+	if (PKCS12_verify_mac(file, password.c_str(), int(password.size())) || (password.empty() && PKCS12_verify_mac(file, nullptr, 0)))
+		return password;
+	return std::nullopt;
+}
+
+// The public key an issuer signs with: of a CERT_PUBLIC_KEY_INFO (1), a certificate (2) or the first certificate of a chain (3).
+Key issuer_key(ApiCall &call, uint32_t type, uint64_t issuer)
+{
+	if (type == 1) {
+		const auto encoded = encoded_public_key(call, issuer);
+		const unsigned char *at = encoded.data();
+		return shared_key(d2i_PUBKEY(nullptr, &at, long(encoded.size())));
+	}
+	if (type == 3) {
+		const size_t width = call.pointer_width();
+		// CERT_CHAIN_CONTEXT and CERT_SIMPLE_CHAIN both keep their array behind four numbers, and the element its certificate behind one.
+		const auto simple = call.load_pointer(call.load_pointer(issuer + 16));
+		issuer = call.load_pointer(call.load_pointer(call.load_pointer(simple + 16)) + width);
+	}
+	const auto certificate = parse_certificate(certificate_encoding(call, issuer));
+	return certificate ? shared_key(X509_get_pubkey(certificate.get())) : Key();
+}
+
+// Whether a certificate, a revocation list or a request carries the signature of a key; nothing when the bytes are none of them.
+std::optional<bool> signed_by(std::span<const uint8_t> encoded, EVP_PKEY *key)
+{
+	if (const auto certificate = parse_certificate(encoded))
+		return X509_verify(certificate.get(), key) == 1;
+	const unsigned char *at = encoded.data();
+	if (std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> list(d2i_X509_CRL(nullptr, &at, long(encoded.size())), X509_CRL_free); list)
+		return X509_CRL_verify(list.get(), key) == 1;
+	at = encoded.data();
+	if (std::unique_ptr<X509_REQ, decltype(&X509_REQ_free)> request(d2i_X509_REQ(nullptr, &at, long(encoded.size())), X509_REQ_free); request)
+		return X509_REQ_verify(request.get(), key) == 1;
+	return std::nullopt;
+}
+
+}
