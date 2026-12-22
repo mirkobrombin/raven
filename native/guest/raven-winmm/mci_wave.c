@@ -172,3 +172,80 @@ static void end_recording(mci_device *device, wave_media *media)
 	media->taken = media->block_data = NULL;
 	media->taken_bytes = media->taken_room = 0;
 }
+
+static MCIERROR wave_record(mci_device *device, DWORD_PTR flags, DWORD from, DWORD to)
+{
+	wave_media *media = device->media;
+	const WAVEFORMATEX *format = &media->format.Format;
+	const DWORD size = (format->nSamplesPerSec / 10 + 1) * format->nBlockAlign;
+	if (!(media->block_data = ALLOC(size * BLOCKS)))
+		return MCIERR_OUT_OF_MEMORY;
+	const MMRESULT opened = waveInOpen(&media->in, WAVE_MAPPER, format, (DWORD_PTR)device->progress, 0, CALLBACK_EVENT);
+	if (opened) {
+		FREE(media->block_data);
+		media->block_data = NULL;
+		media->in = NULL;
+		return opened == WAVERR_BADFORMAT ? MCIERR_WAVE_INPUTSUNSUITABLE : MCIERR_WAVE_INPUTSINUSE;
+	}
+	media->from = from;
+	media->overwrite = (flags & MCI_RECORD_OVERWRITE) != 0;
+	memset(media->blocks, 0, sizeof media->blocks);
+	for (int index = 0; index < BLOCKS; ++index) {
+		WAVEHDR *block = &media->blocks[index];
+		block->lpData = (char *)media->block_data + index * size;
+		block->dwBufferLength = size;
+		waveInPrepareHeader(media->in, block, sizeof *block);
+		waveInAddBuffer(media->in, block, sizeof *block);
+	}
+	waveInStart(media->in);
+	return 0;
+}
+
+static void wave_stop(mci_device *device)
+{
+	wave_media *media = device->media;
+	if (media->in)
+		end_recording(device, media);
+	if (!media->out)
+		return;
+	waveOutReset(media->out);
+	waveOutUnprepareHeader(media->out, &media->header, sizeof media->header);
+	waveOutClose(media->out);
+	media->out = NULL;
+}
+
+static BOOL wave_finished(mci_device *device)
+{
+	wave_media *media = device->media;
+	if (!media->in)
+		return (media->header.dwFlags & WHDR_DONE) != 0;
+	take_blocks(media, TRUE);
+	return wave_position(device) >= device->until;
+}
+
+/* ----- Times and settings ----- */
+
+static BOOL wave_to_units(mci_device *device, DWORD format, DWORD value, DWORD *units)
+{
+	const WAVEFORMATEX *wave = &((wave_media *)device->media)->format.Format;
+	if (format == MCI_FORMAT_MILLISECONDS) {
+		/* The length in whole milliseconds stands for the very end. */
+		DWORD whole = (DWORD)((UINT64)device->length * 1000 / wave->nSamplesPerSec);
+		*units = value == whole ? device->length : (DWORD)((UINT64)value * wave->nSamplesPerSec / 1000);
+	} else if (format == MCI_FORMAT_SAMPLES) {
+		*units = value;
+	} else if (format == MCI_FORMAT_BYTES) {
+		*units = value / wave->nBlockAlign;
+	} else {
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL wave_from_units(mci_device *device, DWORD format, DWORD units, DWORD *value)
+{
+	const WAVEFORMATEX *wave = &((wave_media *)device->media)->format.Format;
+	*value = format == MCI_FORMAT_SAMPLES ? units : format == MCI_FORMAT_BYTES ? units * wave->nBlockAlign :
+		(DWORD)((UINT64)units * 1000 / wave->nSamplesPerSec);
+	return TRUE;
+}
