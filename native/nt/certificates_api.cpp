@@ -268,3 +268,80 @@ std::vector<uint8_t> encoded_public_key(ApiCall &call, uint64_t information)
 	content.insert(content.end(), encoded.begin(), encoded.end());
 	return der_value(0x30, content);
 }
+
+std::vector<uint8_t> rsa_private_blob(EVP_PKEY *key, bool signing)
+{
+	const int bits = EVP_PKEY_get_base_id(key) == EVP_PKEY_RSA ? EVP_PKEY_get_bits(key) : 0;
+	if (bits <= 0 || bits % 16)
+		return {};
+	const size_t length = size_t(bits) / 8, half = length / 2;
+	const auto exponent = number_bytes(key, OSSL_PKEY_PARAM_RSA_E, 4);
+	std::vector<uint8_t> blob{7, 2, 0, 0, 0, uint8_t(signing ? 0x24 : 0xa4), 0, 0, 'R', 'S', 'A', '2'};
+	for (int shift = 0; shift < 32; shift += 8)
+		blob.push_back(uint8_t(bits >> shift));
+	blob.insert(blob.end(), exponent.begin(), exponent.end());
+	for (const auto &[name, size] : {std::pair<const char *, size_t>{OSSL_PKEY_PARAM_RSA_N, length}, {OSSL_PKEY_PARAM_RSA_FACTOR1, half}, {OSSL_PKEY_PARAM_RSA_FACTOR2, half},
+			{OSSL_PKEY_PARAM_RSA_EXPONENT1, half}, {OSSL_PKEY_PARAM_RSA_EXPONENT2, half}, {OSSL_PKEY_PARAM_RSA_COEFFICIENT1, half}, {OSSL_PKEY_PARAM_RSA_D, length}}) {
+		const auto number = number_bytes(key, name, size);
+		if (number.empty())
+			return {};
+		blob.insert(blob.end(), number.begin(), number.end());
+	}
+	return exponent.empty() ? std::vector<uint8_t>() : blob;
+}
+
+void answer_sized(ApiCall &call, uint64_t buffer, uint64_t size, std::span<const uint8_t> bytes)
+{
+	const uint32_t capacity = call.load<uint32_t>(size);
+	call.store<uint32_t>(size, uint32_t(bytes.size()));
+	if (buffer && capacity < bytes.size()) {
+		call.fail(error_more_data);
+		return;
+	}
+	if (buffer)
+		call.write(buffer, bytes);
+	call.ret(1);
+}
+
+namespace {
+
+void register_comparisons(ApiRegistry &registry)
+{
+	// CertVerifyTimeValidity(time, information): -1 before the certificate is valid, 1 after, 0 while it is.
+	registry.add("CertVerifyTimeValidity", 2, [](ApiCall &call) {
+		const InfoLayout layout(call.pointer_width());
+		const uint64_t at = call[0] ? call.load<uint64_t>(call[0]) : now_ticks();
+		call.ret(at < call.load<uint64_t>(call[1] + layout.not_before) ? uint64_t(-1) : at > call.load<uint64_t>(call[1] + layout.not_after) ? 1 : 0);
+	});
+	registry.add("CertVerifyValidityNesting", 2, [](ApiCall &call) {
+		const InfoLayout layout(call.pointer_width());
+		call.ret(call.load<uint64_t>(call[0] + layout.not_before) >= call.load<uint64_t>(call[1] + layout.not_before) &&
+			call.load<uint64_t>(call[0] + layout.not_after) <= call.load<uint64_t>(call[1] + layout.not_after));
+	});
+	registry.add("CertCompareCertificateName", 3, [](ApiCall &call) { call.ret(blob_bytes(call, call[1]) == blob_bytes(call, call[2])); });
+	registry.add("CertCompareIntegerBlob", 2, [](ApiCall &call) { call.ret(same_number(blob_bytes(call, call[0]), blob_bytes(call, call[1]))); });
+	// Two certificates are the same one when the same issuer gave them the same serial number.
+	registry.add("CertCompareCertificate", 3, [](ApiCall &call) {
+		const InfoLayout layout(call.pointer_width());
+		call.ret(blob_bytes(call, call[1] + layout.issuer) == blob_bytes(call, call[2] + layout.issuer) &&
+			same_number(blob_bytes(call, call[1] + layout.serial), blob_bytes(call, call[2] + layout.serial)));
+	});
+	registry.add("CertComparePublicKeyInfo", 3, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		call.ret(blob_bytes(call, call[1] + 3 * width) == blob_bytes(call, call[2] + 3 * width));
+	});
+	registry.add("CertGetPublicKeyLength", 2, [](ApiCall &call) {
+		const auto key = issuer_key(call, 1, call[1]);
+		if (key)
+			call.ret(uint32_t(EVP_PKEY_get_bits(key.get())));
+		else
+			call.fail(error_bad_encoding);
+	});
+	registry.add("CertFindExtension", 3, [](ApiCall &call) {
+		const auto found = call[0] ? find_extension(call, call.narrow(call[0], 128), call.u32(1), call[2]) : 0;
+		if (found)
+			call.ret(found);
+		else
+			call.fail(error_not_found);
+	});
+	// CertGetIntendedKeyUsage(encoding, information, use, size): the bits of the key usage extension, the rest of the buffer cleared.
