@@ -181,3 +181,70 @@ BOOL WINAPI HttpSendRequestExA(HINTERNET name, INTERNET_BUFFERSA *in, INTERNET_B
 	give_back(lines);
 	return result;
 }
+
+BOOL WINAPI InternetWriteFile(HINTERNET name, LPCVOID buffer, DWORD size, DWORD *put)
+{
+	struct handle *file = hold(name, 0);
+	DWORD error = 0;
+	if (!file)
+		return FALSE;
+	if (!put || (size && !buffer)) {
+		error = ERROR_INVALID_PARAMETER;
+	} else {
+		*put = 0;
+		if (file->kind == INTERNET_HANDLE_TYPE_FTP_FILE)
+			error = ftp_write(file, buffer, size, put);
+		else if (file->kind != INTERNET_HANDLE_TYPE_HTTP_REQUEST)
+			error = ERROR_INTERNET_INCORRECT_HANDLE_TYPE;
+		else if (!file->gathering)
+			error = ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+		else if (!add_bytes(&file->upload, buffer, size))
+			error = ERROR_NOT_ENOUGH_MEMORY;
+		else
+			*put = size;
+	}
+	release(file);
+	SetLastError(error);
+	return !error;
+}
+
+static BOOL finish_request(HINTERNET name)
+{
+	struct handle *request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	struct bytes upload;
+	BOOL result;
+	if (!request)
+		return FALSE;
+	if (!request->gathering) {
+		release(request);
+		return fail(ERROR_INTERNET_INCORRECT_HANDLE_STATE);
+	}
+	upload = request->upload;
+	memset(&request->upload, 0, sizeof request->upload);
+	request->gathering = FALSE;
+	/* Bytes are only added to it, so they start where the block does. */
+	result = send_request(request, upload.data, (DWORD)upload.length, TRUE);
+	release(request);
+	return result;
+}
+
+BOOL WINAPI HttpEndRequestW(HINTERNET name, INTERNET_BUFFERSW *out, DWORD flags, DWORD_PTR context) { return finish_request(name); }
+BOOL WINAPI HttpEndRequestA(HINTERNET name, INTERNET_BUFFERSA *out, DWORD flags, DWORD_PTR context) { return finish_request(name); }
+
+/* ---- InternetOpenUrl ---- */
+
+static DWORD open_target(struct handle *opened)
+{
+	if (opened->kind == INTERNET_HANDLE_TYPE_HTTP_REQUEST)
+		return perform(opened, NULL, 0);
+	return ERROR_SUCCESS;
+}
+
+static void open_later(struct task *task)
+{
+	struct handle *opened = task->handle;
+	const DWORD error = open_target(opened);
+	complete(opened, error ? 0 : (DWORD_PTR)opened->name, error);
+	if (error)
+		close_handle(opened);
+}
