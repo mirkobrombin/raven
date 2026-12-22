@@ -508,6 +508,7 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		for (const char *read : {".local/share/fonts", ".fonts", ".config/fontconfig", ".config/pulse", ".icons", ".local/share/icons", ".Xauthority"})
 			allow(ruleset, home / read, read_rights, all);
 	allow(ruleset, environment_path("XAUTHORITY"), read_rights, all);
+	allow(ruleset, environment_path("RAVEN_GAMEPAD_RECORDING"), read_rights, all);
 	// The host paths the program was granted when it started.
 	for (const auto &grant : sandbox().grants())
 		allow(ruleset, grant.host, grant.write ? all : read_rights, all);
