@@ -273,3 +273,45 @@ static BOOL set(struct handle *handle, DWORD option, const void *buffer, DWORD s
 	case INTERNET_OPTION_SECURITY_FLAGS:
 		if (!numeric)
 			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		if (!is_http(handle))
+			return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+		handle->security = number & (SECURITY_FLAG_IGNORE_REVOCATION | SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE |
+			SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
+		return TRUE;
+	case INTERNET_OPTION_SECONDARY_CACHE_KEY:
+	case INTERNET_OPTION_REQUEST_PRIORITY:
+	case INTERNET_OPTION_CLIENT_CERT_CONTEXT:
+		return is_http(handle) && option != INTERNET_OPTION_CLIENT_CERT_CONTEXT ? TRUE : fail(ERROR_INTERNET_INVALID_OPERATION);
+	default:
+		return fail(ERROR_INTERNET_INVALID_OPTION);
+	}
+}
+
+static BOOL set_named(HINTERNET name, DWORD option, const void *buffer, DWORD size, DWORD flags, BOOL wide)
+{
+	struct handle *handle = NULL;
+	BOOL done;
+	DWORD error;
+	if (flags & ~ISO_VALID_FLAGS)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (name && !(handle = hold(name, 0)))
+		return FALSE;
+	done = set(handle, option, buffer, size, wide);
+	error = GetLastError();
+	release(handle);
+	SetLastError(done ? ERROR_SUCCESS : error);
+	return done;
+}
+
+BOOL WINAPI InternetSetOptionW(HINTERNET name, DWORD option, LPVOID buffer, DWORD size) { return set_named(name, option, buffer, size, 0, TRUE); }
+BOOL WINAPI InternetSetOptionA(HINTERNET name, DWORD option, LPVOID buffer, DWORD size) { return set_named(name, option, buffer, size, 0, FALSE); }
+
+BOOL WINAPI InternetSetOptionExW(HINTERNET name, DWORD option, LPVOID buffer, DWORD size, DWORD flags)
+{
+	return set_named(name, option, buffer, size, flags, TRUE);
+}
+
+BOOL WINAPI InternetSetOptionExA(HINTERNET name, DWORD option, LPVOID buffer, DWORD size, DWORD flags)
+{
+	return set_named(name, option, buffer, size, flags, FALSE);
+}
