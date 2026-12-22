@@ -375,3 +375,29 @@ static HRESULT WINAPI document_SendOnRename(IOleAdviseHolder *iface, IMoniker *n
 {
 	return send(iface, RENAMED, name);
 }
+
+static HRESULT WINAPI document_SendOnSave(IOleAdviseHolder *iface)
+{
+	return send(iface, SAVED, NULL);
+}
+
+static HRESULT WINAPI document_SendOnClose(IOleAdviseHolder *iface)
+{
+	return send(iface, CLOSED, NULL);
+}
+
+static const IOleAdviseHolderVtbl document_vtbl = {document_QueryInterface, document_AddRef, document_Release, document_Advise, document_Unadvise,
+	document_EnumAdvise, document_SendOnRename, document_SendOnSave, document_SendOnClose};
+
+HRESULT WINAPI CreateOleAdviseHolder(LPOLEADVISEHOLDER *out)
+{
+	if (!out)
+		return E_POINTER;
+	document_holder *holder = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *holder);
+	*out = holder ? &holder->iface : NULL;
+	if (!holder)
+		return E_OUTOFMEMORY;
+	holder->iface.lpVtbl = (IOleAdviseHolderVtbl *)&document_vtbl;
+	holder->refs = 1;
+	return S_OK;
+}
