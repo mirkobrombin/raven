@@ -175,3 +175,101 @@ BOOL WINAPI InternetQueryOptionW(HINTERNET name, DWORD option, LPVOID buffer, DW
 BOOL WINAPI InternetQueryOptionA(HINTERNET name, DWORD option, LPVOID buffer, DWORD *size) { return query_named(name, option, buffer, size, FALSE); }
 
 /* ---- setting ---- */
+
+static BOOL replace_text(WCHAR **place, const void *buffer, DWORD size, BOOL wide)
+{
+	WCHAR *text = !buffer ? copy_text(L"") : wide ? copy_part(buffer, size) : widen_part(buffer, size);
+	if (!text)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	give_back(*place);
+	*place = text;
+	return TRUE;
+}
+
+static BOOL set(struct handle *handle, DWORD option, const void *buffer, DWORD size, BOOL wide)
+{
+	const DWORD number = buffer && size >= sizeof(DWORD) ? *(const DWORD *)buffer : 0;
+	const BOOL numeric = buffer && size == sizeof(DWORD);
+	switch (option) {
+	/* Settings are read when they are used, and connections are not kept for later, so there is nothing to renew. */
+	case INTERNET_OPTION_SETTINGS_CHANGED:
+	case INTERNET_OPTION_REFRESH:
+	case INTERNET_OPTION_PROXY_SETTINGS_CHANGED:
+	case INTERNET_OPTION_RESET_URLCACHE_SESSION:
+	case INTERNET_OPTION_IGNORE_OFFLINE:
+	case INTERNET_OPTION_SUPPRESS_BEHAVIOR:
+	case INTERNET_OPTION_DISABLE_AUTODIAL:
+	case INTERNET_OPTION_CODEPAGE:
+	case INTERNET_OPTION_CODEPAGE_PATH:
+	case INTERNET_OPTION_CODEPAGE_EXTRA:
+	case INTERNET_OPTION_IDN:
+	case INTERNET_OPTION_ERROR_MASK:
+	case INTERNET_OPTION_POLICY:
+	case INTERNET_OPTION_CONNECT_RETRIES:
+	case INTERNET_OPTION_CONNECT_BACKOFF:
+	case INTERNET_OPTION_READ_BUFFER_SIZE:
+	case INTERNET_OPTION_WRITE_BUFFER_SIZE:
+	case INTERNET_OPTION_ENABLE_HTTP_PROTOCOL:
+	case INTERNET_OPTION_HTTP_VERSION:
+		return TRUE;
+	case INTERNET_OPTION_END_BROWSER_SESSION:
+		end_cookie_session();
+		return TRUE;
+	case INTERNET_OPTION_CONNECTED_STATE:
+		if (!buffer || size < sizeof(DWORD))
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		InterlockedExchange(&offline, (number & (INTERNET_STATE_DISCONNECTED | INTERNET_STATE_DISCONNECTED_BY_USER)) != 0);
+		return TRUE;
+	case INTERNET_OPTION_MAX_CONNS_PER_SERVER:
+	case INTERNET_OPTION_MAX_CONNS_PER_1_0_SERVER:
+		if (!numeric)
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		if (!number)
+			return fail(ERROR_INVALID_PARAMETER);
+		*(option == INTERNET_OPTION_MAX_CONNS_PER_SERVER ? &connections_per_server : &connections_per_old_server) = number;
+		return TRUE;
+	case INTERNET_OPTION_PROXY:
+		if (!buffer || size < sizeof(INTERNET_PROXY_INFO))
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		return take_proxy(handle ? session_of(handle) : NULL, buffer, wide);
+	case INTERNET_OPTION_PER_CONNECTION_OPTION:
+		if (size < sizeof(INTERNET_PER_CONN_OPTION_LISTW))
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		return connection_options((void *)buffer, TRUE, wide);
+	}
+	if (!handle)
+		return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+	switch (option) {
+	case INTERNET_OPTION_CONNECT_TIMEOUT:
+	case INTERNET_OPTION_SEND_TIMEOUT:
+	case INTERNET_OPTION_DATA_SEND_TIMEOUT:
+	case INTERNET_OPTION_RECEIVE_TIMEOUT:
+	case INTERNET_OPTION_DATA_RECEIVE_TIMEOUT:
+		if (!numeric)
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		*(option == INTERNET_OPTION_CONNECT_TIMEOUT ? &handle->connect_timeout :
+			option == INTERNET_OPTION_SEND_TIMEOUT || option == INTERNET_OPTION_DATA_SEND_TIMEOUT ? &handle->send_timeout : &handle->receive_timeout) = number;
+		return TRUE;
+	case INTERNET_OPTION_HTTP_DECODING:
+		if (!numeric)
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		handle->decode = number != 0;
+		return TRUE;
+	case INTERNET_OPTION_CONTEXT_VALUE:
+		if (size != sizeof handle->context || !buffer)
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
+		memcpy(&handle->context, buffer, sizeof handle->context);
+		return TRUE;
+	case INTERNET_OPTION_USER_AGENT:
+		return replace_text(&session_of(handle)->agent, buffer, size, wide);
+	case INTERNET_OPTION_USERNAME:
+		return replace_text(&handle->user, buffer, size, wide);
+	case INTERNET_OPTION_PASSWORD:
+		return replace_text(&handle->password, buffer, size, wide);
+	case INTERNET_OPTION_PROXY_USERNAME:
+		return replace_text(&session_of(handle)->user, buffer, size, wide);
+	case INTERNET_OPTION_PROXY_PASSWORD:
+		return replace_text(&session_of(handle)->password, buffer, size, wide);
+	case INTERNET_OPTION_SECURITY_FLAGS:
+		if (!numeric)
+			return fail(ERROR_INTERNET_BAD_OPTION_LENGTH);
