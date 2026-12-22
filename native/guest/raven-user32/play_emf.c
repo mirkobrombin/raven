@@ -469,3 +469,73 @@ static BOOL play_state(player *play, HDC dc, const ENHMETARECORD *record)
 	}
 	return FALSE;
 }
+
+/* The records that make, choose and drop objects; FALSE for any other. */
+static BOOL play_objects(HDC dc, HANDLETABLE *table, const ENHMETARECORD *record, UINT handles)
+{
+	const DWORD index = record->dParm[0];
+	HGDIOBJ object = NULL;
+	switch (record->iType) {
+	case EMR_SELECTOBJECT:
+	case EMR_SELECTPALETTE:
+		object = index & 0x80000000 ? GetStockObject(index & 0x7fffffff) : index < handles ? table->objectHandle[index] : NULL;
+		if (object)
+			record->iType == EMR_SELECTPALETTE || GetObjectType(object) == OBJ_PAL ? (HGDIOBJ)SelectPalette(dc, object, TRUE) : SelectObject(dc, object);
+		return TRUE;
+	case EMR_REALIZEPALETTE:
+		RealizePalette(dc);
+		return TRUE;
+	case EMR_DELETEOBJECT:
+		hold(table, handles, index, NULL);
+		return TRUE;
+	case EMR_CREATEPEN:
+		object = CreatePenIndirect(&((const EMRCREATEPEN *)record)->lopn);
+		break;
+	case EMR_EXTCREATEPEN:
+		object = extended_pen((const EMREXTCREATEPEN *)record);
+		break;
+	case EMR_CREATEBRUSHINDIRECT: {
+		const LOGBRUSH32 *given = &((const EMRCREATEBRUSHINDIRECT *)record)->lb;
+		LOGBRUSH brush = {given->lbStyle, given->lbColor, given->lbHatch};
+		object = CreateBrushIndirect(&brush);
+		break;
+	}
+	case EMR_CREATEMONOBRUSH:
+	case EMR_CREATEDIBPATTERNBRUSHPT:
+		object = pattern_brush((const EMRCREATEDIBPATTERNBRUSHPT *)record);
+		break;
+	case EMR_EXTCREATEFONTINDIRECTW:
+		object = CreateFontIndirectW((const LOGFONTW *)&((const EMREXTCREATEFONTINDIRECTW *)record)->elfw);
+		break;
+	case EMR_CREATEPALETTE:
+		object = CreatePalette(&((const EMRCREATEPALETTE *)record)->lgpl);
+		break;
+	case EMR_SETPALETTEENTRIES: {
+		const EMRSETPALETTEENTRIES *entries = (const EMRSETPALETTEENTRIES *)record;
+		if (index < handles)
+			SetPaletteEntries(table->objectHandle[index], entries->iStart, entries->cEntries, entries->aPalEntries);
+		return TRUE;
+	}
+	case EMR_RESIZEPALETTE:
+		if (index < handles)
+			ResizePalette(table->objectHandle[index], record->dParm[1]);
+		return TRUE;
+	default:
+		return FALSE;
+	}
+	hold(table, handles, index, object);
+	return TRUE;
+}
+
+static BOOL play_region(HDC dc, HANDLETABLE *table, const ENHMETARECORD *record, UINT handles)
+{
+	/* The bounds, the size of the region, then the brush of the ones that have it. */
+	const DWORD size = record->dParm[4], brush = record->dParm[5];
+	const BOOL fill = record->iType == EMR_FILLRGN, frame = record->iType == EMR_FRAMERGN;
+	HRGN region = read_region((const RGNDATA *)&record->dParm[frame ? 8 : fill ? 6 : 5], size);
+	HGDIOBJ object = !fill && !frame ? NULL : brush & 0x80000000 ? GetStockObject(brush & 0x7fffffff) : brush < handles ? table->objectHandle[brush] : NULL;
+	BOOL done = frame ? FrameRgn(dc, region, object, record->dParm[6], record->dParm[7]) : fill ? FillRgn(dc, region, object) :
+		record->iType == EMR_INVERTRGN ? InvertRgn(dc, region) : PaintRgn(dc, region);
+	DeleteObject(region);
+	return done;
+}
