@@ -247,3 +247,68 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 	// GMEM_ and LMEM_ flags with the lock count: a block that is not locked.
 	registry.add("GlobalFlags", 1, [](ApiCall &call) { call.ret(0); });
 	registry.add("LocalFlags", 1, [](ApiCall &call) { call.ret(0); });
+
+	// ---- what the computer is ----
+	registry.add("GetFirmwareType", 1, [](ApiCall &call) {
+		call.store<uint32_t>(call[0], 2);  // FirmwareTypeUefi
+		call.ret(1);
+	});
+	registry.add("GetNumaNodeProcessorMask", 2, [](ApiCall &call) {
+		if (call[0] & 0xff) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store<uint64_t>(call[1], processor_mask());
+		call.ret(1);
+	});
+	// GROUP_AFFINITY: the mask, the group and three reserved words.
+	registry.add("GetNumaNodeProcessorMaskEx", 2, [](ApiCall &call) {
+		if (call[0] & 0xffff) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		call.write(call[1], std::vector<uint8_t>(width + 8, 0));
+		call.store_pointer(call[1], processor_mask());
+		call.ret(1);
+	});
+	for (const bool extended : {false, true}) {
+		registry.add(extended ? "GetNumaAvailableMemoryNodeEx" : "GetNumaAvailableMemoryNode", 2, [](ApiCall &call) {
+			if (call[0] & 0xff) {
+				call.fail(error_invalid_parameter);
+				return;
+			}
+			call.store<uint64_t>(call[1], uint64_t(::sysconf(_SC_AVPHYS_PAGES)) * uint64_t(::sysconf(_SC_PAGESIZE)));
+			call.ret(1);
+		});
+		registry.add(extended ? "GetNumaProximityNodeEx" : "GetNumaProximityNode", 2, [extended](ApiCall &call) {
+			if (extended)
+				call.store<uint16_t>(call[1], 0);
+			else
+				call.store<uint8_t>(call[1], 0);
+			call.ret(1);
+		});
+	}
+	registry.add("GetNumaNodeNumberFromHandle", 2, [](ApiCall &call) {
+		call.store<uint16_t>(call[1], 0);
+		call.ret(1);
+	});
+	// Data execution prevention is always on, and programs cannot turn it off.
+	registry.add("GetSystemDEPPolicy", 0, [](ApiCall &call) { call.ret(1); });
+	registry.add("GetProcessDEPPolicy", 3, [](ApiCall &call) {
+		call.store<uint32_t>(call[1], 1);
+		call.store<uint32_t>(call[2], 1);
+		call.ret(1);
+	});
+	registry.add("GetProcessPriorityBoost", 2, [](ApiCall &call) {
+		call.store<uint32_t>(call[1], 0);
+		call.ret(1);
+	});
+	registry.add("IsSystemResumeAutomatic", 0, [](ApiCall &call) { call.ret(0); });
+	registry.add("GetSystemFileCacheSize", 3, [](ApiCall &call) {
+		call.store_pointer(call[0], 0x100000);
+		call.store_pointer(call[1], call.pointer_width() == 4 ? 0x20000000ULL : 0x10000000000ULL);
+		call.store<uint32_t>(call[2], 0);
+		call.ret(1);
+	});
+	registry.add("SetThreadUILanguage", 1, [](ApiCall &call) { call.ret(call[0] & 0xffff ? call[0] & 0xffff : 0x409); });
