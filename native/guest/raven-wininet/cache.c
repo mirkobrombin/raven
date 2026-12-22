@@ -79,3 +79,94 @@ BOOL WINAPI CreateUrlCacheEntryA(LPCSTR url, DWORD expected, LPCSTR extension, L
 	give_back(wide_extension);
 	return made;
 }
+
+BOOL WINAPI CommitUrlCacheEntryW(LPCWSTR url, LPCWSTR file, FILETIME expires, FILETIME modified, DWORD type, LPWSTR head, DWORD length, LPCWSTR extension,
+	LPCWSTR original)
+{
+	WIN32_FILE_ATTRIBUTE_DATA data = {0};
+	struct cache_entry *entry;
+	BOOL done = TRUE;
+	if (!url || !url[0])
+		return fail(ERROR_INVALID_PARAMETER);
+	if (file && !GetFileAttributesExW(file, GetFileExInfoStandard, &data))
+		return FALSE;
+	open_index();
+	entry = add_entry(url);
+	if (!entry) {
+		done = fail(ERROR_NOT_ENOUGH_MEMORY);
+	} else if (entry->uses && entry->file && file && lstrcmpiW(entry->file, file)) {
+		done = fail(ERROR_SHARING_VIOLATION);
+	} else {
+		if (entry->file && (!file || lstrcmpiW(entry->file, file)))
+			DeleteFileW(entry->file);
+		give_back(entry->file);
+		give_back(entry->head);
+		give_back(entry->extension);
+		entry->file = copy_text(file);
+		entry->head = head ? copy_part(head, length ? length : (DWORD)lstrlenW(head)) : NULL;
+		entry->extension = copy_text(extension);
+		entry->type = type | (starts_with(url, L"cookie:") ? COOKIE_CACHE_ENTRY : starts_with(url, L"visited:") ? URLHISTORY_CACHE_ENTRY : 0);
+		if (!(entry->type & (NORMAL_CACHE_ENTRY | STICKY_CACHE_ENTRY)))
+			entry->type |= NORMAL_CACHE_ENTRY;
+		entry->size = (ULONGLONG)data.nFileSizeHigh << 32 | data.nFileSizeLow;
+		entry->modified = modified;
+		entry->expires = expires;
+		++entry->hits;
+		GetSystemTimeAsFileTime(&entry->accessed);
+		entry->synced = entry->accessed;
+	}
+	close_index(done);
+	return done;
+}
+
+BOOL WINAPI CommitUrlCacheEntryA(LPCSTR url, LPCSTR file, FILETIME expires, FILETIME modified, DWORD type, LPBYTE head, DWORD length, LPCSTR extension,
+	LPCSTR original)
+{
+	WCHAR *wide_url = widen(url), *wide_file = widen(file), *wide_extension = widen(extension);
+	WCHAR *wide_head = head ? widen_part((const char *)head, length ? length : (DWORD)-1) : NULL;
+	const BOOL done = CommitUrlCacheEntryW(wide_url, wide_file, expires, modified, type, wide_head, 0, wide_extension, NULL);
+	const DWORD error = GetLastError();
+	give_back(wide_url);
+	give_back(wide_file);
+	give_back(wide_extension);
+	give_back(wide_head);
+	SetLastError(error);
+	return done;
+}
+
+/* ---- asking for entries ---- */
+
+static BOOL get_entry(const WCHAR *url, void *buffer, DWORD *size, BOOL use, BOOL wide)
+{
+	struct cache_entry *entry;
+	BOOL done;
+	if (!url)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	entry = find_entry(url);
+	if (!entry || (use && !entry->file))
+		done = fail(entry ? ERROR_INVALID_DATA : ERROR_FILE_NOT_FOUND);
+	else if (use && GetFileAttributesW(entry->file) == INVALID_FILE_ATTRIBUTES)
+		done = fail(ERROR_FILE_NOT_FOUND);
+	else if (size || use)
+		done = give_entry(entry, buffer, size, wide);
+	else
+		done = TRUE;
+	if (done && use) {
+		++entry->uses;
+		++entry->hits;
+		GetSystemTimeAsFileTime(&entry->accessed);
+	}
+	close_index(done && use);
+	return done;
+}
+
+BOOL WINAPI GetUrlCacheEntryInfoW(LPCWSTR url, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size) { return get_entry(url, entry, size, FALSE, TRUE); }
+
+BOOL WINAPI GetUrlCacheEntryInfoA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = get_entry(wide, entry, size, FALSE, FALSE);
+	give_back(wide);
+	return done;
+}
