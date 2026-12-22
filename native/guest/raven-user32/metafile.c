@@ -96,3 +96,95 @@ static HGDIOBJ read_file(const WCHAR *name, BOOL enhanced)
 	CloseHandle(handle);
 	return metafile;
 }
+
+static HGDIOBJ finish(HDC dc, BOOL enhanced)
+{
+	WCHAR *name = NULL;
+	HGDIOBJ metafile = RavenMetafileClose(dc, enhanced, &name);
+	if (metafile && name)
+		write_file(metafile, enhanced, name);
+	gdi_free(name);
+	return metafile;
+}
+
+/* A copy in memory, or one that is also in a file. */
+static HGDIOBJ copy(HGDIOBJ metafile, BOOL enhanced, const WCHAR *file)
+{
+	UINT size;
+	if (file && !write_file(metafile, enhanced, file))
+		return NULL;
+	BYTE *bytes = metafile_bytes(metafile, enhanced, &size);
+	HGDIOBJ made = !bytes ? NULL : enhanced ? (HGDIOBJ)SetEnhMetaFileBits(size, bytes) : (HGDIOBJ)SetMetaFileBitsEx(size, bytes);
+	gdi_free(bytes);
+	return made;
+}
+
+HDC WINAPI CreateEnhMetaFileW(HDC reference, LPCWSTR file, const RECT *frame, LPCWSTR description)
+{
+	return create(TRUE, reference, file, frame, description);
+}
+
+HDC WINAPI CreateEnhMetaFileA(HDC reference, LPCSTR file, const RECT *frame, LPCSTR description)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL, *text = NULL;
+	if (description) {
+		/* The names of the program and of the picture, each with its zero. */
+		int length = lstrlenA(description) + 1;
+		text = widen(description, length + lstrlenA(description + length) + 1);
+	}
+	HDC dc = (!file || name) && (!description || text) ? create(TRUE, reference, name, frame, text) : NULL;
+	gdi_free(text);
+	gdi_free(name);
+	return dc;
+}
+
+HDC WINAPI CreateMetaFileW(LPCWSTR file) { return create(FALSE, NULL, file, NULL, NULL); }
+
+HDC WINAPI CreateMetaFileA(LPCSTR file)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL;
+	HDC dc = !file || name ? create(FALSE, NULL, name, NULL, NULL) : NULL;
+	gdi_free(name);
+	return dc;
+}
+
+HENHMETAFILE WINAPI CloseEnhMetaFile(HDC dc) { return finish(dc, TRUE); }
+HMETAFILE WINAPI CloseMetaFile(HDC dc) { return finish(dc, FALSE); }
+
+HENHMETAFILE WINAPI GetEnhMetaFileW(LPCWSTR file) { return read_file(file, TRUE); }
+HMETAFILE WINAPI GetMetaFileW(LPCWSTR file) { return read_file(file, FALSE); }
+
+HENHMETAFILE WINAPI GetEnhMetaFileA(LPCSTR file)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL;
+	HGDIOBJ metafile = read_file(name, TRUE);
+	gdi_free(name);
+	return metafile;
+}
+
+HMETAFILE WINAPI GetMetaFileA(LPCSTR file)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL;
+	HGDIOBJ metafile = read_file(name, FALSE);
+	gdi_free(name);
+	return metafile;
+}
+
+HENHMETAFILE WINAPI CopyEnhMetaFileW(HENHMETAFILE metafile, LPCWSTR file) { return copy(metafile, TRUE, file); }
+HMETAFILE WINAPI CopyMetaFileW(HMETAFILE metafile, LPCWSTR file) { return copy(metafile, FALSE, file); }
+
+HENHMETAFILE WINAPI CopyEnhMetaFileA(HENHMETAFILE metafile, LPCSTR file)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL;
+	HGDIOBJ made = !file || name ? copy(metafile, TRUE, name) : NULL;
+	gdi_free(name);
+	return made;
+}
+
+HMETAFILE WINAPI CopyMetaFileA(HMETAFILE metafile, LPCSTR file)
+{
+	WCHAR *name = file ? widen(file, -1) : NULL;
+	HGDIOBJ made = !file || name ? copy(metafile, FALSE, name) : NULL;
+	gdi_free(name);
+	return made;
+}
