@@ -612,3 +612,48 @@ static HRESULT WINAPI part_current(IMFMediaBuffer *self, DWORD *out)
 	*out = ((buffer_part *)self)->current;
 	return S_OK;
 }
+
+static HRESULT WINAPI part_set_current(IMFMediaBuffer *self, DWORD length)
+{
+	buffer_part *part = (buffer_part *)self;
+	if (length > part->length)
+		return E_INVALIDARG;
+	part->current = length;
+	return S_OK;
+}
+
+static HRESULT WINAPI part_longest(IMFMediaBuffer *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((buffer_part *)self)->length;
+	return S_OK;
+}
+
+static IMFMediaBufferVtbl part_table = {part_query, part_reference, part_release, part_lock, part_unlock, part_current, part_set_current, part_longest};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateMediaBufferWrapper(IMFMediaBuffer *whole, DWORD offset, DWORD length, IMFMediaBuffer **out)
+{
+	buffer_part *part;
+	DWORD longest;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!whole)
+		return E_INVALIDARG;
+	status = IMFMediaBuffer_GetMaxLength(whole, &longest);
+	if (FAILED(status))
+		return status;
+	if (offset > longest || length > longest - offset)
+		return E_INVALIDARG;
+	if (!(part = LocalAlloc(LPTR, sizeof *part)))
+		return E_OUTOFMEMORY;
+	part->face.lpVtbl = &part_table;
+	part->references = 1;
+	IMFMediaBuffer_AddRef(part->whole = whole);
+	part->offset = offset;
+	part->length = length;
+	*out = &part->face;
+	return S_OK;
+}
