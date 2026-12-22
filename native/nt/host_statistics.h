@@ -32,6 +32,13 @@ struct DiskCounters {
 };
 std::vector<DiskCounters> disk_counters();
 
+// What went through a network interface, in bytes and packets.
+struct InterfaceCounters {
+	std::string name;
+	uint64_t received = 0, packets_received = 0, sent = 0, packets_sent = 0;
+};
+std::vector<InterfaceCounters> interface_counters();
+
 // The number after a word at the start of a line of /proc/stat, such as "ctxt".
 uint64_t kernel_count(const std::string &name);
 

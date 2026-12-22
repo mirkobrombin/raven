@@ -72,6 +72,28 @@ std::vector<DiskCounters> disk_counters()
 	return disks;
 }
 
+std::vector<InterfaceCounters> interface_counters()
+{
+	std::vector<InterfaceCounters> interfaces;
+	std::ifstream file("/proc/net/dev");
+	for (std::string line; std::getline(file, line);) {
+		const auto colon = line.find(':');
+		if (colon == line.npos)
+			continue;
+		InterfaceCounters entry;
+		entry.name = line.substr(line.find_first_not_of(' '), colon - line.find_first_not_of(' '));
+		std::istringstream fields(line.substr(colon + 1));
+		uint64_t skipped = 0;
+		fields >> entry.received >> entry.packets_received;
+		for (int field = 0; field < 6; ++field)
+			fields >> skipped;
+		fields >> entry.sent >> entry.packets_sent;
+		if (entry.name != "lo")
+			interfaces.push_back(std::move(entry));
+	}
+	return interfaces;
+}
+
 uint64_t kernel_count(const std::string &name)
 {
 	std::ifstream file("/proc/stat");
