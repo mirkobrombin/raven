@@ -4104,6 +4104,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #endif
 	register_host_api(api_registry, kernel);
 	register_network_api(api_registry, kernel);
+	register_endpoint_api(api_registry, kernel);
+	register_route_api(api_registry, kernel);
 	register_credential_api(api_registry, kernel);
 	register_pipe_api(api_registry, kernel);
 	register_job_api(api_registry, kernel);

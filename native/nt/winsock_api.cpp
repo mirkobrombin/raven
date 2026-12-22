@@ -2268,67 +2268,6 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	// The TCP endpoints of the host with the process that owns each one (iphlpapi): programs check who is on the other end of a
-	// connection to themselves.
-	registry.add("GetExtendedTcpTable", 6, [](ApiCall &call) {
-		constexpr uint32_t af_inet = 2, af_inet6 = 23, insufficient_buffer = 122, invalid_parameter = 87, not_supported = 50;
-		const uint32_t family = call.u32(3), kind = call.u32(4);
-		if (!call[1] || (family != af_inet && family != af_inet6)) {
-			call.ret(invalid_parameter);
-			return;
-		}
-		// TCP_TABLE_BASIC_* (0-2) and TCP_TABLE_OWNER_PID_* (3-5); the module tables are not offered.
-		if (kind > 5) {
-			call.ret(not_supported);
-			return;
-		}
-		const bool v6 = family == af_inet6, owner = kind >= 3;
-		const bool listeners = kind == 0 || kind == 2 || kind == 3 || kind == 5, connections = kind == 0 || kind == 1 || kind == 4 || kind == 5;
-		auto entries = tcp_entries(v6);
-		std::erase_if(entries, [&](const TcpEntry &entry) { return entry.state == 2 ? !listeners : !connections; });
-		if (call.u32(2))
-			std::sort(entries.begin(), entries.end(), [](const TcpEntry &a, const TcpEntry &b) {
-				return std::tie(a.local, a.local_port, a.remote, a.remote_port) < std::tie(b.local, b.local_port, b.remote, b.remote_port);
-			});
-		const size_t row = v6 ? (owner ? 56 : 52) : (owner ? 24 : 20);
-		const uint32_t needed = uint32_t(4 + row * entries.size());
-		const uint32_t capacity = call.load<uint32_t>(call[1]);
-		if (!call[0] || capacity < needed) {
-			call.store<uint32_t>(call[1], needed);
-			call.ret(insufficient_buffer);
-			return;
-		}
-		std::vector<uint8_t> bytes(needed, 0);
-		const auto put = [&](size_t at, uint32_t value) { std::memcpy(bytes.data() + at, &value, 4); };
-		put(0, uint32_t(entries.size()));
-		for (size_t index = 0; index < entries.size(); ++index) {
-			const auto &entry = entries[index];
-			const size_t at = 4 + index * row;
-			const uint32_t local_port = htons(uint16_t(entry.local_port)), remote_port = htons(uint16_t(entry.remote_port));
-			if (!v6) {
-				// MIB_TCPROW(_OWNER_PID): state, local address and port, remote address and port, owner.
-				put(at, entry.state);
-				std::memcpy(bytes.data() + at + 4, entry.local.data(), 4);
-				put(at + 8, local_port);
-				std::memcpy(bytes.data() + at + 12, entry.remote.data(), 4);
-				put(at + 16, entry.state == 2 ? 0 : remote_port);
-				if (owner)
-					put(at + 20, entry.pid);
-			} else {
-				// MIB_TCP6ROW(_OWNER_PID): local address, scope, port, remote address, scope, port, state, owner.
-				std::memcpy(bytes.data() + at, entry.local.data(), 16);
-				put(at + 20, local_port);
-				std::memcpy(bytes.data() + at + 24, entry.remote.data(), 16);
-				put(at + 44, entry.state == 2 ? 0 : remote_port);
-				put(at + 48, entry.state);
-				if (owner)
-					put(at + 52, entry.pid);
-			}
-		}
-		call.write(call[0], bytes);
-		call.store<uint32_t>(call[1], needed);
-		call.ret(0);
-	});
 	registry.add("ioctlsocket", 3, [socket_of, fail](ApiCall &call) {
 		const auto socket = socket_of(call[0]);
 		if (!socket || !call[2]) {

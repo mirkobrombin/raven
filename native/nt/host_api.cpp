@@ -2086,7 +2086,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[4], answer);
 		call.ret(0);
 	});
-	registry.add("ConvertInterfaceGuidToLuid", 2, [](ApiCall &call) { call.ret(1168); });
 	// A LUID is made from the interface's type and index (interface_luid), so the conversions go both ways over the host's interfaces.
 	// An interface's name is its type's word and the index in the LUID, as "ethernet_2"; a type without a word is named "iftype" and
 	// its number. They return their error code rather than setting the thread's last error.

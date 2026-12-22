@@ -151,6 +151,8 @@ bool afd_device_control(KernelContext &context, ApiCall &call);
 std::optional<bool> afd_cancel(KernelContext &context, uint64_t handle, uint64_t status_block);
 void register_host_api(ApiRegistry &registry, KernelContext &context);
 void register_network_api(ApiRegistry &registry, KernelContext &context);
+void register_endpoint_api(ApiRegistry &registry, KernelContext &context);
+void register_route_api(ApiRegistry &registry, KernelContext &context);
 // The credentials programs keep for the user (CredWrite and its family).
 void register_credential_api(ApiRegistry &registry, KernelContext &context);
 // XInput and the host's game controllers.

@@ -1582,6 +1582,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 #endif
 	register_host_api(shared_api, kernel);
 	register_network_api(shared_api, kernel);
+	register_endpoint_api(shared_api, kernel);
+	register_route_api(shared_api, kernel);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);
