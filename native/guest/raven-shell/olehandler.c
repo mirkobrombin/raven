@@ -159,3 +159,100 @@ static HRESULT run(handler *self, IBindCtx *context)
 }
 
 /* --- The object. --- */
+
+static HRESULT WINAPI inner_QueryInterface(IUnknown *iface, REFIID iid, void **out)
+{
+	handler *self = SELF(iface, inner);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualIID(iid, &IID_IUnknown))
+		*out = &self->inner;
+	else if (IsEqualIID(iid, &IID_IOleObject))
+		*out = &self->object;
+	else if (IsEqualIID(iid, &IID_IRunnableObject))
+		*out = &self->runnable;
+	else if (IsEqualIID(iid, &IID_IDataObject))
+		*out = &self->data;
+	else if (IsEqualIID(iid, &IID_IPersist) || IsEqualIID(iid, &IID_IPersistStorage))
+		*out = &self->persist;
+	else if (IsEqualIID(iid, &IID_IOleLink) && self->linked)
+		*out = &self->link;
+	else if (IsEqualIID(iid, &IID_IViewObject) || IsEqualIID(iid, &IID_IViewObject2) || IsEqualIID(iid, &IID_IOleCache) || IsEqualIID(iid, &IID_IOleCache2) ||
+		IsEqualIID(iid, &IID_IOleCacheControl))
+		return IUnknown_QueryInterface(self->cache, iid, out);
+	if (!*out)
+		/* Any other interface is of the program, when it runs. */
+		return self->server ? IOleObject_QueryInterface(self->server, iid, out) : E_NOINTERFACE;
+	IUnknown_AddRef((IUnknown *)*out);
+	return S_OK;
+}
+
+static ULONG WINAPI inner_AddRef(IUnknown *iface)
+{
+	return InterlockedIncrement(&SELF(iface, inner)->refs);
+}
+
+static ULONG WINAPI inner_Release(IUnknown *iface)
+{
+	handler *self = SELF(iface, inner);
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (refs)
+		return refs;
+	/* What is let go of may hold and release the outer object once more. */
+	self->refs = 1;
+	self->outer = &self->inner;
+	IUnknown_AddRef(&self->inner);
+	stop(self);
+	release(&self->cache);
+	release(&self->factory);
+	release(&self->site);
+	release(&self->storage);
+	release(&self->listeners);
+	release(&self->data_listeners);
+	release(&self->source);
+	CoTaskMemFree(self->application);
+	CoTaskMemFree(self->document);
+	HeapFree(GetProcessHeap(), 0, self);
+	return 0;
+}
+
+/* --- What the object that runs says. --- */
+
+static HRESULT WINAPI sink_QueryInterface(IAdviseSink *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAdviseSink) ? iface : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI sink_AddRef(IAdviseSink *iface)
+{
+	return 2;
+}
+
+static ULONG WINAPI sink_Release(IAdviseSink *iface)
+{
+	return 1;
+}
+
+static void WINAPI sink_OnDataChange(IAdviseSink *iface, FORMATETC *format, STGMEDIUM *medium)
+{
+	handler *self = SELF(iface, sink);
+	if (self->data_listeners)
+		IDataAdviseHolder_SendOnDataChange(self->data_listeners, &self->data, 0, 0);
+}
+
+static void WINAPI sink_OnViewChange(IAdviseSink *iface, DWORD aspect, LONG index)
+{
+}
+
+static void WINAPI sink_OnRename(IAdviseSink *iface, IMoniker *name)
+{
+	handler *self = SELF(iface, sink);
+	if (self->linked)
+		hold(&self->source, name);
+	if (self->listeners)
+		IOleAdviseHolder_SendOnRename(self->listeners, name);
+}
