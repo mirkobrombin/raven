@@ -225,3 +225,86 @@ NATIVE(void *) RtlImageRvaToVa(const IMAGE_NT_HEADERS *headers, HMODULE module, 
 		*last = section;
 	return (BYTE *)module + section->PointerToRawData + (rva - section->VirtualAddress);
 }
+
+/* A module handle whose lowest bits are set is a file mapped as data. */
+NATIVE(void *) RtlImageDirectoryEntryToData(HMODULE module, BOOLEAN image, WORD directory, ULONG *size)
+{
+	if ((ULONG_PTR)module & 3) {
+		module = (HMODULE)((ULONG_PTR)module & ~(ULONG_PTR)3);
+		image = FALSE;
+	}
+	const IMAGE_NT_HEADERS *headers = headers_of(module);
+	const IMAGE_DATA_DIRECTORY *entries;
+	DWORD count, header_size;
+	if (!headers)
+		return NULL;
+	if (headers->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+		const IMAGE_OPTIONAL_HEADER64 *optional = (const IMAGE_OPTIONAL_HEADER64 *)&headers->OptionalHeader;
+		entries = optional->DataDirectory;
+		count = optional->NumberOfRvaAndSizes;
+		header_size = optional->SizeOfHeaders;
+	} else {
+		const IMAGE_OPTIONAL_HEADER32 *optional = (const IMAGE_OPTIONAL_HEADER32 *)&headers->OptionalHeader;
+		entries = optional->DataDirectory;
+		count = optional->NumberOfRvaAndSizes;
+		header_size = optional->SizeOfHeaders;
+	}
+	if (directory >= count || !entries[directory].VirtualAddress)
+		return NULL;
+	*size = entries[directory].Size;
+	if (image || entries[directory].VirtualAddress < header_size)
+		return (BYTE *)module + entries[directory].VirtualAddress;
+	return RtlImageRvaToVa(headers, module, entries[directory].VirtualAddress, NULL);
+}
+
+NATIVE(void *) RtlFindExportedRoutineByName(HMODULE module, const char *name)
+{
+	return (void *)GetProcAddress(module, name);
+}
+
+/* What names a resource, from the type down to the language; `level` says how many of them are given. */
+typedef struct {
+	ULONG_PTR Type, Name, Language;
+} LDR_RESOURCE_INFO;
+
+NATIVE(NTSTATUS) LdrFindResource_U(HMODULE module, const LDR_RESOURCE_INFO *info, ULONG level, const IMAGE_RESOURCE_DATA_ENTRY **entry)
+{
+	if (level < 2 || level > 3)
+		return STATUS_INVALID_PARAMETER;
+	const HRSRC found = level == 3 ? FindResourceExW(module, (const WCHAR *)info->Type, (const WCHAR *)info->Name, (WORD)info->Language) :
+		FindResourceW(module, (const WCHAR *)info->Name, (const WCHAR *)info->Type);
+	*entry = (const IMAGE_RESOURCE_DATA_ENTRY *)found;
+	return done(found != NULL);
+}
+
+NATIVE(NTSTATUS) LdrAccessResource(HMODULE module, const IMAGE_RESOURCE_DATA_ENTRY *entry, void **data, ULONG *size)
+{
+	const HGLOBAL loaded = LoadResource(module, (HRSRC)entry);
+	if (!loaded)
+		return last_status();
+	if (data)
+		*data = LockResource(loaded);
+	if (size)
+		*size = SizeofResource(module, (HRSRC)entry);
+	return STATUS_SUCCESS;
+}
+
+/* The message of an identifier in a module's message table: blocks of consecutive identifiers, each entry its size, flags and text. */
+NATIVE(NTSTATUS) RtlFindMessage(HMODULE module, ULONG type, ULONG language, ULONG identifier, const MESSAGE_RESOURCE_ENTRY **entry)
+{
+	const HRSRC found = FindResourceExW(module, (const WCHAR *)(ULONG_PTR)type, MAKEINTRESOURCEW(1), (WORD)language);
+	const MESSAGE_RESOURCE_DATA *table = found ? LockResource(LoadResource(module, found)) : NULL;
+	if (!table)
+		return STATUS_MESSAGE_NOT_FOUND;
+	for (DWORD index = 0; index < table->NumberOfBlocks; ++index) {
+		const MESSAGE_RESOURCE_BLOCK *block = &table->Blocks[index];
+		if (identifier < block->LowId || identifier > block->HighId)
+			continue;
+		const BYTE *at = (const BYTE *)table + block->OffsetToEntries;
+		for (ULONG skip = identifier - block->LowId; skip; --skip)
+			at += ((const MESSAGE_RESOURCE_ENTRY *)at)->Length;
+		*entry = (const MESSAGE_RESOURCE_ENTRY *)at;
+		return STATUS_SUCCESS;
+	}
+	return STATUS_MESSAGE_NOT_FOUND;
+}
