@@ -57,6 +57,9 @@ typedef struct large_block {
 typedef struct heap {
 	ULONG magic, flags;
 	PVOID lock_word;
+	/* The thread that holds the heap through HeapLock, whose own calls go on, and how many times over. */
+	HANDLE holder;
+	ULONG depth;
 	ULONG protection;
 	BOOLEAN growable;
 	segment *segments;
@@ -74,14 +77,14 @@ static BOOLEAN initialized;
 /* The lock is a word as an SRW lock is: the thread that releases it and asks again gets it back rather than queueing behind a waiter. */
 static void heap_lock(heap *owner, ULONG flags)
 {
-	if ((flags | owner->flags) & HEAP_NO_SERIALIZE)
+	if ((flags | owner->flags) & HEAP_NO_SERIALIZE || owner->holder == TEB_THREAD_ID)
 		return;
 	RavenAcquireSRWLockExclusive((PRTL_SRWLOCK)&owner->lock_word);
 }
 
 static void heap_unlock(heap *owner, ULONG flags)
 {
-	if ((flags | owner->flags) & HEAP_NO_SERIALIZE)
+	if ((flags | owner->flags) & HEAP_NO_SERIALIZE || owner->holder == TEB_THREAD_ID)
 		return;
 	RavenReleaseSRWLockExclusive((PRTL_SRWLOCK)&owner->lock_word);
 }
@@ -666,3 +669,61 @@ NTSTATUS NTAPI RavenInitializeRTL(PVOID *heaps, ULONG capacity)
 	initialized = TRUE;
 	return STATUS_SUCCESS;
 }
+
+/* ---- HeapLock, HeapWalk and GetProcessHeaps ---- */
+BOOLEAN NTAPI RtlLockHeap(PVOID handle)
+{
+	heap *owner = heap_of(handle);
+	if (!owner)
+		return FALSE;
+	if (owner->flags & HEAP_NO_SERIALIZE)
+		return TRUE;
+	if (owner->holder != TEB_THREAD_ID) {
+		RavenAcquireSRWLockExclusive((PRTL_SRWLOCK)&owner->lock_word);
+		owner->holder = TEB_THREAD_ID;
+	}
+	++owner->depth;
+	return TRUE;
+}
+
+BOOLEAN NTAPI RtlUnlockHeap(PVOID handle)
+{
+	heap *owner = heap_of(handle);
+	if (!owner)
+		return FALSE;
+	if (owner->flags & HEAP_NO_SERIALIZE)
+		return TRUE;
+	if (owner->holder != TEB_THREAD_ID)
+		return FALSE;
+	if (!--owner->depth) {
+		owner->holder = NULL;
+		RavenReleaseSRWLockExclusive((PRTL_SRWLOCK)&owner->lock_word);
+	}
+	return TRUE;
+}
+
+static BOOL give_large(large_block *item, PROCESS_HEAP_ENTRY *entry)
+{
+	if (!item)
+		return FALSE;
+	entry->lpData = item + 1;
+	entry->cbData = (DWORD)item->user_size;
+	entry->cbOverhead = sizeof(large_block);
+	entry->wFlags = PROCESS_HEAP_ENTRY_BUSY;
+	return TRUE;
+}
+
+static BOOL give_segment(heap *owner, segment *item, PROCESS_HEAP_ENTRY *entry)
+{
+	if (!item)
+		return give_large(owner->large, entry);
+	entry->lpData = item->base;
+	entry->cbData = sizeof(segment);
+	entry->wFlags = PROCESS_HEAP_REGION;
+	entry->Region.dwCommittedSize = (DWORD)(item->committed - item->base);
+	entry->Region.dwUnCommittedSize = (DWORD)(item->end - item->committed);
+	entry->Region.lpFirstBlock = item->base + sizeof(chunk);
+	entry->Region.lpLastBlock = item->end;
+	return TRUE;
+}
+
