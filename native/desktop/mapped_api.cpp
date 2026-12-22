@@ -180,3 +180,101 @@ void NativeDesktop::register_mapped_api(ApiRegistry &registry)
 	for (const auto *name : {"Arc", "ArcTo", "Chord", "Pie"})
 		wrap(name, [=, shape = std::string_view(name)](MappedDrawing &drawing) {
 			auto &call = drawing.call;
+			auto &dc = drawing.dc;
+			if (drawing.map.upright) {
+				const auto box = drawing.map.box({call.i32(1), call.i32(2), call.i32(3), call.i32(4)});
+				const auto start = drawing.map.point(call.i32(5), call.i32(6)), end = drawing.map.point(call.i32(7), call.i32(8));
+				// The arc direction is one of the device in GM_COMPATIBLE and one of the logical plane, which can be mirrored, in GM_ADVANCED.
+				const auto direction = dc.arc_direction;
+				if (dc.graphics_mode == 2 && drawing.map.forward[0] * drawing.map.forward[3] < 0)
+					dc.arc_direction = 3 - direction;
+				drawing.answer(drawing.handler, {call[0], word(box.left), word(box.top), word(box.right), word(box.bottom), word(start[0]), word(start[1]),
+					word(end[0]), word(end[1])});
+				dc.arc_direction = direction;
+				return;
+			}
+			const double scale = std::max({drawing.map.scale_x, drawing.map.scale_y, 1.0});
+			const auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
+			const auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
+			auto figure = elliptical_figure(left * scale, top * scale, right * scale, bottom * scale, {call.i32(5) * scale, call.i32(6) * scale},
+				{call.i32(7) * scale, call.i32(8) * scale}, dc.arc_direction == 2);
+			if (figure.empty()) {
+				call.ret(1);
+				return;
+			}
+			if (shape == "Pie")
+				figure.push_back({(double(left) + right) / 2 * scale, (double(top) + bottom) / 2 * scale});
+			draw_figure(drawing, shape == "Arc" ? polyline : shape == "ArcTo" ? polyline_to : polygon, turned(drawing.map, figure, scale));
+		});
+	wrap("AngleArc", [=](MappedDrawing &drawing) {
+		auto &call = drawing.call;
+		const double start = std::bit_cast<float>(call.u32(4)), sweep = std::bit_cast<float>(call.u32(5));
+		if (call.i32(3) < 0 || !std::isfinite(start) || !std::isfinite(sweep))
+			throw uint32_t(87);
+		const double scale = std::max({drawing.map.scale_x, drawing.map.scale_y, 1.0}), radius = call.i32(3) * scale, radian = std::numbers::pi / 180;
+		draw_figure(drawing, polyline_to, turned(drawing.map, arc_figure(call.i32(1) * scale, call.i32(2) * scale, radius, radius, start * radian,
+			sweep * radian), scale));
+	});
+
+	// ---- areas ----
+	for (const auto *name : {"FillRect", "FrameRect"})
+		wrap(name, [this, frame = std::string_view(name) == "FrameRect"](MappedDrawing &drawing) {
+			auto &call = drawing.call;
+			const auto rect = read_rectangle(call, call[1]);
+			if (drawing.map.upright) {
+				drawing.answer(drawing.handler, {call[0], lend_rectangle(call, drawing.map.box(rect)), call[2]});
+				return;
+			}
+			const auto handle = !frame && call[2] && call[2] <= 31 ? objects.system_brush(int32_t(call[2] - 1)) : call[2];
+			const auto *brush = objects.brush(handle);
+			if (!brush)
+				throw uint32_t(6);
+			auto area = polygon_region({drawing.map.corners(rect)}, true);
+			if (frame) {
+				// The frame is one logical unit wide.
+				const DesktopRect inner{rect.left + 1, rect.top + 1, rect.right - 1, rect.bottom - 1};
+				if (inner.left < inner.right && inner.top < inner.bottom)
+					area.combine(area, polygon_region({drawing.map.corners(inner)}, true), 4);
+			}
+			Painter painter(objects, drawing.dc);
+			for (const auto &box : area.rectangles())
+				painter.fill(box.left, box.top, box.right, box.bottom, *brush);
+			if (painter.changed() && drawing.dc.leased)
+				drew(drawing.dc);
+			call.ret(1);
+		});
+	for (const auto *name : {"FillRgn", "FrameRgn"})
+		wrap(name, [this, frame = std::string_view(name) == "FrameRgn"](MappedDrawing &drawing) {
+			auto &call = drawing.call;
+			const auto *region = objects.region(call[1]);
+			if (!region)
+				throw uint32_t(6);
+			const auto converted = objects.add(drawing.map.region(*region));
+			if (!converted)
+				throw uint32_t(8);
+			auto words = drawing.words();
+			words[1] = converted;
+			if (frame) {
+				words[3] = word(std::max(1, drawing.map.width(call.i32(3))));
+				words[4] = word(std::max(1, drawing.map.height(call.i32(4))));
+			}
+			drawing.answer(drawing.handler, std::move(words));
+			objects.erase(converted);
+		});
+	wrap("RectVisible", [](MappedDrawing &drawing) {
+		auto &call = drawing.call;
+		drawing.answer(drawing.handler, {call[0], lend_rectangle(call, drawing.map.box(read_rectangle(call, call[1])))});
+	});
+	for (const auto *name : {"GetPixel", "FloodFill", "ExtFloodFill"})
+		wrap(name, [](MappedDrawing &drawing) {
+			const auto at = drawing.map.point(drawing.call.i32(1), drawing.call.i32(2));
+			auto words = drawing.words();
+			words[1] = word(at[0]);
+			words[2] = word(at[1]);
+			drawing.answer(drawing.handler, std::move(words));
+		});
+	wrap("OffsetClipRgn", [](MappedDrawing &drawing) {
+		auto &call = drawing.call;
+		const auto &forward = drawing.map.forward;
+		const double x = call.i32(1), y = call.i32(2);
+		drawing.answer(drawing.handler, {call[0], word(int32_t(std::lround(x * forward[0] + y * forward[2]))),
