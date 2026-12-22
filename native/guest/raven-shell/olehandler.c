@@ -818,3 +818,95 @@ static HRESULT WINAPI link_GetSourceMoniker(IOleLink *iface, IMoniker **out)
 	IMoniker_AddRef(*out);
 	return S_OK;
 }
+
+static HRESULT WINAPI link_SetSourceDisplayName(IOleLink *iface, LPCOLESTR name)
+{
+	IBindCtx *context;
+	IMoniker *source;
+	ULONG eaten;
+	HRESULT result = CreateBindCtx(0, &context);
+	if (FAILED(result))
+		return result;
+	result = MkParseDisplayName(context, name, &eaten, &source);
+	IBindCtx_Release(context);
+	if (FAILED(result))
+		return result;
+	result = link_SetSourceMoniker(iface, source, NULL);
+	IMoniker_Release(source);
+	return result;
+}
+
+static HRESULT WINAPI link_GetSourceDisplayName(IOleLink *iface, LPOLESTR *out)
+{
+	handler *self = SELF(iface, link);
+	IBindCtx *context;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!self->source)
+		return E_FAIL;
+	HRESULT result = CreateBindCtx(0, &context);
+	if (FAILED(result))
+		return result;
+	result = IMoniker_GetDisplayName(self->source, context, NULL, out);
+	IBindCtx_Release(context);
+	return result;
+}
+
+static HRESULT WINAPI link_BindToSource(IOleLink *iface, DWORD flags, IBindCtx *context)
+{
+	handler *self = SELF(iface, link);
+	CLSID clsid;
+	HRESULT result = run(self, context);
+	if (FAILED(result) || FAILED(IOleObject_GetUserClassID(self->server, &clsid)) || IsEqualCLSID(&clsid, &self->clsid))
+		return result;
+	/* The source is of another class than when the link was made. */
+	if (!IsEqualCLSID(&self->clsid, &raven_link_class) && !(flags & OLELINKBIND_EVENIFCLASSDIFF)) {
+		stop(self);
+		return OLE_E_CLASSDIFF;
+	}
+	self->clsid = clsid;
+	self->dirty = TRUE;
+	return result;
+}
+
+static HRESULT WINAPI link_BindIfRunning(IOleLink *iface)
+{
+	handler *self = SELF(iface, link);
+	IBindCtx *context;
+	if (self->server)
+		return S_OK;
+	if (!self->source)
+		return MK_E_UNAVAILABLE;
+	HRESULT result = CreateBindCtx(0, &context);
+	if (FAILED(result))
+		return result;
+	result = IMoniker_IsRunning(self->source, context, NULL, NULL) == S_OK ? link_BindToSource(iface, 0, context) : MK_E_UNAVAILABLE;
+	IBindCtx_Release(context);
+	return result;
+}
+
+static HRESULT WINAPI link_GetBoundSource(IOleLink *iface, IUnknown **out)
+{
+	handler *self = SELF(iface, link);
+	if (!out)
+		return E_POINTER;
+	*out = (IUnknown *)self->server;
+	if (!*out)
+		return E_FAIL;
+	IUnknown_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI link_UnbindSource(IOleLink *iface)
+{
+	stop(SELF(iface, link));
+	return S_OK;
+}
+
+static HRESULT WINAPI link_Update(IOleLink *iface, IBindCtx *context)
+{
+	handler *self = SELF(iface, link);
+	const HRESULT result = run(self, context);
+	return FAILED(result) ? result : object_Update(&self->object);
+}
