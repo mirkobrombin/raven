@@ -184,3 +184,79 @@ NATIVE(NTSTATUS) NtCancelTimer(HANDLE timer, BOOLEAN *before)
 		*before = FALSE;
 	return done(CancelWaitableTimer(timer));
 }
+
+NATIVE(NTSTATUS) NtOpenSection(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	OPEN_OR_FAIL(attributes, name);
+	return opened(handle, OpenFileMappingW(access, name.inherit, name.name), &name);
+}
+
+NATIVE(NTSTATUS) NtCreateJobObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	NAME_OR_FAIL(attributes, name);
+	return made(handle, CreateJobObjectW(&name.security, name.name), attributes, &name);
+}
+
+NATIVE(NTSTATUS) NtAssignProcessToJobObject(HANDLE job, HANDLE process) { return done(AssignProcessToJobObject(job, process)); }
+NATIVE(NTSTATUS) NtTerminateJobObject(HANDLE job, NTSTATUS status) { return done(TerminateJobObject(job, (UINT)status)); }
+
+NATIVE(NTSTATUS) NtIsProcessInJob(HANDLE process, HANDLE job)
+{
+	BOOL inside = FALSE;
+	if (!IsProcessInJob(process, job, &inside))
+		return last_status();
+	return inside ? STATUS_PROCESS_IN_JOB : STATUS_PROCESS_NOT_IN_JOB;
+}
+
+NATIVE(NTSTATUS) NtQueryInformationJobObject(HANDLE job, JOBOBJECTINFOCLASS kind, void *information, ULONG size, ULONG *needed)
+{
+	return done(QueryInformationJobObject(job, kind, information, size, needed));
+}
+
+NATIVE(NTSTATUS) NtSetInformationJobObject(HANDLE job, JOBOBJECTINFOCLASS kind, void *information, ULONG size)
+{
+	return done(SetInformationJobObject(job, kind, information, size));
+}
+
+/* A timeout is in 100 nanosecond steps from now, below zero, or a moment; none waits for ever. */
+static DWORD milliseconds_of(const LARGE_INTEGER *timeout)
+{
+	if (!timeout || timeout->QuadPart == MINLONGLONG)
+		return INFINITE;
+	LONGLONG steps = -timeout->QuadPart;
+	if (timeout->QuadPart > 0) {
+		LARGE_INTEGER now;
+		GetSystemTimeAsFileTime((FILETIME *)&now);
+		steps = max(timeout->QuadPart - now.QuadPart, 0);
+	}
+	return (DWORD)min((steps + 9999) / 10000, INFINITE - 1);
+}
+
+NATIVE(NTSTATUS) NtSignalAndWaitForSingleObject(HANDLE signal, HANDLE wait, BOOLEAN alertable, const LARGE_INTEGER *timeout)
+{
+	const DWORD result = SignalObjectAndWait(signal, wait, milliseconds_of(timeout), alertable);
+	/* The waits answer the native statuses, but for the one that failed. */
+	return result == WAIT_FAILED ? last_status() : (NTSTATUS)result;
+}
+
+/* A packet carries the program's value as its OVERLAPPED; one that reports a failure has no Win32 call that posts it. */
+NATIVE(NTSTATUS) NtSetIoCompletion(HANDLE port, ULONG_PTR key, ULONG_PTR value, NTSTATUS status, SIZE_T count)
+{
+	if (!NT_SUCCESS(status))
+		return STATUS_NOT_SUPPORTED;
+	return done(PostQueuedCompletionStatus(port, (DWORD)count, key, (OVERLAPPED *)value));
+}
+
+NATIVE(NTSTATUS) NtRemoveIoCompletion(HANDLE port, ULONG_PTR *key, ULONG_PTR *value, IO_STATUS_BLOCK *result, const LARGE_INTEGER *timeout)
+{
+	OVERLAPPED *packet = NULL;
+	DWORD count = 0;
+	const BOOL worked = GetQueuedCompletionStatus(port, &count, key, &packet, milliseconds_of(timeout));
+	const DWORD error = GetLastError();
+	if (!worked && !packet)
+		return error == WAIT_TIMEOUT ? STATUS_TIMEOUT : status_of(error);
+	*value = (ULONG_PTR)packet;
+	result->Status = worked ? STATUS_SUCCESS : status_of(error);
+	result->Information = count;
+	return STATUS_SUCCESS;
+}
