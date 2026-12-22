@@ -272,3 +272,100 @@ static unsigned char *mb_append(unsigned char *to, const unsigned char *from, si
 	end[bytes] = 0;
 	return to;
 }
+
+OWN(unsigned char *, _mbsncat)(unsigned char *to, const unsigned char *from, size_t count) { return mb_append(to, from, mb_span(from, count)); }
+OWN(unsigned char *, _mbsnbcat)(unsigned char *to, const unsigned char *from, size_t bytes) { return mb_append(to, from, mb_whole(from, bytes)); }
+
+/* The secure copies: the text at `start` of the buffer becomes the given bytes, or the buffer is emptied. A count of all characters that fit
+ * (-1) cuts the text instead, and says so. */
+static int mb_store(unsigned char *to, size_t size, size_t start, const unsigned char *from, size_t bytes, int truncate)
+{
+	if (!to || !size || start >= size || (!from && bytes)) {
+		if (to && size)
+			*to = 0;
+		set_errno(22);
+		return 22;
+	}
+	const int cut = bytes >= size - start;
+	if (cut && !truncate) {
+		*to = 0;
+		set_errno(34);
+		return 34;
+	}
+	if (cut)
+		bytes = mb_whole(from, size - start - 1);
+	if (bytes)
+		memcpy(to + start, from, bytes);
+	to[start + bytes] = 0;
+	return cut ? 80 : 0;
+}
+
+static size_t mb_length(const unsigned char *text, size_t size) { return text ? strnlen((const char *)text, size) : 0; }
+
+OWN(int, _mbscpy_s)(unsigned char *to, size_t size, const unsigned char *from) { return mb_store(to, size, 0, from, from ? strlen((char *)from) : 1, 0); }
+OWN(int, _mbscat_s)(unsigned char *to, size_t size, const unsigned char *from)
+{
+	return mb_store(to, size, mb_length(to, size), from, from ? strlen((char *)from) : 1, 0);
+}
+OWN(int, _mbsncpy_s)(unsigned char *to, size_t size, const unsigned char *from, size_t count)
+{
+	return mb_store(to, size, 0, from, from ? mb_span(from, count) : count != 0, count == (size_t)-1);
+}
+OWN(int, _mbsncat_s)(unsigned char *to, size_t size, const unsigned char *from, size_t count)
+{
+	return mb_store(to, size, mb_length(to, size), from, from ? mb_span(from, count) : count != 0, count == (size_t)-1);
+}
+OWN(int, _mbsnbcpy_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
+{
+	return mb_store(to, size, 0, from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+}
+OWN(int, _mbsnbcat_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
+{
+	return mb_store(to, size, mb_length(to, size), from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+}
+
+/* ---- fills ---- */
+
+/* Writes a character over the first bytes of a text; a last byte too few for a double byte one becomes a space. */
+static unsigned char *mb_fill(unsigned char *text, unsigned code, size_t bytes)
+{
+	for (size_t at = 0; at < bytes; ++at) {
+		if (code <= 0xff)
+			text[at] = (unsigned char)code;
+		else if (at + 1 == bytes)
+			text[at] = ' ';
+		else {
+			text[at] = (unsigned char)(code >> 8);
+			text[++at] = (unsigned char)code;
+		}
+	}
+	return text;
+}
+
+OWN(unsigned char *, _mbsset)(unsigned char *text, unsigned code) { return mb_fill(text, code, strlen((char *)text)); }
+OWN(unsigned char *, _mbsnbset)(unsigned char *text, unsigned code, size_t bytes) { return mb_fill(text, code, strnlen((char *)text, bytes)); }
+OWN(unsigned char *, _mbsnset)(unsigned char *text, unsigned code, size_t count)
+{
+	const size_t length = strlen((char *)text), size = code > 0xff ? 2 : 1;
+	return mb_fill(text, code, count < length / size ? count * size : length);
+}
+
+OWN(unsigned char *, _mbslwr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_lower); return text; }
+OWN(unsigned char *, _mbsupr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_upper); return text; }
+
+OWN(unsigned char *, _mbstok)(unsigned char *text, const unsigned char *separators)
+{
+	unsigned char **const context = &thread_errors()->multibyte_token;
+	return !text && !*context ? NULL : _mbstok_s(text, separators, context);
+}
+
+/* The table of what each byte is, behind its first entry for the end of a file: 4 a lead byte, 8 a trail one, 16 a capital, 32 a small
+ * letter, 1 single byte kana and 2 their punctuation. */
+OWN(unsigned char *, __p__mbctype)(void)
+{
+	static unsigned char table[257];
+	for (unsigned c = 0; c < 256; ++c)
+		table[c + 1] = (unsigned char)((mb_lead((unsigned char)c) ? 4 : 0) | (mb_trail(c) ? 8 : 0) | (c >= 'A' && c <= 'Z' ? 16 : 0) |
+			(c >= 'a' && c <= 'z' ? 32 : 0) | (mb_japanese() && c >= 0xa6 && c <= 0xdf ? 1 : 0) | (mb_japanese() && c >= 0xa1 && c <= 0xa5 ? 2 : 0));
+	return table;
+}
