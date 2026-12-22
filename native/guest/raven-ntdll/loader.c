@@ -154,3 +154,74 @@ NATIVE(NTSTATUS) LdrEnumerateLoadedModules(void *reserved, void (NTAPI *routine)
 		routine(CONTAINING_RECORD(at, LDR_ENTRY, InLoadOrderLinks), context, &stop);
 	return STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) LdrQueryImageFileExecutionOptions(const UNICODE_STRING *image, const WCHAR *value, ULONG type, void *data, ULONG size, ULONG *used)
+{
+	WCHAR key[MAX_PATH] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\";
+	const int before = lstrlenW(key);
+	int start = image->Length / sizeof(WCHAR), length;
+	DWORD kind, count = 0;
+	HKEY options;
+	/* The options are kept under the program's file name without its folder. */
+	while (start && image->Buffer[start - 1] != '\\')
+		--start;
+	length = image->Length / sizeof(WCHAR) - start;
+	if (before + length >= MAX_PATH)
+		return STATUS_NAME_TOO_LONG;
+	CopyMemory(key + before, image->Buffer + start, length * sizeof(WCHAR));
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE, &options))
+		return STATUS_OBJECT_NAME_NOT_FOUND;
+	NTSTATUS status = RegQueryValueExW(options, value, NULL, &kind, NULL, &count) ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_SUCCESS;
+	if (NT_SUCCESS(status) && kind != REG_SZ && kind != type)
+		status = STATUS_OBJECT_TYPE_MISMATCH;
+	if (NT_SUCCESS(status) && kind == REG_SZ && type == REG_DWORD) {
+		/* A number written as text is read as one. */
+		WCHAR text[24] = L"";
+		UNICODE_STRING counted;
+		DWORD room = sizeof text - sizeof(WCHAR);
+		count = sizeof(ULONG);
+		if (size < count)
+			status = STATUS_BUFFER_OVERFLOW;
+		else if (RegQueryValueExW(options, value, NULL, NULL, (BYTE *)text, &room))
+			status = STATUS_OBJECT_TYPE_MISMATCH;
+		else {
+			RtlInitUnicodeStringEx(&counted, text);
+			status = RtlUnicodeStringToInteger(&counted, 0, data);
+		}
+	} else if (NT_SUCCESS(status)) {
+		DWORD room = size;
+		status = count > size ? STATUS_BUFFER_OVERFLOW : status_of((DWORD)RegQueryValueExW(options, value, NULL, NULL, data, &room));
+	}
+	RegCloseKey(options);
+	if (used)
+		*used = count;
+	return status;
+}
+
+static IMAGE_NT_HEADERS *headers_of(const void *module)
+{
+	const IMAGE_DOS_HEADER *dos = module;
+	IMAGE_NT_HEADERS *headers = (IMAGE_NT_HEADERS *)((BYTE *)module + dos->e_lfanew);
+	return dos->e_magic == IMAGE_DOS_SIGNATURE && headers->Signature == IMAGE_NT_SIGNATURE ? headers : NULL;
+}
+
+NATIVE(IMAGE_SECTION_HEADER *) RtlImageRvaToSection(const IMAGE_NT_HEADERS *headers, HMODULE module, DWORD rva)
+{
+	IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(headers);
+	for (WORD index = 0; index < headers->FileHeader.NumberOfSections; ++index, ++section)
+		if (rva >= section->VirtualAddress && rva < section->VirtualAddress + max(section->SizeOfRawData, section->Misc.VirtualSize))
+			return section;
+	return NULL;
+}
+
+NATIVE(void *) RtlImageRvaToVa(const IMAGE_NT_HEADERS *headers, HMODULE module, DWORD rva, IMAGE_SECTION_HEADER **last)
+{
+	IMAGE_SECTION_HEADER *section = last ? *last : NULL;
+	if (!section || rva < section->VirtualAddress || rva >= section->VirtualAddress + section->SizeOfRawData)
+		section = RtlImageRvaToSection(headers, module, rva);
+	if (!section)
+		return NULL;
+	if (last)
+		*last = section;
+	return (BYTE *)module + section->PointerToRawData + (rva - section->VirtualAddress);
+}
