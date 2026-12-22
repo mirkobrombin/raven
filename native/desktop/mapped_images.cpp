@@ -159,3 +159,79 @@ void NativeDesktop::register_mapped_images(ApiRegistry &registry)
 			order(origin.y, origin.height);
 		}
 		auto converted = call.with({call[0], word(box.x), word(box.y), word(box.width), word(box.height), source_handle, word(origin.x), word(origin.y),
+			word(origin.width), word(origin.height), operation});
+		through(converted);
+		call.ret(converted.result);
+	};
+	registry.wrap("BitBlt", 9, [=](ApiCall &call, const ApiHandler &previous) {
+		transfer(call, previous, stretch, uses_source(call.u32(8)) ? call[5] : 0, {call.i32(6), call.i32(7), call.i32(3), call.i32(4)}, call[8], false);
+	});
+	registry.wrap("StretchBlt", 11, [=](ApiCall &call, const ApiHandler &previous) {
+		transfer(call, previous, stretch, uses_source(call.u32(10)) ? call[5] : 0, {call.i32(6), call.i32(7), call.i32(8), call.i32(9)}, call[10], false);
+	});
+	registry.wrap("PatBlt", 6, [=](ApiCall &call, const ApiHandler &previous) {
+		transfer(call, previous, stretch, 0, {0, 0, call.i32(3), call.i32(4)}, call[5], false);
+	});
+	// AlphaBlend is answered through the registered GdiAlphaBlend.
+	registry.wrap("GdiAlphaBlend", 11, [=](ApiCall &call, const ApiHandler &previous) {
+		transfer(call, previous, blend, call[5], {call.i32(6), call.i32(7), call.i32(8), call.i32(9)}, call[10], true);
+	});
+	wrap_mapped(registry, objects, "StretchDIBits", [=, this](MappedDrawing &drawing) {
+		auto &call = drawing.call;
+		const int64_t lines = std::abs(int64_t(call.i32(8)));
+		auto words = drawing.words();
+		if (drawing.map.upright) {
+			const auto box = image_box(drawing.map, call.i32(1), call.i32(2), call.i32(3), call.i32(4));
+			words[1] = word(box.x);
+			words[2] = word(box.y);
+			words[3] = word(box.width);
+			words[4] = word(box.height);
+			drawing.answer(drawing.handler, std::move(words));
+			call.ret(call.result ? uint64_t(lines) : 0);
+			return;
+		}
+		// A turned one is drawn upright on a surface of its own first, and turned from there.
+		const int64_t columns = std::abs(int64_t(call.i32(7)));
+		if (!lines || !columns || lines > 16384 || columns > 16384) {
+			call.ret(0);
+			return;
+		}
+		DesktopBitmap surface{uint32_t(columns), uint32_t(lines), 32, std::vector<uint8_t>(size_t(columns * lines) * 4)};
+		const auto bitmap = objects.add(std::move(surface));
+		const auto context = bitmap ? objects.add(DesktopDC{0x10000, 0x10000}) : 0;
+		const auto release = [&] {
+			if (context) {
+				objects.reselect(*objects.dc(context), 0x10000);
+				objects.erase(context);
+			}
+			if (bitmap)
+				objects.erase(bitmap);
+		};
+		if (!context) {
+			release();
+			throw uint32_t(8);
+		}
+		try {
+			objects.reselect(*objects.dc(context), bitmap);
+			words[0] = context;
+			words[1] = words[2] = 0;
+			words[3] = uint64_t(columns);
+			words[4] = uint64_t(lines);
+			words[7] = uint64_t(columns);
+			words[8] = uint64_t(lines);
+			words[12] = rop_srccopy;
+			auto upright = call.with(std::move(words));
+			drawing.handler(upright);
+			if (upright.result)
+				turned_image(drawing.dc, drawing.map, {call.i32(1), call.i32(2), call.i32(3), call.i32(4)}, objects.dc(context),
+					{call.i32(7) < 0 ? int32_t(columns) - 1 : 0, call.i32(8) < 0 ? int32_t(lines) - 1 : 0, call.i32(7), call.i32(8)}, call.u32(12), std::nullopt);
+			call.ret(upright.result ? uint64_t(lines) : 0);
+		} catch (...) {
+			release();
+			throw;
+		}
+		release();
+	});
+}
+
+}
