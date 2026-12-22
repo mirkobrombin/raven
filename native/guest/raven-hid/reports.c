@@ -352,3 +352,100 @@ NTSTATUS NTAPI HidP_GetScaledUsageValue(HIDP_REPORT_TYPE kind, USAGE page, USHOR
 	*value = (LONG)(((LONGLONG)logical - control->range[1]) * ((LONGLONG)high - low) / ((LONGLONG)control->range[2] - control->range[1]) + low);
 	return HIDP_STATUS_SUCCESS;
 }
+
+NTSTATUS NTAPI HidP_SetScaledUsageValue(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, LONG value, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	LONG low, high;
+	if (status != HIDP_STATUS_SUCCESS || !(control = find_value(data, kind, page, collection, usage, report, &status)))
+		return status;
+	low = control->range[3];
+	high = control->range[4];
+	if (!low && !high)
+		low = control->range[1], high = control->range[2];
+	if (control->range[2] <= control->range[1] || high <= low)
+		return HIDP_STATUS_BAD_LOG_PHY_VALUES;
+	if (value < low || value > high)
+		return HIDP_STATUS_VALUE_OUT_OF_RANGE;
+	value = (LONG)(((LONGLONG)value - low) * ((LONGLONG)control->range[2] - control->range[1]) / ((LONGLONG)high - low) + control->range[1]);
+	put_bits(report, value_bit(control, usage), control->size, (ULONG)value);
+	return HIDP_STATUS_SUCCESS;
+}
+
+/* The values of a usage that has several, packed as they are in the report. */
+static NTSTATUS value_array(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, char *values, USHORT size, PHIDP_PREPARSED_DATA preparsed, char *report, ULONG length, BOOL set)
+{
+	const struct preparsed *data = parsed(preparsed);
+	NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	if (status != HIDP_STATUS_SUCCESS || !(control = find_value(data, kind, page, collection, usage, report, &status)))
+		return status;
+	if (control->flags & is_range || control->count < 2)
+		return HIDP_STATUS_NOT_VALUE_ARRAY;
+	if (size * 8u < control->bits)
+		return HIDP_STATUS_BUFFER_TOO_SMALL;
+	for (ULONG bit = 0; bit < control->bits; ++bit)
+		if (set)
+			put_bits(report, first_bit(control) + bit, 1, get_bits(values, bit, 1));
+		else
+			put_bits(values, bit, 1, get_bits(report, first_bit(control) + bit, 1));
+	return HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_GetUsageValueArray(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PCHAR values, USHORT size, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	return value_array(kind, page, collection, usage, values, size, preparsed, report, length, FALSE);
+}
+
+NTSTATUS NTAPI HidP_SetUsageValueArray(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PCHAR values, USHORT size, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	return value_array(kind, page, collection, usage, values, size, preparsed, report, length, TRUE);
+}
+
+/* The buttons that are pressed, with their pages when the caller wants them. */
+static NTSTATUS pressed(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE *list, USAGE_AND_PAGE *pairs, ULONG *length, PHIDP_PREPARSED_DATA preparsed, const char *report, ULONG size)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const NTSTATUS status = check(data, kind, report, size);
+	const struct control *control;
+	const ULONG room = *length;
+	ULONG count;
+	BOOL known = FALSE, here = FALSE;
+	if (status != HIDP_STATUS_SUCCESS)
+		return status;
+	*length = 0;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		if (!(control->flags & is_button) || !matches(control, page, collection, 0))
+			continue;
+		known = TRUE;
+		if (control->report != (UCHAR)report[0])
+			continue;
+		here = TRUE;
+		for (ULONG place = 0; place < control->count; ++place) {
+			const USAGE usage = control->flags & is_array ? array_usage(control, report, place) :
+				get_bits(report, first_bit(control) + place * control->size, control->size) ? (USAGE)(control->usage_low + (control->flags & is_range ? place : 0)) : 0;
+			if (!usage)
+				continue;
+			if (*length < room && pairs) {
+				pairs[*length].Usage = usage;
+				pairs[*length].UsagePage = control->page;
+			} else if (*length < room) {
+				list[*length] = usage;
+			}
+			++*length;
+		}
+	}
+	return !known ? HIDP_STATUS_USAGE_NOT_FOUND : !here ? HIDP_STATUS_INCOMPATIBLE_REPORT_ID : *length > room ? HIDP_STATUS_BUFFER_TOO_SMALL : HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_GetUsages(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, PUSAGE list, PULONG length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	return pressed(kind, page, collection, list, NULL, length, preparsed, report, size);
+}
+
+NTSTATUS NTAPI HidP_GetUsagesEx(HIDP_REPORT_TYPE kind, USHORT collection, PUSAGE_AND_PAGE list, ULONG *length, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG size)
+{
+	return pressed(kind, 0, collection, NULL, list, length, preparsed, report, size);
+}
