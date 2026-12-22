@@ -93,3 +93,74 @@ static void multibyte(void)
 	CHECK(same(_mbstok(out, (const byte *)","), "a") && same(_mbstok(NULL, (const byte *)","), "b") && !_mbstok(NULL, (const byte *)","));
 	_setmbcp(before);
 }
+
+static void floating_point(void)
+{
+	typedef struct { unsigned control, status; } environment;
+	FROM(unsigned, _controlfp, (unsigned, unsigned));
+	FROM(int, _controlfp_s, (unsigned *, unsigned, unsigned));
+	FROM(unsigned, _statusfp, (void));
+	FROM(unsigned, _clearfp, (void));
+	FROM(int, fegetenv, (environment *));
+	FROM(int, fesetenv, (const environment *));
+	FROM(int, feholdexcept, (environment *));
+	FROM(int, fetestexcept, (int));
+	FROM(double, rint, (double));
+	FROM(double, _j0, (double));
+	FROM(double, _j1, (double));
+	FROM(double, _jn, (int, double));
+	FROM(double, _y0, (double));
+	FROM(double, _y1, (double));
+	FROM(double, _yn, (int, double));
+	FROM(double, remquo, (double, double, int *));
+	FROM(double, fdim, (double, double));
+	FROM(float, erff, (float));
+	FROM(int, _fpclassf, (float));
+	FROM(double, _chgsign, (double));
+	FROM(double, logbl, (double));
+	FROM(int, _atodbl, (double *, char *));
+	FROM(char *, _gcvt, (double, int, char *));
+	volatile double one = 1, zero = 0, half = 2.5;
+	double number;
+	environment saved;
+	unsigned now;
+	int quotient;
+	char digits[32];
+	const unsigned first = _controlfp(0, 0);
+	/* Every exception is masked and numbers round to the nearest when a program starts. */
+	CHECK((first & 0x31f) == 0x1f);
+	CHECK((_controlfp(0x100, 0x300) & 0x300) == 0x100 && rint(-half) == -3 && rint(half) == 2);
+	CHECK((_controlfp(0x200, 0x300) & 0x300) == 0x200 && rint(half) == 3);
+	CHECK(!_controlfp_s(&now, 0, 0x300) && (now & 0x300) == 0 && rint(half) == 2);
+	CHECK(_controlfp_s(&now, 0x80, 0x80) == 22);
+	_clearfp();
+	CHECK(!(_statusfp() & 8));
+	one /= zero;
+	CHECK(one > 1 && (_statusfp() & 8) && fetestexcept(8) == 8);
+	CHECK(!fegetenv(&saved) && (_clearfp() & 8) && !(_statusfp() & 8));
+	CHECK(!fesetenv(&saved) && (_statusfp() & 8));
+	CHECK(!feholdexcept(&saved) && !fetestexcept(0x1f));
+	_clearfp();
+	CHECK(close_to(_j0(1), 0.7651976865579665) && close_to(_j1(1), 0.4400505857449336) && close_to(_j0(30), -0.08636798358104025));
+	CHECK(close_to(_jn(2, 3), 0.4860912605858911) && close_to(_jn(5, 2.5), 0.019501625134503212) && close_to(_jn(7, 40), -0.10802343173577943));
+	CHECK(close_to(_y0(1), 0.08825696421567698) && close_to(_y1(1), -0.7812128213002887));
+	CHECK(close_to(_yn(2, 3), -0.1604003934849238) && close_to(_yn(5, 2.5), -3.830176000740752) && close_to(_y0(30), -0.11729573168666402));
+	CHECK(_j0(0) == 1 && _j1(0) == 0 && _j1(-1) == -_j1(1) && _y0(0) < -1e300);
+	CHECK(remquo(29, 3, &quotient) == -1 && (quotient & 7) == 2 && remquo(-7, 2, &quotient) == 1 && quotient == -4);
+	CHECK(fdim(3, 1) == 2 && fdim(1, 3) == 0 && close_to(erff(0.5f), 0.5204998850822449) && _fpclassf(1e-40f) == 0x80 && _fpclassf(-1) == 8);
+	CHECK(_chgsign(2) == -2 && logbl(10) == 3);
+	CHECK(!_atodbl(&number, "12.5") && number == 12.5 && _atodbl(&number, "1e999") == 3);
+	CHECK(same(_gcvt(3.25, 6, digits), "3.25"));
+}
+
+static int __cdecl by_value(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+static int __cdecl print(char *out, const char *format, ...)
+{
+	FROM(int, __stdio_common_vsprintf, (unsigned long long, char *, size_t, const char *, void *, va_list));
+	va_list arguments;
+	va_start(arguments, format);
+	const int length = __stdio_common_vsprintf(0, out, 64, format, NULL, arguments);
+	va_end(arguments);
+	return length;
+}
