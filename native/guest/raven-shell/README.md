@@ -21,6 +21,10 @@ public Windows headers. It supplies what the system libraries of the guest canno
 - the network address control that `InitNetworkAddressControl` registers (`netaddress.c`): an edit field that reads a host name or an
   IPv4 or IPv6 address with an optional port.
 - item id lists and the file system namespace (`folder.c`): `SHGetDesktopFolder`, `IShellFolder`, `IEnumIDList` and the `IL*` calls.
+- shell items from lists, folders, known folders and data objects (`itemlist.c`), their arrays and what they bind to (`itemarray.c`).
+- dropped files (`filedrop.c`): `DragQueryFile` and the data object that carries files between windows.
+- `SHBrowseForFolder` (`browse.c`), which chooses the folder in the file dialog.
+- who opens a document, showing it in its folder, and the recycle bin of drive C: (`opening.c`).
 - the known folder manager (`knownfolder.c`): `IKnownFolderManager` and `IKnownFolder` for the standard folders, with their
   canonical names, categories, CSIDL numbers and paths, and the lookup of the folder that holds a path.
 
