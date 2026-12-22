@@ -1,5 +1,6 @@
 #include "kernel_context.h"
 #include "authenticode.h"
+#include "certificates.h"
 #include "msix.h"
 #include "protected_data.h"
 #include "text.h"
@@ -41,16 +42,9 @@ namespace raven {
 
 namespace {
 
-// The bytes of an ASN.1 string. OpenSSL 4 makes the structure opaque, so they are read through the accessors.
-std::vector<uint8_t> asn1_bytes(const ASN1_STRING *value)
-{
-	const unsigned char *data = value ? ASN1_STRING_get0_data(value) : nullptr;
-	return data ? std::vector<uint8_t>(data, data + ASN1_STRING_length(value)) : std::vector<uint8_t>();
-}
-
 constexpr uint32_t error_asn1_bad_tag = 0x8009310b, trust_not_time_valid = 0x1, trust_not_signature_valid = 0x8, trust_revoked = 0x4,
 	trust_untrusted_root = 0x20, trust_partial_chain = 0x10000, trust_self_signed = 0x8;
-constexpr uint32_t store_provider_memory = 2, store_provider_system_a = 9, store_provider_system_w = 10;
+constexpr uint32_t store_provider_memory = 2, store_provider_collection = 11, store_provider_system_a = 9, store_provider_system_w = 10;
 
 constexpr uint32_t error_invalid_data = 13, error_invalid_parameter = 87;
 // A protected blob: the magic, the length of the description in bytes, the description as UTF-16, the IV, the tag and the ciphertext.
@@ -88,14 +82,6 @@ std::array<uint8_t, 32> protection_key(std::span<const uint8_t> entropy)
 	HMAC(EVP_sha256(), secret.data(), int(secret.size()), entropy.data(), entropy.size(), key.data(), &length);
 	return key;
 }
-
-using X509Pointer = std::unique_ptr<X509, decltype(&X509_free)>;
-
-// A certificate store: the encoded certificates it holds, in the order they were added.
-class CertificateStore : public KernelObject {
-public:
-	std::vector<std::vector<uint8_t>> certificates;
-};
 
 // A cryptographic message, a PKCS #7 signature here, which CryptMsgGetParam reads.
 class CryptMessage : public KernelObject {
@@ -173,17 +159,6 @@ std::string name_attribute(const X509_NAME *name, int nid)
 	return value;
 }
 
-template<typename Encode, typename Value>
-std::vector<uint8_t> der_encoding(Encode encode, Value *value)
-{
-	const int length = encode(value, nullptr);
-	std::vector<uint8_t> bytes(length > 0 ? size_t(length) : 0);
-	unsigned char *at = bytes.data();
-	if (length > 0)
-		encode(value, &at);
-	return bytes;
-}
-
 // What WinVerifyTrust found for a file, kept for the provider data built from it later, and the guest blocks those structures use.
 // A catalog administrator context: the hash algorithm its file hashes use.
 class CatalogAdmin : public KernelObject {
@@ -196,34 +171,6 @@ public:
 	AuthenticodeResult result;
 	uint64_t provider = 0;
 	std::vector<uint64_t> blocks;
-};
-
-// Lays a structure out in the guest's memory with the natural alignment of its fields: pointers are as wide as the program's.
-class Layout {
-public:
-	explicit Layout(size_t width) : width(width) {}
-	size_t reserve(size_t size, size_t alignment)
-	{
-		offset = (offset + alignment - 1) / alignment * alignment;
-		const auto at = offset;
-		offset += size;
-		return at;
-	}
-	size_t dword() { return reserve(4, 4); }
-	size_t pointer() { return reserve(width, width); }
-	// A CRYPT_*_BLOB, or any structure of its own that opens with a DWORD and holds a pointer: it starts where a pointer could, so after
-	// a DWORD a 64-bit program finds it at the next 8 bytes. The offsets of its size and of its data.
-	std::pair<size_t, size_t> blob()
-	{
-		reserve(0, width);
-		const auto size_at = dword();
-		return {size_at, pointer()};
-	}
-	size_t size() const { return (offset + width - 1) / width * width; }
-	const size_t width;
-
-private:
-	size_t offset = 0;
 };
 
 // The BEGIN and END label of a Base64 form of CryptBinaryToString, empty for the bare one.
@@ -530,12 +477,6 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 	return X509_verify_cert(context.get()) == 1 ? 0 : untrusted;
 }
 
-X509Pointer parse(std::span<const uint8_t> bytes)
-{
-	const unsigned char *at = bytes.data();
-	return X509Pointer(d2i_X509(nullptr, &at, long(bytes.size())), X509_free);
-}
-
 uint64_t filetime_of(const ASN1_TIME *time)
 {
 	if (!time)
@@ -619,7 +560,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	auto &allocator = context.allocator;
 	// A certificate context in the guest points at its encoded bytes and at a CERT_INFO with the fields programs read most.
 	const auto make_context = [&allocator](ApiCall &call, const std::vector<uint8_t> &encoded, uint64_t store) -> uint64_t {
-		const auto certificate = parse(encoded);
+		const auto certificate = parse_certificate(encoded);
 		if (!certificate)
 			return 0;
 		const size_t width = call.pointer_width();
@@ -815,13 +756,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		offsets.cert_size = cert.size();
 		return offsets;
 	};
-// Encoded bytes of a context the guest holds.
-	const auto encoded_of = [](ApiCall &call, uint64_t certificate) {
-		const size_t width = call.pointer_width();
-		const auto bytes = call.load_pointer(certificate + (width == 4 ? 4 : 8));
-		const auto size = call.load<uint32_t>(certificate + (width == 4 ? 8 : 16));
-		return call.read(bytes, size);
-	};
+	// Encoded bytes of a context the guest holds.
+	const auto encoded_of = certificate_encoding;
 	// The store made for the certificate a TLS peer sent belongs to that context: freeing the context closes it, as dropping the last
 	// reference to a store does on Windows.
 	struct PeerStores {
@@ -873,7 +809,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		const uint64_t provider = call[0];
 		if (provider == store_provider_system_w || provider == store_provider_system_a)
 			hand_store(call, system_store(provider == store_provider_system_w ? call.wide(call[4], 64) : narrow_name(call, call[4])));
-		else if (provider == store_provider_memory)
+		else if (provider == store_provider_memory || provider == store_provider_collection)
 			hand_store(call, std::make_shared<CertificateStore>());
 		else
 			call.fail(0x80092009U, 0);
@@ -931,7 +867,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		const auto encoded = call.read(call[2], call.u32(3));
-		if (!parse(encoded)) {
+		if (!parse_certificate(encoded)) {
 			call.fail(error_asn1_bad_tag);
 			return;
 		}
@@ -974,7 +910,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	// The certificate a TLS peer sent, for Schannel: a context for the first certificate of the chain, whose store is a new memory store
 	// holding the whole chain.
 	context.certificate_with_store = [&objects, make_context, peer_stores](ApiCall &call, const std::vector<std::vector<uint8_t>> &chain) -> uint64_t {
-		if (chain.empty() || !parse(chain.front()))
+		if (chain.empty() || !parse_certificate(chain.front()))
 			return 0;
 		auto store = std::make_shared<CertificateStore>();
 		store->certificates = chain;
@@ -996,24 +932,25 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(6, 0);
 			return;
 		}
+		const auto certificates = store->all();
 		// The previous context says where the walk stands: it names the store and the certificate it was made from.
 		size_t next = 0;
 		if (call[1]) {
 			const size_t width = call.pointer_width();
 			const auto size = call.load<uint32_t>(call[1] + (width == 4 ? 8 : 16));
 			const auto bytes = call.read(call.load_pointer(call[1] + (width == 4 ? 4 : 8)), size);
-			for (size_t index = 0; index < store->certificates.size(); ++index)
-				if (store->certificates[index] == bytes) {
+			for (size_t index = 0; index < certificates.size(); ++index)
+				if (certificates[index] == bytes) {
 					next = index + 1;
 					break;
 				}
 			release_context(call[1], false);
 		}
-		if (next >= store->certificates.size()) {
+		if (next >= certificates.size()) {
 			call.fail(0x80092004U, 0);
 			return;
 		}
-		call.ret(make_context(call, store->certificates[next], call[0]));
+		call.ret(make_context(call, certificates[next], call[0]));
 	});
 	// The Windows structures of a chain: CERT_CHAIN_CONTEXT, one CERT_SIMPLE_CHAIN and a CERT_CHAIN_ELEMENT for each certificate, signer
 	// first; null when the guest has no room for them.
@@ -1107,7 +1044,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(87);
 			return;
 		}
-		const auto leaf = parse(encoded_of(call, call[1]));
+		const auto leaf = parse_certificate(encoded_of(call, call[1]));
 		if (!leaf) {
 			call.fail(error_asn1_bad_tag);
 			return;
@@ -1124,8 +1061,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		}
 		std::vector<X509Pointer> held;
 		if (const auto extra = objects.object_as<CertificateStore>(call[3]))
-			for (const auto &encoded : extra->certificates)
-				if (auto parsed = parse(encoded)) {
+			for (const auto &encoded : extra->all())
+				if (auto parsed = parse_certificate(encoded)) {
 					sk_X509_push(untrusted, parsed.get());
 					held.push_back(std::move(parsed));
 				}
@@ -1179,9 +1116,6 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_invalid_parameter);
 			return;
 		}
-		const size_t width = call.pointer_width();
-		Layout layout(width);
-		const auto oid_at = layout.pointer(), parameters_size = layout.dword(), parameters_at = layout.pointer(), key_size = layout.dword(),
 			key_at = layout.pointer(), unused_at = layout.dword();
 		const auto der = [](uint8_t tag, std::vector<uint8_t> content) {
 			std::vector<uint8_t> bytes{tag};
