@@ -161,3 +161,89 @@ static int check_plain(void)
 	HeapFree(GetProcessHeap(), 0, bytes);
 	return DeleteMetaFile(metafile) ? 0 : 37;
 }
+
+/* An enhanced metafile as one of 16-bit Windows is a picture of it, and carries the original for who turns it back. */
+static int check_conversion(void)
+{
+	HDC dc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL), screen = GetDC(NULL);
+	draw(dc);
+	HENHMETAFILE metafile = CloseEnhMetaFile(dc);
+	const UINT original = GetEnhMetaFileBits(metafile, 0, NULL), size = GetWinMetaFileBits(metafile, 0, NULL, MM_ANISOTROPIC, screen);
+	BYTE *bytes = size ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+	if (!bytes || GetWinMetaFileBits(metafile, size, bytes, MM_ANISOTROPIC, screen) != size)
+		return 40;
+	WORD sum = 0;
+	for (UINT i = 0; i < size / 2; ++i)
+		sum += ((const WORD *)bytes)[i];
+	HENHMETAFILE back = SetWinMetaFileBits(size, bytes, screen, NULL);
+	if (sum || !back || GetEnhMetaFileBits(back, 0, NULL) != original)
+		return 41;
+	HMETAFILE plain = SetMetaFileBitsEx(size, bytes);
+	if (!plain || !DeleteMetaFile(plain))
+		return 42;
+	ReleaseDC(NULL, screen);
+	HeapFree(GetProcessHeap(), 0, bytes);
+	return DeleteEnhMetaFile(back) && DeleteEnhMetaFile(metafile) ? 0 : 43;
+}
+
+/* The transfers that choose their pixels. */
+static int check_masks(void)
+{
+	static const WORD half[] = {0x00f0, 0x00f0, 0x00f0, 0x00f0, 0x00f0, 0x00f0, 0x00f0, 0x00f0};
+	const POINT turned[] = {{40, 10}, {40, 18}, {32, 10}};
+	HDC memory = CreateCompatibleDC(NULL);
+	HBITMAP bitmap = CreateBitmap(8, 8, 1, 32, NULL), mask = CreateBitmap(8, 8, 1, 1, half);
+	HGDIOBJ previous = SelectObject(memory, bitmap);
+	HBRUSH brush = CreateSolidBrush(red);
+	RECT all = {0, 0, 8, 8};
+	FillRect(memory, &all, brush);
+	SetPixelV(memory, 0, 0, green);
+	clear();
+	if (!GdiTransparentBlt(canvas, 0, 0, 16, 16, memory, 0, 0, 8, 8, red) || !has(0, 0, green) || !has(1, 1, green) || !has(2, 2, white))
+		return 50;
+	clear();
+	if (!MaskBlt(canvas, 10, 10, 8, 8, memory, 0, 0, mask, 0, 0, MAKEROP4(SRCCOPY, BLACKNESS)) || !has(10, 10, green) || !has(13, 12, red) ||
+		!has(14, 12, RGB(0, 0, 0)) || !has(18, 12, white))
+		return 51;
+	/* A quarter of a turn: the top edge of the image runs down. */
+	clear();
+	if (!PlgBlt(canvas, turned, memory, 0, 0, 8, 8, mask, 0, 0) || !has(39, 10, green) || !has(36, 13, red) || !has(36, 14, white) || !has(40, 10, white))
+		return 52;
+	HRGN region = CreateRectRgn(4, 4, 8, 8);
+	clear();
+	if (!InvertRgn(canvas, region) || !has(5, 5, RGB(0, 0, 0)) || !has(3, 3, white) || GetROP2(canvas) != R2_COPYPEN)
+		return 53;
+	previous = (SelectObject(memory, previous), SelectObject(canvas, brush));
+	if (!PaintRgn(canvas, region) || !has(5, 5, red) || !has(8, 8, white))
+		return 54;
+	SelectObject(canvas, previous);
+	DeleteObject(region);
+	DeleteObject(brush);
+	DeleteObject(mask);
+	DeleteObject(bitmap);
+	DeleteDC(memory);
+	return 0;
+}
+
+static int check_spacing(void)
+{
+	SIZE plain, spread, justified;
+	XFORM one = {2, 0, 0, 3, 5, 7}, two = {1, 0, 0, 1, 10, 20}, both;
+	if (!GetTextExtentPoint32W(canvas, L"a b c", 5, &plain) || SetTextCharacterExtra(canvas, 3) != 0 || !GetTextExtentPoint32W(canvas, L"a b c", 5, &spread) ||
+		spread.cx != plain.cx + 15 || SetTextCharacterExtra(canvas, 0) != 3)
+		return 60;
+	if (!SetTextJustification(canvas, 9, 2) || !GetTextExtentPoint32W(canvas, L"a b c", 5, &justified) || justified.cx != plain.cx + 9 ||
+		!SetTextJustification(canvas, 0, 0))
+		return 61;
+	if (!CombineTransform(&both, &one, &two) || both.eM11 != 2 || both.eM22 != 3 || both.eDx != 15 || both.eDy != 27)
+		return 62;
+	/* The right and bottom edges belong to a rectangle in the advanced mode. */
+	clear();
+	Rectangle(canvas, 10, 10, 20, 20);
+	if (!has(19, 19, RGB(0, 0, 0)) || !has(20, 20, white) || !SetGraphicsMode(canvas, GM_ADVANCED))
+		return 63;
+	Rectangle(canvas, 10, 10, 20, 20);
+	if (!has(20, 20, RGB(0, 0, 0)) || !has(21, 21, white) || !SetGraphicsMode(canvas, GM_COMPATIBLE))
+		return 64;
+	return 0;
+}
