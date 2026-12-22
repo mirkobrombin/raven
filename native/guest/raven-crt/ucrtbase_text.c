@@ -89,3 +89,87 @@ OWN(int, wctob)(wint_t c)
 /* The two conversions a program can name: 1 to capitals, 2 to small letters. */
 OWN(unsigned short, wctrans)(const char *name) { return !strcmp(name, "toupper") ? 1 : !strcmp(name, "tolower") ? 2 : 0; }
 OWN(wint_t, towctrans)(wint_t c, unsigned short conversion) { return conversion == 1 ? towupper(c) : towlower(c); }
+
+/* Text up to and including its end; the source pointer follows what was converted, and is cleared once all was. */
+OWN(size_t, wcsrtombs)(char *to, const wchar_t **from, size_t count, void *state)
+{
+	size_t done = 0;
+	for (const wchar_t *at = *from;; ++at) {
+		char bytes[4];
+		BOOL replaced = FALSE;
+		const int size = !*at ? 1 : WideCharToMultiByte(CP_ACP, 0, at, 1, bytes, sizeof bytes, NULL, GetACP() == CP_UTF8 ? NULL : &replaced);
+		if (size <= 0 || replaced) {
+			if (to)
+				*from = at;
+			set_errno(42);
+			return (size_t)-1;
+		}
+		if (to && done + (size_t)size > count) {
+			*from = at;
+			return done;
+		}
+		if (to)
+			memcpy(to + done, *at ? bytes : "", (size_t)size);
+		if (!*at) {
+			if (to)
+				*from = NULL;
+			return done;
+		}
+		done += (size_t)size;
+	}
+}
+
+/* ---- error messages ---- */
+
+/* The message of the last error behind the program's own words, or alone, as a line. */
+OWN(char *, _strerror)(const char *words)
+{
+	static char line[256];
+	char *at = line, *const end = line + sizeof line - 2;
+	const char *parts[] = {words && *words ? words : "", words && *words ? ": " : "", strerror(*_errno())};
+	for (size_t part = 0; part < 3; ++part)
+		for (const char *from = parts[part]; *from && at < end; ++from)
+			*at++ = *from;
+	*at++ = '\n';
+	*at = 0;
+	return line;
+}
+
+OWN(wchar_t *, _wcserror)(int code)
+{
+	static wchar_t text[128];
+	_wcserror_s(text, 128, code);
+	return text;
+}
+
+OWN(int, __wcserror_s)(wchar_t *buffer, size_t size, const wchar_t *words)
+{
+	const char *message = strerror(*_errno());
+	const size_t length = words && *words ? wcslen(words) : 0, needed = (length ? length + 2 : 0) + strlen(message) + 2;
+	if (!buffer || !size) {
+		set_errno(22);
+		return 22;
+	}
+	if (needed > size) {
+		*buffer = 0;
+		set_errno(34);
+		return 34;
+	}
+	if (length) {
+		memcpy(buffer, words, length * sizeof *buffer);
+		buffer[length] = ':';
+		buffer[length + 1] = ' ';
+		buffer += length + 2;
+	}
+	while (*message)
+		*buffer++ = (unsigned char)*message++;
+	buffer[0] = '\n';
+	buffer[1] = 0;
+	return 0;
+}
+
+OWN(wchar_t *, __wcserror)(const wchar_t *words)
+{
+	static wchar_t text[256];
+	return raven_crt___wcserror_s(text, 256, words) ? NULL : text;
+}
