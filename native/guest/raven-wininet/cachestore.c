@@ -86,3 +86,101 @@ struct reader {
 	const BYTE *at, *end;
 	BOOL failed;
 };
+
+static void read_bytes(struct reader *from, void *out, DWORD size)
+{
+	if ((SIZE_T)(from->end - from->at) < size) {
+		from->failed = TRUE;
+		memset(out, 0, size);
+		return;
+	}
+	memcpy(out, from->at, size);
+	from->at += size;
+}
+
+static WCHAR *read_string(struct reader *from)
+{
+	DWORD length;
+	WCHAR *text;
+	read_bytes(from, &length, sizeof length);
+	if (length == (DWORD)-1 || from->failed)
+		return NULL;
+	if (length > (SIZE_T)(from->end - from->at) / sizeof(WCHAR)) {
+		from->failed = TRUE;
+		return NULL;
+	}
+	text = copy_part((const WCHAR *)from->at, length);
+	from->at += length * sizeof(WCHAR);
+	return text;
+}
+
+static void write_string(struct bytes *to, const WCHAR *text)
+{
+	const DWORD length = text ? (DWORD)lstrlenW(text) : (DWORD)-1;
+	add_bytes(to, &length, sizeof length);
+	if (text)
+		add_bytes(to, text, length * sizeof(WCHAR));
+}
+
+/* The numbers of an entry follow each other in the structure, from its type to its groups. */
+#define NUMBERS_START offsetof(struct cache_entry, size)
+#define NUMBERS_SIZE (sizeof(struct cache_entry) - NUMBERS_START)
+
+static void load(void)
+{
+	WCHAR file[MAX_PATH + 16];
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	struct cache_entry *before = entries;
+	struct reader from = {0};
+	DWORD got = 0, magic = 0, count = 0;
+	BYTE *bytes;
+	HANDLE handle;
+	if (!index_file(file) || !GetFileAttributesExW(file, GetFileExInfoStandard, &data) || !CompareFileTime(&data.ftLastWriteTime, &read_at))
+		return;
+	handle = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
+		return;
+	bytes = take(data.nFileSizeLow + 1);
+	if (bytes)
+		ReadFile(handle, bytes, data.nFileSizeLow, &got, NULL);
+	CloseHandle(handle);
+	read_at = data.ftLastWriteTime;
+	from.at = bytes;
+	from.end = bytes + got;
+	read_bytes(&from, &magic, sizeof magic);
+	if (magic != INDEX_MAGIC) {
+		give_back(bytes);
+		return;
+	}
+	while (groups) {
+		struct cache_group *const next = groups->next;
+		give_back(groups);
+		groups = next;
+	}
+	read_bytes(&from, &count, sizeof count);
+	while (count-- && !from.failed) {
+		struct cache_group *group = take(sizeof *group);
+		if (!group)
+			break;
+		read_bytes(&from, &group->id, sizeof group->id);
+		read_bytes(&from, &group->about, sizeof group->about);
+		group->next = groups;
+		groups = group;
+	}
+	entries = NULL;
+	read_bytes(&from, &count, sizeof count);
+	while (count-- && !from.failed) {
+		struct cache_entry *entry = take(sizeof *entry);
+		if (!entry)
+			break;
+		entry->url = read_string(&from);
+		entry->file = read_string(&from);
+		entry->head = read_string(&from);
+		entry->extension = read_string(&from);
+		read_bytes(&from, &entry->type, sizeof entry->type);
+		read_bytes(&from, &entry->hits, sizeof entry->hits);
+		read_bytes(&from, &entry->exempt, sizeof entry->exempt);
+		read_bytes(&from, (BYTE *)entry + NUMBERS_START, NUMBERS_SIZE);
+		if (from.failed || !entry->url) {
+			drop_entry(entry);
+			break;
