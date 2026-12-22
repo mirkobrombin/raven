@@ -257,6 +257,9 @@ struct DesktopMenu {
 	std::vector<DesktopMenuItem> items;
 	uint32_t help=0;
 	uint64_t parent=0;
+	// What SetMenuInfo gave it: its style, the most rows of pixels it shows (0 for the screen), its background and the program's own value.
+	uint32_t style=0,max_height=0;
+	uint64_t background=0,data=0;
 };
 
 // One scroll bar of a window: range, page size, position and which arrows are disabled.

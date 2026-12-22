@@ -37,6 +37,13 @@ std::pair<std::u16string, std::u16string> split_tab(std::u16string_view text)
 
 }
 
+// The colour behind a menu's items: that of the brush SetMenuInfo gave it, or the usual one.
+uint32_t NativeWindows::menu_background(const DesktopMenu &menu, uint32_t usual) const
+{
+	const auto *brush = menu.background ? objects.brush(menu.background) : nullptr;
+	return brush ? rgb(brush->color) : usual;
+}
+
 void NativeWindows::menu_render(MenuPopup &popup)
 {
 	const auto *menu = objects.menu(popup.menu);
@@ -49,7 +56,7 @@ void NativeWindows::menu_render(MenuPopup &popup)
 		popup.pixels = std::move(canvas.owned);
 		return;
 	}
-	canvas.fill({0, 0, popup.width, popup.height}, color(4));
+	canvas.fill({0, 0, popup.width, popup.height}, menu_background(*menu, color(4)));
 	canvas.edge({0, 0, popup.width, popup.height}, color(22), color(21), color(20), color(16));
 	auto &renderer = objects.text();
 	const auto metrics = renderer.metrics(interface_font());
@@ -123,7 +130,7 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 		}
 	} surface{canvas};
 	shapes::Shapes<Surface> shapes{surface};
-	canvas.fill({0, 0, popup.width, popup.height}, 0xf9f9f9);
+	canvas.fill({0, 0, popup.width, popup.height}, menu_background(menu, 0xf9f9f9));
 	shapes.rounded(0, 0, popup.width, popup.height, 0, std::nullopt, 0xd6d6d6);
 	auto &renderer = objects.text();
 	const auto metrics = renderer.metrics(interface_font());

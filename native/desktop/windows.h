@@ -459,6 +459,8 @@ private:
 	void deliver_key(const KeyboardKey &key,bool pressed,bool previous);
 	// SendInput: keys and the mouse typed by the program (send_input.cpp).
 	void register_input_api(ApiRegistry &registry);
+	void register_pointer_api(ApiRegistry &registry);
+	void write_pointer_info(ApiCall &call,uint64_t address);
 	void type_key(uint32_t vk,uint32_t scan,uint32_t flags);
 	void type_mouse(int32_t dx,int32_t dy,uint32_t data,uint32_t flags);
 	void type_pointer(DesktopEventKind kind,uint32_t message,uint64_t wparam);
@@ -534,6 +536,7 @@ private:
 	void menu_open_bar(uint64_t window,size_t index);
 	void menu_open_popup(uint64_t menu,uint64_t parent,int32_t x,int32_t y);
 	void menu_render(MenuPopup &popup);
+	uint32_t menu_background(const DesktopMenu &menu,uint32_t usual) const;
 	void menu_render_modern(MenuPopup &popup,const DesktopMenu &menu,paint::Canvas &canvas);
 	void menu_highlight(size_t level,std::optional<size_t> index);
 	void menu_select(size_t level,size_t index);
@@ -553,6 +556,13 @@ private:
 	void register_ext_api(ApiRegistry &registry);
 	void register_scroll_api(ApiRegistry &registry);
 	void register_long_api(ApiRegistry &registry);
+	void register_state_api(ApiRegistry &registry);
+	void print_window(ApiCall &call,const ApiHandler &blit);
+	void enumerate_properties(ApiCall &call,bool wide,bool extended);
+	void broadcast(ApiCall &call);
+	// The windows RegisterTouchWindow named with its flags, and the settings of the process that only its own questions read back.
+	std::map<uint64_t,uint32_t> touch_windows;
+	uint32_t default_layout=0,rotation_preferences=0;
 	void register_ansi_api(ApiRegistry &registry);
 	void register_theme_api(ApiRegistry &registry);
 	// Visual styles: on unless RAVEN_THEME=classic; the open theme handles with their class, those drawn with the dark palette, the
