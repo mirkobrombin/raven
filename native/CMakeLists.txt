@@ -3508,6 +3508,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_network_x${width} COMMAND raven --run-process --execution=native ${network_client})
                     set_tests_properties(native_network_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/network-prefix${width})
+                    set(credential_client ${CMAKE_CURRENT_BINARY_DIR}/credential${width}.exe)
+                    add_custom_command(OUTPUT ${credential_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${credential_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/credential_client.c -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/credential_client.c VERBATIM)
+                    add_custom_target(credential_fixture_x${width} ALL DEPENDS ${credential_client})
+                    add_test(NAME native_credential_x${width} COMMAND raven --run-process --execution=native ${credential_client})
+                    set_tests_properties(native_credential_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/credential-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
