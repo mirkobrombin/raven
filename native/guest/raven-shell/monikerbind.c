@@ -514,3 +514,96 @@ static WCHAR *widened(const char *text)
 		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, needed);
 	return wide;
 }
+
+/* A block of a size the stream names, with two zeros after it; nothing for a size no text has. */
+static BYTE *read_block(IStream *stream, ULONG size)
+{
+	BYTE *block = size <= 0x20000 ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2) : NULL;
+	if (block && size && FAILED(get(stream, block, size))) {
+		HeapFree(GetProcessHeap(), 0, block);
+		block = NULL;
+	}
+	return block;
+}
+
+/* The path without the folders it goes up, which are counted, in the code page; then a mark, and the path again in Unicode when the code
+ * page lacks a character of it. */
+static HRESULT save_file(const moniker *self, IStream *stream)
+{
+	static const WORD mark[12] = {0xffff, 0xdead};
+	const WCHAR *path = self->text;
+	const WORD characters = 3;
+	WORD up = 0;
+	ULONG size, bytes, total;
+	BOOL whole;
+	for (; path[0] == '.' && path[1] == '.' && path[2] == '\\'; path += 3)
+		++up;
+	char *narrow = narrowed(path, &size, &whole);
+	if (!narrow)
+		return E_OUTOFMEMORY;
+	bytes = (ULONG)lstrlenW(path) * sizeof(WCHAR);
+	total = whole ? 0 : bytes + 6;
+	HRESULT result = put(stream, &up, 2);
+	if (SUCCEEDED(result))
+		result = put(stream, &size, 4);
+	if (SUCCEEDED(result))
+		result = put(stream, narrow, size);
+	if (SUCCEEDED(result))
+		result = put(stream, mark, sizeof mark);
+	if (SUCCEEDED(result))
+		result = put(stream, &total, 4);
+	if (SUCCEEDED(result) && total) {
+		result = put(stream, &bytes, 4);
+		if (SUCCEEDED(result))
+			result = put(stream, &characters, 2);
+		if (SUCCEEDED(result))
+			result = put(stream, path, bytes);
+	}
+	HeapFree(GetProcessHeap(), 0, narrow);
+	return result;
+}
+
+static HRESULT load_file(moniker *self, IStream *stream)
+{
+	BYTE mark[24], *narrow;
+	WCHAR *path;
+	WORD up, characters;
+	ULONG size, total, bytes = 0;
+	HRESULT result = get(stream, &up, 2);
+	if (SUCCEEDED(result))
+		result = get(stream, &size, 4);
+	if (FAILED(result))
+		return result;
+	narrow = read_block(stream, size);
+	if (!narrow)
+		return STG_E_READFAULT;
+	path = widened((const char *)narrow);
+	HeapFree(GetProcessHeap(), 0, narrow);
+	result = path ? get(stream, mark, sizeof mark) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		result = get(stream, &total, 4);
+	if (SUCCEEDED(result) && total) {
+		HeapFree(GetProcessHeap(), 0, path);
+		path = NULL;
+		result = get(stream, &bytes, 4);
+		if (SUCCEEDED(result))
+			result = get(stream, &characters, 2);
+		if (SUCCEEDED(result) && !(path = (WCHAR *)read_block(stream, bytes)))
+			result = STG_E_READFAULT;
+	}
+	if (SUCCEEDED(result)) {
+		WCHAR *text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (up * 3 + lstrlenW(path) + 1) * sizeof(WCHAR));
+		int at;
+		for (at = 0; text && at < up; ++at)
+			CopyMemory(text + at * 3, L"..\\", 3 * sizeof(WCHAR));
+		if (text) {
+			lstrcatW(text, path);
+			HeapFree(GetProcessHeap(), 0, self->text);
+			self->text = text;
+		} else {
+			result = E_OUTOFMEMORY;
+		}
+	}
+	HeapFree(GetProcessHeap(), 0, path);
+	return result;
+}
