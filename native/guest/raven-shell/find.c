@@ -143,3 +143,68 @@ static INT_PTR CALLBACK find_proc(HWND window, UINT message, WPARAM wparam, LPAR
 	}
 	return FALSE;
 }
+
+static void lay_out(Template *made, BOOL replace)
+{
+	const DWORD edit = ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP | WS_GROUP, button = BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP;
+	const short options = replace ? 46 : 26, width = replace ? 230 : 236;
+	template_begin(made, replace ? L"Replace" : L"Find", width, replace ? 94 : 62);
+	template_item(made, CLASS_STATIC, L"Fi&nd what:", 0xffff, SS_LEFT, 4, 9, 48, 8);
+	template_item(made, CLASS_EDIT, L"", edt1, edit, replace ? 54 : 47, 7, replace ? 114 : 128, 12);
+	if (replace) {
+		template_item(made, CLASS_STATIC, L"Re&place with:", 0xffff, SS_LEFT, 4, 26, 48, 8);
+		template_item(made, CLASS_EDIT, L"", edt2, edit, 54, 24, 114, 12);
+	}
+	template_item(made, CLASS_BUTTON, L"Match &whole word only", chx1, BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP, 4, options, 100, 12);
+	template_item(made, CLASS_BUTTON, L"Match &case", chx2, BS_AUTOCHECKBOX | WS_TABSTOP, 4, options + 16, 64, 12);
+	if (!replace) {
+		template_item(made, CLASS_BUTTON, L"Direction", grp1, BS_GROUPBOX | WS_GROUP, 107, 26, 68, 28);
+		template_item(made, CLASS_BUTTON, L"&Up", rad1, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 111, 38, 25, 12);
+		template_item(made, CLASS_BUTTON, L"&Down", rad2, BS_AUTORADIOBUTTON, 138, 38, 35, 12);
+	}
+	template_item(made, CLASS_BUTTON, L"&Find Next", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, width - 56, 4, 50, 14);
+	if (replace) {
+		template_item(made, CLASS_BUTTON, L"&Replace", psh1, button, width - 56, 21, 50, 14);
+		template_item(made, CLASS_BUTTON, L"Replace &All", psh2, button, width - 56, 38, 50, 14);
+	}
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, button, width - 56, replace ? 55 : 21, 50, 14);
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, button, width - 56, replace ? 74 : 42, 50, 14);
+}
+
+static HWND show_find(FINDREPLACEW *request, BOOL wide, BOOL replace)
+{
+	Template made;
+	const DLGTEMPLATE *shown = (const DLGTEMPLATE *)made.words;
+	if (!request || request->lStructSize != sizeof *request)
+		return dialog_failure(CDERR_STRUCTSIZE), NULL;
+	if (!IsWindow(request->hwndOwner) || !request->lpstrFindWhat || (replace && !request->lpstrReplaceWith))
+		return dialog_failure(CDERR_DIALOGFAILURE), NULL;
+	if (!request->wFindWhatLen || (replace && !request->wReplaceWithLen))
+		return dialog_failure(FRERR_BUFFERLENGTHZERO), NULL;
+	if (request->Flags & FR_ENABLEHOOK && !request->lpfnHook)
+		return dialog_failure(CDERR_NOHOOK), NULL;
+	if (request->Flags & (FR_ENABLETEMPLATE | FR_ENABLETEMPLATEHANDLE)) {
+		shown = program_template(request->hInstance, request->lpTemplateName, (request->Flags & FR_ENABLETEMPLATE) != 0, wide);
+		if (!shown)
+			return NULL;
+	} else {
+		lay_out(&made, replace);
+	}
+	FindDialog *dialog = ALLOC(sizeof *dialog);
+	if (!dialog)
+		return dialog_failure(CDERR_MEMALLOCFAILURE), NULL;
+	*dialog = (FindDialog){request, wide, replace, RegisterWindowMessageW(FINDMSGSTRINGW)};
+	set_dialog_error(0);
+	/* From here on the window owns the dialog's state, and frees it as it goes. */
+	const HWND window = CreateDialogIndirectParamW(GetModuleHandleW(NULL), shown, request->hwndOwner, find_proc, (LPARAM)dialog);
+	if (!window)
+		return dialog_failure(CDERR_DIALOGFAILURE), NULL;
+	ShowWindow(window, SW_SHOW);
+	return window;
+}
+
+/* Both forms hold the same fields; the character set of the strings differs. */
+HWND WINAPI FindTextW(LPFINDREPLACEW request) { return show_find(request, TRUE, FALSE); }
+HWND WINAPI FindTextA(LPFINDREPLACEA request) { return show_find((FINDREPLACEW *)request, FALSE, FALSE); }
+HWND WINAPI ReplaceTextW(LPFINDREPLACEW request) { return show_find(request, TRUE, TRUE); }
+HWND WINAPI ReplaceTextA(LPFINDREPLACEA request) { return show_find((FINDREPLACEW *)request, FALSE, TRUE); }
