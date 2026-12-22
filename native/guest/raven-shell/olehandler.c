@@ -642,3 +642,94 @@ static HRESULT load_source(IStream *stream, IMoniker **out)
 	IStream_Seek(stream, to, STREAM_SEEK_SET, NULL);
 	return result;
 }
+
+static HRESULT save_link(handler *self, IStorage *storage)
+{
+	const ole_header header = {0x02000001, 1, self->update};
+	const DWORD mark = 0xffffffff, none[8] = {0};
+	IStream *stream;
+	HRESULT result = IStorage_CreateStream(storage, ole_stream, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
+	if (FAILED(result))
+		return result;
+	result = raven_write(stream, &header, sizeof header);
+	if (SUCCEEDED(result))
+		result = save_source(stream, NULL);
+	if (SUCCEEDED(result))
+		result = save_source(stream, self->source);
+	if (SUCCEEDED(result))
+		result = raven_write(stream, &mark, 4);
+	if (SUCCEEDED(result))
+		result = raven_write(stream, &self->clsid, sizeof self->clsid);
+	/* No name of its own, and none of the three times. */
+	if (SUCCEEDED(result))
+		result = raven_write(stream, none, sizeof none);
+	IStream_Release(stream);
+	return result;
+}
+
+static HRESULT load_link(handler *self, IStorage *storage)
+{
+	IMoniker *nearer = NULL, *whole = NULL;
+	ole_header header;
+	IStream *stream;
+	HRESULT result = IStorage_OpenStream(storage, ole_stream, NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
+	if (FAILED(result))
+		return result;
+	result = raven_read(stream, &header, sizeof header);
+	if (SUCCEEDED(result) && header.linked & 1) {
+		const LARGE_INTEGER past = {{header.reserved_source}};
+		self->update = header.update;
+		IStream_Seek(stream, past, STREAM_SEEK_CUR, NULL);
+		result = load_source(stream, &nearer);
+		if (SUCCEEDED(result))
+			result = load_source(stream, &whole);
+		hold(&self->source, whole ? whole : nearer);
+		release(&nearer);
+		release(&whole);
+	}
+	IStream_Release(stream);
+	return result;
+}
+
+static HRESULT WINAPI persist_GetClassID(IPersistStorage *iface, CLSID *out)
+{
+	handler *self = SELF(iface, persist);
+	if (!out)
+		return E_POINTER;
+	*out = self->linked ? raven_link_class : self->clsid;
+	return S_OK;
+}
+
+static HRESULT WINAPI persist_IsDirty(IPersistStorage *iface)
+{
+	handler *self = SELF(iface, persist);
+	if (self->dirty || IPersistStorage_IsDirty(self->cache_persist) == S_OK)
+		return S_OK;
+	return self->server_persist ? IPersistStorage_IsDirty(self->server_persist) : S_FALSE;
+}
+
+static HRESULT WINAPI persist_InitNew(IPersistStorage *iface, IStorage *storage)
+{
+	handler *self = SELF(iface, persist);
+	HRESULT result = IPersistStorage_InitNew(self->cache_persist, storage);
+	if (SUCCEEDED(result) && self->server_persist)
+		result = IPersistStorage_InitNew(self->server_persist, storage);
+	if (SUCCEEDED(result))
+		hold(&self->storage, storage);
+	return result;
+}
+
+static HRESULT WINAPI persist_Load(IPersistStorage *iface, IStorage *storage)
+{
+	handler *self = SELF(iface, persist);
+	HRESULT result = IPersistStorage_Load(self->cache_persist, storage);
+	if (SUCCEEDED(result) && self->linked)
+		result = load_link(self, storage);
+	if (SUCCEEDED(result) && self->server_persist)
+		result = IPersistStorage_Load(self->server_persist, storage);
+	if (FAILED(result))
+		return result;
+	hold(&self->storage, storage);
+	self->loaded = TRUE;
+	return result;
+}
