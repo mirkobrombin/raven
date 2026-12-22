@@ -171,3 +171,70 @@ NATIVE(NTSTATUS) NtAccessCheck(PSECURITY_DESCRIPTOR descriptor, HANDLE token, AC
 	*answer = allowed ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
 	return STATUS_SUCCESS;
 }
+
+/* Marks each privilege asked for that the token has switched on, and says whether all of them are, or one where one is enough. */
+NATIVE(BOOL) PrivilegeCheck(HANDLE token, PRIVILEGE_SET *wanted, BOOL *held)
+{
+	DWORD size = 0, found = 0;
+	GetTokenInformation(token, TokenPrivileges, NULL, 0, &size);
+	TOKEN_PRIVILEGES *own = size ? allocate(size) : NULL;
+	if (!own || !GetTokenInformation(token, TokenPrivileges, own, size, &size)) {
+		release(own);
+		return FALSE;
+	}
+	for (DWORD index = 0; index < wanted->PrivilegeCount; ++index) {
+		LUID_AND_ATTRIBUTES *privilege = &wanted->Privilege[index];
+		for (DWORD place = 0; place < own->PrivilegeCount; ++place) {
+			const LUID_AND_ATTRIBUTES *there = &own->Privileges[place];
+			if (there->Luid.LowPart != privilege->Luid.LowPart || there->Luid.HighPart != privilege->Luid.HighPart || !(there->Attributes & SE_PRIVILEGE_ENABLED))
+				continue;
+			privilege->Attributes |= SE_PRIVILEGE_USED_FOR_ACCESS;
+			++found;
+			break;
+		}
+	}
+	release(own);
+	*held = wanted->Control & PRIVILEGE_SET_ALL_NECESSARY ? found == wanted->PrivilegeCount : found != 0;
+	return TRUE;
+}
+
+NATIVE(NTSTATUS) NtPrivilegeCheck(HANDLE token, PRIVILEGE_SET *privileges, BOOLEAN *held)
+{
+	BOOL all = FALSE;
+	const NTSTATUS status = done(PrivilegeCheck(token, privileges, &all));
+	*held = (BOOLEAN)all;
+	return status;
+}
+
+NATIVE(NTSTATUS) NtDuplicateToken(HANDLE token, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, BOOLEAN effective, TOKEN_TYPE type, HANDLE *copy)
+{
+	const SECURITY_QUALITY_OF_SERVICE *quality = attributes ? attributes->SecurityQualityOfService : NULL;
+	SECURITY_ATTRIBUTES security = {sizeof security, attributes ? attributes->SecurityDescriptor : NULL,
+		attributes && (attributes->Attributes & 2)};
+	return done(DuplicateTokenEx(token, access, &security, quality ? quality->ImpersonationLevel : SecurityAnonymous, type, copy));
+}
+
+NATIVE(NTSTATUS) NtFilterToken(HANDLE token, ULONG flags, TOKEN_GROUPS *disabled, TOKEN_PRIVILEGES *deleted, TOKEN_GROUPS *restricted, HANDLE *made)
+{
+	return done(CreateRestrictedToken(token, flags, disabled ? disabled->GroupCount : 0, disabled ? disabled->Groups : NULL,
+		deleted ? deleted->PrivilegeCount : 0, deleted ? deleted->Privileges : NULL, restricted ? restricted->GroupCount : 0,
+		restricted ? restricted->Groups : NULL, made));
+}
+
+NATIVE(NTSTATUS) NtSetInformationToken(HANDLE token, TOKEN_INFORMATION_CLASS kind, void *information, ULONG size)
+{
+	return done(SetTokenInformation(token, kind, information, size));
+}
+
+/* The programs here run as the user they belong to, who makes no tokens, loads no drivers and does not stop the machine this way. */
+NATIVE(NTSTATUS) NtCreateToken(HANDLE *token, ACCESS_MASK access, OBJECT_ATTRIBUTES *attributes, TOKEN_TYPE type, LUID *id, LARGE_INTEGER *expiration,
+	TOKEN_USER *user, TOKEN_GROUPS *groups, TOKEN_PRIVILEGES *privileges, TOKEN_OWNER *owner, TOKEN_PRIMARY_GROUP *group, TOKEN_DEFAULT_DACL *dacl,
+	TOKEN_SOURCE *source)
+{
+	return STATUS_PRIVILEGE_NOT_HELD;
+}
+
+NATIVE(NTSTATUS) NtLoadDriver(const UNICODE_STRING *service) { return STATUS_PRIVILEGE_NOT_HELD; }
+NATIVE(NTSTATUS) NtUnloadDriver(const UNICODE_STRING *service) { return STATUS_PRIVILEGE_NOT_HELD; }
+NATIVE(NTSTATUS) NtShutdownSystem(ULONG action) { return STATUS_PRIVILEGE_NOT_HELD; }
+NATIVE(NTSTATUS) NtSetSystemTime(const LARGE_INTEGER *time, LARGE_INTEGER *before) { return STATUS_PRIVILEGE_NOT_HELD; }
