@@ -606,7 +606,7 @@ def main():
     (output / "raven-setupapi.def").write_text("LIBRARY raven-setupapi.dll\nEXPORTS\n" + "".join(setup_export(entry) for entry in (own_setup / "exports.txt").read_text().split()))
     next_base[0] -= 0x400000 if x86 else 0x4000000
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp", *link_extra,
-         "-o", output / "raven-setupapi.dll", *setup_objects, output / "raven-setupapi.def", "-lole32", "-lshell32", "-lversion", "-ladvapi32", "-luser32", "-lkernel32", "-luuid", "-lgcc"])
+         "-o", output / "raven-setupapi.dll", *setup_objects, output / "raven-setupapi.def", "-lcfgmgr32", "-lole32", "-lshell32", "-lversion", "-ladvapi32", "-luser32", "-lkernel32", "-luuid", "-lgcc"])
     # advpack.dll: Raven's own, over that setup API. Its export order gives the ordinals old callers import by.
     own_advpack = repo / "native/guest/raven-advpack"
     advpack_objects = []

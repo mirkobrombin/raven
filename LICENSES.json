@@ -275,6 +275,7 @@
         "native/guest/raven-setupapi/layout.c",
         "native/guest/raven-setupapi/misc.c",
         "native/guest/raven-setupapi/queue.c",
+        "native/guest/raven-setupapi/sets.c",
         "native/guest/raven-setupapi/setup.h",
         "native/guest/raven-setupapi/stubs.c",
         "native/guest/raven-setupapi/stubs.inc",
