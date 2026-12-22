@@ -83,3 +83,79 @@ def imports(image: bytes) -> dict[str, set[str]]:
     if image[header:header + 4] != b"PE\0\0":
         return {}
     sections, optional_size = struct.unpack_from("<H", image, header + 6)[0], struct.unpack_from("<H", image, header + 20)[0]
+    optional = header + 24
+    wide = struct.unpack_from("<H", image, optional)[0] == 0x20B
+    base = struct.unpack_from("<Q" if wide else "<I", image, optional + (24 if wide else 28))[0]
+    directories = optional + (112 if wide else 96)
+    table = [struct.unpack_from("<IIII", image, optional + optional_size + 40 * index + 8) for index in range(sections)]
+
+    def at(address: int) -> int:
+        for virtual_size, start, raw_size, raw in table:
+            if start <= address < start + max(virtual_size, raw_size):
+                return raw + address - start
+        raise ValueError("address outside the image")
+
+    def text(address: int) -> str:
+        start = at(address)
+        return image[start:image.index(b"\0", start)].decode("latin-1")
+
+    result: dict[str, set[str]] = collections.defaultdict(set)
+
+    def functions(library: str, names: int) -> None:
+        step, flag = (8, 1 << 63) if wide else (4, 1 << 31)
+        place = at(names)
+        while entry := struct.unpack_from("<Q" if wide else "<I", image, place)[0]:
+            if not entry & flag:
+                result[library.lower()].add(text(entry + 2))
+            place += step
+
+    for directory, size, name_field, names_field in ((1, 20, 12, 0), (13, 32, 4, 16)):
+        address = struct.unpack_from("<I", image, directories + directory * 8)[0]
+        if not address:
+            continue
+        entry = at(address)
+        while name := struct.unpack_from("<I", image, entry + name_field)[0]:
+            names = struct.unpack_from("<I", image, entry + names_field)[0] or struct.unpack_from("<I", image, entry + 16)[0]
+            # The oldest delay import tables hold addresses instead of offsets.
+            shift = base if directory == 13 and not struct.unpack_from("<I", image, entry)[0] & 1 else 0
+            functions(text(name - shift), names - shift)
+            entry += size
+    return result
+
+
+def exports(path: Path) -> set[str]:
+    listing = subprocess.run(["x86_64-w64-mingw32-objdump", "-p", str(path)], capture_output=True, text=True, errors="replace").stdout
+    return set(re.findall(r"(?m)^\s*\[\s*\d+\](?: \+base\[\s*\d+\])?\s+(?:[0-9a-f]+\s+)?(\S+)$", listing.partition("[Ordinal/Name Pointer] Table")[2]))
+
+
+def census(package: str, work: Path) -> tuple[str, dict[str, set[str]], str]:
+    folder = work / re.sub(r"\W", "_", package)
+    try:
+        address, digest = installer(package)
+        data = fetch(address)
+        if hashlib.sha256(data).hexdigest() != digest.lower():
+            raise ValueError("the installer is not the one in the manifest")
+        folder.mkdir(parents=True)
+        archive = folder / (Path(urllib.parse.urlparse(address).path).name or "installer")
+        archive.write_bytes(data)
+        unpack(archive, folder / "files")
+        found: dict[str, set[str]] = collections.defaultdict(set)
+        files = [archive] + [path for path in (folder / "files").rglob("*") if path.is_file() and not path.is_symlink()]
+        own = {path.name.lower() for path in files}
+        for path in files:
+            if path.stat().st_size > LARGEST or path.suffix.lower() in (".sys", ".efi"):
+                continue
+            with path.open("rb") as stream:
+                if stream.read(2) != b"MZ":
+                    continue
+            try:
+                for library, names in imports(path.read_bytes()).items():
+                    if library not in own:
+                        found[library] |= names
+            except (ValueError, struct.error):
+                continue
+        return package, found, "" if found else "nothing to read"
+    except Exception as error:  # one package that moved or went away does not stop the census
+        return package, {}, str(error) or type(error).__name__
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
