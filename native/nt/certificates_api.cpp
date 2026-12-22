@@ -345,3 +345,72 @@ void register_comparisons(ApiRegistry &registry)
 			call.fail(error_not_found);
 	});
 	// CertGetIntendedKeyUsage(encoding, information, use, size): the bits of the key usage extension, the rest of the buffer cleared.
+	registry.add("CertGetIntendedKeyUsage", 4, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const InfoLayout layout(width);
+		std::vector<uint8_t> use(call.u32(3));
+		if (!use.empty())
+			call.write(call[2], use);
+		const auto found = find_extension(call, "2.5.29.15", call.load<uint32_t>(call[1] + layout.extension_count), call.load_pointer(call[1] + layout.extensions));
+		if (!found) {
+			call.fail(0);
+			return;
+		}
+		// A short BIT STRING: the tag, the length, the count of unused bits and the bits.
+		const auto encoded = blob_bytes(call, found + ExtensionLayout(width).value);
+		if (encoded.size() < 3 || encoded[0] != 3 || encoded[1] != encoded.size() - 2) {
+			call.fail(error_bad_encoding);
+			return;
+		}
+		std::copy_n(encoded.begin() + 3, std::min(use.size(), encoded.size() - 3), use.begin());
+		if (!use.empty())
+			call.write(call[2], use);
+		call.ret(1);
+	});
+	// CertGetEnhancedKeyUsage(certificate, flags, usage, size): the uses the certificate names. One that names none is good for all of them,
+	// which is told by an empty list and CRYPT_E_NOT_FOUND.
+	registry.add("CertGetEnhancedKeyUsage", 4, [](ApiCall &call) {
+		if (!call[0] || !call[3]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto certificate = parse_certificate(certificate_encoding(call, call[0]));
+		const auto uses = key_uses(certificate.get());
+		const size_t count = uses ? uses->size() : 0;
+		std::vector<uint8_t> image(2 * width + count * width);
+		const uint32_t total = uint32_t(count);
+		const uint64_t array = count && call[2] ? call[2] + 2 * width : 0;
+		std::memcpy(image.data(), &total, 4);
+		std::memcpy(image.data() + width, &array, width);
+		for (size_t index = 0; index < count; ++index) {
+			const auto &text = uses->at(index);
+			const uint64_t name = call[2] + image.size();
+			std::memcpy(image.data() + (2 + index) * width, &name, width);
+			image.insert(image.end(), text.c_str(), text.c_str() + text.size() + 1);
+		}
+		call.set_last_error(uses ? 0 : error_not_found);
+		answer_sized(call, call[2], call[3], image);
+	});
+	const auto verify = [](ApiCall &call, std::span<const uint8_t> encoded, const Key &key) {
+		const auto genuine = key ? signed_by(encoded, key.get()) : std::nullopt;
+		if (genuine.value_or(false))
+			call.ret(1);
+		else
+			call.fail(genuine ? error_bad_signature : error_bad_encoding);
+	};
+	registry.add("CryptVerifyCertificateSignature", 5, [verify](ApiCall &call) { verify(call, call.read(call[2], call.u32(3)), issuer_key(call, 1, call[4])); });
+	// CryptVerifyCertificateSignatureEx(provider, encoding, subject type, subject, issuer type, issuer, flags, extra). A subject is a blob or
+	// a context, which both kinds of context lay out alike; without an issuer it is checked against its own key.
+	registry.add("CryptVerifyCertificateSignatureEx", 8, [verify](ApiCall &call) {
+		constexpr uint32_t blob = 1, list = 3, by_nobody = 4;
+		const uint32_t kind = call.u32(2), issuer = call.u32(4);
+		if (!kind || kind > list || !issuer || issuer > by_nobody || !call[3]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto encoded = kind == blob ? blob_bytes(call, call[3]) : certificate_encoding(call, call[3]);
+		const auto own = parse_certificate(encoded);
+		verify(call, encoded, issuer != by_nobody ? issuer_key(call, issuer, call[5]) : own ? shared_key(X509_get_pubkey(own.get())) : Key());
+	});
+}
