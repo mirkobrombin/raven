@@ -201,3 +201,101 @@ bool same_name(std::string first, std::string second)
 			name->pop_back();
 	return equal_fold(from_utf8(first), from_utf8(second));
 }
+
+void register_queries(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	for (const auto &[name, text] : {std::pair<const char *, Text>{"DnsQuery_W", Text::wide}, {"DnsQuery_UTF8", Text::utf8}, {"DnsQuery_A", Text::ansi}})
+		// DnsQuery(name, type, options, servers, records, reserved)
+		registry.add(name, 6, [&allocator, text](ApiCall &call) {
+			if (call[4])
+				call.store_pointer(call[4], 0);
+			if (!call[0]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			std::vector<dns::Record> records;
+			uint32_t status = ask(read_name(call, call[0], text), uint16_t(call.u32(1)), records);
+			uint64_t list = 0;
+			if (!status && call[4]) {
+				status = give_records(call, allocator, records, text, list);
+				call.store_pointer(call[4], list);
+			}
+			call.ret(status);
+		});
+	// DnsQueryEx(request, result, cancel) answers at once, so the routine for a later answer is not called.
+	registry.add("DnsQueryEx", 3, [&allocator](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		std::vector<dns::Record> records;
+		uint32_t status = ask(read_name(call, call.load_pointer(call[0] + width), Text::wide), call.load<uint16_t>(call[0] + 2 * width), records);
+		uint64_t list = 0;
+		if (!status)
+			status = give_records(call, allocator, records, Text::wide, list);
+		call.store<uint32_t>(call[1] + 4, status);
+		call.store_pointer(call[1] + 16, list);
+		call.ret(status);
+	});
+	registry.add("DnsCancelQuery", 1, [](ApiCall &call) { call.ret(call[0] ? 0 : error_invalid_parameter); });
+	for (const char *name : {"DnsFree", "DnsRecordListFree"})
+		registry.add(name, 2, [&allocator](ApiCall &call) {
+			if (call[0])
+				allocator.release(call[0]);
+		});
+	// Nothing is kept of earlier answers here.
+	registry.add("DnsFlushResolverCache", 0, [](ApiCall &call) { call.ret(1); });
+	registry.add("DnsFlushResolverCacheEntry_W", 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("DnsGetCacheDataTable", 1, [](ApiCall &call) {
+		if (call[0])
+			call.store_pointer(call[0], 0);
+		call.ret(0);
+	});
+	// The records of a zone are its server's to change.
+	registry.add("DnsModifyRecordsInSet_W", 6, [](ApiCall &call) { call.ret(refused); });
+	registry.add("DnsReplaceRecordSetW", 5, [](ApiCall &call) { call.ret(refused); });
+}
+
+void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"UTF8", Text::utf8}}) {
+		const std::string letter(suffix);
+		// DnsWriteQuestionToBuffer(buffer, size, name, type, id, recursion)
+		registry.add("DnsWriteQuestionToBuffer_" + letter, 6, [text](ApiCall &call) {
+			if (!call[1] || !call[2]) {
+				call.fail(error_invalid_parameter);
+				return;
+			}
+			const auto message = dns::question(read_name(call, call[2], text), uint16_t(call.u32(3)), uint16_t(call.u32(4)), call.u32(5) != 0);
+			if (message.empty()) {
+				call.fail(error_invalid_name);
+				return;
+			}
+			const uint32_t capacity = call.load<uint32_t>(call[1]);
+			call.store<uint32_t>(call[1], uint32_t(message.size()));
+			if (!call[0] || capacity < message.size()) {
+				call.fail(error_insufficient_buffer);
+				return;
+			}
+			call.write(call[0], message);
+			call.ret(1);
+		});
+		// The program has put the counts of the header in the processor's order before.
+		registry.add("DnsExtractRecordsFromMessage_" + letter, 3, [&allocator, text](ApiCall &call) {
+			constexpr size_t header = 12;
+			if (!call[0] || !call[2] || (call.u32(1) & 0xffff) < header) {
+				call.ret(call[0] && call[2] ? bad_packet : error_invalid_parameter);
+				return;
+			}
+			auto bytes = call.read(call[0], call.u32(1) & 0xffff);
+			for (const size_t at : {0, 4, 6, 8, 10})
+				std::swap(bytes[at], bytes[at + 1]);
+			const auto message = dns::parse(bytes);
+			uint64_t list = 0;
+			const uint32_t status = !message ? bad_packet : message->records.empty() ? no_records : give_records(call, allocator, message->records, text, list);
+			call.store_pointer(call[2], list);
+			call.ret(status);
+		});
+	}
+}
