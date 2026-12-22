@@ -1,6 +1,7 @@
 #include "api.h"
 #include "gdi.h"
 #include "mapping.h"
+#include "printer.h"
 #include "nt/api.h"
 #include "nt/text.h"
 #include "nt/sandbox.h"
@@ -141,7 +142,7 @@ public:
 		std::lock_guard guard(lock);
 		const auto handle = next;
 		next += 4;
-		table[handle] = {printer, {}, 0};
+		table[handle] = {printer, {}};
 		return handle;
 	}
 	bool known(uint64_t handle)
@@ -201,11 +202,30 @@ public:
 		return true;
 	}
 
+	std::optional<Sandbox::Printer> printer(uint64_t handle)
+	{
+		std::lock_guard guard(lock);
+		const auto found = table.find(handle);
+		return found == table.end() ? std::nullopt : std::optional(found->second.printer);
+	}
+	uint32_t print(const Sandbox::Printer &printer, std::vector<uint8_t> document, int copies)
+	{
+		Open done{printer, std::move(document), 0, copies};
+		{
+			std::lock_guard guard(lock);
+			done.job = ++jobs;
+		}
+		deliver(done);
+		return done.job;
+	}
+
 private:
 	struct Open {
 		Sandbox::Printer printer;
 		std::vector<uint8_t> bytes;
 		uint32_t job = 0;
+		// A PDF file made here, which the queue prints as any document, and how often.
+		int copies = 0;
 	};
 	static void deliver(const Open &done)
 	{
@@ -219,7 +239,7 @@ private:
 			std::tm local{};
 			localtime_r(&now, &local);
 			std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
-			const auto file = folder / (std::string(stamp) + "-job" + std::to_string(done.job) + ".prn");
+			const auto file = folder / (std::string(stamp) + "-job" + std::to_string(done.job) + (done.copies ? ".pdf" : ".prn"));
 			std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char *>(done.bytes.data()), std::streamsize(done.bytes.size()));
 		}
 		else if (target.starts_with("cups:")) {
@@ -231,10 +251,13 @@ private:
 			posix_spawn_file_actions_init(&actions);
 			posix_spawn_file_actions_adddup2(&actions, pipe_ends[0], 0);
 			const auto queue = target.substr(5);
-			std::string program = "lp", d = "-d", o = "-o", raw = "raw", quiet = "-s";
-			char *arguments[] = {program.data(), d.data(), const_cast<char *>(queue.c_str()), o.data(), raw.data(), quiet.data(), nullptr};
+			std::vector<std::string> words{"lp", "-s", "-d", queue, done.copies ? "-n" : "-o", done.copies ? std::to_string(done.copies) : "raw"};
+			std::vector<char *> arguments;
+			for (auto &word : words)
+				arguments.push_back(word.data());
+			arguments.push_back(nullptr);
 			pid_t child = 0;
-			const bool started = posix_spawnp(&child, "lp", &actions, nullptr, arguments, environ) == 0;
+			const bool started = posix_spawnp(&child, "lp", &actions, nullptr, arguments.data(), environ) == 0;
 			posix_spawn_file_actions_destroy(&actions);
 			::close(pipe_ends[0]);
 			for (size_t sent = 0; started && sent < done.bytes.size();) {
@@ -258,6 +281,13 @@ PrinterJobs &printer_jobs()
 {
 	static PrinterJobs jobs;
 	return jobs;
+}
+
+std::optional<Sandbox::Printer> opened_printer(uint64_t handle) { return printer_jobs().printer(handle); }
+
+uint32_t print_document(const Sandbox::Printer &printer, std::vector<uint8_t> document, int copies)
+{
+	return printer_jobs().print(printer, std::move(document), copies);
 }
 
 
@@ -1742,7 +1772,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	// Each printer passes what a program writes to it (WritePrinter, a RAW job, as receipt printers take) unchanged to its target:
 	// "file:/folder" saves each job as a file there, "cups:QUEUE" hands it to that Linux queue as raw data (lp -o raw). With no lines
 	// there are no printers, and programs carry on without printing, as on a machine with no printer installed.
-	// Drawing to a printer (StartDoc on a printer DC) is not provided.
+	// What is drawn on a printer's device context reaches the same target as a PDF file (printer_api.cpp).
 	for (const auto *name : {"GetDefaultPrinterA", "GetDefaultPrinterW"}) {
 		const bool wide = name[std::strlen(name) - 1] == 'W';
 		registry.add(name, 2, [wide](ApiCall &call) {
@@ -1911,9 +1941,6 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			return call.fail(6, 0);
 		call.ret(1);
 	});
-	// Drawing to a printer DC is not provided.
-	for (const auto *name : {"StartDocW", "StartDocA", "EndDoc", "StartPage", "EndPage", "AbortDoc"})
-		registry.add(name, 2, [](ApiCall &call) { call.fail(120, 0); });
 	registry.add("GdiGetCodePage", 1, [](ApiCall &call) { call.ret(1252); });
 }
 
