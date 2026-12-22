@@ -359,3 +359,81 @@ static HRESULT WINAPI presentation_query(IMFPresentationDescriptor *self, REFIID
 }
 
 static ULONG WINAPI presentation_reference(IMFPresentationDescriptor *self) { return (ULONG)InterlockedIncrement(&((presentation_descriptor *)self)->references); }
+
+static ULONG WINAPI presentation_release(IMFPresentationDescriptor *self)
+{
+	presentation_descriptor *presentation = (presentation_descriptor *)self;
+	const LONG left = InterlockedDecrement(&presentation->references);
+	if (left)
+		return (ULONG)left;
+	for (DWORD index = 0; index < presentation->count; ++index)
+		IMFStreamDescriptor_Release(presentation->streams[index].stream);
+	if (presentation->attributes)
+		IMFAttributes_Release(presentation->attributes);
+	LocalFree(presentation);
+	return 0;
+}
+
+static HRESULT WINAPI presentation_count(IMFPresentationDescriptor *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((presentation_descriptor *)self)->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI presentation_get(IMFPresentationDescriptor *self, DWORD index, WINBOOL *selected, IMFStreamDescriptor **out)
+{
+	presentation_descriptor *presentation = (presentation_descriptor *)self;
+	if (!selected || !out)
+		return E_POINTER;
+	if (index >= presentation->count)
+		return E_INVALIDARG;
+	*selected = presentation->streams[index].selected;
+	*out = presentation->streams[index].stream;
+	IMFStreamDescriptor_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT choose_stream(IMFPresentationDescriptor *self, DWORD index, BOOL selected)
+{
+	presentation_descriptor *presentation = (presentation_descriptor *)self;
+	if (index >= presentation->count)
+		return E_INVALIDARG;
+	InterlockedExchange((volatile LONG *)&presentation->streams[index].selected, selected);
+	return S_OK;
+}
+
+static HRESULT WINAPI presentation_select(IMFPresentationDescriptor *self, DWORD index) { return choose_stream(self, index, TRUE); }
+static HRESULT WINAPI presentation_deselect(IMFPresentationDescriptor *self, DWORD index) { return choose_stream(self, index, FALSE); }
+static HRESULT WINAPI presentation_clone(IMFPresentationDescriptor *self, IMFPresentationDescriptor **out);
+
+static IMFPresentationDescriptorVtbl presentation_table = {
+	presentation_query, presentation_reference, presentation_release, ATTRIBUTE_METHODS(presentation),
+	presentation_count, presentation_get, presentation_select, presentation_deselect, presentation_clone
+};
+
+static HRESULT make_presentation(DWORD count, presentation_descriptor **out)
+{
+	presentation_descriptor *presentation;
+	HRESULT status;
+	if (count > MAXLONG / sizeof(presented_stream))
+		return E_INVALIDARG;
+	if (!(presentation = LocalAlloc(LPTR, offsetof(presentation_descriptor, streams) + count * sizeof(presented_stream))))
+		return E_OUTOFMEMORY;
+	presentation->face.lpVtbl = &presentation_table;
+	presentation->references = 1;
+	status = MFCreateAttributes(&presentation->attributes, 0);
+	if (FAILED(status))
+		LocalFree(presentation);
+	else
+		*out = presentation;
+	return status;
+}
+
+static void add_stream(presentation_descriptor *presentation, IMFStreamDescriptor *stream, BOOL selected)
+{
+	IMFStreamDescriptor_AddRef(stream);
+	presentation->streams[presentation->count].stream = stream;
+	presentation->streams[presentation->count++].selected = selected;
+}
