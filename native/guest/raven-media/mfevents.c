@@ -252,3 +252,95 @@ static HRESULT WINAPI queue_end(IMFMediaEventQueue *self, IMFAsyncResult *result
 		IMFAsyncResult_Release(done);
 	return status;
 }
+
+static HRESULT WINAPI queue_put(IMFMediaEventQueue *self, IMFMediaEvent *event)
+{
+	event_queue *queue = queue_of_events(self);
+	IMFAsyncResult *told = NULL;
+	queued_event *item;
+	HRESULT status = S_OK;
+	if (!event)
+		return E_POINTER;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->event = event;
+	EnterCriticalSection(&queue->lock);
+	if (queue->closed)
+		status = MF_E_SHUTDOWN;
+	else {
+		IMFMediaEvent_AddRef(event);
+		*queue->last = item;
+		queue->last = &item->next;
+		told = subscriber_to_tell(queue);
+	}
+	LeaveCriticalSection(&queue->lock);
+	WakeConditionVariable(&queue->filled);
+	tell(told);
+	if (FAILED(status))
+		LocalFree(item);
+	return status;
+}
+
+static HRESULT WINAPI queue_put_value(IMFMediaEventQueue *self, MediaEventType type, REFGUID extended, HRESULT code, const PROPVARIANT *value)
+{
+	IMFMediaEvent *event;
+	HRESULT status = MFCreateMediaEvent(type, extended, code, value, &event);
+	if (FAILED(status))
+		return status;
+	status = IMFMediaEventQueue_QueueEvent(self, event);
+	IMFMediaEvent_Release(event);
+	return status;
+}
+
+static HRESULT WINAPI queue_put_unknown(IMFMediaEventQueue *self, MediaEventType type, REFGUID extended, HRESULT code, IUnknown *object)
+{
+	PROPVARIANT value;
+	PropVariantInit(&value);
+	value.vt = VT_UNKNOWN;
+	value.punkVal = object;
+	return queue_put_value(self, type, extended, code, &value);
+}
+
+/* Whoever waits for an event learns there will be none. */
+static HRESULT WINAPI queue_shutdown(IMFMediaEventQueue *self)
+{
+	event_queue *queue = queue_of_events(self);
+	IMFAsyncResult *told;
+	queued_event *events;
+	EnterCriticalSection(&queue->lock);
+	if (queue->closed) {
+		LeaveCriticalSection(&queue->lock);
+		return MF_E_SHUTDOWN;
+	}
+	queue->closed = TRUE;
+	told = subscriber_to_tell(queue);
+	events = queue->first;
+	queue->first = NULL;
+	queue->last = &queue->first;
+	LeaveCriticalSection(&queue->lock);
+	WakeAllConditionVariable(&queue->filled);
+	free_events(events);
+	tell(told);
+	return S_OK;
+}
+
+static IMFMediaEventQueueVtbl queue_table = {
+	queue_query, queue_reference, queue_release, queue_get, queue_begin, queue_end, queue_put, queue_put_value, queue_put_unknown, queue_shutdown
+};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateEventQueue(IMFMediaEventQueue **out)
+{
+	event_queue *queue;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(queue = LocalAlloc(LPTR, sizeof *queue)))
+		return E_OUTOFMEMORY;
+	queue->face.lpVtbl = &queue_table;
+	queue->references = 1;
+	queue->last = &queue->first;
+	InitializeCriticalSection(&queue->lock);
+	InitializeConditionVariable(&queue->filled);
+	*out = &queue->face;
+	return S_OK;
+}
