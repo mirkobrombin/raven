@@ -84,4 +84,7 @@ bool record_figure(DesktopDC &dc, Figure figure, bool closed);
 // The lines an arc of an ellipse is drawn as, from an angle over a sweep in radians, both counterclockwise as seen on the screen.
 Figure arc_figure(double center_x, double center_y, double radius_x, double radius_y, double start, double sweep);
 
+// The outline of a rectangle whose corners are quarters of an ellipse of the given size; as wide and high as the rectangle, an ellipse.
+Figure rounded_figure(int32_t left, int32_t top, int32_t right, int32_t bottom, int32_t round_width, int32_t round_height);
+
 }

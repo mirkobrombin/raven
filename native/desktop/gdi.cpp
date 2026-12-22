@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <numbers>
 
 namespace raven {
 
@@ -701,6 +702,21 @@ Figure arc_figure(double center_x, double center_y, double radius_x, double radi
 		lines.push_back({center_x + radius_x * std::cos(angle), center_y - radius_y * std::sin(angle)});
 	}
 	return lines;
+}
+
+Figure rounded_figure(int32_t left, int32_t top, int32_t right, int32_t bottom, int32_t round_width, int32_t round_height)
+{
+	const double x0 = std::min(left, right), y0 = std::min(top, bottom), x1 = double(std::max(left, right)) - 1, y1 = double(std::max(top, bottom)) - 1;
+	const double rx = std::min(std::abs(double(round_width)), x1 - x0) / 2, ry = std::min(std::abs(double(round_height)), y1 - y0) / 2;
+	const double quarter = std::numbers::pi / 2;
+	Figure outline;
+	// Counterclockwise from the right end of the top right corner.
+	const std::array<double, 2> centers[4] = {{x1 - rx, y0 + ry}, {x0 + rx, y0 + ry}, {x0 + rx, y1 - ry}, {x1 - rx, y1 - ry}};
+	for (int corner = 0; corner < 4; ++corner) {
+		const auto part = arc_figure(centers[corner][0], centers[corner][1], rx, ry, corner * quarter, quarter);
+		outline.insert(outline.end(), part.begin(), part.end());
+	}
+	return outline;
 }
 
 }
