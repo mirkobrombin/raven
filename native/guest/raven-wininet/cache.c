@@ -263,3 +263,88 @@ BOOL WINAPI RetrieveUrlCacheEntryFileA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *e
 	give_back(wide);
 	return done;
 }
+
+BOOL WINAPI UnlockUrlCacheEntryFileW(LPCWSTR url, DWORD reserved)
+{
+	struct cache_entry *found = NULL;
+	BOOL removed = FALSE;
+	if (!url)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	for (struct cache_entry *entry = first_entry(); entry && !found; entry = entry->next)
+		if (entry->uses && !lstrcmpW(entry->url, url))
+			found = entry;
+	if (found && !--found->uses && found->doomed) {
+		remove_entry(found);
+		removed = TRUE;
+	}
+	close_index(removed);
+	return found ? TRUE : fail(ERROR_FILE_NOT_FOUND);
+}
+
+BOOL WINAPI UnlockUrlCacheEntryFileA(LPCSTR url, DWORD reserved)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = UnlockUrlCacheEntryFileW(wide, reserved);
+	give_back(wide);
+	return done;
+}
+
+#undef UnlockUrlCacheEntryFile
+BOOL WINAPI UnlockUrlCacheEntryFile(LPCSTR url, DWORD reserved) { return UnlockUrlCacheEntryFileA(url, reserved); }
+
+BOOL WINAPI DeleteUrlCacheEntryW(LPCWSTR url)
+{
+	struct cache_entry *entry;
+	BOOL done;
+	if (!url)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	entry = find_entry(url);
+	if (!entry) {
+		done = fail(ERROR_FILE_NOT_FOUND);
+	} else if (entry->uses) {
+		entry->doomed = TRUE;
+		done = fail(ERROR_SHARING_VIOLATION);
+	} else {
+		remove_entry(entry);
+		done = TRUE;
+	}
+	close_index(entry != NULL);
+	return done;
+}
+
+BOOL WINAPI DeleteUrlCacheEntryA(LPCSTR url)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = DeleteUrlCacheEntryW(wide);
+	give_back(wide);
+	return done;
+}
+
+BOOL WINAPI DeleteUrlCacheEntry(LPCSTR url) { return DeleteUrlCacheEntryA(url); }
+
+/* Makes room by letting go of what no program has in use and none has asked to keep. */
+BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR path, DWORD percent, DWORD filter)
+{
+	open_index();
+	for (struct cache_entry *entry = first_entry(), *next; entry; entry = next) {
+		next = entry->next;
+		if (!entry->uses && !(entry->type & (STICKY_CACHE_ENTRY | COOKIE_CACHE_ENTRY | URLHISTORY_CACHE_ENTRY)) && (!filter || !(entry->type & filter)))
+			remove_entry(entry);
+	}
+	close_index(TRUE);
+	return TRUE;
+}
+
+BOOL WINAPI FreeUrlCacheSpaceA(LPCSTR path, DWORD percent, DWORD filter) { return FreeUrlCacheSpaceW(NULL, percent, filter); }
+
+/* ---- streams ---- */
+
+#define STREAM_MAGIC 0x6d727473u
+
+struct stream {
+	DWORD magic;
+	HANDLE file;
+	WCHAR *url;
+};
