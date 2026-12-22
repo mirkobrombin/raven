@@ -1435,103 +1435,8 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		}
 		locale_info(call, call.u32(1), call[2], call.i32(3), true);
 	});
-	// EnumCalendarInfoExEx(routine, locale, calendar, reserved, type, parameter): the routine hears each value with the calendar's number
-	// until it answers FALSE.
-	registry.add("EnumCalendarInfoExEx", 6, [&, calendar_values](ApiCall &call) {
-		const uint32_t calendar = call.u32(2);
-		if (!call[0]) {
-			call.fail(87);
-			return;
-		}
-		if (calendar != 1 && calendar != UINT32_MAX) {
-			call.ret(1);
-			return;
-		}
-		const auto scratch = memory.allocate(0, 4096, 0x3000, 4);
-		if (scratch.status) {
-			call.fail(8);
-			return;
-		}
-		for (const auto &value : calendar_values(call.u32(4))) {
-			std::vector<uint8_t> bytes((value.size() + 1) * 2);
-			std::memcpy(bytes.data(), value.data(), value.size() * 2);
-			call.write(scratch.address, bytes);
-			const uint64_t arguments[] = {scratch.address, 1, 0, call[5]};
-			const auto result = context.call(call[0], arguments);
-			if (result.stop != NativeStop::returned) {
-				memory.free(scratch.address, 0, 0x8000);
-				throw result;
-			}
-			if (!uint32_t(result.value))
-				break;
-		}
-		memory.free(scratch.address, 0, 0x8000);
-		call.ret(1);
-	});
-	// Hands each string to an enumeration routine with the extra arguments after it, until the routine answers FALSE.
-	const auto enumerate = [&](ApiCall &call, uint64_t routine, const std::vector<std::u16string> &values, std::vector<uint64_t> after) {
-		const auto scratch = memory.allocate(0, 4096, 0x3000, 4);
-		if (scratch.status) {
-			call.fail(8);
-			return;
-		}
-		for (const auto &value : values) {
-			std::vector<uint8_t> bytes((value.size() + 1) * 2);
-			std::memcpy(bytes.data(), value.data(), value.size() * 2);
-			call.write(scratch.address, bytes);
-			std::vector<uint64_t> arguments{scratch.address};
-			arguments.insert(arguments.end(), after.begin(), after.end());
-			const auto result = context.call(routine, arguments);
-			if (result.stop != NativeStop::returned) {
-				memory.free(scratch.address, 0, 0x8000);
-				throw result;
-			}
-			if (!uint32_t(result.value))
-				break;
-		}
-		memory.free(scratch.address, 0, 0x8000);
-		call.ret(1);
-	};
-	registry.add("EnumSystemLocalesEx", 4, [enumerate](ApiCall &call) {
-		if (!call[0] || call[3]) {
-			call.fail(87);
-			return;
-		}
-		const uint32_t flags = call.u32(1);
-		if (flags & ~0x3fU) {
-			call.fail(1004);
-			return;
-		}
-		// The locale data above contains en-US only: a built-in specific locale, without custom or alternate-sort data.
-		if (((flags & 0xf) && !(flags & 1)) || ((flags & 0x30) && !(flags & 0x20))) {
-			call.ret(1);
-			return;
-		}
-		enumerate(call, call[0], {u"en-US"}, {0x21, call[2]});
-	});
-	// EnumTimeFormatsEx(routine, locale, flags, parameter): the long time formats, or without seconds (TIME_NOSECONDS) the short ones.
-	registry.add("EnumTimeFormatsEx", 4, [enumerate](ApiCall &call) {
-		if (!call[0]) {
-			call.fail(87);
-			return;
-		}
-		const bool short_form = call.u32(2) & 2;
-		enumerate(call, call[0], short_form ? std::vector<std::u16string>{u"h:mm tt", u"hh:mm tt", u"H:mm", u"HH:mm"} :
-			std::vector<std::u16string>{u"h:mm:ss tt", u"hh:mm:ss tt", u"H:mm:ss", u"HH:mm:ss"}, {call[3]});
-	});
-	// EnumDateFormatsExEx(routine, locale, flags, parameter): DATE_SHORTDATE, DATE_LONGDATE, DATE_YEARMONTH or DATE_MONTHDAY, each with
-	// the calendar's number.
-	registry.add("EnumDateFormatsExEx", 4, [enumerate, calendar_values](ApiCall &call) {
-		const uint32_t flags = call.u32(2);
-		if (!call[0]) {
-			call.fail(87);
-			return;
-		}
-		const uint32_t type = flags & 2 ? 6 : flags & 8 ? 0x2f : flags & 0x80 ? 0x38 : 5;
-		enumerate(call, call[0], calendar_values(type), {1, call[3]});
-	});
 	// GetCalendarInfo: the first value of a kind, or with CAL_RETURN_NUMBER its number in `value`.
-	const auto calendar_info = [calendar_values](ApiCall &call, uint32_t calendar, uint32_t type, uint64_t buffer, int32_t capacity, uint64_t value) {
+	const auto calendar_info = [](ApiCall &call, uint32_t calendar, uint32_t type, uint64_t buffer, int32_t capacity, uint64_t value) {
 		const auto values = calendar_values(type);
 		if (calendar != 1 || values.empty()) {
 			call.fail(87);
@@ -1615,7 +1520,6 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GetDateFormatEx", 7, [format_date_time](ApiCall &call) { format_date_time(call, true, 1, 2, 3, 4, 5); });
 	registry.add("GetTimeFormatW", 6, [format_date_time](ApiCall &call) { format_date_time(call, false, 1, 2, 3, 4, 5); });
 	registry.add("GetTimeFormatEx", 6, [format_date_time](ApiCall &call) { format_date_time(call, false, 1, 2, 3, 4, 5); });
-
 	// GetNumberFormat: a plain number ("-1234.5") laid out with the locale's digits after the separator, grouping and negative form. The
 	// locale is the English (United States) one the dates use; a NUMBERFMT the caller passes replaces it as a whole.
 	const auto format_number = [](ApiCall &call) {
