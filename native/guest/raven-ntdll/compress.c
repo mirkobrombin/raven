@@ -56,3 +56,73 @@ static BOOL unpack_chunk(const BYTE *in, const BYTE *end, BYTE *out, ULONG room,
 	*count = at;
 	return TRUE;
 }
+
+/* The bytes from `skip` on; a chunk shorter than the others leaves zeroes behind it when more follow. */
+static NTSTATUS unpack(BYTE *out, ULONG room, const BYTE *in, ULONG length, ULONG skip, ULONG *final)
+{
+	const BYTE *const end = in + length;
+	ULONG written = 0;
+	BYTE *whole = NULL;
+	NTSTATUS status = STATUS_SUCCESS;
+	while (in + sizeof(USHORT) <= end && written < room) {
+		const USHORT header = (USHORT)(in[0] | in[1] << 8);
+		const ULONG size = (header & 0xfff) + 1U;
+		if (!header)
+			break;
+		in += sizeof(USHORT);
+		if ((ULONG)(end - in) < size) {
+			status = STATUS_BAD_COMPRESSION_BUFFER;
+			break;
+		}
+		const BYTE *const data = in;
+		in += size;
+		if (skip >= CHUNK) {
+			skip -= CHUNK;
+			continue;
+		}
+		if (!whole && !(whole = allocate(CHUNK))) {
+			status = STATUS_NO_MEMORY;
+			break;
+		}
+		ULONG count = min(size, CHUNK);
+		if (!(header & CHUNK_PACKED)) {
+			CopyMemory(whole, data, count);
+		} else if (!unpack_chunk(data, data + size, whole, CHUNK, &count)) {
+			status = STATUS_BAD_COMPRESSION_BUFFER;
+			break;
+		}
+		if (count < CHUNK && in + sizeof(USHORT) <= end && (in[0] | in[1])) {
+			ZeroMemory(whole + count, CHUNK - count);
+			count = CHUNK;
+		}
+		if (count > skip) {
+			const ULONG part = min(count - skip, room - written);
+			CopyMemory(out + written, whole + skip, part);
+			written += part;
+		}
+		skip = 0;
+	}
+	release(whole);
+	if (final)
+		*final = written;
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlDecompressFragment(USHORT format, BYTE *out, ULONG room, const BYTE *in, ULONG length, ULONG offset, ULONG *final, void *workspace)
+{
+	const NTSTATUS status = check_format(format);
+	return NT_SUCCESS(status) ? unpack(out, room, in, length, offset, final) : status;
+}
+
+NATIVE(NTSTATUS) RtlDecompressBuffer(USHORT format, BYTE *out, ULONG room, const BYTE *in, ULONG length, ULONG *final)
+{
+	return RtlDecompressFragment(format, out, room, in, length, 0, final, NULL);
+}
+
+/* The workspace: where each group of three bytes was last seen in the chunk, one more than its place. */
+#define SLOTS 4096
+
+static ULONG slot_of(const BYTE *at)
+{
+	return ((at[0] | at[1] << 8 | (ULONG)at[2] << 16) * 0x9e3779b1U) >> 20;
+}
