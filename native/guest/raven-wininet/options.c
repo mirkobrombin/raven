@@ -86,3 +86,92 @@ static BOOL query_request(struct handle *request, DWORD option, void *buffer, DW
 		return fail(ERROR_INTERNET_INVALID_OPTION);
 	}
 }
+
+static BOOL query(struct handle *handle, DWORD option, void *buffer, DWORD *size, BOOL wide)
+{
+	static const INTERNET_VERSION_INFO version = {1, 2};
+	static const HTTP_VERSION_INFO protocol = {1, 1};
+	DWORD error = 0, room = 0;
+	switch (option) {
+	case INTERNET_OPTION_VERSION:
+		return give_block(&version, sizeof version, buffer, size);
+	case INTERNET_OPTION_HTTP_VERSION:
+		return give_block(&protocol, sizeof protocol, buffer, size);
+	case INTERNET_OPTION_CONNECTED_STATE:
+		return give_number(offline ? INTERNET_STATE_DISCONNECTED_BY_USER : INTERNET_STATE_CONNECTED, buffer, size);
+	case INTERNET_OPTION_OFFLINE_MODE:
+		return give_number(offline != 0, buffer, size);
+	case INTERNET_OPTION_MAX_CONNS_PER_SERVER:
+		return give_number(connections_per_server, buffer, size);
+	case INTERNET_OPTION_MAX_CONNS_PER_1_0_SERVER:
+		return give_number(connections_per_old_server, buffer, size);
+	case INTERNET_OPTION_PROXY:
+		return give_proxy(handle ? session_of(handle) : NULL, buffer, size, wide);
+	case INTERNET_OPTION_PER_CONNECTION_OPTION:
+		if (*size < sizeof(INTERNET_PER_CONN_OPTION_LISTW)) {
+			*size = sizeof(INTERNET_PER_CONN_OPTION_LISTW);
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		}
+		return connection_options(buffer, FALSE, wide);
+	case INTERNET_OPTION_EXTENDED_ERROR:
+		InternetGetLastResponseInfoW(&error, NULL, &room);
+		return give_number(error, buffer, size);
+	case INTERNET_OPTION_CONNECT_RETRIES:
+		return give_number(5, buffer, size);
+	case INTERNET_OPTION_CONNECT_TIMEOUT:
+		return give_number(handle ? handle->connect_timeout : 60000, buffer, size);
+	case INTERNET_OPTION_SEND_TIMEOUT:
+	case INTERNET_OPTION_DATA_SEND_TIMEOUT:
+		return give_number(handle ? handle->send_timeout : 30000, buffer, size);
+	case INTERNET_OPTION_RECEIVE_TIMEOUT:
+	case INTERNET_OPTION_DATA_RECEIVE_TIMEOUT:
+		return give_number(handle ? handle->receive_timeout : 30000, buffer, size);
+	}
+	if (!handle)
+		return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+	switch (option) {
+	case INTERNET_OPTION_HANDLE_TYPE:
+		return give_number(handle->kind, buffer, size);
+	case INTERNET_OPTION_PARENT_HANDLE:
+		return give_block(handle->parent ? &handle->parent->name : &(HINTERNET){NULL}, sizeof(HINTERNET), buffer, size);
+	case INTERNET_OPTION_CONTEXT_VALUE:
+		return give_block(&handle->context, sizeof handle->context, buffer, size);
+	case INTERNET_OPTION_CALLBACK:
+		return give_block(&handle->callback, sizeof handle->callback, buffer, size);
+	case INTERNET_OPTION_READ_BUFFER_SIZE:
+	case INTERNET_OPTION_WRITE_BUFFER_SIZE:
+		return give_number(4096, buffer, size);
+	case INTERNET_OPTION_USER_AGENT:
+		return give_option_text(session_of(handle)->agent, buffer, size, wide);
+	case INTERNET_OPTION_USERNAME:
+		return give_option_text(handle->user || !handle->parent ? handle->user : handle->parent->user, buffer, size, wide);
+	case INTERNET_OPTION_PASSWORD:
+		return give_option_text(handle->password || !handle->parent ? handle->password : handle->parent->password, buffer, size, wide);
+	case INTERNET_OPTION_PROXY_USERNAME:
+		return give_option_text(session_of(handle)->user, buffer, size, wide);
+	case INTERNET_OPTION_PROXY_PASSWORD:
+		return give_option_text(session_of(handle)->password, buffer, size, wide);
+	}
+	return is_http(handle) ? query_request(handle, option, buffer, size, wide) : fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+}
+
+static BOOL query_named(HINTERNET name, DWORD option, void *buffer, DWORD *size, BOOL wide)
+{
+	struct handle *handle = NULL;
+	BOOL given;
+	DWORD error;
+	if (!size)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (name && !(handle = hold(name, 0)))
+		return FALSE;
+	given = query(handle, option, buffer, size, wide);
+	error = GetLastError();
+	release(handle);
+	SetLastError(given ? ERROR_SUCCESS : error);
+	return given;
+}
+
+BOOL WINAPI InternetQueryOptionW(HINTERNET name, DWORD option, LPVOID buffer, DWORD *size) { return query_named(name, option, buffer, size, TRUE); }
+BOOL WINAPI InternetQueryOptionA(HINTERNET name, DWORD option, LPVOID buffer, DWORD *size) { return query_named(name, option, buffer, size, FALSE); }
+
+/* ---- setting ---- */
