@@ -59,3 +59,82 @@ static void free_resource(resource *item)
 	release(item->keys[1].text);
 	release(item->data);
 }
+
+/* Puts a resource in its place in the list, over the one of the same name when there is one; without data it only takes that one out. */
+static BOOL put_resource(update *file, resource *item)
+{
+	SIZE_T low = 0, high = file->count;
+	while (low < high) {
+		const SIZE_T middle = (low + high) / 2;
+		if (compare_resources(&file->list[middle], item) < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	const BOOL there = low < file->count && !compare_resources(&file->list[low], item);
+	if (!item->data) {
+		free_resource(item);
+		if (!there) {
+			SetLastError(ERROR_INVALID_PARAMETER);
+			return FALSE;
+		}
+		free_resource(&file->list[low]);
+		MoveMemory(&file->list[low], &file->list[low + 1], (--file->count - low) * sizeof *file->list);
+		return TRUE;
+	}
+	if (there) {
+		free_resource(&file->list[low]);
+		file->list[low] = *item;
+		return TRUE;
+	}
+	if (file->count == file->room) {
+		resource *more = allocate((file->room + 256) * sizeof *more);
+		if (!more) {
+			free_resource(item);
+			SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+			return FALSE;
+		}
+		CopyMemory(more, file->list, file->count * sizeof *more);
+		release(file->list);
+		file->list = more;
+		file->room += 256;
+	}
+	MoveMemory(&file->list[low + 1], &file->list[low], (file->count++ - low) * sizeof *file->list);
+	file->list[low] = *item;
+	return TRUE;
+}
+
+BOOL read_headers(image *file)
+{
+	const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)file->bytes;
+	if (file->size < sizeof *dos || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 || (DWORD)dos->e_lfanew > file->size ||
+		file->size - (DWORD)dos->e_lfanew < sizeof(IMAGE_NT_HEADERS64) || *(DWORD *)(file->bytes + dos->e_lfanew) != IMAGE_NT_SIGNATURE)
+		return FALSE;
+	file->header = (IMAGE_FILE_HEADER *)(file->bytes + dos->e_lfanew + 4);
+	file->optional = (IMAGE_OPTIONAL_HEADER32 *)(file->header + 1);
+	const BOOL wide = file->optional->Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+	if (!wide && file->optional->Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+		return FALSE;
+	file->directories = wide ? ((IMAGE_OPTIONAL_HEADER64 *)file->optional)->DataDirectory : file->optional->DataDirectory;
+	const DWORD directories = wide ? ((IMAGE_OPTIONAL_HEADER64 *)file->optional)->NumberOfRvaAndSizes : file->optional->NumberOfRvaAndSizes;
+	file->sections = (IMAGE_SECTION_HEADER *)((BYTE *)file->optional + file->header->SizeOfOptionalHeader);
+	const SIZE_T end = (BYTE *)(file->sections + file->header->NumberOfSections) - file->bytes;
+	if (directories <= IMAGE_DIRECTORY_ENTRY_DEBUG || end > file->size || file->optional->SizeOfHeaders > file->size || !file->optional->FileAlignment || !file->optional->SectionAlignment)
+		return FALSE;
+	for (WORD index = 0; index < file->header->NumberOfSections; ++index) {
+		const IMAGE_SECTION_HEADER *section = &file->sections[index];
+		if (section->SizeOfRawData && (section->PointerToRawData > file->size || section->SizeOfRawData > file->size - section->PointerToRawData))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+int section_at(const image *file, DWORD address)
+{
+	for (int index = 0; address && index < file->header->NumberOfSections; ++index) {
+		const IMAGE_SECTION_HEADER *section = &file->sections[index];
+		if (address >= section->VirtualAddress && address - section->VirtualAddress < max(section->Misc.VirtualSize, section->SizeOfRawData))
+			return index;
+	}
+	return -1;
+}
