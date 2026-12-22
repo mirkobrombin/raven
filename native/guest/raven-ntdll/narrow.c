@@ -181,3 +181,98 @@ static NTSTATUS widen_string(UINT page, UNICODE_STRING *target, const ANSI_STRIN
 	target->Buffer[size / sizeof(WCHAR)] = 0;
 	return status;
 }
+
+/* What does not fit is cut, with room kept for the terminator when the string has one. */
+static NTSTATUS narrow_string(UINT page, BOOL upper, BOOL terminated, ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	ULONG size = narrow_size(page, source);
+	NTSTATUS status = STATUS_SUCCESS;
+	if (size + terminated > 0xffff)
+		return STATUS_INVALID_PARAMETER_2;
+	if (make) {
+		target->MaximumLength = (USHORT)(size + terminated);
+		if (!(target->Buffer = allocate(size + 1)))
+			return STATUS_NO_MEMORY;
+	} else if (size + terminated > target->MaximumLength) {
+		if (!target->MaximumLength)
+			return STATUS_BUFFER_OVERFLOW;
+		size = target->MaximumLength - terminated;
+		status = STATUS_BUFFER_OVERFLOW;
+	}
+	target->Length = (USHORT)size;
+	const NTSTATUS result = narrow(page, upper, target->Buffer, size, NULL, source->Buffer, source->Length);
+	if (terminated)
+		target->Buffer[size] = 0;
+	return NT_SUCCESS(result) ? status : result;
+}
+
+NATIVE(NTSTATUS) RtlAnsiStringToUnicodeString(UNICODE_STRING *target, const ANSI_STRING *source, BOOLEAN make)
+{
+	return widen_string(CP_ACP, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlOemStringToUnicodeString(UNICODE_STRING *target, const ANSI_STRING *source, BOOLEAN make)
+{
+	return widen_string(CP_OEMCP, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlUnicodeStringToAnsiString(ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return narrow_string(CP_ACP, FALSE, TRUE, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlUnicodeStringToOemString(ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return narrow_string(CP_OEMCP, FALSE, TRUE, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeStringToAnsiString(ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return narrow_string(CP_ACP, TRUE, TRUE, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeStringToOemString(ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return narrow_string(CP_OEMCP, TRUE, TRUE, target, source, make);
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeStringToCountedOemString(ANSI_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return narrow_string(CP_OEMCP, TRUE, FALSE, target, source, make);
+}
+
+/* The sizes count the terminator. */
+NATIVE(ULONG) RtlAnsiStringToUnicodeSize(const ANSI_STRING *text)
+{
+	return wide_size(CP_ACP, text) + sizeof(WCHAR);
+}
+
+NATIVE(ULONG) RtlxAnsiStringToUnicodeSize(const ANSI_STRING *text)
+{
+	return RtlAnsiStringToUnicodeSize(text);
+}
+
+NATIVE(ULONG) RtlOemStringToUnicodeSize(const ANSI_STRING *text)
+{
+	return wide_size(CP_OEMCP, text) + sizeof(WCHAR);
+}
+
+NATIVE(ULONG) RtlxOemStringToUnicodeSize(const ANSI_STRING *text)
+{
+	return RtlOemStringToUnicodeSize(text);
+}
+
+NATIVE(ULONG) RtlUnicodeStringToAnsiSize(const UNICODE_STRING *text)
+{
+	return narrow_size(CP_ACP, text) + 1;
+}
+
+NATIVE(ULONG) RtlxUnicodeStringToAnsiSize(const UNICODE_STRING *text)
+{
+	return RtlUnicodeStringToAnsiSize(text);
+}
+
+NATIVE(ULONG) RtlUnicodeStringToOemSize(const UNICODE_STRING *text)
+{
+	return narrow_size(CP_OEMCP, text) + 1;
+}
