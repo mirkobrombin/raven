@@ -134,3 +134,99 @@ static const keyword keywords[] = {
 	{MCI_SET, L"slave file", 0, KIND_FLAG},
 	{MCI_SET, L"slave none", 0, KIND_FLAG},
 	{MCI_SET, L"master none", 0, KIND_FLAG},
+	{MCI_SET, L"offset", 0, KIND_PASSED},
+	{MCI_SET, L"input", 0, KIND_PASSED},
+	{MCI_SET, L"output", 0, KIND_PASSED},
+	{MCI_SAVE, L"", MCI_SAVE_FILE, KIND_ALIAS},
+};
+
+static const struct { const WCHAR *text; UINT message; } commands[] = {
+	{L"open", MCI_OPEN}, {L"close", MCI_CLOSE}, {L"play", MCI_PLAY}, {L"stop", MCI_STOP}, {L"pause", MCI_PAUSE}, {L"resume", MCI_RESUME},
+	{L"seek", MCI_SEEK}, {L"status", MCI_STATUS}, {L"set", MCI_SET}, {L"info", MCI_INFO}, {L"capability", MCI_GETDEVCAPS},
+	{L"sysinfo", MCI_SYSINFO}, {L"record", MCI_RECORD}, {L"save", MCI_SAVE}, {L"cue", MCI_CUE}, {L"break", MCI_BREAK}, {L"load", MCI_LOAD},
+};
+
+/* A command string cut into words; a quoted one may hold blanks. */
+typedef struct words {
+	WCHAR *text;
+	const WCHAR *word[MAX_WORDS];
+	int count;
+} words;
+
+static MCIERROR cut(const WCHAR *command, words *words)
+{
+	words->count = 0;
+	WCHAR *at = words->text = mci_copy(command);
+	if (!at)
+		return MCIERR_OUT_OF_MEMORY;
+	while (*at) {
+		while (*at == L' ' || *at == L'\t' || *at == L'\r' || *at == L'\n')
+			++at;
+		if (!*at)
+			break;
+		if (words->count == MAX_WORDS)
+			return MCIERR_EXTRA_CHARACTERS;
+		const WCHAR quote = *at == L'"' ? L'"' : 0;
+		words->word[words->count++] = quote ? ++at : at;
+		while (*at && (quote ? *at != quote : *at != L' ' && *at != L'\t' && *at != L'\r' && *at != L'\n'))
+			++at;
+		if (quote && !*at)
+			return MCIERR_NO_CLOSING_QUOTE;
+		if (*at)
+			*at++ = 0;
+	}
+	return 0;
+}
+
+/* How many words from index on the keyword's text matches, 0 for none. */
+static int matches(const words *words, int index, const WCHAR *text)
+{
+	int count = 0;
+	while (*text) {
+		int length = 0;
+		while (text[length] && text[length] != L' ')
+			++length;
+		if (index + count == words->count || lstrlenW(words->word[index + count]) != length ||
+			CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, words->word[index + count], length, text, length) != CSTR_EQUAL)
+			return 0;
+		text += length + (text[length] == L' ');
+		++count;
+	}
+	return count;
+}
+
+/* A number, or parts of a time with colons between them: the first part goes to the lowest byte. */
+static BOOL number_of(const WCHAR *text, DWORD *value)
+{
+	DWORD part = 0, whole = 0;
+	int parts = 0;
+	const BOOL below = *text == L'-';
+	if (below)
+		++text;
+	if (*text < L'0' || *text > L'9')
+		return FALSE;
+	for (;; ++text) {
+		if (*text >= L'0' && *text <= L'9') {
+			part = part * 10 + (DWORD)(*text - L'0');
+		} else if (*text == L':' && parts < 3) {
+			whole |= (part & 0xff) << (8 * parts++);
+			part = 0;
+		} else if (!*text) {
+			break;
+		} else {
+			return FALSE;
+		}
+	}
+	*value = parts ? whole | (part & 0xff) << (8 * parts) : part;
+	if (below)
+		*value = 0u - *value;
+	return TRUE;
+}
+
+typedef struct parsed {
+	UINT message;
+	DWORD_PTR flags;
+	DWORD from, to, track, item;
+	const WCHAR *type, *alias;
+	MCI_WAVE_SET_PARMS set;
+} parsed;
