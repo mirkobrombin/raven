@@ -178,3 +178,53 @@ static WCHAR *raw_headers(struct handle *request, BOOL asked, BOOL lines)
 	add_text(&text, end);
 	return text.data;
 }
+
+static BOOL give_header(const WCHAR *text, DWORD level, void *buffer, DWORD *size, BOOL wide, BOOL zeros)
+{
+	const DWORD length = lstrlenW(text), unit = wide ? sizeof(WCHAR) : 1;
+	if (level & HTTP_QUERY_FLAG_NUMBER) {
+		if (!buffer || *size < sizeof(DWORD)) {
+			*size = sizeof(DWORD);
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		}
+		if (text[0] < L'0' || text[0] > L'9')
+			return fail(ERROR_HTTP_INVALID_HEADER);
+		*(DWORD *)buffer = (DWORD)read_number(text);
+		*size = sizeof(DWORD);
+		return TRUE;
+	}
+	if (level & HTTP_QUERY_FLAG_NUMBER64) {
+		if (!buffer || *size < sizeof(ULONGLONG)) {
+			*size = sizeof(ULONGLONG);
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		}
+		*(ULONGLONG *)buffer = read_number(text);
+		*size = sizeof(ULONGLONG);
+		return TRUE;
+	}
+	if (level & HTTP_QUERY_FLAG_SYSTEMTIME) {
+		FILETIME time;
+		if (!buffer || *size < sizeof(SYSTEMTIME)) {
+			*size = sizeof(SYSTEMTIME);
+			return fail(ERROR_INSUFFICIENT_BUFFER);
+		}
+		if (!parse_time(text, &time))
+			return fail(ERROR_HTTP_INVALID_HEADER);
+		*size = sizeof(SYSTEMTIME);
+		return FileTimeToSystemTime(&time, buffer);
+	}
+	if (!buffer || *size < (length + 1) * unit) {
+		*size = (length + 1) * unit;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	for (DWORD index = 0; index <= length; ++index) {
+		/* Header values are Latin-1 on the wire. */
+		const WCHAR character = zeros && text[index] == 1 ? 0 : text[index];
+		if (wide)
+			((WCHAR *)buffer)[index] = character;
+		else
+			((char *)buffer)[index] = (char)character;
+	}
+	*size = length * unit;
+	return TRUE;
+}
