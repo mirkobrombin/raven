@@ -2741,11 +2741,11 @@ static constexpr std::pair<std::string_view, uint8_t> xinput1_2_words[]{
 	{"XInputEnable",1},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetState",2},{"XInputSetState",2},
 };
 static constexpr std::pair<std::string_view, uint8_t> xinput1_3_words[]{
-	{"XInputEnable",1},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetKeystroke",3},{"XInputGetState",2},
+	{"XInputEnable",1},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetDSoundAudioDeviceGuids",3},{"XInputGetKeystroke",3},{"XInputGetState",2},{"XInputGetStateEx",2},
 	{"XInputSetState",2},
 };
 static constexpr std::pair<std::string_view, uint8_t> xinput1_4_words[]{
-	{"XInputEnable",1},{"XInputGetAudioDeviceIds",5},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetKeystroke",3},{"XInputGetState",2},
+	{"XInputEnable",1},{"XInputGetAudioDeviceIds",5},{"XInputGetBatteryInformation",3},{"XInputGetCapabilities",3},{"XInputGetKeystroke",3},{"XInputGetState",2},{"XInputGetStateEx",2},
 	{"XInputSetState",2},
 };
 static constexpr std::pair<std::string_view, uint8_t> xinput9_1_0_words[]{

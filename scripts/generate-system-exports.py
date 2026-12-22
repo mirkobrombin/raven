@@ -42,6 +42,9 @@ EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBAS
 # sfc.dll has no 32-bit import library in mingw-w64: its argument words are listed here, with the catalog functions it publishes by number
 # only.
 EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP, *APP_MEMORY, *KERNELBASE})
+# XInput 1.3 and 1.4 publish the state with the guide button by the number 100 alone.
+EXTRA["xinput1_3"] = EXTRA["xinput1_4"] = ["XInputGetStateEx"]
+EXTRA_WORDS["xinput1_3"] = EXTRA_WORDS["xinput1_4"] = {"XInputGetStateEx": 2}
 EXTRA["sfc"] = ["SfpDeleteCatalog", "SfpInstallCatalog"]
 # ntdll's C runtime string functions, which no import library defines; they are cdecl, so they have no argument words.
 EXTRA["ntdll"] = ["_wcsicmp", "iswspace", "strcpy_s", "wcslen", "wcsncmp"]

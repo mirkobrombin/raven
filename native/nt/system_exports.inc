@@ -2900,11 +2900,11 @@ static constexpr std::string_view xinput1_2_exports[]{
 	"XInputEnable","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetState","XInputSetState",
 };
 static constexpr std::string_view xinput1_3_exports[]{
-	"XInputEnable","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetKeystroke","XInputGetState",
+	"XInputEnable","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetDSoundAudioDeviceGuids","XInputGetKeystroke","XInputGetState","XInputGetStateEx",
 	"XInputSetState",
 };
 static constexpr std::string_view xinput1_4_exports[]{
-	"XInputEnable","XInputGetAudioDeviceIds","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetKeystroke","XInputGetState",
+	"XInputEnable","XInputGetAudioDeviceIds","XInputGetBatteryInformation","XInputGetCapabilities","XInputGetKeystroke","XInputGetState","XInputGetStateEx",
 	"XInputSetState",
 };
 static constexpr std::string_view xinput9_1_0_exports[]{
