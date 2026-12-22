@@ -136,3 +136,79 @@ ParsedName parse_name(std::u16string_view text, uint32_t type)
 		at += joined;
 	}
 }
+
+// The encoding of a name, whose parts are sets of attributes.
+Bytes encode_name(const ParsedName &name, bool backwards)
+{
+	std::vector<std::vector<Bytes>> sets;
+	for (const auto &attribute : name.attributes) {
+		auto encoded = attribute.encoded;
+		if (encoded.empty()) {
+			const bool ascii = attribute.oid == "1.2.840.113549.1.9.1" || attribute.oid == "0.9.2342.19200300.100.1.25", simple = !ascii && printable(attribute.value);
+			const auto text = to_utf8(attribute.value);
+			encoded = der_value(ascii ? 22 : simple ? 19 : 12, Bytes(text.begin(), text.end()));
+		}
+		auto content = der_value(6, identifier_content(attribute.oid));
+		content.insert(content.end(), encoded.begin(), encoded.end());
+		if (!attribute.joined)
+			sets.emplace_back();
+		sets.back().push_back(der_value(0x30, content));
+	}
+	if (backwards)
+		std::reverse(sets.begin(), sets.end());
+	const auto joined = [](const std::vector<Bytes> &parts) {
+		Bytes all;
+		for (const auto &part : parts)
+			all.insert(all.end(), part.begin(), part.end());
+		return all;
+	};
+	std::vector<Bytes> encoded;
+	for (auto &set : sets) {
+		std::sort(set.begin(), set.end());
+		encoded.push_back(der_value(0x31, joined(set)));
+	}
+	return der_value(0x30, joined(encoded));
+}
+
+void text_to_name(ApiCall &call, KernelContext &context, bool wide)
+{
+	const uint32_t code_page = context.launch.ansi_code_page;
+	const auto text = wide ? call.wide(call[1], 32768) : from_ansi(call.narrow(call[1], 32768), code_page);
+	const auto parsed = parse_name(text, call.u32(2));
+	if (call[6])
+		call.store_pointer(call[6], parsed.error ? call[1] + (wide ? parsed.at * 2 : to_ansi(text.substr(0, parsed.at), code_page).size()) : 0);
+	if (!parsed.error) {
+		answer_sized(call, call[4], call[5], encode_name(parsed, call.u32(2) & reversed));
+		return;
+	}
+	call.store<uint32_t>(call[5], 0);
+	call.fail(parsed.error);
+}
+
+// CertRDNValueToStr(type, value, text, size): the text of a value, whose length with its end is the answer.
+void value_to_text(ApiCall &call, KernelContext &context, bool wide)
+{
+	const uint32_t type = call.u32(0) & 0xff, code_page = context.launch.ansi_code_page;
+	const auto bytes = blob_bytes(call, call[1]);
+	std::u16string text;
+	if (type == bmp_value || type == utf8_value) {
+		text.resize(bytes.size() / 2);
+		std::memcpy(text.data(), bytes.data(), text.size() * 2);
+	} else if (type > encoded_value) {
+		text.assign(bytes.begin(), bytes.end());
+	}
+	const auto narrow = wide ? std::string() : to_ansi(text, code_page);
+	const size_t length = wide ? text.size() : narrow.size();
+	if (!call[2] || !call.u32(3)) {
+		call.ret(length + 1);
+		return;
+	}
+	const size_t kept = std::min<size_t>(length, call.u32(3) - 1);
+	if (wide)
+		call.put_wide(call[2], text.substr(0, kept), kept + 1);
+	else
+		call.put_narrow(call[2], narrow.substr(0, kept), kept + 1);
+	call.ret(kept + 1);
+}
+
+}
