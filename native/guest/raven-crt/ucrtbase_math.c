@@ -83,3 +83,101 @@ static void set_x87_control(unsigned value)
 		(precision == 0x20000 ? 0u : precision == 0x10000 ? 2u : 3u) << 8 | (value >> 18 & 1) << 12);
 	__asm__ volatile("fldcw %0" : : "m"(control));
 }
+
+OWN(int, __control87_2)(unsigned value, unsigned mask, unsigned *x87, unsigned *sse)
+{
+	if (x87) {
+		*x87 = (x87_control() & ~mask) | (value & mask);
+		if (mask)
+			set_x87_control(*x87);
+	}
+	if (sse) {
+		*sse = (sse_control() & ~mask) | (value & mask);
+		if (mask)
+			set_sse_control(*sse);
+	}
+	return 1;
+}
+#endif
+
+/* 32-bit programs compute in both units, which are set together; 64-bit ones in the SSE unit, which has no precision to choose. */
+OWN(unsigned, _control87)(unsigned value, unsigned mask)
+{
+#ifdef __i386__
+	unsigned x87, sse;
+	raven_crt___control87_2(value, mask, &x87, &sse);
+	return x87 | (sse & (FLOAT_FLUSH_RESULTS | FLOAT_FLUSH_OPERANDS)) | ((x87 ^ sse) & (FLOAT_EXCEPTIONS | FLOAT_ROUNDING) ? 0x80000000u : 0);
+#else
+	mask &= ~(FLOAT_PRECISION | 0x40000u);
+	const unsigned changed = (sse_control() & ~mask) | (value & mask);
+	if (mask)
+		set_sse_control(changed);
+	return changed;
+#endif
+}
+
+/* The same without the denormal exception, which this form never changes. */
+OWN(unsigned, _controlfp)(unsigned value, unsigned mask) { return raven_crt__control87(value, mask & ~FLOAT_DENORMAL); }
+OWN(void, _set_controlfp)(unsigned value, unsigned mask) { raven_crt__controlfp(value, mask); }
+OWN(int, _controlfp_s)(unsigned *current, unsigned value, unsigned mask)
+{
+	const unsigned known = FLOAT_EXCEPTIONS | FLOAT_ROUNDING | FLOAT_PRECISION | 0x40000u | FLOAT_FLUSH_RESULTS | FLOAT_FLUSH_OPERANDS;
+	if (value & mask & ~known) {
+		if (current)
+			*current = raven_crt__controlfp(0, 0);
+		set_errno(22);
+		return 22;
+	}
+	const unsigned now = raven_crt__controlfp(value, mask);
+	if (current)
+		*current = now;
+	return 0;
+}
+
+static unsigned x87_status(void)
+{
+	unsigned short status;
+	__asm__ volatile("fnstsw %0" : "=m"(status));
+	return float_named(status & 0x3f);
+}
+
+OWN(unsigned, _statusfp)(void)
+{
+	const unsigned status = float_named(read_sse() & 0x3f);
+#ifdef __i386__
+	return status | x87_status();
+#else
+	return status;
+#endif
+}
+
+/* The flags raised so far, which reading them this way clears. */
+OWN(unsigned, _clearfp)(void)
+{
+	const unsigned raised = raven_crt__statusfp();
+	__asm__ volatile("fnclex");
+	write_sse(read_sse() & ~0x3fu);
+	return raised;
+}
+
+#ifdef __i386__
+OWN(void, _statusfp2)(unsigned *x87, unsigned *sse)
+{
+	if (x87)
+		*x87 = x87_status();
+	if (sse)
+		*sse = float_named(read_sse() & 0x3f);
+}
+#endif
+
+/* ---- the environment of C99 ---- */
+
+/* What fegetenv stores is the runtime's own; the mark tells it from the default environment programs carry as a constant, which has the
+ * layout of Microsoft's runtime and always means the default. */
+#define ENVIRONMENT_MARK 0x08000000u
+typedef struct { unsigned control, status; } FloatEnvironment;
+
+/* The exceptions of C99, in the order of the headers: inexact 1, underflow 2, overflow 4, division by zero 8, invalid 16. */
+#define FLOAT_STANDARD 0x1f
+
+OWN(int, fetestexcept)(int flags) { return (int)(raven_crt__statusfp() & (unsigned)flags & FLOAT_STANDARD); }
