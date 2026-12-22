@@ -296,3 +296,96 @@ static reference list[3];
 static hierarchy whole;
 static locator locators[2];
 static const void *tables[2][2];
+
+static void type_descriptions(void)
+{
+	FROM(const void *, __RTtypeid, (const void *));
+	FROM(void *, __RTCastToVoid, (void *));
+	FROM(void *, __RTDynamicCast, (void *, long, void *, void *, int));
+	FROM(const char *, __std_type_info_name, (void *, SLIST_HEADER *));
+	FROM(int, __std_type_info_compare, (const void *, const void *));
+	FROM(size_t, __std_type_info_hash, (const void *));
+	FROM(void, __std_type_info_destroy_list, (SLIST_HEADER *));
+	struct { const void *first, *second; } object;
+	SLIST_HEADER names __attribute__((aligned(16)));
+	const int order[3] = {2, 0, 1};
+	for (int at = 0; at < 3; ++at) {
+		bases[at] = (base){REFER(types[order[at]]), at ? 0 : 2, {at == 2 ? (int)sizeof(void *) : 0, -1, 0}, 0};
+		list[at] = REFER(bases[at]);
+	}
+	whole = (hierarchy){0, 1, 3, REFER(list)};
+	for (int at = 0; at < 2; ++at) {
+		locators[at] = (locator){sizeof(void *) == 8, at * (unsigned)sizeof(void *), 0, REFER(types[2]), REFER(whole)};
+#ifdef _WIN64
+		locators[at].self = REFER(locators[at]);
+#endif
+		tables[at][0] = &locators[at];
+	}
+	object.first = &tables[0][1];
+	object.second = &tables[1][1];
+	CHECK(__RTtypeid(&object.second) == &types[2] && __RTCastToVoid(&object.second) == &object);
+	CHECK(__RTDynamicCast(&object.second, 0, &types[1], &types[2], 0) == &object);
+	CHECK(__RTDynamicCast(&object.first, 0, &types[0], &types[1], 0) == &object.second);
+	CHECK(__RTDynamicCast(&object.second, 0, &types[1], &types[0], 0) == &object.first);
+	CHECK(!__RTDynamicCast(&object.first, 0, &types[0], &types[3], 0) && !__RTDynamicCast(NULL, 0, &types[0], &types[1], 1));
+	InitializeSListHead(&names);
+	CHECK(same(__std_type_info_name(&types[2].readable, &names), "struct one::D"));
+	CHECK(__std_type_info_name(&types[2].readable, &names) == types[2].readable && QueryDepthSList(&names) == 1);
+	CHECK(!__std_type_info_compare(&types[2].readable, &types[2].readable) && __std_type_info_compare(&types[0].readable, &types[1].readable) < 0);
+	CHECK(__std_type_info_hash(&types[0].readable) != __std_type_info_hash(&types[1].readable));
+	__std_type_info_destroy_list(&names);
+}
+
+static int signalled, detail;
+static void __cdecl on_signal(int number, int code) { signalled = number; detail = code; }
+static void __cdecl nothing(void) {}
+
+static void handlers(void)
+{
+	typedef void (__cdecl *handler)(void);
+	FROM(void *, signal, (int, void *));
+	FROM(int, _XcptFilter, (unsigned long, EXCEPTION_POINTERS *));
+	FROM(int, _seh_filter_exe, (unsigned long, EXCEPTION_POINTERS *));
+	FROM(handler, _set_purecall_handler, (handler));
+	FROM(handler, _get_purecall_handler, (void));
+	FROM(handler, set_unexpected, (handler));
+	FROM(handler, _get_unexpected, (void));
+	FROM(handler, _get_terminate, (void));
+	FROM(handler, _set_se_translator, (handler));
+	FROM(int *, __processing_throw, (void));
+	FROM(unsigned long, __threadid, (void));
+	EXCEPTION_POINTERS pointers = {0};
+	CHECK(_XcptFilter(EXCEPTION_ACCESS_VIOLATION, &pointers) == EXCEPTION_CONTINUE_SEARCH);
+	signal(11, (void *)on_signal);
+	CHECK(_XcptFilter(EXCEPTION_ACCESS_VIOLATION, &pointers) == EXCEPTION_CONTINUE_EXECUTION && signalled == 11);
+	/* The handler ran, and the signal has its default action again. */
+	CHECK(_seh_filter_exe(EXCEPTION_ACCESS_VIOLATION, &pointers) == EXCEPTION_CONTINUE_SEARCH);
+	signal(8, (void *)on_signal);
+	CHECK(_seh_filter_exe(EXCEPTION_FLT_DIVIDE_BY_ZERO, &pointers) == EXCEPTION_CONTINUE_EXECUTION && signalled == 8 && detail == 0x83);
+	CHECK(!_set_purecall_handler(nothing) && _get_purecall_handler() == nothing && _set_purecall_handler(NULL) == nothing);
+	CHECK(set_unexpected(nothing) && _get_unexpected() == nothing && _get_terminate());
+	CHECK(!_set_se_translator(nothing) && _set_se_translator(NULL) == nothing && !*__processing_throw());
+	CHECK(__threadid() == GetCurrentThreadId());
+}
+
+static BOOL ends_with_child(const char *line)
+{
+	const int length = lstrlenA(line);
+	return length > 5 && same(line + length - 5, "child");
+}
+
+void raven_entry(void)
+{
+	char value[8];
+	if (ends_with_child(GetCommandLineA()))
+		ExitProcess(GetEnvironmentVariableA("RAVEN_CHILD", value, sizeof value) == 3 ? 43 : 42);
+	runtime = LoadLibraryW(L"ucrtbase.dll");
+	CHECK(runtime);
+	multibyte();
+	floating_point();
+	text();
+	files_and_programs();
+	type_descriptions();
+	handlers();
+	ExitProcess(0);
+}
