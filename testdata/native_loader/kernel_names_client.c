@@ -159,3 +159,18 @@ static int check_packages(void)
 	CHECK(!ParseApplicationUserModelId(L"Contoso.Notes_8wekyb3d8bbwe!App", &size, text, &second, other) && same(text, family) && same(other, L"App"));
 	return 0;
 }
+
+int raven_entry(void)
+{
+	int (*const checks[])(void) = {check_resources, check_streams, check_serial, check_packages};
+	const WCHAR *line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	if (length > 5 && same(line + length - 5, L" copy"))
+		return 77;
+	for (SIZE_T index = 0; index < ARRAYSIZE(checks); ++index) {
+		const int failed = checks[index]();
+		if (failed)
+			return failed;
+	}
+	return 0;
+}
