@@ -93,3 +93,65 @@ const DLGTEMPLATE *program_template(HINSTANCE module, const void *name, BOOL by_
 		dialog_failure(CDERR_LOCKRESFAILURE);
 	return found;
 }
+
+void ask_help(HWND dialog, HWND owner, void *request)
+{
+	const UINT message = RegisterWindowMessageW(L"commdlg_help");
+	if (owner)
+		SendMessageW(owner, message, (WPARAM)dialog, (LPARAM)request);
+}
+
+static WCHAR *wide_bytes(const char *text, int size)
+{
+	const int length = MultiByteToWideChar(CP_ACP, 0, text, size, NULL, 0);
+	WCHAR *made = ALLOC((length + 1) * sizeof(WCHAR));
+	if (made)
+		MultiByteToWideChar(CP_ACP, 0, text, size, made, length);
+	return made;
+}
+
+WCHAR *wide_copy(const char *text) { return text ? wide_bytes(text, lstrlenA(text) + 1) : NULL; }
+
+WCHAR *wide_list(const char *text)
+{
+	const char *end = text;
+	if (!text)
+		return NULL;
+	while (*end)
+		end += lstrlenA(end) + 1;
+	return wide_bytes(text, (int)(end - text) + 1);
+}
+
+void narrow_into(char *out, int capacity, const WCHAR *text)
+{
+	if (out && capacity > 0 && !WideCharToMultiByte(CP_ACP, 0, text, -1, out, capacity, NULL, NULL))
+		out[capacity - 1] = 0;
+}
+
+/* ----- The file dialogs of programs that speak the code page ----- */
+
+/* Where a character of the wide path is in the narrow one. */
+static WORD narrow_offset(const WCHAR *path, WORD offset) { return (WORD)WideCharToMultiByte(CP_ACP, 0, path, offset, NULL, 0, NULL, NULL); }
+
+/* Gives the chosen path, or the folder and the names after it, back in the code page. */
+static BOOL give_files(OPENFILENAMEA *request, const OPENFILENAMEW *wide)
+{
+	const WCHAR *end = wide->lpstrFile;
+	if (request->Flags & OFN_ALLOWMULTISELECT)
+		while (*end)
+			end += lstrlenW(end) + 1;
+	else
+		end += lstrlenW(end);
+	const int length = (int)(end - wide->lpstrFile) + 1, needed = WideCharToMultiByte(CP_ACP, 0, wide->lpstrFile, length, NULL, 0, NULL, NULL);
+	if (!request->lpstrFile || (DWORD)needed > request->nMaxFile) {
+		if (request->lpstrFile && request->nMaxFile >= 2)
+			*(WORD *)request->lpstrFile = (WORD)needed;
+		return dialog_failure(FNERR_BUFFERTOOSMALL);
+	}
+	WideCharToMultiByte(CP_ACP, 0, wide->lpstrFile, length, request->lpstrFile, needed, NULL, NULL);
+	request->nFileOffset = narrow_offset(wide->lpstrFile, wide->nFileOffset);
+	request->nFileExtension = wide->nFileExtension ? narrow_offset(wide->lpstrFile, wide->nFileExtension) : 0;
+	if (request->lpstrFileTitle && request->nMaxFileTitle)
+		narrow_into(request->lpstrFileTitle, (int)request->nMaxFileTitle, wide->lpstrFile + wide->nFileOffset);
+	return TRUE;
+}
