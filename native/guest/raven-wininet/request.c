@@ -248,3 +248,95 @@ static void open_later(struct task *task)
 	if (error)
 		close_handle(opened);
 }
+
+/* A URL's connection has no name of its own to the program and goes with what was opened on it. */
+static HINTERNET open_http(HINTERNET session, const struct url *url, const WCHAR *lines, DWORD length, DWORD flags, DWORD_PTR context)
+{
+	HINTERNET connection = InternetConnectW(session, url->host, url->port, url->user, url->password, INTERNET_SERVICE_HTTP, 0, 0), name;
+	struct handle *parent, *request;
+	DWORD error = 0;
+	if (!connection)
+		return NULL;
+	if (url->scheme == INTERNET_SCHEME_HTTPS)
+		flags |= INTERNET_FLAG_SECURE;
+	name = HttpOpenRequestW(connection, NULL, url->path, NULL, NULL, NULL, flags, context);
+	request = name ? hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST) : NULL;
+	parent = hold(connection, 0);
+	forget_name(parent);
+	release(parent);
+	if (!request)
+		return NULL;
+	if (lines && length)
+		put_lines(&request->sent, lines, length == (DWORD)-1 ? (SIZE_T)lstrlenW(lines) : length, HTTP_ADDREQ_FLAG_ADD | HTTP_ADDREQ_FLAG_REPLACE);
+	if (runs_later(request, context)) {
+		struct request_task *work = new_task();
+		if (work)
+			run_later(request, &work->task, open_later);
+		release(request);
+		SetLastError(work ? ERROR_IO_PENDING : ERROR_NOT_ENOUGH_MEMORY);
+		return NULL;
+	}
+	error = open_target(request);
+	if (error) {
+		close_handle(request);
+		name = NULL;
+	}
+	release(request);
+	SetLastError(error);
+	return name;
+}
+
+static HINTERNET open_ftp(HINTERNET session, const struct url *url, DWORD flags, DWORD_PTR context)
+{
+	HINTERNET connection = InternetConnectW(session, url->host, url->port, url->user, url->password, INTERNET_SERVICE_FTP, flags & INTERNET_FLAG_PASSIVE, 0), name;
+	struct handle *parent;
+	DWORD error;
+	if (!connection)
+		return NULL;
+	name = FtpOpenFileW(connection, url->path, GENERIC_READ, FTP_TRANSFER_TYPE_BINARY | (flags & ~3u), context);
+	error = GetLastError();
+	parent = hold(connection, 0);
+	forget_name(parent);
+	release(parent);
+	SetLastError(error);
+	return name;
+}
+
+HINTERNET WINAPI InternetOpenUrlW(HINTERNET name, LPCWSTR text, LPCWSTR lines, DWORD length, DWORD flags, DWORD_PTR context)
+{
+	struct handle *session = hold(name, INTERNET_HANDLE_TYPE_INTERNET);
+	HINTERNET opened = NULL;
+	struct url url;
+	DWORD error;
+	if (!session)
+		return NULL;
+	release(session);
+	if (!text)
+		return (void *)(ULONG_PTR)fail(ERROR_INVALID_PARAMETER);
+	error = split_url(text, &url);
+	if (error)
+		return (void *)(ULONG_PTR)fail(error);
+	if (url.scheme == INTERNET_SCHEME_HTTP || url.scheme == INTERNET_SCHEME_HTTPS)
+		opened = open_http(name, &url, lines, length, flags, context);
+	else if (url.scheme == INTERNET_SCHEME_FTP)
+		opened = open_ftp(name, &url, flags, context);
+	else
+		SetLastError(ERROR_INTERNET_UNRECOGNIZED_SCHEME);
+	error = GetLastError();
+	clear_url(&url);
+	SetLastError(error);
+	return opened;
+}
+
+HINTERNET WINAPI InternetOpenUrlA(HINTERNET name, LPCSTR text, LPCSTR lines, DWORD length, DWORD flags, DWORD_PTR context)
+{
+	WCHAR *wide = widen(text), *wide_lines = lines && length ? widen_part(lines, length) : NULL;
+	const HINTERNET opened = InternetOpenUrlW(name, wide, wide_lines, wide_lines ? (DWORD)-1 : 0, flags, context);
+	const DWORD error = GetLastError();
+	give_back(wide);
+	give_back(wide_lines);
+	SetLastError(error);
+	return opened;
+}
+
+/* ---- reading ---- */
