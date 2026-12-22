@@ -352,3 +352,97 @@ static HRESULT WINAPI object_GetClipboardData(IOleObject *iface, DWORD reserved,
 	*out = NULL;
 	return self->server ? IOleObject_GetClipboardData(self->server, reserved, out) : OLE_E_NOTRUNNING;
 }
+
+static HRESULT WINAPI object_DoVerb(IOleObject *iface, LONG verb, MSG *message, IOleClientSite *site, LONG index, HWND parent, const RECT *position)
+{
+	handler *self = SELF(iface, object);
+	if (self->picture)
+		return OLE_E_STATIC;
+	/* An object that only has to disappear need not start for it. */
+	if (!self->server && (verb == OLEIVERB_HIDE || verb == OLEIVERB_DISCARDUNDOSTATE))
+		return S_OK;
+	const HRESULT result = run(self, NULL);
+	return FAILED(result) ? result : IOleObject_DoVerb(self->server, verb, message, site, index, parent, position);
+}
+
+static HRESULT WINAPI object_EnumVerbs(IOleObject *iface, IEnumOLEVERB **out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT result = self->server ? IOleObject_EnumVerbs(self->server, out) : OLE_S_USEREG;
+	return result == OLE_S_USEREG ? self->picture ? OLEOBJ_E_NOVERBS : OleRegEnumVerbs(&self->clsid, out) : result;
+}
+
+static HRESULT WINAPI object_Update(IOleObject *iface)
+{
+	handler *self = SELF(iface, object);
+	const BOOL ran = self->server != NULL;
+	IOleCache2 *cache;
+	HRESULT result = run(self, NULL);
+	if (FAILED(result) || !self->server)
+		return result;
+	result = IOleObject_Update(self->server);
+	if (SUCCEEDED(result) && self->server_data && SUCCEEDED(IUnknown_QueryInterface(self->cache, &IID_IOleCache2, (void **)&cache))) {
+		IOleCache2_UpdateCache(cache, self->server_data, UPDFCACHE_ALL, NULL);
+		IOleCache2_Release(cache);
+	}
+	if (!ran)
+		object_Close(iface, OLECLOSE_SAVEIFDIRTY);
+	return result;
+}
+
+static HRESULT WINAPI object_IsUpToDate(IOleObject *iface)
+{
+	handler *self = SELF(iface, object);
+	return self->server ? IOleObject_IsUpToDate(self->server) : self->picture ? S_OK : OLE_E_NOTRUNNING;
+}
+
+static HRESULT WINAPI object_GetUserClassID(IOleObject *iface, CLSID *out)
+{
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	if (self->server)
+		return IOleObject_GetUserClassID(self->server, out);
+	*out = self->clsid;
+	return S_OK;
+}
+
+static HRESULT WINAPI object_GetUserType(IOleObject *iface, DWORD form, LPOLESTR *out)
+{
+	static const WCHAR *const pictures[] = {
+		[STATIC_METAFILE] = L"Picture (Metafile)", [STATIC_DIB] = L"Picture (Device Independent Bitmap)", [STATIC_ENHANCED] = L"Picture (Enhanced Metafile)",
+	};
+	handler *self = SELF(iface, object);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->picture)
+		return raven_task_text(pictures[self->picture], out);
+	const HRESULT result = self->server ? IOleObject_GetUserType(self->server, form, out) : OLE_S_USEREG;
+	return result == OLE_S_USEREG ? OleRegGetUserType(&self->clsid, form, out) : result;
+}
+
+static HRESULT WINAPI object_SetExtent(IOleObject *iface, DWORD aspect, SIZEL *size)
+{
+	handler *self = SELF(iface, object);
+	return self->server ? IOleObject_SetExtent(self->server, aspect, size) : self->picture ? OLE_E_STATIC : OLE_E_NOTRUNNING;
+}
+
+static HRESULT WINAPI object_GetExtent(IOleObject *iface, DWORD aspect, SIZEL *size)
+{
+	handler *self = SELF(iface, object);
+	IViewObject2 *view;
+	if (!size)
+		return E_POINTER;
+	if (self->server)
+		return IOleObject_GetExtent(self->server, aspect, size);
+	HRESULT result = IUnknown_QueryInterface(self->cache, &IID_IViewObject2, (void **)&view);
+	if (SUCCEEDED(result)) {
+		result = IViewObject2_GetExtent(view, aspect, -1, NULL, size);
+		IViewObject2_Release(view);
+	}
+	return result;
+}
