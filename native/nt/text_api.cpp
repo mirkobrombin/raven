@@ -1,4 +1,5 @@
 #include "kernel_context.h"
+#include "locale_format.h"
 #include "nls.h"
 #include "text.h"
 #include "pe/resources.h"
@@ -1434,74 +1435,6 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		}
 		locale_info(call, call.u32(1), call[2], call.i32(3), true);
 	});
-	// The one user interface language: by number unless the flags ask for its name.
-	registry.add("EnumUILanguagesW", 3, [&](ApiCall &call) {
-		const auto scratch = memory.allocate(0, 4096, 0x3000, 4);
-		if (scratch.status) {
-			call.fail(8);
-			return;
-		}
-		const std::u16string name = call.u32(1) & 8 ? u"en-US" : u"0409";
-		std::vector<uint8_t> bytes((name.size() + 1) * 2);
-		std::memcpy(bytes.data(), name.data(), name.size() * 2);
-		call.write(scratch.address, bytes);
-		const uint64_t arguments[] = {scratch.address, call[2]};
-		const auto result = context.call(call[0], arguments);
-		memory.free(scratch.address, 0, 0x8000);
-		if (result.stop != NativeStop::returned)
-			throw result;
-		call.ret(1);
-	});
-	registry.add("EnumSystemLocalesW", 2, [&](ApiCall &call) {
-		const auto scratch = memory.allocate(0, 4096, 0x3000, 4);
-		if (scratch.status) {
-			call.fail(8);
-			return;
-		}
-		const std::u16string name = u"00000409";
-		std::vector<uint8_t> bytes((name.size() + 1) * 2);
-		std::memcpy(bytes.data(), name.data(), name.size() * 2);
-		call.write(scratch.address, bytes);
-		const uint64_t arguments[] = {scratch.address};
-		const auto result = context.call(call[0], arguments);
-		memory.free(scratch.address, 0, 0x8000);
-		if (result.stop != NativeStop::returned)
-			throw result;
-		call.ret(1);
-	});
-
-	// The Gregorian calendar of en-US, the one calendar the locale has: each kind of calendar data with every value Windows lists for
-	// it, the preferred one first. The flags above the kind (no user override, ANSI code page, number, genitive names) are set aside.
-	const auto calendar_values = [](uint32_t type) -> std::vector<std::u16string> {
-		static constexpr const char16_t *days[] = {u"Monday", u"Tuesday", u"Wednesday", u"Thursday", u"Friday", u"Saturday", u"Sunday"};
-		static constexpr const char16_t *months[] = {u"January", u"February", u"March", u"April", u"May", u"June", u"July", u"August",
-			u"September", u"October", u"November", u"December"};
-		type &= 0x0fffffff;
-		if (type >= 7 && type <= 13)
-			return {days[type - 7]};
-		if (type >= 14 && type <= 20)
-			return {std::u16string(days[type - 14]).substr(0, 3)};
-		if (type >= 21 && type <= 33)
-			return {type == 33 ? u"" : months[type - 21]};
-		if (type >= 34 && type <= 46)
-			return {type == 46 ? u"" : std::u16string(months[type - 34]).substr(0, 3)};
-		if (type >= 0x31 && type <= 0x37)
-			return {std::u16string(days[type - 0x31]).substr(0, 2)};
-		switch (type) {
-		case 1: return {u"1"};
-		case 2: return {u"Gregorian Calendar"};
-		case 3: return {u"0"};
-		case 4: case 0x3b: return {u"A.D."};
-		case 5: return {u"M/d/yyyy", u"M/d/yy", u"MM/dd/yy", u"MM/dd/yyyy", u"yy/MM/dd", u"yyyy-MM-dd", u"dd-MMM-yy"};
-		case 6: return {u"dddd, MMMM d, yyyy", u"MMMM d, yyyy", u"dddd, d MMMM, yyyy", u"d MMMM, yyyy"};
-		case 0x2f: return {u"MMMM yyyy"};
-		case 0x30: return {u"2049"};
-		case 0x38: return {u"MMMM d"};
-		case 0x39: case 0x3c: return {u"AD"};
-		case 0x3a: return {u"dddd, MMMM d"};
-		default: return {};
-		}
-	};
 	// EnumCalendarInfoExEx(routine, locale, calendar, reserved, type, parameter): the routine hears each value with the calendar's number
 	// until it answers FALSE.
 	registry.add("EnumCalendarInfoExEx", 6, [&, calendar_values](ApiCall &call) {
