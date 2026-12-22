@@ -71,3 +71,75 @@ void register_paths(ApiRegistry &registry)
 		call.ret(serve(registry, call, "RegSetKeyValueW", {call[0], call[1], call[2], changed ? reg_expand_sz : reg_sz, text, (call.wide(text).size() + 1) * 2}));
 	});
 }
+
+void register_user_settings(ApiRegistry &registry, const std::string &letter, bool wide)
+{
+	constexpr uint32_t any_type = 0xffff;
+	// SHRegGetUSValue(path, name, type, data, size, not the user's, default, its size)
+	registry.add("SHRegGetUSValue" + letter, 8, [&registry, letter](ApiCall &call) {
+		const uint32_t room = call[4] ? call.load<uint32_t>(call[4]) : 0;
+		for (const auto key : {current_user, local_machine}) {
+			if (key == current_user && call.u32(5))
+				continue;
+			if (call[4])
+				call.store<uint32_t>(call[4], room);
+			const auto status = serve(registry, call, "RegGetValue" + letter, {key, call[0], call[1], any_type, call[2], call[3], call[4]});
+			if (!status || status == error_more_data) {
+				call.ret(status);
+				return;
+			}
+		}
+		const uint32_t size = call.u32(7);
+		if (!call[6] || !size || !call[3] || room < size) {
+			call.ret(error_file_not_found);
+			return;
+		}
+		call.write(call[3], call.read(call[6], size));
+		if (call[4])
+			call.store<uint32_t>(call[4], size);
+		call.ret(0);
+	});
+	registry.add("SHRegGetBoolUSValue" + letter, 4, [&registry, letter, wide](ApiCall &call) {
+		std::vector<uint8_t> room(64);
+		const auto data = call.lend(std::move(room)), size = call.lend({60, 0, 0, 0}), type = call.lend(std::vector<uint8_t>(4));
+		if (serve(registry, call, "SHRegGetUSValue" + letter, {call[0], call[1], type, data, size, call[2], 0, 0})) {
+			call.ret(call.u32(3) != 0);
+			return;
+		}
+		if (call.load<uint32_t>(type) == reg_sz) {
+			const auto text = wide ? call.wide(data) : widen_ascii(call.narrow(data));
+			const bool yes = equal_fold(text, u"YES") || equal_fold(text, u"TRUE"), no = equal_fold(text, u"NO") || equal_fold(text, u"FALSE");
+			call.ret(yes || no ? yes : call.u32(3) != 0);
+			return;
+		}
+		call.ret(call.load<uint32_t>(type) == reg_dword || call.load<uint32_t>(size) ? call.load<uint32_t>(data) != 0 : call.u32(3) != 0);
+	});
+	// SHRegSetUSValue(path, name, type, data, size, flags): where a key may be written and whether a value there is replaced.
+	registry.add("SHRegSetUSValue" + letter, 6, [&registry, letter](ApiCall &call) {
+		const std::pair<uint64_t, uint32_t> places[] = {{current_user, 1}, {local_machine, 4}};
+		uint32_t status = call.u32(5) & 15 ? 0 : error_invalid_parameter;
+		for (const auto &[key, flag] : places) {
+			const uint32_t force = flag * 2;
+			if (status || !(call.u32(5) & (flag | force)))
+				continue;
+			const bool there = !serve(registry, call, "RegGetValue" + letter, {key, call[0], call[1], any_type, 0, 0, 0});
+			if (!there || call.u32(5) & force)
+				status = uint32_t(serve(registry, call, "RegSetKeyValue" + letter, {key, call[0], call[1], call[2], call[3], call[4]}));
+		}
+		call.ret(status);
+	});
+}
+
+}
+
+void register_shlwapi_settings_api(ApiRegistry &registry)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		register_values(registry, letter);
+		register_user_settings(registry, letter, wide);
+	}
+	register_paths(registry);
+}
+
+}
