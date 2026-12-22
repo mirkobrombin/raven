@@ -257,3 +257,93 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[1], sid);
 		call.ret(1);
 	});
+	registry.add("EqualDomainSid", 3, [](ApiCall &call) {
+		const auto first = sid_at(call, call[0]), second = sid_at(call, call[1]);
+		if (first.size() < 24 || second.size() < 24 || first[8] != 21 || second[8] != 21) {
+			call.fail(error_non_domain_sid);
+			return;
+		}
+		call.store<uint32_t>(call[2], std::equal(first.begin() + 8, first.begin() + 24, second.begin() + 8));
+		call.ret(1);
+	});
+	// AddConditionalAce(list, revision, flags, type, mask, identifier, condition, size): an entry whose condition would need claims. No token
+	// has any, so the entry is kept for whoever reads the list, with the condition as the text it was given.
+	registry.add("AddConditionalAce", 8, [](ApiCall &call) {
+		const auto sid = sid_at(call, call[5]);
+		const auto condition = call[6] ? call.wide(call[6]) : std::u16string();
+		auto list = call[0] ? call.read(call[0], 8) : std::vector<uint8_t>();
+		if (sid.empty() || list.empty() || condition.empty()) {
+			call.fail(list.empty() ? error_invalid_acl : error_invalid_parameter);
+			return;
+		}
+		// The entry goes behind those there are; the list's own size is what the caller made room for.
+		uint16_t capacity = 0, count = 0;
+		std::memcpy(&capacity, list.data() + 2, 2);
+		std::memcpy(&count, list.data() + 4, 2);
+		size_t end = 8;
+		for (uint16_t index = 0; index < count; ++index)
+			end += call.load<uint16_t>(call[0] + end + 2);
+		std::vector<uint8_t> entry(8);
+		entry[0] = uint8_t(call.u32(3));
+		entry[1] = uint8_t(call.u32(2));
+		const uint32_t mask = call.u32(4);
+		std::memcpy(entry.data() + 4, &mask, 4);
+		entry.insert(entry.end(), sid.begin(), sid.end());
+		entry.insert(entry.end(), {'a', 'r', 't', 'x'});
+		entry.insert(entry.end(), reinterpret_cast<const uint8_t *>(condition.data()), reinterpret_cast<const uint8_t *>(condition.data() + condition.size()));
+		entry.resize((entry.size() + 3) / 4 * 4);
+		const auto size = uint16_t(entry.size());
+		std::memcpy(entry.data() + 2, &size, 2);
+		if (call[7])
+			call.store<uint32_t>(call[7], uint32_t(std::max<size_t>(capacity, end + entry.size())));
+		if (end + entry.size() > capacity) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[0] + end, entry);
+		call.store<uint16_t>(call[0] + 4, uint16_t(count + 1));
+		call.ret(1);
+	});
+	// GetEffectiveRightsFromAcl(list, trustee, rights): what the entries for the trustee and its groups allow, less what an earlier one denies.
+	registry.add("GetEffectiveRightsFromAclW", 3, [&registry](ApiCall &call) {
+		constexpr uint32_t by_sid = 0, by_name = 1;
+		const size_t width = call.pointer_width();
+		const uint32_t form = call.load<uint32_t>(call[1] + width + 4);
+		auto trustee = call.load_pointer(call[1] + (width == 8 ? 24 : 16));
+		if (form == by_name) {
+			const auto sid = call.lend(std::vector<uint8_t>(68)), sid_size = call.lend({68, 0, 0, 0}), domain = call.lend(std::vector<uint8_t>(512)),
+				domain_size = call.lend({0, 1, 0, 0}), kind = call.lend(std::vector<uint8_t>(4));
+			if (!serve(registry, call, "LookupAccountNameW", {0, trustee, sid, sid_size, domain, domain_size, kind})) {
+				call.ret(error_none_mapped);
+				return;
+			}
+			trustee = sid;
+		} else if (form != by_sid) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto asked = sid_at(call, trustee);
+		std::vector<std::vector<uint8_t>> names{asked, make_sid(1, {0})};
+		if (asked == user_sid())
+			for (const auto &group : {make_sid(5, {11}), make_sid(5, {32, 545}), make_sid(5, {21, 1000, 1000, 1000, 513})})
+				names.push_back(group);
+		uint32_t allowed = call[0] ? 0 : 0x1f01ff, denied = 0;
+		const uint16_t count = call[0] ? call.load<uint16_t>(call[0] + 4) : 0;
+		uint64_t at = call[0] + 8;
+		for (uint16_t index = 0; index < count; ++index) {
+			constexpr uint8_t inherit_only = 8;
+			const auto head = call.read(at, 8);
+			uint16_t size = 0;
+			uint32_t mask = 0;
+			std::memcpy(&size, head.data() + 2, 2);
+			std::memcpy(&mask, head.data() + 4, 4);
+			if (head[0] <= 1 && !(head[1] & inherit_only) && std::find(names.begin(), names.end(), sid_at(call, at + 8)) != names.end())
+				(head[0] ? denied : allowed) |= mask & ~(head[0] ? allowed : denied);
+			at += size;
+		}
+		call.store<uint32_t>(call[2], allowed);
+		call.ret(0);
+	});
+}
+
+}
