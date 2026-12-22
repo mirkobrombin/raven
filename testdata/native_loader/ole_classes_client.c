@@ -234,3 +234,70 @@ static void deliver(void)
 	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
 		DispatchMessageW(&message);
 }
+
+static int menus(void)
+{
+	static WNDCLASSW definition;
+	OLEMENUGROUPWIDTHS widths = {{1, 1, 0, 0, 0, 0}};
+	const HMENU bar = CreateMenu(), container = CreatePopupMenu(), object = CreatePopupMenu();
+	HOLEMENU shared;
+	HWND frame, active;
+	definition.lpfnWndProc = count_messages;
+	definition.lpszClassName = L"raven ole menu";
+	RegisterClassW(&definition);
+	frame = CreateWindowExW(0, L"raven ole menu", NULL, WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL, NULL, NULL);
+	active = CreateWindowExW(0, L"raven ole menu", NULL, WS_CHILD, 0, 0, 10, 10, frame, NULL, NULL, NULL);
+	SetWindowLongPtrW(active, GWLP_USERDATA, 1);
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)container, L"Container");
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)object, L"Object");
+	shared = OleCreateMenuDescriptor(bar, &widths);
+	if (!frame || !active || !shared || OleSetMenuDescriptor(shared, frame, active, NULL, NULL))
+		return 50;
+	SendMessageW(frame, WM_INITMENUPOPUP, (WPARAM)container, 0);
+	PostMessageW(frame, WM_COMMAND, 100, 0);
+	deliver();
+	if (popups[0] != 1 || popups[1] || commands[0] != 1 || commands[1])
+		return 51;
+	SendMessageW(frame, WM_INITMENUPOPUP, (WPARAM)object, 1);
+	PostMessageW(frame, WM_COMMAND, 100, 0);
+	deliver();
+	if (popups[1] != 1 || commands[0] != 1 || commands[1] != 1)
+		return 52;
+	if (OleSetMenuDescriptor(NULL, frame, NULL, NULL, NULL) || OleDestroyMenuDescriptor(shared))
+		return 53;
+	PostMessageW(frame, WM_COMMAND, 100, 0);
+	deliver();
+	if (commands[0] != 2 || commands[1] != 1)
+		return 54;
+	DestroyWindow(frame);
+	return DestroyMenu(bar) ? 0 : 55;
+}
+
+static int calls(void)
+{
+	static ACCEL keys[2] = {{FVIRTKEY, VK_F5, 7}, {0, 'x', 8}};
+	const HACCEL table = CreateAcceleratorTableW(keys, 2);
+	static MSG message;
+	WORD command = 0;
+	DWORD thread = 5;
+	GUID first, second;
+	FILETIME now;
+	message.message = WM_KEYDOWN;
+	message.wParam = VK_F5;
+	if (!IsAccelerator(table, 2, &message, &command) || command != 7)
+		return 60;
+	message.message = WM_CHAR;
+	message.wParam = 'x';
+	if (!IsAccelerator(table, 2, &message, &command) || command != 8)
+		return 61;
+	message.wParam = 'y';
+	if (IsAccelerator(table, 2, &message, &command))
+		return 62;
+	if (CoGetCallerTID(&thread) != RPC_E_CALL_COMPLETE || thread || CoGetCurrentProcess() == 0)
+		return 63;
+	if (CoGetCurrentLogicalThreadId(&first) || CoGetCurrentLogicalThreadId(&second) || !IsEqualGUID(&first, &second) || IsEqualGUID(&first, &GUID_NULL))
+		return 64;
+	if (CoDisableCallCancellation(NULL) != CO_E_CANCEL_DISABLED || CoEnableCallCancellation(NULL) || CoDisableCallCancellation(NULL))
+		return 65;
+	return CoFileTimeNow(&now) || !now.dwHighDateTime || HIWORD(OleBuildVersion()) != 23 ? 66 : 0;
+}
