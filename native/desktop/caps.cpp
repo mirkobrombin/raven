@@ -1,5 +1,6 @@
 #include "api.h"
 #include "mapping.h"
+#include "gdi.h"
 #include "printer.h"
 
 #include <algorithm>
