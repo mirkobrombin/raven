@@ -1,4 +1,5 @@
 #include "api.h"
+#include "mapping.h"
 
 #include <algorithm>
 #include <new>
@@ -83,7 +84,8 @@ bool NativeDesktop::caps_dispatch(std::string_view name)
 				throw uint32_t(120);
 			result = 0;
 		} else {
-			const auto x = int64_t(int32_t(uint32_t(args[1]))) + dc->origin_x, y = int64_t(int32_t(uint32_t(args[2]))) + dc->origin_y;
+			const auto point = DeviceMap(*dc).point(int32_t(uint32_t(args[1])), int32_t(uint32_t(args[2])));
+			const auto x = int64_t(point[0]) + dc->origin_x, y = int64_t(point[1]) + dc->origin_y;
 			const auto color = uint32_t(args[3]);
 			auto *bitmap = objects.bitmap(dc->bitmap);
 			if (!bitmap || bitmap->depth != 32 || (color & 0xff000000U))
@@ -102,7 +104,9 @@ bool NativeDesktop::caps_dispatch(std::string_view name)
 		}
 		if (bits) {
 			// SetDIBitsToDevice(hdc, xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, lpBits, lpbmi, ColorUse)
-			const auto destination_x = int64_t(int32_t(uint32_t(args[1]))), destination_y = int64_t(int32_t(uint32_t(args[2])));
+			// Only the corner is a logical point: the image keeps its size in pixels.
+			const auto corner = DeviceMap(*dc).point(int32_t(uint32_t(args[1])), int32_t(uint32_t(args[2])));
+			const auto destination_x = int64_t(corner[0]), destination_y = int64_t(corner[1]);
 			const auto width = uint32_t(args[3]), height = uint32_t(args[4]);
 			const auto source_x = int64_t(int32_t(uint32_t(args[5]))), source_y = int64_t(int32_t(uint32_t(args[6])));
 			const auto start = uint32_t(args[7]), lines = uint32_t(args[8]);

@@ -1,4 +1,5 @@
 #include "gdi.h"
+#include "mapping.h"
 
 #include <algorithm>
 #include <cmath>
@@ -330,9 +331,17 @@ const DesktopBrush &selected_brush(DesktopObjects &objects, const DesktopDC &dc)
 const DesktopPen &selected_pen(DesktopObjects &objects, const DesktopDC &dc)
 {
 	static DesktopPen stock;
-	if (const auto *pen = objects.pen(dc.pen))
+	const auto *pen = objects.pen(dc.pen);
+	if (!pen)
+		return stock;
+	if (!dc.mapped || pen->width <= 0)
 		return *pen;
-	return stock;
+	// The width is in logical units, and a pen is never thinner than a pixel.
+	thread_local DesktopPen mapped;
+	mapped = *pen;
+	const DeviceMap map(dc);
+	mapped.width = std::max(1, map.width(pen->width));
+	return mapped;
 }
 
 namespace {

@@ -1,4 +1,5 @@
 #include "api.h"
+#include "mapping.h"
 
 #include <algorithm>
 #include <array>
@@ -45,13 +46,14 @@ static DesktopRegion rectangle(int32_t left,int32_t top,int32_t right,int32_t bo
 	return result;
 }
 
+// The part of the surface a context reaches, in its device coordinates, which clipping regions are in too.
 static DesktopRegion visibility(DesktopObjects &objects,const DesktopDC &dc)
 {
 	DesktopRegion result;const auto *bitmap=objects.bitmap(dc.bitmap);
 	if (!bitmap) return result;
 	const auto coordinate=[](int64_t value) { return int32_t(std::clamp(value,int64_t(INT32_MIN),int64_t(INT32_MAX))); };
-	result.add({coordinate(-int64_t(dc.origin_x)),coordinate(-int64_t(dc.origin_y)),
-		coordinate(int64_t(bitmap->width)-dc.origin_x),coordinate(int64_t(bitmap->height)-dc.origin_y)});
+	const int64_t x=int64_t(dc.origin_x)-dc.user_dx,y=int64_t(dc.origin_y)-dc.user_dy;
+	result.add({coordinate(-x),coordinate(-y),coordinate(bitmap->width-x),coordinate(bitmap->height-y)});
 	if (dc.bounds) {DesktopRegion bound;bound.add(*dc.bounds);result.combine(result,bound,1);}
 	return result;
 }
@@ -153,7 +155,6 @@ bool NativeDesktop::clip_dispatch(std::string_view name)
 				if (which==1 || which==3) value=device->application_clip;
 				else if (which==4) {
 					DesktopRegion system=visibility(objects,*device);
-					system.offset(device->user_dx,device->user_dy);
 					if (device->visible) system.combine(system,*device->visible,1);
 					if (device->clip) system.combine(system,*device->clip,1);
 					if (const auto *window=std::as_const(objects).window(device->window))
@@ -176,6 +177,8 @@ bool NativeDesktop::clip_dispatch(std::string_view name)
 					box={std::max(box.left,clip.left),std::max(box.top,clip.top),std::min(box.right,clip.right),std::min(box.bottom,clip.bottom)};
 					result=box.right<=box.left || box.bottom<=box.top ? 1 : combined->complexity();
 				}
+				if (device->mapped) box=DeviceMap(*device).logical_box(box);
+				else box={box.left-device->user_dx,box.top-device->user_dy,box.right-device->user_dx,box.bottom-device->user_dy};
 				put_rect(args[1],box);
 			} else if (name=="ExtSelectClipRgn") {
 				// RGN_AND, RGN_OR, RGN_XOR and RGN_DIFF combine the region with the current clipping, the whole visible surface when
@@ -208,6 +211,8 @@ bool NativeDesktop::clip_dispatch(std::string_view name)
 				if (!objects.select_clip(args[0],std::move(value))) throw uint32_t(8);
 			} else {
 				auto value=rectangle(int32_t(args[1]),int32_t(args[2]),int32_t(args[3]),int32_t(args[4]));
+				if (device->mapped) value=DeviceMap(*device).region(value);
+				else value.offset(device->user_dx,device->user_dy);
 				if (device->application_clip) {
 					DesktopRegion next;next.combine(*device->application_clip,value,name=="IntersectClipRect" ? 1 : 4);value=std::move(next);
 				} else if (name=="ExcludeClipRect") {

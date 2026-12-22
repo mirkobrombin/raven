@@ -1,4 +1,5 @@
 #include "api.h"
+#include "mapping.h"
 #include "nt/desktop_lock.h"
 #include <iostream>
 
@@ -286,7 +287,15 @@ bool NativeDesktop::draw(std::span<const uint64_t> args)
 		return false;
 	}
 	auto *bitmap = objects.bitmap(dc->bitmap);
-	const auto width = int32_t(uint32_t(args[4])), height = int32_t(uint32_t(args[5]));
+	auto width = int32_t(uint32_t(args[4])), height = int32_t(uint32_t(args[5]));
+	int32_t place_x = int32_t(uint32_t(args[1])), place_y = int32_t(uint32_t(args[2]));
+	if (dc->mapped) {
+		const auto box = DeviceMap(*dc).box({place_x, place_y, place_x + (width ? width : int32_t(icon->image.color.width)), place_y + (height ? height : int32_t(icon->image.color.height))});
+		place_x = box.left;
+		place_y = box.top;
+		width = std::max(1, box.right - box.left);
+		height = std::max(1, box.bottom - box.top);
+	}
 	const auto flags = uint32_t(args[8]), mode = flags & 3;
 	if (bitmap->depth != 32 || args[7] || !mode || (flags & ~7U) || width < 0 || height < 0 || width > 1024 || height > 1024) {
 		environment.set_last_error(120);
@@ -303,8 +312,8 @@ bool NativeDesktop::draw(std::span<const uint64_t> args)
 			stretched = stretch_icon(icon->image, target_width, target_height);
 	}
 	const auto &image = stretched ? *stretched : icon->image;
-	const int64_t left = int64_t(int32_t(uint32_t(args[1])))+dc->origin_x;
-	const int64_t top = int64_t(int32_t(uint32_t(args[2])))+dc->origin_y;
+	const int64_t left = int64_t(place_x)+dc->origin_x;
+	const int64_t top = int64_t(place_y)+dc->origin_y;
 	const auto x0 = std::max(int64_t(0),left), y0 = std::max(int64_t(0),top);
 	const auto x1 = std::min(int64_t(bitmap->width),left+image.color.width);
 	const auto y1 = std::min(int64_t(bitmap->height),top+image.color.height);
