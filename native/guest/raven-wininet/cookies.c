@@ -379,3 +379,55 @@ DWORD WINAPI InternetSetCookieExA(LPCSTR address, LPCSTR name, LPCSTR data, DWOR
 
 BOOL WINAPI InternetSetCookieW(LPCWSTR url, LPCWSTR name, LPCWSTR data) { return InternetSetCookieExW(url, name, data, 0, 0) == COOKIE_STATE_ACCEPT; }
 BOOL WINAPI InternetSetCookieA(LPCSTR url, LPCSTR name, LPCSTR data) { return InternetSetCookieExA(url, name, data, 0, 0) == COOKIE_STATE_ACCEPT; }
+
+/* The size is counted with the final zero: in characters for a text handed out, in bytes for the room that is needed. */
+static BOOL get_cookies(const WCHAR *address, const WCHAR *name, void *buffer, DWORD *size, DWORD flags, BOOL wide)
+{
+	const DWORD unit = wide ? sizeof(WCHAR) : 1;
+	WCHAR *text = NULL;
+	struct url url;
+	DWORD error, length;
+	if (!address || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	error = split_url(address, &url);
+	if (error)
+		return fail(error);
+	if (find_character(url.path, L'?'))
+		*(WCHAR *)find_character(url.path, L'?') = 0;
+	text = cookies_for(url.host, url.path, url.scheme == INTERNET_SCHEME_HTTPS, (flags & INTERNET_COOKIE_HTTPONLY) != 0, name && name[0] ? name : NULL);
+	clear_url(&url);
+	if (!text)
+		return fail(ERROR_NO_MORE_ITEMS);
+	length = wide ? lstrlenW(text) + 1 : WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+	if (!buffer || *size < length) {
+		*size = length * unit;
+		give_back(text);
+		return buffer ? fail(ERROR_INSUFFICIENT_BUFFER) : TRUE;
+	}
+	if (wide)
+		memcpy(buffer, text, length * sizeof(WCHAR));
+	else
+		WideCharToMultiByte(CP_ACP, 0, text, -1, buffer, length, NULL, NULL);
+	*size = length;
+	give_back(text);
+	return TRUE;
+}
+
+BOOL WINAPI InternetGetCookieExW(LPCWSTR url, LPCWSTR name, LPWSTR buffer, DWORD *size, DWORD flags, LPVOID reserved)
+{
+	return get_cookies(url, name, buffer, size, flags, TRUE);
+}
+
+BOOL WINAPI InternetGetCookieExA(LPCSTR url, LPCSTR name, LPSTR buffer, DWORD *size, DWORD flags, LPVOID reserved)
+{
+	WCHAR *wide_url = widen(url), *wide_name = widen(name);
+	const BOOL result = get_cookies(wide_url, wide_name, buffer, size, flags, FALSE);
+	const DWORD error = GetLastError();
+	give_back(wide_url);
+	give_back(wide_name);
+	SetLastError(error);
+	return result;
+}
+
+BOOL WINAPI InternetGetCookieW(LPCWSTR url, LPCWSTR name, LPWSTR buffer, DWORD *size) { return InternetGetCookieExW(url, NULL, buffer, size, 0, NULL); }
+BOOL WINAPI InternetGetCookieA(LPCSTR url, LPCSTR name, LPSTR buffer, DWORD *size) { return InternetGetCookieExA(url, NULL, buffer, size, 0, NULL); }
