@@ -185,3 +185,98 @@ typedef struct {
 	LONG refs;
 	listener_list list;
 } data_holder;
+
+static HRESULT WINAPI data_QueryInterface(IDataAdviseHolder *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDataAdviseHolder) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IDataAdviseHolder_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI data_AddRef(IDataAdviseHolder *iface)
+{
+	return InterlockedIncrement(&((data_holder *)iface)->refs);
+}
+
+static ULONG WINAPI data_Release(IDataAdviseHolder *iface)
+{
+	data_holder *self = (data_holder *)iface;
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		drop_listeners(&self->list);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return refs;
+}
+
+/* Tells one listener, with the data in the format it asked for unless it only wants to know. */
+static void tell(IDataObject *object, const STATDATA *item, BOOL with_data)
+{
+	FORMATETC format = item->formatetc;
+	STGMEDIUM medium;
+	ZeroMemory(&medium, sizeof medium);
+	if (with_data && FAILED(IDataObject_GetData(object, &format, &medium)))
+		ZeroMemory(&medium, sizeof medium);
+	IAdviseSink_OnDataChange(item->pAdvSink, &format, &medium);
+	if (medium.tymed != TYMED_NULL)
+		ReleaseStgMedium(&medium);
+}
+
+/* A listener that asks to be primed hears at once; one that also wants to hear only once is not kept. */
+static HRESULT WINAPI data_Advise(IDataAdviseHolder *iface, IDataObject *object, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection)
+{
+	data_holder *self = (data_holder *)iface;
+	if (!connection || !sink || !format)
+		return E_INVALIDARG;
+	*connection = 0;
+	if (flags & ADVF_PRIMEFIRST && object) {
+		const STATDATA item = {*format, flags, sink, 0};
+		tell(object, &item, !(flags & ADVF_NODATA));
+		if (flags & ADVF_ONLYONCE)
+			return S_OK;
+	}
+	return add_listener(&self->list, format, flags, sink, connection);
+}
+
+static HRESULT WINAPI data_Unadvise(IDataAdviseHolder *iface, DWORD connection)
+{
+	return remove_listener(&((data_holder *)iface)->list, connection);
+}
+
+static HRESULT WINAPI data_EnumAdvise(IDataAdviseHolder *iface, IEnumSTATDATA **out)
+{
+	return out ? enumerate(&((data_holder *)iface)->list, 0, out) : E_POINTER;
+}
+
+/* An object that stops sends its data once more, to the listeners that asked for that; those it told before without the data get it now. */
+static HRESULT WINAPI data_SendOnDataChange(IDataAdviseHolder *iface, IDataObject *object, DWORD reserved, DWORD flags)
+{
+	data_holder *self = (data_holder *)iface;
+	const BOOL stopping = (flags & ADVF_DATAONSTOP) != 0;
+	IEnumSTATDATA *listeners;
+	STATDATA item;
+	if (!object)
+		return E_INVALIDARG;
+	/* A listener may leave, or let go of the holder, as it hears. */
+	HRESULT result = enumerate(&self->list, 0, &listeners);
+	if (FAILED(result))
+		return result;
+	IDataAdviseHolder_AddRef(iface);
+	while (IEnumSTATDATA_Next(listeners, 1, &item, NULL) == S_OK) {
+		if (!stopping || item.advf & ADVF_DATAONSTOP)
+			tell(object, &item, stopping || !((item.advf | flags) & ADVF_NODATA));
+		if (item.advf & ADVF_ONLYONCE && !stopping)
+			remove_listener(&self->list, item.dwConnection);
+		release_listener(&item);
+	}
+	IEnumSTATDATA_Release(listeners);
+	IDataAdviseHolder_Release(iface);
+	return S_OK;
+}
+
+static const IDataAdviseHolderVtbl data_vtbl = {data_QueryInterface, data_AddRef, data_Release, data_Advise, data_Unadvise, data_EnumAdvise,
+	data_SendOnDataChange};
