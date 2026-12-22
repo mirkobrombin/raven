@@ -188,3 +188,45 @@ NATIVE(NTSTATUS) RtlSetSearchPathMode(ULONG flags)
 {
 	return done(SetSearchPathMode(flags));
 }
+
+/* Eight characters and three after a dot, of the ones DOS allowed; blanks are told apart. */
+NATIVE(BOOLEAN) RtlIsNameLegalDOS8Dot3(const UNICODE_STRING *name, ANSI_STRING *oem, BOOLEAN *spaces)
+{
+	const int length = name->Length / sizeof(WCHAR);
+	int dot = -1;
+	BOOLEAN blank = FALSE;
+	char text[12];
+	if (!length || length > 12)
+		return FALSE;
+	if (WideCharToMultiByte(CP_OEMCP, 0, name->Buffer, length, text, sizeof text, NULL, NULL) != length)
+		return FALSE;
+	const BOOL dots = (length == 1 && text[0] == '.') || (length == 2 && text[0] == '.' && text[1] == '.');
+	for (int index = 0; !dots && index < length; ++index) {
+		const BYTE character = (BYTE)text[index];
+		if (character == ' ') {
+			if (!index || index == length - 1 || text[index + 1] == '.')
+				return FALSE;
+			blank = TRUE;
+		} else if (character == '.') {
+			if (dot >= 0 || !index || index == length - 1 || index > 8 || length - index > 4)
+				return FALSE;
+			dot = index;
+		} else if (character < ' ') {
+			return FALSE;
+		} else {
+			for (const char *bad = "*?<>|\"+=,;[]:/\\"; *bad; ++bad)
+				if (*bad == (char)character)
+					return FALSE;
+		}
+	}
+	if (!dots && dot < 0 && length > 8)
+		return FALSE;
+	if (oem) {
+		oem->Length = (USHORT)min(length, oem->MaximumLength);
+		for (int index = 0; index < oem->Length; ++index)
+			oem->Buffer[index] = text[index] >= 'a' && text[index] <= 'z' ? text[index] - 32 : text[index];
+	}
+	if (spaces)
+		*spaces = blank;
+	return TRUE;
+}
