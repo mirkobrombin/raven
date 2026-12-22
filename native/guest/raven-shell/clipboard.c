@@ -110,6 +110,13 @@ static HRESULT WINAPI formats_Clone(IEnumFORMATETC *iface, IEnumFORMATETC **out)
 static const IEnumFORMATETCVtbl format_vtbl = {formats_QueryInterface, formats_AddRef, formats_Release, formats_Next, formats_Skip,
 	formats_Reset, formats_Clone};
 
+HRESULT raven_enum_formats(const FORMATETC *formats, ULONG count, IEnumFORMATETC **out)
+{
+	format_list *list = new_format_list(formats, count, 0);
+	*out = list ? &list->iface : NULL;
+	return list ? S_OK : E_OUTOFMEMORY;
+}
+
 /* --- The data object. --- */
 
 #define CLIPBOARD_CANT_OPEN ((HRESULT)0x800401d0)

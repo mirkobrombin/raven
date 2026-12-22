@@ -18,6 +18,7 @@
 #include "shell.h"
 
 HRESULT raven_item_from_path(const WCHAR *path, REFIID iid, void **out);
+HRESULT raven_bind_items(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out);
 
 /* Item id lists ---------------------------------------------------------------------------------------------- */
 
@@ -136,6 +137,11 @@ static BOOL path_of_list(const WCHAR *base, PCUIDLIST_RELATIVE list, WCHAR *out,
 			copy_text(out, capacity, name);
 	}
 	return TRUE;
+}
+
+BOOL raven_list_path(const WCHAR *base, PCUIDLIST_RELATIVE list, WCHAR *out, UINT capacity)
+{
+	return path_of_list(base, list, out, capacity);
 }
 
 PIDLIST_ABSOLUTE WINAPI ILCreateFromPathW(PCWSTR path)
@@ -276,6 +282,7 @@ static const IEnumIDListVtbl enum_table = {enum_query, enum_reference, enum_rele
 
 typedef struct {
 	IShellFolder face;
+	IPersistFolder2 persist;
 	LONG references;
 	WCHAR path[MAX_PATH]; /* empty at the desktop, whose items name whole paths */
 } shell_folder;
@@ -304,6 +311,11 @@ static HRESULT WINAPI folder_query(IShellFolder *face, REFIID iid, void **out)
 		IShellFolder_AddRef(face);
 		return S_OK;
 	}
+	if (IsEqualIID(iid, &IID_IPersist) || IsEqualIID(iid, &IID_IPersistFolder) || IsEqualIID(iid, &IID_IPersistFolder2)) {
+		*out = &((shell_folder *)face)->persist;
+		IShellFolder_AddRef(face);
+		return S_OK;
+	}
 	*out = NULL;
 	return E_NOINTERFACE;
 }
@@ -321,6 +333,39 @@ static ULONG WINAPI folder_release(IShellFolder *face)
 		HeapFree(GetProcessHeap(), 0, self);
 	return left;
 }
+
+/* Which folder it is, for those who were only given the object. */
+
+static const CLSID desktop_class = {0x00021400, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const CLSID file_folder_class = {0xf3364ba0, 0x65b9, 0x11ce, {0xa9, 0xba, 0x00, 0xaa, 0x00, 0x4a, 0xe8, 0x37}};
+
+static IShellFolder *folder_of_persist(IPersistFolder2 *face) { return &CONTAINING_RECORD(face, shell_folder, persist)->face; }
+static HRESULT WINAPI persist_query(IPersistFolder2 *face, REFIID iid, void **out) { return folder_query(folder_of_persist(face), iid, out); }
+static ULONG WINAPI persist_reference(IPersistFolder2 *face) { return folder_reference(folder_of_persist(face)); }
+static ULONG WINAPI persist_release(IPersistFolder2 *face) { return folder_release(folder_of_persist(face)); }
+
+static HRESULT WINAPI persist_class(IPersistFolder2 *face, CLSID *out)
+{
+	*out = CONTAINING_RECORD(face, shell_folder, persist)->path[0] ? file_folder_class : desktop_class;
+	return S_OK;
+}
+
+static HRESULT WINAPI persist_initialize(IPersistFolder2 *face, PCIDLIST_ABSOLUTE list) { return E_NOTIMPL; }
+
+static HRESULT WINAPI persist_current(IPersistFolder2 *face, PIDLIST_ABSOLUTE *out)
+{
+	const shell_folder *self = CONTAINING_RECORD(face, shell_folder, persist);
+	if (!out)
+		return E_POINTER;
+	/* The desktop is the list without items. */
+	if (self->path[0])
+		*out = (PIDLIST_ABSOLUTE)list_of_text(self->path);
+	else if ((*out = (PIDLIST_ABSOLUTE)make_list(sizeof(USHORT))))
+		*(USHORT *)*out = 0;
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static const IPersistFolder2Vtbl persist_table = {persist_query, persist_reference, persist_release, persist_class, persist_initialize, persist_current};
 
 static ULONG attributes_of_path(const WCHAR *path, ULONG wanted)
 {
@@ -559,6 +604,8 @@ static HRESULT WINAPI folder_ui_object(IShellFolder *face, HWND window, UINT cou
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
+	if (count && items && IsEqualIID(iid, &IID_IDataObject))
+		return raven_bind_items(self->path, count, items, iid, out);
 	if (count != 1 || !items || !IsEqualIID(iid, &IID_IShellItem))
 		return E_NOINTERFACE;
 	if (!path_of_list(self->path, (PCUIDLIST_RELATIVE)items[0], full, MAX_PATH))
@@ -617,11 +664,17 @@ static HRESULT make_folder(const WCHAR *path, REFIID iid, void **out)
 	if (!self)
 		return E_OUTOFMEMORY;
 	self->face.lpVtbl = (IShellFolderVtbl *)&folder_table;
+	self->persist.lpVtbl = (IPersistFolder2Vtbl *)&persist_table;
 	self->references = 1;
 	copy_text(self->path, MAX_PATH, path);
 	HRESULT result = IShellFolder_QueryInterface(&self->face, iid, out);
 	IShellFolder_Release(&self->face);
 	return result;
+}
+
+HRESULT raven_folder(const WCHAR *path, REFIID iid, void **out)
+{
+	return make_folder(path, iid, out);
 }
 
 /* File properties -------------------------------------------------------------------------------------------- */
