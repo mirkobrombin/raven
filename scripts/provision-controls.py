@@ -176,7 +176,8 @@ def main():
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "dragdrop.c", "-o", shell_objects[17]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "restricted.c", "-o", shell_objects[18]])
     # The common dialogs of comdlg32.dll beside the file dialog, and the paths shlwapi fits to a width.
-    for source in ("commdlg", "color", "font", "find", "compact", "itemarray", "itemlist", "filedrop", "browse", "opening"):
+    for source in ("commdlg", "color", "font", "find", "compact", "itemarray", "itemlist", "filedrop", "browse", "opening",
+                   "oleclass", "oleadvise", "olemenu", "comcalls"):
         shell_objects.append(objects / f"shell_{source}.o")
         run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
     shell_defined = decorated(shell_objects)
@@ -197,7 +198,14 @@ def main():
                    "SHCreateItemWithParent", "SHCreateItemFromRelativeName", "SHCreateItemInKnownFolder", "SHGetKnownFolderItem", "SHGetItemFromDataObject", "SHGetItemFromObject", "SHBindToObject",
                    "SHCLSIDFromString", "SHAlloc", "SHFree", "SHCreateDataObject", "DragQueryFileW", "DragQueryFileA", "DragQueryPoint", "DragFinish", "DragAcceptFiles", "SHBrowseForFolderW", "SHBrowseForFolderA",
                    "FindExecutableW", "FindExecutableA", "ShellExecuteExA", "SHOpenFolderAndSelectItems", "SHOpenWithDialog", "SHGetInstanceExplorer", "SHSetInstanceExplorer", "ExtractIconExA", "SHGetImageList",
-                   "SHQueryRecycleBinW", "SHQueryRecycleBinA", "SHEmptyRecycleBinW", "SHEmptyRecycleBinA", "SHFreeNameMappings")
+                   "SHQueryRecycleBinW", "SHQueryRecycleBinA", "SHEmptyRecycleBinW", "SHEmptyRecycleBinA", "SHFreeNameMappings",
+                   "ProgIDFromCLSID", "CLSIDFromProgIDEx", "OleRegGetUserType", "OleRegGetMiscStatus", "OleRegEnumVerbs", "OleRegEnumFormatEtc", "CoTreatAsClass",
+                   "OleGetAutoConvert", "OleSetAutoConvert", "OleDoAutoConvert", "GetClassFile", "CoGetPSClsid", "CoIsOle1Class", "CreateDataAdviseHolder",
+                   "CreateOleAdviseHolder", "OleCreateMenuDescriptor", "OleDestroyMenuDescriptor", "OleSetMenuDescriptor", "IsAccelerator", "OleTranslateAccelerator",
+                   "CoBuildVersion", "OleBuildVersion", "CoGetCurrentProcess", "CoGetCurrentLogicalThreadId", "CoGetCallerTID", "CoGetState", "CoSetState",
+                   "CoEnableCallCancellation", "CoDisableCallCancellation", "CoRegisterChannelHook", "CoAllowSetForegroundWindow", "CoQueryProxyBlanket", "CoCopyProxy",
+                   "CoIsHandlerConnected", "IsValidInterface", "CoCreateInstanceFromApp", "CoLoadLibrary", "CoFreeLibrary", "CoFreeAllLibraries", "CoFileTimeNow",
+                   "CoFileTimeToDosDateTime", "CoDosDateTimeToFileTime", "FreePropVariantArray")
     (output / "raven-shell.def").write_text("NAME raven-shell.dll\nEXPORTS\n" + "".join(definition_line(name, shell_defined.get(name)) for name in shell_names))
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,{bases['shell']:#x},--no-insert-timestamp", *link_extra,
          "-o", output / "raven-shell.dll", *shell_objects, output / "raven-shell.def", "-luser32", "-lgdi32", "-ladvapi32", "-lkernel32", "-lole32", "-loleaut32", "-luuid", "-lruntimeobject", "-lgcc"])
