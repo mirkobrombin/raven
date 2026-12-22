@@ -86,3 +86,68 @@ static int factories(void)
 	RoRevokeActivationFactories(cookie);
 	return RoGetActivationFactory(names[0], &any, &found) == REGDB_E_CLASSNOTREG ? 0 : 14;
 }
+
+static int apartments(HMODULE combase)
+{
+	UINT64 number = 0, again = 0, registered = 0;
+	APARTMENT_SHUTDOWN_REGISTRATION_COOKIE first, second;
+	const LONG before = references;
+	(void)combase;
+	if (RoGetApartmentIdentifier(&number) || !number || RoGetApartmentIdentifier(&again) || again != number)
+		return 20;
+	if (RoRegisterForApartmentShutdown((IApartmentShutdown *)&waiting, &registered, &first) || registered != number || references != before + 1)
+		return 21;
+	if (RoRegisterForApartmentShutdown((IApartmentShutdown *)&waiting, &registered, &second) || RoUnregisterForApartmentShutdown(second) ||
+		references != before + 1 || RoUnregisterForApartmentShutdown(second) != E_INVALIDARG)
+		return 22;
+	/* Only the last of the initializations ends the apartment. */
+	if (RoInitialize(RO_INIT_MULTITHREADED) != S_FALSE)
+		return 23;
+	RoUninitialize();
+	if (ended)
+		return 24;
+	RoUninitialize();
+	if (ended != 1 || ended_apartment != number || references != before || RoGetApartmentIdentifier(&again) != CO_E_NOTINITIALIZED)
+		return 25;
+	return RoInitialize(RO_INIT_MULTITHREADED) || RoGetApartmentIdentifier(&again) || again == number ? 26 : 0;
+}
+
+static int errors(HMODULE combase)
+{
+	typedef BOOL (WINAPI *transform_call)(HRESULT, HRESULT, HSTRING);
+	typedef HRESULT (WINAPI *matching_call)(HRESULT, object **);
+	typedef HRESULT (WINAPI *capture_call)(HRESULT);
+	typedef HRESULT (WINAPI *details_call)(object *, BSTR *, HRESULT *, BSTR *, BSTR *);
+	const transform_call transform = (transform_call)GetProcAddress(combase, "RoTransformError");
+	const matching_call matching = (matching_call)GetProcAddress(combase, "RoGetMatchingRestrictedErrorInfo");
+	const capture_call capture = (capture_call)GetProcAddress(combase, "RoCaptureErrorContext");
+	BSTR description, message, capability;
+	HRESULT code = S_OK;
+	HSTRING text;
+	object *info = NULL;
+	if (!transform || !matching || !capture)
+		return 30;
+	WindowsCreateString(L"passed on", 9, &text);
+	if (transform(E_FAIL, E_FAIL, text) || !transform(E_FAIL, E_ACCESSDENIED, text) || matching(E_ACCESSDENIED, &info) || !info)
+		return 31;
+	if (((details_call)info->table[3])(info, &description, &code, &message, &capability) || code != E_ACCESSDENIED || lstrcmpW(message, L"passed on"))
+		return 32;
+	/* An error of another result is not the one asked for. */
+	if (capture(E_INVALIDARG) || matching(E_OUTOFMEMORY, &info) || ((details_call)info->table[3])(info, &description, &code, &message, &capability) ||
+		code != E_OUTOFMEMORY || message)
+		return 33;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	HMODULE combase = LoadLibraryW(L"combase.dll");
+	UINT64 none;
+	int failed;
+	if (RoGetApartmentIdentifier(&none) != CO_E_NOTINITIALIZED || RoInitialize(RO_INIT_MULTITHREADED))
+		return 1;
+	failed = factories();
+	if (!failed)
+		failed = apartments(combase);
+	return failed ? failed : errors(combase);
+}
