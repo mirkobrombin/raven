@@ -247,3 +247,99 @@ static LRESULT CALLBACK surface_proc(HWND window, UINT message, WPARAM wparam, L
 			if (id == COLOR_BOX1 || id == COLOR_CUSTOM1)
 				PostMessageW(GetParent(window), WM_COMMAND, IDOK, 0);
 			return 0;
+		case WM_KEYDOWN:
+			if (take_key(window, dialog, id, wparam))
+				return 0;
+			break;
+		case WM_SETFOCUS:
+		case WM_KILLFOCUS:
+			InvalidateRect(window, NULL, FALSE);
+			return 0;
+		}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* The dialog is as wide as its left half until the custom colors are defined. */
+static void set_width(HWND window, ColorDialog *dialog, BOOL full)
+{
+	RECT place, client, width = {0, 0, full ? 298 : 150, 0};
+	dialog->full = full;
+	if (GetDlgItem(window, COLOR_MIX))
+		EnableWindow(GetDlgItem(window, COLOR_MIX), !full && !(dialog->request->Flags & CC_PREVENTFULLOPEN));
+	static const int right[] = {COLOR_RAINBOW, COLOR_LUMSCROLL, COLOR_HUE, COLOR_SAT, COLOR_LUM, COLOR_RED, COLOR_GREEN, COLOR_BLUE, COLOR_ADD};
+	for (int index = 0; index < 9; ++index)
+		if (GetDlgItem(window, right[index]))
+			EnableWindow(GetDlgItem(window, right[index]), full);
+	/* A program's own template keeps the width it has. */
+	if (!GetDlgItem(window, COLOR_SOLID_RIGHT))
+		return;
+	GetWindowRect(window, &place);
+	GetClientRect(window, &client);
+	MapDialogRect(window, &width);
+	SetWindowPos(window, NULL, 0, 0, place.right - place.left - client.right + width.right, place.bottom - place.top, SWP_NOMOVE | SWP_NOZORDER);
+}
+
+static void start(HWND window, ColorDialog *dialog)
+{
+	static const int drawn[] = {COLOR_RAINBOW, COLOR_LUMSCROLL, COLOR_CURRENT, COLOR_BOX1, COLOR_CUSTOM1};
+	SetPropW(window, L"RavenColorDialog", dialog);
+	for (int index = 0; index < 5; ++index)
+		if (GetDlgItem(window, drawn[index]))
+			SetWindowLongPtrW(GetDlgItem(window, drawn[index]), GWLP_WNDPROC, (LONG_PTR)surface_proc);
+	for (int id = COLOR_HUE; id <= COLOR_BLUE; ++id)
+		SendDlgItemMessageW(window, id, EM_LIMITTEXT, 3, 0);
+	if (!(dialog->request->Flags & CC_SHOWHELP) && GetDlgItem(window, pshHelp))
+		ShowWindow(GetDlgItem(window, pshHelp), SW_HIDE);
+	set_color(window, dialog, dialog->request->Flags & CC_RGBINIT ? dialog->request->rgbResult : 0);
+	set_width(window, dialog, (dialog->request->Flags & CC_FULLOPEN) != 0);
+}
+
+/* A number typed in a field: the other form of the color follows it. */
+static void take_number(HWND window, ColorDialog *dialog, int id)
+{
+	BOOL read;
+	const int value = (int)GetDlgItemInt(window, id, &read, FALSE), highest = id == COLOR_HUE ? RANGE - 1 : id < COLOR_RED ? RANGE : 255;
+	if (dialog->setting || !read)
+		return;
+	const int number = limited(value, 0, highest);
+	if (id < COLOR_RED) {
+		*(id == COLOR_HUE ? &dialog->hue : id == COLOR_SAT ? &dialog->saturation : &dialog->luminosity) = number;
+		dialog->color = from_hsl(dialog->hue, dialog->saturation, dialog->luminosity);
+	} else {
+		const int shift = (id - COLOR_RED) * 8;
+		dialog->color = (dialog->color & ~(255u << shift)) | (COLORREF)number << shift;
+		to_hsl(dialog->color, &dialog->hue, &dialog->saturation, &dialog->luminosity);
+	}
+	show_numbers(window, dialog, number == value ? id : 0);
+}
+
+static BOOL command(HWND window, ColorDialog *dialog, int id, int code)
+{
+	switch (id) {
+	case IDOK: {
+		CHOOSECOLORW *request = dialog->request;
+		const COLORREF before = request->rgbResult;
+		request->rgbResult = dialog->color;
+		/* The hook may look at the color and keep the dialog open. */
+		if (dialog->hook && dialog->hook(window, dialog->accepted, 0, (LPARAM)request)) {
+			request->rgbResult = before;
+			return TRUE;
+		}
+		EndDialog(window, IDOK);
+		return TRUE;
+	}
+	case IDCANCEL:
+		EndDialog(window, IDCANCEL);
+		return TRUE;
+	case COLOR_MIX:
+		set_width(window, dialog, TRUE);
+		return TRUE;
+	case COLOR_ADD:
+		dialog->request->lpCustColors[dialog->next] = dialog->color;
+		dialog->next = (dialog->next + 1) % 16;
+		show_numbers(window, dialog, 0);
+		return TRUE;
+	case pshHelp:
+		ask_help(window, dialog->request->hwndOwner, dialog->request);
+		return TRUE;
+	}
