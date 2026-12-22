@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <unistd.h>
@@ -332,6 +333,7 @@ struct ComState {
 	struct Thread {
 		int count = 0;
 		bool multithreaded = false;
+		uint64_t apartment = 0;
 	};
 	std::map<uint64_t, Thread> threads;
 	uint64_t main_sta = 0;
@@ -344,6 +346,23 @@ struct ComState {
 	};
 	std::map<uint64_t, std::vector<Spy>> spies;
 	uint64_t last_cookie = 0;
+	// Apartments have a number once a program asks for it. The objects that wait for the end of one are told with that number.
+	uint64_t last_apartment = 0, mta_apartment = 0;
+	struct Shutdown {
+		uint64_t cookie, object, apartment;
+	};
+	std::vector<Shutdown> shutdowns;
+	std::set<uint64_t> mta_uses;
+	// The number of the apartment a thread is in, the multithreaded one when it joined none while that lasts; 0 for none.
+	uint64_t apartment(uint64_t thread)
+	{
+		const auto found = threads.find(thread);
+		const bool joined = found != threads.end() && found->second.count;
+		if (!joined && !mta_threads)
+			return 0;
+		auto &number = joined && !found->second.multithreaded ? found->second.apartment : mta_apartment;
+		return number ? number : number = ++last_apartment;
+	}
 };
 
 }
@@ -888,14 +907,37 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	// authentication of a proxy have nothing to change.
 	registry.add("CoRegisterPSClsid", 2, [](ApiCall &call) { call.ret(call[0] && call[1] ? s_ok : 0x80070057U); });
 	registry.add("CoSetProxyBlanket", 8, [](ApiCall &call) { call.ret(call[0] ? s_ok : 0x80070057U); });
-	const auto leave = [com, &context, ole_flags](ApiCall &call) {
+	// IApartmentShutdown: OnUninitialize(UINT64 apartment) is method 3. The thread is still in the apartment while its objects are told.
+	const auto end_apartment = [com, object_method](ApiCall &call, uint64_t apartment) {
+		for (;;) {
+			const auto next = std::find_if(com->shutdowns.begin(), com->shutdowns.end(), [apartment](const auto &one) { return one.apartment == apartment; });
+			if (!apartment || next == com->shutdowns.end())
+				return;
+			const uint64_t object = next->object;
+			com->shutdowns.erase(next);
+			if (call.pointer_width() == 8)
+				object_method(call, object, 3, {apartment});
+			else
+				object_method(call, object, 3, {uint32_t(apartment), apartment >> 32});
+			object_method(call, object, 2, {});
+		}
+	};
+	const auto leave = [com, &context, ole_flags, end_apartment](ApiCall &call) {
 		const uint64_t thread = context.environment.teb();
 		auto found = com->threads.find(thread);
 		if (found == com->threads.end() || !found->second.count)
 			return;
+		if (found->second.count == 1 && (!found->second.multithreaded || com->mta_threads == 1)) {
+			end_apartment(call, found->second.multithreaded ? com->mta_apartment : found->second.apartment);
+			found = com->threads.find(thread);
+			if (found == com->threads.end())
+				return;
+		}
 		if (!--found->second.count) {
-			if (found->second.multithreaded)
-				--com->mta_threads;
+			if (found->second.multithreaded) {
+				if (!--com->mta_threads)
+					com->mta_apartment = 0;
+			}
 			else if (com->main_sta == thread)
 				com->main_sta = 0;
 			com->threads.erase(found);
@@ -971,16 +1013,55 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// No activation is ever handed to a filter, so registering one succeeds and it is never consulted.
 	registry.add("CoRegisterActivationFilter", 1, [](ApiCall &call) { call.ret(call[0] ? s_ok : 0x80070057U); });
-	// The multithreaded apartment stays alive while a usage cookie is out; the cookie names nothing beyond itself.
-	registry.add("CoIncrementMTAUsage", 1, [](ApiCall &call) {
+	// The multithreaded apartment stays alive while a usage cookie is out, as it does while a thread is in it.
+	registry.add("CoIncrementMTAUsage", 1, [com](ApiCall &call) {
 		if (!call[0]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		call.store_pointer(call[0], 1);
+		const uint64_t cookie = uint32_t(++com->last_cookie);
+		com->mta_uses.insert(cookie);
+		++com->mta_threads;
+		call.store_pointer(call[0], cookie);
 		call.ret(s_ok);
 	});
-	registry.add("CoDecrementMTAUsage", 1, [](ApiCall &call) { call.ret(call[0] ? s_ok : 0x80070057U); });
+	registry.add("CoDecrementMTAUsage", 1, [com, end_apartment](ApiCall &call) {
+		if (!com->mta_uses.erase(call[0])) {
+			call.ret(0x80070057U);
+			return;
+		}
+		if (com->mta_threads == 1)
+			end_apartment(call, com->mta_apartment);
+		if (!--com->mta_threads)
+			com->mta_apartment = 0;
+		call.ret(s_ok);
+	});
+	registry.add("RoGetApartmentIdentifier", 1, [com, &context](ApiCall &call) {
+		const uint64_t apartment = com->apartment(context.environment.teb());
+		if (!call[0]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint64_t>(call[0], apartment);
+		call.ret(apartment ? s_ok : 0x800401f0U);
+	});
+	registry.add("RoRegisterForApartmentShutdown", 3, [com, &context, object_method](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const uint64_t apartment = com->apartment(context.environment.teb());
+		if (!apartment) {
+			call.ret(0x800401f0U);
+			return;
+		}
+		object_method(call, call[0], 1, {});
+		const uint64_t cookie = uint32_t(++com->last_cookie);
+		com->shutdowns.push_back({cookie, call[0], apartment});
+		call.store<uint64_t>(call[1], apartment);
+		call.store_pointer(call[2], cookie);
+		call.ret(s_ok);
+	});
 	// The lock keeps an object alive for clients in other processes. Nothing here hands an object outside the process, so its own references
 	// are all that keep it, and locking or unlocking leaves it as it is.
 	registry.add("CoLockObjectExternal", 3, [](ApiCall &call) { call.ret(call[0] ? s_ok : 0x80070057U); });
