@@ -16,7 +16,9 @@ public:
 	// With the scheduler, an NT wait that cannot be satisfied lets the other guest threads run until it can be, or its time is up.
 	void set_threads(class NativeThreads *value) { threads = value; }
 	static std::span<const std::string_view> nt_exports();
-	// The calls a served stub answers without stopping the guest: closing a handle and setting or resetting an event.
+	// Closing a handle and comparing two, which other calls answer through as well.
+	static void register_handles(ApiRegistry &registry, NativeObjects &objects);
+	// The calls a served stub answers without stopping the guest: those above and setting or resetting an event.
 	// Setting an event that a thread may wait for is not answered without stopping: it runs again stopped, where the thread it wakes can
 	// run first.
 	static void register_served(ApiRegistry &registry, NativeObjects &objects, class NativeThreads &threads);

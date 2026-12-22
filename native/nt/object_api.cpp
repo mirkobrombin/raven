@@ -43,7 +43,7 @@ static uint32_t error(uint32_t status)
 	return 87;
 }
 
-void NativeObjectAPI::register_served(ApiRegistry &registry, NativeObjects &objects, NativeThreads &threads)
+void NativeObjectAPI::register_handles(ApiRegistry &registry, NativeObjects &objects)
 {
 	registry.add("CloseHandle", 1, [&objects](ApiCall &call) {
 		std::optional<uint32_t> beside;
@@ -60,6 +60,11 @@ void NativeObjectAPI::register_served(ApiRegistry &registry, NativeObjects &obje
 		else
 			call.ret(1);
 	});
+}
+
+void NativeObjectAPI::register_served(ApiRegistry &registry, NativeObjects &objects, NativeThreads &threads)
+{
+	register_handles(registry, objects);
 	for (const bool set : {true, false})
 		registry.add(set ? "SetEvent" : "ResetEvent", 1, [&objects, &threads, set](ApiCall &call) {
 			if (set && call.process.serving() && !call.process.serving_queued() && threads.others_waiting()) {

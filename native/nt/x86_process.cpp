@@ -269,7 +269,7 @@ const std::map<std::string_view, uint32_t> &desktop_arguments()
 		{"SetRectRgn",5},{"SetTextColor",2},{"TextOutW",5},{"LoadIconWithScaleDown",5},
 		// Exports bound for real programs whose behavior is not implemented yet; each stops the process by name.
 		{"CheckMenuItem",3},{"DialogBoxParamW",5},{"EndDialog",2},{"GetDesktopWindow",0},{"GetDlgItemInt",4},
-		{"GetDlgItemTextW",4},{"GetMenuItemRect",4},{"KillTimer",2},{"LoadAcceleratorsW",2},{"LoadCursorW",2},
+		{"GetDlgItemTextW",4},{"GetMenuItemRect",4},{"KillTimer",2},{"LoadCursorW",2},
 		{"LoadIconW",2},{"MessageBoxW",4},{"MoveWindow",6},{"PtInRect",3},{"ReleaseCapture",0},{"SetCapture",1},
 		{"SetDlgItemInt",4},{"SetDlgItemTextW",3},{"SetMenu",2},{"SetRect",5},{"SetTimer",4},{"TranslateAcceleratorW",3},
 		{"WinHelpW",4},{"wsprintfW",0},{"wsprintfA",0},{"GetDeviceCaps",2},{"SetDIBitsToDevice",12},{"SetLayout",2},{"SetPixel",4},
@@ -596,7 +596,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		}
 	};
 	std::vector<std::string_view> user_pending{"CheckMenuItem", "DialogBoxParamW", "EndDialog", "GetDesktopWindow",
-		"GetDlgItemInt", "GetDlgItemTextW", "GetMenuItemRect", "KillTimer", "LoadAcceleratorsW", "LoadCursorW", "LoadIconW",
+		"GetDlgItemInt", "GetDlgItemTextW", "GetMenuItemRect", "KillTimer", "LoadCursorW", "LoadIconW",
 		"MessageBoxW", "MoveWindow", "PtInRect", "ReleaseCapture", "SetCapture", "SetDlgItemInt", "SetDlgItemTextW", "SetMenu",
 		"SetRect", "SetTimer", "TranslateAcceleratorW", "WinHelpW", "wsprintfW", "wsprintfA", "CreateWindowExA", "DispatchMessageA",
 		"GetMessageA", "PeekMessageA", "RegisterClassA", "RegisterClassExA", "UnregisterClassA", "LoadCursorA", "LoadIconA", "GetAsyncKeyState",
@@ -1034,7 +1034,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const auto malloc_dispatch = [&](std::string_view api) {
 		const auto through = [&](const char *name, std::vector<uint64_t> arguments) {
 			ApiCall inner(process, environment, std::move(arguments));
-			shared_api.find(name)->second(inner);
+			shared_api.handler(name)(inner);
 			return inner.result;
 		};
 		if (api == "CoGetMalloc") {
@@ -1616,6 +1616,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_locale_format_api(shared_api, kernel);
 	register_resource_list_api(shared_api, kernel);
 	register_kernel_calls_api(shared_api, kernel);
+	NativeObjectAPI::register_handles(shared_api, kernel.objects);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);
