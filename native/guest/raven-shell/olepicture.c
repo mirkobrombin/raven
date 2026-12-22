@@ -320,3 +320,83 @@ ULONG raven_handle_size(CLIPFORMAT format, HANDLE handle)
 	HeapFree(GetProcessHeap(), 0, raven_handle_bytes(format, handle, &size));
 	return size;
 }
+
+HANDLE raven_handle_from(CLIPFORMAT format, const BYTE *bytes, ULONG size)
+{
+	STGMEDIUM medium;
+	SIZEL extent = {0};
+	LONG shape[3] = {MM_ANISOTROPIC};
+	if (format == CF_METAFILEPICT && size >= sizeof shape) {
+		CopyMemory(shape, bytes, sizeof shape);
+		extent.cx = shape[1];
+		extent.cy = shape[2];
+		bytes += sizeof shape;
+		size -= sizeof shape;
+	}
+	if (format == CF_PALETTE) {
+		struct { WORD version, count; PALETTEENTRY entries[256]; } colours = {0x300, (WORD)(size / sizeof(PALETTEENTRY))};
+		if (!colours.count || colours.count > 256)
+			return NULL;
+		CopyMemory(colours.entries, bytes, colours.count * sizeof(PALETTEENTRY));
+		return CreatePalette((LOGPALETTE *)&colours);
+	}
+	if (format == CF_BITMAP) {
+		const BITMAPINFOHEADER *header = (const BITMAPINFOHEADER *)bytes;
+		HDC dc = GetDC(NULL);
+		HBITMAP bitmap = size > sizeof *header ? CreateDIBitmap(dc, header, CBM_INIT, bits_of(header), (const BITMAPINFO *)header, DIB_RGB_COLORS) : NULL;
+		ReleaseDC(NULL, dc);
+		return bitmap;
+	}
+	if (FAILED(medium_from(format, bytes, size, &extent, &medium)))
+		return NULL;
+	if (format == CF_METAFILEPICT) {
+		METAFILEPICT *picture = GlobalLock(medium.hGlobal);
+		if (picture) {
+			picture->mm = shape[0];
+			GlobalUnlock(medium.hGlobal);
+		}
+	}
+	return medium.hGlobal;
+}
+
+/* A format of the system is its number after a mark; one a program registered is its name. */
+static HRESULT save_format(IStream *stream, CLIPFORMAT format)
+{
+	const DWORD standard[2] = {0xffffffff, format}, none = 0;
+	char name[256];
+	if (!format)
+		return raven_write(stream, &none, 4);
+	if (format < 0xc000)
+		return raven_write(stream, standard, sizeof standard);
+	const DWORD length = (DWORD)GetClipboardFormatNameA(format, name, sizeof name) + 1;
+	const HRESULT result = raven_write(stream, &length, 4);
+	return SUCCEEDED(result) ? raven_write(stream, name, length) : result;
+}
+
+static HRESULT load_format(IStream *stream, CLIPFORMAT *format)
+{
+	char name[256];
+	DWORD length, number = 0;
+	HRESULT result = raven_read(stream, &length, 4);
+	*format = 0;
+	if (FAILED(result) || !length)
+		return result;
+	if (length >= 0xfffffffe) {
+		result = raven_read(stream, &number, 4);
+		*format = (CLIPFORMAT)number;
+		return result;
+	}
+	if (length >= sizeof name)
+		return DV_E_CLIPFORMAT;
+	result = raven_read(stream, name, length);
+	name[length] = 0;
+	if (SUCCEEDED(result))
+		*format = (CLIPFORMAT)RegisterClipboardFormatA(name);
+	return result;
+}
+
+typedef struct {
+	DWORD aspect;
+	LONG index;
+	DWORD flags, reserved, width, height, size;
+} stored_picture;
