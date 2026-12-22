@@ -39,3 +39,78 @@ void describe_session(RecordBlock &block, uint32_t size, const std::u16string &u
 }
 
 }
+
+void register_logon_api(ApiRegistry &registry, KernelContext &context)
+{
+	auto &allocator = context.allocator;
+	registry.add("LsaConnectUntrusted", 1, [](ApiCall &call) {
+		if (call[0])
+			call.store_pointer(call[0], 1);
+		call.ret(call[0] ? 0 : status_invalid_parameter);
+	});
+	registry.add("LsaRegisterLogonProcess", 3, [](ApiCall &call) { call.ret(status_privilege_not_held); });
+	registry.add("LsaDeregisterLogonProcess", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("LsaFreeReturnBuffer", 1, [&allocator](ApiCall &call) {
+		if (call[0])
+			allocator.release(call[0]);
+		call.ret(0);
+	});
+	registry.add("LsaLookupAuthenticationPackage", 3, [](ApiCall &call) {
+		static constexpr std::pair<std::string_view, uint32_t> packages[] = {{"MICROSOFT_AUTHENTICATION_PACKAGE_V1_0", 0}, {"Negotiate", 1}, {"Kerberos", 2}, {"NTLM", 0}};
+		const auto name = counted_name(call, call[1]);
+		for (const auto &[known, number] : packages)
+			if (name == known && call[2]) {
+				call.store<uint32_t>(call[2], number);
+				call.ret(0);
+				return;
+			}
+		call.ret(status_no_such_package);
+	});
+	// LsaCallAuthenticationPackage(authority, package, message, size, answer, its size, status): the package has no tickets or keys.
+	registry.add("LsaCallAuthenticationPackage", 7, [](ApiCall &call) {
+		if (call[4])
+			call.store_pointer(call[4], 0);
+		if (call[5])
+			call.store<uint32_t>(call[5], 0);
+		if (call[6])
+			call.store<uint32_t>(call[6], status_no_such_session);
+		call.ret(0);
+	});
+	registry.add("LsaLogonUser", 14, [](ApiCall &call) { call.ret(status_logon_failure); });
+	registry.add("LsaEnumerateLogonSessions", 2, [&allocator](ApiCall &call) {
+		RecordBlock block(call.pointer_width());
+		block.numbers({uint32_t(session_id), uint32_t(session_id >> 32)});
+		const auto made = call[0] && call[1] ? block.place(call, allocator) : 0;
+		if (made) {
+			call.store<uint32_t>(call[0], 1);
+			call.store_pointer(call[1], made);
+		}
+		call.ret(made ? 0 : call[0] && call[1] ? status_no_memory : status_invalid_parameter);
+	});
+	registry.add("LsaGetLogonSessionData", 2, [&context, &allocator](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.ret(status_invalid_parameter);
+			return;
+		}
+		call.store_pointer(call[1], 0);
+		if (const auto id = call.read(call[0], 8); std::memcmp(id.data(), &session_id, 8)) {
+			call.ret(status_no_such_session);
+			return;
+		}
+		char host[256] = {};
+		::gethostname(host, sizeof host - 1);
+		const auto end = std::string_view(host).substr(0, std::string_view(host).find('.'));
+		RecordBlock block(call.pointer_width());
+		describe_session(block, call.pointer_width() == 8 ? 264 : 184, context.paths.user_name(), std::u16string(end.begin(), end.end()));
+		const auto made = block.place(call, allocator);
+		call.store_pointer(call[1], made);
+		call.ret(made ? 0 : status_no_memory);
+	});
+	for (const char *name : {"LsaRegisterPolicyChangeNotification", "LsaUnregisterPolicyChangeNotification"})
+		registry.add(name, 2, [](ApiCall &call) { call.ret(0); });
+	// Names in the forms of a directory: the computer belongs to none.
+	for (const char *name : {"TranslateNameW", "TranslateNameA"})
+		registry.add(name, 5, [](ApiCall &call) { call.fail(error_none_mapped); });
+}
+
+}
