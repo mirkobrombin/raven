@@ -838,6 +838,12 @@ bool TerminalConsole::line_ready(int descriptor)
 		return true;
 	// What a program put into the input reads as typed; the terminal did not see it, so its echo is written here.
 	if (auto typed = to_utf8(take_characters(SIZE_MAX)); !typed.empty()) {
+		std::replace(typed.begin(), typed.end(), '\r', '\n');
+		pending += typed;
+		termios settings{};
+		if (!::tcgetattr(descriptor, &settings) && (settings.c_lflag & ECHO))
+			emit(*active, descriptor, typed);
+	}
 	if (pending.find('\n') == pending.npos && !line_complete)
 		gather(descriptor, false);
 	const auto newline = pending.find('\n');
@@ -868,7 +874,7 @@ bool TerminalConsole::keys_ready(int descriptor, bool settle)
 	if (resized_flag) {
 		resized_flag = 0;
 		follow_size(descriptor);
-		stale = true;
+		first.stale = true;
 		if (extra_input & console_window_input) {
 			const auto window = size(descriptor);
 			ConsoleKey event;
@@ -934,12 +940,14 @@ TerminalConsole::Size TerminalConsole::size(int descriptor) const
 std::pair<int16_t, int16_t> TerminalConsole::cursor(int descriptor)
 {
 	follow_size(descriptor);
-	if (stale && cursor_answers) {
+	auto &screen = screen_of(descriptor);
+	// The terminal knows the cursor of the screen it shows; only this process writes to the others.
+	if (screen.stale && cursor_answers && &screen == &first && active == &first) {
 		if (const auto position = query_cursor(descriptor))
-			tracker.place(position->first, position->second);
+			screen.tracker.place(position->first, position->second);
 	}
-	stale = false;
-	return {tracker.column(), tracker.row()};
+	screen.stale = false;
+	return {screen.tracker.column(), screen.tracker.row()};
 }
 
 namespace {
@@ -975,7 +983,12 @@ bool has_console_terminal()
 {
 	if (handed_terminal >= 0)
 		return ::isatty(handed_terminal);
-	return !::access("/dev/tty", R_OK | W_OK);
+	// The device is there for every process; only one with a controlling terminal can open it.
+	const int descriptor = open_console_terminal();
+	if (descriptor < 0)
+		return false;
+	::close(descriptor);
+	return true;
 }
 
 std::optional<std::pair<int16_t, int16_t>> TerminalConsole::query_cursor(int descriptor)
@@ -1041,10 +1054,10 @@ std::optional<std::pair<int16_t, int16_t>> TerminalConsole::query_cursor(int des
 	return position;
 }
 
-std::string TerminalConsole::motion(int16_t column, int16_t row) const
+std::string TerminalConsole::motion(const Screen &screen, int16_t column, int16_t row) const
 {
 	std::string sequence;
-	const int rows = row - tracker.row();
+	const int rows = row - screen.tracker.row();
 	if (rows < 0)
 		sequence += "\x1b[" + std::to_string(-rows) + 'A';
 	else if (rows > 0)
@@ -1055,13 +1068,13 @@ std::string TerminalConsole::motion(int16_t column, int16_t row) const
 bool TerminalConsole::move_cursor(int descriptor, int16_t column, int16_t row)
 {
 	cursor(descriptor);
-	return write(descriptor, motion(column, row));
+	return write(descriptor, motion(screen_of(descriptor), column, row));
 }
 
 bool TerminalConsole::write_characters(int descriptor, std::u16string_view text, int16_t column, int16_t row)
 {
 	cursor(descriptor);
-	return write(descriptor, "\x1b" "7" + motion(column, row) + to_utf8(text) + "\x1b" "8");
+	return write(descriptor, "\x1b" "7" + motion(screen_of(descriptor), column, row) + to_utf8(text) + "\x1b" "8");
 }
 
 bool TerminalConsole::scroll(int descriptor, int16_t top, int16_t bottom, int lines)
@@ -1076,17 +1089,18 @@ bool TerminalConsole::scroll(int descriptor, int16_t top, int16_t bottom, int li
 
 bool TerminalConsole::set_attribute(int descriptor, uint16_t attribute)
 {
-	colours = attribute;
-	return write_all(descriptor, attribute_sequence(attribute));
+	screen_of(descriptor).colours = attribute;
+	return write(descriptor, attribute_sequence(attribute));
 }
 
 bool TerminalConsole::set_cursor_info(int descriptor, uint32_t percent, bool show)
 {
 	if (percent < 1 || percent > 100)
 		return false;
-	cursor_percent = percent;
-	visible = show;
-	return write_all(descriptor, show ? "\x1b[?25h" : "\x1b[?25l");
+	auto &screen = screen_of(descriptor);
+	screen.cursor_percent = percent;
+	screen.visible = show;
+	return emit(screen, descriptor, show ? "\x1b[?25h" : "\x1b[?25l");
 }
 
 bool TerminalConsole::fill_characters(int descriptor, char16_t character, uint32_t count, int16_t column, int16_t row)
@@ -1097,7 +1111,7 @@ bool TerminalConsole::fill_characters(int descriptor, char16_t character, uint32
 		return write(descriptor, "\x1b" "7\x1b[H\x1b[2J\x1b" "8");
 	const uint32_t cells = std::min<uint32_t>(count, uint32_t(window.columns) * uint32_t(window.rows));
 	cursor(descriptor);
-	std::string sequence = "\x1b" "7" + motion(column, row);
+	std::string sequence = "\x1b" "7" + motion(screen_of(descriptor), column, row);
 	const auto glyph = utf8_of(character);
 	for (uint32_t index = 0; index < cells; ++index)
 		sequence += glyph;
@@ -1107,9 +1121,59 @@ bool TerminalConsole::fill_characters(int descriptor, char16_t character, uint32
 bool TerminalConsole::set_title(int descriptor, std::u16string text)
 {
 	caption = std::move(text);
-	if (descriptor < 0)
+	if (descriptor < 0 || hidden_master >= 0)
 		return true;
 	return write_all(descriptor, "\x1b]0;" + to_utf8(caption) + '\a');
 }
 
+const ConsoleCells &TerminalConsole::cells(int descriptor)
+{
+	follow_size(descriptor);
+	return screen_of(descriptor).tracker.cells();
 }
+
+std::string TerminalConsole::drawing(const Screen &screen, const ConsoleRectangle &area, const std::vector<ConsoleCell> &drawn) const
+{
+	// The pictures an OEM font has where control characters are.
+	static constexpr std::u32string_view glyphs = U" \u263a\u263b\u2665\u2666\u2663\u2660\u2022\u25d8\u25cb\u25d9\u2642\u2640\u266a\u266b\u263c"
+		U"\u25ba\u25c4\u2195\u203c\u00b6\u00a7\u25ac\u21a8\u2191\u2193\u2192\u2190\u221f\u2194\u25b2\u25bc";
+	std::string sequence;
+	std::optional<uint16_t> attribute;
+	int at_row = screen.tracker.row();
+	size_t index = 0;
+	for (int row = area.top; row <= area.bottom; ++row) {
+		// Where the terminal's cursor is in this row, or -1 before the first cell drawn there.
+		int at_column = -1;
+		for (int column = area.left; column <= area.right; ++column) {
+			const auto &cell = drawn[index++];
+			if (!cell.known || cell.trailing)
+				continue;
+			if (row != at_row)
+				sequence += "\x1b[" + std::to_string(std::abs(row - at_row)) + (row < at_row ? 'A' : 'B');
+			if (row != at_row || column != at_column)
+				sequence += "\x1b[" + std::to_string(column + 1) + 'G';
+			at_row = row;
+			if (attribute != cell.attribute)
+				sequence += attribute_sequence(cell.attribute);
+			attribute = cell.attribute;
+			const char32_t character = cell.character < 0x20 ? glyphs[cell.character] : cell.character == 0x7f ? U'\u2302' : cell.character;
+			std::u16string text;
+			if (character > 0xffff) {
+				text += char16_t(0xd800 + ((character - 0x10000) >> 10));
+				text += char16_t(0xdc00 + ((character - 0x10000) & 0x3ff));
+			} else
+				text += char16_t(character);
+			sequence += to_utf8(text);
+			at_column = column + std::max(character_cells(character), 1);
+		}
+	}
+	return sequence;
+}
+
+bool TerminalConsole::write_cells(int descriptor, const ConsoleRectangle &area, const std::vector<ConsoleCell> &changed)
+{
+	cursor(descriptor);
+	const auto &screen = screen_of(descriptor);
+	return write(descriptor, "\x1b" "7" + drawing(screen, area, changed) + "\x1b" "8");
+}
+
