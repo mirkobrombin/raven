@@ -92,3 +92,78 @@ HRESULT WINAPI CreateStdAccessibleProxyW(HWND window, LPCWSTR name, LONG identif
 {
 	return create_window_object(window, identifier, riid, out);
 }
+
+HRESULT WINAPI CreateStdAccessibleProxyA(HWND window, LPCSTR name, LONG identifier, REFIID riid, void **out)
+{
+	return create_window_object(window, identifier, riid, out);
+}
+
+HRESULT WINAPI WindowFromAccessibleObject(IAccessible *object, HWND *window)
+{
+	IOleWindow *place;
+	HRESULT result;
+	if (!object || !window)
+		return E_INVALIDARG;
+	*window = NULL;
+	IAccessible_AddRef(object);
+	/* An object without a window of its own is in that of one of its parents. */
+	for (;;) {
+		IDispatch *above = NULL;
+		IAccessible *parent = NULL;
+		if (SUCCEEDED(IAccessible_QueryInterface(object, &IID_IOleWindow, (void **)&place))) {
+			result = IOleWindow_GetWindow(place, window);
+			IOleWindow_Release(place);
+			break;
+		}
+		result = IAccessible_get_accParent(object, &above);
+		if (result == S_OK && above)
+			result = IDispatch_QueryInterface(above, &IID_IAccessible, (void **)&parent);
+		else if (SUCCEEDED(result))
+			result = E_FAIL;
+		if (above)
+			IDispatch_Release(above);
+		if (FAILED(result))
+			break;
+		IAccessible_Release(object);
+		object = parent;
+	}
+	IAccessible_Release(object);
+	return result;
+}
+
+HRESULT WINAPI AccessibleChildren(IAccessible *container, LONG start, LONG count, VARIANT *children, LONG *obtained)
+{
+	IEnumVARIANT *list = NULL;
+	LONG total = 0;
+	if (!container || !children || !obtained || start < 0 || count < 0)
+		return E_INVALIDARG;
+	*obtained = 0;
+	for (LONG at = 0; at < count; ++at)
+		VariantInit(&children[at]);
+	if (SUCCEEDED(IAccessible_QueryInterface(container, &IID_IEnumVARIANT, (void **)&list))) {
+		ULONG got = 0;
+		IEnumVARIANT_Reset(list);
+		if (!start || IEnumVARIANT_Skip(list, start) == S_OK)
+			IEnumVARIANT_Next(list, count, children, &got);
+		IEnumVARIANT_Release(list);
+		*obtained = (LONG)got;
+		return *obtained == count ? S_OK : S_FALSE;
+	}
+	if (FAILED(IAccessible_get_accChildCount(container, &total)))
+		return E_FAIL;
+	for (LONG at = start; at < total && *obtained < count; ++at) {
+		VARIANT place, *child = &children[*obtained];
+		IDispatch *object = NULL;
+		V_VT(&place) = VT_I4;
+		V_I4(&place) = at + 1;
+		/* A child without an object of its own goes by its number. */
+		if (IAccessible_get_accChild(container, place, &object) == S_OK && object) {
+			V_VT(child) = VT_DISPATCH;
+			V_DISPATCH(child) = object;
+		} else {
+			*child = place;
+		}
+		++*obtained;
+	}
+	return *obtained == count ? S_OK : S_FALSE;
+}
