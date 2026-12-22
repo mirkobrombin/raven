@@ -400,3 +400,44 @@ static DWORD reopen(struct handle *request)
 	}
 	return 0;
 }
+
+/* Reads until the buffer is full or the answer ends, as InternetReadFile does. */
+DWORD read_response(struct handle *request, void *buffer, DWORD size, DWORD *got)
+{
+	DWORD error = 0;
+	*got = 0;
+	if (request->kind == INTERNET_HANDLE_TYPE_FTP_FILE)
+		return ftp_read(request, buffer, size, got);
+	if (request->source != INVALID_HANDLE_VALUE) {
+		if (!ReadFile(request->source, buffer, size, got, NULL))
+			return GetLastError();
+		request->position += *got;
+		return 0;
+	}
+	if (request->moved && (error = reopen(request)))
+		return error;
+	if (!request->wire && !request->complete)
+		return ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+	while (*got < size && !request->complete) {
+		DWORD part = 0, written;
+		error = read_wire(request->wire, (BYTE *)buffer + *got, size - *got, &part);
+		if (error)
+			break;
+		if (!part) {
+			request->complete = TRUE;
+			commit_file(request);
+		} else if (request->file != INVALID_HANDLE_VALUE) {
+			WriteFile(request->file, (BYTE *)buffer + *got, part, &written, NULL);
+		}
+		*got += part;
+	}
+	request->position += *got;
+	/* A program that knows the length may never read the end. */
+	if (!error && !request->complete && !request->decode && request->has_size && request->position >= request->size && lstrcmpiW(request->verb, L"HEAD")) {
+		request->complete = TRUE;
+		commit_file(request);
+	}
+	if (request->closed)
+		return ERROR_INTERNET_OPERATION_CANCELLED;
+	return *got ? 0 : error;
+}
