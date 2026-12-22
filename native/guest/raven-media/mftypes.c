@@ -111,3 +111,93 @@ __declspec(dllexport) HRESULT WINAPI MFGetAttributesAsBlob(IMFAttributes *attrib
 {
 	return attributes && out ? write_blob(attributes, out, size, NULL) : E_POINTER;
 }
+
+static HRESULT read_item(IMFAttributes *attributes, const UINT8 *bytes, UINT size, const blob_item *item)
+{
+	const UINT8 *data = bytes + item->value.data.offset;
+	PROPVARIANT value;
+	PropVariantInit(&value);
+	value.vt = (VARTYPE)item->type;
+	switch (item->type) {
+	case VT_UI4: value.ulVal = item->value.number; return IMFAttributes_SetItem(attributes, &item->key, &value);
+	case VT_UI8:
+	case VT_R8: value.uhVal.QuadPart = item->value.large; return IMFAttributes_SetItem(attributes, &item->key, &value);
+	}
+	if (item->value.data.offset > size || item->value.data.size > size - item->value.data.offset)
+		return E_INVALIDARG;
+	if (item->type == VT_CLSID) {
+		GUID guid;
+		if (item->value.data.size != sizeof guid)
+			return E_INVALIDARG;
+		memcpy(&guid, data, sizeof guid);
+		return IMFAttributes_SetGUID(attributes, &item->key, &guid);
+	}
+	if (item->type == (VT_VECTOR | VT_UI1))
+		return IMFAttributes_SetBlob(attributes, &item->key, data, item->value.data.size);
+	if (item->type == VT_LPWSTR) {
+		const UINT32 length = item->value.data.size / sizeof(WCHAR);
+		WCHAR *text;
+		HRESULT status;
+		if (!length || item->value.data.size % sizeof(WCHAR))
+			return E_INVALIDARG;
+		if (!(text = LocalAlloc(LMEM_FIXED, item->value.data.size)))
+			return E_OUTOFMEMORY;
+		memcpy(text, data, item->value.data.size);
+		text[length - 1] = 0;
+		status = IMFAttributes_SetString(attributes, &item->key, text);
+		LocalFree(text);
+		return status;
+	}
+	return E_INVALIDARG;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFInitAttributesFromBlob(IMFAttributes *attributes, const UINT8 *bytes, UINT size)
+{
+	blob_header header;
+	HRESULT status;
+	if (!attributes || !bytes)
+		return E_POINTER;
+	if (size < sizeof header)
+		return E_INVALIDARG;
+	memcpy(&header, bytes, sizeof header);
+	if (header.magic != BLOB_MAGIC || header.count > (size - sizeof header) / sizeof(blob_item))
+		return MF_E_UNEXPECTED;
+	status = IMFAttributes_DeleteAllItems(attributes);
+	for (UINT32 index = 0; SUCCEEDED(status) && index < header.count; ++index) {
+		blob_item item;
+		memcpy(&item, bytes + sizeof header + index * sizeof item, sizeof item);
+		status = read_item(attributes, bytes, size, &item);
+	}
+	return status;
+}
+
+/* In a stream the bytes follow their count; the objects come after them when the caller asks for references to them. */
+static HRESULT write_objects(IMFAttributes *attributes, IStream *stream)
+{
+	UINT32 total, found = 0;
+	HRESULT status = IMFAttributes_GetCount(attributes, &total);
+	for (int writing = 0; SUCCEEDED(status) && writing < 2; ++writing) {
+		for (UINT32 index = 0; SUCCEEDED(status) && index < total; ++index) {
+			PROPVARIANT value;
+			GUID key;
+			PropVariantInit(&value);
+			if (FAILED(status = IMFAttributes_GetItemByIndex(attributes, index, &key, &value)))
+				break;
+			if (value.vt == VT_UNKNOWN && value.punkVal && !writing)
+				++found;
+			else if (value.vt == VT_UNKNOWN && value.punkVal && SUCCEEDED(status = IStream_Write(stream, &key, sizeof key, NULL)))
+				status = CoMarshalInterface(stream, &IID_IUnknown, value.punkVal, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL);
+			PropVariantClear(&value);
+		}
+		if (SUCCEEDED(status) && !writing)
+			status = IStream_Write(stream, &found, sizeof found, NULL);
+	}
+	return status;
+}
+
+static HRESULT read_exactly(IStream *stream, void *out, ULONG size)
+{
+	ULONG given = 0;
+	const HRESULT status = IStream_Read(stream, out, size, &given);
+	return FAILED(status) ? status : given == size ? S_OK : MF_E_UNEXPECTED;
+}
