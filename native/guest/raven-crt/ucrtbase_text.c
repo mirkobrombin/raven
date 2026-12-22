@@ -173,3 +173,96 @@ OWN(wchar_t *, __wcserror)(const wchar_t *words)
 	static wchar_t text[256];
 	return raven_crt___wcserror_s(text, 256, words) ? NULL : text;
 }
+
+OWN(void, _makepath)(char *path, const char *drive, const char *folder, const char *name, const char *extension)
+{
+	char *at = path;
+	if (drive && *drive) {
+		*at++ = *drive;
+		*at++ = ':';
+	}
+	if (folder && *folder) {
+		const size_t length = strlen(folder);
+		memcpy(at, folder, length);
+		at += length;
+		if (at[-1] != '\\' && at[-1] != '/')
+			*at++ = '\\';
+	}
+	for (; name && *name; ++name)
+		*at++ = *name;
+	if (extension && *extension && *extension != '.')
+		*at++ = '.';
+	for (; extension && *extension; ++extension)
+		*at++ = *extension;
+	*at = 0;
+}
+
+OWN(unsigned char *, _mbsdup)(const unsigned char *text) { return (unsigned char *)_strdup((const char *)text); }
+
+/* ---- numbers ---- */
+
+OWN(unsigned, _rotl)(unsigned value, int shift) { return value << (shift & 31) | value >> (-shift & 31); }
+OWN(unsigned, _rotr)(unsigned value, int shift) { return value >> (shift & 31) | value << (-shift & 31); }
+OWN(unsigned long long, _rotl64)(unsigned long long value, int shift) { return value << (shift & 63) | value >> (-shift & 63); }
+OWN(unsigned long long, _rotr64)(unsigned long long value, int shift) { return value >> (shift & 63) | value << (-shift & 63); }
+OWN(unsigned short, _byteswap_ushort)(unsigned short value) { return __builtin_bswap16(value); }
+OWN(unsigned long, _byteswap_ulong)(unsigned long value) { return __builtin_bswap32(value); }
+OWN(long long, _abs64)(long long value) { return value < 0 ? -value : value; }
+
+typedef struct { long long quotient, remainder; } WideDivision;
+OWN(WideDivision, lldiv)(long long value, long long by) { return (WideDivision){value / by, value % by}; }
+
+OWN(double, wcstold)(const wchar_t *text, wchar_t **end) { return raven_wcstod(text, end); }
+
+/* A long double here is Microsoft's, a double; this function alone makes the ten bytes of the older format. */
+OWN(int, _atoldbl)(void *out, char *text)
+{
+	const double value = raven_strtod(text, NULL);
+	__asm__ volatile("fldl %1\n\tfstpt %0" : "=m"(*(unsigned char(*)[10])out) : "m"(value));
+	return value - value != 0 ? 3 : 0;
+}
+
+/* ---- tables ---- */
+
+typedef int (__cdecl *compare_with)(void *, const void *, const void *);
+
+OWN(void *, _lfind_s)(const void *key, const void *data, unsigned *count, size_t size, compare_with compare, void *context)
+{
+	for (unsigned at = 0; at < *count; ++at)
+		if (!compare(context, key, (const char *)data + at * size))
+			return (char *)data + at * size;
+	return NULL;
+}
+
+/* The element that equals the key, which joins the table's end when none does. */
+OWN(void *, _lsearch)(const void *key, void *data, unsigned *count, unsigned size, int (__cdecl *compare)(const void *, const void *))
+{
+	void *found = _lfind(key, data, count, size, compare);
+	return found ? found : memcpy((char *)data + (size_t)(*count)++ * size, key, size);
+}
+
+/* ---- aligned blocks ---- */
+
+/* The caller's bytes of an aligned block: its allocation's, less what comes before it. */
+static size_t aligned_bytes(void *block)
+{
+	char *raw = ((char **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1];
+	return HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
+}
+
+static void *move_aligned(void *block, size_t size, size_t alignment, size_t offset)
+{
+	if (block && !size) {
+		_aligned_free(block);
+		return NULL;
+	}
+	void *moved = _aligned_offset_malloc(size, alignment, offset);
+	if (moved && block) {
+		const size_t old = aligned_bytes(block);
+		memcpy(moved, block, old < size ? old : size);
+		_aligned_free(block);
+	}
+	return moved;
+}
+
+OWN(void *, _aligned_offset_realloc)(void *block, size_t size, size_t alignment, size_t offset) { return move_aligned(block, size, alignment, offset); }
