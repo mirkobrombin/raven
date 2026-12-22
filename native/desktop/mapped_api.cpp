@@ -140,6 +140,26 @@ void NativeDesktop::register_mapped_api(ApiRegistry &registry)
 	});
 
 	// ---- shapes in a rectangle ----
+	// The right and bottom edges are part of the rectangle in GM_ADVANCED, and not in GM_COMPATIBLE, which is how the handlers take it.
+	for (const auto *name : {"Rectangle", "Ellipse", "RoundRect", "Arc", "ArcTo", "Chord", "Pie"})
+		registry.wrap(name, registry.find(name)->first, [this, words = registry.find(name)->first](ApiCall &call, const ApiHandler &previous) {
+			const auto *dc = objects.dc(call[0]);
+			if (!dc || dc->graphics_mode != 2) {
+				previous(call);
+				return;
+			}
+			std::vector<uint64_t> arguments;
+			for (uint32_t i = 0; i < words; ++i)
+				arguments.push_back(call[i]);
+			for (const size_t low : {1, 2}) {
+				const auto [from, to] = std::minmax({call.i32(low), call.i32(low + 2)});
+				arguments[low] = word(from);
+				arguments[low + 2] = word(int32_t(std::min<int64_t>(int64_t(to) + 1, INT32_MAX)));
+			}
+			auto inclusive = call.with(std::move(arguments));
+			previous(inclusive);
+			call.ret(inclusive.result);
+		});
 	// A curve is worked out as large as it is drawn, so that it gets as many lines as it needs, and turned afterwards.
 	const auto turned = [](const DeviceMap &map, Figure figure, double scale) {
 		for (auto &point : figure)

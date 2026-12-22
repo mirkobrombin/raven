@@ -208,9 +208,40 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			return objects.text().logical_advances(definition, units);
 		}
 	};
+	// How far each character moves the next one with the spacing of the context, in the units its font is in; none without any spacing.
+	const auto spaced_deltas = [this, measured_advances](const DesktopDC &dc, std::span<const uint8_t, 92> definition, std::span<const uint16_t> units,
+		bool glyphs) -> std::vector<int32_t> {
+		const auto &spacing = dc.spacing;
+		if (units.empty() || (!spacing.character && !spacing.breaks))
+			return {};
+		auto widths = glyphs ? objects.text().logical_glyph_advances(definition, units) : measured_advances(definition, units);
+		for (size_t i = widths.size(); !glyphs && i-- > 1;)
+			widths[i] -= widths[i - 1];
+		const double scale = dc.mapped ? DeviceMap(dc).scale_x : 1;
+		const auto scaled = [scale](int64_t value) { return int32_t(std::lround(double(value) * scale)); };
+		int64_t spaces = 0;
+		for (size_t i = 0; i < widths.size(); ++i) {
+			widths[i] += scaled(spacing.character);
+			if (glyphs || !spacing.breaks || units[i] != ' ')
+				continue;
+			// The width goes to the spaces in even parts, whose rounding never adds up.
+			const auto until = [&](int64_t space) { return scaled(int64_t(spacing.breaks_width) * space / spacing.breaks); };
+			widths[i] += until(spaces + 1) - until(spaces);
+			++spaces;
+		}
+		return widths;
+	};
+	const auto spaced_advances = [measured_advances, spaced_deltas](const DesktopDC &dc, std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
+		auto advances = spaced_deltas(dc, definition, units, false);
+		if (advances.empty())
+			return measured_advances(definition, units);
+		for (size_t i = 1; i < advances.size(); ++i)
+			advances[i] += advances[i - 1];
+		return advances;
+	};
 	// Draws one run of text with GDI alignment, background and clipping rules; returns the run's advance width. With glyphs set the run
 	// holds glyph identifiers of the selected font (ETO_GLYPH_INDEX, Uniscribe) instead of characters.
-	const auto draw_run = [this, measured_advances](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
+	const auto draw_run = [this, measured_advances, spaced_deltas](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
 		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false) -> int32_t {
 		Painter painter(objects, dc);
 		const auto &font = *context_font(objects, dc);
@@ -222,7 +253,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		escapement %= 3600;
 		const int64_t pivot_x = int64_t(x) + dc.origin_x, pivot_y = int64_t(y) + dc.origin_y;
 		int32_t advance = 0;
-		std::vector<int32_t> offsets;
+		std::vector<int32_t> offsets, spaced;
+		if (deltas.empty()) {
+			spaced = spaced_deltas(dc, font.definition, units, glyphs);
+			deltas = spaced;
+		}
 		if (!units.empty()) {
 			if (!deltas.empty()) {
 				int32_t position = 0;
@@ -466,7 +501,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(1);
 				return;
 			}
-			const auto cumulative = measured_advances(font.definition, to_units(text));
+			const auto cumulative = spaced_advances(dc, font.definition, to_units(text));
 			write_size(call, call[3], cumulative.back(), objects.text().logical_metrics(font.definition).height);
 			call.ret(1);
 		});
@@ -483,7 +518,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			const int32_t max_extent = call.i32(3);
 			std::vector<int32_t> cumulative;
 			if (!text.empty())
-				cumulative = measured_advances(font.definition, to_units(text));
+				cumulative = spaced_advances(dc, font.definition, to_units(text));
 			int32_t fit = 0;
 			if (call[4]) {
 				fit = int32_t(cumulative.size());
