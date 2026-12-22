@@ -733,3 +733,88 @@ static HRESULT WINAPI persist_Load(IPersistStorage *iface, IStorage *storage)
 	self->loaded = TRUE;
 	return result;
 }
+
+/* What the program did not touch is copied when the object goes to another storage. */
+static HRESULT WINAPI persist_Save(IPersistStorage *iface, IStorage *storage, BOOL same)
+{
+	handler *self = SELF(iface, persist);
+	HRESULT result = S_OK;
+	if (!storage)
+		return E_INVALIDARG;
+	if (!same && self->storage && !self->server_persist)
+		result = IStorage_CopyTo(self->storage, 0, NULL, NULL, storage);
+	if (SUCCEEDED(result))
+		result = IPersistStorage_Save(self->cache_persist, storage, same);
+	if (SUCCEEDED(result) && self->linked)
+		result = save_link(self, storage);
+	if (SUCCEEDED(result) && self->server_persist)
+		result = IPersistStorage_Save(self->server_persist, storage, same);
+	if (SUCCEEDED(result) && same) {
+		self->dirty = FALSE;
+		self->loaded = TRUE;
+	}
+	return result;
+}
+
+static HRESULT WINAPI persist_SaveCompleted(IPersistStorage *iface, IStorage *storage)
+{
+	handler *self = SELF(iface, persist);
+	HRESULT result = IPersistStorage_SaveCompleted(self->cache_persist, storage);
+	if (SUCCEEDED(result) && self->server_persist)
+		result = IPersistStorage_SaveCompleted(self->server_persist, storage);
+	if (storage)
+		hold(&self->storage, storage);
+	return result;
+}
+
+static HRESULT WINAPI persist_HandsOffStorage(IPersistStorage *iface)
+{
+	handler *self = SELF(iface, persist);
+	IPersistStorage_HandsOffStorage(self->cache_persist);
+	if (self->server_persist)
+		IPersistStorage_HandsOffStorage(self->server_persist);
+	release(&self->storage);
+	return S_OK;
+}
+
+/* --- Its source. --- */
+
+static HRESULT WINAPI link_SetUpdateOptions(IOleLink *iface, DWORD options)
+{
+	handler *self = SELF(iface, link);
+	if (options != OLEUPDATE_ALWAYS && options != OLEUPDATE_ONCALL)
+		return E_INVALIDARG;
+	self->update = options;
+	self->dirty = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI link_GetUpdateOptions(IOleLink *iface, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = SELF(iface, link)->update;
+	return S_OK;
+}
+
+static HRESULT WINAPI link_SetSourceMoniker(IOleLink *iface, IMoniker *source, REFCLSID clsid)
+{
+	handler *self = SELF(iface, link);
+	stop(self);
+	hold(&self->source, source);
+	self->clsid = clsid && source ? *clsid : raven_link_class;
+	self->dirty = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI link_GetSourceMoniker(IOleLink *iface, IMoniker **out)
+{
+	handler *self = SELF(iface, link);
+	if (!out)
+		return E_POINTER;
+	*out = self->source;
+	if (!*out)
+		return MK_E_UNAVAILABLE;
+	IMoniker_AddRef(*out);
+	return S_OK;
+}
