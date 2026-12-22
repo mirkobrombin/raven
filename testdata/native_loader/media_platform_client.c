@@ -142,3 +142,99 @@ static int try_events(IUnknown *a, IUnknown *b)
 	event_source = NULL;
 	return 0;
 }
+
+static int try_descriptors(void)
+{
+	IMFMediaType *types[2], *type;
+	IMFStreamDescriptor *stream, *found;
+	IMFPresentationDescriptor *presentation, *clone;
+	IMFMediaTypeHandler *handler;
+	IMFCollection *list;
+	IUnknown *element;
+	WINBOOL selected;
+	DWORD count, flags;
+	UINT32 number;
+	GUID major;
+	MFCreateMediaType(&types[0]);
+	MFCreateMediaType(&types[1]);
+	for (int index = 0; index < 2; ++index) {
+		IMFMediaType_SetGUID(types[index], &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+		IMFMediaType_SetGUID(types[index], &MF_MT_SUBTYPE, index ? &MFVideoFormat_YUY2 : &MFVideoFormat_NV12);
+	}
+	if (IMFMediaType_IsEqual(types[0], types[1], &flags) != S_FALSE || flags != (MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_USER_DATA))
+		return 30;
+	if (MFCreateStreamDescriptor(3, 2, types, &stream) || IMFStreamDescriptor_GetMediaTypeHandler(stream, &handler) || IMFMediaTypeHandler_GetCurrentMediaType(handler, &type) != MF_E_NOT_INITIALIZED ||
+		IMFMediaTypeHandler_GetMediaTypeByIndex(handler, 2, &type) != MF_E_NO_MORE_TYPES || IMFMediaTypeHandler_GetMajorType(handler, &major) || !IsEqualGUID(&major, &MFMediaType_Video))
+		return 31;
+	IMFMediaType_SetUINT32(types[1], &MF_MT_INTERLACE_MODE, 2);
+	if (IMFMediaTypeHandler_IsMediaTypeSupported(handler, types[1], NULL) || IMFMediaTypeHandler_SetCurrentMediaType(handler, types[1]) || IMFMediaTypeHandler_GetCurrentMediaType(handler, &type) || type != types[1])
+		return 32;
+	IMFMediaType_Release(type);
+	IMFMediaTypeHandler_Release(handler);
+	if (MFCreatePresentationDescriptor(1, &stream, &presentation) || IMFPresentationDescriptor_SelectStream(presentation, 0) || IMFPresentationDescriptor_SetUINT32(presentation, &some_key, 9) ||
+		IMFPresentationDescriptor_Clone(presentation, &clone) || IMFPresentationDescriptor_DeselectStream(presentation, 0) || IMFPresentationDescriptor_GetStreamDescriptorByIndex(clone, 0, &selected, &found) ||
+		!selected || found != stream || IMFPresentationDescriptor_GetUINT32(clone, &some_key, &number) || number != 9)
+		return 33;
+	IMFStreamDescriptor_Release(found);
+	IMFPresentationDescriptor_Release(presentation);
+	IMFPresentationDescriptor_Release(clone);
+	if (IMFStreamDescriptor_Release(stream) || MFCreateCollection(&list) || IMFCollection_AddElement(list, (IUnknown *)types[0]) || IMFCollection_InsertElementAt(list, 2, (IUnknown *)types[1]) ||
+		IMFCollection_GetElementCount(list, &count) || count != 3 || IMFCollection_GetElement(list, 1, &element) != E_UNEXPECTED || IMFCollection_RemoveElement(list, 0, &element) || element != (IUnknown *)types[0])
+		return 34;
+	IUnknown_Release(element);
+	IMFCollection_Release(list);
+	return IMFMediaType_Release(types[0]) || IMFMediaType_Release(types[1]) ? 35 : 0;
+}
+
+static int try_bytes(IUnknown *a)
+{
+	static const UINT8 blob[5] = {1, 2, 3, 4, 5};
+	IMFAttributes *from, *to;
+	IMFMediaType *type, *wrapped, *back;
+	IStream *stream;
+	LARGE_INTEGER start = {{0}};
+	WINBOOL same;
+	UINT32 count, rate, base, size;
+	UINT64 time;
+	LONG stride;
+	MFCreateAttributes(&from, 4);
+	MFCreateAttributes(&to, 0);
+	IMFAttributes_SetUINT32(from, &some_key, 11);
+	IMFAttributes_SetDouble(from, &MF_MT_INTERLACE_MODE, 0.5);
+	IMFAttributes_SetUINT64(from, &MF_MT_FRAME_SIZE, 1ull << 40);
+	IMFAttributes_SetGUID(from, &MF_MT_SUBTYPE, &some_key);
+	IMFAttributes_SetString(from, &MF_MT_MAJOR_TYPE, L"text");
+	IMFAttributes_SetBlob(from, &MF_MT_USER_DATA, blob, sizeof blob);
+	IMFAttributes_SetUnknown(from, &other_key, a);
+	CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	if (MFSerializeAttributesToStream(from, 0, stream) || IStream_Seek(stream, start, STREAM_SEEK_SET, NULL) || MFDeserializeAttributesFromStream(to, 0, stream) || IMFAttributes_GetCount(to, &count) || count != 6)
+		return 40;
+	IMFAttributes_DeleteItem(from, &other_key);
+	if (IMFAttributes_Compare(from, to, MF_ATTRIBUTES_MATCH_ALL_ITEMS, &same) || !same)
+		return 41;
+	IStream_Release(stream);
+	IMFAttributes_Release(from);
+	IMFAttributes_Release(to);
+	MFCreateMediaType(&type);
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+	if (MFWrapMediaType(type, &MFMediaType_Protected, &some_key, &wrapped) || MFUnwrapMediaType(wrapped, &back) || IMFMediaType_Compare(type, (IMFAttributes *)back, MF_ATTRIBUTES_MATCH_ALL_ITEMS, &same) || !same)
+		return 42;
+	IMFMediaType_Release(type);
+	IMFMediaType_Release(wrapped);
+	IMFMediaType_Release(back);
+	if (MFFrameRateToAverageTimePerFrame(30000, 1001, &time) || time != 333667 || MFFrameRateToAverageTimePerFrame(120, 2, &time) || time != 166667 || MFFrameRateToAverageTimePerFrame(100, 1, &time) || time != 100000)
+		return 43;
+	if (MFAverageTimePerFrameToFrameRate(417188, &rate, &base) || rate != 24000 || base != 1001 || MFAverageTimePerFrameToFrameRate(100000, &rate, &base) || rate != 100 || base != 1)
+		return 44;
+	if (MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, 10, &stride) || stride != -40 || MFGetStrideForBitmapInfoHeader(MFVideoFormat_NV12.Data1, 10, &stride) || stride != 10 ||
+		MFCalculateImageSize(&MFVideoFormat_RGB24, 10, 2, &size) || size != 64 || MFCalculateImageSize(&MFVideoFormat_NV12, 10, 4, &size) || size != 60 || MFCalculateImageSize(&some_key, 1, 1, &size) != E_INVALIDARG)
+		return 45;
+	return 0;
+}
+
+static DWORD WINAPI lock_elsewhere(void *parameter)
+{
+	void **arguments = parameter;
+	IUnknown *device;
+	return (DWORD)IMFDXGIDeviceManager_LockDevice((IMFDXGIDeviceManager *)arguments[0], arguments[1], &IID_IUnknown, (void **)&device, FALSE);
+}
