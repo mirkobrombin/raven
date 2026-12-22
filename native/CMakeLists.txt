@@ -3796,6 +3796,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_device_tree_x${width} COMMAND raven --run-process --execution=native ${device_tree_client})
                     set_tests_properties(native_device_tree_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/device-tree-prefix${width})
+                    set(ole_classes_client ${CMAKE_CURRENT_BINARY_DIR}/ole-classes${width}.exe)
+                    add_custom_command(OUTPUT ${ole_classes_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${ole_classes_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ole_classes_client.c -lole32 -luuid -ladvapi32 -luser32 -lkernel32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ole_classes_client.c VERBATIM)
+                    add_custom_target(ole_classes_fixture_x${width} ALL DEPENDS ${ole_classes_client})
+                    add_test(NAME native_ole_classes_x${width} COMMAND raven --run-process --execution=native ${ole_classes_client})
+                    set_tests_properties(native_ole_classes_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-classes-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
