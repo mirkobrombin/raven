@@ -157,3 +157,62 @@ std::vector<HostAddress> host_addresses(uint32_t family)
 	::freeifaddrs(list);
 	return result;
 }
+
+std::vector<HostRoute> host_routes(uint32_t family)
+{
+	std::vector<HostRoute> routes;
+	std::string line, name;
+	if (family != windows_inet6) {
+		std::ifstream table("/proc/net/route");
+		std::getline(table, line);
+		while (std::getline(table, line)) {
+			std::istringstream words(line);
+			uint32_t destination, gateway, flags, references, uses, metric, mask;
+			// The addresses are printed as the words they are in memory, in network order.
+			if (!(words >> name >> std::hex >> destination >> gateway >> flags >> std::dec >> references >> uses >> metric >> std::hex >> mask) ||
+				!(flags & RTF_UP))
+				continue;
+			HostRoute route;
+			route.interface = ::if_nametoindex(name.c_str());
+			route.metric = metric;
+			std::memcpy(route.destination.data(), &destination, 4);
+			std::memcpy(route.gateway.data(), &gateway, 4);
+			route.prefix = uint8_t(std::popcount(mask));
+			route.indirect = flags & RTF_GATEWAY;
+			routes.push_back(route);
+		}
+		// The kernel keeps the loopback network in a table of its own, which Windows lists with the others.
+		for (const auto &address : host_addresses(windows_inet))
+			if (address.address[0] == 127) {
+				HostRoute route;
+				route.interface = address.interface;
+				route.destination[0] = 127;
+				route.prefix = address.prefix;
+				route.gateway = address.address;
+				route.loopback = true;
+				routes.push_back(route);
+			}
+	}
+	if (family != windows_inet) {
+		std::ifstream table("/proc/net/ipv6_route");
+		while (std::getline(table, line)) {
+			std::istringstream words(line);
+			std::string destination, source, gateway;
+			uint32_t prefix, source_prefix, metric, references, uses, flags;
+			if (!(words >> destination >> std::hex >> prefix >> source >> source_prefix >> gateway >> metric >> references >> uses >> flags >> name) ||
+				!(flags & RTF_UP) || flags & RTF_REJECT)
+				continue;
+			HostRoute route;
+			route.family = windows_inet6;
+			route.interface = ::if_nametoindex(name.c_str());
+			route.metric = metric;
+			read_bytes(destination, route.destination);
+			read_bytes(gateway, route.gateway);
+			route.prefix = uint8_t(prefix);
+			route.indirect = flags & RTF_GATEWAY;
+			route.loopback = name == "lo";
+			routes.push_back(route);
+		}
+	}
+	return routes;
+}
