@@ -96,3 +96,87 @@ __declspec(dllexport) HRESULT WINAPI MFCreateMediaEvent(MediaEventType type, REF
 }
 
 /* Queues ----------------------------------------------------------------------------------------------------- */
+
+typedef struct queued_event {
+	struct queued_event *next;
+	IMFMediaEvent *event;
+} queued_event;
+
+typedef struct {
+	IMFMediaEventQueue face;
+	LONG references;
+	CRITICAL_SECTION lock;
+	CONDITION_VARIABLE filled;
+	queued_event *first, **last;
+	IMFAsyncResult *subscriber; /* who asked for the next event, until they take it */
+	BOOL notified, closed;
+} event_queue;
+
+static event_queue *queue_of_events(IMFMediaEventQueue *self) { return (event_queue *)self; }
+
+static HRESULT WINAPI queue_query(IMFMediaEventQueue *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!guid_equal(iid, &IID_IUnknown) && !guid_equal(iid, &IID_IMFMediaEventQueue))
+		return E_NOINTERFACE;
+	*out = self;
+	IMFMediaEventQueue_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI queue_reference(IMFMediaEventQueue *self) { return (ULONG)InterlockedIncrement(&queue_of_events(self)->references); }
+
+static void free_events(queued_event *item)
+{
+	queued_event *next;
+	for (; item; item = next) {
+		next = item->next;
+		IMFMediaEvent_Release(item->event);
+		LocalFree(item);
+	}
+}
+
+static ULONG WINAPI queue_release(IMFMediaEventQueue *self)
+{
+	event_queue *queue = queue_of_events(self);
+	const LONG left = InterlockedDecrement(&queue->references);
+	if (left)
+		return (ULONG)left;
+	free_events(queue->first);
+	if (queue->subscriber)
+		IMFAsyncResult_Release(queue->subscriber);
+	DeleteCriticalSection(&queue->lock);
+	LocalFree(queue);
+	return 0;
+}
+
+/* With the lock held and an event there. */
+static IMFMediaEvent *take_event(event_queue *queue)
+{
+	queued_event *item = queue->first;
+	IMFMediaEvent *event = item->event;
+	if (!(queue->first = item->next))
+		queue->last = &queue->first;
+	LocalFree(item);
+	return event;
+}
+
+/* With the lock held: the subscriber to tell, once, that it can take an event. The caller tells it after letting the lock go. */
+static IMFAsyncResult *subscriber_to_tell(event_queue *queue)
+{
+	if (!queue->subscriber || queue->notified || (!queue->first && !queue->closed))
+		return NULL;
+	queue->notified = TRUE;
+	IMFAsyncResult_AddRef(queue->subscriber);
+	return queue->subscriber;
+}
+
+static void tell(IMFAsyncResult *subscriber)
+{
+	if (!subscriber)
+		return;
+	MFInvokeCallback(subscriber);
+	IMFAsyncResult_Release(subscriber);
+}
