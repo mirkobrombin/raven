@@ -93,3 +93,82 @@ static void wave_pause(mci_device *device, BOOL paused)
 	else
 		waveOutRestart(media->out);
 }
+
+static DWORD wave_position(mci_device *device)
+{
+	const wave_media *media = device->media;
+	MMTIME time = {TIME_SAMPLES};
+	if (media->in)
+		return media->from + media->taken_bytes / media->format.Format.nBlockAlign;
+	return media->out && !waveOutGetPosition(media->out, &time, sizeof time) ? media->from + time.u.sample : media->from;
+}
+
+/* ----- Recording ----- */
+
+/* Keeps what the full blocks hold and gives them back to the input. */
+static void take_blocks(wave_media *media, BOOL again)
+{
+	for (int index = 0; index < BLOCKS; ++index) {
+		WAVEHDR *block = &media->blocks[index];
+		if (!(block->dwFlags & WHDR_DONE))
+			continue;
+		if (media->taken_bytes + block->dwBytesRecorded > media->taken_room) {
+			const DWORD room = media->taken_room * 2 + block->dwBufferLength * BLOCKS;
+			BYTE *more = ALLOC(room);
+			if (!more)
+				return;
+			if (media->taken) {
+				memcpy(more, media->taken, media->taken_bytes);
+				FREE(media->taken);
+			}
+			media->taken = more;
+			media->taken_room = room;
+		}
+		memcpy(media->taken + media->taken_bytes, block->lpData, block->dwBytesRecorded);
+		media->taken_bytes += block->dwBytesRecorded;
+		block->dwFlags &= ~WHDR_DONE;
+		if (again)
+			waveInAddBuffer(media->in, block, sizeof *block);
+	}
+}
+
+/* Puts what was recorded into the wave, before what follows the place or over it. */
+static void keep_recording(mci_device *device, wave_media *media)
+{
+	const DWORD align = media->format.Format.nBlockAlign, at = media->from * align;
+	DWORD taken = media->taken_bytes / align * align;
+	if (device->until != 0xffffffff && taken > (device->until - media->from) * align)
+		taken = (device->until - media->from) * align;
+	const DWORD over = !media->overwrite ? 0 : taken < media->bytes - at ? taken : media->bytes - at;
+	const DWORD bytes = media->bytes - over + taken;
+	BYTE *samples = bytes ? ALLOC(bytes) : NULL;
+	if (!samples)
+		return;
+	if (media->samples) {
+		memcpy(samples, media->samples, at);
+		memcpy(samples + at + taken, media->samples + at + over, media->bytes - at - over);
+		FREE(media->samples);
+	}
+	if (taken)
+		memcpy(samples + at, media->taken, taken);
+	media->samples = samples;
+	media->bytes = bytes;
+	device->length = bytes / align;
+	device->position = media->from + taken / align;
+}
+
+static void end_recording(mci_device *device, wave_media *media)
+{
+	waveInReset(media->in);
+	take_blocks(media, FALSE);
+	for (int index = 0; index < BLOCKS; ++index)
+		waveInUnprepareHeader(media->in, &media->blocks[index], sizeof media->blocks[index]);
+	waveInClose(media->in);
+	media->in = NULL;
+	keep_recording(device, media);
+	if (media->taken)
+		FREE(media->taken);
+	FREE(media->block_data);
+	media->taken = media->block_data = NULL;
+	media->taken_bytes = media->taken_room = 0;
+}
