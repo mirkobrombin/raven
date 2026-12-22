@@ -89,3 +89,81 @@ public:
 		image.insert(image.end(), bytes.begin(), bytes.end());
 		return image;
 	}
+
+private:
+	// A cell in use: its offset is that of its size, which is negative, and what it holds follows.
+	uint32_t cell(size_t size)
+	{
+		const auto offset = uint32_t(bytes.size());
+		bytes.resize(bytes.size() + (size + 4 + 7) / 8 * 8);
+		const int32_t whole = -int32_t(bytes.size() - offset);
+		std::memcpy(bytes.data() + offset, &whole, 4);
+		return offset;
+	}
+	uint8_t *at(uint32_t offset) { return bytes.data() + offset + 4; }
+	void put16(uint32_t offset, uint16_t value) { std::memcpy(at(offset), &value, 2); }
+	void put32(uint32_t offset, uint32_t value) { std::memcpy(at(offset), &value, 4); }
+	void text(uint32_t offset, const char *signature) { std::memcpy(at(offset), signature, 2); }
+
+	uint32_t value(const HiveKey::Value &entry)
+	{
+		const auto name = name_bytes(entry.name);
+		const auto offset = cell(20 + name.size());
+		text(offset, "vk");
+		put16(offset + 2, uint16_t(name.size()));
+		put32(offset + 12, entry.type);
+		put16(offset + 16, narrow(entry.name));
+		std::copy(name.begin(), name.end(), at(offset + 20));
+		// Up to four bytes stand where the offset of longer data would.
+		if (entry.data.size() <= 4) {
+			put32(offset + 4, uint32_t(entry.data.size()) | resident);
+			std::copy(entry.data.begin(), entry.data.end(), at(offset + 8));
+		} else {
+			const auto data = cell(entry.data.size());
+			std::copy(entry.data.begin(), entry.data.end(), at(data));
+			put32(offset + 4, uint32_t(entry.data.size()));
+			put32(offset + 8, data);
+		}
+		return offset;
+	}
+
+	uint32_t key(const HiveKey &entry, uint32_t parent)
+	{
+		const auto name = name_bytes(entry.name);
+		const auto offset = cell(76 + name.size());
+		++keys;
+		text(offset, "nk");
+		put16(offset + 2, uint16_t((parent == none ? 0xc : 0) | (narrow(entry.name) ? 0x20 : 0)));
+		put32(offset + 16, parent == none ? 0 : parent);
+		put32(offset + 20, uint32_t(entry.keys.size()));
+		for (const uint32_t field : {28, 32, 40, 48})
+			put32(offset + field, none);
+		put32(offset + 36, uint32_t(entry.values.size()));
+		put32(offset + 44, security);
+		put16(offset + 72, uint16_t(name.size()));
+		std::copy(name.begin(), name.end(), at(offset + 76));
+		size_t longest_key = 0, longest_name = 0, longest_data = 0;
+		if (!entry.values.empty()) {
+			const auto list = cell(entry.values.size() * 4);
+			put32(offset + 40, list);
+			for (size_t index = 0; index < entry.values.size(); ++index) {
+				longest_name = std::max(longest_name, entry.values[index].name.size() * 2);
+				longest_data = std::max(longest_data, entry.values[index].data.size());
+				const auto made = value(entry.values[index]);
+				put32(list + uint32_t(index) * 4, made);
+			}
+		}
+		if (!entry.keys.empty()) {
+			std::vector<const HiveKey *> order;
+			for (const auto &child : entry.keys) {
+				order.push_back(&child);
+				longest_key = std::max(longest_key, child.name.size() * 2);
+			}
+			std::sort(order.begin(), order.end(), [](const auto *first, const auto *second) { return upper(first->name) < upper(second->name); });
+			put32(offset + 28, subkeys(order, offset));
+		}
+		put32(offset + 52, uint32_t(longest_key));
+		put32(offset + 60, uint32_t(longest_name));
+		put32(offset + 64, uint32_t(longest_data));
+		return offset;
+	}
