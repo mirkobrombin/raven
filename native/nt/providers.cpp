@@ -2327,6 +2327,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (symbol.forwarder.empty() && guest_rtl_nt_api(name) && (name.starts_with("Rtl") || name == "__chkstk"))
 					nt_names.push_back(rtl_names.emplace_back(name));
 	}
+	// What the native API component answers, with the Zw name of every service of it.
+	if (const auto component = modules.all().find("raven-ntdll.dll"); component != modules.all().end())
+		for (const auto &symbol : component->second->exports)
+			for (const auto &name : symbol.names)
+				if (native_api_name(name)) {
+					nt_names.push_back(rtl_names.emplace_back(name));
+					if (name.starts_with("Nt"))
+						nt_names.push_back(rtl_names.emplace_back("Zw" + name.substr(2)));
+				}
 	// Natives that the shared API registry implements.
 	for (const auto name : {"wcslen", "wcsncmp", "_wcsicmp", "iswspace", "strcpy_s", "NtQueryWnfStateData", "NtUpdateWnfStateData", "RtlSubscribeWnfStateChangeNotification",
 		"RtlUnsubscribeWnfStateChangeNotification", "ApiSetQueryApiSetPresence", "NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
@@ -2358,7 +2367,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		// What libuv, the event loop of Node.js and Electron, looks up when it starts and does not run without.
 		"NtDeviceIoControlFile", "NtSetInformationFile",
 		// What the runtime's own components import from ntdll, which they need whether a program loads them at start or later.
-		"DbgPrint", "NtCancelIoFile", "NtCreateSection", "NtFsControlFile", "NtReadFile", "RtlCreateUnicodeStringFromAsciiz", "RtlFreeHeap",
+		"DbgPrint", "NtCancelIoFile", "NtCreateSection", "NtCreateNamedPipeFile", "NtFsControlFile", "NtReadFile", "RtlCreateUnicodeStringFromAsciiz", "RtlFreeHeap",
 		"RtlFreeUnicodeString", "RtlDllShutdownInProgress", "RtlGetVersion", "RtlIpv6AddressToStringExW", "RtlIpv6StringToAddressW", "RtlLengthSid", "RtlUnicodeToMultiByteN",
 		"RtlUnicodeToMultiByteSize", "RtlIsTextUnicode", "RtlImageNtHeader", "NtDeleteKey",
 		// What the Chromium Embedded Framework imports from ntdll, which the WebBrowser control loads when it first shows a page.
@@ -2408,6 +2417,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				nt_names.push_back(rtl_names.emplace_back(twin));
 		}
 	std::sort(nt_names.begin(),nt_names.end());
+	nt_names.erase(std::unique(nt_names.begin(), nt_names.end()), nt_names.end());
 	// Every Windows system library that a program may import gets a provider; names without a handler stop visibly when called.
 	std::vector<std::string> system_modules{"kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll", "comctl32.dll"};
 	for (const auto library : system_library_names())
@@ -2470,6 +2480,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				symbols.push_back(item.first);
 		if (library == "kernel32.dll")
 			symbols.push_back("RcConsolidateFrames");
+		if (name == "kernelbase.dll" && modules.all().contains("raven-ntdll.dll"))
+			symbols.insert(symbols.end(), std::begin(kernelbase_memory), std::end(kernelbase_memory));
 		// Windows keeps the waits on an address in kernelbase.dll alone. A program that looks for them in kernel32.dll (VLC among them)
 		// takes their absence for an older system and sets up its own waits; finding them there it skips that and calls what it never set.
 		// kernel32.dll lends them only to a program that imports them from it, as some import libraries have it do.
@@ -2555,20 +2567,28 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				// The generic AVL tables, critical sections, SRW locks, waits on an address, frame unwinding and the growth of code
 				// generators' function tables of ntdll; its heap stays with the host, which calls the guest RTL itself.
 				{"ntdll.dll", "raven-rtl.dll", "raven-rtl."},
+				// The native API on top of the Win32 one, and the calls of the Win32 libraries that go with it.
+				{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll."}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
+				{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."},
 				// COM's task allocator hands out the blocks of the process heap, which the guest RTL holds.
 				{"ole32.dll", "raven-rtl.dll", "raven-rtl."}, {"combase.dll", "raven-rtl.dll", "raven-rtl."}};
 			for (const auto &overlay_rule : overlays) {
 				if (name != overlay_rule.library)
 					continue;
-				const bool nt_only = name == "ntdll.dll";
+				const bool nt_only = name == "ntdll.dll" && std::string_view(overlay_rule.component) == "raven-rtl.dll";
 				const auto overlay = modules.all().find(overlay_rule.component);
 				if (overlay == modules.all().end() || overlay->second->runtime_api)
 					continue;
-				for (auto &symbol : provider->exports)
-					if (!symbol.names.empty() && (!nt_only || guest_rtl_nt_api(symbol.names.at(0))) && std::any_of(overlay->second->exports.begin(), overlay->second->exports.end(), [&](const auto &candidate) {
-							return candidate.forwarder.empty() && std::find(candidate.names.begin(), candidate.names.end(), symbol.names.at(0)) != candidate.names.end();
-						}))
-						symbol.forwarder = overlay_rule.prefix + symbol.names.at(0);
+				std::unordered_set<std::string_view> served;
+				for (const auto &candidate : overlay->second->exports)
+					if (candidate.forwarder.empty())
+						served.insert(candidate.names.begin(), candidate.names.end());
+				for (auto &symbol : provider->exports) {
+					if (symbol.names.empty() || (nt_only && !guest_rtl_nt_api(symbol.names.at(0))))
+						continue;
+					if (const auto wanted = service_name(name, symbol.names.at(0)); served.contains(wanted))
+						symbol.forwarder = overlay_rule.prefix + wanted;
+				}
 			}
 			// The structured exception handler of C code, which kernel32 publishes for compilers that import it from there, is the C
 			// runtime's.
