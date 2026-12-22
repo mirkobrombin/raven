@@ -145,3 +145,101 @@ uint32_t require_object(const Recording &recording, DesktopObjects &objects, uin
 }
 
 }
+
+void NativeDesktop::register_metafile_records(ApiRegistry &registry)
+{
+	register_metafile_images(registry);
+	register_metafile_text(registry);
+	const auto wrap = [this, &registry](std::string_view name, uint32_t arguments, RecordBody body) {
+		wrap_recorded(registry, objects, name, arguments, std::move(body));
+	};
+	// ---- state ----
+	for (const auto &plain : plain_calls)
+		wrap(plain.name, uint32_t(std::strlen(plain.arguments)) + 1, [plain](Recording &recording) {
+			if (const auto type = recording.file.enhanced ? plain.enhanced : plain.windows; type != none)
+				record_plain(recording, type, plain.arguments);
+		});
+	// A level counted from the first one saved is written as one counted back from the last.
+	wrap("RestoreDC", 2, [](Recording &recording) {
+		const auto saved = int32_t(recording.dc.saved.size());
+		int32_t level = recording.call.i32(1);
+		if (level > 0)
+			level -= saved + 1;
+		if (level >= 0 || level < -saved)
+			throw uint32_t(87);
+		RecordFields fields;
+		recording.file.enhanced ? recording.file.add(emr_restoredc, fields.i32(level)) : recording.file.add(0x127, fields.u16(uint32_t(level)));
+	});
+	// Enhanced metafiles have no record that moves an origin; the one that sets it holds where it goes.
+	for (const bool window : {true, false})
+		wrap(window ? "OffsetWindowOrgEx" : "OffsetViewportOrgEx", 4, [window](Recording &recording) {
+			if (!recording.file.enhanced) {
+				record_plain(recording, window ? 0x20f : 0x211, "ww");
+				return;
+			}
+			RecordFields fields;
+			const auto &dc = recording.dc;
+			fields.i32(int64_t(window ? dc.window_org_x : dc.viewport_org_x) + recording.call.i32(1));
+			fields.i32(int64_t(window ? dc.window_org_y : dc.viewport_org_y) + recording.call.i32(2));
+			recording.file.add(window ? emr_setwindoworgex : emr_setviewportorgex, fields);
+		});
+	for (const bool set : {true, false})
+		wrap(set ? "SetWorldTransform" : "ModifyWorldTransform", set ? 2 : 3, [set](Recording &recording) {
+			auto &call = recording.call;
+			if (!recording.file.enhanced)
+				return;
+			RecordFields fields;
+			if (call[1])
+				fields.raw(call.read(call[1], 24));
+			else
+				fields.f32(1).f32(0).f32(0).f32(1).f32(0).f32(0);
+			set ? recording.file.add(emr_setworldtransform, fields) : recording.file.add(emr_modifyworldtransform, fields.u32(call.u32(2)));
+		});
+	wrap("SelectObject", 2, [this](Recording &recording) {
+		if (objects.region(recording.call[1])) {
+			if (recording.file.enhanced) {
+				const auto data = region_data(*objects.region(recording.call[1]));
+				RecordFields fields;
+				recording.file.add(emr_extselectcliprgn, fields.u32(uint32_t(data.size())).u32(5).raw(data.data()));
+			}
+			return;
+		}
+		const auto number = require_object(recording, objects, recording.call[1]);
+		RecordFields fields;
+		recording.file.enhanced ? recording.file.add(emr_selectobject, fields.u32(number)) : recording.file.add(meta_selectobject, fields.u16(number));
+	});
+	// An object deleted leaves the metafiles that hold it, and its number there goes to the next one made.
+	registry.wrap("DeleteObject", 1, [this](ApiCall &call, const ApiHandler &previous) {
+		if (objects.pen(call[0]) || objects.brush(call[0]) || objects.font(call[0]))
+			for (const auto handle : recording_contexts) {
+				const auto *dc = std::as_const(objects).dc(handle);
+				const auto number = dc && dc->recorder ? dc->recorder->index(call[0]) : std::nullopt;
+				if (!number || dc->pen == call[0] || dc->brush == call[0] || dc->font == call[0])
+					continue;
+				RecordFields fields;
+				dc->recorder->enhanced ? dc->recorder->add(emr_deleteobject, fields.u32(*number)) :
+					dc->recorder->add(meta_deleteobject, fields.u16(*number));
+				dc->recorder->release(call[0]);
+			}
+		previous(call);
+	});
+
+	// ---- figures ----
+	wrap("LineTo", 3, [this](Recording &recording) {
+		const auto x = recording.call.i32(1), y = recording.call.i32(2);
+		const auto [left, right] = std::minmax({x, recording.dc.position_x});
+		const auto [top, bottom] = std::minmax({y, recording.dc.position_y});
+		recording.cover_stroke(objects, {left, top, right + 1, bottom + 1});
+		record_plain(recording, recording.file.enhanced ? emr_lineto : 0x213, "ww");
+	});
+	struct Box {
+		const char *name;
+		uint32_t enhanced, windows, extra;
+	};
+	for (const auto &shape : {Box{"Rectangle", emr_rectangle, 0x41b, 0}, Box{"Ellipse", emr_ellipse, 0x418, 0}, Box{"RoundRect", emr_roundrect, 0x61c, 2},
+			Box{"Arc", emr_arc, 0x817, 4}, Box{"ArcTo", emr_arcto, none, 4}, Box{"Chord", emr_chord, 0x830, 4}, Box{"Pie", emr_pie, 0x81a, 4}})
+		wrap(shape.name, 5 + shape.extra, [this, shape](Recording &recording) {
+			const auto &call = recording.call;
+			const auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
+			const auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
+			recording.cover_stroke(objects, {left, top, right, bottom});
