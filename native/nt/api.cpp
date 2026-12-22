@@ -248,7 +248,8 @@ void ApiRegistry::add(std::string_view name, uint32_t arguments, ApiHandler hand
 void ApiRegistry::wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &)> handler)
 {
 	auto &entry = entries.try_emplace(std::string(name), Entry{arguments, nullptr, adding_kernel, adding_desktop}).first->second;
-	entry.handler = [previous = std::move(entry.handler), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
+	auto previous = entry.handler ? std::move(entry.handler) : ApiHandler([](ApiCall &) { throw ApiDeclined{}; });
+	entry.handler = [previous = std::move(previous), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
 }
 
 bool ApiRegistry::kernel(std::string_view name) const

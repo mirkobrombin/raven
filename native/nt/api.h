@@ -93,7 +93,8 @@ using ApiHandler = std::function<void(ApiCall &)>;
 class ApiRegistry {
 public:
 	void add(std::string_view name, uint32_t arguments, ApiHandler handler);
-	// Puts a handler in front of the one there is, if any, which it gets to answer through.
+	// Puts a handler in front of the one there is, which it gets to answer through; with none, that leaves the call to the providers after
+	// the registry.
 	void wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &previous)> handler);
 	bool has(std::string_view name) const { return entries.contains(std::string(name)); }
 	// The handler and word count registered under a name, for adapters that reuse it.

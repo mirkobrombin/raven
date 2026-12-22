@@ -298,6 +298,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			state.brush_org_x = dc.brush_org_x; state.brush_org_y = dc.brush_org_y; state.window_org_x = dc.window_org_x;
 			state.window_org_y = dc.window_org_y; state.viewport_org_x = dc.viewport_org_x; state.viewport_org_y = dc.viewport_org_y;
 			state.graphics_mode = dc.graphics_mode; state.stretch_mode = dc.stretch_mode; state.arc_direction = dc.arc_direction; state.world = dc.world;
+			state.spacing = dc.spacing; state.miter_limit = dc.miter_limit;
 			state.mapping = dc.mapping; state.mapped = dc.mapped; state.user_dx = dc.user_dx; state.user_dy = dc.user_dy;
 			dc.saved.push_back(std::move(state));
 			call.ret(dc.saved.size());
@@ -323,6 +324,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			dc.brush_org_x = state.brush_org_x; dc.brush_org_y = state.brush_org_y; dc.window_org_x = state.window_org_x;
 			dc.window_org_y = state.window_org_y; dc.viewport_org_x = state.viewport_org_x; dc.viewport_org_y = state.viewport_org_y;
 			dc.graphics_mode = state.graphics_mode; dc.stretch_mode = state.stretch_mode; dc.arc_direction = state.arc_direction; dc.world = state.world;
+			dc.spacing = state.spacing; dc.miter_limit = state.miter_limit;
 			move_path(dc, state.user_dx, state.user_dy);
 			dc.mapping = state.mapping; dc.mapped = state.mapped; dc.user_dx = state.user_dx; dc.user_dy = state.user_dy;
 			call.ret(1);
@@ -513,6 +515,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		else if (index == 12 || index == 17 || index == 14) call.ret(desktop_gui_font);
 		else if (index == 13) call.ret(desktop_system_font);
 		else if (index == 15) call.ret(0x7fff0001);
+		else if (index == 20) call.ret(0x7fff0002);
 		else call.fail(87);
 	});
 	registry.add("SetDCBrushColor", 2, [=, this](ApiCall &call) {
@@ -1735,10 +1738,6 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			call.ret(take);
 		});
 	});
-	registry.add("PlayEnhMetaFile", 3, [=, this](ApiCall &call) {
-		call.fail(120, 0);
-	});
-
 	// ---- printers: the prefix's "printer NAME<tab>TARGET" lines ----
 	// Each printer passes what a program writes to it (WritePrinter, a RAW job, as receipt printers take) unchanged to its target:
 	// "file:/folder" saves each job as a file there, "cups:QUEUE" hands it to that Linux queue as raw data (lp -o raw). With no lines
