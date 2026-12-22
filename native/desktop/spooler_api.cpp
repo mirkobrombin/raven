@@ -290,3 +290,84 @@ void add_form(Records &records, const Paper &paper)
 }
 
 }
+
+void register_spooler_api(ApiRegistry &registry)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		registry.add("DocumentProperties" + letter, 6, [wide](ApiCall &call) { document_properties(call, wide); });
+		registry.add("DeviceCapabilities" + letter, 5, [wide](ApiCall &call) { capabilities(call, wide); });
+		registry.add("GetPrinter" + letter, 5, [wide](ApiCall &call) { get_printer(call, wide); });
+		registry.add("GetPrinterDriver" + letter, 6, [wide](ApiCall &call) { get_driver(call, wide); });
+		// EnumForms(printer, level, buffer, size, needed, count) and GetForm(printer, name, level, buffer, size, needed).
+		registry.add("EnumForms" + letter, 6, [wide](ApiCall &call) {
+			if (!printer_of(call))
+				return;
+			if (call.u32(1) != 1) {
+				call.fail(error_invalid_level);
+				return;
+			}
+			Records records(call, wide);
+			for (const auto &paper : printer_papers())
+				add_form(records, paper);
+			const bool stored = records.store(call[2], call.u32(3), call[4]);
+			if (call[5])
+				call.store<uint32_t>(call[5], stored ? uint32_t(printer_papers().size()) : 0);
+		});
+		registry.add("GetForm" + letter, 6, [wide](ApiCall &call) {
+			if (!printer_of(call))
+				return;
+			const auto name = text_of(call, call[1], wide);
+			for (const auto &paper : printer_papers())
+				if (equal_fold(from_utf8(paper.name), name)) {
+					Records records(call, wide);
+					add_form(records, paper);
+					records.store(call[3], call.u32(4), call[5]);
+					return;
+				}
+			call.fail(error_invalid_form);
+		});
+		// A job leaves for the printer's target as soon as it ends, so none waits in the queue.
+		registry.add("GetJob" + letter, 6, [](ApiCall &call) {
+			if (printer_of(call))
+				call.fail(error_invalid_parameter);
+		});
+		registry.add("SetJob" + letter, 5, [](ApiCall &call) {
+			if (printer_of(call))
+				call.fail(error_invalid_parameter);
+		});
+		registry.add("EnumJobs" + letter, 8, [](ApiCall &call) {
+			if (!printer_of(call))
+				return;
+			for (const size_t at : {6, 7})
+				if (call[at])
+					call.store<uint32_t>(call[at], 0);
+			call.ret(1);
+		});
+		// The person sets the printers up, not the program.
+		registry.add("SetPrinter" + letter, 4, [](ApiCall &call) {
+			if (printer_of(call))
+				call.fail(error_access_denied);
+		});
+		registry.add("AddPrinter" + letter, 3, [](ApiCall &call) { call.fail(error_access_denied); });
+		registry.add("SetDefaultPrinter" + letter, 1, [wide](ApiCall &call) {
+			const auto name = text_of(call, call[0], wide);
+			if (name.empty() ? !sandbox().printers().empty() : find_printer(name).has_value())
+				call.ret(1);
+			else
+				call.fail(error_invalid_printer);
+		});
+	}
+	registry.add("DeletePrinter", 1, [](ApiCall &call) {
+		if (printer_of(call))
+			call.fail(error_access_denied);
+	});
+	// The printers do not change while a program runs.
+	registry.add("FindFirstPrinterChangeNotification", 4, [](ApiCall &call) { call.fail(error_not_implemented, UINT64_MAX); });
+	registry.add("FindNextPrinterChangeNotification", 4, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("FindClosePrinterChangeNotification", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("FlushPrinter", 5, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("ScheduleJob", 2, [](ApiCall &call) { call.fail(error_invalid_parameter); });
+}
+
+}
