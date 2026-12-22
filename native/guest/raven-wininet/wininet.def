@@ -1,0 +1,98 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Mirko Brombin
+; See LICENSES/MIT.txt.
+LIBRARY wininet.dll
+EXPORTS
+	AppCacheCheckManifest = unserved_8
+	AppCacheCloseHandle = unserved_1
+	AppCacheCreateAndCommitFile = unserved_5
+	AppCacheDeleteGroup = unserved_1
+	AppCacheDeleteIEGroup = unserved_1
+	AppCacheDuplicateHandle = unserved_2
+	AppCacheFinalize = unserved_4
+	AppCacheFreeDownloadList = unserved_1
+	AppCacheFreeGroupList = unserved_1
+	AppCacheFreeIESpace = unserved_2
+	AppCacheFreeSpace = unserved_2
+	AppCacheGetDownloadList = unserved_2
+	AppCacheGetFallbackUrl = unserved_3
+	AppCacheGetGroupList = unserved_1
+	AppCacheGetIEGroupList = unserved_1
+	AppCacheGetInfo = unserved_2
+	AppCacheGetManifestUrl = unserved_2
+	AppCacheLookup = unserved_3
+	CommitUrlCacheEntryA
+	CommitUrlCacheEntryBinaryBlob = unserved_8
+	CommitUrlCacheEntryW
+	CreateMD5SSOHash = unserved_4
+	CreateUrlCacheContainerA = unserved_8
+	CreateUrlCacheContainerW = unserved_8
+	CreateUrlCacheEntryA
+	CreateUrlCacheEntryExW = unserved_6
+	CreateUrlCacheEntryW
+	CreateUrlCacheGroup
+	DeleteIE3Cache = unserved_4
+	DeleteUrlCacheContainerA = unserved_2
+	DeleteUrlCacheContainerW = unserved_2
+	DeleteUrlCacheEntry
+	DeleteUrlCacheEntryA
+	DeleteUrlCacheEntryW
+	DeleteUrlCacheGroup
+	DeleteWpadCacheForNetworks = unserved_1
+	DetectAutoProxyUrl = unserved_3
+	DispatchAPICall = unserved_4
+	FindCloseUrlCache
+	FindFirstUrlCacheContainerA = unserved_4
+	FindFirstUrlCacheContainerW = unserved_4
+	FindFirstUrlCacheEntryA
+	FindFirstUrlCacheEntryExA
+	FindFirstUrlCacheEntryExW
+	FindFirstUrlCacheEntryW
+	FindFirstUrlCacheGroup
+	FindNextUrlCacheContainerA = unserved_3
+	FindNextUrlCacheContainerW = unserved_3
+	FindNextUrlCacheEntryA
+	FindNextUrlCacheEntryExA
+	FindNextUrlCacheEntryExW
+	FindNextUrlCacheEntryW
+	FindNextUrlCacheGroup
+	ForceNexusLookup = unserved_0
+	ForceNexusLookupExW = unserved_5
+	FreeUrlCacheSpaceA
+	FreeUrlCacheSpaceW
+	FtpCommandA
+	FtpCommandW
+	FtpCreateDirectoryA
+	FtpCreateDirectoryW
+	FtpDeleteFileA
+	FtpDeleteFileW
+	FtpFindFirstFileA
+	FtpFindFirstFileW
+	FtpGetCurrentDirectoryA
+	FtpGetCurrentDirectoryW
+	FtpGetFileA
+	FtpGetFileEx
+	FtpGetFileSize
+	FtpGetFileW
+	FtpOpenFileA
+	FtpOpenFileW
+	FtpPutFileA
+	FtpPutFileEx
+	FtpPutFileW
+	FtpRemoveDirectoryA
+	FtpRemoveDirectoryW
+	FtpRenameFileA
+	FtpRenameFileW
+	FtpSetCurrentDirectoryA
+	FtpSetCurrentDirectoryW
+	GetProxyDllInfo = unserved_0
+	GetUrlCacheConfigInfoA = unserved_3
+	GetUrlCacheConfigInfoW = unserved_3
+	GetUrlCacheEntryBinaryBlob = unserved_7
+	GetUrlCacheEntryInfoA
+	GetUrlCacheEntryInfoExA
+	GetUrlCacheEntryInfoExW
+	GetUrlCacheEntryInfoW
+	GetUrlCacheGroupAttributeA
+	GetUrlCacheGroupAttributeW
+	GetUrlCacheHeaderData = unserved_2
