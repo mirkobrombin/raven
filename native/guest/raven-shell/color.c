@@ -157,3 +157,93 @@ static void draw_field(HDC dc, const RECT *area, const ColorDialog *dialog, BOOL
 	if (!bar)
 		FillRect(dc, &down, GetStockObject(BLACK_BRUSH));
 }
+
+static void paint_surface(HWND window, ColorDialog *dialog, int id)
+{
+	PAINTSTRUCT paint;
+	RECT area;
+	const HDC dc = BeginPaint(window, &paint);
+	GetClientRect(window, &area);
+	if (id == COLOR_BOX1 || id == COLOR_CUSTOM1) {
+		draw_grid(dc, &area, dialog, id == COLOR_CUSTOM1, GetFocus() == window ? (int)GetWindowLongPtrW(window, GWLP_USERDATA) : -1);
+	} else if (id == COLOR_CURRENT) {
+		const HBRUSH brush = CreateSolidBrush(dialog->color);
+		FillRect(dc, &area, brush);
+		DeleteObject(brush);
+	} else {
+		draw_field(dc, &area, dialog, id == COLOR_LUMSCROLL);
+	}
+	EndPaint(window, &paint);
+}
+
+/* The color at a cell of a grid becomes the dialog's; a cell of the custom ones is also where the next color is added. */
+static void take_cell(HWND window, ColorDialog *dialog, int id, int cell)
+{
+	const int count = id == COLOR_CUSTOM1 ? 16 : 48;
+	cell = limited(cell, 0, count - 1);
+	SetWindowLongPtrW(window, GWLP_USERDATA, cell);
+	if (id == COLOR_CUSTOM1)
+		dialog->next = cell;
+	set_color(GetParent(window), dialog, id == COLOR_CUSTOM1 ? dialog->request->lpCustColors[cell] : basic(cell));
+}
+
+static void take_point(HWND window, ColorDialog *dialog, int id, LPARAM point)
+{
+	RECT area;
+	GetClientRect(window, &area);
+	const int x = limited((short)LOWORD(point), 0, area.right - 1), y = limited((short)HIWORD(point), 0, area.bottom - 1);
+	if (id == COLOR_BOX1 || id == COLOR_CUSTOM1)
+		take_cell(window, dialog, id, limited(y / (area.bottom / (id == COLOR_CUSTOM1 ? 2 : 6)), 0, id == COLOR_CUSTOM1 ? 1 : 5) * COLUMNS +
+			limited(x / (area.right / COLUMNS), 0, COLUMNS - 1));
+	else if (id == COLOR_LUMSCROLL)
+		set_hsl(GetParent(window), dialog, dialog->hue, dialog->saturation, RANGE - y * RANGE / (area.bottom - 1));
+	else if (id == COLOR_RAINBOW)
+		set_hsl(GetParent(window), dialog, x * (RANGE - 1) / (area.right - 1), RANGE - y * RANGE / (area.bottom - 1), dialog->luminosity);
+}
+
+static BOOL take_key(HWND window, ColorDialog *dialog, int id, WPARAM key)
+{
+	const int across = key == VK_RIGHT ? 1 : key == VK_LEFT ? -1 : 0, down = key == VK_DOWN ? 1 : key == VK_UP ? -1 : 0;
+	if (!across && !down)
+		return FALSE;
+	if (id == COLOR_BOX1 || id == COLOR_CUSTOM1)
+		take_cell(window, dialog, id, (int)GetWindowLongPtrW(window, GWLP_USERDATA) + across + down * COLUMNS);
+	else if (id == COLOR_LUMSCROLL)
+		set_hsl(GetParent(window), dialog, dialog->hue, dialog->saturation, dialog->luminosity - down);
+	else
+		set_hsl(GetParent(window), dialog, dialog->hue + across, dialog->saturation - down, dialog->luminosity);
+	return TRUE;
+}
+
+/* The controls that are drawn here, in the place of the template's plain ones. */
+static LRESULT CALLBACK surface_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	ColorDialog *dialog = dialog_of(GetParent(window));
+	const int id = GetDlgCtrlID(window);
+	if (dialog)
+		switch (message) {
+		case WM_PAINT:
+			paint_surface(window, dialog, id);
+			return 0;
+		case WM_ERASEBKGND:
+			return 1;
+		case WM_NCHITTEST:
+			return HTCLIENT;
+		case WM_GETDLGCODE:
+			return DLGC_WANTARROWS;
+		case WM_LBUTTONDOWN:
+			SetFocus(window);
+			SetCapture(window);
+			take_point(window, dialog, id, lparam);
+			return 0;
+		case WM_MOUSEMOVE:
+			if (GetCapture() == window)
+				take_point(window, dialog, id, lparam);
+			return 0;
+		case WM_LBUTTONUP:
+			ReleaseCapture();
+			return 0;
+		case WM_LBUTTONDBLCLK:
+			if (id == COLOR_BOX1 || id == COLOR_CUSTOM1)
+				PostMessageW(GetParent(window), WM_COMMAND, IDOK, 0);
+			return 0;
