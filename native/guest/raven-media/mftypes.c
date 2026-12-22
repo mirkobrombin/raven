@@ -48,3 +48,66 @@ static HRESULT write_blob(IMFAttributes *attributes, UINT8 *out, UINT32 room, UI
 	status = IMFAttributes_GetCount(attributes, &total);
 	if (SUCCEEDED(status) && total > MAXLONG / sizeof(blob_item))
 		status = E_OUTOFMEMORY;
+	for (int writing = 0; SUCCEEDED(status) && writing < 2; ++writing) {
+		place = sizeof(blob_header);
+		end = sizeof(blob_header) + (UINT64)kept * sizeof(blob_item);
+		count = 0;
+		for (UINT32 index = 0; SUCCEEDED(status) && index < total; ++index) {
+			PROPVARIANT value;
+			blob_item item;
+			const void *data;
+			UINT32 size;
+			PropVariantInit(&value);
+			memset(&item, 0, sizeof item);
+			if (FAILED(status = IMFAttributes_GetItemByIndex(attributes, index, &item.key, &value)))
+				break;
+			if (value.vt != VT_UNKNOWN) {
+				data = outside(&value, &size);
+				item.type = value.vt;
+				if (value.vt == VT_UI4)
+					item.value.number = value.ulVal;
+				else if (value.vt == VT_UI8 || value.vt == VT_R8)
+					item.value.large = value.uhVal.QuadPart;
+				else {
+					item.value.data.size = size;
+					item.value.data.offset = (UINT32)end;
+				}
+				if (writing) {
+					memcpy(out + place, &item, sizeof item);
+					if (size)
+						memcpy(out + end, data, size);
+				}
+				place += sizeof item;
+				end += size;
+				++count;
+			}
+			PropVariantClear(&value);
+		}
+		if (writing || FAILED(status))
+			break;
+		kept = count;
+		end += (UINT64)kept * sizeof(blob_item);
+		if (end > MAXLONG)
+			status = E_OUTOFMEMORY;
+		else if (needed)
+			*needed = (UINT32)end;
+		if (!out || FAILED(status))
+			break;
+		if (room < end)
+			status = MF_E_BUFFERTOOSMALL;
+		else
+			memcpy(out, &(blob_header){BLOB_MAGIC, kept}, sizeof(blob_header));
+	}
+	IMFAttributes_UnlockStore(attributes);
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFGetAttributesAsBlobSize(IMFAttributes *attributes, UINT32 *size)
+{
+	return attributes && size ? write_blob(attributes, NULL, 0, size) : E_POINTER;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFGetAttributesAsBlob(IMFAttributes *attributes, UINT8 *out, UINT size)
+{
+	return attributes && out ? write_blob(attributes, out, size, NULL) : E_POINTER;
+}
