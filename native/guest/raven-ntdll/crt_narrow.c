@@ -344,3 +344,15 @@ static int put_checked(char *text, size_t room, ULONGLONG value, int base, BOOL 
 		return SMALLEST_ERROR;
 	return copy_whole(text, room, 0, write_number(digits + 66, minus ? 0 - value : value, base, minus));
 }
+
+/* Only a decimal number has a sign; in other bases the bits are written. */
+NATIVE_C(char *) _itoa(int value, char *text, int base) { return put_number(text, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _itoa_s(int value, char *text, size_t room, int base) { return put_checked(text, room, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(char *) _ltoa(long value, char *text, int base) { return put_number(text, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _ltoa_s(long value, char *text, size_t room, int base) { return put_checked(text, room, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(char *) _ultoa(unsigned long value, char *text, int base) { return put_number(text, value, base, FALSE); }
+NATIVE_C(int) _ultoa_s(unsigned long value, char *text, size_t room, int base) { return put_checked(text, room, value, base, FALSE); }
+NATIVE_C(char *) _i64toa(__int64 value, char *text, int base) { return put_number(text, (ULONGLONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _i64toa_s(__int64 value, char *text, size_t room, int base) { return put_checked(text, room, (ULONGLONG)value, base, base == 10 && value < 0); }
+NATIVE_C(char *) _ui64toa(unsigned __int64 value, char *text, int base) { return put_number(text, value, base, FALSE); }
+NATIVE_C(int) _ui64toa_s(unsigned __int64 value, char *text, size_t room, int base) { return put_checked(text, room, value, base, FALSE); }
