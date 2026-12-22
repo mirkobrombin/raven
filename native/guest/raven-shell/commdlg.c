@@ -155,3 +155,56 @@ static BOOL give_files(OPENFILENAMEA *request, const OPENFILENAMEW *wide)
 		narrow_into(request->lpstrFileTitle, (int)request->nMaxFileTitle, wide->lpstrFile + wide->nFileOffset);
 	return TRUE;
 }
+
+static BOOL ansi_dialog(OPENFILENAMEA *request, BOOL(WINAPI *show)(OPENFILENAMEW *))
+{
+	OPENFILENAMEW wide;
+	if (!request || (request->lStructSize != sizeof *request && request->lStructSize != OPENFILENAME_SIZE_VERSION_400A))
+		return dialog_failure(CDERR_STRUCTSIZE);
+	ZeroMemory(&wide, sizeof wide);
+	/* Both forms have the same fields; the strings are what differs. */
+	CopyMemory(&wide, request, request->lStructSize);
+	wide.lStructSize = sizeof wide;
+	wide.nMaxFile = request->nMaxFile > 4096 ? request->nMaxFile : 4096;
+	WCHAR *const texts[] = {wide_list(request->lpstrFilter), wide_copy(request->lpstrInitialDir), wide_copy(request->lpstrTitle),
+		wide_copy(request->lpstrDefExt), ALLOC(wide.nMaxFile * sizeof(WCHAR))};
+	wide.lpstrFilter = texts[0];
+	wide.lpstrInitialDir = texts[1];
+	wide.lpstrTitle = texts[2];
+	wide.lpstrDefExt = texts[3];
+	wide.lpstrFile = texts[4];
+	wide.lpstrCustomFilter = NULL;
+	wide.lpstrFileTitle = NULL;
+	BOOL shown = FALSE;
+	if (!wide.lpstrFile) {
+		dialog_failure(CDERR_MEMALLOCFAILURE);
+	} else {
+		if (request->lpstrFile)
+			MultiByteToWideChar(CP_ACP, 0, request->lpstrFile, -1, wide.lpstrFile, (int)wide.nMaxFile - 1);
+		shown = show(&wide) && give_files(request, &wide);
+		request->nFilterIndex = wide.nFilterIndex;
+	}
+	for (int index = 0; index < 5; ++index)
+		if (texts[index])
+			FREE(texts[index]);
+	return shown;
+}
+
+BOOL WINAPI GetOpenFileNameA(LPOPENFILENAMEA request) { return ansi_dialog(request, GetOpenFileNameW); }
+BOOL WINAPI GetSaveFileNameA(LPOPENFILENAMEA request) { return ansi_dialog(request, GetSaveFileNameW); }
+
+/* The size asked for counts bytes, as does the answer of a buffer that is too small. */
+short WINAPI GetFileTitleA(LPCSTR file, LPSTR title, WORD size)
+{
+	WCHAR *path = wide_copy(file), name[MAX_PATH];
+	const short failed = path ? GetFileTitleW(path, name, MAX_PATH) : -1;
+	if (path)
+		FREE(path);
+	if (failed)
+		return failed > 0 ? -1 : failed;
+	const int needed = WideCharToMultiByte(CP_ACP, 0, name, -1, NULL, 0, NULL, NULL);
+	if (!title || needed > size)
+		return (short)needed;
+	WideCharToMultiByte(CP_ACP, 0, name, -1, title, size, NULL, NULL);
+	return 0;
+}
