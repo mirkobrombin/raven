@@ -183,3 +183,56 @@ static int fits(const void *target, size_t room, int length)
 {
 	return !target ? (room ? INVALID_ERROR : 0) : !room ? INVALID_ERROR : (size_t)length >= room ? RANGE_ERROR : 0;
 }
+
+#define SPLIT_CHECKED(function, split, character) \
+	NATIVE_C(int) function(const character *path, character *drive, size_t drive_room, character *folder, size_t folder_room, character *name, \
+		size_t name_room, character *extension, size_t extension_room) \
+	{ \
+		character *const targets[] = {drive, folder, name, extension}; \
+		const size_t rooms[] = {drive_room, folder_room, name_room, extension_room}; \
+		int error = path ? 0 : INVALID_ERROR; \
+		const path_parts parts = path ? split(path) : (path_parts){0}; \
+		const int starts[] = {0, parts.folder, parts.name, parts.extension, parts.end}; \
+		for (int index = 0; index < 4 && !error; ++index) \
+			error = fits(targets[index], rooms[index], starts[index + 1] - starts[index]); \
+		for (int index = 0; index < 4; ++index) { \
+			if (!targets[index] || !rooms[index]) \
+				continue; \
+			const int length = error ? 0 : starts[index + 1] - starts[index]; \
+			CopyMemory(targets[index], path + starts[index], length * sizeof(character)); \
+			targets[index][length] = 0; \
+		} \
+		return error; \
+	}
+
+SPLIT_CHECKED(_splitpath_s, split_narrow, char)
+SPLIT_CHECKED(_wsplitpath_s, split_wide, WCHAR)
+
+/* Puts the parts together with the colon, the separator and the dot a caller may have left out. */
+#define MAKE_CHECKED(function, character) \
+	NATIVE_C(int) function(character *path, size_t room, const character *drive, const character *folder, const character *name, \
+		const character *extension) \
+	{ \
+		const character *const parts[] = {drive, folder, name, extension}; \
+		size_t count = 0; \
+		if (!path || !room) \
+			return INVALID_ERROR; \
+		for (int index = 0; index < 4; ++index) { \
+			const character *part = parts[index]; \
+			if (!part || !*part) \
+				continue; \
+			if (index == 3 && *part != '.' && count < room) \
+				path[count++] = '.'; \
+			for (int length = 0; *part && count < room && !(index == 0 && length); ++length) \
+				path[count++] = *part++; \
+			if (index == 0 && count < room) \
+				path[count++] = ':'; \
+			if (index == 1 && count < room && part[-1] != '\\' && part[-1] != '/') \
+				path[count++] = '\\'; \
+		} \
+		path[count < room ? count : 0] = 0; \
+		return count < room ? 0 : RANGE_ERROR; \
+	}
+
+MAKE_CHECKED(_makepath_s, char)
+MAKE_CHECKED(_wmakepath_s, WCHAR)
