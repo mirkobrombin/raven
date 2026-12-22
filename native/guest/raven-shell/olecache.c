@@ -163,3 +163,90 @@ static HRESULT keep(data_cache *self, entry *item, const FORMATETC *format, STGM
 	view_changed(self, item->format.dwAspect);
 	return result;
 }
+
+static HRESULT fetch(data_cache *self, entry *item, IDataObject *object)
+{
+	static const CLIPFORMAT pictures[] = {CF_METAFILEPICT, CF_ENHMETAFILE, CF_DIB, CF_BITMAP};
+	FORMATETC format = item->format;
+	STGMEDIUM medium;
+	ULONG index;
+	HRESULT result = DV_E_FORMATETC;
+	ZeroMemory(&medium, sizeof medium);
+	if (!item->view || format.cfFormat) {
+		result = IDataObject_GetData(object, &format, &medium);
+		if (FAILED(result) && format.cfFormat == CF_DIB) {
+			format.cfFormat = CF_BITMAP;
+			format.tymed = TYMED_GDI;
+			result = IDataObject_GetData(object, &format, &medium);
+		}
+	}
+	for (index = 0; item->view && FAILED(result) && index < ARRAYSIZE(pictures); ++index) {
+		format.cfFormat = pictures[index];
+		format.tymed = raven_picture_medium(pictures[index]);
+		result = IDataObject_GetData(object, &format, &medium);
+	}
+	if (FAILED(result))
+		return result;
+	result = keep(self, item, &format, &medium, TRUE);
+	if (FAILED(result))
+		ReleaseStgMedium(&medium);
+	return result;
+}
+
+/* Listens to the object that runs for an entry. The first picture is asked for at once when the entry wants it; an object that takes no
+ * listeners gives only that. */
+static void follow(data_cache *self, entry *item)
+{
+	FORMATETC format = item->format;
+	if (item->connection || !self->running)
+		return;
+	if (item->medium.tymed == TYMED_NULL || item->flags & ADVF_PRIMEFIRST)
+		fetch(self, item, self->running);
+	format = item->format;
+	if (!format.cfFormat)
+		format.tymed = (DWORD)-1;
+	if (FAILED(IDataObject_DAdvise(self->running, &format, item->flags & ~(DWORD)(ADVF_PRIMEFIRST | ADVF_ONLYONCE), &self->sink, &item->connection)))
+		item->connection = 0;
+}
+
+static void stop_following(data_cache *self)
+{
+	entry *item;
+	for (item = self->entries; item; item = item->next) {
+		if (item->connection && self->running)
+			IDataObject_DUnadvise(self->running, item->connection);
+		item->connection = 0;
+	}
+	self->running = NULL;
+}
+
+/* --- The object. --- */
+
+static HRESULT WINAPI inner_QueryInterface(IUnknown *iface, REFIID iid, void **out)
+{
+	data_cache *self = SELF(iface, inner);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualIID(iid, &IID_IUnknown))
+		*out = &self->inner;
+	else if (IsEqualIID(iid, &IID_IDataObject))
+		*out = &self->data;
+	else if (IsEqualIID(iid, &IID_IPersist) || IsEqualIID(iid, &IID_IPersistStorage))
+		*out = &self->persist;
+	else if (IsEqualIID(iid, &IID_IViewObject) || IsEqualIID(iid, &IID_IViewObject2))
+		*out = &self->view;
+	else if (IsEqualIID(iid, &IID_IOleCache) || IsEqualIID(iid, &IID_IOleCache2))
+		*out = &self->cache;
+	else if (IsEqualIID(iid, &IID_IOleCacheControl))
+		*out = &self->control;
+	if (!*out)
+		return E_NOINTERFACE;
+	IUnknown_AddRef((IUnknown *)*out);
+	return S_OK;
+}
+
+static ULONG WINAPI inner_AddRef(IUnknown *iface)
+{
+	return InterlockedIncrement(&SELF(iface, inner)->refs);
+}
