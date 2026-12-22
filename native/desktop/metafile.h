@@ -93,3 +93,10 @@ inline constexpr uint32_t emr_header = 1, emr_polybezier = 2, emr_polygon = 3, e
 	emr_stretchdibits = 81, emr_extcreatefontindirectw = 82, emr_exttextouta = 83, emr_exttextoutw = 84,
 	emr_createmonobrush = 93, emr_createdibpatternbrushpt = 94, emr_extcreatepen = 95, emr_alphablend = 114, emr_setlayout = 115, emr_transparentblt = 116,
 	emr_gradientfill = 118;
+
+inline constexpr uint32_t meta_eof = 0, meta_selectobject = 0x12d, meta_deleteobject = 0x1f0, meta_createpen = 0x2fa,
+	meta_createfont = 0x2fb, meta_createbrush = 0x2fc, meta_dibpatternbrush = 0x142, meta_patblt = 0x61d, meta_polygon = 0x324,
+	meta_polyline = 0x325, meta_polypolygon = 0x538, meta_textout = 0x521, meta_exttextout = 0xa32, meta_dibstretchblt = 0xb41,
+	meta_stretchdib = 0xf43, meta_setdibtodev = 0xd33, meta_escape = 0x626;
+
+}
