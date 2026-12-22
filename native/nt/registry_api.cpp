@@ -43,6 +43,34 @@ std::vector<uint8_t> from_ansi_bytes(std::span<const uint8_t> ansi, uint32_t cod
 
 }
 
+// A 32-bit program sees HKEY_LOCAL_MACHINE\SOFTWARE as the Wow6432Node subkey of it, except for the keys both views share; the key
+// SOFTWARE itself opens as that subkey, so that what is opened below it stays in the view. KEY_WOW64_64KEY (0x100) asks for the
+// 64-bit view from either width and KEY_WOW64_32KEY (0x200) for the 32-bit one.
+std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, uint32_t access)
+{
+	const bool redirect = (access & 0x200) || (wow64 && !(access & 0x100));
+	if (!redirect || uint32_t(parent) != 0x80000002U)
+		return path;
+	const auto fold = [](std::u16string text) {
+		for (auto &character : text)
+			if (character >= u'a' && character <= u'z')
+				character = char16_t(character - (u'a' - u'A'));
+		return text;
+	};
+	while (!path.empty() && path.front() == u'\\')
+		path.erase(0, 1);
+	const auto first = path.find(u'\\');
+	if (fold(path.substr(0, first)) != u"SOFTWARE")
+		return path;
+	if (first == std::u16string::npos || first + 1 == path.size())
+		return path.substr(0, first) + u"\\Wow6432Node";
+	const auto second_end = path.find(u'\\', first + 1);
+	const auto second = fold(path.substr(first + 1, second_end == std::u16string::npos ? std::u16string::npos : second_end - first - 1));
+	if (second == u"CLASSES" || second == u"WOW6432NODE")
+		return path;
+	return path.substr(0, first + 1) + u"Wow6432Node\\" + path.substr(first + 1);
+}
+
 // The settings the control panel keeps in the prefix registry take effect as the process starts: the runtime options under
 // HKCU\Software\Raven\Environment, and the visual styles switched off as Windows records it (ThemeManager ThemeActive "0"). What the
 // environment already sets wins over the registry.
@@ -115,33 +143,8 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 		std::memcpy(bytes.data(), &value, handle_width);
 		call.write(address, bytes);
 	};
-	// A 32-bit program sees HKEY_LOCAL_MACHINE\SOFTWARE as the Wow6432Node subkey of it, except for the keys both views share; the key
-	// SOFTWARE itself opens as that subkey, so that what is opened below it stays in the view. KEY_WOW64_64KEY (0x100) asks for the
-	// 64-bit view from either width and KEY_WOW64_32KEY (0x200) for the 32-bit one.
 	const bool wow64 = context.process.mode() == NativeMode::x86;
-	const auto view = [wow64](uint64_t parent, std::u16string path, uint32_t access = 0) {
-		const bool redirect = (access & 0x200) || (wow64 && !(access & 0x100));
-		if (!redirect || uint32_t(parent) != 0x80000002U)
-			return path;
-		const auto fold = [](std::u16string text) {
-			for (auto &character : text)
-				if (character >= u'a' && character <= u'z')
-					character = char16_t(character - (u'a' - u'A'));
-			return text;
-		};
-		while (!path.empty() && path.front() == u'\\')
-			path.erase(0, 1);
-		const auto first = path.find(u'\\');
-		if (fold(path.substr(0, first)) != u"SOFTWARE")
-			return path;
-		if (first == std::u16string::npos || first + 1 == path.size())
-			return path.substr(0, first) + u"\\Wow6432Node";
-		const auto second_end = path.find(u'\\', first + 1);
-		const auto second = fold(path.substr(first + 1, second_end == std::u16string::npos ? std::u16string::npos : second_end - first - 1));
-		if (second == u"CLASSES" || second == u"WOW6432NODE")
-			return path;
-		return path.substr(0, first + 1) + u"Wow6432Node\\" + path.substr(first + 1);
-	};
+	const auto view = [wow64](uint64_t parent, std::u16string path, uint32_t access = 0) { return registry_view(wow64, parent, std::move(path), access); };
 	for (const bool wide : {true, false}) {
 		const std::string suffix = wide ? "W" : "A";
 		registry.add("RegOpenKeyEx" + suffix, 5, [&hive, text_of, put_handle, wide, view](ApiCall &call) {

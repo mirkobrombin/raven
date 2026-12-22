@@ -115,6 +115,9 @@ private:
 	bool seeding = false;
 };
 
+// The path a program means by a key below a predefined root, in the view of the registry its width and the access it asks for give.
+std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, uint32_t access);
+
 // The roots of the App-V packages that Click-to-Run registers, one value named after each root under HKLM\Software\Microsoft\AppVISV.
 std::vector<std::u16string> virtual_package_roots(NativeRegistry &registry);
 
