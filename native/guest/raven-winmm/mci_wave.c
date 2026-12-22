@@ -249,3 +249,68 @@ static BOOL wave_from_units(mci_device *device, DWORD format, DWORD units, DWORD
 		(DWORD)((UINT64)units * 1000 / wave->nSamplesPerSec);
 	return TRUE;
 }
+
+static MCIERROR wave_status(mci_device *device, DWORD item, DWORD_PTR *value)
+{
+	const WAVEFORMATEX *wave = &((wave_media *)device->media)->format.Format;
+	switch (item) {
+	case MCI_WAVE_STATUS_FORMATTAG:
+		*value = wave->wFormatTag;
+		return 0;
+	case MCI_WAVE_STATUS_CHANNELS:
+		*value = wave->nChannels;
+		return 0;
+	case MCI_WAVE_STATUS_SAMPLESPERSEC:
+		*value = wave->nSamplesPerSec;
+		return 0;
+	case MCI_WAVE_STATUS_AVGBYTESPERSEC:
+		*value = wave->nAvgBytesPerSec;
+		return 0;
+	case MCI_WAVE_STATUS_BLOCKALIGN:
+		*value = wave->nBlockAlign;
+		return 0;
+	case MCI_WAVE_STATUS_BITSPERSAMPLE:
+		*value = wave->wBitsPerSample;
+		return 0;
+	case MCI_WAVE_STATUS_LEVEL:
+		*value = 0;
+		return 0;
+	/* Any output and any input will do. */
+	case MCI_WAVE_INPUT:
+		return MCIERR_WAVE_INPUTUNSPECIFIED;
+	case MCI_WAVE_OUTPUT:
+		return MCIERR_WAVE_OUTPUTUNSPECIFIED;
+	default:
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+}
+
+static MCIERROR wave_set(mci_device *device, DWORD_PTR flags, const void *params)
+{
+	const MCI_WAVE_SET_PARMS *set = params;
+	wave_media *media = device->media;
+	WAVEFORMATEX made = media->format.Format;
+	const DWORD_PTR shape = MCI_WAVE_SET_FORMATTAG | MCI_WAVE_SET_CHANNELS | MCI_WAVE_SET_SAMPLESPERSEC | MCI_WAVE_SET_AVGBYTESPERSEC |
+		MCI_WAVE_SET_BLOCKALIGN | MCI_WAVE_SET_BITSPERSAMPLE;
+	if ((flags & MCI_WAVE_INPUT && set->wInput) || (flags & MCI_WAVE_OUTPUT && set->wOutput))
+		return MCIERR_OUTOFRANGE;
+	if (!(flags & shape))
+		return 0;
+	/* What a wave already holds cannot become another format. */
+	if (media->bytes || media->in)
+		return MCIERR_NONAPPLICABLE_FUNCTION;
+	if (flags & MCI_WAVE_SET_FORMATTAG && set->wFormatTag != WAVE_FORMAT_PCM)
+		return MCIERR_WAVE_INPUTSUNSUITABLE;
+	if (flags & MCI_WAVE_SET_CHANNELS)
+		made.nChannels = set->nChannels;
+	if (flags & MCI_WAVE_SET_SAMPLESPERSEC)
+		made.nSamplesPerSec = set->nSamplesPerSec;
+	if (flags & MCI_WAVE_SET_BITSPERSAMPLE)
+		made.wBitsPerSample = set->wBitsPerSample;
+	/* The bytes of a frame and of a second follow from the rest, whatever order a program sets them in. */
+	settle_format(&made);
+	if (waveInOpen(NULL, WAVE_MAPPER, &made, 0, 0, WAVE_FORMAT_QUERY))
+		return MCIERR_OUTOFRANGE;
+	media->format.Format = made;
+	return 0;
+}
