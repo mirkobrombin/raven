@@ -663,3 +663,96 @@ EXPORT MCIDEVICEID WINAPI mciGetDeviceIDW(LPCWSTR name)
 	LeaveCriticalSection(&mci_lock);
 	return id;
 }
+
+EXPORT MCIDEVICEID WINAPI mciGetDeviceIDA(LPCSTR name)
+{
+	WCHAR *wide = widened(name);
+	const MCIDEVICEID id = mciGetDeviceIDW(wide);
+	if (wide)
+		FREE(wide);
+	return id;
+}
+
+/* Elements are opened by name here, never by a number. */
+EXPORT MCIDEVICEID WINAPI mciGetDeviceIDFromElementIDW(DWORD element, LPCWSTR type) { return 0; }
+EXPORT MCIDEVICEID WINAPI mciGetDeviceIDFromElementIDA(DWORD element, LPCSTR type) { return 0; }
+
+EXPORT HTASK WINAPI mciGetCreatorTask(MCIDEVICEID id)
+{
+	EnterCriticalSection(&mci_lock);
+	const mci_device *device = mci_find(id);
+	const DWORD creator = device ? device->creator : 0;
+	LeaveCriticalSection(&mci_lock);
+	return (HTASK)(DWORD_PTR)creator;
+}
+
+EXPORT BOOL WINAPI mciSetYieldProc(MCIDEVICEID id, YIELDPROC yield, DWORD data)
+{
+	EnterCriticalSection(&mci_lock);
+	mci_device *device = mci_find(id);
+	if (device) {
+		device->yield = yield;
+		device->yield_data = data;
+	}
+	LeaveCriticalSection(&mci_lock);
+	return device != NULL;
+}
+
+EXPORT YIELDPROC WINAPI mciGetYieldProc(MCIDEVICEID id, LPDWORD data)
+{
+	EnterCriticalSection(&mci_lock);
+	const mci_device *device = mci_find(id);
+	const YIELDPROC yield = device ? device->yield : NULL;
+	if (device && data)
+		*data = device->yield_data;
+	LeaveCriticalSection(&mci_lock);
+	return yield;
+}
+
+/* A program's own MCI drivers would keep these; the types here are not made of loaded drivers, but the numbers are kept all the same. */
+EXPORT DWORD_PTR WINAPI mciGetDriverData(MCIDEVICEID id)
+{
+	EnterCriticalSection(&mci_lock);
+	const mci_device *device = mci_find(id);
+	const DWORD_PTR data = device ? device->driver_data : 0;
+	LeaveCriticalSection(&mci_lock);
+	return data;
+}
+
+EXPORT BOOL WINAPI mciSetDriverData(MCIDEVICEID id, DWORD_PTR data)
+{
+	EnterCriticalSection(&mci_lock);
+	mci_device *device = mci_find(id);
+	if (device)
+		device->driver_data = data;
+	LeaveCriticalSection(&mci_lock);
+	return device != NULL;
+}
+
+EXPORT BOOL WINAPI mciDriverNotify(HWND window, MCIDEVICEID id, UINT status)
+{
+	notify_window(window, id, status);
+	return TRUE;
+}
+
+EXPORT UINT WINAPI mciDriverYield(MCIDEVICEID id)
+{
+	DWORD data = 0;
+	const YIELDPROC yield = mciGetYieldProc(id, &data);
+	return yield ? yield(id, data) : 0;
+}
+
+/* The command tables are part of the component; a driver of a program's own has none to add. */
+EXPORT UINT WINAPI mciLoadCommandResource(HANDLE module, LPCWSTR name, UINT type) { return (UINT)-1; }
+EXPORT BOOL WINAPI mciFreeCommandResource(UINT table) { return FALSE; }
+
+/* The command of Windows 3.1's scripts: what goes wrong is shown to the user. */
+EXPORT BOOL WINAPI mciExecute(LPCSTR command)
+{
+	WCHAR text[128];
+	const MCIERROR result = mciSendStringA(command, NULL, 0, NULL);
+	int(WINAPI *show)(HWND, LPCWSTR, LPCWSTR, UINT) = (void *)user32_function("MessageBoxW");
+	if (result && show && mciGetErrorStringW(result, text, 128))
+		show(NULL, text, L"MCI", MB_OK | MB_ICONEXCLAMATION);
+	return !result;
+}
