@@ -270,8 +270,8 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.add("IcmpCreateFile", 0, [&context](ApiCall &call) {
 		const auto made = context.objects.add_object(std::make_shared<EchoFile>());
-		if (made.error)
-			call.fail(made.error, UINT64_MAX);
+		if (made.status)
+			call.fail(8, UINT64_MAX);
 		else
 			call.ret(made.value);
 	});
