@@ -252,3 +252,91 @@ static BOOL draw_parallelogram(HDC dc, const EMRPLGBLT *record)
 	close_image(&image);
 	return done;
 }
+
+static BOOL draw_text(HDC dc, const ENHMETARECORD *header, const EMRTEXT *text)
+{
+	const BYTE *base = (const BYTE *)header;
+	const RECT *rect = text->fOptions & (ETO_OPAQUE | ETO_CLIPPED) ? (const RECT *)&text->rcl : NULL;
+	const INT *advances = text->offDx ? (const INT *)(base + text->offDx) : NULL;
+	/* The rest of the options are the record's own. */
+	UINT options = text->fOptions & (ETO_OPAQUE | ETO_CLIPPED | ETO_GLYPH_INDEX | ETO_RTLREADING | ETO_IGNORELANGUAGE | ETO_PDY);
+	if (text->nChars > (header->nSize - 8) || text->offString > header->nSize || text->offDx > header->nSize)
+		return FALSE;
+	if (header->iType == EMR_EXTTEXTOUTA)
+		return ExtTextOutA(dc, text->ptlReference.x, text->ptlReference.y, options, rect, (const char *)(base + text->offString), text->nChars, advances);
+	return ExtTextOutW(dc, text->ptlReference.x, text->ptlReference.y, options, rect, (const WCHAR *)(base + text->offString), text->nChars, advances);
+}
+
+/* EMR_SMALLTEXTOUT: the point, the count, the options, the graphics mode, two scales, a rectangle unless the options leave it out, and the
+   text, narrow when they say so. */
+static BOOL draw_small_text(HDC dc, const ENHMETARECORD *header)
+{
+	const DWORD *fields = header->dParm;
+	const DWORD count = fields[2], options = fields[3];
+	const RECT *rect = options & 0x100 ? NULL : (const RECT *)&fields[7];
+	const BYTE *text = (const BYTE *)&fields[rect ? 11 : 7];
+	const UINT known = options & (ETO_OPAQUE | ETO_CLIPPED | ETO_GLYPH_INDEX | ETO_RTLREADING);
+	if (count > header->nSize)
+		return FALSE;
+	if (!(options & 0x200))
+		return ExtTextOutW(dc, fields[0], fields[1], known, rect, (const WCHAR *)text, count, NULL);
+	WCHAR *wide = gdi_allocate((SIZE_T)count * sizeof(WCHAR));
+	if (!wide)
+		return FALSE;
+	for (DWORD i = 0; i < count; ++i)
+		wide[i] = text[i];
+	BOOL done = ExtTextOutW(dc, fields[0], fields[1], known, rect, wide, count, NULL);
+	gdi_free(wide);
+	return done;
+}
+
+static HBRUSH pattern_brush(const EMRCREATEDIBPATTERNBRUSHPT *record)
+{
+	const BYTE *base = (const BYTE *)record;
+	record_image image;
+	HBRUSH brush = NULL;
+	if (!open_image(&image, (const BITMAPINFO *)(base + record->offBmi), base + record->offBits, record->iUsage))
+		return NULL;
+	HBITMAP bitmap = record->emr.iType == EMR_CREATEMONOBRUSH ? CreateBitmap(image.width, image.height, 1, 1, NULL) :
+		CreateBitmap(image.width, image.height, 1, 32, NULL);
+	HDC dc = CreateCompatibleDC(NULL);
+	if (dc && bitmap) {
+		HGDIOBJ previous = SelectObject(dc, bitmap);
+		/* The white of a monochrome pattern is its background. */
+		SetBkColor(image.dc, RGB(255, 255, 255));
+		BitBlt(dc, 0, 0, image.width, image.height, image.dc, 0, 0, SRCCOPY);
+		SelectObject(dc, previous);
+		brush = CreatePatternBrush(bitmap);
+	}
+	if (dc)
+		DeleteDC(dc);
+	if (bitmap)
+		DeleteObject(bitmap);
+	close_image(&image);
+	return brush;
+}
+
+static HPEN extended_pen(const EMREXTCREATEPEN *record)
+{
+	LOGBRUSH brush = {record->elp.elpBrushStyle, record->elp.elpColor, record->elp.elpHatch};
+	DWORD style = record->elp.elpPenStyle;
+	/* The pattern of a pen's brush is in the record; the pen takes its colour alone. */
+	if (brush.lbStyle != BS_SOLID && brush.lbStyle != BS_HATCHED && brush.lbStyle != BS_NULL) {
+		brush.lbStyle = BS_SOLID;
+		brush.lbHatch = 0;
+	}
+	return ExtCreatePen(style, record->elp.elpWidth ? record->elp.elpWidth : 1, &brush, (style & PS_STYLE_MASK) == PS_USERSTYLE ? record->elp.elpNumEntries : 0,
+		(style & PS_STYLE_MASK) == PS_USERSTYLE ? record->elp.elpStyleEntry : NULL);
+}
+
+static void hold(HANDLETABLE *table, UINT handles, DWORD index, HGDIOBJ object)
+{
+	if (!index || index >= handles) {
+		if (object)
+			DeleteObject(object);
+		return;
+	}
+	if (table->objectHandle[index])
+		DeleteObject(table->objectHandle[index]);
+	table->objectHandle[index] = object;
+}
