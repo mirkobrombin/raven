@@ -75,3 +75,93 @@ BOOL pad_open(device *made)
 	made->absolute = TRUE;
 	return TRUE;
 }
+
+/* An axis as the program wants it: at rest within the dead zone, at its end from the saturation on, spread over its range between. */
+static LONG scaled(const pad_ring *ring, DWORD axis, LONG raw)
+{
+	const LONG half = 0x7fff, middle = 0x8000;
+	const LONG away = raw > middle ? raw - middle : middle - raw;
+	const LONG dead = MulDiv(half, (int)ring->dead[axis], WHOLE), full = MulDiv(half, (int)ring->saturation[axis], WHOLE);
+	const LONG low = ring->low[axis], high = ring->high[axis], centre = low + (LONG)(((INT64)high - low + 1) / 2);
+	if (!ring->dead[axis] && ring->saturation[axis] == WHOLE)
+		return low + (LONG)(((INT64)high - low) * raw / 0xffff);
+	if (away <= dead)
+		return centre;
+	if (away >= full)
+		return raw > middle ? high : low;
+	const INT64 share = (INT64)(away - dead);
+	return raw > middle ? centre + (LONG)(((INT64)high - centre) * share / (full - dead)) : centre - (LONG)(((INT64)centre - low) * share / (full - dead));
+}
+
+static void record(pad_ring *ring, DWORD kind, DWORD code, LONG value)
+{
+	RavenInputRecord *made = &ring->records[++ring->sequence % PAD_KEPT];
+	*made = (RavenInputRecord){ring->sequence, GetTickCount(), kind, code, value, 0};
+}
+
+/* Reads the controller and records what changed; FALSE when it is gone. */
+BOOL pad_update(device *owner)
+{
+	pad_ring *ring = owner->pad;
+	RavenGamepad now;
+	if (!RavenGamepadRead(owner->place, &now) || now.vendor != ring->last.vendor || now.product != ring->last.product)
+		return FALSE;
+	if (now.sequence == ring->last.sequence)
+		return TRUE;
+	for (DWORD axis = 0; axis < RAVEN_AXES; ++axis)
+		if (scaled(ring, axis, now.axes[axis]) != scaled(ring, axis, ring->last.axes[axis]))
+			record(ring, RAVEN_INPUT_AXIS, axis, scaled(ring, axis, now.axes[axis]));
+	for (DWORD hat = 0; hat < now.hat_count; ++hat)
+		if (now.hats[hat] != ring->last.hats[hat])
+			record(ring, PAD_HAT, hat, now.hats[hat]);
+	for (DWORD button = 0; button < now.button_count; ++button)
+		if ((now.buttons[button / 32] ^ ring->last.buttons[button / 32]) >> (button % 32) & 1)
+			record(ring, RAVEN_INPUT_BUTTON, button, now.buttons[button / 32] >> (button % 32) & 1 ? 0x80 : 0);
+	ring->last = now;
+	return TRUE;
+}
+
+/* As RavenInputRead gives the changes of the mouse and the keyboard. */
+DWORD pad_records(device *owner, DWORD after, RavenInputRecord *records, DWORD capacity, RavenInputState *state)
+{
+	const pad_ring *ring = owner->pad;
+	pad_update(owner);
+	memset(state, 0, sizeof *state);
+	state->sequence = ring->sequence;
+	state->oldest = ring->sequence >= PAD_KEPT ? ring->sequence - PAD_KEPT + 1 : 1;
+	DWORD count = 0;
+	for (DWORD number = after + 1 > state->oldest ? after + 1 : state->oldest; number <= ring->sequence && count < capacity; ++number)
+		records[count++] = ring->records[number % PAD_KEPT];
+	return count;
+}
+
+/* What an object of the controller stands at: an axis in its range, a hat's direction or -1, 0x80 for a button down. */
+LONG pad_value(const device *owner, const device_object *object)
+{
+	const RavenGamepad *pad = &owner->pad->last;
+	if (object->type & DIDFT_AXIS)
+		return scaled(owner->pad, object->code, pad->axes[object->code]);
+	if (object->type & DIDFT_POV)
+		return pad->hats[object->code];
+	return pad->buttons[object->code / 32] >> (object->code % 32) & 1 ? 0x80 : 0;
+}
+
+void pad_object_name(const device_object *object, WCHAR *name, int size)
+{
+	static const WCHAR *const axes[RAVEN_AXES] = {L"X Axis", L"Y Axis", L"Z Axis", L"X Rotation", L"Y Rotation", L"Z Rotation", L"Slider", L"Slider"};
+	WCHAR text[16] = L"Button ";
+	if (object->type & DIDFT_AXIS) {
+		lstrcpynW(name, axes[object->code], size);
+	} else if (object->type & DIDFT_POV) {
+		lstrcpynW(name, L"Hat Switch", size);
+	} else {
+		WCHAR *at = text + 7;
+		if (object->code >= 100)
+			*at++ = (WCHAR)(L'0' + object->code / 100);
+		if (object->code >= 10)
+			*at++ = (WCHAR)(L'0' + object->code / 10 % 10);
+		*at++ = (WCHAR)(L'0' + object->code % 10);
+		*at = 0;
+		lstrcpynW(name, text, size);
+	}
+}
