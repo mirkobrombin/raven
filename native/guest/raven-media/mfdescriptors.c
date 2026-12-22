@@ -72,3 +72,99 @@ static HRESULT WINAPI collection_get(IMFCollection *self, DWORD index, IUnknown 
 	IUnknown_AddRef(*out);
 	return S_OK;
 }
+
+/* An element past the end leaves empty places before it. */
+static HRESULT WINAPI collection_insert(IMFCollection *self, DWORD index, IUnknown *element)
+{
+	collection *list = (collection *)self;
+	const DWORD count = max(list->count, index) + 1;
+	if (!count || count > MAXLONG / sizeof *list->elements)
+		return E_OUTOFMEMORY;
+	if (count > list->room) {
+		const DWORD room = max(count, list->room * 2);
+		IUnknown **elements = LocalAlloc(LPTR, room * sizeof *elements);
+		if (!elements)
+			return E_OUTOFMEMORY;
+		if (list->count)
+			memcpy(elements, list->elements, list->count * sizeof *elements);
+		LocalFree(list->elements);
+		list->elements = elements;
+		list->room = room;
+	}
+	if (index < list->count)
+		memmove(&list->elements[index + 1], &list->elements[index], (list->count - index) * sizeof *list->elements);
+	else
+		memset(&list->elements[list->count], 0, (index - list->count) * sizeof *list->elements);
+	if ((list->elements[index] = element))
+		IUnknown_AddRef(element);
+	list->count = count;
+	return S_OK;
+}
+
+static HRESULT WINAPI collection_add(IMFCollection *self, IUnknown *element) { return collection_insert(self, ((collection *)self)->count, element); }
+
+static HRESULT WINAPI collection_remove(IMFCollection *self, DWORD index, IUnknown **out)
+{
+	collection *list = (collection *)self;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (index >= list->count)
+		return E_INVALIDARG;
+	*out = list->elements[index];
+	--list->count;
+	memmove(&list->elements[index], &list->elements[index + 1], (list->count - index) * sizeof *list->elements);
+	return S_OK;
+}
+
+static IMFCollectionVtbl collection_table = {
+	collection_query, collection_reference, collection_release, collection_count, collection_get, collection_add, collection_remove, collection_insert, collection_clear
+};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateCollection(IMFCollection **out)
+{
+	collection *list;
+	if (!out)
+		return E_POINTER;
+	if (!(list = LocalAlloc(LPTR, sizeof *list)))
+		return E_OUTOFMEMORY;
+	list->face.lpVtbl = &collection_table;
+	list->references = 1;
+	*out = &list->face;
+	return S_OK;
+}
+
+/* Streams ---------------------------------------------------------------------------------------------------- */
+
+typedef struct {
+	IMFStreamDescriptor face;
+	IMFAttributes *attributes;
+	IMFMediaTypeHandler handler;
+	LONG references;
+	DWORD id;
+	CRITICAL_SECTION lock;
+	IMFMediaType *current;
+	DWORD count;
+	IMFMediaType *types[];
+} stream_descriptor;
+
+FORWARD_ATTRIBUTES(stream, IMFStreamDescriptor, stream_descriptor)
+
+static stream_descriptor *stream_of_handler(IMFMediaTypeHandler *self) { return CONTAINING_RECORD(self, stream_descriptor, handler); }
+
+static HRESULT WINAPI stream_query(IMFStreamDescriptor *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFAttributes) || guid_equal(iid, &IID_IMFStreamDescriptor))
+		*out = self;
+	else if (guid_equal(iid, &IID_IMFMediaTypeHandler))
+		*out = &((stream_descriptor *)self)->handler;
+	else
+		return E_NOINTERFACE;
+	IMFStreamDescriptor_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI stream_reference(IMFStreamDescriptor *self) { return (ULONG)InterlockedIncrement(&((stream_descriptor *)self)->references); }
