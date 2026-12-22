@@ -535,3 +535,79 @@ private:
 	const bool keep_signature;
 	const ReadMemory &read;
 };
+
+class Decoder {
+public:
+	Decoder(StructureImage &image, size_t width, bool keep_signature) : image(image), width(width), keep_signature(keep_signature) {}
+
+	bool decode(const Schema &schema, Cursor &from, size_t at)
+	{
+		if (schema.op == Op::record)
+			return fields(schema, from, at);
+		if (schema.op == Op::pointer) {
+			if (from.tag() != schema.tag)
+				return true;
+			const size_t target = image.reserve(shape(schema.parts[0], width).size);
+			image.point(at, target);
+			return decode(schema.parts[0], from, target);
+		}
+		const bool is_time = schema.op == Op::time;
+		if (schema.optional && (from.empty() || (is_time ? from.tag() != tag_utc && from.tag() != tag_time : schema.tag && from.tag() != schema.tag)))
+			return true;
+		const auto found = from.next();
+		if (!found || (schema.tag && found->tag != schema.tag))
+			return false;
+		const auto &content = found->content;
+		switch (schema.op) {
+		case Op::any:
+		case Op::parameters: return blob(at, found->whole);
+		case Op::identifier: return narrow(at, identifier_text(content));
+		case Op::number: return put_number(at, content);
+		case Op::flagged: return put(at, 1) && put_number(at + 4, content);
+		case Op::boolean: return content.size() == 1 && put(at, content[0] != 0);
+		case Op::integer:
+		case Op::natural: {
+			auto value = content;
+			if (value.empty())
+				return false;
+			if (schema.op == Op::natural && value.size() > 1 && !value[0])
+				value.erase(value.begin());
+			std::reverse(value.begin(), value.end());
+			return blob(at, value);
+		}
+		case Op::octets: return blob(at, content);
+		case Op::bits:
+		case Op::trimmed:
+		case Op::signature: {
+			if (content.empty() || content[0] > 7)
+				return false;
+			Bytes value(content.begin() + 1, content.end());
+			if (schema.op == Op::signature && !keep_signature)
+				std::reverse(value.begin(), value.end());
+			return blob(at, value) && put(at + 2 * width, content[0]);
+		}
+		case Op::time: {
+			const auto ticks = found->tag == tag_utc || found->tag == tag_time ? time_ticks(*found) : std::nullopt;
+			if (ticks)
+				image.put(at, &*ticks, 8);
+			return ticks.has_value();
+		}
+		case Op::wrapped: {
+			Cursor inside(content);
+			return decode(schema.parts[0], inside, at);
+		}
+		case Op::list: return items(schema.parts[0], content, at);
+		case Op::alternative: return alternative_name(*found, at);
+		case Op::point_name: {
+			Cursor inside(content);
+			const auto name = inside.next();
+			// The other form, a name relative to the issuer's, has no fields.
+			if (!name)
+				return false;
+			return name->tag == context(0, true) ? put(at, 1) && items(alternative, name->content, at + width) : put(at, 2);
+		}
+		case Op::value:
+		case Op::wide_value: return text_value(*found, schema.op == Op::wide_value, at);
+		default: return false;
+		}
+	}
