@@ -471,3 +471,80 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 	registry.add("CertFreeCertificateChainEngine", 1, [](ApiCall &) {});
 	// CertFindChainInStore(store, encoding, flags, type, parameters, previous): the chains of certificates whose private key is here, for one
 	// of the issuers and the use that CERT_CHAIN_FIND_BY_ISSUER_PARA names.
+	registry.add("CertFindChainInStore", 6, [&objects, &registry](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		if (!store || call.u32(3) != 1) {
+			call.fail(store ? error_invalid_parameter : error_invalid_handle);
+			return;
+		}
+		Layout parameters(width);
+		parameters.dword();
+		const auto use_at = parameters.pointer();
+		parameters.dword();
+		parameters.dword();
+		const auto count_at = parameters.dword(), issuers_at = parameters.pointer();
+		const uint32_t issuers = call[4] ? call.load<uint32_t>(call[4] + count_at) : 0;
+		const auto use = call[4] && call.load_pointer(call[4] + use_at) ? call.narrow(call.load_pointer(call[4] + use_at), 128) : std::string();
+		const auto certificates = store->all();
+		size_t next = 0;
+		if (call[5]) {
+			const auto simple = call.load_pointer(call.load_pointer(call[5] + 16));
+			const auto previous = certificate_encoding(call, call.load_pointer(call.load_pointer(call.load_pointer(simple + 16)) + width));
+			next = size_t(std::find(certificates.begin(), certificates.end(), previous) - certificates.begin()) + 1;
+			serve(registry, call, "CertFreeCertificateChain", {call[5]});
+		}
+		const auto scratch = call.lend(std::vector<uint8_t>(width));
+		for (; next < certificates.size(); ++next) {
+			const auto certificate = parse_certificate(certificates[next]);
+			if (!certificate || !certificate_properties().key(certificates[next]))
+				continue;
+			const auto issuer = der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get()));
+			bool wanted = !issuers;
+			for (uint32_t index = 0; index < issuers && !wanted; ++index)
+				wanted = blob_bytes(call, call.load_pointer(call[4] + issuers_at) + index * 2 * width) == issuer;
+			if (const auto uses = key_uses(certificate.get()); wanted && uses && !use.empty())
+				wanted = std::find(uses->begin(), uses->end(), use) != uses->end();
+			if (!wanted)
+				continue;
+			constexpr uint32_t find_existing = 13 << 16;
+			const auto leaf = serve(registry, call, "CertCreateCertificateContext", {1, call.lend(certificates[next]), certificates[next].size()});
+			const auto own = leaf ? serve(registry, call, "CertFindCertificateInStore", {call[0], 1, 0, find_existing, leaf, 0}) : 0;
+			const bool built = own && serve(registry, call, "CertGetCertificateChain", {0, own, 0, call[0], 0, 0, 0, scratch});
+			for (const auto held : {leaf, own})
+				if (held)
+					serve(registry, call, "CertFreeCertificateContext", {held});
+			if (built) {
+				call.ret(call.load_pointer(scratch));
+				return;
+			}
+		}
+		call.fail(error_not_found);
+	});
+}
+
+// CRYPT_KEY_PROV_INFO: the container and the provider of a certificate's private key, their type and flags, and which of its keys it is.
+struct KeyProvider {
+	std::u16string container, provider;
+	uint32_t type = 1, flags = 0, use = 1;
+
+	std::vector<uint8_t> packed() const
+	{
+		std::vector<uint8_t> bytes;
+		for (const uint32_t word : {type, flags, use, uint32_t(container.size())})
+			bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&word), reinterpret_cast<const uint8_t *>(&word) + 4);
+		const auto text = container + provider;
+		bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(text.data()), reinterpret_cast<const uint8_t *>(text.data() + text.size()));
+		return bytes;
+	}
+	static std::optional<KeyProvider> unpacked(const std::vector<uint8_t> &bytes)
+	{
+		if (bytes.size() < 16)
+			return std::nullopt;
+		uint32_t words[4];
+		std::memcpy(words, bytes.data(), 16);
+		std::u16string text((bytes.size() - 16) / 2, 0);
+		std::memcpy(text.data(), bytes.data() + 16, text.size() * 2);
+		return KeyProvider{text.substr(0, words[3]), text.substr(words[3]), words[0], words[1], words[2]};
+	}
+};
