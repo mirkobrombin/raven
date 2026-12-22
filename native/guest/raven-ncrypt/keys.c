@@ -316,3 +316,95 @@ static SECURITY_STATUS import_file(NCRYPT_PROV_HANDLE provider, const NCryptBuff
 	measure(*out);
 	return ERROR_SUCCESS;
 }
+
+static SECURITY_STATUS import_blob(NCRYPT_PROV_HANDLE provider, const WCHAR *type, const NCryptBufferDesc *list, const WCHAR *name, BYTE *data, DWORD size, DWORD flags, struct key **out)
+{
+	const NCryptBuffer *curve = parameter(list, NCRYPTBUFFER_ECC_CURVE_NAME);
+	const struct algorithm *algorithm;
+	BOOL secret = FALSE;
+	SECURITY_STATUS status;
+	if (!lstrcmpW(type, NCRYPT_CIPHER_KEY_BLOB)) {
+		/* The name of the algorithm and the secret follow the header. */
+		const NCRYPT_KEY_BLOB_HEADER *header = (const NCRYPT_KEY_BLOB_HEADER *)data;
+		BCRYPT_KEY_DATA_BLOB_HEADER *plain;
+		if (size < sizeof *header || header->dwMagic != NCRYPT_CIPHER_KEY_BLOB_MAGIC || header->cbSize < sizeof *header || header->cbAlgName > size || header->cbKeyData > 64 ||
+			header->cbSize > size || header->cbSize + header->cbAlgName + header->cbKeyData > size)
+			return NTE_BAD_DATA;
+		algorithm = find_algorithm((const WCHAR *)(data + header->cbSize));
+		if (!algorithm || algorithm->operations != NCRYPT_CIPHER_OPERATION)
+			return NTE_NOT_SUPPORTED;
+		*out = new_key(provider, algorithm, name, flags);
+		plain = *out ? take(sizeof *plain + header->cbKeyData) : NULL;
+		if (!plain) {
+			if (*out)
+				free_key(*out);
+			return NTE_NO_MEMORY;
+		}
+		plain->dwMagic = BCRYPT_KEY_DATA_BLOB_MAGIC;
+		plain->dwVersion = BCRYPT_KEY_DATA_BLOB_VERSION1;
+		plain->cbKeyData = header->cbKeyData;
+		memcpy(plain + 1, data + header->cbSize + header->cbAlgName, header->cbKeyData);
+		status = load_blob(*out, BCRYPT_KEY_DATA_BLOB, (BYTE *)plain, sizeof *plain + header->cbKeyData);
+		SecureZeroMemory(plain, sizeof *plain + header->cbKeyData);
+		give_back(plain);
+		secret = TRUE;
+	} else {
+		if (!lstrcmpW(type, LEGACY_RSAPUBLIC_BLOB) || !lstrcmpW(type, LEGACY_RSAPRIVATE_BLOB)) {
+			algorithm = find_algorithm(L"RSA");
+			secret = !lstrcmpW(type, LEGACY_RSAPRIVATE_BLOB);
+		} else {
+			algorithm = blob_algorithm(data, size, &secret);
+		}
+		if (!algorithm)
+			return NTE_NOT_SUPPORTED;
+		*out = new_key(provider, algorithm, name, flags);
+		if (!*out)
+			return NTE_NO_MEMORY;
+		if (curve && curve->pvBuffer)
+			lstrcpynW((*out)->curve, curve->pvBuffer, min(ALGORITHM_LENGTH, curve->cbBuffer / sizeof(WCHAR) + 1));
+		status = load_blob(*out, type, data, size);
+	}
+	(*out)->secret = secret;
+	if (status != ERROR_SUCCESS)
+		free_key(*out);
+	return status;
+}
+
+SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE wrapping, LPCWSTR type, NCryptBufferDesc *list, NCRYPT_KEY_HANDLE *out, PBYTE data, DWORD size, DWORD flags)
+{
+	const NCryptBuffer *named = parameter(list, NCRYPTBUFFER_PKCS_KEY_NAME);
+	const WCHAR *name = named ? named->pvBuffer : NULL;
+	struct key *key;
+	SECURITY_STATUS status;
+	if (!is_provider(provider))
+		return NTE_INVALID_HANDLE;
+	if (!type || !out || !data)
+		return NTE_INVALID_PARAMETER;
+	if (wrapping)
+		return NTE_NOT_SUPPORTED;
+	if (name && !(flags & NCRYPT_OVERWRITE_KEY_FLAG) && key_exists(name, flags & NCRYPT_MACHINE_KEY_FLAG))
+		return NTE_EXISTS;
+	if (!lstrcmpW(type, NCRYPT_PKCS8_PRIVATE_KEY_BLOB))
+		status = import_file(provider, list, name, data, size, flags, &key);
+	else
+		status = import_blob(provider, type, list, name, data, size, flags, &key);
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (!(flags & NCRYPT_DO_NOT_FINALIZE_FLAG)) {
+		/* Only a key with its private half is worth keeping. */
+		if (key->name[0] && key->secret)
+			status = save_key(key);
+		key->ready = status == ERROR_SUCCESS;
+	}
+	if (status == ERROR_SUCCESS)
+		*out = (NCRYPT_KEY_HANDLE)key;
+	else
+		free_key(key);
+	return status;
+}
+
+static BOOL ends_with_private(const WCHAR *type)
+{
+	return !lstrcmpW(type, BCRYPT_PRIVATE_KEY_BLOB) || !lstrcmpW(type, L"RSAPRIVATEBLOB") || !lstrcmpW(type, L"RSAFULLPRIVATEBLOB") || !lstrcmpW(type, L"ECCPRIVATEBLOB") ||
+		!lstrcmpW(type, L"DHPRIVATEBLOB") || !lstrcmpW(type, LEGACY_RSAPRIVATE_BLOB);
+}
