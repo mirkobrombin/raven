@@ -718,3 +718,25 @@ BOOL WINAPI FindNextUrlCacheGroup(HANDLE handle, GROUPID *id, LPVOID reserved)
 	*id = search->ids[search->at++];
 	return TRUE;
 }
+
+HANDLE WINAPI FindFirstUrlCacheGroup(DWORD flags, DWORD filter, LPVOID condition, DWORD condition_size, GROUPID *id, LPVOID reserved)
+{
+	struct search *search = take(sizeof *search);
+	DWORD count = 1;
+	if (!search)
+		return NULL;
+	open_index();
+	for (const struct cache_group *group = *first_group(); group; group = group->next)
+		++count;
+	search->magic = SEARCH_MAGIC;
+	search->ids = take(count * sizeof *search->ids);
+	for (const struct cache_group *group = *first_group(); group && search->ids; group = group->next)
+		search->ids[search->count++] = group->id;
+	close_index(FALSE);
+	if (FindNextUrlCacheGroup(search, id, NULL))
+		return search;
+	count = GetLastError();
+	FindCloseUrlCache(search);
+	SetLastError(count);
+	return NULL;
+}
