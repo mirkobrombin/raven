@@ -11,6 +11,16 @@
 #include <cfgmgr32.h>
 #include <devpkey.h>
 
+/* There is no C library here, and comparing two GUIDs calls for this one. */
+int memcmp(const void *left, const void *right, size_t size)
+{
+	const unsigned char *a = left, *b = right;
+	for (; size; --size, ++a, ++b)
+		if (*a != *b)
+			return *a - *b;
+	return 0;
+}
+
 static const GUID display_class = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
 static const GUID disk_interface = {0x53f56307, 0xb6bf, 0x11d0, {0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b}};
 static WCHAR names[32768], text[1024], other[1024];
