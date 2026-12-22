@@ -61,3 +61,101 @@ bool uses_source(uint32_t rop)
 }
 
 }
+
+void NativeDesktop::register_mapped_images(ApiRegistry &registry)
+{
+	const auto plain = [&registry](std::string_view name) { return registry.find(name)->second; };
+	const auto stretch = plain("StretchBlt"), blend = plain("GdiAlphaBlend");
+	const auto turned_image = [this](DesktopDC &dc, const DeviceMap &map, const std::array<int32_t, 4> &image, DesktopDC *source, const ImageBox &from,
+		uint32_t rop, std::optional<uint32_t> blending) {
+		Painter painter(objects, dc);
+		const auto *bitmap = source ? objects.bitmap(source->bitmap) : nullptr;
+		if (source && !bitmap)
+			throw uint32_t(6);
+		if (blending && bitmap->depth != 32)
+			throw uint32_t(120);
+		// The image is read whole before anything is drawn, as it may lie on the same surface.
+		std::vector<uint8_t> pixels;
+		if (bitmap)
+			pixels.assign(bitmap->pixels().begin(), bitmap->pixels().end());
+		const size_t stride = bitmap ? bitmap_row_bytes(*bitmap) : 0;
+		const auto &brush = selected_brush(objects, dc);
+		const int64_t brush_x = int64_t(dc.origin_x) + dc.brush_org_x, brush_y = int64_t(dc.origin_y) + dc.brush_org_y;
+		each_turned_pixel(dc, map, image, [&](int64_t x, int64_t y, double u, double v) {
+			if (!painter.visible(x, y))
+				return;
+			const uint32_t present = painter.read(x, y);
+			const uint8_t *row = nullptr;
+			int64_t column = 0;
+			if (bitmap) {
+				column = pixel_at(from.x, from.width, u) + source->origin_x;
+				const int64_t line = pixel_at(from.y, from.height, v) + source->origin_y;
+				if (column < 0 || line < 0 || column >= bitmap->width || line >= bitmap->height)
+					return;
+				row = pixels.data() + size_t(bitmap->top_down ? line : bitmap->height - 1 - line) * stride;
+			}
+			uint32_t result = 0;
+			if (blending) {
+				// BLENDFUNCTION: a constant alpha in the third byte, and AC_SRC_ALPHA in the last for premultiplied pixels with their own.
+				const uint32_t constant = *blending >> 16 & 0xff;
+				const bool own = *blending >> 24 & 1;
+				const auto *pixel = row + size_t(column) * 4;
+				const uint32_t alpha = own ? pixel[3] * constant / 255 : constant;
+				for (int channel = 0; channel < 3; ++channel) {
+					const uint32_t below = present >> (channel * 8) & 0xff;
+					result |= std::min((pixel[2 - channel] * constant + below * (255 - alpha)) / 255, 255u) << (channel * 8);
+				}
+			} else {
+				const uint32_t ink = row ? bitmap_color(*bitmap, row, column) : 0;
+				const auto pattern = brush_color_at(brush, dc, x - brush_x, y - brush_y);
+				const uint32_t paint = pattern.second ? pattern.first : present;
+				for (int shift = 0; shift < 24; shift += 8)
+					result |= uint32_t(combine_ternary(rop, uint8_t(paint >> shift), uint8_t(ink >> shift), uint8_t(present >> shift))) << shift;
+			}
+			painter.plot(x, y, result, 13);
+		});
+		if (painter.changed() && dc.leased)
+			drew(dc);
+	};
+	// BitBlt, PatBlt, StretchBlt and the blends convert the destination by its context and the source by its own, which may be mapped when
+	// the destination is not. No transfer reads from a turned context.
+	const auto transfer = [this, turned_image](ApiCall &call, const ApiHandler &previous, const ApiHandler &through, uint64_t source_handle,
+		const std::array<int32_t, 4> &from, uint64_t operation, bool blending) {
+		auto *dc = objects.dc(call[0]);
+		auto *source = source_handle ? objects.dc(source_handle) : nullptr;
+		if (!dc || (source_handle && !source) || (!dc->mapped && (!source || !source->mapped))) {
+			previous(call);
+			return;
+		}
+		const DeviceMap map(*dc);
+		const std::array<int32_t, 4> to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		ImageBox origin{from[0], from[1], from[2], from[3]};
+		if (source) {
+			const DeviceMap source_map(*source);
+			if (!source_map.upright)
+				throw uint32_t(2004);
+			if (source->mapped)
+				origin = image_box(source_map, from[0], from[1], from[2], from[3]);
+		}
+		if (!map.upright) {
+			if (source && (!origin.width || !origin.height))
+				throw uint32_t(87);
+			turned_image(*dc, map, to, source, origin, uint32_t(operation), blending ? std::optional(uint32_t(operation)) : std::nullopt);
+			call.ret(1);
+			return;
+		}
+		auto box = dc->mapped ? image_box(map, to[0], to[1], to[2], to[3]) : ImageBox{to[0], to[1], to[2], to[3]};
+		if (blending) {
+			// A blend never mirrors: both rectangles are taken in order.
+			const auto order = [](int32_t &start, int32_t &extent) {
+				if (extent < 0) {
+					start += extent + 1;
+					extent = -extent;
+				}
+			};
+			order(box.x, box.width);
+			order(box.y, box.height);
+			order(origin.x, origin.width);
+			order(origin.y, origin.height);
+		}
+		auto converted = call.with({call[0], word(box.x), word(box.y), word(box.width), word(box.height), source_handle, word(origin.x), word(origin.y),
