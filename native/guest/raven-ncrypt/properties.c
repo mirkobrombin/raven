@@ -160,3 +160,56 @@ static BOOL fits(const struct algorithm *algorithm, DWORD bits)
 {
 	return bits >= algorithm->least && bits <= algorithm->most && (!algorithm->step || !((bits - algorithm->least) % algorithm->step));
 }
+
+/* Answers whether the property is one the storage knows by itself. */
+static BOOL set_known(struct key *key, const WCHAR *name, const BYTE *in, DWORD size, SECURITY_STATUS *status)
+{
+	DWORD number = 0;
+	if (size >= sizeof number)
+		memcpy(&number, in, sizeof number);
+	*status = size == sizeof number ? ERROR_SUCCESS : NTE_INVALID_PARAMETER;
+	if (!lstrcmpW(name, NCRYPT_LENGTH_PROPERTY)) {
+		if (*status == ERROR_SUCCESS)
+			*status = key->ready || key->handle ? NTE_BAD_KEY_STATE : !fits(key->algorithm, number) ? NTE_NOT_SUPPORTED : ERROR_SUCCESS;
+		if (*status == ERROR_SUCCESS)
+			key->bits = number;
+	} else if (!lstrcmpW(name, NCRYPT_EXPORT_POLICY_PROPERTY)) {
+		if (*status == ERROR_SUCCESS)
+			key->policy = number;
+	} else if (!lstrcmpW(name, NCRYPT_KEY_USAGE_PROPERTY)) {
+		if (*status == ERROR_SUCCESS)
+			key->usage = number;
+	} else if (!lstrcmpW(name, L"ECCCurveName")) {
+		*status = key->handle ? NTE_BAD_KEY_STATE : set_text(key->curve, in, size);
+	} else if (!lstrcmpW(name, NCRYPT_CHAINING_MODE_PROPERTY)) {
+		*status = key->algorithm->operations == NCRYPT_CIPHER_OPERATION ? set_text(key->mode, in, size) : NTE_NOT_SUPPORTED;
+		if (*status == ERROR_SUCCESS && key->handle)
+			*status = security_status(BCryptSetProperty(key->handle, BCRYPT_CHAINING_MODE, (BYTE *)key->mode, (lstrlenW(key->mode) + 1) * sizeof(WCHAR), 0));
+	} else if (!lstrcmpW(name, NCRYPT_ALGORITHM_PROPERTY) || !lstrcmpW(name, NCRYPT_ALGORITHM_GROUP_PROPERTY) || !lstrcmpW(name, NCRYPT_NAME_PROPERTY) || !lstrcmpW(name, NCRYPT_UNIQUE_NAME_PROPERTY)) {
+		*status = NTE_NOT_SUPPORTED;
+	} else {
+		return FALSE;
+	}
+	return TRUE;
+}
+
+SECURITY_STATUS WINAPI NCryptSetProperty(NCRYPT_HANDLE handle, LPCWSTR name, PBYTE in, DWORD size, DWORD flags)
+{
+	struct key *key = key_of(handle);
+	SECURITY_STATUS status;
+	/* The window that would own a question and the reason for it: no question is ever asked. */
+	const BOOL about_questions = name && (!lstrcmpW(name, NCRYPT_WINDOW_HANDLE_PROPERTY) || !lstrcmpW(name, NCRYPT_USE_CONTEXT_PROPERTY));
+	if (!key && !is_provider(handle))
+		return NTE_INVALID_HANDLE;
+	if (!name || (!in && size))
+		return NTE_INVALID_PARAMETER;
+	if (about_questions)
+		return ERROR_SUCCESS;
+	if (!key)
+		return NTE_NOT_SUPPORTED;
+	if (flags & NCRYPT_PERSIST_ONLY_FLAG || !set_known(key, name, in, size, &status))
+		status = set_custom_property(key, name, in, size, flags & (NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG));
+	if (status == ERROR_SUCCESS && key->saved && flags & (NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG))
+		status = save_key(key);
+	return status;
+}
