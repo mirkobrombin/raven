@@ -228,3 +228,55 @@ static BOOL give_header(const WCHAR *text, DWORD level, void *buffer, DWORD *siz
 	*size = length * unit;
 	return TRUE;
 }
+
+static BOOL query_info(HINTERNET name, DWORD level, void *buffer, DWORD *size, DWORD *index, BOOL wide)
+{
+	const DWORD number = level & HTTP_QUERY_HEADER_MASK, skip = index ? *index : 0;
+	const BOOL asked = (level & HTTP_QUERY_FLAG_REQUEST_HEADERS) != 0;
+	const WCHAR *found = NULL, *wanted = NULL;
+	WCHAR *made = NULL, *custom = NULL;
+	struct handle *request;
+	struct text digits = {0};
+	BOOL result;
+	if (!size)
+		return fail(ERROR_INVALID_PARAMETER);
+	request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	if (!request)
+		return FALSE;
+	if (!asked && !request->status) {
+		release(request);
+		return fail(ERROR_INTERNET_INCORRECT_HANDLE_STATE);
+	}
+	if (number == HTTP_QUERY_RAW_HEADERS || number == HTTP_QUERY_RAW_HEADERS_CRLF) {
+		found = made = raw_headers(request, asked, number == HTTP_QUERY_RAW_HEADERS_CRLF);
+	} else if (number == HTTP_QUERY_STATUS_CODE) {
+		add_number(&digits, request->status);
+		found = made = digits.data;
+	} else if (number == HTTP_QUERY_STATUS_TEXT) {
+		found = request->status_text;
+	} else if (number == HTTP_QUERY_VERSION) {
+		found = asked ? L"HTTP/1.1" : request->version;
+	} else if (number == HTTP_QUERY_REQUEST_METHOD) {
+		found = request->verb;
+	} else {
+		if (number == HTTP_QUERY_CUSTOM && buffer)
+			wanted = custom = wide ? copy_text(buffer) : widen(buffer);
+		else if (number < ARRAYSIZE(known_headers))
+			wanted = known_headers[number];
+		if (wanted)
+			found = find_header(asked ? &request->sent : &request->answered, wanted, skip);
+		if (found && index)
+			*index = skip + 1;
+	}
+	if (found)
+		result = give_header(found, level, buffer, size, wide, number == HTTP_QUERY_RAW_HEADERS);
+	else
+		result = fail(ERROR_HTTP_HEADER_NOT_FOUND);
+	give_back(made);
+	give_back(custom);
+	release(request);
+	return result;
+}
+
+BOOL WINAPI HttpQueryInfoW(HINTERNET name, DWORD level, LPVOID buffer, DWORD *size, DWORD *index) { return query_info(name, level, buffer, size, index, TRUE); }
+BOOL WINAPI HttpQueryInfoA(HINTERNET name, DWORD level, LPVOID buffer, DWORD *size, DWORD *index) { return query_info(name, level, buffer, size, index, FALSE); }
