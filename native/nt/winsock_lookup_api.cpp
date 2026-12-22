@@ -92,3 +92,81 @@ std::vector<uint8_t> protocol_record(const protoent &entry, uint64_t address, si
 	record.point(0, record.text(entry.p_name));
 	return record.bytes;
 }
+
+// A lookup under way on a host thread, which signals the descriptor when the answer is there.
+struct Lookup {
+	Lookup() : done(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
+	Lookup(const Lookup &) = delete;
+	Lookup &operator=(const Lookup &) = delete;
+	~Lookup() { ::close(done); }
+	const int done;
+	ResolvedHost host;
+	bool cancelled = false;
+};
+
+// The requests that have not posted their message yet, and the last number given out.
+struct Requests {
+	std::map<uint32_t, std::shared_ptr<Lookup>> pending;
+	uint32_t last = 0;
+};
+
+}
+
+void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	const auto requests = std::make_shared<Requests>();
+	struct Target {
+		uint64_t window;
+		uint32_t message;
+		uint64_t buffer;
+		uint32_t size;
+	};
+	// The answer goes into the program's buffer and the message tells the request, the bytes the answer takes and the error.
+	const auto deliver = [&context](uint32_t request, const Target &target, uint32_t error, const std::vector<uint8_t> &answer) {
+		if (!error && answer.size() > target.size)
+			error = wsaenobufs;
+		if (!error)
+			context.process.write_memory(target.buffer, answer);
+		if (context.post_window_message)
+			context.post_window_message(target.window, target.message, request, uint64_t(error) << 16 | (answer.size() & 0xffff));
+	};
+	const auto look_up = [&context, requests, deliver](ApiCall &call, const Target &target, std::function<ResolvedHost()> resolve) {
+		const auto lookup = std::make_shared<Lookup>();
+		if (lookup->done < 0) {
+			call.fail(wsaenobufs);
+			return;
+		}
+		const uint32_t request = ++requests->last;
+		requests->pending[request] = lookup;
+		std::thread([lookup, resolve = std::move(resolve)] {
+			lookup->host = resolve();
+			::eventfd_write(lookup->done, 1);
+		}).detach();
+		context.reactor->add([requests, lookup, request, target, deliver, width = call.pointer_width()] {
+			eventfd_t value;
+			if (!lookup->cancelled && ::eventfd_read(lookup->done, &value))
+				return false;
+			requests->pending.erase(request);
+			if (!lookup->cancelled)
+				deliver(request, target, lookup->host.error, lookup->host.error ? std::vector<uint8_t>() : host_record(lookup->host, target.buffer, width));
+			return true;
+		}, lookup->done, POLLIN);
+		call.ret(request);
+	};
+	registry.add("WSAAsyncGetHostByName", 5, [look_up](ApiCall &call) {
+		look_up(call, {call[0], call.u32(1), call[3], call.u32(4)}, [name = call[2] ? call.narrow(call[2], 1025) : std::string()] { return resolve_host(name); });
+	});
+	registry.add("WSAAsyncGetHostByAddr", 7, [look_up](ApiCall &call) {
+		if (!call[2] || call.i32(3) != 4 || call.i32(4) != AF_INET) {
+			call.fail(wsaeinval);
+			return;
+		}
+		look_up(call, {call[0], call.u32(1), call[5], call.u32(6)}, [address = call.load<uint32_t>(call[2])] { return resolve_address(address); });
+	});
+	// The databases of services and protocols are files of the host: the answer is there at once, and its message follows the call.
+	const auto answer = [requests, deliver](ApiCall &call, const Target &target, const std::optional<std::vector<uint8_t>> &record) {
+		const uint32_t request = ++requests->last;
+		deliver(request, target, record ? 0 : wsano_data, record.value_or(std::vector<uint8_t>()));
+		call.ret(request);
+	};
