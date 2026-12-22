@@ -73,3 +73,101 @@ static WCHAR *field(const WCHAR **at)
 	*at = *end == L'\t' ? end + 1 : end;
 	return copy_part(start, end - start);
 }
+
+static void load(void)
+{
+	WCHAR file[MAX_PATH + 64], *text;
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	const WCHAR *at;
+	HANDLE handle;
+	DWORD got = 0;
+	if (!store_file(file) || !GetFileAttributesExW(file, GetFileExInfoStandard, &data) || !CompareFileTime(&data.ftLastWriteTime, &read_at))
+		return;
+	handle = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
+		return;
+	text = take(data.nFileSizeLow + sizeof(WCHAR));
+	if (text)
+		ReadFile(handle, text, data.nFileSizeLow, &got, NULL);
+	CloseHandle(handle);
+	read_at = data.ftLastWriteTime;
+	/* The file has all the lasting ones, also those another process took away. */
+	for (struct cookie **place = &cookies; *place;) {
+		struct cookie *const old = *place;
+		if (old->lasting) {
+			*place = old->next;
+			drop(old);
+		} else {
+			place = &old->next;
+		}
+	}
+	for (at = text; at && *at; at += *at == L'\n') {
+		struct cookie *cookie = take(sizeof *cookie);
+		WCHAR *flags, *expires;
+		ULARGE_INTEGER time;
+		if (!cookie)
+			break;
+		cookie->domain = field(&at);
+		cookie->path = field(&at);
+		flags = field(&at);
+		expires = field(&at);
+		cookie->name = field(&at);
+		cookie->value = field(&at);
+		while (*at && *at != L'\n')
+			++at;
+		cookie->lasting = TRUE;
+		cookie->secure = flags && find_character(flags, L's') != NULL;
+		cookie->hidden = flags && find_character(flags, L'h') != NULL;
+		cookie->host_only = flags && find_character(flags, L'o') != NULL;
+		time.QuadPart = expires ? read_number(expires) : 0;
+		cookie->expires.dwLowDateTime = time.LowPart;
+		cookie->expires.dwHighDateTime = time.HighPart;
+		give_back(flags);
+		give_back(expires);
+		if (cookie->value && cookie->domain[0] && !past(&cookie->expires))
+			insert(cookie);
+		else
+			drop(cookie);
+	}
+	give_back(text);
+}
+
+static void save(void)
+{
+	WCHAR file[MAX_PATH + 64];
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	struct text text = {0};
+	HANDLE handle;
+	DWORD put;
+	if (!store_file(file))
+		return;
+	for (const struct cookie *cookie = cookies; cookie; cookie = cookie->next) {
+		const ULARGE_INTEGER time = {{cookie->expires.dwLowDateTime, cookie->expires.dwHighDateTime}};
+		if (!cookie->lasting || past(&cookie->expires))
+			continue;
+		add_text(&text, cookie->domain);
+		add_text(&text, L"\t");
+		add_text(&text, cookie->path);
+		add_text(&text, L"\t-");
+		add_text(&text, cookie->secure ? L"s" : L"");
+		add_text(&text, cookie->hidden ? L"h" : L"");
+		add_text(&text, cookie->host_only ? L"o" : L"");
+		add_text(&text, L"\t");
+		add_number(&text, time.QuadPart);
+		add_text(&text, L"\t");
+		add_text(&text, cookie->name);
+		add_text(&text, L"\t");
+		add_text(&text, cookie->value);
+		add_text(&text, L"\n");
+	}
+	handle = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle != INVALID_HANDLE_VALUE) {
+		WriteFile(handle, text.data, (DWORD)(text.length * sizeof(WCHAR)), &put, NULL);
+		CloseHandle(handle);
+		if (GetFileAttributesExW(file, GetFileExInfoStandard, &data))
+			read_at = data.ftLastWriteTime;
+	}
+	give_back(text.data);
+}
+
+/* ---- setting ---- */
