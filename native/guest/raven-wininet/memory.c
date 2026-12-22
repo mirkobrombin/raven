@@ -186,3 +186,23 @@ WCHAR *escape_path(const WCHAR *path)
 	}
 	return text.data;
 }
+
+/* Hands a text out with its size: in bytes, or in characters where the function counts those. What fits is answered without the final
+ * zero, and what does not with it. */
+BOOL give_text(const WCHAR *text, void *buffer, DWORD *size, BOOL wide, BOOL characters)
+{
+	const DWORD unit = wide && !characters ? sizeof(WCHAR) : 1;
+	const DWORD length = wide ? lstrlenW(text) : WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL) - 1;
+	if (!size)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!buffer || *size < (length + 1) * unit) {
+		*size = (length + 1) * unit;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	if (wide)
+		memcpy(buffer, text, (length + 1) * sizeof(WCHAR));
+	else
+		WideCharToMultiByte(CP_ACP, 0, text, -1, buffer, length + 1, NULL, NULL);
+	*size = length * unit;
+	return TRUE;
+}
