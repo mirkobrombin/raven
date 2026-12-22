@@ -181,3 +181,90 @@ typedef struct { unsigned control, status; } FloatEnvironment;
 #define FLOAT_STANDARD 0x1f
 
 OWN(int, fetestexcept)(int flags) { return (int)(raven_crt__statusfp() & (unsigned)flags & FLOAT_STANDARD); }
+
+OWN(int, fegetenv)(FloatEnvironment *out)
+{
+	out->control = raven_crt__control87(0, 0) | ENVIRONMENT_MARK;
+	out->status = raven_crt__statusfp();
+	return 0;
+}
+
+static void raise_flags(unsigned named)
+{
+	const unsigned state = read_sse();
+	write_sse((state & ~0x3fu) | unit_bits(named));
+}
+
+OWN(int, fesetenv)(const FloatEnvironment *from)
+{
+	_fpreset();
+	if (from->control & ENVIRONMENT_MARK) {
+		raven_crt__control87(from->control, 0x030f031fu | FLOAT_DENORMAL);
+		raise_flags(from->status);
+	}
+	return 0;
+}
+
+OWN(int, feholdexcept)(FloatEnvironment *out)
+{
+	raven_crt_fegetenv(out);
+	raven_crt__clearfp();
+	raven_crt__control87(FLOAT_EXCEPTIONS, FLOAT_EXCEPTIONS);
+	return 0;
+}
+
+OWN(int, feclearexcept)(int flags)
+{
+	const unsigned kept = raven_crt__statusfp() & ~((unsigned)flags & FLOAT_STANDARD);
+	__asm__ volatile("fnclex");
+	raise_flags(kept);
+	return 0;
+}
+
+OWN(int, fegetexceptflag)(unsigned long *out, int flags) { *out = (unsigned long)raven_crt_fetestexcept(flags); return 0; }
+OWN(int, fesetexceptflag)(const unsigned long *from, int flags)
+{
+	const unsigned kept = raven_crt__statusfp() & ~((unsigned)flags & FLOAT_STANDARD);
+	__asm__ volatile("fnclex");
+	raise_flags(kept | (unsigned)(*from & (unsigned long)flags & FLOAT_STANDARD));
+	return 0;
+}
+
+/* ---- single precision, and forms by another name ---- */
+
+OWN(float, erff)(float x) { return (float)erf(x); }
+OWN(float, erfcf)(float x) { return (float)erfc(x); }
+OWN(float, tgammaf)(float x) { return (float)tgamma(x); }
+OWN(float, _logbf)(float x) { return (float)_logb(x); }
+OWN(double, _scalb)(double x, long exponent) { return ldexp(x, (int)exponent); }
+OWN(float, _scalbf)(float x, long exponent) { return (float)ldexp(x, (int)exponent); }
+OWN(float, nexttowardf)(float x, double y)
+{
+	return (double)x == y ? (float)y : x != x || y != y ? (float)(x + y) : nextafterf(x, y > x ? 1.0f / 0.0f : -1.0f / 0.0f);
+}
+OWN(long long, llrintf)(float x) { return (long long)rint(x); }
+OWN(double, _chgsign)(double x) { return -x; }
+OWN(float, _chgsignf)(float x) { return -x; }
+OWN(double, fdim)(double x, double y) { return x != x || y != y ? x + y : x > y ? x - y : 0; }
+OWN(float, fdimf)(float x, float y) { return x != x || y != y ? x + y : x > y ? x - y : 0; }
+
+OWN(int, _fpclassf)(float x)
+{
+	/* A value too small for a normal single one is denormal, though a double holds it as a normal one. */
+	const float size = x < 0 ? -x : x;
+	return size > 0 && size < 1.17549435e-38f ? (x < 0 ? 0x10 : 0x80) : _fpclass(x);
+}
+
+/* The remainder, with the sign and the low bits of the quotient that was rounded to the nearest whole number. */
+OWN(double, remquo)(double x, double y, int *quotient)
+{
+	const double rest = remainder(x, y);
+	*quotient = 0;
+	if (rest == rest && y - y == 0) {
+		const double part = fmod(fabs(x), fabs(y) * 8);
+		const int whole = (int)rint(part / fabs(y)) & 7;
+		*quotient = (x < 0) != (y < 0) ? -whole : whole;
+	}
+	return rest;
+}
+OWN(float, remquof)(float x, float y, int *quotient) { return (float)raven_crt_remquo(x, y, quotient); }
