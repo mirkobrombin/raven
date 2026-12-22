@@ -424,3 +424,101 @@ static HRESULT WINAPI accessible_get_accFocus(IAccessible *iface, VARIANT *child
 	V_VT(child) = VT_DISPATCH;
 	return window_object(thread.hwndFocus, (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)&V_DISPATCH(child));
 }
+
+static HRESULT WINAPI accessible_get_accSelection(IAccessible *iface, VARIANT *children)
+{
+	const struct window_object *object = from_accessible(iface);
+	LRESULT selected;
+	if (!children)
+		return E_POINTER;
+	V_VT(children) = VT_EMPTY;
+	if (!list_items(object) || (selected = SendMessageW(object->window, LB_GETCURSEL, 0, 0)) < 0)
+		return S_FALSE;
+	V_VT(children) = VT_I4;
+	V_I4(children) = (LONG)selected + 1;
+	return S_OK;
+}
+
+static BOOL is_button(DWORD role)
+{
+	return role == ROLE_SYSTEM_PUSHBUTTON || role == ROLE_SYSTEM_CHECKBUTTON || role == ROLE_SYSTEM_RADIOBUTTON;
+}
+
+static HRESULT WINAPI accessible_get_accDefaultAction(IAccessible *iface, VARIANT child, BSTR *action)
+{
+	const struct window_object *object = from_accessible(iface);
+	const HRESULT known = nothing(object, &child, action);
+	const DWORD role = object_role(object);
+	if (known != S_FALSE)
+		return known;
+	if (item_of(object, &child))
+		*action = SysAllocString(L"Double Click");
+	else if (role == ROLE_SYSTEM_PUSHBUTTON)
+		*action = SysAllocString(L"Press");
+	else if (is_button(role))
+		*action = SysAllocString(role == ROLE_SYSTEM_CHECKBUTTON && SendMessageW(object->window, BM_GETCHECK, 0, 0) == BST_CHECKED ? L"Uncheck" : L"Check");
+	return *action ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI accessible_accDoDefaultAction(IAccessible *iface, VARIANT child)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	if (item < 0)
+		return E_INVALIDARG;
+	if (item || !is_button(object_role(object)))
+		return DISP_E_MEMBERNOTFOUND;
+	PostMessageW(object->window, BM_CLICK, 0, 0);
+	return S_OK;
+}
+
+static HRESULT WINAPI accessible_accSelect(IAccessible *iface, LONG flags, VARIANT child)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	if (item < 0 || !flags)
+		return E_INVALIDARG;
+	if (item && flags & SELFLAG_TAKESELECTION && SendMessageW(object->window, LB_SETCURSEL, item - 1, 0) < 0)
+		return S_FALSE;
+	if (flags & SELFLAG_TAKEFOCUS)
+		SetFocus(object->window);
+	return item || flags == SELFLAG_TAKEFOCUS ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI accessible_accLocation(IAccessible *iface, LONG *left, LONG *top, LONG *width, LONG *height, VARIANT child)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	RECT area = {0};
+	if (!left || !top || !width || !height)
+		return E_POINTER;
+	*left = *top = *width = *height = 0;
+	if (item < 0)
+		return E_INVALIDARG;
+	if (object->identifier == OBJID_WINDOW) {
+		GetWindowRect(object->window, &area);
+	} else if (item || object->identifier == OBJID_CLIENT) {
+		if (item)
+			SendMessageW(object->window, LB_GETITEMRECT, item - 1, (LPARAM)&area);
+		else
+			GetClientRect(object->window, &area);
+		MapWindowPoints(object->window, NULL, (POINT *)&area, 2);
+	} else {
+		TITLEBARINFO title = {sizeof title};
+		SCROLLBARINFO bar = {sizeof bar};
+		MENUBARINFO menu = {sizeof menu};
+		if (object->identifier == OBJID_TITLEBAR && GetTitleBarInfo(object->window, &title))
+			area = title.rcTitleBar;
+		else if ((object->identifier == OBJID_VSCROLL || object->identifier == OBJID_HSCROLL) && GetScrollBarInfo(object->window, object->identifier, &bar))
+			area = bar.rcScrollBar;
+		else if ((object->identifier == OBJID_MENU || object->identifier == OBJID_SYSMENU) && GetMenuBarInfo(object->window, object->identifier, 0, &menu))
+			area = menu.rcBar;
+		else
+			return S_FALSE;
+	}
+	*left = area.left;
+	*top = area.top;
+	*width = area.right - area.left;
+	*height = area.bottom - area.top;
+	return S_OK;
+}
