@@ -113,6 +113,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_policy_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_object_security_api(ApiRegistry &registry, KernelContext &context);
+void register_performance_api(ApiRegistry &registry, KernelContext &context);
 void apply_registry_settings(NativeRegistry &hive);
 void register_service_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_platform_api(ApiRegistry &registry, KernelContext &context);

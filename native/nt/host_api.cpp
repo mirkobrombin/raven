@@ -901,12 +901,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	// Group policy never changes here, so a registration has nothing to signal.
 	registry.add("RegisterGPNotification", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("UnregisterGPNotification", 1, [](ApiCall &call) { call.ret(1); });
-	// Performance counters: there is no counter provider, so a query cannot be made (PDH_CSTATUS_NO_OBJECT).
-	registry.add("PdhOpenQueryW", 3, [](ApiCall &call) {
-		if (call[2])
-			call.store_pointer(call[2], 0);
-		call.ret(0xc0000bb8U);
-	});
 	// The account name: the size counts the terminator, both on the way in and when the buffer is too small.
 	for (const bool wide : {true, false})
 		registry.add(wide ? "GetUserNameW" : "GetUserNameA", 2, [&context, wide](ApiCall &call) {

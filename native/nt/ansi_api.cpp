@@ -187,7 +187,6 @@ const Adapter adapters[] = {
 	{"SetCredentialsAttributesA", {}},
 	{"QueryCredentialsAttributesA", {}},
 	{"IsDestinationReachableA", {0}},
-	{"PdhOpenQueryA", {0}},
 	{"DragQueryFileA", {}, 2, 3},
 	{"SHCreateDirectoryExA", {1}},
 	{.name = "SHGetPathFromIDListA", .strings = {}, .buffer = 1, .result = Result::truth},
