@@ -95,3 +95,92 @@ static BOOL has_name(const encoding *kind, const char *name)
 			return TRUE;
 	return FALSE;
 }
+
+static BOOL is_available(const encoding *kind)
+{
+	return kind->form != form_page || IsValidCodePage(kind->page);
+}
+
+/* No name means the system's code page. */
+const encoding *encoding_named(const char *name)
+{
+	const BOOL none = !name || !*name;
+	for (SIZE_T index = 0; index < ARRAYSIZE(encodings); ++index)
+		if ((none ? encodings[index].page == GetACP() : has_name(&encodings[index], name)) && is_available(&encodings[index]))
+			return &encodings[index];
+	return none ? &encodings[0] : NULL;
+}
+
+ICU(const char *) ucnv_getDefaultName(void) { return encoding_named(NULL)->name; }
+
+ICU(INT) ucnv_countAvailable(void)
+{
+	INT count = 0;
+	for (SIZE_T index = 0; index < ARRAYSIZE(encodings); ++index)
+		count += is_available(&encodings[index]);
+	return count;
+}
+
+ICU(const char *) ucnv_getAvailableName(INT wanted)
+{
+	for (SIZE_T index = 0; wanted >= 0 && index < ARRAYSIZE(encodings); ++index)
+		if (is_available(&encodings[index]) && !wanted--)
+			return encodings[index].name;
+	return NULL;
+}
+
+ICU(WORD) ucnv_countAliases(const char *name, UErrorCode *status)
+{
+	WORD count = 0;
+	if (U_FAILED(*status))
+		return 0;
+	if (!name) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return 0;
+	}
+	const encoding *kind = *name ? encoding_named(name) : NULL;
+	if (kind)
+		for (const char *alias = (count = 1, kind->aliases); *alias; alias += lstrlenA(alias) + 1)
+			++count;
+	return count;
+}
+
+ICU(const char *) ucnv_getAlias(const char *name, WORD wanted, UErrorCode *status)
+{
+	const WORD count = ucnv_countAliases(name, status);
+	if (U_FAILED(*status) || !count)
+		return NULL;
+	if (wanted >= count) {
+		*status = U_INDEX_OUTOFBOUNDS_ERROR;
+		return NULL;
+	}
+	const encoding *kind = encoding_named(name);
+	const char *alias = kind->aliases;
+	if (!wanted)
+		return kind->name;
+	while (--wanted)
+		alias += lstrlenA(alias) + 1;
+	return alias;
+}
+
+/* The names of the table are those of both registries. */
+static BOOL is_standard(const char *standard)
+{
+	return standard && (!lstrcmpiA(standard, "MIME") || !lstrcmpiA(standard, "IANA"));
+}
+
+ICU(const char *) ucnv_getStandardName(const char *name, const char *standard, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return NULL;
+	if (!name || !standard) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return NULL;
+	}
+	const encoding *kind = is_standard(standard) && *name ? encoding_named(name) : NULL;
+	return kind ? kind->name : NULL;
+}
+
+ICU(const char *) ucnv_getCanonicalName(const char *name, const char *standard, UErrorCode *status) { return ucnv_getStandardName(name, standard, status); }
+
+ICU(WORD) ucnv_countStandards(void) { return 2; }
