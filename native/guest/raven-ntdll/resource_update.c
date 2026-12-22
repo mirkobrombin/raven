@@ -222,3 +222,42 @@ void free_update(update *file)
 	release(file->path);
 	release(file);
 }
+
+NATIVE(HANDLE) BeginUpdateResourceW(const WCHAR *path, BOOL discard)
+{
+	image file = {0};
+	update *result = NULL;
+	if (!(file.bytes = read_file(path, &file.size)))
+		return NULL;
+	if (!read_headers(&file)) {
+		SetLastError(ERROR_BAD_EXE_FORMAT);
+	} else if ((result = allocate(sizeof *result)) && (result->path = allocate((lstrlenW(path) + 1) * sizeof(WCHAR)))) {
+		lstrcpyW(result->path, path);
+		if (!discard && !read_resources(result, &file)) {
+			free_update(result);
+			result = NULL;
+			SetLastError(ERROR_INVALID_DATA);
+		}
+	}
+	release(file.bytes);
+	return result;
+}
+
+NATIVE(BOOL) UpdateResourceW(HANDLE handle, const WCHAR *type, const WCHAR *name, WORD language, void *data, DWORD size)
+{
+	update *file = handle;
+	resource item = {.size = size};
+	if (!file || (!data && size)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	item.keys[2].number = language;
+	if (!key_of(&item.keys[0], type) || !key_of(&item.keys[1], name) || (data && !(item.data = allocate(size + 1)))) {
+		free_resource(&item);
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return FALSE;
+	}
+	if (data)
+		CopyMemory(item.data, data, size);
+	return put_resource(file, &item);
+}
