@@ -230,3 +230,99 @@ typedef struct parsed {
 	const WCHAR *type, *alias;
 	MCI_WAVE_SET_PARMS set;
 } parsed;
+
+/* Reads the words after the device. */
+static MCIERROR parse(const words *words, int index, parsed *parsed)
+{
+	while (index < words->count) {
+		const keyword *found = NULL;
+		int length = 0;
+		for (size_t each = 0; each < sizeof keywords / sizeof *keywords && !length; ++each) {
+			if (keywords[each].message && keywords[each].message != parsed->message)
+				continue;
+			found = &keywords[each];
+			/* The file a save names comes without a word before it. */
+			length = *found->text ? matches(words, index, found->text) : 0;
+			if (!*found->text)
+				break;
+		}
+		if (!length && (!found || *found->text))
+			return MCIERR_UNRECOGNIZED_KEYWORD;
+		index += length;
+		if (found->flag && (parsed->flags & found->flag) == found->flag && found->kind != KIND_ITEM)
+			return MCIERR_DUPLICATE_FLAGS;
+		parsed->flags |= found->flag;
+		if (found->kind == KIND_ITEM) {
+			parsed->item = found->value;
+		} else if (found->kind == KIND_FORMAT) {
+			parsed->set.dwTimeFormat = found->value;
+		} else if (found->kind == KIND_AUDIO) {
+			parsed->set.dwAudio = found->value;
+		} else if (found->kind != KIND_FLAG) {
+			if (index == words->count)
+				return found->kind == KIND_TYPE || found->kind == KIND_ALIAS ? MCIERR_MISSING_STRING_ARGUMENT : MCIERR_NO_INTEGER;
+			const WCHAR *value = words->word[index++];
+			DWORD number = 0;
+			if (found->kind == KIND_TYPE) {
+				parsed->type = value;
+				continue;
+			}
+			if (found->kind == KIND_ALIAS) {
+				parsed->alias = value;
+				continue;
+			}
+			if (!number_of(value, &number) && lstrcmpiW(value, L"pcm"))
+				return MCIERR_BAD_INTEGER;
+			if (found->flag == MCI_WAVE_SET_FORMATTAG && !number)
+				number = WAVE_FORMAT_PCM;
+			if (found->kind == KIND_FROM)
+				parsed->from = number;
+			else if (found->kind == KIND_TO)
+				parsed->to = number;
+			else if (found->kind == KIND_TRACK)
+				parsed->track = number;
+			else if (found->kind == KIND_NUMBER)
+				/* The words of the structure have a spare one behind them, so each takes the whole number. */
+				memcpy((BYTE *)&parsed->set + found->value, &number, sizeof number);
+		}
+	}
+	return 0;
+}
+
+/* ----- Answers ----- */
+
+typedef struct answer {
+	WCHAR *out;
+	UINT size;
+	MCIERROR result;
+} answer;
+
+static void say(answer *answer, const WCHAR *text)
+{
+	if (!answer->out || !answer->size)
+		return;
+	lstrcpynW(answer->out, text, (int)answer->size);
+	if ((UINT)lstrlenW(text) >= answer->size)
+		answer->result = MCIERR_PARAM_OVERFLOW;
+}
+
+/* The digits of a number, at least so many of them; the place behind the last. */
+static WCHAR *put_number(WCHAR *at, DWORD value, int least)
+{
+	WCHAR digits[10];
+	int count = 0;
+	do
+		digits[count++] = (WCHAR)(L'0' + value % 10);
+	while ((value /= 10) || count < least);
+	while (count)
+		*at++ = digits[--count];
+	*at = 0;
+	return at;
+}
+
+static void say_number(answer *answer, DWORD value)
+{
+	WCHAR text[12];
+	put_number(text, value, 1);
+	say(answer, text);
+}
