@@ -93,3 +93,96 @@ static HRESULT WINAPI moniker_QueryInterface(IMoniker *iface, REFIID iid, void *
 	IMoniker_AddRef(iface);
 	return S_OK;
 }
+
+static ULONG WINAPI moniker_AddRef(IMoniker *iface)
+{
+	return InterlockedIncrement(&((moniker *)iface)->refs);
+}
+
+static ULONG WINAPI moniker_Release(IMoniker *iface)
+{
+	moniker *self = (moniker *)iface;
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (refs)
+		return refs;
+	while (self->count)
+		IMoniker_Release(self->parts[--self->count]);
+	if (self->object)
+		IUnknown_Release(self->object);
+	HeapFree(GetProcessHeap(), 0, self->parts);
+	HeapFree(GetProcessHeap(), 0, self->delimiter);
+	HeapFree(GetProcessHeap(), 0, self->text);
+	HeapFree(GetProcessHeap(), 0, self);
+	return 0;
+}
+
+static HRESULT WINAPI moniker_GetClassID(IMoniker *iface, CLSID *out)
+{
+	const moniker *self = (moniker *)iface;
+	if (!out)
+		return E_POINTER;
+	*out = self->kind == KIND_NEW ? new_class : system_classes[self->kind];
+	return S_OK;
+}
+
+static HRESULT WINAPI moniker_IsDirty(IMoniker *iface)
+{
+	return S_FALSE;
+}
+
+static HRESULT WINAPI moniker_Load(IMoniker *iface, IStream *stream)
+{
+	return stream ? raven_moniker_load((moniker *)iface, stream) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI moniker_Save(IMoniker *iface, IStream *stream, BOOL clear)
+{
+	return stream ? raven_moniker_save((moniker *)iface, stream) : E_INVALIDARG;
+}
+
+/* What saving writes, with room to spare: each part with its class, and its texts in both widths. */
+static HRESULT WINAPI moniker_GetSizeMax(IMoniker *iface, ULARGE_INTEGER *out)
+{
+	const moniker *self = (moniker *)iface;
+	ULARGE_INTEGER part;
+	ULONG index;
+	if (!out)
+		return E_POINTER;
+	out->QuadPart = 64 + (ULONGLONG)(lstrlenW(self->delimiter) + lstrlenW(self->text) + 2) * 4;
+	for (index = 0; index < self->count; ++index)
+		if (SUCCEEDED(IMoniker_GetSizeMax(self->parts[index], &part)))
+			out->QuadPart += sizeof(CLSID) + part.QuadPart;
+	return S_OK;
+}
+
+static HRESULT WINAPI moniker_BindToObject(IMoniker *iface, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return context && iid ? raven_bind_object((moniker *)iface, context, left, iid, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI moniker_BindToStorage(IMoniker *iface, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return context && iid ? raven_bind_storage((moniker *)iface, context, left, iid, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI moniker_Reduce(IMoniker *iface, IBindCtx *context, DWORD how, IMoniker **left, IMoniker **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = iface;
+	IMoniker_AddRef(iface);
+	return MK_S_REDUCED_TO_SELF;
+}
+
+/* --- Composition. --- */
+
+static BOOL is_absolute(const WCHAR *path)
+{
+	return path[0] == '\\' || path[0] == '/' || (path[0] && path[1] == ':');
+}
