@@ -15,7 +15,10 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <linux/errqueue.h>
 #include <sstream>
+#include <sys/socket.h>
+#include <unistd.h>
 
 // The IPv4 side of iphlpapi that reads the host's own tables, and Winsock's older name lookups.
 
@@ -105,6 +108,74 @@ std::vector<std::vector<uint32_t>> neighbour_rows()
 			parsed.s_addr, state & 4 ? 4u : state & 2 ? 3u : 2u});
 	}
 	return rows;
+}
+
+// An open ICMP handle: each echo opens a host socket of its own, so the handle carries nothing.
+class EchoFile : public KernelObject {
+public:
+	std::u16string_view type_name() const override { return u"File"; }
+};
+
+struct EchoReply {
+	uint32_t address = 0, status = 11010;  // IP_REQ_TIMED_OUT
+	uint32_t elapsed = 0;
+	uint8_t ttl = 0;
+	std::vector<uint8_t> data;
+};
+
+// What the error the host queued on the socket says of the echo: the IP_STATUS code, and the router or host that sent it.
+void read_echo_error(int descriptor, EchoReply &reply)
+{
+	uint8_t data[64], control[512];
+	iovec part{data, sizeof data};
+	msghdr message{};
+	message.msg_iov = &part;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = sizeof control;
+	if (::recvmsg(descriptor, &message, MSG_ERRQUEUE | MSG_DONTWAIT) < 0)
+		return;
+	for (auto *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+		if (header->cmsg_level != IPPROTO_IP || header->cmsg_type != IP_RECVERR)
+			continue;
+		sock_extended_err error;
+		std::memcpy(&error, CMSG_DATA(header), sizeof error);
+		// Destination unreachable (3) by its code, time exceeded (11) on the way or while put together again.
+		if (error.ee_type == 11)
+			reply.status = error.ee_code ? 11014 : 11013;
+		else
+			reply.status = error.ee_errno == EMSGSIZE ? 11009 : error.ee_code < 4 ? 11002 + error.ee_code : 11003;
+		sockaddr_in offender;
+		std::memcpy(&offender, CMSG_DATA(header) + sizeof error, sizeof offender);
+		if (offender.sin_family == AF_INET)
+			reply.address = offender.sin_addr.s_addr;
+	}
+}
+
+// Reads the answer that waits on the socket; false for one to another echo.
+bool read_echo_reply(int descriptor, EchoReply &reply)
+{
+	std::vector<uint8_t> packet(65536);
+	uint8_t control[128];
+	sockaddr_in from{};
+	iovec part{packet.data(), packet.size()};
+	msghdr message{};
+	message.msg_name = &from;
+	message.msg_namelen = sizeof from;
+	message.msg_iov = &part;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = sizeof control;
+	const auto size = ::recvmsg(descriptor, &message, MSG_DONTWAIT);
+	if (size < 8 || packet[0] != 0)
+		return false;
+	reply.address = from.sin_addr.s_addr;
+	reply.status = 0;
+	reply.data.assign(packet.begin() + 8, packet.begin() + size);
+	for (auto *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header))
+		if (header->cmsg_level == IPPROTO_IP && header->cmsg_type == IP_TTL)
+			reply.ttl = *CMSG_DATA(header);
+	return true;
 }
 
 }
