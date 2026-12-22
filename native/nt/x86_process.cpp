@@ -1574,6 +1574,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_wininet_api(shared_api, kernel);
 #endif
 	register_host_api(shared_api, kernel);
+	register_network_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);
 	register_crypt32_api(shared_api, kernel);

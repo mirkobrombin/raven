@@ -4102,6 +4102,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_wininet_api(api_registry, kernel);
 #endif
 	register_host_api(api_registry, kernel);
+	register_network_api(api_registry, kernel);
 	register_pipe_api(api_registry, kernel);
 	register_job_api(api_registry, kernel);
 	register_wave_api(api_registry, kernel);
