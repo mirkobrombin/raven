@@ -13,11 +13,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <map>
-#include <sstream>
-#include <tuple>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -257,14 +252,6 @@ std::vector<uint8_t> message_control(ApiCall &call, int descriptor, uint64_t add
 
 }
 
-// One TCP endpoint as the host lists it, with the process that holds the socket when it is a process of this runtime.
-struct TcpEntry {
-	bool v6 = false;
-	std::array<uint8_t, 16> local{}, remote{};
-	uint32_t local_port = 0, remote_port = 0, state = 0, pid = 0;
-};
-
-// Linux socket states in /proc/net/tcp order and the MIB_TCP_STATE values Windows reports for them.
 // The AFD endpoint: \Device\Afd opened as a file, whose IOCTL_AFD_POLL waits until any of the sockets named becomes ready for one
 // of the events asked for. This is the readiness poll the event loops of mio (and so Tokio), wepoll and libuv are built on; its
 // structures are the ones those open-source projects define. A poll pends in the reactor and finishes as overlapped I/O does: the
@@ -452,78 +439,6 @@ bool set_socket_completion_modes(NativeObjects &objects, uint64_t handle, uint32
 	socket->skip_port_on_success = modes & 1;
 	socket->skip_event_on_success = modes & 2;
 	return true;
-}
-
-static uint32_t windows_tcp_state(unsigned host)
-{
-	static constexpr uint32_t states[] = {0, 5, 3, 4, 6, 7, 11, 1, 8, 10, 2, 9};
-	return host < std::size(states) ? states[host] : 1;
-}
-
-// The sockets of the processes this user runs, by inode: the owner a TCP table names.
-static std::map<uint64_t, uint32_t> socket_owners()
-{
-	std::map<uint64_t, uint32_t> owners;
-	std::error_code error;
-	for (const auto &process : std::filesystem::directory_iterator("/proc", error)) {
-		const auto name = process.path().filename().string();
-		if (name.empty() || !std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; }))
-			continue;
-		std::error_code inner;
-		for (const auto &descriptor : std::filesystem::directory_iterator(process.path() / "fd", inner)) {
-			char target[64];
-			const auto length = ::readlink(descriptor.path().c_str(), target, sizeof(target) - 1);
-			if (length <= 8)
-				continue;
-			target[length] = 0;
-			uint64_t inode = 0;
-			if (std::sscanf(target, "socket:[%lu]", &inode) == 1)
-				owners.emplace(inode, uint32_t(std::stoul(name)));
-		}
-	}
-	return owners;
-}
-
-static std::vector<TcpEntry> tcp_entries(bool v6)
-{
-	std::vector<TcpEntry> entries;
-	std::ifstream table(v6 ? "/proc/net/tcp6" : "/proc/net/tcp");
-	std::string line;
-	std::getline(table, line);
-	std::map<uint64_t, uint32_t> owners;
-	bool owners_read = false;
-	while (std::getline(table, line)) {
-		std::istringstream fields(line);
-		std::string slot, local, remote, state, queues, timer, retransmits, uid, timeout, inode;
-		if (!(fields >> slot >> local >> remote >> state >> queues >> timer >> retransmits >> uid >> timeout >> inode))
-			continue;
-		TcpEntry entry;
-		entry.v6 = v6;
-		const auto address = [&](const std::string &text, std::array<uint8_t, 16> &out, uint32_t &port) {
-			const auto colon = text.find(':');
-			const auto hex = text.substr(0, colon);
-			// The kernel prints each 32-bit word of the address in host order.
-			for (size_t word = 0; word * 8 < hex.size() && word < 4; ++word) {
-				const uint32_t value = uint32_t(std::stoul(hex.substr(word * 8, 8), nullptr, 16));
-				std::memcpy(out.data() + word * 4, &value, 4);
-			}
-			port = uint32_t(std::stoul(text.substr(colon + 1), nullptr, 16));
-		};
-		address(local, entry.local, entry.local_port);
-		address(remote, entry.remote, entry.remote_port);
-		entry.state = windows_tcp_state(unsigned(std::stoul(state, nullptr, 16)));
-		const uint64_t node = std::stoull(inode);
-		if (node) {
-			if (!owners_read) {
-				owners = socket_owners();
-				owners_read = true;
-			}
-			if (const auto found = owners.find(node); found != owners.end())
-				entry.pid = found->second;
-		}
-		entries.push_back(entry);
-	}
-	return entries;
 }
 
 void register_winsock_api(ApiRegistry &registry, KernelContext &context)
