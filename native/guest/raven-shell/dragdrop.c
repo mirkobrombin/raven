@@ -168,9 +168,30 @@ HRESULT WINAPI DoDragDrop(IDataObject *data, IDropSource *source, DWORD allowed,
 	return hr;
 }
 
-/* OleDuplicateData: a copy of the data a handle holds, as the format keeps it. A bitmap is copied as a bitmap; the metafile formats
- * cannot be, as there are no metafiles here, and answer NULL; any other format is global memory, copied into a new block made with
- * the flags given (GMEM_MOVEABLE when none are). */
+static HGLOBAL copy_metafile_picture(HGLOBAL source, UINT flags)
+{
+	const METAFILEPICT *from = GlobalLock(source);
+	HGLOBAL copy = from ? GlobalAlloc(flags ? flags : GMEM_MOVEABLE, sizeof *from) : NULL;
+	METAFILEPICT *to = copy ? GlobalLock(copy) : NULL;
+	if (to) {
+		*to = *from;
+		to->hMF = CopyMetaFileW(from->hMF, NULL);
+		GlobalUnlock(copy);
+	}
+	if (from)
+		GlobalUnlock(source);
+	return copy;
+}
+
+static HPALETTE copy_palette(HPALETTE source)
+{
+	struct { WORD version, count; PALETTEENTRY entries[256]; } colours = {0x300};
+	colours.count = (WORD)GetPaletteEntries(source, 0, 256, colours.entries);
+	return colours.count ? CreatePalette((LOGPALETTE *)&colours) : NULL;
+}
+
+/* OleDuplicateData: a copy of the data a handle holds, as the format keeps it. Bitmaps, palettes and metafiles are copied as such; any
+ * other format is global memory, copied into a new block made with the flags given (GMEM_MOVEABLE when none are). */
 HANDLE WINAPI OleDuplicateData(HANDLE source, CLIPFORMAT format, UINT flags)
 {
 	SIZE_T size;
@@ -182,9 +203,11 @@ HANDLE WINAPI OleDuplicateData(HANDLE source, CLIPFORMAT format, UINT flags)
 	case CF_BITMAP:
 		return CopyImage(source, IMAGE_BITMAP, 0, 0, 0);
 	case CF_METAFILEPICT:
+		return copy_metafile_picture(source, flags);
 	case CF_ENHMETAFILE:
+		return CopyEnhMetaFileW(source, NULL);
 	case CF_PALETTE:
-		return NULL;
+		return copy_palette(source);
 	}
 	size = GlobalSize(source);
 	copy = GlobalAlloc(flags ? flags : GMEM_MOVEABLE, size ? size : 1);
