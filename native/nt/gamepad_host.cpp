@@ -1,5 +1,6 @@
 #include "gamepad.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -49,8 +50,8 @@ public:
 		input_event events[64];
 		while (descriptor >= 0) {
 			const auto size = ::read(descriptor, events, sizeof events);
-			if (size < 0)
-				return errno == EAGAIN || errno == EINTR;
+			if (size <= 0)
+				return size < 0 && (errno == EAGAIN || errno == EINTR);
 			for (size_t i = 0; i < size_t(size) / sizeof(input_event); ++i) {
 				const auto &event = events[i];
 				if (event.type == EV_SYN && event.code == SYN_DROPPED)
@@ -172,6 +173,85 @@ std::unique_ptr<OpenGamepad> recorded_gamepad(const char *path)
 	for (const auto &[kind, code, value] : state)
 		kind == "move" ? made->pad.axis(uint16_t(code), value) : made->pad.key(uint16_t(code), kind == "press");
 	return made;
+}
+
+class GamepadSet {
+public:
+	// The controller in a place or of a player, brought up to date; null when there is none.
+	OpenGamepad *at(uint32_t place)
+	{
+		refresh();
+		return place < places.size() ? places[place].get() : nullptr;
+	}
+	OpenGamepad *player(uint32_t number)
+	{
+		refresh();
+		return number < players.size() ? players[number] : nullptr;
+	}
+	std::mutex lock;
+
+private:
+	void refresh()
+	{
+		static const char *recording = std::getenv("RAVEN_GAMEPAD_RECORDING");
+		const auto now = std::chrono::steady_clock::now();
+		for (auto &place : places)
+			if (place && !place->update()) {
+				std::replace(players.begin(), players.end(), place.get(), static_cast<OpenGamepad *>(nullptr));
+				place.reset();
+			}
+		// A controller plugged in shows as a new device; the folder is looked at again every other second.
+		if (looked && now - *looked < std::chrono::seconds(2))
+			return;
+		if (recording) {
+			if (!looked)
+				seat(recorded_gamepad(recording));
+			looked = now;
+			return;
+		}
+		looked = now;
+		std::map<std::string, std::pair<ino_t, int64_t>> present;
+		std::error_code error;
+		for (const auto &entry : std::filesystem::directory_iterator("/dev/input", error)) {
+			const auto name = entry.path().filename().string();
+			struct stat status;
+			if (!name.starts_with("event") || ::stat(entry.path().c_str(), &status))
+				continue;
+			// The change time tells a device apart from an earlier one of its name, and moves when the user is let in to it.
+			const std::pair<ino_t, int64_t> identity{status.st_ino, int64_t(status.st_ctim.tv_sec) * 1000000000 + status.st_ctim.tv_nsec};
+			present.emplace(name, identity);
+			if (const auto known = seen.find(name); known != seen.end() && known->second == identity)
+				continue;
+			if (opened.contains(name) && std::any_of(places.begin(), places.end(), [&](const auto &place) { return place.get() == opened[name]; }))
+				continue;
+			auto made = open_gamepad(entry.path().string());
+			opened[name] = made.get();
+			seat(std::move(made));
+		}
+		seen = std::move(present);
+	}
+	void seat(std::unique_ptr<OpenGamepad> made)
+	{
+		const auto place = std::find_if(places.begin(), places.end(), [](const auto &seated) { return !seated; });
+		if (!made || place == places.end())
+			return;
+		if (made->pad.description.standard())
+			if (const auto free = std::find(players.begin(), players.end(), static_cast<OpenGamepad *>(nullptr)); free != players.end())
+				*free = made.get();
+		*place = std::move(made);
+	}
+
+	std::array<std::unique_ptr<OpenGamepad>, RAVEN_GAMEPADS> places;
+	std::array<OpenGamepad *, 4> players{};
+	std::map<std::string, std::pair<ino_t, int64_t>> seen;
+	std::map<std::string, OpenGamepad *> opened;
+	std::optional<std::chrono::steady_clock::time_point> looked;
+};
+
+GamepadSet &gamepads()
+{
+	static GamepadSet set;
+	return set;
 }
 
 }
