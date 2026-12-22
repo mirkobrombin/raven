@@ -2,103 +2,14 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
+/* Raven setup API: the classes of devices. */
 #include "setup.h"
 #include <objbase.h>
 #include <string.h>
 
-/* This runtime has no plug and play manager and no device tree, so a device set is honest about
- * being empty: it opens, it enumerates nothing and it closes. Device classes do exist, as registry
- * data under Control\Class, and those queries answer from there. */
+/* Device classes are registry data under Control\Class, and these queries answer from there. */
 
-#define SET_MAGIC 0x56444652
 #define CLASS_ROOT L"System\\CurrentControlSet\\Control\\Class"
-
-struct device_set {
-	DWORD magic;
-	GUID class_guid;
-	BOOL has_class;
-};
-
-static HDEVINFO new_set(const GUID *guid)
-{
-	struct device_set *set = setup_alloc(sizeof(*set));
-
-	if (!set) {
-		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-		return INVALID_HANDLE_VALUE;
-	}
-	set->magic = SET_MAGIC;
-	if (guid) {
-		set->class_guid = *guid;
-		set->has_class = TRUE;
-	}
-	return set;
-}
-
-static struct device_set *set_of(HDEVINFO handle)
-{
-	struct device_set *set = handle;
-
-	if (!handle || handle == INVALID_HANDLE_VALUE || set->magic != SET_MAGIC) {
-		SetLastError(ERROR_INVALID_HANDLE);
-		return NULL;
-	}
-	return set;
-}
-
-HDEVINFO WINAPI SetupDiCreateDeviceInfoListExW(const GUID *guid, HWND parent, PCWSTR machine, PVOID reserved)
-{
-	if (machine && *machine) {
-		SetLastError(ERROR_INVALID_MACHINENAME);
-		return INVALID_HANDLE_VALUE;
-	}
-	return new_set(guid);
-}
-
-HDEVINFO WINAPI SetupDiCreateDeviceInfoListExA(const GUID *guid, HWND parent, PCSTR machine, PVOID reserved)
-{
-	if (machine && *machine) {
-		SetLastError(ERROR_INVALID_MACHINENAME);
-		return INVALID_HANDLE_VALUE;
-	}
-	return new_set(guid);
-}
-
-HDEVINFO WINAPI SetupDiCreateDeviceInfoList(const GUID *guid, HWND parent)
-{
-	return new_set(guid);
-}
-
-HDEVINFO WINAPI SetupDiGetClassDevsExW(const GUID *guid, PCWSTR enumerator, HWND parent, DWORD flags, HDEVINFO existing, PCWSTR machine, PVOID reserved)
-{
-	if (existing && existing != INVALID_HANDLE_VALUE)
-		return existing;
-	if (!guid && !(flags & DIGCF_ALLCLASSES)) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return INVALID_HANDLE_VALUE;
-	}
-	return new_set(flags & DIGCF_ALLCLASSES ? NULL : guid);
-}
-
-HDEVINFO WINAPI SetupDiGetClassDevsExA(const GUID *guid, PCSTR enumerator, HWND parent, DWORD flags, HDEVINFO existing, PCSTR machine, PVOID reserved)
-{
-	return SetupDiGetClassDevsExW(guid, NULL, parent, flags, existing, NULL, reserved);
-}
-
-HDEVINFO WINAPI SetupDiGetClassDevsW(const GUID *guid, PCWSTR enumerator, HWND parent, DWORD flags)
-{
-	return SetupDiGetClassDevsExW(guid, enumerator, parent, flags, NULL, NULL, NULL);
-}
-
-HDEVINFO WINAPI SetupDiGetClassDevsA(const GUID *guid, PCSTR enumerator, HWND parent, DWORD flags)
-{
-	return SetupDiGetClassDevsExA(guid, enumerator, parent, flags, NULL, NULL, NULL);
-}
-
-BOOL WINAPI SetupDiDestroyDeviceInfoList(HDEVINFO handle)
-{
-	struct device_set *set = set_of(handle);
-
 	if (!set)
 		return FALSE;
 	set->magic = 0;
