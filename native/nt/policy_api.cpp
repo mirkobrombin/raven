@@ -93,3 +93,98 @@ public:
 		call.write(block, image);
 		return block;
 	}
+
+private:
+	const size_t width;
+	std::vector<uint8_t> fixed;
+	std::vector<std::pair<size_t, std::vector<uint8_t>>> links;
+};
+
+void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	auto &allocator = context.allocator;
+	// LsaQueryInformationPolicy(policy, class, information): the machine belongs to no domain, so its accounts are its own.
+	registry.add("LsaQueryInformationPolicy", 3, [&registry, &allocator](ApiCall &call) {
+		constexpr uint32_t primary_domain = 3, account_domain = 5, server_role = 6, dns_domain = 12;
+		if (!call[2]) {
+			call.ret(status_invalid_parameter);
+			return;
+		}
+		const auto name = call.lend(std::vector<uint8_t>(512)), size = call.lend({0, 1, 0, 0});
+		serve(registry, call, "GetComputerNameW", {name, size});
+		const auto computer = call.wide(name);
+		PolicyBlock block(call.pointer_width());
+		switch (call.u32(1)) {
+		case primary_domain:
+			block.text(u"WORKGROUP");
+			block.pointer({});
+			break;
+		case account_domain:
+			block.text(computer);
+			block.pointer(make_sid(5, {21, 1000, 1000, 1000}));
+			break;
+		case server_role:
+			block.pointer({});
+			break;
+		case dns_domain:
+			block.text(u"WORKGROUP");
+			block.text(u"");
+			block.text(u"");
+			block.bytes(16);
+			block.pointer({});
+			break;
+		default:
+			call.ret(status_access_denied);
+			return;
+		}
+		const auto made = block.place(call, allocator);
+		call.store_pointer(call[2], made);
+		call.ret(made ? 0 : status_no_memory);
+	});
+	registry.add("LsaSetInformationPolicy", 3, [](ApiCall &call) { call.ret(status_access_denied); });
+	registry.add("LsaEnumerateAccountRights", 4, [](ApiCall &call) { call.ret(status_not_found); });
+	registry.add("LsaEnumerateAccountsWithUserRight", 4, [](ApiCall &call) { call.ret(status_no_more_entries); });
+	// The secrets a program leaves with the system: sealed in the prefix's registry, where the next run finds them.
+	const std::u16string secrets = u"SECURITY\\Policy\\Secrets";
+	registry.add("LsaStorePrivateData", 3, [&hive, secrets](ApiCall &call) {
+		const auto name = counted_text(call, call[1]);
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (name.empty() || hive.create(0x80000002, secrets, key, disposition)) {
+			call.ret(status_invalid_parameter);
+			return;
+		}
+		uint32_t status = 0;
+		if (call[2]) {
+			const auto secret = counted_text(call, call[2]);
+			const std::span plain(reinterpret_cast<const uint8_t *>(secret.data()), secret.size() * 2);
+			status = hive.set(key, name, 3, seal_data(plain, {}));
+		} else {
+			status = hive.remove_value(key, name);
+		}
+		hive.close(key);
+		call.ret(!status ? 0 : status == error_file_not_found ? status_not_found : status_access_denied);
+	});
+	registry.add("LsaRetrievePrivateData", 3, [&hive, &allocator, secrets](ApiCall &call) {
+		uint64_t key = 0;
+		uint32_t type = 0;
+		std::vector<uint8_t> sealed;
+		if (!hive.open(0x80000002, secrets, key)) {
+			hive.query(key, counted_text(call, call[1]), type, sealed);
+			hive.close(key);
+		}
+		const auto plain = sealed.empty() ? std::nullopt : open_data(sealed, {});
+		if (!plain) {
+			call.store_pointer(call[2], 0);
+			call.ret(status_not_found);
+			return;
+		}
+		std::u16string secret(plain->size() / 2, 0);
+		std::memcpy(secret.data(), plain->data(), secret.size() * 2);
+		PolicyBlock block(call.pointer_width());
+		block.text(secret);
+		const auto made = block.place(call, allocator);
+		call.store_pointer(call[2], made);
+		call.ret(made ? 0 : status_no_memory);
+	});
+}
