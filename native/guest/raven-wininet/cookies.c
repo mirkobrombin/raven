@@ -306,3 +306,76 @@ void end_cookie_session(void)
 }
 
 /* ---- asking ---- */
+
+static BOOL in_path(const WCHAR *path, const WCHAR *start)
+{
+	const int length = lstrlenW(start);
+	if (lstrlenW(path) < length || CompareStringOrdinal(path, length, start, length, FALSE) != CSTR_EQUAL)
+		return FALSE;
+	return !path[length] || path[length] == L'/' || start[length - 1] == L'/';
+}
+
+/* The cookies a page is sent, as in a Cookie header, or null when it has none. */
+WCHAR *cookies_for(const WCHAR *host, const WCHAR *path, BOOL secure, BOOL hidden, const WCHAR *name)
+{
+	struct text text = {0};
+	AcquireSRWLockExclusive(&lock);
+	load();
+	for (const struct cookie *cookie = cookies; cookie; cookie = cookie->next) {
+		if (cookie->host_only ? lstrcmpiW(host, cookie->domain) : !in_domain(host, cookie->domain))
+			continue;
+		if (!in_path(path, cookie->path) || (cookie->secure && !secure) || (cookie->hidden && !hidden) || (cookie->lasting && past(&cookie->expires)) ||
+			(name && lstrcmpiW(name, cookie->name)))
+			continue;
+		if (text.length)
+			add_text(&text, L"; ");
+		if (cookie->name[0]) {
+			add_text(&text, cookie->name);
+			add_text(&text, L"=");
+		}
+		add_text(&text, cookie->value);
+	}
+	ReleaseSRWLockExclusive(&lock);
+	return text.data;
+}
+
+/* ---- the functions ---- */
+
+DWORD WINAPI InternetSetCookieExW(LPCWSTR address, LPCWSTR name, LPCWSTR data, DWORD flags, DWORD_PTR reserved)
+{
+	struct text line = {0};
+	struct url url;
+	DWORD error;
+	BOOL kept;
+	if (!address || !data)
+		return fail(ERROR_INVALID_PARAMETER);
+	error = split_url(address, &url);
+	if (error)
+		return fail(error);
+	if (name && name[0]) {
+		add_text(&line, name);
+		add_text(&line, L"=");
+	}
+	add_text(&line, data);
+	if (find_character(url.path, L'?'))
+		*(WCHAR *)find_character(url.path, L'?') = 0;
+	kept = set_cookie(url.host, url.path, line.data, flags);
+	error = GetLastError();
+	give_back(line.data);
+	clear_url(&url);
+	SetLastError(error);
+	return kept ? COOKIE_STATE_ACCEPT : COOKIE_STATE_UNKNOWN;
+}
+
+DWORD WINAPI InternetSetCookieExA(LPCSTR address, LPCSTR name, LPCSTR data, DWORD flags, DWORD_PTR reserved)
+{
+	WCHAR *wide_address = widen(address), *wide_name = widen(name), *wide_data = widen(data);
+	const DWORD state = InternetSetCookieExW(wide_address, wide_name, wide_data, flags, reserved);
+	give_back(wide_address);
+	give_back(wide_name);
+	give_back(wide_data);
+	return state;
+}
+
+BOOL WINAPI InternetSetCookieW(LPCWSTR url, LPCWSTR name, LPCWSTR data) { return InternetSetCookieExW(url, name, data, 0, 0) == COOKIE_STATE_ACCEPT; }
+BOOL WINAPI InternetSetCookieA(LPCSTR url, LPCSTR name, LPCSTR data) { return InternetSetCookieExA(url, name, data, 0, 0) == COOKIE_STATE_ACCEPT; }
