@@ -234,3 +234,88 @@ BOOL WINAPI InternetCloseHandle(HINTERNET name)
 	release(handle);
 	return TRUE;
 }
+
+struct handle *session_of(struct handle *handle)
+{
+	while (handle->parent)
+		handle = handle->parent;
+	return handle;
+}
+
+/* ---- notifications ---- */
+
+void notify(struct handle *handle, DWORD status, void *information, DWORD size)
+{
+	if (handle->callback && handle->context)
+		handle->callback(handle->name, handle->context, status, information, size);
+}
+
+/* A notification with a text, in the character set of the function that set the callback. */
+void notify_text(struct handle *handle, DWORD status, const WCHAR *text)
+{
+	if (!handle->callback || !handle->context)
+		return;
+	if (handle->wide_callback) {
+		notify(handle, status, (void *)text, (lstrlenW(text) + 1) * sizeof(WCHAR));
+	} else {
+		char *ansi = narrow(text);
+		if (ansi)
+			notify(handle, status, ansi, lstrlenA(ansi) + 1);
+		give_back(ansi);
+	}
+}
+
+void complete(struct handle *handle, DWORD_PTR result, DWORD error)
+{
+	INTERNET_ASYNC_RESULT answer;
+	answer.dwResult = result;
+	answer.dwError = error;
+	notify(handle, INTERNET_STATUS_REQUEST_COMPLETE, &answer, sizeof answer);
+}
+
+static INTERNET_STATUS_CALLBACK set_callback(HINTERNET name, INTERNET_STATUS_CALLBACK callback, BOOL wide)
+{
+	struct handle *handle = hold(name, 0);
+	INTERNET_STATUS_CALLBACK before;
+	if (!handle)
+		return INTERNET_INVALID_STATUS_CALLBACK;
+	before = handle->callback;
+	handle->callback = callback;
+	handle->wide_callback = wide;
+	release(handle);
+	return before;
+}
+
+INTERNET_STATUS_CALLBACK WINAPI InternetSetStatusCallbackW(HINTERNET name, INTERNET_STATUS_CALLBACK callback) { return set_callback(name, callback, TRUE); }
+INTERNET_STATUS_CALLBACK WINAPI InternetSetStatusCallbackA(HINTERNET name, INTERNET_STATUS_CALLBACK callback) { return set_callback(name, callback, FALSE); }
+INTERNET_STATUS_CALLBACK WINAPI InternetSetStatusCallback(HINTERNET name, INTERNET_STATUS_CALLBACK callback) { return set_callback(name, callback, FALSE); }
+
+/* ---- the asynchronous mode ---- */
+
+/* Whether an operation goes on after its function returned: in a session opened for that, unless the program gave no context value, which
+ * asks for an operation without notifications. */
+BOOL runs_later(struct handle *handle, DWORD_PTR context)
+{
+	return (session_of(handle)->flags & INTERNET_FLAG_ASYNC) && context && handle->callback;
+}
+
+static DWORD WINAPI work(void *argument)
+{
+	struct handle *handle = argument;
+	for (;;) {
+		struct task *task;
+		EnterCriticalSection(&handle->lock);
+		task = handle->first;
+		if (task)
+			handle->first = task->next;
+		else
+			handle->working = FALSE;
+		LeaveCriticalSection(&handle->lock);
+		if (!task)
+			break;
+		task->run(task);
+		give_back(task);
+	}
+	release(handle);
+	return 0;
+}
