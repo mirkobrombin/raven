@@ -79,3 +79,96 @@ static int lists(void)
 	IEnumFORMATETC_Release(formats);
 	return 0;
 }
+
+static int replacements(void)
+{
+	CLSID clsid;
+	IStorage *storage;
+	WCHAR path[MAX_PATH], renamed[MAX_PATH + 8];
+	HANDLE file;
+	DWORD done;
+	if (CoTreatAsClass(&own_class, &other_class) || CoGetTreatAsClass(&own_class, &clsid) || !IsEqualGUID(&clsid, &other_class))
+		return 30;
+	if (CoTreatAsClass(&own_class, &GUID_NULL) || CoGetTreatAsClass(&own_class, &clsid) != S_FALSE || CoTreatAsClass(&no_class, &own_class) != REGDB_E_CLASSNOTREG)
+		return 31;
+	if (OleGetAutoConvert(&own_class, &clsid) != REGDB_E_KEYMISSING || OleSetAutoConvert(&own_class, &other_class) || OleGetAutoConvert(&own_class, &clsid) ||
+		!IsEqualGUID(&clsid, &other_class))
+		return 32;
+	GetTempPathW(MAX_PATH, path);
+	GetTempFileNameW(path, L"ole", 0, path);
+	if (StgCreateDocfile(path, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage) || WriteClassStg(storage, &own_class) || OleDoAutoConvert(storage, &clsid) ||
+		!IsEqualGUID(&clsid, &other_class) || ReadClassStg(storage, &clsid) || !IsEqualGUID(&clsid, &other_class) || GetConvertStg(storage) != S_OK)
+		return 33;
+	IStorage_Release(storage);
+	if (GetClassFile(path, &clsid) || !IsEqualGUID(&clsid, &other_class) || OleSetAutoConvert(&own_class, &GUID_NULL))
+		return 34;
+	/* A pattern of the contents comes before the extension, and the extension needs no file. */
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, "..RAVEN", 7, &done, NULL);
+	CloseHandle(file);
+	if (GetClassFile(path, &clsid) || !IsEqualGUID(&clsid, &own_class))
+		return 35;
+	DeleteFileW(path);
+	lstrcpyW(renamed, path);
+	lstrcatW(renamed, L".rvntest");
+	if (GetClassFile(renamed, &clsid) || !IsEqualGUID(&clsid, &own_class) || GetClassFile(L"C:\\no.extension\\name", &clsid) != MK_E_INVALIDEXTENSION)
+		return 36;
+	return 0;
+}
+
+/* An object whose data is one number, and a listener that notes what it hears. */
+static ULONG WINAPI stays(void *self)
+{
+	(void)self;
+	return 2;
+}
+
+static HRESULT WINAPI object_get(IDataObject *self, FORMATETC *format, STGMEDIUM *medium)
+{
+	(void)self;
+	if (format->cfFormat != CF_TEXT)
+		return DV_E_FORMATETC;
+	medium->tymed = TYMED_HGLOBAL;
+	medium->hGlobal = GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, 16);
+	medium->pUnkForRelease = NULL;
+	return S_OK;
+}
+
+static int changes, with_data, renames, saves, closes;
+
+static HRESULT WINAPI sink_query(IAdviseSink *self, REFIID iid, void **out)
+{
+	(void)iid;
+	*out = self;
+	return S_OK;
+}
+
+static void WINAPI sink_change(IAdviseSink *self, FORMATETC *format, STGMEDIUM *medium)
+{
+	(void)self;
+	(void)format;
+	++changes;
+	with_data += medium->tymed == TYMED_HGLOBAL && medium->hGlobal;
+}
+
+static void WINAPI sink_rename(IAdviseSink *self, IMoniker *name)
+{
+	(void)self;
+	(void)name;
+	++renames;
+}
+
+static void WINAPI sink_save(IAdviseSink *self)
+{
+	(void)self;
+	++saves;
+}
+
+static void WINAPI sink_close(IAdviseSink *self)
+{
+	(void)self;
+	++closes;
+}
+
+static IDataObjectVtbl object_table;
+static IAdviseSinkVtbl sink_table;
