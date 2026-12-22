@@ -418,3 +418,74 @@ static HRESULT shared_folder(const moniker *self, const moniker *given, IMoniker
 	HeapFree(GetProcessHeap(), 0, folder);
 	return result;
 }
+
+HRESULT WINAPI MonikerCommonPrefixWith(LPMONIKER first, LPMONIKER second, LPMONIKER *out)
+{
+	IMoniker **left, **right, *folder = NULL;
+	ULONG left_count, right_count, shared = 0, index;
+	HRESULT result;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!first || !second)
+		return E_INVALIDARG;
+	left_count = parts_of(first);
+	right_count = parts_of(second);
+	left = HeapAlloc(GetProcessHeap(), 0, (left_count + right_count) * sizeof *left);
+	if (!left)
+		return E_OUTOFMEMORY;
+	right = left + left_count;
+	add_parts(left, first);
+	add_parts(right, second);
+	while (shared < left_count && shared < right_count && IMoniker_IsEqual(left[shared], right[shared]) == S_OK)
+		++shared;
+	const moniker *mine = shared < left_count ? raven_moniker_of(left[shared]) : NULL, *other = shared < right_count ? raven_moniker_of(right[shared]) : NULL;
+	if (!shared && mine && other && mine->kind == KIND_FILE && other->kind == KIND_FILE) {
+		/* Paths that start alike share a folder; it is the whole of a side only when that side is one path. */
+		result = shared_folder(mine, other, &folder);
+		if (SUCCEEDED(result)) {
+			*out = folder;
+			if ((result == MK_S_ME && left_count > 1) || (result == MK_S_HIM && right_count > 1))
+				result = S_OK;
+		}
+	} else if (!shared) {
+		result = MK_E_NOPREFIX;
+	} else {
+		result = raven_compose(left, shared, out);
+		if (SUCCEEDED(result))
+			result = shared == left_count ? shared == right_count ? MK_S_US : MK_S_ME : shared == right_count ? MK_S_HIM : S_OK;
+	}
+	for (index = 0; index < left_count + right_count; ++index)
+		IMoniker_Release(left[index]);
+	HeapFree(GetProcessHeap(), 0, left);
+	return result;
+}
+
+static HRESULT WINAPI moniker_CommonPrefixWith(IMoniker *iface, IMoniker *other, IMoniker **out)
+{
+	return MonikerCommonPrefixWith(iface, other, out);
+}
+
+/* The way from one path to another: up from the first to the folder they share, then down. */
+static HRESULT relative_path(const moniker *self, const moniker *other, IMoniker **out)
+{
+	const int shared = shared_path(self->text, other->text);
+	const WCHAR *at, *rest = other->text + shared;
+	int levels = 0;
+	if (!shared) {
+		*out = (IMoniker *)&other->iface;
+		IMoniker_AddRef(*out);
+		return MK_S_HIM;
+	}
+	for (at = self->text + shared; *at; ++at)
+		levels += *at == '\\' && at[1];
+	WCHAR *path = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (levels * 3 + lstrlenW(rest) + 1) * sizeof(WCHAR));
+	if (!path)
+		return E_OUTOFMEMORY;
+	while (levels--)
+		lstrcatW(path, L"..\\");
+	lstrcatW(path, *rest == '\\' ? rest + 1 : rest);
+	const HRESULT result = raven_new_moniker(KIND_FILE, NULL, path, NULL, NULL, out);
+	HeapFree(GetProcessHeap(), 0, path);
+	return result;
+}
