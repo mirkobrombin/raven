@@ -1147,6 +1147,18 @@ __declspec(dllexport) HRESULT WINAPI MFShutdown(void)
 	return MF_E_SHUTDOWN;
 }
 
+/* Keeps the work queues going past the last MFShutdown. */
+__declspec(dllexport) HRESULT WINAPI MFLockPlatform(void)
+{
+	InterlockedIncrement(&platform_locks);
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFUnlockPlatform(void)
+{
+	if (!InterlockedDecrement(&platform_locks) && !platform_running())
+		cancel_waiting_items();
+	return S_OK;
 }
 
 static HRESULT create_buffer(DWORD max_length, DWORD alignment, IMFMediaBuffer **out)
@@ -1212,6 +1224,20 @@ static mf_object *create_object(void)
 		InitializeCriticalSection(&object->lock);
 	}
 	return object;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreateAttributes(IMFAttributes **out, UINT32 size)
+{
+	mf_object *object;
+	(void)size;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(object = create_object()))
+		return E_OUTOFMEMORY;
+	object->store.lpVtbl = &store_table;
+	*out = &object->store;
+	return S_OK;
 }
 
 __declspec(dllexport) HRESULT WINAPI MFCreateSample(IMFSample **sample)
@@ -1413,6 +1439,32 @@ __declspec(dllexport) HRESULT WINAPI MFTEnumEx(GUID category, UINT32 flags, cons
 	*count = 0;
 	return S_OK;
 }
+
+/* The older question, answered with class identifiers. */
+__declspec(dllexport) HRESULT WINAPI MFTEnum(GUID category, UINT32 flags, MFT_REGISTER_TYPE_INFO *input_type, MFT_REGISTER_TYPE_INFO *output_type,
+	IMFAttributes *attributes, CLSID **classes, UINT32 *count)
+{
+	(void)category;
+	(void)flags;
+	(void)input_type;
+	(void)output_type;
+	(void)attributes;
+	if (!classes || !count)
+		return E_INVALIDARG;
+	*classes = NULL;
+	*count = 0;
+	return S_OK;
+}
+
+__declspec(dllexport) void *WINAPI MFHeapAlloc(size_t size, ULONG flags, char *file, int line, EAllocationType type)
+{
+	(void)file;
+	(void)line;
+	(void)type;
+	return HeapAlloc(GetProcessHeap(), flags, size);
+}
+
+__declspec(dllexport) void WINAPI MFHeapFree(void *block) { HeapFree(GetProcessHeap(), 0, block); }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
