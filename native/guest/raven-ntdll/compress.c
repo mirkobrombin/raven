@@ -126,3 +126,87 @@ static ULONG slot_of(const BYTE *at)
 {
 	return ((at[0] | at[1] << 8 | (ULONG)at[2] << 16) * 0x9e3779b1U) >> 20;
 }
+
+/* One chunk packed into `out`, which has room for a whole one; its size, or 0 when it would not get smaller. */
+static ULONG pack_chunk(const BYTE *in, ULONG length, BYTE *out, USHORT *seen)
+{
+	ULONG at = 0, used = 0, flags = 0;
+	int item = 8;
+	ZeroMemory(seen, SLOTS * sizeof *seen);
+	while (at < length) {
+		if (item == 8) {
+			if (used >= length)
+				return 0;
+			flags = used++;
+			out[flags] = 0;
+			item = 0;
+		}
+		ULONG best = 0, from = 0;
+		if (at + 3 <= length) {
+			USHORT *const slot = &seen[slot_of(in + at)];
+			const int bits = length_bits(at);
+			if (*slot && at - (*slot - 1U) <= 1U << (16 - bits)) {
+				const ULONG most = min(length - at, (1U << bits) + 2);
+				from = *slot - 1U;
+				while (best < most && in[from + best] == in[at + best])
+					++best;
+			}
+			if (best >= 3) {
+				if (used + 2 >= length)
+					return 0;
+				const USHORT word = (USHORT)((at - from - 1) << bits | (best - 3));
+				out[used++] = (BYTE)word;
+				out[used++] = (BYTE)(word >> 8);
+				out[flags] |= (BYTE)(1 << item);
+			}
+			*slot = (USHORT)(at + 1);
+		}
+		if (best < 3) {
+			if (used + 1 >= length)
+				return 0;
+			out[used++] = in[at++];
+		} else {
+			at += best;
+		}
+		++item;
+	}
+	return used;
+}
+
+NATIVE(NTSTATUS) RtlCompressBuffer(USHORT format, const BYTE *in, ULONG length, BYTE *out, ULONG room, ULONG chunk, ULONG *final, void *workspace)
+{
+	const NTSTATUS status = check_format(format);
+	ULONG written = 0;
+	if (!NT_SUCCESS(status))
+		return status;
+	BYTE *packed = allocate(CHUNK);
+	if (!packed)
+		return STATUS_NO_MEMORY;
+	while (length) {
+		const ULONG size = min(length, CHUNK), small = pack_chunk(in, size, packed, workspace), stored = small ? small : size;
+		if (written + sizeof(USHORT) + stored > room) {
+			release(packed);
+			return STATUS_BUFFER_TOO_SMALL;
+		}
+		const USHORT header = (USHORT)(CHUNK_SIGNATURE | (small ? CHUNK_PACKED : 0) | (stored - 1));
+		out[written++] = (BYTE)header;
+		out[written++] = (BYTE)(header >> 8);
+		CopyMemory(out + written, small ? packed : in, stored);
+		written += stored;
+		in += size;
+		length -= size;
+	}
+	release(packed);
+	*final = written;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlGetCompressionWorkSpaceSize(USHORT format, ULONG *whole, ULONG *fragment)
+{
+	const NTSTATUS status = check_format(format);
+	if (NT_SUCCESS(status)) {
+		*whole = SLOTS * sizeof(USHORT);
+		*fragment = CHUNK;
+	}
+	return status;
+}
