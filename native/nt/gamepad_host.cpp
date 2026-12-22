@@ -197,6 +197,7 @@ private:
 		const auto now = std::chrono::steady_clock::now();
 		for (auto &place : places)
 			if (place && !place->update()) {
+				std::erase_if(opened, [&](const auto &entry) { return entry.second == place.get(); });
 				std::replace(players.begin(), players.end(), place.get(), static_cast<OpenGamepad *>(nullptr));
 				place.reset();
 			}
@@ -222,11 +223,12 @@ private:
 			present.emplace(name, identity);
 			if (const auto known = seen.find(name); known != seen.end() && known->second == identity)
 				continue;
-			if (opened.contains(name) && std::any_of(places.begin(), places.end(), [&](const auto &place) { return place.get() == opened[name]; }))
+			if (opened.contains(name))
 				continue;
-			auto made = open_gamepad(entry.path().string());
-			opened[name] = made.get();
-			seat(std::move(made));
+			if (auto made = open_gamepad(entry.path().string())) {
+				opened[name] = made.get();
+				seat(std::move(made));
+			}
 		}
 		seen = std::move(present);
 	}
@@ -244,6 +246,7 @@ private:
 	std::array<std::unique_ptr<OpenGamepad>, RAVEN_GAMEPADS> places;
 	std::array<OpenGamepad *, 4> players{};
 	std::map<std::string, std::pair<ino_t, int64_t>> seen;
+	// The controllers that are open, by the name of their device.
 	std::map<std::string, OpenGamepad *> opened;
 	std::optional<std::chrono::steady_clock::time_point> looked;
 };
