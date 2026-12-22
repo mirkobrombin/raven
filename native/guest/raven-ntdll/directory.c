@@ -239,3 +239,23 @@ NATIVE(NTSTATUS) NtOpenSymbolicLinkObject(HANDLE *handle, ACCESS_MASK access, co
 	lstrcpyW(link, target);
 	return remember(handle, PROGRAM_OWN, link);
 }
+
+NATIVE(NTSTATUS) NtQuerySymbolicLinkObject(HANDLE handle, UNICODE_STRING *target, ULONG *size)
+{
+	WCHAR *link = NULL;
+	int kind;
+	if (!recall(handle, &kind, &link))
+		return STATUS_INVALID_HANDLE;
+	if (!link)
+		return STATUS_OBJECT_TYPE_MISMATCH;
+	const ULONG length = lstrlenW(link) * sizeof(WCHAR);
+	if (size)
+		*size = length + sizeof(WCHAR);
+	const BOOL fits = length <= target->MaximumLength;
+	if (fits) {
+		CopyMemory(target->Buffer, link, length + (length + sizeof(WCHAR) <= target->MaximumLength ? sizeof(WCHAR) : 0));
+		target->Length = (USHORT)length;
+	}
+	release(link);
+	return fits ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+}
