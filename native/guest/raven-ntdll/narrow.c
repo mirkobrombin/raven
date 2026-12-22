@@ -92,3 +92,92 @@ NATIVE(BOOLEAN) RtlEqualString(const ANSI_STRING *left, const ANSI_STRING *right
 {
 	return left->Length == right->Length && !RtlCompareString(left, right, ignore_case);
 }
+
+NATIVE(BOOLEAN) RtlPrefixString(const ANSI_STRING *prefix, const ANSI_STRING *text, BOOLEAN ignore_case)
+{
+	ANSI_STRING start = *text;
+	start.Length = min(prefix->Length, text->Length);
+	return RtlEqualString(prefix, &start, ignore_case);
+}
+
+/* Bytes of a code page as UTF-16, as many characters as fit in `size` bytes; `*used` is the bytes written. */
+static NTSTATUS widen(UINT page, WCHAR *target, ULONG size, ULONG *used, const char *source, ULONG length)
+{
+	const int room = (int)(size / sizeof(WCHAR));
+	int count = length ? MultiByteToWideChar(page, 0, source, (int)length, NULL, 0) : 0;
+	if (count <= room) {
+		MultiByteToWideChar(page, 0, source, (int)length, target, room);
+	} else {
+		WCHAR *whole = allocate((SIZE_T)count * sizeof(WCHAR));
+		if (!whole)
+			return STATUS_NO_MEMORY;
+		MultiByteToWideChar(page, 0, source, (int)length, whole, count);
+		count = room;
+		CopyMemory(target, whole, (SIZE_T)count * sizeof(WCHAR));
+		release(whole);
+	}
+	if (used)
+		*used = (ULONG)count * sizeof(WCHAR);
+	return STATUS_SUCCESS;
+}
+
+/* UTF-16 as bytes of a code page, in upper case when asked; the lengths are bytes. */
+static NTSTATUS narrow(UINT page, BOOL upper, char *target, ULONG size, ULONG *used, const WCHAR *source, ULONG length)
+{
+	const int characters = (int)(length / sizeof(WCHAR));
+	WCHAR *changed = NULL;
+	if (upper) {
+		if (!(changed = allocate(length + 1)))
+			return STATUS_NO_MEMORY;
+		for (int index = 0; index < characters; ++index)
+			changed[index] = upper_character(source[index]);
+		source = changed;
+	}
+	ULONG count = characters ? (ULONG)WideCharToMultiByte(page, 0, source, characters, NULL, 0, NULL, NULL) : 0;
+	NTSTATUS status = STATUS_SUCCESS;
+	if (count <= size) {
+		WideCharToMultiByte(page, 0, source, characters, target, (int)size, NULL, NULL);
+	} else {
+		char *whole = allocate(count);
+		if (whole) {
+			WideCharToMultiByte(page, 0, source, characters, whole, (int)count, NULL, NULL);
+			CopyMemory(target, whole, size);
+			release(whole);
+		} else {
+			status = STATUS_NO_MEMORY;
+		}
+		count = size;
+	}
+	release(changed);
+	if (used)
+		*used = count;
+	return status;
+}
+
+static ULONG wide_size(UINT page, const ANSI_STRING *text)
+{
+	return text->Length ? (ULONG)MultiByteToWideChar(page, 0, text->Buffer, text->Length, NULL, 0) * sizeof(WCHAR) : 0;
+}
+
+static ULONG narrow_size(UINT page, const UNICODE_STRING *text)
+{
+	return text->Length ? (ULONG)WideCharToMultiByte(page, 0, text->Buffer, text->Length / sizeof(WCHAR), NULL, 0, NULL, NULL) : 0;
+}
+
+static NTSTATUS widen_string(UINT page, UNICODE_STRING *target, const ANSI_STRING *source, BOOLEAN make)
+{
+	const ULONG size = wide_size(page, source);
+	if (size + sizeof(WCHAR) > 0xffff)
+		return STATUS_INVALID_PARAMETER_2;
+	if (make) {
+		target->MaximumLength = (USHORT)(size + sizeof(WCHAR));
+		if (!(target->Buffer = allocate(size + sizeof(WCHAR))))
+			return STATUS_NO_MEMORY;
+	} else if (size + sizeof(WCHAR) > target->MaximumLength) {
+		return STATUS_BUFFER_OVERFLOW;
+	}
+	target->Length = (USHORT)size;
+	const NTSTATUS status = widen(page, target->Buffer, size, NULL, source->Buffer, source->Length);
+	target->Buffer[size / sizeof(WCHAR)] = 0;
+	return status;
+}
