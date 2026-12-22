@@ -304,3 +304,78 @@ static void give(FontDialog *dialog, CHOOSEFONTW *request)
 			narrow_into((char *)request->lpszStyle, LF_FACESIZE, dialog->style);
 	}
 }
+
+/* Takes the font of the controls, unless something is missing or out of the limits, which is said. */
+static BOOL accept(HWND window, FontDialog *dialog)
+{
+	CHOOSEFONTW *request = dialog->request;
+	const WCHAR *wrong = NULL;
+	WCHAR text[96];
+	read_controls(window, dialog);
+	if (request->Flags & CF_FORCEFONTEXIST && ask(window, cmb1, CB_GETCURSEL, 0, 0) == CB_ERR)
+		wrong = L"There is no font with that name.\nChoose a font from the list of fonts.";
+	else if (request->Flags & CF_FORCEFONTEXIST && ask(window, cmb2, CB_GETCURSEL, 0, 0) == CB_ERR)
+		wrong = L"This font is not available in that style.\nChoose a style from the list of styles.";
+	else if (dialog->tenths <= 0)
+		wrong = L"Size must be a number.";
+	if (request->Flags & CF_LIMITSIZE && (dialog->tenths < request->nSizeMin * 10 || dialog->tenths > request->nSizeMax * 10)) {
+		wsprintfW(text, L"Size must be between %d and %d points.", request->nSizeMin, request->nSizeMax);
+		wrong = text;
+	}
+	if (wrong) {
+		MessageBoxW(window, wrong, L"Font", MB_OK | MB_ICONINFORMATION);
+		return FALSE;
+	}
+	const LPARAM style = chosen(window, cmb2, 0), type = chosen(window, cmb1, 0);
+	dialog->font.lfHeight = -MulDiv(dialog->tenths, dialog->dpi, 720);
+	dialog->font.lfWidth = 0;
+	give(dialog, request);
+	request->nFontType = (WORD)((type & 7) | (request->Flags & CF_SCREENFONTS ? SCREEN_FONTTYPE : 0) | (style >> 17 & 1 ? SIMULATED_FONTTYPE : 0) |
+		(dialog->font.lfWeight > FW_MEDIUM ? BOLD_FONTTYPE : 0) | (dialog->font.lfItalic ? ITALIC_FONTTYPE : 0) |
+		(dialog->font.lfWeight <= FW_MEDIUM && !dialog->font.lfItalic ? REGULAR_FONTTYPE : 0));
+	return TRUE;
+}
+
+static BOOL command(HWND window, FontDialog *dialog, int id, int code)
+{
+	switch (id) {
+	case IDOK:
+		if (accept(window, dialog))
+			EndDialog(window, IDOK);
+		return TRUE;
+	case IDCANCEL:
+		EndDialog(window, IDCANCEL);
+		return TRUE;
+	case pshHelp:
+		ask_help(window, dialog->request->hwndOwner, dialog->request);
+		return TRUE;
+	case chx1:
+	case chx2:
+		read_controls(window, dialog);
+		show_sample(window, dialog);
+		return TRUE;
+	}
+	if (id < cmb1 || id > cmb5 || dialog->filling || (code != CBN_SELCHANGE && code != CBN_EDITCHANGE))
+		return FALSE;
+	const LRESULT family = ask(window, cmb1, CB_GETCURSEL, 0, 0);
+	if (id == cmb1 && code == CBN_EDITCHANGE) {
+		/* A name typed whole chooses its family. */
+		WCHAR name[LF_FACESIZE];
+		GetDlgItemTextW(window, cmb1, name, LF_FACESIZE);
+		const LRESULT at = ask(window, cmb1, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)name);
+		if (at == CB_ERR)
+			return TRUE;
+		lstrcpyW(dialog->font.lfFaceName, name);
+		show_family(window, dialog);
+	} else if (id == cmb1 && family != CB_ERR && ask(window, cmb1, CB_GETLBTEXTLEN, (WPARAM)family, 0) < LF_FACESIZE) {
+		ask(window, cmb1, CB_GETLBTEXT, (WPARAM)family, (LPARAM)dialog->font.lfFaceName);
+		show_family(window, dialog);
+	}
+	dialog->filling = id == cmb3 && code == CBN_SELCHANGE;
+	read_controls(window, dialog);
+	dialog->filling = FALSE;
+	show_sample(window, dialog);
+	if (id == cmb4)
+		InvalidateRect(GetDlgItem(window, stc5), NULL, TRUE);
+	return TRUE;
+}
