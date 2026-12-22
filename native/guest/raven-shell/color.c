@@ -71,3 +71,89 @@ static COLORREF from_hsl(int hue, int saturation, int luminosity)
 	const int low = 2 * luminosity - high;
 	return RGB(channel(low, high, hue + RANGE / 3), channel(low, high, hue), channel(low, high, hue - RANGE / 3));
 }
+
+static ColorDialog *dialog_of(HWND window) { return GetPropW(window, L"RavenColorDialog"); }
+
+static void show_numbers(HWND window, ColorDialog *dialog, int except)
+{
+	const struct { int id, value; } fields[] = {{COLOR_HUE, dialog->hue}, {COLOR_SAT, dialog->saturation}, {COLOR_LUM, dialog->luminosity},
+		{COLOR_RED, GetRValue(dialog->color)}, {COLOR_GREEN, GetGValue(dialog->color)}, {COLOR_BLUE, GetBValue(dialog->color)}};
+	dialog->setting = TRUE;
+	for (int index = 0; index < 6; ++index)
+		if (fields[index].id != except)
+			SetDlgItemInt(window, fields[index].id, (UINT)fields[index].value, FALSE);
+	dialog->setting = FALSE;
+	static const int drawn[] = {COLOR_RAINBOW, COLOR_LUMSCROLL, COLOR_CURRENT, COLOR_BOX1, COLOR_CUSTOM1};
+	for (int index = 0; index < 5; ++index)
+		if (GetDlgItem(window, drawn[index]))
+			InvalidateRect(GetDlgItem(window, drawn[index]), NULL, FALSE);
+}
+
+static void set_color(HWND window, ColorDialog *dialog, COLORREF color)
+{
+	dialog->color = color & 0xffffff;
+	to_hsl(dialog->color, &dialog->hue, &dialog->saturation, &dialog->luminosity);
+	show_numbers(window, dialog, 0);
+}
+
+static void set_hsl(HWND window, ColorDialog *dialog, int hue, int saturation, int luminosity)
+{
+	dialog->hue = limited(hue, 0, RANGE - 1);
+	dialog->saturation = limited(saturation, 0, RANGE);
+	dialog->luminosity = limited(luminosity, 0, RANGE);
+	dialog->color = from_hsl(dialog->hue, dialog->saturation, dialog->luminosity);
+	show_numbers(window, dialog, 0);
+}
+
+/* A grid of colors: the chosen one has a frame, the one with the keyboard a focus rectangle. */
+static void draw_grid(HDC dc, const RECT *area, const ColorDialog *dialog, BOOL custom, int focus)
+{
+	const int rows = custom ? 2 : 6, wide = area->right / COLUMNS, high = area->bottom / rows;
+	FillRect(dc, area, GetSysColorBrush(COLOR_BTNFACE));
+	for (int index = 0; index < rows * COLUMNS; ++index) {
+		const COLORREF color = custom ? dialog->request->lpCustColors[index] & 0xffffff : basic(index);
+		RECT cell = {index % COLUMNS * wide + 2, index / COLUMNS * high + 2, (index % COLUMNS + 1) * wide - 2, (index / COLUMNS + 1) * high - 2};
+		if (color == dialog->color)
+			FrameRect(dc, &cell, GetSysColorBrush(COLOR_WINDOWTEXT));
+		if (index == focus)
+			DrawFocusRect(dc, &cell);
+		InflateRect(&cell, -2, -2);
+		const HBRUSH brush = CreateSolidBrush(color);
+		FillRect(dc, &cell, brush);
+		DeleteObject(brush);
+		DrawEdge(dc, &cell, BDR_SUNKENOUTER, BF_RECT);
+	}
+}
+
+/* The hues across and the saturations down, at half luminosity, with a cross at the color; or the luminosities of the color, with a
+ * mark beside the one it has. */
+static void draw_field(HDC dc, const RECT *area, const ColorDialog *dialog, BOOL bar)
+{
+	const int wide = area->right, high = area->bottom;
+	BITMAPINFO info;
+	DWORD *pixels = wide > 1 && high > 1 ? ALLOC((SIZE_T)wide * high * 4) : NULL;
+	if (!pixels)
+		return;
+	ZeroMemory(&info, sizeof info);
+	info.bmiHeader.biSize = sizeof info.bmiHeader;
+	info.bmiHeader.biWidth = wide;
+	info.bmiHeader.biHeight = -high;
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	for (int y = 0; y < high; ++y) {
+		const int up = RANGE - y * RANGE / (high - 1);
+		COLORREF color = from_hsl(dialog->hue, dialog->saturation, up);
+		for (int x = 0; x < wide; ++x) {
+			if (!bar)
+				color = from_hsl(x * (RANGE - 1) / (wide - 1), up, RANGE / 2);
+			pixels[y * wide + x] = (DWORD)GetRValue(color) << 16 | (DWORD)GetGValue(color) << 8 | GetBValue(color);
+		}
+	}
+	SetDIBitsToDevice(dc, 0, 0, wide, high, 0, 0, 0, high, pixels, &info, DIB_RGB_COLORS);
+	FREE(pixels);
+	const int y = (RANGE - (bar ? dialog->luminosity : dialog->saturation)) * (high - 1) / RANGE, x = dialog->hue * (wide - 1) / (RANGE - 1);
+	const RECT across = {bar ? 0 : x - 5, y - 1, bar ? wide : x + 6, y + 1}, down = {x - 1, y - 5, x + 1, y + 6};
+	FillRect(dc, &across, GetStockObject(bar && dialog->luminosity < RANGE / 2 ? WHITE_BRUSH : BLACK_BRUSH));
+	if (!bar)
+		FillRect(dc, &down, GetStockObject(BLACK_BRUSH));
+}
