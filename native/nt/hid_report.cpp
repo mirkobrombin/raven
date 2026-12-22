@@ -244,3 +244,72 @@ private:
 	std::array<uint16_t, 3> next_data{};
 	bool numbered = false;
 };
+
+class Writer {
+public:
+	template<typename Value> Writer &put(Value value)
+	{
+		const auto at = bytes.size();
+		bytes.resize(at + sizeof value);
+		std::memcpy(bytes.data() + at, &value, sizeof value);
+		return *this;
+	}
+	Writer &skip(size_t count)
+	{
+		bytes.resize(bytes.size() + count);
+		return *this;
+	}
+	std::vector<uint8_t> bytes;
+};
+
+void write_control(Writer &writer, const HidControl &control)
+{
+	const uint32_t bits = uint32_t(control.size) * control.count;
+	const auto end = uint16_t((control.bit + bits + 7) / 8);
+	writer.put(control.usage_page).put(control.report).put(uint8_t(control.bit % 8)).put(control.size).put(control.count).put(uint16_t(control.bit / 8)).put(uint16_t(bits));
+	writer.put(control.field).put(end).put(control.collection);
+}
+
+}
+
+std::vector<uint8_t> HidLayout::preparsed() const
+{
+	Writer writer;
+	for (const char letter : {'H', 'i', 'd', 'P', ' ', 'K', 'D', 'R'})
+		writer.put(letter);
+	writer.put(usage).put(usage_page).skip(4);
+	uint16_t first = 0;
+	for (size_t kind = 0; kind < controls.size(); ++kind) {
+		const auto count = uint16_t(controls[kind].size());
+		writer.put(first).put(count).put(uint16_t(first + count)).put(length[kind]);
+		first = uint16_t(first + count);
+	}
+	writer.put(uint16_t(first * 104)).put(uint16_t(collections.size()));
+	for (const auto &list : controls)
+		for (const auto &control : list) {
+			write_control(writer, control);
+			const auto &owner = collections.at(control.collection);
+			writer.put(owner.usage_page).put(owner.usage);
+			// Whether it is an array, a button, absolute, a range, and has ranges of strings and of designators.
+			writer.put(uint8_t((control.field & 2 ? 0 : 1) | (control.button ? 4 : 0) | (control.field & 4 ? 0 : 8) | (control.range ? 0x10 : 0) | (control.strings ? 0x40 : 0) |
+				(control.designators ? 0x80 : 0)));
+			writer.skip(3 + 32);
+			writer.put(control.usage_low).put(control.usage_high).put(control.string_low).put(control.string_high).put(control.designator_low).put(control.designator_high);
+			writer.put(control.data).put(uint16_t(control.data + control.values() - 1));
+			if (control.button)
+				writer.put(control.logical_low).put(control.logical_high).skip(12);
+			else
+				writer.put(uint32_t(control.field >> 6 & 1)).put(control.logical_low).put(control.logical_high).put(control.physical_low).put(control.physical_high);
+			writer.put(control.unit).put(control.exponent);
+		}
+	for (const auto &collection : collections)
+		writer.put(collection.usage).put(collection.usage_page).put(collection.parent).put(collection.children).put(collection.sibling).put(collection.child).put(uint32_t(collection.type));
+	return std::move(writer.bytes);
+}
+
+std::optional<HidLayout> parse_hid_report(std::span<const uint8_t> descriptor)
+{
+	return Parser().parse(descriptor);
+}
+
+}
