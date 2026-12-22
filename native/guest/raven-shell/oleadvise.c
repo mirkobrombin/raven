@@ -87,3 +87,101 @@ typedef struct {
 } listener_enumerator;
 
 static HRESULT enumerate(const listener_list *list, ULONG next, IEnumSTATDATA **out);
+
+static HRESULT WINAPI enum_QueryInterface(IEnumSTATDATA *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IEnumSTATDATA) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumSTATDATA_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI enum_AddRef(IEnumSTATDATA *iface)
+{
+	return InterlockedIncrement(&((listener_enumerator *)iface)->refs);
+}
+
+static ULONG WINAPI enum_Release(IEnumSTATDATA *iface)
+{
+	listener_enumerator *self = (listener_enumerator *)iface;
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		drop_listeners(&self->list);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI enum_Next(IEnumSTATDATA *iface, ULONG wanted, STATDATA *out, ULONG *fetched)
+{
+	listener_enumerator *self = (listener_enumerator *)iface;
+	ULONG given = 0;
+	if (!out || (wanted > 1 && !fetched))
+		return E_INVALIDARG;
+	for (; given < wanted && self->next < self->list.count; ++given, ++self->next) {
+		const STATDATA *item = &self->list.items[self->next];
+		out[given] = *item;
+		if (!copy_format(&out[given].formatetc, &item->formatetc))
+			break;
+		IAdviseSink_AddRef(item->pAdvSink);
+	}
+	if (fetched)
+		*fetched = given;
+	return given == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI enum_Skip(IEnumSTATDATA *iface, ULONG count)
+{
+	listener_enumerator *self = (listener_enumerator *)iface;
+	const ULONG left = self->list.count - self->next;
+	self->next += count < left ? count : left;
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI enum_Reset(IEnumSTATDATA *iface)
+{
+	((listener_enumerator *)iface)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI enum_Clone(IEnumSTATDATA *iface, IEnumSTATDATA **out)
+{
+	listener_enumerator *self = (listener_enumerator *)iface;
+	return out ? enumerate(&self->list, self->next, out) : E_POINTER;
+}
+
+static const IEnumSTATDATAVtbl enum_vtbl = {enum_QueryInterface, enum_AddRef, enum_Release, enum_Next, enum_Skip, enum_Reset, enum_Clone};
+
+static HRESULT enumerate(const listener_list *list, ULONG next, IEnumSTATDATA **out)
+{
+	ULONG index;
+	DWORD connection;
+	listener_enumerator *made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->iface.lpVtbl = (IEnumSTATDATAVtbl *)&enum_vtbl;
+	made->refs = 1;
+	made->next = next;
+	for (index = 0; index < list->count; ++index) {
+		const STATDATA *item = &list->items[index];
+		if (FAILED(add_listener(&made->list, &item->formatetc, item->advf, item->pAdvSink, &connection))) {
+			IEnumSTATDATA_Release(&made->iface);
+			return E_OUTOFMEMORY;
+		}
+		made->list.items[index].dwConnection = item->dwConnection;
+	}
+	*out = &made->iface;
+	return S_OK;
+}
+
+/* --- Listeners for data. --- */
+
+typedef struct {
+	IDataAdviseHolder iface;
+	LONG refs;
+	listener_list list;
+} data_holder;
