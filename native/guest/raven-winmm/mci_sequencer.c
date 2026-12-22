@@ -150,3 +150,76 @@ static DWORD find_tracks(const BYTE *at, const BYTE *end, track *tracks, DWORD m
 	}
 	return found;
 }
+
+static MCIERROR read_song(mci_device *device, song *song, const BYTE *data, DWORD size)
+{
+	/* An RMI file holds the MIDI file in a chunk of a RIFF. */
+	if (size > 20 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "RMIDdata", 8)) {
+		data += 20;
+		size -= 20;
+	}
+	if (size < 14 || memcmp(data, "MThd", 4) || big(data + 4, 4) < 6 || big(data + 4, 4) > size - 8)
+		return MCIERR_INVALID_FILE;
+	const DWORD format = big(data + 8, 2), count = big(data + 10, 2);
+	song->division = big(data + 12, 2);
+	/* A film division counts at least one tick a frame, and the songs of format 2 are each on their own. */
+	if (!song->division || (song->division & 0x80ff) == 0x8000 || !count || format > 1)
+		return MCIERR_INVALID_FILE;
+	track *tracks = ALLOC(count * sizeof *tracks);
+	if (!tracks)
+		return MCIERR_OUT_OF_MEMORY;
+	const BYTE *body = data + 8 + big(data + 4, 4), *end = data + size;
+	DWORD found = find_tracks(body, end, tracks, count), length = 0;
+	MCIERROR result = found ? 0 : MCIERR_INVALID_FILE;
+	if (!result) {
+		song->count = merge(tracks, found, NULL, &length) + 1;
+		song->events = ALLOC(song->count * sizeof *song->events);
+		result = song->events ? 0 : MCIERR_OUT_OF_MEMORY;
+	}
+	if (!result) {
+		found = find_tracks(body, end, tracks, count);
+		/* A song has the tempo of 120 quarter notes a minute until it says another. */
+		song->events[0].event = MEVT_TEMPO << 24 | 500000;
+		merge(tracks, found, song->events + 1, &length);
+		device->length = length;
+	}
+	FREE(tracks);
+	return result;
+}
+
+static MCIERROR song_open(mci_device *device)
+{
+	song *song = device->media = ALLOC(sizeof *song);
+	if (!song)
+		return MCIERR_OUT_OF_MEMORY;
+	song->division = 24;
+	if (!device->path)
+		return 0;
+	DWORD size;
+	if (!(song->file = mci_read(device->path, &size)))
+		return GetFileAttributesW(device->path) == INVALID_FILE_ATTRIBUTES ? MCIERR_FILE_NOT_FOUND : MCIERR_FILE_READ;
+	const MCIERROR result = read_song(device, song, song->file, size);
+	if (!result && song->division & 0x8000)
+		device->format = MCI_FORMAT_MILLISECONDS;
+	return result;
+}
+
+static void song_close(mci_device *device)
+{
+	song *song = device->media;
+	if (song->events)
+		FREE(song->events);
+	if (song->file)
+		FREE(song->file);
+	FREE(song);
+}
+
+/* ----- Time ----- */
+
+/* The microseconds of a number of ticks at a tempo. */
+static UINT64 ticks_time(const song *song, DWORD ticks, DWORD tempo)
+{
+	if (song->division & 0x8000)
+		return (UINT64)ticks * 1000000 / ((256 - (song->division >> 8 & 0xff)) * (song->division & 0xff));
+	return (UINT64)ticks * tempo / song->division;
+}
