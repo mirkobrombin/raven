@@ -94,3 +94,82 @@ NATIVE(void) WinSqmSetIfMaxDWORD(HANDLE session, ULONG identifier, ULONG value) 
 
 #define FIRST_ATOM 0xc000
 #define PINNED 0x80000000U
+
+/* A table of a program's own. Atom number 0xc000 plus the place; `uses` counts the additions, and a pinned atom is never taken out. */
+typedef struct {
+	SRWLOCK lock;
+	ULONG count, room;
+	struct {
+		WCHAR *name;
+		ULONG uses;
+	} *atoms;
+} atom_table;
+
+NATIVE(NTSTATUS) RtlCreateAtomTable(ULONG buckets, atom_table **table)
+{
+	if (!*table && !(*table = allocate(sizeof **table)))
+		return STATUS_NO_MEMORY;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlEmptyAtomTable(atom_table *table, BOOLEAN pinned)
+{
+	AcquireSRWLockExclusive(&table->lock);
+	for (ULONG index = 0; index < table->count; ++index)
+		if (pinned || !(table->atoms[index].uses & PINNED)) {
+			release(table->atoms[index].name);
+			table->atoms[index].name = NULL;
+			table->atoms[index].uses = 0;
+		}
+	ReleaseSRWLockExclusive(&table->lock);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlDestroyAtomTable(atom_table *table)
+{
+	RtlEmptyAtomTable(table, TRUE);
+	release(table->atoms);
+	release(table);
+	return STATUS_SUCCESS;
+}
+
+/* A name that is a number, as it is or as text after #, is the atom of that number; those are in no table. */
+static BOOL number_atom(const WCHAR *name, ATOM *atom)
+{
+	ULONG value = 0;
+	if ((ULONG_PTR)name < 0x10000) {
+		*atom = LOWORD(name);
+		return TRUE;
+	}
+	if (*name != '#' || !name[1])
+		return FALSE;
+	while (*++name >= '0' && *name <= '9' && value < 0x10000)
+		value = value * 10 + *name - '0';
+	*atom = value < 0x10000 ? (ATOM)value : 0;
+	return !*name;
+}
+
+static ULONG place_of(const atom_table *table, const WCHAR *name)
+{
+	ULONG index = 0;
+	while (index < table->count && (!table->atoms[index].name || CompareStringOrdinal(table->atoms[index].name, -1, name, -1, TRUE) != CSTR_EQUAL))
+		++index;
+	return index;
+}
+
+NATIVE(NTSTATUS) RtlLookupAtomInAtomTable(atom_table *table, const WCHAR *name, ATOM *atom)
+{
+	ATOM number;
+	if (number_atom(name, &number)) {
+		if (atom)
+			*atom = number;
+		return number && number < FIRST_ATOM ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+	}
+	AcquireSRWLockShared(&table->lock);
+	const ULONG place = place_of(table, name);
+	const BOOL found = place < table->count;
+	ReleaseSRWLockShared(&table->lock);
+	if (found && atom)
+		*atom = (ATOM)(FIRST_ATOM + place);
+	return found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+}
