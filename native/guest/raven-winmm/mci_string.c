@@ -326,3 +326,72 @@ static void say_number(answer *answer, DWORD value)
 	put_number(text, value, 1);
 	say(answer, text);
 }
+
+static void say_time(answer *answer, DWORD value, DWORD format)
+{
+	const int parts = format == MCI_FORMAT_TMSF || (format >= MCI_FORMAT_SMPTE_24 && format <= MCI_FORMAT_SMPTE_30DROP) ? 4 :
+		format == MCI_FORMAT_MSF || format == MCI_FORMAT_HMS ? 3 : 0;
+	WCHAR text[24], *at = text;
+	if (!parts) {
+		say_number(answer, value);
+		return;
+	}
+	for (int part = 0; part < parts; ++part) {
+		if (part)
+			*at++ = L':';
+		at = put_number(at, value >> (8 * part) & 0xff, 2);
+	}
+	say(answer, text);
+}
+
+static const WCHAR *format_name(DWORD format)
+{
+	static const WCHAR *const names[] = {L"milliseconds", L"hms", L"msf", L"frames", L"smpte 24", L"smpte 25", L"smpte 30", L"smpte 30 drop",
+		L"bytes", L"samples", L"tmsf"};
+	return format == MCI_SEQ_FORMAT_SONGPTR ? L"song pointer" : format <= MCI_FORMAT_TMSF ? names[format] : L"";
+}
+
+static void say_status(answer *answer, DWORD item, DWORD value, DWORD format)
+{
+	static const WCHAR *const modes[] = {L"not ready", L"stopped", L"playing", L"recording", L"seeking", L"paused", L"open"};
+	switch (item) {
+	case MCI_STATUS_LENGTH:
+	case MCI_STATUS_POSITION:
+		say_time(answer, value, format);
+		break;
+	case MCI_STATUS_MODE:
+		say(answer, value >= MCI_MODE_NOT_READY && value <= MCI_MODE_OPEN ? modes[value - MCI_MODE_NOT_READY] : L"");
+		break;
+	case MCI_STATUS_MEDIA_PRESENT:
+	case MCI_STATUS_READY:
+		say(answer, value ? L"true" : L"false");
+		break;
+	case MCI_STATUS_TIME_FORMAT:
+		say(answer, format_name(value));
+		break;
+	case MCI_WAVE_STATUS_FORMATTAG:
+		if (value == WAVE_FORMAT_PCM) {
+			say(answer, L"pcm");
+			break;
+		}
+		/* fall through */
+	default:
+		say_number(answer, value);
+		break;
+	case MCI_SEQ_STATUS_PORT:
+		if (value == (WORD)MIDI_MAPPER || value == MIDI_MAPPER)
+			say(answer, L"mapper");
+		else
+			say_number(answer, value);
+		break;
+	case MCI_SEQ_STATUS_DIVTYPE:
+		say(answer, value == MCI_SEQ_DIV_PPQN ? L"PPQN" : L"SMPTE");
+		break;
+	case MCI_SEQ_STATUS_SLAVE:
+	case MCI_SEQ_STATUS_MASTER:
+		say(answer, value == MCI_SEQ_FILE ? L"file" : L"none");
+		break;
+	}
+}
+
+/* ----- Running a command ----- */
