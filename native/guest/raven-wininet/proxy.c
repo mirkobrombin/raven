@@ -91,3 +91,89 @@ static WCHAR *pick(const WCHAR *list, const WCHAR *scheme)
 	}
 	return NULL;
 }
+
+/* The "host:port" of the proxy for a request, or null when the server is reached directly. */
+WCHAR *proxy_for(struct handle *request)
+{
+	const struct handle *session = session_of(request);
+	const WCHAR *scheme = request->flags & INTERNET_FLAG_SECURE ? L"https" : L"http";
+	WCHAR proxy[1024], bypass[2048];
+	if (session->access == INTERNET_OPEN_TYPE_PROXY)
+		return bypassed(request->host, session->bypass) ? NULL : pick(session->proxy, scheme);
+	if (session->access == INTERNET_OPEN_TYPE_DIRECT || !user_proxy(proxy, ARRAYSIZE(proxy), bypass, ARRAYSIZE(bypass)) || bypassed(request->host, bypass))
+		return NULL;
+	return pick(proxy, scheme);
+}
+
+/* Whether the user reaches a host without the proxy. */
+BOOL WINAPI IsHostInProxyBypassList(INTERNET_SCHEME scheme, LPCSTR host, DWORD length)
+{
+	WCHAR proxy[1024], bypass[2048] = L"", *wide = widen_part(host, length);
+	BOOL found;
+	user_proxy(proxy, ARRAYSIZE(proxy), bypass, ARRAYSIZE(bypass));
+	found = wide && bypassed(wide, bypass);
+	give_back(wide);
+	return found;
+}
+
+/* ---- the options ---- */
+
+/* INTERNET_PROXY_INFO with its texts behind it. */
+BOOL give_proxy(struct handle *session, void *buffer, DWORD *size, BOOL wide)
+{
+	WCHAR proxy[1024] = L"", bypass[2048] = L"";
+	const WCHAR *texts[2] = {NULL, NULL};
+	DWORD access = INTERNET_OPEN_TYPE_DIRECT, needed = sizeof(INTERNET_PROXY_INFO), lengths[2] = {0, 0};
+	INTERNET_PROXY_INFO *out = buffer;
+	BYTE *at;
+	if (session && session->access == INTERNET_OPEN_TYPE_PROXY) {
+		access = INTERNET_OPEN_TYPE_PROXY;
+		texts[0] = session->proxy;
+		texts[1] = session->bypass;
+	} else if ((!session || session->access != INTERNET_OPEN_TYPE_DIRECT) && user_proxy(proxy, ARRAYSIZE(proxy), bypass, ARRAYSIZE(bypass))) {
+		access = INTERNET_OPEN_TYPE_PROXY;
+		texts[0] = proxy;
+		texts[1] = bypass[0] ? bypass : NULL;
+	}
+	for (int index = 0; index < 2; ++index)
+		if (texts[index]) {
+			lengths[index] = wide ? (lstrlenW(texts[index]) + 1) * sizeof(WCHAR) : WideCharToMultiByte(CP_ACP, 0, texts[index], -1, NULL, 0, NULL, NULL);
+			needed += lengths[index];
+		}
+	if (!buffer || *size < needed) {
+		*size = needed;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	at = (BYTE *)(out + 1);
+	out->dwAccessType = access;
+	for (int index = 0; index < 2; ++index) {
+		if (texts[index] && wide)
+			memcpy(at, texts[index], lengths[index]);
+		else if (texts[index])
+			WideCharToMultiByte(CP_ACP, 0, texts[index], -1, (char *)at, lengths[index], NULL, NULL);
+		*(index ? (void **)&out->lpszProxyBypass : (void **)&out->lpszProxy) = texts[index] ? at : NULL;
+		at += lengths[index];
+	}
+	*size = needed;
+	return TRUE;
+}
+
+BOOL take_proxy(struct handle *session, const INTERNET_PROXY_INFO *in, BOOL wide)
+{
+	WCHAR *proxy, *bypass;
+	if (!session)
+		return TRUE;
+	proxy = wide ? copy_text((const WCHAR *)in->lpszProxy) : widen((const char *)in->lpszProxy);
+	bypass = wide ? copy_text((const WCHAR *)in->lpszProxyBypass) : widen((const char *)in->lpszProxyBypass);
+	if (in->dwAccessType == INTERNET_OPEN_TYPE_PROXY && (!proxy || !proxy[0])) {
+		give_back(proxy);
+		give_back(bypass);
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	session->access = in->dwAccessType;
+	give_back(session->proxy);
+	give_back(session->bypass);
+	session->proxy = proxy;
+	session->bypass = bypass;
+	return TRUE;
+}
