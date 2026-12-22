@@ -299,3 +299,26 @@ void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
 		});
 	}
 }
+
+void register_names(ApiRegistry &registry)
+{
+	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"A", Text::ansi}, {"UTF8", Text::utf8}}) {
+		const std::string letter(suffix);
+		registry.add("DnsValidateName_" + letter, 2, [text](ApiCall &call) { call.ret(validate_name(read_name(call, call[0], text), call.u32(1))); });
+		if (text != Text::utf8)
+			registry.add("DnsNameCompare_" + letter, 2, [text](ApiCall &call) {
+				call.ret(call[0] && call[1] ? same_name(read_name(call, call[0], text), read_name(call, call[1], text)) : call[0] == call[1]);
+			});
+	}
+}
+
+}
+
+void register_dns_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_queries(registry, context.allocator);
+	register_messages(registry, context.allocator);
+	register_names(registry);
+}
+
+}
