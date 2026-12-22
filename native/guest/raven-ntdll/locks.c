@@ -178,3 +178,92 @@ NATIVE(BOOL) DeleteSynchronizationBarrier(SYNCHRONIZATION_BARRIER *self)
 
 static CRITICAL_SECTION process_lock, loader_lock;
 static INIT_ONCE locks_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK make_locks(INIT_ONCE *once, void *parameter, void **context)
+{
+	InitializeCriticalSection(&process_lock);
+	InitializeCriticalSection(&loader_lock);
+	return TRUE;
+}
+
+static CRITICAL_SECTION *ready(CRITICAL_SECTION *lock)
+{
+	InitOnceExecuteOnce(&locks_once, make_locks, NULL, NULL);
+	return lock;
+}
+
+NATIVE(void) RtlAcquirePebLock(void)
+{
+	EnterCriticalSection(ready(&process_lock));
+}
+
+NATIVE(void) RtlReleasePebLock(void)
+{
+	LeaveCriticalSection(ready(&process_lock));
+}
+
+#define LOCK_RAISES 1
+#define LOCK_TRIES 2
+#define LOCK_TAKEN 1
+#define LOCK_BUSY 2
+
+static NTSTATUS lock_failure(ULONG flags, NTSTATUS status)
+{
+	if (flags & LOCK_RAISES)
+		RaiseException((DWORD)status, 0, 0, NULL);
+	return status;
+}
+
+/* The lock keeps the threads that take it apart; the loader itself needs none, as it changes its lists between the program's calls. */
+NATIVE(NTSTATUS) LdrLockLoaderLock(ULONG flags, ULONG *result, ULONG_PTR *cookie)
+{
+	if (result)
+		*result = 0;
+	if (cookie)
+		*cookie = 0;
+	if (flags & ~(LOCK_RAISES | LOCK_TRIES))
+		return lock_failure(flags, STATUS_INVALID_PARAMETER_1);
+	if (!result && (flags & LOCK_TRIES))
+		return lock_failure(flags, STATUS_INVALID_PARAMETER_2);
+	if (!cookie)
+		return lock_failure(flags, STATUS_INVALID_PARAMETER_3);
+	if (flags & LOCK_TRIES) {
+		if (!TryEnterCriticalSection(ready(&loader_lock))) {
+			*result = LOCK_BUSY;
+			return STATUS_SUCCESS;
+		}
+	} else {
+		EnterCriticalSection(ready(&loader_lock));
+	}
+	if (result)
+		*result = LOCK_TAKEN;
+	*cookie = GetCurrentThreadId();
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) LdrUnlockLoaderLock(ULONG flags, ULONG_PTR cookie)
+{
+	if (flags & ~LOCK_RAISES)
+		return lock_failure(flags, STATUS_INVALID_PARAMETER_1);
+	if (!cookie)
+		return STATUS_SUCCESS;
+	if (cookie != GetCurrentThreadId())
+		return lock_failure(flags, STATUS_INVALID_PARAMETER_2);
+	LeaveCriticalSection(ready(&loader_lock));
+	return STATUS_SUCCESS;
+}
+
+NATIVE(BOOL) RtlIsCriticalSectionLocked(const CRITICAL_SECTION *section)
+{
+	return section->RecursionCount != 0;
+}
+
+NATIVE(BOOL) RtlIsCriticalSectionLockedByThread(const CRITICAL_SECTION *section)
+{
+	return section->RecursionCount != 0 && section->OwningThread == SELF;
+}
+
+NATIVE(ULONG) RtlSetCriticalSectionSpinCount(CRITICAL_SECTION *section, ULONG spins)
+{
+	return SetCriticalSectionSpinCount(section, spins);
+}
