@@ -170,3 +170,96 @@ BOOL WINAPI GetUrlCacheEntryInfoA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *entry,
 	give_back(wide);
 	return done;
 }
+
+BOOL WINAPI GetUrlCacheEntryInfoExW(LPCWSTR url, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size, LPWSTR redirect, DWORD *redirect_size, LPVOID reserved,
+	DWORD flags)
+{
+	if (redirect || redirect_size || reserved)
+		return fail(ERROR_INVALID_PARAMETER);
+	return get_entry(url, entry, size, FALSE, TRUE);
+}
+
+BOOL WINAPI GetUrlCacheEntryInfoExA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size, LPSTR redirect, DWORD *redirect_size, LPVOID reserved,
+	DWORD flags)
+{
+	if (redirect || redirect_size || reserved)
+		return fail(ERROR_INVALID_PARAMETER);
+	return GetUrlCacheEntryInfoA(url, entry, size);
+}
+
+BOOL WINAPI SetUrlCacheEntryInfoW(LPCWSTR url, INTERNET_CACHE_ENTRY_INFOW *in, DWORD fields)
+{
+	struct cache_entry *entry;
+	if (!url || !in || in->dwStructSize != sizeof *in)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	entry = find_entry(url);
+	if (entry) {
+		if (fields & CACHE_ENTRY_ATTRIBUTE_FC)
+			entry->type = in->CacheEntryType;
+		if (fields & CACHE_ENTRY_HITRATE_FC)
+			entry->hits = in->dwHitRate;
+		if (fields & CACHE_ENTRY_MODTIME_FC)
+			entry->modified = in->LastModifiedTime;
+		if (fields & CACHE_ENTRY_EXPTIME_FC)
+			entry->expires = in->ExpireTime;
+		if (fields & CACHE_ENTRY_ACCTIME_FC)
+			entry->accessed = in->LastAccessTime;
+		if (fields & CACHE_ENTRY_SYNCTIME_FC)
+			entry->synced = in->LastSyncTime;
+		if (fields & CACHE_ENTRY_EXEMPT_DELTA_FC)
+			entry->exempt = in->dwExemptDelta;
+	}
+	close_index(entry != NULL);
+	return entry ? TRUE : fail(ERROR_FILE_NOT_FOUND);
+}
+
+BOOL WINAPI SetUrlCacheEntryInfoA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *in, DWORD fields)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = SetUrlCacheEntryInfoW(wide, (INTERNET_CACHE_ENTRY_INFOW *)in, fields);
+	give_back(wide);
+	return done;
+}
+
+BOOL WINAPI IsUrlCacheEntryExpiredW(LPCWSTR url, DWORD flags, FILETIME *modified)
+{
+	const struct cache_entry *entry;
+	BOOL expired = TRUE;
+	FILETIME now;
+	if (!url || !modified)
+		return TRUE;
+	memset(modified, 0, sizeof *modified);
+	GetSystemTimeAsFileTime(&now);
+	open_index();
+	entry = find_entry(url);
+	if (entry) {
+		*modified = entry->modified;
+		expired = (entry->expires.dwLowDateTime || entry->expires.dwHighDateTime) && CompareFileTime(&entry->expires, &now) <= 0;
+	}
+	close_index(FALSE);
+	return expired;
+}
+
+BOOL WINAPI IsUrlCacheEntryExpiredA(LPCSTR url, DWORD flags, FILETIME *modified)
+{
+	WCHAR *wide = widen(url);
+	const BOOL expired = IsUrlCacheEntryExpiredW(wide, flags, modified);
+	give_back(wide);
+	return expired;
+}
+
+/* ---- files in use ---- */
+
+BOOL WINAPI RetrieveUrlCacheEntryFileW(LPCWSTR url, INTERNET_CACHE_ENTRY_INFOW *entry, DWORD *size, DWORD reserved)
+{
+	return size ? get_entry(url, entry, size, TRUE, TRUE) : fail(ERROR_INVALID_PARAMETER);
+}
+
+BOOL WINAPI RetrieveUrlCacheEntryFileA(LPCSTR url, INTERNET_CACHE_ENTRY_INFOA *entry, DWORD *size, DWORD reserved)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = size ? get_entry(wide, entry, size, TRUE, FALSE) : fail(ERROR_INVALID_PARAMETER);
+	give_back(wide);
+	return done;
+}
