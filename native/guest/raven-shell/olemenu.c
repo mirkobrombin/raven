@@ -80,3 +80,101 @@ static void note_popup(HWND frame, BOOL objects_popup)
 			entry->objects_popup = objects_popup;
 	ReleaseSRWLockExclusive(&shared_lock);
 }
+
+static LRESULT CALLBACK sent_hook(int code, WPARAM current, LPARAM parameter)
+{
+	const CWPSTRUCT *message = (const CWPSTRUCT *)parameter;
+	shared_menu menu;
+	if (code < 0 || !find_shared(message->hwnd, &menu))
+		return CallNextHookEx(NULL, code, current, parameter);
+	switch (message->message) {
+	case WM_INITMENU:
+		note_popup(menu.frame, FALSE);
+		SendMessageW(menu.object, message->message, message->wParam, message->lParam);
+		break;
+	case WM_INITMENUPOPUP: {
+		/* A popup of the bar says whose the ones below it are. */
+		const UINT position = LOWORD(message->lParam);
+		if (!HIWORD(message->lParam) && GetSubMenu(menu.descriptor.bar, (int)position) == (HMENU)message->wParam) {
+			menu.objects_popup = is_objects(&menu.descriptor, position);
+			note_popup(menu.frame, menu.objects_popup);
+		}
+		if (menu.objects_popup)
+			SendMessageW(menu.object, message->message, message->wParam, message->lParam);
+		break;
+	}
+	case WM_MENUSELECT:
+		if ((HMENU)message->lParam == menu.descriptor.bar && HIWORD(message->wParam) & MF_POPUP) {
+			menu.objects_popup = is_objects(&menu.descriptor, LOWORD(message->wParam));
+			note_popup(menu.frame, menu.objects_popup);
+		}
+		/* The end of the menu, which names none, is for both. */
+		if (menu.objects_popup || HIWORD(message->wParam) == 0xffff)
+			SendMessageW(menu.object, message->message, message->wParam, message->lParam);
+		break;
+	case WM_DRAWITEM:
+	case WM_MEASUREITEM:
+		if (!message->wParam && menu.objects_popup)
+			SendMessageW(menu.object, message->message, message->wParam, message->lParam);
+		break;
+	}
+	return CallNextHookEx(NULL, code, current, parameter);
+}
+
+/* A command the user chose in the object's menus is the object's alone: its number may mean something else to the container. */
+static LRESULT CALLBACK posted_hook(int code, WPARAM removed, LPARAM parameter)
+{
+	MSG *message = (MSG *)parameter;
+	shared_menu menu;
+	if (code >= 0 && removed == PM_REMOVE && message->message == WM_COMMAND && !HIWORD(message->wParam) && !message->lParam && find_shared(message->hwnd, &menu) &&
+		menu.objects_popup) {
+		SendMessageW(menu.object, WM_COMMAND, message->wParam, 0);
+		message->message = WM_NULL;
+	}
+	return CallNextHookEx(NULL, code, removed, parameter);
+}
+
+static void forget(HWND frame)
+{
+	shared_menu **link, *gone = NULL;
+	AcquireSRWLockExclusive(&shared_lock);
+	for (link = &shared; *link; link = &(*link)->next)
+		if ((*link)->frame == frame) {
+			gone = *link;
+			*link = gone->next;
+			break;
+		}
+	ReleaseSRWLockExclusive(&shared_lock);
+	if (!gone)
+		return;
+	UnhookWindowsHookEx(gone->sent);
+	UnhookWindowsHookEx(gone->posted);
+	HeapFree(GetProcessHeap(), 0, gone);
+}
+
+/* A frame has one shared menu at a time; without a descriptor it has its own menu back. */
+HRESULT WINAPI OleSetMenuDescriptor(HOLEMENU handle, HWND frame, HWND object, LPOLEINPLACEFRAME in_place_frame, LPOLEINPLACEACTIVEOBJECT active)
+{
+	if (!frame || (handle && !object))
+		return E_INVALIDARG;
+	forget(frame);
+	if (!handle)
+		return S_OK;
+	const menu_descriptor *descriptor = GlobalLock((HGLOBAL)handle);
+	shared_menu *entry = descriptor ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *entry) : NULL;
+	if (entry) {
+		const DWORD thread = GetWindowThreadProcessId(frame, NULL);
+		entry->frame = frame;
+		entry->object = object;
+		entry->descriptor = *descriptor;
+		entry->sent = SetWindowsHookExW(WH_CALLWNDPROC, sent_hook, NULL, thread);
+		entry->posted = SetWindowsHookExW(WH_GETMESSAGE, posted_hook, NULL, thread);
+		AcquireSRWLockExclusive(&shared_lock);
+		entry->next = shared;
+		shared = entry;
+		ReleaseSRWLockExclusive(&shared_lock);
+	}
+	if (descriptor)
+		GlobalUnlock((HGLOBAL)handle);
+	return entry ? S_OK : descriptor ? E_OUTOFMEMORY : E_INVALIDARG;
+}
