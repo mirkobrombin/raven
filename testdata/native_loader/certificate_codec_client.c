@@ -82,3 +82,61 @@ static int try_small(void)
 	encoded[0] = 4;
 	return decode(X509_INTEGER) || GetLastError() != CRYPT_E_ASN1_BADTAG ? 18 : 0;
 }
+
+static int try_names(void)
+{
+	static const BYTE plain[] = {0x30, 13, 0x31, 11, 0x30, 9, 6, 3, 0x55, 4, 3, 0x13, 2, 'M', 'e'};
+	CERT_NAME_BLOB blob = {0, encoded};
+	CERT_RDN_ATTR *attribute;
+	WCHAR text[128];
+	const WCHAR *wrong;
+	size = sizeof encoded;
+	if (!CertStrToNameW(ENCODING, L"CN=Me", CERT_X500_NAME_STR, NULL, encoded, &size, NULL) || size != sizeof plain || !same(encoded, plain, size))
+		return 20;
+	size = sizeof encoded;
+	if (!CertStrToNameA(ENCODING, "CN=\"Some, \"\"Inc\"\"\"; OU = Unit + 2.5.4.7=Here , C=IT", CERT_X500_NAME_STR, NULL, encoded, &size, NULL) || !decode(X509_NAME) || held.name.cRDN != 3 ||
+		held.name.rgRDN[1].cRDNAttr != 2 || held.name.rgRDN[0].rgRDNAttr[0].Value.cbData != 22 || lstrcmpW((WCHAR *)held.name.rgRDN[0].rgRDNAttr[0].Value.pbData, L"Some, \"Inc\""))
+		return 21;
+	attribute = CertFindRDNAttr(szOID_LOCALITY_NAME, &held.name);
+	if (!attribute || attribute->dwValueType != CERT_RDN_PRINTABLE_STRING || CertRDNValueToStrW(attribute->dwValueType, &attribute->Value, text, 128) != 5 || lstrcmpW(text, L"Here"))
+		return 22;
+	if (!CryptEncodeObject(ENCODING, X509_NAME, &held.name, again, &held_size) || held_size != size || !same(again, encoded, size))
+		return 23;
+	size = sizeof encoded;
+	if (!CertStrToNameW(ENCODING, L"C=IT, CN=Citt\x00e0", CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG, NULL, encoded, &size, NULL) || !decode(X509_UNICODE_NAME) || held.name.cRDN != 2 ||
+		held.name.rgRDN[0].rgRDNAttr[0].dwValueType != CERT_RDN_UTF8_STRING || lstrcmpW((WCHAR *)held.name.rgRDN[0].rgRDNAttr[0].Value.pbData, L"Citt\x00e0"))
+		return 24;
+	blob.cbData = size;
+	if (CertNameToStrW(ENCODING, &blob, CERT_X500_NAME_STR, text, 128) != 15 || lstrcmpW(text, L"CN=Citt\x00e0, C=IT"))
+		return 25;
+	size = sizeof encoded;
+	if (CertStrToNameW(ENCODING, L"CN=a, WHAT=b", CERT_X500_NAME_STR, NULL, encoded, &size, &wrong) || GetLastError() != (DWORD)CRYPT_E_INVALID_X500_STRING || *wrong != 'W')
+		return 26;
+	return 0;
+}
+
+static int try_extensions(void)
+{
+	static const BYTE usage[] = {0x30, 10, 6, 8, 0x2b, 6, 1, 5, 5, 7, 3, 1};
+	BYTE address[4] = {10, 0, 0, 1};
+	static CERT_ALT_NAME_ENTRY entries[3] = {{CERT_ALT_NAME_DNS_NAME}, {CERT_ALT_NAME_IP_ADDRESS}, {CERT_ALT_NAME_REGISTERED_ID}};
+	CERT_ALT_NAME_INFO names = {3, entries};
+	WCHAR text[256];
+	entries[0].pwszDNSName = (LPWSTR)L"a.example";
+	entries[1].IPAddress.cbData = 4;
+	entries[1].IPAddress.pbData = address;
+	entries[2].pszRegisteredID = (LPSTR)"1.2.840.113549";
+	if (!encode(szOID_SUBJECT_ALT_NAME2, &names) || encoded[2] != 0x82 || encoded[13] != 0x87 || encoded[19] != 0x88 || !decode(X509_ALTERNATE_NAME) || held.names.cAltEntry != 3 ||
+		lstrcmpW(held.names.rgAltEntry[0].pwszDNSName, L"a.example") || !same(held.names.rgAltEntry[1].IPAddress.pbData, address, 4) || lstrcmpA(held.names.rgAltEntry[2].pszRegisteredID, "1.2.840.113549"))
+		return 30;
+	held_size = sizeof text;
+	if (!CryptFormatObject(ENCODING, 0, 0, NULL, szOID_SUBJECT_ALT_NAME2, encoded, size, text, &held_size) || lstrcmpW(text, L"DNS Name=a.example, IP Address=10.0.0.1, Registered ID=1.2.840.113549"))
+		return 31;
+	held_size = sizeof text;
+	if (!CryptFormatObject(ENCODING, 0, CRYPT_FORMAT_STR_MULTI_LINE, NULL, szOID_ENHANCED_KEY_USAGE, usage, sizeof usage, text, &held_size) || lstrcmpW(text, L"Server Authentication (1.3.6.1.5.5.7.3.1)\r\n"))
+		return 32;
+	held_size = sizeof text;
+	if (!CryptFormatObject(ENCODING, 0, 0, NULL, "1.2.3", usage, 3, text, &held_size) || lstrcmpW(text, L"30 0a 06") || held_size != 18)
+		return 33;
+	return 0;
+}
