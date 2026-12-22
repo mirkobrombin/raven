@@ -512,3 +512,98 @@ static HRESULT WINAPI persist_Load(IPersistStorage *iface, IStorage *storage)
 	self->dirty = FALSE;
 	return S_OK;
 }
+
+static HRESULT WINAPI persist_Save(IPersistStorage *iface, IStorage *storage, BOOL same)
+{
+	data_cache *self = SELF(iface, persist);
+	WCHAR name[16];
+	ULONG number = 0;
+	const entry *item;
+	IStream *stream;
+	HRESULT result = S_OK;
+	if (!storage)
+		return E_INVALIDARG;
+	if (same && !self->dirty)
+		return S_OK;
+	for (item = self->entries; item && SUCCEEDED(result); item = item->next) {
+		if (item->flags & ADVFCACHE_NOHANDLER)
+			continue;
+		name_of_stream(number++, name);
+		result = IStorage_CreateStream(storage, name, STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
+		if (FAILED(result))
+			break;
+		result = raven_save_picture(stream, &item->format, item->flags, &item->medium);
+		IStream_Release(stream);
+	}
+	/* What an earlier save left past the last picture is no longer of the object. */
+	for (; SUCCEEDED(result) && number < 1000; ++number) {
+		name_of_stream(number, name);
+		if (FAILED(IStorage_DestroyElement(storage, name)))
+			break;
+	}
+	if (SUCCEEDED(result) && same)
+		self->dirty = FALSE;
+	return result;
+}
+
+static HRESULT WINAPI persist_SaveCompleted(IPersistStorage *iface, IStorage *storage)
+{
+	if (storage)
+		hold_storage(SELF(iface, persist), storage);
+	return S_OK;
+}
+
+static HRESULT WINAPI persist_HandsOffStorage(IPersistStorage *iface)
+{
+	hold_storage(SELF(iface, persist), NULL);
+	return S_OK;
+}
+
+/* --- The view. --- */
+
+static HRESULT WINAPI view_Draw(IViewObject2 *iface, DWORD aspect, LONG index, void *about, DVTARGETDEVICE *device, HDC target, HDC dc, const RECTL *bounds,
+	const RECTL *window, BOOL (STDMETHODCALLTYPE *go_on)(ULONG_PTR), ULONG_PTR value)
+{
+	data_cache *self = SELF(iface, view);
+	if (!bounds)
+		return E_INVALIDARG;
+	const entry *item = visible_entry(self, aspect);
+	if (!item)
+		return OLE_E_BLANK;
+	if (go_on && !go_on(value))
+		return E_ABORT;
+	return raven_draw_picture(item->format.cfFormat, &item->medium, dc, bounds);
+}
+
+static HRESULT WINAPI view_GetColorSet(IViewObject2 *iface, DWORD aspect, LONG index, void *about, DVTARGETDEVICE *device, HDC target, LOGPALETTE **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return visible_entry(SELF(iface, view), aspect) ? S_FALSE : OLE_E_BLANK;
+}
+
+static HRESULT WINAPI view_Freeze(IViewObject2 *iface, DWORD aspect, LONG index, void *about, DWORD *out)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI view_Unfreeze(IViewObject2 *iface, DWORD number)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI view_SetAdvise(IViewObject2 *iface, DWORD aspects, DWORD flags, IAdviseSink *sink)
+{
+	data_cache *self = SELF(iface, view);
+	if (sink)
+		IAdviseSink_AddRef(sink);
+	if (self->viewer)
+		IAdviseSink_Release(self->viewer);
+	self->viewer = sink;
+	self->view_aspect = aspects;
+	self->view_flags = flags;
+	if (sink && flags & ADVF_PRIMEFIRST)
+		IAdviseSink_OnViewChange(sink, aspects, -1);
+	return S_OK;
+}
