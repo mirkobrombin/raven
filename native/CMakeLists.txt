@@ -3618,6 +3618,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_winsock_lookup_x${width} COMMAND raven --run-process --execution=native ${winsock_lookup_client})
                     set_tests_properties(native_winsock_lookup_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/winsock-lookup-prefix${width})
+                    set(kernel_calls_client ${CMAKE_CURRENT_BINARY_DIR}/kernel-calls${width}.exe)
+                    string(REGEX REPLACE "gcc$" "windres" kernel_calls_windres ${remote_compiler})
+                    add_custom_command(OUTPUT ${kernel_calls_client}
+                        COMMAND ${kernel_calls_windres} ${PROJECT_SOURCE_DIR}/testdata/native_loader/resources.rc ${CMAKE_CURRENT_BINARY_DIR}/kernel-calls${width}.o
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${kernel_calls_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/kernel_calls_client.c ${CMAKE_CURRENT_BINARY_DIR}/kernel-calls${width}.o -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/kernel_calls_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/resources.rc VERBATIM)
+                    add_custom_target(kernel_calls_fixture_x${width} ALL DEPENDS ${kernel_calls_client})
+                    add_test(NAME native_kernel_calls_x${width} COMMAND raven --run-process --execution=native ${kernel_calls_client})
+                    set_tests_properties(native_kernel_calls_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/kernel-calls-prefix${width})
                     set(narrow_client ${CMAKE_CURRENT_BINARY_DIR}/narrow${width}.exe)
                     add_custom_command(OUTPUT ${narrow_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector

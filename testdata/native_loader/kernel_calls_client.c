@@ -181,3 +181,15 @@ static int files(void)
 		return 57;
 	return NeedCurrentDirectoryForExePathW(L"dir\\name.exe") ? 0 : 58;
 }
+
+int raven_entry(void)
+{
+	int failed = heaps();
+	if (!failed)
+		failed = formats();
+	if (!failed)
+		failed = lists();
+	if (!failed)
+		failed = resources();
+	return failed ? failed : files();
+}
