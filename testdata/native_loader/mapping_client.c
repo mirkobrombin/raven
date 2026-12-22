@@ -157,3 +157,96 @@ static int check_images(HDC dc)
 	DeleteDC(memory);
 	return 0;
 }
+
+static int check_world(HDC dc)
+{
+	/* A quarter turn clockwise on the screen about (100, 100): right becomes down, down becomes left. */
+	const XFORM turn = {0, 1, -1, 0, 100, 100}, twice = {2, 0, 0, 2, 0, 0};
+	const RECT rect = {10, 10, 50, 20};
+	XFORM got;
+	POINT point = {10, 20};
+	const HDC memory = CreateCompatibleDC(dc);
+	const HBITMAP bitmap = CreateCompatibleBitmap(dc, 4, 4);
+	const HGDIOBJ old = SelectObject(memory, bitmap);
+	const RECT left = {0, 0, 2, 4}, right = {2, 0, 4, 4};
+	const HBRUSH ink = CreateSolidBrush(green);
+	FillRect(memory, &left, (HBRUSH)GetStockObject(BLACK_BRUSH));
+	FillRect(memory, &right, ink);
+	DeleteObject(ink);
+	if (SetWorldTransform(dc, &turn) || !SetGraphicsMode(dc, GM_ADVANCED) || !SetWorldTransform(dc, &turn))
+		return 70;
+	if (!LPtoDP(dc, &point, 1) || point.x != 80 || point.y != 110 || !DPtoLP(dc, &point, 1) || point.x != 10 || point.y != 20)
+		return 71;
+	clear(dc);
+	clear(dc);
+	if (!FillRect(dc, &rect, (HBRUSH)GetStockObject(BLACK_BRUSH)) || !StretchBlt(dc, 60, 10, 20, 20, memory, 0, 0, 4, 4, SRCCOPY))
+		return 72;
+	if (!Ellipse(dc, 10, 40, 50, 60))
+		return 73;
+	if (!ModifyWorldTransform(dc, NULL, MWT_IDENTITY))
+		return 74;
+	/* The rectangle covers x 80 to 90 and y 110 to 150, the image x 70 to 90 and y 160 to 180 with its left half above. */
+	if (GetPixel(dc, 85, 112) != black || GetPixel(dc, 81, 148) != black || GetPixel(dc, 92, 130) == black || GetPixel(dc, 85, 152) == black)
+		return 75;
+	if (GetPixel(dc, 80, 164) != black || GetPixel(dc, 80, 175) != green)
+		return 76;
+	if (GetPixel(dc, 50, 130) != red || GetPixel(dc, 50, 115) != red || GetPixel(dc, 42, 112) == red)
+		return 77;
+	if (!SetWorldTransform(dc, &twice) || !ModifyWorldTransform(dc, &turn, MWT_RIGHTMULTIPLY) || !GetWorldTransform(dc, &got) || got.eM12 != 2 || got.eDx != 100)
+		return 78;
+	if (!ModifyWorldTransform(dc, NULL, MWT_IDENTITY) || !SetGraphicsMode(dc, GM_COMPATIBLE))
+		return 79;
+	SelectObject(memory, old);
+	DeleteObject(bitmap);
+	DeleteDC(memory);
+	return 0;
+}
+
+static int count_ink(HDC dc, int left, int top, int right, int bottom)
+{
+	int count = 0;
+	for (int y = top; y < bottom; ++y)
+		for (int x = left; x < right; ++x)
+			count += GetPixel(dc, x, y) != white;
+	return count;
+}
+
+static int check_text(HDC dc)
+{
+	static const WCHAR text[] = L"HHHH";
+	const HFONT font = CreateFontW(-20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Arial");
+	const HGDIOBJ old = SelectObject(dc, font);
+	const XFORM turn = {0, 1, -1, 0, 100, 10};
+	SIZE plain_size, size;
+	TEXTMETRICW plain_metrics, metrics;
+	if (!GetTextExtentPoint32W(dc, text, 4, &plain_size) || !GetTextMetricsW(dc, &plain_metrics))
+		return 90;
+	scale(dc, 2, 2);
+	/* Twice as many pixels are the same logical size, but for the rounding of the hinted widths. */
+	if (!GetTextExtentPoint32W(dc, text, 4, &size) || !near_to(size.cx, plain_size.cx, 3) || !near_to(size.cy, plain_size.cy, 1))
+		return 91;
+	if (!GetTextMetricsW(dc, &metrics) || !near_to(metrics.tmHeight, plain_metrics.tmHeight, 1) || !near_to(metrics.tmAscent, plain_metrics.tmAscent, 1))
+		return 92;
+	clear(dc);
+	plain(dc);
+	clear(dc);
+	scale(dc, 2, 2);
+	if (!TextOutW(dc, 5, 5, text, 4))
+		return 93;
+	plain(dc);
+	/* The letters reach past where they would end at half the size, across and down. */
+	if (!count_ink(dc, 10 + plain_size.cx + 4, 10, 10 + plain_size.cx * 2 + 4, 10 + plain_size.cy * 2) || !count_ink(dc, 10, 10 + plain_size.cy + 2, 100, 10 + plain_size.cy * 2))
+		return 94;
+	clear(dc);
+	SetBkMode(dc, TRANSPARENT);
+	if (!SetGraphicsMode(dc, GM_ADVANCED) || !SetWorldTransform(dc, &turn) || !TextOutW(dc, 0, 0, text, 4))
+		return 95;
+	ModifyWorldTransform(dc, NULL, MWT_IDENTITY);
+	SetGraphicsMode(dc, GM_COMPATIBLE);
+	/* The run goes down from (100, 10), with its cell to the left. */
+	if (!count_ink(dc, 100 - plain_size.cy, 12, 100, 10 + plain_size.cx) || count_ink(dc, 104, 0, SIDE, SIDE) || !count_ink(dc, 70, 10 + plain_size.cx / 2, 100, 10 + plain_size.cx))
+		return 96;
+	SelectObject(dc, old);
+	DeleteObject(font);
+	return 0;
+}
