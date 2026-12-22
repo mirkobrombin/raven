@@ -186,3 +186,97 @@ NATIVE_C(WCHAR *) wcsstr(const WCHAR *text, const WCHAR *part)
 			return NULL;
 	}
 }
+
+NATIVE_C(WCHAR *) wcstok_s(WCHAR *text, const WCHAR *separators, WCHAR **state)
+{
+	if (!text && !(text = *state))
+		return NULL;
+	text += wcsspn(text, separators);
+	if (!*text) {
+		*state = text;
+		return NULL;
+	}
+	WCHAR *end = text + wcscspn(text, separators);
+	*state = end;
+	if (*end) {
+		*end = 0;
+		*state = end + 1;
+	}
+	return text;
+}
+
+/* The form of old, with a state of each thread's own. */
+NATIVE_C(WCHAR *) wcstok(WCHAR *text, const WCHAR *separators)
+{
+	static DWORD slot = TLS_OUT_OF_INDEXES;
+	if (slot == TLS_OUT_OF_INDEXES) {
+		const DWORD made = TlsAlloc();
+		if (InterlockedCompareExchange((LONG *)&slot, (LONG)made, (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES)
+			TlsFree(made);
+	}
+	WCHAR *state = TlsGetValue(slot), *token = wcstok_s(text, separators, &state);
+	TlsSetValue(slot, state);
+	return token;
+}
+
+NATIVE_C(int) wcscmp(const WCHAR *left, const WCHAR *right)
+{
+	while (*left && *left == *right) {
+		++left;
+		++right;
+	}
+	return *left < *right ? -1 : *left > *right;
+}
+
+static int compare_folded(const WCHAR *left, const WCHAR *right, size_t count)
+{
+	for (; count; --count, ++left, ++right) {
+		const int difference = (int)(USHORT)lower(*left) - (int)(USHORT)lower(*right);
+		if (difference || !*left)
+			return difference;
+	}
+	return 0;
+}
+
+NATIVE_C(int) _wcsnicmp(const WCHAR *left, const WCHAR *right, size_t count) { return compare_folded(left, right, count); }
+
+NATIVE_C(WCHAR *) _wcslwr(WCHAR *text)
+{
+	for (WCHAR *at = text; *at; ++at)
+		*at = lower(*at);
+	return text;
+}
+
+NATIVE_C(WCHAR *) _wcsupr(WCHAR *text)
+{
+	for (WCHAR *at = text; *at; ++at)
+		*at = upper(*at);
+	return text;
+}
+
+static int check_text(WCHAR *text, size_t room)
+{
+	if (!text)
+		return SMALLEST_ERROR;
+	if (wcsnlen(text, room) < room)
+		return 0;
+	if (room)
+		*text = 0;
+	return SMALLEST_ERROR;
+}
+
+NATIVE_C(int) _wcslwr_s(WCHAR *text, size_t room)
+{
+	const int error = check_text(text, room);
+	if (!error)
+		_wcslwr(text);
+	return error;
+}
+
+NATIVE_C(int) _wcsupr_s(WCHAR *text, size_t room)
+{
+	const int error = check_text(text, room);
+	if (!error)
+		_wcsupr(text);
+	return error;
+}
