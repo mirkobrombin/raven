@@ -169,3 +169,48 @@ bool recolour(int descriptor, int first, uint32_t count, const auto &colour)
 	}
 	return console.write_cells(descriptor, area, changed);
 }
+
+// ScrollConsoleScreenBuffer(screen, rectangle, clip, destination, fill): the rectangle moves to the destination and what it leaves is
+// filled, all of it only inside the clip.
+void scroll(ApiCall &call, int descriptor, bool wide)
+{
+	auto &console = TerminalConsole::instance();
+	const auto &cells = console.cells(descriptor);
+	const auto screen = whole_screen(cells);
+	const auto source = load_rectangle(call, call[1]);
+	const auto target = cell_of(call.u32(3));
+	if (source.empty()) {
+		call.fail(87);
+		return;
+	}
+	const auto clip = call[2] ? intersection(load_rectangle(call, call[2]), screen) : screen;
+	const ConsoleRectangle moved{target.column, target.row, target.column + source.right - source.left, target.row + source.bottom - source.top};
+	const auto fill = load_cell(call.read(call[4], 4).data(), wide, console.output_code_page);
+	const int lines = source.top - target.row;
+	const auto kept = intersection(source, screen);
+	const bool whole_rows = clip.left == 0 && clip.right == screen.right && clip.top == 0 && clip.bottom == screen.bottom &&
+		source.left <= 0 && source.right >= screen.right && target.column == source.left;
+	// Whole rows straight up or down with blanks behind them are the terminal's own scrolling, which moves what it shows even where the
+	// runtime does not know it.
+	if (whole_rows && lines && !kept.empty() && fill.character == U' ' && fill.attribute == console.attribute(descriptor)) {
+		const auto region = intersection({0, std::min(kept.top, target.row), screen.right, std::max(kept.bottom, target.row + kept.bottom - kept.top)}, screen);
+		call.ret(console.scroll(descriptor, int16_t(region.top), int16_t(region.bottom), lines));
+		return;
+	}
+	const auto area = intersection({std::min(source.left, moved.left), std::min(source.top, moved.top), std::max(source.right, moved.right),
+		std::max(source.bottom, moved.bottom)}, clip);
+	std::vector<ConsoleCell> changed;
+	for (int row = area.top; row <= area.bottom && !area.empty(); ++row)
+		for (int column = area.left; column <= area.right; ++column) {
+			ConsoleCell cell;
+			if (moved.contains(column, row)) {
+				cell = cells.at(column - moved.left + source.left, row - moved.top + source.top);
+				cell.known = true;
+			} else if (source.contains(column, row))
+				cell = fill;
+			changed.push_back(cell);
+		}
+	call.ret(area.empty() || console.write_cells(descriptor, area, changed));
+}
+
+}
