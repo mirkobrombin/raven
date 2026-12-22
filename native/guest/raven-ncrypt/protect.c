@@ -88,3 +88,100 @@ SECURITY_STATUS WINAPI NCryptGetProtectionDescriptorInfo(void *handle, const NCR
 	lstrcpyW(*out, descriptor->rule);
 	return ERROR_SUCCESS;
 }
+
+SECURITY_STATUS WINAPI NCryptProtectSecret(void *handle, DWORD flags, const BYTE *data, ULONG size, const NCRYPT_ALLOC_PARA *memory, HWND window, BYTE **out, ULONG *out_size)
+{
+	const struct descriptor *descriptor = handle;
+	DATA_BLOB plain = {size, (BYTE *)data}, sealed;
+	struct sealed_header header = {SEALED_MAGIC};
+	if (!descriptor || descriptor->magic != DESCRIPTOR_MAGIC)
+		return NTE_INVALID_HANDLE;
+	if (!data || !size || !out || !out_size)
+		return NTE_INVALID_PARAMETER;
+	if (!CryptProtectData(&plain, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN | (descriptor->machine ? CRYPTPROTECT_LOCAL_MACHINE : 0), &sealed))
+		return NTE_ENCRYPTION_FAILURE;
+	header.rule_size = (lstrlenW(descriptor->rule) + 1) * sizeof(WCHAR);
+	*out = take_for(memory, sizeof header + header.rule_size + sealed.cbData);
+	if (*out) {
+		memcpy(*out, &header, sizeof header);
+		memcpy(*out + sizeof header, descriptor->rule, header.rule_size);
+		memcpy(*out + sizeof header + header.rule_size, sealed.pbData, sealed.cbData);
+		*out_size = sizeof header + header.rule_size + sealed.cbData;
+	}
+	LocalFree(sealed.pbData);
+	return *out ? ERROR_SUCCESS : NTE_NO_MEMORY;
+}
+
+SECURITY_STATUS WINAPI NCryptUnprotectSecret(void **descriptor, DWORD flags, const BYTE *data, ULONG size, const NCRYPT_ALLOC_PARA *memory, HWND window, BYTE **out, ULONG *out_size)
+{
+	/* Asked for the descriptor alone. */
+	const BOOL only_rule = flags & 1;
+	struct sealed_header header;
+	const WCHAR *rule = (const WCHAR *)(data + sizeof header);
+	DATA_BLOB sealed, plain;
+	if (!data || (!only_rule && (!out || !out_size)))
+		return NTE_INVALID_PARAMETER;
+	if (size < sizeof header)
+		return NTE_BAD_DATA;
+	memcpy(&header, data, sizeof header);
+	if (header.magic != SEALED_MAGIC || header.rule_size > size - sizeof header || header.rule_size < sizeof(WCHAR) || header.rule_size % sizeof(WCHAR) || rule[header.rule_size / sizeof(WCHAR) - 1])
+		return NTE_BAD_DATA;
+	if (!only_rule) {
+		sealed.pbData = (BYTE *)data + sizeof header + header.rule_size;
+		sealed.cbData = size - sizeof header - header.rule_size;
+		if (!CryptUnprotectData(&sealed, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain))
+			return NTE_DECRYPTION_FAILURE;
+		*out = take_for(memory, plain.cbData);
+		if (*out)
+			memcpy(*out, plain.pbData, plain.cbData);
+		*out_size = plain.cbData;
+		SecureZeroMemory(plain.pbData, plain.cbData);
+		LocalFree(plain.pbData);
+		if (!*out)
+			return NTE_NO_MEMORY;
+	}
+	if (descriptor && !(*descriptor = make_descriptor(rule)))
+		return NTE_NO_MEMORY;
+	return ERROR_SUCCESS;
+}
+
+static SECURITY_STATUS open_stream(struct descriptor *descriptor, const struct stream_information *target, BOOL opens, void **out)
+{
+	struct stream *stream;
+	if (!target || !target->output || !out)
+		return NTE_INVALID_PARAMETER;
+	stream = take(sizeof *stream);
+	if (!stream)
+		return NTE_NO_MEMORY;
+	stream->magic = STREAM_MAGIC;
+	stream->target = *target;
+	stream->opens = opens;
+	stream->descriptor = descriptor ? make_descriptor(descriptor->rule) : NULL;
+	*out = stream;
+	return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToProtect(void *descriptor, DWORD flags, HWND window, struct stream_information *target, void **out)
+{
+	return !descriptor || ((struct descriptor *)descriptor)->magic != DESCRIPTOR_MAGIC ? NTE_INVALID_HANDLE : open_stream(descriptor, target, FALSE, out);
+}
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToUnprotect(struct stream_information *target, DWORD flags, HWND window, void **out)
+{
+	return open_stream(NULL, target, TRUE, out);
+}
+
+SECURITY_STATUS WINAPI NCryptStreamClose(void *handle)
+{
+	struct stream *stream = handle;
+	if (!stream || stream->magic != STREAM_MAGIC)
+		return NTE_INVALID_HANDLE;
+	if (stream->descriptor)
+		NCryptCloseProtectionDescriptor(stream->descriptor);
+	if (stream->data)
+		SecureZeroMemory(stream->data, stream->size);
+	give_back(stream->data);
+	stream->magic = 0;
+	give_back(stream);
+	return ERROR_SUCCESS;
+}
