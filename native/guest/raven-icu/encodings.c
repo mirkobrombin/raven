@@ -184,3 +184,46 @@ ICU(const char *) ucnv_getStandardName(const char *name, const char *standard, U
 ICU(const char *) ucnv_getCanonicalName(const char *name, const char *standard, UErrorCode *status) { return ucnv_getStandardName(name, standard, status); }
 
 ICU(WORD) ucnv_countStandards(void) { return 2; }
+
+ICU(const char *) ucnv_getStandard(WORD index, UErrorCode *status)
+{
+	static const char *const standards[] = {"MIME", "IANA"};
+	if (U_FAILED(*status))
+		return NULL;
+	if (index < ARRAYSIZE(standards))
+		return standards[index];
+	*status = U_INDEX_OUTOFBOUNDS_ERROR;
+	return NULL;
+}
+
+/* The encoding a text's first bytes give away. */
+ICU(const char *) ucnv_detectUnicodeSignature(const char *text, INT length, INT *signature_length, UErrorCode *status)
+{
+	static const struct {
+		const char *name;
+		INT length;
+		BYTE bytes[4];
+	} signatures[] = {{"UTF-32LE", 4, {0xff, 0xfe, 0, 0}}, {"UTF-32BE", 4, {0, 0, 0xfe, 0xff}}, {"UTF-8", 3, {0xef, 0xbb, 0xbf}},
+		{"UTF-16LE", 2, {0xff, 0xfe}}, {"UTF-16BE", 2, {0xfe, 0xff}}};
+	if (signature_length)
+		*signature_length = 0;
+	if (U_FAILED(*status))
+		return NULL;
+	if (!text || length < -1) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return NULL;
+	}
+	if (length < 0)
+		length = lstrlenA(text);
+	for (SIZE_T index = 0; index < ARRAYSIZE(signatures); ++index) {
+		INT same = 0;
+		while (same < signatures[index].length && same < length && (BYTE)text[same] == signatures[index].bytes[same])
+			++same;
+		if (same < signatures[index].length)
+			continue;
+		if (signature_length)
+			*signature_length = same;
+		return signatures[index].name;
+	}
+	return NULL;
+}
