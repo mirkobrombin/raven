@@ -191,3 +191,67 @@ static HRESULT WINAPI verbs_Skip(IEnumOLEVERB *iface, ULONG count)
 	self->next += count < left ? count : left;
 	return count <= left ? S_OK : S_FALSE;
 }
+
+static HRESULT WINAPI verbs_Reset(IEnumOLEVERB *iface)
+{
+	((verb_list *)iface)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI verbs_Clone(IEnumOLEVERB *iface, IEnumOLEVERB **out)
+{
+	verb_list *self = (verb_list *)iface, *copy;
+	if (!out)
+		return E_POINTER;
+	copy = new_verb_list(self->count);
+	*out = copy ? &copy->iface : NULL;
+	if (!copy)
+		return E_OUTOFMEMORY;
+	copy->next = self->next;
+	CopyMemory(copy->verbs, self->verbs, self->count * sizeof(class_verb));
+	return S_OK;
+}
+
+static const IEnumOLEVERBVtbl verb_vtbl = {verbs_QueryInterface, verbs_AddRef, verbs_Release, verbs_Next, verbs_Skip, verbs_Reset, verbs_Clone};
+
+/* Each verb is a subkey named with its number, whose text is "name, menu flags, attributes". */
+HRESULT WINAPI OleRegEnumVerbs(REFCLSID clsid, IEnumOLEVERB **out)
+{
+	WCHAR key[MAX_PATH], name[16], text[128];
+	HKEY handle;
+	DWORD count = 0, index;
+	if (!clsid || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!class_exists(clsid))
+		return REGDB_E_CLASSNOTREG;
+	raven_class_key(clsid, L"\\Verb", key);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &handle))
+		return OLEOBJ_E_NOVERBS;
+	RegQueryInfoKeyW(handle, NULL, NULL, NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	verb_list *list = count ? new_verb_list(count) : NULL;
+	if (!list) {
+		RegCloseKey(handle);
+		return count ? E_OUTOFMEMORY : OLEOBJ_E_NOVERBS;
+	}
+	list->count = 0;
+	for (index = 0; index < count; ++index) {
+		class_verb *entry = &list->verbs[list->count];
+		const WCHAR *number = name, *flags;
+		WCHAR *rest = text;
+		DWORD room = 16;
+		LONG size = sizeof text;
+		if (RegEnumKeyExW(handle, index, name, &room, NULL, NULL, NULL, NULL) || RegQueryValueW(handle, name, text, &size))
+			continue;
+		entry->verb.lVerb = number_at(&number);
+		lstrcpynW(entry->name, next_part(&rest), 64);
+		flags = next_part(&rest);
+		entry->verb.fuFlags = (DWORD)number_at(&flags);
+		flags = next_part(&rest);
+		entry->verb.grfAttribs = (DWORD)number_at(&flags);
+		++list->count;
+	}
+	RegCloseKey(handle);
+	*out = &list->iface;
+	return S_OK;
+}
