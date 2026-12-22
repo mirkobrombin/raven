@@ -192,6 +192,11 @@ const Adapter adapters[] = {
 	{.name = "SHGetPathFromIDListA", .strings = {}, .buffer = 1, .result = Result::truth},
 	{.name = "SHGetFolderPathAndSubDirA", .strings = {4}, .buffer = 5, .result = Result::status},
 	{.name = "AssocQueryStringA", .strings = {2, 3}, .buffer = 4, .capacity = 5, .result = Result::status, .counted = true},
+	{"PathIsUNCServerA", {0}},
+	{"PathIsUNCServerShareA", {0}},
+	{"PathIsContentTypeA", {0, 1}},
+	{"PathIsSystemFolderA", {0}},
+	{"PathIsLFNFileSpecA", {0}},
 	{"StrToInt64ExA", {0}},
 };
 

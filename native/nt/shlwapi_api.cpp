@@ -1458,8 +1458,10 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			call.put_wide(copy, text, text.size() + 1);
 			call.ret(0);
 		});
-	registry.add("StrFormatByteSizeW", 3, [](ApiCall &call) {
-		const uint64_t value = call[0];
+	// The number takes two words of the stack of a 32-bit program.
+	registry.add("StrFormatByteSizeW", 4, [](ApiCall &call) {
+		const size_t next = call.pointer_width() == 4 ? 2 : 1;
+		const uint64_t value = next == 2 ? call[0] | call[1] << 32 : call[0];
 		static constexpr const char *units[] = {" bytes", " KB", " MB", " GB", " TB", " PB", " EB"};
 		std::string text;
 		if (value < 1024) {
@@ -1477,8 +1479,8 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			std::snprintf(buffer, sizeof buffer, "%.*f", decimals, scaled);
 			text = std::string(buffer) + units[unit];
 		}
-		call.put_wide(call[1], widen_ascii(text), call.u32(2));
-		call.ret(call[1]);
+		call.put_wide(call[next], widen_ascii(text), call.u32(next + 1));
+		call.ret(call[next]);
 	});
 
 	registry.add("ColorRGBToHLS", 4, [](ApiCall &call) {
