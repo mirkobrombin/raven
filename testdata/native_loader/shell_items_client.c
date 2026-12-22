@@ -138,3 +138,83 @@ static int try_items(void)
 	IShellItem_Release(item);
 	return 0;
 }
+
+static int try_files(void)
+{
+	FORMATETC format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}, listed;
+	IEnumFORMATETC *formats;
+	IShellItemArray *items;
+	IDataObject *data;
+	STGMEDIUM medium;
+	const CIDA *lists;
+	DWORD count = 0, *effect;
+	char narrow[8];
+	if (SHCreateDataObject(place, 2, (PCUITEMID_CHILD_ARRAY)children, NULL, &IID_IDataObject, (void **)&data) || IDataObject_QueryGetData(data, &format) || IDataObject_GetData(data, &format, &medium))
+		return 40;
+	if (DragQueryFileW(medium.hGlobal, 0xffffffff, NULL, 0) != 2 || DragQueryFileW(medium.hGlobal, 1, NULL, 0) != (UINT)lstrlenW(second) || DragQueryFileW(medium.hGlobal, 1, text, MAX_PATH) != (UINT)lstrlenW(second) ||
+		lstrcmpW(text, second) || DragQueryFileW(medium.hGlobal, 2, text, MAX_PATH) || DragQueryFileA(medium.hGlobal, 0, narrow, 4) != 3 || narrow[1] != ':' || narrow[3])
+		return 41;
+	DragFinish(medium.hGlobal);
+	format.cfFormat = RegisterClipboardFormatW(L"Shell IDList Array");
+	if (IDataObject_GetData(data, &format, &medium) || !(lists = GlobalLock(medium.hGlobal)) || lists->cidl != 2 ||
+		!SHGetPathFromIDListW((PCIDLIST_ABSOLUTE)((const BYTE *)lists + lists->aoffset[2]), text) || lstrcmpiW(text, second))
+		return 42;
+	GlobalUnlock(medium.hGlobal);
+	ReleaseStgMedium(&medium);
+	/* What a program puts there comes back, as its own copy. */
+	format.cfFormat = RegisterClipboardFormatW(L"Preferred DropEffect");
+	if (IDataObject_GetData(data, &format, &medium) != DV_E_FORMATETC)
+		return 43;
+	medium.tymed = TYMED_HGLOBAL;
+	medium.pUnkForRelease = NULL;
+	medium.hGlobal = GlobalAlloc(GMEM_MOVEABLE, 4);
+	effect = GlobalLock(medium.hGlobal);
+	*effect = DROPEFFECT_MOVE;
+	GlobalUnlock(medium.hGlobal);
+	if (IDataObject_SetData(data, &format, &medium, TRUE) || IDataObject_GetData(data, &format, &medium) || !(effect = GlobalLock(medium.hGlobal)) || *effect != DROPEFFECT_MOVE)
+		return 44;
+	GlobalUnlock(medium.hGlobal);
+	ReleaseStgMedium(&medium);
+	if (IDataObject_EnumFormatEtc(data, DATADIR_GET, &formats))
+		return 45;
+	while (IEnumFORMATETC_Next(formats, 1, &listed, NULL) == S_OK)
+		++count;
+	IEnumFORMATETC_Release(formats);
+	if (count != 5 || SHCreateShellItemArrayFromDataObject(data, &IID_IShellItemArray, (void **)&items) || IShellItemArray_GetCount(items, &count) || count != 2)
+		return 46;
+	IShellItemArray_Release(items);
+	return IDataObject_Release(data) ? 47 : 0;
+}
+
+static int try_opening(void)
+{
+	static const WCHAR command[] = L"\"C:\\Windows\\System32\\cmd.exe\" /c \"%1\"";
+	SHQUERYRBINFO info = {sizeof info};
+	SHFILEOPSTRUCTW operation = {NULL, FO_DELETE, folder, NULL, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT};
+	IImageList *pictures;
+	int amount = 0;
+	if (FindExecutableW(L"no-such-file.raven-shell", NULL, text) != (HINSTANCE)SE_ERR_FNF || FindExecutableW(first, NULL, text) == (HINSTANCE)SE_ERR_FNF)
+		return 50;
+	lstrcpyW(text, folder);
+	lstrcatW(text, L"\\opened.raven-shell");
+	if (!write_file(text) || FindExecutableW(text, NULL, second) != (HINSTANCE)SE_ERR_NOASSOC)
+		return 51;
+	RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.raven-shell", NULL, REG_SZ, L"RavenShellTest", 30);
+	RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Classes\\RavenShellTest\\shell\\open\\command", NULL, REG_SZ, command, sizeof command);
+	if ((INT_PTR)FindExecutableW(text, NULL, second) <= 32 || lstrcmpiW(second, L"C:\\Windows\\System32\\cmd.exe"))
+		return 52;
+	if (SHGetImageList(SHIL_SMALL, &image_list, (void **)&pictures) || IImageList_GetImageCount(pictures, &amount) || !amount)
+		return 53;
+	IImageList_Release(pictures);
+	if (SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION) != E_UNEXPECTED)
+		return 54;
+	/* The whole folder with its three files of five bytes counts as one item. */
+	if (SHFileOperationW(&operation) || SHQueryRecycleBinW(L"C:\\", &info) || info.i64NumItems != 1 || info.i64Size != 15)
+		return 55;
+	/* Another folder of the same name lies beside the first. */
+	if (!CreateDirectoryW(folder, NULL) || !write_file(first) || SHFileOperationW(&operation) || SHQueryRecycleBinW(NULL, &info) || info.i64NumItems != 2 || info.i64Size != 20)
+		return 57;
+	if (SHEmptyRecycleBinW(NULL, NULL, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) || SHQueryRecycleBinW(NULL, &info) || info.i64NumItems || info.i64Size)
+		return 56;
+	return 0;
+}
