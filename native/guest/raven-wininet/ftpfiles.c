@@ -281,3 +281,101 @@ BOOL WINAPI FtpGetFileW(HINTERNET name, LPCWSTR remote, LPCWSTR local, BOOL refu
 {
 	return get_named(name, copy_text(remote), copy_text(local), refuse, attributes, flags, context);
 }
+
+BOOL WINAPI FtpGetFileA(HINTERNET name, LPCSTR remote, LPCSTR local, BOOL refuse, DWORD attributes, DWORD flags, DWORD_PTR context)
+{
+	return get_named(name, widen(remote), widen(local), refuse, attributes, flags, context);
+}
+
+BOOL WINAPI FtpGetFileEx(HINTERNET name, LPCSTR remote, LPCWSTR local, BOOL refuse, DWORD attributes, DWORD flags, DWORD_PTR context)
+{
+	return get_named(name, widen(remote), copy_text(local), refuse, attributes, flags, context);
+}
+
+static DWORD put_file(struct job *job)
+{
+	HANDLE local = CreateFileW(job->other, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	struct handle *file;
+	DWORD error;
+	if (local == INVALID_HANDLE_VALUE)
+		return GetLastError();
+	error = open_transfer(job, "STOR", job->remote, TRUE, &file);
+	while (!error) {
+		BYTE part[16384];
+		DWORD got = 0, put = 0;
+		if (!ReadFile(local, part, sizeof part, &got, NULL))
+			error = GetLastError();
+		else if (!got)
+			break;
+		else
+			error = ftp_write(file, part, got, &put);
+	}
+	if (file) {
+		/* The server says only now whether it has kept the file. */
+		const DWORD end = ftp_end(file);
+		error = error ? error : end;
+		close_handle(file);
+		release(file);
+	}
+	CloseHandle(local);
+	return error;
+}
+
+static BOOL put_named(HINTERNET name, WCHAR *local, WCHAR *remote, DWORD flags, DWORD_PTR context)
+{
+	struct job job = {.remote = remote, .other = local, .flags = flags, .context = context};
+	if (!remote || !local) {
+		give_back(remote);
+		give_back(local);
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	return dispatch(name, &job, put_file) != 0;
+}
+
+BOOL WINAPI FtpPutFileW(HINTERNET name, LPCWSTR local, LPCWSTR remote, DWORD flags, DWORD_PTR context)
+{
+	return put_named(name, copy_text(local), copy_text(remote), flags, context);
+}
+
+BOOL WINAPI FtpPutFileA(HINTERNET name, LPCSTR local, LPCSTR remote, DWORD flags, DWORD_PTR context)
+{
+	return put_named(name, widen(local), widen(remote), flags, context);
+}
+
+BOOL WINAPI FtpPutFileEx(HINTERNET name, LPCWSTR local, LPCSTR remote, DWORD flags, DWORD_PTR context)
+{
+	return put_named(name, copy_text(local), widen(remote), flags, context);
+}
+
+/* ---- commands of the program's own ---- */
+
+static DWORD own_command(struct job *job)
+{
+	struct handle *file;
+	char *command;
+	DWORD error;
+	if (!job->expect)
+		return ftp_command(job->connection, "", job->remote, NULL, NULL);
+	command = narrow(job->remote);
+	if (!command)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	error = open_transfer(job, command, NULL, FALSE, &file);
+	give_back(command);
+	if (error)
+		return error;
+	*(HINTERNET *)job->out = file->name;
+	give_handle(job, file);
+	/* The function answers whether it was done; the handle is in its parameter. */
+	job->result = TRUE;
+	return 0;
+}
+
+static BOOL command_named(HINTERNET name, BOOL expect, DWORD flags, WCHAR *command, DWORD_PTR context, HINTERNET *out)
+{
+	struct job job = {.remote = command, .expect = expect, .flags = flags, .context = context, .out = out};
+	if (!command || !command[0] || (expect && !out) || find_character(command, L'\r') || find_character(command, L'\n')) {
+		give_back(command);
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	return dispatch(name, &job, own_command) != 0;
+}
