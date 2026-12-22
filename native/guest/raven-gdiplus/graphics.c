@@ -46,7 +46,8 @@ static GpGraphics *new_graphics(void)
 	return graphics;
 }
 
-static POINT dc_origin(const GpGraphics *graphics);
+static int enter_pixels(HDC dc, POINT *origin);
+static void leave_pixels(HDC dc, int saved);
 
 // The section selected into a memory context, when its pixels are plain 32 bit ones and its clip is at most one rectangle.
 static void find_direct(GpGraphics *graphics)
@@ -85,8 +86,10 @@ static void find_direct(GpGraphics *graphics)
 		DWORD mark = 0x000000;
 		while (mark == (kept_down & 0xffffff) || mark == (kept_up & 0xffffff))
 			mark += 0x404040;
-		const POINT origin = dc_origin(graphics);
+		POINT origin;
+		const int saved = enter_pixels(graphics->dc, &origin);
 		SetPixel(graphics->dc, x - origin.x, y - origin.y, RGB(mark >> 16, mark >> 8 & 0xff, mark & 0xff));
+		leave_pixels(graphics->dc, saved);
 		const BOOL in_down = (*down & 0xffffff) == mark, in_up = (*up & 0xffffff) == mark;
 		*down = kept_down;
 		*up = kept_up;
@@ -457,23 +460,93 @@ static void world_to_public_device(const GpGraphics *graphics, GpMatrix *out)
 	gp_matrix_mul(out, &graphics->world, &page);
 }
 
-// Where the context's logical origin lands on its pixels; a program can move it at any time.
-static POINT dc_origin(const GpGraphics *graphics)
+BOOL WINAPI GetTransform(HDC, DWORD, XFORM *);
+
+// Whether the context's mapping only moves, as nearly all do, and where its logical origin lies then. Two points tell without a call to
+// the runtime.
+static BOOL dc_shift(HDC dc, POINT *origin)
 {
-	POINT origin = {0, 0};
-	if (graphics->dc)
-		LPtoDP(graphics->dc, &origin, 1);
-	return origin;
+	POINT points[2] = {{0, 0}, {4096, 4096}};
+	if (dc)
+		LPtoDP(dc, points, 2);
+	*origin = points[0];
+	return points[1].x - points[0].x == 4096 && points[1].y - points[0].y == 4096;
 }
 
-// Drawing and clipping work on the context's pixels, past the origins set on it. The device space programs see through
-// GdipTransformPoints stops before them.
+// From the context's logical units to its pixels, through the origins, extents and world transform set on it; a program can change them at
+// any time.
+static void dc_matrix(const GpGraphics *graphics, GpMatrix *out)
+{
+	XFORM form;
+	POINT origin;
+	gp_matrix_identity(out);
+	if (dc_shift(graphics->dc, &origin)) {
+		out->m[4] = (REAL)origin.x;
+		out->m[5] = (REAL)origin.y;
+	} else if (GetTransform(graphics->dc, 0x204, &form)) {
+		const GpMatrix matrix = {{form.eM11, form.eM12, form.eM21, form.eM22, form.eDx, form.eDy}};
+		*out = matrix;
+	}
+}
+
+// From the context's pixels back to its logical units, which the clip region is in.
+static void dc_inverse(const GpGraphics *graphics, GpMatrix *out)
+{
+	GpMatrix matrix;
+	dc_matrix(graphics, &matrix);
+	if (!gp_matrix_invert(&matrix, out))
+		gp_matrix_identity(out);
+}
+
+// Between the two the context's coordinates are its pixels, less the origin given.
+static int enter_pixels(HDC dc, POINT *origin)
+{
+	if (dc_shift(dc, origin))
+		return 0;
+	const int saved = SaveDC(dc);
+	origin->x = origin->y = 0;
+	ModifyWorldTransform(dc, NULL, MWT_IDENTITY);
+	SetMapMode(dc, MM_TEXT);
+	SetWindowOrgEx(dc, 0, 0, NULL);
+	SetViewportOrgEx(dc, 0, 0, NULL);
+	return saved;
+}
+
+static void leave_pixels(HDC dc, int saved)
+{
+	if (saved)
+		RestoreDC(dc, saved);
+}
+
+static void corners_box(const GpMatrix *matrix, REAL left, REAL top, REAL right, REAL bottom, RECT *out)
+{
+	GpPointF corners[4] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+	gp_matrix_apply(matrix, corners, 4);
+	REAL low_x = corners[0].X, low_y = corners[0].Y, high_x = low_x, high_y = low_y;
+	for (INT i = 1; i < 4; i++) {
+		low_x = min(low_x, corners[i].X);
+		high_x = max(high_x, corners[i].X);
+		low_y = min(low_y, corners[i].Y);
+		high_y = max(high_y, corners[i].Y);
+	}
+	SetRect(out, (INT)gp_floor(low_x), (INT)gp_floor(low_y), (INT)gp_ceil(high_x), (INT)gp_ceil(high_y));
+}
+
+static BOOL clip_contains(const GpGraphics *graphics, const GpMatrix *to_clip, REAL x, REAL y)
+{
+	GpPointF point = {x, y};
+	gp_matrix_apply(to_clip, &point, 1);
+	return gp_region_contains(graphics->clip, point.X, point.Y);
+}
+
+// Drawing and clipping work on the context's pixels, past the mapping set on it. The device space programs see through
+// GdipTransformPoints stops before it.
 void gp_world_to_device(const GpGraphics *graphics, GpMatrix *out)
 {
+	GpMatrix context;
 	world_to_public_device(graphics, out);
-	POINT origin = dc_origin(graphics);
-	out->m[4] += (REAL)origin.x;
-	out->m[5] += (REAL)origin.y;
+	dc_matrix(graphics, &context);
+	gp_matrix_mul(out, out, &context);
 }
 
 static BOOL space_matrix(const GpGraphics *graphics, INT from, INT to, GpMatrix *out)
