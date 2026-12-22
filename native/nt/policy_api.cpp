@@ -188,3 +188,69 @@ void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegist
 		call.ret(made ? 0 : status_no_memory);
 	});
 }
+
+void register_tracing(ApiRegistry &registry)
+{
+	// No session collects events, so writing one succeeds and reaches nobody.
+	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"EventWrite", 5}, {"EventWriteString", 6}, {"EventWriteEx", 10}, {"TraceMessage", 0},
+			{"TraceMessageVa", 6}, {"TraceEventInstance", 5}})
+		registry.add(name, count, [](ApiCall &call) { call.ret(0); });
+	registry.add("GetTraceLoggerHandle", 1, [](ApiCall &call) { call.fail(error_invalid_handle, UINT64_MAX); });
+	registry.add("GetTraceEnableLevel", 2, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("GetTraceEnableFlags", 2, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	for (const char *name : {"OpenTraceW", "OpenTraceA"})
+		registry.add(name, 1, [](ApiCall &call) { call.fail(error_trace_not_found, UINT64_MAX); });
+	registry.add("ProcessTrace", 4, [](ApiCall &call) { call.ret(error_invalid_handle); });
+	registry.add("CloseTrace", 2, [](ApiCall &call) { call.ret(error_invalid_handle); });
+	registry.add("EnableTraceEx2", 11, [](ApiCall &call) { call.ret(error_trace_not_found); });
+	registry.add("CloseEventLog", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
+}
+
+void register_crypto_providers(ApiRegistry &registry)
+{
+	struct Provider {
+		uint32_t type;
+		const char16_t *name, *type_name;
+	};
+	static constexpr Provider providers[] = {
+		{1, u"Microsoft Base Cryptographic Provider v1.0", u"RSA Full (Signature and Key Exchange)"},
+		{1, u"Microsoft Enhanced Cryptographic Provider v1.0", nullptr},
+		{1, u"Microsoft Strong Cryptographic Provider", nullptr},
+		{24, u"Microsoft Enhanced RSA and AES Cryptographic Provider", u"RSA Full and AES"}};
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		// Both give the size of the name in bytes, with its end.
+		const auto answer = [wide](ApiCall &call, uint32_t type, const std::u16string &name) {
+			const uint32_t size = uint32_t(name.size() + 1) * (wide ? 2 : 1), capacity = call.load<uint32_t>(call[5]);
+			if (call[3])
+				call.store<uint32_t>(call[3], type);
+			call.store<uint32_t>(call[5], size);
+			if (call[4] && capacity < size) {
+				call.fail(error_more_data);
+				return;
+			}
+			if (call[4] && wide)
+				call.put_wide(call[4], name, size / 2);
+			else if (call[4])
+				call.put_narrow(call[4], to_ansi(name, 1252), size);
+			call.ret(1);
+		};
+		registry.add("CryptEnumProviders" + letter, 6, [answer](ApiCall &call) {
+			if (call[1] || call.u32(2) || !call[5])
+				call.fail(error_invalid_parameter);
+			else if (call.u32(0) >= std::size(providers))
+				call.fail(error_no_more_items);
+			else
+				answer(call, providers[call.u32(0)].type, providers[call.u32(0)].name);
+		});
+		registry.add("CryptEnumProviderTypes" + letter, 6, [answer](ApiCall &call) {
+			uint32_t left = call.u32(0);
+			for (const auto &provider : providers)
+				if (call[5] && provider.type_name && !left--) {
+					answer(call, provider.type, provider.type_name);
+					return;
+				}
+			call.fail(call[5] ? error_no_more_items : error_invalid_parameter);
+		});
+	}
+}
