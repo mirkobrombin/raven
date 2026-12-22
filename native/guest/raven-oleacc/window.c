@@ -261,3 +261,74 @@ static HRESULT WINAPI accessible_get_accName(IAccessible *iface, VARIANT child, 
 	}
 	return *name ? S_OK : S_FALSE;
 }
+
+static HRESULT WINAPI accessible_get_accValue(IAccessible *iface, VARIANT child, BSTR *value)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	WCHAR number[16], *text;
+	if (!value)
+		return E_POINTER;
+	*value = NULL;
+	if (item)
+		return item < 0 ? E_INVALIDARG : S_FALSE;
+	switch (object_role(object)) {
+	case ROLE_SYSTEM_TEXT:
+		/* A password is not told. */
+		if (GetWindowLongW(object->window, GWL_STYLE) & ES_PASSWORD)
+			return E_ACCESSDENIED;
+		/* fall through */
+	case ROLE_SYSTEM_COMBOBOX:
+		text = window_text(object->window);
+		*value = SysAllocString(text ? text : L"");
+		if (text)
+			HeapFree(GetProcessHeap(), 0, text);
+		break;
+	case ROLE_SYSTEM_PROGRESSBAR: {
+		const LONG low = (LONG)SendMessageW(object->window, PBM_GETRANGE, TRUE, 0), high = (LONG)SendMessageW(object->window, PBM_GETRANGE, FALSE, 0);
+		const LONG position = (LONG)SendMessageW(object->window, PBM_GETPOS, 0, 0);
+		wsprintfW(number, L"%d%%", high > low ? MulDiv(position - low, 100, high - low) : 0);
+		*value = SysAllocString(number);
+		break;
+	}
+	case ROLE_SYSTEM_SLIDER:
+		wsprintfW(number, L"%d", (int)SendMessageW(object->window, TBM_GETPOS, 0, 0));
+		*value = SysAllocString(number);
+		break;
+	default: break;
+	}
+	return *value ? S_OK : S_FALSE;
+}
+
+static HRESULT nothing(const struct window_object *object, const VARIANT *child, BSTR *text)
+{
+	if (!text)
+		return E_POINTER;
+	*text = NULL;
+	return item_of(object, child) < 0 ? E_INVALIDARG : S_FALSE;
+}
+
+static HRESULT WINAPI accessible_get_accDescription(IAccessible *iface, VARIANT child, BSTR *text) { return nothing(from_accessible(iface), &child, text); }
+
+static HRESULT WINAPI accessible_get_accHelp(IAccessible *iface, VARIANT child, BSTR *text) { return nothing(from_accessible(iface), &child, text); }
+
+static HRESULT WINAPI accessible_get_accHelpTopic(IAccessible *iface, BSTR *file, VARIANT child, LONG *topic)
+{
+	if (topic)
+		*topic = 0;
+	return nothing(from_accessible(iface), &child, file);
+}
+
+static HRESULT WINAPI accessible_get_accRole(IAccessible *iface, VARIANT child, VARIANT *role)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &child);
+	if (!role)
+		return E_POINTER;
+	V_VT(role) = VT_EMPTY;
+	if (item < 0)
+		return E_INVALIDARG;
+	V_VT(role) = VT_I4;
+	V_I4(role) = item ? ROLE_SYSTEM_LISTITEM : object_role(object);
+	return S_OK;
+}
