@@ -95,3 +95,57 @@ static UINT try_buttons(PHIDP_PREPARSED_DATA data)
 	}
 	return 0;
 }
+
+static UINT try_data(PHIDP_PREPARSED_DATA data)
+{
+	HIDP_DATA list[10];
+	ULONG length = 10;
+	char report[4] = {1, 5, 0x12, 0}, output[4], bytes[3] = {7, 8, 9}, back[3];
+	if (HidP_MaxDataListLength(HidP_Input, data) != 10 || HidP_GetData(HidP_Input, list, &length, data, report, 4) != HIDP_STATUS_SUCCESS || length != 3 || list[0].RawValue != 5 || list[1].RawValue != 2 ||
+		list[2].DataIndex != 2 || !list[2].On)
+		return 30;
+	length = 1;
+	list[0].DataIndex = 9;
+	list[0].On = TRUE;
+	if (HidP_SetData(HidP_Input, list, &length, data, report, 4) != HIDP_STATUS_SUCCESS || report[3] != 0x08)
+		return 31;
+	if (HidP_InitializeReportForID(HidP_Output, 1, data, output, 4) != HIDP_STATUS_SUCCESS || output[0] != 1 || output[3] || HidP_InitializeReportForID(HidP_Output, 9, data, output, 4) != HIDP_STATUS_REPORT_DOES_NOT_EXIST)
+		return 32;
+	if (HidP_SetUsageValueArray(HidP_Output, 0xff00, 0, 0x20, bytes, 3, data, output, 4) != HIDP_STATUS_SUCCESS || output[1] != 7 || output[3] != 9)
+		return 33;
+	if (HidP_GetUsageValueArray(HidP_Output, 0xff00, 0, 0x20, back, 3, data, output, 4) != HIDP_STATUS_SUCCESS || back[1] != 8)
+		return 34;
+	return HidP_GetUsageValueArray(HidP_Input, 1, 0, 0x30, back, 3, data, report, 4) != HIDP_STATUS_NOT_VALUE_ARRAY ? 35 : 0;
+}
+
+int raven_entry(void)
+{
+	const PHIDP_PREPARSED_DATA data = (PHIDP_PREPARSED_DATA)&pad;
+	static const WCHAR missing[] = L"\\\\?\\HID#VID_0001&PID_0001#1&0&0#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+	HIDP_LINK_COLLECTION_NODE node;
+	HIDD_ATTRIBUTES attributes;
+	HIDP_CAPS caps;
+	HANDLE file;
+	GUID guid;
+	ULONG count = 1;
+	UINT failed;
+	HidD_GetHidGuid(&guid);
+	if (guid.Data1 != 0x4d1e55b2 || guid.Data4[7] != 0x30)
+		return 1;
+	if (HidP_GetCaps(data, &caps) != HIDP_STATUS_SUCCESS || caps.Usage != 5 || caps.InputReportByteLength != 4 || caps.NumberInputButtonCaps != 1 || caps.NumberInputValueCaps != 2 || caps.NumberInputDataIndices != 10 ||
+		caps.NumberOutputValueCaps != 1 || caps.NumberFeatureValueCaps)
+		return 2;
+	if (HidP_GetCaps((PHIDP_PREPARSED_DATA)&guid, &caps) != HIDP_STATUS_INVALID_PREPARSED_DATA)
+		return 3;
+	if (HidP_GetLinkCollectionNodes(&node, &count, data) != HIDP_STATUS_SUCCESS || count != 1 || node.LinkUsage != 5 || node.CollectionType != 1)
+		return 4;
+	if ((failed = try_values(data)) || (failed = try_buttons(data)) || (failed = try_data(data)))
+		return failed;
+	if (CreateFileW(missing, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL) != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_NOT_FOUND)
+		return 40;
+	file = CreateFileW(L"NUL", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE || HidD_GetAttributes(file, &attributes))
+		return 41;
+	CloseHandle(file);
+	return 0;
+}
