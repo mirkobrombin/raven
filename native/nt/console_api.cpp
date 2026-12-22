@@ -2,7 +2,7 @@
 // console. Modes become terminal settings, colours and cursor moves become escape sequences, and the terminal's own line editing serves
 // line input. Handles that are files or pipes are no console, so the functions fail on them with ERROR_INVALID_HANDLE as on Windows.
 
-#include "console.h"
+#include "console_handles.h"
 
 #include "child_process.h"
 #include "file_objects.h"
@@ -20,15 +20,8 @@
 
 namespace raven {
 
-namespace {
-
-struct ConsoleHandle {
-	int descriptor;
-	bool input;
-};
-
 // The standard handle a process received, read from its process parameters as GetStdHandle reads it.
-uint64_t standard_handle(ApiCall &call, size_t index)
+static uint64_t standard_handle(ApiCall &call, size_t index)
 {
 	const size_t width = call.pointer_width();
 	const uint64_t parameters = call.load_pointer(call.environment.peb() + (width == 4 ? 0x10 : 0x20));
@@ -58,23 +51,37 @@ std::optional<ConsoleHandle> console_handle(KernelContext &context, ApiCall &cal
 	return ConsoleHandle{descriptor, *input};
 }
 
+std::optional<ConsoleHandle> console_end(KernelContext &context, ApiCall &call, bool input)
+{
+	const auto found = console_handle(context, call, call[0]);
+	if (!found || found->input != input) {
+		call.fail(6);
+		return std::nullopt;
+	}
+	return found;
+}
+
+std::u16string console_text(std::string_view bytes, uint32_t page) { return page == 65001 ? from_utf8(bytes) : from_ansi(bytes, page); }
+std::string console_bytes(std::u16string_view text, uint32_t page) { return page == 65001 ? to_utf8(text) : to_ansi(text, page); }
+
+namespace {
+
 bool known_code_page(uint32_t page)
 {
 	return page == 437 || page == 850 || page == 1252 || page == 65001 || native_single_byte_page(page) != nullptr;
 }
 
-std::u16string decode(std::string_view bytes, uint32_t page) { return page == 65001 ? from_utf8(bytes) : from_ansi(bytes, page); }
-std::string encode(std::u16string_view text, uint32_t page) { return page == 65001 ? to_utf8(text) : to_ansi(text, page); }
-
-// Console control handlers (SetConsoleCtrlHandler) and the Ctrl+C presses that wait for them. The terminal signals a press as SIGINT;
-// the scheduler then calls the handlers, newest first, each on a thread of its own, until one returns TRUE. When none does, the process
-// ends with STATUS_CONTROL_C_EXIT, as the default handler of Windows ends it.
+// Console control handlers (SetConsoleCtrlHandler) and the Ctrl+C and Ctrl+Break presses that wait for them. The terminal signals Ctrl+C
+// as SIGINT; Ctrl+Break, which it has no key for, is SIGQUIT. The scheduler then calls the handlers, newest first, each on a thread of its
+// own, until one returns TRUE. When none does, the process ends with STATUS_CONTROL_C_EXIT, as the default handler of Windows ends it.
 struct ControlHandlers {
 	std::vector<uint64_t> routines;
 	bool ignore = false;
-	std::atomic<int> presses{0};
+	std::atomic<int> presses{0}, breaks{0};
 	NativeThreads *threads = nullptr;
 	std::vector<uint64_t> asking;
+	// The event the handlers are being asked about: CTRL_C_EVENT or CTRL_BREAK_EVENT.
+	uint32_t event = 0;
 	std::shared_ptr<GuestThread> running;
 	// ExitProcess was started for a press nobody handled: the process is ending, and the thread that ends it leaves no exit code to
 	// read as a handler's answer.
@@ -95,6 +102,28 @@ void interrupted(int)
 		return;
 	}
 	control_handlers->threads->nudge();
+}
+
+void broken(int)
+{
+	if (!control_handlers)
+		return;
+	if (control_handlers->breaks.fetch_add(1) > 0) {
+		TerminalConsole::instance().restore_from_signal();
+		::signal(SIGQUIT, SIG_DFL);
+		::raise(SIGQUIT);
+		return;
+	}
+	control_handlers->threads->nudge();
+}
+
+void take_signal(int number, void (*handler)(int))
+{
+	struct sigaction action{};
+	action.sa_handler = handler;
+	action.sa_flags = SA_RESTART;
+	sigemptyset(&action.sa_mask);
+	::sigaction(number, &action, nullptr);
 }
 
 constexpr uint32_t status_control_c_exit = 0xc000013a;
@@ -125,6 +154,10 @@ std::vector<uint8_t> input_records(const std::vector<ConsoleKey> &keys, bool wid
 		const auto &key = keys[index];
 		uint8_t *record = records.data() + index * 20;
 		std::memcpy(record, &key.event, 2);
+		if (key.event != 1 && key.event != 4) {
+			std::memcpy(record + 4, key.raw.data(), key.raw.size());
+			continue;
+		}
 		if (key.event == 4) {
 			// WINDOW_BUFFER_SIZE_RECORD: the new size as a COORD.
 			std::memcpy(record + 4, &key.key, 2);
@@ -134,7 +167,7 @@ std::vector<uint8_t> input_records(const std::vector<ConsoleKey> &keys, bool wid
 		const uint32_t down = key.down;
 		uint16_t character = key.character;
 		if (!wide && character) {
-			const auto narrow = encode(std::u16string_view(&key.character, 1), page);
+			const auto narrow = console_bytes(std::u16string_view(&key.character, 1), page);
 			character = narrow.size() == 1 ? uint8_t(narrow[0]) : 0;
 		}
 		std::memcpy(record + 4, &down, 4);
@@ -162,7 +195,7 @@ bool read_console_file(KernelContext &context, ApiCall &call)
 		return false;
 	const auto page = TerminalConsole::instance().input_code_page;
 	// Characters are asked for one per byte the buffer holds; a multibyte code page may need fewer.
-	const auto bytes = encode(read_input(context, console->descriptor, std::max<uint32_t>(call.u32(2), 1)), page);
+	const auto bytes = console_bytes(read_input(context, console->descriptor, std::max<uint32_t>(call.u32(2), 1)), page);
 	const size_t count = std::min<size_t>(bytes.size(), call.u32(2));
 	call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes.data()), count));
 	if (call[3])
@@ -201,22 +234,8 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 	auto &console = TerminalConsole::instance();
 	if (console.title().empty())
 		console.set_title(-1, context.launch.image_path);
-	const auto input_of = [&context](ApiCall &call) -> std::optional<ConsoleHandle> {
-		const auto found = console_handle(context, call, call[0]);
-		if (!found || !found->input) {
-			call.fail(6);
-			return std::nullopt;
-		}
-		return found;
-	};
-	const auto output_of = [&context](ApiCall &call) -> std::optional<ConsoleHandle> {
-		const auto found = console_handle(context, call, call[0]);
-		if (!found || found->input) {
-			call.fail(6);
-			return std::nullopt;
-		}
-		return found;
-	};
+	const auto input_of = [&context](ApiCall &call) { return console_end(context, call, true); };
+	const auto output_of = [&context](ApiCall &call) { return console_end(context, call, false); };
 
 	registry.add("GetConsoleMode", 2, [&context, &console](ApiCall &call) {
 		const auto found = console_handle(context, call, call[0]);
@@ -224,7 +243,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(6);
 			return;
 		}
-		call.store<uint32_t>(call[1], found->input ? console.input_mode(found->descriptor) : console.output_mode());
+		call.store<uint32_t>(call[1], found->input ? console.input_mode(found->descriptor) : console.output_mode(found->descriptor));
 		call.ret(1);
 	});
 	registry.add("SetConsoleMode", 2, [&context, &console](ApiCall &call) {
@@ -255,7 +274,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			text = to_utf8(characters);
 		} else {
 			const std::string_view narrow(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-			text = console.output_code_page == 65001 ? std::string(narrow) : to_utf8(decode(narrow, console.output_code_page));
+			text = console.output_code_page == 65001 ? std::string(narrow) : to_utf8(console_text(narrow, console.output_code_page));
 		}
 		if (!console.write(found->descriptor, text)) {
 			call.fail(232);
@@ -281,7 +300,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			stored = std::min<size_t>(text.size(), count);
 			call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(text.data()), stored * 2));
 		} else {
-			const auto narrow = encode(text, console.input_code_page);
+			const auto narrow = console_bytes(text, console.input_code_page);
 			stored = std::min<size_t>(narrow.size(), count);
 			call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(narrow.data()), stored));
 		}
@@ -341,7 +360,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			console.mark_stale();
 		const auto cursor = console.cursor(descriptor);
 		const auto window = console.size(descriptor);
-		const uint16_t attribute = console.attribute();
+		const uint16_t attribute = console.attribute(descriptor);
 		const size_t base = size == 22 ? 0 : 4;
 		put_coordinate(info, base, window.columns, window.rows);
 		put_coordinate(info, base + 4, std::min<int16_t>(cursor.first, int16_t(window.columns - 1)),
@@ -413,8 +432,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 		const auto found = output_of(call);
 		if (!found)
 			return;
-		call.store<uint32_t>(call[1], console.cursor_size());
-		call.store<uint32_t>(call[1] + 4, console.cursor_visible());
+		call.store<uint32_t>(call[1], console.cursor_size(found->descriptor));
 		call.ret(1);
 	});
 	registry.add("SetConsoleCursorInfo", 2, [output_of, &console](ApiCall &call) {
