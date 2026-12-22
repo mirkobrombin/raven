@@ -214,3 +214,95 @@ static BOOL set_cookie(const WCHAR *host, const WCHAR *path, const WCHAR *line, 
 	cookie->value = trimmed(equals < end ? equals + 1 : line, end);
 	cookie->domain = copy_text(host);
 	cookie->host_only = TRUE;
+	for (const WCHAR *at = path; *at; ++at)
+		if (*at == L'/')
+			last = at;
+	cookie->path = copy_part(path, last == path ? 1 : last - path);
+	while (*end) {
+		const WCHAR *start = end + 1, *value;
+		WCHAR *piece;
+		for (end = start; *end && *end != L';'; ++end)
+			;
+		piece = trimmed(start, end);
+		if (!piece)
+			break;
+		if ((value = attribute(piece, L"domain")) && value[0]) {
+			value += *value == L'.';
+			/* A site speaks for itself and the domain it is in, not for a whole top level domain. */
+			if (!in_domain(host, value) || (!find_character(value, L'.') && lstrcmpiW(host, value)))
+				kept = FALSE;
+			give_back(cookie->domain);
+			cookie->domain = copy_text(value);
+			cookie->host_only = FALSE;
+		} else if ((value = attribute(piece, L"path")) && value[0] == L'/') {
+			give_back(cookie->path);
+			cookie->path = copy_text(value);
+		} else if ((value = attribute(piece, L"expires")) && !cookie->lasting) {
+			cookie->lasting = parse_time(value, &cookie->expires);
+		} else if ((value = attribute(piece, L"max-age"))) {
+			ULARGE_INTEGER time;
+			GetSystemTimeAsFileTime(&cookie->expires);
+			time.LowPart = cookie->expires.dwLowDateTime;
+			time.HighPart = cookie->expires.dwHighDateTime;
+			time.QuadPart = *value == L'-' ? 0 : time.QuadPart + read_number(value) * 10000000;
+			cookie->expires.dwLowDateTime = time.LowPart;
+			cookie->expires.dwHighDateTime = time.HighPart;
+			cookie->lasting = TRUE;
+		} else if (attribute(piece, L"secure")) {
+			cookie->secure = TRUE;
+		} else if (attribute(piece, L"httponly")) {
+			/* Such a cookie is for servers; a program sets it only when it says it means to. */
+			cookie->hidden = TRUE;
+			kept = kept && (flags & INTERNET_COOKIE_HTTPONLY);
+		}
+		give_back(piece);
+	}
+	if (!kept) {
+		drop(cookie);
+		return fail(ERROR_INVALID_OPERATION);
+	}
+	mutex = CreateMutexW(NULL, FALSE, L"Local\\RavenInternetCookies");
+	if (mutex)
+		WaitForSingleObject(mutex, 5000);
+	AcquireSRWLockExclusive(&lock);
+	load();
+	insert(cookie);
+	/* A cookie that has ended takes the place of the one it ends, and goes. */
+	save();
+	if (cookie->lasting && past(&cookie->expires))
+		for (struct cookie **at = &cookies; *at; at = &(*at)->next)
+			if (*at == cookie) {
+				*at = cookie->next;
+				drop(cookie);
+				break;
+			}
+	ReleaseSRWLockExclusive(&lock);
+	if (mutex) {
+		ReleaseMutex(mutex);
+		CloseHandle(mutex);
+	}
+	return TRUE;
+}
+
+void keep_cookie(const WCHAR *host, const WCHAR *path, const WCHAR *line, DWORD flags)
+{
+	set_cookie(host, path, line, flags);
+}
+
+/* Lets go of the cookies that last as long as the browser does. */
+void end_cookie_session(void)
+{
+	AcquireSRWLockExclusive(&lock);
+	for (struct cookie **at = &cookies; *at;) {
+		struct cookie *const cookie = *at;
+		if (cookie->lasting) {
+			at = &cookie->next;
+		} else {
+			*at = cookie->next;
+			drop(cookie);
+		}
+	}
+	ReleaseSRWLockExclusive(&lock);
+}
+
+/* ---- asking ---- */
