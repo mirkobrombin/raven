@@ -81,3 +81,100 @@ NATIVE(BOOLEAN) RtlAcquireResourceExclusive(RTL_RESOURCE *resource, BOOLEAN wait
 	LeaveCriticalSection(&resource->lock);
 	return free;
 }
+
+/* A thread that holds the resource for itself may read it too. */
+NATIVE(BOOLEAN) RtlAcquireResourceShared(RTL_RESOURCE *resource, BOOLEAN wait)
+{
+	EnterCriticalSection(&resource->lock);
+	const BOOL own = resource->active < 0 && resource->owner == SELF;
+	BOOLEAN free = own || resource->active >= 0;
+	if (!free && wait) {
+		++resource->shared_waiters;
+		while (resource->active < 0)
+			SleepConditionVariableCS(&resource->released, &resource->lock, INFINITE);
+		--resource->shared_waiters;
+		free = TRUE;
+	}
+	if (free)
+		resource->active += own ? -1 : 1;
+	LeaveCriticalSection(&resource->lock);
+	return free;
+}
+
+NATIVE(void) RtlReleaseResource(RTL_RESOURCE *resource)
+{
+	EnterCriticalSection(&resource->lock);
+	resource->active += resource->active > 0 ? -1 : resource->active < 0 ? 1 : 0;
+	if (!resource->active) {
+		resource->owner = NULL;
+		WakeAllConditionVariable(&resource->released);
+	}
+	LeaveCriticalSection(&resource->lock);
+}
+
+/* The barrier's words: the threads still to come, their number, how often it opened and the spins the program allows. */
+typedef struct {
+	LONG left, total;
+	LONG_PTR opened, unused;
+	LONG spins, inside;
+} barrier;
+
+C_ASSERT(sizeof(barrier) <= sizeof(SYNCHRONIZATION_BARRIER));
+
+NATIVE(NTSTATUS) RtlInitBarrier(barrier *self, LONG total, LONG spins)
+{
+	if (!self || total < 1 || spins < -1)
+		return STATUS_INVALID_PARAMETER;
+	*self = (barrier){total, total, 0, 0, spins, 0};
+	return STATUS_SUCCESS;
+}
+
+/* The last thread opens the barrier for the others and is the one told TRUE. */
+NATIVE(BOOLEAN) RtlBarrier(barrier *self, ULONG flags)
+{
+	const LONG_PTR before = *(volatile LONG_PTR *)&self->opened;
+	InterlockedIncrement(&self->inside);
+	const BOOLEAN last = InterlockedDecrement(&self->left) == 0;
+	if (last) {
+		InterlockedExchange(&self->left, self->total);
+		InterlockedExchangePointer((void **)&self->opened, (void *)(before + 1));
+		RtlWakeAddressAll(&self->opened);
+	} else {
+		while (*(volatile LONG_PTR *)&self->opened == before)
+			RtlWaitOnAddress(&self->opened, &before, sizeof before, NULL);
+	}
+	if (!InterlockedDecrement(&self->inside))
+		RtlWakeAddressAll(&self->inside);
+	return last;
+}
+
+/* Waits until every thread has left the barrier, so that its memory may go. */
+NATIVE(NTSTATUS) RtlDeleteBarrier(barrier *self)
+{
+	LONG inside;
+	while ((inside = *(volatile LONG *)&self->inside))
+		RtlWaitOnAddress(&self->inside, &inside, sizeof inside, NULL);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(BOOL) InitializeSynchronizationBarrier(SYNCHRONIZATION_BARRIER *self, LONG total, LONG spins)
+{
+	const NTSTATUS status = RtlInitBarrier((barrier *)self, total, spins);
+	if (!NT_SUCCESS(status))
+		SetLastError(ERROR_INVALID_PARAMETER);
+	return NT_SUCCESS(status);
+}
+
+NATIVE(BOOL) EnterSynchronizationBarrier(SYNCHRONIZATION_BARRIER *self, DWORD flags)
+{
+	return RtlBarrier((barrier *)self, flags);
+}
+
+NATIVE(BOOL) DeleteSynchronizationBarrier(SYNCHRONIZATION_BARRIER *self)
+{
+	RtlDeleteBarrier((barrier *)self);
+	return TRUE;
+}
+
+static CRITICAL_SECTION process_lock, loader_lock;
+static INIT_ONCE locks_once = INIT_ONCE_STATIC_INIT;
