@@ -90,3 +90,83 @@ static int caching(IUnknown **filled)
 	*filled = cache;
 	return 0;
 }
+
+static int pictures(IUnknown *filled)
+{
+	IDataObject *data;
+	IOleObject *object;
+	IPersistStorage *persist;
+	IStorage *storage = new_storage();
+	CLSID clsid;
+	DWORD status = 0;
+	LPOLESTR type;
+	IUnknown_QueryInterface(filled, &IID_IDataObject, (void **)&data);
+	if (OleQueryCreateFromData(data) != OLE_S_STATIC || OleQueryLinkFromData(data) != S_FALSE)
+		return 20;
+	if (OleCreateStaticFromData(data, &IID_IOleObject, OLERENDER_DRAW, NULL, NULL, storage, (void **)&object) || drawn_pixel((IUnknown *)object) != RGB(255, 0, 0))
+		return 21;
+	if (IOleObject_QueryInterface(object, &IID_IPersistStorage, (void **)&persist) || OleSave(persist, storage, TRUE) || ReadClassStg(storage, &clsid) ||
+		!IsEqualCLSID(&clsid, &picture_dib))
+		return 22;
+	IPersistStorage_Release(persist);
+	if (IOleObject_Release(object))
+		return 23;
+	if (OleLoad(storage, &IID_IOleObject, NULL, (void **)&object) || drawn_pixel((IUnknown *)object) != RGB(255, 0, 0) ||
+		IOleObject_GetMiscStatus(object, DVASPECT_CONTENT, &status) || !(status & OLEMISC_STATIC))
+		return 24;
+	if (IOleObject_GetUserType(object, USERCLASSTYPE_FULL, &type) || lstrcmpW(type, L"Picture (Device Independent Bitmap)"))
+		return 25;
+	return IOleObject_DoVerb(object, OLEIVERB_SHOW, NULL, NULL, 0, NULL, NULL) == OLE_E_STATIC && !IOleObject_Release(object) ? 0 : 26;
+}
+
+static int links(void)
+{
+	IMoniker *source;
+	IOleLink *link;
+	IOleObject *object;
+	IPersistStorage *persist;
+	IStorage *storage = new_storage();
+	LPOLESTR name;
+	DWORD options, status;
+	if (CreateFileMoniker(L"C:\\no such folder\\source.rvn", &source) || OleCreateLink(source, &IID_IOleLink, OLERENDER_NONE, NULL, NULL, storage, (void **)&link))
+		return 30;
+	if (IOleLink_SetUpdateOptions(link, OLEUPDATE_ONCALL) || IOleLink_QueryInterface(link, &IID_IPersistStorage, (void **)&persist) || OleSave(persist, storage, TRUE))
+		return 31;
+	IPersistStorage_Release(persist);
+	if (IOleLink_Release(link) || OleLoad(storage, &IID_IOleLink, NULL, (void **)&link) || IOleLink_GetSourceDisplayName(link, &name) ||
+		lstrcmpW(name, L"C:\\no such folder\\source.rvn") || IOleLink_GetUpdateOptions(link, &options) || options != OLEUPDATE_ONCALL)
+		return 32;
+	if (IOleLink_QueryInterface(link, &IID_IOleObject, (void **)&object) || OleIsRunning(object) || IOleObject_GetMiscStatus(object, DVASPECT_CONTENT, &status) ||
+		!(status & OLEMISC_ISLINKOBJECT))
+		return 33;
+	return IOleLink_BindToSource(link, 0, NULL) == MK_E_CANTOPENFILE && IOleLink_BindIfRunning(link) == MK_E_UNAVAILABLE ? 0 : 34;
+}
+
+/* The program of the class: its object is a picture handler of its own. */
+static ULONG WINAPI factory_reference(IClassFactory *self)
+{
+	(void)self;
+	return 2;
+}
+
+static HRESULT WINAPI factory_query(IClassFactory *self, REFIID iid, void **out)
+{
+	(void)iid;
+	*out = self;
+	return S_OK;
+}
+
+static HRESULT WINAPI factory_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
+{
+	(void)self;
+	return OleCreateDefaultHandler(&picture_dib, outer, iid, out);
+}
+
+static HRESULT WINAPI factory_lock(IClassFactory *self, BOOL lock)
+{
+	(void)self;
+	(void)lock;
+	return S_OK;
+}
+
+static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_reference, factory_create, factory_lock};
