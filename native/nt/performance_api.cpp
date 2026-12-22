@@ -276,3 +276,98 @@ std::optional<CounterPath> parse_path(std::u16string text)
 	path.counter = text.substr(split + 1);
 	return path.object.empty() ? std::nullopt : std::optional(path);
 }
+
+bool matches(std::u16string_view pattern, std::u16string_view name)
+{
+	if (pattern.empty() || pattern.front() == u'*')
+		return pattern.empty() ? name.empty() : matches(pattern.substr(1), name) || (!name.empty() && matches(pattern, name.substr(1)));
+	return !name.empty() && (pattern.front() == u'?' || equal_fold(pattern.substr(0, 1), name.substr(0, 1))) && matches(pattern.substr(1), name.substr(1));
+}
+
+const CounterInfo *find_counter(const CounterPath &path, uint32_t &status)
+{
+	status = no_object;
+	for (const auto &info : counters) {
+		if (!equal_fold(path.object, info.object))
+			continue;
+		status = no_counter;
+		if (equal_fold(path.counter, info.name)) {
+			status = 0;
+			return &info;
+		}
+	}
+	return nullptr;
+}
+
+class PerformanceCounter : public KernelObject {
+public:
+	const CounterInfo *info = nullptr;
+	CounterPath path;
+	uint64_t user_data = 0;
+	int32_t scale = 0;
+	Samples before, now;
+	uint64_t time = 0;
+	int collections = 0;
+
+	// The value of an instance; none before there are the collections it takes.
+	std::optional<double> value(const std::u16string &instance) const
+	{
+		const auto last = now.find(instance), first = before.find(instance);
+		if (last == now.end())
+			return std::nullopt;
+		const auto [counted, base] = last->second;
+		if (info->kind == Kind::value)
+			return double(counted);
+		if (info->kind == Kind::portion)
+			return base ? double(counted) * 100 / double(base) : 0;
+		if (first == before.end())
+			return std::nullopt;
+		// What is counted may start again, as when a disk or an interface comes back.
+		const double change = counted > first->second.value ? double(counted - first->second.value) : 0;
+		const double span = base > first->second.base ? double(base - first->second.base) : 0;
+		return span ? change * (info->kind == Kind::rate ? 10000000 : 100) / span : 0;
+	}
+	std::vector<std::u16string> instances() const
+	{
+		std::vector<std::u16string> found;
+		for (const auto &[name, sample] : now)
+			if (matches(path.instance, name))
+				found.push_back(name);
+		return found;
+	}
+};
+
+class PerformanceQuery : public KernelObject {
+public:
+	uint64_t user_data = 0;
+	std::vector<uint64_t> handles;
+};
+
+struct Formatted {
+	uint32_t status = 0;
+	uint64_t bits = 0;
+};
+
+Formatted format(const PerformanceCounter &counter, const std::u16string &instance, uint32_t flags)
+{
+	constexpr uint32_t format_long = 0x100, format_double = 0x200, format_large = 0x400, no_scale = 0x1000, thousand = 0x2000, no_cap = 0x8000;
+	const auto found = counter.value(instance);
+	if (!found)
+		return {counter.now.contains(instance) ? invalid_data : no_instance, 0};
+	double value = *found;
+	if (counter.info->kind == Kind::share && !(flags & no_cap))
+		value = std::min(value, 100.0);
+	if (!(flags & no_scale))
+		for (int32_t step = 0; step < std::abs(counter.scale); ++step)
+			value = counter.scale > 0 ? value * 10 : value / 10;
+	if (flags & thousand)
+		value *= 1000;
+	Formatted result;
+	if (flags & format_double)
+		std::memcpy(&result.bits, &value, 8);
+	else if (flags & format_large)
+		result.bits = uint64_t(int64_t(value));
+	else if (flags & format_long)
+		result.bits = uint32_t(int32_t(std::clamp(value, -2147483648.0, 2147483647.0)));
+	return result;
+}
