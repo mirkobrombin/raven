@@ -138,3 +138,71 @@ void NativeDesktop::register_mapping_api(ApiRegistry &registry)
 		add(name, 2, [=](ApiCall &call, DesktopDC &dc) {
 			put_pair(call, call[1], dc.*origin.x, dc.*origin.y);
 			call.ret(1);
+		});
+	add("SetWorldTransform", 2, [](ApiCall &call, DesktopDC &dc) {
+		if (dc.graphics_mode != 2 || !call[1])
+			throw uint32_t(87);
+		const auto world = read_transform(call, call[1]);
+		if (!inverse(world))
+			throw uint32_t(87);
+		dc.world = narrowed(world);
+		settle_mapping(dc);
+		call.ret(1);
+	});
+	add("GetWorldTransform", 2, [](ApiCall &call, DesktopDC &dc) {
+		if (!call[1])
+			throw uint32_t(87);
+		write_transform(call, call[1], dc.world);
+		call.ret(1);
+	});
+	// ModifyWorldTransform(dc, matrix, mode): the identity (1), which takes no matrix and which any context may ask for, the matrix
+	// applied before the transform there is (2) or after it (3).
+	add("ModifyWorldTransform", 3, [](ApiCall &call, DesktopDC &dc) {
+		const uint32_t mode = call.u32(2);
+		if (mode < 1 || mode > 3 || (mode != 1 && (dc.graphics_mode != 2 || !call[1])))
+			throw uint32_t(87);
+		if (mode == 1) {
+			dc.world = identity;
+		} else {
+			const Transform world{dc.world[0], dc.world[1], dc.world[2], dc.world[3], dc.world[4], dc.world[5]};
+			const auto given = read_transform(call, call[1]);
+			dc.world = narrowed(mode == 2 ? multiply(given, world) : multiply(world, given));
+		}
+		settle_mapping(dc);
+		call.ret(1);
+	});
+	// GetTransform(dc, which, matrix): world to page (0x203), page to device (0x304), world to device (0x204) and device to world (0x402).
+	// GDI+ reads world to device to place what it draws on a context whose coordinates a program changed.
+	add("GetTransform", 3, [](ApiCall &call, DesktopDC &dc) {
+		const uint32_t which = call.u32(1);
+		if (!call[2] || (which != 0x203 && which != 0x304 && which != 0x204 && which != 0x402))
+			throw uint32_t(87);
+		const auto back = which == 0x402 ? inverse(device_transform(dc)) : std::nullopt;
+		if (which == 0x402 && !back)
+			throw uint32_t(87);
+		write_transform(call, call[2], which == 0x203 ? dc.world : narrowed(which == 0x304 ? page_transform(dc) : back ? *back : device_transform(dc)));
+		call.ret(1);
+	});
+	for (const bool to_device : {true, false})
+		registry.add(to_device ? "LPtoDP" : "DPtoLP", 3, [this, to_device](ApiCall &call) {
+			// An unknown device context fails silently, and a non-positive count has nothing to convert.
+			const auto *dc = objects.dc(call[0]);
+			const int32_t count = call.i32(2);
+			if (!dc)
+				return call.ret(0);
+			if (count > 65536)
+				return call.fail(120, 0);
+			const auto transform = to_device ? device_transform(*dc) : inverse(device_transform(*dc));
+			if (!transform)
+				return call.ret(0);
+			for (int32_t i = 0; i < count; ++i) {
+				const auto at = call[1] + uint64_t(i) * 8;
+				const auto point = apply(*transform, call.load<int32_t>(at), call.load<int32_t>(at + 4));
+				call.store<int32_t>(at, int32_t(std::floor(point[0] + 0.5)));
+				call.store<int32_t>(at + 4, int32_t(std::floor(point[1] + 0.5)));
+			}
+			call.ret(1);
+		});
+}
+
+}
