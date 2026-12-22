@@ -548,3 +548,101 @@ struct KeyProvider {
 		return KeyProvider{text.substr(0, words[3]), text.substr(words[3]), words[0], words[1], words[2]};
 	}
 };
+
+// Puts the private key that came with a certificate in a container of its own, where the program finds it by the certificate's provider
+// information, and hands a provider that has it open; zero when the key is no RSA one.
+uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *key, const KeyProvider &named)
+{
+	constexpr uint32_t new_key_set = 8;
+	const size_t width = call.pointer_width();
+	const auto text = [&call](const std::u16string &value) {
+		std::vector<uint8_t> bytes((value.size() + 1) * 2);
+		std::memcpy(bytes.data(), value.data(), value.size() * 2);
+		return call.lend(std::move(bytes));
+	};
+	const auto out = call.lend(std::vector<uint8_t>(width)), container = text(named.container);
+	if (serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, 0}))
+		return call.load_pointer(out);
+	const auto blob = key ? rsa_private_blob(key, false) : std::vector<uint8_t>();
+	if (blob.empty() || !serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, new_key_set}))
+		return 0;
+	const auto provider = call.load_pointer(out);
+	if (serve(registry, call, "CryptImportKey", {provider, call.lend(blob), blob.size(), 0, 0, out}))
+		serve(registry, call, "CryptDestroyKey", {call.load_pointer(out)});
+	return provider;
+}
+
+void register_properties(ApiRegistry &registry)
+{
+	// CertSetCertificateContextProperty(certificate, property, flags, value): handles and provider information have structures of their own,
+	// every other property is a blob. Without a value the property goes.
+	registry.add("CertSetCertificateContextProperty", 4, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const uint32_t property = call.u32(1);
+		if (!call[0] || !property || property == property_key_use || property > 0xffff) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		std::vector<uint8_t> value;
+		if (call[3] && property == property_key_provider) {
+			const auto text = [&](size_t at) { return call.load_pointer(call[3] + at) ? call.wide(call.load_pointer(call[3] + at)) : std::u16string(); };
+			// The number and the address of the provider's parameters lie before the use.
+			const size_t numbers = 2 * width, use = numbers + (width == 4 ? 16 : 24);
+			value = KeyProvider{text(0), text(width), call.load<uint32_t>(call[3] + numbers), call.load<uint32_t>(call[3] + numbers + 4), call.load<uint32_t>(call[3] + use)}.packed();
+		} else if (call[3] && (property == property_key_handle || property == property_key_context)) {
+			const bool whole = property == property_key_context;
+			const uint64_t handle = call.load_pointer(call[3] + (whole ? width : 0));
+			const uint32_t use = whole ? call.load<uint32_t>(call[3] + 2 * width) : 0;
+			value.resize(12);
+			std::memcpy(value.data(), &handle, 8);
+			std::memcpy(value.data() + 8, &use, 4);
+		} else if (call[3]) {
+			value = blob_bytes(call, call[3]);
+		}
+		auto &properties = certificate_properties();
+		const std::lock_guard guard(properties.lock);
+		auto &known = properties.values[certificate_encoding(call, call[0])];
+		const uint32_t place = property == property_key_handle ? property_key_context : property;
+		if (call[3])
+			known[place] = std::move(value);
+		else
+			known.erase(place);
+		call.ret(1);
+	});
+	registry.wrap("CertGetCertificateContextProperty", 4, [](ApiCall &call, const ApiHandler &previous) {
+		const uint32_t property = call.u32(1);
+		if (!call[0] || !call[3] || (property != property_key_handle && property != property_key_provider && property != property_key_context && property != property_key_use)) {
+			previous(call);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto encoded = certificate_encoding(call, call[0]);
+		const auto context = certificate_properties().value(encoded, property_key_context);
+		const auto provider = KeyProvider::unpacked(certificate_properties().value(encoded, property_key_provider));
+		std::vector<uint8_t> image;
+		if (property == property_key_provider && provider) {
+			const size_t fixed = 2 * width + (width == 4 ? 20 : 32);
+			image.resize(fixed + (provider->container.size() + provider->provider.size() + 2) * 2);
+			const uint64_t container = call[2] + fixed, name = container + (provider->container.size() + 1) * 2;
+			std::memcpy(image.data(), &container, width);
+			std::memcpy(image.data() + width, &name, width);
+			std::memcpy(image.data() + 2 * width, &provider->type, 4);
+			std::memcpy(image.data() + 2 * width + 4, &provider->flags, 4);
+			std::memcpy(image.data() + 2 * width + (width == 4 ? 16 : 24), &provider->use, 4);
+			std::memcpy(image.data() + fixed, provider->container.data(), provider->container.size() * 2);
+			std::memcpy(image.data() + (name - call[2]), provider->provider.data(), provider->provider.size() * 2);
+		} else if (property == property_key_use && (provider || context.size() == 12)) {
+			image.resize(4);
+			std::memcpy(image.data(), provider ? reinterpret_cast<const uint8_t *>(&provider->use) : context.data() + 8, 4);
+		} else if (property == property_key_handle && context.size() == 12) {
+			image.assign(context.begin(), context.begin() + ptrdiff_t(width));
+		} else if (property == property_key_context && context.size() == 12) {
+			const uint32_t size = uint32_t(3 * width);
+			image.resize(size);
+			std::memcpy(image.data(), &size, 4);
+			std::memcpy(image.data() + width, context.data(), width);
+			std::memcpy(image.data() + 2 * width, context.data() + 8, 4);
+		} else {
+			call.fail(error_not_found);
+			return;
+		}
