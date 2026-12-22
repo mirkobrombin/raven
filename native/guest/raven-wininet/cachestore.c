@@ -184,3 +184,90 @@ static void load(void)
 		if (from.failed || !entry->url) {
 			drop_entry(entry);
 			break;
+		}
+		for (const struct cache_entry *old = before; old; old = old->next)
+			if (old->uses && !lstrcmpW(old->url, entry->url))
+				entry->uses = old->uses;
+		entry->next = entries;
+		entries = entry;
+	}
+	while (before) {
+		struct cache_entry *const next = before->next;
+		drop_entry(before);
+		before = next;
+	}
+	give_back(bytes);
+}
+
+static void save(void)
+{
+	WCHAR file[MAX_PATH + 16];
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	struct bytes to = {0};
+	const DWORD magic = INDEX_MAGIC;
+	DWORD count = 0, put;
+	HANDLE handle;
+	if (!index_file(file))
+		return;
+	add_bytes(&to, &magic, sizeof magic);
+	for (const struct cache_group *group = groups; group; group = group->next)
+		++count;
+	add_bytes(&to, &count, sizeof count);
+	for (const struct cache_group *group = groups; group; group = group->next) {
+		add_bytes(&to, &group->id, sizeof group->id);
+		add_bytes(&to, &group->about, sizeof group->about);
+	}
+	count = 0;
+	for (const struct cache_entry *entry = entries; entry; entry = entry->next)
+		count += !entry->doomed;
+	add_bytes(&to, &count, sizeof count);
+	for (const struct cache_entry *entry = entries; entry; entry = entry->next) {
+		if (entry->doomed)
+			continue;
+		write_string(&to, entry->url);
+		write_string(&to, entry->file);
+		write_string(&to, entry->head);
+		write_string(&to, entry->extension);
+		add_bytes(&to, &entry->type, sizeof entry->type);
+		add_bytes(&to, &entry->hits, sizeof entry->hits);
+		add_bytes(&to, &entry->exempt, sizeof entry->exempt);
+		add_bytes(&to, (const BYTE *)entry + NUMBERS_START, NUMBERS_SIZE);
+	}
+	handle = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle != INVALID_HANDLE_VALUE) {
+		WriteFile(handle, to.data + to.start, (DWORD)to.length, &put, NULL);
+		CloseHandle(handle);
+		if (GetFileAttributesExW(file, GetFileExInfoStandard, &data))
+			read_at = data.ftLastWriteTime;
+	}
+	clear_bytes(&to);
+}
+
+void open_index(void)
+{
+	AcquireSRWLockExclusive(&lock);
+	if (!shared)
+		shared = CreateMutexW(NULL, FALSE, L"Local\\RavenInternetCache");
+	if (shared)
+		WaitForSingleObject(shared, 5000);
+	load();
+}
+
+void close_index(BOOL changed)
+{
+	const DWORD error = GetLastError();
+	if (changed)
+		save();
+	if (shared)
+		ReleaseMutex(shared);
+	ReleaseSRWLockExclusive(&lock);
+	SetLastError(error);
+}
+
+/* ---- new files ---- */
+
+static BOOL plain(WCHAR character)
+{
+	return (character >= L'0' && character <= L'9') || (character >= L'a' && character <= L'z') || (character >= L'A' && character <= L'Z') ||
+		character == L'-' || character == L'_';
+}
