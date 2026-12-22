@@ -86,6 +86,10 @@ std::vector<std::vector<uint32_t>> route_rows()
 		const uint32_t none = ~uint32_t(0);
 		rows.push_back({destination, mask, 0, gateway, ::if_nametoindex(name.c_str()), flags & 2 ? 4u : 3u, 3, 0, 0, metric, none, none, none, none});
 	}
+	// The kernel keeps the loopback network in a table of its own, which Windows lists with the others.
+	for (const auto &row : address_rows())
+		if ((ntohl(row[0]) >> 24) == 127)
+			rows.push_back({row[0] & row[2], row[2], 0, row[0], row[1], 3, 2, 0, 0, 0, ~uint32_t(0), ~uint32_t(0), ~uint32_t(0), ~uint32_t(0)});
 	return rows;
 }
 
