@@ -89,3 +89,37 @@ NATIVE(BOOL) EnumSystemLanguageGroupsA(LANGUAGEGROUP_ENUMPROCA routine, DWORD fl
 	}
 	return TRUE;
 }
+
+NATIVE(BOOL) EnumLanguageGroupLocalesW(LANGGROUPLOCALE_ENUMPROCW routine, LGRPID group, DWORD flags, LONG_PTR value)
+{
+	if (flags || !is_request(routine, flags)) {
+		SetLastError(flags ? ERROR_INVALID_FLAGS : ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	for (SIZE_T index = 0; index < ARRAYSIZE(groups); ++index)
+		for (SIZE_T at = 0; groups[index].group == group && at < ARRAYSIZE(groups[index].locales) && groups[index].locales[at]; ++at) {
+			WCHAR text[9];
+			if (!routine(group, groups[index].locales[at], hexadecimal(groups[index].locales[at], text), value))
+				return TRUE;
+		}
+	return TRUE;
+}
+
+NATIVE(BOOL) EnumLanguageGroupLocalesA(LANGGROUPLOCALE_ENUMPROCA routine, LGRPID group, DWORD flags, LONG_PTR value)
+{
+	if (flags || !is_request(routine, flags)) {
+		SetLastError(flags ? ERROR_INVALID_FLAGS : ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	for (SIZE_T index = 0; index < ARRAYSIZE(groups); ++index)
+		for (SIZE_T at = 0; groups[index].group == group && at < ARRAYSIZE(groups[index].locales) && groups[index].locales[at]; ++at) {
+			WCHAR text[9];
+			char narrow[9];
+			hexadecimal(groups[index].locales[at], text);
+			for (SIZE_T digit = 0; digit < 9; ++digit)
+				narrow[digit] = (char)text[digit];
+			if (!routine(group, groups[index].locales[at], narrow, value))
+				return TRUE;
+		}
+	return TRUE;
+}
