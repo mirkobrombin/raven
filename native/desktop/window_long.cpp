@@ -373,21 +373,6 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 	// The feedback shown for pen and touch, and which gestures a window wants: input arrives as mouse input, so the settings are accepted.
 	registry.add("SetWindowFeedbackSetting", 5, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetGestureConfig", 5, [](ApiCall &call) { call.ret(1); });
-	// Touch input reaches windows as mouse input here; registering for it changes nothing and succeeds.
-	registry.add("RegisterTouchWindow", 2, [this](ApiCall &call) {
-		if (!std::as_const(objects).window(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		call.ret(1);
-	});
-	registry.add("UnregisterTouchWindow", 1, [this](ApiCall &call) {
-		if (!std::as_const(objects).window(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		call.ret(1);
-	});
 	registry.add("GetSystemMetrics", 1, [this](ApiCall &call) { call.ret(system_metric(objects.nonclient_metrics(), call.i32(0))); });
 	// The metrics at another DPI: sizes of interface parts scale from the 96 dpi screen, counts, flags and screen sizes do not.
 	registry.add("GetSystemMetricsForDpi", 2, [this](ApiCall &call) {

@@ -74,11 +74,13 @@ void NativeWindows::register_api(ApiRegistry &registry)
 {
 	register_message_api(registry);
 	register_input_api(registry);
+	register_pointer_api(registry);
 	register_manager_api(registry);
 	register_menu_api(registry);
 	register_ext_api(registry);
 	register_scroll_api(registry);
 	register_long_api(registry);
+	register_state_api(registry);
 	register_ansi_api(registry);
 	register_theme_api(registry);
 

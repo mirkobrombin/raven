@@ -180,3 +180,53 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 		default_layout = call.u32(0);
 		call.ret(1);
 	});
+	registry.add("SetDisplayAutoRotationPreferences", 1, [this](ApiCall &call) {
+		rotation_preferences = call.u32(0);
+		call.ret(1);
+	});
+	registry.add("GetDisplayAutoRotationPreferences", 1, [this](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[0], rotation_preferences);
+		call.ret(1);
+	});
+	registry.add("GetClipboardViewer", 0, [](ApiCall &call) { call.ret(0); });
+	registry.add("GetOpenClipboardWindow", 0, [this](ApiCall &call) {
+		call.ret(clipboard_window == UINT64_MAX || clipboard_window == UINT64_MAX - 1 ? 0 : clipboard_window);
+	});
+	// Whether touch input was asked for, and how (TWF_FINETOUCH, TWF_WANTPALM).
+	registry.add("RegisterTouchWindow", 2, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		touch_windows[call[0]] = call.u32(1);
+		call.ret(1);
+	});
+	registry.add("UnregisterTouchWindow", 1, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		touch_windows.erase(call[0]);
+		call.ret(1);
+	});
+	registry.add("IsTouchWindow", 2, [this](ApiCall &call) {
+		const auto found = std::as_const(objects).window(call[0]) ? touch_windows.find(call[0]) : touch_windows.end();
+		if (call[1])
+			call.store<uint32_t>(call[1], found == touch_windows.end() ? 0 : found->second);
+		call.ret(found != touch_windows.end());
+	});
+	// The kind of keyboard: an enhanced one of 101 or 102 keys, its subtype, and its function keys.
+	registry.add("GetKeyboardType", 1, [](ApiCall &call) { call.ret(call.u32(0) == 0 ? 4 : call.u32(0) == 2 ? 12 : 0); });
+	// The one layout there is, US English, is what any name loads, and it cannot be unloaded.
+	for (const char *name : {"LoadKeyboardLayoutW", "LoadKeyboardLayoutA"})
+		registry.add(name, 2, [](ApiCall &call) { call.ret(0x04090409); });
+	registry.add("UnloadKeyboardLayout", 1, [](ApiCall &call) { call.fail(error_invalid_parameter); });
+	// DefRawInputProc(reports, count, header size): nothing is done by default.
+	registry.add("DefRawInputProc", 3, [](ApiCall &call) { call.ret(call.u32(2) == (call.pointer_width() == 4 ? 16 : 24) ? 0 : UINT32_MAX); });
+}
+
+}
