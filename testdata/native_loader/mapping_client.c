@@ -250,3 +250,38 @@ static int check_text(HDC dc)
 	DeleteObject(font);
 	return 0;
 }
+
+static int check_gradient(HDC dc)
+{
+	TRIVERTEX vertices[3] = {{0, 0, 0xff00, 0, 0, 0}, {100, 0, 0xff00, 0, 0, 0}, {0, 100, 0, 0, 0xff00, 0}};
+	GRADIENT_TRIANGLE triangle = {0, 1, 2};
+	COLORREF color;
+	clear(dc);
+	if (!GradientFill(dc, vertices, 3, &triangle, 1, GRADIENT_FILL_TRIANGLE))
+		return 110;
+	color = GetPixel(dc, 10, 50);
+	if (!near_to(GetRValue(color), 127, 6) || !near_to(GetBValue(color), 127, 6) || GetGValue(color) || GetPixel(dc, 80, 80) != white || GetRValue(GetPixel(dc, 50, 1)) < 245)
+		return 111;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	static BITMAPINFO info;
+	void *bits = NULL;
+	int failed;
+	info.bmiHeader.biSize = sizeof(info.bmiHeader);
+	info.bmiHeader.biWidth = SIDE;
+	info.bmiHeader.biHeight = -SIDE;
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+	const HBRUSH brush = CreateSolidBrush(red);
+	if (!dc || !bitmap || !brush || !SelectObject(dc, bitmap) || !SelectObject(dc, brush))
+		return 1;
+	if ((failed = check_modes(dc)) || (failed = check_shapes(dc)) || (failed = check_images(dc)) || (failed = check_world(dc)) || (failed = check_text(dc)) ||
+		(failed = check_gradient(dc)))
+		return failed;
+	return 0;
+}
