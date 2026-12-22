@@ -1062,6 +1062,18 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[2], cookie);
 		call.ret(s_ok);
 	});
+	registry.add("RoUnregisterForApartmentShutdown", 1, [com, object_method](ApiCall &call) {
+		const uint64_t cookie = call[0];
+		const auto found = std::find_if(com->shutdowns.begin(), com->shutdowns.end(), [cookie](const auto &one) { return one.cookie == cookie; });
+		if (found == com->shutdowns.end()) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const uint64_t object = found->object;
+		com->shutdowns.erase(found);
+		object_method(call, object, 2, {});
+		call.ret(s_ok);
+	});
 	// The lock keeps an object alive for clients in other processes. Nothing here hands an object outside the process, so its own references
 	// are all that keep it, and locking or unlocking leaves it as it is.
 	registry.add("CoLockObjectExternal", 3, [](ApiCall &call) { call.ret(call[0] ? s_ok : 0x80070057U); });
