@@ -395,3 +395,85 @@ static void say_status(answer *answer, DWORD item, DWORD value, DWORD format)
 }
 
 /* ----- Running a command ----- */
+
+/* The device of an open is a type, a file, or both with an exclamation mark between them. */
+static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, answer *answer)
+{
+	MCI_OPEN_PARMSW open = {window, 0, parsed->type, NULL, parsed->alias};
+	WCHAR *type = NULL;
+	if (!lstrcmpiW(name, L"new")) {
+		if (!parsed->alias)
+			return MCIERR_NEW_REQUIRES_ALIAS;
+		if (!parsed->type)
+			return MCIERR_DEVICE_TYPE_REQUIRED;
+		parsed->flags |= MCI_OPEN_ELEMENT;
+		open.lpstrElementName = L"";
+	} else if (!parsed->type) {
+		const WCHAR *mark = name;
+		while (*mark && *mark != L'!')
+			++mark;
+		if (*mark) {
+			if (!(type = mci_copy(name)))
+				return MCIERR_OUT_OF_MEMORY;
+			type[mark - name] = 0;
+			open.lpstrDeviceType = type;
+			open.lpstrElementName = mark + 1;
+			parsed->flags |= MCI_OPEN_TYPE | MCI_OPEN_ELEMENT;
+		} else if (mci_driver_for(name)) {
+			open.lpstrElementName = name;
+			parsed->flags |= MCI_OPEN_ELEMENT;
+		} else {
+			open.lpstrDeviceType = name;
+			parsed->flags |= MCI_OPEN_TYPE;
+		}
+	} else {
+		open.lpstrElementName = name;
+		parsed->flags |= MCI_OPEN_ELEMENT;
+	}
+	const MCIERROR result = mci_command(0, MCI_OPEN, parsed->flags, &open);
+	if (type)
+		FREE(type);
+	if (!result)
+		say_number(answer, open.wDeviceID);
+	return result;
+}
+
+static MCIERROR run_sysinfo(const WCHAR *name, const parsed *parsed, answer *answer)
+{
+	WCHAR text[MAX_PATH] = L"";
+	MCI_SYSINFO_PARMSW info = {0, text, MAX_PATH, parsed->track, 0};
+	if (lstrcmpiW(name, L"all")) {
+		const mci_driver *driver = mci_driver_named(name);
+		if (!driver && parsed->flags & MCI_SYSINFO_QUANTITY) {
+			say_number(answer, 0);
+			return 0;
+		}
+		if (!driver)
+			return MCIERR_INVALID_DEVICE_NAME;
+		info.wDeviceType = driver->type;
+	}
+	const MCIERROR result = mci_command(0, MCI_SYSINFO, parsed->flags & ~(DWORD_PTR)MCI_NOTIFY, &info);
+	if (!result && parsed->flags & MCI_SYSINFO_QUANTITY) {
+		DWORD count;
+		memcpy(&count, text, sizeof count);
+		say_number(answer, count);
+	} else if (!result) {
+		say(answer, text);
+	}
+	return result;
+}
+
+static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *answer)
+{
+	MCI_GETDEVCAPS_PARMS caps = {0, 0, parsed->item};
+	const MCIERROR result = mci_command(id, MCI_GETDEVCAPS, parsed->flags & ~(DWORD_PTR)MCI_NOTIFY, &caps);
+	if (result)
+		return result;
+	if (parsed->item == MCI_GETDEVCAPS_DEVICE_TYPE)
+		say(answer, caps.dwReturn == MCI_DEVTYPE_SEQUENCER ? L"sequencer" : L"waveaudio");
+	else if (parsed->item == MCI_WAVE_GETDEVCAPS_INPUTS || parsed->item == MCI_WAVE_GETDEVCAPS_OUTPUTS)
+		say_number(answer, caps.dwReturn);
+	else
+		say(answer, caps.dwReturn ? L"true" : L"false");
+	return 0;
+}
