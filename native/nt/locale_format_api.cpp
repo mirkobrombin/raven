@@ -54,7 +54,9 @@ void write_formatted(ApiCall &call, bool wide, bool currency)
 		return;
 	}
 	if (call[3]) {
-		if (call.u32(1) & 0x7fffffff) {
+		// A format of the caller's takes no flags, but the narrow forms may name the code page.
+		constexpr uint32_t use_ansi_page = 0x40000000;
+		if (call.u32(1) & ~(wide ? 0 : use_ansi_page)) {
 			call.fail(1004);
 			return;
 		}
