@@ -80,3 +80,94 @@ NATIVE(void) RtlEraseUnicodeString(UNICODE_STRING *text)
 
 #define DUPLICATE_TERMINATED 1
 #define DUPLICATE_EMPTY 2
+
+NATIVE(NTSTATUS) RtlDuplicateUnicodeString(ULONG flags, const UNICODE_STRING *source, UNICODE_STRING *target)
+{
+	if (!source || !target || (flags & ~(DUPLICATE_TERMINATED | DUPLICATE_EMPTY)) || flags == DUPLICATE_EMPTY || source->Length > source->MaximumLength ||
+		(source->Length & 1) || (source->Length && !source->Buffer))
+		return STATUS_INVALID_PARAMETER;
+	/* An empty string gets a block only when the caller asks for one. */
+	if (!source->Length && !(flags & DUPLICATE_EMPTY)) {
+		ZeroMemory(target, sizeof *target);
+		return STATUS_SUCCESS;
+	}
+	const SIZE_T size = source->Length + (flags & DUPLICATE_TERMINATED ? sizeof(WCHAR) : 0);
+	if (size > 0xffff)
+		return STATUS_NAME_TOO_LONG;
+	WCHAR *copy = allocate(size);
+	if (!copy)
+		return STATUS_NO_MEMORY;
+	CopyMemory(copy, source->Buffer, source->Length);
+	target->Length = source->Length;
+	target->MaximumLength = (USHORT)size;
+	target->Buffer = copy;
+	return STATUS_SUCCESS;
+}
+
+static NTSTATUS append(UNICODE_STRING *target, const WCHAR *text, SIZE_T size)
+{
+	const SIZE_T length = target->Length + size;
+	if (length > target->MaximumLength)
+		return STATUS_BUFFER_TOO_SMALL;
+	MoveMemory((char *)target->Buffer + target->Length, text, size);
+	target->Length = (USHORT)length;
+	if (length + sizeof(WCHAR) <= target->MaximumLength)
+		target->Buffer[length / sizeof(WCHAR)] = 0;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlAppendUnicodeStringToString(UNICODE_STRING *target, const UNICODE_STRING *source)
+{
+	return source->Length ? append(target, source->Buffer, source->Length) : STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlAppendUnicodeToString(UNICODE_STRING *target, const WCHAR *source)
+{
+	return source ? append(target, source, (SIZE_T)lstrlenW(source) * sizeof(WCHAR)) : STATUS_SUCCESS;
+}
+
+NATIVE(WCHAR) RtlDowncaseUnicodeChar(WCHAR character)
+{
+	if (character < 0x80)
+		return character >= 'A' && character <= 'Z' ? character + 32 : character;
+	return case_table(LCMAP_LOWERCASE)[character];
+}
+
+static NTSTATUS change_case(UNICODE_STRING *target, const UNICODE_STRING *source, BOOLEAN make, BOOL upper)
+{
+	if (make) {
+		target->MaximumLength = source->Length;
+		if (!(target->Buffer = allocate(source->Length ? source->Length : 1)))
+			return STATUS_NO_MEMORY;
+	} else if (source->Length > target->MaximumLength) {
+		return STATUS_BUFFER_OVERFLOW;
+	}
+	for (USHORT index = 0; index < source->Length / sizeof(WCHAR); ++index)
+		target->Buffer[index] = upper ? folded(source->Buffer[index], TRUE) : RtlDowncaseUnicodeChar(source->Buffer[index]);
+	target->Length = source->Length;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlUpcaseUnicodeString(UNICODE_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return change_case(target, source, make, TRUE);
+}
+
+NATIVE(NTSTATUS) RtlDowncaseUnicodeString(UNICODE_STRING *target, const UNICODE_STRING *source, BOOLEAN make)
+{
+	return change_case(target, source, make, FALSE);
+}
+
+/* The lengths are numbers of characters. */
+NATIVE(LONG) RtlCompareUnicodeStrings(const WCHAR *left, SIZE_T left_length, const WCHAR *right, SIZE_T right_length, BOOLEAN ignore_case)
+{
+	for (SIZE_T index = 0; index < left_length && index < right_length; ++index) {
+		const LONG difference = folded(left[index], ignore_case) - folded(right[index], ignore_case);
+		if (difference)
+			return difference;
+	}
+	return (LONG)(left_length - right_length);
+}
+
+#define HASH_DEFAULT 0
+#define HASH_X65599 1
