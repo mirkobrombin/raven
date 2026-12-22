@@ -282,3 +282,40 @@ void NativeDesktop::register_metafile_images(ApiRegistry &registry)
 			};
 			const auto rect = read_rectangle(call, call[1]);
 			const int32_t width = rect.right - rect.left, height = rect.bottom - rect.top;
+			select(brush);
+			if (!frame) {
+				record_pattern(recording, {rect.left, rect.top, width, height}, rop_patcopy);
+			} else {
+				for (const auto &edge : {Transfer{rect.left, rect.top, width, 1}, Transfer{rect.left, rect.bottom - 1, width, 1},
+						Transfer{rect.left, rect.top, 1, height}, Transfer{rect.right - 1, rect.top, 1, height}})
+					record_pattern(recording, edge, rop_patcopy);
+			}
+			select(recording.dc.brush);
+		});
+	// DrawIcon(dc, x, y, icon) and DrawIconEx(dc, x, y, icon, width, height, step, brush, flags).
+	for (const bool extended : {false, true})
+		wrap(extended ? "DrawIconEx" : "DrawIcon", extended ? 9 : 4, [this, extended](Recording &recording) {
+			const auto &call = recording.call;
+			const auto *icon = objects.icon(call[3]);
+			if (!icon || icon->monochrome)
+				return;
+			const auto &color = icon->image.color;
+			const auto pixels = size_t(color.width) * color.height;
+			RecordedImage image{int32_t(color.width), int32_t(color.height), {}}, mask = image;
+			for (size_t i = 0; i < pixels; ++i) {
+				const auto *pixel = &color.rgba[i * 4];
+				const uint32_t alpha = pixel[3];
+				const auto part = [&](size_t channel) { return uint32_t(pixel[channel]) * alpha / 255; };
+				image.pixels.push_back(alpha << 24 | part(0) << 16 | part(1) << 8 | part(2));
+				mask.pixels.push_back((255 - alpha) * 0x10101);
+			}
+			const Transfer to{call.i32(1), call.i32(2), extended && call.i32(4) ? call.i32(4) : image.width, extended && call.i32(5) ? call.i32(5) : image.height};
+			if (recording.file.enhanced) {
+				// AC_SRC_OVER with the alpha of the image.
+				record_image(recording, emr_alphablend, to, image, 0x01ff0000);
+				return;
+			}
+			record_image(recording, 0, to, mask, rop_srcand);
+			record_image(recording, 0, to, image, rop_srcpaint);
+		});
+}
