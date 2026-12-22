@@ -181,3 +181,45 @@ const DesktopFont *context_font(const DesktopObjects &objects, const DesktopDC &
 	std::memcpy(mapped.definition.data(), measures.data(), sizeof(measures));
 	return &mapped;
 }
+
+bool set_map_mode(DesktopDC &dc, uint32_t mode, const DeviceSize &size)
+{
+	auto &map = dc.mapping;
+	// The window is the device in the unit of the mode, given as units for each 25.4 mm, and y grows upwards.
+	const auto metric = [&](double units) {
+		map.window_width = int32_t(std::lround(size.millimetres_x * units / 25.4));
+		map.window_height = int32_t(std::lround(size.millimetres_y * units / 25.4));
+		map.viewport_width = size.pixels_x;
+		map.viewport_height = -size.pixels_y;
+	};
+	switch (mode) {
+	case 1: map.window_width = map.window_height = map.viewport_width = map.viewport_height = 1; break;
+	case 2: case 7: metric(254); break;    // MM_LOMETRIC, and what MM_ISOTROPIC starts from
+	case 3: metric(2540); break;           // MM_HIMETRIC
+	case 4: metric(100); break;            // MM_LOENGLISH
+	case 5: metric(1000); break;           // MM_HIENGLISH
+	case 6: metric(1440); break;           // MM_TWIPS
+	case 8: break;                         // MM_ANISOTROPIC keeps the extents there are
+	default: return false;
+	}
+	map.mode = mode;
+	settle_mapping(dc);
+	return true;
+}
+
+void keep_isotropic(DesktopDC &dc, const DeviceSize &size)
+{
+	auto &map = dc.mapping;
+	const double x = std::abs(double(map.viewport_width) * size.millimetres_x / (double(size.pixels_x) * map.window_width));
+	const double y = std::abs(double(map.viewport_height) * size.millimetres_y / (double(size.pixels_y) * map.window_height));
+	const auto shrink = [](int32_t &extent, double share) {
+		const auto smaller = int32_t(std::floor(extent * share + 0.5));
+		extent = smaller ? smaller : extent < 0 ? -1 : 1;
+	};
+	if (x > y)
+		shrink(map.viewport_width, y / x);
+	else if (y > x)
+		shrink(map.viewport_height, x / y);
+}
+
+}
