@@ -2,6 +2,7 @@
 
 #include "objects.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -67,5 +68,11 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 // Resolves the brush and pen a DC has selected, including the stock DC brush and DC pen colors.
 const DesktopBrush &selected_brush(DesktopObjects &objects, const DesktopDC &dc);
 const DesktopPen &selected_pen(DesktopObjects &objects, const DesktopDC &dc);
+
+// Logical points joined by straight lines, as a path records them; one that is closed ends with its first point again.
+using Figure = std::vector<std::array<double, 2>>;
+// The pixels closed polygons cover, row by row at pixel centres: ALTERNATE (even_odd) or WINDING filling over the edges of all of
+// them together, each polygon closed back to its first point.
+DesktopRegion polygon_region(const std::vector<Figure> &polygons, bool even_odd);
 
 }

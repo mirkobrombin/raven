@@ -617,4 +617,42 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 	return painter.changed();
 }
 
+DesktopRegion polygon_region(const std::vector<Figure> &polygons, bool even_odd)
+{
+	double min_y = INFINITY, max_y = -INFINITY;
+	for (const auto &polygon : polygons)
+		for (const auto &point : polygon) {
+			min_y = std::min(min_y, point[1]);
+			max_y = std::max(max_y, point[1]);
+		}
+	DesktopRegion region;
+	if (!(min_y < max_y))
+		return region;
+	if (max_y - min_y > 16384)
+		throw uint32_t(120);
+	for (int32_t y = int32_t(std::floor(min_y)); y < int32_t(std::ceil(max_y)); ++y) {
+		std::vector<std::pair<double, int>> crossings;
+		const double center = y + 0.5;
+		for (const auto &points : polygons)
+			for (size_t i = 0; i < points.size(); ++i) {
+				const auto &a = points[i], &b = points[(i + 1) % points.size()];
+				if (a[1] == b[1] || center < std::min(a[1], b[1]) || center >= std::max(a[1], b[1]))
+					continue;
+				const double t = (center - a[1]) / (b[1] - a[1]);
+				crossings.push_back({a[0] + t * (b[0] - a[0]), b[1] > a[1] ? 1 : -1});
+			}
+		std::sort(crossings.begin(), crossings.end());
+		int winding = 0;
+		for (size_t i = 0; i + 1 < crossings.size(); ++i) {
+			winding += crossings[i].second;
+			if (!(even_odd ? i % 2 == 0 : winding != 0))
+				continue;
+			const int32_t from = int32_t(std::ceil(crossings[i].first - 0.5)), to = int32_t(std::ceil(crossings[i + 1].first - 0.5));
+			if (to > from)
+				region.add({from, y, to, y + 1});
+		}
+	}
+	return region;
+}
+
 }
