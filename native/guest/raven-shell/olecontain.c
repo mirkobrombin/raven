@@ -178,3 +178,98 @@ static HRESULT data_into(IDataObject *data, const WCHAR *name, IStorage *storage
 	ReleaseStgMedium(&medium);
 	return result;
 }
+
+/* The object of the file saves itself into the storage of the document, which then loads its own. */
+static HRESULT create_from_file(LPCOLESTR path, const request *wanted)
+{
+	IPersistStorage *persist;
+	IDataObject *data;
+	IMoniker *name;
+	IUnknown *source;
+	if (!valid(wanted) || !path)
+		return E_INVALIDARG;
+	HRESULT result = CreateFileMoniker(path, &name);
+	if (FAILED(result))
+		return result;
+	result = BindMoniker(name, 0, &IID_IUnknown, (void **)&source);
+	IMoniker_Release(name);
+	if (FAILED(result))
+		return result;
+	result = IUnknown_QueryInterface(source, &IID_IPersistStorage, (void **)&persist);
+	if (SUCCEEDED(result)) {
+		result = OleSave(persist, wanted->storage, FALSE);
+		IPersistStorage_SaveCompleted(persist, NULL);
+		IPersistStorage_Release(persist);
+	}
+	if (FAILED(result) && SUCCEEDED(IUnknown_QueryInterface(source, &IID_IDataObject, (void **)&data))) {
+		result = data_into(data, L"Embedded Object", wanted->storage);
+		IDataObject_Release(data);
+	}
+	IUnknown_Release(source);
+	return SUCCEEDED(result) ? load(wanted) : result;
+}
+
+/* --- Links. --- */
+
+static HRESULT create_link(IMoniker *source, REFCLSID clsid, const request *wanted)
+{
+	IUnknown *object;
+	IOleLink *link;
+	if (!valid(wanted) || !source)
+		return E_INVALIDARG;
+	HRESULT result = make_object(&raven_link_class, TRUE, &object);
+	if (FAILED(result))
+		return result;
+	WriteClassStg(wanted->storage, &raven_link_class);
+	result = settle(object, wanted->site, wanted->storage, FALSE);
+	if (SUCCEEDED(result))
+		result = IUnknown_QueryInterface(object, &IID_IOleLink, (void **)&link);
+	if (SUCCEEDED(result)) {
+		result = IOleLink_SetSourceMoniker(link, source, clsid);
+		IOleLink_Release(link);
+	}
+	if (SUCCEEDED(result))
+		result = keep_pictures(object, wanted);
+	return hand_out(object, wanted, result);
+}
+
+static HRESULT create_link_to_file(LPCOLESTR path, const request *wanted)
+{
+	IMoniker *source;
+	CLSID clsid;
+	if (!valid(wanted) || !path)
+		return E_INVALIDARG;
+	HRESULT result = CreateFileMoniker(path, &source);
+	if (FAILED(result))
+		return result;
+	result = create_link(source, SUCCEEDED(GetClassFile(path, &clsid)) ? &clsid : NULL, wanted);
+	IMoniker_Release(source);
+	return result;
+}
+
+/* --- From what another program offers. --- */
+
+static BOOL offers(IDataObject *data, const WCHAR *const *names, ULONG count)
+{
+	CLIPFORMAT formats[8];
+	IEnumFORMATETC *list;
+	FORMATETC format;
+	ULONG index;
+	BOOL found = FALSE;
+	for (index = 0; index < count; ++index)
+		formats[index] = (CLIPFORMAT)RegisterClipboardFormatW(names[index]);
+	if (FAILED(IDataObject_EnumFormatEtc(data, DATADIR_GET, &list)) || !list)
+		return FALSE;
+	while (!found && IEnumFORMATETC_Next(list, 1, &format, NULL) == S_OK) {
+		for (index = 0; index < count && !found; ++index)
+			found = format.cfFormat == formats[index];
+		CoTaskMemFree(format.ptd);
+	}
+	IEnumFORMATETC_Release(list);
+	return found;
+}
+
+static const WCHAR *const embedded_names[] = {L"Embedded Object", L"Embed Source"};
+static const WCHAR *const file_names[] = {L"FileNameW", L"FileName"};
+static const WCHAR *const link_names[] = {L"Link Source"};
+static const CLIPFORMAT picture_formats[] = {CF_ENHMETAFILE, CF_METAFILEPICT, CF_DIB, CF_BITMAP};
