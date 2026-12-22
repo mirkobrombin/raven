@@ -492,3 +492,101 @@ static MMRESULT stop(void *handle, BOOL stream_only)
 
 EXPORT MMRESULT WINAPI midiOutReset(HMIDIOUT handle) { return stop(handle, FALSE); }
 EXPORT MMRESULT WINAPI midiStreamStop(HMIDISTRM handle) { return stop(handle, TRUE); }
+
+/* ----- The stream ----- */
+
+/* The open stream of a handle, with its lock held. */
+static midi_out *stream_of(HMIDISTRM handle)
+{
+	midi_out *output = midi_of(handle);
+	if (output && !output->sequenced) {
+		LeaveCriticalSection(&output->lock);
+		return NULL;
+	}
+	return output;
+}
+
+EXPORT MMRESULT WINAPI midiStreamOut(HMIDISTRM handle, LPMIDIHDR header, UINT size)
+{
+	midi_out *output = stream_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	MMRESULT result = MMSYSERR_NOERROR;
+	if (!header || size < sizeof *header || !header->lpData || header->dwBytesRecorded > header->dwBufferLength || header->dwBytesRecorded & 3)
+		result = MMSYSERR_INVALPARAM;
+	else if (!(header->dwFlags & MHDR_PREPARED))
+		result = MIDIERR_UNPREPARED;
+	else if (header->dwFlags & MHDR_INQUEUE)
+		result = MIDIERR_STILLPLAYING;
+	if (!result) {
+		header->dwFlags = (header->dwFlags & ~MHDR_DONE) | MHDR_INQUEUE | MHDR_ISSTRM;
+		header->lpNext = NULL;
+		if (output->last)
+			output->last->lpNext = header;
+		else
+			output->first = header;
+		output->last = header;
+		SetEvent(output->wake);
+	}
+	LeaveCriticalSection(&output->lock);
+	return result;
+}
+
+static MMRESULT run(HMIDISTRM handle, BOOL running)
+{
+	midi_out *output = stream_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	output->running = running;
+	if (!running)
+		synth_silence(output->synth, FALSE);
+	SetEvent(output->wake);
+	LeaveCriticalSection(&output->lock);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiStreamRestart(HMIDISTRM handle) { return run(handle, TRUE); }
+EXPORT MMRESULT WINAPI midiStreamPause(HMIDISTRM handle) { return run(handle, FALSE); }
+
+EXPORT MMRESULT WINAPI midiStreamProperty(HMIDISTRM handle, LPBYTE data, DWORD property)
+{
+	midi_out *output = stream_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	/* MIDIPROPTIMEDIV and MIDIPROPTEMPO are both a size and a number. */
+	MIDIPROPTEMPO *value = (MIDIPROPTEMPO *)data;
+	DWORD *kept = property & MIDIPROP_TIMEDIV ? &output->division : property & MIDIPROP_TEMPO ? &output->tempo : NULL;
+	MMRESULT result = MMSYSERR_NOERROR;
+	if (!value || value->cbStruct < sizeof *value || !kept || !(property & MIDIPROP_SET) == !(property & MIDIPROP_GET))
+		result = MMSYSERR_INVALPARAM;
+	else if (property & MIDIPROP_GET)
+		value->dwTempo = *kept;
+	else if (!value->dwTempo || (kept == &output->division && (output->running || (value->dwTempo & 0x80ff) == 0x8000)))
+		result = MMSYSERR_INVALPARAM;
+	else
+		*kept = value->dwTempo;
+	LeaveCriticalSection(&output->lock);
+	return result;
+}
+
+EXPORT MMRESULT WINAPI midiStreamPosition(HMIDISTRM handle, LPMMTIME time, UINT size)
+{
+	midi_out *output = stream_of(handle);
+	if (!output)
+		return MMSYSERR_INVALHANDLE;
+	MMRESULT result = MMSYSERR_NOERROR;
+	if (!time || size < sizeof *time)
+		result = MMSYSERR_INVALPARAM;
+	else if (time->wType == TIME_TICKS)
+		time->u.ticks = (DWORD)output->ticks;
+	else if (time->wType == TIME_SAMPLES)
+		time->u.sample = (DWORD)output->frames;
+	else if (time->wType == TIME_MIDI && !(output->division & 0x8000))
+		time->u.midi.songptrpos = (DWORD)(output->ticks * 4.0 / output->division);
+	else {
+		time->wType = TIME_MS;
+		time->u.ms = (DWORD)(output->frames * 1000 / MIDI_RATE);
+	}
+	LeaveCriticalSection(&output->lock);
+	return result;
+}
