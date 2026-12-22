@@ -1695,16 +1695,6 @@ static constexpr std::string_view dnsapi_exports[]{
 	"Socket_InitWinsock","Socket_JoinMulticast","Socket_RecvFrom","Socket_SetMulticastInterface","Socket_SetMulticastLoopBack","Socket_SetTtl",
 	"Socket_TcpListen","Trace_Reset","Update_ReplaceAddressRecordsW","Util_IsIp6Running","Util_IsRunningOnXboxOne","WriteDnsNrptRulesToRegistry",
 };
-static constexpr std::string_view hid_exports[]{
-	"HidD_FlushQueue","HidD_FreePreparsedData","HidD_GetAttributes","HidD_GetConfiguration","HidD_GetFeature","HidD_GetHidGuid",
-	"HidD_GetIndexedString","HidD_GetInputReport","HidD_GetManufacturerString","HidD_GetMsGenreDescriptor","HidD_GetNumInputBuffers","HidD_GetPhysicalDescriptor",
-	"HidD_GetPreparsedData","HidD_GetProductString","HidD_GetSerialNumberString","HidD_Hello","HidD_SetConfiguration","HidD_SetFeature",
-	"HidD_SetNumInputBuffers","HidD_SetOutputReport","HidP_GetButtonCaps","HidP_GetCaps","HidP_GetData","HidP_GetExtendedAttributes",
-	"HidP_GetLinkCollectionNodes","HidP_GetScaledUsageValue","HidP_GetSpecificButtonCaps","HidP_GetSpecificValueCaps","HidP_GetUsageValue","HidP_GetUsageValueArray",
-	"HidP_GetUsages","HidP_GetUsagesEx","HidP_GetValueCaps","HidP_InitializeReportForID","HidP_MaxDataListLength","HidP_MaxUsageListLength",
-	"HidP_SetData","HidP_SetScaledUsageValue","HidP_SetUsageValue","HidP_SetUsageValueArray","HidP_SetUsages","HidP_TranslateUsagesToI8042ScanCodes",
-	"HidP_UnsetUsages","HidP_UsageListDifference",
-};
 static constexpr std::string_view imagehlp_exports[]{
 	"BindImage","BindImageEx","CheckSumMappedFile","EnumerateLoadedModules","EnumerateLoadedModules64","EnumerateLoadedModulesEx",
 	"EnumerateLoadedModulesExW","EnumerateLoadedModulesW64","FindDebugInfoFile","FindDebugInfoFileEx","FindExecutableImage","FindExecutableImageEx",
@@ -2209,33 +2199,6 @@ static constexpr std::string_view mswsock_exports[]{
 	"WSPStartup","dn_expand","getnetbyname","inet_network","rcmd","rexec",
 	"rresvport","s_perror","sethostname",
 };
-static constexpr std::string_view ncrypt_exports[]{
-	"BCryptAddContextFunction","BCryptAddContextFunctionProvider","BCryptCloseAlgorithmProvider","BCryptConfigureContext","BCryptConfigureContextFunction","BCryptCreateContext",
-	"BCryptCreateHash","BCryptDecrypt","BCryptDeleteContext","BCryptDeriveKey","BCryptDeriveKeyCapi","BCryptDeriveKeyPBKDF2",
-	"BCryptDestroyHash","BCryptDestroyKey","BCryptDestroySecret","BCryptDuplicateHash","BCryptDuplicateKey","BCryptEncrypt",
-	"BCryptEnumAlgorithms","BCryptEnumContextFunctionProviders","BCryptEnumContextFunctions","BCryptEnumContexts","BCryptEnumProviders","BCryptEnumRegisteredProviders",
-	"BCryptExportKey","BCryptFinalizeKeyPair","BCryptFinishHash","BCryptFreeBuffer","BCryptGenRandom","BCryptGenerateKeyPair",
-	"BCryptGenerateSymmetricKey","BCryptGetFipsAlgorithmMode","BCryptGetProperty","BCryptHash","BCryptHashData","BCryptImportKey",
-	"BCryptImportKeyPair","BCryptKeyDerivation","BCryptOpenAlgorithmProvider","BCryptQueryContextConfiguration","BCryptQueryContextFunctionConfiguration","BCryptQueryContextFunctionProperty",
-	"BCryptQueryProviderRegistration","BCryptRegisterConfigChangeNotify","BCryptRegisterProvider","BCryptRemoveContextFunction","BCryptRemoveContextFunctionProvider","BCryptResolveProviders",
-	"BCryptSecretAgreement","BCryptSetAuditingInterface","BCryptSetContextFunctionProperty","BCryptSetProperty","BCryptSignHash","BCryptUnregisterConfigChangeNotify",
-	"BCryptUnregisterProvider","BCryptVerifySignature","GetIsolationServerInterface","GetKeyStorageInterface","GetSChannelInterface","NCryptCloseKeyProtector",
-	"NCryptCloseProtectionDescriptor","NCryptCreateClaim","NCryptCreatePersistedKey","NCryptCreateProtectionDescriptor","NCryptDecrypt","NCryptDeleteKey",
-	"NCryptDeriveKey","NCryptDuplicateKeyProtectorHandle","NCryptEncrypt","NCryptEnumAlgorithms","NCryptEnumKeys","NCryptEnumStorageProviders",
-	"NCryptExportKey","NCryptFinalizeKey","NCryptFreeBuffer","NCryptFreeObject","NCryptGetProperty","NCryptGetProtectionDescriptorInfo",
-	"NCryptImportKey","NCryptIsAlgSupported","NCryptIsKeyHandle","NCryptKeyDerivation","NCryptNotifyChangeKey","NCryptOpenKey",
-	"NCryptOpenKeyProtector","NCryptOpenStorageProvider","NCryptProtectKey","NCryptProtectSecret","NCryptQueryProtectionDescriptorName","NCryptRegisterProtectionDescriptorName",
-	"NCryptSecretAgreement","NCryptSetAuditingInterface","NCryptSetProperty","NCryptSignHash","NCryptStreamClose","NCryptStreamOpenToProtect",
-	"NCryptStreamOpenToUnprotect","NCryptStreamOpenToUnprotectEx","NCryptStreamUpdate","NCryptTranslateHandle","NCryptUnprotectKey","NCryptUnprotectSecret",
-	"NCryptVerifyClaim","NCryptVerifySignature","SslChangeNotify","SslComputeClientAuthHash","SslComputeEapKeyBlock","SslComputeFinishedHash",
-	"SslComputeSessionHash","SslCreateClientAuthHash","SslCreateEphemeralKey","SslCreateHandshakeHash","SslDecrementProviderReferenceCount","SslDecryptPacket",
-	"SslDuplicateTranscriptHash","SslEncryptPacket","SslEnumCipherSuites","SslEnumCipherSuitesEx","SslEnumEccCurves","SslEnumProtocolProviders",
-	"SslExpandBinderKey","SslExpandExporterMasterKey","SslExpandNextGenTrafficKey","SslExpandPreSharedKey","SslExpandResumptionMasterKey","SslExpandTrafficKeys",
-	"SslExpandWriteKey","SslExportKey","SslExportKeyingMaterial","SslExtractEarlyKey","SslExtractHandshakeKey","SslExtractMasterKey",
-	"SslFreeBuffer","SslFreeObject","SslGenerateMasterKey","SslGeneratePreMasterKey","SslGenerateSessionKeys","SslGetCipherSuitePRFHashAlgorithm",
-	"SslGetKeyProperty","SslGetProviderProperty","SslHashHandshake","SslImportKey","SslImportMasterKey","SslIncrementProviderReferenceCount",
-	"SslLookupCipherLengths","SslLookupCipherSuiteInfo","SslOpenPrivateKey","SslOpenProvider","SslSignHash","SslVerifySignature",
-};
 static constexpr std::string_view netapi32_exports[]{
 	"CredpValidateTargetName","DavAddConnection","DavDeleteConnection","DavFlushFile","DavGetExtendedError","DavGetHTTPFromUNCPath",
 	"DavGetUNCFromHTTPPath","DsAddressToSiteNamesA","DsAddressToSiteNamesExA","DsAddressToSiteNamesExW","DsAddressToSiteNamesW","DsDeregisterDnsHostRecordsA",
@@ -2577,12 +2540,6 @@ static constexpr std::string_view wtsapi32_exports[]{
 };
 static constexpr std::string_view atlthunk_exports[]{
 	"AtlThunk_AllocateData","AtlThunk_DataToCode","AtlThunk_FreeData","AtlThunk_InitData",
-};
-static constexpr std::string_view oleacc_exports[]{
-	"AccGetRunningUtilityState","AccNotifyTouchInteraction","AccSetRunningUtilityState","AccessibleChildren","AccessibleObjectFromEvent","AccessibleObjectFromPoint",
-	"AccessibleObjectFromWindow","AccessibleObjectFromWindowTimeout","CreateStdAccessibleObject","CreateStdAccessibleProxyA","CreateStdAccessibleProxyW","GetOleaccVersionInfo",
-	"GetProcessHandleFromHwnd","GetRoleTextA","GetRoleTextW","GetStateTextA","GetStateTextW","LresultFromObject",
-	"ObjectFromLresult","PropMgrClient_LookupProp","WindowFromAccessibleObject",
 };
 static constexpr std::string_view odbccp32_exports[]{
 	"ODBCCPlApplet","SQLConfigDataSource","SQLConfigDataSourceW","SQLConfigDriver","SQLConfigDriverW","SQLCreateDataSource",
@@ -2947,14 +2904,12 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"cfgmgr32.dll", cfgmgr32_exports},
 	{"dhcpcsvc.dll", dhcpcsvc_exports},
 	{"dnsapi.dll", dnsapi_exports},
-	{"hid.dll", hid_exports},
 	{"imagehlp.dll", imagehlp_exports},
 	{"iphlpapi.dll", iphlpapi_exports},
 	{"ntdll.dll", ntdll_exports},
 	{"ktmw32.dll", ktmw32_exports},
 	{"msimg32.dll", msimg32_exports},
 	{"mswsock.dll", mswsock_exports},
-	{"ncrypt.dll", ncrypt_exports},
 	{"netapi32.dll", netapi32_exports},
 	{"opengl32.dll", opengl32_exports},
 	{"glu32.dll", glu32_exports},
@@ -2970,7 +2925,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"winhttp.dll", winhttp_exports},
 	{"wtsapi32.dll", wtsapi32_exports},
 	{"atlthunk.dll", atlthunk_exports},
-	{"oleacc.dll", oleacc_exports},
 	{"odbccp32.dll", odbccp32_exports},
 	{"usp10.dll", usp10_exports},
 	{"sfc.dll", sfc_exports},
