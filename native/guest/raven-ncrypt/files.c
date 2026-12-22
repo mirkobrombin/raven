@@ -145,3 +145,59 @@ static BYTE *whole_file(const WCHAR *path, DWORD *size)
 	CloseHandle(file);
 	return data;
 }
+
+static SECURITY_STATUS restore(struct key *key, const struct header *header, const BYTE *at, const BYTE *end)
+{
+	DATA_BLOB sealed = {header->sealed_size, (BYTE *)at}, plain;
+	SECURITY_STATUS status;
+	if (header->sealed_size > (DWORD)(end - at))
+		return NTE_BAD_KEYSET;
+	if (!CryptUnprotectData(&sealed, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain))
+		return NTE_BAD_KEYSET;
+	key->bits = header->bits;
+	key->policy = header->policy;
+	key->usage = header->usage;
+	key->spec = header->spec;
+	memcpy(key->curve, header->curve, sizeof key->curve);
+	memcpy(key->mode, header->mode, sizeof key->mode);
+	status = load_blob(key, key->algorithm->private_blob, plain.pbData, plain.cbData);
+	SecureZeroMemory(plain.pbData, plain.cbData);
+	LocalFree(plain.pbData);
+	at += header->sealed_size;
+	for (DWORD index = 0; status == ERROR_SUCCESS && index < header->properties; ++index) {
+		struct saved_property saved;
+		if ((SIZE_T)(end - at) < sizeof saved)
+			return NTE_BAD_KEYSET;
+		memcpy(&saved, at, sizeof saved);
+		at += sizeof saved;
+		saved.name[PROPERTY_LENGTH - 1] = 0;
+		if (saved.size > (DWORD)(end - at))
+			return NTE_BAD_KEYSET;
+		status = set_custom_property(key, saved.name, at, saved.size, saved.flags);
+		at += saved.size;
+	}
+	key->secret = key->ready = key->saved = status == ERROR_SUCCESS;
+	return status;
+}
+
+SECURITY_STATUS open_saved_key(NCRYPT_PROV_HANDLE provider, const WCHAR *path, struct key **out)
+{
+	DWORD size;
+	BYTE *file = whole_file(path, &size);
+	struct header *header = (struct header *)file;
+	const struct algorithm *algorithm;
+	SECURITY_STATUS status = NTE_BAD_KEYSET;
+	if (!file)
+		return NTE_BAD_KEYSET;
+	/* Whatever the file holds, its names end. */
+	header->algorithm[ALGORITHM_LENGTH - 1] = header->curve[ALGORITHM_LENGTH - 1] = header->mode[ALGORITHM_LENGTH - 1] = header->name[NAME_LENGTH - 1] = 0;
+	algorithm = header->magic == FILE_MAGIC ? find_algorithm(header->algorithm) : NULL;
+	if (algorithm) {
+		*out = new_key(provider, algorithm, header->name, header->machine ? NCRYPT_MACHINE_KEY_FLAG : 0);
+		status = *out ? restore(*out, header, file + sizeof *header, file + size) : NTE_NO_MEMORY;
+		if (*out && status != ERROR_SUCCESS)
+			free_key(*out);
+	}
+	give_back(file);
+	return status;
+}
