@@ -179,3 +179,94 @@ static void describe_button(const struct control *control, HIDP_BUTTON_CAPS *cap
 	caps->IsAbsolute = !!(control->flags & is_absolute);
 	memcpy(&caps->Range, &control->usage_low, sizeof caps->Range);
 }
+
+static void describe_value(const struct control *control, HIDP_VALUE_CAPS *caps)
+{
+	memset(caps, 0, sizeof *caps);
+	caps->UsagePage = control->page;
+	caps->ReportID = control->report;
+	caps->BitField = (USHORT)control->field;
+	caps->LinkCollection = control->collection;
+	caps->LinkUsage = control->collection_usage;
+	caps->LinkUsagePage = control->collection_page;
+	caps->IsRange = !!(control->flags & is_range);
+	caps->IsStringRange = !!(control->flags & has_strings);
+	caps->IsDesignatorRange = !!(control->flags & has_designators);
+	caps->IsAbsolute = !!(control->flags & is_absolute);
+	caps->HasNull = control->range[0] & 1;
+	caps->BitSize = control->size;
+	caps->ReportCount = control->flags & is_range ? 1 : control->count;
+	caps->UnitsExp = control->exponent;
+	caps->Units = control->units;
+	caps->LogicalMin = control->range[1];
+	caps->LogicalMax = control->range[2];
+	caps->PhysicalMin = control->range[3];
+	caps->PhysicalMax = control->range[4];
+	memcpy(&caps->Range, &control->usage_low, sizeof caps->Range);
+}
+
+static NTSTATUS list_caps(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, void *caps, USHORT *length, PHIDP_PREPARSED_DATA preparsed, ULONG buttons)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const NTSTATUS status = check(data, kind, NULL, 0);
+	const struct control *control;
+	const USHORT room = *length;
+	ULONG count;
+	if (status != HIDP_STATUS_SUCCESS)
+		return status;
+	*length = 0;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		if ((control->flags & is_button) != buttons || !matches(control, page, collection, usage))
+			continue;
+		if (*length < room && buttons)
+			describe_button(control, (HIDP_BUTTON_CAPS *)caps + *length);
+		else if (*length < room)
+			describe_value(control, (HIDP_VALUE_CAPS *)caps + *length);
+		++*length;
+	}
+	return !*length ? HIDP_STATUS_USAGE_NOT_FOUND : *length > room ? HIDP_STATUS_BUFFER_TOO_SMALL : HIDP_STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI HidP_GetSpecificButtonCaps(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PHIDP_BUTTON_CAPS caps, PUSHORT length, PHIDP_PREPARSED_DATA preparsed)
+{
+	return list_caps(kind, page, collection, usage, caps, length, preparsed, is_button);
+}
+
+NTSTATUS NTAPI HidP_GetButtonCaps(HIDP_REPORT_TYPE kind, PHIDP_BUTTON_CAPS caps, PUSHORT length, PHIDP_PREPARSED_DATA preparsed)
+{
+	return list_caps(kind, 0, 0, 0, caps, length, preparsed, is_button);
+}
+
+NTSTATUS NTAPI HidP_GetSpecificValueCaps(HIDP_REPORT_TYPE kind, USAGE page, USHORT collection, USAGE usage, PHIDP_VALUE_CAPS caps, PUSHORT length, PHIDP_PREPARSED_DATA preparsed)
+{
+	return list_caps(kind, page, collection, usage, caps, length, preparsed, 0);
+}
+
+NTSTATUS NTAPI HidP_GetValueCaps(HIDP_REPORT_TYPE kind, PHIDP_VALUE_CAPS caps, PUSHORT length, PHIDP_PREPARSED_DATA preparsed)
+{
+	return list_caps(kind, 0, 0, 0, caps, length, preparsed, 0);
+}
+
+NTSTATUS NTAPI HidP_InitializeReportForID(HIDP_REPORT_TYPE kind, UCHAR number, PHIDP_PREPARSED_DATA preparsed, PCHAR report, ULONG length)
+{
+	const struct preparsed *data = parsed(preparsed);
+	const NTSTATUS status = check(data, kind, report, length);
+	const struct control *control;
+	ULONG count;
+	BOOL found = FALSE;
+	if (status != HIDP_STATUS_SUCCESS)
+		return status;
+	for (control = controls_of(data, kind, &count); count--; ++control) {
+		if (control->report != number)
+			continue;
+		if (!found)
+			memset(report, 0, length);
+		found = TRUE;
+		report[0] = (char)number;
+		/* A value with a position of rest starts there, outside its range. */
+		if (!(control->flags & is_button) && control->range[0] & 1)
+			for (ULONG place = 0; place < control->count; ++place)
+				put_bits(report, first_bit(control) + place * control->size, control->size, control->range[1] > 0 ? 0 : ~0u);
+	}
+	return found ? HIDP_STATUS_SUCCESS : HIDP_STATUS_REPORT_DOES_NOT_EXIST;
+}
