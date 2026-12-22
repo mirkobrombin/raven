@@ -106,7 +106,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
-    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/object_security_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/image_directory_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/dde_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/placed_images.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
+    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/object_security_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/image_directory_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/dde_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/placed_images.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
     target_sources(raven_cpu PRIVATE nt/msix.cpp)
     target_include_directories(raven_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     set(NLS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/upstream/windows-codepages)
@@ -670,6 +670,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_executable(dns_message_test nt/dns_message_test.cpp)
     target_link_libraries(dns_message_test PRIVATE raven_cpu)
     add_test(NAME native_dns_message COMMAND dns_message_test)
+    add_executable(hid_report_test nt/hid_report_test.cpp)
+    target_link_libraries(hid_report_test PRIVATE raven_cpu)
+    add_test(NAME native_hid_report COMMAND hid_report_test)
+    add_executable(device_tree_test nt/device_tree_test.cpp)
+    target_link_libraries(device_tree_test PRIVATE raven_cpu)
+    add_test(NAME native_device_tree COMMAND device_tree_test)
     set_tests_properties(native_shapes_outline PROPERTIES TIMEOUT 15)
     add_executable(font_test desktop/font_test.cpp)
     target_link_libraries(font_test PRIVATE raven_cpu)
@@ -3776,6 +3782,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_computer_settings_x${width} COMMAND raven --run-process --execution=native ${computer_settings_client})
                     set_tests_properties(native_computer_settings_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/computer-settings-prefix${width})
+                    set(device_tree_client ${CMAKE_CURRENT_BINARY_DIR}/device-tree${width}.exe)
+                    add_custom_command(OUTPUT ${device_tree_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${device_tree_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/device_tree_client.c -lsetupapi -lcfgmgr32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/device_tree_client.c VERBATIM)
+                    add_custom_target(device_tree_fixture_x${width} ALL DEPENDS ${device_tree_client})
+                    add_test(NAME native_device_tree_x${width} COMMAND raven --run-process --execution=native ${device_tree_client})
+                    set_tests_properties(native_device_tree_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/device-tree-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -7148,6 +7164,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${oleacc_sources} ${oleacc_source}/oleacc.h VERBATIM)
                 add_custom_target(oleacc_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/oleacc.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/oleacc.dll)
+                # hid.dll, the reports of game controllers, for each width.
+                set(hid_source ${PROJECT_SOURCE_DIR}/native/guest/raven-hid)
+                set(hid_sources ${hid_source}/hid.c ${hid_source}/reports.c ${hid_source}/hid.def)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/hid.dll
+                        ${hid_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll
+                        ${hid_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32 -lgcc
+                    DEPENDS ${hid_sources} VERBATIM)
+                add_custom_target(hid_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
                 # raven-d3d11.dll, the d3d11.dll in front of the one the runtime is given, for each width.
                 set(d3d11_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/d3d11.c ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll
@@ -7246,6 +7274,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(accessible_fixture${width} ALL DEPENDS ${accessible_client} oleacc_component)
                     add_test(NAME native_accessible_x${width} COMMAND raven --run-process --execution=native ${accessible_client})
                     set_tests_properties(native_accessible_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(hid_client ${CMAKE_CURRENT_BINARY_DIR}/hid-client${width}.exe)
+                    add_custom_command(OUTPUT ${hid_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
+                            -o ${hid_client} ${LOADER_SOURCES}/hid_client.c -lhid -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/hid_client.c VERBATIM)
+                    add_custom_target(hid_fixture${width} ALL DEPENDS ${hid_client} hid_component)
+                    add_test(NAME native_hid_x${width} COMMAND raven --run-process --execution=native ${hid_client})
+                    set_tests_properties(native_hid_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(stream_client ${CMAKE_CURRENT_BINARY_DIR}/stream-client${width}.exe)
                     add_custom_command(OUTPUT ${stream_client}
                         COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
