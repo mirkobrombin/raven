@@ -87,3 +87,86 @@ static void add_quoted(struct text *text, const WCHAR *name, const WCHAR *value)
 	add_text(text, value);
 	add_text(text, L"\"");
 }
+
+static WCHAR *answer_digest(struct handle *request, const WCHAR *challenge, const WCHAR *user, const WCHAR *password)
+{
+	WCHAR *realm = parameter(challenge, L"realm"), *nonce = parameter(challenge, L"nonce"), *opaque = parameter(challenge, L"opaque");
+	WCHAR *quality = parameter(challenge, L"qop"), *algorithm = parameter(challenge, L"algorithm");
+	WCHAR first[33], second[33], answer[33], own[17];
+	struct text text = {0};
+	BYTE random[8];
+	BOOL done = realm && nonce && !BCryptGenRandom(NULL, random, sizeof random, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	for (DWORD index = 0; index < sizeof random; ++index) {
+		own[index * 2] = hexadecimal[random[index] >> 4];
+		own[index * 2 + 1] = hexadecimal[random[index] & 15];
+	}
+	own[16] = 0;
+	if (algorithm && lstrcmpiW(algorithm, L"MD5") && lstrcmpiW(algorithm, L"MD5-sess"))
+		done = FALSE;
+	if (done) {
+		const WCHAR *const who[] = {user, realm, password}, *const what[] = {request->verb, request->path};
+		done = digest(first, who, 3) && digest(second, what, 2);
+	}
+	if (done && algorithm && !lstrcmpiW(algorithm, L"MD5-sess")) {
+		const WCHAR *const session[] = {first, nonce, own};
+		done = digest(first, session, 3);
+	}
+	if (done) {
+		const WCHAR *const plain[] = {first, nonce, second}, *const protected[] = {first, nonce, L"00000001", own, L"auth", second};
+		done = quality ? digest(answer, protected, 6) : digest(answer, plain, 3);
+	}
+	if (done) {
+		add_text(&text, L"Digest ");
+		add_quoted(&text, L"username", user);
+		add_quoted(&text, L", realm", realm);
+		add_quoted(&text, L", nonce", nonce);
+		add_quoted(&text, L", uri", request->path);
+		add_quoted(&text, L", response", answer);
+		if (algorithm) {
+			add_text(&text, L", algorithm=");
+			add_text(&text, algorithm);
+		}
+		if (quality) {
+			add_text(&text, L", qop=auth, nc=00000001");
+			add_quoted(&text, L", cnonce", own);
+		}
+		if (opaque)
+			add_quoted(&text, L", opaque", opaque);
+	}
+	give_back(realm);
+	give_back(nonce);
+	give_back(opaque);
+	give_back(quality);
+	give_back(algorithm);
+	return text.data;
+}
+
+/* The value of the header that answers a challenge, or null for a scheme that is not served here. */
+WCHAR *authorization(struct handle *request, const WCHAR *challenge, const WCHAR *user, const WCHAR *password)
+{
+	if (!user)
+		return NULL;
+	if (!password)
+		password = L"";
+	if (starts_with(challenge, L"Digest"))
+		return answer_digest(request, challenge + 6, user, password);
+	if (starts_with(challenge, L"Basic")) {
+		struct text pair = {0}, value = {0};
+		char *plain;
+		WCHAR *coded;
+		add_text(&pair, user);
+		add_text(&pair, L":");
+		add_text(&pair, password);
+		plain = narrow(pair.data);
+		coded = plain ? encode_base64((BYTE *)plain, lstrlenA(plain)) : NULL;
+		if (coded) {
+			add_text(&value, L"Basic ");
+			add_text(&value, coded);
+		}
+		give_back(pair.data);
+		give_back(plain);
+		give_back(coded);
+		return value.data;
+	}
+	return NULL;
+}
