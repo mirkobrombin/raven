@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * The system mouse and keyboard as IDirectInputDevice8 in its wide and ANSI forms. A device maps its objects into the program's data
+ * The system mouse and keyboard, and a game controller (pad.c), as IDirectInputDevice8 in its wide and ANSI forms. A device maps its objects into the program's data
  * format, reads its state from the runtime's record of the input, and holds its buffer as the numbered changes after the last one it
  * gave: changes beyond the buffer's size are dropped as a full buffer drops them. A thread sets the events of acquired devices.
  */
@@ -12,19 +12,23 @@ static HANDLE notifier;
 static inline device *impl_from_w(IDirectInputDevice8W *iface) { return CONTAINING_RECORD(iface, device, IDirectInputDevice8W_iface); }
 static inline device *impl_from_a(IDirectInputDevice8A *iface) { return CONTAINING_RECORD(iface, device, IDirectInputDevice8A_iface); }
 
-BOOL device_kind_of(const GUID *guid, enum device_kind *kind)
+BOOL device_kind_of(const GUID *guid, enum device_kind *kind, DWORD *place)
 {
 	if (same_guid(guid, &GUID_SysMouse) || same_guid(guid, &GUID_SysMouseEm) || same_guid(guid, &GUID_SysMouseEm2))
 		*kind = DEVICE_MOUSE;
 	else if (same_guid(guid, &GUID_SysKeyboard) || same_guid(guid, &GUID_SysKeyboardEm) || same_guid(guid, &GUID_SysKeyboardEm2))
 		*kind = DEVICE_KEYBOARD;
+	else if (pad_place(guid, place))
+		*kind = DEVICE_GAMEPAD;
 	else
 		return FALSE;
 	return TRUE;
 }
 
-void device_instance(enum device_kind kind, DIDEVICEINSTANCEW *instance)
+BOOL device_instance(enum device_kind kind, DWORD place, DIDEVICEINSTANCEW *instance)
 {
+	if (kind == DEVICE_GAMEPAD)
+		return pad_instance(place, instance);
 	memset(instance, 0, sizeof *instance);
 	instance->dwSize = sizeof *instance;
 	const BOOL mouse = kind == DEVICE_MOUSE;
@@ -34,6 +38,7 @@ void device_instance(enum device_kind kind, DIDEVICEINSTANCEW *instance)
 	lstrcpynW(instance->tszProductName, mouse ? L"Mouse" : L"Keyboard", MAX_PATH);
 	instance->wUsagePage = 1;
 	instance->wUsage = mouse ? 2 : 6;
+	return TRUE;
 }
 
 void instance_to_ansi(const DIDEVICEINSTANCEW *wide, DIDEVICEINSTANCEA *ansi)
@@ -57,7 +62,7 @@ static const BYTE key_codes[] = {
 	0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe3, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed,
 };
 
-static void add_object(device *made, const GUID *guid, DWORD type, DWORD flags, DWORD native, DWORD code, WORD page, WORD usage)
+void add_object(device *made, const GUID *guid, DWORD type, DWORD flags, DWORD native, DWORD code, WORD page, WORD usage)
 {
 	device_object *object = &made->objects[made->object_count++];
 	object->guid = guid;
@@ -89,6 +94,10 @@ static void add_objects(device *made)
 
 static void object_name(const device *owner, const device_object *object, WCHAR *name, int size)
 {
+	if (owner->kind == DEVICE_GAMEPAD) {
+		pad_object_name(object, name, size);
+		return;
+	}
 	if (owner->kind == DEVICE_MOUSE) {
 		static const WCHAR *const axes[3] = {L"X-axis", L"Y-axis", L"Wheel"};
 		if (object->code < 3 && (object->type & DIDFT_AXIS)) {
@@ -118,6 +127,13 @@ static void object_name(const device *owner, const device_object *object, WCHAR 
 static int object_of(const device *owner, const RavenInputRecord *record)
 {
 	DWORD wanted_type;
+	if (owner->kind == DEVICE_GAMEPAD) {
+		const DWORD type = record->kind == RAVEN_INPUT_AXIS ? DIDFT_AXIS : record->kind == PAD_HAT ? DIDFT_POV : DIDFT_BUTTON;
+		for (DWORD index = 0; index < owner->object_count; ++index)
+			if (owner->objects[index].type & type && owner->objects[index].code == record->code)
+				return (int)index;
+		return -1;
+	}
 	if (owner->kind == DEVICE_KEYBOARD) {
 		if (record->kind != RAVEN_INPUT_KEY)
 			return -1;
@@ -185,8 +201,13 @@ static void object_instance_ansi(const DIDEVICEOBJECTINSTANCEW *wide, DIDEVICEOB
 	ansi->wUsage = wide->wUsage;
 }
 
-/* What the runtime has now, without records. */
-static void read_state(RavenInputState *state) { RavenInputRead(0, NULL, 0, state); }
+static DWORD read_records(device *owner, DWORD after, RavenInputRecord *records, DWORD capacity, RavenInputState *state)
+{
+	return owner->kind == DEVICE_GAMEPAD ? pad_records(owner, after, records, capacity, state) : RavenInputRead(after, records, capacity, state);
+}
+
+/* What the device has now, without records. */
+static void read_state(device *owner, RavenInputState *state) { read_records(owner, 0, NULL, 0, state); }
 
 static BOOL in_foreground(const device *owner)
 {
@@ -249,7 +270,7 @@ static DWORD WINAPI notify_thread(void *unused)
 			RavenInputState state;
 			DWORD count;
 			BOOL changed = FALSE;
-			while ((count = RavenInputRead(owner->notified, records, 64, &state))) {
+			while ((count = read_records(owner, owner->notified, records, 64, &state))) {
 				for (DWORD index = 0; index < count; ++index)
 					changed |= object_of(owner, &records[index]) >= 0;
 				owner->notified = records[count - 1].sequence;
@@ -309,6 +330,8 @@ static ULONG WINAPI device_Release(IDirectInputDevice8W *iface)
 		}
 	LeaveCriticalSection(&di_lock);
 	IDirectInput8_Release(&owner->parent->IDirectInput8W_iface);
+	if (owner->pad)
+		FREE(owner->pad);
 	FREE(owner);
 	return 0;
 }
@@ -325,10 +348,15 @@ static HRESULT WINAPI device_GetCapabilities(IDirectInputDevice8W *iface, DIDEVC
 	capabilities->dwSize = size;
 	capabilities->dwFlags = DIDC_ATTACHED;
 	DIDEVICEINSTANCEW instance;
-	device_instance(owner->kind, &instance);
-	capabilities->dwDevType = instance.dwDevType;
-	capabilities->dwAxes = owner->kind == DEVICE_MOUSE ? 3 : 0;
-	capabilities->dwButtons = owner->kind == DEVICE_MOUSE ? 5 : owner->object_count;
+	if (!device_instance(owner->kind, owner->place, &instance))
+		capabilities->dwFlags = 0;
+	else
+		capabilities->dwDevType = instance.dwDevType;
+	for (DWORD index = 0; index < owner->object_count; ++index) {
+		capabilities->dwAxes += (owner->objects[index].type & DIDFT_AXIS) != 0;
+		capabilities->dwButtons += (owner->objects[index].type & DIDFT_BUTTON) != 0;
+		capabilities->dwPOVs += (owner->objects[index].type & DIDFT_POV) != 0;
+	}
 	return DI_OK;
 }
 
@@ -339,7 +367,7 @@ static HRESULT WINAPI device_EnumObjects(IDirectInputDevice8W *iface, LPDIENUMDE
 	device *owner = impl_from_w(iface);
 	if (!callback)
 		return DIERR_INVALIDPARAM;
-	/* No object of the mouse or the keyboard has force feedback, an output or a vendor's meaning. */
+	/* No object has force feedback, an output or a vendor's meaning. */
 	if (flags & feedback_attributes)
 		return DI_OK;
 	const DWORD types = DIDFT_GETTYPE(flags);
@@ -374,6 +402,18 @@ static HRESULT property_object(const device *owner, const DIPROPHEADER *header, 
 
 static void property_text(DIPROPHEADER *header, const WCHAR *text) { lstrcpynW(((DIPROPSTRING *)header)->wsz, text, MAX_PATH); }
 
+/* A property only controllers have; FALSE for one that is every device's. */
+static BOOL pad_property(device *owner, ULONG_PTR property, DIPROPHEADER *out, const DIPROPHEADER *in, HRESULT *result)
+{
+	const DWORD size = owner->kind == DEVICE_GAMEPAD ? pad_property_size(property) : 0;
+	int index;
+	if (!size)
+		return FALSE;
+	if (SUCCEEDED(*result = property_object(owner, out ? out : in, size, FALSE, &index)))
+		*result = out ? pad_get_property(owner, property, index, out) : pad_set_property(owner, property, index, in);
+	return TRUE;
+}
+
 static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID property, DIPROPHEADER *header)
 {
 	device *owner = impl_from_w(iface);
@@ -384,6 +424,10 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 	int index;
 	HRESULT result;
 	EnterCriticalSection(&di_lock);
+	if (pad_property(owner, (ULONG_PTR)property, header, NULL, &result)) {
+		LeaveCriticalSection(&di_lock);
+		return result;
+	}
 	switch ((ULONG_PTR)property) {
 	case (ULONG_PTR)DIPROP_BUFFERSIZE:
 		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index)))
@@ -391,7 +435,7 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 		break;
 	case (ULONG_PTR)DIPROP_AXISMODE:
 		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index)))
-			result = index < 0 && owner->kind == DEVICE_MOUSE ?
+			result = index < 0 && owner->kind != DEVICE_KEYBOARD ?
 				(((DIPROPDWORD *)header)->dwData = owner->absolute ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL, DI_OK) : DIERR_UNSUPPORTED;
 		break;
 	case (ULONG_PTR)DIPROP_GRANULARITY:
@@ -435,7 +479,7 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 			if (index >= 0)
 				result = DIERR_UNSUPPORTED;
 			else
-				property_text(header, owner->kind == DEVICE_MOUSE ? L"Mouse" : L"Keyboard");
+				property_text(header, owner->kind == DEVICE_GAMEPAD ? (const WCHAR *)owner->pad->last.name : owner->kind == DEVICE_MOUSE ? L"Mouse" : L"Keyboard");
 		}
 		break;
 	case (ULONG_PTR)DIPROP_GUIDANDPATH:
@@ -444,7 +488,7 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 			static const GUID mouse_class = {0x4d36e96f, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
 			static const GUID keyboard_class = {0x4d36e96b, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
 			DIPROPGUIDANDPATH *path = (DIPROPGUIDANDPATH *)header;
-			if (index >= 0) {
+			if (index >= 0 || owner->kind == DEVICE_GAMEPAD) {
 				result = DIERR_UNSUPPORTED;
 			} else {
 				path->guidClass = owner->kind == DEVICE_MOUSE ? mouse_class : keyboard_class;
@@ -470,6 +514,14 @@ static HRESULT WINAPI device_SetProperty(IDirectInputDevice8W *iface, REFGUID pr
 	int index;
 	HRESULT result;
 	EnterCriticalSection(&di_lock);
+	/* The rest of what controllers tell of themselves cannot be set. */
+	if ((ULONG_PTR)property == (ULONG_PTR)DIPROP_RANGE || (ULONG_PTR)property == (ULONG_PTR)DIPROP_DEADZONE ||
+		(ULONG_PTR)property == (ULONG_PTR)DIPROP_SATURATION) {
+		if (!pad_property(owner, (ULONG_PTR)property, NULL, header, &result))
+			result = DIERR_UNSUPPORTED;
+		LeaveCriticalSection(&di_lock);
+		return result;
+	}
 	switch ((ULONG_PTR)property) {
 	case (ULONG_PTR)DIPROP_BUFFERSIZE:
 		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index))) {
@@ -484,7 +536,7 @@ static HRESULT WINAPI device_SetProperty(IDirectInputDevice8W *iface, REFGUID pr
 	case (ULONG_PTR)DIPROP_AXISMODE:
 		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index))) {
 			const DWORD mode = ((const DIPROPDWORD *)header)->dwData;
-			if (index >= 0 || owner->kind != DEVICE_MOUSE)
+			if (index >= 0 || owner->kind == DEVICE_KEYBOARD)
 				result = DIERR_UNSUPPORTED;
 			else if (owner->acquired)
 				result = DIERR_ACQUIRED;
@@ -513,9 +565,11 @@ static HRESULT WINAPI device_Acquire(IDirectInputDevice8W *iface)
 		result = DI_NOEFFECT;
 	} else if ((owner->cooperation & DISCL_FOREGROUND) && !in_foreground(owner)) {
 		result = DIERR_OTHERAPPHASPRIO;
+	} else if (owner->kind == DEVICE_GAMEPAD && !pad_update(owner)) {
+		result = DIERR_UNPLUGGED;
 	} else {
 		RavenInputState state;
-		read_state(&state);
+		read_state(owner, &state);
 		owner->after = owner->notified = state.sequence;
 		owner->lost_after = owner->lost_through = 0;
 		owner->overflow = FALSE;
