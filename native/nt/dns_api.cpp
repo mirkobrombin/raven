@@ -62,3 +62,73 @@ public:
 		call.write(block, bytes);
 		return block;
 	}
+
+private:
+	size_t align()
+	{
+		bytes.resize((bytes.size() + 7) / 8 * 8);
+		return bytes.size();
+	}
+	void put(size_t at, uint64_t value, size_t size) { std::memcpy(bytes.data() + at, &value, size); }
+	void link(size_t at, size_t target) { links.emplace_back(at, target); }
+	void string(size_t at, const std::string &value) { strings.emplace_back(at, value); }
+	void place(size_t from, const std::string &value)
+	{
+		link(from, align());
+		if (text == Text::wide) {
+			const auto wide = from_utf8(value) + u'\0';
+			const auto *data = reinterpret_cast<const uint8_t *>(wide.data());
+			bytes.insert(bytes.end(), data, data + wide.size() * 2);
+		} else {
+			const auto narrow = (text == Text::utf8 ? value : to_ansi(from_utf8(value), 1252)) + '\0';
+			bytes.insert(bytes.end(), narrow.begin(), narrow.end());
+		}
+	}
+	// The data of a record: the size it takes, without its strings.
+	size_t fields(const dns::Record &record)
+	{
+		const size_t start = bytes.size();
+		const auto numbers = [&](size_t size) {
+			for (const auto value : record.numbers) {
+				bytes.resize(bytes.size() + size);
+				put(bytes.size() - size, value, size);
+			}
+		};
+		if (record.type == dns::type_txt) {
+			bytes.resize(start + width * (1 + std::max<size_t>(1, record.texts.size())));
+			put(start, record.texts.size(), 4);
+			for (size_t index = 0; index < record.texts.size(); ++index)
+				string(start + width * (1 + index), record.texts[index]);
+		} else if (dns::holds_names(record.type)) {
+			bytes.resize(start + width * record.texts.size());
+			for (size_t index = 0; index < record.texts.size(); ++index)
+				string(start + width * index, record.texts[index]);
+			numbers(record.type == dns::type_soa ? 4 : 2);
+			bytes.resize((bytes.size() + 3) / 4 * 4);
+		} else {
+			// An address is there alone; data of a type nothing is known of comes after its length.
+			if (record.type != dns::type_a && record.type != dns::type_aaaa) {
+				bytes.resize(start + 4);
+				put(start, record.data.size(), 4);
+			}
+			bytes.insert(bytes.end(), record.data.begin(), record.data.end());
+		}
+		return bytes.size() - start;
+	}
+
+	const size_t width;
+	const Text text;
+	size_t last = 0;
+	std::vector<uint8_t> bytes;
+	std::vector<std::pair<size_t, size_t>> links;
+	std::vector<std::pair<size_t, std::string>> strings;
+};
+
+uint32_t give_records(ApiCall &call, GuestAllocator &allocator, const std::vector<dns::Record> &records, Text text, uint64_t &list)
+{
+	RecordList built(call, text);
+	for (const auto &record : records)
+		built.add(record);
+	list = records.empty() ? 0 : built.place(call, allocator);
+	return records.empty() || list ? 0 : error_out_of_memory;
+}
