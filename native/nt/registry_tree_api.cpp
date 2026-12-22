@@ -75,3 +75,50 @@ bool write_file(const std::filesystem::path &path, const std::vector<uint8_t> &b
 	stream.write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
 	return bool(stream.flush());
 }
+
+// The string of a number in a library's string tables, which hold sixteen each; the error when there is none.
+uint32_t library_text(const std::filesystem::path &path, uint32_t number, std::u16string &out)
+{
+	const auto bytes = file_bytes(path);
+	try {
+		const PEImage image(bytes);
+		for (const auto &resource : image.resources()) {
+			const auto *type = std::get_if<uint32_t>(&resource.type), *name = std::get_if<uint32_t>(&resource.name);
+			if (!type || !name || *type != 6 || *name != (number >> 4) + 1)
+				continue;
+			const auto table = image.file_span(resource.data_address, resource.size);
+			size_t at = 0;
+			for (uint32_t index = 0; at + 2 <= table.size(); ++index) {
+				const size_t length = size_t(table[at] | table[at + 1] << 8) * 2;
+				at += 2;
+				if (length > table.size() - at)
+					break;
+				if (index == (number & 15)) {
+					out.resize(length / 2);
+					std::memcpy(out.data(), table.data() + at, length);
+					return length ? 0 : error_resource_name_not_found;
+				}
+				at += length;
+			}
+			return error_resource_name_not_found;
+		}
+		return error_resource_type_not_found;
+	} catch (const std::runtime_error &) {
+		return 193;
+	}
+}
+
+// The files loaded under HKEY_LOCAL_MACHINE and HKEY_USERS, by the key that shows them: unloading one writes back what changed.
+struct LoadedHives {
+	std::mutex lock;
+	std::map<std::pair<uint64_t, std::u16string>, std::filesystem::path> files;
+};
+
+std::u16string folded(std::u16string text)
+{
+	for (auto &character : text)
+		character = fold_case(character);
+	return text;
+}
+
+}
