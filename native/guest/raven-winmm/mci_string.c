@@ -477,3 +477,89 @@ static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *ans
 		say(answer, caps.dwReturn ? L"true" : L"false");
 	return 0;
 }
+
+static MCIERROR run_device(MCIDEVICEID id, parsed *parsed, DWORD_PTR window, answer *answer)
+{
+	switch (parsed->message) {
+	case MCI_PLAY:
+	case MCI_RECORD: {
+		MCI_PLAY_PARMS play = {window, parsed->from, parsed->to};
+		return mci_command(id, parsed->message, parsed->flags, &play);
+	}
+	case MCI_SEEK: {
+		MCI_SEEK_PARMS seek = {window, parsed->to};
+		return mci_command(id, MCI_SEEK, parsed->flags, &seek);
+	}
+	case MCI_STATUS: {
+		MCI_STATUS_PARMS status = {window, 0, parsed->item, parsed->track}, format = {0, 0, MCI_STATUS_TIME_FORMAT, 0};
+		const MCIERROR result = mci_command(id, MCI_STATUS, parsed->flags, &status);
+		if (!result && !mci_command(id, MCI_STATUS, MCI_STATUS_ITEM, &format))
+			say_status(answer, parsed->item, (DWORD)status.dwReturn, (DWORD)format.dwReturn);
+		return result;
+	}
+	case MCI_SET:
+		parsed->set.dwCallback = window;
+		return mci_command(id, MCI_SET, parsed->flags, &parsed->set);
+	case MCI_INFO: {
+		WCHAR text[MAX_PATH] = L"";
+		MCI_INFO_PARMSW info = {window, text, MAX_PATH};
+		const MCIERROR result = mci_command(id, MCI_INFO, parsed->flags, &info);
+		if (!result)
+			say(answer, text);
+		return result;
+	}
+	case MCI_GETDEVCAPS:
+		return run_capability(id, parsed, answer);
+	case MCI_SAVE: {
+		MCI_SAVE_PARMSW save = {window, parsed->alias};
+		return mci_command(id, MCI_SAVE, parsed->flags, &save);
+	}
+	default: {
+		MCI_GENERIC_PARMS generic = {window};
+		return mci_command(id, parsed->message, parsed->flags, &generic);
+	}
+	}
+}
+
+static MCIERROR run_words(const words *words, HWND window, answer *answer)
+{
+	parsed parsed;
+	memset(&parsed, 0, sizeof parsed);
+	if (!words->count)
+		return MCIERR_MISSING_COMMAND_STRING;
+	for (size_t each = 0; each < sizeof commands / sizeof *commands; ++each)
+		if (!lstrcmpiW(words->word[0], commands[each].text))
+			parsed.message = commands[each].message;
+	if (!parsed.message)
+		return MCIERR_UNRECOGNIZED_COMMAND;
+	if (words->count < 2)
+		return MCIERR_MISSING_DEVICE_NAME;
+	const WCHAR *name = words->word[1];
+	const MCIERROR read = parse(words, 2, &parsed);
+	if (read)
+		return read;
+	if (parsed.message == MCI_OPEN)
+		return run_open(name, &parsed, (DWORD_PTR)window, answer);
+	if (parsed.message == MCI_SYSINFO)
+		return run_sysinfo(name, &parsed, answer);
+	MCIDEVICEID id = mciGetDeviceIDW(name);
+	BOOL automatic = FALSE;
+	if (!id) {
+		/* A command that names a file nobody opened opens it for itself; the ones that need it open before cannot. */
+		if (!mci_driver_for(name) || parsed.message == MCI_CLOSE)
+			return mci_driver_named(name) && parsed.message != MCI_CLOSE ? MCIERR_ILLEGAL_FOR_AUTO_OPEN : MCIERR_INVALID_DEVICE_NAME;
+		if (parsed.message == MCI_STOP || parsed.message == MCI_PAUSE || parsed.message == MCI_RESUME || parsed.message == MCI_SET)
+			return MCIERR_ILLEGAL_FOR_AUTO_OPEN;
+		if (parsed.flags & MCI_NOTIFY)
+			return MCIERR_NOTIFY_ON_AUTO_OPEN;
+		const MCIERROR opened = mci_open_automatic(name, &id);
+		if (opened)
+			return opened;
+		automatic = TRUE;
+	}
+	const MCIERROR result = run_device(id, &parsed, (DWORD_PTR)window, answer);
+	/* One that plays closes by itself at the end. */
+	if (automatic && (result || (parsed.message != MCI_PLAY && parsed.message != MCI_RECORD)))
+		mci_command(id, MCI_CLOSE, 0, NULL);
+	return result;
+}
