@@ -179,3 +179,70 @@ void PrintedDocument::add_page(std::span<const uint8_t> pixels, int32_t width, i
 	}
 	sheets.push_back(std::move(sheet));
 }
+
+std::vector<uint8_t> PrintedDocument::finish(const std::string &title) const
+{
+	std::vector<uint8_t> file;
+	std::vector<size_t> places;
+	const auto object = [&](const std::string &body, std::span<const uint8_t> stream = {}) {
+		places.push_back(file.size());
+		append(file, std::to_string(places.size()) + " 0 obj\n" + body);
+		if (stream.data()) {
+			append(file, "\nstream\n");
+			file.insert(file.end(), stream.begin(), stream.end());
+			append(file, "\nendstream");
+		}
+		append(file, "\nendobj\n");
+	};
+	int32_t resolution = 300;
+	const auto points = [&resolution](int32_t pixels) {
+		const int64_t hundredths = int64_t(pixels) * 7200 / resolution;
+		const auto rest = std::to_string(hundredths % 100);
+		return std::to_string(hundredths / 100) + "." + (rest.size() < 2 ? "0" : "") + rest;
+	};
+	append(file, "%PDF-1.4\n");
+	// The catalog, the list of pages and the title, then a page, its content and its image for each sheet.
+	object("<< /Type /Catalog /Pages 2 0 R >>");
+	std::string kids;
+	for (size_t at = 0; at < sheets.size(); ++at)
+		kids += std::to_string(4 + at * 3) + " 0 R ";
+	object("<< /Type /Pages /Count " + std::to_string(sheets.size()) + " /Kids [ " + kids + "] >>");
+	std::string name = "FEFF";
+	for (const char16_t unit : from_utf8(title))
+		for (int shift = 12; shift >= 0; shift -= 4)
+			name += "0123456789ABCDEF"[unit >> shift & 15];
+	object("<< /Title <" + name + "> >>");
+	for (const auto &sheet : sheets) {
+		const size_t number = places.size() + 1;
+		resolution = sheet.resolution;
+		object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + points(sheet.width) + " " + points(sheet.height) + "] /Contents " +
+			std::to_string(number + 1) + " 0 R /Resources << /XObject << /Page " + std::to_string(number + 2) + " 0 R >> >> >>");
+		const std::string content = sheet.columns ? "q " + points(sheet.columns) + " 0 0 " + points(sheet.rows) + " " + points(sheet.left) + " " +
+			points(sheet.height - sheet.top - sheet.rows) + " cm /Page Do Q" : std::string(" ");
+		object("<< /Length " + std::to_string(content.size()) + " >>", std::span(reinterpret_cast<const uint8_t *>(content.data()), content.size()));
+		// A sheet with nothing on it still has an image, of one white pixel, that its content does not use.
+		const auto blank = run_lengths(std::array<uint8_t, 1>{0xff});
+		const auto &image = sheet.columns ? sheet.image : blank;
+		object("<< /Type /XObject /Subtype /Image /Width " + std::to_string(std::max(sheet.columns, 1)) + " /Height " + std::to_string(std::max(sheet.rows, 1)) +
+			" /ColorSpace /" + (sheet.grey ? "DeviceGray" : "DeviceRGB") + " /BitsPerComponent 8 /Filter /RunLengthDecode /Length " + std::to_string(image.size()) +
+			" >>", image);
+	}
+	const size_t table = file.size();
+	append(file, "xref\n0 " + std::to_string(places.size() + 1) + "\n0000000000 65535 f \n");
+	for (const size_t place : places) {
+		const auto digits = std::to_string(place);
+		append(file, std::string(10 - digits.size(), '0') + digits + " 00000 n \n");
+	}
+	append(file, "trailer\n<< /Size " + std::to_string(places.size() + 1) + " /Root 1 0 R /Info 3 0 R >>\nstartxref\n" + std::to_string(table) + "\n%%EOF\n");
+	return file;
+}
+
+std::optional<Sandbox::Printer> find_printer(std::u16string_view name)
+{
+	for (const auto &printer : sandbox().printers())
+		if (equal_fold(from_utf8(printer.name), std::u16string(name)))
+			return printer;
+	return std::nullopt;
+}
+
+}
