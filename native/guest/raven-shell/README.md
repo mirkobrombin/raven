@@ -28,6 +28,9 @@ public Windows headers. It supplies what the system libraries of the guest canno
 - what the registry says of an embedded class (`oleclass.c`): its names, verbs, formats and replacements, and the class of a file.
 - the monikers of the system (`moniker.c`): files, items, classes, pointers, new objects and their composites; what they lead to, how
   names become monikers and their form in a stream are in `monikerbind.c`.
+- the objects a document embeds: the pictures kept of them (`olepicture.c`, `olecache.c`), the handler that stands for an object until its
+  program runs, and for links (`olehandler.c`), the calls that make, load, save and draw them (`olecontain.c`), objects shown as icons
+  (`oleicon.c`) and how handles, media and interfaces travel in a call (`olewire.c`).
 - the holders of an object's listeners (`oleadvise.c`), the menu bar and keys it shares with its container (`olemenu.c`), and the small
   calls about threads, libraries and proxies (`comcalls.c`).
 - the known folder manager (`knownfolder.c`): `IKnownFolderManager` and `IKnownFolder` for the standard folders, with their
