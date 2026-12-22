@@ -126,3 +126,34 @@ NATIVE(BOOL) BackupSeek(HANDLE file, DWORD low, DWORD high, DWORD *low_moved, DW
 	}
 	return TRUE;
 }
+
+/* Writes the data of a backup; its other streams, such as the security, have no place here and are passed over. */
+NATIVE(BOOL) BackupWrite(HANDLE file, BYTE *buffer, DWORD size, DWORD *count, BOOL abort, BOOL security, void **context)
+{
+	if (abort)
+		return end_backup(context);
+	backup *state = backup_of(context);
+	*count = 0;
+	if (!state)
+		return FALSE;
+	while (*count < size) {
+		const WIN32_STREAM_ID *id = (const WIN32_STREAM_ID *)state->header;
+		if (state->done < header_size) {
+			const DWORD part = min(size - *count, header_size - state->done);
+			CopyMemory(state->header + state->done, buffer + *count, part);
+			state->done += part;
+			*count += part;
+			if (state->done == header_size)
+				state->left = id->Size.QuadPart + id->dwStreamNameSize;
+		} else {
+			DWORD part = (DWORD)min(state->left, size - *count);
+			if (part && id->dwStreamId == BACKUP_DATA && !WriteFile(file, buffer + *count, part, &part, NULL))
+				return FALSE;
+			state->left -= part;
+			*count += part;
+		}
+		if (state->done == header_size && !state->left)
+			state->done = 0;
+	}
+	return TRUE;
+}
