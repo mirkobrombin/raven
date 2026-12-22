@@ -433,6 +433,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 		if (!found)
 			return;
 		call.store<uint32_t>(call[1], console.cursor_size(found->descriptor));
+		call.store<uint32_t>(call[1] + 4, console.cursor_visible(found->descriptor));
 		call.ret(1);
 	});
 	registry.add("SetConsoleCursorInfo", 2, [output_of, &console](ApiCall &call) {
@@ -457,7 +458,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 		char16_t character = char16_t(call.u32(1));
 		if (!wide) {
 			const char narrow = char(call.u32(1));
-			const auto decoded = decode(std::string_view(&narrow, 1), console.output_code_page);
+			const auto decoded = console_text(std::string_view(&narrow, 1), console.output_code_page);
 			character = decoded.empty() ? u'?' : decoded[0];
 		}
 		const auto window = console.size(found->descriptor);
@@ -490,7 +491,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			text.resize(count);
 			std::memcpy(text.data(), bytes.data(), bytes.size());
 		} else
-			text = decode(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), console.output_code_page);
+			text = console_text(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), console.output_code_page);
 		if (!console.write_characters(found->descriptor, text, cell.first, cell.second)) {
 			call.fail(232);
 			return;
@@ -500,63 +501,6 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("WriteConsoleOutputCharacterW", 5, [write_characters](ApiCall &call) { write_characters(call, true); });
 	registry.add("WriteConsoleOutputCharacterA", 5, [write_characters](ApiCall &call) { write_characters(call, false); });
-	// Scrolling moves whole rows of the window: a rectangle as wide as the window moved straight up or down, the rows it uncovers
-	// blanked. Other moves cannot be made on a terminal, which cannot read its cells back; they leave the screen as it is.
-	const auto scroll = [output_of, &console](ApiCall &call) {
-		const auto found = output_of(call);
-		if (!found)
-			return;
-		const auto rectangle = call.read(call[1], 8);
-		int16_t left, top, right, bottom;
-		std::memcpy(&left, rectangle.data(), 2);
-		std::memcpy(&top, rectangle.data() + 2, 2);
-		std::memcpy(&right, rectangle.data() + 4, 2);
-		std::memcpy(&bottom, rectangle.data() + 6, 2);
-		const auto window = console.size(found->descriptor);
-		const auto destination = std::pair{int16_t(call.u32(3) & 0xffff), int16_t(call.u32(3) >> 16)};
-		if (left > right || top > bottom) {
-			call.fail(87);
-			return;
-		}
-		top = std::max<int16_t>(top, 0);
-		bottom = std::min<int16_t>(bottom, int16_t(window.rows - 1));
-		const bool whole_rows = left <= 0 && right >= window.columns - 1 && destination.first == left;
-		const int lines = top - destination.second;
-		if (whole_rows && lines && top <= bottom) {
-			// The region spans the rows that move and the rows they move into.
-			const int16_t first = std::max<int16_t>(std::min<int16_t>(top, destination.second), 0);
-			const int16_t last = std::min<int16_t>(std::max<int16_t>(bottom, int16_t(destination.second + bottom - top)), int16_t(window.rows - 1));
-			if (!console.scroll(found->descriptor, first, last, lines)) {
-				call.fail(232);
-				return;
-			}
-		}
-		call.ret(1);
-	};
-	registry.add("ScrollConsoleScreenBufferW", 5, scroll);
-	registry.add("ScrollConsoleScreenBufferA", 5, scroll);
-	// A terminal cannot recolour cells already drawn: the attribute is taken as applied, and later text is drawn in the current one.
-	registry.add("WriteConsoleOutputAttribute", 5, [output_of, &console](ApiCall &call) {
-		const auto found = output_of(call);
-		if (!found)
-			return;
-		call.store<uint32_t>(call[4], call.u32(2));
-		call.ret(1);
-	});
-	registry.add("FillConsoleOutputAttribute", 5, [output_of, coordinate, inside, &console](ApiCall &call) {
-		const auto found = output_of(call);
-		if (!found)
-			return;
-		const auto cell = coordinate(call.u32(3));
-		if (!inside(found->descriptor, cell)) {
-			call.fail(87);
-			return;
-		}
-		const auto window = console.size(found->descriptor);
-		const uint32_t room = uint32_t(window.columns) * uint32_t(window.rows) - uint32_t(cell.second * window.columns + cell.first);
-		call.store<uint32_t>(call[4], std::min(call.u32(2), room));
-		call.ret(1);
-	});
 
 	registry.add("GetConsoleCP", 0, [&console](ApiCall &call) { call.ret(console.input_code_page); });
 	registry.add("GetConsoleOutputCP", 0, [&console](ApiCall &call) { call.ret(console.output_code_page); });
@@ -606,12 +550,6 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("GetConsoleTitleW", 2, [get_title](ApiCall &call) { get_title(call, true); });
 	registry.add("GetConsoleTitleA", 2, [get_title](ApiCall &call) { get_title(call, false); });
-	// The console has no window of its own: the terminal draws it.
-	registry.add("GetConsoleWindow", 0, [](ApiCall &call) { call.ret(0); });
-	// A process stays attached to the terminal it started on: attaching to another fails with ERROR_ACCESS_DENIED, as for a process that
-	// already has a console, and without a terminal there is no console to attach to.
-	registry.add("AttachConsole", 1, [](ApiCall &call) { call.fail(has_console_terminal() ? 5 : 6); });
-	registry.add("FreeConsole", 0, [](ApiCall &call) { call.ret(1); });
 	// The processes on the console are counted per terminal by the host, so each process lists itself.
 	registry.add("GetConsoleProcessList", 2, [](ApiCall &call) {
 		if (call.u32(1))
@@ -631,6 +569,11 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 		}
 		if (add) {
 			handlers.routines.push_back(routine);
+			// A program without a terminal hears from the one that started it through GenerateConsoleCtrlEvent.
+			if (control_handlers) {
+				take_signal(SIGINT, interrupted);
+				take_signal(SIGQUIT, broken);
+			}
 			call.ret(1);
 			return;
 		}
@@ -654,14 +597,13 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			::sigaction(SIGWINCH, &resized, nullptr);
 		}
 		// Ctrl+C reaches 64-bit programs only: a 32-bit one keeps the host's default, which ends it.
-		if (!terminal || context.process.mode() == NativeMode::x86 || control_handlers)
-			return;
+		if (terminal && control_handlers) {
+			take_signal(SIGINT, interrupted);
+			take_signal(SIGQUIT, broken);
+		}
+	});
+	if (context.process.mode() != NativeMode::x86) {
 		control_handlers = &handlers;
-		struct sigaction action{};
-		action.sa_handler = interrupted;
-		action.sa_flags = SA_RESTART;
-		sigemptyset(&action.sa_mask);
-		::sigaction(SIGINT, &action, nullptr);
 		context.threads.add_service([&context] {
 			auto &state = handlers;
 			const auto start = [&context, &state](uint64_t routine, uint64_t parameter) {
@@ -692,20 +634,26 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 					end_process();
 					return;
 				}
-				start(state.asking.back(), 0);
+				start(state.asking.back(), state.event);
 				state.asking.pop_back();
 				return;
 			}
-			if (!state.presses.exchange(0) || state.ignore)
+			// SetConsoleCtrlHandler(NULL, TRUE) sets Ctrl+C aside, and never Ctrl+Break.
+			if (state.breaks.exchange(0))
+				state.event = 1;
+			else if (state.presses.exchange(0) && !state.ignore)
+				state.event = 0;
+			else
 				return;
 			state.asking = state.routines;
 			if (state.asking.empty()) {
 				end_process();
 				return;
 			}
-			start(state.asking.back(), 0);
+			start(state.asking.back(), state.event);
 			state.asking.pop_back();
 		});
+	}
 	});
 }
 
