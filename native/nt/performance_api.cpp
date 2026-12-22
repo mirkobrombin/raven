@@ -178,3 +178,101 @@ Samples interface_samples(std::u16string_view name)
 	}
 	return samples;
 }
+
+Samples program_samples(const ApiRegistry &registry, ApiCall &call, std::u16string_view name)
+{
+	constexpr uint32_t query_information = 0x0400;
+	const size_t width = call.pointer_width();
+	Samples samples;
+	Sample total{0, elapsed()};
+	for (const auto &program : programs(registry, call)) {
+		uint64_t value = name == u"Thread Count" ? program.threads : program.id;
+		if (name.starts_with(u"%") || name == u"Working Set" || name.ends_with(u"Bytes")) {
+			value = 0;
+			const auto process = serve(registry, call, "OpenProcess", {query_information, 0, program.id});
+			if (process && name.starts_with(u"%")) {
+				const auto times = call.lend(std::vector<uint8_t>(32));
+				if (serve(registry, call, "GetProcessTimes", {process, times, times + 8, times + 16, times + 24}))
+					value = (name == u"% User Time" ? 0 : call.load<uint64_t>(times + 16)) + (name == u"% Privileged Time" ? 0 : call.load<uint64_t>(times + 24));
+			} else if (process) {
+				const uint32_t size = width == 8 ? 72 : 40;
+				const auto memory = call.lend(std::vector<uint8_t>(size));
+				call.store<uint32_t>(memory, size);
+				if (serve(registry, call, "K32GetProcessMemoryInfo", {process, memory, size}))
+					value = call.load_pointer(memory + 8 + (name == u"Working Set" ? 1 : 6) * width);
+			}
+			if (process)
+				serve(registry, call, "CloseHandle", {process});
+		}
+		// Programs of one name are told apart by a number.
+		auto instance = program.name;
+		for (uint32_t number = 1; samples.contains(instance); ++number)
+			instance = program.name + u'#' + digits(number);
+		samples[instance] = {value, total.base};
+		if (name != u"ID Process")
+			total.value += value;
+	}
+	samples[u"_Total"] = total;
+	return samples;
+}
+
+// What is counted now for every instance; an object without instances has one of no name.
+Samples measure(const ApiRegistry &registry, ApiCall &call, const CounterInfo &info)
+{
+	const std::u16string_view object = info.object, name = info.name;
+	if (object.starts_with(u"Processor"))
+		return processor_samples(info, object != u"Processor");
+	if (object == u"Memory")
+		return {{u"", memory_sample(name)}};
+	if (object == u"PhysicalDisk")
+		return disk_samples(name);
+	if (object == u"Network Interface")
+		return interface_samples(name);
+	if (object == u"Process")
+		return program_samples(registry, call, name);
+	Sample sample{0, elapsed()};
+	if (name == u"System Up Time") {
+		timespec now{};
+		clock_gettime(CLOCK_BOOTTIME, &now);
+		sample.value = uint64_t(now.tv_sec);
+	} else if (name == u"Context Switches/sec") {
+		sample.value = kernel_count("ctxt");
+	} else if (name == u"Processor Queue Length") {
+		const uint64_t running = kernel_count("procs_running"), processors = std::max(1U, std::thread::hardware_concurrency());
+		sample.value = running > processors ? running - processors : 0;
+	} else {
+		for (const auto &program : programs(registry, call))
+			sample.value += name == u"Threads" ? program.threads : 1;
+	}
+	return {{u"", sample}};
+}
+
+// \\machine\object(parent/instance#index)\counter, where all but the object and the counter may be missing.
+struct CounterPath {
+	std::u16string machine, object, instance, counter;
+	std::u16string text() const { return (machine.empty() ? u"" : u"\\\\" + machine) + u'\\' + object + (instance.empty() ? u"" : u'(' + instance + u')') + u'\\' + counter; }
+};
+
+std::optional<CounterPath> parse_path(std::u16string text)
+{
+	CounterPath path;
+	if (text.starts_with(u"\\\\")) {
+		const auto end = text.find(u'\\', 2);
+		if (end == text.npos)
+			return std::nullopt;
+		path.machine = text.substr(2, end - 2);
+		text.erase(0, end);
+	}
+	if (!text.starts_with(u'\\'))
+		return std::nullopt;
+	// Names of instances may hold parentheses and slashes of their own, so the counter starts after the last ")\".
+	const auto close = text.rfind(u")\\"), open = text.find(u'(');
+	const bool instance = close != text.npos && open != text.npos && open < close;
+	const auto split = instance ? close + 1 : text.find(u'\\', 1);
+	if (split == text.npos || split + 1 >= text.size())
+		return std::nullopt;
+	path.object = text.substr(1, (instance ? open : split) - 1);
+	path.instance = instance ? text.substr(open + 1, close - open - 1) : u"";
+	path.counter = text.substr(split + 1);
+	return path.object.empty() ? std::nullopt : std::optional(path);
+}
