@@ -94,3 +94,99 @@ NATIVE(NTSTATUS) RtlLargeIntegerToChar(const ULONGLONG *value, ULONG base, ULONG
 		text[count] = 0;
 	return STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) RtlIntegerToChar(ULONG value, ULONG base, ULONG length, char *text)
+{
+	const ULONGLONG wide = value;
+	return RtlLargeIntegerToChar(&wide, base, length, text);
+}
+
+NATIVE(NTSTATUS) RtlInt64ToUnicodeString(ULONGLONG value, ULONG base, UNICODE_STRING *text)
+{
+	char digits[64];
+	if (!known_base(base))
+		return STATUS_INVALID_PARAMETER;
+	const int first = digits_of(value, base, digits), count = 64 - first;
+	text->Length = (USHORT)(count * sizeof(WCHAR));
+	if (text->Length > text->MaximumLength)
+		return STATUS_BUFFER_OVERFLOW;
+	for (int index = 0; index < count; ++index)
+		text->Buffer[index] = digits[first + index];
+	if (text->Length + sizeof(WCHAR) <= text->MaximumLength)
+		text->Buffer[count] = 0;
+	return STATUS_SUCCESS;
+}
+
+/* Where the bytes of an identifier stand in {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}. */
+static const BYTE guid_places[16] = {7, 5, 3, 1, 12, 10, 17, 15, 20, 22, 25, 27, 29, 31, 33, 35};
+
+NATIVE(NTSTATUS) RtlStringFromGUID(const GUID *guid, UNICODE_STRING *text)
+{
+	static const WCHAR shape[] = L"{00000000-0000-0000-0000-000000000000}", hex[] = L"0123456789ABCDEF";
+	if (!RtlCreateUnicodeString(text, shape))
+		return STATUS_NO_MEMORY;
+	for (int index = 0; index < 16; ++index) {
+		text->Buffer[guid_places[index]] = hex[((const BYTE *)guid)[index] >> 4];
+		text->Buffer[guid_places[index] + 1] = hex[((const BYTE *)guid)[index] & 15];
+	}
+	return STATUS_SUCCESS;
+}
+
+static int hex_digit(WCHAR character)
+{
+	character = upper_character(character);
+	return character >= '0' && character <= '9' ? character - '0' : character >= 'A' && character <= 'F' ? character - 'A' + 10 : -1;
+}
+
+NATIVE(NTSTATUS) RtlGUIDFromString(const UNICODE_STRING *text, GUID *guid)
+{
+	const WCHAR *at = text->Buffer;
+	if (text->Length < 38 * sizeof(WCHAR) || at[0] != '{' || at[9] != '-' || at[14] != '-' || at[19] != '-' || at[24] != '-' || at[37] != '}')
+		return STATUS_INVALID_PARAMETER;
+	for (int index = 0; index < 16; ++index) {
+		const int high = hex_digit(at[guid_places[index]]), low = hex_digit(at[guid_places[index] + 1]);
+		if (high < 0 || low < 0)
+			return STATUS_INVALID_PARAMETER;
+		((BYTE *)guid)[index] = (BYTE)(high << 4 | low);
+	}
+	return STATUS_SUCCESS;
+}
+
+/* The linear congruential generator the documentation of RtlUniform gives: D. H. Lehmer's, modulo 2^31 - 1. */
+NATIVE(ULONG) RtlUniform(ULONG *seed)
+{
+	return *seed = (ULONG)((*seed * 0x7fffffedULL + 0x7fffffc3) % 0x7fffffff);
+}
+
+/* The generator's numbers in another order: each takes the place of one drawn earlier. */
+NATIVE(ULONG) RtlRandomEx(ULONG *seed)
+{
+	static ULONG kept[128];
+	const ULONG place = RtlUniform(seed) & (ARRAYSIZE(kept) - 1), drawn = RtlUniform(seed);
+	const ULONG earlier = (ULONG)InterlockedExchange((LONG *)&kept[place], (LONG)drawn);
+	return earlier ? earlier : drawn;
+}
+
+NATIVE(ULONG) RtlRandom(ULONG *seed)
+{
+	return RtlRandomEx(seed);
+}
+
+NATIVE(ULONG) RtlComputeCrc32(ULONG initial, const BYTE *bytes, LONG length)
+{
+	ULONG crc = ~initial;
+	while (length-- > 0) {
+		crc ^= *bytes++;
+		for (int bit = 0; bit < 8; ++bit)
+			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320U : 0);
+	}
+	return ~crc;
+}
+
+NATIVE(SIZE_T) RtlCompareMemory(const void *left, const void *right, SIZE_T length)
+{
+	SIZE_T same = 0;
+	while (same < length && ((const BYTE *)left)[same] == ((const BYTE *)right)[same])
+		++same;
+	return same;
+}
