@@ -247,3 +247,20 @@ static int check_spacing(void)
 		return 64;
 	return 0;
 }
+
+int raven_entry(void)
+{
+	canvas = CreateCompatibleDC(NULL);
+	HBITMAP bitmap = CreateBitmap(SIDE, SIDE, 1, 32, NULL);
+	SelectObject(canvas, bitmap);
+	int failed = check_enhanced();
+	if (!failed)
+		failed = check_plain();
+	if (!failed)
+		failed = check_conversion();
+	if (!failed)
+		failed = check_masks();
+	if (!failed)
+		failed = check_spacing();
+	return failed;
+}
