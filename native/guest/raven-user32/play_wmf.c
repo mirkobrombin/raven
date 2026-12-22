@@ -337,3 +337,87 @@ static int CALLBACK play_each(HDC dc, HANDLETABLE *table, METARECORD *record, in
 {
 	return PlayMetaFileRecord(dc, table, record, handles) || TRUE;
 }
+
+BOOL WINAPI EnumMetaFile(HDC dc, HMETAFILE metafile, MFENUMPROC callback, LPARAM data)
+{
+	UINT size;
+	BOOL more = TRUE;
+	BYTE *bytes = metafile_bytes(metafile, FALSE, &size);
+	if (!bytes)
+		return FALSE;
+	const METAHEADER *header = (const METAHEADER *)bytes;
+	const UINT handles = header->mtNoObjects;
+	HANDLETABLE *table = gdi_allocate((handles + 1) * sizeof(HGDIOBJ));
+	HGDIOBJ pen = dc ? GetCurrentObject(dc, OBJ_PEN) : NULL, brush = dc ? GetCurrentObject(dc, OBJ_BRUSH) : NULL,
+		font = dc ? GetCurrentObject(dc, OBJ_FONT) : NULL;
+	for (UINT at = header->mtHeaderSize * 2; table && more && at + 6 <= size;) {
+		METARECORD *record = (METARECORD *)(bytes + at);
+		if (!record->rdFunction || record->rdSize < 3 || record->rdSize > (size - at) / 2)
+			break;
+		more = callback(dc, table, record, handles, data);
+		at += record->rdSize * 2;
+	}
+	/* The context lets go of the metafile's objects before they are deleted. */
+	if (dc) {
+		SelectObject(dc, pen);
+		SelectObject(dc, brush);
+		SelectObject(dc, font);
+	}
+	for (UINT i = 0; table && i < handles; ++i)
+		if (table->objectHandle[i])
+			DeleteObject(table->objectHandle[i]);
+	gdi_free(table);
+	gdi_free(bytes);
+	return more;
+}
+
+BOOL WINAPI PlayMetaFile(HDC dc, HMETAFILE metafile)
+{
+	if (!dc) {
+		SetLastError(ERROR_INVALID_HANDLE);
+		return FALSE;
+	}
+	return EnumMetaFile(dc, metafile, play_each, 0);
+}
+
+/* An enhanced metafile that became one of 16-bit Windows goes along with it, in pieces, as comments of this form in escapes. */
+#pragma pack(push, 2)
+typedef struct {
+	WORD escape, bytes;
+	DWORD identifier, type, version;
+	WORD checksum;
+	DWORD flags, pieces, size, rest, total;
+} embedded;
+#pragma pack(pop)
+
+enum { COMMENT_IDENTIFIER = 0x43464d57, PIECE_SIZE = 0x2000 };
+
+/* The enhanced metafile a metafile carries in its comments, if it does. */
+static HENHMETAFILE carried_metafile(const BYTE *bytes, UINT size)
+{
+	BYTE *whole = NULL;
+	DWORD total = 0, filled = 0;
+	HENHMETAFILE made = NULL;
+	for (UINT at = ((const METAHEADER *)bytes)->mtHeaderSize * 2; at + 6 <= size;) {
+		const METARECORD *record = (const METARECORD *)(bytes + at);
+		if (!record->rdFunction || record->rdSize < 3 || record->rdSize > (size - at) / 2)
+			break;
+		const embedded *piece = (const embedded *)record->rdParm;
+		if (record->rdFunction == META_ESCAPE && record->rdSize * 2 >= 6 + sizeof *piece && piece->escape == MFCOMMENT && piece->identifier == COMMENT_IDENTIFIER &&
+			piece->type == 1) {
+			if (!whole) {
+				total = piece->total;
+				whole = total <= size ? gdi_allocate(total) : NULL;
+			}
+			if (!whole || piece->total != total || piece->size > total - filled || piece->size > record->rdSize * 2 - 6 - sizeof *piece)
+				break;
+			CopyMemory(whole + filled, piece + 1, piece->size);
+			filled += piece->size;
+		}
+		at += record->rdSize * 2;
+	}
+	if (whole && filled == total)
+		made = SetEnhMetaFileBits(total, whole);
+	gdi_free(whole);
+	return made;
+}
