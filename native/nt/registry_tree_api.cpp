@@ -220,3 +220,89 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 				status = error_already_exists;
 			Branch shown(hive, call[0]);
 			if (!status)
+				status = shown.create(name);
+			if (!status)
+				status = write_branch(hive, shown.key, branch);
+			if (!status)
+				loaded->files[place] = path;
+			call.ret(status);
+		});
+		registry.add("RegUnLoadKey" + letter, 2, [&hive, loaded, text](ApiCall &call) {
+			const auto name = text(call, 1);
+			const std::lock_guard guard(loaded->lock);
+			const auto file = loaded->files.find({uint64_t(uint32_t(call[0])), folded(name)});
+			if (file == loaded->files.end()) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			uint32_t status = 0;
+			{
+				Branch shown(hive, call[0]);
+				status = shown.open(name);
+				if (!status) {
+					auto branch = read_branch(hive, shown.key);
+					branch.name = name;
+					status = write_file(file->second, hive_image(branch)) ? 0 : error_access_denied;
+				}
+			}
+			if (!status)
+				status = hive.remove_tree(call[0], name);
+			if (!status)
+				loaded->files.erase(file);
+			call.ret(status);
+		});
+		// RegLoadMUIString(key, value, buffer, size, needed, flags, directory): "@library,-number" names a string of a library, any other text
+		// is the string itself.
+		registry.add("RegLoadMUIString" + letter, 7, [&hive, &context, &registry, text, wide](ApiCall &call) {
+			constexpr uint32_t cut = 1;
+			uint32_t type = 0;
+			std::vector<uint8_t> data;
+			if (const auto status = hive.query(call[0], text(call, 1), type, data); status || (type != type_text && type != type_expanded_text)) {
+				call.ret(status ? status : error_file_not_found);
+				return;
+			}
+			std::u16string value(data.size() / 2, 0);
+			std::memcpy(value.data(), data.data(), value.size() * 2);
+			value = value.substr(0, value.find(u'\0'));
+			if (value.starts_with(u'@')) {
+				const auto comma = value.rfind(u",-");
+				if (comma == value.npos) {
+					call.ret(error_invalid_parameter);
+					return;
+				}
+				const auto number = uint32_t(std::strtoul(to_utf8(value.substr(comma + 2)).c_str(), nullptr, 10));
+				const auto lend = [&call](const std::u16string &word) {
+					std::vector<uint8_t> bytes((word.size() + 1) * 2);
+					std::memcpy(bytes.data(), word.data(), word.size() * 2);
+					return call.lend(std::move(bytes));
+				};
+				const auto expanded = call.lend(std::vector<uint8_t>(65536));
+				auto expand = call.with({lend(value.substr(1, comma - 1)), expanded, 32768});
+				registry.find("ExpandEnvironmentStringsW")->second(expand);
+				auto library = call.wide(expanded);
+				if (library.find_first_of(u"\\/") == library.npos)
+					library = (call[6] ? text(call, 6) : std::u16string(u"C:\\Windows\\System32")) + u'\\' + library;
+				const auto resolved = context.paths.resolve(library);
+				const auto status = resolved && resolved->exists ? library_text(resolved->host, number, value) : error_file_not_found;
+				if (status) {
+					call.ret(status);
+					return;
+				}
+			}
+			const std::string narrow = wide ? std::string() : to_ansi(value, 1252);
+			const uint32_t unit = wide ? 2 : 1, needed = uint32_t((wide ? value.size() : narrow.size()) + 1) * unit, size = call.u32(3);
+			if (call[4])
+				call.store<uint32_t>(call[4], needed);
+			if (size < needed && (!(call.u32(5) & cut) || size < unit || !call[2])) {
+				call.ret(error_more_data);
+				return;
+			}
+			const size_t kept = std::min(size, needed) / unit;
+			if (call[2] && wide)
+				call.put_wide(call[2], std::u16string_view(value).substr(0, kept - 1), kept);
+			else if (call[2])
+				call.put_narrow(call[2], std::string_view(narrow).substr(0, kept - 1), kept);
+			call.ret(0);
+		});
+	}
+	// RegRenameKey(key, subkey, name): the key and all it holds move to the new name beside the old one.
