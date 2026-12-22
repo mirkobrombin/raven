@@ -446,3 +446,81 @@ static INT_PTR CALLBACK font_proc(HWND window, UINT message, WPARAM wparam, LPAR
 	}
 	return FALSE;
 }
+
+static void lay_out(Template *made)
+{
+	const DWORD list = CBS_SIMPLE | CBS_AUTOHSCROLL | CBS_DISABLENOSCROLL | WS_VSCROLL | WS_TABSTOP;
+	const DWORD drop = CBS_DROPDOWNLIST | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP;
+	template_begin(made, L"Font", 287, 196);
+	template_item(made, CLASS_STATIC, L"&Font:", stc1, SS_LEFT, 7, 7, 40, 9);
+	template_item(made, CLASS_COMBOBOX, L"", cmb1, list | CBS_SORT, 7, 16, 98, 76);
+	template_item(made, CLASS_STATIC, L"Font st&yle:", stc2, SS_LEFT, 110, 7, 44, 9);
+	template_item(made, CLASS_COMBOBOX, L"", cmb2, list, 110, 16, 74, 76);
+	template_item(made, CLASS_STATIC, L"&Size:", stc3, SS_LEFT, 189, 7, 30, 9);
+	template_item(made, CLASS_COMBOBOX, L"", cmb3, list, 190, 16, 36, 76);
+	template_item(made, CLASS_BUTTON, L"Effects", grp1, BS_GROUPBOX | WS_GROUP, 7, 97, 98, 72);
+	template_item(made, CLASS_BUTTON, L"Stri&keout", chx1, BS_AUTOCHECKBOX | WS_TABSTOP, 13, 110, 60, 10);
+	template_item(made, CLASS_BUTTON, L"&Underline", chx2, BS_AUTOCHECKBOX | WS_TABSTOP, 13, 123, 60, 10);
+	template_item(made, CLASS_STATIC, L"&Color:", stc4, SS_LEFT, 13, 136, 30, 9);
+	template_item(made, CLASS_COMBOBOX, L"", cmb4, drop, 13, 146, 82, 100);
+	template_item(made, CLASS_BUTTON, L"Sample", grp2, BS_GROUPBOX | WS_GROUP, 110, 97, 116, 43);
+	template_item(made, CLASS_STATIC, L"AaBbYyZz", stc5, SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 116, 107, 104, 29);
+	template_item(made, CLASS_STATIC, L"Sc&ript:", stc7, SS_LEFT, 110, 147, 30, 9);
+	template_item(made, CLASS_COMBOBOX, L"", cmb5, drop, 110, 157, 116, 80);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 231, 16, 45, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 231, 32, 45, 14);
+	template_item(made, CLASS_BUTTON, L"&Apply", psh3, BS_PUSHBUTTON | WS_TABSTOP, 231, 48, 45, 14);
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, BS_PUSHBUTTON | WS_TABSTOP, 231, 64, 45, 14);
+}
+
+static BOOL choose_font(CHOOSEFONTW *request, BOOL wide)
+{
+	FontDialog dialog;
+	Template made;
+	const DLGTEMPLATE *shown = (const DLGTEMPLATE *)made.words;
+	if (!request || request->lStructSize != sizeof *request)
+		return dialog_failure(CDERR_STRUCTSIZE);
+	if (!request->lpLogFont)
+		return dialog_failure(CDERR_INITIALIZATION);
+	if (request->Flags & CF_ENABLEHOOK && !request->lpfnHook)
+		return dialog_failure(CDERR_NOHOOK);
+	if (request->Flags & CF_LIMITSIZE && request->nSizeMax < request->nSizeMin)
+		return dialog_failure(CFERR_MAXLESSTHANMIN);
+	if (request->Flags & (CF_ENABLETEMPLATE | CF_ENABLETEMPLATEHANDLE)) {
+		shown = program_template(request->hInstance, request->lpTemplateName, (request->Flags & CF_ENABLETEMPLATE) != 0, wide);
+		if (!shown)
+			return FALSE;
+	} else {
+		lay_out(&made);
+	}
+	ZeroMemory(&dialog, sizeof dialog);
+	dialog.request = request;
+	dialog.wide = wide;
+	dialog.hook = request->Flags & CF_ENABLEHOOK ? (Hook)request->lpfnHook : NULL;
+	const HDC screen = GetDC(NULL);
+	dialog.dpi = GetDeviceCaps(screen, LOGPIXELSY);
+	/* Printer fonts alone are those of the printer the program passes. */
+	dialog.dc = request->Flags & CF_PRINTERFONTS && !(request->Flags & CF_SCREENFONTS) && request->hDC ? request->hDC : screen;
+	dialog.color = request->Flags & CF_EFFECTS ? request->rgbColors : GetSysColor(COLOR_WINDOWTEXT);
+	dialog.tenths = 100;
+	dialog.font.lfWeight = FW_NORMAL;
+	dialog.font.lfCharSet = DEFAULT_CHARSET;
+	if (request->Flags & (CF_INITTOLOGFONTSTRUCT | CF_SELECTSCRIPT))
+		load_font(&dialog, request->lpLogFont);
+	if (request->Flags & CF_USESTYLE && request->lpszStyle) {
+		if (wide)
+			lstrcpynW(dialog.style, request->lpszStyle, LF_FACESIZE);
+		else
+			MultiByteToWideChar(CP_ACP, 0, (const char *)request->lpszStyle, -1, dialog.style, LF_FACESIZE);
+	}
+	set_dialog_error(0);
+	const INT_PTR answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), shown, request->hwndOwner, font_proc, (LPARAM)&dialog);
+	ReleaseDC(NULL, screen);
+	if (dialog.sample)
+		DeleteObject(dialog.sample);
+	return answer == -1 ? dialog_failure(CDERR_DIALOGFAILURE) : answer == IDOK;
+}
+
+/* Both forms hold the same fields; the font and the strings differ. */
+BOOL WINAPI ChooseFontW(LPCHOOSEFONTW request) { return choose_font(request, TRUE); }
+BOOL WINAPI ChooseFontA(LPCHOOSEFONTA request) { return choose_font((CHOOSEFONTW *)request, FALSE); }
