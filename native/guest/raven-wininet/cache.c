@@ -628,3 +628,93 @@ BOOL WINAPI SetUrlCacheEntryGroupA(LPCSTR url, DWORD flags, GROUPID id, LPBYTE a
 	give_back(wide);
 	return done;
 }
+
+BOOL WINAPI SetUrlCacheEntryGroup(LPCSTR url, DWORD flags, GROUPID id, LPBYTE attributes, DWORD size, LPVOID reserved)
+{
+	return SetUrlCacheEntryGroupA(url, flags, id, attributes, size, reserved);
+}
+
+BOOL WINAPI GetUrlCacheGroupAttributeW(GROUPID id, DWORD flags, DWORD fields, INTERNET_CACHE_GROUP_INFOW *out, DWORD *size, LPVOID reserved)
+{
+	const struct cache_group *group;
+	if (!out || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (*size < sizeof *out) {
+		*size = sizeof *out;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	open_index();
+	group = find_group(id);
+	if (group) {
+		*out = group->about;
+		*size = sizeof *out;
+	}
+	close_index(FALSE);
+	return group ? TRUE : fail(ERROR_FILE_NOT_FOUND);
+}
+
+BOOL WINAPI GetUrlCacheGroupAttributeA(GROUPID id, DWORD flags, DWORD fields, INTERNET_CACHE_GROUP_INFOA *out, DWORD *size, LPVOID reserved)
+{
+	INTERNET_CACHE_GROUP_INFOW wide;
+	DWORD wide_size = sizeof wide;
+	if (!out || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (*size < sizeof *out) {
+		*size = sizeof *out;
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	}
+	if (!GetUrlCacheGroupAttributeW(id, flags, fields, &wide, &wide_size, reserved))
+		return FALSE;
+	memcpy(out, &wide, offsetof(INTERNET_CACHE_GROUP_INFOA, szGroupName));
+	out->dwGroupSize = sizeof *out;
+	WideCharToMultiByte(CP_ACP, 0, wide.szGroupName, -1, out->szGroupName, sizeof out->szGroupName, NULL, NULL);
+	*size = sizeof *out;
+	return TRUE;
+}
+
+BOOL WINAPI SetUrlCacheGroupAttributeW(GROUPID id, DWORD flags, DWORD fields, INTERNET_CACHE_GROUP_INFOW *in, LPVOID reserved)
+{
+	struct cache_group *group;
+	if (!in)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	group = find_group(id);
+	if (group) {
+		if (fields & CACHEGROUP_ATTRIBUTE_FLAG)
+			group->about.dwGroupFlags = in->dwGroupFlags;
+		if (fields & CACHEGROUP_ATTRIBUTE_TYPE)
+			group->about.dwGroupType = in->dwGroupType;
+		if (fields & CACHEGROUP_ATTRIBUTE_QUOTA)
+			group->about.dwDiskQuota = in->dwDiskQuota;
+		if (fields & CACHEGROUP_ATTRIBUTE_GROUPNAME)
+			memcpy(group->about.szGroupName, in->szGroupName, sizeof in->szGroupName);
+		if (fields & CACHEGROUP_ATTRIBUTE_STORAGE)
+			memcpy(group->about.dwOwnerStorage, in->dwOwnerStorage, sizeof in->dwOwnerStorage);
+	}
+	close_index(group != NULL);
+	return group ? TRUE : fail(ERROR_FILE_NOT_FOUND);
+}
+
+BOOL WINAPI SetUrlCacheGroupAttributeA(GROUPID id, DWORD flags, DWORD fields, INTERNET_CACHE_GROUP_INFOA *in, LPVOID reserved)
+{
+	INTERNET_CACHE_GROUP_INFOW wide;
+	if (!in)
+		return fail(ERROR_INVALID_PARAMETER);
+	memset(&wide, 0, sizeof wide);
+	memcpy(&wide, in, offsetof(INTERNET_CACHE_GROUP_INFOA, szGroupName));
+	MultiByteToWideChar(CP_ACP, 0, in->szGroupName, -1, wide.szGroupName, ARRAYSIZE(wide.szGroupName) - 1);
+	return SetUrlCacheGroupAttributeW(id, flags, fields, &wide, reserved);
+}
+
+BOOL WINAPI FindNextUrlCacheGroup(HANDLE handle, GROUPID *id, LPVOID reserved)
+{
+	struct search *search = handle;
+	if (!search || search->magic != SEARCH_MAGIC || !search->ids)
+		return fail(ERROR_INVALID_HANDLE);
+	if (!id)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (search->at == search->count)
+		return fail(ERROR_FILE_NOT_FOUND);
+	*id = search->ids[search->at++];
+	return TRUE;
+}
