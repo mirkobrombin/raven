@@ -268,3 +268,96 @@ OWN(double, remquo)(double x, double y, int *quotient)
 	return rest;
 }
 OWN(float, remquof)(float x, float y, int *quotient) { return (float)raven_crt_remquo(x, y, quotient); }
+
+/* Text as a number of the given size: 3 when it is too large, 4 when it is too small. */
+OWN(int, _atodbl)(double *out, char *text)
+{
+	*out = raven_strtod(text, NULL);
+	return *out - *out != 0 ? 3 : 0;
+}
+OWN(int, _atoflt)(float *out, char *text)
+{
+	const double value = raven_strtod(text, NULL);
+	*out = (float)value;
+	return *out - *out != 0 ? 3 : value != 0 && *out == 0 ? 4 : 0;
+}
+
+OWN(char *, _gcvt)(double value, int digits, char *buffer) { return _gcvt_s(buffer, digits > 0 ? (size_t)digits + 9 : 10, value, digits) ? NULL : buffer; }
+
+/* ---- complex numbers ---- */
+
+typedef struct { double value[2]; } DoubleComplex;
+typedef struct { float value[2]; } FloatComplex;
+
+OWN(DoubleComplex, _Cbuild)(double real, double imaginary) { return (DoubleComplex){{real, imaginary}}; }
+OWN(FloatComplex, _FCbuild)(float real, float imaginary) { return (FloatComplex){{real, imaginary}}; }
+OWN(double, creal)(DoubleComplex z) { return z.value[0]; }
+OWN(double, cimag)(DoubleComplex z) { return z.value[1]; }
+OWN(float, crealf)(FloatComplex z) { return z.value[0]; }
+OWN(float, cimagf)(FloatComplex z) { return z.value[1]; }
+OWN(double, _cabs)(DoubleComplex z) { return _hypot(z.value[0], z.value[1]); }
+OWN(double, carg)(DoubleComplex z) { return atan2(z.value[1], z.value[0]); }
+OWN(float, cargf)(FloatComplex z) { return (float)atan2(z.value[1], z.value[0]); }
+OWN(DoubleComplex, cexp)(DoubleComplex z)
+{
+	const double size = exp(z.value[0]);
+	return z.value[1] == 0 ? (DoubleComplex){{size, z.value[1]}} : (DoubleComplex){{size * cos(z.value[1]), size * sin(z.value[1])}};
+}
+
+/* ---- Bessel functions ---- */
+
+#define EULER_GAMMA 0.57721566490153286061
+#define PI 3.14159265358979323846
+
+/* Those of the first kind and orders 0 to `top` at x > 0, by the recurrence run downwards from an order where they vanish: the sum
+ * J0 + 2 (J2 + J4 + ...) = 1 gives their scale. */
+static void bessel_down(double x, double *values, int top)
+{
+	int order = (int)x + 40 + (top > (int)x ? top - (int)x : 0);
+	double above = 0, here = 1e-300, sum = 0;
+	if (x < 1e-8) {
+		values[0] = 1;
+		for (int at = 1; at <= top; ++at)
+			values[at] = values[at - 1] * x / (2 * at);
+		return;
+	}
+	order += order & 1;
+	for (int at = order; at >= 0; --at) {
+		if (at <= top)
+			values[at] = here;
+		if (!(at & 1))
+			sum += at ? 2 * here : here;
+		if (at) {
+			const double below = 2 * at / x * here - above;
+			above = here;
+			here = below;
+		}
+		if (fabs(here) > 1e250) {
+			here *= 1e-250;
+			above *= 1e-250;
+			sum *= 1e-250;
+			for (int kept = at; kept <= top; ++kept)
+				values[kept] *= 1e-250;
+		}
+	}
+	for (int at = 0; at <= top; ++at)
+		values[at] /= sum;
+}
+
+/* Hankel's expansion for large x: the amplitude and phase of both kinds at order 0 or 1. */
+static double bessel_far(int order, double x, int second)
+{
+	const double four = 4.0 * order * order, phase = x - (order * 0.5 + 0.25) * PI;
+	double p = 1, q = 0, term = 1;
+	for (int at = 1; at < 40; ++at) {
+		const double odd = 2.0 * at - 1, next = term * (four - odd * odd) / (at * 8.0 * x);
+		if (fabs(next) >= fabs(term) || fabs(next) < 1e-18)
+			break;
+		term = next;
+		if (at & 1)
+			q += (at & 2) ? -term : term;
+		else
+			p += (at & 2) ? -term : term;
+	}
+	return sqrt(2 / (PI * x)) * (second ? p * sin(phase) + q * cos(phase) : p * cos(phase) - q * sin(phase));
+}
