@@ -1,6 +1,7 @@
 #include "kernel_context.h"
 #include "authenticode.h"
 #include "msix.h"
+#include "protected_data.h"
 #include "text.h"
 
 #ifdef RAVEN_OPENSSL
@@ -563,6 +564,38 @@ uint32_t trust_of(int error)
 	}
 }
 
+}
+
+std::vector<uint8_t> seal_data(std::span<const uint8_t> plain, std::span<const uint8_t> entropy)
+{
+	// The initialization vector, the authentication tag, then the ciphertext of AES-256-GCM.
+	std::vector<uint8_t> sealed(28 + plain.size());
+	const auto key = protection_key(entropy);
+	uint8_t *iv = sealed.data(), *tag = iv + 12, *cipher = tag + 16;
+	RAND_bytes(iv, 12);
+	int length = 0, total = 0;
+	const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+	if (!EVP_EncryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, key.data(), iv) ||
+		(!plain.empty() && !EVP_EncryptUpdate(context.get(), cipher, &length, plain.data(), int(plain.size()))) ||
+		!EVP_EncryptFinal_ex(context.get(), cipher + length, &total) || !EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG, 16, tag))
+		return {};
+	return sealed;
+}
+
+std::optional<std::vector<uint8_t>> open_data(std::span<const uint8_t> sealed, std::span<const uint8_t> entropy)
+{
+	if (sealed.size() < 28)
+		return std::nullopt;
+	std::vector<uint8_t> plain(sealed.size() - 28), tag(sealed.begin() + 12, sealed.begin() + 28);
+	const auto key = protection_key(entropy);
+	int length = 0, total = 0;
+	const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+	if (!EVP_DecryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, key.data(), sealed.data()) ||
+		(!plain.empty() && !EVP_DecryptUpdate(context.get(), plain.data(), &length, sealed.data() + 28, int(plain.size()))) ||
+		!EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_TAG, 16, tag.data()) ||
+		EVP_DecryptFinal_ex(context.get(), plain.data() + length, &total) <= 0)
+		return std::nullopt;
+	return plain;
 }
 
 void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
@@ -2144,15 +2177,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		}
 		const auto entropy = blob_in(call, call[2]).value_or(std::vector<uint8_t>());
 		const auto description = call[1] ? call.wide(call[1]) : std::u16string();
-		const auto key = protection_key(entropy);
-		uint8_t iv[12], tag[16];
-		RAND_bytes(iv, sizeof(iv));
-		std::vector<uint8_t> sealed(plain->size());
-		int length = 0, total = 0;
-		std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-		if (!EVP_EncryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, key.data(), iv) ||
-			(!plain->empty() && !EVP_EncryptUpdate(context.get(), sealed.data(), &length, plain->data(), int(plain->size()))) ||
-			!EVP_EncryptFinal_ex(context.get(), sealed.data() + length, &total) || !EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG, sizeof(tag), tag)) {
+		const auto sealed = seal_data(*plain, entropy);
+		if (sealed.empty()) {
 			call.fail(error_invalid_data, 0);
 			return;
 		}
@@ -2160,8 +2186,6 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		const uint32_t description_bytes = uint32_t(description.size() * 2);
 		blob.insert(blob.end(), reinterpret_cast<const uint8_t *>(&description_bytes), reinterpret_cast<const uint8_t *>(&description_bytes) + 4);
 		blob.insert(blob.end(), reinterpret_cast<const uint8_t *>(description.data()), reinterpret_cast<const uint8_t *>(description.data()) + description_bytes);
-		blob.insert(blob.end(), iv, iv + sizeof(iv));
-		blob.insert(blob.end(), tag, tag + sizeof(tag));
 		blob.insert(blob.end(), sealed.begin(), sealed.end());
 		if (!blob_out(call, call[6], blob)) {
 			call.fail(8, 0);
@@ -2185,17 +2209,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_invalid_data, 0);
 			return;
 		}
-		const uint8_t *iv = blob->data() + 8 + description_bytes, *tag = iv + 12, *cipher = tag + 16;
-		const size_t cipher_size = blob->size() - (8 + description_bytes + 28);
 		const auto entropy = blob_in(call, call[2]).value_or(std::vector<uint8_t>());
-		const auto key = protection_key(entropy);
-		std::vector<uint8_t> plain(cipher_size);
-		int length = 0, total = 0;
-		std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> cipher_context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-		if (!EVP_DecryptInit_ex(cipher_context.get(), EVP_aes_256_gcm(), nullptr, key.data(), iv) ||
-			(cipher_size && !EVP_DecryptUpdate(cipher_context.get(), plain.data(), &length, cipher, int(cipher_size))) ||
-			!EVP_CIPHER_CTX_ctrl(cipher_context.get(), EVP_CTRL_GCM_SET_TAG, 16, const_cast<uint8_t *>(tag)) ||
-			EVP_DecryptFinal_ex(cipher_context.get(), plain.data() + length, &total) <= 0) {
+		const auto plain = open_data(std::span(*blob).subspan(8 + description_bytes), entropy);
+		if (!plain) {
 			// Wrong entropy or a changed blob.
 			call.fail(error_invalid_data, 0);
 			return;
@@ -2211,7 +2227,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.put_wide(memory, description, description.size() + 1);
 			call.store_pointer(call[1], memory);
 		}
-		if (!blob_out(call, call[6], plain)) {
+		if (!blob_out(call, call[6], *plain)) {
 			call.fail(8, 0);
 			return;
 		}
@@ -2220,6 +2236,16 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 }
 
 #else
+
+std::vector<uint8_t> seal_data(std::span<const uint8_t>, std::span<const uint8_t>)
+{
+	return {};
+}
+
+std::optional<std::vector<uint8_t>> open_data(std::span<const uint8_t>, std::span<const uint8_t>)
+{
+	return std::nullopt;
+}
 
 void register_crypt32_api(ApiRegistry &, KernelContext &)
 {
