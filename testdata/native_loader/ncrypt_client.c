@@ -159,6 +159,8 @@ int raven_entry(void)
 	NCryptAlgorithmName *algorithms;
 	DWORD count, kind;
 	int failed;
+	if (GetProcAddress(GetModuleHandleW(L"ncrypt.dll"), "BCryptGenRandom") != GetProcAddress(LoadLibraryW(L"bcrypt.dll"), "BCryptGenRandom"))
+		return 6;
 	if (NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0) || NCryptIsKeyHandle(provider))
 		return 1;
 	if (NCryptIsAlgSupported(provider, NCRYPT_RSA_ALGORITHM, 0) || NCryptIsAlgSupported(provider, L"none", 0) != NTE_NOT_SUPPORTED)
