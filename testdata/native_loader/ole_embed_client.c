@@ -170,3 +170,86 @@ static HRESULT WINAPI factory_lock(IClassFactory *self, BOOL lock)
 }
 
 static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_reference, factory_create, factory_lock};
+
+static int handling(void)
+{
+	IClassFactory factory = {&factory_table};
+	IOleObject *object;
+	IDataObject *data;
+	IUnknown *none;
+	STGMEDIUM medium;
+	if (OleCreate(&nobody, &IID_IUnknown, OLERENDER_NONE, NULL, NULL, new_storage(), (void **)&none) != REGDB_E_CLASSNOTREG || none)
+		return 40;
+	if (OleCreateDefaultHandler(&nobody, NULL, &IID_IOleObject, (void **)&object) || OleIsRunning(object) || OleRun((IUnknown *)object) == S_OK ||
+		IOleObject_QueryInterface(object, &IID_IDataObject, (void **)&data) || IDataObject_GetData(data, &dib_format, &medium) != OLE_E_NOTRUNNING)
+		return 41;
+	IDataObject_Release(data);
+	if (IOleObject_Release(object) || OleCreateEmbeddingHelper(&nobody, NULL, EMBDHLP_INPROC_SERVER, &factory, &IID_IOleObject, (void **)&object) || OleIsRunning(object))
+		return 42;
+	if (OleRun((IUnknown *)object) || !OleIsRunning(object) || IOleObject_Close(object, OLECLOSE_NOSAVE) || OleIsRunning(object))
+		return 43;
+	return IOleObject_Release(object) ? 44 : 0;
+}
+
+static int icons(void)
+{
+	HGLOBAL icon = OleMetafilePictFromIconAndLabel(LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION), (LPOLESTR)L"A label", (LPOLESTR)L"C:\\source.exe", 2);
+	const METAFILEPICT *picture = icon ? GlobalLock(icon) : NULL;
+	if (!picture || picture->mm != MM_ANISOTROPIC || picture->xExt <= 0 || picture->yExt <= picture->xExt / 4 || !GetMetaFileBitsEx(picture->hMF, 0, NULL))
+		return 50;
+	HGLOBAL copy = OleDuplicateData(icon, CF_METAFILEPICT, 0);
+	const METAFILEPICT *other = copy ? GlobalLock(copy) : NULL;
+	if (!other || other->hMF == picture->hMF || GetMetaFileBitsEx(other->hMF, 0, NULL) != GetMetaFileBitsEx(picture->hMF, 0, NULL))
+		return 51;
+	return OleGetIconOfClass(&nobody, NULL, FALSE) ? 0 : 52;
+}
+
+static int travelling(void)
+{
+	static LPOLESTR names[] = {(LPOLESTR)L"one", (LPOLESTR)L"three", NULL};
+	BYTE buffer[1024];
+	ULONG elsewhere = MSHCTX_LOCAL, here = MSHCTX_INPROC;
+	STGMEDIUM medium = red_square(), read;
+	CLIPFORMAT format = (CLIPFORMAT)RegisterClipboardFormatW(L"Raven embedding test"), found = 0;
+	SNB list = names, back = NULL;
+	HGLOBAL memory;
+	ULONG size = HGLOBAL_UserSize(&elsewhere, 0, &medium.hGlobal);
+	if (size < 56 || HGLOBAL_UserMarshal(&elsewhere, buffer, &medium.hGlobal) > buffer + size || !HGLOBAL_UserUnmarshal(&elsewhere, buffer, &memory) ||
+		memory == medium.hGlobal || GlobalSize(memory) != GlobalSize(medium.hGlobal))
+		return 60;
+	HGLOBAL_UserFree(&elsewhere, &memory);
+	STGMEDIUM_UserMarshal(&here, buffer, &medium);
+	STGMEDIUM_UserUnmarshal(&here, buffer, &read);
+	if (read.tymed != TYMED_HGLOBAL || read.hGlobal != medium.hGlobal || read.pUnkForRelease)
+		return 61;
+	CLIPFORMAT_UserMarshal(&elsewhere, buffer, &format);
+	CLIPFORMAT_UserUnmarshal(&elsewhere, buffer, &found);
+	if (found != format)
+		return 62;
+	size = SNB_UserSize(&elsewhere, 0, &list);
+	if (SNB_UserMarshal(&elsewhere, buffer, &list) != buffer + size || SNB_UserUnmarshal(&elsewhere, buffer, &back) != buffer + size || lstrcmpW(back[1], L"three") || back[2])
+		return 63;
+	SNB_UserFree(&elsewhere, &back);
+	ReleaseStgMedium(&medium);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	IUnknown *filled = NULL;
+	int failed;
+	OleInitialize(NULL);
+	failed = caching(&filled);
+	if (!failed)
+		failed = pictures(filled);
+	if (!failed)
+		failed = links();
+	if (!failed)
+		failed = handling();
+	if (!failed)
+		failed = icons();
+	if (!failed)
+		failed = travelling();
+	OleUninitialize();
+	return failed;
+}
