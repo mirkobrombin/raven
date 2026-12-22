@@ -492,3 +492,54 @@ void register_queries(ApiRegistry &registry, KernelContext &context)
 			objects.close(call[0]);
 		call.ret(known ? 0 : invalid_handle);
 	});
+	registry.add("PdhCloseQuery", 1, [&objects](ApiCall &call) {
+		const auto query = objects.object_as<PerformanceQuery>(call[0]);
+		if (!query) {
+			call.ret(invalid_handle);
+			return;
+		}
+		for (const auto handle : query->handles)
+			if (objects.object_as<PerformanceCounter>(handle))
+				objects.close(handle);
+		objects.close(call[0]);
+		call.ret(0);
+	});
+	const auto collect = [&registry, &objects](ApiCall &call, uint64_t time_at) {
+		const auto query = objects.object_as<PerformanceQuery>(call[0]);
+		if (!query) {
+			call.ret(invalid_handle);
+			return;
+		}
+		constexpr uint64_t windows_epoch = 116444736000000000ULL;
+		timespec now{};
+		clock_gettime(CLOCK_REALTIME, &now);
+		const uint64_t time = windows_epoch + uint64_t(now.tv_sec) * 10000000 + uint64_t(now.tv_nsec) / 100;
+		uint32_t status = no_data;
+		for (const auto handle : query->handles) {
+			const auto counter = objects.object_as<PerformanceCounter>(handle);
+			if (!counter)
+				continue;
+			status = 0;
+			counter->before = std::move(counter->now);
+			counter->now = measure(registry, call, *counter->info);
+			counter->time = time;
+			++counter->collections;
+		}
+		if (time_at)
+			call.store<uint64_t>(time_at, time);
+		call.ret(status);
+	};
+	registry.add("PdhCollectQueryData", 1, [collect](ApiCall &call) { collect(call, 0); });
+	registry.add("PdhCollectQueryDataWithTime", 2, [collect](ApiCall &call) { collect(call, call[1]); });
+	registry.add("PdhCollectQueryDataEx", 3, [](ApiCall &call) { call.ret(function_not_found); });
+	registry.add("PdhIsRealTimeQuery", 1, [&objects](ApiCall &call) { call.ret(objects.object_as<PerformanceQuery>(call[0]) != nullptr); });
+	registry.add("PdhSetCounterScaleFactor", 2, [&objects](ApiCall &call) {
+		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+		if (!counter || std::abs(call.i32(1)) > 7) {
+			call.ret(counter ? invalid_argument : invalid_handle);
+			return;
+		}
+		counter->scale = call.i32(1);
+		call.ret(0);
+	});
+}
