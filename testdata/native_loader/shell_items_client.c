@@ -83,3 +83,58 @@ static int try_lists(void)
 	ILFree(whole);
 	return SHCLSIDFromString(L"{000214E6-0000-0000-C000-000000000046}", &class) || !IsEqualGUID(&class, &IID_IShellFolder) ? 17 : 0;
 }
+
+static int try_items(void)
+{
+	IShellItem *item, *parent;
+	IShellItemArray *items;
+	IEnumShellItems *walk;
+	IShellFolder *bound;
+	IStream *stream;
+	PIDLIST_ABSOLUTE list;
+	SFGAOF attributes;
+	DWORD count;
+	ULONG given;
+	char bytes[8];
+	if (SHCreateItemWithParent(place, NULL, children[0], &IID_IShellItem, (void **)&item) || !item_is(item, first) || IShellItem_GetParent(item, &parent))
+		return 20;
+	if (IShellItem_BindToHandler(item, NULL, &BHID_Stream, &IID_IStream, (void **)&stream) || FAILED(IStream_Read(stream, bytes, 8, &given)) || given != 5 || bytes[0] != 's')
+		return 21;
+	IStream_Release(stream);
+	IShellItem_Release(item);
+	/* The folder object knows its own list, so a child of it is enough. */
+	if (IShellItem_BindToHandler(parent, NULL, &BHID_SFObject, &IID_IShellFolder, (void **)&bound) || SHGetIDListFromObject((IUnknown *)bound, &list) || !ILIsEqual(list, place))
+		return 22;
+	ILFree(list);
+	if (SHCreateItemWithParent(NULL, bound, children[1], &IID_IShellItem, (void **)&item) || !item_is(item, second))
+		return 23;
+	IShellFolder_Release(bound);
+	IShellItem_Release(item);
+	if (SHCreateItemFromRelativeName(parent, L"second.txt", NULL, &IID_IShellItem, (void **)&item) || SHGetIDListFromObject((IUnknown *)item, &list) || !SHGetPathFromIDListW(list, text) ||
+		lstrcmpiW(text, second))
+		return 24;
+	if (SHCreateShellItemArrayFromIDLists(1, (PCIDLIST_ABSOLUTE_ARRAY)&list, &items) || IShellItemArray_GetCount(items, &count) || count != 1)
+		return 25;
+	IShellItemArray_Release(items);
+	IShellItem_Release(item);
+	ILFree(list);
+	if (SHCreateShellItemArray(place, NULL, 2, (PCUITEMID_CHILD_ARRAY)children, &items) || IShellItemArray_GetAttributes(items, SIATTRIBFLAGS_AND, SFGAO_FILESYSTEM | SFGAO_FOLDER, &attributes) != S_FALSE ||
+		attributes != SFGAO_FILESYSTEM)
+		return 26;
+	if (IShellItemArray_EnumItems(items, &walk) || IEnumShellItems_Skip(walk, 1) || IEnumShellItems_Next(walk, 1, &item, &given) || !item_is(item, second) || IEnumShellItems_Next(walk, 1, &item, &given) != S_FALSE)
+		return 27;
+	IEnumShellItems_Release(walk);
+	IShellItemArray_Release(items);
+	if (IShellItem_BindToHandler(parent, NULL, &BHID_EnumItems, &IID_IEnumShellItems, (void **)&walk))
+		return 28;
+	for (count = 0; IEnumShellItems_Next(walk, 1, &item, &given) == S_OK; ++count)
+		IShellItem_Release(item);
+	IEnumShellItems_Release(walk);
+	IShellItem_Release(parent);
+	if (count != 2)
+		return 29;
+	if (SHGetKnownFolderItem(&FOLDERID_Windows, KF_FLAG_DEFAULT, NULL, &IID_IShellItem, (void **)&item) || !item_is(item, L"C:\\Windows"))
+		return 30;
+	IShellItem_Release(item);
+	return 0;
+}
