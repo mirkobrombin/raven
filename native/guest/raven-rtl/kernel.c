@@ -712,6 +712,13 @@ struct thread_pool_io {
 	volatile LONG running;
 };
 
+/* What the callback asked to be done after it, for which it left a routine at the start of its instance. */
+static void thread_pool_returned(ULONG_PTR *instance)
+{
+	if (*instance)
+		((void (WINAPI *)(ULONG_PTR *))*instance)(instance);
+}
+
 DWORD WINAPI RavenThreadpoolIoWorker(struct io_completion_binding *binding)
 {
 	for (;;) {
@@ -727,6 +734,7 @@ DWORD WINAPI RavenThreadpoolIoWorker(struct io_completion_binding *binding)
 		io = (struct thread_pool_io *)key;
 		InterlockedIncrement(&io->running);
 		io->callback(instance, io->context, operation, done ? ERROR_SUCCESS : LAST_ERROR, bytes, io);
+		thread_pool_returned(instance);
 		InterlockedDecrement(&io->running);
 	}
 }
@@ -768,6 +776,7 @@ DWORD WINAPI RavenThreadpoolWorker(struct thread_pool_queue *pool)
 		InterlockedIncrement(&pool->taken);
 		work = (struct thread_pool_work *)key;
 		work->callback(instance, work->context, work->handle);
+		thread_pool_returned(instance);
 		InterlockedDecrement(&work->pending);
 	}
 }
