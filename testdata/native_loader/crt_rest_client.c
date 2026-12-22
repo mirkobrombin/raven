@@ -223,3 +223,76 @@ static void text(void)
 	CHECK(!_set_printf_count_output(1) && print(line, "ab%n%d", &key, 5) == 3 && key == 2 && same(line, "ab5"));
 	CHECK(_set_printf_count_output(0) == 1);
 }
+
+static void files_and_programs(void)
+{
+	typedef struct { unsigned attributes; long created, accessed, written; unsigned long size; char name[260]; } found_file;
+	typedef struct { unsigned device; unsigned short node, mode; short links, user, group; unsigned special; long size, accessed, written, changed; } file_status;
+	FROM(intptr_t, _findfirst32, (const char *, found_file *));
+	FROM(int, _findnext32, (intptr_t, found_file *));
+	FROM(int, _findclose, (intptr_t));
+	FROM(int, _stat32, (const char *, file_status *));
+	FROM(int, _wcreat, (const wchar_t *, int));
+	FROM(void *, _wfdopen, (int, const wchar_t *));
+	FROM(int, _putw, (int, void *));
+	FROM(int, fclose, (void *));
+	FROM(int, _putenv, (const char *));
+	FROM(int, _searchenv_s, (const char *, const char *, char *, size_t));
+	FROM(wchar_t *, _wmktemp, (wchar_t *));
+	FROM(intptr_t, _spawnl, (int, const char *, const char *, ...));
+	FROM(intptr_t, _spawnle, (int, const char *, const char *, ...));
+	FROM(intptr_t, _spawnv, (int, const char *, const char *const *));
+	FROM(intptr_t, _wspawnlp, (int, const wchar_t *, const wchar_t *, ...));
+	char folder[MAX_PATH], path[MAX_PATH], self[MAX_PATH], variable[MAX_PATH + 16];
+	wchar_t wide[MAX_PATH], name[] = L"testXXXXXX";
+	const char *const arguments[] = {"client", "child", NULL}, *const environment[] = {"RAVEN_CHILD=yes", NULL};
+	found_file found;
+	file_status status;
+	CHECK(GetTempPathA(MAX_PATH, folder) && GetModuleFileNameA(NULL, self, MAX_PATH));
+	wsprintfA(path, "%scrt rest.bin", folder);
+	MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH);
+	const int descriptor = _wcreat(wide, 0x180);
+	CHECK(descriptor >= 0);
+	void *const stream = _wfdopen(descriptor, L"wb");
+	CHECK(stream && _putw(0x01020304, stream) == 0x01020304 && !fclose(stream));
+	CHECK(!_stat32(path, &status) && status.size == 4 && status.written > 1600000000);
+	const intptr_t search = _findfirst32(path, &found);
+	CHECK(search != -1 && found.size == 4 && same(found.name, "crt rest.bin") && found.written == status.written);
+	CHECK(_findnext32(search, &found) == -1 && !_findclose(search));
+	wsprintfA(variable, "RAVEN_FOLDERS=C:\\nowhere;%s", folder);
+	CHECK(!_putenv(variable) && !_searchenv_s("crt rest.bin", "RAVEN_FOLDERS", variable, MAX_PATH) && !lstrcmpiA(variable, path));
+	CHECK(_searchenv_s("no such file", "RAVEN_FOLDERS", variable, MAX_PATH) == 2 && !variable[0]);
+	DeleteFileA(path);
+	CHECK(_wmktemp(name) && name[4] == L'a');
+	CHECK(_spawnl(0, self, "client", "child", NULL) == 42);
+	CHECK(_spawnv(0, self, arguments) == 42);
+	CHECK(_spawnle(0, self, "client", "child", NULL, environment) == 43);
+	MultiByteToWideChar(CP_ACP, 0, self, -1, wide, MAX_PATH);
+	CHECK(_wspawnlp(0, wide, L"client", L"child", NULL) == 42);
+}
+
+/* The descriptions a compiler keeps for: struct A, struct B, struct D : A, B, where A and B each have a virtual function. */
+#ifdef _WIN64
+typedef unsigned reference;
+#define REFER(object) ((unsigned)((const char *)&(object) - (const char *)GetModuleHandleW(NULL)))
+#else
+typedef const void *reference;
+#define REFER(object) ((const void *)&(object))
+#endif
+typedef struct { const void *table; char *readable; char mangled[24]; } type;
+typedef struct { reference type; unsigned contained; int offsets[3]; unsigned attributes; } base;
+typedef struct { unsigned signature, attributes, count; reference bases; } hierarchy;
+typedef struct {
+	unsigned signature, offset, constructor_offset;
+	reference type, hierarchy;
+#ifdef _WIN64
+	unsigned self;
+#endif
+} locator;
+
+static type types[4] = {{0, 0, ".?AUA@@"}, {0, 0, ".?AUB@@"}, {0, 0, ".?AUD@one@@"}, {0, 0, ".?AUX@@"}};
+static base bases[3];
+static reference list[3];
+static hierarchy whole;
+static locator locators[2];
+static const void *tables[2][2];
