@@ -176,11 +176,18 @@ def main():
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "dragdrop.c", "-o", shell_objects[17]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "restricted.c", "-o", shell_objects[18]])
     # The common dialogs of comdlg32.dll beside the file dialog, and the paths shlwapi fits to a width.
+    failures = []
     for source in ("commdlg", "color", "font", "find", "compact", "itemarray", "itemlist", "filedrop", "browse", "opening",
                    "oleclass", "oleadvise", "olemenu", "comcalls", "moniker", "monikerbind",
                    "olepicture", "olecache", "olehandler", "olecontain", "oleicon", "olewire"):
         shell_objects.append(objects / f"shell_{source}.o")
-        run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
+        try:
+            run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
+        except RuntimeError as failure:
+            failures.append(str(failure))
+    # One build tells what is wrong with every source.
+    if failures:
+        raise RuntimeError("".join(failures))
     shell_defined = decorated(shell_objects)
     shell_names = ("GetRunningObjectTable", "CreateItemMoniker", "CoCreateInstance", "CoCreateInstanceEx", "CoGetClassObject", "CoGetTreatAsClass", "CoGetMalloc", "SHCreateItemFromParsingName", "SHGetPropertyStoreForWindow", "PropVariantClear", "SHAppBarMessage", "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError", "GetFileTitleW", "GetOpenFileNameA", "GetSaveFileNameA", "GetFileTitleA", "ChooseColorA", "ChooseColorW",
                    "ChooseFontA", "ChooseFontW", "FindTextA", "FindTextW", "ReplaceTextA", "ReplaceTextW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
