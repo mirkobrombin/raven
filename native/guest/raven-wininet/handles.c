@@ -403,3 +403,66 @@ static void connect_later(struct task *task)
 	const DWORD error = ftp_connect(task->handle);
 	complete(task->handle, error ? 0 : (DWORD_PTR)task->handle->name, error);
 }
+
+HINTERNET WINAPI InternetConnectW(HINTERNET parent, LPCWSTR server, INTERNET_PORT port, LPCWSTR user, LPCWSTR password, DWORD service, DWORD flags,
+	DWORD_PTR context)
+{
+	struct handle *session, *connection;
+	HINTERNET name = NULL;
+	DWORD kind, error = 0;
+	if (service == INTERNET_SERVICE_HTTP)
+		kind = INTERNET_HANDLE_TYPE_CONNECT_HTTP;
+	else if (service == INTERNET_SERVICE_FTP)
+		kind = INTERNET_HANDLE_TYPE_CONNECT_FTP;
+	else
+		return (void *)(ULONG_PTR)fail(ERROR_INVALID_PARAMETER);
+	if (!server || !server[0])
+		return (void *)(ULONG_PTR)fail(ERROR_INVALID_PARAMETER);
+	session = hold(parent, INTERNET_HANDLE_TYPE_INTERNET);
+	if (!session)
+		return NULL;
+	connection = make_handle(kind, session, flags, context);
+	release(session);
+	if (!connection)
+		return (void *)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
+	connection->host = copy_text(server);
+	connection->port = port;
+	connection->service = service;
+	connection->user = copy_text(user);
+	connection->password = copy_text(password);
+	notify(connection, INTERNET_STATUS_HANDLE_CREATED, &connection->name, sizeof connection->name);
+	if (service == INTERNET_SERVICE_FTP) {
+		if (runs_later(connection, context)) {
+			struct task *task = take(sizeof *task);
+			if (task)
+				run_later(connection, task, connect_later);
+			error = task ? ERROR_IO_PENDING : ERROR_NOT_ENOUGH_MEMORY;
+			if (!task)
+				close_handle(connection);
+			release(connection);
+			SetLastError(error);
+			return NULL;
+		}
+		error = ftp_connect(connection);
+	}
+	if (error)
+		close_handle(connection);
+	else
+		name = connection->name;
+	release(connection);
+	SetLastError(error);
+	return name;
+}
+
+HINTERNET WINAPI InternetConnectA(HINTERNET parent, LPCSTR server, INTERNET_PORT port, LPCSTR user, LPCSTR password, DWORD service, DWORD flags,
+	DWORD_PTR context)
+{
+	WCHAR *wide_server = widen(server), *wide_user = widen(user), *wide_password = widen(password);
+	const HINTERNET name = InternetConnectW(parent, wide_server, port, wide_user, wide_password, service, flags, context);
+	const DWORD error = GetLastError();
+	give_back(wide_server);
+	give_back(wide_user);
+	give_back(wide_password);
+	SetLastError(error);
+	return name;
+}
