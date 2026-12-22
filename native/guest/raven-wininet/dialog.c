@@ -94,3 +94,86 @@ static WCHAR *realm_of(const struct handle *request, BOOL proxy)
 		}
 	return NULL;
 }
+
+static BOOL ask_credentials(HWND owner, struct handle *request, BOOL proxy)
+{
+	struct credentials asked = {proxy ? session_of(request) : request, NULL};
+	/* A dialog's description has to start at a multiple of four. */
+	struct template __attribute__((aligned(4))) template = {{0}, 0};
+	const DWORD style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+	WCHAR *realm = realm_of(request, proxy);
+	struct text prompt = {0};
+	INT_PTR answer;
+	add_text(&prompt, proxy ? L"The proxy server" : L"The server ");
+	add_text(&prompt, proxy ? L"" : request->host);
+	add_text(&prompt, L" asks for a user name and a password.");
+	if (realm && realm[0]) {
+		add_text(&prompt, L"\nIt says: ");
+		/* Kept short, as the text is the server's. */
+		add_part(&prompt, realm, lstrlenW(realm) > 100 ? 100 : lstrlenW(realm));
+	}
+	put_word(&template, LOWORD(style));
+	put_word(&template, HIWORD(style));
+	put_word(&template, 0);
+	put_word(&template, 0);
+	put_word(&template, 7);
+	put_word(&template, 0);
+	put_word(&template, 0);
+	put_word(&template, 220);
+	put_word(&template, 104);
+	put_word(&template, 0);
+	put_word(&template, 0);
+	put_string(&template, L"Password needed");
+	put_word(&template, 8);
+	put_string(&template, L"MS Shell Dlg");
+	put_control(&template, SS_LEFT | SS_NOPREFIX, 7, 7, 206, 26, (WORD)-1, 0x82, prompt.data && prompt.length < 256 ? prompt.data : L"");
+	put_control(&template, SS_LEFT, 7, 40, 60, 8, (WORD)-1, 0x82, L"&User name:");
+	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 70, 38, 143, 12, NAME_FIELD, 0x81, L"");
+	put_control(&template, SS_LEFT, 7, 58, 60, 8, (WORD)-1, 0x82, L"&Password:");
+	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, 70, 56, 143, 12, PASSWORD_FIELD, 0x81, L"");
+	put_control(&template, BS_DEFPUSHBUTTON | WS_TABSTOP, 108, 82, 50, 14, IDOK, 0x80, L"OK");
+	put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 163, 82, 50, 14, IDCANCEL, 0x80, L"Cancel");
+	answer = DialogBoxIndirectParamW(this_module, (const DLGTEMPLATE *)template.words, owner, credentials_procedure, (LPARAM)&asked);
+	give_back(prompt.data);
+	give_back(realm);
+	return answer == IDOK;
+}
+
+struct question {
+	DWORD error, security;
+	const WCHAR *text;
+};
+
+static const struct question questions[] = {
+	{ERROR_INTERNET_INVALID_CA, SECURITY_FLAG_IGNORE_UNKNOWN_CA, L"The security certificate was issued by an authority that is not trusted."},
+	{ERROR_INTERNET_SEC_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_CN_INVALID, L"The name on the security certificate is not the name of the site."},
+	{ERROR_INTERNET_SEC_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, L"The security certificate has expired or is not valid yet."},
+	{ERROR_INTERNET_SEC_CERT_REV_FAILED, SECURITY_FLAG_IGNORE_REVOCATION, L"Whether the security certificate has been revoked could not be checked."},
+	{ERROR_INTERNET_SEC_CERT_ERRORS, SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+		SECURITY_FLAG_IGNORE_WRONG_USAGE, L"There are problems with the security certificate."},
+	{ERROR_INTERNET_HTTP_TO_HTTPS_ON_REDIR, 0, L"You are about to go to a secure page."},
+	{ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR, 0, L"You are about to leave a secure page. Others may see what you send."},
+	{ERROR_INTERNET_MIXED_SECURITY, 0, L"Parts of this page are not secure."},
+	{ERROR_INTERNET_POST_IS_NON_SECURE, 0, L"What you are sending is not protected, and others may see it."},
+	{ERROR_INTERNET_CHG_POST_IS_NON_SECURE, 0, L"What you are sending is not protected, and others may see it."},
+};
+
+static DWORD ask_question(HWND owner, struct handle *request, const struct question *question, DWORD flags)
+{
+	struct text text = {0};
+	int answer;
+	/* Without a window nobody has agreed to anything. */
+	if (flags & FLAGS_ERROR_UI_FLAGS_NO_UI)
+		return ERROR_CANCELLED;
+	add_text(&text, request && request->host ? request->host : L"");
+	add_text(&text, request && request->host ? L"\n\n" : L"");
+	add_text(&text, question->text);
+	add_text(&text, L"\n\nDo you want to continue?");
+	answer = MessageBoxW(owner, text.data, L"Security", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+	give_back(text.data);
+	if (answer != IDYES)
+		return ERROR_CANCELLED;
+	if (request && (flags & FLAGS_ERROR_UI_FLAGS_CHANGE_OPTIONS))
+		request->security |= question->security;
+	return ERROR_SUCCESS;
+}
