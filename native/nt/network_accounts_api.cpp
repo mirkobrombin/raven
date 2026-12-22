@@ -351,3 +351,64 @@ private:
 		});
 		registry.add("NetFreeAadJoinInformation", 1, [](ApiCall &) {});
 	}
+
+	void add_empty_lists()
+	{
+		const auto none = [](ApiCall &, RecordBlock &) { return 0U; };
+		give("NetShareEnum", 7, 2, true, none);
+		give("NetConnectionEnum", 8, 3, true, none);
+		give("NetFileEnum", 9, 4, true, none);
+		give("NetSessionEnum", 9, 4, true, none);
+		give("NetUseEnum", 7, 2, true, none);
+		give("NetWkstaTransportEnum", 7, 2, true, none);
+		// The drives by their letters, three characters each.
+		give("NetServerDiskEnum", 7, 2, true, [](ApiCall &, RecordBlock &block) {
+			block.half(u'C').half(u':').half(0).end();
+			return 0U;
+		});
+	}
+
+	void add_refusals()
+	{
+		struct Refusal {
+			const char *name;
+			uint32_t arguments, status;
+		};
+		// Accounts, groups and shares are the host's to change; what is asked for by name is not there.
+		static constexpr Refusal refusals[] = {{"NetUserAdd", 4, error_access_denied}, {"NetUserDel", 2, error_access_denied}, {"NetUserSetInfo", 5, error_access_denied},
+			{"NetUserChangePassword", 4, error_access_denied}, {"NetUserModalsSet", 4, error_access_denied}, {"NetGroupAdd", 4, error_access_denied},
+			{"NetGroupAddUser", 3, error_access_denied}, {"NetGroupDel", 2, error_access_denied}, {"NetGroupDelUser", 3, error_access_denied},
+			{"NetGroupSetInfo", 5, error_access_denied}, {"NetGroupSetUsers", 5, error_access_denied}, {"NetLocalGroupAdd", 4, error_access_denied},
+			{"NetLocalGroupAddMembers", 5, error_access_denied}, {"NetLocalGroupDel", 2, error_access_denied}, {"NetLocalGroupDelMembers", 5, error_access_denied},
+			{"NetLocalGroupSetInfo", 5, error_access_denied}, {"NetLocalGroupSetMembers", 5, error_access_denied}, {"NetServerSetInfo", 4, error_access_denied},
+			{"NetServerComputerNameAdd", 3, error_access_denied}, {"NetServerComputerNameDel", 2, error_access_denied}, {"NetShareAdd", 4, error_access_denied},
+			{"NetShareSetInfo", 5, error_access_denied}, {"NetWkstaSetInfo", 4, error_access_denied}, {"NetWkstaTransportAdd", 4, error_access_denied},
+			{"NetWkstaTransportDel", 3, error_access_denied}, {"NetShareDel", 3, share_not_found}, {"NetShareGetInfo", 4, share_not_found}, {"NetShareCheck", 3, not_shared},
+			{"NetSessionDel", 3, session_not_found}, {"NetSessionGetInfo", 5, session_not_found}, {"NetFileGetInfo", 4, file_not_found}, {"NetFileClose", 2, file_not_found},
+			{"NetUseGetInfo", 4, error_not_connected}, {"NetUseDel", 3, error_not_connected}, {"NetUseAdd", 4, error_bad_network_path}, {"NetServerEnum", 9, no_browser_servers},
+			{"NetMessageBufferSend", 5, error_not_supported}, {"NetMessageNameAdd", 2, error_not_supported}, {"NetMessageNameDel", 2, error_not_supported},
+			{"NetMessageNameEnum", 7, error_not_supported}, {"NetStatisticsGet", 5, error_not_supported}, {"NetValidatePasswordPolicy", 5, error_not_supported},
+			{"NetValidatePasswordPolicyFree", 1, 0}};
+		for (const auto &refusal : refusals)
+			registry.add(refusal.name, refusal.arguments, [status = refusal.status](ApiCall &call) { call.ret(status); });
+		// NetBIOS has no adapter here: the control block and the call both say so.
+		registry.add("Netbios", 1, [](ApiCall &call) {
+			constexpr uint8_t not_there = 0x34;
+			if (call[0])
+				call.store<uint8_t>(call[0] + 1, not_there);
+			call.ret(not_there);
+		});
+	}
+
+	ApiRegistry &registry;
+	KernelContext &context;
+};
+
+}
+
+void register_network_accounts_api(ApiRegistry &registry, KernelContext &context)
+{
+	NetworkAccounts(registry, context).add_all();
+}
+
+}
