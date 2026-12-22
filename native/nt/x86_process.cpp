@@ -974,7 +974,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	windows.register_api(shared_api);
 	desktop.register_gdi_api(shared_api);
 	desktop.register_figure_api(shared_api);
+	desktop.register_mapping_api(shared_api);
 	desktop.register_text_api(shared_api);
+	desktop.register_mapped_api(shared_api);
 	desktop.register_image_api(shared_api);
 	NativeX86Compat compat(process, environment, windows);
 	compat.set_traps(&traps);

@@ -4146,7 +4146,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	};
 	desktop.register_gdi_api(desktop_api);
 	desktop.register_figure_api(desktop_api);
+	desktop.register_mapping_api(desktop_api);
 	desktop.register_text_api(desktop_api);
+	desktop.register_mapped_api(desktop_api);
 	desktop.register_image_api(desktop_api);
 	apply_registry_settings(hive);
 	__atomic_store_n(&served_block[theme_state / 8], classic_theme() ? 1 : 2, __ATOMIC_RELEASE);

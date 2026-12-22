@@ -1,4 +1,5 @@
 #include "api.h"
+#include "mapping.h"
 #include "gdi.h"
 #include "nt/kernel_context.h"
 #include "nt/text.h"
@@ -184,7 +185,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		return *dc;
 	};
 	const auto selected_font = [this](const DesktopDC &dc) -> const DesktopFont & {
-		const auto *font = objects.font(dc.font);
+		const auto *font = context_font(objects, dc);
 		if (!font)
 			throw uint32_t(6);
 		return *font;
@@ -212,7 +213,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	const auto draw_run = [this, measured_advances](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
 		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false) -> int32_t {
 		Painter painter(objects, dc);
-		const auto &font = *objects.font(dc.font);
+		const auto &font = *context_font(objects, dc);
 		const auto metrics = objects.text().logical_metrics(font.definition);
 		const auto units = to_units(text);
 		// lfEscapement turns the run about its reference point, in tenths of a degree counterclockwise.
@@ -1313,7 +1314,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	registry.add("ScriptStringAnalyse", 13, [=, this](ApiCall &call) {
 		try {
 			auto &dc = require_dc(call, 0);
-			const auto &font = selected_font(dc);
+			// Uniscribe measures in logical units; ScriptStringOut converts what it draws.
+			selected_font(dc);
+			const auto &font = *objects.font(dc.font);
 			const int32_t length = call.i32(2), charset = call.i32(4);
 			const uint32_t flags = call.u32(5);
 			if (length <= 0 || length > 65536 || !call[1] || !call[12]) {
@@ -1819,11 +1822,13 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(0x80070057);
 			return;
 		}
-		const int32_t x = call.i32(1), y = call.i32(2);
+		const DeviceMap map(*dc);
 		const uint32_t options = call.u32(3);
 		std::optional<DesktopRect> rect;
 		if (call[4])
 			rect = DesktopRect{call.load<int32_t>(call[4]), call.load<int32_t>(call[4] + 4), call.load<int32_t>(call[4] + 8), call.load<int32_t>(call[4] + 12)};
+		if (rect)
+			rect = map.box(*rect);
 		const int32_t count = int32_t(entry->text.size());
 		const int32_t low = std::clamp(call.i32(5), 0, count), high = std::clamp(call.i32(6), 0, count);
 		const bool disabled = call.u32(7) != 0;
@@ -1840,7 +1845,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				dc->text_color = objects.system_color(14);
 				dc->background_mode = 2;
 			}
-			draw_run(*dc, x + entry->position[size_t(from)], y, options, rect ? &*rect : nullptr, std::u16string_view(entry->text).substr(size_t(from), size_t(to - from)), {});
+			const auto [x, y] = map.point(double(call.i32(1)) + entry->position[size_t(from)], call.i32(2));
+			draw_run(*dc, x, y, options, rect ? &*rect : nullptr, std::u16string_view(entry->text).substr(size_t(from), size_t(to - from)), {});
 			dc->text_color = disabled ? objects.system_color(17) : saved_text;
 			dc->background_color = saved_background;
 			dc->background_mode = saved_mode;

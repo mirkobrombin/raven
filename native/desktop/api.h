@@ -22,6 +22,10 @@ public:
 	// GDI entry points that follow the shared registry conventions; they take precedence over the older dispatchers.
 	void register_gdi_api(ApiRegistry &registry);
 	void register_figure_api(ApiRegistry &registry);
+	// The mapping modes, extents, origins and transforms of a context, and the conversions between its coordinates.
+	void register_mapping_api(ApiRegistry &registry);
+	// Puts the conversion to device units in front of the drawing calls registered so far, for the contexts that are mapped.
+	void register_mapped_api(ApiRegistry &registry);
 	void register_text_api(ApiRegistry &registry);
 	void register_image_api(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
@@ -53,6 +57,8 @@ public:
 	void apply_deferred(uint32_t operation, uint64_t handle);
 
 private:
+	void register_mapped_images(ApiRegistry &registry);
+	void register_mapped_text(ApiRegistry &registry);
 
 	NativeProcess &process;
 	NativeEnvironment &environment;
