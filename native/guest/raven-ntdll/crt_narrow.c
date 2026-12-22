@@ -183,3 +183,76 @@ NATIVE_C(char *) strstr(const char *text, const char *part)
 			return NULL;
 	}
 }
+
+NATIVE_C(char *) strtok_s(char *text, const char *separators, char **state)
+{
+	if (!text && !(text = *state))
+		return NULL;
+	text += strspn(text, separators);
+	if (!*text) {
+		*state = text;
+		return NULL;
+	}
+	char *end = text + strcspn(text, separators);
+	*state = end;
+	if (*end) {
+		*end = 0;
+		*state = end + 1;
+	}
+	return text;
+}
+
+static int compare_folded(const char *left, const char *right, size_t count)
+{
+	for (; count; --count, ++left, ++right) {
+		const int difference = (int)(unsigned char)lower(*left) - (int)(unsigned char)lower(*right);
+		if (difference || !*left)
+			return difference;
+	}
+	return 0;
+}
+
+NATIVE_C(int) _stricmp(const char *left, const char *right) { return compare_folded(left, right, (size_t)-1); }
+NATIVE_C(int) _strcmpi(const char *left, const char *right) { return compare_folded(left, right, (size_t)-1); }
+NATIVE_C(int) _strnicmp(const char *left, const char *right, size_t count) { return compare_folded(left, right, count); }
+
+NATIVE_C(char *) _strlwr(char *text)
+{
+	for (char *at = text; *at; ++at)
+		*at = lower(*at);
+	return text;
+}
+
+NATIVE_C(char *) _strupr(char *text)
+{
+	for (char *at = text; *at; ++at)
+		*at = upper(*at);
+	return text;
+}
+
+static int check_text(char *text, size_t room)
+{
+	if (!text)
+		return SMALLEST_ERROR;
+	if (strnlen(text, room) < room)
+		return 0;
+	if (room)
+		*text = 0;
+	return SMALLEST_ERROR;
+}
+
+NATIVE_C(int) _strlwr_s(char *text, size_t room)
+{
+	const int error = check_text(text, room);
+	if (!error)
+		_strlwr(text);
+	return error;
+}
+
+NATIVE_C(int) _strupr_s(char *text, size_t room)
+{
+	const int error = check_text(text, room);
+	if (!error)
+		_strupr(text);
+	return error;
+}
