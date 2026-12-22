@@ -58,3 +58,71 @@ static backup *backup_of(void **context)
 		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
 	return *context;
 }
+
+NATIVE(BOOL) BackupRead(HANDLE file, BYTE *buffer, DWORD size, DWORD *count, BOOL abort, BOOL security, void **context)
+{
+	if (abort)
+		return end_backup(context);
+	const BOOL starts = !*context;
+	backup *state = backup_of(context);
+	BY_HANDLE_FILE_INFORMATION about;
+	*count = 0;
+	if (!state)
+		return FALSE;
+	if (starts) {
+		LARGE_INTEGER length = {0};
+		WIN32_STREAM_ID id = {.dwStreamId = BACKUP_DATA};
+		if (!GetFileInformationByHandle(file, &about)) {
+			const DWORD error = GetLastError();
+			end_backup(context);
+			SetLastError(error);
+			return FALSE;
+		}
+		/* A directory has no data, so no stream. */
+		state->done = header_size;
+		if (!(about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+			length.LowPart = about.nFileSizeLow;
+			length.HighPart = (LONG)about.nFileSizeHigh;
+			id.Size = length;
+			CopyMemory(state->header, &id, header_size);
+			state->done = 0;
+			state->left = length.QuadPart;
+		}
+	}
+	const DWORD part = min(size, header_size - state->done);
+	CopyMemory(buffer, state->header + state->done, part);
+	state->done += part;
+	*count = part;
+	if (state->done == header_size && state->left && size > part) {
+		DWORD read = 0;
+		if (!ReadFile(file, buffer + part, (DWORD)min(state->left, size - part), &read, NULL))
+			return FALSE;
+		/* A file that became shorter ends its stream early. */
+		state->left = read ? state->left - read : 0;
+		*count += read;
+	}
+	return TRUE;
+}
+
+NATIVE(BOOL) BackupSeek(HANDLE file, DWORD low, DWORD high, DWORD *low_moved, DWORD *high_moved, void **context)
+{
+	backup *state = *context;
+	const ULONGLONG wanted = (ULONGLONG)high << 32 | low;
+	*low_moved = *high_moved = 0;
+	if (!state || state->done != header_size) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	/* It never goes past the end of the stream. */
+	const LARGE_INTEGER step = {.QuadPart = (LONGLONG)min(wanted, state->left)};
+	if (!SetFilePointerEx(file, step, NULL, FILE_CURRENT))
+		return FALSE;
+	state->left -= step.QuadPart;
+	*low_moved = step.LowPart;
+	*high_moved = (DWORD)step.HighPart;
+	if ((ULONGLONG)step.QuadPart < wanted) {
+		SetLastError(ERROR_SEEK);
+		return FALSE;
+	}
+	return TRUE;
+}
