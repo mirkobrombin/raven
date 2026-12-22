@@ -86,3 +86,76 @@ static void release(void *member)
 {
 	hold(member, NULL);
 }
+
+/* Lets go of the object that ran. The pictures the cache has are what is left of it. */
+static void stop(handler *self)
+{
+	IOleObject *server = self->server;
+	if (!server)
+		return;
+	IUnknown_AddRef(self->outer);
+	self->server = NULL;
+	IOleCacheControl_OnStop(self->control);
+	if (self->data_connection)
+		IDataObject_DUnadvise(self->server_data, self->data_connection);
+	if (self->object_connection)
+		IOleObject_Unadvise(server, self->object_connection);
+	self->data_connection = self->object_connection = 0;
+	release(&self->server_data);
+	release(&self->server_persist);
+	IOleObject_Release(server);
+	IUnknown_Release(self->outer);
+}
+
+/* The object itself: from its source, from the factory of its class, or from the program of the class. */
+static HRESULT make_server(handler *self, IBindCtx *context, IOleObject **out)
+{
+	if (!self->linked)
+		return self->factory ? IClassFactory_CreateInstance(self->factory, NULL, &IID_IOleObject, (void **)out) :
+			CoCreateInstance(&self->clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IOleObject, (void **)out);
+	if (!self->source)
+		return MK_E_UNAVAILABLE;
+	return context ? IMoniker_BindToObject(self->source, context, NULL, &IID_IOleObject, (void **)out) : BindMoniker(self->source, 0, &IID_IOleObject, (void **)out);
+}
+
+/* Gives the object the storage of the document; what a link leads to has its own. */
+static HRESULT load_server(handler *self)
+{
+	if (self->linked || !self->storage || FAILED(IOleObject_QueryInterface(self->server, &IID_IPersistStorage, (void **)&self->server_persist)))
+		return S_OK;
+	return self->loaded ? IPersistStorage_Load(self->server_persist, self->storage) : IPersistStorage_InitNew(self->server_persist, self->storage);
+}
+
+static HRESULT run(handler *self, IBindCtx *context)
+{
+	static const FORMATETC any = {0, NULL, (DWORD)-1, -1, (DWORD)-1};
+	FORMATETC format = any;
+	if (self->server || self->picture)
+		return S_OK;
+	HRESULT result = make_server(self, context, &self->server);
+	if (FAILED(result)) {
+		self->server = NULL;
+		return result;
+	}
+	result = load_server(self);
+	if (FAILED(result)) {
+		stop(self);
+		return result;
+	}
+	if (!self->linked) {
+		if (self->site)
+			IOleObject_SetClientSite(self->server, self->site);
+		if (self->application)
+			IOleObject_SetHostNames(self->server, self->application, self->document);
+	}
+	if (FAILED(IOleObject_Advise(self->server, &self->sink, &self->object_connection)))
+		self->object_connection = 0;
+	if (FAILED(IOleObject_QueryInterface(self->server, &IID_IDataObject, (void **)&self->server_data)))
+		return S_OK;
+	if (FAILED(IDataObject_DAdvise(self->server_data, &format, ADVF_NODATA, &self->sink, &self->data_connection)))
+		self->data_connection = 0;
+	IOleCacheControl_OnRun(self->control, self->server_data);
+	return S_OK;
+}
+
+/* --- The object. --- */
