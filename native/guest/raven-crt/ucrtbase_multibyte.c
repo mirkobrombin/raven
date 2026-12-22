@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* The rest of the multibyte strings: the classes of double byte characters, the Japanese conversions, and the copies, counts and
+ * comparisons by characters and by bytes. Included by ucrtbase.c after the parts it takes its helpers from. */
+
+/* A function whose name the public headers declare in their own way, or define inline: it has a name of its own here, and the export the
+ * documented one. */
+#define OWN(type, name) \
+	__asm__(".section .drectve\n\t.ascii \" -export:" #name "=raven_crt_" #name "\"\n\t.text"); \
+	type raven_crt_##name
+
+/* ---- classes ---- */
+
+static int mb_japanese(void) { return _getmbcp() == 932; }
+
+/* Whether a byte can be the second of a character, by the ranges of the four double byte code pages. */
+static int mb_trail(unsigned c)
+{
+	switch (_getmbcp()) {
+	case 932: return (c >= 0x40 && c <= 0x7e) || (c >= 0x80 && c <= 0xfc);
+	case 936: return (c >= 0x40 && c <= 0x7e) || (c >= 0x80 && c <= 0xfe);
+	case 949: return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0x81 && c <= 0xfe);
+	case 950: return (c >= 0x40 && c <= 0x7e) || (c >= 0xa1 && c <= 0xfe);
+	default: return 0;
+	}
+}
+
+static int mb_legal(unsigned code) { return code > 0xff && code <= 0xffff && mb_lead((unsigned char)(code >> 8)) && mb_trail(code & 0xff); }
+static int mb_within(unsigned code, unsigned first, unsigned last) { return mb_japanese() && mb_legal(code) && code >= first && code <= last; }
+
+OWN(int, _ismbbtrail)(unsigned c) { return mb_trail(c & 0xff); }
+OWN(int, _ismbbkana)(unsigned c) { return mb_japanese() && c >= 0xa1 && c <= 0xdf; }
+OWN(int, _ismbclegal)(unsigned code) { return mb_legal(code); }
+OWN(int, _ismbcgraph)(unsigned code) { return code > 0xff ? mb_legal(code) : code > 0x20 && code < 0x7f; }
+OWN(int, _ismbcpunct)(unsigned code) { return code < 0x80 && ispunct((int)code); }
+OWN(int, _ismbclower)(unsigned code) { return (code >= 'a' && code <= 'z') || mb_within(code, 0x8281, 0x829a); }
+OWN(int, _ismbcupper)(unsigned code) { return (code >= 'A' && code <= 'Z') || mb_within(code, 0x8260, 0x8279); }
+OWN(int, _ismbchira)(unsigned code) { return mb_within(code, 0x829f, 0x82f1); }
+OWN(int, _ismbckata)(unsigned code) { return mb_within(code, 0x8340, 0x8396); }
+OWN(int, _ismbcsymbol)(unsigned code) { return mb_within(code, 0x8141, 0x81ac); }
+/* The symbols, and the two levels of the Japanese standard's ideographs. */
+OWN(int, _ismbcl0)(unsigned code) { return mb_within(code, 0x8140, 0x889e); }
+OWN(int, _ismbcl1)(unsigned code) { return mb_within(code, 0x889f, 0x9872); }
+OWN(int, _ismbcl2)(unsigned code) { return mb_within(code, 0x989f, 0xeaa4); }
+
+/* Whether `at` is the second byte of a character, judged from the start of the text. */
+OWN(int, _ismbstrail)(const unsigned char *start, const unsigned char *at)
+{
+	while (*start && start < at)
+		start += mb_size(start);
+	return start > at ? -1 : 0;
+}
+
+/* What a byte is after one of the given kind: single 0, lead 1, trail 2, and -1 for one that cannot stand there. */
+OWN(int, _mbbtype)(unsigned char c, int previous)
+{
+	if (previous == 1)
+		return mb_trail(c) ? 2 : -1;
+	return mb_lead(c) ? 1 : c < 0x20 || c == 0x7f ? -1 : 0;
+}
+
+OWN(int, _mbsbtype)(const unsigned char *text, size_t count)
+{
+	int type = 0;
+	for (size_t at = 0; at <= count; ++at) {
+		if (!text[at])
+			return -1;
+		type = raven_crt__mbbtype(text[at], type);
+	}
+	return type;
+}
+
+/* ---- Japanese ---- */
+
+/* The wide forms of the single byte characters: 0x20 to 0x3f, the punctuation after them, and the katakana from 0xa1. */
+static const unsigned short mb_symbols[] = {0x8140, 0x8149, 0x8168, 0x8194, 0x8190, 0x8193, 0x8195, 0x8166, 0x8169, 0x816a, 0x8196, 0x817b, 0x8143,
+	0x817c, 0x8144, 0x815e, 0x824f, 0x8250, 0x8251, 0x8252, 0x8253, 0x8254, 0x8255, 0x8256, 0x8257, 0x8258, 0x8146, 0x8147, 0x8183, 0x8181, 0x8184,
+	0x8148, 0x8197};
+static const unsigned short mb_brackets[] = {0x816d, 0x818f, 0x816e, 0x814f, 0x8151, 0x8165}, mb_braces[] = {0x816f, 0x8162, 0x8170, 0x8150};
+static const unsigned short mb_katakana[] = {0x8142, 0x8175, 0x8176, 0x8141, 0x8145, 0x8392, 0x8340, 0x8342, 0x8344, 0x8346, 0x8348, 0x8383, 0x8385,
+	0x8387, 0x8362, 0x815b, 0x8341, 0x8343, 0x8345, 0x8347, 0x8349, 0x834a, 0x834c, 0x834e, 0x8350, 0x8352, 0x8354, 0x8356, 0x8358, 0x835a, 0x835c,
+	0x835e, 0x8360, 0x8363, 0x8365, 0x8367, 0x8369, 0x836a, 0x836b, 0x836c, 0x836d, 0x836e, 0x8371, 0x8374, 0x8377, 0x837a, 0x837d, 0x837e, 0x8380,
+	0x8381, 0x8382, 0x8384, 0x8386, 0x8388, 0x8389, 0x838a, 0x838b, 0x838c, 0x838d, 0x838f, 0x8393, 0x814a, 0x814b};
