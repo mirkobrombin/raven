@@ -82,3 +82,84 @@ static void drop_entry(data_cache *self, entry *item)
 	clear_medium(item);
 	HeapFree(GetProcessHeap(), 0, item);
 }
+
+static entry *new_entry(data_cache *self, const FORMATETC *format, DWORD flags)
+{
+	entry **at = &self->entries, *item = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *item);
+	if (!item)
+		return NULL;
+	while (*at)
+		at = &(*at)->next;
+	*at = item;
+	item->format = *format;
+	item->format.ptd = NULL;
+	item->flags = flags;
+	item->id = ++self->last;
+	return item;
+}
+
+/* The entry of a format. A bitmap is kept as a device independent one, and answers for both. */
+static entry *find_entry(data_cache *self, const FORMATETC *format)
+{
+	const CLIPFORMAT wanted = format->cfFormat == CF_BITMAP ? CF_DIB : format->cfFormat;
+	entry *item;
+	for (item = self->entries; item; item = item->next)
+		if (item->format.dwAspect == format->dwAspect && item->format.lindex == format->lindex && (wanted ? item->format.cfFormat == wanted : item->view))
+			return item;
+	return NULL;
+}
+
+/* The entry with a picture of an aspect. */
+static entry *visible_entry(data_cache *self, DWORD aspect)
+{
+	entry *item;
+	for (item = self->entries; item; item = item->next)
+		if (item->format.dwAspect == aspect && item->medium.tymed != TYMED_NULL && raven_picture_medium(item->format.cfFormat))
+			return item;
+	return NULL;
+}
+
+static void view_changed(data_cache *self, DWORD aspect)
+{
+	IAdviseSink *viewer = self->viewer;
+	self->dirty = TRUE;
+	if (!viewer || !(self->view_aspect & aspect))
+		return;
+	IAdviseSink_AddRef(viewer);
+	if (self->view_flags & ADVF_ONLYONCE) {
+		self->viewer = NULL;
+		IAdviseSink_Release(viewer);
+	}
+	IAdviseSink_OnViewChange(viewer, aspect, -1);
+	IAdviseSink_Release(viewer);
+}
+
+/* Keeps data in an entry: the medium itself when it is given away, else a copy of it. */
+static HRESULT keep(data_cache *self, entry *item, const FORMATETC *format, STGMEDIUM *medium, BOOL given)
+{
+	STGMEDIUM kept;
+	HRESULT result = S_OK;
+	if (format->cfFormat == CF_BITMAP) {
+		ZeroMemory(&kept, sizeof kept);
+		kept.hGlobal = raven_dib_of(medium->hBitmap);
+		if (!kept.hGlobal)
+			return DV_E_STGMEDIUM;
+		kept.tymed = TYMED_HGLOBAL;
+		if (given)
+			ReleaseStgMedium(medium);
+	} else if (given && !medium->pUnkForRelease) {
+		kept = *medium;
+	} else {
+		result = raven_copy_medium(format, medium, &kept);
+		if (FAILED(result))
+			return result;
+		if (given)
+			ReleaseStgMedium(medium);
+	}
+	clear_medium(item);
+	item->medium = kept;
+	item->format.cfFormat = format->cfFormat == CF_BITMAP ? CF_DIB : format->cfFormat;
+	item->format.tymed = kept.tymed;
+	view_changed(self, item->format.dwAspect);
+	return result;
+}
