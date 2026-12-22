@@ -420,3 +420,97 @@ static HRESULT named_by_file(IBindCtx *context, LPCOLESTR name, ULONG *eaten, IM
 	}
 	return name[0] == '\\' || (name[0] && name[1] == ':') ? MK_E_CANTOPENFILE : MK_E_SYNTAX;
 }
+
+HRESULT WINAPI MkParseDisplayName(LPBC context, LPCOLESTR name, ULONG *eaten, LPMONIKER *out)
+{
+	IMoniker *whole = NULL, *next, *longer;
+	ULONG part = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!context || !name || !*name || !eaten)
+		return E_INVALIDARG;
+	*eaten = 0;
+	HRESULT result = system_name(name, eaten, &whole);
+	if (result == S_FALSE && FAILED(result = named_by_class(context, name, eaten, &whole)))
+		result = named_by_file(context, name, eaten, &whole);
+	/* What a moniker leads to reads the rest of the name. */
+	while (SUCCEEDED(result) && name[*eaten]) {
+		result = IMoniker_ParseDisplayName(whole, context, NULL, (LPOLESTR)name + *eaten, &part, &next);
+		if (FAILED(result) || !part)
+			break;
+		*eaten += part;
+		result = CreateGenericComposite(whole, next, &longer);
+		if (next)
+			IMoniker_Release(next);
+		if (SUCCEEDED(result)) {
+			IMoniker_Release(whole);
+			whole = longer;
+		}
+	}
+	if (FAILED(result) && whole) {
+		IMoniker_Release(whole);
+		whole = NULL;
+	}
+	*out = whole;
+	return result;
+}
+
+HRESULT WINAPI CoGetObject(LPCWSTR name, BIND_OPTS *options, REFIID iid, void **out)
+{
+	IBindCtx *context;
+	IMoniker *found;
+	ULONG eaten;
+	if (!name || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	HRESULT result = CreateBindCtx(0, &context);
+	if (FAILED(result))
+		return result;
+	if (options)
+		result = IBindCtx_SetBindOptions(context, options);
+	if (SUCCEEDED(result))
+		result = MkParseDisplayName(context, name, &eaten, &found);
+	if (SUCCEEDED(result)) {
+		result = IMoniker_BindToObject(found, context, NULL, iid, out);
+		IMoniker_Release(found);
+	}
+	IBindCtx_Release(context);
+	return result;
+}
+
+/* --- Streams. --- */
+
+static HRESULT get(IStream *stream, void *to, ULONG size)
+{
+	ULONG done = 0;
+	const HRESULT result = IStream_Read(stream, to, size, &done);
+	return FAILED(result) ? result : done == size ? S_OK : STG_E_READFAULT;
+}
+
+static HRESULT put(IStream *stream, const void *from, ULONG size)
+{
+	return size ? IStream_Write(stream, from, size, NULL) : S_OK;
+}
+
+/* A text in the code page, with its end, and whether that says all of it. */
+static char *narrowed(const WCHAR *text, ULONG *size, BOOL *whole)
+{
+	BOOL replaced = FALSE;
+	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+	char *narrow = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, needed + 1);
+	if (narrow)
+		WideCharToMultiByte(CP_ACP, 0, text, -1, narrow, needed, NULL, &replaced);
+	*size = (ULONG)needed;
+	*whole = !replaced;
+	return narrow;
+}
+
+static WCHAR *widened(const char *text)
+{
+	const int needed = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *wide = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (needed + 1) * sizeof(WCHAR));
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, needed);
+	return wide;
+}
