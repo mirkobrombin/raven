@@ -547,14 +547,43 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		const auto layout = frame_layout(*window);
 		const int32_t values[4] = {window->outer.left + layout.menu_bar.left, window->outer.top + layout.menu_bar.top,
 			window->outer.left + layout.menu_bar.right, window->outer.top + layout.menu_bar.bottom};
-		std::vector<uint8_t> bytes(48);
-		const uint32_t size = 48;
+		// The menu, its window and the bits of the focus follow the rectangle, at the width of the program's handles.
+		const size_t pointer = call.pointer_width(), handles = pointer == 8 ? 24 : 20;
+		std::vector<uint8_t> bytes(handles + 3 * pointer);
+		const uint32_t size = uint32_t(bytes.size());
 		std::memcpy(bytes.data(), &size, 4);
 		std::memcpy(bytes.data() + 4, values, 16);
-		std::memcpy(bytes.data() + 24, &window->menu, 8);
+		std::memcpy(bytes.data() + handles, &window->menu, pointer);
 		const uint64_t owner = call[0];
-		std::memcpy(bytes.data() + 32, &owner, 8);
+		std::memcpy(bytes.data() + handles + pointer, &owner, pointer);
 		call.write(call[3], bytes);
+		call.ret(1);
+	});
+	// The title bar on the screen, and the state of the bar and of its buttons: one the window does not have is invisible.
+	registry.add("GetTitleBarInfo", 2, [this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		if (!window) {
+			call.fail(1400);
+			return;
+		}
+		if (!call[1] || call.load<uint32_t>(call[1]) != 44) {
+			call.fail(87);
+			return;
+		}
+		constexpr uint32_t invisible = 0x8000, unavailable = 1, focusable = 0x100000;
+		const auto layout = frame_layout(*window);
+		const auto button = [&](const DesktopRect &place, bool enabled) {
+			return place.right <= place.left ? invisible : enabled ? 0U : unavailable;
+		};
+		const int32_t box[] = {window->outer.left + layout.caption.left, window->outer.top + layout.caption.top, window->outer.left + layout.caption.right,
+			window->outer.top + layout.caption.bottom};
+		// The bar, a place nothing uses, the minimize, maximize, help and close buttons.
+		const uint32_t states[] = {focusable | (layout.caption_height ? 0 : invisible), 0, button(layout.minimize, window->style & 0x20000U),
+			button(layout.maximize, window->style & 0x10000U), invisible, button(layout.close, true)};
+		for (size_t index = 0; index < std::size(box); ++index)
+			call.store<int32_t>(call[1] + 4 + index * 4, box[index]);
+		for (size_t index = 0; index < std::size(states); ++index)
+			call.store<uint32_t>(call[1] + 20 + index * 4, states[index]);
 		call.ret(1);
 	});
 	registry.add("CreateAcceleratorTableW", 2, [this](ApiCall &call) {
