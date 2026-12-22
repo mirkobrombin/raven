@@ -94,3 +94,70 @@ static void settle(mci_device *device, WPARAM how)
 }
 
 /* ----- Playing ----- */
+
+/* Stops what plays where it is; the position stays there. */
+static void halt(mci_device *device, WPARAM how)
+{
+	if (device->mode == MCI_MODE_PLAY || device->mode == MCI_MODE_PAUSE || device->mode == MCI_MODE_RECORD) {
+		device->position = device->driver->position(device);
+		if (device->mode != MCI_MODE_RECORD && device->position > device->until)
+			device->position = device->until;
+		device->driver->stop(device);
+	}
+	device->mode = MCI_MODE_STOP;
+	settle(device, how);
+	SetEvent(device->idle);
+}
+
+static void device_free(mci_device *device)
+{
+	if (device->media)
+		device->driver->close(device);
+	if (device->progress)
+		CloseHandle(device->progress);
+	if (device->idle)
+		CloseHandle(device->idle);
+	if (device->path)
+		FREE(device->path);
+	if (device->alias)
+		FREE(device->alias);
+	FREE(device);
+}
+
+static void unlink_device(mci_device *gone)
+{
+	for (mci_device **link = &devices; *link; link = &(*link)->next)
+		if (*link == gone) {
+			*link = gone->next;
+			return;
+		}
+}
+
+/* Watches one device: what plays ends when its driver says so, and a device that is closing goes with this thread. */
+static DWORD WINAPI watch(void *parameter)
+{
+	mci_device *device = parameter;
+	for (;;) {
+		WaitForSingleObject(device->progress, INFINITE);
+		EnterCriticalSection(&mci_lock);
+		if (!device->closing && device->mode == MCI_MODE_PLAY && device->driver->finished(device)) {
+			device->driver->stop(device);
+			device->position = device->until;
+			device->mode = MCI_MODE_STOP;
+			device->closing = device->automatic;
+			settle(device, MCI_NOTIFY_SUCCESSFUL);
+			SetEvent(device->idle);
+		} else if (!device->closing && device->mode == MCI_MODE_RECORD && device->driver->finished(device)) {
+			halt(device, MCI_NOTIFY_SUCCESSFUL);
+		}
+		const BOOL leave = device->closing;
+		if (leave)
+			unlink_device(device);
+		LeaveCriticalSection(&mci_lock);
+		if (leave)
+			break;
+	}
+	CloseHandle(device->watcher);
+	device_free(device);
+	return 0;
+}
