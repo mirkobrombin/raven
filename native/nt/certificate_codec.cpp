@@ -709,3 +709,100 @@ private:
 	}
 	bool text_value(const Cursor::Element &found, bool all_wide, size_t at)
 	{
+		const auto known = std::find(std::begin(text_tags) + 2, std::end(text_tags), found.tag);
+		if (known == std::end(text_tags))
+			return put(at, encoded_value) && blob(at + width, found.whole);
+		const auto type = uint32_t(known - std::begin(text_tags));
+		put(at, type);
+		const auto &content = found.content;
+		std::u16string text;
+		if (type == utf8_value) {
+			text = from_utf8(std::string(content.begin(), content.end()));
+		} else if (type == bmp_value) {
+			for (size_t index = 0; index + 1 < content.size(); index += 2)
+				text += char16_t(content[index] << 8 | content[index + 1]);
+		} else if (all_wide && type != 2) {
+			text.assign(content.begin(), content.end());
+		} else {
+			// The text of a narrow value ends with a zero its size does not count.
+			auto value = content;
+			value.push_back(0);
+			return put(at + width, uint32_t(content.size())) && pointed(at + 2 * width, value);
+		}
+		return put(at + width, uint32_t(text.size() * 2)) && wide(at + 2 * width, text);
+	}
+
+	StructureImage &image;
+	const size_t width;
+	const bool keep_signature;
+};
+
+}
+
+size_t StructureImage::reserve(size_t size)
+{
+	const size_t at = (bytes.size() + 7) / 8 * 8;
+	bytes.resize(at + size);
+	return at;
+}
+
+void StructureImage::put(size_t at, const void *value, size_t size)
+{
+	if (size)
+		std::memcpy(bytes.data() + at, value, size);
+}
+
+std::vector<uint8_t> StructureImage::placed(uint64_t address, size_t width) const
+{
+	auto out = bytes;
+	for (const auto &[at, target] : links) {
+		const uint64_t pointer = address + target;
+		std::memcpy(out.data() + at, &pointer, width);
+	}
+	return out;
+}
+
+uint32_t structure_of(std::string_view name)
+{
+	static const std::map<std::string_view, uint32_t> known{
+		{"1.2.840.113549.1.1.1", 19}, {"1.2.840.113549.1.9.4", 25}, {"1.2.840.113549.1.9.5", 17}, {"1.2.840.113549.1.9.6", 500}, {"1.2.840.113549.1.9.14", 5},
+		{"1.3.6.1.4.1.311.2.1.14", 5}, {"1.3.6.1.4.1.311.20.2", 24}, {"1.3.6.1.4.1.311.21.1", 27}, {"1.3.6.1.4.1.311.21.7", 64}, {"1.3.6.1.4.1.311.21.10", 16},
+		{"1.3.6.1.5.5.7.1.1", 32}, {"1.3.6.1.5.5.7.1.11", 32}, {"2.5.29.1", 9}, {"2.5.29.7", 12}, {"2.5.29.8", 12}, {"2.5.29.10", 13}, {"2.5.29.14", 25}, {"2.5.29.15", 14},
+		{"2.5.29.17", 12}, {"2.5.29.18", 12}, {"2.5.29.19", 15}, {"2.5.29.20", 27}, {"2.5.29.21", 29}, {"2.5.29.27", 27}, {"2.5.29.31", 35}, {"2.5.29.32", 16}, {"2.5.29.33", 56},
+		{"2.5.29.35", 31}, {"2.5.29.37", 36}, {"2.5.29.46", 35},
+	};
+	const auto found = known.find(name);
+	return found == known.end() ? 0 : found->second;
+}
+
+bool has_structure(uint32_t type) { return schemas().contains(type); }
+
+std::optional<std::vector<uint8_t>> encode_structure(uint32_t type, uint64_t address, size_t width, bool keep_signature, const ReadMemory &read)
+{
+	const auto found = schemas().find(type);
+	return found == schemas().end() ? std::nullopt : Encoder(width, keep_signature, read).encode(found->second, address);
+}
+
+std::optional<StructureImage> decode_structure(uint32_t type, const std::vector<uint8_t> &encoded, size_t width, bool keep_signature)
+{
+	const auto found = schemas().find(type);
+	if (found == schemas().end())
+		return std::nullopt;
+	StructureImage image;
+	const size_t at = image.reserve(shape(found->second, width).size);
+	Cursor from(encoded);
+	return Decoder(image, width, keep_signature).decode(found->second, from, at) ? std::optional(std::move(image)) : std::nullopt;
+}
+
+uint64_t HostStructure::load(size_t at, size_t size) const
+{
+	uint64_t value = 0;
+	if (at + size <= bytes.size())
+		std::memcpy(&value, bytes.data() + at, size);
+	return value;
+}
+
+std::vector<uint8_t> HostStructure::read(uint64_t at, size_t size) const
+{
+	return at <= bytes.size() && size <= bytes.size() - at ? Bytes(bytes.begin() + ptrdiff_t(at), bytes.begin() + ptrdiff_t(at + size)) : Bytes();
+}
