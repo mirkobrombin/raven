@@ -212,3 +212,38 @@ void value_to_text(ApiCall &call, KernelContext &context, bool wide)
 }
 
 }
+
+void register_certificate_names_api(ApiRegistry &registry, KernelContext &context)
+{
+	for (const bool wide : {false, true}) {
+		registry.add(wide ? "CertStrToNameW" : "CertStrToNameA", 7, [&context, wide](ApiCall &call) { text_to_name(call, context, wide); });
+		registry.add(wide ? "CertRDNValueToStrW" : "CertRDNValueToStrA", 4, [&context, wide](ApiCall &call) { value_to_text(call, context, wide); });
+	}
+	// CertFindAttribute(identifier, count, attributes) and CertFindRDNAttr(identifier, name) walk what decoding gave.
+	registry.add("CertFindAttribute", 3, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const auto wanted = call.narrow(call[0], 128);
+		for (uint32_t index = 0; index < call.u32(1); ++index)
+			if (const uint64_t entry = call[2] + index * 3 * width; call.narrow(call.load_pointer(entry), 128) == wanted) {
+				call.ret(entry);
+				return;
+			}
+		call.ret(0);
+	});
+	registry.add("CertFindRDNAttr", 2, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		const auto wanted = call.narrow(call[0], 128);
+		const uint64_t sets = call.load_pointer(call[1] + width);
+		for (uint32_t set = 0; set < call.load<uint32_t>(call[1]); ++set) {
+			const uint64_t members = sets + set * 2 * width, first = call.load_pointer(members + width);
+			for (uint32_t index = 0; index < call.load<uint32_t>(members); ++index)
+				if (const uint64_t entry = first + index * 4 * width; call.narrow(call.load_pointer(entry), 128) == wanted) {
+					call.ret(entry);
+					return;
+				}
+		}
+		call.ret(0);
+	});
+}
+
+}
