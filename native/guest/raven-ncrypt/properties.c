@@ -85,3 +85,78 @@ static SECURITY_STATUS file_property(const struct key *key, const WCHAR *name, v
 		return give_text(leaf, out, room, needed);
 	return GetFileAttributesExW(path, GetFileExInfoStandard, &found) ? give(&found.ftLastWriteTime, sizeof found.ftLastWriteTime, out, room, needed) : NTE_NOT_FOUND;
 }
+
+static SECURITY_STATUS key_property(struct key *key, const WCHAR *name, void *out, DWORD room, DWORD *needed, DWORD flags)
+{
+	const struct property *known;
+	DWORD size = 0;
+	NTSTATUS status;
+	if (!(flags & NCRYPT_PERSIST_ONLY_FLAG)) {
+		if (!lstrcmpW(name, NCRYPT_NAME_PROPERTY))
+			return key->name[0] ? give_text(key->name, out, room, needed) : NTE_NOT_SUPPORTED;
+		if (!lstrcmpW(name, NCRYPT_ALGORITHM_PROPERTY))
+			return give_text(key->algorithm->name, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_ALGORITHM_GROUP_PROPERTY))
+			return give_text(key->algorithm->group, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_LENGTH_PROPERTY))
+			return give_number(key->bits, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_LENGTHS_PROPERTY)) {
+			const NCRYPT_SUPPORTED_LENGTHS lengths = {key->algorithm->least, key->algorithm->most, key->algorithm->step, key->algorithm->usual};
+			return give(&lengths, sizeof lengths, out, room, needed);
+		}
+		if (!lstrcmpW(name, NCRYPT_BLOCK_LENGTH_PROPERTY))
+			return give_number(!lstrcmpW(key->algorithm->name, L"AES") ? 16 : !lstrcmpW(key->algorithm->name, L"3DES") ? 8 : (key->bits + 7) / 8, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_EXPORT_POLICY_PROPERTY))
+			return give_number(key->policy, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_KEY_USAGE_PROPERTY))
+			return give_number(key->usage, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_KEY_TYPE_PROPERTY))
+			return give_number(key->machine ? NCRYPT_MACHINE_KEY_FLAG : 0, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_IMPL_TYPE_PROPERTY))
+			return give_number(NCRYPT_IMPL_SOFTWARE_FLAG, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_PROVIDER_HANDLE_PROPERTY))
+			return give(&key->provider, sizeof key->provider, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_CHAINING_MODE_PROPERTY))
+			return key->algorithm->operations == NCRYPT_CIPHER_OPERATION ? give_text(key->mode, out, room, needed) : NTE_NOT_SUPPORTED;
+		if (!lstrcmpW(name, NCRYPT_UNIQUE_NAME_PROPERTY) || !lstrcmpW(name, NCRYPT_LAST_MODIFIED_PROPERTY))
+			return file_property(key, name, out, room, needed);
+		if (!lstrcmpW(name, NCRYPT_SECURITY_DESCR_PROPERTY))
+			return give_descriptor(key, out, room, needed);
+		if (!lstrcmpW(name, L"ECCCurveName") && !key->handle && key->curve[0])
+			return give_text(key->curve, out, room, needed);
+		/* What the primitives say of a key too. */
+		if (key->handle && (!lstrcmpW(name, L"ECCCurveName") || !lstrcmpW(name, L"SignatureLength") || !lstrcmpW(name, NCRYPT_AUTH_TAG_LENGTH))) {
+			status = BCryptGetProperty(key->handle, name, out, room, &size, 0);
+			*needed = size;
+			return security_status(status);
+		}
+	}
+	known = *custom(key, name);
+	return known ? give(known->data, known->size, out, room, needed) : NTE_NOT_FOUND;
+}
+
+SECURITY_STATUS WINAPI NCryptGetProperty(NCRYPT_HANDLE handle, LPCWSTR name, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	struct key *key = key_of(handle);
+	if (!key && !is_provider(handle))
+		return NTE_INVALID_HANDLE;
+	if (!name || !needed)
+		return NTE_INVALID_PARAMETER;
+	*needed = 0;
+	return key ? key_property(key, name, out, room, needed, flags) : provider_property(name, out, room, needed);
+}
+
+static SECURITY_STATUS set_text(WCHAR *text, const BYTE *in, DWORD size)
+{
+	const DWORD length = size / sizeof(WCHAR);
+	if (!length || length > ALGORITHM_LENGTH)
+		return NTE_INVALID_PARAMETER;
+	memcpy(text, in, length * sizeof(WCHAR));
+	text[length < ALGORITHM_LENGTH ? length : ALGORITHM_LENGTH - 1] = 0;
+	return ERROR_SUCCESS;
+}
+
+static BOOL fits(const struct algorithm *algorithm, DWORD bits)
+{
+	return bits >= algorithm->least && bits <= algorithm->most && (!algorithm->step || !((bits - algorithm->least) % algorithm->step));
+}
