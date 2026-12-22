@@ -662,3 +662,31 @@ HRESULT WINAPI CreateClassMoniker(REFCLSID clsid, LPMONIKER *out)
 {
 	return out && clsid ? raven_new_moniker(KIND_CLASS, NULL, NULL, clsid, NULL, out) : E_POINTER;
 }
+
+/* Which moniker a class is of; 0 for any other class. */
+static moniker_kind kind_of(REFCLSID clsid)
+{
+	static const moniker_kind kinds[] = {KIND_COMPOSITE, KIND_FILE, KIND_ANTI, KIND_ITEM, KIND_POINTER, KIND_CLASS};
+	ULONG index;
+	for (index = 0; index < ARRAYSIZE(kinds); ++index)
+		if (IsEqualCLSID(clsid, &system_classes[kinds[index]]))
+			return kinds[index];
+	return IsEqualCLSID(clsid, &new_class) ? KIND_NEW : 0;
+}
+
+BOOL raven_moniker_class(REFCLSID clsid)
+{
+	return kind_of(clsid) != 0;
+}
+
+/* An empty moniker of a class, which a stream then fills. */
+HRESULT raven_make_moniker(REFCLSID clsid, REFIID iid, void **out)
+{
+	IMoniker *made;
+	HRESULT result = raven_new_moniker(kind_of(clsid), NULL, NULL, NULL, NULL, &made);
+	if (FAILED(result))
+		return result;
+	result = IMoniker_QueryInterface(made, iid, out);
+	IMoniker_Release(made);
+	return result;
+}
