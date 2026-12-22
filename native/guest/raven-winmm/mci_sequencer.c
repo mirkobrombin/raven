@@ -320,3 +320,92 @@ static BYTE *put_event(BYTE *at, DWORD delta, const song_event *event)
 	}
 	return at + offsetof(MIDIEVENT, dwParms) + ((size + 3) & ~3u);
 }
+
+static BOOL note(const song_event *event) { return !event->data && !(event->event >> 24) && ((event->event & 0xe0) == 0x80); }
+
+static MCIERROR song_start(mci_device *device, DWORD from, DWORD to)
+{
+	song *song = device->media;
+	SIZE_T room = 2 * sizeof(MIDIEVENT);
+	for (DWORD index = 0; index < song->count; ++index)
+		room += sizeof(MIDIEVENT) + (song->events[index].data ? MEVT_EVENTPARM(song->events[index].event) + 1 : 0);
+	BYTE *data = ALLOC(room), *at = data;
+	if (!data)
+		return MCIERR_OUT_OF_MEMORY;
+	DWORD last = from;
+	for (DWORD index = 0; index < song->count && song->events[index].tick <= to; ++index) {
+		const song_event *event = &song->events[index];
+		/* What comes before the start still chooses the instruments, the volumes and the tempo. */
+		if (event->tick < from && note(event))
+			continue;
+		const DWORD tick = event->tick < from ? from : event->tick;
+		at = put_event(at, tick - last, event);
+		last = tick;
+	}
+	const song_event end = {to, MEVT_NOP << 24, NULL};
+	at = put_event(at, to - last, &end);
+
+	MIDIPROPTIMEDIV division = {sizeof division, song->division};
+	UINT port = MIDI_MAPPER;
+	const MMRESULT opened = midiStreamOpen(&song->stream, &port, 1, (DWORD_PTR)device->progress, 0, CALLBACK_EVENT);
+	if (opened) {
+		song->stream = NULL;
+		FREE(data);
+		return opened == MIDIERR_NODEVICE ? MCIERR_SEQ_PORT_MAPNODEVICE : MCIERR_SEQ_PORT_MISCERROR;
+	}
+	midiStreamProperty(song->stream, (BYTE *)&division, MIDIPROP_SET | MIDIPROP_TIMEDIV);
+	song->from = from;
+	memset(&song->header, 0, sizeof song->header);
+	song->header.lpData = (char *)data;
+	song->header.dwBufferLength = song->header.dwBytesRecorded = (DWORD)(at - data);
+	midiOutPrepareHeader((HMIDIOUT)song->stream, &song->header, sizeof song->header);
+	midiStreamOut(song->stream, &song->header, sizeof song->header);
+	midiStreamRestart(song->stream);
+	return 0;
+}
+
+static void song_stop(mci_device *device)
+{
+	song *song = device->media;
+	if (!song->stream)
+		return;
+	midiStreamStop(song->stream);
+	midiOutUnprepareHeader((HMIDIOUT)song->stream, &song->header, sizeof song->header);
+	midiStreamClose(song->stream);
+	FREE(song->header.lpData);
+	song->stream = NULL;
+}
+
+static void song_pause(mci_device *device, BOOL paused)
+{
+	const song *song = device->media;
+	if (paused)
+		midiStreamPause(song->stream);
+	else
+		midiStreamRestart(song->stream);
+}
+
+static DWORD song_position(mci_device *device)
+{
+	const song *song = device->media;
+	MMTIME time = {TIME_TICKS};
+	return song->stream && !midiStreamPosition(song->stream, &time, sizeof time) ? song->from + time.u.ticks : song->from;
+}
+
+static BOOL song_finished(mci_device *device) { return (((song *)device->media)->header.dwFlags & MHDR_DONE) != 0; }
+
+/* ----- Settings ----- */
+
+/* The tempo a song starts with, in quarter notes a minute; of one counted in film frames, in frames a second. */
+static DWORD song_tempo(const song *song)
+{
+	if (song->division & 0x8000)
+		return 256 - (song->division >> 8 & 0xff);
+	DWORD tempo = 500000;
+	for (DWORD index = 0; index < song->count && !song->events[index].tick; ++index) {
+		const DWORD event = song->events[index].event;
+		if (MEVT_EVENTTYPE(event) == MEVT_TEMPO && MEVT_EVENTPARM(event))
+			tempo = MEVT_EVENTPARM(event);
+	}
+	return (60000000 + tempo / 2) / tempo;
+}
