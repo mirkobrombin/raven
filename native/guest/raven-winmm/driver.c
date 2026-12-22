@@ -240,6 +240,6 @@ EXPORT MMRESULT WINAPI timeGetSystemTime(LPMMTIME time, UINT size)
 	if (!time || size < sizeof *time)
 		return TIMERR_STRUCT;
 	time->wType = TIME_MS;
-	time->u.ms = timeGetTime();
+	time->u.ms = GetTickCount();
 	return TIMERR_NOERROR;
 }
