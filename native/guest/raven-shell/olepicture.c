@@ -237,3 +237,86 @@ static BYTE *bytes_of(CLIPFORMAT format, const STGMEDIUM *medium, ULONG *size)
 	GlobalUnlock(medium->hGlobal);
 	return bytes;
 }
+
+static HRESULT medium_from(CLIPFORMAT format, const BYTE *bytes, ULONG size, const SIZEL *extent, STGMEDIUM *medium)
+{
+	ZeroMemory(medium, sizeof *medium);
+	if (format == CF_ENHMETAFILE) {
+		medium->hEnhMetaFile = SetEnhMetaFileBits(size, bytes);
+		medium->tymed = medium->hEnhMetaFile ? TYMED_ENHMF : TYMED_NULL;
+		return medium->hEnhMetaFile ? S_OK : DV_E_STGMEDIUM;
+	}
+	const BOOL metafile = format == CF_METAFILEPICT;
+	medium->hGlobal = GlobalAlloc(GMEM_MOVEABLE, metafile ? sizeof(METAFILEPICT) : size ? size : 1);
+	void *data = medium->hGlobal ? GlobalLock(medium->hGlobal) : NULL;
+	if (!data)
+		return E_OUTOFMEMORY;
+	if (metafile) {
+		METAFILEPICT *picture = data;
+		picture->mm = MM_ANISOTROPIC;
+		picture->xExt = extent->cx;
+		picture->yExt = extent->cy < 0 ? -extent->cy : extent->cy;
+		picture->hMF = SetMetaFileBitsEx(size, bytes);
+	} else {
+		CopyMemory(data, bytes, size);
+	}
+	const BOOL whole = !metafile || ((METAFILEPICT *)data)->hMF;
+	GlobalUnlock(medium->hGlobal);
+	if (!whole) {
+		GlobalFree(medium->hGlobal);
+		medium->hGlobal = NULL;
+		return DV_E_STGMEDIUM;
+	}
+	medium->tymed = metafile ? TYMED_MFPICT : TYMED_HGLOBAL;
+	return S_OK;
+}
+
+/* --- Handles as bytes: a picture with its size before its metafile, a bitmap as a device independent one, a palette as its colours. --- */
+
+static BYTE *with_extent(HGLOBAL memory, ULONG *size)
+{
+	const STGMEDIUM medium = {TYMED_MFPICT, {.hGlobal = memory}};
+	ULONG bits;
+	BYTE *bytes = bytes_of(CF_METAFILEPICT, &medium, &bits), *whole = HeapAlloc(GetProcessHeap(), 0, bits + 12);
+	const METAFILEPICT *picture = bytes && whole ? GlobalLock(memory) : NULL;
+	if (picture) {
+		const LONG shape[3] = {picture->mm, picture->xExt, picture->yExt};
+		CopyMemory(whole, shape, sizeof shape);
+		CopyMemory(whole + sizeof shape, bytes, bits);
+		GlobalUnlock(memory);
+		*size = bits + sizeof shape;
+	}
+	HeapFree(GetProcessHeap(), 0, bytes);
+	if (picture)
+		return whole;
+	HeapFree(GetProcessHeap(), 0, whole);
+	return NULL;
+}
+
+BYTE *raven_handle_bytes(CLIPFORMAT format, HANDLE handle, ULONG *size)
+{
+	STGMEDIUM medium = {raven_picture_medium(format), {.hGlobal = handle}};
+	*size = 0;
+	if (format == CF_METAFILEPICT)
+		return with_extent(handle, size);
+	if (format == CF_PALETTE) {
+		BYTE *colours = HeapAlloc(GetProcessHeap(), 0, 256 * sizeof(PALETTEENTRY));
+		if (colours)
+			*size = GetPaletteEntries(handle, 0, 256, (PALETTEENTRY *)colours) * sizeof(PALETTEENTRY);
+		return colours;
+	}
+	if (format != CF_BITMAP)
+		return bytes_of(format, &medium, size);
+	medium.hGlobal = raven_dib_of(handle);
+	BYTE *bytes = bytes_of(CF_DIB, &medium, size);
+	if (medium.hGlobal)
+		GlobalFree(medium.hGlobal);
+	return bytes;
+}
+
+ULONG raven_handle_size(CLIPFORMAT format, HANDLE handle)
+{
+	ULONG size;
+	HeapFree(GetProcessHeap(), 0, raven_handle_bytes(format, handle, &size));
+	return size;
+}
