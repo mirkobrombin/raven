@@ -271,3 +271,45 @@ static BOOL plain(WCHAR character)
 	return (character >= L'0' && character <= L'9') || (character >= L'a' && character <= L'z') || (character >= L'A' && character <= L'Z') ||
 		character == L'-' || character == L'_';
 }
+
+/* Makes an empty file for an address, named after the end of its path: name[1].ext in a folder of the cache. */
+BOOL new_cache_file(const WCHAR *url, const WCHAR *extension, WCHAR *file)
+{
+	WCHAR folder[MAX_PATH], name[48], shown[16];
+	const WCHAR *start = url, *end;
+	DWORD hash = 2166136261u, length = 0;
+	for (const WCHAR *at = url; *at; ++at)
+		hash = (hash ^ *at) * 16777619u;
+	for (end = url; *end && *end != L'?' && *end != L'#'; ++end)
+		if (*end == L'/' || *end == L':')
+			start = end + 1;
+	for (; start < end && *start != L'.' && length < 40; ++start)
+		if (plain(*start))
+			name[length++] = *start;
+	if (!length)
+		name[length++] = L'x';
+	name[length] = 0;
+	for (length = 0; extension && *extension && length < ARRAYSIZE(shown) - 1; ++extension)
+		if (plain(*extension))
+			shown[length++] = *extension;
+	shown[length] = 0;
+	if (!cache_folder(folder))
+		return FALSE;
+	/* Kept within what a path may be, for a user with a long name. */
+	if (lstrlenW(folder) + 9 + lstrlenW(name) + 24 + lstrlenW(shown) >= MAX_PATH)
+		return fail(ERROR_FILENAME_EXCED_RANGE);
+	wsprintfW(folder + lstrlenW(folder), L"\\%08X", hash & 0xf);
+	CreateDirectoryW(folder, NULL);
+	for (DWORD number = 1; number < 100000; ++number) {
+		HANDLE handle;
+		wsprintfW(file, shown[0] ? L"%s\\%s[%u].%s" : L"%s\\%s[%u]", folder, name, number, shown);
+		handle = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (handle != INVALID_HANDLE_VALUE) {
+			CloseHandle(handle);
+			return TRUE;
+		}
+		if (GetLastError() != ERROR_FILE_EXISTS)
+			return FALSE;
+	}
+	return fail(ERROR_FILE_EXISTS);
+}
