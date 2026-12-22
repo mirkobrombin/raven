@@ -1,5 +1,6 @@
 #include "api.h"
 #include "gdi.h"
+#include "mapping.h"
 #include "nt/api.h"
 #include "nt/text.h"
 #include "nt/sandbox.h"
@@ -297,6 +298,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			state.brush_org_x = dc.brush_org_x; state.brush_org_y = dc.brush_org_y; state.window_org_x = dc.window_org_x;
 			state.window_org_y = dc.window_org_y; state.viewport_org_x = dc.viewport_org_x; state.viewport_org_y = dc.viewport_org_y;
 			state.graphics_mode = dc.graphics_mode; state.stretch_mode = dc.stretch_mode; state.arc_direction = dc.arc_direction; state.world = dc.world;
+			state.mapping = dc.mapping; state.mapped = dc.mapped; state.user_dx = dc.user_dx; state.user_dy = dc.user_dy;
 			dc.saved.push_back(std::move(state));
 			call.ret(dc.saved.size());
 		});
@@ -320,8 +322,9 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			dc.origin_x = state.origin_x; dc.origin_y = state.origin_y; dc.position_x = state.position_x; dc.position_y = state.position_y;
 			dc.brush_org_x = state.brush_org_x; dc.brush_org_y = state.brush_org_y; dc.window_org_x = state.window_org_x;
 			dc.window_org_y = state.window_org_y; dc.viewport_org_x = state.viewport_org_x; dc.viewport_org_y = state.viewport_org_y;
-			dc.user_dx = state.viewport_org_x - state.window_org_x; dc.user_dy = state.viewport_org_y - state.window_org_y;
 			dc.graphics_mode = state.graphics_mode; dc.stretch_mode = state.stretch_mode; dc.arc_direction = state.arc_direction; dc.world = state.world;
+			move_path(dc, state.user_dx, state.user_dy);
+			dc.mapping = state.mapping; dc.mapped = state.mapped; dc.user_dx = state.user_dx; dc.user_dy = state.user_dy;
 			call.ret(1);
 		});
 	});
@@ -341,77 +344,6 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	});
 	registry.add("GetGraphicsMode", 1, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] { call.ret(require_dc(call, 0).graphics_mode); });
-	});
-	// XFORM: eM11, eM12, eM21, eM22, eDx, eDy.
-	const auto read_xform = [](ApiCall &call, uint64_t address) {
-		std::array<float, 6> value{};
-		const auto bytes = call.read(address, 24);
-		std::memcpy(value.data(), bytes.data(), 24);
-		return value;
-	};
-	const auto multiply = [](const std::array<float, 6> &a, const std::array<float, 6> &b) {
-		return std::array<float, 6>{a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
-			a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]};
-	};
-	registry.add("SetWorldTransform", 2, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			auto &dc = require_dc(call, 0);
-			if (dc.graphics_mode != 2 || !call[1])
-				throw uint32_t(87);
-			dc.world = read_xform(call, call[1]);
-			call.ret(1);
-		});
-	});
-	registry.add("GetWorldTransform", 2, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			auto &dc = require_dc(call, 0);
-			if (!call[1])
-				throw uint32_t(87);
-			call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(dc.world.data()), 24));
-			call.ret(1);
-		});
-	});
-	// GetTransform(dc, which, XFORM): world to page (0x203) is the world transform; page to device (0x304) moves the window origin onto the
-	// viewport origin, the whole MM_TEXT mapping these device contexts keep; world to device (0x204) is their product and device to world
-	// (0x402) its inverse. GDI+ reads world to device to place what it draws on a context whose origin a program moved.
-	registry.add("GetTransform", 3, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			auto &dc = require_dc(call, 0);
-			const uint32_t which = call.u32(1);
-			if (!call[2] || (which != 0x203 && which != 0x304 && which != 0x204 && which != 0x402))
-				throw uint32_t(87);
-			const float dx = float(dc.viewport_org_x - dc.window_org_x), dy = float(dc.viewport_org_y - dc.window_org_y);
-			const auto &w = dc.world;
-			std::array<float, 6> result = which == 0x203 ? w : which == 0x304 ? std::array<float, 6>{1, 0, 0, 1, dx, dy} :
-				std::array<float, 6>{w[0], w[1], w[2], w[3], w[4] + dx, w[5] + dy};
-			if (which == 0x402) {
-				const auto t = result;
-				const float determinant = t[0] * t[3] - t[1] * t[2];
-				if (determinant == 0)
-					throw uint32_t(87);
-				result = {t[3] / determinant, -t[1] / determinant, -t[2] / determinant, t[0] / determinant,
-					(t[2] * t[5] - t[3] * t[4]) / determinant, (t[1] * t[4] - t[0] * t[5]) / determinant};
-			}
-			call.write(call[2], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(result.data()), 24));
-			call.ret(1);
-		});
-	});
-	registry.add("ModifyWorldTransform", 3, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			auto &dc = require_dc(call, 0);
-			const uint32_t mode = call.u32(2);
-			// Resetting to the identity takes no matrix and changes nothing a compatible-mode context could use; the other modes need
-			// GM_ADVANCED.
-			if (mode < 1 || mode > 3 || (mode != 1 && (dc.graphics_mode != 2 || !call[1])))
-				throw uint32_t(87);
-			if (mode == 1)
-				dc.world = {1, 0, 0, 1, 0, 0};
-			else if (mode == 2)
-				dc.world = multiply(read_xform(call, call[1]), dc.world);
-			else
-				dc.world = multiply(dc.world, read_xform(call, call[1]));
-			call.ret(1);
-		});
 	});
 	registry.add("SetTextAlign", 2, [=, this](ApiCall &call) {
 		guarded(call, clr_invalid, [&] {
@@ -439,21 +371,6 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	});
 	registry.add("GetROP2", 1, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] { call.ret(require_dc(call, 0).rop2); });
-	});
-	registry.add("GetMapMode", 1, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			require_dc(call, 0);
-			call.ret(1);
-		});
-	});
-	registry.add("SetMapMode", 2, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			require_dc(call, 0);
-			// Only the default mapping exists; requesting another one fails visibly.
-			if (call.u32(1) != 1)
-				throw uint32_t(120);
-			call.ret(1);
-		});
 	});
 	// BLACKONWHITE, WHITEONBLACK, COLORONCOLOR or HALFTONE; the previous mode comes back.
 	registry.add("SetStretchBltMode", 2, [=, this](ApiCall &call) {
