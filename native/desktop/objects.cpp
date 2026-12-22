@@ -29,6 +29,7 @@ static size_t object_size(const DesktopObjects::Object &object)
 	if (std::holds_alternative<DesktopPen>(object)) return sizeof(DesktopPen);
 	if (const auto *palette=std::get_if<DesktopPalette>(&object)) return sizeof(DesktopPalette)+palette->entries.size()*4;
 	if (const auto *region=std::get_if<DesktopRegion>(&object)) return sizeof(DesktopRegion)+region->bytes();
+	if (const auto *metafile=std::get_if<DesktopMetafile>(&object)) return sizeof(DesktopMetafile)+metafile->bytes.size();
 	const auto &dc=std::get<DesktopDC>(object);
 	return sizeof(DesktopDC)+(dc.clip ? dc.clip->bytes() : 0)+(dc.application_clip ? dc.application_clip->bytes() : 0);
 }
@@ -286,6 +287,13 @@ DesktopPalette *DesktopObjects::palette(uint64_t handle)
 	const TableHold hold(*this, false);
 	const auto found=objects.find(handle);
 	return found==objects.end() ? nullptr : std::get_if<DesktopPalette>(&found->second);
+}
+
+const DesktopMetafile *DesktopObjects::metafile(uint64_t handle) const
+{
+	const TableHold hold(*this, false);
+	const auto found=objects.find(handle);
+	return found==objects.end() ? nullptr : std::get_if<DesktopMetafile>(&found->second);
 }
 
 uint32_t DesktopObjects::set_dc_brush_color(uint32_t color)

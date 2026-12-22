@@ -1,4 +1,5 @@
 #include "api.h"
+#include "metafile.h"
 
 #include <new>
 
@@ -25,13 +26,14 @@ bool NativeDesktop::color_dispatch(std::string_view name)
 	try {
 		if (system) result=name=="GetSysColor" ? objects.system_color(int32_t(uint32_t(args[0]))) : objects.system_brush(int32_t(uint32_t(args[0])));
 		else if (name=="GetObjectType") {
-			if (const auto *dc=objects.dc(args[0])) result=dc->window ? 3 : 10;
+			if (const auto *dc=objects.dc(args[0])) result=dc->recorder ? (dc->recorder->enhanced ? 12 : 4) : dc->window ? 3 : 10;
 			else if (objects.brush(args[0])) result=2;
 			else if (objects.font(args[0])) result=6;
 			else if (objects.bitmap(args[0])) result=7;
 			else if (objects.region(args[0])) result=8;
 			else if (objects.pen(args[0])) result=1;
 			else if (objects.palette(args[0])) result=5;
+			else if (const auto *metafile=objects.metafile(args[0])) result=metafile->enhanced ? 13 : 9;
 			else throw uint32_t(6);
 		} else {
 			auto *dc=objects.dc(args[0]);if (!dc) throw uint32_t(6);

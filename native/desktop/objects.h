@@ -69,6 +69,14 @@ struct DesktopPalette {
 	std::vector<uint32_t> entries{};
 };
 
+// A metafile that is not being recorded: the bytes its file has, enhanced or of 16-bit Windows.
+struct DesktopMetafile {
+	bool enhanced=true;
+	std::vector<uint8_t> bytes{};
+};
+
+class MetafileRecorder;
+
 struct DesktopFont {
 	std::array<uint8_t,92> definition{};
 	bool pending_delete = false;
@@ -110,6 +118,11 @@ struct DesktopMapping {
 	int32_t window_width=1,window_height=1,viewport_width=1,viewport_height=1;
 };
 
+// What SetTextCharacterExtra adds after each character and SetTextJustification spreads over so many spaces, in logical units.
+struct DesktopSpacing {
+	int32_t character=0,breaks_width=0,breaks=0;
+};
+
 // Attributes SaveDC keeps and RestoreDC puts back.
 struct DesktopDCState {
 	uint64_t bitmap=0,font=0,brush=0,pen=0;
@@ -123,6 +136,8 @@ struct DesktopDCState {
 	DesktopMapping mapping{};
 	bool mapped=false;
 	int32_t user_dx=0,user_dy=0;
+	DesktopSpacing spacing{};
+	float miter_limit=10;
 };
 
 struct DesktopDC {
@@ -154,6 +169,9 @@ struct DesktopDC {
 	uint32_t graphics_mode=1;
 	// BLACKONWHITE until SetStretchBltMode; StretchBlt resamples the same way whatever the mode.
 	uint32_t stretch_mode=1;
+	DesktopSpacing spacing{};
+	// The longest a corner of a geometric pen may stick out, in widths of the pen.
+	float miter_limit=10;
 	// AD_COUNTERCLOCKWISE until SetArcDirection.
 	uint32_t arc_direction=1;
 	std::array<float,6> world{1,0,0,1,0,0};
@@ -170,6 +188,8 @@ struct DesktopDC {
 	// Parts of the window other windows cover; drawing never reaches them.
 	std::optional<DesktopRegion> visible{};
 	std::vector<DesktopDCState> saved{};
+	// A metafile context records what is drawn on it here; its state is kept as any context's.
+	std::shared_ptr<MetafileRecorder> recorder{};
 	// Clip coordinates belong to the DC, not its bitmap backing.
 	bool contains(int64_t x,int64_t y) const
 	{
@@ -315,7 +335,7 @@ public:
 	explicit DesktopObjects(size_t limit = 256 * 1024 * 1024, IconDisplay display = {},DesktopMetrics metrics = {},DesktopColors colors = desktop_colors);
 	DesktopObjects(const DesktopObjects &) = delete;
 	DesktopObjects &operator=(const DesktopObjects &) = delete;
-	using Object = std::variant<DesktopIcon, DesktopBitmap, DesktopDC, DesktopWindow, DesktopFont, DesktopBrush, DesktopMenu, DesktopRegion, DesktopPen, DesktopPalette>;
+	using Object = std::variant<DesktopIcon, DesktopBitmap, DesktopDC, DesktopWindow, DesktopFont, DesktopBrush, DesktopMenu, DesktopRegion, DesktopPen, DesktopPalette, DesktopMetafile>;
 	uint64_t add(Object object);
 	bool erase(uint64_t handle);
 	const DesktopMenu *menu(uint64_t handle) const;
@@ -350,6 +370,7 @@ public:
 	bool delete_brush(uint64_t brush);
 	const DesktopPen *pen(uint64_t handle) const;
 	DesktopPalette *palette(uint64_t handle);
+	const DesktopMetafile *metafile(uint64_t handle) const;
 	uint64_t select_pen(uint64_t dc,uint64_t pen);
 	bool delete_pen(uint64_t pen);
 	void update_window_dcs(uint64_t window);
