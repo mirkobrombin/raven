@@ -186,3 +186,84 @@ BOOL WINAPI InternetGetPerSiteCookieDecisionA(LPCSTR host, unsigned long *decisi
 	give_back(wide);
 	return done;
 }
+
+BOOL WINAPI InternetEnumPerSiteCookieDecisionW(LPWSTR host, unsigned long *size, unsigned long *decision, unsigned long index)
+{
+	HKEY key;
+	LONG error;
+	if (!host || !size || !decision)
+		return fail(ERROR_INVALID_PARAMETER);
+	error = RegOpenKeyExW(HKEY_CURRENT_USER, decisions, 0, KEY_READ, &key);
+	if (error)
+		return fail(ERROR_NO_MORE_ITEMS);
+	error = RegEnumKeyExW(key, index, host, size, NULL, NULL, NULL, NULL);
+	RegCloseKey(key);
+	return error ? fail(error) : InternetGetPerSiteCookieDecisionW(host, decision);
+}
+
+BOOL WINAPI InternetEnumPerSiteCookieDecisionA(LPSTR host, unsigned long *size, unsigned long *decision, unsigned long index)
+{
+	WCHAR wide[256];
+	unsigned long room = ARRAYSIZE(wide);
+	int length;
+	if (!host || !size)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!InternetEnumPerSiteCookieDecisionW(wide, &room, decision, index))
+		return FALSE;
+	length = WideCharToMultiByte(CP_ACP, 0, wide, -1, host, *size, NULL, NULL);
+	if (!length)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	*size = length - 1;
+	return TRUE;
+}
+
+BOOL WINAPI InternetClearAllPerSiteCookieDecisions(void)
+{
+	WCHAR host[256];
+	DWORD size = ARRAYSIZE(host);
+	HKEY key;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, decisions, 0, KEY_ALL_ACCESS, &key))
+		return TRUE;
+	while (!RegEnumKeyExW(key, 0, host, &size, NULL, NULL, NULL, NULL) && !RegDeleteKeyW(key, host))
+		size = ARRAYSIZE(host);
+	RegCloseKey(key);
+	return TRUE;
+}
+
+/* ---- the rest ---- */
+
+BOOL WINAPI InternetWriteFileExW(HINTERNET name, INTERNET_BUFFERSW *buffers, DWORD flags, DWORD_PTR context)
+{
+	DWORD put;
+	if (!buffers || buffers->dwStructSize != sizeof *buffers)
+		return fail(ERROR_INVALID_PARAMETER);
+	return InternetWriteFile(name, buffers->lpvBuffer, buffers->dwBufferLength, &put);
+}
+
+BOOL WINAPI InternetWriteFileExA(HINTERNET name, INTERNET_BUFFERSA *buffers, DWORD flags, DWORD_PTR context)
+{
+	return InternetWriteFileExW(name, (INTERNET_BUFFERSW *)buffers, flags, context);
+}
+
+/* Functions of the library that are not served, which fail alike. In a 32-bit program a function takes its arguments off the stack, so there
+ * is one for each number of them. */
+#ifdef __i386__
+#define UNSERVED(count, ...) DWORD_PTR WINAPI unserved_##count(__VA_ARGS__) { return fail(ERROR_CALL_NOT_IMPLEMENTED); }
+UNSERVED(0, void)
+UNSERVED(1, DWORD a)
+UNSERVED(2, DWORD a, DWORD b)
+UNSERVED(3, DWORD a, DWORD b, DWORD c)
+UNSERVED(4, DWORD a, DWORD b, DWORD c, DWORD d)
+UNSERVED(5, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e)
+UNSERVED(6, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f)
+UNSERVED(7, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g)
+UNSERVED(8, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
+UNSERVED(9, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i)
+UNSERVED(10, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j)
+UNSERVED(11, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k)
+UNSERVED(12, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l)
+#else
+#define UNSERVED(count) DWORD_PTR WINAPI unserved_##count(void) { return fail(ERROR_CALL_NOT_IMPLEMENTED); }
+UNSERVED(0) UNSERVED(1) UNSERVED(2) UNSERVED(3) UNSERVED(4) UNSERVED(5) UNSERVED(6)
+UNSERVED(7) UNSERVED(8) UNSERVED(9) UNSERVED(10) UNSERVED(11) UNSERVED(12)
+#endif
