@@ -183,15 +183,13 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 		}
 		call.ret(1);
 	});
-	registry.add("GetProcessIdOfThread", 1, [&registry, &context](ApiCall &call) {
+	registry.add("GetProcessIdOfThread", 1, [&context](ApiCall &call) {
 		const bool own = call[0] == UINT64_MAX - 1 || call[0] == 0xfffffffeULL || context.objects.object_as<ThreadObject>(call[0]);
 		if (!own) {
 			call.fail(error_invalid_handle);
 			return;
 		}
-		auto inner = call.with({});
-		registry.find("GetCurrentProcessId")->second(inner);
-		call.ret(inner.result);
+		call.ret(uint32_t(::getpid()));
 	});
 	// The program ends after its message, which a program with windows shows in a box.
 	const auto fatal_exit = [&context](ApiCall &call, bool wide) {
