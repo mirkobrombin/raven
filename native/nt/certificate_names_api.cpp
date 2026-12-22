@@ -67,3 +67,72 @@ Bytes hexadecimal(std::u16string_view text)
 	}
 	return half ? Bytes() : out;
 }
+
+// Takes a text such as "CN=Name, O=\"Some, Inc.\" + OU=Unit" apart.
+ParsedName parse_name(std::u16string_view text, uint32_t type)
+{
+	ParsedName out;
+	const std::u16string_view separators = type & separate_by_comma ? u"," : type & separate_by_semicolon ? u";" : type & separate_by_line ? u"\r\n" : u",;";
+	const auto blank = [](char16_t character) { return character == u' ' || character == u'\t' || character == u'\r' || character == u'\n'; };
+	const auto separates = [&](char16_t character) { return separators.find(character) != separators.npos; };
+	const auto fail = [&](uint32_t error, size_t at) {
+		out.error = error;
+		out.at = at;
+		return out;
+	};
+	size_t at = 0;
+	bool joined = false;
+	while (true) {
+		while (at < text.size() && (blank(text[at]) || (!joined && separates(text[at]))))
+			++at;
+		if (at == text.size())
+			return joined ? fail(error_invalid_string, at) : out;
+		const size_t start = at, equals = text.find(u'=', at);
+		if (equals == text.npos)
+			return fail(error_invalid_string, start);
+		auto key = text.substr(start, equals - start);
+		while (!key.empty() && blank(key.back()))
+			key.remove_suffix(1);
+		Attribute attribute{attribute_identifier(key), {}, {}, joined};
+		if (attribute.oid.empty())
+			return fail(error_invalid_string, start);
+		for (at = equals + 1; at < text.size() && blank(text[at]) && !separates(text[at]);)
+			++at;
+		const size_t value = at;
+		if (!(type & no_quotes) && at < text.size() && text[at] == u'"') {
+			// A quote inside is written twice.
+			for (++at;; ++at) {
+				if (at == text.size())
+					return fail(error_invalid_string, value);
+				if (text[at] == u'"' && (at + 1 == text.size() || text[at + 1] != u'"'))
+					break;
+				at += text[at] == u'"';
+				attribute.value += text[at];
+			}
+			for (++at; at < text.size() && blank(text[at]) && !separates(text[at]);)
+				++at;
+			if (at < text.size() && !separates(text[at]) && (type & no_plus || text[at] != u'+'))
+				return fail(error_invalid_string, at);
+		} else {
+			while (at < text.size() && !separates(text[at]) && (type & no_plus || text[at] != u'+'))
+				attribute.value += text[at++];
+			while (!attribute.value.empty() && blank(attribute.value.back()))
+				attribute.value.pop_back();
+			if (attribute.value.starts_with(u'#')) {
+				attribute.encoded = hexadecimal(std::u16string_view(attribute.value).substr(1));
+				if (attribute.encoded.empty())
+					return fail(error_not_numeric, value);
+			}
+		}
+		const auto &plain = attribute.value;
+		// Countries and serial numbers are printable text, addresses and domains ASCII.
+		if (attribute.encoded.empty() && (attribute.oid == "2.5.4.6" || attribute.oid == "2.5.4.5") && !printable(plain))
+			return fail(error_not_printable, value);
+		if (attribute.encoded.empty() && (attribute.oid == "1.2.840.113549.1.9.1" || attribute.oid == "0.9.2342.19200300.100.1.25") &&
+			std::any_of(plain.begin(), plain.end(), [](char16_t character) { return character > 0x7f; }))
+			return fail(error_not_ascii, value);
+		out.attributes.push_back(std::move(attribute));
+		joined = at < text.size() && text[at] == u'+' && !(type & no_plus);
+		at += joined;
+	}
+}
