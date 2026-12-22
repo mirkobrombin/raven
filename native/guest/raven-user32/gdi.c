@@ -93,3 +93,95 @@ HBRUSH WINAPI CreateDIBPatternBrush(HGLOBAL packed, UINT usage)
 		GlobalUnlock(packed);
 	return brush;
 }
+
+BOOL WINAPI CombineTransform(LPXFORM result, const XFORM *first, const XFORM *second)
+{
+	if (!result || !first || !second)
+		return FALSE;
+	const XFORM one = *first, two = *second;
+	result->eM11 = one.eM11 * two.eM11 + one.eM12 * two.eM21;
+	result->eM12 = one.eM11 * two.eM12 + one.eM12 * two.eM22;
+	result->eM21 = one.eM21 * two.eM11 + one.eM22 * two.eM21;
+	result->eM22 = one.eM21 * two.eM12 + one.eM22 * two.eM22;
+	result->eDx = one.eDx * two.eM11 + one.eDy * two.eM21 + two.eDx;
+	result->eDy = one.eDx * two.eM12 + one.eDy * two.eM22 + two.eDy;
+	return TRUE;
+}
+
+/* The solid colours of the 16-colour display, then the pens or brushes of each. */
+int WINAPI EnumObjects(HDC dc, int type, GOBJENUMPROC callback, LPARAM data)
+{
+	static const COLORREF colors[] = {
+		RGB(0, 0, 0), RGB(255, 255, 255), RGB(255, 0, 0), RGB(0, 255, 0), RGB(0, 0, 255), RGB(255, 255, 0), RGB(255, 0, 255), RGB(0, 255, 255),
+		RGB(128, 0, 0), RGB(0, 128, 0), RGB(128, 128, 0), RGB(0, 0, 128), RGB(128, 0, 128), RGB(0, 128, 128), RGB(128, 128, 128), RGB(192, 192, 192)};
+	int answer = 1;
+	if (type != OBJ_PEN && type != OBJ_BRUSH) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	for (UINT i = 0; answer && i < ARRAYSIZE(colors); ++i) {
+		if (type == OBJ_PEN) {
+			LOGPEN pen = {PS_SOLID, {1, 0}, colors[i]};
+			answer = callback(&pen, data);
+		} else {
+			LOGBRUSH brush = {BS_SOLID, colors[i], 0};
+			answer = callback(&brush, data);
+		}
+	}
+	for (int hatch = HS_HORIZONTAL; answer && type == OBJ_BRUSH && hatch <= HS_DIAGCROSS; ++hatch) {
+		LOGBRUSH brush = {BS_HATCHED, RGB(0, 0, 0), hatch};
+		answer = callback(&brush, data);
+	}
+	return answer;
+}
+
+/* Widths of a character in the units a context draws in, as fractions. The font has whole ones here. */
+static BOOL float_widths(BOOL done, const INT *widths, UINT count, PFLOAT result)
+{
+	for (UINT i = 0; done && i < count; ++i)
+		result[i] = widths[i];
+	return done;
+}
+
+BOOL WINAPI GetCharWidthFloatW(HDC dc, UINT first, UINT last, PFLOAT result)
+{
+	if (last < first || !result) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	INT *widths = gdi_allocate((SIZE_T)(last - first + 1) * sizeof(INT));
+	BOOL done = widths && float_widths(GetCharWidth32W(dc, first, last, widths), widths, last - first + 1, result);
+	gdi_free(widths);
+	return done;
+}
+
+BOOL WINAPI GetCharWidthFloatA(HDC dc, UINT first, UINT last, PFLOAT result)
+{
+	if (last < first || !result || last - first > 0xff) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	INT widths[256];
+	return float_widths(GetCharWidth32A(dc, first, last, widths), widths, last - first + 1, result);
+}
+
+static BOOL float_shapes(HDC dc, UINT first, UINT last, LPABCFLOAT result, BOOL narrow)
+{
+	if (last < first || !result || (narrow && last - first > 0xff)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	const UINT count = last - first + 1;
+	ABC *shapes = gdi_allocate((SIZE_T)count * sizeof(ABC));
+	BOOL done = shapes && (narrow ? GetCharABCWidthsA(dc, first, last, shapes) : GetCharABCWidthsW(dc, first, last, shapes));
+	for (UINT i = 0; done && i < count; ++i) {
+		result[i].abcfA = shapes[i].abcA;
+		result[i].abcfB = shapes[i].abcB;
+		result[i].abcfC = shapes[i].abcC;
+	}
+	gdi_free(shapes);
+	return done;
+}
+
+BOOL WINAPI GetCharABCWidthsFloatW(HDC dc, UINT first, UINT last, LPABCFLOAT result) { return float_shapes(dc, first, last, result, FALSE); }
+BOOL WINAPI GetCharABCWidthsFloatA(HDC dc, UINT first, UINT last, LPABCFLOAT result) { return float_shapes(dc, first, last, result, TRUE); }
