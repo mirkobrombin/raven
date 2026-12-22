@@ -184,3 +184,101 @@ void NativeDesktop::register_metafile_images(ApiRegistry &registry)
 			fields.i32(value);
 		fields.i32(0).i32(0).i32(image.width).i32(image.height);
 		masked(fields, recording, 140, image, call[7] ? read_mask(objects, call[7], call.i32(8), call.i32(9), image.width, image.height) : RecordedImage{}, 0, 0);
+		recording.file.add(emr_plgblt, fields);
+	});
+	// StretchDIBits(dc, x, y, width, height, source x, y, width, height, bits, info, usage, operation).
+	wrap("StretchDIBits", 13, [](Recording &recording) {
+		const auto &call = recording.call;
+		const Transfer to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		if (!call[9] || !call[10]) {
+			record_pattern(recording, to, call.u32(12));
+			return;
+		}
+		const auto size = dib_size(call, call[10], call.u32(11));
+		const auto header = call.read(call[10], size.header), bits = call.read(call[9], size.bits);
+		const auto box = recording.cover(logical_rect(to));
+		RecordFields fields;
+		if (!recording.file.enhanced) {
+			fields.u32(call.u32(12)).u16(call.u32(11)).u16(call.u32(8)).u16(call.u32(7)).u16(call.u32(6)).u16(call.u32(5));
+			fields.u16(uint32_t(to.height)).u16(uint32_t(to.width)).u16(uint32_t(to.y)).u16(uint32_t(to.x));
+			recording.file.add(meta_stretchdib, fields.raw(header).raw(bits));
+			return;
+		}
+		constexpr uint32_t fixed = 80;
+		const uint32_t first = (size.header + 3) / 4 * 4;
+		fields.rect(box).i32(to.x).i32(to.y).u32(call.u32(5)).u32(call.u32(6)).u32(call.u32(7)).u32(call.u32(8));
+		fields.u32(fixed).u32(size.header).u32(fixed + first).u32(size.bits).u32(call.u32(11)).u32(call.u32(12)).i32(to.width).i32(to.height);
+		recording.file.add(emr_stretchdibits, fields.raw(header).align(4).raw(bits));
+	});
+	// SetDIBitsToDevice(dc, x, y, width, height, source x, source y, first row, rows, bits, info, usage).
+	wrap("SetDIBitsToDevice", 12, [](Recording &recording) {
+		const auto &call = recording.call;
+		const Transfer to{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		const auto size = dib_size(call, call[10], call.u32(11), call.u32(8));
+		const auto header = call.read(call[10], size.header), bits = call.read(call[9], size.bits);
+		const auto box = recording.cover(logical_rect(to));
+		RecordFields fields;
+		if (!recording.file.enhanced) {
+			fields.u16(call.u32(11)).u16(call.u32(8)).u16(call.u32(7)).u16(call.u32(6)).u16(call.u32(5));
+			fields.u16(uint32_t(to.height)).u16(uint32_t(to.width)).u16(uint32_t(to.y)).u16(uint32_t(to.x));
+			recording.file.add(meta_setdibtodev, fields.raw(header).raw(bits));
+			return;
+		}
+		constexpr uint32_t fixed = 76;
+		const uint32_t first = (size.header + 3) / 4 * 4;
+		fields.rect(box).i32(to.x).i32(to.y).u32(call.u32(5)).u32(call.u32(6)).i32(to.width).i32(to.height);
+		fields.u32(fixed).u32(size.header).u32(fixed + first).u32(size.bits).u32(call.u32(11)).u32(call.u32(7)).u32(call.u32(8));
+		recording.file.add(emr_setdibitstodevice, fields.raw(header).align(4).raw(bits));
+	});
+	for (const auto *name : {"SetPixel", "SetPixelV"})
+		wrap(name, 4, [](Recording &recording) {
+			const auto &call = recording.call;
+			recording.cover({call.i32(1), call.i32(2), call.i32(1) + 1, call.i32(2) + 1});
+			RecordFields fields;
+			if (recording.file.enhanced)
+				recording.file.add(emr_setpixelv, fields.u32(call.u32(1)).u32(call.u32(2)).u32(call.u32(3)));
+			else
+				recording.file.add(0x41f, fields.u32(call.u32(3)).u16(call.u32(2)).u16(call.u32(1)));
+		});
+	for (const bool extended : {false, true})
+		wrap(extended ? "ExtFloodFill" : "FloodFill", extended ? 5 : 4, [extended](Recording &recording) {
+			const auto &call = recording.call;
+			const uint32_t mode = extended ? call.u32(4) : 0;
+			RecordFields fields;
+			if (recording.file.enhanced)
+				recording.file.add(emr_extfloodfill, fields.u32(call.u32(1)).u32(call.u32(2)).u32(call.u32(3)).u32(mode));
+			else
+				recording.file.add(0x548, fields.u16(mode).u32(call.u32(3)).u16(call.u32(2)).u16(call.u32(1)));
+		});
+	// GradientFill(dc, vertices, count, mesh, count, mode).
+	wrap("GradientFill", 6, [](Recording &recording) {
+		const auto &call = recording.call;
+		const auto vertices = call.u32(2), elements = call.u32(4), mode = call.u32(5);
+		if (!recording.file.enhanced)
+			return;
+		if (!vertices || vertices > 262144 || elements > 131072 || mode > 2)
+			throw uint32_t(87);
+		DesktopRect box{INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN};
+		for (uint32_t i = 0; i < vertices; ++i) {
+			const auto x = call.load<int32_t>(call[1] + uint64_t(i) * 16), y = call.load<int32_t>(call[1] + uint64_t(i) * 16 + 4);
+			box = {std::min(box.left, x), std::min(box.top, y), std::max(box.right, x), std::max(box.bottom, y)};
+		}
+		RecordFields fields;
+		fields.rect(recording.cover(box)).u32(vertices).u32(elements).u32(mode).raw(call.read(call[1], size_t(vertices) * 16));
+		recording.file.add(emr_gradientfill, fields.raw(call.read(call[3], size_t(elements) * (mode == 2 ? 12 : 8))));
+	});
+	// The rectangles of user32 are patterns drawn with a brush of their own.
+	for (const bool frame : {false, true})
+		wrap(frame ? "FrameRect" : "FillRect", 3, [this, frame](Recording &recording) {
+			const auto &call = recording.call;
+			const auto brush = call[2] && call[2] <= 31 ? objects.system_brush(int32_t(call[2] - 1)) : call[2];
+			const auto select = [&](uint64_t handle) {
+				const auto number = record_object(recording.file, objects, handle);
+				if (!number)
+					throw uint32_t(6);
+				RecordFields fields;
+				recording.file.enhanced ? recording.file.add(emr_selectobject, fields.u32(*number)) :
+					recording.file.add(meta_selectobject, fields.u16(*number));
+			};
+			const auto rect = read_rectangle(call, call[1]);
+			const int32_t width = rect.right - rect.left, height = rect.bottom - rect.top;
