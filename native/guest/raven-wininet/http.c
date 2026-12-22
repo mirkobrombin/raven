@@ -239,3 +239,87 @@ static DWORD perform_from_cache(struct handle *request)
 	give_back(url.data);
 	return error;
 }
+
+/* Sends the request and reads the head of the answer, following redirects and answering demands for credentials. */
+DWORD perform(struct handle *request, const void *body, DWORD size)
+{
+	BOOL asked_server = FALSE, asked_proxy = FALSE;
+	const WCHAR *length;
+	DWORD error = 0;
+	end_request(request);
+	request->position = request->size = 0;
+	request->complete = request->moved = request->has_size = FALSE;
+	if (request->flags & INTERNET_FLAG_FROM_CACHE)
+		return perform_from_cache(request);
+	for (DWORD redirects = 0;; ++redirects) {
+		WCHAR *head = NULL;
+		error = exchange(request, NULL, body, size, &head);
+		if (!error && !read_head(request, head))
+			error = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+		give_back(head);
+		if (error)
+			break;
+		keep_cookies(request);
+		if ((request->status == HTTP_STATUS_DENIED && !asked_server) || (request->status == HTTP_STATUS_PROXY_AUTH_REQ && !asked_proxy)) {
+			const BOOL proxy = request->status == HTTP_STATUS_PROXY_AUTH_REQ;
+			*(proxy ? &asked_proxy : &asked_server) = TRUE;
+			if (authorize(request, proxy)) {
+				end_request(request);
+				continue;
+			}
+		}
+		if ((request->flags & INTERNET_FLAG_NO_AUTO_REDIRECT) || (request->status != HTTP_STATUS_MOVED && request->status != HTTP_STATUS_REDIRECT &&
+			request->status != HTTP_STATUS_REDIRECT_METHOD && request->status != HTTP_STATUS_REDIRECT_KEEP_VERB && request->status != 308))
+			break;
+		if (redirects >= 10) {
+			error = ERROR_HTTP_REDIRECT_FAILED;
+			break;
+		}
+		if (!follow(request, &error))
+			break;
+		if (!lstrcmpiW(request->verb, L"GET"))
+			size = 0;
+		end_request(request);
+	}
+	if (error) {
+		end_request(request);
+		return error;
+	}
+	length = find_header(&request->answered, L"Content-Length", 0);
+	if (length) {
+		request->size = read_number(length);
+		request->has_size = TRUE;
+	}
+	if (request->flags & INTERNET_FLAG_NEED_FILE)
+		open_data_file(request);
+	return 0;
+}
+
+/* ---- reading ---- */
+
+/* The file that keeps the answer, for programs that take it from there. */
+DWORD open_data_file(struct handle *request)
+{
+	const WCHAR *extension = NULL;
+	WCHAR path[INTERNET_MAX_PATH_LENGTH], file[MAX_PATH];
+	struct text url = {0};
+	BOOL made;
+	if (request->file != INVALID_HANDLE_VALUE || request->source != INVALID_HANDLE_VALUE)
+		return 0;
+	if (request->position)
+		return ERROR_FILE_NOT_FOUND;
+	path_part(request->path, path, ARRAYSIZE(path));
+	for (const WCHAR *at = path; *at; ++at)
+		extension = *at == L'/' ? NULL : *at == L'.' ? at + 1 : extension;
+	request_url(request, &url);
+	made = new_cache_file(url.data, extension && lstrlenW(extension) < 8 ? extension : NULL, file);
+	give_back(url.data);
+	if (!made)
+		return GetLastError();
+	request->file = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (request->file == INVALID_HANDLE_VALUE)
+		return GetLastError();
+	give_back(request->file_name);
+	request->file_name = copy_text(file);
+	return 0;
+}
