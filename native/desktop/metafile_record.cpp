@@ -243,3 +243,101 @@ void NativeDesktop::register_metafile_records(ApiRegistry &registry)
 			const auto [left, right] = std::minmax({call.i32(1), call.i32(3)});
 			const auto [top, bottom] = std::minmax({call.i32(2), call.i32(4)});
 			recording.cover_stroke(objects, {left, top, right, bottom});
+			if (!recording.file.enhanced) {
+				if (shape.windows != none)
+					record_plain(recording, shape.windows, shape.extra == 4 ? "wwwwwwww" : shape.extra ? "wwwwww" : "wwww");
+				return;
+			}
+			// The box of a record holds its last row and column.
+			const int32_t edge = recording.dc.graphics_mode == 2 ? 0 : 1;
+			RecordFields fields;
+			fields.i32(left).i32(top).i32(int64_t(right) - edge).i32(int64_t(bottom) - edge);
+			for (uint32_t i = 0; i < shape.extra; ++i)
+				fields.u32(call.u32(5 + i));
+			recording.file.add(shape.enhanced, fields);
+		});
+	wrap("AngleArc", 6, [this](Recording &recording) {
+		const auto &call = recording.call;
+		const auto radius = call.i32(3);
+		recording.cover_stroke(objects, {call.i32(1) - radius, call.i32(2) - radius, call.i32(1) + radius + 1, call.i32(2) + radius + 1});
+		if (recording.file.enhanced)
+			record_plain(recording, emr_anglearc, "wwwdd");
+	});
+	struct Line {
+		const char *name;
+		uint32_t enhanced, windows;
+	};
+	for (const auto &line : {Line{"PolyBezier", emr_polybezier, none}, Line{"PolyBezierTo", emr_polybezierto, none}, Line{"Polygon", emr_polygon, meta_polygon},
+			Line{"Polyline", emr_polyline, meta_polyline}, Line{"PolylineTo", emr_polylineto, none}})
+		wrap(line.name, 3, [this, line](Recording &recording) {
+			const auto &call = recording.call;
+			Points points(call, call[1], call.u32(2));
+			if (points.values.empty())
+				return;
+			RecordFields fields;
+			if (recording.file.enhanced) {
+				auto box = points.box;
+				if (std::string_view(line.name).ends_with("To"))
+					box = {std::min(box.left, recording.dc.position_x), std::min(box.top, recording.dc.position_y),
+						std::max(box.right, recording.dc.position_x), std::max(box.bottom, recording.dc.position_y)};
+				fields.rect(recording.cover_stroke(objects, {box.left, box.top, box.right + 1, box.bottom + 1})).u32(call.u32(2));
+				points.write(fields, points.small);
+				recording.file.add(line.enhanced + (points.small ? narrow_points : 0), fields);
+			} else if (line.windows != none) {
+				fields.u16(call.u32(2));
+				points.write(fields, true);
+				recording.file.add(line.windows, fields);
+			}
+		});
+	for (const bool closed : {true, false})
+		wrap(closed ? "PolyPolygon" : "PolyPolyline", 4, [this, closed](Recording &recording) {
+			const auto &call = recording.call;
+			const auto figures = call.u32(3);
+			if (!figures || figures > 65536)
+				throw uint32_t(87);
+			const auto counts = call.read(call[2], size_t(figures) * 4);
+			uint64_t total = 0;
+			for (uint32_t i = 0; i < figures; ++i)
+				total += call.load<uint32_t>(call[2] + uint64_t(i) * 4);
+			Points points(call, call[1], total);
+			RecordFields fields;
+			if (recording.file.enhanced) {
+				const auto &box = points.box;
+				fields.rect(recording.cover_stroke(objects, {box.left, box.top, box.right + 1, box.bottom + 1})).u32(figures).u32(uint32_t(total)).raw(counts);
+				points.write(fields, points.small);
+				recording.file.add((closed ? emr_polypolygon : emr_polypolyline) + (points.small ? narrow_points : 0), fields);
+				return;
+			}
+			if (closed) {
+				fields.u16(figures);
+				for (uint32_t i = 0; i < figures; ++i)
+					fields.u16(call.load<uint32_t>(call[2] + uint64_t(i) * 4));
+				points.write(fields, true);
+				recording.file.add(meta_polypolygon, fields);
+				return;
+			}
+			for (uint64_t i = 0, first = 0; i < figures; ++i) {
+				const auto count = call.load<uint32_t>(call[2] + i * 4);
+				RecordFields line;
+				line.u16(count);
+				for (uint64_t value = first * 2; value < (first + count) * 2; ++value)
+					line.u16(uint32_t(points.values[value]));
+				recording.file.add(meta_polyline, line);
+				first += count;
+			}
+		});
+	wrap("PolyDraw", 4, [this](Recording &recording) {
+		const auto &call = recording.call;
+		if (!recording.file.enhanced || !call.u32(3))
+			return;
+		Points points(call, call[1], call.u32(3));
+		RecordFields fields;
+		fields.rect(recording.cover_stroke(objects, {points.box.left, points.box.top, points.box.right + 1, points.box.bottom + 1})).u32(call.u32(3));
+		points.write(fields, false);
+		recording.file.add(emr_polydraw, fields.raw(call.read(call[2], call.u32(3))));
+	});
+	for (const auto &[name, type] : {std::pair{"FillPath", emr_fillpath}, std::pair{"StrokePath", emr_strokepath}, std::pair{"StrokeAndFillPath", emr_strokeandfillpath}})
+		wrap(name, 1, [this, type](Recording &recording) {
+			if (!recording.file.enhanced || !recording.dc.path)
+				return;
+			// The path is kept in the units the context draws in: pixels of a mapped one.
