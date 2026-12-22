@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -13,9 +14,11 @@
 #include <map>
 #include <mutex>
 #include <net/if.h>
+#include <memory>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <linux/errqueue.h>
+#include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -262,6 +265,81 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 		call.put_narrow(call[1], name, 256);
 		call.ret(call[1]);
 	});
+	registry.add("IcmpCreateFile", 0, [&context](ApiCall &call) {
+		const auto made = context.objects.add_object(std::make_shared<EchoFile>());
+		if (made.error)
+			call.fail(made.error, UINT64_MAX);
+		else
+			call.ret(made.value);
+	});
+	registry.add("IcmpCloseHandle", 1, [&context](ApiCall &call) {
+		if (!context.objects.object_as<EchoFile>(call[0])) {
+			call.fail(6);
+			return;
+		}
+		context.objects.close(call[0]);
+		call.ret(1);
+	});
+	// Sends one echo from the arguments after the destination (data, its size, options, reply buffer, its size, time-out) and writes the
+	// ICMP_ECHO_REPLY; other threads run while it waits. Gives the number of replies, or zero with the reason as the last error.
+	const auto echo = [&context](ApiCall &call, uint32_t destination, size_t at) {
+		const size_t width = call.pointer_width(), record = width == 4 ? 28 : 40, size = uint16_t(call[at + 1]), room = call.u32(at + 4);
+		if (!context.objects.object_as<EchoFile>(call[0]))
+			return call.fail(6);
+		if (!call[at + 3] || room < record + size)
+			return call.fail(call[at + 3] ? 11001 : error_invalid_parameter);  // IP_BUF_TOO_SMALL
+		if (!sandbox().network() && (ntohl(destination) >> 24) != 127)
+			return call.fail(1231);  // ERROR_NETWORK_UNREACHABLE
+		const int descriptor = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+		if (descriptor < 0)
+			return call.fail(5);
+		const std::unique_ptr<const int, void (*)(const int *)> closer(&descriptor, [](const int *open) { ::close(*open); });
+		const int on = 1, ttl = call[at + 2] ? call.load<uint8_t>(call[at + 2]) : 128;
+		const int fragment = call[at + 2] && (call.load<uint8_t>(call[at + 2] + 2) & 2) ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+		::setsockopt(descriptor, IPPROTO_IP, IP_RECVERR, &on, sizeof on);
+		::setsockopt(descriptor, IPPROTO_IP, IP_RECVTTL, &on, sizeof on);
+		::setsockopt(descriptor, IPPROTO_IP, IP_MTU_DISCOVER, &fragment, sizeof fragment);
+		if (ttl)
+			::setsockopt(descriptor, IPPROTO_IP, IP_TTL, &ttl, sizeof ttl);
+		// An echo request; the kernel fills in the identifier and the checksum.
+		std::vector<uint8_t> packet{8, 0, 0, 0, 0, 0, 0, 1};
+		if (size) {
+			const auto data = call.read(call[at], size);
+			packet.insert(packet.end(), data.begin(), data.end());
+		}
+		sockaddr_in target{};
+		target.sin_family = AF_INET;
+		target.sin_addr.s_addr = destination;
+		EchoReply reply;
+		const auto begin = std::chrono::steady_clock::now(), end = begin + std::chrono::milliseconds(call.u32(at + 5));
+		if (::sendto(descriptor, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr *>(&target), sizeof target) < 0)
+			reply.status = errno == EMSGSIZE ? 11009 : errno == EHOSTUNREACH ? 11003 : 11002;
+		while (reply.status == 11010) {
+			HostWait waiting;
+			if (!context.threads.wait_descriptor(descriptor, POLLIN, end))
+				break;
+			if (!read_echo_reply(descriptor, reply))
+				read_echo_error(descriptor, reply);
+		}
+		if (!reply.address && reply.status == 11010)
+			return call.fail(11010);
+		if (!reply.address)
+			reply.address = destination;
+		reply.elapsed = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+		reply.data.resize(std::min(reply.data.size(), room - record));
+		std::vector<uint8_t> bytes(record, 0);
+		const auto put = [&](size_t offset, uint32_t value) { std::memcpy(bytes.data() + offset, &value, 4); };
+		put(0, reply.address);
+		put(4, reply.status);
+		put(8, reply.elapsed);
+		put(12, uint32_t(reply.data.size()));
+		bytes[16 + width] = reply.ttl;
+		bytes.insert(bytes.end(), reply.data.begin(), reply.data.end());
+		call.write(call[at + 3], bytes);
+		call.store_pointer(call[at + 3] + 16, call[at + 3] + record);
+		call.ret(1);
+	};
+	registry.add("IcmpSendEcho", 8, [echo](ApiCall &call) { echo(call, call.u32(1), 2); });
 	(void)context;
 }
 
