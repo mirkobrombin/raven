@@ -89,3 +89,92 @@ struct ProgramEntry {
 	std::u16string name;
 	uint32_t id = 0, threads = 0;
 };
+
+std::vector<ProgramEntry> programs(const ApiRegistry &registry, ApiCall &call)
+{
+	const bool wide = call.pointer_width() == 8;
+	const uint32_t size = wide ? 568 : 556, threads_at = wide ? 28 : 20, name_at = wide ? 44 : 36;
+	std::vector<uint8_t> entry(size);
+	std::memcpy(entry.data(), &size, 4);
+	const auto at = call.lend(std::move(entry));
+	const auto snapshot = serve(registry, call, "CreateToolhelp32Snapshot", {2, 0});
+	std::vector<ProgramEntry> found;
+	for (bool more = serve(registry, call, "Process32FirstW", {snapshot, at}); more; more = serve(registry, call, "Process32NextW", {snapshot, at})) {
+		ProgramEntry program{call.wide(at + name_at, 260), call.load<uint32_t>(at + 8), call.load<uint32_t>(at + threads_at)};
+		if (program.name.size() > 4 && equal_fold(program.name.substr(program.name.size() - 4), u".exe"))
+			program.name.resize(program.name.size() - 4);
+		found.push_back(std::move(program));
+	}
+	serve(registry, call, "CloseHandle", {snapshot});
+	return found;
+}
+
+Samples processor_samples(const CounterInfo &info, bool grouped)
+{
+	const std::u16string_view name = info.name;
+	Samples samples;
+	const auto times = processor_times();
+	for (size_t index = 0; index < times.size(); ++index) {
+		const auto &time = times[index];
+		const uint64_t part = name == u"% User Time" ? time.user : name == u"% Privileged Time" ? time.system + time.interrupt :
+			name == u"% Interrupt Time" ? time.interrupt : name == u"% Idle Time" ? time.idle : time.busy();
+		const Sample sample{part, time.busy() + time.idle};
+		if (!index)
+			samples[u"_Total"] = sample;
+		if (!index && grouped)
+			samples[u"0,_Total"] = sample;
+		if (index)
+			samples[(grouped ? u"0," : u"") + digits(index - 1)] = sample;
+	}
+	return samples;
+}
+
+Sample memory_sample(std::u16string_view name)
+{
+	const auto memory = host_memory();
+	const uint64_t committed = memory.limit() - memory.left();
+	if (name.starts_with(u"Available"))
+		return {memory.available >> (name == u"Available KBytes" ? 10 : name == u"Available MBytes" ? 20 : 0), 0};
+	if (name == u"Commit Limit")
+		return {memory.limit(), 0};
+	return {name == u"Cache Bytes" ? memory.cached : committed, memory.limit()};
+}
+
+Samples disk_samples(std::u16string_view name)
+{
+	const uint64_t now = elapsed();
+	const auto disks = disk_counters();
+	Samples samples;
+	auto &total = samples[u"_Total"];
+	for (size_t index = 0; index < disks.size(); ++index) {
+		const auto &disk = disks[index];
+		uint64_t value = 0;
+		if (name == u"% Disk Time")
+			value = disk.busy;
+		else if (name == u"% Idle Time")
+			value = now - disk.busy;
+		else if (name == u"Current Disk Queue Length")
+			value = disk.waiting;
+		else if (name == u"Disk Bytes/sec" || name == u"Disk Read Bytes/sec" || name == u"Disk Write Bytes/sec")
+			value = (name == u"Disk Write Bytes/sec" ? 0 : disk.read_bytes) + (name == u"Disk Read Bytes/sec" ? 0 : disk.written_bytes);
+		else
+			value = (name == u"Disk Writes/sec" ? 0 : disk.reads) + (name == u"Disk Reads/sec" ? 0 : disk.writes);
+		// The first disk is the one that holds the system drive.
+		samples[digits(index) + (index ? u"" : u" C:")] = {value, now};
+		total.value += value;
+	}
+	// The time of all disks together is their average.
+	total.base = name.starts_with(u"%") ? now * std::max<size_t>(1, disks.size()) : now;
+	return samples;
+}
+
+Samples interface_samples(std::u16string_view name)
+{
+	Samples samples;
+	for (const auto &entry : interface_counters()) {
+		const uint64_t value = name == u"Bytes Total/sec" ? entry.received + entry.sent : name == u"Bytes Received/sec" ? entry.received :
+			name == u"Bytes Sent/sec" ? entry.sent : name == u"Packets Received/sec" ? entry.packets_received : entry.packets_sent;
+		samples[from_utf8(entry.name)] = {value, elapsed()};
+	}
+	return samples;
+}
