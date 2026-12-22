@@ -89,3 +89,63 @@ static BOOL CALLBACK named(LPWSTR name, LPARAM parameter)
 		++seen;
 	return TRUE;
 }
+
+static int messages(void)
+{
+	DWORD recipients = BSM_APPLICATIONS;
+	DWORD_PTR answer = 0;
+	WCHAR text[8];
+	SetPropW(window, L"RavenOne", (HANDLE)1);
+	SetPropW(window, L"RavenTwo", (HANDLE)2);
+	if (EnumPropsExW(window, property, 5) || seen != 2)
+		return 30;
+	RemovePropW(window, L"RavenOne");
+	RemovePropW(window, L"RavenTwo");
+	if (EnumPropsExW(window, property, 5) != -1)
+		return 31;
+	if (BroadcastSystemMessageW(BSF_QUERY, &recipients, WM_APP, 3, BROADCAST_QUERY_DENY) || heard != 3)
+		return 32;
+	if (BroadcastSystemMessageW(BSF_QUERY, &recipients, WM_APP, 4, TRUE) <= 0 || heard != 4)
+		return 33;
+	if (!SendMessageTimeoutA(window, WM_SETTEXT, 0, (LPARAM)"caf\xe9", SMTO_NORMAL, 1000, &answer) || GetWindowTextW(window, text, 8) != 4 || text[3] != 0xe9)
+		return 34;
+	seen = 0;
+	if (!EnumWindowStationsW(named, (LPARAM)L"WinSta0") || !EnumDesktopsW(GetProcessWindowStation(), named, (LPARAM)L"Default") || seen != 2)
+		return 35;
+	return IsHungAppWindow(window) ? 36 : 0;
+}
+
+static int printed(void)
+{
+	static BITMAPINFO info = {{sizeof info.bmiHeader, 60, -60, 1, 32}};
+	void *bits;
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+	SelectObject(dc, bitmap);
+	/* Hidden, the window draws itself; shown, its pixels are copied. */
+	if (!PrintWindow(window, dc, PW_CLIENTONLY) || GetPixel(dc, 30, 30) != red)
+		return 40;
+	PatBlt(dc, 0, 0, 60, 60, BLACKNESS);
+	ShowWindow(window, SW_SHOWNOACTIVATE);
+	UpdateWindow(window);
+	if (!PrintWindow(window, dc, 0) || GetPixel(dc, 30, 30) != red || GetPixel(dc, 55, 55))
+		return 41;
+	if (!ShowWindowAsync(window, SW_HIDE) || IsWindowVisible(window) || PrintWindow((HWND)1, dc, 0))
+		return 42;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	static WNDCLASSW type = {0, procedure};
+	int failed;
+	type.lpszClassName = L"RavenWindowQueries";
+	type.hbrBackground = CreateSolidBrush(red);
+	RegisterClassW(&type);
+	window = CreateWindowExW(0, type.lpszClassName, L"", WS_POPUP, 20, 20, 50, 50, NULL, NULL, NULL, NULL);
+	if (!window)
+		return 1;
+	if ((failed = pointers()) || (failed = menus()) || (failed = messages()) || (failed = printed()))
+		return failed;
+	return 0;
+}
