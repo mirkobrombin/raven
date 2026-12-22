@@ -217,3 +217,76 @@ void capabilities(ApiCall &call, bool wide)
 	default: call.ret(failed_capability); return;
 	}
 }
+
+// GetPrinter(printer, level, buffer, size, needed).
+void get_printer(ApiCall &call, bool wide)
+{
+	constexpr uint32_t local = 0x40;
+	const auto printer = printer_of(call);
+	if (!printer)
+		return;
+	const auto mode = PrinterSettings{}.mode(printer->name, wide);
+	Records records(call, wide);
+	switch (call.u32(1)) {
+	case 1:
+		records.number(0x00800000).text(printer->name).text(printer->name).text("");
+		break;
+	case 2:
+		records.pointer(0).text(printer->name).text("").text(port_name).text(driver_name).text("").text("").block(mode).text("").text(processor_name)
+			.text("RAW").text("").pointer(0).number(local).number(1).number(1).number(0).number(0).number(0).number(0).number(0);
+		break;
+	case 4:
+		records.text(printer->name).pointer(0).number(local);
+		break;
+	case 5:
+		records.text(printer->name).text(port_name).number(local).number(15000).number(45000);
+		break;
+	case 6:
+		records.number(0);
+		break;
+	case 7:
+		records.pointer(0).number(4);  // DSPRINT_UNPUBLISH
+		break;
+	case 8: case 9:
+		records.block(mode);
+		break;
+	default:
+		call.fail(error_invalid_level);
+		return;
+	}
+	records.end();
+	records.store(call[2], call.u32(3), call[4]);
+}
+
+// GetPrinterDriver(printer, environment, level, buffer, size, needed).
+void get_driver(ApiCall &call, bool wide)
+{
+	if (!printer_of(call))
+		return;
+	const uint32_t level = call.u32(2);
+	if (!level || level > 3) {
+		call.fail(error_invalid_level);
+		return;
+	}
+	const std::string folder = "C:\\windows\\system32\\spool\\drivers\\x64\\3\\";
+	Records records(call, wide);
+	if (level > 1)
+		records.number(3);
+	records.text(driver_name);
+	if (level > 1)
+		records.text(call.pointer_width() == 4 ? "Windows NT x86" : "Windows x64").text(folder + "ravenpdf.dll").text(folder + "ravenpdf.ppd").text(folder + "ravenui.dll");
+	if (level > 2)
+		records.text("").pointer(0).text("").text("RAW");
+	records.end();
+	records.store(call[3], call.u32(4), call[5]);
+}
+
+// FORM_INFO_1: whether it is built in, its name, its size and the part that takes ink, in thousandths of a millimetre.
+void add_form(Records &records, const Paper &paper)
+{
+	const uint32_t across = uint32_t(paper.width) * 100, down = uint32_t(paper.height) * 100;
+	records.number(1).text(paper.name).number(across).number(down).number(0).number(0).number(across).number(down);
+	records.end();
+}
+
+}
