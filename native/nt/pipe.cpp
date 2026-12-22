@@ -1,6 +1,7 @@
 #include "pipe.h"
 
 #include "child_process.h"
+#include "hid_device.h"
 #include "host_names.h"
 #include "local_socket.h"
 #include "kernel_context.h"
@@ -851,7 +852,15 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 	const auto cancel = [&context, pipe_of](ApiCall &call, uint64_t handle, uint64_t overlapped, bool required) {
 		const auto pipe = pipe_of(handle);
 		if (!pipe) {
-			call.fail(6);
+			// Transfers of a file end inside their calls, so only those of a controller can still wait.
+			const auto file = context.objects.object_as<FileObject>(handle);
+			const bool found = file && file->hid && file->hid->cancel(overlapped);
+			if (found)
+				context.reactor->poll();
+			if (!file || (!found && required))
+				call.fail(file ? error_not_found : 6);
+			else
+				call.ret(1);
 			return;
 		}
 		bool found = false;

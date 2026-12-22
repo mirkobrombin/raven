@@ -5,6 +5,7 @@
 #include "mutex.h"
 #include "threads.h"
 #include "handle_channel.h"
+#include "hid_device.h"
 #include "pipe.h"
 #include "section.h"
 #include "security_attributes.h"
@@ -728,6 +729,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(87);
 			return;
 		}
+		if (open_hid_device(context, call, name, access, flags, inheritable_handle(call, security)))
+			return;
 		if (NativePaths::device(name)) {
 			if (const auto port = com_port_name(name); !port.empty()) {
 				const auto device = sandbox().serial_device(port);
@@ -948,6 +951,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			read_serial(call, file);
 			return;
 		}
+		if (file->hid) {
+			read_hid_report(context, call, file);
+			return;
+		}
 		if (call[3]) call.store<uint32_t>(call[3], 0);
 		else if (!call[4]) {
 			call.fail(87);
@@ -995,6 +1002,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		if (file->serial) {
 			write_serial(call, file);
+			return;
+		}
+		if (file->hid) {
+			write_hid_report(context, call, file);
 			return;
 		}
 		if (call[3]) call.store<uint32_t>(call[3], 0);
@@ -1565,6 +1576,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		if (call[6])
 			call.store<uint32_t>(call[6], 0);
 		const auto file = file_of(call[0]);
+		if (file && file->hid) {
+			control_hid_device(context, call, file);
+			return;
+		}
 		if (code != fsctl_set_reparse_point && code != fsctl_get_reparse_point && code != fsctl_delete_reparse_point) {
 			call.fail(1);
 			return;

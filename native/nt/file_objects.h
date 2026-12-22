@@ -13,6 +13,7 @@ namespace raven {
 class CompletionPort;
 class FindObject;
 class DirectoryWatch;
+struct HidPort;
 
 // An open file or directory; the host descriptor carries the Windows file pointer.
 // A COM port opened on a Linux serial device: what the comm functions set that termios does not keep.
@@ -72,6 +73,8 @@ public:
 	std::shared_ptr<DirectoryWatch> directory_watch;
 	// Set for a COM port opened on a serial device (a sandbox.conf "serial" line).
 	std::shared_ptr<SerialPort> serial;
+	// Set for a game controller opened by the name of its HID interface.
+	std::shared_ptr<HidPort> hid;
 	bool writable() const { return access & (0x40000000U | 0x10000000U | 0x2U | 0x4U); }
 };
 
