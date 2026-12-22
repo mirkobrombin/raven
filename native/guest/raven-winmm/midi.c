@@ -79,3 +79,31 @@ static BOOL midi_known(void *handle)
 }
 
 static BOOL synth_id(UINT_PTR id) { return !id || (UINT)id == MIDI_MAPPER; }
+
+/* Bytes as they would go down a cable: exclusive messages, and short ones whose status may be left out when it repeats. */
+static void play_bytes(synth *synth, const BYTE *data, DWORD size)
+{
+	BYTE status = 0;
+	DWORD at = 0;
+	while (at < size) {
+		if (data[at] == 0xf0) {
+			DWORD end = at + 1;
+			while (end < size && data[end] != 0xf7)
+				++end;
+			synth_exclusive(synth, data + at, (end < size ? end + 1 : end) - at);
+			at = end + 1;
+			continue;
+		}
+		if (data[at] & 0x80)
+			status = data[at++];
+		if (status < 0x80 || status >= 0xf0) {
+			++at;
+			continue;
+		}
+		const DWORD count = (status & 0xe0) == 0xc0 ? 1 : 2;
+		if (at + count > size)
+			break;
+		synth_message(synth, status | data[at] << 8 | (count == 2 ? data[at + 1] << 16 : 0));
+		at += count;
+	}
+}
