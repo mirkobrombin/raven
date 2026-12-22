@@ -73,7 +73,7 @@ static BOOL put(HANDLE file, const void *data, DWORD size)
 
 static BOOL is_kept(const struct property *property)
 {
-	return property->flags & (NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG);
+	return (property->flags & (NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG)) != 0;
 }
 
 SECURITY_STATUS save_key(struct key *key)
