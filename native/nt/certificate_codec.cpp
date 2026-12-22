@@ -611,3 +611,101 @@ public:
 		default: return false;
 		}
 	}
+
+private:
+	bool put(size_t at, uint32_t value)
+	{
+		image.put(at, &value, 4);
+		return true;
+	}
+	bool put_number(size_t at, const Bytes &content)
+	{
+		if (content.empty() || content.size() > 5 || (content.size() == 5 && content[0]))
+			return false;
+		uint32_t value = content[0] & 0x80 ? ~0U : 0;
+		for (const auto byte : content)
+			value = value << 8 | byte;
+		return put(at, value);
+	}
+	bool blob(size_t at, const Bytes &value)
+	{
+		put(at, uint32_t(value.size()));
+		return pointed(at + width, value);
+	}
+	bool pointed(size_t at, const Bytes &value)
+	{
+		if (!value.empty()) {
+			const size_t target = image.reserve(value.size());
+			image.put(target, value.data(), value.size());
+			image.point(at, target);
+		}
+		return true;
+	}
+	bool narrow(size_t at, const std::string &text)
+	{
+		Bytes value(text.begin(), text.end());
+		value.push_back(0);
+		return !text.empty() && pointed(at, value);
+	}
+	bool wide(size_t at, const std::u16string &text)
+	{
+		Bytes value((text.size() + 1) * 2);
+		std::memcpy(value.data(), text.data(), text.size() * 2);
+		return pointed(at, value);
+	}
+	bool fields(const Schema &schema, Cursor &from, size_t at)
+	{
+		if (schema.optional && from.tag() != schema.tag)
+			return true;
+		const auto found = from.next();
+		if (!found || found->tag != schema.tag)
+			return false;
+		Cursor inside(found->content);
+		const auto places = shape(schema, width).places;
+		for (size_t part = 0; part < places.size(); ++part)
+			if (!decode(schema.parts[part], inside, at + places[part]))
+				return false;
+		return true;
+	}
+	bool items(const Schema &item, const Bytes &content, size_t at)
+	{
+		uint32_t count = 0;
+		for (Cursor counted(content); !counted.empty(); ++count)
+			if (!counted.next())
+				return false;
+		put(at, count);
+		if (!count)
+			return true;
+		const size_t size = shape(item, width).size, first = image.reserve(count * size);
+		image.point(at + width, first);
+		Cursor inside(content);
+		for (uint32_t index = 0; index < count; ++index)
+			if (!decode(item, inside, first + index * size))
+				return false;
+		return true;
+	}
+	bool alternative_name(const Cursor::Element &found, size_t at)
+	{
+		const uint32_t choice = (found.tag & 0x1f) + 1;
+		const size_t held = at + width;
+		if ((found.tag & 0xc0) != 0x80 || choice > 9)
+			return false;
+		put(at, choice);
+		switch (choice) {
+		case 1: {
+			Cursor inside(found.content);
+			const auto kind = inside.next(), value = inside.next();
+			const size_t other = image.reserve(3 * width);
+			image.point(held, other);
+			return kind && value && kind->tag == tag_identifier && narrow(other, identifier_text(kind->content)) && blob(other + width, value->content);
+		}
+		case 4:
+		case 5:
+		case 6:
+		case 8: return blob(held, found.content);
+		case 9: return narrow(held, identifier_text(found.content));
+		default: return wide(held, std::u16string(found.content.begin(), found.content.end()));
+		}
+	}
+	bool text_value(const Cursor::Element &found, bool all_wide, size_t at)
+	{
