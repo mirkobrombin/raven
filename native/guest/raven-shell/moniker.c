@@ -248,3 +248,100 @@ static ULONG parts_of(IMoniker *item)
 	const moniker *known = raven_moniker_of(item);
 	return known && known->kind == KIND_COMPOSITE ? known->count : item ? 1 : 0;
 }
+
+/* The two in a row, where those that meet may cancel each other or become one, which then meets the next. */
+HRESULT WINAPI CreateGenericComposite(LPMONIKER first, LPMONIKER rest, LPMONIKER *out)
+{
+	IMoniker **row, *merged;
+	ULONG left, right, total, index;
+	HRESULT result = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!first || !rest)
+		return !first && !rest ? S_OK : raven_compose(first ? &first : &rest, 1, out);
+	total = parts_of(first) + parts_of(rest);
+	row = HeapAlloc(GetProcessHeap(), 0, total * sizeof *row);
+	if (!row)
+		return E_OUTOFMEMORY;
+	left = add_parts(row, first);
+	add_parts(row + left, rest);
+	for (right = left; left && right < total;) {
+		result = IMoniker_ComposeWith(row[left - 1], row[right], TRUE, &merged);
+		if (FAILED(result))
+			break;
+		IMoniker_Release(row[left - 1]);
+		IMoniker_Release(row[right]);
+		++right;
+		if (merged) {
+			row[left - 1] = merged;
+			break;
+		}
+		--left;
+	}
+	/* Two that need a composite make one; paths that cannot follow each other make none. */
+	result = result == MK_E_NEEDGENERIC || SUCCEEDED(result) ? S_OK : result;
+	for (; right < total; ++right)
+		row[left++] = row[right];
+	if (SUCCEEDED(result))
+		result = raven_compose(row, left, out);
+	for (index = 0; index < left; ++index)
+		IMoniker_Release(row[index]);
+	HeapFree(GetProcessHeap(), 0, row);
+	return result;
+}
+
+static HRESULT WINAPI moniker_Enum(IMoniker *iface, BOOL forward, IEnumMoniker **out)
+{
+	const moniker *self = (moniker *)iface;
+	IMoniker **row;
+	ULONG index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->kind != KIND_COMPOSITE)
+		return S_OK;
+	row = HeapAlloc(GetProcessHeap(), 0, self->count * sizeof *row);
+	if (!row)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->count; ++index)
+		row[index] = self->parts[forward ? index : self->count - 1 - index];
+	const HRESULT result = raven_list_monikers(row, self->count, 0, out);
+	HeapFree(GetProcessHeap(), 0, row);
+	return result;
+}
+
+/* --- Comparison. --- */
+
+static HRESULT WINAPI moniker_IsEqual(IMoniker *iface, IMoniker *other)
+{
+	const moniker *self = (moniker *)iface, *given = raven_moniker_of(other);
+	ULONG index;
+	if (!other)
+		return E_INVALIDARG;
+	if (!given || given->kind != self->kind || given->count != self->count)
+		return S_FALSE;
+	for (index = 0; index < self->count; ++index)
+		if (IMoniker_IsEqual(self->parts[index], given->parts[index]) != S_OK)
+			return S_FALSE;
+	return !lstrcmpiW(self->delimiter, given->delimiter) && !lstrcmpiW(self->text, given->text) && IsEqualCLSID(&self->clsid, &given->clsid) &&
+		self->object == given->object ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI moniker_Hash(IMoniker *iface, DWORD *out)
+{
+	const moniker *self = (moniker *)iface;
+	const WCHAR *at;
+	ULONG index;
+	DWORD part;
+	if (!out)
+		return E_POINTER;
+	DWORD hash = self->clsid.Data1 ^ (DWORD)(ULONG_PTR)self->object ^ (self->kind == KIND_ANTI ? 0x80000001 : 0);
+	for (at = self->text; *at; ++at)
+		hash = hash * 31 + (DWORD)(ULONG_PTR)CharUpperW((WCHAR *)(ULONG_PTR)*at);
+	for (index = 0; index < self->count; ++index)
+		if (SUCCEEDED(IMoniker_Hash(self->parts[index], &part)))
+			hash = hash * 31 + part;
+	*out = hash;
+	return S_OK;
+}
