@@ -161,3 +161,88 @@ static DWORD WINAPI watch(void *parameter)
 	device_free(device);
 	return 0;
 }
+
+static MCIERROR device_open(const mci_driver *driver, const WCHAR *path, const WCHAR *alias, BOOL automatic, MCIDEVICEID *id)
+{
+	const WCHAR *name = alias ? alias : path ? path : driver->name;
+	if (mci_named(name))
+		return alias ? MCIERR_DUPLICATE_ALIAS : MCIERR_DEVICE_OPEN;
+	mci_device *made = ALLOC(sizeof *made);
+	if (!made)
+		return MCIERR_OUT_OF_MEMORY;
+	made->driver = driver;
+	made->mode = MCI_MODE_STOP;
+	made->format = driver->format;
+	made->automatic = automatic;
+	made->creator = GetCurrentThreadId();
+	made->progress = CreateEventW(NULL, FALSE, FALSE, NULL);
+	made->idle = CreateEventW(NULL, TRUE, TRUE, NULL);
+	made->path = path ? mci_copy(path) : NULL;
+	made->alias = alias ? mci_copy(alias) : NULL;
+	MCIERROR result = made->progress && made->idle && !path == !made->path && !alias == !made->alias ? 0 : MCIERR_OUT_OF_MEMORY;
+	if (!result)
+		result = driver->open(made);
+	if (!result && !(made->watcher = CreateThread(NULL, 64 * 1024, watch, made, CREATE_SUSPENDED, NULL)))
+		result = MCIERR_OUT_OF_MEMORY;
+	if (result) {
+		device_free(made);
+		return result;
+	}
+	do
+		made->id = ++last_id & 0xffff ? last_id & 0xffff : 1;
+	while (mci_find(made->id));
+	made->next = devices;
+	devices = made;
+	*id = made->id;
+	ResumeThread(made->watcher);
+	return 0;
+}
+
+static void device_close(mci_device *device)
+{
+	halt(device, MCI_NOTIFY_ABORTED);
+	device->closing = TRUE;
+	SetEvent(device->progress);
+}
+
+MCIERROR mci_open_automatic(const WCHAR *path, MCIDEVICEID *id)
+{
+	const mci_driver *driver = mci_driver_for(path);
+	return driver ? device_open(driver, path, NULL, TRUE, id) : MCIERR_EXTENSION_NOT_FOUND;
+}
+
+/* ----- The commands ----- */
+
+static MCIERROR command_open(DWORD_PTR flags, MCI_OPEN_PARMSW *params)
+{
+	const mci_driver *driver = NULL;
+	const WCHAR *path = flags & MCI_OPEN_ELEMENT ? params->lpstrElementName : NULL, *type = NULL;
+	if (flags & MCI_OPEN_ELEMENT_ID)
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (flags & MCI_OPEN_TYPE_ID) {
+		const UINT number = LOWORD((DWORD_PTR)params->lpstrDeviceType);
+		if (number < MCI_DEVTYPE_FIRST || number > MCI_DEVTYPE_LAST)
+			return MCIERR_INVALID_DEVICE_NAME;
+		driver = number == mci_wave.type ? &mci_wave : number == mci_sequencer.type ? &mci_sequencer : NULL;
+		if (!driver)
+			return MCIERR_DEVICE_NOT_INSTALLED;
+	} else if (flags & MCI_OPEN_TYPE) {
+		if (!(type = params->lpstrDeviceType))
+			return MCIERR_NULL_PARAMETER_BLOCK;
+		driver = mci_driver_named(type);
+		/* Programs name a file where the type goes, too. */
+		if (!driver && !path && (driver = mci_driver_for(type)))
+			path = type;
+		if (!driver)
+			return !lstrcmpiW(type, L"cdaudio") || !lstrcmpiW(type, L"videodisc") ? MCIERR_DEVICE_NOT_INSTALLED : MCIERR_INVALID_DEVICE_NAME;
+	} else if (!path) {
+		return MCIERR_MISSING_PARAMETER;
+	} else if (!(driver = mci_driver_for(path))) {
+		return MCIERR_EXTENSION_NOT_FOUND;
+	}
+	const WCHAR *alias = flags & MCI_OPEN_ALIAS ? params->lpstrAlias : NULL;
+	if ((flags & MCI_OPEN_ALIAS && !alias) || (flags & MCI_OPEN_ELEMENT && !path))
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	/* A new wave has an empty name for its element. */
+	return device_open(driver, path && *path ? path : NULL, alias, FALSE, &params->wDeviceID);
+}
