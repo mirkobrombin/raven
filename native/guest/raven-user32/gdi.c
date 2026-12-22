@@ -428,7 +428,7 @@ int WINAPI EnumFontsA(HDC dc, LPCSTR face, FONTENUMPROCA callback, LPARAM data)
 
 /* The origin of the brush is kept by hand since Windows 95. */
 BOOL WINAPI FixBrushOrgEx(HDC dc, int x, int y, LPPOINT previous) { return FALSE; }
-int WINAPI GdiSetBatchLimit(DWORD limit) { return 20; }
+DWORD WINAPI GdiSetBatchLimit(DWORD limit) { return 20; }
 DWORD WINAPI GdiGetBatchLimit(void) { return 20; }
 
 /* Nothing draws after the call that started it has returned, so there is nothing to cancel. */
@@ -524,7 +524,7 @@ BOOL WINAPI UpdateICMRegKeyA(DWORD reserved, LPSTR module, LPSTR profile, UINT c
 BOOL WINAPI ColorMatchToTarget(HDC dc, HDC target, DWORD action) { return FALSE; }
 BOOL WINAPI ColorCorrectPalette(HDC dc, HPALETTE palette, DWORD first, DWORD count) { return FALSE; }
 
-BOOL WINAPI CheckColorsInGamut(HDC dc, LPRGBTRIPLE colors, LPVOID result, DWORD count)
+BOOL WINAPI CheckColorsInGamut(HDC dc, LPVOID colors, LPVOID result, DWORD count)
 {
 	if (!colors || !result)
 		return FALSE;
