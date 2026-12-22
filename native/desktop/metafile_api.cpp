@@ -132,3 +132,102 @@ void NativeDesktop::register_metafile_api(ApiRegistry &registry)
 				bytes_of(call[0], enhanced);
 				call.ret(objects.erase(call[0]));
 			});
+		});
+	}
+
+	// ---- what the header of an enhanced metafile tells ----
+	registry.add("GetEnhMetaFileHeader", 3, [=](ApiCall &call) {
+		guarded(call, [&] {
+			const auto &bytes = bytes_of(call[0], true);
+			// The header proper, without the description after it.
+			const auto size = std::min<uint32_t>(field(bytes, 4), 108);
+			if (!call[2]) {
+				call.ret(size);
+				return;
+			}
+			const auto take = std::min(size, call.u32(1));
+			call.write(call[2], std::span(bytes).first(take));
+			call.ret(take);
+		});
+	});
+	for (const bool wide : {true, false})
+		registry.add(wide ? "GetEnhMetaFileDescriptionW" : "GetEnhMetaFileDescriptionA", 3, [=](ApiCall &call) {
+			guarded(call, [&] {
+				const auto &bytes = bytes_of(call[0], true);
+				const size_t count = field(bytes, 60), first = field(bytes, 64);
+				if (!count || first > bytes.size() || count * 2 > bytes.size() - first) {
+					call.ret(0);
+					return;
+				}
+				if (call[2]) {
+					const auto take = std::min<size_t>(count, call.u32(1));
+					std::vector<uint8_t> text;
+					for (size_t i = 0; i < take; ++i) {
+						text.push_back(bytes[first + i * 2]);
+						if (wide)
+							text.push_back(bytes[first + i * 2 + 1]);
+						else if (bytes[first + i * 2 + 1])
+							text.back() = '?';
+					}
+					call.write(call[2], text);
+					call.ret(take);
+					return;
+				}
+				call.ret(count);
+			});
+		});
+	// The palette of the metafile is in its last record: how many entries there are, then where in the record they start.
+	registry.add("GetEnhMetaFilePaletteEntries", 3, [=](ApiCall &call) {
+		guarded(call, [&] {
+			const auto &bytes = bytes_of(call[0], true);
+			const size_t count = field(bytes, 68), last = field(bytes, bytes.size() - 4);
+			if (!count || last > bytes.size() || last < 20) {
+				call.ret(0);
+				return;
+			}
+			const size_t entries = bytes.size() - last + field(bytes, bytes.size() - last + 12);
+			if (entries > bytes.size() || count * 4 > bytes.size() - entries)
+				throw uint32_t(13);
+			if (!call[2]) {
+				call.ret(count);
+				return;
+			}
+			const auto take = std::min<size_t>(count, call.u32(1));
+			call.write(call[2], std::span(bytes).subspan(entries, take * 4));
+			call.ret(take);
+		});
+	});
+	registry.add("GetEnhMetaFilePixelFormat", 3, [=](ApiCall &call) {
+		guarded(call, [&] {
+			const auto &bytes = bytes_of(call[0], true);
+			const size_t size = field(bytes, 4) >= 100 ? field(bytes, 88) : 0, first = field(bytes, 92);
+			if (size && (first > bytes.size() || size > bytes.size() - first))
+				throw uint32_t(13);
+			if (size && call[2])
+				call.write(call[2], std::span(bytes).subspan(first, std::min<size_t>(size, call.u32(1))));
+			call.ret(size);
+		});
+	});
+	// GdiComment(context, size, bytes) says nothing on a context that records no enhanced metafile.
+	registry.add("GdiComment", 3, [=, this](ApiCall &call) {
+		guarded(call, [&] {
+			const auto *dc = std::as_const(objects).dc(call[0]);
+			if (!dc)
+				throw uint32_t(6);
+			if (dc->recorder && dc->recorder->enhanced) {
+				RecordFields fields;
+				if (call.u32(1) > 1U << 28)
+					throw uint32_t(87);
+				dc->recorder->add(emr_gdicomment, fields.u32(call.u32(1)).raw(call.u32(1) ? call.read(call[2], call.u32(1)) : std::vector<uint8_t>()));
+			}
+			call.ret(1);
+		});
+	});
+	for (const auto *name : {"GdiIsMetaFileDC", "GdiIsMetaPrintDC", "GdiIsPlayMetafileDC"})
+		registry.add(name, 1, [this, file = std::string_view(name) == "GdiIsMetaFileDC"](ApiCall &call) {
+			const auto *dc = std::as_const(objects).dc(call[0]);
+			call.ret(file && dc && dc->recorder);
+		});
+}
+
+}
