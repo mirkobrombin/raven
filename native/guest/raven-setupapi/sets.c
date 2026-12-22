@@ -372,3 +372,89 @@ BOOL WINAPI SetupDiGetDeviceInterfaceDetailW(HDEVINFO handle, PSP_DEVICE_INTERFA
 {
 	return interface_detail(handle, data, detail, sizeof *detail, size, required, device, TRUE);
 }
+
+BOOL WINAPI SetupDiGetDeviceInterfaceDetailA(HDEVINFO handle, PSP_DEVICE_INTERFACE_DATA data, PSP_DEVICE_INTERFACE_DETAIL_DATA_A detail, DWORD size, PDWORD required, PSP_DEVINFO_DATA device)
+{
+	return interface_detail(handle, data, detail, sizeof *detail, size, required, device, FALSE);
+}
+
+BOOL WINAPI SetupDiGetDeviceInstanceIdW(HDEVINFO handle, PSP_DEVINFO_DATA data, PWSTR buffer, DWORD size, PDWORD required)
+{
+	const struct device_item *item = item_at(handle, data);
+	WCHAR instance[MAX_DEVICE_ID_LEN];
+	return item && finish(CM_Get_Device_IDW(item->node, instance, ARRAYSIZE(instance), 0)) && setup_give_wide(instance, buffer, size, required);
+}
+
+BOOL WINAPI SetupDiGetDeviceInstanceIdA(HDEVINFO handle, PSP_DEVINFO_DATA data, PSTR buffer, DWORD size, PDWORD required)
+{
+	WCHAR instance[MAX_DEVICE_ID_LEN];
+	const BOOL result = SetupDiGetDeviceInstanceIdW(handle, data, instance, ARRAYSIZE(instance), NULL);
+	return setup_wide_to_ansi_result(result, instance, buffer, size, required);
+}
+
+BOOL WINAPI SetupDiGetDeviceRegistryPropertyW(HDEVINFO handle, PSP_DEVINFO_DATA data, DWORD property, PDWORD type, PBYTE buffer, DWORD size, PDWORD required)
+{
+	const struct device_item *item = item_at(handle, data);
+	CONFIGRET answer;
+	/* The configuration manager counts the same properties from one. */
+	if (!item)
+		return FALSE;
+	answer = CM_Get_DevNode_Registry_PropertyW(item->node, property + 1, type, size ? buffer : NULL, &size, 0);
+	if (required)
+		*required = size;
+	return answer == CR_NO_SUCH_VALUE ? fail(ERROR_INVALID_DATA) : finish(answer);
+}
+
+BOOL WINAPI SetupDiGetDeviceRegistryPropertyA(HDEVINFO handle, PSP_DEVINFO_DATA data, DWORD property, PDWORD type, PBYTE buffer, DWORD size, PDWORD required)
+{
+	const struct device_item *item = item_at(handle, data);
+	CONFIGRET answer;
+	if (!item)
+		return FALSE;
+	answer = CM_Get_DevNode_Registry_PropertyA(item->node, property + 1, type, size ? buffer : NULL, &size, 0);
+	if (required)
+		*required = size;
+	return answer == CR_NO_SUCH_VALUE ? fail(ERROR_INVALID_DATA) : finish(answer);
+}
+
+BOOL WINAPI SetupDiGetDevicePropertyW(HDEVINFO handle, PSP_DEVINFO_DATA data, const DEVPROPKEY *key, DEVPROPTYPE *type, PBYTE buffer, DWORD size, PDWORD required, DWORD flags)
+{
+	const struct device_item *item = item_at(handle, data);
+	CONFIGRET answer;
+	if (!item)
+		return FALSE;
+	if (flags || !key || !type || (!buffer && size))
+		return fail(flags ? ERROR_INVALID_FLAGS : !key ? ERROR_INVALID_DATA : ERROR_INVALID_USER_BUFFER);
+	answer = CM_Get_DevNode_PropertyW(item->node, key, type, size ? buffer : NULL, &size, 0);
+	if (required)
+		*required = size;
+	return finish(answer);
+}
+
+BOOL WINAPI SetupDiGetDevicePropertyKeys(HDEVINFO handle, PSP_DEVINFO_DATA data, DEVPROPKEY *keys, DWORD count, PDWORD required, DWORD flags)
+{
+	const struct device_item *item = item_at(handle, data);
+	CONFIGRET answer;
+	if (!item)
+		return FALSE;
+	answer = CM_Get_DevNode_Property_Keys(item->node, keys, &count, 0);
+	if (required)
+		*required = count;
+	return finish(answer);
+}
+
+BOOL WINAPI SetupDiGetDeviceInterfacePropertyW(HDEVINFO handle, PSP_DEVICE_INTERFACE_DATA data, const DEVPROPKEY *key, DEVPROPTYPE *type, PBYTE buffer, DWORD size, PDWORD required, DWORD flags)
+{
+	struct device_set *set = set_of(handle);
+	CONFIGRET answer;
+	if (!set)
+		return FALSE;
+	for (DWORD index = 0; data && index < set->interface_count; ++index)
+		if ((ULONG_PTR)set->interfaces[index] == data->Reserved) {
+			answer = CM_Get_Device_Interface_PropertyW(set->interfaces[index]->path, key, type, size ? buffer : NULL, &size, 0);
+			if (required)
+				*required = size;
+			return finish(answer);
+		}
+	return fail(ERROR_INVALID_PARAMETER);
+}
