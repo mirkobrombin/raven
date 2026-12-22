@@ -179,3 +179,95 @@ ICU(void) ucnv_getInvalidUChars(const UConverter *converter, UChar *units, signe
 	CopyMemory(units, converter->wrong_units, converter->wrong_unit_count * sizeof *units);
 	*length = (signed char)converter->wrong_unit_count;
 }
+
+ICU(void) ucnv_getToUCallBack(const UConverter *converter, to_unicode_callback *callback, const void **context)
+{
+	*callback = converter->to_callback;
+	*context = converter->to_context;
+}
+
+ICU(void) ucnv_getFromUCallBack(const UConverter *converter, from_unicode_callback *callback, const void **context)
+{
+	*callback = converter->from_callback;
+	*context = converter->from_context;
+}
+
+ICU(void) ucnv_setToUCallBack(UConverter *converter, to_unicode_callback callback, const void *context, to_unicode_callback *old,
+	const void **old_context, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (old)
+		*old = converter->to_callback;
+	if (old_context)
+		*old_context = converter->to_context;
+	converter->to_callback = callback;
+	converter->to_context = context;
+}
+
+ICU(void) ucnv_setFromUCallBack(UConverter *converter, from_unicode_callback callback, const void *context, from_unicode_callback *old,
+	const void **old_context, UErrorCode *status)
+{
+	if (U_FAILED(*status))
+		return;
+	if (old)
+		*old = converter->from_callback;
+	if (old_context)
+		*old_context = converter->from_context;
+	converter->from_callback = callback;
+	converter->from_context = context;
+}
+
+/* How much of the text taken so far waits for the rest of its character. */
+ICU(INT) ucnv_toUCountPending(const UConverter *converter, UErrorCode *status) { return U_FAILED(*status) ? -1 : converter->count; }
+
+ICU(INT) ucnv_fromUCountPending(const UConverter *converter, UErrorCode *status) { return U_FAILED(*status) ? -1 : converter->high != 0; }
+
+ICU(INT) ucnv_toUChars(UConverter *converter, UChar *target, INT capacity, const char *source, INT length, UErrorCode *status)
+{
+	UChar scratch[256], *at = target;
+	if (U_FAILED(*status))
+		return 0;
+	if (!converter || capacity < 0 || (capacity && !target) || length < -1 || (length && !source)) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return 0;
+	}
+	const char *end = source + (length < 0 ? lstrlenA(source) : length);
+	ucnv_resetToUnicode(converter);
+	ucnv_toUnicode(converter, &at, target + capacity, &source, end, NULL, TRUE, status);
+	INT total = (INT)(at - target);
+	/* The length is wanted even when the text does not fit. */
+	while (*status == U_BUFFER_OVERFLOW_ERROR) {
+		*status = U_ZERO_ERROR;
+		at = scratch;
+		ucnv_toUnicode(converter, &at, scratch + ARRAYSIZE(scratch), &source, end, NULL, TRUE, status);
+		total += (INT)(at - scratch);
+	}
+	if (total < capacity)
+		target[total] = 0;
+	return icu_finish(total, capacity, status);
+}
+
+ICU(INT) ucnv_fromUChars(UConverter *converter, char *target, INT capacity, const UChar *source, INT length, UErrorCode *status)
+{
+	char scratch[512], *at = target;
+	if (U_FAILED(*status))
+		return 0;
+	if (!converter || capacity < 0 || (capacity && !target) || length < -1 || (length && !source)) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return 0;
+	}
+	const UChar *end = source + icu_length(source, length);
+	ucnv_resetFromUnicode(converter);
+	ucnv_fromUnicode(converter, &at, target + capacity, &source, end, NULL, TRUE, status);
+	INT total = (INT)(at - target);
+	while (*status == U_BUFFER_OVERFLOW_ERROR) {
+		*status = U_ZERO_ERROR;
+		at = scratch;
+		ucnv_fromUnicode(converter, &at, scratch + sizeof scratch, &source, end, NULL, TRUE, status);
+		total += (INT)(at - scratch);
+	}
+	if (total < capacity)
+		target[total] = 0;
+	return icu_finish(total, capacity, status);
+}
