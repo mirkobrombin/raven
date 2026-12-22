@@ -355,3 +355,98 @@ static HRESULT create_from_data(IDataObject *data, const request *wanted)
 		}
 	return offered_file(data, path) ? create_from_file(path, wanted) : DV_E_FORMATETC;
 }
+
+/* The source of the link is a moniker in a stream, with its class after it. */
+static HRESULT create_link_from_data(IDataObject *data, const request *wanted)
+{
+	FORMATETC format = {(CLIPFORMAT)RegisterClipboardFormatW(link_names[0]), NULL, DVASPECT_CONTENT, -1, TYMED_ISTREAM};
+	const LARGE_INTEGER start = {{0}};
+	STGMEDIUM medium = {0};
+	WCHAR path[MAX_PATH];
+	IMoniker *source;
+	CLSID clsid;
+	if (!valid(wanted) || !data)
+		return E_INVALIDARG;
+	HRESULT result = IDataObject_GetData(data, &format, &medium);
+	if (FAILED(result))
+		return offered_file(data, path) ? create_link_to_file(path, wanted) : result;
+	if (medium.tymed != TYMED_ISTREAM) {
+		ReleaseStgMedium(&medium);
+		return DV_E_TYMED;
+	}
+	IStream_Seek(medium.pstm, start, STREAM_SEEK_SET, NULL);
+	result = OleLoadFromStream(medium.pstm, &IID_IMoniker, (void **)&source);
+	if (SUCCEEDED(result)) {
+		result = create_link(source, SUCCEEDED(ReadClassStm(medium.pstm, &clsid)) ? &clsid : NULL, wanted);
+		IMoniker_Release(source);
+	}
+	ReleaseStgMedium(&medium);
+	return result;
+}
+
+/* --- Pictures without a program. --- */
+
+HRESULT WINAPI OleCreateStaticFromData(LPDATAOBJECT data, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = {iid, OLERENDER_NONE, 0, NULL, NULL, NULL, NULL, site, storage, out};
+	FORMATETC picture;
+	STGMEDIUM medium = {0};
+	IUnknown *object;
+	IOleCache *cache;
+	LPOLESTR type;
+	if (!valid(&wanted) || !data)
+		return E_INVALIDARG;
+	if (render == OLERENDER_FORMAT && format)
+		picture = *format;
+	else if (!offers_picture(data, &picture))
+		return DV_E_FORMATETC;
+	if (!raven_picture_medium(picture.cfFormat))
+		return DV_E_CLIPFORMAT;
+	const CLSID *clsid = raven_class_of_static(picture.cfFormat == CF_ENHMETAFILE ? STATIC_ENHANCED : picture.cfFormat == CF_METAFILEPICT ? STATIC_METAFILE : STATIC_DIB);
+	HRESULT result = IDataObject_GetData(data, &picture, &medium);
+	if (FAILED(result))
+		return result;
+	result = OleCreateDefaultHandler(clsid, NULL, &IID_IUnknown, (void **)&object);
+	if (FAILED(result)) {
+		ReleaseStgMedium(&medium);
+		return result;
+	}
+	WriteClassStg(storage, clsid);
+	result = settle(object, site, storage, FALSE);
+	if (SUCCEEDED(result))
+		result = IUnknown_QueryInterface(object, &IID_IOleCache, (void **)&cache);
+	if (SUCCEEDED(result)) {
+		result = IOleCache_Cache(cache, &picture, 0, NULL);
+		if (SUCCEEDED(result))
+			result = IOleCache_SetData(cache, &picture, &medium, FALSE);
+		IOleCache_Release(cache);
+	}
+	ReleaseStgMedium(&medium);
+	IOleObject *embedded;
+	if (SUCCEEDED(result) && SUCCEEDED(IUnknown_QueryInterface(object, &IID_IOleObject, (void **)&embedded))) {
+		if (SUCCEEDED(IOleObject_GetUserType(embedded, USERCLASSTYPE_FULL, &type))) {
+			WriteFmtUserTypeStg(storage, picture.cfFormat, type);
+			CoTaskMemFree(type);
+		}
+		IOleObject_Release(embedded);
+	}
+	return hand_out(object, &wanted, result);
+}
+
+/* --- The calls, each with one format or with many. --- */
+
+#define ONE_FORMAT {iid, render, format ? 1 : 0, NULL, format, NULL, NULL, site, storage, out}
+#define MANY_FORMATS {iid, render, count, flags, formats, sink, connections, site, storage, out}
+
+HRESULT WINAPI OleCreate(REFCLSID clsid, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create(clsid, &wanted);
+}
+
+HRESULT WINAPI OleCreateEx(REFCLSID clsid, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats, IAdviseSink *sink,
+	DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create(clsid, &wanted);
+}
