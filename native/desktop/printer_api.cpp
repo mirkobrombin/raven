@@ -81,3 +81,94 @@ uint64_t NativeDesktop::open_device(ApiCall &call, bool wide)
 	}
 	return handle;
 }
+
+bool NativeDesktop::end_page(uint64_t handle)
+{
+	auto *dc = objects.dc(handle);
+	if (!dc || !dc->printer->page_open)
+		return false;
+	const auto device = dc->printer;
+	const auto page = dc->bitmap;
+	auto *bitmap = objects.bitmap(page);
+	const auto pixels = bitmap->pixels();
+	if (device->settings.color == 1)
+		for (size_t at = 0; at + 4 <= pixels.size(); at += 4)
+			pixels[at] = pixels[at + 1] = pixels[at + 2] = uint8_t((pixels[at] * 29 + pixels[at + 1] * 150 + pixels[at + 2] * 77) >> 8);
+	device->document->add_page(pixels, int32_t(bitmap->width), int32_t(bitmap->height), device->settings.resolution());
+	drop_page(handle);
+	return true;
+}
+
+// The sheet's bitmap goes; the context keeps everything else that was selected and set.
+void NativeDesktop::drop_page(uint64_t handle)
+{
+	auto *dc = objects.dc(handle);
+	if (!dc || !dc->printer || !dc->printing || !dc->printer->page_open)
+		return;
+	dc->printer->page_open = false;
+	const auto page = dc->bitmap;
+	select(handle, blank_bitmap);
+	delete_bitmap(page);
+}
+
+void NativeDesktop::register_printer_api(ApiRegistry &registry)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		for (const char *name : {"CreateDC", "CreateIC"})
+			registry.add(name + letter, 4, [this, wide](ApiCall &call) { call.ret(open_device(call, wide)); });
+		// ResetDC(context, mode): new paper or a new direction, between pages.
+		registry.add("ResetDC" + letter, 2, [this, wide](ApiCall &call) {
+			auto *dc = objects.dc(call[0]);
+			if (!dc || !dc->printer || dc->printer->page_open) {
+				call.fail(dc ? error_invalid_parameter : error_invalid_handle);
+				return;
+			}
+			dc->printer->settings = settings_at(call, call[1], wide, dc->printer->settings);
+			call.ret(call[0]);
+		});
+		// StartDoc(context, DOCINFO): size, name, output file, data type. The person's choice of target stands over an output file.
+		registry.add("StartDoc" + letter, 2, [this, wide](ApiCall &call) {
+			auto *dc = objects.dc(call[0]);
+			if (!dc || !dc->printer || !dc->printing || dc->printer->document || !call[1]) {
+				call.fail(dc && dc->printer ? error_invalid_parameter : error_invalid_handle, spool_error);
+				return;
+			}
+			dc->printer->title = to_utf8(text_at(call, call.load_pointer(call[1] + call.pointer_width()), wide));
+			dc->printer->document.emplace();
+			call.ret(1);
+		});
+	}
+	const auto printing = [this](ApiCall &call) -> std::shared_ptr<PrinterDevice> {
+		const auto *dc = objects.dc(call[0]);
+		if (dc && dc->printer && dc->printing && dc->printer->document)
+			return dc->printer;
+		call.fail(error_invalid_handle, spool_error);
+		return nullptr;
+	};
+	registry.add("StartPage", 1, [this, printing](ApiCall &call) {
+		const auto device = printing(call);
+		if (!device)
+			return;
+		if (device->page_open) {
+			call.fail(error_invalid_parameter, spool_error);
+			return;
+		}
+		const auto [width, height] = device->settings.pixels();
+		const auto page = allocate_bitmap(uint32_t(width), uint32_t(height), 32, false, true);
+		if (!page || !select(call[0], page)) {
+			if (page)
+				delete_bitmap(page);
+			call.fail(error_not_enough_memory, spool_error);
+			return;
+		}
+		const auto pixels = objects.bitmap(page)->pixels();
+		std::fill(pixels.begin(), pixels.end(), uint8_t(0xff));
+		device->page_open = true;
+		call.ret(1);
+	});
+	const auto abort = [this](uint64_t handle, PrinterDevice &device) {
+		drop_page(handle);
+		device.document.reset();
+	};
+	// The program's abort routine is asked after each page whether to go on.
