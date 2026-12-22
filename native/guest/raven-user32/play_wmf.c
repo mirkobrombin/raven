@@ -467,3 +467,101 @@ static void add_record(BYTE **at, WORD function, const WORD *words, UINT count)
 	CopyMemory(record->rdParm, words, count * 2);
 	*at += record->rdSize * 2;
 }
+
+UINT WINAPI GetWinMetaFileBits(HENHMETAFILE metafile, UINT size, LPBYTE bytes, INT mode, HDC reference)
+{
+	/* The picture as one image, in the units the mode has, and the enhanced metafile itself for who reads it back. */
+	enum { LARGEST = 1200 };
+	ENHMETAHEADER header;
+	if (!GetEnhMetaFileHeader(metafile, sizeof header, &header))
+		return 0;
+	const int frame_width = header.rclFrame.right - header.rclFrame.left, frame_height = header.rclFrame.bottom - header.rclFrame.top;
+	int width = MulDiv(frame_width, header.szlDevice.cx, header.szlMillimeters.cx * 100);
+	int height = MulDiv(frame_height, header.szlDevice.cy, header.szlMillimeters.cy * 100);
+	width = width < 1 ? 1 : width;
+	height = height < 1 ? 1 : height;
+	if (width > LARGEST || height > LARGEST) {
+		const int longest = width > height ? width : height;
+		width = MulDiv(width, LARGEST, longest);
+		height = MulDiv(height, LARGEST, longest);
+		width = width < 1 ? 1 : width;
+		height = height < 1 ? 1 : height;
+	}
+	const UINT stride = (width * 3 + 3) / 4 * 4, image_size = stride * height, pieces = (header.nBytes + PIECE_SIZE - 1) / PIECE_SIZE;
+	const UINT comment = 6 + sizeof(embedded), picture = 6 + 22 + sizeof(BITMAPINFOHEADER) + image_size;
+	const UINT needed = sizeof(METAHEADER) + pieces * comment + (header.nBytes + 1) / 2 * 2 + 8 + 2 * 10 + picture + 6;
+	if (!bytes)
+		return needed;
+	if (size < needed) {
+		SetLastError(ERROR_INSUFFICIENT_BUFFER);
+		return 0;
+	}
+	UINT whole;
+	BYTE *file = metafile_bytes(metafile, TRUE, &whole);
+	if (!file)
+		return 0;
+	BYTE *at = bytes + sizeof(METAHEADER);
+	WORD *sum_field = NULL;
+	for (UINT piece = 0, done = 0; piece < pieces; ++piece) {
+		const UINT part = whole - done < PIECE_SIZE ? whole - done : PIECE_SIZE, padded = (part + 1) / 2 * 2;
+		METARECORD *record = (METARECORD *)at;
+		embedded *head = (embedded *)record->rdParm;
+		record->rdSize = (comment + padded) / 2;
+		record->rdFunction = META_ESCAPE;
+		ZeroMemory(head, sizeof *head + padded);
+		head->escape = MFCOMMENT;
+		head->bytes = (WORD)(sizeof *head - 4 + part);
+		head->identifier = COMMENT_IDENTIFIER;
+		head->type = 1;
+		head->version = 0x10000;
+		head->pieces = pieces;
+		head->size = part;
+		head->rest = whole - done - part;
+		head->total = whole;
+		if (!piece)
+			sum_field = &head->checksum;
+		CopyMemory(head + 1, file + done, part);
+		done += part;
+		at += record->rdSize * 2;
+	}
+	/* The extent of the window in the units of the mode; one that does not scale draws upwards. */
+	int across = width, down = height;
+	switch (mode) {
+	case MM_LOMETRIC: across = frame_width / 10; down = -frame_height / 10; break;
+	case MM_HIMETRIC: across = frame_width; down = -frame_height; break;
+	case MM_LOENGLISH: across = MulDiv(frame_width, 100, 2540); down = -MulDiv(frame_height, 100, 2540); break;
+	case MM_HIENGLISH: across = MulDiv(frame_width, 1000, 2540); down = -MulDiv(frame_height, 1000, 2540); break;
+	case MM_TWIPS: across = MulDiv(frame_width, 1440, 2540); down = -MulDiv(frame_height, 1440, 2540); break;
+	}
+	add_record(&at, META_SETMAPMODE, (const WORD[]){(WORD)mode}, 1);
+	add_record(&at, META_SETWINDOWORG, (const WORD[]){0, 0}, 2);
+	add_record(&at, META_SETWINDOWEXT, (const WORD[]){(WORD)down, (WORD)across}, 2);
+	METARECORD *image = (METARECORD *)at;
+	WORD *words = image->rdParm;
+	image->rdSize = picture / 2;
+	image->rdFunction = META_STRETCHDIB;
+	words[0] = (WORD)SRCCOPY;
+	words[1] = (WORD)(SRCCOPY >> 16);
+	words[2] = DIB_RGB_COLORS;
+	words[3] = height;
+	words[4] = width;
+	words[5] = words[6] = 0;
+	words[7] = (WORD)down;
+	words[8] = (WORD)across;
+	words[9] = words[10] = 0;
+	BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), width, height, 1, 24, BI_RGB, image_size}};
+	CopyMemory(words + 11, &info.bmiHeader, sizeof info.bmiHeader);
+	void *pixels = NULL;
+	HDC canvas = CreateCompatibleDC(reference);
+	HBITMAP bitmap = CreateDIBSection(NULL, &(BITMAPINFO){{sizeof(BITMAPINFOHEADER), width, height, 1, 32, BI_RGB}}, DIB_RGB_COLORS, &pixels, NULL, 0);
+	HGDIOBJ previous = SelectObject(canvas, bitmap);
+	RECT area = {0, 0, width, height};
+	PatBlt(canvas, 0, 0, width, height, WHITENESS);
+	PlayEnhMetaFile(canvas, metafile, &area);
+	BYTE *rows = (BYTE *)(words + 11) + sizeof info.bmiHeader;
+	ZeroMemory(rows, image_size);
+	for (int row = 0; row < height; ++row)
+		for (int column = 0; column < width; ++column)
+			CopyMemory(rows + row * stride + column * 3, (BYTE *)pixels + (row * width + column) * 4, 3);
+	SelectObject(canvas, previous);
+	DeleteObject(bitmap);
