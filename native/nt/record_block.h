@@ -41,6 +41,7 @@ public:
 	RecordBlock &counted(std::u16string_view value)
 	{
 		const auto size = uint16_t(value.size() * 2);
+		align(width);
 		return half(size).half(uint16_t(size + 2)).text(value);
 	}
 	// A pointer to the structure that comes next in the block.
