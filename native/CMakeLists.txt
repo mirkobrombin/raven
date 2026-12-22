@@ -3548,6 +3548,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_mci_x${width} COMMAND raven --run-process --execution=native ${mci_client})
                     set_tests_properties(native_mci_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/mci-prefix${width})
+                    set(gamepad_input_client ${CMAKE_CURRENT_BINARY_DIR}/gamepad-input${width}.exe)
+                    add_custom_command(OUTPUT ${gamepad_input_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${gamepad_input_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/gamepad_input_client.c -ldinput8 -ldxguid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/gamepad_input_client.c VERBATIM)
+                    add_custom_target(gamepad_input_fixture_x${width} ALL DEPENDS ${gamepad_input_client})
+                    add_test(NAME native_gamepad_input_x${width} COMMAND raven --run-process --execution=native ${gamepad_input_client})
+                    set_tests_properties(native_gamepad_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/gamepad-input-prefix${width};RAVEN_GAMEPAD_RECORDING=${PROJECT_SOURCE_DIR}/testdata/native_loader/gamepad_recording.txt")
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
