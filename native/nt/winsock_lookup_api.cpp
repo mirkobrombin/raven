@@ -331,3 +331,30 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 			call.write(call[2], info);
 			call.ret(0);
 		});
+
+	registry.add("GetHostNameW", 2, [](ApiCall &call) {
+		char own[256] = {};
+		::gethostname(own, sizeof own - 1);
+		const std::string_view name(own);
+		if (!call[0] || call.u32(1) <= name.size()) {
+			call.fail(wsaefault, UINT64_MAX);
+			return;
+		}
+		call.put_wide(call[0], std::u16string(name.begin(), name.end()), call.u32(1));
+		call.ret(0);
+	});
+	// The hook of Winsock 1.1 that ran while a call blocked: it is kept for the program to find again, and no call blocks the others here.
+	const auto hook = std::make_shared<uint64_t>(0);
+	registry.add("WSASetBlockingHook", 1, [hook](ApiCall &call) { call.ret(std::exchange(*hook, call[0])); });
+	registry.add("WSAUnhookBlockingHook", 0, [hook](ApiCall &call) {
+		*hook = 0;
+		call.ret(0);
+	});
+	registry.add("WSAIsBlocking", 0, [](ApiCall &call) { call.ret(0); });
+	registry.add("WSACancelBlockingCall", 0, [](ApiCall &call) { call.fail(wsaeinval, UINT64_MAX); });
+	registry.add("WSAGetQOSByName", 3, [](ApiCall &call) { call.fail(wsaeopnotsupp); });
+	registry.add("WSApSetPostRoutine", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("WPUCompleteOverlappedRequest", 5, [](ApiCall &call) { call.fail(wsaeinval, UINT64_MAX); });
+}
+
+}
