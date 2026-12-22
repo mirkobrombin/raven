@@ -285,3 +285,101 @@ ULONG __RPC_USER STGMEDIUM_UserSize(ULONG *flags, ULONG start, STGMEDIUM *medium
 		at = data_size(flags, at, format_of(medium->tymed), medium->hGlobal);
 	return WdtpInterfacePointer_UserSize(flags, *flags, at, medium->pUnkForRelease, &IID_IUnknown);
 }
+
+BYTE *__RPC_USER STGMEDIUM_UserMarshal(ULONG *flags, BYTE *buffer, STGMEDIUM *medium)
+{
+	BYTE *at = put_number(aligned_in(buffer, 4), medium->tymed);
+	const IID *iid = interface_of(medium->tymed);
+	if (iid) {
+		at = WdtpInterfacePointer_UserMarshal(flags, *flags, at, (IUnknown *)medium->pstm, iid);
+	} else if (medium->tymed == TYMED_FILE) {
+		const ULONG size = medium->lpszFileName ? (ULONG)(lstrlenW(medium->lpszFileName) + 1) * sizeof(WCHAR) : 0;
+		at = put_number(at, size);
+		CopyMemory(at, medium->lpszFileName, size);
+		at += size;
+	} else if (medium->tymed != TYMED_NULL) {
+		at = data_write(flags, at, format_of(medium->tymed), medium->hGlobal);
+	}
+	return WdtpInterfacePointer_UserMarshal(flags, *flags, at, medium->pUnkForRelease, &IID_IUnknown);
+}
+
+BYTE *__RPC_USER STGMEDIUM_UserUnmarshal(ULONG *flags, BYTE *buffer, STGMEDIUM *medium)
+{
+	ULONG kind, size;
+	BYTE *at = get_number(aligned_in(buffer, 4), &kind);
+	const IID *iid = interface_of(kind);
+	ZeroMemory(medium, sizeof *medium);
+	medium->tymed = kind;
+	if (iid) {
+		at = WdtpInterfacePointer_UserUnmarshal(flags, at, (IUnknown **)&medium->pstm, iid);
+	} else if (kind == TYMED_FILE) {
+		at = get_number(at, &size);
+		medium->lpszFileName = size ? CoTaskMemAlloc(size) : NULL;
+		if (medium->lpszFileName)
+			CopyMemory(medium->lpszFileName, at, size);
+		at += size;
+	} else if (kind != TYMED_NULL) {
+		at = data_read(at, format_of(kind), &medium->hGlobal);
+	}
+	return WdtpInterfacePointer_UserUnmarshal(flags, at, &medium->pUnkForRelease, &IID_IUnknown);
+}
+
+/* What came within the process still belongs to the caller, unless there is an object to release it. */
+void __RPC_USER STGMEDIUM_UserFree(ULONG *flags, STGMEDIUM *medium)
+{
+	const BOOL handle = medium->tymed != TYMED_FILE && !interface_of(medium->tymed);
+	if (medium->pUnkForRelease || !handle || !within_process(flags))
+		ReleaseStgMedium(medium);
+}
+
+/* --- Lists of names, ended by a null pointer. --- */
+
+static ULONG names_size(SNB names, ULONG *count)
+{
+	ULONG size = 0;
+	*count = 0;
+	for (; names && names[*count]; ++*count)
+		size += (ULONG)(lstrlenW(names[*count]) + 1) * sizeof(WCHAR);
+	return size;
+}
+
+ULONG __RPC_USER SNB_UserSize(ULONG *flags, ULONG start, SNB *names)
+{
+	ULONG count;
+	return aligned(start, 4) + 8 + names_size(*names, &count);
+}
+
+BYTE *__RPC_USER SNB_UserMarshal(ULONG *flags, BYTE *buffer, SNB *names)
+{
+	ULONG count, index;
+	const ULONG size = names_size(*names, &count);
+	BYTE *at = put_number(put_number(aligned_in(buffer, 4), count), size);
+	for (index = 0; index < count; ++index) {
+		const ULONG bytes = (ULONG)(lstrlenW((*names)[index]) + 1) * sizeof(WCHAR);
+		CopyMemory(at, (*names)[index], bytes);
+		at += bytes;
+	}
+	return at;
+}
+
+/* The pointers and the names they point at are one block. */
+BYTE *__RPC_USER SNB_UserUnmarshal(ULONG *flags, BYTE *buffer, SNB *names)
+{
+	ULONG count, size, index;
+	BYTE *at = get_number(get_number(aligned_in(buffer, 4), &count), &size);
+	*names = NULL;
+	if (!count)
+		return at;
+	LPOLESTR *list = CoTaskMemAlloc((count + 1) * sizeof *list + size);
+	if (!list)
+		RaiseException(E_OUTOFMEMORY, 0, 0, NULL);
+	WCHAR *text = (WCHAR *)(list + count + 1);
+	CopyMemory(text, at, size);
+	for (index = 0; index < count; ++index) {
+		list[index] = text;
+		text += lstrlenW(text) + 1;
+	}
+	list[count] = NULL;
+	*names = list;
+	return at + size;
+}
