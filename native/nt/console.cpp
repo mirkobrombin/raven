@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -253,6 +254,9 @@ void CursorTracker::resize(int16_t columns, int16_t rows)
 {
 	width = std::max<int16_t>(columns, 1);
 	height = std::max<int16_t>(rows, 1);
+	shown.resize(width, height);
+	top = 0;
+	bottom = int16_t(height - 1);
 	clamp();
 }
 
@@ -272,14 +276,24 @@ void CursorTracker::clamp()
 	saved_y = std::clamp<int16_t>(saved_y, 0, int16_t(height - 1));
 }
 
-// Down a row; at the bottom the screen scrolls and the cursor stays on the last row.
+// Down a row; at the bottom of the rows that scroll they do, and the cursor stays on the last one.
 void CursorTracker::line_feed()
 {
-	if (y < height - 1)
+	if (y == bottom)
+		shown.scroll(top, bottom, 1, colours);
+	else if (y < height - 1)
 		++y;
 }
 
-void CursorTracker::print(int cells)
+void CursorTracker::reverse_line_feed()
+{
+	if (y == top)
+		shown.scroll(top, bottom, -1, colours);
+	else if (y > 0)
+		--y;
+}
+
+void CursorTracker::print(char32_t character, int cells)
 {
 	if (!cells)
 		return;
@@ -288,6 +302,9 @@ void CursorTracker::print(int cells)
 		line_feed();
 	}
 	wrap_pending = false;
+	shown.put(x, y, {character, colours, false, true});
+	if (cells > 1)
+		shown.put(x + 1, y, {character, colours, true, true});
 	x = int16_t(x + cells);
 	if (x >= width) {
 		x = int16_t(width - 1);
@@ -295,11 +312,79 @@ void CursorTracker::print(int cells)
 	}
 }
 
+// The colours of an SGR sequence as a console attribute. A colour outside the sixteen is taken as the nearest of them.
+void CursorTracker::rendition(const std::vector<int> &numbers)
+{
+	// ANSI colours number red, green and blue from the low bit; console colours are blue, green and red bits.
+	const auto console = [](int colour) { return uint16_t((colour & 1 ? 4 : 0) | (colour & 2 ? 2 : 0) | (colour & 4 ? 1 : 0) | (colour & 8)); };
+	const auto nearest = [](int red, int green, int blue) {
+		const int strongest = std::max({red, green, blue});
+		if (strongest < 64)
+			return uint16_t(0);
+		return uint16_t((red * 2 > strongest ? 4 : 0) | (green * 2 > strongest ? 2 : 0) | (blue * 2 > strongest ? 1 : 0) | (strongest > 192 ? 8 : 0));
+	};
+	const auto set = [this](bool background, uint16_t colour) {
+		colours = background ? uint16_t((colours & ~0xf0) | colour << 4) : uint16_t((colours & ~0xf) | colour);
+	};
+	for (size_t at = 0; at < numbers.size(); ++at) {
+		const int number = numbers[at];
+		if (!number)
+			colours = 7;
+		else if (number == 1)
+			colours |= 8;
+		else if (number == 22)
+			colours &= uint16_t(~8);
+		else if (number == 4 || number == 24)
+			colours = number == 4 ? uint16_t(colours | console_underscore) : uint16_t(colours & ~console_underscore);
+		else if (number == 7 || number == 27)
+			colours = number == 7 ? uint16_t(colours | console_reverse_video) : uint16_t(colours & ~console_reverse_video);
+		else if ((number >= 30 && number <= 37) || (number >= 40 && number <= 47))
+			set(number >= 40, console(number % 10));
+		else if ((number >= 90 && number <= 97) || (number >= 100 && number <= 107))
+			set(number >= 100, console(number % 10 | 8));
+		else if (number == 39 || number == 49)
+			set(number == 49, number == 49 ? 0 : 7);
+		else if ((number == 38 || number == 48) && at + 2 < numbers.size() && numbers[at + 1] == 5) {
+			// The first sixteen of the 256 colours, then a cube of six levels, then greys.
+			const int colour = numbers[at + 2];
+			const auto level = [colour](int divisor) { return (colour - 16) / divisor % 6 * 51; };
+			set(number == 48, colour < 16 ? console(colour) : colour < 232 ? nearest(level(36), level(6), level(1)) :
+				nearest((colour - 232) * 11, (colour - 232) * 11, (colour - 232) * 11));
+			at += 2;
+		} else if ((number == 38 || number == 48) && at + 4 < numbers.size() && numbers[at + 1] == 2) {
+			set(number == 48, nearest(numbers[at + 2], numbers[at + 3], numbers[at + 4]));
+			at += 4;
+		}
+	}
+}
+
+// The alternate screen (?1049, ?1047, ?47), which leaves the ordinary one as it was.
+void CursorTracker::private_mode(char final)
+{
+	if (parameters != "?1049" && parameters != "?1047" && parameters != "?47")
+		return;
+	if (final == 'h' && !ordinary) {
+		saved_x = x;
+		saved_y = y;
+		ordinary = shown;
+		clear();
+	} else if (final == 'l' && ordinary) {
+		x = saved_x;
+		y = saved_y;
+		shown = std::move(*ordinary);
+		ordinary.reset();
+		shown.resize(width, height);
+		clamp();
+	}
+}
+
 void CursorTracker::control_sequence(char final)
 {
 	// A private marker (? > < =) makes a mode or report request, which moves nothing; DECSTBM (r) homes the cursor.
-	if (!parameters.empty() && parameters[0] >= '<' && parameters[0] <= '?')
+	if (!parameters.empty() && parameters[0] >= '<' && parameters[0] <= '?') {
+		private_mode(final);
 		return;
+	}
 	std::vector<int> numbers{0};
 	for (const char byte : parameters) {
 		if (byte == ';' || byte == ':')
@@ -309,6 +394,11 @@ void CursorTracker::control_sequence(char final)
 	}
 	const int count = std::max(numbers[0], 1);
 	const int second = numbers.size() > 1 ? std::max(numbers[1], 1) : 1;
+	if (final == 'm') {
+		rendition(numbers);
+		return;
+	}
+	const int cell = y * width + x, row = y * width;
 	wrap_pending = false;
 	switch (final) {
 	case 'A': y = int16_t(y - count); break;
