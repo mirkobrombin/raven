@@ -590,3 +590,92 @@ EXPORT MMRESULT WINAPI midiStreamPosition(HMIDISTRM handle, LPMMTIME time, UINT 
 	LeaveCriticalSection(&output->lock);
 	return result;
 }
+
+/* ----- The device ----- */
+
+EXPORT UINT WINAPI midiOutGetNumDevs(void) { return 1; }
+
+static MMRESULT output_caps(UINT_PTR id, MIDIOUTCAPSW *caps)
+{
+	if (!synth_id(id) && !midi_known((void *)id))
+		return MMSYSERR_BADDEVICEID;
+	const BOOL mapper = (UINT)id == MIDI_MAPPER;
+	memset(caps, 0, sizeof *caps);
+	caps->wMid = MM_MICROSOFT;
+	caps->wPid = mapper ? MM_MIDI_MAPPER : MM_MSFT_GENERIC_MIDISYNTH;
+	caps->vDriverVersion = 0x0100;
+	/* The name programs look for when they choose the synthesizer of the system. */
+	lstrcpynW(caps->szPname, mapper ? L"Microsoft MIDI Mapper" : L"Microsoft GS Wavetable Synth", MAXPNAMELEN);
+	caps->wTechnology = mapper ? MOD_MAPPER : MOD_SWSYNTH;
+	caps->wVoices = caps->wNotes = mapper ? 0 : 64;
+	caps->wChannelMask = 0xffff;
+	caps->dwSupport = MIDICAPS_VOLUME | MIDICAPS_LRVOLUME | MIDICAPS_STREAM;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutGetDevCapsW(UINT_PTR id, LPMIDIOUTCAPSW caps, UINT size)
+{
+	MIDIOUTCAPSW full;
+	const MMRESULT result = output_caps(id, &full);
+	if (result || !caps)
+		return result ? result : MMSYSERR_INVALPARAM;
+	memcpy(caps, &full, size < sizeof full ? size : sizeof full);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutGetDevCapsA(UINT_PTR id, LPMIDIOUTCAPSA caps, UINT size)
+{
+	MIDIOUTCAPSW wide;
+	const MMRESULT result = output_caps(id, &wide);
+	if (result || !caps)
+		return result ? result : MMSYSERR_INVALPARAM;
+	MIDIOUTCAPSA full = {wide.wMid, wide.wPid, wide.vDriverVersion, "", wide.wTechnology, wide.wVoices, wide.wNotes, wide.wChannelMask, wide.dwSupport};
+	ascii_from_wide(full.szPname, sizeof full.szPname, wide.szPname);
+	memcpy(caps, &full, size < sizeof full ? size : sizeof full);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutGetVolume(HMIDIOUT handle, LPDWORD volume)
+{
+	midi_out *output = midi_of(handle);
+	if (!output && !synth_id((UINT_PTR)handle))
+		return MMSYSERR_INVALHANDLE;
+	if (volume)
+		*volume = output ? output->volume : synth_volume;
+	if (output)
+		LeaveCriticalSection(&output->lock);
+	return volume ? MMSYSERR_NOERROR : MMSYSERR_INVALPARAM;
+}
+
+EXPORT MMRESULT WINAPI midiOutSetVolume(HMIDIOUT handle, DWORD volume)
+{
+	midi_out *output = midi_of(handle);
+	if (!output && !synth_id((UINT_PTR)handle))
+		return MMSYSERR_INVALHANDLE;
+	if (output) {
+		output->volume = volume;
+		LeaveCriticalSection(&output->lock);
+	} else {
+		synth_volume = volume;
+	}
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI midiOutGetID(HMIDIOUT handle, LPUINT id)
+{
+	if (!midi_known(handle))
+		return MMSYSERR_INVALHANDLE;
+	if (!id)
+		return MMSYSERR_INVALPARAM;
+	*id = 0;
+	return MMSYSERR_NOERROR;
+}
+
+/* The synthesizer loads no patches from disk, and it has no messages of its own. */
+static MMRESULT not_offered(HMIDIOUT handle) { return midi_known(handle) ? MMSYSERR_NOTSUPPORTED : MMSYSERR_INVALHANDLE; }
+EXPORT MMRESULT WINAPI midiOutCachePatches(HMIDIOUT handle, UINT bank, LPWORD patches, UINT flags) { return not_offered(handle); }
+EXPORT MMRESULT WINAPI midiOutCacheDrumPatches(HMIDIOUT handle, UINT patch, LPWORD keys, UINT flags) { return not_offered(handle); }
+EXPORT MMRESULT WINAPI midiOutMessage(HMIDIOUT handle, UINT message, DWORD_PTR first, DWORD_PTR second) { return not_offered(handle); }
+
+EXPORT MMRESULT WINAPI midiOutGetErrorTextW(MMRESULT error, LPWSTR text, UINT size) { return midi_error_text(error, text, size); }
+EXPORT MMRESULT WINAPI midiOutGetErrorTextA(MMRESULT error, LPSTR text, UINT size) { return midi_error_text_ascii(error, text, size); }

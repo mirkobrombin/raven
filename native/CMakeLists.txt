@@ -8431,7 +8431,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # raven-winmm.dll for each width: the timers, wave devices, mixer and PlaySound that winmm.dll forwards, on guest threads
                 # over the same streams.
                 set(winmm_files ${winmm_source}/main.c ${winmm_source}/timer.c ${winmm_source}/wave.c ${winmm_source}/mixer.c
-                    ${winmm_source}/sound.c ${winmm_source}/joystick.c)
+                    ${winmm_source}/sound.c ${winmm_source}/joystick.c ${winmm_source}/synth.c ${winmm_source}/midi.c ${winmm_source}/midi_in.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll
                         ${winmm_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
@@ -8439,7 +8439,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll
                         ${winmm_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
                         ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -lkernel32 -lgcc
-                    DEPENDS ${winmm_files} ${winmm_source}/winmm_private.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h
+                    DEPENDS ${winmm_files} ${winmm_source}/winmm_private.h ${winmm_source}/synth.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h
                         ${PROJECT_SOURCE_DIR}/native/nt/raven_gamepad.h audio_imports
                     VERBATIM)
                 add_custom_target(winmm_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
