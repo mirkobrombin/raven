@@ -19,7 +19,10 @@
 /* Blocks from this size up are mapped on their own and return to the system when freed. */
 #define LARGE_MINIMUM ((SIZE_T)512 * 1024)
 
-enum chunk_state { state_free = 0x5a, state_busy = 0xb5, state_large = 0xc3 };
+/* A freed small block is reused only after this many more were freed. */
+#define RESTING_BLOCKS 4096u
+
+enum chunk_state { state_free = 0x5a, state_resting = 0x7e, state_busy = 0xb5, state_large = 0xc3 };
 
 typedef struct chunk {
 	ULONG units, previous_units;
@@ -67,6 +70,9 @@ typedef struct heap {
 	SIZE_T next_segment_size;
 	ULONG64 bin_bits[BIN_COUNT / 64];
 	free_links bins[BIN_COUNT];
+	/* The small blocks freed last, oldest first, each linked to the next one by the next field of its free_links. */
+	chunk *resting_first, *resting_last;
+	ULONG resting;
 } heap;
 
 #define LAST_ERROR (*(volatile ULONG *)((PUCHAR)NtCurrentTeb() + 0x68))
@@ -328,6 +334,8 @@ static void free_large(heap *owner, large_block *item)
 	ZwFreeVirtualMemory(CURRENT_PROCESS, &base, &none, MEM_RELEASE);
 }
 
+static BOOLEAN release_resting(heap *owner);
+
 static void *allocate_small(heap *owner, SIZE_T size)
 {
 	SIZE_T units = (size + sizeof(chunk) + UNIT - 1) / UNIT;
@@ -345,7 +353,7 @@ static void *allocate_small(heap *owner, SIZE_T size)
 		}
 		if (!block) {
 			if (!owner->growable || !(item = add_segment(owner, units * UNIT)))
-				return NULL;
+				return release_resting(owner) ? allocate_small(owner, size) : NULL;
 			block = carve_from_top(owner, item, units);
 			if (!block)
 				return NULL;
@@ -383,6 +391,42 @@ static void free_small(heap *owner, chunk *block)
 	}
 	after->previous_units = block->units;
 	bin_insert(owner, block);
+}
+
+static void release_oldest(heap *owner)
+{
+	chunk *block = owner->resting_first;
+	owner->resting_first = (chunk *)links_of(block)->next;
+	owner->resting--;
+	free_small(owner, block);
+}
+
+/* Whether there was a block to release. */
+static BOOLEAN release_resting(heap *owner)
+{
+	if (!owner->resting)
+		return FALSE;
+	while (owner->resting)
+		release_oldest(owner);
+	return TRUE;
+}
+
+/* Skyrim frees an object and still uses it up to about 1100 heap calls later. A small block rests, so that no other allocation
+ * overwrites it in that time. */
+static void rest_small(heap *owner, chunk *block)
+{
+	if (block->units >= EXACT_BINS) {
+		free_small(owner, block);
+		return;
+	}
+	block->state = state_resting;
+	if (owner->resting)
+		links_of(owner->resting_last)->next = (free_links *)block;
+	else
+		owner->resting_first = block;
+	owner->resting_last = block;
+	if (++owner->resting > RESTING_BLOCKS)
+		release_oldest(owner);
 }
 
 static void *fail_block(heap *owner, ULONG flags)
@@ -428,7 +472,7 @@ BOOLEAN NTAPI RtlFreeHeap(PVOID handle, ULONG flags, PVOID block)
 	chunk *small = chunk_of(owner, block);
 	large_block *large = small ? NULL : large_of(owner, block);
 	if (small)
-		free_small(owner, small);
+		rest_small(owner, small);
 	else if (large)
 		free_large(owner, large);
 	else
@@ -521,7 +565,7 @@ PVOID NTAPI RtlReAllocateHeap(PVOID handle, ULONG flags, PVOID block, SIZE_T siz
 		if (result) {
 			RtlMoveMemory(result, block, old_size < size ? old_size : size);
 			if (small)
-				free_small(owner, small);
+				rest_small(owner, small);
 			else
 				free_large(owner, large);
 		}

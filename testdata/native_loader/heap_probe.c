@@ -30,18 +30,29 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved)
 		if (!freed || !kept) return FALSE;
 		freed[0]=0x1122334455667788ull;
 		if (!HeapFree(private,0,freed) || freed[0]!=0x1122334455667788ull) return FALSE;
-		/* While kept holds it in its bin, the freed block serves the next block of its size, its start still intact. */
-		UINT64 *again=HeapAlloc(private,0,64);
-		if (again!=freed || again[0]!=0x1122334455667788ull || !HeapFree(private,0,again) || !HeapFree(private,0,kept)) return FALSE;
-		/* Non-adjacent freed blocks of the same size are reused in FIFO order so a recently freed block stays intact longer. */
-		UINT64 *first=HeapAlloc(private,0,64), *guard1=HeapAlloc(private,0,64),
-			*second=HeapAlloc(private,0,64), *guard2=HeapAlloc(private,0,64);
-		if (!first || !guard1 || !second || !guard2) return FALSE;
-		if (!HeapFree(private,0,first) || !HeapFree(private,0,second)) return FALSE;
-		UINT64 *reused1=HeapAlloc(private,0,64), *reused2=HeapAlloc(private,0,64);
-		if (reused1!=first || reused2!=second || !HeapFree(private,0,reused1) || !HeapFree(private,0,reused2) ||
-			!HeapFree(private,0,guard1) || !HeapFree(private,0,guard2))
-			return FALSE;
+		/* A block of the same size allocated right after the free is another one, so writing to it leaves the freed one as it was, until
+		 * more blocks were freed than the heap lets rest. */
+		BOOL reused=FALSE;
+		for (unsigned i=0;i<16384 && !reused;++i) {
+			UINT64 *other=HeapAlloc(private,0,64);
+			if (!other) return FALSE;
+			other[0]=0;
+			if (i<4000 && freed[0]!=0x1122334455667788ull) return FALSE;
+			reused=other==freed;
+			if (!HeapFree(private,0,other)) return FALSE;
+		}
+		if (!reused || HeapFree(private,0,freed) || !HeapFree(private,0,kept) || !HeapDestroy(private)) return FALSE;
+		/* A heap that cannot grow gives its resting blocks out when nothing else is left: it serves the same blocks a second time. */
+		HANDLE fixed=HeapCreate(0,65536,65536);
+		if (!fixed) return FALSE;
+		for (unsigned round=0;round<2;++round) {
+			BYTE *held[128];
+			unsigned count=0;
+			while (count<128 && (held[count]=HeapAlloc(fixed,0,900))) ++count;
+			if (count<32 || count==128) return FALSE;
+			while (count) if (!HeapFree(fixed,0,held[--count])) return FALSE;
+		}
+		if (!HeapDestroy(fixed) || !(private=HeapCreate(0,0,0))) return FALSE;
 		/* The last block shrinks and gives the rest back to the top: the next block starts inside its old space. */
 		BYTE *last=HeapAlloc(private,0,4096);
 		if (!last) return FALSE;
