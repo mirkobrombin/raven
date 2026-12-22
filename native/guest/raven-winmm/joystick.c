@@ -90,3 +90,66 @@ EXPORT MMRESULT WINAPI joyGetDevCapsA(UINT_PTR id, JOYCAPSA *caps, UINT size)
 	ascii_from_wide(caps->szRegKey, sizeof caps->szRegKey, wide.szRegKey);
 	return JOYERR_NOERROR;
 }
+
+/* An axis at rest a little off its middle reads as centred, for a caller that asks for a dead zone. */
+static DWORD rested(DWORD value) { return value > CENTRE - REST_MARGIN && value < CENTRE + REST_MARGIN ? CENTRE - 1 : value; }
+
+EXPORT MMRESULT WINAPI joyGetPosEx(UINT id, JOYINFOEX *info)
+{
+	RavenGamepad pad;
+	if (!info)
+		return MMSYSERR_INVALPARAM;
+	if (id >= RAVEN_GAMEPADS || info->dwSize < sizeof *info)
+		return JOYERR_PARMS;
+	if (!RavenGamepadRead(id, &pad))
+		return JOYERR_UNPLUGGED;
+	DWORD *const values[6] = {&info->dwXpos, &info->dwYpos, &info->dwZpos, &info->dwRpos, &info->dwUpos, &info->dwVpos};
+	for (int index = 0; index < 6; ++index)
+		if (info->dwFlags & (JOY_RETURNX << index)) {
+			*values[index] = axis_of(&pad, index);
+			if (info->dwFlags & JOY_USEDEADZONE)
+				*values[index] = rested(*values[index]);
+		}
+	if (info->dwFlags & (JOY_RETURNPOV | JOY_RETURNPOVCTS))
+		info->dwPOV = pad.hat_count && pad.hats[0] >= 0 ? (DWORD)pad.hats[0] : JOY_POVCENTERED;
+	if (info->dwFlags & JOY_RETURNBUTTONS) {
+		info->dwButtons = pad.buttons[0];
+		info->dwButtonNumber = 0;
+		for (DWORD down = pad.buttons[0]; down; down &= down - 1)
+			++info->dwButtonNumber;
+	}
+	return JOYERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI joyGetPos(UINT id, JOYINFO *info)
+{
+	JOYINFOEX read = {sizeof read, JOY_RETURNX | JOY_RETURNY | JOY_RETURNZ | JOY_RETURNBUTTONS};
+	if (!info)
+		return MMSYSERR_INVALPARAM;
+	const MMRESULT result = joyGetPosEx(id, &read);
+	if (result)
+		return result;
+	info->wXpos = read.dwXpos;
+	info->wYpos = read.dwYpos;
+	info->wZpos = read.dwZpos;
+	info->wButtons = read.dwButtons;
+	return JOYERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI joyGetThreshold(UINT id, UINT *threshold)
+{
+	if (!threshold)
+		return MMSYSERR_INVALPARAM;
+	if (id >= RAVEN_GAMEPADS)
+		return JOYERR_PARMS;
+	*threshold = joysticks[id].threshold;
+	return JOYERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI joySetThreshold(UINT id, UINT threshold)
+{
+	if (id >= RAVEN_GAMEPADS || threshold > 0xffff)
+		return JOYERR_PARMS;
+	joysticks[id].threshold = threshold;
+	return JOYERR_NOERROR;
+}
