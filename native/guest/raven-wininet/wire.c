@@ -95,3 +95,13 @@ DWORD answer_wire(void *opened, WCHAR **head)
 		return ERROR_NOT_ENOUGH_MEMORY;
 	return WinHttpQueryHeaders(wire->request, WINHTTP_QUERY_RAW_HEADERS_CRLF, NULL, *head, &size, NULL) ? 0 : GetLastError();
 }
+
+DWORD wire_available(void *opened, DWORD *size)
+{
+	return WinHttpQueryDataAvailable(((struct wire *)opened)->request, size) ? 0 : GetLastError();
+}
+
+DWORD read_wire(void *opened, void *buffer, DWORD size, DWORD *got)
+{
+	return WinHttpReadData(((struct wire *)opened)->request, buffer, size, got) ? 0 : GetLastError();
+}
