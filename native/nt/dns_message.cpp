@@ -68,3 +68,95 @@ public:
 private:
 	const std::span<const uint8_t> bytes;
 };
+
+void read_data(Reader &reader, Record &record, size_t size)
+{
+	const size_t end = reader.at + size;
+	const auto numbers = [&](std::initializer_list<size_t> sizes) {
+		for (const size_t each : sizes)
+			record.numbers.push_back(reader.number(each));
+	};
+	switch (record.type) {
+	case type_ns:
+	case type_cname:
+	case type_ptr:
+	case type_dname:
+		record.texts.push_back(reader.name());
+		break;
+	case type_mx:
+		numbers({2});
+		record.texts.push_back(reader.name());
+		break;
+	case type_srv:
+		numbers({2, 2, 2});
+		record.texts.push_back(reader.name());
+		break;
+	case type_soa:
+		record.texts.push_back(reader.name());
+		record.texts.push_back(reader.name());
+		numbers({4, 4, 4, 4, 4});
+		break;
+	case type_txt:
+		while (reader.good && reader.at < end)
+			record.texts.push_back(reader.text(reader.number(1)));
+		break;
+	default: {
+		const auto text = reader.text(size);
+		record.data.assign(text.begin(), text.end());
+	}
+	}
+	reader.good = reader.good && reader.at == end;
+}
+
+}
+
+bool holds_names(uint16_t type)
+{
+	return type == type_ns || type == type_cname || type == type_ptr || type == type_dname || type == type_mx || type == type_srv || type == type_soa || type == type_txt;
+}
+
+std::optional<Message> parse(std::span<const uint8_t> bytes)
+{
+	Reader reader(bytes);
+	Message message;
+	message.id = uint16_t(reader.number(2));
+	message.flags = uint16_t(reader.number(2));
+	const uint32_t questions = reader.number(2);
+	uint32_t counts[3] = {};
+	for (auto &count : counts)
+		count = reader.number(2);
+	for (uint32_t index = 0; reader.good && index < questions; ++index) {
+		reader.name();
+		reader.number(4);
+	}
+	for (uint8_t section = 1; section <= 3; ++section)
+		for (uint32_t index = 0; reader.good && index < counts[section - 1]; ++index) {
+			Record record;
+			record.section = section;
+			record.name = reader.name();
+			record.type = uint16_t(reader.number(2));
+			reader.number(2);
+			record.ttl = reader.number(4);
+			const size_t size = reader.number(2);
+			if (reader.has(size))
+				read_data(reader, record, size);
+			message.records.push_back(std::move(record));
+		}
+	return reader.good ? std::optional(std::move(message)) : std::nullopt;
+}
+
+std::vector<uint8_t> encode_name(const std::string &name)
+{
+	std::vector<uint8_t> bytes;
+	const size_t end = name.ends_with('.') ? name.size() - 1 : name.size();
+	for (size_t at = 0; at < end;) {
+		const size_t length = std::min(name.find('.', at), end) - at;
+		if (!length || length > 63)
+			return {};
+		bytes.push_back(uint8_t(length));
+		bytes.insert(bytes.end(), name.begin() + ptrdiff_t(at), name.begin() + ptrdiff_t(at + length));
+		at += length + 1;
+	}
+	bytes.push_back(0);
+	return bytes.size() > 255 ? std::vector<uint8_t>() : bytes;
+}
