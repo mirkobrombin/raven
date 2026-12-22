@@ -71,12 +71,33 @@ static int wave(HWND window)
 	return 0;
 }
 
+static int song(HWND window)
+{
+	/* 96 ticks a quarter note at 100 milliseconds: an exclusive message, a note of a quarter, and the end a quarter later. */
+	static const BYTE file[] = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 'M', 'T', 'r', 'k', 0, 0, 0, 26, 0, 0xff, 0x51, 3, 1, 0x86, 0xa0,
+		0, 0xf0, 5, 0x7e, 0x7f, 9, 1, 0xf7, 0, 0x90, 60, 100, 96, 60, 0, 96, 0xff, 0x2f, 0};
+	if (!writes(L"song.mid", file, sizeof file, 0) || runs("open sequencer!song.mid alias song"))
+		return 20;
+	if (!says("status song time format", "song pointer") || !says("status song length", "8") || !says("status song tempo", "600"))
+		return 21;
+	if (!says("status song division type", "PPQN") || runs("set song time format ms") || !says("status song length", "200"))
+		return 22;
+	const DWORD start = GetTickCount();
+	if (runs("play song wait") || GetTickCount() - start < 100 || !says("status song position", "200"))
+		return 23;
+	if (runs("set song tempo 300") || !says("status song length", "400") || runs("seek song to start") || !says("status song position", "0"))
+		return 24;
+	return runs("close all") || !says("sysinfo all quantity open", "0") ? 25 : 0;
+}
+
 int raven_entry(void)
 {
 	GetTempPathW(MAX_PATH, folder);
 	SetCurrentDirectoryW(folder);
 	const HWND window = CreateWindowW(L"STATIC", L"", 0, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
 	int failed = wave(window);
+	if (!failed)
+		failed = song(window);
 	if (failed)
 		return failed;
 	if (runs("play nothing") != MCIERR_INVALID_DEVICE_NAME || runs("dance tune") != MCIERR_UNRECOGNIZED_COMMAND || runs("") != MCIERR_MISSING_COMMAND_STRING)
