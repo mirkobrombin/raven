@@ -254,3 +254,97 @@ void register_crypto_providers(ApiRegistry &registry)
 		});
 	}
 }
+
+void register_service_lists(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		// EnumServicesStatus(manager, type, state, services, size, needed, returned, resume): the records of the later call without the process.
+		registry.add("EnumServicesStatus" + letter, 8, [&registry, &allocator = context.allocator, letter, wide](ApiCall &call) {
+			const size_t width = call.pointer_width(), unit = wide ? 2 : 1;
+			const size_t long_record = width == 8 ? 56 : 44, record = width == 8 ? 48 : 36;
+			constexpr uint32_t room = 1 << 20;
+			// The records hold addresses, so they are read from memory of the program.
+			const auto release = [&allocator](uint64_t *block) { allocator.release(*block); };
+			uint64_t buffer = allocator.allocate(room, true);
+			const std::unique_ptr<uint64_t, decltype(release)> held(buffer ? &buffer : nullptr, release);
+			const auto needed = call.lend(std::vector<uint8_t>(4)), count = call.lend(std::vector<uint8_t>(4));
+			if (!buffer || !serve(registry, call, "EnumServicesStatusEx" + letter, {call[0], 0, call[1], call[2], buffer, room, needed, count, 0, 0}))
+				return;
+			const uint32_t total = call.load<uint32_t>(count), first = call[7] ? call.load<uint32_t>(call[7]) : 0;
+			const auto text = [&](uint64_t address) {
+				std::vector<uint8_t> bytes(((wide ? call.wide(address).size() : call.narrow(address).size()) + 1) * unit);
+				return call.read(address, bytes.size());
+			};
+			struct Entry {
+				std::vector<uint8_t> name, display, status;
+			};
+			std::vector<Entry> entries;
+			size_t used = 0, rest = 0;
+			for (uint32_t index = first; index < total; ++index) {
+				const auto at = buffer + index * long_record;
+				Entry entry{text(call.load_pointer(at)), text(call.load_pointer(at + width)), call.read(at + 2 * width, 28)};
+				const size_t size = record + entry.name.size() + entry.display.size();
+				if (rest || !call[3] || used + size > call.u32(4)) {
+					rest += size;
+					continue;
+				}
+				used += size;
+				entries.push_back(std::move(entry));
+			}
+			uint64_t strings = call[3] + entries.size() * record;
+			for (size_t index = 0; index < entries.size(); ++index) {
+				const auto at = call[3] + index * record;
+				const auto &entry = entries[index];
+				call.store_pointer(at, strings);
+				call.write(strings, entry.name);
+				call.store_pointer(at + width, strings + entry.name.size());
+				call.write(strings + entry.name.size(), entry.display);
+				call.write(at + 2 * width, entry.status);
+				strings += entry.name.size() + entry.display.size();
+			}
+			call.store<uint32_t>(call[5], uint32_t(rest));
+			call.store<uint32_t>(call[6], uint32_t(entries.size()));
+			if (call[7])
+				call.store<uint32_t>(call[7], rest ? first + uint32_t(entries.size()) : 0);
+			if (rest)
+				call.fail(error_more_data);
+			else
+				call.ret(1);
+		});
+		// The services here name no others they need.
+		registry.add("EnumDependentServices" + letter, 6, [](ApiCall &call) {
+			call.store<uint32_t>(call[4], 0);
+			call.store<uint32_t>(call[5], 0);
+			call.ret(1);
+		});
+		registry.add("GetServiceKeyName" + letter, 4, [&hive, wide](ApiCall &call) {
+			const auto wanted = wide ? call.wide(call[1], 256) : from_ansi(call.narrow(call[1], 256), 1252);
+			uint64_t services = 0;
+			std::u16string name, found;
+			if (!hive.open(0x80000002, u"SYSTEM\\CurrentControlSet\\Services", services)) {
+				for (uint32_t index = 0; found.empty() && !hive.enum_key(services, index, name); ++index) {
+					uint64_t key = 0;
+					uint32_t type = 0;
+					std::vector<uint8_t> data;
+					if (hive.open(services, name, key))
+						continue;
+					hive.query(key, u"DisplayName", type, data);
+					hive.close(key);
+					std::u16string display(data.size() / 2, 0);
+					std::memcpy(display.data(), data.data(), display.size() * 2);
+					display = display.substr(0, display.find(u'\0'));
+					if (equal_fold(display.empty() ? name : display, wanted))
+						found = name;
+				}
+				hive.close(services);
+			}
+			if (found.empty())
+				call.fail(error_service_does_not_exist);
+			else
+				answer_text(call, call[2], call[3], found, wide);
+		});
+	}
+	// The database of services is never locked for long: whoever asks gets the lock.
+	registry.add("LockServiceDatabase", 1, [](ApiCall &call) { call.ret(call[0]); });
+	registry.add("UnlockServiceDatabase", 1, [](ApiCall &call) { call.ret(call[0] != 0); });
