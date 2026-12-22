@@ -139,7 +139,7 @@ def main():
                      objects / "shell_netaddress.o", objects / "shell_winrt.o", objects / "shell_knownfolder.o", objects / "shell_rot.o", objects / "shell_folder.o", objects / "shell_errorinfo.o",
                      objects / "shell_clipboard.o", objects / "shell_path.o", objects / "shell_request.o",
                      objects / "shell_fileinfo.o", objects / "shell_format.o", objects / "shell_dragdrop.o", objects / "shell_restricted.o"]
-    shell_flags = ["-O2", "-w", "-ffreestanding", f"-ffile-prefix-map={repo}=raven"]
+    shell_flags = ["-O2", "-w", "-ffreestanding", "-D_COMDLG32_", f"-ffile-prefix-map={repo}=raven"]
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "shell.c", "-o", shell_objects[0]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "link.c", "-o", shell_objects[1]])
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "com.c", "-o", shell_objects[2]])
