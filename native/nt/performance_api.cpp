@@ -371,3 +371,61 @@ Formatted format(const PerformanceCounter &counter, const std::u16string &instan
 		result.bits = uint32_t(int32_t(std::clamp(value, -2147483648.0, 2147483647.0)));
 	return result;
 }
+
+// A buffer that is missing or short gets the size it needs.
+uint32_t give(ApiCall &call, uint64_t buffer, uint64_t size, const std::u16string &text, bool wide)
+{
+	const uint32_t capacity = call.load<uint32_t>(size), needed = uint32_t(text.size());
+	call.store<uint32_t>(size, needed);
+	if (!buffer || capacity < needed)
+		return more_data;
+	if (wide) {
+		call.write(buffer, std::span(reinterpret_cast<const uint8_t *>(text.data()), text.size() * 2));
+	} else {
+		const auto narrow = to_ansi(text, 1252);
+		call.write(buffer, std::span(reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()));
+	}
+	return 0;
+}
+
+// Strings one after the other, an empty one at their end.
+std::u16string string_list(const std::vector<std::u16string> &strings)
+{
+	std::u16string list;
+	for (const auto &text : strings)
+		list += text + u'\0';
+	return list + u'\0';
+}
+
+bool here(const ApiRegistry &registry, ApiCall &call, std::u16string machine)
+{
+	while (machine.starts_with(u'\\'))
+		machine.erase(0, 1);
+	if (machine.empty() || machine == u"." || equal_fold(machine, u"localhost"))
+		return true;
+	const auto name = call.lend(std::vector<uint8_t>(512)), size = call.lend({0, 1, 0, 0});
+	return serve(registry, call, "GetComputerNameW", {name, size}) && equal_fold(call.wide(name), machine);
+}
+
+std::vector<std::u16string> object_names()
+{
+	std::vector<std::u16string> names;
+	for (const auto &info : counters)
+		if (names.empty() || names.back() != info.object)
+			names.push_back(info.object);
+	return names;
+}
+
+// The paths a path with wildcards stands for.
+std::vector<std::u16string> expand(const ApiRegistry &registry, ApiCall &call, const CounterPath &path)
+{
+	std::vector<std::u16string> paths;
+	for (const auto &info : counters) {
+		if (!matches(path.object, info.object) || !matches(path.counter, info.name))
+			continue;
+		for (const auto &[instance, sample] : measure(registry, call, info))
+			if (matches(path.instance, instance))
+				paths.push_back(CounterPath{path.machine, info.object, instance, info.name}.text());
+	}
+	return paths;
+}
