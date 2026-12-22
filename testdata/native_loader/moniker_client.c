@@ -173,3 +173,18 @@ static int binding(void)
 	IClassFactory_Release(factory);
 	return IBindCtx_Release(context) ? 49 : 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	CoInitialize(NULL);
+	failed = composing();
+	if (!failed)
+		failed = comparing();
+	if (!failed)
+		failed = streams();
+	if (!failed)
+		failed = binding();
+	CoUninitialize();
+	return failed;
+}

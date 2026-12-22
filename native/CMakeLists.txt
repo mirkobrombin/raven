@@ -3806,6 +3806,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ole_classes_x${width} COMMAND raven --run-process --execution=native ${ole_classes_client})
                     set_tests_properties(native_ole_classes_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-classes-prefix${width})
+                    set(moniker_client ${CMAKE_CURRENT_BINARY_DIR}/moniker${width}.exe)
+                    add_custom_command(OUTPUT ${moniker_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${moniker_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/moniker_client.c -lole32 -luuid -luser32 -lkernel32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/moniker_client.c VERBATIM)
+                    add_custom_target(moniker_fixture_x${width} ALL DEPENDS ${moniker_client})
+                    add_test(NAME native_moniker_x${width} COMMAND raven --run-process --execution=native ${moniker_client})
+                    set_tests_properties(native_moniker_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/moniker-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
