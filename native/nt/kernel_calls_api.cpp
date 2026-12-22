@@ -158,3 +158,92 @@ static void register_file_calls(ApiRegistry &registry, KernelContext &context)
 			std::pair{"SetTapePosition", 6U}})
 		registry.add(name, arguments, [](ApiCall &call) { call.ret(error_invalid_handle); });
 }
+
+static void register_process_calls(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("CreateRemoteThreadEx", 8, [&registry](ApiCall &call) {
+		// The attribute list may name processors and a class of priority, which are hints.
+		auto inner = call.with({call[0], call[1], call[2], call[3], call[4], call[5], call[7]});
+		registry.find("CreateRemoteThread")->second(inner);
+		call.ret(inner.result);
+	});
+	// The callback runs once on a thread of the pool, with nothing for the program to hold on to.
+	registry.add("TrySubmitThreadpoolCallback", 3, [&registry](ApiCall &call) {
+		if (call.process.serving()) {
+			call.process.decline_served();
+			return;
+		}
+		auto make = call.with({call[0], call[1], call[2]});
+		registry.find("CreateThreadpoolWork")->second(make);
+		if (!make.result)
+			return;
+		for (const auto *name : {"SubmitThreadpoolWork", "CloseThreadpoolWork"}) {
+			auto step = call.with({make.result});
+			registry.find(name)->second(step);
+		}
+		call.ret(1);
+	});
+	registry.add("GetProcessIdOfThread", 1, [&registry, &context](ApiCall &call) {
+		const bool own = call[0] == UINT64_MAX - 1 || call[0] == 0xfffffffeULL || context.objects.object_as<ThreadObject>(call[0]);
+		if (!own) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		auto inner = call.with({});
+		registry.find("GetCurrentProcessId")->second(inner);
+		call.ret(inner.result);
+	});
+	// The program ends after its message, which a program with windows shows in a box.
+	const auto fatal_exit = [&context](ApiCall &call, bool wide) {
+		std::fprintf(stderr, "raven: the program ends: %s\n", (wide ? to_utf8(call.wide(call[1], 1024)) : call.narrow(call[1], 1024)).c_str());
+		const uint64_t shown[] = {0, call[1], 0, 0x10 | 0x1000}, code[] = {3};
+		uint64_t box = 0;
+		try {
+			box = context.modules.resolve(PEImport{"user32.dll", wide ? "MessageBoxW" : "MessageBoxA", 0, false, 0});
+		} catch (const std::exception &) {
+			box = 0;
+		}
+		if (box)
+			if (const auto result = context.call(box, shown); result.stop != NativeStop::returned)
+				throw result;
+		throw context.call(context.modules.resolve(PEImport{"kernel32.dll", "ExitProcess", 0, false, 0}), code);
+	};
+	registry.add("FatalAppExitW", 2, [fatal_exit](ApiCall &call) { fatal_exit(call, true); });
+	registry.add("FatalAppExitA", 2, [fatal_exit](ApiCall &call) { fatal_exit(call, false); });
+	// Whether a program named without a folder is looked for in the current one: always for a name with a folder, and otherwise unless the
+	// environment says no.
+	const auto need_current = [&context](ApiCall &call, const std::u16string &name) {
+		bool needed = true;
+		if (name.find(u'\\') == std::u16string::npos && context.environment_block) {
+			const auto block = context.environment_block();
+			for (size_t at = 0; at < block.size() && block[at];) {
+				const std::u16string_view entry(block.c_str() + at);
+				constexpr std::u16string_view variable = u"NoDefaultCurrentDirectoryInExePath=";
+				if (entry.size() >= variable.size() && equal_fold(entry.substr(0, variable.size()), variable))
+					needed = false;
+				at += entry.size() + 1;
+			}
+		}
+		call.ret(needed);
+	};
+	registry.add("NeedCurrentDirectoryForExePathW", 1, [need_current](ApiCall &call) { need_current(call, call.wide(call[0])); });
+	registry.add("NeedCurrentDirectoryForExePathA", 1, [need_current](ApiCall &call) { need_current(call, from_utf8(call.narrow(call[0]))); });
+	// Beep(frequency, milliseconds) lasts as long as the tone would, in silence, as MessageBeep is silent.
+	registry.add("Beep", 2, [&context](ApiCall &call) {
+		if (call.u32(0) < 37 || call.u32(0) > 32767) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		context.threads.block([] { return false; }, std::chrono::steady_clock::now() + std::chrono::milliseconds(call.u32(1)));
+		call.ret(1);
+	});
+	// SpinCount follows the count, the depth, the owner and the semaphore of the section.
+	registry.add("SetCriticalSectionSpinCount", 2, [](ApiCall &call) {
+		const uint64_t field = call[0] + (call.pointer_width() == 4 ? 20 : 32);
+		const uint64_t before = call.load_pointer(field);
+		call.store_pointer(field, call.u32(1));
+		call.ret(uint32_t(before));
+	});
+	// GMEM_ and LMEM_ flags with the lock count: a block that is not locked.
+	registry.add("GlobalFlags", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("LocalFlags", 1, [](ApiCall &call) { call.ret(0); });
