@@ -264,3 +264,72 @@ void format(ApiCall &call)
 	std::memcpy(answered.data(), text.data(), text.size() * 2);
 	answer_sized(call, call[7], call[8], answered);
 }
+
+// The hash of bytes for CryptHashCertificate, whose algorithm is a number, SHA-1 unless it is told, or the name of one of CNG.
+void hash(ApiCall &call, const char *name, uint64_t data, uint32_t size)
+{
+	const EVP_MD *kind = name ? EVP_get_digestbyname(name) : nullptr;
+	if (!kind) {
+		call.fail(0x80090008);
+		return;
+	}
+	const auto bytes = call.read(data, size);
+	Bytes digest(size_t(EVP_MD_get_size(kind)));
+	EVP_Digest(bytes.data(), bytes.size(), digest.data(), nullptr, kind, nullptr);
+	answer_sized(call, call[5], call[6], digest);
+}
+
+}
+
+void register_certificate_codec_api(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("CryptEncodeObject", 5, [&context](ApiCall &call) { encode(call, context, 0, 0, call[3], call[4]); });
+	registry.add("CryptEncodeObjectEx", 7, [&context](ApiCall &call) { encode(call, context, call.u32(3), call[4], call[5], call[6]); });
+	registry.add("CryptDecodeObject", 7, [&context](ApiCall &call) { decode(call, context, 0, call[5], call[6]); });
+	registry.add("CryptDecodeObjectEx", 8, [&context](ApiCall &call) { decode(call, context, call[5], call[6], call[7]); });
+	registry.add("CryptFormatObject", 9, format);
+	registry.add("CryptHashCertificate", 7, [](ApiCall &call) {
+		const uint32_t algorithm = call.u32(1) ? call.u32(1) : 0x8004;
+		const auto known = object_identifiers();
+		const auto found = std::find_if(known.begin(), known.end(), [&](const auto &entry) { return entry.group == 1 && entry.algorithm == algorithm; });
+		hash(call, found == known.end() ? nullptr : to_utf8(found->cng).c_str(), call[3], call.u32(4));
+	});
+	registry.add("CryptHashCertificate2", 7, [](ApiCall &call) { hash(call, call[0] ? to_utf8(call.wide(call[0], 64)).c_str() : nullptr, call[3], call.u32(4)); });
+	registry.add("CertOIDToAlgId", 1, [](ApiCall &call) {
+		const auto *found = call[0] ? find_identifier(call.narrow(call[0], 128), 0) : nullptr;
+		call.ret(found ? found->algorithm : 0);
+	});
+	// The text stays where it is once it was asked for.
+	auto texts = std::make_shared<std::map<uint32_t, uint64_t>>();
+	registry.add("CertAlgIdToOID", 1, [&context, texts](ApiCall &call) {
+		const uint32_t algorithm = call.u32(0);
+		const auto known = object_identifiers();
+		const auto found = std::find_if(known.begin(), known.end(), [&](const auto &entry) { return algorithm && entry.group <= 4 && (entry.algorithm == algorithm || (entry.group == 3 && algorithm == 0x2400 && entry.algorithm == 0xa400)); });
+		if (found == known.end()) {
+			call.ret(0);
+			return;
+		}
+		auto &text = (*texts)[algorithm];
+		if (!text && (text = context.allocator.allocate(std::strlen(found->oid) + 1, true)))
+			call.put_narrow(text, found->oid, std::strlen(found->oid) + 1);
+		call.ret(text);
+	});
+	registry.add("CryptMemAlloc", 1, [&context](ApiCall &call) { call.ret(context.allocator.allocate(call.u32(0), true)); });
+	registry.add("CryptMemRealloc", 2, [&context](ApiCall &call) {
+		auto &allocator = context.allocator;
+		const auto block = allocator.allocate(call.u32(1), true);
+		const auto old = call[0] ? allocator.size(call[0]) : 0;
+		if (block && old && old != UINT64_MAX)
+			call.write(block, call.read(call[0], std::min<uint64_t>(old, call.u32(1))));
+		if (block && call[0])
+			allocator.release(call[0]);
+		call.ret(block);
+	});
+	registry.add("CryptMemFree", 1, [&context](ApiCall &call) {
+		if (call[0])
+			context.allocator.release(call[0]);
+		call.ret(0);
+	});
+}
+
+}
