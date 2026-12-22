@@ -172,3 +172,97 @@ void NativeDesktop::register_printer_api(ApiRegistry &registry)
 		device.document.reset();
 	};
 	// The program's abort routine is asked after each page whether to go on.
+	registry.add("EndPage", 1, [this, printing, abort](ApiCall &call) {
+		const auto device = printing(call);
+		if (!device)
+			return;
+		if (!end_page(call[0])) {
+			call.fail(error_invalid_parameter, spool_error);
+			return;
+		}
+		if (device->abort_routine && invoke) {
+			const uint64_t arguments[] = {call[0], 0};
+			const auto result = invoke(device->abort_routine, arguments);
+			if (result.stop != NativeStop::returned)
+				throw result;
+			if (!uint32_t(result.value)) {
+				abort(call[0], *device);
+				call.fail(error_cancelled, spool_error);
+				return;
+			}
+		}
+		call.ret(1);
+	});
+	registry.add("EndDoc", 1, [this, printing](ApiCall &call) {
+		const auto device = printing(call);
+		if (!device)
+			return;
+		// A page left open belongs to the document.
+		end_page(call[0]);
+		const auto document = std::move(*device->document);
+		device->document.reset();
+		if (document.pages() && !print_document(device->printer, document.finish(device->title), device->settings.copies)) {
+			call.fail(error_invalid_printer, spool_error);
+			return;
+		}
+		call.ret(1);
+	});
+	registry.add("AbortDoc", 1, [printing, abort](ApiCall &call) {
+		if (const auto device = printing(call)) {
+			abort(call[0], *device);
+			call.ret(1);
+		}
+	});
+	registry.add("SetAbortProc", 2, [this](ApiCall &call) {
+		auto *dc = objects.dc(call[0]);
+		if (!dc || !dc->printer) {
+			call.fail(error_invalid_handle, spool_error);
+			return;
+		}
+		dc->printer->abort_routine = call[1];
+		call.ret(1);
+	});
+	// ExtEscape(context, code, input size, input, output size, output): QUERYESCSUPPORT finds only itself and GETTECHNOLOGY.
+	registry.add("ExtEscape", 6, [this](ApiCall &call) {
+		constexpr uint32_t query_support = 8, get_technology = 20;
+		if (!objects.dc(call[0])) {
+			call.fail(error_invalid_handle, spool_error);
+			return;
+		}
+		if (call.u32(1) == query_support && call.i32(2) >= 4 && call[3]) {
+			const auto asked = call.load<uint32_t>(call[3]);
+			call.ret(asked == query_support || (asked == get_technology && objects.dc(call[0])->printer) ? 1 : 0);
+			return;
+		}
+		if (call.u32(1) == get_technology && objects.dc(call[0])->printer && call[5]) {
+			call.put_narrow(call[5], "PDF", size_t(std::max(call.i32(4), 0)));
+			call.ret(1);
+			return;
+		}
+		call.ret(0);
+	});
+	// Escape(context, code, size, input, output): the questions of programs older than GetDeviceCaps' answers.
+	registry.add("Escape", 5, [this](ApiCall &call) {
+		constexpr uint32_t query_support = 8, page_size = 12, page_offset = 13, scaling = 14;
+		const auto *dc = objects.dc(call[0]);
+		if (!dc) {
+			call.fail(error_invalid_handle, spool_error);
+			return;
+		}
+		const auto known = [dc](uint32_t code) { return code == query_support || (dc->printer && code >= page_size && code <= scaling); };
+		const uint32_t code = call.u32(1);
+		if (code == query_support) {
+			call.ret(call[3] && known(call.load<uint16_t>(call[3])) ? 1 : 0);
+			return;
+		}
+		if (!known(code) || !call[4]) {
+			call.ret(0);
+			return;
+		}
+		call.store<uint32_t>(call[4], code == page_size ? printer_caps(*dc->printer, 110) : 0);
+		call.store<uint32_t>(call[4] + 4, code == page_size ? printer_caps(*dc->printer, 111) : 0);
+		call.ret(1);
+	});
+}
+
+}
