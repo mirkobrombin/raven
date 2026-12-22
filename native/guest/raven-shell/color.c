@@ -343,3 +343,8 @@ static BOOL command(HWND window, ColorDialog *dialog, int id, int code)
 		ask_help(window, dialog->request->hwndOwner, dialog->request);
 		return TRUE;
 	}
+	if (id < COLOR_HUE || id > COLOR_BLUE || code != EN_CHANGE)
+		return FALSE;
+	take_number(window, dialog, id);
+	return TRUE;
+}
