@@ -142,3 +142,100 @@ static void keep_cookies(struct handle *request)
 	for (DWORD index = 0; (line = find_header(&request->answered, L"Set-Cookie", index)); ++index)
 		keep_cookie(request->host, path, line, INTERNET_COOKIE_HTTPONLY);
 }
+
+/* Answers the server's or the proxy's demand for credentials when there are any; true to send the request again. */
+static BOOL authorize(struct handle *request, BOOL proxy)
+{
+	struct handle *const holder = proxy ? session_of(request) : request->user ? request : request->parent;
+	const WCHAR *challenge;
+	if (request->flags & INTERNET_FLAG_NO_AUTH)
+		return FALSE;
+	for (DWORD index = 0; (challenge = find_header(&request->answered, proxy ? L"Proxy-Authenticate" : L"WWW-Authenticate", index)); ++index) {
+		WCHAR *value = authorization(request, challenge, holder->user, holder->password);
+		if (value) {
+			const BOOL put = put_header(&request->sent, proxy ? L"Proxy-Authorization" : L"Authorization", value, REPLACE);
+			give_back(value);
+			return put;
+		}
+	}
+	return FALSE;
+}
+
+/* Points the request at the address of a Location header; false when there is none to follow. */
+static BOOL follow(struct handle *request, DWORD *error)
+{
+	const WCHAR *location = find_header(&request->answered, L"Location", 0);
+	struct text base = {0};
+	WCHAR target[INTERNET_MAX_URL_LENGTH];
+	DWORD size = ARRAYSIZE(target);
+	struct url url;
+	if (!location || !location[0])
+		return FALSE;
+	request_url(request, &base);
+	if (!InternetCombineUrlW(base.data, location, target, &size, ICU_BROWSER_MODE)) {
+		give_back(base.data);
+		*error = ERROR_HTTP_REDIRECT_FAILED;
+		return FALSE;
+	}
+	give_back(base.data);
+	*error = split_url(target, &url);
+	if (!*error && url.scheme != INTERNET_SCHEME_HTTP && url.scheme != INTERNET_SCHEME_HTTPS) {
+		clear_url(&url);
+		*error = ERROR_HTTP_REDIRECT_FAILED;
+	}
+	if (*error)
+		return FALSE;
+	notify_text(request, INTERNET_STATUS_REDIRECT, target);
+	if (lstrcmpiW(request->host, url.host))
+		put_header(&request->sent, L"Authorization", L"", REPLACE);
+	put_header(&request->sent, L"Host", L"", REPLACE);
+	give_back(request->host);
+	give_back(request->path);
+	request->host = url.host;
+	request->path = escape_path(url.path);
+	request->port = url.port;
+	if (url.scheme == INTERNET_SCHEME_HTTPS)
+		request->flags |= INTERNET_FLAG_SECURE;
+	else
+		request->flags &= ~INTERNET_FLAG_SECURE;
+	/* A form that was sent is answered at another address, which is read. */
+	if (request->status == HTTP_STATUS_REDIRECT_METHOD ||
+		((request->status == HTTP_STATUS_MOVED || request->status == HTTP_STATUS_REDIRECT) && !lstrcmpiW(request->verb, L"POST"))) {
+		give_back(request->verb);
+		request->verb = copy_text(L"GET");
+		put_header(&request->sent, L"Content-Type", L"", REPLACE);
+	}
+	give_back(url.user);
+	give_back(url.password);
+	give_back(url.path);
+	return TRUE;
+}
+
+/* An answer the cache has, for a request that takes nothing else. */
+static DWORD perform_from_cache(struct handle *request)
+{
+	struct text url = {0};
+	INTERNET_CACHE_ENTRY_INFOW *entry;
+	DWORD size = 0, error = 0;
+	LARGE_INTEGER length;
+	request_url(request, &url);
+	GetUrlCacheEntryInfoW(url.data, NULL, &size);
+	entry = take(size + sizeof *entry);
+	if (!entry || !GetUrlCacheEntryInfoW(url.data, entry, &size)) {
+		error = ERROR_FILE_NOT_FOUND;
+	} else {
+		request->source = CreateFileW(entry->lpszLocalFileName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+		if (request->source == INVALID_HANDLE_VALUE || !GetFileSizeEx(request->source, &length)) {
+			error = ERROR_FILE_NOT_FOUND;
+		} else {
+			read_head(request, entry->lpHeaderInfo && entry->lpHeaderInfo[0] ? entry->lpHeaderInfo : L"HTTP/1.1 200 OK\r\n");
+			give_back(request->file_name);
+			request->file_name = copy_text(entry->lpszLocalFileName);
+			request->size = length.QuadPart;
+			request->has_size = TRUE;
+		}
+	}
+	give_back(entry);
+	give_back(url.data);
+	return error;
+}
