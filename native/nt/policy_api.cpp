@@ -54,13 +54,6 @@ std::u16string counted_text(ApiCall &call, uint64_t address)
 	return text;
 }
 
-// An LSA_UNICODE_STRING.
-void counted(RecordBlock &block, const std::u16string &value)
-{
-	const auto size = uint16_t(value.size() * 2);
-	block.half(size).half(uint16_t(size + 2)).text(value);
-}
-
 void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
 {
 	auto &allocator = context.allocator;
@@ -77,20 +70,20 @@ void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegist
 		RecordBlock block(call.pointer_width());
 		switch (call.u32(1)) {
 		case primary_domain:
-			counted(block, u"WORKGROUP");
+			block.counted(u"WORKGROUP");
 			block.nothing();
 			break;
 		case account_domain:
-			counted(block, computer);
+			block.counted(computer);
 			block.bytes(make_sid(5, {21, 1000, 1000, 1000}));
 			break;
 		case server_role:
 			block.number(primary_server);
 			break;
 		case dns_domain:
-			counted(block, u"WORKGROUP");
-			counted(block, u"");
-			counted(block, u"");
+			block.counted(u"WORKGROUP");
+			block.counted(u"");
+			block.counted(u"");
 			block.numbers({0, 0, 0, 0});
 			block.nothing();
 			break;
@@ -143,7 +136,7 @@ void register_policy(ApiRegistry &registry, KernelContext &context, NativeRegist
 		std::u16string secret(plain->size() / 2, 0);
 		std::memcpy(secret.data(), plain->data(), secret.size() * 2);
 		RecordBlock block(call.pointer_width());
-		counted(block, secret);
+		block.counted(secret);
 		const auto made = block.place(call, allocator);
 		call.store_pointer(call[2], made);
 		call.ret(made ? 0 : status_no_memory);

@@ -17,6 +17,7 @@ public:
 
 	RecordBlock &half(uint16_t value) { return field(&value, 2); }
 	RecordBlock &number(uint32_t value) { return field(&value, 4); }
+	RecordBlock &large(uint64_t value) { return field(&value, 8); }
 	RecordBlock &nothing()
 	{
 		const uint64_t zero = 0;
@@ -27,7 +28,7 @@ public:
 	{
 		nothing();
 		if (!data.empty())
-			links.emplace_back(fixed.size() - width, std::move(data));
+			links.push_back({fixed.size() - width, 0, std::move(data)});
 		return *this;
 	}
 	RecordBlock &text(std::u16string_view value)
@@ -35,6 +36,19 @@ public:
 		std::vector<uint8_t> data((value.size() + 1) * 2);
 		std::memcpy(data.data(), value.data(), value.size() * 2);
 		return bytes(std::move(data));
+	}
+	// A UNICODE_STRING: the bytes of the text, those with its end, and where it is.
+	RecordBlock &counted(std::u16string_view value)
+	{
+		const auto size = uint16_t(value.size() * 2);
+		return half(size).half(uint16_t(size + 2)).text(value);
+	}
+	// A pointer to the structure that comes next in the block.
+	RecordBlock &next()
+	{
+		nothing();
+		forward.push_back(fixed.size() - width);
+		return *this;
 	}
 	RecordBlock &numbers(std::initializer_list<uint32_t> values)
 	{
@@ -46,6 +60,8 @@ public:
 	void end()
 	{
 		align(width);
+		for (; reached < forward.size(); ++reached)
+			links.push_back({forward[reached], fixed.size(), {}});
 		++structures;
 	}
 	size_t count() const { return structures; }
@@ -54,14 +70,14 @@ public:
 	{
 		align(8);
 		size_t total = fixed.size();
-		for (const auto &[at, data] : links)
-			total += (data.size() + 7) / 8 * 8;
+		for (const auto &link : links)
+			total += (link.data.size() + 7) / 8 * 8;
 		const auto block = allocator.allocate(total ? total : 8, true);
 		if (!block)
 			return 0;
 		auto image = fixed;
-		for (const auto &[at, data] : links) {
-			const uint64_t address = block + image.size();
+		for (const auto &[at, target, data] : links) {
+			const uint64_t address = block + (data.empty() ? target : image.size());
 			std::memcpy(image.data() + at, &address, width);
 			image.insert(image.end(), data.begin(), data.end());
 			image.resize((image.size() + 7) / 8 * 8);
@@ -83,7 +99,14 @@ private:
 	const size_t width;
 	size_t structures = 0;
 	std::vector<uint8_t> fixed;
-	std::vector<std::pair<size_t, std::vector<uint8_t>>> links;
+	// Where a pointer is and what it points at: a place in the structures, or data of its own.
+	struct Link {
+		size_t at, target;
+		std::vector<uint8_t> data;
+	};
+	std::vector<Link> links;
+	std::vector<size_t> forward;
+	size_t reached = 0;
 };
 
 }
