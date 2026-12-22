@@ -90,3 +90,87 @@ Bytes decode_key(uint32_t type, const Bytes &encoded)
 	}
 	return type == cng_public ? cng_blob(blob) : blob;
 }
+
+// Hands out what was made: in the caller's buffer after its size, or in memory of its own, which the caller's function gives if it names one.
+void answer(ApiCall &call, KernelContext &context, bool allocate, uint64_t parameters, uint64_t out, uint64_t size_at, const std::function<Bytes(uint64_t)> &build, size_t size)
+{
+	const uint32_t capacity = size_at ? call.load<uint32_t>(size_at) : 0;
+	if (size_at)
+		call.store<uint32_t>(size_at, uint32_t(size));
+	if (!out) {
+		if (allocate)
+			call.fail(error_invalid_parameter);
+		else
+			call.ret(1);
+		return;
+	}
+	uint64_t block = out;
+	if (allocate) {
+		const size_t width = call.pointer_width();
+		const uint64_t function = parameters && call.load<uint32_t>(parameters) >= 2 * width ? call.load_pointer(parameters + width) : 0;
+		if (function) {
+			const uint64_t wanted[] = {size};
+			const auto result = context.call(function, wanted);
+			if (result.stop != NativeStop::returned)
+				throw result;
+			block = result.value;
+		} else {
+			block = context.allocator.allocate(size, true);
+		}
+		if (!block) {
+			call.fail(error_not_enough_memory);
+			return;
+		}
+		call.store_pointer(out, block);
+	} else if (capacity < size) {
+		call.fail(error_more_data);
+		return;
+	}
+	call.write(block, build(block));
+	call.ret(1);
+}
+
+void encode(ApiCall &call, KernelContext &context, uint32_t flags, uint64_t parameters, uint64_t out, uint64_t size_at)
+{
+	const auto type = structure_type(call, call[1]);
+	if (!holds_key(type) && !has_structure(type)) {
+		call.fail(error_file_not_found);
+		return;
+	}
+	const auto encoded = holds_key(type) ? encode_key(key_at(call, type, call[2]), type == capi_private)
+										 : encode_structure(type, call[2], call.pointer_width(), flags & 8, [&call](uint64_t at, size_t size) { return call.read(at, size); }).value_or(Bytes());
+	if (encoded.empty())
+		call.fail(error_not_encoded);
+	else
+		answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t) { return encoded; }, encoded.size());
+}
+
+void decode(ApiCall &call, KernelContext &context, uint64_t parameters, uint64_t out, uint64_t size_at)
+{
+	constexpr uint32_t to_be_signed = 2, certificate = 1;
+	const auto type = structure_type(call, call[1]);
+	const uint32_t flags = call.u32(4);
+	const size_t width = call.pointer_width();
+	auto encoded = call.read(call[2], call.u32(3));
+	if (holds_key(type)) {
+		const auto blob = decode_key(type, encoded);
+		if (blob.empty())
+			call.fail(error_bad_tag);
+		else
+			answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t) { return blob; }, blob.size());
+		return;
+	}
+	if (!has_structure(type)) {
+		call.fail(error_file_not_found);
+		return;
+	}
+	// What is signed in a certificate, a list or a request is also found inside the signed whole.
+	if (type >= 2 && type <= 4 && !(flags & to_be_signed))
+		if (const auto whole = decode_structure(certificate, encoded, 8, false))
+			encoded = HostStructure(*whole).blob(0);
+	const auto image = decode_structure(type, encoded, width, flags & 8);
+	if (image)
+		answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t at) { return image->placed(at, width); }, image->bytes.size());
+	else
+		call.fail(error_bad_tag);
+}
