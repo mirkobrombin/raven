@@ -64,10 +64,96 @@ static BOOL class_library(HSTRING name, WCHAR *library, DWORD capacity)
 	return TRUE;
 }
 
+/* The classes the program serves itself, each with the function that makes its factory. */
+typedef struct offered_class {
+	struct offered_class *next;
+	HSTRING name;
+	PFNGETACTIVATIONFACTORY get;
+	UINT_PTR cookie;
+} offered_class;
+
+static offered_class *offered;
+static UINT_PTR last_cookie;
+static SRWLOCK offered_lock = SRWLOCK_INIT;
+
+static PFNGETACTIVATIONFACTORY offered_factory(HSTRING name)
+{
+	PFNGETACTIVATIONFACTORY get = NULL;
+	INT32 order;
+	AcquireSRWLockShared(&offered_lock);
+	for (const offered_class *entry = offered; entry && !get; entry = entry->next)
+		if (SUCCEEDED(WindowsCompareStringOrdinal(entry->name, name, &order)) && !order)
+			get = entry->get;
+	ReleaseSRWLockShared(&offered_lock);
+	return get;
+}
+
+void WINAPI RoRevokeActivationFactories(RO_REGISTRATION_COOKIE cookie)
+{
+	AcquireSRWLockExclusive(&offered_lock);
+	for (offered_class **at = &offered; *at;) {
+		offered_class *entry = *at;
+		if (entry->cookie != (UINT_PTR)cookie) {
+			at = &entry->next;
+			continue;
+		}
+		*at = entry->next;
+		WindowsDeleteString(entry->name);
+		HeapFree(GetProcessHeap(), 0, entry);
+	}
+	ReleaseSRWLockExclusive(&offered_lock);
+}
+
+/* All the classes or none of them: one that is already served fails the call. */
+HRESULT WINAPI RoRegisterActivationFactories(HSTRING *names, PFNGETACTIVATIONFACTORY *functions, UINT32 count, RO_REGISTRATION_COOKIE *cookie)
+{
+	HRESULT result = S_OK;
+	if (!names || !functions || !count || !cookie)
+		return E_INVALIDARG;
+	*cookie = NULL;
+	AcquireSRWLockExclusive(&offered_lock);
+	const UINT_PTR own = ++last_cookie;
+	ReleaseSRWLockExclusive(&offered_lock);
+	for (UINT32 index = 0; index < count && SUCCEEDED(result); ++index) {
+		if (offered_factory(names[index])) {
+			result = CO_E_OBJISREG;
+			break;
+		}
+		offered_class *entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *entry);
+		result = entry ? WindowsDuplicateString(names[index], &entry->name) : E_OUTOFMEMORY;
+		if (FAILED(result)) {
+			HeapFree(GetProcessHeap(), 0, entry);
+			break;
+		}
+		entry->get = functions[index];
+		entry->cookie = own;
+		AcquireSRWLockExclusive(&offered_lock);
+		entry->next = offered;
+		offered = entry;
+		ReleaseSRWLockExclusive(&offered_lock);
+	}
+	if (FAILED(result))
+		RoRevokeActivationFactories((RO_REGISTRATION_COOKIE)own);
+	else
+		*cookie = (RO_REGISTRATION_COOKIE)own;
+	return result;
+}
+
+/* The interface asked for of the factory a function makes. */
+static HRESULT factory_from(factory_function get, HSTRING name, REFIID iid, void **out)
+{
+	IActivationFactory *factory;
+	HRESULT result = get(name, &factory);
+	if (FAILED(result))
+		return result;
+	result = IActivationFactory_QueryInterface(factory, iid, out);
+	IActivationFactory_Release(factory);
+	return result;
+}
+
 HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 {
 	WCHAR library[MAX_PATH];
-	IActivationFactory *factory;
 	if (!out)
 		return E_INVALIDARG;
 	*out = NULL;
@@ -77,6 +163,9 @@ HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 	const WCHAR *text = WindowsGetStringRawBuffer(name, &length);
 	if (!length || length >= 512 || (UINT32)lstrlenW(text) != length)
 		return E_INVALIDARG;
+	const PFNGETACTIVATIONFACTORY own = offered_factory(name);
+	if (own)
+		return factory_from((factory_function)own, name, iid, out);
 	typedef UINT32 (WINAPI *manifest_library)(const WCHAR *, WCHAR *, UINT32);
 	HMODULE host = GetModuleHandleW(L"ravenhost.dll");
 	if (!host)
@@ -125,12 +214,7 @@ HRESULT WINAPI RoGetActivationFactory(HSTRING name, REFIID iid, void **out)
 		OutputDebugStringA(line);
 		return CO_E_ERRORINDLL;
 	}
-	HRESULT result = get(name, &factory);
-	if (FAILED(result))
-		return result;
-	result = IActivationFactory_QueryInterface(factory, iid, out);
-	IActivationFactory_Release(factory);
-	return result;
+	return factory_from(get, name, iid, out);
 }
 
 HRESULT WINAPI RoActivateInstance(HSTRING name, IInspectable **out)
