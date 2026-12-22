@@ -447,3 +447,87 @@ BOOL WINAPI GetDeviceGammaRamp(HDC dc, LPVOID ramps)
 		values[i] = plain_ramp(i & 0xff);
 	return TRUE;
 }
+
+BOOL WINAPI SetDeviceGammaRamp(HDC dc, LPVOID ramps)
+{
+	const WORD *values = ramps;
+	if (!values || GetObjectType(dc) != OBJ_DC)
+		return FALSE;
+	for (UINT i = 0; i < 3 * 256; ++i)
+		if (values[i] >> 8 != (i & 0xff)) {
+			SetLastError(ERROR_NOT_SUPPORTED);
+			return FALSE;
+		}
+	return TRUE;
+}
+
+/* A resource file of 16-bit Windows that names a font file; fonts have not been added that way since Windows 95. */
+BOOL WINAPI CreateScalableFontResourceW(DWORD hidden, LPCWSTR resource, LPCWSTR font, LPCWSTR directory)
+{
+	SetLastError(ERROR_NOT_SUPPORTED);
+	return FALSE;
+}
+
+BOOL WINAPI CreateScalableFontResourceA(DWORD hidden, LPCSTR resource, LPCSTR font, LPCSTR directory)
+{
+	SetLastError(ERROR_NOT_SUPPORTED);
+	return FALSE;
+}
+
+/* ---- colour management: every context is in sRGB, with no profile of its own ---- */
+
+static HCOLORSPACE standard_space(void) { return (HCOLORSPACE)GetStockObject(20); }
+
+HCOLORSPACE WINAPI GetColorSpace(HDC dc) { return standard_space(); }
+HCOLORSPACE WINAPI SetColorSpace(HDC dc, HCOLORSPACE space) { return space ? standard_space() : NULL; }
+HCOLORSPACE WINAPI CreateColorSpaceW(LPLOGCOLORSPACEW space) { return space && space->lcsSignature == LCS_SIGNATURE ? standard_space() : NULL; }
+HCOLORSPACE WINAPI CreateColorSpaceA(LPLOGCOLORSPACEA space) { return space && space->lcsSignature == LCS_SIGNATURE ? standard_space() : NULL; }
+BOOL WINAPI DeleteColorSpace(HCOLORSPACE space) { return space != NULL; }
+
+BOOL WINAPI GetLogColorSpaceW(HCOLORSPACE space, LPLOGCOLORSPACEW result, DWORD size)
+{
+	LOGCOLORSPACEW standard = {LCS_SIGNATURE, 0x400, sizeof standard, LCS_sRGB, LCS_GM_IMAGES};
+	if (!space || !result || size < sizeof standard)
+		return FALSE;
+	*result = standard;
+	return TRUE;
+}
+
+BOOL WINAPI GetLogColorSpaceA(HCOLORSPACE space, LPLOGCOLORSPACEA result, DWORD size)
+{
+	LOGCOLORSPACEA standard = {LCS_SIGNATURE, 0x400, sizeof standard, LCS_sRGB, LCS_GM_IMAGES};
+	if (!space || !result || size < sizeof standard)
+		return FALSE;
+	*result = standard;
+	return TRUE;
+}
+
+int WINAPI SetICMMode(HDC dc, int mode)
+{
+	if (mode == ICM_QUERY)
+		return ICM_OFF;
+	return mode == ICM_OFF || mode == ICM_ON || mode == ICM_DONE_OUTSIDEDC;
+}
+
+BOOL WINAPI GetICMProfileA(HDC dc, LPDWORD size, LPSTR name)
+{
+	SetLastError(ERROR_FILE_NOT_FOUND);
+	return FALSE;
+}
+
+BOOL WINAPI SetICMProfileW(HDC dc, LPWSTR name) { return name != NULL; }
+BOOL WINAPI SetICMProfileA(HDC dc, LPSTR name) { return name != NULL; }
+int WINAPI EnumICMProfilesW(HDC dc, ICMENUMPROCW callback, LPARAM data) { return -1; }
+int WINAPI EnumICMProfilesA(HDC dc, ICMENUMPROCA callback, LPARAM data) { return -1; }
+BOOL WINAPI UpdateICMRegKeyW(DWORD reserved, LPWSTR module, LPWSTR profile, UINT command) { return FALSE; }
+BOOL WINAPI UpdateICMRegKeyA(DWORD reserved, LPSTR module, LPSTR profile, UINT command) { return FALSE; }
+BOOL WINAPI ColorMatchToTarget(HDC dc, HDC target, DWORD action) { return FALSE; }
+BOOL WINAPI ColorCorrectPalette(HDC dc, HPALETTE palette, DWORD first, DWORD count) { return FALSE; }
+
+BOOL WINAPI CheckColorsInGamut(HDC dc, LPRGBTRIPLE colors, LPVOID result, DWORD count)
+{
+	if (!colors || !result)
+		return FALSE;
+	ZeroMemory(result, count);
+	return TRUE;
+}
