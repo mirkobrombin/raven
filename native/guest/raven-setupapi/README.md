@@ -11,9 +11,9 @@ read. A queue groups its copies by source media, so a callback hears about one m
 There are no dialogs: prompts answer for themselves and the default queue callback skips a
 file it cannot copy.
 
-Raven has no plug and play manager or device tree. A device set opens empty and enumerates
-nothing, device classes answer from the registry, and the configuration manager and driver
-exports listed in `stubs.inc` report failure with the arguments their callers push.
+Device sets list the devices and interfaces cfgmgr32.dll knows, which are the adapters, disks
+and game controllers of the host. Device classes answer from the registry. Nothing installs
+drivers: the exports listed in `stubs.inc` report failure with the arguments their callers push.
 
 `exports.txt` lists what the component exports; `name=other` exports one function under a
 second name. See [LICENSES.md](../../../LICENSES.md).
