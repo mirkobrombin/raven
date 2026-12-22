@@ -253,3 +253,95 @@ FOUND_WITH(FoundWide64i32, long long, unsigned long, wchar_t)
 FIND_WITH(32, _, FoundLong, WIN32_FIND_DATAA, FindFirstFileA, FindNextFileA)
 FIND_WITH(32, _w, FoundLongWide, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
 FIND_WITH(64i32, _w, FoundWide64i32, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
+
+/* struct _stat32: the fields of _stat64 with a 32-bit size and 32-bit times. */
+typedef struct {
+	unsigned device;
+	unsigned short node, mode;
+	short links, user, group;
+	unsigned special_device;
+	long size, accessed, written, changed;
+} StatBuffer32;
+
+static int short_stat(int failed, const StatBuffer *from, StatBuffer32 *to)
+{
+	if (failed)
+		return -1;
+	*to = (StatBuffer32){from->st_dev, from->st_ino, from->st_mode, from->st_nlink, from->st_uid, from->st_gid, from->st_rdev, (long)from->st_size,
+		(long)from->st_atime, (long)from->st_mtime, (long)from->st_ctime};
+	return 0;
+}
+
+OWN(int, _stat32)(const char *path, StatBuffer32 *out) { StatBuffer full; return short_stat(_stat64(path, &full), &full, out); }
+OWN(int, _wstat32)(const wchar_t *path, StatBuffer32 *out) { StatBuffer full; return short_stat(_wstat64(path, &full), &full, out); }
+OWN(int, _fstat32)(int fd, StatBuffer32 *out) { StatBuffer full; return short_stat(_fstat64(fd, &full), &full, out); }
+OWN(int, _fstat32i64)(int fd, StatBuffer32i64 *out)
+{
+	StatBuffer full;
+	if (_fstat64(fd, &full))
+		return -1;
+	short_time_stat(&full, out);
+	return 0;
+}
+
+/* ---- files ---- */
+
+OWN(int, _wcreat)(const wchar_t *path, int permission) { return _wopen(path, 0x0001 | 0x0100 | 0x0200, permission); }
+
+OWN(void *, _wfdopen)(int fd, const wchar_t *mode)
+{
+	char narrow[8] = {0};
+	for (size_t at = 0; mode && mode[at] && at + 1 < sizeof narrow; ++at)
+		narrow[at] = mode[at] < 128 ? (char)mode[at] : '?';
+	return _fdopen(fd, narrow);
+}
+
+OWN(char *, _getdcwd)(int drive, char *buffer, int size)
+{
+	wchar_t wide[MAX_PATH];
+	if (!_wgetdcwd(drive, wide, MAX_PATH))
+		return NULL;
+	const int needed = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
+	if (buffer && needed > size) {
+		set_errno(34);
+		return NULL;
+	}
+	if (!buffer && !(buffer = malloc((size_t)(needed > size ? needed : size)))) {
+		set_errno(12);
+		return NULL;
+	}
+	WideCharToMultiByte(CP_ACP, 0, wide, -1, buffer, needed, NULL, NULL);
+	return buffer;
+}
+
+OWN(wchar_t *, _wmktemp)(wchar_t *name)
+{
+	const size_t length = name ? wcslen(name) : 0;
+	if (length < 6 || memcmp(name + length - 6, L"XXXXXX", 12)) {
+		set_errno(22);
+		return NULL;
+	}
+	wchar_t *suffix = name + length - 6;
+	unsigned long number = GetCurrentThreadId() % 100000;
+	for (size_t at = 5; at; --at, number /= 10)
+		suffix[at] = (wchar_t)('0' + number % 10);
+	for (wchar_t letter = 'a'; letter <= 'z'; ++letter) {
+		suffix[0] = letter;
+		if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES)
+			return name;
+	}
+	name[0] = 0;
+	set_errno(17);
+	return NULL;
+}
+
+/* The size is the buffer's, and the template has to end inside it. */
+OWN(int, _wmktemp_s)(wchar_t *name, size_t size)
+{
+	if (name && wcsnlen(name, size) < size)
+		return raven_crt__wmktemp(name) ? 0 : *_errno();
+	if (name && size)
+		*name = 0;
+	set_errno(22);
+	return 22;
+}
