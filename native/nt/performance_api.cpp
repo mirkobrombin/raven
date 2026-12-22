@@ -622,3 +622,96 @@ void register_values(ApiRegistry &registry, KernelContext &context)
 			call.ret(0);
 		});
 }
+
+void register_paths(ApiRegistry &registry)
+{
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		const auto text = [wide](ApiCall &call, uint64_t address) {
+			return !address ? std::u16string() : wide ? call.wide(address, 2048) : from_ansi(call.narrow(address, 2048), 1252);
+		};
+		registry.add("PdhValidatePath" + letter, 1, [&registry, text](ApiCall &call) {
+			const auto path = parse_path(text(call, call[0]));
+			uint32_t status = invalid_path;
+			if (path && !here(registry, call, path->machine))
+				status = no_machine;
+			else if (const auto *info = path ? find_counter(*path, status) : nullptr) {
+				const auto samples = measure(registry, call, *info);
+				status = std::any_of(samples.begin(), samples.end(), [&](const auto &entry) { return matches(path->instance, entry.first); }) ? 0 : no_instance;
+			}
+			call.ret(status);
+		});
+		// PDH_COUNTER_PATH_ELEMENTS: machine, object, instance, parent, the instance's number, counter.
+		registry.add("PdhMakeCounterPath" + letter, 4, [text, wide](ApiCall &call) {
+			const size_t width = call.pointer_width();
+			const auto field = [&](size_t index) { return text(call, call.load_pointer(call[0] + index * width)); };
+			CounterPath path{field(0), field(1), field(2), field(5)};
+			const auto parent = field(3);
+			const uint32_t number = call.load<uint32_t>(call[0] + 4 * width);
+			if (path.object.empty() || path.counter.empty()) {
+				call.ret(invalid_argument);
+				return;
+			}
+			while (path.machine.starts_with(u'\\'))
+				path.machine.erase(0, 1);
+			if (!path.instance.empty() && !parent.empty())
+				path.instance = parent + u'/' + path.instance;
+			if (!path.instance.empty() && number && number != UINT32_MAX)
+				path.instance += u'#' + digits(number);
+			call.ret(give(call, call[1], call[2], path.text() + u'\0', wide));
+		});
+		registry.add("PdhParseCounterPath" + letter, 4, [text, wide](ApiCall &call) {
+			const size_t width = call.pointer_width();
+			const auto path = parse_path(text(call, call[0]));
+			if (!path || !call[2]) {
+				call.ret(path ? invalid_argument : invalid_path);
+				return;
+			}
+			auto instance = path->instance;
+			uint32_t number = UINT32_MAX;
+			if (const auto hash = instance.rfind(u'#'); hash != instance.npos && hash + 1 < instance.size() && instance.find_first_not_of(u"0123456789", hash + 1) == instance.npos) {
+				number = 0;
+				for (const auto digit : instance.substr(hash + 1))
+					number = number * 10 + uint32_t(digit - u'0');
+				instance.resize(hash);
+			}
+			std::u16string parent;
+			if (const auto slash = instance.find(u'/'); slash != instance.npos) {
+				parent = instance.substr(0, slash);
+				instance.erase(0, slash + 1);
+			}
+			std::vector<uint8_t> bytes(6 * width);
+			std::memcpy(bytes.data() + 4 * width, &number, 4);
+			const std::pair<size_t, std::u16string> fields[] = {{0, path->machine.empty() ? u"" : u"\\\\" + path->machine}, {1, path->object}, {2, instance}, {3, parent}, {5, path->counter}};
+			for (const auto &[index, value] : fields) {
+				if (value.empty())
+					continue;
+				const uint64_t at = call[1] + bytes.size();
+				std::memcpy(bytes.data() + index * width, &at, width);
+				const auto ended = value + u'\0';
+				const auto narrow = to_ansi(ended, 1252);
+				const auto *data = wide ? reinterpret_cast<const uint8_t *>(ended.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
+				bytes.insert(bytes.end(), data, data + (wide ? ended.size() * 2 : narrow.size()));
+			}
+			const uint32_t capacity = call.load<uint32_t>(call[2]);
+			call.store<uint32_t>(call[2], uint32_t(bytes.size()));
+			if (!call[1] || capacity < bytes.size()) {
+				call.ret(more_data);
+				return;
+			}
+			call.write(call[1], bytes);
+			call.ret(0);
+		});
+		const auto expand_path = [&registry, text, wide](ApiCall &call, uint64_t from, uint64_t list, uint64_t size) {
+			const auto path = parse_path(text(call, from));
+			if (!path || !size) {
+				call.ret(path ? invalid_argument : invalid_path);
+				return;
+			}
+			const auto paths = expand(registry, call, *path);
+			call.ret(paths.empty() ? no_object : give(call, list, size, string_list(paths), wide));
+		};
+		registry.add("PdhExpandCounterPath" + letter, 3, [expand_path](ApiCall &call) { expand_path(call, call[0], call[1], call[2]); });
+		registry.add("PdhExpandWildCardPath" + letter, 5, [expand_path](ApiCall &call) { expand_path(call, call[1], call[2], call[3]); });
+	}
+}
