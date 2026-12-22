@@ -268,3 +268,51 @@ static const NCryptBuffer *parameter(const NCryptBufferDesc *list, DWORD type)
 			return &list->pBuffers[index];
 	return NULL;
 }
+
+/* The algorithm a blob is of, by its first letters: "RSA1", "ECS1" and "ECK1" with the curve's number, "ECDP" and "ECKP" for a named
+ * curve, "DHPB"; whether it has the private half shows there too. */
+static const struct algorithm *blob_algorithm(const BYTE *blob, DWORD size, BOOL *secret)
+{
+	const char last = size >= 8 ? (char)blob[3] : 0;
+	if (size < 8)
+		return NULL;
+	if (blob[0] == 'R' && blob[1] == 'S' && blob[2] == 'A') {
+		*secret = last != '1';
+		return find_algorithm(L"RSA");
+	}
+	if (blob[0] == 'D' && blob[1] == 'H' && blob[2] == 'P') {
+		*secret = last == 'V';
+		return find_algorithm(L"DH");
+	}
+	if (blob[0] != 'E' || blob[1] != 'C')
+		return NULL;
+	*secret = last == 'V' || last == '2' || last == '4' || last == '6';
+	if (last == 'P' || last == 'V')
+		return find_algorithm(blob[2] == 'K' ? L"ECDH" : L"ECDSA");
+	if (blob[2] == 'S')
+		return find_algorithm(last <= '2' ? L"ECDSA_P256" : last <= '4' ? L"ECDSA_P384" : L"ECDSA_P521");
+	return find_algorithm(last <= '2' ? L"ECDH_P256" : last <= '4' ? L"ECDH_P384" : L"ECDH_P521");
+}
+
+static SECURITY_STATUS import_file(NCRYPT_PROV_HANDLE provider, const NCryptBufferDesc *list, const WCHAR *name, BYTE *data, DWORD size, DWORD flags, struct key **out)
+{
+	const NCryptBuffer *password = parameter(list, NCRYPTBUFFER_PKCS_SECRET);
+	BCRYPT_KEY_HANDLE handle;
+	WCHAR text[ALGORITHM_LENGTH];
+	DWORD got;
+	NTSTATUS status = RavenReadKeyFile(data, size, password ? password->pvBuffer : NULL, password ? password->cbBuffer : 0, &handle);
+	if (status)
+		return security_status(status);
+	status = BCryptGetProperty(handle, L"AlgorithmName", (BYTE *)text, sizeof text, &got, 0);
+	*out = status ? NULL : new_key(provider, find_algorithm(text), name, flags);
+	if (!*out) {
+		BCryptDestroyKey(handle);
+		return status ? security_status(status) : NTE_NO_MEMORY;
+	}
+	(*out)->handle = handle;
+	(*out)->secret = TRUE;
+	if (chooses_curve((*out)->algorithm))
+		BCryptGetProperty(handle, L"ECCCurveName", (BYTE *)(*out)->curve, sizeof (*out)->curve, &got, 0);
+	measure(*out);
+	return ERROR_SUCCESS;
+}
