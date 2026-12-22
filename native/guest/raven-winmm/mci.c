@@ -572,3 +572,94 @@ MCIERROR mci_command(MCIDEVICEID id, UINT message, DWORD_PTR flags, void *params
 		wait_idle(id);
 	return result;
 }
+
+EXPORT MCIERROR WINAPI mciSendCommandW(MCIDEVICEID id, UINT message, DWORD_PTR flags, DWORD_PTR params)
+{
+	return mci_command(id, message, flags, (void *)params);
+}
+
+static WCHAR *widened(const char *text)
+{
+	const int length = text ? MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0) : 0;
+	WCHAR *wide = length > 0 ? ALLOC((SIZE_T)length * sizeof *wide) : NULL;
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, length);
+	return wide;
+}
+
+static MCIERROR open_ansi(DWORD_PTR flags, MCI_OPEN_PARMSA *params)
+{
+	MCI_OPEN_PARMSW wide = {params->dwCallback, 0, NULL, NULL, NULL};
+	WCHAR *type = flags & MCI_OPEN_TYPE && !(flags & MCI_OPEN_TYPE_ID) ? widened(params->lpstrDeviceType) : NULL;
+	WCHAR *element = flags & MCI_OPEN_ELEMENT && !(flags & MCI_OPEN_ELEMENT_ID) ? widened(params->lpstrElementName) : NULL;
+	WCHAR *alias = flags & MCI_OPEN_ALIAS ? widened(params->lpstrAlias) : NULL;
+	wide.lpstrDeviceType = flags & MCI_OPEN_TYPE_ID ? (const WCHAR *)params->lpstrDeviceType : type;
+	wide.lpstrElementName = element;
+	wide.lpstrAlias = alias;
+	const MCIERROR result = mci_command(0, MCI_OPEN, flags, &wide);
+	params->wDeviceID = wide.wDeviceID;
+	WCHAR *const made[] = {type, element, alias};
+	for (int index = 0; index < 3; ++index)
+		if (made[index])
+			FREE(made[index]);
+	return result;
+}
+
+EXPORT MCIERROR WINAPI mciSendCommandA(MCIDEVICEID id, UINT message, DWORD_PTR flags, DWORD_PTR params)
+{
+	if (!params)
+		return mci_command(id, message, flags, NULL);
+	switch (message) {
+	case MCI_OPEN:
+		return open_ansi(flags, (MCI_OPEN_PARMSA *)params);
+	case MCI_INFO:
+	case MCI_SYSINFO: {
+		/* The two structures begin alike; the number a quantity comes back as is no text. */
+		MCI_SYSINFO_PARMSW wide = {0};
+		memcpy(&wide, (void *)params, message == MCI_INFO ? sizeof(MCI_INFO_PARMSW) : sizeof wide);
+		char *const out = (char *)wide.lpstrReturn;
+		if (message == MCI_SYSINFO && flags & MCI_SYSINFO_QUANTITY) {
+			wide.dwRetSize /= sizeof(WCHAR);
+			return mci_command(id, message, flags, &wide);
+		}
+		if (!out || !wide.dwRetSize)
+			return MCIERR_NULL_PARAMETER_BLOCK;
+		WCHAR *text = ALLOC((SIZE_T)wide.dwRetSize * sizeof *text);
+		if (!text)
+			return MCIERR_OUT_OF_MEMORY;
+		wide.lpstrReturn = text;
+		const MCIERROR result = mci_command(id, message, flags, &wide);
+		if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, (int)wide.dwRetSize, NULL, NULL))
+			out[wide.dwRetSize - 1] = 0;
+		FREE(text);
+		return result;
+	}
+	case MCI_SAVE:
+	case MCI_LOAD: {
+		if (!(flags & MCI_SAVE_FILE))
+			return mci_command(id, message, flags, (void *)params);
+		MCI_SAVE_PARMSW wide = {((MCI_SAVE_PARMSA *)params)->dwCallback, NULL};
+		WCHAR *path = widened(((MCI_SAVE_PARMSA *)params)->lpfilename);
+		wide.lpfilename = path;
+		const MCIERROR result = path ? mci_command(id, message, flags, &wide) : MCIERR_FILENAME_REQUIRED;
+		if (path)
+			FREE(path);
+		return result;
+	}
+	default:
+		return mci_command(id, message, flags, (void *)params);
+	}
+}
+
+EXPORT MCIDEVICEID WINAPI mciGetDeviceIDW(LPCWSTR name)
+{
+	if (!name)
+		return 0;
+	if (!lstrcmpiW(name, L"all"))
+		return MCI_ALL_DEVICE_ID;
+	EnterCriticalSection(&mci_lock);
+	const mci_device *device = mci_named(name);
+	const MCIDEVICEID id = device ? device->id : 0;
+	LeaveCriticalSection(&mci_lock);
+	return id;
+}
