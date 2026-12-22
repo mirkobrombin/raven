@@ -486,7 +486,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// The guest components that implement part of a system library, which receive those calls directly as for 64-bit programs. A component
 	// that serves one library alone also gives it the names only it has.
 	struct Rule { const char *library, *component, *prefix; bool names = false; };
-	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"comdlg32.dll", "raven-shell.dll", "raven-shell."},
+	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."},
+		{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
 		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
 		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
@@ -978,6 +979,10 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_text_api(shared_api);
 	desktop.register_mapped_api(shared_api);
 	desktop.register_image_api(shared_api);
+	desktop.register_context_api(shared_api);
+	desktop.register_placed_images(shared_api);
+	desktop.register_metafile_api(shared_api);
+	desktop.register_metafile_records(shared_api);
 	NativeX86Compat compat(process, environment, windows);
 	compat.set_traps(&traps);
 	// Shared handlers whose arguments are 32-bit words and whose structures carry no pointers.

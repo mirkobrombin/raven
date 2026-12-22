@@ -6,6 +6,7 @@
 #include "nt/resources.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,6 +29,13 @@ public:
 	void register_mapped_api(ApiRegistry &registry);
 	void register_text_api(ApiRegistry &registry);
 	void register_image_api(ApiRegistry &registry);
+	// The smaller state of a context: text spacing, palettes, the miter limit, and the regions painted with it.
+	void register_context_api(ApiRegistry &registry);
+	// The transfers with a transparent colour or a mask.
+	void register_placed_images(ApiRegistry &registry);
+	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
+	void register_metafile_api(ApiRegistry &registry);
+	void register_metafile_records(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
 	static std::span<const std::string_view> user_exports();
 	static std::span<const std::string_view> gdi_exports();
@@ -59,6 +67,8 @@ public:
 private:
 	void register_mapped_images(ApiRegistry &registry);
 	void register_mapped_text(ApiRegistry &registry);
+	void register_metafile_images(ApiRegistry &registry);
+	void register_metafile_text(ApiRegistry &registry);
 
 	NativeProcess &process;
 	NativeEnvironment &environment;
@@ -68,6 +78,8 @@ private:
 	std::function<NativeResult(uint64_t,std::span<const uint64_t>)> invoke;
 	std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read_host_file;
 	uint64_t oem_module=0;
+	// The metafile contexts that are recording.
+	std::set<uint64_t> recording_contexts;
 	std::function<std::optional<std::pair<int, uint64_t>>(uint64_t)> section_source;
 	std::function<std::optional<ModuleBytes>(std::string_view)> source;
 	// What ScriptShape gave each glyph of a logical font, keyed by its definition: the character behind each of the face's glyphs, and

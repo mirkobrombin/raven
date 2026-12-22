@@ -294,7 +294,7 @@ static std::optional<std::vector<uint64_t>> drawing_objects(std::string_view nam
 		if (index && !words[index])
 			continue;
 		const auto *dc = objects.dc(words[index]);
-		if (!dc || dc->window || dc->foreign || dc->leased || words[index] == screen)
+		if (!dc || dc->window || dc->foreign || dc->leased || dc->recorder || words[index] == screen)
 			return std::nullopt;
 		handles.push_back(words[index]);
 		handles.push_back(dc->bitmap);
@@ -2539,7 +2539,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		if (provider->runtime_api) {
 			struct Overlay { const char *library, *component, *prefix; };
 			static constexpr Overlay overlays[] = {
-				{"user32.dll", "raven-user32.dll", "raven-user32."}, {"comdlg32.dll", "raven-shell.dll", "raven-shell."},
+				{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."},
+				{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
 				{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."},
 				{"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
 				{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."},
@@ -4150,6 +4151,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	desktop.register_text_api(desktop_api);
 	desktop.register_mapped_api(desktop_api);
 	desktop.register_image_api(desktop_api);
+	desktop.register_context_api(desktop_api);
+	desktop.register_placed_images(desktop_api);
+	desktop.register_metafile_api(desktop_api);
+	desktop.register_metafile_records(desktop_api);
 	apply_registry_settings(hive);
 	__atomic_store_n(&served_block[theme_state / 8], classic_theme() ? 1 : 2, __ATOMIC_RELEASE);
 	paths.set_package_roots([&hive] { return virtual_package_roots(hive); });

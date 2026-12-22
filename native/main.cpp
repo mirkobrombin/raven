@@ -971,8 +971,9 @@ int main(int argc, char **argv)
 						if (imports_any(libraries) && std::filesystem::exists(component))
 							modules.add(file, read_file(component.c_str()));
 					};
-					// The user32 component supplies the built-in control classes and dialog manager to programs that use user32.
-					load_component("raven-user32.dll", {"user32.dll"});
+					// The user32 component supplies the built-in control classes and dialog manager to programs that use user32, and plays
+					// metafiles for those that use GDI.
+					load_component("raven-user32.dll", {"user32.dll", "gdi32.dll", "msimg32.dll"});
 					// The shell component serves every graphical program, as libraries it loads later, such as a setup program's engine, import the
 					// shell, the setup API and the dialogs that the program itself may not. A program that imports automation creates classes
 					// through COM too, even when it loads ole32 only later; one that imports the Windows Runtime's activation and strings
