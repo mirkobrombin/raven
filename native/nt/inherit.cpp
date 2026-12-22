@@ -10,6 +10,7 @@
 #include "pipe.h"
 #include "section.h"
 #include "threads.h"
+#include "winsock_socket.h"
 
 #include <cstring>
 #include <stdexcept>
@@ -146,6 +147,8 @@ std::shared_ptr<KernelObject> object_from_record(const InheritedHandle &item)
 		::close(item.descriptor);
 		return std::make_shared<ProcessObject>(pid_t(item.size), true);
 	}
+	if (item.kind == "socket")
+		return adopt_socket(item);
 	if (item.kind == "section") {
 		auto section = std::make_shared<SectionObject>();
 		section->descriptor = item.descriptor;

@@ -2,6 +2,7 @@
 #include "completion_port.h"
 #include "kernel_context.h"
 #include "sandbox.h"
+#include "winsock_socket.h"
 
 #include <algorithm>
 #include "text.h"
@@ -25,44 +26,6 @@
 namespace raven {
 
 namespace {
-
-// A socket is a host descriptor that stays non-blocking inside Raven: a blocking call waits on the host without stopping other guest
-// threads, and whether the guest sees blocking behavior is a property of the object.
-class SocketObject : public KernelObject {
-public:
-	std::u16string_view type_name() const override { return u"File"; }
-	explicit SocketObject(int descriptor) : descriptor(descriptor) {}
-	~SocketObject() override { ::close(descriptor); }
-	int signaled(uint32_t) const override { return 1; }
-	int descriptor;
-	bool guest_nonblocking = false;
-	// Set when the program closed the handle while transfers on it were still pending: they end as aborted.
-	bool closed = false;
-	// A non-blocking connect is under way: select reports its success as writable and its failure as an exception.
-	bool connecting = false;
-	// A stream socket seen connected or listening. Before that it reports no network event, as on Windows; the host would call a
-	// socket that never connected writable and hung up.
-	bool established = false;
-	int type = SOCK_STREAM;
-	// A TCP socket: its host socket always reuses addresses (see make_socket), and SO_REUSEADDR as the program sets and reads it is
-	// kept here.
-	bool tcp = false, reuse_address = false;
-	std::shared_ptr<CompletionPort> port;
-	uint64_t key = 0;
-	// SetFileCompletionNotificationModes: no packet for a transfer that finishes at once, and no event set for it.
-	bool skip_port_on_success = false, skip_event_on_success = false;
-	// WSAEventSelect: the event to set, the network events asked for, the ones that may be reported again, and the ones recorded
-	// since the program last enumerated them, with their error codes (WSANETWORKEVENTS order).
-	uint64_t select_event = 0;
-	uint32_t select_mask = 0, select_enabled = 0, select_recorded = 0;
-	// WSAAsyncSelect: the window and message each network event is posted with instead, one message per event as it happens, and the
-	// socket handle the message names.
-	uint64_t select_window = 0, select_handle = 0;
-	uint32_t select_message = 0;
-	std::array<int32_t, 10> select_errors{};
-	// A connection WSAAccept's condition deferred, taken from the listener but not handed out: the next accept on the listener gives it.
-	uint64_t deferred = 0;
-};
 
 constexpr uint32_t wsaeintr = 10004, wsaebadf = 10009, wsaeacces = 10013, wsaefault = 10014, wsaeinval = 10022, wsaemfile = 10024,
 	wsaewouldblock = 10035, wsaeinprogress = 10036, wsaealready = 10037, wsaenotsock = 10038, wsaedestaddrreq = 10039, wsaemsgsize = 10040,
