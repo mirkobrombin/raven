@@ -426,3 +426,96 @@ static HRESULT copy_contiguous(image_buffer *image, BYTE *bytes, DWORD size, BOO
 
 static HRESULT WINAPI flat_copy_to(IMF2DBuffer2 *self, BYTE *bytes, DWORD size) { return copy_contiguous(image_of_flat(self), bytes, size, TRUE); }
 static HRESULT WINAPI flat_copy_from(IMF2DBuffer2 *self, const BYTE *bytes, DWORD size) { return copy_contiguous(image_of_flat(self), (BYTE *)bytes, size, FALSE); }
+
+static HRESULT WINAPI flat_copy_image(IMF2DBuffer2 *self, IMF2DBuffer2 *to)
+{
+	image_buffer *image = image_of_flat(self);
+	BYTE *bytes;
+	HRESULT status;
+	if (!to)
+		return E_POINTER;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, image->length)))
+		return E_OUTOFMEMORY;
+	status = copy_contiguous(image, bytes, image->length, TRUE);
+	if (SUCCEEDED(status))
+		status = IMF2DBuffer2_ContiguousCopyFrom(to, bytes, image->length);
+	LocalFree(bytes);
+	return status;
+}
+
+static IMF2DBuffer2Vtbl flat_table = {
+	flat_query, flat_reference, flat_release, flat_lock, flat_unlock, flat_first_line, flat_is_contiguous, flat_length, flat_copy_to, flat_copy_from, flat_lock_size, flat_copy_image
+};
+
+static HRESULT WINAPI dxgi_query(IMFDXGIBuffer *self, REFIID iid, void **out) { return image_query(&image_of_dxgi(self)->face, iid, out); }
+static ULONG WINAPI dxgi_reference(IMFDXGIBuffer *self) { return image_reference(&image_of_dxgi(self)->face); }
+static ULONG WINAPI dxgi_release(IMFDXGIBuffer *self) { return image_release(&image_of_dxgi(self)->face); }
+static HRESULT WINAPI dxgi_resource(IMFDXGIBuffer *self, REFIID iid, void **out) { return ID3D11Texture2D_QueryInterface(image_of_dxgi(self)->texture, iid, out); }
+
+static HRESULT WINAPI dxgi_subresource(IMFDXGIBuffer *self, UINT *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = image_of_dxgi(self)->subresource;
+	return S_OK;
+}
+
+static HRESULT WINAPI dxgi_unknown(IMFDXGIBuffer *self, REFIID key, REFIID iid, void **out)
+{
+	const HRESULT status = IMFAttributes_GetUnknown(image_of_dxgi(self)->unknowns, key, iid, out);
+	return status == MF_E_ATTRIBUTENOTFOUND ? MF_E_NOT_FOUND : status;
+}
+
+static HRESULT WINAPI dxgi_set_unknown(IMFDXGIBuffer *self, REFIID key, IUnknown *object)
+{
+	IMFAttributes *unknowns = image_of_dxgi(self)->unknowns;
+	if (!object)
+		return IMFAttributes_DeleteItem(unknowns, key);
+	return SUCCEEDED(IMFAttributes_GetItem(unknowns, key, NULL)) ? HRESULT_FROM_WIN32(ERROR_OBJECT_ALREADY_EXISTS) : IMFAttributes_SetUnknown(unknowns, key, object);
+}
+
+static IMFDXGIBufferVtbl dxgi_table = {dxgi_query, dxgi_reference, dxgi_release, dxgi_resource, dxgi_subresource, dxgi_unknown, dxgi_set_unknown};
+
+static HRESULT make_image(const image_format *format, DWORD width, DWORD height, BOOL bottom_up, image_buffer **out)
+{
+	image_buffer *image;
+	if (!format || !width || !height || size_of(format, stride_of(format, width) + 64, height) > MAXLONG)
+		return MF_E_INVALIDMEDIATYPE;
+	if (!(image = LocalAlloc(LPTR, sizeof *image)))
+		return E_OUTOFMEMORY;
+	image->face.lpVtbl = &image_table;
+	image->flat.lpVtbl = &flat_table;
+	image->dxgi.lpVtbl = &dxgi_table;
+	image->references = 1;
+	InitializeCriticalSection(&image->lock);
+	image->format = format;
+	image->width = width;
+	image->height = height;
+	image->stride = (DWORD)stride_of(format, width);
+	image->length = (DWORD)size_of(format, image->stride, height);
+	image->bottom_up = bottom_up && format->rgb;
+	*out = image;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreate2DMediaBuffer(DWORD width, DWORD height, DWORD code, WINBOOL bottom_up, IMFMediaBuffer **out)
+{
+	image_buffer *image;
+	HRESULT status;
+	DWORD pitch;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	status = make_image(format_of(code), width, height, bottom_up, &image);
+	if (FAILED(status))
+		return status;
+	pitch = (image->stride + 63) & ~63u;
+	if (!(image->allocation = LocalAlloc(LPTR, (SIZE_T)size_of(image->format, pitch, height) + 63))) {
+		image_release(&image->face);
+		return E_OUTOFMEMORY;
+	}
+	image->pixels = (BYTE *)(((uintptr_t)image->allocation + 63) & ~(uintptr_t)63);
+	image->pitch = image->bottom_up ? -(LONG)pitch : (LONG)pitch;
+	*out = &image->face;
+	return S_OK;
+}
