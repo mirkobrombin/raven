@@ -92,3 +92,30 @@ BOOL parse_time(const WCHAR *text, FILETIME *time)
 	SYSTEMTIME parts;
 	return read_time(text, &parts) && SystemTimeToFileTime(&parts, time);
 }
+
+BOOL WINAPI InternetTimeToSystemTimeW(LPCWSTR text, SYSTEMTIME *time, DWORD reserved)
+{
+	FILETIME moment;
+	if (!text || !time)
+		return fail(ERROR_INVALID_PARAMETER);
+	/* A text without a time stands for the present. */
+	GetSystemTime(time);
+	while (*text && !is_letter(*text) && !is_digit(*text))
+		++text;
+	if (!*text)
+		return TRUE;
+	return parse_time(text, &moment) && FileTimeToSystemTime(&moment, time);
+}
+
+BOOL WINAPI InternetTimeToSystemTimeA(LPCSTR text, SYSTEMTIME *time, DWORD reserved)
+{
+	WCHAR *wide = widen(text);
+	const BOOL result = InternetTimeToSystemTimeW(wide, time, reserved);
+	give_back(wide);
+	return result;
+}
+
+BOOL WINAPI InternetTimeToSystemTime(LPCSTR text, SYSTEMTIME *time, DWORD reserved)
+{
+	return InternetTimeToSystemTimeA(text, time, reserved);
+}
