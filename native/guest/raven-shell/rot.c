@@ -8,8 +8,8 @@
 #include <objbase.h>
 #include <objidl.h>
 
-/* The running object table of this process and the item moniker that names entries in it. Nothing outside the
- * process looks into a table here, so both stay plain objects with no marshalling. */
+/* The running object table of this process. Nothing outside the process looks into it here, so it stays a plain object with no
+ * marshalling. */
 
 typedef struct rot_entry
 {
@@ -23,6 +23,8 @@ typedef struct rot_entry
 static rot_entry *entries;
 static DWORD next_cookie = 1;
 static SRWLOCK entries_lock = SRWLOCK_INIT;
+
+HRESULT raven_list_monikers(IMoniker **items, ULONG count, ULONG at, IEnumMoniker **out);
 
 static BOOL same_iid(REFIID left, REFIID right)
 {
@@ -108,17 +110,15 @@ static HRESULT WINAPI list_Reset(IEnumMoniker *iface)
 	return S_OK;
 }
 
-static HRESULT make_list(IMoniker **items, ULONG count, ULONG at, IEnumMoniker **out);
-
 static HRESULT WINAPI list_Clone(IEnumMoniker *iface, IEnumMoniker **out)
 {
 	moniker_list *self = list_of(iface);
-	return make_list(self->items, self->count, self->at, out);
+	return raven_list_monikers(self->items, self->count, self->at, out);
 }
 
 static const IEnumMonikerVtbl list_vtbl = {list_QueryInterface, list_AddRef, list_Release, list_Next, list_Skip, list_Reset, list_Clone};
 
-static HRESULT make_list(IMoniker **items, ULONG count, ULONG at, IEnumMoniker **out)
+HRESULT raven_list_monikers(IMoniker **items, ULONG count, ULONG at, IEnumMoniker **out)
 {
 	moniker_list *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
 	ULONG index;
@@ -293,7 +293,7 @@ static HRESULT WINAPI table_EnumRunning(IRunningObjectTable *iface, IEnumMoniker
 	if (items)
 		for (entry = entries; entry; entry = entry->next)
 			items[index++] = entry->moniker;
-	status = items ? make_list(items, count, 0, out) : E_OUTOFMEMORY;
+	status = items ? raven_list_monikers(items, count, 0, out) : E_OUTOFMEMORY;
 	ReleaseSRWLockShared(&entries_lock);
 	HeapFree(GetProcessHeap(), 0, items);
 	return status;
@@ -312,74 +312,6 @@ HRESULT WINAPI GetRunningObjectTable(DWORD reserved, IRunningObjectTable **out)
 		return E_UNEXPECTED;
 	*out = &table;
 	return S_OK;
-}
-
-/* --- The item moniker: a delimiter and a name, equal to another by both, regardless of case. --- */
-
-typedef struct
-{
-	IMoniker iface;
-	LONG refs;
-	WCHAR *delimiter, *item;
-} item_moniker;
-
-/* {00000304-0000-0000-C000-000000000046}, CLSID_ItemMoniker. */
-static const CLSID item_class = {0x00000304, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
-
-static item_moniker *item_of(IMoniker *iface)
-{
-	return CONTAINING_RECORD(iface, item_moniker, iface);
-}
-
-static WCHAR *copy_text(const WCHAR *text)
-{
-	SIZE_T size = (lstrlenW(text) + 1) * sizeof(WCHAR);
-	WCHAR *copy = HeapAlloc(GetProcessHeap(), 0, size);
-	if (copy)
-		memcpy(copy, text, size);
-	return copy;
-}
-
-static HRESULT WINAPI item_QueryInterface(IMoniker *iface, REFIID riid, void **out)
-{
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	if (!same_iid(riid, &IID_IUnknown) && !same_iid(riid, &IID_IPersist) && !same_iid(riid, &IID_IPersistStream) && !same_iid(riid, &IID_IMoniker))
-		return E_NOINTERFACE;
-	*out = iface;
-	IMoniker_AddRef(iface);
-	return S_OK;
-}
-
-static ULONG WINAPI item_AddRef(IMoniker *iface)
-{
-	return InterlockedIncrement(&item_of(iface)->refs);
-}
-
-static ULONG WINAPI item_Release(IMoniker *iface)
-{
-	item_moniker *self = item_of(iface);
-	ULONG left = InterlockedDecrement(&self->refs);
-	if (left)
-		return left;
-	HeapFree(GetProcessHeap(), 0, self->delimiter);
-	HeapFree(GetProcessHeap(), 0, self->item);
-	HeapFree(GetProcessHeap(), 0, self);
-	return 0;
-}
-
-static HRESULT WINAPI item_GetClassID(IMoniker *iface, CLSID *out)
-{
-	if (!out)
-		return E_POINTER;
-	*out = item_class;
-	return S_OK;
-}
-
-static HRESULT WINAPI item_IsDirty(IMoniker *iface)
-{
-	return S_FALSE;
 }
 
 /* --- The global interface table: interfaces a thread leaves for the other threads of the process, under a cookie. Every call here
