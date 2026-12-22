@@ -92,3 +92,67 @@ static NTSTATUS name_of(const OBJECT_ATTRIBUTES *attributes, WCHAR **name)
 		return STATUS_OBJECT_PATH_SYNTAX_BAD;
 	return (*name = copy_counted(attributes->ObjectName)) ? STATUS_SUCCESS : STATUS_NO_MEMORY;
 }
+
+NATIVE(NTSTATUS) NtOpenDirectoryObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	WCHAR *name;
+	NTSTATUS status = name_of(attributes, &name);
+	if (!NT_SUCCESS(status))
+		return status;
+	/* A closing backslash names the same directory. */
+	int length = lstrlenW(name);
+	if (length > 1 && name[length - 1] == '\\')
+		name[--length] = 0;
+	status = STATUS_OBJECT_NAME_NOT_FOUND;
+	for (SIZE_T index = 0; index < ARRAYSIZE(directories) && status == STATUS_OBJECT_NAME_NOT_FOUND; ++index)
+		if (CompareStringOrdinal(name, -1, directories[index].path, -1, TRUE) == CSTR_EQUAL)
+			status = remember(handle, directories[index].kind, NULL);
+	release(name);
+	return status;
+}
+
+/* A directory of the program's own stays empty: the objects made in it are found by their names among all others. */
+NATIVE(NTSTATUS) NtCreateDirectoryObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	const NTSTATUS status = attributes && attributes->ObjectName && attributes->ObjectName->Length ? NtOpenDirectoryObject(handle, access, attributes) :
+		STATUS_OBJECT_NAME_NOT_FOUND;
+	return status == STATUS_OBJECT_NAME_NOT_FOUND ? remember(handle, PROGRAM_OWN, NULL) : status;
+}
+
+/* The names in a directory, one after the other with a terminator each and one more at the end, and their type. */
+static WCHAR *names_in(int kind, const WCHAR **type)
+{
+	static const WCHAR root[] = L"??\0BaseNamedObjects\0Device\0Driver\0GLOBAL??\0KnownDlls\0KnownDlls32\0RPC Control\0Sessions\0";
+	static const WCHAR libraries[] = L"advapi32.dll\0combase.dll\0comdlg32.dll\0gdi32.dll\0IMM32.dll\0kernel32.dll\0KERNELBASE.dll\0MSVCRT.dll\0ntdll.dll\0"
+		L"ole32.dll\0oleaut32.dll\0rpcrt4.dll\0sechost.dll\0shell32.dll\0shlwapi.dll\0user32.dll\0WS2_32.dll\0";
+	static const WCHAR sessions[] = L"0\0" L"1\0", devices[] = L"Afd\0HarddiskVolume1\0KsecDD\0Mup\0NamedPipe\0Null\0";
+	const WCHAR *names = L"\0";
+	SIZE_T size = 2 * sizeof(WCHAR);
+	*type = L"Directory";
+	if (kind == GLOBAL_DEVICES) {
+		*type = L"SymbolicLink";
+		WCHAR *list = allocate(0x8000 * sizeof(WCHAR));
+		if (list)
+			QueryDosDeviceW(NULL, list, 0x8000);
+		return list;
+	}
+	if (kind == ROOT) {
+		names = root;
+		size = sizeof root;
+	} else if (kind == SESSIONS) {
+		names = sessions;
+		size = sizeof sessions;
+	} else if (kind == KNOWN_LIBRARIES || kind == KNOWN_LIBRARIES_32) {
+		*type = L"Section";
+		names = libraries;
+		size = sizeof libraries;
+	} else if (kind == DEVICES) {
+		*type = L"Device";
+		names = devices;
+		size = sizeof devices;
+	}
+	WCHAR *copy = allocate(size);
+	if (copy)
+		CopyMemory(copy, names, size);
+	return copy;
+}
