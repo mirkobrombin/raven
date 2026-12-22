@@ -379,3 +379,70 @@ static BOOL command(HWND window, FontDialog *dialog, int id, int code)
 		InvalidateRect(GetDlgItem(window, stc5), NULL, TRUE);
 	return TRUE;
 }
+
+static void load_font(FontDialog *dialog, const void *font)
+{
+	if (dialog->wide) {
+		dialog->font = *(const LOGFONTW *)font;
+	} else {
+		const LOGFONTA *narrow = font;
+		CopyMemory(&dialog->font, narrow, offsetof(LOGFONTA, lfFaceName));
+		MultiByteToWideChar(CP_ACP, 0, narrow->lfFaceName, -1, dialog->font.lfFaceName, LF_FACESIZE);
+	}
+	if (!dialog->font.lfWeight)
+		dialog->font.lfWeight = FW_NORMAL;
+	const int height = dialog->font.lfHeight < 0 ? -dialog->font.lfHeight : dialog->font.lfHeight;
+	/* To the nearest half point, which heights in pixels cannot tell apart. */
+	dialog->tenths = height ? (MulDiv(height, 1440, dialog->dpi) + 5) / 10 * 5 : 100;
+}
+
+static INT_PTR CALLBACK font_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	FontDialog *dialog = dialog_of(window);
+	if (message == WM_INITDIALOG) {
+		dialog = (FontDialog *)lparam;
+		start(window, dialog);
+		return dialog->hook ? (INT_PTR)dialog->hook(window, message, wparam, (LPARAM)dialog->request) : TRUE;
+	}
+	if (!dialog)
+		return FALSE;
+	if (dialog->hook) {
+		const INT_PTR answer = (INT_PTR)dialog->hook(window, message, wparam, lparam);
+		if (answer)
+			return answer;
+	}
+	switch (message) {
+	case WM_COMMAND:
+		return command(window, dialog, LOWORD(wparam), HIWORD(wparam));
+	case WM_CTLCOLORSTATIC:
+		if (GetDlgCtrlID((HWND)lparam) != stc5)
+			return FALSE;
+		SetTextColor((HDC)wparam, dialog->color);
+		SetBkColor((HDC)wparam, GetSysColor(COLOR_BTNFACE));
+		return (INT_PTR)GetSysColorBrush(COLOR_BTNFACE);
+	case WM_CHOOSEFONT_GETLOGFONT: {
+		/* The Apply button is the hook's to answer, which asks for the font as it stands. */
+		LOGFONTW *kept = dialog->request->lpLogFont;
+		CHOOSEFONTW asked = *dialog->request;
+		read_controls(window, dialog);
+		dialog->font.lfHeight = -MulDiv(dialog->tenths, dialog->dpi, 720);
+		asked.lpLogFont = lparam ? (LOGFONTW *)lparam : kept;
+		asked.Flags &= ~CF_USESTYLE;
+		give(dialog, &asked);
+		return TRUE;
+	}
+	case WM_CHOOSEFONT_SETLOGFONT:
+		load_font(dialog, (const void *)lparam);
+		ask(window, cmb1, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)dialog->font.lfFaceName);
+		show_family(window, dialog);
+		show_sample(window, dialog);
+		return TRUE;
+	case WM_CHOOSEFONT_SETFLAGS:
+		dialog->request->Flags = (DWORD)lparam;
+		return TRUE;
+	case WM_DESTROY:
+		RemovePropW(window, L"RavenFontDialog");
+		return FALSE;
+	}
+	return FALSE;
+}
