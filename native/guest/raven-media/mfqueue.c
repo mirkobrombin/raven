@@ -506,3 +506,75 @@ static void CALLBACK period_over(void *parameter, BOOLEAN timed_out)
 	if (context)
 		IUnknown_Release(context);
 }
+
+__declspec(dllexport) HRESULT WINAPI MFAddPeriodicCallback(MFPERIODICCALLBACK callback, IUnknown *context, DWORD *key)
+{
+	waiting_item *item;
+	BOOL started;
+	if (!callback)
+		return E_INVALIDARG;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->periodic = (period_callback)callback;
+	AcquireSRWLockExclusive(&waiting_lock);
+	item->key = ++last_key ? last_key : ++last_key;
+	started = CreateTimerQueueTimer(&item->wait, NULL, period_over, (void *)(ULONG_PTR)item->key, PERIOD_MILLISECONDS, PERIOD_MILLISECONDS, WT_EXECUTEDEFAULT);
+	if (started) {
+		if ((item->context = context))
+			IUnknown_AddRef(context);
+		item->next = waiting;
+		waiting = item;
+		if (key)
+			*key = item->key;
+	}
+	ReleaseSRWLockExclusive(&waiting_lock);
+	if (!started)
+		LocalFree(item);
+	return started ? S_OK : E_OUTOFMEMORY;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFRemovePeriodicCallback(DWORD key)
+{
+	waiting_item *item = take_waiting(key);
+	if (!item)
+		return MF_E_NOT_FOUND;
+	DeleteTimerQueueTimer(NULL, item->wait, NULL);
+	free_waiting(item);
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFGetTimerPeriodicity(DWORD *period)
+{
+	if (!period)
+		return E_POINTER;
+	*period = PERIOD_MILLISECONDS;
+	return S_OK;
+}
+
+void cancel_waiting_items(void)
+{
+	waiting_item *items, *next;
+	AcquireSRWLockExclusive(&waiting_lock);
+	items = waiting;
+	waiting = NULL;
+	ReleaseSRWLockExclusive(&waiting_lock);
+	for (; items; items = next) {
+		next = items->next;
+		if (items->periodic)
+			DeleteTimerQueueTimer(NULL, items->wait, NULL);
+		else
+			UnregisterWaitEx(items->wait, NULL);
+		free_waiting(items);
+	}
+}
+
+/* The clock of the platform, in units of 100 nanoseconds. */
+__declspec(dllexport) MFTIME WINAPI MFGetSystemTime(void)
+{
+	LARGE_INTEGER now, frequency;
+	QueryPerformanceCounter(&now);
+	QueryPerformanceFrequency(&frequency);
+	return now.QuadPart / frequency.QuadPart * 10000000 + now.QuadPart % frequency.QuadPart * 10000000 / frequency.QuadPart;
+}
