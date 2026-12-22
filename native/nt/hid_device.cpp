@@ -188,3 +188,95 @@ void read_hid_report(KernelContext &context, ApiCall &call, const std::shared_pt
 	}, file->descriptor, short(POLLIN));
 	call.fail(997);
 }
+
+void write_hid_report(KernelContext &context, ApiCall &call, const std::shared_ptr<FileObject> &file)
+{
+	const uint32_t size = call.u32(2), length = file->hid->layout.length[1];
+	if (!length || !size || size > length) {
+		answer(context, call, *file, call[3], call[4], length ? 87 : 1, 0);
+		return;
+	}
+	// The host takes the number of the report first too, 0 when there is none, and reports of any length up to the longest.
+	const auto bytes = call.read(call[1], size);
+	ssize_t sent;
+	do
+		sent = ::write(file->descriptor, bytes.data(), bytes.size());
+	while (sent < 0 && errno == EINTR);
+	answer(context, call, *file, call[3], call[4], sent < 0 ? windows_error(errno) : 0, sent < 0 ? 0 : size);
+}
+
+void control_hid_device(KernelContext &context, ApiCall &call, const std::shared_ptr<FileObject> &file)
+{
+	const auto &port = *file->hid;
+	const uint32_t code = call.u32(1), in_size = call.u32(3), out_size = call.u32(5);
+	const uint64_t in = call[2], out = call[4];
+	const auto finish = [&](uint32_t error, uint64_t count) { answer(context, call, *file, call[6], call[7], error, count); };
+	const auto give = [&](const std::vector<uint8_t> &bytes) {
+		if (!out || out_size < bytes.size()) {
+			finish(out ? 122 : 87, 0);
+			return;
+		}
+		call.write(out, bytes);
+		finish(0, bytes.size());
+	};
+	switch (code) {
+	case get_descriptor: give(port.preparsed); return;
+	case get_information: {
+		// HID_COLLECTION_INFORMATION: the size of the preparsed data, that it is not polled, and the device's numbers.
+		std::vector<uint8_t> bytes(12);
+		const auto size = uint32_t(port.preparsed.size());
+		const uint16_t numbers[] = {port.vendor, port.product, 0x0100};
+		std::memcpy(bytes.data(), &size, 4);
+		std::memcpy(bytes.data() + 6, numbers, 6);
+		give(bytes);
+		return;
+	}
+	case get_maker: finish(1168, 0); return;
+	case get_product: give(text_bytes(port.name)); return;
+	case get_serial: port.serial.empty() ? finish(1168, 0) : give(text_bytes(port.serial)); return;
+	case get_buffers: give({64, 0, 0, 0}); return;
+	case set_buffers: finish(0, 0); return;
+	case flush_queue:
+		while (const auto report = take_report(file->descriptor, port.layout))
+			if (report->empty())
+				break;
+		finish(0, 0);
+		return;
+	case set_feature:
+	case set_output: {
+		if (!in || !in_size || in_size > 4096) {
+			finish(87, 0);
+			return;
+		}
+		auto bytes = call.read(in, in_size);
+		const auto sent = code == set_feature ? ::ioctl(file->descriptor, HIDIOCSFEATURE(bytes.size()), bytes.data()) : int(::write(file->descriptor, bytes.data(), bytes.size()));
+		finish(sent < 0 ? windows_error(errno) : 0, sent < 0 ? 0 : in_size);
+		return;
+	}
+	case get_feature:
+	case get_input: {
+		if (!out || !out_size || out_size > 4096) {
+			finish(87, 0);
+			return;
+		}
+		// The first byte says which report is asked for, and stays in front of what comes.
+		std::vector<uint8_t> bytes(out_size);
+		bytes[0] = call.load<uint8_t>(in && in_size ? in : out);
+#ifdef HIDIOCGINPUT
+		const int got = ::ioctl(file->descriptor, code == get_feature ? HIDIOCGFEATURE(bytes.size()) : HIDIOCGINPUT(bytes.size()), bytes.data());
+#else
+		const int got = code == get_feature ? ::ioctl(file->descriptor, HIDIOCGFEATURE(bytes.size()), bytes.data()) : -1;
+#endif
+		if (got < 0) {
+			finish(windows_error(errno), 0);
+			return;
+		}
+		bytes.resize(size_t(got));
+		give(bytes);
+		return;
+	}
+	default: finish(1, 0); return;
+	}
+}
+
+}
