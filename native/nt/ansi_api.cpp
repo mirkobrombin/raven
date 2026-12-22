@@ -48,7 +48,16 @@ struct Adapter {
 	int input_list = -1;
 	// A string argument below 0x10000 is an integer atom (MAKEINTATOM), passed on as it is.
 	bool atoms = false;
+	// What the call answers: the characters it put into the buffer, whether it did, or an HRESULT; the last two go back unchanged.
+	enum class Result { length, truth, status } result = Result::length;
+	// The capacity argument points at the number of characters, which comes back as the number the buffer holds or needs.
+	bool counted = false;
 };
+
+using Result = Adapter::Result;
+
+// A buffer without a capacity argument has room for a path.
+constexpr uint32_t path_capacity = 260;
 
 const Adapter adapters[] = {
 	{"AddAtomA", {0}, -1, -1, -1, -1, -1, 0, false, -1, true},
@@ -114,6 +123,77 @@ const Adapter adapters[] = {
 	{"SearchPathA", {0, 1, 2}, 4, 3, 5},
 	{"GetModuleHandleExA", {1}, -1, -1, -1, -1, 0, 4},
 	{"ShellExecuteA", {1, 2, 3, 4}},
+	{"CallNamedPipeA", {0}},
+	{"CopyFileExA", {0, 1}},
+	{"CopyFileTransactedA", {0, 1}},
+	{"CreateDirectoryTransactedA", {0, 1}},
+	{"CreateFileTransactedA", {0}},
+	{"DeleteFileTransactedA", {0}},
+	{"MoveFileTransactedA", {0, 1}},
+	{"RemoveDirectoryTransactedA", {0}},
+	{"SetFileAttributesTransactedA", {0}},
+	{"GetFileAttributesTransactedA", {0}},
+	{"FindFirstFileExA", {0}, -1, -1, -1, 2},
+	{"FindFirstChangeNotificationA", {0}},
+	{"CreateHardLinkA", {0, 1}},
+	{"CreateSymbolicLinkA", {0, 1}},
+	{"ReplaceFileA", {0, 1, 2}},
+	{"SetFileShortNameA", {1}},
+	{.name = "FindFirstVolumeA", .strings = {}, .buffer = 0, .capacity = 1, .result = Result::truth},
+	{.name = "FindNextVolumeA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth},
+	{.name = "GetVolumeNameForVolumeMountPointA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::truth},
+	{.name = "GetVolumePathNameA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::truth},
+	{"CreateBoundaryDescriptorA", {0}},
+	{"CreatePrivateNamespaceA", {2}},
+	{"OpenPrivateNamespaceA", {1}},
+	{"CreateMutexExA", {1}},
+	{"CreateSemaphoreExA", {3}},
+	{"OpenJobObjectA", {2}},
+	{"CreateProcessAsUserA", {1, 2, 8}},
+	{"CreateWindowStationA", {0}},
+	{"OpenWindowStationA", {0}},
+	{"CreateDesktopA", {0, 1}},
+	{"OpenDesktopA", {0}},
+	{"SetUserObjectInformationA", {}},
+	{"FindWindowExA", {2, 3}, -1, -1, -1, -1, -1, 0, false, -1, true},
+	{"LoadAcceleratorsA", {1}, -1, -1, -1, -1, -1, 0, false, -1, true},
+	{"CreateAcceleratorTableA", {}},
+	{"TranslateAcceleratorA", {}},
+	{"CallMsgFilterA", {}},
+	{"GetKeyNameTextA", {}, 1, 2},
+	{"GetMenuStringA", {}, 2, 3},
+	// The new item is text unless it is a bitmap, drawn by its owner or a separator.
+	{"InsertMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
+	{"ModifyMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
+	{"GetCharWidthA", {}},
+	{"GetCalendarInfoA", {}, 3, 4},
+	{"AddFontResourceExA", {0}},
+	{"RemoveFontResourceExA", {0}},
+	{"ConvertStringSidToSidA", {0}},
+	{"GetNamedSecurityInfoA", {0}},
+	{"SetNamedSecurityInfoA", {0}},
+	{"LogonUserA", {0, 1, 2}},
+	{.name = "LookupPrivilegeNameA", .strings = {0}, .buffer = 2, .capacity = 3, .result = Result::truth, .counted = true},
+	{.name = "GetUserNameExA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth, .counted = true},
+	{.name = "GetUserProfileDirectoryA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth, .counted = true},
+	{.name = "ExpandEnvironmentStringsForUserA", .strings = {1}, .buffer = 2, .capacity = 3, .result = Result::truth},
+	{"RegDeleteKeyExA", {1}},
+	{"RegDeleteKeyTransactedA", {1}},
+	{"ChangeServiceConfigA", {4, 5, 8, 9, 10}, -1, -1, -1, -1, -1, 0, false, 7},
+	{"AcquireCredentialsHandleA", {0, 1}},
+	{"InitializeSecurityContextA", {2}},
+	{"ImportSecurityContextA", {0}},
+	{"SetContextAttributesA", {}},
+	{"SetCredentialsAttributesA", {}},
+	{"QueryCredentialsAttributesA", {}},
+	{"IsDestinationReachableA", {0}},
+	{"PdhOpenQueryA", {0}},
+	{"DragQueryFileA", {}, 2, 3},
+	{"SHCreateDirectoryExA", {1}},
+	{.name = "SHGetPathFromIDListA", .strings = {}, .buffer = 1, .result = Result::truth},
+	{.name = "SHGetFolderPathAndSubDirA", .strings = {4}, .buffer = 5, .result = Result::status},
+	{.name = "AssocQueryStringA", .strings = {2, 3}, .buffer = 4, .capacity = 5, .result = Result::status, .counted = true},
+	{"StrToInt64ExA", {0}},
 };
 
 // Guest scratch that is released when the call returns.
@@ -182,7 +262,9 @@ void register_ansi_adapters(ApiRegistry &registry)
 			uint32_t capacity = 0;
 			if (adapter.buffer >= 0 && words[size_t(adapter.buffer)]) {
 				narrow_buffer = words[size_t(adapter.buffer)];
-				capacity = uint32_t(words[size_t(adapter.capacity)]);
+				capacity = adapter.capacity < 0 ? path_capacity : uint32_t(words[size_t(adapter.capacity)]);
+				if (adapter.counted)
+					capacity = call.load<uint32_t>(words[size_t(adapter.capacity)]);
 				wide_buffer = scratch.block((size_t(capacity) + 1) * 2);
 				words[size_t(adapter.buffer)] = wide_buffer;
 			}
@@ -201,6 +283,20 @@ void register_ansi_adapters(ApiRegistry &registry)
 			ApiCall inner(call.process, call.environment, words);
 			handler(inner);
 			call.ret(inner.result);
+			if (adapter.result != Result::length) {
+				const bool done = adapter.result == Result::status ? int32_t(inner.result) >= 0 : inner.result != 0;
+				if (!wide_buffer || !done)
+					return;
+				const auto text = call.wide(wide_buffer, size_t(capacity) + 1);
+				const auto narrow = to_ansi(text, code_page);
+				// A counted buffer says how much it holds, with the terminator or without it as the wide call counts.
+				if (adapter.counted) {
+					const uint64_t count = call[size_t(adapter.capacity)];
+					call.store<uint32_t>(count, uint32_t(call.load<uint32_t>(count) + narrow.size() - text.size()));
+				}
+				call.write(narrow_buffer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(narrow.c_str()), narrow.size() + 1));
+				return;
+			}
 			if (adapter.list && wide_buffer && capacity) {
 				// The list as it stands, its terminators included, in the program's code page.
 				const auto raw = call.read(wide_buffer, (std::min<size_t>(inner.result, capacity - 1) + 1) * 2);
