@@ -170,3 +170,90 @@ static BOOL draw_points(HDC dc, WORD type, const WORD *words, UINT count)
 	gdi_free(counts);
 	return done;
 }
+
+static BOOL draw_extended_text(HDC dc, const WORD *words, UINT count)
+{
+	const int y = (SHORT)words[0], x = (SHORT)words[1], length = (SHORT)words[2];
+	const UINT options = words[3];
+	const WORD *text = words + 4;
+	RECT rect;
+	INT *advances = NULL;
+	if (length < 0 || count < 4)
+		return FALSE;
+	if (options & (ETO_OPAQUE | ETO_CLIPPED)) {
+		SetRect(&rect, (SHORT)text[0], (SHORT)text[1], (SHORT)text[2], (SHORT)text[3]);
+		text += 4;
+	}
+	const WORD *after = text + (length + 1) / 2;
+	if (after > words + count)
+		return FALSE;
+	if (words + count - after >= length && length) {
+		advances = gdi_allocate((SIZE_T)length * sizeof(INT));
+		for (int i = 0; advances && i < length; ++i)
+			advances[i] = (SHORT)after[i];
+	}
+	BOOL done = ExtTextOutA(dc, x, y, options, options & (ETO_OPAQUE | ETO_CLIPPED) ? &rect : NULL, (const char *)text, length, advances);
+	gdi_free(advances);
+	return done;
+}
+
+/* The records that make, choose and drop objects; FALSE for any other. */
+static BOOL play_objects(HDC dc, HANDLETABLE *table, const METARECORD *record, UINT count, UINT handles)
+{
+	const WORD *words = record->rdParm;
+	HGDIOBJ object = NULL;
+	switch (record->rdFunction) {
+	case META_SELECTOBJECT:
+		object = words[0] < handles ? table->objectHandle[words[0]] : NULL;
+		if (object)
+			SelectObject(dc, object);
+		return TRUE;
+	case META_SELECTPALETTE:
+		if (words[0] < handles && table->objectHandle[words[0]])
+			SelectPalette(dc, table->objectHandle[words[0]], TRUE);
+		return TRUE;
+	case META_SELECTCLIPREGION:
+		SelectClipRgn(dc, words[0] < handles ? table->objectHandle[words[0]] : NULL);
+		return TRUE;
+	case META_REALIZEPALETTE:
+		RealizePalette(dc);
+		return TRUE;
+	case META_DELETEOBJECT:
+		if (words[0] < handles && table->objectHandle[words[0]]) {
+			DeleteObject(table->objectHandle[words[0]]);
+			table->objectHandle[words[0]] = NULL;
+		}
+		return TRUE;
+	case META_CREATEPENINDIRECT:
+		object = CreatePen(words[0], (SHORT)words[1], wide(words + 3));
+		break;
+	case META_CREATEBRUSHINDIRECT: {
+		LOGBRUSH brush = {words[0], wide(words + 1), words[3]};
+		object = CreateBrushIndirect(&brush);
+		break;
+	}
+	case META_CREATEFONTINDIRECT:
+		object = font_of(words, count);
+		break;
+	case META_DIBCREATEPATTERNBRUSH:
+		object = pattern_of((const BITMAPINFO *)(words + 2), words[1]);
+		break;
+	case META_CREATEPATTERNBRUSH: {
+		HBITMAP bitmap = CreateBitmap((SHORT)words[1], (SHORT)words[2], words[4] & 0xff, words[4] >> 8, words + 16);
+		object = CreatePatternBrush(bitmap);
+		DeleteObject(bitmap);
+		break;
+	}
+	case META_CREATEPALETTE:
+		object = CreatePalette((const LOGPALETTE *)words);
+		break;
+	case META_CREATEREGION:
+		object = region_of(words, count);
+		break;
+	default:
+		return FALSE;
+	}
+	/* An object that could not be made still takes its number. */
+	hold_first(table, handles, object ? object : CreatePen(PS_NULL, 0, 0));
+	return TRUE;
+}
