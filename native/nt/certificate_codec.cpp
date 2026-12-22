@@ -181,3 +181,96 @@ struct Shape {
 	// Where the parts of a record are.
 	std::vector<size_t> places{};
 };
+
+Shape shape(const Schema &schema, size_t width)
+{
+	switch (schema.op) {
+	case Op::number:
+	case Op::boolean: return {4, 4};
+	case Op::flagged:
+	case Op::time: return {8, 4};
+	case Op::identifier:
+	case Op::pointer: return {width, width};
+	case Op::bits:
+	case Op::trimmed:
+	case Op::signature:
+	case Op::alternative:
+	case Op::point_name:
+	case Op::value:
+	case Op::wide_value: return {3 * width, width};
+	case Op::wrapped: return shape(schema.parts[0], width);
+	case Op::record: {
+		Shape whole{0, 4, std::vector<size_t>(schema.parts.size())};
+		for (size_t index = 0; index < schema.parts.size(); ++index) {
+			const size_t part = schema.order.empty() ? index : schema.order[index];
+			const auto held = shape(schema.parts[part], width);
+			whole.places[part] = (whole.size + held.alignment - 1) / held.alignment * held.alignment;
+			whole.size = whole.places[part] + held.size;
+			whole.alignment = std::max(whole.alignment, held.alignment);
+		}
+		whole.size = (whole.size + whole.alignment - 1) / whole.alignment * whole.alignment;
+		return whole;
+	}
+	default: return {2 * width, width};
+	}
+}
+
+// The tags of text by the numbers CERT_RDN_* gives them.
+constexpr uint8_t text_tags[] = {0, 0, tag_octets, 18, 19, 20, 21, 22, 25, 26, 27, 28, tag_bmp, tag_utf8};
+constexpr uint32_t encoded_value = 1, printable_value = 4, bmp_value = 12, utf8_value = 13;
+
+// 100-nanosecond steps since 1601 and the calendar.
+constexpr int64_t second = 10000000, epoch_days = 134774;
+
+std::string time_text(uint64_t ticks, bool &generalized)
+{
+	using namespace std::chrono;
+	const int64_t seconds = int64_t(ticks / second), day = seconds / 86400, rest = seconds % 86400;
+	const year_month_day date{sys_days{days{day - epoch_days}}};
+	const int year = int(date.year());
+	char text[40];
+	generalized = year < 1950 || year >= 2050;
+	if (generalized)
+		std::snprintf(text, sizeof text, "%04d", year);
+	else
+		std::snprintf(text, sizeof text, "%02d", year % 100);
+	std::snprintf(text + std::strlen(text), 30, "%02u%02u%02d%02d%02dZ", unsigned(date.month()), unsigned(date.day()), int(rest / 3600), int(rest / 60 % 60), int(rest % 60));
+	return text;
+}
+
+std::optional<uint64_t> time_ticks(const Cursor::Element &found)
+{
+	using namespace std::chrono;
+	size_t at = 0;
+	const auto &text = found.content;
+	const auto pair = [&]() -> int {
+		if (at + 2 > text.size() || text[at] < '0' || text[at] > '9' || text[at + 1] < '0' || text[at + 1] > '9')
+			return -1;
+		at += 2;
+		return (text[at - 2] - '0') * 10 + text[at - 1] - '0';
+	};
+	int year = pair();
+	if (found.tag == tag_time)
+		year = year * 100 + pair();
+	else
+		year += year < 50 ? 2000 : 1900;
+	const int month = pair(), day = pair(), hour = pair(), minute = pair();
+	int seconds = 0, offset = 0;
+	if (at < text.size() && text[at] >= '0' && text[at] <= '9')
+		seconds = pair();
+	if (at < text.size() && text[at] == '.')
+		while (++at < text.size() && text[at] >= '0' && text[at] <= '9')
+			;
+	if (at < text.size() && (text[at] == '+' || text[at] == '-')) {
+		const int sign = text[at++] == '+' ? 1 : -1;
+		const int hours = pair(), minutes = pair();
+		if (hours < 0 || minutes < 0)
+			return std::nullopt;
+		offset = sign * (hours * 60 + minutes);
+	}
+	const year_month_day date{std::chrono::year{year}, std::chrono::month(unsigned(std::max(month, 0))), std::chrono::day(unsigned(std::max(day, 0)))};
+	if (year < 1601 || !date.ok() || hour < 0 || hour > 23 || minute < 0 || minute > 59 || seconds < 0 || seconds > 60)
+		return std::nullopt;
+	const int64_t total = (int64_t(sys_days{date}.time_since_epoch().count()) + epoch_days) * 86400 + hour * 3600 + (minute - offset) * 60 + seconds;
+	return total < 0 ? std::nullopt : std::optional(uint64_t(total) * second);
+}
