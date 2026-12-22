@@ -247,3 +247,39 @@ static SRWLOCK shared_lock = SRWLOCK_INIT;
 static IMFDXGIDeviceManager *shared;
 static UINT shared_token;
 static unsigned shared_holders;
+
+__declspec(dllexport) HRESULT WINAPI MFLockDXGIDeviceManager(UINT *token, IMFDXGIDeviceManager **out)
+{
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	AcquireSRWLockExclusive(&shared_lock);
+	if (!shared)
+		status = MFCreateDXGIDeviceManager(&shared_token, &shared);
+	if (SUCCEEDED(status)) {
+		++shared_holders;
+		if (token)
+			*token = shared_token;
+		IMFDXGIDeviceManager_AddRef(*out = shared);
+	}
+	ReleaseSRWLockExclusive(&shared_lock);
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFUnlockDXGIDeviceManager(void)
+{
+	IMFDXGIDeviceManager *last = NULL;
+	HRESULT status = S_OK;
+	AcquireSRWLockExclusive(&shared_lock);
+	if (!shared_holders)
+		status = E_UNEXPECTED;
+	else if (!--shared_holders) {
+		last = shared;
+		shared = NULL;
+	}
+	ReleaseSRWLockExclusive(&shared_lock);
+	if (last)
+		IMFDXGIDeviceManager_Release(last);
+	return status;
+}
