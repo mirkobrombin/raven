@@ -95,3 +95,10 @@ static int strings(void)
 	CoTaskMemFree(copy);
 	return StrRetToBufW(&returned, NULL, text, MAX_PATH) || lstrcmpW(text, L"an item") ? 45 : 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	(void)((failed = settings()) || (failed = paths()) || (failed = fitting()) || (failed = strings()));
+	return failed;
+}
