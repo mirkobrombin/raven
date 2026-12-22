@@ -271,3 +271,35 @@ ICU(INT) ucnv_fromUChars(UConverter *converter, char *target, INT capacity, cons
 		target[total] = 0;
 	return icu_finish(total, capacity, status);
 }
+
+/* From one encoding to another by name; no name means the system's. */
+ICU(INT) ucnv_convert(const char *to_name, const char *from_name, char *target, INT capacity, const char *source, INT length, UErrorCode *status)
+{
+	INT bytes = 0;
+	if (U_FAILED(*status))
+		return 0;
+	if (!source || capacity < 0 || (capacity && !target) || length < -1) {
+		*status = U_ILLEGAL_ARGUMENT_ERROR;
+		return 0;
+	}
+	UConverter *from = ucnv_open(from_name, status), *to = ucnv_open(to_name, status);
+	if (!U_FAILED(*status)) {
+		if (length < 0 && from->kind->form == form_utf16)
+			length = icu_length((const UChar *)source, -1) * (INT)sizeof(UChar);
+		else if (length < 0)
+			length = lstrlenA(source);
+		/* No character has more code units than bytes, save where a few bytes stand for an unknown one. */
+		const INT room = length + 1;
+		UChar *wide = icu_alloc(room * sizeof *wide);
+		if (wide) {
+			const INT units = ucnv_toUChars(from, wide, room, source, length, status);
+			bytes = ucnv_fromUChars(to, target, capacity, wide, units, status);
+			icu_free(wide);
+		} else {
+			*status = U_MEMORY_ALLOCATION_ERROR;
+		}
+	}
+	ucnv_close(from);
+	ucnv_close(to);
+	return bytes;
+}
