@@ -91,3 +91,96 @@ static NTSTATUS opened(HANDLE *handle, HANDLE object, named *name)
 		} \
 		SetLastError(ERROR_SUCCESS); \
 	} while (0)
+
+/* A name is what an object is opened by. */
+#define OPEN_OR_FAIL(attributes, name) \
+	NAME_OR_FAIL(attributes, name); \
+	do { \
+		if (!name.name) \
+			return STATUS_OBJECT_PATH_SYNTAX_BAD; \
+	} while (0)
+
+NATIVE(NTSTATUS) NtOpenEvent(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	OPEN_OR_FAIL(attributes, name);
+	return opened(handle, OpenEventW(access, name.inherit, name.name), &name);
+}
+
+NATIVE(NTSTATUS) NtClearEvent(HANDLE event) { return done(ResetEvent(event)); }
+
+NATIVE(NTSTATUS) NtPulseEvent(HANDLE event, LONG *before)
+{
+	const BOOL set = before && WaitForSingleObject(event, 0) == WAIT_OBJECT_0;
+	if (before)
+		*before = set;
+	return done(PulseEvent(event));
+}
+
+NATIVE(NTSTATUS) NtCreateMutant(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, BOOLEAN owned)
+{
+	NAME_OR_FAIL(attributes, name);
+	return made(handle, CreateMutexExW(&name.security, name.name, owned ? CREATE_MUTEX_INITIAL_OWNER : 0, access), attributes, &name);
+}
+
+NATIVE(NTSTATUS) NtOpenMutant(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	OPEN_OR_FAIL(attributes, name);
+	return opened(handle, OpenMutexW(access, name.inherit, name.name), &name);
+}
+
+NATIVE(NTSTATUS) NtReleaseMutant(HANDLE mutant, LONG *before)
+{
+	if (before)
+		*before = 0;
+	return done(ReleaseMutex(mutant));
+}
+
+NATIVE(NTSTATUS) NtCreateSemaphore(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, LONG count, LONG maximum)
+{
+	if (maximum <= 0 || count < 0 || count > maximum)
+		return STATUS_INVALID_PARAMETER;
+	NAME_OR_FAIL(attributes, name);
+	return made(handle, CreateSemaphoreExW(&name.security, count, maximum, name.name, 0, access), attributes, &name);
+}
+
+NATIVE(NTSTATUS) NtOpenSemaphore(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	OPEN_OR_FAIL(attributes, name);
+	return opened(handle, OpenSemaphoreW(access, name.inherit, name.name), &name);
+}
+
+NATIVE(NTSTATUS) NtReleaseSemaphore(HANDLE semaphore, ULONG count, ULONG *before)
+{
+	return done(ReleaseSemaphore(semaphore, (LONG)count, (LONG *)before));
+}
+
+/* A notification timer, type 0, stays set until it is started again. */
+NATIVE(NTSTATUS) NtCreateTimer(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, ULONG type)
+{
+	if (type > 1)
+		return STATUS_INVALID_PARAMETER_4;
+	NAME_OR_FAIL(attributes, name);
+	return made(handle, CreateWaitableTimerExW(&name.security, name.name, type ? 0 : CREATE_WAITABLE_TIMER_MANUAL_RESET, access), attributes, &name);
+}
+
+NATIVE(NTSTATUS) NtOpenTimer(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
+{
+	OPEN_OR_FAIL(attributes, name);
+	return opened(handle, OpenWaitableTimerW(access, name.inherit, name.name), &name);
+}
+
+NATIVE(NTSTATUS) NtSetTimer(HANDLE timer, const LARGE_INTEGER *due, PTIMERAPCROUTINE routine, void *context, BOOLEAN resume, ULONG period, BOOLEAN *before)
+{
+	if (period > 0x7fffffff)
+		return STATUS_INVALID_PARAMETER_6;
+	if (before)
+		*before = FALSE;
+	return done(SetWaitableTimer(timer, due, (LONG)period, routine, context, resume));
+}
+
+NATIVE(NTSTATUS) NtCancelTimer(HANDLE timer, BOOLEAN *before)
+{
+	if (before)
+		*before = FALSE;
+	return done(CancelWaitableTimer(timer));
+}
