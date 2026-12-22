@@ -90,3 +90,91 @@ static BOOL is_blank(WCHAR character)
 {
 	return character == L' ' || character == L'\t' || character == L'\r' || character == L'\n';
 }
+
+/* Adds the headers of a text of lines. */
+BOOL put_lines(struct headers *headers, const WCHAR *lines, SIZE_T length, DWORD modifiers)
+{
+	const WCHAR *const end = lines + length;
+	BOOL result = TRUE;
+	while (lines < end) {
+		const WCHAR *line = lines, *stop = lines, *colon, *last, *value;
+		WCHAR *name, *text;
+		while (stop < end && *stop != L'\r' && *stop != L'\n')
+			++stop;
+		lines = stop;
+		while (lines < end && (*lines == L'\r' || *lines == L'\n'))
+			++lines;
+		for (colon = line; colon < stop && *colon != L':'; ++colon)
+			;
+		if (colon == line || colon == stop) {
+			if (stop > line)
+				result = fail(ERROR_INVALID_PARAMETER);
+			continue;
+		}
+		for (last = colon; last > line && is_blank(last[-1]); --last)
+			;
+		name = copy_part(line, last - line);
+		for (value = colon + 1; value < stop && is_blank(*value); ++value)
+			;
+		while (stop > value && is_blank(stop[-1]))
+			--stop;
+		text = copy_part(value, stop - value);
+		result = name && text && put_header(headers, name, text, modifiers) && result;
+		give_back(name);
+		give_back(text);
+	}
+	return result;
+}
+
+BOOL WINAPI HttpAddRequestHeadersW(HINTERNET name, LPCWSTR lines, DWORD length, DWORD modifiers)
+{
+	struct handle *request;
+	BOOL result;
+	if (!lines)
+		return fail(ERROR_INVALID_PARAMETER);
+	request = hold(name, INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	if (!request)
+		return FALSE;
+	result = put_lines(&request->sent, lines, length == (DWORD)-1 ? (SIZE_T)lstrlenW(lines) : length, modifiers);
+	release(request);
+	return result;
+}
+
+BOOL WINAPI HttpAddRequestHeadersA(HINTERNET name, LPCSTR lines, DWORD length, DWORD modifiers)
+{
+	WCHAR *wide = widen_part(lines, length);
+	const BOOL result = HttpAddRequestHeadersW(name, wide, (DWORD)-1, modifiers);
+	give_back(wide);
+	return result;
+}
+
+/* ---- HttpQueryInfo ---- */
+
+/* All headers with their first line, each line ended by CRLF or by a zero. */
+static WCHAR *raw_headers(struct handle *request, BOOL asked, BOOL lines)
+{
+	const struct headers *headers = asked ? &request->sent : &request->answered;
+	const WCHAR *const end = lines ? L"\r\n" : L"\1";
+	struct text text = {0};
+	if (asked) {
+		add_text(&text, request->verb);
+		add_text(&text, L" ");
+		add_text(&text, request->path);
+		add_text(&text, L" HTTP/1.1");
+	} else {
+		add_text(&text, request->version);
+		add_text(&text, L" ");
+		add_number(&text, request->status);
+		add_text(&text, L" ");
+		add_text(&text, request->status_text);
+	}
+	add_text(&text, end);
+	for (DWORD index = 0; index < headers->count; ++index) {
+		add_text(&text, headers->list[index].name);
+		add_text(&text, L": ");
+		add_text(&text, headers->list[index].value);
+		add_text(&text, end);
+	}
+	add_text(&text, end);
+	return text.data;
+}
