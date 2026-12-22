@@ -506,3 +506,94 @@ static SECURITY_STATUS usable(NCRYPT_KEY_HANDLE handle, BOOL secret, struct key 
 	*key = key_of(handle);
 	return !*key ? NTE_INVALID_HANDLE : !(*key)->ready ? NTE_BAD_KEY_STATE : secret && !(*key)->secret ? NTE_NO_KEY : ERROR_SUCCESS;
 }
+
+static SECURITY_STATUS transform(NCRYPT_KEY_HANDLE handle, BYTE *in, DWORD in_size, void *padding, BYTE *out, DWORD room, DWORD *needed, DWORD flags, BOOL encrypt)
+{
+	struct key *key;
+	const NCRYPT_CIPHER_PADDING_INFO *cipher = flags & NCRYPT_PAD_CIPHER_FLAG ? padding : NULL;
+	SECURITY_STATUS status = usable(handle, !encrypt, &key);
+	BYTE *iv = NULL;
+	DWORD iv_size = 0, size = 0;
+	NTSTATUS done;
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (is_cipher(key)) {
+		padding = NULL;
+		flags = 0;
+		if (cipher) {
+			iv = cipher->pbIV;
+			iv_size = cipher->cbIV;
+			flags = cipher->dwFlags & NCRYPT_CIPHER_BLOCK_PADDING_FLAG ? BCRYPT_BLOCK_PADDING : 0;
+			if (cipher->dwFlags & NCRYPT_CIPHER_OTHER_PADDING_FLAG)
+				padding = cipher->pbOtherInfo;
+		}
+	} else {
+		flags &= PADDINGS;
+	}
+	done = encrypt ? BCryptEncrypt(key->handle, in, in_size, padding, iv, iv_size, out, room, &size, flags) : BCryptDecrypt(key->handle, in, in_size, padding, iv, iv_size, out, room, &size, flags);
+	if (needed)
+		*needed = size;
+	return security_status(done);
+}
+
+SECURITY_STATUS WINAPI NCryptEncrypt(NCRYPT_KEY_HANDLE key, PBYTE in, DWORD in_size, VOID *padding, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	return transform(key, in, in_size, padding, out, room, needed, flags, TRUE);
+}
+
+SECURITY_STATUS WINAPI NCryptDecrypt(NCRYPT_KEY_HANDLE key, PBYTE in, DWORD in_size, VOID *padding, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	return transform(key, in, in_size, padding, out, room, needed, flags, FALSE);
+}
+
+SECURITY_STATUS WINAPI NCryptSignHash(NCRYPT_KEY_HANDLE handle, VOID *padding, PBYTE hash, DWORD hash_size, PBYTE out, DWORD room, DWORD *needed, DWORD flags)
+{
+	struct key *key;
+	DWORD size = 0;
+	NTSTATUS signed_status;
+	SECURITY_STATUS status = usable(handle, TRUE, &key);
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (!(key->algorithm->operations & NCRYPT_SIGNATURE_OPERATION))
+		return NTE_NOT_SUPPORTED;
+	signed_status = BCryptSignHash(key->handle, padding, hash, hash_size, out, room, &size, flags & PADDINGS);
+	if (needed)
+		*needed = size;
+	return security_status(signed_status);
+}
+
+SECURITY_STATUS WINAPI NCryptVerifySignature(NCRYPT_KEY_HANDLE handle, VOID *padding, PBYTE hash, DWORD hash_size, PBYTE signature, DWORD size, DWORD flags)
+{
+	struct key *key;
+	SECURITY_STATUS status = usable(handle, FALSE, &key);
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (!(key->algorithm->operations & NCRYPT_SIGNATURE_OPERATION))
+		return NTE_NOT_SUPPORTED;
+	return security_status(BCryptVerifySignature(key->handle, padding, hash, hash_size, signature, size, flags & PADDINGS));
+}
+
+SECURITY_STATUS WINAPI NCryptSecretAgreement(NCRYPT_KEY_HANDLE own, NCRYPT_KEY_HANDLE other, NCRYPT_SECRET_HANDLE *out, DWORD flags)
+{
+	struct key *ours, *theirs;
+	struct secret *secret;
+	SECURITY_STATUS status = usable(own, TRUE, &ours);
+	if (status == ERROR_SUCCESS)
+		status = usable(other, FALSE, &theirs);
+	if (status != ERROR_SUCCESS)
+		return status;
+	if (!out)
+		return NTE_INVALID_PARAMETER;
+	if (!(ours->algorithm->operations & theirs->algorithm->operations & NCRYPT_SECRET_AGREEMENT_OPERATION))
+		return NTE_NOT_SUPPORTED;
+	secret = take(sizeof *secret);
+	if (!secret)
+		return NTE_NO_MEMORY;
+	secret->magic = SECRET_MAGIC;
+	status = security_status(BCryptSecretAgreement(ours->handle, theirs->handle, &secret->handle, 0));
+	if (status == ERROR_SUCCESS)
+		*out = (NCRYPT_SECRET_HANDLE)secret;
+	else
+		give_back(secret);
+	return status;
+}
