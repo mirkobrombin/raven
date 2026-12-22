@@ -83,3 +83,95 @@ static const unsigned short mb_katakana[] = {0x8142, 0x8175, 0x8176, 0x8141, 0x8
 	0x8387, 0x8362, 0x815b, 0x8341, 0x8343, 0x8345, 0x8347, 0x8349, 0x834a, 0x834c, 0x834e, 0x8350, 0x8352, 0x8354, 0x8356, 0x8358, 0x835a, 0x835c,
 	0x835e, 0x8360, 0x8363, 0x8365, 0x8367, 0x8369, 0x836a, 0x836b, 0x836c, 0x836d, 0x836e, 0x8371, 0x8374, 0x8377, 0x837a, 0x837d, 0x837e, 0x8380,
 	0x8381, 0x8382, 0x8384, 0x8386, 0x8388, 0x8389, 0x838a, 0x838b, 0x838c, 0x838d, 0x838f, 0x8393, 0x814a, 0x814b};
+
+OWN(unsigned, _mbbtombc)(unsigned c)
+{
+	if (!mb_japanese())
+		return c;
+	if (c >= 0x20 && c <= 0x40)
+		return mb_symbols[c - 0x20];
+	if (c >= 'A' && c <= 'Z')
+		return 0x8260 + c - 'A';
+	if (c >= 'a' && c <= 'z')
+		return 0x8281 + c - 'a';
+	if (c >= 0x5b && c <= 0x60)
+		return mb_brackets[c - 0x5b];
+	if (c >= 0x7b && c <= 0x7e)
+		return mb_braces[c - 0x7b];
+	return c >= 0xa1 && c <= 0xdf ? mb_katakana[c - 0xa1] : c;
+}
+
+OWN(unsigned, _mbctombb)(unsigned code)
+{
+	if (code > 0xff && mb_japanese())
+		for (unsigned c = 0x20; c <= 0xdf; ++c)
+			if (raven_crt__mbbtombc(c) == code)
+				return c;
+	return code;
+}
+
+/* The two syllabaries run in parallel, but for the byte no character has in the middle of the katakana. */
+OWN(unsigned, _mbctohira)(unsigned code) { return mb_within(code, 0x8340, 0x8393) && code != 0x837f ? code - (code >= 0x8380 ? 0xa2 : 0xa1) : code; }
+OWN(unsigned, _mbctokata)(unsigned code) { return mb_within(code, 0x829f, 0x82f1) ? code + (code >= 0x82de ? 0xa2 : 0xa1) : code; }
+
+/* Between Shift JIS and the rows and cells of JIS X 0208. */
+OWN(unsigned, _mbcjistojms)(unsigned code)
+{
+	unsigned high = code >> 8, low = code & 0xff;
+	if (!mb_japanese())
+		return code;
+	if (high < 0x21 || high > 0x7e || low < 0x21 || low > 0x7e)
+		return 0;
+	low += high & 1 ? (low <= 0x5f ? 0x1f : 0x20) : 0x7e;
+	high = (high - 0x21) / 2 + 0x81;
+	return (high > 0x9f ? high + 0x40 : high) << 8 | low;
+}
+
+OWN(unsigned, _mbcjmstojis)(unsigned code)
+{
+	unsigned high = code >> 8, low = code & 0xff;
+	if (!mb_japanese())
+		return code;
+	if (!mb_legal(code) || high >= 0xf0)
+		return 0;
+	high = (high - (high >= 0xe0 ? 0xc1 : 0x81)) * 2 + 0x21;
+	if (low >= 0x9f)
+		return (high + 1) << 8 | (low - 0x7e);
+	return high << 8 | (low - (low >= 0x80 ? 0x20 : 0x1f));
+}
+
+/* ---- characters of a text ---- */
+
+OWN(unsigned, _mbsnextc)(const unsigned char *text) { return mb_code(text); }
+OWN(void, _mbccpy)(unsigned char *to, const unsigned char *from) { memcpy(to, from, mb_size(from)); }
+
+OWN(int, _mbccpy_s)(unsigned char *to, size_t size, int *copied, const unsigned char *from)
+{
+	const size_t length = from ? mb_size(from) : 0;
+	if (copied)
+		*copied = 0;
+	if (!to || !size || !from) {
+		if (to && size)
+			*to = 0;
+		set_errno(22);
+		return 22;
+	}
+	if (length > size) {
+		*to = 0;
+		set_errno(34);
+		return 34;
+	}
+	memcpy(to, from, length);
+	if (copied)
+		*copied = (int)length;
+	return 0;
+}
+
+/* The bytes that `count` characters take, no more than the text has. */
+static size_t mb_span(const unsigned char *text, size_t count)
+{
+	const unsigned char *at = text;
+	while (count-- && *at)
+		at += mb_size(at);
+	return (size_t)(at - text);
+}
