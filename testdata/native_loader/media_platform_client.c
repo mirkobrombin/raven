@@ -310,3 +310,62 @@ static int try_images(void)
 }
 
 typedef HRESULT (WINAPI *create_d3d)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+
+/* The same through a texture, the second of an array. */
+static int try_texture(IUnknown *a)
+{
+	const D3D11_TEXTURE2D_DESC description = {16, 8, 1, 2, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+	HMODULE library = LoadLibraryW(L"d3d11.dll");
+	create_d3d create = library ? (create_d3d)GetProcAddress(library, "D3D11CreateDevice") : NULL;
+	ID3D11Texture2D *texture, *found;
+	ID3D11DeviceContext *context;
+	ID3D11Device *device;
+	IMFMediaBuffer *buffer;
+	IMFDXGIBuffer *surface;
+	IUnknown *object;
+	UINT subresource;
+	int failed;
+	if (!create || create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &device, NULL, &context) || ID3D11Device_CreateTexture2D(device, &description, NULL, &texture))
+		return 80;
+	if (MFCreateDXGISurfaceBuffer(&IID_IUnknown, (IUnknown *)texture, 1, FALSE, &buffer) != E_INVALIDARG || MFCreateDXGISurfaceBuffer(&IID_ID3D11Texture2D, (IUnknown *)texture, 2, FALSE, &buffer) != E_INVALIDARG ||
+		MFCreateDXGISurfaceBuffer(&IID_ID3D11Texture2D, (IUnknown *)texture, 1, FALSE, &buffer))
+		return 81;
+	if ((failed = try_image(buffer, 16, 8, FALSE)))
+		return 81 + failed;
+	if (IMFMediaBuffer_QueryInterface(buffer, &IID_IMFDXGIBuffer, (void **)&surface) || IMFDXGIBuffer_GetResource(surface, &IID_ID3D11Texture2D, (void **)&found) || found != texture ||
+		IMFDXGIBuffer_GetSubresourceIndex(surface, &subresource) || subresource != 1)
+		return 86;
+	if (IMFDXGIBuffer_GetUnknown(surface, &some_key, &IID_IUnknown, (void **)&object) != MF_E_NOT_FOUND || IMFDXGIBuffer_SetUnknown(surface, &some_key, a) ||
+		IMFDXGIBuffer_SetUnknown(surface, &some_key, a) != HRESULT_FROM_WIN32(ERROR_OBJECT_ALREADY_EXISTS) || IMFDXGIBuffer_GetUnknown(surface, &some_key, &IID_IUnknown, (void **)&object) || object != a)
+		return 87;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	IMFAttributes *marks[3];
+	IUnknown *a, *b, *c;
+	int failed;
+	if (MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &callback, NULL) != MF_E_SHUTDOWN)
+		return 1;
+	if (CoInitializeEx(NULL, COINIT_MULTITHREADED) || MFStartup(MF_VERSION, MFSTARTUP_FULL))
+		return 2;
+	called = CreateSemaphoreW(NULL, 0, 100, NULL);
+	for (int index = 0; index < 3; ++index)
+		if (MFCreateAttributes(&marks[index], 0))
+			return 3;
+	a = (IUnknown *)marks[0];
+	b = (IUnknown *)marks[1];
+	c = (IUnknown *)marks[2];
+	for (const WCHAR *line = GetCommandLineW(); *line; ++line)
+		if (line[0] == L'-' && line[1] == L'-' && line[2] == L't')
+			return try_texture(a);
+	if ((failed = try_queues(a, b, c)) || (failed = try_events(a, b)) || (failed = try_descriptors()) || (failed = try_bytes(a)) || (failed = try_manager(a, b)) || (failed = try_images()))
+		return failed;
+	const MFTIME before = MFGetSystemTime();
+	Sleep(20);
+	const MFTIME passed = MFGetSystemTime() - before;
+	if (passed < 150000 || passed > 50000000)
+		return 4;
+	return MFShutdown() ? 5 : 0;
+}
