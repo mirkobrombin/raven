@@ -71,3 +71,99 @@ static void set_extents(mapping *map, const player *play, int units_x, int units
 	map->viewport.cx = play->pixels.cx;
 	map->viewport.cy = -play->pixels.cy;
 }
+
+static void set_mode(player *play, int mode)
+{
+	mapping *map = &play->map;
+	if (mode == MM_ISOTROPIC && map->mode == MM_ISOTROPIC)
+		return;
+	switch (mode) {
+	case MM_TEXT:
+		map->window.cx = map->window.cy = map->viewport.cx = map->viewport.cy = 1;
+		break;
+	case MM_LOMETRIC:
+	case MM_ISOTROPIC:
+		set_extents(map, play, 1, 1, 10);
+		break;
+	case MM_HIMETRIC:
+		set_extents(map, play, 1, 1, 1);
+		break;
+	case MM_LOENGLISH:
+		set_extents(map, play, 100, 100, 2540);
+		break;
+	case MM_HIENGLISH:
+		set_extents(map, play, 1000, 1000, 2540);
+		break;
+	case MM_TWIPS:
+		set_extents(map, play, 1440, 1440, 2540);
+		break;
+	case MM_ANISOTROPIC:
+		break;
+	default:
+		return;
+	}
+	map->mode = mode;
+}
+
+static BOOL scales(const mapping *map) { return map->mode == MM_ISOTROPIC || map->mode == MM_ANISOTROPIC; }
+
+/* The region of a record, whose rectangles are in the units it is given in. */
+static HRGN read_region(const RGNDATA *data, DWORD size)
+{
+	HRGN region = CreateRectRgn(0, 0, 0, 0);
+	const RECT *rects = (const RECT *)data->Buffer;
+	DWORD count = size >= sizeof(RGNDATAHEADER) ? data->rdh.nCount : 0;
+	if (count > (size - sizeof(RGNDATAHEADER)) / sizeof(RECT))
+		count = 0;
+	for (DWORD i = 0; i < count; ++i) {
+		HRGN part = CreateRectRgnIndirect(&rects[i]);
+		CombineRgn(region, region, part, RGN_OR);
+		DeleteObject(part);
+	}
+	return region;
+}
+
+/* A region in pixels of the metafile, as pixels of the context. */
+static HRGN device_region(player *play, HDC dc, const RGNDATA *data, DWORD size)
+{
+	HRGN region = CreateRectRgn(0, 0, 0, 0);
+	const RECT *rects = (const RECT *)data->Buffer;
+	DWORD count = size >= sizeof(RGNDATAHEADER) ? data->rdh.nCount : 0;
+	if (count > (size - sizeof(RGNDATAHEADER)) / sizeof(RECT))
+		count = 0;
+	SetWorldTransform(dc, &play->picture);
+	for (DWORD i = 0; i < count; ++i) {
+		POINT corners[4] = {{rects[i].left, rects[i].top}, {rects[i].right, rects[i].top}, {rects[i].right, rects[i].bottom}, {rects[i].left, rects[i].bottom}};
+		LPtoDP(dc, corners, 4);
+		HRGN part = corners[0].y == corners[1].y && corners[1].x == corners[2].x ? CreateRectRgn(corners[0].x, corners[0].y, corners[2].x, corners[2].y) :
+			CreatePolygonRgn(corners, 4, ALTERNATE);
+		CombineRgn(region, region, part, RGN_OR);
+		DeleteObject(part);
+	}
+	apply_mapping(play, dc);
+	return region;
+}
+
+static void select_clip(player *play, HDC dc, const EMREXTSELECTCLIPRGN *record)
+{
+	if (!record->cbRgnData) {
+		if (record->iMode == RGN_COPY)
+			SelectClipRgn(dc, play->clip);
+		return;
+	}
+	HRGN region = device_region(play, dc, (const RGNDATA *)record->RgnData, record->cbRgnData);
+	ExtSelectClipRgn(dc, region, record->iMode);
+	if (play->clip)
+		ExtSelectClipRgn(dc, play->clip, RGN_AND);
+	DeleteObject(region);
+}
+
+static POINT *wide_points(const POINTS *points, DWORD count)
+{
+	POINT *wide = gdi_allocate((SIZE_T)count * sizeof(POINT));
+	for (DWORD i = 0; wide && i < count; ++i) {
+		wide[i].x = points[i].x;
+		wide[i].y = points[i].y;
+	}
+	return wide;
+}
