@@ -85,3 +85,84 @@ static HRESULT check_handle(device_manager *manager, HANDLE handle)
 		return DXGI_DEVICE_NOT_INITIALIZED;
 	return !place ? E_HANDLE : *place == HANDLE_STALE ? DXGI_NEW_VIDEO_DEVICE : S_OK;
 }
+
+static HRESULT WINAPI manager_service(IMFDXGIDeviceManager *self, HANDLE handle, REFIID iid, void **out)
+{
+	device_manager *manager = (device_manager *)self;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&manager->lock);
+	status = check_handle(manager, handle);
+	if (SUCCEEDED(status))
+		status = IUnknown_QueryInterface(manager->device, iid, out);
+	LeaveCriticalSection(&manager->lock);
+	return status;
+}
+
+static HRESULT WINAPI manager_lock(IMFDXGIDeviceManager *self, HANDLE handle, REFIID iid, void **out, WINBOOL block)
+{
+	device_manager *manager = (device_manager *)self;
+	const DWORD thread = GetCurrentThreadId();
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&manager->lock);
+	status = check_handle(manager, handle);
+	while (SUCCEEDED(status) && manager->depth && manager->owner != thread) {
+		if (!block)
+			status = DXGI_VIDEO_DEVICE_LOCKED;
+		else {
+			SleepConditionVariableCS(&manager->unlocked, &manager->lock, INFINITE);
+			status = check_handle(manager, handle);
+		}
+	}
+	/* A handle holds the device once: locking it again before unlocking is a mistake of the program. */
+	if (SUCCEEDED(status) && *place_of(manager, handle) == HANDLE_LOCKED)
+		status = E_UNEXPECTED;
+	if (SUCCEEDED(status))
+		status = IUnknown_QueryInterface(manager->device, iid, out);
+	if (SUCCEEDED(status)) {
+		*place_of(manager, handle) = HANDLE_LOCKED;
+		manager->owner = thread;
+		++manager->depth;
+	}
+	LeaveCriticalSection(&manager->lock);
+	return status;
+}
+
+static HRESULT WINAPI manager_open(IMFDXGIDeviceManager *self, HANDLE *out)
+{
+	device_manager *manager = (device_manager *)self;
+	HRESULT status = S_OK;
+	size_t index = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&manager->lock);
+	while (index < manager->count && manager->handles[index] != HANDLE_FREE)
+		++index;
+	if (!manager->device)
+		status = DXGI_DEVICE_NOT_INITIALIZED;
+	else if (index == manager->count) {
+		const size_t count = manager->count ? manager->count * 2 : 8;
+		handle_state *handles = LocalAlloc(LPTR, count * sizeof *handles);
+		if (!handles)
+			status = E_OUTOFMEMORY;
+		else {
+			if (manager->count)
+				memcpy(handles, manager->handles, manager->count * sizeof *handles);
+			LocalFree(manager->handles);
+			manager->handles = handles;
+			manager->count = count;
+		}
+	}
+	if (SUCCEEDED(status)) {
+		manager->handles[index] = HANDLE_OPEN;
+		*out = (HANDLE)(index + 1);
+	}
+	LeaveCriticalSection(&manager->lock);
+	return status;
+}
