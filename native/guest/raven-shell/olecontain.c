@@ -450,3 +450,101 @@ HRESULT WINAPI OleCreateEx(REFCLSID clsid, REFIID iid, DWORD options, DWORD rend
 	const request wanted = MANY_FORMATS;
 	return create(clsid, &wanted);
 }
+
+HRESULT WINAPI OleCreateFromFile(REFCLSID clsid, LPCOLESTR path, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create_from_file(path, &wanted);
+}
+
+HRESULT WINAPI OleCreateFromFileEx(REFCLSID clsid, LPCOLESTR path, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats,
+	IAdviseSink *sink, DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create_from_file(path, &wanted);
+}
+
+HRESULT WINAPI OleCreateFromData(LPDATAOBJECT data, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create_from_data(data, &wanted);
+}
+
+HRESULT WINAPI OleCreateFromDataEx(LPDATAOBJECT data, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats, IAdviseSink *sink,
+	DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create_from_data(data, &wanted);
+}
+
+HRESULT WINAPI OleCreateLink(LPMONIKER source, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create_link(source, NULL, &wanted);
+}
+
+HRESULT WINAPI OleCreateLinkEx(LPMONIKER source, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats, IAdviseSink *sink,
+	DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create_link(source, NULL, &wanted);
+}
+
+HRESULT WINAPI OleCreateLinkToFile(LPCOLESTR path, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create_link_to_file(path, &wanted);
+}
+
+HRESULT WINAPI OleCreateLinkToFileEx(LPCOLESTR path, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats, IAdviseSink *sink,
+	DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create_link_to_file(path, &wanted);
+}
+
+HRESULT WINAPI OleCreateLinkFromData(LPDATAOBJECT data, REFIID iid, DWORD render, LPFORMATETC format, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = ONE_FORMAT;
+	return create_link_from_data(data, &wanted);
+}
+
+HRESULT WINAPI OleCreateLinkFromDataEx(LPDATAOBJECT data, REFIID iid, DWORD options, DWORD render, ULONG count, DWORD *flags, LPFORMATETC formats,
+	IAdviseSink *sink, DWORD *connections, LPOLECLIENTSITE site, LPSTORAGE storage, LPVOID *out)
+{
+	const request wanted = MANY_FORMATS;
+	return create_link_from_data(data, &wanted);
+}
+
+HRESULT WINAPI OleLoad(LPSTORAGE storage, REFIID iid, LPOLECLIENTSITE site, LPVOID *out)
+{
+	const request wanted = {iid, OLERENDER_NONE, 0, NULL, NULL, NULL, NULL, site, storage, out};
+	return valid(&wanted) ? load(&wanted) : E_INVALIDARG;
+}
+
+HRESULT WINAPI OleSave(LPPERSISTSTORAGE object, LPSTORAGE storage, WINBOOL same)
+{
+	CLSID clsid;
+	if (!object || !storage)
+		return E_INVALIDARG;
+	HRESULT result = IPersistStorage_GetClassID(object, &clsid);
+	if (SUCCEEDED(result))
+		result = WriteClassStg(storage, &clsid);
+	if (SUCCEEDED(result))
+		result = IPersistStorage_Save(object, storage, same);
+	return SUCCEEDED(result) ? IStorage_Commit(storage, STGC_DEFAULT) : result;
+}
+
+HRESULT WINAPI OleDraw(LPUNKNOWN object, DWORD aspect, HDC dc, LPCRECT bounds)
+{
+	IViewObject *view;
+	if (!object || !bounds)
+		return E_INVALIDARG;
+	const RECTL area = {bounds->left, bounds->top, bounds->right, bounds->bottom};
+	HRESULT result = IUnknown_QueryInterface(object, &IID_IViewObject, (void **)&view);
+	if (FAILED(result))
+		return DV_E_NOIVIEWOBJECT;
+	result = IViewObject_Draw(view, aspect, -1, NULL, NULL, NULL, dc, &area, NULL, NULL, 0);
+	IViewObject_Release(view);
+	return result;
+}
