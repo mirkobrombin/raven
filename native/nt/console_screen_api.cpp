@@ -214,3 +214,78 @@ void scroll(ApiCall &call, int descriptor, bool wide)
 }
 
 }
+
+void register_console_screen_api(ApiRegistry &registry, KernelContext &context)
+{
+	// A call on a screen buffer, the program's first argument.
+	const auto add = [&registry, &context](const char *name, uint32_t arguments, auto handler) {
+		registry.add(name, arguments, [&context, handler](ApiCall &call) {
+			if (const auto found = console_end(context, call, false))
+				handler(call, found->descriptor);
+		});
+	};
+	add("ReadConsoleOutputW", 5, [](ApiCall &call, int screen) { read_output(call, screen, true); });
+	add("ReadConsoleOutputA", 5, [](ApiCall &call, int screen) { read_output(call, screen, false); });
+	add("WriteConsoleOutputW", 5, [](ApiCall &call, int screen) { write_output(call, screen, true); });
+	add("WriteConsoleOutputA", 5, [](ApiCall &call, int screen) { write_output(call, screen, false); });
+	add("ReadConsoleOutputCharacterW", 5, [](ApiCall &call, int screen) { read_characters(call, screen, true); });
+	add("ReadConsoleOutputCharacterA", 5, [](ApiCall &call, int screen) { read_characters(call, screen, false); });
+	add("ScrollConsoleScreenBufferW", 5, [](ApiCall &call, int screen) { scroll(call, screen, true); });
+	add("ScrollConsoleScreenBufferA", 5, [](ApiCall &call, int screen) { scroll(call, screen, false); });
+	add("ReadConsoleOutputAttribute", 5, [](ApiCall &call, int screen) {
+		const auto &cells = TerminalConsole::instance().cells(screen);
+		int first;
+		uint32_t count;
+		if (!run_of(call, cells, call.u32(3), call.u32(2), first, count))
+			return;
+		for (uint32_t at = 0; at < count; ++at) {
+			uint8_t record[4];
+			store_cell(record, cells.at((first + int(at)) % cells.columns(), (first + int(at)) / cells.columns()), true, 0);
+			call.write(call[1] + uint64_t(at) * 2, std::span<const uint8_t>(record + 2, 2));
+		}
+		call.store<uint32_t>(call[4], count);
+		call.ret(1);
+	});
+	add("WriteConsoleOutputAttribute", 5, [](ApiCall &call, int screen) {
+		int first;
+		uint32_t count;
+		if (!run_of(call, TerminalConsole::instance().cells(screen), call.u32(3), call.u32(2), first, count))
+			return;
+		const auto bytes = call.read(call[1], size_t(count) * 2);
+		const bool written = recolour(screen, first, count, [&bytes](uint32_t at) { return uint16_t(bytes[at * 2] | bytes[at * 2 + 1] << 8); });
+		call.store<uint32_t>(call[4], count);
+		call.ret(written);
+	});
+	add("FillConsoleOutputAttribute", 5, [](ApiCall &call, int screen) {
+		int first;
+		uint32_t count;
+		if (!run_of(call, TerminalConsole::instance().cells(screen), call.u32(3), call.u32(2), first, count))
+			return;
+		const bool written = recolour(screen, first, count, [&call](uint32_t) { return uint16_t(call.u32(1)); });
+		call.store<uint32_t>(call[4], count);
+		call.ret(written);
+	});
+	// CreateConsoleScreenBuffer(access, sharing, security attributes, CONSOLE_TEXTMODE_BUFFER, reserved).
+	registry.add("CreateConsoleScreenBuffer", 5, [&context](ApiCall &call) {
+		if (call.u32(3) != 1) {
+			call.fail(87, UINT64_MAX);
+			return;
+		}
+		const int descriptor = TerminalConsole::instance().create_screen();
+		if (descriptor < 0) {
+			call.fail(6, UINT64_MAX);
+			return;
+		}
+		const auto made = context.objects.add_object(std::make_shared<ScreenBufferObject>(descriptor, call.u32(0)));
+		if (made.status) {
+			call.fail(4, UINT64_MAX);
+			return;
+		}
+		if (call[2] && call.load<uint32_t>(call[2] + 2 * call.pointer_width()))
+			context.objects.set_inherit(made.value, true);
+		call.ret(made.value);
+	});
+	add("SetConsoleActiveScreenBuffer", 1, [](ApiCall &call, int screen) { call.ret(TerminalConsole::instance().activate_screen(screen)); });
+}
+
+}
