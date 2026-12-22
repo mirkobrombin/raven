@@ -280,3 +280,29 @@ NATIVE(LONG) FormatApplicationUserModelId(const WCHAR *family, const WCHAR *appl
 	append(append(append(text, family), L"!"), application);
 	return write_text(text, length, result);
 }
+
+NATIVE(LONG) ParseApplicationUserModelId(const WCHAR *id, UINT32 *family_size, WCHAR *family, UINT32 *application_size, WCHAR *application)
+{
+	WCHAR text[family_length + 1];
+	package_name package;
+	int count = 0;
+	if (!id || !family_size || !application_size)
+		return ERROR_INVALID_PARAMETER;
+	for (; id[count] && id[count] != '!'; ++count) {
+		if (count == family_length)
+			return ERROR_INVALID_PARAMETER;
+		text[count] = id[count];
+	}
+	text[count] = 0;
+	if (id[count] != '!' || !read_family(text, &package) || !is_application(id + count + 1))
+		return ERROR_INVALID_PARAMETER;
+	const LONG first = write_text(text, family_size, family), second = write_text(id + count + 1, application_size, application);
+	return first ? first : second;
+}
+
+NATIVE(LONG) VerifyApplicationUserModelId(const WCHAR *id)
+{
+	UINT32 family = 0, application = 0;
+	const LONG status = ParseApplicationUserModelId(id, &family, NULL, &application, NULL);
+	return status == ERROR_INSUFFICIENT_BUFFER ? ERROR_SUCCESS : status;
+}
