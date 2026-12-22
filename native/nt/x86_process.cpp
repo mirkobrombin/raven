@@ -52,6 +52,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace raven {
 
@@ -186,7 +187,7 @@ constexpr std::string_view shared_allowed[] = {
 	"GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueA", "VerQueryValueW", "GetSystemDirectoryW", "GetSystemDirectoryA", "GetWindowsDirectoryW", "LocalAlloc", "LocalReAlloc", "GlobalReAlloc", "GlobalSize", "GetComputerNameA",
 	"GetComputerNameW", "FileTimeToSystemTime", "SystemTimeToFileTime", "GetTimeZoneInformation", "GetCurrentProcessId", "SetFileAttributesA",
 	"SetFileAttributesW", "GetLongPathNameA", "GetLongPathNameW", "GetShortPathNameA", "GetShortPathNameW", "SearchPathA", "SearchPathW",
-	"GetModuleFileNameA", "IsDBCSLeadByte", "IsDBCSLeadByteEx", "GetCPInfoExA", "GetThreadLocale", "SetThreadLocale", "VerifyVersionInfoW",
+	"GetModuleFileNameA", "IsDBCSLeadByte", "IsDBCSLeadByteEx", "GetCPInfoExA", "GetThreadLocale", "SetThreadLocale", "VerifyVersionInfoW", "VerifyVersionInfoA",
 	"GetUserNameA", "GetUserNameW", "FlsAlloc", "FlsFree", "FlsGetValue", "FlsSetValue", "SetDefaultDllDirectories", "AddDllDirectory", "RemoveDllDirectory", "SetSearchPathMode", "GetLargePageMinimum", "ConvertDefaultLocale", "GetMachineTypeAttributes", "GetShellWindow", "PowerCreateRequest", "PowerSetRequest", "PowerClearRequest", "CreateTransaction", "CommitTransaction", "CommitTransactionAsync",
 	"RollbackTransaction", "RollbackTransactionAsync", "CreateFileTransactedW", "DeleteFileTransactedW", "MoveFileTransactedW", "MoveFileWithProgressW", "MoveFileWithProgressA", "MoveFileExA", "CopyFileTransactedW",
 	"CreateDirectoryTransactedW", "RemoveDirectoryTransactedW", "GetFileAttributesTransactedW", "SetFileAttributesTransactedW", "SHGetFolderPathW", "SHGetFolderPathA", "SHChangeNotify", "SHPathPrepareForWriteW", "ShowOwnedPopups",
@@ -492,13 +493,17 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
 		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true}};
+		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true},
+		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
+		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
 	// A library's own list of names together with the ones the graph imports from it.
 	const auto with_imports = [&](const std::string &library, std::span<const std::string_view> own) {
 		std::vector<std::string_view> merged(own.begin(), own.end());
 		// A library loaded later, such as an installer plug-in, imports names the initial graph never named: every public name binds.
 		const auto published = system_export_names(library == "kernelbase.dll" ? "kernel32.dll" : library);
 		merged.insert(merged.end(), published.begin(), published.end());
+		if (library == "kernelbase.dll" && modules.all().contains("raven-ntdll.dll"))
+			merged.insert(merged.end(), std::begin(kernelbase_memory), std::end(kernelbase_memory));
 		if (const auto found = imported_names.find(library); found != imported_names.end())
 			for (const auto &name : found->second)
 				merged.push_back(name);
@@ -507,7 +512,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			if (rule.names && library == rule.library)
 				if (const auto component = modules.all().find(rule.component); component != modules.all().end() && !component->second->runtime_api)
 					for (const auto &symbol : component->second->exports)
-						if (!symbol.names.empty())
+						if (!symbol.names.empty() && native_api_name(symbol.names.front()))
 							merged.push_back(symbol.names.front());
 		std::sort(merged.begin(), merged.end());
 		merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
@@ -530,17 +535,22 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				continue;
 			// The startup and exception entry points of msvcrt.dll stay with the runtime, which knows the process.
 			const auto host_crt = std::string_view(rule.library) == "msvcrt.dll" ? NativeCRT::exports() : std::span<const std::string_view>{};
-			for (auto &symbol : provider.exports)
-				if (!symbol.names.empty() && std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) == host_crt.end() &&
-					std::any_of(component->second->exports.begin(), component->second->exports.end(), [&](const auto &candidate) {
-						// A name the component passes on is taken too, unless it passes it back to the library it serves.
-						const auto target = candidate.forwarder.substr(0, candidate.forwarder.find('.'));
-						const bool back = !candidate.forwarder.empty() && library.size() > target.size() &&
-							std::equal(target.begin(), target.end(), library.begin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); }) &&
-							library.substr(target.size()) == ".dll";
-						return !back && std::find(candidate.names.begin(), candidate.names.end(), symbol.names.front()) != candidate.names.end();
-					}))
-					symbol.forwarder = rule.prefix + symbol.names.front();
+			std::unordered_set<std::string_view> served;
+			for (const auto &candidate : component->second->exports) {
+				// A name the component passes on is taken too, unless it passes it back to the library it serves.
+				const auto target = candidate.forwarder.substr(0, candidate.forwarder.find('.'));
+				const bool back = !candidate.forwarder.empty() && library.size() > target.size() &&
+					std::equal(target.begin(), target.end(), library.begin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); }) &&
+					library.substr(target.size()) == ".dll";
+				if (!back)
+					served.insert(candidate.names.begin(), candidate.names.end());
+			}
+			for (auto &symbol : provider.exports) {
+				if (symbol.names.empty() || std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) != host_crt.end())
+					continue;
+				if (const auto wanted = service_name(library, symbol.names.front()); served.contains(wanted))
+					symbol.forwarder = rule.prefix + wanted;
+			}
 		}
 		forward_opengl_formats(modules, provider);
 	};
@@ -554,6 +564,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		const auto base = provider_base(modules, size);
 		auto &provider = modules.add("kernel32.dll", runtime_provider("kernel32.dll", base, names, true), base);
 		provider.runtime_api = true;
+		overlay(provider, "kernel32.dll");
 		for (const auto &symbol : provider.exports) {
 			const auto &exported = symbol.names.at(0);
 			const auto found = std::find_if(kernel32_table().begin(), kernel32_table().end(), [&](const auto &item) { return item.name == exported; });
@@ -1276,7 +1287,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				// One write per line, so the traces of a program and of the programs it starts stay readable side by side.
 				std::cerr << line.str() << std::flush;
 			}
-			if (api == "VerSetConditionMask" || api == "VerifyVersionInfoW") {
+			if (api == "VerSetConditionMask" || api.starts_with("VerifyVersionInfo")) {
 				// The 64-bit condition mask is two words on the stack of a 32-bit program, and the handler takes it whole.
 				const bool set = api == "VerSetConditionMask";
 				const auto words = process.api_arguments(4);
