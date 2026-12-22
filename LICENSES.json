@@ -140,6 +140,7 @@
         "native/guest/raven-dinput8/dinput.c",
         "native/guest/raven-dinput8/dinput8.def",
         "native/guest/raven-dinput8/dinput_private.h",
+        "native/guest/raven-dinput8/pad.c",
         "native/guest/raven-dinput8/ravenhost32.def",
         "native/guest/raven-dinput8/ravenhost64.def",
         "native/guest/raven-dwrite/README.md",

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
  *
- * dinput8.dll for each width: DirectInput 8 with the system keyboard and mouse, Raven code on the public headers. The devices read the
- * runtime's record of the keyboard and the mouse (raven_input.h): its state for GetDeviceState, and its numbered changes for the buffers
- * GetDeviceData empties, so no input thread or hook runs in the guest.
+ * dinput8.dll for each width: DirectInput 8 with the system keyboard and mouse and the host's game controllers, Raven code on the public
+ * headers. The keyboard and the mouse read the runtime's record of them (raven_input.h): its state for GetDeviceState, and its numbered
+ * changes for the buffers GetDeviceData empties, so no input thread or hook runs in the guest. A controller (raven_gamepad.h) makes such
+ * records of its own as it is read.
  */
 #pragma once
 
@@ -19,6 +20,7 @@
 #include <string.h>
 
 #include "../../nt/raven_input.h"
+#include "../../nt/raven_gamepad.h"
 
 /* The heap functions need the guest RTL component, which a build may not provision; LocalAlloc is always served. */
 #define ALLOC(size) LocalAlloc(LPTR, (size))
@@ -33,7 +35,7 @@ extern CRITICAL_SECTION di_lock;
 void di_trace(const char *what, const char *detail);
 HRESULT di_missing(const char *method);
 
-enum device_kind { DEVICE_MOUSE, DEVICE_KEYBOARD };
+enum device_kind { DEVICE_MOUSE, DEVICE_KEYBOARD, DEVICE_GAMEPAD };
 
 /* An object of a device: an axis, a button or a key, as DIDFT_ type bits with its instance, and its place in the device's own format. */
 typedef struct device_object {
@@ -48,6 +50,19 @@ typedef struct device_object {
 
 #define MAX_OBJECTS 160
 
+/* How many changes of a controller are kept, and the kind of a record for a hat, beside RAVEN_INPUT_AXIS and RAVEN_INPUT_BUTTON. */
+#define PAD_KEPT 256u
+#define PAD_HAT 3u
+
+typedef struct pad_ring {
+	RavenGamepad last;
+	DWORD sequence;
+	RavenInputRecord records[PAD_KEPT];
+	/* The range, dead zone and saturation of each axis; the last two in ten thousandths. */
+	LONG low[RAVEN_AXES], high[RAVEN_AXES];
+	DWORD dead[RAVEN_AXES], saturation[RAVEN_AXES];
+} pad_ring;
+
 typedef struct directinput {
 	IDirectInput8W IDirectInput8W_iface;
 	IDirectInput8A IDirectInput8A_iface;
@@ -61,12 +76,17 @@ typedef struct device {
 	LONG ref;
 	directinput *parent;
 	enum device_kind kind;
+	/* A controller's place among the host's, and what was read of it. */
+	DWORD place;
+	pad_ring *pad;
 	device_object objects[MAX_OBJECTS];
 	DWORD object_count;
 	/* The program's data format: each object's offset in it, or -1 for an object it leaves out. */
 	BOOL has_format;
 	DWORD data_size;
 	LONG offsets[MAX_OBJECTS];
+	/* Where the format wants hats the device has not: they read as centred. */
+	DWORD empty_hats[4], empty_hat_count;
 	BOOL absolute;
 	HWND window;
 	DWORD cooperation;
@@ -84,11 +104,23 @@ typedef struct device {
 } device;
 
 HRESULT device_create(directinput *parent, const GUID *guid, device **out);
-/* The instance a device enumerates as, for the system mouse or keyboard. */
-void device_instance(enum device_kind kind, DIDEVICEINSTANCEW *instance);
+/* The instance a device enumerates as; FALSE for a controller that is not there. */
+BOOL device_instance(enum device_kind kind, DWORD place, DIDEVICEINSTANCEW *instance);
 void instance_to_ansi(const DIDEVICEINSTANCEW *wide, DIDEVICEINSTANCEA *ansi);
-/* The device a GUID names: the system mouse or keyboard, or their emulated variants. */
-BOOL device_kind_of(const GUID *guid, enum device_kind *kind);
+/* The device a GUID names: the system mouse or keyboard, their emulated variants, or a controller with its place. */
+BOOL device_kind_of(const GUID *guid, enum device_kind *kind, DWORD *place);
+void add_object(device *made, const GUID *guid, DWORD type, DWORD flags, DWORD native, DWORD code, WORD page, WORD usage);
+
+BOOL pad_place(const GUID *guid, DWORD *place);
+BOOL pad_instance(DWORD place, DIDEVICEINSTANCEW *instance);
+BOOL pad_open(device *made);
+BOOL pad_update(device *owner);
+DWORD pad_records(device *owner, DWORD after, RavenInputRecord *records, DWORD capacity, RavenInputState *state);
+LONG pad_value(const device *owner, const device_object *object);
+void pad_object_name(const device_object *object, WCHAR *name, int size);
+DWORD pad_property_size(ULONG_PTR property);
+HRESULT pad_get_property(const device *owner, ULONG_PTR property, int index, DIPROPHEADER *header);
+HRESULT pad_set_property(device *owner, ULONG_PTR property, int index, const DIPROPHEADER *header);
 
 static inline void to_ansi(const WCHAR *text, char *out, int size)
 {

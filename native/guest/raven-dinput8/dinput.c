@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  *
- * DirectInput8Create, the IDirectInput8 object in its wide and ANSI forms, and the class factory: the system mouse and keyboard are the
- * devices there are. Game controllers are XInput's; none enumerates here.
+ * DirectInput8Create, the IDirectInput8 object in its wide and ANSI forms, and the class factory: the devices are the system mouse and
+ * keyboard and the host's game controllers.
  */
 #include "dinput_private.h"
 
@@ -84,9 +84,9 @@ static HRESULT WINAPI di_CreateDevice(IDirectInput8W *iface, REFGUID guid, IDire
 }
 
 /* Whether a device of this kind belongs to the class or type EnumDevices asks for. */
-static BOOL device_matches(enum device_kind kind, DWORD type)
+static BOOL device_matches(enum device_kind kind, BYTE own, DWORD type)
 {
-	const BYTE wanted = LOBYTE(type), own = kind == DEVICE_MOUSE ? DI8DEVTYPE_MOUSE : DI8DEVTYPE_KEYBOARD;
+	const BYTE wanted = LOBYTE(type);
 	switch (wanted) {
 	case DI8DEVCLASS_ALL:
 		return TRUE;
@@ -94,8 +94,9 @@ static BOOL device_matches(enum device_kind kind, DWORD type)
 		return kind == DEVICE_MOUSE;
 	case DI8DEVCLASS_KEYBOARD:
 		return kind == DEVICE_KEYBOARD;
-	case DI8DEVCLASS_DEVICE:
 	case DI8DEVCLASS_GAMECTRL:
+		return kind == DEVICE_GAMEPAD;
+	case DI8DEVCLASS_DEVICE:
 		return FALSE;
 	default:
 		return wanted == own;
@@ -112,15 +113,14 @@ static HRESULT WINAPI di_EnumDevices(IDirectInput8W *iface, DWORD type, LPDIENUM
 		return DIERR_INVALIDPARAM;
 	if (!impl_from_w(iface)->version)
 		return DIERR_NOTINITIALIZED;
-	/* Neither device has force feedback. */
+	/* No device has force feedback. */
 	if (flags & DIEDFL_FORCEFEEDBACK)
 		return DI_OK;
-	static const enum device_kind kinds[2] = {DEVICE_MOUSE, DEVICE_KEYBOARD};
-	for (int index = 0; index < 2; ++index) {
-		if (!device_matches(kinds[index], type))
-			continue;
+	for (DWORD index = 0; index < 2 + RAVEN_GAMEPADS; ++index) {
+		const enum device_kind kind = index == 0 ? DEVICE_MOUSE : index == 1 ? DEVICE_KEYBOARD : DEVICE_GAMEPAD;
 		DIDEVICEINSTANCEW instance;
-		device_instance(kinds[index], &instance);
+		if (!device_instance(kind, index < 2 ? 0 : index - 2, &instance) || !device_matches(kind, LOBYTE(instance.dwDevType), type))
+			continue;
 		if (callback(&instance, context) == DIENUM_STOP)
 			break;
 	}
@@ -130,11 +130,12 @@ static HRESULT WINAPI di_EnumDevices(IDirectInput8W *iface, DWORD type, LPDIENUM
 static HRESULT WINAPI di_GetDeviceStatus(IDirectInput8W *iface, REFGUID guid)
 {
 	enum device_kind kind;
+	DWORD place;
 	if (!guid)
 		return E_POINTER;
 	if (!impl_from_w(iface)->version)
 		return DIERR_NOTINITIALIZED;
-	return device_kind_of(guid, &kind) ? DI_OK : DIERR_DEVICENOTREG;
+	return device_kind_of(guid, &kind, &place) ? DI_OK : DIERR_DEVICENOTREG;
 }
 
 static HRESULT WINAPI di_RunControlPanel(IDirectInput8W *iface, HWND owner, DWORD flags)
