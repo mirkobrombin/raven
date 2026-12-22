@@ -409,3 +409,72 @@ static MCIERROR command_info(mci_device *device, DWORD_PTR flags, MCI_INFO_PARMS
 		return put_text(device->path ? device->path : L"", params->lpstrReturn, params->dwRetSize);
 	return flags & (MCI_INFO_NAME | MCI_INFO_COPYRIGHT | MCI_INFO_MEDIA_UPC | MCI_INFO_MEDIA_IDENTITY) ? MCIERR_UNSUPPORTED_FUNCTION : MCIERR_MISSING_PARAMETER;
 }
+
+static MCIERROR command_capability(mci_device *device, DWORD_PTR flags, MCI_GETDEVCAPS_PARMS *params)
+{
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (!(flags & MCI_GETDEVCAPS_ITEM))
+		return MCIERR_MISSING_PARAMETER;
+	switch (params->dwItem) {
+	case MCI_GETDEVCAPS_CAN_RECORD:
+		params->dwReturn = device->driver->record != NULL;
+		break;
+	case MCI_GETDEVCAPS_CAN_SAVE:
+		params->dwReturn = device->driver->save != NULL;
+		break;
+	case MCI_GETDEVCAPS_HAS_AUDIO:
+	case MCI_GETDEVCAPS_USES_FILES:
+	case MCI_GETDEVCAPS_COMPOUND_DEVICE:
+	case MCI_GETDEVCAPS_CAN_PLAY:
+		params->dwReturn = TRUE;
+		break;
+	case MCI_GETDEVCAPS_HAS_VIDEO:
+	case MCI_GETDEVCAPS_CAN_EJECT:
+		params->dwReturn = FALSE;
+		break;
+	case MCI_GETDEVCAPS_DEVICE_TYPE:
+		params->dwReturn = device->driver->type;
+		break;
+	case MCI_WAVE_GETDEVCAPS_INPUTS:
+	case MCI_WAVE_GETDEVCAPS_OUTPUTS:
+		if (device->driver == &mci_wave) {
+			params->dwReturn = params->dwItem == MCI_WAVE_GETDEVCAPS_INPUTS ? waveInGetNumDevs() : waveOutGetNumDevs();
+			break;
+		}
+		/* fall through */
+	default:
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+	return 0;
+}
+
+/* The types there are, or the devices open, of one type or of all: how many, or the name of one, counted from 1. */
+static MCIERROR command_sysinfo(DWORD_PTR flags, MCI_SYSINFO_PARMSW *params)
+{
+	static const mci_driver *const drivers[] = {&mci_sequencer, &mci_wave};
+	if (!params || !params->lpstrReturn)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	const WCHAR *name = NULL;
+	DWORD count = 0;
+	if (flags & MCI_SYSINFO_OPEN) {
+		for (mci_device *device = devices; device; device = device->next)
+			if (!device->closing && (!params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID || params->wDeviceType == device->driver->type) &&
+				++count == params->dwNumber)
+				name = device->alias ? device->alias : device->path ? device->path : device->driver->name;
+	} else {
+		for (int index = 0; index < 2; ++index)
+			if ((!params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID || params->wDeviceType == drivers[index]->type) &&
+				++count == params->dwNumber)
+				name = drivers[index]->name;
+	}
+	if (flags & MCI_SYSINFO_QUANTITY) {
+		if (params->dwRetSize * sizeof(WCHAR) < sizeof count)
+			return MCIERR_PARAM_OVERFLOW;
+		memcpy(params->lpstrReturn, &count, sizeof count);
+		return 0;
+	}
+	if (!(flags & (MCI_SYSINFO_NAME | MCI_SYSINFO_INSTALLNAME)))
+		return MCIERR_MISSING_PARAMETER;
+	return name ? put_text(name, params->lpstrReturn, params->dwRetSize) : MCIERR_OUTOFRANGE;
+}
