@@ -270,3 +270,78 @@ static SOCKET open_passive(struct handle *connection, struct sockaddr_storage *s
 		((struct sockaddr_in *)server)->sin_port = htons((u_short)port);
 	return reach((const struct sockaddr *)server, length, connection);
 }
+
+/* Waits for the server to connect here, and tells it where. */
+static SOCKET open_active(struct handle *connection)
+{
+	struct sockaddr_storage own;
+	int length = sizeof own;
+	struct text where = {0};
+	SOCKET listener;
+	DWORD error;
+	if (getsockname(connection->ftp->control, (struct sockaddr *)&own, &length))
+		return INVALID_SOCKET;
+	((struct sockaddr_in *)&own)->sin_port = 0;
+	listener = socket(own.ss_family, SOCK_STREAM, IPPROTO_TCP);
+	if (listener == INVALID_SOCKET)
+		return listener;
+	if (bind(listener, (struct sockaddr *)&own, length) || listen(listener, 1) || getsockname(listener, (struct sockaddr *)&own, &length)) {
+		closesocket(listener);
+		return INVALID_SOCKET;
+	}
+	if (own.ss_family == AF_INET6) {
+		const DWORD port = ntohs(((struct sockaddr_in6 *)&own)->sin6_port);
+		WCHAR address[64] = L"";
+		GetNameInfoW((struct sockaddr *)&own, length, address, ARRAYSIZE(address), NULL, 0, NI_NUMERICHOST);
+		add_text(&where, L"|2|");
+		add_text(&where, address);
+		add_text(&where, L"|");
+		add_number(&where, port);
+		add_text(&where, L"|");
+	} else {
+		const struct sockaddr_in *const address = (const struct sockaddr_in *)&own;
+		const BYTE *const parts = (const BYTE *)&address->sin_addr;
+		const DWORD port = ntohs(address->sin_port);
+		for (int index = 0; index < 4; ++index) {
+			add_number(&where, parts[index]);
+			add_text(&where, L",");
+		}
+		add_number(&where, port >> 8);
+		add_text(&where, L",");
+		add_number(&where, port & 255);
+	}
+	error = ftp_command(connection, own.ss_family == AF_INET6 ? "EPRT" : "PORT", where.data, NULL, NULL);
+	give_back(where.data);
+	if (error) {
+		closesocket(listener);
+		return INVALID_SOCKET;
+	}
+	return listener;
+}
+
+static void close_data(struct handle *file)
+{
+	SOCKET data;
+	EnterCriticalSection(&file->lock);
+	data = file->ftp_file->data;
+	file->ftp_file->data = INVALID_SOCKET;
+	LeaveCriticalSection(&file->lock);
+	if (data != INVALID_SOCKET)
+		closesocket(data);
+}
+
+/* The size a server gives in brackets when it starts to send: "150 Opening data connection for a.txt (1234 bytes)." */
+static void read_size(struct ftp_file *file, const char *answer)
+{
+	for (; answer && *answer; ++answer)
+		if (*answer == '(' && is_digit((BYTE)answer[1])) {
+			ULONGLONG size = 0;
+			for (++answer; is_digit((BYTE)*answer); ++answer)
+				size = size * 10 + (*answer - '0');
+			if (*answer == ' ' && (answer[1] == 'b' || answer[1] == 'B')) {
+				file->size = size;
+				file->has_size = TRUE;
+			}
+			return;
+		}
+}
