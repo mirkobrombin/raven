@@ -4175,6 +4175,12 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_performance_api(api_registry, kernel);
 	register_dns_api(api_registry, kernel);
 	register_network_accounts_api(api_registry, kernel);
+	register_logon_api(api_registry, kernel);
+	register_absent_services_api(api_registry);
+	register_computer_settings_api(api_registry, kernel);
+	register_image_directory_api(api_registry);
+	register_shlwapi_settings_api(api_registry);
+	register_shlwapi_path_api(api_registry, kernel);
 	register_service_api(api_registry, kernel, hive);
 	register_shell_api(api_registry, kernel, hive);
 	NativeProfile profile(process, environment, prefix);

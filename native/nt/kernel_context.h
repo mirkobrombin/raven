@@ -116,6 +116,12 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 void register_performance_api(ApiRegistry &registry, KernelContext &context);
 void register_dns_api(ApiRegistry &registry, KernelContext &context);
 void register_network_accounts_api(ApiRegistry &registry, KernelContext &context);
+void register_logon_api(ApiRegistry &registry, KernelContext &context);
+void register_absent_services_api(ApiRegistry &registry);
+void register_computer_settings_api(ApiRegistry &registry, KernelContext &context);
+void register_image_directory_api(ApiRegistry &registry);
+void register_shlwapi_settings_api(ApiRegistry &registry);
+void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context);
 void apply_registry_settings(NativeRegistry &hive);
 void register_service_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_platform_api(ApiRegistry &registry, KernelContext &context);
