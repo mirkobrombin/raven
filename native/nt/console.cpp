@@ -1177,3 +1177,83 @@ bool TerminalConsole::write_cells(int descriptor, const ConsoleRectangle &area, 
 	return write(descriptor, "\x1b" "7" + drawing(screen, area, changed) + "\x1b" "8");
 }
 
+int TerminalConsole::create_screen()
+{
+	const int descriptor = open_console_terminal();
+	if (descriptor < 0)
+		return -1;
+	auto &screen = made[descriptor];
+	const auto window = size(descriptor);
+	screen.tracker.resize(window.columns, window.rows);
+	screen.tracker.place(0, 0);
+	screen.tracker.clear();
+	screen.sized = true;
+	screen.stale = false;
+	return descriptor;
+}
+
+void TerminalConsole::close_screen(int descriptor)
+{
+	const auto found = made.find(descriptor);
+	if (found == made.end())
+		return;
+	// The console goes back to its first screen buffer when the one it shows is closed.
+	if (&found->second == active)
+		show(first, descriptor);
+	made.erase(found);
+}
+
+bool TerminalConsole::show(Screen &next, int output)
+{
+	if (&next == active)
+		return true;
+	// The terminal keeps the first screen buffer itself while its alternate screen shows the others.
+	std::string sequence = &next == &first ? "\x1b[?1049l" : active == &first ? "\x1b[?1049h" : "";
+	if (&next != &first || next.behind) {
+		const auto &shown = next.tracker.cells();
+		const ConsoleRectangle whole{0, 0, shown.columns() - 1, shown.rows() - 1};
+		std::vector<ConsoleCell> all;
+		for (int row = 0; row <= whole.bottom; ++row)
+			for (int column = 0; column <= whole.right; ++column)
+				all.push_back(shown.at(column, row));
+		// The drawing starts from where the screen buffer's cursor is, so the terminal's goes there first and comes back at the end.
+		const auto place = "\x1b[" + std::to_string(next.tracker.row() + 1) + ';' + std::to_string(next.tracker.column() + 1) + 'H';
+		sequence += place + drawing(next, whole, all) + place;
+	}
+	next.behind = false;
+	sequence += attribute_sequence(next.tracker.attribute()) + (next.visible ? "\x1b[?25h" : "\x1b[?25l");
+	active = &next;
+	apply_newline_mode(output, next.output);
+	return hidden_master >= 0 || write_all(output, sequence);
+}
+
+bool TerminalConsole::make_hidden_terminal()
+{
+	const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (master < 0)
+		return false;
+	char name[64];
+	winsize window{};
+	window.ws_col = 80;
+	window.ws_row = 25;
+	const int slave = ::grantpt(master) || ::unlockpt(master) || ::ptsname_r(master, name, sizeof name) ? -1 :
+		::open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (slave < 0 || ::ioctl(slave, TIOCSWINSZ, &window)) {
+		if (slave >= 0)
+			::close(slave);
+		::close(master);
+		return false;
+	}
+	hidden_master = master;
+	set_console_terminal(slave);
+	// Nobody answers for this terminal: its screen starts blank with the cursor in the corner.
+	cursor_answers = false;
+	first.tracker.resize(window.ws_col, window.ws_row);
+	first.tracker.place(0, 0);
+	first.tracker.clear();
+	first.sized = true;
+	first.stale = false;
+	return true;
+}
+
+}
