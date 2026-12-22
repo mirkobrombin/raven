@@ -271,3 +271,19 @@ void register_strings(ApiRegistry &registry, KernelContext &context)
 }
 
 }
+
+void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_forms(registry);
+	register_system_folders(registry);
+	register_strings(registry, context);
+	// No program is registered for a kind of file but through the shell's own lists.
+	registry.add("AssocQueryKeyW", 5, [](ApiCall &call) {
+		constexpr uint32_t no_association = 0x80070483;
+		if (call[4])
+			call.store_pointer(call[4], 0);
+		call.ret(no_association);
+	});
+}
+
+}
