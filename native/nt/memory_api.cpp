@@ -1,6 +1,7 @@
 #include "host_names.h"
 #include "firmware.h"
 #include "composition_visual.h"
+#include "host_statistics.h"
 #include "kernel_context.h"
 #include "section.h"
 #include "security_attributes.h"
@@ -326,10 +327,11 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GlobalReAlloc", 3, resize_block);
 	registry.add("GlobalMemoryStatusEx", 1, [](ApiCall &call) {
 		std::vector<uint8_t> bytes(64);
-		const uint32_t length = 64, load = 20;
+		const auto memory = host_memory();
+		const uint32_t length = 64, load = memory.load();
 		std::memcpy(bytes.data(), &length, 4);
 		std::memcpy(bytes.data() + 4, &load, 4);
-		const uint64_t values[] = {16ULL << 30, 8ULL << 30, 32ULL << 30, 16ULL << 30, 0x7fffffe0000ULL, 0x7fffff00000ULL, 0};
+		const uint64_t values[] = {memory.total, memory.available, memory.limit(), memory.left(), 0x7fffffe0000ULL, 0x7fffff00000ULL, 0};
 		std::memcpy(bytes.data() + 8, values, 56);
 		call.write(call[0], bytes);
 		call.ret(1);
@@ -359,10 +361,11 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GlobalMemoryStatus", 1, [](ApiCall &call) {
 		const size_t width = call.pointer_width();
 		const uint64_t cap = width == 4 ? 0xffffffffULL : UINT64_MAX;
-		const uint64_t values[] = {16ULL << 30, 8ULL << 30, 32ULL << 30, 16ULL << 30,
+		const auto memory = host_memory();
+		const uint64_t values[] = {memory.total, memory.available, memory.limit(), memory.left(),
 			width == 4 ? 0x7ffe0000ULL : 0x7fffffe0000ULL, width == 4 ? 0x7fe00000ULL : 0x7fffff00000ULL};
 		std::vector<uint8_t> bytes(8 + 6 * width);
-		const uint32_t length = uint32_t(bytes.size()), load = 20;
+		const uint32_t length = uint32_t(bytes.size()), load = memory.load();
 		std::memcpy(bytes.data(), &length, 4);
 		std::memcpy(bytes.data() + 4, &load, 4);
 		for (size_t index = 0; index < 6; ++index) {

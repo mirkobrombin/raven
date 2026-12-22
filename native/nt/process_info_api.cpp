@@ -2,6 +2,7 @@
 #include "child_process.h"
 #include "elevation.h"
 #include "file_objects.h"
+#include "host_statistics.h"
 #include "kernel_context.h"
 #include "sandbox.h"
 #include "security_attributes.h"
@@ -797,15 +798,12 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("GetSystemTimes", 3, [](ApiCall &call) {
-		timespec uptime{};
-		clock_gettime(CLOCK_BOOTTIME, &uptime);
-		const uint64_t total = (uint64_t(uptime.tv_sec) * 1000000000ULL + uint64_t(uptime.tv_nsec)) / 100;
-		if (call[0])
-			call.store<uint64_t>(call[0], total / 2);
-		if (call[1])
-			call.store<uint64_t>(call[1], 0);
-		if (call[2])
-			call.store<uint64_t>(call[2], total / 2);
+		// The kernel's time includes that of the idle processors.
+		const auto times = processor_times().front();
+		const uint64_t values[] = {times.idle, times.system + times.interrupt + times.idle, times.user};
+		for (size_t index = 0; index < std::size(values); ++index)
+			if (call[index])
+				call.store<uint64_t>(call[index], values[index]);
 		call.ret(1);
 	});
 	// RtlGetUnloadEventTraceEx(&size, &count, &ring) points at the record size, the record count and the ring of the libraries unloaded
