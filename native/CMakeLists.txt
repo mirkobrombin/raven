@@ -3836,6 +3836,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_winrt_factories_x${width} COMMAND raven --run-process --execution=native ${winrt_factories_client})
                     set_tests_properties(native_winrt_factories_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/winrt-factories-prefix${width})
+                    set(ntdll_native_client ${CMAKE_CURRENT_BINARY_DIR}/ntdll-native${width}.exe)
+                    add_custom_command(OUTPUT ${ntdll_native_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${ntdll_native_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ntdll_native_client.c -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ntdll_native_client.c VERBATIM)
+                    add_custom_target(ntdll_native_fixture_x${width} ALL DEPENDS ${ntdll_native_client})
+                    add_test(NAME native_ntdll_native_x${width} COMMAND raven --run-process --execution=native ${ntdll_native_client})
+                    set_tests_properties(native_ntdll_native_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ntdll-native-prefix${width})
+                    set(native_pipe_client ${CMAKE_CURRENT_BINARY_DIR}/native-pipe${width}.exe)
+                    add_custom_command(OUTPUT ${native_pipe_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${native_pipe_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/native_pipe_client.c -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/native_pipe_client.c VERBATIM)
+                    add_custom_target(native_pipe_fixture_x${width} ALL DEPENDS ${native_pipe_client})
+                    add_test(NAME native_native_pipe_x${width} COMMAND raven --run-process --execution=native ${native_pipe_client})
+                    set_tests_properties(native_native_pipe_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/native-pipe-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -8856,6 +8876,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     VERBATIM)
                 add_custom_target(winmm_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
+                # raven-ntdll.dll for each width: the part of the native API that stands on the Win32 one, and the calls of kernel32.dll and
+                # advapi32.dll that go with it.
+                set(ntdll_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ntdll)
+                set(ntdll_files ${ntdll_source}/acl.c ${ntdll_source}/address.c ${ntdll_source}/bits.c ${ntdll_source}/callback.c
+                    ${ntdll_source}/compress.c ${ntdll_source}/crt.c ${ntdll_source}/crt_narrow.c ${ntdll_source}/crt_wide.c
+                    ${ntdll_source}/descriptor.c ${ntdll_source}/digest.c ${ntdll_source}/directory.c
+                    ${ntdll_source}/environment.c ${ntdll_source}/files.c ${ntdll_source}/format.c ${ntdll_source}/later.c
+                    ${ntdll_source}/loader.c ${ntdll_source}/locks.c ${ntdll_source}/memory.c ${ntdll_source}/narrow.c
+                    ${ntdll_source}/numbers.c ${ntdll_source}/objects.c ${ntdll_source}/paths.c ${ntdll_source}/pool.c
+                    ${ntdll_source}/registry.c ${ntdll_source}/services.c ${ntdll_source}/status.c ${ntdll_source}/strings.c
+                    ${ntdll_source}/threads.c ${ntdll_source}/time.c)
+                # The functions of these libraries that the component has itself are its own, not imports.
+                set(ntdll_flags ${accprop_flags} -D_NTSYSTEM_= -D_KERNEL32_= -D_ADVAPI32_=)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll
+                    COMMAND ${RAVEN_MINGW64} ${ntdll_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll
+                        ${ntdll_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lntdll -ladvapi32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${ntdll_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll
+                        ${ntdll_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lntdll -ladvapi32 -lkernel32 -lgcc
+                    DEPENDS ${ntdll_files} ${ntdll_source}/ntdll_private.h VERBATIM)
+                add_custom_target(ntdll_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
                 # dsound.dll for each width: DirectSound's devices, buffers and capture, mixed by a guest thread into one stream of the engine.
                 set(dsound_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dsound)
                 set(dsound_files ${dsound_source}/device.c ${dsound_source}/buffer.c ${dsound_source}/mixer.c ${dsound_source}/capture.c)
