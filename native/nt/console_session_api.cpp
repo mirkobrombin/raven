@@ -160,3 +160,71 @@ static void register_window(ApiRegistry &registry, KernelContext &context)
 			call.ret(uint32_t(font_width) | uint32_t(font_height) << 16);
 	});
 }
+
+static void register_input(ApiRegistry &registry, KernelContext &context)
+{
+	const auto write_input = [&context](ApiCall &call, bool wide) {
+		if (!console_end(context, call, true))
+			return;
+		auto &console = TerminalConsole::instance();
+		console.push_keys(events_of(call.read(call[1], size_t(call.u32(2)) * 20), wide, console.input_code_page));
+		context.threads.nudge();
+		call.store<uint32_t>(call[3], call.u32(2));
+		call.ret(1);
+	};
+	registry.add("WriteConsoleInputW", 4, [write_input](ApiCall &call) { write_input(call, true); });
+	registry.add("WriteConsoleInputA", 4, [write_input](ApiCall &call) { write_input(call, false); });
+	// Aliases belong to the line editor of the Windows console; the terminal edits lines here, so there are none and none can be added.
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		registry.add("AddConsoleAlias" + letter, 3, [](ApiCall &call) { call.fail(error_gen_failure); });
+		registry.add("GetConsoleAlias" + letter, 4, [](ApiCall &call) { call.fail(error_gen_failure); });
+		registry.add("GetConsoleAliases" + letter, 3, [](ApiCall &call) { call.ret(0); });
+		registry.add("GetConsoleAliasesLength" + letter, 1, [](ApiCall &call) { call.ret(0); });
+		registry.add("GetConsoleAliasExes" + letter, 2, [](ApiCall &call) { call.ret(0); });
+		registry.add("GetConsoleAliasExesLength" + letter, 0, [](ApiCall &call) { call.ret(0); });
+	}
+}
+
+void register_console_session_api(ApiRegistry &registry, KernelContext &context)
+{
+	// A console program has the console it was started on; one with windows has none until it asks.
+	const auto attached = std::make_shared<bool>(context.entry.image.subsystem == 3);
+	// AllocConsole gives the terminal the program was started from, or without one a console whose text is kept for the program to read
+	// back but shown nowhere.
+	registry.add("AllocConsole", 0, [&context, attached](ApiCall &call) {
+		if (*attached) {
+			call.fail(error_access_denied);
+			return;
+		}
+		if (!has_console_terminal() && !TerminalConsole::instance().make_hidden_terminal()) {
+			call.fail(error_gen_failure);
+			return;
+		}
+		*attached = true;
+		fill_standard_handles(context, call);
+		call.ret(1);
+	});
+	// The console of another process can only be the terminal both were started from.
+	registry.add("AttachConsole", 1, [&context, attached](ApiCall &call) {
+		if (*attached || !has_console_terminal()) {
+			call.fail(*attached ? error_access_denied : error_invalid_handle);
+			return;
+		}
+		*attached = true;
+		fill_standard_handles(context, call);
+		call.ret(1);
+	});
+	registry.add("FreeConsole", 0, [attached](ApiCall &call) {
+		if (!*attached) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		*attached = false;
+		call.ret(1);
+	});
+	register_window(registry, context);
+	register_input(registry, context);
+}
+
+}
