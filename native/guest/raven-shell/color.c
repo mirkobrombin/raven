@@ -348,3 +348,90 @@ static BOOL command(HWND window, ColorDialog *dialog, int id, int code)
 	take_number(window, dialog, id);
 	return TRUE;
 }
+
+static INT_PTR CALLBACK color_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	ColorDialog *dialog = dialog_of(window);
+	if (message == WM_INITDIALOG) {
+		dialog = (ColorDialog *)lparam;
+		start(window, dialog);
+		return dialog->hook ? (INT_PTR)dialog->hook(window, message, wparam, (LPARAM)dialog->request) : TRUE;
+	}
+	if (!dialog)
+		return FALSE;
+	if (dialog->hook) {
+		const INT_PTR answer = (INT_PTR)dialog->hook(window, message, wparam, lparam);
+		if (answer)
+			return answer;
+	}
+	if (message == dialog->set_color) {
+		set_color(window, dialog, (COLORREF)lparam);
+		return TRUE;
+	}
+	if (message == WM_COMMAND)
+		return command(window, dialog, LOWORD(wparam), HIWORD(wparam));
+	if (message == WM_DESTROY)
+		RemovePropW(window, L"RavenColorDialog");
+	return FALSE;
+}
+
+static void lay_out(Template *made)
+{
+	static const struct { const WCHAR *label; WORD id; short x, y; } numbers[] = {{L"Hu&e:", COLOR_HUE, 200, 126}, {L"&Sat:", COLOR_SAT, 200, 140},
+		{L"&Lum:", COLOR_LUM, 200, 154}, {L"&Red:", COLOR_RED, 249, 126}, {L"&Green:", COLOR_GREEN, 249, 140}, {L"Bl&ue:", COLOR_BLUE, 249, 154}};
+	const DWORD surface = SS_NOTIFY | WS_TABSTOP | WS_GROUP;
+	template_begin(made, L"Color", 298, 186);
+	template_item(made, CLASS_STATIC, L"&Basic colors:", 0xffff, SS_LEFT, 4, 4, 140, 9);
+	template_item(made, CLASS_STATIC, L"", COLOR_BOX1, surface, 4, 14, 140, 86);
+	template_item(made, CLASS_STATIC, L"&Custom colors:", 0xffff, SS_LEFT, 4, 106, 140, 9);
+	template_item(made, CLASS_STATIC, L"", COLOR_CUSTOM1, surface, 4, 116, 140, 28);
+	template_item(made, CLASS_BUTTON, L"&Define Custom Colors >>", COLOR_MIX, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 4, 150, 138, 14);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 4, 168, 44, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 52, 168, 44, 14);
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, BS_PUSHBUTTON | WS_TABSTOP, 100, 168, 44, 14);
+	template_item(made, CLASS_STATIC, L"", COLOR_SOLID_RIGHT, SS_LEFT, 149, 0, 0, 0);
+	template_item(made, CLASS_STATIC, L"", COLOR_RAINBOW, surface | WS_BORDER, 152, 4, 118, 116);
+	template_item(made, CLASS_STATIC, L"", COLOR_LUMSCROLL, surface | WS_BORDER, 278, 4, 14, 116);
+	template_item(made, CLASS_STATIC, L"", COLOR_CURRENT, SS_LEFT | WS_BORDER, 152, 126, 40, 26);
+	template_item(made, CLASS_STATIC, L"Color", 0xffff, SS_CENTER, 152, 154, 40, 9);
+	for (int index = 0; index < 6; ++index) {
+		template_item(made, CLASS_STATIC, numbers[index].label, 0xffff, SS_RIGHT, numbers[index].x - 6, numbers[index].y + 2, 28, 9);
+		template_item(made, CLASS_EDIT, L"", numbers[index].id, ES_NUMBER | WS_BORDER | WS_TABSTOP | WS_GROUP, numbers[index].x + 24, numbers[index].y, 18, 12);
+	}
+	template_item(made, CLASS_BUTTON, L"&Add to Custom Colors", COLOR_ADD, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 152, 168, 142, 14);
+}
+
+static BOOL choose_color(CHOOSECOLORW *request, BOOL wide)
+{
+	ColorDialog dialog;
+	Template made;
+	const DLGTEMPLATE *shown = (const DLGTEMPLATE *)made.words;
+	if (!request || request->lStructSize != sizeof *request)
+		return dialog_failure(CDERR_STRUCTSIZE);
+	if (request->Flags & CC_ENABLEHOOK && !request->lpfnHook)
+		return dialog_failure(CDERR_NOHOOK);
+	if (!request->lpCustColors)
+		return dialog_failure(CDERR_INITIALIZATION);
+	if (request->Flags & (CC_ENABLETEMPLATE | CC_ENABLETEMPLATEHANDLE)) {
+		/* Here alone the module is passed as a window. */
+		shown = program_template((HINSTANCE)request->hInstance, request->lpTemplateName, (request->Flags & CC_ENABLETEMPLATE) != 0, wide);
+		if (!shown)
+			return FALSE;
+	} else {
+		lay_out(&made);
+	}
+	ZeroMemory(&dialog, sizeof dialog);
+	dialog.request = request;
+	dialog.hook = request->Flags & CC_ENABLEHOOK ? (Hook)request->lpfnHook : NULL;
+	dialog.accepted = RegisterWindowMessageW(L"commdlg_ColorOK");
+	dialog.set_color = RegisterWindowMessageW(L"commdlg_SetRGBColor");
+	set_dialog_error(0);
+	const INT_PTR answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), shown, request->hwndOwner, color_proc, (LPARAM)&dialog);
+	if (answer == -1)
+		return dialog_failure(CDERR_DIALOGFAILURE);
+	return answer == IDOK;
+}
+
+/* Both forms hold the same fields; only the template's name differs. */
+BOOL WINAPI ChooseColorW(LPCHOOSECOLORW request) { return choose_color(request, TRUE); }
+BOOL WINAPI ChooseColorA(LPCHOOSECOLORA request) { return choose_color((CHOOSECOLORW *)request, FALSE); }
