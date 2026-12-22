@@ -144,3 +144,94 @@ std::optional<DeviceValue> common_property(const HostDevice &device, uint32_t pr
 	default: return std::nullopt;
 	}
 }
+
+std::optional<DeviceValue> device_property(const std::vector<HostDevice> &tree, const HostDevice &device, const Guid &group, uint32_t property)
+{
+	const bool root = &device == &tree.front();
+	if (group == identity_group && property == 256)
+		return text_value(device.instance);
+	if (group == relation_group && property == 2)
+		return number_value(0x0180200a);
+	if (group == relation_group && property == 3)
+		return number_value(0);
+	if (group == relation_group && property == 8)
+		return root ? std::nullopt : std::optional(text_value(tree.front().instance));
+	if (group == presence_group && (property == 5 || property == 6))
+		return DeviceValue{byte_boolean, {uint8_t(property == 5 ? 0xff : 0)}};
+	if (root)
+		return std::nullopt;
+	if (group == device_group)
+		return common_property(device, property);
+	if (group == name_group && property == 10)
+		return text_value(device.name.empty() ? device.description : device.name);
+	if (group == presence_group && property == 4)
+		return text_value(device.name.empty() ? device.description : device.name);
+	if (group == driver_group) {
+		// The day the driver was made, 1 January 2025, its version, its name and who gives it.
+		static constexpr uint64_t made = 133801632000000000ULL;
+		if (property == 2) {
+			std::vector<uint8_t> bytes(8);
+			std::memcpy(bytes.data(), &made, 8);
+			return DeviceValue{file_time, std::move(bytes)};
+		}
+		if (property == 3 || property == 4 || property == 9)
+			return text_value(property == 3 ? device.driver_version : property == 4 ? device.description : device.driver_provider);
+	}
+	return std::nullopt;
+}
+
+// The groups and numbers of the properties a device may have.
+std::vector<std::pair<Guid, uint32_t>> property_keys(const std::vector<HostDevice> &tree, const HostDevice &device)
+{
+	static constexpr std::pair<Guid, uint32_t> groups[] = {{name_group, 10}, {device_group, 36}, {identity_group, 256}, {relation_group, 8}, {presence_group, 6}, {driver_group, 9}};
+	std::vector<std::pair<Guid, uint32_t>> keys;
+	for (const auto &[group, last] : groups)
+		for (uint32_t property = 2; property <= last; ++property)
+			if (device_property(tree, device, group, property))
+				keys.emplace_back(group, property);
+	return keys;
+}
+
+Guid guid_at(ApiCall &call, uint64_t address)
+{
+	Guid guid;
+	const auto bytes = call.read(address, guid.size());
+	std::copy(bytes.begin(), bytes.end(), guid.begin());
+	return guid;
+}
+
+// Gives a value to a buffer whose size is behind a pointer, in bytes.
+uint32_t give(ApiCall &call, const std::vector<uint8_t> &bytes, uint64_t buffer, uint64_t size)
+{
+	const auto room = call.load<uint32_t>(size);
+	call.store<uint32_t>(size, uint32_t(bytes.size()));
+	if (room < bytes.size() || !buffer)
+		return buffer_small;
+	call.write(buffer, bytes);
+	return success;
+}
+
+std::vector<uint8_t> characters(std::u16string_view value, bool wide)
+{
+	if (!wide) {
+		const auto narrow = to_utf8(value);
+		return {narrow.begin(), narrow.end()};
+	}
+	std::vector<uint8_t> bytes(value.size() * 2);
+	std::memcpy(bytes.data(), value.data(), bytes.size());
+	return bytes;
+}
+
+// Gives characters, the ends of texts among them, to a buffer of so many characters.
+uint32_t give_text(ApiCall &call, std::u16string_view value, bool wide, uint64_t buffer, uint32_t room)
+{
+	const auto bytes = characters(value, wide);
+	if (!buffer)
+		return invalid_pointer;
+	if (bytes.size() / (wide ? 2 : 1) > room)
+		return buffer_small;
+	call.write(buffer, bytes);
+	return success;
+}
+
+using Nodes = std::shared_ptr<DeviceNodes>;
