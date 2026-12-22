@@ -96,3 +96,89 @@ __declspec(dllexport) HRESULT WINAPI MFCopyImage(BYTE *to, LONG to_stride, const
 }
 
 static DWORD magnitude(LONG pitch) { return (DWORD)(pitch < 0 ? -pitch : pitch); }
+
+/* All planes of an image from one pitch to another. */
+static void copy_planes(const image_format *format, DWORD width, DWORD height, BYTE *to, LONG to_pitch, const BYTE *from, LONG from_pitch)
+{
+	const DWORD row = min((DWORD)stride_of(format, width), min(magnitude(to_pitch), magnitude(from_pitch)));
+	const DWORD chroma = (height + 1) / 2;
+	MFCopyImage(to, to_pitch, from, from_pitch, row, height);
+	if (!format->half)
+		return;
+	to += (ptrdiff_t)to_pitch * height;
+	from += (ptrdiff_t)from_pitch * height;
+	if (format->planar)
+		MFCopyImage(to, to_pitch / 2, from, from_pitch / 2, row / 2, chroma * 2);
+	else
+		MFCopyImage(to, to_pitch, from, from_pitch, row, chroma);
+}
+
+/* Image buffers ---------------------------------------------------------------------------------------------- */
+
+typedef struct {
+	IMFMediaBuffer face;
+	IMF2DBuffer2 flat;
+	IMFDXGIBuffer dxgi;
+	LONG references;
+	CRITICAL_SECTION lock;
+	const image_format *format;
+	DWORD width, height, stride, length; /* without space between the lines */
+	DWORD current;
+	BOOL bottom_up; /* the last line of the image comes first where the lines have no space between them */
+	/* In memory: */
+	BYTE *allocation, *pixels;
+	/* In a texture, reached through a copy the processor may touch: */
+	ID3D11Texture2D *texture, *staging;
+	ID3D11DeviceContext *context;
+	UINT subresource;
+	IMFAttributes *unknowns;
+	/* While locked: */
+	BYTE *start, *linear;
+	LONG pitch;
+	unsigned maps, linear_locks, flat_locks;
+	BOOL written;
+} image_buffer;
+
+static image_buffer *image_of_flat(IMF2DBuffer2 *self) { return CONTAINING_RECORD(self, image_buffer, flat); }
+static image_buffer *image_of_dxgi(IMFDXGIBuffer *self) { return CONTAINING_RECORD(self, image_buffer, dxgi); }
+
+static HRESULT WINAPI image_query(IMFMediaBuffer *self, REFIID iid, void **out)
+{
+	image_buffer *image = (image_buffer *)self;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFMediaBuffer))
+		*out = self;
+	else if (guid_equal(iid, &IID_IMF2DBuffer) || guid_equal(iid, &IID_IMF2DBuffer2))
+		*out = &image->flat;
+	else if (image->texture && guid_equal(iid, &IID_IMFDXGIBuffer))
+		*out = &image->dxgi;
+	else
+		return E_NOINTERFACE;
+	IMFMediaBuffer_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI image_reference(IMFMediaBuffer *self) { return (ULONG)InterlockedIncrement(&((image_buffer *)self)->references); }
+
+static ULONG WINAPI image_release(IMFMediaBuffer *self)
+{
+	image_buffer *image = (image_buffer *)self;
+	const LONG left = InterlockedDecrement(&image->references);
+	if (left)
+		return (ULONG)left;
+	if (image->staging)
+		ID3D11Texture2D_Release(image->staging);
+	if (image->texture)
+		ID3D11Texture2D_Release(image->texture);
+	if (image->context)
+		ID3D11DeviceContext_Release(image->context);
+	if (image->unknowns)
+		IMFAttributes_Release(image->unknowns);
+	LocalFree(image->allocation);
+	LocalFree(image->linear);
+	DeleteCriticalSection(&image->lock);
+	LocalFree(image);
+	return 0;
+}
