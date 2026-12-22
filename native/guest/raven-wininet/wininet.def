@@ -96,3 +96,101 @@ EXPORTS
 	GetUrlCacheGroupAttributeA
 	GetUrlCacheGroupAttributeW
 	GetUrlCacheHeaderData = unserved_2
+	GopherCreateLocatorA = unserved_7
+	GopherCreateLocatorW = unserved_7
+	GopherFindFirstFileA = unserved_6
+	GopherFindFirstFileW = unserved_6
+	GopherGetAttributeA = unserved_8
+	GopherGetAttributeW = unserved_8
+	GopherGetLocatorTypeA = unserved_2
+	GopherGetLocatorTypeW = unserved_2
+	GopherOpenFileA = unserved_5
+	GopherOpenFileW = unserved_5
+	HttpAddRequestHeadersA
+	HttpAddRequestHeadersW
+	HttpCheckDavCompliance = unserved_5
+	HttpCloseDependencyHandle = unserved_1
+	HttpDuplicateDependencyHandle = unserved_2
+	HttpEndRequestA
+	HttpEndRequestW
+	HttpGetServerCredentials = unserved_3
+	HttpGetTunnelSocket = unserved_4
+	HttpIndicatePageLoadComplete = unserved_1
+	HttpIsHostHstsEnabled = unserved_2
+	HttpOpenDependencyHandle = unserved_3
+	HttpOpenRequestA
+	HttpOpenRequestW
+	HttpPushClose = unserved_1
+	HttpPushEnable = unserved_3
+	HttpPushWait = unserved_3
+	HttpQueryInfoA
+	HttpQueryInfoW
+	HttpSendRequestA
+	HttpSendRequestExA
+	HttpSendRequestExW
+	HttpSendRequestW
+	HttpWebSocketClose = unserved_4
+	HttpWebSocketCompleteUpgrade = unserved_2
+	HttpWebSocketQueryCloseStatus = unserved_5
+	HttpWebSocketReceive = unserved_5
+	HttpWebSocketSend = unserved_4
+	HttpWebSocketShutdown = unserved_4
+	IncrementUrlCacheHeaderData = unserved_2
+	InternetAlgIdToStringA = unserved_4
+	InternetAlgIdToStringW = unserved_4
+	InternetAttemptConnect
+	InternetAutodial
+	InternetAutodialCallback = unserved_2
+	InternetAutodialHangup
+	InternetCanonicalizeUrlA
+	InternetCanonicalizeUrlW
+	InternetCheckConnectionA
+	InternetCheckConnectionW
+	InternetClearAllPerSiteCookieDecisions
+	InternetCloseHandle
+	InternetCombineUrlA
+	InternetCombineUrlW
+	InternetConfirmZoneCrossing
+	InternetConfirmZoneCrossingA
+	InternetConfirmZoneCrossingW
+	InternetConnectA
+	InternetConnectW
+	InternetConvertUrlFromWireToWideChar = unserved_8
+	InternetCrackUrlA
+	InternetCrackUrlW
+	InternetCreateUrlA
+	InternetCreateUrlW
+	InternetDial
+	InternetDialA
+	InternetDialW
+	InternetEnumPerSiteCookieDecisionA
+	InternetEnumPerSiteCookieDecisionW
+	InternetErrorDlg
+	InternetFindNextFileA
+	InternetFindNextFileW
+	InternetFortezzaCommand = unserved_3
+	InternetFreeCookies = unserved_2
+	InternetFreeProxyInfoList = unserved_1
+	InternetGetCertByURL = unserved_3
+	InternetGetCertByURLA = unserved_3
+	InternetGetConnectedState
+	InternetGetConnectedStateEx
+	InternetGetConnectedStateExA
+	InternetGetConnectedStateExW
+	InternetGetCookieA
+	InternetGetCookieEx2 = unserved_5
+	InternetGetCookieExA
+	InternetGetCookieExW
+	InternetGetCookieW
+	InternetGetLastResponseInfoA
+	InternetGetLastResponseInfoW
+	InternetGetPerSiteCookieDecisionA
+	InternetGetPerSiteCookieDecisionW
+	InternetGetProxyForUrl = unserved_3
+	InternetGetSecurityInfoByURL = unserved_3
+	InternetGetSecurityInfoByURLA = unserved_3
+	InternetGetSecurityInfoByURLW = unserved_3
+	InternetGoOnline
+	InternetGoOnlineA
+	InternetGoOnlineW
+	InternetHangUp
