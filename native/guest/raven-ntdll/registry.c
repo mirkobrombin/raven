@@ -92,3 +92,74 @@ NATIVE(NTSTATUS) RtlWriteRegistryValue(ULONG relative, const WCHAR *path, const 
 	}
 	return status;
 }
+
+NATIVE(NTSTATUS) RtlDeleteRegistryValue(ULONG relative, const WCHAR *path, const WCHAR *name)
+{
+	HKEY key;
+	NTSTATUS status = open_place(relative, path, KEY_SET_VALUE, FALSE, &key);
+	if (NT_SUCCESS(status)) {
+		status = key_status(RegDeleteValueW(key, name));
+		close_place(relative, key);
+	}
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlOpenCurrentUser(ACCESS_MASK access, HANDLE *key)
+{
+	return key_status(RegOpenKeyExW(HKEY_CURRENT_USER, NULL, 0, access, (HKEY *)key));
+}
+
+typedef NTSTATUS (NTAPI *query_routine)(const WCHAR *name, ULONG type, void *data, ULONG size, void *context, void *entry_context);
+
+typedef struct {
+	query_routine QueryRoutine;
+	ULONG Flags;
+	const WCHAR *Name;
+	void *EntryContext;
+	ULONG DefaultType;
+	void *DefaultData;
+	ULONG DefaultLength;
+} RTL_QUERY_REGISTRY_TABLE;
+
+#define QUERY_SUBKEY 0x01
+#define QUERY_TOPKEY 0x02
+#define QUERY_REQUIRED 0x04
+#define QUERY_NOVALUE 0x08
+#define QUERY_NOEXPAND 0x10
+#define QUERY_DIRECT 0x20
+#define QUERY_DELETE 0x40
+
+/* A value straight into the caller's memory: strings into a counted string, small numbers as they are, others behind their size and type. */
+static NTSTATUS store_direct(const RTL_QUERY_REGISTRY_TABLE *entry, ULONG type, const void *data, ULONG size)
+{
+	if (type == REG_SZ || type == REG_EXPAND_SZ || type == REG_MULTI_SZ) {
+		UNICODE_STRING *text = entry->EntryContext;
+		if (!text->Buffer) {
+			if (!(text->Buffer = allocate(size + sizeof(WCHAR))))
+				return STATUS_NO_MEMORY;
+			text->MaximumLength = (USHORT)size;
+		} else if (size > text->MaximumLength) {
+			return STATUS_BUFFER_TOO_SMALL;
+		}
+		CopyMemory(text->Buffer, data, size);
+		text->Length = (USHORT)(size >= sizeof(WCHAR) ? size - sizeof(WCHAR) : 0);
+		return STATUS_SUCCESS;
+	}
+	if (size <= sizeof(ULONG)) {
+		CopyMemory(entry->EntryContext, data, size);
+		return STATUS_SUCCESS;
+	}
+	LONG *words = entry->EntryContext;
+	if (*words < 0) {
+		if ((ULONG)-*words < size)
+			return STATUS_BUFFER_TOO_SMALL;
+		CopyMemory(words, data, size);
+		return STATUS_SUCCESS;
+	}
+	if ((ULONG)*words < size + 2 * sizeof(ULONG))
+		return STATUS_BUFFER_TOO_SMALL;
+	words[0] = (LONG)size;
+	words[1] = (LONG)type;
+	CopyMemory(words + 2, data, size);
+	return STATUS_SUCCESS;
+}
