@@ -289,6 +289,22 @@ bool NativeX86Loader::release(uint64_t handle)
 		if (result.stop != NativeStop::returned)
 			throw result;
 	}
+	// A file mapped as data leaves the process with its last handle, so that the next load reads the file as it is then. A library that
+	// imports from it, bound to it by its name, keeps it.
+	const auto imported = [&](const auto &item) {
+		return item.second.get() != module && std::any_of(item.second->imports.begin(), item.second->imports.end(), [&](const auto &symbol) {
+			const auto named = modules.all().find(lowered(symbol.module));
+			return named != modules.all().end() && named->second.get() == module;
+		});
+	};
+	if (mapped_only && std::none_of(modules.all().begin(), modules.all().end(), imported)) {
+		if (tls)
+			tls->remove(*module);
+		if (unmapped_hook)
+			unmapped_hook(*module);
+		process.unmap_image(module->loaded.base());
+		modules.remove(*module);
+	}
 	return true;
 }
 

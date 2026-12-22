@@ -56,7 +56,7 @@ const NativeResources::Parsed &NativeResources::parse(const PEModule &image) con
 		size_t at = 0;
 		bool same = true;
 		for (const auto &[offset, size] : cached.read) {
-			if (std::memcmp(live.data() + directory.address + offset, cached.bytes.data() + at, size)) {
+			if (offset + size > directory.size || std::memcmp(live.data() + directory.address + offset, cached.bytes.data() + at, size)) {
 				same = false;
 				break;
 			}
