@@ -761,8 +761,8 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	// The name goes to the second argument and its length to the third, as in GetComputerName.
 	registry.add("GetComputerNameExW", 3, [report_name](ApiCall &call) { report_name(call, call.u32(0), true); });
 	registry.add("GetComputerNameExA", 3, [report_name](ApiCall &call) { report_name(call, call.u32(0), false); });
-	// Network accounts: the one account of the prefix, a member of Administrators, on a machine in a workgroup. Buffers come from the
-	// guest allocator and go back through NetApiBufferFree.
+	// The computer in its workgroup; its accounts are in network_accounts_api.cpp. Buffers come from the guest allocator and go back through
+	// NetApiBufferFree.
 	static constexpr std::u16string_view workgroup = u"WORKGROUP";
 	const auto fold = [](std::u16string text) {
 		for (auto &character : text)
@@ -770,48 +770,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 				character = char16_t(character - 32);
 		return text;
 	};
-	registry.add("NetUserGetInfo", 4, [&context, fold](ApiCall &call) {
-		const auto user = context.paths.user_name();
-		if (!call[3]) {
-			call.ret(87);
-			return;
-		}
-		call.store_pointer(call[3], 0);
-		const auto asked = call[1] ? call.wide(call[1], 256) : std::u16string();
-		if (fold(asked) != fold(user)) {
-			call.ret(2221);
-			return;
-		}
-		const uint32_t level = call.u32(2);
-		if (level != 0 && level != 1) {
-			call.ret(124);
-			return;
-		}
-		const size_t width = call.pointer_width();
-		const size_t record = level == 0 ? width : width == 4 ? 32 : 56;
-		const size_t total = record + (user.size() + 1) * 2 + 2;
-		const uint64_t block = context.allocator.allocate(total);
-		if (!block) {
-			call.ret(8);
-			return;
-		}
-		const uint64_t name = block + record, empty = name + (user.size() + 1) * 2;
-		call.put_wide(name, user, user.size() + 1);
-		call.store<uint16_t>(empty, 0);
-		call.store_pointer(block, name);
-		if (level == 1) {
-			const size_t word = width;
-			call.store_pointer(block + word, 0);
-			call.store<uint32_t>(block + 2 * word, 0);
-			call.store<uint32_t>(block + 2 * word + 4, 2);
-			call.store_pointer(block + 2 * word + 8, empty);
-			call.store_pointer(block + 3 * word + 8, empty);
-			call.store<uint32_t>(block + 4 * word + 8, 0x10201);
-			call.store_pointer(block + (width == 4 ? 28 : 48), empty);
-		}
-		call.store_pointer(call[3], block);
-		call.ret(0);
-	});
 	registry.add("NetGetJoinInformation", 3, [&context](ApiCall &call) {
 		if (!call[1] || !call[2]) {
 			call.ret(87);
