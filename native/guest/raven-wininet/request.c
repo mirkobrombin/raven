@@ -340,3 +340,89 @@ HINTERNET WINAPI InternetOpenUrlA(HINTERNET name, LPCSTR text, LPCSTR lines, DWO
 }
 
 /* ---- reading ---- */
+
+static struct handle *hold_file(HINTERNET name)
+{
+	struct handle *file = hold(name, 0);
+	if (file && file->kind != INTERNET_HANDLE_TYPE_HTTP_REQUEST && file->kind != INTERNET_HANDLE_TYPE_FTP_FILE) {
+		release(file);
+		SetLastError(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+		return NULL;
+	}
+	return file;
+}
+
+static DWORD available(struct handle *file, DWORD *size)
+{
+	DWORD error;
+	*size = 0;
+	if (file->kind == INTERNET_HANDLE_TYPE_FTP_FILE)
+		return ftp_available(file, size);
+	if (file->source != INVALID_HANDLE_VALUE) {
+		*size = file->size - file->position > 0x10000 ? 0x10000 : (DWORD)(file->size - file->position);
+		return 0;
+	}
+	/* Moves the reading place first, which a read of nothing does. */
+	if (file->moved && (error = read_response(file, NULL, 0, size)))
+		return error;
+	if (file->complete)
+		return 0;
+	return file->wire ? wire_available(file->wire, size) : ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+}
+
+static void read_later(struct task *task)
+{
+	struct request_task *work = (struct request_task *)task;
+	const DWORD error = read_response(task->handle, work->buffer, work->size, work->count);
+	complete(task->handle, !error, error);
+}
+
+BOOL WINAPI InternetReadFile(HINTERNET name, LPVOID buffer, DWORD size, DWORD *got)
+{
+	struct handle *file = hold_file(name);
+	DWORD error;
+	if (!file)
+		return FALSE;
+	if (!got || (size && !buffer)) {
+		release(file);
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	if (runs_later(file, file->context) && !file->complete) {
+		struct request_task *work = new_task();
+		if (work) {
+			work->buffer = buffer;
+			work->size = size;
+			work->count = got;
+			run_later(file, &work->task, read_later);
+		}
+		release(file);
+		return fail(work ? ERROR_IO_PENDING : ERROR_NOT_ENOUGH_MEMORY);
+	}
+	error = read_response(file, buffer, size, got);
+	release(file);
+	SetLastError(error);
+	return !error;
+}
+
+/* What is there already, up to the size of the buffer, or with IRF_NO_WAIT unset the whole buffer. Both forms of the structure have the
+ * buffer and its length in the same place. */
+static DWORD read_buffers(struct handle *file, INTERNET_BUFFERSW *buffers, BOOL wait)
+{
+	DWORD size = buffers->dwBufferLength, ready, error;
+	buffers->dwBufferLength = 0;
+	if (!wait) {
+		error = available(file, &ready);
+		if (error)
+			return error;
+		if (ready < size)
+			size = ready;
+	}
+	return size ? read_response(file, buffers->lpvBuffer, size, &buffers->dwBufferLength) : 0;
+}
+
+static void read_buffers_later(struct task *task)
+{
+	struct request_task *work = (struct request_task *)task;
+	const DWORD error = read_buffers(task->handle, work->buffers, work->wait);
+	complete(task->handle, !error, error);
+}
