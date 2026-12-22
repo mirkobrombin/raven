@@ -379,3 +379,86 @@ static BOOL command_named(HINTERNET name, BOOL expect, DWORD flags, WCHAR *comma
 	}
 	return dispatch(name, &job, own_command) != 0;
 }
+
+BOOL WINAPI FtpCommandW(HINTERNET name, BOOL expect, DWORD flags, LPCWSTR command, DWORD_PTR context, HINTERNET *out)
+{
+	return command_named(name, expect, flags, copy_text(command), context, out);
+}
+
+BOOL WINAPI FtpCommandA(HINTERNET name, BOOL expect, DWORD flags, LPCSTR command, DWORD_PTR context, HINTERNET *out)
+{
+	return command_named(name, expect, flags, widen(command), context, out);
+}
+
+/* ---- listings ---- */
+
+static void give_found(const WIN32_FIND_DATAW *found, void *out, BOOL wide)
+{
+	WIN32_FIND_DATAA *const ansi = out;
+	if (!out)
+		return;
+	if (wide) {
+		memcpy(out, found, sizeof *found);
+		return;
+	}
+	memset(ansi, 0, sizeof *ansi);
+	memcpy(ansi, found, offsetof(WIN32_FIND_DATAA, cFileName));
+	WideCharToMultiByte(CP_ACP, 0, found->cFileName, -1, ansi->cFileName, sizeof ansi->cFileName - 1, NULL, NULL);
+}
+
+/* Lists a directory. Wildcards are matched here, as not every server knows them; the directory before them is the one listed. */
+static DWORD find_first(struct job *job)
+{
+	const DWORD type = job->flags;
+	struct handle *transfer, *found;
+	WCHAR *directory = NULL;
+	const WCHAR *pattern = NULL, *name = job->remote;
+	WIN32_FIND_DATAW first;
+	DWORD error;
+	for (const WCHAR *at = job->remote; at && *at; ++at) {
+		if (*at == L'/' || *at == L'\\')
+			name = at + 1;
+		else if (*at == L'*' || *at == L'?')
+			pattern = name;
+	}
+	if (pattern) {
+		directory = copy_part(job->remote, pattern - job->remote);
+		if (!lstrcmpW(pattern, L"*.*"))
+			pattern = L"*";
+	}
+	job->flags = (type & ~(DWORD)FTP_TRANSFER_TYPE_MASK) | FTP_TRANSFER_TYPE_ASCII;
+	error = open_transfer(job, "LIST", pattern ? directory : job->remote, FALSE, &transfer);
+	give_back(directory);
+	if (error)
+		return error;
+	found = make_handle(INTERNET_HANDLE_TYPE_FTP_FIND, job->connection, type, job->context);
+	if (found)
+		found->listing = read_listing(transfer, pattern, &error);
+	else
+		error = ERROR_NOT_ENOUGH_MEMORY;
+	close_handle(transfer);
+	release(transfer);
+	if (!error && !ftp_next(found, &first))
+		error = ERROR_NO_MORE_FILES;
+	if (error) {
+		if (found) {
+			close_handle(found);
+			release(found);
+		}
+		return error;
+	}
+	give_found(&first, job->out, job->wide);
+	return give_handle(job, found);
+}
+
+HINTERNET WINAPI FtpFindFirstFileW(HINTERNET name, LPCWSTR pattern, WIN32_FIND_DATAW *out, DWORD flags, DWORD_PTR context)
+{
+	const struct job job = {.remote = copy_text(pattern), .out = out, .flags = flags, .context = context, .wide = TRUE};
+	return (HINTERNET)dispatch(name, &job, find_first);
+}
+
+HINTERNET WINAPI FtpFindFirstFileA(HINTERNET name, LPCSTR pattern, WIN32_FIND_DATAA *out, DWORD flags, DWORD_PTR context)
+{
+	const struct job job = {.remote = widen(pattern), .out = out, .flags = flags, .context = context};
+	return (HINTERNET)dispatch(name, &job, find_first);
+}
