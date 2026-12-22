@@ -92,3 +92,61 @@ static int properties(PCCERT_CONTEXT certificate)
 		return 42;
 	return 0;
 }
+
+static int signature(PCCERT_CONTEXT certificate)
+{
+	static const BYTE message[] = "signed with the key of a certificate";
+	static BYTE signed_bytes[512];
+	HCRYPTPROV provider = 0, named = 0;
+	HCRYPTHASH hash;
+	HCRYPTKEY key;
+	DWORD use = 0, size = sizeof signed_bytes;
+	BOOL release = FALSE;
+	if (!CryptAcquireCertificatePrivateKey(certificate, CRYPT_ACQUIRE_SILENT_FLAG, NULL, &provider, &use, &release) || use != AT_KEYEXCHANGE || !release)
+		return 50;
+	if (!CryptCreateHash(provider, CALG_SHA1, 0, 0, &hash) || !CryptHashData(hash, message, sizeof message, 0) || !CryptSignHashW(hash, use, NULL, 0, signed_bytes, &size) || size != 256)
+		return 51;
+	if (!CryptImportPublicKeyInfo(provider, ENCODING, &certificate->pCertInfo->SubjectPublicKeyInfo, &key) || !CryptVerifySignatureW(hash, signed_bytes, size, key, NULL, 0))
+		return 52;
+	/* The certificate names the container of its key, which opens on its own as well. */
+	size = sizeof buffer;
+	if (!CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, &buffer, &size) || buffer.info.dwKeySpec != AT_KEYEXCHANGE)
+		return 53;
+	if (!CryptAcquireContextW(&named, buffer.info.pwszContainerName, buffer.info.pwszProvName, buffer.info.dwProvType, 0) || !CryptGetUserKey(named, AT_KEYEXCHANGE, &key))
+		return 54;
+	return CryptReleaseContext(named, 0) && CryptReleaseContext(provider, 0) ? 0 : 55;
+}
+
+static int containers(void)
+{
+	HCRYPTPROV provider = 0;
+	HCRYPTKEY key = 0;
+	if (CryptAcquireContextW(&provider, L"Raven test", NULL, PROV_RSA_FULL, 0) || GetLastError() != (DWORD)NTE_BAD_KEYSET)
+		return 60;
+	if (!CryptAcquireContextW(&provider, L"Raven test", NULL, PROV_RSA_FULL, CRYPT_NEWKEYSET) || !CryptGenKey(provider, AT_SIGNATURE, 1024 << 16, &key) || !CryptReleaseContext(provider, 0))
+		return 61;
+	if (CryptAcquireContextW(&provider, L"Raven test", NULL, PROV_RSA_FULL, CRYPT_NEWKEYSET) || GetLastError() != (DWORD)NTE_EXISTS)
+		return 62;
+	if (!CryptAcquireContextW(&provider, L"Raven test", NULL, PROV_RSA_FULL, 0) || !CryptGetUserKey(provider, AT_SIGNATURE, &key) || CryptGetUserKey(provider, AT_KEYEXCHANGE, &key))
+		return 63;
+	return CryptReleaseContext(provider, 0) && CryptAcquireContextW(&provider, L"Raven test", NULL, PROV_RSA_FULL, CRYPT_DELETEKEYSET) ? 0 : 64;
+}
+
+int raven_entry(void)
+{
+	CRYPT_DATA_BLOB file;
+	int failed;
+	if (!read_file(&file) || !PFXIsPFXBlob(&file))
+		return 1;
+	if (PFXVerifyPassword(&file, L"wrong", 0) || !PFXVerifyPassword(&file, L"secret", 0))
+		return 2;
+	if (PFXImportCertStore(&file, L"wrong", 0) || GetLastError() != ERROR_INVALID_PASSWORD)
+		return 3;
+	const HCERTSTORE store = PFXImportCertStore(&file, L"secret", CRYPT_EXPORTABLE);
+	const PCCERT_CONTEXT certificate = store ? CertEnumCertificatesInStore(store, NULL) : NULL;
+	if (!certificate)
+		return 4;
+	if ((failed = comparisons(certificate)) || (failed = properties(certificate)) || (failed = signature(certificate)) || (failed = containers()) || (failed = stores(store, certificate)))
+		return failed;
+	return CertFreeCertificateContext(certificate) && CertCloseStore(store, 0) ? 0 : 5;
+}
