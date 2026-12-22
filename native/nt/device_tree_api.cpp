@@ -235,3 +235,75 @@ uint32_t give_text(ApiCall &call, std::u16string_view value, bool wide, uint64_t
 }
 
 using Nodes = std::shared_ptr<DeviceNodes>;
+
+void register_nodes(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more, bool wide)
+{
+	registry.add("CM_Locate_DevNode" + end, 3 + more, [nodes, wide](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		const auto tree = nodes->devices();
+		// Without a name it is the root that is meant.
+		const auto name = !call[1] ? tree->front().instance : wide ? call.wide(call[1], 256) : from_utf8(call.narrow(call[1], 256));
+		const auto found = std::find_if(tree->begin(), tree->end(), [&](const auto &device) { return name.empty() || lowered(device.instance) == lowered(name); });
+		if (found == tree->end()) {
+			call.ret(no_such_node);
+			return;
+		}
+		call.store<uint32_t>(call[0], nodes->number_of(found->instance));
+		call.ret(success);
+	});
+	registry.add("CM_Get_Device_ID" + end, 4 + more, [nodes, wide](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		call.ret(device ? give_text(call, device->instance + u'\0', wide, call[1], call.u32(2)) : no_such_node);
+	});
+	registry.add("CM_Get_DevNode_Registry_Property" + end, 6 + more, [nodes, wide](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		const auto value = device ? common_property(*device, call.u32(1) + 1) : std::nullopt;
+		if (!device || !value || !call[4]) {
+			call.ret(!device ? no_such_node : !value ? no_such_value : invalid_pointer);
+			return;
+		}
+		// The types and the forms of the registry: the class is text there.
+		auto bytes = value->bytes;
+		uint32_t type = value->type == text ? 1 : value->type == texts ? 7 : value->type == whole_number ? 4 : 3;
+		if (call.u32(1) == 9)
+			bytes = text_value(guid_text(device->setup->guid)).bytes, type = 1;
+		if (!wide && (type == 1 || type == 7))
+			bytes = characters({reinterpret_cast<const char16_t *>(bytes.data()), bytes.size() / 2}, false);
+		if (call[2])
+			call.store<uint32_t>(call[2], type);
+		call.ret(give(call, bytes, call[3], call[4]));
+	});
+}
+
+// The names of the devices a filter lets through, each with its end.
+std::optional<std::u16string> device_names(const std::vector<HostDevice> &tree, std::u16string filter, uint32_t flags)
+{
+	std::vector<std::u16string> names;
+	filter = lowered(filter);
+	// By the start of the name or by the class; the other filters are about relations no device here has.
+	if (flags & 0xfe)
+		return std::u16string();
+	for (size_t index = 0; index < tree.size(); ++index) {
+		const auto name = lowered(tree[index].instance);
+		if (flags & 0x200 ? guid_text(tree[index].setup->guid) != filter : flags & 1 && !name.starts_with(filter + u"\\"))
+			continue;
+		names.push_back(tree[index].instance);
+	}
+	return joined(names);
+}
+
+std::u16string interface_names(const std::vector<HostDevice> &tree, const Guid &guid, const std::u16string &instance)
+{
+	std::vector<std::u16string> names;
+	for (const auto &device : tree)
+		if (instance.empty() || lowered(device.instance) == lowered(instance))
+			for (const auto &item : device.interfaces)
+				if (item.guid == guid)
+					names.push_back(item.path);
+	return joined(names);
+}
