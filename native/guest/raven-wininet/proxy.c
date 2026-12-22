@@ -177,3 +177,62 @@ BOOL take_proxy(struct handle *session, const INTERNET_PROXY_INFO *in, BOOL wide
 	session->bypass = bypass;
 	return TRUE;
 }
+
+/* The texts of INTERNET_PER_CONN_OPTION are the program's to free. */
+static BOOL give_option_text(const WCHAR *text, void **out, BOOL wide)
+{
+	const DWORD size = wide ? (lstrlenW(text) + 1) * sizeof(WCHAR) : WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+	*out = text[0] ? GlobalAlloc(GMEM_FIXED, size) : NULL;
+	if (!*out)
+		return !text[0];
+	if (wide)
+		memcpy(*out, text, size);
+	else
+		WideCharToMultiByte(CP_ACP, 0, text, -1, *out, size, NULL, NULL);
+	return TRUE;
+}
+
+BOOL connection_options(void *buffer, BOOL set, BOOL wide)
+{
+	INTERNET_PER_CONN_OPTION_LISTW *list = buffer;
+	WCHAR text[2048];
+	BOOL done = TRUE;
+	HKEY key;
+	if (!list || (list->dwOptionCount && !list->pOptions))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, settings, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &key, NULL))
+		return fail(ERROR_ACCESS_DENIED);
+	for (DWORD index = 0; done && index < list->dwOptionCount; ++index) {
+		INTERNET_PER_CONN_OPTIONW *option = &list->pOptions[index];
+		const WCHAR *const name = option->dwOption == INTERNET_PER_CONN_PROXY_SERVER ? L"ProxyServer" :
+			option->dwOption == INTERNET_PER_CONN_PROXY_BYPASS ? L"ProxyOverride" :
+			option->dwOption == INTERNET_PER_CONN_AUTOCONFIG_URL ? L"AutoConfigURL" : NULL;
+		DWORD enabled = 0, size = sizeof enabled;
+		if (name && set) {
+			WCHAR *value = !option->Value.pszValue ? NULL : wide ? copy_text(option->Value.pszValue) : widen((const char *)option->Value.pszValue);
+			if (value && value[0])
+				RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)value, (lstrlenW(value) + 1) * sizeof(WCHAR));
+			else
+				RegDeleteValueW(key, name);
+			give_back(value);
+		} else if (name) {
+			read_setting(key, name, text, ARRAYSIZE(text));
+			done = give_option_text(text, (void **)&option->Value.pszValue, wide);
+		} else if (option->dwOption == INTERNET_PER_CONN_FLAGS && set) {
+			enabled = (option->Value.dwValue & PROXY_TYPE_PROXY) != 0;
+			RegSetValueExW(key, L"ProxyEnable", 0, REG_DWORD, (const BYTE *)&enabled, sizeof enabled);
+			if (!(option->Value.dwValue & PROXY_TYPE_AUTO_PROXY_URL))
+				RegDeleteValueW(key, L"AutoConfigURL");
+		} else if (option->dwOption == INTERNET_PER_CONN_FLAGS) {
+			RegQueryValueExW(key, L"ProxyEnable", NULL, NULL, (BYTE *)&enabled, &size);
+			option->Value.dwValue = PROXY_TYPE_DIRECT | (enabled ? PROXY_TYPE_PROXY : 0) |
+				(read_setting(key, L"AutoConfigURL", text, ARRAYSIZE(text)) ? PROXY_TYPE_AUTO_PROXY_URL : 0);
+		} else if (!set) {
+			option->Value.ftValue.dwLowDateTime = option->Value.ftValue.dwHighDateTime = 0;
+		}
+		if (!done)
+			list->dwOptionError = index;
+	}
+	RegCloseKey(key);
+	return done ? TRUE : fail(ERROR_NOT_ENOUGH_MEMORY);
+}
