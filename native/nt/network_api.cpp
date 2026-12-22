@@ -12,7 +12,6 @@
 #include <fstream>
 #include <ifaddrs.h>
 #include <map>
-#include <mutex>
 #include <net/if.h>
 #include <memory>
 #include <netdb.h>
@@ -399,7 +398,57 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 		call.put_narrow(text, name.substr(0, 255), 256);
 		call.ret(block);
 	};
-	(void)context;
+	registry.add("gethostbyname", 1, [give_host](ApiCall &call) {
+		char own[256] = {};
+		::gethostname(own, sizeof own - 1);
+		// No name, or an empty one, asks for the computer's own.
+		const std::string text = call[0] ? call.narrow(call[0], 1025) : std::string(), name = text.empty() ? own : text;
+		addrinfo hints{}, *found = nullptr;
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_flags = AI_CANONNAME;
+		// Without the network only the computer's own names and addresses written as numbers resolve, as for getaddrinfo.
+		if (!sandbox().network() && name != "localhost" && name != own)
+			hints.ai_flags |= AI_NUMERICHOST;
+		std::vector<uint32_t> addresses;
+		std::string canonical = name;
+		if (const int status = ::getaddrinfo(name.c_str(), nullptr, &hints, &found)) {
+			// The computer's own name resolves even when the host's files do not list it.
+			if (name != own) {
+				call.fail(status == EAI_AGAIN ? 11002 : 11001);
+				return;
+			}
+			for (const auto &row : address_rows())
+				if ((ntohl(row[0]) >> 24) != 127)
+					addresses.push_back(row[0]);
+			if (addresses.empty())
+				addresses.push_back(htonl(INADDR_LOOPBACK));
+		} else {
+			if (found->ai_canonname)
+				canonical = found->ai_canonname;
+			for (const auto *entry = found; entry; entry = entry->ai_next)
+				addresses.push_back(reinterpret_cast<const sockaddr_in *>(entry->ai_addr)->sin_addr.s_addr);
+			::freeaddrinfo(found);
+		}
+		give_host(call, canonical, addresses);
+	});
+	registry.add("gethostbyaddr", 3, [give_host](ApiCall &call) {
+		if (call.i32(2) != AF_INET || !call[0] || call.i32(1) != 4) {
+			call.fail(call.i32(2) != AF_INET ? 10047 : 10014);  // WSAEAFNOSUPPORT, WSAEFAULT
+			return;
+		}
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = call.load<uint32_t>(call[0]);
+		char name[1025] = {};
+		const bool local = (ntohl(address.sin_addr.s_addr) >> 24) == 127;
+		if ((!sandbox().network() && !local) ||
+			::getnameinfo(reinterpret_cast<const sockaddr *>(&address), sizeof address, name, sizeof name, nullptr, 0, NI_NAMEREQD)) {
+			call.fail(11001);
+			return;
+		}
+		give_host(call, name, {address.sin_addr.s_addr});
+	});
 }
 
 }
