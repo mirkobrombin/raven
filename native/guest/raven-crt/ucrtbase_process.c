@@ -432,3 +432,65 @@ OWN(int, _getw)(void *stream)
 	return fread(&value, sizeof value, 1, stream) == 1 ? value : -1;
 }
 OWN(int, _putw)(int value, void *stream) { return fwrite(&value, sizeof value, 1, stream) == 1 ? value : -1; }
+
+/* The first byte of the buffer is its size, the second becomes the length, and the line comes after them. */
+OWN(char *, _cgets)(char *buffer)
+{
+	if (!buffer || !buffer[0]) {
+		set_errno(22);
+		return NULL;
+	}
+	const unsigned room = (unsigned char)buffer[0];
+	unsigned count = 0;
+	for (int c = _getche(); c != '\r' && c != '\n' && c != -1; c = _getche())
+		if (c == '\b')
+			count -= count != 0;
+		else if (count + 1 < room)
+			buffer[2 + count++] = (char)c;
+	buffer[1] = (char)count;
+	buffer[2 + count] = 0;
+	return buffer + 2;
+}
+
+OWN(int, _cputws)(const wchar_t *text)
+{
+	if (!text) {
+		set_errno(22);
+		return -1;
+	}
+	for (; *text; ++text)
+		if (_putwch(*text) == 0xffff)
+			return -1;
+	return 0;
+}
+
+/* Formats for the console, whatever the standard output is. */
+OWN(int, __conio_common_vcwprintf)(unsigned long long options, const wchar_t *format, void *locale, va_list arguments)
+{
+	va_list copy;
+	va_copy(copy, arguments);
+	const int length = format ? __stdio_common_vswprintf(options, NULL, 0, format, locale, copy) : -1;
+	va_end(copy);
+	wchar_t *text = length >= 0 ? malloc(((size_t)length + 1) * sizeof *text) : NULL;
+	if (!text)
+		return -1;
+	__stdio_common_vswprintf(options, text, (size_t)length + 1, format, locale, arguments);
+	const int failed = raven_crt__cputws(text);
+	free(text);
+	return failed ? -1 : length;
+}
+
+OWN(int, __conio_common_vcprintf)(unsigned long long options, const char *format, void *locale, va_list arguments)
+{
+	va_list copy;
+	va_copy(copy, arguments);
+	const int length = format ? __stdio_common_vsprintf(options, NULL, 0, format, locale, copy) : -1;
+	va_end(copy);
+	char *text = length >= 0 ? malloc((size_t)length + 1) : NULL;
+	if (!text)
+		return -1;
+	__stdio_common_vsprintf(options, text, (size_t)length + 1, format, locale, arguments);
+	const int failed = _cputs(text);
+	free(text);
+	return failed ? -1 : length;
+}
