@@ -92,3 +92,94 @@ static BYTE *lay_out(const update *file, DWORD address, DWORD *size)
 		write_level(file, &out, 0, file->count, 0);
 	return out.bytes;
 }
+
+/* Whether only the relocations come after a section in the image, which the header alone points to. */
+static BOOL only_relocations_after(const image *file, int place)
+{
+	const int relocations = section_at(file, file->directories[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress);
+	for (int index = 0; index < file->header->NumberOfSections; ++index)
+		if (index != place && index != relocations && file->sections[index].VirtualAddress > file->sections[place].VirtualAddress)
+			return FALSE;
+	return TRUE;
+}
+
+/* Finds or makes the section for the resources, whose size in the image is `size`. The header of one that is made follows the others. */
+static int place_section(image *file, DWORD size)
+{
+	const DWORD step = file->optional->SectionAlignment;
+	const int place = section_at(file, file->directories[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress);
+	IMAGE_SECTION_HEADER *section = place < 0 ? NULL : &file->sections[place];
+	if (section && file->directories[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress == section->VirtualAddress) {
+		const DWORD before = aligned(max(section->Misc.VirtualSize, section->SizeOfRawData), step);
+		if (size <= before) {
+			section->Misc.VirtualSize = size;
+			return place;
+		}
+		if (only_relocations_after(file, place)) {
+			const DWORD moved = aligned(size, step) - before;
+			for (int index = 0; index < file->header->NumberOfSections; ++index)
+				if (file->sections[index].VirtualAddress > section->VirtualAddress) {
+					file->sections[index].VirtualAddress += moved;
+					file->directories[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress += moved;
+				}
+			section->Misc.VirtualSize = size;
+			return place;
+		}
+	}
+	const int count = file->header->NumberOfSections;
+	const BYTE *end = (const BYTE *)(file->sections + count + 1);
+	if (end > file->bytes + file->optional->SizeOfHeaders)
+		return -1;
+	/* A bound import list right after the headers would be overwritten: it only saves time, so the image goes without. */
+	file->directories[IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT] = (IMAGE_DATA_DIRECTORY){0};
+	DWORD address = step;
+	for (int index = 0; index < count; ++index)
+		address = max(address, aligned(file->sections[index].VirtualAddress + max(file->sections[index].Misc.VirtualSize, file->sections[index].SizeOfRawData), step));
+	file->sections[count] = (IMAGE_SECTION_HEADER){.Name = ".rsrc", .Misc.VirtualSize = size, .VirtualAddress = address,
+		.Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ};
+	++file->header->NumberOfSections;
+	return count;
+}
+
+/* Moves what points into the file rather than into the image: `from` on, everything lies `moved` further. */
+static void move_pointer(DWORD *pointer, DWORD from, DWORD moved)
+{
+	if (*pointer && *pointer >= from)
+		*pointer += moved;
+}
+
+static void move_debug_data(image *file, DWORD from, DWORD moved)
+{
+	const IMAGE_DATA_DIRECTORY *debug = &file->directories[IMAGE_DIRECTORY_ENTRY_DEBUG];
+	const int place = section_at(file, debug->VirtualAddress);
+	if (place < 0)
+		return;
+	const IMAGE_SECTION_HEADER *section = &file->sections[place];
+	const DWORD inside = debug->VirtualAddress - section->VirtualAddress;
+	if (inside > section->SizeOfRawData || debug->Size > section->SizeOfRawData - inside)
+		return;
+	IMAGE_DEBUG_DIRECTORY *entry = (IMAGE_DEBUG_DIRECTORY *)(file->bytes + section->PointerToRawData + inside);
+	for (DWORD count = debug->Size / sizeof *entry; count; --count, ++entry)
+		move_pointer(&entry->PointerToRawData, from, moved);
+}
+
+/* The file up to `end`, the resources at `before` and the rest of the file from `after` on. */
+static BOOL write_parts(const WCHAR *path, const image *file, DWORD end, DWORD before, const BYTE *resources, DWORD size, DWORD raw, DWORD after)
+{
+	static const BYTE nothing[512];
+	const HANDLE target = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	DWORD count;
+	if (target == INVALID_HANDLE_VALUE)
+		return FALSE;
+	BOOL worked = WriteFile(target, file->bytes, end, &count, NULL);
+	for (DWORD gap = before - end; worked && gap; gap -= count)
+		worked = WriteFile(target, nothing, min(gap, sizeof nothing), &count, NULL);
+	worked = worked && WriteFile(target, resources, size, &count, NULL);
+	for (DWORD gap = raw - size; worked && gap; gap -= count)
+		worked = WriteFile(target, nothing, min(gap, sizeof nothing), &count, NULL);
+	if (worked && after < file->size)
+		worked = WriteFile(target, file->bytes + after, file->size - after, &count, NULL);
+	worked = worked && SetEndOfFile(target);
+	CloseHandle(target);
+	return worked;
+}
