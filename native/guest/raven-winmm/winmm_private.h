@@ -4,7 +4,7 @@
  * The runtime's winmm.dll forwards these exports here, so the callbacks run on guest threads of this component: the multimedia timers on
  * one timer thread as on Windows, each wave device's buffers on a thread of its own. Samples go through the shared page of a stream of
  * the runtime's sound engine (raven_audio.h) without leaving the guest. What stays with the runtime is the clock (timeGetTime and its
- * period), the MIDI and auxiliary devices the machine lacks, and the mmio file functions.
+ * period) and the mmio file functions.
  */
 #pragma once
 
@@ -44,6 +44,9 @@ void notify_send(const notify *notify, HANDLE handle, UINT message, DWORD_PTR fi
 /* user32 is the program's: it is looked up when a window or a thread is to be posted to, so the component imports nothing beyond the
  * kernel and the runtime. */
 FARPROC user32_function(const char *name);
+
+MMRESULT midi_error_text(MMRESULT error, WCHAR *text, UINT size);
+MMRESULT midi_error_text_ascii(MMRESULT error, char *text, UINT size);
 
 /* The scale the speakers line of the mixer sets for every wave output, 0 to 1; changing it updates the open devices. */
 float master_volume(void);
