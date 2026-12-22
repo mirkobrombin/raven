@@ -69,6 +69,10 @@ public:
 	std::vector<uint8_t> carry;
 };
 
+// The directory of pipes, \Device\NamedPipe, which native calls open to make and find pipes relative to it.
+class PipeDirectory : public KernelObject {
+};
+
 // An overlapped operation that has not finished: the pipe it runs on, so closing or cancelling can end it.
 struct PendingIo {
 	std::weak_ptr<PipeObject> pipe;
@@ -89,6 +93,9 @@ bool ensure_pipe_connected(PipeObject &pipe);
 void register_pipe_api(ApiRegistry &registry, KernelContext &context);
 // The Windows form of a pipe path, "\\.\pipe\name": the name without the prefix, or nothing for any other path.
 std::optional<std::u16string> pipe_name_of(std::u16string_view path);
+// The name of the pipe an OBJECT_ATTRIBUTES leads to, by the names the native API has for pipes, by the directory of pipes or by a server
+// end it is opened relative to; empty for that directory itself, and nothing when it leads elsewhere.
+std::optional<std::u16string> pipe_object_name(KernelContext &context, ApiCall &call, uint64_t attributes);
 // CreateFile on a pipe path; false when the path names no pipe.
 bool open_pipe_client(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags);
 // ReadFile and WriteFile on a pipe handle; false when the handle is no pipe.
