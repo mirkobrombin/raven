@@ -253,3 +253,81 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("WSAConnectByNameW", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, true); });
 	registry.add("WSAConnectByNameA", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, false); });
+
+	// WSAJoinLeaf(socket, address, size, caller data, callee data, two qualities of service, flags) makes a datagram socket a member of a
+	// multicast group; the socket itself stands for the leaf.
+	registry.add("WSAJoinLeaf", 8, [&objects](ApiCall &call) {
+		const auto socket = objects.object_as<SocketObject>(call[0]);
+		if (!socket || !call[1] || call.i32(2) < 16) {
+			call.fail(socket ? wsaefault : wsaenotsock, UINT64_MAX);
+			return;
+		}
+		const auto address = call.read(call[1], std::min<size_t>(call.u32(2), 28));
+		int status = -1;
+		errno = EAFNOSUPPORT;
+		if (address[0] == AF_INET) {
+			ip_mreqn group{};
+			std::memcpy(&group.imr_multiaddr, address.data() + 4, 4);
+			status = ::setsockopt(socket->descriptor, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof group);
+		} else if (address[0] == 23 && address.size() == 28) {
+			ipv6_mreq group{};
+			std::memcpy(&group.ipv6mr_multiaddr, address.data() + 8, 16);
+			std::memcpy(&group.ipv6mr_interface, address.data() + 24, 4);
+			status = ::setsockopt(socket->descriptor, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, &group, sizeof group);
+		}
+		if (status)
+			call.fail(errno == ENOPROTOOPT ? wsaenoprotoopt : errno == EADDRINUSE ? 10048 : errno == ENODEV ? wsaenetunreach : wsaeinval, UINT64_MAX);
+		else
+			call.ret(call[0]);
+	});
+	// TCP carries no data with a disconnection: these are shutdown for one direction.
+	for (const auto &[name, direction] : {std::pair{"WSASendDisconnect", 1}, std::pair{"WSARecvDisconnect", 0}})
+		registry.add(name, 2, [&registry, direction = uint64_t(direction)](ApiCall &call) {
+			auto plain = call.with({call[0], direction});
+			registry.find("shutdown")->second(plain);
+			call.ret(plain.result);
+		});
+
+	// ---- sharing ----
+	// WSADuplicateSocket(socket, process, info): the socket gets a handle in the process, and the structure, given to WSASocket there,
+	// names it.
+	for (const bool wide : {true, false})
+		registry.add(wide ? "WSADuplicateSocketW" : "WSADuplicateSocketA", 3, [&registry, &objects, wide](ApiCall &call) {
+			const auto socket = objects.object_as<SocketObject>(call[0]);
+			if (!socket || !call[2]) {
+				call.fail(socket ? wsaefault : wsaenotsock, UINT64_MAX);
+				return;
+			}
+			int family = AF_INET, protocol = 0;
+			socklen_t size = sizeof family;
+			::getsockopt(socket->descriptor, SOL_SOCKET, SO_DOMAIN, &family, &size);
+			size = sizeof protocol;
+			::getsockopt(socket->descriptor, SOL_SOCKET, SO_PROTOCOL, &protocol, &size);
+			auto open = call.with({0x40, 0, call.u32(1)});
+			registry.find("OpenProcess")->second(open);
+			if (!open.result) {
+				call.fail(wsaeinval, UINT64_MAX);
+				return;
+			}
+			auto slot = call.with({});
+			const uint64_t value = slot.lend(std::vector<uint8_t>(8, 0));
+			auto duplicate = slot.with({UINT64_MAX, call[0], open.result, value, 0, 0, 2});
+			registry.find("DuplicateHandle")->second(duplicate);
+			objects.close(open.result);
+			if (!duplicate.result) {
+				call.fail(wsaebadf, UINT64_MAX);
+				return;
+			}
+			std::vector<uint8_t> info(wide ? 628 : 372, 0);
+			const auto put = [&info](size_t at, uint32_t number) { std::memcpy(info.data() + at, &number, 4); };
+			put(40, 1);
+			put(72, 2);
+			put(76, family == AF_INET6 ? 23 : uint32_t(family));
+			put(80, family == AF_INET6 ? 28 : 16);
+			put(84, family == AF_INET6 ? 28 : 16);
+			put(88, uint32_t(socket->type & 0xf));
+			put(92, uint32_t(protocol));
+			put(112, duplicate.load<uint32_t>(value));
+			call.write(call[2], info);
+			call.ret(0);
+		});
