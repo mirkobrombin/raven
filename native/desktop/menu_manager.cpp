@@ -470,6 +470,74 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		write_item_info(call, call[3], info);
 		call.ret(1);
 	});
+	// MENUINFO: size, mask, style, largest height, background brush, help id, the program's own value.
+	registry.add("GetMenuInfo", 2, [this](ApiCall &call) {
+		const auto *menu = objects.menu(call[0]);
+		const size_t width = call.pointer_width(), size = width == 4 ? 28 : 40;
+		if (!menu || call.load<uint32_t>(call[1]) != size) {
+			call.fail(menu ? 87 : 1401);
+			return;
+		}
+		const uint32_t mask = call.load<uint32_t>(call[1] + 4);
+		if (mask & 0x10) call.store<uint32_t>(call[1] + 8, menu->style);
+		if (mask & 1) call.store<uint32_t>(call[1] + 12, menu->max_height);
+		if (mask & 2) call.store_pointer(call[1] + 16, menu->background);
+		if (mask & 4) call.store<uint32_t>(call[1] + 16 + width, menu->help);
+		if (mask & 8) call.store_pointer(call[1] + size - width, menu->data);
+		call.ret(1);
+	});
+	registry.add("SetMenuInfo", 2, [this](ApiCall &call) {
+		const size_t width = call.pointer_width(), size = width == 4 ? 28 : 40;
+		if (!objects.menu(call[0]) || call.load<uint32_t>(call[1]) != size) {
+			call.fail(objects.menu(call[0]) ? 87 : 1401);
+			return;
+		}
+		const uint32_t mask = call.load<uint32_t>(call[1] + 4);
+		std::vector<uint64_t> wanted{call[0]};
+		for (size_t at = 0; at < wanted.size() && at < 10000; ++at) {
+			auto *menu = objects.edit_menu(wanted[at]);
+			if (!menu)
+				continue;
+			if (mask & 0x10) menu->style = call.load<uint32_t>(call[1] + 8);
+			if (mask & 1) menu->max_height = call.load<uint32_t>(call[1] + 12);
+			if (mask & 2) menu->background = call.load_pointer(call[1] + 16);
+			if (mask & 4) menu->help = call.load<uint32_t>(call[1] + 16 + width);
+			if (mask & 8) menu->data = call.load_pointer(call[1] + size - width);
+			// MIM_APPLYTOSUBMENUS.
+			if (mask & 0x80000000U)
+				for (const auto &item : menu->items)
+					if (item.submenu)
+						wanted.push_back(item.submenu);
+		}
+		call.ret(1);
+	});
+	// HiliteMenuItem(window, menu, item, flags): an item of the menu bar lights up, or no longer does.
+	registry.add("HiliteMenuItem", 4, [this, locate](ApiCall &call) {
+		const auto where = locate(call[1], call.u32(2), call.u32(3));
+		if (!where.found) {
+			call.fail(1456);
+			return;
+		}
+		auto &item = objects.edit_menu(where.menu)->items[where.index];
+		item.state = (item.state & ~state_hilite) | (call.u32(3) & state_hilite);
+		call.ret(1);
+	});
+	registry.add("GetMenuCheckMarkDimensions", 0, [](ApiCall &call) { call.ret(15 | 15 << 16); });
+	// CopyAcceleratorTable(table, entries, count): how many entries there are when no place for them is given, else how many were copied.
+	for (const char *name : {"CopyAcceleratorTableW", "CopyAcceleratorTableA"})
+		registry.add(name, 3, [this](ApiCall &call) {
+			const auto *table = objects.accelerators(call[0]);
+			if (!table) {
+				call.fail(1403);
+				return;
+			}
+			const size_t count = call[1] ? std::min(table->size(), size_t(std::max(call.i32(2), 0))) : table->size();
+			for (size_t index = 0; call[1] && index < count; ++index) {
+				const uint16_t words[] = {(*table)[index].flags, (*table)[index].key, (*table)[index].command};
+				call.write(call[1] + index * 6, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(words), 6));
+			}
+			call.ret(count);
+		});
 	registry.add("GetMenuBarInfo", 4, [this](ApiCall &call) {
 		const auto *window = std::as_const(objects).window(call[0]);
 		if (!window || !window->menu) {
