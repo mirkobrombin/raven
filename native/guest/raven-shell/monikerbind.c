@@ -678,3 +678,40 @@ HRESULT raven_moniker_save(moniker *self, IStream *stream)
 		return E_NOTIMPL;
 	}
 }
+
+HRESULT raven_moniker_load(moniker *self, IStream *stream)
+{
+	IMoniker **parts;
+	ULONG count;
+	HRESULT result;
+	switch (self->kind) {
+	case KIND_FILE:
+		return load_file(self, stream);
+	case KIND_ITEM:
+		result = load_text(&self->delimiter, stream);
+		return SUCCEEDED(result) ? load_text(&self->text, stream) : result;
+	case KIND_ANTI:
+		return get(stream, &count, 4);
+	case KIND_CLASS:
+	case KIND_NEW:
+		result = get(stream, &self->clsid, sizeof self->clsid);
+		return SUCCEEDED(result) ? get(stream, &count, 4) : result;
+	case KIND_COMPOSITE:
+		result = get(stream, &count, 4);
+		if (FAILED(result) || self->count || !count || count > 1024)
+			return FAILED(result) ? result : E_UNEXPECTED;
+		parts = HeapAlloc(GetProcessHeap(), 0, count * sizeof *parts);
+		if (!parts)
+			return E_OUTOFMEMORY;
+		HeapFree(GetProcessHeap(), 0, self->parts);
+		self->parts = parts;
+		while (SUCCEEDED(result) && self->count < count) {
+			result = OleLoadFromStream(stream, &IID_IMoniker, (void **)&parts[self->count]);
+			if (SUCCEEDED(result) && raven_moniker_of(parts[self->count++]) && raven_moniker_of(parts[self->count - 1])->kind == KIND_COMPOSITE)
+				result = E_UNEXPECTED;
+		}
+		return result;
+	default:
+		return E_NOTIMPL;
+	}
+}
