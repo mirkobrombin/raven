@@ -173,3 +173,83 @@ NATIVE(NTSTATUS) RtlLookupAtomInAtomTable(atom_table *table, const WCHAR *name, 
 		*atom = (ATOM)(FIRST_ATOM + place);
 	return found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
+
+NATIVE(NTSTATUS) RtlAddAtomToAtomTable(atom_table *table, const WCHAR *name, ATOM *atom)
+{
+	ATOM number;
+	if (number_atom(name, &number))
+		return RtlLookupAtomInAtomTable(table, name, atom);
+	const int length = lstrlenW(name);
+	if (!length)
+		return STATUS_OBJECT_NAME_INVALID;
+	if (length > 255)
+		return STATUS_INVALID_PARAMETER;
+	NTSTATUS status = STATUS_SUCCESS;
+	AcquireSRWLockExclusive(&table->lock);
+	ULONG place = place_of(table, name);
+	if (place == table->count) {
+		for (place = 0; place < table->count && table->atoms[place].name;)
+			++place;
+		if (place == table->room) {
+			void *more = place < 0x4000 ? allocate((table->room + 64) * sizeof *table->atoms) : NULL;
+			if (more) {
+				CopyMemory(more, table->atoms, table->count * sizeof *table->atoms);
+				release(table->atoms);
+				table->atoms = more;
+				table->room += 64;
+			} else {
+				status = STATUS_NO_MEMORY;
+			}
+		}
+		if (NT_SUCCESS(status) && (table->atoms[place].name = allocate((length + 1) * sizeof(WCHAR)))) {
+			lstrcpyW(table->atoms[place].name, name);
+			table->atoms[place].uses = 0;
+			if (place == table->count)
+				++table->count;
+		} else {
+			status = STATUS_NO_MEMORY;
+		}
+	}
+	if (NT_SUCCESS(status)) {
+		++table->atoms[place].uses;
+		if (atom)
+			*atom = (ATOM)(FIRST_ATOM + place);
+	}
+	ReleaseSRWLockExclusive(&table->lock);
+	return status;
+}
+
+static BOOL in_table(const atom_table *table, ATOM atom)
+{
+	return atom >= FIRST_ATOM && atom - FIRST_ATOM < (int)table->count && table->atoms[atom - FIRST_ATOM].name;
+}
+
+NATIVE(NTSTATUS) RtlDeleteAtomFromAtomTable(atom_table *table, ATOM atom)
+{
+	if (atom && atom < FIRST_ATOM)
+		return STATUS_SUCCESS;
+	NTSTATUS status = STATUS_INVALID_HANDLE;
+	AcquireSRWLockExclusive(&table->lock);
+	if (in_table(table, atom)) {
+		ULONG *const uses = &table->atoms[atom - FIRST_ATOM].uses;
+		status = *uses & PINNED ? STATUS_WAS_LOCKED : STATUS_SUCCESS;
+		if (!(*uses & PINNED) && !--*uses) {
+			release(table->atoms[atom - FIRST_ATOM].name);
+			table->atoms[atom - FIRST_ATOM].name = NULL;
+		}
+	}
+	ReleaseSRWLockExclusive(&table->lock);
+	return status;
+}
+
+NATIVE(NTSTATUS) RtlPinAtomInAtomTable(atom_table *table, ATOM atom)
+{
+	if (atom && atom < FIRST_ATOM)
+		return STATUS_SUCCESS;
+	AcquireSRWLockExclusive(&table->lock);
+	const BOOL found = in_table(table, atom);
+	if (found)
+		table->atoms[atom - FIRST_ATOM].uses |= PINNED;
+	ReleaseSRWLockExclusive(&table->lock);
+	return found ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+}
