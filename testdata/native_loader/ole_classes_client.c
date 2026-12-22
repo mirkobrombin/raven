@@ -301,3 +301,35 @@ static int calls(void)
 		return 65;
 	return CoFileTimeNow(&now) || !now.dwHighDateTime || HIWORD(OleBuildVersion()) != 23 ? 66 : 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	OleInitialize(NULL);
+	put(OWN_KEY, L"Raven Test Object");
+	put(OWN_KEY L"\\ProgID", L"Raven.Test.1");
+	put(OWN_KEY L"\\AuxUserType\\2", L"Test");
+	put(OWN_KEY L"\\MiscStatus", L"2");
+	put(OWN_KEY L"\\MiscStatus\\1", L"17");
+	put(OWN_KEY L"\\Verb\\0", L"&Edit,0,2");
+	put(OWN_KEY L"\\Verb\\-3", L"Hide,0,1");
+	put(OWN_KEY L"\\DataFormats\\GetSet\\0", L"13,1,1,1");
+	put(OWN_KEY L"\\DataFormats\\GetSet\\1", L"Raven Test Format,1,1,2");
+	put(OTHER_KEY, L"Raven Other Object");
+	put(L"Software\\Classes\\Raven.Test.1\\CLSID", L"{6B1F2C10-3D1E-4A57-9C11-524156454E01}");
+	put(L"Software\\Classes\\.rvntest", L"Raven.Test.1");
+	put(L"Software\\Classes\\FileType\\{6B1F2C10-3D1E-4A57-9C11-524156454E01}\\0", L"2,5,,524156454e");
+	failed = names();
+	if (!failed)
+		failed = lists();
+	if (!failed)
+		failed = replacements();
+	if (!failed)
+		failed = listeners();
+	if (!failed)
+		failed = menus();
+	if (!failed)
+		failed = calls();
+	OleUninitialize();
+	return failed;
+}
