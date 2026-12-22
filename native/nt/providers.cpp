@@ -4169,6 +4169,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	__atomic_store_n(&served_block[theme_state / 8], classic_theme() ? 1 : 2, __ATOMIC_RELEASE);
 	paths.set_package_roots([&hive] { return virtual_package_roots(hive); });
 	register_registry_api(api_registry, kernel, hive);
+	register_registry_tree_api(api_registry, kernel, hive);
+	register_policy_api(api_registry, kernel, hive);
+	register_object_security_api(api_registry, kernel);
 	register_service_api(api_registry, kernel, hive);
 	register_shell_api(api_registry, kernel, hive);
 	NativeProfile profile(process, environment, prefix);
