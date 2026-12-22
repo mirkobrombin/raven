@@ -286,3 +286,75 @@ __declspec(dllexport) HRESULT WINAPI MFWrapMediaType(IMFMediaType *original, REF
 		*out = type;
 	return status;
 }
+
+__declspec(dllexport) HRESULT WINAPI MFUnwrapMediaType(IMFMediaType *wrapped, IMFMediaType **out)
+{
+	IMFMediaType *type;
+	UINT8 *bytes;
+	UINT32 size;
+	HRESULT status;
+	if (!wrapped || !out)
+		return E_POINTER;
+	*out = NULL;
+	status = IMFMediaType_GetAllocatedBlob(wrapped, &MF_MT_WRAPPED_TYPE, &bytes, &size);
+	if (FAILED(status))
+		return status;
+	status = MFCreateMediaType(&type);
+	if (SUCCEEDED(status) && FAILED(status = MFInitAttributesFromBlob((IMFAttributes *)type, bytes, size)))
+		IMFMediaType_Release(type);
+	else if (SUCCEEDED(status))
+		*out = type;
+	CoTaskMemFree(bytes);
+	return status;
+}
+
+/* Frame rates ------------------------------------------------------------------------------------------------ */
+
+/* The times of the usual rates, which are not always the nearest number of 100 nanoseconds. */
+static const struct {
+	UINT32 numerator, denominator, time;
+} rates[] = {
+	{60000, 1001, 166833}, {30000, 1001, 333667}, {24000, 1001, 417188}, {60, 1, 166667}, {30, 1, 333333}, {50, 1, 200000}, {25, 1, 400000}, {24, 1, 416667}
+};
+
+enum { SECOND = 10000000 };
+
+__declspec(dllexport) HRESULT WINAPI MFFrameRateToAverageTimePerFrame(UINT32 numerator, UINT32 denominator, UINT64 *out)
+{
+	if (!out)
+		return E_POINTER;
+	for (size_t index = 0; index < ARRAYSIZE(rates); ++index)
+		if ((UINT64)rates[index].numerator * denominator == (UINT64)numerator * rates[index].denominator && denominator) {
+			*out = rates[index].time;
+			return S_OK;
+		}
+	*out = numerator ? (UINT64)SECOND * denominator / numerator : 0;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFAverageTimePerFrameToFrameRate(UINT64 time, UINT32 *numerator, UINT32 *denominator)
+{
+	UINT32 larger = SECOND, smaller;
+	if (!numerator || !denominator)
+		return E_POINTER;
+	*numerator = *denominator = 0;
+	if (!time)
+		return S_OK;
+	for (size_t index = 0; index < ARRAYSIZE(rates); ++index)
+		if (time + 30 >= rates[index].time && time <= rates[index].time + 30) {
+			*numerator = rates[index].numerator;
+			*denominator = rates[index].denominator;
+			return S_OK;
+		}
+	/* A frame that stays longer than ten seconds has no rate. */
+	if (time > (UINT64)SECOND * 10)
+		return S_OK;
+	for (smaller = (UINT32)time; smaller;) {
+		const UINT32 rest = larger % smaller;
+		larger = smaller;
+		smaller = rest;
+	}
+	*numerator = SECOND / larger;
+	*denominator = (UINT32)time / larger;
+	return S_OK;
+}
