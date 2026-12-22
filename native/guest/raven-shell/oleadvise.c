@@ -280,3 +280,98 @@ static HRESULT WINAPI data_SendOnDataChange(IDataAdviseHolder *iface, IDataObjec
 
 static const IDataAdviseHolderVtbl data_vtbl = {data_QueryInterface, data_AddRef, data_Release, data_Advise, data_Unadvise, data_EnumAdvise,
 	data_SendOnDataChange};
+
+HRESULT WINAPI CreateDataAdviseHolder(LPDATAADVISEHOLDER *out)
+{
+	if (!out)
+		return E_POINTER;
+	data_holder *holder = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *holder);
+	*out = holder ? &holder->iface : NULL;
+	if (!holder)
+		return E_OUTOFMEMORY;
+	holder->iface.lpVtbl = (IDataAdviseHolderVtbl *)&data_vtbl;
+	holder->refs = 1;
+	return S_OK;
+}
+
+/* --- Listeners for the document. --- */
+
+typedef struct {
+	IOleAdviseHolder iface;
+	LONG refs;
+	listener_list list;
+} document_holder;
+
+static HRESULT WINAPI document_QueryInterface(IOleAdviseHolder *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IOleAdviseHolder) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IOleAdviseHolder_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI document_AddRef(IOleAdviseHolder *iface)
+{
+	return InterlockedIncrement(&((document_holder *)iface)->refs);
+}
+
+static ULONG WINAPI document_Release(IOleAdviseHolder *iface)
+{
+	document_holder *self = (document_holder *)iface;
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		drop_listeners(&self->list);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI document_Advise(IOleAdviseHolder *iface, IAdviseSink *sink, DWORD *connection)
+{
+	if (!sink || !connection)
+		return E_INVALIDARG;
+	*connection = 0;
+	return add_listener(&((document_holder *)iface)->list, NULL, 0, sink, connection);
+}
+
+static HRESULT WINAPI document_Unadvise(IOleAdviseHolder *iface, DWORD connection)
+{
+	return remove_listener(&((document_holder *)iface)->list, connection);
+}
+
+static HRESULT WINAPI document_EnumAdvise(IOleAdviseHolder *iface, IEnumSTATDATA **out)
+{
+	return out ? enumerate(&((document_holder *)iface)->list, 0, out) : E_POINTER;
+}
+
+enum document_event { RENAMED, SAVED, CLOSED };
+
+static HRESULT send(IOleAdviseHolder *iface, enum document_event event, IMoniker *name)
+{
+	IEnumSTATDATA *listeners;
+	STATDATA item;
+	const HRESULT result = enumerate(&((document_holder *)iface)->list, 0, &listeners);
+	if (FAILED(result))
+		return result;
+	IOleAdviseHolder_AddRef(iface);
+	while (IEnumSTATDATA_Next(listeners, 1, &item, NULL) == S_OK) {
+		if (event == RENAMED)
+			IAdviseSink_OnRename(item.pAdvSink, name);
+		else if (event == SAVED)
+			IAdviseSink_OnSave(item.pAdvSink);
+		else
+			IAdviseSink_OnClose(item.pAdvSink);
+		release_listener(&item);
+	}
+	IEnumSTATDATA_Release(listeners);
+	IOleAdviseHolder_Release(iface);
+	return S_OK;
+}
+
+static HRESULT WINAPI document_SendOnRename(IOleAdviseHolder *iface, IMoniker *name)
+{
+	return send(iface, RENAMED, name);
+}
