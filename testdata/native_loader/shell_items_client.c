@@ -218,3 +218,23 @@ static int try_opening(void)
 		return 56;
 	return 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	CoInitialize(NULL);
+	GetTempPathW(MAX_PATH, folder);
+	lstrcatW(folder, L"raven-shell-items");
+	CreateDirectoryW(folder, NULL);
+	lstrcpyW(first, folder);
+	lstrcatW(first, L"\\first.txt");
+	lstrcpyW(second, folder);
+	lstrcatW(second, L"\\second.txt");
+	if (!write_file(first) || !write_file(second) || !(place = SHSimpleIDListFromPath(folder)))
+		return 1;
+	children[0] = (ITEMIDLIST *)SHSimpleIDListFromPath(L"first.txt");
+	children[1] = (ITEMIDLIST *)SHSimpleIDListFromPath(L"second.txt");
+	if ((failed = try_lists()) || (failed = try_items()) || (failed = try_files()) || (failed = try_opening()))
+		return failed;
+	return 0;
+}
