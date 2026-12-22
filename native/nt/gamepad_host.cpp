@@ -42,6 +42,44 @@ public:
 	OpenGamepad(const OpenGamepad &) = delete;
 	OpenGamepad &operator=(const OpenGamepad &) = delete;
 
+	// Takes the events that have come; false when the device is gone.
+	bool update()
+	{
+		input_event events[64];
+		while (descriptor >= 0) {
+			const auto size = ::read(descriptor, events, sizeof events);
+			if (size < 0)
+				return errno == EAGAIN || errno == EINTR;
+			for (size_t i = 0; i < size_t(size) / sizeof(input_event); ++i) {
+				const auto &event = events[i];
+				if (event.type == EV_SYN && event.code == SYN_DROPPED)
+					synchronize();
+				else if (event.type == EV_KEY)
+					pad.key(event.code, event.value != 0);
+				else if (event.type == EV_ABS)
+					pad.axis(event.code, event.value);
+			}
+		}
+		return true;
+	}
+	bool rumble(uint16_t low, uint16_t high)
+	{
+		if (!pad.description.rumble || !writable)
+			return false;
+		// One effect, written over with each change, long enough to last until the next.
+		effect.type = FF_RUMBLE;
+		effect.u.rumble.strong_magnitude = low;
+		effect.u.rumble.weak_magnitude = high;
+		effect.replay.length = 0xffff;
+		if (::ioctl(descriptor, EVIOCSFF, &effect) < 0)
+			return false;
+		input_event play{};
+		play.type = EV_FF;
+		play.code = uint16_t(effect.id);
+		play.value = low || high;
+		return ::write(descriptor, &play, sizeof play) == ssize_t(sizeof play);
+	}
+
 	Gamepad pad;
 
 private:
