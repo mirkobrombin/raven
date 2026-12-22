@@ -345,3 +345,90 @@ OWN(int, _wmktemp_s)(wchar_t *name, size_t size)
 	set_errno(22);
 	return 22;
 }
+
+OWN(int, _mktemp_s)(char *name, size_t size)
+{
+	if (name && strnlen(name, size) < size)
+		return _mktemp(name) ? 0 : *_errno();
+	if (name && size)
+		*name = 0;
+	set_errno(22);
+	return 22;
+}
+
+OWN(int, _wtmpnam_s)(wchar_t *buffer, size_t size)
+{
+	wchar_t name[MAX_PATH];
+	const int made = buffer && size && _wtmpnam(name), error = made ? (wcslen(name) < size ? 0 : 34) : 22;
+	if (!error)
+		memcpy(buffer, name, (wcslen(name) + 1) * sizeof *buffer);
+	else if (buffer && size)
+		*buffer = 0;
+	if (error)
+		set_errno(error);
+	return error;
+}
+
+OWN(int, tmpfile_s)(void **out)
+{
+	if (!out) {
+		set_errno(22);
+		return 22;
+	}
+	*out = tmpfile();
+	return *out ? 0 : 13;
+}
+
+/* The files of tmpfile go when they are closed, and no stream is listed apart from its owner: neither function finds any. */
+OWN(int, _rmtmp)(void) { return 0; }
+OWN(int, _fcloseall)(void) { return 0; }
+
+/* ---- lines, words and the console ---- */
+
+static size_t read_line(void *text, size_t room, int wide)
+{
+	size_t count = 0;
+	for (;;) {
+		const int c = wide ? (int)fgetwc(__acrt_iob_func(0)) : fgetc(__acrt_iob_func(0));
+		if (c == (wide ? 0xffff : -1))
+			return count ? count : (size_t)-1;
+		if (c == '\n')
+			return count;
+		if (count + 1 >= room)
+			return (size_t)-2;
+		if (wide)
+			((wchar_t *)text)[count++] = (wchar_t)c;
+		else
+			((char *)text)[count++] = (char)c;
+	}
+}
+
+OWN(char *, gets_s)(char *text, size_t size)
+{
+	const size_t count = text && size ? read_line(text, size, 0) : (size_t)-2;
+	if (text && size)
+		text[count >= (size_t)-2 ? 0 : count] = 0;
+	if (count == (size_t)-2)
+		set_errno(text && size ? 34 : 22);
+	return count >= (size_t)-2 ? NULL : text;
+}
+
+OWN(wchar_t *, _getws)(wchar_t *text)
+{
+	const size_t count = text ? read_line(text, (size_t)-1 / 4, 1) : (size_t)-1;
+	if (count >= (size_t)-2)
+		return NULL;
+	text[count] = 0;
+	return text;
+}
+
+OWN(char *, gets)(char *text) { return raven_crt_gets_s(text, (size_t)-1 / 4); }
+OWN(wint_t, getwchar)(void) { return fgetwc(__acrt_iob_func(0)); }
+OWN(wint_t, putwchar)(wchar_t c) { return fputwc(c, __acrt_iob_func(1)); }
+
+OWN(int, _getw)(void *stream)
+{
+	int value;
+	return fread(&value, sizeof value, 1, stream) == 1 ? value : -1;
+}
+OWN(int, _putw)(int value, void *stream) { return fwrite(&value, sizeof value, 1, stream) == 1 ? value : -1; }
