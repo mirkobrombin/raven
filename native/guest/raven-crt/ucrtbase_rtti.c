@@ -267,3 +267,71 @@ static int cxx_record(const EXCEPTION_RECORD *record)
 	return record && record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 3 && record->ExceptionInformation[0] >= CXX_MAGIC_FIRST &&
 		record->ExceptionInformation[0] <= CXX_MAGIC_LAST;
 }
+
+OWN(void, __DestructExceptionObject)(EXCEPTION_RECORD *record, int may_not_throw)
+{
+	const cxx_throw_info *info = cxx_record(record) ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
+	if (!info || !info->destructor || !record->ExceptionInformation[1])
+		return;
+#ifdef _WIN64
+	const char *const base = (const char *)record->ExceptionInformation[3];
+#endif
+	((void (THISCALL *)(void *))DESCRIBED(base, info->destructor))((void *)record->ExceptionInformation[1]);
+}
+
+/* A library's callback for memory the Windows Runtime could not get. */
+static void *volatile memory_callback;
+OWN(void *, _SetWinRTOutOfMemoryExceptionCallback)(void *callback) { return InterlockedExchangePointer(&memory_callback, callback); }
+
+/* ---- structured exceptions of older 32-bit programs ---- */
+
+#ifdef __i386__
+
+/* The frame of the first compilers: the scope table and the current level after the link, both in the clear, and -1 for no level. */
+typedef struct { void *stack; EXCEPTION_POINTERS *pointers; cxx_registration link; const seh4_scope *scopes; int level; } seh3_frame;
+
+static seh3_frame *seh3_of(cxx_registration *link) { return (seh3_frame *)((char *)link - offsetof(seh3_frame, link)); }
+
+OWN(void, _global_unwind2)(cxx_registration *link) { raven_unwind(link, NULL, NULL, NULL); }
+
+/* Runs the __finally blocks between the frame's level and the one asked for. */
+OWN(void, _local_unwind2)(cxx_registration *link, int level)
+{
+	seh3_frame *frame = seh3_of(link);
+	while (frame->level != -1 && frame->level != level) {
+		const seh4_scope *scope = &frame->scopes[frame->level];
+		frame->level = scope->enclosing;
+		if (!scope->filter)
+			raven_call_with_frame(scope->handler, frame + 1);
+	}
+}
+
+OWN(void, _local_unwind4)(const UINT_PTR *cookie, cxx_registration *link, int level)
+{
+	seh4_frame *frame = (seh4_frame *)((char *)link - offsetof(seh4_frame, link));
+	seh4_local_unwind(frame, (const seh4_table *)(frame->table ^ *cookie), level, (char *)(frame + 1));
+}
+
+/* Registers a C++ function's frame: the handler comes in EAX, and the function goes on with EBP set, the link and the state -1 in place. */
+__asm__(".section .drectve\n\t.ascii \" -export:_EH_prolog -export:_chkesp\"\n"
+	".text\n"
+	".globl __EH_prolog\n"
+	"__EH_prolog:\n\t"
+	"pushl $-1\n\t"
+	"pushl %eax\n\t"
+	"movl %fs:0, %eax\n\t"
+	"pushl %eax\n\t"
+	"movl %esp, %fs:0\n\t"
+	"movl 12(%esp), %eax\n\t"
+	"movl %ebp, 12(%esp)\n\t"
+	"leal 12(%esp), %ebp\n\t"
+	"pushl %eax\n\t"
+	"ret\n"
+	/* Debug builds compare the stack pointer around each call, and come here with the result in the flags. */
+	".globl __chkesp\n"
+	"__chkesp:\n\t"
+	"jnz 1f\n\t"
+	"ret\n"
+	"1:\tcall _abort\n");
+
+#endif
