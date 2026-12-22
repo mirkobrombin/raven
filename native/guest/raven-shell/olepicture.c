@@ -171,3 +171,69 @@ static HRESULT draw_metafile(HGLOBAL memory, HDC dc, const RECTL *bounds)
 	GlobalUnlock(memory);
 	return played ? S_OK : E_FAIL;
 }
+
+HRESULT raven_draw_picture(CLIPFORMAT format, const STGMEDIUM *medium, HDC dc, const RECTL *bounds)
+{
+	const int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top;
+	const RECT rect = {bounds->left, bounds->top, bounds->right, bounds->bottom};
+	BITMAP shape;
+	BOOL drawn = FALSE;
+	if (!medium->hGlobal)
+		return OLE_E_BLANK;
+	if (format == CF_METAFILEPICT)
+		return draw_metafile(medium->hGlobal, dc, bounds);
+	if (format == CF_ENHMETAFILE) {
+		drawn = PlayEnhMetaFile(dc, medium->hEnhMetaFile, &rect);
+	} else if (format == CF_DIB) {
+		const BITMAPINFOHEADER *header = GlobalLock(medium->hGlobal);
+		if (!header)
+			return OLE_E_BLANK;
+		drawn = StretchDIBits(dc, bounds->left, bounds->top, width, height, 0, 0, header->biWidth, header->biHeight < 0 ? -header->biHeight : header->biHeight,
+			bits_of(header), (const BITMAPINFO *)header, DIB_RGB_COLORS, SRCCOPY) != 0;
+		GlobalUnlock(medium->hGlobal);
+	} else if (format == CF_BITMAP && GetObjectW(medium->hBitmap, sizeof shape, &shape)) {
+		HDC from = CreateCompatibleDC(dc);
+		HGDIOBJ before = SelectObject(from, medium->hBitmap);
+		drawn = StretchBlt(dc, bounds->left, bounds->top, width, height, from, 0, 0, shape.bmWidth, shape.bmHeight, SRCCOPY);
+		SelectObject(from, before);
+		DeleteDC(from);
+	} else {
+		return DV_E_CLIPFORMAT;
+	}
+	return drawn ? S_OK : E_FAIL;
+}
+
+/* --- Streams. --- */
+
+/* The bytes a picture is stored as, in memory of the process heap. */
+static BYTE *bytes_of(CLIPFORMAT format, const STGMEDIUM *medium, ULONG *size)
+{
+	BYTE *bytes = NULL;
+	*size = 0;
+	if (!medium->hGlobal)
+		return NULL;
+	if (format == CF_ENHMETAFILE) {
+		*size = GetEnhMetaFileBits(medium->hEnhMetaFile, 0, NULL);
+		bytes = HeapAlloc(GetProcessHeap(), 0, *size + 1);
+		if (bytes)
+			GetEnhMetaFileBits(medium->hEnhMetaFile, *size, bytes);
+		return bytes;
+	}
+	const void *data = GlobalLock(medium->hGlobal);
+	if (!data)
+		return NULL;
+	if (format == CF_METAFILEPICT) {
+		const METAFILEPICT *picture = data;
+		*size = GetMetaFileBitsEx(picture->hMF, 0, NULL);
+		bytes = HeapAlloc(GetProcessHeap(), 0, *size + 1);
+		if (bytes)
+			GetMetaFileBitsEx(picture->hMF, *size, bytes);
+	} else {
+		*size = (ULONG)GlobalSize(medium->hGlobal);
+		bytes = HeapAlloc(GetProcessHeap(), 0, *size + 1);
+		if (bytes)
+			CopyMemory(bytes, data, *size);
+	}
+	GlobalUnlock(medium->hGlobal);
+	return bytes;
+}
