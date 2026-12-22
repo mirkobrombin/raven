@@ -189,3 +189,31 @@ NATIVE_C(void *) bsearch_s(const void *key, const void *base, size_t count, size
 {
 	return search(key, base, count, size, compare, context);
 }
+
+NATIVE_C(void *) _lfind(const void *key, const void *base, unsigned int *count, unsigned int size, comparer compare)
+{
+	const BYTE *at = base;
+	for (unsigned int index = 0; index < *count; ++index, at += size)
+		if (!compare(key, at))
+			return (void *)at;
+	return NULL;
+}
+
+NATIVE_C(size_t) mbstowcs(WCHAR *target, const char *source, size_t room)
+{
+	const int count = MultiByteToWideChar(CP_ACP, 0, source, -1, target, target ? (int)min(room, MAXLONG) : 0);
+	return count ? (size_t)count - 1 : target ? room : (size_t)-1;
+}
+
+NATIVE_C(size_t) wcstombs(char *target, const WCHAR *source, size_t room)
+{
+	const int count = WideCharToMultiByte(CP_ACP, 0, source, -1, target, target ? (int)min(room, MAXLONG) : 0, NULL, NULL);
+	return count ? (size_t)count - 1 : target ? room : (size_t)-1;
+}
+
+NATIVE_C(int *) _errno(void)
+{
+	static int shared;
+	int *(__cdecl *own)(void) = (int *(__cdecl *)(void))GetProcAddress(LoadLibraryW(L"ucrtbase.dll"), "_errno");
+	return own ? own() : &shared;
+}
