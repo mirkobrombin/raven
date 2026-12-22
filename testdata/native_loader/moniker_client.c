@@ -9,6 +9,16 @@
 #include <windows.h>
 #include <ole2.h>
 
+/* What the comparison of GUIDs in the headers becomes. */
+int memcmp(const void *left, const void *right, size_t size)
+{
+	const unsigned char *a = left, *b = right;
+	for (; size; --size, ++a, ++b)
+		if (*a != *b)
+			return *a - *b;
+	return 0;
+}
+
 static const IID known_iid = {0x00000000, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const CLSID table_class = {0x00000323, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 

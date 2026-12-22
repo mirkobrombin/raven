@@ -8,6 +8,16 @@
 #include <windows.h>
 #include <ole2.h>
 
+/* What the comparison of GUIDs in the headers becomes. */
+int memcmp(const void *left, const void *right, size_t size)
+{
+	const unsigned char *a = left, *b = right;
+	for (; size; --size, ++a, ++b)
+		if (*a != *b)
+			return *a - *b;
+	return 0;
+}
+
 static const CLSID nobody = {0x7a1f0c55, 0x33d2, 0x4c0e, {0x9a, 0x11, 0x20, 0x4e, 0x5f, 0x66, 0x71, 0x82}};
 static const CLSID picture_dib = {0x00000316, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static FORMATETC dib_format = {CF_DIB, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};

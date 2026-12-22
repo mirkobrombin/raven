@@ -15,6 +15,8 @@
 #include <mfobjects.h>
 #include <d3d11.h>
 
+HRESULT WINAPI MFCreateCollection(IMFCollection **collection);
+
 /* There is no C library here, and the compiler calls for these two. */
 int memcmp(const void *left, const void *right, size_t size)
 {
