@@ -96,3 +96,82 @@ static void sha_block(ULONG *state, const BYTE *block)
 }
 
 typedef void (*block_routine)(ULONG *state, const BYTE *block);
+
+/* Takes `length` more bytes after the `held` ones already waiting for a block. */
+static void feed(block_routine block, ULONG *state, BYTE *pending, ULONG held, const BYTE *data, ULONG length)
+{
+	while (length) {
+		const ULONG part = min(64 - held, length);
+		CopyMemory(pending + held, data, part);
+		data += part;
+		length -= part;
+		if ((held += part) == 64) {
+			block(state, pending);
+			held = 0;
+		}
+	}
+}
+
+static void md_init(MD_CONTEXT *context)
+{
+	static const ULONG start[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+	ZeroMemory(context, sizeof *context);
+	CopyMemory(context->state, start, sizeof start);
+}
+
+static void md_update(block_routine block, MD_CONTEXT *context, const BYTE *data, ULONG length)
+{
+	const ULONG held = context->bits[0] >> 3 & 63;
+	const ULONGLONG bits = (context->bits[0] | (ULONGLONG)context->bits[1] << 32) + ((ULONGLONG)length << 3);
+	context->bits[0] = (ULONG)bits;
+	context->bits[1] = (ULONG)(bits >> 32);
+	feed(block, context->state, context->pending, held, data, length);
+}
+
+static void md_final(block_routine block, MD_CONTEXT *context)
+{
+	static const BYTE padding[64] = {0x80};
+	const ULONG bits[2] = {context->bits[0], context->bits[1]}, held = bits[0] >> 3 & 63;
+	md_update(block, context, padding, held < 56 ? 56 - held : 120 - held);
+	md_update(block, context, (const BYTE *)bits, sizeof bits);
+	CopyMemory(context->digest, context->state, sizeof context->digest);
+}
+
+NATIVE(void) MD4Init(MD_CONTEXT *context) { md_init(context); }
+NATIVE(void) MD4Update(MD_CONTEXT *context, const BYTE *data, ULONG length) { md_update(md4_block, context, data, length); }
+NATIVE(void) MD4Final(MD_CONTEXT *context) { md_final(md4_block, context); }
+NATIVE(void) MD5Init(MD_CONTEXT *context) { md_init(context); }
+NATIVE(void) MD5Update(MD_CONTEXT *context, const BYTE *data, ULONG length) { md_update(md5_block, context, data, length); }
+NATIVE(void) MD5Final(MD_CONTEXT *context) { md_final(md5_block, context); }
+
+NATIVE(void) A_SHAInit(SHA_CONTEXT *context)
+{
+	static const ULONG start[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+	ZeroMemory(context, sizeof *context);
+	CopyMemory(context->state, start, sizeof start);
+}
+
+/* The count is of bytes, its higher word first. */
+NATIVE(void) A_SHAUpdate(SHA_CONTEXT *context, const BYTE *data, ULONG length)
+{
+	const ULONG held = context->count[1] & 63;
+	const ULONGLONG count = ((ULONGLONG)context->count[0] << 32 | context->count[1]) + length;
+	context->count[0] = (ULONG)(count >> 32);
+	context->count[1] = (ULONG)count;
+	feed(sha_block, context->state, context->pending, held, data, length);
+}
+
+NATIVE(void) A_SHAFinal(SHA_CONTEXT *context, ULONG *digest)
+{
+	static const BYTE padding[64] = {0x80};
+	const ULONGLONG bits = ((ULONGLONG)context->count[0] << 32 | context->count[1]) << 3;
+	const ULONG held = context->count[1] & 63;
+	BYTE size[8];
+	for (int index = 0; index < 8; ++index)
+		size[index] = (BYTE)(bits >> (56 - index * 8));
+	A_SHAUpdate(context, padding, held < 56 ? 56 - held : 120 - held);
+	A_SHAUpdate(context, size, sizeof size);
+	for (int index = 0; index < 5; ++index)
+		digest[index] = __builtin_bswap32(context->state[index]);
+	A_SHAInit(context);
+}
