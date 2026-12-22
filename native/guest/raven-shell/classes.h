@@ -15,3 +15,6 @@ void raven_class_key(REFCLSID clsid, const WCHAR *subkey, WCHAR *key);
 BOOL raven_class_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity);
 /* Text for the caller to free with CoTaskMemFree. */
 HRESULT raven_task_text(const WCHAR *text, LPOLESTR *out);
+/* The enumerators of a copy of formats, and of connections, which need not have a listener. */
+HRESULT raven_enum_formats(const FORMATETC *formats, ULONG count, IEnumFORMATETC **out);
+HRESULT raven_enum_connections(STATDATA *rows, ULONG count, IEnumSTATDATA **out);

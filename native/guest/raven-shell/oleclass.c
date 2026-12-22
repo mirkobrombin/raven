@@ -11,8 +11,6 @@
 
 #include "classes.h"
 
-HRESULT raven_enum_formats(const FORMATETC *formats, ULONG count, IEnumFORMATETC **out);
-
 HRESULT raven_task_text(const WCHAR *text, LPOLESTR *out)
 {
 	const SIZE_T size = (lstrlenW(text) + 1) * sizeof(WCHAR);

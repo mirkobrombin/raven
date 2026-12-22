@@ -8,6 +8,8 @@
 #include <windows.h>
 #include <ole2.h>
 
+#include "classes.h"
+
 /* The listeners of a holder. A connection keeps its number for as long as it lasts. */
 typedef struct {
 	STATDATA *items;
@@ -49,7 +51,8 @@ static HRESULT add_listener(listener_list *list, const FORMATETC *format, DWORD 
 		return E_OUTOFMEMORY;
 	item->advf = flags;
 	item->pAdvSink = sink;
-	IAdviseSink_AddRef(sink);
+	if (sink)
+		IAdviseSink_AddRef(sink);
 	item->dwConnection = *connection = ++list->last;
 	++list->count;
 	return S_OK;
@@ -126,7 +129,8 @@ static HRESULT WINAPI enum_Next(IEnumSTATDATA *iface, ULONG wanted, STATDATA *ou
 		out[given] = *item;
 		if (!copy_format(&out[given].formatetc, &item->formatetc))
 			break;
-		IAdviseSink_AddRef(item->pAdvSink);
+		if (item->pAdvSink)
+			IAdviseSink_AddRef(item->pAdvSink);
 	}
 	if (fetched)
 		*fetched = given;
@@ -176,6 +180,12 @@ static HRESULT enumerate(const listener_list *list, ULONG next, IEnumSTATDATA **
 	}
 	*out = &made->iface;
 	return S_OK;
+}
+
+HRESULT raven_enum_connections(STATDATA *rows, ULONG count, IEnumSTATDATA **out)
+{
+	const listener_list list = {rows, count, count, 0};
+	return enumerate(&list, 0, out);
 }
 
 /* --- Listeners for data. --- */
