@@ -133,14 +133,14 @@ void NativeDesktop::register_placed_images(ApiRegistry &registry)
 		finish(dc, painter);
 	});
 	// msimg32's TransparentBlt is the same under its older name.
-	registry.add("TransparentBlt", 11, [&registry](ApiCall &call) { registry.find("GdiTransparentBlt")->second(call); });
+	registry.add("TransparentBlt", 11, [&registry](ApiCall &call) { registry.handler("GdiTransparentBlt")(call); });
 	// MaskBlt(dc, x, y, width, height, source, x, y, mask, mask x, mask y, operations): the operation in the low part where the mask is set,
 	// and the one whose code is in the high byte where it is not.
 	add("MaskBlt", 12, [=, this, &registry](ApiCall &call, DesktopDC &dc) {
 		const uint32_t operations = call.u32(11);
 		if (!call[8]) {
 			auto whole = call.with({call[0], call[1], call[2], call[3], call[4], call[5], call[6], call[7], operations & 0xffffff});
-			registry.find("BitBlt")->second(whole);
+			registry.handler("BitBlt")(whole);
 			if (!whole.result)
 				throw uint32_t(87);
 			return;

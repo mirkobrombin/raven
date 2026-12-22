@@ -23,7 +23,7 @@ constexpr uint64_t current_process = UINT64_MAX, current_thread = UINT64_MAX - 1
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
 {
 	auto inner = call.with(std::move(arguments));
-	registry.find(name)->second(inner);
+	registry.handler(name)(inner);
 	return inner.result;
 }
 

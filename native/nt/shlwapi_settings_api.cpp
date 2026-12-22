@@ -18,7 +18,7 @@ constexpr uint32_t reg_sz = 1, reg_expand_sz = 2, reg_dword = 4;
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
 {
 	auto inner = call.with(std::move(arguments));
-	registry.find(name)->second(inner);
+	registry.handler(name)(inner);
 	return inner.result;
 }
 

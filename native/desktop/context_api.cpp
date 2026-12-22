@@ -207,7 +207,7 @@ void NativeDesktop::register_context_api(ApiRegistry &registry)
 	registry.add("PaintRgn", 2, [=, &registry](ApiCall &call) {
 		on_context(call, [&](DesktopDC &dc) {
 			auto fill = call.with({call[0], call[1], dc.brush});
-			registry.find("FillRgn")->second(fill);
+			registry.handler("FillRgn")(fill);
 			call.ret(fill.result);
 		});
 	});
@@ -221,7 +221,7 @@ void NativeDesktop::register_context_api(ApiRegistry &registry)
 			const auto mode = std::exchange(dc.rop2, 6);
 			record(6);
 			auto fill = call.with({call[0], call[1], desktop_stock_brush + 4});
-			registry.find("FillRgn")->second(fill);
+			registry.handler("FillRgn")(fill);
 			dc.rop2 = mode;
 			record(mode);
 			call.ret(fill.result);
@@ -260,7 +260,7 @@ void NativeDesktop::register_context_api(ApiRegistry &registry)
 	// The screen has true colours and no palette.
 	registry.add("GetSystemPaletteEntries", 4, [=](ApiCall &call) { on_context(call, [&](DesktopDC &) { call.ret(0); }); });
 	registry.add("SetSystemPaletteUse", 2, [=](ApiCall &call) { on_context(call, [&](DesktopDC &) { call.ret(0); }); });
-	registry.add("GdiGradientFill", 6, [&registry](ApiCall &call) { registry.find("GradientFill")->second(call); });
+	registry.add("GdiGradientFill", 6, [&registry](ApiCall &call) { registry.handler("GradientFill")(call); });
 }
 
 }

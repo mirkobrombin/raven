@@ -38,7 +38,7 @@ static void register_file_calls(ApiRegistry &registry, KernelContext &context)
 	// The answer of another call with these arguments.
 	const auto ask = [&registry](ApiCall &call, const char *name, std::vector<uint64_t> words) {
 		auto inner = call.with(std::move(words));
-		registry.find(name)->second(inner);
+		registry.handler(name)(inner);
 		return inner.result;
 	};
 	// CopyFile2(from, to, parameters) answers an HRESULT. Its progress routine has a form of its own and is not called.
@@ -126,7 +126,7 @@ static void register_file_calls(ApiRegistry &registry, KernelContext &context)
 				call.put_narrow(file, "win.ini", 8);
 			words.push_back(file);
 			auto inner = call.with(std::move(words));
-			registry.find(profile.base)->second(inner);
+			registry.handler(profile.base)(inner);
 			context.allocator.release(file);
 			call.ret(inner.result);
 		});
@@ -164,7 +164,7 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 	registry.add("CreateRemoteThreadEx", 8, [&registry](ApiCall &call) {
 		// The attribute list may name processors and a class of priority, which are hints.
 		auto inner = call.with({call[0], call[1], call[2], call[3], call[4], call[5], call[7]});
-		registry.find("CreateRemoteThread")->second(inner);
+		registry.handler("CreateRemoteThread")(inner);
 		call.ret(inner.result);
 	});
 	// The callback runs once on a thread of the pool, with nothing for the program to hold on to.
@@ -174,12 +174,12 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 			return;
 		}
 		auto make = call.with({call[0], call[1], call[2]});
-		registry.find("CreateThreadpoolWork")->second(make);
+		registry.handler("CreateThreadpoolWork")(make);
 		if (!make.result)
 			return;
 		for (const auto *name : {"SubmitThreadpoolWork", "CloseThreadpoolWork"}) {
 			auto step = call.with({make.result});
-			registry.find(name)->second(step);
+			registry.handler(name)(step);
 		}
 		call.ret(1);
 	});
@@ -341,7 +341,7 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 	});
 	registry.add("CheckTokenMembershipEx", 4, [&registry](ApiCall &call) {
 		auto inner = call.with({call[0], call[1], call[3]});
-		registry.find("CheckTokenMembership")->second(inner);
+		registry.handler("CheckTokenMembership")(inner);
 		call.ret(inner.result);
 	});
 	// The heap of a 32-bit program is the host's: one, and nothing in it to visit. A 64-bit program's own answers these in the guest.

@@ -64,7 +64,7 @@ bool uses_source(uint32_t rop)
 
 void NativeDesktop::register_mapped_images(ApiRegistry &registry)
 {
-	const auto plain = [&registry](std::string_view name) { return registry.find(name)->second; };
+	const auto plain = [&registry](std::string_view name) { return registry.handler(name); };
 	const auto stretch = plain("StretchBlt"), blend = plain("GdiAlphaBlend");
 	const auto turned_image = [this](DesktopDC &dc, const DeviceMap &map, const std::array<int32_t, 4> &image, DesktopDC *source, const ImageBox &from,
 		uint32_t rop, std::optional<uint32_t> blending) {

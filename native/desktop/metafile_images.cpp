@@ -331,7 +331,7 @@ void NativeDesktop::register_metafile_text(ApiRegistry &registry)
 		uint64_t advances;
 		bool ansi;
 	};
-	const auto measure = [&registry](bool ansi) { return registry.find(ansi ? "GetTextExtentExPointA" : "GetTextExtentExPointW")->second; };
+	const auto measure = [&registry](bool ansi) { return registry.handler(ansi ? "GetTextExtentExPointA" : "GetTextExtentExPointW"); };
 	const auto record = [measure = std::array{measure(false), measure(true)}](Recording &recording, const Text &text) {
 		auto &call = recording.call;
 		auto &dc = recording.dc;

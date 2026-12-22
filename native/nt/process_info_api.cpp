@@ -511,7 +511,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 			ApiCall inner(call.process, call.environment, {call[1], call[2], call[3], call[4], call[5], call[6]});
-			registry.find("CreateThread")->second(inner);
+			registry.handler("CreateThread")(inner);
 			call.ret(inner.result);
 			return;
 		}

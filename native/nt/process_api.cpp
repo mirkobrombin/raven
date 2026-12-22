@@ -311,7 +311,7 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		ApiCall inner(call.process, call.environment, std::move(words));
 		const uint32_t before = call.last_error();
 		call.set_last_error(0);
-		registry.find(function)->second(inner);
+		registry.handler(function)(inner);
 		const uint32_t error = inner.result ? (call.last_error() == 1300 ? 1300 : 0) : call.last_error() ? call.last_error() : 87;
 		call.set_last_error(before);
 		switch (error) {

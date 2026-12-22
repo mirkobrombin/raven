@@ -1700,7 +1700,7 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		call.set_last_error(existed ? 183 : 0);
 		call.ret(made.value);
 	}));
-	registry.add("CreateEventExW", 4, [&objects, create = registry.find("CreateEventW")->second](ApiCall &call) {
+	registry.add("CreateEventExW", 4, [&objects, create = registry.handler("CreateEventW")](ApiCall &call) {
 		const auto access = event_access(call.u32(3));
 		if (!access || (call.u32(2) & ~3U)) {
 			call.fail(87);

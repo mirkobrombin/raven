@@ -227,7 +227,7 @@ void register_route_api(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.add("GetIfEntry2Ex", 2, [&registry](ApiCall &call) {
 		auto plain = call.with({call[1]});
-		registry.find("GetIfEntry2")->second(plain);
+		registry.handler("GetIfEntry2")(plain);
 		call.ret(plain.result);
 	});
 

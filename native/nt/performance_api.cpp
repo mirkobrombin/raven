@@ -21,7 +21,7 @@ constexpr uint32_t no_machine = 0x800007d0, no_instance = 0x800007d1, more_data 
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
 {
 	auto inner = call.with(std::move(arguments));
-	registry.find(name)->second(inner);
+	registry.handler(name)(inner);
 	return inner.result;
 }
 

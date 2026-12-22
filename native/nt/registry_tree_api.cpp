@@ -278,7 +278,7 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 				};
 				const auto expanded = call.lend(std::vector<uint8_t>(65536));
 				auto expand = call.with({lend(value.substr(1, comma - 1)), expanded, 32768});
-				registry.find("ExpandEnvironmentStringsW")->second(expand);
+				registry.handler("ExpandEnvironmentStringsW")(expand);
 				auto library = call.wide(expanded);
 				if (library.find_first_of(u"\\/") == library.npos)
 					library = (call[6] ? text(call, 6) : std::u16string(u"C:\\Windows\\System32")) + u'\\' + library;

@@ -87,7 +87,7 @@ void NativeDesktop::register_mapped_api(ApiRegistry &registry)
 {
 	const auto wrap = [this, &registry](std::string_view name, MappedBody body) { wrap_mapped(registry, objects, name, std::move(body)); };
 	// The handlers other calls are answered through, as they were before any was wrapped.
-	const auto plain = [&registry](std::string_view name) { return registry.find(name)->second; };
+	const auto plain = [&registry](std::string_view name) { return registry.handler(name); };
 	const auto polygon = plain("Polygon"), polyline = plain("Polyline"), polyline_to = plain("PolylineTo");
 	const auto draw_figure = [](MappedDrawing &drawing, const ApiHandler &through, const Figure &figure) {
 		const auto points = rounded_points(figure);

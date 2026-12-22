@@ -2898,7 +2898,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		// A record or a status block that is not the program's memory is an access violation.
 		try {
 			ApiCall inner(call.process, call.environment, {call[0], known->win32, call[2], call[3]});
-			registry.find("SetFileInformationByHandle")->second(inner);
+			registry.handler("SetFileInformationByHandle")(inner);
 			status = inner.result ? 0 : status_from_error(call.last_error());
 			if (!status && call[1]) {
 				call.store_pointer(call[1], 0);
@@ -3696,7 +3696,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	// NtDuplicateObject takes the arguments of DuplicateHandle, with OBJ_INHERIT among the attributes, and answers with a status.
-	registry.add("NtDuplicateObject", 7, [duplicate = registry.find("DuplicateHandle")->second](ApiCall &call) {
+	registry.add("NtDuplicateObject", 7, [duplicate = registry.handler("DuplicateHandle")](ApiCall &call) {
 		ApiCall inner(call.process, call.environment, {call[0], call[1], call[2], call[3], call[4], (call.u32(5) & 0x2) ? 1u : 0u, call[6]});
 		duplicate(inner);
 		if (inner.result) {

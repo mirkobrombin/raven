@@ -235,7 +235,7 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 			auto lender = call.with({});
 			const uint64_t name = lender.lend(std::move(address));
 			auto attempt = lender.with({call[0], name, entry->ai_addrlen});
-			registry.find("connect")->second(attempt);
+			registry.handler("connect")(attempt);
 			connected = attempt.result == 0;
 			error = connected ? 0 : call.last_error();
 		}
@@ -247,7 +247,7 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 		for (const auto &[name, length_at, address_at] : {std::tuple{"getsockname", 3, 4}, std::tuple{"getpeername", 5, 6}})
 			if (call[size_t(length_at)] && call[size_t(address_at)]) {
 				auto ask = call.with({call[0], call[size_t(address_at)], call[size_t(length_at)]});
-				registry.find(name)->second(ask);
+				registry.handler(name)(ask);
 			}
 		call.ret(1);
 	};
@@ -284,7 +284,7 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 	for (const auto &[name, direction] : {std::pair{"WSASendDisconnect", 1}, std::pair{"WSARecvDisconnect", 0}})
 		registry.add(name, 2, [&registry, direction = uint64_t(direction)](ApiCall &call) {
 			auto plain = call.with({call[0], direction});
-			registry.find("shutdown")->second(plain);
+			registry.handler("shutdown")(plain);
 			call.ret(plain.result);
 		});
 
@@ -304,7 +304,7 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 			size = sizeof protocol;
 			::getsockopt(socket->descriptor, SOL_SOCKET, SO_PROTOCOL, &protocol, &size);
 			auto open = call.with({0x40, 0, call.u32(1)});
-			registry.find("OpenProcess")->second(open);
+			registry.handler("OpenProcess")(open);
 			if (!open.result) {
 				call.fail(wsaeinval, UINT64_MAX);
 				return;
@@ -312,7 +312,7 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 			auto slot = call.with({});
 			const uint64_t value = slot.lend(std::vector<uint8_t>(8, 0));
 			auto duplicate = slot.with({UINT64_MAX, call[0], open.result, value, 0, 0, 2});
-			registry.find("DuplicateHandle")->second(duplicate);
+			registry.handler("DuplicateHandle")(duplicate);
 			objects.close(open.result);
 			if (!duplicate.result) {
 				call.fail(wsaebadf, UINT64_MAX);

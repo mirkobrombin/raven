@@ -2223,7 +2223,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	// The environment of any token is this user's: the expansion is ExpandEnvironmentStrings', answered as TRUE or FALSE.
 	registry.add("ExpandEnvironmentStringsForUserW", 4, [&registry](ApiCall &call) {
 		ApiCall inner(call.process, call.environment, {call[1], call[2], call[3]});
-		registry.find("ExpandEnvironmentStringsW")->second(inner);
+		registry.handler("ExpandEnvironmentStringsW")(inner);
 		if (inner.result > call.u32(3)) {
 			call.fail(122, 0);
 			return;
