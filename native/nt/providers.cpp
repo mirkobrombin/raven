@@ -4143,6 +4143,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		return windows.post_message(window, message, wparam, lparam);
 	};
 	desktop.register_gdi_api(desktop_api);
+	desktop.register_figure_api(desktop_api);
 	desktop.register_text_api(desktop_api);
 	desktop.register_image_api(desktop_api);
 	apply_registry_settings(hive);
