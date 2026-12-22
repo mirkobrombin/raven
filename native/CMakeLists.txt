@@ -238,7 +238,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         target_compile_definitions(raven_cpu PRIVATE RAVEN_OPENSSL=1)
         target_compile_definitions(authenticode_test PRIVATE RAVEN_OPENSSL=1)
         # The Schannel package of SSPI is a TLS client over the same library.
-        target_sources(raven_cpu PRIVATE nt/schannel_api.cpp nt/ntlm.cpp)
+        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/schannel_api.cpp nt/ntlm.cpp)
         add_executable(ntlm_test nt/ntlm_test.cpp)
         target_link_libraries(ntlm_test PRIVATE raven_cpu)
         add_test(NAME native_ntlm_contract COMMAND ntlm_test)
@@ -3353,6 +3353,30 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_test(NAME native_signer_layout_x${width} COMMAND raven --run-process --execution=native ${signer_layout_client})
                         set_tests_properties(native_signer_layout_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                             ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/signer-layout-prefix${width}")
+                    endif()
+                endforeach()
+                # A certificate with its key in a PFX file: what the certificate functions tell of it, and a signature with the key.
+                set(certificate_keys_folder ${CMAKE_CURRENT_BINARY_DIR}/certificate-keys)
+                file(MAKE_DIRECTORY ${certificate_keys_folder})
+                add_custom_command(OUTPUT ${certificate_keys_folder}/keys.pfx
+                    COMMAND ${RAVEN_OPENSSL_TOOL} req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj /CN=Raven -addext keyUsage=digitalSignature
+                        -addext extendedKeyUsage=codeSigning -keyout key.pem -out certificate.pem
+                    COMMAND ${RAVEN_OPENSSL_TOOL} pkcs12 -export -inkey key.pem -in certificate.pem -name "Raven signer" -passout pass:secret -out keys.pfx
+                    WORKING_DIRECTORY ${certificate_keys_folder} VERBATIM)
+                add_custom_target(certificate_keys_file DEPENDS ${certificate_keys_folder}/keys.pfx)
+                foreach(width 64 32)
+                    if(RAVEN_MINGW${width})
+                        set(certificate_keys_client ${certificate_keys_folder}/certificate-keys${width}.exe)
+                        add_custom_command(OUTPUT ${certificate_keys_client}
+                            COMMAND ${RAVEN_MINGW${width}} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${certificate_keys_client}
+                                ${PROJECT_SOURCE_DIR}/testdata/native_loader/certificate_keys_client.c -lcrypt32 -ladvapi32 -lkernel32 -lgcc
+                            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/certificate_keys_client.c VERBATIM)
+                        add_custom_target(certificate_keys_fixture${width} ALL DEPENDS ${certificate_keys_client})
+                        add_dependencies(certificate_keys_fixture${width} certificate_keys_file)
+                        add_test(NAME native_certificate_keys_x${width} COMMAND raven --run-process --execution=native ${certificate_keys_client})
+                        set_tests_properties(native_certificate_keys_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                            ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/certificate-keys-prefix${width}")
                     endif()
                 endforeach()
             endif()
