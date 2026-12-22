@@ -53,7 +53,8 @@ jobs:
           set -euo pipefail
           raven=$(find "${RUNNER_TEMP}/raven" -type f -name raven -perm -u+x | head -1)
           program=$(find "${RUNNER_TEMP}/raven" -name control.exe -not -path '*x86*' | head -1)
-          RAVEN_PREFIX="${RUNNER_TEMP}/prefix" RAVEN_LIST_SERVED="${RUNNER_TEMP}/served.txt" timeout 120 "${raven}" "${program}" || true
+          RAVEN_PREFIX="${RUNNER_TEMP}/prefix" RAVEN_LIST_SERVED="${RUNNER_TEMP}/served.txt" timeout 120 "${raven}" \
+            --run-process --execution=native "${program}" || true
           wc -l "${RUNNER_TEMP}/served.txt"
 
       - name: Read the programs
