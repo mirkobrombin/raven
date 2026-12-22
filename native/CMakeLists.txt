@@ -3826,6 +3826,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ole_embed_x${width} COMMAND raven --run-process --execution=native ${ole_embed_client})
                     set_tests_properties(native_ole_embed_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-embed-prefix${width})
+                    set(winrt_factories_client ${CMAKE_CURRENT_BINARY_DIR}/winrt-factories${width}.exe)
+                    add_custom_command(OUTPUT ${winrt_factories_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${winrt_factories_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/winrt_factories_client.c -lruntimeobject -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/winrt_factories_client.c VERBATIM)
+                    add_custom_target(winrt_factories_fixture_x${width} ALL DEPENDS ${winrt_factories_client})
+                    add_test(NAME native_winrt_factories_x${width} COMMAND raven --run-process --execution=native ${winrt_factories_client})
+                    set_tests_properties(native_winrt_factories_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/winrt-factories-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
