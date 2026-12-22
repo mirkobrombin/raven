@@ -61,6 +61,18 @@ static void *adjusted(const cxx_offsets *offsets, void *object)
 	return at + offsets->this_offset;
 }
 
+/* Offers an exception that is not a C++ one to the thread's translator, once for each function that could catch it: a translator that throws
+ * does not come back. */
+static void translate_exception(EXCEPTION_RECORD *record, CONTEXT *context, BOOL *done)
+{
+	void (__cdecl *const translator)(unsigned, EXCEPTION_POINTERS *) = thread_errors()->translator;
+	EXCEPTION_POINTERS pointers = {record, context};
+	if (*done || !translator)
+		return;
+	*done = TRUE;
+	translator(record->ExceptionCode, &pointers);
+}
+
 #ifdef __i386__
 
 /* The tables the compiler emits, as 32-bit programs lay them out. */
@@ -241,6 +253,8 @@ static void run_catch(EXCEPTION_RECORD *record, cxx_frame *frame, const cxx_func
 	for (; outer && (char *)outer->frame <= (char *)frame; outer = outer->outer)
 		if (outer->frame == frame)
 			stack = outer->stack;
+	if (record->ExceptionCode == CXX_EXCEPTION && thread_errors()->throwing)
+		--thread_errors()->throwing;
 	cxx_active active = {frame, stack, record, outer};
 	set_current_catch(&active);
 	void *resume = raven_call_with_frame(block->handler, &frame->ebp);
@@ -267,10 +281,12 @@ __attribute__((used)) int raven_cxx_frame_search(EXCEPTION_RECORD *record, cxx_f
 	if (!cxx && magic >= CXX_MAGIC_LAST && (function->flags & FUNCTION_SYNCHRONOUS))
 		return ExceptionContinueSearch;
 	const cxx_throw_info *info = cxx ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
+	BOOL translated = cxx;
 	for (unsigned index = 0; index < function->try_count; ++index) {
 		const cxx_try *try_block = &function->tries[index];
 		if (frame->state < try_block->start || frame->state > try_block->end)
 			continue;
+		translate_exception(record, context, &translated);
 		for (int choice = 0; choice < try_block->count; ++choice) {
 			const cxx_catch *block = &try_block->catches[choice];
 			const BOOL any = !block->type || !block->type->mangled[0];
@@ -557,6 +573,7 @@ void __stdcall raven_cxx_throw(void *object, const cxx_throw_info *info)
 	}
 	CONTEXT context = {0};
 	CALLER_CONTEXT(context, 8);
+	++thread_errors()->throwing;
 	dispatch(&record, &context);
 	abort();
 }
@@ -761,6 +778,8 @@ static ULONG64 run_catch(EXCEPTION_RECORD *record)
 	cxx_active exception = {parameters[CATCH_FRAME], (int)parameters[CATCH_STATE], (void *)parameters[CATCH_OBJECT],
 		(const cxx_throw_info *)parameters[CATCH_INFO], parameters[CATCH_BASE], outer};
 	set_current_exception(&exception);
+	if (exception.info && thread_errors()->throwing)
+		--thread_errors()->throwing;
 	void *resume = ((funclet)parameters[CATCH_BLOCK])(0, parameters[CATCH_FRAME]);
 	set_current_exception(exception.outer);
 	if (exception.info && exception.info->destructor && exception.object)
@@ -813,10 +832,12 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 	void *object = cxx ? (void *)record->ExceptionInformation[1] : NULL;
 	const cxx_throw_info *info = cxx ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
 	const ULONG64 thrown_base = cxx ? record->ExceptionInformation[3] : 0;
+	BOOL translated = cxx;
 	for (unsigned index = 0; index < function->try_count; ++index) {
 		const cxx_try *try_block = &tries[index];
 		if (state < try_block->start || state > try_block->end)
 			continue;
+		translate_exception(record, context, &translated);
 		const cxx_catch *catches = (const cxx_catch *)(base + try_block->catches);
 		for (int choice = 0; choice < try_block->count; ++choice) {
 			const cxx_catch *block = &catches[choice];
@@ -863,6 +884,7 @@ void raven_cxx_throw(void *object, const cxx_throw_info *info)
 		RtlPcToFileHeader((void *)info, &image);
 		parameters[3] = (ULONG_PTR)image;
 	}
+	++thread_errors()->throwing;
 	RaiseException(CXX_EXCEPTION, EXCEPTION_NONCONTINUABLE, 4, parameters);
 	abort();
 }
@@ -993,9 +1015,12 @@ void *THISCALL raven_exception_delete(exception_object *self, unsigned flags)
 	return self;
 }
 
-/* A pure virtual function called through an object under construction or destruction ends the process. */
+/* A pure virtual function called through an object under construction or destruction ends the process, after the program's own handler. */
+static void (__cdecl *purecall_handler)(void);
 CRT int _purecall(void)
 {
+	if (purecall_handler)
+		purecall_handler();
 	ExitProcess(255);
 	return 0;
 }

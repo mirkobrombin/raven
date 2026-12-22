@@ -460,9 +460,6 @@ CRT int _set_new_mode(int mode)
 }
 CRT int _query_new_mode(void) { return new_mode; }
 CRT int _configthreadlocale(int mode) { return 0; }
-CRT int _controlfp_s(unsigned int *current, unsigned int value, unsigned int mask) { if (current) *current = 0; return 0; }
-/* The control word programs start with: round to nearest, 53-bit precision, every exception masked. */
-CRT unsigned int _controlfp(unsigned int value, unsigned int mask) { return 0x9001f; }
 CRT void __setusermatherr(void *handler) {}
 CRT int _crt_atexit(void (__cdecl *function)(void));
 
@@ -659,16 +656,28 @@ CRT void _exit(int status) { ExitProcess((UINT)status); }
 CRT void exit(int status) { _cexit(); ExitProcess((UINT)status); }
 CRT void abort(void) { ExitProcess(3); }
 CRT void __cdecl _assert(const char *expression, const char *file, unsigned line) { ExitProcess(3); }
+/* What the runtime keeps for each thread. */
 typedef struct {
 	int error;
 	unsigned long dos_error;
+	/* Where strtok and its relatives go on. */
+	char *token;
+	wchar_t *wide_token;
+	unsigned char *multibyte_token;
+	/* The floating point exception a signal handler asks about, and the exception it came with. */
+	int float_code;
+	void *exception_pointers;
+	/* The C++ throws under way, the objects that catch blocks hold, and what turns other exceptions into C++ ones. */
+	int throwing;
+	struct held_object *held;
+	void *translator, *unexpected;
 } ErrorState;
 
 DWORD _tls_index;
 static ErrorState error_template;
 const IMAGE_TLS_DIRECTORY _tls_used __attribute__((section(".rdata$T"))) = {
 	(ULONG_PTR)&error_template, (ULONG_PTR)&error_template + sizeof(error_template),
-	(ULONG_PTR)&_tls_index, 0, 0, IMAGE_SCN_ALIGN_4BYTES
+	(ULONG_PTR)&_tls_index, 0, 0, IMAGE_SCN_ALIGN_8BYTES
 };
 
 static ErrorState *thread_errors(void)
@@ -818,11 +827,14 @@ static void pad(Sink *sink, int count, wchar_t c)
 enum { KIND_NONE, KIND_INT, KIND_LONG_LONG, KIND_DOUBLE, KIND_POINTER };
 typedef union { long long integer; double real; const void *pointer; } Argument;
 
+/* Whether %n writes the count so far, which it does only when a program asks: a format from outside could write anywhere with it. */
+static int counts_printed;
+
 static int argument_kind(wchar_t spec, int size)
 {
 	if (spec == 'c' || spec == 'C')
 		return KIND_INT;
-	if (spec == 's' || spec == 'S' || spec == 'Z' || spec == 'p')
+	if (spec == 's' || spec == 'S' || spec == 'Z' || spec == 'p' || (spec == 'n' && counts_printed))
 		return KIND_POINTER;
 	if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o')
 		return size >= 2 ? KIND_LONG_LONG : KIND_INT;
@@ -1012,7 +1024,7 @@ print:
 			const char *alphabet = spec == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
 			if (spec == 'p') {
 				value = (unsigned long long)operand.pointer;
-				precision = precision < 0 ? 16 : precision;
+				precision = precision < 0 ? 2 * (int)sizeof(void *) : precision;
 			} else if (spec == 'd' || spec == 'i') {
 				long long signed_value = operand.integer;
 				if (size == -1)
@@ -1046,6 +1058,14 @@ print:
 				sink_put(sink, (wchar_t)digits[--count]);
 			if (left)
 				pad(sink, width - total, ' ');
+		} else if (spec == 'n' && counts_printed) {
+			void *const out = (void *)operand.pointer;
+			if (size >= 2)
+				*(long long *)out = (long long)sink->length;
+			else if (size == -1)
+				*(short *)out = (short)sink->length;
+			else
+				*(int *)out = (int)sink->length;
 		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
 			double value = operand.real;
 			float_bits parts = {value};
@@ -1189,3 +1209,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_fiber.c"
 #include "ucrtbase_office.c"
 #include "ucrtbase_vc2022.c"
+#include "ucrtbase_multibyte.c"
+#include "ucrtbase_process.c"
+#include "ucrtbase_math.c"
+#include "ucrtbase_text.c"
+#include "ucrtbase_rtti.c"
+#include "ucrtbase_names.c"
