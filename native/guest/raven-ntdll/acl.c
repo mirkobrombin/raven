@@ -192,3 +192,90 @@ NATIVE(NTSTATUS) RtlAddAccessAllowedAceEx(ACL *acl, DWORD revision, DWORD flags,
 {
 	return add_entry(acl, revision, ACCESS_ALLOWED_ACE_TYPE, flags, mask, NULL, NULL, sid);
 }
+
+NATIVE(NTSTATUS) RtlAddAccessAllowedAce(ACL *acl, DWORD revision, DWORD mask, PSID sid)
+{
+	return RtlAddAccessAllowedAceEx(acl, revision, 0, mask, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAccessDeniedAceEx(ACL *acl, DWORD revision, DWORD flags, DWORD mask, PSID sid)
+{
+	return add_entry(acl, revision, ACCESS_DENIED_ACE_TYPE, flags, mask, NULL, NULL, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAccessDeniedAce(ACL *acl, DWORD revision, DWORD mask, PSID sid)
+{
+	return RtlAddAccessDeniedAceEx(acl, revision, 0, mask, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAuditAccessAceEx(ACL *acl, DWORD revision, DWORD flags, DWORD mask, PSID sid, BOOLEAN success, BOOLEAN failure)
+{
+	return add_entry(acl, revision, SYSTEM_AUDIT_ACE_TYPE, audited(flags, success, failure), mask, NULL, NULL, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAuditAccessAce(ACL *acl, DWORD revision, DWORD mask, PSID sid, BOOLEAN success, BOOLEAN failure)
+{
+	return RtlAddAuditAccessAceEx(acl, revision, 0, mask, sid, success, failure);
+}
+
+NATIVE(NTSTATUS) RtlAddAccessAllowedObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid)
+{
+	return add_entry(acl, revision, ACCESS_ALLOWED_OBJECT_ACE_TYPE, flags, mask, object, inherited, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAccessDeniedObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid)
+{
+	return add_entry(acl, revision, ACCESS_DENIED_OBJECT_ACE_TYPE, flags, mask, object, inherited, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddAuditAccessObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid, BOOLEAN success,
+	BOOLEAN failure)
+{
+	return add_entry(acl, revision, SYSTEM_AUDIT_OBJECT_ACE_TYPE, audited(flags, success, failure), mask, object, inherited, sid);
+}
+
+NATIVE(NTSTATUS) RtlAddMandatoryAce(ACL *acl, DWORD revision, DWORD flags, DWORD policy, DWORD type, PSID sid)
+{
+	if (type != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+		return STATUS_INVALID_PARAMETER;
+	return add_entry(acl, revision, SYSTEM_MANDATORY_LABEL_ACE_TYPE, flags, policy, NULL, NULL, sid);
+}
+
+/* The same entries for advapi32.dll, which reports through the last error. */
+NATIVE(BOOL) AddAuditAccessAce(ACL *acl, DWORD revision, DWORD mask, PSID sid, BOOL success, BOOL failure)
+{
+	return worked(add_entry(acl, revision, SYSTEM_AUDIT_ACE_TYPE, audited(0, success, failure), mask, NULL, NULL, sid));
+}
+
+NATIVE(BOOL) AddAuditAccessAceEx(ACL *acl, DWORD revision, DWORD flags, DWORD mask, PSID sid, BOOL success, BOOL failure)
+{
+	return worked(add_entry(acl, revision, SYSTEM_AUDIT_ACE_TYPE, audited(flags, success, failure), mask, NULL, NULL, sid));
+}
+
+NATIVE(BOOL) AddAccessAllowedObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid)
+{
+	return worked(RtlAddAccessAllowedObjectAce(acl, revision, flags, mask, object, inherited, sid));
+}
+
+NATIVE(BOOL) AddAccessDeniedObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid)
+{
+	return worked(RtlAddAccessDeniedObjectAce(acl, revision, flags, mask, object, inherited, sid));
+}
+
+NATIVE(BOOL) AddAuditAccessObjectAce(ACL *acl, DWORD revision, DWORD flags, DWORD mask, GUID *object, GUID *inherited, PSID sid, BOOL success, BOOL failure)
+{
+	return worked(add_entry(acl, revision, SYSTEM_AUDIT_OBJECT_ACE_TYPE, audited(flags, success, failure), mask, object, inherited, sid));
+}
+
+NATIVE(NTSTATUS) RtlAddAce(ACL *acl, DWORD revision, DWORD place, ACE_HEADER *entries, DWORD size)
+{
+	return done(AddAce(acl, revision, place, entries, size));
+}
+
+NATIVE(NTSTATUS) RtlDeleteAce(ACL *acl, DWORD place) { return done(DeleteAce(acl, place)); }
+NATIVE(NTSTATUS) RtlGetAce(const ACL *acl, DWORD place, void **entry) { return done(GetAce((ACL *)acl, place, entry)); }
+
+NATIVE(NTSTATUS) RtlQueryInformationAcl(ACL *acl, void *information, DWORD size, ACL_INFORMATION_CLASS kind)
+{
+	return done(GetAclInformation(acl, information, size, kind));
+}
