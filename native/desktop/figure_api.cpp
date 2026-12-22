@@ -2,6 +2,7 @@
 #include "gdi.h"
 #include "nt/api.h"
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -129,6 +130,53 @@ void NativeDesktop::register_figure_api(ApiRegistry &registry)
 				figure.insert(figure.begin(), {double(dc.position_x), double(dc.position_y)});
 				stroke(dc, figure, true);
 			}
+			call.ret(1);
+		});
+	});
+	// Records closed figures, or fills them together with the brush as the polygon fill mode says and outlines each with the pen.
+	const auto enclose = [this](DesktopDC &dc, const std::vector<Figure> &figures) {
+		if (dc.path && dc.path->open) {
+			for (const auto &figure : figures)
+				record_figure(dc, figure, true);
+			return;
+		}
+		Painter painter(objects, dc);
+		const auto &brush = selected_brush(objects, dc);
+		if (!brush.hollow)
+			for (const auto &box : polygon_region(figures, dc.poly_fill != 2).rectangles())
+				painter.fill(box.left, box.top, box.right, box.bottom, brush);
+		for (const auto &figure : figures)
+			painter.polyline(rounded(figure), selected_pen(objects, dc), true);
+		if (painter.changed() && dc.leased)
+			drew(dc);
+	};
+	registry.add("Chord", 9, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (const auto figure = elliptical(call, dc); !figure.empty())
+				enclose(dc, {figure});
+			call.ret(1);
+		});
+	});
+	registry.add("Pie", 9, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (auto figure = elliptical(call, dc); !figure.empty()) {
+				figure.push_back({(double(call.i32(1)) + call.i32(3) - 1) / 2, (double(call.i32(2)) + call.i32(4) - 1) / 2});
+				enclose(dc, {figure});
+			}
+			call.ret(1);
+		});
+	});
+	// AngleArc(dc, x, y, radius, start, sweep): a line from the current position to the start of the arc, then the arc, counterclockwise
+	// for a positive sweep whatever the arc direction. The two angles are floats in degrees.
+	registry.add("AngleArc", 6, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const double start = std::bit_cast<float>(call.u32(4)), sweep = std::bit_cast<float>(call.u32(5));
+			if (call.i32(3) < 0 || !std::isfinite(start) || !std::isfinite(sweep))
+				throw uint32_t(87);
+			const double radius = call.i32(3), radian = std::numbers::pi / 180;
+			auto figure = arc_figure(call.i32(1), call.i32(2), radius, radius, start * radian, sweep * radian);
+			figure.insert(figure.begin(), {double(dc.position_x), double(dc.position_y)});
+			stroke(dc, figure, true);
 			call.ret(1);
 		});
 	});
