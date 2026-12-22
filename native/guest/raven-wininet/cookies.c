@@ -171,3 +171,46 @@ static void save(void)
 }
 
 /* ---- setting ---- */
+
+static BOOL in_domain(const WCHAR *host, const WCHAR *domain)
+{
+	const int whole = lstrlenW(host), part = lstrlenW(domain);
+	return whole >= part && !lstrcmpiW(host + whole - part, domain) && (whole == part || host[whole - part - 1] == L'.');
+}
+
+/* The value of an attribute of a cookie, or null when the piece is not that attribute. */
+static const WCHAR *attribute(const WCHAR *piece, const WCHAR *name)
+{
+	const int length = lstrlenW(name);
+	if (!starts_with(piece, name) || (piece[length] && piece[length] != L'='))
+		return NULL;
+	return piece + length + (piece[length] == L'=');
+}
+
+static WCHAR *trimmed(const WCHAR *start, const WCHAR *end)
+{
+	while (start < end && (*start == L' ' || *start == L'\t'))
+		++start;
+	while (end > start && (end[-1] == L' ' || end[-1] == L'\t'))
+		--end;
+	return copy_part(start, end - start);
+}
+
+/* Keeps a cookie as a Set-Cookie header or a program writes it, for a page at the given host and path. */
+static BOOL set_cookie(const WCHAR *host, const WCHAR *path, const WCHAR *line, DWORD flags)
+{
+	struct cookie *cookie = take(sizeof *cookie);
+	const WCHAR *end = line, *equals;
+	const WCHAR *last = path;
+	BOOL kept = TRUE;
+	HANDLE mutex;
+	if (!cookie)
+		return FALSE;
+	while (*end && *end != L';')
+		++end;
+	for (equals = line; equals < end && *equals != L'='; ++equals)
+		;
+	cookie->name = equals < end ? trimmed(line, equals) : copy_text(L"");
+	cookie->value = trimmed(equals < end ? equals + 1 : line, end);
+	cookie->domain = copy_text(host);
+	cookie->host_only = TRUE;
