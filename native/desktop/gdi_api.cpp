@@ -487,15 +487,6 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			call.ret(0);
 		});
 	});
-	// Only the default mapping exists, and there extents have no effect: they stay one to one and the call succeeds.
-	for (const auto *name : {"SetWindowExtEx", "SetViewportExtEx"})
-		registry.add(name, 4, [=, this](ApiCall &call) {
-			guarded(call, 0, [&] {
-				require_dc(call, 0);
-				write_point(call, call[3], 1, 1);
-				call.ret(1);
-			});
-		});
 	registry.add("SelectPalette", 3, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			require_dc(call, 0);
@@ -990,7 +981,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				throw uint32_t(1003);
 			auto figures = std::move(dc.path->figures);
 			dc.path.reset();
-			const double dx = double(dc.viewport_org_x) - dc.window_org_x, dy = double(dc.viewport_org_y) - dc.window_org_y;
+			const double dx = dc.user_dx, dy = dc.user_dy;
 			for (auto &figure : figures)
 				for (auto &point : figure) {
 					point[0] += dx;
@@ -1011,7 +1002,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				throw uint32_t(1003);
 			auto figures = std::move(dc.path->figures);
 			dc.path.reset();
-			const double dx = double(dc.viewport_org_x) - dc.window_org_x, dy = double(dc.viewport_org_y) - dc.window_org_y;
+			const double dx = dc.user_dx, dy = dc.user_dy;
 			for (auto &figure : figures)
 				for (auto &point : figure) {
 					point[0] += dx;
@@ -1335,18 +1326,46 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const uint32_t mode = call.u32(5), vertex_count = call.u32(2), mesh_count = call.u32(4);
-			if (mode > 1 || !call[1] || !call[3] || vertex_count > 4096 || mesh_count > 4096)
-				throw uint32_t(mode > 2 ? 87 : 120);
+			if (mode > 2 || !call[1] || !call[3] || vertex_count > 262144 || mesh_count > 131072)
+				throw uint32_t(87);
 			// TRIVERTEX: x, y, then red, green, blue and alpha as 16-bit values.
 			const auto vertices = call.read(call[1], size_t(vertex_count) * 16);
-			const auto mesh = call.read(call[3], size_t(mesh_count) * 8);
+			const auto mesh = call.read(call[3], size_t(mesh_count) * (mode == 2 ? 12 : 8));
 			const auto word = [](const std::vector<uint8_t> &bytes, size_t at, size_t width) {
 				uint32_t value = 0;
 				std::memcpy(&value, bytes.data() + at, width);
 				return value;
 			};
 			Painter painter(objects, dc);
-			for (uint32_t index = 0; index < mesh_count; ++index) {
+			// A triangle mixes the colors of its three vertices, each weighing the more the nearer the pixel is.
+			for (uint32_t index = 0; mode == 2 && index < mesh_count; ++index) {
+				std::array<uint32_t, 3> corner;
+				Figure figure;
+				for (size_t i = 0; i < 3; ++i) {
+					corner[i] = word(mesh, index * 12 + i * 4, 4);
+					if (corner[i] >= vertex_count)
+						throw uint32_t(87);
+					figure.push_back({double(int32_t(word(vertices, corner[i] * 16, 4))), double(int32_t(word(vertices, corner[i] * 16 + 4, 4)))});
+				}
+				const auto &a = figure[0], &b = figure[1], &c = figure[2];
+				const double area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+				if (area == 0)
+					continue;
+				for (const auto &run : polygon_region({figure}, true).rectangles())
+					for (int32_t y = run.top; y < run.bottom; ++y)
+						for (int32_t x = run.left; x < run.right; ++x) {
+							const double px = x + 0.5, py = y + 0.5;
+							const double second = ((px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (py - a[1])) / area;
+							const double third = ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / area;
+							const auto channel = [&](size_t field) {
+								const double value = word(vertices, corner[0] * 16 + field, 2) * (1 - second - third) +
+									word(vertices, corner[1] * 16 + field, 2) * second + word(vertices, corner[2] * 16 + field, 2) * third;
+								return uint32_t(std::clamp(value, 0.0, 65535.0)) >> 8;
+							};
+							painter.plot(int64_t(x) + dc.origin_x, int64_t(y) + dc.origin_y, channel(8) | channel(10) << 8 | channel(12) << 16);
+						}
+			}
+			for (uint32_t index = 0; mode != 2 && index < mesh_count; ++index) {
 				const uint32_t first = word(mesh, index * 8, 4), second = word(mesh, index * 8 + 4, 4);
 				if (first >= vertex_count || second >= vertex_count)
 					throw uint32_t(87);
@@ -1495,21 +1514,8 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	registry.add("StretchDIBits", 13, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
-			int32_t dx = call.i32(1), dy = call.i32(2), dw = call.i32(3), dh = call.i32(4);
+			const int32_t dx = call.i32(1), dy = call.i32(2), dw = call.i32(3), dh = call.i32(4);
 			const int32_t sx = call.i32(5), sy = call.i32(6), sw = call.i32(7), sh = call.i32(8);
-			// A world transform that scales and moves, without turning, places the destination rectangle in page space.
-			const auto &world = dc.world;
-			if (world != std::array<float, 6>{1, 0, 0, 1, 0, 0}) {
-				if (world[1] != 0 || world[2] != 0)
-					throw uint32_t(120);
-				const auto place = [](float value) { return int32_t(std::lround(std::clamp(value, -1e9f, 1e9f))); };
-				const int32_t left = place(dx * world[0] + world[4]), top = place(dy * world[3] + world[5]);
-				const int32_t right = place((float(dx) + float(dw)) * world[0] + world[4]), bottom = place((float(dy) + float(dh)) * world[3] + world[5]);
-				dx = left;
-				dy = top;
-				dw = right - left;
-				dh = bottom - top;
-			}
 			const auto image = decode_dib(call, call[10], call[9], call.u32(11));
 			Painter painter(objects, dc);
 			if (!dw || !dh || !sw || !sh) {
