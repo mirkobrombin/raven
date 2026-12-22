@@ -248,3 +248,63 @@ static void end_channel(synth *synth, BYTE number, BOOL at_once)
 			let_go(voice);
 	}
 }
+
+static void control(synth *synth, BYTE number, BYTE controller, BYTE value)
+{
+	channel *channel = &synth->channels[number];
+	switch (controller) {
+	case 1:
+		channel->modulation = value;
+		break;
+	case 6:
+	case 38:
+		/* Data entry, for the registered parameters: the reach of the pitch wheel (0), the fine tuning (1) and the coarse one (2). */
+		if (channel->parameter_high)
+			break;
+		if (channel->parameter_low == 0)
+			channel->range = controller == 6 ? value * 100 + channel->range % 100 : channel->range / 100 * 100 + value;
+		else if (controller == 6 && channel->parameter_low == 1)
+			channel->tuning = (value - 64) * 100 / 64;
+		else if (controller == 6 && channel->parameter_low == 2)
+			channel->tuning = (value - 64) * 100;
+		break;
+	case 7:
+		channel->volume = value;
+		break;
+	case 10:
+		channel->pan = value;
+		break;
+	case 11:
+		channel->expression = value;
+		break;
+	case 64:
+		channel->sustained = value >= 64;
+		if (!channel->sustained)
+			for (int index = 0; index < VOICES; ++index)
+				if (synth->voices[index].active && synth->voices[index].held && synth->voices[index].channel == number)
+					let_go(&synth->voices[index]);
+		break;
+	case 98:
+	case 99:
+		channel->parameter_high = channel->parameter_low = 127;
+		break;
+	case 100:
+		channel->parameter_low = value;
+		break;
+	case 101:
+		channel->parameter_high = value;
+		break;
+	case 120:
+		end_channel(synth, number, TRUE);
+		break;
+	case 121:
+		channel->expression = 127;
+		channel->modulation = 0;
+		channel->sustained = FALSE;
+		channel->bend = 0;
+		break;
+	case 123: case 124: case 125: case 126: case 127:
+		end_channel(synth, number, FALSE);
+		break;
+	}
+}
