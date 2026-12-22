@@ -261,3 +261,91 @@ static int own_format(const FORMATETC *format)
 			return index;
 	return -1;
 }
+
+/* What was stored stays with the object: memory is copied, the rest is lent with a reference on the object that keeps it. */
+static HRESULT lend(files_object *self, stored_format *entry, STGMEDIUM *medium)
+{
+	*medium = entry->medium;
+	medium->pUnkForRelease = NULL;
+	if (medium->tymed == TYMED_HGLOBAL) {
+		const void *data = GlobalLock(entry->medium.hGlobal);
+		medium->hGlobal = data ? global_copy(data, GlobalSize(entry->medium.hGlobal)) : NULL;
+		GlobalUnlock(entry->medium.hGlobal);
+		return medium->hGlobal ? S_OK : E_OUTOFMEMORY;
+	}
+	if (medium->tymed == TYMED_ISTREAM) {
+		IStream_AddRef(medium->pstm);
+		return S_OK;
+	}
+	medium->pUnkForRelease = (IUnknown *)&self->face;
+	IDataObject_AddRef(&self->face);
+	return S_OK;
+}
+
+static HRESULT WINAPI files_get(IDataObject *face, FORMATETC *format, STGMEDIUM *medium)
+{
+	files_object *self = (files_object *)face;
+	stored_format *entry;
+	int index;
+	if (!format || !medium)
+		return E_INVALIDARG;
+	memset(medium, 0, sizeof *medium);
+	if ((entry = find_stored(self, format)))
+		return lend(self, entry, medium);
+	if ((index = own_format(format)) >= 0) {
+		medium->hGlobal = make_format(self, index);
+		medium->tymed = medium->hGlobal ? TYMED_HGLOBAL : TYMED_NULL;
+		return medium->hGlobal ? S_OK : E_OUTOFMEMORY;
+	}
+	return self->inner ? IDataObject_GetData(self->inner, format, medium) : DV_E_FORMATETC;
+}
+
+static HRESULT WINAPI files_get_here(IDataObject *face, FORMATETC *format, STGMEDIUM *medium) { return E_NOTIMPL; }
+
+static HRESULT WINAPI files_has(IDataObject *face, FORMATETC *format)
+{
+	files_object *self = (files_object *)face;
+	if (!format)
+		return E_INVALIDARG;
+	if (find_stored(self, format) || own_format(format) >= 0)
+		return S_OK;
+	return self->inner ? IDataObject_QueryGetData(self->inner, format) : DV_E_FORMATETC;
+}
+
+static HRESULT WINAPI files_canonical(IDataObject *face, FORMATETC *format, FORMATETC *out)
+{
+	if (!format || !out)
+		return E_INVALIDARG;
+	*out = *format;
+	out->ptd = NULL;
+	return DATA_S_SAMEFORMATETC;
+}
+
+static HRESULT WINAPI files_set(IDataObject *face, FORMATETC *format, STGMEDIUM *medium, BOOL release)
+{
+	files_object *self = (files_object *)face;
+	stored_format *entry;
+	if (!format || !medium)
+		return E_INVALIDARG;
+	if (!release && medium->tymed != TYMED_HGLOBAL)
+		return E_NOTIMPL;
+	entry = find_stored(self, format);
+	if (entry) {
+		ReleaseStgMedium(&entry->medium);
+	} else {
+		if (!(entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *entry)))
+			return E_OUTOFMEMORY;
+		entry->next = self->stored;
+		self->stored = entry;
+	}
+	entry->format = *format;
+	entry->format.ptd = NULL;
+	entry->medium = *medium;
+	if (!release) {
+		const void *data = GlobalLock(medium->hGlobal);
+		entry->medium.pUnkForRelease = NULL;
+		entry->medium.hGlobal = data ? global_copy(data, GlobalSize(medium->hGlobal)) : NULL;
+		GlobalUnlock(medium->hGlobal);
+	}
+	return S_OK;
+}
