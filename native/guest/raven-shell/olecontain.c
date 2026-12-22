@@ -273,3 +273,85 @@ static const WCHAR *const embedded_names[] = {L"Embedded Object", L"Embed Source
 static const WCHAR *const file_names[] = {L"FileNameW", L"FileName"};
 static const WCHAR *const link_names[] = {L"Link Source"};
 static const CLIPFORMAT picture_formats[] = {CF_ENHMETAFILE, CF_METAFILEPICT, CF_DIB, CF_BITMAP};
+
+/* The first picture the data has, as a format to ask for. */
+static BOOL offers_picture(IDataObject *data, FORMATETC *format)
+{
+	ULONG index;
+	for (index = 0; index < ARRAYSIZE(picture_formats); ++index) {
+		const FORMATETC picture = {picture_formats[index], NULL, DVASPECT_CONTENT, -1, raven_picture_medium(picture_formats[index])};
+		*format = picture;
+		if (IDataObject_QueryGetData(data, format) == S_OK)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+HRESULT WINAPI OleQueryCreateFromData(LPDATAOBJECT data)
+{
+	FORMATETC format;
+	if (!data)
+		return E_INVALIDARG;
+	if (offers(data, embedded_names, ARRAYSIZE(embedded_names)) || offers(data, file_names, ARRAYSIZE(file_names)))
+		return S_OK;
+	return offers_picture(data, &format) ? OLE_S_STATIC : S_FALSE;
+}
+
+HRESULT WINAPI OleQueryLinkFromData(LPDATAOBJECT data)
+{
+	if (!data)
+		return E_INVALIDARG;
+	return offers(data, link_names, ARRAYSIZE(link_names)) || offers(data, file_names, ARRAYSIZE(file_names)) ? S_OK : S_FALSE;
+}
+
+static BOOL offered_file(IDataObject *data, WCHAR *path)
+{
+	int index;
+	path[0] = 0;
+	for (index = 0; index < 2 && !path[0]; ++index) {
+		FORMATETC format = {(CLIPFORMAT)RegisterClipboardFormatW(file_names[index]), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+		STGMEDIUM medium = {0};
+		if (FAILED(IDataObject_GetData(data, &format, &medium)))
+			continue;
+		const void *text = medium.tymed == TYMED_HGLOBAL ? GlobalLock(medium.hGlobal) : NULL;
+		if (text) {
+			if (index)
+				MultiByteToWideChar(CP_ACP, 0, text, -1, path, MAX_PATH);
+			else
+				lstrcpynW(path, text, MAX_PATH);
+			GlobalUnlock(medium.hGlobal);
+		}
+		ReleaseStgMedium(&medium);
+	}
+	return path[0] != 0;
+}
+
+/* The class the data says it is of, for a storage that does not say. */
+static void name_class(IDataObject *data, IStorage *storage)
+{
+	FORMATETC format = {(CLIPFORMAT)RegisterClipboardFormatW(L"Object Descriptor"), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+	STGMEDIUM medium = {0};
+	CLSID clsid;
+	if ((SUCCEEDED(ReadClassStg(storage, &clsid)) && !IsEqualCLSID(&clsid, &CLSID_NULL)) || FAILED(IDataObject_GetData(data, &format, &medium)))
+		return;
+	const OBJECTDESCRIPTOR *about = medium.tymed == TYMED_HGLOBAL ? GlobalLock(medium.hGlobal) : NULL;
+	if (about) {
+		WriteClassStg(storage, &about->clsid);
+		GlobalUnlock(medium.hGlobal);
+	}
+	ReleaseStgMedium(&medium);
+}
+
+static HRESULT create_from_data(IDataObject *data, const request *wanted)
+{
+	WCHAR path[MAX_PATH];
+	ULONG index;
+	if (!valid(wanted) || !data)
+		return E_INVALIDARG;
+	for (index = 0; index < ARRAYSIZE(embedded_names); ++index)
+		if (offers(data, &embedded_names[index], 1) && SUCCEEDED(data_into(data, embedded_names[index], wanted->storage))) {
+			name_class(data, wanted->storage);
+			return load(wanted);
+		}
+	return offered_file(data, path) ? create_from_file(path, wanted) : DV_E_FORMATETC;
+}
