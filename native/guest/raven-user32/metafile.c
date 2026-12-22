@@ -188,3 +188,53 @@ HMETAFILE WINAPI CopyMetaFileA(HMETAFILE metafile, LPCSTR file)
 	gdi_free(name);
 	return made;
 }
+
+UINT bitmap_header_size(const BITMAPINFO *info, UINT usage)
+{
+	if (info->bmiHeader.biSize == sizeof(BITMAPCOREHEADER)) {
+		const BITMAPCOREHEADER *core = (const BITMAPCOREHEADER *)info;
+		return sizeof(*core) + (core->bcBitCount <= 8 ? (1 << core->bcBitCount) * (usage == DIB_PAL_COLORS ? 2 : 3) : 0);
+	}
+	UINT colors = info->bmiHeader.biClrUsed;
+	if (info->bmiHeader.biBitCount && info->bmiHeader.biBitCount <= 8 && (!colors || colors > 1u << info->bmiHeader.biBitCount))
+		colors = 1u << info->bmiHeader.biBitCount;
+	if (colors > 256)
+		colors = 256;
+	UINT masks = info->bmiHeader.biCompression == BI_BITFIELDS && info->bmiHeader.biSize == sizeof(BITMAPINFOHEADER) ? 12 : 0;
+	return info->bmiHeader.biSize + masks + colors * (usage == DIB_PAL_COLORS ? 2 : 4);
+}
+
+BOOL open_image(record_image *image, const BITMAPINFO *info, const void *bits, UINT usage)
+{
+	BOOL core = info->bmiHeader.biSize == sizeof(BITMAPCOREHEADER);
+	int width = core ? ((const BITMAPCOREHEADER *)info)->bcWidth : info->bmiHeader.biWidth;
+	int height = core ? ((const BITMAPCOREHEADER *)info)->bcHeight : info->bmiHeader.biHeight;
+	BITMAPINFO format = {{sizeof(BITMAPINFOHEADER), width, height, 1, 32, BI_RGB}};
+	void *pixels = NULL;
+	image->width = width;
+	image->height = height < 0 ? -height : height;
+	image->dc = CreateCompatibleDC(NULL);
+	image->bitmap = CreateDIBSection(NULL, &format, DIB_RGB_COLORS, &pixels, NULL, 0);
+	if (!image->dc || !image->bitmap) {
+		image->previous = NULL;
+		close_image(image);
+		return FALSE;
+	}
+	/* Pixels of 32 bits keep their alpha. */
+	if (!core && info->bmiHeader.biBitCount == 32 && info->bmiHeader.biCompression == BI_RGB)
+		CopyMemory(pixels, bits, (SIZE_T)width * image->height * 4);
+	else
+		SetDIBits(image->dc, image->bitmap, 0, image->height, bits, info, usage);
+	image->previous = SelectObject(image->dc, image->bitmap);
+	return TRUE;
+}
+
+void close_image(record_image *image)
+{
+	if (image->previous)
+		SelectObject(image->dc, image->previous);
+	if (image->bitmap)
+		DeleteObject(image->bitmap);
+	if (image->dc)
+		DeleteDC(image->dc);
+}
