@@ -444,3 +444,50 @@ static BOOL class_of_contents(HANDLE file, CLSID *clsid)
 	RegCloseKey(types);
 	return found;
 }
+
+/* The class a compound file names, else the one its contents have a pattern of, else the one of its extension. */
+HRESULT WINAPI GetClassFile(LPCOLESTR path, CLSID *clsid)
+{
+	WCHAR identifier[MAX_PATH];
+	const WCHAR *extension = NULL, *at;
+	IStorage *storage;
+	if (!path || !clsid)
+		return E_INVALIDARG;
+	*clsid = GUID_NULL;
+	if (StgIsStorageFile(path) == S_OK && SUCCEEDED(StgOpenStorage(path, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &storage))) {
+		const HRESULT result = ReadClassStg(storage, clsid);
+		IStorage_Release(storage);
+		if (SUCCEEDED(result) && !IsEqualGUID(clsid, &GUID_NULL))
+			return S_OK;
+	}
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (file != INVALID_HANDLE_VALUE) {
+		const BOOL found = class_of_contents(file, clsid);
+		CloseHandle(file);
+		if (found)
+			return S_OK;
+	}
+	for (at = path; *at; ++at)
+		extension = *at == '.' ? at : *at == '\\' || *at == '/' || *at == ':' ? NULL : extension;
+	if (!extension || !raven_class_value(extension, NULL, identifier, MAX_PATH) || FAILED(CLSIDFromProgID(identifier, clsid))) {
+		*clsid = GUID_NULL;
+		return MK_E_INVALIDEXTENSION;
+	}
+	return S_OK;
+}
+
+HRESULT WINAPI CoGetPSClsid(REFIID iid, CLSID *clsid)
+{
+	WCHAR key[MAX_PATH] = L"Interface\\", text[40];
+	if (!iid || !clsid)
+		return E_INVALIDARG;
+	StringFromGUID2(iid, key + lstrlenW(key), 40);
+	lstrcatW(key, L"\\ProxyStubClsid32");
+	return raven_class_value(key, NULL, text, 40) && SUCCEEDED(CLSIDFromString(text, clsid)) ? S_OK : REGDB_E_IIDNOTREG;
+}
+
+/* The programs of OLE 1 talked over DDE, and none is left. */
+BOOL WINAPI CoIsOle1Class(REFCLSID clsid)
+{
+	return FALSE;
+}
