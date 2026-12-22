@@ -646,3 +646,47 @@ void register_properties(ApiRegistry &registry)
 			call.fail(error_not_found);
 			return;
 		}
+		answer_sized(call, call[2], call[3], image);
+	});
+	registry.add("CertEnumCertificateContextProperties", 2, [](ApiCall &call) {
+		auto &properties = certificate_properties();
+		const std::lock_guard guard(properties.lock);
+		const auto known = properties.values.find(certificate_encoding(call, call[0]));
+		if (known == properties.values.end())
+			return;
+		const auto next = known->second.upper_bound(call.u32(1));
+		call.ret(next == known->second.end() ? 0 : next->first);
+	});
+	// CryptAcquireCertificatePrivateKey(certificate, flags, parameters, provider, use, whether the caller releases it): the provider with
+	// the certificate's private key. Keys live in CryptoAPI providers alone, so a caller that takes only a key of the newer API gets none.
+	registry.add("CryptAcquireCertificatePrivateKey", 6, [&registry](ApiCall &call) {
+		constexpr uint32_t only_new_keys = 0x40000;
+		if (!call[0] || !call[3]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto encoded = certificate_encoding(call, call[0]);
+		const auto context = certificate_properties().value(encoded, property_key_context);
+		const auto provider = KeyProvider::unpacked(certificate_properties().value(encoded, property_key_provider));
+		uint64_t handle = 0;
+		uint32_t use = 0;
+		const bool given = context.size() == 12;
+		if (given) {
+			std::memcpy(&handle, context.data(), 8);
+			std::memcpy(&use, context.data() + 8, 4);
+		} else if (provider && !(call.u32(1) & only_new_keys)) {
+			handle = open_container(registry, call, certificate_properties().key(encoded).get(), *provider);
+			use = provider->use;
+		}
+		if (!handle) {
+			call.fail(error_no_key);
+			return;
+		}
+		call.store_pointer(call[3], handle);
+		if (call[4])
+			call.store<uint32_t>(call[4], use);
+		if (call[5])
+			call.store<uint32_t>(call[5], !given);
+		call.ret(1);
+	});
+}
