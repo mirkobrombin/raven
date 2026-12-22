@@ -522,3 +522,97 @@ static HRESULT WINAPI accessible_accLocation(IAccessible *iface, LONG *left, LON
 	*height = area.bottom - area.top;
 	return S_OK;
 }
+
+static HRESULT WINAPI accessible_accNavigate(IAccessible *iface, LONG direction, VARIANT start, VARIANT *end)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG item = item_of(object, &start), items = list_items(object);
+	HWND window = NULL;
+	if (!end)
+		return E_POINTER;
+	V_VT(end) = VT_EMPTY;
+	if (item < 0)
+		return E_INVALIDARG;
+	if (items && (item || direction == NAVDIR_FIRSTCHILD || direction == NAVDIR_LASTCHILD)) {
+		const LONG to = direction == NAVDIR_FIRSTCHILD ? 1 : direction == NAVDIR_LASTCHILD ? items : direction == NAVDIR_NEXT || direction == NAVDIR_DOWN ? item + 1 :
+			direction == NAVDIR_PREVIOUS || direction == NAVDIR_UP ? item - 1 : 0;
+		if (to < 1 || to > items)
+			return S_FALSE;
+		V_VT(end) = VT_I4;
+		V_I4(end) = to;
+		return S_OK;
+	}
+	if (object->identifier == OBJID_WINDOW && (direction == NAVDIR_FIRSTCHILD || direction == NAVDIR_LASTCHILD)) {
+		V_VT(end) = VT_DISPATCH;
+		return window_object(object->window, (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)&V_DISPATCH(end));
+	}
+	if (direction == NAVDIR_FIRSTCHILD || direction == NAVDIR_LASTCHILD) {
+		const LONG count = object->identifier == OBJID_CLIENT ? child_count(object) : 0;
+		window = count ? child_window(object, direction == NAVDIR_FIRSTCHILD ? 0 : count - 1) : NULL;
+	} else if (object->identifier == OBJID_WINDOW && (direction == NAVDIR_NEXT || direction == NAVDIR_PREVIOUS)) {
+		window = GetWindow(object->window, direction == NAVDIR_NEXT ? GW_HWNDNEXT : GW_HWNDPREV);
+	}
+	if (!window)
+		return S_FALSE;
+	V_VT(end) = VT_DISPATCH;
+	return window_object(window, (DWORD)OBJID_WINDOW, &IID_IDispatch, (void **)&V_DISPATCH(end));
+}
+
+static HRESULT WINAPI accessible_accHitTest(IAccessible *iface, LONG left, LONG top, VARIANT *child)
+{
+	const struct window_object *object = from_accessible(iface);
+	const LONG items = list_items(object);
+	POINT point = {left, top};
+	RECT area;
+	HWND window;
+	if (!child)
+		return E_POINTER;
+	V_VT(child) = VT_EMPTY;
+	GetWindowRect(object->window, &area);
+	if (!PtInRect(&area, point))
+		return S_FALSE;
+	ScreenToClient(object->window, &point);
+	GetClientRect(object->window, &area);
+	if (object->identifier == OBJID_WINDOW && PtInRect(&area, point)) {
+		V_VT(child) = VT_DISPATCH;
+		return window_object(object->window, (DWORD)OBJID_CLIENT, &IID_IDispatch, (void **)&V_DISPATCH(child));
+	}
+	V_VT(child) = VT_I4;
+	V_I4(child) = CHILDID_SELF;
+	if (object->identifier != OBJID_CLIENT)
+		return S_OK;
+	for (LONG item = 1; item <= items; ++item)
+		if (SendMessageW(object->window, LB_GETITEMRECT, item - 1, (LPARAM)&area) != LB_ERR && PtInRect(&area, point)) {
+			V_I4(child) = item;
+			return S_OK;
+		}
+	window = ChildWindowFromPointEx(object->window, point, CWP_SKIPINVISIBLE);
+	if (!window || window == object->window)
+		return S_OK;
+	V_VT(child) = VT_DISPATCH;
+	return window_object(window, (DWORD)OBJID_WINDOW, &IID_IDispatch, (void **)&V_DISPATCH(child));
+}
+
+static HRESULT WINAPI accessible_put_accName(IAccessible *iface, VARIANT child, BSTR name) { return DISP_E_MEMBERNOTFOUND; }
+
+static HRESULT WINAPI accessible_put_accValue(IAccessible *iface, VARIANT child, BSTR value)
+{
+	const struct window_object *object = from_accessible(iface);
+	if (item_of(object, &child))
+		return E_INVALIDARG;
+	if (object->identifier != OBJID_CLIENT || object_role(object) != ROLE_SYSTEM_TEXT)
+		return DISP_E_MEMBERNOTFOUND;
+	return SendMessageW(object->window, WM_SETTEXT, 0, (LPARAM)(value ? value : L"")) ? S_OK : S_FALSE;
+}
+
+static IAccessibleVtbl accessible_table = {accessible_QueryInterface, accessible_AddRef, accessible_Release, accessible_GetTypeInfoCount, accessible_GetTypeInfo, accessible_GetIDsOfNames,
+	accessible_Invoke, accessible_get_accParent, accessible_get_accChildCount, accessible_get_accChild, accessible_get_accName, accessible_get_accValue,
+	accessible_get_accDescription, accessible_get_accRole, accessible_get_accState, accessible_get_accHelp, accessible_get_accHelpTopic, accessible_get_accKeyboardShortcut,
+	accessible_get_accFocus, accessible_get_accSelection, accessible_get_accDefaultAction, accessible_accSelect, accessible_accLocation, accessible_accNavigate,
+	accessible_accHitTest, accessible_accDoDefaultAction, accessible_put_accName, accessible_put_accValue};
+
+static HRESULT WINAPI ole_window_QueryInterface(IOleWindow *iface, REFIID riid, void **out) { return accessible_QueryInterface(&from_ole_window(iface)->accessible, riid, out); }
+
+static ULONG WINAPI ole_window_AddRef(IOleWindow *iface) { return accessible_AddRef(&from_ole_window(iface)->accessible); }
+
+static ULONG WINAPI ole_window_Release(IOleWindow *iface) { return accessible_Release(&from_ole_window(iface)->accessible); }
