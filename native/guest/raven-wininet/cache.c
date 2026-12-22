@@ -532,3 +532,99 @@ BOOL WINAPI FindCloseUrlCache(HANDLE handle)
 }
 
 /* ---- groups ---- */
+
+static struct cache_group *find_group(GROUPID id)
+{
+	struct cache_group *group = *first_group();
+	while (group && group->id != id)
+		group = group->next;
+	return group;
+}
+
+GROUPID WINAPI CreateUrlCacheGroup(DWORD flags, LPVOID reserved)
+{
+	struct cache_group *group = take(sizeof *group);
+	LARGE_INTEGER count;
+	FILETIME now;
+	if (!group)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	QueryPerformanceCounter(&count);
+	GetSystemTimeAsFileTime(&now);
+	open_index();
+	/* The first hexadecimal digits of a group's number say that a program made it. */
+	do
+		group->id = 0x1000000000000000ull | (((ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime) + count.QuadPart++) % 0x0fffffffffffffffull;
+	while (find_group(group->id));
+	group->about.dwGroupSize = sizeof group->about;
+	group->about.dwGroupFlags = flags & CACHEGROUP_FLAG_NONPURGEABLE;
+	group->about.dwGroupType = CACHEGROUP_TYPE_INVALID;
+	group->about.dwDiskQuota = 10240;
+	group->next = *first_group();
+	*first_group() = group;
+	close_index(TRUE);
+	return group->id;
+}
+
+BOOL WINAPI DeleteUrlCacheGroup(GROUPID id, DWORD flags, LPVOID reserved)
+{
+	struct cache_group **at;
+	BOOL found = FALSE;
+	open_index();
+	for (at = first_group(); *at && !found; at = found ? at : &(*at)->next)
+		if ((*at)->id == id) {
+			struct cache_group *const group = *at;
+			*at = group->next;
+			give_back(group);
+			found = TRUE;
+		}
+	for (struct cache_entry *entry = first_entry(), *next; found && entry; entry = next) {
+		BOOL member = FALSE;
+		next = entry->next;
+		for (DWORD index = 0; index < ENTRY_GROUPS; ++index)
+			if (entry->groups[index] == id) {
+				entry->groups[index] = 0;
+				member = TRUE;
+			}
+		if (member && (flags & CACHEGROUP_FLAG_FLUSHURL_ONDELETE) && !entry->uses)
+			remove_entry(entry);
+	}
+	close_index(found);
+	return found ? TRUE : fail(ERROR_FILE_NOT_FOUND);
+}
+
+BOOL WINAPI SetUrlCacheEntryGroupW(LPCWSTR url, DWORD flags, GROUPID id, LPBYTE attributes, DWORD size, LPVOID reserved)
+{
+	struct cache_entry *entry;
+	BOOL done = FALSE;
+	if (!url || attributes || size || reserved)
+		return fail(ERROR_INVALID_PARAMETER);
+	open_index();
+	entry = find_entry(url);
+	if (!entry || !find_group(id)) {
+		SetLastError(ERROR_FILE_NOT_FOUND);
+	} else {
+		for (DWORD index = 0; index < ENTRY_GROUPS; ++index)
+			if (entry->groups[index] == id) {
+				if (flags == INTERNET_CACHE_GROUP_REMOVE)
+					entry->groups[index] = 0;
+				done = TRUE;
+			}
+		for (DWORD index = 0; !done && flags != INTERNET_CACHE_GROUP_REMOVE && index < ENTRY_GROUPS; ++index)
+			if (!entry->groups[index]) {
+				entry->groups[index] = id;
+				done = TRUE;
+			}
+		if (!done)
+			SetLastError(flags == INTERNET_CACHE_GROUP_REMOVE ? ERROR_FILE_NOT_FOUND : ERROR_NOT_ENOUGH_QUOTA);
+	}
+	close_index(done);
+	return done;
+}
+
+BOOL WINAPI SetUrlCacheEntryGroupA(LPCSTR url, DWORD flags, GROUPID id, LPBYTE attributes, DWORD size, LPVOID reserved)
+{
+	WCHAR *wide = widen(url);
+	const BOOL done = SetUrlCacheEntryGroupW(wide, flags, id, attributes, size, reserved);
+	give_back(wide);
+	return done;
+}
