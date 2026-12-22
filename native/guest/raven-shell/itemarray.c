@@ -226,8 +226,11 @@ static HRESULT finish_array(IShellItem **items, DWORD count, HRESULT result, REF
 {
 	if (SUCCEEDED(result))
 		result = raven_item_array(items, count, iid, out);
-	while (count)
-		IShellItem_Release(items[--count]);
+	/* The calls of an interface name their object twice. */
+	while (count) {
+		--count;
+		IShellItem_Release(items[count]);
+	}
 	HeapFree(GetProcessHeap(), 0, items);
 	return result;
 }

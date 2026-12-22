@@ -310,7 +310,8 @@ static HRESULT WINAPI list_Next(IEnumUnknown *iface, ULONG count, IUnknown **out
 		return E_INVALIDARG;
 	IWICMetadataBlockReader_GetCount(self->owner, &total);
 	while (got < count && self->at < total) {
-		if (FAILED(IWICMetadataBlockReader_GetReaderByIndex(self->owner, self->at++, (IWICMetadataReader **)&out[got])))
+		const UINT index = self->at++;
+		if (FAILED(IWICMetadataBlockReader_GetReaderByIndex(self->owner, index, (IWICMetadataReader **)&out[got])))
 			break;
 		got++;
 	}

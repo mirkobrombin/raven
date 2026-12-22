@@ -105,8 +105,10 @@ static ULONG WINAPI moniker_Release(IMoniker *iface)
 	const LONG refs = InterlockedDecrement(&self->refs);
 	if (refs)
 		return refs;
-	while (self->count)
-		IMoniker_Release(self->parts[--self->count]);
+	while (self->count) {
+		--self->count;
+		IMoniker_Release(self->parts[self->count]);
+	}
 	if (self->object)
 		IUnknown_Release(self->object);
 	HeapFree(GetProcessHeap(), 0, self->parts);

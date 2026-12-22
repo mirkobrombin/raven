@@ -85,7 +85,8 @@ static HRESULT WINAPI list_Next(IEnumMoniker *iface, ULONG wanted, IMoniker **ou
 	while (done < wanted && self->at < self->count)
 	{
 		out[done] = self->items[self->at++];
-		IMoniker_AddRef(out[done++]);
+		IMoniker_AddRef(out[done]);
+		++done;
 	}
 	if (fetched)
 		*fetched = done;

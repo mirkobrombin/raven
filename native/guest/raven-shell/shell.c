@@ -599,8 +599,11 @@ static HRESULT STDMETHODCALLTYPE fd_get_results(void *self, IShellItemArray **ar
 			++count;
 	if (SUCCEEDED(result))
 		result = raven_item_array(items, count, &IID_IShellItemArray, (void **)array);
-	while (count)
-		IShellItem_Release(items[--count]);
+	/* The calls of an interface name their object twice. */
+	while (count) {
+		--count;
+		IShellItem_Release(items[count]);
+	}
 	return result;
 }
 
