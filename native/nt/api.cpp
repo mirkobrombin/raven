@@ -20,6 +20,40 @@ bool memory_error(const std::runtime_error &failure)
 ApiCall::ApiCall(NativeProcess &process, NativeEnvironment &environment, std::vector<uint64_t> arguments)
 	: process(process), environment(environment), arguments(std::move(arguments)) {}
 
+ApiCall ApiCall::with(std::vector<uint64_t> words) const
+{
+	ApiCall made = *this;
+	made.arguments = std::move(words);
+	made.result = 0;
+	return made;
+}
+
+// Loans lie where no guest has memory, each in a range of its own so that running past one never reaches another.
+static constexpr uint64_t first_loan = 0xff00000000000000ULL, loan_range = 0x100000000ULL;
+
+uint64_t ApiCall::lend(std::vector<uint8_t> bytes)
+{
+	if (!loans)
+		loans = std::make_shared<std::vector<std::vector<uint8_t>>>();
+	loans->push_back(std::move(bytes));
+	return first_loan + (loans->size() - 1) * loan_range;
+}
+
+uint8_t *ApiCall::lent_at(uint64_t address, size_t size) const
+{
+	if (address < first_loan || !loans)
+		return nullptr;
+	const uint64_t index = (address - first_loan) / loan_range, offset = (address - first_loan) % loan_range;
+	if (index >= loans->size() || offset > (*loans)[index].size() || size > (*loans)[index].size() - offset)
+		throw ApiFault{};
+	return (*loans)[index].data() + offset;
+}
+
+std::span<const uint8_t> ApiCall::lent(uint64_t address) const
+{
+	return loans->at((address - first_loan) / loan_range);
+}
+
 void ApiCall::fail(uint32_t error, uint64_t value)
 {
 	set_last_error(error);
@@ -97,6 +131,8 @@ std::vector<uint8_t> ApiCall::read(uint64_t address, size_t size) const
 {
 	if (!size)
 		return {};
+	if (const auto *loan = lent_at(address, size))
+		return {loan, loan + size};
 	if (alone) {
 		std::vector<uint8_t> bytes(size);
 		if (!process.read_alone(address, bytes.data(), size))
@@ -119,6 +155,10 @@ void ApiCall::write(uint64_t address, std::span<const uint8_t> bytes) const
 {
 	if (bytes.empty())
 		return;
+	if (auto *loan = lent_at(address, bytes.size())) {
+		std::memcpy(loan, bytes.data(), bytes.size());
+		return;
+	}
 	if (alone) {
 		if (!process.write_alone(address, bytes.data(), bytes.size()))
 			throw ApiNeedsTurn{};
@@ -203,6 +243,12 @@ void ApiRegistry::add(std::string_view name, uint32_t arguments, ApiHandler hand
 {
 	if (!entries.emplace(std::string(name), Entry{arguments, std::move(handler), adding_kernel, adding_desktop}).second)
 		throw std::runtime_error("native API registered twice: " + std::string(name));
+}
+
+void ApiRegistry::wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &)> handler)
+{
+	auto &entry = entries.try_emplace(std::string(name), Entry{arguments, nullptr, adding_kernel, adding_desktop}).first->second;
+	entry.handler = [previous = std::move(entry.handler), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
 }
 
 bool ApiRegistry::kernel(std::string_view name) const

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <string>
@@ -29,6 +30,13 @@ class ApiCall {
 public:
 	ApiCall(NativeProcess &process, NativeEnvironment &environment, std::vector<uint64_t> arguments);
 	uint64_t operator[](size_t index) const { return arguments.at(index); }
+	// The same call with other arguments, for a handler that answers through another one.
+	ApiCall with(std::vector<uint64_t> words) const;
+	// Memory of the host that this call, and the calls made from it, read and write as the guest's at the address returned: arguments
+	// converted for another handler, and the answers it leaves for this one.
+	uint64_t lend(std::vector<uint8_t> bytes);
+	std::span<const uint8_t> lent(uint64_t address) const;
+	size_t count() const { return arguments.size(); }
 	uint32_t u32(size_t index) const { return uint32_t(arguments.at(index)); }
 	int32_t i32(size_t index) const { return int32_t(arguments.at(index)); }
 	// Sets the value the guest receives in RAX; handlers that return nothing leave it zero.
@@ -71,7 +79,9 @@ public:
 	bool alone = false;
 
 private:
+	uint8_t *lent_at(uint64_t address, size_t size) const;
 	std::vector<uint64_t> arguments;
+	std::shared_ptr<std::vector<std::vector<uint8_t>>> loans;
 };
 
 // The name of the API call being served, for diagnostics: each host thread serves calls of its own, so each has its own.
@@ -83,6 +93,8 @@ using ApiHandler = std::function<void(ApiCall &)>;
 class ApiRegistry {
 public:
 	void add(std::string_view name, uint32_t arguments, ApiHandler handler);
+	// Puts a handler in front of the one there is, if any, which it gets to answer through.
+	void wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &previous)> handler);
 	bool has(std::string_view name) const { return entries.contains(std::string(name)); }
 	// The handler and word count registered under a name, for adapters that reuse it.
 	std::optional<std::pair<uint32_t,ApiHandler>> find(std::string_view name) const;
