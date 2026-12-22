@@ -3660,7 +3660,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_winsock_lookup_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/winsock-lookup-prefix${width})
                     set(kernel_calls_client ${CMAKE_CURRENT_BINARY_DIR}/kernel-calls${width}.exe)
-                    string(REGEX REPLACE "gcc$" "windres" kernel_calls_windres ${remote_compiler})
+                    list(GET remote_compiler 0 kernel_calls_windres)
+                    string(REGEX REPLACE "gcc$" "windres" kernel_calls_windres ${kernel_calls_windres})
                     add_custom_command(OUTPUT ${kernel_calls_client}
                         COMMAND ${kernel_calls_windres} ${PROJECT_SOURCE_DIR}/testdata/native_loader/resources.rc ${CMAKE_CURRENT_BINARY_DIR}/kernel-calls${width}.o
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
