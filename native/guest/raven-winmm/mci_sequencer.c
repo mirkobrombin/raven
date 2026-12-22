@@ -409,3 +409,56 @@ static DWORD song_tempo(const song *song)
 	}
 	return (60000000 + tempo / 2) / tempo;
 }
+
+static MCIERROR song_status(mci_device *device, DWORD item, DWORD_PTR *value)
+{
+	const song *song = device->media;
+	switch (item) {
+	case MCI_SEQ_STATUS_TEMPO:
+		*value = song_tempo(song);
+		return 0;
+	case MCI_SEQ_STATUS_PORT:
+		*value = MCI_SEQ_MAPPER;
+		return 0;
+	case MCI_SEQ_STATUS_SLAVE:
+		*value = MCI_SEQ_FILE;
+		return 0;
+	case MCI_SEQ_STATUS_MASTER:
+		*value = MCI_SEQ_NONE;
+		return 0;
+	case MCI_SEQ_STATUS_OFFSET:
+		*value = 0;
+		return 0;
+	case MCI_SEQ_STATUS_DIVTYPE:
+		*value = !(song->division & 0x8000) ? MCI_SEQ_DIV_PPQN : song_tempo(song) == 24 ? MCI_SEQ_DIV_SMPTE_24 :
+			song_tempo(song) == 25 ? MCI_SEQ_DIV_SMPTE_25 : song_tempo(song) == 29 ? MCI_SEQ_DIV_SMPTE_30DROP : MCI_SEQ_DIV_SMPTE_30;
+		return 0;
+	default:
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+}
+
+static MCIERROR song_set(mci_device *device, DWORD_PTR flags, const void *params)
+{
+	const MCI_SEQ_SET_PARMS *set = params;
+	const song *song = device->media;
+	if (flags & MCI_SEQ_SET_PORT && set->dwPort && set->dwPort != MCI_SEQ_MAPPER && set->dwPort != MIDI_MAPPER)
+		return MCIERR_SEQ_PORT_NONEXISTENT;
+	if (!(flags & MCI_SEQ_SET_TEMPO))
+		return 0;
+	if (!set->dwTempo || song->division & 0x8000)
+		return MCIERR_OUTOFRANGE;
+	/* Every tempo of the song changes by the same share, so its own changes stay. */
+	const DWORD own = song_tempo(song);
+	for (DWORD index = 0; index < song->count; ++index) {
+		song_event *event = &song->events[index];
+		if (MEVT_EVENTTYPE(event->event) != MEVT_TEMPO)
+			continue;
+		const UINT64 tempo = (UINT64)MEVT_EVENTPARM(event->event) * own / set->dwTempo;
+		event->event = MEVT_TEMPO << 24 | (DWORD)(tempo < 1 ? 1 : tempo > 0xffffff ? 0xffffff : tempo);
+	}
+	return 0;
+}
+
+const mci_driver mci_sequencer = {L"sequencer", L"MIDI Sequencer", MCI_DEVTYPE_SEQUENCER, MCI_SEQ_FORMAT_SONGPTR, song_open, song_close,
+	song_start, song_stop, song_pause, song_position, song_finished, song_to_units, song_from_units, song_status, song_set, NULL, NULL};
