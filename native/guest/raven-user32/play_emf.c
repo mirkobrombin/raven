@@ -708,3 +708,79 @@ static void start_state(HDC dc)
 	SetBrushOrgEx(dc, 0, 0, NULL);
 	MoveToEx(dc, 0, 0, NULL);
 }
+
+BOOL WINAPI EnumEnhMetaFile(HDC dc, HENHMETAFILE metafile, ENHMFENUMPROC callback, LPVOID data, const RECT *rect)
+{
+	UINT size;
+	BOOL more = TRUE;
+	if (!callback) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	BYTE *bytes = metafile_bytes(metafile, TRUE, &size);
+	if (!bytes)
+		return FALSE;
+	const ENHMETAHEADER *header = (const ENHMETAHEADER *)bytes;
+	const UINT handles = header->nHandles ? header->nHandles : 1;
+	player *play = gdi_allocate(sizeof *play + handles * sizeof(HGDIOBJ));
+	int level = 0;
+	if (!play) {
+		gdi_free(bytes);
+		return FALSE;
+	}
+	play->table.objectHandle[0] = metafile;
+	play->map.mode = MM_TEXT;
+	play->map.window.cx = play->map.window.cy = play->map.viewport.cx = play->map.viewport.cy = 1;
+	play->map.world = identity;
+	play->pixels = *(const SIZE *)&header->szlDevice;
+	play->millimetres = *(const SIZE *)&header->szlMillimeters;
+	if (dc) {
+		level = SaveDC(dc);
+		HRGN clip = CreateRectRgn(0, 0, 0, 0);
+		if (GetClipRgn(dc, clip) == 1)
+			play->clip = clip;
+		else
+			DeleteObject(clip);
+		place_picture(play, dc, header, rect);
+		start_state(dc);
+		apply_mapping(play, dc);
+	}
+	for (UINT at = 0; more && at + 8 <= size;) {
+		const ENHMETARECORD *record = (const ENHMETARECORD *)(bytes + at);
+		if (record->nSize < 8 || record->nSize > size - at)
+			break;
+		more = callback(dc, &play->table, record, handles, (LPARAM)data);
+		if (record->iType == EMR_EOF)
+			break;
+		at += record->nSize;
+	}
+	if (dc)
+		RestoreDC(dc, level);
+	for (UINT i = 1; i < handles; ++i)
+		if (play->table.objectHandle[i])
+			DeleteObject(play->table.objectHandle[i]);
+	while (play->map.saved) {
+		mapping *saved = play->map.saved;
+		play->map.saved = saved->saved;
+		gdi_free(saved);
+	}
+	if (play->clip)
+		DeleteObject(play->clip);
+	gdi_free(play);
+	gdi_free(bytes);
+	return more;
+}
+
+static int CALLBACK play_each(HDC dc, HANDLETABLE *table, const ENHMETARECORD *record, int handles, LPARAM data)
+{
+	return PlayEnhMetaFileRecord(dc, table, record, handles) || TRUE;
+}
+
+BOOL WINAPI PlayEnhMetaFile(HDC dc, HENHMETAFILE metafile, const RECT *rect)
+{
+	if (!dc || !rect) {
+		SetLastError(dc ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+		return FALSE;
+	}
+	return EnumEnhMetaFile(dc, metafile, play_each, NULL, rect);
+}
