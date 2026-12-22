@@ -96,3 +96,19 @@ NATIVE(NTSTATUS) RtlDeleteTimer(HANDLE queue, HANDLE timer, HANDLE completed)
 {
 	return done(DeleteTimerQueueTimer(queue, timer, completed));
 }
+
+NATIVE(NTSTATUS) RtlFlsAlloc(PFLS_CALLBACK_FUNCTION callback, ULONG *index)
+{
+	*index = FlsAlloc(callback);
+	return *index == FLS_OUT_OF_INDEXES ? STATUS_NO_MEMORY : STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlFlsFree(ULONG index) { return done(FlsFree(index)); }
+NATIVE(NTSTATUS) RtlFlsSetValue(ULONG index, void *value) { return done(FlsSetValue(index, value)); }
+
+NATIVE(NTSTATUS) RtlFlsGetValue(ULONG index, void **value)
+{
+	SetLastError(ERROR_SUCCESS);
+	*value = FlsGetValue(index);
+	return *value || !GetLastError() ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
