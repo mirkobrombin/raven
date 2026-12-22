@@ -490,3 +490,48 @@ private:
 		case 9: return named(tag(false), load(held, width), false);
 		default: {
 			Bytes text;
+			for (const auto character : wide(load(held, width))) {
+				if (character > 0x7f)
+					return std::nullopt;
+				text.push_back(uint8_t(character));
+			}
+			return element(tag(false), text);
+		}
+		}
+	}
+	std::optional<Bytes> text_value(uint64_t at, bool all_wide)
+	{
+		auto type = uint32_t(load(at, 4) & 0xff);
+		const auto data = blob(at + width);
+		if (type == encoded_value)
+			return data;
+		const bool is_wide = all_wide ? type != 2 : type == bmp_value || type == utf8_value;
+		if (type >= std::size(text_tags) || (!type && !all_wide))
+			return std::nullopt;
+		if (!is_wide)
+			return element(text_tags[type], data);
+		std::u16string text(data.size() / 2, u'\0');
+		std::memcpy(text.data(), data.data(), text.size() * 2);
+		if (data.empty())
+			text = wide(load(at + 2 * width, width));
+		if (!type)
+			type = printable(text) ? printable_value : utf8_value;
+		if (type == bmp_value)
+			return element(tag_bmp, big_endian_text(text));
+		if (type == utf8_value) {
+			const auto encoded = to_utf8(text);
+			return element(tag_utf8, Bytes(encoded.begin(), encoded.end()));
+		}
+		Bytes narrow_text;
+		for (const auto character : text) {
+			if (character > 0xff || (type == printable_value && !printable(std::u16string_view(&character, 1))))
+				return std::nullopt;
+			narrow_text.push_back(uint8_t(character));
+		}
+		return element(text_tags[type], narrow_text);
+	}
+
+	const size_t width;
+	const bool keep_signature;
+	const ReadMemory &read;
+};
