@@ -98,11 +98,7 @@ void NativeWindows::register_ansi_api(ApiRegistry &registry)
 		words[2] = widen(call, scratch, words[2]);
 		forward(call, "CreateWindowExW", std::move(words));
 	});
-	// The table's name may be a number, and the message is a key's: neither structure holds text.
-	add("LoadAcceleratorsA", 2, [=](ApiCall &call) {
-		Scratch scratch(call.process);
-		forward(call, "LoadAcceleratorsW", {call[0], widen(call, scratch, call[1])});
-	});
+	// The message is a key's, which holds no text.
 	add("TranslateAcceleratorA", 3, [=](ApiCall &call) { forward(call, "TranslateAcceleratorW", {call[0], call[1], call[2]}); });
 	// The message functions share their structures with the wide ones: the strings in the messages are the window procedure's concern.
 	for (const auto &[ansi, wide, arguments] : {std::tuple{"PeekMessageA", "PeekMessageW", 5u}, std::tuple{"GetMessageA", "GetMessageW", 4u},

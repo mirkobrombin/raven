@@ -1328,7 +1328,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		});
 	});
 	// msimg32's AlphaBlend is gdi32's GdiAlphaBlend under its older name.
-	registry.add("AlphaBlend", 11, [&registry](ApiCall &call) { registry.find("GdiAlphaBlend")->second(call); });
+	registry.add("AlphaBlend", 11, [&registry](ApiCall &call) { registry.handler("GdiAlphaBlend")(call); });
 	registry.add("PatBlt", 6, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &destination = require_dc(call, 0);
@@ -1627,7 +1627,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		}
 		if ((call.u32(2) & 4) && call[3] && call[4]) {
 			ApiCall fill(call.process, call.environment, {call[0], bitmap, 0, rows, call[3], call[4], call[5]});
-			registry.find("SetDIBits")->second(fill);
+			registry.handler("SetDIBits")(fill);
 		}
 		call.ret(bitmap);
 	});
@@ -2100,6 +2100,29 @@ void NativeDesktop::register_image_api(ApiRegistry &registry)
 	};
 	registry.add("LoadBitmapW", 2, [=](ApiCall &call) { load_bitmap(call, false); });
 	registry.add("LoadBitmapA", 2, [=](ApiCall &call) { load_bitmap(call, true); });
+	const auto load_accelerators = [=, this](ApiCall &call, bool ansi) {
+		guarded(call, 0, [&] {
+			const auto view = resources.view(call[0], 9, wide_name(call, call[1], ansi));
+			if (!view)
+				throw uint32_t(1814);
+			if (view->size < 8 || view->size > 8192)
+				throw uint32_t(13);
+			const auto bytes = call.read(view->address, view->size);
+			std::vector<DesktopAccelerator> table;
+			// ACCELTABLEENTRY: flags word, key word, command word, padding word; bit 0x80 ends the table.
+			for (size_t at = 0; at + 8 <= bytes.size(); at += 8) {
+				table.push_back({uint8_t(bytes[at] & 0x7f), uint16_t(bytes[at + 2] | bytes[at + 3] << 8), uint16_t(bytes[at + 4] | bytes[at + 5] << 8)});
+				if (bytes[at] & 0x80)
+					break;
+			}
+			const auto handle = objects.add_accelerators(std::move(table));
+			if (!handle)
+				throw uint32_t(8);
+			call.ret(handle);
+		});
+	};
+	registry.add("LoadAcceleratorsW", 2, [=](ApiCall &call) { load_accelerators(call, false); });
+	registry.add("LoadAcceleratorsA", 2, [=](ApiCall &call) { load_accelerators(call, true); });
 	registry.add("LoadIconA", 2, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			if (!call[0])

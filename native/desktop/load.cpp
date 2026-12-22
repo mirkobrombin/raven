@@ -9,7 +9,7 @@
 
 namespace raven {
 
-// Legacy LoadIcon/LoadCursor/LoadAccelerators entry points over the module resource tables.
+// Legacy LoadIcon/LoadCursor entry points over the module resource tables.
 bool NativeDesktop::load_dispatch(std::string_view name)
 {
 	if (name == "LoadCursorW") {
@@ -22,30 +22,6 @@ bool NativeDesktop::load_dispatch(std::string_view name)
 			result = desktop_stock_cursor;
 		else
 			environment.set_last_error(args[0] ? 120 : 1813);
-		process.return_api(result);
-		return true;
-	}
-	if (name == "LoadAcceleratorsW") {
-		const auto args = process.api_arguments(2);
-		uint64_t result = 0;
-		try {
-			const auto view = resources.view(args[0], 9, args[1]);
-			if (view) {
-				if (view->size < 8 || view->size > 8192)
-					throw uint32_t(13);
-				const auto bytes = process.read_memory(view->address, view->size);
-				std::vector<DesktopAccelerator> table;
-				// ACCELTABLEENTRY: flags word, key word, command word, padding word; bit 0x80 ends the table.
-				for (size_t at = 0; at + 8 <= bytes.size(); at += 8) {
-					table.push_back({uint8_t(bytes[at] & 0x7f), uint16_t(bytes[at + 2] | bytes[at + 3] << 8), uint16_t(bytes[at + 4] | bytes[at + 5] << 8)});
-					if (bytes[at] & 0x80)
-						break;
-				}
-				result = objects.add_accelerators(std::move(table));
-				if (!result)
-					throw uint32_t(8);
-			}
-		} catch (uint32_t error) { environment.set_last_error(error); }
 		process.return_api(result);
 		return true;
 	}
