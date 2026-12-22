@@ -7892,6 +7892,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     list(APPEND shared_environment RAVEN_VULKAN_INPROCESS=0)
                     set_tests_properties(native_d3d11_shared_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
+                    # The media buffers over a texture, through the same library.
+                    set(media_texture_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/media-texture-x${width}-prefix RAVEN_D3D_DIRECTORY=${shared_dxvk})
+                    if(RAVEN_LAVAPIPE_ICD)
+                        list(APPEND media_texture_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                    endif()
+                    add_test(NAME native_media_texture_x${width} COMMAND raven --run-process --execution=native
+                        ${CMAKE_CURRENT_BINARY_DIR}/media-platform${width}.exe -- --texture)
+                    set_tests_properties(native_media_texture_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "${media_texture_environment}")
                     set(partner_client ${CMAKE_CURRENT_BINARY_DIR}/d3d11-partner${width}.exe)
                     add_custom_command(OUTPUT ${partner_client}
                         COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
@@ -8506,6 +8515,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # factories it makes its samples, types and buffers with, for each width; mmdevapi.dll, the audio endpoints and the
                 # streams programs play sound with.
                 set(media_source ${PROJECT_SOURCE_DIR}/native/guest/raven-media)
+                set(mfplat_sources ${media_source}/mfplat.c ${media_source}/mfqueue.c ${media_source}/mfevents.c ${media_source}/mfdescriptors.c
+                    ${media_source}/mfdevice.c ${media_source}/mfimage.c ${media_source}/mftypes.c)
                 set(media_components ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
@@ -8516,11 +8527,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll
                         ${media_source}/avrt.c -lkernel32
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
-                        ${media_source}/mfplat.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -lkernel32
+                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luser32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll
                         ${media_source}/avrt.c -lkernel32
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
-                        ${media_source}/mfplat.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -lkernel32
+                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luser32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll
                         ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${media_source}/mmdevapi64.def -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
@@ -8533,7 +8544,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
-                    DEPENDS ${media_source}/avrt.c ${media_source}/mfplat.c ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/msacm32.c ${media_source}/resampledmo.c
+                    DEPENDS ${media_source}/avrt.c ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/msacm32.c ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -8555,6 +8566,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(media_fixture${width} ALL DEPENDS ${media_client} media_component)
                     add_test(NAME native_media_x${width} COMMAND raven --run-process --execution=native ${media_client})
                     set_tests_properties(native_media_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(media_platform_client ${CMAKE_CURRENT_BINARY_DIR}/media-platform${width}.exe)
+                    add_custom_command(OUTPUT ${media_platform_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            -o ${media_platform_client} ${LOADER_SOURCES}/media_platform_client.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/media_platform_client.c VERBATIM)
+                    add_custom_target(media_platform_fixture${width} ALL DEPENDS ${media_platform_client} media_component)
+                    add_test(NAME native_media_platform_x${width} COMMAND raven --run-process --execution=native ${media_platform_client})
+                    set_tests_properties(native_media_platform_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # msacm32.dll's conversions between PCM and MS ADPCM.
                     set(acm_client ${CMAKE_CURRENT_BINARY_DIR}/acm-client${width}.exe)
                     add_custom_command(OUTPUT ${acm_client}
