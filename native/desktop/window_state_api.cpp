@@ -85,3 +85,98 @@ void NativeWindows::enumerate_properties(ApiCall &call, bool wide, bool extended
 	}
 	call.ret(answer);
 }
+
+// BroadcastSystemMessage(flags, recipients, message, first, second): for the windows of this program, since no other one listens. A window
+// that answers a query with BROADCAST_QUERY_DENY ends it, and the call returns 0.
+void NativeWindows::broadcast(ApiCall &call)
+{
+	constexpr uint32_t query = 0x1, ignore_current = 0x2, post_only = 0x10, send_notify = 0x100, deny = 0x424d5144, applications = 0x8;
+	const uint32_t flags = call.u32(0), recipients = call[1] ? call.load<uint32_t>(call[1]) : 0;
+	if (recipients && !(recipients & applications)) {
+		call.ret(1);
+		return;
+	}
+	if (!(flags & ignore_current))
+		for (const auto handle : top_level_windows()) {
+			if (!std::as_const(objects).window(handle))
+				continue;
+			if ((flags & (post_only | send_notify)) && !(flags & query))
+				post(handle, call.u32(2), call[3], call[4]);
+			else if (uint32_t(send(handle, call.u32(2), call[3], call[4])) == deny && (flags & query)) {
+				call.ret(0);
+				return;
+			}
+		}
+	if (call[1])
+		call.store<uint32_t>(call[1], applications);
+	call.ret(1);
+}
+
+void NativeWindows::register_state_api(ApiRegistry &registry)
+{
+	registry.add("PrintWindow", 3, [this, &registry](ApiCall &call) {
+		const auto blit = registry.find("BitBlt");
+		if (blit)
+			print_window(call, blit->second);
+		else
+			call.fail(120);
+	});
+	// A program that runs here takes its messages; one that does not is not told from one that is busy.
+	registry.add("IsHungAppWindow", 1, [](ApiCall &call) { call.ret(0); });
+	const auto show = [this](ApiCall &call, uint32_t command, bool answer_shown) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		try {
+			const bool before = show_window(call[0], command);
+			call.ret(answer_shown ? before : 1);
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	};
+	registry.add("CloseWindow", 1, [show](ApiCall &call) { show(call, 2, false); });
+	registry.add("OpenIcon", 1, [show](ApiCall &call) { show(call, 9, false); });
+	registry.add("ShowWindowAsync", 2, [show](ApiCall &call) { show(call, call.u32(1), true); });
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		registry.add("EnumProps" + letter, 2, [this, wide](ApiCall &call) { enumerate_properties(call, wide, false); });
+		registry.add("EnumPropsEx" + letter, 3, [this, wide](ApiCall &call) { enumerate_properties(call, wide, true); });
+		registry.add("BroadcastSystemMessage" + letter, 5, [this](ApiCall &call) { broadcast(call); });
+		registry.add("BroadcastSystemMessageEx" + letter, 6, [this](ApiCall &call) { broadcast(call); });
+	}
+	registry.add("BroadcastSystemMessage", 5, [this](ApiCall &call) { broadcast(call); });
+	// Messages sent between threads run the window procedure on the sender's thread, so none waits for a reply.
+	registry.add("ReplyMessage", 1, [](ApiCall &call) { call.ret(0); });
+	// The colours are the desktop theme's, not one program's to change.
+	registry.add("SetSysColors", 3, [](ApiCall &call) { call.fail(error_access_denied); });
+	// The shell tells no window of the others that come and go.
+	for (const char *name : {"RegisterShellHookWindow", "DeregisterShellHookWindow"})
+		registry.add(name, 1, [this](ApiCall &call) {
+			if (std::as_const(objects).window(call[0]))
+				call.ret(1);
+			else
+				call.fail(error_invalid_window);
+		});
+	// A mode change is accepted without changing anything: the host shows the program's window at its own size.
+	for (const auto &[name, words] : Names{{"ChangeDisplaySettingsW", 2}, {"ChangeDisplaySettingsA", 2}, {"ChangeDisplaySettingsExW", 5},
+			{"ChangeDisplaySettingsExA", 5}})
+		if (!registry.has(name))
+			registry.add(name, words, [](ApiCall &call) { call.ret(0); });
+	registry.add("DrawAnimatedRects", 4, [](ApiCall &call) { call.ret(1); });
+	registry.add("GetProcessDefaultLayout", 1, [this](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(998);
+			return;
+		}
+		call.store<uint32_t>(call[0], default_layout);
+		call.ret(1);
+	});
+	registry.add("SetProcessDefaultLayout", 1, [this](ApiCall &call) {
+		if (call.u32(0) & ~1U) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		default_layout = call.u32(0);
+		call.ret(1);
+	});
