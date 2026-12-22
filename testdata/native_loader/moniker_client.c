@@ -79,3 +79,97 @@ static int comparing(void)
 		return 24;
 	return IMoniker_RelativePathTo(first, second, &found) || !named(found, L"\\..!Sheet2") ? 25 : 0;
 }
+
+static int streams(void)
+{
+	static const LARGE_INTEGER start;
+	IMoniker *whole, *read, *one = file(L"..\\up\\\x4e2d.txt"), *two = item(L"caf\xe9 \x4e2d");
+	IStream *stream;
+	STATSTG stat;
+	ULARGE_INTEGER most;
+	if (CreateGenericComposite(one, two, &whole) || CreateStreamOnHGlobal(NULL, TRUE, &stream) || OleSaveToStream((IPersistStream *)whole, stream))
+		return 30;
+	if (IStream_Stat(stream, &stat, STATFLAG_NONAME) || IMoniker_GetSizeMax(whole, &most) || stat.cbSize.QuadPart > most.QuadPart + sizeof(CLSID))
+		return 31;
+	if (IStream_Seek(stream, start, STREAM_SEEK_SET, NULL) || OleLoadFromStream(stream, &IID_IMoniker, (void **)&read) || IMoniker_IsEqual(whole, read) != S_OK)
+		return 32;
+	/* The class moniker is kept as its class and a count of nothing. */
+	if (CreateClassMoniker(&table_class, &one) || CreateStreamOnHGlobal(NULL, TRUE, &stream) || OleSaveToStream((IPersistStream *)one, stream) ||
+		IStream_Stat(stream, &stat, STATFLAG_NONAME) || stat.cbSize.QuadPart != 36)
+		return 33;
+	return IStream_Seek(stream, start, STREAM_SEEK_SET, NULL) || OleLoadFromStream(stream, &IID_IMoniker, (void **)&read) || IMoniker_IsEqual(one, read) != S_OK ? 34 : 0;
+}
+
+/* A container with one item, "it", which is the container itself. */
+static ULONG WINAPI stays(void *self)
+{
+	(void)self;
+	return 2;
+}
+
+static HRESULT WINAPI container_query(IOleItemContainer *self, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &known_iid) || IsEqualIID(iid, &IID_IOleItemContainer) || IsEqualIID(iid, &IID_IParseDisplayName) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static HRESULT WINAPI container_parse(IOleItemContainer *self, IBindCtx *context, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	(void)self;
+	(void)context;
+	*eaten = (ULONG)lstrlenW(name);
+	return CreateItemMoniker(L"!", name + 1, out);
+}
+
+static HRESULT WINAPI container_get(IOleItemContainer *self, LPOLESTR name, DWORD speed, IBindCtx *context, REFIID iid, void **out)
+{
+	(void)speed;
+	(void)context;
+	*out = NULL;
+	return lstrcmpW(name, L"it") ? MK_E_NOOBJECT : IOleItemContainer_QueryInterface(self, iid, out);
+}
+
+static IOleItemContainerVtbl container_table;
+
+static int binding(void)
+{
+	static IOleItemContainer container = {&container_table};
+	IRunningObjectTable *table;
+	IBindCtx *context;
+	IMoniker *found, *whole, *path = file(L"C:\\no such folder\\document.rvn");
+	IUnknown *object;
+	IClassFactory *factory;
+	FILETIME changed;
+	ULONG eaten = 0;
+	DWORD cookie;
+	container_table.QueryInterface = container_query;
+	container_table.AddRef = (void *)stays;
+	container_table.Release = (void *)stays;
+	container_table.ParseDisplayName = container_parse;
+	container_table.GetObject = container_get;
+	CreateBindCtx(0, &context);
+	if (CreatePointerMoniker((IUnknown *)&container, &found) || CreateGenericComposite(found, item(L"it"), &whole) ||
+		IMoniker_BindToObject(whole, context, NULL, &known_iid, (void **)&object) || object != (IUnknown *)&container)
+		return 40;
+	if (IMoniker_BindToObject(path, context, NULL, &known_iid, (void **)&object) != MK_E_CANTOPENFILE || object)
+		return 41;
+	/* An object that runs under a path is found by its name, and reads the rest of a longer one. */
+	if (GetRunningObjectTable(0, &table) || IRunningObjectTable_Register(table, 0, (IUnknown *)&container, path, &cookie) || IMoniker_IsRunning(path, context, NULL, NULL) != S_OK ||
+		IMoniker_GetTimeOfLastChange(path, context, NULL, &changed))
+		return 42;
+	if (MkParseDisplayName(context, L"C:\\no such folder\\document.rvn!it", &eaten, &found) || eaten != 33 || !named(found, L"C:\\no such folder\\document.rvn!it"))
+		return 43;
+	if (CoGetObject(L"C:\\no such folder\\document.rvn!it", NULL, &known_iid, (void **)&object) || object != (IUnknown *)&container)
+		return 44;
+	if (IRunningObjectTable_Revoke(table, cookie) || MkParseDisplayName(context, L"C:\\no such folder\\document.rvn", &eaten, &found) != MK_E_CANTOPENFILE || found)
+		return 45;
+	if (CoGetObject(L"new:{00000323-0000-0000-C000-000000000046}", NULL, &IID_IGlobalInterfaceTable, (void **)&object) || !object)
+		return 46;
+	if (CoGetObject(L"Elevation:Administrator!new:{00000323-0000-0000-C000-000000000046}", NULL, &known_iid, (void **)&object) || !object)
+		return 47;
+	if (MkParseDisplayName(context, L"clsid:00000323-0000-0000-C000-000000000046:", &eaten, &found) || eaten != 43 ||
+		!named(found, L"clsid:00000323-0000-0000-C000-000000000046:") || IMoniker_BindToObject(found, context, NULL, &IID_IClassFactory, (void **)&factory))
+		return 48;
+	IClassFactory_Release(factory);
+	return IBindCtx_Release(context) ? 49 : 0;
+}
