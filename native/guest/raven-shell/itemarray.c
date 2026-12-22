@@ -164,3 +164,70 @@ static HRESULT WINAPI array_descriptions(IShellItemArray *face, REFPROPERTYKEY k
 	*out = NULL;
 	return E_NOTIMPL;
 }
+
+/* The attributes all the items have, or those any has; S_FALSE when they are not all that were asked for. */
+static HRESULT WINAPI array_attributes(IShellItemArray *face, SIATTRIBFLAGS flags, SFGAOF mask, SFGAOF *out)
+{
+	item_array *self = (item_array *)face;
+	const BOOL any = (flags & SIATTRIBFLAGS_MASK) == SIATTRIBFLAGS_OR;
+	SFGAOF all = any ? 0 : mask, found;
+	if (!out)
+		return E_POINTER;
+	for (DWORD index = 0; index < self->count; ++index) {
+		found = 0;
+		IShellItem_GetAttributes(self->items[index], mask, &found);
+		all = any ? all | found : all & found;
+	}
+	*out = all & mask;
+	return *out == mask ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI array_count(IShellItemArray *face, DWORD *count)
+{
+	*count = ((item_array *)face)->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI array_at(IShellItemArray *face, DWORD index, IShellItem **out)
+{
+	item_array *self = (item_array *)face;
+	*out = index < self->count ? self->items[index] : NULL;
+	if (!*out)
+		return E_INVALIDARG;
+	IShellItem_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI array_enumerate(IShellItemArray *face, IEnumShellItems **out) { return make_walk((item_array *)face, 0, out); }
+
+static const IShellItemArrayVtbl array_table = {array_query, array_reference, array_release, array_bind, array_store, array_descriptions, array_attributes, array_count, array_at, array_enumerate};
+
+HRESULT raven_item_array(IShellItem *const *items, DWORD count, REFIID iid, void **out)
+{
+	item_array *self = HeapAlloc(GetProcessHeap(), 0, sizeof *self + count * sizeof *items);
+	HRESULT result;
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IShellItemArrayVtbl *)&array_table;
+	self->references = 1;
+	self->count = count;
+	for (DWORD index = 0; index < count; ++index) {
+		self->items[index] = items[index];
+		IShellItem_AddRef(items[index]);
+	}
+	result = IShellItemArray_QueryInterface(&self->face, iid, out);
+	IShellItemArray_Release(&self->face);
+	return result;
+}
+
+/* The items made so far, given to an array and let go. */
+static HRESULT finish_array(IShellItem **items, DWORD count, HRESULT result, REFIID iid, void **out)
+{
+	if (SUCCEEDED(result))
+		result = raven_item_array(items, count, iid, out);
+	while (count)
+		IShellItem_Release(items[--count]);
+	HeapFree(GetProcessHeap(), 0, items);
+	return result;
+}
