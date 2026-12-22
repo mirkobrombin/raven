@@ -43,7 +43,8 @@ NATIVE_C(char *) strcat(char *target, const char *source)
 	char *at = target;
 	while (*at)
 		++at;
-	strcpy(at, source);
+	while ((*at++ = *source++))
+		;
 	return target;
 }
 
@@ -331,7 +332,8 @@ static char *write_number(char *end, ULONGLONG value, int base, BOOL minus)
 static char *put_number(char *text, ULONGLONG value, int base, BOOL minus)
 {
 	char digits[66];
-	return strcpy(text, write_number(digits + 66, minus ? 0 - value : value, base, minus));
+	const char *start = write_number(digits + 66, minus ? 0 - value : value, base, minus);
+	return memcpy(text, start, digits + 66 - start);
 }
 
 static int put_checked(char *text, size_t room, ULONGLONG value, int base, BOOL minus)
