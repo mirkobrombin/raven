@@ -1116,39 +1116,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_invalid_parameter);
 			return;
 		}
-			key_at = layout.pointer(), unused_at = layout.dword();
-		const auto der = [](uint8_t tag, std::vector<uint8_t> content) {
-			std::vector<uint8_t> bytes{tag};
-			if (content.size() < 0x80) {
-				bytes.push_back(uint8_t(content.size()));
-			} else {
-				std::vector<uint8_t> length;
-				for (size_t value = content.size(); value; value >>= 8)
-					length.insert(length.begin(), uint8_t(value));
-				bytes.push_back(uint8_t(0x80 | length.size()));
-				bytes.insert(bytes.end(), length.begin(), length.end());
-			}
-			bytes.insert(bytes.end(), content.begin(), content.end());
-			return bytes;
-		};
-		std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> object(OBJ_txt2obj(call.narrow(call.load_pointer(call[4] + oid_at), 80).c_str(), 1),
-			ASN1_OBJECT_free);
-		if (!object) {
+		const auto information = encoded_public_key(call, call[4]);
+		if (information.empty()) {
 			call.fail(0x80092002U);
 			return;
 		}
-		auto algorithm = der_encoding(i2d_ASN1_OBJECT, object.get());
-		if (const uint32_t size = call.load<uint32_t>(call[4] + parameters_size))
-			for (const auto byte : call.read(call.load_pointer(call[4] + parameters_at), size))
-				algorithm.push_back(byte);
-		std::vector<uint8_t> bits{uint8_t(call.load<uint32_t>(call[4] + unused_at))};
-		if (const uint32_t size = call.load<uint32_t>(call[4] + key_size))
-			for (const auto byte : call.read(call.load_pointer(call[4] + key_at), size))
-				bits.push_back(byte);
-		auto content = der(0x30, algorithm);
-		const auto key = der(0x03, bits);
-		content.insert(content.end(), key.begin(), key.end());
-		const auto information = der(0x30, content);
 		const uint32_t algid = call.u32(1);
 		const EVP_MD *method = algid == 0x8003 ? EVP_md5() : algid == 0x800c ? EVP_sha256() : EVP_sha1();
 		std::vector<uint8_t> hash(size_t(EVP_MD_get_size(method)));
@@ -1214,27 +1186,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		call.store<int32_t>(call[3] + 12, -1);
 		call.ret(1);
 	});
+
 	// Properties a certificate context answers from its encoded certificate: its SHA-1, SHA-256 and MD5 hashes, and its key identifier,
-	// which is the subject key identifier the certificate names or else the SHA-1 of its public key.
-	// CERT_ENHKEY_USAGE with no identifiers and CRYPT_E_NOT_FOUND: the certificate holds no restriction, good for every use.
-	registry.add("CertGetEnhancedKeyUsage", 4, [](ApiCall &call) {
-		const uint32_t size = call.pointer_width() == 4 ? 8 : 16;
-		if (!call[3]) {
-			call.fail(87, 0);
-			return;
-		}
-		const uint32_t room = call.load<uint32_t>(call[3]);
-		call.store<uint32_t>(call[3], size);
-		if (call[2]) {
-			if (room < size) {
-				call.fail(234, 0);
-				return;
-			}
-			call.store<uint32_t>(call[2], 0);
-			call.store_pointer(call[2] + call.pointer_width(), 0);
-		}
-		call.fail(0x80092004U, 1);
-	});
+	// which is the subject key identifier the certificate names or else the SHA-1 of its public key; then those a program gave it.
 	registry.add("CertGetCertificateContextProperty", 4, [encoded_of](ApiCall &call) {
 		constexpr uint32_t sha1_hash = 3, md5_hash = 4, key_identifier = 20, sha256_hash = 107, more_data = 234, not_found = 0x80092004U;
 		if (!call[0] || !call[3]) {
@@ -1254,7 +1208,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			unsigned int size = 0;
 			EVP_Digest(encoded.data(), encoded.size(), value.data(), &size, EVP_md5(), nullptr);
 		} else if (call.u32(1) == key_identifier) {
-			if (const auto certificate = parse(encoded)) {
+			if (const auto certificate = parse_certificate(encoded)) {
 				if (const ASN1_OCTET_STRING *subject = X509_get0_subject_key_id(certificate.get())) {
 					value = asn1_bytes(subject);
 				} else if (const ASN1_BIT_STRING *key = X509_get0_pubkey_bitstr(certificate.get())) {
@@ -1263,6 +1217,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 				}
 			}
 		}
+		if (value.empty())
+			value = certificate_properties().value(encoded, call.u32(1));
 		if (value.empty()) {
 			call.fail(not_found);
 			return;
@@ -1670,7 +1626,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 				content = content_signed;
 			}
 		}
-		if (!content && (expected & (1u << content_certificate)) && parse(bytes)) {
+		if (!content && (expected & (1u << content_certificate)) && parse_certificate(bytes)) {
 			if (call[10])
 				call.store_pointer(call[10], make_context(call, bytes, 0));
 			content = content_certificate;
@@ -1885,8 +1841,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			sk_X509_push(candidates, sk_X509_value(message->d.sign->cert, index));
 		for (uint32_t store = 0; store < call.u32(1) && call[2]; ++store)
 			if (const auto extra = objects.object_as<CertificateStore>(call.load_pointer(call[2] + store * call.pointer_width())))
-				for (const auto &bytes : extra->certificates)
-					if (auto parsed = parse(bytes)) {
+				for (const auto &bytes : extra->all())
+					if (auto parsed = parse_certificate(bytes)) {
 						sk_X509_push(candidates, parsed.get());
 						held.push_back(std::move(parsed));
 					}
@@ -1935,18 +1891,19 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	// search goes on after the previous context, which it releases.
 	registry.add("CertFindCertificateInStore", 6, [&objects, make_context, encoded_of, serial_bytes, cert_info_layout, release_context](ApiCall &call) {
 		constexpr uint32_t find_any = 0, find_sha1 = 1 << 16, find_subject_name = (2 << 16) | 7, find_issuer_name = (2 << 16) | 4,
-			find_subject_string = (8 << 16) | 7, find_issuer_string = (8 << 16) | 4, find_subject_cert = 11 << 16, not_found = 0x80092004U;
+			find_subject_string = (8 << 16) | 7, find_issuer_string = (8 << 16) | 4, find_subject_cert = 11 << 16, find_existing = 13 << 16, not_found = 0x80092004U;
 		const auto store = objects.object_as<CertificateStore>(call[0]);
 		if (!store) {
 			call.fail(6, 0);
 			return;
 		}
+		const auto certificates = store->all();
 		const size_t width = call.pointer_width();
 		size_t next = 0;
 		if (call[5]) {
 			const auto previous = encoded_of(call, call[5]);
-			for (size_t index = 0; index < store->certificates.size(); ++index)
-				if (store->certificates[index] == previous) {
+			for (size_t index = 0; index < certificates.size(); ++index)
+				if (certificates[index] == previous) {
 					next = index + 1;
 					break;
 				}
@@ -1959,8 +1916,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 				character = fold_case(character);
 			return text;
 		};
-		for (; next < store->certificates.size(); ++next) {
-			const auto certificate = parse(store->certificates[next]);
+		for (; next < certificates.size(); ++next) {
+			const auto certificate = parse_certificate(certificates[next]);
 			if (!certificate)
 				continue;
 			bool match = false;
@@ -1968,7 +1925,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 				match = true;
 			} else if (type == find_sha1 && call[4]) {
 				std::vector<uint8_t> hash(SHA_DIGEST_LENGTH);
-				SHA1(store->certificates[next].data(), store->certificates[next].size(), hash.data());
+				SHA1(certificates[next].data(), certificates[next].size(), hash.data());
 				match = blob(call[4]) == hash;
 			} else if ((type == find_subject_name || type == find_issuer_name) && call[4]) {
 				match = blob(call[4]) == der_encoding(i2d_X509_NAME, type == find_subject_name ? X509_get_subject_name(certificate.get())
@@ -1982,9 +1939,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 				const auto offsets = cert_info_layout(width);
 				match = blob(call[4] + offsets.issuer_size) == der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get())) &&
 					blob(call[4] + offsets.serial_size) == serial_bytes(X509_get_serialNumber(certificate.get()));
+			} else if (type == find_existing && call[4]) {
+				match = certificates[next] == encoded_of(call, call[4]);
 			}
 			if (match) {
-				call.ret(make_context(call, store->certificates[next], call[0]));
+				call.ret(make_context(call, certificates[next], call[0]));
 				return;
 			}
 		}
@@ -1996,7 +1955,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			constexpr uint32_t email = 1, rdn = 2, attribute = 3, simple_display = 4, friendly_display = 5, dns = 6, issuer_flag = 1;
 			std::string text;
 			if (call[0])
-				if (const auto certificate = parse(encoded_of(call, call[0]))) {
+				if (const auto certificate = parse_certificate(encoded_of(call, call[0]))) {
 					const X509_NAME *name = call.u32(2) & issuer_flag ? X509_get_issuer_name(certificate.get()) : X509_get_subject_name(certificate.get());
 					switch (call.u32(1)) {
 					case email: text = name_attribute(name, NID_pkcs9_emailAddress); break;
@@ -2103,6 +2062,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		{"NCryptGetProperty", 6}, {"NCryptSetProperty", 5}, {"NCryptDeleteKey", 2}, {"NCryptEnumKeys", 5}})
 		registry.add(name, count, [](ApiCall &call) { call.ret(0x80090029U); });
 	registry.add("NCryptFreeObject", 1, [](ApiCall &call) { call.ret(0); });
+	register_certificates_api(registry, context);
 	registry.add("CryptProtectData", 7, [blob_in, blob_out](ApiCall &call) {
 		const auto plain = blob_in(call, call[0]);
 		if (!plain || !call[6]) {
