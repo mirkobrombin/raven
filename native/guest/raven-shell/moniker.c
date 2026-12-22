@@ -186,3 +186,65 @@ static BOOL is_absolute(const WCHAR *path)
 {
 	return path[0] == '\\' || path[0] == '/' || (path[0] && path[1] == ':');
 }
+
+/* A relative path after another: each "..\" it starts with takes a folder, or the file, off the end of the first. */
+static HRESULT join_paths(const moniker *first, const moniker *second, IMoniker **out)
+{
+	const WCHAR *rest = second->text;
+	if (is_absolute(rest))
+		return MK_E_SYNTAX;
+	int length = lstrlenW(first->text);
+	WCHAR *joined = HeapAlloc(GetProcessHeap(), 0, (length + lstrlenW(rest) + 2) * sizeof(WCHAR));
+	if (!joined)
+		return E_OUTOFMEMORY;
+	lstrcpyW(joined, first->text);
+	while (length && rest[0] == '.' && rest[1] == '.' && (rest[2] == '\\' || !rest[2])) {
+		rest += rest[2] ? 3 : 2;
+		while (length && joined[--length] != '\\')
+			;
+		joined[length] = 0;
+	}
+	if (length && joined[length - 1] != '\\' && *rest)
+		lstrcatW(joined, L"\\");
+	lstrcatW(joined, rest);
+	const HRESULT result = raven_new_moniker(KIND_FILE, NULL, joined, NULL, NULL, out);
+	HeapFree(GetProcessHeap(), 0, joined);
+	return result;
+}
+
+static HRESULT WINAPI moniker_ComposeWith(IMoniker *iface, IMoniker *right, BOOL only_if_not_generic, IMoniker **out)
+{
+	const moniker *self = (moniker *)iface, *given = raven_moniker_of(right);
+	DWORD system = MKSYS_NONE;
+	if (!right || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->kind != KIND_COMPOSITE && self->kind != KIND_ANTI && IMoniker_IsSystemMoniker(right, &system) == S_OK && system == MKSYS_ANTIMONIKER)
+		return S_OK;
+	if (self->kind == KIND_FILE && given && given->kind == KIND_FILE)
+		return join_paths(self, given, out);
+	return only_if_not_generic ? MK_E_NEEDGENERIC : CreateGenericComposite(iface, right, out);
+}
+
+/* The parts of a moniker, each with a reference; a foreign composite counts as one part. */
+static ULONG add_parts(IMoniker **row, IMoniker *item)
+{
+	const moniker *known = raven_moniker_of(item);
+	ULONG index;
+	if (!known || known->kind != KIND_COMPOSITE) {
+		row[0] = item;
+		IMoniker_AddRef(item);
+		return 1;
+	}
+	for (index = 0; index < known->count; ++index) {
+		row[index] = known->parts[index];
+		IMoniker_AddRef(row[index]);
+	}
+	return known->count;
+}
+
+static ULONG parts_of(IMoniker *item)
+{
+	const moniker *known = raven_moniker_of(item);
+	return known && known->kind == KIND_COMPOSITE ? known->count : item ? 1 : 0;
+}
