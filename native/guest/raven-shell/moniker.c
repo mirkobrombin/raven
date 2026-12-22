@@ -345,3 +345,76 @@ static HRESULT WINAPI moniker_Hash(IMoniker *iface, DWORD *out)
 	*out = hash;
 	return S_OK;
 }
+
+static HRESULT WINAPI moniker_IsRunning(IMoniker *iface, IBindCtx *context, IMoniker *left, IMoniker *newly)
+{
+	return raven_moniker_running((moniker *)iface, context, left, newly);
+}
+
+static HRESULT WINAPI moniker_GetTimeOfLastChange(IMoniker *iface, IBindCtx *context, IMoniker *left, FILETIME *out)
+{
+	return out ? raven_moniker_changed((moniker *)iface, context, left, out) : E_POINTER;
+}
+
+/* What cancels a moniker: an anti-moniker for each part. */
+static HRESULT WINAPI moniker_Inverse(IMoniker *iface, IMoniker **out)
+{
+	const moniker *self = (moniker *)iface;
+	IMoniker *anti, **row;
+	ULONG index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->kind == KIND_ANTI)
+		return MK_E_NOINVERSE;
+	HRESULT result = CreateAntiMoniker(&anti);
+	if (FAILED(result) || self->kind != KIND_COMPOSITE) {
+		*out = anti;
+		return result;
+	}
+	row = HeapAlloc(GetProcessHeap(), 0, self->count * sizeof *row);
+	for (index = 0; row && index < self->count; ++index)
+		row[index] = anti;
+	result = row ? raven_compose(row, self->count, out) : E_OUTOFMEMORY;
+	HeapFree(GetProcessHeap(), 0, row);
+	IMoniker_Release(anti);
+	return result;
+}
+
+/* How many characters two paths share, whole names only. */
+static int shared_path(const WCHAR *left, const WCHAR *right)
+{
+	int at = 0, end = 0;
+	WCHAR pair[2][2] = {{0}};
+	for (;; ++at) {
+		const BOOL left_ends = !left[at] || left[at] == '\\', right_ends = !right[at] || right[at] == '\\';
+		if (left_ends && right_ends)
+			end = at;
+		if (!left[at] || !right[at])
+			return end;
+		pair[0][0] = left[at];
+		pair[1][0] = right[at];
+		if (lstrcmpiW(pair[0], pair[1]))
+			return end;
+	}
+}
+
+static HRESULT shared_folder(const moniker *self, const moniker *given, IMoniker **out)
+{
+	const int shared = shared_path(self->text, given->text);
+	if (!shared)
+		return MK_E_NOPREFIX;
+	if (shared == lstrlenW(self->text) || shared == lstrlenW(given->text)) {
+		const BOOL mine = shared == lstrlenW(self->text);
+		*out = (IMoniker *)(mine ? &self->iface : &given->iface);
+		IMoniker_AddRef(*out);
+		return mine ? shared == lstrlenW(given->text) ? MK_S_US : MK_S_ME : MK_S_HIM;
+	}
+	WCHAR *folder = copy_of(self->text);
+	if (!folder)
+		return E_OUTOFMEMORY;
+	folder[shared == 2 && folder[1] == ':' ? 3 : shared] = 0;
+	const HRESULT result = raven_new_moniker(KIND_FILE, NULL, folder, NULL, NULL, out);
+	HeapFree(GetProcessHeap(), 0, folder);
+	return result;
+}
