@@ -160,3 +160,32 @@ std::vector<uint8_t> encode_name(const std::string &name)
 	bytes.push_back(0);
 	return bytes.size() > 255 ? std::vector<uint8_t>() : bytes;
 }
+
+std::vector<uint8_t> question(const std::string &name, uint16_t type, uint16_t id, bool recursion)
+{
+	const auto encoded = encode_name(name);
+	if (encoded.empty())
+		return {};
+	std::vector<uint8_t> bytes = {uint8_t(id >> 8), uint8_t(id), uint8_t(recursion ? 1 : 0), 0, 0, 1, 0, 0, 0, 0, 0, 0};
+	bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+	bytes.insert(bytes.end(), {uint8_t(type >> 8), uint8_t(type), 0, 1});
+	return bytes;
+}
+
+Answer query(const std::string &name, uint16_t type)
+{
+	constexpr uint32_t format_error = 9001, server_failure = 9002, name_error = 9003, no_records = 9501, bad_packet = 9502, no_servers = 9852, timed_out = 1460;
+	struct __res_state state {};
+	if (::res_ninit(&state))
+		return {no_servers, {}};
+	std::vector<uint8_t> bytes(65535);
+	const int size = ::res_nquery(&state, name.c_str(), ns_c_in, type, bytes.data(), int(bytes.size()));
+	const int error = state.res_h_errno;
+	::res_nclose(&state);
+	if (size < 0)
+		return {error == HOST_NOT_FOUND ? name_error : error == NO_DATA ? no_records : error == NO_RECOVERY ? format_error : error == TRY_AGAIN ? timed_out : server_failure, {}};
+	auto message = parse(std::span(bytes).first(std::min(size_t(size), bytes.size())));
+	return message ? Answer{0, std::move(*message)} : Answer{bad_packet, {}};
+}
+
+}
