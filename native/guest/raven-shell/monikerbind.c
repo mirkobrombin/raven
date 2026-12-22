@@ -339,3 +339,84 @@ static const WCHAR *class_at(const WCHAR *text, CLSID *clsid)
 	buffer[length] = 0;
 	return SUCCEEDED(CLSIDFromString(buffer, clsid)) ? text : NULL;
 }
+
+/* The names the system reads itself: "clsid:" for a class, "new:" for a new object of it, and "Elevation:Administrator!new:", which asks
+ * for the rights a program already has here. */
+static HRESULT system_name(const WCHAR *name, ULONG *eaten, IMoniker **out)
+{
+	const WCHAR *at = after_word(name, L"elevation"), *text;
+	BOOL makes_new = FALSE;
+	CLSID clsid;
+	if (at) {
+		while (*at && *at != '!')
+			++at;
+		at += *at == '!';
+	} else {
+		at = name;
+	}
+	text = after_word(at, L"new");
+	if (text)
+		makes_new = TRUE;
+	else
+		text = after_word(at, L"clsid");
+	if (!text)
+		return S_FALSE;
+	at = class_at(text, &clsid);
+	if (!at)
+		return MK_E_SYNTAX;
+	at += *at == ':';
+	*eaten = (ULONG)(at - name);
+	return raven_new_moniker(makes_new ? KIND_NEW : KIND_CLASS, NULL, NULL, &clsid, NULL, out);
+}
+
+/* "ProgID:rest": the class of the identifier reads the whole name. */
+static HRESULT named_by_class(IBindCtx *context, LPCOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	const WCHAR *start = name + (*name == '@');
+	WCHAR identifier[64];
+	IParseDisplayName *parser;
+	CLSID clsid;
+	int length = 0;
+	while (start[length] && start[length] != ':' && start[length] != '!' && start[length] != '\\' && length < 63) {
+		identifier[length] = start[length];
+		++length;
+	}
+	identifier[length] = 0;
+	/* One letter and a colon is a drive. */
+	if (length < 2 || (start[length] != ':' && start == name) || FAILED(CLSIDFromProgID(identifier, &clsid)))
+		return MK_E_SYNTAX;
+	HRESULT result = class_parser(&clsid, &parser);
+	if (FAILED(result))
+		return result;
+	result = IParseDisplayName_ParseDisplayName(parser, context, (LPOLESTR)name, eaten, out);
+	IParseDisplayName_Release(parser);
+	return result;
+}
+
+/* The longest start of the name that is a file, or a path an object runs under. */
+static HRESULT named_by_file(IBindCtx *context, LPCOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	WCHAR path[MAX_PATH], full[MAX_PATH];
+	int length = lstrlenW(name);
+	if (length >= MAX_PATH)
+		return MK_E_SYNTAX;
+	lstrcpyW(path, name);
+	while (length) {
+		const DWORD size = GetFullPathNameW(path, MAX_PATH, full, NULL);
+		if (size && size < MAX_PATH && SUCCEEDED(CreateFileMoniker(full, out))) {
+			IUnknown *object = running_object(context, *out);
+			if (object)
+				IUnknown_Release(object);
+			if (object || GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) {
+				*eaten = (ULONG)length;
+				return S_OK;
+			}
+			IMoniker_Release(*out);
+			*out = NULL;
+		}
+		while (length && path[--length] != '!' && path[length] != '\\' && path[length] != '/')
+			;
+		path[length] = 0;
+	}
+	return name[0] == '\\' || (name[0] && name[1] == ':') ? MK_E_CANTOPENFILE : MK_E_SYNTAX;
+}
