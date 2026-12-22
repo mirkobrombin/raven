@@ -90,3 +90,30 @@ static PIDLIST_ABSOLUTE browse(HWND owner, PCIDLIST_ABSOLUTE root, const WCHAR *
 	HeapFree(GetProcessHeap(), 0, dialog);
 	return chosen;
 }
+
+PIDLIST_ABSOLUTE WINAPI SHBrowseForFolderW(LPBROWSEINFOW request)
+{
+	WCHAR name[MAX_PATH];
+	PIDLIST_ABSOLUTE chosen = request ? browse(request->hwndOwner, request->pidlRoot, request->lpszTitle, request->lpfn, request->lParam, name) : NULL;
+	if (chosen && request->pszDisplayName)
+		copy_text(request->pszDisplayName, MAX_PATH, name);
+	if (chosen)
+		request->iImage = ICON_FOLDER;
+	return chosen;
+}
+
+PIDLIST_ABSOLUTE WINAPI SHBrowseForFolderA(LPBROWSEINFOA request)
+{
+	WCHAR name[MAX_PATH], title[128] = L"";
+	PIDLIST_ABSOLUTE chosen;
+	if (!request)
+		return NULL;
+	if (request->lpszTitle && !MultiByteToWideChar(CP_ACP, 0, request->lpszTitle, -1, title, ARRAYSIZE(title)))
+		title[ARRAYSIZE(title) - 1] = 0;
+	chosen = browse(request->hwndOwner, request->pidlRoot, title, request->lpfn, request->lParam, name);
+	if (chosen && request->pszDisplayName)
+		WideCharToMultiByte(CP_ACP, 0, name, -1, request->pszDisplayName, MAX_PATH, NULL, NULL);
+	if (chosen)
+		request->iImage = ICON_FOLDER;
+	return chosen;
+}
