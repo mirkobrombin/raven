@@ -376,3 +376,15 @@ static int put_checked(WCHAR *text, size_t room, ULONGLONG value, int base, BOOL
 		return SMALLEST_ERROR;
 	return copy_whole(text, room, 0, write_number(digits + 66, minus ? 0 - value : value, base, minus));
 }
+
+/* Only a decimal number has a sign; in other bases the bits are written. */
+NATIVE_C(WCHAR *) _itow(int value, WCHAR *text, int base) { return put_number(text, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _itow_s(int value, WCHAR *text, size_t room, int base) { return put_checked(text, room, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(WCHAR *) _ltow(long value, WCHAR *text, int base) { return put_number(text, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _ltow_s(long value, WCHAR *text, size_t room, int base) { return put_checked(text, room, base == 10 ? (ULONGLONG)value : (ULONG)value, base, base == 10 && value < 0); }
+NATIVE_C(WCHAR *) _ultow(unsigned long value, WCHAR *text, int base) { return put_number(text, value, base, FALSE); }
+NATIVE_C(int) _ultow_s(unsigned long value, WCHAR *text, size_t room, int base) { return put_checked(text, room, value, base, FALSE); }
+NATIVE_C(WCHAR *) _i64tow(__int64 value, WCHAR *text, int base) { return put_number(text, (ULONGLONG)value, base, base == 10 && value < 0); }
+NATIVE_C(int) _i64tow_s(__int64 value, WCHAR *text, size_t room, int base) { return put_checked(text, room, (ULONGLONG)value, base, base == 10 && value < 0); }
+NATIVE_C(WCHAR *) _ui64tow(unsigned __int64 value, WCHAR *text, int base) { return put_number(text, value, base, FALSE); }
+NATIVE_C(int) _ui64tow_s(unsigned __int64 value, WCHAR *text, size_t room, int base) { return put_checked(text, room, value, base, FALSE); }
