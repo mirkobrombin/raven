@@ -654,7 +654,50 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			state.asking.pop_back();
 		});
 	}
+	// GenerateConsoleCtrlEvent(event, process group): a group is named by the process that started it; zero is every process on the
+	// console, of which this one reaches itself and the ones it started.
+	registry.add("GenerateConsoleCtrlEvent", 2, [&context](ApiCall &call) {
+		const uint32_t event = call.u32(0), group = call.u32(1);
+		if (event > 1) {
+			call.fail(87);
+			return;
+		}
+		const bool own = !group || group == uint32_t(::getpid());
+		std::vector<std::shared_ptr<ProcessObject>> others;
+		if (!group)
+			others = live_children();
+		else if (!own)
+			if (auto child = find_child(pid_t(group)))
+				others.push_back(std::move(child));
+		if (!own && others.empty()) {
+			call.fail(87);
+			return;
+		}
+		for (const auto &child : others)
+			::kill(child->pid, event ? SIGQUIT : SIGINT);
+		if (own && control_handlers) {
+			(event ? handlers.breaks : handlers.presses).fetch_add(1);
+			context.threads.nudge();
+		} else if (own && (event || !handlers.ignore)) {
+			// A 32-bit program hears of it on the thread that asked.
+			bool taken = false;
+			const auto routines = handlers.routines;
+			for (size_t at = routines.size(); at-- && !taken;) {
+				const uint64_t arguments[] = {event};
+				const auto result = context.call(routines[at], arguments);
+				if (result.stop != NativeStop::returned)
+					throw result;
+				taken = uint32_t(result.value) != 0;
+			}
+			if (!taken) {
+				const uint64_t code[] = {status_control_c_exit};
+				throw context.call(context.modules.resolve(PEImport{"kernel32.dll", "ExitProcess", 0, false, 0}), code);
+			}
+		}
+		call.ret(1);
 	});
+	register_console_screen_api(registry, context);
+	register_console_session_api(registry, context);
 }
 
 }
