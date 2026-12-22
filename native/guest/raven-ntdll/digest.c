@@ -175,3 +175,24 @@ NATIVE(void) A_SHAFinal(SHA_CONTEXT *context, ULONG *digest)
 		digest[index] = __builtin_bswap32(context->state[index]);
 	A_SHAInit(context);
 }
+
+/* A service's identifier: S-1-5-80 and the five words of the SHA-1 of its name in upper case. */
+NATIVE(NTSTATUS) RtlCreateServiceSid(const UNICODE_STRING *name, PSID sid, ULONG *size)
+{
+	const ULONG needed = offsetof(SID, SubAuthority) + 6 * sizeof(ULONG);
+	SHA_CONTEXT context;
+	if (*size < needed) {
+		*size = needed;
+		return STATUS_BUFFER_TOO_SMALL;
+	}
+	SID *self = sid;
+	*size = needed;
+	*self = (SID){SID_REVISION, 6, {SECURITY_NT_AUTHORITY}, {SECURITY_SERVICE_ID_BASE_RID}};
+	A_SHAInit(&context);
+	for (USHORT index = 0; index < name->Length / sizeof(WCHAR); ++index) {
+		const WCHAR character = upper_character(name->Buffer[index]);
+		A_SHAUpdate(&context, (const BYTE *)&character, sizeof character);
+	}
+	A_SHAFinal(&context, &self->SubAuthority[1]);
+	return STATUS_SUCCESS;
+}
