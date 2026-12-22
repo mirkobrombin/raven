@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+#include "internet.h"
+
+/* The numbers of HttpQueryInfo that name a header. */
+static const WCHAR *const known_headers[] = {
+	L"Mime-Version", L"Content-Type", L"Content-Transfer-Encoding", L"Content-ID", L"Content-Description", L"Content-Length", L"Content-Language",
+	L"Allow", L"Public", L"Date", L"Expires", L"Last-Modified", L"Message-ID", L"URI", L"Derived-From", L"Cost", L"Link", L"Pragma", NULL, NULL, NULL,
+	NULL, NULL, L"Connection", L"Accept", L"Accept-Charset", L"Accept-Encoding", L"Accept-Language", L"Authorization", L"Content-Encoding",
+	L"Forwarded", L"From", L"If-Modified-Since", L"Location", L"Orig-URI", L"Referer", L"Retry-After", L"Server", L"Title", L"User-Agent",
+	L"WWW-Authenticate", L"Proxy-Authenticate", L"Accept-Ranges", L"Set-Cookie", L"Cookie", NULL, L"Refresh", L"Content-Disposition", L"Age",
+	L"Cache-Control", L"Content-Base", L"Content-Location", L"Content-MD5", L"Content-Range", L"ETag", L"Host", L"If-Match", L"If-None-Match",
+	L"If-Range", L"If-Unmodified-Since", L"Max-Forwards", L"Proxy-Authorization", L"Range", L"Transfer-Encoding", L"Upgrade", L"Vary", L"Via",
+	L"Warning", L"Expect", L"Proxy-Connection", L"Unless-Modified-Since",
+};
+
+void clear_headers(struct headers *headers)
+{
+	for (DWORD index = 0; index < headers->count; ++index) {
+		give_back(headers->list[index].name);
+		give_back(headers->list[index].value);
+	}
+	give_back(headers->list);
+	memset(headers, 0, sizeof *headers);
+}
+
+const WCHAR *find_header(const struct headers *headers, const WCHAR *name, DWORD index)
+{
+	for (DWORD at = 0; at < headers->count; ++at)
+		if (!lstrcmpiW(headers->list[at].name, name) && !index--)
+			return headers->list[at].value;
+	return NULL;
+}
+
+static void remove_header(struct headers *headers, DWORD at)
+{
+	give_back(headers->list[at].name);
+	give_back(headers->list[at].value);
+	--headers->count;
+	memmove(headers->list + at, headers->list + at + 1, (headers->count - at) * sizeof *headers->list);
+}
+
+/* Adds a header as HTTP_ADDREQ_FLAG_* say: beside the ones of its name, in their place, joined to the first, or only when there is none. An
+ * empty value in place of a header removes it. */
+BOOL put_header(struct headers *headers, const WCHAR *name, const WCHAR *value, DWORD modifiers)
+{
+	DWORD first = 0;
+	while (first < headers->count && lstrcmpiW(headers->list[first].name, name))
+		++first;
+	if (first < headers->count) {
+		if (modifiers & HTTP_ADDREQ_FLAG_ADD_IF_NEW)
+			return fail(ERROR_HTTP_HEADER_ALREADY_EXISTS);
+		if (modifiers & (HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA | HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON)) {
+			struct text joined = {0};
+			if (!add_text(&joined, headers->list[first].value) || !add_text(&joined, modifiers & HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA ? L", " : L"; ") ||
+				!add_text(&joined, value))
+				return fail(ERROR_NOT_ENOUGH_MEMORY);
+			give_back(headers->list[first].value);
+			headers->list[first].value = joined.data;
+			return TRUE;
+		}
+		if (modifiers & HTTP_ADDREQ_FLAG_REPLACE)
+			for (DWORD at = headers->count; at-- > first;)
+				if (!lstrcmpiW(headers->list[at].name, name))
+					remove_header(headers, at);
+	} else if ((modifiers & HTTP_ADDREQ_FLAG_REPLACE) && !(modifiers & HTTP_ADDREQ_FLAG_ADD)) {
+		return fail(ERROR_HTTP_HEADER_NOT_FOUND);
+	}
+	if (!value[0] && (modifiers & HTTP_ADDREQ_FLAG_REPLACE))
+		return TRUE;
+	if (headers->count == headers->room) {
+		const DWORD room = headers->room ? headers->room * 2 : 16;
+		struct header *grown = take(room * sizeof *grown);
+		if (!grown)
+			return fail(ERROR_NOT_ENOUGH_MEMORY);
+		if (headers->list)
+			memcpy(grown, headers->list, headers->count * sizeof *grown);
+		give_back(headers->list);
+		headers->list = grown;
+		headers->room = room;
+	}
+	headers->list[headers->count].name = copy_text(name);
+	headers->list[headers->count++].value = copy_text(value);
+	return TRUE;
+}
+
+static BOOL is_blank(WCHAR character)
+{
+	return character == L' ' || character == L'\t' || character == L'\r' || character == L'\n';
+}
