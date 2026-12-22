@@ -806,3 +806,86 @@ std::vector<uint8_t> HostStructure::read(uint64_t at, size_t size) const
 {
 	return at <= bytes.size() && size <= bytes.size() - at ? Bytes(bytes.begin() + ptrdiff_t(at), bytes.begin() + ptrdiff_t(at + size)) : Bytes();
 }
+
+std::string HostStructure::narrow(size_t at) const
+{
+	std::string text;
+	while (const auto character = char(load(at++, 1)))
+		text += character;
+	return text;
+}
+
+std::u16string HostStructure::wide(size_t at) const
+{
+	std::u16string text;
+	while (const auto character = char16_t(load(at, 2))) {
+		text += character;
+		at += 2;
+	}
+	return text;
+}
+
+std::vector<uint8_t> identifier_content(std::string_view text)
+{
+	std::vector<uint64_t> arcs;
+	bool digit = false;
+	for (const auto character : text) {
+		if (character == '.' && digit) {
+			digit = false;
+		} else if (character >= '0' && character <= '9') {
+			if (!digit)
+				arcs.push_back(0);
+			digit = true;
+			arcs.back() = arcs.back() * 10 + uint64_t(character - '0');
+			if (arcs.back() > 0xffffffff)
+				return {};
+		} else {
+			return {};
+		}
+	}
+	if (!digit || arcs.size() < 2 || arcs[0] > 2 || (arcs[0] < 2 && arcs[1] > 39))
+		return {};
+	arcs[1] += arcs[0] * 40;
+	Bytes out;
+	for (size_t index = 1; index < arcs.size(); ++index) {
+		int shift = 0;
+		while (arcs[index] >> (shift + 7))
+			shift += 7;
+		for (; shift >= 0; shift -= 7)
+			out.push_back(uint8_t((arcs[index] >> shift & 0x7f) | (shift ? 0x80 : 0)));
+	}
+	return out;
+}
+
+std::string identifier_text(const std::vector<uint8_t> &content)
+{
+	std::string text;
+	uint64_t arc = 0;
+	if (content.empty() || content.back() & 0x80)
+		return text;
+	for (const auto byte : content) {
+		if (arc >> 56)
+			return {};
+		arc = arc << 7 | (byte & 0x7f);
+		if (byte & 0x80)
+			continue;
+		if (text.empty()) {
+			const uint64_t first = std::min<uint64_t>(arc / 40, 2);
+			text = std::to_string(first);
+			arc -= first * 40;
+		}
+		text += "." + std::to_string(arc);
+		arc = 0;
+	}
+	return text;
+}
+
+bool printable(std::u16string_view text)
+{
+	return std::all_of(text.begin(), text.end(), [](char16_t character) {
+		return (character >= u'a' && character <= u'z') || (character >= u'A' && character <= u'Z') || (character >= u'0' && character <= u'9') ||
+			std::u16string_view(u" '()+,-./:=?").find(character) != std::u16string_view::npos;
+	});
+}
+
+}
