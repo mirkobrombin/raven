@@ -92,3 +92,82 @@ void finish(ApiCall &call, bool stopped)
 	else
 		call.ret(1);
 }
+
+void enumerate_types(KernelContext &context, ApiCall &call, bool wide)
+{
+	const auto list = resources_of(context, call);
+	if (!list)
+		return;
+	std::vector<ResourceKey> types;
+	for (const auto &resource : list->resources)
+		if (std::find(types.begin(), types.end(), resource.type) == types.end())
+			types.push_back(resource.type);
+	bool going = true;
+	for (size_t at = 0; at < types.size() && going; ++at)
+		going = hand_over(context, call, call[1], {list->base}, types[at], wide, call[2]);
+	finish(call, !going);
+}
+
+void enumerate_names(KernelContext &context, ApiCall &call, bool wide)
+{
+	const auto list = resources_of(context, call);
+	if (!list)
+		return;
+	const auto type = key_of(call, call[1], wide);
+	std::vector<ResourceKey> names;
+	for (const auto &resource : list->resources)
+		if (resource.type == type && std::find(names.begin(), names.end(), resource.name) == names.end())
+			names.push_back(resource.name);
+	if (names.empty()) {
+		call.fail(error_type_not_found);
+		return;
+	}
+	bool going = true;
+	for (size_t at = 0; at < names.size() && going; ++at)
+		going = hand_over(context, call, call[2], {list->base, call[1]}, names[at], wide, call[3]);
+	finish(call, !going);
+}
+
+void enumerate_languages(KernelContext &context, ApiCall &call, bool wide)
+{
+	const auto list = resources_of(context, call);
+	if (!list)
+		return;
+	const auto type = key_of(call, call[1], wide), name = key_of(call, call[2], wide);
+	bool type_found = false;
+	std::vector<uint32_t> languages;
+	for (const auto &resource : list->resources) {
+		if (resource.type != type)
+			continue;
+		type_found = true;
+		if (resource.name == name)
+			languages.push_back(resource.language);
+	}
+	if (languages.empty()) {
+		call.fail(type_found ? error_name_not_found : error_type_not_found);
+		return;
+	}
+	bool going = true;
+	for (size_t at = 0; at < languages.size() && going; ++at)
+		going = hand_over(context, call, call[3], {list->base, call[1], call[2]}, languages[at], wide, call[4]);
+	finish(call, !going);
+}
+
+}
+
+void register_resource_list_api(ApiRegistry &registry, KernelContext &context)
+{
+	// The Ex forms add flags and a language that choose among the files of localized resources, which are not kept apart here.
+	for (const bool wide : {true, false}) {
+		const std::string letter = wide ? "W" : "A";
+		for (const bool extended : {false, true}) {
+			const std::string end = (extended ? "Ex" : "") + letter;
+			const uint32_t more = extended ? 2 : 0;
+			registry.add("EnumResourceTypes" + end, 3 + more, [&context, wide](ApiCall &call) { enumerate_types(context, call, wide); });
+			registry.add("EnumResourceNames" + end, 4 + more, [&context, wide](ApiCall &call) { enumerate_names(context, call, wide); });
+			registry.add("EnumResourceLanguages" + end, 5 + more, [&context, wide](ApiCall &call) { enumerate_languages(context, call, wide); });
+		}
+	}
+}
+
+}
