@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * Metafiles as programs make, copy and keep them in files. The runtime records them and holds their bytes; playing them is in play_emf.c
+ * and play_wmf.c.
+ */
+#include "metafile.h"
+
+__declspec(dllimport) HDC WINAPI RavenMetafileCreate(BOOL enhanced, HDC reference, const RECT *frame, const WCHAR *description, WCHAR *file);
+__declspec(dllimport) HGDIOBJ WINAPI RavenMetafileClose(HDC dc, BOOL enhanced, WCHAR **file);
+
+void *gdi_allocate(SIZE_T size)
+{
+	void *memory = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size ? size : 1);
+	if (!memory)
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+	return memory;
+}
+
+void gdi_free(void *memory)
+{
+	if (memory)
+		HeapFree(GetProcessHeap(), 0, memory);
+}
+
+static WCHAR *copy_text(const WCHAR *text)
+{
+	WCHAR *copy = gdi_allocate((lstrlenW(text) + 1) * sizeof(WCHAR));
+	return copy ? lstrcpyW(copy, text) : NULL;
+}
+
+static WCHAR *widen(const char *text, int length)
+{
+	int count = MultiByteToWideChar(CP_ACP, 0, text, length, NULL, 0);
+	WCHAR *wide = gdi_allocate((count + 1) * sizeof(WCHAR));
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, length, wide, count);
+	return wide;
+}
+
+BYTE *metafile_bytes(HGDIOBJ file, BOOL enhanced, UINT *size)
+{
+	*size = enhanced ? GetEnhMetaFileBits(file, 0, NULL) : GetMetaFileBitsEx(file, 0, NULL);
+	BYTE *bytes = *size ? gdi_allocate(*size) : NULL;
+	if (bytes)
+		enhanced ? GetEnhMetaFileBits(file, *size, bytes) : GetMetaFileBitsEx(file, *size, bytes);
+	return bytes;
+}
+
+static HDC create(BOOL enhanced, HDC reference, const WCHAR *file, const RECT *frame, const WCHAR *description)
+{
+	WCHAR *name = NULL;
+	if (file) {
+		/* A file that cannot be made fails here, not when the picture is done. */
+		HANDLE handle = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+		if (handle == INVALID_HANDLE_VALUE)
+			return NULL;
+		CloseHandle(handle);
+		name = copy_text(file);
+		if (!name)
+			return NULL;
+	}
+	HDC dc = RavenMetafileCreate(enhanced, reference, frame, description, name);
+	if (!dc)
+		gdi_free(name);
+	return dc;
+}
+
+static BOOL write_file(HGDIOBJ metafile, BOOL enhanced, const WCHAR *name)
+{
+	UINT size;
+	DWORD written = 0;
+	BYTE *bytes = metafile_bytes(metafile, enhanced, &size);
+	if (!bytes)
+		return FALSE;
+	HANDLE handle = CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	BOOL done = handle != INVALID_HANDLE_VALUE && WriteFile(handle, bytes, size, &written, NULL) && written == size;
+	if (handle != INVALID_HANDLE_VALUE)
+		CloseHandle(handle);
+	gdi_free(bytes);
+	return done;
+}
+
+static HGDIOBJ read_file(const WCHAR *name, BOOL enhanced)
+{
+	HGDIOBJ metafile = NULL;
+	HANDLE handle = name ? CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+	if (handle == INVALID_HANDLE_VALUE)
+		return NULL;
+	DWORD size = GetFileSize(handle, NULL), read = 0;
+	BYTE *bytes = size && size != INVALID_FILE_SIZE ? gdi_allocate(size) : NULL;
+	if (bytes && ReadFile(handle, bytes, size, &read, NULL) && read == size)
+		metafile = enhanced ? (HGDIOBJ)SetEnhMetaFileBits(size, bytes) : (HGDIOBJ)SetMetaFileBitsEx(size, bytes);
+	gdi_free(bytes);
+	CloseHandle(handle);
+	return metafile;
+}
