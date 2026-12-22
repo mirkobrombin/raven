@@ -74,3 +74,101 @@ void evaluate(ApiCall &call, const std::vector<Point> &shape, uint64_t input, ui
 }
 
 }
+
+// POINTER_INFO of the mouse as it is now.
+void NativeWindows::write_pointer_info(ApiCall &call, uint64_t address)
+{
+	const auto down = [this](uint32_t vk) { return (vk_delivered[vk] & 0x80) != 0; };
+	uint32_t flags = 0x2 | 0x2000;  // in range, the primary pointer
+	const uint32_t buttons[] = {1, 2, 4, 5, 6};
+	for (uint32_t index = 0; index < 5; ++index)
+		if (down(buttons[index]))
+			flags |= 0x4 | 0x10U << index;  // in contact, by this button
+	const size_t width = call.pointer_width(), points = 16 + 2 * width;
+	std::vector<uint8_t> bytes(width == 8 ? 96 : 88, 0);
+	const auto put = [&bytes](size_t at, uint32_t value) { std::memcpy(bytes.data() + at, &value, 4); };
+	put(0, type_mouse_pointer);
+	put(4, mouse_pointer);
+	put(8, message_time());
+	put(12, flags);
+	call.write(address, bytes);
+	call.store_pointer(address + 16 + width, window_at(cursor_x, cursor_y));
+	const auto at = [&](size_t offset, uint32_t value) { call.store<uint32_t>(address + points + offset, value); };
+	const auto himetric = [](int32_t pixels) { return uint32_t(int32_t(int64_t(pixels) * 2540 / 96)); };
+	for (const size_t raw : {0, 16}) {
+		at(raw, uint32_t(cursor_x));
+		at(raw + 4, uint32_t(cursor_y));
+		at(raw + 8, himetric(cursor_x));
+		at(raw + 12, himetric(cursor_y));
+	}
+	at(32, message_time());
+	at(36, 1);
+	at(44, (down(0x10) ? 4 : 0) | (down(0x11) ? 8 : 0));
+}
+
+void NativeWindows::register_pointer_api(ApiRegistry &registry)
+{
+	const auto known = [](ApiCall &call) {
+		if (call.u32(0) == mouse_pointer && call[1])
+			return true;
+		call.fail(error_invalid_parameter);
+		return false;
+	};
+	registry.add("GetPointerType", 2, [known](ApiCall &call) {
+		if (!known(call))
+			return;
+		call.store<uint32_t>(call[1], type_mouse_pointer);
+		call.ret(1);
+	});
+	registry.add("GetPointerCursorId", 2, [known](ApiCall &call) {
+		if (!known(call))
+			return;
+		call.store<uint32_t>(call[1], 0);
+		call.ret(1);
+	});
+	registry.add("GetPointerInfo", 2, [this, known](ApiCall &call) {
+		if (!known(call))
+			return;
+		write_pointer_info(call, call[1]);
+		call.ret(1);
+	});
+	// The mouse makes frames of one pointer and keeps no earlier ones: its history is what it is now.
+	for (const char *name : {"GetPointerInfoHistory", "GetPointerFrameInfo"})
+		registry.add(name, 3, [this, known](ApiCall &call) {
+			if (!known(call))
+				return;
+			if (call[2] && call.load<uint32_t>(call[1]))
+				write_pointer_info(call, call[2]);
+			call.store<uint32_t>(call[1], 1);
+			call.ret(1);
+		});
+	registry.add("GetPointerFrameInfoHistory", 4, [this, known](ApiCall &call) {
+		if (!known(call))
+			return;
+		if (call[3] && call.load<uint32_t>(call[1]) && call.load<uint32_t>(call[2]))
+			write_pointer_info(call, call[3]);
+		call.store<uint32_t>(call[1], 1);
+		call.store<uint32_t>(call[2], 1);
+		call.ret(1);
+	});
+	registry.add("SkipPointerFrameMessages", 1, [](ApiCall &call) {
+		if (call.u32(0) == mouse_pointer)
+			call.ret(1);
+		else
+			call.fail(error_invalid_parameter);
+	});
+	// The mouse has no touch or pen data.
+	for (const auto &[name, words] : Names{{"GetPointerTouchInfo", 2}, {"GetPointerTouchInfoHistory", 3}, {"GetPointerFrameTouchInfo", 3},
+			{"GetPointerFrameTouchInfoHistory", 4}, {"GetPointerPenInfo", 2}, {"GetPointerPenInfoHistory", 3}, {"GetPointerFramePenInfo", 3},
+			{"GetPointerFramePenInfoHistory", 4}})
+		registry.add(name, words, [](ApiCall &call) {
+			call.fail(call.u32(0) == mouse_pointer ? error_datatype_mismatch : error_invalid_parameter);
+		});
+	// GetPointerDevices lists no digitizers, so no handle names one.
+	for (const auto &[name, words] : Names{{"GetPointerDevice", 2}, {"GetPointerDeviceRects", 3}, {"GetPointerDeviceProperties", 3},
+			{"GetPointerDeviceCursors", 3}, {"GetRawPointerDeviceData", 5}})
+		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_parameter); });
+	for (const auto &[name, words] : Names{{"GetTouchInputInfo", 4}, {"CloseTouchInputHandle", 1}, {"GetGestureInfo", 2},
+			{"GetGestureExtraArgs", 3}, {"CloseGestureInfoHandle", 1}})
+		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	// Touch and pen input of a program's own making has nowhere to go.
