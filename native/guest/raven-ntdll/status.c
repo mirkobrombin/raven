@@ -85,3 +85,41 @@ NATIVE(NTSTATUS) RtlSetThreadErrorMode(ULONG mode, ULONG *old)
 {
 	return done(SetThreadErrorMode(mode, old));
 }
+
+/* Windows 10 on a machine for one user, as RtlGetVersion and GetProductInfo have it; the build carries the mark of a release build. */
+NATIVE(void) RtlGetNtVersionNumbers(ULONG *major, ULONG *minor, ULONG *build)
+{
+	OSVERSIONINFOW version = {sizeof version};
+	GetVersionExW(&version);
+	if (major)
+		*major = version.dwMajorVersion;
+	if (minor)
+		*minor = version.dwMinorVersion;
+	if (build)
+		*build = version.dwBuildNumber | 0xf0000000U;
+}
+
+NATIVE(BOOLEAN) RtlGetNtProductType(ULONG *type)
+{
+	if (type)
+		*type = VER_NT_WORKSTATION;
+	return TRUE;
+}
+
+NATIVE(BOOLEAN) RtlIsMultiSessionSku(void)
+{
+	return FALSE;
+}
+
+NATIVE(ULONG) RtlGetNtGlobalFlags(void)
+{
+	return 0;
+}
+
+/* Nothing to set up: the component keeps no state per thread. */
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
