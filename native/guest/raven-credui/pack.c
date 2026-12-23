@@ -279,3 +279,71 @@ EXPORT BOOL WINAPI CredUnPackAuthenticationBufferA(DWORD flags, PVOID buffer, DW
 }
 
 /* ---- the question for an authentication buffer ---- */
+
+/* The program gets the answer in memory it frees with CoTaskMemFree, and with it which package signs in: the one it named, or the first. */
+EXPORT DWORD WINAPI CredUIPromptForWindowsCredentialsW(PCREDUI_INFOW info, DWORD error, ULONG *package, LPCVOID given, ULONG given_size, LPVOID *out,
+	ULONG *out_size, WINBOOL *save, DWORD flags)
+{
+	const DWORD form = flags & CREDUIWIN_PACK_32_WOW ? CRED_PACK_WOW_BUFFER : 0;
+	struct question *question;
+	struct unpacked parts;
+	DWORD status, size = 0;
+
+	if (!out || !out_size || (info && info->cbSize != sizeof *info) || (flags & CREDUIWIN_CHECKBOX && !save) || (given_size && !given))
+		return ERROR_INVALID_PARAMETER;
+	*out = NULL;
+	*out_size = 0;
+	question = allocate(sizeof *question);
+	if (!question)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	if (given && unpack(form | CRED_PACK_PROTECTED_CREDENTIALS, given, given_size, FALSE, &parts)) {
+		lstrcpynW(question->user, parts.user, ARRAYSIZE(question->user));
+		free_unpacked(&parts);
+	}
+	question->title = info && info->pszCaptionText && info->pszCaptionText[0] ? info->pszCaptionText : L"Windows Security";
+	question->message = info && info->pszMessageText ? info->pszMessageText : L"Enter your credentials";
+	question->owner = info ? info->hwndParent : NULL;
+	question->show_save = (flags & CREDUIWIN_CHECKBOX) != 0;
+	question->save = question->show_save && *save;
+	question->keep_user = flags & CREDUIWIN_IN_CRED_ONLY && question->user[0];
+	status = ask(question);
+	if (!status) {
+		pack(form, question->user, question->password, NULL, &size);
+		*out = CoTaskMemAlloc(size);
+		if (!*out) {
+			status = ERROR_NOT_ENOUGH_MEMORY;
+		} else {
+			pack(form, question->user, question->password, *out, &size);
+			*out_size = size;
+			if (save)
+				*save = question->save;
+			if (package && !(flags & CREDUIWIN_AUTHPACKAGE_ONLY))
+				*package = 0;
+		}
+	}
+	SecureZeroMemory(question, sizeof *question);
+	release(question);
+	return status;
+}
+
+EXPORT DWORD WINAPI CredUIPromptForWindowsCredentialsA(PCREDUI_INFOA info, DWORD error, ULONG *package, LPCVOID given, ULONG given_size, LPVOID *out,
+	ULONG *out_size, WINBOOL *save, DWORD flags)
+{
+	CREDUI_INFOW wide = {0};
+	WCHAR *message, *title;
+	DWORD status;
+
+	if (info && info->cbSize != sizeof *info)
+		return ERROR_INVALID_PARAMETER;
+	message = widen(info ? info->pszMessageText : NULL);
+	title = widen(info ? info->pszCaptionText : NULL);
+	wide.cbSize = sizeof wide;
+	wide.hwndParent = info ? info->hwndParent : NULL;
+	wide.hbmBanner = info ? info->hbmBanner : NULL;
+	wide.pszMessageText = message;
+	wide.pszCaptionText = title;
+	status = CredUIPromptForWindowsCredentialsW(&wide, error, package, given, given_size, out, out_size, save, flags);
+	release(message);
+	release(title);
+	return status;
+}
