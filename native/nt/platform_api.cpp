@@ -2475,6 +2475,15 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			const auto given = crypt->keys.find(exchange);
 			const auto own = crypt->user_keys.find({provider, 1});
 			const auto *opener = given != crypt->keys.end() ? &given->second : !exchange && own != crypt->user_keys.end() ? &own->second : nullptr;
+			CryptState::Key key{};
+			std::memcpy(&key.algorithm, blob.data() + 4, 4);
+			const auto secret = opener ? rsa_open(*opener, std::span(blob).subspan(12), oaep) : std::nullopt;
+			const auto *known = session_algorithm(key.algorithm);
+			if (!known || !secret || secret->empty() || (known->fixed && secret->size() != known->fixed)) {
+				call.fail(!known ? 0x80090008U : !opener ? 0x8009000dU : 0x80090005U);
+				return;
+			}
+			key.secret = *secret;
 			const auto handle = crypt->next++;
 			crypt->keys[handle] = std::move(key);
 			call.store_pointer(out, handle);
@@ -2516,7 +2525,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	};
 	registry.add("CryptImportKey", 6, [import_key](ApiCall &call) {
-		import_key(call, call[0], call.read(call[1], call.u32(2)), call[3], call[5]);
+		import_key(call, call[0], call.read(call[1], call.u32(2)), call[3], call[5], call.u32(4) & 0x40);
 	});
 	// CryptImportPublicKeyInfo(Ex) takes the public key of a certificate (CERT_PUBLIC_KEY_INFO: the algorithm's object identifier and
 	// parameters, then the key's bit string), which for RSA holds a DER RSAPublicKey, and imports it as the PUBLICKEYBLOB it amounts to.
@@ -2575,33 +2584,19 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(exchange == crypt->keys.end() ? 6 : 0x80090003U);
 				return;
 			}
-			const auto &secret = key->second.secret;
 			const size_t length = exchange->second.length;
-			if (secret.size() + 11 > length) {
+			const auto sealed = rsa_seal(exchange->second, key->second.secret, call.u32(3) & 0x40);
+			if (!sealed) {
 				call.fail(0x80090004U);
 				return;
 			}
-			std::vector<uint8_t> encoded(length, 0);
-			encoded[1] = 2;
-			const size_t separator = length - secret.size() - 1;
-			for (size_t at = 2; at < separator; ++at)
-				do {
-					if (::getrandom(&encoded[at], 1, 0) != 1) {
-						call.fail(0x80090020U);
-						return;
-					}
-				} while (!encoded[at]);
-			std::copy(secret.begin(), secret.end(), encoded.begin() + std::ptrdiff_t(separator + 1));
-			std::reverse(encoded.begin(), encoded.end());
-			const auto sealed = power_mod(words_from_bytes(encoded), exchange->second.exponent, exchange->second.modulus);
 			blob.assign(12 + length, 0);
 			blob[0] = 1;
 			blob[1] = 2;
 			const uint32_t algorithm = key->second.algorithm, sealing = 0xa400;
 			std::memcpy(blob.data() + 4, &algorithm, 4);
 			std::memcpy(blob.data() + 8, &sealing, 4);
-			for (size_t at = 0; at < length; ++at)
-				blob[12 + at] = uint8_t(sealed[at / 4] >> (at % 4 * 8));
+			std::copy(sealed->begin(), sealed->end(), blob.begin() + 12);
 		} else if (!key->second.algorithm && call.u32(2) == 7 && !call[1] && !key->second.private_blob.empty()) {
 			blob = key->second.private_blob;
 		} else if (key->second.algorithm || call.u32(2) != 6 || call[1]) {
@@ -2683,7 +2678,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	// and a buffer too small for it fails with ERROR_MORE_DATA and that length. Hashing the plain text alongside is not offered.
 	registry.add("CryptEncrypt", 7, [crypt](ApiCall &call) {
 		const auto key = crypt->keys.find(call[0]);
-		if (key == crypt->keys.end() || !key->second.algorithm || !call[5]) {
+		if (key == crypt->keys.end() || !call[5]) {
 			call.fail(key == crypt->keys.end() ? 6 : 87);
 			return;
 		}
@@ -2693,6 +2688,27 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		}
 		const bool final = call.u32(2) != 0;
 		const uint32_t length = call.load<uint32_t>(call[5]);
+		// An RSA key encrypts one block as long as the key.
+		if (!key->second.algorithm) {
+			const uint32_t whole = uint32_t(key->second.length);
+			if (!call[4] || call.u32(6) < whole) {
+				call.store<uint32_t>(call[5], whole);
+				if (call[4])
+					call.fail(234);
+				else
+					call.ret(1);
+				return;
+			}
+			const auto sealed = rsa_seal(key->second, call.read(call[4], length), call.u32(3) & 0x40);
+			if (!sealed) {
+				call.fail(0x80090004U);
+				return;
+			}
+			call.write(call[4], *sealed);
+			call.store<uint32_t>(call[5], whole);
+			call.ret(1);
+			return;
+		}
 		const size_t block = session_algorithm(key->second.algorithm)->block;
 		const size_t needed = final && block && key->second.mode != 4 ? (length / block + 1) * block : length;
 		if (!call[4]) {
@@ -2717,7 +2733,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	// CryptDecrypt(key, hash, final, flags, data, length) works in place and leaves the length of the plain text; bad padding is NTE_BAD_DATA.
 	registry.add("CryptDecrypt", 6, [crypt](ApiCall &call) {
 		const auto key = crypt->keys.find(call[0]);
-		if (key == crypt->keys.end() || !key->second.algorithm || !call[5]) {
+		if (key == crypt->keys.end() || !call[5]) {
 			call.fail(key == crypt->keys.end() ? 6 : 87);
 			return;
 		}
@@ -2725,7 +2741,12 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(0x80090008U);
 			return;
 		}
-		const auto out = session_crypt(key->second, call.read(call[4], call.load<uint32_t>(call[5])), call.u32(2) != 0, false);
+		const auto data = call.read(call[4], call.load<uint32_t>(call[5]));
+		if (!key->second.algorithm && key->second.secret_exponent.empty()) {
+			call.fail(0x8009000dU);
+			return;
+		}
+		const auto out = key->second.algorithm ? session_crypt(key->second, data, call.u32(2) != 0, false) : rsa_open(key->second, data, call.u32(3) & 0x40);
 		if (!out) {
 			call.fail(0x80090005U);
 			return;
@@ -2802,13 +2823,13 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		case 5: dword(state.mode_bits); break;
 		case 6: dword(0x3f); break;
 		case 7: dword(state.algorithm ? state.algorithm : state.pair_algorithm); break;
-		case 8: dword(uint32_t(block * 8)); break;
+		case 8: dword(uint32_t(state.algorithm ? block * 8 : state.length * 8)); break;
 		case 9: dword(uint32_t(state.algorithm ? state.secret.size() * 8 : state.length * 8)); break;
 		default:
 			call.fail(0x80090009U);
 			return;
 		}
-		if (!state.algorithm && call.u32(1) != 7 && call.u32(1) != 9) {
+		if (!state.algorithm && (call.u32(1) < 6 || call.u32(1) > 9)) {
 			call.fail(0x80090009U);
 			return;
 		}
