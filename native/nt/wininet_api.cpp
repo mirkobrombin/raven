@@ -729,22 +729,40 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			to.security = request.security;
 			const auto *session = request.parent && request.parent->parent ? request.parent->parent.get() : nullptr;
 			if (request.proxy) choose_proxy(*request.proxy, to);
+			else if (session && session->proxy) choose_proxy(*session->proxy, to);
+			std::string server = request.host;
+			if (request.port != (secure ? 443 : 80)) server += ":" + std::to_string(request.port);
+			std::string lines = request.request_headers + extra;
+			if (!extra.empty() && !extra.ends_with("\r\n")) lines += "\r\n";
+			const auto has = [&lines](std::string_view name) { return ("\r\n" + lower(lines)).find("\r\n" + std::string(name) + ":") != std::string::npos; };
+			// Credentials for the proxy go to it with the demand for a tunnel, and not through it.
+			if (!to.proxy_host.empty() && secure && has("proxy-authorization")) {
+				const auto start = lower("\r\n" + lines).find("\r\nproxy-authorization:");
+				const auto end = lines.find("\r\n", start) + 2;
+				to.proxy_lines = lines.substr(start, end - start);
+				lines.erase(start, end - start);
+			}
+			// A proxy is told the whole address, except inside a tunnel.
+			std::string head = request.verb + " " + (!to.proxy_host.empty() && !secure ? "http://" + server : std::string()) + request.path + " HTTP/1.1\r\n";
+			// A Host or User-Agent header added to the request takes the place of the client's own.
+			if (!has("host")) head += "Host: " + server + "\r\n";
+			if (!agent.empty() && !has("user-agent")) head += "User-Agent: " + agent + "\r\n";
 			if (!request.referrer.empty()) head += "Referer: " + request.referrer + "\r\n";
-			head += request.request_headers + extra;
-			if (!extra.empty() && !extra.ends_with("\r\n")) head += "\r\n";
+			if (request.decompression && !has("accept-encoding"))
+				head += request.decompression == 1 ? "Accept-Encoding: gzip\r\n" : request.decompression == 2 ? "Accept-Encoding: deflate\r\n" : "Accept-Encoding: gzip, deflate\r\n";
+			head += lines;
 			if (!body.empty() || request.verb == "POST" || request.verb == "PUT") head += "Content-Length: " + std::to_string(body.size()) + "\r\n";
 			head += "\r\n";
 			auto exchange = std::make_unique<Exchange>();
 			exchange->connect_timeout = request.connect_timeout;
 			exchange->receive_timeout = request.receive_timeout;
-			const std::string host = request.host;
-			const uint16_t port = request.port;
-			const uint32_t security = request.security;
+			exchange->cancellation = request.cancellation;
+			exchange->decompress = request.decompression != 0;
 			auto *raw = exchange.get();
-			const uint32_t error = offload([raw, host, port, secure, security, head, body] { return raw->request(host, port, secure, security, head + body); });
+			const uint32_t error = offload([raw, to, head, body] { return raw->request(to, head + body); });
 			if (tracing())
 				std::fprintf(stderr, "raven: wininet %s %s://%s:%u%s -> %u (error %u)\n", request.verb.c_str(), secure ? "https" : "http",
-					host.c_str(), unsigned(port), request.path.c_str(), raw->status, error);
+					request.host.c_str(), unsigned(request.port), request.path.c_str(), raw->status, error);
 			if (tracing())
 				std::fprintf(stderr, "raven: wininet request head:\n%s", head.c_str());
 			if (error) return error;
@@ -845,11 +863,17 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 	});
 
 	// HTTP_QUERY_* levels by header name; the status line parts and the raw head are answered apart.
-	static const std::pair<uint32_t, const char *> names[] = {{1, "content-type"}, {2, "content-transfer-encoding"}, {5, "content-length"},
-		{6, "content-language"}, {9, "date"}, {10, "expires"}, {11, "last-modified"}, {23, "connection"}, {29, "content-encoding"},
-		{33, "location"}, {37, "server"}, {42, "accept-ranges"}, {43, "set-cookie"}, {44, "cookie"}, {47, "content-disposition"},
-		{49, "cache-control"}, {54, "etag"}, {59, "host"}, {63, "transfer-encoding"}, {35, "user-agent"}, {39, "www-authenticate"},
-		{45, "proxy-authenticate"}, {48, "content-range"}};
+	static const std::pair<uint32_t, const char *> names[] = {{0, "mime-version"}, {1, "content-type"}, {2, "content-transfer-encoding"},
+		{3, "content-id"}, {4, "content-description"}, {5, "content-length"}, {6, "content-language"}, {7, "allow"}, {8, "public"}, {9, "date"},
+		{10, "expires"}, {11, "last-modified"}, {12, "message-id"}, {13, "uri"}, {14, "derived-from"}, {15, "cost"}, {16, "link"},
+		{17, "pragma"}, {23, "connection"}, {24, "accept"}, {25, "accept-charset"}, {26, "accept-encoding"}, {27, "accept-language"},
+		{28, "authorization"}, {29, "content-encoding"}, {30, "forwarded"}, {31, "from"}, {32, "if-modified-since"}, {33, "location"},
+		{34, "orig-uri"}, {35, "referer"}, {36, "retry-after"}, {37, "server"}, {38, "title"}, {39, "user-agent"}, {40, "www-authenticate"},
+		{41, "proxy-authenticate"}, {42, "accept-ranges"}, {43, "set-cookie"}, {44, "cookie"}, {46, "refresh"}, {47, "content-disposition"},
+		{48, "age"}, {49, "cache-control"}, {50, "content-base"}, {51, "content-location"}, {52, "content-md5"}, {53, "content-range"},
+		{54, "etag"}, {55, "host"}, {56, "if-match"}, {57, "if-none-match"}, {58, "if-range"}, {59, "if-unmodified-since"},
+		{60, "max-forwards"}, {61, "proxy-authorization"}, {62, "range"}, {63, "transfer-encoding"}, {64, "upgrade"}, {65, "vary"},
+		{66, "via"}, {67, "warning"}, {68, "expect"}, {69, "proxy-connection"}, {70, "unless-modified-since"}};
 	// WinHTTP passes the custom header name apart, so its buffer, length and index come one argument later than WinINet's.
 	const auto answer_header = [](ApiCall &call, std::shared_ptr<InternetHandle> request, bool wide, uint64_t custom, size_t first) {
 		const uint64_t buffer = call[first], length = call[first + 1], index_at = call[first + 2];
@@ -1106,6 +1130,9 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		session->agent = call[0] ? to_utf8(call.wide(call[0])) : std::string();
 		session->flags = call.u32(4);
 		session->async = session->flags & 0x10000000U;
+		// WINHTTP_ACCESS_TYPE_NAMED_PROXY.
+		if (call.u32(1) == 3 && call[2])
+			session->proxy = ProxySettings{to_utf8(call.wide(call[2])), call[3] ? to_utf8(call.wide(call[3])) : std::string()};
 		add(call, session);
 	});
 	winhttp("WinHttpConnect", 4, [handle_of, fail_handle, add](ApiCall &call) {
@@ -1143,6 +1170,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		request->connect_timeout = connection->connect_timeout;
 		request->receive_timeout = connection->receive_timeout;
 		request->redirect_policy = connection->redirect_policy;
+		request->decompression = connection->decompression ? connection->decompression : connection->parent->decompression;
 		request->async = connection->async;
 		request->callback = connection->callback;
 		request->notifications = connection->notifications;
@@ -1288,6 +1316,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			std::scoped_lock lock(notifying->lock);
 			handle->closed = true;
 		}
+		handle->cancellation->cancel();
 		objects.close(call[0]);
 		call.ret(1);
 		// WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING carries the handle that is going away.
@@ -1297,8 +1326,8 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		const auto handle = handle_of(call[0], 0);
 		if (!handle) { call.fail(error_invalid_handle); return; }
 		if (call.i32(1) < -1 || call.i32(2) < -1 || call.i32(3) < -1 || call.i32(4) < -1) { call.fail(error_invalid_parameter); return; }
-		// -1 waits without end; a day stands for it.
-		const auto span = [](int32_t value) { return std::chrono::milliseconds(value < 0 ? 86400000 : value); };
+		// 0 and -1 wait without end; a day stands for it.
+		const auto span = [](int32_t value) { return std::chrono::milliseconds(value <= 0 ? 86400000 : value); };
 		handle->connect_timeout = span(call.i32(2));
 		handle->receive_timeout = span(call.i32(4));
 		call.ret(1);
@@ -1316,6 +1345,18 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			else if (option == 88) handle->redirect_policy = value;
 			// WINHTTP_OPTION_CONTEXT_VALUE: the value the status callback receives.
 			else if (option == 45 && call[2] && call.u32(3) >= call.pointer_width()) handle->context = call.load_pointer(call[2]);
+			// WINHTTP_OPTION_DECOMPRESSION, which a runtime without zlib does not know.
+			else if (option == 118) {
+				if (!ContentDecoder::available()) { call.fail(internet_invalid_option); return; }
+				handle->decompression = value & 3;
+			}
+			// WINHTTP_OPTION_PROXY: WINHTTP_PROXY_INFO, with a named proxy or none.
+			else if (option == 38) {
+				const size_t width = call.pointer_width();
+				if (!call[2] || call.u32(3) < width * 3) { call.fail(error_invalid_parameter); return; }
+				const auto list = call.load_pointer(call[2] + width), bypass = call.load_pointer(call[2] + width * 2);
+				handle->proxy = value == 3 && list ? ProxySettings{to_utf8(call.wide(list)), bypass ? to_utf8(call.wide(bypass)) : std::string()} : ProxySettings{};
+			}
 			// WINHTTP_OPTION_DISABLE_FEATURE with WINHTTP_DISABLE_REDIRECTS.
 			else if (option == 63 && (value & 2)) handle->redirect_policy = 0;
 		}
