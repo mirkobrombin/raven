@@ -19,9 +19,11 @@ extern "C" __attribute__((preserve_most)) void raven_guest_string_compare(CpuSta
 	const uint64_t *const a = state.xmm[operation.first];
 	uint64_t loaded[2];
 	const uint64_t *b = loaded;
-	if (operation.second == no_register)
-		__builtin_memcpy(loaded, reinterpret_cast<const void *>(address), 16);
-	else
+	if (operation.second == no_register) {
+		// One register each, as x87.cpp's accesses: the compiler would make an ldp of them, whose faults have no valid syndrome.
+		__asm__ volatile("ldr %0, [%1]" : "=r"(loaded[0]) : "r"(address) : "memory");
+		__asm__ volatile("ldr %0, [%1]" : "=r"(loaded[1]) : "r"(address + 8) : "memory");
+	} else
 		b = state.xmm[operation.second];
 
 	// imm8 bits 1:0: unsigned bytes, unsigned words, signed bytes, signed words.
