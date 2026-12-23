@@ -91,3 +91,101 @@ static void answer(struct conversation *conversation, WORD status, UINT_PTR seco
 	if (!dde_post(conversation, WM_DDE_ACK, lparam))
 		FreeDDElParam(WM_DDE_ACK, lparam);
 }
+
+static struct link **find_link(struct conversation *conversation, ATOM item, WORD format)
+{
+	struct link **at;
+	for (at = &conversation->links; *at && ((*at)->item != item || (*at)->format != format); at = &(*at)->next)
+		;
+	return at;
+}
+
+/* A program of ANSI strings may be sent a command in Unicode and the other way round; a command starts with a bracket, so its second
+ * byte tells which it is. */
+static struct data *command_data(struct instance *instance, const BYTE *bytes, DWORD size)
+{
+	const BOOL wide = size >= 2 && bytes[0] && !bytes[1];
+	struct data *data = NULL;
+	void *text;
+	int length;
+	if (wide == instance->wide || size < 2)
+		return dde_make_data(instance->id, bytes, size, 0, NULL, 0, 0);
+	length = wide ? WideCharToMultiByte(CP_ACP, 0, (const WCHAR *)bytes, size / 2, NULL, 0, NULL, NULL) :
+		MultiByteToWideChar(CP_ACP, 0, (const char *)bytes, size, NULL, 0) * 2;
+	text = dde_allocate(length + 2);
+	if (!text)
+		return NULL;
+	if (wide)
+		WideCharToMultiByte(CP_ACP, 0, (const WCHAR *)bytes, size / 2, text, length, NULL, NULL);
+	else
+		MultiByteToWideChar(CP_ACP, 0, (const char *)bytes, size, text, length / 2);
+	data = dde_make_data(instance->id, text, length, 0, NULL, 0, 0);
+	dde_free(text);
+	return data;
+}
+
+/* Asks the program about a transaction and answers the client; FALSE when the program blocked it, so it has to come again. */
+static BOOL serve_now(struct conversation *conversation, UINT message, LPARAM lparam)
+{
+	struct instance *instance = conversation->instance;
+	UINT_PTR first = 0, second = 0;
+	const WORD *options;
+	struct data *data = NULL;
+	struct link **at, *link;
+	HDDEDATA reply = NULL;
+	WORD status = 0, format, flags = 0;
+	ATOM item;
+	if (!UnpackDDElParam(message, lparam, &first, &second))
+		return TRUE;
+	item = (ATOM)second;
+	format = (WORD)first;
+	switch (message) {
+	case WM_DDE_REQUEST:
+		if (!(instance->flags & CBF_FAIL_REQUESTS))
+			reply = dde_call(instance, XTYP_REQUEST, format, conversation, conversation->topic, item, NULL, 0, 0);
+		if (reply == CBR_BLOCK)
+			return FALSE;
+		data = dde_find_data(reply);
+		if (data && send_data(conversation, item, format, DDE_FREQUESTED | DDE_FRELEASE, data))
+			GlobalDeleteAtom(item);
+		else
+			answer(conversation, 0, item);
+		dde_took_data(reply);
+		return TRUE;
+	case WM_DDE_ADVISE:
+		options = GlobalLock((HGLOBAL)first);
+		if (options) {
+			flags = options[0];
+			format = options[1];
+			GlobalUnlock((HGLOBAL)first);
+			if (!(instance->flags & CBF_FAIL_ADVISES))
+				reply = dde_call(instance, XTYP_ADVSTART, format, conversation, conversation->topic, item, NULL, 0, 0);
+		}
+		if (reply == CBR_BLOCK)
+			return FALSE;
+		at = find_link(conversation, item, format);
+		link = reply ? *at : NULL;
+		if (reply && !link && (link = dde_allocate(sizeof *link))) {
+			link->item = dde_copy_atom(item);
+			link->format = format;
+			*at = link;
+		}
+		if (link) {
+			link->options = flags;
+			conversation->status |= ST_ADVISE;
+			/* The options are the server's to free once it takes the link. */
+			GlobalFree((HGLOBAL)first);
+		}
+		FreeDDElParam(message, lparam);
+		answer(conversation, link ? DDE_FACK : 0, item);
+		return TRUE;
+	case WM_DDE_UNADVISE:
+		/* No item stands for every link, no format for every format of the item. */
+		for (at = &conversation->links; *at;) {
+			link = *at;
+			if ((item && link->item != item) || (format && link->format != format)) {
+				at = &link->next;
+				continue;
+			}
+			*at = link->next;
+			status = DDE_FACK;
