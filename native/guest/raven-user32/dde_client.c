@@ -417,3 +417,97 @@ static struct transaction *find_transaction(struct conversation *conversation, D
 		;
 	return transaction;
 }
+
+/* Forgets transactions that were not waited for: one, all of a conversation, or all of the instance. */
+BOOL WINAPI DdeAbandonTransaction(DWORD id, HCONV handle, DWORD number)
+{
+	struct instance *instance = dde_instance(id);
+	struct conversation *conversation, *only = handle ? dde_conversation(handle) : NULL;
+	struct transaction *transaction, *next;
+	BOOL found = FALSE;
+	if (!instance)
+		return FALSE;
+	if (handle && !only) {
+		instance->error = DMLERR_INVALIDPARAMETER;
+		return FALSE;
+	}
+	for (conversation = instance->conversations; conversation; conversation = conversation->next) {
+		if (only && conversation != only)
+			continue;
+		for (transaction = conversation->transactions; transaction; transaction = next) {
+			next = transaction->next;
+			if (transaction->synchronous || (number && transaction->id != number))
+				continue;
+			drop_transaction(conversation, transaction);
+			found = TRUE;
+		}
+	}
+	if (number && !found)
+		instance->error = DMLERR_UNFOUND_QUEUE_ID;
+	return !number || found;
+}
+
+/* ---- what a program may ask of a conversation ---- */
+
+UINT WINAPI DdeQueryConvInfo(HCONV handle, DWORD number, PCONVINFO info)
+{
+	struct conversation *conversation = dde_conversation(handle);
+	const struct transaction *transaction = NULL;
+	const struct port *partner;
+	CONVINFO made = {0};
+	DWORD size;
+	if (!conversation || !info || info->cb < sizeof info->cb)
+		return 0;
+	if (number && number != QID_SYNC) {
+		transaction = find_transaction(conversation, number);
+		if (!transaction) {
+			refuse(conversation, DMLERR_UNFOUND_QUEUE_ID);
+			return 0;
+		}
+	}
+	size = info->cb < sizeof made ? info->cb : sizeof made;
+	made.cb = size;
+	made.hUser = transaction ? transaction->user : conversation->user;
+	partner = dde_port(conversation->peer);
+	if (partner)
+		for (struct conversation *other = partner->instance->conversations; other; other = other->next)
+			if (other->port == partner && other->peer == conversation->port->window && !other->closed)
+				made.hConvPartner = (HCONV)other;
+	made.hszSvcPartner = (HSZ)(ULONG_PTR)conversation->service;
+	made.hszServiceReq = (HSZ)(ULONG_PTR)conversation->requested;
+	made.hszTopic = (HSZ)(ULONG_PTR)conversation->topic;
+	if (transaction) {
+		made.hszItem = (HSZ)(ULONG_PTR)transaction->item;
+		made.wFmt = transaction->format;
+		made.wType = transaction->type;
+	}
+	made.wStatus = conversation->status;
+	made.wConvst = !transaction ? XST_CONNECTED : transaction->type == XTYP_REQUEST ? XST_REQSENT : transaction->type == XTYP_POKE ? XST_POKESENT :
+		transaction->type == XTYP_EXECUTE ? XST_EXECSENT : transaction->type == XTYP_ADVSTART ? XST_ADVSENT : XST_UNADVSENT;
+	made.wLastError = conversation->error;
+	made.hConvList = conversation->list;
+	made.ConvCtxt = conversation->context;
+	made.hwnd = conversation->port->window;
+	made.hwndPartner = conversation->peer;
+	CopyMemory(info, &made, size);
+	return size;
+}
+
+BOOL WINAPI DdeSetUserHandle(HCONV handle, DWORD number, DWORD_PTR user)
+{
+	struct conversation *conversation = dde_conversation(handle);
+	struct transaction *transaction;
+	if (!conversation)
+		return FALSE;
+	if (!number || number == QID_SYNC) {
+		conversation->user = user;
+		return TRUE;
+	}
+	transaction = find_transaction(conversation, number);
+	if (!transaction) {
+		refuse(conversation, DMLERR_UNFOUND_QUEUE_ID);
+		return FALSE;
+	}
+	transaction->user = user;
+	return TRUE;
+}
