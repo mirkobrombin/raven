@@ -4,6 +4,8 @@
 // in-process test (x87_test) and the vCPU one (hvf_x87_test). The build runs the oracle under Rosetta; testdata/x87_silicon.txt holds
 // what an x86 CPU left where Rosetta disagrees with it, and replaces Rosetta's result there.
 
+#include "a64_emitter.h"
+#include "code_cache.h"
 #include "cpu_state.h"
 #include "runtime.h"
 #include "x86_decoder.h"
@@ -432,6 +434,109 @@ inline std::vector<std::string> check_in_guest(Runtime &runtime, const std::func
 		problems.push_back("the flags at #MF are " + number(flags_of(state)) + ", cmp left " + number(compared));
 	if (std::memcmp(&state.x87, &before.x87, sizeof state.x87) != 0)
 		problems.push_back("#MF changed the x87 state");
+
+	// add rcx, rcx, which carries and leaves CF in the other form; fld1 or fadd; ret: the same #MF with CF, PF and ZF.
+	for (const auto &[name, op] : {std::pair<const char *, uint8_t>{"fld1", 0xd9}, {"fadd", 0xd8}}) {
+		prepare();
+		state.gpr[rcx] = 1ull << 63;
+		state.x87.fcw = 0x37e;
+		state.x87.fsw = 0x8081;
+		result = runtime.call(add({0x48, 0x01, 0xc9, op, static_cast<uint8_t>(op == 0xd9 ? 0xe8 : 0xc0), 0x48, 0x39, 0xdb, 0xc3}));
+		if (result.reason != ExitReason::fault || (flags_of(state) & (CF | PF | ZF | SF)) != (CF | PF | ZF))
+			problems.push_back(std::string("the flags at ") + name + "'s #MF after an add that carries are " + number(flags_of(state)));
+	}
+	return problems;
+}
+
+// The oracle passes whether an instruction calls the x87 core or not. Which ones do: a gate that counts and goes on to the real one
+// stands in for CpuState::x87_gate. cache is the runtime's.
+inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator &cache,
+	const std::function<uint64_t(const std::vector<uint8_t> &)> &add, uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+{
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	const CodeAllocator::Data counter = cache.allocate_data(16);
+	uint64_t &calls = *static_cast<uint64_t *>(counter.host);
+	const uint64_t gate = state.x87_gate;
+	a64::Assembler a;
+	a.mov_imm(17, counter.address);
+	a.ldr(10, 17, 0, 8);
+	a.add_imm(10, 10, 1);
+	a.str(10, 17, 0, 8);
+	// The registers a gate need not keep.
+	a.mov_imm(7, 0x7777);
+	a.mov_imm(6, 0x6666);
+	a.mov_imm(17, gate);
+	a.br(17);
+	uint8_t *const counting = cache.allocate(a.words.size() * 4);
+	cache.write(counting, a.words.data(), a.words.size() * 4);
+	state.x87_gate = reinterpret_cast<uint64_t>(counting);
+
+	auto run = [&](std::vector<uint8_t> code) {
+		state.gpr[rsp] = stack_top;
+		state.gpr[r15] = buffer;
+		state.x87 = X87State{};
+		const uint64_t doubles[] = {0x3ff8000000000000, 0, 1, 0x7ff0000000000000, 0x7ff8000000000001};
+		const uint32_t singles[] = {0x40200000, 0, 1, 0x7f800000, 0x7fc00001};
+		const uint64_t three[] = {0xc000000000000000, 0x4000};
+		std::memset(buffer_host, 0, 256);
+		std::memcpy(buffer_host, doubles, sizeof doubles);
+		std::memcpy(buffer_host + 0x30, singles, sizeof singles);
+		std::memcpy(buffer_host + 0x50, three, 10);
+		calls = 0;
+		code.push_back(0xc3);
+		return runtime.call(add(code)).reason;
+	};
+	struct Case {
+		const char *name;
+		std::vector<uint8_t> code;
+		uint64_t calls;
+	};
+	const std::vector<Case> cases = {
+		{"fld m64", {0x41, 0xdd, 0x07}, 0},
+		{"fld m32", {0x41, 0xd9, 0x47, 0x30}, 0},
+		{"fld m80", {0x41, 0xdb, 0x6f, 0x50}, 0},
+		{"fld1", {0xd9, 0xe8}, 0},
+		{"fldz", {0xd9, 0xee}, 0},
+		{"fld st(1)", {0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc1}, 0},
+		{"fxch st(1)", {0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc9}, 0},
+		{"fst st(3)", {0xd9, 0xe8, 0xdd, 0xd3}, 0},
+		{"fstp st(0)", {0xd9, 0xe8, 0xdd, 0xd8}, 0},
+		{"fstp st(1)", {0xd9, 0xe8, 0xd9, 0xee, 0xdd, 0xd9}, 0},
+		{"fstp m80", {0xd9, 0xe8, 0x41, 0xdb, 0x7f, 0x60}, 0},
+		{"fld m64 of zero", {0x41, 0xdd, 0x47, 0x08}, 1},
+		{"fld m64 of a denormal", {0x41, 0xdd, 0x47, 0x10}, 1},
+		{"fld m64 of an infinity", {0x41, 0xdd, 0x47, 0x18}, 1},
+		{"fld m64 of a NaN", {0x41, 0xdd, 0x47, 0x20}, 1},
+		{"fld m32 of zero", {0x41, 0xd9, 0x47, 0x34}, 1},
+		{"fld m32 of a denormal", {0x41, 0xd9, 0x47, 0x38}, 1},
+		{"fld m32 of an infinity", {0x41, 0xd9, 0x47, 0x3c}, 1},
+		{"fld m32 of a NaN", {0x41, 0xd9, 0x47, 0x40}, 1},
+		{"fld1 onto a full stack", {0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8}, 1},
+		{"fld st(1), empty", {0xd9, 0xe8, 0xd9, 0xc1}, 1},
+		{"fxch st(1), empty", {0xd9, 0xe8, 0xd9, 0xc9}, 1},
+		{"fst st(1) of an empty register", {0xdd, 0xd1}, 1},
+		{"fstp m80 of an empty register", {0x41, 0xdb, 0x7f, 0x60}, 1},
+		{"fadd", {0xd9, 0xe8, 0xd8, 0xc0}, 1},
+	};
+	for (const Case &item : cases) {
+		const ExitReason reason = run(item.code);
+		if (reason != ExitReason::returned || calls != item.calls)
+			problems.push_back(std::string(item.name) + ": exit " + std::to_string(static_cast<unsigned>(reason)) + ", " +
+				std::to_string(calls) + " calls of the x87 core, expected " + std::to_string(item.calls));
+	}
+
+	// A RIP-relative address computed before a call of the core is right after it too: fld qword [rip + k] twice, fstp tbyte [r15 + 0x60];
+	// ret; k: the least denormal.
+	run({0xdd, 0x05, 0x0c, 0, 0, 0, 0xdd, 0x05, 0x06, 0, 0, 0, 0x41, 0xdb, 0x7f, 0x60, 0xc3, 0x90, 1, 0, 0, 0, 0, 0, 0, 0});
+	uint64_t significand;
+	uint16_t exponent;
+	std::memcpy(&significand, buffer_host + 0x60, 8);
+	std::memcpy(&exponent, buffer_host + 0x68, 2);
+	if (calls != 2 || significand != uint64_t(1) << 63 || exponent != 0x3bcd)
+		problems.push_back("the second load of one denormal gave " + std::to_string(significand) + ", " + std::to_string(exponent) + " after " +
+			std::to_string(calls) + " calls");
+	state.x87_gate = gate;
 	return problems;
 }
 

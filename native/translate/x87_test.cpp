@@ -201,8 +201,12 @@ int main(int argc, char **argv)
 		report.print(ordering == MemoryOrdering::rcpc ? "in process, LDAPR/STLR" : "in process, barriers");
 		failures += report.failures;
 #if !RAVEN_X87_DOUBLES
-		for (const std::string &problem : x87_oracle::check_in_guest(runtime, [&](const std::vector<uint8_t> &code) { return memory.add(code); },
-				 reinterpret_cast<uint64_t>(stack.data() + stack.size()), reinterpret_cast<uint64_t>(buffer), buffer)) {
+		const auto add = [&](const std::vector<uint8_t> &code) { return memory.add(code); };
+		const uint64_t top = reinterpret_cast<uint64_t>(stack.data() + stack.size()), at = reinterpret_cast<uint64_t>(buffer);
+		std::vector<std::string> problems = x87_oracle::check_in_guest(runtime, add, top, at, buffer);
+		for (std::string &problem : x87_oracle::check_core_calls(runtime, cache, add, top, at, buffer))
+			problems.push_back(std::move(problem));
+		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++failures;
 		}

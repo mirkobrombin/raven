@@ -107,8 +107,11 @@ int main(int argc, char **argv)
 				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem);
 		}
-		for (const std::string &problem : translate::x87_oracle::check_in_guest(runtime,
-				 [&](const std::vector<uint8_t> &code) { return memory.add(code); }, stack + (64 << 10), buffer, buffer_alias)) {
+		const auto add = [&](const std::vector<uint8_t> &code) { return memory.add(code); };
+		std::vector<std::string> problems = translate::x87_oracle::check_in_guest(runtime, add, stack + (64 << 10), buffer, buffer_alias);
+		for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+			problems.push_back(std::move(problem));
+		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++report.failures;
 		}
