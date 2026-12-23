@@ -170,3 +170,49 @@ BOOL WINAPI CryptQueryObject(DWORD kind, const void *object, DWORD contents, DWO
 		CertFreeCertificateContext(answer.certificate);
 	return TRUE;
 }
+
+/* Finds the certificate of a signer in the message and the given stores and, unless only that is asked, checks the signature with it. */
+BOOL WINAPI CryptMsgGetAndVerifySigner(HCRYPTMSG handle, DWORD count, HCERTSTORE *stores, DWORD flags, PCCERT_CONTEXT *signer, DWORD *index)
+{
+	struct message *message = handle;
+	const struct answer own = {0, 0, message, NULL};
+	const HCERTSTORE carried = message ? answer_store(&own) : NULL;
+	const CERT_CONTEXT *certificate = NULL;
+	DWORD at = flags & CMSG_USE_SIGNER_INDEX_FLAG && index ? *index : 0, store, size;
+	BOOL verified = FALSE;
+
+	if (signer)
+		*signer = NULL;
+	if (!message || !message->final || message->kind != CMSG_SIGNED) {
+		if (carried)
+			CertCloseStore(carried, 0);
+		SetLastError((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+		return FALSE;
+	}
+	for (; at < message->signers.count; ++at) {
+		CERT_INFO *info = NULL;
+		if (message_parameter(message, CMSG_SIGNER_CERT_INFO_PARAM, at, NULL, &size) && (info = crypt_allocate(size)) &&
+			message_parameter(message, CMSG_SIGNER_CERT_INFO_PARAM, at, info, &size)) {
+			if (!(flags & CMSG_TRUSTED_SIGNER_FLAG))
+				certificate = CertGetSubjectCertificateFromStore(carried, X509_ASN_ENCODING, info);
+			for (store = 0; !certificate && store < count; ++store)
+				certificate = CertGetSubjectCertificateFromStore(stores[store], X509_ASN_ENCODING, info);
+		}
+		crypt_free(info);
+		if (certificate || flags & CMSG_USE_SIGNER_INDEX_FLAG)
+			break;
+	}
+	CertCloseStore(carried, 0);
+	if (!certificate) {
+		SetLastError((DWORD)CRYPT_E_NO_TRUSTED_SIGNER);
+		return FALSE;
+	}
+	verified = flags & CMSG_SIGNER_ONLY_FLAG || verify_signer(message, at, &certificate->pCertInfo->SubjectPublicKeyInfo);
+	if (verified && index)
+		*index = at;
+	if (verified && signer)
+		*signer = certificate;
+	else
+		CertFreeCertificateContext(certificate);
+	return verified;
+}
