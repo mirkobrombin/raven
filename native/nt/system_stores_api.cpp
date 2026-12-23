@@ -357,3 +357,47 @@ void register_listing(ApiRegistry &registry, KernelContext &context, NativeRegis
 		std::memcpy(information.data() + parameters.second, &copy, width);
 		call.ret(ask(call[3], {copy, call.u32(1) & 0xffff0000U, shown.put(wide_bytes(u".Default")), shown.put(information), 0, call[2]}));
 	});
+	registry.add("CertRegisterSystemStore", 4, [&hive](ApiCall &call) {
+		constexpr uint32_t new_only = 0x2000;
+		const auto place = place_of(call.u32(1) >> 16 & 0xff);
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (const uint32_t error = call[0] ? hive.create(place.root, place.path + call.wide(call[0], 512), key, disposition) : error_invalid_argument) {
+			call.fail(error);
+			return;
+		}
+		hive.close(key);
+		// REG_OPENED_EXISTING_KEY.
+		if (call.u32(1) & new_only && disposition == 2)
+			call.fail(error_file_exists);
+		else
+			call.ret(1);
+	});
+	registry.add("CertUnregisterSystemStore", 2, [&hive](ApiCall &call) {
+		const auto place = place_of(call.u32(1) >> 16 & 0xff);
+		const auto path = call[0] ? place.path + call.wide(call[0], 512) : std::u16string();
+		uint64_t key = 0;
+		if (path.empty() || hive.open(place.root, path, key)) {
+			call.fail(path.empty() ? error_invalid_argument : error_file_not_found);
+			return;
+		}
+		hive.close(key);
+		if (const uint32_t error = hive.remove_tree(place.root, path))
+			call.fail(error);
+		else
+			call.ret(1);
+	});
+}
+
+}
+
+bool withdrawn_root(const Encoding &certificate) { return added_roots().withdrawn(certificate); }
+
+void register_system_stores_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	register_opening(registry, context, hive);
+	register_listing(registry, context, hive);
+	trust_registry_roots(hive);
+}
+
+}
