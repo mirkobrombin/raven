@@ -320,11 +320,16 @@ struct Exchange {
 		return security & security_ignore_unknown_ca ? 0 : internet_invalid_ca;
 	}
 
-	bool wait(short events, std::chrono::milliseconds timeout) const
+	// Waits until a socket is ready: 0, or the error of a wait that took too long or that the program ended.
+	uint32_t wait_for(int socket, short events, std::chrono::milliseconds timeout) const
 	{
-		pollfd ready{descriptor, events, 0};
-		return ::poll(&ready, 1, int(timeout.count())) > 0;
+		pollfd ready[]{{socket, events, 0}, {cancellation ? cancellation->descriptor() : -1, POLLIN, 0}};
+		const int found = ::poll(ready, 2, int(std::min<int64_t>(timeout.count(), INT32_MAX)));
+		if (found > 0 && ready[1].revents) return internet_operation_cancelled;
+		return found > 0 ? 0 : internet_timeout;
 	}
+
+	uint32_t wait(short events, std::chrono::milliseconds timeout) const { return wait_for(descriptor, events, timeout); }
 
 	uint32_t send(std::string_view data)
 	{
@@ -335,7 +340,7 @@ struct Exchange {
 			const bool again = tls ? SSL_get_error(tls.get(), int(sent)) == SSL_ERROR_WANT_WRITE || SSL_get_error(tls.get(), int(sent)) == SSL_ERROR_WANT_READ
 				: errno == EAGAIN;
 			if (!again) return internet_connection_reset;
-			if (!wait(POLLOUT | POLLIN, receive_timeout)) return internet_timeout;
+			if (const auto error = wait(POLLOUT | POLLIN, receive_timeout)) return error;
 		}
 		return 0;
 	}
@@ -356,11 +361,27 @@ struct Exchange {
 			} else if (errno != EAGAIN) {
 				return internet_connection_reset;
 			}
-			if (!wait(POLLIN, receive_timeout)) return internet_timeout;
+			if (const auto error = wait(POLLIN, receive_timeout)) return error;
 		}
 	}
 
+	// The head of the answer; one that only says to go on, or that the answer will take a while, comes before it.
 	uint32_t read_head()
+	{
+		do {
+			headers.clear();
+			if (const auto error = read_one_head()) return error;
+		} while (status >= 100 && status < 200 && status != 101);
+		if (!decompress) return 0;
+		for (const auto &[name, value] : headers)
+			if (lower(name) == "content-encoding") decoder = ContentDecoder::create(lower(value));
+		// The two are about the body as it came, and the program sees it decoded.
+		if (decoder)
+			std::erase_if(headers, [](const auto &header) { return lower(header.first) == "content-encoding" || lower(header.first) == "content-length"; });
+		return 0;
+	}
+
+	uint32_t read_one_head()
 	{
 		size_t end;
 		while ((end = input.find("\r\n\r\n")) == input.npos) {
@@ -398,6 +419,14 @@ struct Exchange {
 		return 0;
 	}
 
+	// The next bytes of the body as they came into body as they are read.
+	bool deliver(std::string_view bytes)
+	{
+		if (decoder) return decoder->feed(bytes, body);
+		body += bytes;
+		return true;
+	}
+
 	// Decoded body bytes into body until there are at least wanted or the body ends.
 	uint32_t fill(size_t wanted)
 	{
@@ -408,7 +437,7 @@ struct Exchange {
 					if (input.empty()) return internet_connection_aborted;
 				}
 				const size_t taken = size_t(std::min<uint64_t>(remaining, input.size()));
-				body.append(input, 0, taken);
+				if (!deliver(std::string_view(input).substr(0, taken))) return http_invalid_server_response;
 				input.erase(0, taken);
 				remaining -= taken;
 				finished = !remaining;
@@ -416,7 +445,7 @@ struct Exchange {
 				const size_t before = input.size();
 				if (const auto error = receive()) return error;
 				if (input.size() == before) finished = true;
-				body += input;
+				if (!deliver(input)) return http_invalid_server_response;
 				input.clear();
 			} else if (remaining) {
 				if (input.empty()) {
@@ -424,7 +453,7 @@ struct Exchange {
 					if (input.empty()) return internet_connection_aborted;
 				}
 				const size_t taken = size_t(std::min<uint64_t>(remaining, input.size()));
-				body.append(input, 0, taken);
+				if (!deliver(std::string_view(input).substr(0, taken))) return http_invalid_server_response;
 				input.erase(0, taken);
 				remaining -= taken;
 			} else {
@@ -452,6 +481,41 @@ struct Exchange {
 	}
 };
 
+// Which proxy a session or a request uses: a list as "http=proxy:80;https=proxy:81" or one "proxy:80" for all, and the hosts reached
+// without it.
+struct ProxySettings {
+	std::string list, bypass;
+};
+
+std::vector<std::string> entries(const std::string &list)
+{
+	std::vector<std::string> found;
+	for (size_t at = 0; at < list.size();) {
+		const auto end = std::min(list.find_first_of("; \t,", at), list.size());
+		if (end > at) found.push_back(lower(list.substr(at, end - at)));
+		at = end + 1;
+	}
+	return found;
+}
+
+// Points a request at the proxy its settings choose, if any.
+void choose_proxy(const ProxySettings &settings, Destination &to)
+{
+	const std::string host = lower(to.host), scheme = to.secure ? "https=" : "http=";
+	for (const auto &pattern : entries(settings.bypass))
+		if (pattern == "<local>" ? host.find('.') == host.npos : !::fnmatch(pattern.c_str(), host.c_str(), 0)) return;
+	for (auto entry : entries(settings.list)) {
+		if (entry.starts_with(scheme)) entry.erase(0, scheme.size());
+		else if (entry.find('=') != entry.npos) continue;
+		if (const auto prefix = entry.find("://"); prefix != entry.npos) entry.erase(0, prefix + 3);
+		const auto colon = entry.rfind(':');
+		to.proxy_host = entry.substr(0, colon);
+		const auto port = colon == entry.npos ? 80 : std::strtoul(entry.c_str() + colon + 1, nullptr, 10);
+		to.proxy_port = uint16_t(port && port < 65536 ? port : 80);
+		return;
+	}
+}
+
 struct InternetHandle : KernelObject {
 	// INTERNET_HANDLE_TYPE_INTERNET, INTERNET_HANDLE_TYPE_CONNECT_HTTP and INTERNET_HANDLE_TYPE_HTTP_REQUEST.
 	uint32_t type = 1;
@@ -467,6 +531,11 @@ struct InternetHandle : KernelObject {
 	uint64_t upload_total = 0;
 	bool waiting = false;
 	uint32_t redirect_policy = 1;
+	// WINHTTP_OPTION_DECOMPRESSION: gzip 1, deflate 2.
+	uint32_t decompression = 0;
+	// Of a session, or of a request that has its own.
+	std::optional<ProxySettings> proxy;
+	std::shared_ptr<Cancellation> cancellation = std::make_shared<Cancellation>();
 	// WinHTTP's asynchronous mode (WINHTTP_FLAG_ASYNC): the status callback, the notifications it asked for and the context value it
 	// receives. Children take the callback their parent had when they were made.
 	bool async = false;
@@ -653,12 +722,13 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		const std::string agent = request.parent && request.parent->parent ? request.parent->parent->agent : std::string();
 		for (int redirects = 0;; ++redirects) {
 			const bool secure = request.flags & flag_secure;
-			std::string head = request.verb + " " + request.path + " HTTP/1.1\r\nHost: " + request.host;
-			if (request.port != (secure ? 443 : 80)) head += ":" + std::to_string(request.port);
-			head += "\r\n";
-			// A User-Agent header added to the request takes the place of the session's agent.
-			const auto own_agent = ("\r\n" + lower(request.request_headers + extra)).find("\r\nuser-agent:") != std::string::npos;
-			if (!agent.empty() && !own_agent) head += "User-Agent: " + agent + "\r\n";
+			Destination to;
+			to.host = request.host;
+			to.port = request.port;
+			to.secure = secure;
+			to.security = request.security;
+			const auto *session = request.parent && request.parent->parent ? request.parent->parent.get() : nullptr;
+			if (request.proxy) choose_proxy(*request.proxy, to);
 			if (!request.referrer.empty()) head += "Referer: " + request.referrer + "\r\n";
 			head += request.request_headers + extra;
 			if (!extra.empty() && !extra.ends_with("\r\n")) head += "\r\n";
