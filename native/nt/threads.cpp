@@ -427,7 +427,11 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 		thread.snapshot.task = 0;
 	}
 	thread.exit_code = code;
-	thread.state = GuestThread::State::done;
+	{
+		// A thread called away from a wait outside the turn marks itself running again under the gate, and must not do so over its end.
+		std::lock_guard lock(gate);
+		thread.state = GuestThread::State::done;
+	}
 	// The host thread the call away above woke may have gone back to a wait outside the turn before the thread was done (while its guest
 	// was being stopped): called away again, it finds the thread done and leaves.
 	call_away(thread);
