@@ -245,3 +245,97 @@ static BOOL write_pfx(const WCHAR *path, HCERTSTORE store, const CRYPTUI_WIZ_EXP
 	release(blob.pbData);
 	return done;
 }
+
+/* The certificate and, when wanted, the ones it leads to, in a store of their own. */
+static HCERTSTORE gather(const CERT_CONTEXT *certificate, BOOL with_chain)
+{
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	CERT_CHAIN_PARA wanted = {0};
+	const CERT_CHAIN_CONTEXT *chain;
+	DWORD index;
+
+	if (!store)
+		return NULL;
+	CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL);
+	wanted.cbSize = sizeof wanted;
+	if (!with_chain || !CertGetCertificateChain(NULL, certificate, NULL, certificate->hCertStore, &wanted, 0, NULL, &chain))
+		return store;
+	for (index = 1; chain->cChain && index < chain->rgpChain[0]->cElement; ++index)
+		CertAddCertificateContextToStore(store, chain->rgpChain[0]->rgpElement[index]->pCertContext, CERT_STORE_ADD_USE_EXISTING, NULL);
+	CertFreeCertificateChain(chain);
+	return store;
+}
+
+static BOOL export_store(const WCHAR *path, HCERTSTORE store, DWORD format, const CRYPTUI_WIZ_EXPORT_CERTCONTEXT_INFO *how)
+{
+	switch (format) {
+	case CRYPTUI_WIZ_EXPORT_FORMAT_PFX:
+		return how ? write_pfx(path, store, how) : fail(ERROR_INVALID_PARAMETER);
+	case CRYPTUI_WIZ_EXPORT_FORMAT_PKCS7:
+		return CertSaveStore(store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, CERT_STORE_SAVE_AS_PKCS7, CERT_STORE_SAVE_TO_FILENAME_W, (void *)path, 0);
+	case CRYPTUI_WIZ_EXPORT_FORMAT_SERIALIZED_CERT_STORE:
+		return CertSaveStore(store, 0, CERT_STORE_SAVE_AS_STORE, CERT_STORE_SAVE_TO_FILENAME_W, (void *)path, 0);
+	}
+	return fail(ERROR_INVALID_PARAMETER);
+}
+
+static BOOL export_certificate(const WCHAR *path, const CERT_CONTEXT *certificate, const CRYPTUI_WIZ_EXPORT_CERTCONTEXT_INFO *how)
+{
+	const DWORD format = how ? how->dwExportFormat : CRYPTUI_WIZ_EXPORT_FORMAT_DER;
+	HCERTSTORE store;
+	BOOL done;
+
+	if (how && how->dwSize != sizeof *how)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (format == CRYPTUI_WIZ_EXPORT_FORMAT_DER)
+		return write_file(path, certificate->pbCertEncoded, certificate->cbCertEncoded);
+	if (format == CRYPTUI_WIZ_EXPORT_FORMAT_BASE64)
+		return write_base64(path, certificate->pbCertEncoded, certificate->cbCertEncoded);
+	store = gather(certificate, how->fExportChain);
+	if (!store)
+		return FALSE;
+	done = export_store(path, store, format, how);
+	CertCloseStore(store, 0);
+	return done;
+}
+
+EXPORT BOOL WINAPI CryptUIWizExport(DWORD flags, HWND owner, LPCWSTR title, PCCRYPTUI_WIZ_EXPORT_INFO what, void *how)
+{
+	const BOOL silent = (flags & CRYPTUI_WIZ_NO_UI) != 0;
+	const WCHAR *const caption = title ? title : L"Certificate Export Wizard";
+	WCHAR typed[MAX_PATH] = L"";
+	const WCHAR *path = typed;
+	BOOL done;
+
+	if (!what || what->dwSize != sizeof *what || !what->pCertContext || (silent && !what->pwszExportFileName))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (silent) {
+		path = what->pwszExportFileName;
+	} else {
+		if (what->pwszExportFileName && lstrlenW(what->pwszExportFileName) < (int)ARRAYSIZE(typed))
+			lstrcpyW(typed, what->pwszExportFileName);
+		if (!ask_file(owner, caption, typed, ARRAYSIZE(typed), TRUE))
+			return FALSE;
+	}
+	switch (what->dwSubjectChoice) {
+	case CRYPTUI_WIZ_EXPORT_CERT_CONTEXT:
+		done = export_certificate(path, what->pCertContext, how);
+		break;
+	case CRYPTUI_WIZ_EXPORT_CRL_CONTEXT:
+		done = write_file(path, what->pCRLContext->pbCrlEncoded, what->pCRLContext->cbCrlEncoded);
+		break;
+	case CRYPTUI_WIZ_EXPORT_CERT_STORE:
+		done = export_store(path, what->hCertStore, CRYPTUI_WIZ_EXPORT_FORMAT_SERIALIZED_CERT_STORE, NULL);
+		break;
+	case CRYPTUI_WIZ_EXPORT_CERT_STORE_CERTIFICATES_ONLY:
+		done = export_store(path, what->hCertStore, CRYPTUI_WIZ_EXPORT_FORMAT_PKCS7, NULL);
+		break;
+	default:
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	if (!silent)
+		MessageBoxW(owner, done ? L"The export was successful." : L"The certificates could not be saved.", caption, done ? MB_OK : MB_OK | MB_ICONERROR);
+	return done;
+}
+
+/* ---- signing files ---- */
