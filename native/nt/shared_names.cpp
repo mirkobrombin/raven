@@ -91,3 +91,90 @@ std::map<uint16_t, SharedNames::Entry> read_names(int file)
 	}
 	return names;
 }
+
+void write_names(int file, const std::map<uint16_t, SharedNames::Entry> &names)
+{
+	std::vector<uint8_t> bytes;
+	for (const auto &[number, entry] : names) {
+		put(bytes, number, 2);
+		put(bytes, entry.references, 4);
+		put(bytes, uint32_t(entry.text.size()), 2);
+		for (const auto character : entry.text)
+			put(bytes, character, 2);
+	}
+	if (::pwrite(file, bytes.data(), bytes.size(), 0) == ssize_t(bytes.size()))
+		(void)!::ftruncate(file, off_t(bytes.size()));
+}
+
+}
+
+SharedNames::~SharedNames()
+{
+	if (file >= 0)
+		::close(file);
+}
+
+void SharedNames::open()
+{
+	if (std::exchange(opened, true))
+		return;
+	const TableLock guard;
+	file = ::open((names_directory() / table).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (file < 0)
+		return;
+	// Every process of the prefix keeps the file locked while it lives: one that gets it alone finds what an ended session left.
+	if (::flock(file, LOCK_EX | LOCK_NB) == 0)
+		(void)!::ftruncate(file, 0);
+	while (::flock(file, LOCK_SH) != 0 && errno == EINTR) {}
+}
+
+void SharedNames::with_names(const std::function<bool(std::map<uint16_t, Entry> &)> &use)
+{
+	const std::lock_guard held(lock);
+	open();
+	if (file < 0) {
+		use(own);
+		return;
+	}
+	const TableLock guard;
+	auto names = read_names(file);
+	if (use(names))
+		write_names(file, names);
+}
+
+uint16_t SharedNames::add(const std::u16string &text, bool folded)
+{
+	uint16_t number = 0;
+	with_names([&](auto &names) {
+		for (auto &[known, entry] : names)
+			if (same(entry.text, text, folded)) {
+				number = known;
+				++entry.references;
+				return true;
+			}
+		uint32_t free = first_number;
+		for (const auto &[known, entry] : names) {
+			if (known != free)
+				break;
+			++free;
+		}
+		if (free > last_number)
+			return false;
+		number = uint16_t(free);
+		names.emplace(number, Entry{text, 1});
+		return true;
+	});
+	return number;
+}
+
+uint16_t SharedNames::find(const std::u16string &text, bool folded)
+{
+	uint16_t number = 0;
+	with_names([&](auto &names) {
+		for (const auto &[known, entry] : names)
+			if (same(entry.text, text, folded))
+				number = known;
+		return false;
+	});
+	return number;
+}
