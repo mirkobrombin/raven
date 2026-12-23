@@ -181,3 +181,80 @@ static BOOL answer_all(media_source *source)
 	}
 	return open;
 }
+
+static DWORD WINAPI deliver(void *argument)
+{
+	media_source *const source = argument;
+	while (!source->leaving) {
+		BOOL open;
+		EnterCriticalSection(&source->lock);
+		open = answer_all(source);
+		LeaveCriticalSection(&source->lock);
+		/* No more of the file is read than the open requests need. */
+		if (!open || !feed(source))
+			WaitForSingleObject(source->news, INFINITE);
+	}
+	return 0;
+}
+
+/* ---- the streams ---- */
+
+static source_stream *stream_from(IMFMediaStream *self) { return (source_stream *)self; }
+
+static HRESULT WINAPI stream_query(IMFMediaStream *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFMediaEventGenerator) || guid_equal(iid, &IID_IMFMediaStream) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFMediaStream_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI stream_reference(IMFMediaStream *self) { return IMFMediaSource_AddRef(&stream_from(self)->source->face); }
+static ULONG WINAPI stream_release(IMFMediaStream *self) { return IMFMediaSource_Release(&stream_from(self)->source->face); }
+
+static HRESULT WINAPI stream_get_event(IMFMediaStream *self, DWORD flags, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_GetEvent(stream_from(self)->events, flags, out);
+}
+
+static HRESULT WINAPI stream_begin_event(IMFMediaStream *self, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return IMFMediaEventQueue_BeginGetEvent(stream_from(self)->events, callback, state);
+}
+
+static HRESULT WINAPI stream_end_event(IMFMediaStream *self, IMFAsyncResult *result, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_EndGetEvent(stream_from(self)->events, result, out);
+}
+
+static HRESULT WINAPI stream_queue_event(IMFMediaStream *self, MediaEventType type, REFGUID extended, HRESULT code, const PROPVARIANT *value)
+{
+	return IMFMediaEventQueue_QueueEventParamVar(stream_from(self)->events, type, extended, code, value);
+}
+
+static HRESULT WINAPI stream_source(IMFMediaStream *self, IMFMediaSource **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (stream_from(self)->source->state == SHUT)
+		return MF_E_SHUTDOWN;
+	*out = &stream_from(self)->source->face;
+	IMFMediaSource_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_about(IMFMediaStream *self, IMFStreamDescriptor **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (stream_from(self)->source->state == SHUT)
+		return MF_E_SHUTDOWN;
+	*out = stream_from(self)->descriptor;
+	IMFStreamDescriptor_AddRef(*out);
+	return S_OK;
+}
