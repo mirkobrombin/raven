@@ -83,12 +83,6 @@ std::array<uint8_t, 32> protection_key(std::span<const uint8_t> entropy)
 	return key;
 }
 
-// A cryptographic message, a PKCS #7 signature here, which CryptMsgGetParam reads.
-class CryptMessage : public KernelObject {
-public:
-	std::vector<uint8_t> encoded;
-};
-
 // The short names Windows gives the attributes of a distinguished name.
 const char *attribute_label(int nid)
 {
@@ -1472,98 +1466,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		offsets.size = info.size();
 		return offsets;
 	};
-	// A structure written for the guest into one buffer at `base`: the fixed part, then the bytes its pointers lead to.
-	struct Packed {
-		std::vector<uint8_t> bytes;
-		uint64_t base;
-		size_t width;
-		size_t reserve(size_t size)
-		{
-			const size_t at = (bytes.size() + 7) / 8 * 8;
-			bytes.resize(at + size);
-			return at;
-		}
-		uint64_t append(std::span<const uint8_t> data)
-		{
-			const size_t at = reserve(data.size());
-			if (!data.empty())
-				std::memcpy(bytes.data() + at, data.data(), data.size());
-			return base + at;
-		}
-		uint64_t append_text(const std::string &text)
-		{
-			std::vector<uint8_t> data(text.begin(), text.end());
-			data.push_back(0);
-			return append(data);
-		}
-		void put32(size_t at, uint32_t value) { std::memcpy(bytes.data() + at, &value, 4); }
-		void put_pointer(size_t at, uint64_t value) { std::memcpy(bytes.data() + at, &value, width); }
-		void put_blob(size_t size_at, size_t data_at, std::span<const uint8_t> data)
-		{
-			const auto address = data.empty() ? 0 : append(data);
-			put32(size_at, uint32_t(data.size()));
-			put_pointer(data_at, address);
-		}
-	};
 	// A serial number as CRYPT_INTEGER_BLOB holds it: little-endian.
 	const auto serial_bytes = [](const ASN1_INTEGER *serial) {
 		std::vector<uint8_t> bytes = asn1_bytes(serial);
 		std::reverse(bytes.begin(), bytes.end());
 		return bytes;
-	};
-	// CMSG_SIGNER_INFO, with its attributes as CRYPT_ATTRIBUTES whose values stay encoded.
-	const auto signer_image = [serial_bytes](PKCS7_SIGNER_INFO *signer, uint64_t base, size_t width) {
-		Packed packed{{}, base, width};
-		Layout info(width);
-		const auto version = info.dword();
-		const auto [issuer_size, issuer_data] = info.blob();
-		const auto [serial_size, serial_data] = info.blob();
-		const auto hash_oid = info.pointer();
-		const auto [hash_parameters_size, hash_parameters] = info.blob();
-		const auto encryption_oid = info.pointer();
-		const auto [encryption_parameters_size, encryption_parameters] = info.blob();
-		const auto [encrypted_size, encrypted_data] = info.blob();
-		const auto [signed_count, signed_list] = info.blob();
-		const auto [unsigned_count, unsigned_list] = info.blob();
-		packed.reserve(info.size());
-		packed.put32(version, uint32_t(ASN1_INTEGER_get(signer->version)));
-		packed.put_blob(issuer_size, issuer_data, der_encoding(i2d_X509_NAME, signer->issuer_and_serial->issuer));
-		packed.put_blob(serial_size, serial_data, serial_bytes(signer->issuer_and_serial->serial));
-		const auto algorithm = [&](X509_ALGOR *value, size_t oid_at, size_t size_at, size_t data_at) {
-			char text[80] = {};
-			OBJ_obj2txt(text, sizeof(text), value->algorithm, 1);
-			packed.put_pointer(oid_at, packed.append_text(text));
-			packed.put_blob(size_at, data_at, value->parameter ? der_encoding(i2d_ASN1_TYPE, value->parameter) : std::vector<uint8_t>());
-		};
-		algorithm(signer->digest_alg, hash_oid, hash_parameters_size, hash_parameters);
-		algorithm(signer->digest_enc_alg, encryption_oid, encryption_parameters_size, encryption_parameters);
-		packed.put_blob(encrypted_size, encrypted_data, asn1_bytes(signer->enc_digest));
-		const auto attributes = [&](STACK_OF(X509_ATTRIBUTE) *list, size_t count_at, size_t array_at) {
-			const int count = list ? sk_X509_ATTRIBUTE_num(list) : 0;
-			Layout attribute(width);
-			const auto attribute_oid = attribute.pointer(), attribute_count = attribute.dword(), attribute_values = attribute.pointer();
-			const size_t blob_size = width == 4 ? 8 : 16;
-			const size_t array = packed.reserve(size_t(count) * attribute.size());
-			packed.put32(count_at, uint32_t(count));
-			packed.put_pointer(array_at, count ? base + array : 0);
-			for (int index = 0; index < count; ++index) {
-				X509_ATTRIBUTE *entry = sk_X509_ATTRIBUTE_value(list, index);
-				const size_t at = array + size_t(index) * attribute.size();
-				char text[80] = {};
-				OBJ_obj2txt(text, sizeof(text), X509_ATTRIBUTE_get0_object(entry), 1);
-				packed.put_pointer(at + attribute_oid, packed.append_text(text));
-				const int values = X509_ATTRIBUTE_count(entry);
-				const size_t blobs = packed.reserve(size_t(values) * blob_size);
-				packed.put32(at + attribute_count, uint32_t(values));
-				packed.put_pointer(at + attribute_values, values ? base + blobs : 0);
-				for (int value = 0; value < values; ++value)
-					packed.put_blob(blobs + size_t(value) * blob_size, blobs + size_t(value) * blob_size + (width == 4 ? 4 : 8),
-						der_encoding(i2d_ASN1_TYPE, X509_ATTRIBUTE_get0_type(entry, value)));
-			}
-		};
-		attributes(signer->auth_attr, signed_count, signed_list);
-		attributes(signer->unauth_attr, unsigned_count, unsigned_list);
-		return std::move(packed.bytes);
 	};
 	// A query result or a parameter the guest receives in its buffer: the size first, and the bytes when they fit.
 	const auto answer_bytes = [](ApiCall &call, uint64_t data, uint64_t size_at, const std::function<std::vector<uint8_t>(uint64_t)> &build) {
