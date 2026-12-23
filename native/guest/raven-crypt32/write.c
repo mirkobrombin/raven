@@ -364,3 +364,97 @@ static void put_own_attributes(struct buffer *to, const char *inner, const BYTE 
 	der_close(to, values);
 	der_close(to, start);
 }
+
+static BOOL sign(struct message *message, struct pending_signer *signer)
+{
+	const struct span content = digested_content(message);
+	struct buffer attributes = {0}, whole = {0}, signature = {0};
+	struct span parameters;
+	CRYPT_ALGORITHM_IDENTIFIER algorithm;
+	BYTE digest[LARGEST_HASH];
+	char hash[LONGEST_OID], oid[LONGEST_OID];
+	DWORD size, start;
+	BOOL done;
+
+	if (!read_algorithm((struct span){signer->hash_algorithm.data, signer->hash_algorithm.size}, hash, sizeof hash, &parameters) ||
+		!read_algorithm((struct span){signer->signature_algorithm.data, signer->signature_algorithm.size}, oid, sizeof oid, &parameters) ||
+		!(size = hash_bytes(hash_name(hash), &content, 1, digest)))
+		return FALSE;
+	/* Content that is not plain data needs its type among the signed attributes. */
+	if (signer->with_attributes || lstrcmpA(message->inner, szOID_RSA_data) || message->flags & CMSG_AUTHENTICATED_ATTRIBUTES_FLAG) {
+		struct span all;
+		start = der_open(&attributes, DER_SET);
+		put_own_attributes(&attributes, message->inner, digest, size);
+		buffer_put(&attributes, signer->attributes.data, signer->attributes.size);
+		der_sort_set(&attributes, start);
+		der_close(&attributes, start);
+		all = (struct span){attributes.data, attributes.size};
+		if (attributes.failed || !(size = hash_bytes(hash_name(hash), &all, 1, digest))) {
+			buffer_free(&attributes);
+			return FALSE;
+		}
+		*attributes.data = 0xa0;
+	}
+	algorithm.pszObjId = oid;
+	algorithm.Parameters.cbData = parameters.size;
+	algorithm.Parameters.pbData = (BYTE *)parameters.data;
+	done = sign_digest(&signer->key, &algorithm, hash_name(hash), digest, size, &signature);
+	if (done) {
+		start = der_open(&whole, DER_SEQUENCE);
+		der_put_number(&whole, signer->by_key ? 3 : 1);
+		buffer_put(&whole, signer->identity.data, signer->identity.size);
+		buffer_put(&whole, signer->hash_algorithm.data, signer->hash_algorithm.size);
+		buffer_put(&whole, attributes.data, attributes.size);
+		buffer_put(&whole, signer->signature_algorithm.data, signer->signature_algorithm.size);
+		der_put(&whole, DER_OCTETS, signature.data, signature.size);
+		if (signer->other_attributes.size)
+			der_put(&whole, 0xa1, signer->other_attributes.data, signer->other_attributes.size);
+		der_close(&whole, start);
+		done = !whole.failed && items_add(&message->signers, whole.data, whole.size);
+	}
+	buffer_free(&attributes);
+	buffer_free(&signature);
+	buffer_free(&whole);
+	return done;
+}
+
+static BOOL finish_signed(struct message *message)
+{
+	DWORD at;
+
+	message->version = lstrcmpA(message->inner, szOID_RSA_data) && !message->structured ? 3 : 1;
+	for (at = 0; at < message->writer->signer_count; ++at) {
+		if (message->writer->signers[at].by_key)
+			message->version = 3;
+		if (!sign(message, &message->writer->signers[at]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL finish_hashed(struct message *message)
+{
+	const struct span content = digested_content(message);
+	struct buffer *out = &message->input;
+	struct span parameters;
+	BYTE digest[LARGEST_HASH];
+	char oid[LONGEST_OID];
+	DWORD outer[2] = {0}, start, size;
+
+	if (!read_algorithm((struct span){message->algorithm.data, message->algorithm.size}, oid, sizeof oid, &parameters) ||
+		!(size = hash_bytes(hash_name(oid), &content, 1, digest)))
+		return FALSE;
+	message->version = message->structured || !lstrcmpA(message->inner, szOID_RSA_data) ? 0 : 2;
+	if (!(message->flags & CMSG_BARE_CONTENT_FLAG))
+		open_message(out, szOID_RSA_digestedData, outer);
+	start = der_open(out, DER_SEQUENCE);
+	der_put_number(out, message->version);
+	buffer_put(out, message->algorithm.data, message->algorithm.size);
+	put_content(message, out);
+	der_put(out, DER_OCTETS, digest, size);
+	der_close(out, start);
+	if (!(message->flags & CMSG_BARE_CONTENT_FLAG))
+		close_message(out, outer);
+	buffer_put(&message->digest, digest, size);
+	return !out->failed && !message->digest.failed;
+}
