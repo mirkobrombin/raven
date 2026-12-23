@@ -493,37 +493,36 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(add ? 8 : 2, 0);
 		};
 		registry.add(prefix + "AddAtomW", 1, [look](ApiCall &call) { look(call, true); });
+		registry.add(prefix + "FindAtomW", 1, [look](ApiCall &call) { look(call, false); });
+		registry.add(prefix + "DeleteAtom", 1, [atoms, local_atoms](ApiCall &call) {
+			if (call.u32(0) < 0xc000 || atoms->release(uint16_t(call.u32(0))))
+				call.ret(0);
+			else
+				call.fail(6, call.u32(0));
+		});
+		registry.add(prefix + "GetAtomNameW", 3, [atoms, local_atoms](ApiCall &call) {
+			const uint32_t atom = call.u32(0);
 			const size_t capacity = call.u32(2);
+			std::optional<std::u16string> text;
+			if (atom && atom < 0xc000) {
+				text = u"#";
+				for (const char digit : std::to_string(atom))
+					text->push_back(char16_t(digit));
+			} else {
+				text = atoms->name(uint16_t(atom));
+			}
+			if (!text) {
+				call.fail(6, 0);
+				return;
+			}
 			if (!capacity) {
 				call.fail(122, 0);
 				return;
 			}
-			const auto copied = call.put_wide(call[1], text, capacity);
+			const auto copied = call.put_wide(call[1], *text, capacity);
 			call.ret(std::min(copied, capacity - 1));
-		};
-		const uint32_t atom = call.u32(0);
-		if (atom && atom < 0xc000) {
-			std::u16string text = u"#";
-			for (const char digit : std::to_string(atom))
-				text.push_back(char16_t(digit));
-			answer(text);
-			return;
-		}
-		for (const auto &[name, entry] : atoms->names)
-			if (entry.atom == atom) {
-				answer(entry.text);
-				return;
-			}
-		call.fail(6, 0);
-	};
-	for (const auto *name : {"GlobalAddAtomW", "AddAtomW"})
-		registry.add(name, 1, add_atom);
-	for (const auto *name : {"GlobalFindAtomW", "FindAtomW"})
-		registry.add(name, 1, find_atom);
-	for (const auto *name : {"GlobalDeleteAtom", "DeleteAtom"})
-		registry.add(name, 1, delete_atom);
-	for (const auto *name : {"GlobalGetAtomNameW", "GetAtomNameW"})
-		registry.add(name, 3, atom_name);
+		});
+	}
 
 	registry.add("IsBadReadPtr", 2, [](ApiCall &call) { call.ret(!accessible(call, call[0], call[1], false)); });
 	registry.add("IsBadWritePtr", 2, [](ApiCall &call) { call.ret(!accessible(call, call[0], call[1], true)); });
