@@ -95,8 +95,10 @@ int main()
 	check(run(xsave, 7, image) == ExitReason::returned, "xsave with EDX:EAX 7 returns");
 	bool legacy = at<uint16_t>(image, 0) == 0x37a && at<uint16_t>(image, 2) == 0x3800 && image[4] == 0x81 &&
 		at<uint32_t>(image, 24) == 0x1fa0 && at<uint32_t>(image, 28) == 0xffff;
+	// The image starts with ST(0), which is R7 here: X87State holds the physical registers.
 	for (unsigned i = 0; i < 8; ++i)
-		legacy &= at<uint64_t>(image, 32 + 16 * i) == (0x8000000000000000ull | i) && at<uint16_t>(image, 40 + 16 * i) == 0x3fff + i;
+		legacy &= at<uint64_t>(image, 32 + 16 * i) == (0x8000000000000000ull | ((7 + i) & 7)) &&
+			at<uint16_t>(image, 40 + 16 * i) == 0x3fff + ((7 + i) & 7);
 	check(legacy, "xsave: FCW, FSW, the abridged tag word, MXCSR, MXCSR_MASK 0xffff and ST0-ST7 where FXSAVE puts them");
 	check(image[5] == 0, "xsave: the byte after the tag word, where X87State has TOP again, is zero");
 	bool vectors = true;
@@ -126,6 +128,15 @@ int main()
 			state.x87.fcw == 0x37a && state.x87.fsw == 0x3800 && state.x87.top == 7 && state.x87.ftw == 0x81 &&
 			state.x87.st[3][0] == saved.x87.st[3][0] && state.x87.st[3][1] == saved.x87.st[3][1],
 		"xrstor puts back what xsave saved");
+
+	// With another TOP in the image the same ST(0)-ST(7) go to other physical registers.
+	const uint16_t status = 3 << 11;
+	std::memcpy(image + 2, &status, 2);
+	bool placed = run(xrstor, 7, image) == ExitReason::returned && state.x87.top == 3;
+	for (unsigned i = 0; i < 8; ++i)
+		placed &= state.x87.st[(3 + i) & 7][0] == at<uint64_t>(image, 32 + 16 * i) &&
+			state.x87.st[(3 + i) & 7][1] == at<uint16_t>(image, 40 + 16 * i);
+	check(placed, "xrstor: ST(0) of the image goes to the register that the image's TOP names");
 
 	fill_state();
 	uint64_t bv = 3;
