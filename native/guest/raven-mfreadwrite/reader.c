@@ -253,3 +253,91 @@ static ULONG WINAPI listener_release(IMFAsyncCallback *self)
 }
 
 static HRESULT WINAPI listener_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
+
+static HRESULT WINAPI listener_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	listener *const self = (listener *)face;
+	reader *const owner = self->reader;
+	IMFMediaEventGenerator *const from = self->index == MAXDWORD ? (IMFMediaEventGenerator *)owner->source :
+		(IMFMediaEventGenerator *)owner->streams[self->index].stream;
+	IMFMediaEvent *event;
+	MediaEventType type = MEUnknown;
+	HRESULT status = S_OK;
+	PROPVARIANT value;
+	BOOL closed;
+	if (FAILED(IMFMediaEventGenerator_EndGetEvent(from, result, &event)))
+		return S_OK;
+	PropVariantInit(&value);
+	IMFMediaEvent_GetType(event, &type);
+	IMFMediaEvent_GetStatus(event, &status);
+	IMFMediaEvent_GetValue(event, &value);
+	EnterCriticalSection(&owner->lock);
+	if (self->index == MAXDWORD)
+		source_event(owner, type, status, &value);
+	else
+		stream_event(&owner->streams[self->index], type, status, &value);
+	if (!owner->calling) {
+		owner->calling = TRUE;
+		while (owner->callback && !owner->closed && call_back(owner))
+			;
+		owner->calling = FALSE;
+	}
+	closed = owner->closed;
+	LeaveCriticalSection(&owner->lock);
+	WakeAllConditionVariable(&owner->arrived);
+	PropVariantClear(&value);
+	IMFMediaEvent_Release(event);
+	if (!closed)
+		IMFMediaEventGenerator_BeginGetEvent(from, face, NULL);
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl listener_table = {listener_query, listener_reference, listener_release, listener_parameters, listener_invoke};
+
+/* ---- running the source ---- */
+
+/* Starts the source with the streams selected now, at a time or, without one, at the beginning. */
+static HRESULT start(reader *self, const LONGLONG *time)
+{
+	PROPVARIANT position;
+	DWORD index;
+	HRESULT status;
+	PropVariantInit(&position);
+	if (time) {
+		position.vt = VT_I8;
+		position.hVal.QuadPart = *time;
+	}
+	for (index = 0; index < self->count; ++index) {
+		reader_stream *const stream = &self->streams[index];
+		if (stream->selected)
+			IMFPresentationDescriptor_SelectStream(self->presentation, index);
+		else
+			IMFPresentationDescriptor_DeselectStream(self->presentation, index);
+		drop_deliveries(stream);
+		stream->ended = FALSE;
+		if (stream->selected)
+			++stream->starting;
+	}
+	status = IMFMediaSource_Start(self->source, self->presentation, &GUID_NULL, &position);
+	for (index = 0; FAILED(status) && index < self->count; ++index)
+		if (self->streams[index].selected)
+			--self->streams[index].starting;
+	self->runs = SUCCEEDED(status);
+	self->begun |= self->runs;
+	return status;
+}
+
+/* Goes on where the streams are after the program changed what it wants of them. */
+static HRESULT ensure_started(reader *self)
+{
+	LONGLONG least = MAXLONGLONG;
+	DWORD index;
+	if (self->runs)
+		return S_OK;
+	for (index = 0; index < self->count; ++index)
+		if (self->streams[index].selected) {
+			const LONGLONG from = self->streams[index].reached ? self->streams[index].reached : self->position;
+			least = from < least ? from : least;
+		}
+	return start(self, self->begun && least != MAXLONGLONG ? &least : NULL);
+}
