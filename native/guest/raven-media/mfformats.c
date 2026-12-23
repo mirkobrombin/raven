@@ -85,3 +85,96 @@ static void describe_video(IMFMediaType *type, const RavenMediaStreamAbout *abou
 }
 
 /* ---- the decoder's own data ---- */
+
+/* The parameter sets of an MP4 file, each with its length before it, as a stream has them, each after a start code. */
+static void set_h264_header(IMFMediaType *type, const BYTE *extra, UINT32 size)
+{
+	static const BYTE start[] = {0, 0, 0, 1};
+	BYTE *header;
+	UINT32 at = 5, written = 0, round;
+	if (size < 7 || extra[0] != 1 || !(header = LocalAlloc(LPTR, 2 * (SIZE_T)size)))
+		return;
+	for (round = 0; round < 2 && at < size; ++round) {
+		UINT32 count = round ? extra[at] : extra[at] & 31;
+		for (++at; count && at + 2 <= size; --count) {
+			const UINT32 length = extra[at] << 8 | extra[at + 1];
+			at += 2;
+			if (length > size - at)
+				break;
+			memcpy(header + written, start, sizeof start);
+			memcpy(header + written + sizeof start, extra + at, length);
+			written += sizeof start + length;
+			at += length;
+		}
+	}
+	if (written)
+		IMFMediaType_SetBlob(type, &MF_MT_MPEG_SEQUENCE_HEADER, header, written);
+	LocalFree(header);
+}
+
+/* What HEAACWAVEINFO has after its wave format, then the configuration of the decoder. */
+static void set_aac_data(IMFMediaType *type, const BYTE *extra, UINT32 size)
+{
+	BYTE data[12 + 64] = {0};
+	if (size > 64)
+		return;
+	data[2] = 0xfe;
+	memcpy(data + 12, extra, size);
+	IMFMediaType_SetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, 0);
+	IMFMediaType_SetUINT32(type, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0xfe);
+	IMFMediaType_SetBlob(type, &MF_MT_USER_DATA, data, 12 + size);
+}
+
+HRESULT stored_type(const RavenMediaStreamAbout *about, const BYTE *extra, IMFMediaType **out)
+{
+	GUID subtype;
+	IMFMediaType *type;
+	HRESULT status;
+	if (!subtype_of(about->format, &subtype))
+		return MF_E_UNSUPPORTED_FORMAT;
+	/* Raw streams are the same decoded. */
+	if (about->format < RAVEN_MEDIA_H264) {
+		RavenMediaChoice choice;
+		if (FAILED(status = MFCreateMediaType(&type)))
+			return status;
+		IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, about->video ? &MFMediaType_Video : &MFMediaType_Audio);
+		IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &subtype);
+		status = decoded_type(about, type, &choice, out);
+		IMFMediaType_Release(type);
+		return status;
+	}
+	if (FAILED(status = MFCreateMediaType(&type)))
+		return status;
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, about->video ? &MFMediaType_Video : &MFMediaType_Audio);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &subtype);
+	if (about->video) {
+		describe_video(type, about, about->width, about->height);
+		if (about->bits_per_second)
+			IMFMediaType_SetUINT32(type, &MF_MT_AVG_BITRATE, about->bits_per_second);
+	} else {
+		IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, about->rate);
+		IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, about->channels);
+		IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, about->bits ? about->bits : 16);
+		IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, about->block ? about->block : 1);
+		if (about->bits_per_second)
+			IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, about->bits_per_second / 8);
+	}
+	if (extra && about->extra) {
+		if (about->format == RAVEN_MEDIA_H264)
+			set_h264_header(type, extra, about->extra);
+		else if (about->format == RAVEN_MEDIA_AAC)
+			set_aac_data(type, extra, about->extra);
+		else
+			IMFMediaType_SetBlob(type, about->video ? &MF_MT_MPEG_SEQUENCE_HEADER : &MF_MT_USER_DATA, extra, about->extra);
+	}
+	*out = type;
+	return S_OK;
+}
+
+/* ---- decoded ---- */
+
+static UINT32 number(IMFMediaType *type, REFGUID key, UINT32 otherwise)
+{
+	UINT32 value;
+	return SUCCEEDED(IMFMediaType_GetUINT32(type, key, &value)) && value ? value : otherwise;
+}
