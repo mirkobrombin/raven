@@ -93,3 +93,82 @@ static HRESULT display_of(IDirect3DDevice9 *device, HMONITOR *display)
 	IDirect3D9_Release(direct3d);
 	return S_OK;
 }
+
+EXPORT HRESULT WINAPI GetNumberOfPhysicalMonitorsFromIDirect3DDevice9(IDirect3DDevice9 *device, LPDWORD count)
+{
+	HMONITOR display;
+	const HRESULT status = display_of(device, &display);
+
+	if (FAILED(status))
+		return status;
+	return GetNumberOfPhysicalMonitorsFromHMONITOR(display, count) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+EXPORT HRESULT WINAPI GetPhysicalMonitorsFromIDirect3DDevice9(IDirect3DDevice9 *device, DWORD count, LPPHYSICAL_MONITOR monitors)
+{
+	HMONITOR display;
+	const HRESULT status = display_of(device, &display);
+
+	if (FAILED(status))
+		return status;
+	return GetPhysicalMonitorsFromHMONITOR(display, count, monitors) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+EXPORT BOOL WINAPI DestroyPhysicalMonitor(HANDLE monitor)
+{
+	LONG *const at = slot(monitor);
+
+	return at && InterlockedExchange(at, 0) ? TRUE : fail(NOT_A_MONITOR_HANDLE);
+}
+
+EXPORT BOOL WINAPI DestroyPhysicalMonitors(DWORD count, LPPHYSICAL_MONITOR monitors)
+{
+	DWORD index;
+
+	if (!count || !monitors)
+		return fail(ERROR_INVALID_PARAMETER);
+	/* The array may have had room for more than there were. */
+	for (index = 0; index < count; ++index)
+		if (monitors[index].hPhysicalMonitor && !DestroyPhysicalMonitor(monitors[index].hPhysicalMonitor))
+			return FALSE;
+	return TRUE;
+}
+
+/* ---- what they are set to ---- */
+
+EXPORT BOOL WINAPI GetMonitorCapabilities(HANDLE monitor, LPDWORD capabilities, LPDWORD temperatures)
+{
+	if (capabilities)
+		*capabilities = MC_CAPS_NONE;
+	if (temperatures)
+		*temperatures = 0;
+	return silent(monitor);
+}
+
+EXPORT BOOL WINAPI SaveCurrentMonitorSettings(HANDLE monitor) { return silent(monitor); }
+EXPORT BOOL WINAPI SaveCurrentSettings(HANDLE monitor) { return silent(monitor); }
+EXPORT BOOL WINAPI DegaussMonitor(HANDLE monitor) { return silent(monitor); }
+EXPORT BOOL WINAPI RestoreMonitorFactoryDefaults(HANDLE monitor) { return silent(monitor); }
+EXPORT BOOL WINAPI RestoreMonitorFactoryColorDefaults(HANDLE monitor) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorTechnologyType(HANDLE monitor, LPMC_DISPLAY_TECHNOLOGY_TYPE kind) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorBrightness(HANDLE monitor, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorBrightness(HANDLE monitor, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorContrast(HANDLE monitor, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorContrast(HANDLE monitor, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorColorTemperature(HANDLE monitor, LPMC_COLOR_TEMPERATURE value) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorColorTemperature(HANDLE monitor, MC_COLOR_TEMPERATURE value) { return silent(monitor); }
+
+EXPORT BOOL WINAPI GetMonitorRedGreenOrBlueDrive(HANDLE monitor, MC_DRIVE_TYPE color, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorRedGreenOrBlueDrive(HANDLE monitor, MC_DRIVE_TYPE color, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorRedGreenOrBlueGain(HANDLE monitor, MC_GAIN_TYPE color, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorRedGreenOrBlueGain(HANDLE monitor, MC_GAIN_TYPE color, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorDisplayAreaSize(HANDLE monitor, MC_SIZE_TYPE side, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorDisplayAreaSize(HANDLE monitor, MC_SIZE_TYPE side, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetMonitorDisplayAreaPosition(HANDLE monitor, MC_POSITION_TYPE side, LPDWORD least, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetMonitorDisplayAreaPosition(HANDLE monitor, MC_POSITION_TYPE side, DWORD value) { return silent(monitor); }
+
+EXPORT BOOL WINAPI GetVCPFeatureAndVCPFeatureReply(HANDLE monitor, BYTE code, LPMC_VCP_CODE_TYPE kind, LPDWORD now, LPDWORD most) { return silent(monitor); }
+EXPORT BOOL WINAPI SetVCPFeature(HANDLE monitor, BYTE code, DWORD value) { return silent(monitor); }
+EXPORT BOOL WINAPI GetCapabilitiesStringLength(HANDLE monitor, LPDWORD length) { return silent(monitor); }
+EXPORT BOOL WINAPI CapabilitiesRequestAndCapabilitiesReply(HANDLE monitor, LPSTR text, DWORD room) { return silent(monitor); }
+EXPORT BOOL WINAPI GetTimingReport(HANDLE monitor, LPMC_TIMING_REPORT report) { return silent(monitor); }
