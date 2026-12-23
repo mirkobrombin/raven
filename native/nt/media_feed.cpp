@@ -96,3 +96,55 @@ void MediaFeed::allow(bool reading)
 	}
 	changed.notify_all();
 }
+
+int MediaFeed::read_range(void *pad, void *, uint64_t offset, unsigned length, void **buffer)
+{
+	return owner(pad)->read(offset, length, buffer);
+}
+
+// The pad is made ready for pushing first, which it accepts and never does, and then for reading once the demuxer asks for that.
+int MediaFeed::activated(void *pad, void *, int, int active)
+{
+	owner(pad)->allow(active);
+	return 1;
+}
+
+int MediaFeed::event_sent(void *pad, void *, void *event)
+{
+	MediaFeed *const self = owner(pad);
+	const int kind = gst_event_kind(event);
+	self->api.mini_object_unref(event);
+	if (kind != Gst::event_flush_start && kind != Gst::event_flush_stop)
+		return 0;
+	self->allow(kind == Gst::event_flush_stop);
+	return 1;
+}
+
+int MediaFeed::asked(void *pad, void *parent, void *query)
+{
+	MediaFeed *const self = owner(pad);
+	const Gst &api = self->api;
+	int format = 0;
+	switch (gst_query_kind(query)) {
+	case Gst::query_duration_kind:
+		api.query_parse_duration(query, &format, nullptr);
+		if (format != Gst::format_bytes)
+			return 0;
+		api.query_set_duration(query, format, int64_t(self->size));
+		return 1;
+	case Gst::query_seeking:
+		api.query_parse_seeking(query, &format, nullptr, nullptr, nullptr);
+		if (format != Gst::format_bytes)
+			return 0;
+		api.query_set_seeking(query, format, 1, 0, int64_t(self->size));
+		return 1;
+	case Gst::query_scheduling:
+		api.query_set_scheduling(query, Gst::scheduling_seekable, 1, -1, 0);
+		api.query_add_scheduling_mode(query, Gst::pad_mode_pull);
+		return 1;
+	default:
+		return api.pad_query_default(pad, parent, query);
+	}
+}
+
+}
