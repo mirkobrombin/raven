@@ -343,3 +343,77 @@ static UINT timeout_error(UINT type)
 	}
 	return DMLERR_DATAACKTIMEOUT;
 }
+
+HDDEDATA WINAPI DdeClientTransaction(LPBYTE bytes, DWORD size, HCONV handle, HSZ item, UINT format, UINT type, DWORD timeout, LPDWORD result)
+{
+	struct conversation *conversation = dde_conversation(handle);
+	struct transaction *transaction;
+	struct data *given = NULL;
+	HDDEDATA answer = NULL;
+	const UINT flags = type & (XTYPF_NODATA | XTYPF_ACKREQ);
+	type &= ~flags;
+	if (!conversation)
+		return NULL;
+	if (!conversation->client || (type != XTYP_REQUEST && type != XTYP_ADVSTART && type != XTYP_ADVSTOP && type != XTYP_POKE && type != XTYP_EXECUTE) ||
+		(type != XTYP_EXECUTE && type != XTYP_ADVSTOP && (!item || !format)))
+		return (HDDEDATA)refuse(conversation, DMLERR_INVALIDPARAMETER);
+	/* A callback that waited here would keep the answer from coming. */
+	if (timeout != TIMEOUT_ASYNC && conversation->instance->depth)
+		return (HDDEDATA)refuse(conversation, DMLERR_REENTRANCY);
+	/* A length of all ones says that the bytes are a data handle, which goes with the transaction. */
+	if ((type == XTYP_POKE || type == XTYP_EXECUTE) && size == (DWORD)-1) {
+		given = dde_find_data((HDDEDATA)bytes);
+		if (!given)
+			return (HDDEDATA)refuse(conversation, DMLERR_INVALIDPARAMETER);
+		bytes = given->bytes;
+		size = given->size;
+	}
+	transaction = dde_allocate(sizeof *transaction);
+	if (!transaction)
+		return (HDDEDATA)refuse(conversation, DMLERR_MEMORY_ERROR);
+	transaction->id = ++conversation->instance->next_transaction;
+	transaction->type = type;
+	transaction->format = type == XTYP_EXECUTE ? 0 : format;
+	transaction->item = type == XTYP_EXECUTE ? 0 : dde_copy_atom((ATOM)(ULONG_PTR)item);
+	transaction->synchronous = timeout != TIMEOUT_ASYNC;
+	{
+		struct transaction **at = &conversation->transactions;
+		while (*at)
+			at = &(*at)->next;
+		*at = transaction;
+	}
+	if (!start(conversation, transaction, flags, bytes, size)) {
+		drop_transaction(conversation, transaction);
+		dde_took_data((HDDEDATA)given);
+		return (HDDEDATA)refuse(conversation, DMLERR_POSTMSG_FAILED);
+	}
+	dde_took_data((HDDEDATA)given);
+	if (timeout == TIMEOUT_ASYNC) {
+		if (result)
+			*result = transaction->id;
+		return (HDDEDATA)TRUE;
+	}
+	++conversation->uses;
+	wait_for(transaction, timeout);
+	if (!transaction->done) {
+		transaction->error = timeout_error(type);
+		conversation->error = transaction->error;
+	}
+	if (result)
+		*result = transaction->status;
+	if (transaction->error)
+		conversation->instance->error = transaction->error;
+	else
+		answer = type == XTYP_REQUEST ? (HDDEDATA)transaction->result : (HDDEDATA)TRUE;
+	drop_transaction(conversation, transaction);
+	dde_release_conversation(conversation);
+	return answer;
+}
+
+static struct transaction *find_transaction(struct conversation *conversation, DWORD id)
+{
+	struct transaction *transaction;
+	for (transaction = conversation->transactions; transaction && transaction->id != id; transaction = transaction->next)
+		;
+	return transaction;
+}
