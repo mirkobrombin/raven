@@ -87,3 +87,95 @@ std::vector<uint8_t> written_element(uint32_t kind, const Encoding &encoded)
 	put_element(bytes, kind, encoded);
 	return bytes;
 }
+
+std::optional<std::vector<StoreElement>> read_elements(std::span<const uint8_t> bytes)
+{
+	std::vector<StoreElement> elements;
+	StoreElement next{};
+	while (bytes.size() >= 12) {
+		const uint32_t kind = get32(bytes, 0), length = get32(bytes, 8);
+		if (!kind)
+			return elements;
+		if (length > bytes.size() - 12)
+			return std::nullopt;
+		const auto value = bytes.subspan(12, length);
+		if (kind >= certificate_element && kind <= trust_element) {
+			next.kind = kind;
+			next.encoded.assign(value.begin(), value.end());
+			elements.push_back(std::move(next));
+			next = {};
+		} else {
+			next.properties[kind] = kind == property_key_provider ? read_provider(value) : std::vector<uint8_t>(value.begin(), value.end());
+		}
+		bytes = bytes.subspan(12 + length);
+	}
+	return bytes.empty() ? std::optional(elements) : std::nullopt;
+}
+
+void keep_properties(const StoreElement &element)
+{
+	auto &properties = certificate_properties();
+	const std::lock_guard guard(properties.lock);
+	for (const auto &[property, value] : element.properties)
+		properties.values[element.encoded][property] = value;
+}
+
+namespace {
+
+bool is_list(std::span<const uint8_t> encoded)
+{
+	const unsigned char *at = encoded.data();
+	return std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)>(d2i_X509_CRL(nullptr, &at, long(encoded.size())), X509_CRL_free) != nullptr;
+}
+
+using MessagePointer = std::unique_ptr<PKCS7, decltype(&PKCS7_free)>;
+
+std::vector<uint8_t> written_message(const CertificateStore &store)
+{
+	const MessagePointer message(PKCS7_new(), PKCS7_free);
+	if (!message || !PKCS7_set_type(message.get(), NID_pkcs7_signed) || !PKCS7_content_new(message.get(), NID_pkcs7_data) || PKCS7_set_detached(message.get(), 1) < 0)
+		return {};
+	for (const auto &encoded : store.all())
+		if (const auto certificate = parse_certificate(encoded))
+			PKCS7_add_certificate(message.get(), certificate.get());
+	for (const auto &encoded : store.all_lists()) {
+		const unsigned char *at = encoded.data();
+		if (const std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> list(d2i_X509_CRL(nullptr, &at, long(encoded.size())), X509_CRL_free); list)
+			PKCS7_add_crl(message.get(), list.get());
+	}
+	return der_encoding(i2d_PKCS7, message.get());
+}
+
+std::vector<uint8_t> written_store(const CertificateStore &store, uint32_t form)
+{
+	if (form == as_message)
+		return written_message(store);
+	std::vector<uint8_t> bytes;
+	put32(bytes, 0);
+	put32(bytes, store_magic);
+	const auto add = [&bytes](uint32_t kind, const std::vector<Encoding> &held) {
+		for (const auto &encoded : held) {
+			const auto element = written_element(kind, encoded);
+			bytes.insert(bytes.end(), element.begin(), element.end());
+		}
+	};
+	add(certificate_element, store.all());
+	add(list_element, store.all_lists());
+	bytes.resize(bytes.size() + 12);
+	return bytes;
+}
+
+bool read_serialized(CertificateStore &store, std::span<const uint8_t> bytes)
+{
+	const auto elements = bytes.size() >= 8 && !get32(bytes, 0) && get32(bytes, 4) == store_magic ? read_elements(bytes.subspan(8)) : std::nullopt;
+	for (const auto &element : elements.value_or(std::vector<StoreElement>())) {
+		if (element.kind == certificate_element && parse_certificate(element.encoded))
+			store.certificates.push_back(element.encoded);
+		else if (element.kind == list_element && is_list(element.encoded))
+			store.lists.push_back(element.encoded);
+		else
+			continue;
+		keep_properties(element);
+	}
+	return elements.has_value();
+}
