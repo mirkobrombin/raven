@@ -27,11 +27,15 @@ int main(void)
 	if (global < 0xc000 || GlobalFindAtomA("qtwindowclass") != global || GlobalFindAtomW(L"QtWindowClass") != global)
 		return 9;
 	char narrow[32];
-	if (GlobalGetAtomNameA(global, narrow, 32) != 13 || lstrcmpA(narrow, "QtWindowClass") || GetAtomNameA(global, narrow, 32) != 13)
+	if (GlobalGetAtomNameA(global, narrow, 32) != 13 || lstrcmpA(narrow, "QtWindowClass"))
 		return 10;
 	if (GlobalAddAtomA(MAKEINTATOM(77)) != 77 || GlobalFindAtomA(MAKEINTATOM(77)) != 77 || AddAtomA(MAKEINTATOM(78)) != 78)
 		return 11;
 	if (GlobalDeleteAtom(global) != 0 || GlobalFindAtomA("QtWindowClass"))
 		return 12;
+	// The global atoms are a table of their own: a program's local atoms are not in it.
+	const ATOM local = AddAtomA("RavenLocalAtom");
+	if (local < 0xc000 || GetAtomNameA(local, narrow, 32) != 14 || GlobalFindAtomA("RavenLocalAtom"))
+		return 13;
 	return 0;
 }
