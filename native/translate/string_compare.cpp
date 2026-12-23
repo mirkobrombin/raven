@@ -1,59 +1,46 @@
 #include "string_compare.h"
 
-#include <cstring>
+#if RAVEN_GUEST_CORE
+#include "cpu_state.h"
+#else
+#include "x86_decoder.h"
+#endif
 
 namespace raven::translate {
 
-bool string_compare_supported(const Instruction &instruction)
-{
-	const Mnemonic mnemonic = instruction.mnemonic;
-	return (mnemonic == Mnemonic::pcmpestri || mnemonic == Mnemonic::pcmpestrm || mnemonic == Mnemonic::pcmpistri ||
-			   mnemonic == Mnemonic::pcmpistrm) &&
-		(!instruction.vex || instruction.vector_size == 16);
-}
+#if RAVEN_GUEST_CORE
 
-void string_compare(CpuState &state, GuestMemory &memory, const Instruction &instruction, uint64_t next)
+// Runs operation on CpuState, where the caller put the XMM operands and takes the mask from; address is its memory operand's.
+extern "C" __attribute__((preserve_most)) void raven_guest_string_compare(CpuState *cpu, StringCompare operation, uint64_t address)
 {
-	const Mnemonic mnemonic = instruction.mnemonic;
-	const Operand &first = instruction.operands[0], &second = instruction.operands[1];
-	const unsigned control = static_cast<unsigned>(instruction.operands[2].value) & 0xff;
-	uint8_t a[16], b[16];
-	std::memcpy(a, state.xmm[first.reg], 16);
-	if (second.kind == OperandKind::mem) {
-		uint64_t at = static_cast<uint64_t>(second.value);
-		if (second.rip_relative)
-			at += next;
-		else if (second.base != no_register)
-			at += state.gpr[second.base];
-		if (second.index != no_register)
-			at += state.gpr[second.index] * second.scale;
-		if (instruction.address_size == 4)
-			at = static_cast<uint32_t>(at);
-		if (second.segment == Segment::fs)
-			at += state.fs_base;
-		else if (second.segment == Segment::gs)
-			at += state.gs_base;
-		memory.read(at, b, 16);
-	} else
-		std::memcpy(b, state.xmm[second.reg], 16);
+	CpuState &state = *cpu;
+	const Mnemonic mnemonic = operation.mnemonic;
+	const unsigned control = operation.control;
+	const uint64_t *const a = state.xmm[operation.first];
+	uint64_t loaded[2];
+	const uint64_t *b = loaded;
+	if (operation.second == no_register)
+		__builtin_memcpy(loaded, reinterpret_cast<const void *>(address), 16);
+	else
+		b = state.xmm[operation.second];
 
 	// imm8 bits 1:0: unsigned bytes, unsigned words, signed bytes, signed words.
 	const bool words = control & 1, is_signed = control & 2;
 	const unsigned count = words ? 8 : 16;
-	auto element = [&](const uint8_t *from, unsigned i) -> int32_t {
+	auto element = [&](const uint64_t *from, unsigned i) -> int32_t {
 		if (words) {
-			uint16_t value;
-			std::memcpy(&value, from + 2 * i, 2);
+			const auto value = static_cast<uint16_t>(from[i / 4] >> 16 * (i % 4));
 			return is_signed ? int16_t(value) : int32_t(value);
 		}
-		return is_signed ? int8_t(from[i]) : int32_t(from[i]);
+		const auto value = static_cast<uint8_t>(from[i / 8] >> 8 * (i % 8));
+		return is_signed ? int8_t(value) : int32_t(value);
 	};
 	// The lengths: explicit in EAX and EDX (RAX and RDX with REX.W), as absolute values saturated to the element count; implicit,
 	// up to the first null element.
 	const bool explicit_lengths = mnemonic == Mnemonic::pcmpestri || mnemonic == Mnemonic::pcmpestrm;
-	auto length = [&](unsigned reg, const uint8_t *from) -> unsigned {
+	auto length = [&](unsigned reg, const uint64_t *from) -> unsigned {
 		if (explicit_lengths) {
-			int64_t value = instruction.operand_size == 8 ? int64_t(state.gpr[reg]) : int64_t(int32_t(state.gpr[reg]));
+			int64_t value = operation.wide_lengths ? int64_t(state.gpr[reg]) : int64_t(int32_t(state.gpr[reg]));
 			const uint64_t magnitude = value < 0 ? uint64_t(0) - uint64_t(value) : uint64_t(value);
 			return magnitude > count ? count : unsigned(magnitude);
 		}
@@ -112,18 +99,17 @@ void string_compare(CpuState &state, GuestMemory &memory, const Instruction &ins
 		state.gpr[rcx] = index;
 	} else {
 		// imm8 bit 6: the bits, zero-extended, or each element all ones where its bit is set.
-		uint8_t mask[16] = {};
+		uint64_t mask[2] = {result, 0};
 		if (control & 0x40) {
-			const unsigned size = words ? 2 : 1;
+			const unsigned size = words ? 16 : 8;
+			mask[0] = 0;
 			for (unsigned j = 0; j < count; ++j)
 				if (result >> j & 1)
-					std::memset(mask + j * size, 0xff, size);
-		} else {
-			mask[0] = uint8_t(result);
-			mask[1] = uint8_t(result >> 8);
+					mask[j * size / 64] |= ((1ull << size) - 1) << (j * size % 64);
 		}
-		std::memcpy(state.xmm[0], mask, 16);
-		if (instruction.vex)
+		state.xmm[0][0] = mask[0];
+		state.xmm[0][1] = mask[1];
+		if (operation.vex)
 			state.ymm_high[0][0] = state.ymm_high[0][1] = 0;
 	}
 	// CF: any bit set; ZF: the second operand is shorter than the register; SF: the first is; OF: bit 0. AF and PF clear.
@@ -132,5 +118,24 @@ void string_compare(CpuState &state, GuestMemory &memory, const Instruction &ins
 	state.parity_source = 1;
 	state.adjust_source = 1;
 }
+
+#else
+
+bool string_compare_supported(const Instruction &instruction)
+{
+	const Mnemonic mnemonic = instruction.mnemonic;
+	return (mnemonic == Mnemonic::pcmpestri || mnemonic == Mnemonic::pcmpestrm || mnemonic == Mnemonic::pcmpistri ||
+			   mnemonic == Mnemonic::pcmpistrm) &&
+		(!instruction.vex || instruction.vector_size == 16);
+}
+
+StringCompare string_compare_operation(const Instruction &instruction)
+{
+	const Operand &second = instruction.operands[1];
+	return {instruction.mnemonic, static_cast<uint8_t>(instruction.operands[2].value), instruction.operands[0].reg,
+		second.kind == OperandKind::mem ? no_register : second.reg, instruction.operand_size == 8, instruction.vex};
+}
+
+#endif
 
 }

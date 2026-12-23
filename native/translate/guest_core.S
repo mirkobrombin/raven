@@ -2,3 +2,4 @@
 
 	.section .text.entry, "ax"
 	b raven_guest_x87
+	b raven_guest_string_compare

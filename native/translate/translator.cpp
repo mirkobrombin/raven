@@ -113,6 +113,7 @@ FlagEffect flag_effect(const Instruction &instruction)
 	case Mnemonic::pushf: return {0, all_flags};
 	// div and idiv leave the flags undefined but may stop with #DE, which shows those of the instruction before: they read them all.
 	case Mnemonic::div: case Mnemonic::idiv: return {0, all_flags};
+	case Mnemonic::pcmpestri: case Mnemonic::pcmpestrm: case Mnemonic::pcmpistri: case Mnemonic::pcmpistrm: return {all_flags, 0};
 	default:
 		// An x87 instruction may stop with #MF, as div with #DE; fcmov reads the flags as well, and fcomi redefines them all.
 		return x87_supported(instruction) ? FlagEffect{0, all_flags} : FlagEffect{};
@@ -347,9 +348,9 @@ bool in_block(const Instruction &instruction)
 {
 #if RAVEN_X87_DOUBLES
 	// x87_measure times and counts the runtime's own core, which takes the x87 instructions a block ends before.
-	return supported(instruction);
+	return supported(instruction) || string_compare_supported(instruction);
 #else
-	return supported(instruction) || x87_supported(instruction);
+	return supported(instruction) || string_compare_supported(instruction) || x87_supported(instruction);
 #endif
 }
 
@@ -502,7 +503,11 @@ private:
 	void avx_gather(const Instruction &instruction);
 	void avx_variable_shift(const Instruction &instruction);
 	void test_flags();
+	// Calls the guest core's entry behind the gate at gate_offset in CpuState, with the operation's bytes and the address of memory
+	// (none: not used); the result is in s0.
+	void call_guest_core(size_t gate_offset, const void *operation, const Operand *memory);
 	void x87(const Instruction &instruction);
+	void string_compare(const Instruction &instruction);
 	void avx_lanes(const Instruction &instruction);
 	void avx_fma(const Instruction &instruction);
 
@@ -1542,22 +1547,42 @@ Assembler::Label BlockTranslator::runtime_exit(ExitReason reason)
 	return runtime_exits.back().start;
 }
 
-void BlockTranslator::x87(const Instruction &instruction)
+void BlockTranslator::call_guest_core(size_t gate_offset, const void *operation, const Operand *memory)
 {
+	// The core knows the flags in the form CpuState has them.
 	normalize_carry();
-	if (instruction.operands[0].kind == OperandKind::mem) {
-		const Address at = address(instruction.operands[0], true);
+	if (memory) {
+		const Address at = address(*memory, true);
 		if (at.base != address_register)
 			a.mov(address_register, at.base);
 	}
-	const X87Operation operation = x87_operation(instruction);
 	uint64_t bits;
-	std::memcpy(&bits, &operation, 8);
+	std::memcpy(&bits, operation, 8);
 	a.mov_imm(s0, bits);
-	a.ldr(s5, state_register, state_offset::x87_gate, 8);
+	a.ldr(s5, state_register, static_cast<int64_t>(gate_offset), 8);
 	a.blr(s5);
+	// The gate does not keep constant_register.
 	constant_valid = false;
+}
+
+void BlockTranslator::x87(const Instruction &instruction)
+{
+	const X87Operation operation = x87_operation(instruction);
+	call_guest_core(state_offset::x87_gate, &operation, operation.kind == OperandKind::mem ? &instruction.operands[0] : nullptr);
 	a.cbnz(s0, runtime_exit(ExitReason::x87), false);
+}
+
+void BlockTranslator::string_compare(const Instruction &instruction)
+{
+	const StringCompare operation = string_compare_operation(instruction);
+	const auto stored = [](uint8_t xmm) { return static_cast<int64_t>(state_offset::xmm + 16 * xmm); };
+	a.str_v(operation.first, state_register, stored(operation.first), 16);
+	const bool memory = operation.second == no_register;
+	if (!memory)
+		a.str_v(operation.second, state_register, stored(operation.second), 16);
+	call_guest_core(state_offset::string_compare_gate, &operation, memory ? &instruction.operands[1] : nullptr);
+	if (operation.mnemonic == Mnemonic::pcmpestrm || operation.mnemonic == Mnemonic::pcmpistrm)
+		a.ldr_v(0, state_register, stored(0), 16);
 }
 
 void BlockTranslator::divide(const Instruction &instruction)
@@ -4023,6 +4048,10 @@ void BlockTranslator::avx_fma(const Instruction &instruction)
 void BlockTranslator::translate(const Instruction &instruction)
 {
 	const Operand *operands = instruction.operands.data();
+	if (string_compare_supported(instruction)) {
+		string_compare(instruction);
+		return;
+	}
 	if (instruction.vex) {
 		avx(instruction);
 		return;
@@ -4388,8 +4417,7 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 			exit_to(rip);
 		else if (next.mnemonic != Mnemonic::invalid && x87_supported(next))
 			exit_with(ExitReason::x87, rip);
-		else if (next.mnemonic == Mnemonic::cpuid || next.mnemonic == Mnemonic::xgetbv || string_compare_supported(next) ||
-			xsave_supported(next))
+		else if (next.mnemonic == Mnemonic::cpuid || next.mnemonic == Mnemonic::xgetbv || xsave_supported(next))
 			exit_with(ExitReason::cpuid, rip);
 		else
 			exit_with(ExitReason::unsupported, rip);
@@ -4506,7 +4534,7 @@ std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr)
 	return a.words;
 }
 
-std::vector<uint32_t> x87_gate(uint64_t core)
+std::vector<uint32_t> guest_core_gate(uint64_t entry)
 {
 	Assembler a;
 	constexpr int16_t gpr = state_offset::gpr;
@@ -4526,7 +4554,7 @@ std::vector<uint32_t> x87_gate(uint64_t core)
 	a.mov(0, state_register);
 	a.mov(1, s0);
 	a.mov(2, address_register);
-	a.mov_imm(address_register, core);
+	a.mov_imm(address_register, entry);
 	a.blr(address_register);
 	a.mov(s0, 0);
 	a.ldp_post(s2, 30, a64::sp, 16);

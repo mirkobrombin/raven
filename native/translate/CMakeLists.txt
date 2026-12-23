@@ -16,8 +16,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set(RAVEN_TRANSLATE_PLATFORM platform_linux.cpp)
 endif()
-# The guest core (guest_core.h): x87.cpp freestanding for AArch64, linked at 0 into one position-independent image and written out as
-# the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
+# The guest core (guest_core.h): its sources freestanding for AArch64, linked at 0 into one position-independent image and written out
+# as the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
 find_program(RAVEN_OBJDUMP llvm-objdump REQUIRED)
 get_filename_component(RAVEN_LLVM_BIN ${RAVEN_OBJDUMP} DIRECTORY)
 find_program(RAVEN_LLVM_CXX clang++ HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
@@ -25,16 +25,19 @@ find_program(RAVEN_LLD ld.lld HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
 find_program(RAVEN_OBJCOPY llvm-objcopy HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
 set(GUEST_CORE ${CMAKE_CURRENT_BINARY_DIR}/guest_core)
 file(MAKE_DIRECTORY ${GUEST_CORE})
+set(GUEST_CORE_FLAGS --target=aarch64-none-elf -std=c++20 -O2 -DRAVEN_GUEST_CORE=1 -ffreestanding -nostdinc++ -fno-exceptions -fno-rtti
+    -fno-stack-protector -fno-asynchronous-unwind-tables -mgeneral-regs-only -ffixed-x18 -mcmodel=tiny -fPIE
+    -Wall -Wextra -Wpedantic -Wconversion)
 add_custom_command(OUTPUT ${GUEST_CORE}/guest_core.inc
     COMMAND ${RAVEN_LLVM_CXX} --target=aarch64-none-elf -c -o ${GUEST_CORE}/entries.o ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.S
-    COMMAND ${RAVEN_LLVM_CXX} --target=aarch64-none-elf -std=c++20 -O2 -DRAVEN_GUEST_CORE=1 -ffreestanding -nostdinc++ -fno-exceptions
-        -fno-rtti -fno-stack-protector -fno-asynchronous-unwind-tables -mgeneral-regs-only -ffixed-x18 -mcmodel=tiny -fPIE
-        -Wall -Wextra -Wpedantic -Wconversion -c -o ${GUEST_CORE}/x87.o ${CMAKE_CURRENT_SOURCE_DIR}/x87.cpp
+    COMMAND ${RAVEN_LLVM_CXX} ${GUEST_CORE_FLAGS} -c -o ${GUEST_CORE}/x87.o ${CMAKE_CURRENT_SOURCE_DIR}/x87.cpp
+    COMMAND ${RAVEN_LLVM_CXX} ${GUEST_CORE_FLAGS} -c -o ${GUEST_CORE}/string_compare.o ${CMAKE_CURRENT_SOURCE_DIR}/string_compare.cpp
     COMMAND ${RAVEN_LLD} -pie --no-dynamic-linker -T ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.ld -o ${GUEST_CORE}/guest_core.elf
-        ${GUEST_CORE}/entries.o ${GUEST_CORE}/x87.o
+        ${GUEST_CORE}/entries.o ${GUEST_CORE}/x87.o ${GUEST_CORE}/string_compare.o
     COMMAND ${RAVEN_OBJCOPY} -O binary -j .text ${GUEST_CORE}/guest_core.elf ${GUEST_CORE}/guest_core.bin
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.py ${GUEST_CORE}/guest_core.bin ${GUEST_CORE}/guest_core.inc
-    DEPENDS guest_core.S guest_core.ld guest_core.py x87.cpp cpu_state.h x87_operation.h x86_mnemonic.h VERBATIM)
+    DEPENDS guest_core.S guest_core.ld guest_core.py x87.cpp string_compare.cpp string_compare.h cpu_state.h x87_operation.h x86_mnemonic.h
+    VERBATIM)
 
 set(RAVEN_TRANSLATE_SOURCES x86_decoder.cpp a64_emitter.cpp translator.cpp x87.cpp guest_core.cpp ${GUEST_CORE}/guest_core.inc cpuid.cpp string_compare.cpp xsave.cpp divide.cpp locked.cpp code_cache.cpp runtime.cpp ${RAVEN_TRANSLATE_PLATFORM})
 add_library(raven_translate STATIC ${RAVEN_TRANSLATE_SOURCES})

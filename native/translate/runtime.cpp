@@ -5,7 +5,6 @@
 #include "divide.h"
 #include "guest_core.h"
 #include "locked.h"
-#include "string_compare.h"
 #include "xsave.h"
 #include "x87.h"
 
@@ -23,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 33;
+constexpr uint64_t translator_version = 34;
 constexpr uint32_t cache_magic = 0x43545652; // "RVTC"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -65,7 +64,8 @@ Runtime::Thread::Thread(Runtime &runtime, CodeRunner *runner)
 	// Translated code reads the table and the trampoline at the addresses it sees, which are not the runtime's pointers in a VM.
 	cpu.lookup_table = reinterpret_cast<LookupEntry *>(runtime.lookup_memory.data.address);
 	cpu.exit_trampoline = reinterpret_cast<uint64_t>(runtime.exit);
-	cpu.x87_gate = reinterpret_cast<uint64_t>(runtime.x87);
+	cpu.x87_gate = reinterpret_cast<uint64_t>(runtime.x87_gate);
+	cpu.string_compare_gate = reinterpret_cast<uint64_t>(runtime.string_compare_gate);
 }
 
 bool (*Runtime::host_has_afp)() = host::alternate_floating_point;
@@ -136,7 +136,9 @@ void Runtime::place_fixed_code()
 	const std::span<const uint8_t> image = guest_core();
 	std::vector<uint32_t> core(image.size() / 4);
 	std::memcpy(core.data(), image.data(), image.size());
-	x87 = place(x87_gate(reinterpret_cast<uint64_t>(place(core)) + guest_core_x87));
+	const uint64_t placed = reinterpret_cast<uint64_t>(place(core));
+	x87_gate = place(guest_core_gate(placed + guest_core_x87));
+	string_compare_gate = place(guest_core_gate(placed + guest_core_string_compare));
 }
 
 void Runtime::bind_native(uint64_t address, const void *function, unsigned integer_arguments)
@@ -331,8 +333,7 @@ RunResult Runtime::Thread::run()
 			}
 			break;
 		case ExitReason::cpuid: {
-			// cpuid or xgetbv at rip, answered from cpuid.h, a string compare (string_compare.h) or xsave or xrstor (xsave.h); then
-			// translated code again after it.
+			// cpuid or xgetbv at rip, answered from cpuid.h, or xsave or xrstor (xsave.h); then translated code again after it.
 			Instruction instruction;
 			{
 				std::lock_guard guard(runtime.lock);
@@ -352,9 +353,7 @@ RunResult Runtime::Thread::run()
 				}
 				cpu.gpr[rax] = static_cast<uint32_t>(*value);
 				cpu.gpr[rdx] = *value >> 32;
-			} else if (string_compare_supported(instruction))
-				string_compare(cpu, runtime.memory, instruction, cpu.rip + instruction.length);
-			else if (instruction.mnemonic == Mnemonic::int_) {
+			} else if (instruction.mnemonic == Mnemonic::int_) {
 				// int 0x29, __fastfail: the code is in ECX.
 				cpu.exit_info = uint64_t(FaultKind::fast_fail);
 				return {ExitReason::fault, cpu.rip};
