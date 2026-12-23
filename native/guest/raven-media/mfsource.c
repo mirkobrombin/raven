@@ -432,3 +432,83 @@ static HRESULT WINAPI source_present(IMFMediaSource *self, IMFPresentationDescri
 		IMFPresentationDescriptor_SetUINT64(*out, &MF_PD_DURATION, (UINT64)source->duration);
 	return S_OK;
 }
+
+static HRESULT select_streams(media_source *source, IMFPresentationDescriptor *wanted)
+{
+	DWORD count, index;
+	HRESULT status = IMFPresentationDescriptor_GetStreamDescriptorCount(wanted, &count);
+	if (FAILED(status) || count != source->count)
+		return FAILED(status) ? status : E_INVALIDARG;
+	for (index = 0; index < count; ++index) {
+		IMFStreamDescriptor *stream;
+		WINBOOL selected;
+		if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(wanted, index, &selected, &stream)))
+			return status;
+		IMFStreamDescriptor_Release(stream);
+		if (stream != source->streams[index].descriptor)
+			return E_INVALIDARG;
+		source->streams[index].selected = selected;
+	}
+	return S_OK;
+}
+
+/* Has the host deliver the selected streams from a time on. */
+static HRESULT run_from(media_source *source, INT64 time)
+{
+	RavenMediaChoice choices[MOST_STREAMS];
+	DWORD index;
+	for (index = 0; index < source->count; ++index) {
+		source_stream *const stream = &source->streams[index];
+		choices[index] = stream->choice;
+		if (!stream->selected)
+			choices[index].kind = RAVEN_MEDIA_SKIPPED;
+		stream->ended = FALSE;
+		forget_requests(stream);
+	}
+	source->presented = FALSE;
+	return RavenMediaStart(source->media, &time, choices, source->count) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+static HRESULT start_source(media_source *source, IMFPresentationDescriptor *wanted, const PROPVARIANT *position)
+{
+	const BOOL moves = position->vt != VT_EMPTY, runs = source->state != STOPPED;
+	DWORD index;
+	HRESULT status;
+	if (source->state == SHUT)
+		return MF_E_SHUTDOWN;
+	if (moves && (position->vt != VT_I8 || position->hVal.QuadPart < 0))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	if (FAILED(status = select_streams(source, wanted)))
+		return status;
+	/* Without a position a paused source goes on where it is, and a stopped one begins at the start. */
+	if ((moves || !runs) && FAILED(status = run_from(source, moves ? position->hVal.QuadPart : 0)))
+		return status;
+	source->state = STARTED;
+	for (index = 0; index < source->count; ++index) {
+		source_stream *const stream = &source->streams[index];
+		if (!stream->selected)
+			continue;
+		IMFMediaEventQueue_QueueEventParamUnk(source->events, stream->announced ? MEUpdatedStream : MENewStream, &GUID_NULL, S_OK, (IUnknown *)&stream->face);
+		stream->announced = TRUE;
+	}
+	IMFMediaEventQueue_QueueEventParamVar(source->events, moves && runs ? MESourceSeeked : MESourceStarted, &GUID_NULL, S_OK, position);
+	for (index = 0; index < source->count; ++index)
+		if (source->streams[index].selected)
+			IMFMediaEventQueue_QueueEventParamVar(source->streams[index].events, moves && runs ? MEStreamSeeked : MEStreamStarted, &GUID_NULL, S_OK, position);
+	SetEvent(source->news);
+	return S_OK;
+}
+
+static HRESULT WINAPI source_start(IMFMediaSource *self, IMFPresentationDescriptor *wanted, const GUID *format, const PROPVARIANT *position)
+{
+	media_source *const source = (media_source *)self;
+	HRESULT status;
+	if (!wanted || !position)
+		return E_INVALIDARG;
+	if (format && !guid_equal(format, &GUID_NULL))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	EnterCriticalSection(&source->lock);
+	status = start_source(source, wanted, position);
+	LeaveCriticalSection(&source->lock);
+	return status;
+}
