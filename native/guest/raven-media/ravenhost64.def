@@ -1,0 +1,10 @@
+LIBRARY ravenhost.dll
+EXPORTS
+	RavenMediaClose
+	RavenMediaDescribe
+	RavenMediaFeed
+	RavenMediaOpen
+	RavenMediaStart
+	RavenMediaStream
+	RavenMediaTake
+	RavenMediaWanted
