@@ -71,3 +71,29 @@ EXPORT DWORD WINAPI CredUICmdLinePromptForCredentialsW(PCWSTR target, PCtxtHandl
 	}
 	return status;
 }
+
+EXPORT DWORD WINAPI CredUICmdLinePromptForCredentialsA(PCSTR target, PCtxtHandle context, DWORD error, PSTR user, ULONG user_room, PSTR password,
+	ULONG password_room, PBOOL save, DWORD flags)
+{
+	struct question *question;
+	WCHAR *wide_target, *wide_user;
+	DWORD status = ERROR_INVALID_PARAMETER;
+
+	if (!target || !user || !password)
+		return status;
+	question = allocate(sizeof *question);
+	wide_target = widen(target);
+	wide_user = widen(user);
+	if (question && wide_target && wide_user) {
+		lstrcpynW(question->user, wide_user, ARRAYSIZE(question->user));
+		status = CredUICmdLinePromptForCredentialsW(wide_target, context, error, question->user, user_room, question->password, password_room, save, flags);
+		if (!status && (narrow(question->user, user, user_room) > user_room || narrow(question->password, password, password_room) > password_room))
+			status = ERROR_INSUFFICIENT_BUFFER;
+	}
+	if (question)
+		SecureZeroMemory(question, sizeof *question);
+	release(question);
+	release(wide_target);
+	release(wide_user);
+	return status;
+}
