@@ -309,3 +309,50 @@ private:
 	STACK_OF(PKCS12_SAFEBAG) *certificates = nullptr, *keys = nullptr;
 	STACK_OF(PKCS7) *safes = nullptr;
 };
+
+// PFXExportCertStoreEx(store, file, password, parameter, flags): the certificates of a store, and with EXPORT_PRIVATE_KEYS the keys that
+// belong to them. The program may ask to be told of a certificate without a key and of a key that cannot leave.
+void export_store(const ApiRegistry &registry, KernelContext &context, ApiCall &call, uint32_t flags)
+{
+	constexpr uint32_t report_no_key = 1, report_kept_key = 2, export_keys = 4, stronger_encryption = 0x80;
+	const auto store = context.objects.object_as<CertificateStore>(call[0]);
+	if (!store || !call[1]) {
+		call.fail(87);
+		return;
+	}
+	PfxWriter writer(password_at(call, call[2]), flags & stronger_encryption);
+	for (const auto &encoded : store->all()) {
+		const auto certificate = parse_certificate(encoded);
+		if (!certificate)
+			continue;
+		const auto key = flags & export_keys ? private_key(registry, call, encoded) : Key();
+		if (!key && (flags & export_keys)) {
+			const bool named = !certificate_properties().value(encoded, property_key_provider).empty();
+			if (flags & (named ? report_kept_key : report_no_key)) {
+				call.fail(named ? error_bad_key_state : error_not_found);
+				return;
+			}
+		}
+		const auto label = certificate_properties().value(encoded, property_friendly_name);
+		std::u16string name(label.size() / 2, 0);
+		std::memcpy(name.data(), label.data(), name.size() * 2);
+		writer.add(certificate.get(), to_utf8(name.substr(0, name.find(u'\0'))), key.get());
+	}
+	const auto file = writer.written();
+	ERR_clear_error();
+	if (file.empty())
+		call.fail(error_invalid_data);
+	else
+		answer_sized(call, call.load_pointer(call[1] + call.pointer_width()), call[1], file);
+}
+
+}
+
+void register_pfx_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_import(registry, context);
+	registry.add("PFXExportCertStoreEx", 5, [&registry, &context](ApiCall &call) { export_store(registry, context, call, call.u32(4)); });
+	registry.add("PFXExportCertStore", 4, [&registry, &context](ApiCall &call) { export_store(registry, context, call, call.u32(3)); });
+}
+
+}
