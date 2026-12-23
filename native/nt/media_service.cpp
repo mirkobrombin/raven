@@ -211,3 +211,36 @@ void register_media_service(ApiRegistry &registry, KernelContext &context)
 				choices[index].kind = MediaChoice::stored;
 			} else if (wanted.kind == RAVEN_MEDIA_DECODED) {
 				const auto caps = caps_of(wanted, streams[index].video);
+				if (!caps) {
+					call.fail(50);
+					return;
+				}
+				choices[index] = {MediaChoice::decoded, *caps};
+			}
+		}
+		media.next.clear();
+		call.ret(media.decoder->start(std::move(choices), time * 100));
+	});
+	add("RavenMediaTake", 5, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMedia &media) {
+		const uint32_t stream = call.u32(1);
+		auto held = media.next.find(stream);
+		if (held == media.next.end()) {
+			MediaSample sample;
+			const auto state = media.decoder->take(stream, sample);
+			if (state != MediaDecoder::State::ready) {
+				call.ret(state_code(state));
+				return;
+			}
+			held = media.next.emplace(stream, std::move(sample)).first;
+		}
+		const auto &sample = held->second;
+		call.write(call[2], bytes_of(RavenMediaSampleAbout{units(sample.time), units(sample.duration), uint32_t(sample.bytes.size()), sample.key, sample.gap, 0}));
+		if (call[3] && call.u32(4) >= sample.bytes.size()) {
+			call.write(call[3], sample.bytes);
+			media.next.erase(held);
+		}
+		call.ret(RAVEN_MEDIA_READY);
+	});
+}
+
+}
