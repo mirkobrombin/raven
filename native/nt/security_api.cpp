@@ -1,5 +1,6 @@
 #include "elevation.h"
 #include "access_token.h"
+#include "device_tree.h"
 #include "file_objects.h"
 #include "hash.h"
 #include "kernel_context.h"
@@ -9,6 +10,7 @@
 #include <optional>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -132,6 +134,37 @@ std::optional<uint32_t> rights_from_text(std::u16string_view text)
 	return value;
 }
 
+// Entries about a part of an object, which carry the identifiers of the part and of the kind of object that inherits them.
+bool object_entry(uint8_t type) { return type >= 5 && type <= 7; }
+
+// The names of the kinds of entries.
+constexpr std::pair<const char16_t *, uint8_t> entry_types[]{{u"A", 0}, {u"D", 1}, {u"AU", 2}, {u"AL", 3}, {u"OA", 5}, {u"OD", 6}, {u"OU", 7}, {u"ML", 0x11}};
+
+// The start of an entry, up to its rights; the size is filled in once it is known.
+std::vector<uint8_t> access_entry(uint8_t type, uint8_t flags, uint32_t mask)
+{
+	std::vector<uint8_t> entry{type, flags, 0, 0, 0, 0, 0, 0};
+	std::memcpy(entry.data() + 4, &mask, 4);
+	return entry;
+}
+
+// "bf967aba-0de6-11d0-a285-00aa003049e2", without braces.
+std::optional<std::array<uint8_t, 16>> guid_from_text(std::u16string_view text)
+{
+	// Where each byte of the structure sits among the digits: the first three fields are little-endian.
+	constexpr uint8_t places[16]{6, 4, 2, 0, 11, 9, 16, 14, 19, 21, 24, 26, 28, 30, 32, 34};
+	std::array<uint8_t, 16> guid;
+	if (text.size() != 36 || text[8] != u'-' || text[13] != u'-' || text[18] != u'-' || text[23] != u'-')
+		return std::nullopt;
+	for (size_t index = 0; index < 16; ++index) {
+		const auto byte = rights_from_text(std::u16string(u"0x") + std::u16string(text.substr(places[index], 2)));
+		if (!byte)
+			return std::nullopt;
+		guid[index] = uint8_t(*byte);
+	}
+	return guid;
+}
+
 // An ACL from the part of a descriptor after "D:" or "S:": optional flags (P, AI, AR), then entries in parentheses. The control bits the
 // flags stand for are added to `control`, shifted for a SACL.
 std::optional<std::vector<uint8_t>> acl_from_text(std::u16string_view text, uint16_t &control, bool system)
@@ -145,6 +178,7 @@ std::optional<std::vector<uint8_t>> acl_from_text(std::u16string_view text, uint
 	}
 	std::vector<uint8_t> entries;
 	uint16_t count = 0;
+	uint8_t revision = 2;
 	while (at < text.size()) {
 		if (text[at] != u'(')
 			return std::nullopt;
@@ -160,13 +194,12 @@ std::optional<std::vector<uint8_t>> acl_from_text(std::u16string_view text, uint
 			rest = rest.substr(semicolon + 1);
 		}
 		at = close + 1;
-		if (fields.size() < 6 || !fields[3].empty() || !fields[4].empty())
+		if (fields.size() < 6)
 			return std::nullopt;
-		static const std::map<std::u16string_view, uint8_t> types{{u"A", 0}, {u"D", 1}, {u"AU", 2}, {u"AL", 3}, {u"ML", 0x11}};
 		static const std::map<std::u16string_view, uint8_t> flag_names{{u"OI", 0x1}, {u"CI", 0x2}, {u"NP", 0x4}, {u"IO", 0x8}, {u"ID", 0x10},
 			{u"SA", 0x40}, {u"FA", 0x80}};
-		const auto type = types.find(fields[0]);
-		if (type == types.end())
+		const auto type = std::find_if(std::begin(entry_types), std::end(entry_types), [&](const auto &item) { return fields[0] == item.first; });
+		if (type == std::end(entry_types) || (!object_entry(type->second) && (!fields[3].empty() || !fields[4].empty())))
 			return std::nullopt;
 		uint8_t flags = 0;
 		if (fields[1].size() % 2)
@@ -181,18 +214,29 @@ std::optional<std::vector<uint8_t>> acl_from_text(std::u16string_view text, uint
 		const auto sid = sid_from_text(std::u16string(fields[5]));
 		if (!mask || !sid)
 			return std::nullopt;
-		const uint16_t size = uint16_t(8 + sid->size());
-		entries.push_back(type->second);
-		entries.push_back(flags);
-		entries.push_back(uint8_t(size));
-		entries.push_back(uint8_t(size >> 8));
-		for (int shift = 0; shift < 32; shift += 8)
-			entries.push_back(uint8_t(*mask >> shift));
-		entries.insert(entries.end(), sid->begin(), sid->end());
+		auto entry = access_entry(type->second, flags, *mask);
+		if (object_entry(type->second)) {
+			entry.resize(12);
+			for (const size_t field : {3, 4}) {
+				if (fields[field].empty())
+					continue;
+				const auto guid = guid_from_text(fields[field]);
+				if (!guid)
+					return std::nullopt;
+				entry[8] |= field == 3 ? 1 : 2;
+				entry.insert(entry.end(), guid->begin(), guid->end());
+			}
+			// Lists with such entries have a revision of their own.
+			revision = 4;
+		}
+		entry.insert(entry.end(), sid->begin(), sid->end());
+		const auto size = uint16_t(entry.size());
+		std::memcpy(entry.data() + 2, &size, 2);
+		entries.insert(entries.end(), entry.begin(), entry.end());
 		++count;
 	}
 	const uint16_t size = uint16_t(8 + entries.size());
-	std::vector<uint8_t> acl{2, 0, uint8_t(size), uint8_t(size >> 8), uint8_t(count), uint8_t(count >> 8), 0, 0};
+	std::vector<uint8_t> acl{revision, 0, uint8_t(size), uint8_t(size >> 8), uint8_t(count), uint8_t(count >> 8), 0, 0};
 	acl.insert(acl.end(), entries.begin(), entries.end());
 	return acl;
 }
@@ -433,10 +477,8 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[0], acl);
 		call.ret(1);
 	});
-	const auto add_ace = [](ApiCall &call, uint8_t type, bool with_flags) {
-		// The Ex forms carry the inheritance flags as a third argument, ahead of the mask and the SID.
-		const size_t mask_argument = with_flags ? 3 : 2;
-		const uint64_t sid_address = call[mask_argument + 1];
+	// Adds an entry at the end of a list. One about a part of an object names the part and the kind of object that inherits it, or neither.
+	const auto add_entry = [](ApiCall &call, uint8_t type, uint8_t flags, uint32_t mask, uint64_t sid_address, uint64_t part, uint64_t inheriting) {
 		if (!valid_sid(call, sid_address)) {
 			call.fail(1337);
 			return;
@@ -452,16 +494,24 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 			std::memcpy(&entry_size, entry.data() + 2, 2);
 			used += entry_size;
 		}
-		const auto length = sid_length(call, sid_address);
-		const uint32_t entry_size = 8 + length;
+		auto entry = access_entry(type, flags, mask);
+		if (object_entry(type)) {
+			const uint32_t present = (part ? 1 : 0) | (inheriting ? 2 : 0);
+			entry.resize(12);
+			std::memcpy(entry.data() + 8, &present, 4);
+			for (const auto guid : {part, inheriting})
+				if (guid) {
+					const auto bytes = call.read(guid, 16);
+					entry.insert(entry.end(), bytes.begin(), bytes.end());
+				}
+		}
+		const auto sid = call.read(sid_address, sid_length(call, sid_address));
+		entry.insert(entry.end(), sid.begin(), sid.end());
+		const auto entry_size = uint16_t(entry.size());
 		if (used + entry_size > size) {
-			call.fail(122);
+			call.fail(1344);
 			return;
 		}
-		std::vector<uint8_t> entry(entry_size);
-		entry[0] = type;
-		entry[1] = with_flags ? uint8_t(call.u32(2)) : 0;
-		const uint16_t entry_size16 = uint16_t(entry_size);
 		const uint32_t mask = call.u32(mask_argument);
 		std::memcpy(entry.data() + 2, &entry_size16, 2);
 		std::memcpy(entry.data() + 4, &mask, 4);
