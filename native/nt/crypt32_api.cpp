@@ -1525,7 +1525,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			} else if (type == find_subject_cert && call[4]) {
 				const auto offsets = cert_info_layout(width);
 				match = blob(call[4] + offsets.issuer_size) == der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get())) &&
-					blob(call[4] + offsets.serial_size) == serial_bytes(X509_get_serialNumber(certificate.get()));
+					same_number(blob(call[4] + offsets.serial_size), serial_bytes(X509_get_serialNumber(certificate.get())));
 			} else if (type == find_existing && call[4]) {
 				match = certificates[next] == encoded_of(call, call[4]);
 			} else if ((type == find_md5 || type == find_sha256) && call[4]) {
@@ -1552,7 +1552,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 				std::vector<uint8_t> hash(SHA_DIGEST_LENGTH);
 				SHA1(certificates[next].data(), certificates[next].size(), hash.data());
 				match = kind == 1 ? blob(value) == der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get())) &&
-					blob(value + 2 * width) == serial_bytes(X509_get_serialNumber(certificate.get())) :
+					same_number(blob(value + 2 * width), serial_bytes(X509_get_serialNumber(certificate.get()))) :
 					kind == 2 ? blob(value) == key_identifier(certificate.get()) : kind == 3 && blob(value) == hash;
 			}
 			if (match) {
