@@ -471,19 +471,15 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 	return X509_verify_cert(context.get()) == 1 ? 0 : untrusted;
 }
 
-uint64_t filetime_of(const ASN1_TIME *time)
+// The identifier of a certificate's key: the one it carries, or the SHA-1 digest of the key.
+std::vector<uint8_t> key_identifier(X509 *certificate)
 {
-	if (!time)
-		return 0;
-	int days = 0, seconds = 0;
-	ASN1_TIME *unix_epoch = ASN1_TIME_set(nullptr, 0);
-	if (!unix_epoch || !ASN1_TIME_diff(&days, &seconds, unix_epoch, time)) {
-		ASN1_STRING_free(unix_epoch);
-		return 0;
-	}
-	ASN1_STRING_free(unix_epoch);
-	const int64_t unix_seconds = int64_t(days) * 86400 + seconds;
-	return uint64_t(unix_seconds + 11644473600LL) * 10000000ULL;
+	if (const ASN1_OCTET_STRING *carried = X509_get0_subject_key_id(certificate))
+		return asn1_bytes(carried);
+	const auto key = asn1_bytes(X509_get0_pubkey_bitstr(certificate));
+	std::vector<uint8_t> digest(SHA_DIGEST_LENGTH);
+	SHA1(key.data(), key.size(), digest.data());
+	return digest;
 }
 
 uint32_t trust_of(int error)
@@ -533,7 +529,7 @@ std::optional<std::vector<uint8_t>> open_data(std::span<const uint8_t> sealed, s
 	return plain;
 }
 
-void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
+void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
 {
 	registry.add("RavenVerifyPackageSignature", 5, [&context](ApiCall &call) {
 		const uint32_t thread = context.environment.thread_id();
@@ -802,7 +798,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("CertOpenStore", 5, [=](ApiCall &call) {
 		const uint64_t provider = call[0];
 		if (provider == store_provider_system_w || provider == store_provider_system_a)
-			hand_store(call, system_store(provider == store_provider_system_w ? call.wide(call[4], 64) : narrow_name(call, call[4])));
+			hand_store(call, system_store(provider == store_provider_system_w ? call.wide(call[4], 512) : narrow_name(call, call[4])));
 		else if (provider == store_provider_memory || provider == store_provider_collection)
 			hand_store(call, std::make_shared<CertificateStore>());
 		else
@@ -854,7 +850,17 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(made);
 	});
-	registry.add("CertAddEncodedCertificateToStore", 6, [&objects, make_context](ApiCall &call) {
+	// A certificate is the same one as another only when their encodings are, so none is newer than the one it matches.
+	const auto add_to_store = [](CertificateStore &store, const Encoding &encoded, uint32_t disposition, Encoding &kept) {
+		if (store.read_only)
+			return 5U;
+		const uint32_t error = place_in_store(store.certificates, encoded, disposition, [&](const Encoding &held) { return held == encoded; },
+			[](const Encoding &) { return false; }, kept);
+		if (!error)
+			store.changed();
+		return error;
+	};
+	registry.add("CertAddEncodedCertificateToStore", 6, [&objects, make_context, add_to_store](ApiCall &call) {
 		const auto store = objects.object_as<CertificateStore>(call[0]);
 		if (!store || !call[2]) {
 			call.fail(store ? 87 : 6);
@@ -865,24 +871,32 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_asn1_bad_tag);
 			return;
 		}
-		store->certificates.push_back(encoded);
+		Encoding kept;
+		if (const uint32_t error = add_to_store(*store, encoded, call.u32(4), kept)) {
+			call.fail(error);
+			return;
+		}
 		if (call[5]) {
-			const auto made = make_context(call, encoded, call[0]);
+			const auto made = make_context(call, kept, call[0]);
 			call.store_pointer(call[5], made);
 		}
 		call.ret(1);
 	});
 	// A link is kept as a copy: the stores hold encoded certificates, so the linked one reads the same either way.
-	const auto add_certificate = [&objects, encoded_of, make_context](ApiCall &call) {
+	const auto add_certificate = [&objects, encoded_of, make_context, add_to_store](ApiCall &call) {
 		const auto store = objects.object_as<CertificateStore>(call[0]);
 		if (!store || !call[1]) {
 			call.fail(store ? 87 : 6);
 			return;
 		}
 		const auto encoded = encoded_of(call, call[1]);
-		store->certificates.push_back(encoded);
+		Encoding kept;
+		if (const uint32_t error = add_to_store(*store, encoded, call.u32(2), kept)) {
+			call.fail(error);
+			return;
+		}
 		if (call[3]) {
-			const auto made = make_context(call, encoded, call[0]);
+			const auto made = make_context(call, kept, call[0]);
 			call.store_pointer(call[3], made);
 		}
 		call.ret(1);
@@ -1091,6 +1105,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			chain.push_back(der_of(sk_X509_value(built, index)));
 		if (chain.empty())
 			chain.push_back(der_of(leaf.get()));
+		if (withdrawn_root(chain.back()))
+			found |= trust_untrusted_root;
 		const bool anchored = !(found & (trust_partial_chain | trust_untrusted_root));
 		X509_STORE_CTX_free(verify);
 		sk_X509_free(untrusted);
@@ -1184,7 +1200,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	// Properties a certificate context answers from its encoded certificate: its SHA-1, SHA-256 and MD5 hashes, and its key identifier,
 	// which is the subject key identifier the certificate names or else the SHA-1 of its public key; then those a program gave it.
 	registry.add("CertGetCertificateContextProperty", 4, [encoded_of](ApiCall &call) {
-		constexpr uint32_t sha1_hash = 3, md5_hash = 4, key_identifier = 20, sha256_hash = 107, more_data = 234, not_found = 0x80092004U;
+		constexpr uint32_t sha1_hash = 3, md5_hash = 4, key_name = 20, sha256_hash = 107, more_data = 234, not_found = 0x80092004U;
 		if (!call[0] || !call[3]) {
 			call.fail(error_invalid_parameter);
 			return;
@@ -1201,15 +1217,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			value.resize(16);
 			unsigned int size = 0;
 			EVP_Digest(encoded.data(), encoded.size(), value.data(), &size, EVP_md5(), nullptr);
-		} else if (call.u32(1) == key_identifier) {
-			if (const auto certificate = parse_certificate(encoded)) {
-				if (const ASN1_OCTET_STRING *subject = X509_get0_subject_key_id(certificate.get())) {
-					value = asn1_bytes(subject);
-				} else if (const ASN1_BIT_STRING *key = X509_get0_pubkey_bitstr(certificate.get())) {
-					value.resize(SHA_DIGEST_LENGTH);
-					SHA1(ASN1_STRING_get0_data(key), size_t(ASN1_STRING_length(key)), value.data());
-				}
-			}
+		} else if (call.u32(1) == key_name) {
+			if (const auto certificate = parse_certificate(encoded))
+				value = key_identifier(certificate.get());
 		}
 		if (value.empty())
 			value = certificate_properties().value(encoded, call.u32(1));
@@ -1484,6 +1494,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("CertFindCertificateInStore", 6, [&objects, make_context, encoded_of, serial_bytes, cert_info_layout, release_context](ApiCall &call) {
 		constexpr uint32_t find_any = 0, find_sha1 = 1 << 16, find_subject_name = (2 << 16) | 7, find_issuer_name = (2 << 16) | 4,
 			find_subject_string = (8 << 16) | 7, find_issuer_string = (8 << 16) | 4, find_subject_cert = 11 << 16, find_existing = 13 << 16, not_found = 0x80092004U;
+		constexpr uint32_t find_subject_string_a = (7 << 16) | 7, find_issuer_string_a = (7 << 16) | 4, find_md5 = 4 << 16, find_property = 5 << 16,
+			find_public_key = 6 << 16, find_issuer_of = 12 << 16, find_key_identifier = 15 << 16, find_identifier = 16 << 16, find_private_key = 21 << 16,
+			find_sha256 = 22 << 16;
 		const auto store = objects.object_as<CertificateStore>(call[0]);
 		if (!store) {
 			call.fail(6, 0);
@@ -1522,9 +1535,10 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 			} else if ((type == find_subject_name || type == find_issuer_name) && call[4]) {
 				match = blob(call[4]) == der_encoding(i2d_X509_NAME, type == find_subject_name ? X509_get_subject_name(certificate.get())
 					: X509_get_issuer_name(certificate.get()));
-			} else if ((type == find_subject_string || type == find_issuer_string) && call[4]) {
-				const auto wanted = lowered(call.wide(call[4], 1024));
-				const auto text = lowered(from_utf8(name_text(type == find_subject_string ? X509_get_subject_name(certificate.get())
+			} else if ((type == find_subject_string || type == find_issuer_string || type == find_subject_string_a || type == find_issuer_string_a) && call[4]) {
+				const auto narrow = type == find_subject_string_a || type == find_issuer_string_a ? call.narrow(call[4], 1024) : std::string();
+				const auto wanted = lowered(narrow.empty() ? call.wide(call[4], 1024) : from_ansi(narrow, 1252));
+				const auto text = lowered(from_utf8(name_text(type == find_subject_string || type == find_subject_string_a ? X509_get_subject_name(certificate.get())
 					: X509_get_issuer_name(certificate.get()), 3)));
 				match = text.find(wanted) != text.npos;
 			} else if (type == find_subject_cert && call[4]) {
@@ -1533,6 +1547,24 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 					blob(call[4] + offsets.serial_size) == serial_bytes(X509_get_serialNumber(certificate.get()));
 			} else if (type == find_existing && call[4]) {
 				match = certificates[next] == encoded_of(call, call[4]);
+			} else if ((type == find_md5 || type == find_sha256) && call[4]) {
+				std::vector<uint8_t> hash(EVP_MAX_MD_SIZE);
+				unsigned int size = 0;
+				EVP_Digest(certificates[next].data(), certificates[next].size(), hash.data(), &size, type == find_md5 ? EVP_md5() : EVP_sha256(), nullptr);
+				hash.resize(size);
+				match = blob(call[4]) == hash;
+			} else if (type == find_property && call[4]) {
+				match = !certificate_properties().value(certificates[next], call.load<uint32_t>(call[4])).empty();
+			} else if (type == find_private_key) {
+				match = certificate_properties().key(certificates[next]) || !certificate_properties().value(certificates[next], 2).empty();
+			} else if (type == find_public_key && call[4]) {
+				match = encoded_public_key(call, call[4]) == der_encoding(i2d_X509_PUBKEY, X509_get_X509_PUBKEY(certificate.get()));
+			} else if (type == find_issuer_of && call[4]) {
+				const auto subject = parse_certificate(encoded_of(call, call[4]));
+				match = subject && !X509_NAME_cmp(X509_get_subject_name(certificate.get()), X509_get_issuer_name(subject.get()));
+			} else if (type == find_key_identifier && call[4]) {
+				match = blob(call[4]) == key_identifier(certificate.get());
+			} else if (type == find_identifier && call[4]) {
 			}
 			if (match) {
 				call.ret(make_context(call, certificates[next], call[0]));
