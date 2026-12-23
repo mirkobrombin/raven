@@ -22,6 +22,8 @@ struct swapchain {
 	// The queue the library signals an acquired image's semaphore and fence on.
 	VkQueue queue;
 	uint32_t family;
+	// The program's queue of the last present, which hands the image over.
+	VkQueue presented;
 	// The runtime's number for the swap chain.
 	uint64_t shown;
 	uint32_t count, next;
@@ -144,11 +146,13 @@ static VkResult submit(VkQueue queue, const VkSubmitInfo *batch, VkFence fence)
 
 static void destroy(struct swapchain *s)
 {
-	if (s->queue) {
-		queue_lock(s->queue);
-		DRIVER(vkQueueWaitIdle)(s->queue);
-		queue_unlock(s->queue);
-	}
+	const VkQueue used[] = {s->queue, s->presented};
+	for (size_t index = 0; index < sizeof used / sizeof *used; ++index)
+		if (used[index]) {
+			queue_lock(used[index]);
+			DRIVER(vkQueueWaitIdle)(used[index]);
+			queue_unlock(used[index]);
+		}
 	if (s->pool)
 		DRIVER(vkDestroyCommandPool)(s->device, s->pool, 0);
 	if (s->finished)
@@ -551,6 +555,7 @@ static uint64_t linux_give(void *record)
 		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
 		return 0;
 	}
+	s->presented = r->queue;
 	if ((r->result = submit(r->queue, &batch, s->finished ? 0 : s->done)) != VK_SUCCESS)
 		return 0;
 	if (s->finished) {
