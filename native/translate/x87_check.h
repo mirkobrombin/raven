@@ -744,6 +744,37 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 			std::to_string(value));
 	check("a load of zero between two calls", carried, 6);
 
+	// A RIP-relative address kept across the slow path of an inline load: add rdi, rdi; fld1; fadd st, st; fld qword [rip + k] twice; faddp;
+	// faddp; fstp qword [r15 + 0x80]; ret; k: dq 0
+	prepare(false);
+	expected[rdi] = 0;
+	result = runtime.call(add({0x48, 0x01, 0xff, 0xd9, 0xe8, 0xd8, 0xc0, 0xdd, 0x05, 0x12, 0, 0, 0, 0xdd, 0x05, 0x0c, 0, 0, 0, 0xde, 0xc1, 0xde,
+		0xc1, 0x41, 0xdd, 0x9f, 0x80, 0, 0, 0, 0xc3, 0, 0, 0, 0, 0, 0, 0, 0}));
+	std::memcpy(&value, buffer_host + 0x80, 8);
+	if (result.reason != ExitReason::returned || value != 2)
+		problems.push_back("two loads of one zero between two calls: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " +
+			std::to_string(value));
+	check("two loads of one zero between two calls", carried, 6);
+
+	// Segment bases and a 32-bit address, whose register has bits above it: add rdi, rdi; fld1; fadd st, st; fadd qword gs:[rcx];
+	// fadd qword fs:[rdx]; fadd qword gs:[eax]; fstp qword [r15 + 0x80]; ret.
+	prepare(false);
+	const uint64_t gs_base = state.gs_base, fs_base = state.fs_base;
+	state.gs_base = state.fs_base = buffer;
+	expected[rcx] = state.gpr[rcx] = 8;
+	expected[rdx] = state.gpr[rdx] = 16;
+	expected[rax] = state.gpr[rax] = 0x7654321000000018;
+	expected[rdi] = 0;
+	result = runtime.call(add({0x48, 0x01, 0xff, 0xd9, 0xe8, 0xd8, 0xc0, 0x65, 0xdc, 0x01, 0x64, 0xdc, 0x02, 0x65, 0x67, 0xdc, 0x00, 0x41, 0xdd,
+		0x9f, 0x80, 0, 0, 0, 0xc3}));
+	state.gs_base = gs_base;
+	state.fs_base = fs_base;
+	std::memcpy(&value, buffer_host + 0x80, 8);
+	if (result.reason != ExitReason::returned || value != 16)
+		problems.push_back("fs:, gs: and 32-bit addresses: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " +
+			std::to_string(value));
+	check("fs:, gs: and 32-bit addresses", carried, 5);
+
 	// #MF: add rdi, rdi; fld1; fldz; fdivp, which divides by zero, unmasked; then what finds it pending: in the last call, before others, in
 	// an inline instruction, and after fnstsw ax, which does not wait and writes AX.
 	struct Pending {
