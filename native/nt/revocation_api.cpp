@@ -238,3 +238,84 @@ bool same_series(X509_CRL *first, X509_CRL *second)
 	}
 	return true;
 }
+
+uint32_t place_list(CertificateStore &store, const Encoding &encoded, uint32_t disposition, Encoding &kept)
+{
+	const auto list = parse_list(encoded);
+	if (!list)
+		return error_bad_tag;
+	const uint32_t error = store.read_only ? error_access_denied : place_in_store(store.lists, encoded, disposition, [&](const Encoding &held) {
+		const auto other = parse_list(held);
+		return other && same_series(list.get(), other.get());
+	}, [&](const Encoding &held) {
+		return filetime_of(X509_CRL_get0_lastUpdate(list.get())) > filetime_of(X509_CRL_get0_lastUpdate(parse_list(held).get()));
+	}, kept);
+	if (!error)
+		store.changed();
+	return error;
+}
+
+// Where a walk through the lists of a store goes on after the context it gave last, which it takes back.
+size_t after_previous(ApiCall &call, ListContexts &contexts, const std::vector<Encoding> &lists, uint64_t previous)
+{
+	if (!previous)
+		return 0;
+	const auto at = std::find(lists.begin(), lists.end(), certificate_encoding(call, previous));
+	contexts.release(previous);
+	return size_t(at - lists.begin()) + (at != lists.end());
+}
+
+void register_lists(ApiRegistry &registry, KernelContext &context, const std::shared_ptr<ListContexts> &contexts)
+{
+	auto &objects = context.objects;
+	registry.add("CertCreateCRLContext", 3, [contexts](ApiCall &call) {
+		const auto made = call[1] ? contexts->create(call, call.read(call[1], call.u32(2)), 0) : 0;
+		if (made)
+			call.ret(made);
+		else
+			call.fail(call[1] ? error_bad_tag : error_invalid_argument, 0);
+	});
+	registry.add("CertDuplicateCRLContext", 1, [contexts](ApiCall &call) { call.ret(contexts->share(call[0])); });
+	registry.add("CertFreeCRLContext", 1, [contexts](ApiCall &call) {
+		contexts->release(call[0]);
+		call.ret(1);
+	});
+	const auto add = [&objects, contexts](ApiCall &call, const Encoding &encoded, uint32_t disposition, uint64_t out) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		Encoding kept;
+		if (const uint32_t error = store ? place_list(*store, encoded, disposition, kept) : error_invalid_handle; error) {
+			call.fail(error);
+			return;
+		}
+		if (out)
+			call.store_pointer(out, contexts->create(call, kept, call[0]));
+		call.ret(1);
+	};
+	registry.add("CertAddEncodedCRLToStore", 6, [add](ApiCall &call) { add(call, call.read(call[2], call.u32(3)), call.u32(4), call[5]); });
+	const auto add_context = [add](ApiCall &call) {
+		if (call[1])
+			add(call, certificate_encoding(call, call[1]), call.u32(2), call[3]);
+		else
+			call.fail(error_invalid_argument);
+	};
+	registry.add("CertAddCRLContextToStore", 4, add_context);
+	registry.add("CertAddCRLLinkToStore", 4, add_context);
+	// The context is released whether or not its store still holds the list.
+	registry.add("CertDeleteCRLFromStore", 1, [&objects, contexts](ApiCall &call) {
+		if (call[0]) {
+			if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
+				store->remove_list(certificate_encoding(call, call[0]));
+			contexts->release(call[0]);
+		}
+		call.ret(1);
+	});
+	registry.add("CertEnumCRLsInStore", 2, [&objects, contexts](ApiCall &call) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const auto lists = store ? store->all_lists() : std::vector<Encoding>();
+		const size_t next = after_previous(call, *contexts, lists, call[1]);
+		if (next < lists.size())
+			call.ret(contexts->create(call, lists[next], call[0]));
+		else
+			call.fail(store ? error_not_found : error_invalid_handle, 0);
+	});
+}
