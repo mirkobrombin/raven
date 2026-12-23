@@ -91,7 +91,7 @@ int main(int argc, char **argv)
 		for (const integer_oracle::FaultCase &item : faults) {
 			std::memset(buffer, 0, sizeof buffer);
 			const std::string problem = integer_oracle::check_fault(item, memory.add(item.code), runtime.state(),
-				reinterpret_cast<uint64_t>(buffer), reinterpret_cast<uint64_t>(stack.data() + stack.size()),
+				reinterpret_cast<uint64_t>(buffer), buffer, reinterpret_cast<uint64_t>(stack.data() + stack.size()),
 				[&](uint64_t address) { return runtime.call(address); });
 			if (!problem.empty()) {
 				++fault_failures;

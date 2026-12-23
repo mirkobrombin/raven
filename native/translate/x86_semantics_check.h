@@ -251,11 +251,11 @@ inline std::string compare(const Case &item, const CpuState &state, const uint8_
 	return {};
 }
 
-// Instructions that stop translated code: #DE from div and idiv at every width (a zero divisor, a quotient too large), int 0x29,
-// int3 and ud2. Each is code that ends in ret, the registers it starts with and the stop it must make: the exit, the FaultKind for a
-// fault exit, at the offset of the stopping instruction, with every register and flag as it was before it (prefix, when not empty,
-// is an instruction before it that changes registers: then those are not compared; flags, when given, are what an instruction before
-// it left).
+// Instructions that stop translated code: #DE from div and idiv at every width (a zero divisor, a quotient too large), #GP from
+// cmpxchg16b at an address that is not a multiple of 16 (Rosetta raises none), int 0x29, int3 and ud2. Each is code that ends in ret,
+// the registers it starts with and the stop it must make: the exit, the FaultKind for a fault exit, at the offset of the stopping
+// instruction, with every register, flag and byte of the buffer as it was before it (prefix, when not empty, is an instruction before
+// it that changes registers: then those are not compared; flags, when given, are what an instruction before it left).
 struct FaultCase {
 	const char *text;
 	std::vector<uint8_t> code;
@@ -272,7 +272,7 @@ inline std::vector<FaultCase> fault_cases()
 {
 	constexpr uint64_t min64 = 1ull << 63;
 	const ExitReason fault = ExitReason::fault;
-	const FaultKind de = FaultKind::divide_error;
+	const FaultKind de = FaultKind::divide_error, gp = FaultKind::instruction;
 	return {
 		{"div rcx, rcx = 0", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, de, 0},
 		{"div rcx, rdx = rcx", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 0}, {rdx, 7}, {rcx, 7}}, fault, de, 0},
@@ -298,15 +298,28 @@ inline std::vector<FaultCase> fault_cases()
 		// flags (1 - 2: CF, PF, AF and SF).
 		{"cmp rax, rbx; div rcx, rcx = 0; cmp rax, rax", {0x48, 0x39, 0xd8, 0x48, 0xf7, 0xf1, 0x48, 0x39, 0xc0, 0xc3},
 			{{rax, 1}, {rbx, 2}, {rcx, 0}}, fault, de, 3, false, CF | PF | AF | SF},
+		// The buffer is zero: with RAX and RDX zero the exchange would store.
+		{"cmpxchg16b [r15 + 8]", {0x49, 0x0f, 0xc7, 0x4f, 0x08, 0xc3}, {{rax, 0}, {rdx, 0}}, fault, gp, 0},
+		{"lock cmpxchg16b [r15 + 1]", {0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x01, 0xc3}, {{rax, 0}, {rdx, 0}}, fault, gp, 0},
+		{"lock cmpxchg16b [r15 + 8]", {0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x08, 0xc3}, {{rax, 0}, {rdx, 0}}, fault, gp, 0},
+		{"lock cmpxchg16b [r15 + 15], RDX:RAX not equal", {0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x0f, 0xc3}, {}, fault, gp, 0},
+		{"lock cmpxchg16b [r15 + rcx], rcx = 24", {0xf0, 0x49, 0x0f, 0xc7, 0x0c, 0x0f, 0xc3}, {{rax, 0}, {rdx, 0}, {rcx, 24}}, fault, gp, 0},
+		// As for the div above, and after an addition, which leaves the carry in the host's other form (2^64 - 1 + 1: CF, PF, AF, ZF).
+		{"cmp rax, rbx; lock cmpxchg16b [r15 + 8]; cmp rax, rax", {0x48, 0x39, 0xd8, 0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x08, 0x48, 0x39, 0xc0,
+			0xc3}, {{rax, 1}, {rbx, 2}}, fault, gp, 3, false, CF | PF | AF | SF},
+		{"add rax, rbx; lock cmpxchg16b [r15 + 8]", {0x48, 0x01, 0xd8, 0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x08, 0xc3}, {{rax, ~0ull}, {rbx, 1}},
+			fault, gp, 3, true, CF | PF | AF | ZF},
 		{"int 0x29", {0xb9, 0x07, 0x00, 0x00, 0x00, 0xcd, 0x29, 0xc3}, {}, fault, FaultKind::fast_fail, 5, true},
 		{"int3", {0xcc, 0xc3}, {}, ExitReason::breakpoint, FaultKind::instruction, 0},
 		{"ud2", {0x0f, 0x0b, 0xc3}, {}, fault, FaultKind::instruction, 0},
 	};
 }
 
-// Runs a fault case through run (address, state) -> RunResult and says what went wrong, or nothing.
+// Runs a fault case through run (address, state) -> RunResult and says what went wrong, or nothing. contents is the buffer, all zero,
+// as this process sees it.
 template <typename Run>
-std::string check_fault(const FaultCase &item, uint64_t address, CpuState &state, uint64_t buffer, uint64_t stack, Run run)
+std::string check_fault(const FaultCase &item, uint64_t address, CpuState &state, uint64_t buffer, const uint8_t *contents,
+	uint64_t stack, Run run)
 {
 	uint64_t registers[16];
 	for (unsigned r = 0; r < 16; ++r)
@@ -347,6 +360,9 @@ std::string check_fault(const FaultCase &item, uint64_t address, CpuState &state
 			static_cast<unsigned long long>(expected));
 		return text;
 	}
+	for (unsigned b = 0; b < sizeof(Io::buffer); ++b)
+		if (contents[b])
+			return "buffer byte " + std::to_string(b) + " was written";
 	return {};
 }
 

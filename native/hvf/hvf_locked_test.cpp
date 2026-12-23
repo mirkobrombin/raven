@@ -8,6 +8,11 @@
 // that it is set, clears it and checks that it is clear. Only that vCPU changes its bit, so with atomic operations no check can fail;
 // a read-modify-write that is not atomic writes back the other vCPU's bit as it was, and that vCPU's check sees it. Plain or and and
 // are the control.
+//
+// lock cmpxchg16b adds to both halves of one block on two vCPUs, and on one while the other adds to a half with lock add; a plain add
+// there is the control. It is also a fence, whether or not the exchange stores: x86 keeps a store before it and a load after it in
+// order, which two vCPUs that each store to a word and load the other's check, with hardware TSO and, on vCPUs without it, with LDAPR
+// and STLR. The control has nothing between the two.
 #include "runtime.h"
 #include "vcpu.h"
 #include "vm.h"
@@ -126,16 +131,17 @@ int main()
 		Snippets memory(vm);
 		const uint64_t shared = vm.map_anywhere(hvf::Vm::page_size, hvf::Access::read_write);
 		auto *word = reinterpret_cast<volatile int32_t *>(vm.host(shared));
+		translate::MemoryOrdering ordering = translate::MemoryOrdering::hardware;
 		// Runs entry on both vCPUs from one start, each with RCX iterations and its registers from setup; returns R8 of each.
 		auto run_pair = [&](uint64_t entry0, uint64_t entry1, uint64_t count, auto setup) {
 			std::barrier start(2);
 			uint64_t r8[2] = {};
 			auto thread = [&](unsigned role) {
 				try {
-					hvf::Vcpu vcpu(vm, true);
+					hvf::Vcpu vcpu(vm, ordering == translate::MemoryOrdering::hardware);
 					hvf::VmCodeCache cache(vm, 1 << 20, 1 << 18);
 					translate::TranslatorOptions options;
-					options.ordering = translate::MemoryOrdering::hardware;
+					options.ordering = ordering;
 					translate::Runtime runtime(memory, cache, options, &vcpu);
 					const uint64_t stack = vm.map_anywhere(64 << 10, hvf::Access::read_write);
 					translate::CpuState &state = runtime.state();
@@ -222,6 +228,118 @@ int main()
 				static_cast<long long>(lost), 2 * split_iterations, lost ? " (FAIL)" : "");
 			failures += lost != 0;
 		}
+		auto *quads = reinterpret_cast<volatile uint64_t *>(vm.host(shared));
+		{
+			// mov r9, rcx; loop: mov rax, [rdi]; mov rdx, [rdi + 8]; retry: lea rbx, [rax + 1]; lea rcx, [rdx + 3]; lock cmpxchg16b
+			// [rdi]; jne retry; dec r9; jne loop; ret.
+			const uint64_t pair = memory.add({0x49, 0x89, 0xc9, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x57, 0x08, 0x48, 0x8d, 0x58, 0x01, 0x48, 0x8d,
+				0x4a, 0x03, 0xf0, 0x48, 0x0f, 0xc7, 0x0f, 0x75, 0xf1, 0x49, 0xff, 0xc9, 0x75, 0xe5, 0xc3});
+			// The same with lock cmpxchg16b [rip + displacement], which ends at 27, and before the jne a mov r10, [rip + displacement] of the
+			// same address, which the translator computes once for both.
+			const uint64_t relative = memory.add({0x49, 0x89, 0xc9, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x57, 0x08, 0x48, 0x8d, 0x58, 0x01, 0x48,
+				0x8d, 0x4a, 0x03, 0xf0, 0x48, 0x0f, 0xc7, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x15, 0x00, 0x00, 0x00, 0x00, 0x75, 0xe6,
+				0x49, 0xff, 0xc9, 0x75, 0xda, 0xc3});
+			const int64_t distance = static_cast<int64_t>(shared - (relative + 27));
+			const int32_t displacement = static_cast<int32_t>(distance), again = displacement - 7;
+			if (displacement != distance)
+				throw std::runtime_error("the shared page is out of reach of a RIP-relative operand");
+			memory.write(relative + 23, &displacement, 4);
+			memory.write(relative + 30, &again, 4);
+			struct Against {
+				const char *text;
+				uint64_t entry;
+				// Where the other vCPU works from, and what one of its runs adds to each half.
+				unsigned offset;
+				uint64_t low, high;
+				uint32_t runs = iterations;
+				bool control = false;
+			};
+			const uint64_t lock_add = memory.add(loop_code({0xf0, 0x48, 0x83, 0x07, 0x01}));
+			const uint64_t plain_add = memory.add(loop_code({0x48, 0x83, 0x07, 0x01}));
+			for (const Against &other : {Against{"lock cmpxchg16b [rip + displacement]", relative, 0, 1, 3},
+					 Against{"lock add qword ptr on the low half", lock_add, 0, 1, 0},
+					 Against{"lock add qword ptr on the high half", lock_add, 8, 0, 1},
+					 // A plain add is over sooner: more of them, so that the vCPUs overlap.
+					 Against{"add qword ptr on the high half (no lock, the control)", plain_add, 8, 0, 1, 50 * iterations, true}}) {
+				int64_t low = 0, high = 0;
+				// The control again until it loses one, in case the vCPUs did not overlap.
+				for (unsigned attempt = 0; attempt < (other.control ? 20 : 1) && !high; ++attempt) {
+					quads[0] = 0;
+					quads[1] = 0;
+					run_pair(pair, other.entry, iterations, [&](unsigned role, translate::CpuState &state) {
+						state.gpr[translate::rdi] = shared + (role ? other.offset : 0);
+						state.gpr[translate::rcx] = role ? other.runs : iterations;
+					});
+					low = static_cast<int64_t>(iterations + other.runs * other.low - quads[0]);
+					high = static_cast<int64_t>(3 * uint64_t(iterations) + other.runs * other.high - quads[1]);
+				}
+				const bool ok = other.control ? high > 0 : low == 0 && high == 0;
+				std::printf("lock cmpxchg16b [rdi] against %s, %u and %u times: the halves are short by %lld and %lld%s\n",
+					other.text, iterations, other.runs, static_cast<long long>(low), static_cast<long long>(high),
+					ok ? "" : other.control ? " (FAIL: the control lost none, so the vCPUs did not overlap)" : " (FAIL)");
+				failures += !ok;
+			}
+		}
+		// Store buffering, for a fence between a store and a load: loop: inc r11; STORE; mov eax, EXPECTED; FENCE; mov r10, [r9];
+		// mov [r8 + 8*r11], r10; cmp r11, r12; jne loop; ret. STORE is mov [rsi], r11, or movq xmm0, r11 and movq [rsi], xmm0: without
+		// TSO the first is an STLR and the second a plain store, which nothing but the exchange's release keeps before the load.
+		// Each vCPU writes 1, 2, 3 ... to its own word and records what it read in the other's after each. One that read v on turn i read
+		// before the other's turn v + 1 wrote, so that turn must have read i or more. The block at [rdi], one per vCPU, and RDX, RCX and
+		// RBX are zero: the exchange stores when EXPECTED is 0, not when it is 1.
+		struct Fence {
+			const char *text;
+			uint8_t expected;
+			std::vector<uint8_t> body;
+			bool control = false;
+		};
+		const uint64_t records = vm.map_anywhere(2 * 8 * (iterations + 1), hvf::Access::read_write);
+		const auto *read = reinterpret_cast<const uint64_t *>(vm.host(records));
+		for (const translate::MemoryOrdering each : {translate::MemoryOrdering::hardware, translate::MemoryOrdering::rcpc}) {
+			ordering = each;
+			for (const bool vector : {false, true}) {
+				for (const Fence &fence : {Fence{"lock cmpxchg16b that stores", 0, {0xf0, 0x48, 0x0f, 0xc7, 0x0f}},
+						 Fence{"lock cmpxchg16b that does not store", 1, {0xf0, 0x48, 0x0f, 0xc7, 0x0f}}, Fence{"nothing (the control)", 0, {}, true}}) {
+					std::vector<uint8_t> code = {0x49, 0xff, 0xc3};
+					const std::vector<uint8_t> store = vector ? std::vector<uint8_t>{0x66, 0x49, 0x0f, 0x6e, 0xc3, 0x66, 0x0f, 0xd6, 0x06}
+						: std::vector<uint8_t>{0x4c, 0x89, 0x1e};
+					code.insert(code.end(), store.begin(), store.end());
+					code.insert(code.end(), {0xb8, fence.expected, 0x00, 0x00, 0x00});
+					code.insert(code.end(), fence.body.begin(), fence.body.end());
+					code.insert(code.end(), {0x4d, 0x8b, 0x11, 0x4f, 0x89, 0x14, 0xd8, 0x4d, 0x39, 0xe3});
+					code.insert(code.end(), {0x75, static_cast<uint8_t>(-static_cast<int>(code.size() + 2)), 0xc3});
+					const uint64_t entry = memory.add(code);
+					const uint64_t *const first = read, *const second = read + iterations + 1;
+					// A turn tells something when the other vCPU was in its loop: what it read is neither 0 nor the last value. Runs repeat until
+					// there are enough of those.
+					uint64_t reordered = 0, overlapping = 0;
+					for (unsigned attempt = 0; attempt < 20 && overlapping < iterations; ++attempt) {
+						// The two words and the two blocks, each on 128 bytes of its own.
+						for (unsigned i = 0; i < 64; ++i)
+							quads[i] = 0;
+						run_both(entry, 0, [&](unsigned role, translate::CpuState &state) {
+							state.gpr[translate::rsi] = shared + 128 * role;
+							state.gpr[translate::r9] = shared + 128 * (1 - role);
+							state.gpr[translate::rdi] = shared + 128 * (2 + role);
+							state.gpr[translate::r8] = records + 8 * (iterations + 1) * role;
+							state.gpr[translate::r11] = 0;
+							state.gpr[translate::r12] = iterations;
+							state.gpr[translate::rdx] = state.gpr[translate::rbx] = 0;
+						});
+						for (uint64_t i = 1; i <= iterations; ++i) {
+							overlapping += first[i] != 0 && first[i] < iterations;
+							reordered += first[i] < iterations && second[first[i] + 1] < i;
+						}
+					}
+					const bool ok = overlapping >= iterations && (fence.control ? reordered > 0 : reordered == 0);
+					std::printf("%s, %s store and load with %s between: %llu loads came before the store, %llu turns overlapped%s\n",
+						each == translate::MemoryOrdering::hardware ? "TSO" : "LDAPR/STLR", vector ? "vector" : "integer", fence.text,
+						static_cast<unsigned long long>(reordered), static_cast<unsigned long long>(overlapping),
+						ok ? "" : fence.control || !reordered ? " (FAIL: this cannot tell)" : " (FAIL)");
+					failures += !ok;
+				}
+			}
+		}
+		ordering = translate::MemoryOrdering::hardware;
 		for (const BitLoop &loop : bit_loops) {
 			const uint64_t entry = memory.add(bit_code(loop));
 			*word = 0;

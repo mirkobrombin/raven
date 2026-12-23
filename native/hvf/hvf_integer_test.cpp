@@ -106,7 +106,7 @@ int main(int argc, char **argv)
 			for (const translate::integer_oracle::FaultCase &item : translate::integer_oracle::fault_cases()) {
 				std::memset(buffer_alias, 0, 64);
 				const std::string problem = translate::integer_oracle::check_fault(item, memory.add(item.code), runtime.state(), buffer,
-					stack + (64 << 10), [&](uint64_t address) { return runtime.call(address); });
+					buffer_alias, stack + (64 << 10), [&](uint64_t address) { return runtime.call(address); });
 				++fault_cases;
 				if (!problem.empty()) {
 					++fault_failures;

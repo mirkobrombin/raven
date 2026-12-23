@@ -647,12 +647,75 @@ def prefetch(rng):
     return cases
 
 
+def compare_exchange_pair(rng):
+    """cmpxchg16b with and without lock on each 16-byte block of the buffer, which first gets RDX:RAX itself or a value that differs in
+    one half, in both or in one bit, or has the halves swapped. Only ZF changes, so the flags of an instruction before (CF both ways)
+    are compared, and read again after. The address comes from R15, from RSP, or from a register the instruction names too: as an index,
+    which holds an offset, and as the base, which holds a pointer. That differs between runs, so it is made an offset again
+    wherever it ends up, RFLAGS going to R8 before."""
+    cases = []
+
+    def block(registers, kind):
+        """The value the block gets, given RDX:RAX."""
+        low, high = registers[0], registers[2]
+        if kind == "swapped":
+            return high, low
+        if kind == "bit":
+            bit = 1 << rng.randrange(128)
+            return low ^ (bit & (2 ** 64 - 1)), high ^ (bit >> 64)
+        return rng.getrandbits(64) if kind in ("low", "both") else low, rng.getrandbits(64) if kind in ("high", "both") else high
+
+    kinds = ["equal"] * 5 + ["low", "high", "both", "bit", "swapped"]
+    for lock in ("", "lock "):
+        for kind in kinds:
+            for number in range(12):
+                registers = registers_for(rng)
+                if number < 4:
+                    for index in range(4):
+                        registers[index] = rng.choice(edges(rng, 64))
+                registers[9], registers[10] = block(registers, kind)
+                offset = 16 * rng.randrange(4)
+                body = [f"mov qword ptr [r15 + {offset}], r9", f"mov qword ptr [r15 + {offset + 8}], r10"]
+                producer = rng.choice([None, None, "add r11, r12", "sub r11, r12", "bt r11, 5"])
+                reader = rng.choice([None, None, "setz sil", "setbe sil", "adc r11, r13", "cmovz rsi, r12"])
+                if producer:
+                    body.append(producer)
+                if number % 4 == 3:
+                    # RSP in the buffer for the one instruction.
+                    body += [f"lea r14, [r15 + {offset}]", "xchg rsp, r14", f"{lock}cmpxchg16b xmmword ptr [rsp]", "xchg rsp, r14",
+                             "mov r14d, 0"]
+                else:
+                    body.append(f"{lock}cmpxchg16b xmmword ptr [r15 + {offset}]")
+                if reader:
+                    body.append(reader)
+                cases.append((registers, body, CF | ZF if producer == "bt r11, 5" and reader != "adc r11, r13" else ALL))
+        for index, name in enumerate(("rax", "rcx", "rdx", "rbx")):
+            for kind in ("equal", "equal", "low", "high"):
+                registers = registers_for(rng)
+                offset = registers[index] = 16 * rng.randrange(4)
+                registers[9], registers[10] = block(registers, kind)
+                cases.append((registers, [f"mov qword ptr [r15 + {offset}], r9", f"mov qword ptr [r15 + {offset + 8}], r10",
+                                          f"{lock}cmpxchg16b xmmword ptr [r15 + {name}]"], ALL))
+            for equal in (True, True, False, False):
+                offset = 16 * rng.randrange(4)
+                body = [f"lea {name}, [r15 + {offset}]"]
+                if equal:
+                    body += [f"mov qword ptr [{name}], rax", f"mov qword ptr [{name} + 8], rdx"]
+                body += [f"{lock}cmpxchg16b xmmword ptr [{name}]", "pushfq", "pop r8"]
+                if equal and name in ("rbx", "rcx"):
+                    body.append(f"sub qword ptr [r15 + {offset + (8 if name == 'rcx' else 0)}], r15")
+                if equal or name in ("rbx", "rcx"):
+                    body.append(f"sub {name}, r15")
+                cases.append((registers_for(rng), body, ALL & ~AF))
+    return cases
+
+
 # The directed families: name and generator, which returns a list of (registers, body, defined). Each runs with a seed of its
 # name's CRC-32.
 FAMILIES = [("multiply", multiply), ("divide", divide), ("bit test", bit_test), ("locked", locked), ("rotate", rotate), ("shift by cl", shift_by_cl),
             ("carry narrow", carry_narrow), ("flag readers", flag_readers), ("unaligned locked", unaligned_locked),
             ("bit scan", bit_scan), ("strings", strings), ("rflags", rflags),
-            ("shift by one", shift_by_one), ("lahf and sahf", lahf_sahf), ("prefetch", prefetch)]
+            ("shift by one", shift_by_one), ("lahf and sahf", lahf_sahf), ("prefetch", prefetch), ("cmpxchg16b", compare_exchange_pair)]
 
 
 def main():

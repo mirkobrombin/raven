@@ -139,9 +139,9 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	// Encodings pinned as not translated: x86 raises #UD for the first (rorx with VEX.vvvv other than 1111b); the 16-bit tzcnt and
-	// lzcnt are not translated yet, so a later translation must come with its own tests; 0F 0D is a hint on memory only (AMD's CPUs
-	// raise #UD for a register). Pinned as translated: 0F 0D /3 to /7, hints too by AMD's manual, while LLVM and Rosetta reject
-	// them, so that neither the corpus nor the integer oracle can hold them.
+	// lzcnt are not translated yet, nor is cmpxchg8b, so a later translation must come with its own tests; 0F C7 /1 with a register
+	// is #UD, and 0F 0D a hint on memory only (AMD's CPUs raise #UD for a register). Pinned as translated: 0F 0D /3 to /7, hints too
+	// by AMD's manual, while LLVM and Rosetta reject them, so that neither the corpus nor the integer oracle can hold them.
 	struct Pinned {
 		const char *what;
 		std::vector<uint8_t> bytes;
@@ -151,6 +151,8 @@ int main(int argc, char **argv)
 		{"rorx eax, ebx, 3 with VEX.vvvv 0001 (#UD)", {0xc4, 0xe3, 0x73, 0xf0, 0xc3, 0x03}},
 		{"tzcnt ax, bx", {0x66, 0xf3, 0x0f, 0xbc, 0xc3}},
 		{"lzcnt ax, bx", {0x66, 0xf3, 0x0f, 0xbd, 0xc3}},
+		{"cmpxchg8b qword ptr [rsi]", {0x0f, 0xc7, 0x0e}},
+		{"REX.W 0F C7 /1 with a register", {0x48, 0x0f, 0xc7, 0xce}},
 		{"0F 0D /1 with a register", {0x0f, 0x0d, 0xc8}},
 		{"0F 0D /3", {0x0f, 0x0d, 0x18}, true},
 		{"0F 0D /4", {0x0f, 0x0d, 0x60, 0x08}, true},
