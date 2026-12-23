@@ -1472,66 +1472,12 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context)
 		std::reverse(bytes.begin(), bytes.end());
 		return bytes;
 	};
-	// CryptMsgGetAndVerifySigner: the certificate of a signer, found among the message's own certificates and the stores given, whose
-	// signature over the content is checked unless only the signer is asked for.
-	registry.add("CryptMsgGetAndVerifySigner", 6, [&objects, message_of, make_context](ApiCall &call) {
-		constexpr uint32_t signer_only = 2, use_index = 4, signer_not_found = 0x8009100eU, bad_signature = 0x80091003U;
-		const auto message = message_of(call[0]);
-		if (!message || !PKCS7_type_is_signed(message.get())) {
-			call.fail(message ? 0x8009100cU : 6, 0);
-			return;
-		}
-		STACK_OF(X509) *candidates = sk_X509_new_null();
-		std::vector<X509Pointer> held;
-		for (int index = 0; message->d.sign->cert && index < sk_X509_num(message->d.sign->cert); ++index)
-			sk_X509_push(candidates, sk_X509_value(message->d.sign->cert, index));
-		for (uint32_t store = 0; store < call.u32(1) && call[2]; ++store)
-			if (const auto extra = objects.object_as<CertificateStore>(call.load_pointer(call[2] + store * call.pointer_width())))
-				for (const auto &bytes : extra->all())
-					if (auto parsed = parse_certificate(bytes)) {
-						sk_X509_push(candidates, parsed.get());
-						held.push_back(std::move(parsed));
-					}
-		const auto *signers = PKCS7_get_signer_info(message.get());
-		const uint32_t first = (call.u32(3) & use_index) && call[5] ? call.load<uint32_t>(call[5]) : 0;
-		for (int index = int(first); index < sk_PKCS7_SIGNER_INFO_num(signers); ++index) {
-			PKCS7_SIGNER_INFO *signer = sk_PKCS7_SIGNER_INFO_value(signers, index);
-			X509 *certificate = X509_find_by_issuer_and_serial(candidates, signer->issuer_and_serial->issuer, signer->issuer_and_serial->serial);
-			if (!certificate) {
-				if (call.u32(3) & use_index)
-					break;
-				continue;
-			}
-			if (!(call.u32(3) & signer_only)) {
-				// The content an Authenticode signer signs is the indirect data without its own header.
-				const auto *other = message->d.sign->contents->d.other;
-				std::unique_ptr<BIO, decltype(&BIO_free)> content(nullptr, BIO_free);
-				if (other && other->type == V_ASN1_SEQUENCE && ASN1_STRING_length(other->value.sequence) > 2) {
-					const unsigned char *bytes = ASN1_STRING_get0_data(other->value.sequence);
-					const size_t length = size_t(ASN1_STRING_length(other->value.sequence));
-					const size_t header = bytes[1] < 0x80 ? 2 : 2 + (bytes[1] & 0x7f);
-					content.reset(BIO_new_mem_buf(bytes + header, int(length - header)));
-				}
-				STACK_OF(X509) *one = sk_X509_new_null();
-				sk_X509_push(one, certificate);
-				const int verified = PKCS7_verify(message.get(), one, nullptr, content.get(), nullptr, PKCS7_NOVERIFY | PKCS7_BINARY | PKCS7_NOINTERN);
-				sk_X509_free(one);
-				if (verified != 1) {
-					sk_X509_free(candidates);
-					call.fail(bad_signature, 0);
-					return;
-				}
-			}
-			if (call[4])
-				call.store_pointer(call[4], make_context(call, der_of(certificate), 0));
-			if (call[5])
-				call.store<uint32_t>(call[5], uint32_t(index));
-			sk_X509_free(candidates);
-			call.ret(1);
-			return;
-		}
-		sk_X509_free(candidates);
-		call.fail(signer_not_found, 0);
+	// RavenEmbeddedSignature(file, its size, signature, room): the signature inside a signed file; its size, or zero for a file without.
+	registry.add("RavenEmbeddedSignature", 4, [](ApiCall &call) {
+		const auto signature = embedded_signature(call.read(call[0], call.u32(1)));
+		if (call[2] && signature.size() <= call.u32(3))
+			call.write(call[2], signature);
+		call.ret(signature.size());
 	});
 	// CertFindCertificateInStore: by issuer and serial number, by SHA-1 hash, by encoded or written subject or issuer name, or any; the
 	// search goes on after the previous context, which it releases.
