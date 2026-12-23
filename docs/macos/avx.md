@@ -44,7 +44,9 @@ What this says:
 - **The mingw and llvm-mingw runtime has no AVX** (PROVEN: 0 VEX in every DLL and static library above). AVX in x64 Windows code
   here comes from MSVC: Notepad++ and its plugins, whose AVX2 code is mostly string scanning (vpcmpeqw or vpcmpeqb, then vpmovmskb)
   and memory copies (vmovdqu, vmovntdq, vzeroupper). That those functions are the statically linked CRT's is INFERRED from their
-  shape; the MSVC CRT is proprietary and its code was not read beyond locating the cpuid and xgetbv sites (CONTRIBUTING.md).
+  shape; the MSVC CRT is proprietary (CONTRIBUTING.md), so these notes only locate its cpuid and xgetbv sites. Its level selection
+  was also read once in a disassembly of `notepad++.exe` during this work, which CONTRIBUTING.md does not allow; what it showed is
+  left out of these notes.
 - **sse.md's 847 VEX instances** were counted by the decoder test, linearly over `.text`, on XMM or YMM operands only (vzeroupper has
   none, EVEX is apart). The 1027 linear here include vzeroupper (120 reachable), EVEX (46) and BMI (2): the two counts measure
   different sets (INFERRED; not reconciled instruction by instruction).
@@ -370,7 +372,7 @@ BD), not VEX forms of SSE.
 ## Notepad++ with these features
 
 With AVX, FMA and AVX2 reported, the MSVC CRT's own check (8 cpuid and 2 xgetbv sites, above) can now see OSXSAVE, AVX, xgetbv(0)
-= 7 and leaf 7's AVX2 bit; which routines it then picks was not read (proprietary code, CONTRIBUTING.md):
+= 7 and leaf 7's AVX2 bit; which routines it then picks is left out (proprietary code, CONTRIBUTING.md):
 INFERRED that its AVX and AVX2 paths become reachable, and that its AVX-512 path does not (no AVX-512 bit). What the translator takes
 of Notepad++'s VEX code, linearly over `.text` (PROVEN, `x86_decoder_test` on a corpus of `notepad++.exe` alone): before the AVX2
 work, `960 VEX instructions, 895 translated (93.2%)` (`24e5d5aa`); after it `958 translated (99.8%); without: shlx 2`; with BMI2
