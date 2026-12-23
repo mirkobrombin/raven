@@ -55,6 +55,8 @@ bool xsave(CpuState &state, GuestMemory &memory, const Instruction &instruction,
 	if (instruction.mnemonic == Mnemonic::xsave) {
 		if (requested & 1) {
 			X87State x87 = state.x87;
+			// Reserved in the image.
+			x87.top = 0;
 			if (!wide) {
 				x87.fip &= 0xffffffff;
 				x87.fdp &= 0xffffffff;

@@ -1709,18 +1709,10 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 	core_calls.push_back(call);
 
 	constexpr uint8_t status = s0, tags = s1, top = s2, significand = s3, exponent = s4;
-	// The physical register of ST(i), from TOP in bits 13:11; i = 7 is the one a push takes.
+	// The physical register of ST(i), while top holds TOP; i = 7 is the one a push takes.
 	const auto slot = [&](uint8_t into, unsigned i) {
-		uint8_t from = status;
-		if (i == 7)
-			a.sub_imm(into, std::exchange(from, into), 1u << 11, false, false);
-		else {
-			if (i >> 1)
-				a.add_imm(into, std::exchange(from, into), i >> 1, true, false);
-			if (i & 1)
-				a.add_imm(into, std::exchange(from, into), 1u << 11, false, false);
-		}
-		a.ubfx(into, from, 11, 3, false);
+		a.add_imm(into, top, i, false, false);
+		a.and_imm(into, into, 7, false);
 	};
 	const auto at = [&](uint8_t into, uint8_t physical) { a.add(into, state_register, physical, Shift::lsl, 4); };
 	const auto read = [&](uint8_t from) {
@@ -1731,22 +1723,27 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 		a.str(significand, to, state_offset::x87_st, 8);
 		a.str(exponent, to, state_offset::x87_st + 8, 2);
 	};
-	// The status word with TOP = physical and C1 clear. The core has nothing else to change here: ES says no exception is pending.
-	const auto finish = [&](uint8_t physical) {
-		a.bfi(status, physical, 11, 3, false);
+	// C1 clear, and TOP = top where it moved. The core has nothing else to change here: ES says no exception is pending.
+	const auto finish = [&](bool moved) {
+		if (moved) {
+			a.str(top, state_register, state_offset::x87_top, 1);
+			a.bfi(status, top, 11, 3, false);
+		}
 		a.and_imm(status, status, 0xfffffdff, false);
 		a.str(status, state_register, state_offset::x87_status, 2);
 	};
 	a.ldr(status, state_register, state_offset::x87_status, 2);
 	a.ldr(tags, state_register, state_offset::x87_tags, 1);
+	a.ldr(top, state_register, state_offset::x87_top, 1);
 
 	if (push) {
 		// Bit 0 of s5: ES, a full register below TOP, or an empty source.
+		if (!memory && !constant)
+			slot(address_register, operand.reg);
 		slot(top, 7);
 		a.lsrv(s5, tags, top, false);
 		a.orr(s5, s5, status, Shift::lsr, 7, false);
 		if (!memory && !constant) {
-			slot(address_register, operand.reg);
 			a.lsrv(s6, tags, address_register, false);
 			a.orn(s5, s5, s6, false);
 		}
@@ -1783,9 +1780,8 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 		a.lslv(s5, s5, top, false);
 		a.orr(tags, tags, s5, Shift::lsl, 0, false);
 		a.str(tags, state_register, state_offset::x87_tags, 1);
-		finish(top);
+		finish(true);
 	} else {
-		slot(top, 0);
 		const bool exchange = mnemonic == Mnemonic::fxch;
 		a.lsrv(s5, tags, top, false);
 		if (!memory)
@@ -1823,11 +1819,11 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 			a.lslv(s5, s5, top, false);
 			a.orn(s5, a64::zr, s5, false);
 			a.and_(tags, tags, s5, false);
-			a.add_imm(top, top, 1, false, false);
+			slot(top, 1);
 		}
 		if (store)
 			a.str(tags, state_register, state_offset::x87_tags, 1);
-		finish(top);
+		finish(mnemonic == Mnemonic::fstp);
 	}
 	a.bind(call.back);
 }

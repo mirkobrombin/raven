@@ -658,8 +658,12 @@ private:
 	// The memory operand's.
 	const uint64_t address;
 
-	unsigned top() const { return x.fsw >> 11 & 7; }
-	void set_top(unsigned value) { x.fsw = static_cast<uint16_t>((x.fsw & ~0x3800u) | (value & 7) << 11); }
+	unsigned top() const { return x.top; }
+	void set_top(unsigned value)
+	{
+		x.top = value & 7;
+		x.fsw = static_cast<uint16_t>((x.fsw & ~0x3800u) | (value & 7) << 11);
+	}
 	unsigned physical(unsigned i) const { return (top() + i) & 7; }
 	bool empty(unsigned i) const { return !(x.ftw >> physical(i) & 1); }
 	F80 st(unsigned i) const
@@ -1458,7 +1462,7 @@ void Core::remainder(bool nearest)
 void Core::initialize()
 {
 	x.fcw = 0x37f;
-	x.fsw = 0;
+	x.load_status(0);
 	x.ftw = 0;
 	x.fop = 0;
 	x.fip = 0;
@@ -1493,7 +1497,7 @@ void Core::store_environment(bool save)
 void Core::load_environment(bool restore)
 {
 	x.fcw = control_word(load<uint16_t>(0));
-	x.fsw = load<uint16_t>(4);
+	x.load_status(load<uint16_t>(4));
 	const uint16_t tags = load<uint16_t>(8);
 	x.ftw = 0;
 	for (unsigned r = 0; r < 8; ++r)
@@ -1615,7 +1619,7 @@ inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
 	const unsigned status = x.fsw, control = x.fcw, tags = x.ftw;
 	if (!form || (status & ES) || (control & 0xc00))
 		return false;
-	const unsigned top = status >> 11 & 7;
+	const unsigned top = x.top;
 	const bool memory = in.kind == OperandKind::mem;
 	const unsigned first = memory || in.reg == no_register ? top : (top + in.reg) & 7;
 	uint64_t *const a = x.st[first];
@@ -1729,7 +1733,9 @@ inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
 		after |= ES | B;
 	if (form & short_pops) {
 		x.ftw = static_cast<uint8_t>(tags & ~(1u << top));
-		after = (after & ~0x3800u) | ((top + 1) & 7) << 11;
+		const unsigned next = (top + 1) & 7;
+		x.top = static_cast<uint8_t>(next);
+		after = (after & ~0x3800u) | next << 11;
 	}
 	x.fsw = static_cast<uint16_t>(after);
 	return true;

@@ -160,6 +160,7 @@ constexpr size_t direction = offsetof(CpuState, direction);
 constexpr size_t rflags_system = offsetof(CpuState, rflags_system);
 static_assert(rflags_system % 8 == 0 && rflags_system < 32768, "ldr and str of rflags_system reach it");
 constexpr size_t x87_status = offsetof(CpuState, x87) + offsetof(X87State, fsw);
+constexpr size_t x87_top = offsetof(CpuState, x87) + offsetof(X87State, top);
 constexpr size_t x87_tags = offsetof(CpuState, x87) + offsetof(X87State, ftw);
 constexpr size_t x87_st = offsetof(CpuState, x87) + offsetof(X87State, st);
 static_assert(x87_st + 8 < 4096, "ldrb, ldrh and ldr of the x87 state reach it");
