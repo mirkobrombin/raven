@@ -424,3 +424,86 @@ static HRESULT WINAPI reader_selection(IMFSourceReader *face, DWORD index, WINBO
 	*out = self->streams[index].selected;
 	return S_OK;
 }
+
+static HRESULT WINAPI reader_select(IMFSourceReader *face, DWORD index, WINBOOL selected)
+{
+	reader *const self = (reader *)face;
+	const BOOL all = index == (DWORD)MF_SOURCE_READER_ALL_STREAMS;
+	DWORD at;
+	if (!all && !find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	for (at = all ? 0 : index; at < (all ? self->count : index + 1); ++at)
+		if (self->streams[at].selected != (selected != 0)) {
+			self->streams[at].selected = selected != 0;
+			self->runs = FALSE;
+		}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI reader_native_type(IMFSourceReader *face, DWORD index, DWORD number, IMFMediaType **out)
+{
+	reader *const self = (reader *)face;
+	IMFMediaTypeHandler *handler;
+	IMFMediaType *type, *copy;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (FAILED(status = IMFStreamDescriptor_GetMediaTypeHandler(self->streams[index].descriptor, &handler)))
+		return status;
+	status = number == (DWORD)MF_SOURCE_READER_CURRENT_TYPE_INDEX ? IMFMediaTypeHandler_GetCurrentMediaType(handler, &type) :
+		IMFMediaTypeHandler_GetMediaTypeByIndex(handler, number, &type);
+	IMFMediaTypeHandler_Release(handler);
+	if (FAILED(status))
+		return status;
+	/* The program may change what it gets. */
+	if (SUCCEEDED(status = MFCreateMediaType(&copy))) {
+		IMFMediaType_CopyAllItems(type, (IMFAttributes *)copy);
+		*out = copy;
+	}
+	IMFMediaType_Release(type);
+	return status;
+}
+
+static HRESULT WINAPI reader_type(IMFSourceReader *face, DWORD index, IMFMediaType **out)
+{
+	reader *const self = (reader *)face;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (SUCCEEDED(status = MFCreateMediaType(out)))
+		IMFMediaType_CopyAllItems(self->streams[index].type, (IMFAttributes *)*out);
+	return status;
+}
+
+/* A source that cannot decode is only read in the types it has. */
+static HRESULT find_type(reader *self, DWORD index, IMFMediaType *wanted, IMFMediaType **out)
+{
+	IMFMediaTypeHandler *handler;
+	DWORD count = 0, at, flags;
+	HRESULT status = IMFStreamDescriptor_GetMediaTypeHandler(self->streams[index].descriptor, &handler);
+	if (FAILED(status))
+		return status;
+	IMFMediaTypeHandler_GetMediaTypeCount(handler, &count);
+	for (at = 0, status = MF_E_TOPO_CODEC_NOT_FOUND; at < count && FAILED(status); ++at) {
+		IMFMediaType *type;
+		if (FAILED(IMFMediaTypeHandler_GetMediaTypeByIndex(handler, at, &type)))
+			break;
+		flags = 0;
+		IMFMediaType_IsEqual(type, wanted, &flags);
+		if (flags & MF_MEDIATYPE_EQUAL_MAJOR_TYPES && flags & MF_MEDIATYPE_EQUAL_FORMAT_TYPES &&
+			SUCCEEDED(status = IMFMediaTypeHandler_SetCurrentMediaType(handler, type)))
+			*out = type;
+		else
+			IMFMediaType_Release(type);
+	}
+	IMFMediaTypeHandler_Release(handler);
+	return status;
+}
