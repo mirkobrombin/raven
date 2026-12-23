@@ -341,3 +341,66 @@ static PSECURITY_DESCRIPTOR copy_descriptor(PSECURITY_DESCRIPTOR from)
 	}
 	return copy;
 }
+
+static struct results *keep(struct client *client, PSECURITY_DESCRIPTOR *descriptors, DWORD count, BOOL borrowed)
+{
+	struct results *const results = allocate(sizeof *results);
+
+	if (!results)
+		return NULL;
+	results->client = client;
+	results->borrowed = borrowed;
+	results->descriptors = allocate(count * sizeof *descriptors);
+	while (results->descriptors && results->count < count) {
+		results->descriptors[results->count] = borrowed ? descriptors[results->count] : copy_descriptor(descriptors[results->count]);
+		if (!results->descriptors[results->count])
+			break;
+		++results->count;
+	}
+	if (results->count == count)
+		return results;
+	free_results(results);
+	return NULL;
+}
+
+EXPORT BOOL WINAPI AuthzAccessCheck(DWORD flags, AUTHZ_CLIENT_CONTEXT_HANDLE client, PAUTHZ_ACCESS_REQUEST request, AUTHZ_AUDIT_EVENT_HANDLE audit,
+	PSECURITY_DESCRIPTOR descriptor, PSECURITY_DESCRIPTOR *more, DWORD more_count, PAUTHZ_ACCESS_REPLY reply, PAUTHZ_ACCESS_CHECK_RESULTS_HANDLE results)
+{
+	PSECURITY_DESCRIPTOR *all;
+	DWORD index;
+	BOOL done;
+
+	if (!client || !descriptor || (more_count && !more) || !sound(request, reply))
+		return fail(ERROR_INVALID_PARAMETER);
+	all = allocate((more_count + 1) * sizeof *all);
+	if (!all)
+		return FALSE;
+	all[0] = descriptor;
+	for (index = 0; index < more_count; ++index)
+		all[index + 1] = more[index];
+	done = evaluate((struct client *)client, request, all, more_count + 1, reply);
+	if (done && results) {
+		*results = (AUTHZ_ACCESS_CHECK_RESULTS_HANDLE)keep((struct client *)client, all, more_count + 1, (flags & AUTHZ_ACCESS_CHECK_NO_DEEP_COPY_SD) != 0);
+		done = *results != NULL;
+	}
+	release(all);
+	return done;
+}
+
+EXPORT BOOL WINAPI AuthzCachedAccessCheck(DWORD flags, AUTHZ_ACCESS_CHECK_RESULTS_HANDLE handle, PAUTHZ_ACCESS_REQUEST request, AUTHZ_AUDIT_EVENT_HANDLE audit,
+	PAUTHZ_ACCESS_REPLY reply)
+{
+	const struct results *const results = (struct results *)handle;
+
+	if (!results || !sound(request, reply))
+		return fail(ERROR_INVALID_PARAMETER);
+	return evaluate(results->client, request, results->descriptors, results->count, reply);
+}
+
+EXPORT BOOL WINAPI AuthzFreeHandle(AUTHZ_ACCESS_CHECK_RESULTS_HANDLE results)
+{
+	if (!results)
+		return fail(ERROR_INVALID_PARAMETER);
+	free_results((struct results *)results);
+	return TRUE;
+}
