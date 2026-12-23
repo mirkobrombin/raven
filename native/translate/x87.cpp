@@ -1,9 +1,8 @@
 #include "x87.h"
 
-#include <bit>
-#include <cfenv>
+#if RAVEN_X87_DOUBLES
 #include <cmath>
-#include <cstring>
+#endif
 
 namespace raven::translate {
 
@@ -12,11 +11,6 @@ bool x87_double_arithmetic = false;
 #endif
 
 namespace {
-
-#if !RAVEN_X87_DOUBLES
-// The runtime's build: the double paths below are never taken.
-constexpr bool x87_double_arithmetic = false;
-#endif
 
 __extension__ typedef unsigned __int128 u128;
 
@@ -34,6 +28,40 @@ constexpr uint16_t before_result = IE | DE | ZE;
 // The format's tininess rule: whether the result, rounded to the precision with an unbounded exponent, is below the smallest
 // normal number (after rounding) or the exact result is (before).
 constexpr bool tininess_after_rounding = true;
+
+int leading_zeros(uint64_t value)
+{
+	return value ? __builtin_clzll(value) : 64;
+}
+
+int leading_zeros(u128 value)
+{
+	const uint64_t high = static_cast<uint64_t>(value >> 64);
+	return high ? leading_zeros(high) : 64 + leading_zeros(static_cast<uint64_t>(value));
+}
+
+// high:low / divisor, for high < divisor and a divisor with bit 63 set: two steps of long division in base 2^32, each digit estimated
+// from the divisor's upper half and corrected at most twice. Written out so that the core needs no 128-bit division from a runtime
+// library.
+uint64_t divide_wide(uint64_t high, uint64_t low, uint64_t divisor, uint64_t &remainder)
+{
+	const uint64_t upper = divisor >> 32, lower = divisor & 0xffffffff;
+	const auto digit = [&](uint64_t &rest, uint64_t next) {
+		uint64_t q = rest / upper, r = rest % upper;
+		while (q >> 32 || q * lower > (r << 32 | next)) {
+			--q;
+			r += upper;
+			if (r >> 32)
+				break;
+		}
+		rest = (rest << 32 | next) - q * divisor;
+		return q;
+	};
+	const uint64_t first = digit(high, low >> 32);
+	const uint64_t second = digit(high, low & 0xffffffff);
+	remainder = high;
+	return first << 32 | second;
+}
 
 struct F80 {
 	uint64_t sig = 0;
@@ -99,7 +127,7 @@ Unpacked unpack(F80 f)
 	Unpacked u{f.sign(), static_cast<int>(f.exponent()) - bias, f.sig};
 	if (f.exponent() == 0) {
 		u.exp = 1 - bias;
-		const int shift = std::countl_zero(f.sig);
+		const int shift = leading_zeros(f.sig);
 		u.sig <<= shift;
 		u.exp -= shift;
 	}
@@ -292,16 +320,38 @@ enum class Op : uint8_t { add, sub, subr, mul, div, divr };
 
 F80 from_double(uint64_t bits, Flags &flags);
 
+#if RAVEN_X87_DOUBLES
+F80 from_double(double value)
+{
+	uint64_t bits;
+	__builtin_memcpy(&bits, &value, 8);
+	Flags ignored;
+	return from_double(bits, ignored);
+}
+
+double to_double(Unpacked u)
+{
+	return std::ldexp(static_cast<double>(u.sig), u.exp - 63) * (u.sign ? -1 : 1);
+}
+#endif
+
 // a op b for finite nonzero operands: the exact result, rounded.
 F80 arithmetic(Op op, Unpacked a, Unpacked b, Format format, unsigned rc, uint16_t masks, Flags &flags)
 {
+#if RAVEN_X87_DOUBLES
+	if (x87_double_arithmetic)
+		return from_double(op == Op::add ? to_double(a) + to_double(b) : op == Op::mul ? to_double(a) * to_double(b) : to_double(a) / to_double(b));
+#endif
 	switch (op) {
 	case Op::add: case Op::sub: {
 		const bool b_sign = op == Op::sub ? !b.sign : b.sign;
 		Unpacked x = a, y = b;
 		y.sign = b_sign;
-		if (y.exp > x.exp || (y.exp == x.exp && y.sig > x.sig))
-			std::swap(x, y);
+		if (y.exp > x.exp || (y.exp == x.exp && y.sig > x.sig)) {
+			const Unpacked larger = y;
+			y = x;
+			x = larger;
+		}
 		u128 mx = u128(x.sig) << 64, my = u128(y.sig) << 64;
 		const int shift = x.exp - y.exp;
 		// One guard bit above the significands for a carry: values are m * 2^(exp - 126) here.
@@ -315,8 +365,7 @@ F80 arithmetic(Op op, Unpacked a, Unpacked b, Format format, unsigned rc, uint16
 		int exp = x.exp + 1;
 		if (sum == 0)
 			return zero(rc == 1);
-		const int lead = std::countl_zero(static_cast<uint64_t>(sum >> 64)) +
-			(static_cast<uint64_t>(sum >> 64) == 0 ? std::countl_zero(static_cast<uint64_t>(sum)) : 0);
+		const int lead = leading_zeros(sum);
 		sum <<= lead;
 		exp -= lead;
 		return pack80(round(x.sign, exp, sum, format, rc, masks, flags));
@@ -332,14 +381,16 @@ F80 arithmetic(Op op, Unpacked a, Unpacked b, Format format, unsigned rc, uint16
 	}
 	default: {
 		const Unpacked x = op == Op::div ? a : b, y = op == Op::div ? b : a;
-		const u128 high = (u128(x.sig) << 64) / y.sig;
-		const uint64_t remainder = static_cast<uint64_t>((u128(x.sig) << 64) % y.sig);
-		const uint64_t low = static_cast<uint64_t>((u128(remainder) << 64) / y.sig);
-		const bool rest = (u128(remainder) << 64) % y.sig != 0;
+		// The quotient of the significands to 128 fraction bits: its integer bit, then two words.
+		const bool integer = x.sig >= y.sig;
+		uint64_t remainder = 0;
+		const u128 high = divide_wide(integer ? x.sig - y.sig : x.sig, 0, y.sig, remainder);
+		const uint64_t low = divide_wide(remainder, 0, y.sig, remainder);
+		const bool rest = remainder != 0;
 		u128 quotient;
 		int exp;
-		if (high >> 64) {
-			quotient = (high << 63) | (low >> 1) | ((low & 1) || rest ? 1 : 0);
+		if (integer) {
+			quotient = (u128(1) << 127) | (high << 63) | (low >> 1) | ((low & 1) || rest ? 1 : 0);
 			exp = x.exp - y.exp;
 		} else {
 			quotient = (high << 64) | low | (rest ? 1 : 0);
@@ -369,6 +420,10 @@ u128 isqrt(u128 n, u128 &remainder)
 
 F80 square_root(Unpacked a, Format format, unsigned rc, uint16_t masks, Flags &flags)
 {
+#if RAVEN_X87_DOUBLES
+	if (x87_double_arithmetic)
+		return from_double(std::sqrt(to_double(a)));
+#endif
 	const int e2 = a.exp - 63;
 	const int k = (e2 & 1) ? 63 : 64;
 	u128 remainder = 0;
@@ -422,7 +477,7 @@ F80 from_magnitude(bool sign, u128 magnitude)
 	if (magnitude == 0)
 		return zero(sign);
 	const uint64_t value = static_cast<uint64_t>(magnitude);
-	const int lead = std::countl_zero(value);
+	const int lead = leading_zeros(value);
 	return make(sign, static_cast<uint16_t>(63 - lead + bias), value << lead);
 }
 
@@ -443,7 +498,7 @@ F80 from_single(uint32_t bits, Flags &flags)
 		if (fraction == 0)
 			return zero(sign);
 		flags.bits |= DE;
-		const int lead = std::countl_zero(static_cast<uint64_t>(fraction));
+		const int lead = leading_zeros(uint64_t(fraction));
 		return make(sign, static_cast<uint16_t>(-86 - lead + bias), uint64_t(fraction) << lead);
 	}
 	return make(sign, static_cast<uint16_t>(static_cast<int>(exponent) - 127 + bias), one | uint64_t(fraction) << 40);
@@ -465,7 +520,7 @@ F80 from_double(uint64_t bits, Flags &flags)
 		if (fraction == 0)
 			return zero(sign);
 		flags.bits |= DE;
-		const int lead = std::countl_zero(fraction);
+		const int lead = leading_zeros(fraction);
 		return make(sign, static_cast<uint16_t>(-1022 - (lead - 11) + bias), fraction << lead);
 	}
 	return make(sign, static_cast<uint16_t>(static_cast<int>(exponent) - 1023 + bias), one | fraction << 11);
@@ -508,14 +563,14 @@ unsigned full_tag(F80 f)
 }
 
 // The x87 constants to 128 bits, rounded to 64 as the rounding control says.
-F80 constant(const Instruction &instruction, unsigned rc)
+F80 constant(Mnemonic mnemonic, unsigned rc)
 {
 	struct Value {
 		uint16_t se;
 		uint64_t high, low;
 	};
 	Value value{};
-	switch (instruction.mnemonic) {
+	switch (mnemonic) {
 	case Mnemonic::fld1: return make(false, bias, one);
 	case Mnemonic::fldz: return zero(false);
 	case Mnemonic::fldpi: value = {0x4000, 0xc90fdaa22168c234, 0xc4c6628b00000000}; break;
@@ -534,10 +589,27 @@ uint16_t control_word(uint16_t value)
 	return static_cast<uint16_t>((value & 0x1f3f) | 0x40);
 }
 
+// The guest's memory, one access of the operand's size at a time.
+struct Memory {
+	GuestMemory &guest;
+	template <typename T>
+	T load(uint64_t address) const
+	{
+		T value;
+		guest.read(address, &value, sizeof value);
+		return value;
+	}
+	template <typename T>
+	void store(uint64_t address, T value) const
+	{
+		guest.write(address, &value, sizeof value);
+	}
+};
+
 class Core {
 public:
-	Core(CpuState &state, GuestMemory &memory, const Instruction &instruction, uint64_t next)
-		: s(state), x(state.x87), memory(memory), in(instruction), next(next)
+	Core(CpuState &state, Memory memory, X87Operation operation, uint64_t address)
+		: s(state), x(state.x87), memory(memory), in(operation), address(address)
 	{
 	}
 	X87Result run();
@@ -545,9 +617,10 @@ public:
 private:
 	CpuState &s;
 	X87State &x;
-	GuestMemory &memory;
-	const Instruction &in;
-	uint64_t next;
+	Memory memory;
+	const X87Operation in;
+	// The memory operand's.
+	const uint64_t address;
 
 	unsigned top() const { return x.fsw >> 11 & 7; }
 	void set_top(unsigned value) { x.fsw = static_cast<uint16_t>((x.fsw & ~0x3800u) | (value & 7) << 11); }
@@ -556,14 +629,14 @@ private:
 	F80 st(unsigned i) const
 	{
 		F80 f;
-		std::memcpy(&f.sig, x.st[physical(i)], 8);
-		std::memcpy(&f.se, reinterpret_cast<const uint8_t *>(x.st[physical(i)]) + 8, 2);
+		__builtin_memcpy(&f.sig, x.st[physical(i)], 8);
+		__builtin_memcpy(&f.se, reinterpret_cast<const uint8_t *>(x.st[physical(i)]) + 8, 2);
 		return f;
 	}
 	void set_st(unsigned i, F80 f)
 	{
-		std::memcpy(x.st[physical(i)], &f.sig, 8);
-		std::memcpy(reinterpret_cast<uint8_t *>(x.st[physical(i)]) + 8, &f.se, 2);
+		__builtin_memcpy(x.st[physical(i)], &f.sig, 8);
+		__builtin_memcpy(reinterpret_cast<uint8_t *>(x.st[physical(i)]) + 8, &f.se, 2);
 		x.ftw = static_cast<uint8_t>(x.ftw | 1u << physical(i));
 	}
 	void pop()
@@ -595,43 +668,21 @@ private:
 		x.fsw = static_cast<uint16_t>((x.fsw & ~(C0 | C1 | C2 | C3)) | bits);
 	}
 
-	uint64_t address(const Operand &operand) const
+	template <typename T>
+	T load(unsigned offset = 0) const
 	{
-		uint64_t at = static_cast<uint64_t>(operand.value);
-		if (operand.rip_relative)
-			at += next;
-		else if (operand.base != no_register)
-			at += s.gpr[operand.base];
-		if (operand.index != no_register)
-			at += s.gpr[operand.index] * operand.scale;
-		if (in.address_size == 4)
-			at = static_cast<uint32_t>(at);
-		if (operand.segment == Segment::fs)
-			at += s.fs_base;
-		else if (operand.segment == Segment::gs)
-			at += s.gs_base;
-		return at;
+		return memory.load<T>(address + offset);
 	}
 	template <typename T>
-	T load(const Operand &operand, unsigned offset = 0) const
+	void store(T value, unsigned offset = 0)
 	{
-		T value;
-		memory.read(address(operand) + offset, &value, sizeof value);
-		return value;
+		memory.store(address + offset, value);
 	}
-	template <typename T>
-	void store(const Operand &operand, T value, unsigned offset = 0)
+	F80 load80(unsigned offset = 0) const { return {load<uint64_t>(offset), load<uint16_t>(offset + 8)}; }
+	void store80(F80 f, unsigned offset = 0)
 	{
-		memory.write(address(operand) + offset, &value, sizeof value);
-	}
-	F80 load80(const Operand &operand, unsigned offset = 0) const
-	{
-		return {load<uint64_t>(operand, offset), load<uint16_t>(operand, offset + 8)};
-	}
-	void store80(const Operand &operand, F80 f, unsigned offset = 0)
-	{
-		store(operand, f.sig, offset);
-		store(operand, f.se, offset + 8);
+		store(f.sig, offset);
+		store(f.se, offset + 8);
 	}
 
 	bool waits() const;
@@ -694,10 +745,9 @@ void Core::push(F80 value, Flags flags)
 
 void Core::load_float()
 {
-	const Operand &source = in.operands[0];
 	Flags flags;
-	if (source.kind == OperandKind::st) {
-		if (empty(source.reg)) {
+	if (in.kind == OperandKind::st) {
+		if (empty(in.reg)) {
 			flags.bits = IE | SF;
 			if (aborts(flags.bits)) {
 				report(flags, false);
@@ -706,21 +756,20 @@ void Core::load_float()
 			push(indefinite, flags);
 			return;
 		}
-		push(st(source.reg), flags);
+		push(st(in.reg), flags);
 		return;
 	}
 	F80 value;
-	switch (source.size) {
-	case 4: value = from_single(load<uint32_t>(source), flags); break;
-	case 8: value = from_double(load<uint64_t>(source), flags); break;
-	default: value = load80(source); break;
+	switch (in.size) {
+	case 4: value = from_single(load<uint32_t>(), flags); break;
+	case 8: value = from_double(load<uint64_t>(), flags); break;
+	default: value = load80(); break;
 	}
 	push(value, flags);
 }
 
 void Core::store_float()
 {
-	const Operand &target = in.operands[0];
 	const bool pops = in.mnemonic == Mnemonic::fstp;
 	Flags flags;
 	F80 value = st(0);
@@ -732,12 +781,12 @@ void Core::store_float()
 		}
 		value = indefinite;
 	}
-	if (target.kind == OperandKind::st) {
-		set_st(target.reg, value);
-	} else if (target.size == 10) {
-		store80(target, value);
+	if (in.kind == OperandKind::st) {
+		set_st(in.reg, value);
+	} else if (in.size == 10) {
+		store80(value);
 	} else {
-		const Format format = target.size == 8 ? double_format : single_format;
+		const Format format = in.size == 8 ? double_format : single_format;
 		Flags converted = flags;
 		const uint64_t bits = to_narrow(value, format, rc(), masks(), converted);
 		// Unmasked, these leave memory as it was; an overflow or underflow then reports itself without PE.
@@ -748,10 +797,10 @@ void Core::store_float()
 			return;
 		}
 		flags = converted;
-		if (target.size == 8)
-			store(target, bits);
+		if (in.size == 8)
+			store(bits);
 		else
-			store(target, static_cast<uint32_t>(bits));
+			store(static_cast<uint32_t>(bits));
 	}
 	if (pops)
 		pop();
@@ -760,7 +809,7 @@ void Core::store_float()
 
 void Core::exchange()
 {
-	const unsigned i = in.operands[0].reg;
+	const unsigned i = in.reg;
 	Flags flags;
 	F80 a = st(0), b = st(i);
 	if (empty(0) || empty(i)) {
@@ -820,16 +869,7 @@ void Core::binary(Op op, F80 a, F80 b, unsigned destination, bool pops, bool und
 			} else {
 				Unpacked ux = unpack(p), uy = unpack(q);
 				uy.sign = sy;
-				result = x87_double_arithmetic ? F80{} : arithmetic(Op::add, ux, uy, precision_control(x.fcw), rc(), masks(), flags);
-				if (x87_double_arithmetic) {
-					Flags ignored;
-					const double dx = std::ldexp(static_cast<double>(ux.sig), ux.exp - 63) * (ux.sign ? -1 : 1);
-					const double dy = std::ldexp(static_cast<double>(uy.sig), uy.exp - 63) * (uy.sign ? -1 : 1);
-					const double sum = dx + dy;
-					uint64_t bits;
-					std::memcpy(&bits, &sum, 8);
-					result = from_double(bits, ignored);
-				}
+				result = arithmetic(Op::add, ux, uy, precision_control(x.fcw), rc(), masks(), flags);
 			}
 			break;
 		}
@@ -841,15 +881,7 @@ void Core::binary(Op op, F80 a, F80 b, unsigned destination, bool pops, bool und
 				result = infinity(sa != sb);
 			else if (ka == Kind::zero || kb == Kind::zero)
 				result = zero(sa != sb);
-			else if (x87_double_arithmetic) {
-				const Unpacked ua = unpack(a), ub = unpack(b);
-				const double product = std::ldexp(static_cast<double>(ua.sig), ua.exp - 63) * std::ldexp(static_cast<double>(ub.sig),
-					ub.exp - 63) * (sa != sb ? -1 : 1);
-				uint64_t bits;
-				std::memcpy(&bits, &product, 8);
-				Flags ignored;
-				result = from_double(bits, ignored);
-			} else
+			else
 				result = arithmetic(Op::mul, unpack(a), unpack(b), precision_control(x.fcw), rc(), masks(), flags);
 			break;
 		default: {
@@ -865,14 +897,6 @@ void Core::binary(Op op, F80 a, F80 b, unsigned destination, bool pops, bool und
 			else if (kd == Kind::zero) {
 				flags.bits |= ZE;
 				result = infinity(sa != sb);
-			} else if (x87_double_arithmetic) {
-				const Unpacked un = unpack(n), ud = unpack(d);
-				const double quotient = std::ldexp(static_cast<double>(un.sig), un.exp - 63) / std::ldexp(static_cast<double>(ud.sig),
-					ud.exp - 63) * (sa != sb ? -1 : 1);
-				uint64_t bits;
-				std::memcpy(&bits, &quotient, 8);
-				Flags ignored;
-				result = from_double(bits, ignored);
 			} else
 				result = arithmetic(Op::div, unpack(n), unpack(d), precision_control(x.fcw), rc(), masks(), flags);
 			break;
@@ -916,26 +940,25 @@ void Core::arithmetic_instruction()
 	case Mnemonic::fdivr: case Mnemonic::fidivr: op = Op::divr; break;
 	default: op = Op::divr; pops = true; break;
 	}
-	const Operand &first = in.operands[0];
-	if (in.count == 1 && first.kind == OperandKind::mem) {
+	if (in.kind == OperandKind::mem) {
 		// ST(0) op memory.
 		Flags flags;
 		F80 b;
 		const bool integer = in.mnemonic >= Mnemonic::fiadd && in.mnemonic <= Mnemonic::fidivr;
 		if (integer) {
 			// One read of the operand, as x86 makes.
-			const int64_t value = first.size == 2 ? load<int16_t>(first) : load<int32_t>(first);
+			const int64_t value = in.size == 2 ? load<int16_t>() : load<int32_t>();
 			b = from_magnitude(value < 0, static_cast<u128>(value < 0 ? -value : value));
 		} else
-			b = first.size == 4 ? from_single(load<uint32_t>(first), flags) : from_double(load<uint64_t>(first), flags);
+			b = in.size == 4 ? from_single(load<uint32_t>(), flags) : from_double(load<uint64_t>(), flags);
 		// The conversion's SNaN stays one for the operation, which reports its IE; the conversion's DE is the operation's.
 		if ((flags.bits & IE) && is_nan(kind(b)))
 			b.sig &= ~quiet;
 		binary(op, st(0), b, 0, false, empty(0), flags.bits);
 		return;
 	}
-	const unsigned a = first.kind == OperandKind::st && first.reg != no_register ? first.reg : 0;
-	const unsigned b = in.operands[1].kind == OperandKind::st && in.operands[1].reg != no_register ? in.operands[1].reg : 0;
+	const unsigned a = in.kind == OperandKind::st && in.reg != no_register ? in.reg : 0;
+	const unsigned b = in.second_kind == OperandKind::st && in.second_reg != no_register ? in.second_reg : 0;
 	// st(dest) = st(dest) op st(other).
 	binary(op, st(a), st(b), a, pops, empty(a) || empty(b));
 }
@@ -974,15 +997,7 @@ void Core::unary()
 		else {
 			if (k == Kind::denormal)
 				flags.bits |= DE;
-			if (x87_double_arithmetic) {
-				const Unpacked u = unpack(a);
-				const double root = std::sqrt(std::ldexp(static_cast<double>(u.sig), u.exp - 63));
-				uint64_t bits;
-				std::memcpy(&bits, &root, 8);
-				Flags ignored;
-				result = from_double(bits, ignored);
-			} else
-				result = square_root(unpack(a), precision_control(x.fcw), rc(), masks(), flags);
+			result = square_root(unpack(a), precision_control(x.fcw), rc(), masks(), flags);
 		}
 		break;
 	default:
@@ -1025,17 +1040,17 @@ F80 Core::compare_operand(Flags &flags, bool &missing)
 		missing = empty(1);
 		return st(1);
 	}
-	const Operand &operand = in.count == 2 ? in.operands[1] : in.operands[0];
-	if (operand.kind == OperandKind::st) {
-		missing = empty(operand.reg);
-		return st(operand.reg);
+	if (in.kind != OperandKind::mem) {
+		const unsigned i = in.count == 2 ? in.second_reg : in.reg;
+		missing = empty(i);
+		return st(i);
 	}
 	if (in.mnemonic == Mnemonic::ficom || in.mnemonic == Mnemonic::ficomp) {
-		const int64_t value = operand.size == 2 ? load<int16_t>(operand) : load<int32_t>(operand);
+		const int64_t value = in.size == 2 ? load<int16_t>() : load<int32_t>();
 		return from_magnitude(value < 0, static_cast<u128>(value < 0 ? -value : value));
 	}
 	Flags conversion;
-	F80 value = operand.size == 4 ? from_single(load<uint32_t>(operand), conversion) : from_double(load<uint64_t>(operand), conversion);
+	F80 value = in.size == 4 ? from_single(load<uint32_t>(), conversion) : from_double(load<uint64_t>(), conversion);
 	// Keep the SNaN an SNaN for the compare's own check; DE is the compare's too.
 	if ((conversion.bits & IE))
 		value.sig &= ~quiet;
@@ -1128,7 +1143,7 @@ void Core::examine()
 void Core::conditional_move()
 {
 	const bool cf = !(s.nzcv >> 29 & 1), zf = s.nzcv >> 30 & 1;
-	const bool pf = std::popcount(static_cast<unsigned>(s.parity_source & 0xff)) % 2 == 0;
+	const bool pf = !__builtin_parity(static_cast<unsigned>(s.parity_source & 0xff));
 	bool condition;
 	switch (in.mnemonic) {
 	case Mnemonic::fcmovb: condition = cf; break;
@@ -1140,7 +1155,7 @@ void Core::conditional_move()
 	case Mnemonic::fcmovnbe: condition = !cf && !zf; break;
 	default: condition = !pf; break;
 	}
-	const unsigned i = in.operands[1].reg;
+	const unsigned i = in.second_reg;
 	Flags flags;
 	if (empty(0) || empty(i)) {
 		// Whatever the condition, the masked response loads the indefinite.
@@ -1157,12 +1172,11 @@ void Core::conditional_move()
 
 void Core::load_integer()
 {
-	const Operand &source = in.operands[0];
 	int64_t value;
-	switch (source.size) {
-	case 2: value = load<int16_t>(source); break;
-	case 4: value = load<int32_t>(source); break;
-	default: value = load<int64_t>(source); break;
+	switch (in.size) {
+	case 2: value = load<int16_t>(); break;
+	case 4: value = load<int32_t>(); break;
+	default: value = load<int64_t>(); break;
 	}
 	const u128 magnitude = value < 0 ? u128(0) - static_cast<u128>(static_cast<__int128>(value)) : static_cast<u128>(value);
 	push(from_magnitude(value < 0, magnitude), {});
@@ -1170,10 +1184,9 @@ void Core::load_integer()
 
 void Core::store_integer()
 {
-	const Operand &target = in.operands[0];
 	const bool pops = in.mnemonic != Mnemonic::fist;
 	const unsigned mode = in.mnemonic == Mnemonic::fisttp ? 3 : rc();
-	const unsigned bits = target.size * 8u;
+	const unsigned bits = in.size * 8u;
 	const u128 limit = u128(1) << (bits - 1);
 	Flags flags;
 	int64_t result = 0;
@@ -1213,10 +1226,10 @@ void Core::store_integer()
 		result = bits == 64 ? INT64_MIN : -static_cast<int64_t>(limit);
 		flags.up = false;
 	}
-	switch (target.size) {
-	case 2: store(target, static_cast<int16_t>(result)); break;
-	case 4: store(target, static_cast<int32_t>(result)); break;
-	default: store(target, result); break;
+	switch (in.size) {
+	case 2: store(static_cast<int16_t>(result)); break;
+	case 4: store(static_cast<int32_t>(result)); break;
+	default: store(result); break;
 	}
 	if (pops)
 		pop();
@@ -1367,14 +1380,14 @@ void Core::remainder(bool nearest)
 				// r * 2^exp.
 				if (r == 0)
 					return zero(ua.sign);
-				const int length = 128 - (static_cast<uint64_t>(r >> 64) ? std::countl_zero(static_cast<uint64_t>(r >> 64))
-					: 64 + std::countl_zero(static_cast<uint64_t>(r)));
+				const int length = 128 - leading_zeros(r);
 				return pack80(round(sign, exp + length - 1, r << (128 - length), extended, rc(), masks(), flags));
 			};
 			if (d >= 64) {
 				const int n = 32 + d % 32;
 				const u128 numerator = u128(ua.sig) << n;
-				const u128 r = numerator % ub.sig;
+				uint64_t r = 0;
+				divide_wide(static_cast<uint64_t>(numerator >> 64), static_cast<uint64_t>(numerator), ub.sig, r);
 				// a - q * b * 2^(d - n): units of 2^(eb - 63 + d - n).
 				result = pack_remainder(ua.sign, r, ub.exp - 63 + d - n);
 				codes = C2;
@@ -1384,7 +1397,13 @@ void Core::remainder(bool nearest)
 			} else {
 				// Units of 2^(eb - 64): a is sig_a * 2^(d + 1), b is 2 * sig_b.
 				const u128 numerator = u128(ua.sig) << (d + 1), divisor = u128(ub.sig) << 1;
-				u128 q = numerator / divisor, r = numerator % divisor;
+				// Divided by sig_b first, whose quotient's lowest bit then goes back to the remainder.
+				const uint64_t high = static_cast<uint64_t>(numerator >> 64);
+				const bool integer = high >= ub.sig;
+				uint64_t rest = 0;
+				const u128 halves = u128(integer) << 64 |
+					divide_wide(integer ? high - ub.sig : high, static_cast<uint64_t>(numerator), ub.sig, rest);
+				u128 q = halves >> 1, r = u128(rest) + (halves & 1 ? ub.sig : 0);
 				bool sign = ua.sign;
 				if (nearest && (r << 1 > divisor || (r << 1 == divisor && (q & 1)))) {
 					r = divisor - r;
@@ -1421,21 +1440,20 @@ void Core::initialize()
 // 32 bits with ones, then the pointers (left zero), then for fnsave the eight registers from ST(0).
 void Core::store_environment(bool save)
 {
-	const Operand &target = in.operands[0];
 	uint16_t tags = 0;
 	for (unsigned r = 0; r < 8; ++r) {
 		F80 f;
-		std::memcpy(&f.sig, x.st[r], 8);
-		std::memcpy(&f.se, reinterpret_cast<const uint8_t *>(x.st[r]) + 8, 2);
+		__builtin_memcpy(&f.sig, x.st[r], 8);
+		__builtin_memcpy(&f.se, reinterpret_cast<const uint8_t *>(x.st[r]) + 8, 2);
 		const unsigned tag = (x.ftw >> r & 1) ? full_tag(f) : 3;
 		tags = static_cast<uint16_t>(tags | tag << 2 * r);
 	}
 	const uint32_t words[7] = {0xffff0000u | x.fcw, 0xffff0000u | x.fsw, 0xffff0000u | tags, 0, 0, 0, 0xffff0000u};
 	for (unsigned i = 0; i < 7; ++i)
-		store(target, words[i], 4 * i);
+		store(words[i], 4 * i);
 	if (save) {
 		for (unsigned i = 0; i < 8; ++i)
-			store80(target, st(i), 28 + 10 * i);
+			store80(st(i), 28 + 10 * i);
 		initialize();
 		return;
 	}
@@ -1445,10 +1463,9 @@ void Core::store_environment(bool save)
 
 void Core::load_environment(bool restore)
 {
-	const Operand &source = in.operands[0];
-	x.fcw = control_word(load<uint16_t>(source, 0));
-	x.fsw = load<uint16_t>(source, 4);
-	const uint16_t tags = load<uint16_t>(source, 8);
+	x.fcw = control_word(load<uint16_t>(0));
+	x.fsw = load<uint16_t>(4);
+	const uint16_t tags = load<uint16_t>(8);
 	x.ftw = 0;
 	for (unsigned r = 0; r < 8; ++r)
 		if ((tags >> 2 * r & 3) != 3)
@@ -1456,7 +1473,7 @@ void Core::load_environment(bool restore)
 	if (restore) {
 		const uint8_t tags_now = x.ftw;
 		for (unsigned i = 0; i < 8; ++i)
-			set_st(i, load80(source, 28 + 10 * i));
+			set_st(i, load80(28 + 10 * i));
 		x.ftw = tags_now;
 	}
 	// ES and B are not taken as stored: x86 sets them from the loaded flags and masks, as after fldcw.
@@ -1472,9 +1489,9 @@ X87Result Core::run()
 	case fld: load_float(); break;
 	case fst: case fstp: store_float(); break;
 	case fxch: exchange(); break;
-	case fld1: case fldz: case fldpi: case fldl2e: case fldl2t: case fldlg2: case fldln2: this->push(constant(in, rc()), {}); break;
+	case fld1: case fldz: case fldpi: case fldl2e: case fldl2t: case fldlg2: case fldln2: this->push(constant(in.mnemonic, rc()), {}); break;
 	case ffree: case ffreep:
-		x.ftw = static_cast<uint8_t>(x.ftw & ~(1u << physical(in.operands[0].reg)));
+		x.ftw = static_cast<uint8_t>(x.ftw & ~(1u << physical(in.reg)));
 		if (in.mnemonic == ffreep)
 			this->pop();
 		x.fsw = static_cast<uint16_t>(x.fsw & ~C1);
@@ -1482,13 +1499,13 @@ X87Result Core::run()
 	case fincstp: set_top(top() + 1); x.fsw = static_cast<uint16_t>(x.fsw & ~C1); break;
 	case fdecstp: set_top(top() + 7); x.fsw = static_cast<uint16_t>(x.fsw & ~C1); break;
 	case fnop: case fwait: break;
-	case fldcw: x.fcw = control_word(load<uint16_t>(in.operands[0])); summary(); break;
-	case fnstcw: store(in.operands[0], x.fcw); break;
+	case fldcw: x.fcw = control_word(load<uint16_t>()); summary(); break;
+	case fnstcw: store(x.fcw); break;
 	case fnstsw:
-		if (in.operands[0].kind == OperandKind::reg)
+		if (in.kind == OperandKind::reg)
 			s.gpr[rax] = (s.gpr[rax] & ~uint64_t(0xffff)) | x.fsw;
 		else
-			store(in.operands[0], x.fsw);
+			store(x.fsw);
 		break;
 	case fnclex: x.fsw = static_cast<uint16_t>(x.fsw & ~(exception_bits | SF | ES | B)); break;
 	case fninit: initialize(); break;
@@ -1539,9 +1556,32 @@ bool x87_supported(const Instruction &instruction)
 	}
 }
 
+X87Operation x87_operation(const Instruction &instruction)
+{
+	const Operand &first = instruction.operands[0], &second = instruction.operands[1];
+	return {instruction.mnemonic, instruction.count, first.kind, first.size, first.reg, second.kind, second.reg};
+}
+
 X87Result x87_execute(CpuState &state, GuestMemory &memory, const Instruction &instruction, uint64_t next)
 {
-	return Core(state, memory, instruction, next).run();
+	const Operand &operand = instruction.operands[0];
+	uint64_t address = 0;
+	if (operand.kind == OperandKind::mem) {
+		address = static_cast<uint64_t>(operand.value);
+		if (operand.rip_relative)
+			address += next;
+		else if (operand.base != no_register)
+			address += state.gpr[operand.base];
+		if (operand.index != no_register)
+			address += state.gpr[operand.index] * operand.scale;
+		if (instruction.address_size == 4)
+			address = static_cast<uint32_t>(address);
+		if (operand.segment == Segment::fs)
+			address += state.fs_base;
+		else if (operand.segment == Segment::gs)
+			address += state.gs_base;
+	}
+	return Core(state, Memory{memory}, x87_operation(instruction), address).run();
 }
 
 }

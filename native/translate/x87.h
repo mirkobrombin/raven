@@ -3,6 +3,7 @@
 #include "cpu_state.h"
 #include "guest_memory.h"
 #include "x86_decoder.h"
+#include "x87_operation.h"
 
 #include <cstdint>
 
@@ -15,6 +16,9 @@ namespace raven::translate {
 
 // Whether the core runs instruction.
 bool x87_supported(const Instruction &instruction);
+
+// instruction, which x87_supported accepts, without its memory operand's address.
+X87Operation x87_operation(const Instruction &instruction);
 
 enum class X87Result : uint8_t {
 	done,
