@@ -3,7 +3,7 @@
 Raven's own window controls and text and dialog services for guest programs, built by
 `scripts/provision-controls.py` with MinGW-w64 on the public Windows headers. It holds
 the Button, Static, ListBox, ComboBox, Edit and ScrollBar classes, the dialog manager,
-message boxes, `DrawText` and its relatives, the drawing helpers, the character
+message boxes, the DDE Management Library, `DrawText` and its relatives, the drawing helpers, the character
 functions and `wsprintf` with its relatives, whose formatter `raven-shell.dll` shares
 for shlwapi's `wnsprintf`.
 

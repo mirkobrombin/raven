@@ -126,7 +126,8 @@ def main():
     # The user32 component: Raven code on the public headers, with resources it generates itself.
     user_flags = ["-O2", "-w", "-fno-builtin", "-D_USER32_", "-D_GDI32_", "-D_WIN32_WINNT=0x600", "-DWINVER=0x600", "-DOEMRESOURCE", "-DUNICODE", "-D_UNICODE",
                   f"-ffile-prefix-map={repo}=raven", "-I" + str(own_user32)]
-    user_sources = [own_user32 / name for name in ("button.c", "chars.c", "classes.c", "combo.c", "crt.c", "dialog.c", "draw.c", "edit.c", "format.c",
+    user_sources = [own_user32 / name for name in ("button.c", "chars.c", "classes.c", "combo.c", "crt.c", "dde.c", "dde_client.c", "dde_data.c",
+                                                   "dde_pack.c", "dde_server.c", "dialog.c", "draw.c", "edit.c", "format.c",
                                                    "gdi.c", "listbox.c", "mdi.c", "messagebox.c", "metafile.c", "play_emf.c", "play_wmf.c", "scrollbar.c", "static.c", "text.c")]
 
     def compile_user(path):

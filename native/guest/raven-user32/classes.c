@@ -4,6 +4,7 @@
  */
 #include <windows.h>
 #include "user32_private.h"
+#include "dde_private.h"
 
 HINSTANCE User32Instance;
 
@@ -74,6 +75,7 @@ BOOL WINAPI RavenInitControls(VOID)
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
+		InitializeCriticalSection(&dde_lock);
 		User32Instance = instance;
 		DisableThreadLibraryCalls(instance);
 		/* Registering here, ahead of every other library, lets later libraries subclass the built-in classes. */
