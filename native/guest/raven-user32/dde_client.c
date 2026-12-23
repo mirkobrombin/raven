@@ -184,3 +184,82 @@ void dde_fail_transactions(struct conversation *conversation, UINT error)
 		finish(conversation, transaction, NULL, error);
 	}
 }
+
+/* The server took a transaction or refused it. Its command, options or data come back with a refusal and go here. */
+void dde_answered(struct conversation *conversation, WORD status, UINT_PTR second)
+{
+	struct transaction *transaction;
+	for (transaction = conversation->transactions; transaction; transaction = transaction->next) {
+		if (transaction->done)
+			continue;
+		if (transaction->type == XTYP_EXECUTE ? second == (UINT_PTR)transaction->memory : transaction->item == (ATOM)second)
+			break;
+	}
+	/* An answer that came too late: its caller has gone, and what it brings back goes here. */
+	if (!transaction) {
+		if (second > 0xffff)
+			GlobalFree((HGLOBAL)second);
+		else
+			GlobalDeleteAtom((ATOM)second);
+		return;
+	}
+	if (transaction->type != XTYP_EXECUTE)
+		GlobalDeleteAtom((ATOM)second);
+	else
+		GlobalFree(transaction->memory);
+	transaction->status = status;
+	if (transaction->type == XTYP_ADVSTART && !(status & DDE_FACK))
+		GlobalFree(transaction->memory);
+	if (status & DDE_FACK) {
+		if (transaction->type == XTYP_ADVSTART)
+			++conversation->advises;
+		else if (transaction->type == XTYP_ADVSTOP && conversation->advises)
+			--conversation->advises;
+		conversation->status = conversation->advises ? conversation->status | ST_ADVISE : conversation->status & ~ST_ADVISE;
+	}
+	/* A server takes a request by sending its data, so an answer to one is always a refusal. */
+	finish(conversation, transaction, NULL, status & DDE_FBUSY ? DMLERR_BUSY :
+		status & DDE_FACK && transaction->type != XTYP_REQUEST ? DMLERR_NO_ERROR : DMLERR_NOTPROCESSED);
+}
+
+/* Data of the server: what a request asked for, or an update of a linked item, without data when the link only tells of changes. */
+void dde_received(struct conversation *conversation, HGLOBAL memory, ATOM item)
+{
+	const WORD *header = memory ? GlobalLock(memory) : NULL;
+	struct transaction *transaction = NULL;
+	struct data *data = NULL;
+	WORD flags = 0, status = DDE_FACK;
+	UINT format = 0;
+	HDDEDATA reply;
+	if (header) {
+		const SIZE_T size = GlobalSize(memory);
+		flags = header[0];
+		format = header[1];
+		data = dde_make_data(conversation->instance->id, header + 2, size > 4 ? (DWORD)size - 4 : 0, 0, (HSZ)(ULONG_PTR)item, format, 0);
+		GlobalUnlock(memory);
+		if (data)
+			data->received = TRUE;
+		if (flags & DDE_FRELEASE)
+			GlobalFree(memory);
+		for (transaction = conversation->transactions; transaction; transaction = transaction->next)
+			if (!transaction->done && transaction->type == XTYP_REQUEST && transaction->item == item && transaction->format == format)
+				break;
+	}
+	if (transaction && ((flags & DDE_FREQUESTED) || !conversation->advises)) {
+		transaction->status = DDE_FACK;
+		finish(conversation, transaction, data, data ? DMLERR_NO_ERROR : DMLERR_MEMORY_ERROR);
+	} else if (flags & DDE_FREQUESTED) {
+		dde_drop_data(data);
+	} else {
+		reply = dde_call(conversation->instance, XTYP_ADVDATA, format, conversation, conversation->topic, item, data, 0, 0);
+		dde_drop_data(data);
+		status = (WORD)(ULONG_PTR)reply;
+	}
+	if (flags & DDE_FACKREQ) {
+		const LPARAM lparam = PackDDElParam(WM_DDE_ACK, status, item);
+		if (dde_post(conversation, WM_DDE_ACK, lparam))
+			return;
+		FreeDDElParam(WM_DDE_ACK, lparam);
+	}
+	GlobalDeleteAtom(item);
+}
