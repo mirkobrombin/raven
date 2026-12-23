@@ -512,12 +512,9 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(1344);
 			return;
 		}
-		const uint32_t mask = call.u32(mask_argument);
-		std::memcpy(entry.data() + 2, &entry_size16, 2);
-		std::memcpy(entry.data() + 4, &mask, 4);
-		const auto sid = call.read(sid_address, length);
-		std::memcpy(entry.data() + 8, sid.data(), length);
+		std::memcpy(entry.data() + 2, &entry_size, 2);
 		call.write(call[0] + used, entry);
+		call.store<uint8_t>(call[0], std::max(header[0], uint8_t(call.u32(1))));
 		call.store<uint16_t>(call[0] + 4, uint16_t(count + 1));
 		call.ret(1);
 	};
@@ -1512,6 +1509,7 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 				static const std::pair<uint32_t, const char *> rights[] = {{0x1f01ff, "FA"}, {0x120089, "FR"}, {0x120116, "FW"},
 					{0x1200a0, "FX"}, {0xf003f, "KA"}, {0x20019, "KR"}, {0x20006, "KW"}, {0x10000000, "GA"}, {0x80000000, "GR"},
 					{0x40000000, "GW"}, {0x20000000, "GX"}};
+				bool known = true;
 				const auto acl_text = [&](uint64_t acl, uint16_t protect, uint16_t requested, uint16_t inherited) {
 					std::string text;
 					if (control & protect) text += "P";
@@ -1526,10 +1524,13 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 						const uint16_t size = uint16_t(head[2] | head[3] << 8);
 						uint32_t mask;
 						std::memcpy(&mask, head.data() + 4, 4);
-						static const std::map<uint8_t, const char *> types{{0, "A"}, {1, "D"}, {2, "AU"}, {3, "AL"}, {0x11, "ML"}};
-						const auto type = types.find(head[0]);
-						text += "(";
-						text += type == types.end() ? "A" : type->second;
+						const auto type = std::find_if(std::begin(entry_types), std::end(entry_types), [&](const auto &item) { return item.second == head[0]; });
+						// A list with an entry this language has no name for here is not told at all, rather than told wrong.
+						if (type == std::end(entry_types)) {
+							known = false;
+							return text;
+						}
+						text += "(" + to_utf8(type->first);
 						text += ";";
 						static const std::pair<uint8_t, const char *> flags[] = {{0x1, "OI"}, {0x2, "CI"}, {0x4, "NP"}, {0x8, "IO"},
 							{0x10, "ID"}, {0x40, "SA"}, {0x80, "FA"}};
@@ -1545,7 +1546,21 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 							std::snprintf(hex, sizeof hex, "0x%x", mask);
 							text += hex;
 						}
-						text += ";;;" + sid_text(entry + 8) + ")";
+						uint64_t at = entry + 8;
+						const uint32_t present = object_entry(head[0]) ? call.load<uint32_t>(at) : 0;
+						at += object_entry(head[0]) ? 4 : 0;
+						for (const uint32_t bit : {1, 2}) {
+							text += ";";
+							if (!(present & bit))
+								continue;
+							Guid guid;
+							const auto bytes = call.read(at, guid.size());
+							std::copy(bytes.begin(), bytes.end(), guid.begin());
+							const auto braced = to_utf8(guid_text(guid));
+							text += braced.substr(1, braced.size() - 2);
+							at += guid.size();
+						}
+						text += ";" + sid_text(at) + ")";
 						if (size < 8)
 							break;
 						entry += size;
@@ -1558,6 +1573,10 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 				if ((information & 2) && part(1)) text += "G:" + sid_text(part(1));
 				if ((information & 4) && (control & 0x4)) text += "D:" + acl_text(part(3), 0x1000, 0x100, 0x400);
 				if ((information & 8) && (control & 0x10)) text += "S:" + acl_text(part(2), 0x2000, 0x200, 0x800);
+				if (!known) {
+					call.fail(1336);
+					return;
+				}
 				const size_t unit = wide ? 2 : 1;
 				const auto memory = context.allocator.allocate((text.size() + 1) * unit, true);
 				if (!memory) {
@@ -1915,10 +1934,25 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint16_t>(call[0] + 4, uint16_t(count + added_count));
 		call.ret(1);
 	});
-	registry.add("AddAccessAllowedAce", 4, [add_ace](ApiCall &call) { add_ace(call, 0, false); });
-	registry.add("AddAccessDeniedAce", 4, [add_ace](ApiCall &call) { add_ace(call, 1, false); });
-	registry.add("AddAccessAllowedAceEx", 5, [add_ace](ApiCall &call) { add_ace(call, 0, true); });
-	registry.add("AddAccessDeniedAceEx", 5, [add_ace](ApiCall &call) { add_ace(call, 1, true); });
+	registry.add("AddAccessAllowedAce", 4, [add_entry](ApiCall &call) { add_entry(call, 0, 0, call.u32(2), call[3], 0, 0); });
+	registry.add("AddAccessDeniedAce", 4, [add_entry](ApiCall &call) { add_entry(call, 1, 0, call.u32(2), call[3], 0, 0); });
+	registry.add("AddAccessAllowedAceEx", 5, [add_entry](ApiCall &call) { add_entry(call, 0, uint8_t(call.u32(2)), call.u32(3), call[4], 0, 0); });
+	registry.add("AddAccessDeniedAceEx", 5, [add_entry](ApiCall &call) { add_entry(call, 1, uint8_t(call.u32(2)), call.u32(3), call[4], 0, 0); });
+	registry.add("AddAccessAllowedObjectAce", 7, [add_entry](ApiCall &call) {
+		add_entry(call, 5, uint8_t(call.u32(2)), call.u32(3), call[6], call[4], call[5]);
+	});
+	registry.add("AddAccessDeniedObjectAce", 7, [add_entry](ApiCall &call) {
+		add_entry(call, 6, uint8_t(call.u32(2)), call.u32(3), call[6], call[4], call[5]);
+	});
+	// Entries for the audit say in their flags whether successes (0x40) and failures (0x80) are written down.
+	const auto audited = [](ApiCall &call, size_t successes) { return uint8_t((call.u32(successes) ? 0x40 : 0) | (call.u32(successes + 1) ? 0x80 : 0)); };
+	registry.add("AddAuditAccessAce", 6, [add_entry, audited](ApiCall &call) { add_entry(call, 2, audited(call, 4), call.u32(2), call[3], 0, 0); });
+	registry.add("AddAuditAccessAceEx", 7, [add_entry, audited](ApiCall &call) {
+		add_entry(call, 2, uint8_t(call.u32(2) | audited(call, 5)), call.u32(3), call[4], 0, 0);
+	});
+	registry.add("AddAuditAccessObjectAce", 9, [add_entry, audited](ApiCall &call) {
+		add_entry(call, 7, uint8_t(call.u32(2) | audited(call, 7)), call.u32(3), call[6], call[4], call[5]);
+	});
 }
 
 }
