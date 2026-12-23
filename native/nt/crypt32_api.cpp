@@ -549,7 +549,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 	auto &objects = context.objects;
 	auto &allocator = context.allocator;
 	// A certificate context in the guest points at its encoded bytes and at a CERT_INFO with the fields programs read most.
-	const auto make_context = [&allocator](ApiCall &call, const std::vector<uint8_t> &encoded, uint64_t store) -> uint64_t {
+	const auto make_context = [&allocator](ApiCall &call, const Encoding &encoded, uint64_t store) -> uint64_t {
 		const auto certificate = parse_certificate(encoded);
 		if (!certificate)
 			return 0;
@@ -670,6 +670,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		(void)issuer_unique; (void)subject_unique;
 		call.write(block, image);
+		name_context(block, encoded);
 		return block;
 	};
 		// Where the fields the trust helpers read lie in CRYPT_PROVIDER_DATA, CRYPT_PROVIDER_SGNR and CRYPT_PROVIDER_CERT, and their sizes.
@@ -765,6 +766,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 				peer_stores->by_context.erase(found);
 			}
 		}
+		forget_context(certificate);
 		allocator.release(certificate);
 		if (store && close_store)
 			objects.close(store);
@@ -882,14 +884,15 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		call.ret(1);
 	});
-	// A link is kept as a copy: the stores hold encoded certificates, so the linked one reads the same either way.
-	const auto add_certificate = [&objects, encoded_of, make_context, add_to_store](ApiCall &call) {
+	// A link is the element itself, and shares its properties; otherwise the store gets one of its own.
+	const auto add_certificate = [&objects, encoded_of, make_context, add_to_store](ApiCall &call, bool link) {
 		const auto store = objects.object_as<CertificateStore>(call[0]);
 		if (!store || !call[1]) {
 			call.fail(store ? 87 : 6);
 			return;
 		}
-		const auto encoded = encoded_of(call, call[1]);
+		const auto element = encoded_of(call, call[1]);
+		const auto encoded = link ? element : element.apart();
 		Encoding kept;
 		if (const uint32_t error = add_to_store(*store, encoded, call.u32(2), kept)) {
 			call.fail(error);
@@ -901,14 +904,15 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		call.ret(1);
 	};
-	registry.add("CertAddCertificateContextToStore", 4, add_certificate);
-	registry.add("CertAddCertificateLinkToStore", 4, add_certificate);
+	registry.add("CertAddCertificateContextToStore", 4, [add_certificate](ApiCall &call) { add_certificate(call, false); });
+	registry.add("CertAddCertificateLinkToStore", 4, [add_certificate](ApiCall &call) { add_certificate(call, true); });
 	registry.add("CertDuplicateCertificateContext", 1, [encoded_of, make_context](ApiCall &call) {
 		if (!call[0]) {
 			call.ret(0);
 			return;
 		}
-		call.ret(make_context(call, encoded_of(call, call[0]), 0));
+		// It names the store of the first one, where a program that walks the store deletes the certificate through its duplicate.
+		call.ret(make_context(call, encoded_of(call, call[0]), call.load_pointer(call[0] + 4 * call.pointer_width())));
 	});
 	registry.add("CertFreeCertificateContext", 1, [release_context](ApiCall &call) {
 		if (call[0])
@@ -921,11 +925,12 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		if (chain.empty() || !parse_certificate(chain.front()))
 			return 0;
 		auto store = std::make_shared<CertificateStore>();
-		store->certificates = chain;
+		store->certificates.assign(chain.begin(), chain.end());
+		const auto leaf = store->certificates.front();
 		const auto made = objects.add_object(store);
 		if (made.status)
 			return 0;
-		const auto certificate = make_context(call, chain.front(), made.value);
+		const auto certificate = make_context(call, leaf, made.value);
 		if (!certificate) {
 			objects.close(made.value);
 			return 0;
@@ -944,14 +949,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		// The previous context says where the walk stands: it names the store and the certificate it was made from.
 		size_t next = 0;
 		if (call[1]) {
-			const size_t width = call.pointer_width();
-			const auto size = call.load<uint32_t>(call[1] + (width == 4 ? 8 : 16));
-			const auto bytes = call.read(call.load_pointer(call[1] + (width == 4 ? 4 : 8)), size);
-			for (size_t index = 0; index < certificates.size(); ++index)
-				if (certificates[index] == bytes) {
-					next = index + 1;
-					break;
-				}
+			if (const auto at = find_element(certificates, certificate_encoding(call, call[1])); at != certificates.end())
+				next = size_t(at - certificates.begin()) + 1;
 			release_context(call[1], false);
 		}
 		if (next >= certificates.size()) {
@@ -962,7 +961,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 	});
 	// The Windows structures of a chain: CERT_CHAIN_CONTEXT, one CERT_SIMPLE_CHAIN and a CERT_CHAIN_ELEMENT for each certificate, signer
 	// first; null when the guest has no room for them.
-	const auto write_chain = [&allocator, make_context](ApiCall &call, const std::vector<std::vector<uint8_t>> &chain, uint32_t status,
+	const auto write_chain = [&allocator, make_context](ApiCall &call, const std::vector<Encoding> &chain, uint32_t status,
 		bool anchored) -> uint64_t {
 		// Layouts of the three structures.
 		const size_t width = call.pointer_width();
@@ -1052,7 +1051,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			call.fail(87);
 			return;
 		}
-		const auto leaf = parse_certificate(encoded_of(call, call[1]));
+		// What the chain can be built from: the certificate itself first, and those of the store the program gives.
+		std::vector<Encoding> elements{encoded_of(call, call[1])};
+		const auto leaf = parse_certificate(elements.front());
 		if (!leaf) {
 			call.fail(error_asn1_bad_tag);
 			return;
@@ -1069,10 +1070,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		std::vector<X509Pointer> held;
 		if (const auto extra = objects.object_as<CertificateStore>(call[3]))
-			for (const auto &encoded : extra->all())
+			for (auto &encoded : extra->all())
 				if (auto parsed = parse_certificate(encoded)) {
 					sk_X509_push(untrusted, parsed.get());
 					held.push_back(std::move(parsed));
+					elements.push_back(std::move(encoded));
 				}
 		X509_STORE_CTX_init(verify, trust_anchors(), leaf.get(), untrusted);
 		X509_STORE_CTX_set_flags(verify, X509_V_FLAG_TRUSTED_FIRST);
@@ -1100,11 +1102,14 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		});
 		X509_verify_cert(verify);
 		STACK_OF(X509) *built = X509_STORE_CTX_get0_chain(verify);
-		std::vector<std::vector<uint8_t>> chain;
-		for (int index = 0; built && index < sk_X509_num(built); ++index)
-			chain.push_back(der_of(sk_X509_value(built, index)));
+		std::vector<Encoding> chain;
+		for (int index = 0; built && index < sk_X509_num(built); ++index) {
+			const Encoding encoded = der_of(sk_X509_value(built, index));
+			const auto known = std::find(elements.begin(), elements.end(), encoded);
+			chain.push_back(known != elements.end() ? *known : encoded);
+		}
 		if (chain.empty())
-			chain.push_back(der_of(leaf.get()));
+			chain.push_back(elements.front());
 		if (withdrawn_root(chain.back()))
 			found |= trust_untrusted_root;
 		const bool anchored = !(found & (trust_partial_chain | trust_untrusted_root));
@@ -1222,7 +1227,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 				value = key_identifier(certificate.get());
 		}
 		if (value.empty())
-			value = certificate_properties().value(encoded, call.u32(1));
+			value = encoded.property(call.u32(1));
 		if (value.empty()) {
 			call.fail(not_found);
 			return;
@@ -1392,7 +1397,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			const auto offsets = provider_layout(width);
 			const auto &result = state->result;
 			const uint32_t chain_status = result.anchored ? 0 : result.status == 0x800b010aU ? trust_partial_chain : trust_untrusted_root;
-			const auto chain = write_chain(call, result.chain, chain_status, result.anchored);
+			const auto chain = write_chain(call, {result.chain.begin(), result.chain.end()}, chain_status, result.anchored);
 			const size_t certs_at = (offsets.data_size + offsets.signer_size + 15) / 16 * 16;
 			const size_t total = certs_at + result.chain.size() * offsets.cert_size;
 			const auto block = context.allocator.allocate(total, true);
@@ -1506,12 +1511,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		const size_t width = call.pointer_width();
 		size_t next = 0;
 		if (call[5]) {
-			const auto previous = encoded_of(call, call[5]);
-			for (size_t index = 0; index < certificates.size(); ++index)
-				if (certificates[index] == previous) {
-					next = index + 1;
-					break;
-				}
+			if (const auto at = find_element(certificates, encoded_of(call, call[5])); at != certificates.end())
+				next = size_t(at - certificates.begin()) + 1;
 			release_context(call[5], false);
 		}
 		const uint32_t type = call.u32(3);
@@ -1554,9 +1555,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 				hash.resize(size);
 				match = blob(call[4]) == hash;
 			} else if (type == find_property && call[4]) {
-				match = !certificate_properties().value(certificates[next], call.load<uint32_t>(call[4])).empty();
+				match = !certificates[next].property(call.load<uint32_t>(call[4])).empty();
 			} else if (type == find_private_key) {
-				match = certificate_properties().key(certificates[next]) || !certificate_properties().value(certificates[next], 2).empty();
+				match = certificates[next].key() || !certificates[next].property(2).empty();
 			} else if (type == find_public_key && call[4]) {
 				match = encoded_public_key(call, call[4]) == der_encoding(i2d_X509_PUBKEY, X509_get_X509_PUBKEY(certificate.get()));
 			} else if (type == find_issuer_of && call[4]) {
