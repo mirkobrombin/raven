@@ -161,3 +161,95 @@ static BOOL call_back(reader *self)
 static HRESULT tell_later(reader *self) { return IMFMediaSource_QueueEvent(self->source, MEUnknown, &GUID_NULL, S_OK, NULL); }
 
 /* ---- events ---- */
+
+static void stream_event(reader_stream *stream, MediaEventType type, HRESULT status, const PROPVARIANT *value)
+{
+	IMFSample *sample;
+	LONGLONG time = 0;
+	DWORD told;
+	switch (type) {
+	case MEStreamStarted:
+	case MEStreamSeeked:
+		if (stream->starting && !--stream->starting) {
+			stream->requested = 0;
+			request(stream);
+		}
+		break;
+	case MEMediaSample:
+		if (stream->starting || value->vt != VT_UNKNOWN || FAILED(IUnknown_QueryInterface(value->punkVal, &IID_IMFSample, (void **)&sample)))
+			break;
+		if (stream->requested)
+			--stream->requested;
+		if (FAILED(IMFSample_GetSampleTime(sample, &time)) || time >= stream->reached) {
+			deliver(stream, sample, time, stream->changed ? MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED : 0, status);
+			stream->changed = FALSE;
+		} else {
+			request(stream);
+		}
+		IMFSample_Release(sample);
+		break;
+	case MEEndOfStream:
+		if (stream->starting)
+			break;
+		stream->ended = TRUE;
+		stream->requested = 0;
+		for (told = 0; !told || told < stream->wanted; ++told)
+			deliver(stream, NULL, 0, MF_SOURCE_READERF_ENDOFSTREAM, S_OK);
+		break;
+	case MEStreamTick:
+		if (!stream->starting)
+			deliver(stream, NULL, value->vt == VT_I8 ? value->hVal.QuadPart : 0, MF_SOURCE_READERF_STREAMTICK, S_OK);
+		break;
+	}
+}
+
+static void source_event(reader *self, MediaEventType type, HRESULT status, const PROPVARIANT *value)
+{
+	IMFMediaStream *stream;
+	IMFStreamDescriptor *descriptor;
+	DWORD index;
+	if (type == MEError || FAILED(status)) {
+		self->failed = FAILED(status) ? status : E_FAIL;
+		for (index = 0; index < self->count; ++index)
+			if (self->streams[index].wanted)
+				deliver(&self->streams[index], NULL, 0, MF_SOURCE_READERF_ERROR, self->failed);
+		return;
+	}
+	if (type != MENewStream || value->vt != VT_UNKNOWN || FAILED(IUnknown_QueryInterface(value->punkVal, &IID_IMFMediaStream, (void **)&stream)))
+		return;
+	if (SUCCEEDED(IMFMediaStream_GetStreamDescriptor(stream, &descriptor))) {
+		for (index = 0; index < self->count; ++index)
+			if (self->streams[index].descriptor == descriptor && !self->streams[index].stream) {
+				self->streams[index].stream = stream;
+				IMFMediaStream_AddRef(stream);
+				IMFMediaStream_BeginGetEvent(stream, &self->streams[index].listener.face, NULL);
+			}
+		IMFStreamDescriptor_Release(descriptor);
+	}
+	IMFMediaStream_Release(stream);
+}
+
+static HRESULT WINAPI listener_query(IMFAsyncCallback *self, REFIID iid, void **out)
+{
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFAsyncCallback) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFAsyncCallback_AddRef(self);
+	return S_OK;
+}
+
+static void free_reader(reader *self);
+
+/* The listeners keep the reader's memory; the program's references are counted apart, so that its last one can stop the source. */
+static ULONG WINAPI listener_reference(IMFAsyncCallback *self) { return (ULONG)InterlockedIncrement(&((listener *)self)->reader->references); }
+
+static ULONG WINAPI listener_release(IMFAsyncCallback *self)
+{
+	reader *const owner = ((listener *)self)->reader;
+	const LONG left = InterlockedDecrement(&owner->references);
+	if (!left)
+		free_reader(owner);
+	return (ULONG)left;
+}
+
+static HRESULT WINAPI listener_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
