@@ -165,3 +165,77 @@ static BOOL verify_digest(struct message *message)
 		return FALSE;
 	return (size == message->digest.size && !memcmp(digest, message->digest.data, size)) || refuse((DWORD)CRYPT_E_HASH_VALUE);
 }
+
+static BOOL decrypt(struct message *message, const CMSG_CTRL_DECRYPT_PARA *how)
+{
+	struct recipient_parts recipient;
+
+	if (!message->encrypted)
+		return refuse((DWORD)CRYPT_E_ALREADY_DECRYPTED);
+	if (how->dwRecipientIndex >= message->recipients.count)
+		return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+	if (!read_recipient((struct span){message->recipients.at[how->dwRecipientIndex].data, message->recipients.at[how->dwRecipientIndex].size}, &recipient) ||
+		!decrypt_content(message, how, &recipient))
+		return FALSE;
+	message->encrypted = FALSE;
+	message->recipient = how->dwRecipientIndex;
+	return stream_content(message);
+}
+
+/* Puts a signer back together with other attributes that are not signed. */
+static BOOL replace_signer(struct message *message, DWORD index, const struct buffer *attributes)
+{
+	struct buffer *signer = &message->signers.at[index], changed = {0};
+	struct span from = {signer->data, signer->size};
+	struct signer_parts parts;
+	struct element all;
+	DWORD start, kept;
+
+	if (!read_signer(from, &parts) || !der_next(&from, &all))
+		return FALSE;
+	kept = (DWORD)(parts.signature.data + parts.signature.size - all.content.data);
+	start = der_open(&changed, DER_SEQUENCE);
+	buffer_put(&changed, all.content.data, kept);
+	if (attributes->size)
+		der_put(&changed, 0xa1, attributes->data, attributes->size);
+	der_close(&changed, start);
+	if (changed.failed || attributes->failed) {
+		buffer_free(&changed);
+		return FALSE;
+	}
+	buffer_free(signer);
+	*signer = changed;
+	return TRUE;
+}
+
+/* Adds an encoded attribute to those of a signer that are not signed, or takes the one at a place out. */
+static BOOL change_attributes(struct message *message, DWORD index, const CRYPT_DATA_BLOB *added, DWORD removed)
+{
+	struct signer_parts signer;
+	struct element all, attribute;
+	struct buffer attributes = {0};
+	BOOL found = FALSE, done;
+	DWORD at = 0;
+
+	if (index >= message->signers.count)
+		return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+	if (!read_signer((struct span){message->signers.at[index].data, message->signers.at[index].size}, &signer))
+		return FALSE;
+	if (!signer.other_attributes.size || !der_next(&signer.other_attributes, &all))
+		all.content.size = 0;
+	for (; der_next(&all.content, &attribute); ++at) {
+		if (!added && at == removed)
+			found = TRUE;
+		else
+			buffer_put(&attributes, attribute.whole.data, attribute.whole.size);
+	}
+	if (added) {
+		buffer_put(&attributes, added->pbData, added->cbData);
+	} else if (!found) {
+		buffer_free(&attributes);
+		return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+	}
+	done = replace_signer(message, index, &attributes);
+	buffer_free(&attributes);
+	return done;
+}
