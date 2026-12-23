@@ -186,3 +186,95 @@ static HRESULT STDMETHODCALLTYPE test_device(IDirect3DDeviceManager9 *face, HAND
 	ReleaseSRWLockShared(&manager->lock);
 	return status;
 }
+
+static HRESULT STDMETHODCALLTYPE lock_device(IDirect3DDeviceManager9 *face, HANDLE handle, IDirect3DDevice9 **out, WINBOOL block)
+{
+	struct manager *const manager = from(face);
+	const DWORD self = GetCurrentThreadId();
+	IDirect3DStateBlock9 *state = NULL;
+	struct opened *opened;
+	HRESULT status = S_OK;
+
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	AcquireSRWLockExclusive(&manager->lock);
+	/* The handle may be closed or become stale while the thread waits. */
+	while ((opened = find(manager, handle)) && !opened->stale && manager->held && manager->owner != self && block)
+		SleepConditionVariableSRW(&manager->freed, &manager->lock, INFINITE, 0);
+	if (!opened) {
+		status = E_HANDLE;
+	} else if (opened->stale) {
+		status = DXVA2_E_NEW_VIDEO_DEVICE;
+	} else if (manager->held && manager->owner != self) {
+		status = DXVA2_E_VIDEO_DEVICE_LOCKED;
+	} else {
+		manager->owner = self;
+		++manager->held;
+		++opened->held;
+		IDirect3DDevice9_AddRef(manager->device);
+		*out = manager->device;
+		state = opened->state;
+		opened->state = NULL;
+	}
+	ReleaseSRWLockExclusive(&manager->lock);
+	if (state) {
+		IDirect3DStateBlock9_Apply(state);
+		IDirect3DStateBlock9_Release(state);
+	}
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE unlock_device(IDirect3DDeviceManager9 *face, HANDLE handle, WINBOOL save)
+{
+	struct manager *const manager = from(face);
+	IDirect3DStateBlock9 *state = NULL;
+	IDirect3DDevice9 *device = NULL;
+	struct opened *opened;
+	HRESULT status = S_OK;
+
+	AcquireSRWLockShared(&manager->lock);
+	opened = find(manager, handle);
+	if (!opened)
+		status = E_HANDLE;
+	else if (opened->stale)
+		status = DXVA2_E_NEW_VIDEO_DEVICE;
+	else if (!opened->held)
+		status = E_INVALIDARG;
+	else if (save) {
+		device = manager->device;
+		IDirect3DDevice9_AddRef(device);
+	}
+	ReleaseSRWLockShared(&manager->lock);
+	if (FAILED(status))
+		return status;
+	/* The state is read while the device is still held, and given back when the handle next locks it. */
+	if (device) {
+		status = IDirect3DDevice9_CreateStateBlock(device, D3DSBT_ALL, &state);
+		if (FAILED(status))
+			state = NULL;
+		IDirect3DDevice9_Release(device);
+	}
+	AcquireSRWLockExclusive(&manager->lock);
+	opened = find(manager, handle);
+	if (opened && opened->held) {
+		IDirect3DStateBlock9 *const old = opened->state;
+
+		opened->state = state;
+		state = old;
+		let_go(manager, opened, 1);
+	}
+	ReleaseSRWLockExclusive(&manager->lock);
+	WakeAllConditionVariable(&manager->freed);
+	if (state)
+		IDirect3DStateBlock9_Release(state);
+	return status;
+}
+
+EXPORT HRESULT WINAPI DXVA2CreateVideoService(IDirect3DDevice9 *device, REFIID id, void **out)
+{
+	if (!device || !id || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return IDirect3DDevice9_QueryInterface(device, id, out);
+}
