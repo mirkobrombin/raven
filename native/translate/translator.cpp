@@ -525,6 +525,8 @@ bool BlockTranslator::ordered(const Operand &memory) const
 Address BlockTranslator::address(const Operand &memory, bool plain_base)
 {
 	const bool truncate = current->address_size == 4;
+	const bool segmented = memory.segment == Segment::gs || memory.segment == Segment::fs;
+	const int64_t segment_base = memory.segment == Segment::gs ? state_offset::gs_base : state_offset::fs_base;
 	uint8_t base = a64::zr;
 	int64_t offset = memory.value;
 	constant_address = false;
@@ -546,8 +548,8 @@ Address BlockTranslator::address(const Operand &memory, bool plain_base)
 		a.add(address_register, base, host_register[memory.index], Shift::lsl, shift_amount);
 		base = address_register;
 	}
-	if (memory.segment == Segment::gs || memory.segment == Segment::fs) {
-		a.ldr(s5, state_register, memory.segment == Segment::gs ? state_offset::gs_base : state_offset::fs_base, 8);
+	if (segmented && !truncate) {
+		a.ldr(s5, state_register, segment_base, 8);
 		a.add(address_register, base == a64::zr ? s5 : base, base == a64::zr ? a64::zr : s5);
 		base = address_register;
 	}
@@ -564,8 +566,14 @@ Address BlockTranslator::address(const Operand &memory, bool plain_base)
 			a.add(address_register, base, s5);
 		} else if (base != address_register)
 			a.mov(address_register, base);
-		if (truncate)
+		if (truncate) {
 			a.mov(address_register, address_register, false);
+			// The segment base comes after the cut.
+			if (segmented) {
+				a.ldr(s5, state_register, segment_base, 8);
+				a.add(address_register, address_register, s5);
+			}
+		}
 		return {address_register, 0};
 	}
 	return {base, offset};

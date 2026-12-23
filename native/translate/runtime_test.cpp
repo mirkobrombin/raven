@@ -401,6 +401,30 @@ static void gives_native_functions_the_guest_state()
 }
 
 // Translated SSE code relies on FEAT_AFP (FPCR.AH): a runtime in this process refuses to start on a CPU without it.
+// A 32-bit address is cut to 32 bits before the segment base is added, so the base stays whole.
+static void adds_the_segment_base_to_a_32_bit_address()
+{
+	RawCode memory;
+	JitCodeCache cache(1 << 20);
+	Runtime runtime(memory, cache);
+	std::vector<uint8_t> stack(1 << 12);
+	volatile uint64_t words[2] = {0x1111111111111111, 0x2222222222222222};
+	CpuState &state = runtime.state();
+	state.gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
+	state.gpr[rcx] = 0x7700000000;
+	state.gpr[rdx] = 0x33ffffffff;
+	state.fs_base = state.gs_base = reinterpret_cast<uint64_t>(words);
+	// mov rax, fs:[ecx + 8]; ret
+	RunResult result = runtime.call(memory.add({0x67, 0x64, 0x48, 0x8b, 0x41, 0x08, 0xc3}));
+	check(result.reason == ExitReason::returned && result.value == words[1], "fs:[ecx + 8] read " + describe(result));
+	// mov rax, gs:[edx + 1]; ret: the sum wraps at 32 bits.
+	result = runtime.call(memory.add({0x67, 0x65, 0x48, 0x8b, 0x42, 0x01, 0xc3}));
+	check(result.reason == ExitReason::returned && result.value == words[0], "gs:[edx + 1] read " + describe(result));
+	// fld qword fs:[ecx + 8]; fstp qword gs:[edx + 1]; ret: the same addresses for the x87 core.
+	runtime.call(memory.add({0x67, 0x64, 0xdd, 0x41, 0x08, 0x67, 0x65, 0xdd, 0x5a, 0x01, 0xc3}));
+	check(words[0] == 0x2222222222222222, "fstp gs:[edx + 1] did not store");
+}
+
 static void refuses_a_cpu_without_afp()
 {
 	RawCode memory;
@@ -444,6 +468,7 @@ int main(int argc, char **argv)
 		{"XMM registers across exits", keeps_xmm_across_exits},
 		{"XMM6 across native calls", keeps_xmm6_across_native_calls},
 		{"guest state in native functions", gives_native_functions_the_guest_state},
+		{"fs: and gs: with a 32-bit address", adds_the_segment_base_to_a_32_bit_address},
 		{"no FEAT_AFP, no runtime", refuses_a_cpu_without_afp},
 	};
 	for (const auto &[name, run] : cases) {
