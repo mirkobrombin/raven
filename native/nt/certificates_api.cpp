@@ -679,7 +679,8 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 // information, and hands a provider that has it open; zero when the key is no RSA one.
 uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *key, const KeyProvider &named)
 {
-	constexpr uint32_t new_key_set = 8;
+	constexpr uint32_t new_key_set = 8, machine_key_set = 0x20;
+	const uint32_t place = named.flags & machine_key_set;
 	const size_t width = call.pointer_width();
 	const auto text = [&call](const std::u16string &value) {
 		std::vector<uint8_t> bytes((value.size() + 1) * 2);
@@ -687,10 +688,10 @@ uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *ke
 		return call.lend(std::move(bytes));
 	};
 	const auto out = call.lend(std::vector<uint8_t>(width)), container = text(named.container);
-	if (serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, 0}))
+	if (serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place}))
 		return call.load_pointer(out);
 	const auto blob = key ? rsa_private_blob(key, false) : std::vector<uint8_t>();
-	if (blob.empty() || !serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, new_key_set}))
+	if (blob.empty() || !serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place | new_key_set}))
 		return 0;
 	const auto provider = call.load_pointer(out);
 	if (serve(registry, call, "CryptImportKey", {provider, call.lend(blob), blob.size(), 0, 0, out}))
@@ -827,7 +828,8 @@ void register_pfx(ApiRegistry &registry, KernelContext &context)
 	});
 	// PFXImportCertStore(file, password, flags): a memory store with the certificates of the file. The one its private key belongs to says
 	// which container holds the key.
-	registry.add("PFXImportCertStore", 3, [password_at, &context](ApiCall &call) {
+	registry.add("PFXImportCertStore", 3, [password_at, &context, &registry](ApiCall &call) {
+		constexpr uint32_t machine_key_set = 0x20, not_kept = 0x8000;
 		const auto file = parse_pfx(blob_bytes(call, call[0]));
 		if (!file) {
 			call.fail(error_bad_encoding);
@@ -860,8 +862,12 @@ void register_pfx(ApiRegistry &registry, KernelContext &context)
 			for (unsigned int index = 0; index < size; ++index)
 				container += {u"0123456789abcdef"[digest[index] >> 4], u"0123456789abcdef"[digest[index] & 15]};
 			if (held) {
+				const KeyProvider provider{container + u"}", u"Microsoft Enhanced Cryptographic Provider v1.0", 1, call.u32(2) & machine_key_set};
 				properties.keys[encoded] = held;
-				known[property_key_provider] = KeyProvider{container + u"}", u"Microsoft Enhanced Cryptographic Provider v1.0"}.packed();
+				known[property_key_provider] = provider.packed();
+				// The key goes into its container at once, where later runs find it by the certificate, unless the program wants it here alone.
+				if (const auto opened = call.u32(2) & not_kept ? 0 : open_container(registry, call, held.get(), provider))
+					serve(registry, call, "CryptReleaseContext", {opened, 0});
 			}
 			int length = 0;
 			if (const auto *alias = X509_alias_get0(leaf, &length); alias && length > 0) {
