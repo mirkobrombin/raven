@@ -234,3 +234,85 @@ static DWORD read_integer(const BYTE *data, ULONG size, BOOL is_signed, PSDP_ELE
 	}
 	return ERROR_SUCCESS;
 }
+
+EXPORT DWORD WINAPI BluetoothSdpGetElementData(LPBYTE stream, ULONG room, PSDP_ELEMENT_DATA out)
+{
+	ULONG head, size;
+	BYTE *content;
+
+	if (!stream || !out || !split_element(stream, room, &head, &size))
+		return ERROR_INVALID_PARAMETER;
+	content = stream + head;
+	out->type = (SDP_TYPE)(stream[0] >> 3);
+	out->specificType = SDP_ST_NONE;
+	switch (out->type) {
+	case SDP_TYPE_NIL:
+		return ERROR_SUCCESS;
+	case SDP_TYPE_UINT:
+	case SDP_TYPE_INT:
+		return read_integer(content, size, out->type == SDP_TYPE_INT, out);
+	case SDP_TYPE_BOOLEAN:
+		out->data.booleanVal = size ? content[0] : 0;
+		return size == 1 ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+	case SDP_TYPE_UUID:
+		if (size == 2) {
+			out->specificType = SDP_ST_UUID16;
+			out->data.uuid16 = (USHORT)read_number(content, 2);
+		} else if (size == 4) {
+			out->specificType = SDP_ST_UUID32;
+			out->data.uuid32 = (ULONG)read_number(content, 4);
+		} else if (size == 16) {
+			out->specificType = SDP_ST_UUID128;
+			read_guid(content, &out->data.uuid128);
+		} else {
+			return ERROR_INVALID_PARAMETER;
+		}
+		return ERROR_SUCCESS;
+	case SDP_TYPE_STRING:
+	case SDP_TYPE_URL:
+		out->data.string.value = content;
+		out->data.string.length = size;
+		return ERROR_SUCCESS;
+	case SDP_TYPE_SEQUENCE:
+	case SDP_TYPE_ALTERNATIVE:
+		/* A list is handed out whole, as the functions that walk through it take it. */
+		out->data.sequence.value = stream;
+		out->data.sequence.length = head + size;
+		return ERROR_SUCCESS;
+	default:
+		return ERROR_INVALID_PARAMETER;
+	}
+}
+
+/* The content of a list. */
+static BOOL open_list(const BYTE *stream, ULONG room, const BYTE **at, const BYTE **end)
+{
+	ULONG head, size;
+
+	if (!stream || !split_element(stream, room, &head, &size) || (stream[0] >> 3 != SDP_TYPE_SEQUENCE && stream[0] >> 3 != SDP_TYPE_ALTERNATIVE))
+		return FALSE;
+	*at = stream + head;
+	*end = *at + size;
+	return TRUE;
+}
+
+EXPORT DWORD WINAPI BluetoothSdpGetContainerElementData(LPBYTE stream, ULONG room, HBLUETOOTH_CONTAINER_ELEMENT *place, PSDP_ELEMENT_DATA out)
+{
+	const BYTE *at, *end;
+	ULONG head, size;
+	DWORD status;
+
+	if (!place || !out || !open_list(stream, room, &at, &end))
+		return ERROR_INVALID_PARAMETER;
+	if (*place)
+		at = *place;
+	if (at < stream || at > end)
+		return ERROR_INVALID_PARAMETER;
+	if (at == end)
+		return ERROR_NO_MORE_ITEMS;
+	if (!split_element(at, (ULONG)(end - at), &head, &size))
+		return ERROR_INVALID_PARAMETER;
+	status = BluetoothSdpGetElementData((BYTE *)at, head + size, out);
+	*place = (BYTE *)at + head + size;
+	return status;
+}
