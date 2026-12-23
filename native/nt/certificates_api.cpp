@@ -88,10 +88,15 @@ bool same_number(std::vector<uint8_t> first, std::vector<uint8_t> second)
 	return first == second;
 }
 
-uint64_t now_ticks()
+std::vector<std::string> use_names(const EXTENDED_KEY_USAGE *uses)
 {
-	const auto now = std::chrono::system_clock::now().time_since_epoch();
-	return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 100) + 116444736000000000ULL;
+	std::vector<std::string> names;
+	for (int index = 0; index < sk_ASN1_OBJECT_num(uses); ++index) {
+		char text[80] = {};
+		OBJ_obj2txt(text, sizeof text, sk_ASN1_OBJECT_value(uses, index), 1);
+		names.push_back(text);
+	}
+	return names;
 }
 
 // The uses a certificate's extended key usage names, as dotted identifiers; nothing when it names none.
@@ -99,26 +104,7 @@ std::optional<std::vector<std::string>> key_uses(X509 *certificate)
 {
 	const std::unique_ptr<EXTENDED_KEY_USAGE, decltype(&EXTENDED_KEY_USAGE_free)> uses(certificate ?
 		static_cast<EXTENDED_KEY_USAGE *>(X509_get_ext_d2i(certificate, NID_ext_key_usage, nullptr, nullptr)) : nullptr, EXTENDED_KEY_USAGE_free);
-	if (!uses)
-		return std::nullopt;
-	std::vector<std::string> names;
-	for (int index = 0; index < sk_ASN1_OBJECT_num(uses.get()); ++index) {
-		char text[80] = {};
-		OBJ_obj2txt(text, sizeof text, sk_ASN1_OBJECT_value(uses.get(), index), 1);
-		names.push_back(text);
-	}
-	return names;
-}
-
-// Serves a call through another function of the registry.
-uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
-{
-	const auto found = registry.find(name);
-	if (!found)
-		return 0;
-	auto inner = call.with(std::move(arguments));
-	found->second(inner);
-	return inner.result;
+	return uses ? std::optional(use_names(uses.get())) : std::nullopt;
 }
 
 std::vector<uint8_t> number_bytes(EVP_PKEY *key, const char *name, size_t size)
@@ -205,6 +191,68 @@ std::shared_ptr<EVP_PKEY> CertificateProperties::key(const std::vector<uint8_t> 
 	const std::lock_guard guard(lock);
 	const auto known = keys.find(certificate);
 	return known == keys.end() ? nullptr : known->second;
+}
+
+uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, uint32_t disposition, const std::function<bool(const Encoding &)> &same,
+	const std::function<bool(const Encoding &)> &newer, Encoding &kept)
+{
+	constexpr uint32_t add_new = 1, use_existing = 2, add_always = 4, add_newer = 6, add_newer_inherit = 7;
+	if (!disposition || disposition > add_newer_inherit)
+		return 0x80070057;
+	const auto found = disposition == add_always ? held.end() : std::find_if(held.begin(), held.end(), same);
+	kept = encoded;
+	if (found == held.end())
+		held.push_back(encoded);
+	else if (disposition == use_existing)
+		kept = *found;
+	else if (disposition == add_new || (disposition >= add_newer && !newer(*found)))
+		return 0x80092005;
+	else
+		*found = encoded;
+	return 0;
+}
+
+uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
+{
+	const auto found = registry.find(name);
+	if (!found)
+		return 0;
+	auto inner = call.with(std::move(arguments));
+	found->second(inner);
+	return inner.result;
+}
+
+uint64_t now_ticks()
+{
+	const auto now = std::chrono::system_clock::now().time_since_epoch();
+	return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 100) + 116444736000000000ULL;
+}
+
+uint64_t filetime_of(const ASN1_TIME *time)
+{
+	if (!time)
+		return 0;
+	int days = 0, seconds = 0;
+	ASN1_TIME *unix_epoch = ASN1_TIME_set(nullptr, 0);
+	if (!unix_epoch || !ASN1_TIME_diff(&days, &seconds, unix_epoch, time)) {
+		ASN1_STRING_free(unix_epoch);
+		return 0;
+	}
+	ASN1_STRING_free(unix_epoch);
+	const int64_t unix_seconds = int64_t(days) * 86400 + seconds;
+	return uint64_t(unix_seconds + 11644473600LL) * 10000000ULL;
+}
+
+std::vector<uint8_t> KeyProvider::packed() const
+{
+	std::vector<uint8_t> bytes;
+	for (const uint32_t word : {type, flags, use, uint32_t(container.size())})
+		bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&word), reinterpret_cast<const uint8_t *>(&word) + 4);
+	const auto text = container + provider;
+	bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(text.data()), reinterpret_cast<const uint8_t *>(text.data() + text.size()));
+	return bytes;
+}
+
 }
 
 CertificateProperties &certificate_properties()
