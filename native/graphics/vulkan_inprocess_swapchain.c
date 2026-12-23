@@ -49,6 +49,8 @@ struct swapchain {
 	VkSemaphore finished;
 	VkFence done;
 	PFN_vkGetSemaphoreFdKHR semaphore_fd;
+	// Signals a semaphore of an acquired image without a batch; null where the device cannot.
+	PFN_vkImportSemaphoreFdKHR import_semaphore;
 	struct raven_vulkan_swapchain door;
 };
 
@@ -262,6 +264,8 @@ static VkResult make_signals(struct swapchain *s, VkPhysicalDevice physical)
 	VkExternalSemaphoreProperties offered = {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, 0, 0, 0, 0};
 	DRIVER(vkGetPhysicalDeviceExternalSemaphoreProperties)(physical, &asked, &offered);
 	s->semaphore_fd = device_command(s->device, "vkGetSemaphoreFdKHR");
+	if (offered.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT)
+		s->import_semaphore = device_command(s->device, "vkImportSemaphoreFdKHR");
 	if (!s->semaphore_fd || !(offered.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
 		return VK_SUCCESS;
 	const VkExportSemaphoreCreateInfo export = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, 0, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
@@ -460,10 +464,16 @@ static uint64_t linux_acquire(void *record)
 		r->result = r->timeout ? VK_TIMEOUT : VK_NOT_READY;
 		return 0;
 	}
-	// The semaphore and fence the program waits on, and the image back from the runtime.
+	// The semaphore and fence the program waits on, and the image back from the runtime. A semaphore alone is signaled as a sync file
+	// that is done, and the image comes back in a batch on the queue that presented it, ahead of what the program draws there next: a
+	// batch on the library's queue makes the GPU leave the program's work for that queue and come back, each frame.
 	const uint32_t commands = s->given[image] ? 1 : 0;
-	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore ? 1 : 0, &r->semaphore};
-	if ((r->result = submit(s->queue, &batch, r->fence)) != VK_SUCCESS)
+	const VkImportSemaphoreFdInfoKHR done = {VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, 0, r->semaphore, VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+		VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, -1};
+	const int imported = r->semaphore && !r->fence && s->import_semaphore && s->import_semaphore(s->device, &done) == VK_SUCCESS;
+	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore && !imported ? 1 : 0,
+		&r->semaphore};
+	if ((commands || !imported) && (r->result = submit(imported ? s->presented : s->queue, &batch, r->fence)) != VK_SUCCESS)
 		return 0;
 	s->held[image] = 1;
 	s->given[image] = 0;
