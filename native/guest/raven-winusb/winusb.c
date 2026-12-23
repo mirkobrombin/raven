@@ -87,3 +87,45 @@ EXPORT BOOL WINAPI WinUsb_GetOverlappedResult(WINUSB_INTERFACE_HANDLE usb, LPOVE
 {
 	return no_interface();
 }
+
+/* The next descriptor of a kind in a list of them, each of which begins with its length. */
+EXPORT PUSB_COMMON_DESCRIPTOR WINAPI WinUsb_ParseDescriptors(PVOID buffer, ULONG total, PVOID start, LONG kind)
+{
+	const BYTE *const end = (const BYTE *)buffer + total;
+	BYTE *at = start;
+
+	if (at < (BYTE *)buffer)
+		return NULL;
+	while (at < end && (size_t)(end - at) >= sizeof(USB_COMMON_DESCRIPTOR)) {
+		const PUSB_COMMON_DESCRIPTOR descriptor = (PUSB_COMMON_DESCRIPTOR)at;
+
+		if (descriptor->bLength < sizeof *descriptor || descriptor->bLength > end - at)
+			return NULL;
+		if (descriptor->bDescriptorType == kind)
+			return descriptor;
+		at += descriptor->bLength;
+	}
+	return NULL;
+}
+
+/* The next interface of a configuration with the numbers asked for, -1 being any. */
+EXPORT PUSB_INTERFACE_DESCRIPTOR WINAPI WinUsb_ParseConfigurationDescriptor(PUSB_CONFIGURATION_DESCRIPTOR configuration, PVOID start, LONG number,
+	LONG alternate, LONG class, LONG subclass, LONG protocol)
+{
+	BYTE *at = start;
+	PUSB_INTERFACE_DESCRIPTOR found;
+
+	while ((found = (PUSB_INTERFACE_DESCRIPTOR)WinUsb_ParseDescriptors(configuration, configuration->wTotalLength, at, USB_INTERFACE_DESCRIPTOR_TYPE))) {
+		if (found->bLength >= sizeof *found && (number == -1 || found->bInterfaceNumber == number) &&
+			(alternate == -1 || found->bAlternateSetting == alternate) && (class == -1 || found->bInterfaceClass == class) &&
+			(subclass == -1 || found->bInterfaceSubClass == subclass) && (protocol == -1 || found->bInterfaceProtocol == protocol))
+			return found;
+		at = (BYTE *)found + found->bLength;
+	}
+	return NULL;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	return TRUE;
+}
