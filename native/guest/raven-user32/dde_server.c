@@ -189,3 +189,100 @@ static BOOL serve_now(struct conversation *conversation, UINT message, LPARAM lp
 			}
 			*at = link->next;
 			status = DDE_FACK;
+			dde_call(instance, XTYP_ADVSTOP, link->format, conversation, conversation->topic, link->item, NULL, 0, 0);
+			GlobalDeleteAtom(link->item);
+			dde_free(link);
+			at = &conversation->links;
+		}
+		if (!conversation->links)
+			conversation->status &= ~ST_ADVISE;
+		answer(conversation, status, item);
+		return TRUE;
+	case WM_DDE_POKE:
+		options = first ? GlobalLock((HGLOBAL)first) : NULL;
+		if (options) {
+			flags = options[0];
+			format = options[1];
+			data = dde_make_data(instance->id, options + 2, (DWORD)GlobalSize((HGLOBAL)first) - 2 * sizeof(WORD), 0, (HSZ)second, format, 0);
+			GlobalUnlock((HGLOBAL)first);
+		}
+		if (data && !(instance->flags & CBF_FAIL_POKES)) {
+			data->received = TRUE;
+			reply = dde_call(instance, XTYP_POKE, format, conversation, conversation->topic, item, data, 0, 0);
+		}
+		dde_drop_data(data);
+		if (reply == CBR_BLOCK)
+			return FALSE;
+		if (flags & DDE_FRELEASE)
+			GlobalFree((HGLOBAL)first);
+		FreeDDElParam(message, lparam);
+		answer(conversation, (WORD)(ULONG_PTR)reply, item);
+		return TRUE;
+	case WM_DDE_EXECUTE:
+		options = second ? GlobalLock((HGLOBAL)second) : NULL;
+		if (options) {
+			data = command_data(instance, (const BYTE *)options, (DWORD)GlobalSize((HGLOBAL)second));
+			GlobalUnlock((HGLOBAL)second);
+		}
+		if (data && !(instance->flags & CBF_FAIL_EXECUTES)) {
+			data->received = TRUE;
+			reply = dde_call(instance, XTYP_EXECUTE, 0, conversation, conversation->topic, 0, data, 0, 0);
+		}
+		dde_drop_data(data);
+		if (reply == CBR_BLOCK)
+			return FALSE;
+		answer(conversation, (WORD)(ULONG_PTR)reply, second);
+		return TRUE;
+	}
+	return TRUE;
+}
+
+static void hold(struct conversation *conversation, UINT message, LPARAM lparam, BOOL first)
+{
+	struct held_message *held = dde_allocate(sizeof *held), **at = &conversation->held;
+	if (!held)
+		return;
+	held->message = message;
+	held->lparam = lparam;
+	while (!first && *at)
+		at = &(*at)->next;
+	held->next = *at;
+	*at = held;
+}
+
+void dde_serve(struct conversation *conversation, UINT message, LPARAM lparam)
+{
+	if (conversation->closed)
+		return;
+	if (conversation->blocked || conversation->held) {
+		hold(conversation, message, lparam, FALSE);
+		return;
+	}
+	if (!serve_now(conversation, message, lparam)) {
+		conversation->blocked = TRUE;
+		conversation->status |= ST_BLOCKED;
+		hold(conversation, message, lparam, TRUE);
+	}
+}
+
+/* Serves what waited while the callback was disabled, until the program blocks it again. */
+void dde_replay(struct conversation *conversation)
+{
+	struct held_message *held;
+	++conversation->uses;
+	while (!conversation->blocked && !conversation->closed && (held = conversation->held)) {
+		conversation->held = held->next;
+		if (conversation->block_next) {
+			conversation->blocked = TRUE;
+			conversation->block_next = FALSE;
+		}
+		if (!serve_now(conversation, held->message, held->lparam)) {
+			conversation->blocked = TRUE;
+			hold(conversation, held->message, held->lparam, TRUE);
+		}
+		dde_free(held);
+	}
+	if (conversation->blocked)
+		conversation->status |= ST_BLOCKED;
+	dde_release_conversation(conversation);
+}
