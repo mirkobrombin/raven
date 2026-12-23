@@ -88,3 +88,99 @@ static HRESULT WINAPI work_invoke(IMFAsyncCallback *self, IMFAsyncResult *unused
 }
 
 static IMFAsyncCallbackVtbl work_table = {work_query, work_reference, work_release, work_parameters, work_invoke};
+
+static HRESULT begin_transfer(byte_stream *stream, BYTE *bytes, ULONG size, BOOL write, IMFAsyncCallback *callback, IUnknown *state)
+{
+	transfer *item;
+	HRESULT status;
+	if (!callback || (!bytes && size))
+		return E_INVALIDARG;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->face.lpVtbl = &transfer_table;
+	item->callback.lpVtbl = &work_table;
+	item->references = 1;
+	item->stream = stream;
+	item->bytes = bytes;
+	item->size = size;
+	item->write = write;
+	IMFByteStream_AddRef(&stream->face);
+	status = MFCreateAsyncResult(&item->face, callback, state, &item->result);
+	if (SUCCEEDED(status) && FAILED(status = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &item->callback, NULL)))
+		IMFAsyncResult_Release(item->result);
+	IUnknown_Release(&item->face);
+	return status;
+}
+
+static HRESULT end_transfer(IMFAsyncResult *result, BOOL write, ULONG *done)
+{
+	IUnknown *object;
+	HRESULT status;
+	if (!result || !done)
+		return E_INVALIDARG;
+	*done = 0;
+	if (FAILED(status = IMFAsyncResult_GetObject(result, &object)))
+		return status;
+	if (object->lpVtbl != &transfer_table || ((transfer *)object)->write != write) {
+		status = E_INVALIDARG;
+	} else {
+		*done = ((transfer *)object)->done;
+		status = IMFAsyncResult_GetStatus(result);
+	}
+	IUnknown_Release(object);
+	return status;
+}
+
+/* ---- the stream ---- */
+
+static HRESULT WINAPI bytes_query(IMFByteStream *self, REFIID iid, void **out)
+{
+	byte_stream *stream = (byte_stream *)self;
+	if (!out)
+		return E_POINTER;
+	*out = guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFByteStream) ? (void *)self :
+		guid_equal(iid, &IID_IMFAttributes) ? (void *)&stream->attributes_face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFByteStream_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI bytes_reference(IMFByteStream *self) { return (ULONG)InterlockedIncrement(&((byte_stream *)self)->references); }
+
+static HRESULT WINAPI bytes_close(IMFByteStream *self)
+{
+	byte_stream *stream = (byte_stream *)self;
+	EnterCriticalSection(&stream->lock);
+	if (stream->stream)
+		IStream_Release(stream->stream);
+	stream->stream = NULL;
+	if (stream->temporary) {
+		DeleteFileW(stream->temporary);
+		LocalFree(stream->temporary);
+		stream->temporary = NULL;
+	}
+	LeaveCriticalSection(&stream->lock);
+	return S_OK;
+}
+
+static ULONG WINAPI bytes_release(IMFByteStream *self)
+{
+	byte_stream *stream = (byte_stream *)self;
+	const LONG left = InterlockedDecrement(&stream->references);
+	if (left)
+		return (ULONG)left;
+	bytes_close(self);
+	DeleteCriticalSection(&stream->lock);
+	IMFAttributes_Release(stream->attributes);
+	LocalFree(stream);
+	return 0;
+}
+
+static HRESULT WINAPI bytes_capabilities(IMFByteStream *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((byte_stream *)self)->capabilities;
+	return S_OK;
+}
