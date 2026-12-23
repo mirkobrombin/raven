@@ -178,3 +178,41 @@ uint16_t SharedNames::find(const std::u16string &text, bool folded)
 	});
 	return number;
 }
+
+bool SharedNames::release(uint16_t number)
+{
+	bool known = false;
+	with_names([&](auto &names) {
+		const auto found = names.find(number);
+		known = found != names.end();
+		if (known && --found->second.references == 0)
+			names.erase(found);
+		return known;
+	});
+	return known;
+}
+
+std::optional<std::u16string> SharedNames::name(uint16_t number)
+{
+	std::optional<std::u16string> text;
+	with_names([&](auto &names) {
+		if (const auto found = names.find(number); found != names.end())
+			text = found->second.text;
+		return false;
+	});
+	return text;
+}
+
+SharedNames &registered_names()
+{
+	static SharedNames names("registered");
+	return names;
+}
+
+SharedNames &global_atoms()
+{
+	static SharedNames names("atoms");
+	return names;
+}
+
+}
