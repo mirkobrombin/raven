@@ -180,3 +180,19 @@ static HRESULT WINAPI sink_rate(IMFClockStateSink *self, MFTIME moment, float ra
 }
 
 static IMFClockStateSinkVtbl sink_table = {sink_query, sink_reference, sink_release, sink_start, sink_stop, sink_pause, sink_restart, sink_rate};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateSystemTimeSource(IMFPresentationTimeSource **out)
+{
+	time_source *source;
+	if (!out)
+		return E_POINTER;
+	if (!(source = LocalAlloc(LPTR, sizeof *source)))
+		return E_OUTOFMEMORY;
+	source->face.lpVtbl = &source_table;
+	source->sink.lpVtbl = &sink_table;
+	source->references = 1;
+	source->rate = 1;
+	InitializeCriticalSection(&source->lock);
+	*out = &source->face;
+	return S_OK;
+}
