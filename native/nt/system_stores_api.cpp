@@ -70,3 +70,60 @@ std::map<Encoding, std::vector<uint8_t>> read_registry(NativeRegistry &hive, uin
 	hive.close(elements);
 	return found;
 }
+
+// The authorities programs added to the root store. The checks of the whole process trust them from then on, as OpenSSL's store lets go of
+// none, so those that are no longer in the registry are told apart.
+class AddedRoots {
+public:
+	void trust(const Encoding &encoded)
+	{
+		const std::lock_guard guard(lock);
+		current.insert(encoded);
+		const auto certificate = known.contains(encoded) || !trust_anchors() ? X509Pointer(nullptr, X509_free) : parse_certificate(encoded);
+		if (!certificate || from_host(certificate.get()))
+			return;
+		if (X509_STORE_add_cert(trust_anchors(), certificate.get()) == 1)
+			known.insert(encoded);
+	}
+	bool contains(const Encoding &encoded)
+	{
+		const std::lock_guard guard(lock);
+		return known.contains(encoded);
+	}
+	bool withdrawn(const Encoding &encoded)
+	{
+		const std::lock_guard guard(lock);
+		return known.contains(encoded) && !current.contains(encoded);
+	}
+	void forget_current()
+	{
+		const std::lock_guard guard(lock);
+		current.clear();
+	}
+
+private:
+	static bool from_host(X509 *certificate)
+	{
+		const auto *anchors = X509_STORE_get0_objects(trust_anchors());
+		for (int index = 0; anchors && index < sk_X509_OBJECT_num(anchors); ++index)
+			if (const auto *anchor = X509_OBJECT_get0_X509(sk_X509_OBJECT_value(anchors, index)); anchor && !X509_cmp(anchor, certificate))
+				return true;
+		return false;
+	}
+	std::mutex lock;
+	std::set<Encoding> known, current;
+};
+
+AddedRoots &added_roots()
+{
+	static AddedRoots roots;
+	return roots;
+}
+
+void trust_registry_roots(NativeRegistry &hive)
+{
+	added_roots().forget_current();
+	for (const uint64_t root : {current_user, local_machine})
+		for (const auto &[encoded, bytes] : read_registry(hive, root, place_of(1).path + u"Root", false))
+			added_roots().trust(encoded);
+}
