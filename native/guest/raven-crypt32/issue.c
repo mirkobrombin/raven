@@ -179,3 +179,88 @@ static BOOL put_certificate(struct buffer *to, const CERT_NAME_BLOB *name, const
 	der_close(to, whole);
 	return !to->failed;
 }
+
+/* What a certificate says of the key behind a provider's handle. */
+static void name_provider(HCRYPTPROV provider, DWORD use, WCHAR container[MAX_PATH], WCHAR name[MAX_PATH], CRYPT_KEY_PROV_INFO *info)
+{
+	char text[MAX_PATH];
+	DWORD size = sizeof text;
+
+	ZeroMemory(info, sizeof *info);
+	if (CryptGetProvParam(provider, PP_CONTAINER, (BYTE *)text, &size, 0) && MultiByteToWideChar(CP_ACP, 0, text, -1, container, MAX_PATH))
+		info->pwszContainerName = container;
+	size = sizeof text;
+	if (CryptGetProvParam(provider, PP_NAME, (BYTE *)text, &size, 0) && MultiByteToWideChar(CP_ACP, 0, text, -1, name, MAX_PATH))
+		info->pwszProvName = name;
+	size = sizeof info->dwProvType;
+	CryptGetProvParam(provider, PP_PROVTYPE, (BYTE *)&info->dwProvType, &size, 0);
+	info->dwKeySpec = use;
+}
+
+PCCERT_CONTEXT WINAPI CertCreateSelfSignCertificate(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE handle, PCERT_NAME_BLOB subject, DWORD flags, PCRYPT_KEY_PROV_INFO named,
+	PCRYPT_ALGORITHM_IDENTIFIER algorithm, PSYSTEMTIME start, PSYSTEMTIME end, PCERT_EXTENSIONS extensions)
+{
+	CRYPT_ALGORITHM_IDENTIFIER usual = {(LPSTR)szOID_RSA_SHA1RSA};
+	CRYPT_KEY_PROV_INFO info = {0};
+	WCHAR container[MAX_PATH], provider_name[MAX_PATH];
+	struct buffer public_key = {0}, body = {0}, signature = {0}, whole = {0};
+	const CERT_CONTEXT *certificate = NULL;
+	struct private_key key;
+	const BOOL own = !handle;
+	SYSTEMTIME from, until;
+	FILETIME moment;
+	BOOL done;
+
+	if (!subject || (!subject->pbData && !named)) {
+		SetLastError((DWORD)E_INVALIDARG);
+		return NULL;
+	}
+	if (named)
+		info = *named;
+	if (own) {
+		if (!info.pwszContainerName) {
+			new_container(container);
+			info.pwszContainerName = container;
+		}
+		if (!info.dwProvType)
+			info.dwProvType = PROV_RSA_FULL;
+		if (!info.dwKeySpec)
+			info.dwKeySpec = AT_SIGNATURE;
+		if (!find_or_make_key(&info, &key))
+			return NULL;
+	} else {
+		key = given_key(handle, named && named->dwKeySpec ? named->dwKeySpec : AT_SIGNATURE);
+		if (!named && key.use != CERT_NCRYPT_KEY_SPEC)
+			name_provider(key.handle, key.use, container, provider_name, &info);
+	}
+	GetSystemTime(&from);
+	if (start)
+		from = *start;
+	until = from;
+	if (end) {
+		until = *end;
+	} else {
+		/* A year, which from the twenty-ninth of February ends on the first of March. */
+		++until.wYear;
+		if (!SystemTimeToFileTime(&until, &moment)) {
+			until.wMonth = 3;
+			until.wDay = 1;
+		}
+	}
+	if (!algorithm)
+		algorithm = &usual;
+	done = export_public_key(&key, &public_key) && put_certificate(&body, subject, algorithm, &from, &until, &public_key, extensions);
+	if (done && !(flags & CERT_CREATE_SELFSIGN_NO_SIGN))
+		done = sign_bytes(&key, (struct span){body.data, body.size}, algorithm, &signature);
+	if (done && put_signed(&whole, (struct span){body.data, body.size}, algorithm, &signature))
+		certificate = CertCreateCertificateContext(X509_ASN_ENCODING, whole.data, whole.size);
+	if (certificate && !(flags & CERT_CREATE_SELFSIGN_NO_KEY_INFO) && info.pwszContainerName)
+		CertSetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, 0, &info);
+	buffer_free(&public_key);
+	buffer_free(&body);
+	buffer_free(&signature);
+	buffer_free(&whole);
+	if (own)
+		release_key(&key);
+	return certificate;
+}
