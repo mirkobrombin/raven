@@ -104,18 +104,6 @@ BOOL WINAPI CryptSignMessage(PCRYPT_SIGN_MESSAGE_PARA how, BOOL detached, DWORD 
 	return done;
 }
 
-/* A store of the certificates a message carries. */
-static HCERTSTORE message_store(struct message *message)
-{
-	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
-	DWORD at;
-
-	for (at = 0; store && at < message->certificates.count; ++at)
-		CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, message->certificates.at[at].data, message->certificates.at[at].size,
-			CERT_STORE_ADD_ALWAYS, NULL);
-	return store;
-}
-
 PCCERT_CONTEXT WINAPI CertGetSubjectCertificateFromStore(HCERTSTORE store, DWORD encoding, PCERT_INFO wanted)
 {
 	const CERT_CONTEXT *found = NULL;

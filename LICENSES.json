@@ -494,6 +494,7 @@
         "native/guest/raven-crypt32/ravenhost64.def",
         "native/guest/raven-crypt32/read.c",
         "native/guest/raven-crypt32/simple.c",
+        "native/guest/raven-crypt32/store.c",
         "native/guest/raven-crypt32/write.c",
         "native/guest/raven-ncrypt/files.c",
         "native/guest/raven-ncrypt/keys.c",

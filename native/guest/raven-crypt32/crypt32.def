@@ -2,6 +2,7 @@ LIBRARY raven-crypt32.dll
 EXPORTS
 	CertCreateSelfSignCertificate
 	CertGetSubjectCertificateFromStore
+	CertOpenStore
 	CryptDecryptMessage
 	CryptEncryptMessage
 	CryptExportPublicKeyInfo

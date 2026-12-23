@@ -57,6 +57,8 @@ struct span digested_content(const struct message *message);
 BOOL verify_signer(struct message *message, DWORD index, const CERT_PUBLIC_KEY_INFO *key);
 BOOL signer_digest(struct message *message, const struct signer_parts *signer, BYTE *digest, DWORD *size);
 BOOL message_parameter(struct message *message, DWORD parameter, DWORD index, void *data, DWORD *size);
+/* A store of the certificates and revocation lists a message carries. */
+HCERTSTORE message_store(const struct message *message);
 BOOL same_certificate(const CERT_INFO *info, struct span issuer, struct span serial);
 
 BOOL give_bytes(void *out, DWORD *size, const void *data, DWORD count);
