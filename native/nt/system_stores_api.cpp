@@ -127,3 +127,71 @@ void trust_registry_roots(NativeRegistry &hive)
 		for (const auto &[encoded, bytes] : read_registry(hive, root, place_of(1).path + u"Root", false))
 			added_roots().trust(encoded);
 }
+
+// What a store has in the registry, and what came from elsewhere and is not written there.
+struct KeptStore {
+	NativeRegistry &hive;
+	uint64_t root;
+	std::u16string path;
+	bool anchors;
+	std::set<Encoding> supplied;
+	std::map<Encoding, std::vector<uint8_t>> written[2];
+
+	void read(CertificateStore &store)
+	{
+		for (const bool list : {false, true}) {
+			auto &held = list ? store.lists : store.certificates;
+			auto now = read_registry(hive, root, path, list);
+			std::erase_if(held, [&](const Encoding &encoded) { return written[list].contains(encoded) && !now.contains(encoded); });
+			written[list] = std::move(now);
+			for (const auto &[encoded, bytes] : written[list]) {
+				if (std::find(held.begin(), held.end(), encoded) == held.end())
+					held.push_back(encoded);
+				if (anchors && !list)
+					added_roots().trust(encoded);
+			}
+		}
+	}
+	// Brings the registry up to what the store holds now.
+	void write(const CertificateStore &store)
+	{
+		for (const bool list : {false, true}) {
+			const auto &held = list ? store.lists : store.certificates;
+			for (const auto &encoded : held) {
+				const auto known = written[list].find(encoded);
+				if (known == written[list].end() && supplied.contains(encoded))
+					continue;
+				auto bytes = written_element(list ? list_element : certificate_element, encoded);
+				if (known != written[list].end() && known->second == bytes)
+					continue;
+				uint64_t key = 0;
+				uint32_t disposition = 0;
+				if (hive.create(root, element_path(path, encoded, list), key, disposition))
+					continue;
+				hive.set(key, u"Blob", 3, bytes);
+				hive.close(key);
+				written[list][encoded] = std::move(bytes);
+				if (anchors && !list)
+					added_roots().trust(encoded);
+			}
+			std::erase_if(written[list], [&](const auto &entry) {
+				if (std::find(held.begin(), held.end(), entry.first) != held.end())
+					return false;
+				hive.remove_tree(root, element_path(path, entry.first, list));
+				return true;
+			});
+		}
+	}
+};
+
+std::vector<uint8_t> wide_bytes(std::u16string_view text)
+{
+	std::vector<uint8_t> bytes((text.size() + 1) * 2);
+	std::memcpy(bytes.data(), text.data(), text.size() * 2);
+	return bytes;
+}
+
+bool is_known(std::u16string_view name)
+{
+	return std::any_of(known_stores.begin(), known_stores.end(), [&](const auto &known) { return equal_fold(name, known); });
+}
