@@ -237,3 +237,91 @@ EXPORT DWORD WINAPI CredUIPromptForCredentialsW(PCREDUI_INFOW info, PCWSTR targe
 	free_question(question);
 	return status;
 }
+
+EXPORT DWORD WINAPI CredUIPromptForCredentialsA(PCREDUI_INFOA info, PCSTR target, PCtxtHandle context, DWORD error, PSTR user, ULONG user_room,
+	PSTR password, ULONG password_room, WINBOOL *save, DWORD flags)
+{
+	CREDUI_INFOW wide = {0};
+	WCHAR *message, *title, *wide_target, *wide_user;
+	struct question *question;
+	DWORD status = ERROR_INVALID_PARAMETER;
+
+	if (info && info->cbSize != sizeof *info)
+		return ERROR_INVALID_PARAMETER;
+	question = allocate(sizeof *question);
+	if (!question)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	message = widen(info ? info->pszMessageText : NULL);
+	title = widen(info ? info->pszCaptionText : NULL);
+	wide_target = widen(target);
+	wide_user = widen(user);
+	wide.cbSize = sizeof wide;
+	wide.hwndParent = info ? info->hwndParent : NULL;
+	wide.hbmBanner = info ? info->hbmBanner : NULL;
+	wide.pszMessageText = message;
+	wide.pszCaptionText = title;
+	if (valid(&wide, wide_target, wide_user, user_room, password ? question->password : NULL, password_room, save, flags)) {
+		lstrcpynW(question->user, wide_user, ARRAYSIZE(question->user));
+		status = prompt(&wide, wide_target, error, question, save, flags);
+		if (!status && (narrow(question->user, user, user_room) > user_room || narrow(question->password, password, password_room) > password_room))
+			status = ERROR_INSUFFICIENT_BUFFER;
+	} else if (flags & ~CREDUI_FLAGS_PROMPT_VALID) {
+		status = ERROR_INVALID_FLAGS;
+	}
+	release(message);
+	release(title);
+	release(wide_target);
+	release(wide_user);
+	free_question(question);
+	return status;
+}
+
+/* ---- names ---- */
+
+/* Splits DOMAIN\user and user@domain. A name with neither names no account. */
+static DWORD split_name(const WCHAR *name, const WCHAR **user, int *user_length, const WCHAR **domain, int *domain_length)
+{
+	const int length = name ? lstrlenW(name) : 0;
+	int at;
+
+	if (!length || length > CREDUI_MAX_USERNAME_LENGTH)
+		return ERROR_INVALID_ACCOUNT_NAME;
+	for (at = 0; at < length && name[at] != L'\\'; ++at)
+		;
+	if (at && at < length - 1) {
+		*domain = name;
+		*domain_length = at;
+		*user = name + at + 1;
+		*user_length = length - at - 1;
+		return ERROR_SUCCESS;
+	}
+	if (at < length)
+		return ERROR_INVALID_ACCOUNT_NAME;
+	for (at = length - 1; at > 0 && name[at] != L'@'; --at)
+		;
+	if (at <= 0 || at == length - 1)
+		return ERROR_INVALID_ACCOUNT_NAME;
+	*user = name;
+	*user_length = at;
+	*domain = name + at + 1;
+	*domain_length = length - at - 1;
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI CredUIParseUserNameW(CONST WCHAR *name, WCHAR *user, ULONG user_room, WCHAR *domain, ULONG domain_room)
+{
+	const WCHAR *user_part, *domain_part;
+	int user_length, domain_length;
+	DWORD status;
+
+	if (!name || !user || !user_room || !domain || !domain_room)
+		return ERROR_INVALID_PARAMETER;
+	status = split_name(name, &user_part, &user_length, &domain_part, &domain_length);
+	if (status)
+		return status;
+	if ((ULONG)user_length >= user_room || (ULONG)domain_length >= domain_room)
+		return ERROR_INSUFFICIENT_BUFFER;
+	lstrcpynW(user, user_part, user_length + 1);
+	lstrcpynW(domain, domain_part, domain_length + 1);
+	return ERROR_SUCCESS;
+}
