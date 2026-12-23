@@ -263,3 +263,83 @@ void dde_received(struct conversation *conversation, HGLOBAL memory, ATOM item)
 	}
 	GlobalDeleteAtom(item);
 }
+
+/* Posts the message of a transaction. What the server does not take over when it cannot be posted is freed here. */
+static BOOL start(struct conversation *conversation, struct transaction *transaction, UINT flags, const void *bytes, DWORD size)
+{
+	UINT message = 0;
+	LPARAM lparam = 0;
+	ATOM item = transaction->type == XTYP_EXECUTE ? 0 : dde_copy_atom(transaction->item);
+	switch (transaction->type) {
+	case XTYP_REQUEST:
+		message = WM_DDE_REQUEST;
+		lparam = MAKELPARAM(transaction->format, item);
+		break;
+	case XTYP_ADVSTOP:
+		message = WM_DDE_UNADVISE;
+		lparam = MAKELPARAM(transaction->format, item);
+		break;
+	case XTYP_ADVSTART:
+		message = WM_DDE_ADVISE;
+		transaction->memory = dde_share((flags & XTYPF_NODATA ? DDE_FDEFERUPD : 0) | (flags & XTYPF_ACKREQ ? DDE_FACKREQ : 0), transaction->format, NULL, 0);
+		break;
+	case XTYP_POKE:
+		message = WM_DDE_POKE;
+		transaction->memory = dde_share(DDE_FRELEASE, transaction->format, bytes, size);
+		break;
+	case XTYP_EXECUTE:
+		message = WM_DDE_EXECUTE;
+		transaction->memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, size ? size : 1);
+		if (transaction->memory) {
+			CopyMemory(GlobalLock(transaction->memory), bytes, size);
+			GlobalUnlock(transaction->memory);
+		}
+		lparam = (LPARAM)transaction->memory;
+		break;
+	}
+	if (message == WM_DDE_ADVISE || message == WM_DDE_POKE)
+		lparam = transaction->memory ? PackDDElParam(message, (UINT_PTR)transaction->memory, item) : 0;
+	if (lparam && dde_post(conversation, message, lparam))
+		return TRUE;
+	GlobalDeleteAtom(item);
+	if (lparam)
+		FreeDDElParam(message, lparam);
+	GlobalFree(transaction->memory);
+	return FALSE;
+}
+
+/* Lets the thread's windows work until the server answered; what ends the program is kept for its own loop. */
+static void wait_for(const struct transaction *transaction, DWORD timeout)
+{
+	const DWORD began = GetTickCount();
+	BOOL quit = FALSE;
+	int code = 0;
+	MSG message;
+	while (!transaction->done) {
+		while (!transaction->done && PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			if (message.message == WM_QUIT) {
+				quit = TRUE;
+				code = (int)message.wParam;
+			} else if (!CallMsgFilterW(&message, MSGF_DDEMGR)) {
+				TranslateMessage(&message);
+				DispatchMessageW(&message);
+			}
+		}
+		if (transaction->done || GetTickCount() - began >= timeout)
+			break;
+		MsgWaitForMultipleObjects(0, NULL, FALSE, timeout - (GetTickCount() - began), QS_ALLINPUT);
+	}
+	if (quit)
+		PostQuitMessage(code);
+}
+
+static UINT timeout_error(UINT type)
+{
+	switch (type) {
+	case XTYP_ADVSTART: return DMLERR_ADVACKTIMEOUT;
+	case XTYP_ADVSTOP: return DMLERR_UNADVACKTIMEOUT;
+	case XTYP_EXECUTE: return DMLERR_EXECACKTIMEOUT;
+	case XTYP_POKE: return DMLERR_POKEACKTIMEOUT;
+	}
+	return DMLERR_DATAACKTIMEOUT;
+}
