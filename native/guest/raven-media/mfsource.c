@@ -258,3 +258,87 @@ static HRESULT WINAPI stream_about(IMFMediaStream *self, IMFStreamDescriptor **o
 	IMFStreamDescriptor_AddRef(*out);
 	return S_OK;
 }
+
+static HRESULT add_request(source_stream *stream, IUnknown *token)
+{
+	request *item;
+	if (stream->source->state == SHUT)
+		return MF_E_SHUTDOWN;
+	if (stream->source->state == STOPPED || !stream->selected)
+		return MF_E_INVALIDREQUEST;
+	if (stream->ended)
+		return MF_E_END_OF_STREAM;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	if ((item->token = token))
+		IUnknown_AddRef(token);
+	if (stream->last)
+		stream->last->next = item;
+	else
+		stream->first = item;
+	stream->last = item;
+	SetEvent(stream->source->news);
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_request(IMFMediaStream *self, IUnknown *token)
+{
+	media_source *const source = stream_from(self)->source;
+	HRESULT status;
+	EnterCriticalSection(&source->lock);
+	status = add_request(stream_from(self), token);
+	LeaveCriticalSection(&source->lock);
+	return status;
+}
+
+static IMFMediaStreamVtbl stream_table = {
+	stream_query, stream_reference, stream_release, stream_get_event, stream_begin_event, stream_end_event, stream_queue_event, stream_source, stream_about,
+	stream_request
+};
+
+/* ---- the source ---- */
+
+static HRESULT WINAPI source_query(IMFMediaSource *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFMediaEventGenerator) || guid_equal(iid, &IID_IMFMediaSource) ? (void *)self :
+		guid_equal(iid, &IID_IRavenSource) ? (void *)&((media_source *)self)->raven : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFMediaSource_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI source_reference(IMFMediaSource *self) { return (ULONG)InterlockedIncrement(&((media_source *)self)->references); }
+
+static HRESULT WINAPI source_shutdown(IMFMediaSource *self)
+{
+	media_source *const source = (media_source *)self;
+	HANDLE thread;
+	DWORD index;
+	EnterCriticalSection(&source->lock);
+	if (source->state == SHUT) {
+		LeaveCriticalSection(&source->lock);
+		return MF_E_SHUTDOWN;
+	}
+	source->state = SHUT;
+	thread = source->thread;
+	source->thread = NULL;
+	LeaveCriticalSection(&source->lock);
+	InterlockedExchange(&source->leaving, 1);
+	SetEvent(source->news);
+	if (thread) {
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+	for (index = 0; index < source->count; ++index) {
+		forget_requests(&source->streams[index]);
+		IMFMediaEventQueue_Shutdown(source->streams[index].events);
+	}
+	IMFMediaEventQueue_Shutdown(source->events);
+	RavenMediaClose(source->media);
+	source->media = NULL;
+	IMFByteStream_Close(source->bytes);
+	return S_OK;
+}
