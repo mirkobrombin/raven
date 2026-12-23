@@ -270,3 +270,90 @@ void register_opening(ApiRegistry &registry, KernelContext &context, NativeRegis
 				store->changed();
 	});
 }
+
+void register_listing(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	// The guest's copies of what a callback is shown, for as long as it runs.
+	class Shown {
+	public:
+		explicit Shown(KernelContext &context, ApiCall &call) : context(context), call(call) {}
+		Shown(const Shown &) = delete;
+		~Shown()
+		{
+			for (const auto block : blocks)
+				context.allocator.release(block);
+		}
+		uint64_t put(const std::vector<uint8_t> &bytes)
+		{
+			const auto block = context.allocator.allocate(bytes.size(), true);
+			if (block) {
+				call.write(block, bytes);
+				blocks.push_back(block);
+			}
+			return block;
+		}
+
+	private:
+		KernelContext &context;
+		ApiCall &call;
+		std::vector<uint64_t> blocks;
+	};
+	const auto ask = [&context](uint64_t function, std::vector<uint64_t> arguments) {
+		const auto result = context.call(function, arguments);
+		if (result.stop != NativeStop::returned)
+			throw result;
+		return uint32_t(result.value) != 0;
+	};
+	// CertEnumSystemStore(flags, location, argument, callback(name, flags, information, reserved, argument)).
+	registry.add("CertEnumSystemStore", 4, [&context, &hive, ask](ApiCall &call) {
+		if (!call[3]) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const auto place = place_of(call.u32(0) >> 16 & 0xff);
+		std::vector<std::u16string> names(known_stores.begin(), known_stores.end());
+		uint64_t key = 0;
+		if (!hive.open(place.root, place.path.substr(0, place.path.size() - 1), key)) {
+			std::u16string name;
+			for (uint32_t index = 0; !hive.enum_key(key, index, name); ++index)
+				if (!is_known(name))
+					names.push_back(name);
+			hive.close(key);
+		}
+		for (const auto &name : names) {
+			Shown shown(context, call);
+			if (!ask(call[3], {shown.put(wide_bytes(name)), call.u32(0) & 0xffff0000U, shown.put({4, 0, 0, 0}), 0, call[2]})) {
+				call.ret(0);
+				return;
+			}
+		}
+		call.ret(1);
+	});
+	// CertEnumPhysicalStore(store, flags, argument, callback(store, flags, name, information, reserved, argument)): the one part a system
+	// store has, ".Default", in the registry.
+	registry.add("CertEnumPhysicalStore", 4, [&context, ask](ApiCall &call) {
+		if (!call[0] || !call[3]) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		Layout layout(width);
+		layout.dword();
+		const auto provider = layout.pointer();
+		layout.dword();
+		layout.dword();
+		const auto parameters = layout.blob();
+		layout.dword();
+		layout.dword();
+		Shown shown(context, call);
+		const auto name = wide_bytes(call.wide(call[0], 512));
+		const std::string text = "SystemRegistry";
+		std::vector<uint8_t> information(layout.size());
+		const uint32_t size = uint32_t(layout.size()), length = uint32_t(name.size());
+		const uint64_t provider_name = shown.put({text.c_str(), text.c_str() + text.size() + 1}), copy = shown.put(name);
+		std::memcpy(information.data(), &size, 4);
+		std::memcpy(information.data() + provider, &provider_name, width);
+		std::memcpy(information.data() + parameters.first, &length, 4);
+		std::memcpy(information.data() + parameters.second, &copy, width);
+		call.ret(ask(call[3], {copy, call.u32(1) & 0xffff0000U, shown.put(wide_bytes(u".Default")), shown.put(information), 0, call[2]}));
+	});
