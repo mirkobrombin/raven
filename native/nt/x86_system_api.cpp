@@ -12,19 +12,7 @@ namespace {
 using Export = NativeX86System::Export;
 
 constexpr std::array exported{
-	Export{"kernel32.dll", "AcquireSRWLockExclusive", 1}, Export{"kernel32.dll", "AcquireSRWLockShared", 1},
-	Export{"kernel32.dll", "ReleaseSRWLockExclusive", 1}, Export{"kernel32.dll", "ReleaseSRWLockShared", 1},
-	Export{"kernel32.dll", "InitializeSRWLock", 1}, Export{"kernel32.dll", "TryAcquireSRWLockExclusive", 1},
-	Export{"kernel32.dll", "TryAcquireSRWLockShared", 1}, Export{"kernel32.dll", "InitializeConditionVariable", 1},
-	Export{"kernel32.dll", "SleepConditionVariableSRW", 4}, Export{"kernel32.dll", "WakeConditionVariable", 1},
-	Export{"kernel32.dll", "WakeAllConditionVariable", 1}, Export{"kernel32.dll", "WaitOnAddress", 4}, Export{"kernel32.dll", "WakeByAddressSingle", 1},
-	// The ntdll forms of the same locks and variables, which WinUI's composition imports from the RTL directly: the same host-side
-	// tables, so a lock taken by one form is released by the other.
-	Export{"ntdll.dll", "RtlInitializeSRWLock", 1}, Export{"ntdll.dll", "RtlAcquireSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlAcquireSRWLockShared", 1},
-	Export{"ntdll.dll", "RtlReleaseSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlReleaseSRWLockShared", 1},
-	Export{"ntdll.dll", "RtlTryAcquireSRWLockExclusive", 1}, Export{"ntdll.dll", "RtlTryAcquireSRWLockShared", 1},
-	Export{"ntdll.dll", "RtlInitializeConditionVariable", 1}, Export{"ntdll.dll", "RtlWakeConditionVariable", 1},
-	Export{"ntdll.dll", "RtlWakeAllConditionVariable", 1},
+	Export{"kernel32.dll", "WaitOnAddress", 4}, Export{"kernel32.dll", "WakeByAddressSingle", 1},
 	Export{"kernel32.dll", "WakeByAddressAll", 1}, Export{"kernel32.dll", "TlsAlloc", 0}, Export{"kernel32.dll", "TlsFree", 1},
 	Export{"kernel32.dll", "TlsGetValue", 1}, Export{"kernel32.dll", "TlsSetValue", 2},
 	Export{"kernel32.dll", "GetCurrentThread", 0}, Export{"kernel32.dll", "SuspendThread", 1},
