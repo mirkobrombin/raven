@@ -231,3 +231,81 @@ Key key_from_blob(std::span<const uint8_t> blob)
 		EVP_PKEY_fromdata(maker.get(), &key, EVP_PKEY_KEYPAIR, parameters.get());
 	return key ? Key(key, EVP_PKEY_free) : Key();
 }
+
+// The private key of a certificate: the one that came with it, or the one its container holds.
+Key private_key(const ApiRegistry &registry, ApiCall &call, const Encoding &certificate)
+{
+	constexpr uint32_t private_key_blob = 7;
+	if (auto held = certificate_properties().key(certificate))
+		return held;
+	const auto named = KeyProvider::unpacked(certificate_properties().value(certificate, property_key_provider));
+	const auto provider = named ? open_container(registry, call, nullptr, *named) : 0;
+	if (!provider)
+		return {};
+	const auto out = call.lend(std::vector<uint8_t>(call.pointer_width())), size = call.lend(std::vector<uint8_t>(4));
+	std::vector<uint8_t> blob;
+	if (serve(registry, call, "CryptGetUserKey", {provider, named->use, out})) {
+		const auto key = call.load_pointer(out);
+		if (serve(registry, call, "CryptExportKey", {key, 0, private_key_blob, 0, 0, size})) {
+			const auto room = call.lend(std::vector<uint8_t>(call.load<uint32_t>(size)));
+			if (serve(registry, call, "CryptExportKey", {key, 0, private_key_blob, 0, room, size}))
+				blob = call.read(room, call.load<uint32_t>(size));
+		}
+		serve(registry, call, "CryptDestroyKey", {key});
+	}
+	serve(registry, call, "CryptReleaseContext", {provider, 0});
+	return key_from_blob(blob);
+}
+
+// Collects what goes into a file: the certificates under one encryption, and each key under its own.
+class PfxWriter {
+public:
+	PfxWriter(Password password, bool modern) : password(std::move(password)), modern(modern) { allow_older_ciphers(); }
+	~PfxWriter()
+	{
+		sk_PKCS12_SAFEBAG_pop_free(certificates, PKCS12_SAFEBAG_free);
+		sk_PKCS12_SAFEBAG_pop_free(keys, PKCS12_SAFEBAG_free);
+		sk_PKCS7_pop_free(safes, PKCS7_free);
+	}
+	PfxWriter(const PfxWriter &) = delete;
+	PfxWriter &operator=(const PfxWriter &) = delete;
+
+	// The key carries the same number as its certificate.
+	void add(X509 *certificate, const std::string &name, EVP_PKEY *key)
+	{
+		unsigned char number[4] = {uint8_t(++count), uint8_t(count >> 8), uint8_t(count >> 16), uint8_t(count >> 24)};
+		if (!name.empty())
+			X509_alias_set1(certificate, reinterpret_cast<const unsigned char *>(name.data()), int(name.size()));
+		if (key)
+			X509_keyid_set1(certificate, number, sizeof number);
+		whole = whole && PKCS12_add_cert(&certificates, certificate);
+		if (!key)
+			return;
+		auto *bag = PKCS12_add_key(&keys, key, 0, iterations, cipher(), password.data());
+		whole = whole && bag && PKCS12_add_localkeyid(bag, number, sizeof number) &&
+			(name.empty() || PKCS12_add_friendlyname_utf8(bag, name.data(), int(name.size())));
+	}
+
+	std::vector<uint8_t> written()
+	{
+		whole = whole && (!certificates || PKCS12_add_safe(&safes, certificates, cipher(), iterations, password.data())) &&
+			(!keys || PKCS12_add_safe(&safes, keys, -1, 0, nullptr));
+		if (!safes)
+			safes = sk_PKCS7_new_null();
+		const PfxFile file(whole && safes ? PKCS12_add_safes(safes, 0) : nullptr, PKCS12_free);
+		if (!file || !PKCS12_set_mac(file.get(), password.data(), password.size(), nullptr, 0, iterations, modern ? EVP_sha256() : EVP_sha1()))
+			return {};
+		return der_encoding(i2d_PKCS12, file.get());
+	}
+
+private:
+	static constexpr int iterations = 2000;
+
+	int cipher() const { return modern ? NID_aes_256_cbc : NID_pbe_WithSHA1And3_Key_TripleDES_CBC; }
+
+	Password password;
+	bool modern, whole = true;
+	uint32_t count = 0;
+	STACK_OF(PKCS12_SAFEBAG) *certificates = nullptr, *keys = nullptr;
+	STACK_OF(PKCS7) *safes = nullptr;
+};
