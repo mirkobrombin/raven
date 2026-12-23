@@ -195,3 +195,78 @@ bool is_known(std::u16string_view name)
 {
 	return std::any_of(known_stores.begin(), known_stores.end(), [&](const auto &known) { return equal_fold(name, known); });
 }
+
+void register_opening(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	auto &objects = context.objects;
+	registry.wrap("CertOpenStore", 5, [&objects, &hive](ApiCall &call, const ApiHandler &previous) {
+		constexpr uint64_t system_provider = 10;
+		constexpr uint32_t read_only = 0x8000, existing_only = 0x4000, new_only = 0x2000, delete_store = 0x10;
+		if (call[0] != system_provider || !call[4]) {
+			previous(call);
+			return;
+		}
+		const uint32_t flags = call.u32(3);
+		const auto name = call.wide(call[4], 512);
+		const auto place = place_of(flags >> 16 & 0xff);
+		uint64_t key = 0;
+		const bool written = !hive.open(place.root, place.path + name, key);
+		if (written)
+			hive.close(key);
+		if ((flags & delete_store) || (flags & new_only && written) || (flags & existing_only && !written && !is_known(name))) {
+			const bool deleted = flags & delete_store && written;
+			if (deleted)
+				hive.remove_tree(place.root, place.path + name);
+			// Deleting a store hands no store out; the last error tells that it went well.
+			call.fail(deleted ? 0 : flags & new_only && !(flags & delete_store) ? error_file_exists : error_file_not_found, 0);
+			return;
+		}
+		previous(call);
+		const auto store = objects.object_as<CertificateStore>(call.result);
+		if (!store)
+			return;
+		const bool anchors = equal_fold(name, u"Root");
+		if (anchors)
+			std::erase_if(store->certificates, [](const Encoding &encoded) { return added_roots().contains(encoded); });
+		// The stores of the user show those of the computer as well, but for the personal one.
+		if (place.root == current_user && !equal_fold(name, u"My"))
+			KeptStore{hive, local_machine, place.path + name, anchors, {}, {}}.read(*store);
+		auto kept = std::make_shared<KeptStore>(KeptStore{hive, place.root, place.path + name, anchors, {store->certificates.begin(), store->certificates.end()}, {}});
+		kept->supplied.insert(store->lists.begin(), store->lists.end());
+		kept->read(*store);
+		store->read_only = flags & read_only;
+		store->reread = [kept](CertificateStore &stale) { kept->read(stale); };
+		store->keep = [kept](const CertificateStore &changed) { kept->write(changed); };
+	});
+	// CertOpenSystemStore opens the current user's store of that name; the cryptographic provider it takes is not needed.
+	for (const bool wide : {false, true})
+		registry.wrap(wide ? "CertOpenSystemStoreW" : "CertOpenSystemStoreA", 2, [wide, &registry](ApiCall &call, const ApiHandler &previous) {
+			if (!call[1]) {
+				previous(call);
+				return;
+			}
+			const auto name = wide ? call.wide(call[1], 512) : from_ansi(call.narrow(call[1], 512), 1252);
+			call.ret(serve(registry, call, "CertOpenStore", {10, 0, 0, 1 << 16, call.lend(wide_bytes(name))}));
+		});
+	for (const bool wide : {false, true})
+		registry.add(wide ? "CertAddEncodedCertificateToSystemStoreW" : "CertAddEncodedCertificateToSystemStoreA", 3, [wide, &registry](ApiCall &call) {
+			constexpr uint32_t use_existing = 2;
+			const auto store = serve(registry, call, wide ? "CertOpenSystemStoreW" : "CertOpenSystemStoreA", {0, call[0]});
+			const bool added = store && uint32_t(serve(registry, call, "CertAddEncodedCertificateToStore", {store, 1, call[1], call[2], use_existing, 0}));
+			if (store)
+				serve(registry, call, "CertCloseStore", {store, 0});
+			call.ret(added);
+		});
+	// A chain is trusted up to the authorities that are in the root store when it is built.
+	registry.wrap("CertGetCertificateChain", 8, [&hive](ApiCall &call, const ApiHandler &previous) {
+		trust_registry_roots(hive);
+		previous(call);
+	});
+	// A certificate of a system store takes its new properties there.
+	registry.wrap("CertSetCertificateContextProperty", 4, [&objects](ApiCall &call, const ApiHandler &previous) {
+		previous(call);
+		if (call[0] && call.result)
+			if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
+				store->changed();
+	});
+}
