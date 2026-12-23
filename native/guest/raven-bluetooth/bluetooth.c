@@ -316,3 +316,50 @@ EXPORT DWORD WINAPI BluetoothSdpGetContainerElementData(LPBYTE stream, ULONG roo
 	*place = (BYTE *)at + head + size;
 	return status;
 }
+
+/* A record is a list of attributes: a number of two bytes and the value that goes with it. */
+EXPORT BOOL WINAPI BluetoothSdpEnumAttributes(LPBYTE stream, ULONG room, PFN_BLUETOOTH_ENUM_ATTRIBUTES_CALLBACK tell, LPVOID argument)
+{
+	const BYTE *at, *end;
+	ULONG head, size;
+
+	if (!tell || !open_list(stream, room, &at, &end))
+		return fail(ERROR_INVALID_PARAMETER);
+	while (at < end) {
+		if (!split_element(at, (ULONG)(end - at), &head, &size) || at[0] >> 3 != SDP_TYPE_UINT || size != 2)
+			return fail(ERROR_INVALID_PARAMETER);
+		const ULONG number = (ULONG)read_number(at + head, 2);
+		at += head + size;
+		if (!split_element(at, (ULONG)(end - at), &head, &size))
+			return fail(ERROR_INVALID_PARAMETER);
+		if (!tell(number, (BYTE *)at, head + size, argument))
+			break;
+		at += head + size;
+	}
+	return TRUE;
+}
+
+struct wanted_attribute {
+	ULONG number, size;
+	BYTE *value;
+};
+
+static BOOL CALLBACK find_attribute(ULONG number, LPBYTE value, ULONG size, LPVOID argument)
+{
+	struct wanted_attribute *wanted = argument;
+
+	if (number != wanted->number)
+		return TRUE;
+	wanted->value = value;
+	wanted->size = size;
+	return FALSE;
+}
+
+EXPORT DWORD WINAPI BluetoothSdpGetAttributeValue(LPBYTE record, ULONG size, USHORT number, PSDP_ELEMENT_DATA out)
+{
+	struct wanted_attribute wanted = {number, 0, NULL};
+
+	if (!out || !BluetoothSdpEnumAttributes(record, size, find_attribute, &wanted))
+		return ERROR_INVALID_PARAMETER;
+	return wanted.value ? BluetoothSdpGetElementData(wanted.value, wanted.size, out) : ERROR_FILE_NOT_FOUND;
+}
