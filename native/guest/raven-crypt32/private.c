@@ -238,3 +238,82 @@ static void put_rsa(struct buffer *to, const BYTE *modulus, DWORD modulus_size, 
 	der_close(to, bits);
 	der_close(to, whole);
 }
+
+static BOOL put_curve(struct buffer *to, const BCRYPT_ECCKEY_BLOB *blob)
+{
+	static const BYTE head[2] = {0, 4};
+	const char *curve = blob->cbKey == 32 ? szOID_ECC_CURVE_P256 : blob->cbKey == 48 ? szOID_ECC_CURVE_P384 : blob->cbKey == 66 ? szOID_ECC_CURVE_P521 : NULL;
+	const DWORD whole = der_open(to, DER_SEQUENCE);
+	DWORD part;
+
+	if (!curve)
+		return FALSE;
+	part = der_open(to, DER_SEQUENCE);
+	der_put_oid(to, szOID_ECC_PUBLIC_KEY);
+	der_put_oid(to, curve);
+	der_close(to, part);
+	part = der_open(to, DER_BITS);
+	buffer_put(to, head, sizeof head);
+	buffer_put(to, blob + 1, 2 * blob->cbKey);
+	der_close(to, part);
+	der_close(to, whole);
+	return TRUE;
+}
+
+static BOOL export_stored(const struct private_key *key, struct buffer *info)
+{
+	const export_function export = (export_function)storage_function("NCryptExportKey");
+	LPCWSTR kind = BCRYPT_RSAPUBLIC_BLOB;
+	SECURITY_STATUS status;
+	DWORD size = 0;
+	BYTE *blob;
+	BOOL done = FALSE;
+
+	if (!export)
+		return FALSE;
+	status = export(key->handle, 0, kind, NULL, NULL, 0, &size, 0);
+	if (status)
+		status = export(key->handle, 0, kind = BCRYPT_ECCPUBLIC_BLOB, NULL, NULL, 0, &size, 0);
+	blob = status ? NULL : crypt_allocate(size);
+	if (blob && !(status = export(key->handle, 0, kind, NULL, blob, size, &size, 0))) {
+		const BCRYPT_RSAKEY_BLOB *rsa = (const BCRYPT_RSAKEY_BLOB *)blob;
+		const BYTE *exponent = (const BYTE *)(rsa + 1);
+		done = TRUE;
+		if (rsa->Magic == BCRYPT_RSAPUBLIC_MAGIC)
+			put_rsa(info, exponent + rsa->cbPublicExp, rsa->cbModulus, exponent, rsa->cbPublicExp);
+		else
+			done = put_curve(info, (const BCRYPT_ECCKEY_BLOB *)blob);
+	}
+	crypt_free(blob);
+	if (status)
+		SetLastError((DWORD)status);
+	return done && !info->failed;
+}
+
+/* The public half of a key as SubjectPublicKeyInfo. */
+BOOL export_public_key(const struct private_key *key, struct buffer *info)
+{
+	HCRYPTKEY pair;
+	BYTE *blob = NULL;
+	DWORD size = 0;
+	BOOL done;
+
+	if (key->use == CERT_NCRYPT_KEY_SPEC)
+		return export_stored(key, info);
+	if (!CryptGetUserKey(key->handle, key->use ? key->use : AT_SIGNATURE, &pair))
+		return FALSE;
+	done = CryptExportKey(pair, 0, PUBLICKEYBLOB, 0, NULL, &size) && (blob = crypt_allocate(size)) &&
+		CryptExportKey(pair, 0, PUBLICKEYBLOB, 0, blob, &size);
+	CryptDestroyKey(pair);
+	if (done) {
+		const RSAPUBKEY *header = (const RSAPUBKEY *)(blob + sizeof(BLOBHEADER));
+		BYTE *modulus = (BYTE *)(header + 1), exponent[4];
+		DWORD at;
+		for (at = 0; at < 4; ++at)
+			exponent[at] = (BYTE)(header->pubexp >> 8 * (3 - at));
+		reverse(modulus, header->bitlen / 8);
+		put_rsa(info, modulus, header->bitlen / 8, exponent, 4);
+	}
+	crypt_free(blob);
+	return done && !info->failed;
+}
