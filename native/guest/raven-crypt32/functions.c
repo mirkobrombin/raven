@@ -515,3 +515,101 @@ static void free_values(struct values *values)
 	crypt_free(values->names);
 	crypt_free(values->data);
 }
+
+static BOOL read_values(HKEY key, struct values *values)
+{
+	DWORD count = 0, longest = 0, index;
+
+	RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, &count, &longest, NULL, NULL, NULL);
+	values->count = 0;
+	values->kinds = crypt_allocate((count + 1) * sizeof *values->kinds);
+	values->sizes = crypt_allocate((count + 1) * sizeof *values->sizes);
+	values->names = crypt_allocate((count + 1) * sizeof *values->names);
+	values->data = crypt_allocate((count + 1) * sizeof *values->data);
+	if (!values->kinds || !values->sizes || !values->names || !values->data)
+		return FALSE;
+	for (index = 0; index < count; ++index) {
+		DWORD length = longest + 1;
+		WCHAR *name = crypt_allocate(length * sizeof *name);
+
+		if (!name)
+			return FALSE;
+		values->names[index] = name;
+		values->count = index + 1;
+		if (RegEnumValueW(key, index, name, &length, NULL, NULL, NULL, NULL) ||
+			!(values->data[index] = read_value(key, name, &values->kinds[index], &values->sizes[index])))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* What an enumeration looks for and whom it tells. */
+struct enumeration {
+	const char *name, *oid;
+	DWORD encoding;
+	void *argument;
+	PFN_CRYPT_ENUM_OID_FUNC tell;
+};
+
+/* Goes on until the program has seen enough. */
+static BOOL tell_function(const struct enumeration *how, HKEY parent, DWORD encoding, const char *name, const char *oid)
+{
+	struct values values;
+	BOOL more = TRUE;
+	HKEY key;
+
+	if (RegOpenKeyExA(parent, oid, 0, KEY_READ, &key))
+		return TRUE;
+	if (read_values(key, &values))
+		more = how->tell(encoding, name, oid, values.count, values.kinds, (LPCWSTR const *)values.names, (const BYTE *const *)values.data, values.sizes,
+			how->argument);
+	free_values(&values);
+	RegCloseKey(key);
+	return more;
+}
+
+static BOOL tell_functions(const struct enumeration *how, HKEY parent, DWORD encoding, const char *name)
+{
+	char oid[256], number[16];
+	BOOL more = TRUE;
+	DWORD index;
+	HKEY key;
+
+	if (RegOpenKeyExA(parent, name, 0, KEY_READ, &key))
+		return TRUE;
+	if (how->oid)
+		more = tell_function(how, key, encoding, name, oid_text(how->oid, number));
+	else
+		for (index = 0; more; ++index) {
+			DWORD length = sizeof oid;
+
+			if (RegEnumKeyExA(key, index, oid, &length, NULL, NULL, NULL, NULL))
+				break;
+			more = tell_function(how, key, encoding, name, oid);
+		}
+	RegCloseKey(key);
+	return more;
+}
+
+static BOOL tell_encoding(const struct enumeration *how, DWORD encoding)
+{
+	char path[PATH_ROOM], name[256];
+	BOOL more = TRUE;
+	DWORD index;
+	HKEY key;
+
+	if (!key_path(path, encoding, NULL, NULL) || RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key))
+		return TRUE;
+	if (how->name && *how->name)
+		more = tell_functions(how, key, encoding, how->name);
+	else
+		for (index = 0; more; ++index) {
+			DWORD length = sizeof name;
+
+			if (RegEnumKeyExA(key, index, name, &length, NULL, NULL, NULL, NULL))
+				break;
+			more = tell_functions(how, key, encoding, name);
+		}
+	RegCloseKey(key);
+	return more;
+}
