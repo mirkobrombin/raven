@@ -690,14 +690,7 @@ private:
 	{
 		x.fsw = static_cast<uint16_t>(x.fsw | flags.bits);
 		x.fsw = static_cast<uint16_t>(c1 ? x.fsw | C1 : x.fsw & ~C1);
-		summary();
-	}
-	void summary()
-	{
-		if (x.fsw & exception_bits & ~masks())
-			x.fsw = static_cast<uint16_t>(x.fsw | ES | B);
-		else
-			x.fsw = static_cast<uint16_t>(x.fsw & ~(ES | B));
+		x.summarize();
 	}
 	void set_conditions(uint16_t bits)
 	{
@@ -1333,7 +1326,7 @@ void Core::extract()
 		set_st(0, indefinite);
 		push(indefinite, {});
 		x.fsw = static_cast<uint16_t>(x.fsw | IE | SF);
-		summary();
+		x.summarize();
 		return;
 	}
 	if (x.ftw >> ((top() + 7) & 7) & 1) {
@@ -1459,7 +1452,7 @@ void Core::remainder(bool nearest)
 	set_st(0, result);
 	set_conditions(codes);
 	x.fsw = static_cast<uint16_t>(x.fsw | flags.bits);
-	summary();
+	x.summarize();
 }
 
 void Core::initialize()
@@ -1494,7 +1487,7 @@ void Core::store_environment(bool save)
 		return;
 	}
 	x.fcw = static_cast<uint16_t>(x.fcw | exception_bits);
-	summary();
+	x.summarize();
 }
 
 void Core::load_environment(bool restore)
@@ -1513,7 +1506,7 @@ void Core::load_environment(bool restore)
 		x.ftw = tags_now;
 	}
 	// ES and B are not taken as stored: x86 sets them from the loaded flags and masks, as after fldcw.
-	summary();
+	x.summarize();
 }
 
 X87Result Core::run()
@@ -1535,7 +1528,7 @@ X87Result Core::run()
 	case fincstp: set_top(top() + 1); x.fsw = static_cast<uint16_t>(x.fsw & ~C1); break;
 	case fdecstp: set_top(top() + 7); x.fsw = static_cast<uint16_t>(x.fsw & ~C1); break;
 	case fnop: case fwait: break;
-	case fldcw: x.fcw = control_word(load<uint16_t>()); summary(); break;
+	case fldcw: x.fcw = control_word(load<uint16_t>()); x.summarize(); break;
 	case fnstcw: store(x.fcw); break;
 	case fnstsw:
 		if (in.kind == OperandKind::reg)

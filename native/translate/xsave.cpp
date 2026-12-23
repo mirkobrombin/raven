@@ -106,6 +106,7 @@ bool xsave(CpuState &state, GuestMemory &memory, const Instruction &instruction,
 		}
 		x87.reserved = 0;
 		x87.unused = 0;
+		x87.summarize();
 		for (unsigned i = 0; i < 8; ++i) {
 			uint8_t value[10];
 			memory.read(at + registers_at + 16 * i, value, 10);

@@ -65,6 +65,14 @@ struct X87State {
 	uint64_t fdp = 0;
 	uint64_t unused = 0;
 	alignas(16) uint64_t st[8][2] = {};
+
+	// Sets FSW's ES and B when an exception flag is set that FCW does not mask, and clears them otherwise. Whatever loads FCW or FSW
+	// ends with this: the x87 instructions translated code runs itself count on ES.
+	void summarize()
+	{
+		constexpr uint16_t flags = 0x3f, summary = 0x8080;
+		fsw = static_cast<uint16_t>((fsw & ~fcw & flags) ? fsw | summary : fsw & ~summary);
+	}
 };
 static_assert(sizeof(X87State) == 160, "the FXSAVE image's legacy area");
 
@@ -141,7 +149,6 @@ constexpr size_t mxcsr = offsetof(CpuState, mxcsr);
 constexpr size_t direction = offsetof(CpuState, direction);
 constexpr size_t rflags_system = offsetof(CpuState, rflags_system);
 static_assert(rflags_system % 8 == 0 && rflags_system < 32768, "ldr and str of rflags_system reach it");
-constexpr size_t x87_control = offsetof(CpuState, x87) + offsetof(X87State, fcw);
 constexpr size_t x87_status = offsetof(CpuState, x87) + offsetof(X87State, fsw);
 constexpr size_t x87_tags = offsetof(CpuState, x87) + offsetof(X87State, ftw);
 constexpr size_t x87_st = offsetof(CpuState, x87) + offsetof(X87State, st);
