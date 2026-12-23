@@ -185,3 +185,101 @@ static struct client *new_client(struct manager *manager, PSID user, const LARGE
 	free_client(client);
 	return NULL;
 }
+
+static BOOL take_token(struct client *client, HANDLE token, BOOL with_groups)
+{
+	DWORD size;
+	TOKEN_GROUPS *groups;
+	BOOL done = TRUE;
+
+	client->privileges = token_information(token, TokenPrivileges, &client->privileges_size);
+	GetTokenInformation(token, TokenStatistics, &client->statistics, sizeof client->statistics, &size);
+	if (!with_groups)
+		return TRUE;
+	groups = token_information(token, TokenGroups, &size);
+	if (!groups)
+		return FALSE;
+	done = add_sids(&client->groups, groups->Groups, groups->GroupCount);
+	release(groups);
+	groups = done ? token_information(token, TokenRestrictedSids, &size) : NULL;
+	if (groups)
+		done = add_sids(&client->restricted, groups->Groups, groups->GroupCount);
+	release(groups);
+	return done;
+}
+
+EXPORT BOOL WINAPI AuthzInitializeContextFromToken(DWORD flags, HANDLE token, AUTHZ_RESOURCE_MANAGER_HANDLE manager, PLARGE_INTEGER expiration,
+	LUID identifier, PVOID argument, PAUTHZ_CLIENT_CONTEXT_HANDLE out)
+{
+	struct client *client;
+	TOKEN_USER *user;
+	DWORD size;
+
+	if (!token || !manager || !out)
+		return fail(ERROR_INVALID_PARAMETER);
+	user = token_information(token, TokenUser, &size);
+	if (!user)
+		return FALSE;
+	client = new_client((struct manager *)manager, user->User.Sid, expiration, identifier);
+	release(user);
+	if (!client)
+		return FALSE;
+	if (!take_token(client, token, !(flags & AUTHZ_SKIP_TOKEN_GROUPS))) {
+		free_client(client);
+		return FALSE;
+	}
+	return finish(client, argument, out);
+}
+
+/* The groups of an account that is not the one the program runs as: those everybody who signed in belongs to. */
+static BOOL add_common_groups(struct client *client)
+{
+	static const WELL_KNOWN_SID_TYPE common[] = {WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid};
+	unsigned int index;
+
+	for (index = 0; index < ARRAYSIZE(common); ++index) {
+		BYTE sid[SECURITY_MAX_SID_SIZE];
+		DWORD size = sizeof sid;
+		const SID_AND_ATTRIBUTES group = {sid, SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED};
+
+		if (!CreateWellKnownSid(common[index], NULL, sid, &size) || !add_sids(&client->groups, &group, 1))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI AuthzInitializeContextFromSid(DWORD flags, PSID sid, AUTHZ_RESOURCE_MANAGER_HANDLE manager, PLARGE_INTEGER expiration,
+	LUID identifier, PVOID argument, PAUTHZ_CLIENT_CONTEXT_HANDLE out)
+{
+	const BOOL with_groups = !(flags & AUTHZ_SKIP_TOKEN_GROUPS);
+	struct client *client;
+	TOKEN_USER *user;
+	HANDLE token;
+	DWORD size;
+	BOOL done, own;
+
+	if (!sid || !IsValidSid(sid) || !manager || !out)
+		return fail(ERROR_INVALID_PARAMETER);
+	client = new_client((struct manager *)manager, sid, expiration, identifier);
+	if (!client)
+		return FALSE;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		free_client(client);
+		return FALSE;
+	}
+	user = token_information(token, TokenUser, &size);
+	own = user && EqualSid(user->User.Sid, sid);
+	release(user);
+	done = own ? take_token(client, token, with_groups) : !with_groups || add_common_groups(client);
+	CloseHandle(token);
+	if (!done) {
+		free_client(client);
+		return FALSE;
+	}
+	/* Privileges are only looked up for an account when the program asks for them. */
+	if (!(flags & AUTHZ_COMPUTE_PRIVILEGES)) {
+		release(client->privileges);
+		client->privileges = NULL;
+	}
+	return finish(client, argument, out);
+}
