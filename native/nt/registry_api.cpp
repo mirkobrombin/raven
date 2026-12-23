@@ -68,6 +68,10 @@ std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, u
 	const auto second = fold(path.substr(first + 1, second_end == std::u16string::npos ? std::u16string::npos : second_end - first - 1));
 	if (second == u"CLASSES" || second == u"WOW6432NODE")
 		return path;
+	const auto below = fold(path.substr(first + 1)) + u'\\';
+	if (below.starts_with(u"MICROSOFT\\SYSTEMCERTIFICATES\\") || below.starts_with(u"MICROSOFT\\ENTERPRISECERTIFICATES\\") ||
+		below.starts_with(u"POLICIES\\MICROSOFT\\SYSTEMCERTIFICATES\\"))
+		return path;
 	return path.substr(0, first + 1) + u"Wow6432Node\\" + path.substr(first + 1);
 }
 
