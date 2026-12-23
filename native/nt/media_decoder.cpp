@@ -340,3 +340,26 @@ public:
 			return run->take(stream, sample);
 		return run->failed() ? State::failed : State::waiting;
 	}
+
+private:
+	const Gst &api;
+	const uint64_t size;
+	const std::function<void()> news;
+	std::unique_ptr<Pipeline> run;
+	std::vector<MediaStream> about;
+	int64_t length = -1;
+	bool known = false;
+};
+
+}
+
+std::unique_ptr<MediaDecoder> MediaDecoder::open(uint64_t size, std::function<void()> news)
+{
+	const Gst *const api = gstreamer();
+	if (!api)
+		return nullptr;
+	auto decoder = std::make_unique<GstDecoder>(*api, size, std::move(news));
+	return decoder->begin() ? std::move(decoder) : nullptr;
+}
+
+}
