@@ -113,3 +113,101 @@ uint32_t state_code(MediaDecoder::State state)
 }
 
 }
+
+// The calls of raven_media.h.
+void register_media_service(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	const auto wake = context.threads.remote_nudge();
+	// A call on a file, which gets it only for a handle of one.
+	const auto add = [&registry, &objects](const char *name, uint32_t words, uint32_t refused, auto handler) {
+		registry.add(name, words, [&objects, refused, handler](ApiCall &call) {
+			const auto media = objects.object_as<GuestMedia>(call[0]);
+			if (!media) {
+				call.set_last_error(6);
+				call.ret(refused);
+				return;
+			}
+			handler(call, *media);
+		});
+	};
+
+	registry.add("RavenMediaOpen", 2, [&objects, wake](ApiCall &call) {
+		const auto event = objects.object_as<EventObject>(call[1]);
+		if (!event || !call[0]) {
+			call.set_last_error(event ? 87 : 6);
+			call.ret(0);
+			return;
+		}
+		auto media = std::make_shared<GuestMedia>();
+		media->decoder = MediaDecoder::open(call.load<uint64_t>(call[0]), [event, wake] {
+			event->set_state(true);
+			wake();
+		});
+		const auto made = media->decoder ? objects.add_object(media) : decltype(objects.add_object(media)){};
+		if (!media->decoder || made.status) {
+			call.set_last_error(media->decoder ? 8 : 50);
+			call.ret(0);
+			return;
+		}
+		call.ret(made.value);
+	});
+	registry.add("RavenMediaClose", 1, [&objects](ApiCall &call) {
+		if (!objects.object_as<GuestMedia>(call[0])) {
+			call.set_last_error(6);
+			call.ret(0);
+			return;
+		}
+		call.ret(objects.close(call[0]) == 0);
+	});
+	add("RavenMediaWanted", 2, 0, [](ApiCall &call, GuestMedia &media) {
+		const auto wanted = media.decoder->wanted();
+		if (wanted)
+			call.write(call[1], bytes_of(RavenMediaRange{wanted->offset, wanted->length, 0}));
+		call.ret(wanted.has_value());
+	});
+	add("RavenMediaFeed", 3, 0, [](ApiCall &call, GuestMedia &media) {
+		const auto range = call.load<RavenMediaRange>(call[1]);
+		if (range.length > largest_feed) {
+			call.fail(87);
+			return;
+		}
+		media.decoder->feed(range.offset, range.length ? call.read(call[2], range.length) : std::vector<uint8_t>{});
+		call.ret(1);
+	});
+	add("RavenMediaDescribe", 2, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMedia &media) {
+		const auto state = media.decoder->described();
+		if (state == MediaDecoder::State::ready)
+			call.write(call[1], bytes_of(RavenMediaAbout{units(media.decoder->duration()), uint32_t(media.decoder->streams().size()), 0}));
+		call.ret(state_code(state));
+	});
+	add("RavenMediaStream", 5, 0, [](ApiCall &call, GuestMedia &media) {
+		const auto &streams = media.decoder->streams();
+		if (call.u32(1) >= streams.size()) {
+			call.fail(87);
+			return;
+		}
+		const auto &stream = streams[call.u32(1)];
+		const RavenMediaStreamAbout about{stream.video, format_of(stream), uint32_t(stream.width), uint32_t(stream.height), uint32_t(stream.rate_numerator),
+			uint32_t(stream.rate_denominator), uint32_t(stream.aspect_x), uint32_t(stream.aspect_y), uint32_t(stream.rate), uint32_t(stream.channels),
+			bits_of(stream), uint32_t(stream.block), uint32_t(stream.bitrate), uint32_t(stream.codec_data.size())};
+		call.write(call[2], bytes_of(about));
+		if (call[3] && about.extra && call.u32(4) >= about.extra)
+			call.write(call[3], stream.codec_data);
+		call.ret(1);
+	});
+	add("RavenMediaStart", 4, 0, [](ApiCall &call, GuestMedia &media) {
+		const auto &streams = media.decoder->streams();
+		const uint32_t count = call.u32(3);
+		const int64_t time = call.load<int64_t>(call[1]);
+		if (count != streams.size() || count > most_streams || time < 0 || time > INT64_MAX / 100) {
+			call.fail(87);
+			return;
+		}
+		std::vector<MediaChoice> choices(count);
+		for (uint32_t index = 0; index < count; ++index) {
+			const auto wanted = call.load<RavenMediaChoice>(call[2] + index * sizeof(RavenMediaChoice));
+			if (wanted.kind == RAVEN_MEDIA_STORED) {
+				choices[index].kind = MediaChoice::stored;
+			} else if (wanted.kind == RAVEN_MEDIA_DECODED) {
+				const auto caps = caps_of(wanted, streams[index].video);
