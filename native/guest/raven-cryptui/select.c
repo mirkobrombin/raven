@@ -179,3 +179,84 @@ static INT_PTR CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPAR
 	}
 	return FALSE;
 }
+
+static BOOL show(HWND owner, const WCHAR *title, struct list *list)
+{
+	struct dialog_template template;
+	INT_PTR answer;
+
+	begin_dialog(&template, 5, 280, 170, title);
+	put_control(&template, SS_LEFT | SS_NOPREFIX, 7, 7, 266, 18, PROMPT, DIALOG_STATIC, L"");
+	put_control(&template, WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | (list->several ? LBS_MULTIPLESEL : 0), 7, 28, 266, 113, LIST,
+		DIALOG_LIST, L"");
+	put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 7, 149, 70, 14, VIEW, DIALOG_BUTTON, L"&View Certificate");
+	if (list->manage)
+		put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 82, 149, 50, 14, REMOVE, DIALOG_BUTTON, L"&Remove");
+	else
+		put_control(&template, BS_DEFPUSHBUTTON | WS_TABSTOP, 168, 149, 50, 14, IDOK, DIALOG_BUTTON, L"OK");
+	put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 223, 149, 50, 14, IDCANCEL, DIALOG_BUTTON, list->manage ? L"Close" : L"Cancel");
+	answer = DialogBoxIndirectParamW(this_module, (const DLGTEMPLATE *)template.words, owner, procedure, (LPARAM)list);
+	if (answer == -1)
+		return FALSE;
+	return answer == IDOK ? TRUE : fail(ERROR_CANCELLED);
+}
+
+static const WCHAR default_title[] = L"Select Certificate", default_prompt[] = L"Select the certificate you want to use.";
+
+EXPORT PCCERT_CONTEXT WINAPI CryptUIDlgSelectCertificateFromStore(HCERTSTORE store, HWND owner, LPCWSTR title, LPCWSTR prompt, DWORD hidden_columns, DWORD flags,
+	void *reserved)
+{
+	struct list list = {0};
+
+	if (!store) {
+		fail(ERROR_INVALID_PARAMETER);
+		return NULL;
+	}
+	list.prompt = prompt ? prompt : default_prompt;
+	list.stores = &store;
+	list.store_count = 1;
+	show(owner, title ? title : default_title, &list);
+	return list.chosen;
+}
+
+/* What both forms of the question come to: the certificate, or, for several, nothing and the store of the program filled. */
+static const CERT_CONTEXT *select_certificate(const struct selection_w *asked, const WCHAR *title, const WCHAR *prompt)
+{
+	struct list list = {0};
+
+	list.prompt = prompt ? prompt : default_prompt;
+	list.stores = asked->shown;
+	list.store_count = asked->shown_count;
+	list.filter = asked->filter;
+	list.display = asked->display;
+	list.argument = asked->argument;
+	if (asked->flags & SELECT_SEVERAL && asked->size >= sizeof *asked)
+		list.several = asked->selected;
+	show(asked->owner, title ? title : default_title, &list);
+	return list.chosen;
+}
+
+static BOOL sound(const struct selection_w *asked)
+{
+	return asked && asked->size >= FIELD_OFFSET(struct selection_w, selected) && asked->shown_count && asked->shown ? TRUE : fail(ERROR_INVALID_PARAMETER);
+}
+
+EXPORT PCCERT_CONTEXT WINAPI CryptUIDlgSelectCertificateW(const struct selection_w *asked)
+{
+	return sound(asked) ? select_certificate(asked, asked->title, asked->prompt) : NULL;
+}
+
+EXPORT PCCERT_CONTEXT WINAPI CryptUIDlgSelectCertificateA(const struct selection_a *asked)
+{
+	const CERT_CONTEXT *chosen;
+	WCHAR *title, *prompt;
+
+	if (!sound((const struct selection_w *)asked))
+		return NULL;
+	title = widen(asked->title);
+	prompt = widen(asked->prompt);
+	chosen = select_certificate((const struct selection_w *)asked, title, prompt);
+	release(title);
+	release(prompt);
+	return chosen;
+}
