@@ -268,3 +268,94 @@ static BOOL pack_recipient(struct packer *to, const void *from)
 	return pack_issuer(to, &out->Issuer, &out->SerialNumber, recipient->issuer, recipient->serial, recipient->key_id) &&
 		pack_algorithm(to, &out->SignatureAlgorithm, recipient->algorithm);
 }
+
+static BOOL pack_cms_recipient(struct packer *to, const void *from)
+{
+	const struct recipient_parts *recipient = from;
+	CMSG_CMS_RECIPIENT_INFO *out = reserve(to, sizeof *out);
+	CMSG_KEY_TRANS_RECIPIENT_INFO unused, *key = reserve(to, sizeof *key);
+
+	if (out) {
+		out->dwRecipientChoice = CMSG_KEY_TRANS_RECIPIENT;
+		out->pKeyTrans = key;
+	} else {
+		key = &unused;
+	}
+	key->dwVersion = recipient->version;
+	pack_identity(to, &key->RecipientId, recipient->issuer, recipient->serial, recipient->key_id);
+	if (!pack_algorithm(to, &key->KeyEncryptionAlgorithm, recipient->algorithm))
+		return FALSE;
+	pack_blob(to, &key->EncryptedKey, recipient->key);
+	return TRUE;
+}
+
+static BOOL pack_one_algorithm(struct packer *to, const void *from)
+{
+	return pack_algorithm(to, reserve(to, sizeof(CRYPT_ALGORITHM_IDENTIFIER)), *(const struct span *)from);
+}
+
+static BOOL pack_one_attributes(struct packer *to, const void *from)
+{
+	return pack_attributes(to, reserve(to, sizeof(CRYPT_ATTRIBUTES)), *(const struct span *)from);
+}
+
+static BOOL refuse(DWORD error)
+{
+	SetLastError(error);
+	return FALSE;
+}
+
+static BOOL signer_parameter(struct message *message, DWORD parameter, DWORD index, void *data, DWORD *size)
+{
+	struct signer_parts signer;
+	BYTE digest[LARGEST_HASH];
+	DWORD digest_size;
+
+	if (index >= message->signers.count)
+		return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+	if (!read_signer((struct span){message->signers.at[index].data, message->signers.at[index].size}, &signer))
+		return FALSE;
+	switch (parameter) {
+	case CMSG_SIGNER_INFO_PARAM: return give_packed(data, size, pack_signer, &signer);
+	case CMSG_CMS_SIGNER_INFO_PARAM: return give_packed(data, size, pack_cms_signer, &signer);
+	case CMSG_SIGNER_CERT_INFO_PARAM: return give_packed(data, size, pack_signer_certificate, &signer);
+	case CMSG_SIGNER_CERT_ID_PARAM: return give_packed(data, size, pack_signer_id, &signer);
+	case CMSG_SIGNER_HASH_ALGORITHM_PARAM: return give_packed(data, size, pack_one_algorithm, &signer.hash_algorithm);
+	case CMSG_SIGNER_AUTH_ATTR_PARAM:
+		return signer.attributes.size ? give_packed(data, size, pack_one_attributes, &signer.attributes) : refuse((DWORD)CRYPT_E_ATTRIBUTES_MISSING);
+	case CMSG_SIGNER_UNAUTH_ATTR_PARAM:
+		return signer.other_attributes.size ? give_packed(data, size, pack_one_attributes, &signer.other_attributes) : refuse((DWORD)CRYPT_E_ATTRIBUTES_MISSING);
+	case CMSG_ENCRYPTED_DIGEST: return give_bytes(data, size, signer.signature.data, signer.signature.size);
+	case CMSG_ENCODED_SIGNER: return give_bytes(data, size, message->signers.at[index].data, message->signers.at[index].size);
+	case CMSG_COMPUTED_HASH_PARAM:
+		return signer_digest(message, &signer, digest, &digest_size) && give_bytes(data, size, digest, digest_size);
+	}
+	return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+}
+
+static BOOL item_parameter(const struct items *items, DWORD index, void *data, DWORD *size)
+{
+	if (index >= items->count)
+		return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+	return give_bytes(data, size, items->at[index].data, items->at[index].size);
+}
+
+static BOOL signed_parameter(struct message *message, DWORD parameter, DWORD index, void *data, DWORD *size)
+{
+	struct buffer whole = {0};
+	BOOL done;
+
+	switch (parameter) {
+	case CMSG_SIGNER_COUNT_PARAM: return give_number(data, size, message->signers.count);
+	case CMSG_CERT_COUNT_PARAM: return give_number(data, size, message->certificates.count);
+	case CMSG_CERT_PARAM: return item_parameter(&message->certificates, index, data, size);
+	case CMSG_CRL_COUNT_PARAM: return give_number(data, size, message->revocations.count);
+	case CMSG_CRL_PARAM: return item_parameter(&message->revocations, index, data, size);
+	case CMSG_ATTR_CERT_COUNT_PARAM: return give_number(data, size, 0);
+	case CMSG_ENCODED_MESSAGE:
+		done = write_signed(message, FALSE, &whole) && give_bytes(data, size, whole.data, whole.size);
+		buffer_free(&whole);
+		return done;
+	}
+	return signer_parameter(message, parameter, index, data, size);
+}
