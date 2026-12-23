@@ -278,3 +278,54 @@ EXPORT HRESULT WINAPI DXVA2CreateVideoService(IDirect3DDevice9 *device, REFIID i
 	*out = NULL;
 	return IDirect3DDevice9_QueryInterface(device, id, out);
 }
+
+static HRESULT STDMETHODCALLTYPE get_video_service(IDirect3DDeviceManager9 *face, HANDLE handle, REFIID id, void **out)
+{
+	struct manager *const manager = from(face);
+	IDirect3DDevice9 *device = NULL;
+	const struct opened *opened;
+	HRESULT status = S_OK;
+
+	AcquireSRWLockShared(&manager->lock);
+	opened = find(manager, handle);
+	if (!opened) {
+		status = E_HANDLE;
+	} else if (opened->stale) {
+		status = DXVA2_E_NEW_VIDEO_DEVICE;
+	} else {
+		device = manager->device;
+		IDirect3DDevice9_AddRef(device);
+	}
+	ReleaseSRWLockShared(&manager->lock);
+	if (!device)
+		return status;
+	status = DXVA2CreateVideoService(device, id, out);
+	IDirect3DDevice9_Release(device);
+	return status;
+}
+
+static IDirect3DDeviceManager9Vtbl methods = {query_interface, add_reference, release_reference, reset_device, open_handle, close_handle, test_device,
+	lock_device, unlock_device, get_video_service};
+
+EXPORT HRESULT WINAPI DXVA2CreateDirect3DDeviceManager9(UINT *token, IDirect3DDeviceManager9 **out)
+{
+	static LONG last_token;
+	struct manager *manager;
+
+	if (!token || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	manager = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *manager);
+	if (!manager)
+		return E_OUTOFMEMORY;
+	manager->face.lpVtbl = &methods;
+	manager->references = 1;
+	manager->token = *token = InterlockedIncrement(&last_token);
+	*out = &manager->face;
+	return S_OK;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	return TRUE;
+}
