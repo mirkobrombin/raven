@@ -40,7 +40,42 @@ std::vector<uint8_t> der_encoding(Encode encode, Value *value)
 	return bytes;
 }
 
-using Encoding = std::vector<uint8_t>;
+// The encoded bytes of a certificate or a revocation list together with what programs gave it: its properties by number, and the private
+// key that came with it. A copy is the same element and shares them, as a store and the contexts of what it holds do; the bytes alone,
+// read again from somewhere, make an element of their own without any.
+class Encoding : public std::vector<uint8_t> {
+public:
+	Encoding() = default;
+	Encoding(std::vector<uint8_t> bytes) : std::vector<uint8_t>(std::move(bytes)) {}
+
+	std::vector<uint8_t> property(uint32_t number) const;
+	std::map<uint32_t, std::vector<uint8_t>> properties() const;
+	// An empty value takes the property away.
+	void give(uint32_t number, std::vector<uint8_t> value) const;
+	std::shared_ptr<EVP_PKEY> key() const;
+	void give_key(std::shared_ptr<EVP_PKEY> key) const;
+	// Takes what another element was given; what both have stays as it is here unless the other goes first.
+	void inherit(const Encoding &other, bool other_first) const;
+	// The same bytes as an element of its own, with a copy of what this one was given.
+	Encoding apart() const;
+	bool is(const Encoding &other) const { return given == other.given; }
+
+private:
+	struct Given {
+		std::mutex lock;
+		std::map<uint32_t, std::vector<uint8_t>> properties;
+		std::shared_ptr<EVP_PKEY> key;
+	};
+	std::shared_ptr<Given> given = std::make_shared<Given>();
+};
+
+// Where an element is among those of a store: itself, or else one with the same bytes.
+template<typename Elements>
+auto find_element(Elements &elements, const Encoding &element)
+{
+	const auto itself = std::find_if(elements.begin(), elements.end(), [&](const Encoding &held) { return held.is(element); });
+	return itself != elements.end() ? itself : std::find(elements.begin(), elements.end(), element);
+}
 
 // A certificate store: the encoded certificates and revocation lists it holds, in the order they were added, and for a collection the
 // stores it gathers.
@@ -64,6 +99,15 @@ public:
 		if (keep)
 			keep(*this);
 	}
+	// Keeps what one of its elements, or of its members', was given.
+	void element_changed(const Encoding &element) const
+	{
+		const auto itself = [&](const Encoding &held) { return held.is(element); };
+		if (!read_only && (std::any_of(certificates.begin(), certificates.end(), itself) || std::any_of(lists.begin(), lists.end(), itself)))
+			changed();
+		for (const auto &member : members)
+			member->element_changed(element);
+	}
 	// Its own certificates, or revocation lists, and then those of its members.
 	std::vector<Encoding> all() const { return gather(&CertificateStore::certificates); }
 	std::vector<Encoding> all_lists() const { return gather(&CertificateStore::lists); }
@@ -82,7 +126,7 @@ private:
 	bool drop(std::vector<Encoding> CertificateStore::*kind, const Encoding &encoded)
 	{
 		auto &held = this->*kind;
-		if (const auto at = std::find(held.begin(), held.end(), encoded); at != held.end()) {
+		if (const auto at = find_element(held, encoded); at != held.end()) {
 			held.erase(at);
 			changed();
 			return true;
@@ -91,17 +135,9 @@ private:
 	}
 };
 
-// The properties a program gave certificates, and the private keys that came with them. A certificate is known by its encoding, so every
-// context of it shares them for as long as the process runs.
-struct CertificateProperties {
-	std::mutex lock;
-	std::map<std::vector<uint8_t>, std::map<uint32_t, std::vector<uint8_t>>> values;
-	std::map<std::vector<uint8_t>, std::shared_ptr<EVP_PKEY>> keys;
-
-	std::vector<uint8_t> value(const std::vector<uint8_t> &certificate, uint32_t property);
-	std::shared_ptr<EVP_PKEY> key(const std::vector<uint8_t> &certificate);
-};
-CertificateProperties &certificate_properties();
+// The element a context in the guest stands for, from when the context is made until it is released.
+void name_context(uint64_t context, const Encoding &element);
+void forget_context(uint64_t context);
 
 // Lays a structure out in the guest's memory with the natural alignment of its fields: pointers are as wide as the program's.
 class Layout {
@@ -144,19 +180,16 @@ struct KeyProvider {
 struct StoreElement {
 	uint32_t kind;
 	Encoding encoded;
-	std::map<uint32_t, std::vector<uint8_t>> properties;
 };
 std::vector<uint8_t> written_element(uint32_t kind, const Encoding &encoded);
 // The elements up to the closing one; nothing for bytes that are cut short.
 std::optional<std::vector<StoreElement>> read_elements(std::span<const uint8_t> bytes);
-// Gives the certificate or list of an element its properties.
-void keep_properties(const StoreElement &element);
 
 // Whether a program added an authority to the root store and it has been taken away since.
 bool withdrawn_root(const Encoding &certificate);
 
 // Puts an encoding among those of a store the way CERT_STORE_ADD_* asks: `same` tells whether one of them is the same element, and `newer`
-// whether the new one is later than it. The error, or zero with the encoding the store holds in `kept`.
+// whether the new one is later than it. The error, or zero with the element the store holds in `kept`.
 uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, uint32_t disposition, const std::function<bool(const Encoding &)> &same,
 	const std::function<bool(const Encoding &)> &newer, Encoding &kept);
 // Serves a call through another function of the registry.
@@ -166,8 +199,8 @@ uint64_t filetime_of(const ASN1_TIME *time);
 uint64_t now_ticks();
 // The certificate in an encoding, or null.
 X509Pointer parse_certificate(std::span<const uint8_t> bytes);
-// The encoding of the certificate a CERT_CONTEXT holds.
-std::vector<uint8_t> certificate_encoding(ApiCall &call, uint64_t certificate);
+// The element a CERT_CONTEXT, or a CRL_CONTEXT, stands for.
+Encoding certificate_encoding(ApiCall &call, uint64_t certificate);
 // The bytes a CRYPT_*_BLOB leads to.
 std::vector<uint8_t> blob_bytes(ApiCall &call, uint64_t blob);
 // A DER value: its tag, its length and its content.
