@@ -71,3 +71,90 @@ static void put_halves(struct buffer *to, const BYTE *bytes, DWORD half)
 	}
 	der_close(to, whole);
 }
+
+static BOOL sign_with_storage(const struct private_key *key, const CRYPT_ALGORITHM_IDENTIFIER *algorithm, LPCWSTR hash, const BYTE *digest,
+	DWORD digest_size, struct buffer *signature)
+{
+	const sign_function sign = (sign_function)storage_function("NCryptSignHash");
+	const BOOL curve = !lstrcmpA(algorithm->pszObjId, szOID_ECC_PUBLIC_KEY) || !lstrcmpA(algorithm->pszObjId, szOID_ECDSA_SPECIFIED) ||
+		!lstrcmpA(algorithm->pszObjId, szOID_ECDSA_SHA1) || !lstrcmpA(algorithm->pszObjId, szOID_ECDSA_SHA256) ||
+		!lstrcmpA(algorithm->pszObjId, szOID_ECDSA_SHA384) || !lstrcmpA(algorithm->pszObjId, szOID_ECDSA_SHA512);
+	BCRYPT_PKCS1_PADDING_INFO pkcs1 = {hash};
+	BCRYPT_PSS_PADDING_INFO pss = {hash, digest_size};
+	void *padding = curve ? NULL : (void *)&pkcs1;
+	DWORD flags = curve ? 0 : BCRYPT_PAD_PKCS1, size = 0;
+	SECURITY_STATUS status;
+	BYTE *bytes = NULL;
+
+	if (!lstrcmpA(algorithm->pszObjId, szOID_RSA_SSA_PSS)) {
+		padding = &pss;
+		flags = BCRYPT_PAD_PSS;
+	}
+	if (!sign)
+		return FALSE;
+	status = sign(key->handle, padding, (BYTE *)digest, digest_size, NULL, 0, &size, flags);
+	if (!status && !(bytes = crypt_allocate(size)))
+		status = NTE_NO_MEMORY;
+	if (!status)
+		status = sign(key->handle, padding, (BYTE *)digest, digest_size, bytes, size, &size, flags);
+	if (!status && curve)
+		put_halves(signature, bytes, size / 2);
+	else if (!status)
+		buffer_put(signature, bytes, size);
+	crypt_free(bytes);
+	if (status)
+		SetLastError((DWORD)status);
+	return !status && !signature->failed;
+}
+
+/* Signs a digest; the signature comes as the encodings hold it. */
+BOOL sign_digest(const struct private_key *key, const CRYPT_ALGORITHM_IDENTIFIER *algorithm, LPCWSTR hash, const BYTE *digest, DWORD digest_size,
+	struct buffer *signature)
+{
+	if (key->use == CERT_NCRYPT_KEY_SPEC)
+		return sign_with_storage(key, algorithm, hash, digest, digest_size, signature);
+	return sign_with_provider(key, hash, digest, signature);
+}
+
+/* Takes what was encrypted with the RSA public key of a pair out with its private one. */
+BOOL decrypt_key(const struct private_key *key, struct span encrypted, struct buffer *out)
+{
+	const DWORD use = key->use ? key->use : AT_KEYEXCHANGE;
+	decrypt_function decrypt;
+	SECURITY_STATUS status;
+	HCRYPTKEY pair;
+	DWORD size = encrypted.size;
+	BYTE *bytes = crypt_allocate(size);
+	BOOL done = FALSE;
+
+	if (!bytes)
+		return FALSE;
+	if (key->use == CERT_NCRYPT_KEY_SPEC) {
+		decrypt = (decrypt_function)storage_function("NCryptDecrypt");
+		status = decrypt ? decrypt(key->handle, (BYTE *)encrypted.data, encrypted.size, NULL, bytes, size, &size, NCRYPT_PAD_PKCS1_FLAG) : NTE_FAIL;
+		done = !status;
+		if (status)
+			SetLastError((DWORD)status);
+	} else if (CryptGetUserKey(key->handle, use, &pair)) {
+		CopyMemory(bytes, encrypted.data, size);
+		reverse(bytes, size);
+		done = CryptDecrypt(pair, 0, TRUE, 0, bytes, &size);
+		CryptDestroyKey(pair);
+	}
+	if (done)
+		buffer_put(out, bytes, size);
+	SecureZeroMemory(bytes, encrypted.size);
+	crypt_free(bytes);
+	return done && !out->failed;
+}
+
+void release_key(const struct private_key *key)
+{
+	if (key->use != CERT_NCRYPT_KEY_SPEC) {
+		CryptReleaseContext(key->handle, 0);
+		return;
+	}
+	const free_function release = (free_function)storage_function("NCryptFreeObject");
+	if (release)
+		release(key->handle);
+}
