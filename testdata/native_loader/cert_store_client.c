@@ -79,3 +79,88 @@ static int count(HCERTSTORE store)
 		++found;
 	return found;
 }
+
+/* The list as its context shows it, and the certificate against it. */
+static void check_list(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list, const CRL_CONTEXT *other)
+{
+	CRL_INFO *lists[] = {other->pCrlInfo, list->pCrlInfo};
+	CRL_ENTRY *entry = NULL;
+	BYTE hash[20];
+	DWORD size = sizeof hash;
+
+	CHECK(list->pCrlInfo->dwVersion == CRL_V2 && !lstrcmpA(list->pCrlInfo->SignatureAlgorithm.pszObjId, szOID_RSA_SHA256RSA));
+	CHECK(CertCompareCertificateName(X509_ASN_ENCODING, &list->pCrlInfo->Issuer, &certificate->pCertInfo->Subject));
+	CHECK(list->pCrlInfo->cCRLEntry == 1 && list->pCrlInfo->rgCRLEntry->cExtension == 1);
+	CHECK(!lstrcmpA(list->pCrlInfo->rgCRLEntry->rgExtension->pszObjId, szOID_CRL_REASON_CODE));
+	CHECK(CertFindCertificateInCRL(certificate, list, 0, NULL, &entry) && entry == list->pCrlInfo->rgCRLEntry);
+	CHECK(CertFindCertificateInCRL(certificate, other, 0, NULL, &entry) && !entry);
+	CHECK(CertVerifyCRLRevocation(X509_ASN_ENCODING, certificate->pCertInfo, 1, lists));
+	CHECK(!CertVerifyCRLRevocation(X509_ASN_ENCODING, certificate->pCertInfo, 2, lists) && GetLastError() == (DWORD)CRYPT_E_REVOKED);
+	CHECK(CertVerifyCRLTimeValidity(NULL, list->pCrlInfo) == 0);
+	CHECK(CertVerifyCRLTimeValidity(&list->pCrlInfo->NextUpdate, other->pCrlInfo) == 0);
+	CHECK(CertVerifyCRLTimeValidity(&list->pCrlInfo->ThisUpdate, other->pCrlInfo) == -1);
+	CHECK(CertIsValidCRLForCertificate(certificate, list, 0, NULL));
+	CHECK(CertGetCRLContextProperty(list, CERT_SHA1_HASH_PROP_ID, hash, &size) && size == 20);
+}
+
+static void check_adding(const CERT_CONTEXT *certificate, const CRL_CONTEXT *older, const CRL_CONTEXT *newer)
+{
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	const CRL_CONTEXT *held;
+	DWORD flags = CERT_STORE_SIGNATURE_FLAG | CERT_STORE_TIME_VALIDITY_FLAG;
+
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_NEW, NULL));
+	CHECK(!CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_NEW, NULL) && GetLastError() == (DWORD)CRYPT_E_EXISTS);
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_REPLACE_EXISTING, NULL));
+	CHECK(count(store) == 10);
+	CHECK(CertAddEncodedCRLToStore(store, X509_ASN_ENCODING, older->pbCrlEncoded, older->cbCrlEncoded, CERT_STORE_ADD_NEW, NULL));
+	CHECK(CertAddCRLContextToStore(store, newer, CERT_STORE_ADD_NEWER, &held) && held->cbCrlEncoded == newer->cbCrlEncoded);
+	CHECK(same(held->pbCrlEncoded, newer->pbCrlEncoded, newer->cbCrlEncoded) && count(store) == 11);
+	CertFreeCRLContext(held);
+	CHECK(!CertAddCRLContextToStore(store, older, CERT_STORE_ADD_NEWER, NULL) && GetLastError() == (DWORD)CRYPT_E_EXISTS);
+	CHECK(CertAddCRLContextToStore(store, older, CERT_STORE_ADD_ALWAYS, NULL) && count(store) == 12);
+	held = CertGetCRLFromStore(store, certificate, NULL, &flags);
+	CHECK(held && !flags && held->hCertStore == store);
+	CHECK((held = CertFindCRLInStore(store, X509_ASN_ENCODING, 0, CRL_FIND_ISSUED_BY, certificate, held)));
+	CHECK(!CertFindCRLInStore(store, X509_ASN_ENCODING, 0, CRL_FIND_ISSUED_BY, certificate, held) && GetLastError() == (DWORD)CRYPT_E_NOT_FOUND);
+	held = CertFindCRLInStore(store, X509_ASN_ENCODING, CRL_FIND_ISSUED_BY_SIGNATURE_FLAG, CRL_FIND_ISSUED_BY, certificate, NULL);
+	CHECK(held && CertDeleteCRLFromStore(CertDuplicateCRLContext(held)) && count(store) == 11);
+	CertFreeCRLContext(held);
+	CHECK(CertCloseStore(store, 0));
+}
+
+static void check_issuer(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list)
+{
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+	const CERT_CONTEXT *held;
+	CERT_REVOCATION_STATUS status = {sizeof status};
+	CERT_REVOCATION_PARA how = {sizeof how};
+	void *chain[] = {(void *)certificate};
+	DWORD flags = CERT_STORE_SIGNATURE_FLAG | CERT_STORE_TIME_VALIDITY_FLAG | CERT_STORE_REVOCATION_FLAG;
+
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, &held));
+	CHECK(CertVerifySubjectCertificateContext(held, held, &flags) && flags == CERT_STORE_NO_CRL_FLAG);
+	CHECK(!CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, chain, 0, NULL, &status));
+	CHECK(status.dwError == (DWORD)CRYPT_E_NO_REVOCATION_CHECK && GetLastError() == status.dwError);
+	CHECK(CertAddCRLContextToStore(store, list, CERT_STORE_ADD_ALWAYS, NULL));
+	flags = CERT_STORE_SIGNATURE_FLAG | CERT_STORE_REVOCATION_FLAG;
+	CHECK(CertVerifySubjectCertificateContext(held, NULL, &flags) && flags == CERT_STORE_REVOCATION_FLAG);
+	flags = 0;
+	CHECK(!CertGetIssuerCertificateFromStore(store, held, NULL, &flags) && GetLastError() == (DWORD)CRYPT_E_SELF_SIGNED);
+	how.hCrlStore = store;
+	CHECK(!CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, chain, 0, &how, &status));
+	CHECK(status.dwError == (DWORD)CRYPT_E_REVOKED && status.dwReason == CRL_REASON_KEY_COMPROMISE && !status.dwIndex);
+	CertFreeCertificateContext(held);
+	CertCloseStore(store, 0);
+}
+
+/* The friendly name goes along in a serialized store. */
+static void check_name(HCERTSTORE store)
+{
+	const CERT_CONTEXT *certificate = CertEnumCertificatesInStore(store, NULL);
+	WCHAR name[32];
+	DWORD size = sizeof name;
+
+	CHECK(certificate && CertGetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, name, &size) && !lstrcmpW(name, L"A friend"));
+	CertFreeCertificateContext(certificate);
+}
