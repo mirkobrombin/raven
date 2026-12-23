@@ -461,7 +461,8 @@ hvf code race: PASS
 immediate, in one translated block. x86 returns 2. Here the storing vCPU resumes inside the translation its store dropped and runs the
 old `mov eax, 1` (PROVEN: `known gap: patch_next stored 2 into its own next instruction and ran the old one, returning 1`, exit 3).
 ctest passes it only when that line appears (PASS_REGULAR_EXPRESSION): any error fails it (a missing guest directory gives `Required
-regular expression not found`), and so does the gap closing, which should then turn it into an ordinary test. Open item.
+regular expression not found`), and so does the gap closing, which should then turn it into an ordinary test. Open item. The stores of
+the x87 core have the same gap since it is called from inside a block ([x87.md](../x87.md)).
 
 ### 8. Stage-2 granule, and several runtimes on one process
 
@@ -654,7 +655,7 @@ The parts that landed with their implementation fail under these mutations:
 ## Reproduction
 
 ```sh
-export PATH=/path/to/llvm-mingw/bin:$PATH        # x86_64- and arm64ec-w64-mingw32-clang, llvm-dlltool, llvm-objdump
+export PATH=/path/to/llvm-mingw/bin:$PATH        # x86_64- and arm64ec-w64-mingw32-clang, clang++, ld.lld, llvm-*; cargo too
 cmake -S native/hvf -B build-macos-hvf -G Ninja -DCMAKE_BUILD_TYPE=Release
 ninja -C build-macos-hvf
 ctest --test-dir build-macos-hvf -V               # hvf_* and native/translate's own tests

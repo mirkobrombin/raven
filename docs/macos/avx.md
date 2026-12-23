@@ -165,7 +165,7 @@ failing, then `4987dd12`). Not compared with an x86 CPU (NOT verified); xsaveopt
 | Broadcasts | vbroadcastss, vbroadcastsd, vbroadcastf128, vbroadcasti128, vpbroadcastb, w, d, q | dup of element 0 |
 | FMA3 | vfmadd, vfmsub, vfnmadd, vfnmsub in 132, 213, 231, ps, pd, ss, sd | scalar: fmadd, fnmsub, fmsub, fnmadd (one rounding); packed: fmla or fmls into a copy of the addend, negated first for fmsub and fnmsub (negation is exact) |
 | FMA3, alternating | vfmaddsub, vfmsubadd in 132, 213, 231, ps, pd | fmla into a copy of the addend negated in the subtracting elements (even for vfmaddsub, odd for vfmsubadd) |
-| VEX forms of SSSE3 to SSE4.2 | maps 0F 38 and 0F 3A: every instruction sse.md lists, at 128 bits; vroundps, vroundpd, vblendps, vblendpd, vdpps and vptest also at 256; vpinsrw, vpextrw | the SSE code per half; vblendps and vblendpd take the upper half's selectors from the high imm8 bits; vpcmpestri and the others in the host as their legacy forms |
+| VEX forms of SSSE3 to SSE4.2 | maps 0F 38 and 0F 3A: every instruction sse.md lists, at 128 bits; vroundps, vroundpd, vblendps, vblendpd, vdpps and vptest also at 256; vpinsrw, vpextrw | the SSE code per half; vblendps and vblendpd take the upper half's selectors from the high imm8 bits; vpcmpestri and the others in the guest core as their legacy forms |
 | Tests | vptest, vtestps, vtestpd at 128 and 256 bits | and and bic of both halves, or-ed; vtestps and vtestpd keep the sign bits (cmlt); ZF and CF, the other flags cleared |
 | Permutes | vpermilps, vpermilpd by imm8 or by a selector vector | ins per element (imm8), tbl on byte indices built from the selector's bits |
 | Blends by a register | vblendvps, vblendvpd (128 and 256), vpblendvb (128) | the SSE code with the selector named by imm8 bits 7:4; its upper half from CpuState |
@@ -187,9 +187,11 @@ failing, then `4987dd12`). Not compared with an x86 CPU (NOT verified); xsaveopt
 - **The decoder** gives VEX semantics to these and prints them as LLVM does: 20000 random VEX encodings join the decoder corpus, 0
   print differently from LLVM or decode where LLVM rejects them (PROVEN, `x86_decoder_test`: `vex_instances.o: 25765 instructions,
   17900 with semantics (69.5%), 10690 rejected by LLVM, 0 failures`; the count includes what LLVM decodes between them).
-- `translator_version` was 23 at the end of this work, and is 31 since the integer groups of
+- `translator_version` was 23 at the end of this work, and is 35 now; 24 to 31 are the integer groups of
   [integer-gaps.md](integer-gaps.md#what-is-translated-now) (24: one-operand multiply and divide, `int 0x29`; 25: the bit tests; 26:
-  locked read-modify-write; 27: rotates, narrow shifts by CL, narrow adc and sbb, split locks; 28: bit scans, strings, DF; 29: div and idiv read the flags; 30: split locks in the runtime; 31: AC and ID kept).
+  locked read-modify-write; 27: rotates, narrow shifts by CL, narrow adc and sbb, split locks; 28: bit scans, strings, DF; 29: div and idiv read the flags; 30: split locks in the runtime; 31: AC and ID kept;
+  32: x87 in the guest core; 33: an fs or gs base after a 32-bit address is cut; 34: the string compares in the guest core; 35: the
+  same order in the gathers).
   Before (6: the cpuid exit; 7: VEX blocks; 8: loads before writes in 256-bit instructions; 9: SSE3 to SSE4.2;
   10: the string compares; 11: the VEX forms of SSSE3 to SSE4.2; 12: the rest of AVX but the approximations; 13: the
   approximations; 14: vfmaddsub and vfmsubadd; 15: xsave and xrstor; 16: AVX2 but the gathers; 17: the gathers; 18: review
