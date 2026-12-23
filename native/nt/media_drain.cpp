@@ -84,3 +84,70 @@ std::optional<MediaSample> MediaDrain::read(void *buffer)
 	api.buffer_extract(buffer, 0, sample.bytes.data(), sample.bytes.size());
 	return sample;
 }
+
+int MediaDrain::put(void *buffer)
+{
+	auto sample = keeps ? read(buffer) : std::nullopt;
+	{
+		std::unique_lock guard(lock);
+		if (sample)
+			changed.wait(guard, [this] { return !open || samples.size() < most_samples; });
+		if (!open)
+			return Gst::flow_flushing;
+		if (!sample)
+			return Gst::flow_ok;
+		samples.push_back(std::move(*sample));
+	}
+	news();
+	return Gst::flow_ok;
+}
+
+void MediaDrain::allow(bool running)
+{
+	{
+		const std::lock_guard guard(lock);
+		open = running;
+		samples.clear();
+		ended = false;
+	}
+	changed.notify_all();
+}
+
+void MediaDrain::receive(void *event, int kind)
+{
+	if (kind == Gst::event_flush_start || kind == Gst::event_flush_stop) {
+		allow(kind == Gst::event_flush_stop);
+	} else if (kind == Gst::event_segment) {
+		std::swap(segment, event);
+	} else if (kind == Gst::event_end) {
+		{
+			const std::lock_guard guard(lock);
+			ended = true;
+		}
+		news();
+	}
+	if (event)
+		api.mini_object_unref(event);
+}
+
+int MediaDrain::arrived(void *pad, void *, void *buffer)
+{
+	MediaDrain *const self = owner(pad);
+	const int result = self->put(buffer);
+	self->api.mini_object_unref(buffer);
+	return result;
+}
+
+int MediaDrain::activated(void *pad, void *, int, int active)
+{
+	owner(pad)->allow(active);
+	return 1;
+}
+
+int MediaDrain::event_sent(void *pad, void *, void *event)
+{
+	owner(pad)->receive(event, gst_event_kind(event));
+	return 1;
+}
+
+}
