@@ -93,3 +93,51 @@ static void check_registered(void)
 	CHECK(CryptGetDefaultOIDDllList(set, X509_ASN_ENCODING, list, &size) && size == 10 && !lstrcmpW(list, L"last.dll"));
 	CHECK(CryptUnregisterDefaultOIDFunction(X509_ASN_ENCODING, KIND, L"last.dll"));
 }
+
+static BOOL WINAPI counted(PCCRYPT_OID_INFO info, void *argument)
+{
+	CHECK(info->cbSize == sizeof *info && info->dwGroupId == CRYPT_ENHKEY_USAGE_OID_GROUP_ID);
+	if (!lstrcmpA(info->pszOID, "1.2.3.4.5"))
+		CHECK(!lstrcmpW(info->pwszName, L"Raven use"));
+	else
+		*(DWORD *)argument |= 1;
+	if (!lstrcmpA(info->pszOID, "1.2.3.4.5"))
+		*(DWORD *)argument |= 2;
+	return TRUE;
+}
+
+static BOOL WINAPI stopped(PCCRYPT_OID_INFO info, void *argument)
+{
+	++*(DWORD *)argument;
+	return FALSE;
+}
+
+/* Registered descriptions are read when the first one is looked for, so they come before every search. */
+static void check_infos(void)
+{
+	CRYPT_OID_INFO use = {sizeof use, "1.2.3.4.5", L"Raven use", CRYPT_ENHKEY_USAGE_OID_GROUP_ID};
+	const LPCWSTR signature[] = {L"SHA256", L"RSA"};
+	PCCRYPT_OID_INFO found;
+	DWORD seen = 0;
+
+	CHECK(CryptRegisterOIDInfo(&use, 0));
+	found = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY, (void *)"1.2.3.4.5", 0);
+	CHECK(found && !lstrcmpW(found->pwszName, L"Raven use") && found->dwGroupId == CRYPT_ENHKEY_USAGE_OID_GROUP_ID && !found->ExtraInfo.cbData);
+	CHECK(CryptFindOIDInfo(CRYPT_OID_INFO_NAME_KEY, (void *)L"raven USE", CRYPT_ENHKEY_USAGE_OID_GROUP_ID) == found);
+	CHECK(CryptEnumOIDInfo(CRYPT_ENHKEY_USAGE_OID_GROUP_ID, 0, &seen, counted) && seen == 3);
+	seen = 0;
+	CHECK(!CryptEnumOIDInfo(0, 0, &seen, stopped) && seen == 1);
+	CHECK(CryptUnregisterOIDInfo(&use) && !CryptUnregisterOIDInfo(&use) && GetLastError() == ERROR_FILE_NOT_FOUND);
+	found = CryptFindOIDInfo(CRYPT_OID_INFO_CNG_ALGID_KEY, (void *)L"AES", CRYPT_ENCRYPT_ALG_OID_GROUP_ID | 256 << CRYPT_OID_INFO_OID_GROUP_BIT_LEN_SHIFT);
+	CHECK(found && !lstrcmpA(found->pszOID, szOID_NIST_AES256_CBC));
+	found = CryptFindOIDInfo(CRYPT_OID_INFO_CNG_SIGN_KEY, (void *)signature, 0);
+	CHECK(found && !lstrcmpA(found->pszOID, szOID_RSA_SHA256RSA));
+}
+
+int raven_entry(void)
+{
+	check_infos();
+	check_installed();
+	check_registered();
+	return 0;
+}
