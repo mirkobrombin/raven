@@ -83,3 +83,97 @@ BOOL der_expect(struct span *from, BYTE tag, struct element *out)
 	SetLastError(CRYPT_E_ASN1_BADTAG);
 	return FALSE;
 }
+
+/* The bytes of an octet string, which may come in pieces that are octet strings themselves. */
+BOOL der_octets(const struct element *octets, struct buffer *out)
+{
+	struct span inside = octets->content;
+	struct element piece;
+
+	if (!(octets->tag & 0x20)) {
+		buffer_put(out, inside.data, inside.size);
+		return !out->failed;
+	}
+	while (inside.size)
+		if (!der_next(&inside, &piece) || (piece.tag & ~0x20) != DER_OCTETS || !der_octets(&piece, out))
+			return FALSE;
+	return !out->failed;
+}
+
+/* Writes a number with at least so many digits and a zero after it; returns where the zero is. */
+char *put_decimal(char *to, DWORD value, DWORD digits)
+{
+	char text[10];
+	DWORD count = 0;
+
+	do
+		text[count++] = (char)('0' + value % 10);
+	while (value /= 10);
+	for (; digits > count; --digits)
+		*to++ = '0';
+	while (count)
+		*to++ = text[--count];
+	*to = 0;
+	return to;
+}
+
+BOOL der_oid_text(struct span oid, char *text, DWORD room)
+{
+	DWORD at, value = 0, used = 0;
+	BOOL first = TRUE;
+	char part[24];
+
+	for (at = 0; at < oid.size; ++at) {
+		if (value >> 25)
+			return FALSE;
+		value = value << 7 | (oid.data[at] & 0x7f);
+		if (oid.data[at] & 0x80)
+			continue;
+		if (first) {
+			const DWORD root = value < 80 ? value / 40 : 2;
+			char *rest = put_decimal(part, root, 1);
+			*rest = '.';
+			put_decimal(rest + 1, value - root * 40, 1);
+		} else {
+			*part = '.';
+			put_decimal(part + 1, value, 1);
+		}
+		if (used + lstrlenA(part) >= room)
+			return FALSE;
+		CopyMemory(text + used, part, lstrlenA(part) + 1);
+		used += lstrlenA(part);
+		first = FALSE;
+		value = 0;
+	}
+	return !first && !(oid.data[oid.size - 1] & 0x80);
+}
+
+void buffer_free(struct buffer *buffer)
+{
+	crypt_free(buffer->data);
+	ZeroMemory(buffer, sizeof *buffer);
+}
+
+static BOOL buffer_reserve(struct buffer *to, DWORD more)
+{
+	DWORD room;
+	BYTE *data;
+
+	if (to->failed)
+		return FALSE;
+	if (more <= to->room - to->size)
+		return TRUE;
+	room = to->room * 2 > to->size + more ? to->room * 2 : to->size + more + 64;
+	data = room > to->size ? crypt_allocate(room) : NULL;
+	if (data && to->size)
+		CopyMemory(data, to->data, to->size);
+	crypt_free(to->data);
+	to->data = data;
+	to->room = data ? room : 0;
+	if (data)
+		return TRUE;
+	to->size = 0;
+	to->failed = TRUE;
+	SetLastError(ERROR_OUTOFMEMORY);
+	return FALSE;
+}
