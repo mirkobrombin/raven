@@ -193,3 +193,78 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM wparam, LPARAM lp
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+
+/* The other process: a server until it is told to end, which it answers with a broadcast. */
+static int run_server(void)
+{
+	const DWORD began = GetTickCount();
+	int greetings = 0;
+	/* Names of its own first, so that numbers counted by each process alone would differ. */
+	RegisterWindowMessageW(L"RavenTalkOther1");
+	RegisterWindowMessageW(L"RavenTalkOther2");
+	hello = RegisterWindowMessageW(L"RavenTalkHello");
+	CHECK(!DdeInitializeA(&server, serve, APPCLASS_STANDARD, 0));
+	service = DdeCreateStringHandleA(server, "RavenFar", CP_WINANSI);
+	topic = DdeCreateStringHandleA(server, "Words", CP_WINANSI);
+	item = DdeCreateStringHandleA(server, "Word", CP_WINANSI);
+	CHECK(DdeNameService(server, service, NULL, DNS_REGISTER));
+	while (lstrcmpA(executed, "[quit]") && GetTickCount() - began < 20000)
+		pump(10);
+	greetings = PostMessageW(HWND_BROADCAST, hello, GlobalFindAtomW(L"RavenTalkAtom"), 0);
+	pump(200);
+	DdeUninitialize(server);
+	return greetings ? 0 : __LINE__;
+}
+
+static int talk_to_another(void)
+{
+	WNDCLASSW class = {0};
+	WCHAR path[MAX_PATH], line[MAX_PATH + 16];
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	const DWORD began = GetTickCount();
+	const ATOM atom = GlobalAddAtomW(L"RavenTalkAtom");
+	DWORD code = 1;
+	HCONV conversation = NULL;
+	hello = RegisterWindowMessageW(L"RavenTalkHello");
+	class.lpfnWndProc = hear;
+	class.lpszClassName = L"RavenTalkListener";
+	CHECK(hello && atom && RegisterClassW(&class) && CreateWindowExW(0, L"RavenTalkListener", NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL));
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	wsprintfW(line, L"\"%s\" server", path);
+	CHECK(CreateProcessW(path, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process));
+	/* The identifier of an instance that ended would ask for that one again. */
+	client = 0;
+	CHECK(!DdeInitializeA(&client, ask, APPCMD_CLIENTONLY, 0));
+	service = DdeCreateStringHandleA(client, "RavenFar", CP_WINANSI);
+	topic = DdeCreateStringHandleA(client, "Words", CP_WINANSI);
+	item = DdeCreateStringHandleA(client, "Word", CP_WINANSI);
+	while (!conversation && GetTickCount() - began < 15000) {
+		conversation = DdeConnect(client, service, topic, NULL);
+		pump(20);
+	}
+	CHECK(conversation);
+	CHECK(request_is(conversation, item, "first"));
+	CHECK(DdeClientTransaction((BYTE *)"far", 4, conversation, item, CF_TEXT, XTYP_POKE, 5000, NULL) && request_is(conversation, item, "far"));
+	updates[0] = 0;
+	CHECK(DdeClientTransaction((BYTE *)"[quit]", 7, conversation, NULL, 0, XTYP_EXECUTE, 5000, NULL));
+	while ((!greeted || WaitForSingleObject(process.hProcess, 0)) && GetTickCount() - began < 25000)
+		pump(20);
+	CHECK(greeted == 1 && greeting == atom);
+	CHECK(GetExitCodeProcess(process.hProcess, &code) && code == 0);
+	GlobalDeleteAtom(atom);
+	CHECK(!GlobalFindAtomW(L"RavenTalkAtom"));
+	DdeUninitialize(client);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	int failed;
+	if (length > 7 && !lstrcmpW(line + length - 7, L" server"))
+		ExitProcess(run_server());
+	failed = talk_to_itself();
+	return failed ? failed : talk_to_another();
+}
