@@ -270,3 +270,100 @@ static void discard_held(struct conversation *conversation)
 		dde_free(held);
 	}
 }
+
+/* Drops one use of a conversation; the last one takes it away, and its window with the last conversation that goes through it. */
+void dde_release_conversation(struct conversation *conversation)
+{
+	struct conversation **at;
+	struct link *link;
+	if (--conversation->uses)
+		return;
+	EnterCriticalSection(&dde_lock);
+	for (at = &conversation->instance->conversations; *at && *at != conversation; at = &(*at)->next)
+		;
+	if (*at)
+		*at = conversation->next;
+	LeaveCriticalSection(&dde_lock);
+	while ((link = conversation->links)) {
+		conversation->links = link->next;
+		GlobalDeleteAtom(link->item);
+		dde_free(link);
+	}
+	discard_held(conversation);
+	GlobalDeleteAtom(conversation->service);
+	GlobalDeleteAtom(conversation->requested);
+	GlobalDeleteAtom(conversation->topic);
+	if (!--conversation->port->conversations && !conversation->port->found) {
+		DestroyWindow(conversation->port->window);
+		dde_free(conversation->port);
+	}
+	dde_free(conversation);
+}
+
+/* The partner's window stays known until it says that it ended too, so nothing it still sends is taken for another conversation's. */
+void dde_end_conversation(struct conversation *conversation, BOOL tell, UINT error)
+{
+	if (conversation->closed)
+		return;
+	conversation->closed = TRUE;
+	conversation->status = (conversation->status & ~ST_CONNECTED) | ST_TERMINATED;
+	dde_fail_transactions(conversation, error);
+	if (tell && !PostMessageW(conversation->peer, WM_DDE_TERMINATE, (WPARAM)conversation->port->window, 0))
+		tell = FALSE;
+	if (!tell && !conversation->ended) {
+		conversation->ended = TRUE;
+		dde_release_conversation(conversation);
+	}
+}
+
+BOOL dde_post(struct conversation *conversation, UINT message, LPARAM lparam)
+{
+	return PostMessageW(conversation->peer, message, (WPARAM)conversation->port->window, lparam);
+}
+
+/* The memory of a data, poke or advise message: its flags and format, then the bytes. */
+HGLOBAL dde_share(WORD flags, UINT format, const void *bytes, DWORD size)
+{
+	HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, 2 * sizeof(WORD) + size);
+	WORD *target = memory ? GlobalLock(memory) : NULL;
+	if (!target)
+		return NULL;
+	target[0] = flags;
+	target[1] = (WORD)format;
+	if (size)
+		CopyMemory(target + 2, bytes, size);
+	GlobalUnlock(memory);
+	return memory;
+}
+
+static void partner_ended(struct conversation *conversation)
+{
+	if (!conversation->closed) {
+		dde_post(conversation, WM_DDE_TERMINATE, 0);
+		++conversation->uses;
+		dde_end_conversation(conversation, FALSE, DMLERR_SERVER_DIED);
+		if (!(conversation->instance->flags & CBF_SKIP_DISCONNECTS))
+			dde_call(conversation->instance, XTYP_DISCONNECT, 0, conversation, 0, 0, NULL, 0, (conversation->status & ST_ISSELF) != 0);
+		dde_release_conversation(conversation);
+	} else if (!conversation->ended) {
+		conversation->ended = TRUE;
+		dde_release_conversation(conversation);
+	}
+}
+
+/* A server's answer to WM_DDE_INITIATE, which it sends while the client's message is still with it. */
+static void server_found(struct port *port, HWND server, ATOM service, ATOM topic)
+{
+	struct conversation *made = NULL;
+	if (port->found && (port->all || !*port->found))
+		made = dde_add_conversation(port, server, service, topic, TRUE);
+	if (made) {
+		made->requested = dde_copy_atom((ATOM)(ULONG_PTR)port->service);
+		if (!*port->found)
+			*port->found = made;
+	} else {
+		PostMessageW(server, WM_DDE_TERMINATE, (WPARAM)port->window, 0);
+	}
+	GlobalDeleteAtom(service);
+	GlobalDeleteAtom(topic);
+}
