@@ -90,3 +90,74 @@ static void deliver(reader_stream *stream, IMFSample *sample, LONGLONG time, DWO
 		stream->first = item;
 	stream->last = item;
 }
+
+static delivery *take(reader_stream *stream)
+{
+	delivery *const item = stream->first;
+	if (item && !(stream->first = item->next))
+		stream->last = NULL;
+	return item;
+}
+
+static void drop_deliveries(reader_stream *stream)
+{
+	delivery *item;
+	while ((item = take(stream))) {
+		if (item->sample)
+			IMFSample_Release(item->sample);
+		LocalFree(item);
+	}
+}
+
+/* Asks the source for as many samples as the program waits for. */
+static void request(reader_stream *stream)
+{
+	while (stream->stream && !stream->starting && !stream->ended && stream->requested < stream->wanted) {
+		if (FAILED(IMFMediaStream_RequestSample(stream->stream, NULL)))
+			return;
+		++stream->requested;
+	}
+}
+
+/* Tells the program of one thing it waits for. The lock is left for its function. */
+static BOOL call_back(reader *self)
+{
+	DWORD index;
+	if (self->all_flushed) {
+		self->all_flushed = FALSE;
+		LeaveCriticalSection(&self->lock);
+		IMFSourceReaderCallback_OnFlush(self->callback, (DWORD)MF_SOURCE_READER_ALL_STREAMS);
+		EnterCriticalSection(&self->lock);
+		return TRUE;
+	}
+	for (index = 0; index < self->count; ++index) {
+		reader_stream *const stream = &self->streams[index];
+		delivery *item = NULL;
+		if (stream->flushed)
+			stream->flushed = FALSE;
+		else if (!stream->wanted || !(item = take(stream)))
+			continue;
+		if (item) {
+			--stream->wanted;
+			if (item->sample)
+				stream->reached = item->time + 1;
+		}
+		LeaveCriticalSection(&self->lock);
+		if (item) {
+			IMFSourceReaderCallback_OnReadSample(self->callback, item->status, index, item->flags, item->time, item->sample);
+			if (item->sample)
+				IMFSample_Release(item->sample);
+			LocalFree(item);
+		} else {
+			IMFSourceReaderCallback_OnFlush(self->callback, index);
+		}
+		EnterCriticalSection(&self->lock);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* Has another thread look for what there is to tell. */
+static HRESULT tell_later(reader *self) { return IMFMediaSource_QueueEvent(self->source, MEUnknown, &GUID_NULL, S_OK, NULL); }
+
+/* ---- events ---- */
