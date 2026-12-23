@@ -191,3 +191,71 @@ BOOL WINAPI CryptEnumOIDInfo(DWORD group, DWORD flags, void *argument, PFN_CRYPT
 		return fail((DWORD)E_INVALIDARG);
 	return !search_infos(&search);
 }
+
+static BOOL info_name(const CRYPT_OID_INFO *info, char *name)
+{
+	const DWORD length = info && info->cbSize >= FIELD_OFFSET(CRYPT_OID_INFO, pwszCNGAlgid) && info->pszOID ? lstrlenA(info->pszOID) : 0;
+
+	if (!length || !info->dwGroupId || length + 12 > NAME_ROOM)
+		return fail((DWORD)E_INVALIDARG);
+	lstrcpyA(name, info->pszOID);
+	name[length] = '!';
+	put_decimal(name + length + 1, info->dwGroupId, 1);
+	return TRUE;
+}
+
+static LSTATUS put_text(HKEY key, LPCWSTR name, LPCWSTR text)
+{
+	return text && *text ? RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)text, (lstrlenW(text) + 1) * sizeof *text) : ERROR_SUCCESS;
+}
+
+static LSTATUS put_number(HKEY key, LPCWSTR name, DWORD value)
+{
+	return value ? RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof value) : ERROR_SUCCESS;
+}
+
+BOOL WINAPI CryptRegisterOIDInfo(PCCRYPT_OID_INFO info, DWORD flags)
+{
+	char name[NAME_ROOM];
+	LSTATUS status;
+	HKEY infos, key;
+
+	if (!info_name(info, name))
+		return FALSE;
+	status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, INFO_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &infos, NULL);
+	if (status)
+		return fail(status);
+	status = RegCreateKeyExA(infos, name, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &key, NULL);
+	RegCloseKey(infos);
+	if (status)
+		return fail(status);
+	status = put_text(key, L"Name", info->pwszName);
+	if (!status)
+		status = put_number(key, L"Algid", info->Algid);
+	if (!status && info->ExtraInfo.cbData)
+		status = RegSetValueExW(key, L"ExtraInfo", 0, REG_BINARY, info->ExtraInfo.pbData, info->ExtraInfo.cbData);
+	if (!status)
+		status = put_number(key, L"Flags", flags);
+	if (!status && info->cbSize >= sizeof *info)
+		status = put_text(key, L"CNGAlgid", info->pwszCNGAlgid);
+	if (!status && info->cbSize >= sizeof *info)
+		status = put_text(key, L"CNGExtraAlgid", info->pwszCNGExtraAlgid);
+	RegCloseKey(key);
+	return !status || fail(status);
+}
+
+BOOL WINAPI CryptUnregisterOIDInfo(PCCRYPT_OID_INFO info)
+{
+	char name[NAME_ROOM];
+	LSTATUS status;
+	HKEY infos;
+
+	if (!info_name(info, name))
+		return FALSE;
+	status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, INFO_KEY, 0, KEY_READ | KEY_WRITE, &infos);
+	if (status)
+		return fail(status);
+	status = RegDeleteKeyA(infos, name);
+	RegCloseKey(infos);
+	return !status || fail(status);
+}
