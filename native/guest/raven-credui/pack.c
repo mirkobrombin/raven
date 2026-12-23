@@ -182,3 +182,100 @@ static void free_unpacked(struct unpacked *parts)
 	wipe_text(parts->password);
 	SetLastError(error);
 }
+
+static BOOL unpack(DWORD flags, const BYTE *buffer, DWORD size, BOOL with_domain, struct unpacked *parts)
+{
+	const DWORD width = pointer_width(flags);
+
+	ZeroMemory(parts, sizeof *parts);
+	if (!buffer || size < head_size(width) || *(const DWORD *)buffer != interactive_logon)
+		return fail(ERROR_INVALID_PARAMETER);
+	parts->domain = get_field(buffer, size, width, domain_field);
+	parts->user = get_field(buffer, size, width, user_field);
+	parts->password = get_field(buffer, size, width, password_field);
+	if (!parts->domain || !parts->user || !parts->password) {
+		free_unpacked(parts);
+		return FALSE;
+	}
+	if (flags & CRED_PACK_PROTECTED_CREDENTIALS) {
+		WCHAR *const plain = unprotect(parts->password);
+
+		if (plain) {
+			wipe_text(parts->password);
+			parts->password = plain;
+		}
+	}
+	/* A caller that wants no domain gets it in front of the name. */
+	if (!with_domain && parts->domain[0]) {
+		WCHAR *const full = allocate((lstrlenW(parts->domain) + lstrlenW(parts->user) + 2) * sizeof *full);
+
+		if (!full) {
+			free_unpacked(parts);
+			return FALSE;
+		}
+		lstrcpyW(full, parts->domain);
+		lstrcatW(full, L"\\");
+		lstrcatW(full, parts->user);
+		release(parts->user);
+		parts->user = full;
+	}
+	return TRUE;
+}
+
+/* Tells the size a text needs and whether it fits. */
+static BOOL fits(DWORD needed, const void *out, DWORD *room)
+{
+	const DWORD given = room && out ? *room : 0;
+
+	if (room)
+		*room = needed;
+	return !room || given >= needed;
+}
+
+EXPORT BOOL WINAPI CredUnPackAuthenticationBufferW(DWORD flags, PVOID buffer, DWORD size, LPWSTR user, DWORD *user_room, LPWSTR domain, DWORD *domain_room,
+	LPWSTR password, DWORD *password_room)
+{
+	struct unpacked parts;
+	BOOL enough;
+
+	if (!unpack(flags, buffer, size, domain && domain_room, &parts))
+		return FALSE;
+	enough = fits(lstrlenW(parts.user) + 1, user, user_room);
+	enough = fits(lstrlenW(parts.domain) + 1, domain, domain_room) && enough;
+	enough = fits(lstrlenW(parts.password) + 1, password, password_room) && enough;
+	if (enough) {
+		if (user && user_room)
+			lstrcpyW(user, parts.user);
+		if (domain && domain_room)
+			lstrcpyW(domain, parts.domain);
+		if (password && password_room)
+			lstrcpyW(password, parts.password);
+	}
+	free_unpacked(&parts);
+	return enough || fail(ERROR_INSUFFICIENT_BUFFER);
+}
+
+EXPORT BOOL WINAPI CredUnPackAuthenticationBufferA(DWORD flags, PVOID buffer, DWORD size, LPSTR user, DWORD *user_room, LPSTR domain, DWORD *domain_room,
+	LPSTR password, DWORD *password_room)
+{
+	struct unpacked parts;
+	BOOL enough;
+
+	if (!unpack(flags, buffer, size, domain && domain_room, &parts))
+		return FALSE;
+	enough = fits(narrow(parts.user, NULL, 0), user, user_room);
+	enough = fits(narrow(parts.domain, NULL, 0), domain, domain_room) && enough;
+	enough = fits(narrow(parts.password, NULL, 0), password, password_room) && enough;
+	if (enough) {
+		if (user && user_room)
+			narrow(parts.user, user, *user_room);
+		if (domain && domain_room)
+			narrow(parts.domain, domain, *domain_room);
+		if (password && password_room)
+			narrow(parts.password, password, *password_room);
+	}
+	free_unpacked(&parts);
+	return enough || fail(ERROR_INSUFFICIENT_BUFFER);
+}
+
+/* ---- the question for an authentication buffer ---- */
