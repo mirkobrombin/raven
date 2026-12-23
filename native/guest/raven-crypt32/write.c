@@ -520,3 +520,45 @@ static BOOL finish_enveloped(struct message *message)
 	buffer_free(&content);
 	return done && !out->failed;
 }
+
+/* Takes the next piece of the content; the last one makes the message. */
+BOOL write_update(struct message *message, const BYTE *data, DWORD size, BOOL final)
+{
+	struct buffer whole = {0};
+	BOOL done;
+
+	if (message->final)
+		return refuse((DWORD)CRYPT_E_MSG_ERROR);
+	if (!final && !message->streaming && !(message->flags & CMSG_DETACHED_FLAG))
+		return refuse((DWORD)CRYPT_E_MSG_ERROR);
+	buffer_put(&message->content, data, size);
+	if (message->content.failed)
+		return FALSE;
+	if (!final)
+		return TRUE;
+	switch (message->kind) {
+	case CMSG_SIGNED:
+		done = finish_signed(message);
+		break;
+	case CMSG_ENVELOPED:
+		done = finish_enveloped(message);
+		break;
+	case CMSG_HASHED:
+		done = finish_hashed(message);
+		break;
+	default:
+		der_put(&message->input, DER_OCTETS, message->content.data, message->content.size);
+		done = !message->input.failed;
+	}
+	if (!done)
+		return FALSE;
+	message->final = message->content_done = TRUE;
+	if (!message->streaming)
+		return TRUE;
+	if (message->kind != CMSG_SIGNED)
+		return message->stream.pfnStreamOutput(message->stream.pvArg, message->input.data, message->input.size, TRUE);
+	done = write_signed(message, (message->flags & CMSG_BARE_CONTENT_FLAG) != 0, &whole) &&
+		message->stream.pfnStreamOutput(message->stream.pvArg, whole.data, whole.size, TRUE);
+	buffer_free(&whole);
+	return done;
+}
