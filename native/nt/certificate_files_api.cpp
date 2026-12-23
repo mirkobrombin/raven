@@ -179,3 +179,100 @@ bool read_serialized(CertificateStore &store, std::span<const uint8_t> bytes)
 	}
 	return elements.has_value();
 }
+
+bool read_message(CertificateStore &store, std::span<const uint8_t> bytes)
+{
+	const unsigned char *at = bytes.data();
+	const MessagePointer message(d2i_PKCS7(nullptr, &at, long(bytes.size())), PKCS7_free);
+	if (!message || !PKCS7_type_is_signed(message.get()) || !message->d.sign)
+		return false;
+	for (int index = 0; index < sk_X509_num(message->d.sign->cert); ++index)
+		store.certificates.push_back(der_encoding(i2d_X509, sk_X509_value(message->d.sign->cert, index)));
+	for (int index = 0; index < sk_X509_CRL_num(message->d.sign->crl); ++index)
+		store.lists.push_back(der_encoding(i2d_X509_CRL, sk_X509_CRL_value(message->d.sign->crl, index)));
+	return true;
+}
+
+// One DER encoding: a certificate, a revocation list or a message that carries them.
+bool read_encoding(CertificateStore &store, std::span<const uint8_t> bytes, uint32_t &form)
+{
+	if (parse_certificate(bytes)) {
+		store.certificates.emplace_back(bytes.begin(), bytes.end());
+	} else if (is_list(bytes)) {
+		store.lists.emplace_back(bytes.begin(), bytes.end());
+	} else {
+		form = as_message;
+		return read_message(store, bytes);
+	}
+	return true;
+}
+
+// Whatever a certificate file holds: a serialized store, an encoding, or encodings in base64 with or without their headings.
+bool read_any(CertificateStore &store, std::span<const uint8_t> bytes, uint32_t &form)
+{
+	if (read_serialized(store, bytes) || (!bytes.empty() && bytes[0] == 0x30 && read_encoding(store, bytes, form)))
+		return true;
+	const std::unique_ptr<BIO, decltype(&BIO_free)> text(BIO_new_mem_buf(bytes.data(), int(bytes.size())), BIO_free);
+	bool found = false;
+	char *name = nullptr, *header = nullptr;
+	unsigned char *data = nullptr;
+	long length = 0;
+	while (text && PEM_read_bio(text.get(), &name, &header, &data, &length)) {
+		found = read_encoding(store, std::span(data, size_t(length)), form) || found;
+		OPENSSL_free(name);
+		OPENSSL_free(header);
+		OPENSSL_free(data);
+	}
+	if (found)
+		return true;
+	std::vector<uint8_t> letters;
+	std::copy_if(bytes.begin(), bytes.end(), std::back_inserter(letters), [](uint8_t character) { return character > ' '; });
+	std::vector<uint8_t> decoded(letters.size() / 4 * 3 + 3);
+	const int size = letters.empty() || letters.size() % 4 ? -1 : EVP_DecodeBlock(decoded.data(), letters.data(), int(letters.size()));
+	if (size <= 0)
+		return false;
+	decoded.resize(size_t(size));
+	return read_encoding(store, decoded, form);
+}
+
+// Files are reached through the program's own calls, so its drives, layers and permissions hold for them.
+class ProgramFile {
+public:
+	ProgramFile(const ApiRegistry &registry, ApiCall &call, uint64_t handle) : registry(registry), call(call), handle(handle) {}
+	ProgramFile(const ApiRegistry &registry, ApiCall &call, const std::u16string &path, uint32_t access, uint32_t disposition) : registry(registry), call(call), owned(true)
+	{
+		std::vector<uint8_t> name((path.size() + 1) * 2);
+		std::memcpy(name.data(), path.data(), path.size() * 2);
+		constexpr uint32_t share_read = 1, normal = 0x80;
+		handle = serve(registry, call, "CreateFileW", {call.lend(std::move(name)), access, share_read, 0, disposition, normal, 0});
+	}
+	ProgramFile(const ProgramFile &) = delete;
+	~ProgramFile()
+	{
+		if (owned && opened())
+			serve(registry, call, "CloseHandle", {handle});
+	}
+	bool opened() const { return handle && uint32_t(handle) != ~0U; }
+	std::vector<uint8_t> read()
+	{
+		const uint32_t size = uint32_t(serve(registry, call, "GetFileSize", {handle, 0}));
+		if (!size || size == ~0U || size > 64U << 20)
+			return {};
+		const auto room = call.lend(std::vector<uint8_t>(size)), taken = call.lend(std::vector<uint8_t>(4));
+		if (!serve(registry, call, "ReadFile", {handle, room, size, taken, 0}))
+			return {};
+		return call.read(room, call.load<uint32_t>(taken));
+	}
+	bool write(const std::vector<uint8_t> &bytes)
+	{
+		return uint32_t(serve(registry, call, "WriteFile", {handle, call.lend(bytes), bytes.size(), call.lend(std::vector<uint8_t>(4)), 0})) != 0;
+	}
+
+private:
+	const ApiRegistry &registry;
+	ApiCall &call;
+	uint64_t handle = 0;
+	bool owned = false;
+};
+
+constexpr uint32_t generic_read = 0x80000000, generic_write = 0x40000000, create_always = 2, open_existing = 3;
