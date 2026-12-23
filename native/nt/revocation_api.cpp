@@ -393,3 +393,83 @@ void register_list_search(ApiRegistry &registry, KernelContext &context, const s
 		call.fail(error_not_found, 0);
 	});
 }
+
+// Whether a list would name a certificate once it is revoked: one for a part of its issuer's certificates says for which.
+bool covers(X509_CRL *list, X509 *certificate)
+{
+	const std::unique_ptr<ISSUING_DIST_POINT, decltype(&ISSUING_DIST_POINT_free)> part(
+		static_cast<ISSUING_DIST_POINT *>(X509_CRL_get_ext_d2i(list, NID_issuing_distribution_point, nullptr, nullptr)), ISSUING_DIST_POINT_free);
+	if (!part)
+		return true;
+	const bool authority = X509_check_ca(certificate) != 0;
+	if ((part->onlyuser > 0 && authority) || (part->onlyCA > 0 && !authority) || part->onlyattr > 0)
+		return false;
+	if (!part->distpoint || part->distpoint->type != 0)
+		return true;
+	const std::unique_ptr<CRL_DIST_POINTS, decltype(&CRL_DIST_POINTS_free)> points(
+		static_cast<CRL_DIST_POINTS *>(X509_get_ext_d2i(certificate, NID_crl_distribution_points, nullptr, nullptr)), CRL_DIST_POINTS_free);
+	for (int index = 0; points && index < sk_DIST_POINT_num(points.get()); ++index) {
+		const auto *place = sk_DIST_POINT_value(points.get(), index)->distpoint;
+		if (!place || place->type != 0)
+			continue;
+		for (int own = 0; own < sk_GENERAL_NAME_num(place->name.fullname); ++own)
+			for (int other = 0; other < sk_GENERAL_NAME_num(part->distpoint->name.fullname); ++other)
+				if (!GENERAL_NAME_cmp(sk_GENERAL_NAME_value(place->name.fullname, own), sk_GENERAL_NAME_value(part->distpoint->name.fullname, other)))
+					return true;
+	}
+	return false;
+}
+
+// The guest's address of the entry of a CRL_INFO for a serial number, or zero.
+uint64_t find_entry(ApiCall &call, uint64_t information, std::vector<uint8_t> serial)
+{
+	const size_t width = call.pointer_width();
+	const ListLayout layout(width);
+	const EntryLayout entry(width);
+	const auto shortest = [](std::vector<uint8_t> number) {
+		while (number.size() > 1 && !number.back())
+			number.pop_back();
+		return number;
+	};
+	const auto entries = call.load_pointer(information + layout.entries);
+	for (uint32_t index = 0, count = call.load<uint32_t>(information + layout.entry_count); index < count; ++index)
+		if (shortest(blob_bytes(call, entries + index * entry.size + entry.serial.first)) == shortest(serial))
+			return entries + index * entry.size;
+	return 0;
+}
+
+void register_list_checks(ApiRegistry &registry)
+{
+	// The information of a context, and the serial number in a CERT_INFO, which follows its version.
+	const auto information_of = [](ApiCall &call, uint64_t context) { return call.load_pointer(context + 3 * call.pointer_width()); };
+	const auto serial_of = [](ApiCall &call, uint64_t information) { return blob_bytes(call, information + call.pointer_width()); };
+	registry.add("CertFindCertificateInCRL", 5, [information_of, serial_of](ApiCall &call) {
+		call.store_pointer(call[4], find_entry(call, information_of(call, call[1]), serial_of(call, information_of(call, call[0]))));
+		call.ret(1);
+	});
+	// CertVerifyCRLRevocation(encoding, certificate information, count, lists): whether none of the CRL_INFOs names the certificate.
+	registry.add("CertVerifyCRLRevocation", 4, [serial_of](ApiCall &call) {
+		const auto serial = serial_of(call, call[1]);
+		for (uint32_t index = 0; index < call.u32(2); ++index)
+			if (find_entry(call, call.load_pointer(call[3] + index * call.pointer_width()), serial)) {
+				call.fail(error_revoked);
+				return;
+			}
+		call.ret(1);
+	});
+	registry.add("CertVerifyCRLTimeValidity", 2, [](ApiCall &call) {
+		const ListLayout layout(call.pointer_width());
+		const uint64_t at = call[0] ? call.load<uint64_t>(call[0]) : now_ticks(), next = call.load<uint64_t>(call[1] + layout.next_update);
+		call.ret(at < call.load<uint64_t>(call[1] + layout.this_update) ? uint64_t(-1) : next && at > next ? 1 : 0);
+	});
+	registry.add("CertIsValidCRLForCertificate", 4, [](ApiCall &call) {
+		const auto certificate = call[0] ? parse_certificate(certificate_encoding(call, call[0])) : X509Pointer(nullptr, X509_free);
+		const auto list = call[1] ? parse_list(certificate_encoding(call, call[1])) : ListPointer(nullptr, X509_CRL_free);
+		call.ret(certificate && list && covers(list.get(), certificate.get()));
+	});
+	// A list is known by its encoding, as a certificate is, and keeps its properties in the same way.
+	for (const auto &[name, model, count] : {std::tuple<const char *, const char *, uint32_t>{"CertGetCRLContextProperty", "CertGetCertificateContextProperty", 4},
+			{"CertSetCRLContextProperty", "CertSetCertificateContextProperty", 4}, {"CertEnumCRLContextProperties", "CertEnumCertificateContextProperties", 2}})
+		if (const auto found = registry.find(model))
+			registry.add(name, count, found->second);
+}
