@@ -436,3 +436,82 @@ BOOL WINAPI CryptRegisterDefaultOIDFunction(DWORD encoding, LPCSTR name, DWORD i
 	crypt_free(list);
 	return !status || fail(status);
 }
+
+BOOL WINAPI CryptUnregisterDefaultOIDFunction(DWORD encoding, LPCSTR name, LPCWSTR library)
+{
+	LSTATUS status = ERROR_OUTOFMEMORY;
+	DWORD length, place, size, index;
+	WCHAR *list;
+	BOOL found;
+	HKEY key;
+
+	if (!name || !library)
+		return fail((DWORD)E_INVALIDARG);
+	if (!open_function(encoding, name, CRYPT_DEFAULT_OID, &key))
+		return FALSE;
+	RegCloseKey(key);
+	if (!create_function(encoding, name, CRYPT_DEFAULT_OID, &key))
+		return FALSE;
+	list = default_libraries(key, &length);
+	if (list) {
+		place = library_place(list, library, &found);
+		status = ERROR_FILE_NOT_FOUND;
+		if (found) {
+			size = lstrlenW(list + place) + 1;
+			for (index = place; index + size < length; ++index)
+				list[index] = list[index + size];
+			status = RegSetValueExW(key, CRYPT_OID_REG_DLL_VALUE_NAME, 0, REG_MULTI_SZ, (const BYTE *)list, (length - size) * sizeof *list);
+		}
+	}
+	RegCloseKey(key);
+	crypt_free(list);
+	return !status || fail(status);
+}
+
+BOOL WINAPI CryptSetOIDFunctionValue(DWORD encoding, LPCSTR name, LPCSTR oid, LPCWSTR value, DWORD kind, const BYTE *data, DWORD size)
+{
+	LSTATUS status;
+	HKEY key;
+
+	if (!create_function(encoding, name, oid, &key))
+		return FALSE;
+	status = data ? RegSetValueExW(key, value, 0, kind, data, size) : RegDeleteValueW(key, value);
+	RegCloseKey(key);
+	return !status || fail(status);
+}
+
+BOOL WINAPI CryptGetOIDFunctionValue(DWORD encoding, LPCSTR name, LPCSTR oid, LPCWSTR value, DWORD *kind, BYTE *data, DWORD *size)
+{
+	LSTATUS status;
+	HKEY key;
+
+	if (!name || !oid)
+		return fail((DWORD)E_INVALIDARG);
+	if (!open_function(encoding, name, oid, &key))
+		return FALSE;
+	status = RegQueryValueExW(key, value, NULL, kind, data, size);
+	RegCloseKey(key);
+	return !status || fail(status);
+}
+
+/* The values of one function. */
+struct values {
+	DWORD count;
+	DWORD *kinds, *sizes;
+	WCHAR **names;
+	BYTE **data;
+};
+
+static void free_values(struct values *values)
+{
+	DWORD index;
+
+	for (index = 0; index < values->count; ++index) {
+		crypt_free(values->names[index]);
+		crypt_free(values->data[index]);
+	}
+	crypt_free(values->kinds);
+	crypt_free(values->sizes);
+	crypt_free(values->names);
+	crypt_free(values->data);
+}
