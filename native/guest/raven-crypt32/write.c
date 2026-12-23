@@ -80,3 +80,83 @@ static BOOL put_identity(struct buffer *to, const CERT_INFO *info, const CERT_ID
 	der_close(to, start);
 	return FALSE;
 }
+
+static void put_signature_algorithm(struct buffer *to, const char *oid, const CRYPT_ALGORITHM_IDENTIFIER *hash)
+{
+	static const char *const pairs[][2] = {{szOID_OIWSEC_sha1, szOID_ECDSA_SHA1}, {szOID_NIST_sha256, szOID_ECDSA_SHA256},
+		{szOID_NIST_sha384, szOID_ECDSA_SHA384}, {szOID_NIST_sha512, szOID_ECDSA_SHA512}};
+	CRYPT_ALGORITHM_IDENTIFIER algorithm = {(LPSTR)oid};
+	DWORD start, at;
+
+	if (lstrcmpA(oid, szOID_ECC_PUBLIC_KEY)) {
+		der_put_algorithm(to, &algorithm);
+		return;
+	}
+	/* The elliptic curve signatures name the digest themselves, and have no parameters at all. */
+	start = der_open(to, DER_SEQUENCE);
+	for (at = 0; at < ARRAYSIZE(pairs); ++at)
+		if (!lstrcmpA(hash->pszObjId, pairs[at][0]))
+			der_put_oid(to, pairs[at][1]);
+	der_close(to, start);
+}
+
+static BOOL prepare_signer(struct pending_signer *out, const CMSG_SIGNER_ENCODE_INFO *from)
+{
+	const BOOL whole = from->cbSize >= sizeof *from;
+
+	if (from->cbSize < FIELD_OFFSET(CMSG_SIGNER_ENCODE_INFO, SignerId))
+		return refuse((DWORD)E_INVALIDARG);
+	if (!hash_name(from->HashAlgorithm.pszObjId))
+		return refuse((DWORD)CRYPT_E_UNKNOWN_ALGO);
+	out->key.handle = from->hCryptProv;
+	out->key.use = from->dwKeySpec;
+	out->by_key = put_identity(&out->identity, from->pCertInfo, whole ? &from->SignerId : NULL);
+	der_put_algorithm(&out->hash_algorithm, &from->HashAlgorithm);
+	if (whole && from->HashEncryptionAlgorithm.pszObjId)
+		der_put_algorithm(&out->signature_algorithm, &from->HashEncryptionAlgorithm);
+	else
+		put_signature_algorithm(&out->signature_algorithm, from->pCertInfo->SubjectPublicKeyInfo.Algorithm.pszObjId, &from->HashAlgorithm);
+	out->with_attributes = from->cAuthAttr != 0;
+	der_put_attributes(&out->attributes, from->rgAuthAttr, from->cAuthAttr);
+	der_put_attributes(&out->other_attributes, from->rgUnauthAttr, from->cUnauthAttr);
+	return !out->identity.failed && !out->hash_algorithm.failed && !out->signature_algorithm.failed && !out->attributes.failed &&
+		!out->other_attributes.failed;
+}
+
+static BOOL prepare_signed(struct message *message, const CMSG_SIGNED_ENCODE_INFO *from)
+{
+	struct writer *writer = message->writer;
+	const BYTE *signer = (const BYTE *)from->rgSigners;
+	DWORD at;
+
+	if (from->cbSize < FIELD_OFFSET(CMSG_SIGNED_ENCODE_INFO, cAttrCertEncoded))
+		return refuse((DWORD)E_INVALIDARG);
+	writer->signers = crypt_allocate((from->cSigners + 1) * sizeof *writer->signers);
+	if (!writer->signers)
+		return FALSE;
+	/* The description of a signer grew over time: each says how large it is. */
+	for (at = 0; at < from->cSigners; ++at, signer += ((const CMSG_SIGNER_ENCODE_INFO *)signer)->cbSize) {
+		++writer->signer_count;
+		if (!prepare_signer(&writer->signers[at], (const CMSG_SIGNER_ENCODE_INFO *)signer))
+			return FALSE;
+	}
+	for (at = 0; at < from->cCertEncoded; ++at)
+		if (!items_add(&message->certificates, from->rgCertEncoded[at].pbData, from->rgCertEncoded[at].cbData))
+			return FALSE;
+	for (at = 0; at < from->cCrlEncoded; ++at)
+		if (!items_add(&message->revocations, from->rgCrlEncoded[at].pbData, from->rgCrlEncoded[at].cbData))
+			return FALSE;
+	return TRUE;
+}
+
+static BOOL prepare_recipient(struct pending_recipient *out, const CERT_INFO *info, const CERT_ID *id, const CERT_PUBLIC_KEY_INFO *key)
+{
+	const CRYPT_ALGORITHM_IDENTIFIER algorithm = {szOID_RSA_RSA};
+
+	if (lstrcmpA(key->Algorithm.pszObjId, szOID_RSA_RSA))
+		return refuse((DWORD)CRYPT_E_UNKNOWN_ALGO);
+	out->by_key = put_identity(&out->identity, info, id);
+	der_put_algorithm(&out->key_algorithm, &algorithm);
+	return !out->identity.failed && !out->key_algorithm.failed &&
+		CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, (CERT_PUBLIC_KEY_INFO *)key, 0, NULL, &out->key);
+}
