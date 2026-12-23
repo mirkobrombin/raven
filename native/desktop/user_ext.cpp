@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/shared_names.h"
 #include "gdi.h"
 #include "us_layout.h"
 #include "nt/text.h"
@@ -469,10 +470,10 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.fail(87);
 			return;
 		}
-		auto found = registered_messages.find(u"clipboard:" + name);
-		if (found == registered_messages.end())
-			found = registered_messages.emplace(u"clipboard:" + name, uint32_t(0xc000 + registered_messages.size())).first;
-		call.ret(found->second);
+		if (const uint32_t format = registered(u"clipboard:" + name))
+			call.ret(format);
+		else
+			call.fail(8);
 	});
 	registry.add("RegisterClipboardFormatA", 1, [this](ApiCall &call) {
 		const auto name = from_ansi(call.narrow(call[0], 255), 1252);
@@ -480,17 +481,17 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.fail(87);
 			return;
 		}
-		auto found = registered_messages.find(u"clipboard:" + name);
-		if (found == registered_messages.end())
-			found = registered_messages.emplace(u"clipboard:" + name, uint32_t(0xc000 + registered_messages.size())).first;
-		call.ret(found->second);
+		if (const uint32_t format = registered(u"clipboard:" + name))
+			call.ret(format);
+		else
+			call.fail(8);
 	});
 	// The name of a registered format; the predefined formats have none.
-	const auto format_name = [this](uint32_t format) -> std::optional<std::u16string> {
-		for (const auto &[key, id] : registered_messages)
-			if (id == format && key.starts_with(u"clipboard:"))
-				return key.substr(10);
-		return std::nullopt;
+	const auto format_name = [](uint32_t format) -> std::optional<std::u16string> {
+		const auto name = format >= 0xc000 && format <= 0xffff ? registered_names().name(uint16_t(format)) : std::nullopt;
+		if (!name || !name->starts_with(u"clipboard:"))
+			return std::nullopt;
+		return name->substr(10);
 	};
 	registry.add("GetClipboardFormatNameW", 3, [format_name](ApiCall &call) {
 		const auto name = format_name(call.u32(0));
@@ -524,7 +525,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		const auto found = clipboard_data.find(13);
 		if (found == clipboard_data.end() || !found->second)
 			return;
-		const auto text = to_utf8(call.wide(global_data ? global_data(found->second) : found->second, 1 << 24));
+		const auto text = to_utf8(call.wide(global_memory.data ? global_memory.data(found->second) : found->second, 1 << 24));
 		std::string host;
 		for (size_t at = 0; at < text.size(); ++at)
 			if (text[at] != '\r' || at + 1 >= text.size() || text[at + 1] != '\n')
@@ -532,7 +533,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		presentation.clipboard_publish(host);
 	};
 	const auto import_host = [this](ApiCall &call) {
-		if (!presentation.clipboard_fetch || !global_allocator || clipboard_window)
+		if (!presentation.clipboard_fetch || !global_memory.allocate || clipboard_window)
 			return;
 		const auto fetched = presentation.clipboard_fetch();
 		if (!fetched || fetched->first == host_selection)
@@ -544,7 +545,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 				wide.push_back(u'\r');
 			wide.push_back(character);
 		}
-		const auto unicode = global_allocator((wide.size() + 1) * 2), ansi = global_allocator(wide.size() + 1);
+		const auto unicode = global_memory.allocate((wide.size() + 1) * 2), ansi = global_memory.allocate(wide.size() + 1);
 		if (!unicode || !ansi)
 			return;
 		call.write(unicode, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(wide.c_str()), (wide.size() + 1) * 2));
@@ -1146,7 +1147,9 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	// The waiting and notifying forms: SendMessageTimeout(window, message, first, second, flags, time, answer), as the wide one does it.
 	registry.add("SendMessageTimeoutA", 7, [=, this](ApiCall &call) {
 		std::optional<uint64_t> answer = 0;
-		if (call[0] != 0xffff && call[0] != UINT64_MAX && call[0] != UINT32_MAX) {
+		if (to_every_window(call[0]))
+			answer = send_to_all(call.u32(1), call[2], call[3], std::chrono::milliseconds(call.u32(5)));
+		else {
 			if (std::as_const(objects).window(call[0]))
 				answer = send_ansi(call, call[0], call.u32(1), call[2], call[3]);
 			else if (foreign_window_size(call[0]))
@@ -1170,7 +1173,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		try {
 			if (window && (!window->thread || window->thread == environment.thread_id()))
 				send_ansi(call, call[0], call.u32(1), call[2], call[3]);
-			else if (call[0] != 0xffff && call[0] != UINT64_MAX && call[0] != UINT32_MAX)
+			else
 				post(call[0], call.u32(1), call[2], call[3]);
 			call.ret(1);
 		} catch (const uint32_t &error) {

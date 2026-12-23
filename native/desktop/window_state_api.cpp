@@ -86,7 +86,7 @@ void NativeWindows::enumerate_properties(ApiCall &call, bool wide, bool extended
 	call.ret(answer);
 }
 
-// BroadcastSystemMessage(flags, recipients, message, first, second): for the windows of this program, since no other one listens. A window
+// BroadcastSystemMessage(flags, recipients, message, first, second): for the windows of this program and of the others. A window
 // that answers a query with BROADCAST_QUERY_DENY ends it, and the call returns 0.
 void NativeWindows::broadcast(ApiCall &call)
 {
@@ -107,6 +107,16 @@ void NativeWindows::broadcast(ApiCall &call)
 				return;
 			}
 		}
+	for (const auto handle : foreign_top_level_windows())
+		try {
+			if ((flags & (post_only | send_notify)) && !(flags & query))
+				post(handle, call.u32(2), call[3], call[4]);
+			else if (const auto answer = send_foreign(handle, call.u32(2), call[3], call[4], std::chrono::seconds(5));
+				answer && uint32_t(*answer) == deny && (flags & query)) {
+				call.ret(0);
+				return;
+			}
+		} catch (uint32_t) {}
 	if (call[1])
 		call.store<uint32_t>(call[1], applications);
 	call.ret(1);
