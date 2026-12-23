@@ -319,3 +319,77 @@ void register_lists(ApiRegistry &registry, KernelContext &context, const std::sh
 			call.fail(store ? error_not_found : error_invalid_handle, 0);
 	});
 }
+
+void register_list_search(ApiRegistry &registry, KernelContext &context, const std::shared_ptr<ListContexts> &contexts)
+{
+	auto &objects = context.objects;
+	// CertFindCRLInStore(store, encoding, flags, type, parameter, previous): any list, those a certificate's subject issued, those like another
+	// one, or those that would name a certificate (CRL_FIND_ISSUED_FOR_PARA: the certificate and its issuer).
+	registry.add("CertFindCRLInStore", 6, [&objects, contexts](ApiCall &call) {
+		constexpr uint32_t find_any = 0, find_issued_by = 1, find_existing = 2, find_issued_for = 3;
+		constexpr uint32_t by_key = 1, by_signature = 2, by_delta = 4, by_base = 8;
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const auto lists = store ? store->all_lists() : std::vector<Encoding>();
+		size_t next = after_previous(call, *contexts, lists, call[5]);
+		const uint32_t flags = call.u32(2), type = call.u32(3);
+		if (!store || type > find_issued_for || (!call[4] && (type == find_existing || type == find_issued_for))) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle, 0);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto certificate_at = [&call](uint64_t at) { return at ? parse_certificate(certificate_encoding(call, at)) : X509Pointer(nullptr, X509_free); };
+		const auto issuer = type == find_issued_by ? certificate_at(call[4]) : type == find_issued_for ? certificate_at(call.load_pointer(call[4] + width)) :
+			X509Pointer(nullptr, X509_free);
+		const auto subject = type == find_issued_for ? certificate_at(call.load_pointer(call[4])) : X509Pointer(nullptr, X509_free);
+		const auto existing = type == find_existing ? parse_list(certificate_encoding(call, call[4])) : ListPointer(nullptr, X509_CRL_free);
+		for (; next < lists.size(); ++next) {
+			const auto list = parse_list(lists[next]);
+			bool match = bool(list);
+			if (match && type == find_existing) {
+				match = existing && same_series(list.get(), existing.get());
+			} else if (match && type != find_any) {
+				const auto *name = subject ? X509_get_issuer_name(subject.get()) : issuer ? X509_get_subject_name(issuer.get()) : nullptr;
+				const AUTHORITY_KEYID *key = nullptr;
+				match = (!name || !X509_NAME_cmp(name, X509_CRL_get_issuer(list.get()))) && (!(flags & by_signature) || signed_by(list.get(), issuer.get())) &&
+					(!(flags & (by_delta | by_base)) || (flags & (is_delta(list.get()) ? by_delta : by_base)));
+				if (match && (flags & by_key) && issuer) {
+					key = static_cast<AUTHORITY_KEYID *>(X509_CRL_get_ext_d2i(list.get(), NID_authority_key_identifier, nullptr, nullptr));
+					match = !key || X509_check_akid(issuer.get(), key) == X509_V_OK;
+					AUTHORITY_KEYID_free(const_cast<AUTHORITY_KEYID *>(key));
+				}
+			}
+			if (match) {
+				call.ret(contexts->create(call, lists[next], call[0]));
+				return;
+			}
+		}
+		call.fail(error_not_found, 0);
+	});
+	// CertGetCRLFromStore(store, issuer, previous, flags): the next list of an issuer, with the checks it failed left in the flags.
+	registry.add("CertGetCRLFromStore", 4, [&objects, contexts](ApiCall &call) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const auto lists = store ? store->all_lists() : std::vector<Encoding>();
+		size_t next = after_previous(call, *contexts, lists, call[2]);
+		const uint32_t flags = call[3] ? call.load<uint32_t>(call[3]) : 0;
+		if (!store || !call[3] || (flags & ~(check_signature | check_time | base_list | delta_list))) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle, 0);
+			return;
+		}
+		const auto issuer = call[1] ? parse_certificate(certificate_encoding(call, call[1])) : X509Pointer(nullptr, X509_free);
+		for (; next < lists.size(); ++next) {
+			const auto list = parse_list(lists[next]);
+			if (!list || (issuer && X509_NAME_cmp(X509_get_subject_name(issuer.get()), X509_CRL_get_issuer(list.get()))) ||
+				((flags & (base_list | delta_list)) && !(flags & (is_delta(list.get()) ? delta_list : base_list))))
+				continue;
+			uint32_t failed = issuer ? 0 : no_issuer;
+			if ((flags & check_signature) && !signed_by(list.get(), issuer.get()))
+				failed |= check_signature;
+			if ((flags & check_time) && !in_force(list.get()))
+				failed |= check_time;
+			call.store<uint32_t>(call[3], failed);
+			call.ret(contexts->create(call, lists[next], call[0]));
+			return;
+		}
+		call.fail(error_not_found, 0);
+	});
+}
