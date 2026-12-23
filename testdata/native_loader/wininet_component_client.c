@@ -412,3 +412,96 @@ static int check_async(WORD port)
 }
 
 // ---- FTP ----
+
+static int check_ftp(HINTERNET session, WORD port)
+{
+	WCHAR folder[MAX_PATH], file[MAX_PATH], text[64];
+	WIN32_FIND_DATAW found;
+	SYSTEMTIME time;
+	DWORD size = ARRAYSIZE(text), number, high = 1;
+	HANDLE local;
+	HINTERNET connection = InternetConnectW(session, L"127.0.0.1", port, L"raven", L"secret", INTERNET_SERVICE_FTP, INTERNET_FLAG_PASSIVE, 0), handle;
+	CHECK(connection);
+	CHECK(FtpGetCurrentDirectoryW(connection, text, &size) && !lstrcmpW(text, L"/a \"b\"") && size == 6);
+	CHECK(FtpSetCurrentDirectoryA(connection, "/files"));
+	CHECK(!FtpDeleteFileW(connection, L"a.txt") && GetLastError() == ERROR_INTERNET_EXTENDED_ERROR);
+	size = ARRAYSIZE(text);
+	CHECK(InternetGetLastResponseInfoW(&number, text, &size) && number == 550 && text[4] == L'N');
+
+	handle = FtpOpenFileW(connection, L"a.txt", GENERIC_READ, FTP_TRANSFER_TYPE_BINARY, 0);
+	CHECK(handle && FtpGetFileSize(handle, &high) == 9 && !high);
+	CHECK(!FtpDeleteFileW(connection, L"b.txt") && GetLastError() == ERROR_FTP_TRANSFER_IN_PROGRESS);
+	CHECK(body_is(handle, "some text"));
+	InternetCloseHandle(handle);
+
+	handle = FtpFindFirstFileW(connection, L"*.*", &found, 0, 0);
+	CHECK(handle && !lstrcmpW(found.cFileName, L"a folder") && found.dwFileAttributes == FILE_ATTRIBUTE_DIRECTORY);
+	CHECK(FileTimeToSystemTime(&found.ftLastWriteTime, &time) && time.wYear == 2020 && time.wMonth == 1 && time.wDay == 5);
+	CHECK(InternetFindNextFileW(handle, &found) && !lstrcmpW(found.cFileName, L"a.txt") && found.nFileSizeLow == 9);
+	CHECK(InternetFindNextFileW(handle, &found) && found.nFileSizeHigh == 1 && found.nFileSizeLow == 705032704);
+	CHECK(!InternetFindNextFileW(handle, &found) && GetLastError() == ERROR_NO_MORE_FILES);
+	InternetCloseHandle(handle);
+
+	GetTempPathW(MAX_PATH, folder);
+	CHECK(GetTempFileNameW(folder, L"rvn", 0, file));
+	CHECK(FtpGetFileW(connection, L"a.txt", file, FALSE, FILE_ATTRIBUTE_NORMAL, FTP_TRANSFER_TYPE_BINARY, 0));
+	local = CreateFileW(file, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	CHECK(ReadFile(local, body, sizeof body, &number, NULL) && number == 9 && body[0] == 's');
+	CloseHandle(local);
+	CHECK(FtpPutFileW(connection, file, L"b.txt", FTP_TRANSFER_TYPE_BINARY, 0) && !lstrcmpA(stored, "some text"));
+	DeleteFileW(file);
+	InternetCloseHandle(connection);
+	return 0;
+}
+
+// ---- texts ----
+
+static int check_texts(void)
+{
+	static const char url[] = "http://user:pass@host.example:8080/a/b.html?q=1#there";
+	char host[32], text[128];
+	URL_COMPONENTSA parts = {sizeof parts};
+	SYSTEMTIME time = {2026, 12, 2, 22, 7, 8, 9, 0}, back;
+	DWORD size = sizeof text;
+	parts.lpszHostName = host;
+	parts.dwHostNameLength = sizeof host;
+	parts.dwUrlPathLength = parts.dwExtraInfoLength = parts.dwUserNameLength = parts.dwPasswordLength = 1;
+	CHECK(InternetCrackUrlA(url, 0, 0, &parts));
+	CHECK(parts.nScheme == INTERNET_SCHEME_HTTP && parts.nPort == 8080 && !lstrcmpA(host, "host.example") && parts.dwHostNameLength == 12);
+	CHECK(parts.lpszUrlPath == url + 34 && parts.dwUrlPathLength == 9 && parts.dwExtraInfoLength == 10 && parts.dwUserNameLength == 4 && parts.dwPasswordLength == 4);
+	CHECK(InternetCreateUrlA(&parts, 0, text, &size) && !lstrcmpA(text, url) && size == sizeof url - 1);
+	CHECK(!InternetCrackUrlA("no scheme", 0, 0, &parts) && GetLastError() == ERROR_INTERNET_UNRECOGNIZED_SCHEME);
+	size = sizeof text;
+	CHECK(InternetCombineUrlA("http://h/a/b", "../c d", text, &size, 0) && !lstrcmpA(text, "http://h/c%20d"));
+	CHECK(InternetTimeFromSystemTimeA(&time, INTERNET_RFC1123_FORMAT, text, sizeof text) && !lstrcmpA(text, "Tue, 22 Dec 2026 07:08:09 GMT"));
+	CHECK(InternetTimeToSystemTimeA("Sunday, 06-Nov-94 08:49:37 GMT", &back, 0) && back.wYear == 1994 && back.wMonth == 11 && back.wDay == 6 && back.wSecond == 37);
+	CHECK(InternetTimeToSystemTimeA("Sun Nov  6 08:49:37 1994", &back, 0) && back.wYear == 1994 && back.wHour == 8 && !back.wDayOfWeek);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	WSADATA data;
+	WORD http, ftp;
+	HINTERNET session;
+	int failed;
+	CHECK(!WSAStartup(MAKEWORD(2, 2), &data));
+	http_listener = listen_on(&http);
+	ftp_listener = listen_on(&ftp);
+	slow_reached = CreateEventW(NULL, FALSE, FALSE, NULL);
+	CHECK(http_listener != INVALID_SOCKET && ftp_listener != INVALID_SOCKET);
+	CHECK(CreateThread(NULL, 0, serve_http, NULL, 0, NULL) && CreateThread(NULL, 0, serve_ftp, NULL, 0, NULL));
+	session = InternetOpenA("raven-test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+	CHECK(session);
+	failed = check_texts();
+	if (!failed)
+		failed = check_http(session, http);
+	if (!failed)
+		failed = check_proxy(http);
+	if (!failed)
+		failed = check_async(http);
+	if (!failed)
+		failed = check_ftp(session, ftp);
+	InternetCloseHandle(session);
+	return failed;
+}
