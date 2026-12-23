@@ -1,0 +1,39 @@
+# /usr/bin/time -l hvf_bench process hvf_WORKLOAD.exe 1 CALLS loop: instructions retired by the process. Per call: (CALLS 250 - CALLS 50) / 200.
+# before: c1581807; moves: 7f3651d0; short: 6d8de234.
+# build workload repeat calls instructions
+before ldot 1 50 280528249
+before ldot 1 250 1244924134
+before ldot 2 50 278741665
+before ldot 2 250 1244667471
+before ldot 3 50 277770344
+before ldot 3 250 1245903377
+before lpoly 1 50 213964425
+before lpoly 1 250 934308937
+before lpoly 2 50 214219010
+before lpoly 2 250 935079831
+before lpoly 3 50 213969024
+before lpoly 3 250 934212790
+moves ldot 1 50 252157229
+moves ldot 1 250 1066030126
+moves ldot 2 50 249305334
+moves ldot 2 250 1064388444
+moves ldot 3 50 249319143
+moves ldot 3 250 1064438206
+moves lpoly 1 50 211446542
+moves lpoly 1 250 880694455
+moves lpoly 2 50 211782903
+moves lpoly 2 250 879796887
+moves lpoly 3 50 211131265
+moves lpoly 3 250 879644680
+short ldot 1 50 124480823
+short ldot 1 250 435384582
+short ldot 2 50 122227538
+short ldot 2 250 437670784
+short ldot 3 50 121315043
+short ldot 3 250 436668492
+short lpoly 1 50 104559044
+short lpoly 1 250 355424765
+short lpoly 2 50 104093572
+short lpoly 2 250 355527414
+short lpoly 3 50 104587580
+short lpoly 3 250 355751035

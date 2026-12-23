@@ -122,7 +122,8 @@ not offer the MMX intrinsics for x64 (INFERRED from Microsoft's documentation of
 requested components and sets their XSTATE_BV bits (the SDM allows a component in its initial state to be reported in use; whether
 these CPUs track it was NOT verified), and leaves the rest of the header. xrstor loads a requested component when its XSTATE_BV
 bit is set and gives it its initial state otherwise, and loads MXCSR whenever SSE or AVX is requested (INFERRED from the SDM's
-description; not run on x86). Both fault (`FaultKind::instruction`) for an address not aligned to 64 bytes, and xrstor for
+description; not run on x86). It sets FSW's ES and B from the exception flags and masks it loads, as the x87 core does for fldenv and
+frstor (INFERRED for xrstor: silicon showed it for those two). Both fault (`FaultKind::instruction`) for an address not aligned to 64 bytes, and xrstor for
 XSTATE_BV bits outside XCR0, a nonzero XCOMP_BV or the next 8 bytes, and an MXCSR with a reserved bit; while OSXSAVE is clear
 (no AVX) they fault as #UD. PROVEN by `translate_xsave` (layout, round trip, init state, the four faults; test `10eb4bb1` first
 failing, then `4987dd12`). Not compared with an x86 CPU (NOT verified); xsaveopt, xsavec, xsaves and fxsave are not translated.
