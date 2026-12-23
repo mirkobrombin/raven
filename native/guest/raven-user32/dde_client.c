@@ -96,3 +96,91 @@ static struct conversation *next_in_list(HCONVLIST list, const struct conversati
 		}
 	return NULL;
 }
+
+HCONVLIST WINAPI DdeConnectList(DWORD id, HSZ service, HSZ topic, HCONVLIST list, PCONVCONTEXT context)
+{
+	struct instance *instance = dde_instance(id);
+	struct conversation *each, *other, *next;
+	const struct port *port;
+	if (!instance)
+		return NULL;
+	each = connect_to(instance, service, topic, context, TRUE);
+	if (!each)
+		return list && next_in_list(list, NULL) ? list : NULL;
+	port = each->port;
+	if (!list)
+		list = (HCONVLIST)(ULONG_PTR)(0x10000 + InterlockedIncrement(&last_list));
+	for (each = instance->conversations; each; each = next) {
+		next = each->next;
+		if (each->port != port || each->closed)
+			continue;
+		/* A list that is asked again keeps the conversations it has, one with each service and topic of a server. */
+		for (other = instance->conversations; other; other = other->next)
+			if (other->list == list && !other->closed && other->service == each->service && other->topic == each->topic &&
+				GetWindowThreadProcessId(other->peer, NULL) == GetWindowThreadProcessId(each->peer, NULL))
+				break;
+		if (other) {
+			dde_end_conversation(each, TRUE, DMLERR_NO_CONV_ESTABLISHED);
+			continue;
+		}
+		each->list = list;
+		each->status |= ST_INLIST;
+	}
+	return list;
+}
+
+HCONV WINAPI DdeQueryNextServer(HCONVLIST list, HCONV previous) { return list ? (HCONV)next_in_list(list, (struct conversation *)previous) : NULL; }
+
+BOOL WINAPI DdeDisconnectList(HCONVLIST list)
+{
+	struct conversation *conversation = list ? next_in_list(list, NULL) : NULL;
+	if (!conversation)
+		return FALSE;
+	do
+		dde_end_conversation(conversation, TRUE, DMLERR_NO_CONV_ESTABLISHED);
+	while ((conversation = next_in_list(list, NULL)));
+	return TRUE;
+}
+
+/* ---- transactions ---- */
+
+static void drop_transaction(struct conversation *conversation, struct transaction *transaction)
+{
+	struct transaction **at;
+	for (at = &conversation->transactions; *at && *at != transaction; at = &(*at)->next)
+		;
+	if (*at)
+		*at = transaction->next;
+	GlobalDeleteAtom(transaction->item);
+	dde_free(transaction);
+}
+
+/* The end of a transaction: a synchronous one is waited for by its caller, any other is told to the program. */
+static void finish(struct conversation *conversation, struct transaction *transaction, struct data *result, UINT error)
+{
+	transaction->done = TRUE;
+	transaction->error = error;
+	transaction->result = result;
+	conversation->error = error;
+	if (transaction->synchronous)
+		return;
+	if (error)
+		conversation->instance->error = error;
+	/* No data stands for a failure; a transaction other than a request has TRUE for one that went well. */
+	dde_call(conversation->instance, XTYP_XACT_COMPLETE, transaction->format, conversation, conversation->topic, transaction->item,
+		result ? result : (struct data *)(ULONG_PTR)(error == DMLERR_NO_ERROR), transaction->id, transaction->status);
+	dde_drop_data(result);
+	drop_transaction(conversation, transaction);
+}
+
+void dde_fail_transactions(struct conversation *conversation, UINT error)
+{
+	struct transaction *transaction;
+	for (;;) {
+		for (transaction = conversation->transactions; transaction && transaction->done; transaction = transaction->next)
+			;
+		if (!transaction)
+			return;
+		finish(conversation, transaction, NULL, error);
+	}
+}
