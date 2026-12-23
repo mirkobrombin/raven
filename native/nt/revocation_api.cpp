@@ -549,3 +549,80 @@ void register_issuer_checks(ApiRegistry &registry, KernelContext &context)
 	});
 	// CertVerifyRevocation(encoding, type, count, contexts, flags, parameters, status): a chain of certificates against the lists in the stores
 	// of the program and of the certificates. Nothing is fetched, so a certificate without a list there cannot be told.
+	registry.add("CertVerifyRevocation", 7, [&objects, lists_of](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		Layout layout(width);
+		layout.dword();
+		const auto issuer_at = layout.pointer(), count_at = layout.dword(), stores_at = layout.pointer(), list_store_at = layout.pointer();
+		const auto finish = [&call](uint32_t index, uint32_t error, uint32_t reason) {
+			if (call[6] && call.load<uint32_t>(call[6]) >= 16) {
+				call.store<uint32_t>(call[6] + 4, index);
+				call.store<uint32_t>(call[6] + 8, error);
+				call.store<uint32_t>(call[6] + 12, reason);
+			}
+			if (error)
+				call.fail(error);
+			else
+				call.ret(1);
+		};
+		const uint32_t count = call.u32(2);
+		if (call.u32(1) != 1 || !count || !call[3]) {
+			finish(0, call.u32(1) != 1 ? error_no_check : error_invalid_argument, 0);
+			return;
+		}
+		std::vector<Encoding> given;
+		const auto take = [&](uint64_t handle) {
+			if (const auto store = objects.object_as<CertificateStore>(handle))
+				for (auto &list : store->all_lists())
+					given.push_back(std::move(list));
+		};
+		if (call[5] && call.load<uint32_t>(call[5]) >= layout.size()) {
+			for (uint32_t index = 0; index < call.load<uint32_t>(call[5] + count_at); ++index)
+				take(call.load_pointer(call.load_pointer(call[5] + stores_at) + index * width));
+			take(call.load_pointer(call[5] + list_store_at));
+		}
+		for (uint32_t index = 0; index < count; ++index) {
+			const auto at = call.load_pointer(call[3] + index * width);
+			const auto subject = parse_certificate(certificate_encoding(call, at));
+			const uint64_t next = index + 1 < count ? call.load_pointer(call[3] + (index + 1) * width) : call[5] ? call.load_pointer(call[5] + issuer_at) : 0;
+			const bool own = subject && !X509_NAME_cmp(X509_get_subject_name(subject.get()), X509_get_issuer_name(subject.get()));
+			const auto issuer = own || next ? parse_certificate(certificate_encoding(call, own ? at : next)) : X509Pointer(nullptr, X509_free);
+			auto lists = given;
+			for (auto &list : lists_of(call, at))
+				lists.push_back(std::move(list));
+			bool found = false, current = false;
+			for (const auto &encoded : lists) {
+				const auto list = parse_list(encoded);
+				if (!subject || !issuer || !list || X509_NAME_cmp(X509_get_issuer_name(subject.get()), X509_CRL_get_issuer(list.get())) || !signed_by(list.get(), issuer.get()) ||
+					!covers(list.get(), subject.get()))
+					continue;
+				if (const auto *entry = revoked_entry(list.get(), subject.get())) {
+					const std::unique_ptr<ASN1_ENUMERATED, decltype(&ASN1_ENUMERATED_free)> reason(
+						static_cast<ASN1_ENUMERATED *>(X509_REVOKED_get_ext_d2i(entry, NID_crl_reason, nullptr, nullptr)), ASN1_ENUMERATED_free);
+					finish(index, error_revoked, reason ? uint32_t(ASN1_ENUMERATED_get(reason.get())) : 0);
+					return;
+				}
+				found = true;
+				current = current || in_force(list.get());
+			}
+			if (!current) {
+				finish(index, found ? error_offline : error_no_check, 0);
+				return;
+			}
+		}
+		finish(0, 0, 0);
+	});
+}
+
+}
+
+void register_revocation_api(ApiRegistry &registry, KernelContext &context)
+{
+	const auto contexts = std::make_shared<ListContexts>(context.allocator);
+	register_lists(registry, context, contexts);
+	register_list_search(registry, context, contexts);
+	register_list_checks(registry);
+	register_issuer_checks(registry, context);
+}
+
+}
