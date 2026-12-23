@@ -1,4 +1,5 @@
 LIBRARY ravenhost.dll
 EXPORTS
 	RavenEmbeddedSignature@16
+	RavenIdentifiers@4
 	RavenOpenStore@20

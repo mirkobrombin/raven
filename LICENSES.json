@@ -483,6 +483,8 @@
         "native/guest/raven-crypt32/crypt_private.h",
         "native/guest/raven-crypt32/der.c",
         "native/guest/raven-crypt32/envelope.c",
+        "native/guest/raven-crypt32/functions.c",
+        "native/guest/raven-crypt32/identifiers.c",
         "native/guest/raven-crypt32/issue.c",
         "native/guest/raven-crypt32/keys.c",
         "native/guest/raven-crypt32/message.c",

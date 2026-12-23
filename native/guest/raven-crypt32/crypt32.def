@@ -5,12 +5,22 @@ EXPORTS
 	CertOpenStore
 	CryptDecryptMessage
 	CryptEncryptMessage
+	CryptEnumOIDFunction
+	CryptEnumOIDInfo
 	CryptExportPublicKeyInfo
 	CryptExportPublicKeyInfoEx
+	CryptFindOIDInfo
+	CryptFreeOIDFunctionAddress
+	CryptGetDefaultOIDDllList
+	CryptGetDefaultOIDFunctionAddress
 	CryptGetMessageCertificates
 	CryptGetMessageSignerCount
+	CryptGetOIDFunctionAddress
+	CryptGetOIDFunctionValue
 	CryptHashMessage
 	CryptImportPublicKeyInfoEx2
+	CryptInitOIDFunctionSet
+	CryptInstallOIDFunctionAddress
 	CryptMsgClose
 	CryptMsgControl
 	CryptMsgDuplicate
@@ -20,9 +30,16 @@ EXPORTS
 	CryptMsgOpenToEncode
 	CryptMsgUpdate
 	CryptQueryObject
+	CryptRegisterDefaultOIDFunction
+	CryptRegisterOIDFunction
+	CryptRegisterOIDInfo
+	CryptSetOIDFunctionValue
 	CryptSignAndEncodeCertificate
 	CryptSignCertificate
 	CryptSignMessage
+	CryptUnregisterDefaultOIDFunction
+	CryptUnregisterOIDFunction
+	CryptUnregisterOIDInfo
 	CryptVerifyDetachedMessageHash
 	CryptVerifyDetachedMessageSignature
 	CryptVerifyMessageHash
