@@ -171,3 +171,95 @@ static void add_uses(struct text *to, const CERT_CONTEXT *certificate)
 	}
 	release(uses);
 }
+
+static void describe_certificate(struct text *to, const CERT_CONTEXT *certificate, DWORD flags)
+{
+	const CERT_INFO *const info = certificate->pCertInfo;
+	BYTE print[20];
+	DWORD size = sizeof print, index, spec;
+
+	add_trust(to, certificate, certificate->hCertStore, flags);
+	add_full_name(to, L"Issued to:\r\n", &info->Subject);
+	add_full_name(to, L"Issued by:\r\n", &info->Issuer);
+	add_text(to, L"Valid from ");
+	add_date(to, &info->NotBefore);
+	add_text(to, L" to ");
+	add_date(to, &info->NotAfter);
+	add_text(to, L"\r\n");
+	add_number(to, L"Serial number: ", &info->SerialNumber);
+	if (CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, print, &size)) {
+		add_text(to, L"Thumbprint: ");
+		for (index = 0; index < size; ++index)
+			add_byte(to, print[index]);
+		add_text(to, L"\r\n");
+	}
+	size = 0;
+	if (CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, NULL, &size) ||
+		(size = sizeof spec, CertGetCertificateContextProperty(certificate, CERT_KEY_SPEC_PROP_ID, &spec, &size)))
+		add_text(to, L"You have the private key of this certificate.\r\n");
+	add_uses(to, certificate);
+}
+
+static void describe_list(struct text *to, const CRL_CONTEXT *list)
+{
+	const CRL_INFO *const info = list->pCrlInfo;
+	DWORD index;
+
+	add_full_name(to, L"Issued by:\r\n", &info->Issuer);
+	add_text(to, L"Issued on ");
+	add_date(to, &info->ThisUpdate);
+	add_text(to, L"\r\nNext list on ");
+	add_date(to, &info->NextUpdate);
+	add_text(to, L"\r\n\r\nRevoked certificates:\r\n");
+	for (index = 0; index < info->cCRLEntry; ++index)
+		add_number(to, L"", &info->rgCRLEntry[index].SerialNumber);
+}
+
+/* ---- the window ---- */
+
+static INT_PTR CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_INITDIALOG) {
+		SetDlgItemTextW(window, DETAILS, (const WCHAR *)lparam);
+		return TRUE;
+	}
+	if (message != WM_COMMAND || (LOWORD(wparam) != IDOK && LOWORD(wparam) != IDCANCEL))
+		return FALSE;
+	EndDialog(window, LOWORD(wparam));
+	return TRUE;
+}
+
+static INT_PTR show(HWND owner, const WCHAR *title, const struct text *text, BOOL decide)
+{
+	struct dialog_template template;
+
+	begin_dialog(&template, decide ? 3 : 2, 260, 200, title);
+	put_control(&template, WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 7, 7, 246, 164, DETAILS, DIALOG_EDIT, L"");
+	put_control(&template, BS_DEFPUSHBUTTON | WS_TABSTOP, decide ? 148 : 203, 179, 50, 14, IDOK, DIALOG_BUTTON, decide ? L"&Accept" : L"OK");
+	if (decide)
+		put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 203, 179, 50, 14, IDCANCEL, DIALOG_BUTTON, L"&Decline");
+	return DialogBoxIndirectParamW(this_module, (const DLGTEMPLATE *)template.words, owner, procedure, (LPARAM)(text->data ? text->data : L""));
+}
+
+BOOL view_certificate(HWND owner, const WCHAR *title, const CERT_CONTEXT *certificate, DWORD flags)
+{
+	const BOOL decide = (flags & CRYPTUI_ACCEPT_DECLINE_STYLE) != 0;
+	struct text text = {0};
+	INT_PTR answer;
+
+	describe_certificate(&text, certificate, flags);
+	answer = show(owner, title ? title : L"Certificate", &text, decide);
+	release(text.data);
+	if (answer == -1)
+		return FALSE;
+	return !decide || answer == IDOK ? TRUE : fail(ERROR_CANCELLED);
+}
+
+EXPORT BOOL WINAPI CryptUIDlgViewCertificateW(PCCRYPTUI_VIEWCERTIFICATE_STRUCTW info, WINBOOL *changed)
+{
+	if (changed)
+		*changed = FALSE;
+	if (!info || info->dwSize < FIELD_OFFSET(CRYPTUI_VIEWCERTIFICATE_STRUCTW, rgszPurposes) || !info->pCertContext)
+		return fail(ERROR_INVALID_PARAMETER);
+	return view_certificate(info->hwndParent, info->szTitle, info->pCertContext, info->dwFlags);
+}
