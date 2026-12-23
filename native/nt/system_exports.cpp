@@ -15,6 +15,10 @@ namespace {
 #include "system_arguments.inc"
 #include "system_ordinals.inc"
 
+static_assert(std::all_of(std::begin(argument_tables), std::end(argument_tables), [](const auto &table) {
+	return std::is_sorted(table.second.begin(), table.second.end(), [](const auto &left, const auto &right) { return left.first < right.first; });
+}), "the tables of system_arguments.inc must be sorted by name");
+
 constexpr std::array<std::pair<std::string_view, uint16_t>, 6> comctl32_ordinals{{
 	{"DefSubclassProc", 413}, {"GetWindowSubclass", 411}, {"InitCommonControls", 17}, {"LoadIconWithScaleDown", 381},
 	{"RemoveWindowSubclass", 412}, {"SetWindowSubclass", 410},
