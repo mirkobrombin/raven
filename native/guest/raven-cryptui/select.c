@@ -260,3 +260,27 @@ EXPORT PCCERT_CONTEXT WINAPI CryptUIDlgSelectCertificateA(const struct selection
 	release(prompt);
 	return chosen;
 }
+
+/* The user's own certificates, those of other people and the authorities. */
+EXPORT BOOL WINAPI CryptUIDlgCertMgr(PCCRYPTUI_CERT_MGR_STRUCT asked)
+{
+	static const WCHAR *const names[] = {L"MY", L"AddressBook", L"CA", L"TrustedPublisher"};
+	HCERTSTORE stores[ARRAYSIZE(names)];
+	struct list list = {0};
+	const WCHAR *title;
+	DWORD index;
+
+	if (!asked || asked->dwSize != sizeof *asked)
+		return fail(ERROR_INVALID_PARAMETER);
+	title = asked->pwszTitle ? asked->pwszTitle : L"Certificates";
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if ((stores[list.store_count] = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER, names[index])))
+			++list.store_count;
+	list.stores = stores;
+	list.prompt = L"These are the certificates kept for you.";
+	list.manage = TRUE;
+	show(asked->hwndParent, title, &list);
+	while (list.store_count)
+		CertCloseStore(stores[--list.store_count], 0);
+	return TRUE;
+}
