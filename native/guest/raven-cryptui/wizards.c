@@ -161,3 +161,87 @@ static HCERTSTORE open_file(const WCHAR *path, const WCHAR *password, DWORD flag
 	release(blob.pbData);
 	return store;
 }
+
+EXPORT BOOL WINAPI CryptUIWizImport(DWORD flags, HWND owner, LPCWSTR title, PCCRYPTUI_WIZ_IMPORT_SRC_INFO from, HCERTSTORE to)
+{
+	const BOOL silent = (flags & CRYPTUI_WIZ_NO_UI) != 0;
+	const WCHAR *const caption = title ? title : L"Certificate Import Wizard";
+	WCHAR path[MAX_PATH] = L"";
+	HCERTSTORE store;
+	BOOL done;
+
+	if ((from && from->dwSize != sizeof *from) || (!from && silent))
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!from && !ask_file(owner, caption, path, ARRAYSIZE(path), FALSE))
+		return FALSE;
+	if (!silent && from && !ask(owner, caption, L"Do you want to install these certificates?"))
+		return FALSE;
+	switch (from ? from->dwSubjectChoice : CRYPTUI_WIZ_IMPORT_SUBJECT_FILE) {
+	case CRYPTUI_WIZ_IMPORT_SUBJECT_FILE:
+		store = open_file(from ? from->pwszFileName : path, from ? from->pwszPassword : NULL, flags);
+		if (!store)
+			return FALSE;
+		done = import_store(owner, store, to, flags);
+		CertCloseStore(store, 0);
+		break;
+	case CRYPTUI_WIZ_IMPORT_SUBJECT_CERT_CONTEXT:
+		done = lets_in(flags, CRYPTUI_WIZ_IMPORT_ALLOW_CERT) ? import_certificate(owner, from->pCertContext, to, flags) : fail(E_INVALIDARG);
+		break;
+	case CRYPTUI_WIZ_IMPORT_SUBJECT_CRL_CONTEXT:
+		done = lets_in(flags, CRYPTUI_WIZ_IMPORT_ALLOW_CRL) ? import_list(from->pCRLContext, to, flags) : fail(E_INVALIDARG);
+		break;
+	case CRYPTUI_WIZ_IMPORT_SUBJECT_CERT_STORE:
+		done = import_store(owner, from->hCertStore, to, flags);
+		break;
+	case CRYPTUI_WIZ_IMPORT_SUBJECT_CTL_CONTEXT:
+		return fail(ERROR_NOT_SUPPORTED);
+	default:
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+	if (!silent)
+		MessageBoxW(owner, done ? L"The import was successful." : L"The certificates could not be installed.", caption, done ? MB_OK : MB_OK | MB_ICONERROR);
+	return done;
+}
+
+/* ---- export ---- */
+
+static BOOL write_file(const WCHAR *path, const void *data, DWORD size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	DWORD written;
+	BOOL done;
+
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	done = WriteFile(file, data, size, &written, NULL) && written == size;
+	CloseHandle(file);
+	return done;
+}
+
+static BOOL write_base64(const WCHAR *path, const BYTE *data, DWORD size)
+{
+	DWORD length = 0;
+	BOOL done = FALSE;
+	char *text;
+
+	if (!CryptBinaryToStringA(data, size, CRYPT_STRING_BASE64HEADER, NULL, &length) || !(text = allocate(length)))
+		return FALSE;
+	if (CryptBinaryToStringA(data, size, CRYPT_STRING_BASE64HEADER, text, &length))
+		done = write_file(path, text, length);
+	release(text);
+	return done;
+}
+
+static BOOL write_pfx(const WCHAR *path, HCERTSTORE store, const CRYPTUI_WIZ_EXPORT_CERTCONTEXT_INFO *how)
+{
+	const DWORD flags = how->fExportPrivateKeys ? EXPORT_PRIVATE_KEYS | REPORT_NOT_ABLE_TO_EXPORT_PRIVATE_KEY : 0;
+	const WCHAR *const password = how->pwszPassword ? how->pwszPassword : L"";
+	CRYPT_DATA_BLOB blob = {0, NULL};
+	BOOL done;
+
+	if (!PFXExportCertStoreEx(store, &blob, password, NULL, flags) || !(blob.pbData = allocate(blob.cbData)))
+		return FALSE;
+	done = PFXExportCertStoreEx(store, &blob, password, NULL, flags) && write_file(path, blob.pbData, blob.cbData);
+	release(blob.pbData);
+	return done;
+}
