@@ -834,3 +834,8 @@ EXPORT HRESULT WINAPI MFCreateSourceReaderFromURL(LPCWSTR address, IMFAttributes
 	IMFSourceResolver_Release(resolver);
 	return FAILED(status) ? status : read_object(object, attributes, out);
 }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	return TRUE;
+}
