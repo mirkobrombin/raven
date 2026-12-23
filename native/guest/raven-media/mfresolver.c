@@ -185,3 +185,76 @@ static HRESULT end(IMFAsyncResult *result, MF_OBJECT_TYPE *type, IUnknown **out)
 }
 
 /* ---- the resolver ---- */
+
+static HRESULT WINAPI resolver_query(IMFSourceResolver *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFSourceResolver) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFSourceResolver_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI resolver_reference(IMFSourceResolver *self) { return (ULONG)InterlockedIncrement(&((resolver *)self)->references); }
+
+static ULONG WINAPI resolver_release(IMFSourceResolver *self)
+{
+	const LONG left = InterlockedDecrement(&((resolver *)self)->references);
+	if (!left)
+		LocalFree(self);
+	return (ULONG)left;
+}
+
+static HRESULT WINAPI resolver_address(IMFSourceResolver *self, LPCWSTR address, DWORD flags, IPropertyStore *properties, MF_OBJECT_TYPE *type, IUnknown **out)
+{
+	return address && type && out ? from_address(address, flags, type, out) : E_POINTER;
+}
+
+static HRESULT WINAPI resolver_bytes(IMFSourceResolver *self, IMFByteStream *bytes, LPCWSTR address, DWORD flags, IPropertyStore *properties,
+	MF_OBJECT_TYPE *type, IUnknown **out)
+{
+	return bytes && type && out ? from_bytes(bytes, flags, type, out) : E_POINTER;
+}
+
+static HRESULT WINAPI resolver_begin_address(IMFSourceResolver *self, LPCWSTR address, DWORD flags, IPropertyStore *properties, IUnknown **cookie,
+	IMFAsyncCallback *callback, IUnknown *state)
+{
+	return address ? begin(self, NULL, address, flags, cookie, callback, state) : E_POINTER;
+}
+
+static HRESULT WINAPI resolver_begin_bytes(IMFSourceResolver *self, IMFByteStream *bytes, LPCWSTR address, DWORD flags, IPropertyStore *properties,
+	IUnknown **cookie, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return bytes ? begin(self, bytes, address, flags, cookie, callback, state) : E_POINTER;
+}
+
+static HRESULT WINAPI resolver_end(IMFSourceResolver *self, IMFAsyncResult *result, MF_OBJECT_TYPE *type, IUnknown **out) { return end(result, type, out); }
+
+static HRESULT WINAPI resolver_cancel(IMFSourceResolver *self, IUnknown *cookie)
+{
+	if (!cookie || cookie->lpVtbl != &opening_table)
+		return E_INVALIDARG;
+	InterlockedExchange(&((opening *)cookie)->cancelled, 1);
+	return S_OK;
+}
+
+static IMFSourceResolverVtbl resolver_table = {
+	resolver_query, resolver_reference, resolver_release, resolver_address, resolver_bytes, resolver_begin_address, resolver_end, resolver_begin_bytes,
+	resolver_end, resolver_cancel
+};
+
+__declspec(dllexport) HRESULT WINAPI MFCreateSourceResolver(IMFSourceResolver **out)
+{
+	resolver *made;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &resolver_table;
+	made->references = 1;
+	*out = &made->face;
+	return S_OK;
+}
