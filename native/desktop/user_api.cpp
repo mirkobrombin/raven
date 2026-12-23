@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/shared_names.h"
 #include "nt/raven_input.h"
 #include "nt/text.h"
 
@@ -546,42 +547,37 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	registry.add("GetCapture", 0, [this](ApiCall &call) { call.ret(capture && std::as_const(objects).window(capture) ? capture : 0); });
 }
 
+// The number of a window message or clipboard format by its name, the same in every process of the prefix.
+uint32_t NativeWindows::registered(const std::u16string &name)
+{
+	const auto known = registered_messages.find(name);
+	if (known != registered_messages.end())
+		return known->second;
+	const uint32_t number = registered_names().add(name, false);
+	if (number)
+		registered_messages.emplace(name, number);
+	return number;
+}
+
 void NativeWindows::register_message_api(ApiRegistry &registry)
 {
-	registry.add("RegisterWindowMessageA", 1, [this](ApiCall &call) {
+	// Window message names compare case-sensitively, unlike class names.
+	const auto add = [this](ApiCall &call, const std::u16string &name) {
+		if (name.empty()) {
+			call.fail(87);
+			return;
+		}
+		const uint32_t number = registered(name);
+		if (number)
+			call.ret(number);
+		else
+			call.fail(8);
+	};
+	registry.add("RegisterWindowMessageA", 1, [add](ApiCall &call) {
 		const auto narrow = call.narrow(call[0], 255);
-		const std::u16string name(narrow.begin(), narrow.end());
-		if (name.empty()) {
-			call.fail(87);
-			return;
-		}
-		auto found = registered_messages.find(name);
-		if (found == registered_messages.end()) {
-			if (registered_messages.size() >= 0x3fff) {
-				call.fail(8);
-				return;
-			}
-			found = registered_messages.emplace(name, uint32_t(0xc000 + registered_messages.size())).first;
-		}
-		call.ret(found->second);
+		add(call, std::u16string(narrow.begin(), narrow.end()));
 	});
-	registry.add("RegisterWindowMessageW", 1, [this](ApiCall &call) {
-		const auto name = call.wide(call[0], 255);
-		if (name.empty()) {
-			call.fail(87);
-			return;
-		}
-		// Window message names compare case-sensitively, unlike class names.
-		auto found = registered_messages.find(name);
-		if (found == registered_messages.end()) {
-			if (registered_messages.size() >= 0x3fff) {
-				call.fail(8);
-				return;
-			}
-			found = registered_messages.emplace(name, uint32_t(0xc000 + registered_messages.size())).first;
-		}
-		call.ret(found->second);
-	});
+	registry.add("RegisterWindowMessageW", 1, [add](ApiCall &call) { add(call, call.wide(call[0], 255)); });
 }
 
 }
