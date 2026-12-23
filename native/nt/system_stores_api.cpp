@@ -61,10 +61,8 @@ std::map<Encoding, std::vector<uint8_t>> read_registry(NativeRegistry &hive, uin
 		if (hive.open(elements, name, key))
 			continue;
 		if (!hive.query(key, u"Blob", type, bytes))
-			if (const auto read = read_elements(bytes); read && !read->empty() && read->front().kind == (list ? list_element : certificate_element)) {
-				keep_properties(read->front());
+			if (const auto read = read_elements(bytes); read && !read->empty() && read->front().kind == (list ? list_element : certificate_element))
 				found[read->front().encoded] = std::move(bytes);
-			}
 		hive.close(key);
 	}
 	hive.close(elements);
@@ -145,7 +143,9 @@ struct KeptStore {
 			std::erase_if(held, [&](const Encoding &encoded) { return written[list].contains(encoded) && !now.contains(encoded); });
 			written[list] = std::move(now);
 			for (const auto &[encoded, bytes] : written[list]) {
-				if (std::find(held.begin(), held.end(), encoded) == held.end())
+				if (const auto at = std::find(held.begin(), held.end(), encoded); at != held.end())
+					at->inherit(encoded, true);
+				else
 					held.push_back(encoded);
 				if (anchors && !list)
 					added_roots().trust(encoded);
@@ -261,13 +261,6 @@ void register_opening(ApiRegistry &registry, KernelContext &context, NativeRegis
 	registry.wrap("CertGetCertificateChain", 8, [&hive](ApiCall &call, const ApiHandler &previous) {
 		trust_registry_roots(hive);
 		previous(call);
-	});
-	// A certificate of a system store takes its new properties there.
-	registry.wrap("CertSetCertificateContextProperty", 4, [&objects](ApiCall &call, const ApiHandler &previous) {
-		previous(call);
-		if (call[0] && call.result)
-			if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
-				store->changed();
 	});
 }
 

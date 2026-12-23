@@ -199,6 +199,7 @@ struct ListContexts {
 		if (!block)
 			return 0;
 		call.write(block, list_image(encoded, list.get(), width, block, store));
+		name_context(block, encoded);
 		const std::lock_guard guard(lock);
 		references[block] = 1;
 		return block;
@@ -219,6 +220,7 @@ struct ListContexts {
 				return;
 			references.erase(held);
 		}
+		forget_context(context);
 		allocator.release(context);
 	}
 };
@@ -260,7 +262,7 @@ size_t after_previous(ApiCall &call, ListContexts &contexts, const std::vector<E
 {
 	if (!previous)
 		return 0;
-	const auto at = std::find(lists.begin(), lists.end(), certificate_encoding(call, previous));
+	const auto at = find_element(lists, certificate_encoding(call, previous));
 	contexts.release(previous);
 	return size_t(at - lists.begin()) + (at != lists.end());
 }
@@ -292,14 +294,16 @@ void register_lists(ApiRegistry &registry, KernelContext &context, const std::sh
 		call.ret(1);
 	};
 	registry.add("CertAddEncodedCRLToStore", 6, [add](ApiCall &call) { add(call, call.read(call[2], call.u32(3)), call.u32(4), call[5]); });
-	const auto add_context = [add](ApiCall &call) {
-		if (call[1])
-			add(call, certificate_encoding(call, call[1]), call.u32(2), call[3]);
-		else
-			call.fail(error_invalid_argument);
-	};
-	registry.add("CertAddCRLContextToStore", 4, add_context);
-	registry.add("CertAddCRLLinkToStore", 4, add_context);
+	// A link is the element itself, and shares its properties; otherwise the store gets one of its own.
+	for (const bool link : {false, true})
+		registry.add(link ? "CertAddCRLLinkToStore" : "CertAddCRLContextToStore", 4, [add, link](ApiCall &call) {
+			if (!call[1]) {
+				call.fail(error_invalid_argument);
+				return;
+			}
+			const auto element = certificate_encoding(call, call[1]);
+			add(call, link ? element : element.apart(), call.u32(2), call[3]);
+		});
 	// The context is released whether or not its store still holds the list.
 	registry.add("CertDeleteCRLFromStore", 1, [&objects, contexts](ApiCall &call) {
 		if (call[0]) {
@@ -467,7 +471,7 @@ void register_list_checks(ApiRegistry &registry)
 		const auto list = call[1] ? parse_list(certificate_encoding(call, call[1])) : ListPointer(nullptr, X509_CRL_free);
 		call.ret(certificate && list && covers(list.get(), certificate.get()));
 	});
-	// A list is known by its encoding, as a certificate is, and keeps its properties in the same way.
+	// A list keeps its properties in the same way as a certificate.
 	for (const auto &[name, model, count] : {std::tuple<const char *, const char *, uint32_t>{"CertGetCRLContextProperty", "CertGetCertificateContextProperty", 4},
 			{"CertSetCRLContextProperty", "CertSetCertificateContextProperty", 4}, {"CertEnumCRLContextProperties", "CertEnumCertificateContextProperties", 2}})
 		if (const auto found = registry.find(model))
