@@ -926,10 +926,10 @@ Instruction decode(std::span<const uint8_t> bytes, uint64_t address)
 		result.count = 0;
 		result.rep = false;
 	}
-	// cld, std, pushfq and popfq without prefixes.
-	if (reader.at == 1 && (full_opcode == 0xfc || full_opcode == 0xfd || full_opcode == 0x9c || full_opcode == 0x9d)) {
-		static constexpr Mnemonic plain[] = {Mnemonic::pushf, Mnemonic::popf, Mnemonic::cld, Mnemonic::std_};
-		result.mnemonic = plain[(full_opcode >= 0xfc ? 2 : 0) + (full_opcode & 1)];
+	// pushfq, popfq, sahf, lahf, cld and std without prefixes.
+	if (reader.at == 1 && (full_opcode == 0xfc || full_opcode == 0xfd || (full_opcode >= 0x9c && full_opcode <= 0x9f))) {
+		static constexpr Mnemonic plain[] = {Mnemonic::pushf, Mnemonic::popf, Mnemonic::sahf, Mnemonic::lahf, Mnemonic::cld, Mnemonic::std_};
+		result.mnemonic = plain[full_opcode >= 0xfc ? full_opcode - 0xfc + 4 : full_opcode - 0x9c];
 		result.count = 0;
 		result.operand_size = 8;
 	}
@@ -1684,6 +1684,8 @@ std::string format_intel(const Instruction &instruction)
 	case Mnemonic::std_: return "std";
 	case Mnemonic::pushf: return "pushfq";
 	case Mnemonic::popf: return "popfq";
+	case Mnemonic::sahf: return "sahf";
+	case Mnemonic::lahf: return "lahf";
 	case Mnemonic::stos: case Mnemonic::movs: {
 		const unsigned size = instruction.operand_size;
 		static const char *const suffix[] = {"", "b", "w", "", "d", "", "", "", "q"};

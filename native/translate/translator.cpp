@@ -117,6 +117,9 @@ FlagEffect flag_effect(const Instruction &instruction)
 	case Mnemonic::bt: case Mnemonic::bts: case Mnemonic::btr: case Mnemonic::btc: return {all_flags & ~ZF, 0};
 	case Mnemonic::bsf: case Mnemonic::bsr: case Mnemonic::popf: return {all_flags, 0};
 	case Mnemonic::pushf: return {0, all_flags};
+	// AH holds every flag but OF, which sahf leaves as it was.
+	case Mnemonic::sahf: return {all_flags & ~OF, 0};
+	case Mnemonic::lahf: return {0, all_flags & ~OF};
 	// div and idiv leave the flags undefined but may stop with #DE, which shows those of the instruction before: they read them all.
 	case Mnemonic::div: case Mnemonic::idiv: return {0, all_flags};
 	case Mnemonic::pcmpestri: case Mnemonic::pcmpestrm: case Mnemonic::pcmpistri: case Mnemonic::pcmpistrm: return {all_flags, 0};
@@ -270,7 +273,7 @@ bool supported(const Instruction &instruction)
 	case Mnemonic::mul: case Mnemonic::div: case Mnemonic::idiv: return !instruction.lock;
 	case Mnemonic::bt: return !instruction.lock;
 	case Mnemonic::bsf: case Mnemonic::bsr: case Mnemonic::pause: case Mnemonic::cld: case Mnemonic::std_: case Mnemonic::pushf:
-	case Mnemonic::popf:
+	case Mnemonic::popf: case Mnemonic::sahf: case Mnemonic::lahf:
 		return !instruction.lock;
 	case Mnemonic::bts: case Mnemonic::btr: case Mnemonic::btc: return !instruction.lock || first.kind == OperandKind::mem;
 	// int 0x29 is __fastfail; other vectors are system calls of other systems.
@@ -830,8 +833,12 @@ private:
 	void bit_test(const Instruction &instruction);
 	void locked(const Instruction &instruction);
 	void bit_scan(const Instruction &instruction);
+	// CF, PF, AF, ZF and SF from the lazy form into s0, at their places in RFLAGS; s1 is scratch.
+	void status_flags();
 	void flags_to_stack();
 	void flags_from_stack();
+	void flags_to_ah();
+	void flags_from_ah();
 	void string(const Instruction &instruction);
 	// Branches to split when the size bytes at base cross a 16-byte boundary, where an LSE atomic faults (FEAT_LSE2 covers unaligned
 	// accesses inside 16 bytes only). NZCV is left alone. split_exit binds split to an exit to the runtime at the instruction, which
@@ -2769,10 +2776,8 @@ void BlockTranslator::bit_scan(const Instruction &instruction)
 	a.bind(zero);
 }
 
-void BlockTranslator::flags_to_stack()
+void BlockTranslator::status_flags()
 {
-	// pushfq: CF, PF, AF, ZF, SF and OF from the lazy form, DF, AC and ID from CpuState, and bits 1 and 9 (IF) set, as a Windows
-	// thread sees.
 	normalize_carry();
 	a.cset(s0, Cond::cc, true);
 	a.eor(s1, parity_register, parity_register, Shift::lsr, 4, false);
@@ -2788,6 +2793,13 @@ void BlockTranslator::flags_to_stack()
 	a.orr(s0, s0, s1, Shift::lsl, 6);
 	a.cset(s1, Cond::mi, true);
 	a.orr(s0, s0, s1, Shift::lsl, 7);
+}
+
+void BlockTranslator::flags_to_stack()
+{
+	// pushfq: CF, PF, AF, ZF, SF and OF from the lazy form, DF, AC and ID from CpuState, and bits 1 and 9 (IF) set, as a Windows
+	// thread sees.
+	status_flags();
 	a.cset(s1, Cond::vs, true);
 	a.orr(s0, s0, s1, Shift::lsl, 11);
 	a.ldr(s1, state_register, state_offset::direction, 4);
@@ -2824,6 +2836,29 @@ void BlockTranslator::flags_from_stack()
 	a.mov_imm(s2, (uint64_t(1) << 18) | (uint64_t(1) << 21));
 	a.and_(s2, s0, s2);
 	a.str(s2, state_register, state_offset::rflags_system, 8);
+}
+
+void BlockTranslator::flags_to_ah()
+{
+	// lahf: AH is the low byte of RFLAGS, whose bit 1 is always set.
+	status_flags();
+	a.orr_imm(s0, s0, 0x2);
+	a.bfi(host_register[rax], s0, 8, 8);
+}
+
+void BlockTranslator::flags_from_ah()
+{
+	// sahf: SF and ZF (bits 15 and 14 of RAX) into N and Z, CF (bit 8) into C as it is, V left alone; PF and AF as popfq sets them.
+	const uint8_t source = host_register[rax];
+	a.rmif(source, 12, 0b1100);
+	a.rmif(source, 7, 0b0010);
+	carry_inverted = false;
+	if (flags_wanted(PF | AF)) {
+		a.ubfx(s0, source, 10, 1);
+		a.eor_imm(parity_register, s0, 1);
+		a.ubfx(s0, source, 12, 1);
+		a.eor(adjust_register, parity_register, s0, Shift::lsl, 4);
+	}
 }
 
 void BlockTranslator::string(const Instruction &instruction)
@@ -5073,6 +5108,8 @@ void BlockTranslator::translate(const Instruction &instruction)
 	case Mnemonic::std_: a.mov_imm(s0, 1, false); a.str(s0, state_register, state_offset::direction, 4); return;
 	case Mnemonic::pushf: flags_to_stack(); return;
 	case Mnemonic::popf: flags_from_stack(); return;
+	case Mnemonic::lahf: flags_to_ah(); return;
+	case Mnemonic::sahf: flags_from_ah(); return;
 	case Mnemonic::stos: case Mnemonic::movs: string(instruction); return;
 	case Mnemonic::xchg: case Mnemonic::cmpxchg: case Mnemonic::xadd: exchange(instruction); return;
 	case Mnemonic::movq: case Mnemonic::movd: case Mnemonic::movups: case Mnemonic::movupd: case Mnemonic::movaps:
