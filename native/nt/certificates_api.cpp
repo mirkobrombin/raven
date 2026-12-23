@@ -862,9 +862,9 @@ void register_properties(ApiRegistry &registry, KernelContext &context)
 void register_certificates_api(ApiRegistry &registry, KernelContext &context)
 {
 	register_comparisons(registry);
-	register_key_uses(registry);
+	register_key_uses(registry, context);
 	register_stores(registry, context);
-	register_properties(registry);
+	register_properties(registry, context);
 	register_pfx_api(registry, context);
 }
 
