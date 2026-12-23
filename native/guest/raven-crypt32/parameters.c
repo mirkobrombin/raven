@@ -359,3 +359,66 @@ static BOOL signed_parameter(struct message *message, DWORD parameter, DWORD ind
 	}
 	return signer_parameter(message, parameter, index, data, size);
 }
+
+static BOOL enveloped_parameter(struct message *message, DWORD parameter, DWORD index, void *data, DWORD *size)
+{
+	const struct span algorithm = {message->algorithm.data, message->algorithm.size}, attributes = {message->attributes.data, message->attributes.size};
+	struct recipient_parts recipient;
+
+	switch (parameter) {
+	case CMSG_ENVELOPE_ALGORITHM_PARAM: return give_packed(data, size, pack_one_algorithm, &algorithm);
+	case CMSG_RECIPIENT_COUNT_PARAM:
+	case CMSG_CMS_RECIPIENT_COUNT_PARAM: return give_number(data, size, message->recipients.count);
+	case CMSG_RECIPIENT_INDEX_PARAM:
+	case CMSG_CMS_RECIPIENT_INDEX_PARAM:
+		return message->encrypted ? refuse((DWORD)CRYPT_E_NOT_DECRYPTED) : give_number(data, size, message->recipient);
+	case CMSG_RECIPIENT_INFO_PARAM:
+	case CMSG_CMS_RECIPIENT_INFO_PARAM:
+		if (index >= message->recipients.count)
+			return refuse((DWORD)CRYPT_E_INVALID_INDEX);
+		return read_recipient((struct span){message->recipients.at[index].data, message->recipients.at[index].size}, &recipient) &&
+			give_packed(data, size, parameter == CMSG_RECIPIENT_INFO_PARAM ? pack_recipient : pack_cms_recipient, &recipient);
+	case CMSG_UNPROTECTED_ATTR_PARAM:
+		return attributes.size ? give_packed(data, size, pack_one_attributes, &attributes) : refuse((DWORD)CRYPT_E_ATTRIBUTES_MISSING);
+	}
+	return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+}
+
+static BOOL hashed_parameter(struct message *message, DWORD parameter, void *data, DWORD *size)
+{
+	const struct span algorithm = {message->algorithm.data, message->algorithm.size}, content = digested_content(message);
+	struct span ignored;
+	BYTE digest[LARGEST_HASH];
+	char oid[LONGEST_OID];
+	DWORD count;
+
+	switch (parameter) {
+	case CMSG_HASH_ALGORITHM_PARAM: return give_packed(data, size, pack_one_algorithm, &algorithm);
+	case CMSG_HASH_DATA_PARAM: return give_bytes(data, size, message->digest.data, message->digest.size);
+	case CMSG_COMPUTED_HASH_PARAM:
+		if (!read_algorithm(algorithm, oid, sizeof oid, &ignored) || !(count = hash_bytes(hash_name(oid), &content, 1, digest)))
+			return FALSE;
+		return give_bytes(data, size, digest, count);
+	}
+	return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+}
+
+/* What a message that was read, or one that is written and complete, tells about itself. */
+BOOL message_parameter(struct message *message, DWORD parameter, DWORD index, void *data, DWORD *size)
+{
+	switch (parameter) {
+	case CMSG_TYPE_PARAM: return give_number(data, size, message->kind);
+	case CMSG_VERSION_PARAM: return give_number(data, size, message->version);
+	case CMSG_CONTENT_PARAM: return give_bytes(data, size, message->content.data, message->content.size);
+	case CMSG_INNER_CONTENT_TYPE_PARAM:
+		if (message->kind != CMSG_DATA)
+			return give_bytes(data, size, message->inner, lstrlenA(message->inner) + 1);
+		break;
+	}
+	switch (message->kind) {
+	case CMSG_SIGNED: return signed_parameter(message, parameter, index, data, size);
+	case CMSG_ENVELOPED: return enveloped_parameter(message, parameter, index, data, size);
+	case CMSG_HASHED: return hashed_parameter(message, parameter, data, size);
+	}
+	return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+}
