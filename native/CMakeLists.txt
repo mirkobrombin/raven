@@ -3922,6 +3922,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_crypt_function_x${width} COMMAND raven --run-process --execution=native ${crypt_function_client})
                     set_tests_properties(native_crypt_function_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/crypt-function-prefix${width})
+                    set(thread_kill_client ${CMAKE_CURRENT_BINARY_DIR}/thread-kill${width}.exe)
+                    add_custom_command(OUTPUT ${thread_kill_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${thread_kill_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/thread_kill_client.c -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/thread_kill_client.c VERBATIM)
+                    add_custom_target(thread_kill_fixture_x${width} ALL DEPENDS ${thread_kill_client})
+                    add_test(NAME native_thread_kill_x${width} COMMAND raven --run-process --execution=native --timeout-ms=40000 ${thread_kill_client})
+                    set_tests_properties(native_thread_kill_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/thread-kill-prefix${width})
                     set(cert_store_client ${CMAKE_CURRENT_BINARY_DIR}/cert-store${width}.exe)
                     add_custom_command(OUTPUT ${cert_store_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
