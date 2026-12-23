@@ -73,3 +73,93 @@ static struct function_set *find_set(const char *name)
 		;
 	return set;
 }
+
+HCRYPTOIDFUNCSET WINAPI CryptInitOIDFunctionSet(LPCSTR name, DWORD flags)
+{
+	struct function_set *set;
+
+	if (!name) {
+		SetLastError((DWORD)E_INVALIDARG);
+		return NULL;
+	}
+	AcquireSRWLockExclusive(&sets_lock);
+	set = find_set(name);
+	if (!set && (set = crypt_allocate(sizeof *set))) {
+		if ((set->name = copy_text(name))) {
+			set->next = sets;
+			sets = set;
+		} else {
+			crypt_free(set);
+			set = NULL;
+		}
+	}
+	ReleaseSRWLockExclusive(&sets_lock);
+	if (!set)
+		SetLastError(ERROR_OUTOFMEMORY);
+	return set;
+}
+
+static void free_entries(struct installed *entry)
+{
+	while (entry) {
+		struct installed *next = entry->next;
+
+		crypt_free(entry->oid);
+		crypt_free(entry);
+		entry = next;
+	}
+}
+
+BOOL WINAPI CryptInstallOIDFunctionAddress(HMODULE module, DWORD encoding, LPCSTR name, DWORD count, const CRYPT_OID_FUNC_ENTRY *entries, DWORD flags)
+{
+	struct function_set *set;
+	struct installed *first = NULL, **end = &first, **at;
+	char number[16];
+	DWORD index;
+
+	if (count && !entries)
+		return fail((DWORD)E_INVALIDARG);
+	if (!(set = CryptInitOIDFunctionSet(name, 0)))
+		return FALSE;
+	for (index = 0; index < count; ++index) {
+		const char *oid = oid_text(entries[index].pszOID, number);
+		struct installed *entry = crypt_allocate(sizeof *entry);
+
+		if (!entry || (lstrcmpiA(oid, CRYPT_DEFAULT_OID) && !(entry->oid = copy_text(oid)))) {
+			crypt_free(entry);
+			free_entries(first);
+			return fail(ERROR_OUTOFMEMORY);
+		}
+		entry->encoding = one_encoding(encoding);
+		entry->address = entries[index].pvFuncAddr;
+		*end = entry;
+		end = &entry->next;
+	}
+	AcquireSRWLockExclusive(&sets_lock);
+	at = &set->first;
+	while (!(flags & CRYPT_INSTALL_OID_FUNC_BEFORE_FLAG) && *at)
+		at = &(*at)->next;
+	*end = *at;
+	*at = first;
+	ReleaseSRWLockExclusive(&sets_lock);
+	return TRUE;
+}
+
+/* The key of a function: nothing after the encoding when there is no name, nothing after the name when there is no identifier. */
+static BOOL key_path(char *path, DWORD encoding, const char *name, const char *oid)
+{
+	char number[16];
+	const char *const parts[] = {OID_KEY "\\" ENCODING_KEY, number, name ? "\\" : "", name ? name : "", oid ? "\\" : "", oid ? oid : ""};
+	DWORD size = 0, index;
+
+	put_decimal(number, encoding, 1);
+	for (index = 0; index < ARRAYSIZE(parts); ++index) {
+		const DWORD length = lstrlenA(parts[index]);
+
+		if (length >= PATH_ROOM - size)
+			return fail((DWORD)E_INVALIDARG);
+		lstrcpyA(path + size, parts[index]);
+		size += length;
+	}
+	return TRUE;
+}
