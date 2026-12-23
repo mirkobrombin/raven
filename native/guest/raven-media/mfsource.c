@@ -342,3 +342,93 @@ static HRESULT WINAPI source_shutdown(IMFMediaSource *self)
 	IMFByteStream_Close(source->bytes);
 	return S_OK;
 }
+
+static void free_source(media_source *source)
+{
+	DWORD index;
+	for (index = 0; index < source->count; ++index) {
+		if (source->streams[index].events)
+			IMFMediaEventQueue_Release(source->streams[index].events);
+		if (source->streams[index].descriptor)
+			IMFStreamDescriptor_Release(source->streams[index].descriptor);
+	}
+	if (source->media)
+		RavenMediaClose(source->media);
+	if (source->events)
+		IMFMediaEventQueue_Release(source->events);
+	if (source->news)
+		CloseHandle(source->news);
+	IMFByteStream_Release(source->bytes);
+	DeleteCriticalSection(&source->lock);
+	LocalFree(source->buffer);
+	LocalFree(source);
+}
+
+static ULONG WINAPI source_release(IMFMediaSource *self)
+{
+	const LONG left = InterlockedDecrement(&((media_source *)self)->references);
+	if (!left) {
+		source_shutdown(self);
+		free_source((media_source *)self);
+	}
+	return (ULONG)left;
+}
+
+static HRESULT WINAPI source_get_event(IMFMediaSource *self, DWORD flags, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_GetEvent(((media_source *)self)->events, flags, out);
+}
+
+static HRESULT WINAPI source_begin_event(IMFMediaSource *self, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return IMFMediaEventQueue_BeginGetEvent(((media_source *)self)->events, callback, state);
+}
+
+static HRESULT WINAPI source_end_event(IMFMediaSource *self, IMFAsyncResult *result, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_EndGetEvent(((media_source *)self)->events, result, out);
+}
+
+static HRESULT WINAPI source_queue_event(IMFMediaSource *self, MediaEventType type, REFGUID extended, HRESULT code, const PROPVARIANT *value)
+{
+	return IMFMediaEventQueue_QueueEventParamVar(((media_source *)self)->events, type, extended, code, value);
+}
+
+static HRESULT WINAPI source_characteristics(IMFMediaSource *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	if (((media_source *)self)->state == SHUT)
+		return MF_E_SHUTDOWN;
+	*out = MFMEDIASOURCE_CAN_PAUSE | MFMEDIASOURCE_CAN_SEEK;
+	return S_OK;
+}
+
+static HRESULT WINAPI source_present(IMFMediaSource *self, IMFPresentationDescriptor **out)
+{
+	media_source *const source = (media_source *)self;
+	IMFStreamDescriptor *streams[MOST_STREAMS];
+	BOOL seen[2] = {FALSE, FALSE};
+	DWORD index;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (source->state == SHUT)
+		return MF_E_SHUTDOWN;
+	for (index = 0; index < source->count; ++index)
+		streams[index] = source->streams[index].descriptor;
+	if (FAILED(status = MFCreatePresentationDescriptor(source->count, streams, out)))
+		return status;
+	/* The first stream of each kind is the one to play. */
+	for (index = 0; index < source->count; ++index) {
+		BOOL *const other = &seen[source->streams[index].about.video != 0];
+		if (!*other)
+			IMFPresentationDescriptor_SelectStream(*out, index);
+		*other = TRUE;
+	}
+	if (source->duration >= 0)
+		IMFPresentationDescriptor_SetUINT64(*out, &MF_PD_DURATION, (UINT64)source->duration);
+	return S_OK;
+}
