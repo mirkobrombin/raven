@@ -1611,6 +1611,15 @@ struct ShortForms {
 };
 constexpr ShortForms forms;
 
+// The sign and exponent of a register, loaded in the 2 bytes that every instruction stores: a wider load right after such a store is
+// slow in a vCPU with TSO on (docs/macos/x87.md).
+inline unsigned sign_exponent(const uint64_t *st)
+{
+	uint16_t value;
+	__builtin_memcpy(&value, st + 1, 2);
+	return value;
+}
+
 // The common case of Core::binary without its tests and its 128-bit rounding, and without a stack frame: an addition, subtraction or
 // multiplication of two normal numbers, to nearest, with a normal result. False, and nothing changed, for anything else.
 inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
@@ -1624,7 +1633,7 @@ inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
 	const unsigned first = memory || in.reg == no_register ? top : (top + in.reg) & 7;
 	uint64_t *const a = x.st[first];
 	uint64_t sig_a = a[0], sig_b;
-	unsigned se_a = static_cast<uint16_t>(a[1]), se_b;
+	unsigned se_a = sign_exponent(a), se_b;
 	if (memory) {
 		if (!(tags >> first & 1))
 			return false;
@@ -1651,7 +1660,7 @@ inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
 		if (!(tags >> first & tags >> second & 1))
 			return false;
 		sig_b = x.st[second][0];
-		se_b = static_cast<uint16_t>(x.st[second][1]);
+		se_b = sign_exponent(x.st[second]);
 		if (((se_b + 1) & 0x7ffe) == 0 || !(sig_b >> 63))
 			return false;
 	}
