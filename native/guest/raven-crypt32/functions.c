@@ -613,3 +613,32 @@ static BOOL tell_encoding(const struct enumeration *how, DWORD encoding)
 	RegCloseKey(key);
 	return more;
 }
+
+BOOL WINAPI CryptEnumOIDFunction(DWORD encoding, LPCSTR name, LPCSTR oid, DWORD flags, void *argument, PFN_CRYPT_ENUM_OID_FUNC tell)
+{
+	const struct enumeration how = {name, oid, encoding, argument, tell};
+	const DWORD prefix = sizeof ENCODING_KEY - 1;
+	BOOL more = TRUE;
+	char kind[64];
+	DWORD index;
+	HKEY key;
+
+	if (!tell)
+		return fail((DWORD)E_INVALIDARG);
+	if (encoding != CRYPT_MATCH_ANY_ENCODING_TYPE)
+		return tell_encoding(&how, one_encoding(encoding));
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, OID_KEY, 0, KEY_READ, &key))
+		return TRUE;
+	for (index = 0; more; ++index) {
+		DWORD length = sizeof kind, number = 0, at;
+
+		if (RegEnumKeyExA(key, index, kind, &length, NULL, NULL, NULL, NULL))
+			break;
+		for (at = prefix; at < length && kind[at] >= '0' && kind[at] <= '9'; ++at)
+			number = number * 10 + (DWORD)(kind[at] - '0');
+		if (length > prefix && at == length)
+			more = tell_encoding(&how, number);
+	}
+	RegCloseKey(key);
+	return more;
+}
