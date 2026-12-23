@@ -592,3 +592,89 @@ static HRESULT give(delivery *item, reader_stream *stream, DWORD index, DWORD *a
 	LocalFree(item);
 	return status;
 }
+
+static HRESULT read_now(reader *self, DWORD index, DWORD control, DWORD *actual, DWORD *flags, LONGLONG *time, IMFSample **out)
+{
+	reader_stream *const stream = &self->streams[index];
+	if (stream->ended && !stream->first)
+		deliver(stream, NULL, 0, MF_SOURCE_READERF_ENDOFSTREAM, S_OK);
+	if (!stream->first && !(control & MF_SOURCE_READER_CONTROLF_DRAIN)) {
+		stream->wanted = 1;
+		request(stream);
+		while (!stream->first && SUCCEEDED(self->failed))
+			SleepConditionVariableCS(&self->arrived, &self->lock, INFINITE);
+		stream->wanted = 0;
+	}
+	if (stream->first)
+		return give(take(stream), stream, index, actual, flags, time, out);
+	*flags = FAILED(self->failed) ? MF_SOURCE_READERF_ERROR : 0;
+	return self->failed;
+}
+
+static HRESULT read_later(reader *self, DWORD index)
+{
+	reader_stream *const stream = &self->streams[index];
+	++stream->wanted;
+	if (stream->ended)
+		deliver(stream, NULL, 0, MF_SOURCE_READERF_ENDOFSTREAM, S_OK);
+	request(stream);
+	if (!stream->first)
+		return S_OK;
+	/* The answer is there already, and still comes from another thread than the one that asks. */
+	return tell_later(self);
+}
+
+static HRESULT WINAPI reader_read(IMFSourceReader *face, DWORD index, DWORD control, DWORD *actual, DWORD *flags, LONGLONG *time, IMFSample **out)
+{
+	reader *const self = (reader *)face;
+	HRESULT status;
+	if (out)
+		*out = NULL;
+	if (self->callback ? (actual || flags || time || out) : !flags)
+		return self->callback ? E_INVALIDARG : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (index == (DWORD)MF_SOURCE_READER_ANY_STREAM)
+		index = any_stream(self);
+	else if (!find_stream(self, index, &index))
+		index = self->count;
+	if (index == self->count)
+		status = MF_E_INVALIDSTREAMNUMBER;
+	else if (FAILED(self->failed))
+		status = self->failed;
+	else if (!self->streams[index].selected)
+		status = MF_E_INVALIDREQUEST;
+	else if (SUCCEEDED(status = ensure_started(self))) {
+		self->next = index + 1;
+		status = self->callback ? read_later(self, index) : read_now(self, index, control, actual, flags, time, out);
+	}
+	if (flags && FAILED(status))
+		*flags = MF_SOURCE_READERF_ERROR;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI reader_flush(IMFSourceReader *face, DWORD index)
+{
+	reader *const self = (reader *)face;
+	const BOOL all = index == (DWORD)MF_SOURCE_READER_ALL_STREAMS;
+	DWORD at;
+	HRESULT status = S_OK;
+	if (!all && !find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	for (at = all ? 0 : index; at < (all ? self->count : index + 1); ++at) {
+		drop_deliveries(&self->streams[at]);
+		self->streams[at].wanted = 0;
+	}
+	/* What the source was asked for already belongs to before; it starts again at the next read. */
+	self->runs = FALSE;
+	if (self->callback) {
+		if (all)
+			self->all_flushed = TRUE;
+		else
+			self->streams[index].flushed = TRUE;
+		status = tell_later(self);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
