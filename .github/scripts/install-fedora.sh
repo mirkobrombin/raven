@@ -46,5 +46,7 @@ case "${1:-}" in
     *) echo "usage: $0 build|test|policy" >&2; exit 2 ;;
 esac
 
-dnf install -y --setopt=install_weak_deps=False "${packages[@]}"
+# A mirror that stays under 100 KB/s for 20 seconds is left for the next one, as a slow one alone can outlast the time of a job.
+dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 \
+    --setopt=minrate=100k --setopt=timeout=20 "${packages[@]}"
 dnf clean all
