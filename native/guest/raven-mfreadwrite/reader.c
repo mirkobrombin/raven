@@ -341,3 +341,86 @@ static HRESULT ensure_started(reader *self)
 		}
 	return start(self, self->begun && least != MAXLONGLONG ? &least : NULL);
 }
+
+static BOOL find_stream(const reader *self, DWORD index, DWORD *out)
+{
+	const BOOL video = index == (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+	DWORD at;
+	if (video || index == (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM) {
+		for (at = 0; at < self->count && self->streams[at].video != video; ++at)
+			;
+		index = at;
+	}
+	*out = index;
+	return index < self->count;
+}
+
+/* ---- the interface ---- */
+
+static HRESULT WINAPI reader_query(IMFSourceReader *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFSourceReader) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFSourceReader_AddRef(face);
+	return S_OK;
+}
+
+/* The program's references are the upper half of the count and the listeners' the lower half, which the program's together hold once. */
+enum { PROGRAM = 0x10000 };
+
+static ULONG WINAPI reader_reference(IMFSourceReader *face) { return (ULONG)InterlockedExchangeAdd(&((reader *)face)->references, PROGRAM) / PROGRAM + 1; }
+
+static ULONG WINAPI reader_release(IMFSourceReader *face)
+{
+	reader *const self = (reader *)face;
+	const LONG left = InterlockedExchangeAdd(&self->references, -PROGRAM) - PROGRAM;
+	if (left >= PROGRAM)
+		return (ULONG)left / PROGRAM;
+	EnterCriticalSection(&self->lock);
+	self->closed = TRUE;
+	LeaveCriticalSection(&self->lock);
+	if (self->closes_source)
+		IMFMediaSource_Shutdown(self->source);
+	else
+		IMFMediaSource_Stop(self->source);
+	listener_release(&self->listener.face);
+	return 0;
+}
+
+static void free_reader(reader *self)
+{
+	DWORD index;
+	for (index = 0; index < self->count; ++index) {
+		reader_stream *const stream = &self->streams[index];
+		drop_deliveries(stream);
+		if (stream->stream)
+			IMFMediaStream_Release(stream->stream);
+		if (stream->descriptor)
+			IMFStreamDescriptor_Release(stream->descriptor);
+		if (stream->type)
+			IMFMediaType_Release(stream->type);
+	}
+	if (self->callback)
+		IMFSourceReaderCallback_Release(self->callback);
+	if (self->raven)
+		self->raven->lpVtbl->Release(self->raven);
+	if (self->presentation)
+		IMFPresentationDescriptor_Release(self->presentation);
+	IMFMediaSource_Release(self->source);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+}
+
+static HRESULT WINAPI reader_selection(IMFSourceReader *face, DWORD index, WINBOOL *out)
+{
+	reader *const self = (reader *)face;
+	if (!out)
+		return E_POINTER;
+	if (!find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	*out = self->streams[index].selected;
+	return S_OK;
+}
