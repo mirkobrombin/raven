@@ -84,10 +84,13 @@ public:
 		};
 	}
 	// Resolves the default menu of a window class (module, resource identifier) to a menu handle.
-	// Allocates guest global memory for clipboard data that arrives from the host.
-	void set_global_allocator(std::function<uint64_t(uint64_t)> allocator) { global_allocator = std::move(allocator); }
-	// The bytes a global memory handle stands for: a movable block's handle stays fixed while its data moves.
-	void set_global_data(std::function<uint64_t(uint64_t)> data) { global_data = std::move(data); }
+	// Guest global memory, for data that arrives from the host or from another process and for data that goes there. A movable block's
+	// handle stays fixed while its bytes, which `data` finds, move; the size of what is not a block is UINT64_MAX.
+	struct GlobalMemory {
+		std::function<uint64_t(uint64_t)> allocate, data, size;
+		std::function<bool(uint64_t)> release;
+	};
+	void set_global_memory(GlobalMemory memory) { global_memory = std::move(memory); }
 	void set_menu_loader(std::function<uint64_t(uint64_t,uint64_t)> loader) { menu_loader = std::move(loader); }
 	bool dispatch(std::string_view name);
 	// Does what the call left for after the desktop lock, with the lock let go, before the call returns: unmapping the surfaces released
@@ -302,6 +305,17 @@ private:
 	// The kinds of message (0x40 sent, 0x108 posted) other processes left for the thread's windows that wait to be taken.
 	uint32_t foreign_kinds(uint32_t thread);
 	void import_foreign_posts();
+	// The top-level windows of the other processes of the prefix, which a broadcast reaches too.
+	static std::vector<uint64_t> foreign_top_level_windows();
+	// HWND_BROADCAST, in either width, or -1, which programs also use.
+	static bool to_every_window(uint64_t window) { return window==0xffff || window==0xffffffffU || window==UINT64_MAX; }
+	// Sends a message to every top-level window, waiting for each window of another process no longer than `timeout`; the last answer.
+	uint64_t send_to_all(uint32_t message,uint64_t wparam,uint64_t lparam,std::chrono::milliseconds timeout);
+	// The global memory a DDE message carries: the bytes that go to another process with it, and the message made whole again there.
+	std::vector<uint8_t> pack_dde(uint32_t message,uint64_t &lparam);
+	uint64_t unpack_dde(uint32_t message,uint64_t lparam,const std::vector<uint8_t> &data);
+	// The memory of commands that came from other processes, by its handle here, with the handle the sender knows it by.
+	std::map<uint64_t,uint64_t> dde_commands;
 	void answer_foreign_sends();
 	// A message to a window of another process: the owner's answer, or nothing when it gave none in time.
 	std::optional<uint64_t> send_foreign(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,std::chrono::milliseconds timeout);
@@ -636,7 +650,7 @@ private:
 	std::set<uint64_t> clipboard_listeners;
 	uint32_t clipboard_opened_sequence=0;
 	void clipboard_changed();
-	std::function<uint64_t(uint64_t)> global_allocator, global_data;
+	GlobalMemory global_memory;
 	std::array<uint8_t,256> vk_state{},vk_async{};
 	// The keys as the queue has had them: a modifier the keymap reports again is not announced to the program twice.
 	std::array<uint8_t,256> vk_delivered{};
@@ -675,6 +689,7 @@ private:
 	void invalidate_tree(uint64_t window,bool erase);
 	// Window messages registered by name (RegisterWindowMessage); ids start at 0xc000 like atoms.
 	std::map<std::u16string,uint32_t> registered_messages;
+	uint32_t registered(const std::u16string &name);
 	int32_t cursor_count=0;
 	// Raw mouse input (RegisterRawInputDevices): the window that receives WM_INPUT, whether legacy mouse messages are left out, and the
 	// reports waiting to be read by GetRawInputData under their handle values. Movement is the change of the host pointer position.
