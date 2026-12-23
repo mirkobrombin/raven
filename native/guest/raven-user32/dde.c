@@ -461,3 +461,73 @@ static void announce(struct instance *instance, ATOM service, BOOL came)
 	const struct announcement what = {instance, service, came};
 	EnumWindows(announce_to, (LPARAM)&what);
 }
+
+static void drop_service(struct instance *instance, struct service **at)
+{
+	struct service *service = *at;
+	*at = service->next;
+	announce(instance, service->name, FALSE);
+	GlobalDeleteAtom(service->name);
+	dde_free(service);
+}
+
+HDDEDATA WINAPI DdeNameService(DWORD id, HSZ name, HSZ reserved, UINT command)
+{
+	struct instance *instance = dde_instance(id);
+	const ATOM atom = (ATOM)(ULONG_PTR)name;
+	struct service **at, *made;
+	if (!instance)
+		return NULL;
+	if (instance->flags & APPCMD_CLIENTONLY) {
+		instance->error = DMLERR_DLL_USAGE;
+		return NULL;
+	}
+	if (command & DNS_FILTERON)
+		instance->filter = TRUE;
+	if (command & DNS_FILTEROFF)
+		instance->filter = FALSE;
+	for (at = &instance->services; *at && (*at)->name != atom; at = &(*at)->next)
+		;
+	switch (command & (DNS_REGISTER | DNS_UNREGISTER)) {
+	case 0:
+		return (HDDEDATA)TRUE;
+	case DNS_REGISTER:
+		if (*at)
+			return (HDDEDATA)TRUE;
+		made = atom && dde_copy_atom(atom) ? dde_allocate(sizeof *made) : NULL;
+		if (!made)
+			break;
+		made->name = atom;
+		*at = made;
+		announce(instance, atom, TRUE);
+		return (HDDEDATA)TRUE;
+	case DNS_UNREGISTER:
+		if (!name)
+			while (instance->services)
+				drop_service(instance, &instance->services);
+		else if (*at)
+			drop_service(instance, at);
+		else
+			break;
+		return (HDDEDATA)TRUE;
+	}
+	instance->error = DMLERR_INVALIDPARAMETER;
+	return NULL;
+}
+
+static BOOL register_classes(void)
+{
+	WNDCLASSEXW class = {sizeof class};
+	class.lpfnWndProc = name_procedure;
+	class.cbWndExtra = sizeof(void *);
+	class.hInstance = User32Instance;
+	class.lpszClassName = name_window;
+	if (!RegisterClassExW(&class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+		return FALSE;
+	class.lpfnWndProc = conversation_procedure;
+	class.lpszClassName = conversation_window;
+	if (!RegisterClassExW(&class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+		return FALSE;
+	service_message = RegisterWindowMessageW(L"RavenDdeService");
+	return service_message != 0;
+}
