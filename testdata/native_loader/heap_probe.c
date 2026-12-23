@@ -24,12 +24,12 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved)
 		/* The layout checks run on a private heap, where no earlier free chunk can serve a block. */
 		HANDLE private=HeapCreate(0,0,0);
 		if (!private) return FALSE;
-		/* A block used after it was freed still starts with what was written there, as on Windows: games call a method of an object
-		 * they freed. */
+		/* A block used after it was freed still holds all that was written there, as on Windows: games call a method of an object
+		 * they freed, and a MinGW DLL follows the links of list nodes it freed. */
 		UINT64 *freed=HeapAlloc(private,0,64), *kept=HeapAlloc(private,0,64);
 		if (!freed || !kept) return FALSE;
-		freed[0]=0x1122334455667788ull;
-		if (!HeapFree(private,0,freed) || freed[0]!=0x1122334455667788ull) return FALSE;
+		for (unsigned i=0;i<8;++i) freed[i]=0x1122334455667788ull;
+		if (!HeapFree(private,0,freed)) return FALSE;
 		/* A block of the same size allocated right after the free is another one, so writing to it leaves the freed one as it was, until
 		 * more blocks were freed than the heap lets rest. */
 		BOOL reused=FALSE;
@@ -37,7 +37,7 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved)
 			UINT64 *other=HeapAlloc(private,0,64);
 			if (!other) return FALSE;
 			other[0]=0;
-			if (i<4000 && freed[0]!=0x1122334455667788ull) return FALSE;
+			for (unsigned j=0;i<4000 && j<8;++j) if (freed[j]!=0x1122334455667788ull) return FALSE;
 			reused=other==freed;
 			if (!HeapFree(private,0,other)) return FALSE;
 		}
