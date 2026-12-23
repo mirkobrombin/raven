@@ -139,3 +139,95 @@ std::u16string container_name(const Encoding &certificate)
 		name += {u"0123456789abcdef"[digest[index] >> 4], u"0123456789abcdef"[digest[index] & 15]};
 	return name + u"}";
 }
+
+void register_import(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("PFXIsPFXBlob", 1, [](ApiCall &call) { call.ret(call[0] && parse_pfx(blob_bytes(call, call[0]))); });
+	registry.add("PFXVerifyPassword", 3, [](ApiCall &call) {
+		const auto file = parse_pfx(blob_bytes(call, call[0]));
+		call.ret(file && opening_password(file.get(), password_at(call, call[1])));
+	});
+	// PFXImportCertStore(file, password, flags): a memory store with the certificates of the file, first those whose private keys came along.
+	// These say which container holds the key.
+	registry.add("PFXImportCertStore", 3, [&context, &registry](ApiCall &call) {
+		constexpr uint32_t not_kept = 0x8000;
+		const uint32_t flags = call.u32(2);
+		const auto file = parse_pfx(blob_bytes(call, call[0]));
+		if (!file) {
+			call.fail(error_bad_encoding);
+			return;
+		}
+		const auto password = opening_password(file.get(), password_at(call, call[1]));
+		if (!password) {
+			call.fail(error_invalid_password);
+			return;
+		}
+		const auto contents = read_pfx(file.get(), *password);
+		if (!contents.complete) {
+			call.fail(error_invalid_data);
+			return;
+		}
+		auto store = std::make_shared<CertificateStore>();
+		std::vector<Encoding> others;
+		auto &properties = certificate_properties();
+		for (const auto &item : contents.certificates) {
+			const auto encoded = der_encoding(i2d_X509, item.certificate.get());
+			const auto key = std::find_if(contents.keys.begin(), contents.keys.end(),
+				[&](const Key &held) { return X509_check_private_key(item.certificate.get(), held.get()) == 1; });
+			const bool keyed = key != contents.keys.end();
+			const KeyProvider provider{container_name(encoded), u"Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & machine_key_set};
+			{
+				const std::lock_guard guard(properties.lock);
+				auto &known = properties.values[encoded];
+				if (keyed) {
+					properties.keys[encoded] = *key;
+					known[property_key_provider] = provider.packed();
+				}
+				if (!item.name.empty()) {
+					const auto *name = reinterpret_cast<const uint8_t *>(item.name.c_str());
+					known[property_friendly_name].assign(name, name + (item.name.size() + 1) * 2);
+				}
+			}
+			// The key goes into its container at once, where later runs find it by the certificate, unless the program wants it here alone.
+			if (const auto opened = keyed && !(flags & not_kept) ? open_container(registry, call, key->get(), provider) : 0)
+				serve(registry, call, "CryptReleaseContext", {opened, 0});
+			(keyed ? store->certificates : others).push_back(encoded);
+		}
+		ERR_clear_error();
+		store->certificates.insert(store->certificates.end(), others.begin(), others.end());
+		const auto made = context.objects.add_object(std::move(store));
+		if (made.status)
+			call.fail(error_not_enough_memory);
+		else
+			call.ret(made.value);
+	});
+}
+
+// The key pair of a PRIVATEKEYBLOB, whose numbers have their least significant byte first.
+Key key_from_blob(std::span<const uint8_t> blob)
+{
+	uint32_t bits = 0, exponent = 0;
+	if (blob.size() >= 20) {
+		std::memcpy(&bits, blob.data() + 12, 4);
+		std::memcpy(&exponent, blob.data() + 16, 4);
+	}
+	const size_t length = bits / 8, half = bits / 16;
+	if (!bits || blob.size() < 20 + 2 * length + 5 * half)
+		return {};
+	const std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> build(OSSL_PARAM_BLD_new(), OSSL_PARAM_BLD_free);
+	std::vector<std::unique_ptr<BIGNUM, decltype(&BN_clear_free)>> numbers;
+	bool whole = build && OSSL_PARAM_BLD_push_uint32(build.get(), OSSL_PKEY_PARAM_RSA_E, exponent);
+	size_t at = 20;
+	for (const auto &[name, size] : {std::pair<const char *, size_t>{OSSL_PKEY_PARAM_RSA_N, length}, {OSSL_PKEY_PARAM_RSA_FACTOR1, half}, {OSSL_PKEY_PARAM_RSA_FACTOR2, half},
+			{OSSL_PKEY_PARAM_RSA_EXPONENT1, half}, {OSSL_PKEY_PARAM_RSA_EXPONENT2, half}, {OSSL_PKEY_PARAM_RSA_COEFFICIENT1, half}, {OSSL_PKEY_PARAM_RSA_D, length}}) {
+		numbers.emplace_back(BN_lebin2bn(blob.data() + at, int(size), nullptr), BN_clear_free);
+		whole = whole && numbers.back() && OSSL_PARAM_BLD_push_BN(build.get(), name, numbers.back().get());
+		at += size;
+	}
+	const std::unique_ptr<OSSL_PARAM, decltype(&OSSL_PARAM_free)> parameters(whole ? OSSL_PARAM_BLD_to_param(build.get()) : nullptr, OSSL_PARAM_free);
+	const std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> maker(EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr), EVP_PKEY_CTX_free);
+	EVP_PKEY *key = nullptr;
+	if (parameters && maker && EVP_PKEY_fromdata_init(maker.get()) == 1)
+		EVP_PKEY_fromdata(maker.get(), &key, EVP_PKEY_KEYPAIR, parameters.get());
+	return key ? Key(key, EVP_PKEY_free) : Key();
+}
