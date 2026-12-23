@@ -95,3 +95,101 @@ static void pump(DWORD time)
 		MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
 	} while (GetTickCount() - began < time);
 }
+
+static BOOL request_is(HCONV conversation, HSZ what, const char *wanted)
+{
+	char text[32] = "";
+	HDDEDATA data = DdeClientTransaction(NULL, 0, conversation, what, CF_TEXT, XTYP_REQUEST, 5000, NULL);
+	const DWORD size = DdeGetData(data, NULL, 0, 0);
+	DdeGetData(data, (BYTE *)text, sizeof text, 0);
+	return data && DdeFreeDataHandle(data) && !DdeFreeDataHandle(data) && size == (DWORD)lstrlenA(wanted) + 1 && !lstrcmpA(text, wanted);
+}
+
+static int talk_to_itself(void)
+{
+	HCONV conversation;
+	HCONVLIST list;
+	CONVINFO info = {sizeof info};
+	DWORD status = 0, number = 0, size;
+	HDDEDATA data;
+	CHECK(!DdeInitializeA(&server, serve, APPCLASS_STANDARD, 0) && !DdeInitializeA(&client, ask, APPCMD_CLIENTONLY, 0));
+	service = DdeCreateStringHandleA(server, "RavenTalk", CP_WINANSI);
+	topic = DdeCreateStringHandleA(server, "Words", CP_WINANSI);
+	item = DdeCreateStringHandleA(server, "Word", CP_WINANSI);
+	note = DdeCreateStringHandleA(server, "Note", CP_WINANSI);
+	CHECK(!DdeConnect(client, service, topic, NULL) && DdeGetLastError(client) == DMLERR_NO_CONV_ESTABLISHED && !connected);
+	CHECK(DdeNameService(server, service, NULL, DNS_REGISTER) && registered == 1);
+	conversation = DdeConnect(client, service, topic, NULL);
+	CHECK(conversation && connected == 1 && confirmed == 1);
+	CHECK(DdeQueryConvInfo(conversation, QID_SYNC, &info) == sizeof info && info.hszTopic == topic && info.hszSvcPartner == service &&
+		(info.wStatus & (ST_CONNECTED | ST_CLIENT)) == (ST_CONNECTED | ST_CLIENT) && info.hConvPartner && info.wConvst == XST_CONNECTED);
+
+	CHECK(request_is(conversation, item, "first"));
+	CHECK(!DdeClientTransaction(NULL, 0, conversation, note, CF_TEXT, XTYP_REQUEST, 5000, NULL) && DdeGetLastError(client) == DMLERR_NOTPROCESSED);
+	CHECK(DdeClientTransaction((BYTE *)"second", 7, conversation, item, CF_TEXT, XTYP_POKE, 5000, &status) && status == DDE_FACK);
+	CHECK(request_is(conversation, item, "second"));
+	CHECK(DdeClientTransaction((BYTE *)"[open]", 7, conversation, NULL, 0, XTYP_EXECUTE, 5000, NULL) && !lstrcmpA(executed, "[open]"));
+	CHECK(!DdeClientTransaction((BYTE *)"[busy]", 7, conversation, NULL, 0, XTYP_EXECUTE, 5000, NULL) && DdeGetLastError(client) == DMLERR_BUSY);
+
+	/* Links: one that brings its data, one that tells of a change. */
+	CHECK(DdeClientTransaction(NULL, 0, conversation, item, CF_TEXT, XTYP_ADVSTART | XTYPF_ACKREQ, 5000, NULL) && started == 1);
+	CHECK(DdeClientTransaction(NULL, 0, conversation, note, CF_TEXT, XTYP_ADVSTART | XTYPF_NODATA, 5000, NULL) && started == 2);
+	CHECK(DdePostAdvise(server, topic, item) && DdePostAdvise(server, topic, note));
+	pump(100);
+	CHECK(!lstrcmpA(updates, "second;") && changes == 1);
+	lstrcpyA(value, "third");
+	CHECK(DdePostAdvise(server, NULL, NULL));
+	pump(100);
+	CHECK(!lstrcmpA(updates, "second;third;") && changes == 2);
+	CHECK(DdeClientTransaction(NULL, 0, conversation, item, CF_TEXT, XTYP_ADVSTOP, 5000, NULL) && stopped == 1);
+	CHECK(DdePostAdvise(server, topic, item));
+	pump(50);
+	CHECK(!lstrcmpA(updates, "second;third;"));
+
+	/* A transaction that reports back, and one the server puts off until its callback is on again. */
+	CHECK(DdeClientTransaction(NULL, 0, conversation, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &number) && number);
+	pump(100);
+	CHECK(completed == number && !lstrcmpA(completion, "third"));
+	block = TRUE;
+	completed = 0;
+	CHECK(DdeClientTransaction(NULL, 0, conversation, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &number));
+	pump(100);
+	CHECK(!completed && DdeEnableCallback(server, NULL, EC_QUERYWAITING) && DdeEnableCallback(server, NULL, EC_ENABLEALL));
+	pump(100);
+	CHECK(completed == number);
+
+	/* Data handles of the program's own. */
+	data = DdeCreateDataHandle(client, (BYTE *)"abc", 3, 0, item, CF_TEXT, HDATA_APPOWNED);
+	CHECK(data && DdeAddData(data, (BYTE *)"def", 4, 3) == data && DdeAccessData(data, &size) && size == 7 && DdeUnaccessData(data));
+	CHECK(DdeClientTransaction((BYTE *)data, (DWORD)-1, conversation, item, CF_TEXT, XTYP_POKE, 5000, NULL) && !lstrcmpA(value, "abcdef"));
+	CHECK(DdeFreeDataHandle(data));
+
+	CHECK(DdeDisconnect(conversation) && !DdeDisconnect(conversation));
+	pump(100);
+	CHECK(disconnected == 1);
+	/* Names left open: the server lists what it has. */
+	list = DdeConnectList(client, NULL, NULL, NULL, NULL);
+	conversation = DdeQueryNextServer(list, NULL);
+	CHECK(list && conversation && !DdeQueryNextServer(list, conversation) && request_is(conversation, item, "abcdef"));
+	CHECK(DdeDisconnectList(list) && !DdeQueryNextServer(list, NULL));
+	pump(100);
+	CHECK(disconnected == 2);
+	CHECK(DdeUninitialize(client) && DdeUninitialize(server));
+	return 0;
+}
+
+/* ---- two processes ---- */
+
+static UINT hello;
+static int greeted;
+static WPARAM greeting;
+
+static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == hello && hello) {
+		++greeted;
+		greeting = wparam;
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
