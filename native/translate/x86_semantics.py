@@ -600,12 +600,40 @@ def rflags(rng):
     return cases
 
 
+def lahf_sahf(rng):
+    """lahf and sahf. sahf with every AH, alone and before a lahf that reads the flags back; then both after an instruction that
+    defines every flag, at each width, CF from an addition as well as from a subtraction, and with the flags read or defined anew
+    later. lahf writes AH alone (bit 1 set, bits 3 and 5 clear) and no flag; sahf leaves OF as the instruction before made it."""
+    cases = []
+    for value in range(256):
+        for body in (["sahf"], ["sahf", "lahf"]):
+            registers = registers_for(rng)
+            put(registers, 0, 8, value, 8)
+            cases.append((registers, body, ALL))
+    for op in ("add", "sub", "cmp", "adc", "sbb", "inc", "dec", "neg"):
+        for bits in (8, 16, 32, 64):
+            for name, afterwards in (("lahf", ([], ["cmp r8, r9"], ["adc rdx, rcx"], ["seto cl"])),
+                                     ("sahf", ([], ["seto cl"], ["setc cl"], ["setbe cl"], ["setp cl"], ["adc rdx, rcx"], ["lahf"],
+                                               ["jo 1f", "mov rsi, 1", "1:"]))):
+                for after in afterwards:
+                    registers = registers_for(rng)
+                    target, source = rng.sample([i for i in USABLE if i != 0], 2)
+                    put(registers, target, 0, width_value(rng, bits), bits)
+                    put(registers, source, 0, width_value(rng, bits), bits)
+                    producer = f"{op} {GPR[bits][target]}" + ("" if op in ("inc", "dec", "neg") else f", {GPR[bits][source]}")
+                    cases.append((registers, [producer, name] + after, ALL))
+    # The flags kept in AX across an addition, OF by seto and the add that gives it back.
+    for _ in range(16):
+        cases.append((registers_for(rng), ["lahf", "seto al", "add rbx, rcx", "add al, 127", "sahf"], ALL))
+    return cases
+
+
 # The directed families: name and generator, which returns a list of (registers, body, defined). Each runs with a seed of its
 # name's CRC-32.
 FAMILIES = [("multiply", multiply), ("divide", divide), ("bit test", bit_test), ("locked", locked), ("rotate", rotate), ("shift by cl", shift_by_cl),
             ("carry narrow", carry_narrow), ("flag readers", flag_readers), ("unaligned locked", unaligned_locked),
             ("bit scan", bit_scan), ("strings", strings), ("rflags", rflags),
-            ("shift by one", shift_by_one)]
+            ("shift by one", shift_by_one), ("lahf and sahf", lahf_sahf)]
 
 
 def main():
