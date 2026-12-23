@@ -314,3 +314,101 @@ static int check_http(HINTERNET session, WORD port)
 	CHECK(InternetSetFilePointer(request, 20, NULL, FILE_BEGIN, 0) == 20);
 	CHECK(body_is(request, "uvwxyz"));
 	InternetCloseHandle(request);
+
+	// An answer kept in a file, which stays in the cache under its address.
+	request = get(connection, L"/letters.txt", INTERNET_FLAG_NEED_FILE);
+	size = sizeof text;
+	CHECK(request && InternetQueryOptionW(request, INTERNET_OPTION_DATAFILE_NAME, text, &size) && read_body(request) == 26);
+	InternetCloseHandle(request);
+	wsprintfW(url, L"http://127.0.0.1:%d/letters.txt", port);
+	{
+		static BYTE block[4096];
+		INTERNET_CACHE_ENTRY_INFOW *entry = (INTERNET_CACHE_ENTRY_INFOW *)block;
+		room = 0;
+		CHECK(!GetUrlCacheEntryInfoW(url, NULL, &room) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && room > sizeof *entry);
+		room = sizeof block;
+		CHECK(GetUrlCacheEntryInfoW(url, entry, &room) && !lstrcmpW(entry->lpszSourceUrlName, url) && !lstrcmpW(entry->lpszLocalFileName, text) &&
+			entry->dwSizeLow == 26);
+	}
+	request = get(connection, L"/letters.txt", INTERNET_FLAG_FROM_CACHE);
+	CHECK(request && read_body(request) == 26);
+	InternetCloseHandle(request);
+	CHECK(DeleteUrlCacheEntryW(url) && GetFileAttributesW(text) == INVALID_FILE_ATTRIBUTES);
+	CHECK(!DeleteUrlCacheEntryW(url) && GetLastError() == ERROR_FILE_NOT_FOUND);
+	InternetCloseHandle(connection);
+	return 0;
+}
+
+static int check_proxy(WORD port)
+{
+	WCHAR proxy[64];
+	HINTERNET session, request;
+	wsprintfW(proxy, L"http=127.0.0.1:%d", port);
+	session = InternetOpenW(L"raven-test", INTERNET_OPEN_TYPE_PROXY, proxy, L"127.*", 0);
+	CHECK(session);
+	request = InternetOpenUrlA(session, "http://nowhere.test/through", NULL, 0, 0, 0);
+	CHECK(request && body_is(request, "proxied"));
+	wsprintfW(proxy, L"http://127.0.0.1:%d/plain", port);
+	request = InternetOpenUrlW(session, proxy, NULL, 0, 0, 0);
+	CHECK(request && body_is(request, "Hello"));
+	InternetCloseHandle(session);
+	return 0;
+}
+
+// ---- the asynchronous mode ----
+
+static volatile LONG seen, closings;
+static HANDLE finished;
+static INTERNET_ASYNC_RESULT outcome;
+
+static void CALLBACK notified(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD size)
+{
+	if (status == INTERNET_STATUS_HANDLE_CLOSING)
+		InterlockedIncrement(&closings);
+	if (context != 7)
+		return;
+	if (status == INTERNET_STATUS_SENDING_REQUEST)
+		InterlockedOr(&seen, 1);
+	if (status == INTERNET_STATUS_REQUEST_SENT && seen == 1)
+		InterlockedOr(&seen, 2);
+	if (status == INTERNET_STATUS_RESPONSE_RECEIVED && seen == 3)
+		InterlockedOr(&seen, 4);
+	if (status == INTERNET_STATUS_REQUEST_COMPLETE) {
+		outcome = *(INTERNET_ASYNC_RESULT *)information;
+		SetEvent(finished);
+	}
+}
+
+static int check_async(WORD port)
+{
+	HINTERNET session = InternetOpenW(L"raven-test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, INTERNET_FLAG_ASYNC), connection, request;
+	INTERNET_BUFFERSA buffers = {sizeof buffers};
+	finished = CreateEventW(NULL, FALSE, FALSE, NULL);
+	CHECK(session && InternetSetStatusCallbackW(session, notified) == NULL);
+	connection = InternetConnectW(session, L"127.0.0.1", port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 7);
+	request = connection ? HttpOpenRequestW(connection, NULL, L"/plain", NULL, NULL, NULL, 0, 7) : NULL;
+	CHECK(request);
+	CHECK(!HttpSendRequestW(request, NULL, 0, NULL, 0) && GetLastError() == ERROR_IO_PENDING);
+	CHECK(WaitForSingleObject(finished, 20000) == WAIT_OBJECT_0 && outcome.dwResult && !outcome.dwError && seen == 7);
+	buffers.lpvBuffer = body;
+	buffers.dwBufferLength = 5;
+	if (!InternetReadFileExA(request, &buffers, 0, 7)) {
+		CHECK(GetLastError() == ERROR_IO_PENDING);
+		CHECK(WaitForSingleObject(finished, 20000) == WAIT_OBJECT_0 && outcome.dwResult);
+	}
+	CHECK(buffers.dwBufferLength == 5 && body[0] == 'H' && body[4] == 'o');
+	closings = 0;
+	InternetCloseHandle(request);
+	CHECK(closings == 1);
+
+	// A request the server leaves without an answer ends when the program closes it.
+	request = HttpOpenRequestW(connection, NULL, L"/slow", NULL, NULL, NULL, 0, 7);
+	CHECK(request && !HttpSendRequestW(request, NULL, 0, NULL, 0) && GetLastError() == ERROR_IO_PENDING);
+	CHECK(WaitForSingleObject(slow_reached, 20000) == WAIT_OBJECT_0);
+	InternetCloseHandle(request);
+	CHECK(WaitForSingleObject(finished, 10000) == WAIT_OBJECT_0 && !outcome.dwResult && outcome.dwError == ERROR_INTERNET_OPERATION_CANCELLED);
+	InternetCloseHandle(session);
+	return 0;
+}
+
+// ---- FTP ----
