@@ -468,7 +468,7 @@ inline std::vector<std::string> check_rounding(Runtime &runtime, const std::func
 		uint16_t flags;
 	};
 	constexpr uint8_t fadd = 0xc1, fmul = 0xc9, fsub = 0xe1, fmul_single = 0x0d;
-	constexpr uint16_t pc24 = 0x07f, pc53 = 0x27f, pc64 = 0x37f, DE = 2, PE = 0x20, C1 = 0x200;
+	constexpr uint16_t pc24 = 0x07f, pc53 = 0x27f, pc64 = 0x37f, DE = 2, OE = 8, PE = 0x20, C1 = 0x200;
 	constexpr uint64_t one = uint64_t(1) << 63;
 	const Case cases[] = {
 		{"64 bits, tie, odd", fadd, pc64, one, 0x3fff, one | one >> 1, 0x3fc0, one | 2, 0x3fff, PE | C1},
@@ -486,6 +486,7 @@ inline std::vector<std::string> check_rounding(Runtime &runtime, const std::func
 		{"53 bits, rounded up to the next power of two", fmul, pc53, ~uint64_t(0), 0x3fff, one, 0x3fff, one, 0x4000, PE | C1},
 		{"24 bits, tie, even", fmul, pc24, one | uint64_t(1) << 39, 0x3fff, one, 0x3fff, one, 0x3fff, PE},
 		{"24 bits, tie, odd", fmul, pc24, one | uint64_t(3) << 39, 0x3fff, one, 0x3fff, one | uint64_t(1) << 41, 0x3fff, PE | C1},
+		{"the largest power of two, doubled", fmul, pc64, one, 0x7ffe, one, 0x4000, one, 0x7fff, OE | PE | C1},
 		{"half of an infinity in ST(1)", fmul, pc64, one, 0x3ffe, one, 0x7fff, one, 0x7fff, 0},
 		{"a multiple of a pseudo-denormal in ST(1)", fmul, pc64, one, 0x7000, one, 0, one, 0x3002, DE},
 		{"a single infinity", fmul_single, pc64, one, 0x3fff, one, 0x3fff, one, 0x7fff, 0},

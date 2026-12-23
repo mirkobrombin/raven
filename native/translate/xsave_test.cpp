@@ -136,6 +136,16 @@ int main()
 	check(run(xrstor, 1, image) == ExitReason::returned && state.xmm[5][0] == 0x6666666666666666ull && state.mxcsr == 0x1fa0,
 		"xrstor with EAX 1: the x87 state alone");
 
+	// FSW as an image can have it and no instruction leaves it: ES and B against the flags and masks. PE set and unmasked, ES and B
+	// clear; then PE set and masked, ES and B set.
+	const uint16_t disagreeing[2][3] = {{0x35f, 0x20, 0x80a0}, {0x37f, 0x80a0, 0x20}};
+	for (const auto &[fcw, fsw, settled] : disagreeing) {
+		std::memcpy(image, &fcw, 2);
+		std::memcpy(image + 2, &fsw, 2);
+		check(run(xrstor, 1, image) == ExitReason::returned && state.x87.fcw == fcw && state.x87.fsw == settled,
+			"xrstor sets ES and B from the exception flags and masks it loads");
+	}
+
 	check(run(xsave, 7, image + 16) == ExitReason::fault, "xsave of an address not aligned to 64 bytes faults (#GP)");
 	check(run(xrstor, 7, image + 16) == ExitReason::fault, "xrstor of an address not aligned to 64 bytes faults (#GP)");
 	uint64_t compacted = 1;
