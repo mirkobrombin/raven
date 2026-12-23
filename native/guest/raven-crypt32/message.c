@@ -239,3 +239,43 @@ static BOOL change_attributes(struct message *message, DWORD index, const CRYPT_
 	buffer_free(&attributes);
 	return done;
 }
+
+BOOL WINAPI CryptMsgControl(HCRYPTMSG handle, DWORD flags, DWORD control, const void *parameter)
+{
+	struct message *message = handle;
+	const CRYPT_DATA_BLOB *blob = parameter;
+	const CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR_PARA *adding = parameter;
+	const CMSG_CTRL_DEL_SIGNER_UNAUTH_ATTR_PARA *removing = parameter;
+
+	if (!message->final || !message->content_done)
+		return refuse((DWORD)CRYPT_E_MSG_ERROR);
+	if (control == CMSG_CTRL_VERIFY_HASH)
+		return message->kind == CMSG_HASHED ? verify_digest(message) : refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+	if (control == CMSG_CTRL_DECRYPT)
+		return message->kind == CMSG_ENVELOPED ? decrypt(message, parameter) : refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+	if (control == CMSG_CTRL_KEY_TRANS_DECRYPT) {
+		const CMSG_CTRL_KEY_TRANS_DECRYPT_PARA *how = parameter;
+		CMSG_CTRL_DECRYPT_PARA same = {sizeof same};
+		if (message->kind != CMSG_ENVELOPED)
+			return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+		same.hCryptProv = how->hCryptProv;
+		same.dwKeySpec = how->dwKeySpec;
+		same.dwRecipientIndex = how->dwRecipientIndex;
+		return decrypt(message, &same);
+	}
+	if (message->kind != CMSG_SIGNED)
+		return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+	switch (control) {
+	case CMSG_CTRL_VERIFY_SIGNATURE: return verify_with_certificate(message, parameter);
+	case CMSG_CTRL_VERIFY_SIGNATURE_EX: return verify_extended(message, parameter);
+	case CMSG_CTRL_DEL_SIGNER: return items_remove(&message->signers, *(const DWORD *)parameter);
+	case CMSG_CTRL_ADD_CERT: return items_add(&message->certificates, blob->pbData, blob->cbData);
+	case CMSG_CTRL_DEL_CERT: return items_remove(&message->certificates, *(const DWORD *)parameter);
+	case CMSG_CTRL_ADD_CRL: return items_add(&message->revocations, blob->pbData, blob->cbData);
+	case CMSG_CTRL_DEL_CRL: return items_remove(&message->revocations, *(const DWORD *)parameter);
+	case CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR: return change_attributes(message, adding->dwSignerIndex, &adding->blob, 0);
+	case CMSG_CTRL_DEL_SIGNER_UNAUTH_ATTR: return change_attributes(message, removing->dwSignerIndex, NULL, removing->dwUnauthAttrIndex);
+	case CMSG_CTRL_ENABLE_STRONG_SIGNATURE: return TRUE;
+	}
+	return refuse((DWORD)CRYPT_E_CONTROL_TYPE);
+}
