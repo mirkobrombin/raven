@@ -69,6 +69,44 @@ static int round_trip(HCRYPTPROV provider)
 	return 0;
 }
 
+/* An RSA pair encrypts a short text with either padding and gives it back, and seals a session key that comes back the same. */
+static int key_pair(HCRYPTPROV provider)
+{
+	static const char message[] = "nineteen characters";
+	static const DWORD paddings[] = {0, CRYPT_OAEP};
+	HCRYPTKEY pair, session, again;
+	BYTE data[128], sealed[256], one[64], other[64];
+	DWORD length, size = sizeof(length), one_size = sizeof(one), other_size = sizeof(other);
+	if (!CryptGenKey(provider, AT_KEYEXCHANGE, 1024 << 16 | CRYPT_EXPORTABLE, &pair))
+		return 30;
+	if (!CryptGetKeyParam(pair, KP_BLOCKLEN, (BYTE *)&length, &size, 0) || length != 1024)
+		return 31;
+	for (int turn = 0; turn < 2; ++turn) {
+		for (DWORD at = 0; at < sizeof(message); ++at)
+			data[at] = (BYTE)message[at];
+		length = sizeof(message);
+		if (CryptEncrypt(pair, 0, TRUE, paddings[turn], data, &length, 64) || GetLastError() != ERROR_MORE_DATA || length != 128)
+			return 32;
+		length = sizeof(message);
+		if (!CryptEncrypt(pair, 0, TRUE, paddings[turn], data, &length, sizeof(data)) || length != 128)
+			return 33;
+		if (!CryptDecrypt(pair, 0, TRUE, paddings[turn], data, &length) || length != sizeof(message) || !same(data, (const BYTE *)message, length))
+			return 34;
+	}
+	size = sizeof(sealed);
+	if (!CryptGenKey(provider, CALG_AES_256, CRYPT_EXPORTABLE, &session) || !CryptExportKey(session, pair, SIMPLEBLOB, 0, sealed, &size))
+		return 35;
+	if (!CryptImportKey(provider, sealed, size, pair, CRYPT_EXPORTABLE, &again))
+		return 36;
+	if (!CryptExportKey(session, 0, PLAINTEXTKEYBLOB, 0, one, &one_size) || !CryptExportKey(again, 0, PLAINTEXTKEYBLOB, 0, other, &other_size) ||
+		one_size != other_size || !same(one, other, one_size))
+		return 37;
+	CryptDestroyKey(again);
+	CryptDestroyKey(session);
+	CryptDestroyKey(pair);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	HCRYPTPROV provider;
@@ -77,6 +115,8 @@ int raven_entry(void)
 	int result = known_vector(provider);
 	if (!result)
 		result = round_trip(provider);
+	if (!result)
+		result = key_pair(provider);
 	CryptReleaseContext(provider, 0);
 	return result;
 }
