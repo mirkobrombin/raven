@@ -109,6 +109,8 @@ int main(int argc, char **argv)
 		}
 		const auto add = [&](const std::vector<uint8_t> &code) { return memory.add(code); };
 		std::vector<std::string> problems = translate::x87_oracle::check_in_guest(runtime, add, stack + (64 << 10), buffer, buffer_alias);
+		for (std::string &problem : translate::x87_oracle::check_rounding(runtime, add, stack + (64 << 10)))
+			problems.push_back(std::move(problem));
 		for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
 			problems.push_back(std::move(problem));
 		for (const std::string &problem : problems) {

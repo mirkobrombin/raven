@@ -448,6 +448,77 @@ inline std::vector<std::string> check_in_guest(Runtime &runtime, const std::func
 	return problems;
 }
 
+// Where rounding turns: exact ties, what lies beyond the first 64 bits below them, and the widest and narrowest gaps between operands,
+// worked out by hand from the exact results; and operands beside a normal one that are not normal. ST(0) op ST(1), or op a single after
+// the code, to nearest, every exception masked.
+inline std::vector<std::string> check_rounding(Runtime &runtime, const std::function<uint64_t(const std::vector<uint8_t> &)> &add,
+	uint64_t stack_top)
+{
+	struct Case {
+		const char *name;
+		// The ModRM byte after 0xd8.
+		uint8_t op;
+		uint16_t fcw;
+		uint64_t a;
+		uint16_t a_exponent;
+		uint64_t b;
+		uint16_t b_exponent;
+		uint64_t result;
+		uint16_t result_exponent;
+		uint16_t flags;
+	};
+	constexpr uint8_t fadd = 0xc1, fmul = 0xc9, fsub = 0xe1, fmul_single = 0x0d;
+	constexpr uint16_t pc24 = 0x07f, pc53 = 0x27f, pc64 = 0x37f, DE = 2, PE = 0x20, C1 = 0x200;
+	constexpr uint64_t one = uint64_t(1) << 63;
+	const Case cases[] = {
+		{"64 bits, tie, odd", fadd, pc64, one, 0x3fff, one | one >> 1, 0x3fc0, one | 2, 0x3fff, PE | C1},
+		{"64 bits, tie, even", fadd, pc64, one | 1, 0x3fff, one | one >> 1, 0x3fc0, one | 2, 0x3fff, PE},
+		{"64 bits, exact", fadd, pc64, one, 0x3fff, one, 0x3fc0, one | 1, 0x3fff, 0},
+		{"64 bits, tie after a carry, even", fadd, pc64, one, 0x3fff, one | 1, 0x3fff, one, 0x4000, PE},
+		{"64 bits, tie after a carry, odd", fadd, pc64, one | 2, 0x3fff, one | 1, 0x3fff, one | 2, 0x4000, PE | C1},
+		{"64 bits, tie one further away, even", fadd, pc64, one, 0x3fff, one, 0x3fbf, one, 0x3fff, PE},
+		{"64 bits, below a tie by the last bit of an operand 65 away", fsub, pc64, one, 0x3fff, one | 1, 0x3fbe, ~uint64_t(0), 0x3ffe, PE},
+		{"64 bits, tie 65 away, odd", fsub, pc64, one, 0x3fff, one, 0x3fbe, one, 0x3fff, PE | C1},
+		{"53 bits, tie, even", fmul, pc53, one | 0x400, 0x3fff, one, 0x3fff, one, 0x3fff, PE},
+		{"53 bits, tie, odd", fmul, pc53, one | 0xc00, 0x3fff, one, 0x3fff, one | 0x1000, 0x3fff, PE | C1},
+		{"53 bits, above a tie by bits past 64", fadd, pc53, one | 0x3ff, 0x3fff, one | 1, 0x3fc0, one | 0x800, 0x3fff, PE | C1},
+		{"53 bits, inexact past 64 bits alone", fmul, pc53, one | 0x800, 0x3fff, one | 0x800, 0x3fff, one | 0x1000, 0x3fff, PE},
+		{"53 bits, rounded up to the next power of two", fmul, pc53, ~uint64_t(0), 0x3fff, one, 0x3fff, one, 0x4000, PE | C1},
+		{"24 bits, tie, even", fmul, pc24, one | uint64_t(1) << 39, 0x3fff, one, 0x3fff, one, 0x3fff, PE},
+		{"24 bits, tie, odd", fmul, pc24, one | uint64_t(3) << 39, 0x3fff, one, 0x3fff, one | uint64_t(1) << 41, 0x3fff, PE | C1},
+		{"half of an infinity in ST(1)", fmul, pc64, one, 0x3ffe, one, 0x7fff, one, 0x7fff, 0},
+		{"a multiple of a pseudo-denormal in ST(1)", fmul, pc64, one, 0x7000, one, 0, one, 0x3002, DE},
+		{"a single infinity", fmul_single, pc64, one, 0x3fff, one, 0x3fff, one, 0x7fff, 0},
+	};
+	auto number = [](uint64_t value) {
+		char text[24];
+		std::snprintf(text, sizeof text, "%#llx", static_cast<unsigned long long>(value));
+		return std::string(text);
+	};
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	for (const Case &item : cases) {
+		state.gpr[rsp] = stack_top;
+		state.x87 = X87State{};
+		state.x87.fcw = item.fcw;
+		state.x87.fsw = 6 << 11;
+		state.x87.ftw = 0xc0;
+		state.x87.st[6][0] = item.a;
+		state.x87.st[6][1] = item.a_exponent;
+		state.x87.st[7][0] = item.b;
+		state.x87.st[7][1] = item.b_exponent;
+		const ExitReason reason = runtime.call(add(item.op == fmul_single ?
+			std::vector<uint8_t>{0xd8, item.op, 1, 0, 0, 0, 0xc3, 0, 0, 0x80, 0x7f} :
+			std::vector<uint8_t>{0xd8, item.op, 0xc3})).reason;
+		const uint64_t *const result = state.x87.st[6];
+		if (reason != ExitReason::returned || result[0] != item.result || static_cast<uint16_t>(result[1]) != item.result_exponent ||
+			state.x87.fsw != (6 << 11 | item.flags))
+			problems.push_back(std::string("rounding, ") + item.name + ": " + number(result[0]) + " exponent " + number(result[1] & 0xffff) +
+				" fsw " + number(state.x87.fsw));
+	}
+	return problems;
+}
+
 // The oracle passes whether an instruction calls the x87 core or not. Which ones do: a gate that counts and goes on to the real one
 // stands in for CpuState::x87_gate. cache is the runtime's.
 inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator &cache,
@@ -512,7 +583,8 @@ inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator
 		{"fld m32 of a denormal", {0x41, 0xd9, 0x47, 0x38}, 1},
 		{"fld m32 of an infinity", {0x41, 0xd9, 0x47, 0x3c}, 1},
 		{"fld m32 of a NaN", {0x41, 0xd9, 0x47, 0x40}, 1},
-		{"fld1 onto a full stack", {0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8}, 1},
+		{"fld1 onto a full stack",
+			{0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8}, 1},
 		{"fld st(1), empty", {0xd9, 0xe8, 0xd9, 0xc1}, 1},
 		{"fxch st(1), empty", {0xd9, 0xe8, 0xd9, 0xc9}, 1},
 		{"fst st(1) of an empty register", {0xdd, 0xd1}, 1},

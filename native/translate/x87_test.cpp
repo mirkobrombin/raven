@@ -204,6 +204,8 @@ int main(int argc, char **argv)
 		const auto add = [&](const std::vector<uint8_t> &code) { return memory.add(code); };
 		const uint64_t top = reinterpret_cast<uint64_t>(stack.data() + stack.size()), at = reinterpret_cast<uint64_t>(buffer);
 		std::vector<std::string> problems = x87_oracle::check_in_guest(runtime, add, top, at, buffer);
+		for (std::string &problem : x87_oracle::check_rounding(runtime, add, top))
+			problems.push_back(std::move(problem));
 		for (std::string &problem : x87_oracle::check_core_calls(runtime, cache, add, top, at, buffer))
 			problems.push_back(std::move(problem));
 		for (const std::string &problem : problems) {
