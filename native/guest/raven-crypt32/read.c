@@ -85,3 +85,95 @@ static BOOL read_identity(struct span *from, struct span *issuer, struct span *s
 	*serial = part.content;
 	return TRUE;
 }
+
+/* SignerInfo ::= SEQUENCE { version, identity, digestAlgorithm, [0] attributes OPTIONAL, signatureAlgorithm, signature OCTET STRING,
+ * [1] attributes that are not signed OPTIONAL } */
+BOOL read_signer(struct span encoded, struct signer_parts *out)
+{
+	struct element all, part;
+
+	ZeroMemory(out, sizeof *out);
+	if (!der_expect(&encoded, DER_SEQUENCE, &all) || !read_number(&all.content, &out->version) ||
+		!read_identity(&all.content, &out->issuer, &out->serial, &out->key_id) || !der_expect(&all.content, DER_SEQUENCE, &part))
+		return FALSE;
+	out->hash_algorithm = part.whole;
+	if (der_optional(&all.content, 0xa0, &part))
+		out->attributes = part.whole;
+	if (!der_expect(&all.content, DER_SEQUENCE, &part))
+		return FALSE;
+	out->signature_algorithm = part.whole;
+	if (!der_expect(&all.content, DER_OCTETS, &part))
+		return FALSE;
+	out->signature = part.content;
+	if (der_optional(&all.content, 0xa1, &part))
+		out->other_attributes = part.whole;
+	return TRUE;
+}
+
+/* KeyTransRecipientInfo ::= SEQUENCE { version, identity, keyEncryptionAlgorithm, encryptedKey OCTET STRING } */
+BOOL read_recipient(struct span encoded, struct recipient_parts *out)
+{
+	struct element all, part;
+
+	ZeroMemory(out, sizeof *out);
+	if (!der_expect(&encoded, DER_SEQUENCE, &all) || !read_number(&all.content, &out->version) ||
+		!read_identity(&all.content, &out->issuer, &out->serial, &out->key_id) || !der_expect(&all.content, DER_SEQUENCE, &part))
+		return FALSE;
+	out->algorithm = part.whole;
+	if (!der_expect(&all.content, DER_OCTETS, &part))
+		return FALSE;
+	out->key = part.content;
+	return TRUE;
+}
+
+/* ContentInfo ::= SEQUENCE { contentType OBJECT IDENTIFIER, [0] content OPTIONAL } inside a message. The content of plain data is an
+ * octet string, and so is any in the newer syntax; the older one puts other structures in as they are. */
+static BOOL read_content(struct message *message, struct span *from)
+{
+	struct element info, name, wrapped, content;
+
+	if (!der_expect(from, DER_SEQUENCE, &info) || !der_expect(&info.content, DER_OID, &name) ||
+		!der_oid_text(name.content, message->inner, sizeof message->inner))
+		return FALSE;
+	if (!der_optional(&info.content, 0xa0, &wrapped))
+		return TRUE;
+	if (!der_next(&wrapped.content, &content))
+		return FALSE;
+	message->content_given = TRUE;
+	if ((content.tag & ~0x20) == DER_OCTETS)
+		return der_octets(&content, &message->content);
+	message->structured = TRUE;
+	buffer_put(&message->content, content.whole.data, content.whole.size);
+	return !message->content.failed;
+}
+
+static BOOL read_items(struct span from, struct items *to)
+{
+	struct element item;
+
+	while (from.size)
+		if (!der_next(&from, &item) || !items_add(to, item.whole.data, item.whole.size))
+			return FALSE;
+	return TRUE;
+}
+
+/* SignedData ::= SEQUENCE { version, digestAlgorithms SET, contentInfo, [0] certificates OPTIONAL, [1] crls OPTIONAL, signerInfos SET } */
+static BOOL read_signed(struct message *message, struct span from)
+{
+	struct element part;
+	struct signer_parts signer;
+	DWORD at;
+
+	if (!der_expect(&from, DER_SET, &part) || !read_content(message, &from))
+		return FALSE;
+	if (der_optional(&from, 0xa0, &part) && !read_items(part.content, &message->certificates))
+		return FALSE;
+	if (der_optional(&from, 0xa1, &part) && !read_items(part.content, &message->revocations))
+		return FALSE;
+	if (!der_expect(&from, DER_SET, &part) || !read_items(part.content, &message->signers))
+		return FALSE;
+	for (at = 0; at < message->signers.count; ++at)
+		if (!read_signer((struct span){message->signers.at[at].data, message->signers.at[at].size}, &signer))
+			return FALSE;
+	return TRUE;
+}
