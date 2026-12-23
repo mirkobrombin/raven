@@ -317,3 +317,50 @@ static void open_message(struct buffer *out, const char *oid, DWORD starts[2])
 	der_put_oid(out, oid);
 	starts[1] = der_open(out, 0xa0);
 }
+
+static void close_message(struct buffer *out, const DWORD starts[2])
+{
+	der_close(out, starts[1]);
+	der_close(out, starts[0]);
+}
+
+/* Writes a signed message out of its parts, as SignedData alone or in a ContentInfo. */
+BOOL write_signed(struct message *message, BOOL bare, struct buffer *out)
+{
+	DWORD outer[2] = {0}, start;
+
+	if (!bare)
+		open_message(out, szOID_RSA_signedData, outer);
+	start = der_open(out, DER_SEQUENCE);
+	der_put_number(out, message->version);
+	if (!put_digests(message, out))
+		return FALSE;
+	put_content(message, out);
+	if (message->certificates.count)
+		put_items(out, 0xa0, &message->certificates);
+	if (message->revocations.count)
+		put_items(out, 0xa1, &message->revocations);
+	put_items(out, DER_SET, &message->signers);
+	der_close(out, start);
+	if (!bare)
+		close_message(out, outer);
+	return !out->failed;
+}
+
+/* The attributes every signer with signed attributes has: the content's type and its digest. */
+static void put_own_attributes(struct buffer *to, const char *inner, const BYTE *digest, DWORD size)
+{
+	DWORD start = der_open(to, DER_SEQUENCE), values;
+
+	der_put_oid(to, szOID_RSA_contentType);
+	values = der_open(to, DER_SET);
+	der_put_oid(to, inner);
+	der_close(to, values);
+	der_close(to, start);
+	start = der_open(to, DER_SEQUENCE);
+	der_put_oid(to, szOID_RSA_messageDigest);
+	values = der_open(to, DER_SET);
+	der_put(to, DER_OCTETS, digest, size);
+	der_close(to, values);
+	der_close(to, start);
+}
