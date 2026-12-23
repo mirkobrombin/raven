@@ -71,9 +71,45 @@ const struct algorithm *find_algorithm(const WCHAR *name)
 	return name && !lstrcmpiW(name, L"RSA_SIGN") ? algorithms : NULL;
 }
 
+static SRWLOCK objects_lock = SRWLOCK_INIT;
+static struct object *objects;
+
+void give_out(struct object *object, DWORD magic)
+{
+	object->magic = magic;
+	AcquireSRWLockExclusive(&objects_lock);
+	object->next = objects;
+	objects = object;
+	ReleaseSRWLockExclusive(&objects_lock);
+}
+
+void take_in(struct object *object)
+{
+	struct object **at;
+
+	AcquireSRWLockExclusive(&objects_lock);
+	for (at = &objects; *at; at = &(*at)->next)
+		if (*at == object) {
+			*at = object->next;
+			break;
+		}
+	ReleaseSRWLockExclusive(&objects_lock);
+}
+
+void *find_object(ULONG_PTR handle, DWORD magic)
+{
+	struct object *at;
+
+	AcquireSRWLockShared(&objects_lock);
+	for (at = objects; at && ((ULONG_PTR)at != handle || at->magic != magic); at = at->next)
+		;
+	ReleaseSRWLockShared(&objects_lock);
+	return at;
+}
+
 BOOL is_provider(NCRYPT_HANDLE handle)
 {
-	return handle && ((struct provider *)handle)->magic == PROVIDER_MAGIC;
+	return find_object(handle, PROVIDER_MAGIC) != NULL;
 }
 
 SECURITY_STATUS WINAPI NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *out, LPCWSTR name, DWORD flags)
@@ -89,7 +125,7 @@ SECURITY_STATUS WINAPI NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *out, LPCWST
 	provider = take(sizeof *provider);
 	if (!provider)
 		return NTE_NO_MEMORY;
-	provider->magic = PROVIDER_MAGIC;
+	give_out(&provider->object, PROVIDER_MAGIC);
 	*out = (NCRYPT_PROV_HANDLE)provider;
 	return ERROR_SUCCESS;
 }
@@ -147,15 +183,16 @@ SECURITY_STATUS WINAPI NCryptFreeBuffer(PVOID block)
 SECURITY_STATUS WINAPI NCryptFreeObject(NCRYPT_HANDLE handle)
 {
 	struct key *key = key_of(handle);
+	struct secret *secret;
+
 	if (key) {
 		free_key(key);
 	} else if (is_provider(handle)) {
-		((struct provider *)handle)->magic = 0;
+		take_in((struct object *)handle);
 		give_back((void *)handle);
-	} else if (handle && ((struct secret *)handle)->magic == SECRET_MAGIC) {
-		struct secret *secret = (struct secret *)handle;
+	} else if ((secret = find_object(handle, SECRET_MAGIC))) {
+		take_in(&secret->object);
 		BCryptDestroySecret(secret->handle);
-		secret->magic = 0;
 		give_back(secret);
 	} else {
 		return NTE_INVALID_HANDLE;

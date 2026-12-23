@@ -29,8 +29,14 @@ struct algorithm {
 	DWORD least, most, step, usual;
 };
 
-struct provider {
+/* What every handle leads to starts with this. Handles are looked for among those given out, as a program may ask about any number. */
+struct object {
 	DWORD magic;
+	struct object *next;
+};
+
+struct provider {
+	struct object object;
 };
 
 struct property {
@@ -41,7 +47,7 @@ struct property {
 };
 
 struct key {
-	DWORD magic;
+	struct object object;
 	NCRYPT_PROV_HANDLE provider;
 	const struct algorithm *algorithm;
 	BCRYPT_KEY_HANDLE handle;
@@ -53,7 +59,7 @@ struct key {
 };
 
 struct secret {
-	DWORD magic;
+	struct object object;
 	BCRYPT_SECRET_HANDLE handle;
 };
 
@@ -67,6 +73,10 @@ SECURITY_STATUS security_status(NTSTATUS status);
 SECURITY_STATUS give(const void *value, DWORD size, void *buffer, DWORD room, DWORD *needed);
 
 const struct algorithm *find_algorithm(const WCHAR *name);
+/* Makes an object known by its address, forgets it, and finds the one of a kind that a handle names. */
+void give_out(struct object *object, DWORD magic);
+void take_in(struct object *object);
+void *find_object(ULONG_PTR handle, DWORD magic);
 BOOL is_provider(NCRYPT_HANDLE handle);
 struct key *key_of(NCRYPT_HANDLE handle);
 struct key *new_key(NCRYPT_PROV_HANDLE provider, const struct algorithm *algorithm, const WCHAR *name, DWORD flags);

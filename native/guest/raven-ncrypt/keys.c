@@ -10,7 +10,7 @@
 
 struct key *key_of(NCRYPT_HANDLE handle)
 {
-	return handle && ((struct key *)handle)->magic == KEY_MAGIC ? (struct key *)handle : NULL;
+	return find_object(handle, KEY_MAGIC);
 }
 
 struct key *new_key(NCRYPT_PROV_HANDLE provider, const struct algorithm *algorithm, const WCHAR *name, DWORD flags)
@@ -18,7 +18,6 @@ struct key *new_key(NCRYPT_PROV_HANDLE provider, const struct algorithm *algorit
 	struct key *key = take(sizeof *key);
 	if (!key)
 		return NULL;
-	key->magic = KEY_MAGIC;
 	key->provider = provider;
 	key->algorithm = algorithm;
 	key->bits = algorithm->usual;
@@ -28,11 +27,13 @@ struct key *new_key(NCRYPT_PROV_HANDLE provider, const struct algorithm *algorit
 	if (name)
 		lstrcpynW(key->name, name, NAME_LENGTH);
 	lstrcpyW(key->mode, BCRYPT_CHAIN_MODE_CBC);
+	give_out(&key->object, KEY_MAGIC);
 	return key;
 }
 
 void free_key(struct key *key)
 {
+	take_in(&key->object);
 	if (key->handle)
 		BCryptDestroyKey(key->handle);
 	while (key->properties) {
@@ -40,7 +41,6 @@ void free_key(struct key *key)
 		give_back(key->properties);
 		key->properties = next;
 	}
-	key->magic = 0;
 	give_back(key);
 }
 
@@ -589,21 +589,22 @@ SECURITY_STATUS WINAPI NCryptSecretAgreement(NCRYPT_KEY_HANDLE own, NCRYPT_KEY_H
 	secret = take(sizeof *secret);
 	if (!secret)
 		return NTE_NO_MEMORY;
-	secret->magic = SECRET_MAGIC;
 	status = security_status(BCryptSecretAgreement(ours->handle, theirs->handle, &secret->handle, 0));
-	if (status == ERROR_SUCCESS)
-		*out = (NCRYPT_SECRET_HANDLE)secret;
-	else
+	if (status != ERROR_SUCCESS) {
 		give_back(secret);
-	return status;
+		return status;
+	}
+	give_out(&secret->object, SECRET_MAGIC);
+	*out = (NCRYPT_SECRET_HANDLE)secret;
+	return ERROR_SUCCESS;
 }
 
 SECURITY_STATUS WINAPI NCryptDeriveKey(NCRYPT_SECRET_HANDLE handle, LPCWSTR derivation, NCryptBufferDesc *list, PBYTE out, DWORD room, DWORD *needed, ULONG flags)
 {
-	const struct secret *secret = (const struct secret *)handle;
+	const struct secret *secret = find_object(handle, SECRET_MAGIC);
 	DWORD size = 0;
 	NTSTATUS status;
-	if (!secret || secret->magic != SECRET_MAGIC)
+	if (!secret)
 		return NTE_INVALID_HANDLE;
 	status = BCryptDeriveKey(secret->handle, derivation, list, out, room, &size, flags & KDF_USE_SECRET_AS_HMAC_KEY_FLAG);
 	if (needed)
