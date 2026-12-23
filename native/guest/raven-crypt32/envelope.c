@@ -82,3 +82,29 @@ BOOL encrypt_content(struct message *message, struct buffer *key, struct buffer 
 	SecureZeroMemory(secret, sizeof secret);
 	return done && !key->failed && !algorithm->failed;
 }
+
+/* Takes the content's key out with the recipient's private key, and the content out with that. */
+BOOL decrypt_content(struct message *message, const CMSG_CTRL_DECRYPT_PARA *how, const struct recipient_parts *recipient)
+{
+	const struct private_key pair = {how->hCryptProv, how->dwKeySpec};
+	struct span parameters;
+	const struct cipher *cipher = find_cipher(&message->algorithm, &parameters);
+	struct buffer key = {0}, content = {0};
+	struct element start;
+	BOOL done;
+
+	if (!cipher || !der_expect(&parameters, DER_OCTETS, &start) || start.content.size != cipher->block || !decrypt_key(&pair, recipient->key, &key))
+		return FALSE;
+	done = key.size == cipher->key && run_cipher(cipher, (struct span){key.data, key.size}, start.content.data, FALSE,
+		(struct span){message->content.data, message->content.size}, &content);
+	SecureZeroMemory(key.data, key.size);
+	buffer_free(&key);
+	if (!done) {
+		buffer_free(&content);
+		SetLastError((DWORD)NTE_BAD_DATA);
+		return FALSE;
+	}
+	buffer_free(&message->content);
+	message->content = content;
+	return TRUE;
+}
