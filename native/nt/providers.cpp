@@ -4161,7 +4161,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_memory_api(api_registry, kernel);
 	register_file_api(api_registry, kernel);
 	register_shlwapi_api(api_registry, kernel);
-	register_platform_api(api_registry, kernel);
+	register_platform_api(api_registry, kernel, hive);
 	register_actctx_api(api_registry, kernel);
 	register_version_api(api_registry, kernel);
 #ifdef RAVEN_OPENGL

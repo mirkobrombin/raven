@@ -182,7 +182,7 @@ constexpr std::string_view shared_allowed[] = {
 	"RegCloseKey", "RegDisablePredefinedCache", "RegDisablePredefinedCacheEx", "RegCreateKeyExA", "RegCreateKeyExW", "RegOpenKeyA", "RegOpenKeyW", "RegOpenKeyExA", "RegOpenKeyExW", "RegQueryValueExA",
 	"RegQueryValueExW", "RegSetValueExA", "RegSetValueExW", "RegDeleteKeyA", "RegDeleteKeyW", "RegDeleteValueA", "RegDeleteValueW",
 	"RegEnumKeyA", "RegEnumKeyW", "RegEnumKeyExA", "RegEnumKeyExW", "RegEnumValueA", "RegEnumValueW", "RegGetValueA", "RegGetValueW",
-	"GetAdaptersInfo", "GetNetworkParams", "RtlConvertDeviceFamilyInfoToString", "RtlGetDeviceFamilyInfoEnum", "CryptFindOIDInfo", "GetPackagesByPackageFamily", "GetUserDefaultGeoName", "GetGeoInfoEx", "SLGetWindowsInformation", "SLGetWindowsInformationDWORD",
+	"GetAdaptersInfo", "GetNetworkParams", "RtlConvertDeviceFamilyInfoToString", "RtlGetDeviceFamilyInfoEnum", "RavenIdentifiers", "GetPackagesByPackageFamily", "GetUserDefaultGeoName", "GetGeoInfoEx", "SLGetWindowsInformation", "SLGetWindowsInformationDWORD",
 	"GetWindowLongW", "SetWindowLongW", "GetFileVersionInfoA", "GetFileVersionInfoExW", "GetFileVersionInfoSizeA", "GetFileVersionInfoSizeExW",
 	"GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueA", "VerQueryValueW", "GetSystemDirectoryW", "GetSystemDirectoryA", "GetWindowsDirectoryW", "LocalAlloc", "LocalReAlloc", "GlobalReAlloc", "GlobalSize", "GetComputerNameA",
 	"GetComputerNameW", "FileTimeToSystemTime", "SystemTimeToFileTime", "GetTimeZoneInformation", "GetCurrentProcessId", "SetFileAttributesA",
@@ -1591,7 +1591,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_service_api(shared_api, kernel, registry);
 	register_shell_api(shared_api, kernel, registry);
 	register_shlwapi_api(shared_api, kernel);
-	register_platform_api(shared_api, kernel);
+	register_platform_api(shared_api, kernel, registry);
 	register_actctx_api(shared_api, kernel);
 	register_mmio_api(shared_api, kernel);
 	register_pulse_event(shared_api, kernel);
