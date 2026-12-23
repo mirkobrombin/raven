@@ -83,3 +83,99 @@ static const CERT_CONTEXT *item(HWND box, LRESULT at)
 
 	return data == LB_ERR ? NULL : (const CERT_CONTEXT *)data;
 }
+
+static void fill(HWND window, const struct list *list)
+{
+	const HWND box = GetDlgItem(window, LIST);
+	DWORD index;
+
+	SetDlgItemTextW(window, PROMPT, list->prompt);
+	for (index = 0; index < list->store_count; ++index) {
+		const CERT_CONTEXT *certificate = NULL;
+
+		while ((certificate = CertEnumCertificatesInStore(list->stores[index], certificate)))
+			add_certificate(box, list, certificate);
+	}
+	if (!list->several && SendMessageW(box, LB_GETCURSEL, 0, 0) < 0)
+		SendMessageW(box, LB_SETCURSEL, 0, 0);
+}
+
+static void empty(HWND window)
+{
+	const HWND box = GetDlgItem(window, LIST);
+	const LRESULT count = SendMessageW(box, LB_GETCOUNT, 0, 0);
+	LRESULT at;
+
+	for (at = 0; at < count; ++at)
+		CertFreeCertificateContext(item(box, at));
+}
+
+static LRESULT current(HWND box, const struct list *list) { return SendMessageW(box, list->several ? LB_GETCARETINDEX : LB_GETCURSEL, 0, 0); }
+
+static void remove_current(HWND window, const struct list *list)
+{
+	const HWND box = GetDlgItem(window, LIST);
+	const LRESULT at = current(box, list);
+	const CERT_CONTEXT *const certificate = item(box, at);
+
+	if (!certificate || MessageBoxW(window, L"Remove this certificate? What was encrypted for it can no longer be read.", L"Certificates",
+		MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+		return;
+	if (CertDeleteCertificateFromStore(CertDuplicateCertificateContext(certificate))) {
+		SendMessageW(box, LB_DELETESTRING, at, 0);
+		CertFreeCertificateContext(certificate);
+	}
+}
+
+static BOOL choose(HWND window, struct list *list)
+{
+	const HWND box = GetDlgItem(window, LIST);
+	const LRESULT count = SendMessageW(box, LB_GETCOUNT, 0, 0);
+	const CERT_CONTEXT *certificate;
+	LRESULT at;
+
+	if (!list->several) {
+		certificate = item(box, current(box, list));
+		if (certificate)
+			list->chosen = CertDuplicateCertificateContext(certificate);
+		return certificate != NULL;
+	}
+	for (at = 0; at < count; ++at)
+		if (SendMessageW(box, LB_GETSEL, at, 0) > 0)
+			CertAddCertificateContextToStore(list->several, item(box, at), CERT_STORE_ADD_ALWAYS, NULL);
+	return TRUE;
+}
+
+static INT_PTR CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	struct list *const list = (struct list *)GetWindowLongPtrW(window, DWLP_USER);
+	const CERT_CONTEXT *certificate;
+
+	if (message == WM_INITDIALOG) {
+		SetWindowLongPtrW(window, DWLP_USER, lparam);
+		fill(window, (const struct list *)lparam);
+		return TRUE;
+	}
+	if (message == WM_DESTROY)
+		empty(window);
+	if (message != WM_COMMAND)
+		return FALSE;
+	switch (LOWORD(wparam)) {
+	case VIEW:
+		certificate = item(GetDlgItem(window, LIST), current(GetDlgItem(window, LIST), list));
+		if (certificate && !(list->display && list->display(certificate, window, list->argument)))
+			view_certificate(window, NULL, certificate, 0);
+		return TRUE;
+	case REMOVE:
+		remove_current(window, list);
+		return TRUE;
+	case IDOK:
+		if (list->manage || choose(window, list))
+			EndDialog(window, IDOK);
+		return TRUE;
+	case IDCANCEL:
+		EndDialog(window, IDCANCEL);
+		return TRUE;
+	}
+	return FALSE;
+}
