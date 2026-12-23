@@ -87,3 +87,86 @@ static BOOL recognize_embedded(const struct buffer *data, DWORD expected, struct
 	}
 	return out->message != NULL;
 }
+
+static BOOL recognize_text(const struct buffer *data, DWORD expected, struct answer *out)
+{
+	struct buffer bytes = {0};
+	BOOL done = FALSE;
+
+	if (CryptStringToBinaryA((LPCSTR)data->data, data->size, CRYPT_STRING_BASE64_ANY, NULL, &bytes.size, NULL, NULL) && bytes.size &&
+		(bytes.data = crypt_allocate(bytes.size)) &&
+		CryptStringToBinaryA((LPCSTR)data->data, data->size, CRYPT_STRING_BASE64_ANY, bytes.data, &bytes.size, NULL, NULL))
+		done = recognize(&bytes, expected, out);
+	buffer_free(&bytes);
+	return done;
+}
+
+static HCERTSTORE answer_store(const struct answer *answer)
+{
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	DWORD at;
+
+	if (store && answer->certificate)
+		CertAddCertificateContextToStore(store, answer->certificate, CERT_STORE_ADD_ALWAYS, NULL);
+	for (at = 0; store && answer->message && at < answer->message->certificates.count; ++at)
+		CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, answer->message->certificates.at[at].data, answer->message->certificates.at[at].size,
+			CERT_STORE_ADD_ALWAYS, NULL);
+	return store;
+}
+
+BOOL WINAPI CryptQueryObject(DWORD kind, const void *object, DWORD contents, DWORD formats, DWORD flags, DWORD *encoding, DWORD *content, DWORD *format,
+	HCERTSTORE *store, HCRYPTMSG *message, const void **context)
+{
+	struct buffer data = {0};
+	struct answer answer = {0, CERT_QUERY_FORMAT_BINARY};
+	BOOL done = FALSE;
+
+	if (encoding)
+		*encoding = 0;
+	if (content)
+		*content = 0;
+	if (format)
+		*format = 0;
+	if (store)
+		*store = NULL;
+	if (message)
+		*message = NULL;
+	if (context)
+		*context = NULL;
+	if (!object || (kind != CERT_QUERY_OBJECT_FILE && kind != CERT_QUERY_OBJECT_BLOB)) {
+		SetLastError((DWORD)E_INVALIDARG);
+		return FALSE;
+	}
+	if (kind == CERT_QUERY_OBJECT_BLOB)
+		buffer_put(&data, ((const CERT_BLOB *)object)->pbData, ((const CERT_BLOB *)object)->cbData);
+	else if (!read_file(object, &data)) {
+		buffer_free(&data);
+		return FALSE;
+	}
+	if (data.size && formats & CERT_QUERY_FORMAT_FLAG_BINARY)
+		done = recognize(&data, contents, &answer) || recognize_embedded(&data, contents, &answer);
+	if (!done && data.size && formats & CERT_QUERY_FORMAT_FLAG_BASE64_ENCODED && (done = recognize_text(&data, contents, &answer)))
+		answer.format = CERT_QUERY_FORMAT_BASE64_ENCODED;
+	buffer_free(&data);
+	if (!done) {
+		SetLastError((DWORD)CRYPT_E_NO_MATCH);
+		return FALSE;
+	}
+	if (encoding)
+		*encoding = answer.message ? PKCS_7_ASN_ENCODING | X509_ASN_ENCODING : X509_ASN_ENCODING;
+	if (content)
+		*content = answer.content;
+	if (format)
+		*format = answer.format;
+	if (store && answer.content != CERT_QUERY_CONTENT_PFX)
+		*store = answer_store(&answer);
+	if (message)
+		*message = answer.message;
+	else if (answer.message)
+		CryptMsgClose(answer.message);
+	if (context)
+		*context = answer.certificate;
+	else if (answer.certificate)
+		CertFreeCertificateContext(answer.certificate);
+	return TRUE;
+}
