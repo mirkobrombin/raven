@@ -449,3 +449,55 @@ void register_saving(ApiRegistry &registry, KernelContext &context)
 		call.ret(done);
 	});
 }
+
+void register_store_properties(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	registry.add("CertGetStoreProperty", 4, [&objects](ApiCall &call) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		if (!store || !call[3]) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle);
+			return;
+		}
+		// CERT_ACCESS_STATE_WRITE_PERSIST_FLAG: whether changes stay after the store is closed.
+		if (call.u32(1) == property_access) {
+			const std::vector<uint8_t> state{uint8_t(!store->read_only && (store->keep || !store->file.empty()) ? 1 : 0), 0, 0, 0};
+			answer_sized(call, call[2], call[3], state);
+		} else if (const auto found = store->properties.find(call.u32(1)); found != store->properties.end()) {
+			answer_sized(call, call[2], call[3], found->second);
+		} else {
+			call.fail(error_not_found);
+		}
+	});
+	registry.add("CertSetStoreProperty", 4, [&objects](ApiCall &call) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		if (!store || call.u32(1) == property_access) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle);
+			return;
+		}
+		if (call[3])
+			store->properties[call.u32(1)] = blob_bytes(call, call[3]);
+		else
+			store->properties.erase(call.u32(1));
+		call.ret(1);
+	});
+	// CertCreateContext(type, encoding, bytes, size, flags, parameters) makes a certificate's context or a revocation list's.
+	registry.add("CertCreateContext", 6, [&registry](ApiCall &call) {
+		const uint32_t type = call.u32(0);
+		if (type == 1 || type == 3)
+			call.ret(serve(registry, call, type == 1 ? "CertCreateCertificateContext" : "CertCreateCRLContext", {call[1], call[2], call[3]}));
+		else
+			call.fail(error_invalid_parameter, 0);
+	});
+}
+
+}
+
+void register_certificate_files_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_opening(registry, context);
+	register_saving(registry, context);
+	register_store_properties(registry, context);
+}
+
+}
