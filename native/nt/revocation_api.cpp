@@ -473,3 +473,79 @@ void register_list_checks(ApiRegistry &registry)
 		if (const auto found = registry.find(model))
 			registry.add(name, count, found->second);
 }
+
+// What is left of the checks CERT_STORE_*_FLAG asks of a certificate after those it passes, with the lists of its issuer's store.
+uint32_t failed_checks(X509 *subject, X509 *issuer, const std::vector<Encoding> &lists, uint32_t flags)
+{
+	const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(X509_get_pubkey(issuer), EVP_PKEY_free);
+	if ((flags & check_signature) && key && X509_verify(subject, key.get()) == 1)
+		flags &= ~check_signature;
+	const auto now = now_ticks();
+	if ((flags & check_time) && now >= filetime_of(X509_get0_notBefore(subject)) && now <= filetime_of(X509_get0_notAfter(subject)))
+		flags &= ~check_time;
+	if (flags & check_revocation) {
+		bool found = false, revoked = false;
+		for (const auto &encoded : lists)
+			if (const auto list = parse_list(encoded); list && !X509_NAME_cmp(X509_get_subject_name(issuer), X509_CRL_get_issuer(list.get())) && signed_by(list.get(), issuer)) {
+				found = true;
+				revoked = revoked || revoked_entry(list.get(), subject);
+			}
+		if (!found)
+			flags |= no_list;
+		if (!revoked)
+			flags &= ~check_revocation;
+	}
+	return flags;
+}
+
+void register_issuer_checks(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	const auto lists_of = [&objects](ApiCall &call, uint64_t certificate) {
+		const auto store = objects.object_as<CertificateStore>(call.load_pointer(certificate + 4 * call.pointer_width()));
+		return store ? store->all_lists() : std::vector<Encoding>();
+	};
+	constexpr uint32_t known = check_signature | check_time | check_revocation;
+	registry.add("CertVerifySubjectCertificateContext", 3, [lists_of](ApiCall &call) {
+		const uint32_t flags = call.load<uint32_t>(call[2]);
+		if (!call[0] || (flags & ~(known | no_list | no_issuer))) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const auto subject = parse_certificate(certificate_encoding(call, call[0]));
+		const bool own = subject && !X509_NAME_cmp(X509_get_subject_name(subject.get()), X509_get_issuer_name(subject.get()));
+		const uint64_t from = call[1] ? call[1] : own ? call[0] : 0;
+		const auto issuer = from ? parse_certificate(certificate_encoding(call, from)) : X509Pointer(nullptr, X509_free);
+		call.store<uint32_t>(call[2], subject && issuer ? failed_checks(subject.get(), issuer.get(), lists_of(call, from), flags) : flags | no_issuer);
+		call.ret(1);
+	});
+	// CertGetIssuerCertificateFromStore(store, subject, previous, flags): the next certificate that may have issued the subject, with the checks
+	// that failed left in the flags; a self-signed one has no other issuer.
+	registry.add("CertGetIssuerCertificateFromStore", 4, [lists_of, &registry](ApiCall &call) {
+		const uint32_t flags = call[3] ? call.load<uint32_t>(call[3]) : ~0U;
+		const auto subject = call[1] ? parse_certificate(certificate_encoding(call, call[1])) : X509Pointer(nullptr, X509_free);
+		if (!subject || (flags & ~known)) {
+			if (call[2])
+				serve(registry, call, "CertFreeCertificateContext", {call[2]});
+			call.fail(error_invalid_argument, 0);
+			return;
+		}
+		if (!X509_NAME_cmp(X509_get_subject_name(subject.get()), X509_get_issuer_name(subject.get()))) {
+			if (call[2])
+				serve(registry, call, "CertFreeCertificateContext", {call[2]});
+			call.store<uint32_t>(call[3], failed_checks(subject.get(), subject.get(), lists_of(call, call[1]), flags));
+			call.fail(error_self_signed, 0);
+			return;
+		}
+		for (uint64_t at = call[2]; (at = serve(registry, call, "CertEnumCertificatesInStore", {call[0], at}));) {
+			const auto issuer = parse_certificate(certificate_encoding(call, at));
+			if (issuer && !X509_NAME_cmp(X509_get_subject_name(issuer.get()), X509_get_issuer_name(subject.get()))) {
+				call.store<uint32_t>(call[3], failed_checks(subject.get(), issuer.get(), lists_of(call, at), flags));
+				call.ret(at);
+				return;
+			}
+		}
+		call.fail(error_not_found, 0);
+	});
+	// CertVerifyRevocation(encoding, type, count, contexts, flags, parameters, status): a chain of certificates against the lists in the stores
+	// of the program and of the certificates. Nothing is fetched, so a certificate without a list there cannot be told.
