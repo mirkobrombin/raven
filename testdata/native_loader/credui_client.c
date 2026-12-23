@@ -78,3 +78,59 @@ static int check_generic(void)
 	CHECK(CredUIPromptForCredentialsW(&info, NULL, NULL, 0, user, 64, password, 64, &save, flags) == ERROR_INVALID_PARAMETER);
 	return 0;
 }
+
+static int check_buffer(void)
+{
+	CREDUI_INFOA info = {sizeof info, NULL, "Who are you?", "Sign in 2", NULL};
+	struct answer answer = {L"Sign in 2", L"HOME\\peach", L"castle"};
+	WCHAR user[64], password[64];
+	DWORD user_room = 64, password_room = 64, size = 0;
+	ULONG package = 9, out_size;
+	BYTE sealed[2048];
+	void *out;
+	HANDLE thread;
+
+	CHECK(!CredPackAuthenticationBufferW(0, L"toad", L"", NULL, &size) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && size && size <= sizeof sealed);
+	CHECK(CredPackAuthenticationBufferW(0, L"toad", L"", sealed, &size));
+	thread = start(&answer);
+	CHECK(CredUIPromptForWindowsCredentialsA(&info, 0, &package, sealed, size, &out, &out_size, NULL, CREDUIWIN_GENERIC) == ERROR_SUCCESS);
+	end(thread);
+	CHECK(!lstrcmpW(answer.shown, L"toad") && !package && out && out_size);
+	CHECK(CredUnPackAuthenticationBufferW(1, out, out_size, user, &user_room, NULL, NULL, password, &password_room));
+	CHECK(!lstrcmpW(user, L"HOME\\peach") && !lstrcmpW(password, L"castle") && user_room == 11 && password_room == 7);
+	user_room = 3;
+	CHECK(!CredUnPackAuthenticationBufferW(0, out, out_size, user, &user_room, NULL, NULL, NULL, NULL));
+	CHECK(GetLastError() == ERROR_INSUFFICIENT_BUFFER && user_room == 11);
+	CHECK(!CredUnPackAuthenticationBufferW(0, out, 20, user, &user_room, NULL, NULL, NULL, NULL));
+	CoTaskMemFree(out);
+	/* A protected password is not readable in the buffer, and comes back only when asked for. */
+	size = sizeof sealed;
+	CHECK(CredPackAuthenticationBufferW(1, L"toad", L"mushroom", sealed, &size));
+	user_room = password_room = 64;
+	CHECK(CredUnPackAuthenticationBufferW(1, sealed, size, user, &user_room, NULL, NULL, password, &password_room) && !lstrcmpW(password, L"mushroom"));
+	password_room = 0;
+	CHECK(!CredUnPackAuthenticationBufferW(0, sealed, size, NULL, NULL, NULL, NULL, NULL, &password_room) && password_room > 20);
+	return 0;
+}
+
+static int check_names(void)
+{
+	WCHAR user[16], domain[16];
+	char narrow_user[16], narrow_domain[16];
+
+	CHECK(CredUIParseUserNameW(L"HOME\\peach", user, 16, domain, 16) == ERROR_SUCCESS && !lstrcmpW(user, L"peach") && !lstrcmpW(domain, L"HOME"));
+	CHECK(CredUIParseUserNameA("peach@home.test", narrow_user, 16, narrow_domain, 16) == ERROR_SUCCESS);
+	CHECK(!lstrcmpA(narrow_user, "peach") && !lstrcmpA(narrow_domain, "home.test"));
+	CHECK(CredUIParseUserNameW(L"peach", user, 16, domain, 16) == ERROR_INVALID_ACCOUNT_NAME);
+	CHECK(CredUIParseUserNameW(L"HOME\\peach", user, 5, domain, 16) == ERROR_INSUFFICIENT_BUFFER);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	int line = check_names();
+
+	if (!line)
+		line = check_generic();
+	return line ? line : check_buffer();
+}
