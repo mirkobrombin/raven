@@ -184,3 +184,96 @@ static HRESULT WINAPI bytes_capabilities(IMFByteStream *self, DWORD *out)
 	*out = ((byte_stream *)self)->capabilities;
 	return S_OK;
 }
+
+/* Runs `step` on the stream below, unless it was closed. */
+#define WITH_STREAM(self, step) \
+	byte_stream *stream = (byte_stream *)self; \
+	HRESULT status = MF_E_INVALIDREQUEST; \
+	EnterCriticalSection(&stream->lock); \
+	if (stream->stream) \
+		status = step; \
+	LeaveCriticalSection(&stream->lock); \
+	return status
+
+static HRESULT read_length(IStream *stream, QWORD *out)
+{
+	STATSTG about;
+	const HRESULT status = IStream_Stat(stream, &about, STATFLAG_NONAME);
+	*out = SUCCEEDED(status) ? about.cbSize.QuadPart : 0;
+	return status;
+}
+
+static HRESULT move(IStream *stream, LONGLONG offset, DWORD origin, QWORD *out)
+{
+	LARGE_INTEGER by;
+	ULARGE_INTEGER now;
+	HRESULT status;
+	by.QuadPart = offset;
+	status = IStream_Seek(stream, by, origin, &now);
+	if (out)
+		*out = SUCCEEDED(status) ? now.QuadPart : 0;
+	return status;
+}
+
+static HRESULT at_end(IStream *stream, WINBOOL *out)
+{
+	QWORD length, position;
+	HRESULT status = read_length(stream, &length);
+	if (SUCCEEDED(status))
+		status = move(stream, 0, STREAM_SEEK_CUR, &position);
+	*out = SUCCEEDED(status) && position >= length;
+	return status;
+}
+
+static HRESULT resize(IStream *stream, QWORD length)
+{
+	ULARGE_INTEGER size;
+	size.QuadPart = length;
+	return IStream_SetSize(stream, size);
+}
+
+static HRESULT read_bytes(IStream *stream, BYTE *bytes, ULONG size, ULONG *done)
+{
+	const HRESULT status = IStream_Read(stream, bytes, size, done);
+	return FAILED(status) ? status : S_OK;
+}
+
+static HRESULT WINAPI bytes_length(IMFByteStream *self, QWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	WITH_STREAM(self, read_length(stream->stream, out));
+}
+
+static HRESULT WINAPI bytes_set_length(IMFByteStream *self, QWORD length) { WITH_STREAM(self, resize(stream->stream, length)); }
+
+static HRESULT WINAPI bytes_position(IMFByteStream *self, QWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	WITH_STREAM(self, move(stream->stream, 0, STREAM_SEEK_CUR, out));
+}
+
+static HRESULT WINAPI bytes_set_position(IMFByteStream *self, QWORD position) { WITH_STREAM(self, move(stream->stream, (LONGLONG)position, STREAM_SEEK_SET, NULL)); }
+
+static HRESULT WINAPI bytes_ended(IMFByteStream *self, WINBOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	WITH_STREAM(self, at_end(stream->stream, out));
+}
+
+static HRESULT WINAPI bytes_read(IMFByteStream *self, BYTE *bytes, ULONG size, ULONG *done)
+{
+	if (!done || (!bytes && size))
+		return E_INVALIDARG;
+	*done = 0;
+	WITH_STREAM(self, read_bytes(stream->stream, bytes, size, done));
+}
+
+static HRESULT WINAPI bytes_begin_read(IMFByteStream *self, BYTE *bytes, ULONG size, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return begin_transfer((byte_stream *)self, bytes, size, FALSE, callback, state);
+}
+
+static HRESULT WINAPI bytes_end_read(IMFByteStream *self, IMFAsyncResult *result, ULONG *done) { return end_transfer(result, FALSE, done); }
