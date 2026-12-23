@@ -69,3 +69,99 @@ static BOOL stream_content(struct message *message)
 		return TRUE;
 	return message->stream.pfnStreamOutput(message->stream.pvArg, message->content.data, message->content.size, TRUE);
 }
+
+/* A detached message comes first and what it is about after it, each in as many pieces as the program likes. */
+BOOL WINAPI CryptMsgUpdate(HCRYPTMSG handle, const BYTE *data, DWORD size, BOOL final)
+{
+	struct message *message = handle;
+
+	if (message->writing)
+		return write_update(message, data, size, final);
+	if (message->content_done)
+		return refuse((DWORD)CRYPT_E_MSG_ERROR);
+	if (message->final) {
+		buffer_put(&message->content, data, size);
+		if (message->content.failed)
+			return FALSE;
+		message->content_done = final;
+		return !final || stream_content(message);
+	}
+	if (!final && !message->streaming && !(message->flags & CMSG_DETACHED_FLAG))
+		return refuse((DWORD)CRYPT_E_MSG_ERROR);
+	buffer_put(&message->input, data, size);
+	if (message->input.failed)
+		return FALSE;
+	if (!final)
+		return TRUE;
+	if (!read_message(message))
+		return FALSE;
+	message->final = TRUE;
+	message->content_done = message->content_given || !(message->flags & CMSG_DETACHED_FLAG);
+	buffer_free(&message->input);
+	return stream_content(message);
+}
+
+BOOL WINAPI CryptMsgGetParam(HCRYPTMSG handle, DWORD parameter, DWORD index, void *data, DWORD *size)
+{
+	struct message *message = handle;
+
+	if (!message)
+		return refuse(ERROR_INVALID_PARAMETER);
+	if (message->writing && message->final && (parameter == CMSG_CONTENT_PARAM || parameter == CMSG_BARE_CONTENT_PARAM)) {
+		struct buffer whole = {0};
+		BOOL done;
+		if (message->streaming)
+			return refuse((DWORD)E_INVALIDARG);
+		if (message->kind == CMSG_SIGNED)
+			done = write_signed(message, parameter == CMSG_BARE_CONTENT_PARAM || message->flags & CMSG_BARE_CONTENT_FLAG, &whole);
+		else if ((done = !message->input.failed))
+			return give_bytes(data, size, message->input.data, message->input.size);
+		done = done && give_bytes(data, size, whole.data, whole.size);
+		buffer_free(&whole);
+		return done;
+	}
+	/* Until the message is complete its type is all there is to know. */
+	if (!message->final) {
+		if (parameter == CMSG_TYPE_PARAM && (message->writing || message->asked))
+			return give_bytes(data, size, message->writing ? &message->kind : &message->asked, sizeof(DWORD));
+		return refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+	}
+	return message_parameter(message, parameter, index, data, size);
+}
+
+static BOOL verify_with_certificate(struct message *message, const CERT_INFO *info)
+{
+	struct signer_parts signer;
+	DWORD at;
+
+	for (at = 0; at < message->signers.count; ++at)
+		if (read_signer((struct span){message->signers.at[at].data, message->signers.at[at].size}, &signer) && signer.issuer.size &&
+			same_certificate(info, signer.issuer, signer.serial))
+			return verify_signer(message, at, &info->SubjectPublicKeyInfo);
+	return refuse((DWORD)CRYPT_E_SIGNER_NOT_FOUND);
+}
+
+static BOOL verify_extended(struct message *message, const CMSG_CTRL_VERIFY_SIGNATURE_EX_PARA *how)
+{
+	if (how->cbSize != sizeof *how)
+		return refuse((DWORD)E_INVALIDARG);
+	switch (how->dwSignerType) {
+	case CMSG_VERIFY_SIGNER_PUBKEY: return verify_signer(message, how->dwSignerIndex, how->pvSigner);
+	case CMSG_VERIFY_SIGNER_CERT:
+		return verify_signer(message, how->dwSignerIndex, &((const CERT_CONTEXT *)how->pvSigner)->pCertInfo->SubjectPublicKeyInfo);
+	case CMSG_VERIFY_SIGNER_CHAIN:
+		return verify_signer(message, how->dwSignerIndex,
+			&((const CERT_CHAIN_CONTEXT *)how->pvSigner)->rgpChain[0]->rgpElement[0]->pCertContext->pCertInfo->SubjectPublicKeyInfo);
+	}
+	return refuse((DWORD)E_INVALIDARG);
+}
+
+static BOOL verify_digest(struct message *message)
+{
+	BYTE digest[LARGEST_HASH];
+	DWORD size = sizeof digest;
+
+	if (!message_parameter(message, CMSG_COMPUTED_HASH_PARAM, 0, digest, &size))
+		return FALSE;
+	return (size == message->digest.size && !memcmp(digest, message->digest.data, size)) || refuse((DWORD)CRYPT_E_HASH_VALUE);
+}
