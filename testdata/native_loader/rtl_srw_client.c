@@ -38,6 +38,13 @@ int raven_entry(void)
 	if (!TryAcquireSRWLockExclusive(&lock))
 		return 6;
 	release(&lock);
+	// A lock is only its word: one that held memory leaves behind is free once the memory is cleared.
+	acquire(&lock);
+	if (!lock.Ptr)
+		return 8;
+	lock.Ptr = NULL;
+	if (!try_exclusive(&lock))
+		return 9;
 	CONDITION_VARIABLE variable;
 	variable.Ptr = (PVOID)7;
 	initialize_variable((PSRWLOCK)&variable);

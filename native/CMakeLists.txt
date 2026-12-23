@@ -6246,6 +6246,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/kernel-threads32.exe ${LOADER_SOURCES}/kernel_threads_client.c -lkernel32
                     DEPENDS ${LOADER_SOURCES}/kernel_threads_client.c VERBATIM)
                 add_custom_target(kernel_threads32_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/kernel-threads32.exe)
+                # Threads that sleep under a slim lock, a shared hold of it and a critical section are all woken by the same calls.
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/condition-beside32.exe
+                    COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin
+                        -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/condition-beside32.exe ${LOADER_SOURCES}/condition_beside_client.c -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/condition_beside_client.c VERBATIM)
+                add_custom_target(condition_beside32_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/condition-beside32.exe)
+                foreach(mode default parallel)
+                    add_test(NAME native_condition_beside_x32_${mode} COMMAND raven --run-process --execution=native --timeout-ms=60000
+                        ${CMAKE_CURRENT_BINARY_DIR}/condition-beside32.exe)
+                    set_tests_properties(native_condition_beside_x32_${mode} PROPERTIES TIMEOUT 75
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/condition-beside32-prefix-${mode}")
+                endforeach()
+                set_property(TEST native_condition_beside_x32_parallel APPEND PROPERTY ENVIRONMENT RAVEN_PARALLEL=1)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/served-semaphore32.exe
                     COMMAND ${RAVEN_MINGW32} -O1 -nostdlib -fno-stack-protector -fno-builtin
                         -Wl,--entry,_raven_entry,--no-insert-timestamp
