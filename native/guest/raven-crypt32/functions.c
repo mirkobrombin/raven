@@ -163,3 +163,91 @@ static BOOL key_path(char *path, DWORD encoding, const char *name, const char *o
 	}
 	return TRUE;
 }
+
+static BOOL open_function(DWORD encoding, const char *name, const char *oid, HKEY *key)
+{
+	char path[PATH_ROOM], number[16];
+	LSTATUS status;
+
+	if (!key_path(path, one_encoding(encoding), name, oid_text(oid, number)))
+		return FALSE;
+	status = RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, key);
+	return !status || fail(status);
+}
+
+static BOOL create_function(DWORD encoding, const char *name, const char *oid, HKEY *key)
+{
+	char path[PATH_ROOM], number[16];
+	LSTATUS status;
+
+	if (!name || !oid)
+		return fail((DWORD)E_INVALIDARG);
+	if (!key_path(path, one_encoding(encoding), name, oid_text(oid, number)))
+		return FALSE;
+	status = RegCreateKeyExA(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, key, NULL);
+	return !status || fail(status);
+}
+
+/* A value and its size, with zeros after it. */
+static void *read_value(HKEY key, LPCWSTR name, DWORD *kind, DWORD *size)
+{
+	void *data;
+
+	*size = 0;
+	if (RegQueryValueExW(key, name, NULL, kind, NULL, size) || !(data = crypt_allocate(*size + 2 * sizeof(WCHAR))))
+		return NULL;
+	if (!RegQueryValueExW(key, name, NULL, kind, data, size))
+		return data;
+	crypt_free(data);
+	return NULL;
+}
+
+static HMODULE load_library(LPCWSTR name)
+{
+	WCHAR path[MAX_PATH];
+	const DWORD size = ExpandEnvironmentStringsW(name, path, MAX_PATH);
+
+	return size && size <= MAX_PATH ? LoadLibraryW(path) : NULL;
+}
+
+static BOOL hold(HMODULE library, const struct installed *entry, void *function, void **address, HCRYPTOIDFUNCADDR *out)
+{
+	struct held_function *held = crypt_allocate(sizeof *held);
+
+	if (!held) {
+		if (library)
+			FreeLibrary(library);
+		return fail(ERROR_OUTOFMEMORY);
+	}
+	held->library = library;
+	held->entry = entry;
+	*address = function;
+	*out = held;
+	return TRUE;
+}
+
+/* A function from a library, which the program holds as long as it uses the function. */
+static BOOL hold_from(LPCWSTR path, const char *name, void **address, HCRYPTOIDFUNCADDR *out)
+{
+	const HMODULE library = load_library(path);
+	const FARPROC function = library ? GetProcAddress(library, name) : NULL;
+
+	if (function)
+		return hold(library, NULL, (void *)function, address, out);
+	if (library)
+		FreeLibrary(library);
+	return fail(library ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND);
+}
+
+/* The next function handed over for an identifier, or for the whole kind, after another one. */
+static const struct installed *next_installed(const struct function_set *set, const struct installed *after, DWORD encoding, const char *oid)
+{
+	const struct installed *at;
+
+	AcquireSRWLockShared(&sets_lock);
+	for (at = after ? after->next : set->first; at; at = at->next)
+		if (at->encoding == one_encoding(encoding) && (oid ? at->oid && !lstrcmpiA(at->oid, oid) : !at->oid))
+			break;
+	ReleaseSRWLockShared(&sets_lock);
+	return at;
+}
