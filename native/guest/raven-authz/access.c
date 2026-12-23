@@ -91,3 +91,87 @@ static void settle(struct node *node, ACCESS_MASK rights, BOOL deny)
 	else
 		node->granted |= rights & ~node->denied;
 }
+
+/* An entry about a part is about all below it. What is denied to a part is denied to the whole, and what all parts are given the whole is. */
+static void apply(struct check *check, DWORD index, ACCESS_MASK rights, BOOL deny)
+{
+	const DWORD end = check->count > 1 ? after_children(check, index) : 1;
+	DWORD at, above = index;
+
+	for (at = index; at < end; ++at)
+		settle(&check->nodes[at], rights, deny);
+	while (above) {
+		DWORD parent = above - 1, child;
+		ACCESS_MASK shared = rights;
+
+		while (parent && check->nodes[parent].type->Level >= check->nodes[above].type->Level)
+			--parent;
+		for (child = parent + 1; !deny && child < after_children(check, parent); child = after_children(check, child))
+			shared &= check->nodes[child].granted;
+		settle(&check->nodes[parent], shared, deny);
+		above = parent;
+	}
+}
+
+/* ---- entries ---- */
+
+struct entry {
+	BOOL deny, dynamic;
+	ACCESS_MASK rights;
+	const GUID *type;
+	PSID sid;
+};
+
+static BOOL read_entry(const ACE_HEADER *header, struct entry *entry)
+{
+	const BYTE *at = (const BYTE *)(header + 1);
+	BOOL object = FALSE;
+
+	ZeroMemory(entry, sizeof *entry);
+	switch (header->AceType) {
+	case ACCESS_ALLOWED_ACE_TYPE: break;
+	case ACCESS_DENIED_ACE_TYPE: entry->deny = TRUE; break;
+	case ACCESS_ALLOWED_OBJECT_ACE_TYPE: object = TRUE; break;
+	case ACCESS_DENIED_OBJECT_ACE_TYPE: object = entry->deny = TRUE; break;
+	case ACCESS_ALLOWED_CALLBACK_ACE_TYPE: entry->dynamic = TRUE; break;
+	case ACCESS_DENIED_CALLBACK_ACE_TYPE: entry->dynamic = entry->deny = TRUE; break;
+	case ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: entry->dynamic = object = TRUE; break;
+	case ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: entry->dynamic = object = entry->deny = TRUE; break;
+	default: return FALSE;
+	}
+	entry->rights = *(const ACCESS_MASK *)at;
+	at += sizeof(ACCESS_MASK);
+	if (object) {
+		const DWORD present = *(const DWORD *)at;
+
+		at += sizeof(DWORD);
+		if (present & ACE_OBJECT_TYPE_PRESENT) {
+			entry->type = (const GUID *)at;
+			at += sizeof(GUID);
+		}
+		if (present & ACE_INHERITED_OBJECT_TYPE_PRESENT)
+			at += sizeof(GUID);
+	}
+	entry->sid = (PSID)at;
+	return !(header->AceFlags & INHERIT_ONLY_ACE);
+}
+
+/* An entry with a condition counts when the program's function says so; without an answer it takes rights and gives none. */
+static BOOL condition_met(const struct check *check, ACE_HEADER *header, const struct entry *entry, BOOL *failed)
+{
+	const PFN_AUTHZ_DYNAMIC_ACCESS_CHECK ask = check->client->manager->check;
+	BOOL met = FALSE;
+
+	if (!ask)
+		return entry->deny;
+	if (!ask((AUTHZ_CLIENT_CONTEXT_HANDLE)check->client, header, check->request->OptionalArguments, &met))
+		*failed = TRUE;
+	return met;
+}
+
+static BOOL same_guid(const GUID *one, const GUID *other)
+{
+	const DWORD *a = (const DWORD *)one, *b = (const DWORD *)other;
+
+	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+}
