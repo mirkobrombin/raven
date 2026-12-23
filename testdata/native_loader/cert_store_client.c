@@ -324,6 +324,51 @@ static void check_later(const CERT_CONTEXT *certificate)
 	CloseHandle(process.hProcess);
 }
 
+/* Two certificates with keys in containers go through a file and come back with both keys, whose containers are made anew. */
+static void check_file_with_keys(const CERT_CONTEXT *certificate)
+{
+	static const WCHAR other[] = L"RavenOtherKey";
+	CRYPT_KEY_PROV_INFO info = {(LPWSTR)other, NULL, PROV_RSA_AES, 0, 0, NULL, AT_KEYEXCHANGE};
+	CRYPT_ALGORITHM_IDENTIFIER signature = {szOID_RSA_SHA256RSA};
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+	const DWORD keys = EXPORT_PRIVATE_KEYS | REPORT_NO_PRIVATE_KEY | REPORT_NOT_ABLE_TO_EXPORT_PRIVATE_KEY;
+	static BYTE bytes[8192];
+	CRYPT_DATA_BLOB file = {0, NULL};
+	const CERT_CONTEXT *second, *read = NULL;
+	BYTE name[64];
+	CERT_NAME_BLOB blob = {sizeof name, name};
+	DWORD flags[] = {0, 0x80}, index, use;
+	HCERTSTORE back;
+	HCRYPTPROV provider;
+	HCRYPTKEY key;
+	BOOL release;
+
+	CHECK(CertStrToNameW(X509_ASN_ENCODING, L"CN=Raven Other", CERT_X500_NAME_STR, NULL, name, &blob.cbData, NULL));
+	CHECK((second = CertCreateSelfSignCertificate(0, &blob, 0, &info, &signature, NULL, NULL, NULL)));
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL) && CertAddCertificateContextToStore(store, second, CERT_STORE_ADD_ALWAYS, NULL));
+	for (index = 0; index < ARRAYSIZE(flags); ++index) {
+		int found = 0;
+
+		file.cbData = 0;
+		file.pbData = NULL;
+		CHECK(PFXExportCertStoreEx(store, &file, L"secret", NULL, keys | flags[index]) && file.cbData && file.cbData <= sizeof bytes);
+		file.pbData = bytes;
+		CHECK(PFXExportCertStoreEx(store, &file, L"secret", NULL, keys | flags[index]));
+		CHECK(PFXIsPFXBlob(&file) && PFXVerifyPassword(&file, L"secret", 0) && !PFXVerifyPassword(&file, L"other", 0));
+		CHECK((back = PFXImportCertStore(&file, L"secret", CRYPT_EXPORTABLE)) && count(back) == 20);
+		while ((read = CertEnumCertificatesInStore(back, read))) {
+			CHECK(CryptAcquireCertificatePrivateKey(read, 0, NULL, &provider, &use, &release) && release);
+			CHECK(CryptGetUserKey(provider, use, &key) && CryptDestroyKey(key) && CryptReleaseContext(provider, 0));
+			++found;
+		}
+		CHECK(found == 2 && CertCloseStore(back, 0));
+	}
+	file.cbData = 1;
+	CHECK(!PFXExportCertStoreEx(store, &file, L"secret", NULL, keys) && GetLastError() == ERROR_MORE_DATA && file.cbData > 1);
+	CHECK(CryptAcquireContextW(&provider, other, NULL, PROV_RSA_AES, CRYPT_DELETEKEYSET));
+	CHECK(CertFreeCertificateContext(second) && CertCloseStore(store, 0));
+}
+
 static void check_uses(const CERT_CONTEXT *certificate)
 {
 	static BYTE room[256];
@@ -372,6 +417,7 @@ int raven_entry(void)
 	check_saving(certificate, older);
 	check_system_stores(certificate, older);
 	check_uses(certificate);
+	check_file_with_keys(certificate);
 	check_later(certificate);
 	CertFreeCRLContext(older);
 	CertFreeCRLContext(newer);
