@@ -4,7 +4,7 @@ ENTRY(raven_guest_x87)
 SECTIONS
 {
 	. = 0;
-	.text : { *(.text.entry) *(.text .text.*) *(.rodata .rodata.*) }
+	.text : ALIGN(16) { *(.text.entry) *(.text .text.*) *(.rodata .rodata.*) }
 	.data : { *(.data .data.*) *(.got .got.*) }
 	.bss : { *(.bss .bss.*) *(COMMON) }
 	.rela.dyn : { *(.rela .rela.*) }

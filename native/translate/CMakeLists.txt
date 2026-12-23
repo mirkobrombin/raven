@@ -16,8 +16,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set(RAVEN_TRANSLATE_PLATFORM platform_linux.cpp)
 endif()
-# The guest core (guest_core.h): its sources freestanding for AArch64, linked at 0 into one position-independent image and written out
-# as the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
+# The guest core (guest_core.h): its sources freestanding for AArch64, linked into one position-independent image and written out as
+# the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
 find_program(RAVEN_OBJDUMP llvm-objdump REQUIRED)
 get_filename_component(RAVEN_LLVM_BIN ${RAVEN_OBJDUMP} DIRECTORY)
 find_program(RAVEN_LLVM_CXX clang++ HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
@@ -38,9 +38,12 @@ add_custom_command(OUTPUT ${GUEST_CORE}/guest_core.inc
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.py ${GUEST_CORE}/guest_core.bin ${GUEST_CORE}/guest_core.inc
     DEPENDS guest_core.S guest_core.ld guest_core.py x87.cpp string_compare.cpp string_compare.h cpu_state.h x87_operation.h x86_mnemonic.h
     VERBATIM)
+# One target runs the rule for both libraries that include its output.
+add_custom_target(raven_guest_core DEPENDS ${GUEST_CORE}/guest_core.inc)
 
 set(RAVEN_TRANSLATE_SOURCES x86_decoder.cpp a64_emitter.cpp translator.cpp x87.cpp guest_core.cpp ${GUEST_CORE}/guest_core.inc cpuid.cpp string_compare.cpp xsave.cpp divide.cpp locked.cpp code_cache.cpp runtime.cpp ${RAVEN_TRANSLATE_PLATFORM})
 add_library(raven_translate STATIC ${RAVEN_TRANSLATE_SOURCES})
+add_dependencies(raven_translate raven_guest_core)
 target_include_directories(raven_translate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${GUEST_CORE})
 target_compile_options(raven_translate PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
@@ -226,6 +229,7 @@ if(APPLE)
     # The measurements of docs/macos/x87.md (x87_measure ORACLE SILICON --doubles or --core-time): a build of the library whose x87
     # core can do its arithmetic in doubles. Not a test, and not what the runtime links.
     add_library(raven_translate_x87_doubles STATIC EXCLUDE_FROM_ALL ${RAVEN_TRANSLATE_SOURCES})
+    add_dependencies(raven_translate_x87_doubles raven_guest_core)
     target_include_directories(raven_translate_x87_doubles PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${GUEST_CORE})
     target_compile_definitions(raven_translate_x87_doubles PUBLIC RAVEN_X87_DOUBLES=1)
     add_executable(x87_measure EXCLUDE_FROM_ALL x87_test.cpp)
