@@ -177,3 +177,82 @@ static BOOL read_signed(struct message *message, struct span from)
 			return FALSE;
 	return TRUE;
 }
+
+/* EnvelopedData ::= SEQUENCE { version, [0] originator OPTIONAL, recipientInfos SET, encryptedContentInfo, [1] attributes OPTIONAL } with
+ * EncryptedContentInfo ::= SEQUENCE { contentType, contentEncryptionAlgorithm, [0] encryptedContent OPTIONAL } */
+static BOOL read_enveloped(struct message *message, struct span from)
+{
+	struct element part, inner;
+
+	der_optional(&from, 0xa0, &part);
+	if (!der_expect(&from, DER_SET, &part) || !read_items(part.content, &message->recipients) || !der_expect(&from, DER_SEQUENCE, &part) ||
+		!der_expect(&part.content, DER_OID, &inner) || !der_oid_text(inner.content, message->inner, sizeof message->inner) ||
+		!der_expect(&part.content, DER_SEQUENCE, &inner))
+		return FALSE;
+	buffer_put(&message->algorithm, inner.whole.data, inner.whole.size);
+	message->encrypted = TRUE;
+	if (der_optional(&part.content, 0x80, &inner) || der_optional(&part.content, 0xa0, &inner)) {
+		message->content_given = TRUE;
+		if (!der_octets(&inner, &message->content))
+			return FALSE;
+	}
+	if (der_optional(&from, 0xa1, &part))
+		buffer_put(&message->attributes, part.whole.data, part.whole.size);
+	return !message->algorithm.failed && !message->attributes.failed;
+}
+
+/* DigestedData ::= SEQUENCE { version, digestAlgorithm, contentInfo, digest OCTET STRING } */
+static BOOL read_hashed(struct message *message, struct span from)
+{
+	struct element part;
+
+	if (!der_expect(&from, DER_SEQUENCE, &part))
+		return FALSE;
+	buffer_put(&message->algorithm, part.whole.data, part.whole.size);
+	return read_content(message, &from) && der_expect(&from, DER_OCTETS, &part) && der_octets(&part, &message->digest);
+}
+
+/* Reads the whole input: a ContentInfo that names its type, or the bare content of the type the program opened the message with. */
+BOOL read_message(struct message *message)
+{
+	static const struct {
+		const char *oid;
+		DWORD kind;
+	} kinds[] = {{szOID_RSA_data, CMSG_DATA}, {szOID_RSA_signedData, CMSG_SIGNED}, {szOID_RSA_envelopedData, CMSG_ENVELOPED}, {szOID_RSA_digestedData, CMSG_HASHED}};
+	struct span from = {message->input.data, message->input.size};
+	struct element all, part;
+	char oid[LONGEST_OID];
+	DWORD at;
+
+	message->kind = message->asked;
+	if (!message->kind) {
+		if (!der_expect(&from, DER_SEQUENCE, &all) || !der_expect(&all.content, DER_OID, &part) || !der_oid_text(part.content, oid, sizeof oid))
+			return FALSE;
+		for (at = 0; at < ARRAYSIZE(kinds); ++at)
+			if (!lstrcmpA(oid, kinds[at].oid))
+				message->kind = kinds[at].kind;
+		if (!message->kind) {
+			SetLastError((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+			return FALSE;
+		}
+		if (!der_expect(&all.content, 0xa0, &part))
+			return FALSE;
+		from = part.content;
+	}
+	SetLastError(CRYPT_E_ASN1_BADTAG);
+	if (message->kind == CMSG_DATA) {
+		if (!der_next(&from, &part) || (part.tag & ~0x20) != DER_OCTETS)
+			return FALSE;
+		message->content_given = TRUE;
+		return der_octets(&part, &message->content);
+	}
+	if (!der_expect(&from, DER_SEQUENCE, &all) || !read_number(&all.content, &message->version))
+		return FALSE;
+	switch (message->kind) {
+	case CMSG_SIGNED: return read_signed(message, all.content);
+	case CMSG_ENVELOPED: return read_enveloped(message, all.content);
+	case CMSG_HASHED: return read_hashed(message, all.content);
+	}
+	SetLastError((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+	return FALSE;
+}
