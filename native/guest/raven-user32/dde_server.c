@@ -353,3 +353,42 @@ BOOL WINAPI DdePostAdvise(DWORD id, HSZ topic, HSZ item)
 #undef WANTED
 	return TRUE;
 }
+
+BOOL WINAPI DdeEnableCallback(DWORD id, HCONV handle, UINT command)
+{
+	struct instance *instance = dde_instance(id);
+	struct conversation *conversation, *next, *only = handle ? dde_conversation(handle) : NULL;
+	BOOL waiting = FALSE;
+	if (!instance || (handle && !only)) {
+		if (instance)
+			instance->error = DMLERR_INVALIDPARAMETER;
+		return FALSE;
+	}
+	for (conversation = instance->conversations; conversation; conversation = next) {
+		if (only && conversation != only) {
+			next = conversation->next;
+			continue;
+		}
+		++conversation->uses;
+		if (command == EC_QUERYWAITING) {
+			waiting |= conversation->held != NULL;
+		} else if (command == EC_DISABLE) {
+			conversation->blocked = TRUE;
+			conversation->status |= ST_BLOCKED;
+		} else {
+			conversation->blocked = FALSE;
+			conversation->block_next = command == EC_ENABLEONE;
+			conversation->status &= ~ST_BLOCKED;
+			dde_replay(conversation);
+		}
+		next = conversation->next;
+		dde_release_conversation(conversation);
+	}
+	return command == EC_QUERYWAITING ? waiting : TRUE;
+}
+
+BOOL WINAPI DdeImpersonateClient(HCONV handle)
+{
+	const struct conversation *conversation = dde_conversation(handle);
+	return conversation && !conversation->client;
+}
