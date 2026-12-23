@@ -86,3 +86,98 @@ static HRESULT make_sample(const RavenMediaSampleAbout *about, IMFSample **out)
 	IMFMediaBuffer_Release(buffer);
 	return status;
 }
+
+/* The next sample of a stream, or none with S_FALSE while the host has none ready and with MF_E_END_OF_STREAM after the last. */
+static HRESULT take_sample(media_source *source, DWORD index, IMFSample **out)
+{
+	RavenMediaSampleAbout about;
+	IMFMediaBuffer *buffer;
+	BYTE *bytes;
+	HRESULT status;
+	*out = NULL;
+	switch (RavenMediaTake(source->media, index, &about, NULL, 0)) {
+	case RAVEN_MEDIA_WAITING:
+		return S_FALSE;
+	case RAVEN_MEDIA_ENDED:
+		return MF_E_END_OF_STREAM;
+	case RAVEN_MEDIA_FAILED:
+		return MF_E_INVALID_FORMAT;
+	}
+	if (FAILED(status = make_sample(&about, out)))
+		return status;
+	if (SUCCEEDED(status = IMFSample_GetBufferByIndex(*out, 0, &buffer))) {
+		if (SUCCEEDED(status = IMFMediaBuffer_Lock(buffer, &bytes, NULL, NULL))) {
+			RavenMediaTake(source->media, index, &about, bytes, about.size ? about.size : 1);
+			IMFMediaBuffer_Unlock(buffer);
+		}
+		IMFMediaBuffer_Release(buffer);
+	}
+	return status;
+}
+
+static void forget_requests(source_stream *stream)
+{
+	while (stream->first) {
+		request *const item = stream->first;
+		stream->first = item->next;
+		if (item->token)
+			IUnknown_Release(item->token);
+		LocalFree(item);
+	}
+	stream->last = NULL;
+}
+
+/* Answers the first request of a stream; FALSE when it has to wait. */
+static BOOL answer(media_source *source, DWORD index)
+{
+	source_stream *stream = &source->streams[index];
+	request *const item = stream->first;
+	IMFSample *sample;
+	const HRESULT status = take_sample(source, index, &sample);
+	if (status == S_FALSE)
+		return FALSE;
+	if (status == MF_E_END_OF_STREAM) {
+		stream->ended = TRUE;
+		forget_requests(stream);
+		IMFMediaEventQueue_QueueEventParamVar(stream->events, MEEndOfStream, &GUID_NULL, S_OK, NULL);
+		return FALSE;
+	}
+	if (FAILED(status)) {
+		forget_requests(stream);
+		IMFMediaEventQueue_QueueEventParamVar(source->events, MEError, &GUID_NULL, status, NULL);
+		if (sample)
+			IMFSample_Release(sample);
+		return FALSE;
+	}
+	if (item->token)
+		IMFSample_SetUnknown(sample, &MFSampleExtension_Token, item->token);
+	IMFMediaEventQueue_QueueEventParamUnk(stream->events, MEMediaSample, &GUID_NULL, S_OK, (IUnknown *)sample);
+	IMFSample_Release(sample);
+	if (!(stream->first = item->next))
+		stream->last = NULL;
+	if (item->token)
+		IUnknown_Release(item->token);
+	LocalFree(item);
+	return TRUE;
+}
+
+/* Gives what can be given and says whether a request is still open. */
+static BOOL answer_all(media_source *source)
+{
+	BOOL open = FALSE, all_ended = TRUE;
+	DWORD index;
+	if (source->state != STARTED)
+		return FALSE;
+	for (index = 0; index < source->count; ++index) {
+		source_stream *const stream = &source->streams[index];
+		while (stream->first && answer(source, index))
+			;
+		open |= stream->first != NULL;
+		all_ended &= !stream->selected || stream->ended;
+	}
+	if (all_ended && !source->presented) {
+		source->presented = TRUE;
+		IMFMediaEventQueue_QueueEventParamVar(source->events, MEEndOfPresentation, &GUID_NULL, S_OK, NULL);
+	}
+	return open;
+}
