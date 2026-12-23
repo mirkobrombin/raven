@@ -139,23 +139,34 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	// Encodings pinned as not translated: x86 raises #UD for the first (rorx with VEX.vvvv other than 1111b); the 16-bit tzcnt and
-	// lzcnt are not translated yet, so a later translation must come with its own tests.
+	// lzcnt are not translated yet, so a later translation must come with its own tests; 0F 0D is a hint on memory only (AMD's CPUs
+	// raise #UD for a register). Pinned as translated: 0F 0D /3 to /7, hints too by AMD's manual, while LLVM and Rosetta reject
+	// them, so that neither the corpus nor the integer oracle can hold them.
 	struct Pinned {
 		const char *what;
 		std::vector<uint8_t> bytes;
+		bool translated = false;
 	};
 	const Pinned pinned[] = {
 		{"rorx eax, ebx, 3 with VEX.vvvv 0001 (#UD)", {0xc4, 0xe3, 0x73, 0xf0, 0xc3, 0x03}},
 		{"tzcnt ax, bx", {0x66, 0xf3, 0x0f, 0xbc, 0xc3}},
 		{"lzcnt ax, bx", {0x66, 0xf3, 0x0f, 0xbd, 0xc3}},
+		{"0F 0D /1 with a register", {0x0f, 0x0d, 0xc8}},
+		{"0F 0D /3", {0x0f, 0x0d, 0x18}, true},
+		{"0F 0D /4", {0x0f, 0x0d, 0x60, 0x08}, true},
+		{"0F 0D /5", {0x0f, 0x0d, 0x2c, 0x88}, true},
+		{"0F 0D /6", {0x0f, 0x0d, 0xb0, 0x00, 0x10, 0x00, 0x00}, true},
+		{"0F 0D /7", {0x41, 0x0f, 0x0d, 0x38}, true},
 	};
 	size_t pinned_failures = 0;
 	for (const Pinned &item : pinned) {
 		std::vector<uint8_t> window = item.bytes;
 		window.resize(item.bytes.size() + 15, 0x90);
 		const Instruction instruction = decode(window, 0x1000);
-		if (instruction.mnemonic != Mnemonic::invalid && translates(instruction)) {
-			std::cerr << "pinned: " << item.what << ": translated as '" << format_intel(instruction) << "'\n";
+		const bool translated = instruction.mnemonic != Mnemonic::invalid && translates(instruction);
+		if (translated != item.translated || (translated && instruction.length != item.bytes.size())) {
+			std::cerr << "pinned: " << item.what << ": " << (translated ? "translated as '" + format_intel(instruction) + "'" : "not translated")
+				<< "\n";
 			++pinned_failures;
 		}
 	}

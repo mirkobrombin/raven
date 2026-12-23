@@ -628,12 +628,31 @@ def lahf_sahf(rng):
     return cases
 
 
+def prefetch(rng):
+    """prefetch, prefetchw and prefetchwt1 (0F 0D /0 to /2): nothing changes and nothing faults, at an address in the buffer, at null,
+    in the unmapped first page, at either edge of the canonical addresses, outside them (a random register) or in the code."""
+    cases = []
+    for op in ("prefetch", "prefetchw", "prefetchwt1"):
+        for address in (0, 1, 0xfff, (1 << 47) - 1, 1 << 47, (1 << 64) - (1 << 47), (1 << 64) - 1, None, None, None):
+            registers = registers_for(rng)
+            base = rng.choice(USABLE)
+            if address is not None:
+                registers[base] = address
+            cases.append((registers, [f"{op} byte ptr [{GPR[64][base]}]"], ALL))
+        for memory in ("r15 + 5", "r15 + 63", "rbx + 8*rcx - 77", "rip + 4096", "rsp - 8"):
+            cases.append((registers_for(rng), [f"{op} byte ptr [{memory}]"], ALL))
+        # Between an instruction that defines the flags and one that reads them.
+        cases.append((registers_for(rng), ["add rax, rbx", f"{op} byte ptr [rcx]", "adc rdx, rsi"], ALL))
+        cases.append((registers_for(rng), ["cmp rax, rbx", f"{op} byte ptr [rcx]", "setbe dl"], ALL))
+    return cases
+
+
 # The directed families: name and generator, which returns a list of (registers, body, defined). Each runs with a seed of its
 # name's CRC-32.
 FAMILIES = [("multiply", multiply), ("divide", divide), ("bit test", bit_test), ("locked", locked), ("rotate", rotate), ("shift by cl", shift_by_cl),
             ("carry narrow", carry_narrow), ("flag readers", flag_readers), ("unaligned locked", unaligned_locked),
             ("bit scan", bit_scan), ("strings", strings), ("rflags", rflags),
-            ("shift by one", shift_by_one), ("lahf and sahf", lahf_sahf)]
+            ("shift by one", shift_by_one), ("lahf and sahf", lahf_sahf), ("prefetch", prefetch)]
 
 
 def main():
