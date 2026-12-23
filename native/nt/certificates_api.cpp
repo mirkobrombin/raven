@@ -3,8 +3,6 @@
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
-#include <openssl/pkcs12.h>
-#include <openssl/provider.h>
 #include <openssl/x509v3.h>
 
 #include <chrono>
@@ -18,10 +16,10 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t error_invalid_handle = 6, error_not_enough_memory = 8, error_invalid_data = 13, error_invalid_password = 86, error_invalid_parameter = 87,
+constexpr uint32_t error_invalid_handle = 6, error_invalid_parameter = 87,
 	error_more_data = 234, error_not_found = 0x80092004, error_no_key = 0x8009200b, error_bad_signature = 0x80090006, error_bad_encoding = 0x8009310b;
 // The properties the runtime answers for itself: the provider of the private key, its handle and context, and the key's use.
-constexpr uint32_t property_key_handle = 1, property_key_provider = 2, property_key_context = 5, property_key_use = 6, property_friendly_name = 11;
+constexpr uint32_t property_key_handle = 1, property_key_provider = 2, property_key_context = 5, property_key_use = 6;
 
 using Key = std::shared_ptr<EVP_PKEY>;
 
@@ -114,33 +112,6 @@ std::vector<uint8_t> number_bytes(EVP_PKEY *key, const char *name, size_t size)
 	const bool found = EVP_PKEY_get_bn_param(key, name, &number) == 1 && BN_bn2lebinpad(number, bytes.data(), int(size)) == int(size);
 	BN_clear_free(number);
 	return found ? bytes : std::vector<uint8_t>();
-}
-
-// Older PFX files seal their certificates with RC2, which OpenSSL keeps in a provider of its own.
-void allow_older_ciphers()
-{
-	static const bool loaded = [] {
-		OSSL_PROVIDER_load(nullptr, "legacy");
-		return OSSL_PROVIDER_load(nullptr, "default") != nullptr;
-	}();
-	(void)loaded;
-}
-
-using Pfx = std::unique_ptr<PKCS12, decltype(&PKCS12_free)>;
-
-Pfx parse_pfx(std::span<const uint8_t> bytes)
-{
-	const unsigned char *at = bytes.data();
-	return Pfx(d2i_PKCS12(nullptr, &at, long(bytes.size())), PKCS12_free);
-}
-
-// The password a PFX file opens with: files without one were written with none or with an empty text, which differ.
-std::optional<std::string> pfx_password(PKCS12 *file, const std::string &password)
-{
-	allow_older_ciphers();
-	if (PKCS12_verify_mac(file, password.c_str(), int(password.size())) || (password.empty() && PKCS12_verify_mac(file, nullptr, 0)))
-		return password;
-	return std::nullopt;
 }
 
 // The public key an issuer signs with: of a CERT_PUBLIC_KEY_INFO (1), a certificate (2) or the first certificate of a chain (3).
@@ -345,6 +316,28 @@ std::vector<uint8_t> rsa_private_blob(EVP_PKEY *key, bool signing)
 		blob.insert(blob.end(), number.begin(), number.end());
 	}
 	return exponent.empty() ? std::vector<uint8_t>() : blob;
+}
+
+uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *key, const KeyProvider &named)
+{
+	constexpr uint32_t new_key_set = 8, machine_key_set = 0x20;
+	const uint32_t place = named.flags & machine_key_set;
+	const size_t width = call.pointer_width();
+	const auto text = [&call](const std::u16string &value) {
+		std::vector<uint8_t> bytes((value.size() + 1) * 2);
+		std::memcpy(bytes.data(), value.data(), value.size() * 2);
+		return call.lend(std::move(bytes));
+	};
+	const auto out = call.lend(std::vector<uint8_t>(width)), container = text(named.container);
+	if (serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place}))
+		return call.load_pointer(out);
+	const auto blob = key ? rsa_private_blob(key, false) : std::vector<uint8_t>();
+	if (blob.empty() || !serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place | new_key_set}))
+		return 0;
+	const auto provider = call.load_pointer(out);
+	if (serve(registry, call, "CryptImportKey", {provider, call.lend(blob), blob.size(), 0, 0, out}))
+		serve(registry, call, "CryptDestroyKey", {call.load_pointer(out)});
+	return provider;
 }
 
 void answer_sized(ApiCall &call, uint64_t buffer, uint64_t size, std::span<const uint8_t> bytes)
@@ -649,7 +642,7 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		const auto scratch = call.lend(std::vector<uint8_t>(width));
 		for (; next < certificates.size(); ++next) {
 			const auto certificate = parse_certificate(certificates[next]);
-			if (!certificate || !certificate_properties().key(certificates[next]))
+			if (!certificate || (!certificate_properties().key(certificates[next]) && certificate_properties().value(certificates[next], property_key_provider).empty()))
 				continue;
 			const auto issuer = der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get()));
 			bool wanted = !issuers;
@@ -673,30 +666,6 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		}
 		call.fail(error_not_found);
 	});
-}
-
-// Puts the private key that came with a certificate in a container of its own, where the program finds it by the certificate's provider
-// information, and hands a provider that has it open; zero when the key is no RSA one.
-uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *key, const KeyProvider &named)
-{
-	constexpr uint32_t new_key_set = 8, machine_key_set = 0x20;
-	const uint32_t place = named.flags & machine_key_set;
-	const size_t width = call.pointer_width();
-	const auto text = [&call](const std::u16string &value) {
-		std::vector<uint8_t> bytes((value.size() + 1) * 2);
-		std::memcpy(bytes.data(), value.data(), value.size() * 2);
-		return call.lend(std::move(bytes));
-	};
-	const auto out = call.lend(std::vector<uint8_t>(width)), container = text(named.container);
-	if (serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place}))
-		return call.load_pointer(out);
-	const auto blob = key ? rsa_private_blob(key, false) : std::vector<uint8_t>();
-	if (blob.empty() || !serve(registry, call, "CryptAcquireContextW", {out, container, 0, named.type, place | new_key_set}))
-		return 0;
-	const auto provider = call.load_pointer(out);
-	if (serve(registry, call, "CryptImportKey", {provider, call.lend(blob), blob.size(), 0, 0, out}))
-		serve(registry, call, "CryptDestroyKey", {call.load_pointer(out)});
-	return provider;
 }
 
 void register_properties(ApiRegistry &registry)
@@ -818,14 +787,6 @@ void register_properties(ApiRegistry &registry)
 	});
 }
 
-void register_pfx(ApiRegistry &registry, KernelContext &context)
-{
-	registry.add("PFXIsPFXBlob", 1, [](ApiCall &call) { call.ret(call[0] && parse_pfx(blob_bytes(call, call[0]))); });
-	const auto password_at = [](ApiCall &call, uint64_t address) { return address ? to_utf8(call.wide(address, 1024)) : std::string(); };
-	registry.add("PFXVerifyPassword", 3, [password_at](ApiCall &call) {
-		const auto file = parse_pfx(blob_bytes(call, call[0]));
-		call.ret(file && pfx_password(file.get(), password_at(call, call[1])));
-	});
 	// PFXImportCertStore(file, password, flags): a memory store with the certificates of the file. The one its private key belongs to says
 	// which container holds the key.
 	registry.add("PFXImportCertStore", 3, [password_at, &context, &registry](ApiCall &call) {
