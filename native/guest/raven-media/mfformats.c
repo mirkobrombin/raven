@@ -178,3 +178,75 @@ static UINT32 number(IMFMediaType *type, REFGUID key, UINT32 otherwise)
 	UINT32 value;
 	return SUCCEEDED(IMFMediaType_GetUINT32(type, key, &value)) && value ? value : otherwise;
 }
+
+static HRESULT decoded_video(const RavenMediaStreamAbout *about, RavenMediaChoice *choice, IMFMediaType *wanted, IMFMediaType *type, const GUID *subtype)
+{
+	UINT64 size;
+	UINT32 bytes;
+	LONG stride;
+	if (choice->format < RAVEN_MEDIA_BGRX || choice->format > RAVEN_MEDIA_P010)
+		return MF_E_INVALIDMEDIATYPE;
+	choice->width = about->width;
+	choice->height = about->height;
+	if (SUCCEEDED(IMFMediaType_GetUINT64(wanted, &MF_MT_FRAME_SIZE, &size)) && size >> 32 && (UINT32)size) {
+		choice->width = (UINT32)(size >> 32);
+		choice->height = (UINT32)size;
+	}
+	describe_video(type, about, choice->width, choice->height);
+	IMFMediaType_SetUINT32(type, &MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+	/* The first line of a picture is always the first in memory here, also for the formats whose pictures usually start with the last. */
+	if (SUCCEEDED(MFGetStrideForBitmapInfoHeader(subtype->Data1, choice->width, &stride)))
+		IMFMediaType_SetUINT32(type, &MF_MT_DEFAULT_STRIDE, (UINT32)((stride < 0 ? -stride : stride) + 3) & ~3u);
+	/* Lines are filled up to four bytes, so a narrower picture has a size the calculation does not know. */
+	if (choice->width % 8 == 0 && choice->height % 2 == 0 && SUCCEEDED(MFCalculateImageSize(subtype, choice->width, choice->height, &bytes))) {
+		IMFMediaType_SetUINT32(type, &MF_MT_SAMPLE_SIZE, bytes);
+		IMFMediaType_SetUINT32(type, &MF_MT_FIXED_SIZE_SAMPLES, TRUE);
+	}
+	return S_OK;
+}
+
+static HRESULT decoded_audio(const RavenMediaStreamAbout *about, RavenMediaChoice *choice, IMFMediaType *wanted, IMFMediaType *type)
+{
+	const BOOL real = choice->format == RAVEN_MEDIA_FLOAT;
+	const UINT32 stored = !real && about->format == RAVEN_MEDIA_PCM && about->bits ? about->bits : 16;
+	UINT32 block;
+	if (choice->format != RAVEN_MEDIA_PCM && !real)
+		return MF_E_INVALIDMEDIATYPE;
+	choice->rate = number(wanted, &MF_MT_AUDIO_SAMPLES_PER_SECOND, about->rate);
+	choice->channels = number(wanted, &MF_MT_AUDIO_NUM_CHANNELS, about->channels);
+	choice->bits = number(wanted, &MF_MT_AUDIO_BITS_PER_SAMPLE, real ? 32 : stored);
+	if ((real && choice->bits != 32) || choice->bits % 8 || choice->bits < 8 || choice->bits > 32 || choice->channels > 8 || !choice->rate)
+		return MF_E_INVALIDMEDIATYPE;
+	block = choice->channels * choice->bits / 8;
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, choice->rate);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, choice->channels);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, choice->bits);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, block);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, block * choice->rate);
+	IMFMediaType_SetUINT32(type, &MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+	return S_OK;
+}
+
+HRESULT decoded_type(const RavenMediaStreamAbout *about, IMFMediaType *wanted, RavenMediaChoice *choice, IMFMediaType **whole)
+{
+	GUID major, subtype;
+	IMFMediaType *type;
+	HRESULT status;
+	memset(choice, 0, sizeof *choice);
+	if (FAILED(IMFMediaType_GetMajorType(wanted, &major)) || !guid_equal(&major, about->video ? &MFMediaType_Video : &MFMediaType_Audio) ||
+		FAILED(IMFMediaType_GetGUID(wanted, &MF_MT_SUBTYPE, &subtype)))
+		return MF_E_INVALIDMEDIATYPE;
+	choice->kind = RAVEN_MEDIA_DECODED;
+	choice->format = format_of(&subtype);
+	if (FAILED(status = MFCreateMediaType(&type)))
+		return status;
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &major);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &subtype);
+	status = about->video ? decoded_video(about, choice, wanted, type, &subtype) : decoded_audio(about, choice, wanted, type);
+	if (FAILED(status)) {
+		IMFMediaType_Release(type);
+		return status;
+	}
+	*whole = type;
+	return S_OK;
+}
