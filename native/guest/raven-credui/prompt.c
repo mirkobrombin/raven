@@ -325,3 +325,80 @@ EXPORT DWORD WINAPI CredUIParseUserNameW(CONST WCHAR *name, WCHAR *user, ULONG u
 	lstrcpynW(domain, domain_part, domain_length + 1);
 	return ERROR_SUCCESS;
 }
+
+EXPORT DWORD WINAPI CredUIParseUserNameA(CONST CHAR *name, CHAR *user, ULONG user_room, CHAR *domain, ULONG domain_room)
+{
+	WCHAR wide_user[CREDUI_MAX_USERNAME_LENGTH + 1], wide_domain[CREDUI_MAX_USERNAME_LENGTH + 1], *wide;
+	DWORD status;
+
+	if (!name || !user || !user_room || !domain || !domain_room)
+		return ERROR_INVALID_PARAMETER;
+	wide = widen(name);
+	status = CredUIParseUserNameW(wide, wide_user, ARRAYSIZE(wide_user), wide_domain, ARRAYSIZE(wide_domain));
+	release(wide);
+	if (!status && (narrow(wide_user, user, user_room) > user_room || narrow(wide_domain, domain, domain_room) > domain_room))
+		status = ERROR_INSUFFICIENT_BUFFER;
+	return status;
+}
+
+/* ---- single sign-on ---- */
+
+/* The user name and password of a realm, in the store under a name of their own. */
+static WCHAR *realm_target(const WCHAR *realm)
+{
+	static const WCHAR prefix[] = L"SSO:";
+	WCHAR *const target = allocate((ARRAYSIZE(prefix) + (realm ? lstrlenW(realm) : 0)) * sizeof *target);
+
+	if (target) {
+		lstrcpyW(target, prefix);
+		if (realm)
+			lstrcatW(target, realm);
+	}
+	return target;
+}
+
+EXPORT DWORD WINAPI CredUIStoreSSOCredW(PCWSTR realm, PCWSTR user, PCWSTR password, WINBOOL persist)
+{
+	CREDENTIALW credential = {0};
+	DWORD status;
+
+	if (!user || !password)
+		return ERROR_INVALID_PARAMETER;
+	credential.Type = CRED_TYPE_GENERIC;
+	credential.TargetName = realm_target(realm);
+	credential.UserName = (WCHAR *)user;
+	credential.CredentialBlob = (BYTE *)password;
+	credential.CredentialBlobSize = lstrlenW(password) * sizeof *password;
+	credential.Persist = persist ? CRED_PERSIST_ENTERPRISE : CRED_PERSIST_SESSION;
+	status = credential.TargetName && CredWriteW(&credential, 0) ? ERROR_SUCCESS : GetLastError();
+	release(credential.TargetName);
+	return status;
+}
+
+EXPORT DWORD WINAPI CredUIReadSSOCredW(PCWSTR realm, PWSTR *user)
+{
+	WCHAR *const target = realm_target(realm);
+	CREDENTIALW *stored;
+	DWORD status = ERROR_SUCCESS;
+
+	if (!user) {
+		release(target);
+		return ERROR_INVALID_PARAMETER;
+	}
+	*user = NULL;
+	if (!target || !CredReadW(target, CRED_TYPE_GENERIC, 0, &stored)) {
+		status = GetLastError();
+		release(target);
+		return status;
+	}
+	/* The caller frees the name with LocalFree. */
+	if (stored->UserName)
+		*user = LocalAlloc(LMEM_FIXED, (lstrlenW(stored->UserName) + 1) * sizeof(WCHAR));
+	if (*user)
+		lstrcpyW(*user, stored->UserName);
+	else
+		status = ERROR_NOT_ENOUGH_MEMORY;
+	CredFree(stored);
+	release(target);
+	return status;
+}
