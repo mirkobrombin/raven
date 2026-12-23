@@ -587,3 +587,83 @@ static HRESULT WINAPI raven_type(IRavenSource *self, DWORD index, IMFMediaType *
 static IRavenSourceVtbl raven_table = {raven_query, raven_reference, raven_release, raven_type};
 
 /* ---- opening ---- */
+
+static HRESULT add_stream(media_source *source, DWORD index)
+{
+	source_stream *const stream = &source->streams[source->count];
+	RavenMediaStreamAbout about;
+	IMFMediaTypeHandler *handler;
+	IMFMediaType *type;
+	BYTE *extra = NULL;
+	HRESULT status;
+	if (!RavenMediaStream(source->media, index, &about, NULL, 0))
+		return MF_E_INVALID_FORMAT;
+	if (about.extra && (extra = LocalAlloc(LPTR, about.extra)))
+		RavenMediaStream(source->media, index, &about, extra, about.extra);
+	status = stored_type(&about, extra, &type);
+	LocalFree(extra);
+	if (FAILED(status))
+		return status;
+	stream->face.lpVtbl = &stream_table;
+	stream->source = source;
+	stream->about = about;
+	stream->choice.kind = RAVEN_MEDIA_STORED;
+	++source->count;
+	if (SUCCEEDED(status = MFCreateEventQueue(&stream->events)))
+		status = MFCreateStreamDescriptor(index, 1, &type, &stream->descriptor);
+	if (SUCCEEDED(status) && SUCCEEDED(status = IMFStreamDescriptor_GetMediaTypeHandler(stream->descriptor, &handler))) {
+		status = IMFMediaTypeHandler_SetCurrentMediaType(handler, type);
+		IMFMediaTypeHandler_Release(handler);
+	}
+	IMFMediaType_Release(type);
+	return status;
+}
+
+/* Reads as much of the file as it takes to know its streams. */
+static HRESULT describe_source(media_source *source)
+{
+	RavenMediaAbout about;
+	DWORD state, index;
+	HRESULT status = S_OK;
+	while ((state = RavenMediaDescribe(source->media, &about)) == RAVEN_MEDIA_WAITING)
+		if (!feed(source))
+			WaitForSingleObject(source->news, INFINITE);
+	if (state != RAVEN_MEDIA_READY || !about.stream_count || about.stream_count > MOST_STREAMS)
+		return MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
+	source->duration = about.duration;
+	for (index = 0; SUCCEEDED(status) && index < about.stream_count; ++index)
+		status = add_stream(source, index);
+	return status;
+}
+
+HRESULT open_source(IMFByteStream *bytes, IMFMediaSource **out)
+{
+	media_source *source;
+	QWORD size;
+	HRESULT status = IMFByteStream_GetLength(bytes, &size);
+	if (FAILED(status))
+		return status;
+	if (!(source = LocalAlloc(LPTR, sizeof *source)))
+		return E_OUTOFMEMORY;
+	source->face.lpVtbl = &source_table;
+	source->raven.lpVtbl = &raven_table;
+	source->references = 1;
+	source->bytes = bytes;
+	IMFByteStream_AddRef(bytes);
+	InitializeCriticalSection(&source->lock);
+	source->buffer = LocalAlloc(0, LONGEST_READ);
+	source->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+	status = source->buffer && source->news ? MFCreateEventQueue(&source->events) : E_OUTOFMEMORY;
+	if (SUCCEEDED(status) && !(source->media = RavenMediaOpen(&size, source->news)))
+		status = MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
+	if (SUCCEEDED(status))
+		status = describe_source(source);
+	if (SUCCEEDED(status) && !(source->thread = CreateThread(NULL, 0, deliver, source, 0, NULL)))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	if (FAILED(status)) {
+		free_source(source);
+		return status;
+	}
+	*out = &source->face;
+	return S_OK;
+}
