@@ -165,6 +165,46 @@ static void check_name(HCERTSTORE store)
 	CertFreeCertificateContext(certificate);
 }
 
+static BOOL is_named(const CERT_CONTEXT *certificate)
+{
+	DWORD size = 0;
+	return CertGetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, NULL, &size);
+}
+
+/* What a certificate was given is its own: a duplicate and a link share it, a store gets a copy, and the bytes alone have none of it. */
+static void check_given(const CERT_CONTEXT *certificate)
+{
+	CRYPT_DATA_BLOB name = {sizeof L"A friend", (BYTE *)L"A friend"};
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL), links = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+	const CERT_CONTEXT *const bare = CertCreateCertificateContext(X509_ASN_ENCODING, certificate->pbCertEncoded, certificate->cbCertEncoded);
+	const CERT_CONTEXT *own, *link, *twin, *held = NULL;
+	DWORD count = 0;
+
+	CHECK(bare && !is_named(bare) && !is_named(certificate));
+	CHECK(CertAddCertificateContextToStore(store, bare, CERT_STORE_ADD_ALWAYS, NULL) && CertAddCertificateLinkToStore(links, bare, CERT_STORE_ADD_ALWAYS, &link));
+	CHECK((twin = CertDuplicateCertificateContext(bare)) && CertSetCertificateContextProperty(bare, CERT_FRIENDLY_NAME_PROP_ID, 0, &name));
+	CHECK(is_named(twin) && is_named(link) && !is_named(certificate));
+	CHECK((held = CertEnumCertificatesInStore(store, NULL)) && !is_named(held) && CertFreeCertificateContext(held));
+	/* Put there again, the one in the store takes what it lacks. */
+	CHECK(CertAddCertificateContextToStore(store, bare, CERT_STORE_ADD_USE_EXISTING, &own) && is_named(own));
+	CHECK(CertSetCertificateContextProperty(own, CERT_FRIENDLY_NAME_PROP_ID, 0, NULL) && !is_named(own) && is_named(bare));
+	/* A walk gets past two of the same bytes, and deletes each through a duplicate. */
+	CHECK(CertAddCertificateContextToStore(store, bare, CERT_STORE_ADD_ALWAYS, NULL));
+	for (held = NULL; count < 3 && (held = CertEnumCertificatesInStore(store, held)); ++count)
+		CHECK(is_named(held) == (count == 1));
+	CHECK(count == 2);
+	while ((held = CertEnumCertificatesInStore(store, NULL))) {
+		CHECK(count-- && CertDeleteCertificateFromStore(CertDuplicateCertificateContext(held)));
+		CertFreeCertificateContext(held);
+	}
+	CHECK(!count);
+	CertFreeCertificateContext(own);
+	CertFreeCertificateContext(link);
+	CertFreeCertificateContext(twin);
+	CertFreeCertificateContext(bare);
+	CHECK(CertCloseStore(links, 0) && CertCloseStore(store, 0));
+}
+
 static void check_saving(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list)
 {
 	static BYTE bytes[16384], element[8192];
@@ -414,6 +454,7 @@ int raven_entry(void)
 	check_list(certificate, older, newer);
 	check_adding(certificate, older, newer);
 	check_issuer(certificate, older);
+	check_given(certificate);
 	check_saving(certificate, older);
 	check_system_stores(certificate, older);
 	check_uses(certificate);
