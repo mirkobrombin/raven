@@ -86,3 +86,88 @@ static struct span without_zeros(struct span number)
 	}
 	return number;
 }
+
+/* RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER } */
+static BCRYPT_KEY_HANDLE import_rsa(struct span bits)
+{
+	struct element key, modulus, exponent;
+	BCRYPT_RSAKEY_BLOB header = {BCRYPT_RSAPUBLIC_MAGIC};
+	struct buffer blob = {0};
+
+	if (!der_expect(&bits, DER_SEQUENCE, &key) || !der_expect(&key.content, DER_INTEGER, &modulus) ||
+		!der_expect(&key.content, DER_INTEGER, &exponent))
+		return NULL;
+	modulus.content = without_zeros(modulus.content);
+	exponent.content = without_zeros(exponent.content);
+	header.BitLength = modulus.content.size * 8;
+	header.cbPublicExp = exponent.content.size;
+	header.cbModulus = modulus.content.size;
+	buffer_put(&blob, &header, sizeof header);
+	buffer_put(&blob, exponent.content.data, exponent.content.size);
+	buffer_put(&blob, modulus.content.data, modulus.content.size);
+	return import_blob(BCRYPT_RSA_ALGORITHM, BCRYPT_RSAPUBLIC_BLOB, &blob);
+}
+
+static BCRYPT_KEY_HANDLE import_curve(struct span parameters, struct span point, BOOL agree)
+{
+	struct element curve;
+	struct buffer blob = {0};
+	char oid[64];
+	DWORD at;
+
+	if (!der_expect(&parameters, DER_OID, &curve) || !der_oid_text(curve.content, oid, sizeof oid))
+		return NULL;
+	for (at = 0; at < ARRAYSIZE(curves); ++at)
+		if (!lstrcmpA(oid, curves[at].oid)) {
+			const BCRYPT_ECCKEY_BLOB header = {agree ? curves[at].agree : curves[at].sign, curves[at].bytes};
+			/* Only the point written with both of its coordinates. */
+			if (point.size != 1 + 2 * curves[at].bytes || point.data[0] != 4)
+				break;
+			buffer_put(&blob, &header, sizeof header);
+			buffer_put(&blob, point.data + 1, point.size - 1);
+			return import_blob(agree ? curves[at].agree_name : curves[at].sign_name, BCRYPT_ECCPUBLIC_BLOB, &blob);
+		}
+	return NULL;
+}
+
+BOOL WINAPI CryptImportPublicKeyInfoEx2(DWORD encoding, PCERT_PUBLIC_KEY_INFO info, DWORD flags, void *reserved, BCRYPT_KEY_HANDLE *key)
+{
+	const struct span bits = {info->PublicKey.pbData, info->PublicKey.cbData};
+	const struct span parameters = {info->Algorithm.Parameters.pbData, info->Algorithm.Parameters.cbData};
+
+	*key = NULL;
+	if ((encoding & 0xffff) != X509_ASN_ENCODING) {
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return FALSE;
+	}
+	if (!lstrcmpA(info->Algorithm.pszObjId, szOID_RSA_RSA) || !lstrcmpA(info->Algorithm.pszObjId, szOID_RSA_SSA_PSS))
+		*key = import_rsa(bits);
+	else if (!lstrcmpA(info->Algorithm.pszObjId, szOID_ECC_PUBLIC_KEY))
+		*key = import_curve(parameters, bits, (flags & CRYPT_OID_INFO_PUBKEY_ENCRYPT_KEY_FLAG) != 0);
+	else {
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return FALSE;
+	}
+	if (*key)
+		return TRUE;
+	SetLastError((DWORD)NTE_BAD_PUBLIC_KEY);
+	return FALSE;
+}
+
+/* RSASSA-PSS-params ::= SEQUENCE { [0] hash, [1] mask, [2] salt length INTEGER, [3] trailer }, each with SHA-1's values when left out. */
+static void read_pss(struct span parameters, LPCWSTR *hash, DWORD *salt)
+{
+	struct element all, part, inner;
+	char oid[64];
+
+	*salt = 20;
+	*hash = BCRYPT_SHA1_ALGORITHM;
+	if (!der_expect(&parameters, DER_SEQUENCE, &all))
+		return;
+	while (der_next(&all.content, &part))
+		if (part.tag == 0xa0 && der_expect(&part.content, DER_SEQUENCE, &inner) && der_expect(&inner.content, DER_OID, &part) &&
+			der_oid_text(part.content, oid, sizeof oid))
+			*hash = hash_name(oid);
+		else if (part.tag == 0xa2 && der_expect(&part.content, DER_INTEGER, &inner) && inner.content.size && inner.content.size <= 2)
+			*salt = inner.content.size == 1 ? inner.content.data[0] : inner.content.data[0] << 8 | inner.content.data[1];
+}
