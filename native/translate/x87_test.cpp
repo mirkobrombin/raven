@@ -208,6 +208,8 @@ int main(int argc, char **argv)
 			problems.push_back(std::move(problem));
 		for (std::string &problem : x87_oracle::check_core_calls(runtime, cache, add, top, at, buffer))
 			problems.push_back(std::move(problem));
+		for (std::string &problem : x87_oracle::check_regions(runtime, cache, add, top, at, buffer))
+			problems.push_back(std::move(problem));
 		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++failures;

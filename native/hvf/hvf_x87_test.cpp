@@ -113,6 +113,8 @@ int main(int argc, char **argv)
 			problems.push_back(std::move(problem));
 		for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
 			problems.push_back(std::move(problem));
+		for (std::string &problem : translate::x87_oracle::check_regions(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+			problems.push_back(std::move(problem));
 		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++report.failures;

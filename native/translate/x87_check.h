@@ -520,16 +520,15 @@ inline std::vector<std::string> check_rounding(Runtime &runtime, const std::func
 	return problems;
 }
 
-// The oracle passes whether an instruction calls the x87 core or not. Which ones do: a gate that counts and goes on to the real one
-// stands in for CpuState::x87_gate. cache is the runtime's.
-inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator &cache,
-	const std::function<uint64_t(const std::vector<uint8_t> &)> &add, uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+// Code that counts its calls and goes on at target: it stands in for a pointer to the x87 core in CpuState. cache is the runtime's.
+struct CountingEntry {
+	uint64_t &calls;
+	uint64_t address;
+};
+
+inline CountingEntry counting_entry(CodeAllocator &cache, uint64_t target)
 {
-	std::vector<std::string> problems;
-	CpuState &state = runtime.state();
 	const CodeAllocator::Data counter = cache.allocate_data(16);
-	uint64_t &calls = *static_cast<uint64_t *>(counter.host);
-	const uint64_t gate = state.x87_gate;
 	a64::Assembler a;
 	a.mov_imm(17, counter.address);
 	a.ldr(10, 17, 0, 8);
@@ -538,11 +537,24 @@ inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator
 	// The registers a gate need not keep.
 	a.mov_imm(7, 0x7777);
 	a.mov_imm(6, 0x6666);
-	a.mov_imm(17, gate);
+	a.mov_imm(17, target);
 	a.br(17);
-	uint8_t *const counting = cache.allocate(a.words.size() * 4);
-	cache.write(counting, a.words.data(), a.words.size() * 4);
-	state.x87_gate = reinterpret_cast<uint64_t>(counting);
+	uint8_t *const code = cache.allocate(a.words.size() * 4);
+	cache.write(code, a.words.data(), a.words.size() * 4);
+	return {*static_cast<uint64_t *>(counter.host), reinterpret_cast<uint64_t>(code)};
+}
+
+// The oracle passes whether an instruction calls the x87 core or not. Which ones do: a gate that counts and goes on to the real one
+// stands in for CpuState::x87_gate.
+inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator &cache,
+	const std::function<uint64_t(const std::vector<uint8_t> &)> &add, uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+{
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	const uint64_t gate = state.x87_gate;
+	const CountingEntry counting = counting_entry(cache, gate);
+	uint64_t &calls = counting.calls;
+	state.x87_gate = counting.address;
 
 	auto run = [&](std::vector<uint8_t> code) {
 		state.gpr[rsp] = stack_top;
@@ -609,6 +621,151 @@ inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator
 	if (calls != 2 || significand != uint64_t(1) << 63 || exponent != 0x3bcd)
 		problems.push_back("the second load of one denormal gave " + std::to_string(significand) + ", " + std::to_string(exponent) + " after " +
 			std::to_string(calls) + " calls");
+	state.x87_gate = gate;
+	return problems;
+}
+
+// Consecutive x87 instructions that call the core more than once: the registers it may use are saved before the first call and come back
+// after the last, so in between they are in CpuState alone. The gate, which saves them for one call, must not run; and what is in them
+// must reach every operand's address, the instructions after, and an #MF on the way.
+inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &cache,
+	const std::function<uint64_t(const std::vector<uint8_t> &)> &add, uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+{
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	const uint64_t gate = state.x87_gate;
+	const CountingEntry counting = counting_entry(cache, gate);
+	state.x87_gate = counting.address;
+	constexpr uint8_t kept[] = {rax, rcx, rdx, 8, 9, 10, 11};
+	constexpr uint8_t rdi = 7;
+	const auto number = [](uint64_t value) {
+		char text[24];
+		std::snprintf(text, sizeof text, "%#llx", static_cast<unsigned long long>(value));
+		return std::string(text);
+	};
+	// The registers a program must leave.
+	uint64_t expected[16];
+	// Slot i of the buffer holds the double 2^i, but for slot 7, zero; the seven registers point at slots 0-6, or hold those indices.
+	const auto prepare = [&](bool indices) {
+		std::memset(buffer_host, 0, 256);
+		for (unsigned i = 0; i < 7; ++i) {
+			const double value = 1 << i;
+			std::memcpy(buffer_host + 8 * i, &value, 8);
+		}
+		for (unsigned r = 0; r < 16; ++r)
+			state.gpr[r] = 0x1111111111111111 * r + 0x0123456789abcdef;
+		for (unsigned i = 0; i < 7; ++i)
+			state.gpr[kept[i]] = indices ? i : buffer + 8 * i;
+		state.gpr[rdi] = 1ull << 63;
+		state.gpr[rsp] = stack_top;
+		state.gpr[r15] = buffer;
+		state.nzcv = 1ull << 31 | 1ull << 28;
+		state.parity_source = 3;
+		state.adjust_source = 0x10;
+		state.x87 = X87State{};
+		std::memcpy(expected, state.gpr, sizeof expected);
+		counting.calls = 0;
+	};
+	const auto check = [&](const std::string &name, uint64_t flags) {
+		for (unsigned r = 0; r < 16; ++r)
+			if (state.gpr[r] != expected[r])
+				problems.push_back(name + ": register " + std::to_string(r) + " is " + number(state.gpr[r]));
+		if (flags_of(state) != flags)
+			problems.push_back(name + ": the flags are " + number(flags_of(state)) + ", not " + number(flags));
+		if (counting.calls)
+			problems.push_back(name + ": the registers were saved for one call " + std::to_string(counting.calls) + " times");
+	};
+	// What add rdi, rdi leaves for 2^63, besides 0: CF and OF, with C in the other form than the core knows.
+	constexpr uint64_t carried = CF | OF | ZF | PF;
+
+	// add rdi, rdi; fldz; fadd st, st, a call before the first operand; for each register R: OP qword [R] or [r15 + R * 8];
+	// fstp qword [r15 + 0x80]; ret, OP adding in one instruction, or loading (inline) and adding with faddp.
+	for (const bool index : {false, true})
+		for (const bool load : {false, true}) {
+			prepare(index);
+			expected[rdi] = 0;
+			std::vector<uint8_t> code = {0x48, 0x01, 0xff, 0xd9, 0xee, 0xd8, 0xc0};
+			const auto put = [&](std::initializer_list<unsigned> bytes) {
+				for (const unsigned byte : bytes)
+					code.push_back(static_cast<uint8_t>(byte));
+			};
+			for (const uint8_t reg : kept) {
+				const unsigned low = reg & 7u, high = reg >> 3;
+				const unsigned op = load ? 0xdd : 0xdc;
+				if (index)
+					put({0x41 | high << 1, op, 0x04, 0xc7 | low << 3});
+				else
+					put({0x40 | high, op, low});
+				if (load)
+					put({0xde, 0xc1});
+			}
+			put({0x41, 0xdd, 0x9f, 0x80, 0, 0, 0, 0xc3});
+			const RunResult result = runtime.call(add(code));
+			double sum;
+			std::memcpy(&sum, buffer_host + 0x80, 8);
+			const std::string name = std::string(load ? "fld and faddp" : "fadd") + " with each register as " + (index ? "index" : "base");
+			if (result.reason != ExitReason::returned || sum != 127)
+				problems.push_back(name + ": exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", sum " + std::to_string(sum));
+			check(name, carried);
+		}
+
+	// Between two calls, an inline load that its slow path finishes, of zero through RCX, then of 2 through the same register: add rdi, rdi;
+	// fld1; fadd st, st; fld qword [rcx + 48]; fld qword [rcx]; faddp; faddp; fmul qword [rdx]; fstp qword [r15 + 0x80]; ret.
+	prepare(false);
+	expected[rdi] = 0;
+	RunResult result = runtime.call(add({0x48, 0x01, 0xff, 0xd9, 0xe8, 0xd8, 0xc0, 0xdd, 0x41, 0x30, 0xdd, 0x01, 0xde, 0xc1, 0xde, 0xc1, 0xdc,
+		0x0a, 0x41, 0xdd, 0x9f, 0x80, 0, 0, 0, 0xc3}));
+	double value;
+	std::memcpy(&value, buffer_host + 0x80, 8);
+	if (result.reason != ExitReason::returned || value != 16)
+		problems.push_back("a load of zero between two calls: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " +
+			std::to_string(value));
+	check("a load of zero between two calls", carried);
+
+	// #MF: add rdi, rdi; fld1; fldz; fdivp, which divides by zero, unmasked; then what finds it pending: in the last call, before others, in
+	// an inline instruction, and after fnstsw ax, which does not wait and writes AX.
+	struct Pending {
+		const char *name;
+		std::vector<uint8_t> code;
+		uint64_t at;
+		bool stores_status;
+	};
+	const std::vector<Pending> stops = {
+		{"#MF in the last call", {0xd8, 0xc0}, 0, false},
+		{"#MF before two more calls", {0xd8, 0xc0, 0xd8, 0xc8, 0xd8, 0xc8}, 0, false},
+		{"#MF in a call with an operand in memory", {0xdc, 0x01, 0xd8, 0xc8}, 0, false},
+		{"#MF in an inline load", {0xdd, 0x01, 0xd8, 0xc0}, 0, false},
+		{"#MF after fnstsw ax", {0xdf, 0xe0, 0xd8, 0xc0}, 2, true},
+	};
+	for (const Pending &stop : stops) {
+		prepare(false);
+		state.x87.fcw = 0x37b;
+		std::vector<uint8_t> code = {0x48, 0x01, 0xff, 0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9};
+		const uint64_t at = code.size() + stop.at;
+		code.insert(code.end(), stop.code.begin(), stop.code.end());
+		// cmp rbx, rbx; mov ecx, 1; ret
+		code.insert(code.end(), {0x48, 0x39, 0xdb, 0xb9, 1, 0, 0, 0, 0xc3});
+		const uint64_t address = add(code);
+		result = runtime.call(address);
+		if (result.reason != ExitReason::fault || result.value != address + at || state.exit_info != uint64_t(FaultKind::x87))
+			problems.push_back(std::string(stop.name) + ": exit " + std::to_string(static_cast<unsigned>(result.reason)) + " at " +
+				number(result.value - address));
+		expected[rdi] = 0;
+		if (stop.stores_status)
+			expected[rax] = (expected[rax] & ~uint64_t(0xffff)) | state.x87.fsw;
+		check(stop.name, carried);
+	}
+
+	// Flags written and read by the core within a region, and after it: fld1; fldz; fcomi st, st(1) (0 below 1: CF); fcmovb st, st(1);
+	// fstp qword [r15 + 0x80]; setb bl; ret.
+	prepare(false);
+	result = runtime.call(add({0xd9, 0xe8, 0xd9, 0xee, 0xdb, 0xf1, 0xda, 0xc1, 0x41, 0xdd, 0x9f, 0x80, 0, 0, 0, 0x0f, 0x92, 0xc3, 0xc3}));
+	std::memcpy(&value, buffer_host + 0x80, 8);
+	if (result.reason != ExitReason::returned || value != 1 || (state.gpr[rbx] & 0xff) != 1)
+		problems.push_back("fcomi, fcmovb and setb: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " + std::to_string(value) +
+			", bl " + number(state.gpr[rbx] & 0xff));
+	expected[rbx] = state.gpr[rbx];
+	check("fcomi, fcmovb and setb", CF);
 	state.x87_gate = gate;
 	return problems;
 }
