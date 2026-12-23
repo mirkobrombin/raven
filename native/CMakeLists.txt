@@ -7357,7 +7357,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${wininet_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lwinhttp -lbcrypt -lshlwapi -lshell32 -ladvapi32 -luser32 -liphlpapi -lws2_32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll
                         ${wininet_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lwinhttp -lbcrypt -lshlwapi -lshell32 -ladvapi32 -luser32 -liphlpapi -lws2_32 -lkernel32 -lgcc
-                    DEPENDS ${wininet_sources} ${wininet_source}/internet.h ${wininet_source}/wire.h ${wininet_source}/cache.h ${wininet_source}/ftp.h VERBATIM)
+                    DEPENDS ${wininet_sources} ${wininet_source}/internet.h ${wininet_source}/wire.h ${wininet_source}/cache.h ${wininet_source}/ftp.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dialogs/template.h VERBATIM)
                 add_custom_target(wininet_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 # raven-crypt32.dll for each width: the cryptographic messages and the certificates crypt32.dll makes, in front of the host's part.
@@ -8974,6 +8974,82 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(winscard_fixture${width} ALL DEPENDS ${winscard_client} winscard_component)
                     add_test(NAME native_winscard_x${width} COMMAND raven --run-process --execution=native ${winscard_client})
                     set_tests_properties(native_winscard_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # The libraries of devices the runtime shows none of, for each width: a Bluetooth radio (under both names of its library), USB
+                # devices without a driver and the security chip.
+                foreach(device bluetooth/bluetooth:bluetoothapis.dll bluetooth/bluetooth:bthprops.cpl winusb/winusb:winusb.dll tbs/tbs:tbs.dll)
+                    string(REPLACE ":" ";" device ${device})
+                    list(GET device 0 device_source)
+                    list(GET device 1 device_library)
+                    set(device_source ${PROJECT_SOURCE_DIR}/native/guest/raven-${device_source}.c)
+                    set(device_outputs ${CMAKE_CURRENT_BINARY_DIR}/${device_library} ${CMAKE_CURRENT_BINARY_DIR}/x86/${device_library})
+                    add_custom_command(OUTPUT ${device_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${device_library}
+                            ${device_source} -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${device_library} ${device_source} -lkernel32 -lgcc
+                        DEPENDS ${device_source} VERBATIM)
+                    add_custom_target(${device_library}_component ALL DEPENDS ${device_outputs})
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${device_outputs})
+                endforeach()
+                foreach(width 64 32)
+                    set(absent_devices_client ${CMAKE_CURRENT_BINARY_DIR}/absent-devices${width}.exe)
+                    add_custom_command(OUTPUT ${absent_devices_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${absent_devices_client} ${LOADER_SOURCES}/absent_devices_client.c -lbthprops -lwinusb -ltbs -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/absent_devices_client.c VERBATIM)
+                    add_custom_target(absent_devices_fixture${width} ALL DEPENDS ${absent_devices_client})
+                    add_test(NAME native_absent_devices_x${width} COMMAND raven --run-process --execution=native ${absent_devices_client})
+                    set_tests_properties(native_absent_devices_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # authz.dll, the access checks programs make for clients of their own, for each width.
+                set(authz_source ${PROJECT_SOURCE_DIR}/native/guest/raven-authz)
+                set(authz_sources ${authz_source}/context.c ${authz_source}/access.c ${authz_source}/audit.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/authz.dll
+                        ${authz_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll ${authz_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -lkernel32 -lgcc
+                    DEPENDS ${authz_sources} ${authz_source}/authz.h VERBATIM)
+                add_custom_target(authz_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
+                foreach(width 64 32)
+                    set(authz_client ${CMAKE_CURRENT_BINARY_DIR}/authz-client${width}.exe)
+                    add_custom_command(OUTPUT ${authz_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${authz_client} ${LOADER_SOURCES}/authz_client.c -lauthz -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/authz_client.c VERBATIM)
+                    add_custom_target(authz_fixture${width} ALL DEPENDS ${authz_client})
+                    add_test(NAME native_authz_x${width} COMMAND raven --run-process --execution=native ${authz_client})
+                    set_tests_properties(native_authz_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # credui.dll, the questions for a user name and a password, for each width.
+                set(credui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-credui)
+                set(credui_sources ${credui_source}/dialog.c ${credui_source}/prompt.c ${credui_source}/pack.c ${credui_source}/console.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/credui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/credui.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/credui.dll
+                        ${credui_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lcrypt32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/credui.dll ${credui_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lcrypt32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${credui_sources} ${credui_source}/credui.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dialogs/template.h VERBATIM)
+                add_custom_target(credui_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/credui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/credui.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/credui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/credui.dll)
+                foreach(width 64 32)
+                    set(credui_client ${CMAKE_CURRENT_BINARY_DIR}/credui-client${width}.exe)
+                    add_custom_command(OUTPUT ${credui_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${credui_client} ${LOADER_SOURCES}/credui_client.c -lcredui -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/credui_client.c VERBATIM)
+                    add_custom_target(credui_fixture${width} ALL DEPENDS ${credui_client})
+                    add_test(NAME native_credui_x${width} COMMAND raven --run-process --execution=native ${credui_client})
+                    set_tests_properties(native_credui_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/credui-prefix${width})
                 endforeach()
                 # The import libraries of ravenhost.dll's sound calls, which the guest audio components link against.
                 set(winmm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm)
