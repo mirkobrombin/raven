@@ -2,6 +2,7 @@
 #include "child_process.h"
 #include "kernel_context.h"
 #include "nls.h"
+#include "shared_names.h"
 #include "text.h"
 
 #include <algorithm>
@@ -452,24 +453,6 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(call[0]);
 	});
 
-	// One atom table serves the local and global names; atoms count from 0xc000. Integer atoms take no entry: they pass through, also
-	// as the decimal text "#1234", which programs compare against the number.
-	struct AtomEntry {
-		std::u16string text;
-		uint16_t atom;
-		uint32_t references;
-	};
-	struct Atoms {
-		std::map<std::u16string, AtomEntry> names;
-		uint16_t next = 0xc000;
-	};
-	const auto atoms = std::make_shared<Atoms>();
-	const auto key = [](std::u16string text) {
-		for (auto &c : text)
-			if (c >= 'A' && c <= 'Z')
-				c = char16_t(c + 32);
-		return text;
-	};
 	// The number of a "#1234" name, zero for one outside the integer atoms' range; empty for a name that is not a number.
 	const auto integer_atom = [](const std::u16string &text) -> std::optional<uint16_t> {
 		if (text.size() < 2 || text[0] != u'#')
@@ -482,65 +465,34 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		}
 		return uint16_t(value < 0xc000 ? value : 0);
 	};
-	const auto add_atom = [atoms, key, integer_atom](ApiCall &call) {
-		if (call[0] < 0x10000) {
-			call.ret(call[0]);
-			return;
-		}
-		const auto text = atom_text(call, call[0]);
-		if (text.empty() || text.size() > 255) {
-			call.fail(87, 0);
-			return;
-		}
-		if (const auto number = integer_atom(text)) {
-			if (*number) call.ret(*number);
-			else call.fail(87, 0);
-			return;
-		}
-		auto found = atoms->names.find(key(text));
-		if (found == atoms->names.end()) {
-			if (atoms->next == 0xffff) {
-				call.fail(8, 0);
+	// The local atoms are this process's, the global ones the prefix's; both count from 0xc000. Integer atoms take no entry: they pass
+	// through, also as the decimal text "#1234", which programs compare against the number.
+	const auto local_atoms = std::make_shared<SharedNames>(std::string());
+	for (const bool global : {false, true}) {
+		const std::string prefix = global ? "Global" : "";
+		SharedNames *const atoms = global ? &global_atoms() : local_atoms.get();
+		const auto look = [atoms, local_atoms, integer_atom](ApiCall &call, bool add) {
+			if (call[0] < 0x10000) {
+				call.ret(call[0]);
 				return;
 			}
-			found = atoms->names.emplace(key(text), AtomEntry{text, atoms->next++, 0}).first;
-		}
-		++found->second.references;
-		call.ret(found->second.atom);
-	};
-	const auto find_atom = [atoms, key, integer_atom](ApiCall &call) {
-		if (call[0] < 0x10000) {
-			call.ret(call[0]);
-			return;
-		}
-		const auto text = atom_text(call, call[0]);
-		if (const auto number = integer_atom(text)) {
-			if (*number) call.ret(*number);
-			else call.fail(87, 0);
-			return;
-		}
-		const auto found = atoms->names.find(key(text));
-		if (found == atoms->names.end())
-			call.fail(2, 0);
-		else
-			call.ret(found->second.atom);
-	};
-	const auto delete_atom = [atoms](ApiCall &call) {
-		if (call.u32(0) < 0xc000) {
-			call.ret(0);
-			return;
-		}
-		for (auto found = atoms->names.begin(); found != atoms->names.end(); ++found)
-			if (found->second.atom == call.u32(0)) {
-				if (--found->second.references == 0)
-					atoms->names.erase(found);
-				call.ret(0);
+			const auto text = atom_text(call, call[0]);
+			if (text.empty() || text.size() > 255) {
+				call.fail(87, 0);
 				return;
 			}
-		call.fail(6, call.u32(0));
-	};
-	const auto atom_name = [atoms](ApiCall &call) {
-		const auto answer = [&](const std::u16string &text) {
+			if (const auto number = integer_atom(text)) {
+				if (*number) call.ret(*number);
+				else call.fail(87, 0);
+				return;
+			}
+			const uint16_t atom = add ? atoms->add(text, true) : atoms->find(text, true);
+			if (atom)
+				call.ret(atom);
+			else
+				call.fail(add ? 8 : 2, 0);
+		};
+		registry.add(prefix + "AddAtomW", 1, [look](ApiCall &call) { look(call, true); });
 			const size_t capacity = call.u32(2);
 			if (!capacity) {
 				call.fail(122, 0);
