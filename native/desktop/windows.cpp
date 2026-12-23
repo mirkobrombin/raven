@@ -1345,6 +1345,11 @@ std::optional<uint64_t> NativeWindows::send_foreign(uint64_t window,uint32_t mes
 		if (size) data=process.read_memory(pointer,size);
 		lparam=value;
 	}
+	// The owner may send messages of its own to windows here before it answers, as a DDE server does.
+	return send_foreign_message(window,message,wparam,lparam,data,timeout,[this] {
+		serve_sent();
+		answer_foreign_sends();
+	});
 }
 
 uint32_t NativeWindows::owner(uint64_t window) const
@@ -1947,6 +1952,8 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 		collect_input(std::chrono::milliseconds(0));
 		if (alone && pending_for(me)) throw ApiNeedsTurn{};
 		deliver_pending();
+		// A message that carries memory takes a block of the guest's heap, which only the turn can call.
+		if (alone && (kinds & 0x8) && foreign_frames_stamp()!=posts_stamp) throw ApiNeedsTurn{};
 		if (kinds & 0x8) import_foreign_posts();
 		if (alone && (kinds & 0x40) && foreign_frames_stamp()!=sends_stamp) throw ApiNeedsTurn{};
 		if (kinds & 0x40) answer_foreign_sends();
@@ -2224,6 +2231,11 @@ uint16_t NativeWindows::atom(uint64_t name, uint64_t instance)
 
 uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam)
 {
+	// A program that does not answer keeps a broadcast for a few seconds, after which Windows takes it for a hung one.
+	if (to_every_window(handle)) {
+		send_to_all(message,wparam,lparam,std::chrono::seconds(5));
+		return 1;
+	}
 	const bool posted=std::exchange(dispatching,false);
 	const auto *window=std::as_const(objects).window(handle);
 	if (!window) {
@@ -3702,22 +3714,23 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (int32_t(args[2])>0) result=copy_window_text(args[0],args[1],uint32_t(args[2]));
 		}
 		else if (name=="PostMessageW") { post(args[0],uint32_t(args[1]),args[2],args[3]); result=1; }
-		// A notification does not wait for the receiver: a broadcast, such as a changed setting announced to every window, needs no
-		// delivery here since no other program's windows listen; one window gets it in its queue.
+		// A notification does not wait for the receivers, which get it in their queues.
 		else if (name=="SendNotifyMessageW") {
-			if (args[0]!=0xffff && args[0]!=0xffffffffffffffffULL) post(args[0],uint32_t(args[1]),args[2],args[3]);
+			post(args[0],uint32_t(args[1]),args[2],args[3]);
 			result=1;
 		}
 		// SendMessageCallbackW: a window of this thread answers at once and the callback follows its procedure; one of another thread
 		// answers in that thread without this one waiting. With no callback and 1 as its data the message waits as a sent one for a
-		// window of this thread too, as Windows has it, until the thread next looks at its messages. A broadcast reaches no window, as
-		// no other program's windows listen.
+		// window of this thread too, as Windows has it, until the thread next looks at its messages. A broadcast calls no routine back.
 		else if (name=="SendMessageCallbackW") {
 			const auto callback_arguments=process.api_arguments(6);
 			const auto *window=std::as_const(objects).window(args[0]);
 			const auto me=environment.thread_id();
 			const bool queued=!callback_arguments[4] && callback_arguments[5]==1;
-			if (args[0]==0xffff || args[0]==0xffffffffffffffffULL) result=1;
+			if (to_every_window(args[0])) {
+				post(args[0],uint32_t(args[1]),args[2],args[3]);
+				result=1;
+			}
 			else if (!window) throw uint32_t(1400);
 			else if ((window->thread && me && window->thread!=me) || (queued && (window->thread ? window->thread : me))) {
 				auto item=std::make_shared<SentMessage>(SentMessage{args[0],uint32_t(args[1]),args[2],args[3],0,window->thread ? window->thread : me});
@@ -3817,11 +3830,11 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			result=objects.window_class(id)->atom;
 		} else if (creation) result=create(args);
 		else if (name=="SendMessageW") result=send(args[0],uint32_t(args[1]),args[2],args[3]);
-		// A broadcast, such as a changed setting announced to every window, needs no delivery as no other program's windows listen; a
-		// window of the process answers at once, so the time limit never runs out.
+		// A window of the process answers at once, so only another program's can let the time limit run out.
 		else if (name=="SendMessageTimeoutW") {
 			uint64_t answer=0;
-			if (args[0]!=0xffff && args[0]!=0xffffffffffffffffULL) {
+			if (to_every_window(args[0])) answer=send_to_all(uint32_t(args[1]),args[2],args[3],std::chrono::milliseconds(uint32_t(args[5])));
+			else {
 				if (std::as_const(objects).window(args[0])) answer=send(args[0],uint32_t(args[1]),args[2],args[3]);
 				else if (!foreign_window_size(args[0])) throw uint32_t(1400);
 				else if (const auto foreign=send_foreign(args[0],uint32_t(args[1]),args[2],args[3],std::chrono::milliseconds(uint32_t(args[5])))) answer=*foreign;
@@ -3950,7 +3963,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			const auto error=objects.unregister_class(atom(args[0],args[1]));
 			if (error) throw error;
 			result=1;
-		} else result=objects.window(args[0])!=nullptr || (name=="IsWindow" && foreign_window_size(args[0]).has_value());
+		} else result=objects.window(args[0])!=nullptr || foreign_window_size(args[0]).has_value();
 	} catch (uint32_t error) { environment.set_last_error(error); }
 	catch (const std::bad_alloc &) { environment.set_last_error(8); }
 	catch (const std::runtime_error &failure) {
