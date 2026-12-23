@@ -9127,6 +9127,44 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
+                # GStreamer reads media files on the host: the tests are registered only where it can also make the film they read.
+                find_program(RAVEN_GST_LAUNCH gst-launch-1.0)
+                find_program(RAVEN_GST_INSPECT gst-inspect-1.0)
+                set(RAVEN_MEDIA_FILMS OFF)
+                if(RAVEN_GST_LAUNCH AND RAVEN_GST_INSPECT)
+                    set(RAVEN_MEDIA_FILMS ON)
+                    foreach(element parsebin videotestsrc audiotestsrc theoraenc theoradec vorbisenc vorbisdec oggmux)
+                        execute_process(COMMAND ${RAVEN_GST_INSPECT} ${element} RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(NOT element_missing EQUAL 0)
+                            set(RAVEN_MEDIA_FILMS OFF)
+                        endif()
+                    endforeach()
+                endif()
+                if(RAVEN_MEDIA_FILMS)
+                    set(media_film ${CMAKE_CURRENT_BINARY_DIR}/film.ogg)
+                    add_custom_command(OUTPUT ${media_film}
+                        COMMAND ${RAVEN_GST_LAUNCH} -q oggmux name=mux ! filesink location=${media_film}
+                            videotestsrc num-buffers=10 ! video/x-raw,width=64,height=48,framerate=10/1 ! theoraenc ! mux.
+                            audiotestsrc num-buffers=43 ! audio/x-raw,rate=44100,channels=1 ! audioconvert ! vorbisenc ! mux. VERBATIM)
+                    add_custom_target(media_film_fixture ALL DEPENDS ${media_film})
+                    add_executable(media_decoder_test nt/media_decoder_test.cpp)
+                    target_link_libraries(media_decoder_test PRIVATE raven_cpu)
+                    add_test(NAME native_media_decoder COMMAND media_decoder_test ${media_film})
+                    set_tests_properties(native_media_decoder PROPERTIES TIMEOUT 60)
+                    foreach(width 64 32)
+                        set(mfreadwrite_client ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite-client${width}.exe)
+                        add_custom_command(OUTPUT ${mfreadwrite_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mfreadwrite_client} ${LOADER_SOURCES}/mfreadwrite_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmfreadwrite -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mfreadwrite_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mfreadwrite_fixture${width} ALL DEPENDS ${mfreadwrite_client})
+                        string(REPLACE "/" "\\" film_path "Z:${media_film}")
+                        add_test(NAME native_mfreadwrite_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mfreadwrite_client} -- ${film_path})
+                        set_tests_properties(native_mfreadwrite_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
+                endif()
                 # The import libraries of ravenhost.dll's sound calls, which the guest audio components link against.
                 set(winmm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a
