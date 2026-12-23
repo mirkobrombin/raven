@@ -531,3 +531,85 @@ static BOOL register_classes(void)
 	service_message = RegisterWindowMessageW(L"RavenDdeService");
 	return service_message != 0;
 }
+
+static UINT initialize(LPDWORD id, PFNCALLBACK callback, DWORD flags, DWORD reserved, BOOL wide)
+{
+	struct instance *instance;
+	if (!id || reserved)
+		return DMLERR_INVALIDPARAMETER;
+	/* A nonzero identifier asks to initialize that instance again, with new flags. */
+	if (*id) {
+		instance = dde_instance(*id);
+		if (!instance)
+			return DMLERR_INVALIDPARAMETER;
+		instance->callback = callback;
+		instance->flags = flags;
+		return DMLERR_NO_ERROR;
+	}
+	instance = register_classes() ? dde_allocate(sizeof *instance) : NULL;
+	if (!instance)
+		return DMLERR_SYS_ERROR;
+	instance->thread = GetCurrentThreadId();
+	instance->callback = callback;
+	instance->flags = flags;
+	instance->wide = wide;
+	instance->filter = TRUE;
+	instance->window = CreateWindowExW(0, name_window, NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, User32Instance, NULL);
+	if (!instance->window) {
+		dde_free(instance);
+		return DMLERR_SYS_ERROR;
+	}
+	SetWindowLongPtrW(instance->window, 0, (LONG_PTR)instance);
+	EnterCriticalSection(&dde_lock);
+	*id = instance->id = ++last_instance;
+	instance->next = every_instance;
+	every_instance = instance;
+	LeaveCriticalSection(&dde_lock);
+	return DMLERR_NO_ERROR;
+}
+
+UINT WINAPI DdeInitializeW(LPDWORD id, PFNCALLBACK callback, DWORD flags, DWORD reserved) { return initialize(id, callback, flags, reserved, TRUE); }
+UINT WINAPI DdeInitializeA(LPDWORD id, PFNCALLBACK callback, DWORD flags, DWORD reserved) { return initialize(id, callback, flags, reserved, FALSE); }
+
+BOOL WINAPI DdeUninitialize(DWORD id)
+{
+	struct instance *instance = dde_instance(id), **at;
+	struct conversation *conversation, *next;
+	if (!instance)
+		return FALSE;
+	while (instance->services)
+		drop_service(instance, &instance->services);
+	for (conversation = instance->conversations; conversation; conversation = next) {
+		++conversation->uses;
+		dde_end_conversation(conversation, TRUE, DMLERR_NO_CONV_ESTABLISHED);
+		if (!conversation->ended) {
+			conversation->ended = TRUE;
+			dde_release_conversation(conversation);
+		}
+		next = conversation->next;
+		dde_release_conversation(conversation);
+	}
+	while (instance->strings)
+		drop_string(instance, instance->strings->atom);
+	EnterCriticalSection(&dde_lock);
+	for (at = &every_instance; *at && *at != instance; at = &(*at)->next)
+		;
+	if (*at)
+		*at = instance->next;
+	LeaveCriticalSection(&dde_lock);
+	DestroyWindow(instance->window);
+	dde_free(instance);
+	return TRUE;
+}
+
+/* The instance's last error, which is then cleared. */
+UINT WINAPI DdeGetLastError(DWORD id)
+{
+	struct instance *instance = dde_instance(id);
+	UINT error;
+	if (!instance)
+		return DMLERR_INVALIDPARAMETER;
+	error = instance->error;
+	instance->error = DMLERR_NO_ERROR;
+	return error;
+}
