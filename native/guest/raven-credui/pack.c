@@ -88,3 +88,97 @@ static WCHAR *unprotect(const WCHAR *text)
 }
 
 /* ---- packing ---- */
+
+static void put_field(BYTE *buffer, DWORD width, int field, const WCHAR *text, DWORD *at)
+{
+	const DWORD size = lstrlenW(text) * sizeof *text;
+	BYTE *const place = buffer + width + field * 2 * width;
+
+	*(USHORT *)place = *(USHORT *)(place + 2) = (USHORT)size;
+	*(DWORD *)(place + width) = *at;
+	CopyMemory(buffer + *at, text, size);
+	*at += size;
+}
+
+static BOOL pack(DWORD flags, const WCHAR *user, const WCHAR *password, BYTE *buffer, DWORD *room)
+{
+	const DWORD width = pointer_width(flags);
+	const DWORD needed = head_size(width) + (lstrlenW(user) + lstrlenW(password)) * sizeof(WCHAR);
+	const DWORD given = *room;
+	DWORD at = head_size(width);
+
+	/* The length of a text is told in two bytes. */
+	if (lstrlenW(user) > CREDUI_MAX_USERNAME_LENGTH || lstrlenW(password) > 0x7fff)
+		return fail(ERROR_INVALID_PARAMETER);
+	*room = needed;
+	if (!buffer || given < needed)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	ZeroMemory(buffer, at);
+	*(DWORD *)buffer = interactive_logon;
+	put_field(buffer, width, domain_field, L"", &at);
+	put_field(buffer, width, user_field, user, &at);
+	put_field(buffer, width, password_field, password, &at);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI CredPackAuthenticationBufferW(DWORD flags, LPWSTR user, LPWSTR password, PBYTE buffer, DWORD *room)
+{
+	WCHAR *sealed;
+	BOOL done;
+
+	if (!user || !password || !room)
+		return fail(ERROR_INVALID_PARAMETER);
+	/* Accounts of identity providers have buffers of a form only those know. */
+	if (flags & CRED_PACK_ID_PROVIDER_CREDENTIALS)
+		return fail(ERROR_NOT_SUPPORTED);
+	if (!(flags & CRED_PACK_PROTECTED_CREDENTIALS))
+		return pack(flags, user, password, buffer, room);
+	sealed = protect(password);
+	if (!sealed)
+		return FALSE;
+	done = pack(flags, user, sealed, buffer, room);
+	release(sealed);
+	return done;
+}
+
+EXPORT BOOL WINAPI CredPackAuthenticationBufferA(DWORD flags, LPSTR user, LPSTR password, PBYTE buffer, DWORD *room)
+{
+	WCHAR *const wide_user = widen(user), *const wide_password = widen(password);
+	const BOOL done = CredPackAuthenticationBufferW(flags, wide_user, wide_password, buffer, room);
+
+	release(wide_user);
+	wipe_text(wide_password);
+	return done;
+}
+
+/* ---- unpacking ---- */
+
+static WCHAR *get_field(const BYTE *buffer, DWORD size, DWORD width, int field)
+{
+	const BYTE *const place = buffer + width + field * 2 * width;
+	const DWORD length = *(const USHORT *)place, at = *(const DWORD *)(place + width);
+	WCHAR *text;
+
+	if (length % sizeof *text || at > size || length > size - at || (length && at < head_size(width) - 8)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return NULL;
+	}
+	text = allocate(length + sizeof *text);
+	if (text)
+		CopyMemory(text, buffer + at, length);
+	return text;
+}
+
+struct unpacked {
+	WCHAR *user, *domain, *password;
+};
+
+static void free_unpacked(struct unpacked *parts)
+{
+	const DWORD error = GetLastError();
+
+	release(parts->user);
+	release(parts->domain);
+	wipe_text(parts->password);
+	SetLastError(error);
+}
