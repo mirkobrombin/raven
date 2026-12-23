@@ -143,3 +143,98 @@ struct ListLayout {
 		size = info.size();
 	}
 };
+
+// CRL_CONTEXT, which lies as CERT_CONTEXT does, its CRL_INFO and everything they point at.
+std::vector<uint8_t> list_image(const Encoding &encoded, X509_CRL *list, size_t width, uint64_t base, uint64_t store)
+{
+	GuestImage image{width, base, {}};
+	const ListLayout layout(width);
+	const EntryLayout entry(width);
+	image.reserve(5 * width);
+	const size_t info = image.reserve(layout.size);
+	image.put32(0, 0x10001);
+	image.put32(2 * width, uint32_t(encoded.size()));
+	image.put_bytes(width, encoded);
+	image.put_pointer(3 * width, base + info);
+	image.put_pointer(4 * width, store);
+	const X509_ALGOR *algorithm = nullptr;
+	const ASN1_BIT_STRING *signature = nullptr;
+	X509_CRL_get0_signature(list, &signature, &algorithm);
+	image.put32(info + layout.version, uint32_t(X509_CRL_get_version(list)));
+	image.put_identifier(info + layout.algorithm, algorithm->algorithm);
+	image.put_blob(info, layout.parameters, algorithm->parameter ? der_encoding(i2d_ASN1_TYPE, algorithm->parameter) : Encoding());
+	image.put_blob(info, layout.issuer, name_encoding(X509_CRL_get_issuer(list)));
+	image.put64(info + layout.this_update, filetime_of(X509_CRL_get0_lastUpdate(list)));
+	image.put64(info + layout.next_update, filetime_of(X509_CRL_get0_nextUpdate(list)));
+	const auto *revoked = X509_CRL_get_REVOKED(list);
+	const int count = revoked ? sk_X509_REVOKED_num(revoked) : 0;
+	const size_t array = image.reserve(size_t(count) * entry.size);
+	image.put32(info + layout.entry_count, uint32_t(count));
+	image.put_pointer(info + layout.entries, count ? base + array : 0);
+	for (int index = 0; index < count; ++index) {
+		const auto *item = sk_X509_REVOKED_value(revoked, index);
+		const size_t at = array + size_t(index) * entry.size;
+		image.put_blob(at, entry.serial, serial_bytes(X509_REVOKED_get0_serialNumber(item)));
+		image.put64(at + entry.date, filetime_of(X509_REVOKED_get0_revocationDate(item)));
+		image.put_extensions(at + entry.extension_count, at + entry.extensions, X509_REVOKED_get0_extensions(item));
+	}
+	image.put_extensions(info + layout.extension_count, info + layout.extensions, X509_CRL_get0_extensions(list));
+	return std::move(image.bytes);
+}
+
+// The contexts of revocation lists programs hold, each with its references: a duplicate is the same context.
+struct ListContexts {
+	std::mutex lock;
+	std::map<uint64_t, uint32_t> references;
+	GuestAllocator &allocator;
+
+	explicit ListContexts(GuestAllocator &allocator) : allocator(allocator) {}
+	uint64_t create(ApiCall &call, const Encoding &encoded, uint64_t store)
+	{
+		const auto list = parse_list(encoded);
+		if (!list)
+			return 0;
+		const size_t width = call.pointer_width();
+		const auto block = allocator.allocate(list_image(encoded, list.get(), width, 0, store).size(), true);
+		if (!block)
+			return 0;
+		call.write(block, list_image(encoded, list.get(), width, block, store));
+		const std::lock_guard guard(lock);
+		references[block] = 1;
+		return block;
+	}
+	uint64_t share(uint64_t context)
+	{
+		const std::lock_guard guard(lock);
+		if (const auto held = references.find(context); held != references.end())
+			++held->second;
+		return context;
+	}
+	void release(uint64_t context)
+	{
+		{
+			const std::lock_guard guard(lock);
+			const auto held = references.find(context);
+			if (held == references.end() || --held->second)
+				return;
+			references.erase(held);
+		}
+		allocator.release(context);
+	}
+};
+
+// Whether two lists are the same one at different times: both base or both delta, from one issuer, its key and distribution point alike.
+bool same_series(X509_CRL *first, X509_CRL *second)
+{
+	if (is_delta(first) != is_delta(second) || X509_NAME_cmp(X509_CRL_get_issuer(first), X509_CRL_get_issuer(second)))
+		return false;
+	for (const int kind : {NID_authority_key_identifier, NID_issuing_distribution_point}) {
+		const auto value = [kind](X509_CRL *list) {
+			const int at = X509_CRL_get_ext_by_NID(list, kind, -1);
+			return at < 0 ? Encoding() : asn1_bytes(X509_EXTENSION_get_data(X509_CRL_get_ext(list, at)));
+		};
+		if (value(first) != value(second))
+			return false;
+	}
+	return true;
+}
