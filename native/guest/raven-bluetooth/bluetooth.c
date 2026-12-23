@@ -92,3 +92,82 @@ EXPORT BOOL WINAPI BluetoothIsConnectable(HANDLE radio) { return FALSE; }
 EXPORT BOOL WINAPI BluetoothIsDiscoverable(HANDLE radio) { return FALSE; }
 EXPORT BOOL WINAPI BluetoothEnableDiscovery(HANDLE radio, BOOL enabled) { return FALSE; }
 EXPORT BOOL WINAPI BluetoothEnableIncomingConnections(HANDLE radio, BOOL enabled) { return FALSE; }
+
+/* The functions are those of version 2.1. */
+EXPORT BOOL WINAPI BluetoothIsVersionAvailable(UCHAR major, UCHAR minor)
+{
+	return major < 2 || (major == 2 && minor <= 1);
+}
+
+/* ---- pairing ---- */
+
+EXPORT DWORD WINAPI BluetoothAuthenticateDevice(HWND parent, HANDLE radio, BLUETOOTH_DEVICE_INFO *device, PWSTR passkey, ULONG length)
+{
+	return no_device(radio, device);
+}
+
+EXPORT DWORD WINAPI BluetoothAuthenticateDeviceEx(HWND parent, HANDLE radio, BLUETOOTH_DEVICE_INFO *device, PBLUETOOTH_OOB_DATA_INFO data,
+	AUTHENTICATION_REQUIREMENTS requirements)
+{
+	return no_device(radio, device);
+}
+
+EXPORT DWORD WINAPI BluetoothAuthenticateMultipleDevices(HWND parent, HANDLE radio, DWORD count, BLUETOOTH_DEVICE_INFO *devices)
+{
+	return count ? no_device(radio, devices) : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI BluetoothSendAuthenticationResponse(HANDLE radio, const BLUETOOTH_DEVICE_INFO *device, LPWSTR passkey)
+{
+	return no_device(radio, device);
+}
+
+EXPORT DWORD WINAPI BluetoothSendAuthenticationResponseEx(HANDLE radio, PBLUETOOTH_AUTHENTICATE_RESPONSE response)
+{
+	return response ? radio ? ERROR_INVALID_HANDLE : ERROR_NOT_FOUND : ERROR_INVALID_PARAMETER;
+}
+
+/* A program may ask to be told of devices that want to pair before there is a radio. None ever does. */
+static DWORD register_callback(HBLUETOOTH_AUTHENTICATION_REGISTRATION *registration, BOOL callback)
+{
+	if (!registration || !callback)
+		return ERROR_INVALID_PARAMETER;
+	*registration = HeapAlloc(GetProcessHeap(), 0, 1);
+	return *registration ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
+}
+
+EXPORT DWORD WINAPI BluetoothRegisterForAuthentication(const BLUETOOTH_DEVICE_INFO *device, HBLUETOOTH_AUTHENTICATION_REGISTRATION *registration,
+	PFN_AUTHENTICATION_CALLBACK callback, PVOID argument)
+{
+	return register_callback(registration, callback != NULL);
+}
+
+EXPORT DWORD WINAPI BluetoothRegisterForAuthenticationEx(const BLUETOOTH_DEVICE_INFO *device, HBLUETOOTH_AUTHENTICATION_REGISTRATION *registration,
+	PFN_AUTHENTICATION_CALLBACK_EX callback, PVOID argument)
+{
+	return register_callback(registration, callback != NULL);
+}
+
+EXPORT BOOL WINAPI BluetoothUnregisterAuthentication(HBLUETOOTH_AUTHENTICATION_REGISTRATION registration)
+{
+	return registration ? HeapFree(GetProcessHeap(), 0, registration) : fail(ERROR_INVALID_HANDLE);
+}
+
+/* ---- windows ---- */
+
+/* With no radio the window that lets the user choose a device has nothing to show, and closes as if the user gave up. */
+EXPORT BOOL WINAPI BluetoothSelectDevices(BLUETOOTH_SELECT_DEVICE_PARAMS *how)
+{
+	if (!how)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (how->dwSize != sizeof *how)
+		return fail(ERROR_REVISION_MISMATCH);
+	how->cNumDevices = 0;
+	how->pDevices = NULL;
+	return fail(ERROR_CANCELLED);
+}
+
+EXPORT BOOL WINAPI BluetoothSelectDevicesFree(BLUETOOTH_SELECT_DEVICE_PARAMS *how) { return how != NULL; }
+EXPORT BOOL WINAPI BluetoothDisplayDeviceProperties(HWND parent, BLUETOOTH_DEVICE_INFO *device) { return fail(no_device(NULL, device)); }
+
+/* ---- service records ---- */
