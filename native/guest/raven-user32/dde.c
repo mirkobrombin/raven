@@ -93,3 +93,98 @@ static HSZ make_narrow_string(DWORD id, const char *text)
 		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, ARRAYSIZE(wide) - 1);
 	return make_string(id, wide);
 }
+
+/* The code page names how the string is given; each form defaults to its own. */
+HSZ WINAPI DdeCreateStringHandleW(DWORD id, LPCWSTR text, int page)
+{
+	return page == CP_WINANSI ? make_narrow_string(id, (const char *)text) : make_string(id, text);
+}
+
+HSZ WINAPI DdeCreateStringHandleA(DWORD id, LPCSTR text, int page)
+{
+	return page == CP_WINUNICODE ? make_string(id, (const WCHAR *)text) : make_narrow_string(id, text);
+}
+
+BOOL WINAPI DdeFreeStringHandle(DWORD id, HSZ string)
+{
+	struct instance *instance = dde_instance(id);
+	return instance && drop_string(instance, (ATOM)(ULONG_PTR)string);
+}
+
+BOOL WINAPI DdeKeepStringHandle(DWORD id, HSZ string)
+{
+	struct instance *instance = dde_instance(id);
+	WCHAR text[256];
+	if (!instance || !string || !GlobalGetAtomNameW((ATOM)(ULONG_PTR)string, text, ARRAYSIZE(text)))
+		return FALSE;
+	dde_copy_atom((ATOM)(ULONG_PTR)string);
+	keep_string(instance, (ATOM)(ULONG_PTR)string);
+	return TRUE;
+}
+
+/* The length of the handle's string; with a buffer, as much of it as fits before a terminator, and the length copied. */
+static DWORD query_string(DWORD id, HSZ string, void *buffer, DWORD room, BOOL wide)
+{
+	WCHAR text[256];
+	char narrow[768];
+	DWORD length;
+	if (!dde_instance(id) || !string || !GlobalGetAtomNameW((ATOM)(ULONG_PTR)string, text, ARRAYSIZE(text)))
+		return 0;
+	length = wide ? (DWORD)lstrlenW(text) : (DWORD)WideCharToMultiByte(CP_ACP, 0, text, -1, narrow, sizeof narrow, NULL, NULL) - 1;
+	if (!buffer)
+		return length;
+	if (!room)
+		return 0;
+	if (length > room - 1)
+		length = room - 1;
+	if (wide) {
+		CopyMemory(buffer, text, length * sizeof *text);
+		((WCHAR *)buffer)[length] = 0;
+	} else {
+		CopyMemory(buffer, narrow, length);
+		((char *)buffer)[length] = 0;
+	}
+	return length;
+}
+
+DWORD WINAPI DdeQueryStringW(DWORD id, HSZ string, LPWSTR buffer, DWORD room, int page) { return query_string(id, string, buffer, room, page != CP_WINANSI); }
+DWORD WINAPI DdeQueryStringA(DWORD id, HSZ string, LPSTR buffer, DWORD room, int page) { return query_string(id, string, buffer, room, page == CP_WINUNICODE); }
+
+int WINAPI DdeCmpStringHandles(HSZ first, HSZ second) { return first < second ? -1 : first > second; }
+
+/* ---- calls into the program ---- */
+
+HDDEDATA dde_call(struct instance *instance, UINT type, UINT format, struct conversation *conversation, ATOM first, ATOM second, struct data *data,
+	ULONG_PTR one, ULONG_PTR two)
+{
+	HDDEDATA answer;
+	if (!instance->callback)
+		return NULL;
+	++instance->depth;
+	if (conversation)
+		++conversation->uses;
+	answer = instance->callback(type, format, (HCONV)conversation, (HSZ)(ULONG_PTR)first, (HSZ)(ULONG_PTR)second, (HDDEDATA)data, one, two);
+	if (conversation)
+		dde_release_conversation(conversation);
+	--instance->depth;
+	return answer;
+}
+
+/* ---- conversations ---- */
+
+static struct conversation *find_conversation(HCONV handle)
+{
+	struct conversation *found = NULL;
+	EnterCriticalSection(&dde_lock);
+	for (struct instance *instance = every_instance; instance && !found; instance = instance->next)
+		for (found = instance->conversations; found && found != (struct conversation *)handle; found = found->next)
+			;
+	LeaveCriticalSection(&dde_lock);
+	return found;
+}
+
+struct conversation *dde_conversation(HCONV handle)
+{
+	struct conversation *found = find_conversation(handle);
+	return found && !found->closed ? found : NULL;
+}
