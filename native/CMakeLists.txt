@@ -241,7 +241,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         target_compile_definitions(raven_cpu PRIVATE RAVEN_OPENSSL=1)
         target_compile_definitions(authenticode_test PRIVATE RAVEN_OPENSSL=1)
         # The Schannel package of SSPI is a TLS client over the same library.
-        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
+        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/revocation_api.cpp nt/certificate_files_api.cpp nt/system_stores_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
         add_executable(key_files_test nt/key_files_test.cpp)
         target_link_libraries(key_files_test PRIVATE raven_cpu)
         add_test(NAME native_key_files COMMAND key_files_test)
@@ -3912,6 +3912,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_crypt_message_x${width} COMMAND raven --run-process --execution=native ${crypt_message_client})
                     set_tests_properties(native_crypt_message_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/crypt-message-prefix${width})
+                    set(cert_store_client ${CMAKE_CURRENT_BINARY_DIR}/cert-store${width}.exe)
+                    add_custom_command(OUTPUT ${cert_store_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${cert_store_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/cert_store_client.c -lcrypt32 -lncrypt -lbcrypt -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/cert_store_client.c VERBATIM)
+                    add_custom_target(cert_store_fixture_x${width} ALL DEPENDS ${cert_store_client})
+                    add_test(NAME native_cert_store_x${width} COMMAND raven --run-process --execution=native ${cert_store_client})
+                    set_tests_properties(native_cert_store_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/cert-store-prefix${width})
                     set(dde_talk_client ${CMAKE_CURRENT_BINARY_DIR}/dde-talk${width}.exe)
                     add_custom_command(OUTPUT ${dde_talk_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -7332,7 +7342,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 # raven-crypt32.dll for each width: the cryptographic messages and the certificates crypt32.dll makes, in front of the host's part.
                 set(crypt32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-crypt32)
-                set(crypt32_sources ${crypt32_source}/check.c ${crypt32_source}/der.c ${crypt32_source}/envelope.c ${crypt32_source}/issue.c ${crypt32_source}/keys.c ${crypt32_source}/message.c ${crypt32_source}/parameters.c ${crypt32_source}/private.c ${crypt32_source}/query.c ${crypt32_source}/read.c ${crypt32_source}/simple.c ${crypt32_source}/write.c ${crypt32_source}/crypt32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(crypt32_sources ${crypt32_source}/check.c ${crypt32_source}/der.c ${crypt32_source}/envelope.c ${crypt32_source}/issue.c ${crypt32_source}/keys.c ${crypt32_source}/message.c ${crypt32_source}/parameters.c ${crypt32_source}/private.c ${crypt32_source}/query.c ${crypt32_source}/read.c ${crypt32_source}/simple.c ${crypt32_source}/store.c ${crypt32_source}/write.c ${crypt32_source}/crypt32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 set(crypt32_libraries -lcrypt32 -lbcrypt -ladvapi32 -lkernel32 -lgcc)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86

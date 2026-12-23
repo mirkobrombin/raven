@@ -1623,7 +1623,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);
-	register_crypt32_api(shared_api, kernel);
+	register_crypt32_api(shared_api, kernel, registry);
 	register_bcrypt_api(shared_api, kernel);
 	register_process_info_api(shared_api, kernel);
 	register_font_service(shared_api, kernel);

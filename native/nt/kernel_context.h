@@ -186,7 +186,7 @@ void register_midi_api(ApiRegistry &registry);
 void register_mmio_api(ApiRegistry &registry, KernelContext &context);
 // user32's DDE Management Library: instances, string handles and service names.
 void register_process_info_api(ApiRegistry &registry, KernelContext &context);
-void register_crypt32_api(ApiRegistry &registry, KernelContext &context);
+void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_bcrypt_api(ApiRegistry &registry, KernelContext &context);
 void register_font_service(ApiRegistry &registry, KernelContext &context);
 void register_sandbox_api(ApiRegistry &registry, KernelContext &context);
