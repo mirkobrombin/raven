@@ -283,3 +283,95 @@ EXPORT BOOL WINAPI AuthzInitializeContextFromSid(DWORD flags, PSID sid, AUTHZ_RE
 	}
 	return finish(client, argument, out);
 }
+
+static struct client *copy_client(const struct client *from, const LARGE_INTEGER *expiration, LUID identifier)
+{
+	struct client *const client = new_client(from->manager, from->user, expiration, identifier);
+
+	if (!client)
+		return NULL;
+	client->statistics = from->statistics;
+	if (from->privileges) {
+		client->privileges = allocate(from->privileges_size);
+		if (!client->privileges) {
+			free_client(client);
+			return NULL;
+		}
+		CopyMemory(client->privileges, from->privileges, from->privileges_size);
+		client->privileges_size = from->privileges_size;
+	}
+	if (add_sids(&client->groups, from->groups.items, from->groups.count) && add_sids(&client->restricted, from->restricted.items, from->restricted.count))
+		return client;
+	free_client(client);
+	return NULL;
+}
+
+EXPORT BOOL WINAPI AuthzInitializeContextFromAuthzContext(DWORD flags, AUTHZ_CLIENT_CONTEXT_HANDLE from, PLARGE_INTEGER expiration, LUID identifier,
+	PVOID argument, PAUTHZ_CLIENT_CONTEXT_HANDLE out)
+{
+	struct client *client;
+
+	if (!from || !out)
+		return fail(ERROR_INVALID_PARAMETER);
+	client = copy_client((struct client *)from, expiration, identifier);
+	return client && finish(client, argument, out);
+}
+
+EXPORT BOOL WINAPI AuthzAddSidsToContext(AUTHZ_CLIENT_CONTEXT_HANDLE from, PSID_AND_ATTRIBUTES sids, DWORD count, PSID_AND_ATTRIBUTES restricted,
+	DWORD restricted_count, PAUTHZ_CLIENT_CONTEXT_HANDLE out)
+{
+	const struct client *const old = (struct client *)from;
+	struct client *client;
+
+	if (!from || !out || (count && !sids) || (restricted_count && !restricted))
+		return fail(ERROR_INVALID_PARAMETER);
+	client = copy_client(old, &old->expiration, old->identifier);
+	if (!client)
+		return FALSE;
+	if (!add_sids(&client->groups, sids, count) || !add_sids(&client->restricted, restricted, restricted_count)) {
+		free_client(client);
+		return FALSE;
+	}
+	*out = (AUTHZ_CLIENT_CONTEXT_HANDLE)client;
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI AuthzFreeContext(AUTHZ_CLIENT_CONTEXT_HANDLE client)
+{
+	if (!client)
+		return fail(ERROR_INVALID_PARAMETER);
+	free_client((struct client *)client);
+	return TRUE;
+}
+
+/* ---- what a context holds ---- */
+
+/* Security identifiers behind the array that points to them, as a token hands them out. */
+static BYTE *place_sid(SID_AND_ATTRIBUTES *item, PSID sid, DWORD attributes, BYTE *at)
+{
+	const DWORD size = GetLengthSid(sid);
+
+	CopySid(size, at, sid);
+	item->Sid = at;
+	item->Attributes = attributes;
+	return at + ((size + 3) & ~3u);
+}
+
+static DWORD list_size(const struct sids *list)
+{
+	DWORD size = FIELD_OFFSET(TOKEN_GROUPS, Groups[list->count]), index;
+
+	for (index = 0; index < list->count; ++index)
+		size += (GetLengthSid(list->items[index].Sid) + 3) & ~3u;
+	return max(size, sizeof(TOKEN_GROUPS));
+}
+
+static void place_list(const struct sids *list, TOKEN_GROUPS *out)
+{
+	BYTE *at = (BYTE *)&out->Groups[list->count];
+	DWORD index;
+
+	out->GroupCount = list->count;
+	for (index = 0; index < list->count; ++index)
+		at = place_sid(&out->Groups[index], list->items[index].Sid, list->items[index].Attributes, at);
+}
