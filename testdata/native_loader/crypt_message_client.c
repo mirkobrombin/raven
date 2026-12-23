@@ -157,3 +157,46 @@ static void check_envelope(const CERT_CONTEXT *certificate)
 	}
 	CertCloseStore(store, 0);
 }
+
+static const CERT_CONTEXT *stored_key(LPCWSTR algorithm, LPCWSTR name, LPCSTR signature)
+{
+	CRYPT_KEY_PROV_INFO info = {(LPWSTR)name, (LPWSTR)MS_KEY_STORAGE_PROVIDER};
+	const CERT_CONTEXT *certificate;
+	NCRYPT_PROV_HANDLE provider;
+	NCRYPT_KEY_HANDLE key;
+
+	CHECK(!NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0));
+	CHECK(!NCryptCreatePersistedKey(provider, &key, algorithm, name, 0, NCRYPT_OVERWRITE_KEY_FLAG) && !NCryptFinalizeKey(key, 0));
+	certificate = issue(key, &info, signature);
+	NCryptFreeObject(key);
+	NCryptFreeObject(provider);
+	return certificate;
+}
+
+int raven_entry(void)
+{
+	CRYPT_KEY_PROV_INFO info = {L"RavenMessageKey", NULL, PROV_RSA_AES, 0, 0, NULL, AT_KEYEXCHANGE};
+	const CERT_CONTEXT *certificate = issue(0, &info, szOID_RSA_SHA256RSA);
+	BCRYPT_KEY_HANDLE key;
+
+	CHECK(certificate);
+	CHECK(CertCompareCertificateName(X509_ASN_ENCODING, &certificate->pCertInfo->Issuer, &certificate->pCertInfo->Subject));
+	CHECK(CryptVerifyCertificateSignature(0, X509_ASN_ENCODING, certificate->pbCertEncoded, certificate->cbCertEncoded,
+		&certificate->pCertInfo->SubjectPublicKeyInfo));
+	CHECK(CertVerifyTimeValidity(NULL, certificate->pCertInfo) == 0);
+	CHECK(CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, &certificate->pCertInfo->SubjectPublicKeyInfo, 0, NULL, &key) && !BCryptDestroyKey(key));
+	check_signature(certificate);
+	check_handle(certificate);
+	check_digest();
+	check_envelope(certificate);
+	CertFreeCertificateContext(certificate);
+	certificate = stored_key(BCRYPT_RSA_ALGORITHM, L"RavenStoredRsa", szOID_RSA_SHA256RSA);
+	CHECK(certificate);
+	check_signature(certificate);
+	CertFreeCertificateContext(certificate);
+	certificate = stored_key(BCRYPT_ECDSA_P256_ALGORITHM, L"RavenStoredCurve", szOID_ECDSA_SHA256);
+	CHECK(certificate);
+	check_signature(certificate);
+	CertFreeCertificateContext(certificate);
+	return 0;
+}
