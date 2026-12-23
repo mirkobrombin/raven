@@ -56,109 +56,17 @@ uint32_t NativeX86System::read32(uint64_t address)
 	return uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
 }
 
-void NativeX86System::lock_exclusive(uint64_t address)
-{
-	auto &lock = locks[address];
-	const uint32_t id = threads.current_id();
-	if (lock.owner || lock.shared)
-		threads.block([&lock] { return !lock.owner && !lock.shared; }, std::nullopt);
-	lock.owner = id;
-}
-
-void NativeX86System::lock_shared(uint64_t address)
-{
-	auto &lock = locks[address];
-	if (lock.owner)
-		threads.block([&lock] { return !lock.owner; }, std::nullopt);
-	++lock.shared;
-}
-
 bool NativeX86System::dispatch(std::string_view name)
 {
 	const auto known = std::find_if(exported.begin(), exported.end(), [&](const auto &item) { return item.name == name; });
 	if (known == exported.end())
 		return false;
 	const auto args = process.api_arguments(known->words);
-	if (known->module == "ntdll.dll" && name.starts_with("Rtl"))
-		name.remove_prefix(3);
 	const auto fail = [&](uint32_t error, uint64_t value = 0) {
 		environment.set_last_error(error);
 		process.return_api(value);
 	};
-	// The state lives in the host tables, but the word is cleared as Windows clears it, for code that reads it to tell a fresh lock.
-	const auto clear_word = [&] {
-		const uint32_t zero = 0;
-		process.write_memory(args[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&zero), sizeof zero));
-	};
-	if (name == "InitializeSRWLock") {
-		locks.erase(args[0]);
-		clear_word();
-		process.return_api(0);
-	} else if (name == "AcquireSRWLockExclusive") {
-		lock_exclusive(args[0]);
-		process.return_api(0);
-	} else if (name == "AcquireSRWLockShared") {
-		lock_shared(args[0]);
-		process.return_api(0);
-	} else if (name == "ReleaseSRWLockExclusive") {
-		locks[args[0]].owner = 0;
-		process.return_api(0);
-	} else if (name == "ReleaseSRWLockShared") {
-		auto &lock = locks[args[0]];
-		if (lock.shared)
-			--lock.shared;
-		process.return_api(0);
-	} else if (name == "TryAcquireSRWLockExclusive" || name == "TryAcquireSRWLockShared") {
-		auto &lock = locks[args[0]];
-		const bool exclusive = name == "TryAcquireSRWLockExclusive";
-		const bool free = exclusive ? !lock.owner && !lock.shared : !lock.owner;
-		if (free) {
-			if (exclusive)
-				lock.owner = threads.current_id();
-			else
-				++lock.shared;
-		}
-		process.return_api(free);
-	} else if (name == "InitializeConditionVariable") {
-		sleepers.erase(args[0]);
-		clear_word();
-		process.return_api(0);
-	} else if (name == "SleepConditionVariableSRW") {
-		const bool shared = args[3] & 1;
-		auto &lock = locks[args[1]];
-		if (shared && lock.shared)
-			--lock.shared;
-		else
-			lock.owner = 0;
-		auto token = std::make_shared<bool>(false);
-		sleepers[args[0]].push_back(token);
-		std::optional<std::chrono::steady_clock::time_point> wake;
-		if (uint32_t(args[2]) != UINT32_MAX)
-			wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(uint32_t(args[2]));
-		const bool woken = threads.block([token] { return *token; }, wake);
-		if (!woken) {
-			auto &list = sleepers[args[0]];
-			list.erase(std::remove(list.begin(), list.end(), token), list.end());
-		}
-		if (shared)
-			lock_shared(args[1]);
-		else
-			lock_exclusive(args[1]);
-		if (woken)
-			process.return_api(1);
-		else
-			fail(1460);
-	} else if (name == "WakeConditionVariable" || name == "WakeAllConditionVariable") {
-		auto &list = sleepers[args[0]];
-		const bool all = name == "WakeAllConditionVariable";
-		while (!list.empty()) {
-			*list.front() = true;
-			list.erase(list.begin());
-			if (!all)
-				break;
-		}
-		process.return_api(0);
-	} else if (name == "WaitOnAddress") {
+	if (name == "WaitOnAddress") {
 		// The waiter wakes once the memory no longer holds the value it compared with, so the wake calls need do nothing.
 		const auto size = uint32_t(args[2]);
 		if (size != 1 && size != 2 && size != 4 && size != 8) {
