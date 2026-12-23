@@ -326,3 +326,54 @@ BOOL WINAPI CryptDecryptMessage(PCRYPT_DECRYPT_MESSAGE_PARA how, const BYTE *dat
 	CryptMsgClose(message);
 	return done;
 }
+
+BOOL WINAPI CryptHashMessage(PCRYPT_HASH_MESSAGE_PARA how, BOOL detached, DWORD count, const BYTE *parts[], DWORD sizes[], BYTE *out, DWORD *out_size, BYTE *digest,
+	DWORD *digest_size)
+{
+	CMSG_HASHED_ENCODE_INFO info = {sizeof info};
+	struct message *message;
+	BOOL done;
+
+	if (how->cbSize != sizeof *how || (!detached && count > 1))
+		return refuse((DWORD)E_INVALIDARG);
+	info.HashAlgorithm = how->HashAlgorithm;
+	message = CryptMsgOpenToEncode(how->dwMsgEncodingType, detached ? CMSG_DETACHED_FLAG : 0, CMSG_HASHED, &info, NULL, NULL);
+	done = message && feed_joined(message, count, parts, sizes) && (!out_size || CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, out, out_size)) &&
+		(!digest_size || CryptMsgGetParam(message, CMSG_COMPUTED_HASH_PARAM, 0, digest, digest_size));
+	if (message)
+		CryptMsgClose(message);
+	return done;
+}
+
+static BOOL check_digest(struct message *message, BYTE *digest, DWORD *digest_size)
+{
+	if (message->kind != CMSG_HASHED)
+		return refuse((DWORD)CRYPT_E_UNEXPECTED_MSG_TYPE);
+	return CryptMsgControl(message, 0, CMSG_CTRL_VERIFY_HASH, NULL) &&
+		(!digest_size || CryptMsgGetParam(message, CMSG_COMPUTED_HASH_PARAM, 0, digest, digest_size));
+}
+
+BOOL WINAPI CryptVerifyMessageHash(PCRYPT_HASH_MESSAGE_PARA how, BYTE *data, DWORD size, BYTE *out, DWORD *out_size, BYTE *digest, DWORD *digest_size)
+{
+	struct message *message = read_whole(how->dwMsgEncodingType, 0, 0, data, size);
+	BOOL done;
+
+	if (!message)
+		return FALSE;
+	done = check_digest(message, digest, digest_size) && (!out_size || give_bytes(out, out_size, message->content.data, message->content.size));
+	CryptMsgClose(message);
+	return done;
+}
+
+BOOL WINAPI CryptVerifyDetachedMessageHash(PCRYPT_HASH_MESSAGE_PARA how, BYTE *data, DWORD size, DWORD count, const BYTE *parts[], DWORD sizes[], BYTE *digest,
+	DWORD *digest_size)
+{
+	struct message *message = read_whole(how->dwMsgEncodingType, CMSG_DETACHED_FLAG, 0, data, size);
+	BOOL done;
+
+	if (!message)
+		return FALSE;
+	done = (message->content_done || feed(message, count, parts, sizes)) && check_digest(message, digest, digest_size);
+	CryptMsgClose(message);
+	return done;
+}
