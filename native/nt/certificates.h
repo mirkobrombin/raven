@@ -178,10 +178,14 @@ std::vector<uint8_t> der_identifier(const std::string &text);
 std::vector<uint8_t> encoded_public_key(ApiCall &call, uint64_t information);
 // The PRIVATEKEYBLOB of an RSA key pair, for signing or for exchange; empty for another key.
 std::vector<uint8_t> rsa_private_blob(EVP_PKEY *key, bool signing);
+// Puts the private key that came with a certificate in a container of its own, where the program finds it by the certificate's provider
+// information, and hands a provider that has it open; zero when the key is no RSA one.
+uint64_t open_container(const ApiRegistry &registry, ApiCall &call, EVP_PKEY *key, const KeyProvider &named);
 // Hands bytes to a caller that asks for the size with a null buffer.
 void answer_sized(ApiCall &call, uint64_t buffer, uint64_t size, std::span<const uint8_t> bytes);
 
 void register_certificates_api(ApiRegistry &registry, KernelContext &context);
+void register_pfx_api(ApiRegistry &registry, KernelContext &context);
 void register_certificate_codec_api(ApiRegistry &registry, KernelContext &context);
 void register_revocation_api(ApiRegistry &registry, KernelContext &context);
 void register_certificate_files_api(ApiRegistry &registry, KernelContext &context);
