@@ -247,7 +247,11 @@ uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, ui
 		kept.inherit(encoded, false);
 	} else if (disposition == add_new || (disposition >= add_newer && !newer(*found))) {
 		return 0x80092005;
-		*found = encoded;
+	} else {
+		if (disposition == replace_inherit || disposition == add_newer_inherit)
+			kept.inherit(*found, false);
+		*found = kept;
+	}
 	return 0;
 }
 
@@ -303,20 +307,20 @@ std::optional<KeyProvider> KeyProvider::unpacked(const std::vector<uint8_t> &byt
 	return KeyProvider{text.substr(0, words[3]), text.substr(words[3]), words[0], words[1], words[2]};
 }
 
-CertificateProperties &certificate_properties()
-{
-	static CertificateProperties properties;
-	return properties;
-}
-
 X509Pointer parse_certificate(std::span<const uint8_t> bytes)
 {
 	const unsigned char *at = bytes.data();
 	return X509Pointer(d2i_X509(nullptr, &at, long(bytes.size())), X509_free);
 }
 
-std::vector<uint8_t> certificate_encoding(ApiCall &call, uint64_t certificate)
+Encoding certificate_encoding(ApiCall &call, uint64_t certificate)
 {
+	{
+		auto &elements = context_elements();
+		const std::lock_guard guard(elements.lock);
+		if (const auto known = elements.known.find(certificate); known != elements.known.end())
+			return known->second;
+	}
 	const size_t width = call.pointer_width();
 	return call.read(call.load_pointer(certificate + width), call.load<uint32_t>(certificate + 2 * width));
 }
@@ -513,7 +517,7 @@ constexpr uint32_t property_uses = 9;
 // The uses a program gave a certificate as a property, encoded as the extension is.
 std::optional<std::vector<std::string>> given_uses(const Encoding &certificate)
 {
-	const auto encoded = certificate_properties().value(certificate, property_uses);
+	const auto encoded = certificate.property(property_uses);
 	const unsigned char *at = encoded.data();
 	const std::unique_ptr<EXTENDED_KEY_USAGE, decltype(&EXTENDED_KEY_USAGE_free)> uses(
 		encoded.empty() ? nullptr : d2i_EXTENDED_KEY_USAGE(nullptr, &at, long(encoded.size())), EXTENDED_KEY_USAGE_free);
@@ -527,9 +531,7 @@ void give_uses(const Encoding &certificate, const std::vector<std::string> &uses
 		const auto encoded = der_identifier(use);
 		content.insert(content.end(), encoded.begin(), encoded.end());
 	}
-	auto &properties = certificate_properties();
-	const std::lock_guard guard(properties.lock);
-	properties.values[certificate][property_uses] = der_value(0x30, content);
+	certificate.give(property_uses, der_value(0x30, content));
 }
 
 // The uses both lists allow; one that is not there allows them all.
@@ -542,8 +544,16 @@ std::optional<std::vector<std::string>> common_uses(const std::optional<std::vec
 	return both;
 }
 
-void register_key_uses(ApiRegistry &registry)
+// The store a context came from keeps what its element was given just now.
+void keep_given(NativeObjects &objects, ApiCall &call, const Encoding &element)
 {
+	if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
+		store->element_changed(element);
+}
+
+void register_key_uses(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
 	// CertGetEnhancedKeyUsage(certificate, flags, usage, size): the uses the certificate's extension and property allow. One that names none is
 	// good for all of them, which is told by an empty list and CRYPT_E_NOT_FOUND.
 	registry.add("CertGetEnhancedKeyUsage", 4, [](ApiCall &call) {
@@ -576,7 +586,7 @@ void register_key_uses(ApiRegistry &registry)
 		call.set_last_error(uses ? 0 : error_not_found);
 		answer_sized(call, call[2], call[3], image);
 	});
-	registry.add("CertSetEnhancedKeyUsage", 2, [](ApiCall &call) {
+	registry.add("CertSetEnhancedKeyUsage", 2, [&objects](ApiCall &call) {
 		if (!call[0]) {
 			call.fail(error_invalid_parameter);
 			return;
@@ -589,14 +599,13 @@ void register_key_uses(ApiRegistry &registry)
 				uses.push_back(call.narrow(call.load_pointer(call.load_pointer(call[1] + width) + index * width), 128));
 			give_uses(encoded, uses);
 		} else {
-			auto &properties = certificate_properties();
-			const std::lock_guard guard(properties.lock);
-			properties.values[encoded].erase(property_uses);
+			encoded.give(property_uses, {});
 		}
+		keep_given(objects, call, encoded);
 		call.ret(1);
 	});
 	for (const bool adding : {true, false})
-		registry.add(adding ? "CertAddEnhancedKeyUsageIdentifier" : "CertRemoveEnhancedKeyUsageIdentifier", 2, [adding](ApiCall &call) {
+		registry.add(adding ? "CertAddEnhancedKeyUsageIdentifier" : "CertRemoveEnhancedKeyUsageIdentifier", 2, [&objects, adding](ApiCall &call) {
 			if (!call[0] || !call[1]) {
 				call.fail(error_invalid_parameter);
 				return;
@@ -608,6 +617,7 @@ void register_key_uses(ApiRegistry &registry)
 			if (adding)
 				uses.push_back(use);
 			give_uses(encoded, uses);
+			keep_given(objects, call, encoded);
 			call.ret(1);
 		});
 	// CertGetValidUsages(count, certificates, uses, names, size): what every one of the certificates may be used for, or -1 for anything.
@@ -704,13 +714,13 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		if (call[5]) {
 			const auto simple = call.load_pointer(call.load_pointer(call[5] + 16));
 			const auto previous = certificate_encoding(call, call.load_pointer(call.load_pointer(call.load_pointer(simple + 16)) + width));
-			next = size_t(std::find(certificates.begin(), certificates.end(), previous) - certificates.begin()) + 1;
+			next = size_t(find_element(certificates, previous) - certificates.begin()) + 1;
 			serve(registry, call, "CertFreeCertificateChain", {call[5]});
 		}
 		const auto scratch = call.lend(std::vector<uint8_t>(width));
 		for (; next < certificates.size(); ++next) {
 			const auto certificate = parse_certificate(certificates[next]);
-			if (!certificate || (!certificate_properties().key(certificates[next]) && certificate_properties().value(certificates[next], property_key_provider).empty()))
+			if (!certificate || (!certificates[next].key() && certificates[next].property(property_key_provider).empty()))
 				continue;
 			const auto issuer = der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get()));
 			bool wanted = !issuers;
@@ -720,13 +730,13 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 				wanted = std::find(uses->begin(), uses->end(), use) != uses->end();
 			if (!wanted)
 				continue;
-			constexpr uint32_t find_existing = 13 << 16;
+			// The context stands for the element of the store, so that the chain leads to the private key.
 			const auto leaf = serve(registry, call, "CertCreateCertificateContext", {1, call.lend(certificates[next]), certificates[next].size()});
-			const auto own = leaf ? serve(registry, call, "CertFindCertificateInStore", {call[0], 1, 0, find_existing, leaf, 0}) : 0;
-			const bool built = own && serve(registry, call, "CertGetCertificateChain", {0, own, 0, call[0], 0, 0, 0, scratch});
-			for (const auto held : {leaf, own})
-				if (held)
-					serve(registry, call, "CertFreeCertificateContext", {held});
+			if (leaf)
+				name_context(leaf, certificates[next]);
+			const bool built = leaf && serve(registry, call, "CertGetCertificateChain", {0, leaf, 0, call[0], 0, 0, 0, scratch});
+			if (leaf)
+				serve(registry, call, "CertFreeCertificateContext", {leaf});
 			if (built) {
 				call.ret(call.load_pointer(scratch));
 				return;
@@ -736,11 +746,12 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 	});
 }
 
-void register_properties(ApiRegistry &registry)
+void register_properties(ApiRegistry &registry, KernelContext &context)
 {
+	auto &objects = context.objects;
 	// CertSetCertificateContextProperty(certificate, property, flags, value): handles and provider information have structures of their own,
 	// every other property is a blob. Without a value the property goes.
-	registry.add("CertSetCertificateContextProperty", 4, [](ApiCall &call) {
+	registry.add("CertSetCertificateContextProperty", 4, [&objects](ApiCall &call) {
 		const size_t width = call.pointer_width();
 		const uint32_t property = call.u32(1);
 		if (!call[0] || !property || property == property_key_use || property > 0xffff) {
@@ -763,14 +774,9 @@ void register_properties(ApiRegistry &registry)
 		} else if (call[3]) {
 			value = blob_bytes(call, call[3]);
 		}
-		auto &properties = certificate_properties();
-		const std::lock_guard guard(properties.lock);
-		auto &known = properties.values[certificate_encoding(call, call[0])];
-		const uint32_t place = property == property_key_handle ? property_key_context : property;
-		if (call[3])
-			known[place] = std::move(value);
-		else
-			known.erase(place);
+		const auto element = certificate_encoding(call, call[0]);
+		element.give(property == property_key_handle ? property_key_context : property, std::move(value));
+		keep_given(objects, call, element);
 		call.ret(1);
 	});
 	registry.wrap("CertGetCertificateContextProperty", 4, [](ApiCall &call, const ApiHandler &previous) {
@@ -781,8 +787,8 @@ void register_properties(ApiRegistry &registry)
 		}
 		const size_t width = call.pointer_width();
 		const auto encoded = certificate_encoding(call, call[0]);
-		const auto context = certificate_properties().value(encoded, property_key_context);
-		const auto provider = KeyProvider::unpacked(certificate_properties().value(encoded, property_key_provider));
+		const auto context = encoded.property(property_key_context);
+		const auto provider = KeyProvider::unpacked(encoded.property(property_key_provider));
 		std::vector<uint8_t> image;
 		if (property == property_key_provider && provider) {
 			const size_t fixed = 2 * width + (width == 4 ? 20 : 32);
@@ -813,13 +819,9 @@ void register_properties(ApiRegistry &registry)
 		answer_sized(call, call[2], call[3], image);
 	});
 	registry.add("CertEnumCertificateContextProperties", 2, [](ApiCall &call) {
-		auto &properties = certificate_properties();
-		const std::lock_guard guard(properties.lock);
-		const auto known = properties.values.find(certificate_encoding(call, call[0]));
-		if (known == properties.values.end())
-			return;
-		const auto next = known->second.upper_bound(call.u32(1));
-		call.ret(next == known->second.end() ? 0 : next->first);
+		const auto known = certificate_encoding(call, call[0]).properties();
+		const auto next = known.upper_bound(call.u32(1));
+		call.ret(next == known.end() ? 0 : next->first);
 	});
 	// CryptAcquireCertificatePrivateKey(certificate, flags, parameters, provider, use, whether the caller releases it): the provider with
 	// the certificate's private key. Keys live in CryptoAPI providers alone, so a caller that takes only a key of the newer API gets none.
@@ -830,8 +832,8 @@ void register_properties(ApiRegistry &registry)
 			return;
 		}
 		const auto encoded = certificate_encoding(call, call[0]);
-		const auto context = certificate_properties().value(encoded, property_key_context);
-		const auto provider = KeyProvider::unpacked(certificate_properties().value(encoded, property_key_provider));
+		const auto context = encoded.property(property_key_context);
+		const auto provider = KeyProvider::unpacked(encoded.property(property_key_provider));
 		uint64_t handle = 0;
 		uint32_t use = 0;
 		const bool given = context.size() == 12;
@@ -839,7 +841,7 @@ void register_properties(ApiRegistry &registry)
 			std::memcpy(&handle, context.data(), 8);
 			std::memcpy(&use, context.data() + 8, 4);
 		} else if (provider && !(call.u32(1) & only_new_keys)) {
-			handle = open_container(registry, call, certificate_properties().key(encoded).get(), *provider);
+			handle = open_container(registry, call, encoded.key().get(), *provider);
 			use = provider->use;
 		}
 		if (!handle) {
