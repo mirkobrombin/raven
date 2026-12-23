@@ -1,5 +1,6 @@
 #include "authenticode.h"
 #include "child_process.h"
+#include "content_decoder.h"
 #include "kernel_context.h"
 #include "sandbox.h"
 #include "text.h"
@@ -8,8 +9,10 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include <fnmatch.h>
 #include <netdb.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -33,6 +36,7 @@ namespace raven {
 namespace {
 
 // Error codes of the WinINet documentation.
+constexpr uint32_t internet_operation_cancelled = 12017;
 constexpr uint32_t error_invalid_handle = 6, error_insufficient_buffer = 122, error_invalid_parameter = 87, internet_timeout = 12002,
 	internet_invalid_option = 12009, internet_invalid_url = 12005, internet_unrecognized_scheme = 12006, internet_name_not_resolved = 12007,
 	internet_incorrect_handle_type = 12018, internet_connection_aborted = 12030, internet_connection_reset = 12031,
@@ -121,6 +125,35 @@ private:
 	std::map<std::string, std::vector<IdleConnection>> connections;
 };
 
+// Ends the waits of an exchange from another thread, when the program closes the request.
+class Cancellation {
+public:
+	Cancellation() : event(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
+	~Cancellation()
+	{
+		if (event >= 0)
+			::close(event);
+	}
+	Cancellation(const Cancellation &) = delete;
+	Cancellation &operator=(const Cancellation &) = delete;
+	void cancel() const { ::eventfd_write(event, 1); }
+	int descriptor() const { return event; }
+
+private:
+	int event;
+};
+
+// The server a request is for, and the proxy it goes through if any. A secure one goes through a tunnel the proxy opens on request, with
+// the header lines that are for the proxy itself.
+struct Destination {
+	std::string host;
+	uint16_t port = 80;
+	bool secure = false;
+	uint32_t security = 0;
+	std::string proxy_host, proxy_lines;
+	uint16_t proxy_port = 0;
+};
+
 // One HTTP exchange: it runs on a host thread while the guest thread that asked waits, so it never touches guest memory. Its connection
 // comes from the pool when one to the same server is idle, and goes back there when the response was read to its end.
 struct Exchange {
@@ -129,6 +162,10 @@ struct Exchange {
 	TlsSession tls{nullptr, SSL_free};
 	std::string pool_key;
 	bool reused = false;
+	std::shared_ptr<Cancellation> cancellation;
+	// Undoes the coding of the body when the program asked for that.
+	bool decompress = false;
+	std::unique_ptr<ContentDecoder> decoder;
 	std::chrono::milliseconds connect_timeout{60000}, receive_timeout{60000};
 	std::string input, body;
 	std::string version, status_text;
@@ -166,9 +203,11 @@ struct Exchange {
 
 	// Opens the connection, sends the request and reads the response head. A reused connection the server closed before answering is
 	// replaced by a new one and the request sent again.
-	uint32_t request(const std::string &host, uint16_t port, bool secure, uint32_t security, const std::string &data)
+	uint32_t request(const Destination &to, const std::string &data)
 	{
-		pool_key = host + ":" + std::to_string(port) + (secure ? ":tls:" + std::to_string(security) : ":plain");
+		pool_key = to.host + ":" + std::to_string(to.port) + (to.secure ? ":tls:" + std::to_string(to.security) : ":plain");
+		if (!to.proxy_host.empty())
+			pool_key += ":" + to.proxy_host + ":" + std::to_string(to.proxy_port) + ":" + to.proxy_lines;
 		if (auto idle = ConnectionPool::instance().take(pool_key)) {
 			descriptor = idle->descriptor;
 			tls_context = std::move(idle->tls_context);
@@ -181,15 +220,46 @@ struct Exchange {
 			descriptor = -1;
 			reused = false;
 			input.clear();
-			headers.clear();
-			status = 0;
+			forget_head();
 		}
-		if (const auto failed = open(host, port, secure, security)) return failed;
+		const bool proxied = !to.proxy_host.empty();
+		if (const auto failed = open(proxied ? to.proxy_host : to.host, proxied ? to.proxy_port : to.port)) return failed;
+		if (proxied && to.secure) {
+			if (const auto failed = tunnel(to)) return failed;
+			// The proxy's refusal is the answer to the request, as a demand for credentials is.
+			if (status) {
+				pool_key.clear();
+				return 0;
+			}
+		}
+		if (to.secure)
+			if (const auto failed = handshake(to.host, to.security)) return failed;
 		if (const auto failed = send(data)) return failed;
 		return read_head();
 	}
 
-	uint32_t open(const std::string &host, uint16_t port, bool secure, uint32_t security)
+	void forget_head()
+	{
+		headers.clear();
+		decoder.reset();
+		status = 0;
+		finished = false;
+	}
+
+	// Asks the proxy to pass on what follows; the status stays zero when it does.
+	uint32_t tunnel(const Destination &to)
+	{
+		const std::string server = to.host + ":" + std::to_string(to.port);
+		if (const auto error = send("CONNECT " + server + " HTTP/1.1\r\nHost: " + server + "\r\n" + to.proxy_lines + "\r\n")) return error;
+		if (const auto error = read_head()) return error;
+		if (status / 100 != 2) return 0;
+		// Nothing may come before the handshake from here.
+		if (!input.empty()) return http_invalid_server_response;
+		forget_head();
+		return 0;
+	}
+
+	uint32_t open(const std::string &host, uint16_t port)
 	{
 		addrinfo hints{}, *found = nullptr;
 		hints.ai_socktype = SOCK_STREAM;
@@ -205,20 +275,19 @@ struct Exchange {
 			const int attempt = ::socket(entry->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 			if (attempt < 0) continue;
 			if (::connect(attempt, entry->ai_addr, entry->ai_addrlen) && errno != EINPROGRESS) { ::close(attempt); continue; }
-			pollfd ready{attempt, POLLOUT, 0};
 			int failure = 0;
 			socklen_t size = sizeof failure;
-			const int polled = ::poll(&ready, 1, int(connect_timeout.count()));
-			if (polled <= 0 || ::getsockopt(attempt, SOL_SOCKET, SO_ERROR, &failure, &size) || failure) {
-				if (!polled) error = internet_timeout;
+			const uint32_t waited = wait_for(attempt, POLLOUT, connect_timeout);
+			if (waited || ::getsockopt(attempt, SOL_SOCKET, SO_ERROR, &failure, &size) || failure) {
+				if (waited) error = waited;
 				::close(attempt);
+				if (waited == internet_operation_cancelled) break;
 				continue;
 			}
 			descriptor = attempt;
 		}
 		::freeaddrinfo(found);
-		if (descriptor < 0) return error;
-		return secure ? handshake(host, security) : 0;
+		return descriptor < 0 ? error : 0;
 	}
 
 	uint32_t handshake(const std::string &host, uint32_t security)
@@ -240,9 +309,8 @@ struct Exchange {
 			const int done = SSL_connect(tls.get());
 			if (done == 1) break;
 			const int reason = SSL_get_error(tls.get(), done);
-			if ((reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE) ||
-				!wait(reason == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, connect_timeout))
-				return reason == SSL_ERROR_WANT_READ || reason == SSL_ERROR_WANT_WRITE ? internet_timeout : internet_security_failure;
+			if (reason != SSL_ERROR_WANT_READ && reason != SSL_ERROR_WANT_WRITE) return internet_security_failure;
+			if (const auto error = wait(reason == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, connect_timeout)) return error;
 		}
 		const long verified = SSL_get_verify_result(tls.get());
 		if (verified == X509_V_OK) return 0;
