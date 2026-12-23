@@ -96,3 +96,78 @@ static void add_full_name(struct text *to, const WCHAR *label, const CERT_NAME_B
 	add_text(to, L"\r\n\r\n");
 	release(text);
 }
+
+static void add_byte(struct text *to, BYTE value)
+{
+	static const WCHAR digits[] = L"0123456789abcdef";
+	const WCHAR text[] = {digits[value >> 4], digits[value & 15], 0};
+
+	add_text(to, text);
+}
+
+static void add_number(struct text *to, const WCHAR *label, const CRYPT_INTEGER_BLOB *number)
+{
+	DWORD index;
+
+	add_text(to, label);
+	/* The least significant byte comes first in memory and last on paper. */
+	for (index = number->cbData; index--;)
+		add_byte(to, number->pbData[index]);
+	add_text(to, L"\r\n");
+}
+
+/* ---- what is said of a certificate ---- */
+
+static void add_trust(struct text *to, const CERT_CONTEXT *certificate, HCERTSTORE more, DWORD flags)
+{
+	static const struct {
+		DWORD error;
+		const WCHAR *text;
+	} faults[] = {
+		{CERT_TRUST_IS_REVOKED, L"This certificate has been revoked by the authority that issued it."},
+		{CERT_TRUST_IS_NOT_TIME_VALID, L"This certificate has expired or is not valid yet."},
+		{CERT_TRUST_IS_NOT_SIGNATURE_VALID, L"The signature of this certificate is not valid."},
+		{CERT_TRUST_IS_UNTRUSTED_ROOT, L"The authority this certificate leads to is not trusted."},
+		{CERT_TRUST_IS_PARTIAL_CHAIN, L"The issuer of this certificate could not be found."},
+	};
+	CERT_CHAIN_PARA wanted = {0};
+	const CERT_CHAIN_CONTEXT *chain;
+	const DWORD checks = flags & (CRYPTUI_ENABLE_REVOCATION_CHECKING | CRYPTUI_ENABLE_REVOCATION_CHECK_CHAIN) ?
+		CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT : 0;
+	DWORD index, error;
+
+	wanted.cbSize = sizeof wanted;
+	if (!CertGetCertificateChain(NULL, certificate, NULL, more, &wanted, checks, NULL, &chain)) {
+		add_text(to, L"Whether this certificate can be trusted could not be checked.\r\n\r\n");
+		return;
+	}
+	error = chain->TrustStatus.dwErrorStatus;
+	if (flags & CRYPTUI_IGNORE_UNTRUSTED_ROOT)
+		error &= ~(CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN);
+	CertFreeCertificateChain(chain);
+	for (index = 0; index < ARRAYSIZE(faults) && !(error & faults[index].error); ++index)
+		;
+	add_text(to, index < ARRAYSIZE(faults) ? faults[index].text : error ? L"This certificate cannot be used for this purpose." : L"This certificate is valid.");
+	add_text(to, L"\r\n\r\n");
+}
+
+static void add_uses(struct text *to, const CERT_CONTEXT *certificate)
+{
+	DWORD size = 0, index;
+	CERT_ENHKEY_USAGE *uses;
+
+	if (!CertGetEnhancedKeyUsage(certificate, 0, NULL, &size) || !(uses = allocate(size)))
+		return;
+	if (CertGetEnhancedKeyUsage(certificate, 0, uses, &size) && uses->cUsageIdentifier) {
+		add_text(to, L"\r\nPurposes:\r\n");
+		for (index = 0; index < uses->cUsageIdentifier; ++index) {
+			const CRYPT_OID_INFO *const known = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY, uses->rgpszUsageIdentifier[index], CRYPT_ENHKEY_USAGE_OID_GROUP_ID);
+			WCHAR *const number = widen(uses->rgpszUsageIdentifier[index]);
+
+			add_text(to, known && known->pwszName ? known->pwszName : number ? number : L"");
+			add_text(to, L"\r\n");
+			release(number);
+		}
+	}
+	release(uses);
+}
