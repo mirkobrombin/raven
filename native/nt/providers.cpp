@@ -3339,8 +3339,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		windows.take_arriving_input();
 	});
 	kernel.reactor->set_watch_added([&threads](int descriptor, short events) { threads.watch_added(descriptor, events); });
-	windows.set_global_allocator([&allocator](uint64_t size) { return allocator.allocate(size,true); });
-	windows.set_global_data([&allocator](uint64_t handle) { return allocator.data(handle); });
+	windows.set_global_memory({[&allocator](uint64_t size) { return allocator.allocate(size,true); },
+		[&allocator](uint64_t handle) { return allocator.data(handle); }, [&allocator](uint64_t block) { return allocator.size(block); },
+		[&allocator](uint64_t handle) { return allocator.release(handle); }});
 	// The scheduler looks at a waiting thread's condition after the thread gave the desktop lock up with the runtime: what looks at the
 	// windows' queues takes it again.
 	kernel.queue_status=[&windows](uint32_t thread,uint32_t mask,bool clear) {
@@ -4137,7 +4138,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_job_api(api_registry, kernel);
 	register_wave_api(api_registry, kernel);
 	register_mmio_api(api_registry, kernel);
-	register_dde_api(api_registry, kernel);
 	register_pulse_event(api_registry, kernel);
 	register_crypt32_api(api_registry, kernel);
 	register_bcrypt_api(api_registry, kernel);

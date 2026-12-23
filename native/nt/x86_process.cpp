@@ -1543,6 +1543,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeHeap guest_heap(process, environment, modules, entry.image);
 	GuestAllocator allocator(memory, guest_heap);
 	compat.set_commit([&memory](uint64_t address, uint64_t size) { return memory.allocate_program(address, size, 0x1000, 4).status == 0; });
+	windows.set_global_memory({[&allocator](uint64_t size) { return allocator.allocate(size, true); },
+		[&allocator](uint64_t handle) { return allocator.data(handle); }, [&allocator](uint64_t block) { return allocator.size(block); },
+		[&allocator](uint64_t handle) { return allocator.release(handle); }});
 	compat.set_global_blocks([&allocator](uint64_t address) { return allocator.size(address); }, [&allocator](uint64_t address) { return allocator.release(address); });
 	KernelContext kernel{process, environment, memory, allocator, kernel_objects, guest_threads, paths, modules, entry, *launch, invoke};
 	note_unload = [&process, &allocator, unloads = kernel.unloads](const PEModule &module) {
@@ -1590,7 +1593,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_platform_api(shared_api, kernel);
 	register_actctx_api(shared_api, kernel);
 	register_mmio_api(shared_api, kernel);
-	register_dde_api(shared_api, kernel);
 	register_pulse_event(shared_api, kernel);
 	register_process_api(shared_api, kernel);
 	register_thread_api(shared_api, kernel);
