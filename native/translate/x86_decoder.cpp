@@ -945,6 +945,11 @@ Instruction decode(std::span<const uint8_t> bytes, uint64_t address)
 			result.rep = prefixes.rep;
 		}
 	}
+	// The prefetch hints of 0F 0D, on memory. With a register AMD's CPUs raise #UD and Intel's do nothing: that stays other.
+	if (legacy_map && opcode == 0x0d && modrm.mod != 3 && !prefixes.operand16 && !prefixes.rep && !prefixes.repne) {
+		result.mnemonic = modrm.reg == 1 ? Mnemonic::prefetchw : modrm.reg == 2 ? Mnemonic::prefetchwt1 : Mnemonic::prefetch;
+		result.operands[0].size = 1;
+	}
 	// cpuid (0F A2) and xgetbv (0F 01 D0), without prefixes: the runtime answers both (cpuid.h).
 	if (full_opcode == 0x0fa2 && reader.at == 2) {
 		result.mnemonic = Mnemonic::cpuid;
@@ -1686,6 +1691,9 @@ std::string format_intel(const Instruction &instruction)
 	case Mnemonic::popf: return "popfq";
 	case Mnemonic::sahf: return "sahf";
 	case Mnemonic::lahf: return "lahf";
+	case Mnemonic::prefetch: name = "prefetch"; break;
+	case Mnemonic::prefetchw: name = "prefetchw"; break;
+	case Mnemonic::prefetchwt1: name = "prefetchwt1"; break;
 	case Mnemonic::stos: case Mnemonic::movs: {
 		const unsigned size = instruction.operand_size;
 		static const char *const suffix[] = {"", "b", "w", "", "d", "", "", "", "q"};

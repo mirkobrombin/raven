@@ -222,7 +222,9 @@ int main(int argc, char **argv)
 		std::string problem;
 		if (expected.empty()) {
 			++tally.invalid_seen;
-			if (instruction.mnemonic != Mnemonic::invalid && instruction.mnemonic != Mnemonic::other)
+			if (instruction.mnemonic == Mnemonic::prefetch)
+				++divergences["reserved 0F 0D hints"];
+			else if (instruction.mnemonic != Mnemonic::invalid && instruction.mnemonic != Mnemonic::other)
 				problem = "LLVM rejects it, decoded as " + format_intel(instruction);
 		} else {
 			++tally.instructions;

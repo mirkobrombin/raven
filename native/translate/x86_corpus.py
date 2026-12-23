@@ -171,6 +171,11 @@ def instance(rng):
     return f"{rng.choice(['j' + c for c in CONDITIONS] + ['jmp', 'call'])} label{rng.randrange(100)}"
 
 
+def late_instance(rng):
+    """Instructions given semantics after the noise below was drawn, from a seed of their own so that it stays the same."""
+    return f"{rng.choice(['prefetch', 'prefetchw', 'prefetchwt1'])} {memory(rng, 8)}"
+
+
 # SSE and SSE2 on XMM registers, by operand form: V an XMM register, W an XMM register or memory of the size given (in bits), U an XMM
 # register alone, M memory alone, E a general register or memory, G a general register, I an immediate.
 SSE_FORMS = {
@@ -345,11 +350,13 @@ def main():
     clang, objdump, output = sys.argv[1:4]
     images = sys.argv[4:]
     rng = random.Random(20261118)
+    late_rng = random.Random(20261224)
     lines = []
     with tempfile.TemporaryDirectory() as scratch:
         source = Path(scratch) / "instances.s"
         source.write_text(".intel_syntax noprefix\n.text\n" + "".join(
-            instance(rng) + "\n" + (f"label{n // 200}:\n" if n % 200 == 0 else "") for n in range(20000)))
+            instance(rng) + "\n" + (f"label{n // 200}:\n" if n % 200 == 0 else "") for n in range(20000)) +
+            "".join(late_instance(late_rng) + "\n" for _ in range(400)))
         obj = Path(scratch) / "instances.o"
         subprocess.run([clang, "-c", "-x", "assembler", "-o", str(obj), str(source)], check=True)
         sse_rng = random.Random(20261119)

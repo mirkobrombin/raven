@@ -273,7 +273,8 @@ bool supported(const Instruction &instruction)
 	case Mnemonic::mul: case Mnemonic::div: case Mnemonic::idiv: return !instruction.lock;
 	case Mnemonic::bt: return !instruction.lock;
 	case Mnemonic::bsf: case Mnemonic::bsr: case Mnemonic::pause: case Mnemonic::cld: case Mnemonic::std_: case Mnemonic::pushf:
-	case Mnemonic::popf: case Mnemonic::sahf: case Mnemonic::lahf:
+	case Mnemonic::popf: case Mnemonic::sahf: case Mnemonic::lahf: case Mnemonic::prefetch: case Mnemonic::prefetchw:
+	case Mnemonic::prefetchwt1:
 		return !instruction.lock;
 	case Mnemonic::bts: case Mnemonic::btr: case Mnemonic::btc: return !instruction.lock || first.kind == OperandKind::mem;
 	// int 0x29 is __fastfail; other vectors are system calls of other systems.
@@ -5272,7 +5273,8 @@ void BlockTranslator::translate(const Instruction &instruction)
 	case Mnemonic::lea: effective_address(s0, operands[1], operands[0].size == 8); write(operands[0], s0); return;
 	case Mnemonic::push: push_value(read(operands[0], s0)); return;
 	case Mnemonic::pop: pop_value(s0); write(operands[0], s0); return;
-	case Mnemonic::nop: return;
+	// The prefetch hints do nothing: their address is not even computed, so none can fault.
+	case Mnemonic::nop: case Mnemonic::prefetch: case Mnemonic::prefetchw: case Mnemonic::prefetchwt1: return;
 	case Mnemonic::cbw: {
 		const uint8_t size = instruction.operand_size;
 		const uint8_t reg = host_register[rax];
