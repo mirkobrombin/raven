@@ -82,3 +82,22 @@ std::map<uint32_t, std::vector<uint8_t>> KeyContainers::pairs(const KeyContainer
 	hive.close(key);
 	return found;
 }
+
+std::vector<std::u16string> KeyContainers::names(bool machine) const
+{
+	std::vector<std::u16string> found;
+	uint64_t key = 0;
+	if (hive.open(root_of(machine), containers_path, key))
+		return found;
+	std::u16string name;
+	for (uint32_t index = 0; !hive.enum_key(key, index, name); ++index) {
+		for (const auto &[written, character] : {std::pair<std::u16string_view, char16_t>{u"%5C", u'\\'}, {u"%25", u'%'}})
+			for (size_t at = 0; (at = name.find(written, at)) != name.npos; ++at)
+				name.replace(at, written.size(), 1, character);
+		found.push_back(name);
+	}
+	hive.close(key);
+	return found;
+}
+
+}
