@@ -481,6 +481,91 @@ std::optional<std::vector<std::string>> common_uses(const std::optional<std::vec
 	return both;
 }
 
+void register_key_uses(ApiRegistry &registry)
+{
+	// CertGetEnhancedKeyUsage(certificate, flags, usage, size): the uses the certificate's extension and property allow. One that names none is
+	// good for all of them, which is told by an empty list and CRYPT_E_NOT_FOUND.
+	registry.add("CertGetEnhancedKeyUsage", 4, [](ApiCall &call) {
+		constexpr uint32_t extension_only = 2, property_only = 4;
+		const uint32_t flags = call.u32(1);
+		if (!call[0] || !call[3] || (flags & extension_only && flags & property_only)) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto encoded = certificate_encoding(call, call[0]);
+		const auto certificate = parse_certificate(encoded);
+		const auto uses = common_uses(flags & property_only ? std::nullopt : key_uses(certificate.get()), flags & extension_only ? std::nullopt : given_uses(encoded));
+		if (!uses && flags & (extension_only | property_only)) {
+			call.fail(error_not_found);
+			return;
+		}
+		const size_t count = uses ? uses->size() : 0;
+		std::vector<uint8_t> image(2 * width + count * width);
+		const uint32_t total = uint32_t(count);
+		const uint64_t array = count && call[2] ? call[2] + 2 * width : 0;
+		std::memcpy(image.data(), &total, 4);
+		std::memcpy(image.data() + width, &array, width);
+		for (size_t index = 0; index < count; ++index) {
+			const auto &text = uses->at(index);
+			const uint64_t name = call[2] + image.size();
+			std::memcpy(image.data() + (2 + index) * width, &name, width);
+			image.insert(image.end(), text.c_str(), text.c_str() + text.size() + 1);
+		}
+		call.set_last_error(uses ? 0 : error_not_found);
+		answer_sized(call, call[2], call[3], image);
+	});
+	registry.add("CertSetEnhancedKeyUsage", 2, [](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto encoded = certificate_encoding(call, call[0]);
+		if (call[1]) {
+			std::vector<std::string> uses;
+			for (uint32_t index = 0; index < call.load<uint32_t>(call[1]); ++index)
+				uses.push_back(call.narrow(call.load_pointer(call.load_pointer(call[1] + width) + index * width), 128));
+			give_uses(encoded, uses);
+		} else {
+			auto &properties = certificate_properties();
+			const std::lock_guard guard(properties.lock);
+			properties.values[encoded].erase(property_uses);
+		}
+		call.ret(1);
+	});
+	for (const bool adding : {true, false})
+		registry.add(adding ? "CertAddEnhancedKeyUsageIdentifier" : "CertRemoveEnhancedKeyUsageIdentifier", 2, [adding](ApiCall &call) {
+			if (!call[0] || !call[1]) {
+				call.fail(error_invalid_parameter);
+				return;
+			}
+			const auto encoded = certificate_encoding(call, call[0]);
+			const auto use = call.narrow(call[1], 128);
+			auto uses = given_uses(encoded).value_or(std::vector<std::string>());
+			std::erase(uses, use);
+			if (adding)
+				uses.push_back(use);
+			give_uses(encoded, uses);
+			call.ret(1);
+		});
+	// CertGetValidUsages(count, certificates, uses, names, size): what every one of the certificates may be used for, or -1 for anything.
+	registry.add("CertGetValidUsages", 5, [](ApiCall &call) {
+		const size_t width = call.pointer_width();
+		std::optional<std::vector<std::string>> uses;
+		for (uint32_t index = 0; index < call.u32(0); ++index) {
+			const auto encoded = certificate_encoding(call, call.load_pointer(call[1] + index * width));
+			uses = common_uses(uses, common_uses(key_uses(parse_certificate(encoded).get()), given_uses(encoded)));
+		}
+		call.store<uint32_t>(call[2], uses ? uint32_t(uses->size()) : ~0U);
+		std::vector<uint8_t> image(uses ? uses->size() * width : 0);
+		for (size_t index = 0; uses && index < uses->size(); ++index) {
+			const auto &text = uses->at(index);
+			const uint64_t name = call[3] + image.size();
+			std::memcpy(image.data() + index * width, &name, width);
+			image.insert(image.end(), text.c_str(), text.c_str() + text.size() + 1);
+		}
+		answer_sized(call, call[3], call[4], image);
 	});
 }
 
@@ -522,12 +607,10 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		serve(registry, call, "CertFreeCertificateContext", {call[0]});
 		call.ret(1);
 	});
-	// No store holds a revocation or a trust list.
-	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"CertEnumCRLsInStore", 2}, {"CertFindCRLInStore", 6}, {"CertGetCRLFromStore", 4},
-			{"CertEnumCTLsInStore", 2}, {"CertFindCTLInStore", 6}})
+	// No store holds a trust list.
+	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"CertEnumCTLsInStore", 2}, {"CertFindCTLInStore", 6}})
 		registry.add(name, count, [&objects](ApiCall &call) { call.fail(objects.object_as<CertificateStore>(call[0]) ? error_not_found : error_invalid_handle); });
-	for (const char *name : {"CertFreeCRLContext", "CertFreeCTLContext"})
-		registry.add(name, 1, [](ApiCall &call) { call.ret(1); });
+	registry.add("CertFreeCTLContext", 1, [](ApiCall &call) { call.ret(1); });
 	// Every chain is built by the default engine, which a null handle names as well.
 	registry.add("CertCreateCertificateChainEngine", 2, [](ApiCall &call) {
 		if (!call[0] || !call[1]) {
@@ -591,7 +674,6 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		call.fail(error_not_found);
 	});
 }
-
 // CRYPT_KEY_PROV_INFO: the container and the provider of a certificate's private key, their type and flags, and which of its keys it is.
 struct KeyProvider {
 	std::u16string container, provider;
