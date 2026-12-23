@@ -90,3 +90,99 @@ static ULONG STDMETHODCALLTYPE release_reference(IDirect3DDeviceManager9 *face)
 	HeapFree(GetProcessHeap(), 0, manager);
 	return 0;
 }
+
+static HRESULT STDMETHODCALLTYPE reset_device(IDirect3DDeviceManager9 *face, IDirect3DDevice9 *device, UINT token)
+{
+	struct manager *const manager = from(face);
+	IDirect3DDevice9 *old;
+	struct opened *at;
+
+	if (!device || token != manager->token)
+		return E_INVALIDARG;
+	IDirect3DDevice9_AddRef(device);
+	AcquireSRWLockExclusive(&manager->lock);
+	old = manager->device;
+	manager->device = device;
+	for (at = manager->handles; at; at = at->next) {
+		at->stale = TRUE;
+		at->held = 0;
+		drop_state(at);
+	}
+	manager->owner = manager->held = 0;
+	ReleaseSRWLockExclusive(&manager->lock);
+	/* Whoever waits for the old device learns that there is a new one. */
+	WakeAllConditionVariable(&manager->freed);
+	if (old)
+		IDirect3DDevice9_Release(old);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE open_handle(IDirect3DDeviceManager9 *face, HANDLE *out)
+{
+	struct manager *const manager = from(face);
+	struct opened *opened;
+	HRESULT status = S_OK;
+
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	opened = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *opened);
+	if (!opened)
+		return E_OUTOFMEMORY;
+	AcquireSRWLockExclusive(&manager->lock);
+	if (manager->device) {
+		opened->next = manager->handles;
+		manager->handles = opened;
+		*out = opened;
+	} else {
+		status = DXVA2_E_NOT_INITIALIZED;
+	}
+	ReleaseSRWLockExclusive(&manager->lock);
+	if (FAILED(status))
+		HeapFree(GetProcessHeap(), 0, opened);
+	return status;
+}
+
+/* Gives back what a handle holds; called with the lock held. */
+static void let_go(struct manager *manager, struct opened *opened, DWORD times)
+{
+	opened->held -= times;
+	manager->held -= times;
+	if (!manager->held)
+		manager->owner = 0;
+}
+
+static HRESULT STDMETHODCALLTYPE close_handle(IDirect3DDeviceManager9 *face, HANDLE handle)
+{
+	struct manager *const manager = from(face);
+	struct opened **at, *opened;
+
+	AcquireSRWLockExclusive(&manager->lock);
+	for (at = &manager->handles; *at && *at != handle; at = &(*at)->next)
+		;
+	opened = *at;
+	if (opened) {
+		*at = opened->next;
+		let_go(manager, opened, opened->held);
+	}
+	ReleaseSRWLockExclusive(&manager->lock);
+	if (!opened)
+		return E_HANDLE;
+	WakeAllConditionVariable(&manager->freed);
+	drop_state(opened);
+	HeapFree(GetProcessHeap(), 0, opened);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE test_device(IDirect3DDeviceManager9 *face, HANDLE handle)
+{
+	struct manager *const manager = from(face);
+	const struct opened *opened;
+	HRESULT status;
+
+	AcquireSRWLockShared(&manager->lock);
+	opened = find(manager, handle);
+	status = !opened ? E_HANDLE : opened->stale ? DXVA2_E_NEW_VIDEO_DEVICE : S_OK;
+	ReleaseSRWLockShared(&manager->lock);
+	return status;
+}
