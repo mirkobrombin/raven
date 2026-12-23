@@ -80,3 +80,27 @@ static int check_manager(void)
 	CHECK(!IDirect3DDeviceManager9_Release(manager) && two.references == 1);
 	return 0;
 }
+
+static int check_monitors(void)
+{
+	const HMONITOR display = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+	PHYSICAL_MONITOR monitor;
+	DWORD count = 0, least, now, most;
+
+	CHECK(GetNumberOfPhysicalMonitorsFromHMONITOR(display, &count) && count == 1);
+	CHECK(GetPhysicalMonitorsFromHMONITOR(display, 1, &monitor) && monitor.hPhysicalMonitor && monitor.szPhysicalMonitorDescription[0]);
+	CHECK(!GetMonitorBrightness(monitor.hPhysicalMonitor, &least, &now, &most) && GetLastError() == 0xc0262580);
+	CHECK(DestroyPhysicalMonitors(1, &monitor) && !DestroyPhysicalMonitor(monitor.hPhysicalMonitor));
+	CHECK(!GetNumberOfPhysicalMonitorsFromHMONITOR((HMONITOR)0x1234, &count) && !count && GetLastError() == ERROR_INVALID_MONITOR_HANDLE);
+	/* What is off the screen is on no monitor. */
+	CHECK(!MonitorFromPoint((POINT){-50, -50}, MONITOR_DEFAULTTONULL) && MonitorFromPoint((POINT){-50, -50}, MONITOR_DEFAULTTONEAREST) == display);
+	CHECK(MonitorFromPoint((POINT){5, 5}, MONITOR_DEFAULTTONULL) == display && !MonitorFromRect(&(RECT){-20, -20, -10, -10}, MONITOR_DEFAULTTONULL));
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const int line = check_manager();
+
+	return line ? line : check_monitors();
+}
