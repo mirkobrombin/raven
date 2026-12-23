@@ -91,3 +91,38 @@ const Gst *gstreamer()
 	}();
 	return loaded.get();
 }
+
+bool gst_has_element(const char *name)
+{
+	const Gst *api = gstreamer();
+	void *factory = api && name ? api->factory_find(name) : nullptr;
+	if (factory)
+		api->object_unref(factory);
+	return factory != nullptr;
+}
+
+namespace {
+
+template <typename Value> Value member(const void *buffer, size_t offset)
+{
+	Value value;
+	std::memcpy(&value, static_cast<const uint8_t *>(buffer) + offset, sizeof value);
+	return value;
+}
+
+}
+
+uint32_t gst_buffer_flags(const void *buffer) { return member<uint32_t>(buffer, 16); }
+uint64_t gst_buffer_time(const void *buffer) { return member<uint64_t>(buffer, 72); }
+uint64_t gst_buffer_duration(const void *buffer) { return member<uint64_t>(buffer, 88); }
+int gst_message_kind(const void *message) { return member<int>(message, 64); }
+int gst_event_kind(const void *event) { return member<int>(event, 64); }
+int gst_query_kind(const void *query) { return member<int>(query, 64); }
+
+void gst_buffer_place(void *buffer, uint64_t offset, uint64_t length)
+{
+	const uint64_t place[] = {offset, offset + length};
+	std::memcpy(static_cast<uint8_t *>(buffer) + 96, place, sizeof place);
+}
+
+}
