@@ -253,6 +253,15 @@ std::vector<uint8_t> KeyProvider::packed() const
 	return bytes;
 }
 
+std::optional<KeyProvider> KeyProvider::unpacked(const std::vector<uint8_t> &bytes)
+{
+	if (bytes.size() < 16)
+		return std::nullopt;
+	uint32_t words[4];
+	std::memcpy(words, bytes.data(), 16);
+	std::u16string text((bytes.size() - 16) / 2, 0);
+	std::memcpy(text.data(), bytes.data() + 16, text.size() * 2);
+	return KeyProvider{text.substr(0, words[3]), text.substr(words[3]), words[0], words[1], words[2]};
 }
 
 CertificateProperties &certificate_properties()
@@ -415,31 +424,6 @@ void register_comparisons(ApiRegistry &registry)
 			call.write(call[2], use);
 		call.ret(1);
 	});
-	// CertGetEnhancedKeyUsage(certificate, flags, usage, size): the uses the certificate names. One that names none is good for all of them,
-	// which is told by an empty list and CRYPT_E_NOT_FOUND.
-	registry.add("CertGetEnhancedKeyUsage", 4, [](ApiCall &call) {
-		if (!call[0] || !call[3]) {
-			call.fail(error_invalid_parameter);
-			return;
-		}
-		const size_t width = call.pointer_width();
-		const auto certificate = parse_certificate(certificate_encoding(call, call[0]));
-		const auto uses = key_uses(certificate.get());
-		const size_t count = uses ? uses->size() : 0;
-		std::vector<uint8_t> image(2 * width + count * width);
-		const uint32_t total = uint32_t(count);
-		const uint64_t array = count && call[2] ? call[2] + 2 * width : 0;
-		std::memcpy(image.data(), &total, 4);
-		std::memcpy(image.data() + width, &array, width);
-		for (size_t index = 0; index < count; ++index) {
-			const auto &text = uses->at(index);
-			const uint64_t name = call[2] + image.size();
-			std::memcpy(image.data() + (2 + index) * width, &name, width);
-			image.insert(image.end(), text.c_str(), text.c_str() + text.size() + 1);
-		}
-		call.set_last_error(uses ? 0 : error_not_found);
-		answer_sized(call, call[2], call[3], image);
-	});
 	const auto verify = [](ApiCall &call, std::span<const uint8_t> encoded, const Key &key) {
 		const auto genuine = key ? signed_by(encoded, key.get()) : std::nullopt;
 		if (genuine.value_or(false))
@@ -460,6 +444,43 @@ void register_comparisons(ApiRegistry &registry)
 		const auto encoded = kind == blob ? blob_bytes(call, call[3]) : certificate_encoding(call, call[3]);
 		const auto own = parse_certificate(encoded);
 		verify(call, encoded, issuer != by_nobody ? issuer_key(call, issuer, call[5]) : own ? shared_key(X509_get_pubkey(own.get())) : Key());
+	});
+}
+
+constexpr uint32_t property_uses = 9;
+
+// The uses a program gave a certificate as a property, encoded as the extension is.
+std::optional<std::vector<std::string>> given_uses(const Encoding &certificate)
+{
+	const auto encoded = certificate_properties().value(certificate, property_uses);
+	const unsigned char *at = encoded.data();
+	const std::unique_ptr<EXTENDED_KEY_USAGE, decltype(&EXTENDED_KEY_USAGE_free)> uses(
+		encoded.empty() ? nullptr : d2i_EXTENDED_KEY_USAGE(nullptr, &at, long(encoded.size())), EXTENDED_KEY_USAGE_free);
+	return uses ? std::optional(use_names(uses.get())) : std::nullopt;
+}
+
+void give_uses(const Encoding &certificate, const std::vector<std::string> &uses)
+{
+	std::vector<uint8_t> content;
+	for (const auto &use : uses) {
+		const auto encoded = der_identifier(use);
+		content.insert(content.end(), encoded.begin(), encoded.end());
+	}
+	auto &properties = certificate_properties();
+	const std::lock_guard guard(properties.lock);
+	properties.values[certificate][property_uses] = der_value(0x30, content);
+}
+
+// The uses both lists allow; one that is not there allows them all.
+std::optional<std::vector<std::string>> common_uses(const std::optional<std::vector<std::string>> &first, const std::optional<std::vector<std::string>> &second)
+{
+	if (!first || !second)
+		return first ? first : second;
+	std::vector<std::string> both;
+	std::copy_if(first->begin(), first->end(), std::back_inserter(both), [&](const std::string &use) { return std::find(second->begin(), second->end(), use) != second->end(); });
+	return both;
+}
+
 	});
 }
 
