@@ -276,3 +276,101 @@ private:
 };
 
 constexpr uint32_t generic_read = 0x80000000, generic_write = 0x40000000, create_always = 2, open_existing = 3;
+
+// Writes a store that commits its changes back to its file, when it has any.
+bool commit(const ApiRegistry &registry, ApiCall &call, CertificateStore &store, bool forced)
+{
+	auto bytes = written_store(store, store.file_form);
+	if (store.file.empty() || (!forced && bytes == store.written))
+		return true;
+	ProgramFile file(registry, call, store.file, generic_write, create_always);
+	if (!file.opened() || !file.write(bytes))
+		return false;
+	store.written = std::move(bytes);
+	return true;
+}
+
+std::u16string narrow_path(ApiCall &call, uint64_t address) { return from_ansi(call.narrow(address), 1252); }
+
+// The number of a store provider named by its text, zero for none.
+uint32_t provider_number(std::string name)
+{
+	std::transform(name.begin(), name.end(), name.begin(), [](char character) { return character >= 'A' && character <= 'Z' ? char(character + 32) : character; });
+	for (const auto &[text, number] : {std::pair<std::string_view, uint32_t>{"memory", 2}, {"file", 8}, {"system", 10}, {"pkcs7", 5}, {"serialized", 6}, {"collection", 11},
+			{"systemregistry", 13}, {"physical", 14}})
+		if (name == text)
+			return number;
+	return 0;
+}
+
+void register_opening(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	// CertOpenStore(provider, encoding, cryptographic provider, flags, parameter): the providers that read a store from somewhere.
+	registry.wrap("CertOpenStore", 5, [&objects, &registry](ApiCall &call, const ApiHandler &previous) {
+		constexpr uint32_t file_provider = 3, registry_provider = 4, collection = 11, message_provider = 5, serialized_provider = 6, path_provider_a = 7, path_provider_w = 8, system_a = 9, system_w = 10,
+			system_registry_a = 12, system_registry_w = 13, physical = 14;
+		constexpr uint32_t read_only = 0x8000, existing_only = 0x4000, new_only = 0x2000, delete_store = 0x10, commits = 0x10000, relocated = 0x80000000;
+		const uint32_t provider = call[0] > 0xffff ? provider_number(call.narrow(call[0], 64)) : uint32_t(call[0]), flags = call.u32(3);
+		auto store = std::make_shared<CertificateStore>();
+		uint32_t error = call[4] ? 0 : error_invalid_argument, form = as_store;
+		if (provider == file_provider && call[4]) {
+			const auto bytes = ProgramFile(registry, call, call[4]).read();
+			error = bytes.empty() || read_any(*store, bytes, form) ? 0 : error_no_match;
+		} else if ((provider == message_provider || provider == serialized_provider) && call[4]) {
+			const auto bytes = blob_bytes(call, call[4]);
+			error = (provider == message_provider ? read_message(*store, bytes) : read_serialized(*store, bytes)) ? 0 : error_no_match;
+		} else if ((provider == path_provider_a || provider == path_provider_w) && call[4]) {
+			const auto path = provider == path_provider_a ? narrow_path(call, call[4]) : call.wide(call[4]);
+			ProgramFile file(registry, call, path, generic_read, open_existing);
+			const auto bytes = file.opened() ? file.read() : std::vector<uint8_t>();
+			if (file.opened() ? (flags & new_only) != 0 : (flags & (existing_only | read_only)) != 0)
+				error = file.opened() ? error_file_exists : error_file_not_found;
+			else if (!bytes.empty() && !read_any(*store, bytes, form))
+				error = error_no_match;
+			if (!error && (flags & commits) && !(flags & read_only)) {
+				store->file = path;
+				store->file_form = form;
+				store->written = bytes;
+			}
+		} else if ((provider == system_a || provider == system_w || provider == system_registry_a || provider == system_registry_w || provider == physical) && call[4]) {
+			// "computer\store" and, for a physical store, "store\part"; CERT_SYSTEM_STORE_RELOCATE_PARA puts the name behind a key.
+			const uint64_t at = flags & relocated ? call.load_pointer(call[4] + call.pointer_width()) : call[4];
+			auto name = provider == system_a || provider == system_registry_a ? narrow_path(call, at) : call.wide(at);
+			while (name.starts_with(u'\\'))
+				name.erase(0, 1);
+			if (provider == physical && name.rfind(u'\\') != name.npos)
+				name.erase(name.rfind(u'\\'));
+			if (name.rfind(u'\\') != name.npos)
+				name.erase(0, name.rfind(u'\\') + 1);
+			std::vector<uint8_t> text((name.size() + 1) * 2);
+			std::memcpy(text.data(), name.data(), name.size() * 2);
+			auto inner = call.with({system_w, call[1], call[2], call[3], call.lend(std::move(text))});
+			previous(inner);
+			call.ret(inner.result);
+			return;
+		} else if (provider < file_provider || provider > physical || provider == registry_provider || provider == collection) {
+			auto inner = call.with({provider, call[1], call[2], call[3], call[4]});
+			previous(inner);
+			call.ret(inner.result);
+			return;
+		}
+		if (flags & delete_store) {
+			call.fail(error_invalid_argument, 0);
+			return;
+		}
+		const auto made = error ? decltype(objects.add_object(store)){} : objects.add_object(store);
+		if (error || made.status)
+			call.fail(error ? error : 8, 0);
+		else
+			call.ret(made.value);
+	});
+	if (const auto found = registry.find("CertOpenStore"))
+		registry.add("RavenOpenStore", 5, found->second);
+	registry.wrap("CertCloseStore", 2, [&objects, &registry](ApiCall &call, const ApiHandler &previous) {
+		if (const auto store = objects.object_as<CertificateStore>(call[0]))
+			commit(registry, call, *store, false);
+		previous(call);
+	});
+	registry.wrap("CertControlStore", 4, [&objects, &registry](ApiCall &call, const ApiHandler &previous) {
+		constexpr uint32_t control_resync = 1, control_commit = 3, forced = 1, cleared = 2;
