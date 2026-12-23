@@ -8,6 +8,7 @@
 #include "x87.h"
 
 #include <array>
+#include <cstring>
 #include <stdexcept>
 
 // x64 to AArch64, one basic block at a time.
@@ -112,7 +113,9 @@ FlagEffect flag_effect(const Instruction &instruction)
 	case Mnemonic::pushf: return {0, all_flags};
 	// div and idiv leave the flags undefined but may stop with #DE, which shows those of the instruction before: they read them all.
 	case Mnemonic::div: case Mnemonic::idiv: return {0, all_flags};
-	default: return {};
+	default:
+		// An x87 instruction may stop with #MF, as div with #DE; fcmov reads the flags as well, and fcomi redefines them all.
+		return x87_supported(instruction) ? FlagEffect{0, all_flags} : FlagEffect{};
 	}
 }
 
@@ -339,6 +342,17 @@ struct Address {
 	int64_t offset;
 };
 
+// Whether a block goes on through the instruction.
+bool in_block(const Instruction &instruction)
+{
+#if RAVEN_X87_DOUBLES
+	// x87_measure times and counts the runtime's own core, which takes the x87 instructions a block ends before.
+	return supported(instruction);
+#else
+	return supported(instruction) || x87_supported(instruction);
+#endif
+}
+
 bool fits_offset(int64_t offset, unsigned size)
 {
 	if (offset >= -256 && offset < 256)
@@ -387,16 +401,18 @@ private:
 		bool store;
 	};
 	std::vector<Unaligned> unaligned;
-	// Out-of-line exits to the runtime, which runs the instruction at rip (ExitReason::cpuid): a division the inline code does not
-	// finish (a dividend wider than 64 bits, a zero divisor, a quotient that may not fit). invert: C must be inverted first.
+	// Out-of-line exits to the runtime, which runs the instruction at rip: a division the inline code does not finish (a dividend wider
+	// than 64 bits, a zero divisor, a quotient that may not fit; ExitReason::cpuid), or an x87 instruction with an exception pending
+	// (ExitReason::x87). invert: C must be inverted first.
 	struct RuntimeExit {
 		Assembler::Label start;
 		uint64_t rip;
 		bool invert;
+		ExitReason reason;
 	};
 	std::vector<RuntimeExit> runtime_exits;
 	// A branch to a new runtime exit for the current instruction.
-	Assembler::Label runtime_exit();
+	Assembler::Label runtime_exit(ExitReason reason = ExitReason::cpuid);
 
 	void translate(const Instruction &instruction);
 	bool flags_wanted(uint32_t flags) const { return (live_after & flags) != 0; }
@@ -486,6 +502,7 @@ private:
 	void avx_gather(const Instruction &instruction);
 	void avx_variable_shift(const Instruction &instruction);
 	void test_flags();
+	void x87(const Instruction &instruction);
 	void avx_lanes(const Instruction &instruction);
 	void avx_fma(const Instruction &instruction);
 
@@ -1511,10 +1528,28 @@ void BlockTranslator::multiply_wide(const Instruction &instruction)
 	write(rdx_operand, s3);
 }
 
-Assembler::Label BlockTranslator::runtime_exit()
+Assembler::Label BlockTranslator::runtime_exit(ExitReason reason)
 {
-	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted});
+	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted, reason});
 	return runtime_exits.back().start;
+}
+
+void BlockTranslator::x87(const Instruction &instruction)
+{
+	normalize_carry();
+	if (instruction.operands[0].kind == OperandKind::mem) {
+		const Address at = address(instruction.operands[0], true);
+		if (at.base != address_register)
+			a.mov(address_register, at.base);
+	}
+	const X87Operation operation = x87_operation(instruction);
+	uint64_t bits;
+	std::memcpy(&bits, &operation, 8);
+	a.mov_imm(s0, bits);
+	a.ldr(s5, state_register, state_offset::x87_gate, 8);
+	a.blr(s5);
+	constant_valid = false;
+	a.cbnz(s0, runtime_exit(ExitReason::x87), false);
 }
 
 void BlockTranslator::divide(const Instruction &instruction)
@@ -3137,7 +3172,7 @@ void BlockTranslator::finish_exits()
 		a.bind(exit.start);
 		if (exit.invert)
 			a.cfinv();
-		exit_with(ExitReason::cpuid, exit.rip);
+		exit_with(exit.reason, exit.rip);
 	}
 	for (const Unaligned &path : unaligned) {
 		a.bind(path.start);
@@ -3984,6 +4019,10 @@ void BlockTranslator::translate(const Instruction &instruction)
 		avx(instruction);
 		return;
 	}
+	if (x87_supported(instruction)) {
+		x87(instruction);
+		return;
+	}
 	if (instruction.lock) {
 		switch (instruction.mnemonic) {
 		case Mnemonic::add: case Mnemonic::sub: case Mnemonic::and_: case Mnemonic::or_: case Mnemonic::xor_: case Mnemonic::inc:
@@ -4306,7 +4345,7 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	bool ended = false;
 	while (at < code.size() && instructions.size() < options.max_instructions) {
 		const Instruction instruction = decode(code.subspan(at), address + at);
-		if (instruction.mnemonic == Mnemonic::invalid || !supported(instruction))
+		if (instruction.mnemonic == Mnemonic::invalid || !in_block(instruction))
 			break;
 		instructions.push_back(instruction);
 		at += instruction.length;
@@ -4334,10 +4373,10 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	}
 	if (!ended) {
 		normalize_carry();
-		// The next instruction is not translated: x87 goes to the runtime's x87 core, cpuid and xgetbv to the runtime's answers,
-		// unsupported or invalid stops here, a full block falls through to the next.
+		// The next instruction is not translated: cpuid and xgetbv go to the runtime's answers, x87 in the x87_measure build to the
+		// runtime's x87 core, unsupported or invalid stops here, a full block falls through to the next.
 		const Instruction next = at < code.size() ? decode(code.subspan(at), rip) : Instruction{};
-		if (instructions.size() >= options.max_instructions && next.mnemonic != Mnemonic::invalid && supported(next))
+		if (instructions.size() >= options.max_instructions && next.mnemonic != Mnemonic::invalid && in_block(next))
 			exit_to(rip);
 		else if (next.mnemonic != Mnemonic::invalid && x87_supported(next))
 			exit_with(ExitReason::x87, rip);
@@ -4454,6 +4493,43 @@ std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr)
 	a.ldp_q(12, 13, a64::sp, 160);
 	a.ldp_q(14, 15, a64::sp, 192);
 	a.ldp_post(29, 30, a64::sp, 224);
+	a.ret();
+	a.finish();
+	return a.words;
+}
+
+std::vector<uint32_t> x87_gate(uint64_t core)
+{
+	Assembler a;
+	constexpr int16_t gpr = state_offset::gpr;
+	static_assert(state_offset::parity_source == state_offset::nzcv + 8 && state_offset::adjust_source == state_offset::nzcv + 16);
+	// RAX, RCX, RDX and R8-R11 are in registers the core may use, and its flags are CpuState's. x9-x15 come back as they were.
+	a.stp(host_register[rax], host_register[rcx], state_register, gpr);
+	a.str(host_register[rdx], state_register, gpr + 8 * rdx, 8);
+	a.stp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
+	a.stp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
+	a.mrs_nzcv(s1);
+	a.stp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
+	a.str(adjust_register, state_register, state_offset::adjust_source, 8);
+	a.mov_sp(s2, a64::sp);
+	a.ldr(s3, state_register, state_offset::host_frame, 8);
+	a.mov_sp(a64::sp, s3);
+	a.stp_pre(s2, 30, a64::sp, -16);
+	a.mov(0, state_register);
+	a.mov(1, s0);
+	a.mov(2, address_register);
+	a.mov_imm(address_register, core);
+	a.blr(address_register);
+	a.mov(s0, 0);
+	a.ldp_post(s2, 30, a64::sp, 16);
+	a.mov_sp(a64::sp, s2);
+	a.ldp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
+	a.ldr(adjust_register, state_register, state_offset::adjust_source, 8);
+	a.msr_nzcv(s1);
+	a.ldp(host_register[rax], host_register[rcx], state_register, gpr);
+	a.ldr(host_register[rdx], state_register, gpr + 8 * rdx, 8);
+	a.ldp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
+	a.ldp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
 	a.ret();
 	a.finish();
 	return a.words;

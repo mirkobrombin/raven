@@ -17,4 +17,10 @@ struct X87Operation {
 };
 static_assert(sizeof(X87Operation) == 8, "one register");
 
+enum class X87Result : uint8_t {
+	done,
+	// A waiting instruction found an unmasked exception pending (FSW.ES): x86 raises #MF before running it. Nothing changed.
+	fault,
+};
+
 }

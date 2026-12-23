@@ -1,4 +1,10 @@
+// Built twice: into the runtime, and with RAVEN_GUEST_CORE freestanding into the guest core (guest_core.h), where nothing but this file
+// and the headers it names exists.
+#include "cpu_state.h"
+#include "x87_operation.h"
+#if !RAVEN_GUEST_CORE
 #include "x87.h"
+#endif
 
 #if RAVEN_X87_DOUBLES
 #include <cmath>
@@ -340,7 +346,8 @@ F80 arithmetic(Op op, Unpacked a, Unpacked b, Format format, unsigned rc, uint16
 {
 #if RAVEN_X87_DOUBLES
 	if (x87_double_arithmetic)
-		return from_double(op == Op::add ? to_double(a) + to_double(b) : op == Op::mul ? to_double(a) * to_double(b) : to_double(a) / to_double(b));
+		return from_double(op == Op::add ? to_double(a) + to_double(b) : op == Op::mul ? to_double(a) * to_double(b)
+																						: to_double(a) / to_double(b));
 #endif
 	switch (op) {
 	case Op::add: case Op::sub: {
@@ -590,6 +597,34 @@ uint16_t control_word(uint16_t value)
 }
 
 // The guest's memory, one access of the operand's size at a time.
+#if RAVEN_GUEST_CORE
+// At its own addresses, each access one load or store of one register: the host can finish those for the guest when they fault on
+// watched code (Vcpu::enter), and not pairs.
+struct Memory {
+	template <typename T>
+	T load(uint64_t address) const
+	{
+		uint64_t value;
+		if constexpr (sizeof(T) == 2)
+			__asm__ volatile("ldrh %w0, [%1]" : "=r"(value) : "r"(address) : "memory");
+		else if constexpr (sizeof(T) == 4)
+			__asm__ volatile("ldr %w0, [%1]" : "=r"(value) : "r"(address) : "memory");
+		else
+			__asm__ volatile("ldr %0, [%1]" : "=r"(value) : "r"(address) : "memory");
+		return static_cast<T>(value);
+	}
+	template <typename T>
+	void store(uint64_t address, T value) const
+	{
+		if constexpr (sizeof(T) == 2)
+			__asm__ volatile("strh %w0, [%1]" : : "r"(value), "r"(address) : "memory");
+		else if constexpr (sizeof(T) == 4)
+			__asm__ volatile("str %w0, [%1]" : : "r"(value), "r"(address) : "memory");
+		else
+			__asm__ volatile("str %0, [%1]" : : "r"(value), "r"(address) : "memory");
+	}
+};
+#else
 struct Memory {
 	GuestMemory &guest;
 	template <typename T>
@@ -605,6 +640,7 @@ struct Memory {
 		guest.write(address, &value, sizeof value);
 	}
 };
+#endif
 
 class Core {
 public:
@@ -1546,6 +1582,15 @@ X87Result Core::run()
 
 }
 
+#if RAVEN_GUEST_CORE
+
+extern "C" __attribute__((preserve_most)) uint64_t raven_guest_x87(CpuState *state, X87Operation operation, uint64_t address)
+{
+	return static_cast<uint64_t>(Core(*state, Memory{}, operation, address).run());
+}
+
+#else
+
 bool x87_supported(const Instruction &instruction)
 {
 	using enum Mnemonic;
@@ -1583,5 +1628,7 @@ X87Result x87_execute(CpuState &state, GuestMemory &memory, const Instruction &i
 	}
 	return Core(state, Memory{memory}, x87_operation(instruction), address).run();
 }
+
+#endif
 
 }

@@ -67,6 +67,11 @@ std::vector<uint32_t> enter_trampoline(bool restore_host_fpcr = true);
 // Reached with the exit reason in w9: stores the guest's registers and returns the reason from enter.
 // It also stores v0-v15 and FPSR's exception flags in CpuState and, with restore_host_fpcr, gives the host its FPCR back.
 std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr = true);
+// Where translated code calls the x87 core at core (guest_core.h) with an X87Operation in x9 and its memory operand's address in x16:
+// it returns the X87Result in x9. The guest's registers the core may use and its flags are in CpuState meanwhile, where the core reads
+// and writes AX and the flags. The core runs on the stack below CpuState::host_frame, not at sp: around ARM64EC code sp is the guest's
+// stack, and the x64 frames below it are live.
+std::vector<uint32_t> x87_gate(uint64_t core);
 // Code a guest call reaches when it calls native function: the x64 arguments go to the AAPCS64 argument registers, the result to RAX,
 // and the guest's return address is taken as a ret would take it. Microsoft's ARM64EC names this direction an entry thunk.
 std::vector<uint32_t> native_thunk(uint64_t function, unsigned integer_arguments);

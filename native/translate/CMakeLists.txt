@@ -16,9 +16,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set(RAVEN_TRANSLATE_PLATFORM platform_linux.cpp)
 endif()
-set(RAVEN_TRANSLATE_SOURCES x86_decoder.cpp a64_emitter.cpp translator.cpp x87.cpp cpuid.cpp string_compare.cpp xsave.cpp divide.cpp locked.cpp code_cache.cpp runtime.cpp ${RAVEN_TRANSLATE_PLATFORM})
+# The guest core (guest_core.h): x87.cpp freestanding for AArch64, linked at 0 into one position-independent image and written out as
+# the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
+find_program(RAVEN_OBJDUMP llvm-objdump REQUIRED)
+get_filename_component(RAVEN_LLVM_BIN ${RAVEN_OBJDUMP} DIRECTORY)
+find_program(RAVEN_LLVM_CXX clang++ HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
+find_program(RAVEN_LLD ld.lld HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
+find_program(RAVEN_OBJCOPY llvm-objcopy HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
+set(GUEST_CORE ${CMAKE_CURRENT_BINARY_DIR}/guest_core)
+file(MAKE_DIRECTORY ${GUEST_CORE})
+add_custom_command(OUTPUT ${GUEST_CORE}/guest_core.inc
+    COMMAND ${RAVEN_LLVM_CXX} --target=aarch64-none-elf -c -o ${GUEST_CORE}/entries.o ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.S
+    COMMAND ${RAVEN_LLVM_CXX} --target=aarch64-none-elf -std=c++20 -O2 -DRAVEN_GUEST_CORE=1 -ffreestanding -nostdinc++ -fno-exceptions
+        -fno-rtti -fno-stack-protector -fno-asynchronous-unwind-tables -mgeneral-regs-only -ffixed-x18 -mcmodel=tiny -fPIE
+        -Wall -Wextra -Wpedantic -Wconversion -c -o ${GUEST_CORE}/x87.o ${CMAKE_CURRENT_SOURCE_DIR}/x87.cpp
+    COMMAND ${RAVEN_LLD} -pie --no-dynamic-linker -T ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.ld -o ${GUEST_CORE}/guest_core.elf
+        ${GUEST_CORE}/entries.o ${GUEST_CORE}/x87.o
+    COMMAND ${RAVEN_OBJCOPY} -O binary -j .text ${GUEST_CORE}/guest_core.elf ${GUEST_CORE}/guest_core.bin
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/guest_core.py ${GUEST_CORE}/guest_core.bin ${GUEST_CORE}/guest_core.inc
+    DEPENDS guest_core.S guest_core.ld guest_core.py x87.cpp cpu_state.h x87_operation.h x86_mnemonic.h VERBATIM)
+
+set(RAVEN_TRANSLATE_SOURCES x86_decoder.cpp a64_emitter.cpp translator.cpp x87.cpp guest_core.cpp ${GUEST_CORE}/guest_core.inc cpuid.cpp string_compare.cpp xsave.cpp divide.cpp locked.cpp code_cache.cpp runtime.cpp ${RAVEN_TRANSLATE_PLATFORM})
 add_library(raven_translate STATIC ${RAVEN_TRANSLATE_SOURCES})
-target_include_directories(raven_translate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(raven_translate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${GUEST_CORE})
 target_compile_options(raven_translate PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 
 # The PE reader in Rust, built as native/CMakeLists.txt builds it.
@@ -42,7 +62,6 @@ target_link_libraries(raven_translate_test_process PUBLIC raven_translate raven_
 
 # The guest programs the tests run, built as Raven's own build builds them (native/CMakeLists.txt, scripts/provision-fixtures.py).
 find_program(RAVEN_MINGW64 x86_64-w64-mingw32-clang REQUIRED)
-find_program(RAVEN_OBJDUMP llvm-objdump REQUIRED)
 set(GUEST ${CMAKE_CURRENT_BINARY_DIR}/guest)
 file(MAKE_DIRECTORY ${GUEST})
 add_custom_command(OUTPUT ${GUEST}/return-73.exe
@@ -204,7 +223,7 @@ if(APPLE)
     # The measurements of docs/macos/x87.md (x87_measure ORACLE SILICON --doubles or --core-time): a build of the library whose x87
     # core can do its arithmetic in doubles. Not a test, and not what the runtime links.
     add_library(raven_translate_x87_doubles STATIC EXCLUDE_FROM_ALL ${RAVEN_TRANSLATE_SOURCES})
-    target_include_directories(raven_translate_x87_doubles PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(raven_translate_x87_doubles PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${GUEST_CORE})
     target_compile_definitions(raven_translate_x87_doubles PUBLIC RAVEN_X87_DOUBLES=1)
     add_executable(x87_measure EXCLUDE_FROM_ALL x87_test.cpp)
     target_link_libraries(x87_measure PRIVATE raven_translate_x87_doubles)

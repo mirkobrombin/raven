@@ -9,22 +9,16 @@
 
 namespace raven::translate {
 
-// x87 runs in the host, not in translated code: a block ends before an x87 instruction with ExitReason::x87, and the runtime runs it
-// and the x87 instructions after it here, on CpuState::x87, then goes back to translated code. The arithmetic is done on integers
-// with the 80-bit format's 64-bit significand and 15-bit exponent and every precision and rounding control, so results are those of
-// an x86 CPU to the bit (docs/macos/x87.md has the measurements); no host floating point is used.
+// The x87 core: instructions run on CpuState::x87, in software. The arithmetic is done on integers with the 80-bit format's 64-bit
+// significand and 15-bit exponent and every precision and rounding control, so results are those of an x86 CPU to the bit
+// (docs/macos/x87.md has the measurements); no host floating point is used. Translated code calls it in the guest (guest_core.h). What
+// is declared here is the runtime's own copy, for an instruction translated code leaves with ExitReason::x87.
 
 // Whether the core runs instruction.
 bool x87_supported(const Instruction &instruction);
 
 // instruction, which x87_supported accepts, without its memory operand's address.
 X87Operation x87_operation(const Instruction &instruction);
-
-enum class X87Result : uint8_t {
-	done,
-	// A waiting instruction found an unmasked exception pending (FSW.ES): x86 raises #MF before running it. Nothing changed.
-	fault,
-};
 
 // Runs instruction, which x87_supported accepts, on state; next is the address of the instruction after it (RIP-relative operands).
 // Memory operands are read and written through memory.

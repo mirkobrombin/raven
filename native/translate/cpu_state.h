@@ -26,7 +26,7 @@ enum class ExitReason : uint32_t {
 	stopped,
 	// hlt or ud2; rip is that instruction. Also an x87 instruction x86 would raise #MF on (an unmasked exception pending).
 	fault,
-	// An x87 instruction; rip is that instruction. The runtime runs it and the x87 instructions after it (x87.h).
+	// An x87 instruction with an unmasked exception pending; rip is that instruction. The runtime runs it, which finds the #MF (x87.h).
 	x87,
 	// cpuid or xgetbv, an SSE4.2 string compare, a div or idiv translated code does not finish, or int 0x29; rip is that
 	// instruction. The runtime runs it (cpuid.h, string_compare.h, divide.h) and goes on after it, or stops (#DE, int 0x29).
@@ -45,7 +45,7 @@ enum class FaultKind : uint64_t {
 	fast_fail,
 };
 
-// The x87 FPU, kept in CpuState only: the host's x87 core (x87.h) reads and writes it, translated code never does. The order is that
+// The x87 FPU, kept in CpuState only: the x87 core (x87.h) reads and writes it, translated code never does. The order is that
 // of the FXSAVE image's first 32 bytes (with ftw the abridged tag byte, and mxcsr's place unused: CpuState::mxcsr holds it), but st
 // holds the physical registers R0-R7, not ST(0)-ST(7): ST(i) is R((TOP + i) mod 8), TOP being FSW bits 13:11. Each register is the
 // 64-bit significand, then sign and exponent in the low 16 bits of the second quadword.
@@ -115,6 +115,8 @@ struct CpuState {
 	// RFLAGS.AC (bit 18) and ID (bit 21) as popfq left them, the rest zero, for pushfq to give back: code tests for CPUID by toggling
 	// ID. Neither changes what translated code does (AC checks alignment only where the OS sets CR0.AM).
 	uint64_t rflags_system = 0;
+	// Where translated code calls the x87 core (x87_gate), the same for every thread; here for the reason exit_trampoline is.
+	uint64_t x87_gate = 0;
 };
 
 namespace state_offset {
@@ -136,6 +138,8 @@ constexpr size_t mxcsr = offsetof(CpuState, mxcsr);
 constexpr size_t direction = offsetof(CpuState, direction);
 constexpr size_t rflags_system = offsetof(CpuState, rflags_system);
 static_assert(rflags_system % 8 == 0 && rflags_system < 32768, "ldr and str of rflags_system reach it");
+constexpr size_t x87_gate = offsetof(CpuState, x87_gate);
+static_assert(x87_gate % 8 == 0 && x87_gate < 32768, "ldr of x87_gate reaches it");
 constexpr size_t xmm = offsetof(CpuState, xmm);
 static_assert(xmm % 16 == 0 && xmm + 224 <= 1008, "ldp and stp of q registers reach the XMM array");
 constexpr size_t ymm_high = offsetof(CpuState, ymm_high);

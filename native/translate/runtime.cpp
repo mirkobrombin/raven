@@ -3,6 +3,7 @@
 #include "x86_decoder.h"
 #include "cpuid.h"
 #include "divide.h"
+#include "guest_core.h"
 #include "locked.h"
 #include "string_compare.h"
 #include "xsave.h"
@@ -22,7 +23,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 31;
+constexpr uint64_t translator_version = 32;
 constexpr uint32_t cache_magic = 0x43545652; // "RVTC"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -64,6 +65,7 @@ Runtime::Thread::Thread(Runtime &runtime, CodeRunner *runner)
 	// Translated code reads the table and the trampoline at the addresses it sees, which are not the runtime's pointers in a VM.
 	cpu.lookup_table = reinterpret_cast<LookupEntry *>(runtime.lookup_memory.data.address);
 	cpu.exit_trampoline = reinterpret_cast<uint64_t>(runtime.exit);
+	cpu.x87_gate = reinterpret_cast<uint64_t>(runtime.x87);
 }
 
 bool (*Runtime::host_has_afp)() = host::alternate_floating_point;
@@ -131,6 +133,10 @@ void Runtime::place_fixed_code()
 	exit = place(exit_trampoline(restore_host_fpcr));
 	return_address = place(return_stub());
 	return_guest = reinterpret_cast<uint64_t>(return_address);
+	const std::span<const uint8_t> image = guest_core();
+	std::vector<uint32_t> core(image.size() / 4);
+	std::memcpy(core.data(), image.data(), image.size());
+	x87 = place(x87_gate(reinterpret_cast<uint64_t>(place(core)) + guest_core_x87));
 }
 
 void Runtime::bind_native(uint64_t address, const void *function, unsigned integer_arguments)

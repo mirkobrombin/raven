@@ -181,6 +181,7 @@ private:
 	uint8_t *enter = nullptr;
 	uint8_t *exit = nullptr;
 	uint8_t *return_address = nullptr;
+	uint8_t *x87 = nullptr;
 	uint64_t return_guest = 0;
 	std::vector<std::unique_ptr<Thread>> threads;
 	// threads.front(), kept apart: add_thread may move the vector while another thread reads it.
