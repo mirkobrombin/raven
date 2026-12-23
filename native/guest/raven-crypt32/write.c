@@ -458,3 +458,65 @@ static BOOL finish_hashed(struct message *message)
 	buffer_put(&message->digest, digest, size);
 	return !out->failed && !message->digest.failed;
 }
+
+/* Encrypts the content's key for one recipient. */
+static BOOL put_recipient(struct buffer *out, struct pending_recipient *recipient, struct span key)
+{
+	const DWORD start = der_open(out, DER_SEQUENCE);
+	DWORD size = 0;
+	BYTE *bytes = NULL;
+	BOOL done;
+
+	der_put_number(out, recipient->by_key ? 2 : 0);
+	buffer_put(out, recipient->identity.data, recipient->identity.size);
+	buffer_put(out, recipient->key_algorithm.data, recipient->key_algorithm.size);
+	done = !BCryptEncrypt(recipient->key, (BYTE *)key.data, key.size, NULL, NULL, 0, NULL, 0, &size, BCRYPT_PAD_PKCS1) && (bytes = crypt_allocate(size)) &&
+		!BCryptEncrypt(recipient->key, (BYTE *)key.data, key.size, NULL, NULL, 0, bytes, size, &size, BCRYPT_PAD_PKCS1);
+	if (done)
+		der_put(out, DER_OCTETS, bytes, size);
+	else
+		SetLastError((DWORD)NTE_FAIL);
+	crypt_free(bytes);
+	der_close(out, start);
+	return done;
+}
+
+static BOOL finish_enveloped(struct message *message)
+{
+	const struct writer *writer = message->writer;
+	struct buffer *out = &message->input, key = {0}, algorithm = {0}, content = {0}, recipient = {0};
+	DWORD outer[2] = {0}, start, part, at;
+	BOOL done = encrypt_content(message, &key, &algorithm, &content);
+
+	message->version = message->attributes.size ? 2 : 0;
+	for (at = 0; done && at < writer->recipient_count; ++at) {
+		if (writer->recipients[at].by_key)
+			message->version = 2;
+		done = put_recipient(&recipient, &writer->recipients[at], (struct span){key.data, key.size}) && !recipient.failed &&
+			items_add(&message->recipients, recipient.data, recipient.size);
+		buffer_free(&recipient);
+	}
+	if (done) {
+		if (!(message->flags & CMSG_BARE_CONTENT_FLAG))
+			open_message(out, szOID_RSA_envelopedData, outer);
+		start = der_open(out, DER_SEQUENCE);
+		der_put_number(out, message->version);
+		put_items(out, DER_SET, &message->recipients);
+		part = der_open(out, DER_SEQUENCE);
+		der_put_oid(out, message->inner);
+		buffer_put(out, algorithm.data, algorithm.size);
+		der_put(out, 0x80, content.data, content.size);
+		der_close(out, part);
+		if (message->attributes.size)
+			der_put(out, 0xa1, message->attributes.data, message->attributes.size);
+		der_close(out, start);
+		if (!(message->flags & CMSG_BARE_CONTENT_FLAG))
+			close_message(out, outer);
+	}
+	if (key.size)
+		SecureZeroMemory(key.data, key.size);
+	buffer_free(&key);
+	buffer_free(&algorithm);
+	buffer_free(&content);
+	return done && !out->failed;
+}
