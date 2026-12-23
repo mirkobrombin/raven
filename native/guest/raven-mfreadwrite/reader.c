@@ -678,3 +678,64 @@ static HRESULT WINAPI reader_flush(IMFSourceReader *face, DWORD index)
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI reader_service(IMFSourceReader *face, DWORD index, REFGUID service, REFIID iid, LPVOID *out)
+{
+	reader *const self = (reader *)face;
+	IMFGetService *services;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	/* The streams are decoded on the way in, so no decoder can be reached here. */
+	if (index != (DWORD)MF_SOURCE_READER_MEDIASOURCE)
+		return find_stream(self, index, &index) ? MF_E_UNSUPPORTED_SERVICE : MF_E_INVALIDSTREAMNUMBER;
+	if (same(service, &GUID_NULL))
+		return IMFMediaSource_QueryInterface(self->source, iid, out);
+	if (FAILED(IMFMediaSource_QueryInterface(self->source, &IID_IMFGetService, (void **)&services)))
+		return MF_E_UNSUPPORTED_SERVICE;
+	status = IMFGetService_GetService(services, service, iid, out);
+	IMFGetService_Release(services);
+	return status;
+}
+
+static HRESULT WINAPI reader_attribute(IMFSourceReader *face, DWORD index, REFGUID key, PROPVARIANT *out)
+{
+	reader *const self = (reader *)face;
+	if (!key || !out)
+		return E_POINTER;
+	PropVariantInit(out);
+	if (index == (DWORD)MF_SOURCE_READER_MEDIASOURCE) {
+		if (!same(key, &MF_SOURCE_READER_MEDIASOURCE_CHARACTERISTICS))
+			return IMFPresentationDescriptor_GetItem(self->presentation, key, out);
+		out->vt = VT_UI4;
+		return IMFMediaSource_GetCharacteristics(self->source, &out->ulVal);
+	}
+	if (!find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	return IMFStreamDescriptor_GetItem(self->streams[index].descriptor, key, out);
+}
+
+static IMFSourceReaderVtbl reader_table = {
+	reader_query, reader_reference, reader_release, reader_selection, reader_select, reader_native_type, reader_type, reader_set_type, reader_seek,
+	reader_read, reader_flush, reader_service, reader_attribute
+};
+
+/* ---- making one ---- */
+
+static HRESULT add_stream(reader *self, DWORD index)
+{
+	reader_stream *const stream = &self->streams[index];
+	WINBOOL selected;
+	GUID major;
+	HRESULT status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(self->presentation, index, &selected, &stream->descriptor);
+	if (FAILED(status))
+		return status;
+	stream->listener = (listener){{&listener_table}, self, index};
+	stream->selected = selected;
+	self->count = index + 1;
+	if (FAILED(status = reader_native_type(&self->face, index, 0, &stream->type)))
+		return status;
+	stream->video = SUCCEEDED(IMFMediaType_GetMajorType(stream->type, &major)) && same(&major, &MFMediaType_Video);
+	return S_OK;
+}
