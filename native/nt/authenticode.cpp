@@ -627,6 +627,27 @@ std::optional<Signed> signed_content(std::span<const uint8_t> file)
 	return std::nullopt;
 }
 
+// The secondary signatures of a file, each a whole PKCS #7 message in an unsigned attribute of the first signature's signer.
+std::vector<std::vector<uint8_t>> nested_signatures(PKCS7 *signature)
+{
+	std::vector<std::vector<uint8_t>> nested;
+	PKCS7_SIGNER_INFO *signer = sk_PKCS7_SIGNER_INFO_value(PKCS7_get_signer_info(signature), 0);
+	const STACK_OF(X509_ATTRIBUTE) *attributes = signer ? PKCS7_get_attributes(signer) : nullptr;
+	for (int index = 0; index < sk_X509_ATTRIBUTE_num(attributes); ++index) {
+		X509_ATTRIBUTE *attribute = sk_X509_ATTRIBUTE_value(attributes, index);
+		char name[64] = {};
+		OBJ_obj2txt(name, sizeof(name), X509_ATTRIBUTE_get0_object(attribute), 1);
+		if (std::strcmp(name, "1.3.6.1.4.1.311.2.4.1") != 0)
+			continue;
+		for (int at = 0; at < X509_ATTRIBUTE_count(attribute); ++at)
+			if (const ASN1_TYPE *value = X509_ATTRIBUTE_get0_type(attribute, at); value && value->type == V_ASN1_SEQUENCE) {
+				const auto *bytes = ASN1_STRING_get0_data(value->value.sequence);
+				nested.emplace_back(bytes, bytes + ASN1_STRING_length(value->value.sequence));
+			}
+	}
+	return nested;
+}
+
 }
 
 std::vector<uint8_t> embedded_signature(std::span<const uint8_t> file)
@@ -661,7 +682,7 @@ std::vector<uint8_t> subject_digest(std::span<const uint8_t> file, bool sha256)
 	return digest;
 }
 
-AuthenticodeResult verify_authenticode(std::span<const uint8_t> file)
+AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t index)
 {
 	AuthenticodeResult result;
 	std::optional<Signed> found = signed_content(file);
@@ -675,6 +696,18 @@ AuthenticodeResult verify_authenticode(std::span<const uint8_t> file)
 	}
 	const unsigned char *at = found->signature.data();
 	std::unique_ptr<PKCS7, decltype(&PKCS7_free)> signature(d2i_PKCS7(nullptr, &at, long(found->signature.size())), PKCS7_free);
+	if (signature && PKCS7_type_is_signed(signature.get())) {
+		const auto nested = nested_signatures(signature.get());
+		result.secondary = uint32_t(nested.size());
+		if (index > nested.size()) {
+			result.status = trust_no_signature;
+			return result;
+		}
+		if (index) {
+			at = nested[index - 1].data();
+			signature.reset(d2i_PKCS7(nullptr, &at, long(nested[index - 1].size())));
+		}
+	}
 	if (!signature || !PKCS7_type_is_signed(signature.get()) || !signature->d.sign->contents ||
 		signature->d.sign->contents->d.other == nullptr || signature->d.sign->contents->d.other->type != V_ASN1_SEQUENCE) {
 		result.status = trust_no_signature;
@@ -763,10 +796,10 @@ AuthenticodeResult verify_authenticode(std::span<const uint8_t> file)
 
 #else
 
-AuthenticodeResult verify_authenticode(std::span<const uint8_t>)
+AuthenticodeResult verify_authenticode(std::span<const uint8_t>, uint32_t)
 {
 	// Without the cryptography library no signature can be checked: the file is reported as unsigned.
-	return {0x800b0100, {}, false};
+	return {0x800b0100, {}, false, 0};
 }
 
 std::vector<uint8_t> embedded_signature(std::span<const uint8_t>)
