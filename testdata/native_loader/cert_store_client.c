@@ -274,6 +274,56 @@ static void check_system_stores(const CERT_CONTEXT *certificate, const CRL_CONTE
 	CHECK(!trusted(certificate));
 }
 
+/* What the later process does: the certificate is in the store and its key signs. */
+static void use_personal(void)
+{
+	static BYTE message[8192];
+	static const BYTE text[] = "signed later";
+	const BYTE *parts[] = {text};
+	DWORD sizes[] = {sizeof text}, size = sizeof message;
+	const HCERTSTORE store = CertOpenSystemStoreW(0, L"MY");
+	const CERT_CONTEXT *certificate = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"Raven Issuer", NULL);
+	CRYPT_SIGN_MESSAGE_PARA how = {sizeof how, PKCS_7_ASN_ENCODING | X509_ASN_ENCODING, certificate, {szOID_NIST_sha256}};
+	CRYPT_VERIFY_MESSAGE_PARA check = {sizeof check, PKCS_7_ASN_ENCODING | X509_ASN_ENCODING};
+	HCRYPTPROV provider;
+	char name[64];
+	BOOL listed = FALSE;
+
+	CHECK(certificate);
+	check_name(store);
+	how.cMsgCert = 1;
+	how.rgpMsgCert = &certificate;
+	CHECK(CryptSignMessage(&how, FALSE, 1, parts, sizes, message, &size) && CryptVerifyMessageSignature(&check, 0, message, size, NULL, NULL, NULL));
+	CHECK(CryptAcquireContextW(&provider, container, NULL, PROV_RSA_AES, 0));
+	size = sizeof name;
+	CHECK(CryptGetProvParam(provider, PP_CONTAINER, (BYTE *)name, &size, 0) && !lstrcmpA(name, "RavenStoreKey"));
+	for (size = sizeof name; CryptGetProvParam(provider, PP_ENUMCONTAINERS, (BYTE *)name, &size, 0); size = sizeof name)
+		listed |= !lstrcmpA(name, "RavenStoreKey");
+	CHECK(listed && GetLastError() == ERROR_NO_MORE_ITEMS && CryptReleaseContext(provider, 0));
+	CHECK(CertDeleteCertificateFromStore(certificate) && CertCloseStore(store, 0));
+	CHECK(CryptAcquireContextW(&provider, container, NULL, PROV_RSA_AES, CRYPT_DELETEKEYSET));
+	CHECK(!CryptAcquireContextW(&provider, container, NULL, PROV_RSA_AES, 0) && GetLastError() == (DWORD)NTE_BAD_KEYSET);
+	ExitProcess(0);
+}
+
+static void check_later(const CERT_CONTEXT *certificate)
+{
+	const HCERTSTORE store = CertOpenSystemStoreW(0, L"MY");
+	static STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	WCHAR path[MAX_PATH], line[] = L"cert-store later";
+	DWORD code;
+
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_REPLACE_EXISTING, NULL) && CertCloseStore(store, 0));
+	CHECK(GetModuleFileNameW(NULL, path, MAX_PATH) && CreateProcessW(path, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process));
+	CHECK(WaitForSingleObject(process.hProcess, 20000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code));
+	/* The line of the later process that failed. */
+	if (code)
+		ExitProcess(code);
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+}
+
 static void check_uses(const CERT_CONTEXT *certificate)
 {
 	static BYTE room[256];
@@ -303,7 +353,12 @@ int raven_entry(void)
 	CERT_NAME_BLOB blob = {sizeof name, name};
 	const CERT_CONTEXT *certificate;
 	const CRL_CONTEXT *older, *newer;
+	const WCHAR *line = GetCommandLineW();
 
+	while (*line)
+		++line;
+	if (line[-1] == L'r')
+		use_personal();
 	CHECK(CertStrToNameW(X509_ASN_ENCODING, L"CN=Raven Issuer, O=Raven", CERT_X500_NAME_STR, NULL, name, &blob.cbData, NULL));
 	certificate = CertCreateSelfSignCertificate(0, &blob, 0, &info, &signature, NULL, NULL, NULL);
 	CHECK(certificate);
@@ -317,6 +372,7 @@ int raven_entry(void)
 	check_saving(certificate, older);
 	check_system_stores(certificate, older);
 	check_uses(certificate);
+	check_later(certificate);
 	CertFreeCRLContext(older);
 	CertFreeCRLContext(newer);
 	CertFreeCertificateContext(certificate);
