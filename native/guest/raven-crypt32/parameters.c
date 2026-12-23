@@ -173,3 +173,98 @@ static void key_id_name(struct span key_id, struct buffer *name)
 	der_close(name, set);
 	der_close(name, whole);
 }
+
+static BOOL pack_issuer(struct packer *to, CERT_NAME_BLOB *issuer, CRYPT_INTEGER_BLOB *serial, struct span issuer_from, struct span serial_from, struct span key_id)
+{
+	static const BYTE zero;
+	struct buffer name = {0};
+	const BOOL by_key = !issuer_from.size;
+	BOOL done;
+
+	if (by_key) {
+		key_id_name(key_id, &name);
+		issuer_from = (struct span){name.data, name.size};
+		serial_from = (struct span){&zero, 1};
+	}
+	pack_blob(to, (CRYPT_DATA_BLOB *)issuer, issuer_from);
+	pack_integer(to, serial, serial_from);
+	done = !name.failed;
+	buffer_free(&name);
+	return done;
+}
+
+static void pack_identity(struct packer *to, CERT_ID *out, struct span issuer, struct span serial, struct span key_id)
+{
+	if (key_id.size) {
+		if (to->base)
+			out->dwIdChoice = CERT_ID_KEY_IDENTIFIER;
+		pack_blob(to, (CRYPT_DATA_BLOB *)&out->KeyId, key_id);
+		return;
+	}
+	if (to->base)
+		out->dwIdChoice = CERT_ID_ISSUER_SERIAL_NUMBER;
+	pack_blob(to, (CRYPT_DATA_BLOB *)&out->IssuerSerialNumber.Issuer, issuer);
+	pack_integer(to, &out->IssuerSerialNumber.SerialNumber, serial);
+}
+
+static BOOL pack_signer(struct packer *to, const void *from)
+{
+	const struct signer_parts *signer = from;
+	CMSG_SIGNER_INFO unused, *out = reserve(to, sizeof *out);
+
+	if (!out)
+		out = &unused;
+	out->dwVersion = signer->version;
+	if (!pack_issuer(to, &out->Issuer, &out->SerialNumber, signer->issuer, signer->serial, signer->key_id) ||
+		!pack_algorithm(to, &out->HashAlgorithm, signer->hash_algorithm) ||
+		!pack_algorithm(to, &out->HashEncryptionAlgorithm, signer->signature_algorithm))
+		return FALSE;
+	pack_blob(to, &out->EncryptedHash, signer->signature);
+	return pack_attributes(to, &out->AuthAttrs, signer->attributes) && pack_attributes(to, &out->UnauthAttrs, signer->other_attributes);
+}
+
+static BOOL pack_cms_signer(struct packer *to, const void *from)
+{
+	const struct signer_parts *signer = from;
+	CMSG_CMS_SIGNER_INFO unused, *out = reserve(to, sizeof *out);
+
+	if (!out)
+		out = &unused;
+	out->dwVersion = signer->version;
+	pack_identity(to, &out->SignerId, signer->issuer, signer->serial, signer->key_id);
+	if (!pack_algorithm(to, &out->HashAlgorithm, signer->hash_algorithm) ||
+		!pack_algorithm(to, &out->HashEncryptionAlgorithm, signer->signature_algorithm))
+		return FALSE;
+	pack_blob(to, &out->EncryptedHash, signer->signature);
+	return pack_attributes(to, &out->AuthAttrs, signer->attributes) && pack_attributes(to, &out->UnauthAttrs, signer->other_attributes);
+}
+
+static BOOL pack_signer_certificate(struct packer *to, const void *from)
+{
+	const struct signer_parts *signer = from;
+	CERT_INFO unused, *out = reserve(to, sizeof *out);
+
+	if (!out)
+		out = &unused;
+	return pack_issuer(to, &out->Issuer, &out->SerialNumber, signer->issuer, signer->serial, signer->key_id);
+}
+
+static BOOL pack_signer_id(struct packer *to, const void *from)
+{
+	const struct signer_parts *signer = from;
+	CERT_ID unused, *out = reserve(to, sizeof *out);
+
+	pack_identity(to, out ? out : &unused, signer->issuer, signer->serial, signer->key_id);
+	return TRUE;
+}
+
+static BOOL pack_recipient(struct packer *to, const void *from)
+{
+	const struct recipient_parts *recipient = from;
+	CERT_INFO unused, *out = reserve(to, sizeof *out);
+
+	if (!out)
+		out = &unused;
+	return pack_issuer(to, &out->Issuer, &out->SerialNumber, recipient->issuer, recipient->serial, recipient->key_id) &&
+		pack_algorithm(to, &out->SignatureAlgorithm, recipient->algorithm);
+}
