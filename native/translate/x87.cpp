@@ -1742,7 +1742,7 @@ __attribute__((noinline)) uint64_t run_core(CpuState *state, X87Operation operat
 
 }
 
-// What translated code keeps in caller-saved registers is in CpuState meanwhile (guest_core_gate).
+// What translated code keeps in caller-saved registers is in CpuState meanwhile (guest_core_gate, BlockTranslator::region).
 extern "C" uint64_t raven_guest_x87(CpuState *state, X87Operation operation, uint64_t address)
 {
 	if (short_arithmetic(state->x87, operation, address))
