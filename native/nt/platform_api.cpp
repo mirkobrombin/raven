@@ -2537,20 +2537,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			return;
 		}
 		const auto handle = crypt->next++;
-		key.length = length;
-		key.blob.assign(blob.begin(), blob.begin() + 20 + length);
-		std::memcpy(&key.pair_algorithm, blob.data() + 4, 4);
-		if (key.pair_algorithm != 0x2400)
-			key.pair_algorithm = 0xa400;
-		if (pair) {
-			key.blob[0] = 6;
-			key.blob[11] = '1';
-			key.secret_exponent = words_from_bytes(std::span(blob).subspan(20 + length + 5 * half, length));
-			key.private_blob.assign(blob.begin(), blob.begin() + 20 + length + 5 * half + length);
-		}
-		if (pair)
-			crypt->keep_pair(provider, key.pair_algorithm == 0x2400 ? 2U : 1U, key);
-		crypt->keys[handle] = std::move(key);
+		if (!key->private_blob.empty())
+			crypt->keep_pair(provider, key->pair_algorithm == 0x2400 ? 2U : 1U, *key);
+		crypt->keys[handle] = std::move(*key);
 		call.store_pointer(out, handle);
 		call.ret(1);
 	};
@@ -2978,11 +2967,11 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	};
 	registry.add("CryptSignHashW", 6, sign_hash);
 	registry.add("CryptSignHashA", 6, sign_hash);
-	// CryptFindOIDInfo describes an object identifier with CRYPT_OID_INFO. The table is written once into the program's memory and stays
-	// there, as the system's does.
+	// RavenIdentifiers(count): the object identifiers the system knows, one CRYPT_OID_INFO after the other. The table is written once into the
+	// program's memory and stays there, as programs keep pointers to its entries.
 	const auto oid_entries = object_identifiers();
 	auto oid_table = std::make_shared<uint64_t>(0);
-	registry.add("CryptFindOIDInfo", 3, [oid_table, oid_entries, &context](ApiCall &call) {
+	registry.add("RavenIdentifiers", 1, [oid_table, oid_entries, &context](ApiCall &call) {
 		const size_t width = call.pointer_width();
 		// cbSize, pszOID, pwszName, dwGroupId, Algid, ExtraInfo (cbData, pbData), pwszCNGAlgid, pwszCNGExtraAlgid.
 		const size_t oid_at = width, name_at = 2 * width, group_at = 3 * width, algorithm_at = group_at + 4, extra_size_at = group_at + 8,
@@ -3017,33 +3006,8 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			}
 			*oid_table = base;
 		}
-		const uint32_t key_type = call.u32(0), group = call.u32(2) & 0xffff;
-		const auto fold = [](std::u16string text) {
-			for (auto &character : text)
-				if (character >= u'a' && character <= u'z')
-					character = char16_t(character - 32);
-			return text;
-		};
-		for (size_t index = 0; index < count; ++index) {
-			const auto &item = oid_entries[index];
-			if (group && group != item.group)
-				continue;
-			bool found = false;
-			// CRYPT_OID_INFO_OID_KEY, _NAME_KEY, _ALGID_KEY and _SIGN_KEY (the hash and the public key ALG_IDs).
-			if (key_type == 1 && call[1])
-				found = call.narrow(call[1], 64) == item.oid;
-			else if (key_type == 2 && call[1])
-				found = fold(call.wide(call[1], 64)) == fold(std::u16string(item.name));
-			else if (key_type == 3 && call[1])
-				found = call.load<uint32_t>(call[1]) == item.algorithm && item.group != 4;
-			else if (key_type == 4 && call[1])
-				found = item.group == 4 && call.load<uint32_t>(call[1]) == item.algorithm && call.load<uint32_t>(call[1] + 4) == item.extra;
-			if (found) {
-				call.ret(*oid_table + index * entry_size);
-				return;
-			}
-		}
-		call.ret(0);
+		call.store<uint32_t>(call[0], uint32_t(count));
+		call.ret(*oid_table);
 	});
 	// The providers CryptAcquireContext opens for each type when it is given no name: the base RSA provider and the AES one.
 	registry.add("CryptGetDefaultProviderW", 5, [](ApiCall &call) {
@@ -3153,7 +3117,26 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			value.assign(name.begin(), name.end());
 			value.push_back(0);
 		} else if (parameter == 6 || parameter == 36) {
-			value.assign(1, 0);
+			const auto container = crypt->container_of.find(call[0]);
+			const auto name = container == crypt->container_of.end() ? std::string() : to_ansi(container->second.name, 1252);
+			value.assign(name.c_str(), name.c_str() + name.size() + 1);
+		} else if (parameter == 2) {
+			const auto container = crypt->container_of.find(call[0]);
+			const auto names = crypt->containers.names(container != crypt->container_of.end() ? container->second.machine : (call.u32(4) & 0x20) != 0);
+			auto &position = crypt->container_enumeration[call[0]];
+			if (call.u32(4) & 1)
+				position = 0;
+			if (position >= names.size()) {
+				call.fail(259);
+				return;
+			}
+			// Without a buffer the room for the longest name.
+			auto name = to_ansi(names[position], 1252);
+			for (size_t index = position; !call[2] && index < names.size(); ++index)
+				name.resize(std::max(name.size(), names[index].size()));
+			value.assign(name.c_str(), name.c_str() + name.size() + 1);
+			if (call[2] && call.load<uint32_t>(call[3]) >= value.size())
+				++position;
 		} else if (parameter == 3 || parameter == 5 || parameter == 16 || parameter == 39) {
 			value.assign(4, 0);
 			put(0, parameter == 3 ? 2 : parameter == 5 ? 0x200 : parameter == 16 ? 24 : 3);
