@@ -220,3 +220,100 @@ void writer_free(struct writer *writer)
 	crypt_free(writer->recipients);
 	crypt_free(writer);
 }
+
+HCRYPTMSG WINAPI CryptMsgOpenToEncode(DWORD encoding, DWORD flags, DWORD type, void const *info, LPSTR inner, PCMSG_STREAM_INFO stream)
+{
+	struct message *message = CryptMsgOpenToDecode(encoding, flags & ~CMSG_CRYPT_RELEASE_CONTEXT_FLAG, type, 0, NULL, stream);
+	BOOL done = FALSE;
+
+	if (!message)
+		return NULL;
+	message->writing = TRUE;
+	message->kind = type;
+	message->writer = crypt_allocate(sizeof *message->writer);
+	message->structured = inner && lstrcmpA(inner, szOID_RSA_data) && !(flags & CMSG_CMS_ENCAPSULATED_CONTENT_FLAG);
+	lstrcpynA(message->inner, inner ? inner : szOID_RSA_data, sizeof message->inner);
+	if (message->writer)
+		switch (type) {
+		case CMSG_DATA:
+			done = !info || refuse((DWORD)E_INVALIDARG);
+			break;
+		case CMSG_SIGNED:
+			done = prepare_signed(message, info);
+			break;
+		case CMSG_ENVELOPED:
+			done = prepare_enveloped(message, info);
+			break;
+		case CMSG_HASHED:
+			der_put_algorithm(&message->algorithm, &((const CMSG_HASHED_ENCODE_INFO *)info)->HashAlgorithm);
+			done = !message->algorithm.failed;
+			break;
+		default:
+			refuse((DWORD)CRYPT_E_INVALID_MSG_TYPE);
+		}
+	if (done) {
+		message->writer->release = (flags & CMSG_CRYPT_RELEASE_CONTEXT_FLAG) != 0;
+		return message;
+	}
+	/* The program keeps its keys when the message cannot be opened. */
+	CryptMsgClose(message);
+	return NULL;
+}
+
+/* The inner ContentInfo, without the content when the message is detached from it. */
+static void put_content(struct message *message, struct buffer *out)
+{
+	const DWORD info = der_open(out, DER_SEQUENCE);
+	DWORD wrapped;
+
+	der_put_oid(out, message->inner);
+	if (!(message->flags & CMSG_DETACHED_FLAG) && (message->content.size || !message->structured)) {
+		wrapped = der_open(out, 0xa0);
+		if (message->structured)
+			buffer_put(out, message->content.data, message->content.size);
+		else
+			der_put(out, DER_OCTETS, message->content.data, message->content.size);
+		der_close(out, wrapped);
+	}
+	der_close(out, info);
+}
+
+static void put_items(struct buffer *out, BYTE tag, const struct items *items)
+{
+	const DWORD start = der_open(out, tag);
+	DWORD at, first = out->size;
+
+	for (at = 0; at < items->count; ++at)
+		buffer_put(out, items->at[at].data, items->at[at].size);
+	der_sort_set(out, first);
+	der_close(out, start);
+}
+
+/* The digests of the signers, each once. */
+static BOOL put_digests(struct message *message, struct buffer *out)
+{
+	struct items seen = {0};
+	struct signer_parts signer;
+	BOOL done = TRUE;
+	DWORD at, other;
+
+	for (at = 0; done && at < message->signers.count; ++at) {
+		done = read_signer((struct span){message->signers.at[at].data, message->signers.at[at].size}, &signer);
+		for (other = 0; done && other < seen.count; ++other)
+			if (seen.at[other].size == signer.hash_algorithm.size && !memcmp(seen.at[other].data, signer.hash_algorithm.data, signer.hash_algorithm.size))
+				break;
+		if (done && other == seen.count)
+			done = items_add(&seen, signer.hash_algorithm.data, signer.hash_algorithm.size);
+	}
+	put_items(out, DER_SET, &seen);
+	items_free(&seen);
+	return done;
+}
+
+/* Starts the outer ContentInfo; returns where its two elements start. */
+static void open_message(struct buffer *out, const char *oid, DWORD starts[2])
+{
+	starts[0] = der_open(out, DER_SEQUENCE);
+	der_put_oid(out, oid);
+	starts[1] = der_open(out, 0xa0);
+}
