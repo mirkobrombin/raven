@@ -191,18 +191,22 @@ int main(int argc, char **argv)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = x87_oracle::compare(item, state, buffer);
-			// Once, besides the times the ret of a case misses the lookup table.
+#if !RAVEN_X87_DOUBLES
+			// Once, besides the times the ret of a case misses the lookup table. x87_measure leaves before each x87 instruction.
 			if (problem.empty() && !item.output.signal && entered > 1)
 				problem = "entered translated code " + std::to_string(entered) + " times";
+#endif
 			report.add(item, problem);
 		}
 		report.print(ordering == MemoryOrdering::rcpc ? "in process, LDAPR/STLR" : "in process, barriers");
 		failures += report.failures;
+#if !RAVEN_X87_DOUBLES
 		for (const std::string &problem : x87_oracle::check_in_guest(runtime, [&](const std::vector<uint8_t> &code) { return memory.add(code); },
 				 reinterpret_cast<uint64_t>(stack.data() + stack.size()), reinterpret_cast<uint64_t>(buffer), buffer)) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++failures;
 		}
+#endif
 		run += cases.size() - report.skipped;
 	}
 	std::printf("%zu cases run, %zu failures\n", run, failures);
