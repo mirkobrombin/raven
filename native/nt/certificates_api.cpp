@@ -674,31 +674,6 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		call.fail(error_not_found);
 	});
 }
-// CRYPT_KEY_PROV_INFO: the container and the provider of a certificate's private key, their type and flags, and which of its keys it is.
-struct KeyProvider {
-	std::u16string container, provider;
-	uint32_t type = 1, flags = 0, use = 1;
-
-	std::vector<uint8_t> packed() const
-	{
-		std::vector<uint8_t> bytes;
-		for (const uint32_t word : {type, flags, use, uint32_t(container.size())})
-			bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&word), reinterpret_cast<const uint8_t *>(&word) + 4);
-		const auto text = container + provider;
-		bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(text.data()), reinterpret_cast<const uint8_t *>(text.data() + text.size()));
-		return bytes;
-	}
-	static std::optional<KeyProvider> unpacked(const std::vector<uint8_t> &bytes)
-	{
-		if (bytes.size() < 16)
-			return std::nullopt;
-		uint32_t words[4];
-		std::memcpy(words, bytes.data(), 16);
-		std::u16string text((bytes.size() - 16) / 2, 0);
-		std::memcpy(text.data(), bytes.data() + 16, text.size() * 2);
-		return KeyProvider{text.substr(0, words[3]), text.substr(words[3]), words[0], words[1], words[2]};
-	}
-};
 
 // Puts the private key that came with a certificate in a container of its own, where the program finds it by the certificate's provider
 // information, and hands a provider that has it open; zero when the key is no RSA one.
@@ -911,6 +886,7 @@ void register_pfx(ApiRegistry &registry, KernelContext &context)
 void register_certificates_api(ApiRegistry &registry, KernelContext &context)
 {
 	register_comparisons(registry);
+	register_key_uses(registry);
 	register_stores(registry, context);
 	register_properties(registry);
 	register_pfx(registry, context);
