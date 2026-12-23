@@ -167,3 +167,81 @@ private:
 		}
 		self->news();
 	}
+
+	static void pad_added(void *, void *pad, Pipeline *self)
+	{
+		const Gst &api = self->api;
+		void *caps = api.pad_caps(pad);
+		if (!caps)
+			caps = api.pad_query_caps(pad, nullptr);
+		const auto stream = caps ? self->describe(caps) : std::nullopt;
+		if (caps)
+			api.mini_object_unref(caps);
+		std::string chain;
+		Pad *about = nullptr;
+		MediaDrain *drain = nullptr;
+		{
+			const std::lock_guard guard(self->lock);
+			if (stream) {
+				const size_t index = self->found.size();
+				self->found.push_back(*stream);
+				about = &self->pads.emplace_back(Pad{self, index});
+				if (index < self->choices.size() && self->choices[index].kind != MediaChoice::skipped)
+					chain = chain_of(*stream, self->choices[index]);
+			}
+			drain = &(stream ? self->drains : self->others).emplace_back(api, !chain.empty(), self->news);
+		}
+		if (about)
+			api.pad_add_probe(pad, Gst::probe_buffer, flowing, about, nullptr);
+		if (!(chain.empty() ? self->attach(pad, *drain) : self->attach(pad, *drain, chain)))
+			self->broken = true;
+	}
+
+	// A single thread reads the file, so each stream has a queue, which holds what the program reads later than another stream. It has no
+	// limit of its own, as no more of the file is asked for than the stream the program waits for needs.
+	static std::string chain_of(const MediaStream &stream, const MediaChoice &choice)
+	{
+		std::string chain = "queue name=entry max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! ";
+		if (choice.kind == MediaChoice::decoded) {
+			if (stream.name != "video/x-raw" && stream.name != "audio/x-raw")
+				chain += "decodebin ! ";
+			chain += stream.video ? "videoconvert ! videoscale ! " : "audioconvert ! audioresample ! ";
+			chain += choice.caps + " ! ";
+		} else if (stream.name == "video/x-h264" || stream.name == "video/x-h265") {
+			chain += (stream.name == "video/x-h264" ? "h264parse ! " : "h265parse ! ") + stream.name + ",stream-format=byte-stream,alignment=au ! ";
+		}
+		return chain + "identity name=exit silent=true";
+	}
+
+	bool link(void *from, void *element)
+	{
+		void *const to = api.static_pad(element, "sink");
+		const bool linked = to && !api.pad_link(from, to);
+		if (to)
+			api.object_unref(to);
+		return linked;
+	}
+
+	// Leads a stream nobody wants out of the pipeline.
+	bool attach(void *pad, MediaDrain &drain)
+	{
+		void *const out = drain.element();
+		return out && api.bin_add(pipeline, out) && link(pad, out) && api.sync_state(out);
+	}
+
+	bool attach(void *pad, MediaDrain &drain, const std::string &chain)
+	{
+		// The chain is entered and left at the elements of those names. GStreamer's own choice could be the one after the decoder, which stays
+		// without a link until the decoder knows what comes out of it.
+		void *const bin = api.parse_bin(chain.c_str(), 0, nullptr), *const out = drain.element();
+		if (!bin || !out || !api.bin_add(bin, out))
+			return false;
+		void *const first = api.bin_get_by_name(bin, "entry"), *const last = api.bin_get_by_name(bin, "exit");
+		void *const inner = first ? api.static_pad(first, "sink") : nullptr, *const end = last ? api.static_pad(last, "src") : nullptr;
+		void *const entry = inner ? api.ghost_pad("sink", inner) : nullptr;
+		const bool whole = entry && end && api.add_pad(bin, entry) && link(end, out);
+		for (void *object : {inner, end, first, last})
+			if (object)
+				api.object_unref(object);
+		return whole && api.bin_add(pipeline, bin) && link(pad, bin) && api.sync_state(bin);
+	}
