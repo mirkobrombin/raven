@@ -1004,6 +1004,10 @@ int main(int argc, char **argv)
 					if (const auto acm = component_directory / "raven-msacm32.dll"; !modules.all().contains("raven-msacm32.dll") &&
 						std::filesystem::exists(acm))
 						modules.add("raven-msacm32.dll", read_file(acm.c_str()));
+					// So do the cryptographic messages of crypt32.dll.
+					if (const auto messages = component_directory / "raven-crypt32.dll"; !modules.all().contains("raven-crypt32.dll") &&
+						std::filesystem::exists(messages))
+						modules.add("raven-crypt32.dll", read_file(messages.c_str()));
 					// So does the part of the native API that stands on the Win32 one, which programs look up by name while they run.
 					if (const auto native_api = component_directory / "raven-ntdll.dll"; !modules.all().contains("raven-ntdll.dll") &&
 						std::filesystem::exists(native_api))

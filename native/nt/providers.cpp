@@ -2562,6 +2562,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				// The multimedia timers, wave devices, mixer and PlaySound call the program back on guest threads; the clock stays here.
 				{"winmm.dll", "raven-winmm.dll", "raven-winmm."},
 				{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."},
+				// Cryptographic messages and what is signed with keys that live in the guest.
+				{"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."},
 				// The heap, critical sections and the free paths of SRW locks and condition variables run in the guest RTL.
 				{"kernel32.dll", "raven-rtl.dll", "raven-rtl."}, {"kernelbase.dll", "raven-rtl.dll", "raven-rtl."},
 				// The generic AVL tables, critical sections, SRW locks, waits on an address, frame unwinding and the growth of code
