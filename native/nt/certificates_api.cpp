@@ -148,37 +148,105 @@ std::optional<bool> signed_by(std::span<const uint8_t> encoded, EVP_PKEY *key)
 
 }
 
-std::vector<uint8_t> CertificateProperties::value(const std::vector<uint8_t> &certificate, uint32_t property)
+std::vector<uint8_t> Encoding::property(uint32_t number) const
 {
-	const std::lock_guard guard(lock);
-	const auto known = values.find(certificate);
-	if (known == values.end() || !known->second.contains(property))
-		return {};
-	return known->second.at(property);
+	const std::lock_guard guard(given->lock);
+	const auto known = given->properties.find(number);
+	return known == given->properties.end() ? std::vector<uint8_t>() : known->second;
 }
 
-std::shared_ptr<EVP_PKEY> CertificateProperties::key(const std::vector<uint8_t> &certificate)
+std::map<uint32_t, std::vector<uint8_t>> Encoding::properties() const
 {
-	const std::lock_guard guard(lock);
-	const auto known = keys.find(certificate);
-	return known == keys.end() ? nullptr : known->second;
+	const std::lock_guard guard(given->lock);
+	return given->properties;
+}
+
+void Encoding::give(uint32_t number, std::vector<uint8_t> value) const
+{
+	const std::lock_guard guard(given->lock);
+	if (value.empty())
+		given->properties.erase(number);
+	else
+		given->properties[number] = std::move(value);
+}
+
+std::shared_ptr<EVP_PKEY> Encoding::key() const
+{
+	const std::lock_guard guard(given->lock);
+	return given->key;
+}
+
+void Encoding::give_key(std::shared_ptr<EVP_PKEY> key) const
+{
+	const std::lock_guard guard(given->lock);
+	given->key = std::move(key);
+}
+
+void Encoding::inherit(const Encoding &other, bool other_first) const
+{
+	if (is(other))
+		return;
+	auto theirs = other.properties();
+	auto their_key = other.key();
+	const std::lock_guard guard(given->lock);
+	for (auto &[number, value] : theirs)
+		if (other_first || !given->properties.contains(number))
+			given->properties[number] = std::move(value);
+	if (their_key && (other_first || !given->key))
+		given->key = std::move(their_key);
+}
+
+Encoding Encoding::apart() const
+{
+	Encoding other(static_cast<const std::vector<uint8_t> &>(*this));
+	other.inherit(*this, true);
+	return other;
+}
+
+namespace {
+
+struct ContextElements {
+	std::mutex lock;
+	std::map<uint64_t, Encoding> known;
+};
+
+ContextElements &context_elements()
+{
+	static ContextElements elements;
+	return elements;
+}
+
+}
+
+void name_context(uint64_t context, const Encoding &element)
+{
+	auto &elements = context_elements();
+	const std::lock_guard guard(elements.lock);
+	elements.known.insert_or_assign(context, element);
+}
+
+void forget_context(uint64_t context)
+{
+	auto &elements = context_elements();
+	const std::lock_guard guard(elements.lock);
+	elements.known.erase(context);
 }
 
 uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, uint32_t disposition, const std::function<bool(const Encoding &)> &same,
 	const std::function<bool(const Encoding &)> &newer, Encoding &kept)
 {
-	constexpr uint32_t add_new = 1, use_existing = 2, add_always = 4, add_newer = 6, add_newer_inherit = 7;
+	constexpr uint32_t add_new = 1, use_existing = 2, add_always = 4, replace_inherit = 5, add_newer = 6, add_newer_inherit = 7;
 	if (!disposition || disposition > add_newer_inherit)
 		return 0x80070057;
 	const auto found = disposition == add_always ? held.end() : std::find_if(held.begin(), held.end(), same);
 	kept = encoded;
-	if (found == held.end())
+	if (found == held.end()) {
 		held.push_back(encoded);
-	else if (disposition == use_existing)
+	} else if (disposition == use_existing) {
 		kept = *found;
-	else if (disposition == add_new || (disposition >= add_newer && !newer(*found)))
+		kept.inherit(encoded, false);
+	} else if (disposition == add_new || (disposition >= add_newer && !newer(*found))) {
 		return 0x80092005;
-	else
 		*found = encoded;
 	return 0;
 }
