@@ -68,3 +68,69 @@ static void echo(SOCKET peer, const char *request, const char *header)
 	}
 	answer_text(peer, "200 OK\r\n", value);
 }
+
+static DWORD WINAPI serve_http(void *unused)
+{
+	static const char letters[] = "abcdefghijklmnopqrstuvwxyz";
+	static const BYTE packed[] = {31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 43, 205, 43, 72, 76, 206, 78, 77, 81, 40, 69, 103, 0, 0, 165, 110, 75, 201, 26, 0, 0, 0};
+	static char request[4096];
+	for (;;) {
+		SOCKET peer = accept(http_listener, NULL, NULL);
+		int size = 0;
+		const char *body = NULL;
+		if (peer == INVALID_SOCKET)
+			return 0;
+		while (!body && size < (int)sizeof request - 1) {
+			const int got = recv(peer, request + size, sizeof request - 1 - size, 0);
+			if (got <= 0)
+				break;
+			size += got;
+			request[size] = 0;
+			body = find(request, "\r\n\r\n");
+		}
+		if (body && starts(request, "GET /plain "))
+			answer_text(peer, find(request, "\r\nUser-Agent: raven-test\r\n") ? "200 OK\r\nX-Raven: yes\r\nContent-Type: text/plain\r\n" : "400 Agent\r\n", "Hello");
+		else if (body && starts(request, "GET /cookie "))
+			answer_text(peer, "200 OK\r\nSet-Cookie: first=1; path=/\r\nSet-Cookie: hidden=2; path=/; HttpOnly\r\n", "set");
+		else if (body && starts(request, "GET /echo-cookie "))
+			echo(peer, request, "\r\nCookie: ");
+		else if (body && starts(request, "GET /moved "))
+			answer_text(peer, "302 Found\r\nLocation: plain\r\n", "");
+		else if (body && starts(request, "POST /form "))
+			answer_text(peer, "303 See Other\r\nLocation: /plain\r\n", "");
+		else if (body && starts(request, "GET /basic "))
+			answer_text(peer, find(request, "\r\nAuthorization: Basic dXNlcjpzZWNyZXQ=\r\n") ? "200 OK\r\n" : "401 No\r\nWWW-Authenticate: Basic realm=\"raven\"\r\n", "basic");
+		else if (body && starts(request, "GET /digest "))
+			answer_text(peer, find(request, "20c714f1e81064fe39d2ff7244772abb") ? "200 OK\r\n" :
+				"401 No\r\nWWW-Authenticate: Digest realm=\"raven\", nonce=\"abc123\"\r\n", "digest");
+		else if (body && starts(request, "GET http://nowhere.test/through "))
+			answer_text(peer, "200 OK\r\n", "proxied");
+		else if (body && starts(request, "GET /packed "))
+			answer(peer, find(request, "\r\nAccept-Encoding: gzip, deflate\r\n") ? "200 OK\r\nContent-Encoding: gzip\r\n" : "400 Coding\r\n", (const char *)packed, sizeof packed);
+		else if (body && starts(request, "GET /letters") && find(request, "\r\nRange: bytes=20-\r\n"))
+			answer(peer, "206 Partial Content\r\nContent-Range: bytes 20-25/26\r\n", letters + 20, 6);
+		else if (body && starts(request, "GET /letters"))
+			answer(peer, "200 OK\r\n", letters, 26);
+		else if (body && starts(request, "POST /upload ") && find(request, "\r\nContent-Length: 11\r\n")) {
+			while (size - (int)(body + 4 - request) < 11) {
+				const int got = recv(peer, request + size, sizeof request - 1 - size, 0);
+				if (got <= 0)
+					break;
+				size += got;
+			}
+			answer(peer, "201 Created\r\n", body + 4, 11);
+		} else if (body && starts(request, "GET /slow ")) {
+			// The answer never comes: the program closes the request, which ends the connection.
+			SetEvent(slow_reached);
+			recv(peer, request, sizeof request, 0);
+		} else if (body) {
+			answer_text(peer, "404 Not Found\r\n", "");
+		}
+		closesocket(peer);
+	}
+}
+
+// ---- the FTP server ----
+
+static SOCKET ftp_listener;
+static char stored[64];
