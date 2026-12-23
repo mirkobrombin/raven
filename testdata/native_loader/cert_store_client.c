@@ -238,3 +238,87 @@ static BOOL trusted(const CERT_CONTEXT *certificate)
 	CertFreeCertificateChain(chain);
 	return good;
 }
+
+/* What goes into a system store is there when it is opened again, and in the registry. */
+static void check_system_stores(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list)
+{
+	struct listing found = {FALSE, FALSE};
+	HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER, L"RavenStore"), again;
+	const CERT_CONTEXT *held;
+	HKEY key;
+
+	CHECK(store && count(store) == 0);
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_NEW, NULL) && CertAddCRLContextToStore(store, list, CERT_STORE_ADD_NEW, NULL));
+	again = CertOpenSystemStoreA(0, "ravenstore");
+	CHECK(again && count(again) == 11);
+	check_name(again);
+	held = CertFindCertificateInStore(again, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, certificate, NULL);
+	CHECK(held && CertDeleteCertificateFromStore(held));
+	CHECK(count(store) == 11 && CertControlStore(store, 0, CERT_STORE_CTRL_RESYNC, NULL) && count(store) == 1);
+	CHECK(CertCloseStore(store, 0) && CertCloseStore(again, 0));
+	CHECK(!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\SystemCertificates\\RavenStore\\CRLs", 0, KEY_READ, &key) && !RegCloseKey(key));
+	CHECK(CertEnumSystemStore(CERT_SYSTEM_STORE_CURRENT_USER, NULL, &found, list_store) && found.personal && found.own);
+	store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG, L"RavenStore");
+	CHECK(store && !CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_NEW, NULL) && GetLastError() == ERROR_ACCESS_DENIED);
+	CHECK(CertCloseStore(store, 0));
+	CHECK(!CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_DELETE_FLAG, L"RavenStore") && !GetLastError());
+	CHECK(!CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG, L"RavenStore"));
+	CHECK(GetLastError() == ERROR_FILE_NOT_FOUND);
+	/* An authority the program adds is trusted. */
+	CHECK(!trusted(certificate));
+	CHECK(CertAddEncodedCertificateToSystemStoreW(L"Root", certificate->pbCertEncoded, certificate->cbCertEncoded));
+	CHECK(trusted(certificate));
+	store = CertOpenSystemStoreW(0, L"Root");
+	held = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, certificate, NULL);
+	CHECK(held && CertDeleteCertificateFromStore(held) && CertCloseStore(store, 0));
+	CHECK(!trusted(certificate));
+}
+
+static void check_uses(const CERT_CONTEXT *certificate)
+{
+	static BYTE room[256];
+	CERT_ENHKEY_USAGE *uses = (CERT_ENHKEY_USAGE *)room;
+	LPSTR *names = (LPSTR *)room;
+	DWORD size = sizeof room;
+	int found;
+
+	CHECK(CertGetValidUsages(1, &certificate, &found, NULL, &size) && found == -1 && !size);
+	CHECK(CertAddEnhancedKeyUsageIdentifier(certificate, szOID_PKIX_KP_CODE_SIGNING) && CertAddEnhancedKeyUsageIdentifier(certificate, szOID_PKIX_KP_CLIENT_AUTH));
+	CHECK(CertRemoveEnhancedKeyUsageIdentifier(certificate, szOID_PKIX_KP_CODE_SIGNING));
+	size = sizeof room;
+	CHECK(CertGetEnhancedKeyUsage(certificate, 0, uses, &size) && uses->cUsageIdentifier == 1 && !lstrcmpA(uses->rgpszUsageIdentifier[0], szOID_PKIX_KP_CLIENT_AUTH));
+	size = sizeof room;
+	CHECK(CertGetValidUsages(1, &certificate, &found, names, &size) && found == 1 && !lstrcmpA(names[0], szOID_PKIX_KP_CLIENT_AUTH));
+	CHECK(CertSetEnhancedKeyUsage(certificate, NULL));
+}
+
+int raven_entry(void)
+{
+	CRYPT_KEY_PROV_INFO info = {(LPWSTR)container, NULL, PROV_RSA_AES, 0, 0, NULL, AT_KEYEXCHANGE};
+	CRYPT_ALGORITHM_IDENTIFIER signature = {szOID_RSA_SHA256RSA};
+	static const BYTE another[] = {0x55};
+	static BYTE first[2400], second[2400];
+	CRYPT_INTEGER_BLOB unknown = {sizeof another, (BYTE *)another};
+	BYTE name[256];
+	CERT_NAME_BLOB blob = {sizeof name, name};
+	const CERT_CONTEXT *certificate;
+	const CRL_CONTEXT *older, *newer;
+
+	CHECK(CertStrToNameW(X509_ASN_ENCODING, L"CN=Raven Issuer, O=Raven", CERT_X500_NAME_STR, NULL, name, &blob.cbData, NULL));
+	certificate = CertCreateSelfSignCertificate(0, &blob, 0, &info, &signature, NULL, NULL, NULL);
+	CHECK(certificate);
+	older = CertCreateCRLContext(X509_ASN_ENCODING, first, make_list(certificate, &certificate->pCertInfo->SerialNumber, "240101000000Z", first));
+	newer = CertCreateCRLContext(X509_ASN_ENCODING, second, make_list(certificate, &unknown, "240601000000Z", second));
+	CHECK(older && newer);
+	CHECK(!CertCreateCRLContext(X509_ASN_ENCODING, name, blob.cbData) && GetLastError() == (DWORD)CRYPT_E_ASN1_BADTAG);
+	check_list(certificate, older, newer);
+	check_adding(certificate, older, newer);
+	check_issuer(certificate, older);
+	check_saving(certificate, older);
+	check_system_stores(certificate, older);
+	check_uses(certificate);
+	CertFreeCRLContext(older);
+	CertFreeCRLContext(newer);
+	CertFreeCertificateContext(certificate);
+	return 0;
+}
