@@ -361,3 +361,72 @@ static HRESULT path_of(LPCWSTR name, WCHAR *path, DWORD room)
 		return PathCreateFromUrlW(name, path, &room, 0);
 	return lstrlenW(name) < (int)room ? (lstrcpyW(path, name), S_OK) : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
 }
+
+static HRESULT open_file(MF_FILE_ACCESSMODE access, MF_FILE_OPENMODE mode, LPCWSTR path, IMFByteStream **out)
+{
+	static const DWORD accesses[] = {STGM_READ, STGM_WRITE, STGM_READWRITE};
+	const BOOL writes = access != MF_ACCESSMODE_READ, exists = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+	const BOOL anew = mode == MF_OPENMODE_RESET_IF_EXIST || mode == MF_OPENMODE_DELETE_IF_EXIST;
+	DWORD how, capabilities = MFBYTESTREAM_IS_SEEKABLE;
+	QWORD length;
+	IStream *stream;
+	HRESULT status;
+	if (access < MF_ACCESSMODE_READ || access > MF_ACCESSMODE_READWRITE || (int)mode < 0 || mode > MF_OPENMODE_DELETE_IF_EXIST)
+		return E_INVALIDARG;
+	if (exists && mode == MF_OPENMODE_FAIL_IF_EXIST)
+		return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+	how = accesses[access - 1] | (writes ? STGM_SHARE_EXCLUSIVE : STGM_SHARE_DENY_WRITE) | (anew && writes ? STGM_CREATE : 0);
+	status = SHCreateStreamOnFileEx(path, how, FILE_ATTRIBUTE_NORMAL, writes && mode != MF_OPENMODE_FAIL_IF_NOT_EXIST && (anew || !exists), NULL, &stream);
+	if (FAILED(status))
+		return status;
+	if (access & MF_ACCESSMODE_READ)
+		capabilities |= MFBYTESTREAM_IS_READABLE;
+	if (writes)
+		capabilities |= MFBYTESTREAM_IS_WRITABLE;
+	if (mode == MF_OPENMODE_APPEND_IF_EXIST)
+		status = move(stream, 0, STREAM_SEEK_END, &length);
+	if (SUCCEEDED(status))
+		status = make_stream(stream, capabilities, out);
+	IStream_Release(stream);
+	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreateFile(MF_FILE_ACCESSMODE access, MF_FILE_OPENMODE mode, MF_FILE_FLAGS flags, LPCWSTR name, IMFByteStream **out)
+{
+	WIN32_FILE_ATTRIBUTE_DATA about;
+	WCHAR path[2048];
+	HRESULT status;
+	if (!name || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (FAILED(status = path_of(name, path, ARRAYSIZE(path))) || FAILED(status = open_file(access, mode, path, out)))
+		return status;
+	IMFAttributes_SetString(((byte_stream *)*out)->attributes, &MF_BYTESTREAM_ORIGIN_NAME, name);
+	if (GetFileAttributesExW(path, GetFileExInfoStandard, &about))
+		IMFAttributes_SetBlob(((byte_stream *)*out)->attributes, &MF_BYTESTREAM_LAST_MODIFIED_TIME, (UINT8 *)&about.ftLastWriteTime, sizeof about.ftLastWriteTime);
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreateTempFile(MF_FILE_ACCESSMODE access, MF_FILE_OPENMODE mode, MF_FILE_FLAGS flags, IMFByteStream **out)
+{
+	WCHAR folder[MAX_PATH], path[MAX_PATH];
+	WCHAR *kept;
+	HRESULT status;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!GetTempPathW(ARRAYSIZE(folder), folder) || !GetTempFileNameW(folder, L"mf", 0, path))
+		return HRESULT_FROM_WIN32(GetLastError());
+	/* The name was taken by making the file, so whether it exists says nothing here. */
+	status = open_file(access, MF_OPENMODE_RESET_IF_EXIST, path, out);
+	if (SUCCEEDED(status) && (kept = LocalAlloc(LPTR, (lstrlenW(path) + 1) * sizeof *kept))) {
+		lstrcpyW(kept, path);
+		((byte_stream *)*out)->temporary = kept;
+		return S_OK;
+	}
+	if (*out)
+		IMFByteStream_Release(*out);
+	*out = NULL;
+	DeleteFileW(path);
+	return FAILED(status) ? status : E_OUTOFMEMORY;
+}
