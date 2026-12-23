@@ -3761,12 +3761,13 @@ void BlockTranslator::avx_gather(const Instruction &instruction)
 			a.mov_imm(s5, static_cast<uint64_t>(memory.value));
 			a.add(s1, s1, s5);
 		}
+		// As in address(), the segment base comes after the cut.
+		if (current->address_size == 4)
+			a.mov(s1, s1, false);
 		if (memory.segment == Segment::fs || memory.segment == Segment::gs) {
 			a.ldr(s5, state_register, memory.segment == Segment::gs ? state_offset::gs_base : state_offset::fs_base, 8);
 			a.add(s1, s1, s5);
 		}
-		if (current->address_size == 4)
-			a.mov(s1, s1, false);
 		if (options.ordering == MemoryOrdering::rcpc)
 			ordered_access(s0, s1, element, false);
 		else {

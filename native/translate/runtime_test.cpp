@@ -400,7 +400,6 @@ static void gives_native_functions_the_guest_state()
 	check(std::memcmp(memory.bytes + 1024 + 16, memory.bytes + 1024 + 32, 16) == 0, "XMM8 changed across the native function");
 }
 
-// Translated SSE code relies on FEAT_AFP (FPCR.AH): a runtime in this process refuses to start on a CPU without it.
 // A 32-bit address is cut to 32 bits before the segment base is added, so the base stays whole.
 static void adds_the_segment_base_to_a_32_bit_address()
 {
@@ -423,8 +422,18 @@ static void adds_the_segment_base_to_a_32_bit_address()
 	// fld qword fs:[ecx + 8]; fstp qword gs:[edx + 1]; ret: the same addresses for the x87 core.
 	runtime.call(memory.add({0x67, 0x64, 0xdd, 0x41, 0x08, 0x67, 0x65, 0xdd, 0x5a, 0x01, 0xc3}));
 	check(words[0] == 0x2222222222222222, "fstp gs:[edx + 1] did not store");
+	// vpgatherdd xmm1, gs:[ecx + xmm2 * 4], xmm3; ret: each element's sum wraps.
+	words[0] = 0x4444444433333333;
+	state.gpr[rcx] = 0x77fffffff8;
+	const uint32_t indices[4] = {2, 5, 3, 4}, every[4] = {~0u, ~0u, ~0u, ~0u};
+	std::memcpy(state.xmm[2], indices, 16);
+	std::memcpy(state.xmm[3], every, 16);
+	result = runtime.call(memory.add({0x67, 0x65, 0xc4, 0xe2, 0x61, 0x90, 0x0c, 0x91, 0xc3}));
+	check(result.reason == ExitReason::returned && state.xmm[1][0] == 0x2222222233333333 && state.xmm[1][1] == 0x2222222244444444,
+		"vpgatherdd gs:[ecx + xmm2 * 4] read " + describe(result));
 }
 
+// Translated SSE code relies on FEAT_AFP (FPCR.AH): a runtime in this process refuses to start on a CPU without it.
 static void refuses_a_cpu_without_afp()
 {
 	RawCode memory;
