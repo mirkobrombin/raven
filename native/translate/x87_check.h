@@ -544,6 +544,25 @@ inline CountingEntry counting_entry(CodeAllocator &cache, uint64_t target)
 	return {*static_cast<uint64_t *>(counter.host), reinterpret_cast<uint64_t>(code)};
 }
 
+// Code that calls the x87 core at target and then changes every register the core may change, and the flags, which the core itself does
+// only in part: it stands in for CpuState::x87_core.
+inline uint64_t clobbering_entry(CodeAllocator &cache, uint64_t target)
+{
+	a64::Assembler a;
+	a.str_pre(30, a64::sp, -16);
+	a.mov_imm(17, target);
+	a.blr(17);
+	for (uint8_t reg = 1; reg < 18; ++reg)
+		a.mov_imm(reg, 0xbad0000000000000 + reg);
+	a.mov_imm(17, 0xf0000000);
+	a.msr_nzcv(17);
+	a.ldr_post(30, a64::sp, 16);
+	a.ret();
+	uint8_t *const code = cache.allocate(a.words.size() * 4);
+	cache.write(code, a.words.data(), a.words.size() * 4);
+	return reinterpret_cast<uint64_t>(code);
+}
+
 // The oracle passes whether an instruction calls the x87 core or not. Which ones do: a gate that counts and goes on to the real one
 // stands in for CpuState::x87_gate.
 inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator &cache,
@@ -626,16 +645,17 @@ inline std::vector<std::string> check_core_calls(Runtime &runtime, CodeAllocator
 }
 
 // Consecutive x87 instructions that call the core more than once: the registers it may use are saved before the first call and come back
-// after the last, so in between they are in CpuState alone. The gate, which saves them for one call, must not run; and what is in them
-// must reach every operand's address, the instructions after, and an #MF on the way.
+// after the last, so in between they are in CpuState alone. The gate, which saves them for one call, must not run, but the entry behind it;
+// and what is in them must reach every operand's address, the instructions after, and an #MF on the way, whatever the core leaves there.
 inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &cache,
 	const std::function<uint64_t(const std::vector<uint8_t> &)> &add, uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
 {
 	std::vector<std::string> problems;
 	CpuState &state = runtime.state();
-	const uint64_t gate = state.x87_gate;
-	const CountingEntry counting = counting_entry(cache, gate);
+	const uint64_t gate = state.x87_gate, core = state.x87_core;
+	const CountingEntry counting = counting_entry(cache, gate), direct = counting_entry(cache, clobbering_entry(cache, core));
 	state.x87_gate = counting.address;
+	state.x87_core = direct.address;
 	constexpr uint8_t kept[] = {rax, rcx, rdx, 8, 9, 10, 11};
 	constexpr uint8_t rdi = 7;
 	const auto number = [](uint64_t value) {
@@ -664,9 +684,9 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 		state.adjust_source = 0x10;
 		state.x87 = X87State{};
 		std::memcpy(expected, state.gpr, sizeof expected);
-		counting.calls = 0;
+		counting.calls = direct.calls = 0;
 	};
-	const auto check = [&](const std::string &name, uint64_t flags) {
+	const auto check = [&](const std::string &name, uint64_t flags, uint64_t calls) {
 		for (unsigned r = 0; r < 16; ++r)
 			if (state.gpr[r] != expected[r])
 				problems.push_back(name + ": register " + std::to_string(r) + " is " + number(state.gpr[r]));
@@ -674,6 +694,8 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 			problems.push_back(name + ": the flags are " + number(flags_of(state)) + ", not " + number(flags));
 		if (counting.calls)
 			problems.push_back(name + ": the registers were saved for one call " + std::to_string(counting.calls) + " times");
+		if (direct.calls != calls)
+			problems.push_back(name + ": " + std::to_string(direct.calls) + " calls without saves, expected " + std::to_string(calls));
 	};
 	// What add rdi, rdi leaves for 2^63, besides 0: CF and OF, with C in the other form than the core knows.
 	constexpr uint64_t carried = CF | OF | ZF | PF;
@@ -706,7 +728,7 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 			const std::string name = std::string(load ? "fld and faddp" : "fadd") + " with each register as " + (index ? "index" : "base");
 			if (result.reason != ExitReason::returned || sum != 127)
 				problems.push_back(name + ": exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", sum " + std::to_string(sum));
-			check(name, carried);
+			check(name, carried, 9);
 		}
 
 	// Between two calls, an inline load that its slow path finishes, of zero through RCX, then of 2 through the same register: add rdi, rdi;
@@ -720,7 +742,7 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 	if (result.reason != ExitReason::returned || value != 16)
 		problems.push_back("a load of zero between two calls: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " +
 			std::to_string(value));
-	check("a load of zero between two calls", carried);
+	check("a load of zero between two calls", carried, 6);
 
 	// #MF: add rdi, rdi; fld1; fldz; fdivp, which divides by zero, unmasked; then what finds it pending: in the last call, before others, in
 	// an inline instruction, and after fnstsw ax, which does not wait and writes AX.
@@ -753,7 +775,7 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 		expected[rdi] = 0;
 		if (stop.stores_status)
 			expected[rax] = (expected[rax] & ~uint64_t(0xffff)) | state.x87.fsw;
-		check(stop.name, carried);
+		check(stop.name, carried, stop.stores_status ? 3 : 2);
 	}
 
 	// Flags written and read by the core within a region, and after it: fld1; fldz; fcomi st, st(1) (0 below 1: CF); fcmovb st, st(1);
@@ -765,8 +787,9 @@ inline std::vector<std::string> check_regions(Runtime &runtime, CodeAllocator &c
 		problems.push_back("fcomi, fcmovb and setb: exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " + std::to_string(value) +
 			", bl " + number(state.gpr[rbx] & 0xff));
 	expected[rbx] = state.gpr[rbx];
-	check("fcomi, fcmovb and setb", CF);
+	check("fcomi, fcmovb and setb", CF, 3);
 	state.x87_gate = gate;
+	state.x87_core = core;
 	return problems;
 }
 

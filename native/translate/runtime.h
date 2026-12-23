@@ -183,6 +183,7 @@ private:
 	uint8_t *return_address = nullptr;
 	uint8_t *x87_gate = nullptr;
 	uint8_t *string_compare_gate = nullptr;
+	uint64_t x87_core = 0;
 	uint64_t return_guest = 0;
 	std::vector<std::unique_ptr<Thread>> threads;
 	// threads.front(), kept apart: add_thread may move the vector while another thread reads it.

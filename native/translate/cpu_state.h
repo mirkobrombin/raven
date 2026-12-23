@@ -128,6 +128,8 @@ struct CpuState {
 	// exit_trampoline is.
 	uint64_t x87_gate = 0;
 	uint64_t string_compare_gate = 0;
+	// The x87 entry itself, for code that saved the registers for several calls (BlockTranslator::region).
+	uint64_t x87_core = 0;
 };
 
 namespace state_offset {
@@ -155,7 +157,8 @@ constexpr size_t x87_st = offsetof(CpuState, x87) + offsetof(X87State, st);
 static_assert(x87_st + 8 < 4096, "ldrb, ldrh and ldr of the x87 state reach it");
 constexpr size_t x87_gate = offsetof(CpuState, x87_gate);
 constexpr size_t string_compare_gate = offsetof(CpuState, string_compare_gate);
-static_assert(string_compare_gate % 8 == 0 && string_compare_gate < 32768, "ldr of the gates reaches them");
+constexpr size_t x87_core = offsetof(CpuState, x87_core);
+static_assert(x87_core % 8 == 0 && x87_core < 32768, "ldr of the gates and the entry reaches them");
 constexpr size_t xmm = offsetof(CpuState, xmm);
 static_assert(xmm % 16 == 0 && xmm + 224 <= 1008, "ldp and stp of q registers reach the XMM array");
 constexpr size_t ymm_high = offsetof(CpuState, ymm_high);

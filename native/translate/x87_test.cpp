@@ -162,6 +162,11 @@ int main(int argc, char **argv)
 		TranslatorOptions options;
 		options.ordering = ordering;
 		Runtime runtime(memory, cache, options);
+#if !RAVEN_X87_DOUBLES
+		// Once with a core that keeps no register it may change.
+		if (ordering == MemoryOrdering::barriers)
+			runtime.state().x87_core = x87_oracle::clobbering_entry(cache, runtime.state().x87_core);
+#endif
 		std::vector<uint8_t> stack(1 << 16);
 		alignas(16) uint8_t buffer[256];
 		x87_oracle::Report report;

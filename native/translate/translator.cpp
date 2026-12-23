@@ -362,6 +362,73 @@ bool fits_offset(int64_t offset, unsigned size)
 	return offset >= 0 && (offset % size) == 0 && offset / size < 4096;
 }
 
+// The x87 instructions x87_inline runs, all but the operands it leaves to the core. A store of 32 or 64 bits rounds, which is the core's.
+bool x87_moves(const Instruction &instruction)
+{
+	const Operand &operand = instruction.operands[0];
+	switch (instruction.mnemonic) {
+	case Mnemonic::fld: case Mnemonic::fld1: case Mnemonic::fldz: case Mnemonic::fxch: return true;
+	case Mnemonic::fst: case Mnemonic::fstp: return operand.kind != OperandKind::mem || operand.size == 10;
+	default: return false;
+	}
+}
+
+bool x87_calls_core(const Instruction &instruction)
+{
+	return x87_supported(instruction) && !x87_moves(instruction);
+}
+
+// The last instruction that calls the x87 core among the x87 instructions from first on, itself one that does.
+size_t last_core_call(std::span<const Instruction> instructions, size_t first)
+{
+	size_t last = first;
+	for (size_t i = first + 1; i < instructions.size() && x87_supported(instructions[i]); ++i)
+		if (x87_calls_core(instructions[i]))
+			last = i;
+	return last;
+}
+
+// The guest registers whose host registers the guest core may change (AAPCS64).
+bool core_may_change(uint8_t reg)
+{
+	return host_register[reg] < 18;
+}
+
+// Around calls of the guest core: RAX, RCX, RDX, R8-R11 and the flags, C as the inverse of CF, into CpuState and back, and sp on the
+// stack below host_frame and back. What else the core may change is scratch between two instructions, but for constant_register, which
+// callers count as lost. Neither touches s0.
+void save_for_core(Assembler &a)
+{
+	constexpr int16_t gpr = state_offset::gpr;
+	static_assert(state_offset::parity_source == state_offset::nzcv + 8 && state_offset::adjust_source == state_offset::nzcv + 16);
+	a.stp(host_register[rax], host_register[rcx], state_register, gpr);
+	a.str(host_register[rdx], state_register, gpr + 8 * rdx, 8);
+	a.stp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
+	a.stp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
+	a.mrs_nzcv(s1);
+	a.stp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
+	a.str(adjust_register, state_register, state_offset::adjust_source, 8);
+	a.mov_sp(s2, a64::sp);
+	a.ldr(s3, state_register, state_offset::host_frame, 8);
+	a.mov_sp(a64::sp, s3);
+	// x30: the gate's return address.
+	a.stp_pre(s2, 30, a64::sp, -16);
+}
+
+void restore_after_core(Assembler &a)
+{
+	constexpr int16_t gpr = state_offset::gpr;
+	a.ldp_post(s2, 30, a64::sp, 16);
+	a.mov_sp(a64::sp, s2);
+	a.ldp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
+	a.ldr(adjust_register, state_register, state_offset::adjust_source, 8);
+	a.msr_nzcv(s1);
+	a.ldp(host_register[rax], host_register[rcx], state_register, gpr);
+	a.ldr(host_register[rdx], state_register, gpr + 8 * rdx, 8);
+	a.ldp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
+	a.ldp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
+}
+
 class BlockTranslator {
 public:
 	BlockTranslator(const TranslatorOptions &options, TranslationStats &stats) : options(options), stats(stats) {}
@@ -410,6 +477,8 @@ private:
 		Assembler::Label start;
 		uint64_t rip;
 		bool invert;
+		// Within a region: the registers come back from CpuState first.
+		bool region;
 		ExitReason reason;
 	};
 	std::vector<RuntimeExit> runtime_exits;
@@ -421,11 +490,16 @@ private:
 		Assembler::Label fault;
 		uint64_t operation;
 		uint8_t base;
+		bool region;
 		// constant_register's value to put back, when the block counts on it.
 		bool constant;
 		uint64_t constant_value;
 	};
 	std::vector<CoreCall> core_calls;
+	// Within a region: consecutive x87 instructions from the first that calls the core to the last, when there are several. What the
+	// core may change is saved once before them and comes back after them (save_for_core, restore_after_core); in between it is in
+	// CpuState alone, where the core finds and changes it, and sp is the host's.
+	bool region = false;
 	// A branch to a new runtime exit for the current instruction.
 	Assembler::Label runtime_exit(ExitReason reason = ExitReason::cpuid);
 
@@ -521,8 +595,10 @@ private:
 	// (none: not used); the result is in s0.
 	void call_guest_core(size_t gate_offset, const void *operation, const Operand *memory);
 	void x87(const Instruction &instruction);
-	// Loads, stores and exchanges between memory and the x87 registers in CpuState, without the core. False: not one of those.
-	bool x87_inline(const Instruction &instruction, uint64_t operation);
+	// Loads, stores and exchanges between memory and the x87 registers in CpuState (x87_moves), without the core.
+	void x87_inline(const Instruction &instruction, uint64_t operation);
+	// Within a region: a call of the core itself, base holding the memory operand's address, zr when there is none.
+	void x87_region_call(uint64_t operation, uint8_t base, Assembler::Label fault);
 	void x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order);
 	void string_compare(const Instruction &instruction);
 	void avx_lanes(const Instruction &instruction);
@@ -565,6 +641,10 @@ Address BlockTranslator::address(const Operand &memory, bool plain_base)
 		offset = 0;
 	} else if (memory.base != no_register)
 		base = host_register[memory.base];
+	if (region)
+		for (const uint8_t reg : {memory.base, memory.index})
+			if (reg != no_register && core_may_change(reg))
+				a.ldr(host_register[reg], state_register, static_cast<int64_t>(state_offset::gpr + 8 * reg), 8);
 	if (memory.index != no_register) {
 		const uint8_t shift_amount = static_cast<uint8_t>(__builtin_ctz(memory.scale));
 		a.add(address_register, base, host_register[memory.index], Shift::lsl, shift_amount);
@@ -1560,7 +1640,7 @@ void BlockTranslator::multiply_wide(const Instruction &instruction)
 
 Assembler::Label BlockTranslator::runtime_exit(ExitReason reason)
 {
-	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted, reason});
+	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted, region, reason});
 	return runtime_exits.back().start;
 }
 
@@ -1601,7 +1681,19 @@ void BlockTranslator::x87_memory(uint8_t reg, uint8_t base, unsigned offset, uns
 	++(order ? stats.barriers : stats.plain_accesses);
 }
 
-bool BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operation)
+void BlockTranslator::x87_region_call(uint64_t operation, uint8_t base, Assembler::Label fault)
+{
+	// The operand's address first: base may be one of the registers the arguments go into.
+	if (base != a64::zr && base != 2)
+		a.mov(2, base);
+	a.mov(0, state_register);
+	a.mov_imm(1, operation);
+	a.ldr(address_register, state_register, state_offset::x87_core, 8);
+	a.blr(address_register);
+	a.cbnz(0, fault, false);
+}
+
+void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operation)
 {
 	const Mnemonic mnemonic = instruction.mnemonic;
 	const Operand &operand = instruction.operands[0];
@@ -1609,15 +1701,11 @@ bool BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 	const bool constant = mnemonic == Mnemonic::fld1 || mnemonic == Mnemonic::fldz;
 	const bool push = mnemonic == Mnemonic::fld || constant;
 	const bool store = mnemonic == Mnemonic::fst || mnemonic == Mnemonic::fstp;
-	// A store of 32 or 64 bits rounds, which is the core's.
-	if (!push && mnemonic != Mnemonic::fxch && !(store && (!memory || operand.size == 10)))
-		return false;
-
 	// Nothing here sets NZCV, and none of these reads the flags in the core: C can stay as it is, and a pending exception's exit
 	// inverts it when it must.
 	const bool order = memory && ordered(operand);
 	const uint8_t base = memory ? address(operand, true).base : a64::zr;
-	const CoreCall call{a.label(), a.label(), runtime_exit(ExitReason::x87), operation, base, constant_valid, constant_value};
+	const CoreCall call{a.label(), a.label(), runtime_exit(ExitReason::x87), operation, base, region, constant_valid, constant_value};
 	core_calls.push_back(call);
 
 	constexpr uint8_t status = s0, tags = s1, top = s2, significand = s3, exponent = s4;
@@ -1742,7 +1830,6 @@ bool BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 		finish(top);
 	}
 	a.bind(call.back);
-	return true;
 }
 
 void BlockTranslator::x87(const Instruction &instruction)
@@ -1750,9 +1837,18 @@ void BlockTranslator::x87(const Instruction &instruction)
 	const X87Operation operation = x87_operation(instruction);
 	uint64_t bits;
 	std::memcpy(&bits, &operation, 8);
-	if (x87_inline(instruction, bits))
+	const bool memory = operation.kind == OperandKind::mem;
+	if (x87_moves(instruction)) {
+		x87_inline(instruction, bits);
 		return;
-	call_guest_core(state_offset::x87_gate, &operation, operation.kind == OperandKind::mem ? &instruction.operands[0] : nullptr);
+	}
+	if (region) {
+		const uint8_t base = memory ? address(instruction.operands[0], true).base : a64::zr;
+		x87_region_call(bits, base, runtime_exit(ExitReason::x87));
+		constant_valid = false;
+		return;
+	}
+	call_guest_core(state_offset::x87_gate, &operation, memory ? &instruction.operands[0] : nullptr);
 	a.cbnz(s0, runtime_exit(ExitReason::x87), false);
 }
 
@@ -3387,19 +3483,25 @@ void BlockTranslator::finish_exits()
 {
 	for (const CoreCall &call : core_calls) {
 		a.bind(call.start);
-		if (call.base != a64::zr && call.base != address_register)
-			a.mov(address_register, call.base);
-		a.mov_imm(s0, call.operation);
-		a.ldr(s5, state_register, state_offset::x87_gate, 8);
-		a.blr(s5);
-		a.cbnz(s0, call.fault, false);
-		// The gate does not keep constant_register.
+		if (call.region)
+			x87_region_call(call.operation, call.base, call.fault);
+		else {
+			if (call.base != a64::zr && call.base != address_register)
+				a.mov(address_register, call.base);
+			a.mov_imm(s0, call.operation);
+			a.ldr(s5, state_register, state_offset::x87_gate, 8);
+			a.blr(s5);
+			a.cbnz(s0, call.fault, false);
+		}
+		// Neither the gate nor the core keeps constant_register.
 		if (call.constant)
 			a.mov_imm(constant_register, call.constant_value);
 		a.b(call.back);
 	}
 	for (const RuntimeExit &exit : runtime_exits) {
 		a.bind(exit.start);
+		if (exit.region)
+			restore_after_core(a);
 		if (exit.invert)
 			a.cfinv();
 		exit_with(exit.reason, exit.rip);
@@ -4599,11 +4701,24 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	}
 	block.guest_start = address;
 	uint64_t rip = address;
+	size_t region_last = 0;
 	for (size_t i = 0; i < instructions.size(); ++i) {
 		current = &instructions[i];
 		next_address = rip + current->length;
 		live_after = live[i];
+		if (!region && x87_calls_core(*current)) {
+			region_last = last_core_call(instructions, i);
+			if (region_last != i) {
+				normalize_carry();
+				save_for_core(a);
+				region = true;
+			}
+		}
 		translate(*current);
+		if (region && i == region_last) {
+			restore_after_core(a);
+			region = false;
+		}
 		rip = next_address;
 	}
 	if (!ended) {
@@ -4735,36 +4850,14 @@ std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr)
 std::vector<uint32_t> guest_core_gate(uint64_t entry)
 {
 	Assembler a;
-	constexpr int16_t gpr = state_offset::gpr;
-	static_assert(state_offset::parity_source == state_offset::nzcv + 8 && state_offset::adjust_source == state_offset::nzcv + 16);
-	// RAX, RCX, RDX and R8-R11 are in registers the core may use, and its flags are CpuState's. What else it may use is scratch between
-	// two instructions, but for constant_register, which callers count as lost.
-	a.stp(host_register[rax], host_register[rcx], state_register, gpr);
-	a.str(host_register[rdx], state_register, gpr + 8 * rdx, 8);
-	a.stp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
-	a.stp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
-	a.mrs_nzcv(s1);
-	a.stp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
-	a.str(adjust_register, state_register, state_offset::adjust_source, 8);
-	a.mov_sp(s2, a64::sp);
-	a.ldr(s3, state_register, state_offset::host_frame, 8);
-	a.mov_sp(a64::sp, s3);
-	a.stp_pre(s2, 30, a64::sp, -16);
+	save_for_core(a);
 	a.mov(0, state_register);
 	a.mov(1, s0);
 	a.mov(2, address_register);
 	a.mov_imm(address_register, entry);
 	a.blr(address_register);
 	a.mov(s0, 0);
-	a.ldp_post(s2, 30, a64::sp, 16);
-	a.mov_sp(a64::sp, s2);
-	a.ldp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
-	a.ldr(adjust_register, state_register, state_offset::adjust_source, 8);
-	a.msr_nzcv(s1);
-	a.ldp(host_register[rax], host_register[rcx], state_register, gpr);
-	a.ldr(host_register[rdx], state_register, gpr + 8 * rdx, 8);
-	a.ldp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
-	a.ldp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
+	restore_after_core(a);
 	a.ret();
 	a.finish();
 	return a.words;

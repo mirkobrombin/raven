@@ -22,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 37;
+constexpr uint64_t translator_version = 38;
 constexpr uint32_t cache_magic = 0x43545652; // "RVTC"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -66,6 +66,7 @@ Runtime::Thread::Thread(Runtime &runtime, CodeRunner *runner)
 	cpu.exit_trampoline = reinterpret_cast<uint64_t>(runtime.exit);
 	cpu.x87_gate = reinterpret_cast<uint64_t>(runtime.x87_gate);
 	cpu.string_compare_gate = reinterpret_cast<uint64_t>(runtime.string_compare_gate);
+	cpu.x87_core = runtime.x87_core;
 }
 
 bool (*Runtime::host_has_afp)() = host::alternate_floating_point;
@@ -137,7 +138,8 @@ void Runtime::place_fixed_code()
 	std::vector<uint32_t> core(image.size() / 4);
 	std::memcpy(core.data(), image.data(), image.size());
 	const uint64_t placed = reinterpret_cast<uint64_t>(place(core));
-	x87_gate = place(guest_core_gate(placed + guest_core_x87));
+	x87_core = placed + guest_core_x87;
+	x87_gate = place(guest_core_gate(x87_core));
 	string_compare_gate = place(guest_core_gate(placed + guest_core_string_compare));
 }
 
