@@ -158,3 +158,83 @@ void release_key(const struct private_key *key)
 	if (release)
 		release(key->handle);
 }
+
+static BOOL open_stored_key(const CRYPT_KEY_PROV_INFO *info, struct private_key *key)
+{
+	const open_provider_function open_provider = (open_provider_function)storage_function("NCryptOpenStorageProvider");
+	const open_key_function open_key = (open_key_function)storage_function("NCryptOpenKey");
+	const free_function release = (free_function)storage_function("NCryptFreeObject");
+	NCRYPT_PROV_HANDLE provider;
+	NCRYPT_KEY_HANDLE handle = 0;
+	SECURITY_STATUS status;
+
+	if (!open_provider || !open_key || !release)
+		return FALSE;
+	status = open_provider(&provider, info->pwszProvName, 0);
+	if (!status) {
+		status = open_key(provider, &handle, info->pwszContainerName, info->dwKeySpec, info->dwFlags & CRYPT_MACHINE_KEYSET ? NCRYPT_MACHINE_KEY_FLAG : 0);
+		release(provider);
+	}
+	if (status) {
+		SetLastError((DWORD)status);
+		return FALSE;
+	}
+	key->handle = handle;
+	key->use = CERT_NCRYPT_KEY_SPEC;
+	return TRUE;
+}
+
+/* The private key of a certificate. Provider information without a provider type names a key of the key storage. */
+BOOL certificate_key(const CERT_CONTEXT *certificate, struct private_key *key, BOOL *release)
+{
+	CRYPT_KEY_PROV_INFO *info = NULL;
+	HCRYPTPROV_OR_NCRYPT_KEY_HANDLE handle;
+	DWORD size = 0;
+	BOOL stored = FALSE, done = FALSE;
+
+	if (CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, NULL, &size) && (info = crypt_allocate(size)) &&
+		CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, info, &size) && !info->dwProvType) {
+		stored = TRUE;
+		done = open_stored_key(info, key);
+	}
+	crypt_free(info);
+	*release = TRUE;
+	if (stored)
+		return done;
+	if (!CryptAcquireCertificatePrivateKey(certificate, CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG, NULL, &handle, &key->use, release))
+		return FALSE;
+	key->handle = handle;
+	return TRUE;
+}
+
+static void put_unsigned(struct buffer *to, const BYTE *bytes, DWORD size)
+{
+	static const BYTE zero;
+	const DWORD start = der_open(to, DER_INTEGER);
+
+	for (; size > 1 && !*bytes; --size)
+		++bytes;
+	if (*bytes & 0x80)
+		buffer_put(to, &zero, 1);
+	buffer_put(to, bytes, size);
+	der_close(to, start);
+}
+
+/* SubjectPublicKeyInfo ::= SEQUENCE { algorithm, subjectPublicKey BIT STRING }, with no bit unused. */
+static void put_rsa(struct buffer *to, const BYTE *modulus, DWORD modulus_size, const BYTE *exponent, DWORD exponent_size)
+{
+	static const BYTE unused;
+	const CRYPT_ALGORITHM_IDENTIFIER algorithm = {szOID_RSA_RSA};
+	const DWORD whole = der_open(to, DER_SEQUENCE);
+	DWORD bits, key;
+
+	der_put_algorithm(to, &algorithm);
+	bits = der_open(to, DER_BITS);
+	buffer_put(to, &unused, 1);
+	key = der_open(to, DER_SEQUENCE);
+	put_unsigned(to, modulus, modulus_size);
+	put_unsigned(to, exponent, exponent_size);
+	der_close(to, key);
+	der_close(to, bits);
+	der_close(to, whole);
+}
