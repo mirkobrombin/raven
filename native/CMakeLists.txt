@@ -3902,6 +3902,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_wininet_component_x${width} COMMAND raven --run-process --execution=native ${wininet_component_client})
                     set_tests_properties(native_wininet_component_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/wininet-component-prefix${width})
+                    set(crypt_message_client ${CMAKE_CURRENT_BINARY_DIR}/crypt-message${width}.exe)
+                    add_custom_command(OUTPUT ${crypt_message_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${crypt_message_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/crypt_message_client.c -lcrypt32 -lncrypt -lbcrypt -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/crypt_message_client.c VERBATIM)
+                    add_custom_target(crypt_message_fixture_x${width} ALL DEPENDS ${crypt_message_client})
+                    add_test(NAME native_crypt_message_x${width} COMMAND raven --run-process --execution=native ${crypt_message_client})
+                    set_tests_properties(native_crypt_message_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/crypt-message-prefix${width})
                     set(dde_talk_client ${CMAKE_CURRENT_BINARY_DIR}/dde-talk${width}.exe)
                     add_custom_command(OUTPUT ${dde_talk_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -7320,6 +7330,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${wininet_sources} ${wininet_source}/internet.h ${wininet_source}/wire.h ${wininet_source}/cache.h ${wininet_source}/ftp.h VERBATIM)
                 add_custom_target(wininet_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
+                # raven-crypt32.dll for each width: the cryptographic messages and the certificates crypt32.dll makes, in front of the host's part.
+                set(crypt32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-crypt32)
+                set(crypt32_sources ${crypt32_source}/check.c ${crypt32_source}/der.c ${crypt32_source}/envelope.c ${crypt32_source}/issue.c ${crypt32_source}/keys.c ${crypt32_source}/message.c ${crypt32_source}/parameters.c ${crypt32_source}/private.c ${crypt32_source}/query.c ${crypt32_source}/read.c ${crypt32_source}/simple.c ${crypt32_source}/write.c ${crypt32_source}/crypt32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(crypt32_libraries -lcrypt32 -lbcrypt -ladvapi32 -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_DLLTOOL} -d ${crypt32_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-crypt64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${crypt32_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-crypt32.a
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll
+                        ${crypt32_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-crypt64.a ${crypt32_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll
+                        ${crypt32_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-crypt32.a ${crypt32_libraries}
+                    DEPENDS ${crypt32_sources} ${crypt32_source}/crypt_private.h ${crypt32_source}/message.h ${crypt32_source}/ravenhost64.def ${crypt32_source}/ravenhost32.def VERBATIM)
+                add_custom_target(crypt32_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll)
                 set(ncrypt_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ncrypt)
                 set(ncrypt_sources ${ncrypt_source}/provider.c ${ncrypt_source}/keys.c ${ncrypt_source}/files.c ${ncrypt_source}/properties.c ${ncrypt_source}/protect.c ${ncrypt_source}/ncrypt.def)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll
