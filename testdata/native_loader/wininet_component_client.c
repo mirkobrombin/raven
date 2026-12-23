@@ -134,3 +134,91 @@ static DWORD WINAPI serve_http(void *unused)
 
 static SOCKET ftp_listener;
 static char stored[64];
+
+static DWORD WINAPI serve_ftp(void *unused)
+{
+	SOCKET peer = accept(ftp_listener, NULL, NULL), waiting = INVALID_SOCKET, data;
+	char line[256], reply[128];
+	send_text(peer, "220-Welcome\r\n220 Ready\r\n");
+	for (;;) {
+		int size = 0;
+		while (size < (int)sizeof line - 1 && (!size || line[size - 1] != '\n')) {
+			const int got = recv(peer, line + size, 1, 0);
+			if (got <= 0) {
+				closesocket(peer);
+				return 0;
+			}
+			size += got;
+		}
+		line[size] = 0;
+		if (starts(line, "USER raven\r")) {
+			send_text(peer, "331 Password\r\n");
+		} else if (starts(line, "PASS secret\r")) {
+			send_text(peer, "230 In\r\n");
+		} else if (starts(line, "TYPE ") || starts(line, "CWD /files\r")) {
+			send_text(peer, "200 Fine\r\n");
+		} else if (starts(line, "PWD")) {
+			send_text(peer, "257 \"/a \"\"b\"\"\" is the directory\r\n");
+		} else if (starts(line, "SIZE a.txt")) {
+			send_text(peer, "213 9\r\n");
+		} else if (starts(line, "PASV")) {
+			WORD port;
+			waiting = listen_on(&port);
+			// The address is not the server's, as behind a translation of addresses.
+			wsprintfA(reply, "227 Entering Passive Mode (10,1,2,3,%d,%d)\r\n", port >> 8, port & 255);
+			send_text(peer, reply);
+		} else if (starts(line, "RETR a.txt") || starts(line, "LIST") || starts(line, "STOR b.txt")) {
+			send_text(peer, "150 Here it comes\r\n");
+			data = accept(waiting, NULL, NULL);
+			closesocket(waiting);
+			if (starts(line, "RETR"))
+				send_text(data, "some text");
+			else if (starts(line, "LIST"))
+				send_text(data, "total 2\r\ndrwxr-xr-x 2 user group 4096 Jan  5 2020 a folder\r\n-rw-r--r-- 1 user group 9 Mar 14 2021 a.txt\r\n"
+					"-rw-r--r-- 1 user group 5000000000 Mar 14 2021 big.bin\r\n");
+			else
+				while ((size = recv(data, stored + length_of(stored), sizeof stored - 1 - length_of(stored), 0)) > 0)
+					;
+			closesocket(data);
+			send_text(peer, "226 Done\r\n");
+		} else if (starts(line, "QUIT")) {
+			send_text(peer, "221 Bye\r\n");
+			closesocket(peer);
+			return 0;
+		} else {
+			send_text(peer, "550 No\r\n");
+		}
+	}
+}
+
+// ---- synchronous requests ----
+
+static char body[256];
+
+static int read_body(HINTERNET request)
+{
+	DWORD got = 0;
+	if (!InternetReadFile(request, body, sizeof body - 1, &got))
+		return -1;
+	body[got] = 0;
+	return got;
+}
+
+static int body_is(HINTERNET request, const char *wanted) { return read_body(request) == length_of(wanted) && !lstrcmpA(body, wanted); }
+
+static DWORD status_of(HINTERNET request)
+{
+	DWORD status = 0, size = sizeof status;
+	HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL);
+	return status;
+}
+
+static HINTERNET get(HINTERNET connection, const WCHAR *path, DWORD flags)
+{
+	HINTERNET request = HttpOpenRequestW(connection, NULL, path, NULL, NULL, NULL, flags, 0);
+	if (request && !HttpSendRequestW(request, NULL, 0, NULL, 0)) {
+		InternetCloseHandle(request);
+		return NULL;
+	}
+	return request;
+}
