@@ -251,3 +251,92 @@ static const struct installed *next_installed(const struct function_set *set, co
 	ReleaseSRWLockShared(&sets_lock);
 	return at;
 }
+
+BOOL WINAPI CryptGetOIDFunctionAddress(HCRYPTOIDFUNCSET functions, DWORD encoding, LPCSTR oid, DWORD flags, void **address, HCRYPTOIDFUNCADDR *out)
+{
+	const struct function_set *set = functions;
+	const struct installed *entry;
+	DWORD kind, size, before = 0;
+	char number[16];
+	WCHAR *library = NULL;
+	char *name = NULL;
+	BOOL found;
+	HKEY key;
+
+	if (!set || !oid || !address || !out)
+		return fail((DWORD)E_INVALIDARG);
+	*address = NULL;
+	*out = NULL;
+	entry = next_installed(set, NULL, encoding, oid_text(oid, number));
+	if (!(flags & CRYPT_GET_INSTALLED_OID_FUNC_FLAG) && open_function(encoding, set->name, oid, &key)) {
+		size = sizeof before;
+		if (RegQueryValueExW(key, CRYPT_OID_REG_FLAGS_VALUE_NAME, NULL, &kind, (BYTE *)&before, &size) || kind != REG_DWORD)
+			before = 0;
+		if (!entry || (before & BEFORE_INSTALLED))
+			library = read_value(key, CRYPT_OID_REG_DLL_VALUE_NAME, &kind, &size);
+		if (library && !RegQueryValueExA(key, CRYPT_OID_REG_FUNC_NAME_VALUE_NAME_A, NULL, NULL, NULL, &size) && (name = crypt_allocate(size + 1)) &&
+			RegQueryValueExA(key, CRYPT_OID_REG_FUNC_NAME_VALUE_NAME_A, NULL, NULL, (BYTE *)name, &size))
+			*name = 0;
+		RegCloseKey(key);
+	}
+	if (library)
+		found = hold_from(library, name && *name ? name : set->name, address, out);
+	else
+		found = entry ? hold(NULL, entry, entry->address, address, out) : fail(ERROR_FILE_NOT_FOUND);
+	crypt_free(library);
+	crypt_free(name);
+	return found;
+}
+
+BOOL WINAPI CryptFreeOIDFunctionAddress(HCRYPTOIDFUNCADDR function, DWORD flags)
+{
+	struct held_function *held = function;
+	const DWORD error = GetLastError();
+
+	if (held && held->library)
+		FreeLibrary(held->library);
+	crypt_free(held);
+	SetLastError(error);
+	return TRUE;
+}
+
+/* The libraries for a whole kind of function: texts one after the other, and an empty one. */
+static WCHAR *default_libraries(HKEY key, DWORD *length)
+{
+	DWORD kind, size;
+	WCHAR *list = read_value(key, CRYPT_OID_REG_DLL_VALUE_NAME, &kind, &size), *at;
+
+	if (!list || kind != REG_MULTI_SZ) {
+		crypt_free(list);
+		list = crypt_allocate(sizeof *list);
+	}
+	for (at = list; at && *at; at += lstrlenW(at) + 1)
+		;
+	*length = at ? (DWORD)(at - list) + 1 : 0;
+	return list;
+}
+
+BOOL WINAPI CryptGetDefaultOIDDllList(HCRYPTOIDFUNCSET functions, DWORD encoding, WCHAR *list, DWORD *room)
+{
+	const struct function_set *set = functions;
+	const WCHAR empty = 0;
+	WCHAR *libraries = NULL;
+	DWORD length = 1;
+	BOOL fits;
+	HKEY key;
+
+	if (!set || !room)
+		return fail((DWORD)E_INVALIDARG);
+	if (open_function(encoding, set->name, CRYPT_DEFAULT_OID, &key)) {
+		libraries = default_libraries(key, &length);
+		RegCloseKey(key);
+		if (!libraries)
+			return fail(ERROR_OUTOFMEMORY);
+	}
+	fits = !list || *room >= length;
+	if (list && fits)
+		CopyMemory(list, libraries ? libraries : &empty, length * sizeof *list);
+	*room = length;
+	crypt_free(libraries);
+	return fits || fail(ERROR_MORE_DATA);
+}
