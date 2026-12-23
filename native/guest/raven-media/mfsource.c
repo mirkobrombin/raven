@@ -512,3 +512,78 @@ static HRESULT WINAPI source_start(IMFMediaSource *self, IMFPresentationDescript
 	LeaveCriticalSection(&source->lock);
 	return status;
 }
+
+/* Stops or pauses, and says so for the source and for each of its streams. */
+static HRESULT halt(media_source *source, int state, MediaEventType said, MediaEventType stream_said)
+{
+	HRESULT status = source->state == SHUT ? MF_E_SHUTDOWN : S_OK;
+	DWORD index;
+	EnterCriticalSection(&source->lock);
+	if (SUCCEEDED(status) && state == PAUSED && source->state != STARTED)
+		status = MF_E_INVALID_STATE_TRANSITION;
+	if (SUCCEEDED(status)) {
+		source->state = state;
+		for (index = 0; index < source->count; ++index) {
+			if (state == STOPPED)
+				forget_requests(&source->streams[index]);
+			if (source->streams[index].selected)
+				IMFMediaEventQueue_QueueEventParamVar(source->streams[index].events, stream_said, &GUID_NULL, S_OK, NULL);
+		}
+		IMFMediaEventQueue_QueueEventParamVar(source->events, said, &GUID_NULL, S_OK, NULL);
+	}
+	LeaveCriticalSection(&source->lock);
+	return status;
+}
+
+static HRESULT WINAPI source_stop(IMFMediaSource *self) { return halt((media_source *)self, STOPPED, MESourceStopped, MEStreamStopped); }
+static HRESULT WINAPI source_pause(IMFMediaSource *self) { return halt((media_source *)self, PAUSED, MESourcePaused, MEStreamPaused); }
+
+static IMFMediaSourceVtbl source_table = {
+	source_query, source_reference, source_release, source_get_event, source_begin_event, source_end_event, source_queue_event, source_characteristics,
+	source_present, source_start, source_stop, source_pause, source_shutdown
+};
+
+/* ---- decoded streams ---- */
+
+static HRESULT WINAPI raven_query(IRavenSource *self, REFIID iid, void **out) { return source_query(&source_of_raven(self)->face, iid, out); }
+static ULONG WINAPI raven_reference(IRavenSource *self) { return source_reference(&source_of_raven(self)->face); }
+static ULONG WINAPI raven_release(IRavenSource *self) { return source_release(&source_of_raven(self)->face); }
+
+static HRESULT WINAPI raven_type(IRavenSource *self, DWORD index, IMFMediaType *wanted, BOOL choose, IMFMediaType **whole)
+{
+	media_source *const source = source_of_raven(self);
+	source_stream *const stream = &source->streams[index];
+	RavenMediaChoice choice;
+	IMFMediaType *stored = NULL;
+	IMFMediaTypeHandler *handler;
+	GUID stored_subtype, subtype;
+	HRESULT status;
+	if (index >= source->count)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (FAILED(status = IMFStreamDescriptor_GetMediaTypeHandler(stream->descriptor, &handler)))
+		return status;
+	status = IMFMediaTypeHandler_GetMediaTypeByIndex(handler, 0, &stored);
+	IMFMediaTypeHandler_Release(handler);
+	if (FAILED(status))
+		return status;
+	/* Asked for what the file has, the stream is delivered as it is. */
+	if (stream->about.format >= RAVEN_MEDIA_H264 && SUCCEEDED(IMFMediaType_GetGUID(stored, &MF_MT_SUBTYPE, &stored_subtype)) &&
+		SUCCEEDED(IMFMediaType_GetGUID(wanted, &MF_MT_SUBTYPE, &subtype)) && guid_equal(&stored_subtype, &subtype)) {
+		choice = (RavenMediaChoice){RAVEN_MEDIA_STORED};
+		*whole = stored;
+	} else {
+		IMFMediaType_Release(stored);
+		if (FAILED(status = decoded_type(&stream->about, wanted, &choice, whole)))
+			return status;
+	}
+	if (choose) {
+		EnterCriticalSection(&source->lock);
+		stream->choice = choice;
+		LeaveCriticalSection(&source->lock);
+	}
+	return S_OK;
+}
+
+static IRavenSourceVtbl raven_table = {raven_query, raven_reference, raven_release, raven_type};
+
+/* ---- opening ---- */
