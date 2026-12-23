@@ -317,7 +317,8 @@ __declspec(dllexport) HRESULT WINAPI MFCreateStreamDescriptor(DWORD id, DWORD co
 		if (!types[index])
 			status = E_INVALIDARG;
 		else {
-			IMFMediaType_AddRef(stream->types[index] = types[index]);
+			stream->types[index] = types[index];
+			IMFMediaType_AddRef(types[index]);
 			stream->count = index + 1;
 		}
 	}

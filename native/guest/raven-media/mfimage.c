@@ -652,7 +652,8 @@ __declspec(dllexport) HRESULT WINAPI MFCreateMediaBufferWrapper(IMFMediaBuffer *
 		return E_OUTOFMEMORY;
 	part->face.lpVtbl = &part_table;
 	part->references = 1;
-	IMFMediaBuffer_AddRef(part->whole = whole);
+	part->whole = whole;
+	IMFMediaBuffer_AddRef(whole);
 	part->offset = offset;
 	part->length = length;
 	*out = &part->face;

@@ -261,7 +261,8 @@ __declspec(dllexport) HRESULT WINAPI MFLockDXGIDeviceManager(UINT *token, IMFDXG
 		++shared_holders;
 		if (token)
 			*token = shared_token;
-		IMFDXGIDeviceManager_AddRef(*out = shared);
+		*out = shared;
+		IMFDXGIDeviceManager_AddRef(shared);
 	}
 	ReleaseSRWLockExclusive(&shared_lock);
 	return status;
