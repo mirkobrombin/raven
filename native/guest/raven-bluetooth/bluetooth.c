@@ -363,3 +363,61 @@ EXPORT DWORD WINAPI BluetoothSdpGetAttributeValue(LPBYTE record, ULONG size, USH
 		return ERROR_INVALID_PARAMETER;
 	return wanted.value ? BluetoothSdpGetElementData(wanted.value, wanted.size, out) : ERROR_FILE_NOT_FOUND;
 }
+
+/* A text of a record. The record lists its languages, each with the encoding of its texts and the number its attributes start at; without a
+ * choice of the caller the first language counts, or UTF-8 at the usual number. */
+EXPORT DWORD WINAPI BluetoothSdpGetString(LPBYTE record, ULONG size, const PSDP_STRING_TYPE_DATA how, USHORT offset, PWCHAR text, PULONG length)
+{
+	enum { LANGUAGE_LIST = 6, USUAL_START = 0x100, MIB_UTF8 = 106, MIB_LATIN1 = 4, MIB_UTF16 = 1015 };
+	USHORT start = USUAL_START, encoding = MIB_UTF8;
+	SDP_ELEMENT_DATA value, part;
+	HBLUETOOTH_CONTAINER_ELEMENT place = NULL;
+	ULONG needed, index;
+	DWORD status;
+
+	if (!length)
+		return ERROR_INVALID_PARAMETER;
+	if (how) {
+		start = how->attributeID;
+		encoding = how->mibeNum;
+	} else if (!BluetoothSdpGetAttributeValue(record, size, LANGUAGE_LIST, &value) && value.type == SDP_TYPE_SEQUENCE) {
+		USHORT numbers[3];
+
+		for (index = 0; index < 3 && !BluetoothSdpGetContainerElementData(value.data.sequence.value, value.data.sequence.length, &place, &part) &&
+			part.specificType == SDP_ST_UINT16; ++index)
+			numbers[index] = part.data.uint16;
+		if (index == 3) {
+			encoding = numbers[1];
+			start = numbers[2];
+		}
+	}
+	status = BluetoothSdpGetAttributeValue(record, size, (USHORT)(start + offset), &value);
+	if (status)
+		return status;
+	if (value.type != SDP_TYPE_STRING)
+		return ERROR_INVALID_PARAMETER;
+	while (value.data.string.length && encoding != MIB_UTF16 && !value.data.string.value[value.data.string.length - 1])
+		--value.data.string.length;
+	if (encoding == MIB_UTF16)
+		needed = value.data.string.length / 2;
+	else
+		needed = value.data.string.length ? (ULONG)MultiByteToWideChar(encoding == MIB_LATIN1 ? 28591 : CP_UTF8, 0, (LPCSTR)value.data.string.value,
+			(int)value.data.string.length, NULL, 0) : 0;
+	if (!text || *length < needed + 1) {
+		*length = needed + 1;
+		return ERROR_MORE_DATA;
+	}
+	if (encoding == MIB_UTF16)
+		for (index = 0; index < needed; ++index)
+			text[index] = (WCHAR)read_number(value.data.string.value + 2 * index, 2);
+	else if (needed)
+		MultiByteToWideChar(encoding == MIB_LATIN1 ? 28591 : CP_UTF8, 0, (LPCSTR)value.data.string.value, (int)value.data.string.length, text, (int)needed);
+	text[needed] = 0;
+	*length = needed + 1;
+	return ERROR_SUCCESS;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	return TRUE;
+}
