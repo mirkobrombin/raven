@@ -274,3 +274,45 @@ void der_put_algorithm(struct buffer *to, const CRYPT_ALGORITHM_IDENTIFIER *algo
 		der_put(to, DER_NULL, NULL, 0);
 	der_close(to, start);
 }
+
+static int compare_elements(const struct element *one, const struct element *other)
+{
+	const DWORD size = min(one->whole.size, other->whole.size);
+	DWORD at;
+
+	for (at = 0; at < size; ++at)
+		if (one->whole.data[at] != other->whole.data[at])
+			return one->whole.data[at] < other->whole.data[at] ? -1 : 1;
+	return one->whole.size < other->whole.size ? -1 : one->whole.size > other->whole.size;
+}
+
+/* Puts the elements written since start in the order of their bytes, which the encoding of a set asks for. */
+void der_sort_set(struct buffer *to, DWORD start)
+{
+	struct span left = {to->data + start, to->size - start};
+	struct element *elements, moving;
+	struct buffer sorted = {0};
+	DWORD count = 0, at, place;
+
+	if (to->failed)
+		return;
+	while (left.size && der_next(&left, &moving))
+		++count;
+	if (count < 2 || !(elements = crypt_allocate(count * sizeof *elements)))
+		return;
+	left.data = to->data + start;
+	left.size = to->size - start;
+	for (at = 0; at < count && der_next(&left, &moving); ++at) {
+		for (place = at; place && compare_elements(&moving, &elements[place - 1]) < 0; --place)
+			elements[place] = elements[place - 1];
+		elements[place] = moving;
+	}
+	for (at = 0; at < count; ++at)
+		buffer_put(&sorted, elements[at].whole.data, elements[at].whole.size);
+	if (!sorted.failed)
+		CopyMemory(to->data + start, sorted.data, sorted.size);
+	else
+		to->failed = TRUE;
+	buffer_free(&sorted);
+	crypt_free(elements);
+}
