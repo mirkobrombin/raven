@@ -787,67 +787,6 @@ void register_properties(ApiRegistry &registry)
 	});
 }
 
-	// PFXImportCertStore(file, password, flags): a memory store with the certificates of the file. The one its private key belongs to says
-	// which container holds the key.
-	registry.add("PFXImportCertStore", 3, [password_at, &context, &registry](ApiCall &call) {
-		constexpr uint32_t machine_key_set = 0x20, not_kept = 0x8000;
-		const auto file = parse_pfx(blob_bytes(call, call[0]));
-		if (!file) {
-			call.fail(error_bad_encoding);
-			return;
-		}
-		const auto password = pfx_password(file.get(), password_at(call, call[1]));
-		if (!password) {
-			call.fail(error_invalid_password);
-			return;
-		}
-		EVP_PKEY *key = nullptr;
-		X509 *leaf = nullptr;
-		STACK_OF(X509) *others = nullptr;
-		if (PKCS12_parse(file.get(), password->c_str(), &key, &leaf, &others) != 1) {
-			call.fail(error_invalid_data);
-			return;
-		}
-		auto store = std::make_shared<CertificateStore>();
-		const auto held = shared_key(key);
-		auto &properties = certificate_properties();
-		if (leaf) {
-			const auto encoded = der_encoding(i2d_X509, leaf);
-			store->certificates.push_back(encoded);
-			const std::lock_guard guard(properties.lock);
-			auto &known = properties.values[encoded];
-			unsigned char digest[EVP_MAX_MD_SIZE];
-			unsigned int size = 0;
-			EVP_Digest(encoded.data(), encoded.size(), digest, &size, EVP_sha1(), nullptr);
-			std::u16string container = u"{";
-			for (unsigned int index = 0; index < size; ++index)
-				container += {u"0123456789abcdef"[digest[index] >> 4], u"0123456789abcdef"[digest[index] & 15]};
-			if (held) {
-				const KeyProvider provider{container + u"}", u"Microsoft Enhanced Cryptographic Provider v1.0", 1, call.u32(2) & machine_key_set};
-				properties.keys[encoded] = held;
-				known[property_key_provider] = provider.packed();
-				// The key goes into its container at once, where later runs find it by the certificate, unless the program wants it here alone.
-				if (const auto opened = call.u32(2) & not_kept ? 0 : open_container(registry, call, held.get(), provider))
-					serve(registry, call, "CryptReleaseContext", {opened, 0});
-			}
-			int length = 0;
-			if (const auto *alias = X509_alias_get0(leaf, &length); alias && length > 0) {
-				const auto name = from_utf8(std::string(reinterpret_cast<const char *>(alias), size_t(length))) + u'\0';
-				known[property_friendly_name].assign(reinterpret_cast<const uint8_t *>(name.data()), reinterpret_cast<const uint8_t *>(name.data() + name.size()));
-			}
-			X509_free(leaf);
-		}
-		for (int index = 0; others && index < sk_X509_num(others); ++index)
-			store->certificates.push_back(der_encoding(i2d_X509, sk_X509_value(others, index)));
-		sk_X509_pop_free(others, X509_free);
-		const auto made = context.objects.add_object(std::move(store));
-		if (made.status)
-			call.fail(error_not_enough_memory);
-		else
-			call.ret(made.value);
-	});
-}
-
 }
 
 void register_certificates_api(ApiRegistry &registry, KernelContext &context)
@@ -856,7 +795,7 @@ void register_certificates_api(ApiRegistry &registry, KernelContext &context)
 	register_key_uses(registry);
 	register_stores(registry, context);
 	register_properties(registry);
-	register_pfx(registry, context);
+	register_pfx_api(registry, context);
 }
 
 }
