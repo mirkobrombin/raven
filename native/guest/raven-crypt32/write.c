@@ -160,3 +160,63 @@ static BOOL prepare_recipient(struct pending_recipient *out, const CERT_INFO *in
 	return !out->identity.failed && !out->key_algorithm.failed &&
 		CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, (CERT_PUBLIC_KEY_INFO *)key, 0, NULL, &out->key);
 }
+
+static BOOL prepare_enveloped(struct message *message, const CMSG_ENVELOPED_ENCODE_INFO *from)
+{
+	static const CERT_INFO nobody;
+	struct writer *writer = message->writer;
+	const BOOL whole = from->cbSize >= sizeof *from;
+	const DWORD count = from->cRecipients;
+	DWORD at;
+
+	if (from->cbSize < FIELD_OFFSET(CMSG_ENVELOPED_ENCODE_INFO, rgCmsRecipients))
+		return refuse((DWORD)E_INVALIDARG);
+	der_put_algorithm(&message->algorithm, &from->ContentEncryptionAlgorithm);
+	if (whole)
+		der_put_attributes(&message->attributes, from->rgUnprotectedAttr, from->cUnprotectedAttr);
+	writer->recipients = crypt_allocate((count + 1) * sizeof *writer->recipients);
+	if (!writer->recipients)
+		return FALSE;
+	for (at = 0; at < count; ++at) {
+		++writer->recipient_count;
+		if (from->rgpRecipients) {
+			if (!prepare_recipient(&writer->recipients[at], from->rgpRecipients[at], NULL, &from->rgpRecipients[at]->SubjectPublicKeyInfo))
+				return FALSE;
+		} else if (whole && from->rgCmsRecipients && from->rgCmsRecipients[at].dwRecipientChoice == CMSG_KEY_TRANS_RECIPIENT) {
+			const CMSG_KEY_TRANS_RECIPIENT_ENCODE_INFO *recipient = from->rgCmsRecipients[at].pKeyTrans;
+			const CERT_PUBLIC_KEY_INFO key = {recipient->KeyEncryptionAlgorithm, recipient->RecipientPublicKey};
+			if (!prepare_recipient(&writer->recipients[at], &nobody, &recipient->RecipientId, &key))
+				return FALSE;
+		} else {
+			return refuse((DWORD)CRYPT_E_UNKNOWN_ALGO);
+		}
+	}
+	return !message->algorithm.failed && !message->attributes.failed;
+}
+
+void writer_free(struct writer *writer)
+{
+	DWORD at;
+
+	if (!writer)
+		return;
+	for (at = 0; at < writer->signer_count; ++at) {
+		struct pending_signer *signer = &writer->signers[at];
+		buffer_free(&signer->identity);
+		buffer_free(&signer->hash_algorithm);
+		buffer_free(&signer->signature_algorithm);
+		buffer_free(&signer->attributes);
+		buffer_free(&signer->other_attributes);
+		if (writer->release && signer->key.use != CERT_NCRYPT_KEY_SPEC)
+			CryptReleaseContext(signer->key.handle, 0);
+	}
+	for (at = 0; at < writer->recipient_count; ++at) {
+		buffer_free(&writer->recipients[at].identity);
+		buffer_free(&writer->recipients[at].key_algorithm);
+		if (writer->recipients[at].key)
+			BCryptDestroyKey(writer->recipients[at].key);
+	}
+	crypt_free(writer->signers);
+	crypt_free(writer->recipients);
+	crypt_free(writer);
+}
