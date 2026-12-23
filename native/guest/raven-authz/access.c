@@ -250,3 +250,94 @@ static BOOL settle_all(struct check *check, PSECURITY_DESCRIPTOR *descriptors, D
 	}
 	return TRUE;
 }
+
+static BOOL evaluate(const struct client *client, const AUTHZ_ACCESS_REQUEST *request, PSECURITY_DESCRIPTOR *descriptors, DWORD count, AUTHZ_ACCESS_REPLY *reply)
+{
+	const DWORD parts = max(request->ObjectTypeListLength, 1);
+	const ACCESS_MASK wanted = request->DesiredAccess & ~(MAXIMUM_ALLOWED | ACCESS_SYSTEM_SECURITY);
+	struct node *const nodes = allocate(2 * parts * sizeof *nodes);
+	struct check check = {client, request, nodes, parts, NULL, FALSE};
+	BOOL defaulted, done = TRUE;
+	DWORD index, turn;
+
+	if (!nodes)
+		return FALSE;
+	for (index = 0; index < 2 * parts; ++index)
+		nodes[index].type = request->ObjectTypeListLength ? &request->ObjectTypeList[index % parts] : NULL;
+	GetSecurityDescriptorOwner(descriptors[0], &check.owner, &defaulted);
+	for (turn = 0; turn < (client->restricted.count ? 2 : 1) && done; ++turn) {
+		check.nodes = nodes + turn * parts;
+		check.restricted = turn != 0;
+		done = settle_all(&check, descriptors, count);
+	}
+	for (index = 0; done && index < reply->ResultListLength; ++index) {
+		ACCESS_MASK given = nodes[index].granted;
+		DWORD error = ERROR_SUCCESS;
+
+		if (client->restricted.count)
+			given &= nodes[parts + index].granted;
+		if (has_privilege(client, take_ownership_privilege))
+			given |= WRITE_OWNER;
+		if (request->DesiredAccess & ACCESS_SYSTEM_SECURITY && !has_privilege(client, security_privilege))
+			error = ERROR_PRIVILEGE_NOT_HELD;
+		else if (wanted & ~given || !request->DesiredAccess || (request->DesiredAccess == MAXIMUM_ALLOWED && !given))
+			error = ERROR_ACCESS_DENIED;
+		reply->Error[index] = error;
+		reply->GrantedAccessMask[index] = error ? 0 : (request->DesiredAccess & MAXIMUM_ALLOWED ? given : wanted) |
+			(request->DesiredAccess & ACCESS_SYSTEM_SECURITY);
+		if (reply->SaclEvaluationResults)
+			reply->SaclEvaluationResults[index] = 0;
+	}
+	release(nodes);
+	return done;
+}
+
+/* A program asks about the whole object or about each part it names, which come as a tree in the order of a walk through it. */
+static BOOL sound(const AUTHZ_ACCESS_REQUEST *request, const AUTHZ_ACCESS_REPLY *reply)
+{
+	DWORD index;
+
+	if (!request || !reply || !reply->GrantedAccessMask || !reply->Error || !reply->ResultListLength)
+		return FALSE;
+	if (reply->ResultListLength != 1 && reply->ResultListLength != request->ObjectTypeListLength)
+		return FALSE;
+	if (request->ObjectTypeListLength && (!request->ObjectTypeList || request->ObjectTypeList[0].Level))
+		return FALSE;
+	for (index = 1; index < request->ObjectTypeListLength; ++index)
+		if (!request->ObjectTypeList[index].Level || request->ObjectTypeList[index].Level > request->ObjectTypeList[index - 1].Level + 1)
+			return FALSE;
+	return TRUE;
+}
+
+/* ---- kept results ---- */
+
+static void free_results(struct results *results)
+{
+	DWORD index;
+
+	for (index = 0; !results->borrowed && index < results->count; ++index)
+		release(results->descriptors[index]);
+	release(results->descriptors);
+	release(results);
+}
+
+static PSECURITY_DESCRIPTOR copy_descriptor(PSECURITY_DESCRIPTOR from)
+{
+	SECURITY_DESCRIPTOR_CONTROL control;
+	PSECURITY_DESCRIPTOR copy;
+	DWORD size, revision;
+
+	if (!GetSecurityDescriptorControl(from, &control, &revision))
+		return NULL;
+	size = GetSecurityDescriptorLength(from);
+	copy = allocate(size);
+	if (!copy)
+		return NULL;
+	if (control & SE_SELF_RELATIVE) {
+		CopyMemory(copy, from, size);
+	} else if (!MakeSelfRelativeSD(from, copy, &size)) {
+		release(copy);
+		return NULL;
+	}
+	return copy;
+}
