@@ -169,3 +169,71 @@ static const WCHAR *message_for(const CREDUI_INFOW *info, const WCHAR *target, W
 	lstrcpynW(own + lstrlenW(own), target, 200);
 	return own;
 }
+
+/* The texts may be wider than what they become in the program's code page, so the rooms the caller has are checked by the callers. */
+static DWORD prompt(const CREDUI_INFOW *info, const WCHAR *target, DWORD error, struct question *question, WINBOOL *save, DWORD flags)
+{
+	const DWORD kind = flags & CREDUI_FLAGS_GENERIC_CREDENTIALS ? CRED_TYPE_GENERIC : CRED_TYPE_DOMAIN_PASSWORD;
+	const BOOL wrong = error || flags & CREDUI_FLAGS_INCORRECT_PASSWORD;
+	WCHAR message[256], given[ARRAYSIZE(question->user)];
+	DWORD status;
+
+	lstrcpyW(given, question->user);
+	if (!(flags & CREDUI_FLAGS_KEEP_USERNAME) && recall(target, kind, question)) {
+		if (kind == CRED_TYPE_GENERIC && !wrong && !(flags & CREDUI_FLAGS_ALWAYS_SHOW_UI)) {
+			if (save)
+				*save = TRUE;
+			return ERROR_SUCCESS;
+		}
+		SecureZeroMemory(question->password, sizeof question->password);
+		if (given[0])
+			lstrcpyW(question->user, given);
+	}
+	question->title = info && info->pszCaptionText && info->pszCaptionText[0] ? info->pszCaptionText : L"Windows Security";
+	question->message = message_for(info, target, message);
+	question->banner = info ? info->hbmBanner : NULL;
+	question->owner = info ? info->hwndParent : NULL;
+	question->keep_user = (flags & CREDUI_FLAGS_KEEP_USERNAME) != 0;
+	question->show_save = flags & CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX || !(flags & (CREDUI_FLAGS_DO_NOT_PERSIST | CREDUI_FLAGS_PERSIST));
+	question->save = save ? *save : FALSE;
+	status = ask(question);
+	if (status)
+		return status;
+	if (flags & CREDUI_FLAGS_COMPLETE_USERNAME && kind != CRED_TYPE_GENERIC)
+		complete_name(question, target);
+	if (save && question->show_save)
+		*save = question->save;
+	if (flags & CREDUI_FLAGS_DO_NOT_PERSIST || !(flags & CREDUI_FLAGS_PERSIST || question->save))
+		return ERROR_SUCCESS;
+	return flags & CREDUI_FLAGS_EXPECT_CONFIRMATION ? keep_later(target, question, kind) : keep(target, question->user, question->password, kind);
+}
+
+static void free_question(struct question *question)
+{
+	if (question)
+		SecureZeroMemory(question, sizeof *question);
+	release(question);
+}
+
+EXPORT DWORD WINAPI CredUIPromptForCredentialsW(PCREDUI_INFOW info, PCWSTR target, PCtxtHandle context, DWORD error, PWSTR user, ULONG user_room,
+	PWSTR password, ULONG password_room, WINBOOL *save, DWORD flags)
+{
+	struct question *question;
+	DWORD status;
+
+	if (!valid(info, target, user, user_room, password, password_room, save, flags))
+		return flags & ~CREDUI_FLAGS_PROMPT_VALID ? ERROR_INVALID_FLAGS : ERROR_INVALID_PARAMETER;
+	question = allocate(sizeof *question);
+	if (!question)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	lstrcpynW(question->user, user, user_room);
+	status = prompt(info, target, error, question, save, flags);
+	if (!status && ((ULONG)lstrlenW(question->user) >= user_room || (ULONG)lstrlenW(question->password) >= password_room))
+		status = ERROR_INSUFFICIENT_BUFFER;
+	if (!status) {
+		lstrcpyW(user, question->user);
+		lstrcpyW(password, question->password);
+	}
+	free_question(question);
+	return status;
+}
