@@ -339,3 +339,13 @@ EXPORT BOOL WINAPI CryptUIWizExport(DWORD flags, HWND owner, LPCWSTR title, PCCR
 }
 
 /* ---- signing files ---- */
+
+/* The runtime reads the signatures of files and writes none. */
+EXPORT BOOL WINAPI CryptUIWizDigitalSign(DWORD flags, HWND owner, LPCWSTR title, PCCRYPTUI_WIZ_DIGITAL_SIGN_INFO what, PCCRYPTUI_WIZ_DIGITAL_SIGN_CONTEXT *out)
+{
+	if (out)
+		*out = NULL;
+	return fail(what ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+}
+
+EXPORT BOOL WINAPI CryptUIWizFreeDigitalSignContext(PCCRYPTUI_WIZ_DIGITAL_SIGN_CONTEXT context) { return context ? fail(ERROR_INVALID_PARAMETER) : TRUE; }
