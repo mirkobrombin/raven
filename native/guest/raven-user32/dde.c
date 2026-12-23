@@ -188,3 +188,85 @@ struct conversation *dde_conversation(HCONV handle)
 	struct conversation *found = find_conversation(handle);
 	return found && !found->closed ? found : NULL;
 }
+
+struct conversation *dde_ended_conversation(HCONV handle)
+{
+	struct conversation *found = find_conversation(handle);
+	return found && found->closed ? found : NULL;
+}
+
+struct instance *dde_next_instance(const struct instance *instance)
+{
+	struct instance *next;
+	EnterCriticalSection(&dde_lock);
+	next = instance ? instance->next : every_instance;
+	LeaveCriticalSection(&dde_lock);
+	return next;
+}
+
+struct port *dde_port(HWND window)
+{
+	WCHAR name[32];
+	DWORD process = 0;
+	GetWindowThreadProcessId(window, &process);
+	if (process != GetCurrentProcessId() || !GetClassNameW(window, name, ARRAYSIZE(name)) || lstrcmpiW(name, conversation_window))
+		return NULL;
+	return (struct port *)GetWindowLongPtrW(window, 0);
+}
+
+struct port *dde_open_port(struct instance *instance)
+{
+	struct port *port = dde_allocate(sizeof *port);
+	if (!port)
+		return NULL;
+	port->instance = instance;
+	port->window = CreateWindowExW(0, conversation_window, NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, User32Instance, NULL);
+	if (!port->window) {
+		dde_free(port);
+		return NULL;
+	}
+	SetWindowLongPtrW(port->window, 0, (LONG_PTR)port);
+	return port;
+}
+
+struct conversation *dde_add_conversation(struct port *port, HWND peer, ATOM service, ATOM topic, BOOL client)
+{
+	struct conversation *made = dde_allocate(sizeof *made);
+	if (!made)
+		return NULL;
+	made->instance = port->instance;
+	made->port = port;
+	made->peer = peer;
+	made->service = dde_copy_atom(service);
+	made->topic = dde_copy_atom(topic);
+	made->client = client;
+	made->uses = 1;
+	made->status = ST_CONNECTED | (client ? ST_CLIENT : 0);
+	if (GetWindowThreadProcessId(peer, NULL) == GetCurrentThreadId())
+		made->status |= ST_ISLOCAL;
+	made->context.cb = sizeof made->context;
+	made->context.iCodePage = port->instance->wide ? CP_WINUNICODE : CP_WINANSI;
+	++port->conversations;
+	EnterCriticalSection(&dde_lock);
+	made->next = port->instance->conversations;
+	port->instance->conversations = made;
+	LeaveCriticalSection(&dde_lock);
+	return made;
+}
+
+static void discard_held(struct conversation *conversation)
+{
+	struct held_message *held;
+	while ((held = conversation->held)) {
+		UINT_PTR first = 0, second = 0;
+		conversation->held = held->next;
+		UnpackDDElParam(held->message, held->lparam, &first, &second);
+		if (held->message != WM_DDE_EXECUTE) {
+			GlobalDeleteAtom((ATOM)second);
+			if (held->message == WM_DDE_ADVISE || held->message == WM_DDE_POKE)
+				GlobalFree((HGLOBAL)first);
+		}
+		FreeDDElParam(held->message, held->lparam);
+		dde_free(held);
+	}
+}
