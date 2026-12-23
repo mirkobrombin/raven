@@ -104,8 +104,8 @@ bool xsave(CpuState &state, GuestMemory &memory, const Instruction &instruction,
 			x87.fip &= 0xffffffff;
 			x87.fdp &= 0xffffffff;
 		}
-		x87.reserved = 0;
 		x87.unused = 0;
+		x87.load_status(x87.fsw);
 		x87.summarize();
 		for (unsigned i = 0; i < 8; ++i) {
 			uint8_t value[10];

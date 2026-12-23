@@ -187,7 +187,7 @@ inline void load(CpuState &state, const Io &input)
 	x87.fcw = word(input.fx);
 	x87.fsw = word(input.fx + 2);
 	x87.ftw = input.fx[4];
-	const unsigned top = x87.fsw >> 11 & 7;
+	const unsigned top = x87.top = x87.fsw >> 11 & 7;
 	for (unsigned i = 0; i < 8; ++i)
 		std::memcpy(x87.st[(top + i) & 7], input.fx + 32 + 16 * i, 10);
 	std::memcpy(&state.mxcsr, input.fx + 24, 4);
@@ -239,6 +239,10 @@ inline std::string compare(const Case &item, const CpuState &state, const uint8_
 		return text;
 	}
 	const unsigned top = x87.fsw >> 11 & 7;
+	if (x87.top != top) {
+		std::snprintf(text, sizeof text, "top is %u, TOP in FSW %u", x87.top, top);
+		return text;
+	}
 	for (unsigned i = 0; i < 8; ++i) {
 		const uint8_t *mine = reinterpret_cast<const uint8_t *>(x87.st[(top + i) & 7]);
 		if (std::memcmp(mine, x86.fx + 32 + 16 * i, 10) == 0)
@@ -503,6 +507,7 @@ inline std::vector<std::string> check_rounding(Runtime &runtime, const std::func
 		state.x87 = X87State{};
 		state.x87.fcw = item.fcw;
 		state.x87.fsw = 6 << 11;
+		state.x87.top = 6;
 		state.x87.ftw = 0xc0;
 		state.x87.st[6][0] = item.a;
 		state.x87.st[6][1] = item.a_exponent;
@@ -516,6 +521,79 @@ inline std::vector<std::string> check_rounding(Runtime &runtime, const std::func
 			state.x87.fsw != (6 << 11 | item.flags))
 			problems.push_back(std::string("rounding, ") + item.name + ": " + number(result[0]) + " exponent " + number(result[1] & 0xffff) +
 				" fsw " + number(state.x87.fsw));
+	}
+	return problems;
+}
+
+// TOP is in X87State twice, and instructions take it from top, not from FSW, which they get only when the one before has rounded
+// (cpu_state.h). While the two agree nothing shows which one an instruction read: here FSW's says 3 and top 6. Each instruction must leave
+// the registers, tags, top and memory it leaves when both say 6.
+inline std::vector<std::string> check_top(Runtime &runtime, const std::function<uint64_t(const std::vector<uint8_t> &)> &add,
+	uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+{
+	struct Case {
+		const char *name;
+		std::vector<uint8_t> code;
+	};
+	const Case cases[] = {
+		{"fld m32", {0x41, 0xd9, 0x47, 0x10}}, {"fld m64", {0x41, 0xdd, 0x07}}, {"fld m80", {0x41, 0xdb, 0x6f, 0x20}},
+		{"fld m64 of zero", {0x41, 0xdd, 0x47, 0x18}}, {"fld st(0)", {0xd9, 0xc0}}, {"fld st(1)", {0xd9, 0xc1}}, {"fld1", {0xd9, 0xe8}},
+		{"fldz", {0xd9, 0xee}}, {"fldpi", {0xd9, 0xeb}}, {"fild m32", {0x41, 0xdb, 0x47, 0x30}}, {"fxch st(1)", {0xd9, 0xc9}},
+		{"fst st(2)", {0xdd, 0xd2}}, {"fstp st(0)", {0xdd, 0xd8}}, {"fstp st(1)", {0xdd, 0xd9}}, {"fst m64", {0x41, 0xdd, 0x57, 0x40}},
+		{"fstp m32", {0x41, 0xd9, 0x5f, 0x40}}, {"fstp m80", {0x41, 0xdb, 0x7f, 0x40}}, {"fistp m32", {0x41, 0xdb, 0x5f, 0x40}},
+		{"fadd st, st(1)", {0xd8, 0xc1}}, {"fadd st(1), st", {0xdc, 0xc1}}, {"faddp", {0xde, 0xc1}}, {"fadd m32", {0x41, 0xd8, 0x47, 0x10}},
+		{"fsub m64", {0x41, 0xdc, 0x27}}, {"fmul st, st(1)", {0xd8, 0xc9}}, {"fmulp", {0xde, 0xc9}}, {"fdiv st, st(1)", {0xd8, 0xf1}},
+		{"fdivp", {0xde, 0xf9}}, {"fiadd m32", {0x41, 0xda, 0x47, 0x30}}, {"fsqrt", {0xd9, 0xfa}}, {"fchs", {0xd9, 0xe0}},
+		{"fxtract", {0xd9, 0xf4}}, {"fscale", {0xd9, 0xfd}}, {"fprem", {0xd9, 0xf8}}, {"fcompp", {0xde, 0xd9}}, {"fcomip", {0xdf, 0xf1}},
+		{"fcmove", {0xda, 0xc9}}, {"ffree st(1)", {0xdd, 0xc1}}, {"fincstp", {0xd9, 0xf7}}, {"fdecstp", {0xd9, 0xf6}},
+	};
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	for (const Case &item : cases) {
+		std::vector<uint8_t> code = item.code;
+		code.push_back(0xc3);
+		const uint64_t address = add(code);
+		// ST(0) and ST(1) full by either TOP, so that the wrong one finds values too; then full by the wrong one alone.
+		for (const uint8_t tags : {0xd8, 0x38}) {
+			X87State left[2];
+			uint8_t memory[2][256];
+			uint64_t flags[2];
+			for (const bool agree : {true, false}) {
+				const double wide = 2.5;
+				const float narrow = 1.25;
+				const uint64_t extended[2] = {0xc000000000000000, 0x4001};
+				const int32_t integer = 7;
+				std::memset(buffer_host, 0, 256);
+				std::memcpy(buffer_host, &wide, 8);
+				std::memcpy(buffer_host + 0x10, &narrow, 4);
+				std::memcpy(buffer_host + 0x20, extended, 10);
+				std::memcpy(buffer_host + 0x30, &integer, 4);
+				state.gpr[rsp] = stack_top;
+				state.gpr[r15] = buffer;
+				state.nzcv = 1ull << 30;
+				state.parity_source = state.adjust_source = 0;
+				state.x87 = X87State{};
+				state.x87.fsw = static_cast<uint16_t>((agree ? 6 : 3) << 11);
+				state.x87.top = 6;
+				state.x87.ftw = tags;
+				for (unsigned r = 0; r < 8; ++r) {
+					state.x87.st[r][0] = uint64_t(1) << 63 | uint64_t(r) << 60;
+					// By the wrong TOP ST(0) is the larger of the two, by the right one the smaller: fprem and the compares tell.
+					state.x87.st[r][1] = 0x3fff + (r == 3 ? 9 : r);
+				}
+				const ExitReason reason = runtime.call(address).reason;
+				if (reason != ExitReason::returned)
+					problems.push_back(std::string(item.name) + ": exit " + std::to_string(static_cast<unsigned>(reason)));
+				// TOP in FSW is right again where the instruction moved it, and as it was elsewhere.
+				left[agree] = state.x87;
+				left[agree].fsw &= 0xc7ff;
+				std::memcpy(memory[agree], buffer_host, 256);
+				flags[agree] = flags_of(state);
+			}
+			if (std::memcmp(&left[0], &left[1], sizeof left[0]) != 0 || std::memcmp(memory[0], memory[1], 256) != 0 || flags[0] != flags[1])
+				problems.push_back(std::string(item.name) + " took TOP from FSW: top " + std::to_string(left[0].top) + ", tags " +
+					std::to_string(left[0].ftw) + ", expected " + std::to_string(left[1].top) + ", " + std::to_string(left[1].ftw));
+		}
 	}
 	return problems;
 }

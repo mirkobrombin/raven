@@ -81,6 +81,7 @@ int main()
 		state.mxcsr = 0x1fa0;
 		state.x87.fcw = 0x37a;
 		state.x87.fsw = 0x3800;
+		state.x87.top = 7;
 		state.x87.ftw = 0x81;
 		for (unsigned i = 0; i < 8; ++i) {
 			state.x87.st[i][0] = 0x8000000000000000ull | i;
@@ -97,6 +98,7 @@ int main()
 	for (unsigned i = 0; i < 8; ++i)
 		legacy &= at<uint64_t>(image, 32 + 16 * i) == (0x8000000000000000ull | i) && at<uint16_t>(image, 40 + 16 * i) == 0x3fff + i;
 	check(legacy, "xsave: FCW, FSW, the abridged tag word, MXCSR, MXCSR_MASK 0xffff and ST0-ST7 where FXSAVE puts them");
+	check(image[5] == 0, "xsave: the byte after the tag word, where X87State has TOP again, is zero");
 	bool vectors = true;
 	for (unsigned r = 0; r < 16; ++r)
 		vectors &= at<uint64_t>(image, 160 + 16 * r) == state.xmm[r][0] && at<uint64_t>(image, 168 + 16 * r) == state.xmm[r][1] &&
@@ -117,10 +119,12 @@ int main()
 	std::memset(state.ymm_high, 0, sizeof state.ymm_high);
 	state.mxcsr = 0x1f80;
 	state.x87 = X87State{};
+	// Reserved: xrstor does not look at it.
+	image[5] = 0xcc;
 	check(run(xrstor, 7, image) == ExitReason::returned && std::memcmp(state.xmm, saved.xmm, sizeof state.xmm) == 0 &&
 			std::memcmp(state.ymm_high, saved.ymm_high, sizeof state.ymm_high) == 0 && state.mxcsr == 0x1fa0 &&
-			state.x87.fcw == 0x37a && state.x87.fsw == 0x3800 && state.x87.ftw == 0x81 && state.x87.st[3][0] == saved.x87.st[3][0] &&
-			state.x87.st[3][1] == saved.x87.st[3][1],
+			state.x87.fcw == 0x37a && state.x87.fsw == 0x3800 && state.x87.top == 7 && state.x87.ftw == 0x81 &&
+			state.x87.st[3][0] == saved.x87.st[3][0] && state.x87.st[3][1] == saved.x87.st[3][1],
 		"xrstor puts back what xsave saved");
 
 	fill_state();

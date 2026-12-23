@@ -111,6 +111,8 @@ int main(int argc, char **argv)
 		std::vector<std::string> problems = translate::x87_oracle::check_in_guest(runtime, add, stack + (64 << 10), buffer, buffer_alias);
 		for (std::string &problem : translate::x87_oracle::check_rounding(runtime, add, stack + (64 << 10)))
 			problems.push_back(std::move(problem));
+		for (std::string &problem : translate::x87_oracle::check_top(runtime, add, stack + (64 << 10), buffer, buffer_alias))
+			problems.push_back(std::move(problem));
 		for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
 			problems.push_back(std::move(problem));
 		for (std::string &problem : translate::x87_oracle::check_regions(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
@@ -145,6 +147,7 @@ int main(int argc, char **argv)
 			state.gpr[translate::rsp] = vm.map_anywhere(64 << 10, hvf::Access::read_write) + (64 << 10);
 			state.gpr[translate::rax] = unmapped;
 			state.x87.fsw = 7 << 11;
+			state.x87.top = 7;
 			state.x87.ftw = 0x80;
 			state.x87.st[7][0] = 0xa000000000000000;
 			state.x87.st[7][1] = 0x4001;

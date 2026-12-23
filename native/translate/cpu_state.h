@@ -46,10 +46,10 @@ enum class FaultKind : uint64_t {
 };
 
 // The x87 FPU, kept in CpuState only: the x87 core (x87.h) reads and writes it, and translated code does for the loads, stores and
-// exchanges it runs itself (BlockTranslator::x87_inline). The order is that
-// of the FXSAVE image's first 32 bytes (with ftw the abridged tag byte, and mxcsr's place unused: CpuState::mxcsr holds it), but st
-// holds the physical registers R0-R7, not ST(0)-ST(7): ST(i) is R((TOP + i) mod 8), TOP being FSW bits 13:11. Each register is the
-// 64-bit significand, then sign and exponent in the low 16 bits of the second quadword.
+// exchanges it runs itself (BlockTranslator::x87_inline). The order is that of the FXSAVE image's first 32 bytes (with ftw the
+// abridged tag byte, top in a reserved one, and mxcsr's place unused: CpuState::mxcsr holds it), but st holds the physical registers
+// R0-R7, not ST(0)-ST(7): ST(i) is R((TOP + i) mod 8), TOP being FSW bits 13:11. Each register is the 64-bit significand, then sign and
+// exponent in the low 16 bits of the second quadword.
 //
 // MMX, when it comes, aliases the same registers: MMn is the significand of Rn, and an MMX write sets the exponent field to 0xffff,
 // TOP to 0 and every tag valid; emms clears the tags.
@@ -59,7 +59,9 @@ struct X87State {
 	uint16_t fsw = 0;
 	// Bit n set: Rn holds a value (FXSAVE's abridged tag word).
 	uint8_t ftw = 0;
-	uint8_t reserved = 0;
+	// TOP once more. FSW is whole, but an instruction writes it with the flags of its rounding: one that took TOP from there to find its
+	// registers would wait for the arithmetic of the one before.
+	uint8_t top = 0;
 	uint16_t fop = 0;
 	uint64_t fip = 0;
 	uint64_t fdp = 0;
@@ -72,6 +74,12 @@ struct X87State {
 	{
 		constexpr uint16_t flags = 0x3f, summary = 0x8080;
 		fsw = static_cast<uint16_t>((fsw & ~fcw & flags) ? fsw | summary : fsw & ~summary);
+	}
+	// Loads FSW as a whole, and top with it.
+	void load_status(uint16_t value)
+	{
+		fsw = value;
+		top = value >> 11 & 7;
 	}
 };
 static_assert(sizeof(X87State) == 160, "the FXSAVE image's legacy area");
