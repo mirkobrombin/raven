@@ -375,3 +375,77 @@ static void place_list(const struct sids *list, TOKEN_GROUPS *out)
 	for (index = 0; index < list->count; ++index)
 		at = place_sid(&out->Groups[index], list->items[index].Sid, list->items[index].Attributes, at);
 }
+
+EXPORT BOOL WINAPI AuthzGetInformationFromContext(AUTHZ_CLIENT_CONTEXT_HANDLE handle, AUTHZ_CONTEXT_INFORMATION_CLASS kind, DWORD room, PDWORD needed,
+	PVOID buffer)
+{
+	static const TOKEN_PRIVILEGES none;
+	const struct client *const client = (struct client *)handle;
+	const struct sids *list = NULL;
+	const void *plain = NULL;
+	DWORD size;
+
+	if (!client || !needed)
+		return fail(ERROR_INVALID_PARAMETER);
+	switch (kind) {
+	case AuthzContextInfoUserSid: size = sizeof(TOKEN_USER) + GetLengthSid(client->user); break;
+	case AuthzContextInfoGroupsSids: list = &client->groups; break;
+	case AuthzContextInfoRestrictedSids: list = &client->restricted; break;
+	case AuthzContextInfoPrivileges:
+		plain = client->privileges ? client->privileges : &none;
+		size = client->privileges ? client->privileges_size : sizeof none;
+		break;
+	case AuthzContextInfoExpirationTime: plain = &client->expiration; size = sizeof client->expiration; break;
+	case AuthzContextInfoIdentifier: plain = &client->identifier; size = sizeof client->identifier; break;
+	case AuthzContextInfoAuthenticationId: plain = &client->statistics.AuthenticationId; size = sizeof(LUID); break;
+	default: return fail(ERROR_INVALID_PARAMETER);
+	}
+	if (list)
+		size = list_size(list);
+	*needed = size;
+	if (!buffer || room < size)
+		return fail(ERROR_INSUFFICIENT_BUFFER);
+	if (list)
+		place_list(list, buffer);
+	else if (plain)
+		CopyMemory(buffer, plain, size);
+	else
+		place_sid(&((TOKEN_USER *)buffer)->User, client->user, 0, (BYTE *)buffer + sizeof(TOKEN_USER));
+	return TRUE;
+}
+
+/* ---- claims ---- */
+
+/* Contexts hold no claims, which only domains hand out and only conditional entries of access lists look at. */
+EXPORT BOOL WINAPI AuthzModifySecurityAttributes(AUTHZ_CLIENT_CONTEXT_HANDLE client, PAUTHZ_SECURITY_ATTRIBUTE_OPERATION operations,
+	PAUTHZ_SECURITY_ATTRIBUTES_INFORMATION attributes)
+{
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+EXPORT BOOL WINAPI AuthzModifyClaims(AUTHZ_CLIENT_CONTEXT_HANDLE client, AUTHZ_CONTEXT_INFORMATION_CLASS kind, PAUTHZ_SECURITY_ATTRIBUTE_OPERATION operations,
+	PAUTHZ_SECURITY_ATTRIBUTES_INFORMATION claims)
+{
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+EXPORT BOOL WINAPI AuthzModifySids(AUTHZ_CLIENT_CONTEXT_HANDLE client, AUTHZ_CONTEXT_INFORMATION_CLASS kind, PAUTHZ_SID_OPERATION operations,
+	PTOKEN_GROUPS sids)
+{
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+EXPORT BOOL WINAPI AuthzSetAppContainerInformation(AUTHZ_CLIENT_CONTEXT_HANDLE client, PSID container, DWORD count, PSID_AND_ATTRIBUTES capabilities)
+{
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+EXPORT BOOL WINAPI AuthzInitializeCompoundContext(AUTHZ_CLIENT_CONTEXT_HANDLE user, AUTHZ_CLIENT_CONTEXT_HANDLE device, PAUTHZ_CLIENT_CONTEXT_HANDLE out)
+{
+	return fail(ERROR_NOT_SUPPORTED);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	return TRUE;
+}
