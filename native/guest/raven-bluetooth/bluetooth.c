@@ -171,3 +171,66 @@ EXPORT BOOL WINAPI BluetoothSelectDevicesFree(BLUETOOTH_SELECT_DEVICE_PARAMS *ho
 EXPORT BOOL WINAPI BluetoothDisplayDeviceProperties(HWND parent, BLUETOOTH_DEVICE_INFO *device) { return fail(no_device(NULL, device)); }
 
 /* ---- service records ---- */
+
+/* An element of a record: a byte with its type and how its size is told, the size, and the content, most significant byte first. */
+static BOOL split_element(const BYTE *stream, ULONG room, ULONG *head, ULONG *size)
+{
+	const BYTE index = room ? stream[0] & 7 : 0;
+	ULONG at;
+
+	if (!room)
+		return FALSE;
+	*head = 1;
+	if (index < 5) {
+		*size = stream[0] >> 3 == SDP_TYPE_NIL ? 0 : 1u << index;
+	} else {
+		*head += 1u << (index - 5);
+		if (room < *head)
+			return FALSE;
+		for (*size = 0, at = 1; at < *head; ++at)
+			*size = *size << 8 | stream[at];
+	}
+	return *size <= room - *head;
+}
+
+static ULONGLONG read_number(const BYTE *data, ULONG size)
+{
+	ULONGLONG value = 0;
+
+	while (size--)
+		value = value << 8 | *data++;
+	return value;
+}
+
+static void read_guid(const BYTE *data, GUID *out)
+{
+	int index;
+
+	out->Data1 = (ULONG)read_number(data, 4);
+	out->Data2 = (USHORT)read_number(data + 4, 2);
+	out->Data3 = (USHORT)read_number(data + 6, 2);
+	for (index = 0; index < 8; ++index)
+		out->Data4[index] = data[8 + index];
+}
+
+/* An integer of 1, 2, 4, 8 or 16 bytes, in the member of its own size. */
+static DWORD read_integer(const BYTE *data, ULONG size, BOOL is_signed, PSDP_ELEMENT_DATA out)
+{
+	ULONG power = 0;
+
+	while (1u << power < size)
+		++power;
+	if (1u << power != size || power > 4)
+		return ERROR_INVALID_PARAMETER;
+	out->specificType = (SDP_SPECIFICTYPE)(power << 8 | (is_signed ? SDP_ST_INT8 : SDP_ST_UINT8));
+	switch (size) {
+	case 1: out->data.uint8 = data[0]; break;
+	case 2: out->data.uint16 = (USHORT)read_number(data, 2); break;
+	case 4: out->data.uint32 = (ULONG)read_number(data, 4); break;
+	case 8: out->data.uint64 = read_number(data, 8); break;
+	default:
+		out->data.uint128.HighPart = read_number(data, 8);
+		out->data.uint128.LowPart = read_number(data + 8, 8);
+	}
+	return ERROR_SUCCESS;
+}
