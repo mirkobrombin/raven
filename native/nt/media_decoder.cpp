@@ -84,3 +84,86 @@ public:
 	}
 
 	bool failed() const { return broken; }
+
+	int64_t duration()
+	{
+		// GStreamer answers with locks its own threads hold when they come here with news of a stream.
+		std::vector<MediaDrain *> asked;
+		{
+			const std::lock_guard guard(lock);
+			for (auto &drain : drains)
+				asked.push_back(&drain);
+		}
+		int64_t longest = -1;
+		for (auto *const drain : asked)
+			longest = std::max(longest, drain->duration());
+		return longest;
+	}
+
+	MediaDecoder::State take(size_t stream, MediaSample &out)
+	{
+		auto state = MediaDecoder::State::waiting;
+		{
+			const std::lock_guard guard(lock);
+			if (stream < drains.size())
+				state = drains[stream].take(out);
+			else if (all_read)
+				state = MediaDecoder::State::ended;
+		}
+		return state == MediaDecoder::State::waiting && failed() ? MediaDecoder::State::failed : state;
+	}
+
+	std::vector<MediaStream> found;
+
+private:
+	void connect(void *object, const char *signal, void (*handler)()) { api.signal_connect(object, signal, handler, this, nullptr, 0); }
+
+	// Called for each message on the thread that sends it, which hands the message over.
+	static int told(void *, void *message, void *data)
+	{
+		auto *const self = static_cast<Pipeline *>(data);
+		const bool error = gst_message_kind(message) == Gst::message_error;
+		self->api.mini_object_unref(message);
+		if (error) {
+			self->broken = true;
+			self->news();
+		}
+		return 0;
+	}
+
+	// A pad of the parser and what is known of its stream.
+	struct Pad {
+		Pipeline *owner;
+		size_t index;
+		bool flows = false;
+	};
+
+	// The parser holds its pads back until it has added all of them, so the first data to pass one says that no more will come. Its caps
+	// are whole only then, as some parsers learn them from the data.
+	static int flowing(void *pad, void *, void *data)
+	{
+		auto *const about = static_cast<Pad *>(data);
+		Pipeline *const self = about->owner;
+		void *const caps = self->api.pad_caps(pad);
+		const auto stream = caps ? self->describe(caps) : std::nullopt;
+		if (caps)
+			self->api.mini_object_unref(caps);
+		{
+			const std::lock_guard guard(self->lock);
+			if (stream)
+				self->found[about->index] = *stream;
+			about->flows = true;
+			self->all_pads = true;
+		}
+		self->news();
+		return Gst::probe_remove;
+	}
+
+	static void drained(void *, Pipeline *self)
+	{
+		{
+			const std::lock_guard guard(self->lock);
+			self->all_pads = self->all_read = true;
+		}
+		self->news();
+	}
