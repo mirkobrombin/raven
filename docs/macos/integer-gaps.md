@@ -159,7 +159,7 @@ it, and claims about the ISA are marked:
   8-byte `lock add` on bytes 8 to 15 from one vCPU against a split 4-byte `lock inc` on bytes 14 to 17 from the other (PROVEN). In
   process the runtime runs its first thread alone and cannot add others without a runner (runtime.h), so the runtime runs the
   instruction with nothing to stop (INFERRED from that restriction; nothing in process can run two guest threads to test it). Host
-  code of other vCPUs (the runtime's own accesses for x87, xsave or a division) is not stopped, which x86 does not order with a
+  code of other vCPUs (the runtime's own accesses for xsave or a division) is not stopped, which x86 does not order with a
   split lock either (INFERRED). Cost (measured once, rough: two vCPUs contending, setup included): 2.7 to 6.8 us per split operation
   against 0.02 us for the plain fallback before. The unaligned locked family checks both kinds, 64-byte aligned buffer, in process and
   in a vCPU (PROVEN). Exposed to the alignment fault
@@ -303,7 +303,7 @@ Linearly, Notepad++, GUP and the plugins now have 1291 refusals (7910 before), t
   liveness does not count a load or store as a flag reader, so flags an earlier instruction defined and a later one redefines may
   never be computed when the access faults. That predates this work and is not fixed by making every access a reader (too costly);
   it belongs with a side table from host pc to guest state, which would also give the guest rip and the flags at a fault.
-- The runtime's division reads a memory divisor through `GuestMemory::read`, as xsave and the string compares do. An unmapped
+- The runtime's division reads a memory divisor through `GuestMemory::read`, as xsave does. An unmapped
   divisor faults in translated code first, since `divide` reads its source before any exit (the review confirmed it). But
   `Vm::read` throws on an operand that straddles two mappings, so a divisor across a mapping boundary that reaches the runtime's
   re-read in `divide.cpp` is a host error, not a guest fault (NOT handled).

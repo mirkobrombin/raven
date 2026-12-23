@@ -342,8 +342,8 @@ hadd and hsub with faddp and uzp, pshufb as tbl on indices masked to 0x8f, pmulh
 squared, where sqrdmulh saturates), round with frint (and FPCR's RMode set around frintx when a fixed mode must still raise PE),
 dpps with masked inputs and two faddp, mpsadbw with ext, dup and uabal, phminposuw with uminv, ptest clearing PF, AF, SF and OF
 as x86 does (Rosetta keeps them), crc32 as Arm's crc32c and popcnt as cnt and addv. SSE4.2's string compares (pcmpestri,
-pcmpestrm, pcmpistri, pcmpistrm) run in the host, as cpuid does (`string_compare.h`): the block ends before one and the runtime
-computes it on CpuState, every data format, aggregation, polarity and output selection, the implicit lengths of the i forms (the
+pcmpestrm, pcmpistri, pcmpistrm) run in the guest core (`string_compare.h`), which translated code calls as it calls the x87 core
+([x87.md](x87.md), how it runs), with the XMM operands stored in CpuState around the call: every data format, aggregation, polarity and output selection, the implicit lengths of the i forms (the
 first null element) and the explicit ones of the e forms (EAX and EDX, or RAX and RDX with REX.W or VEX.W1: their absolute value,
 saturated to the element count), with CF, ZF, SF and OF and AF
 and PF cleared. The `strings` family (1500 cases, imm8 values over all 128 and lengths around 0, 8 and 16, with registers and
@@ -355,7 +355,7 @@ a reciprocal below the smallest normal becomes a signed zero, as on x86, and FPS
 is never touched (PROVEN: the `maskmovdqu` family, 200 cases against an Intel Xeon 8573C, and `hvf_avx_fault`, which failed before
 it with the masked-off bytes on an unmapped page).
 
-### What a string compare exit costs
+### What a string compare costs
 
 `hvf_bench_run.py build-macos-hvf RESULTS 5 .../quiet/thermal strscan` with the `strscan` workload of
 `native/hvf/testdata/avx_workloads.c` (`0c6fb312`): the lengths of 64 strings of 1 to 63 bytes, 16 bytes at a time, with one
@@ -376,6 +376,19 @@ So each pcmpistri costs about 0.13 µs in this process and about 1.1 µs in a vC
 160 compares (INFERRED: the difference to native divided by 160; the translated code around the compares is counted with them).
 That is the exit (a block end, the runtime's decode of the instruction and a new entry), not the compare.
 
+**In the guest core**, measured against that build in the interleaved session x87.md describes (`docs/macos/x87-data/perf/in_guest.txt`,
+7 rounds, `loop`, a busy machine; PROVEN):
+
+| Configuration | Before | In the guest core |
+|---|---|---|
+| native | 6348 ns | |
+| process | 47563 ns (7.5) | 18520 ns (2.9) |
+| vCPU | 339255 ns (53.4) | 17894 ns (2.8) |
+
+A pcmpistri in a vCPU now costs about 0.07 µs above the native call's time over its 160 compares, against 2.1 µs in the same session
+before (INFERRED as above). `x86_avx_test` and `hvf_avx_test` fail a case that enters translated code more than once: with the host
+exits all 2105 string compare cases did (PROVEN).
+
 ## Open items
 
 - **Without FEAT_AFP** the runtime refuses to run (see the guest state). Software sequences for those instructions would let it run
@@ -394,9 +407,8 @@ That is the exit (a block end, the runtime's decode of the instruction and a new
   runs) run with the guest's FPCR: AH, FIZ and the guest's rounding mode. The kernel restores FPCR from the signal frame on return
   (INFERRED from the arm64 signal frame's NEON state), so only the handler's own floating point is affected. Setting
   `CpuState::host_fpcr` at handler entry would fix it; not done.
-- **The string compares run in the host** (an exit each: 0.13 µs in this process, 1.1 µs in a vCPU, above): a candidate for the
-  same in-guest call as the x87 core, which is to run inside the guest after the AVX work; a strlen over long strings is dominated
-  by it.
+- **The string compares** compare element by element in general registers. NEON code for the common forms (equal each and equal any on
+  bytes) would be faster; not done.
 - **Cost of every exit and entry:** sixteen q-register moves and the MXCSR conversions; in this process also two FPCR writes (see the
   integer workloads above).
 - **Not translated:**
