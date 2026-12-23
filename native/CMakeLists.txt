@@ -57,6 +57,7 @@ find_file(RAVEN_VULKAN_VALIDATION_LAYER VkLayer_khronos_validation.json PATHS /u
 find_package(PNG 1.6.59 QUIET)
 find_package(OpenSSL QUIET)
 find_package(Freetype QUIET)
+find_package(ZLIB QUIET)
 if(PNG_FOUND)
     target_sources(raven_pixels PRIVATE graphics/png_codec.cpp)
     target_compile_definitions(raven_pixels PUBLIC RAVEN_PNG=1)
@@ -106,7 +107,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
-    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/object_security_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/object_identifiers.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/image_directory_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/dde_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/placed_images.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
+    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/shared_names.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/object_security_api.cpp nt/shell_api.cpp nt/platform_api.cpp nt/hash.cpp nt/object_identifiers.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/image_directory_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/placed_images.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp)
     target_sources(raven_cpu PRIVATE nt/msix.cpp)
     target_include_directories(raven_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     set(NLS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/upstream/windows-codepages)
@@ -249,8 +250,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_test(NAME native_ntlm_contract COMMAND ntlm_test)
         set_tests_properties(native_ntlm_contract PROPERTIES TIMEOUT 15)
         # WinINet's HTTP client uses it for HTTPS.
-        target_sources(raven_cpu PRIVATE nt/wininet_api.cpp)
+        target_sources(raven_cpu PRIVATE nt/wininet_api.cpp nt/content_decoder.cpp)
         target_link_libraries(raven_cpu PUBLIC OpenSSL::SSL)
+        # Compressed answers are decoded for programs that ask WinHTTP for it.
+        if(ZLIB_FOUND)
+            target_link_libraries(raven_cpu PUBLIC ZLIB::ZLIB)
+            target_compile_definitions(raven_cpu PRIVATE RAVEN_ZLIB=1)
+        endif()
     endif()
     # Font files are read and rasterized for the DirectWrite component with FreeType when it is there.
     if(FREETYPE_FOUND)
@@ -3884,8 +3890,28 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/crt_rest_client.c VERBATIM)
                     add_custom_target(crt_rest_fixture_x${width} ALL DEPENDS ${crt_rest_client})
                     add_test(NAME native_crt_rest_x${width} COMMAND raven --run-process --execution=native ${crt_rest_client})
-                    set_tests_properties(native_crt_rest_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    set_tests_properties(native_crt_rest_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native process exited with status 0"
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/crt-rest-prefix${width})
+                    set(wininet_component_client ${CMAKE_CURRENT_BINARY_DIR}/wininet-component${width}.exe)
+                    add_custom_command(OUTPUT ${wininet_component_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${wininet_component_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/wininet_component_client.c -lwininet -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/wininet_component_client.c VERBATIM)
+                    add_custom_target(wininet_component_fixture_x${width} ALL DEPENDS ${wininet_component_client})
+                    add_test(NAME native_wininet_component_x${width} COMMAND raven --run-process --execution=native ${wininet_component_client})
+                    set_tests_properties(native_wininet_component_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/wininet-component-prefix${width})
+                    set(dde_talk_client ${CMAKE_CURRENT_BINARY_DIR}/dde-talk${width}.exe)
+                    add_custom_command(OUTPUT ${dde_talk_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${dde_talk_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dde_talk_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dde_talk_client.c VERBATIM)
+                    add_custom_target(dde_talk_fixture_x${width} ALL DEPENDS ${dde_talk_client})
+                    add_test(NAME native_dde_talk_x${width} COMMAND raven --run-process --execution=native ${dde_talk_client})
+                    set_tests_properties(native_dde_talk_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dde-talk-prefix${width})
                     set(random_region_client ${CMAKE_CURRENT_BINARY_DIR}/random-region${width}.exe)
                     add_custom_command(OUTPUT ${random_region_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -7282,6 +7308,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(hid_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/hid.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hid.dll)
                 # ncrypt.dll, the key storage over bcrypt.dll, for each width.
+                # WinINet over WinHTTP: sessions with notifications, cookies, credentials and the cache, and FTP on sockets of its own.
+                set(wininet_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wininet)
+                set(wininet_sources ${wininet_source}/authorize.c ${wininet_source}/cache.c ${wininet_source}/cachestore.c ${wininet_source}/cookies.c ${wininet_source}/dialog.c ${wininet_source}/ftp.c ${wininet_source}/ftpfiles.c ${wininet_source}/handles.c ${wininet_source}/headers.c ${wininet_source}/http.c ${wininet_source}/listing.c ${wininet_source}/memory.c ${wininet_source}/options.c ${wininet_source}/proxy.c ${wininet_source}/request.c ${wininet_source}/state.c ${wininet_source}/times.c ${wininet_source}/url.c ${wininet_source}/wire.c ${wininet_source}/wininet.def)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll
+                        ${wininet_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lwinhttp -lbcrypt -lshlwapi -lshell32 -ladvapi32 -luser32 -liphlpapi -lws2_32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll
+                        ${wininet_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lwinhttp -lbcrypt -lshlwapi -lshell32 -ladvapi32 -luser32 -liphlpapi -lws2_32 -lkernel32 -lgcc
+                    DEPENDS ${wininet_sources} ${wininet_source}/internet.h ${wininet_source}/wire.h ${wininet_source}/cache.h ${wininet_source}/ftp.h VERBATIM)
+                add_custom_target(wininet_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 set(ncrypt_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ncrypt)
                 set(ncrypt_sources ${ncrypt_source}/provider.c ${ncrypt_source}/keys.c ${ncrypt_source}/files.c ${ncrypt_source}/properties.c ${ncrypt_source}/protect.c ${ncrypt_source}/ncrypt.def)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll
