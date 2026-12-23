@@ -26,10 +26,15 @@ enum chunk_state { state_free = 0x5a, state_resting = 0x7e, state_busy = 0xb5, s
 
 typedef struct chunk {
 	ULONG units, previous_units;
-	/* Bytes between the end of the caller's block and the end of the chunk. */
-	ULONG slack;
-	UCHAR state;
-	UCHAR reserved[3];
+	union {
+		/* Bytes between the end of the caller's block and the end of the chunk. */
+		ULONG slack;
+		struct {
+			/* In a resting chunk: the address, in units, of the chunk freed after it. */
+			ULONG64 resting_next : 56;
+			ULONG64 state : 8;
+		};
+	};
 } chunk;
 
 C_ASSERT(sizeof(chunk) == UNIT);
@@ -70,7 +75,7 @@ typedef struct heap {
 	SIZE_T next_segment_size;
 	ULONG64 bin_bits[BIN_COUNT / 64];
 	free_links bins[BIN_COUNT];
-	/* The small blocks freed last, oldest first, each linked to the next one by the next field of its free_links. */
+	/* The small blocks freed last, oldest first, each linked to the next one by resting_next. */
 	chunk *resting_first, *resting_last;
 	ULONG resting;
 } heap;
@@ -396,7 +401,7 @@ static void free_small(heap *owner, chunk *block)
 static void release_oldest(heap *owner)
 {
 	chunk *block = owner->resting_first;
-	owner->resting_first = (chunk *)links_of(block)->next;
+	owner->resting_first = (chunk *)(ULONG_PTR)((ULONG64)block->resting_next * UNIT);
 	owner->resting--;
 	free_small(owner, block);
 }
@@ -412,7 +417,8 @@ static BOOLEAN release_resting(heap *owner)
 }
 
 /* Skyrim frees an object and still uses it up to about 1100 heap calls later. A small block rests, so that no other allocation
- * overwrites it in that time. */
+ * overwrites it in that time. The queue's link is in the header and the block stays whole, as in the low-fragmentation heap of Windows: a
+ * MinGW DLL walks its list of thread_local destructors a second time at process detach, through the nodes it freed in the first. */
 static void rest_small(heap *owner, chunk *block)
 {
 	if (block->units >= EXACT_BINS) {
@@ -421,7 +427,7 @@ static void rest_small(heap *owner, chunk *block)
 	}
 	block->state = state_resting;
 	if (owner->resting)
-		links_of(owner->resting_last)->next = (free_links *)block;
+		owner->resting_last->resting_next = (ULONG_PTR)block / UNIT;
 	else
 		owner->resting_first = block;
 	owner->resting_last = block;
@@ -777,8 +783,10 @@ static BOOL give_from(heap *owner, segment *item, PUCHAR address, PROCESS_HEAP_E
 	if (address < item->top) {
 		chunk *block = (chunk *)address;
 		entry->lpData = block + 1;
-		entry->cbData = (DWORD)(block->units * UNIT - sizeof(chunk) - block->slack);
-		entry->cbOverhead = (BYTE)(sizeof(chunk) + (block->slack < 0xff - sizeof(chunk) ? block->slack : 0xff - sizeof(chunk)));
+		/* Only a busy chunk has slack: in a resting one the link is there. */
+		ULONG slack = block->state == state_busy ? block->slack : 0;
+		entry->cbData = (DWORD)(block->units * UNIT - sizeof(chunk) - slack);
+		entry->cbOverhead = (BYTE)(sizeof(chunk) + (slack < 0xff - sizeof(chunk) ? slack : 0xff - sizeof(chunk)));
 		entry->wFlags = block->state == state_busy ? PROCESS_HEAP_ENTRY_BUSY : 0;
 		return TRUE;
 	}
