@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 // x64 to AArch64, one basic block at a time.
 //
@@ -412,6 +413,19 @@ private:
 		ExitReason reason;
 	};
 	std::vector<RuntimeExit> runtime_exits;
+	// Out-of-line calls of the x87 core for an instruction the inline code leaves to it (x87_inline), and back. base holds the memory
+	// operand's address, zr when there is none; fault is where a pending exception goes.
+	struct CoreCall {
+		Assembler::Label start;
+		Assembler::Label back;
+		Assembler::Label fault;
+		uint64_t operation;
+		uint8_t base;
+		// constant_register's value to put back, when the block counts on it.
+		bool constant;
+		uint64_t constant_value;
+	};
+	std::vector<CoreCall> core_calls;
 	// A branch to a new runtime exit for the current instruction.
 	Assembler::Label runtime_exit(ExitReason reason = ExitReason::cpuid);
 
@@ -507,6 +521,9 @@ private:
 	// (none: not used); the result is in s0.
 	void call_guest_core(size_t gate_offset, const void *operation, const Operand *memory);
 	void x87(const Instruction &instruction);
+	// Loads, stores and exchanges between memory and the x87 registers in CpuState, without the core. False: not one of those.
+	bool x87_inline(const Instruction &instruction, uint64_t operation);
+	void x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order);
 	void string_compare(const Instruction &instruction);
 	void avx_lanes(const Instruction &instruction);
 	void avx_fma(const Instruction &instruction);
@@ -1565,9 +1582,176 @@ void BlockTranslator::call_guest_core(size_t gate_offset, const void *operation,
 	constant_valid = false;
 }
 
+void BlockTranslator::x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order)
+{
+	if (order && options.ordering == MemoryOrdering::rcpc) {
+		if (offset)
+			a.add_imm(s6, base, offset);
+		ordered_access(reg, offset ? s6 : base, size, store);
+		return;
+	}
+	if (order && store)
+		a.dmb(a64::Barrier::ishst);
+	if (store)
+		a.str(reg, base, offset, size);
+	else
+		a.ldr(reg, base, offset, size);
+	if (order && !store)
+		a.dmb(a64::Barrier::ishld);
+	++(order ? stats.barriers : stats.plain_accesses);
+}
+
+bool BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operation)
+{
+	const Mnemonic mnemonic = instruction.mnemonic;
+	const Operand &operand = instruction.operands[0];
+	const bool memory = operand.kind == OperandKind::mem;
+	const bool constant = mnemonic == Mnemonic::fld1 || mnemonic == Mnemonic::fldz;
+	const bool push = mnemonic == Mnemonic::fld || constant;
+	const bool store = mnemonic == Mnemonic::fst || mnemonic == Mnemonic::fstp;
+	// A store of 32 or 64 bits rounds, which is the core's.
+	if (!push && mnemonic != Mnemonic::fxch && !(store && (!memory || operand.size == 10)))
+		return false;
+
+	// Nothing here sets NZCV, and none of these reads the flags in the core: C can stay as it is, and a pending exception's exit
+	// inverts it when it must.
+	const bool order = memory && ordered(operand);
+	const uint8_t base = memory ? address(operand, true).base : a64::zr;
+	const CoreCall call{a.label(), a.label(), runtime_exit(ExitReason::x87), operation, base, constant_valid, constant_value};
+	core_calls.push_back(call);
+
+	constexpr uint8_t status = s0, tags = s1, top = s2, significand = s3, exponent = s4;
+	// The physical register of ST(i), from TOP in bits 13:11; i = 7 is the one a push takes.
+	const auto slot = [&](uint8_t into, unsigned i) {
+		uint8_t from = status;
+		if (i == 7)
+			a.sub_imm(into, std::exchange(from, into), 1u << 11, false, false);
+		else {
+			if (i >> 1)
+				a.add_imm(into, std::exchange(from, into), i >> 1, true, false);
+			if (i & 1)
+				a.add_imm(into, std::exchange(from, into), 1u << 11, false, false);
+		}
+		a.ubfx(into, from, 11, 3, false);
+	};
+	const auto at = [&](uint8_t into, uint8_t physical) { a.add(into, state_register, physical, Shift::lsl, 4); };
+	const auto read = [&](uint8_t from) {
+		a.ldr(significand, from, state_offset::x87_st, 8);
+		a.ldr(exponent, from, state_offset::x87_st + 8, 2);
+	};
+	const auto write = [&](uint8_t to) {
+		a.str(significand, to, state_offset::x87_st, 8);
+		a.str(exponent, to, state_offset::x87_st + 8, 2);
+	};
+	// The status word with TOP = physical and C1 clear. The core has nothing else to change here: ES says no exception is pending.
+	const auto finish = [&](uint8_t physical) {
+		a.bfi(status, physical, 11, 3, false);
+		a.and_imm(status, status, 0xfffffdff, false);
+		a.str(status, state_register, state_offset::x87_status, 2);
+	};
+	a.ldr(status, state_register, state_offset::x87_status, 2);
+	a.ldr(tags, state_register, state_offset::x87_tags, 1);
+
+	if (push) {
+		// Bit 0 of s5: ES, a full register below TOP, or an empty source.
+		slot(top, 7);
+		a.lsrv(s5, tags, top, false);
+		a.orr(s5, s5, status, Shift::lsr, 7, false);
+		if (!memory && !constant) {
+			slot(address_register, operand.reg);
+			a.lsrv(s6, tags, address_register, false);
+			a.orn(s5, s5, s6, false);
+		}
+		a.and_imm(s5, s5, 1, false);
+		a.cbnz(s5, call.start, false);
+		if (constant) {
+			a.mov_imm(significand, mnemonic == Mnemonic::fld1 ? uint64_t(1) << 63 : 0);
+			a.mov_imm(exponent, mnemonic == Mnemonic::fld1 ? 0x3fff : 0);
+		} else if (!memory) {
+			at(s6, address_register);
+			read(s6);
+		} else if (operand.size == 10) {
+			x87_memory(significand, base, 0, 8, false, order);
+			x87_memory(exponent, base, 8, 2, false, order);
+		} else {
+			// A normal number of the narrow format: its exponent field is neither all zeros nor all ones, which the core takes.
+			const bool wide = operand.size == 8;
+			const uint8_t field = wide ? 11 : 8, fraction = wide ? 52 : 23;
+			x87_memory(significand, base, 0, operand.size, false, order);
+			a.ubfx(exponent, significand, fraction, field);
+			a.add_imm(s5, exponent, 1, false, false);
+			a.and_imm(s5, s5, (1u << field) - 2, false);
+			a.cbz(s5, call.start, false);
+			a.mov_imm(s5, wide ? 16383 - 1023 : 16383 - 127);
+			a.add(exponent, exponent, s5, Shift::lsl, 0, false);
+			a.ubfx(s5, significand, static_cast<uint8_t>(fraction + field), 1);
+			a.bfi(exponent, s5, 15, 1, false);
+			a.lsl_imm(significand, significand, static_cast<uint8_t>(63 - fraction));
+			a.orr_imm(significand, significand, uint64_t(1) << 63);
+		}
+		at(s6, top);
+		write(s6);
+		a.mov_imm(s5, 1);
+		a.lslv(s5, s5, top, false);
+		a.orr(tags, tags, s5, Shift::lsl, 0, false);
+		a.str(tags, state_register, state_offset::x87_tags, 1);
+		finish(top);
+	} else {
+		slot(top, 0);
+		const bool exchange = mnemonic == Mnemonic::fxch;
+		a.lsrv(s5, tags, top, false);
+		if (!memory)
+			slot(address_register, operand.reg);
+		if (exchange) {
+			a.lsrv(s6, tags, address_register, false);
+			a.and_(s5, s5, s6, false);
+		}
+		// Bit 0 of s5: ES or an empty source.
+		a.lsr_imm(s6, status, 7, false);
+		a.orn(s5, s6, s5, false);
+		a.and_imm(s5, s5, 1, false);
+		a.cbnz(s5, call.start, false);
+		at(s6, top);
+		read(s6);
+		if (memory) {
+			x87_memory(significand, base, 0, 8, true, order);
+			x87_memory(exponent, base, 8, 2, true, order);
+		} else if (exchange) {
+			at(address_register, address_register);
+			a.ldr(s5, address_register, state_offset::x87_st, 8);
+			a.str(s5, s6, state_offset::x87_st, 8);
+			a.ldr(s5, address_register, state_offset::x87_st + 8, 2);
+			a.str(s5, s6, state_offset::x87_st + 8, 2);
+			write(address_register);
+		} else {
+			a.mov_imm(s5, 1);
+			a.lslv(s5, s5, address_register, false);
+			a.orr(tags, tags, s5, Shift::lsl, 0, false);
+			at(address_register, address_register);
+			write(address_register);
+		}
+		if (mnemonic == Mnemonic::fstp) {
+			a.mov_imm(s5, 1);
+			a.lslv(s5, s5, top, false);
+			a.orn(s5, a64::zr, s5, false);
+			a.and_(tags, tags, s5, false);
+			a.add_imm(top, top, 1, false, false);
+		}
+		if (store)
+			a.str(tags, state_register, state_offset::x87_tags, 1);
+		finish(top);
+	}
+	a.bind(call.back);
+	return true;
+}
+
 void BlockTranslator::x87(const Instruction &instruction)
 {
 	const X87Operation operation = x87_operation(instruction);
+	uint64_t bits;
+	std::memcpy(&bits, &operation, 8);
+	if (x87_inline(instruction, bits))
+		return;
 	call_guest_core(state_offset::x87_gate, &operation, operation.kind == OperandKind::mem ? &instruction.operands[0] : nullptr);
 	a.cbnz(s0, runtime_exit(ExitReason::x87), false);
 }
@@ -3201,6 +3385,19 @@ void BlockTranslator::exit_indirect()
 
 void BlockTranslator::finish_exits()
 {
+	for (const CoreCall &call : core_calls) {
+		a.bind(call.start);
+		if (call.base != a64::zr && call.base != address_register)
+			a.mov(address_register, call.base);
+		a.mov_imm(s0, call.operation);
+		a.ldr(s5, state_register, state_offset::x87_gate, 8);
+		a.blr(s5);
+		a.cbnz(s0, call.fault, false);
+		// The gate does not keep constant_register.
+		if (call.constant)
+			a.mov_imm(constant_register, call.constant_value);
+		a.b(call.back);
+	}
 	for (const RuntimeExit &exit : runtime_exits) {
 		a.bind(exit.start);
 		if (exit.invert)

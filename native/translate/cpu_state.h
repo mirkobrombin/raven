@@ -45,7 +45,8 @@ enum class FaultKind : uint64_t {
 	fast_fail,
 };
 
-// The x87 FPU, kept in CpuState only: the x87 core (x87.h) reads and writes it, translated code never does. The order is that
+// The x87 FPU, kept in CpuState only: the x87 core (x87.h) reads and writes it, and translated code does for the loads, stores and
+// exchanges it runs itself (BlockTranslator::x87_inline). The order is that
 // of the FXSAVE image's first 32 bytes (with ftw the abridged tag byte, and mxcsr's place unused: CpuState::mxcsr holds it), but st
 // holds the physical registers R0-R7, not ST(0)-ST(7): ST(i) is R((TOP + i) mod 8), TOP being FSW bits 13:11. Each register is the
 // 64-bit significand, then sign and exponent in the low 16 bits of the second quadword.
@@ -140,6 +141,11 @@ constexpr size_t mxcsr = offsetof(CpuState, mxcsr);
 constexpr size_t direction = offsetof(CpuState, direction);
 constexpr size_t rflags_system = offsetof(CpuState, rflags_system);
 static_assert(rflags_system % 8 == 0 && rflags_system < 32768, "ldr and str of rflags_system reach it");
+constexpr size_t x87_control = offsetof(CpuState, x87) + offsetof(X87State, fcw);
+constexpr size_t x87_status = offsetof(CpuState, x87) + offsetof(X87State, fsw);
+constexpr size_t x87_tags = offsetof(CpuState, x87) + offsetof(X87State, ftw);
+constexpr size_t x87_st = offsetof(CpuState, x87) + offsetof(X87State, st);
+static_assert(x87_st + 8 < 4096, "ldrb, ldrh and ldr of the x87 state reach it");
 constexpr size_t x87_gate = offsetof(CpuState, x87_gate);
 constexpr size_t string_compare_gate = offsetof(CpuState, string_compare_gate);
 static_assert(string_compare_gate % 8 == 0 && string_compare_gate < 32768, "ldr of the gates reaches them");
