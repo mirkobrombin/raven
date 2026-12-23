@@ -83,3 +83,68 @@ HDDEDATA WINAPI DdeCreateDataHandle(DWORD id, LPBYTE source, DWORD size, DWORD o
 		fail(id, DMLERR_MEMORY_ERROR);
 	return (HDDEDATA)data;
 }
+
+HDDEDATA WINAPI DdeAddData(HDDEDATA handle, LPBYTE source, DWORD size, DWORD offset)
+{
+	struct data *data = dde_find_data(handle);
+	if (!data)
+		return NULL;
+	if (data->received || size + offset < size) {
+		fail(data->instance, DMLERR_INVALIDPARAMETER);
+		return NULL;
+	}
+	if (size + offset > data->size) {
+		BYTE *grown = dde_allocate(size + offset + 1);
+		if (!grown) {
+			fail(data->instance, DMLERR_MEMORY_ERROR);
+			return NULL;
+		}
+		CopyMemory(grown, data->bytes, data->size);
+		dde_free(data->bytes);
+		data->bytes = grown;
+		data->size = size + offset;
+	}
+	if (source)
+		CopyMemory(data->bytes + offset, source, size);
+	return handle;
+}
+
+DWORD WINAPI DdeGetData(HDDEDATA handle, LPBYTE target, DWORD room, DWORD offset)
+{
+	const struct data *data = dde_find_data(handle);
+	DWORD left;
+	if (!data)
+		return 0;
+	if (!target)
+		return data->size;
+	if (offset >= data->size) {
+		fail(data->instance, DMLERR_INVALIDPARAMETER);
+		return 0;
+	}
+	left = data->size - offset;
+	if (left > room)
+		left = room;
+	CopyMemory(target, data->bytes + offset, left);
+	return left;
+}
+
+LPBYTE WINAPI DdeAccessData(HDDEDATA handle, LPDWORD size)
+{
+	const struct data *data = dde_find_data(handle);
+	if (!data)
+		return NULL;
+	if (size)
+		*size = data->size;
+	return data->bytes;
+}
+
+BOOL WINAPI DdeUnaccessData(HDDEDATA handle) { return dde_find_data(handle) != NULL; }
+
+BOOL WINAPI DdeFreeDataHandle(HDDEDATA handle)
+{
+	struct data *data = dde_find_data(handle);
+	if (!data)
+		return FALSE;
+	dde_drop_data(data);
+	return TRUE;
+}
