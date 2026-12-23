@@ -4737,7 +4737,8 @@ std::vector<uint32_t> guest_core_gate(uint64_t entry)
 	Assembler a;
 	constexpr int16_t gpr = state_offset::gpr;
 	static_assert(state_offset::parity_source == state_offset::nzcv + 8 && state_offset::adjust_source == state_offset::nzcv + 16);
-	// RAX, RCX, RDX and R8-R11 are in registers the core may use, and its flags are CpuState's. x9-x15 come back as they were.
+	// RAX, RCX, RDX and R8-R11 are in registers the core may use, and its flags are CpuState's. What else it may use is scratch between
+	// two instructions, but for constant_register, which callers count as lost.
 	a.stp(host_register[rax], host_register[rcx], state_register, gpr);
 	a.str(host_register[rdx], state_register, gpr + 8 * rdx, 8);
 	a.stp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);

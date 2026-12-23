@@ -1584,9 +1584,177 @@ X87Result Core::run()
 
 #if RAVEN_GUEST_CORE
 
-extern "C" __attribute__((preserve_most)) uint64_t raven_guest_x87(CpuState *state, X87Operation operation, uint64_t address)
+namespace {
+
+// What the short path below makes of a mnemonic: 0 leaves it to the core.
+enum Short : uint8_t { short_add = 1, short_multiply = 2, negate_first = 4, negate_second = 8, short_pops = 16 };
+
+constexpr uint8_t short_forms(Mnemonic mnemonic)
+{
+	switch (mnemonic) {
+	case Mnemonic::fadd: return short_add;
+	case Mnemonic::faddp: return short_add | short_pops;
+	case Mnemonic::fsub: return short_add | negate_second;
+	case Mnemonic::fsubp: return short_add | negate_second | short_pops;
+	case Mnemonic::fsubr: return short_add | negate_first;
+	case Mnemonic::fsubrp: return short_add | negate_first | short_pops;
+	case Mnemonic::fmul: return short_multiply;
+	case Mnemonic::fmulp: return short_multiply | short_pops;
+	default: return 0;
+	}
+}
+
+struct ShortForms {
+	uint8_t of[static_cast<unsigned>(x87_last) - static_cast<unsigned>(x87_first) + 1] = {};
+	constexpr ShortForms()
+	{
+		for (unsigned i = 0; i < sizeof of; ++i)
+			of[i] = short_forms(static_cast<Mnemonic>(static_cast<unsigned>(x87_first) + i));
+	}
+};
+constexpr ShortForms forms;
+
+// The common case of Core::binary without its tests and its 128-bit rounding, and without a stack frame: an addition, subtraction or
+// multiplication of two normal numbers, to nearest, with a normal result. False, and nothing changed, for anything else.
+inline bool short_arithmetic(X87State &x, X87Operation in, uint64_t address)
+{
+	const uint8_t form = forms.of[static_cast<unsigned>(in.mnemonic) - static_cast<unsigned>(x87_first)];
+	const unsigned status = x.fsw, control = x.fcw, tags = x.ftw;
+	if (!form || (status & ES) || (control & 0xc00))
+		return false;
+	const unsigned top = status >> 11 & 7;
+	const bool memory = in.kind == OperandKind::mem;
+	const unsigned first = memory || in.reg == no_register ? top : (top + in.reg) & 7;
+	uint64_t *const a = x.st[first];
+	uint64_t sig_a = a[0], sig_b;
+	unsigned se_a = static_cast<uint16_t>(a[1]), se_b;
+	if (memory) {
+		if (!(tags >> first & 1))
+			return false;
+		unsigned exponent;
+		if (in.size == 8) {
+			const uint64_t bits = Memory{}.load<uint64_t>(address);
+			exponent = bits >> 52 & 0x7ff;
+			if (((exponent + 1) & 0x7fe) == 0)
+				return false;
+			sig_b = one | bits << 11;
+			se_b = static_cast<unsigned>(bits >> 63) << 15 | (exponent + bias - 1023);
+		} else {
+			const uint32_t bits = Memory{}.load<uint32_t>(address);
+			exponent = bits >> 23 & 0xff;
+			if (((exponent + 1) & 0xfe) == 0)
+				return false;
+			sig_b = one | uint64_t(bits) << 40;
+			se_b = bits >> 31 << 15 | (exponent + bias - 127);
+		}
+	} else {
+		if (in.second_kind != OperandKind::st)
+			return false;
+		const unsigned second = in.second_reg == no_register ? top : (top + in.second_reg) & 7;
+		if (!(tags >> first & tags >> second & 1))
+			return false;
+		sig_b = x.st[second][0];
+		se_b = static_cast<uint16_t>(x.st[second][1]);
+		if (((se_b + 1) & 0x7ffe) == 0 || !(sig_b >> 63))
+			return false;
+	}
+	if (((se_a + 1) & 0x7ffe) == 0 || !(sig_a >> 63))
+		return false;
+
+	// The result is high:low with bit 127 set, times 2^(exponent - bias - 127).
+	uint64_t high, low;
+	int exponent;
+	unsigned sign;
+	if (form & short_multiply) {
+		const u128 product = u128(sig_a) * sig_b;
+		high = static_cast<uint64_t>(product >> 64);
+		low = static_cast<uint64_t>(product);
+		exponent = static_cast<int>((se_a & 0x7fff) + (se_b & 0x7fff)) - bias + 1;
+		sign = (se_a ^ se_b) & 0x8000;
+		if (!(high >> 63)) {
+			high = high << 1 | low >> 63;
+			low <<= 1;
+			--exponent;
+		}
+	} else {
+		se_a ^= (form & negate_first) ? 0x8000u : 0u;
+		se_b ^= (form & negate_second) ? 0x8000u : 0u;
+		if ((se_b & 0x7fff) > (se_a & 0x7fff) || ((se_b & 0x7fff) == (se_a & 0x7fff) && sig_b > sig_a)) {
+			const uint64_t sig = sig_a;
+			const unsigned se = se_a;
+			sig_a = sig_b;
+			se_a = se_b;
+			sig_b = sig;
+			se_b = se;
+		}
+		// Less than 64 bits apart, the smaller one shifted into place is exact.
+		const unsigned shift = (se_a & 0x7fff) - (se_b & 0x7fff);
+		if (shift > 63)
+			return false;
+		exponent = static_cast<int>(se_a & 0x7fff);
+		sign = se_a & 0x8000;
+		const u128 larger = u128(sig_a) << 64, smaller = u128(sig_b) << 64 >> shift;
+		u128 sum;
+		if (!((se_a ^ se_b) & 0x8000)) {
+			sum = larger + smaller;
+			if (sum < larger) {
+				// The bit shifted out is zero, that close together.
+				sum = sum >> 1 | u128(1) << 127;
+				++exponent;
+			}
+		} else {
+			sum = larger - smaller;
+			if (sum == 0)
+				return false;
+			const int lead = leading_zeros(sum);
+			sum <<= lead;
+			exponent -= lead;
+		}
+		high = static_cast<uint64_t>(sum >> 64);
+		low = static_cast<uint64_t>(sum);
+	}
+
+	// Below the significand's last bit: rest, then low.
+	const unsigned drop = (control >> 8 & 3) == 0 ? 40 : (control >> 8 & 3) == 2 ? 11 : 0;
+	const uint64_t rest = drop ? high << (64 - drop) | (low != 0) : low;
+	high = high >> drop << drop;
+	const bool up = rest > one || (rest == one && (high >> drop & 1));
+	if (up) {
+		high += uint64_t(1) << drop;
+		if (!high) {
+			high = one;
+			++exponent;
+		}
+	}
+	if (exponent < 1 || exponent > 0x7ffe)
+		return false;
+	const uint16_t se = static_cast<uint16_t>(sign | static_cast<unsigned>(exponent));
+	a[0] = high;
+	__builtin_memcpy(a + 1, &se, 2);
+	unsigned after = (status & ~unsigned(C1)) | (rest ? unsigned(PE) : 0u) | (up ? unsigned(C1) : 0u);
+	if (rest && !(control & PE))
+		after |= ES | B;
+	if (form & short_pops) {
+		x.ftw = static_cast<uint8_t>(tags & ~(1u << top));
+		after = (after & ~0x3800u) | ((top + 1) & 7) << 11;
+	}
+	x.fsw = static_cast<uint16_t>(after);
+	return true;
+}
+
+__attribute__((noinline)) uint64_t run_core(CpuState *state, X87Operation operation, uint64_t address)
 {
 	return static_cast<uint64_t>(Core(*state, Memory{}, operation, address).run());
+}
+
+}
+
+// What translated code keeps in caller-saved registers is in CpuState meanwhile (guest_core_gate).
+extern "C" uint64_t raven_guest_x87(CpuState *state, X87Operation operation, uint64_t address)
+{
+	if (short_arithmetic(state->x87, operation, address))
+		return static_cast<uint64_t>(X87Result::done);
+	return run_core(state, operation, address);
 }
 
 #else
