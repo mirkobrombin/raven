@@ -490,10 +490,44 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[2], uint32_t(result->size()));
 		call.ret(0);
 	};
+	// Writes the characters a URL may not have as %XX: in the part after the host up to the query, or everywhere in text that is one step
+	// of a path (URL_ESCAPE_SEGMENT_ONLY).
+	const auto escape = [](const std::u16string &url, uint32_t flags) {
+		const bool segment = flags & 0x00002000U, spaces = flags & 0x04000000U, percent = flags & 0x00001000U;
+		size_t start = 0;
+		if (!segment) {
+			start = scheme_length(url);
+			start = start ? start + 1 : 0;
+			if (url.compare(start, 2, u"//") == 0) {
+				const size_t host = url.find(u'/', start + 2);
+				start = host == std::u16string::npos ? url.size() : host;
+			}
+		}
+		std::u16string result = url.substr(0, start);
+		bool rest = false;
+		for (size_t at = start; at < url.size(); ++at) {
+			const char16_t character = url[at];
+			if (!segment && (character == u'?' || character == u'#'))
+				rest = true;
+			const bool unsafe = spaces ? character == u' ' : character <= u' ' || character >= 0x7f ||
+				std::u16string_view(u"\"<>[\\]^`{|}").find(character) != std::u16string_view::npos ||
+				(percent && character == u'%') || (segment && std::u16string_view(u"/?#").find(character) != std::u16string_view::npos);
+			if (rest || !unsafe || character > 0xff) {
+				result.push_back(character);
+				continue;
+			}
+			static constexpr char hex[] = "0123456789ABCDEF";
+			result += u'%';
+			result += char16_t(hex[character >> 4]);
+			result += char16_t(hex[character & 15]);
+		}
+		return result;
+	};
 	// The standard form of a URL. A Windows path becomes a file URL, "file:///C:/dir/name" with forward slashes, or with
 	// URL_FILE_USE_PATHURL "file://C:\dir\name"; the scheme is written in lower case; "." and ".." steps of the path are resolved unless
-	// URL_DONT_SIMPLIFY; URL_UNESCAPE decodes %XX sequences and URL_ESCAPE_SPACES_ONLY writes spaces as %20.
-	const auto canonicalize = [unescape](std::u16string text, uint32_t flags) {
+	// URL_DONT_SIMPLIFY; URL_UNESCAPE decodes %XX sequences, URL_ESCAPE_SPACES_ONLY writes spaces as %20,
+	// and URL_ESCAPE_UNSAFE writes all the characters so that a URL may not have.
+	const auto canonicalize = [unescape, escape](std::u16string text, uint32_t flags) {
 		const bool drive = text.size() >= 2 && text[1] == u':' && ((text[0] >= u'a' && text[0] <= u'z') || (text[0] >= u'A' && text[0] <= u'Z'));
 		const bool unc = text.size() >= 2 && separator(text[0]) && separator(text[1]);
 		const bool path_url = flags & 0x00010000U;
@@ -521,6 +555,12 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 				url = u"file://" + path;
 				path_start = 7;
 			}
+			// Servers know only forward slashes; a query keeps what it has.
+			const auto name = url.substr(0, scheme);
+			if (name == u"http" || name == u"https" || name == u"ftp")
+				for (size_t at = scheme; at < url.size() && url[at] != u'?' && url[at] != u'#'; ++at)
+					if (url[at] == u'\\')
+						url[at] = u'/';
 		}
 		if (!(flags & 0x08000000U)) {
 			const char16_t slash = path_url ? u'\\' : u'/';
@@ -555,6 +595,8 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			for (const auto character : url)
 				escaped += character == u' ' ? std::u16string(u"%20") : std::u16string(1, character);
 			url = escaped;
+		} else if (flags & 0x20001000U) {
+			url = escape(url, flags & 0x00001000U);
 		}
 		return url;
 	};
@@ -591,11 +633,16 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		std::u16string joined;
 		// A full Windows path, "C:\..." or "\\server\...", is a file URL of its own.
 		const bool drive = relative.size() >= 2 && relative[1] == u':' && ((relative[0] >= u'a' && relative[0] <= u'z') || (relative[0] >= u'A' && relative[0] <= u'Z'));
-		const bool unc = relative.size() >= 2 && separator(relative[0]) && separator(relative[1]);
-		if (scheme_length(relative) || drive || unc)
+		const auto origin = text(call[0]);
+		// Two forward slashes start another host of the base's scheme.
+		const bool host = relative.starts_with(u"//") && scheme_length(origin);
+		const bool unc = !host && relative.size() >= 2 && separator(relative[0]) && separator(relative[1]);
+		if (host)
+			joined = origin.substr(0, scheme_length(origin) + 1) + relative;
+		else if (scheme_length(relative) || drive || unc)
 			joined = relative;
 		else {
-			const auto base = canonicalize(text(call[0]), flags & ~0x14000000U);
+			const auto base = canonicalize(origin, flags & ~0x34001000U);
 			const char16_t slash = (flags & 0x00010000U) ? u'\\' : u'/';
 			size_t path = scheme_length(base);
 			path = path ? path + 1 : 0;
@@ -650,41 +697,14 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 	// Characters a URL cannot hold as they are become %XX: controls, spaces, non-ASCII and " # % < > [ \ ] ^ ` { | } after the scheme and
 	// host. '%' itself only with URL_ESCAPE_PERCENT; URL_ESCAPE_SPACES_ONLY escapes nothing else; URL_ESCAPE_SEGMENT_ONLY takes the
 	// whole text as one path segment, so '/', '?' and '#' are escaped too. What follows '?' or '#' is left alone otherwise.
-	const auto url_escape = [put_url](ApiCall &call, bool wide) {
+	const auto url_escape = [put_url, escape](ApiCall &call, bool wide) {
 		if (!call[0] || !call[2]) {
 			call.ret(0x80070057U);
 			return;
 		}
 		const auto url = wide ? call.wide(call[0]) : widen_ascii(call.narrow(call[0]));
 		const uint32_t flags = call.u32(3);
-		const bool segment = flags & 0x00002000U, spaces = flags & 0x04000000U, percent = flags & 0x00001000U;
-		size_t start = 0;
-		if (!segment) {
-			start = scheme_length(url);
-			start = start ? start + 1 : 0;
-			if (url.compare(start, 2, u"//") == 0) {
-				const size_t host = url.find(u'/', start + 2);
-				start = host == std::u16string::npos ? url.size() : host;
-			}
-		}
-		std::u16string result = url.substr(0, start);
-		bool rest = false;
-		for (size_t at = start; at < url.size(); ++at) {
-			const char16_t character = url[at];
-			if (!segment && (character == u'?' || character == u'#'))
-				rest = true;
-			const bool unsafe = spaces ? character == u' ' : character <= u' ' || character >= 0x7f ||
-				std::u16string_view(u"\"<>[\\]^`{|}").find(character) != std::u16string_view::npos ||
-				(percent && character == u'%') || (segment && std::u16string_view(u"/?#").find(character) != std::u16string_view::npos);
-			if (rest || !unsafe || character > 0xff) {
-				result.push_back(character);
-				continue;
-			}
-			static constexpr char hex[] = "0123456789ABCDEF";
-			result += u'%';
-			result += char16_t(hex[character >> 4]);
-			result += char16_t(hex[character & 15]);
-		}
+		const auto result = escape(url, flags);
 		if (flags & 0x00080000U) {
 			call.put_wide(call[0], result, result.size() + 1);
 			call.ret(0);
