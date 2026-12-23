@@ -314,6 +314,91 @@ Words power_mod(const Words &base, const Words &exponent, const Words &modulus)
 	return result;
 }
 
+// MGF1 with SHA-1 over the seed, laid over the bytes (PKCS #1).
+void mask_bytes(std::span<const uint8_t> seed, std::span<uint8_t> bytes)
+{
+	std::vector<uint8_t> block;
+	for (size_t at = 0; at < bytes.size(); ++at) {
+		if (at % 20 == 0) {
+			const uint32_t count = uint32_t(at / 20);
+			const uint8_t counter[]{uint8_t(count >> 24), uint8_t(count >> 16), uint8_t(count >> 8), uint8_t(count)};
+			const auto digest = make_digest(0x8004);
+			digest->update(seed);
+			digest->update(counter);
+			block = digest->finish();
+		}
+		bytes[at] ^= block[at % 20];
+	}
+}
+
+std::vector<uint8_t> number_bytes(const Words &words, size_t length)
+{
+	std::vector<uint8_t> bytes(length);
+	for (size_t at = 0; at < length; ++at)
+		bytes[at] = uint8_t(words[at / 4] >> (at % 4 * 8));
+	return bytes;
+}
+
+// Encrypts for the owner of an RSA key, least significant byte first as CryptoAPI keeps it: in a block of 00 02, nonzero random bytes, 00
+// and the data or, with OAEP, of 00, a masked seed and the masked digest of an empty label, zeros, 01 and the data.
+std::optional<std::vector<uint8_t>> rsa_seal(const CryptState::Key &key, std::span<const uint8_t> data, bool oaep)
+{
+	const size_t length = key.length;
+	if (data.size() + (oaep ? 42 : 11) > length)
+		return std::nullopt;
+	std::vector<uint8_t> encoded(length, 0);
+	std::copy(data.begin(), data.end(), encoded.end() - std::ptrdiff_t(data.size()));
+	const auto random = [](std::span<uint8_t> bytes) { return ::getrandom(bytes.data(), bytes.size(), 0) == ssize_t(bytes.size()); };
+	if (oaep) {
+		const auto label = make_digest(0x8004)->finish();
+		const auto seed = std::span(encoded).subspan(1, 20), rest = std::span(encoded).subspan(21);
+		std::copy(label.begin(), label.end(), rest.begin());
+		encoded[length - data.size() - 1] = 1;
+		if (!random(seed))
+			return std::nullopt;
+		mask_bytes(seed, rest);
+		mask_bytes(rest, seed);
+	} else {
+		encoded[1] = 2;
+		for (size_t at = 2; at < length - data.size() - 1; ++at)
+			do
+				if (!random(std::span(encoded).subspan(at, 1)))
+					return std::nullopt;
+			while (!encoded[at]);
+	}
+	std::reverse(encoded.begin(), encoded.end());
+	return number_bytes(power_mod(words_from_bytes(encoded), key.exponent, key.modulus), length);
+}
+
+// The data out of such a block with the private key of the pair.
+std::optional<std::vector<uint8_t>> rsa_open(const CryptState::Key &key, std::span<const uint8_t> sealed, bool oaep)
+{
+	if (key.secret_exponent.empty() || sealed.size() != key.length || key.length < 42)
+		return std::nullopt;
+	auto encoded = number_bytes(power_mod(words_from_bytes(sealed), key.secret_exponent, key.modulus), key.length);
+	std::reverse(encoded.begin(), encoded.end());
+	size_t at = 2;
+	bool valid = encoded[0] == 0;
+	if (oaep) {
+		const auto label = make_digest(0x8004)->finish();
+		const auto seed = std::span(encoded).subspan(1, 20), rest = std::span(encoded).subspan(21);
+		mask_bytes(rest, seed);
+		mask_bytes(seed, rest);
+		valid = valid && std::equal(label.begin(), label.end(), rest.begin());
+		for (at = 41; at < encoded.size() && !encoded[at];)
+			++at;
+		valid = valid && at < encoded.size() && encoded[at] == 1;
+	} else {
+		valid = valid && encoded[1] == 2;
+		while (at < encoded.size() && encoded[at])
+			++at;
+		valid = valid && at >= 10 && at < encoded.size();
+	}
+	if (!valid)
+		return std::nullopt;
+	return std::vector<uint8_t>(encoded.begin() + std::ptrdiff_t(at + 1), encoded.end());
+}
+
 // The DER prefix of a PKCS #1 DigestInfo for a digest of each length: MD5, SHA-1, SHA-256, SHA-384 and SHA-512.
 std::vector<uint8_t> digest_info(size_t size)
 {
@@ -2361,7 +2446,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	// least significant byte first. A PRIVATEKEYBLOB (type 7, "RSA2") goes on with the two primes, their exponents and coefficient,
 	// and the private exponent; the provider keeps that pair as its signature or exchange key, after the algorithm.
 	// Imports a key blob for a provider and hands its handle out through the last pointer; the exchange key decrypts a SIMPLEBLOB.
-	const auto import_key = [crypt](ApiCall &call, uint64_t provider, const std::vector<uint8_t> &blob, uint64_t exchange, uint64_t out) {
+	const auto import_key = [crypt](ApiCall &call, uint64_t provider, const std::vector<uint8_t> &blob, uint64_t exchange, uint64_t out, bool oaep = false) {
 		if (!crypt->providers.contains(provider)) {
 			call.fail(6);
 			return;
@@ -2379,6 +2464,17 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			CryptState::Key key{};
 			key.algorithm = algorithm;
 			key.secret.assign(blob.begin() + 12, blob.begin() + 12 + length);
+			const auto handle = crypt->next++;
+			crypt->keys[handle] = std::move(key);
+			call.store_pointer(out, handle);
+			call.ret(1);
+			return;
+		}
+		// SIMPLEBLOB: a session key sealed for the exchange key, the one given or else the provider's own.
+		if (blob.size() > 12 && blob[0] == 1) {
+			const auto given = crypt->keys.find(exchange);
+			const auto own = crypt->user_keys.find({provider, 1});
+			const auto *opener = given != crypt->keys.end() ? &given->second : !exchange && own != crypt->user_keys.end() ? &own->second : nullptr;
 			const auto handle = crypt->next++;
 			crypt->keys[handle] = std::move(key);
 			call.store_pointer(out, handle);
