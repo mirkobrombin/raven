@@ -97,8 +97,8 @@ from one table and goes on after the instruction, in this process and in a vCPU 
 BMI2 and LZCNT; no F16C** (PROVEN, `translate_cpuid` and `hvf_cpuid`, 0 failures: leaf 1 ECX 0x1c981201, EDX 0x07808101; leaf 7
 EBX 0x128; leaf 0x80000001 ECX 0x20; xgetbv(0) 7). BMI1 `b4da0021`, BMI2 `956ba798`, LZCNT `1ba1bc58`. Each was switched on in a
 commit of its own once its samples translated and its oracle families passed in
-this process and in a vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `26122295`, AVX2 `f7cd3e85`. AVX2 was
-reported one commit too early: a review then found vbroadcasti128 undecoded; it joined the samples (`80216673`) and was translated
+this process and in a vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `ad2eea8a`, AVX2 `f7cd3e85`. AVX2 was
+reported one commit too early: a review then found vbroadcasti128 undecoded; it joined the samples (`e64054f8`) and was translated
 (`ba394b7c`), so from `ba394b7c` on the AVX2 report holds for every sample. SSE4.2 was switched on with its `strings` family
 held to an Intel Xeon Platinum 8370C (run 44500206597, which agreed with Rosetta in all 1500 cases); an AMD EPYC 7763 confirmed it
 later (run 44501136642, the same agreement). The model requires each SSE level to come with
@@ -238,7 +238,7 @@ that xsave has the same is INFERRED from the SDM.
   catches the class: changing the quadword limit from 6 bits to 32 fails 50 of its 400 cases, the earlier families none.
 - **Later families** (after the FMA3 edges, so the earlier cases keep their numbers): sse3 500 (legacy and VEX at 128 and 256
   bits), ssse3 500, sse41 1000 (every SSE4.1 instruction, ptest followed by a setcc), sse42 400 (pcmpgtq, crc32 of every width),
-  popcnt 300 (16, 32 and 64 bits, then a setcc). Each was committed failing (`b5b1e6b8`, `88266640`, `8a2327d9`, `19e46e86`,
+  popcnt 300 (16, 32 and 64 bits, then a setcc). Each was committed failing (`b5b1e6b8`, `bd0ca456`, `8a2327d9`, `19e46e86`,
   `23856a23`: every case unsupported), then implemented. PROVEN at the end: `translate_x86_avx` 16976 cases (8488 in each
   ordering), 0 failures; `hvf_avx` 8488 cases, 0 failures.
 - **Legacy alignment.** x86 raises #GP for a legacy 16-byte operand that is not 16-byte aligned; Rosetta does not check. The first
@@ -368,7 +368,7 @@ BD), not VEX forms of SSE.
   these say only that the translated loop is close to the native one. That is about 20 ns per instruction at 32 mask bits
   (INFERRED: the call divided by 2048). x86 does each in a few cycles on Intel since Haswell and AMD since Zen 3, and earlier Zen
   cores microcode them (INFERRED from published instruction tables, not checked in this session; NOT measured here).
-- **Tests:** the `bmi` family (3000 cases, `83598012`, failing before `025d87d3` with every case unsupported, for example
+- **Tests:** the `bmi` family (3000 cases, `09c7f6a2`, failing before `025d87d3` with every case unsupported, for example
   `bmi: #17589 blsi eax, r12d: did not return (exit 6)`): every instruction at 32 and 64 bits, register and memory sources, and
   registers and memory set to zero, one bit, all ones, alternating bits, counts and bextr controls around 0, 32 and 64.
   `x86_avx_check.h` compares only the flags each instruction defines. On an AMD EPYC 7763 (run 44515104032) 492 cases differ
