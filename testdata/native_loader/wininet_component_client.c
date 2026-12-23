@@ -399,6 +399,9 @@ static int check_async(WORD port)
 	CHECK(buffers.dwBufferLength == 5 && body[0] == 'H' && body[4] == 'o');
 	closings = 0;
 	InternetCloseHandle(request);
+	// The thread that told of the last answer may still hold the request, which is told closed when it lets go.
+	for (int turn = 0; turn < 500 && !closings; ++turn)
+		Sleep(10);
 	CHECK(closings == 1);
 
 	// A request the server leaves without an answer ends when the program closes it.
