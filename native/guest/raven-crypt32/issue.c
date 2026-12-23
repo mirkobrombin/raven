@@ -84,3 +84,98 @@ BOOL WINAPI CryptExportPublicKeyInfo(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE handle, DWO
 {
 	return CryptExportPublicKeyInfoEx(handle, use, encoding, NULL, 0, NULL, info, size);
 }
+
+/* The name of a container nobody has yet, written as Windows writes an identifier. */
+static void new_container(WCHAR *name)
+{
+	static const char digits[] = "0123456789abcdef";
+	BYTE id[16];
+	DWORD at;
+
+	BCryptGenRandom(NULL, id, sizeof id, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	for (at = 0; at < sizeof id; ++at) {
+		if (at == 4 || at == 6 || at == 8 || at == 10)
+			*name++ = '-';
+		*name++ = digits[id[at] >> 4];
+		*name++ = digits[id[at] & 15];
+	}
+	*name = 0;
+}
+
+/* The key a certificate is made for when the program names it, or nothing at all, in place of a handle: it is made if it is not there. */
+static BOOL find_or_make_key(CRYPT_KEY_PROV_INFO *info, struct private_key *key)
+{
+	HCRYPTPROV provider;
+	HCRYPTKEY pair;
+
+	if (!CryptAcquireContextW(&provider, info->pwszContainerName, info->pwszProvName, info->dwProvType, info->dwFlags) &&
+		!CryptAcquireContextW(&provider, info->pwszContainerName, info->pwszProvName, info->dwProvType, info->dwFlags | CRYPT_NEWKEYSET))
+		return FALSE;
+	if (!CryptGetUserKey(provider, info->dwKeySpec, &pair) && !CryptGenKey(provider, info->dwKeySpec, 0, &pair)) {
+		CryptReleaseContext(provider, 0);
+		return FALSE;
+	}
+	CryptDestroyKey(pair);
+	*key = (struct private_key){provider, info->dwKeySpec};
+	return TRUE;
+}
+
+/* Time ::= UTCTime for the years 1950 to 2049, GeneralizedTime for the others. */
+static void put_time(struct buffer *to, const SYSTEMTIME *time)
+{
+	const BOOL shorter = time->wYear >= 1950 && time->wYear < 2050;
+	char text[24], *end;
+
+	end = shorter ? put_decimal(text, time->wYear % 100, 2) : put_decimal(text, time->wYear, 4);
+	end = put_decimal(put_decimal(end, time->wMonth, 2), time->wDay, 2);
+	end = put_decimal(put_decimal(put_decimal(end, time->wHour, 2), time->wMinute, 2), time->wSecond, 2);
+	*end++ = 'Z';
+	der_put(to, shorter ? 0x17 : 0x18, text, (DWORD)(end - text));
+}
+
+static void put_extensions(struct buffer *to, const CERT_EXTENSIONS *extensions)
+{
+	static const BYTE yes = 0xff;
+	const DWORD wrapped = der_open(to, 0xa3), list = der_open(to, DER_SEQUENCE);
+	DWORD at, start;
+
+	for (at = 0; at < extensions->cExtension; ++at) {
+		start = der_open(to, DER_SEQUENCE);
+		der_put_oid(to, extensions->rgExtension[at].pszObjId);
+		if (extensions->rgExtension[at].fCritical)
+			der_put(to, 0x01, &yes, 1);
+		der_put(to, DER_OCTETS, extensions->rgExtension[at].Value.pbData, extensions->rgExtension[at].Value.cbData);
+		der_close(to, start);
+	}
+	der_close(to, list);
+	der_close(to, wrapped);
+}
+
+/* TBSCertificate ::= SEQUENCE { [0] version, serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo, [3] extensions } */
+static BOOL put_certificate(struct buffer *to, const CERT_NAME_BLOB *name, const CRYPT_ALGORITHM_IDENTIFIER *algorithm, const SYSTEMTIME *from,
+	const SYSTEMTIME *until, const struct buffer *public_key, const CERT_EXTENSIONS *extensions)
+{
+	const DWORD whole = der_open(to, DER_SEQUENCE);
+	BYTE serial[16];
+	DWORD start;
+
+	/* A positive number that does not start with a zero byte. */
+	BCryptGenRandom(NULL, serial, sizeof serial, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	serial[0] = (serial[0] & 0x7f) | 0x40;
+	start = der_open(to, 0xa0);
+	der_put_number(to, CERT_V3);
+	der_close(to, start);
+	der_put(to, DER_INTEGER, serial, sizeof serial);
+	der_put_algorithm(to, algorithm);
+	buffer_put(to, name->pbData, name->cbData);
+	start = der_open(to, DER_SEQUENCE);
+	put_time(to, from);
+	put_time(to, until);
+	der_close(to, start);
+	buffer_put(to, name->pbData, name->cbData);
+	buffer_put(to, public_key->data, public_key->size);
+	if (extensions && extensions->cExtension)
+		put_extensions(to, extensions);
+	der_close(to, whole);
+	return !to->failed;
+}
