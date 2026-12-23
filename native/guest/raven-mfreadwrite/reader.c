@@ -739,3 +739,98 @@ static HRESULT add_stream(reader *self, DWORD index)
 	stream->video = SUCCEEDED(IMFMediaType_GetMajorType(stream->type, &major)) && same(&major, &MFMediaType_Video);
 	return S_OK;
 }
+
+static HRESULT make_reader(IMFMediaSource *source, IMFAttributes *attributes, BOOL own, IMFSourceReader **out)
+{
+	IMFPresentationDescriptor *presentation;
+	UINT32 keep = 0;
+	reader *self;
+	DWORD count, index;
+	HRESULT status = IMFMediaSource_CreatePresentationDescriptor(source, &presentation);
+	if (FAILED(status))
+		return status;
+	IMFPresentationDescriptor_GetStreamDescriptorCount(presentation, &count);
+	if (!(self = LocalAlloc(LPTR, sizeof *self + count * sizeof *self->streams))) {
+		IMFPresentationDescriptor_Release(presentation);
+		return E_OUTOFMEMORY;
+	}
+	self->face.lpVtbl = &reader_table;
+	self->listener = (listener){{&listener_table}, self, MAXDWORD};
+	self->references = PROGRAM + 1;
+	self->presentation = presentation;
+	self->source = source;
+	IMFMediaSource_AddRef(source);
+	InitializeCriticalSection(&self->lock);
+	InitializeConditionVariable(&self->arrived);
+	if (attributes) {
+		IMFAttributes_GetUnknown(attributes, &MF_SOURCE_READER_ASYNC_CALLBACK, &IID_IMFSourceReaderCallback, (void **)&self->callback);
+		IMFAttributes_GetUINT32(attributes, &MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, &keep);
+	}
+	self->closes_source = own || !keep;
+	if (FAILED(IMFMediaSource_QueryInterface(source, &IID_IRavenSource, (void **)&self->raven)))
+		self->raven = NULL;
+	for (index = 0; SUCCEEDED(status) && index < count; ++index)
+		status = add_stream(self, index);
+	if (SUCCEEDED(status))
+		status = IMFMediaSource_BeginGetEvent(source, &self->listener.face, NULL);
+	if (FAILED(status)) {
+		free_reader(self);
+		return status;
+	}
+	*out = &self->face;
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI MFCreateSourceReaderFromMediaSource(IMFMediaSource *source, IMFAttributes *attributes, IMFSourceReader **out)
+{
+	if (!source || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return make_reader(source, attributes, FALSE, out);
+}
+
+static HRESULT read_object(IUnknown *object, IMFAttributes *attributes, IMFSourceReader **out)
+{
+	IMFMediaSource *source;
+	HRESULT status = IUnknown_QueryInterface(object, &IID_IMFMediaSource, (void **)&source);
+	IUnknown_Release(object);
+	if (FAILED(status))
+		return status;
+	if (FAILED(status = make_reader(source, attributes, TRUE, out)))
+		IMFMediaSource_Shutdown(source);
+	IMFMediaSource_Release(source);
+	return status;
+}
+
+EXPORT HRESULT WINAPI MFCreateSourceReaderFromByteStream(IMFByteStream *bytes, IMFAttributes *attributes, IMFSourceReader **out)
+{
+	IMFSourceResolver *resolver;
+	MF_OBJECT_TYPE type;
+	IUnknown *object;
+	HRESULT status;
+	if (!bytes || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (FAILED(status = MFCreateSourceResolver(&resolver)))
+		return status;
+	status = IMFSourceResolver_CreateObjectFromByteStream(resolver, bytes, NULL,
+		MF_RESOLUTION_MEDIASOURCE | MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE, NULL, &type, &object);
+	IMFSourceResolver_Release(resolver);
+	return FAILED(status) ? status : read_object(object, attributes, out);
+}
+
+EXPORT HRESULT WINAPI MFCreateSourceReaderFromURL(LPCWSTR address, IMFAttributes *attributes, IMFSourceReader **out)
+{
+	IMFSourceResolver *resolver;
+	MF_OBJECT_TYPE type;
+	IUnknown *object;
+	HRESULT status;
+	if (!address || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (FAILED(status = MFCreateSourceResolver(&resolver)))
+		return status;
+	status = IMFSourceResolver_CreateObjectFromURL(resolver, address, MF_RESOLUTION_MEDIASOURCE, NULL, &type, &object);
+	IMFSourceResolver_Release(resolver);
+	return FAILED(status) ? status : read_object(object, attributes, out);
+}
