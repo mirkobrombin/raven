@@ -222,3 +222,95 @@ static HINTERNET get(HINTERNET connection, const WCHAR *path, DWORD flags)
 	}
 	return request;
 }
+
+static int check_http(HINTERNET session, WORD port)
+{
+	WCHAR text[256], url[128];
+	DWORD size = sizeof text, number = 0, room;
+	HINTERNET connection = InternetConnectW(session, L"127.0.0.1", port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0), request;
+	INTERNET_BUFFERSW buffers = {sizeof buffers};
+	CHECK(connection);
+	request = get(connection, L"/plain", 0);
+	CHECK(request);
+	CHECK(status_of(request) == 200);
+	lstrcpyW(text, L"X-Raven");
+	CHECK(HttpQueryInfoW(request, HTTP_QUERY_CUSTOM, text, &size, NULL) && !lstrcmpW(text, L"yes") && size == 6);
+	size = sizeof text;
+	CHECK(HttpQueryInfoW(request, HTTP_QUERY_CONTENT_TYPE, text, &size, NULL) && !lstrcmpW(text, L"text/plain"));
+	size = 4;
+	CHECK(!HttpQueryInfoW(request, HTTP_QUERY_CONTENT_TYPE, text, &size, NULL) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && size == 22);
+	size = sizeof text;
+	CHECK(!HttpQueryInfoW(request, HTTP_QUERY_ETAG, text, &size, NULL) && GetLastError() == ERROR_HTTP_HEADER_NOT_FOUND);
+	CHECK(InternetQueryDataAvailable(request, &number, 0, 0) && number == 5);
+	CHECK(body_is(request, "Hello"));
+	CHECK(!read_body(request));
+	size = sizeof text;
+	wsprintfW(url, L"http://127.0.0.1:%d/plain", port);
+	CHECK(InternetQueryOptionW(request, INTERNET_OPTION_URL, text, &size) && !lstrcmpW(text, url) && size == (DWORD)lstrlenW(url));
+	size = sizeof number;
+	CHECK(InternetQueryOptionW(request, INTERNET_OPTION_HANDLE_TYPE, &number, &size) && number == INTERNET_HANDLE_TYPE_HTTP_REQUEST);
+	CHECK(InternetCloseHandle(request));
+	CHECK(!InternetCloseHandle(request) && GetLastError() == ERROR_INVALID_HANDLE);
+
+	// Cookies: kept from an answer, sent back, and shown to the program unless they are the server's alone.
+	request = get(connection, L"/cookie", 0);
+	CHECK(request && body_is(request, "set"));
+	InternetCloseHandle(request);
+	request = get(connection, L"/echo-cookie", 0);
+	CHECK(request && body_is(request, "first=1; hidden=2"));
+	InternetCloseHandle(request);
+	request = get(connection, L"/echo-cookie", INTERNET_FLAG_NO_COOKIES);
+	CHECK(request && body_is(request, "none"));
+	InternetCloseHandle(request);
+	size = ARRAYSIZE(text);
+	CHECK(InternetGetCookieW(url, NULL, text, &size) && !lstrcmpW(text, L"first=1") && size == 8);
+	CHECK(InternetSetCookieW(url, L"first", L"gone; expires=Thu, 01-Jan-1970 00:00:01 GMT; path=/"));
+	size = ARRAYSIZE(text);
+	CHECK(!InternetGetCookieW(url, NULL, text, &size) && GetLastError() == ERROR_NO_MORE_ITEMS);
+
+	request = get(connection, L"/moved", 0);
+	CHECK(request && status_of(request) == 200 && body_is(request, "Hello"));
+	InternetCloseHandle(request);
+	request = get(connection, L"/moved", INTERNET_FLAG_NO_AUTO_REDIRECT);
+	CHECK(request && status_of(request) == 302);
+	InternetCloseHandle(request);
+	request = HttpOpenRequestW(connection, L"POST", L"/form", NULL, NULL, NULL, 0, 0);
+	CHECK(request && HttpSendRequestA(request, "Content-Type: text/plain", (DWORD)-1, "x", 1) && status_of(request) == 200 && body_is(request, "Hello"));
+	InternetCloseHandle(request);
+
+	// Credentials: given with a request after the server asked for them, and with the connection.
+	request = get(connection, L"/basic", 0);
+	CHECK(request && status_of(request) == 401);
+	CHECK(InternetSetOptionW(request, INTERNET_OPTION_USERNAME, (void *)L"user", 4) && InternetSetOptionW(request, INTERNET_OPTION_PASSWORD, (void *)L"secret", 6));
+	CHECK(HttpSendRequestW(request, NULL, 0, NULL, 0) && status_of(request) == 200 && body_is(request, "basic"));
+	InternetCloseHandle(request);
+	{
+		HINTERNET known = InternetConnectA(session, "127.0.0.1", port, "user", "secret", INTERNET_SERVICE_HTTP, 0, 0);
+		request = known ? get(known, L"/digest", 0) : NULL;
+		CHECK(request && status_of(request) == 200 && body_is(request, "digest"));
+		// What was opened on a connection closes with it.
+		InternetCloseHandle(known);
+		CHECK(!InternetCloseHandle(request));
+	}
+
+	// An upload in parts, whose length is known when it ends.
+	request = HttpOpenRequestW(connection, L"POST", L"/upload", NULL, NULL, NULL, 0, 0);
+	buffers.dwBufferTotal = 11;
+	CHECK(request && HttpSendRequestExW(request, &buffers, NULL, 0, 0));
+	CHECK(InternetWriteFile(request, "Hello ", 6, &number) && number == 6 && InternetWriteFile(request, "Raven", 5, &number) && number == 5);
+	CHECK(HttpEndRequestW(request, NULL, 0, 0) && status_of(request) == 201 && body_is(request, "Hello Raven"));
+	InternetCloseHandle(request);
+
+	number = TRUE;
+	CHECK(InternetSetOptionW(connection, INTERNET_OPTION_HTTP_DECODING, &number, sizeof number));
+	request = get(connection, L"/packed", 0);
+	CHECK(request && status_of(request) == 200 && body_is(request, "unpacked unpacked unpacked"));
+	InternetCloseHandle(request);
+	number = FALSE;
+	CHECK(InternetSetOptionW(connection, INTERNET_OPTION_HTTP_DECODING, &number, sizeof number));
+
+	request = get(connection, L"/letters", 0);
+	CHECK(request && InternetReadFile(request, body, 3, &number) && number == 3 && body[2] == 'c');
+	CHECK(InternetSetFilePointer(request, 20, NULL, FILE_BEGIN, 0) == 20);
+	CHECK(body_is(request, "uvwxyz"));
+	InternetCloseHandle(request);
