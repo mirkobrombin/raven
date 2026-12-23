@@ -1565,6 +1565,14 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			} else if (type == find_key_identifier && call[4]) {
 				match = blob(call[4]) == key_identifier(certificate.get());
 			} else if (type == find_identifier && call[4]) {
+				// CERT_ID: CERT_ID_ISSUER_SERIAL_NUMBER (1), _KEY_IDENTIFIER (2) or _SHA1_HASH (3), then its blobs.
+				const uint32_t kind = call.load<uint32_t>(call[4]);
+				const uint64_t value = call[4] + width;
+				std::vector<uint8_t> hash(SHA_DIGEST_LENGTH);
+				SHA1(certificates[next].data(), certificates[next].size(), hash.data());
+				match = kind == 1 ? blob(value) == der_encoding(i2d_X509_NAME, X509_get_issuer_name(certificate.get())) &&
+					blob(value + 2 * width) == serial_bytes(X509_get_serialNumber(certificate.get())) :
+					kind == 2 ? blob(value) == key_identifier(certificate.get()) : kind == 3 && blob(value) == hash;
 			}
 			if (match) {
 				call.ret(make_context(call, certificates[next], call[0]));
@@ -1681,6 +1689,9 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		return true;
 	};
 	register_certificates_api(registry, context);
+	register_revocation_api(registry, context);
+	register_system_stores_api(registry, context, hive);
+	register_certificate_files_api(registry, context);
 	register_certificate_codec_api(registry, context);
 	register_certificate_names_api(registry, context);
 	registry.add("CryptProtectData", 7, [blob_in, blob_out](ApiCall &call) {
@@ -1761,7 +1772,7 @@ std::optional<std::vector<uint8_t>> open_data(std::span<const uint8_t>, std::spa
 	return std::nullopt;
 }
 
-void register_crypt32_api(ApiRegistry &, KernelContext &)
+void register_crypt32_api(ApiRegistry &, KernelContext &, NativeRegistry &)
 {
 }
 
