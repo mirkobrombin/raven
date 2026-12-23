@@ -177,3 +177,100 @@ static BOOL buffer_reserve(struct buffer *to, DWORD more)
 	SetLastError(ERROR_OUTOFMEMORY);
 	return FALSE;
 }
+
+void buffer_put(struct buffer *to, const void *data, DWORD size)
+{
+	if (!size || !buffer_reserve(to, size))
+		return;
+	CopyMemory(to->data + to->size, data, size);
+	to->size += size;
+}
+
+/* Starts an element whose length is known only once what it holds is written; der_close puts the length in. */
+DWORD der_open(struct buffer *to, BYTE tag)
+{
+	buffer_put(to, &tag, 1);
+	return to->size;
+}
+
+void der_close(struct buffer *to, DWORD start)
+{
+	BYTE length[5];
+	DWORD size, count = 0, value;
+
+	if (to->failed)
+		return;
+	size = to->size - start;
+	if (size < 0x80) {
+		length[count++] = (BYTE)size;
+	} else {
+		for (value = size; value; value >>= 8)
+			++count;
+		length[0] = (BYTE)(0x80 | count);
+		for (value = count; value; --value)
+			length[value] = (BYTE)(size >> 8 * (count - value));
+		++count;
+	}
+	if (!buffer_reserve(to, count))
+		return;
+	MoveMemory(to->data + start + count, to->data + start, size);
+	CopyMemory(to->data + start, length, count);
+	to->size += count;
+}
+
+void der_put(struct buffer *to, BYTE tag, const void *data, DWORD size)
+{
+	const DWORD start = der_open(to, tag);
+	buffer_put(to, data, size);
+	der_close(to, start);
+}
+
+void der_put_number(struct buffer *to, DWORD value)
+{
+	BYTE bytes[5] = {0, (BYTE)(value >> 24), (BYTE)(value >> 16), (BYTE)(value >> 8), (BYTE)value};
+	DWORD skip = 0;
+
+	while (skip < 4 && !bytes[skip] && !(bytes[skip + 1] & 0x80))
+		++skip;
+	der_put(to, DER_INTEGER, bytes + skip, 5 - skip);
+}
+
+void der_put_oid(struct buffer *to, const char *text)
+{
+	const DWORD start = der_open(to, DER_OID);
+	DWORD value = 0, index = 0, root = 0;
+	BYTE bytes[5];
+	int count;
+
+	for (;; ++text) {
+		if (*text >= '0' && *text <= '9') {
+			value = value * 10 + (*text - '0');
+			continue;
+		}
+		if (!index) {
+			root = value * 40;
+		} else {
+			value += index == 1 ? root : 0;
+			for (count = 0; !count || value; value >>= 7, ++count)
+				bytes[4 - count] = (BYTE)((value & 0x7f) | (count ? 0x80 : 0));
+			buffer_put(to, bytes + 5 - count, count);
+		}
+		++index;
+		value = 0;
+		if (*text != '.')
+			break;
+	}
+	der_close(to, start);
+}
+
+/* An algorithm without parameters is written with a null in their place, as Windows writes it. */
+void der_put_algorithm(struct buffer *to, const CRYPT_ALGORITHM_IDENTIFIER *algorithm)
+{
+	const DWORD start = der_open(to, DER_SEQUENCE);
+	der_put_oid(to, algorithm->pszObjId);
+	if (algorithm->Parameters.cbData)
+		buffer_put(to, algorithm->Parameters.pbData, algorithm->Parameters.cbData);
+	else
+		der_put(to, DER_NULL, NULL, 0);
+	der_close(to, start);
+}
