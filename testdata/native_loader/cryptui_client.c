@@ -171,3 +171,21 @@ static int check_place(const CERT_CONTEXT *certificate)
 	CertFreeCertificateContext(bare);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	const CERT_CONTEXT *const first = make(L"CN=Raven One"), *const second = make(L"CN=Raven Two");
+	const HMODULE library = LoadLibraryW(L"cryptui.dll");
+	int line;
+
+	CHECK(first && second && library);
+	view = (void *)GetProcAddress(library, "CryptUIDlgViewCertificateW");
+	choose = (void *)GetProcAddress(library, "CryptUIDlgSelectCertificateFromStore");
+	export_to = (void *)GetProcAddress(library, "CryptUIWizExport");
+	import_from = (void *)GetProcAddress(library, "CryptUIWizImport");
+	CHECK(view && choose && export_to && import_from);
+	line = check_windows(first, second);
+	if (!line)
+		line = check_files(first);
+	return line ? line : check_place(second);
+}
