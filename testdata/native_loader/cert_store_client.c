@@ -164,3 +164,77 @@ static void check_name(HCERTSTORE store)
 	CHECK(certificate && CertGetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, name, &size) && !lstrcmpW(name, L"A friend"));
 	CertFreeCertificateContext(certificate);
 }
+
+static void check_saving(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list)
+{
+	static BYTE bytes[16384], element[8192];
+	const LPCSTR providers[] = {CERT_STORE_PROV_SERIALIZED, CERT_STORE_PROV_PKCS7};
+	CRYPT_DATA_BLOB name = {sizeof L"A friend", (BYTE *)L"A friend"}, blob = {0, bytes};
+	HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL), read;
+	const CERT_CONTEXT *made = NULL;
+	WCHAR path[MAX_PATH];
+	DWORD form, size = sizeof element, kind = 0;
+	HCRYPTMSG message;
+
+	CHECK(CertSetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, 0, &name));
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL) && CertAddCRLContextToStore(store, list, CERT_STORE_ADD_ALWAYS, NULL));
+	for (form = CERT_STORE_SAVE_AS_STORE; form <= CERT_STORE_SAVE_AS_PKCS7; ++form) {
+		CRYPT_DATA_BLOB wanted = {0};
+		CHECK(CertSaveStore(store, PKCS_7_ASN_ENCODING, form, CERT_STORE_SAVE_TO_MEMORY, &wanted, 0) && wanted.cbData > certificate->cbCertEncoded + list->cbCrlEncoded);
+		blob.cbData = wanted.cbData - 1;
+		CHECK(!CertSaveStore(store, PKCS_7_ASN_ENCODING, form, CERT_STORE_SAVE_TO_MEMORY, &blob, 0) && GetLastError() == ERROR_MORE_DATA);
+		blob.cbData = sizeof bytes;
+		CHECK(CertSaveStore(store, PKCS_7_ASN_ENCODING, form, CERT_STORE_SAVE_TO_MEMORY, &blob, 0) && blob.cbData == wanted.cbData);
+		read = CertOpenStore(providers[form - 1], PKCS_7_ASN_ENCODING, 0, 0, &blob);
+		CHECK(read && count(read) == 11);
+		check_name(read);
+		CertCloseStore(read, 0);
+	}
+	/* What is in the buffer now is a message. */
+	message = CryptMsgOpenToDecode(PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL);
+	CHECK(message && CryptMsgUpdate(message, bytes, blob.cbData, TRUE));
+	read = CertOpenStore(CERT_STORE_PROV_MSG, PKCS_7_ASN_ENCODING, 0, 0, message);
+	CHECK(read && count(read) == 11);
+	CertCloseStore(read, 0);
+	CryptMsgClose(message);
+	CHECK(GetTempPathW(MAX_PATH - 32, path) && lstrcatW(path, L"raven-store.sst"));
+	CHECK(CertSaveStore(store, 0, CERT_STORE_SAVE_AS_STORE, CERT_STORE_SAVE_TO_FILENAME_W, path, 0));
+	CertCloseStore(store, 0);
+	store = CertOpenStore(CERT_STORE_PROV_FILENAME_W, 0, 0, CERT_FILE_STORE_COMMIT_ENABLE_FLAG, path);
+	CHECK(store && count(store) == 11);
+	check_name(store);
+	CHECK(CertDeleteCRLFromStore(CertEnumCRLsInStore(store, NULL)) && CertCloseStore(store, 0));
+	store = CertOpenStore(CERT_STORE_PROV_FILENAME_W, 0, 0, CERT_STORE_READONLY_FLAG, path);
+	CHECK(store && count(store) == 10 && CertCloseStore(store, 0));
+	CHECK(DeleteFileW(path));
+	CHECK(!CertOpenStore(CERT_STORE_PROV_FILENAME_W, 0, 0, CERT_STORE_OPEN_EXISTING_FLAG, path) && GetLastError() == ERROR_FILE_NOT_FOUND);
+	CHECK(CertSerializeCertificateStoreElement(certificate, 0, element, &size));
+	CHECK(CertAddSerializedElementToStore(NULL, element, size, CERT_STORE_ADD_ALWAYS, 0, CERT_STORE_ALL_CONTEXT_FLAG, &kind, (const void **)&made));
+	CHECK(kind == CERT_STORE_CERTIFICATE_CONTEXT && made->cbCertEncoded == certificate->cbCertEncoded);
+	CertFreeCertificateContext(made);
+}
+
+struct listing {
+	BOOL personal, own;
+};
+
+static BOOL WINAPI list_store(const void *name, DWORD flags, PCERT_SYSTEM_STORE_INFO information, void *reserved, void *argument)
+{
+	struct listing *found = argument;
+
+	found->personal |= !lstrcmpiW(name, L"My") && flags == CERT_SYSTEM_STORE_CURRENT_USER;
+	found->own |= !lstrcmpW(name, L"RavenStore");
+	return TRUE;
+}
+
+static BOOL trusted(const CERT_CONTEXT *certificate)
+{
+	CERT_CHAIN_PARA how = {sizeof how};
+	const CERT_CHAIN_CONTEXT *chain;
+	BOOL good;
+
+	CHECK(CertGetCertificateChain(NULL, certificate, NULL, NULL, &how, 0, NULL, &chain));
+	good = !(chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_UNTRUSTED_ROOT);
+	CertFreeCertificateChain(chain);
+	return good;
+}
