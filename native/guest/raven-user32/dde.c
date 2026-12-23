@@ -367,3 +367,97 @@ static void server_found(struct port *port, HWND server, ATOM service, ATOM topi
 	GlobalDeleteAtom(service);
 	GlobalDeleteAtom(topic);
 }
+
+static LRESULT CALLBACK conversation_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	struct port *port = (struct port *)GetWindowLongPtrW(window, 0);
+	struct conversation *conversation;
+	UINT_PTR first = 0, second = 0;
+	if (!port || message <= WM_DDE_INITIATE || message > WM_DDE_LAST)
+		return DefWindowProcW(window, message, wparam, lparam);
+	for (conversation = port->instance->conversations; conversation; conversation = conversation->next)
+		if (conversation->port == port && conversation->peer == (HWND)wparam && !conversation->ended)
+			break;
+	if (!conversation) {
+		if (message == WM_DDE_ACK && port->found)
+			server_found(port, (HWND)wparam, LOWORD(lparam), HIWORD(lparam));
+		return 0;
+	}
+	++conversation->uses;
+	if (message == WM_DDE_TERMINATE) {
+		partner_ended(conversation);
+	} else if (!conversation->client && message != WM_DDE_ACK) {
+		dde_serve(conversation, message, lparam);
+	} else if (message == WM_DDE_ACK || message == WM_DDE_DATA) {
+		UnpackDDElParam(message, lparam, &first, &second);
+		FreeDDElParam(message, lparam);
+		if (message == WM_DDE_DATA)
+			dde_received(conversation, (HGLOBAL)first, (ATOM)second);
+		else if (conversation->client)
+			dde_answered(conversation, (WORD)first, second);
+		else
+			dde_update_answered(conversation, (ATOM)second);
+	}
+	dde_release_conversation(conversation);
+	return 0;
+}
+
+/* ---- instances and service names ---- */
+
+static LRESULT CALLBACK name_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	struct instance *instance = (struct instance *)GetWindowLongPtrW(window, 0);
+	if (instance && message == WM_DDE_INITIATE) {
+		dde_serve_connection(instance, (HWND)wparam, LOWORD(lparam), HIWORD(lparam));
+		return 0;
+	}
+	if (instance && message == service_message && service_message) {
+		/* The name and the one of this server alone travel with a reference each, which goes here. */
+		if (!(instance->flags & (wparam ? CBF_SKIP_REGISTRATIONS : CBF_SKIP_UNREGISTRATIONS)))
+			dde_call(instance, wparam ? XTYP_REGISTER : XTYP_UNREGISTER, 0, NULL, LOWORD(lparam), HIWORD(lparam), NULL, 0, 0);
+		GlobalDeleteAtom(LOWORD(lparam));
+		GlobalDeleteAtom(HIWORD(lparam));
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* The name that reaches one server alone: the service's with the number of the server's window. */
+static ATOM own_name(const struct instance *instance, ATOM service)
+{
+	WCHAR text[280];
+	if (!GlobalGetAtomNameW(service, text, 240))
+		return 0;
+	wsprintfW(text + lstrlenW(text), L":(%x)", (DWORD)(ULONG_PTR)instance->window);
+	return GlobalAddAtomW(text);
+}
+
+struct announcement {
+	struct instance *from;
+	ATOM service;
+	BOOL came;
+};
+
+static BOOL CALLBACK announce_to(HWND window, LPARAM parameter)
+{
+	const struct announcement *what = (const struct announcement *)parameter;
+	WCHAR name[32];
+	ATOM service, own;
+	if (window == what->from->window || !GetClassNameW(window, name, ARRAYSIZE(name)) || lstrcmpiW(name, name_window))
+		return TRUE;
+	service = dde_copy_atom(what->service);
+	own = own_name(what->from, what->service);
+	if (GetWindowThreadProcessId(window, NULL) == GetCurrentThreadId()) {
+		SendMessageW(window, service_message, what->came, MAKELPARAM(service, own));
+	} else if (!PostMessageW(window, service_message, what->came, MAKELPARAM(service, own))) {
+		GlobalDeleteAtom(service);
+		GlobalDeleteAtom(own);
+	}
+	return TRUE;
+}
+
+static void announce(struct instance *instance, ATOM service, BOOL came)
+{
+	const struct announcement what = {instance, service, came};
+	EnumWindows(announce_to, (LPARAM)&what);
+}
