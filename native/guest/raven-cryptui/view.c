@@ -263,3 +263,43 @@ EXPORT BOOL WINAPI CryptUIDlgViewCertificateW(PCCRYPTUI_VIEWCERTIFICATE_STRUCTW 
 		return fail(ERROR_INVALID_PARAMETER);
 	return view_certificate(info->hwndParent, info->szTitle, info->pCertContext, info->dwFlags);
 }
+
+EXPORT BOOL WINAPI CryptUIDlgViewCertificateA(PCCRYPTUI_VIEWCERTIFICATE_STRUCTA info, WINBOOL *changed)
+{
+	WCHAR *title;
+	BOOL done;
+
+	if (changed)
+		*changed = FALSE;
+	if (!info || info->dwSize < FIELD_OFFSET(CRYPTUI_VIEWCERTIFICATE_STRUCTA, rgszPurposes) || !info->pCertContext)
+		return fail(ERROR_INVALID_PARAMETER);
+	title = widen(info->szTitle);
+	done = view_certificate(info->hwndParent, title, info->pCertContext, info->dwFlags);
+	release(title);
+	return done;
+}
+
+EXPORT BOOL WINAPI CryptUIDlgViewContext(DWORD kind, const void *context, HWND owner, LPCWSTR title, DWORD flags, void *reserved)
+{
+	struct text text = {0};
+	INT_PTR answer;
+
+	if (!context)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (kind == CERT_STORE_CERTIFICATE_CONTEXT)
+		return view_certificate(owner, title, context, flags);
+	/* No store holds trust lists, so a program has none to show. */
+	if (kind != CERT_STORE_CRL_CONTEXT)
+		return fail(kind == CERT_STORE_CTL_CONTEXT ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+	describe_list(&text, context);
+	answer = show(owner, title ? title : L"Certificate Revocation List", &text, FALSE);
+	release(text.data);
+	return answer != -1;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		this_module = instance;
+	return TRUE;
+}
