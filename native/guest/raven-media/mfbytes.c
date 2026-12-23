@@ -277,3 +277,87 @@ static HRESULT WINAPI bytes_begin_read(IMFByteStream *self, BYTE *bytes, ULONG s
 }
 
 static HRESULT WINAPI bytes_end_read(IMFByteStream *self, IMFAsyncResult *result, ULONG *done) { return end_transfer(result, FALSE, done); }
+
+static HRESULT WINAPI bytes_write(IMFByteStream *self, const BYTE *bytes, ULONG size, ULONG *done)
+{
+	if (!done || (!bytes && size))
+		return E_INVALIDARG;
+	*done = 0;
+	WITH_STREAM(self, stream->capabilities & MFBYTESTREAM_IS_WRITABLE ? IStream_Write(stream->stream, bytes, size, done) : E_ACCESSDENIED);
+}
+
+static HRESULT WINAPI bytes_begin_write(IMFByteStream *self, const BYTE *bytes, ULONG size, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return begin_transfer((byte_stream *)self, (BYTE *)bytes, size, TRUE, callback, state);
+}
+
+static HRESULT WINAPI bytes_end_write(IMFByteStream *self, IMFAsyncResult *result, ULONG *done) { return end_transfer(result, TRUE, done); }
+
+static HRESULT WINAPI bytes_seek(IMFByteStream *self, MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD flags, QWORD *out)
+{
+	if (origin != msoBegin && origin != msoCurrent)
+		return E_INVALIDARG;
+	WITH_STREAM(self, move(stream->stream, offset, origin == msoBegin ? STREAM_SEEK_SET : STREAM_SEEK_CUR, out));
+}
+
+static HRESULT WINAPI bytes_flush(IMFByteStream *self) { WITH_STREAM(self, IStream_Commit(stream->stream, STGC_DEFAULT)); }
+
+static IMFByteStreamVtbl bytes_table = {
+	bytes_query, bytes_reference, bytes_release, bytes_capabilities, bytes_length, bytes_set_length, bytes_position, bytes_set_position, bytes_ended,
+	bytes_read, bytes_begin_read, bytes_end_read, bytes_write, bytes_begin_write, bytes_end_write, bytes_seek, bytes_flush, bytes_close
+};
+
+/* ---- its attributes ---- */
+
+static HRESULT WINAPI about_query(IMFAttributes *self, REFIID iid, void **out) { return bytes_query(&stream_of_attributes(self)->face, iid, out); }
+static ULONG WINAPI about_reference(IMFAttributes *self) { return bytes_reference(&stream_of_attributes(self)->face); }
+static ULONG WINAPI about_release(IMFAttributes *self) { return bytes_release(&stream_of_attributes(self)->face); }
+
+/* These methods are called on the second face of the object. */
+#undef FORWARD
+#define FORWARD(prefix, iface, type, name, parameters, arguments) \
+static HRESULT WINAPI prefix##_##name parameters { IMFAttributes *store = stream_of_attributes(self)->attributes; return store->lpVtbl->name arguments; }
+FORWARD_ATTRIBUTES(about, IMFAttributes, byte_stream)
+
+static IMFAttributesVtbl about_table = {about_query, about_reference, about_release, ATTRIBUTE_METHODS(about)};
+
+/* ---- making them ---- */
+
+static HRESULT make_stream(IStream *over, DWORD capabilities, IMFByteStream **out)
+{
+	byte_stream *stream = LocalAlloc(LPTR, sizeof *stream);
+	HRESULT status = stream ? MFCreateAttributes(&stream->attributes, 4) : E_OUTOFMEMORY;
+	if (FAILED(status)) {
+		LocalFree(stream);
+		return status;
+	}
+	stream->face.lpVtbl = &bytes_table;
+	stream->attributes_face.lpVtbl = &about_table;
+	stream->references = 1;
+	stream->capabilities = capabilities;
+	stream->stream = over;
+	IStream_AddRef(over);
+	InitializeCriticalSection(&stream->lock);
+	*out = &stream->face;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreateMFByteStreamOnStream(IStream *over, IMFByteStream **out)
+{
+	STATSTG about;
+	DWORD capabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE;
+	if (!over || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (FAILED(IStream_Stat(over, &about, STATFLAG_NONAME)) || about.grfMode & (STGM_WRITE | STGM_READWRITE))
+		capabilities |= MFBYTESTREAM_IS_WRITABLE;
+	return make_stream(over, capabilities, out);
+}
+
+/* What a program names a file by is its path or its file: address. */
+static HRESULT path_of(LPCWSTR name, WCHAR *path, DWORD room)
+{
+	if (PathIsURLW(name))
+		return PathCreateFromUrlW(name, path, &room, 0);
+	return lstrlenW(name) < (int)room ? (lstrcpyW(path, name), S_OK) : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+}
