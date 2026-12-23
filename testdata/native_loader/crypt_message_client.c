@@ -173,6 +173,16 @@ static const CERT_CONTEXT *stored_key(LPCWSTR algorithm, LPCWSTR name, LPCSTR si
 	return certificate;
 }
 
+/* A program without a signature is looked into and is none of the objects asked for. */
+static void check_unsigned(void)
+{
+	static BYTE program[1024] = "MZ";
+	CERT_BLOB blob = {sizeof program, program};
+
+	CHECK(!CryptQueryObject(CERT_QUERY_OBJECT_BLOB, &blob, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_ALL, 0, NULL, NULL, NULL, NULL, NULL, NULL));
+	CHECK(GetLastError() == (DWORD)CRYPT_E_NO_MATCH);
+}
+
 int raven_entry(void)
 {
 	CRYPT_KEY_PROV_INFO info = {L"RavenMessageKey", NULL, PROV_RSA_AES, 0, 0, NULL, AT_KEYEXCHANGE};
@@ -188,6 +198,7 @@ int raven_entry(void)
 	check_signature(certificate);
 	check_handle(certificate);
 	check_digest();
+	check_unsigned();
 	check_envelope(certificate);
 	CertFreeCertificateContext(certificate);
 	certificate = stored_key(BCRYPT_RSA_ALGORITHM, L"RavenStoredRsa", szOID_RSA_SHA256RSA);
