@@ -73,3 +73,43 @@ uint32_t bits_of(const MediaStream &stream)
 	const auto digit = stream.sample_format.find_first_of("0123456789");
 	return stream.name == "audio/x-raw" && digit != std::string::npos ? uint32_t(std::stoul(stream.sample_format.substr(digit))) : uint32_t(stream.depth);
 }
+
+// The caps of what a stream is decoded into; none for a format its kind of stream does not have.
+std::optional<std::string> caps_of(const RavenMediaChoice &choice, bool video)
+{
+	const auto with = [](std::string caps, const char *member, uint32_t value) {
+		return value ? caps + ',' + member + '=' + std::to_string(value) : caps;
+	};
+	if (video) {
+		for (const auto &raw : raw_video)
+			if (raw.code == choice.format)
+				return with(with(std::string("video/x-raw,format=") + raw.name, "width", choice.width), "height", choice.height);
+		return std::nullopt;
+	}
+	std::string format;
+	if (choice.format == RAVEN_MEDIA_FLOAT && (!choice.bits || choice.bits == 32))
+		format = "F32LE";
+	else if (choice.format == RAVEN_MEDIA_PCM && (choice.bits == 16 || choice.bits == 24 || choice.bits == 32))
+		format = "S" + std::to_string(choice.bits) + "LE";
+	else if (choice.format == RAVEN_MEDIA_PCM && (!choice.bits || choice.bits == 8))
+		format = choice.bits ? "U8" : "S16LE";
+	else
+		return std::nullopt;
+	return with(with("audio/x-raw,layout=interleaved,format=" + format, "rate", choice.rate), "channels", choice.channels);
+}
+
+template <typename Value> std::span<const uint8_t> bytes_of(const Value &value) { return {reinterpret_cast<const uint8_t *>(&value), sizeof value}; }
+
+int64_t units(int64_t nanoseconds) { return nanoseconds < 0 ? -1 : nanoseconds / 100; }
+
+uint32_t state_code(MediaDecoder::State state)
+{
+	switch (state) {
+	case MediaDecoder::State::ready: return RAVEN_MEDIA_READY;
+	case MediaDecoder::State::ended: return RAVEN_MEDIA_ENDED;
+	case MediaDecoder::State::failed: return RAVEN_MEDIA_FAILED;
+	default: return RAVEN_MEDIA_WAITING;
+	}
+}
+
+}
