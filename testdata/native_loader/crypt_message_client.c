@@ -71,3 +71,89 @@ static void check_signature(const CERT_CONTEXT *certificate)
 		++sizes[0];
 	}
 }
+
+/* The same message read through a handle, with its attributes, its content changed and an attribute added after the fact. */
+static void check_handle(const CERT_CONTEXT *certificate)
+{
+	static BYTE info_bytes[4096];
+	static const BYTE added[] = {0x30, 0x0d, 0x06, 0x06, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x01, 0x31, 0x03, 0x02, 0x01, 0x07};
+	CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR_PARA adding = {sizeof adding, 0, {sizeof added, (BYTE *)added}};
+	const CMSG_SIGNER_INFO *info = (const CMSG_SIGNER_INFO *)info_bytes;
+	DWORD size = sign(certificate, FALSE, TRUE), number = 0, count = sizeof number;
+	HCRYPTMSG message = CryptMsgOpenToDecode(PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL);
+
+	CHECK(message && !CryptMsgUpdate(message, signed_message, 8, FALSE) && GetLastError() == (DWORD)CRYPT_E_MSG_ERROR);
+	CHECK(CryptMsgUpdate(message, signed_message, size, TRUE));
+	CHECK(CryptMsgGetParam(message, CMSG_TYPE_PARAM, 0, &number, &count) && number == CMSG_SIGNED);
+	count = 1;
+	CHECK(!CryptMsgGetParam(message, CMSG_CERT_COUNT_PARAM, 0, &number, &count) && GetLastError() == ERROR_MORE_DATA && count == 4);
+	CHECK(CryptMsgGetParam(message, CMSG_CERT_COUNT_PARAM, 0, &number, &count) && number == 1);
+	count = sizeof info_bytes;
+	CHECK(CryptMsgGetParam(message, CMSG_SIGNER_INFO_PARAM, 0, info_bytes, &count));
+	CHECK(info->dwVersion == 1 && info->AuthAttrs.cAttr == 3 && !info->UnauthAttrs.cAttr);
+	CHECK(!lstrcmpA(info->HashAlgorithm.pszObjId, szOID_NIST_sha256));
+	CHECK(info->SerialNumber.cbData == certificate->pCertInfo->SerialNumber.cbData &&
+		same(info->SerialNumber.pbData, certificate->pCertInfo->SerialNumber.pbData, info->SerialNumber.cbData));
+	CHECK(CryptMsgControl(message, 0, CMSG_CTRL_VERIFY_SIGNATURE, certificate->pCertInfo));
+	CHECK(CryptMsgControl(message, 0, CMSG_CTRL_ADD_SIGNER_UNAUTH_ATTR, &adding));
+	count = sizeof info_bytes;
+	CHECK(CryptMsgGetParam(message, CMSG_SIGNER_INFO_PARAM, 0, info_bytes, &count));
+	CHECK(info->UnauthAttrs.cAttr == 1 && !lstrcmpA(info->UnauthAttrs.rgAttr[0].pszObjId, "1.3.6.1.4.1.1"));
+	size = sizeof signed_message;
+	CHECK(CryptMsgGetParam(message, CMSG_ENCODED_MESSAGE, 0, signed_message, &size));
+	CHECK(CryptMsgDuplicate(message) == message && CryptMsgClose(message) && CryptMsgClose(message));
+	message = CryptMsgOpenToDecode(PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL);
+	CHECK(CryptMsgUpdate(message, signed_message, size, TRUE));
+	CHECK(CryptMsgControl(message, 0, CMSG_CTRL_VERIFY_SIGNATURE, certificate->pCertInfo));
+	CryptMsgClose(message);
+}
+
+static BYTE streamed[8192];
+static DWORD streamed_size;
+
+static BOOL WINAPI take(const void *argument, BYTE *data, DWORD size, BOOL final)
+{
+	while (size--)
+		streamed[streamed_size++] = *data++;
+	return TRUE;
+}
+
+/* A digested message written and read as a stream. */
+static void check_digest(void)
+{
+	CMSG_HASHED_ENCODE_INFO info = {sizeof info, 0, {szOID_NIST_sha256}};
+	CMSG_STREAM_INFO stream = {CMSG_INDEFINITE_LENGTH, take, NULL};
+	HCRYPTMSG message = CryptMsgOpenToEncode(PKCS_7_ASN_ENCODING, 0, CMSG_HASHED, &info, NULL, &stream);
+	BYTE digest[32], again[32];
+	DWORD size = sizeof digest, count = sizeof again;
+
+	CHECK(message && CryptMsgUpdate(message, text, 10, FALSE) && CryptMsgUpdate(message, text + 10, sizeof text - 10, TRUE) && streamed_size);
+	CHECK(CryptMsgGetParam(message, CMSG_COMPUTED_HASH_PARAM, 0, digest, &size) && size == 32);
+	CryptMsgClose(message);
+	message = CryptMsgOpenToDecode(PKCS_7_ASN_ENCODING, 0, 0, 0, NULL, NULL);
+	CHECK(CryptMsgUpdate(message, streamed, streamed_size, TRUE) && CryptMsgControl(message, 0, CMSG_CTRL_VERIFY_HASH, NULL));
+	CHECK(CryptMsgGetParam(message, CMSG_HASH_DATA_PARAM, 0, again, &count) && count == 32 && same(digest, again, 32));
+	CryptMsgClose(message);
+}
+
+static void check_envelope(const CERT_CONTEXT *certificate)
+{
+	static LPCSTR const ciphers[] = {szOID_NIST_AES256_CBC, szOID_NIST_AES128_CBC, szOID_RSA_DES_EDE3_CBC};
+	CRYPT_ENCRYPT_MESSAGE_PARA how = {sizeof how, PKCS_7_ASN_ENCODING | X509_ASN_ENCODING};
+	HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	CRYPT_DECRYPT_MESSAGE_PARA opening = {sizeof opening, PKCS_7_ASN_ENCODING | X509_ASN_ENCODING, 1, &store};
+	const CERT_CONTEXT *used = NULL;
+	DWORD size, opened_size, at;
+
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL));
+	for (at = 0; at < ARRAYSIZE(ciphers); ++at) {
+		how.ContentEncryptionAlgorithm.pszObjId = (LPSTR)ciphers[at];
+		size = sizeof signed_message;
+		CHECK(CryptEncryptMessage(&how, 1, &certificate, text, sizeof text, signed_message, &size));
+		opened_size = sizeof opened;
+		CHECK(CryptDecryptMessage(&opening, signed_message, size, opened, &opened_size, &used));
+		CHECK(opened_size == sizeof text && same(opened, text, sizeof text) && used);
+		CertFreeCertificateContext(used);
+	}
+	CertCloseStore(store, 0);
+}
