@@ -56,6 +56,12 @@ void queue_unlock(VkQueue handle)
 		pthread_mutex_unlock(&queue->lock);
 }
 
+uint32_t queue_family(VkQueue handle)
+{
+	const struct queue *const queue = find(handle);
+	return queue ? queue->family : UINT32_MAX;
+}
+
 VkQueue device_queue(VkDevice device, uint32_t *family)
 {
 	const uint32_t count = __atomic_load_n(&queue_count, __ATOMIC_ACQUIRE);

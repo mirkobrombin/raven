@@ -451,6 +451,34 @@ unsigned int raven_entry(void)
 		VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 0, 0, 1, &again, &index, 0};
 		if (!usable(vkQueuePresentKHR(queue, &present), 1) || vkQueueWaitIdle(queue) != VK_SUCCESS) return 34;
 	}
+	/* A program that resizes: the swap chain whose images the second thread acquired and never presented makes way for the next one.
+	 * There each image comes with a semaphore alone: a new one, one that was presented before, and one that is never presented. A
+	 * batch that waits for the semaphore ends, so the semaphore was signaled. */
+	idle_info.oldSwapchain = idle_swap;
+	VkSwapchainKHR next = VK_NULL_HANDLE;
+	VkImage next_images[16];
+	count = 16;
+	if (vkCreateSwapchainKHR(device, &idle_info, 0, &next) != VK_SUCCESS || vkGetSwapchainImagesKHR(device, next, &count, next_images) != VK_SUCCESS ||
+		!count)
+		return 46;
+	for (uint32_t frame = 0; frame < count + 3; ++frame) {
+		uint32_t index = 0;
+		if (vkAcquireNextImageKHR(device, next, UINT64_MAX, acquired[0], VK_NULL_HANDLE, &index) != VK_SUCCESS || index >= count) return 47;
+		VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+		VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+			VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, next_images[index], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+		if (vkResetCommandBuffer(command, 0) != VK_SUCCESS || vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return 47;
+		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0, 1, &barrier);
+		VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &acquired[0], &stage, 1, &command, 0, 0};
+		if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(queue, 1, &submit, rendered) != VK_SUCCESS ||
+			vkWaitForFences(device, 1, &rendered, VK_TRUE, 5000000000ULL) != VK_SUCCESS || vkResetFences(device, 1, &rendered) != VK_SUCCESS)
+			return 47;
+		VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 0, 0, 1, &next, &index, 0};
+		if (frame < count + 2 && vkQueuePresentKHR(queue, &present) != VK_SUCCESS) return 48;
+	}
+	if (vkQueueWaitIdle(queue) != VK_SUCCESS) return 48;
+	vkDestroySwapchainKHR(device, next, 0);
 	vkDestroyFence(device, idle_fence, 0);
 	vkDestroyFence(device, fence, 0);
 	vkDestroyFence(device, rendered, 0);

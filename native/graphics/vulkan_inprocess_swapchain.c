@@ -465,15 +465,18 @@ static uint64_t linux_acquire(void *record)
 		return 0;
 	}
 	// The semaphore and fence the program waits on, and the image back from the runtime. A semaphore alone is signaled as a sync file
-	// that is done, and the image comes back in a batch on the queue that presented it, ahead of what the program draws there next: a
-	// batch on the library's queue makes the GPU leave the program's work for that queue and come back, each frame.
+	// that is done: a batch that waits for a semaphore of another batch starts about 1 ms after that one ends, each frame. The image
+	// then comes back in a batch on the queue that presented it, ahead of what the program draws there next, where that queue can run
+	// the library's commands.
 	const uint32_t commands = s->given[image] ? 1 : 0;
+	const VkQueue ahead = s->presented && queue_family(s->presented) == s->family ? s->presented : 0;
 	const VkImportSemaphoreFdInfoKHR done = {VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, 0, r->semaphore, VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
 		VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, -1};
-	const int imported = r->semaphore && !r->fence && s->import_semaphore && s->import_semaphore(s->device, &done) == VK_SUCCESS;
+	const int imported = r->semaphore && !r->fence && s->import_semaphore && (ahead || !commands) &&
+		s->import_semaphore(s->device, &done) == VK_SUCCESS;
 	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore && !imported ? 1 : 0,
 		&r->semaphore};
-	if ((commands || !imported) && (r->result = submit(imported ? s->presented : s->queue, &batch, r->fence)) != VK_SUCCESS)
+	if ((commands || !imported) && (r->result = submit(imported ? ahead : s->queue, &batch, r->fence)) != VK_SUCCESS)
 		return 0;
 	s->held[image] = 1;
 	s->given[image] = 0;
