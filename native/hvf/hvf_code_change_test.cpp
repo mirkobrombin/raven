@@ -76,6 +76,16 @@ int main(int argc, char **argv)
 						"one vCPU: rewrote patch_target to return " + std::to_string(value) + ", it returned " +
 							std::to_string(result.value));
 				}
+				// The same from the x87 core, whose store faults at stage 2 inside the core.
+				const uint64_t faulted = vcpu.stats().write_faults;
+				for (uint64_t value = 1000; value < 1000 + uint64_t(trials); ++value) {
+					const translate::RunResult result = thread.call(entry, {10, shared, value});
+					check(result.reason == translate::ExitReason::returned && result.value == value,
+						"one vCPU: rewrote patch_target to return " + std::to_string(value) + " with fistp, it returned " +
+							std::to_string(result.value));
+				}
+				check(vcpu.stats().write_faults - faulted == uint64_t(trials), "fistp to translated code took " +
+					std::to_string(vcpu.stats().write_faults - faulted) + " write faults in " + std::to_string(trials) + " stores");
 			} catch (const std::exception &error) {
 				check(false, error.what());
 			}

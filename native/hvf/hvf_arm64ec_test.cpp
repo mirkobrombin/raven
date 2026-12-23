@@ -66,6 +66,11 @@ int64_t sum6(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f)
 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
 }
 
+int64_t product(int64_t a, int64_t b)
+{
+	return a * b + a + b;
+}
+
 int64_t double_callback(int64_t a, double x)
 {
 	return std::bit_cast<int64_t>(x) + a;
@@ -142,6 +147,7 @@ int main(int argc, char **argv)
 				std::bit_cast<int64_t>(ec_fmax(std::bit_cast<double>(int64_t(0x7ff8000000000000)), 1.0))},
 			{"maxsd with a NaN in x64 code after native code, as x86", 25, 0x7ff8000000000000, 0x3ff0000000000000,
 				0x3ff0000000000000},
+			{"a callback that uses x87 with a stack frame of its own", 26, 7, 4, ec_call(product, 7, 4)},
 			{"x18 at the TEB", 5, 0, 0, 1},
 		};
 		// Each case runs cold: its runs of the dispatcher count the host exits it took (lookup misses and chains included).

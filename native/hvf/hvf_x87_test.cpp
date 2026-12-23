@@ -1,6 +1,6 @@
 // The x87 oracle's cases (native/translate/x87.py) translated and run at EL0 in a vCPU: they must leave what x86 left, as they do in
-// this process (x87_test). The code, the buffer and the stack are guest memory; the x87 instructions run in the host's x87 core,
-// which reads and writes that memory through the VM.
+// this process (x87_test). The code, the buffer and the stack are guest memory, and so is the x87 core the translated code calls. An
+// x87 instruction on an unmapped address must fault in the guest, at that address, with the x87 state as it was.
 #include "runtime.h"
 #include "vcpu.h"
 #include "vm.h"
@@ -88,7 +88,9 @@ int main(int argc, char **argv)
 			std::memcpy(buffer_alias, item.input.buffer, sizeof item.input.buffer);
 			state.gpr[translate::rsp] = stack + (64 << 10);
 			state.gpr[translate::r15] = buffer;
+			const uint64_t runs = runtime.stats().runs;
 			const translate::RunResult result = runtime.call(address);
+			const uint64_t entered = runtime.stats().runs - runs;
 			std::string problem;
 			if (item.output.signal) {
 				// SIGFPE is #MF: the runtime stops at an instruction of the case with a fault.
@@ -101,11 +103,59 @@ int main(int argc, char **argv)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = translate::x87_oracle::compare(item, state, buffer_alias);
+			if (problem.empty() && !item.output.signal && entered > 2)
+				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem);
+		}
+		for (const std::string &problem : translate::x87_oracle::check_in_guest(runtime,
+				 [&](const std::vector<uint8_t> &code) { return memory.add(code); }, stack + (64 << 10), buffer, buffer_alias)) {
+			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
+			++report.failures;
 		}
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());
 		return 1;
+	}
+	struct Fault {
+		const char *text;
+		std::vector<uint8_t> code;
+	};
+	for (const Fault &fault : {Fault{"fld qword ptr [rax]", {0xdd, 0x00, 0xc3}}, Fault{"fstp tbyte ptr [rax]", {0xdb, 0x38, 0xc3}},
+			 Fault{"fistp word ptr [rax]", {0xdf, 0x18, 0xc3}}}) {
+		std::string outcome = "returned";
+		constexpr uint64_t unmapped = 0x6012345678;
+		char expected[40];
+		std::snprintf(expected, sizeof expected, "FAR_EL1 %#llx", static_cast<unsigned long long>(unmapped));
+		try {
+			hvf::Vm vm(64 << 20);
+			Snippets memory(vm);
+			translate::TranslatorOptions options;
+			options.ordering = translate::MemoryOrdering::hardware;
+			hvf::VmCodeCache cache(vm, 16 << 20, 1 << 20);
+			hvf::Vcpu vcpu(vm, true);
+			translate::Runtime runtime(memory, cache, options, &vcpu);
+			translate::CpuState &state = runtime.state();
+			state.gpr[translate::rsp] = vm.map_anywhere(64 << 10, hvf::Access::read_write) + (64 << 10);
+			state.gpr[translate::rax] = unmapped;
+			state.x87.fsw = 7 << 11;
+			state.x87.ftw = 0x80;
+			state.x87.st[7][0] = 0xa000000000000000;
+			state.x87.st[7][1] = 0x4001;
+			const translate::X87State before = state.x87;
+			try {
+				runtime.call(memory.add(fault.code));
+			} catch (const std::exception &error) {
+				outcome = error.what();
+			}
+			if (outcome.find("guest exception") == std::string::npos || outcome.find(expected) == std::string::npos ||
+				std::memcmp(&state.x87, &before, sizeof before) != 0) {
+				std::fprintf(stderr, "FAIL: %s at an unmapped address: %s\n", fault.text, outcome.c_str());
+				++report.failures;
+			}
+		} catch (const std::exception &error) {
+			std::fprintf(stderr, "FAIL: %s\n", error.what());
+			return 1;
+		}
 	}
 	report.print("vCPU");
 	std::printf("%zu cases run, %zu failures\n", cases.size() - report.skipped, report.failures);

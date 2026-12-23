@@ -176,7 +176,9 @@ int main(int argc, char **argv)
 			std::memcpy(buffer, item.input.buffer, sizeof buffer);
 			state.gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
 			state.gpr[r15] = reinterpret_cast<uint64_t>(buffer);
+			const uint64_t runs = runtime.stats().runs;
 			const RunResult result = runtime.call(address);
+			const uint64_t entered = runtime.stats().runs - runs;
 			std::string problem;
 			if (item.output.signal) {
 				// SIGFPE is #MF: the runtime stops at an instruction of the case with a fault.
@@ -189,10 +191,18 @@ int main(int argc, char **argv)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = x87_oracle::compare(item, state, buffer);
+			// Once for the case and once more when its ret misses the lookup table.
+			if (problem.empty() && !item.output.signal && entered > 2)
+				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem);
 		}
 		report.print(ordering == MemoryOrdering::rcpc ? "in process, LDAPR/STLR" : "in process, barriers");
 		failures += report.failures;
+		for (const std::string &problem : x87_oracle::check_in_guest(runtime, [&](const std::vector<uint8_t> &code) { return memory.add(code); },
+				 reinterpret_cast<uint64_t>(stack.data() + stack.size()), reinterpret_cast<uint64_t>(buffer), buffer)) {
+			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
+			++failures;
+		}
 		run += cases.size() - report.skipped;
 	}
 	std::printf("%zu cases run, %zu failures\n", run, failures);

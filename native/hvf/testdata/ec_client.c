@@ -10,6 +10,7 @@
 //   21 ec_call6(x64 callback of six arguments, a)    22 ec_call_double(x64 callback, a, the double whose bits are b)
 //   23 XMM6 = a and XMM7 = b across ec_clobber_v6v7(); returns XMM6 - XMM7
 //   24 the bits of ec_fmax(the doubles whose bits are a and b)    25 then maxsd of the same in x64 code, after the call
+//   26 ec_call(x64 callback that keeps a and b below RSP across x87 instructions, a, b)
 //   8 ec_scale(a, the double whose bits are b), returning the bits of the double result
 //   6 a calls of ec_add(i, b), summed        7 the same through an x64 function pointer to x64 code
 #include <stdint.h>
@@ -64,6 +65,8 @@ __attribute__((noinline)) static int64_t x64_sum6(int64_t a, int64_t b, int64_t 
 int64_t x64_double_callback(int64_t a, double x);
 int64_t x64_xmm_keep(int64_t a, int64_t b);
 int64_t x64_fmax(int64_t a, int64_t b, int64_t after);
+// a * b in x87, then plus a and b again from the frame below the native caller's.
+int64_t x64_x87(int64_t a, int64_t b);
 __asm__(".text\n"
 		"x64_double_callback:\n\tmovq %xmm1, %rax\n\taddq %rcx, %rax\n\tret\n"
 		"x64_xmm_keep:\n\tmovq %rcx, %xmm6\n\tmovq %rdx, %xmm7\n\tsubq $40, %rsp\n\tcallq *__imp_ec_clobber_v6v7(%rip)\n"
@@ -71,7 +74,10 @@ __asm__(".text\n"
 		"x64_fmax:\n\tpushq %rbx\n\tpushq %rsi\n\tpushq %rdi\n\tsubq $32, %rsp\n\tmovq %rcx, %rbx\n\tmovq %rdx, %rsi\n\tmovq %r8, %rdi\n"
 		"\tmovq %rcx, %xmm0\n\tmovq %rdx, %xmm1\n\tcallq *__imp_ec_fmax(%rip)\n\tmovq %xmm0, %rax\n\ttestq %rdi, %rdi\n\tjz 1f\n"
 		"\tmovq %rbx, %xmm2\n\tmovq %rsi, %xmm3\n\tmaxsd %xmm3, %xmm2\n\tmovq %xmm2, %rax\n"
-		"1:\taddq $32, %rsp\n\tpopq %rdi\n\tpopq %rsi\n\tpopq %rbx\n\tret\n");
+		"1:\taddq $32, %rsp\n\tpopq %rdi\n\tpopq %rsi\n\tpopq %rbx\n\tret\n"
+		"x64_x87:\n\tsubq $40, %rsp\n\tmovq %rcx, 24(%rsp)\n\tmovq %rdx, 32(%rsp)\n\tfildq 24(%rsp)\n\tfildq 32(%rsp)\n"
+		"\tfmulp %st, %st(1)\n\tfistpq 16(%rsp)\n\tmovq 16(%rsp), %rax\n\taddq 24(%rsp), %rax\n\taddq 32(%rsp), %rax\n"
+		"\taddq $40, %rsp\n\tret\n");
 
 static int64_t (*volatile x64_function)(int64_t, int64_t) = x64_add;
 
@@ -141,6 +147,7 @@ int64_t raven_entry(int64_t role, int64_t a, int64_t b)
 	case 23: return x64_xmm_keep(a, b);
 	case 24: return x64_fmax(a, b, 0);
 	case 25: return x64_fmax(a, b, 1);
+	case 26: return ec_call(x64_x87, a, b);
 	default: return -1;
 	}
 }

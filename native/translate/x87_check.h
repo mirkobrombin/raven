@@ -5,6 +5,7 @@
 // what an x86 CPU left where Rosetta disagrees with it, and replaces Rosetta's result there.
 
 #include "cpu_state.h"
+#include "runtime.h"
 #include "x86_decoder.h"
 #include "x87.h"
 
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <regex>
 #include <sstream>
@@ -313,5 +315,124 @@ struct Report {
 		std::printf("%s: %zu cases held to the x86 CPU's result where Rosetta differs\n", where, silicon);
 	}
 };
+
+// What the cases cannot tell: they pass as well when every x87 instruction leaves translated code. add places x64 code and returns its
+// address; buffer is the guest address of 256 bytes this process sees at buffer_host. Returns what went wrong.
+inline std::vector<std::string> check_in_guest(Runtime &runtime, const std::function<uint64_t(const std::vector<uint8_t> &)> &add,
+	uint64_t stack_top, uint64_t buffer, uint8_t *buffer_host)
+{
+	std::vector<std::string> problems;
+	CpuState &state = runtime.state();
+	auto prepare = [&] {
+		for (unsigned r = 0; r < 16; ++r)
+			state.gpr[r] = 0x1111111111111111 * r + 0x0123456789abcdef;
+		state.gpr[rax] = 1;
+		state.gpr[rbx] = 2;
+		state.gpr[rsp] = stack_top;
+		state.gpr[r15] = buffer;
+		for (unsigned r = 0; r < 16; ++r)
+			for (unsigned half = 0; half < 2; ++half) {
+				state.xmm[r][half] = 0xa5a5000000000000 + 256 * r + half;
+				state.ymm_high[r][half] = 0x5a5a000000000000 + 256 * r + half;
+			}
+		// ZF and OF, which no compare below leaves.
+		state.nzcv = 1ull << 30 | 1ull << 29 | 1ull << 28;
+		state.parity_source = state.adjust_source = 1;
+		state.x87 = X87State{};
+		state.mxcsr = 0x1f80;
+		std::memset(buffer_host, 0, 256);
+	};
+	auto stored = [&](size_t offset) {
+		uint64_t value;
+		std::memcpy(&value, buffer_host + offset, 8);
+		return value;
+	};
+	auto number = [](uint64_t value) {
+		char text[24];
+		std::snprintf(text, sizeof text, "%#llx", static_cast<unsigned long long>(value));
+		return std::string(text);
+	};
+	// What cmp rax, rbx leaves for 1 and 2.
+	constexpr uint64_t compared = CF | PF | AF | SF;
+
+	// fldz; mov ecx, 1000; again: fld1; faddp; dec ecx; jnz again; fstp qword [r15]; ret
+	prepare();
+	const uint64_t loop = add({0xd9, 0xee, 0xb9, 0xe8, 0x03, 0x00, 0x00, 0xd9, 0xe8, 0xde, 0xc1, 0xff, 0xc9, 0x75, 0xf8, 0x41, 0xdd, 0x1f,
+		0xc3});
+	const uint64_t runs = runtime.stats().runs;
+	RunResult result = runtime.call(loop);
+	const uint64_t entered = runtime.stats().runs - runs;
+	if (result.reason != ExitReason::returned || stored(0) != 0x408f400000000000)
+		problems.push_back("a loop of 1000 additions gave exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " +
+			number(stored(0)));
+	if (entered > 10)
+		problems.push_back("a loop of 1000 x87 additions entered translated code " + std::to_string(entered) + " times");
+
+	// cmp rax, rbx; fld qword [r15]; fld qword [rip + two]; fmul qword [rip + two]; faddp; pushfq; pop qword [r15 + 16];
+	// fstp qword [r15 + 8]; ret; two: dq 2.0
+	prepare();
+	const uint64_t one_and_a_half = 0x3ff8000000000000;
+	std::memcpy(buffer_host, &one_and_a_half, 8);
+	const uint64_t live = add({0x48, 0x39, 0xd8, 0x41, 0xdd, 0x07, 0xdd, 0x05, 0x12, 0x00, 0x00, 0x00, 0xdc, 0x0d, 0x0c, 0x00, 0x00, 0x00,
+		0xde, 0xc1, 0x9c, 0x41, 0x8f, 0x47, 0x10, 0x41, 0xdd, 0x5f, 0x08, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40});
+	CpuState before = state;
+	result = runtime.call(live);
+	if (result.reason != ExitReason::returned || stored(8) != 0x4016000000000000)
+		problems.push_back("1.5 + 2 * 2 gave exit " + std::to_string(static_cast<unsigned>(result.reason)) + ", " + number(stored(8)));
+	if ((stored(16) & all_flags) != compared)
+		problems.push_back("the flags after x87 instructions are " + number(stored(16) & all_flags) + ", cmp left " + number(compared));
+	for (unsigned r = 0; r < 16; ++r)
+		if (state.gpr[r] != before.gpr[r])
+			problems.push_back("x87 instructions changed general register " + std::to_string(r) + " to " + number(state.gpr[r]));
+	if (std::memcmp(state.xmm, before.xmm, sizeof state.xmm) != 0 || std::memcmp(state.ymm_high, before.ymm_high, sizeof state.ymm_high) != 0)
+		problems.push_back("x87 instructions changed an XMM or YMM register");
+	if (state.mxcsr != before.mxcsr)
+		problems.push_back("x87 instructions changed MXCSR to " + number(state.mxcsr));
+
+	// add rcx, rcx, which leaves CF set, then fcmovb: fld1; fldz; add rcx, rcx; fcmovb st, st(1); fstp qword [r15]; and fcomi of 0 and 1
+	// after an add without a carry: fldz; add rax, rbx; fcomi st, st(1); setb dl; ret
+	prepare();
+	state.gpr[rcx] = 1ull << 63;
+	const uint64_t carries = add({0xd9, 0xe8, 0xd9, 0xee, 0x48, 0x01, 0xc9, 0xda, 0xc1, 0x41, 0xdd, 0x1f, 0xd9, 0xee, 0x48, 0x01, 0xd8, 0xdb,
+		0xf1, 0x0f, 0x92, 0xc2, 0xc3});
+	result = runtime.call(carries);
+	if (result.reason != ExitReason::returned || stored(0) != 0x3ff0000000000000)
+		problems.push_back("fcmovb after an add that carries gave " + number(stored(0)));
+	if ((state.gpr[rdx] & 0xff) != 1)
+		problems.push_back("setb after fcomi of 0 and 1 gave " + number(state.gpr[rdx] & 0xff));
+
+	// One constant loaded on both sides of each instruction, whose address the block computes once: fld qword [rip + k]; OP;
+	// fld qword [rip + k]; fstp qword [r15]; ret; k: dq 2.0
+	const std::vector<std::pair<const char *, std::vector<uint8_t>>> between = {{"fadd", {0xd8, 0xc0}}, {"fmul", {0xd8, 0xc8}},
+		{"fdiv", {0xd8, 0xf0}}, {"fsqrt", {0xd9, 0xfa}}, {"frndint", {0xd9, 0xfc}}, {"fxtract", {0xd9, 0xf4}}, {"fxam", {0xd9, 0xe5}},
+		{"fcom", {0xd8, 0xd0}}, {"fldpi", {0xd9, 0xeb}}, {"fistp", {0x41, 0xdf, 0x7f, 0x20}}, {"fstp", {0x41, 0xdb, 0x7f, 0x20}},
+		{"fnstenv", {0x41, 0xd9, 0x77, 0x20}}, {"fild", {0x41, 0xdf, 0x6f, 0x20}}};
+	for (const auto &[name, op] : between) {
+		prepare();
+		std::vector<uint8_t> code = {0xdd, 0x05, static_cast<uint8_t>(op.size() + 10), 0, 0, 0};
+		code.insert(code.end(), op.begin(), op.end());
+		const uint8_t rest[] = {0xdd, 0x05, 4, 0, 0, 0, 0x41, 0xdd, 0x1f, 0xc3, 0, 0, 0, 0, 0, 0, 0, 0x40};
+		code.insert(code.end(), rest, rest + sizeof rest);
+		result = runtime.call(add(code));
+		if (result.reason != ExitReason::returned || stored(0) != 0x4000000000000000)
+			problems.push_back(std::string("a RIP-relative load after ") + name + " gave " + number(stored(0)));
+	}
+
+	// cmp rax, rbx; fld1; cmp rbx, rbx; ret, with an unmasked invalid operation pending: #MF at fld1, with the flags of the first cmp.
+	prepare();
+	state.x87.fcw = 0x37e;
+	state.x87.fsw = 0x8081;
+	before = state;
+	const uint64_t pending = add({0x48, 0x39, 0xd8, 0xd9, 0xe8, 0x48, 0x39, 0xdb, 0xc3});
+	result = runtime.call(pending);
+	if (result.reason != ExitReason::fault || result.value != pending + 3 || state.exit_info != uint64_t(FaultKind::x87))
+		problems.push_back("a pending exception gave exit " + std::to_string(static_cast<unsigned>(result.reason)) + " at " +
+			number(result.value - pending) + ", exit_info " + number(state.exit_info));
+	if (flags_of(state) != compared)
+		problems.push_back("the flags at #MF are " + number(flags_of(state)) + ", cmp left " + number(compared));
+	if (std::memcmp(&state.x87, &before.x87, sizeof state.x87) != 0)
+		problems.push_back("#MF changed the x87 state");
+	return problems;
+}
 
 }
