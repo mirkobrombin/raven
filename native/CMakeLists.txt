@@ -9051,6 +9051,53 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_credui_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/credui-prefix${width})
                 endforeach()
+                # cryptui.dll, the windows and wizards for certificates, for each width.
+                set(cryptui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-cryptui)
+                set(cryptui_sources ${cryptui_source}/view.c ${cryptui_source}/select.c ${cryptui_source}/wizards.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cryptui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptui.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/cryptui.dll
+                        ${cryptui_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lcrypt32 -lcomdlg32 -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptui.dll ${cryptui_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lcrypt32 -lcomdlg32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${cryptui_sources} ${cryptui_source}/cryptui.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dialogs/template.h VERBATIM)
+                add_custom_target(cryptui_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/cryptui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptui.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/cryptui.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptui.dll)
+                foreach(width 64 32)
+                    set(cryptui_client ${CMAKE_CURRENT_BINARY_DIR}/cryptui-client${width}.exe)
+                    add_custom_command(OUTPUT ${cryptui_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${cryptui_client} ${LOADER_SOURCES}/cryptui_client.c -lcrypt32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/cryptui_client.c VERBATIM)
+                    add_custom_target(cryptui_fixture${width} ALL DEPENDS ${cryptui_client})
+                    add_test(NAME native_cryptui_x${width} COMMAND raven --run-process --execution=native ${cryptui_client})
+                    set_tests_properties(native_cryptui_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/cryptui-prefix${width})
+                endforeach()
+                # dxva2.dll, the shared Direct3D 9 device of players and the monitors behind the displays, for each width.
+                set(dxva2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dxva2)
+                set(dxva2_sources ${dxva2_source}/manager.c ${dxva2_source}/monitors.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dxva2.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxva2.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dxva2.dll
+                        ${dxva2_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dxva2.dll ${dxva2_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                    DEPENDS ${dxva2_sources} VERBATIM)
+                add_custom_target(dxva2_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dxva2.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxva2.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dxva2.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxva2.dll)
+                foreach(width 64 32)
+                    set(dxva2_client ${CMAKE_CURRENT_BINARY_DIR}/dxva2-client${width}.exe)
+                    add_custom_command(OUTPUT ${dxva2_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${dxva2_client} ${LOADER_SOURCES}/dxva2_client.c -ldxva2 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dxva2_client.c VERBATIM)
+                    add_custom_target(dxva2_fixture${width} ALL DEPENDS ${dxva2_client})
+                    add_test(NAME native_dxva2_x${width} COMMAND raven --run-process --execution=native ${dxva2_client})
+                    set_tests_properties(native_dxva2_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # The import libraries of ravenhost.dll's sound calls, which the guest audio components link against.
                 set(winmm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a
