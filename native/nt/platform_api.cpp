@@ -7,7 +7,9 @@
 #include "host_names.h"
 #include "file_objects.h"
 #include "kernel_context.h"
+#include "key_containers.h"
 #include "object_identifiers.h"
+#include "registry.h"
 #include "system_exports.h"
 
 #ifdef RAVEN_OPENSSL
@@ -69,18 +71,20 @@ struct CryptState {
 	// with the provider after the handle the import gave is destroyed.
 	std::map<uint64_t, uint64_t> hash_provider;
 	std::map<std::pair<uint64_t, uint32_t>, Key> user_keys;
-	// The key containers a program named, with the pairs they hold, and the container of each provider that opened one.
-	std::map<std::u16string, std::map<uint32_t, Key>> containers;
-	std::map<uint64_t, std::u16string> container_of;
-	// Where each provider's enumeration of algorithms has got to.
-	std::map<uint64_t, size_t> enumeration;
+	// The container of each provider that opened one.
+	KeyContainers containers;
+	std::map<uint64_t, KeyContainer> container_of;
+	// Where each provider's enumerations of algorithms and of containers have got to.
+	std::map<uint64_t, size_t> enumeration, container_enumeration;
 	uint64_t next = 0x1000;
+
+	explicit CryptState(NativeRegistry &hive) : containers(hive) {}
 
 	void keep_pair(uint64_t provider, uint32_t use, const Key &key)
 	{
 		user_keys[{provider, use}] = key;
 		if (const auto named = container_of.find(provider); named != container_of.end())
-			containers[named->second][use] = key;
+			containers.keep(named->second, use, key.private_blob);
 	}
 };
 
@@ -314,6 +318,38 @@ Words power_mod(const Words &base, const Words &exponent, const Words &modulus)
 	return result;
 }
 
+// PUBLICKEYBLOB of an RSA key: BLOBHEADER (type 6, version, algorithm), RSAPUBKEY ("RSA1", bit length, exponent), then the modulus,
+// least significant byte first. A PRIVATEKEYBLOB (type 7, "RSA2") goes on with the two primes, their exponents and coefficient,
+// and the private exponent.
+std::optional<CryptState::Key> rsa_key(const std::vector<uint8_t> &blob)
+{
+	if (blob.size() < 20)
+		return std::nullopt;
+	uint32_t magic = 0, bits = 0, exponent = 0;
+	std::memcpy(&magic, blob.data() + 8, 4);
+	std::memcpy(&bits, blob.data() + 12, 4);
+	std::memcpy(&exponent, blob.data() + 16, 4);
+	const bool pair = blob[0] == 7 && magic == 0x32415352U;
+	const size_t length = bits / 8, half = bits / 16;
+	if (!(pair || (blob[0] == 6 && magic == 0x31415352U)) || !bits || bits % 16 || blob.size() < 20 + length + (pair ? 5 * half + length : 0) || !exponent)
+		return std::nullopt;
+	CryptState::Key key{};
+	key.modulus = words_from_bytes(std::span(blob).subspan(20, length));
+	key.exponent = exponent;
+	key.length = length;
+	key.blob.assign(blob.begin(), blob.begin() + 20 + length);
+	std::memcpy(&key.pair_algorithm, blob.data() + 4, 4);
+	if (key.pair_algorithm != 0x2400)
+		key.pair_algorithm = 0xa400;
+	if (pair) {
+		key.blob[0] = 6;
+		key.blob[11] = '1';
+		key.secret_exponent = words_from_bytes(std::span(blob).subspan(20 + length + 5 * half, length));
+		key.private_blob.assign(blob.begin(), blob.begin() + 20 + length + 5 * half + length);
+	}
+	return key;
+}
+
 // MGF1 with SHA-1 over the seed, laid over the bytes (PKCS #1).
 void mask_bytes(std::span<const uint8_t> seed, std::span<uint8_t> bytes)
 {
@@ -497,7 +533,7 @@ static bool hand_out_strings(ApiCall &call, KernelContext &context, const std::v
 	return true;
 }
 
-void register_platform_api(ApiRegistry &registry, KernelContext &context)
+void register_platform_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
 {
 	// System file protection: the system's own libraries in the system directories are protected, as Windows protects them, and
 	// installers leave them alone; the runtime serves them whatever file is there.
@@ -2262,16 +2298,17 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 	});
 
 	// CryptoAPI hashing over the digests Raven implements.
-	auto crypt = std::make_shared<CryptState>();
-	// CryptAcquireContext(provider, container, name, type, flags). A named container is there once a program made it, for as long as the
-	// process runs; the default one always is.
+	auto crypt = std::make_shared<CryptState>(hive);
+	// CryptAcquireContext(provider, container, name, type, flags). A named container is there from when a program makes it until one deletes
+	// it; the default one, which has no name, always is.
 	registry.add("CryptAcquireContextW", 5, [crypt](ApiCall &call) {
-		constexpr uint32_t new_key_set = 8, delete_key_set = 0x10, verify_context = 0xf0000000;
-		constexpr uint32_t bad_key_set = 0x80090016, key_set_exists = 0x8009000f;
+		constexpr uint32_t new_key_set = 8, delete_key_set = 0x10, machine_key_set = 0x20, verify_context = 0xf0000000;
+		constexpr uint32_t bad_key_set = 0x80090016, key_set_exists = 0x8009000f, no_memory = 8;
 		const uint32_t flags = call.u32(4);
-		const auto container = call[1] && !(flags & verify_context) ? call.wide(call[1], 512) : std::u16string();
-		const bool known = container.empty() || crypt->containers.contains(container);
-		if (flags & new_key_set ? known && !container.empty() : !known) {
+		const bool temporary = (flags & verify_context) == verify_context;
+		const KeyContainer container{(flags & machine_key_set) != 0, call[1] && !temporary ? call.wide(call[1], 512) : std::u16string()};
+		const bool known = container.name.empty() || crypt->containers.exists(container);
+		if (flags & new_key_set ? known && !container.name.empty() : !known) {
 			call.fail(known ? key_set_exists : bad_key_set);
 			return;
 		}
@@ -2280,12 +2317,17 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(1);
 			return;
 		}
+		if (!known && !crypt->containers.create(container)) {
+			call.fail(no_memory);
+			return;
+		}
 		const auto handle = crypt->next++;
 		crypt->providers[handle] = 1;
-		if (!container.empty()) {
+		if (!temporary) {
 			crypt->container_of[handle] = container;
-			for (const auto &[use, key] : crypt->containers[container])
-				crypt->user_keys[{handle, use}] = key;
+			for (const auto &[use, blob] : crypt->containers.pairs(container))
+				if (const auto key = rsa_key(blob))
+					crypt->user_keys[{handle, use}] = *key;
 		}
 		call.store_pointer(call[0], handle);
 		call.ret(1);
@@ -2326,6 +2368,8 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		}
 		crypt->providers.erase(call[0]);
 		crypt->container_of.erase(call[0]);
+		crypt->enumeration.erase(call[0]);
+		crypt->container_enumeration.erase(call[0]);
 		std::erase_if(crypt->user_keys, [&](const auto &entry) { return entry.first.first == call[0]; });
 		call.ret(1);
 	});
@@ -2442,9 +2486,6 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[2], value);
 		call.ret(1);
 	});
-	// PUBLICKEYBLOB of an RSA key: BLOBHEADER (type 6, version, algorithm), RSAPUBKEY ("RSA1", bit length, exponent), then the modulus,
-	// least significant byte first. A PRIVATEKEYBLOB (type 7, "RSA2") goes on with the two primes, their exponents and coefficient,
-	// and the private exponent; the provider keeps that pair as its signature or exchange key, after the algorithm.
 	// Imports a key blob for a provider and hands its handle out through the last pointer; the exchange key decrypts a SIMPLEBLOB.
 	const auto import_key = [crypt](ApiCall &call, uint64_t provider, const std::vector<uint8_t> &blob, uint64_t exchange, uint64_t out, bool oaep = false) {
 		if (!crypt->providers.contains(provider)) {
@@ -2490,23 +2531,12 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(1);
 			return;
 		}
-		uint32_t magic = 0, bits = 0, exponent = 0;
-		if (blob.size() >= 20) {
-			std::memcpy(&magic, blob.data() + 8, 4);
-			std::memcpy(&bits, blob.data() + 12, 4);
-			std::memcpy(&exponent, blob.data() + 16, 4);
-		}
-		const bool pair = blob.size() >= 20 && blob[0] == 7 && magic == 0x32415352U;
-		const size_t length = bits / 8, half = bits / 16;
-		if (blob.size() < 20 || !(pair || (blob[0] == 6 && magic == 0x31415352U)) || !bits || bits % 16 || blob.size() < 20 + length + (pair ? 5 * half + length : 0) ||
-			!exponent) {
+		auto key = rsa_key(blob);
+		if (!key) {
 			call.fail(0x8009000aU);
 			return;
 		}
 		const auto handle = crypt->next++;
-		CryptState::Key key{};
-		key.modulus = words_from_bytes(std::span(blob).subspan(20, length));
-		key.exponent = exponent;
 		key.length = length;
 		key.blob.assign(blob.begin(), blob.begin() + 20 + length);
 		std::memcpy(&key.pair_algorithm, blob.data() + 4, 4);
