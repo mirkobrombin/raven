@@ -9116,6 +9116,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_dxva2_x${width} COMMAND raven --run-process --execution=native ${dxva2_client})
                     set_tests_properties(native_dxva2_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # mfreadwrite.dll, which reads the samples of media files, for each width.
+                set(mfreadwrite_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/reader.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll
+                        ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
+                add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 # The import libraries of ravenhost.dll's sound calls, which the guest audio components link against.
                 set(winmm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a
