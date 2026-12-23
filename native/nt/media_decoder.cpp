@@ -245,3 +245,98 @@ private:
 				api.object_unref(object);
 		return whole && api.bin_add(pipeline, bin) && link(pad, bin) && api.sync_state(bin);
 	}
+
+	std::optional<MediaStream> describe(void *caps)
+	{
+		const void *const about = api.caps_size(caps) ? api.caps_structure(caps, 0) : nullptr;
+		MediaStream stream;
+		if (!about)
+			return std::nullopt;
+		stream.name = api.structure_name(about);
+		stream.video = stream.name.starts_with("video/") || stream.name == "image/jpeg";
+		if (!stream.video && !stream.name.starts_with("audio/"))
+			return std::nullopt;
+		const auto text = [&](const char *member) {
+			const char *const value = api.structure_string(about, member);
+			return std::string(value ? value : "");
+		};
+		stream.profile = text("profile");
+		stream.sample_format = text("format");
+		if (!api.structure_int(about, "mpegversion", &stream.version))
+			api.structure_int(about, "wmaversion", &stream.version);
+		for (const auto &[member, slot] : std::initializer_list<std::pair<const char *, int *>>{{"layer", &stream.layer}, {"width", &stream.width},
+				 {"height", &stream.height}, {"rate", &stream.rate}, {"channels", &stream.channels}, {"depth", &stream.depth},
+				 {"block_align", &stream.block}, {"bitrate", &stream.bitrate}})
+			api.structure_int(about, member, slot);
+		api.structure_fraction(about, "framerate", &stream.rate_numerator, &stream.rate_denominator);
+		api.structure_fraction(about, "pixel-aspect-ratio", &stream.aspect_x, &stream.aspect_y);
+		const void *const value = api.structure_value(about, "codec_data");
+		if (void *const buffer = value ? api.value_buffer(value) : nullptr) {
+			stream.codec_data.resize(api.buffer_get_size(buffer));
+			api.buffer_extract(buffer, 0, stream.codec_data.data(), stream.codec_data.size());
+		}
+		return stream;
+	}
+
+	const Gst &api;
+	const std::function<void()> news;
+	const std::vector<MediaChoice> choices;
+	const int64_t begins;
+	bool arrived = begins <= 0;
+	MediaFeed file;
+	void *pipeline = nullptr, *bus = nullptr;
+	std::mutex lock;
+	// Those of the streams, in their order, and of what is neither video nor sound.
+	std::deque<MediaDrain> drains, others;
+	std::deque<Pad> pads;
+	bool all_pads = false, all_read = false;
+	std::atomic<bool> broken = false;
+};
+
+class GstDecoder final : public MediaDecoder {
+public:
+	GstDecoder(const Gst &api, uint64_t size, std::function<void()> news) : api(api), size(size), news(std::move(news)) {}
+
+	bool begin()
+	{
+		run = std::make_unique<Pipeline>(api, size, news, std::vector<MediaChoice>{}, 0);
+		return run->run();
+	}
+
+	std::optional<Range> wanted() override
+	{
+		run->settle();
+		return run->wanted();
+	}
+
+	void feed(uint64_t offset, std::span<const uint8_t> bytes) override { run->feed(offset, bytes); }
+
+	State described() override
+	{
+		if (known)
+			return State::ready;
+		if (!run->complete())
+			return run->failed() ? State::failed : State::waiting;
+		about = run->found;
+		length = run->duration();
+		known = true;
+		return State::ready;
+	}
+
+	const std::vector<MediaStream> &streams() const override { return about; }
+	int64_t duration() const override { return length; }
+
+	bool start(std::vector<MediaChoice> choices, int64_t time) override
+	{
+		if (!known)
+			return false;
+		run = std::make_unique<Pipeline>(api, size, news, std::move(choices), time);
+		return run->run();
+	}
+
+	State take(size_t stream, MediaSample &sample) override
+	{
+		if (run->settle())
+			return run->take(stream, sample);
+		return run->failed() ? State::failed : State::waiting;
+	}
