@@ -82,3 +82,82 @@ static BOOL import_certificate(HWND owner, const CERT_CONTEXT *certificate, HCER
 	CertCloseStore(store, 0);
 	return done;
 }
+
+static BOOL import_list(const CRL_CONTEXT *list, HCERTSTORE to, DWORD flags)
+{
+	HCERTSTORE store;
+	BOOL done;
+
+	if (to)
+		return CertAddCRLContextToStore(to, list, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+	store = open_place(L"CA", flags);
+	if (!store)
+		return FALSE;
+	done = CertAddCRLContextToStore(store, list, CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+	CertCloseStore(store, 0);
+	return done;
+}
+
+/* A program may say which kinds it lets in; without a word all come in. */
+static BOOL lets_in(DWORD flags, DWORD kind)
+{
+	const DWORD kinds = CRYPTUI_WIZ_IMPORT_ALLOW_CERT | CRYPTUI_WIZ_IMPORT_ALLOW_CRL | CRYPTUI_WIZ_IMPORT_ALLOW_CTL;
+
+	return !(flags & kinds) || flags & kind;
+}
+
+static BOOL import_store(HWND owner, HCERTSTORE from, HCERTSTORE to, DWORD flags)
+{
+	const CERT_CONTEXT *certificate = NULL;
+	const CRL_CONTEXT *list = NULL;
+
+	while (lets_in(flags, CRYPTUI_WIZ_IMPORT_ALLOW_CERT) && (certificate = CertEnumCertificatesInStore(from, certificate)))
+		if (!import_certificate(owner, certificate, to, flags)) {
+			CertFreeCertificateContext(certificate);
+			return FALSE;
+		}
+	while (lets_in(flags, CRYPTUI_WIZ_IMPORT_ALLOW_CRL) && (list = CertEnumCRLsInStore(from, list)))
+		if (!import_list(list, to, flags)) {
+			CertFreeCRLContext(list);
+			return FALSE;
+		}
+	return TRUE;
+}
+
+static BYTE *read_file(const WCHAR *path, DWORD *size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	BYTE *data;
+
+	if (file == INVALID_HANDLE_VALUE)
+		return NULL;
+	*size = GetFileSize(file, NULL);
+	data = *size < 0x1000000 ? allocate(*size + 1) : NULL;
+	if (data && !ReadFile(file, data, *size, size, NULL)) {
+		release(data);
+		data = NULL;
+	}
+	CloseHandle(file);
+	return data;
+}
+
+/* The certificates of a file, whatever it holds them in; one with keys opens with its password. */
+static HCERTSTORE open_file(const WCHAR *path, const WCHAR *password, DWORD flags)
+{
+	CRYPT_DATA_BLOB blob;
+	HCERTSTORE store = NULL;
+
+	blob.pbData = read_file(path, &blob.cbData);
+	if (!blob.pbData)
+		return NULL;
+	if (PFXIsPFXBlob(&blob)) {
+		const DWORD place = flags & CRYPTUI_WIZ_IMPORT_TO_LOCALMACHINE ? CRYPT_MACHINE_KEYSET : CRYPT_USER_KEYSET;
+
+		store = PFXImportCertStore(&blob, password ? password : L"", place | CRYPT_EXPORTABLE);
+	} else if (!CryptQueryObject(CERT_QUERY_OBJECT_BLOB, &blob, CERT_QUERY_CONTENT_FLAG_CERT | CERT_QUERY_CONTENT_FLAG_CRL | CERT_QUERY_CONTENT_FLAG_SERIALIZED_STORE |
+		CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED, CERT_QUERY_FORMAT_FLAG_ALL, 0, NULL, NULL, NULL, &store, NULL, NULL)) {
+		store = NULL;
+	}
+	release(blob.pbData);
+	return store;
+}
