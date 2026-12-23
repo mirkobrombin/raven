@@ -78,3 +78,87 @@ static int check_parts(AUTHZ_CLIENT_CONTEXT_HANDLE guest)
 	CHECK(!AuthzAccessCheck(0, guest, &request, NULL, describe(L"D:"), NULL, 0, &reply, NULL) && GetLastError() == ERROR_INVALID_PARAMETER);
 	return 0;
 }
+
+/* Entries about parts, written by functions, read the same as their text. */
+static int check_text(PSID everyone)
+{
+	static const WCHAR text[] = L"D:(OA;CI;0x3;00000002-0000-0000-0000-000000000000;;WD)(OD;;0x4;;00000003-0000-0000-0000-000000000000;WD)";
+	const PSECURITY_DESCRIPTOR read = describe(text);
+	SECURITY_DESCRIPTOR written;
+	BYTE buffer[256];
+	const PACL list = (PACL)buffer;
+	WCHAR *back = NULL;
+	BOOL present, defaulted;
+	PACL dacl;
+
+	CHECK(InitializeAcl(list, sizeof buffer, ACL_REVISION_DS));
+	CHECK(AddAccessAllowedObjectAce(list, ACL_REVISION_DS, CONTAINER_INHERIT_ACE, 3, (GUID *)&first, NULL, everyone));
+	CHECK(AddAccessDeniedObjectAce(list, ACL_REVISION_DS, 0, 4, NULL, (GUID *)&second, everyone));
+	CHECK(InitializeSecurityDescriptor(&written, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&written, TRUE, list, FALSE));
+	CHECK(ConvertSecurityDescriptorToStringSecurityDescriptorW(&written, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &back, NULL) && !lstrcmpW(back, text));
+	LocalFree(back);
+	CHECK(read && GetSecurityDescriptorDacl(read, &present, &dacl, &defaulted) && present && dacl->AclRevision == ACL_REVISION_DS && dacl->AceCount == 2);
+	CHECK(ConvertSecurityDescriptorToStringSecurityDescriptorW(read, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &back, NULL) && !lstrcmpW(back, text));
+	LocalFree(back);
+	CHECK(!describe(L"D:(A;;0x3;00000002-0000-0000-0000-000000000000;;WD)"));
+	CHECK(InitializeAcl(list, 16, ACL_REVISION) && !AddAccessAllowedAce(list, ACL_REVISION, 1, everyone) && GetLastError() == ERROR_ALLOTTED_SPACE_EXCEEDED);
+	return 0;
+}
+
+static int check_condition(AUTHZ_CLIENT_CONTEXT_HANDLE guest, PSID everyone)
+{
+	BYTE buffer[128];
+	const PACL list = (PACL)buffer;
+	SECURITY_DESCRIPTOR descriptor;
+	BOOL answer = TRUE;
+	AUTHZ_ACCESS_REQUEST request = {4, NULL, NULL, 0, &answer};
+	DWORD mask, error;
+	AUTHZ_ACCESS_REPLY reply = {1, &mask, NULL, &error};
+	ACE_HEADER *entry;
+
+	CHECK(InitializeAcl(list, sizeof buffer, ACL_REVISION) && AddAccessAllowedAceEx(list, ACL_REVISION, 0, 4, everyone) && GetAce(list, 0, (void **)&entry));
+	entry->AceType = ACCESS_ALLOWED_CALLBACK_ACE_TYPE;
+	CHECK(InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&descriptor, TRUE, list, FALSE));
+	CHECK(AuthzAccessCheck(0, guest, &request, NULL, &descriptor, NULL, 0, &reply, NULL) && !error && mask == 4 && asked == 1);
+	answer = FALSE;
+	CHECK(AuthzAccessCheck(0, guest, &request, NULL, &descriptor, NULL, 0, &reply, NULL) && error == ERROR_ACCESS_DENIED && !mask && asked == 2);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const LUID identifier = {7, 0};
+	AUTHZ_CLIENT_CONTEXT_HANDLE guest, own, bounded;
+	BYTE buffer[1024], everyone_sid[SECURITY_MAX_SID_SIZE];
+	SID_AND_ATTRIBUTES restricted = {everyone_sid, 0};
+	DWORD size = sizeof everyone_sid;
+	HANDLE token;
+	PSID account;
+	LUID kept;
+	int line;
+
+	CHECK(CreateWellKnownSid(WinWorldSid, NULL, everyone_sid, &size) && ConvertStringSidToSidW(L"S-1-5-21-1-2-3-1001", &account));
+	CHECK(AuthzInitializeResourceManager(AUTHZ_RM_FLAG_NO_AUDIT, decide, NULL, NULL, L"test", &manager));
+	CHECK(AuthzInitializeContextFromSid(0, account, manager, NULL, identifier, NULL, &guest));
+	CHECK(!AuthzGetInformationFromContext(guest, AuthzContextInfoUserSid, 0, &size, NULL) && GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+	CHECK(AuthzGetInformationFromContext(guest, AuthzContextInfoUserSid, sizeof buffer, &size, buffer) && EqualSid(((TOKEN_USER *)buffer)->User.Sid, account));
+	CHECK(AuthzGetInformationFromContext(guest, AuthzContextInfoIdentifier, sizeof kept, &size, &kept) && kept.LowPart == 7);
+	CHECK(AuthzGetInformationFromContext(guest, AuthzContextInfoGroupsSids, sizeof buffer, &size, buffer) && ((TOKEN_GROUPS *)buffer)->GroupCount == 3);
+	line = check_lists(guest);
+	if (!line)
+		line = check_text(everyone_sid);
+	if (!line)
+		line = check_parts(guest);
+	if (!line)
+		line = check_condition(guest, everyone_sid);
+	if (line)
+		return line;
+	/* What a client is given ends where its restricted identifiers are given nothing. */
+	CHECK(AuthzAddSidsToContext(guest, NULL, 0, &restricted, 1, &bounded));
+	CHECK(given(bounded, describe(L"O:SYG:SYD:(A;;0x1;;;WD)(A;;0x2;;;S-1-5-21-1-2-3-1001)"), MAXIMUM_ALLOWED) == 1);
+	CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+	CHECK(AuthzInitializeContextFromToken(0, token, manager, NULL, identifier, NULL, &own));
+	CHECK(given(own, describe(L"O:SYG:SYD:(A;;0x20;;;IU)(A;;0x40;;;S-1-5-21-1-2-3-1001)"), 0x20) == 0x20);
+	CHECK(AuthzFreeContext(own) && AuthzFreeContext(bounded) && AuthzFreeContext(guest) && AuthzFreeResourceManager(manager));
+	return 0;
+}
