@@ -241,7 +241,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         target_compile_definitions(raven_cpu PRIVATE RAVEN_OPENSSL=1)
         target_compile_definitions(authenticode_test PRIVATE RAVEN_OPENSSL=1)
         # The Schannel package of SSPI is a TLS client over the same library.
-        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/revocation_api.cpp nt/certificate_files_api.cpp nt/system_stores_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
+        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/pfx_api.cpp nt/revocation_api.cpp nt/certificate_files_api.cpp nt/system_stores_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
         add_executable(key_files_test nt/key_files_test.cpp)
         target_link_libraries(key_files_test PRIVATE raven_cpu)
         add_test(NAME native_key_files COMMAND key_files_test)
