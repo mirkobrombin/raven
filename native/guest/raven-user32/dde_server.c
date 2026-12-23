@@ -286,3 +286,70 @@ void dde_replay(struct conversation *conversation)
 		conversation->status |= ST_BLOCKED;
 	dde_release_conversation(conversation);
 }
+
+/* One update: the program is asked for the data unless the client only wants to know that it changed. */
+static void update(struct conversation *conversation, struct link *link, UINT left)
+{
+	struct instance *instance = conversation->instance;
+	HDDEDATA reply;
+	struct data *data = NULL;
+	WORD flags = DDE_FRELEASE;
+	if (link->waiting) {
+		link->again = TRUE;
+		return;
+	}
+	if (link->options & DDE_FACKREQ)
+		flags |= DDE_FACKREQ;
+	if (link->options & DDE_FDEFERUPD) {
+		send_data(conversation, link->item, link->format, flags, NULL);
+		return;
+	}
+	reply = dde_call(instance, XTYP_ADVREQ, link->format, conversation, conversation->topic, link->item, NULL, left, 0);
+	data = dde_find_data(reply);
+	if (data && send_data(conversation, link->item, link->format, flags, data))
+		link->waiting = (flags & DDE_FACKREQ) != 0;
+	dde_took_data(reply);
+}
+
+void dde_update_answered(struct conversation *conversation, ATOM item)
+{
+	struct link *link;
+	for (link = conversation->links; link; link = link->next)
+		if (link->item == item && link->waiting)
+			break;
+	GlobalDeleteAtom(item);
+	if (!link)
+		return;
+	link->waiting = FALSE;
+	if (link->again) {
+		link->again = FALSE;
+		update(conversation, link, 0);
+	}
+}
+
+BOOL WINAPI DdePostAdvise(DWORD id, HSZ topic, HSZ item)
+{
+	struct instance *instance = dde_instance(id);
+	struct conversation *conversation, *next;
+	struct link *link, *following;
+	UINT left = 0;
+	if (!instance)
+		return FALSE;
+#define WANTED(link) ((!topic || conversation->topic == (ATOM)(ULONG_PTR)topic) && (!item || (link)->item == (ATOM)(ULONG_PTR)item) && !conversation->closed)
+	for (conversation = instance->conversations; conversation; conversation = conversation->next)
+		for (link = conversation->links; link; link = link->next)
+			if (WANTED(link))
+				++left;
+	for (conversation = instance->conversations; conversation; conversation = next) {
+		++conversation->uses;
+		for (link = conversation->links; link; link = following) {
+			following = link->next;
+			if (WANTED(link))
+				update(conversation, link, left ? --left : 0);
+		}
+		next = conversation->next;
+		dde_release_conversation(conversation);
+	}
+#undef WANTED
+	return TRUE;
+}
