@@ -374,3 +374,78 @@ void register_opening(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.wrap("CertControlStore", 4, [&objects, &registry](ApiCall &call, const ApiHandler &previous) {
 		constexpr uint32_t control_resync = 1, control_commit = 3, forced = 1, cleared = 2;
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		if (store && call.u32(2) == control_resync && store->reread)
+			store->reread(*store);
+		if (store && call.u32(2) == control_commit && (call.u32(1) & cleared))
+			store->file.clear();
+		else if (store && call.u32(2) == control_commit && !commit(registry, call, *store, call.u32(1) & forced)) {
+			call.fail(5);
+			return;
+		}
+		previous(call);
+	});
+}
+
+void register_saving(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	// CertSaveStore(store, encoding, form, place, parameter, flags): in an open file, a CRYPT_DATA_BLOB or a file of that name.
+	registry.add("CertSaveStore", 6, [&objects, &registry](ApiCall &call) {
+		constexpr uint32_t to_file = 1, to_memory = 2, to_path_a = 3, to_path_w = 4;
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const uint32_t form = call.u32(2), place = call.u32(3);
+		if (!store || !call[4] || (form != as_store && form != as_message) || !place || place > to_path_w) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle);
+			return;
+		}
+		const auto bytes = written_store(*store, form);
+		if (place == to_memory) {
+			const auto buffer = call.load_pointer(call[4] + call.pointer_width());
+			answer_sized(call, buffer, call[4], bytes);
+			return;
+		}
+		bool written = false;
+		if (place == to_file)
+			written = ProgramFile(registry, call, call[4]).write(bytes);
+		else if (ProgramFile file(registry, call, place == to_path_a ? narrow_path(call, call[4]) : call.wide(call[4]), generic_write, create_always); file.opened())
+			written = file.write(bytes);
+		// Otherwise the call that failed has left its error.
+		call.ret(written);
+	});
+	for (const auto &[name, kind] : {std::pair<const char *, uint32_t>{"CertSerializeCertificateStoreElement", certificate_element}, {"CertSerializeCRLStoreElement", list_element}})
+		registry.add(name, 4, [kind](ApiCall &call) {
+			if (!call[0] || !call[3]) {
+				call.fail(error_invalid_argument);
+				return;
+			}
+			answer_sized(call, call[2], call[3], written_element(kind, certificate_encoding(call, call[0])));
+		});
+	// CertAddSerializedElementToStore(store, element, size, disposition, flags, kinds, kind, context): without a store it only makes the
+	// context. The kinds are a mask of 1 << CERT_STORE_*_CONTEXT, and the kind one of them.
+	registry.add("CertAddSerializedElementToStore", 8, [&registry](ApiCall &call) {
+		const auto elements = call[1] ? read_elements(call.read(call[1], call.u32(2))) : std::nullopt;
+		const bool certificate = elements && !elements->empty() && elements->front().kind == certificate_element;
+		const uint32_t kind = certificate ? 1 : 2;
+		if (!elements || elements->empty() || elements->front().kind == trust_element || !(call.u32(5) >> kind & 1)) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const auto &element = elements->front();
+		const auto data = call.lend(element.encoded);
+		bool done = true;
+		if (call[0]) {
+			done = uint32_t(serve(registry, call, certificate ? "CertAddEncodedCertificateToStore" : "CertAddEncodedCRLToStore",
+				{call[0], 1, data, element.encoded.size(), call.u32(3), call[7]})) != 0;
+		} else if (call[7]) {
+			const auto made = serve(registry, call, certificate ? "CertCreateCertificateContext" : "CertCreateCRLContext", {1, data, element.encoded.size()});
+			call.store_pointer(call[7], made);
+			done = made != 0;
+		}
+		if (done)
+			keep_properties(element);
+		if (done && call[6])
+			call.store<uint32_t>(call[6], kind);
+		call.ret(done);
+	});
+}
