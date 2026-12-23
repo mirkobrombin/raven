@@ -175,3 +175,78 @@ static BOOL same_guid(const GUID *one, const GUID *other)
 
 	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
 }
+
+static BOOL walk(struct check *check, PACL list)
+{
+	DWORD index, at;
+	BOOL failed = FALSE;
+
+	for (index = 0; index < list->AceCount && !failed; ++index) {
+		struct entry entry;
+		void *header;
+
+		if (!GetAce(list, index, &header))
+			return FALSE;
+		if (!read_entry(header, &entry) || !is_client(check, entry.sid, entry.deny) || (entry.dynamic && !condition_met(check, header, &entry, &failed)))
+			continue;
+		if (!entry.type) {
+			apply(check, 0, entry.rights, entry.deny);
+		} else if (check->nodes[0].type) {
+			for (at = 0; at < check->count; ++at)
+				if (check->nodes[at].type->ObjectType && same_guid(check->nodes[at].type->ObjectType, entry.type))
+					break;
+			if (at < check->count)
+				apply(check, at, entry.rights, entry.deny);
+		} else if (entry.deny) {
+			/* A program that names no parts is refused what a part is refused, and given nothing for a part. */
+			apply(check, 0, entry.rights, TRUE);
+		}
+	}
+	return !failed;
+}
+
+/* ---- the check ---- */
+
+/* Whether the lists say themselves what the owner may do, in place of what an owner always may. */
+static BOOL owner_rights_listed(PSECURITY_DESCRIPTOR *descriptors, DWORD count)
+{
+	DWORD at, index;
+
+	for (at = 0; at < count; ++at) {
+		BOOL present = FALSE, defaulted;
+		PACL list = NULL;
+
+		if (!GetSecurityDescriptorDacl(descriptors[at], &present, &list, &defaulted) || !present || !list)
+			continue;
+		for (index = 0; index < list->AceCount; ++index) {
+			struct entry entry;
+			void *header;
+
+			if (GetAce(list, index, &header) && read_entry(header, &entry) && IsWellKnownSid(entry.sid, WinCreatorOwnerRightsSid))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static BOOL settle_all(struct check *check, PSECURITY_DESCRIPTOR *descriptors, DWORD count)
+{
+	const BOOL listed = owner_rights_listed(descriptors, count);
+	DWORD at;
+
+	if (check->owner && !listed && is_client(check, check->owner, FALSE))
+		apply(check, 0, READ_CONTROL | WRITE_DAC, FALSE);
+	for (at = 0; at < count; ++at) {
+		BOOL present = FALSE, defaulted;
+		PACL list = NULL;
+
+		if (!GetSecurityDescriptorDacl(descriptors[at], &present, &list, &defaulted))
+			return FALSE;
+		/* An object without a list is open to all. */
+		if (!present || !list)
+			apply(check, 0, STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL, FALSE);
+		else if (!walk(check, list))
+			return FALSE;
+	}
+	return TRUE;
+}
