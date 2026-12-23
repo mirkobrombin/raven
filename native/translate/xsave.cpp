@@ -64,9 +64,11 @@ bool xsave(CpuState &state, GuestMemory &memory, const Instruction &instruction,
 			std::memcpy(legacy, &x87, 24);
 			memory.write(at, legacy, 24);
 			for (unsigned i = 0; i < 8; ++i) {
+				// The image holds ST(i), the state R0-R7.
+				const uint64_t *const st = x87.st[(state.x87.top + i) & 7];
 				uint8_t value[10];
-				std::memcpy(value, &x87.st[i][0], 8);
-				const uint16_t top = static_cast<uint16_t>(x87.st[i][1]);
+				std::memcpy(value, &st[0], 8);
+				const uint16_t top = static_cast<uint16_t>(st[1]);
 				std::memcpy(value + 8, &top, 2);
 				memory.write(at + registers_at + 16 * i, value, 10);
 			}
@@ -113,9 +115,10 @@ bool xsave(CpuState &state, GuestMemory &memory, const Instruction &instruction,
 			uint8_t value[10];
 			memory.read(at + registers_at + 16 * i, value, 10);
 			uint16_t top = 0;
-			std::memcpy(&x87.st[i][0], value, 8);
+			uint64_t *const st = x87.st[(x87.top + i) & 7];
+			std::memcpy(&st[0], value, 8);
 			std::memcpy(&top, value + 8, 2);
-			x87.st[i][1] = top;
+			st[1] = top;
 		}
 	} else {
 		// The initial x87 state, as finit leaves it.

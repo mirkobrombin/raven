@@ -128,6 +128,11 @@ XSTATE_BV bits outside XCR0, a nonzero XCOMP_BV or the next 8 bytes, and an MXCS
 (no AVX) they fault as #UD. PROVEN by `translate_xsave` (layout, round trip, init state, the four faults; test `10eb4bb1` first
 failing, then `4987dd12`). Not compared with an x86 CPU (NOT verified); xsaveopt, xsavec, xsaves and fxsave are not translated.
 
+The image holds ST(0)-ST(7), `X87State` the physical registers, so both turn the registers by TOP; the abridged tag byte is by physical
+register in both. Until `f9b1a683` (the test, first failing) the image had R0-R7: a program that read it with TOP other than 0 found the
+values in the wrong places, and xrstor of what xsave had written hid it. The order is what fxsave64 left on the EPYC in the x87 oracle;
+that xsave has the same is INFERRED from the SDM.
+
 ## State
 
 - **YMM upper halves are `CpuState::ymm_high[16][2]`**, beside `xmm`, and stay there while translated code runs. The low halves
