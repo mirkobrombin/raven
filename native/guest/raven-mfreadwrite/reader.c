@@ -507,3 +507,88 @@ static HRESULT find_type(reader *self, DWORD index, IMFMediaType *wanted, IMFMed
 	IMFMediaTypeHandler_Release(handler);
 	return status;
 }
+
+static HRESULT WINAPI reader_set_type(IMFSourceReader *face, DWORD index, DWORD *reserved, IMFMediaType *wanted)
+{
+	reader *const self = (reader *)face;
+	IMFMediaType *type;
+	HRESULT status;
+	if (!wanted || reserved)
+		return E_INVALIDARG;
+	if (!find_stream(self, index, &index))
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	if (self->streams[index].wanted)
+		status = MF_E_INVALIDREQUEST;
+	else
+		status = self->raven ? self->raven->lpVtbl->Type(self->raven, index, wanted, TRUE, &type) : find_type(self, index, wanted, &type);
+	if (SUCCEEDED(status)) {
+		IMFMediaType_Release(self->streams[index].type);
+		self->streams[index].type = type;
+		self->streams[index].changed = self->streams[index].reached != 0;
+		self->runs = FALSE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status == MF_E_INVALIDMEDIATYPE ? MF_E_TOPO_CODEC_NOT_FOUND : status;
+}
+
+static HRESULT WINAPI reader_seek(IMFSourceReader *face, REFGUID format, REFPROPVARIANT position)
+{
+	reader *const self = (reader *)face;
+	DWORD index;
+	HRESULT status = S_OK;
+	if (!format || !position)
+		return E_INVALIDARG;
+	if (!same(format, &GUID_NULL))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	if (position->vt != VT_I8)
+		return MF_E_INVALIDREQUEST;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->count; ++index)
+		if (self->streams[index].wanted)
+			status = MF_E_INVALIDREQUEST;
+	if (SUCCEEDED(status)) {
+		for (index = 0; index < self->count; ++index)
+			self->streams[index].reached = 0;
+		self->position = position->hVal.QuadPart;
+		status = start(self, &self->position);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* Which stream a read of any of them goes to: one that has something ready, else the one read longest ago. */
+static DWORD any_stream(reader *self)
+{
+	DWORD at, chosen = self->count;
+	for (at = 0; at < self->count; ++at) {
+		const DWORD index = (self->next + at) % self->count;
+		reader_stream *const stream = &self->streams[index];
+		if (!stream->selected)
+			continue;
+		if (stream->first)
+			return index;
+		if (chosen == self->count || (self->streams[chosen].ended && !stream->ended))
+			chosen = index;
+	}
+	return chosen;
+}
+
+/* What a read gives back, for one the program waits for. */
+static HRESULT give(delivery *item, reader_stream *stream, DWORD index, DWORD *actual, DWORD *flags, LONGLONG *time, IMFSample **out)
+{
+	const HRESULT status = item->status;
+	if (actual)
+		*actual = index;
+	*flags = item->flags;
+	if (time)
+		*time = item->time;
+	if (out)
+		*out = item->sample;
+	else if (item->sample)
+		IMFSample_Release(item->sample);
+	if (item->sample)
+		stream->reached = item->time + 1;
+	LocalFree(item);
+	return status;
+}
