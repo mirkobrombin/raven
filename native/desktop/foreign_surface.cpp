@@ -228,7 +228,7 @@ std::optional<ForeignWindowTraits> foreign_window_traits(uint64_t window)
 	return traits;
 }
 
-bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam)
+bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data)
 {
 	if (!foreign_record(window))
 		return false;
@@ -240,8 +240,9 @@ bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, ui
 	const auto final_path = window_directory() / (std::string(name) + ".post");
 	const auto temporary = window_directory() / (std::string(name) + ".posting");
 	{
-		std::ofstream output(temporary, std::ios::trunc);
-		output << message << ' ' << wparam << ' ' << lparam << '\n';
+		std::ofstream output(temporary, std::ios::trunc | std::ios::binary);
+		output << message << ' ' << wparam << ' ' << lparam << ' ' << data.size() << '\n';
+		output.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size()));
 		if (!output)
 			return false;
 	}
@@ -250,7 +251,8 @@ bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, ui
 	return !error;
 }
 
-void take_foreign_messages(const std::function<bool(uint64_t)> &owned, const std::function<void(uint64_t, uint32_t, uint64_t, uint64_t)> &use)
+void take_foreign_messages(const std::function<bool(uint64_t)> &owned,
+	const std::function<void(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &)> &use)
 {
 	std::vector<std::filesystem::path> posted;
 	std::error_code error;
@@ -264,14 +266,21 @@ void take_foreign_messages(const std::function<bool(uint64_t)> &owned, const std
 		const auto window = std::strtoull(name.c_str(), &end, 16);
 		if (name.size() < 9 || name[8] != '.' || end != name.c_str() + 8 || !owned(window))
 			continue;
-		std::ifstream input(path);
+		std::ifstream input(path, std::ios::binary);
 		uint32_t message = 0;
-		uint64_t wparam = 0, lparam = 0;
-		const bool read = bool(input >> message >> wparam >> lparam);
+		uint64_t wparam = 0, lparam = 0, size = 0;
+		std::vector<uint8_t> data;
+		bool read = bool(input >> message >> wparam >> lparam >> size) && size <= (64U << 20);
+		if (read && size) {
+			input.ignore(1);
+			data.resize(size);
+			input.read(reinterpret_cast<char *>(data.data()), std::streamsize(size));
+			read = input.gcount() == std::streamsize(size);
+		}
 		input.close();
 		std::filesystem::remove(path, error);
 		if (read)
-			use(window, message, wparam, lparam);
+			use(window, message, wparam, lparam, data);
 	}
 }
 
@@ -292,7 +301,7 @@ std::vector<std::pair<uint64_t, uint32_t>> foreign_messages_waiting(const std::f
 }
 
 std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data,
-	std::chrono::milliseconds timeout)
+	std::chrono::milliseconds timeout, const std::function<void()> &meanwhile)
 {
 	if (!foreign_record(window))
 		return std::nullopt;
@@ -326,6 +335,8 @@ std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, 
 		}
 		if (std::chrono::steady_clock::now() >= deadline || (round % 64 == 63 && !foreign_record(window)))
 			break;
+		if (meanwhile)
+			meanwhile();
 		::usleep(round < 100 ? 200 : 2000);
 	}
 	// A request the owner has not taken yet is taken back; one it took may still be answered, and the sweep removes that answer.

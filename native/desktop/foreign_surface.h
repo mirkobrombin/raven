@@ -42,17 +42,20 @@ std::optional<ForeignWindowTraits> foreign_window_traits(uint64_t window);
 // The windows other live processes of the prefix own, in no particular order.
 std::vector<uint64_t> foreign_windows();
 
-// A message posted to a window of another process waits in the windows directory until the owner takes it into its queue.
-bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam);
+// A message posted to a window of another process, with the bytes it carries (the global memory of a DDE message), waits in the windows
+// directory until the owner takes it into its queue.
+bool post_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data = {});
 // Owner side: hands every message posted to a window `owned` accepts to `use`, oldest first from each poster, and forgets it.
-void take_foreign_messages(const std::function<bool(uint64_t)> &owned, const std::function<void(uint64_t, uint32_t, uint64_t, uint64_t)> &use);
+void take_foreign_messages(const std::function<bool(uint64_t)> &owned,
+	const std::function<void(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &)> &use);
 // The windows `owned` accepts that other processes sent (QS_SENDMESSAGE, 0x40) or posted (QS_POSTMESSAGE | QS_ALLPOSTMESSAGE, 0x108)
 // messages to that wait to be taken, each with the kinds waiting for it.
 std::vector<std::pair<uint64_t, uint32_t>> foreign_messages_waiting(const std::function<bool(uint64_t)> &owned);
 // A message sent to a window of another process, with the bytes it carries (those of WM_COPYDATA), waits for the owner's answer for at
-// most `timeout`; nothing when the time ran out or the owner ended first.
+// most `timeout`; nothing when the time ran out or the owner ended first. `meanwhile` runs while it waits: the owner may send this
+// process a message of its own before it answers.
 std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data,
-	std::chrono::milliseconds timeout);
+	std::chrono::milliseconds timeout, const std::function<void()> &meanwhile = {});
 // Owner side: answers every message sent to a window `owned` accepts with what `use` returns.
 void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
 	const std::function<uint64_t(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &)> &use);
