@@ -234,3 +234,95 @@ LONG WINAPI CryptGetMessageSignerCount(DWORD encoding, const BYTE *data, DWORD s
 		CryptMsgClose(message);
 	return count;
 }
+
+HCERTSTORE WINAPI CryptGetMessageCertificates(DWORD encoding, HCRYPTPROV_LEGACY provider, DWORD flags, const BYTE *data, DWORD size)
+{
+	struct message *message = read_whole(encoding, 0, 0, data, size);
+	HCERTSTORE store = NULL;
+
+	if (message) {
+		store = message_store(message);
+		CryptMsgClose(message);
+	}
+	return store;
+}
+
+BOOL WINAPI CryptEncryptMessage(PCRYPT_ENCRYPT_MESSAGE_PARA how, DWORD count, PCCERT_CONTEXT recipients[], const BYTE *data, DWORD size, BYTE *out, DWORD *out_size)
+{
+	CMSG_ENVELOPED_ENCODE_INFO info = {sizeof info};
+	CERT_INFO **infos;
+	struct message *message;
+	BOOL done;
+	DWORD at;
+
+	if (how->cbSize < FIELD_OFFSET(CRYPT_ENCRYPT_MESSAGE_PARA, dwFlags) || !(infos = crypt_allocate((count + 1) * sizeof *infos))) {
+		*out_size = 0;
+		return refuse((DWORD)E_INVALIDARG);
+	}
+	for (at = 0; at < count; ++at)
+		infos[at] = recipients[at]->pCertInfo;
+	info.ContentEncryptionAlgorithm = how->ContentEncryptionAlgorithm;
+	info.cRecipients = count;
+	info.rgpRecipients = infos;
+	message = CryptMsgOpenToEncode(how->dwMsgEncodingType,
+		how->cbSize > FIELD_OFFSET(CRYPT_ENCRYPT_MESSAGE_PARA, dwFlags) && how->dwFlags & CRYPT_MESSAGE_BARE_CONTENT_OUT_FLAG ? CMSG_BARE_CONTENT_FLAG : 0,
+		CMSG_ENVELOPED, &info, NULL, NULL);
+	done = message && CryptMsgUpdate(message, data, size, TRUE) && CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, out, out_size);
+	if (message)
+		CryptMsgClose(message);
+	crypt_free(infos);
+	return done;
+}
+
+/* Decrypts with the first recipient's key that one of the stores has. */
+BOOL WINAPI CryptDecryptMessage(PCRYPT_DECRYPT_MESSAGE_PARA how, const BYTE *data, DWORD size, BYTE *out, DWORD *out_size, PCCERT_CONTEXT *used)
+{
+	struct message *message;
+	struct recipient_parts recipient;
+	const CERT_CONTEXT *certificate = NULL;
+	BOOL done = FALSE, release;
+	DWORD at, store;
+
+	if (used)
+		*used = NULL;
+	if (how->cbSize < sizeof *how)
+		return refuse((DWORD)E_INVALIDARG);
+	message = read_whole(how->dwMsgAndCertEncodingType, 0, 0, data, size);
+	if (!message)
+		return FALSE;
+	if (message->kind != CMSG_ENVELOPED) {
+		CryptMsgClose(message);
+		return refuse((DWORD)CRYPT_E_UNEXPECTED_MSG_TYPE);
+	}
+	SetLastError((DWORD)CRYPT_E_NO_DECRYPT_CERT);
+	for (at = 0; !done && at < message->recipients.count; ++at) {
+		if (!read_recipient((struct span){message->recipients.at[at].data, message->recipients.at[at].size}, &recipient) || !recipient.issuer.size)
+			continue;
+		for (store = 0; !done && store < how->cCertStore; ++store) {
+			certificate = NULL;
+			while (!done && (certificate = CertEnumCertificatesInStore(how->rghCertStore[store], certificate))) {
+				CMSG_CTRL_DECRYPT_PARA decrypt = {sizeof decrypt};
+				struct private_key key;
+				if (!same_certificate(certificate->pCertInfo, recipient.issuer, recipient.serial) || !certificate_key(certificate, &key, &release))
+					continue;
+				decrypt.hCryptProv = key.handle;
+				decrypt.dwKeySpec = key.use;
+				decrypt.dwRecipientIndex = at;
+				done = CryptMsgControl(message, 0, CMSG_CTRL_DECRYPT, &decrypt);
+				if (release)
+					release_key(&key);
+				if (done)
+					break;
+			}
+		}
+	}
+	if (done) {
+		done = !out_size || give_bytes(out, out_size, message->content.data, message->content.size);
+		if (done && used)
+			*used = certificate;
+		else
+			CertFreeCertificateContext(certificate);
+	}
+	CryptMsgClose(message);
+	return done;
+}
