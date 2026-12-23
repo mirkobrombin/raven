@@ -3,49 +3,12 @@
  * See LICENSES/MIT.txt.
  */
 #include "internet.h"
+#include "../raven-dialogs/template.h"
 
 /* InternetErrorDlg: asks the user for a name and a password, or whether to go on in spite of what is wrong with a server's certificate. */
 
 #define NAME_FIELD 101
 #define PASSWORD_FIELD 102
-
-struct template {
-	WORD words[512];
-	DWORD count;
-};
-
-static void put_word(struct template *to, WORD value)
-{
-	if (to->count < ARRAYSIZE(to->words))
-		to->words[to->count++] = value;
-}
-
-static void put_string(struct template *to, const WCHAR *text)
-{
-	do
-		put_word(to, *text);
-	while (*text++);
-}
-
-/* One control; the classes of the system have numbers. */
-static void put_control(struct template *to, DWORD style, short x, short y, short width, short height, WORD id, WORD kind, const WCHAR *text)
-{
-	to->count += to->count & 1;
-	style |= WS_CHILD | WS_VISIBLE;
-	put_word(to, LOWORD(style));
-	put_word(to, HIWORD(style));
-	put_word(to, 0);
-	put_word(to, 0);
-	put_word(to, x);
-	put_word(to, y);
-	put_word(to, width);
-	put_word(to, height);
-	put_word(to, id);
-	put_word(to, 0xffff);
-	put_word(to, kind);
-	put_string(to, text);
-	put_word(to, 0);
-}
 
 struct credentials {
 	struct handle *holder;
@@ -98,9 +61,7 @@ static WCHAR *realm_of(const struct handle *request, BOOL proxy)
 static BOOL ask_credentials(HWND owner, struct handle *request, BOOL proxy)
 {
 	struct credentials asked = {proxy ? session_of(request) : request, NULL};
-	/* A dialog's description has to start at a multiple of four. */
-	struct template __attribute__((aligned(4))) template = {{0}, 0};
-	const DWORD style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+	struct dialog_template template;
 	WCHAR *realm = realm_of(request, proxy);
 	struct text prompt = {0};
 	INT_PTR answer;
@@ -112,27 +73,14 @@ static BOOL ask_credentials(HWND owner, struct handle *request, BOOL proxy)
 		/* Kept short, as the text is the server's. */
 		add_part(&prompt, realm, lstrlenW(realm) > 100 ? 100 : lstrlenW(realm));
 	}
-	put_word(&template, LOWORD(style));
-	put_word(&template, HIWORD(style));
-	put_word(&template, 0);
-	put_word(&template, 0);
-	put_word(&template, 7);
-	put_word(&template, 0);
-	put_word(&template, 0);
-	put_word(&template, 220);
-	put_word(&template, 104);
-	put_word(&template, 0);
-	put_word(&template, 0);
-	put_string(&template, L"Password needed");
-	put_word(&template, 8);
-	put_string(&template, L"MS Shell Dlg");
-	put_control(&template, SS_LEFT | SS_NOPREFIX, 7, 7, 206, 26, (WORD)-1, 0x82, prompt.data && prompt.length < 256 ? prompt.data : L"");
-	put_control(&template, SS_LEFT, 7, 40, 60, 8, (WORD)-1, 0x82, L"&User name:");
-	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 70, 38, 143, 12, NAME_FIELD, 0x81, L"");
-	put_control(&template, SS_LEFT, 7, 58, 60, 8, (WORD)-1, 0x82, L"&Password:");
-	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, 70, 56, 143, 12, PASSWORD_FIELD, 0x81, L"");
-	put_control(&template, BS_DEFPUSHBUTTON | WS_TABSTOP, 108, 82, 50, 14, IDOK, 0x80, L"OK");
-	put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 163, 82, 50, 14, IDCANCEL, 0x80, L"Cancel");
+	begin_dialog(&template, 7, 220, 104, L"Password needed");
+	put_control(&template, SS_LEFT | SS_NOPREFIX, 7, 7, 206, 26, (WORD)-1, DIALOG_STATIC, prompt.data && prompt.length < 256 ? prompt.data : L"");
+	put_control(&template, SS_LEFT, 7, 40, 60, 8, (WORD)-1, DIALOG_STATIC, L"&User name:");
+	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 70, 38, 143, 12, NAME_FIELD, DIALOG_EDIT, L"");
+	put_control(&template, SS_LEFT, 7, 58, 60, 8, (WORD)-1, DIALOG_STATIC, L"&Password:");
+	put_control(&template, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, 70, 56, 143, 12, PASSWORD_FIELD, DIALOG_EDIT, L"");
+	put_control(&template, BS_DEFPUSHBUTTON | WS_TABSTOP, 108, 82, 50, 14, IDOK, DIALOG_BUTTON, L"OK");
+	put_control(&template, BS_PUSHBUTTON | WS_TABSTOP, 163, 82, 50, 14, IDCANCEL, DIALOG_BUTTON, L"Cancel");
 	answer = DialogBoxIndirectParamW(this_module, (const DLGTEMPLATE *)template.words, owner, credentials_procedure, (LPARAM)&asked);
 	give_back(prompt.data);
 	give_back(realm);
