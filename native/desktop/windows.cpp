@@ -1174,9 +1174,12 @@ bool NativeWindows::post_message(uint64_t window,uint32_t message,uint64_t wpara
 
 void NativeWindows::post(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam)
 {
-	// A broadcast goes to every top-level window, each in its own thread's queue.
-	if (window==0xffff) {
+	// A broadcast goes to every top-level window, each in its own thread's queue, those of the other programs of the prefix included. A
+	// window that is destroyed, or a program that ends, in the meantime is passed over.
+	if (to_every_window(window)) {
 		for (const auto handle : top_level_windows()) post(handle,message,wparam,lparam);
+		for (const auto handle : foreign_top_level_windows())
+			try { post(handle,message,wparam,message==0x1a ? 0 : lparam); } catch (uint32_t) {}
 		return;
 	}
 	if (window && !std::as_const(objects).window(window)) {
@@ -1184,7 +1187,8 @@ void NativeWindows::post(uint64_t window,uint32_t message,uint64_t wparam,uint64
 		// A message whose parameters point into this process cannot reach another one; Windows answers that it may only be sent.
 		static constexpr uint32_t pointing[]={0x01,0x0c,0x0d,0x24,0x46,0x47,0x4a,0x4e,0x81,0x83};
 		if (std::find(std::begin(pointing),std::end(pointing),message)!=std::end(pointing)) throw uint32_t(1159);
-		if (!post_foreign_message(window,message,wparam,lparam)) throw uint32_t(1400);
+		const auto data=pack_dde(message,lparam);
+		if (!post_foreign_message(window,message,wparam,lparam,data)) throw uint32_t(1400);
 		return;
 	}
 	if (messages.size()>=10000) throw uint32_t(1816);
@@ -1198,12 +1202,95 @@ void NativeWindows::import_foreign_posts()
 	if (stamp==posts_stamp) return;
 	posts_stamp=stamp;
 	take_foreign_messages([this](uint64_t window) { return std::as_const(objects).window(window)!=nullptr; },
-		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam) {
+		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,const std::vector<uint8_t> &data) {
 			// The runtime's control panel and file dialog take no orders from other programs, as Windows keeps a program from driving one
 			// that runs with more rights.
 			if (sandbox().trusted()) return;
-			if (messages.size()<10000) queue({window,wparam,lparam,message,message_time(),cursor_x,cursor_y});
+			if (messages.size()<10000) queue({window,wparam,unpack_dde(message,lparam,data),message,message_time(),cursor_x,cursor_y});
 		});
+}
+
+std::vector<uint64_t> NativeWindows::foreign_top_level_windows()
+{
+	auto windows=foreign_windows();
+	std::erase_if(windows,[](uint64_t window) { const auto traits=foreign_window_traits(window); return !traits || traits->parent; });
+	return windows;
+}
+
+uint64_t NativeWindows::send_to_all(uint32_t message,uint64_t wparam,uint64_t lparam,std::chrono::milliseconds timeout)
+{
+	uint64_t answer=0;
+	for (const auto handle : top_level_windows())
+		if (std::as_const(objects).window(handle)) answer=send(handle,message,wparam,lparam);
+	// What points into this process stays in it; a changed setting is announced to the others without its name.
+	for (const auto handle : foreign_top_level_windows())
+		try {
+			if (const auto foreign=send_foreign(handle,message,wparam,message==0x1a ? 0 : lparam,timeout)) answer=*foreign;
+		} catch (uint32_t) {}
+	return answer;
+}
+
+// The messages of a DDE conversation that carry global memory: WM_DDE_ADVISE, WM_DDE_ACK, WM_DDE_DATA, WM_DDE_POKE and WM_DDE_EXECUTE.
+// PackDDElParam puts two values in a block of their own for all but the last. What travels starts with the second value, or the
+// sender's handle of a command, in eight bytes; then come the status of an answer or the bytes of the memory.
+std::vector<uint8_t> NativeWindows::pack_dde(uint32_t message,uint64_t &lparam)
+{
+	const bool command=message==0x3e8,answer=message==0x3e4;
+	if ((!command && !answer && message!=0x3e2 && message!=0x3e5 && message!=0x3e7) || !lparam || !global_memory.size) return {};
+	const size_t width=process.mode()==NativeMode::x86 ? 4 : 8;
+	const auto size_of=[this](uint64_t handle) { return handle ? global_memory.size(global_memory.data(handle)) : UINT64_MAX; };
+	uint64_t memory=lparam,second=lparam;
+	if (!command) {
+		if (const auto size=size_of(lparam); size==UINT64_MAX || size<2*width) return {};
+		const auto pair=process.read_memory(global_memory.data(lparam),2*width);
+		memory=second=0;
+		std::memcpy(&memory,pair.data(),width);
+		std::memcpy(&second,pair.data()+width,width);
+		global_memory.release(lparam);
+		lparam=0;
+	}
+	std::vector<uint8_t> data(8);
+	if (answer) {
+		// The answer to a command gives its memory back: the sender's own there, the copy here.
+		if (const auto known=dde_commands.find(second); known!=dde_commands.end()) {
+			global_memory.release(second);
+			second=known->second;
+			dde_commands.erase(known);
+		}
+		data.resize(16);
+		std::memcpy(data.data()+8,&memory,8);
+	} else if (const auto size=size_of(memory); size!=UINT64_MAX && size && size<(64U<<20)) {
+		const auto bytes=process.read_memory(global_memory.data(memory),size);
+		data.insert(data.end(),bytes.begin(),bytes.end());
+		// DDE_FRELEASE: the receiver frees the data, which is its copy, so the sender's goes here.
+		if ((message==0x3e5 || message==0x3e7) && size>=2 && (bytes[1] & 0x20)) global_memory.release(memory);
+	}
+	std::memcpy(data.data(),&second,8);
+	return data;
+}
+
+uint64_t NativeWindows::unpack_dde(uint32_t message,uint64_t lparam,const std::vector<uint8_t> &data)
+{
+	if (data.size()<8 || !global_memory.allocate) return lparam;
+	const size_t width=process.mode()==NativeMode::x86 ? 4 : 8;
+	uint64_t first=0,second=0;
+	std::memcpy(&second,data.data(),8);
+	if (message==0x3e4 && data.size()==16) std::memcpy(&first,data.data()+8,8);
+	else if (data.size()>8) {
+		first=global_memory.allocate(data.size()-8);
+		if (first) process.write_memory(global_memory.data(first),std::span(data).subspan(8));
+	}
+	if (message==0x3e8) {
+		if (first) dde_commands[first]=second;
+		return first;
+	}
+	const auto pair=global_memory.allocate(2*width);
+	if (!pair) return 0;
+	std::vector<uint8_t> bytes(2*width);
+	std::memcpy(bytes.data(),&first,width);
+	std::memcpy(bytes.data()+width,&second,width);
+	process.write_memory(global_memory.data(pair),bytes);
+	return pair;
 }
 
 void NativeWindows::answer_foreign_sends()
@@ -1258,7 +1345,6 @@ std::optional<uint64_t> NativeWindows::send_foreign(uint64_t window,uint32_t mes
 		if (size) data=process.read_memory(pointer,size);
 		lparam=value;
 	}
-	return send_foreign_message(window,message,wparam,lparam,data,timeout);
 }
 
 uint32_t NativeWindows::owner(uint64_t window) const
