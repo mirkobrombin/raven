@@ -129,6 +129,12 @@ constexpr std::array shared_exports{
 // More shared handlers a 32-bit program may use as they are; their words come from the registry and their library from the public
 // export lists. Anything with a pointer-width structure, a 64-bit argument or a callback into x64 conventions is not here.
 constexpr std::string_view shared_allowed[] = {
+	// Slim locks live in their own word and condition variables in one table for every form of the calls.
+	"InitializeSRWLock", "RtlInitializeSRWLock", "AcquireSRWLockExclusive", "RtlAcquireSRWLockExclusive", "AcquireSRWLockShared",
+	"RtlAcquireSRWLockShared", "ReleaseSRWLockExclusive", "RtlReleaseSRWLockExclusive", "ReleaseSRWLockShared", "RtlReleaseSRWLockShared",
+	"TryAcquireSRWLockExclusive", "RtlTryAcquireSRWLockExclusive", "TryAcquireSRWLockShared", "RtlTryAcquireSRWLockShared",
+	"InitializeConditionVariable", "RtlInitializeConditionVariable", "WakeConditionVariable", "RtlWakeConditionVariable",
+	"WakeAllConditionVariable", "RtlWakeAllConditionVariable", "SleepConditionVariableSRW", "SleepConditionVariableCS",
 	// The reparse point buffers contain offsets and fixed-width fields.
 	"DeviceIoControl",
 	// The console: its records and structures have no pointers, and a COORD argument is one word. Control handlers are left out, as they

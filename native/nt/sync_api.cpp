@@ -143,17 +143,20 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 				return;
 		}
 	};
-	registry.add("InitializeSRWLock", 1, [](ApiCall &call) { call.store_pointer(call[0], 0); });
-	registry.add("AcquireSRWLockExclusive", 1, acquire_exclusive);
-	// The guest component takes a free lock itself and asks here, under the ntdll names, only for one that is held.
-	registry.add("RtlAcquireSRWLockExclusive", 1, acquire_exclusive);
-	registry.add("TryAcquireSRWLockExclusive", 1, [](ApiCall &call) {
+	// Each call has an ntdll form. The 64-bit guest component takes a free lock itself and asks here, under those names, only for one that
+	// is held; a 32-bit program asks for all of them.
+	const auto add_both = [&registry](const std::string &name, uint32_t words, const std::function<void(ApiCall &)> &handler) {
+		registry.add(name, words, handler);
+		registry.add("Rtl" + name, words, handler);
+	};
+	add_both("InitializeSRWLock", 1, [](ApiCall &call) { call.store_pointer(call[0], 0); });
+	add_both("AcquireSRWLockExclusive", 1, acquire_exclusive);
+	add_both("TryAcquireSRWLockExclusive", 1, [](ApiCall &call) {
 		call.ret(call.process.compare_exchange(call[0], 0, 1, call.pointer_width()) == 0);
 	});
-	registry.add("ReleaseSRWLockExclusive", 1, release_exclusive);
-	registry.add("AcquireSRWLockShared", 1, acquire_shared);
-	registry.add("RtlAcquireSRWLockShared", 1, acquire_shared);
-	registry.add("TryAcquireSRWLockShared", 1, [](ApiCall &call) {
+	add_both("ReleaseSRWLockExclusive", 1, release_exclusive);
+	add_both("AcquireSRWLockShared", 1, acquire_shared);
+	add_both("TryAcquireSRWLockShared", 1, [](ApiCall &call) {
 		for (;;) {
 			const auto value = call.load_pointer(call[0]);
 			if (value & 1) {
@@ -166,7 +169,7 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 			}
 		}
 	});
-	registry.add("ReleaseSRWLockShared", 1, release_shared);
+	add_both("ReleaseSRWLockShared", 1, release_shared);
 
 	// Condition variables keep their waiters host-side, keyed by the variable's address. The variable's word holds how many sleep on it,
 	// so a guest can see that a wake has nobody to wake without asking.
@@ -191,7 +194,7 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	};
-	registry.add("InitializeConditionVariable", 1, [](ApiCall &call) { call.store_pointer(call[0], 0); });
+	add_both("InitializeConditionVariable", 1, [](ApiCall &call) { call.store_pointer(call[0], 0); });
 	// With the guest RTL loaded, the 64-bit condition variables are its own (see raven-rtl's kernel.c); these keep the others.
 	registry.add("SleepConditionVariableSRW", 4, [sleep_on, acquire_exclusive, acquire_shared, release_exclusive, release_shared](ApiCall &call) {
 		const bool shared = call.u32(3) & 1;
@@ -238,10 +241,8 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context)
 		if (woke && !call.process.serving())
 			threads.hand_over();
 	};
-	registry.add("WakeConditionVariable", 1, [wake](ApiCall &call) { wake(call, false); });
-	registry.add("WakeAllConditionVariable", 1, [wake](ApiCall &call) { wake(call, true); });
-	registry.add("RtlWakeConditionVariable", 1, [wake](ApiCall &call) { wake(call, false); });
-	registry.add("RtlWakeAllConditionVariable", 1, [wake](ApiCall &call) { wake(call, true); });
+	add_both("WakeConditionVariable", 1, [wake](ApiCall &call) { wake(call, false); });
+	add_both("WakeAllConditionVariable", 1, [wake](ApiCall &call) { wake(call, true); });
 
 	// INIT_ONCE is one word: 0 untouched, 1 running, otherwise the context pointer with low bits 2.
 	registry.add("InitOnceInitialize", 1, [](ApiCall &call) { call.store_pointer(call[0], 0); });
