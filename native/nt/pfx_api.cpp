@@ -169,24 +169,19 @@ void register_import(ApiRegistry &registry, KernelContext &context)
 		}
 		auto store = std::make_shared<CertificateStore>();
 		std::vector<Encoding> others;
-		auto &properties = certificate_properties();
 		for (const auto &item : contents.certificates) {
-			const auto encoded = der_encoding(i2d_X509, item.certificate.get());
+			const Encoding encoded = der_encoding(i2d_X509, item.certificate.get());
 			const auto key = std::find_if(contents.keys.begin(), contents.keys.end(),
 				[&](const Key &held) { return X509_check_private_key(item.certificate.get(), held.get()) == 1; });
 			const bool keyed = key != contents.keys.end();
 			const KeyProvider provider{container_name(encoded), u"Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & machine_key_set};
-			{
-				const std::lock_guard guard(properties.lock);
-				auto &known = properties.values[encoded];
-				if (keyed) {
-					properties.keys[encoded] = *key;
-					known[property_key_provider] = provider.packed();
-				}
-				if (!item.name.empty()) {
-					const auto *name = reinterpret_cast<const uint8_t *>(item.name.c_str());
-					known[property_friendly_name].assign(name, name + (item.name.size() + 1) * 2);
-				}
+			if (keyed) {
+				encoded.give_key(*key);
+				encoded.give(property_key_provider, provider.packed());
+			}
+			if (!item.name.empty()) {
+				const auto *name = reinterpret_cast<const uint8_t *>(item.name.c_str());
+				encoded.give(property_friendly_name, std::vector<uint8_t>(name, name + (item.name.size() + 1) * 2));
 			}
 			// The key goes into its container at once, where later runs find it by the certificate, unless the program wants it here alone.
 			if (const auto opened = keyed && !(flags & not_kept) ? open_container(registry, call, key->get(), provider) : 0)
@@ -236,9 +231,9 @@ Key key_from_blob(std::span<const uint8_t> blob)
 Key private_key(const ApiRegistry &registry, ApiCall &call, const Encoding &certificate)
 {
 	constexpr uint32_t private_key_blob = 7;
-	if (auto held = certificate_properties().key(certificate))
+	if (auto held = certificate.key())
 		return held;
-	const auto named = KeyProvider::unpacked(certificate_properties().value(certificate, property_key_provider));
+	const auto named = KeyProvider::unpacked(certificate.property(property_key_provider));
 	const auto provider = named ? open_container(registry, call, nullptr, *named) : 0;
 	if (!provider)
 		return {};
@@ -327,13 +322,13 @@ void export_store(const ApiRegistry &registry, KernelContext &context, ApiCall &
 			continue;
 		const auto key = flags & export_keys ? private_key(registry, call, encoded) : Key();
 		if (!key && (flags & export_keys)) {
-			const bool named = !certificate_properties().value(encoded, property_key_provider).empty();
+			const bool named = !encoded.property(property_key_provider).empty();
 			if (flags & (named ? report_kept_key : report_no_key)) {
 				call.fail(named ? error_bad_key_state : error_not_found);
 				return;
 			}
 		}
-		const auto label = certificate_properties().value(encoded, property_friendly_name);
+		const auto label = encoded.property(property_friendly_name);
 		std::u16string name(label.size() / 2, 0);
 		std::memcpy(name.data(), label.data(), name.size() * 2);
 		writer.add(certificate.get(), to_utf8(name.substr(0, name.find(u'\0'))), key.get());

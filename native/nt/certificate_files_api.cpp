@@ -78,12 +78,9 @@ std::vector<uint8_t> read_provider(std::span<const uint8_t> bytes)
 std::vector<uint8_t> written_element(uint32_t kind, const Encoding &encoded)
 {
 	std::vector<uint8_t> bytes;
-	auto &properties = certificate_properties();
-	const std::lock_guard guard(properties.lock);
-	if (const auto known = properties.values.find(encoded); known != properties.values.end())
-		for (const auto &[property, value] : known->second)
-			if (!transient_properties.contains(property))
-				put_element(bytes, property, property == property_key_provider ? written_provider(value) : value);
+	for (const auto &[property, value] : encoded.properties())
+		if (!transient_properties.contains(property))
+			put_element(bytes, property, property == property_key_provider ? written_provider(value) : value);
 	put_element(bytes, kind, encoded);
 	return bytes;
 }
@@ -105,19 +102,11 @@ std::optional<std::vector<StoreElement>> read_elements(std::span<const uint8_t> 
 			elements.push_back(std::move(next));
 			next = {};
 		} else {
-			next.properties[kind] = kind == property_key_provider ? read_provider(value) : std::vector<uint8_t>(value.begin(), value.end());
+			next.encoded.give(kind, kind == property_key_provider ? read_provider(value) : std::vector<uint8_t>(value.begin(), value.end()));
 		}
 		bytes = bytes.subspan(12 + length);
 	}
 	return bytes.empty() ? std::optional(elements) : std::nullopt;
-}
-
-void keep_properties(const StoreElement &element)
-{
-	auto &properties = certificate_properties();
-	const std::lock_guard guard(properties.lock);
-	for (const auto &[property, value] : element.properties)
-		properties.values[element.encoded][property] = value;
 }
 
 namespace {
@@ -173,9 +162,6 @@ bool read_serialized(CertificateStore &store, std::span<const uint8_t> bytes)
 			store.certificates.push_back(element.encoded);
 		else if (element.kind == list_element && is_list(element.encoded))
 			store.lists.push_back(element.encoded);
-		else
-			continue;
-		keep_properties(element);
 	}
 	return elements.has_value();
 }
@@ -197,9 +183,9 @@ bool read_message(CertificateStore &store, std::span<const uint8_t> bytes)
 bool read_encoding(CertificateStore &store, std::span<const uint8_t> bytes, uint32_t &form)
 {
 	if (parse_certificate(bytes)) {
-		store.certificates.emplace_back(bytes.begin(), bytes.end());
+		store.certificates.push_back(std::vector<uint8_t>(bytes.begin(), bytes.end()));
 	} else if (is_list(bytes)) {
-		store.lists.emplace_back(bytes.begin(), bytes.end());
+		store.lists.push_back(std::vector<uint8_t>(bytes.begin(), bytes.end()));
 	} else {
 		form = as_message;
 		return read_message(store, bytes);
@@ -432,18 +418,17 @@ void register_saving(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		const auto &element = elements->front();
-		const auto data = call.lend(element.encoded);
+		const auto made = serve(registry, call, certificate ? "CertCreateCertificateContext" : "CertCreateCRLContext", {1, call.lend(element.encoded), element.encoded.size()});
+		if (!made)
+			return;
+		name_context(made, element.encoded);
 		bool done = true;
-		if (call[0]) {
-			done = uint32_t(serve(registry, call, certificate ? "CertAddEncodedCertificateToStore" : "CertAddEncodedCRLToStore",
-				{call[0], 1, data, element.encoded.size(), call.u32(3), call[7]})) != 0;
-		} else if (call[7]) {
-			const auto made = serve(registry, call, certificate ? "CertCreateCertificateContext" : "CertCreateCRLContext", {1, data, element.encoded.size()});
+		if (call[0])
+			done = uint32_t(serve(registry, call, certificate ? "CertAddCertificateContextToStore" : "CertAddCRLContextToStore", {call[0], made, call.u32(3), call[7]})) != 0;
+		else if (call[7])
 			call.store_pointer(call[7], made);
-			done = made != 0;
-		}
-		if (done)
-			keep_properties(element);
+		if (call[0] || !call[7])
+			serve(registry, call, certificate ? "CertFreeCertificateContext" : "CertFreeCRLContext", {made});
 		if (done && call[6])
 			call.store<uint32_t>(call[6], kind);
 		call.ret(done);
