@@ -227,7 +227,9 @@ static void check_saving(const CERT_CONTEXT *certificate, const CRL_CONTEXT *lis
 		CHECK(CertSaveStore(store, PKCS_7_ASN_ENCODING, form, CERT_STORE_SAVE_TO_MEMORY, &blob, 0) && blob.cbData == wanted.cbData);
 		read = CertOpenStore(providers[form - 1], PKCS_7_ASN_ENCODING, 0, 0, &blob);
 		CHECK(read && count(read) == 11);
-		check_name(read);
+		/* A message has no room for what a certificate was given. */
+		made = CertEnumCertificatesInStore(read, NULL);
+		CHECK(made && is_named(made) == (form == CERT_STORE_SAVE_AS_STORE) && CertFreeCertificateContext(made));
 		CertCloseStore(read, 0);
 	}
 	/* What is in the buffer now is a message. */
