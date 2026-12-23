@@ -2162,8 +2162,11 @@ raven_prelude_local_time_end:
 	.global raven_prelude_monitor, raven_prelude_monitor_end
 raven_prelude_monitor:
 	lea r11, [rip + 0]
+	test edx, edx
+	je .Lmonitor_slow
 	mov eax, 0x1
 	ret
+.Lmonitor_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_monitor_end:

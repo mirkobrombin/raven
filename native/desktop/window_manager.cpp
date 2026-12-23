@@ -16,6 +16,9 @@ namespace raven {
 
 namespace {
 
+// The handle of the one monitor there is.
+constexpr uint64_t only_monitor = 1;
+
 constexpr uint32_t ws_minimize = 0x20000000U, ws_maximize = 0x01000000U, ws_disabled = 0x08000000U, ws_visible = 0x10000000U;
 constexpr uint32_t swp_nosize = 1, swp_nomove = 2, swp_nozorder = 4, swp_noredraw = 8, swp_noactivate = 0x10, swp_showwindow = 0x40,
 	swp_hidewindow = 0x80, swp_nosendchanging = 0x400;
@@ -1403,7 +1406,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			const int32_t values[4] = {0, 0, metrics.screen_x, metrics.screen_y};
 			std::memcpy(bytes.data(), values, 16);
 			process.write_memory(rect, bytes);
-			const uint64_t arguments[] = {1, call[0], rect, call[3]};
+			const uint64_t arguments[] = {only_monitor, call[0], rect, call[3]};
 			const auto result = invoke(call[2], arguments);
 			if (result.stop != NativeStop::returned)
 				throw result;
@@ -1418,6 +1421,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	for (const bool wide : {true, false})
 		registry.add(wide ? "GetMonitorInfoW" : "GetMonitorInfoA", 2, [this, wide](ApiCall &call) {
 			const auto &metrics = objects.nonclient_metrics();
+			if (call[0] != only_monitor) {
+				call.fail(1461);
+				return;
+			}
 			const uint32_t size = call.load<uint32_t>(call[1]);
 			if (size != 40 && size != (wide ? 104 : 72)) {
 				call.fail(87);
@@ -1435,9 +1442,20 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.write(call[1], bytes);
 			call.ret(1);
 		});
-	registry.add("MonitorFromPoint", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("MonitorFromRect", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("MonitorFromWindow", 2, [](ApiCall &call) { call.ret(1); });
+	// What lies off the screen is on no monitor, unless the caller takes the nearest or the primary one then.
+	registry.add("MonitorFromPoint", 2, [this](ApiCall &call) {
+		const auto &metrics = objects.nonclient_metrics();
+		const int32_t x = int32_t(call[0]), y = int32_t(call[0] >> 32);
+		call.ret(call.u32(1) || (x >= 0 && y >= 0 && x < metrics.screen_x && y < metrics.screen_y) ? only_monitor : 0);
+	});
+	registry.add("MonitorFromRect", 2, [this](ApiCall &call) {
+		const auto &metrics = objects.nonclient_metrics();
+		int32_t sides[4];
+		std::memcpy(sides, call.read(call[0], sizeof sides).data(), sizeof sides);
+		const bool shown = sides[0] < metrics.screen_x && sides[1] < metrics.screen_y && sides[2] > 0 && sides[3] > 0;
+		call.ret(call.u32(1) || shown ? only_monitor : 0);
+	});
+	registry.add("MonitorFromWindow", 2, [](ApiCall &call) { call.ret(only_monitor); });
 	// Where a popup of the given size goes next to an anchor point: the TPM_ alignment flags place it, the screen keeps it whole, and
 	// the rectangle to keep clear pushes it aside, to the right or left of it, or below or above it with TPM_VERTICAL.
 	registry.add("CalculatePopupWindowPosition", 5, [this](ApiCall &call) {
