@@ -171,3 +171,57 @@ static void read_pss(struct span parameters, LPCWSTR *hash, DWORD *salt)
 		else if (part.tag == 0xa2 && der_expect(&part.content, DER_INTEGER, &inner) && inner.content.size && inner.content.size <= 2)
 			*salt = inner.content.size == 1 ? inner.content.data[0] : inner.content.data[0] << 8 | inner.content.data[1];
 }
+
+/* ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }, as the two numbers side by side, each as long as the curve's. */
+static BOOL raw_signature(struct span signature, DWORD size, struct buffer *out)
+{
+	static const BYTE zeros[66];
+	struct element both, number;
+	struct span digits;
+	int at;
+
+	if (!der_expect(&signature, DER_SEQUENCE, &both))
+		return FALSE;
+	for (at = 0; at < 2; ++at) {
+		if (!der_expect(&both.content, DER_INTEGER, &number))
+			return FALSE;
+		digits = without_zeros(number.content);
+		if (digits.size > size)
+			return FALSE;
+		buffer_put(out, zeros, size - digits.size);
+		buffer_put(out, digits.data, digits.size);
+	}
+	return !out->failed;
+}
+
+/* Checks a signature, in the byte order the encodings use, over a digest. */
+BOOL verify_hash(const CERT_PUBLIC_KEY_INFO *info, const CRYPT_ALGORITHM_IDENTIFIER *signature_algorithm, LPCWSTR hash, const BYTE *digest,
+	DWORD digest_size, struct span signature)
+{
+	BCRYPT_KEY_HANDLE key;
+	NTSTATUS status = STATUS_INVALID_PARAMETER;
+	DWORD bits = 0, got;
+
+	if (!CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, (CERT_PUBLIC_KEY_INFO *)info, 0, NULL, &key))
+		return FALSE;
+	if (!lstrcmpA(info->Algorithm.pszObjId, szOID_ECC_PUBLIC_KEY)) {
+		struct buffer raw = {0};
+		BCryptGetProperty(key, BCRYPT_KEY_LENGTH, (BYTE *)&bits, sizeof bits, &got, 0);
+		if (bits <= 521 && raw_signature(signature, (bits + 7) / 8, &raw))
+			status = BCryptVerifySignature(key, NULL, (BYTE *)digest, digest_size, raw.data, raw.size, 0);
+		buffer_free(&raw);
+	} else if (signature_algorithm && !lstrcmpA(signature_algorithm->pszObjId, szOID_RSA_SSA_PSS)) {
+		const struct span parameters = {signature_algorithm->Parameters.pbData, signature_algorithm->Parameters.cbData};
+		BCRYPT_PSS_PADDING_INFO padding;
+		read_pss(parameters, &padding.pszAlgId, &padding.cbSalt);
+		status = BCryptVerifySignature(key, &padding, (BYTE *)digest, digest_size, (BYTE *)signature.data, signature.size, BCRYPT_PAD_PSS);
+	} else {
+		BCRYPT_PKCS1_PADDING_INFO padding = {hash};
+		status = BCryptVerifySignature(key, &padding, (BYTE *)digest, digest_size, (BYTE *)signature.data, signature.size, BCRYPT_PAD_PKCS1);
+	}
+	BCryptDestroyKey(key);
+	if (!status)
+		return TRUE;
+	SetLastError((DWORD)NTE_BAD_SIGNATURE);
+	return FALSE;
+}
