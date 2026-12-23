@@ -76,12 +76,17 @@ int main(int argc, char **argv)
 			std::memcpy(buffer, item.input.buffer, sizeof buffer);
 			state.gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
 			state.gpr[r15] = reinterpret_cast<uint64_t>(buffer);
+			const uint64_t runs = runtime.stats().runs - runtime.stats().lookup_misses;
 			const RunResult result = runtime.call(address);
+			const uint64_t entered = runtime.stats().runs - runtime.stats().lookup_misses - runs;
 			std::string problem;
 			if (result.reason != ExitReason::returned)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = avx_oracle::compare(item, state, buffer);
+			// Once, besides the times the ret of a case misses the lookup table.
+			if (problem.empty() && entered > 1)
+				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem, state);
 		}
 		report.print(ordering == MemoryOrdering::rcpc ? "in process, LDAPR/STLR" : "in process, barriers");

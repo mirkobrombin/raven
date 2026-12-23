@@ -88,9 +88,9 @@ int main(int argc, char **argv)
 			std::memcpy(buffer_alias, item.input.buffer, sizeof item.input.buffer);
 			state.gpr[translate::rsp] = stack + (64 << 10);
 			state.gpr[translate::r15] = buffer;
-			const uint64_t runs = runtime.stats().runs;
+			const uint64_t runs = runtime.stats().runs - runtime.stats().lookup_misses;
 			const translate::RunResult result = runtime.call(address);
-			const uint64_t entered = runtime.stats().runs - runs;
+			const uint64_t entered = runtime.stats().runs - runtime.stats().lookup_misses - runs;
 			std::string problem;
 			if (item.output.signal) {
 				// SIGFPE is #MF: the runtime stops at an instruction of the case with a fault.
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = translate::x87_oracle::compare(item, state, buffer_alias);
-			if (problem.empty() && !item.output.signal && entered > 2)
+			if (problem.empty() && !item.output.signal && entered > 1)
 				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem);
 		}

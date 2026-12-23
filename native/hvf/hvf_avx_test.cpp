@@ -80,12 +80,16 @@ int main(int argc, char **argv)
 			std::memcpy(buffer_alias, item.input.buffer, sizeof item.input.buffer);
 			state.gpr[translate::rsp] = stack + (64 << 10);
 			state.gpr[translate::r15] = buffer;
+			const uint64_t runs = runtime.stats().runs - runtime.stats().lookup_misses;
 			const translate::RunResult result = runtime.call(address);
+			const uint64_t entered = runtime.stats().runs - runtime.stats().lookup_misses - runs;
 			std::string problem;
 			if (result.reason != translate::ExitReason::returned)
 				problem = "did not return (exit " + std::to_string(static_cast<unsigned>(result.reason)) + ")";
 			else
 				problem = translate::avx_oracle::compare(item, state, buffer_alias);
+			if (problem.empty() && entered > 1)
+				problem = "entered translated code " + std::to_string(entered) + " times";
 			report.add(item, problem, state);
 		}
 	} catch (const std::exception &error) {
