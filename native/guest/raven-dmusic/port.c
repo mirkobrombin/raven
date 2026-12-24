@@ -725,3 +725,59 @@ static HRESULT WINAPI music_clock(IDirectMusic8 *self, GUID *identity, IReferenc
 		*out = the_clock();
 	return S_OK;
 }
+
+static HRESULT WINAPI music_set_clock(IDirectMusic8 *self, REFGUID identity)
+{
+	(void)self;
+	return !identity ? E_POINTER : same(identity, &system_clock) ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI music_activate(IDirectMusic8 *self, BOOL active)
+{
+	(void)self, (void)active;
+	return S_OK;
+}
+
+static HRESULT WINAPI music_default(IDirectMusic8 *self, GUID *out)
+{
+	(void)self;
+	return out ? (*out = CLSID_DirectMusicSynth, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI music_output(IDirectMusic8 *self, IDirectSound *output, HWND window)
+{
+	music *const mine = (music *)self;
+	if (output)
+		IDirectSound_AddRef(output);
+	if (mine->output)
+		IDirectSound_Release(mine->output);
+	mine->output = output;
+	mine->window = window;
+	return S_OK;
+}
+
+static HRESULT WINAPI music_other_clock(IDirectMusic8 *self, IReferenceClock *given)
+{
+	(void)self;
+	return given ? S_OK : E_POINTER;
+}
+
+static IDirectMusic8Vtbl music_table = {IDENTITY(IDirectMusic8), music_enumerate, music_buffer, music_port, music_clocks, music_clock, music_set_clock,
+	music_activate, music_default, music_output, music_other_clock};
+
+static void destroy_music(thing *self)
+{
+	if (((music *)self)->output)
+		IDirectSound_Release(((music *)self)->output);
+}
+
+static const IID *const music_faces[] = {&IID_IDirectMusic, &IID_IDirectMusic2, &IID_IDirectMusic8, NULL};
+static const kind music_kind = {.faces = music_faces, .destroy = destroy_music};
+
+IDirectSound *output_of(IDirectMusic *face)
+{
+	music *const mine = known(face, &music_kind);
+	return mine ? mine->output : NULL;
+}
+
+HRESULT new_music(REFIID iid, void **out) { return hand_out(new_thing(sizeof(music), &music_kind, &music_table), iid, out); }
