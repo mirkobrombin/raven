@@ -261,3 +261,92 @@ static int check_wave(void)
 	CHECK(DeleteFileW(path));
 	return 0;
 }
+
+static int check_collection(void)
+{
+	const DLSHEADER header = {1};
+	const INSTHEADER about = {1, {0, 5}};
+	const RGNHEADER range = {{0, 127}, {0, 127}, 0, 0};
+	const WAVELINK link = {0, 0, WAVELINK_CHANNEL_LEFT, 0};
+	const POOLTABLE table = {sizeof table, 1};
+	const DWORD none = 0;
+	DMUS_OBJECTDESC wanted = {.dwSize = sizeof wanted, .dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_OBJECT};
+	IDirectMusicCollection *collection;
+	IDirectMusicInstrument *instrument;
+	IDirectMusicDownloadedInstrument *downloaded;
+	IDirectMusicPort *port;
+	WCHAR name[64];
+	DWORD whole, list, one, regions, region, info, group, channel, patch = 0;
+	size = 0;
+	whole = begin("RIFF", "DLS ");
+	put_chunk("colh", &header, sizeof header);
+	list = begin("LIST", "lins");
+	one = begin("LIST", "ins ");
+	put_chunk("insh", &about, sizeof about);
+	regions = begin("LIST", "lrgn");
+	region = begin("LIST", "rgn ");
+	put_chunk("rgnh", &range, sizeof range);
+	put_chunk("wlnk", &link, sizeof link);
+	end(region);
+	end(regions);
+	info = begin("LIST", "INFO");
+	put_chunk("INAM", "Saw", 4);
+	end(info);
+	end(one);
+	end(list);
+	list = begin("ptbl", NULL);
+	put(&table, sizeof table);
+	put(&none, sizeof none);
+	end(list);
+	list = begin("LIST", "wvpl");
+	put_wave("LIST", 2000);
+	end(list);
+	end(whole);
+	CHECK(load(&CLSID_DirectMusicCollection, &IID_IDirectMusicCollection, (void **)&collection) == S_OK);
+	CHECK(IDirectMusicCollection_EnumInstrument(collection, 0, &patch, name, 64) == S_OK && patch == 5 && !lstrcmpW(name, L"Saw"));
+	CHECK(IDirectMusicCollection_EnumInstrument(collection, 1, &patch, name, 64) == S_FALSE);
+	CHECK(IDirectMusicCollection_GetInstrument(collection, 6, &instrument) == DMUS_E_INVALIDPATCH);
+	CHECK(IDirectMusicCollection_GetInstrument(collection, 5, &instrument) == S_OK);
+	CHECK(IDirectMusicInstrument_SetPatch(instrument, 7) == S_OK && IDirectMusicInstrument_GetPatch(instrument, &patch) == S_OK && patch == 7);
+	CHECK(IDirectMusicPerformance8_DownloadInstrument(performance, instrument, 0, &downloaded, NULL, 0, &port, &group, &channel) == S_OK);
+	CHECK(group == 1 && channel == 0);
+	CHECK(IDirectMusicPort_UnloadInstrument(port, downloaded) == S_OK);
+	IDirectMusicDownloadedInstrument_Release(downloaded);
+	IDirectMusicPort_Release(port);
+	IDirectMusicInstrument_Release(instrument);
+	IDirectMusicCollection_Release(collection);
+	/* The sounds of General MIDI are always there. */
+	wanted.guidClass = CLSID_DirectMusicCollection;
+	wanted.guidObject = GUID_DefaultGMCollection;
+	CHECK(IDirectMusicLoader8_GetObject(loader, &wanted, &IID_IDirectMusicCollection, (void **)&collection) == S_OK);
+	CHECK(IDirectMusicCollection_GetInstrument(collection, 0, &instrument) == S_OK);
+	IDirectMusicInstrument_Release(instrument);
+	IDirectMusicCollection_Release(collection);
+	return 0;
+}
+
+static DWORD begin_track(REFCLSID class, const char *name)
+{
+	DMUS_IO_TRACK_HEADER header = {.dwPosition = 0, .dwGroup = 1};
+	const DWORD at = begin("RIFF", "DMTK");
+	header.guidClassID = *class;
+	memcpy(&header.fccType, name, 4);
+	put_chunk("trkh", &header, sizeof header);
+	return at;
+}
+
+static const DMUS_CHORD_KEY c_major = {.bSubChordCount = 1, .SubChordList = {{0x91, 0xab5ab5, 0xffffff, 0xffffffff, 0, 0}}, .dwScale = 0xab5ab5};
+
+static void put_chord(MUSIC_TIME time, BYTE root)
+{
+	DMUS_IO_CHORD header = {.mtTime = time};
+	DMUS_SUBCHORD sub = c_major.SubChordList[0];
+	const DWORD at = begin("crdb", NULL);
+	sub.bChordRoot = root;
+	put_number(sizeof header);
+	put(&header, sizeof header);
+	put_number(1);
+	put_number(sizeof sub);
+	put(&sub, sizeof sub);
+	end(at);
+}
