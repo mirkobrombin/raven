@@ -187,3 +187,95 @@ DWORD number(const received *self, DWORD at)
 		memcpy(&value, place, sizeof value);
 	return value;
 }
+
+/* The bytes of a text with its end, or 0 when it has none. */
+static DWORD text_size(const received *self, DWORD at)
+{
+	DWORD end;
+	for (end = at; part(self, end, sizeof(WCHAR)); end += sizeof(WCHAR))
+		if (!self->bytes[end] && !self->bytes[end + 1])
+			return end + sizeof(WCHAR) - at;
+	return 0;
+}
+
+WCHAR *text_at(const received *self, DWORD at)
+{
+	const DWORD size = at ? text_size(self, at) : 0;
+	return size ? copy_bytes(self->bytes + at, size) : NULL;
+}
+
+BOOL read_about(const received *self, DWORD at, DPSESSIONDESC2 *out)
+{
+	if (number(self, at) < 80 || !part(self, at, 80))
+		return FALSE;
+	*out = (DPSESSIONDESC2){sizeof *out, number(self, at + 4)};
+	memcpy(&out->guidInstance, self->bytes + at + 8, sizeof(GUID));
+	memcpy(&out->guidApplication, self->bytes + at + 24, sizeof(GUID));
+	out->dwMaxPlayers = number(self, at + 40);
+	out->dwCurrentPlayers = number(self, at + 44);
+	out->dwReserved1 = number(self, at + 56);
+	out->dwReserved2 = number(self, at + 60);
+	out->dwUser1 = number(self, at + 64);
+	out->dwUser2 = number(self, at + 68);
+	out->dwUser3 = number(self, at + 72);
+	out->dwUser4 = number(self, at + 76);
+	return TRUE;
+}
+
+/* The places of a player; one without an address is on the machine that sent the message. */
+static void read_places(member *one, const received *self, DWORD at, DWORD size)
+{
+	int index;
+	if (size < sizeof one->places || !part(self, at, sizeof one->places))
+		return;
+	memcpy(one->places, self->bytes + at, sizeof one->places);
+	for (index = 0; index < 2; ++index) {
+		one->places[index].sin_family = AF_INET;
+		if (!one->places[index].sin_addr.s_addr)
+			one->places[index].sin_addr = self->from.sin_addr;
+	}
+}
+
+static BOOL read_ids(id_list *list, const received *self, DWORD at, DWORD count)
+{
+	DWORD index;
+	if (count > self->size / sizeof(DWORD) || !part(self, at, count * sizeof(DWORD)))
+		return FALSE;
+	for (index = 0; index < count; ++index)
+		add_id(list, number(self, at + index * sizeof(DWORD)));
+	return TRUE;
+}
+
+/* The flags that mean something on another machine. */
+enum { KEPT_FLAGS = IS_SYSTEM | IS_HOST | IN_GROUP };
+
+member *read_member(const received *self, DWORD *at, BOOL group)
+{
+	const DWORD start = *at, brief = number(self, start + 12), formal = number(self, start + 16), places = number(self, start + 20);
+	const DWORD data = number(self, start + 24), count = number(self, start + 28), fixed = number(self, start + 36), limit = self->size;
+	DWORD place = start + fixed;
+	member *made;
+	if (!part(self, start, 48) || fixed < 48 || fixed > limit || brief > limit || formal > limit || places > limit || data > limit || count > limit ||
+		!part(self, start + fixed, brief + formal) || !part(self, start + fixed + brief + formal, places + data) || !(made = make_room(sizeof *made)))
+		return NULL;
+	made->flags = number(self, start + 4) & KEPT_FLAGS;
+	made->id = number(self, start + 8);
+	made->machine = made->flags & IS_SYSTEM ? made->id : number(self, start + 32);
+	made->version = number(self, start + 40);
+	made->parent = number(self, start + 44);
+	made->group = group;
+	made->born = GetTickCount();
+	if (brief)
+		made->names[0] = text_at(self, place);
+	if (formal)
+		made->names[1] = text_at(self, place + brief);
+	place += brief + formal;
+	read_places(made, self, place, places);
+	place += places;
+	if (FAILED(set_blob(made->data, self->bytes + place, data)) || !read_ids(&made->players, self, place + data, count)) {
+		free_member(made);
+		return NULL;
+	}
+	*at = place + data + count * sizeof(DWORD);
+	return made;
+}
