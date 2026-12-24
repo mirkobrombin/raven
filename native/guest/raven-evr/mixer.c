@@ -542,3 +542,25 @@ static HRESULT WINAPI control_place(IMFVideoMixerControl *self, DWORD id, MFVide
 static IMFVideoMixerControlVtbl control_table = {
 	control_query, control_reference, control_release, control_set_order, control_order, control_set_place, control_place
 };
+
+HRESULT make_mixer(IMFTransform **out)
+{
+	mixer *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->transform.lpVtbl = &transform_table;
+	self->device.lpVtbl = &device_table;
+	self->client.lpVtbl = &client_table;
+	self->services.lpVtbl = &services_table;
+	self->control.lpVtbl = &control_table;
+	self->references = 1;
+	self->place = (MFVideoNormalizedRect){0, 0, 1, 1};
+	InitializeCriticalSection(&self->lock);
+	if (FAILED(status = MFCreateAttributes(&self->attributes, 0)) || FAILED(status = MFCreateAttributes(&self->stream_attributes, 0))) {
+		release(self);
+		return status;
+	}
+	*out = &self->transform;
+	return S_OK;
+}
