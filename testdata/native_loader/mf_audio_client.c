@@ -169,3 +169,36 @@ static int check_moving(void)
 	CHECK(IMFPresentationClock_Stop(clock_shown) == S_OK && next_event(&status, &value) == MEStreamSinkStopped);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	IMFPresentationTimeSource *source;
+	IMFActivate *activate;
+	IMFMediaSink *sink;
+	DWORD traits, count;
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(MFCreateAudioRendererActivate(&activate) == S_OK);
+	CHECK(IMFActivate_ActivateObject(activate, &IID_IMFMediaSink, (void **)&sink) == S_OK);
+	CHECK(IMFMediaSink_GetCharacteristics(sink, &traits) == S_OK && traits == (MEDIASINK_FIXED_STREAMS | MEDIASINK_CAN_PREROLL));
+	CHECK(IMFMediaSink_GetStreamSinkCount(sink, &count) == S_OK && count == 1);
+	CHECK(IMFMediaSink_GetStreamSinkByIndex(sink, 1, &stream) == MF_E_INVALIDINDEX);
+	CHECK(IMFMediaSink_GetStreamSinkByIndex(sink, 0, &stream) == S_OK);
+	if ((line = choose_type()) || (line = check_volume(sink)))
+		return line;
+	CHECK(MFCreatePresentationClock(&clock_shown) == S_OK);
+	CHECK(IMFMediaSink_QueryInterface(sink, &IID_IMFPresentationTimeSource, (void **)&source) == S_OK);
+	CHECK(IMFPresentationClock_SetTimeSource(clock_shown, source) == S_OK);
+	IMFPresentationTimeSource_Release(source);
+	CHECK(IMFMediaSink_SetPresentationClock(sink, clock_shown) == S_OK);
+	if ((line = check_playing(sink)) || (line = check_moving()))
+		return line;
+	CHECK(IMFActivate_ShutdownObject(activate) == S_OK);
+	CHECK(IMFMediaSink_GetCharacteristics(sink, &traits) == MF_E_SHUTDOWN);
+	IMFStreamSink_Release(stream);
+	IMFMediaSink_Release(sink);
+	IMFPresentationClock_Release(clock_shown);
+	IMFActivate_Release(activate);
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
