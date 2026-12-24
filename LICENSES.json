@@ -203,6 +203,7 @@
         "native/guest/raven-qedit/detector.c",
         "native/guest/raven-qedit/qedit.c",
         "native/guest/raven-qedit/qedit.h",
+        "native/guest/raven-dmusic/band.c",
         "native/guest/raven-dmusic/dls.c",
         "native/guest/raven-dmusic/engine.c",
         "native/guest/raven-dmusic/graph.c",
