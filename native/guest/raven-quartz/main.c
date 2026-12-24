@@ -147,3 +147,39 @@ EXPORT DWORD WINAPI AMGetErrorTextW(HRESULT code, WCHAR *out, DWORD size)
 }
 
 /* ---- volume ---- */
+
+/* Hundredths of a decibel for each part of 65536, as filters that mix sound count, and back. */
+EXPORT LONG WINAPI AmpFactorToDB(DWORD factor)
+{
+	/* The logarithm to the base 2, bit by bit; 602.06 hundredths of a decibel are one doubling. */
+	ULONGLONG value = (ULONGLONG)factor << 15;
+	LONG whole = 0, fraction = 0, bit;
+	if (!factor)
+		return -10000;
+	for (; value >= 1ull << 32; value >>= 1)
+		++whole;
+	for (; value < 1ull << 31; value <<= 1)
+		--whole;
+	for (bit = 1 << 15; bit; bit >>= 1) {
+		value = value * value >> 31;
+		if (value >= 1ull << 32) {
+			value >>= 1;
+			fraction += bit;
+		}
+	}
+	return max((LONG)(((LONGLONG)whole * 65536 + fraction) * 60206 / 6553600), -10000);
+}
+
+EXPORT DWORD WINAPI DBToAmpFactor(LONG decibels)
+{
+	/* Halved for each 602.06, and the rest by steps of a hundredth: 10^(-1/2000) of 2^32. */
+	ULONGLONG value = 1ull << 32;
+	LONG index;
+	if (decibels <= -10000)
+		return 0;
+	if (decibels > 0)
+		return ~0u;
+	for (index = 0; index > decibels; --index)
+		value = value * 4290025378ull >> 32;
+	return (DWORD)(value >> 16);
+}
