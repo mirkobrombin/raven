@@ -171,3 +171,80 @@ SQLRETURN SQL_API SQLConnectW(SQLHDBC given, SQLWCHAR *source, SQLSMALLINT sourc
 {
 	return connect_to(given, source, source_length, user, user_length, word, word_length, TRUE);
 }
+
+/* The value of a keyword of a connection string: "name=value;", where braces may hold semicolons and a doubled brace is one. The first one counts. */
+static BOOL find_word(const WCHAR *text, const WCHAR *wanted, WCHAR *out, int size)
+{
+	while (*text) {
+		const WCHAR *name = text, *end;
+		int used = 0;
+		BOOL found;
+		while (*name == ' ' || *name == ';')
+			++name;
+		for (text = name; *text && *text != '=' && *text != ';'; ++text)
+			;
+		if (*text != '=')
+			continue;
+		for (end = text; end > name && end[-1] == ' '; --end)
+			;
+		found = CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, name, (int)(end - name), wanted, -1) == CSTR_EQUAL;
+		for (++text; *text == ' '; ++text)
+			;
+		if (*text == '{') {
+			for (++text; *text; ++text) {
+				if (*text == '}' && *++text != '}')
+					break;
+				if (used < size - 1)
+					out[used++] = *text;
+			}
+			while (*text && *text != ';')
+				++text;
+		} else {
+			for (; *text && *text != ';'; ++text)
+				if (used < size - 1)
+					out[used++] = *text;
+			while (used && out[used - 1] == ' ')
+				--used;
+		}
+		out[used] = 0;
+		if (found)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* A file of a data source holds the keywords one on each line of its section [ODBC]; what the program gave itself comes first. */
+static WCHAR *read_file_source(const WCHAR *file, const WCHAR *given)
+{
+	enum { ROOM = 8192 };
+	WCHAR path[MAX_PATH], *const lines = take_memory(ROOM * sizeof(WCHAR)), *out = NULL, *from;
+	if (!lines)
+		return NULL;
+	if (file[0] == '\\' || (file[0] && file[1] == ':')) {
+		lstrcpynW(path, file, MAX_PATH);
+	} else {
+		DWORD bytes = sizeof path - 32 * sizeof(WCHAR);
+		if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ODBC\\ODBC.INI\\ODBC File DSN", L"DefaultDSNDir", RRF_RT_REG_SZ, NULL, path, &bytes)) {
+			GetEnvironmentVariableW(L"CommonProgramFiles", path, MAX_PATH - 32);
+			lstrcatW(path, L"\\ODBC\\Data Sources");
+		}
+		if (lstrlenW(path) + lstrlenW(file) + 6 >= MAX_PATH) {
+			free_memory(lines);
+			return NULL;
+		}
+		lstrcatW(path, L"\\");
+		lstrcatW(path, file);
+	}
+	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		lstrcatW(path, L".dsn");
+	if (GetPrivateProfileSectionW(L"ODBC", lines, ROOM, path) && (out = take_memory((ROOM + lstrlenW(given) + 2) * sizeof(WCHAR)))) {
+		lstrcpyW(out, given);
+		for (from = lines; *from; from += lstrlenW(from) + 1) {
+			if (out[0] && out[lstrlenW(out) - 1] != ';')
+				lstrcatW(out, L";");
+			lstrcatW(out, from);
+		}
+	}
+	free_memory(lines);
+	return out;
+}
