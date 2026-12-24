@@ -349,3 +349,70 @@ COMPARES(W, FALSE, PWCHAR, LDAPControlW)
 COMPARES(A, TRUE, PCHAR, LDAPControlA)
 
 /* ---- what this library does not know by itself ---- */
+
+static ULONG ask_extended(connection *self, const void *identity, const struct berval *data, void *const *controls, BOOL narrow, ULONG *id)
+{
+	draft what;
+	char *text;
+	const ULONG status = begin_request(self, &what, (BYTE)LDAP_EXTENDED_CMD);
+	if (status)
+		return status;
+	text = to_utf8(identity, narrow);
+	put_text(&what.to, 0x80, text);
+	give_back(text);
+	if (data)
+		put_bytes(&what.to, 0x81, data->bv_val, data->bv_len);
+	return send_request(self, &what, controls, narrow, id);
+}
+
+#define EXTENDED(letter, narrow, text, control) \
+	ULONG __cdecl ldap_extended_operation##letter(LDAP *ld, const text identity, struct berval *data, control **controls, control **own, ULONG *id) \
+	{ \
+		(void)own; \
+		return ready(ld) && id && identity ? report(connection_of(ld), ask_extended(connection_of(ld), identity, data, (void **)controls, narrow, id)) : \
+			LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_extended_operation_s##letter(LDAP *ld, text identity, struct berval *data, control **controls, control **own, text *said, \
+		struct berval **out) \
+	{ \
+		LDAPMessage *answer = NULL; \
+		ULONG id = 0, status; \
+		(void)own; \
+		if (said) \
+			*said = NULL; \
+		if (out) \
+			*out = NULL; \
+		if (!ready(ld) || !identity) \
+			return LDAP_PARAM_ERROR; \
+		status = finish_request(connection_of(ld), ask_extended(connection_of(ld), identity, data, (void **)controls, narrow, &id), &id, &answer); \
+		if (answer) \
+			ldap_parse_extended_result##letter(ld, answer, said, out, TRUE); \
+		return report(connection_of(ld), status); \
+	}
+
+EXTENDED(W, FALSE, PWCHAR, LDAPControlW)
+EXTENDED(A, TRUE, PCHAR, LDAPControlA)
+
+/* The server hears of it too, and says nothing. */
+ULONG __cdecl ldap_abandon(LDAP *ld, ULONG id)
+{
+	connection *const self = connection_of(ld);
+	request *gone;
+	draft what;
+	ULONG status;
+	if (!self)
+		return LDAP_PARAM_ERROR;
+	EnterCriticalSection(&self->lock);
+	if ((gone = request_of(self, id)))
+		remove_request(self, gone);
+	LeaveCriticalSection(&self->lock);
+	if (!gone)
+		return report(self, LDAP_PARAM_ERROR);
+	if (!(status = begin_request(self, &what, (BYTE)LDAP_ABANDON_CMD))) {
+		put_number(&what.to, (BYTE)LDAP_ABANDON_CMD, id);
+		status = send_request(self, &what, NULL, FALSE, NULL);
+	}
+	return report(self, status);
+}
+
+ULONG __cdecl ldap_close_extended_op(LDAP *ld, ULONG id) { return ldap_abandon(ld, id); }
