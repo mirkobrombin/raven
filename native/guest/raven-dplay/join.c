@@ -181,3 +181,75 @@ static HRESULT host_session(session *self, DPSESSIONDESC2 *about, const WCHAR *n
 	wake_wire(self);
 	return status;
 }
+
+static HRESULT join_session(session *self, const GUID *instance, const WCHAR *password)
+{
+	const found_session *one;
+	SOCKADDR_IN host = {0};
+	HRESULT status;
+	member *own;
+	letter what;
+	DWORD id, at;
+	EnterCriticalSection(&self->lock);
+	for (one = self->found; one && !same(&one->about.guidInstance, instance); one = one->next)
+		;
+	if (one) {
+		host = one->host;
+		self->about = one->about;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (!one)
+		return DPERR_NOSESSIONS;
+	if (FAILED(status = ask_id(self, FALSE, IS_SYSTEM | IS_LOCAL, &host, &id)))
+		return status == DPERR_TIMEOUT ? DPERR_NOCONNECTION : status;
+	EnterCriticalSection(&self->lock);
+	self->open = TRUE;
+	self->password = copy_text(password && *password ? password : NULL);
+	if (!(own = add_own_machine(self, id, 0))) {
+		LeaveCriticalSection(&self->lock);
+		return DPERR_OUTOFMEMORY;
+	}
+	start_letter(&what, JOIN);
+	put_number(&what, 0);
+	put_number(&what, id);
+	put_number(&what, 0);
+	put_number(&what, 28);
+	at = put_number(&what, 0);
+	put_member(&what, self, own);
+	set_number(&what, at, put_text(&what, password ? password : L""));
+	put_number(&what, GetTickCount());
+	LeaveCriticalSection(&self->lock);
+	status = ask_host(self, &what, &host, ROSTER, JOIN_WITHIN);
+	return status == DPERR_TIMEOUT ? DPERR_NOCONNECTION : status;
+}
+
+/* What a session leaves behind; the network goes on, for the next one. */
+static void forget_session(session *self)
+{
+	clear_inbox(self, 0);
+	clear_members(self);
+	clear_parcels(self);
+	end_as_host(self);
+	give_back(self->name);
+	give_back(self->password);
+	self->name = self->password = NULL;
+	self->open = self->hosting = self->lost = FALSE;
+	self->own = self->host = 0;
+	memset(&self->about, 0, sizeof self->about);
+}
+
+HRESULT open_session(session *self, DPSESSIONDESC2 *about, const WCHAR *name, const WCHAR *password, DWORD flags)
+{
+	HRESULT status;
+	if (self->open)
+		return DPERR_ALREADYINITIALIZED;
+	if (FAILED(status = start_wire(self)))
+		return status;
+	status = flags & DPOPEN_CREATE ? host_session(self, about, name, password) : join_session(self, &about->guidInstance, password);
+	if (FAILED(status)) {
+		EnterCriticalSection(&self->lock);
+		forget_session(self);
+		LeaveCriticalSection(&self->lock);
+	}
+	return status;
+}
