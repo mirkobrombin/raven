@@ -1,7 +1,8 @@
-#include "child_process.h"
 #include "event.h"
 #include "kernel_context.h"
+#include "media_caps.h"
 #include "media_decoder.h"
+#include "media_object.h"
 #include "raven_media.h"
 #include "threads.h"
 
@@ -16,23 +17,14 @@ namespace {
 constexpr uint32_t most_streams = 64, largest_feed = 1 << 20;
 
 // A file the guest reads media from.
-class GuestMedia : public KernelObject {
+class GuestMedia : public MediaObject {
 public:
-	// The decoder works on threads of the host, so guest threads that wait for its news do not wait for each other.
-	const HostWait working;
 	std::unique_ptr<MediaDecoder> decoder;
 	// The next sample of a stream the guest asked about and has not taken yet.
 	std::map<uint32_t, MediaSample> next;
+	// What each stream is decoded into.
+	std::vector<RavenMediaChoice> pictures;
 };
-
-struct RawFormat {
-	uint32_t code;
-	const char *name;
-};
-
-constexpr RawFormat raw_video[]{{RAVEN_MEDIA_BGRX, "BGRx"}, {RAVEN_MEDIA_BGRA, "BGRA"}, {RAVEN_MEDIA_BGR, "BGR"}, {RAVEN_MEDIA_BGR16, "RGB16"},
-	{RAVEN_MEDIA_NV12, "NV12"}, {RAVEN_MEDIA_I420, "I420"}, {RAVEN_MEDIA_YV12, "YV12"}, {RAVEN_MEDIA_YUY2, "YUY2"}, {RAVEN_MEDIA_UYVY, "UYVY"},
-	{RAVEN_MEDIA_P010, "P010_10LE"}};
 
 uint32_t version_of(const MediaStream &stream, std::initializer_list<uint32_t> codes)
 {
@@ -48,10 +40,7 @@ uint32_t format_of(const MediaStream &stream)
 		{"audio/x-dts", RAVEN_MEDIA_DTS}, {"audio/x-flac", RAVEN_MEDIA_FLAC}, {"audio/x-alac", RAVEN_MEDIA_ALAC}, {"audio/x-opus", RAVEN_MEDIA_OPUS},
 		{"audio/x-vorbis", RAVEN_MEDIA_VORBIS}, {"audio/AMR", RAVEN_MEDIA_AMR}};
 	if (stream.name == "video/x-raw") {
-		for (const auto &raw : raw_video)
-			if (stream.sample_format == raw.name)
-				return raw.code;
-		return RAVEN_MEDIA_NV12;
+		return raw_video_format(stream.sample_format);
 	}
 	if (stream.name == "audio/x-raw")
 		return stream.sample_format.starts_with("F") ? RAVEN_MEDIA_FLOAT : RAVEN_MEDIA_PCM;
@@ -72,30 +61,6 @@ uint32_t bits_of(const MediaStream &stream)
 {
 	const auto digit = stream.sample_format.find_first_of("0123456789");
 	return stream.name == "audio/x-raw" && digit != std::string::npos ? uint32_t(std::stoul(stream.sample_format.substr(digit))) : uint32_t(stream.depth);
-}
-
-// The caps of what a stream is decoded into; none for a format its kind of stream does not have.
-std::optional<std::string> caps_of(const RavenMediaChoice &choice, bool video)
-{
-	const auto with = [](std::string caps, const char *member, uint32_t value) {
-		return value ? caps + ',' + member + '=' + std::to_string(value) : caps;
-	};
-	if (video) {
-		for (const auto &raw : raw_video)
-			if (raw.code == choice.format)
-				return with(with(std::string("video/x-raw,format=") + raw.name, "width", choice.width), "height", choice.height);
-		return std::nullopt;
-	}
-	std::string format;
-	if (choice.format == RAVEN_MEDIA_FLOAT && (!choice.bits || choice.bits == 32))
-		format = "F32LE";
-	else if (choice.format == RAVEN_MEDIA_PCM && (choice.bits == 16 || choice.bits == 24 || choice.bits == 32))
-		format = "S" + std::to_string(choice.bits) + "LE";
-	else if (choice.format == RAVEN_MEDIA_PCM && (!choice.bits || choice.bits == 8))
-		format = choice.bits ? "U8" : "S16LE";
-	else
-		return std::nullopt;
-	return with(with("audio/x-raw,layout=interleaved,format=" + format, "rate", choice.rate), "channels", choice.channels);
 }
 
 template <typename Value> std::span<const uint8_t> bytes_of(const Value &value) { return {reinterpret_cast<const uint8_t *>(&value), sizeof value}; }
@@ -153,7 +118,7 @@ void register_media_service(ApiRegistry &registry, KernelContext &context)
 		call.ret(made.value);
 	});
 	registry.add("RavenMediaClose", 1, [&objects](ApiCall &call) {
-		if (!objects.object_as<GuestMedia>(call[0])) {
+		if (!objects.object_as<MediaObject>(call[0])) {
 			call.set_last_error(6);
 			call.ret(0);
 			return;
@@ -205,20 +170,27 @@ void register_media_service(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		std::vector<MediaChoice> choices(count);
+		std::vector<RavenMediaChoice> pictures(count);
 		for (uint32_t index = 0; index < count; ++index) {
 			const auto wanted = call.load<RavenMediaChoice>(call[2] + index * sizeof(RavenMediaChoice));
 			if (wanted.kind == RAVEN_MEDIA_STORED) {
 				choices[index].kind = MediaChoice::stored;
 			} else if (wanted.kind == RAVEN_MEDIA_DECODED) {
-				const auto caps = caps_of(wanted, streams[index].video);
+				const auto caps = raw_media_caps(wanted, streams[index].video);
 				if (!caps) {
 					call.fail(50);
 					return;
 				}
 				choices[index] = {MediaChoice::decoded, *caps};
+				pictures[index] = wanted;
+				if (!wanted.width)
+					pictures[index].width = uint32_t(streams[index].width);
+				if (!wanted.height)
+					pictures[index].height = uint32_t(streams[index].height);
 			}
 		}
 		media.next.clear();
+		media.pictures = std::move(pictures);
 		call.ret(media.decoder->start(std::move(choices), time * 100));
 	});
 	add("RavenMediaTake", 5, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMedia &media) {
@@ -231,6 +203,8 @@ void register_media_service(ApiRegistry &registry, KernelContext &context)
 				call.ret(state_code(state));
 				return;
 			}
+			if (stream < media.pictures.size())
+				picture_for_windows(sample.bytes, media.pictures[stream].format, media.pictures[stream].width, media.pictures[stream].height);
 			held = media.next.emplace(stream, std::move(sample)).first;
 		}
 		const auto &sample = held->second;
