@@ -253,3 +253,45 @@ HRESULT open_session(session *self, DPSESSIONDESC2 *about, const WCHAR *name, co
 	}
 	return status;
 }
+
+HRESULT close_session(session *self)
+{
+	letter what;
+	const member *one;
+	EnterCriticalSection(&self->lock);
+	if (!self->open) {
+		LeaveCriticalSection(&self->lock);
+		return DPERR_NOSESSIONS;
+	}
+	/* The players and groups of this machine leave first, and the machine last. */
+	if (!self->lost)
+		for (one = self->members; one; one = one->next)
+			if (one->machine == self->own && !(one->flags & IS_SYSTEM) && !one->awaited) {
+				start_letter(&what, one->group ? GROUP_GONE : PLAYER_GONE);
+				put_number(&what, 0);
+				put_number(&what, one->group ? 0 : one->id);
+				put_number(&what, one->group ? one->id : 0);
+				put_number(&what, 0);
+				put_number(&what, 0);
+				send_to_all(self, &what);
+			}
+	if (!self->lost && self->own) {
+		start_letter(&what, PLAYER_GONE);
+		put_number(&what, 0);
+		put_number(&what, self->own);
+		put_number(&what, 0);
+		put_number(&what, 0);
+		put_number(&what, 0);
+		send_to_all(self, &what);
+	}
+	self->open = FALSE;
+	self->looking = FALSE;
+	LeaveCriticalSection(&self->lock);
+	stop_wire(self);
+	EnterCriticalSection(&self->lock);
+	forget_session(self);
+	free_found(self->found);
+	self->found = NULL;
+	LeaveCriticalSection(&self->lock);
+	return DP_OK;
+}
