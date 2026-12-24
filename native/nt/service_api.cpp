@@ -785,7 +785,7 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 		bool stopped = false;
 	};
 	auto running = std::make_shared<std::vector<std::shared_ptr<Running>>>();
-	registry.add("StartServiceCtrlDispatcherW", 1, [&context, &objects, running](ApiCall &call) {
+	const auto dispatch_services = [&context, running](ApiCall &call, bool wide) {
 		if (!call[0]) {
 			call.fail(87);
 			return;
@@ -797,7 +797,7 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 			return;
 		}
 		auto service = std::make_shared<Running>();
-		service->name = name_address ? call.wide(name_address, 256) : u"";
+		service->name = !name_address ? u"" : wide ? call.wide(name_address, 256) : from_utf8(call.narrow(name_address, 256));
 		// SERVICE_TABLE_ENTRY for a service of its own process may leave the name empty; the status file is keyed by the name given.
 		// The main function gets the name and then the arguments StartService passed.
 		std::vector<std::u16string> arguments{service->name};
@@ -823,12 +823,16 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 			return;
 		}
 		for (size_t index = 0; index < arguments.size(); ++index) {
-			const auto memory = context.allocator.allocate((arguments[index].size() + 1) * 2, true);
+			const auto narrow = to_utf8(arguments[index]);
+			const auto memory = context.allocator.allocate(wide ? (arguments[index].size() + 1) * 2 : narrow.size() + 1, true);
 			if (!memory) {
 				call.fail(8);
 				return;
 			}
-			call.put_wide(memory, arguments[index], arguments[index].size() + 1);
+			if (wide)
+				call.put_wide(memory, arguments[index], arguments[index].size() + 1);
+			else
+				call.put_narrow(memory, narrow, narrow.size() + 1);
 			call.store_pointer(vector + index * width, memory);
 		}
 		call.store_pointer(vector + arguments.size() * width, 0);
@@ -846,7 +850,9 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 		last.fields[1] = state_stopped;
 		write_status(service->name, last);
 		call.ret(1);
-	});
+	};
+	registry.add("StartServiceCtrlDispatcherW", 1, [dispatch_services](ApiCall &call) { dispatch_services(call, true); });
+	registry.add("StartServiceCtrlDispatcherA", 1, [dispatch_services](ApiCall &call) { dispatch_services(call, false); });
 	const auto register_handler = [&objects, running, new_handle](ApiCall &call, bool extended, bool wide) {
 		const auto name = wide ? call.wide(call[0], 256) : from_utf8(call.narrow(call[0], 256));
 		auto handle = std::make_shared<ServiceHandle>();
@@ -861,6 +867,8 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 	};
 	registry.add("RegisterServiceCtrlHandlerW", 2, [register_handler](ApiCall &call) { register_handler(call, false, true); });
 	registry.add("RegisterServiceCtrlHandlerExW", 3, [register_handler](ApiCall &call) { register_handler(call, true, true); });
+	registry.add("RegisterServiceCtrlHandlerA", 2, [register_handler](ApiCall &call) { register_handler(call, false, false); });
+	registry.add("RegisterServiceCtrlHandlerExA", 3, [register_handler](ApiCall &call) { register_handler(call, true, false); });
 	registry.add("SetServiceStatus", 2, [&objects, running](ApiCall &call) {
 		const auto handle = objects.object_as<ServiceHandle>(call[0]);
 		if (!handle || !call[1]) {
