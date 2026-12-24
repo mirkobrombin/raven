@@ -632,3 +632,95 @@ static HRESULT WINAPI face_render_as(IFilterGraph2 *self, IPin *pin, DWORD flags
 }
 
 static HRESULT WINAPI face_render(IFilterGraph2 *self, IPin *pin) { return face_render_as(self, pin, 0, NULL); }
+
+static HRESULT WINAPI face_add_source(IFilterGraph2 *self, LPCWSTR path, LPCWSTR name, IBaseFilter **out)
+{
+	graph *const mine = of_face(self);
+	IFileSourceFilter *file;
+	HRESULT status;
+	if (!path || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		return VFW_E_NOT_FOUND;
+	if (FAILED(status = make_reader(&IID_IBaseFilter, (void **)out)))
+		return status;
+	if (SUCCEEDED(status = IBaseFilter_QueryInterface(*out, &IID_IFileSourceFilter, (void **)&file))) {
+		status = IFileSourceFilter_Load(file, path, NULL);
+		IFileSourceFilter_Release(file);
+	}
+	if (SUCCEEDED(status)) {
+		EnterCriticalSection(&mine->lock);
+		status = add(mine, *out, name ? name : path);
+		LeaveCriticalSection(&mine->lock);
+	}
+	if (FAILED(status)) {
+		IBaseFilter_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static HRESULT WINAPI face_render_file(IFilterGraph2 *self, LPCWSTR path, LPCWSTR list)
+{
+	graph *const mine = of_face(self);
+	IBaseFilter *source;
+	HRESULT status = face_add_source(self, path, NULL, &source);
+	(void)list;
+	if (FAILED(status))
+		return status;
+	mine->aborted = FALSE;
+	EnterCriticalSection(&mine->lock);
+	if (FAILED(status = render_outputs(mine, source, FALSE)))
+		remove_filter(mine, source);
+	LeaveCriticalSection(&mine->lock);
+	IBaseFilter_Release(source);
+	return status;
+}
+
+static HRESULT WINAPI face_log(IFilterGraph2 *self, DWORD_PTR file) { return (void)self, (void)file, S_OK; }
+
+static HRESULT WINAPI face_abort(IFilterGraph2 *self)
+{
+	InterlockedExchange(&of_face(self)->aborted, TRUE);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_continue(IFilterGraph2 *self) { return of_face(self)->aborted ? S_FALSE : S_OK; }
+
+static HRESULT WINAPI face_add_moniker(IFilterGraph2 *self, IMoniker *moniker, IBindCtx *context, LPCWSTR name, IBaseFilter **out)
+{
+	HRESULT status;
+	if (!moniker || !out)
+		return E_POINTER;
+	if (FAILED(status = IMoniker_BindToObject(moniker, context, NULL, &IID_IBaseFilter, (void **)out)))
+		return status;
+	if (FAILED(status = face_add(self, *out, name))) {
+		IBaseFilter_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static IFilterGraph2Vtbl face_table = {face_query, face_reference, face_release, face_add, face_remove, face_list, face_find, face_connect_direct,
+	face_reconnect, face_disconnect, face_default_clock, face_connect, face_render, face_render_file, face_add_source, face_log, face_abort, face_continue,
+	face_add_moniker, face_reconnect_as, face_render_as};
+
+/* ---- the smaller interfaces ---- */
+
+FACE_OF(graph, IGraphVersion, version, query_graph, reference_graph, release_graph)
+static HRESULT WINAPI version_get(IGraphVersion *self, LONG *out) { return out ? (*out = of_version(self)->changes, S_OK) : E_POINTER; }
+static IGraphVersionVtbl version_table = {version_query, version_reference, version_release, version_get};
+
+FACE_OF(graph, IObjectWithSite, sited, query_graph, reference_graph, release_graph)
+
+static HRESULT WINAPI sited_set(IObjectWithSite *self, IUnknown *site)
+{
+	graph *const mine = of_sited(self);
+	if (site)
+		IUnknown_AddRef(site);
+	if (mine->site)
+		IUnknown_Release(mine->site);
+	mine->site = site;
+	return S_OK;
+}
