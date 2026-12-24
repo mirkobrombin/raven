@@ -88,3 +88,101 @@ static SQLRETURN allocate_connection(environment *home, SQLHANDLE *out)
 	*out = self;
 	return leave(&home->base, SQL_SUCCESS);
 }
+
+static SQLRETURN allocate_statement(connection *line, SQLHANDLE *out)
+{
+	statement *self;
+	SQLRETURN result;
+	if (!line->connected)
+		return fail(&line->base, NOT_CONNECTED);
+	if (!(self = make_handle(SQL_HANDLE_STMT, sizeof *self)))
+		return fail(&line->base, NO_MEMORY);
+	self->line = line;
+	self->base.driver = line->base.driver;
+	result = allocate_real(line->base.driver, SQL_HANDLE_STMT, line->base.real, &self->base.real);
+	if (!SQL_SUCCEEDED(result)) {
+		end_handle(&self->base);
+		return leave(&line->base, result);
+	}
+	EnterCriticalSection(&list_lock);
+	self->next = line->statements;
+	line->statements = self;
+	LeaveCriticalSection(&list_lock);
+	*out = self;
+	return leave(&line->base, result);
+}
+
+static descriptor *add_descriptor(connection *line, SQLHANDLE real, BOOL owned)
+{
+	descriptor *const self = make_handle(SQL_HANDLE_DESC, sizeof *self);
+	if (!self)
+		return NULL;
+	self->line = line;
+	self->owned = owned;
+	self->base.driver = line->base.driver;
+	self->base.real = real;
+	EnterCriticalSection(&list_lock);
+	self->next = line->descriptors;
+	line->descriptors = self;
+	LeaveCriticalSection(&list_lock);
+	return self;
+}
+
+static void end_descriptor(descriptor *self)
+{
+	descriptor **link;
+	EnterCriticalSection(&list_lock);
+	for (link = &self->line->descriptors; *link && *link != self; link = &(*link)->next)
+		;
+	if (*link)
+		*link = self->next;
+	LeaveCriticalSection(&list_lock);
+	end_handle(&self->base);
+}
+
+/* The program's handle for a descriptor that the driver calls `real`. */
+descriptor *part_of(statement *self, int which, SQLHANDLE real)
+{
+	descriptor *one;
+	for (one = self->line->descriptors; one; one = one->next)
+		if (one->base.real == real)
+			return one;
+	if (self->parts[which])
+		end_descriptor(self->parts[which]);
+	return self->parts[which] = add_descriptor(self->line, real, TRUE);
+}
+
+static SQLRETURN allocate_descriptor(connection *line, SQLHANDLE *out)
+{
+	SQLHANDLE real;
+	SQLRETURN result;
+	if (!line->connected)
+		return fail(&line->base, NOT_CONNECTED);
+	if (!HAS(line->base.driver, SQLAllocHandle))
+		return fail(&line->base, NO_FUNCTION);
+	result = allocate_real(line->base.driver, SQL_HANDLE_DESC, line->base.real, &real);
+	if (SQL_SUCCEEDED(result) && !(*out = add_descriptor(line, real, FALSE))) {
+		free_real(line->base.driver, SQL_HANDLE_DESC, real);
+		return fail(&line->base, NO_MEMORY);
+	}
+	return leave(&line->base, result);
+}
+
+static SQLRETURN allocate(SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out, SQLUINTEGER version)
+{
+	handle *const self = kind == SQL_HANDLE_ENV ? NULL : enter(from, kind == SQL_HANDLE_DBC ? SQL_HANDLE_ENV : SQL_HANDLE_DBC);
+	if (out)
+		*out = SQL_NULL_HANDLE;
+	if (kind == SQL_HANDLE_ENV)
+		return out ? allocate_environment(out, version) : SQL_ERROR;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!out)
+		return fail(self, BAD_NULL);
+	switch (kind) {
+	case SQL_HANDLE_DBC: return allocate_connection((environment *)self, out);
+	case SQL_HANDLE_STMT: return allocate_statement((connection *)self, out);
+	case SQL_HANDLE_DESC: return allocate_descriptor((connection *)self, out);
+	}
+	return fail(self, BAD_TYPE);
+}
