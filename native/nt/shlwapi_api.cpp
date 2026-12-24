@@ -945,6 +945,30 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	};
 	registry.add("PathCchCombine", 4, [path_cch_combine](ApiCall &call) { path_cch_combine(call, false); });
+	// PathAllocCombine joins the same way into memory the caller frees with LocalFree. Its flag PATHCCH_ALLOW_LONG_PATHS lets the result
+	// pass MAX_PATH.
+	registry.add("PathAllocCombine", 4, [&context](ApiCall &call) {
+		if (call[3])
+			call.store_pointer(call[3], 0);
+		if (!call[3] || (!call[0] && !call[1])) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto directory = call[0] ? call.wide(call[0], 32768) : std::u16string(), file = call[1] ? call.wide(call[1], 32768) : std::u16string();
+		const auto result = canonical(absolute(file) && !(separator(file[0]) && !is_unc_root(file)) ? file : join(directory, file));
+		if (result.size() >= (call.u32(2) & 1 ? 32768U : max_path)) {
+			call.ret(0x800700ceU);
+			return;
+		}
+		const auto copy = context.allocator.allocate((result.size() + 1) * 2, false);
+		if (!copy) {
+			call.ret(0x8007000eU);
+			return;
+		}
+		call.put_wide(copy, result, result.size() + 1);
+		call.store_pointer(call[3], copy);
+		call.ret(0);
+	});
 	registry.add("PathCchCombineEx", 5, [path_cch_combine](ApiCall &call) { path_cch_combine(call, true); });
 	registry.add("PathCchAppend", 3, [](ApiCall &call) {
 		if (!call[0] || !call[1] || call[1] > 32768 || !call[2]) {
@@ -1010,6 +1034,42 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 	registry.add("PathCchCanonicalizeEx", 4, path_cch_canonicalize);
+	// One backslash at the end is put there or taken away; the root keeps its own. S_FALSE says the path was already so. The Ex forms
+	// also tell where the path then ends and how much of the buffer is left, its terminator included.
+	const auto path_cch_backslash = [](ApiCall &call, bool add, bool extended) {
+		if (!call[0] || !call[1] || call[1] > 32768) {
+			call.ret(0x80070057U);
+			return;
+		}
+		auto path = call.wide(call[0], size_t(call[1]));
+		if (path.size() >= call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		uint32_t status = 1;
+		if (add && (path.empty() || !separator(path.back()))) {
+			if (path.size() + 1 >= call[1]) {
+				call.ret(0x8007007aU);
+				return;
+			}
+			path.push_back(u'\\');
+			status = 0;
+		} else if (!add && path.size() > root_length(path) && separator(path.back())) {
+			path.pop_back();
+			status = 0;
+		}
+		if (!status)
+			call.put_wide(call[0], path, call[1]);
+		if (extended && call[2])
+			call.store_pointer(call[2], call[0] + path.size() * 2);
+		if (extended && call[3])
+			call.store_pointer(call[3], call[1] - path.size());
+		call.ret(status);
+	};
+	registry.add("PathCchAddBackslash", 2, [path_cch_backslash](ApiCall &call) { path_cch_backslash(call, true, false); });
+	registry.add("PathCchAddBackslashEx", 4, [path_cch_backslash](ApiCall &call) { path_cch_backslash(call, true, true); });
+	registry.add("PathCchRemoveBackslash", 2, [path_cch_backslash](ApiCall &call) { path_cch_backslash(call, false, false); });
+	registry.add("PathCchRemoveBackslashEx", 4, [path_cch_backslash](ApiCall &call) { path_cch_backslash(call, false, true); });
 	// The extension functions work on the path inside the buffer: its end must lie within the size given, at most PATHCCH_MAX_CCH.
 	const auto path_in_buffer = [](ApiCall &call) -> std::optional<std::u16string> {
 		if (!call[0] || !call[1] || call[1] > 32768)

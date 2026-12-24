@@ -36,6 +36,7 @@ APP_MEMORY = {"VirtualAllocFromApp": 4, "VirtualProtectFromApp": 4, "GetGamingDe
 # What kernelbase publishes and no import library has: whether developer mode is on, ending the process when memory runs out, the
 # PathCch functions, whether two handles stand for one object, whether an API set is served, and the package queries of apps.
 KERNELBASE = {"IsDeveloperModeEnabled": 1, "TerminateProcessOnMemoryExhaustion": 1, "PathCchAddExtension": 3, "PathCchFindExtension": 3,
+              "PathAllocCombine": 4, "PathCchAddBackslash": 2, "PathCchAddBackslashEx": 4, "PathCchRemoveBackslash": 2, "PathCchRemoveBackslashEx": 4,
               "PathCchRemoveExtension": 2, "PathCchRenameExtension": 3, "PathCchAppend": 3, "PathCchCombine": 4, "PathCchRemoveFileSpec": 2,
               "CompareObjectHandles": 2, "IsApiSetImplemented": 1, "GetEffectivePackageStatusForUserSid": 3, "GetSystemMetadataPathForPackage": 3}
 EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBASE, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
