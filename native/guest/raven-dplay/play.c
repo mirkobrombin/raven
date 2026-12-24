@@ -453,3 +453,64 @@ typedef struct {
 } listed;
 
 typedef enum { ALL_PLAYERS, TOP_GROUPS, PLAYERS_OF_GROUP, GROUPS_OF_GROUP } listing;
+
+static BOOL wanted_here(const member *one, const member *group, listing which, DWORD flags, DWORD *extra)
+{
+	const DWORD kinds = DPENUMPLAYERS_SERVERPLAYER | DPENUMPLAYERS_SPECTATOR | DPENUMGROUPS_STAGINGAREA | DPENUMGROUPS_HIDDEN;
+	*extra = 0;
+	if (one->awaited || (one->flags & IS_SYSTEM))
+		return FALSE;
+	switch (which) {
+	case ALL_PLAYERS:
+		if (one->group && !(flags & DPENUMPLAYERS_GROUP))
+			return FALSE;
+		break;
+	case TOP_GROUPS:
+		if (!one->group || one->parent)
+			return FALSE;
+		break;
+	case PLAYERS_OF_GROUP:
+		if (one->group || !has_id(&group->players, one->id))
+			return FALSE;
+		break;
+	case GROUPS_OF_GROUP:
+		if (has_id(&group->shortcuts, one->id))
+			*extra = DPENUMGROUPS_SHORTCUT;
+		else if (!one->group || one->parent != group->id || (flags & DPENUMGROUPS_SHORTCUT))
+			return FALSE;
+		break;
+	}
+	if ((flags & kinds) && !(one->shown & flags & kinds))
+		return FALSE;
+	if ((flags & DPENUMPLAYERS_LOCAL) && !(one->flags & IS_LOCAL))
+		return FALSE;
+	return !(flags & DPENUMPLAYERS_REMOTE) || !(one->flags & IS_LOCAL);
+}
+
+/* The players of a session that was found and not joined, which its host tells. */
+static HRESULT visit(session *self, const GUID *instance, member **out)
+{
+	const found_session *one;
+	SOCKADDR_IN host = {0};
+	HRESULT status;
+	letter what;
+	EnterCriticalSection(&self->lock);
+	for (one = self->found; one && !same(&one->about.guidInstance, instance); one = one->next)
+		;
+	if (one && !self->open) {
+		host = one->host;
+		self->visiting = TRUE;
+	}
+	status = self->open ? DPERR_GENERIC : one ? DP_OK : DPERR_NOSESSIONS;
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status))
+		return status;
+	start_letter(&what, LIST_PLAYERS);
+	status = ask_host(self, &what, &host, ROSTER, LOOK_FOR);
+	EnterCriticalSection(&self->lock);
+	*out = self->visited;
+	self->visited = NULL;
+	self->visiting = FALSE;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
