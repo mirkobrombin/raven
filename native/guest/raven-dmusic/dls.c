@@ -92,3 +92,100 @@ sound *read_sound(const chunk *wave)
 
 /* The connections of a DLS file that shape a note: a number that comes from nowhere (source 0) and goes to a part of the envelope. */
 enum { to_pan = 0x0004, to_attack = 0x0206, to_decay = 0x0207, to_release = 0x0209, to_sustain = 0x020a };
+
+typedef struct {
+	WORD source, control, destination, transform;
+	LONG scale;
+} connection;
+
+/* Times are cents of an octave of seconds, in 65536ths; the lowest number is no time at all. */
+static float seconds_of(LONG scale) { return scale == (LONG)0x80000000 ? 0 : power_of_two((float)scale / (65536.0f * 1200.0f)); }
+
+static void read_shape(const chunk *list, shape *out)
+{
+	chunk part;
+	DWORD at = 0;
+	while (next_chunk(list, &at, &part)) {
+		DWORD header[2], index;
+		if ((part.name != mmioFOURCC('a', 'r', 't', '1') && part.name != mmioFOURCC('a', 'r', 't', '2')) || part.size < sizeof header)
+			continue;
+		memcpy(header, part.data, sizeof header);
+		for (index = 0; index < header[1] && header[0] <= part.size && part.size - header[0] >= (index + 1) * sizeof(connection); ++index) {
+			connection joined;
+			memcpy(&joined, part.data + header[0] + index * sizeof joined, sizeof joined);
+			if (joined.source || joined.control)
+				continue;
+			switch (joined.destination) {
+			case to_pan: out->pan = max(-1.0f, min(1.0f, (float)joined.scale / (65536.0f * 500.0f))); break;
+			case to_attack: out->attack = seconds_of(joined.scale); break;
+			case to_decay: out->decay = seconds_of(joined.scale); break;
+			case to_release: out->release = seconds_of(joined.scale); break;
+			case to_sustain: out->sustain = max(0.0f, min(1.0f, (float)joined.scale / (65536.0f * 1000.0f))); break;
+			}
+		}
+	}
+}
+
+/* ---- instruments ---- */
+
+void drop_instrument(instrument *instrument)
+{
+	DWORD index;
+	if (!instrument || InterlockedDecrement(&instrument->references))
+		return;
+	for (index = 0; index < instrument->count; ++index)
+		drop_sound(instrument->regions[index].sound);
+	LocalFree(instrument);
+}
+
+static DWORD count_lists(const chunk *parent, FOURCC type)
+{
+	chunk part;
+	DWORD at = 0, count = 0;
+	while (next_chunk(parent, &at, &part))
+		count += part.name == FOURCC_LIST && part.type == type;
+	return count;
+}
+
+static BOOL read_region(const chunk *list, sound *const *sounds, DWORD count, const shape *usual, region *out)
+{
+	struct { WORD low, high, softest, loudest, options, group; } header;
+	struct { WORD options, phase; DWORD channel, index; } link;
+	wave_sample sample;
+	wave_loop loop;
+	chunk part;
+	if (!find_chunk(list, mmioFOURCC('r', 'g', 'n', 'h'), 0, &part))
+		return FALSE;
+	read_struct(&part, &header, sizeof header);
+	if (!find_chunk(list, mmioFOURCC('w', 'l', 'n', 'k'), 0, &part))
+		return FALSE;
+	read_struct(&part, &link, sizeof link);
+	if (link.index >= count || !sounds[link.index])
+		return FALSE;
+	out->low = (BYTE)min(header.low, 127);
+	out->high = (BYTE)min(header.high, 127);
+	out->softest = (BYTE)min(header.softest, 127);
+	out->loudest = header.loudest ? (BYTE)min(header.loudest, 127) : 127;
+	out->group = header.group;
+	out->sound = sounds[link.index];
+	InterlockedIncrement(&out->sound->references);
+	out->unity = out->sound->unity;
+	out->tune = out->sound->tune;
+	out->gain = out->sound->gain;
+	out->loop_start = out->sound->loop_start;
+	out->loop_length = out->sound->loop_length;
+	if (find_chunk(list, mmioFOURCC('w', 's', 'm', 'p'), 0, &part) && read_sample(&part, &sample, &loop)) {
+		out->unity = (BYTE)min(sample.unity, 127);
+		out->tune = sample.tune;
+		out->gain = gain_of(sample.attenuation);
+		out->loop_start = min(loop.start, out->sound->frames);
+		out->loop_length = min(loop.length, out->sound->frames - out->loop_start);
+	}
+	out->shape = *usual;
+	if (find_chunk(list, FOURCC_LIST, mmioFOURCC('l', 'a', 'r', 't'), &part) || find_chunk(list, FOURCC_LIST, mmioFOURCC('l', 'a', 'r', '2'), &part))
+		read_shape(&part, &out->shape);
+	return TRUE;
+}
+
+/* The bank of a file as the byte of a patch that names it: the coarse number above the fine one, and drums at the top. */
+static DWORD patch_of(DWORD bank, DWORD program) { return (bank & 0x80000000) | (bank & 0x7f7f) << 8 | (program & 0x7f); }
