@@ -185,3 +185,29 @@ static HRESULT WINAPI face_vendor(IBaseFilter *self, WCHAR **out)
 
 static IBaseFilterVtbl face_table = {face_query, face_reference, face_release, face_class, face_stop, face_pause, face_run, face_state, face_set_clock,
 	face_clock, face_pins, face_find, face_info, face_join, face_vendor};
+
+void tell_graph(filter *self, LONG code, LONG_PTR first, LONG_PTR second)
+{
+	IMediaEventSink *events;
+	EnterCriticalSection(&self->lock);
+	if ((events = self->events))
+		IMediaEventSink_AddRef(events);
+	LeaveCriticalSection(&self->lock);
+	if (events) {
+		IMediaEventSink_Notify(events, code, first, second);
+		IMediaEventSink_Release(events);
+	}
+}
+
+filter *make_filter(SIZE_T size, REFCLSID identity, const filter_class *class)
+{
+	filter *const made = LocalAlloc(LPTR, size);
+	if (!made)
+		return NULL;
+	made->face.lpVtbl = &face_table;
+	made->references = 1;
+	made->class = class;
+	made->identity = *identity;
+	InitializeCriticalSection(&made->lock);
+	return made;
+}
