@@ -163,3 +163,98 @@ SQLRETURN SQL_API SQLColAttributesW(SQLHSTMT given, SQLUSMALLINT column, SQLUSMA
 }
 
 /* ---- cursors ---- */
+
+static SQLRETURN get_cursor(SQLHSTMT given, void *name, SQLSMALLINT room, SQLSMALLINT *length, BOOL wide)
+{
+	SQLRETURN result;
+	statement *const self = enter_idle(given, &result);
+	SQLSMALLINT written = 0;
+	BOOL driver_wide, whole;
+	SQLINTEGER count;
+	awaited back;
+	if (!self)
+		return result;
+	if (room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	driver_wide = HAS_WIDE(self->base.driver, SQLGetCursorName);
+	if (!driver_wide && !HAS(self->base.driver, SQLGetCursorName))
+		return fail(&self->base, NO_FUNCTION);
+	if (!await_text(&back, name, room, wide, driver_wide))
+		return fail(&self->base, NO_MEMORY);
+	result = driver_wide ? CALL_WIDE(self->base.driver, SQLGetCursorName)(self->base.real, back.at, (SQLSMALLINT)back.room, &written) :
+		CALL(self->base.driver, SQLGetCursorName)(self->base.real, back.at, (SQLSMALLINT)back.room, &written);
+	if (!SQL_SUCCEEDED(result)) {
+		free_memory(back.made);
+		return leave(&self->base, result);
+	}
+	count = give_text(&back, name, room, written, wide, &whole);
+	if (length)
+		*length = (SQLSMALLINT)count;
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLGetCursorName(SQLHSTMT given, SQLCHAR *name, SQLSMALLINT room, SQLSMALLINT *length) { return get_cursor(given, name, room, length, FALSE); }
+SQLRETURN SQL_API SQLGetCursorNameW(SQLHSTMT given, SQLWCHAR *name, SQLSMALLINT room, SQLSMALLINT *length) { return get_cursor(given, name, room, length, TRUE); }
+
+static SQLRETURN set_cursor(SQLHSTMT given, const void *name, SQLSMALLINT length, BOOL wide)
+{
+	SQLRETURN result;
+	statement *const self = enter_idle(given, &result);
+	BOOL driver_wide;
+	passed text;
+	if (!self)
+		return result;
+	if (!name)
+		return fail(&self->base, BAD_NULL);
+	if (length < 0 && length != SQL_NTS)
+		return fail(&self->base, BAD_LENGTH);
+	if (self->progress >= EXECUTED)
+		return fail(&self->base, BAD_CURSOR_STATE);
+	driver_wide = HAS_WIDE(self->base.driver, SQLSetCursorName);
+	if (!driver_wide && !HAS(self->base.driver, SQLSetCursorName))
+		return fail(&self->base, NO_FUNCTION);
+	if (!pass_text(&text, name, length, wide, driver_wide))
+		return fail(&self->base, NO_MEMORY);
+	result = driver_wide ? CALL_WIDE(self->base.driver, SQLSetCursorName)(self->base.real, text.text, (SQLSMALLINT)text.length) :
+		CALL(self->base.driver, SQLSetCursorName)(self->base.real, text.text, (SQLSMALLINT)text.length);
+	drop_text(&text);
+	return leave(&self->base, result);
+}
+
+SQLRETURN SQL_API SQLSetCursorName(SQLHSTMT given, SQLCHAR *name, SQLSMALLINT length) { return set_cursor(given, name, length, FALSE); }
+SQLRETURN SQL_API SQLSetCursorNameW(SQLHSTMT given, SQLWCHAR *name, SQLSMALLINT length) { return set_cursor(given, name, length, TRUE); }
+
+/* ---- descriptors ---- */
+
+static SQLRETURN set_field(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER value, SQLINTEGER length, BOOL wide)
+{
+	descriptor *const self = enter_descriptor(given);
+	BOOL driver_wide;
+	SQLRETURN result;
+	passed text = {value, length, NULL};
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	driver_wide = HAS_WIDE(self->base.driver, SQLSetDescField);
+	if (!driver_wide && !HAS(self->base.driver, SQLSetDescField))
+		return fail(&self->base, NO_FUNCTION);
+	if (field != SQL_COLUMN_NAME && is_text_field(field)) {
+		if (!pass_text(&text, value, length == SQL_NTS ? SQL_NTS : length / units(wide), wide, driver_wide))
+			return fail(&self->base, NO_MEMORY);
+		if (text.length != SQL_NTS)
+			text.length *= units(driver_wide);
+	}
+	result = driver_wide ? CALL_WIDE(self->base.driver, SQLSetDescField)(self->base.real, number, field, text.text, text.length) :
+		CALL(self->base.driver, SQLSetDescField)(self->base.real, number, field, text.text, text.length);
+	drop_text(&text);
+	return leave(&self->base, result);
+}
+
+SQLRETURN SQL_API SQLSetDescField(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER value, SQLINTEGER length)
+{
+	return set_field(given, number, field, value, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER value, SQLINTEGER length)
+{
+	return set_field(given, number, field, value, length, TRUE);
+}
