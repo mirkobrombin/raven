@@ -241,3 +241,92 @@ static void note_off(engine *self, DWORD number, BYTE note)
 		}
 	}
 }
+
+static void note_on(engine *self, DWORD number, const channel *channel, BYTE note, BYTE velocity)
+{
+	const instrument *const from = channel->instrument;
+	DWORD index;
+	UINT other;
+	for (index = 0; index < from->count; ++index) {
+		const region *const region = &from->regions[index];
+		voice *one;
+		if (note < region->low || note > region->high || velocity < region->softest || velocity > region->loudest)
+			continue;
+		/* A closed hi-hat ends an open one. */
+		for (other = 0; region->group && other < VOICES; ++other)
+			if (self->voices[other].sound && self->voices[other].channel == number && self->voices[other].group == region->group)
+				end_voice(&self->voices[other]);
+		one = take_voice(self);
+		one->sound = region->sound;
+		InterlockedIncrement(&region->sound->references);
+		one->channel = number;
+		one->note = note;
+		one->velocity = velocity;
+		one->group = region->group;
+		one->end = region->sound->frames;
+		one->loop_start = region->loop_start;
+		one->loop_length = region->loop_length;
+		one->cents = (float)(((int)note - region->unity) * 100 + region->tune);
+		one->gain = region->gain * (float)(velocity * velocity) / (127.0f * 127.0f);
+		one->pan = region->shape.pan;
+		one->shape = region->shape;
+		return;
+	}
+}
+
+static void stop_channel(engine *self, DWORD number, BOOL at_once)
+{
+	UINT index;
+	for (index = 0; index < VOICES; ++index) {
+		voice *const one = &self->voices[index];
+		if (!one->sound || one->name || one->channel != number)
+			continue;
+		if (at_once)
+			end_voice(one);
+		else
+			one->stage = release;
+	}
+}
+
+static void control(engine *self, DWORD number, channel *channel, BYTE controller, BYTE value)
+{
+	UINT index;
+	switch (controller) {
+	case 0: channel->high = value; break;
+	case 32: channel->low = value; break;
+	case 7: channel->volume = value; break;
+	case 10: channel->pan = value; break;
+	case 11: channel->expression = value; break;
+	case 6:
+		if (!channel->parameter_high && !channel->parameter_low)
+			channel->range = value * 100;
+		else if (!channel->parameter_high && channel->parameter_low == 2)
+			channel->tuning = (value - 64) * 100;
+		break;
+	case 64:
+		channel->sustained = value >= 64;
+		for (index = 0; !channel->sustained && index < VOICES; ++index)
+			if (self->voices[index].sound && self->voices[index].channel == number && self->voices[index].held) {
+				self->voices[index].held = FALSE;
+				self->voices[index].stage = release;
+			}
+		break;
+	case 98: case 99: channel->parameter_high = channel->parameter_low = 127; break;
+	case 100: channel->parameter_low = value; break;
+	case 101: channel->parameter_high = value; break;
+	case 120: stop_channel(self, number, TRUE); break;
+	case 121:
+		channel->bend = 0;
+		channel->expression = 127;
+		channel->sustained = FALSE;
+		break;
+	case 123: stop_channel(self, number, FALSE); break;
+	}
+}
+
+static synth *synth_for(engine *self, DWORD group)
+{
+	if (!self->synths[group] && (self->synths[group] = LocalAlloc(LPTR, synth_size())))
+		synth_start(self->synths[group], self->rate);
+	return self->synths[group];
+}
