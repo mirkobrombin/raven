@@ -355,3 +355,96 @@ static HRESULT WINAPI face_receive(IPin *self, IPin *peer, const AM_MEDIA_TYPE *
 	LeaveCriticalSection(&mine->owner->lock);
 	return status;
 }
+
+static HRESULT WINAPI face_disconnect(IPin *self)
+{
+	pin *const mine = of_face(self);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&mine->owner->lock);
+	if (mine->owner->state != State_Stopped)
+		status = VFW_E_NOT_STOPPED;
+	else if (!mine->peer)
+		status = S_FALSE;
+	else
+		leave(mine);
+	LeaveCriticalSection(&mine->owner->lock);
+	return status;
+}
+
+static HRESULT WINAPI face_connected(IPin *self, IPin **out)
+{
+	pin *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&mine->owner->lock);
+	if ((*out = mine->peer))
+		IPin_AddRef(*out);
+	LeaveCriticalSection(&mine->owner->lock);
+	return *out ? S_OK : VFW_E_NOT_CONNECTED;
+}
+
+static HRESULT WINAPI face_type(IPin *self, AM_MEDIA_TYPE *out)
+{
+	pin *const mine = of_face(self);
+	HRESULT status = VFW_E_NOT_CONNECTED;
+	if (!out)
+		return E_POINTER;
+	memset(out, 0, sizeof *out);
+	EnterCriticalSection(&mine->owner->lock);
+	if (mine->peer)
+		status = copy_type(out, &mine->type);
+	LeaveCriticalSection(&mine->owner->lock);
+	return status;
+}
+
+/* ---- what a pin is ---- */
+
+static HRESULT WINAPI face_info(IPin *self, PIN_INFO *out)
+{
+	pin *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	out->pFilter = &mine->owner->face;
+	reference_filter(mine->owner);
+	out->dir = mine->direction;
+	lstrcpynW(out->achName, mine->name, ARRAYSIZE(out->achName));
+	return S_OK;
+}
+
+static HRESULT WINAPI face_direction(IPin *self, PIN_DIRECTION *out)
+{
+	return out ? (*out = of_face(self)->direction, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI face_id(IPin *self, WCHAR **out)
+{
+	const WCHAR *const name = of_face(self)->name;
+	const SIZE_T size = (lstrlenW(name) + 1) * sizeof *name;
+	if (!out)
+		return E_POINTER;
+	if (!(*out = CoTaskMemAlloc(size)))
+		return E_OUTOFMEMORY;
+	memcpy(*out, name, size);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_accepts(IPin *self, const AM_MEDIA_TYPE *type)
+{
+	pin *const mine = of_face(self);
+	return !type ? E_POINTER : mine->class->accepts(mine, type) ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI face_types(IPin *self, IEnumMediaTypes **out)
+{
+	pin *const mine = of_face(self);
+	return out ? make_list(mine->owner, mine, 0, (void **)out) : E_POINTER;
+}
+
+/* Every input leads to every output. */
+static HRESULT WINAPI face_inner(IPin *self, IPin **out, ULONG *count)
+{
+	(void)self, (void)out, (void)count;
+	return E_NOTIMPL;
+}
+
+/* ---- the stream ---- */
