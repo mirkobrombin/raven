@@ -208,6 +208,7 @@
         "native/guest/raven-dmusic/midi_file.c",
         "native/guest/raven-dmusic/music.h",
         "native/guest/raven-dmusic/play.h",
+        "native/guest/raven-dmusic/port.c",
         "native/guest/raven-dmusic/thing.c",
         "native/guest/raven-dmusic/track.h",
         "native/guest/raven-quartz/audio.c",
