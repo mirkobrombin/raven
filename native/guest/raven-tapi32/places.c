@@ -340,3 +340,34 @@ LONG WINAPI tapiGetLocationInfoA(LPSTR code, LPSTR area)
 	WideCharToMultiByte(CP_ACP, 0, wide_area, -1, area, 8, NULL, NULL);
 	return 0;
 }
+
+/* The telephone program of the host makes the call, if there is one. */
+LONG WINAPI tapiRequestMakeCallW(LPCWSTR number, LPCWSTR application, LPCWSTR party, LPCWSTR comment)
+{
+	WCHAR address[TAPIMAXDESTADDRESSSIZE + 8];
+	int length = 4;
+	if (!number || !*number || lstrlenW(number) >= TAPIMAXDESTADDRESSSIZE)
+		return TAPIERR_INVALDESTADDRESS;
+	lstrcpyW(address, L"tel:");
+	for (; *number && *number != '|' && *number != '^'; ++number)
+		if ((*number >= '0' && *number <= '9') || *number == '*' || (*number == '+' && length == 4)) {
+			address[length++] = *number;
+		} else if (*number == '#') {
+			lstrcpyW(address + length, L"%23");
+			length += 3;
+			if (length > TAPIMAXDESTADDRESSSIZE)
+				return TAPIERR_INVALDESTADDRESS;
+		}
+	address[length] = 0;
+	if (length == 4)
+		return TAPIERR_INVALDESTADDRESS;
+	return (INT_PTR)ShellExecuteW(NULL, L"open", address, NULL, NULL, SW_SHOWNORMAL) > 32 ? 0 : TAPIERR_NOREQUESTRECIPIENT;
+}
+
+LONG WINAPI tapiRequestMakeCallA(LPCSTR number, LPCSTR application, LPCSTR party, LPCSTR comment)
+{
+	WCHAR wide[TAPIMAXDESTADDRESSSIZE];
+	if (!number || !MultiByteToWideChar(CP_ACP, 0, number, -1, wide, ARRAYSIZE(wide)))
+		return TAPIERR_INVALDESTADDRESS;
+	return tapiRequestMakeCallW(wide, NULL, NULL, NULL);
+}
