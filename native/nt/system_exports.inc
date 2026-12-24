@@ -2477,18 +2477,6 @@ static constexpr std::string_view wtsapi32_exports[]{
 static constexpr std::string_view atlthunk_exports[]{
 	"AtlThunk_AllocateData","AtlThunk_DataToCode","AtlThunk_FreeData","AtlThunk_InitData",
 };
-static constexpr std::string_view odbccp32_exports[]{
-	"ODBCCPlApplet","SQLConfigDataSource","SQLConfigDataSourceW","SQLConfigDriver","SQLConfigDriverW","SQLCreateDataSource",
-	"SQLCreateDataSourceEx","SQLCreateDataSourceExW","SQLCreateDataSourceW","SQLGetAvailableDrivers","SQLGetAvailableDriversW","SQLGetConfigMode",
-	"SQLGetInstalledDrivers","SQLGetInstalledDriversW","SQLGetPrivateProfileString","SQLGetPrivateProfileStringW","SQLGetTranslator","SQLGetTranslatorW",
-	"SQLInstallDriver","SQLInstallDriverEx","SQLInstallDriverExW","SQLInstallDriverManager","SQLInstallDriverManagerW","SQLInstallDriverW",
-	"SQLInstallODBC","SQLInstallODBCW","SQLInstallTranslator","SQLInstallTranslatorEx","SQLInstallTranslatorExW","SQLInstallTranslatorW",
-	"SQLInstallerError","SQLInstallerErrorW","SQLLoadDataSourcesListBox","SQLLoadDriverListBox","SQLManageDataSources","SQLPostInstallerError",
-	"SQLPostInstallerErrorW","SQLReadFileDSN","SQLReadFileDSNW","SQLRemoveDSNFromIni","SQLRemoveDSNFromIniW","SQLRemoveDefaultDataSource",
-	"SQLRemoveDriver","SQLRemoveDriverManager","SQLRemoveDriverW","SQLRemoveTranslator","SQLRemoveTranslatorW","SQLSetConfigMode",
-	"SQLValidDSN","SQLValidDSNW","SQLWriteDSNToIni","SQLWriteDSNToIniW","SQLWriteFileDSN","SQLWriteFileDSNW",
-	"SQLWritePrivateProfileString","SQLWritePrivateProfileStringW","SelectTransDlg",
-};
 static constexpr std::string_view usp10_exports[]{
 	"LpkPresent","ScriptApplyDigitSubstitution","ScriptApplyLogicalWidth","ScriptBreak","ScriptCPtoX","ScriptCacheGetHeight",
 	"ScriptFreeCache","ScriptGetCMap","ScriptGetFontAlternateGlyphs","ScriptGetFontFeatureTags","ScriptGetFontLanguageTags","ScriptGetFontProperties",
@@ -2820,7 +2808,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"winhttp.dll", winhttp_exports},
 	{"wtsapi32.dll", wtsapi32_exports},
 	{"atlthunk.dll", atlthunk_exports},
-	{"odbccp32.dll", odbccp32_exports},
 	{"usp10.dll", usp10_exports},
 	{"sfc.dll", sfc_exports},
 	{"dsound.dll", dsound_exports},

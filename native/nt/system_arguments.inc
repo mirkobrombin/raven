@@ -2372,17 +2372,6 @@ static constexpr std::pair<std::string_view, uint8_t> wtsapi32_words[]{
 static constexpr std::pair<std::string_view, uint8_t> atlthunk_words[]{
 	{"AtlThunk_AllocateData",0},{"AtlThunk_DataToCode",1},{"AtlThunk_FreeData",1},{"AtlThunk_InitData",3},
 };
-static constexpr std::pair<std::string_view, uint8_t> odbccp32_words[]{
-	{"ODBC___GetSetupProc",1},{"SQLConfigDataSource",4},{"SQLConfigDataSourceW",4},{"SQLConfigDriver",7},{"SQLConfigDriverW",7},{"SQLCreateDataSource",2},
-	{"SQLCreateDataSourceW",2},{"SQLGetAvailableDrivers",4},{"SQLGetAvailableDriversW",4},{"SQLGetConfigMode",1},{"SQLGetInstalledDrivers",3},{"SQLGetInstalledDriversW",3},
-	{"SQLGetPrivateProfileString",6},{"SQLGetPrivateProfileStringW",6},{"SQLGetTranslator",8},{"SQLGetTranslatorW",8},{"SQLInstallDriver",5},{"SQLInstallDriverEx",7},
-	{"SQLInstallDriverExW",7},{"SQLInstallDriverManager",3},{"SQLInstallDriverManagerW",3},{"SQLInstallDriverW",5},{"SQLInstallODBC",4},{"SQLInstallODBCW",4},
-	{"SQLInstallTranslator",8},{"SQLInstallTranslatorEx",7},{"SQLInstallTranslatorExW",7},{"SQLInstallTranslatorW",8},{"SQLInstallerError",5},{"SQLInstallerErrorW",5},
-	{"SQLManageDataSources",1},{"SQLPostInstallerError",2},{"SQLPostInstallerErrorW",2},{"SQLReadFileDSN",6},{"SQLReadFileDSNW",6},{"SQLRemoveDSNFromIni",1},
-	{"SQLRemoveDSNFromIniW",1},{"SQLRemoveDefaultDataSource",0},{"SQLRemoveDriver",3},{"SQLRemoveDriverManager",1},{"SQLRemoveDriverW",3},{"SQLRemoveTranslator",2},
-	{"SQLRemoveTranslatorW",2},{"SQLSetConfigMode",1},{"SQLValidDSN",1},{"SQLValidDSNW",1},{"SQLWriteDSNToIni",2},{"SQLWriteDSNToIniW",2},
-	{"SQLWriteFileDSN",4},{"SQLWriteFileDSNW",4},{"SQLWritePrivateProfileString",4},{"SQLWritePrivateProfileStringW",4},
-};
 static constexpr std::pair<std::string_view, uint8_t> usp10_words[]{
 	{"LpkPresent",0},{"ScriptApplyDigitSubstitution",3},{"ScriptApplyLogicalWidth",9},{"ScriptBreak",4},{"ScriptCPtoX",9},{"ScriptCacheGetHeight",3},
 	{"ScriptFreeCache",1},{"ScriptGetCMap",6},{"ScriptGetFontAlternateGlyphs",10},{"ScriptGetFontFeatureTags",8},{"ScriptGetFontLanguageTags",7},{"ScriptGetFontProperties",3},
@@ -2701,7 +2690,6 @@ static constexpr std::pair<std::string_view, std::span<const std::pair<std::stri
 	{"winhttp.dll", winhttp_words},
 	{"wtsapi32.dll", wtsapi32_words},
 	{"atlthunk.dll", atlthunk_words},
-	{"odbccp32.dll", odbccp32_words},
 	{"usp10.dll", usp10_words},
 	{"sfc.dll", sfc_words},
 	{"dsound.dll", dsound_words},
