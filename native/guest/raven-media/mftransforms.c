@@ -367,3 +367,97 @@ static BOOL found(const search *wanted, const transform *self)
 		same = self->attributes && SUCCEEDED(IMFAttributes_Compare(wanted->attributes, self->attributes, MF_ATTRIBUTES_MATCH_OUR_ITEMS, &same)) && same;
 	return same;
 }
+
+/* Copies those of the process that are looked for to the end of a list. */
+static HRESULT find_locals(const search *wanted, transform ***end)
+{
+	const transform *each;
+	HRESULT status = S_OK;
+	AcquireSRWLockShared(&lock);
+	for (each = locals; each; each = each->next) {
+		transform *made;
+		if (!guid_equal(&each->category, wanted->category) || !found(wanted, each))
+			continue;
+		if (!(made = new_transform(&each->id, &each->category, each->name, each->flags, (const MFT_REGISTER_TYPE_INFO *const *)each->types, each->counts))) {
+			status = E_OUTOFMEMORY;
+			break;
+		}
+		if ((made->factory = each->factory))
+			IClassFactory_AddRef(made->factory);
+		**end = made;
+		*end = &made->next;
+	}
+	ReleaseSRWLockShared(&lock);
+	return status;
+}
+
+static void find_registered(const search *wanted, transform ***end)
+{
+	WCHAR path[sizeof CATEGORIES + GUID_TEXT], name[GUID_TEXT];
+	DWORD index;
+	HKEY key;
+	class_key(path, CATEGORIES, wanted->category, NULL);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
+		return;
+	for (index = 0; !RegEnumKeyW(key, index, name, GUID_TEXT); ++index) {
+		transform *each;
+		CLSID id;
+		if (!read_guid(name, &id) || FAILED(read_transform(&id, &each)))
+			continue;
+		each->category = *wanted->category;
+		if (!found(wanted, each)) {
+			free_transform(each);
+			continue;
+		}
+		**end = each;
+		*end = &each->next;
+	}
+	RegCloseKey(key);
+}
+
+static HRESULT make_transform(IMFAttributes *attributes, IUnknown *with, IUnknown **out)
+{
+	CLSID id;
+	HRESULT status;
+	if (with)
+		return IClassFactory_CreateInstance((IClassFactory *)with, NULL, &IID_IMFTransform, (void **)out);
+	if (FAILED(status = IMFAttributes_GetGUID(attributes, &MFT_TRANSFORM_CLSID_Attribute, &id)))
+		return status;
+	return CoCreateInstance(&id, NULL, CLSCTX_INPROC_SERVER, &IID_IMFTransform, (void **)out);
+}
+
+static void shut_transform(IUnknown *made)
+{
+	IMFShutdown *shutdown;
+	if (FAILED(IUnknown_QueryInterface(made, &IID_IMFShutdown, (void **)&shutdown)))
+		return;
+	IMFShutdown_Shutdown(shutdown);
+	IMFShutdown_Release(shutdown);
+}
+
+static HRESULT activate_of(const transform *self, IMFActivate **out)
+{
+	static const maker transforms = {make_transform, shut_transform};
+	HRESULT status = make_activate(self->attributes, &transforms, (IUnknown *)self->factory, out);
+	if (FAILED(status))
+		return status;
+	IMFActivate_SetUINT32(*out, &MF_TRANSFORM_FLAGS_Attribute, self->flags);
+	IMFActivate_SetGUID(*out, &MF_TRANSFORM_CATEGORY_Attribute, &self->category);
+	if (!self->factory)
+		IMFActivate_SetGUID(*out, &MFT_TRANSFORM_CLSID_Attribute, &self->id);
+	if (self->name && *self->name)
+		IMFActivate_SetString(*out, &MFT_FRIENDLY_NAME_Attribute, self->name);
+	if (self->counts[TAKES])
+		IMFActivate_SetBlob(*out, &MFT_INPUT_TYPES_Attributes, (const UINT8 *)self->types[TAKES], self->counts[TAKES] * sizeof *self->types[TAKES]);
+	if (self->counts[MAKES])
+		IMFActivate_SetBlob(*out, &MFT_OUTPUT_TYPES_Attributes, (const UINT8 *)self->types[MAKES], self->counts[MAKES] * sizeof *self->types[MAKES]);
+	return S_OK;
+}
+
+static UINT32 length(const transform *list)
+{
+	UINT32 count = 0;
+	for (; list; list = list->next)
+		++count;
+	return count;
+}
