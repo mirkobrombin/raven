@@ -503,3 +503,88 @@ static HRESULT WINAPI topology_node_by_id(IMFTopology *self, TOPOID id, IMFTopol
 	IMFTopologyNode_AddRef(*out);
 	return leave(S_OK);
 }
+
+static HRESULT copy_topology(topology *to, const topology *from)
+{
+	HRESULT status = S_OK;
+	DWORD output;
+	WORD index;
+	for (index = 0; SUCCEEDED(status) && index < from->count; ++index) {
+		IMFTopologyNode *made;
+		if (FAILED(status = MFCreateTopologyNode(from->nodes[index]->kind, &made)))
+			break;
+		if (SUCCEEDED(status = copy_node((node *)made, from->nodes[index])))
+			status = add_node(to, (node *)made);
+		IMFTopologyNode_Release(made);
+	}
+	for (index = 0; SUCCEEDED(status) && index < from->count; ++index) {
+		const port_list *const outputs = &from->nodes[index]->outputs;
+		for (output = 0; SUCCEEDED(status) && output < outputs->count; ++output) {
+			node *const end = outputs->ports[output].other ? node_of(to, outputs->ports[output].other->id) : NULL;
+			if (end)
+				status = connect(to->nodes[index], output, end, outputs->ports[output].place);
+		}
+	}
+	return SUCCEEDED(status) ? IMFAttributes_CopyAllItems(from->attributes, to->attributes) : status;
+}
+
+static IMFTopologyVtbl topology_table;
+
+static HRESULT WINAPI topology_clone(IMFTopology *self, IMFTopology *from)
+{
+	if (!from || from->lpVtbl != &topology_table)
+		return E_INVALIDARG;
+	if (from == self)
+		return S_OK;
+	EnterCriticalSection(&lock);
+	topology_clear(self);
+	return leave(copy_topology((topology *)self, (topology *)from));
+}
+
+static HRESULT collect(const topology *graph, MF_TOPOLOGY_TYPE kind, IMFCollection **out)
+{
+	HRESULT status;
+	WORD index;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = MFCreateCollection(out)))
+		return status;
+	EnterCriticalSection(&lock);
+	for (index = 0; SUCCEEDED(status) && index < graph->count; ++index)
+		if (graph->nodes[index]->kind == kind)
+			status = IMFCollection_AddElement(*out, (IUnknown *)&graph->nodes[index]->face);
+	LeaveCriticalSection(&lock);
+	if (FAILED(status)) {
+		IMFCollection_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static HRESULT WINAPI topology_sources(IMFTopology *self, IMFCollection **out) { return collect((topology *)self, MF_TOPOLOGY_SOURCESTREAM_NODE, out); }
+static HRESULT WINAPI topology_outputs(IMFTopology *self, IMFCollection **out) { return collect((topology *)self, MF_TOPOLOGY_OUTPUT_NODE, out); }
+
+static IMFTopologyVtbl topology_table = {
+	topology_query, topology_reference, topology_release, ATTRIBUTE_METHODS(topology), topology_get_id, topology_add, topology_remove, topology_node_count,
+	topology_node, topology_clear, topology_clone, topology_node_by_id, topology_sources, topology_outputs
+};
+
+EXPORT HRESULT WINAPI MFCreateTopology(IMFTopology **out)
+{
+	topology *graph;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(graph = LocalAlloc(LPTR, sizeof *graph)))
+		return E_OUTOFMEMORY;
+	graph->face.lpVtbl = &topology_table;
+	graph->references = 1;
+	graph->id = new_id(&last_topology);
+	if (FAILED(status = MFCreateAttributes(&graph->attributes, 0))) {
+		LocalFree(graph);
+		return status;
+	}
+	*out = &graph->face;
+	return S_OK;
+}
