@@ -82,3 +82,52 @@ static void check_clock(IMFPresentationClock *clock)
 	CHECK(IMFPresentationClock_GetTime(clock, &time) == S_OK && !time);
 	CHECK(IMFPresentationClock_RemoveClockStateSink(clock, &sink) == S_OK && count == 5);
 }
+
+static void check_timers(IMFPresentationClock *clock)
+{
+	IUnknown *first, *second;
+	IMFTimer *timer;
+	MFTIME time;
+
+	CHECK(IMFPresentationClock_QueryInterface(clock, &IID_IMFTimer, (void **)&timer) == S_OK);
+	CHECK(IMFTimer_SetTimer(timer, 0, SECOND, &ring, NULL, NULL) == MF_S_CLOCK_STOPPED);
+	CHECK(IMFPresentationClock_Start(clock, 0) == S_OK);
+	CHECK(IMFTimer_SetTimer(timer, 0, 3600 * SECOND, &ring, NULL, &first) == S_OK && IMFTimer_SetTimer(timer, MFTIMER_RELATIVE, SECOND / 10, &ring, NULL, &second) == S_OK);
+	CHECK(IMFTimer_CancelTimer(timer, first) == S_OK);
+	CHECK(!WaitForSingleObject(rung, 3000) && rung_status == S_OK && IMFPresentationClock_GetTime(clock, &time) == S_OK && time >= SECOND / 10);
+	IUnknown_Release(first);
+	IUnknown_Release(second);
+	/* One that the clock never reaches ends when it stops. */
+	CHECK(IMFTimer_SetTimer(timer, 0, 3600 * SECOND, &ring, NULL, NULL) == S_OK && IMFPresentationClock_Stop(clock) == S_OK);
+	CHECK(!WaitForSingleObject(rung, 3000) && rung_status == MF_S_CLOCK_STOPPED && rings == 2);
+	IMFTimer_Release(timer);
+}
+
+int raven_entry(void)
+{
+	IMFPresentationTimeSource *source, *same;
+	IMFPresentationClock *clock;
+	IMFShutdown *shutdown;
+	MFSHUTDOWN_STATUS status;
+	MFCLOCK_PROPERTIES about;
+	DWORD flags;
+	MFTIME time;
+
+	CHECK(MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK((heard = CreateEventW(NULL, FALSE, FALSE, NULL)) && (rung = CreateEventW(NULL, FALSE, FALSE, NULL)));
+	CHECK(MFCreatePresentationClock(&clock) == S_OK && MFCreateSystemTimeSource(&source) == S_OK);
+	CHECK(IMFPresentationClock_Start(clock, 0) == MF_E_CLOCK_NO_TIME_SOURCE && IMFPresentationClock_GetTime(clock, &time) == MF_E_CLOCK_NO_TIME_SOURCE);
+	CHECK(IMFPresentationClock_SetTimeSource(clock, source) == S_OK && IMFPresentationClock_GetTimeSource(clock, &same) == S_OK && same == source);
+	IMFPresentationTimeSource_Release(same);
+	CHECK(IMFPresentationClock_GetClockCharacteristics(clock, &flags) == S_OK && flags == (MFCLOCK_CHARACTERISTICS_FLAG_FREQUENCY_10MHZ | MFCLOCK_CHARACTERISTICS_FLAG_IS_SYSTEM_CLOCK));
+	CHECK(IMFPresentationClock_GetProperties(clock, &about) == S_OK && about.qwClockFrequency == SECOND);
+	check_clock(clock);
+	check_timers(clock);
+	CHECK(IMFPresentationClock_QueryInterface(clock, &IID_IMFShutdown, (void **)&shutdown) == S_OK && IMFShutdown_GetShutdownStatus(shutdown, &status) == MF_E_INVALIDREQUEST);
+	CHECK(MFShutdownObject((IUnknown *)clock) == S_OK && IMFShutdown_GetShutdownStatus(shutdown, &status) == S_OK && status == MFSHUTDOWN_COMPLETED);
+	CHECK(IMFPresentationClock_Start(clock, 0) == MF_E_SHUTDOWN);
+	IMFShutdown_Release(shutdown);
+	CHECK(!IMFPresentationClock_Release(clock) && !IMFPresentationTimeSource_Release(source));
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
