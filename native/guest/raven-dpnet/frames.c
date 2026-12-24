@@ -254,3 +254,68 @@ static void settle(line *self, frame *one, DWORD now)
 	if (!--message->frames && message->whole)
 		line_sent(self, message, DPN_OK);
 }
+
+void take_acknowledgment(line *self, BYTE next, ULONGLONG kept)
+{
+	const DWORD now = GetTickCount();
+	BYTE count = self->flight ? next - self->flight->sequence : 0;
+	frame *one;
+	if (count > self->in_flight)
+		return;
+	while (count-- && self->flight) {
+		one = self->flight;
+		self->flight = one->next;
+		--self->in_flight;
+		if (one->tries == 1 && !one->kept && !one->lost && !count)
+			self->rtt = (self->rtt * 7 + (now - one->first_sent)) / 8;
+		if (self->window < WINDOW)
+			++self->window;
+		if (!one->kept && !one->lost)
+			settle(self, one, now);
+		give_back(one);
+	}
+	for (one = self->flight; one && kept; one = one->next) {
+		const BYTE behind = one->sequence - next - 1;
+		if (behind < WINDOW && (kept >> behind & 1) && !one->kept) {
+			if (!one->lost)
+				settle(self, one, now);
+			one->kept = TRUE;
+		}
+	}
+	/* Others arrived, so the first one is likely gone. */
+	if (kept && self->flight && !self->flight->hurried) {
+		self->flight->hurried = TRUE;
+		if ((LONG)(self->flight->due - now) > HURRY)
+			self->flight->due = now + HURRY;
+	}
+	push_frames(self);
+}
+
+/* ---- what is due ---- */
+
+static BOOL is_due(DWORD now, DWORD when) { return (LONG)(now - when) >= 0; }
+
+static void expire_messages(line *self, DWORD now, DWORD *wait)
+{
+	int index;
+	for (index = 0; index < PRIORITIES; ++index) {
+		sending **link = &self->waiting[index];
+		while (*link) {
+			sending *const one = *link;
+			if (one->may_expire && is_due(now, one->expires)) {
+				*link = one->next;
+				if (index == PRIORITY_HIGH)
+					++self->info.dwMessagesTimedOutHighPriority;
+				else if (index == PRIORITY_NORMAL)
+					++self->info.dwMessagesTimedOutNormalPriority;
+				else
+					++self->info.dwMessagesTimedOutLowPriority;
+				line_sent(self, one, DPNERR_TIMEDOUT);
+				continue;
+			}
+			if (one->may_expire && one->expires - now < *wait)
+				*wait = one->expires - now;
+			link = &one->next;
+		}
+	}
+}
