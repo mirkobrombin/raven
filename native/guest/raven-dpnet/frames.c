@@ -87,3 +87,99 @@ static void send_frame(line *self, frame *one, DWORD now)
 	}
 	line_out(self->owner, &self->there, packet, at);
 }
+
+/* Gives the packet its number, and sends it. */
+static void send_new(line *self, sending *message, const BYTE *bytes, DWORD size, BYTE command, BYTE control)
+{
+	frame *const made = make_room(sizeof *made), **link;
+	const DWORD now = GetTickCount();
+	if (!made) {
+		finish_line(self, DPNERR_OUTOFMEMORY);
+		return;
+	}
+	made->message = message;
+	made->bytes = bytes;
+	made->size = size;
+	made->command = command;
+	made->control = control;
+	made->sequence = self->next_send++;
+	for (link = &self->flight; *link; link = &(*link)->next)
+		;
+	*link = made;
+	++self->in_flight;
+	if ((command & LINE_RELIABLE) && size)
+		remember_payload(&self->ours, made->sequence, bytes, size);
+	send_frame(self, made, now);
+	if (made->sequence == 255)
+		change_secret(&self->ours);
+}
+
+/* ---- messages ---- */
+
+static sending *next_message(line *self)
+{
+	int index;
+	for (index = 0; index < PRIORITIES; ++index)
+		if (self->waiting[index]) {
+			sending *const one = self->waiting[index];
+			self->waiting[index] = one->next;
+			one->next = NULL;
+			if (index == PRIORITY_HIGH)
+				++self->info.dwMessagesTransmittedHighPriority;
+			else if (index == PRIORITY_NORMAL)
+				++self->info.dwMessagesTransmittedNormalPriority;
+			else
+				++self->info.dwMessagesTransmittedLowPriority;
+			return one;
+		}
+	return NULL;
+}
+
+static BOOL has_more(const line *self) { return self->current || self->waiting[0] || self->waiting[1] || self->waiting[2]; }
+
+void push_frames(line *self)
+{
+	while (self->state == LINE_OPEN && !self->end_sent && self->in_flight < self->window) {
+		sending *message = self->current ? self->current : next_message(self);
+		BYTE command = COMMAND_DATA;
+		const BYTE *bytes;
+		DWORD size;
+		if (!message) {
+			if (self->ends) {
+				self->end_sent = TRUE;
+				send_new(self, NULL, NULL, 0, COMMAND_DATA | LINE_RELIABLE | LINE_IN_ORDER | COMMAND_POLL | COMMAND_NEW | COMMAND_END, CONTROL_LAST);
+			}
+			return;
+		}
+		bytes = message->bytes + message->given;
+		size = message->size - message->given < LARGEST_PIECE ? message->size - message->given : LARGEST_PIECE;
+		command |= message->flags & (LINE_RELIABLE | LINE_IN_ORDER | LINE_USER_1 | LINE_USER_2);
+		if (!message->given)
+			command |= COMMAND_NEW;
+		message->given += size;
+		++message->frames;
+		message->whole = message->given == message->size;
+		self->current = message->whole ? NULL : message;
+		if (message->whole)
+			command |= COMMAND_END;
+		/* Whoever waits for the answer asks for it at once. */
+		if (self->in_flight + 1 >= self->window || !has_more(self))
+			command |= COMMAND_POLL;
+		send_new(self, message, bytes, size, command, 0);
+	}
+}
+
+void send_on_line(line *self, sending *message, DWORD priority)
+{
+	sending **link = &self->waiting[priority];
+	if (self->state != LINE_OPEN || self->ends) {
+		line_sent(self, message, DPNERR_NOCONNECTION);
+		return;
+	}
+	message->started = GetTickCount();
+	while (*link)
+		link = &(*link)->next;
+	message->next = NULL;
+	*link = message;
+	push_frames(self);
+}
