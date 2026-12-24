@@ -1000,6 +1000,7 @@
         "native/guest/raven-user32/exports.txt",
         "native/guest/raven-user32/format.c",
         "native/guest/raven-user32/gdi.c",
+        "native/guest/raven-user32/input_context.c",
         "native/guest/raven-user32/input_private.h",
         "native/guest/raven-user32/listbox.c",
         "native/guest/raven-user32/make_resources.py",
