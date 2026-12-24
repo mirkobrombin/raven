@@ -181,3 +181,94 @@ static void take_services(IUnknown *part)
 	IMFTopologyServiceLookupClient_ReleaseServicePointers(client);
 	IMFTopologyServiceLookupClient_Release(client);
 }
+
+static HRESULT give_services(renderer *self, IUnknown *part)
+{
+	IMFTopologyServiceLookupClient *client;
+	HRESULT status;
+	if (FAILED(status = lookup_client(part, &client)))
+		return status;
+	self->giver = GetCurrentThreadId();
+	status = IMFTopologyServiceLookupClient_InitServicePointers(client, &self->lookup);
+	self->giver = 0;
+	IMFTopologyServiceLookupClient_Release(client);
+	return status;
+}
+
+static void drop_parts(renderer *self)
+{
+	IMFTransform *mixer;
+	IMFVideoPresenter *shows;
+	EnterCriticalSection(&self->lock);
+	mixer = self->mixer;
+	shows = self->presenter;
+	self->mixer = NULL;
+	self->presenter = NULL;
+	self->typed = FALSE;
+	LeaveCriticalSection(&self->lock);
+	if (mixer) {
+		take_services((IUnknown *)mixer);
+		IMFTransform_Release(mixer);
+	}
+	if (shows) {
+		take_services((IUnknown *)shows);
+		IMFVideoPresenter_Release(shows);
+	}
+}
+
+static HRESULT device_of(IUnknown *part, IID *out)
+{
+	IMFVideoDeviceID *device;
+	HRESULT status = IUnknown_QueryInterface(part, &IID_IMFVideoDeviceID, (void **)&device);
+	if (SUCCEEDED(status)) {
+		status = IMFVideoDeviceID_GetDeviceID(device, out);
+		IMFVideoDeviceID_Release(device);
+	}
+	return status;
+}
+
+static HRESULT set_parts(renderer *self, IMFTransform *mixer, IMFVideoPresenter *shows)
+{
+	IID mixes, presents;
+	HRESULT status;
+	if (self->typed)
+		return MF_E_INVALIDREQUEST;
+	if (mixer)
+		IMFTransform_AddRef(mixer);
+	else if (FAILED(status = make_mixer(&mixer)))
+		return status;
+	if (shows)
+		IMFVideoPresenter_AddRef(shows);
+	else if (FAILED(status = make_presenter(&shows))) {
+		IMFTransform_Release(mixer);
+		return status;
+	}
+	if (FAILED(status = device_of((IUnknown *)mixer, &mixes)) || FAILED(status = device_of((IUnknown *)shows, &presents)) ||
+		FAILED(status = same(&mixes, &presents) ? S_OK : MF_E_INVALIDREQUEST)) {
+		IMFTransform_Release(mixer);
+		IMFVideoPresenter_Release(shows);
+		return status;
+	}
+	drop_parts(self);
+	EnterCriticalSection(&self->lock);
+	self->mixer = mixer;
+	self->presenter = shows;
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status = give_services(self, (IUnknown *)mixer)) || FAILED(status = give_services(self, (IUnknown *)shows)))
+		drop_parts(self);
+	return status;
+}
+
+/* A renderer that was not told which parts to use has its own. */
+static HRESULT need_parts(renderer *self) { return self->mixer ? S_OK : set_parts(self, NULL, NULL); }
+
+FACE(IMFVideoRenderer, renderer)
+
+static HRESULT WINAPI renderer_initialize(IMFVideoRenderer *self, IMFTransform *mixer, IMFVideoPresenter *shows)
+{
+	return set_parts(of_renderer(self), mixer, shows);
+}
+
+static IMFVideoRendererVtbl renderer_table = {renderer_query, renderer_reference, renderer_release, renderer_initialize};
+
+FACE(IMediaEventSink, notices)
