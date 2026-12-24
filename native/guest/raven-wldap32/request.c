@@ -258,3 +258,94 @@ static ULONG ask_rename(connection *self, const void *name, const void *next, co
 	}
 	return send_request(self, &what, controls, narrow, id);
 }
+
+#define RENAMES(letter, narrow, text, control) \
+	ULONG __cdecl ldap_modrdn2##letter(LDAP *ld, const text name, const text next, INT drop) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? number_or_error(connection_of(ld), ask_rename(connection_of(ld), name, next, NULL, drop, NULL, narrow, &id), &id) : ~0u; \
+	} \
+	ULONG __cdecl ldap_modrdn2_s##letter(LDAP *ld, const text name, const text next, INT drop) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_rename(connection_of(ld), name, next, NULL, drop, NULL, narrow, &id), &id, NULL) : \
+			LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_modrdn##letter(LDAP *ld, const text name, const text next) { return ldap_modrdn2##letter(ld, name, next, TRUE); } \
+	ULONG __cdecl ldap_modrdn_s##letter(LDAP *ld, const text name, const text next) { return ldap_modrdn2_s##letter(ld, name, next, TRUE); } \
+	ULONG __cdecl ldap_rename_ext##letter(LDAP *ld, const text name, const text next, const text parent, INT drop, control **controls, control **own, ULONG *id) \
+	{ \
+		(void)own; \
+		return ready(ld) && id ? report(connection_of(ld), ask_rename(connection_of(ld), name, next, parent, drop, (void **)controls, narrow, id)) : \
+			LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_rename_ext_s##letter(LDAP *ld, const text name, const text next, const text parent, INT drop, control **controls, control **own) \
+	{ \
+		ULONG id = 0; \
+		(void)own; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_rename(connection_of(ld), name, next, parent, drop, (void **)controls, narrow, &id), &id, NULL) : \
+			LDAP_PARAM_ERROR; \
+	}
+
+RENAMES(W, FALSE, PWCHAR, LDAPControlW)
+RENAMES(A, TRUE, PCHAR, LDAPControlA)
+
+/* ---- comparing ---- */
+
+static ULONG ask_compare(connection *self, const void *name, const void *attribute, const void *value, const struct berval *data, void *const *controls,
+	BOOL narrow, ULONG *id)
+{
+	draft what;
+	char *text;
+	DWORD pair;
+	const ULONG status = begin_request(self, &what, (BYTE)LDAP_COMPARE_CMD);
+	if (status)
+		return status;
+	put_target(&what, to_utf8(name, narrow), 0);
+	pair = begin(&what.to, SEQUENCE_TAG);
+	text = to_utf8(attribute, narrow);
+	put_text(&what.to, OCTETS_TAG, text);
+	give_back(text);
+	if (data) {
+		put_bytes(&what.to, OCTETS_TAG, data->bv_val, data->bv_len);
+	} else {
+		text = to_utf8(value, narrow);
+		put_text(&what.to, OCTETS_TAG, text);
+		give_back(text);
+	}
+	end(&what.to, pair);
+	return send_request(self, &what, controls, narrow, id);
+}
+
+#define COMPARES(letter, narrow, text, control) \
+	ULONG __cdecl ldap_compare##letter(LDAP *ld, const text name, const text attribute, text value) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? number_or_error(connection_of(ld), ask_compare(connection_of(ld), name, attribute, value, NULL, NULL, narrow, &id), &id) : ~0u; \
+	} \
+	ULONG __cdecl ldap_compare_s##letter(LDAP *ld, const text name, const text attribute, text value) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_compare(connection_of(ld), name, attribute, value, NULL, NULL, narrow, &id), &id, NULL) : \
+			LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_compare_ext##letter(LDAP *ld, const text name, const text attribute, const text value, struct berval *data, control **controls, \
+		control **own, ULONG *id) \
+	{ \
+		(void)own; \
+		return ready(ld) && id ? report(connection_of(ld), ask_compare(connection_of(ld), name, attribute, value, data, (void **)controls, narrow, id)) : \
+			LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_compare_ext_s##letter(LDAP *ld, const text name, const text attribute, const text value, struct berval *data, control **controls, \
+		control **own) \
+	{ \
+		ULONG id = 0; \
+		(void)own; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_compare(connection_of(ld), name, attribute, value, data, (void **)controls, narrow, &id), &id, \
+			NULL) : LDAP_PARAM_ERROR; \
+	}
+
+COMPARES(W, FALSE, PWCHAR, LDAPControlW)
+COMPARES(A, TRUE, PCHAR, LDAPControlA)
+
+/* ---- what this library does not know by itself ---- */
