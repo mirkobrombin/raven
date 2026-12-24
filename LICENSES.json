@@ -200,6 +200,7 @@
         "native/guest/raven-evr/renderer.c",
         "native/guest/raven-evr/sample.c",
         "native/guest/raven-quartz/clock.c",
+        "native/guest/raven-quartz/filter.c",
         "native/guest/raven-quartz/pace.c",
         "native/guest/raven-quartz/quartz.h",
         "native/guest/raven-quartz/sample.c",
