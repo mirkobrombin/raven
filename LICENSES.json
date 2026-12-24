@@ -203,6 +203,7 @@
         "native/guest/raven-qedit/detector.c",
         "native/guest/raven-qedit/qedit.c",
         "native/guest/raven-qedit/qedit.h",
+        "native/guest/raven-dplay/address.c",
         "native/guest/raven-dplay/dplay_session.h",
         "native/guest/raven-dplay/inbox.c",
         "native/guest/raven-dplay/join.c",
