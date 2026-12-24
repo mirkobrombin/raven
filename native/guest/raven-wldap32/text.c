@@ -95,3 +95,34 @@ int __cdecl LdapUnicodeToUTF8(LPCWSTR from, int size, LPSTR to, int room)
 ULONG __cdecl ldap_count_valuesW(PWCHAR *values) { return list_length((void **)values); }
 ULONG __cdecl ldap_count_valuesA(PCHAR *values) { return list_length((void **)values); }
 ULONG __cdecl ldap_count_values_len(struct berval **values) { return list_length((void **)values); }
+
+ULONG __cdecl ldap_value_freeW(PWCHAR *values)
+{
+	free_list((void **)values);
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_value_freeA(PCHAR *values)
+{
+	free_list((void **)values);
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_value_free_len(struct berval **values)
+{
+	ber_bvecfree(values);
+	return LDAP_SUCCESS;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	WSADATA data;
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(instance);
+		return !WSAStartup(MAKEWORD(2, 2), &data);
+	}
+	if (reason == DLL_PROCESS_DETACH && !reserved)
+		WSACleanup();
+	return TRUE;
+}
