@@ -166,3 +166,21 @@ static int use_client(void)
 	CHECK(MAPILogon(0, NULL, NULL, 0, 0, &session) == SUCCESS_SUCCESS && session);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	const char *command = GetCommandLineA();
+	int result, length = GetModuleFileNameA(NULL, log_file, MAX_PATH);
+	const int whole = lstrlenA(command);
+	if (whole > 7 && !lstrcmpA(command + whole - 7, " client"))
+		ExitProcess(use_client());
+	while (length && log_file[length - 1] != '\\')
+		--length;
+	lstrcpyA(log_file + length, "mail.log");
+	DeleteFileA(log_file);
+	if (!(result = check_mail()) && !(result = check_files()) && !(result = check_rest()))
+		result = check_client();
+	ExitProcess(result);
+}
+
+#endif
