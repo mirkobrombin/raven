@@ -184,3 +184,90 @@ void drop_deeds(session *self, DWORD before)
 		give_back(gone);
 	}
 }
+
+void clear_table(session *self)
+{
+	while (self->deeds)
+		drop_deeds(self, self->deeds->version + 1);
+	while (self->entries)
+		drop_entry(self, self->entries);
+	self->version = self->settled = 0;
+}
+
+/* ---- what the program hears ---- */
+
+/* Clients hear of nobody but the server, and only what it says. */
+void tell_player(session *self, entry *one)
+{
+	telling *made;
+	if (one->shown || self->role == IS_CLIENT || !(made = new_telling(DPN_MSGID_CREATE_PLAYER, sizeof made->what.new_player)))
+		return;
+	one->shown = TRUE;
+	made->player = one;
+	made->what.new_player.dpnidPlayer = one->id;
+	tell(self, made);
+}
+
+void tell_player_gone(session *self, entry *one, DWORD why)
+{
+	telling *made;
+	if (!one->shown || !(made = new_telling(DPN_MSGID_DESTROY_PLAYER, sizeof made->what.player_gone)))
+		return;
+	one->shown = FALSE;
+	made->player = one;
+	made->what.player_gone.dpnidPlayer = one->id;
+	made->what.player_gone.dwReason = why;
+	tell(self, made);
+}
+
+void tell_group(session *self, entry *one)
+{
+	telling *made;
+	if (one->shown || !(made = new_telling(DPN_MSGID_CREATE_GROUP, sizeof made->what.new_group)))
+		return;
+	one->shown = TRUE;
+	made->group = one;
+	made->player = player_of(self, one->owner);
+	made->what.new_group.dpnidGroup = one->id;
+	made->what.new_group.dpnidOwner = one->owner;
+	tell(self, made);
+}
+
+void tell_group_gone(session *self, entry *one, DWORD why)
+{
+	telling *made;
+	if (!one->shown || !(made = new_telling(DPN_MSGID_DESTROY_GROUP, sizeof made->what.group_gone)))
+		return;
+	one->shown = FALSE;
+	made->group = one;
+	made->what.group_gone.dpnidGroup = one->id;
+	made->what.group_gone.dwReason = why;
+	tell(self, made);
+}
+
+void tell_membership(session *self, entry *group, entry *player, BOOL joined)
+{
+	telling *const made = new_telling(joined ? DPN_MSGID_ADD_PLAYER_TO_GROUP : DPN_MSGID_REMOVE_PLAYER_FROM_GROUP, sizeof made->what.add);
+	if (!made)
+		return;
+	made->group = group;
+	made->player = player;
+	made->what.add.dpnidGroup = group->id;
+	made->what.add.dpnidPlayer = player->id;
+	tell(self, made);
+}
+
+void tell_info(session *self, entry *one)
+{
+	const BOOL group = (one->flags & ENTRY_GROUP) != 0;
+	telling *const made = new_telling(group ? DPN_MSGID_GROUP_INFO : one->flags & ENTRY_SERVER ? DPN_MSGID_SERVER_INFO : one->flags & ENTRY_CLIENT ?
+		DPN_MSGID_CLIENT_INFO : DPN_MSGID_PEER_INFO, sizeof made->what.info);
+	if (!made)
+		return;
+	if (group)
+		made->group = one;
+	else
+		made->player = one;
+	made->what.info.dpnidGroup = one->id;
+	tell(self, made);
+}
