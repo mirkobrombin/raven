@@ -448,3 +448,79 @@ static HRESULT WINAPI face_inner(IPin *self, IPin **out, ULONG *count)
 }
 
 /* ---- the stream ---- */
+
+static HRESULT WINAPI face_end(IPin *self)
+{
+	pin *const mine = of_face(self);
+	if (mine->direction != PINDIR_INPUT)
+		return E_UNEXPECTED;
+	if (mine->flushing)
+		return S_FALSE;
+	InterlockedExchange(&mine->ended, TRUE);
+	return mine->class->ended ? mine->class->ended(mine) : S_OK;
+}
+
+static HRESULT flush(pin *self, BOOL begins)
+{
+	if (self->direction != PINDIR_INPUT)
+		return E_UNEXPECTED;
+	if (begins) {
+		InterlockedExchange(&self->flushing, TRUE);
+		InterlockedExchange(&self->ended, FALSE);
+	}
+	if (self->class->flush)
+		self->class->flush(self, begins);
+	if (!begins)
+		InterlockedExchange(&self->flushing, FALSE);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_begin_flush(IPin *self) { return flush(of_face(self), TRUE); }
+static HRESULT WINAPI face_end_flush(IPin *self) { return flush(of_face(self), FALSE); }
+
+static HRESULT WINAPI face_segment(IPin *self, REFERENCE_TIME start, REFERENCE_TIME stop, double rate)
+{
+	pin *const mine = of_face(self);
+	mine->start = start;
+	mine->stop = stop;
+	mine->rate = rate;
+	if (mine->class->segment)
+		mine->class->segment(mine);
+	return S_OK;
+}
+
+static IPinVtbl face_table = {face_query, face_reference, face_release, face_connect, face_receive, face_disconnect, face_connected, face_type, face_info,
+	face_direction, face_id, face_accepts, face_types, face_inner, face_end, face_begin_flush, face_end_flush, face_segment};
+
+static HRESULT WINAPI input_allocator(IMemInputPin *self, IMemAllocator **out)
+{
+	pin *const mine = of_input(self);
+	if (!out)
+		return E_POINTER;
+	if (mine->allocator) {
+		*out = mine->allocator;
+		IMemAllocator_AddRef(*out);
+		return S_OK;
+	}
+	return make_allocator(out);
+}
+
+static HRESULT WINAPI input_notify(IMemInputPin *self, IMemAllocator *allocator, BOOL read_only)
+{
+	pin *const mine = of_input(self);
+	IMemAllocator *const old = mine->allocator;
+	if (!allocator)
+		return E_POINTER;
+	IMemAllocator_AddRef(allocator);
+	mine->allocator = allocator;
+	mine->read_only = read_only;
+	if (old)
+		IMemAllocator_Release(old);
+	return S_OK;
+}
+
+static HRESULT WINAPI input_requirements(IMemInputPin *self, ALLOCATOR_PROPERTIES *out)
+{
+	(void)self, (void)out;
+	return E_NOTIMPL;
+}
