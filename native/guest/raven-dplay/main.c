@@ -95,3 +95,27 @@ static HRESULT WINAPI factory_make(IClassFactory *self, IUnknown *outer, REFIID 
 	*out = NULL;
 	return outer ? CLASS_E_NOAGGREGATION : CONTAINING_RECORD(self, factory, face)->make(iid, out);
 }
+
+static HRESULT WINAPI factory_lock(IClassFactory *self, BOOL lock) { return (void)self, (void)lock, S_OK; }
+
+static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_make, factory_lock};
+static factory sessions = {{&factory_table}, make_session}, lobbies = {{&factory_table}, make_lobby};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out)
+{
+	factory *const made = same(identity, &CLSID_DirectPlay) ? &sessions : same(identity, &CLSID_DirectPlayLobby) ? &lobbies : NULL;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return made ? factory_query(&made->face, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
