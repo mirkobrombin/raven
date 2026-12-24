@@ -73,3 +73,99 @@ static int play_until(MediaEventType wanted, LONGLONG from, HRESULT *status, PRO
 		++given;
 	}
 }
+
+static int choose_type(void)
+{
+	IMFMediaTypeHandler *handler;
+	IMFMediaType *type, *current;
+	DWORD count;
+	GUID major;
+	CHECK(IMFStreamSink_GetMediaTypeHandler(stream, &handler) == S_OK);
+	CHECK(IMFMediaTypeHandler_GetMajorType(handler, &major) == S_OK && IsEqualGUID(&major, &MFMediaType_Audio));
+	CHECK(IMFMediaTypeHandler_GetMediaTypeCount(handler, &count) == S_OK && count);
+	CHECK(IMFMediaTypeHandler_GetMediaTypeByIndex(handler, 0, &type) == S_OK);
+	CHECK(IMFMediaTypeHandler_IsMediaTypeSupported(handler, type, NULL) == S_OK);
+	IMFMediaType_Release(type);
+	CHECK(IMFMediaTypeHandler_GetCurrentMediaType(handler, &current) == MF_E_NOT_INITIALIZED);
+	CHECK(MFCreateMediaType(&type) == S_OK);
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFAudioFormat_AAC);
+	CHECK(IMFMediaTypeHandler_IsMediaTypeSupported(handler, type, NULL) == MF_E_INVALIDMEDIATYPE);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, 1);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, 2);
+	IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * 2);
+	CHECK(IMFMediaTypeHandler_SetCurrentMediaType(handler, type) == S_OK);
+	CHECK(IMFMediaTypeHandler_GetCurrentMediaType(handler, &current) == S_OK && current == type);
+	IMFMediaType_Release(current);
+	IMFMediaType_Release(type);
+	IMFMediaTypeHandler_Release(handler);
+	return 0;
+}
+
+static int check_volume(IMFMediaSink *sink)
+{
+	IMFSimpleAudioVolume *volume;
+	IMFAudioStreamVolume *levels;
+	UINT32 channels;
+	WINBOOL mute;
+	float level;
+	CHECK(MFGetService((IUnknown *)sink, &MR_POLICY_VOLUME_SERVICE, &IID_IMFSimpleAudioVolume, (void **)&volume) == S_OK);
+	CHECK(IMFSimpleAudioVolume_SetMasterVolume(volume, 0.5f) == S_OK);
+	CHECK(IMFSimpleAudioVolume_GetMasterVolume(volume, &level) == S_OK && level == 0.5f);
+	CHECK(IMFSimpleAudioVolume_SetMute(volume, TRUE) == S_OK && IMFSimpleAudioVolume_GetMute(volume, &mute) == S_OK && mute);
+	IMFSimpleAudioVolume_Release(volume);
+	CHECK(MFGetService((IUnknown *)sink, &MR_STREAM_VOLUME_SERVICE, &IID_IMFAudioStreamVolume, (void **)&levels) == S_OK);
+	CHECK(IMFAudioStreamVolume_GetChannelCount(levels, &channels) == S_OK && channels == 1);
+	IMFAudioStreamVolume_Release(levels);
+	return 0;
+}
+
+/* Prerolled, a second is heard in a second: the clock, whose time is that of the sound, is there when the marker comes. */
+static int check_playing(IMFMediaSink *sink)
+{
+	IMFMediaSinkPreroll *preroll;
+	PROPVARIANT value;
+	HRESULT status;
+	MFTIME time, before;
+	int line;
+	CHECK(IMFMediaSink_QueryInterface(sink, &IID_IMFMediaSinkPreroll, (void **)&preroll) == S_OK);
+	CHECK(IMFMediaSinkPreroll_NotifyPreroll(preroll, 0) == S_OK);
+	IMFMediaSinkPreroll_Release(preroll);
+	if ((line = play_until(MEStreamSinkPrerolled, 0, &status, &value)))
+		return line;
+	CHECK(given < PIECES);
+	before = MFGetSystemTime();
+	CHECK(IMFPresentationClock_Start(clock_shown, 0) == S_OK);
+	if ((line = play_until(MEStreamSinkMarker, 0, &status, &value)))
+		return line;
+	CHECK(status == S_OK && value.vt == VT_I4 && value.lVal == 77);
+	CHECK(IMFPresentationClock_GetTime(clock_shown, &time) == S_OK && time >= 9900000);
+	CHECK(MFGetSystemTime() - before >= 9000000);
+	/* The time goes on after the last sound. */
+	Sleep(200);
+	CHECK(IMFPresentationClock_GetTime(clock_shown, &before) == S_OK && before > time);
+	return 0;
+}
+
+/* Paused, the time stands; started elsewhere, it goes on from there and what is too early is not played. */
+static int check_moving(void)
+{
+	PROPVARIANT value;
+	HRESULT status;
+	MFTIME time, later;
+	int line;
+	CHECK(IMFPresentationClock_Pause(clock_shown) == S_OK && next_event(&status, &value) == MEStreamSinkPaused);
+	CHECK(IMFPresentationClock_GetTime(clock_shown, &time) == S_OK);
+	Sleep(100);
+	CHECK(IMFPresentationClock_GetTime(clock_shown, &later) == S_OK && later == time);
+	given = 0;
+	CHECK(IMFPresentationClock_Start(clock_shown, 50000000) == S_OK);
+	if ((line = play_until(MEStreamSinkMarker, 45000000, &status, &value)))
+		return line;
+	CHECK(IMFPresentationClock_GetTime(clock_shown, &time) == S_OK && time >= 54900000 && time < 60000000);
+	CHECK(IMFPresentationClock_Stop(clock_shown) == S_OK && next_event(&status, &value) == MEStreamSinkStopped);
+	return 0;
+}
