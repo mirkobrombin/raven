@@ -509,3 +509,45 @@ static void drop_listener(listener *ears)
 		release_listener(ears);
 	}
 }
+
+void free_presentation(presentation *self)
+{
+	DWORD index;
+	for (index = 0; self->elements && index < self->count; ++index) {
+		element *const each = &self->elements[index];
+		drop_listener(each->ears);
+		if (each->leads) {
+			IMFMediaSink_SetPresentationClock(each->sink, NULL);
+			if (!each->stays && !each->activate)
+				IMFMediaSink_Shutdown(each->sink);
+		}
+		if (each->activate) {
+			if (!each->stays)
+				IMFActivate_ShutdownObject(each->activate);
+			IMFActivate_Release(each->activate);
+		}
+		if (each->stream)
+			IMFMediaStream_Release(each->stream);
+		if (each->transform) {
+			IMFTransform_ProcessMessage(each->transform, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+			IMFTransform_Release(each->transform);
+		}
+		if (each->stream_sink)
+			IMFStreamSink_Release(each->stream_sink);
+		if (each->sink)
+			IMFMediaSink_Release(each->sink);
+		LocalFree(each->down);
+	}
+	for (index = 0; index < self->origin_count; ++index) {
+		drop_listener(self->origins[index].ears);
+		IMFPresentationDescriptor_Release(self->origins[index].descriptor);
+		IMFMediaSource_Release(self->origins[index].source);
+	}
+	if (self->time)
+		IMFPresentationTimeSource_Release(self->time);
+	if (self->topology)
+		IMFTopology_Release(self->topology);
+	LocalFree(self->elements);
+	LocalFree(self->origins);
+	LocalFree(self);
+}
