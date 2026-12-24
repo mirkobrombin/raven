@@ -94,3 +94,70 @@ ULONG WINAPI own_MAPISendDocuments(ULONG_PTR parent, LPSTR separator, LPSTR path
 	drop(copy);
 	return result;
 }
+
+ULONG WINAPI own_MAPILogon(ULONG_PTR parent, LPSTR profile, LPSTR password, FLAGS flags, ULONG reserved, LPLHANDLE session)
+{
+	if (!session)
+		return MAPI_E_FAILURE;
+	*session = 1;
+	return SUCCESS_SUCCESS;
+}
+
+ULONG WINAPI own_MAPILogoff(LHANDLE session, ULONG_PTR parent, FLAGS flags, ULONG reserved)
+{
+	return session ? SUCCESS_SUCCESS : MAPI_E_INVALID_SESSION;
+}
+
+ULONG WINAPI own_MAPIFindNext(LHANDLE session, ULONG_PTR parent, LPSTR type, LPSTR after, FLAGS flags, ULONG reserved, LPSTR out)
+{
+	return MAPI_E_NO_MESSAGES;
+}
+
+ULONG WINAPI own_MAPIReadMail(LHANDLE session, ULONG_PTR parent, LPSTR identifier, FLAGS flags, ULONG reserved, lpMapiMessage *out)
+{
+	if (out)
+		*out = NULL;
+	return MAPI_E_INVALID_MESSAGE;
+}
+
+ULONG WINAPI own_MAPISaveMail(LHANDLE session, ULONG_PTR parent, lpMapiMessage message, FLAGS flags, ULONG reserved, LPSTR identifier)
+{
+	return MAPI_E_NOT_SUPPORTED;
+}
+
+ULONG WINAPI own_MAPIDeleteMail(LHANDLE session, ULONG_PTR parent, LPSTR identifier, FLAGS flags, ULONG reserved) { return MAPI_E_INVALID_MESSAGE; }
+
+ULONG WINAPI own_MAPIAddress(LHANDLE session, ULONG_PTR parent, LPSTR caption, ULONG fields, LPSTR labels, ULONG count, lpMapiRecipDesc recipients,
+	FLAGS flags, ULONG reserved, LPULONG new_count, lpMapiRecipDesc *out)
+{
+	return MAPI_E_NOT_SUPPORTED;
+}
+
+ULONG WINAPI own_MAPIDetails(LHANDLE session, ULONG_PTR parent, lpMapiRecipDesc recipient, FLAGS flags, ULONG reserved) { return MAPI_E_NOT_SUPPORTED; }
+
+/* Without an address book only an address is known. */
+ULONG WINAPI own_MAPIResolveName(LHANDLE session, ULONG_PTR parent, LPSTR name, FLAGS flags, ULONG reserved, lpMapiRecipDesc *out)
+{
+	const char *at = name;
+	MapiRecipDesc *made;
+	int length;
+	if (!out)
+		return MAPI_E_FAILURE;
+	*out = NULL;
+	while (at && *at && *at != '@')
+		++at;
+	if (!at || !*at || at == name || !at[1])
+		return MAPI_E_UNKNOWN_RECIPIENT;
+	length = lstrlenA(name) + 1;
+	if (own_MAPIAllocateBuffer(sizeof *made + 2 * length + 5, (void **)&made))
+		return MAPI_E_INSUFFICIENT_MEMORY;
+	ZeroMemory(made, sizeof *made);
+	made->ulRecipClass = MAPI_TO;
+	made->lpszName = (char *)(made + 1);
+	made->lpszAddress = made->lpszName + length;
+	lstrcpyA(made->lpszName, name);
+	lstrcpyA(made->lpszAddress, "SMTP:");
+	lstrcatA(made->lpszAddress, name);
+	*out = made;
+	return SUCCESS_SUCCESS;
+}
