@@ -621,3 +621,86 @@ static HRESULT WINAPI performance_set_graph(IDirectMusicPerformance8 *face, IDir
 		IDirectMusicGraph_Release(before);
 	return S_OK;
 }
+
+static HRESULT WINAPI performance_set_notify(IDirectMusicPerformance8 *self, HANDLE event, REFERENCE_TIME least)
+{
+	(void)least;
+	of_performance(self)->notify = event;
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_note(IDirectMusicPerformance8 *face, DMUS_NOTIFICATION_PMSG **out)
+{
+	performance *const self = of_performance(face);
+	message *first;
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if ((first = self->notes))
+		self->notes = first->next;
+	LeaveCriticalSection(&self->lock);
+	*out = first ? (DMUS_NOTIFICATION_PMSG *)&first->public : NULL;
+	return first ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI performance_add_type(IDirectMusicPerformance8 *face, REFGUID type)
+{
+	performance *const self = of_performance(face);
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = add_type(&self->types, &self->type_count, type);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_remove_type(IDirectMusicPerformance8 *face, REFGUID type)
+{
+	performance *const self = of_performance(face);
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = remove_type(self->types, &self->type_count, type);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- ports ---- */
+
+static HRESULT keep_port(performance *self, IDirectMusicPort *port)
+{
+	IDirectMusicPort **const grown = self->ports ? LocalReAlloc(self->ports, (self->port_count + 1) * sizeof *grown, LMEM_MOVEABLE) :
+		LocalAlloc(LMEM_FIXED, sizeof *grown);
+	if (!grown)
+		return E_OUTOFMEMORY;
+	self->ports = grown;
+	grown[self->port_count] = port;
+	IDirectMusicPort_AddRef(port);
+	++self->port_count;
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_add_port(IDirectMusicPerformance8 *face, IDirectMusicPort *port)
+{
+	performance *const self = of_performance(face);
+	const BOOL usual = !port;
+	HRESULT status = S_OK;
+	if (!self->ready)
+		return DMUS_E_NOT_INIT;
+	if (self->usual)
+		return DMUS_E_AUDIOPATHS_IN_USE;
+	if (usual) {
+		const DMUS_PORTPARAMS params = {.dwSize = sizeof params, .dwValidParams = DMUS_PORTPARAMS_CHANNELGROUPS, .dwChannelGroups = 1};
+		if (FAILED(status = new_port(self->output, &params, FALSE, &port)))
+			return status;
+	} else {
+		IDirectMusicPort_AddRef(port);
+	}
+	IDirectMusicPort_Activate(port, TRUE);
+	EnterCriticalSection(&self->lock);
+	status = keep_port(self, port);
+	if (SUCCEEDED(status) && usual && !add_block(self, 0, port, 1))
+		status = E_OUTOFMEMORY;
+	apply_volumes(self, 0);
+	LeaveCriticalSection(&self->lock);
+	IDirectMusicPort_Release(port);
+	return status;
+}
