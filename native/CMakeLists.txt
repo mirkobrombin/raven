@@ -9738,6 +9738,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> --run-process --execution=native --timeout-ms=40000 ${mail_folder}/mail-client.exe)
                     set_tests_properties(native_mail_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # tapi32.dll for each width: telephony without lines and phones, whose calls the telephone program of the host makes.
+                set(tapi_source ${PROJECT_SOURCE_DIR}/native/guest/raven-tapi32)
+                set(tapi_files ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${tapi_source}/absent.c ${tapi_source}/lines.c ${tapi_source}/places.c)
+                set(tapi_components ${CMAKE_CURRENT_BINARY_DIR}/tapi32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/tapi32.dll)
+                add_custom_command(OUTPUT ${tapi_components}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${mapi_flags} -Wl,--entry,DllMain -o ${CMAKE_CURRENT_BINARY_DIR}/tapi32.dll
+                        ${tapi_files} ${tapi_source}/tapi32.def -lshell32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${mapi_flags} -Wl,--kill-at,--enable-stdcall-fixup,--entry,_DllMain@12
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/tapi32.dll ${tapi_files} ${tapi_source}/tapi32.def -lshell32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${tapi_files} ${tapi_source}/telephony.h ${tapi_source}/countries.h ${tapi_source}/tapi32.def VERBATIM)
+                add_custom_target(tapi_component ALL DEPENDS ${tapi_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${tapi_components})
+                foreach(width 64 32)
+                    set(tapi_folder ${CMAKE_CURRENT_BINARY_DIR}/tapi-client${width})
+                    foreach(tool xdg-open gdbus)
+                        configure_file(${LOADER_SOURCES}/mail_tool.sh ${tapi_folder}/${tool} COPYONLY)
+                    endforeach()
+                    add_custom_command(OUTPUT ${tapi_folder}/tapi-client.exe
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--no-insert-timestamp
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${tapi_folder}/tapi-client.exe
+                            ${LOADER_SOURCES}/tapi_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ltapi32 -ladvapi32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/tapi_client.c VERBATIM)
+                    add_custom_target(tapi_fixture${width} ALL DEPENDS ${tapi_folder}/tapi-client.exe)
+                    add_test(NAME native_tapi_x${width} COMMAND ${CMAKE_COMMAND} -E env PATH=${tapi_folder}:$ENV{PATH}
+                        $<TARGET_FILE:raven> --run-process --execution=native --timeout-ms=40000 ${tapi_folder}/tapi-client.exe)
+                    set_tests_properties(native_tapi_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
