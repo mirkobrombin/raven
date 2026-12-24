@@ -319,3 +319,49 @@ static void expire_messages(line *self, DWORD now, DWORD *wait)
 		}
 	}
 }
+
+BOOL tend_frames(line *self, DWORD now, DWORD *wait)
+{
+	const DWORD most = limits_of(self->owner)->send_retries;
+	BOOL slower = FALSE;
+	frame *one;
+	for (one = self->flight; one; one = one->next) {
+		if (one->kept)
+			continue;
+		if (is_due(now, one->due)) {
+			if (one->tries > most)
+				return FALSE;
+			if (one->command & LINE_RELIABLE) {
+				send_frame(self, one, now);
+				slower = TRUE;
+			} else {
+				if (!one->lost) {
+					++self->info.dwPacketsDropped;
+					self->info.dwBytesDropped += one->size;
+					settle(self, one, now);
+					one->lost = TRUE;
+				}
+				/* The other side has to hear that it need not wait for this one. */
+				++one->tries;
+				one->due = now + pause_after(self, one->tries);
+				if (!self->owes_answer) {
+					self->owes_answer = TRUE;
+					self->answer_due = now + LOST_PAUSE;
+				}
+			}
+		}
+		if (one->due - now < *wait)
+			*wait = one->due - now;
+	}
+	if (slower)
+		self->window = self->window > 4 ? self->window / 2 : 2;
+	expire_messages(self, now, wait);
+	push_frames(self);
+	if (self->state == LINE_OPEN && self->owes_answer) {
+		if (is_due(now, self->answer_due))
+			send_acknowledgment(self);
+		else if (self->answer_due - now < *wait)
+			*wait = self->answer_due - now;
+	}
+	return TRUE;
+}
