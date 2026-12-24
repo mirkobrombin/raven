@@ -55,7 +55,7 @@ std::u16string first_word(std::u16string_view line)
 
 std::shared_ptr<ProcessObject> start_program(KernelContext &context, const std::u16string &application, const std::u16string &line,
 	const std::u16string &directory, const int (&standard)[3], const std::u16string &environment, int *gate, uint32_t &error,
-	std::vector<InheritedHandle> inherited, std::u16string_view app_user_model_id, std::u16string_view activation_uri)
+	std::vector<InheritedHandle> inherited, std::u16string_view app_user_model_id, std::u16string_view activation_uri, const NativeStartup &startup)
 {
 	auto &paths = context.paths;
 	// Without an application name, an unquoted command line names its program by its first blank-separated words: Windows tries the
@@ -158,6 +158,7 @@ std::shared_ptr<ProcessObject> start_program(KernelContext &context, const std::
 	launch.inherited = std::move(inherited);
 	launch.app_user_model_id = app_user_model_id;
 	launch.activation_uri = activation_uri;
+	launch.startup = startup;
 	return spawn_child(launch, error);
 }
 
@@ -285,12 +286,21 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		auto directory = call[7] ? paths.full(call.wide(call[7])) : std::u16string();
 		int standard[3] = {0, 1, 2};
 		uint64_t standard_handles[3] = {};
+		NativeStartup startup;
 		if (call[8]) {
-			// STARTUPINFOW: after the flags come the show command and two reserved fields, then the three standard handles.
+			// STARTUPINFOW: the seven numbers of the geometry, the flags, the show command, the size and place of what the C runtime hands on
+			// (open files, by handle), then the three standard handles.
 			const size_t width = call.pointer_width();
 			const size_t flags_at = (4 + width - 1) / width * width + 3 * width + 28;
 			const size_t handles_at = ((flags_at + 8 + width - 1) / width) * width + width;
-			if (call.load<uint32_t>(call[8] + flags_at) & startf_use_std_handles)
+			for (size_t index = 0; index < startup.geometry.size(); ++index)
+				startup.geometry[index] = call.load<uint32_t>(call[8] + flags_at - 28 + index * 4);
+			startup.flags = call.load<uint32_t>(call[8] + flags_at);
+			startup.show_window = call.load<uint16_t>(call[8] + flags_at + 4);
+			const auto runtime_size = call.load<uint16_t>(call[8] + flags_at + 6);
+			if (const auto runtime = call.load_pointer(call[8] + handles_at - width); runtime && runtime_size)
+				startup.runtime_data = call.read(runtime, runtime_size);
+			if (startup.flags & startf_use_std_handles)
 				for (size_t index = 0; index < 3; ++index) {
 					const auto handle = call.load_pointer(call[8] + handles_at + index * width);
 					const auto widened = width == 4 && handle == 0xffffffffULL ? UINT64_MAX : handle;
@@ -384,7 +394,7 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		int gate = -1;
 		uint32_t error = 0;
 		const auto child = start_program(context, application, line, directory, standard, environment, call.u32(5) & create_suspended ? &gate : nullptr, error,
-			std::move(inherited));
+			std::move(inherited), {}, {}, startup);
 		if (!child) {
 			if (std::getenv("RAVEN_TRACE_API"))
 				std::fprintf(stderr, "raven: child process not started, error %u\n", error);
