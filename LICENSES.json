@@ -205,6 +205,7 @@
         "native/guest/raven-mf/presentation.c",
         "native/guest/raven-mf/presentation.h",
         "native/guest/raven-mf/renderer.c",
+        "native/guest/raven-mf/session.c",
         "native/guest/raven-mf/sink.c",
         "native/guest/raven-mf/sink.h",
         "native/guest/raven-mf/sound.c",
