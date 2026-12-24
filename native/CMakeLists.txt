@@ -9699,6 +9699,45 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_library_release_x${width} COMMAND raven --run-process --execution=native ${release_folder}/release-client.exe)
                     set_tests_properties(native_library_release_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # mapi32.dll for each width: messages that programs send, which the user's mail program of the host writes. The test puts its own
+                # tools of the desktop first and installs a mail client of Windows.
+                set(mapi_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mapi32)
+                set(mapi_files ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part forward memory property send simple)
+                    list(APPEND mapi_files ${mapi_source}/${part}.c)
+                endforeach()
+                set(mapi_components ${CMAKE_CURRENT_BINARY_DIR}/mapi32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mapi32.dll)
+                set(mapi_host ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-mapi)
+                set(mapi_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -DUNICODE
+                    -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven -Wl,--no-insert-timestamp)
+                add_custom_command(OUTPUT ${mapi_components}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_DLLTOOL} -d ${mapi_source}/ravenhost64.def -l ${mapi_host}64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${mapi_source}/ravenhost32.def -l ${mapi_host}32.a
+                    COMMAND ${RAVEN_MINGW64} ${mapi_flags} -Wl,--entry,DllMain -o ${CMAKE_CURRENT_BINARY_DIR}/mapi32.dll
+                        ${mapi_files} ${mapi_source}/mapi32.def ${mapi_host}64.a -lshell32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${mapi_flags} -Wl,--entry,_DllMain@12 -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mapi32.dll
+                        ${mapi_files} ${mapi_source}/mapi32.def ${mapi_host}32.a -lshell32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${mapi_files} ${mapi_source}/mail.h ${mapi_source}/names.h ${mapi_source}/mapi32.def ${mapi_source}/ravenhost64.def
+                        ${mapi_source}/ravenhost32.def VERBATIM)
+                add_custom_target(mapi_component ALL DEPENDS ${mapi_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${mapi_components})
+                foreach(width 64 32)
+                    set(mail_folder ${CMAKE_CURRENT_BINARY_DIR}/mail-client${width})
+                    set(mail_flags ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--no-insert-timestamp)
+                    foreach(tool xdg-email xdg-open gdbus)
+                        configure_file(${LOADER_SOURCES}/mail_tool.sh ${mail_folder}/${tool} COPYONLY)
+                    endforeach()
+                    add_custom_command(OUTPUT ${mail_folder}/mail-client.exe ${mail_folder}/mail-program.dll
+                        COMMAND ${mail_flags} -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${mail_folder}/mail-client.exe
+                            ${LOADER_SOURCES}/mail_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmapi32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        COMMAND ${mail_flags} -shared -DPROGRAM -Wl,--kill-at,--entry,0 -o ${mail_folder}/mail-program.dll ${LOADER_SOURCES}/mail_client.c
+                        DEPENDS ${LOADER_SOURCES}/mail_client.c VERBATIM)
+                    add_custom_target(mail_fixture${width} ALL DEPENDS ${mail_folder}/mail-client.exe ${mail_folder}/mail-program.dll)
+                    add_test(NAME native_mail_x${width} COMMAND ${CMAKE_COMMAND} -E env PATH=${mail_folder}:$ENV{PATH}
+                        $<TARGET_FILE:raven> --run-process --execution=native --timeout-ms=40000 ${mail_folder}/mail-client.exe)
+                    set_tests_properties(native_mail_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
