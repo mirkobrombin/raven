@@ -310,3 +310,100 @@ static SQLRETURN call_driver_connect(connection *self, SQLHWND window, const WCH
 	result = end_connect(self, result);
 	return whole || result != SQL_SUCCESS ? result : warn(&self->base, CUT_TEXT);
 }
+
+static SQLRETURN connect_with(SQLHDBC given, SQLHWND window, const void *text, SQLSMALLINT text_length, void *out, SQLSMALLINT room, SQLSMALLINT *length,
+	SQLUSMALLINT completion, BOOL wide)
+{
+	connection *const self = enter_line(given);
+	WCHAR path[MAX_PATH], name[MAX_PATH], chosen[MAX_PATH + 8], *whole;
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if ((text_length < 0 && text_length != SQL_NTS) || room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	if (completion > SQL_DRIVER_COMPLETE_REQUIRED)
+		return fail(&self->base, BAD_COMPLETION);
+	if (self->browsing)
+		return fail(&self->base, CONNECTED);
+	if (!SQL_SUCCEEDED(result = enter_free_line(self)))
+		return result;
+	if (!(whole = text ? widen(text, text_length, wide) : copy_wide(L"")))
+		return fail(&self->base, NO_MEMORY);
+	if (find_word(whole, L"FILEDSN", name, MAX_PATH) && name[0]) {
+		WCHAR *const more = read_file_source(name, whole);
+		free_memory(whole);
+		if (!(whole = more))
+			return fail(&self->base, NO_FILE_SOURCE);
+	}
+	if (!find_word(whole, L"DSN", name, MAX_PATH) && !find_word(whole, L"DRIVER", name, MAX_PATH) && completion != SQL_DRIVER_NOPROMPT) {
+		BOOL failed = FALSE;
+		if (!choose_source(window, name, MAX_PATH, &failed)) {
+			free_memory(whole);
+			return failed ? fail(&self->base, DIALOG_FAILED) : leave(&self->base, SQL_NO_DATA);
+		}
+		lstrcpyW(chosen, L"DSN=");
+		lstrcatW(chosen, name);
+		if (whole[0]) {
+			WCHAR *const more = take_memory((lstrlenW(whole) + lstrlenW(chosen) + 2) * sizeof(WCHAR));
+			if (more) {
+				lstrcpyW(more, chosen);
+				lstrcatW(more, L";");
+				lstrcatW(more, whole);
+			}
+			free_memory(whole);
+			whole = more;
+		} else {
+			free_memory(whole);
+			whole = copy_wide(chosen);
+		}
+		if (!whole)
+			return fail(&self->base, NO_MEMORY);
+	}
+	result = find_driver(self, whole, path);
+	if (SQL_SUCCEEDED(result) && SQL_SUCCEEDED(result = begin_line(self, path)))
+		result = call_driver_connect(self, window, whole, out, room, length, completion, FALSE, wide);
+	free_memory(whole);
+	return result;
+}
+
+SQLRETURN SQL_API SQLDriverConnect(SQLHDBC given, SQLHWND window, SQLCHAR *text, SQLSMALLINT text_length, SQLCHAR *out, SQLSMALLINT room, SQLSMALLINT *length,
+	SQLUSMALLINT completion)
+{
+	return connect_with(given, window, text, text_length, out, room, length, completion, FALSE);
+}
+
+SQLRETURN SQL_API SQLDriverConnectW(SQLHDBC given, SQLHWND window, SQLWCHAR *text, SQLSMALLINT text_length, SQLWCHAR *out, SQLSMALLINT room,
+	SQLSMALLINT *length, SQLUSMALLINT completion)
+{
+	return connect_with(given, window, text, text_length, out, room, length, completion, TRUE);
+}
+
+/* The first call finds the driver; the next ones go on with it until it has all it needs. */
+static SQLRETURN browse(SQLHDBC given, const void *text, SQLSMALLINT text_length, void *out, SQLSMALLINT room, SQLSMALLINT *length, BOOL wide)
+{
+	connection *const self = enter_line(given);
+	WCHAR path[MAX_PATH], *whole;
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if ((text_length < 0 && text_length != SQL_NTS) || room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	if (!SQL_SUCCEEDED(result = enter_free_line(self)))
+		return result;
+	if (!(whole = text ? widen(text, text_length, wide) : copy_wide(L"")))
+		return fail(&self->base, NO_MEMORY);
+	if (self->browsing || (SQL_SUCCEEDED(result = find_driver(self, whole, path)) && SQL_SUCCEEDED(result = begin_line(self, path))))
+		result = call_driver_connect(self, NULL, whole, out, room, length, 0, TRUE, wide);
+	free_memory(whole);
+	return result;
+}
+
+SQLRETURN SQL_API SQLBrowseConnect(SQLHDBC given, SQLCHAR *text, SQLSMALLINT text_length, SQLCHAR *out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return browse(given, text, text_length, out, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC given, SQLWCHAR *text, SQLSMALLINT text_length, SQLWCHAR *out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return browse(given, text, text_length, out, room, length, TRUE);
+}
