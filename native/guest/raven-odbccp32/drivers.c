@@ -186,3 +186,94 @@ BOOL WINAPI SQLInstallDriverManagerW(LPWSTR out, WORD room, WORD *length)
 		return refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
 	return set_usage(L"ODBC Core", usage_of(L"ODBC Core") + 1) || refuse(ODBC_ERROR_USAGE_UPDATE_FAILED);
 }
+
+BOOL WINAPI SQLInstallDriverManager(LPSTR out, WORD room, WORD *length)
+{
+	WCHAR folder[MAX_PATH];
+	return SQLInstallDriverManagerW(folder, MAX_PATH, NULL) &&
+		(narrow_into(folder, lstrlenW(folder), out, room, length) || refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED));
+}
+
+/* ---- removing ---- */
+
+BOOL WINAPI SQLRemoveDriverManager(LPDWORD usage)
+{
+	DWORD count = usage_of(L"ODBC Core");
+	clear_errors();
+	if (count && !set_usage(L"ODBC Core", --count))
+		return refuse(ODBC_ERROR_USAGE_UPDATE_FAILED);
+	if (usage)
+		*usage = count;
+	return TRUE;
+}
+
+/* The sources of a driver that goes. */
+static void remove_sources_of(const WCHAR *driver)
+{
+	static HKEY const roots[] = {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+	int root;
+	for (root = 0; root < 2; ++root) {
+		DWORD index = 0;
+		HKEY open;
+		if (RegOpenKeyExW(roots[root], SOURCES L"\\ODBC Data Sources", 0, KEY_READ | KEY_WRITE, &open))
+			continue;
+		for (;;) {
+			WCHAR name[256], value[256] = L"";
+			DWORD size = ARRAYSIZE(name), bytes = sizeof value - sizeof(WCHAR);
+			const LSTATUS status = RegEnumValueW(open, index, name, &size, NULL, NULL, (BYTE *)value, &bytes);
+			if (status && status != ERROR_MORE_DATA)
+				break;
+			if (status || lstrcmpiW(value, driver)) {
+				++index;
+				continue;
+			}
+			if (RegDeleteValueW(open, name))
+				break;
+			delete_section(roots[root], SOURCES, name);
+		}
+		RegCloseKey(open);
+	}
+}
+
+static BOOL remove_component(const WCHAR *kind, const WCHAR *name, BOOL sources, DWORD *usage)
+{
+	WCHAR text[32];
+	DWORD count;
+	clear_errors();
+	if (!name || !name[0])
+		return refuse(ODBC_ERROR_INVALID_NAME);
+	if (!read_text(HKEY_LOCAL_MACHINE, DRIVERS, kind, name, text, ARRAYSIZE(text)))
+		return refuse(ODBC_ERROR_COMPONENT_NOT_FOUND);
+	count = usage_of(name);
+	if (count)
+		--count;
+	if (usage)
+		*usage = count;
+	if (count)
+		return set_usage(name, count) || refuse(ODBC_ERROR_USAGE_UPDATE_FAILED);
+	if (sources)
+		remove_sources_of(name);
+	return (delete_section(HKEY_LOCAL_MACHINE, DRIVERS, name) && write_text(HKEY_LOCAL_MACHINE, DRIVERS, kind, name, NULL)) ||
+		refuse(ODBC_ERROR_REQUEST_FAILED);
+}
+
+BOOL WINAPI SQLRemoveDriverW(LPCWSTR driver, BOOL sources, LPDWORD usage) { return remove_component(KIND_DRIVERS, driver, sources, usage); }
+BOOL WINAPI SQLRemoveTranslatorW(LPCWSTR translator, LPDWORD usage) { return remove_component(KIND_TRANSLATORS, translator, FALSE, usage); }
+
+BOOL WINAPI SQLRemoveDriver(LPCSTR driver, BOOL sources, LPDWORD usage)
+{
+	WCHAR *const wide = widen(driver);
+	const BOOL done = SQLRemoveDriverW(wide, sources, usage);
+	free_memory(wide);
+	return done;
+}
+
+BOOL WINAPI SQLRemoveTranslator(LPCSTR translator, LPDWORD usage)
+{
+	WCHAR *const wide = widen(translator);
+	const BOOL done = SQLRemoveTranslatorW(wide, usage);
+	free_memory(wide);
+	return done;
+}
+
+/* ---- lists ---- */
