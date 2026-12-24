@@ -539,3 +539,89 @@ static HRESULT WINAPI control_size(IMFVideoDisplayControl *face, SIZE *size, SIZ
 		*aspect = self->aspect;
 	return leave(self, S_OK);
 }
+
+static HRESULT WINAPI control_ideal_size(IMFVideoDisplayControl *self, SIZE *least, SIZE *most)
+{
+	if (!least && !most)
+		return E_POINTER;
+	if (least)
+		*least = (SIZE){1, 1};
+	if (most)
+		*most = (SIZE){GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+	return S_OK;
+}
+
+static HRESULT WINAPI control_set_position(IMFVideoDisplayControl *face, const MFVideoNormalizedRect *source, const LPRECT target)
+{
+	presenter *const self = of_control(face);
+	if (!source && !target)
+		return E_POINTER;
+	if (source && !(source->left >= 0 && source->top >= 0 && source->right <= 1 && source->bottom <= 1 && source->left <= source->right && source->top <= source->bottom))
+		return E_INVALIDARG;
+	if (target && (target->left > target->right || target->top > target->bottom))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (source)
+		self->source = *source;
+	if (target) {
+		self->target = *target;
+		self->target_known = TRUE;
+	}
+	return leave(self, self->shown ? paint(self) : S_OK);
+}
+
+static HRESULT WINAPI control_position(IMFVideoDisplayControl *face, MFVideoNormalizedRect *source, LPRECT target)
+{
+	presenter *const self = of_control(face);
+	if (!source || !target)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*source = self->source;
+	*target = self->target;
+	if (!self->target_known && self->window)
+		GetClientRect(self->window, target);
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI control_set_mode(IMFVideoDisplayControl *face, DWORD mode)
+{
+	presenter *const self = of_control(face);
+	if (mode & ~(DWORD)MFVideoARMode_Mask)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	self->mode = mode;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI control_mode(IMFVideoDisplayControl *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_control(self)->mode;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_set_window(IMFVideoDisplayControl *face, HWND window)
+{
+	presenter *const self = of_control(face);
+	if (!IsWindow(window))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	self->window = window;
+	return leave(self, self->shown ? paint(self) : S_OK);
+}
+
+static HRESULT WINAPI control_window(IMFVideoDisplayControl *self, HWND *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_control(self)->window;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_repaint(IMFVideoDisplayControl *face)
+{
+	presenter *const self = of_control(face);
+	EnterCriticalSection(&self->lock);
+	return leave(self, paint(self));
+}
