@@ -193,3 +193,94 @@ static HRESULT WINAPI window_state(IVideoWindow *self, LONG *out)
 
 static HRESULT WINAPI window_put_palette(IVideoWindow *self, LONG on) { return (void)self, (void)on, S_OK; }
 static HRESULT WINAPI window_palette(IVideoWindow *self, LONG *out) { return (void)self, out ? (*out = OAFALSE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI window_put_visible(IVideoWindow *self, LONG on)
+{
+	const HWND window = WINDOW_OF(self);
+	ShowWindow(window, on ? SW_SHOW : SW_HIDE);
+	return S_OK;
+}
+
+static HRESULT WINAPI window_visible(IVideoWindow *self, LONG *out)
+{
+	const HWND window = WINDOW_OF(self);
+	return out ? (*out = IsWindowVisible(window) ? OATRUE : OAFALSE, S_OK) : E_POINTER;
+}
+
+/* Where the window is, in what it lies in. */
+static RECT place_of(HWND window)
+{
+	const HWND parent = GetAncestor(window, GA_PARENT);
+	RECT place;
+	GetWindowRect(window, &place);
+	if (GetWindowLongW(window, GWL_STYLE) & WS_CHILD)
+		MapWindowPoints(NULL, parent, (POINT *)&place, 2);
+	return place;
+}
+
+static HRESULT WINAPI window_place(IVideoWindow *self, LONG left, LONG top, LONG width, LONG height)
+{
+	const HWND window = WINDOW_OF(self);
+	return SetWindowPos(window, NULL, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE) ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI window_where(IVideoWindow *self, LONG *left, LONG *top, LONG *width, LONG *height)
+{
+	const HWND window = WINDOW_OF(self);
+	const RECT place = place_of(window);
+	if (!left || !top || !width || !height)
+		return E_POINTER;
+	*left = place.left;
+	*top = place.top;
+	*width = place.right - place.left;
+	*height = place.bottom - place.top;
+	return S_OK;
+}
+
+#define SIDE(name, read, left, top, width, height) \
+static HRESULT WINAPI window_put_##name(IVideoWindow *self, LONG value) \
+{ \
+	const HWND window = WINDOW_OF(self); \
+	const RECT place = place_of(window); \
+	return window_place(self, left, top, width, height); \
+} \
+static HRESULT WINAPI window_##name(IVideoWindow *self, LONG *out) \
+{ \
+	const HWND window = WINDOW_OF(self); \
+	const RECT place = place_of(window); \
+	return out ? (*out = read, S_OK) : E_POINTER; \
+}
+SIDE(left, place.left, value, place.top, place.right - place.left, place.bottom - place.top)
+SIDE(width, place.right - place.left, place.left, place.top, value, place.bottom - place.top)
+SIDE(top, place.top, place.left, value, place.right - place.left, place.bottom - place.top)
+SIDE(height, place.bottom - place.top, place.left, place.top, place.right - place.left, value)
+
+static HRESULT WINAPI window_put_owner(IVideoWindow *self, OAHWND owner)
+{
+	const HWND window = WINDOW_OF(self);
+	shower *const mine = of_window(self);
+	mine->owner = (HWND)owner;
+	SetParent(window, mine->owner);
+	return S_OK;
+}
+
+static HRESULT WINAPI window_owner(IVideoWindow *self, OAHWND *out) { return out ? (*out = (OAHWND)of_window(self)->owner, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI window_put_drain(IVideoWindow *self, OAHWND drain)
+{
+	of_window(self)->drain = (HWND)drain;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_drain(IVideoWindow *self, OAHWND *out) { return out ? (*out = (OAHWND)of_window(self)->drain, S_OK) : E_POINTER; }
+static HRESULT WINAPI window_border(IVideoWindow *self, LONG *out) { return out ? (*out = of_window(self)->border, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI window_put_border(IVideoWindow *self, LONG colour)
+{
+	const HWND window = WINDOW_OF(self);
+	of_window(self)->border = colour;
+	InvalidateRect(window, NULL, FALSE);
+	return S_OK;
+}
+
+static HRESULT WINAPI window_full(IVideoWindow *self, LONG *out) { return out ? (*out = of_window(self)->full_screen ? OATRUE : OAFALSE, S_OK) : E_POINTER; }
