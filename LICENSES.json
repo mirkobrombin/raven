@@ -193,6 +193,7 @@
         "native/guest/raven-media/ravenhost32.def",
         "native/guest/raven-media/ravenhost64.def",
         "native/guest/raven-evr/evr.h",
+        "native/guest/raven-evr/pixels.c",
         "native/guest/raven-mf/clock.c",
         "native/guest/raven-mf/devices.c",
         "native/guest/raven-mf/grabber.c",
