@@ -26,7 +26,8 @@
 //
 // x23 points at the CpuState. x13 and x14 hold the sources of PF and AF. x7 holds the block's last RIP-relative address. x6, x9-x12
 // and x15-x17 are scratch. x18 is never touched: it
-// belongs to macOS, and translated code has no use for it since gs: and fs: come from CpuState. x29 and x30 stay the host's.
+// belongs to macOS, and translated code has no use for it since gs: and fs: come from CpuState. x29 stays the host's; x30 is scratch, and
+// lost in a call of the guest core.
 //
 // Flags. SF, ZF and OF are N, Z and V. CF is C, but whether as is or inverted depends on the last operation (SUBS leaves C as the
 // inverse of a borrow): the translator tracks it per instruction and keeps C inverted at every block boundary, the form compares
@@ -491,7 +492,7 @@ struct X87Run {
 	bool allocate(uint32_t free);
 };
 
-// Adds an instruction to the run; false, and nothing changed, when it is not one for a run.
+// Adds an instruction to the run; false when it is not one for a run, which at most asks more of the state at the start then.
 bool X87Run::add(const Instruction &instruction, size_t index)
 {
 	if (stores)
@@ -2163,9 +2164,9 @@ X87Run BlockTranslator::plan_x87_run(std::span<const Instruction> instructions, 
 
 // The fast form of the instructions of run, which start at first: false when they do not fit the host's registers, and nothing emitted.
 // It goes on after them at done, or at slow with the guest's state as it was at the start, for the other form to run them from there:
-// when the registers they use are not full or empty as counted on, FCW rounds another way than to nearest or unmasks PE, an exception is
+// when the registers they use are not full or empty as counted on, FCW rounds another way than to nearest or unmasks an exception, one is
 // pending, or a value on the way is not a normal number well inside the exponent's range. So nothing is written to memory or to
-// CpuState::x87 before the last test.
+// CpuState::x87 before the last test. An unmasked exception would have to stop the run before the next operand is read, which may fault.
 bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t first, X87Run &run, Assembler::Label slow,
 	Assembler::Label done)
 {
@@ -2235,9 +2236,9 @@ bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t 
 	}
 	load(t1, state_offset::x87_control, 2);
 	a.ubfx(run_half_low, t1, 8, 2, false);
-	a.mov_imm(t2, 0xc20, false);
+	a.mov_imm(t2, 0xc3f, false);
 	a.and_(t1, t1, t2, false);
-	a.eor_imm(t1, t1, 0x20, false);
+	a.eor_imm(t1, t1, 0x3f, false);
 	a.orr(t0, t0, t1, Shift::lsl, 0, false);
 	load(t1, state_offset::x87_status, 2);
 	a.and_imm(t1, t1, 0x80, false);
@@ -2417,7 +2418,7 @@ void BlockTranslator::x87_in_range(uint8_t exponent)
 }
 
 // A normal value as a double or a single in into, to nearest, for a result that is normal there too; what it dropped goes to run_inexact
-// and C1 to s6. An exponent at either end of the narrow format's range goes back.
+// and C1 to s6. An exponent the narrow format has not, or its largest one, which rounding could carry out of, goes back.
 void BlockTranslator::x87_narrow(uint8_t into, const X87Run::Value &value, unsigned size, Assembler::Label back)
 {
 	const bool wide = size == 8;
