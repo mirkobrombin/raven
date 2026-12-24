@@ -168,3 +168,36 @@ static HRESULT WINAPI events_free(IMediaEventEx *self, LONG code, LONG_PTR first
 	release_parameters(code, first, second);
 	return S_OK;
 }
+
+static HRESULT WINAPI events_listen(IMediaEventEx *self, OAHWND window, LONG message, LONG_PTR context)
+{
+	graph *const mine = of_events(self);
+	EnterCriticalSection(&mine->event_lock);
+	mine->listener = (HWND)window;
+	mine->message = message;
+	mine->context = context;
+	/* What came before is not lost on the window. */
+	if (window && mine->first && !mine->silent)
+		PostMessageW(mine->listener, message, 0, context);
+	LeaveCriticalSection(&mine->event_lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI events_set_flags(IMediaEventEx *self, LONG flags)
+{
+	if (flags & ~AM_MEDIAEVENT_NONOTIFY)
+		return E_INVALIDARG;
+	of_events(self)->silent = flags;
+	return S_OK;
+}
+
+static HRESULT WINAPI events_flags(IMediaEventEx *self, LONG *out) { return out ? (*out = of_events(self)->silent, S_OK) : E_POINTER; }
+
+static IMediaEventExVtbl events_table = {events_query, events_reference, events_release, events_type_count, events_type, events_names, events_invoke,
+	events_handle, events_get, events_wait, events_cancel, events_restore, events_free, events_listen, events_set_flags, events_flags};
+
+void set_event_tables(graph *self)
+{
+	self->sink.lpVtbl = &sink_table;
+	self->events.lpVtbl = &events_table;
+}
