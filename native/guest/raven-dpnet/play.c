@@ -605,3 +605,99 @@ HRESULT session_get_caps(session *self, DPN_CAPS *out)
 	out->dwSize = size;
 	return leave(self, DPN_OK);
 }
+
+HRESULT session_set_caps(session *self, const DPN_CAPS *in)
+{
+	if (!in)
+		return DPNERR_INVALIDPOINTER;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	if (in->dwSize != sizeof(DPN_CAPS) && in->dwSize != sizeof(DPN_CAPS_EX))
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	memcpy(&self->caps, in, in->dwSize);
+	self->caps.dwSize = sizeof self->caps;
+	use_caps(self);
+	return leave(self, DPN_OK);
+}
+
+HRESULT session_get_provider(session *self, const GUID *provider, DPN_SP_CAPS *out)
+{
+	if (!provider || !out)
+		return DPNERR_INVALIDPOINTER;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	if (out->dwSize != sizeof *out)
+		return DPNERR_INVALIDPARAM;
+	if (!same(provider, &CLSID_DP8SP_TCPIP))
+		return DPNERR_DOESNOTEXIST;
+	*out = self->provider;
+	return DPN_OK;
+}
+
+HRESULT session_set_provider(session *self, const GUID *provider, const DPN_SP_CAPS *in)
+{
+	if (!provider || !in)
+		return DPNERR_INVALIDPOINTER;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	if (in->dwSize != sizeof *in)
+		return DPNERR_INVALIDPARAM;
+	if (!same(provider, &CLSID_DP8SP_TCPIP))
+		return DPNERR_DOESNOTEXIST;
+	/* The other numbers say what the network can do. */
+	self->provider.dwNumThreads = in->dwNumThreads;
+	self->provider.dwBuffersPerThread = in->dwBuffersPerThread;
+	self->provider.dwSystemBufferSize = in->dwSystemBufferSize;
+	return DPN_OK;
+}
+
+/* ---- addresses ---- */
+
+HRESULT session_connection(session *self, DPNID id, DPN_CONNECTION_INFO *out)
+{
+	const entry *one;
+	DWORD size;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	if ((size = out->dwSize) != sizeof *out)
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	one = self->role == IS_CLIENT ? self->host : player_of(self, id);
+	if (!one || !one->line)
+		return leave(self, one ? DPNERR_INVALIDPLAYER : self->own ? DPNERR_INVALIDPLAYER : DPNERR_NOCONNECTION);
+	*out = one->line->info;
+	out->dwSize = size;
+	out->dwRoundTripLatencyMS = one->line->rtt;
+	return leave(self, DPN_OK);
+}
+
+HRESULT session_address(session *self, DPNID id, IDirectPlay8Address **out)
+{
+	const entry *one;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	one = self->role == IS_CLIENT ? self->host : player_of(self, id);
+	if (!one)
+		return leave(self, self->own ? DPNERR_INVALIDPLAYER : DPNERR_NOCONNECTION);
+	*out = address_of(one == self->own ? &self->here : one->line ? &one->line->there : &one->there);
+	return leave(self, *out ? DPN_OK : DPNERR_OUTOFMEMORY);
+}
+
+HRESULT session_addresses(session *self, IDirectPlay8Address **out, DWORD *count)
+{
+	if (!count || (*count && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (self->state != HOSTS)
+		return leave(self, self->handler ? DPNERR_NOTHOST : DPNERR_UNINITIALIZED);
+	if (!*count) {
+		*count = 1;
+		return leave(self, DPNERR_BUFFERTOOSMALL);
+	}
+	*count = 1;
+	*out = address_of(&self->here);
+	return leave(self, *out ? DPN_OK : DPNERR_OUTOFMEMORY);
+}
