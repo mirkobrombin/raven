@@ -189,3 +189,99 @@ HRESULT change_state(graph *self, FILTER_STATE wanted)
 }
 
 /* ---- IMediaFilter ---- */
+
+FACE_OF(graph, IMediaFilter, whole, query_graph, reference_graph, release_graph)
+
+static HRESULT WINAPI whole_class(IMediaFilter *self, CLSID *out) { return (void)self, out ? (*out = CLSID_FilterGraph, S_OK) : E_POINTER; }
+static HRESULT WINAPI whole_stop(IMediaFilter *self) { return change_state(of_whole(self), State_Stopped); }
+static HRESULT WINAPI whole_pause(IMediaFilter *self) { return change_state(of_whole(self), State_Paused); }
+
+/* A start of zero means at once; any other one is a time of the clock. */
+static HRESULT WINAPI whole_run(IMediaFilter *self, REFERENCE_TIME start)
+{
+	graph *const mine = of_whole(self);
+	HRESULT status;
+	if (!start)
+		return change_state(mine, State_Running);
+	EnterCriticalSection(&mine->lock);
+	status = mine->state == State_Stopped ? pause_all(mine) : S_OK;
+	if (SUCCEEDED(status)) {
+		mine->started = start;
+		if (SUCCEEDED(status = for_filters(mine, run_one, NULL)))
+			InterlockedExchange(&mine->state, State_Running);
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI whole_state(IMediaFilter *self, DWORD timeout, FILTER_STATE *out)
+{
+	graph *const mine = of_whole(self);
+	if (!out)
+		return E_POINTER;
+	*out = mine->state;
+	return settle(mine, timeout);
+}
+
+static HRESULT WINAPI whole_set_clock(IMediaFilter *self, IReferenceClock *clock)
+{
+	graph *const mine = of_whole(self);
+	EnterCriticalSection(&mine->lock);
+	set_clock(mine, clock, TRUE);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI whole_clock(IMediaFilter *self, IReferenceClock **out)
+{
+	graph *const mine = of_whole(self);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	if ((*out = mine->clock))
+		IReferenceClock_AddRef(*out);
+	LeaveCriticalSection(&mine->lock);
+	return *out ? S_OK : S_FALSE;
+}
+
+static IMediaFilterVtbl whole_table = {whole_query, whole_reference, whole_release, whole_class, whole_stop, whole_pause, whole_run, whole_state,
+	whole_set_clock, whole_clock};
+
+/* ---- IMediaControl ---- */
+
+FACE_OF(graph, IMediaControl, control, query_graph, reference_graph, release_graph)
+NO_DISPATCH(IMediaControl, control)
+
+static HRESULT WINAPI control_run(IMediaControl *self) { return change_state(of_control(self), State_Running); }
+static HRESULT WINAPI control_pause(IMediaControl *self) { return change_state(of_control(self), State_Paused); }
+static HRESULT WINAPI control_stop(IMediaControl *self) { return change_state(of_control(self), State_Stopped); }
+
+static HRESULT WINAPI control_state(IMediaControl *self, LONG timeout, OAFilterState *out)
+{
+	graph *const mine = of_control(self);
+	if (!out)
+		return E_POINTER;
+	*out = mine->state;
+	return settle(mine, timeout);
+}
+
+static HRESULT WINAPI control_render(IMediaControl *self, BSTR path) { return IFilterGraph2_RenderFile(&of_control(self)->face, path, NULL); }
+
+/* The collections are for scripts, which this graph has no objects for. */
+static HRESULT nothing(IDispatch **out) { return out ? (*out = NULL, E_NOTIMPL) : E_POINTER; }
+static HRESULT WINAPI control_add(IMediaControl *self, BSTR path, IDispatch **out) { return (void)self, (void)path, nothing(out); }
+static HRESULT WINAPI control_filters(IMediaControl *self, IDispatch **out) { return (void)self, nothing(out); }
+static HRESULT WINAPI control_registered(IMediaControl *self, IDispatch **out) { return (void)self, nothing(out); }
+
+/* Pauses first, so that a picture is there to be seen after a seek. */
+static HRESULT WINAPI control_stop_ready(IMediaControl *self)
+{
+	graph *const mine = of_control(self);
+	const HRESULT status = change_state(mine, State_Paused);
+	if (SUCCEEDED(status))
+		settle(mine, 1000);
+	return change_state(mine, State_Stopped);
+}
+
+static IMediaControlVtbl control_table = {control_query, control_reference, control_release, control_type_count, control_type, control_names, control_invoke,
+	control_run, control_pause, control_stop, control_state, control_render, control_add, control_filters, control_registered, control_stop_ready};
