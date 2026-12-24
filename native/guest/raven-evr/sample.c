@@ -194,3 +194,100 @@ EXPORT HRESULT WINAPI MFCreateVideoSampleFromSurface(IUnknown *surface, IMFSampl
 }
 
 /* ---- the allocator ---- */
+
+typedef struct {
+	IMFVideoSampleAllocator allocator;
+	IMFVideoSampleAllocatorCallback notices;
+	/* Called when a sample comes back. */
+	IMFAsyncCallback back;
+	LONG references;
+	CRITICAL_SECTION lock;
+	IMFVideoSampleAllocatorNotify *listener;
+	/* The free samples lie at the start; a sample out belongs to its user until it comes back in the same round. */
+	IMFSample **samples;
+	DWORD count, free;
+	/* Told apart by the state that a sample carries, so that one from before a new start is let go. */
+	IUnknown *round;
+} allocator;
+
+#define reference reference_allocator
+#define release release_allocator
+#define query query_allocator
+
+static ULONG reference(allocator *self) { return (ULONG)InterlockedIncrement(&self->references); }
+
+static void forget(allocator *self)
+{
+	while (self->free) {
+		--self->free;
+		IMFSample_Release(self->samples[self->free]);
+	}
+	LocalFree(self->samples);
+	self->samples = NULL;
+	self->count = 0;
+	if (self->round)
+		IUnknown_Release(self->round);
+	self->round = NULL;
+}
+
+static ULONG release(allocator *self)
+{
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return (ULONG)left;
+	forget(self);
+	if (self->listener)
+		IMFVideoSampleAllocatorNotify_Release(self->listener);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+	return 0;
+}
+
+static HRESULT query(allocator *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFVideoSampleAllocator) ? (void *)&self->allocator :
+		same(iid, &IID_IMFVideoSampleAllocatorCallback) ? (void *)&self->notices : same(iid, &IID_IMFAsyncCallback) ? (void *)&self->back : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference(self);
+	return S_OK;
+}
+
+FACE_OF(allocator, IMFVideoSampleAllocator, allocator, query)
+
+/* The samples lie in system memory, which every part of the library takes; surfaces of a device are not made. */
+static HRESULT WINAPI allocator_set_manager(IMFVideoSampleAllocator *self, IUnknown *manager) { return manager ? E_NOTIMPL : S_OK; }
+
+static HRESULT WINAPI allocator_end(IMFVideoSampleAllocator *face)
+{
+	allocator *const self = of_allocator(face);
+	EnterCriticalSection(&self->lock);
+	forget(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT make_all(allocator *self, DWORD count, const GUID *subtype, UINT64 size)
+{
+	IMFAttributes *round;
+	HRESULT status;
+	if (!(self->samples = LocalAlloc(LPTR, count * sizeof *self->samples)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = MFCreateAttributes(&round, 0)))
+		return status;
+	self->round = (IUnknown *)round;
+	self->count = count;
+	while (self->free < count) {
+		IMFMediaBuffer *buffer;
+		if (FAILED(status = MFCreate2DMediaBuffer((DWORD)(size >> 32), (DWORD)size, subtype->Data1, FALSE, &buffer)))
+			return status;
+		status = make_sample(buffer, self->samples + self->free);
+		IMFMediaBuffer_Release(buffer);
+		if (FAILED(status))
+			return status;
+		++self->free;
+	}
+	return S_OK;
+}
