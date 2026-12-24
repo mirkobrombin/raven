@@ -85,3 +85,35 @@ typedef struct {
 } line_limits;
 
 /* ---- what the owner calls ---- */
+
+line *call_line(void *owner, const SOCKADDR_IN *there, DWORD signs, void *context);
+void drop_line(line *self);
+/* Takes over the message, whose bytes the owner frees after line_sent. */
+void send_on_line(line *self, sending *message, DWORD priority);
+/* Takes a message back that has not begun to leave; line_sent hears of it. */
+BOOL take_back(line *self, sending *message, HRESULT why);
+/* Lets everything arrive first, or does not. */
+void end_line(line *self);
+void cut_line(line *self);
+/* Does what is due, and lowers `wait` to the time of the next thing. */
+void tend_line(line *self, DWORD now, DWORD *wait);
+/* A packet of this protocol; `found` is the line it belongs to, or NULL, and a new line comes back when somebody calls. */
+line *hear_packet(void *owner, line *found, const SOCKADDR_IN *from, BYTE *bytes, DWORD size, BOOL listens, DWORD signs);
+void count_waiting(const line *self, DWORD priorities, DWORD *messages, DWORD *bytes);
+
+/* ---- what the owner does ---- */
+
+const line_limits *limits_of(void *owner);
+void line_out(void *owner, const SOCKADDR_IN *to, const BYTE *bytes, DWORD size);
+void line_opened(line *self);
+void line_heard(line *self, const BYTE *bytes, DWORD size, DWORD flags);
+void line_sent(line *self, sending *message, HRESULT status);
+/* The last word about a line, which the owner may drop only later. */
+void line_ended(line *self, HRESULT status);
+
+/* The first 64 bits of the SHA-1 digest of two pieces of memory. */
+ULONGLONG digest(const void *first, DWORD first_size, const void *second, DWORD second_size);
+ULONGLONG random_secret(void);
+
+void *make_room(SIZE_T size);
+void give_back(void *memory);
