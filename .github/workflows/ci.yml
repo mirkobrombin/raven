@@ -297,7 +297,11 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          dnf install -y --setopt=install_weak_deps=False git python3
+          # The mirrors of the updates disagree for a while each time the repository changes.
+          for pause in 30 60 120 240 0; do
+            dnf install -y --setopt=install_weak_deps=False git python3 && break
+            [ $pause != 0 ] && dnf clean all && sleep $pause
+          done
           git config --global --add safe.directory "*"
 
       - name: Checkout
@@ -579,7 +583,11 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          dnf install -y --setopt=install_weak_deps=False git python3
+          # The mirrors of the updates disagree for a while each time the repository changes.
+          for pause in 30 60 120 240 0; do
+            dnf install -y --setopt=install_weak_deps=False git python3 && break
+            [ $pause != 0 ] && dnf clean all && sleep $pause
+          done
           git config --global --add safe.directory "*"
 
       - name: Checkout
@@ -691,7 +699,11 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          dnf install -y --setopt=install_weak_deps=False git python3
+          # The mirrors of the updates disagree for a while each time the repository changes.
+          for pause in 30 60 120 240 0; do
+            dnf install -y --setopt=install_weak_deps=False git python3 && break
+            [ $pause != 0 ] && dnf clean all && sleep $pause
+          done
           git config --global --add safe.directory "*"
 
       - name: Checkout

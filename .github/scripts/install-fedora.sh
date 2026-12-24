@@ -48,6 +48,12 @@ case "${1:-}" in
 esac
 
 # A mirror that stays under 100 KB/s for 20 seconds is left for the next one, as a slow one alone can outlast the time of a job.
-dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 \
-    --setopt=minrate=100k --setopt=timeout=20 "${packages[@]}"
+# While the repository of the updates changes, its mirrors disagree and none has what the index promises; that passes within minutes.
+for pause in 30 60 120 240 0; do
+    dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 \
+        --setopt=minrate=100k --setopt=timeout=20 "${packages[@]}" && break
+    ((pause)) || exit 1
+    dnf clean all
+    sleep "$pause"
+done
 dnf clean all
