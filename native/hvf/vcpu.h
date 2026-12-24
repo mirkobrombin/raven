@@ -46,6 +46,10 @@ public:
 	void set_reg(hv_reg_t reg, uint64_t value);
 	// Called on this vCPU's thread whenever another thread made it exit with hv_vcpus_exit; it then resumes.
 	std::function<void(Vcpu &)> on_cancel;
+	// Called on this vCPU's thread when a load or store at EL0 found no memory, or none it may use that way, and Vm::write_fault did not
+	// handle it: with the registers and the address (Runtime::Thread::leave_at_fault). True: the vCPU goes on with the registers as they
+	// are then. Without it such a fault throws, as any other exception does.
+	std::function<bool(translate::HostRegisters &registers, uint64_t address)> on_fault;
 
 	struct Stats {
 		uint64_t entries = 0;
@@ -72,6 +76,9 @@ private:
 	Stats counters;
 	std::atomic<bool> in_guest{false};
 	std::atomic<uint64_t> exits{0};
+
+	// Whether the exit was such a fault and on_fault took it.
+	bool take_fault();
 };
 
 }

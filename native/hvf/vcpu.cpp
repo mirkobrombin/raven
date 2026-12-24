@@ -176,6 +176,40 @@ void Vcpu::set_reg(hv_reg_t reg, uint64_t value)
 	check(hv_vcpu_set_reg(vcpu, reg, value), "hv_vcpu_set_reg");
 }
 
+bool Vcpu::take_fault()
+{
+	if (!on_fault)
+		return false;
+	uint64_t syndrome = exit->exception.syndrome, address = exit->exception.virtual_address;
+	translate::HostRegisters registers;
+	if (syndrome >> 26 == hvc_class && (syndrome & 0xffff) == 1) {
+		// Stage 1 refused the access, and the guest kernel reports it. It used x9, which at an access of guest memory is scratch.
+		check(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &syndrome), "hv_vcpu_get_sys_reg");
+		check(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &address), "hv_vcpu_get_sys_reg");
+		check(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &registers.pc), "hv_vcpu_get_sys_reg");
+		check(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, &registers.nzcv), "hv_vcpu_get_sys_reg");
+	} else {
+		registers.pc = reg(HV_REG_PC);
+		registers.nzcv = reg(HV_REG_CPSR);
+	}
+	// A translation, access flag or permission fault of the access itself.
+	const uint64_t status = syndrome & 0x3c;
+	if (syndrome >> 26 != lower_data_abort_class || syndrome & (table_walk | far_not_valid) ||
+		(status != 0x04 && status != 0x08 && status != 0x0c))
+		return false;
+	constexpr uint64_t flags = 0xf0000000;
+	registers.nzcv &= flags;
+	for (unsigned r = 0; r < 31; ++r)
+		registers.x[r] = reg(static_cast<hv_reg_t>(HV_REG_X0 + r));
+	if (!on_fault(registers, address))
+		return false;
+	for (unsigned r = 0; r < 31; ++r)
+		set_reg(static_cast<hv_reg_t>(HV_REG_X0 + r), registers.x[r]);
+	set_reg(HV_REG_PC, registers.pc);
+	set_reg(HV_REG_CPSR, el0t | (registers.nzcv & flags));
+	return true;
+}
+
 uint32_t Vcpu::enter(uint64_t trampoline, uint64_t state, uint64_t code)
 {
 	mailbox->state = state;
@@ -241,6 +275,8 @@ uint32_t Vcpu::enter(uint64_t trampoline, uint64_t state, uint64_t code)
 			continue;
 		}
 		faults_in_a_row = 0;
+		if (take_fault())
+			continue;
 		uint64_t esr = 0, far = 0, elr = 0;
 		hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &esr);
 		hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &far);
