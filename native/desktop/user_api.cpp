@@ -298,15 +298,16 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		}
 		call.ret(std::max<size_t>(1, objects.count()));
 	});
-	// CURSORINFO: always showing, and the shape is not told apart here.
+	// CURSORINFO: its size, whether the cursor shows, the cursor and where it is.
+	registry.add("GetCursor", 0, [this](ApiCall &call) { call.ret(current_cursor); });
 	registry.add("GetCursorInfo", 1, [this](ApiCall &call) {
 		const size_t width = call.pointer_width();
 		if (!call[0] || call.load<uint32_t>(call[0]) != (width == 4 ? 20 : 24)) {
 			call.fail(87, 0);
 			return;
 		}
-		call.store<uint32_t>(call[0] + 4, 1);
-		call.store_pointer(call[0] + 8, 0);
+		call.store<uint32_t>(call[0] + 4, cursor_count >= 0);
+		call.store_pointer(call[0] + 8, current_cursor);
 		call.store<int32_t>(call[0] + 8 + width, cursor_x);
 		call.store<int32_t>(call[0] + 12 + width, cursor_y);
 		call.ret(1);
@@ -531,7 +532,6 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		show_cursor();
 		call.ret(previous);
 	});
-	registry.add("DestroyCursor", 1, [](ApiCall &call) { call.ret(1); });
 	// Message boxes need the dialog manager; until it exists the text is reported and the first button is chosen.
 	const auto message_box = [](ApiCall &call, bool wide) {
 		const auto text = wide ? call.wide(call[1], 8192) : from_utf8(call.narrow(call[1], 8192));
