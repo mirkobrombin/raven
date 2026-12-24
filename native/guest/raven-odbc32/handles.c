@@ -186,3 +186,93 @@ static SQLRETURN allocate(SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out, SQLU
 	}
 	return fail(self, BAD_TYPE);
 }
+
+SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out) { return allocate(kind, from, out, 0); }
+
+/* The name that programs written for the standard get, which has no version to set. */
+SQLRETURN SQL_API SQLAllocHandleStd(SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out) { return allocate(kind, from, out, SQL_OV_ODBC3); }
+
+#undef SQLAllocEnv
+SQLRETURN SQL_API SQLAllocEnv(SQLHENV *out) { return allocate(SQL_HANDLE_ENV, NULL, out, SQL_OV_ODBC2); }
+SQLRETURN SQL_API SQLAllocConnect(SQLHENV from, SQLHDBC *out) { return allocate(SQL_HANDLE_DBC, from, out, 0); }
+SQLRETURN SQL_API SQLAllocStmt(SQLHDBC from, SQLHSTMT *out) { return allocate(SQL_HANDLE_STMT, from, out, 0); }
+
+static void forget_statement(statement *self)
+{
+	int index;
+	for (index = 0; index < 4; ++index)
+		if (self->parts[index])
+			end_descriptor(self->parts[index]);
+	end_handle(&self->base);
+}
+
+static SQLRETURN free_statement(statement *self)
+{
+	statement **link;
+	const SQLRETURN result = free_real(self->base.driver, SQL_HANDLE_STMT, self->base.real);
+	if (!SQL_SUCCEEDED(result))
+		return leave(&self->base, result);
+	EnterCriticalSection(&list_lock);
+	for (link = &self->line->statements; *link && *link != self; link = &(*link)->next)
+		;
+	if (*link)
+		*link = self->next;
+	LeaveCriticalSection(&list_lock);
+	forget_statement(self);
+	return result;
+}
+
+/* What a connection leaves behind when it ends; the driver has let go of its own. */
+void forget_children(connection *self)
+{
+	statement *one;
+	while ((one = self->statements)) {
+		self->statements = one->next;
+		forget_statement(one);
+	}
+	while (self->descriptors)
+		end_descriptor(self->descriptors);
+}
+
+SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT kind, SQLHANDLE given)
+{
+	handle *const self = enter(given, kind);
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	switch (kind) {
+	case SQL_HANDLE_ENV:
+		if (((environment *)self)->connections)
+			return fail(self, SEQUENCE);
+		break;
+	case SQL_HANDLE_DBC: {
+		connection *const line = (connection *)self, **link;
+		if (line->connected || line->browsing)
+			return fail(self, SEQUENCE);
+		end_line(line);
+		drop_saved(line);
+		free_memory(line->trace_file);
+		EnterCriticalSection(&list_lock);
+		for (link = &line->home->connections; *link != line; link = &(*link)->next)
+			;
+		*link = line->next;
+		LeaveCriticalSection(&list_lock);
+		break;
+	}
+	case SQL_HANDLE_STMT:
+		return free_statement((statement *)self);
+	case SQL_HANDLE_DESC: {
+		if (((descriptor *)self)->owned)
+			return fail(self, BAD_ATTRIBUTE);
+		result = free_real(self->driver, SQL_HANDLE_DESC, self->real);
+		if (SQL_SUCCEEDED(result))
+			end_descriptor((descriptor *)self);
+		return result;
+	}
+	}
+	end_handle(self);
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLFreeEnv(SQLHENV given) { return SQLFreeHandle(SQL_HANDLE_ENV, given); }
+SQLRETURN SQL_API SQLFreeConnect(SQLHDBC given) { return SQLFreeHandle(SQL_HANDLE_DBC, given); }
