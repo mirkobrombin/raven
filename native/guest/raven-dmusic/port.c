@@ -542,3 +542,89 @@ static HRESULT WINAPI port_set_output(IDirectMusicPort *self, IDirectSound *outp
 	(void)output, (void)into;
 	return of_port(self)->active ? DMUS_E_ALREADY_ACTIVATED : S_OK;
 }
+
+static HRESULT WINAPI port_format(IDirectMusicPort *self, WAVEFORMATEX *out, DWORD *size, DWORD *buffer)
+{
+	const port *const mine = of_port(self);
+	const WAVEFORMATEX format = {WAVE_FORMAT_PCM, (WORD)mine->channels, RATE, RATE * mine->channels * 2, (WORD)(mine->channels * 2), 16, 0};
+	if (!size)
+		return E_POINTER;
+	if (out)
+		memcpy(out, &format, min(*size, (DWORD)sizeof format));
+	*size = sizeof format;
+	if (buffer)
+		*buffer = ROOM * mine->channels * 2;
+	return S_OK;
+}
+
+static IDirectMusicPortVtbl port_table = {IDENTITY(IDirectMusicPort), port_play, port_notify, port_read, port_download, port_unload, port_clock, port_stats,
+	port_compact, port_caps, port_device, port_set_groups, port_groups, port_activate, port_set_priority, port_priority, port_set_output, port_format};
+
+static const IID *const port_faces[] = {&IID_IDirectMusicPort, NULL};
+static const kind port_kind = {.faces = port_faces, .destroy = destroy_port};
+
+engine *engine_of(IDirectMusicPort *face)
+{
+	port *const mine = known(face, &port_kind);
+	return mine ? mine->engine : NULL;
+}
+
+IDirectSoundBuffer *buffer_of(IDirectMusicPort *face)
+{
+	port *const mine = known(face, &port_kind);
+	return mine ? mine->buffer : NULL;
+}
+
+HRESULT open_output(IDirectSound *given, HWND window, IDirectSound **out)
+{
+	HRESULT status;
+	if ((*out = given)) {
+		IDirectSound_AddRef(given);
+		return S_OK;
+	}
+	if (SUCCEEDED(status = DirectSoundCreate8(NULL, (IDirectSound8 **)out, NULL)))
+		IDirectSound_SetCooperativeLevel(*out, window ? window : GetDesktopWindow(), DSSCL_PRIORITY);
+	return status;
+}
+
+HRESULT new_port(IDirectSound *output, const DMUS_PORTPARAMS *params, BOOL three, IDirectMusicPort **out)
+{
+	port *const made = new_thing(sizeof *made, &port_kind, &port_table);
+	WAVEFORMATEX format = {.wFormatTag = WAVE_FORMAT_PCM, .nChannels = 2, .nSamplesPerSec = RATE, .wBitsPerSample = 16};
+	DSBUFFERDESC wanted = {.dwSize = sizeof wanted, .dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS | DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLFREQUENCY,
+		.lpwfxFormat = &format};
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->params = *params;
+	made->params.dwSampleRate = RATE;
+	/* A sound with a place in the room is mono. */
+	made->channels = format.nChannels = three || (params->dwValidParams & DMUS_PORTPARAMS_AUDIOCHANNELS && params->dwAudioChannels == 1) ? 1 : 2;
+	wanted.dwFlags |= three ? DSBCAPS_CTRL3D : DSBCAPS_CTRLPAN;
+	format.nBlockAlign = format.nChannels * 2;
+	format.nAvgBytesPerSec = RATE * format.nBlockAlign;
+	wanted.dwBufferBytes = ROOM * format.nBlockAlign;
+	made->output = output;
+	IDirectSound_AddRef(output);
+	if (!(made->engine = new_engine(RATE)) || !(made->quit = CreateEventW(NULL, FALSE, FALSE, NULL)))
+		status = E_OUTOFMEMORY;
+	else
+		status = IDirectSound_CreateSoundBuffer(output, &wanted, &made->buffer, NULL);
+	if (FAILED(status)) {
+		thing_release(&made->thing);
+		return status;
+	}
+	*out = (IDirectMusicPort *)made;
+	return S_OK;
+}
+
+/* ---- IDirectMusic ---- */
+
+typedef struct {
+	thing thing;
+	IDirectSound *output;
+	HWND window;
+} music;
+
+static const GUID system_clock = {0x58d58419, 0x71b4, 0x11d1, {0xa7, 0x4c, 0x00, 0x00, 0xf8, 0x75, 0xac, 0x12}};
