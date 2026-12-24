@@ -61,3 +61,65 @@ Prefixes read_prefixes(CodeReader &reader, const user_regs_struct &registers, bo
 		}
 }
 
+// The VEX and EVEX prefixes, which name the opcode map and the mandatory prefix and carry the bits of REX inverted. In 32-bit code
+// their first bytes are LES, LDS and BOUND unless the next byte would name a register.
+bool read_vector_prefix(CodeReader &reader, FaultingInstruction &result, uint8_t &rex, bool wide)
+{
+	const uint8_t first = reader.peek();
+	const uint8_t second = reader.at + 1 < reader.code.size() ? reader.code[reader.at + 1] : 0;
+	if ((first != 0xc4 && first != 0xc5 && first != 0x62) || (!wide && (second & 0xc0) != 0xc0))
+		return false;
+	reader.byte();
+	const uint8_t place = reader.byte();
+	uint8_t last = place;
+	result.map = 1;
+	rex = uint8_t(~place >> 5 & 4);
+	if (first != 0xc5) {
+		result.map = place & (first == 0x62 ? 7 : 31);
+		last = reader.byte();
+		rex = uint8_t((~place >> 5 & 7) | (last >> 4 & 8));
+		if (first == 0x62)
+			reader.byte();
+	}
+	constexpr std::array<uint8_t, 4> prefixes{0, 0x66, 0xf3, 0xf2};
+	result.prefix = prefixes[last & 3];
+	return result.vector = true;
+}
+
+void read_operand(CodeReader &reader, FaultingInstruction &result, const user_regs_struct &registers, const Prefixes &prefixes, uint8_t rex, bool wide)
+{
+	const uint8_t form = reader.byte(), mode = form >> 6, low = form & 7;
+	result.has_operand = true;
+	result.reg = uint8_t((form >> 3 & 7) | (rex & 4) << 1);
+	result.rm = uint8_t(low | (rex & 1) << 3);
+	if (mode == 3)
+		return;
+	result.in_memory = true;
+	uint64_t address = 0;
+	bool relative = false, absolute = low == 5 && !mode;
+	if (low == 4) {
+		const uint8_t scaled = reader.byte();
+		const unsigned index = (scaled >> 3 & 7) | (rex & 2) << 2;
+		absolute = (scaled & 7) == 5 && !mode;
+		if (!absolute)
+			address = general_register(registers, (scaled & 7) | (rex & 1) << 3);
+		if (index != 4)
+			address += general_register(registers, index) << (scaled >> 6);
+	} else if (absolute) {
+		relative = wide;
+	} else {
+		address = general_register(registers, result.rm);
+	}
+	if (absolute || mode == 2)
+		address += uint64_t(reader.signed_word());
+	else if (mode == 1)
+		address += uint64_t(int64_t(int8_t(reader.byte())));
+	// The instructions whose operand a fault asks for end here, so the next one begins here too.
+	if (relative)
+		address += registers.rip + reader.at;
+	if (!wide || prefixes.address)
+		address = uint32_t(address);
+	address += prefixes.segment;
+	result.address = wide ? address : uint32_t(address);
+}
+
