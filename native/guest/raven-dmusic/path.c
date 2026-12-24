@@ -52,3 +52,100 @@ static HRESULT primary_buffer(performance *self, REFIID iid, void **out)
 	IDirectSoundBuffer_Release(buffer);
 	return status;
 }
+
+HRESULT object_in_path(performance *self, state *state, path *path, DWORD channel, DWORD stage, DWORD buffer, REFGUID object, DWORD index, REFGUID iid, void **out)
+{
+	HRESULT status = DMUS_E_NOT_FOUND;
+	if (!object || !iid || !out)
+		return E_POINTER;
+	*out = NULL;
+	(void)channel, (void)buffer;
+	EnterCriticalSection(&self->lock);
+	switch (stage) {
+	case DMUS_PATH_SEGMENT:
+		if (state)
+			status = query((IUnknown *)state->segment, iid, out);
+		break;
+	case DMUS_PATH_SEGMENT_TRACK: {
+		IDirectMusicTrack *track;
+		if (state && SUCCEEDED(status = IDirectMusicSegment_GetTrack((IDirectMusicSegment *)state->segment, object, ~0u, index, &track))) {
+			status = IDirectMusicTrack_QueryInterface(track, iid, out);
+			IDirectMusicTrack_Release(track);
+		}
+		break;
+	}
+	case DMUS_PATH_SEGMENT_GRAPH:
+		if (state)
+			status = graph_in(&state->segment->graph, iid, out);
+		break;
+	case DMUS_PATH_SEGMENT_TOOL:
+		if (state)
+			status = tool_in(state->segment->graph, object, index, iid, out);
+		break;
+	case DMUS_PATH_AUDIOPATH: status = query((IUnknown *)path, iid, out); break;
+	case DMUS_PATH_AUDIOPATH_GRAPH:
+		if (path)
+			status = graph_in(&path->graph, iid, out);
+		break;
+	case DMUS_PATH_AUDIOPATH_TOOL:
+		if (path)
+			status = tool_in(path->graph, object, index, iid, out);
+		break;
+	case DMUS_PATH_PERFORMANCE: status = query((IUnknown *)self, iid, out); break;
+	case DMUS_PATH_PERFORMANCE_GRAPH: status = graph_in(&self->graph, iid, out); break;
+	case DMUS_PATH_PERFORMANCE_TOOL: status = tool_in(self->graph, object, index, iid, out); break;
+	case DMUS_PATH_PORT: status = path && !index ? query((IUnknown *)path->port, iid, out) : DMUS_E_NOT_FOUND; break;
+	case DMUS_PATH_BUFFER: status = path && !index ? query((IUnknown *)buffer_of(path->port), iid, out) : DMUS_E_NOT_FOUND; break;
+	case DMUS_PATH_PRIMARY_BUFFER: status = self->output ? primary_buffer(self, iid, out) : DMUS_E_NOT_INIT; break;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- IDirectMusicAudioPath ---- */
+
+static HRESULT WINAPI path_object(IDirectMusicAudioPath *self, DWORD channel, DWORD stage, DWORD buffer, REFGUID object, DWORD index, REFGUID iid, void **out)
+{
+	path *const mine = of_path(self);
+	return mine->performance ? object_in_path(mine->performance, NULL, mine, channel, stage, buffer, object, index, iid, out) : DMUS_E_NOT_INIT;
+}
+
+static HRESULT WINAPI path_activate(IDirectMusicAudioPath *self, BOOL active)
+{
+	path *const mine = of_path(self);
+	if (mine->active == !!active)
+		return S_FALSE;
+	mine->active = !!active;
+	return IDirectMusicPort_Activate(mine->port, active);
+}
+
+static HRESULT WINAPI path_volume(IDirectMusicAudioPath *self, LONG volume, DWORD time)
+{
+	path *const mine = of_path(self);
+	performance *const whole = mine->performance;
+	DWORD index;
+	if (volume > 0 || volume < -9600)
+		return E_INVALIDARG;
+	if (!whole)
+		return DMUS_E_NOT_INIT;
+	EnterCriticalSection(&whole->lock);
+	for (index = 0; index < whole->block_count; ++index)
+		if (whole->blocks[index].number - mine->first < mine->blocks)
+			whole->blocks[index].volume = volume;
+	engine_volume(engine_of(mine->port), power_of_two((float)(whole->master_volume + volume) / 602.06f), (float)time / 1000.0f);
+	LeaveCriticalSection(&whole->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI path_channel(IDirectMusicAudioPath *self, DWORD channel, DWORD *out)
+{
+	const path *const mine = of_path(self);
+	if (!out)
+		return E_POINTER;
+	if (channel >= mine->blocks * 16 && channel < DMUS_PCHANNEL_ALL)
+		return DMUS_E_NOT_FOUND;
+	*out = channel < DMUS_PCHANNEL_ALL ? mine->first * 16 + channel : channel;
+	return S_OK;
+}
+
+static IDirectMusicAudioPathVtbl path_table = {IDENTITY(IDirectMusicAudioPath), path_object, path_activate, path_volume, path_channel};
