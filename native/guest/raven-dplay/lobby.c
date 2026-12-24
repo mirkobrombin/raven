@@ -328,3 +328,88 @@ static HRESULT start_game(HKEY key, STARTUPINFOW *look, PROCESS_INFORMATION *out
 	give_back(folder);
 	return status;
 }
+
+static HRESULT WINAPI lobby_run(IDirectPlayLobby3 *self, DWORD flags, LPDWORD id, LPDPLCONNECTION how, HANDLE rings)
+{
+	lobby *const owner = owner_of(self);
+	STARTUPINFOW look = {sizeof look};
+	PROCESS_INFORMATION process;
+	packed_way *way;
+	WCHAR name[256];
+	DWORD index = 0;
+	HRESULT status;
+	GUID identity;
+	game *made;
+	HKEY key;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!id || !how || !how->lpSessionDesc)
+		return DPERR_INVALIDPARAMS;
+	while ((key = next_application(&index, name, &identity)) && !same(&identity, &how->lpSessionDesc->guidApplication))
+		RegCloseKey(key);
+	if (!key)
+		return DPERR_UNKNOWNAPPLICATION;
+	status = start_game(key, &look, &process);
+	RegCloseKey(key);
+	if (FAILED(status))
+		return status;
+	way = pack_way(how, of_door(self)->narrow);
+	made = make_room(sizeof *made);
+	if (!way || !made || !(made->shares = make_link(process.dwProcessId)) || FAILED(put_way(made->shares, way))) {
+		if (made && made->shares)
+			close_link(made->shares);
+		give_back(made);
+		give_back(way);
+		TerminateProcess(process.hProcess, 1);
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+		return DPERR_CANTCREATEPROCESS;
+	}
+	give_back(way);
+	made->id = process.dwProcessId;
+	made->process = process.hProcess;
+	pass_events(&made->passes, link_rings(made->shares, TRUE), rings);
+	EnterCriticalSection(&owner->lock);
+	made->next = owner->games;
+	owner->games = made;
+	LeaveCriticalSection(&owner->lock);
+	RegisterWaitForSingleObject(&made->waits, process.hProcess, game_ended, made, INFINITE, WT_EXECUTEONLYONCE);
+	ResumeThread(process.hThread);
+	CloseHandle(process.hThread);
+	*id = made->id;
+	return DP_OK;
+}
+
+/* ---- connections ---- */
+
+/* The memory of a game a lobby started, or of this process when there is no ID. */
+static link *link_for(lobby *self, DWORD id)
+{
+	const game *one;
+	link *found;
+	if (!id)
+		return link_of_process(FALSE);
+	EnterCriticalSection(&self->lock);
+	one = game_of(self, id);
+	found = one ? one->shares : NULL;
+	LeaveCriticalSection(&self->lock);
+	return found;
+}
+
+static HRESULT WINAPI lobby_settings(IDirectPlayLobby3 *self, DWORD id, LPVOID data, LPDWORD size)
+{
+	link *const shares = link_for(owner_of(self), id);
+	packed_way *way;
+	HRESULT status;
+	if (!size)
+		return DPERR_INVALIDPARAMS;
+	if (!shares || !(way = get_way(shares)))
+		return id && !shares ? DPERR_INVALIDPARAMS : DPERR_NOTLOBBIED;
+	status = show_way(way, of_door(self)->narrow, data, size);
+	give_back(way);
+	if (SUCCEEDED(status) && !id) {
+		const DPLMSG_GENERIC message = {DPLSYS_CONNECTIONSETTINGSREAD};
+		send_up(shares, TRUE, DPLMSG_SYSTEM, &message, sizeof message);
+	}
+	return status;
+}
