@@ -1496,9 +1496,13 @@ void Core::store_environment(bool save)
 
 void Core::load_environment(bool restore)
 {
-	x.fcw = control_word(load<uint16_t>(0));
-	x.load_status(load<uint16_t>(4));
-	const uint16_t tags = load<uint16_t>(8);
+	// Every load first: one of them may fault, and then nothing has changed.
+	const uint16_t control = load<uint16_t>(0), status = load<uint16_t>(4), tags = load<uint16_t>(8);
+	F80 registers[8] = {};
+	for (unsigned i = 0; restore && i < 8; ++i)
+		registers[i] = load80(28 + 10 * i);
+	x.fcw = control_word(control);
+	x.load_status(status);
 	x.ftw = 0;
 	for (unsigned r = 0; r < 8; ++r)
 		if ((tags >> 2 * r & 3) != 3)
@@ -1506,7 +1510,7 @@ void Core::load_environment(bool restore)
 	if (restore) {
 		const uint8_t tags_now = x.ftw;
 		for (unsigned i = 0; i < 8; ++i)
-			set_st(i, load80(28 + 10 * i));
+			set_st(i, registers[i]);
 		x.ftw = tags_now;
 	}
 	// ES and B are not taken as stored: x86 sets them from the loaded flags and masks, as after fldcw.

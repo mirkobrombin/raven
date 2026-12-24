@@ -22,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 44;
+constexpr uint64_t translator_version = 45;
 constexpr uint32_t cache_magic = 0x44545652; // "RVTD"
 
 thread_local Runtime::Thread *running = nullptr;

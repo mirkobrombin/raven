@@ -898,6 +898,8 @@ private:
 	void exchange_pair(const Instruction &instruction);
 	void push_value(uint8_t value);
 	void pop_value(uint8_t target);
+	// The 8 bytes of the stack at [base], ordered as accesses through RSP are.
+	void load_stack(uint8_t target, uint8_t base);
 
 	// SSE: XMMn is vn.
 	void load_vector(uint8_t target, const Operand &memory, unsigned size);
@@ -1257,6 +1259,8 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 		mnemonic == Mnemonic::test;
 	const uint8_t left = locked_old != a64::zr ? locked_old : read(target, s0);
 	const bool store = locked_old == a64::zr;
+	// adc and sbb of memory store before they set the flags: when the store faults and runs again, CF is an input.
+	const bool store_first = store && target.kind == OperandKind::mem && (mnemonic == Mnemonic::adc || mnemonic == Mnemonic::sbb);
 	// The result goes straight to a full-width destination register.
 	const bool direct = writes && target.kind == OperandKind::reg && size >= 4 && target.reg < high_byte_base;
 	const uint8_t result = direct ? host_register[target.reg] : s2;
@@ -1306,16 +1310,25 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 			carry_inverted = true;
 			break;
 		case Mnemonic::adc:
-			if (carry_inverted)
+			if (carry_inverted) {
 				a.cfinv();
-			a.adc(result, left, right, is64, flags);
-			carry_inverted = false;
+				carry_inverted = false;
+			}
+			a.adc(result, left, right, is64, flags && !store_first);
+			if (store_first) {
+				write(target, result);
+				if (flags)
+					a.adc(a64::zr, left, right, is64, true);
+			}
 			break;
 		case Mnemonic::sbb:
-			if (!carry_inverted)
-				a.cfinv();
-			a.sbc(result, left, right, is64, flags);
-			carry_inverted = true;
+			normalize_carry();
+			a.sbc(result, left, right, is64, flags && !store_first);
+			if (store_first) {
+				write(target, result);
+				if (flags)
+					a.sbc(a64::zr, left, right, is64, true);
+			}
 			break;
 		case Mnemonic::and_: case Mnemonic::test:
 			a.and_(writes ? result : a64::zr, left, right, is64, flags);
@@ -1343,7 +1356,7 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 			} else
 				a.mov(parity_register, result);
 		}
-		if (writes && !direct && store)
+		if (writes && !direct && store && !store_first)
 			write(target, result);
 		return;
 	}
@@ -1363,6 +1376,8 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 			a.sub(s2, left, right, Shift::lsl, 0, false);
 			a.sub(s2, s2, s4, Shift::lsl, 0, false);
 		}
+		if (store_first)
+			write(target, s2);
 		if (flags) {
 			if (mnemonic == Mnemonic::adc) {
 				a.eor(s3, left, s2, Shift::lsl, 0, false);
@@ -1415,7 +1430,7 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 	}
 	if (flags && flags_wanted(PF))
 		a.mov(parity_register, s2);
-	if (writes && store)
+	if (writes && store && !store_first)
 		write(target, s2);
 }
 
@@ -1907,9 +1922,10 @@ void BlockTranslator::rotate_carry(const Instruction &instruction)
 		a.eor(s4, s4, s6);
 	}
 	a.orr(s4, s4, s3, Shift::lsl, 1);
+	// The store first: when it faults and runs again, CF is an input.
+	write(target, s2);
 	a.rmif(s4, 0, 0b0011);
 	carry_inverted = false;
-	write(target, s2);
 	if (by_cl) {
 		a.cfinv();
 		a.bind(skip);
@@ -3169,42 +3185,45 @@ void BlockTranslator::exchange_pair(const Instruction &instruction)
 	a.mov(rdx_host, s2);
 }
 
+// RSP moves once the store is done: one that faults, on the guard page below a stack say, runs again. An access with writeback leaves
+// its base alone when it faults.
 void BlockTranslator::push_value(uint8_t value)
 {
-	const Operand top{OperandKind::mem, 8, no_register, rsp};
-	if (ordered(top)) {
-		a.sub_imm(host_register[rsp], host_register[rsp], 8);
-		if (options.ordering == MemoryOrdering::rcpc) {
-			a.stlr(value, host_register[rsp], 8);
-			++stats.ordered_stores;
-		} else {
-			a.dmb(a64::Barrier::ishst);
-			a.str(value, host_register[rsp], 0, 8);
-			++stats.barriers;
-		}
-	} else {
-		a.str_pre(value, host_register[rsp], -8);
-		++stats.plain_accesses;
+	const bool order = ordered({OperandKind::mem, 8, no_register, rsp});
+	if (order && options.ordering == MemoryOrdering::rcpc) {
+		a.sub_imm(address_register, host_register[rsp], 8);
+		ordered_access(value, address_register, 8, true);
+		a.mov(host_register[rsp], address_register);
+		return;
 	}
+	if (order)
+		a.dmb(a64::Barrier::ishst);
+	a.str_pre(value, host_register[rsp], -8);
+	++(order ? stats.barriers : stats.plain_accesses);
+}
+
+void BlockTranslator::load_stack(uint8_t target, uint8_t base)
+{
+	const bool order = ordered({OperandKind::mem, 8, no_register, rsp});
+	if (order && options.ordering == MemoryOrdering::rcpc) {
+		ordered_access(target, base, 8, false);
+		return;
+	}
+	a.ldr(target, base, 0, 8);
+	if (order)
+		a.dmb(a64::Barrier::ishld);
+	++(order ? stats.barriers : stats.plain_accesses);
 }
 
 void BlockTranslator::pop_value(uint8_t target)
 {
-	const Operand top{OperandKind::mem, 8, no_register, rsp};
-	if (ordered(top)) {
-		if (options.ordering == MemoryOrdering::rcpc) {
-			a.ldapr(target, host_register[rsp], 8);
-			++stats.ordered_loads;
-		} else {
-			a.ldr(target, host_register[rsp], 0, 8);
-			a.dmb(a64::Barrier::ishld);
-			++stats.barriers;
-		}
-		a.add_imm(host_register[rsp], host_register[rsp], 8);
-	} else {
+	if (!ordered({OperandKind::mem, 8, no_register, rsp})) {
 		a.ldr_post(target, host_register[rsp], 8);
 		++stats.plain_accesses;
+		return;
 	}
+	load_stack(target, host_register[rsp]);
+	a.add_imm(host_register[rsp], host_register[rsp], 8);
 }
 
 void BlockTranslator::load_vector(uint8_t target, const Operand &memory, unsigned size)
@@ -5436,7 +5455,20 @@ void BlockTranslator::translate(const Instruction &instruction)
 	case Mnemonic::lea: effective_address(s0, operands[1], operands[0].size == 8); write(operands[0], s0); return;
 	// push rsp stores RSP as it was, and str with writeback cannot store its own base.
 	case Mnemonic::push: push_value(read(operands[0], s0, operands[0].reg != rsp)); return;
-	case Mnemonic::pop: pop_value(s0); write(operands[0], s0); return;
+	case Mnemonic::pop:
+		if (operands[0].kind == OperandKind::mem) {
+			// The address counts from RSP after the pop, which moves only once the store is done.
+			Operand target = operands[0];
+			if (target.base == rsp)
+				target.value += 8;
+			load_stack(s0, host_register[rsp]);
+			write(target, s0);
+			a.add_imm(host_register[rsp], host_register[rsp], 8);
+			return;
+		}
+		pop_value(s0);
+		write(operands[0], s0);
+		return;
 	// The prefetch hints do nothing: their address is not even computed, so none can fault.
 	case Mnemonic::nop: case Mnemonic::prefetch: case Mnemonic::prefetchw: case Mnemonic::prefetchwt1: return;
 	case Mnemonic::cbw: {
@@ -5465,8 +5497,9 @@ void BlockTranslator::translate(const Instruction &instruction)
 		return;
 	}
 	case Mnemonic::leave:
-		a.mov(host_register[rsp], host_register[rbp]);
-		pop_value(host_register[rbp]);
+		load_stack(s0, host_register[rbp]);
+		a.add_imm(host_register[rsp], host_register[rbp], 8);
+		a.mov(host_register[rbp], s0);
 		return;
 	case Mnemonic::setcc:
 		if ((instruction.condition >> 1) == 5) {
