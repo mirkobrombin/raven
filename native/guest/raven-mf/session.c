@@ -706,3 +706,98 @@ static HRESULT WINAPI face_capabilities(IMFMediaSession *self, DWORD *out)
 	*out = MFSESSIONCAP_START | MFSESSIONCAP_SEEK | MFSESSIONCAP_PAUSE;
 	return of_face(self)->shut ? MF_E_SHUTDOWN : S_OK;
 }
+
+static HRESULT WINAPI face_full_topology(IMFMediaSession *face, DWORD flags, TOPOID id, IMFTopology **out)
+{
+	session *const self = of_face(face);
+	HRESULT status = MF_E_INVALIDREQUEST;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	if (self->shut)
+		status = MF_E_SHUTDOWN;
+	else if (self->current && (flags & MFSESSION_GETFULLTOPOLOGY_CURRENT || self->current->id == id)) {
+		*out = self->current->topology;
+		IMFTopology_AddRef(*out);
+		status = S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFMediaSessionVtbl face_table = {
+	face_query, face_reference, face_release, face_get_event, face_begin_event, face_end_event, face_queue_event, face_set_topology, face_clear, face_start,
+	face_pause, face_stop, face_close, face_shutdown, face_clock, face_capabilities, face_full_topology
+};
+
+/* ---- its services ---- */
+
+FACE_OF(session, IMFGetService, services, query)
+
+/* The session's own, else those of the first sink that has it. */
+static HRESULT WINAPI services_get(IMFGetService *face, REFGUID service, REFIID iid, void **out)
+{
+	session *const self = of_services(face);
+	HRESULT status = MF_E_UNSUPPORTED_SERVICE;
+	DWORD index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (same(service, &MF_RATE_CONTROL_SERVICE))
+		return query(self, iid, out);
+	EnterCriticalSection(&self->lock);
+	for (index = 0; self->current && FAILED(status) && index < self->current->count; ++index)
+		if (self->current->elements[index].leads)
+			status = MFGetService((IUnknown *)self->current->elements[index].sink, service, iid, out);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
+
+FACE_OF(session, IMFRateControl, control, query)
+
+static HRESULT WINAPI control_set(IMFRateControl *self, WINBOOL thin, float rate)
+{
+	if (thin)
+		return MF_E_THINNING_UNSUPPORTED;
+	return rate < 0 ? MF_E_REVERSE_UNSUPPORTED : put(of_control(self), RATE, NULL, 0, NULL, rate);
+}
+
+static HRESULT WINAPI control_get(IMFRateControl *self, WINBOOL *thin, float *rate)
+{
+	IMFRateControl *control;
+	HRESULT status = IMFPresentationClock_QueryInterface(of_control(self)->clock, &IID_IMFRateControl, (void **)&control);
+	if (SUCCEEDED(status)) {
+		status = IMFRateControl_GetRate(control, thin, rate);
+		IMFRateControl_Release(control);
+	}
+	return status;
+}
+
+static IMFRateControlVtbl control_table = {control_query, control_reference, control_release, control_set, control_get};
+
+FACE_OF(session, IMFRateSupport, support, query)
+
+/* The sound that gives the time is played as it is; anything else goes by the clock. */
+static BOOL keeps_rate(session *self)
+{
+	BOOL keeps;
+	EnterCriticalSection(&self->lock);
+	keeps = self->current && self->current->time;
+	LeaveCriticalSection(&self->lock);
+	return keeps;
+}
+
+static HRESULT limit(session *self, MFRATE_DIRECTION direction, WINBOOL thin, float otherwise, float *out)
+{
+	if (!out)
+		return E_POINTER;
+	if (thin)
+		return MF_E_THINNING_UNSUPPORTED;
+	if (direction == MFRATE_REVERSE)
+		return MF_E_REVERSE_UNSUPPORTED;
+	*out = keeps_rate(self) ? 1.0f : otherwise;
+	return S_OK;
+}
