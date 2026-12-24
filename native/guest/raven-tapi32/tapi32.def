@@ -96,3 +96,101 @@ EXPORTS
 	lineGetProviderListA
 	lineGetProviderListW
 	lineGetProxyStatus = absent_lineGetProxyStatus
+	lineGetQueueInfo = absent_lineGetQueueInfo
+	lineGetQueueListA = absent_lineGetQueueListA
+	lineGetQueueListW = absent_lineGetQueueListW
+	lineGetRequest = absent_lineGetRequest
+	lineGetRequestA = absent_lineGetRequestA
+	lineGetRequestW = absent_lineGetRequestW
+	lineGetStatusMessages = absent_lineGetStatusMessages
+	lineGetTranslateCaps = lineGetTranslateCapsA
+	lineGetTranslateCapsA
+	lineGetTranslateCapsW
+	lineHandoff = absent_lineHandoff
+	lineHandoffA = absent_lineHandoffA
+	lineHandoffW = absent_lineHandoffW
+	lineHold = absent_lineHold
+	lineInitialize
+	lineInitializeExA
+	lineInitializeExW
+	lineMakeCall = absent_lineMakeCall
+	lineMakeCallA = absent_lineMakeCallA
+	lineMakeCallW = absent_lineMakeCallW
+	lineMonitorDigits = absent_lineMonitorDigits
+	lineMonitorMedia = absent_lineMonitorMedia
+	lineMonitorTones = absent_lineMonitorTones
+	lineNegotiateAPIVersion
+	lineNegotiateExtVersion = absent_lineNegotiateExtVersion
+	lineOpen = absent_lineOpen
+	lineOpenA = absent_lineOpenA
+	lineOpenW = absent_lineOpenW
+	linePark = absent_linePark
+	lineParkA = absent_lineParkA
+	lineParkW = absent_lineParkW
+	linePickup = absent_linePickup
+	linePickupA = absent_linePickupA
+	linePickupW = absent_linePickupW
+	linePrepareAddToConference = absent_linePrepareAddToConference
+	linePrepareAddToConferenceA = absent_linePrepareAddToConferenceA
+	linePrepareAddToConferenceW = absent_linePrepareAddToConferenceW
+	lineProxyMessage = absent_lineProxyMessage
+	lineProxyResponse = absent_lineProxyResponse
+	lineRedirect = absent_lineRedirect
+	lineRedirectA = absent_lineRedirectA
+	lineRedirectW = absent_lineRedirectW
+	lineRegisterRequestRecipient
+	lineReleaseUserUserInfo = absent_lineReleaseUserUserInfo
+	lineRemoveFromConference = absent_lineRemoveFromConference
+	lineRemoveProvider = absent_lineRemoveProvider
+	lineSecureCall = absent_lineSecureCall
+	lineSendUserUserInfo = absent_lineSendUserUserInfo
+	lineSetAgentActivity = absent_lineSetAgentActivity
+	lineSetAgentGroup = absent_lineSetAgentGroup
+	lineSetAgentMeasurementPeriod = absent_lineSetAgentMeasurementPeriod
+	lineSetAgentSessionState = absent_lineSetAgentSessionState
+	lineSetAgentState = absent_lineSetAgentState
+	lineSetAgentStateEx = absent_lineSetAgentStateEx
+	lineSetAppPriority = absent_lineSetAppPriority
+	lineSetAppPriorityA = absent_lineSetAppPriorityA
+	lineSetAppPriorityW = absent_lineSetAppPriorityW
+	lineSetAppSpecific = absent_lineSetAppSpecific
+	lineSetCallData = absent_lineSetCallData
+	lineSetCallParams = absent_lineSetCallParams
+	lineSetCallPrivilege = absent_lineSetCallPrivilege
+	lineSetCallQualityOfService = absent_lineSetCallQualityOfService
+	lineSetCallTreatment = absent_lineSetCallTreatment
+	lineSetCurrentLocation
+	lineSetDevConfig = absent_lineSetDevConfig
+	lineSetDevConfigA = absent_lineSetDevConfigA
+	lineSetDevConfigW = absent_lineSetDevConfigW
+	lineSetLineDevStatus = absent_lineSetLineDevStatus
+	lineSetMediaControl = absent_lineSetMediaControl
+	lineSetMediaMode = absent_lineSetMediaMode
+	lineSetNumRings = absent_lineSetNumRings
+	lineSetQueueMeasurementPeriod = absent_lineSetQueueMeasurementPeriod
+	lineSetStatusMessages = absent_lineSetStatusMessages
+	lineSetTerminal = absent_lineSetTerminal
+	lineSetTollList = absent_lineSetTollList
+	lineSetTollListA = absent_lineSetTollListA
+	lineSetTollListW = absent_lineSetTollListW
+	lineSetupConference = absent_lineSetupConference
+	lineSetupConferenceA = absent_lineSetupConferenceA
+	lineSetupConferenceW = absent_lineSetupConferenceW
+	lineSetupTransfer = absent_lineSetupTransfer
+	lineSetupTransferA = absent_lineSetupTransferA
+	lineSetupTransferW = absent_lineSetupTransferW
+	lineShutdown
+	lineSwapHold = absent_lineSwapHold
+	lineTranslateAddress = lineTranslateAddressA
+	lineTranslateAddressA
+	lineTranslateAddressW
+	lineTranslateDialog = absent_lineTranslateDialog
+	lineTranslateDialogA = absent_lineTranslateDialogA
+	lineTranslateDialogW = absent_lineTranslateDialogW
+	lineUncompleteCall = absent_lineUncompleteCall
+	lineUnhold = absent_lineUnhold
+	lineUnpark = absent_lineUnpark
+	lineUnparkA = absent_lineUnparkA
+	lineUnparkW = absent_lineUnparkW
+	phoneClose = absent_phoneClose
+	phoneConfigDialog = absent_phoneConfigDialog
