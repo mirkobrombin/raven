@@ -248,3 +248,65 @@ static WCHAR *read_file_source(const WCHAR *file, const WCHAR *given)
 	free_memory(lines);
 	return out;
 }
+
+/* Which driver a connection string means: DRIVER by its name, DSN by its source. */
+static SQLRETURN find_driver(connection *self, const WCHAR *text, WCHAR *path)
+{
+	WCHAR name[MAX_PATH], driver[MAX_PATH];
+	const BOOL has_source = find_word(text, L"DSN", name, MAX_PATH), has_driver = find_word(text, L"DRIVER", driver, MAX_PATH);
+	if (has_source && name[0]) {
+		if (lstrlenW(name) > SQL_MAX_DSN_LENGTH)
+			return fail(&self->base, NAME_TOO_LONG);
+		if (driver_of_source(name, path, MAX_PATH))
+			return SQL_SUCCESS;
+	}
+	if (has_driver && driver[0]) {
+		if (driver_by_name(driver, path, MAX_PATH))
+			return SQL_SUCCESS;
+		/* A path of a library is taken as it is. */
+		if (driver[1] == ':' && GetFileAttributesW(driver) != INVALID_FILE_ATTRIBUTES) {
+			lstrcpynW(path, driver, MAX_PATH);
+			return SQL_SUCCESS;
+		}
+		return fail(&self->base, NO_SOURCE);
+	}
+	return driver_of_source(L"DEFAULT", path, MAX_PATH) ? SQL_SUCCESS : fail(&self->base, NO_SOURCE);
+}
+
+static SQLRETURN call_driver_connect(connection *self, SQLHWND window, const WCHAR *text, void *out, SQLSMALLINT room, SQLSMALLINT *length,
+	SQLUSMALLINT completion, BOOL browse, BOOL wide)
+{
+	driver *const what = self->base.driver;
+	const BOOL driver_wide = browse ? HAS_WIDE(what, SQLBrowseConnect) : HAS_WIDE(what, SQLDriverConnect);
+	SQLSMALLINT written = 0;
+	SQLRETURN result;
+	BOOL whole = TRUE;
+	passed in;
+	awaited back;
+	if (!driver_wide && !(browse ? HAS(what, SQLBrowseConnect) : HAS(what, SQLDriverConnect))) {
+		end_line(self);
+		return fail(&self->base, NO_FUNCTION);
+	}
+	if (!pass_text(&in, text, SQL_NTS, TRUE, driver_wide) || !await_text(&back, out, room, wide, driver_wide)) {
+		drop_text(&in);
+		return fail(&self->base, NO_MEMORY);
+	}
+	if (browse && driver_wide)
+		result = CALL_WIDE(what, SQLBrowseConnect)(self->base.real, in.text, SQL_NTS, back.at, (SQLSMALLINT)back.room, &written);
+	else if (browse)
+		result = CALL(what, SQLBrowseConnect)(self->base.real, in.text, SQL_NTS, back.at, (SQLSMALLINT)back.room, &written);
+	else if (driver_wide)
+		result = CALL_WIDE(what, SQLDriverConnect)(self->base.real, window, in.text, SQL_NTS, back.at, (SQLSMALLINT)back.room, &written, completion);
+	else
+		result = CALL(what, SQLDriverConnect)(self->base.real, window, in.text, SQL_NTS, back.at, (SQLSMALLINT)back.room, &written, completion);
+	drop_text(&in);
+	if (SQL_SUCCEEDED(result) || result == SQL_NEED_DATA) {
+		const SQLINTEGER size = give_text(&back, out, room, written, wide, &whole);
+		if (length)
+			*length = (SQLSMALLINT)size;
+	} else {
+		free_memory(back.made);
+	}
+	result = end_connect(self, result);
+	return whole || result != SQL_SUCCESS ? result : warn(&self->base, CUT_TEXT);
+}
