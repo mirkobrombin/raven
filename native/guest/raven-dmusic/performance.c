@@ -275,3 +275,75 @@ static MUSIC_TIME resolve(performance *self, MUSIC_TIME time, DWORD flags)
 		return leader->over ? leader->end : leader->offset + leader->segment->length;
 	return time;
 }
+
+static MUSIC_TIME given_time(performance *self, LONGLONG time, DWORD flags)
+{
+	return !time ? 0 : flags & DMUS_SEGF_REFTIME ? to_music(self, time) : (MUSIC_TIME)time;
+}
+
+/* ---- playing ---- */
+
+static HRESULT play(performance *self, segment *segment, DWORD flags, LONGLONG when, path *path, IUnknown *instead, IDirectMusicSegmentState **out)
+{
+	const BOOL primary = !(flags & DMUS_SEGF_SECONDARY);
+	state **grown, *made, *last = NULL;
+	DWORD index;
+	HRESULT status;
+	if (!self->ready)
+		return DMUS_E_NO_MASTER_CLOCK;
+	if (flags & DMUS_SEGF_DEFAULT)
+		flags |= segment->resolution;
+	if (FAILED(status = new_state(self, segment, path, &made)))
+		return status;
+	grown = self->states ? LocalReAlloc(self->states, (self->state_count + 1) * sizeof *grown, LMEM_MOVEABLE) : LocalAlloc(LMEM_FIXED, sizeof *grown);
+	if (!grown) {
+		thing_release(&made->thing);
+		return E_OUTOFMEMORY;
+	}
+	self->states = grown;
+	made->primary = primary;
+	made->control = primary || flags & DMUS_SEGF_CONTROL;
+	made->flags = flags;
+	made->start = resolve(self, given_time(self, when, flags), flags);
+	for (index = 0; index < self->state_count; ++index)
+		if (self->states[index]->primary && (!self->states[index]->over || self->states[index]->end > made->start))
+			last = self->states[index];
+	if (primary && flags & DMUS_SEGF_QUEUE && last) {
+		made->after = last;
+		thing_reference(&last->thing);
+	} else if (primary) {
+		/* A primary segment takes the place of the one before it, and of all that wait for that one. */
+		for (index = 0; index < self->state_count; ++index)
+			if (self->states[index]->primary)
+				end_state(self->states[index], self->states[index]->after ? self->states[index]->start : made->start);
+	}
+	if (instead) {
+		state *const from = state_of(instead);
+		const struct segment *const whole = segment_of(instead);
+		for (index = 0; index < self->state_count; ++index)
+			if (self->states[index] == from || (whole && self->states[index]->segment == whole) || (path && self->states[index]->path == path_of(self, instead)))
+				end_state(self->states[index], made->start);
+	}
+	self->states[self->state_count++] = made;
+	if (out) {
+		thing_reference(&made->thing);
+		*out = (IDirectMusicSegmentState *)made;
+	}
+	SetEvent(self->wake);
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_play(IDirectMusicPerformance8 *face, IDirectMusicSegment *given, DWORD flags, __int64 when, IDirectMusicSegmentState **out)
+{
+	performance *const self = of_performance(face);
+	segment *const segment = segment_of((IUnknown *)given);
+	HRESULT status;
+	if (out)
+		*out = NULL;
+	if (!segment)
+		return given ? E_INVALIDARG : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	status = play(self, segment, flags, when, self->usual, NULL, out);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
