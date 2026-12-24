@@ -95,3 +95,101 @@ HRESULT open_window(shower *self)
 		wait_answering(self->made);
 	return self->own ? S_OK : E_FAIL;
 }
+
+void close_window(shower *self)
+{
+	if (self->own)
+		PostMessageW(self->own, WM_LEAVE, 0, 0);
+	if (self->thread) {
+		wait_answering(self->thread);
+		CloseHandle(self->thread);
+	}
+	if (self->made)
+		CloseHandle(self->made);
+	self->own = NULL;
+	self->thread = self->made = NULL;
+}
+
+/* ---- IVideoWindow ---- */
+
+FACE_OF(shower, IVideoWindow, window, query_shower, reference_shower, release_shower)
+NO_DISPATCH(IVideoWindow, window)
+
+/* The renderer's window, or the answer of a call that comes without one. */
+#define WINDOW_OF(self) of_window(self)->own; \
+	if (!window) \
+		return VFW_E_NOT_CONNECTED
+
+static HRESULT WINAPI window_put_caption(IVideoWindow *self, BSTR text)
+{
+	const HWND window = WINDOW_OF(self);
+	return SetWindowTextW(window, text) ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI window_caption(IVideoWindow *self, BSTR *out)
+{
+	const HWND window = WINDOW_OF(self);
+	WCHAR text[256];
+	if (!out)
+		return E_POINTER;
+	GetWindowTextW(window, text, ARRAYSIZE(text));
+	return (*out = SysAllocString(text)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT set_style(HWND window, int which, LONG style)
+{
+	SetWindowLongW(window, which, style);
+	SetWindowPos(window, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+	return S_OK;
+}
+
+static HRESULT WINAPI window_put_style(IVideoWindow *self, LONG style)
+{
+	const HWND window = WINDOW_OF(self);
+	/* Whether the window can be seen is another property. */
+	if (style & (WS_DISABLED | WS_HSCROLL | WS_VSCROLL | WS_MAXIMIZE | WS_MINIMIZE))
+		return E_INVALIDARG;
+	return set_style(window, GWL_STYLE, (style & ~WS_VISIBLE) | (GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE));
+}
+
+static HRESULT WINAPI window_style(IVideoWindow *self, LONG *out)
+{
+	const HWND window = WINDOW_OF(self);
+	return out ? (*out = GetWindowLongW(window, GWL_STYLE), S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI window_put_style_ex(IVideoWindow *self, LONG style)
+{
+	const HWND window = WINDOW_OF(self);
+	return set_style(window, GWL_EXSTYLE, style);
+}
+
+static HRESULT WINAPI window_style_ex(IVideoWindow *self, LONG *out)
+{
+	const HWND window = WINDOW_OF(self);
+	return out ? (*out = GetWindowLongW(window, GWL_EXSTYLE), S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI window_put_auto(IVideoWindow *self, LONG on)
+{
+	of_window(self)->auto_show = on != OAFALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_auto(IVideoWindow *self, LONG *out) { return out ? (*out = of_window(self)->auto_show ? OATRUE : OAFALSE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI window_put_state(IVideoWindow *self, LONG state)
+{
+	const HWND window = WINDOW_OF(self);
+	ShowWindow(window, state);
+	return S_OK;
+}
+
+static HRESULT WINAPI window_state(IVideoWindow *self, LONG *out)
+{
+	const HWND window = WINDOW_OF(self);
+	return out ? (*out = !IsWindowVisible(window) ? SW_HIDE : IsIconic(window) ? SW_SHOWMINIMIZED : IsZoomed(window) ? SW_SHOWMAXIMIZED : SW_SHOW, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI window_put_palette(IVideoWindow *self, LONG on) { return (void)self, (void)on, S_OK; }
+static HRESULT WINAPI window_palette(IVideoWindow *self, LONG *out) { return (void)self, out ? (*out = OAFALSE, S_OK) : E_POINTER; }
