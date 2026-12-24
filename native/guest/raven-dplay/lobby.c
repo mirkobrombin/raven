@@ -508,3 +508,63 @@ static HRESULT WINAPI lobby_receive(IDirectPlayLobby3 *self, DWORD flags, DWORD 
 		return DPERR_INVALIDPARAMS;
 	return shares ? take_down(shares, id != 0, kind, data, size) : id ? DPERR_APPNOTSTARTED : DPERR_NOTLOBBIED;
 }
+
+static HRESULT WINAPI lobby_send(IDirectPlayLobby3 *self, DWORD flags, DWORD id, LPVOID data, DWORD size)
+{
+	lobby *const owner = owner_of(self);
+	link *const shares = link_for(owner, id);
+	const game *one;
+	BOOL runs = TRUE;
+	if (flags & ~DPLMSG_STANDARD)
+		return DPERR_INVALIDFLAGS;
+	if (!data || !size || ((flags & DPLMSG_STANDARD) && size < sizeof(DWORD)))
+		return DPERR_INVALIDPARAMS;
+	EnterCriticalSection(&owner->lock);
+	if (id && (one = game_of(owner, id)))
+		runs = WaitForSingleObject(one->process, 0) == WAIT_TIMEOUT;
+	LeaveCriticalSection(&owner->lock);
+	return shares && runs ? send_up(shares, !id, flags, data, size) : id ? DPERR_APPNOTSTARTED : DPERR_NOTLOBBIED;
+}
+
+static HRESULT WINAPI lobby_event(IDirectPlayLobby3 *self, DWORD flags, DWORD id, HANDLE rings)
+{
+	lobby *const owner = owner_of(self);
+	link *const shares = link_for(owner, id);
+	game *one;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!shares)
+		return id ? DPERR_APPNOTSTARTED : DPERR_NOTLOBBIED;
+	if (!id)
+		return pass_events(&own_event, link_rings(shares, FALSE), rings);
+	EnterCriticalSection(&owner->lock);
+	one = game_of(owner, id);
+	LeaveCriticalSection(&owner->lock);
+	return pass_events(&one->passes, link_rings(shares, TRUE), rings);
+}
+
+static IDirectPlayLobby3Vtbl lobby_table = {
+	.QueryInterface = lobby_query, .AddRef = lobby_reference, .Release = lobby_release, .Connect = lobby_connect, .CreateAddress = lobby_address,
+	.EnumAddress = lobby_walk, .EnumAddressTypes = lobby_types, .EnumLocalApplications = lobby_applications, .GetConnectionSettings = lobby_settings,
+	.ReceiveLobbyMessage = lobby_receive, .RunApplication = lobby_run, .SendLobbyMessage = lobby_send, .SetConnectionSettings = lobby_set_settings,
+	.SetLobbyMessageEvent = lobby_event, .CreateCompoundAddress = lobby_compound, .ConnectEx = lobby_connect_as, .RegisterApplication = lobby_register,
+	.UnregisterApplication = lobby_unregister, .WaitForConnectionSettings = lobby_wait};
+
+HRESULT make_lobby(REFIID iid, void **out)
+{
+	lobby *const made = make_room(sizeof *made);
+	HRESULT status;
+	int index;
+	if (!made)
+		return DPERR_OUTOFMEMORY;
+	made->references = 1;
+	InitializeCriticalSection(&made->lock);
+	for (index = 0; index < 2; ++index) {
+		made->doors[index].face.lpVtbl = &lobby_table;
+		made->doors[index].owner = made;
+		made->doors[index].narrow = index;
+	}
+	status = query_lobby(made, iid, out);
+	release_lobby(made);
+	return status;
+}
