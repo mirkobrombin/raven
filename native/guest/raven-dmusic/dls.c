@@ -367,3 +367,27 @@ static const IID *const collection_faces[] = {&IID_IDirectMusicCollection, NULL}
 static const kind collection_kind = {&CLSID_DirectMusicCollection, collection_faces, load_collection, destroy_collection, NULL};
 
 HRESULT new_collection(REFIID iid, void **out) { return hand_out(new_thing(sizeof(collection), &collection_kind, &collection_table), iid, out); }
+
+HRESULT default_collection(IDirectMusicCollection **out)
+{
+	collection *const made = new_thing(sizeof *made, &collection_kind, &collection_table);
+	DWORD index;
+	if (!(*out = (IDirectMusicCollection *)made))
+		return E_OUTOFMEMORY;
+	made->general = TRUE;
+	made->thing.about.guidObject = GUID_DefaultGMCollection;
+	made->thing.about.dwValidData |= DMUS_OBJ_OBJECT | DMUS_OBJ_LOADED;
+	if (!(made->instruments = LocalAlloc(LPTR, 129 * sizeof *made->instruments)))
+		return S_OK;
+	for (index = 0; index < 129; ++index) {
+		instrument *const one = LocalAlloc(LPTR, sizeof *one);
+		if (!one)
+			break;
+		one->references = 1;
+		/* The last one is the drum kit. */
+		one->patch = index < 128 ? index : 0x80000000;
+		wsprintfW(one->name, index < 128 ? L"Instrument %u" : L"Drums", (UINT)index + 1);
+		made->instruments[made->count++] = one;
+	}
+	return S_OK;
+}
