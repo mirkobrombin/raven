@@ -101,7 +101,7 @@ target_link_libraries(module_set_test PRIVATE raven_pe)
 add_test(NAME module_set_contracts COMMAND module_set_test)
 set_tests_properties(module_set_contracts PROPERTIES TIMEOUT 10)
 # What a program learns of its processor and of the faults it raises, the same on every host.
-add_library(raven_processor STATIC cpu/processor_profile.cpp)
+add_library(raven_processor STATIC cpu/processor_profile.cpp nt/processor_exception.cpp)
 target_include_directories(raven_processor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(raven_processor PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 add_executable(processor_profile_test cpu/processor_profile_test.cpp)
