@@ -285,3 +285,89 @@ SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT stmt, SQLUSMALLINT option)
 	((thing *)stmt)->row = 0;
 	return SQL_SUCCESS;
 }
+
+SQLRETURN SQL_API SQLFetch(SQLHSTMT stmt)
+{
+	thing *const self = stmt;
+	return self->row < 3 ? ++self->row, SQL_SUCCESS : SQL_NO_DATA;
+}
+
+SQLRETURN SQL_API SQLExtendedFetch(SQLHSTMT stmt, SQLUSMALLINT way, SQLLEN row, SQLULEN *count, SQLUSMALLINT *states)
+{
+	thing *const self = stmt;
+	SQLUSMALLINT index;
+	for (index = 0, *count = 0; index < max(self->rowset, 1); ++index) {
+		states[index] = self->row < 3 ? SQL_ROW_SUCCESS : SQL_ROW_NOROW;
+		if (self->row < 3)
+			++self->row, ++*count;
+	}
+	return *count ? SQL_SUCCESS : SQL_NO_DATA;
+}
+
+SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT stmt, SQLSMALLINT *count)
+{
+	*count = 2;
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API F(SQLDescribeCol)(SQLHSTMT stmt, SQLUSMALLINT column, letter *name, SQLSMALLINT room, SQLSMALLINT *length, SQLSMALLINT *type, SQLULEN *size,
+	SQLSMALLINT *digits, SQLSMALLINT *nullable)
+{
+	*type = column == 1 ? SQL_INTEGER : SQL_VARCHAR;
+	*size = column == 1 ? 10 : 20;
+	return say(column == 1 ? T("id") : T("pr\xe9nom"), name, room, length);
+}
+
+#ifdef MODERN
+SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT stmt, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, void *number)
+#else
+SQLRETURN SQL_API SQLColAttributes(SQLHSTMT stmt, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, SQLLEN *number)
+#endif
+{
+	SQLRETURN result;
+	if (field == (UNIT == 2 ? SQL_DESC_COUNT : SQL_COLUMN_COUNT)) {
+		*(SQLLEN *)number = 2;
+		return SQL_SUCCESS;
+	}
+	if (field != (UNIT == 2 ? SQL_DESC_NAME : SQL_COLUMN_NAME))
+		return complain(stmt, T("HYC00"), T("[Test] no such field"));
+	result = say(T("pr\xe9nom"), out, room / UNIT, length);
+	*length *= UNIT;
+	return result;
+}
+
+SQLRETURN SQL_API SQLGetData(SQLHSTMT stmt, SQLUSMALLINT column, SQLSMALLINT type, SQLPOINTER out, SQLLEN room, SQLLEN *length)
+{
+	static const char *const names[] = {"Ann", "Bob", "Eve"};
+	const thing *const self = stmt;
+	if (column == 1) {
+		*(SQLINTEGER *)out = self->row;
+		*length = sizeof(SQLINTEGER);
+	} else {
+		lstrcpynA(out, names[self->row - 1], (int)room);
+		*length = 3;
+	}
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API F(SQLTables)(SQLHSTMT stmt, letter *catalog, SQLSMALLINT catalog_length, letter *schema, SQLSMALLINT schema_length, letter *table,
+	SQLSMALLINT table_length, letter *type, SQLSMALLINT type_length)
+{
+	format(seen, T("%s|%s|%s|%d"), catalog ? catalog : T("-"), schema ? schema : T("-"), table, (int)type_length);
+	return SQL_SUCCESS;
+}
+
+/* The setup library of the driver, which is the driver itself. */
+BOOL WINAPI F(ConfigDSN)(HWND window, WORD request, const letter *driver, const letter *attributes)
+{
+	const letter *const source = attributes + 4;
+	copy_text(seen, attributes, 200);
+	if (request == ODBC_REMOVE_DSN)
+		return F(SQLRemoveDSNFromIni)(source);
+	if (request != ODBC_ADD_DSN || !F(SQLWriteDSNToIni)(source, driver))
+		return FALSE;
+	attributes += length_of(attributes) + 1;
+	return F(SQLWritePrivateProfileString)(source, T("Place"), *attributes ? attributes : T("nowhere"), T("ODBC.INI"));
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved) { return TRUE; }
