@@ -189,6 +189,51 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	// An unmasked exception stops the program at the next waiting instruction, before that one looks at its operand, here at an unmapped
+	// address.
+	struct Unmasked {
+		const char *text;
+		uint16_t fcw;
+		uint64_t significand;
+		uint16_t exponent;
+		// fadd st, st or fmul st, st.
+		uint8_t modrm;
+	};
+	for (const Unmasked &item : {Unmasked{"#D: fadd st, st of a denormal", 0x37d, 1, 0, 0xc0},
+			 Unmasked{"#I: fadd st, st of a signaling NaN", 0x37e, 0xa000000000000000, 0x7fff, 0xc0},
+			 Unmasked{"#O: fmul st, st of 2^0x3000", 0x377, 0x8000000000000000, 0x6fff, 0xc8},
+			 Unmasked{"#U: fmul st, st of 2^-0x3000", 0x36f, 0x8000000000000000, 0x0fff, 0xc8},
+			 Unmasked{"#P: fmul st, st of 1 + 2^-63", 0x35f, 0x8000000000000001, 0x3fff, 0xc8}}) {
+		std::string outcome;
+		try {
+			hvf::Vm vm(64 << 20);
+			Snippets memory(vm);
+			translate::TranslatorOptions options;
+			options.ordering = translate::MemoryOrdering::hardware;
+			hvf::VmCodeCache cache(vm, 16 << 20, 1 << 20);
+			hvf::Vcpu vcpu(vm, true);
+			translate::Runtime runtime(memory, cache, options, &vcpu);
+			translate::CpuState &state = runtime.state();
+			state.gpr[translate::rsp] = vm.map_anywhere(64 << 10, hvf::Access::read_write) + (64 << 10);
+			state.gpr[translate::rax] = 0x6012345678;
+			state.x87.fcw = item.fcw;
+			state.x87.ftw = 1;
+			state.x87.st[0][0] = item.significand;
+			state.x87.st[0][1] = item.exponent;
+			// fadd qword [rax]; ret
+			const uint64_t code = memory.add({0xd8, item.modrm, 0xdc, 0x00, 0xc3});
+			const translate::RunResult result = runtime.call(code);
+			if (result.reason != translate::ExitReason::fault || result.value != code + 2 ||
+				state.exit_info != uint64_t(translate::FaultKind::x87))
+				outcome = "exit " + std::to_string(static_cast<unsigned>(result.reason));
+		} catch (const std::exception &error) {
+			outcome = error.what();
+		}
+		if (!outcome.empty()) {
+			std::fprintf(stderr, "FAIL: %s, then fadd qword ptr [rax] at an unmapped address: %s, not #MF\n", item.text, outcome.c_str());
+			++failures;
+		}
+	}
 	std::printf("%zu cases run, %zu failures\n", run, failures);
 	return failures == 0 ? 0 : 1;
 }
