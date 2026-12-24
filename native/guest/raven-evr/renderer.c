@@ -364,3 +364,101 @@ static HRESULT major(void *owner, GUID *out)
 	*out = MFMediaType_Video;
 	return S_OK;
 }
+
+static HRESULT supports(void *owner, IMFMediaType *type)
+{
+	renderer *const self = owner;
+	const HRESULT status = need_parts(self);
+	return FAILED(status) ? status : IMFTransform_SetInputType(self->mixer, 0, type, MFT_SET_TYPE_TEST_ONLY);
+}
+
+static HRESULT set_type(void *owner, IMFMediaType *type)
+{
+	renderer *const self = owner;
+	HRESULT status = need_parts(self);
+	if (FAILED(status) || FAILED(status = IMFTransform_SetInputType(self->mixer, 0, type, 0)))
+		return status;
+	status = IMFVideoPresenter_ProcessMessage(self->presenter, MFVP_MESSAGE_INVALIDATEMEDIATYPE, 0);
+	EnterCriticalSection(&self->lock);
+	self->typed = SUCCEEDED(status);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT push(renderer *self, item *added)
+{
+	EnterCriticalSection(&self->lock);
+	if (added->sample)
+		self->asked = self->complete = FALSE;
+	self->complete |= added->ends;
+	if (self->last)
+		self->last->next = added;
+	else
+		self->first = added;
+	self->last = added;
+	LeaveCriticalSection(&self->lock);
+	deliver(self);
+	return S_OK;
+}
+
+static HRESULT add(void *owner, IMFSample *sample)
+{
+	renderer *const self = owner;
+	item *added;
+	if (!self->typed)
+		return MF_E_NOT_INITIALIZED;
+	if (!(added = LocalAlloc(LPTR, sizeof *added)))
+		return E_OUTOFMEMORY;
+	added->sample = sample;
+	IMFSample_AddRef(sample);
+	return push(self, added);
+}
+
+static HRESULT mark(void *owner, BOOL ends, const PROPVARIANT *context)
+{
+	item *const added = LocalAlloc(LPTR, sizeof *added);
+	HRESULT status;
+	if (!added)
+		return E_OUTOFMEMORY;
+	added->ends = ends;
+	if (context && FAILED(status = PropVariantCopy(&added->context, context))) {
+		free_item(added);
+		return status;
+	}
+	return push(owner, added);
+}
+
+/* Forgets the pictures of the mixer and, as told, of the presenter. */
+static void empty(renderer *self, BOOL presented)
+{
+	EnterCriticalSection(&self->lock);
+	drop_all(self);
+	self->complete = FALSE;
+	LeaveCriticalSection(&self->lock);
+	if (!self->mixer)
+		return;
+	IMFTransform_ProcessMessage(self->mixer, MFT_MESSAGE_COMMAND_FLUSH, 0);
+	if (presented)
+		IMFVideoPresenter_ProcessMessage(self->presenter, MFVP_MESSAGE_FLUSH, 0);
+}
+
+static HRESULT flush(void *owner)
+{
+	renderer *const self = owner;
+	empty(self, TRUE);
+	EnterCriticalSection(&self->lock);
+	self->wants = TRUE;
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT stream(renderer *self, BOOL on)
+{
+	HRESULT status = need_parts(self);
+	if (FAILED(status) || on == self->streaming)
+		return status;
+	self->streaming = on;
+	IMFTransform_ProcessMessage(self->mixer, on ? MFT_MESSAGE_NOTIFY_BEGIN_STREAMING : MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+	return IMFVideoPresenter_ProcessMessage(self->presenter, on ? MFVP_MESSAGE_BEGINSTREAMING : MFVP_MESSAGE_ENDSTREAMING, 0);
+}
