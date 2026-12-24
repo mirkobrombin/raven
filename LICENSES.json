@@ -235,6 +235,7 @@
         "native/guest/raven-dpnet/session.h",
         "native/guest/raven-dpnet/signing.c",
         "native/guest/raven-dpnet/teller.c",
+        "native/guest/raven-dpnet/wire.c",
         "native/guest/raven-dmusic/band.c",
         "native/guest/raven-dmusic/chord.c",
         "native/guest/raven-dmusic/dls.c",
