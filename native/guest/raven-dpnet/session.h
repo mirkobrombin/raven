@@ -92,3 +92,78 @@ typedef struct membership {
 	entry *group, *player;
 	DWORD version;
 } membership;
+
+/* A change of the name table, kept until everybody has it, for whoever hosts next. */
+typedef struct deed {
+	struct deed *next;
+	DWORD version, kind, size;
+	BYTE bytes[];
+} deed;
+
+typedef enum { DOES_CONNECT, DOES_ENUMERATE, DOES_SEND, DOES_CHANGE } deed_kind;
+
+/* What a program started and hears the end of, or waits for. */
+typedef struct operation {
+	struct operation *next;
+	DPNHANDLE handle;
+	deed_kind kind;
+	void *context;
+	HRESULT status;
+	/* The messages that are still on their way. */
+	DWORD left;
+	BOOL quiet, guaranteed;
+	HANDLE waits;
+	DWORD started, rtt, retries;
+	DPN_BUFFER_DESC *buffers;
+	DWORD buffer_count;
+	/* The context of a group that a peer asked the host for. */
+	void *group_context;
+	DPNID made;
+} operation;
+
+/* Looks for hosts. */
+typedef struct search {
+	struct search *next;
+	operation *what;
+	GUID application;
+	BYTE *data;
+	DWORD size, left, pause, patience, due, sent[16];
+	BOOL forever, endless;
+	WORD number;
+	SOCKADDR_IN there;
+	void *context;
+} search;
+
+/* Somebody wants to hear when the program has dealt with a message. */
+typedef struct promise {
+	struct promise *next;
+	DWORD number;
+	line *line;
+	operation *what;
+} promise;
+
+/* Data the program keeps after its handler returned. */
+typedef struct parcel {
+	struct parcel *next;
+	DPNHANDLE handle;
+	BYTE *bytes;
+	DPNID from;
+	DWORD number;
+	/* The sender hears when it is given back. */
+	BOOL answers;
+} parcel;
+
+typedef enum { TO_HOST, TO_PLAYER, FROM_SOMEBODY } link_kind;
+
+/* What the session knows about whoever is at the other end of a line. */
+typedef struct {
+	link_kind kind;
+	DPNID id;
+	entry *player;
+	/* The question to the program whether this one may come in. */
+	struct telling *asks;
+	BOOL welcomed;
+	HRESULT refusal;
+} link;
+
+typedef struct session session;
