@@ -284,6 +284,7 @@
         "native/guest/raven-msxml6/names.c",
         "native/guest/raven-msxml6/names.def",
         "native/guest/raven-odbc32/attributes.c",
+        "native/guest/raven-odbc32/catalog.c",
         "native/guest/raven-odbc32/choose.c",
         "native/guest/raven-odbc32/connect.c",
         "native/guest/raven-odbc32/describe.c",
