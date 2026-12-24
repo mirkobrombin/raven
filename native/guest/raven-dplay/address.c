@@ -90,3 +90,96 @@ HRESULT read_address(const void *bytes, GUID *provider, WCHAR place[256], WORD *
 	*named = parts.named;
 	return status;
 }
+
+HRESULT use_address(session *self, const void *bytes)
+{
+	WCHAR place[256];
+	GUID provider;
+	BOOL named;
+	WORD port;
+	HRESULT status = read_address(bytes, &provider, place, &port, &named);
+	if (FAILED(status))
+		return status;
+	if (!same(&provider, &DPSPGUID_TCPIP))
+		return DPERR_UNAVAILABLE;
+	EnterCriticalSection(&self->lock);
+	if (self->open)
+		status = DPERR_ALREADYINITIALIZED;
+	else {
+		lstrcpyW(self->place, place);
+		self->port = port;
+		self->asks = !named;
+		self->ready = TRUE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- the question to the player ---- */
+
+enum { TEXT = 100, PLACE = 101 };
+
+static INT_PTR CALLBACK place_dialog(HWND window, UINT message, WPARAM first, LPARAM last)
+{
+	switch (message) {
+	case WM_INITDIALOG:
+		SetWindowLongPtrW(window, DWLP_USER, last);
+		SendDlgItemMessageW(window, PLACE, EM_LIMITTEXT, 255, 0);
+		SetFocus(GetDlgItem(window, PLACE));
+		return FALSE;
+	case WM_COMMAND:
+		if (LOWORD(first) == IDOK)
+			GetDlgItemTextW(window, PLACE, (WCHAR *)GetWindowLongPtrW(window, DWLP_USER), 256);
+		if (LOWORD(first) == IDOK || LOWORD(first) == IDCANCEL)
+			EndDialog(window, LOWORD(first));
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static WORD *add_words(WORD *at, const WCHAR *text)
+{
+	const int count = lstrlenW(text) + 1;
+	memcpy(at, text, count * sizeof *at);
+	return at + count;
+}
+
+static WORD *add_item(WORD *at, DWORD style, short x, short y, short width, short height, WORD id, WORD kind, const WCHAR *text)
+{
+	const DLGITEMTEMPLATE item = {style | WS_CHILD | WS_VISIBLE, 0, x, y, width, height, id};
+	at = (WORD *)(((UINT_PTR)at + 3) & ~(UINT_PTR)3);
+	memcpy(at, &item, sizeof item);
+	at += sizeof item / sizeof *at;
+	*at++ = 0xffff;
+	*at++ = kind;
+	at = add_words(at, text);
+	*at++ = 0;
+	return at;
+}
+
+HRESULT ask_place(session *self)
+{
+	enum { BUTTON = 0x80, EDIT = 0x81, LABEL = 0x82 };
+	const DLGTEMPLATE look = {WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER, 0, 4, 0, 0, 220, 92};
+	DWORD room[256] = {0};
+	WORD *at = (WORD *)room;
+	WCHAR place[256] = {0};
+	memcpy(at, &look, sizeof look);
+	at += sizeof look / sizeof *at;
+	*at++ = 0;
+	*at++ = 0;
+	at = add_words(at, L"Find a session");
+	*at++ = 8;
+	at = add_words(at, L"MS Shell Dlg");
+	at = add_item(at, SS_LEFT, 8, 8, 204, 28, TEXT, LABEL, L"Name or IP address of the computer that hosts the session. Leave it empty to look on the local network.");
+	at = add_item(at, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 8, 42, 204, 13, PLACE, EDIT, L"");
+	at = add_item(at, WS_TABSTOP | BS_DEFPUSHBUTTON, 108, 70, 50, 14, IDOK, BUTTON, L"OK");
+	add_item(at, WS_TABSTOP | BS_PUSHBUTTON, 162, 70, 50, 14, IDCANCEL, BUTTON, L"Cancel");
+	if (DialogBoxIndirectParamW(GetModuleHandleW(NULL), (const DLGTEMPLATE *)room, GetActiveWindow(), place_dialog, (LPARAM)place) != IDOK)
+		return DPERR_USERCANCEL;
+	EnterCriticalSection(&self->lock);
+	lstrcpyW(self->place, place);
+	self->asks = FALSE;
+	LeaveCriticalSection(&self->lock);
+	return DP_OK;
+}
