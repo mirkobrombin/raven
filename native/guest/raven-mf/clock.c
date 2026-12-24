@@ -96,3 +96,91 @@ static HRESULT WINAPI work_invoke(IMFAsyncCallback *self, IMFAsyncResult *result
 static IMFAsyncCallbackVtbl work_table = {work_query, work_reference, work_release, work_parameters, work_invoke};
 
 /* ---- telling the sinks ---- */
+
+static HRESULT tell(IMFClockStateSink *sink, const change *change)
+{
+	switch (change->kind) {
+	case STARTS: return IMFClockStateSink_OnClockStart(sink, change->moment, change->offset);
+	case STOPS: return IMFClockStateSink_OnClockStop(sink, change->moment);
+	case PAUSES: return IMFClockStateSink_OnClockPause(sink, change->moment);
+	case RESTARTS: return IMFClockStateSink_OnClockRestart(sink, change->moment);
+	default: return IMFClockStateSink_OnClockSetRate(sink, change->moment, change->rate);
+	}
+}
+
+static void tell_sinks(presentation_clock *clock)
+{
+	EnterCriticalSection(&clock->lock);
+	while (clock->first) {
+		notice *const item = clock->first;
+		if (!(clock->first = item->next))
+			clock->last = NULL;
+		LeaveCriticalSection(&clock->lock);
+		tell(item->sink, &item->change);
+		IMFClockStateSink_Release(item->sink);
+		LocalFree(item);
+		EnterCriticalSection(&clock->lock);
+	}
+	clock->telling = FALSE;
+	LeaveCriticalSection(&clock->lock);
+}
+
+/* The time source hears of a change first and directly; when it is one of the sinks too, once is enough. */
+static void announce(presentation_clock *clock, IMFClockStateSink *sink, change change)
+{
+	notice *const item = sink == clock->source_sink ? NULL : LocalAlloc(LPTR, sizeof *item);
+	if (!item)
+		return;
+	item->sink = sink;
+	IMFClockStateSink_AddRef(sink);
+	item->change = change;
+	if (clock->last)
+		clock->last->next = item;
+	else
+		clock->first = item;
+	clock->last = item;
+	if (!clock->telling)
+		clock->telling = SUCCEEDED(MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &clock->teller.face, NULL));
+}
+
+/* ---- timers ---- */
+
+static HRESULT WINAPI key_query(IUnknown *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!same(iid, &IID_IUnknown))
+		return E_NOINTERFACE;
+	*out = self;
+	IUnknown_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI key_reference(IUnknown *self) { return (ULONG)InterlockedIncrement(&((clock_timer *)self)->references); }
+
+static ULONG WINAPI key_release(IUnknown *self)
+{
+	const LONG left = InterlockedDecrement(&((clock_timer *)self)->references);
+	if (!left)
+		LocalFree(self);
+	return (ULONG)left;
+}
+
+static IUnknownVtbl key_table = {key_query, key_reference, key_release};
+
+static void end_timer(clock_timer *timer, BOOL calls, HRESULT status)
+{
+	if (calls) {
+		IMFAsyncResult_SetStatus(timer->result, status);
+		MFInvokeCallback(timer->result);
+	}
+	IMFAsyncResult_Release(timer->result);
+	IUnknown_Release(&timer->key);
+}
+
+static BOOL shown_time(presentation_clock *clock, LONGLONG *time)
+{
+	MFTIME moment;
+	return clock->source && SUCCEEDED(IMFPresentationTimeSource_GetCorrelatedTime(clock->source, 0, time, &moment));
+}
