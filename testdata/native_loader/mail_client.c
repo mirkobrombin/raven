@@ -74,3 +74,95 @@ static int check_mail(void)
 	CHECK(MAPISendMail(0, 0, &message, 0, 0) == MAPI_E_BAD_RECIPTYPE);
 	return 0;
 }
+
+static int check_files(void)
+{
+	char first[MAX_PATH], second[MAX_PATH], both[2 * MAX_PATH];
+	WCHAR wide[MAX_PATH];
+	MapiFileDescW file = {0};
+	MapiMessageW message = {0};
+	send_wide send;
+	GetTempPathA(MAX_PATH, folder);
+	wsprintfA(first, "%smapi one.txt", folder);
+	wsprintfA(second, "%smapi-two.txt", folder);
+	CHECK(write_file(first, "first") && write_file(second, "second"));
+	/* The files are there for the mail program even when their program deletes them. */
+	wsprintfA(both, "%s;%s", first, second);
+	CHECK(MAPISendDocuments(0, ";", both, "Report.txt;", 0) == SUCCESS_SUCCESS);
+	CHECK(started_with("xdg-email\n--utf8\n--attach\nReport.txt=first\n--attach\nmapi-two.txt=second\nmailto:\nend\n"));
+	MultiByteToWideChar(CP_ACP, 0, first, -1, wide, MAX_PATH);
+	file.lpszPathName = wide;
+	message.lpszSubject = L"\x65e5\x672c";
+	message.nFileCount = 1;
+	message.lpFiles = &file;
+	CHECK((send = (send_wide)(void *)GetProcAddress(GetModuleHandleW(L"mapi32.dll"), "MAPISendMailW")));
+	CHECK(send(0, 0, &message, 0, 0) == SUCCESS_SUCCESS);
+	CHECK(started_with("xdg-email\n--utf8\n--attach\nmapi one.txt=first\nmailto:?subject=%E6%97%A5%E6%9C%AC\nend\n"));
+	DeleteFileA(first);
+	DeleteFileA(second);
+	CHECK(send(0, 0, &message, 0, 0) == MAPI_E_ATTACHMENT_NOT_FOUND);
+	return 0;
+}
+
+static int check_rest(void)
+{
+	MapiRecipDesc *found = NULL;
+	SPropValue values[2] = {{0}}, *copy;
+	IMAPISession *session = (IMAPISession *)1;
+	LHANDLE simple = 0;
+	ULONG size = 0;
+	void *block, *more;
+	CHECK(MAPILogon(0, NULL, NULL, 0, 0, &simple) == SUCCESS_SUCCESS && simple && MAPILogoff(simple, 0, 0, 0) == SUCCESS_SUCCESS);
+	CHECK(MAPIResolveName(0, 0, "nobody", 0, 0, &found) == MAPI_E_UNKNOWN_RECIPIENT && !found);
+	CHECK(MAPIResolveName(0, 0, "a@example.org", 0, 0, &found) == SUCCESS_SUCCESS && !lstrcmpA(found->lpszAddress, "SMTP:a@example.org"));
+	CHECK(MAPIFreeBuffer(found) == S_OK && MAPIFreeBuffer(NULL) == S_OK);
+	CHECK(MAPIAllocateBuffer(100, &block) == S_OK && MAPIAllocateMore(200, block, &more) == S_OK && MAPIAllocateMore(9, block, &more) == S_OK);
+	CHECK(MAPIFreeBuffer(block) == S_OK);
+	CHECK(MAPIInitialize(NULL) == S_OK && MAPILogonEx(0, NULL, NULL, 0, &session) == MAPI_E_LOGON_FAILED && !session);
+	values[0].ulPropTag = PROP_TAG(PT_UNICODE, 0x3001);
+	values[0].Value.lpszW = L"name";
+	values[1].ulPropTag = PROP_TAG(PT_LONG, 0x3002);
+	values[1].Value.l = 7;
+	CHECK(ScCountProps(2, values, &size) == S_OK && size >= 2 * sizeof *values + 10 && MAPIAllocateBuffer(size, (void **)&copy) == S_OK);
+	CHECK(ScCopyProps(2, values, copy, &size) == S_OK && copy[0].Value.lpszW != values[0].Value.lpszW && !lstrcmpW(copy[0].Value.lpszW, L"name"));
+	CHECK(PpropFindProp(copy, 2, PROP_TAG(PT_LONG, 0x3002)) == copy + 1 && copy[1].Value.l == 7 && !PpropFindProp(copy, 2, PROP_TAG(PT_LONG, 0x3001)));
+	MAPIFreeBuffer(copy);
+	MAPIUninitialize();
+	/* What needs a mail client says that there is none. */
+	CHECK(OpenStreamOnFile(NULL, NULL, 0, NULL, NULL, NULL) == MAPI_E_NO_SUPPORT);
+	return 0;
+}
+
+/* The same program once more, with a mail client installed. */
+static int check_client(void)
+{
+	static const char clients[] = "Software\\Clients\\Mail", client[] = "Software\\Clients\\Mail\\Test mail";
+	char path[MAX_PATH], program[MAX_PATH], command[MAX_PATH + 16];
+	STARTUPINFOA startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	DWORD code = 1;
+	int length = GetModuleFileNameA(NULL, program, MAX_PATH);
+	lstrcpyA(path, program);
+	while (length && path[length - 1] != '\\')
+		--length;
+	lstrcpyA(path + length, "mail-program.dll");
+	CHECK(!RegSetKeyValueA(HKEY_CURRENT_USER, clients, NULL, REG_SZ, "Test mail", 10));
+	CHECK(!RegSetKeyValueA(HKEY_LOCAL_MACHINE, client, "DLLPath", REG_SZ, path, lstrlenA(path) + 1));
+	wsprintfA(command, "\"%s\" client", program);
+	CHECK(CreateProcessA(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process));
+	CHECK(!WaitForSingleObject(process.hProcess, 30000) && GetExitCodeProcess(process.hProcess, &code));
+	RegDeleteTreeA(HKEY_CURRENT_USER, clients);
+	RegDeleteTreeA(HKEY_LOCAL_MACHINE, client);
+	return code;
+}
+
+static int use_client(void)
+{
+	MapiMessage message = {0};
+	message.nFileCount = 3;
+	LHANDLE session = 0;
+	CHECK(MAPISendMail(0, 0, &message, 0, 0) == 73);
+	/* What the client does not have stays ours. */
+	CHECK(MAPILogon(0, NULL, NULL, 0, 0, &session) == SUCCESS_SUCCESS && session);
+	return 0;
+}
