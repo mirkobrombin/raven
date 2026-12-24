@@ -368,3 +368,89 @@ static HRESULT WINAPI address_set_equal(IDirectPlay8Address *face, IDirectPlay8A
 	clear(of(face));
 	return leave(of(face), copy_parts(of(face), of(other)));
 }
+
+static HRESULT WINAPI address_is_equal(IDirectPlay8Address *face, IDirectPlay8Address *other)
+{
+	address *const self = of(face), *const with = other ? of(other) : NULL;
+	HRESULT status = DPNSUCCESS_EQUAL;
+	DWORD count = 0;
+	const part *one;
+	if (!other || other->lpVtbl != &address_table)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	for (one = self->parts; one; one = one->next, ++count) {
+		const part *const like = *find(with, one->name);
+		if (!like || like->type != one->type || like->size != one->size || memcmp(like->data, one->data, one->size))
+			status = DPNSUCCESS_NOTEQUAL;
+	}
+	for (one = with->parts; one; one = one->next)
+		--count;
+	if (count || self->user_size != with->user_size || (self->user_size && memcmp(self->user, with->user, self->user_size)))
+		status = DPNSUCCESS_NOTEQUAL;
+	return leave(self, status);
+}
+
+static HRESULT WINAPI address_clear(IDirectPlay8Address *face)
+{
+	EnterCriticalSection(&of(face)->lock);
+	clear(of(face));
+	return leave(of(face), DPN_OK);
+}
+
+static HRESULT WINAPI address_url(IDirectPlay8Address *face, WCHAR *out, DWORD *length)
+{
+	address *const self = of(face);
+	DWORD needed;
+	BOOL fits;
+	if (!length || (*length && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	needed = write_url(self, NULL, 0);
+	fits = *length >= needed;
+	if (fits)
+		write_url(self, out, needed);
+	*length = needed;
+	return leave(self, fits ? DPN_OK : DPNERR_BUFFERTOOSMALL);
+}
+
+static HRESULT WINAPI address_url_a(IDirectPlay8Address *face, CHAR *out, DWORD *length)
+{
+	DWORD needed = 0, index;
+	WCHAR *wide;
+	HRESULT status;
+	if (!length || (*length && !out))
+		return DPNERR_INVALIDPOINTER;
+	address_url(face, NULL, &needed);
+	if (*length < needed) {
+		*length = needed;
+		return DPNERR_BUFFERTOOSMALL;
+	}
+	if (!(wide = make_room(needed * sizeof *wide)))
+		return DPNERR_OUTOFMEMORY;
+	/* Everything that is no plain letter is escaped. */
+	if (SUCCEEDED(status = address_url(face, wide, &needed)))
+		for (index = 0; index < needed; ++index)
+			out[index] = (char)wide[index];
+	*length = needed;
+	give_back(wide);
+	return status;
+}
+
+static HRESULT WINAPI address_part(IDirectPlay8Address *face, const WCHAR *name, void *out, DWORD *size, DWORD *type)
+{
+	address *const self = of(face);
+	const part *one;
+	if (!name || !size || !type || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!(one = *find(self, name)))
+		return leave(self, DPNERR_DOESNOTEXIST);
+	*type = one->type;
+	return leave(self, give(one->data, one->size, out, size));
+}
+
+static HRESULT get_identity(address *self, const WCHAR *name, GUID *out)
+{
+	DWORD size = sizeof *out, type;
+	return out ? address_part(&self->face, name, out, &size, &type) : DPNERR_INVALIDPOINTER;
+}
