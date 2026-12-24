@@ -237,3 +237,74 @@ static entry *admit(session *self, line *who, const view *hello)
 	give_back(url);
 	return player_of(self, one.id);
 }
+
+static HRESULT check_hello(const session *self, const view *what)
+{
+	const DWORD flags = number_at(what, 4), version = number_at(what, 8);
+	const BYTE *piece;
+	DWORD size, at;
+	GUID identity;
+	WCHAR *password;
+	BOOL right;
+	if (self->moves || self->state == LEAVES)
+		return DPNERR_ALREADYCLOSING;
+	if (!is_hosting(self))
+		return DPNERR_NOTHOST;
+	if (what->size < 84)
+		return DPNERR_GENERIC;
+	if (!(flags & (self->role == IS_PEER ? 4 : 2)))
+		return DPNERR_INVALIDINTERFACE;
+	if (!version || version > NET_VERSION)
+		return DPNERR_INVALIDVERSION;
+	for (at = 12; at < 52; at += 8)
+		if (!piece_at(what, at, &piece, &size))
+			return DPNERR_GENERIC;
+	memcpy(&identity, what->bytes + 52, sizeof identity);
+	if (!same(&identity, &GUID_NULL) && !same(&identity, &self->about.guidInstance))
+		return DPNERR_INVALIDINSTANCE;
+	memcpy(&identity, what->bytes + 68, sizeof identity);
+	if (!same(&identity, &GUID_NULL) && !same(&identity, &self->about.guidApplication))
+		return DPNERR_INVALIDAPPLICATION;
+	if (self->about.dwFlags & DPNSESSION_REQUIREPASSWORD) {
+		piece_at(what, 28, &piece, &size);
+		password = text_of(piece, size);
+		right = !lstrcmpW(password ? password : L"", self->about.pwszPassword ? self->about.pwszPassword : L"");
+		give_back(password);
+		if (!right)
+			return DPNERR_INVALIDPASSWORD;
+	}
+	return self->about.dwMaxPlayers && count_players(self) >= self->about.dwMaxPlayers ? DPNERR_SESSIONFULL : DPN_OK;
+}
+
+/* The program answered whether it takes the newcomer. */
+static void after_question(session *self, telling *one, HRESULT answer)
+{
+	const view hello = {one->bytes, one->size};
+	void *const reply = one->what.asks.pvReplyData;
+	const DWORD size = reply ? one->what.asks.dwReplyDataSize : 0;
+	link *const at = one->line ? one->line->context : NULL;
+	HRESULT status = DPN_OK;
+	entry *made;
+	if (one->what.asks.pAddressPlayer)
+		IDirectPlay8Address_Release(one->what.asks.pAddressPlayer);
+	if (one->what.asks.pAddressDevice)
+		IDirectPlay8Address_Release(one->what.asks.pAddressDevice);
+	if (at)
+		at->asks = NULL;
+	if (FAILED(answer)) {
+		if (at)
+			refuse(self, one->line, DPNERR_HOSTREJECTEDCONNECTION, reply, size);
+	} else if (!at || FAILED(status = check_hello(self, &hello)) || !(made = admit(self, one->line, &hello))) {
+		tell_aborted(self, one->what.asks.pvPlayerContext);
+		if (at)
+			refuse(self, one->line, FAILED(status) ? status : DPNERR_GENERIC, NULL, 0);
+	} else {
+		made->context = one->what.asks.pvPlayerContext;
+		made->line = one->line;
+		made->there = one->line->there;
+		at->player = made;
+		at->id = made->id;
+		send_welcome(self, made, reply, size);
+	}
+	send_back(self, reply, one->what.asks.pvReplyContext, DPN_OK);
+}
