@@ -352,3 +352,93 @@ static int check_groups(void)
 	CHECK(shown.player.dwDataSize == 6 && !lstrcmpA(shown.player.pvData, "seven") && !shown.player.dwPlayerFlags);
 	return 0;
 }
+
+static int check_peers(void)
+{
+	IDirectPlay8Address *device;
+	DWORD index, size = 0;
+	event one;
+	int line;
+	if ((line = make_peer(0, L"First")) || (line = make_peer(1, L"Second")) || (line = make_peer(2, L"Third")))
+		return line;
+	CHECK(new_address(NULL, PORT, &device) == S_OK);
+	CHECK(IDirectPlay8Peer_Host(peers[0], &about, &device, 1, NULL, NULL, NULL, 0) == S_OK);
+	IDirectPlay8Address_Release(device);
+	CHECK(hears(&ears[0], DPN_MSGID_CREATE_PLAYER, &one));
+	ears[0].own = one.id;
+	if ((line = check_search()) || (line = join(1)) || (line = join(2)))
+		return line;
+	/* Each has heard of itself and of the other two. */
+	for (index = 0; index < 3; ++index)
+		CHECK((!index || hears(&ears[index], DPN_MSGID_CREATE_PLAYER, &one)) && hears(&ears[index], DPN_MSGID_CREATE_PLAYER, &one) &&
+			hears(&ears[index], DPN_MSGID_CREATE_PLAYER, &one));
+	CHECK(IDirectPlay8Peer_GetApplicationDesc(peers[2], NULL, &size, 0) == DPNERR_BUFFERTOOSMALL && size > sizeof about);
+	if ((line = check_messages()) || (line = check_groups()))
+		return line;
+	/* The oldest of those who stay is the next host, who may then end everything; the group stays, since its owner does. */
+	CHECK(IDirectPlay8Peer_Close(peers[0], 0) == S_OK);
+	for (index = 1; index < 3; ++index) {
+		CHECK(hears(&ears[index], DPN_MSGID_DESTROY_PLAYER, &one) && one.id == ears[0].own && one.context == (void *)(ULONG_PTR)(ears[0].own ^ 0x55));
+		CHECK(hears(&ears[index], DPN_MSGID_HOST_MIGRATE, &one) && one.id == ears[1].own && heard_nothing(&ears[index], DPN_MSGID_DESTROY_GROUP));
+	}
+	CHECK(IDirectPlay8Peer_TerminateSession(peers[2], NULL, 0, 0) == DPNERR_NOTHOST);
+	CHECK(IDirectPlay8Peer_TerminateSession(peers[1], "bye", 4, 0) == S_OK);
+	CHECK(hears(&ears[2], DPN_MSGID_TERMINATE_SESSION, &one) && one.status == DPNERR_HOSTTERMINATEDSESSION && one.size == 4 && !lstrcmpA(one.bytes, "bye"));
+	for (index = 0; index < 3; ++index)
+		CHECK(!IDirectPlay8Peer_Release(peers[index]));
+	return 0;
+}
+
+/* ---- a server ---- */
+
+static int check_server(void)
+{
+	DPN_APPLICATION_DESC open = {.dwSize = sizeof open, .dwFlags = DPNSESSION_CLIENT_SERVER, .guidApplication = OUR_GAME};
+	DPN_BUFFER_DESC part = {5, (BYTE *)"tick"};
+	IDirectPlay8Address *device, *host;
+	IDirectPlay8Server *server;
+	IDirectPlay8Client *client;
+	event one;
+	forget(&ears[0]);
+	forget(&ears[1]);
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8Server, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8Server, (void **)&server) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8Client, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8Client, (void **)&client) == S_OK);
+	CHECK(IDirectPlay8Server_Initialize(server, &ears[0], hear, 0) == S_OK && IDirectPlay8Client_Initialize(client, &ears[1], hear, 0) == S_OK);
+	CHECK(new_address(NULL, PORT + 1, &device) == S_OK && new_address(L"127.0.0.1", PORT + 1, &host) == S_OK);
+	CHECK(IDirectPlay8Server_Host(server, &open, &device, 1, NULL, NULL, NULL, 0) == S_OK && hears(&ears[0], DPN_MSGID_CREATE_PLAYER, &one));
+	IDirectPlay8Address_Release(device);
+	CHECK(new_address(NULL, 0, &device) == S_OK);
+	CHECK(IDirectPlay8Client_Connect(client, &open, host, device, NULL, NULL, hello, sizeof hello, NULL, NULL, DPNCONNECT_SYNC) == S_OK);
+	CHECK(hears(&ears[0], DPN_MSGID_CREATE_PLAYER, &one));
+	CHECK(IDirectPlay8Server_SendTo(server, one.id, &part, 1, 0, NULL, NULL, DPNSEND_SYNC | DPNSEND_GUARANTEED) == S_OK);
+	CHECK(hears(&ears[1], DPN_MSGID_RECEIVE, &one) && !lstrcmpA(one.bytes, "tick"));
+	CHECK(IDirectPlay8Client_Send(client, &part, 1, 0, NULL, NULL, DPNSEND_SYNC) == S_OK && hears(&ears[0], DPN_MSGID_RECEIVE, &one));
+	CHECK(IDirectPlay8Server_DestroyClient(server, one.id, "out", 4, 0) == S_OK);
+	CHECK(hears(&ears[1], DPN_MSGID_TERMINATE_SESSION, &one) && one.size == 4 && !lstrcmpA(one.bytes, "out"));
+	CHECK(hears(&ears[0], DPN_MSGID_DESTROY_PLAYER, &one) && one.number == DPNDESTROYPLAYERREASON_HOSTDESTROYEDPLAYER);
+	CHECK(!IDirectPlay8Client_Release(client) && !IDirectPlay8Server_Release(server));
+	IDirectPlay8Address_Release(host);
+	IDirectPlay8Address_Release(device);
+	return 0;
+}
+
+/* ---- a lobby ---- */
+
+static HRESULT WINAPI hear_lobby(void *context, DWORD kind, void *message)
+{
+	ear *const self = context;
+	if (kind == DPL_MSGID_CONNECT) {
+		const DPL_MESSAGE_CONNECT *const one = message;
+		const DPL_CONNECTION_SETTINGS *const how = one->pdplConnectionSettings;
+		const BOOL right = how && how->dwFlags == DPLCONNECTSETTINGS_HOST && how->pwszPlayerName && !lstrcmpW(how->pwszPlayerName, L"Somebody") &&
+			how->pdp8HostAddress && IsEqualGUID(&how->dpnAppDesc.guidApplication, &OUR_GAME);
+		note(self, (event){kind, right, one->dwLobbyConnectDataSize, one->hConnectId}, one->pvLobbyConnectData);
+	} else if (kind == DPL_MSGID_RECEIVE) {
+		const DPL_MESSAGE_RECEIVE *const one = message;
+		note(self, (event){kind, .size = one->dwBufferSize, .id = one->hSender}, one->pBuffer);
+	} else if (kind == DPL_MSGID_SESSION_STATUS)
+		note(self, (event){kind, ((const DPL_MESSAGE_SESSION_STATUS *)message)->dwStatus}, NULL);
+	else
+		note(self, (event){kind}, NULL);
+	return DPN_OK;
+}
