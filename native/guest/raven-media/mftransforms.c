@@ -94,3 +94,98 @@ static WCHAR *put_guid(WCHAR *out, REFGUID id)
 	lstrcpynW(out, braced + 1, GUID_TEXT);
 	return out + GUID_TEXT - 1;
 }
+
+static void class_key(WCHAR *out, const WCHAR *root, REFGUID first, REFGUID second)
+{
+	lstrcpyW(out, root);
+	out = put_guid(out + lstrlenW(out), first);
+	if (second) {
+		*out++ = L'\\';
+		put_guid(out, second);
+	}
+}
+
+static BOOL read_guid(const WCHAR *text, GUID *out)
+{
+	WCHAR braced[GUID_TEXT + 2] = L"{";
+	if (lstrlenW(text) != GUID_TEXT - 1)
+		return FALSE;
+	lstrcatW(braced, text);
+	lstrcatW(braced, L"}");
+	return SUCCEEDED(CLSIDFromString(braced, out));
+}
+
+/* A value of a key in memory of the caller's, NULL where there is none. */
+static void *read_value(HKEY key, const WCHAR *name, DWORD wanted, DWORD *size)
+{
+	DWORD type = 0;
+	void *value;
+	*size = 0;
+	if (RegQueryValueExW(key, name, NULL, &type, NULL, size) || type != wanted || !(value = CoTaskMemAlloc(*size + sizeof(WCHAR))))
+		return NULL;
+	if (RegQueryValueExW(key, name, NULL, NULL, value, size)) {
+		CoTaskMemFree(value);
+		return NULL;
+	}
+	*(WCHAR *)((BYTE *)value + (*size & ~1u)) = 0;
+	return value;
+}
+
+static HRESULT read_transform(REFCLSID id, transform **out)
+{
+	static const WCHAR *const names[2] = {L"InputTypes", L"OutputTypes"};
+	WCHAR path[sizeof TRANSFORMS + GUID_TEXT];
+	transform *self;
+	DWORD size;
+	unsigned side;
+	void *value;
+	LSTATUS failed;
+	HKEY key;
+	class_key(path, TRANSFORMS, id, NULL);
+	if ((failed = RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key)))
+		return HRESULT_FROM_WIN32(failed);
+	if (!(self = CoTaskMemAlloc(sizeof *self))) {
+		RegCloseKey(key);
+		return E_OUTOFMEMORY;
+	}
+	memset(self, 0, sizeof *self);
+	self->id = *id;
+	self->name = read_value(key, NULL, REG_SZ, &size);
+	for (side = TAKES; side <= MAKES; ++side) {
+		self->types[side] = read_value(key, names[side], REG_BINARY, &size);
+		self->counts[side] = self->types[side] ? size / sizeof *self->types[side] : 0;
+	}
+	if ((value = read_value(key, L"MFTFlags", REG_DWORD, &size))) {
+		self->flags = *(DWORD *)value;
+		CoTaskMemFree(value);
+	}
+	if ((value = read_value(key, L"Attributes", REG_BINARY, &size))) {
+		if (SUCCEEDED(MFCreateAttributes(&self->attributes, 1)))
+			MFInitAttributesFromBlob(self->attributes, value, size);
+		CoTaskMemFree(value);
+	}
+	RegCloseKey(key);
+	*out = self;
+	return S_OK;
+}
+
+static LSTATUS write_transform(HKEY key, const transform *self)
+{
+	LSTATUS failed = RegSetValueExW(key, NULL, 0, REG_SZ, (const BYTE *)self->name, (lstrlenW(self->name) + 1) * sizeof(WCHAR));
+	UINT8 *bytes;
+	UINT32 size;
+	if (!failed && self->counts[TAKES])
+		failed = RegSetValueExW(key, L"InputTypes", 0, REG_BINARY, (const BYTE *)self->types[TAKES], self->counts[TAKES] * sizeof(MFT_REGISTER_TYPE_INFO));
+	if (!failed && self->counts[MAKES])
+		failed = RegSetValueExW(key, L"OutputTypes", 0, REG_BINARY, (const BYTE *)self->types[MAKES], self->counts[MAKES] * sizeof(MFT_REGISTER_TYPE_INFO));
+	if (!failed && self->flags)
+		failed = RegSetValueExW(key, L"MFTFlags", 0, REG_DWORD, (const BYTE *)&self->flags, sizeof self->flags);
+	if (failed || !self->attributes || FAILED(MFGetAttributesAsBlobSize(self->attributes, &size)))
+		return failed;
+	if (!(bytes = CoTaskMemAlloc(size)))
+		return ERROR_OUTOFMEMORY;
+	if (SUCCEEDED(MFGetAttributesAsBlob(self->attributes, bytes, size)))
+		failed = RegSetValueExW(key, L"Attributes", 0, REG_BINARY, bytes, size);
+	CoTaskMemFree(bytes);
+	return failed;
+}
