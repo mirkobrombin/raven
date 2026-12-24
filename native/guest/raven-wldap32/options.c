@@ -83,3 +83,59 @@ static ULONG give_feature(LDAPAPIFeatureInfoW *out, BOOL narrow)
 	out->ldapaif_version = known ? LDAP_API_FEATURE_VIRTUAL_LIST_VIEW : 0;
 	return known ? LDAP_SUCCESS : LDAP_NOT_SUPPORTED;
 }
+
+static ULONG get_option(connection *self, int option, void *out, BOOL narrow)
+{
+	const ULONG *const number = number_at(self, option);
+	const BOOL *const flag = switch_at(self, option);
+	if (number || flag) {
+		*(ULONG *)out = number ? *number : (ULONG)*flag;
+		return LDAP_SUCCESS;
+	}
+	switch (option) {
+	case LDAP_OPT_API_INFO: return give_library(out, narrow);
+	case LDAP_OPT_API_FEATURE_INFO: return give_feature(out, narrow);
+	case LDAP_OPT_DESC: *(SOCKET *)out = self->socket; return LDAP_SUCCESS;
+	case LDAP_OPT_VERSION: *(ULONG *)out = self->public.ld_version; return LDAP_SUCCESS;
+	case LDAP_OPT_REFERRALS: *(ULONG *)out = (self->public.ld_options & LDAP_OPT_CHASE_REFERRALS) != 0; return LDAP_SUCCESS;
+	case LDAP_OPT_RESTART:
+	case LDAP_OPT_AUTO_RECONNECT: *(ULONG *)out = TRUE; return LDAP_SUCCESS;
+	case LDAP_OPT_SSL: *(ULONG *)out = self->secure || self->tls.works; return LDAP_SUCCESS;
+	case LDAP_OPT_HOST_REACHABLE: *(ULONG *)out = self->connected && !self->lost; return LDAP_SUCCESS;
+	case LDAP_OPT_ROOTDSE_CACHE: *(ULONG *)out = FALSE; return LDAP_SUCCESS;
+	case LDAP_OPT_HOST_NAME: return give_text(out, self->host ? self->host : self->hosts, narrow);
+	case LDAP_OPT_ERROR_STRING: return give_text(out, self->said ? self->said : ldap_err2stringA(self->public.ld_errno), narrow);
+	case LDAP_OPT_SERVER_ERROR: return give_text(out, self->said, narrow);
+	case LDAP_OPT_DNSDOMAIN_NAME: return give_text(out, self->domain, narrow);
+	case LDAP_OPT_SASL_METHOD: return give_text(out, self->mechanism ? self->mechanism : "GSS-SPNEGO", narrow);
+	/* The number that Windows writes at the head of its texts, as "80090308: LdapErr: ...". */
+	case LDAP_OPT_SERVER_EXT_ERROR: {
+		const char *at = self->said;
+		ULONG value = 0;
+		for (; at && *at && *at != ':'; ++at)
+			value = value << 4 | (*at <= '9' ? *at - '0' : (*at | 32) - 'a' + 10);
+		*(ULONG *)out = value;
+		return LDAP_SUCCESS;
+	}
+	case LDAP_OPT_SSL_INFO:
+		return self->tls.works && QueryContextAttributesW(&self->tls.context, SECPKG_ATTR_CONNECTION_INFO, out) == SEC_E_OK ? LDAP_SUCCESS : LDAP_UNAVAILABLE;
+	case LDAP_OPT_SECURITY_CONTEXT:
+		if (!self->signature.has_context)
+			return LDAP_UNAVAILABLE;
+		*(CtxtHandle *)out = self->signature.context;
+		return LDAP_SUCCESS;
+	case LDAP_OPT_CLIENT_CERTIFICATE: *(QUERYCLIENTCERT **)out = self->asks_certificate; return LDAP_SUCCESS;
+	case LDAP_OPT_SERVER_CERTIFICATE: *(VERIFYSERVERCERT **)out = self->checks_certificate; return LDAP_SUCCESS;
+	case LDAP_OPT_REFERRAL_CALLBACK: *(LDAP_REFERRAL_CALLBACK *)out = self->callbacks; return LDAP_SUCCESS;
+	}
+	return LDAP_PARAM_ERROR;
+}
+
+static ULONG set_references(connection *self, const void *value)
+{
+	const ULONG chosen = switched(value), all = LDAP_CHASE_SUBORDINATE_REFERRALS | LDAP_CHASE_EXTERNAL_REFERRALS;
+	self->public.ld_options &= ~(LDAP_OPT_CHASE_REFERRALS | all);
+	if (chosen)
+		self->public.ld_options |= LDAP_OPT_CHASE_REFERRALS | (chosen & all ? chosen & all : all);
+	return LDAP_SUCCESS;
+}
