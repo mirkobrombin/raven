@@ -88,3 +88,93 @@ static state *leader_at(performance *self, MUSIC_TIME time)
 	}
 	return found;
 }
+
+static void drop_state(performance *self, DWORD index)
+{
+	state *const gone = self->states[index];
+	memmove(&self->states[index], &self->states[index + 1], (--self->state_count - index) * sizeof *self->states);
+	close_state(gone);
+	gone->performance = NULL;
+	thing_release(&gone->thing);
+}
+
+static void play_on(performance *self)
+{
+	const MUSIC_TIME now = music_now(self);
+	const MUSIC_TIME until = to_music(self, clock_now() + (REFERENCE_TIME)self->prepare * 10000);
+	MUSIC_TIME last = now;
+	DWORD index;
+	BOOL primary = FALSE;
+	for (index = 0; index < self->state_count; ++index)
+		advance_state(self->states[index], until);
+	/* A state stays until its messages are over, for a moment longer than it sounds. */
+	for (index = self->state_count; index--;) {
+		state *const one = self->states[index];
+		if (one->primary && (!one->over || one->end > now))
+			primary = TRUE;
+		if (one->over && one->primary)
+			last = max(last, one->end);
+		if (one->over && one->end + DMUS_PPQ < now)
+			drop_state(self, index);
+	}
+	if (self->sounding && !primary) {
+		self->sounding = FALSE;
+		notify(self, NULL, &GUID_NOTIFICATION_PERFORMANCE, DMUS_NOTIFICATION_MUSICSTOPPED, last, 0, 0);
+	}
+}
+
+static DWORD WINAPI performance_main(void *parameter)
+{
+	performance *const self = parameter;
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+	while (!self->over) {
+		EnterCriticalSection(&self->lock);
+		play_on(self);
+		LeaveCriticalSection(&self->lock);
+		deliver_due(self);
+		WaitForSingleObject(self->wake, 5);
+	}
+	return 0;
+}
+
+/* ---- life ---- */
+
+static HRESULT start_performance(performance *self, IDirectMusic **music, IDirectSound *output, HWND window)
+{
+	HRESULT status;
+	if (self->ready)
+		return DMUS_E_ALREADY_INITED;
+	if (!output && music && *music)
+		output = output_of(*music);
+	if (FAILED(status = open_output(output, window, &self->output)))
+		return status;
+	self->window = window;
+	if (music && *music) {
+		self->music = *music;
+		IDirectMusic_AddRef(self->music);
+	} else if (FAILED(status = new_music(&IID_IDirectMusic, (void **)&self->music))) {
+		return status;
+	}
+	IDirectMusic_SetDirectSound(self->music, self->output, window);
+	if (music && !*music) {
+		*music = self->music;
+		IDirectMusic_AddRef(*music);
+	}
+	if (!(self->tempos = LocalAlloc(LPTR, sizeof *self->tempos)) || !(self->wake = CreateEventW(NULL, FALSE, FALSE, NULL)))
+		return E_OUTOFMEMORY;
+	self->tempo_count = 1;
+	self->tempos[0].tempo = 120;
+	self->tempos[0].time = clock_now();
+	self->ready = TRUE;
+	self->over = FALSE;
+	if (!(self->thread = CreateThread(NULL, 0, performance_main, self, 0, NULL))) {
+		self->ready = FALSE;
+		return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_init(IDirectMusicPerformance8 *self, IDirectMusic **music, IDirectSound *output, HWND window)
+{
+	return start_performance(of_performance(self), music, output, window);
+}
