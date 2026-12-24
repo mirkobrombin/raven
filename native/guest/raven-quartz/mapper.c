@@ -275,3 +275,91 @@ static HRESULT open_key(const WCHAR *path, HKEY *out)
 {
 	return registry_result(RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, out, NULL));
 }
+
+static HRESULT WINAPI face_category(IFilterMapper3 *self, REFCLSID category, DWORD merit, LPCWSTR name)
+{
+	WCHAR path[256], text[40];
+	HRESULT status;
+	HKEY key;
+	(void)self;
+	StringFromGUID2(category, text, ARRAYSIZE(text));
+	key_of(&CLSID_ActiveMovieCategories, text, path);
+	if (FAILED(status = open_key(path, &key)))
+		return status;
+	status = set_text(key, L"FriendlyName", name ? name : L"");
+	set_text(key, L"CLSID", text);
+	RegSetValueExW(key, L"Merit", 0, REG_DWORD, (const BYTE *)&merit, sizeof merit);
+	RegCloseKey(key);
+	return status;
+}
+
+/* A filter without an instance is known by its class. */
+static void instance_key(const CLSID *category, const WCHAR *instance, REFCLSID filter, WCHAR path[256], WCHAR name[160])
+{
+	if (instance && *instance)
+		lstrcpynW(name, instance, 160);
+	else
+		StringFromGUID2(filter, name, 40);
+	key_of(category ? category : &CLSID_LegacyAmFilterCategory, name, path);
+}
+
+static HRESULT WINAPI face_unregister(IFilterMapper3 *self, const CLSID *category, LPCOLESTR instance, REFCLSID filter)
+{
+	WCHAR path[256], name[160];
+	(void)self;
+	instance_key(category, instance, filter, path, name);
+	return registry_result(RegDeleteTreeW(HKEY_CLASSES_ROOT, path));
+}
+
+static HRESULT WINAPI face_register(IFilterMapper3 *self, REFCLSID filter, LPCWSTR friendly, IMoniker **moniker, const CLSID *category, LPCOLESTR instance,
+	const REGFILTER2 *about)
+{
+	WCHAR path[256], name[160], text[40];
+	HRESULT status;
+	BYTE *data;
+	DWORD size;
+	HKEY key;
+	(void)self;
+	if (!about || !friendly)
+		return E_POINTER;
+	if (about->dwVersion != 1 && about->dwVersion != 2)
+		return E_INVALIDARG;
+	instance_key(category, instance, filter, path, name);
+	if (FAILED(status = pack(about, &data, &size)))
+		return status;
+	if (SUCCEEDED(status = open_key(path, &key))) {
+		StringFromGUID2(filter, text, ARRAYSIZE(text));
+		if (SUCCEEDED(status = set_text(key, L"FriendlyName", friendly)) && SUCCEEDED(status = set_text(key, L"CLSID", text)))
+			status = registry_result(RegSetValueExW(key, L"FilterData", 0, REG_BINARY, data, size));
+		RegCloseKey(key);
+	}
+	LocalFree(data);
+	/* A device that was found names itself, and hears nothing back. */
+	if (SUCCEEDED(status) && moniker && !*moniker)
+		status = make_moniker(category ? category : &CLSID_LegacyAmFilterCategory, name, NULL, moniker);
+	return status;
+}
+
+static HRESULT WINAPI face_matching(IFilterMapper3 *self, IEnumMoniker **out, DWORD flags, BOOL exact, DWORD merit, BOOL needs_input, DWORD inputs,
+	const GUID *input_types, const REGPINMEDIUM *input_medium, const CLSID *input_category, BOOL shows, BOOL needs_output, DWORD outputs,
+	const GUID *output_types, const REGPINMEDIUM *output_medium, const CLSID *output_category)
+{
+	const search wanted = {exact, needs_input, shows, needs_output, merit, inputs, outputs, input_types, output_types};
+	IMoniker **found;
+	ULONG count;
+	HRESULT status;
+	(void)self, (void)flags, (void)input_medium, (void)input_category, (void)output_medium, (void)output_category;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = look_for(&wanted, &found, &count)))
+		return status;
+	return list_monikers(found, count, out);
+}
+
+static HRESULT WINAPI face_devices(IFilterMapper3 *self, ICreateDevEnum **out)
+{
+	return (void)self, out ? CoCreateInstance(&CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, &IID_ICreateDevEnum, (void **)out) : E_POINTER;
+}
+
+static IFilterMapper3Vtbl face_table = {face_query, face_reference, face_release, face_category, face_unregister, face_register, face_matching, face_devices};
