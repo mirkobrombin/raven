@@ -3820,7 +3820,18 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 	}
 	const uint64_t fault_address = signal == SIGSEGV || signal == SIGBUS || signal == SIGILL || signal == SIGFPE ?
 		reinterpret_cast<uint64_t>(info.si_addr) : 0;
-	return {NativeStop::fault, registers.rax, registers.rip, signal, fault_address, info.si_code};
+	NativeResult stopped{NativeStop::fault, registers.rax, registers.rip, signal, fault_address, info.si_code};
+	// Guest memory up to `size` bytes, or up to the end of the page where the next one cannot be read.
+	const auto read = [this](uint64_t address, size_t size) {
+		for (const size_t count : {size, std::min<size_t>(size, 4096 - address % 4096)})
+			try {
+				return read_memory(address, count);
+			} catch (const std::runtime_error &) {
+			}
+		return std::vector<uint8_t>();
+	};
+	stopped.fault = linux_processor_fault({signal, info, registers, !x86, agent::processor_trap(child.pid()), read, [this] { return context().xstate; }});
+	return stopped;
 }
 
 void NativeProcess::set_api_argument(size_t index, uint32_t value)

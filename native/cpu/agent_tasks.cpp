@@ -490,6 +490,15 @@ const uint32_t *stop_word(pid_t task)
 	return found ? state_word(*found) : nullptr;
 }
 
+std::optional<ProcessorTrap> processor_trap(pid_t task)
+{
+	const auto found = find(task);
+	const ucontext_t *const context = found ? frame(*found) : nullptr;
+	if (!context)
+		return std::nullopt;
+	return ProcessorTrap{uint64_t(context->uc_mcontext.gregs[REG_TRAPNO]), uint64_t(context->uc_mcontext.gregs[REG_ERR])};
+}
+
 bool stop_read(pid_t task)
 {
 	const auto found = find(task);

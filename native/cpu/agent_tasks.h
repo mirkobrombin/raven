@@ -1,9 +1,11 @@
 #pragma once
 
 #include "agent_context.h"
+#include "linux_fault.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <sys/ptrace.h>
 #include <sys/types.h>
 
@@ -82,6 +84,8 @@ int interrupt(pid_t task);
 int end(pid_t task);
 // Whether a held task has stopped, so wait would not block.
 bool stopped(pid_t task);
+// The processor's account of the exception a held task stopped at, from its signal frame; nothing for any other task.
+std::optional<ProcessorTrap> processor_trap(pid_t task);
 // Whether a held task stands at a stop that was read already and nothing resumed it since: it stays there until it is resumed.
 bool stop_read(pid_t task);
 // The word a held task's handler sets to posted (agent.h) as the task stops, for a loop that looks at it many times; null for any

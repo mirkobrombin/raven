@@ -1,5 +1,6 @@
 #pragma once
 
+#include "processor_fault.h"
 #include "processor_profile.h"
 #include "pe/loaded_image.h"
 #include "pe/module_set.h"
@@ -30,6 +31,8 @@ struct NativeResult {
 	int signal_code = 0;
 	uint32_t exception_flags = 0;
 	std::vector<uint64_t> exception_information{};
+	// For a stop at a fault: what the processor found wrong.
+	ProcessorFault fault{};
 };
 
 struct NativeContext {
