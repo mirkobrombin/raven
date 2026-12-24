@@ -88,3 +88,88 @@ REFERENCE_TIME to_reference(performance *self, MUSIC_TIME time)
 	const tempo_change *const change = change_at(self, time);
 	return change->time + (REFERENCE_TIME)((double)(time - change->music) * tick_of(self, change->tempo));
 }
+
+MUSIC_TIME to_music(performance *self, REFERENCE_TIME time)
+{
+	DWORD index = self->tempo_count;
+	double ticks;
+	while (index > 1 && self->tempos[index - 1].time > time)
+		--index;
+	ticks = (double)(time - self->tempos[index - 1].time) / tick_of(self, self->tempos[index - 1].tempo);
+	return self->tempos[index - 1].music + (MUSIC_TIME)(ticks < 0 ? ticks - 0.5 : ticks + 0.5);
+}
+
+double tempo_at(const performance *self, MUSIC_TIME time, MUSIC_TIME *next)
+{
+	const tempo_change *const change = change_at(self, time);
+	if (next)
+		*next = change + 1 < self->tempos + self->tempo_count ? change[1].music - time : 0;
+	return change->tempo;
+}
+
+/* Sets the times that follow a change of the tempo right, those of the changes after it and of the messages under way. */
+static void retime(performance *self, DWORD from)
+{
+	message *one, *list = self->queue;
+	for (; from < self->tempo_count; ++from) {
+		const tempo_change *const before = &self->tempos[from - 1];
+		self->tempos[from].time = before->time + (REFERENCE_TIME)((double)(self->tempos[from].music - before->music) * tick_of(self, before->tempo));
+	}
+	self->queue = NULL;
+	while ((one = list)) {
+		message **place = &self->queue;
+		list = one->next;
+		if (one->public.dwFlags & DMUS_PMSGF_MUSICTIME && !(one->public.dwFlags & DMUS_PMSGF_LOCKTOREFTIME)) {
+			const REFERENCE_TIME time = to_reference(self, one->public.mtTime);
+			if (one->due)
+				one->due += time - one->public.rtTime;
+			one->public.rtTime = time;
+		}
+		while (*place && (*place)->due <= one->due)
+			place = &(*place)->next;
+		one->next = *place;
+		*place = one;
+	}
+}
+
+HRESULT set_tempo(performance *self, MUSIC_TIME time, double tempo, DWORD track)
+{
+	DWORD at = self->tempo_count;
+	tempo_change *grown;
+	if (!(tempo >= 1.0 && tempo <= 1000.0))
+		return E_INVALIDARG;
+	while (at > 1 && self->tempos[at - 1].music > time)
+		--at;
+	/* The changes that are over for everything under way are of no use any more. */
+	if (at > 64) {
+		memmove(self->tempos, self->tempos + at - 32, (self->tempo_count - (at - 32)) * sizeof *self->tempos);
+		self->tempo_count -= at - 32;
+		at = 32;
+	}
+	if (self->tempos[at - 1].music != time || !at) {
+		const REFERENCE_TIME when = to_reference(self, time);
+		if (!(grown = LocalReAlloc(self->tempos, (self->tempo_count + 1) * sizeof *grown, LMEM_MOVEABLE)))
+			return E_OUTOFMEMORY;
+		self->tempos = grown;
+		memmove(grown + at + 1, grown + at, (self->tempo_count - at) * sizeof *grown);
+		++self->tempo_count;
+		grown[at].music = time;
+		grown[at].time = when;
+	} else {
+		--at;
+	}
+	self->tempos[at].tempo = tempo;
+	self->tempos[at].track = track;
+	retime(self, at + 1);
+	return S_OK;
+}
+
+/* ---- notifications ---- */
+
+BOOL has_type(const GUID *types, DWORD count, REFGUID type)
+{
+	while (count)
+		if (same(&types[--count], type))
+			return TRUE;
+	return FALSE;
+}
