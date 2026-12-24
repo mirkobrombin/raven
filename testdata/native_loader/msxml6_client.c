@@ -31,6 +31,21 @@ int raven_entry(void)
 	IXMLDOMNode_Release(node);
 	IXMLDOMElement_Release(root);
 	IXMLDOMDocument_Release(document);
+	/* Some programs load the library by its name and ask it for the class themselves. */
+	{
+		typedef HRESULT (WINAPI *get_class)(REFCLSID, REFIID, void **);
+		static const WCHAR *const names[] = {L"msxml6.dll", L"msxml4.dll"};
+		int index;
+		for (index = 0; index < 2; ++index) {
+			const HMODULE library = LoadLibraryW(names[index]);
+			const get_class entry = library ? (get_class)(void *)GetProcAddress(library, "DllGetClassObject") : NULL;
+			IClassFactory *factory = NULL;
+			if (!entry || entry(&CLSID_DOMDocument60, &IID_IClassFactory, (void **)&factory) != S_OK || !factory) return 7;
+			if (IClassFactory_CreateInstance(factory, NULL, &IID_IXMLDOMDocument, (void **)&document) != S_OK) return 8;
+			IXMLDOMDocument_Release(document);
+			IClassFactory_Release(factory);
+		}
+	}
 	CoUninitialize();
 	return 0;
 }
