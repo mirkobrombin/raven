@@ -279,3 +279,62 @@ member *read_member(const received *self, DWORD *at, BOOL group)
 	*at = place + data + count * sizeof(DWORD);
 	return made;
 }
+
+/* A count of the width the mask of a player says. */
+static DWORD read_count(const received *self, DWORD *at, DWORD width)
+{
+	const DWORD size = (width & 3) == 3 ? 4 : width & 3;
+	const void *const place = part(self, *at, size);
+	DWORD value = 0;
+	if (place && size)
+		memcpy(&value, place, size);
+	*at += size;
+	return value;
+}
+
+member *read_brief(const received *self, DWORD *at, BOOL group)
+{
+	const DWORD start = *at, mask = number(self, start + 12), last = number(self, start + 16);
+	DWORD place = start + number(self, start) + sizeof(DWORD), size, name;
+	member *made;
+	if (number(self, start) < 16 || number(self, start) > self->size || !part(self, start, 20) || !(made = make_room(sizeof *made)))
+		return NULL;
+	made->flags = number(self, start + 4) & KEPT_FLAGS;
+	made->id = number(self, start + 8);
+	made->machine = made->flags & IS_SYSTEM ? made->id : last;
+	made->version = made->flags & IS_SYSTEM ? last : DIALECT;
+	made->group = group;
+	made->born = GetTickCount();
+	for (name = 0; name < 2; ++name)
+		if (mask & (HAS_BRIEF << name)) {
+			if (!(size = text_size(self, place)))
+				goto wrong;
+			made->names[name] = text_at(self, place);
+			place += size;
+		}
+	size = read_count(self, &place, mask >> 4);
+	if (!part(self, place, size) || FAILED(set_blob(made->data, self->bytes + place, size)))
+		goto wrong;
+	place += size;
+	size = read_count(self, &place, mask >> 2);
+	if (!part(self, place, size))
+		goto wrong;
+	read_places(made, self, place, size);
+	place += size;
+	size = read_count(self, &place, mask >> 6);
+	if (!read_ids(&made->players, self, place, size))
+		goto wrong;
+	place += size * sizeof(DWORD);
+	if (mask & HAS_PARENT) {
+		made->parent = number(self, place);
+		place += sizeof(DWORD);
+	}
+	size = read_count(self, &place, mask >> 9);
+	if (!read_ids(&made->shortcuts, self, place, size))
+		goto wrong;
+	*at = place + size * sizeof(DWORD);
+	return made;
+wrong:
+	free_member(made);
+	return NULL;
+}
