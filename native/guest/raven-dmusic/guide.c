@@ -280,3 +280,15 @@ static HRESULT set_triggers(track *self, REFGUID type, MUSIC_TIME time, void *pa
 		IDirectMusicSegment_SetParam(((trigger_item *)item_of(self, index))->segment, type, ~0u, DMUS_SEG_ALLTRACKS, time, param);
 	return S_OK;
 }
+
+static BOOL keep_trigger(void *item)
+{
+	IDirectMusicSegment_AddRef(((trigger_item *)item)->segment);
+	return TRUE;
+}
+
+static void drop_trigger(void *item) { IDirectMusicSegment_Release(((trigger_item *)item)->segment); }
+
+static const GUID *const trigger_params[] = {&GUID_Download, &GUID_Unload, &GUID_DownloadToAudioPath, &GUID_UnloadFromAudioPath, NULL};
+const track_kind trigger_kind = {.kind = {.identity = &CLSID_DirectMusicSegmentTriggerTrack, .load = load_triggers}, .size = sizeof(trigger_item),
+	.play = play_trigger, .params = trigger_params, .set = set_triggers, .keep = keep_trigger, .drop = drop_trigger};
