@@ -93,3 +93,78 @@ void drop_description(DPN_APPLICATION_DESC *self)
 	give_back(self->pvApplicationReservedData);
 	*self = (DPN_APPLICATION_DESC){.dwSize = sizeof *self};
 }
+
+HRESULT copy_description(DPN_APPLICATION_DESC *out, const DPN_APPLICATION_DESC *from)
+{
+	DPN_APPLICATION_DESC made = *from;
+	made.dwSize = sizeof made;
+	made.pvReservedData = NULL;
+	made.dwReservedDataSize = 0;
+	made.pwszSessionName = copy_text(from->pwszSessionName);
+	made.pwszPassword = from->dwFlags & DPNSESSION_REQUIREPASSWORD ? copy_text(from->pwszPassword) : NULL;
+	made.pvApplicationReservedData = copy_bytes(from->pvApplicationReservedData, from->dwApplicationReservedDataSize);
+	if ((from->pwszSessionName && !made.pwszSessionName) || (from->dwApplicationReservedDataSize && !made.pvApplicationReservedData)) {
+		drop_description(&made);
+		return DPNERR_OUTOFMEMORY;
+	}
+	*out = made;
+	return DPN_OK;
+}
+
+void tell_description(session *self) { tell(self, new_telling(DPN_MSGID_APPLICATION_DESC, 0)); }
+
+/* ---- the host changes the table ---- */
+
+/* The twelve numbers of a player or a group, and the places of its name, its data and its address. */
+void put_entry(letter *what, const entry *one, DWORD holes[3])
+{
+	put_number(what, one->id);
+	put_number(what, one->owner);
+	put_number(what, one->flags & ~ENTRY_LOCAL);
+	put_number(what, one->version);
+	put_number(what, 0);
+	put_number(what, one->net_version);
+	holes[0] = put_hole(what);
+	holes[1] = put_hole(what);
+	holes[2] = put_hole(what);
+}
+
+void issue(session *self, letter *what)
+{
+	const view made = {what->bytes, what->size};
+	if (!what->failed) {
+		if (self->role == IS_PEER)
+			say_to_all(self, what, NULL);
+		take_deed(self, number_at(&made, 0), &made);
+	}
+	drop_letter(what);
+}
+
+void change_group(session *self, DWORD kind, DPNID group, DPNID player, DPNID asker, DWORD context)
+{
+	letter made;
+	start_letter(&made, kind);
+	put_number(&made, group);
+	if (kind != GROUP_LEFT)
+		put_number(&made, player);
+	put_number(&made, self->version + 1);
+	put_number(&made, 0);
+	put_number(&made, asker);
+	put_number(&made, context);
+	issue(self, &made);
+}
+
+void add_group(session *self, DWORD flags, const WCHAR *name, const void *data, DWORD size, DPNID asker, DWORD context)
+{
+	const entry one = {.id = next_id(self), .owner = asker, .flags = ENTRY_GROUP | (flags & DPNGROUP_AUTODESTRUCT ? ENTRY_AUTODESTRUCT : 0),
+		.version = self->version + 1};
+	DWORD holes[3];
+	letter made;
+	start_letter(&made, GROUP_CAME);
+	put_number(&made, asker);
+	put_number(&made, context);
+	put_entry(&made, &one, holes);
+	fill_hole(&made, holes[0], name, text_size(name));
+	fill_hole(&made, holes[1], data, size);
+	issue(self, &made);
+}
