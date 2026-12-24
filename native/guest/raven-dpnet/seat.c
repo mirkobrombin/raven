@@ -95,3 +95,79 @@ static void keep_settings(seat *self, const BYTE *bytes, DWORD size)
 	self->settings_size = kept ? size : 0;
 	LeaveCriticalSection(&self->owner->lock);
 }
+
+static void hear_settings(seat *self, const view *what, BOOL connects)
+{
+	DPL_CONNECTION_SETTINGS *const settings = shown_settings(what);
+	const BYTE *data;
+	DWORD size;
+	keep_settings(self, what->bytes, what->size);
+	if (connects) {
+		data_beside(what, &data, &size);
+		DPL_MESSAGE_CONNECT told = {sizeof told, self->handle, settings, size ? (void *)data : NULL, size, self->context};
+		call(self->owner, DPL_MSGID_CONNECT, &told);
+		self->context = told.pvConnectionContext;
+		SetEvent(self->greeted);
+	} else {
+		DPL_MESSAGE_CONNECTION_SETTINGS told = {sizeof told, self->handle, settings, self->context};
+		call(self->owner, DPL_MSGID_CONNECTION_SETTINGS, &told);
+	}
+	if (settings)
+		drop_addresses(settings);
+	give_back(settings);
+}
+
+/* FALSE when the other end says goodbye. */
+static BOOL hear(seat *self, BYTE *bytes, DWORD size)
+{
+	const view what = {bytes, size};
+	const DWORD kind = number_at(&what, 0);
+	if (kind == LOBBY_CONNECTS || kind == LOBBY_SETTINGS)
+		hear_settings(self, &what, kind == LOBBY_CONNECTS);
+	else if (kind == LOBBY_DATA) {
+		DPL_MESSAGE_RECEIVE told = {sizeof told, self->handle, bytes + 4, size - 4, self->context};
+		call(self->owner, DPL_MSGID_RECEIVE, &told);
+	} else if (kind == LOBBY_STATUS) {
+		DPL_MESSAGE_SESSION_STATUS told = {sizeof told, self->handle, number_at(&what, 4), self->context};
+		call(self->owner, DPL_MSGID_SESSION_STATUS, &told);
+	}
+	return kind != LOBBY_LEAVES;
+}
+
+static BOOL take_out(seat *self)
+{
+	seat **link;
+	BOOL found;
+	EnterCriticalSection(&self->owner->lock);
+	for (link = &self->owner->seats; *link && *link != self; link = &(*link)->next)
+		;
+	if ((found = *link != NULL))
+		*link = self->next;
+	LeaveCriticalSection(&self->owner->lock);
+	return found;
+}
+
+static DWORD WINAPI read_seat(void *context)
+{
+	seat *const self = context;
+	office *const owner = self->owner;
+	BOOL stays = TRUE, left = FALSE;
+	DWORD size;
+	while (stays && move(self, FALSE, &size, sizeof size) && size >= 4 && size <= LARGEST_MESSAGE) {
+		BYTE *const bytes = make_room(size);
+		stays = bytes && move(self, FALSE, bytes, size);
+		if (stays)
+			left = !(stays = hear(self, bytes, size));
+		give_back(bytes);
+	}
+	SetEvent(self->greeted);
+	if (take_out(self)) {
+		DPL_MESSAGE_DISCONNECT told = {sizeof told, self->handle, left ? DPN_OK : DPNERR_CONNECTIONLOST, self->context};
+		call(owner, DPL_MSGID_DISCONNECT, &told);
+		leave_seat(self);
+	}
+	leave_seat(self);
+	return 0;
+}
+
+/* ---- seats ---- */
