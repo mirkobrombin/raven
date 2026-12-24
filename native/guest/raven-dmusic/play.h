@@ -189,3 +189,92 @@ HRESULT add_type(GUID **types, DWORD *count, REFGUID type);
 HRESULT remove_type(GUID *types, DWORD *count, REFGUID type);
 
 /* ---- the states, state.c ---- */
+
+HRESULT new_state(performance *self, segment *segment, path *path, state **out);
+state *state_of(IUnknown *face);
+/* Makes the messages of a state up to a time of the performance. */
+void advance_state(state *self, MUSIC_TIME until);
+/* Ends a state at a time. */
+void end_state(state *self, MUSIC_TIME time);
+/* Lets go of the tracks. */
+void close_state(state *self);
+state *state_of_track(performance *self, DWORD track);
+
+/* ---- paths, path.c ---- */
+
+HRESULT new_path(performance *self, DWORD type, DWORD channels, BOOL active, path **out);
+/* The path that a program names by itself, by a state on it, or NULL for the usual one. */
+path *path_of(performance *self, IUnknown *face);
+/* The size and kind of the path that a file describes. */
+void read_config(IUnknown *config, DWORD *type, DWORD *channels);
+HRESULT new_config(REFIID iid, void **out);
+HRESULT object_in_path(performance *self, state *state, path *path, DWORD channel, DWORD stage, DWORD buffer, REFGUID object, DWORD index, REFGUID iid, void **out);
+
+/* ---- segments and their tracks ---- */
+
+segment *segment_of(IUnknown *face);
+segment *make_segment(void);
+HRESULT add_track(segment *self, IDirectMusicTrack *track, DWORD group, DWORD flags);
+HRESULT segment_param(segment *self, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, MUSIC_TIME *next, void *param);
+HRESULT load_midi(segment *self, const BYTE *data, DWORD size);
+
+HRESULT new_track(REFCLSID identity, REFIID iid, void **out);
+/* A track of one of the kinds of the library, for a segment that is not made from its file. */
+IDirectMusicTrack *make_track(REFCLSID identity);
+/* Adds a copy of an item to a track of ours, in the order of the times that the items begin with. */
+HRESULT add_item(IDirectMusicTrack *track, const void *item);
+
+/* ---- bands and waves ---- */
+
+typedef struct {
+	DMUS_IO_INSTRUMENT about;
+	IDirectMusicCollection *collection;
+} player;
+
+struct band {
+	thing thing;
+	player *players;
+	DWORD count;
+};
+
+typedef struct {
+	MUSIC_TIME time, physical;
+	band *band;
+} band_item;
+
+band *band_of(IUnknown *face);
+band *make_band(void);
+band *read_band(const chunk *whole, IDirectMusicLoader *loader);
+HRESULT add_player(band *self, const DMUS_IO_INSTRUMENT *about, IDirectMusicCollection *collection);
+void send_band(const band *self, state *state, DWORD track, MUSIC_TIME time);
+/* Brings the instruments of a band to the ports, or takes them away. */
+HRESULT download_band(const band *self, performance *performance, path *path, BOOL there);
+void connect_band(band *self, IDirectMusicCollection *collection);
+
+struct wave {
+	thing thing;
+	sound *sound;
+	REFERENCE_TIME lasts;
+};
+
+typedef struct {
+	MUSIC_TIME time;
+	wave *wave;
+	REFERENCE_TIME at, from, lasts;
+	LONG volume, pitch;
+	DWORD channel, flags, loop_start, loop_end;
+} wave_item;
+
+wave *wave_of(IUnknown *face);
+wave *read_wave(const chunk *whole);
+/* Makes a segment that plays a wave. */
+HRESULT load_wave(segment *self, const chunk *whole);
+
+/* ---- harmony, chord.c ---- */
+
+HRESULT note_of(WORD value, const DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, BYTE *out);
+HRESULT value_of(BYTE note, const DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, WORD *out);
+/* How long a beat, a grid and a measure are. */
+MUSIC_TIME beat_of(const DMUS_TIMESIGNATURE *signature);
+MUSIC_TIME grid_of(const DMUS_TIMESIGNATURE *signature);
+MUSIC_TIME measure_of(const DMUS_TIMESIGNATURE *signature);
