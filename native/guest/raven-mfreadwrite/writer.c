@@ -356,3 +356,89 @@ static HRESULT finish(writer *self)
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static DWORD WINAPI finish_later(void *argument)
+{
+	writer *const self = argument;
+	IMFSinkWriterCallback_OnFinalize(self->callback, finish(self));
+	writer_release(&self->face);
+	return 0;
+}
+
+static HRESULT WINAPI writer_finalize(IMFSinkWriterEx *face)
+{
+	writer *const self = (writer *)face;
+	HRESULT status;
+	DWORD index;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = ready_for(self, 0))) {
+		self->finished = TRUE;
+		if (self->any_sample)
+			for (index = 0; index < self->count; ++index)
+				RavenMediaEnd(self->media, index);
+		else
+			status = MF_E_SINK_NO_SAMPLES_PROCESSED;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status) || !self->callback)
+		return FAILED(status) ? status : finish(self);
+	writer_reference(face);
+	if (QueueUserWorkItem(finish_later, self, WT_EXECUTELONGFUNCTION))
+		return S_OK;
+	writer_release(face);
+	return HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* ---- questions ---- */
+
+static HRESULT WINAPI writer_service(IMFSinkWriterEx *face, DWORD index, REFGUID service, REFIID iid, LPVOID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	/* The host encodes and writes, so no encoder and no sink can be reached here. */
+	return index != (DWORD)MF_SINK_WRITER_MEDIASINK && index >= ((writer *)face)->count ? MF_E_INVALIDSTREAMNUMBER : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static HRESULT WINAPI writer_statistics(IMFSinkWriterEx *face, DWORD index, MF_SINK_WRITER_STATISTICS *out)
+{
+	writer *const self = (writer *)face;
+	HRESULT status = S_OK;
+	DWORD at;
+	if (!out || out->cb != sizeof *out)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (index < self->count)
+		*out = self->streams[index].seen;
+	else if (index != (DWORD)MF_SINK_WRITER_ALL_STREAMS)
+		status = MF_E_INVALIDSTREAMNUMBER;
+	else {
+		memset(out, 0, sizeof *out);
+		out->cb = sizeof *out;
+		for (at = 0; at < self->count; ++at) {
+			const MF_SINK_WRITER_STATISTICS *const seen = &self->streams[at].seen;
+			out->qwNumSamplesReceived += seen->qwNumSamplesReceived;
+			out->qwNumSamplesEncoded += seen->qwNumSamplesEncoded;
+			out->qwNumSamplesProcessed += seen->qwNumSamplesProcessed;
+			out->qwNumStreamTicksReceived += seen->qwNumStreamTicksReceived;
+			out->qwByteCountProcessed += seen->qwByteCountProcessed;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI writer_transform(IMFSinkWriterEx *self, DWORD stream, DWORD index, GUID *category, IMFTransform **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return stream >= ((writer *)self)->count ? MF_E_INVALIDSTREAMNUMBER : MF_E_INVALIDINDEX;
+}
+
+static IMFSinkWriterExVtbl writer_table = {
+	writer_query, writer_reference, writer_release, writer_add, writer_input, writer_begin, writer_write, writer_tick, writer_mark, writer_segment,
+	writer_flush, writer_finalize, writer_service, writer_statistics, writer_transform
+};
+
+/* ---- making one ---- */
