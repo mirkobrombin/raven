@@ -64,3 +64,89 @@ BOOL set_text(context *self, const WCHAR *result, DWORD result_length, const WCH
 	close_text(self);
 	return TRUE;
 }
+
+int change_text(context *self, const host_update *update, made_message *out)
+{
+	const WCHAR *committed = update->text, *text = update->text + update->committed;
+	DWORD committed_length = update->committed, length = update->preedit;
+	WCHAR *kept = NULL;
+	int count = 0;
+	if (update->cursor_begin == SETTLE) {
+		const composed_text *const now = open_text(self);
+		if (self->composing && (kept = HeapAlloc(GetProcessHeap(), 0, (now->text_length + 1) * sizeof(WCHAR)))) {
+			CopyMemory(kept, (const BYTE *)now + now->text, now->text_length * sizeof(WCHAR));
+			committed = kept;
+			committed_length = now->text_length;
+		}
+		close_text(self);
+	}
+	if ((!self->composing && !committed_length && !length) || !set_text(self, committed, committed_length, text, length, update->cursor_begin, update->cursor_end)) {
+		HeapFree(GetProcessHeap(), 0, kept);
+		return 0;
+	}
+	if (!self->composing) {
+		self->composing = TRUE;
+		out[count++] = (made_message){WM_IME_STARTCOMPOSITION, 0, 0};
+	}
+	/* Without any flag the text was given up. */
+	out[count++] = (made_message){WM_IME_COMPOSITION, length ? text[length - 1] : committed_length ? committed[committed_length - 1] : 0,
+		(committed_length ? GCS_RESULTSTR | GCS_RESULTCLAUSE : 0) |
+			(length ? GCS_COMPSTR | GCS_COMPATTR | GCS_COMPCLAUSE | GCS_CURSORPOS | GCS_DELTASTART : 0)};
+	if (!length) {
+		self->composing = FALSE;
+		out[count++] = (made_message){WM_IME_ENDCOMPOSITION, 0, 0};
+	}
+	HeapFree(GetProcessHeap(), 0, kept);
+	return count;
+}
+
+static void send_made(const context *self, const made_message *made, int count)
+{
+	const HWND window = self->open.window;
+	int index;
+	for (index = 0; index < count && IsWindow(window); ++index)
+		SendMessageW(window, made[index].message, made[index].wparam, made[index].lparam);
+}
+
+void end_text(context *self, BOOL settle)
+{
+	const host_update update = {0, 0, settle ? SETTLE : -1, -1};
+	made_message made[3];
+	RavenInputRestart();
+	if (self->composing)
+		send_made(self, made, change_text(self, &update, made));
+}
+
+/* reading it */
+
+/* How many bytes of the code page the first characters of a text are. */
+static DWORD bytes_of(const WCHAR *text, DWORD count) { return count ? WideCharToMultiByte(CP_ACP, 0, text, count, NULL, 0, NULL, NULL) : 0; }
+
+/* What a text is asked for under one of its indices: where it is and how long, and the text that it goes with. */
+static BOOL find_part(const composed_text *from, DWORD index, const void **at, DWORD *size, const WCHAR **text, DWORD *length)
+{
+	const BYTE *const base = (const BYTE *)from;
+	const BOOL result = (index & (GCS_RESULTREADSTR | GCS_RESULTREADCLAUSE | GCS_RESULTSTR | GCS_RESULTCLAUSE)) != 0;
+	*text = (const WCHAR *)(base + (result ? from->result : from->text));
+	*length = result ? from->result_length : from->text_length;
+	*at = NULL;
+	*size = 0;
+	switch (index) {
+	case GCS_COMPSTR: case GCS_RESULTSTR: *at = *text; *size = *length * sizeof(WCHAR); return TRUE;
+	case GCS_COMPATTR: *at = base + from->attributes; *size = from->attributes_length; return TRUE;
+	case GCS_COMPCLAUSE: *at = base + from->clauses; *size = from->clauses_length; return TRUE;
+	case GCS_RESULTCLAUSE: *at = base + from->result_clauses; *size = from->result_clauses_length; return TRUE;
+	/* The host does not say how a text is read. */
+	case GCS_COMPREADSTR: case GCS_COMPREADATTR: case GCS_COMPREADCLAUSE: case GCS_RESULTREADSTR: case GCS_RESULTREADCLAUSE: return TRUE;
+	}
+	return FALSE;
+}
+
+static LONG hand_out(const void *from, DWORD size, void *out, DWORD room)
+{
+	if (!out || !room)
+		return size;
+	size = min(size, room);
+	CopyMemory(out, from, size);
+	return size;
+}
