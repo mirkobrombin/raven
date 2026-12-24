@@ -238,3 +238,98 @@ static void list(listing *self, const GUID *provider)
 	else
 		list_one(self, &CLSID_DP8SP_TCPIP, L"DirectPlay8 TCP/IP Service Provider");
 }
+
+HRESULT session_providers(session *self, const GUID *provider, DPN_SERVICE_PROVIDER_INFO *out, DWORD *size, DWORD *count, DWORD flags)
+{
+	listing measured = {0}, made = {0};
+	(void)flags;
+	if (!size || !count || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	if (provider && !same(provider, &CLSID_DP8SP_TCPIP))
+		return DPNERR_DOESNOTEXIST;
+	list(&measured, provider);
+	*count = measured.count;
+	if (*size < measured.size) {
+		*size = measured.size;
+		return DPNERR_BUFFERTOOSMALL;
+	}
+	*size = measured.size;
+	made.out = (BYTE *)out;
+	made.strings = measured.count * sizeof *out;
+	if (measured.count)
+		list(&made, provider);
+	return DPN_OK;
+}
+
+/* ---- looking for sessions ---- */
+
+static HRESULT port_of(IDirectPlay8Address *device, WORD *port)
+{
+	SOCKADDR_IN here;
+	BOOL host, own;
+	const HRESULT status = read_address(device, &here, &host, &own);
+	*port = SUCCEEDED(status) && own ? ntohs(here.sin_port) : 0;
+	return FAILED(status) ? DPNERR_INVALIDDEVICEADDRESS : DPN_OK;
+}
+
+HRESULT session_enumerate(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address *host, IDirectPlay8Address *device, const void *data,
+	DWORD size, DWORD count, DWORD pause, DWORD patience, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	const BOOL waits = (flags & DPNENUMHOSTS_SYNC) != 0;
+	SOCKADDR_IN there;
+	BOOL has_host, has_port;
+	operation *what;
+	HRESULT status;
+	search *made;
+	WORD port;
+	if ((!waits && !handle) || (size && !data))
+		return DPNERR_INVALIDPOINTER;
+	if (size > self->provider.dwMaxEnumPayloadSize)
+		return DPNERR_ENUMQUERYTOOLARGE;
+	if (FAILED(status = read_address(host, &there, &has_host, &has_port)) || FAILED(status = port_of(device, &port)))
+		return status;
+	if (!has_host)
+		there.sin_addr.s_addr = INADDR_BROADCAST;
+	if (!has_port)
+		there.sin_port = htons(DPNA_DPNSVR_PORT);
+	EnterCriticalSection(&self->lock);
+	if (!self->handler || self->closing)
+		return leave(self, DPNERR_UNINITIALIZED);
+	if (FAILED(status = open_wire(self, port, FALSE)))
+		return leave(self, status);
+	if (!(made = make_room(sizeof *made)) || (size && !(made->data = copy_bytes(data, size))) || !(what = new_operation(self, DOES_ENUMERATE, context, waits))) {
+		if (made)
+			give_back(made->data);
+		give_back(made);
+		return leave(self, DPNERR_OUTOFMEMORY);
+	}
+	made->what = what;
+	made->application = about ? about->guidApplication : GUID_NULL;
+	made->size = size;
+	made->forever = count == INFINITE;
+	made->left = count ? count : self->provider.dwDefaultEnumCount;
+	made->pause = pause ? pause : self->provider.dwDefaultEnumRetryInterval;
+	made->endless = patience == INFINITE;
+	made->patience = patience ? patience : self->provider.dwDefaultEnumTimeout;
+	made->due = GetTickCount();
+	made->number = ++self->last_search << 4;
+	made->there = there;
+	made->context = context;
+	made->next = self->searches;
+	self->searches = made;
+	if (handle)
+		*handle = waits ? 0 : what->handle;
+	SetEvent(self->wakes);
+	return leave_operation(self, waits ? what : NULL);
+}
+
+/* ---- joining and hosting ---- */
+
+static HRESULT can_begin(const session *self)
+{
+	if (!self->handler || self->closing)
+		return DPNERR_UNINITIALIZED;
+	return self->state == HOSTS ? DPNERR_HOSTING : self->state == JOINS ? DPNERR_CONNECTING : self->state != STAYS_ALONE ? DPNERR_ALREADYCONNECTED : DPN_OK;
+}
