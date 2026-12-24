@@ -266,3 +266,80 @@ static DWORD sum(const BYTE *bytes, DWORD size)
 
 /* The tables that stay; a signature would not hold for the new font. */
 static BOOL stays(DWORD tag) { return tag != TAG('D', 'S', 'I', 'G'); }
+
+static DWORD size_of(const font *self, const BYTE *entry, DWORD outlines, BOOL long_locations)
+{
+	const DWORD tag = get32(entry);
+	return tag == TAG('g', 'l', 'y', 'f') ? outlines : tag == TAG('l', 'o', 'c', 'a') ? (self->glyphs + 1) * (long_locations ? 4 : 2) : find_table(self, tag).size;
+}
+
+static void write_header(const font *self, BYTE *out, DWORD count)
+{
+	DWORD power = 1, bits = 0;
+	while (power * 2 <= count) {
+		power *= 2;
+		++bits;
+	}
+	memcpy(out, self->bytes + self->directory, 4);
+	put16(out + 4, count);
+	put16(out + 6, power * ENTRY);
+	put16(out + 8, bits);
+	put16(out + 10, (count - power) * ENTRY);
+}
+
+static DWORD write_font(const font *self, BYTE *out, DWORD count, DWORD outlines, BOOL long_locations)
+{
+	DWORD index, place = HEADER + count * ENTRY, written = 0, loca = 0, glyf = 0, head = 0;
+	write_header(self, out, count);
+	for (index = 0; index < self->tables; ++index) {
+		const BYTE *const entry = self->bytes + self->directory + HEADER + index * ENTRY;
+		const DWORD tag = get32(entry), size = size_of(self, entry, outlines, long_locations);
+		BYTE *const to = out + HEADER + written * ENTRY;
+		if (!stays(tag))
+			continue;
+		put32(to, tag);
+		put32(to + 8, place);
+		put32(to + 12, size);
+		if (tag == TAG('g', 'l', 'y', 'f'))
+			glyf = place;
+		else if (tag == TAG('l', 'o', 'c', 'a'))
+			loca = place;
+		else
+			memcpy(out + place, find_table(self, tag).bytes, size);
+		if (tag == TAG('h', 'e', 'a', 'd'))
+			head = place;
+		place += padded(size);
+		++written;
+	}
+	write_outlines(self, out + glyf, out + loca, long_locations);
+	put16(out + head + HEAD_LOCATIONS, long_locations);
+	put32(out + head + HEAD_ADJUSTMENT, 0);
+	for (index = 0; index < count; ++index) {
+		BYTE *const entry = out + HEADER + index * ENTRY;
+		put32(entry + 4, sum(out + get32(entry + 8), padded(get32(entry + 12))));
+	}
+	put32(out + head + HEAD_ADJUSTMENT, 0xb1b0afba - sum(out, place));
+	return place;
+}
+
+static ULONG make_font(font *self, unsigned char **dest, ULONG *dest_size, ULONG *written, CFP_ALLOCPROC allocate)
+{
+	const DWORD outlines = kept_size(self);
+	const BOOL long_locations = outlines > 0x1fffe;
+	DWORD index, count = 0, size = HEADER;
+	for (index = 0; index < self->tables; ++index) {
+		const BYTE *const entry = self->bytes + self->directory + HEADER + index * ENTRY;
+		if (!stays(get32(entry)))
+			continue;
+		if (!find_table(self, get32(entry)).bytes)
+			return ERR_FORMAT;
+		size += ENTRY + padded(size_of(self, entry, outlines, long_locations));
+		++count;
+	}
+	if (!(*dest = allocate(size)))
+		return ERR_MEM;
+	memset(*dest, 0, size);
+	*written = write_font(self, *dest, count, outlines, long_locations);
+	*dest_size = size;
+	return 0;
+}
