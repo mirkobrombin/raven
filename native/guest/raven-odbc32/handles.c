@@ -276,3 +276,44 @@ SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT kind, SQLHANDLE given)
 
 SQLRETURN SQL_API SQLFreeEnv(SQLHENV given) { return SQLFreeHandle(SQL_HANDLE_ENV, given); }
 SQLRETURN SQL_API SQLFreeConnect(SQLHDBC given) { return SQLFreeHandle(SQL_HANDLE_DBC, given); }
+
+SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT given, SQLUSMALLINT option)
+{
+	statement *const self = enter_statement(given);
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (option == SQL_DROP)
+		return free_statement(self);
+	if (option != SQL_CLOSE && option != SQL_UNBIND && option != SQL_RESET_PARAMS)
+		return fail(&self->base, BAD_OPTION);
+	if (self->progress == NEEDS_DATA)
+		return fail(&self->base, SEQUENCE);
+	if (!HAS(self->base.driver, SQLFreeStmt))
+		return fail(&self->base, NO_FUNCTION);
+	result = CALL(self->base.driver, SQLFreeStmt)(self->base.real, option);
+	if (SQL_SUCCEEDED(result) && option == SQL_CLOSE)
+		self->progress = self->prepared ? PREPARED : ALLOCATED;
+	return leave(&self->base, result);
+}
+
+SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT given)
+{
+	statement *const self = enter_statement(given);
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (self->progress == NEEDS_DATA)
+		return fail(&self->base, SEQUENCE);
+	if (self->progress < EXECUTED)
+		return fail(&self->base, BAD_CURSOR_STATE);
+	if (HAS(self->base.driver, SQLCloseCursor))
+		result = CALL(self->base.driver, SQLCloseCursor)(self->base.real);
+	else if (HAS(self->base.driver, SQLFreeStmt))
+		result = CALL(self->base.driver, SQLFreeStmt)(self->base.real, SQL_CLOSE);
+	else
+		return fail(&self->base, NO_FUNCTION);
+	if (SQL_SUCCEEDED(result))
+		self->progress = self->prepared ? PREPARED : ALLOCATED;
+	return leave(&self->base, result);
+}
