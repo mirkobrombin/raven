@@ -289,3 +289,61 @@ static HRESULT sink_receive(pin *self, IMediaSample *sample)
 static HRESULT sink_ended(pin *self) { return end_pace(&((sink *)self->owner)->pace, self), S_OK; }
 static void sink_flush(pin *self, BOOL begins) { flush_pace(&((sink *)self->owner)->pace, begins); }
 static const pin_class sink_pin = {.accepts = sink_accepts, .receive = sink_receive, .ended = sink_ended, .flush = sink_flush};
+
+static HRESULT sink_pause(filter *self) { return begin_pace(&((sink *)self)->pace, self->pins[0]), S_OK; }
+static HRESULT sink_change(filter *self) { return change_pace(&((sink *)self)->pace), S_OK; }
+static HRESULT sink_run(filter *self, REFERENCE_TIME start) { return (void)start, sink_change(self); }
+static HRESULT sink_settled(filter *self, DWORD timeout) { return settle_pace(&((sink *)self)->pace, timeout); }
+
+static HRESULT sink_query(filter *self, REFIID iid, void **out)
+{
+	sink *const mine = (sink *)self;
+	if (!same(iid, &IID_IAMFilterMiscFlags))
+		return same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition) ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	*out = &mine->flags;
+	reference_filter(self);
+	return S_OK;
+}
+
+static void sink_destroy(filter *self)
+{
+	sink *const mine = (sink *)self;
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	close_pacer(&mine->pace);
+}
+
+static const filter_class sink_class = {.pause = sink_pause, .run = sink_run, .hold = sink_change, .stop = sink_change, .settled = sink_settled,
+	.query = sink_query, .destroy = sink_destroy};
+
+HRESULT new_sink(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	sink *const made = (sink *)make_filter(sizeof *made, identity, &sink_class);
+	pin *input;
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->flags.lpVtbl = &flags_table;
+	open_pacer(&made->pace, &made->filter);
+	if ((input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, L"In", &sink_pin)))
+		make_pass_through((IUnknown *)&made->filter.face, &input->face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
+
+/* ---- exports ---- */
+
+static const class_entry classes[] = {{&CLSID_SampleGrabber, new_grabber, FALSE}, {&CLSID_NullRenderer, new_sink, FALSE},
+	{&CLSID_MediaDet, new_detector, FALSE}};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+EXPORT HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+EXPORT HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
