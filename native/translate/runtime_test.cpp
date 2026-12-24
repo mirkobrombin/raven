@@ -88,6 +88,16 @@ struct Fixture {
 	}
 };
 
+// cmp with a small immediate is an add or sub without a destination, and without flags to set that register number means sp.
+static void leaves_the_host_stack_pointer()
+{
+	// cmp r8, -1; cmp r8, 1; ret: nothing reads the first one's flags.
+	const uint8_t code[] = {0x49, 0x83, 0xf8, 0xff, 0x49, 0x83, 0xf8, 0x01, 0xc3};
+	TranslationStats stats;
+	for (const uint32_t word : translate_block(code, 0x140001000, {}, stats).code)
+		check((word & 0x3f80001f) != 0x1100001f, "a cmp whose flags nothing reads writes sp");
+}
+
 static void returns_its_status()
 {
 	Fixture fixture;
@@ -530,6 +540,7 @@ int main(int argc, char **argv)
 		return 77;
 	}
 	const std::pair<const char *, std::function<void()>> cases[] = {
+		{"cmp without flags", leaves_the_host_stack_pointer},
 		{"return_client", returns_its_status},
 		{"entry, hardware TSO", [] { sums_its_loop(MemoryOrdering::hardware); }},
 		{"entry, LDAPR/STLR", [] { sums_its_loop(MemoryOrdering::rcpc); }},
