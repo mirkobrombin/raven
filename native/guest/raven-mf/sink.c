@@ -280,3 +280,80 @@ static HRESULT WINAPI handler_supports(IMFMediaTypeHandler *self, IMFMediaType *
 		*closest = NULL;
 	return type ? of_handler(self)->operations->supports(of_handler(self)->owner, type) : E_POINTER;
 }
+
+static HRESULT WINAPI handler_count(IMFMediaTypeHandler *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_handler(self)->operations->type_count;
+	return S_OK;
+}
+
+static HRESULT WINAPI handler_by_index(IMFMediaTypeHandler *self, DWORD index, IMFMediaType **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (index >= of_handler(self)->operations->type_count)
+		return MF_E_NO_MORE_TYPES;
+	return of_handler(self)->operations->type(of_handler(self)->owner, index, out);
+}
+
+static HRESULT WINAPI handler_set(IMFMediaTypeHandler *face, IMFMediaType *type)
+{
+	single_sink *const self = of_handler(face);
+	HRESULT status;
+	if (!type)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = self->operations->set_type(self->owner, type))) {
+		IMFMediaType_AddRef(type);
+		if (self->type)
+			IMFMediaType_Release(self->type);
+		self->type = type;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI handler_get(IMFMediaTypeHandler *face, IMFMediaType **out)
+{
+	single_sink *const self = of_handler(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if ((*out = self->type))
+		IMFMediaType_AddRef(*out);
+	LeaveCriticalSection(&self->lock);
+	return *out ? S_OK : MF_E_NOT_INITIALIZED;
+}
+
+static HRESULT WINAPI handler_major(IMFMediaTypeHandler *self, GUID *out)
+{
+	if (!out)
+		return E_POINTER;
+	return of_handler(self)->operations->major(of_handler(self)->owner, out);
+}
+
+static IMFMediaTypeHandlerVtbl handler_table = {
+	handler_query, handler_reference, handler_release, handler_supports, handler_count, handler_by_index, handler_set, handler_get, handler_major
+};
+
+/* ---- its services ---- */
+
+FACE(IMFGetService, services, query_sink)
+
+static HRESULT WINAPI services_get(IMFGetService *face, REFGUID service, REFIID iid, void **out)
+{
+	single_sink *const self = of_services(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->shut)
+		return MF_E_SHUTDOWN;
+	return self->operations->service ? self->operations->service(self->owner, service, iid, out) : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
+
+/* ---- making one ---- */
