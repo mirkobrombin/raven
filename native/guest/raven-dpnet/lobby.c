@@ -371,3 +371,40 @@ static HRESULT WINAPI client_leave(IDirectPlay8LobbyClient *face, DPNHANDLE hand
 }
 
 static HRESULT WINAPI client_close(IDirectPlay8LobbyClient *face, DWORD flags) { return (void)flags, close_lobby(of_client(face)); }
+
+static HRESULT WINAPI client_get_settings(IDirectPlay8LobbyClient *face, DPNHANDLE handle, DPL_CONNECTION_SETTINGS *out, DWORD *size, DWORD flags)
+{
+	(void)flags;
+	return get_settings(&of_client(face)->shared, handle, out, size);
+}
+
+static HRESULT WINAPI client_set_settings(IDirectPlay8LobbyClient *face, DPNHANDLE handle, const DPL_CONNECTION_SETTINGS *settings, DWORD flags)
+{
+	(void)flags;
+	return set_settings(&of_client(face)->shared, handle, settings);
+}
+
+static IDirectPlay8LobbyClientVtbl lobby_table = {client_query, client_reference, client_release, client_initialize, client_list, client_connect,
+	client_send, client_leave, client_close, client_get_settings, client_set_settings};
+
+/* ---- making them ---- */
+
+static HRESULT make(BOOL program, REFIID iid, void **out)
+{
+	lobby *const made = make_room(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return DPNERR_OUTOFMEMORY;
+	if (program)
+		made->face.program.lpVtbl = &program_table;
+	else
+		made->face.client.lpVtbl = &lobby_table;
+	made->references = 1;
+	open_office(&made->shared);
+	status = query(made, program ? &IID_IDirectPlay8LobbiedApplication : &IID_IDirectPlay8LobbyClient, iid, out);
+	release(made);
+	return status;
+}
+
+HRESULT make_lobbied(REFIID iid, void **out) { return make(TRUE, iid, out); }
+HRESULT make_lobby_client(REFIID iid, void **out) { return make(FALSE, iid, out); }
