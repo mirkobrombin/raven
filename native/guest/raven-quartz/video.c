@@ -83,3 +83,96 @@ static BITMAPINFO header_of(const shower *self, LONG height)
 	const BITMAPINFO header = {{sizeof(BITMAPINFOHEADER), self->width, height, 1, 32, BI_RGB, self->width * magnitude(self->height) * 4, 0, 0, 0, 0}, {{0}}};
 	return header;
 }
+
+/* The largest rectangle of the picture's shape in the middle of another one. */
+static RECT letterbox(RECT whole, LONG width, LONG height)
+{
+	const LONG across = whole.right - whole.left, down = whole.bottom - whole.top;
+	const LONG fitting = MulDiv(down, width, height);
+	if (fitting <= across) {
+		whole.left += (across - fitting) / 2;
+		whole.right = whole.left + fitting;
+	} else {
+		const LONG lines = MulDiv(across, height, width);
+		whole.top += (down - lines) / 2;
+		whole.bottom = whole.top + lines;
+	}
+	return whole;
+}
+
+void draw(shower *self, HWND window, HDC to)
+{
+	const HBRUSH brush = CreateSolidBrush(self->border);
+	RECT whole, target;
+	int saved;
+	GetClientRect(window, &whole);
+	EnterCriticalSection(&self->lock);
+	target = IsRectEmpty(&self->target) ? whole : self->target;
+	if (self->drawn && self->aspect == VMR_ARMODE_LETTER_BOX)
+		target = letterbox(target, self->width, self->height);
+	saved = SaveDC(to);
+	if (self->drawn) {
+		const BITMAPINFO header = header_of(self, -self->height);
+		RECT source = {0, 0, self->width, self->height};
+		if (!IsRectEmpty(&self->source))
+			source = self->source;
+		StretchDIBits(to, target.left, target.top, target.right - target.left, target.bottom - target.top, source.left, source.top, source.right - source.left,
+			source.bottom - source.top, self->image, &header, DIB_RGB_COLORS, SRCCOPY);
+		ExcludeClipRect(to, target.left, target.top, target.right, target.bottom);
+	}
+	LeaveCriticalSection(&self->lock);
+	/* The program draws what lies around the picture of a windowless renderer. */
+	if (window == self->own)
+		FillRect(to, &whole, brush);
+	else if (self->drawn && !IsRectEmpty(&self->target))
+		FillRect(to, &self->target, brush);
+	RestoreDC(to, saved);
+	DeleteObject(brush);
+}
+
+void draw_now(shower *self)
+{
+	const HWND window = self->mode == VMR9Mode_Windowless ? self->clip : self->own;
+	HDC to;
+	if (!window || !IsWindowVisible(window) || !(to = GetDC(window)))
+		return;
+	draw(self, window, to);
+	ReleaseDC(window, to);
+}
+
+HRESULT pack_picture(shower *self, LONG *size, BYTE *out)
+{
+	HRESULT status = S_OK;
+	LONG needs, line;
+	EnterCriticalSection(&self->lock);
+	needs = sizeof(BITMAPINFOHEADER) + self->width * self->height * 4;
+	if (!self->drawn)
+		status = E_UNEXPECTED;
+	else if (out && *size < needs)
+		status = E_OUTOFMEMORY;
+	else if (out) {
+		const BITMAPINFO header = header_of(self, self->height);
+		memcpy(out, &header, sizeof header.bmiHeader);
+		for (line = 0; line < self->height; ++line)
+			memcpy(out + sizeof header.bmiHeader + (SIZE_T)(self->height - 1 - line) * self->width * 4, self->image + (SIZE_T)line * self->width, self->width * 4);
+	}
+	*size = needs;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- samples ---- */
+
+/* Whether the picture comes more than its own time too late, and another one was shown lately. */
+static BOOL too_late(shower *self, REFERENCE_TIME stop)
+{
+	REFERENCE_TIME now;
+	BOOL late = FALSE;
+	EnterCriticalSection(&self->filter.lock);
+	if (self->filter.clock && self->filter.state == State_Running) {
+		IReferenceClock_GetTime(self->filter.clock, &now);
+		late = now > self->filter.started + stop && GetTickCount() - self->last_shown < 200;
+	}
+	LeaveCriticalSection(&self->filter.lock);
+	return late;
+}
