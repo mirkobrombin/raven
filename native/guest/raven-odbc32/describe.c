@@ -80,3 +80,86 @@ static const struct {
 	{SQL_COLUMN_COUNT, SQL_DESC_COUNT}, {SQL_COLUMN_NAME, SQL_DESC_NAME}, {SQL_COLUMN_NULLABLE, SQL_DESC_NULLABLE}, {SQL_COLUMN_LENGTH, SQL_DESC_OCTET_LENGTH},
 	{SQL_COLUMN_PRECISION, SQL_DESC_PRECISION}, {SQL_COLUMN_SCALE, SQL_DESC_SCALE},
 };
+
+static SQLRETURN tell_column(SQLHSTMT given, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, SQLLEN *number,
+	BOOL old, BOOL wide)
+{
+	SQLRETURN result;
+	statement *const self = enter_described(given, &result);
+	const int unit = units(wide);
+	SQLSMALLINT written = 0;
+	SQLLEN value = 0;
+	BOOL driver_wide, driver_old, whole;
+	SQLINTEGER count;
+	awaited back = {out, room, NULL};
+	driver *what;
+	int index;
+	if (!self)
+		return result;
+	what = self->base.driver;
+	/* The driver's own version of the call when it has it, else the other version. */
+	driver_old = old ? HAS(what, SQLColAttributes) || HAS_WIDE(what, SQLColAttributes) : !HAS(what, SQLColAttribute) && !HAS_WIDE(what, SQLColAttribute);
+	driver_wide = driver_old ? HAS_WIDE(what, SQLColAttributes) : HAS_WIDE(what, SQLColAttribute);
+	if (!driver_wide && !(driver_old ? HAS(what, SQLColAttributes) : HAS(what, SQLColAttribute)))
+		return fail(&self->base, NO_FUNCTION);
+	if (old != driver_old)
+		for (index = 0; index < (int)ARRAYSIZE(fields) - (old ? 3 : 0); ++index)
+			if (field == (old ? fields[index].old_field : fields[index].field)) {
+				field = old ? fields[index].field : fields[index].old_field;
+				break;
+			}
+	if (is_text_field(field)) {
+		if (room < 0)
+			return fail(&self->base, BAD_LENGTH);
+		if (!await_text(&back, out, room / unit, wide, driver_wide))
+			return fail(&self->base, NO_MEMORY);
+		back.room *= units(driver_wide);
+	}
+	if (driver_old)
+		result = driver_wide ? CALL_WIDE(what, SQLColAttributes)(self->base.real, column, field, back.at, (SQLSMALLINT)back.room, &written, &value) :
+			CALL(what, SQLColAttributes)(self->base.real, column, field, back.at, (SQLSMALLINT)back.room, &written, &value);
+	else
+		result = driver_wide ? CALL_WIDE(what, SQLColAttribute)(self->base.real, column, field, back.at, (SQLSMALLINT)back.room, &written, (void *)&value) :
+			CALL(what, SQLColAttribute)(self->base.real, column, field, back.at, (SQLSMALLINT)back.room, &written, (void *)&value);
+	if (!SQL_SUCCEEDED(result) || !is_text_field(field)) {
+		free_memory(back.made);
+		if (SQL_SUCCEEDED(result) && number)
+			*number = value;
+		if (length)
+			*length = written;
+		return leave(&self->base, result);
+	}
+	count = give_text(&back, out, room / unit, written / units(driver_wide), wide, &whole);
+	if (length)
+		*length = (SQLSMALLINT)(count * unit);
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+/* The headers give the number another type for each width of pointers; it is a SQLLEN in both. */
+#ifdef _WIN64
+typedef SQLLEN *column_number;
+#else
+typedef SQLPOINTER column_number;
+#endif
+
+SQLRETURN SQL_API SQLColAttribute(SQLHSTMT given, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, column_number number)
+{
+	return tell_column(given, column, field, out, room, length, number, FALSE, FALSE);
+}
+
+SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT given, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, column_number number)
+{
+	return tell_column(given, column, field, out, room, length, number, FALSE, TRUE);
+}
+
+SQLRETURN SQL_API SQLColAttributes(SQLHSTMT given, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, SQLLEN *number)
+{
+	return tell_column(given, column, field, out, room, length, number, TRUE, FALSE);
+}
+
+SQLRETURN SQL_API SQLColAttributesW(SQLHSTMT given, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, SQLLEN *number)
+{
+	return tell_column(given, column, field, out, room, length, number, TRUE, TRUE);
+}
+
+/* ---- cursors ---- */
