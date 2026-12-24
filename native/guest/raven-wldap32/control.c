@@ -95,3 +95,98 @@ const LDAPControlA *find_control(void *const *controls, const char *identity, BO
 	}
 	return NULL;
 }
+
+ULONG __cdecl ldap_control_freeW(LDAPControlW *control) { return free_control(control), LDAP_SUCCESS; }
+ULONG __cdecl ldap_control_freeA(LDAPControlA *control) { return free_control(control), LDAP_SUCCESS; }
+ULONG __cdecl ldap_controls_freeW(LDAPControlW **controls) { return free_controls((void **)controls), LDAP_SUCCESS; }
+ULONG __cdecl ldap_controls_freeA(LDAPControlA **controls) { return free_controls((void **)controls), LDAP_SUCCESS; }
+ULONG __cdecl ldap_free_controlsW(LDAPControlW **controls) { return free_controls((void **)controls), LDAP_SUCCESS; }
+ULONG __cdecl ldap_free_controlsA(LDAPControlA **controls) { return free_controls((void **)controls), LDAP_SUCCESS; }
+
+static ULONG hand_over(LDAP *ld, const char *identity, writer *value, BOOL critical, void **out, BOOL narrow)
+{
+	*out = new_control(identity, value, critical, narrow);
+	drop_writer(value);
+	return report(connection_of(ld), *out ? LDAP_SUCCESS : LDAP_NO_MEMORY);
+}
+
+/* The value of the control as an open sequence. */
+static ULONG open_control(LDAP *ld, void *const *controls, const char *identity, BOOL narrow, part *out)
+{
+	const LDAPControlA *const found = ld && controls ? find_control(controls, identity, narrow) : NULL;
+	part value;
+	if (!found)
+		return !ld || !controls ? LDAP_PARAM_ERROR : LDAP_CONTROL_NOT_FOUND;
+	value.at = (const BYTE *)found->ldctl_value.bv_val;
+	value.end = value.at + found->ldctl_value.bv_len;
+	return take_part(&value, SEQUENCE_TAG, out) ? LDAP_SUCCESS : LDAP_DECODING_ERROR;
+}
+
+/* ---- pages, RFC 2696 ---- */
+
+static ULONG make_page(LDAP *ld, ULONG size, const struct berval *mark, BOOL critical, void **out, BOOL narrow)
+{
+	writer value = {0};
+	DWORD whole;
+	if (!ld || !out || size > 0x7fffffff)
+		return LDAP_PARAM_ERROR;
+	whole = begin(&value, SEQUENCE_TAG);
+	put_number(&value, INTEGER_TAG, size);
+	put_bytes(&value, OCTETS_TAG, mark ? mark->bv_val : NULL, mark ? mark->bv_len : 0);
+	end(&value, whole);
+	return hand_over(ld, LDAP_PAGED_RESULT_OID_STRING, &value, critical, out, narrow);
+}
+
+static ULONG read_page(LDAP *ld, void *const *controls, ULONG *total, struct berval **mark, BOOL narrow)
+{
+	part value, found;
+	LONG size = 0;
+	ULONG status = open_control(ld, controls, LDAP_PAGED_RESULT_OID_STRING, narrow, &value);
+	if (!status && (!take_number(&value, INTEGER_TAG, &size) || !take_part(&value, OCTETS_TAG, &found)))
+		status = LDAP_DECODING_ERROR;
+	if (!status && total)
+		*total = size;
+	if (!status && mark && !(*mark = value_of(&found)))
+		status = LDAP_NO_MEMORY;
+	return report(connection_of(ld), status);
+}
+
+ULONG __cdecl ldap_create_page_controlW(PLDAP ld, ULONG size, struct berval *mark, UCHAR critical, PLDAPControlW *out)
+{
+	return make_page(ld, size, mark, critical, (void **)out, FALSE);
+}
+
+ULONG __cdecl ldap_create_page_controlA(PLDAP ld, ULONG size, struct berval *mark, UCHAR critical, PLDAPControlA *out)
+{
+	return make_page(ld, size, mark, critical, (void **)out, TRUE);
+}
+
+ULONG __cdecl ldap_parse_page_controlW(PLDAP ld, PLDAPControlW *controls, ULONG *total, struct berval **mark)
+{
+	return read_page(ld, (void **)controls, total, mark, FALSE);
+}
+
+ULONG __cdecl ldap_parse_page_controlA(PLDAP ld, PLDAPControlA *controls, ULONG *total, struct berval **mark)
+{
+	return read_page(ld, (void **)controls, total, mark, TRUE);
+}
+
+/* ---- the order of entries, RFC 2891 ---- */
+
+static void put_order(writer *to, const LDAPSortKeyA *const *keys, BOOL narrow)
+{
+	const DWORD whole = begin(to, SEQUENCE_TAG);
+	for (; *keys; ++keys) {
+		const DWORD one = begin(to, SEQUENCE_TAG);
+		char *const name = to_utf8((*keys)->sk_attrtype, narrow), *const rule = to_utf8((*keys)->sk_matchruleoid, narrow);
+		put_text(to, OCTETS_TAG, name);
+		if (rule)
+			put_text(to, 0x80, rule);
+		if ((*keys)->sk_reverseorder)
+			put_flag(to, 0x81, TRUE);
+		give_back(name);
+		give_back(rule);
+		end(to, one);
+	}
+	end(to, whole);
+}
