@@ -94,3 +94,77 @@ static void begin_secrets(secrets *self, ULONGLONG value)
 	self->now = self->before = self->modifier = value;
 	self->modified = FALSE;
 }
+
+static line *hear_signed(void *owner, line *found, const SOCKADDR_IN *from, const signed_greeting *packet, BOOL listens, DWORD signs)
+{
+	const BOOL poll = (packet->head.command & COMMAND_POLL) != 0;
+	if (found && found->outbound && found->session == packet->head.session && poll && found->signs != SIGNS_NOTHING &&
+		(packet->options & 3) == (found->signs == SIGNS_FULLY ? 2u : 1u)) {
+		if (found->state == LINE_CALLS) {
+			begin_secrets(&found->ours, random_secret());
+			begin_secrets(&found->theirs, random_secret());
+			confirm_signed(found, packet);
+			open_line(found, packet->head.version);
+			/* The listener only makes its side when something of ours arrives, so it hears more than the one confirmation. */
+			send_keep_alive(found);
+		} else if (found->state == LINE_OPEN && !found->next_receive)
+			confirm_signed(found, packet);
+		return found;
+	}
+	if (!found && listens && !poll && signs != SIGNS_NOTHING && packet->sender && packet->receiver &&
+		(packet->options & 3) == (signs == SIGNS_FULLY ? 2u : 1u) &&
+		(packet->cookie == cookie_of(from, packet->head.session, FALSE) || packet->cookie == cookie_of(from, packet->head.session, TRUE)) &&
+		(found = new_line(owner, from, FALSE, signs))) {
+		found->session = packet->head.session;
+		begin_secrets(&found->theirs, packet->sender);
+		begin_secrets(&found->ours, packet->receiver);
+		open_line(found, packet->head.version);
+		send_keep_alive(found);
+	}
+	return found;
+}
+
+static line *hear_connect(void *owner, line *found, const SOCKADDR_IN *from, const greeting *packet, BOOL listens, DWORD signs)
+{
+	if (found) {
+		if (found->state == LINE_ANSWERS && found->session == packet->session) {
+			found->answers = packet->message;
+			send_greeting(found, CODE_CONNECTED, COMMAND_FRAME | COMMAND_POLL);
+		}
+		return found;
+	}
+	if (!listens || (signs != SIGNS_NOTHING && (!packet->session || (packet->version & 0xffff) < 6)))
+		return NULL;
+	if (signs != SIGNS_NOTHING) {
+		const signed_greeting made = {.head = {.command = COMMAND_FRAME | COMMAND_POLL, .code = CODE_CONNECTED_SIGNED, .answers = packet->message,
+			.version = OUR_VERSION, .session = packet->session, .time = GetTickCount()}, .cookie = cookie_of(from, packet->session, FALSE),
+			.options = signs == SIGNS_FULLY ? 2 : 1};
+		send_signed(owner, from, &made);
+		return NULL;
+	}
+	if ((found = new_line(owner, from, FALSE, signs))) {
+		found->state = LINE_ANSWERS;
+		found->session = packet->session;
+		found->answers = packet->message;
+		found->version = packet->version;
+		found->due = GetTickCount() + limits_of(owner)->connect_timeout;
+		send_greeting(found, CODE_CONNECTED, COMMAND_FRAME | COMMAND_POLL);
+	}
+	return found;
+}
+
+static void hear_connected(line *self, const greeting *packet)
+{
+	const BOOL poll = (packet->command & COMMAND_POLL) != 0;
+	if (!self || self->session != packet->session || self->signs != SIGNS_NOTHING)
+		return;
+	if (self->outbound && poll && (self->state == LINE_CALLS || self->state == LINE_OPEN)) {
+		self->answers = packet->message;
+		send_greeting(self, CODE_CONNECTED, COMMAND_FRAME);
+		if (self->state == LINE_CALLS)
+			open_line(self, packet->version);
+	} else if (!self->outbound && !poll && self->state == LINE_ANSWERS)
+		open_line(self, packet->version);
+}
+
+/* ---- the end ---- */
