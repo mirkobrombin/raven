@@ -203,6 +203,7 @@
         "native/guest/raven-quartz/filter.c",
         "native/guest/raven-quartz/pace.c",
         "native/guest/raven-quartz/pin.c",
+        "native/guest/raven-quartz/position.c",
         "native/guest/raven-quartz/quartz.h",
         "native/guest/raven-quartz/reader.c",
         "native/guest/raven-quartz/sample.c",
