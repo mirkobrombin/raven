@@ -174,3 +174,87 @@ static ULONG ask_delete(connection *self, const void *name, void *const *control
 	put_target(&what, to_utf8(name, narrow), 0);
 	return send_request(self, &what, controls, narrow, id);
 }
+
+/* An attribute with its values; the structures of both widths are the same but for their texts. */
+static void put_attribute(writer *to, const LDAPModA *what, BOOL narrow)
+{
+	const DWORD whole = begin(to, SEQUENCE_TAG);
+	char *const name = to_utf8(what->mod_type, narrow);
+	DWORD set, index;
+	put_text(to, OCTETS_TAG, name);
+	give_back(name);
+	set = begin(to, SET_TAG);
+	for (index = 0; what->mod_vals.modv_strvals && what->mod_vals.modv_strvals[index]; ++index)
+		if (what->mod_op & LDAP_MOD_BVALUES) {
+			const struct berval *const value = what->mod_vals.modv_bvals[index];
+			put_bytes(to, OCTETS_TAG, value->bv_val, value->bv_len);
+		} else {
+			char *const value = to_utf8(what->mod_vals.modv_strvals[index], narrow);
+			put_text(to, OCTETS_TAG, value);
+			give_back(value);
+		}
+	end(to, set);
+	end(to, whole);
+}
+
+static ULONG ask_with_attributes(connection *self, BYTE tag, const void *name, void *const *attributes, void *const *controls, BOOL narrow, ULONG *id)
+{
+	const LDAPModA *const *one = (const LDAPModA *const *)attributes;
+	draft what;
+	DWORD list;
+	ULONG status;
+	if (!one)
+		return LDAP_PARAM_ERROR;
+	if ((status = begin_request(self, &what, tag)))
+		return status;
+	put_target(&what, to_utf8(name, narrow), 0);
+	list = begin(&what.to, SEQUENCE_TAG);
+	for (; *one; ++one)
+		if (tag == LDAP_MODIFY_CMD) {
+			const DWORD change = begin(&what.to, SEQUENCE_TAG);
+			put_number(&what.to, ENUM_TAG, (*one)->mod_op & ~LDAP_MOD_BVALUES);
+			put_attribute(&what.to, *one, narrow);
+			end(&what.to, change);
+		} else {
+			put_attribute(&what.to, *one, narrow);
+		}
+	end(&what.to, list);
+	return send_request(self, &what, controls, narrow, id);
+}
+
+static ULONG ask_add(connection *self, const void *name, void *attributes, void *const *controls, BOOL narrow, ULONG *id)
+{
+	return ask_with_attributes(self, (BYTE)LDAP_ADD_CMD, name, attributes, controls, narrow, id);
+}
+
+static ULONG ask_modify(connection *self, const void *name, void *attributes, void *const *controls, BOOL narrow, ULONG *id)
+{
+	return ask_with_attributes(self, (BYTE)LDAP_MODIFY_CMD, name, attributes, controls, narrow, id);
+}
+
+FORMS(delete, W, FALSE, LDAPControlW, PARAMS(PWCHAR name), name)
+FORMS(delete, A, TRUE, LDAPControlA, PARAMS(PCHAR name), name)
+FORMS(add, W, FALSE, LDAPControlW, PARAMS(PWCHAR name, LDAPModW *attributes[]), name, attributes)
+FORMS(add, A, TRUE, LDAPControlA, PARAMS(PCHAR name, LDAPModA *attributes[]), name, attributes)
+FORMS(modify, W, FALSE, LDAPControlW, PARAMS(PWCHAR name, LDAPModW *changes[]), name, changes)
+FORMS(modify, A, TRUE, LDAPControlA, PARAMS(PCHAR name, LDAPModA *changes[]), name, changes)
+
+static ULONG ask_rename(connection *self, const void *name, const void *next, const void *parent, INT drop, void *const *controls, BOOL narrow, ULONG *id)
+{
+	draft what;
+	char *text;
+	const ULONG status = begin_request(self, &what, (BYTE)LDAP_MODRDN_CMD);
+	if (status)
+		return status;
+	put_target(&what, to_utf8(name, narrow), 0);
+	text = to_utf8(next, narrow);
+	put_text(&what.to, OCTETS_TAG, text);
+	give_back(text);
+	put_flag(&what.to, BOOLEAN_TAG, drop);
+	if (parent) {
+		text = to_utf8(parent, narrow);
+		put_text(&what.to, 0x80, text);
+		give_back(text);
+	}
+	return send_request(self, &what, controls, narrow, id);
+}
