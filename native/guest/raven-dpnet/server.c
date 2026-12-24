@@ -191,3 +191,9 @@ static HRESULT WINAPI server_lobby(IDirectPlay8Server *face, DPNHANDLE handle, I
 {
 	return session_lobby(of(face), handle, lobbied, flags);
 }
+
+IDirectPlay8ServerVtbl server_table = {server_query, server_reference, server_release, server_initialize, server_providers, server_cancel,
+	server_queue_to, server_get_description, server_set_info, server_get_info_of, server_address_of_one, server_addresses, server_set_description,
+	server_host, server_send_to, server_new_group, server_end_group, server_join_group, server_leave_group, server_set_group, server_get_group,
+	server_list, server_members, server_close, server_expel, server_give, server_player_context, server_group_context, server_get_caps,
+	server_set_caps, server_set_provider, server_get_provider, server_connection_of, server_lobby};
