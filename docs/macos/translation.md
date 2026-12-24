@@ -521,12 +521,12 @@ The mapping is Microsoft's ARM64EC one (https://learn.microsoft.com/en-us/window
 - **Not supported yet: narrow `adc`/`sbb` and `cmovp`.** These end the block as `unsupported`, an explicit exit, never a wrong
   result.
 
-The oracle test found two places where Rosetta differs from the SDM, Bochs and QEMU. Both are INFERRED, since no x86 hardware was
-available here:
+The oracle test found two places where Rosetta differs from the SDM, Bochs and QEMU. An AMD EPYC agrees with those three in both
+(PROVEN, [integer-gaps.md](integer-gaps.md)), and so does the translator:
 
-- **`cmpxchg` flags.** Rosetta leaves the flags of destination minus accumulator; the translator follows the SDM (accumulator minus
-  destination). The test compares only ZF there.
-- **A 32-bit `cmpxchg` that succeeds** clears the upper half of RAX under Rosetta. The translator follows Rosetta.
+- **`cmpxchg` flags.** Rosetta leaves the flags of destination minus accumulator, not of accumulator minus destination. Only the
+  cases across 16 bytes compare them all; the others compare ZF.
+- **A 32-bit `cmpxchg` that succeeds** clears the upper half of RAX under Rosetta, and leaves it on x86.
 
 ## Memory ordering (TSO)
 
@@ -673,9 +673,9 @@ its cost per instruction matters far more there than for x64.
 
 ## Limits of the current core
 
-- **Not translated yet** (PROVEN at `a80120b0` by asking `translates()` about one encoding of each; what is translated is in
-  [sse.md](sse.md), [avx.md](avx.md), [integer-gaps.md](integer-gaps.md) and [x87.md](x87.md)):
-  - integer: `cmpxchg8b`, `shld` and `shrd`, `bswap`, `movbe`, `movnti`, `adcx`, 16-bit `push`, `pop`, `pushf`, `tzcnt` and `lzcnt`,
+- **Not translated yet** (PROVEN at `a80120b0` by asking `translates()` about one encoding of each, less `cmpxchg8b`, translated since;
+  what is translated is in [sse.md](sse.md), [avx.md](avx.md), [integer-gaps.md](integer-gaps.md) and [x87.md](x87.md)):
+  - integer: `shld` and `shrd`, `bswap`, `movbe`, `movnti`, `adcx`, 16-bit `push`, `pop`, `pushf`, `tzcnt` and `lzcnt`,
     8- and 16-bit shifts by an immediate beyond their width, `cmovp` and `cmovnp`;
   - control flow and flags: `jrcxz`, `jecxz`, `loop`, `enter`, `clc`, `stc`, `cmc`;
   - strings: `scas`, `cmps`, `lods`, `xlat`, and `stos` and `movs` with a 32-bit address;

@@ -85,13 +85,12 @@ from one table and goes on after the instruction, in this process and in a vCPU 
   | CMPXCHG16B, LAHF and SAHF, PREFETCHW | 2 of 2, 2 of 2, 1 of 1 | none: reported ([integer-gaps.md](integer-gaps.md)) |
   | F16C, MOVBE | 0 of each | all |
 - **The x86-64 baseline is always reported** (psABI x86-64-v1: FPU, CX8, CMOV, MMX, FXSR, SSE, SSE2; long mode and syscall in
-  0x80000001), because x64 code may assume it without asking. MMX, fxsave and cmpxchg8b are not translated yet (open items).
+  0x80000001), because x64 code may assume it without asking. MMX and fxsave are not translated yet (open items).
 - **Bits that describe the same state agree:** OSXSAVE and XSAVE come with AVX; then XCR0 is 7 and leaf 0xd subleaf 0 lists 7 with
-  832 bytes, subleaf 2 places the YMM state at 576 (256 bytes). Without AVX, OSXSAVE is clear and xgetbv faults (`FaultKind::instruction`)
-  as x86 raises #UD; xgetbv of an XCR other than 0 faults as #GP. Both give the same `FaultKind::instruction`, as hlt and ud2 do: a
-  later Windows exception mapping cannot tell #UD (STATUS_ILLEGAL_INSTRUCTION) from #GP (STATUS_PRIVILEGED_INSTRUCTION) by it and must
-  decode the instruction and read OSXSAVE and ECX (open item). FMA, F16C and AVX2 are never reported without AVX; no AVX-512 bit
-  and no XCR0 bit above 2 is ever set.
+  832 bytes, subleaf 2 places the YMM state at 576 (256 bytes). Without AVX, OSXSAVE is clear and xgetbv faults as x86 raises
+  #UD (`FaultKind::invalid_opcode`, as ud2; INFERRED, AVX is always on); xgetbv of an XCR other than 0 faults as #GP
+  (`FaultKind::general_protection`). hlt, whose #GP Windows reports as STATUS_PRIVILEGED_INSTRUCTION, has a kind of its own. FMA, F16C
+  and AVX2 are never reported without AVX; no AVX-512 bit and no XCR0 bit above 2 is ever set.
 - Vendor "GenuineIntel" (as Rosetta), family 6, highest basic leaf 0xd, extended 0x80000008, brand "Raven x86-64 translator".
 
 **What it reports today: the baseline, SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, AVX (with XSAVE and OSXSAVE), FMA, AVX2, BMI1, BMI2,
@@ -123,10 +122,11 @@ requested components and sets their XSTATE_BV bits (the SDM allows a component i
 these CPUs track it was NOT verified), and leaves the rest of the header. xrstor loads a requested component when its XSTATE_BV
 bit is set and gives it its initial state otherwise, and loads MXCSR whenever SSE or AVX is requested (INFERRED from the SDM's
 description; not run on x86). It sets FSW's ES and B from the exception flags and masks it loads, as the x87 core does for fldenv and
-frstor (INFERRED for xrstor: silicon showed it for those two). Both fault (`FaultKind::instruction`) for an address not aligned to 64 bytes, and xrstor for
-XSTATE_BV bits outside XCR0, a nonzero XCOMP_BV or the next 8 bytes, and an MXCSR with a reserved bit; while OSXSAVE is clear
-(no AVX) they fault as #UD. PROVEN by `translate_xsave` (layout, round trip, init state, the four faults; test `10eb4bb1` first
-failing, then `4987dd12`). Not compared with an x86 CPU (NOT verified); xsaveopt, xsavec, xsaves and fxsave are not translated.
+frstor (INFERRED for xrstor: silicon showed it for those two). Both fault (`FaultKind::general_protection`) for an address not aligned
+to 64 bytes, and xrstor for XSTATE_BV bits outside XCR0, a nonzero XCOMP_BV or the next 8 bytes, and an MXCSR with a reserved bit;
+while OSXSAVE is clear (no AVX) they fault as #UD (`FaultKind::invalid_opcode`; INFERRED, AVX is always on). PROVEN by
+`translate_xsave` (layout, round trip, init state, the four faults; test `10eb4bb1` first failing, then `4987dd12`). Not compared with
+an x86 CPU (NOT verified); xsaveopt, xsavec, xsaves and fxsave are not translated.
 
 The image holds ST(0)-ST(7), `X87State` the physical registers, so both turn the registers by TOP; the abridged tag byte is by physical
 register in both. Until `f9b1a683` (the test, first failing) the image had R0-R7: a program that read it with TOP other than 0 found the
@@ -195,12 +195,12 @@ that xsave has the same is INFERRED from the SDM.
 - **The decoder** gives VEX semantics to these and prints them as LLVM does: 20000 random VEX encodings join the decoder corpus, 0
   print differently from LLVM or decode where LLVM rejects them (PROVEN, `x86_decoder_test`: `vex_instances.o: 25765 instructions,
   17900 with semantics (69.5%), 10690 rejected by LLVM, 0 failures`; the count includes what LLVM decodes between them).
-- `translator_version` was 23 at the end of this work, and is 41 now; 24 to 31 are the integer groups of
+- `translator_version` was 23 at the end of this work, and is 42 now; 24 to 31 are the integer groups of
   [integer-gaps.md](integer-gaps.md#what-is-translated-now) (24: one-operand multiply and divide, `int 0x29`; 25: the bit tests; 26:
   locked read-modify-write; 27: rotates, narrow shifts by CL, narrow adc and sbb, split locks; 28: bit scans, strings, DF; 29: div and idiv read the flags; 30: split locks in the runtime; 31: AC and ID kept;
   32: x87 in the guest core; 33: an fs or gs base after a 32-bit address is cut; 34: the string compares in the guest core; 35: the
   same order in the gathers; 36: the x87 moves inline; 37: the short path in the x87 core; 38 to 40: x87 regions, TOP and runs in
-  registers, [x87.md](x87.md); 41: integer groups 6 to 8).
+  registers, [x87.md](x87.md); 41: integer groups 6 to 8; 42: `cmpxchg8b`).
   Before (6: the cpuid exit; 7: VEX blocks; 8: loads before writes in 256-bit instructions; 9: SSE3 to SSE4.2;
   10: the string compares; 11: the VEX forms of SSSE3 to SSE4.2; 12: the rest of AVX but the approximations; 13: the
   approximations; 14: vfmaddsub and vfmsubadd; 15: xsave and xrstor; 16: AVX2 but the gathers; 17: the gathers; 18: review
@@ -411,8 +411,7 @@ port (NOT verified).
 - **More NaN cases** for VEX (3 lanes with an SNaN and a QNaN) and packed FMA3 edges (ps, pd).
 - **Addressing** of 32-byte operands beyond `[r15 + displacement]` (see Tests).
 - **Not translated:** F16C (0 in the corpus), BMI1, BMI2, LZCNT, vldmxcsr's reserved bits (as ldmxcsr), legacy maskmovdqu.
-- **The x86-64 baseline bits** include MMX, FXSR and CX8, whose instructions are not translated yet.
-- **xgetbv's two faults** share `FaultKind::instruction` (see cpuid and xgetbv); so do xsave's #GP and #UD.
+- **The x86-64 baseline bits** include MMX and FXSR, whose instructions are not translated yet.
 - **Alignment:** vmovaps and the other aligned forms, and legacy 16-byte operands, do not raise #GP on a misaligned address.
 - **New A64 encodings** (fmla, fmls, fneg, the four-operand FMA forms, tbl, the compares against zero) are proven by the oracle, not
   by `a64_emitter_test`.

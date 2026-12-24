@@ -4,7 +4,8 @@ Which instructions `translates()` refuses in code that can run, grouped by mnemo
 contain each group: the code paths each gap blocks, and the groups translated since. Labels are those of
 [translation.md](translation.md): **PROVEN** (a command produced the result), **INFERRED** (derived; the missing check is named),
 **NOT verified**. The census is of the translator at `29944434` (translator_version 23); [What is translated now](#what-is-translated-now)
-is at `a3d7075a` (translator_version 31), its groups 6 to 8 at translator_version 41. MacBook Air M5, macOS 27.2.1, llvm-mingw 20261104.
+is at `a3d7075a` (translator_version 31), its groups 6 to 8 at translator_version 41, group 9 at 42. MacBook Air M5, macOS 27.2.1,
+llvm-mingw 20261104.
 
 ## How it is counted
 
@@ -105,6 +106,7 @@ Groups 1 to 3 of the ranked list, each a failing oracle family first and then th
 | 6. `lahf`, `sahf` | `a6bb1ca4` | `0d181697` | 41 |
 | 7. `prefetchw` and the other `0F 0D` hints on memory | `e208634b` | `c0a943a3` | 41 |
 | 8. `cmpxchg16b`, with and without `lock` | `14df4436` | `96a1f95e` | 41 |
+| 9. `cmpxchg8b`, with and without `lock` | `94494cc2` | `ac358834` | 42 |
 
 How each works. The results are PROVEN by the oracle families and fault cases below; how the code gets them is INFERRED from reading
 it, and claims about the ISA are marked:
@@ -115,7 +117,8 @@ it, and claims about the ISA are marked:
 - **Divide:** inline when the dividend fits the host's divide (RDX zero for `div`, the sign of RAX for `idiv`, at 64 bits; always at
   8 to 32 bits, in a 64- or 32-bit register) and the divisor is neither 0 nor, for 64-bit `idiv`, -1; the quotient is checked to fit
   the width. Anything else leaves with `ExitReason::cpuid` at the instruction, and the runtime divides in 128 bits (`divide.cpp`) or
-  stops with `ExitReason::fault` and `FaultKind::divide_error`, rip at the `div`, nothing changed. Translated code never computes a
+  stops with `ExitReason::fault`, rip at the `div`, nothing changed, and `FaultKind::divide_by_zero` or `FaultKind::divide_overflow`:
+  x86 raises #DE for both and Windows has a code for each. Translated code never computes a
   quotient Arm's `udiv` or `sdiv` would give for a #DE input (0 for a zero divisor, the minimum for minimum by -1), and the host never
   traps (PROVEN by the fault cases). The flags are undefined and left as they were, and div and idiv count as readers of every flag
   in the translator's liveness pass (`76348c4c`), so a #DE shows those of the instruction before even when a later instruction of the
@@ -123,7 +126,8 @@ it, and claims about the ISA are marked:
   computed and the #DE showed the input flags, 0x51 instead of 0x95 (PROVEN by the fault case added in `a00e4e8c`, which failed
   in process in both orderings and in the vCPU before the fix).
 - **`int 0x29`** (`__fastfail`) stops with `FaultKind::fast_fail`, rip at the `int`, the code in ECX. Other `int` vectors stay
-  refused. `int3` (`ExitReason::breakpoint`) and `ud2` (`FaultKind::instruction`) were already translated; the fault cases check both.
+  refused. `int3` (`ExitReason::breakpoint`), `ud2` (`FaultKind::invalid_opcode`) and `hlt` (`FaultKind::privileged_instruction`) were
+  already translated; the fault cases check all three.
 - **Bit test:** CF is the bit, set alone (`rmif`), so ZF stays: the SDM leaves ZF unaffected, and the EPYC 7763 does too (PROVEN, the
   bit test family compares ZF with random input flags). OF, SF, AF and PF are undefined. On a register both index forms are taken
   modulo the width. On memory an imm8 index is too, and a register index is signed and addresses a bit string: the byte at the
@@ -158,6 +162,8 @@ it, and claims about the ISA are marked:
   every width and `xadd` and `cmpxchg` lost some; the `xchg` spinlock hung). Since `021689ab` it leaves to the runtime at the
   instruction (`ExitReason::cpuid`), which runs it (`locked.cpp`, flags as x86) while every other vCPU of the VM is stopped
   (`Vcpu::exclusive`: `hv_vcpus_exit` on each vCPU in the guest, and a gate in `Vcpu::enter` that keeps them out until it is done).
+  Until `e7efd455` the runtime took `cmpxchg` and `xadd` there only with `lock`, though translated code sends it the forms without
+  too: those stopped the program as unsupported (PROVEN by the 66 cases of the cmpxchg8b family that `94494cc2` added for them).
   `hvf_locked` then loses no update at 2, 4 and 8 bytes, for `xadd`, a `cmpxchg` increment loop, an `xchg` spinlock, and an aligned
   8-byte `lock add` on bytes 8 to 15 from one vCPU against a split 4-byte `lock inc` on bytes 14 to 17 from the other (PROVEN). In
   process the runtime runs its first thread alone and cannot add others without a runner (runtime.h), so the runtime runs the
@@ -212,7 +218,7 @@ PREFETCHW in leaf 0x80000001 ECX bits 0 and 8 (`467fd870`, `a7f15c88`, `1102c13e
   code). ZF alone changes: `clz` of the difference has bit 6 set only for zero, and `rmif` moves that bit into Z. PROVEN against
   Rosetta and the EPYC: equal, one half, both or one bit different, the halves swapped, the address in RAX, RBX, RCX, RDX or RSP,
   flags from before kept.
-- **Its #GP:** an address that is not a multiple of 16 stops with `FaultKind::instruction`, rip at the instruction, every
+- **Its #GP:** an address that is not a multiple of 16 stops with `FaultKind::general_protection`, rip at the instruction, every
   register, flag and byte as before (PROVEN by seven fault cases). It counts as a reader of every flag, as `div` does. The EPYC
   raises #GP (trap 13) at each of the 15 offsets, with and without `lock`, rip at the instruction and RAX, RBX, RCX and RDX as
   before (PROVEN, the same probe). Rosetta does not: without `lock` it runs the instruction, with it it raises SIGBUS (PROVEN at
@@ -228,8 +234,14 @@ PREFETCHW in leaf 0x80000001 ECX bits 0 and 8 (`467fd870`, `a7f15c88`, `1102c13e
   stores, misaligned integer stores, `stos` and `movs` are plain ones after a barrier and do not. With barriers every store is plain, so
   every one is exposed, and no test runs two vCPUs in that mode. `cmpxchg` and its `casal` have the same gap. A `dmb ish` before the
   exchange would close it. The guest runs with hardware TSO, where the gap does not exist.
-- **`cmpxchg8b`** (the same opcode without REX.W) is not translated, though cpuid reports CX8 (leaf 1 EDX bit 8) as part of the
-  baseline.
+- **`cmpxchg8b`** (the same opcode without REX.W) is one 64-bit `casal` of EDX:EAX with ECX:EBX, and ZF comes from the comparison as
+  above. It takes any address: across a 16-byte boundary it leaves to the runtime, as the split locks do. When the values are equal
+  all of RAX and RDX stays; else EAX and EDX take the old value, zero-extended. PROVEN against Rosetta and an AMD EPYC 7763 (run
+  51537285411), which agree in all 304 cases: the values of the `cmpxchg16b` family, addresses that are a multiple of 8, others
+  inside 16 bytes and across a boundary, the address in RAX, RCX, RDX and RBX, random upper halves in those registers. Before group 9
+  cpuid reported CX8 (leaf 1 EDX bit 8, part of the baseline) without it. Between two vCPUs an increment loop loses none of 2000000
+  updates, nor of 40000 at offset 12. With the `casal` replaced by a load, a comparison and a store (a mutation, not committed) the
+  oracle still passes and the first loop loses 892020 (PROVEN). The gap in the fence above is this one's too.
 
 ### Tests
 
@@ -264,14 +276,20 @@ barriers (`translate_x86_semantics`) and in a vCPU with hardware TSO (`hvf_integ
 | lahf and sahf | 912 | 0 | 0 |
 | prefetch (0F 0D /0 to /2) | 51 | 0 | 0 |
 | cmpxchg16b | 304 | 0 | 0 |
-| fault cases: #DE from `div` and `idiv` at each width, by zero and by overflow, a memory divisor, a #DE after a `cmp`, `int 0x29`, `int3`, `ud2`; #GP from `cmpxchg16b` (7) | 30 | 0 | 0 |
+| cmpxchg8b (304), and cmpxchg and xadd without lock across 16 bytes (66) | 370 | 0 | 0 |
+| fault cases: #DE from `div` and `idiv` at each width, by zero and by overflow, a memory divisor, a #DE after a `cmp`, `int 0x29`, `int3`, `ud2`, `hlt`; #GP from `cmpxchg16b` (7), `xgetbv`, `xsave` and `xrstor` | 34 | 0 | 0 |
 
-`cmpxchg16b` at `fs:` and `gs:` addresses, one of them with a 32-bit base, is in `translate_runtime`. The oracle starts its buffer
-on 64 bytes for `cmpxchg16b`, which would raise #GP elsewhere on silicon, and 8 bytes past 16 for the others, as in the runs their
-lines came from: `strings` leaves an undefined AF that shows where the buffer is.
+`cmpxchg16b` at `fs:` and `gs:` addresses, one of them with a 32-bit base, is in `translate_runtime`, and so is `cmpxchg8b` across
+16 bytes at those and at a RIP-relative one. The oracle starts its buffer on 64 bytes for `cmpxchg16b`, which would raise #GP
+elsewhere on silicon, and for the `cmpxchg8b` family, whose operands are to cross 16 bytes there too. It starts 8 bytes past 16 for
+the others, as in the runs their lines came from: `strings` leaves an undefined AF that shows where the buffer is.
 
 Before each feature commit the family failed whole: every case "did not return (exit 6)", the unsupported exit, and 21 of the 23
 fault cases (all but `int3` and `ud2`) took the unsupported exit instead of the fault.
+
+The controls below must go wrong, which takes two vCPUs that overlap: on a busy machine one can end before the other starts, and the
+test then failed. Since `1b74c9f4` all rows run again, for 8 rounds at most, until every control goes wrong in the same round. A row
+that must hold fails the test in whichever round it fails.
 
 Atomicity (`hvf_locked`, a new test target, PROVEN in three runs): two vCPUs run a million iterations each of `lock inc`, `lock dec`,
 `lock add` (imm8), `lock sub` (register) and `lock xadd` on one 32-bit word, and none loses an update. The control, a plain `inc` on
@@ -301,23 +319,33 @@ family then, dump sha256 `8b28a4ea...`), AMD EPYC 9V45 (44526496471, with group 
 
 - **multiply, divide, bit test, locked:** silicon and Rosetta agree in every register, every memory byte and every defined flag. They
   differ only in flags x86 leaves undefined: 1039 multiply cases and 1231 divide cases (bit test and locked none), not compared.
-- **rotate, shift by cl, carry narrow, flag readers, unaligned locked:** the same: no difference in a defined result; undefined flags
-  differ in 7, 278, 0, 38 and 29 cases.
+- **rotate, shift by cl, carry narrow, flag readers, unaligned locked:** the same: no difference in a compared result; undefined flags
+  differ in 7, 278, 0 and 38 cases of the first four. In 29 of unaligned locked it is the flags after a `cmpxchg`, which Rosetta gets
+  wrong (see cmpxchg8b below) and these cases do not compare, ZF apart.
 - **rflags, shift by one:** the same on the EPYC 7763 (run 44532999818): ID and AC toggle on both; undefined flags differ in 0 and
   144 cases.
 - These counts come from the dumps, which are artifacts of the bench runs and not in this repository; the summary of the last
-  (`silicon_overrides.py` on the build's Rosetta dump and the EPYC 9V45 dump of run 51472040008, sha256
-  `30614177919ae638ac438d5948a54a852cedcabb3dcbc3f3465198e61e5aa880`, holding every family) is
+  (`silicon_overrides.py` on the build's Rosetta dump and the EPYC 7763 dump of run 51537285411, sha256
+  `1005ecb70f861499837ec938c638257f33399408a2f78450fab52fb6e074a559`, holding every family) is
   `docs/macos/integer-data/silicon_summary.txt`.
 - **Case counts:** the silicon runs count the oracle's cases only (17372 at group 5, 17540 before group 6, 18807
-  now); the vCPU test adds the fault cases, 23 before `cmpxchg16b` and 30 now, which never run on x86 (a #DE
-  would kill the oracle), hence its 17395, 17563 and 18837.
+  before group 9, 19177 now); the vCPU test adds the fault cases, 23 before `cmpxchg16b`, 30 with it and 34 now, which never run on
+  x86 (a #DE would kill the oracle), hence its 17395, 17563, 18837 and 19211.
 - **random:** the one known difference stays, the RAX a 32-bit `lock cmpxchg` leaves (case 8316), now held to the EPYC; 2609 cases
-  differ only in undefined flags.
+  differ only in flags they do not compare, undefined ones or those after a `cmpxchg`.
 - **lahf and sahf, prefetch, cmpxchg16b:** the same on an AMD EPYC 9V45 (run 51472040008, every family), undefined flags included. The
   run also executed what the oracle cannot hold, `cmpxchg16b`'s #GP and the hints /3 to /7, in a probe that is not in this repository.
 
-No silicon-against-Rosetta difference in a defined result was found in groups 1 to 8.
+- **cmpxchg8b:** no difference in the 304 cases on an AMD EPYC 7763 (run 51537285411, every family), nor in the 22 of `xadd` across
+  16 bytes. In 28 of the 44 of `cmpxchg` Rosetta is wrong, and they are held to the EPYC: the 22 that do not store have the flags of
+  memory minus accumulator, not of accumulator minus memory, and the 6 of 32 bits that store lose the upper half of RAX.
+- **Rosetta's `cmpxchg` elsewhere** is wrong in the same two ways, with `lock` or without, at every size and every offset in 64 bytes.
+  PROVEN on macOS 27.2.1 by a probe that is not in this repository: of 102287 that do not store and whose flags depend on the order of
+  the subtraction, all have the wrong ones, and all 25600 of 32 bits that store clear the upper half. The other families therefore
+  compare only ZF after a `cmpxchg`. The probe found a third error, which no case here meets: `lock cmpxchg` on 16 bits across a
+  16-byte boundary, with the values equal, sets ZF and stores nothing when any of bits 16 to 31 of RAX is set.
+
+No other silicon-against-Rosetta difference in a result x86 defines was found in groups 1 to 9.
 
 ### Reachable refused instructions, before and after
 
@@ -351,7 +379,6 @@ Of these, `prefetchw`, `lahf` and `sahf` are translated since (groups 6 and 7); 
 
 ## Open items
 
-- **`cmpxchg8b`** is reported by cpuid and not translated.
 - **The failed exchange as a fence** without hardware TSO, `cmpxchg` included (above).
 - DF is not in the context an exception would report, nor restored by anything but `popfq` and `cld` (NOT done).
 - A split lock costs microseconds and stops every vCPU; code that takes many would be slow (not measured on real software).
