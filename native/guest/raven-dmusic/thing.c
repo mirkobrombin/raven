@@ -363,3 +363,96 @@ static HRESULT query_bytes(bytes *self, REFIID iid, void **out)
 	InterlockedIncrement(&self->references);
 	return S_OK;
 }
+
+static ULONG release_bytes(bytes *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		if (self->loader)
+			IDirectMusicLoader_Release(self->loader);
+		LocalFree(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI stream_query(IStream *self, REFIID iid, void **out) { return query_bytes(of_stream(self), iid, out); }
+static ULONG WINAPI stream_reference(IStream *self) { return InterlockedIncrement(&of_stream(self)->references); }
+static ULONG WINAPI stream_release(IStream *self) { return release_bytes(of_stream(self)); }
+
+static HRESULT WINAPI stream_read(IStream *self, void *out, ULONG size, ULONG *read)
+{
+	bytes *const mine = of_stream(self);
+	const DWORD taken = min(size, mine->size - mine->at);
+	memcpy(out, mine->data + mine->at, taken);
+	mine->at += taken;
+	if (read)
+		*read = taken;
+	return taken == size ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI stream_write(IStream *self, const void *data, ULONG size, ULONG *written)
+{
+	(void)self, (void)data, (void)size, (void)written;
+	return STG_E_ACCESSDENIED;
+}
+
+static HRESULT WINAPI stream_seek(IStream *self, LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *out)
+{
+	bytes *const mine = of_stream(self);
+	const LONGLONG place = move.QuadPart + (origin == STREAM_SEEK_CUR ? mine->at : origin == STREAM_SEEK_END ? mine->size : 0);
+	if (origin > STREAM_SEEK_END || place < 0)
+		return STG_E_INVALIDFUNCTION;
+	mine->at = (DWORD)min(place, (LONGLONG)mine->size);
+	if (out)
+		out->QuadPart = mine->at;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_resize(IStream *self, ULARGE_INTEGER size)
+{
+	(void)self, (void)size;
+	return STG_E_ACCESSDENIED;
+}
+
+static HRESULT WINAPI stream_copy(IStream *self, IStream *to, ULARGE_INTEGER size, ULARGE_INTEGER *read, ULARGE_INTEGER *written)
+{
+	bytes *const mine = of_stream(self);
+	const DWORD taken = (DWORD)min(size.QuadPart, (ULONGLONG)(mine->size - mine->at));
+	ULONG done = 0;
+	const HRESULT status = to ? IStream_Write(to, mine->data + mine->at, taken, &done) : STG_E_INVALIDPOINTER;
+	mine->at += taken;
+	if (read)
+		read->QuadPart = taken;
+	if (written)
+		written->QuadPart = done;
+	return status;
+}
+
+static HRESULT WINAPI stream_commit(IStream *self, DWORD flags)
+{
+	(void)self, (void)flags;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_revert(IStream *self)
+{
+	(void)self;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_lock(IStream *self, ULARGE_INTEGER from, ULARGE_INTEGER size, DWORD type)
+{
+	(void)self, (void)from, (void)size, (void)type;
+	return STG_E_INVALIDFUNCTION;
+}
+
+static HRESULT WINAPI stream_stat(IStream *self, STATSTG *out, DWORD flags)
+{
+	(void)flags;
+	if (!out)
+		return STG_E_INVALIDPOINTER;
+	memset(out, 0, sizeof *out);
+	out->type = STGTY_STREAM;
+	out->cbSize.QuadPart = of_stream(self)->size;
+	return S_OK;
+}
