@@ -549,3 +549,95 @@ static IMFRateControlVtbl control_table = {control_query, control_reference, con
 static HRESULT WINAPI timer_query(IMFTimer *self, REFIID iid, void **out) { return clock_query(&of_timer(self)->face, iid, out); }
 static ULONG WINAPI timer_reference(IMFTimer *self) { return clock_reference(&of_timer(self)->face); }
 static ULONG WINAPI timer_release(IMFTimer *self) { return clock_release(&of_timer(self)->face); }
+
+static HRESULT WINAPI timer_set(IMFTimer *self, DWORD flags, LONGLONG time, IMFAsyncCallback *callback, IUnknown *state, IUnknown **key)
+{
+	presentation_clock *const clock = of_timer(self);
+	clock_timer *timer;
+	LONGLONG now = 0;
+	HRESULT status;
+	if (!callback)
+		return E_INVALIDARG;
+	if (!(timer = LocalAlloc(LPTR, sizeof *timer)))
+		return E_OUTOFMEMORY;
+	timer->key.lpVtbl = &key_table;
+	timer->references = 1;
+	if (FAILED(status = MFCreateAsyncResult(NULL, callback, state, &timer->result))) {
+		LocalFree(timer);
+		return status;
+	}
+	EnterCriticalSection(&clock->lock);
+	if (clock->closed || !clock->source) {
+		status = clock->closed ? MF_E_SHUTDOWN : MF_E_CLOCK_NO_TIME_SOURCE;
+	} else if (clock->state == MFCLOCK_STATE_STOPPED) {
+		status = MF_S_CLOCK_STOPPED;
+	} else {
+		if (flags & MFTIMER_RELATIVE)
+			shown_time(clock, &now);
+		timer->time = now + time;
+		timer->next = clock->timers;
+		clock->timers = timer;
+		if (key) {
+			*key = &timer->key;
+			IUnknown_AddRef(*key);
+		}
+		wait_for_timer(clock);
+	}
+	LeaveCriticalSection(&clock->lock);
+	if (status != S_OK)
+		end_timer(timer, FALSE, S_OK);
+	return status;
+}
+
+static HRESULT WINAPI timer_cancel(IMFTimer *self, IUnknown *key)
+{
+	presentation_clock *const clock = of_timer(self);
+	clock_timer **at, *timer;
+	EnterCriticalSection(&clock->lock);
+	for (at = &clock->timers; *at && &(*at)->key != key; at = &(*at)->next)
+		;
+	if ((timer = *at)) {
+		*at = timer->next;
+		wait_for_timer(clock);
+	}
+	LeaveCriticalSection(&clock->lock);
+	if (timer)
+		end_timer(timer, FALSE, S_OK);
+	return S_OK;
+}
+
+static IMFTimerVtbl timer_table = {timer_query, timer_reference, timer_release, timer_set, timer_cancel};
+
+static HRESULT WINAPI shutdown_query(IMFShutdown *self, REFIID iid, void **out) { return clock_query(&of_shutdown(self)->face, iid, out); }
+static ULONG WINAPI shutdown_reference(IMFShutdown *self) { return clock_reference(&of_shutdown(self)->face); }
+static ULONG WINAPI shutdown_release(IMFShutdown *self) { return clock_release(&of_shutdown(self)->face); }
+
+static HRESULT WINAPI shutdown_close(IMFShutdown *self)
+{
+	presentation_clock *const clock = of_shutdown(self);
+	clock_timer *timers;
+	EnterCriticalSection(&clock->lock);
+	clock->closed = TRUE;
+	timers = clock->timers;
+	clock->timers = NULL;
+	wait_for_timer(clock);
+	LeaveCriticalSection(&clock->lock);
+	end_timers(timers, FALSE);
+	return S_OK;
+}
+
+static HRESULT WINAPI shutdown_status(IMFShutdown *self, MFSHUTDOWN_STATUS *out)
+{
+	presentation_clock *const clock = of_shutdown(self);
+	HRESULT status;
+	if (!out)
+		return E_INVALIDARG;
+	EnterCriticalSection(&clock->lock);
+	status = clock->closed ? S_OK : MF_E_INVALIDREQUEST;
+	LeaveCriticalSection(&clock->lock);
+	if (SUCCEEDED(status))
+		*out = MFSHUTDOWN_COMPLETED;
+	return status;
+}
+
+static IMFShutdownVtbl shutdown_table = {shutdown_query, shutdown_reference, shutdown_release, shutdown_close, shutdown_status};
