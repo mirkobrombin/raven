@@ -88,3 +88,28 @@ void WaylandTextInput::disable()
 	enabled = false;
 	since = commits;
 }
+
+void WaylandTextInput::place(const std::optional<std::array<int32_t, 4>> &area, bool restart)
+{
+	wanted = area;
+	if (!input || !entered)
+		return;
+	if (!wanted || restart)
+		disable();
+	if (wanted)
+		enable();
+}
+
+void WaylandTextInput::finish(uint32_t serial)
+{
+	auto update = std::exchange(pending, {});
+	if (!enabled || int32_t(serial - since) < 0)
+		return;
+	// Each such event replaces the whole of what is being composed, and many say that there is still nothing.
+	if (update.committed.empty() && update.preedit.empty() && !composing)
+		return;
+	composing = !update.preedit.empty();
+	composed(std::move(update));
+}
+
+}
