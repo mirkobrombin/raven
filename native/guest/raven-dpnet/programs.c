@@ -189,3 +189,57 @@ static void list_all(listing *self)
 	if (all)
 		RegCloseKey(all);
 }
+
+HRESULT list_programs(const GUID *application, void *out, DWORD *size, DWORD *count)
+{
+	listing measured = {.only = application}, made = {.only = application, .out = out};
+	if (!size || !count || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	list_all(&measured);
+	if (application && !measured.count)
+		return DPNERR_NOTREGISTERED;
+	*count = measured.count;
+	if (*size < measured.size) {
+		*size = measured.size;
+		return DPNERR_BUFFERTOOSMALL;
+	}
+	*size = measured.size;
+	made.text = (WCHAR *)((DPL_APPLICATION_INFO *)out + measured.count);
+	if (measured.count)
+		list_all(&made);
+	return DPN_OK;
+}
+
+/* ---- starting ---- */
+
+HRESULT start_program(const GUID *application, PROCESS_INFORMATION *out, BOOL *launcher)
+{
+	STARTUPINFOW about = {.cb = sizeof about};
+	WCHAR *file = read_field(application, L"LauncherFilename"), *path, *options, *folder, *line = NULL;
+	BOOL started = FALSE;
+	*launcher = file != NULL;
+	path = read_field(application, file ? L"LauncherPath" : L"ExecutablePath");
+	if (!file)
+		file = read_field(application, L"ExecutableFilename");
+	options = read_field(application, L"CommandLine");
+	folder = read_field(application, L"CurrentDirectory");
+	if (file && (line = make_room(text_size(path) + text_size(file) + text_size(options) + 8 * sizeof *line))) {
+		wsprintfW(line, L"\"");
+		if (path) {
+			lstrcatW(line, path);
+			if (path[lstrlenW(path) - 1] != '\\')
+				lstrcatW(line, L"\\");
+		}
+		lstrcatW(line, file);
+		lstrcatW(line, L"\" ");
+		if (options)
+			lstrcatW(line, options);
+		started = CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, folder, &about, out);
+	}
+	give_back(line);
+	give_back(folder);
+	give_back(options);
+	give_back(path);
+	give_back(file);
+	return started ? DPN_OK : *launcher || line ? DPNERR_CANTLAUNCHAPPLICATION : DPNERR_NOTREGISTERED;
+}
