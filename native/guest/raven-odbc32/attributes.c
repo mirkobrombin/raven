@@ -391,3 +391,44 @@ SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT given, SQLINTEGER attribute, SQLPOINT
 }
 
 SQLRETURN SQL_API SQLGetStmtOption(SQLHSTMT given, SQLUSMALLINT option, SQLPOINTER out) { return get_statement(given, option, out, SQL_MAX_OPTION_STRING_LENGTH, NULL); }
+
+/* Three things at once that ODBC 3 sets one by one. */
+SQLRETURN SQL_API SQLSetScrollOptions(SQLHSTMT given, SQLUSMALLINT concurrency, SQLLEN keyset, SQLUSMALLINT rowset)
+{
+	statement *const self = enter_statement(given);
+	SQLULEN type;
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (HAS(self->base.driver, SQLSetScrollOptions))
+		return leave(&self->base, CALL(self->base.driver, SQLSetScrollOptions)(self->base.real, concurrency, keyset, rowset));
+	switch (keyset) {
+	case SQL_SCROLL_FORWARD_ONLY: type = SQL_CURSOR_FORWARD_ONLY; break;
+	case SQL_SCROLL_KEYSET_DRIVEN: type = SQL_CURSOR_KEYSET_DRIVEN; break;
+	case SQL_SCROLL_DYNAMIC: type = SQL_CURSOR_DYNAMIC; break;
+	case SQL_SCROLL_STATIC: type = SQL_CURSOR_STATIC; break;
+	default:
+		if (keyset < (SQLLEN)rowset)
+			return fail(&self->base, BAD_VALUE);
+		type = SQL_CURSOR_KEYSET_DRIVEN;
+		break;
+	}
+	if (!SQL_SUCCEEDED(result = set_statement(given, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)type, 0)) ||
+		!SQL_SUCCEEDED(result = set_statement(given, SQL_ATTR_CONCURRENCY, (SQLPOINTER)(ULONG_PTR)concurrency, 0)))
+		return result;
+	if (keyset > 0 && !SQL_SUCCEEDED(result = set_statement(given, SQL_ATTR_KEYSET_SIZE, (SQLPOINTER)keyset, 0)))
+		return result;
+	return set_statement(given, SQL_ROWSET_SIZE, (SQLPOINTER)(ULONG_PTR)rowset, 0);
+}
+
+SQLRETURN SQL_API SQLParamOptions(SQLHSTMT given, SQLULEN count, SQLULEN *at)
+{
+	statement *const self = enter_statement(given);
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (HAS(self->base.driver, SQLParamOptions))
+		return leave(&self->base, CALL(self->base.driver, SQLParamOptions)(self->base.real, count, at));
+	result = set_statement(given, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)count, 0);
+	return SQL_SUCCEEDED(result) ? set_statement(given, SQL_ATTR_PARAMS_PROCESSED_PTR, at, 0) : result;
+}
