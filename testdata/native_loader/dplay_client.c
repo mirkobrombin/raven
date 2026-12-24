@@ -376,3 +376,84 @@ static BOOL CALLBACK find_ours(LPCDPLAPPINFO about, LPVOID context, DWORD flags)
 	*(BOOL *)context |= IsEqualGUID(&about->guidApplication, &OUR_GAME) && !lstrcmpA(about->lpszAppNameA, "Raven DirectPlay test");
 	return TRUE;
 }
+
+static int check_lobby(void)
+{
+	DPAPPLICATIONDESC application = {sizeof application};
+	DPSESSIONDESC2 about = {sizeof about};
+	DPLCONNECTION how = {sizeof how, DPLCONNECTION_JOINSESSION, &about};
+	DPNAME name = {sizeof name};
+	char path[MAX_PATH], *file = path, *at;
+	DWORD game, flags, start;
+	BOOL found = FALSE, read = FALSE, joined = FALSE, said = FALSE, ended = FALSE;
+	DPID host;
+	length = 0;
+	CHECK(IDirectPlayLobby_GetConnectionSettings(lobby, 0, NULL, &length) == DPERR_NOTLOBBIED);
+	CHECK(GetModuleFileNameA(NULL, path, sizeof path));
+	for (at = path; *at; ++at)
+		if (*at == '\\')
+			file = at + 1;
+	file[-1] = 0;
+	application.lpszApplicationNameA = (char *)"Raven DirectPlay test";
+	application.guidApplication = OUR_GAME;
+	application.lpszFilenameA = file;
+	application.lpszPathA = application.lpszCurrentDirectoryA = path;
+	application.lpszCommandLineA = (char *)"game";
+	CHECK(IDirectPlayLobby_RegisterApplication(lobby, 0, &application) == DP_OK);
+	CHECK(IDirectPlayLobby_EnumLocalApplications(lobby, find_ours, &found, 0) == DP_OK && found);
+	CHECK((plays[0] = new_play(&IID_IDirectPlay4A)));
+	about.guidApplication = OUR_GAME;
+	CHECK(IDirectPlayX_Open(plays[0], &about, DPOPEN_CREATE) == DP_OK && IDirectPlayX_CreatePlayer(plays[0], &host, NULL, NULL, NULL, 0, 0) == DP_OK);
+	length = sizeof message;
+	CHECK(IDirectPlayX_GetSessionDesc(plays[0], &message, &length) == DP_OK);
+	about.guidInstance = ((DPSESSIONDESC2 *)&message)->guidInstance;
+	name.lpszShortNameA = (char *)"Guest";
+	how.lpPlayerName = &name;
+	how.guidSP = DPSPGUID_TCPIP;
+	how.lpAddress = address;
+	how.dwAddressSize = address_size;
+	CHECK(IDirectPlayLobby_RunApplication(lobby, 0, &game, &how, rings) == DP_OK && game);
+	CHECK(take_system(plays[0], host, DPSYS_CREATEPLAYERORGROUP) && !lstrcmpA(message.created.dpnName.lpszShortNameA, "Guest"));
+	from = message.created.dpId;
+	CHECK(take_bytes(plays[0], host, from, "from the lobby", 15));
+	CHECK(take_system(plays[0], host, DPSYS_DESTROYPLAYERORGROUP));
+	for (start = GetTickCount(); !ended && GetTickCount() - start < 3 * PATIENCE;) {
+		length = sizeof message;
+		if (IDirectPlayLobby_ReceiveLobbyMessage(lobby, 0, game, &flags, &message, &length) != DP_OK) {
+			WaitForSingleObject(rings, 500);
+			continue;
+		}
+		read |= flags == DPLMSG_SYSTEM && message.any.dwType == DPLSYS_CONNECTIONSETTINGSREAD;
+		joined |= flags == DPLMSG_SYSTEM && message.any.dwType == DPLSYS_DPLAYCONNECTSUCCEEDED;
+		ended |= flags == DPLMSG_SYSTEM && message.any.dwType == DPLSYS_APPTERMINATED;
+		said |= !flags && !lstrcmpA(message.text, "done");
+	}
+	CHECK(read && joined && said && ended);
+	CHECK(IDirectPlayLobby_UnregisterApplication(lobby, 0, &OUR_GAME) == DP_OK);
+	CHECK(!IDirectPlayX_Release(plays[0]));
+	return 0;
+}
+
+static int run(void)
+{
+	const char *line = GetCommandLineA();
+	int result;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	if ((result = check_address()))
+		return result;
+	while (*line)
+		++line;
+	if (!lstrcmpA(line - 5, " game"))
+		return play_game();
+	if ((result = check_join()) || (result = check_messages()) || (result = check_groups()) || (result = check_password()) || (result = check_first()) ||
+		(result = check_end()) || (result = check_lobby()))
+		return result;
+	IDirectPlayLobby_Release(lobby);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const int result = run();
+	ExitProcess(result);
+}
