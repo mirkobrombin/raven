@@ -96,3 +96,78 @@ static void report(sound *self, item *marker, HRESULT status)
 	say(self, MEStreamSinkMarker, status, &marker->context);
 	free_item(marker);
 }
+
+static void drop_waiting(sound *self)
+{
+	item *old;
+	while ((old = take(&self->waiting)))
+		if (old->marker)
+			report(self, old, E_ABORT);
+		else
+			free_item(old);
+	self->queued = 0;
+	self->complete = FALSE;
+}
+
+static void report_written(sound *self)
+{
+	item *old;
+	while ((old = take(&self->written_markers)))
+		report(self, old, S_OK);
+}
+
+/* ---- playing ---- */
+
+static LONGLONG frames_in(const sound *self, LONGLONG time) { return time * self->rate / 10000000; }
+static LONGLONG time_of(const sound *self, UINT64 frames) { return (LONGLONG)(frames * 10000000 / self->rate); }
+
+static UINT64 heard(sound *self)
+{
+	UINT64 bytes = 0, frequency = 0;
+	if (!self->position || FAILED(IAudioClock_GetPosition(self->position, &bytes, NULL)) || FAILED(IAudioClock_GetFrequency(self->position, &frequency)) ||
+		!frequency)
+		return 0;
+	return frequency == self->rate ? bytes : bytes / (frequency / self->rate);
+}
+
+/* Silence when there are no bytes. */
+static BOOL put(sound *self, const BYTE *bytes, UINT32 frames)
+{
+	BYTE *room;
+	if (FAILED(IAudioRenderClient_GetBuffer(self->render, frames, &room)))
+		return FALSE;
+	if (bytes)
+		memcpy(room, bytes, (SIZE_T)frames * self->block);
+	if (FAILED(IAudioRenderClient_ReleaseBuffer(self->render, frames, bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT)))
+		return FALSE;
+	self->written += frames;
+	return TRUE;
+}
+
+/* Writes a part of the first sample, or the silence before it, or passes over what is late. */
+static BOOL put_sample(sound *self, item *sample, UINT32 *room)
+{
+	const LONGLONG early = sample->timed ? frames_in(self, sample->time - self->anchor) + sample->used - (LONGLONG)self->written : 0;
+	const LONGLONG ignored = self->rate / 100;
+	const UINT32 left = sample->frames - sample->used;
+	UINT32 count;
+	self->ended = FALSE;
+	if (early > ignored) {
+		count = early < *room ? (UINT32)early : *room;
+		*room -= count;
+		return put(self, NULL, count);
+	}
+	if (early < -ignored) {
+		count = -early < left ? (UINT32)-early : left;
+	} else {
+		count = left < *room ? left : *room;
+		if (count && !put(self, sample->bytes + (SIZE_T)sample->used * self->block, count))
+			return FALSE;
+		*room -= count;
+	}
+	sample->used += count;
+	self->queued -= count;
+	if (sample->used == sample->frames)
+		free_item(take(&self->waiting));
+	return TRUE;
+}
