@@ -178,3 +178,99 @@ static HRESULT WINAPI program_query(IDirectPlay8LobbiedApplication *face, REFIID
 {
 	return query(of_program(face), &IID_IDirectPlay8LobbiedApplication, iid, out);
 }
+
+static ULONG WINAPI program_reference(IDirectPlay8LobbiedApplication *face) { return InterlockedIncrement(&of_program(face)->references); }
+static ULONG WINAPI program_release(IDirectPlay8LobbiedApplication *face) { return release(of_program(face)); }
+
+/* A program that a lobby started hears of it before this returns. */
+static HRESULT WINAPI program_initialize(IDirectPlay8LobbiedApplication *face, void *user, PFNDPNMESSAGEHANDLER handler, DPNHANDLE *handle, DWORD flags)
+{
+	lobby *const self = of_program(face);
+	const HRESULT status = initialize(self, user, handler);
+	WCHAR name[MAX_PATH + 40];
+	HANDLE pipe;
+	seat *made;
+	(void)flags;
+	if (handle)
+		*handle = 0;
+	if (FAILED(status))
+		return status;
+	take_place(&self->place);
+	pipe_of_process(GetCurrentProcessId(), name);
+	pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+	if (pipe == INVALID_HANDLE_VALUE || !(made = new_seat(&self->shared, pipe, NULL)))
+		return DPN_OK;
+	if (WaitForSingleObject(made->greeted, GREETING_PATIENCE) == WAIT_OBJECT_0 && handle)
+		*handle = made->handle;
+	leave_seat(made);
+	return DPN_OK;
+}
+
+static HRESULT WINAPI program_register(IDirectPlay8LobbiedApplication *face, DPL_PROGRAM_DESC *about, DWORD flags)
+{
+	(void)flags;
+	return of_program(face)->shared.handler ? register_program(about) : DPNERR_UNINITIALIZED;
+}
+
+static HRESULT WINAPI program_forget(IDirectPlay8LobbiedApplication *face, GUID *application, DWORD flags)
+{
+	(void)flags;
+	if (!application)
+		return DPNERR_INVALIDPOINTER;
+	return of_program(face)->shared.handler ? forget_program(application) : DPNERR_UNINITIALIZED;
+}
+
+static HRESULT WINAPI program_send(IDirectPlay8LobbiedApplication *face, DPNHANDLE handle, BYTE *bytes, DWORD size, DWORD flags)
+{
+	(void)flags;
+	return send_data(&of_program(face)->shared, handle, bytes, size);
+}
+
+static HRESULT WINAPI program_available(IDirectPlay8LobbiedApplication *face, WINBOOL available, DWORD flags)
+{
+	lobby *const self = of_program(face);
+	if (!self->shared.handler)
+		return DPNERR_UNINITIALIZED;
+	if (available)
+		return start_listening(self, (flags & DPLAVAILABLE_ALLOWMULTIPLECONNECT) != 0);
+	stop_listening(self);
+	return DPN_OK;
+}
+
+static HRESULT WINAPI program_status(IDirectPlay8LobbiedApplication *face, DPNHANDLE handle, DWORD state, DWORD flags)
+{
+	HRESULT status;
+	letter made;
+	(void)flags;
+	if (!of_program(face)->shared.handler)
+		return DPNERR_UNINITIALIZED;
+	start_letter(&made, LOBBY_STATUS);
+	put_number(&made, state);
+	status = send_to_seats(&of_program(face)->shared, handle, &made);
+	drop_letter(&made);
+	return status;
+}
+
+static HRESULT WINAPI program_close(IDirectPlay8LobbiedApplication *face, DWORD flags) { return (void)flags, close_lobby(of_program(face)); }
+
+static HRESULT WINAPI program_get_settings(IDirectPlay8LobbiedApplication *face, DPNHANDLE handle, DPL_CONNECTION_SETTINGS *out, DWORD *size, DWORD flags)
+{
+	(void)flags;
+	return get_settings(&of_program(face)->shared, handle, out, size);
+}
+
+static HRESULT WINAPI program_set_settings(IDirectPlay8LobbiedApplication *face, DPNHANDLE handle, const DPL_CONNECTION_SETTINGS *settings, DWORD flags)
+{
+	(void)flags;
+	return set_settings(&of_program(face)->shared, handle, settings);
+}
+
+static IDirectPlay8LobbiedApplicationVtbl program_table = {program_query, program_reference, program_release, program_initialize, program_register,
+	program_forget, program_send, program_available, program_status, program_close, program_get_settings, program_set_settings};
+
+/* ---- the lobby ---- */
+
+static HRESULT WINAPI client_query(IDirectPlay8LobbyClient *face, REFIID iid, void **out)
+{
+	return query(of_client(face), &IID_IDirectPlay8LobbyClient, iid, out);
+}
