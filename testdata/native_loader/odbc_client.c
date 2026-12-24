@@ -284,3 +284,9 @@ static int run(void)
 	CHECK(SQLFreeHandle(SQL_HANDLE_ENV, env) == SQL_SUCCESS);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	const int result = run();
+	ExitProcess(result);
+}
