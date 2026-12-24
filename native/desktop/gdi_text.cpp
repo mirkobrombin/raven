@@ -916,16 +916,17 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		});
 	});
 	registry.add("GetTextMetricsA", 2, [=](ApiCall &call) { text_metrics(call, true); });
-	for (const auto *name : {"GetCharWidthW", "GetCharWidth32W"})
+	// The ANSI forms take the bytes of a range, each a character of the ANSI code page.
+	for (const auto &[name, wide] : {std::pair{"GetCharWidthW", true}, {"GetCharWidth32W", true}, {"GetCharWidthA", false}, {"GetCharWidth32A", false}})
 	registry.add(name, 4, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const auto &font = selected_font(dc);
 			const uint32_t first = call.u32(1), last = call.u32(2);
-			if (last < first || last - first > 65535)
+			if (last < first || last - first > (wide ? 65535U : 255U))
 				throw uint32_t(87);
 			for (uint32_t c = first; c <= last; ++c) {
-				const uint16_t unit = uint16_t(c);
+				const uint16_t unit = wide ? uint16_t(c) : uint16_t(from_ansi(std::string(1, char(c)), 1252).at(0));
 				const auto advance = measured_advances(font.definition, std::span<const uint16_t>(&unit, 1));
 				call.store<int32_t>(call[3] + uint64_t(c - first) * 4, advance.empty() ? 0 : advance[0]);
 			}

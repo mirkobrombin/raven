@@ -163,7 +163,6 @@ const Adapter adapters[] = {
 	// The new item is text unless it is a bitmap, drawn by its owner or a separator.
 	{"InsertMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
 	{"ModifyMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
-	{"GetCharWidthA", {}},
 	{"GetCalendarInfoA", {}, 3, 4},
 	{"AddFontResourceExA", {0}},
 	{"RemoveFontResourceExA", {0}},
