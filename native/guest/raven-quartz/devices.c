@@ -435,3 +435,69 @@ static HRESULT WINAPI row_skip(IEnumMoniker *self, ULONG count)
 }
 
 static HRESULT WINAPI row_reset(IEnumMoniker *self) { return of_row(self)->at = 0, S_OK; }
+
+static HRESULT WINAPI row_clone(IEnumMoniker *self, IEnumMoniker **out)
+{
+	const row *const mine = of_row(self);
+	IMoniker **copies;
+	HRESULT status;
+	ULONG index;
+	if (!out)
+		return E_POINTER;
+	if (!(copies = LocalAlloc(LPTR, (mine->count + 1) * sizeof *copies)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < mine->count; ++index) {
+		copies[index] = mine->monikers[index];
+		IMoniker_AddRef(copies[index]);
+	}
+	if (SUCCEEDED(status = list_monikers(copies, mine->count, out)))
+		of_row(*out)->at = mine->at;
+	return status;
+}
+
+static IEnumMonikerVtbl row_table = {row_query, row_reference, row_release, row_next, row_skip, row_reset, row_clone};
+
+HRESULT list_monikers(IMoniker **monikers, ULONG count, IEnumMoniker **out)
+{
+	row *const made = LocalAlloc(LPTR, sizeof *made);
+	*out = NULL;
+	if (!made) {
+		while (count) {
+			IMoniker *const one = monikers[--count];
+			IMoniker_Release(one);
+		}
+		LocalFree(monikers);
+		return E_OUTOFMEMORY;
+	}
+	made->face.lpVtbl = &row_table;
+	made->references = 1;
+	made->monikers = monikers;
+	made->count = count;
+	*out = &made->face;
+	return S_OK;
+}
+
+HRESULT gather(REFGUID category, IMoniker ***out, ULONG *count)
+{
+	WCHAR path[256], instance[160];
+	DWORD kept = 0, index;
+	HKEY key = NULL;
+	IMoniker **found;
+	*count = 0;
+	key_of(category, NULL, path);
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
+		RegQueryInfoKeyW(key, NULL, NULL, NULL, &kept, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	if ((*out = found = LocalAlloc(LPTR, (ARRAYSIZE(known) + kept + 1) * sizeof *found))) {
+		for (index = 0; index < ARRAYSIZE(known); ++index)
+			if (same(known[index].category, category) && SUCCEEDED(make_moniker(category, known[index].instance, &known[index], &found[*count])))
+				++*count;
+		for (index = 0; index < kept; ++index) {
+			DWORD size = ARRAYSIZE(instance);
+			if (!RegEnumKeyExW(key, index, instance, &size, NULL, NULL, NULL, NULL) && SUCCEEDED(make_moniker(category, instance, NULL, &found[*count])))
+				++*count;
+		}
+	}
+	if (key)
+		RegCloseKey(key);
+	return found ? S_OK : E_OUTOFMEMORY;
+}
