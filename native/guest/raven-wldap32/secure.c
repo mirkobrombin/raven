@@ -126,3 +126,89 @@ static ULONG protect_tls(connection *self, const BYTE *bytes, DWORD size)
 	give_back(piece);
 	return status;
 }
+
+static ULONG unprotect_tls(connection *self, security *by, pile *from, pile *to)
+{
+	while (from->size) {
+		SecBuffer parts[4] = {{from->size, SECBUFFER_DATA, from->bytes}, {0, SECBUFFER_EMPTY, NULL}, {0, SECBUFFER_EMPTY, NULL}, {0, SECBUFFER_EMPTY, NULL}};
+		SecBufferDesc all = {SECBUFFER_VERSION, 4, parts};
+		const SECURITY_STATUS state = DecryptMessage(&by->context, &all, 0, NULL);
+		DWORD left = 0;
+		int index;
+		(void)self;
+		if (state == SEC_E_INCOMPLETE_MESSAGE)
+			return LDAP_SUCCESS;
+		if (state != SEC_E_OK && state != SEC_I_RENEGOTIATE)
+			return state == SEC_I_CONTEXT_EXPIRED ? LDAP_SERVER_DOWN : LDAP_DECODING_ERROR;
+		for (index = 0; index < 4; ++index)
+			if (parts[index].BufferType == SECBUFFER_DATA && !add_bytes(to, parts[index].pvBuffer, parts[index].cbBuffer))
+				return LDAP_NO_MEMORY;
+			else if (parts[index].BufferType == SECBUFFER_EXTRA)
+				left = parts[index].cbBuffer;
+		drop_bytes(from, from->size - min(left, from->size));
+	}
+	return LDAP_SUCCESS;
+}
+
+/* ---- what a bind agreed on: the size of each piece in four bytes, its signature, and the piece ---- */
+
+static ULONG protect_signed(connection *self, security *by, const BYTE *bytes, DWORD size)
+{
+	ULONG status = LDAP_SUCCESS;
+	while (!status && size) {
+		const DWORD now = min(size, by->most);
+		BYTE *const piece = make_room((SIZE_T)4 + by->trailer + now);
+		SecBuffer parts[2] = {{by->trailer, SECBUFFER_TOKEN, piece + 4}, {now, SECBUFFER_DATA, piece + 4 + by->trailer}};
+		SecBufferDesc all = {SECBUFFER_VERSION, 2, parts};
+		if (!piece)
+			return LDAP_NO_MEMORY;
+		memcpy(parts[1].pvBuffer, bytes, now);
+		if ((by->seals ? EncryptMessage(&by->context, 0, &all, 0) : MakeSignature(&by->context, 0, &all, 0)) != SEC_E_OK) {
+			status = LDAP_ENCODING_ERROR;
+		} else {
+			const DWORD whole = parts[0].cbBuffer + now;
+			int index;
+			for (index = 0; index < 4; ++index)
+				piece[index] = (BYTE)(whole >> (24 - index * 8));
+			/* A signature may be shorter than the room that it was said to need. */
+			if (parts[0].cbBuffer < by->trailer)
+				memmove(piece + 4 + parts[0].cbBuffer, parts[1].pvBuffer, now);
+			status = self->tls.works ? protect_tls(self, piece, whole + 4) : send_all(self, piece, whole + 4);
+		}
+		give_back(piece);
+		bytes += now;
+		size -= now;
+	}
+	return status;
+}
+
+static ULONG unprotect_signed(security *by, pile *from, pile *to)
+{
+	while (from->size >= 4) {
+		const DWORD whole = (DWORD)from->bytes[0] << 24 | from->bytes[1] << 16 | from->bytes[2] << 8 | from->bytes[3];
+		SecBuffer parts[2] = {{by->trailer, SECBUFFER_TOKEN, from->bytes + 4}, {0, SECBUFFER_DATA, NULL}};
+		SecBufferDesc all = {SECBUFFER_VERSION, 2, parts};
+		if (whole > 0x1000000 || whole < by->trailer)
+			return LDAP_DECODING_ERROR;
+		if (from->size - 4 < whole)
+			break;
+		parts[1].cbBuffer = whole - by->trailer;
+		parts[1].pvBuffer = from->bytes + 4 + by->trailer;
+		if ((by->seals ? DecryptMessage(&by->context, &all, 0, NULL) : VerifySignature(&by->context, &all, 0, NULL)) != SEC_E_OK)
+			return LDAP_DECODING_ERROR;
+		if (!add_bytes(to, parts[1].pvBuffer, parts[1].cbBuffer))
+			return LDAP_NO_MEMORY;
+		drop_bytes(from, whole + 4);
+	}
+	return LDAP_SUCCESS;
+}
+
+ULONG protect(connection *self, security *by, const BYTE *bytes, DWORD size)
+{
+	return by == &self->tls ? protect_tls(self, bytes, size) : protect_signed(self, by, bytes, size);
+}
+
+ULONG unprotect(connection *self, security *by, pile *from, pile *to)
+{
+	return by == &self->tls ? unprotect_tls(self, by, from, to) : unprotect_signed(by, from, to);
+}
