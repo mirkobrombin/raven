@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "x87_check.h"
+#include "x87_run_check.h"
 
 #include <array>
 #include <chrono>
@@ -154,13 +155,16 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	// Both orderings this process can run.
+	// Both orderings this process can run, and x87 runs as programs get them, in every place there can be one and in none.
 	size_t failures = 0, run = 0;
-	for (const MemoryOrdering ordering : {MemoryOrdering::rcpc, MemoryOrdering::barriers}) {
+	constexpr std::pair<MemoryOrdering, X87Runs> modes[] = {{MemoryOrdering::rcpc, X87Runs::none}, {MemoryOrdering::barriers, X87Runs::none},
+		{MemoryOrdering::rcpc, X87Runs::paying}, {MemoryOrdering::barriers, X87Runs::everywhere}};
+	for (const auto &[ordering, runs_of_x87] : modes) {
 		Snippets memory;
 		JitCodeCache cache(64 << 20);
 		TranslatorOptions options;
 		options.ordering = ordering;
+		options.x87_runs = runs_of_x87;
 		Runtime runtime(memory, cache, options);
 #if !RAVEN_X87_DOUBLES
 		// Once with a core that keeps no register it may change.
@@ -203,7 +207,9 @@ int main(int argc, char **argv)
 #endif
 			report.add(item, problem);
 		}
-		report.print(ordering == MemoryOrdering::rcpc ? "in process, LDAPR/STLR" : "in process, barriers");
+		const std::string name = std::string("in process, ") + (ordering == MemoryOrdering::rcpc ? "LDAPR/STLR" : "barriers") +
+			(runs_of_x87 == X87Runs::none ? "" : runs_of_x87 == X87Runs::paying ? ", runs" : ", runs everywhere");
+		report.print(name.c_str());
 		failures += report.failures;
 #if !RAVEN_X87_DOUBLES
 		const auto add = [&](const std::vector<uint8_t> &code) { return memory.add(code); };
@@ -213,10 +219,18 @@ int main(int argc, char **argv)
 			problems.push_back(std::move(problem));
 		for (std::string &problem : x87_oracle::check_top(runtime, add, top, at, buffer))
 			problems.push_back(std::move(problem));
-		for (std::string &problem : x87_oracle::check_core_calls(runtime, cache, add, top, at, buffer))
+		if (runs_of_x87 == X87Runs::none) {
+			for (std::string &problem : x87_oracle::check_core_calls(runtime, cache, add, top, at, buffer))
+				problems.push_back(std::move(problem));
+			for (std::string &problem : x87_oracle::check_regions(runtime, cache, add, top, at, buffer))
+				problems.push_back(std::move(problem));
+		} else
+			for (std::string &problem : x87_oracle::check_run_forms(runtime, cache, add, top, at, buffer))
+				problems.push_back(std::move(problem));
+		x87_oracle::RunTotals totals;
+		for (std::string &problem : x87_oracle::check_random_runs(runtime, cache, add, top, at, buffer, 1, 5000, totals))
 			problems.push_back(std::move(problem));
-		for (std::string &problem : x87_oracle::check_regions(runtime, cache, add, top, at, buffer))
-			problems.push_back(std::move(problem));
+		std::printf("%s: %s\n", name.c_str(), x87_oracle::describe(totals, runs_of_x87 != X87Runs::none, problems).c_str());
 		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++failures;

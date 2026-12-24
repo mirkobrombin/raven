@@ -17,12 +17,22 @@ enum class MemoryOrdering : uint8_t {
 	barriers,
 };
 
+// Whether consecutive x87 instructions get a second form that keeps the registers they use in host registers (BlockTranslator::x87_run).
+enum class X87Runs : uint8_t {
+	// Where it pays: from one instruction of arithmetic on.
+	paying,
+	// For the tests: wherever it exists, and nowhere.
+	everywhere,
+	none,
+};
+
 struct TranslatorOptions {
 	MemoryOrdering ordering = MemoryOrdering::rcpc;
 	// Whether accesses through RSP are ordered too. Another thread may read a stack it was given a pointer into, so the default keeps
 	// them ordered; false is the faster mode Rosetta-like translators offer per application.
 	bool order_stack = true;
 	uint32_t max_instructions = 64;
+	X87Runs x87_runs = X87Runs::paying;
 };
 
 struct TranslationStats {

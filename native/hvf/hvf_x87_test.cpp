@@ -6,6 +6,7 @@
 #include "vm.h"
 #include "vm_process.h"
 #include "x87_check.h"
+#include "x87_run_check.h"
 
 #include <cstdio>
 #include <cstring>
@@ -65,8 +66,12 @@ int main(int argc, char **argv)
 		std::fprintf(stderr, "%s does not match the cases in %s\n", argv[2], argv[1]);
 		return 2;
 	}
-	translate::x87_oracle::Report report;
-	try {
+	size_t run = 0, failures = 0;
+	// Without the fast form of x87 runs, with it as programs get it, and with it wherever there can be one.
+	for (const translate::X87Runs runs_of_x87 : {translate::X87Runs::none, translate::X87Runs::paying, translate::X87Runs::everywhere}) try {
+		translate::x87_oracle::Report report;
+		const char *const name = runs_of_x87 == translate::X87Runs::none ? "vCPU" :
+			runs_of_x87 == translate::X87Runs::paying ? "vCPU, runs" : "vCPU, runs everywhere";
 		hvf::Vm vm(256 << 20);
 		Snippets memory(vm);
 		const uint64_t buffer = vm.map_anywhere(hvf::Vm::page_size, hvf::Access::read_write);
@@ -74,6 +79,7 @@ int main(int argc, char **argv)
 		const uint64_t stack = vm.map_anywhere(64 << 10, hvf::Access::read_write);
 		translate::TranslatorOptions options;
 		options.ordering = translate::MemoryOrdering::hardware;
+		options.x87_runs = runs_of_x87;
 		hvf::VmCodeCache cache(vm, 64 << 20, 1 << 20);
 		hvf::Vcpu vcpu(vm, true);
 		translate::Runtime runtime(memory, cache, options, &vcpu);
@@ -113,14 +119,27 @@ int main(int argc, char **argv)
 			problems.push_back(std::move(problem));
 		for (std::string &problem : translate::x87_oracle::check_top(runtime, add, stack + (64 << 10), buffer, buffer_alias))
 			problems.push_back(std::move(problem));
-		for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+		if (runs_of_x87 == translate::X87Runs::none) {
+			for (std::string &problem : translate::x87_oracle::check_core_calls(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+				problems.push_back(std::move(problem));
+			for (std::string &problem : translate::x87_oracle::check_regions(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+				problems.push_back(std::move(problem));
+		} else
+			for (std::string &problem : translate::x87_oracle::check_run_forms(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
+				problems.push_back(std::move(problem));
+		translate::x87_oracle::RunTotals totals;
+		for (std::string &problem :
+			translate::x87_oracle::check_random_runs(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias, 1, 5000, totals))
 			problems.push_back(std::move(problem));
-		for (std::string &problem : translate::x87_oracle::check_regions(runtime, cache, add, stack + (64 << 10), buffer, buffer_alias))
-			problems.push_back(std::move(problem));
+		std::printf("%s: %s\n", name,
+			translate::x87_oracle::describe(totals, runs_of_x87 != translate::X87Runs::none, problems).c_str());
 		for (const std::string &problem : problems) {
 			std::fprintf(stderr, "FAIL: %s\n", problem.c_str());
 			++report.failures;
 		}
+		report.print(name);
+		run += cases.size() - report.skipped;
+		failures += report.failures;
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());
 		return 1;
@@ -130,7 +149,10 @@ int main(int argc, char **argv)
 		std::vector<uint8_t> code;
 	};
 	for (const Fault &fault : {Fault{"fld qword ptr [rax]", {0xdd, 0x00, 0xc3}}, Fault{"fstp tbyte ptr [rax]", {0xdb, 0x38, 0xc3}},
-			 Fault{"fistp word ptr [rax]", {0xdf, 0x18, 0xc3}}}) {
+			 Fault{"fistp word ptr [rax]", {0xdf, 0x18, 0xc3}},
+			 // In a run, which writes nothing before its end.
+			 Fault{"fadd st, st; fmul qword ptr [rax]", {0xd8, 0xc0, 0xdc, 0x08, 0xc3}},
+			 Fault{"fadd st, st; fstp qword ptr [rax]", {0xd8, 0xc0, 0xdd, 0x18, 0xc3}}}) {
 		std::string outcome = "returned";
 		constexpr uint64_t unmapped = 0x6012345678;
 		char expected[40];
@@ -160,14 +182,13 @@ int main(int argc, char **argv)
 			if (outcome.find("guest exception") == std::string::npos || outcome.find(expected) == std::string::npos ||
 				std::memcmp(&state.x87, &before, sizeof before) != 0) {
 				std::fprintf(stderr, "FAIL: %s at an unmapped address: %s\n", fault.text, outcome.c_str());
-				++report.failures;
+				++failures;
 			}
 		} catch (const std::exception &error) {
 			std::fprintf(stderr, "FAIL: %s\n", error.what());
 			return 1;
 		}
 	}
-	report.print("vCPU");
-	std::printf("%zu cases run, %zu failures\n", cases.size() - report.skipped, report.failures);
-	return report.failures == 0 ? 0 : 1;
+	std::printf("%zu cases run, %zu failures\n", run, failures);
+	return failures == 0 ? 0 : 1;
 }

@@ -501,7 +501,8 @@ uint64_t Runtime::cache_key(std::span<const uint8_t> image, uint64_t base, const
 	hash = fnv(hash, image.data(), image.size());
 	hash = fnv(hash, &base, sizeof base);
 	hash = fnv(hash, &translator_version, sizeof translator_version);
-	const uint64_t fields[] = {static_cast<uint64_t>(options.ordering), options.order_stack, options.max_instructions};
+	const uint64_t fields[] = {static_cast<uint64_t>(options.ordering), options.order_stack, options.max_instructions,
+		static_cast<uint64_t>(options.x87_runs)};
 	return fnv(hash, fields, sizeof fields);
 }
 
