@@ -96,3 +96,74 @@ SQLRETURN warn(handle *self, enum trouble what)
 	note(self, what);
 	return leave(self, SQL_SUCCESS_WITH_INFO);
 }
+
+/* One record of SQLError of an ODBC 2 driver, in UTF-16 and with the state of ODBC 3. */
+static BOOL ask_old(handle *self, record *out)
+{
+	SQLHANDLE env = SQL_NULL_HENV, dbc = SQL_NULL_HDBC, stmt = SQL_NULL_HSTMT;
+	SQLSMALLINT length = 0;
+	SQLRETURN result;
+	int index;
+	switch (self->kind) {
+	case SQL_HANDLE_ENV: env = self->real; break;
+	case SQL_HANDLE_DBC: dbc = self->real; break;
+	default: stmt = self->real; break;
+	}
+	if (HAS_WIDE(self->driver, SQLError)) {
+		result = CALL_WIDE(self->driver, SQLError)(env, dbc, stmt, out->state, &out->native, out->text, ARRAYSIZE(out->text), &length);
+	} else {
+		char state[6] = "", text[SQL_MAX_MESSAGE_LENGTH] = "";
+		if (!HAS(self->driver, SQLError))
+			return FALSE;
+		result = CALL(self->driver, SQLError)(env, dbc, stmt, (SQLCHAR *)state, &out->native, (SQLCHAR *)text, sizeof text, &length);
+		MultiByteToWideChar(CP_ACP, 0, state, -1, out->state, ARRAYSIZE(out->state));
+		MultiByteToWideChar(CP_ACP, 0, text, -1, out->text, ARRAYSIZE(out->text));
+	}
+	if (!SQL_SUCCEEDED(result))
+		return FALSE;
+	if (!is_old_program(self)) {
+		for (index = 0; index < (int)ARRAYSIZE(renamed); ++index)
+			if (!lstrcmpW(renamed[index].old_state, out->state))
+				break;
+		if (index < (int)ARRAYSIZE(renamed))
+			lstrcpyW(out->state, renamed[index].state);
+		else if (out->state[0] == 'S' && out->state[1] == '1')
+			out->state[0] = 'H', out->state[1] = 'Y';
+	}
+	return TRUE;
+}
+
+static BOOL is_old_driver(const handle *self) { return !HAS(self->driver, SQLGetDiagRec) && !HAS_WIDE(self->driver, SQLGetDiagRec); }
+
+static void ask_all_old(handle *self)
+{
+	record **link = &self->records;
+	if (self->asked)
+		return;
+	self->asked = TRUE;
+	for (;;) {
+		record *const one = take_memory(sizeof *one);
+		if (!one || !ask_old(self, one)) {
+			free_memory(one);
+			return;
+		}
+		*link = one;
+		link = &one->next;
+	}
+}
+
+static record *old_record(handle *self, int number)
+{
+	record *one;
+	ask_all_old(self);
+	for (one = self->records; one && --number; one = one->next)
+		;
+	return one;
+}
+
+/* The handle that a program asks about, without forgetting what the last call on it left. */
+static handle *look_at(SQLSMALLINT kind, SQLHANDLE given)
+{
+	handle *const self = given;
+	return self && self->mark == HANDLE_MARK && self->kind == kind ? self : NULL;
+}
