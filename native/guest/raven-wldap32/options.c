@@ -139,3 +139,60 @@ static ULONG set_references(connection *self, const void *value)
 		self->public.ld_options |= LDAP_OPT_CHASE_REFERRALS | (chosen & all ? chosen & all : all);
 	return LDAP_SUCCESS;
 }
+
+static ULONG set_option(connection *self, int option, const void *value, BOOL narrow)
+{
+	ULONG *const number = number_at(self, option);
+	BOOL *const flag = switch_at(self, option);
+	if (flag) {
+		/* What a bind agreed on stays as it is. */
+		if ((option == LDAP_OPT_SIGN || option == LDAP_OPT_ENCRYPT) && self->signature.works)
+			return LDAP_UNWILLING_TO_PERFORM;
+		*flag = switched(value) != 0;
+		return LDAP_SUCCESS;
+	}
+	if (option == LDAP_OPT_REFERRALS)
+		return set_references(self, value);
+	if (option == LDAP_OPT_SSL) {
+		if (self->connected && switched(value) && !self->tls.works)
+			return start_tls(self, INFINITE);
+		self->secure = switched(value) != 0;
+		return LDAP_SUCCESS;
+	}
+	switch (option) {
+	case LDAP_OPT_RESTART:
+	case LDAP_OPT_AUTO_RECONNECT:
+	case LDAP_OPT_ROOTDSE_CACHE: return LDAP_SUCCESS;
+	case LDAP_OPT_CLIENT_CERTIFICATE: self->asks_certificate = (QUERYCLIENTCERT *)value; return LDAP_SUCCESS;
+	case LDAP_OPT_SERVER_CERTIFICATE: self->checks_certificate = (VERIFYSERVERCERT *)value; return LDAP_SUCCESS;
+	case LDAP_OPT_SERVER_ERROR: return take_text(&self->said, value, narrow);
+	case LDAP_OPT_ERROR_STRING: return take_text(&self->said, value, narrow);
+	case LDAP_OPT_DNSDOMAIN_NAME: return take_text(&self->domain, value, narrow);
+	case LDAP_OPT_SASL_METHOD: return take_text(&self->mechanism, value, narrow);
+	case LDAP_OPT_HOST_NAME: return self->connected ? LDAP_UNWILLING_TO_PERFORM : take_text(&self->hosts, value, narrow);
+	}
+	if (!value)
+		return LDAP_PARAM_ERROR;
+	if (option == LDAP_OPT_VERSION) {
+		const ULONG version = *(const ULONG *)value;
+		if (version != LDAP_VERSION2 && version != LDAP_VERSION3)
+			return LDAP_PARAM_ERROR;
+		self->public.ld_version = version;
+		return LDAP_SUCCESS;
+	}
+	if (option == LDAP_OPT_REFERRAL_CALLBACK) {
+		if (((const LDAP_REFERRAL_CALLBACK *)value)->SizeOfCallbacks < sizeof self->callbacks)
+			return LDAP_PARAM_ERROR;
+		self->callbacks = *(const LDAP_REFERRAL_CALLBACK *)value;
+		return LDAP_SUCCESS;
+	}
+	if (!number)
+		return LDAP_PARAM_ERROR;
+	*number = *(const ULONG *)value;
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_get_optionW(LDAP *ld, int option, void *out) { return ld && out ? get_option(connection_of(ld), option, out, FALSE) : LDAP_PARAM_ERROR; }
+ULONG __cdecl ldap_get_optionA(LDAP *ld, int option, void *out) { return ld && out ? get_option(connection_of(ld), option, out, TRUE) : LDAP_PARAM_ERROR; }
+ULONG __cdecl ldap_set_optionW(LDAP *ld, int option, const void *value) { return ld ? set_option(connection_of(ld), option, value, FALSE) : LDAP_PARAM_ERROR; }
+ULONG __cdecl ldap_set_optionA(LDAP *ld, int option, const void *value) { return ld ? set_option(connection_of(ld), option, value, TRUE) : LDAP_PARAM_ERROR; }
