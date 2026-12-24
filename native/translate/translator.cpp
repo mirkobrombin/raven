@@ -5528,8 +5528,10 @@ void BlockTranslator::translate(const Instruction &instruction)
 		sse_shuffle(instruction);
 		return;
 	case Mnemonic::ldmxcsr:
-		// The whole value is MXCSR; FPCR and FPSR follow it.
+		// The whole value is MXCSR, whose upper half is reserved: #GP for a bit set there. FPCR and FPSR follow it.
 		load_memory(s0, operands[0], 4);
+		a.lsr_imm(s1, s0, 16);
+		a.cbnz(s1, runtime_exit(ExitReason::fault));
 		a.str(s0, state_register, state_offset::mxcsr, 4);
 		load_mxcsr(a, s0, s1, s2);
 		return;

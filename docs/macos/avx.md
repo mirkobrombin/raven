@@ -415,7 +415,7 @@ port (NOT verified).
   has no YMM part yet.
 - **More NaN cases** for VEX (3 lanes with an SNaN and a QNaN) and packed FMA3 edges (ps, pd).
 - **Addressing** of 32-byte operands beyond `[r15 + displacement]` (see Tests).
-- **Not translated:** F16C (0 in the corpus), BMI1, BMI2, LZCNT, vldmxcsr's reserved bits (as ldmxcsr), legacy maskmovdqu.
+- **Not translated:** F16C (0 in the corpus), BMI1, BMI2, LZCNT, legacy maskmovdqu.
 - **The x86-64 baseline bits** include MMX and FXSR, whose instructions are not translated yet.
 - **New A64 encodings** (fmla, fmls, fneg, the four-operand FMA forms, tbl, the compares against zero) are proven by the oracle, not
   by `a64_emitter_test`.

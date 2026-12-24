@@ -33,7 +33,9 @@ docs/macos/sse-data/flags_probe_x86.txt` is empty).
 - **What the trampolines do with it.**
   - The enter trampoline keeps the host's FPCR in `CpuState::host_fpcr`, then sets FPCR and FPSR from MXCSR.
   - The exit trampoline folds FPSR's flags back into MXCSR and restores the host's FPCR.
-  - `ldmxcsr` stores the whole value in `CpuState::mxcsr` and sets FPCR and FPSR from it.
+  - `ldmxcsr` stores the whole value in `CpuState::mxcsr` and sets FPCR and FPSR from it. A bit set above bit 15 ends the run with
+    `FaultKind::general_protection` instead, MXCSR unchanged, as on an Intel CPU, which is what `cpuid` reports. A Ryzen 9 3900X and
+    an EPYC 9V45 take bit 17 (PROVEN, `translate_memory_fault`'s cases on those CPUs and on a Xeon E5-2680 v4).
   - `stmxcsr` folds FPSR in first. Its MXCSR helpers are shared by the trampolines and the translator.
 - **Native thunks** (`bind_native`, in this process) do four things:
   - store v0-v15 and the folded MXCSR in CpuState, so the native function sees the guest's registers;
@@ -396,7 +398,6 @@ exits all 2105 string compare cases did (PROVEN).
   on older cores: not done, and no core without it was tried (NOT verified).
 - **The host's FPSR** is replaced by the guest's flags on entry, and only FPCR is restored on exit. The host's cumulative flags are
   lost across a run. This matters only to host code that tests floating-point exceptions.
-- **ldmxcsr** stores reserved bits instead of raising #GP.
 - **DE** is never set.
 - **Unmasked exceptions:** MXCSR's masks are ignored, so an unmasked exception does not raise #XM. Arm traps them only with FPCR's
   trap enables, which are left clear.

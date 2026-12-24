@@ -1,8 +1,12 @@
 # Whether x86 reports the fault of a memory operand as a read or as a write (bit 1 of the page fault's error code), and "aligned" where it
 # raises #GP instead for an operand at an address that is no multiple of the operand's size, for the kinds of cases of
 # memory_fault_check.h: an instruction and which of its operands is in memory, or for those with two in memory, and at RSP, the whole
-# case. x86_fault_replay.c wrote the lines on Linux x86_64 runners with 33128 cases, the same lines on each: AMD EPYC 9V74 and 9V45, Intel
-# Xeon Platinum 8370C and 8573C (raven-macos-bench runs 51594412972, 51594403707, 51594028107 and 51594408211).
+# case. #GP and #SS are what x86 raises whatever the pages allow, for an address that is not canonical, by the operand's base register and
+# its prefix, and for a reserved bit of MXCSR. x86_fault_replay.c wrote the lines on Linux with 42465 cases, on an Intel Xeon E5-2680 v4 and
+# an AMD Ryzen 9 3900X, the same but for bit 17 of MXCSR, which the Ryzen lets ldmxcsr set: the Xeon's answer is here, as cpuid.h names an
+# Intel CPU. The lines without #GP and #SS came out the same on an AMD EPYC 9V74 and 9V45 and an Intel Xeon Platinum 8370C and 8573C
+# (raven-macos-bench runs 51594412972, 51594403707, 51594028107 and 51594408211), which did not run the 23 kinds of page fault next to
+# the addresses that are not canonical.
 adc 0	write
 adc 1	read
 add 0	write
@@ -35,23 +39,29 @@ btc 0	write
 btr 0	write
 bts 0	write
 bzhi 1	read
+call qword ptr [r9], the operand not canonical	#GP
 call qword ptr [r9], the operand read-only, the stack too	write
 call qword ptr [r9], the operand unreadable	read
 call qword ptr [r9], the operand unreadable at its end	read
 call qword ptr [r9], the operand unreadable, not aligned	read
 call qword ptr [r9], the operand unreadable, the stack too	read
+call qword ptr [r9], the stack and the operand not canonical	#GP
+call qword ptr [r9], the stack not canonical	#SS
 call qword ptr [r9], the stack read-only	write
 call qword ptr [r9], the stack read-only at its end	write
 call qword ptr [r9], the stack read-only at its start	write
 call qword ptr [r9], the stack read-only, not aligned	write
+call qword ptr [r9], the stack the last canonical one	write
 call qword ptr [r9], the stack unreadable	write
 call qword ptr [r9], the stack unreadable at its end	write
 call qword ptr [r9], the stack unreadable at its start	write
 call qword ptr [r9], the stack unreadable, not aligned	write
+call, the stack not canonical	#SS
 call, the stack read-only	write
 call, the stack read-only at its end	write
 call, the stack read-only at its start	write
 call, the stack read-only, not aligned	write
+call, the stack the last canonical one	write
 call, the stack unreadable	write
 call, the stack unreadable at its end	write
 call, the stack unreadable at its start	write
@@ -157,12 +167,31 @@ imul 0	read
 imul 1	read
 inc 0	write
 insertps 1	read
+jmp qword ptr [r9], the operand not canonical	#GP
 jmp qword ptr [r9], the operand unreadable	read
 jmp qword ptr [r9], the operand unreadable at its end	read
 jmp qword ptr [r9], the operand unreadable, not aligned	read
 jmp qword ptr [r9], the operand unreadable, the stack too	read
 lddqu 1	read
 ldmxcsr 0	read
+ldmxcsr with bit 16	#GP
+ldmxcsr with bit 17	#GP
+ldmxcsr with bit 18	#GP
+ldmxcsr with bit 19	#GP
+ldmxcsr with bit 20	#GP
+ldmxcsr with bit 21	#GP
+ldmxcsr with bit 22	#GP
+ldmxcsr with bit 23	#GP
+ldmxcsr with bit 24	#GP
+ldmxcsr with bit 25	#GP
+ldmxcsr with bit 26	#GP
+ldmxcsr with bit 27	#GP
+ldmxcsr with bit 28	#GP
+ldmxcsr with bit 29	#GP
+ldmxcsr with bit 30	#GP
+ldmxcsr with bit 31	#GP
+leave, the stack not canonical	#SS
+leave, the stack the last canonical one	read
 leave, the stack unreadable	read
 leave, the stack unreadable at its end	read
 leave, the stack unreadable at its start	read
@@ -198,10 +227,34 @@ minsd 1	read
 minss 1	read
 mov 0	write
 mov 1	read
+mov [r9], rax, canonical above	write
+mov [r9], rax, canonical up to its end	write
+mov rax, [base 0], not canonical	#GP
+mov rax, [base 10], not canonical	#GP
+mov rax, [base 11], not canonical	#GP
+mov rax, [base 12], not canonical	#GP
+mov rax, [base 13], not canonical	#GP
+mov rax, [base 14], not canonical	#GP
+mov rax, [base 15], not canonical	#GP
+mov rax, [base 1], not canonical	#GP
+mov rax, [base 2], not canonical	#GP
+mov rax, [base 3], not canonical	#GP
+mov rax, [base 4], not canonical	#SS
+mov rax, [base 5], not canonical	#SS
+mov rax, [base 6], not canonical	#GP
+mov rax, [base 7], not canonical	#GP
+mov rax, [base 8], not canonical	#GP
+mov rax, [base 9], not canonical	#GP
+mov rax, [r9], canonical above	read
+mov rax, [r9], canonical up to its end	read
+mov rax, [r9], its start not canonical	#GP
+mov rax, [r9], the last address	read
+mov rax, [rbp], canonical up to its end	read
 movapd 0	write, aligned
 movapd 1	read, aligned
 movaps 0	write, aligned
 movaps 1	read, aligned
+movaps xmm0, [rbp], not canonical nor aligned	#GP
 movd 0	write
 movd 1	read
 movddup 1	read
@@ -223,34 +276,42 @@ movntpd 0	write, aligned
 movntps 0	write, aligned
 movq 0	write
 movq 1	read
+movsb byte ptr es:[rdi], byte ptr [rsi], the destination not canonical	#GP
 movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
 movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only, backward	write
 movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable	write
 movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable, backward	write
+movsb byte ptr es:[rdi], byte ptr [rsi], the source not canonical	#GP
 movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable	read
 movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable, backward	read
 movsd 0	write
 movsd 1	read
+movsd dword ptr es:[rdi], dword ptr [rsi], the destination not canonical	#GP
 movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only	write
 movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only, backward	write
 movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable	write
 movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable, backward	write
+movsd dword ptr es:[rdi], dword ptr [rsi], the source not canonical	#GP
 movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable	read
 movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable, backward	read
 movshdup 1	read, aligned
 movsldup 1	read, aligned
+movsq qword ptr es:[rdi], qword ptr [rsi], the destination not canonical	#GP
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only	write
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only, backward	write
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable	write
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable, backward	write
+movsq qword ptr es:[rdi], qword ptr [rsi], the source not canonical	#GP
 movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable	read
 movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable, backward	read
 movss 0	write
 movss 1	read
+movsw word ptr es:[rdi], word ptr [rsi], the destination not canonical	#GP
 movsw word ptr es:[rdi], word ptr [rsi], the destination read-only	write
 movsw word ptr es:[rdi], word ptr [rsi], the destination read-only, backward	write
 movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable	write
 movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable, backward	write
+movsw word ptr es:[rdi], word ptr [rsi], the source not canonical	#GP
 movsw word ptr es:[rdi], word ptr [rsi], the source unreadable	read
 movsw word ptr es:[rdi], word ptr [rsi], the source unreadable, backward	read
 movsx 1	read
@@ -269,6 +330,64 @@ mulss 1	read
 mulx 2	read
 neg 0	write
 not 0	write
+not canonical, cs:r10	#GP
+not canonical, cs:rsp	#SS
+not canonical, ds:rbp	#SS
+not canonical, ds:rdi	#GP
+not canonical, es:r9	#GP
+not canonical, es:rsi	#GP
+not canonical, fs:no base	#GP
+not canonical, fs:r10	#GP
+not canonical, fs:r11	#GP
+not canonical, fs:r12	#GP
+not canonical, fs:r13	#GP
+not canonical, fs:r14	#GP
+not canonical, fs:r15	#GP
+not canonical, fs:r8	#GP
+not canonical, fs:r9	#GP
+not canonical, fs:rax	#GP
+not canonical, fs:rbp	#GP
+not canonical, fs:rbx	#GP
+not canonical, fs:rcx	#GP
+not canonical, fs:rdi	#GP
+not canonical, fs:rdx	#GP
+not canonical, fs:rsi	#GP
+not canonical, fs:rsp	#GP
+not canonical, gs:no base	#GP
+not canonical, gs:r10	#GP
+not canonical, gs:r11	#GP
+not canonical, gs:r12	#GP
+not canonical, gs:r13	#GP
+not canonical, gs:r14	#GP
+not canonical, gs:r15	#GP
+not canonical, gs:r8	#GP
+not canonical, gs:r9	#GP
+not canonical, gs:rax	#GP
+not canonical, gs:rbp	#GP
+not canonical, gs:rbx	#GP
+not canonical, gs:rcx	#GP
+not canonical, gs:rdi	#GP
+not canonical, gs:rdx	#GP
+not canonical, gs:rsi	#GP
+not canonical, gs:rsp	#GP
+not canonical, no base	#GP
+not canonical, r10	#GP
+not canonical, r11	#GP
+not canonical, r12	#GP
+not canonical, r13	#GP
+not canonical, r14	#GP
+not canonical, r15	#GP
+not canonical, r8	#GP
+not canonical, r9	#GP
+not canonical, rax	#GP
+not canonical, rbp	#SS
+not canonical, rbx	#GP
+not canonical, rcx	#GP
+not canonical, rdi	#GP
+not canonical, rdx	#GP
+not canonical, rsi	#GP
+not canonical, rsp	#SS
+not canonical, ss:rsi	#GP
 or 0	write
 or 1	read
 orpd 1	read, aligned
@@ -356,6 +475,7 @@ pmulhw 1	read, aligned
 pmulld 1	read, aligned
 pmullw 1	read, aligned
 pmuludq 1	read, aligned
+pop qword ptr [r9], the operand not canonical	#GP
 pop qword ptr [r9], the operand read-only	write
 pop qword ptr [r9], the operand read-only at its end	write
 pop qword ptr [r9], the operand read-only, not aligned	write
@@ -364,31 +484,138 @@ pop qword ptr [r9], the operand unreadable	write
 pop qword ptr [r9], the operand unreadable at its end	write
 pop qword ptr [r9], the operand unreadable, not aligned	write
 pop qword ptr [r9], the operand unreadable, the stack too	read
+pop qword ptr [r9], the stack and the operand not canonical	#SS
+pop qword ptr [r9], the stack not canonical	#SS
+pop qword ptr [r9], the stack the last canonical one	read
 pop qword ptr [r9], the stack unreadable	read
 pop qword ptr [r9], the stack unreadable at its end	read
 pop qword ptr [r9], the stack unreadable at its start	read
 pop qword ptr [r9], the stack unreadable, not aligned	read
+pop qword ptr [rsp + 8], the stack not canonical	#SS
 pop qword ptr [rsp + 8], the stack read-only	write
 pop qword ptr [rsp + 8], the stack read-only at its end	write
 pop qword ptr [rsp + 8], the stack read-only, not aligned	write
+pop qword ptr [rsp + 8], the stack the last canonical one	read
 pop qword ptr [rsp + 8], the stack unreadable	read
 pop qword ptr [rsp + 8], the stack unreadable at its end	write
 pop qword ptr [rsp + 8], the stack unreadable at its start	read
 pop qword ptr [rsp + 8], the stack unreadable, not aligned	read
+pop rax, the stack not canonical	#SS
+pop rax, the stack the last canonical one	read
 pop rax, the stack unreadable	read
 pop rax, the stack unreadable at its end	read
 pop rax, the stack unreadable at its start	read
 pop rax, the stack unreadable, not aligned	read
+pop rsp, the stack not canonical	#SS
+pop rsp, the stack the last canonical one	read
 pop rsp, the stack unreadable	read
 pop rsp, the stack unreadable at its end	read
 pop rsp, the stack unreadable at its start	read
 pop rsp, the stack unreadable, not aligned	read
 popcnt 1	read
+popfq, the stack not canonical	#SS
+popfq, the stack the last canonical one	read
 popfq, the stack unreadable	read
 popfq, the stack unreadable at its end	read
 popfq, the stack unreadable at its start	read
 popfq, the stack unreadable, not aligned	read
 por 1	read, aligned
+prefix 0x26, mov rax, [base 0], not canonical	#GP
+prefix 0x26, mov rax, [base 10], not canonical	#GP
+prefix 0x26, mov rax, [base 11], not canonical	#GP
+prefix 0x26, mov rax, [base 12], not canonical	#GP
+prefix 0x26, mov rax, [base 13], not canonical	#GP
+prefix 0x26, mov rax, [base 14], not canonical	#GP
+prefix 0x26, mov rax, [base 15], not canonical	#GP
+prefix 0x26, mov rax, [base 1], not canonical	#GP
+prefix 0x26, mov rax, [base 2], not canonical	#GP
+prefix 0x26, mov rax, [base 3], not canonical	#GP
+prefix 0x26, mov rax, [base 4], not canonical	#SS
+prefix 0x26, mov rax, [base 5], not canonical	#SS
+prefix 0x26, mov rax, [base 6], not canonical	#GP
+prefix 0x26, mov rax, [base 7], not canonical	#GP
+prefix 0x26, mov rax, [base 8], not canonical	#GP
+prefix 0x26, mov rax, [base 9], not canonical	#GP
+prefix 0x2e, mov rax, [base 0], not canonical	#GP
+prefix 0x2e, mov rax, [base 10], not canonical	#GP
+prefix 0x2e, mov rax, [base 11], not canonical	#GP
+prefix 0x2e, mov rax, [base 12], not canonical	#GP
+prefix 0x2e, mov rax, [base 13], not canonical	#GP
+prefix 0x2e, mov rax, [base 14], not canonical	#GP
+prefix 0x2e, mov rax, [base 15], not canonical	#GP
+prefix 0x2e, mov rax, [base 1], not canonical	#GP
+prefix 0x2e, mov rax, [base 2], not canonical	#GP
+prefix 0x2e, mov rax, [base 3], not canonical	#GP
+prefix 0x2e, mov rax, [base 4], not canonical	#SS
+prefix 0x2e, mov rax, [base 5], not canonical	#SS
+prefix 0x2e, mov rax, [base 6], not canonical	#GP
+prefix 0x2e, mov rax, [base 7], not canonical	#GP
+prefix 0x2e, mov rax, [base 8], not canonical	#GP
+prefix 0x2e, mov rax, [base 9], not canonical	#GP
+prefix 0x36, mov rax, [base 0], not canonical	#GP
+prefix 0x36, mov rax, [base 10], not canonical	#GP
+prefix 0x36, mov rax, [base 11], not canonical	#GP
+prefix 0x36, mov rax, [base 12], not canonical	#GP
+prefix 0x36, mov rax, [base 13], not canonical	#GP
+prefix 0x36, mov rax, [base 14], not canonical	#GP
+prefix 0x36, mov rax, [base 15], not canonical	#GP
+prefix 0x36, mov rax, [base 1], not canonical	#GP
+prefix 0x36, mov rax, [base 2], not canonical	#GP
+prefix 0x36, mov rax, [base 3], not canonical	#GP
+prefix 0x36, mov rax, [base 4], not canonical	#SS
+prefix 0x36, mov rax, [base 5], not canonical	#SS
+prefix 0x36, mov rax, [base 6], not canonical	#GP
+prefix 0x36, mov rax, [base 7], not canonical	#GP
+prefix 0x36, mov rax, [base 8], not canonical	#GP
+prefix 0x36, mov rax, [base 9], not canonical	#GP
+prefix 0x3e, mov rax, [base 0], not canonical	#GP
+prefix 0x3e, mov rax, [base 10], not canonical	#GP
+prefix 0x3e, mov rax, [base 11], not canonical	#GP
+prefix 0x3e, mov rax, [base 12], not canonical	#GP
+prefix 0x3e, mov rax, [base 13], not canonical	#GP
+prefix 0x3e, mov rax, [base 14], not canonical	#GP
+prefix 0x3e, mov rax, [base 15], not canonical	#GP
+prefix 0x3e, mov rax, [base 1], not canonical	#GP
+prefix 0x3e, mov rax, [base 2], not canonical	#GP
+prefix 0x3e, mov rax, [base 3], not canonical	#GP
+prefix 0x3e, mov rax, [base 4], not canonical	#SS
+prefix 0x3e, mov rax, [base 5], not canonical	#SS
+prefix 0x3e, mov rax, [base 6], not canonical	#GP
+prefix 0x3e, mov rax, [base 7], not canonical	#GP
+prefix 0x3e, mov rax, [base 8], not canonical	#GP
+prefix 0x3e, mov rax, [base 9], not canonical	#GP
+prefix 0x64, mov rax, [base 0], not canonical	#GP
+prefix 0x64, mov rax, [base 10], not canonical	#GP
+prefix 0x64, mov rax, [base 11], not canonical	#GP
+prefix 0x64, mov rax, [base 12], not canonical	#GP
+prefix 0x64, mov rax, [base 13], not canonical	#GP
+prefix 0x64, mov rax, [base 14], not canonical	#GP
+prefix 0x64, mov rax, [base 15], not canonical	#GP
+prefix 0x64, mov rax, [base 1], not canonical	#GP
+prefix 0x64, mov rax, [base 2], not canonical	#GP
+prefix 0x64, mov rax, [base 3], not canonical	#GP
+prefix 0x64, mov rax, [base 4], not canonical	#GP
+prefix 0x64, mov rax, [base 5], not canonical	#GP
+prefix 0x64, mov rax, [base 6], not canonical	#GP
+prefix 0x64, mov rax, [base 7], not canonical	#GP
+prefix 0x64, mov rax, [base 8], not canonical	#GP
+prefix 0x64, mov rax, [base 9], not canonical	#GP
+prefix 0x65, mov rax, [base 0], not canonical	#GP
+prefix 0x65, mov rax, [base 10], not canonical	#GP
+prefix 0x65, mov rax, [base 11], not canonical	#GP
+prefix 0x65, mov rax, [base 12], not canonical	#GP
+prefix 0x65, mov rax, [base 13], not canonical	#GP
+prefix 0x65, mov rax, [base 14], not canonical	#GP
+prefix 0x65, mov rax, [base 15], not canonical	#GP
+prefix 0x65, mov rax, [base 1], not canonical	#GP
+prefix 0x65, mov rax, [base 2], not canonical	#GP
+prefix 0x65, mov rax, [base 3], not canonical	#GP
+prefix 0x65, mov rax, [base 4], not canonical	#GP
+prefix 0x65, mov rax, [base 5], not canonical	#GP
+prefix 0x65, mov rax, [base 6], not canonical	#GP
+prefix 0x65, mov rax, [base 7], not canonical	#GP
+prefix 0x65, mov rax, [base 8], not canonical	#GP
+prefix 0x65, mov rax, [base 9], not canonical	#GP
 psadbw 1	read, aligned
 pshufb 1	read, aligned
 pshufd 1	read, aligned
@@ -422,62 +649,78 @@ punpcklbw 1	read, aligned
 punpckldq 1	read, aligned
 punpcklqdq 1	read, aligned
 punpcklwd 1	read, aligned
+push 5, the stack not canonical	#SS
 push 5, the stack read-only	write
 push 5, the stack read-only at its end	write
 push 5, the stack read-only at its start	write
 push 5, the stack read-only, not aligned	write
+push 5, the stack the last canonical one	write
 push 5, the stack unreadable	write
 push 5, the stack unreadable at its end	write
 push 5, the stack unreadable at its start	write
 push 5, the stack unreadable, not aligned	write
+push qword ptr [r9], the operand not canonical	#GP
 push qword ptr [r9], the operand read-only, the stack too	write
 push qword ptr [r9], the operand unreadable	read
 push qword ptr [r9], the operand unreadable at its end	read
 push qword ptr [r9], the operand unreadable, not aligned	read
 push qword ptr [r9], the operand unreadable, the stack too	read
+push qword ptr [r9], the stack and the operand not canonical	#GP
+push qword ptr [r9], the stack not canonical	#SS
 push qword ptr [r9], the stack read-only	write
 push qword ptr [r9], the stack read-only at its end	write
 push qword ptr [r9], the stack read-only at its start	write
 push qword ptr [r9], the stack read-only, not aligned	write
+push qword ptr [r9], the stack the last canonical one	write
 push qword ptr [r9], the stack unreadable	write
 push qword ptr [r9], the stack unreadable at its end	write
 push qword ptr [r9], the stack unreadable at its start	write
 push qword ptr [r9], the stack unreadable, not aligned	write
+push qword ptr [rsp + 8], the stack not canonical	#SS
 push qword ptr [rsp + 8], the stack read-only	write
 push qword ptr [rsp + 8], the stack read-only at its start	write
 push qword ptr [rsp + 8], the stack read-only, not aligned	write
+push qword ptr [rsp + 8], the stack the last canonical one	read
 push qword ptr [rsp + 8], the stack unreadable	read
 push qword ptr [rsp + 8], the stack unreadable at its end	read
 push qword ptr [rsp + 8], the stack unreadable at its start	write
 push qword ptr [rsp + 8], the stack unreadable, not aligned	read
+push r9, the stack not canonical	#SS
 push r9, the stack read-only	write
 push r9, the stack read-only at its end	write
 push r9, the stack read-only at its start	write
 push r9, the stack read-only, not aligned	write
+push r9, the stack the last canonical one	write
 push r9, the stack unreadable	write
 push r9, the stack unreadable at its end	write
 push r9, the stack unreadable at its start	write
 push r9, the stack unreadable, not aligned	write
+push rax, the stack not canonical	#SS
 push rax, the stack read-only	write
 push rax, the stack read-only at its end	write
 push rax, the stack read-only at its start	write
 push rax, the stack read-only, not aligned	write
+push rax, the stack the last canonical one	write
 push rax, the stack unreadable	write
 push rax, the stack unreadable at its end	write
 push rax, the stack unreadable at its start	write
 push rax, the stack unreadable, not aligned	write
+push rsp, the stack not canonical	#SS
 push rsp, the stack read-only	write
 push rsp, the stack read-only at its end	write
 push rsp, the stack read-only at its start	write
 push rsp, the stack read-only, not aligned	write
+push rsp, the stack the last canonical one	write
 push rsp, the stack unreadable	write
 push rsp, the stack unreadable at its end	write
 push rsp, the stack unreadable at its start	write
 push rsp, the stack unreadable, not aligned	write
+pushfq, the stack not canonical	#SS
 pushfq, the stack read-only	write
 pushfq, the stack read-only at its end	write
 pushfq, the stack read-only at its start	write
 pushfq, the stack read-only, not aligned	write
+pushfq, the stack the last canonical one	write
 pushfq, the stack unreadable	write
 pushfq, the stack unreadable at its end	write
 pushfq, the stack unreadable at its start	write
@@ -487,6 +730,7 @@ rcl 0	write
 rcpps 1	read, aligned
 rcpss 1	read
 rcr 0	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination not canonical	#GP
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only after two elements	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only after two elements, backward	write
@@ -495,10 +739,12 @@ rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable after two elements	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable after two elements, backward	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable, backward	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the source not canonical	#GP
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable	read
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable after two elements	read
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable after two elements, backward	read
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable, backward	read
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination not canonical	#GP
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only	write
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only after two elements	write
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only after two elements, backward	write
@@ -507,10 +753,12 @@ rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable	write
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable after two elements	write
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable after two elements, backward	write
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable, backward	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the source not canonical	#GP
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable	read
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable after two elements	read
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable after two elements, backward	read
 rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable, backward	read
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination not canonical	#GP
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only	write
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only after two elements	write
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only after two elements, backward	write
@@ -519,10 +767,12 @@ rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable	write
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable after two elements	write
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable after two elements, backward	write
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable, backward	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the source not canonical	#GP
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable	read
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable after two elements	read
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable after two elements, backward	read
 rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable, backward	read
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination not canonical	#GP
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only	write
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only after two elements	write
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only after two elements, backward	write
@@ -531,10 +781,12 @@ rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable	write
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable after two elements	write
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable after two elements, backward	write
 rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable, backward	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the source not canonical	#GP
 rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable	read
 rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable after two elements	read
 rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable after two elements, backward	read
 rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable, backward	read
+rep stosb byte ptr es:[rdi], al, the destination not canonical	#GP
 rep stosb byte ptr es:[rdi], al, the destination read-only	write
 rep stosb byte ptr es:[rdi], al, the destination read-only after two elements	write
 rep stosb byte ptr es:[rdi], al, the destination read-only after two elements, backward	write
@@ -543,6 +795,7 @@ rep stosb byte ptr es:[rdi], al, the destination unreadable	write
 rep stosb byte ptr es:[rdi], al, the destination unreadable after two elements	write
 rep stosb byte ptr es:[rdi], al, the destination unreadable after two elements, backward	write
 rep stosb byte ptr es:[rdi], al, the destination unreadable, backward	write
+rep stosd dword ptr es:[rdi], eax, the destination not canonical	#GP
 rep stosd dword ptr es:[rdi], eax, the destination read-only	write
 rep stosd dword ptr es:[rdi], eax, the destination read-only after two elements	write
 rep stosd dword ptr es:[rdi], eax, the destination read-only after two elements, backward	write
@@ -551,6 +804,7 @@ rep stosd dword ptr es:[rdi], eax, the destination unreadable	write
 rep stosd dword ptr es:[rdi], eax, the destination unreadable after two elements	write
 rep stosd dword ptr es:[rdi], eax, the destination unreadable after two elements, backward	write
 rep stosd dword ptr es:[rdi], eax, the destination unreadable, backward	write
+rep stosq qword ptr es:[rdi], rax, the destination not canonical	#GP
 rep stosq qword ptr es:[rdi], rax, the destination read-only	write
 rep stosq qword ptr es:[rdi], rax, the destination read-only after two elements	write
 rep stosq qword ptr es:[rdi], rax, the destination read-only after two elements, backward	write
@@ -559,6 +813,7 @@ rep stosq qword ptr es:[rdi], rax, the destination unreadable	write
 rep stosq qword ptr es:[rdi], rax, the destination unreadable after two elements	write
 rep stosq qword ptr es:[rdi], rax, the destination unreadable after two elements, backward	write
 rep stosq qword ptr es:[rdi], rax, the destination unreadable, backward	write
+rep stosw word ptr es:[rdi], ax, the destination not canonical	#GP
 rep stosw word ptr es:[rdi], ax, the destination read-only	write
 rep stosw word ptr es:[rdi], ax, the destination read-only after two elements	write
 rep stosw word ptr es:[rdi], ax, the destination read-only after two elements, backward	write
@@ -567,10 +822,14 @@ rep stosw word ptr es:[rdi], ax, the destination unreadable	write
 rep stosw word ptr es:[rdi], ax, the destination unreadable after two elements	write
 rep stosw word ptr es:[rdi], ax, the destination unreadable after two elements, backward	write
 rep stosw word ptr es:[rdi], ax, the destination unreadable, backward	write
+ret 8, the stack not canonical	#SS
+ret 8, the stack the last canonical one	read
 ret 8, the stack unreadable	read
 ret 8, the stack unreadable at its end	read
 ret 8, the stack unreadable at its start	read
 ret 8, the stack unreadable, not aligned	read
+ret, the stack not canonical	#SS
+ret, the stack the last canonical one	read
 ret, the stack unreadable	read
 ret, the stack unreadable at its end	read
 ret, the stack unreadable at its start	read
@@ -604,18 +863,22 @@ sqrtps 1	read, aligned
 sqrtsd 1	read
 sqrtss 1	read
 stmxcsr 0	write
+stosb byte ptr es:[rdi], al, the destination not canonical	#GP
 stosb byte ptr es:[rdi], al, the destination read-only	write
 stosb byte ptr es:[rdi], al, the destination read-only, backward	write
 stosb byte ptr es:[rdi], al, the destination unreadable	write
 stosb byte ptr es:[rdi], al, the destination unreadable, backward	write
+stosd dword ptr es:[rdi], eax, the destination not canonical	#GP
 stosd dword ptr es:[rdi], eax, the destination read-only	write
 stosd dword ptr es:[rdi], eax, the destination read-only, backward	write
 stosd dword ptr es:[rdi], eax, the destination unreadable	write
 stosd dword ptr es:[rdi], eax, the destination unreadable, backward	write
+stosq qword ptr es:[rdi], rax, the destination not canonical	#GP
 stosq qword ptr es:[rdi], rax, the destination read-only	write
 stosq qword ptr es:[rdi], rax, the destination read-only, backward	write
 stosq qword ptr es:[rdi], rax, the destination unreadable	write
 stosq qword ptr es:[rdi], rax, the destination unreadable, backward	write
+stosw word ptr es:[rdi], ax, the destination not canonical	#GP
 stosw word ptr es:[rdi], ax, the destination read-only	write
 stosw word ptr es:[rdi], ax, the destination read-only, backward	write
 stosw word ptr es:[rdi], ax, the destination unreadable	write
@@ -759,6 +1022,22 @@ vinserti128 2	read
 vinsertps 2	read
 vlddqu 1	read
 vldmxcsr 0	read
+vldmxcsr with bit 16	#GP
+vldmxcsr with bit 17	#GP
+vldmxcsr with bit 18	#GP
+vldmxcsr with bit 19	#GP
+vldmxcsr with bit 20	#GP
+vldmxcsr with bit 21	#GP
+vldmxcsr with bit 22	#GP
+vldmxcsr with bit 23	#GP
+vldmxcsr with bit 24	#GP
+vldmxcsr with bit 25	#GP
+vldmxcsr with bit 26	#GP
+vldmxcsr with bit 27	#GP
+vldmxcsr with bit 28	#GP
+vldmxcsr with bit 29	#GP
+vldmxcsr with bit 30	#GP
+vldmxcsr with bit 31	#GP
 vmaskmovdqu	write
 vmaskmovpd 0	write
 vmaskmovpd 2	read

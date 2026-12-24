@@ -70,11 +70,13 @@ void on_fault(int signal, siginfo_t *info, void *opaque)
 // The range in this process, its x64 code read by the translator alone.
 class Range final : public GuestMemory {
 public:
-	// At address, unless that is 0.
+	// At address, unless that is 0: then below 2^47, where an x64 program's addresses are. Linux on ARM64 gives out higher ones too.
 	explicit Range(uint64_t address = 0) : size(memory_fault::Ground::size(host::page_size()))
 	{
-		void *memory = mmap(reinterpret_cast<void *>(address), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-		if (memory == MAP_FAILED || (address && memory != reinterpret_cast<void *>(address)))
+		void *const at = reinterpret_cast<void *>(address ? address : uint64_t(1) << 40);
+		void *memory = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (memory == MAP_FAILED || (address && memory != at) ||
+			reinterpret_cast<uint64_t>(memory) + size > memory_fault::canonical_end)
 			throw std::runtime_error("cannot map the guest's memory");
 		bytes = static_cast<uint8_t *>(memory);
 	}
@@ -118,11 +120,12 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	if (!fewer || fewer >= blocks)
 		report.fail("half a cache file", std::to_string(fewer) + " blocks loaded, " + std::to_string(blocks) + " from all of it");
 	// The same code at the same addresses.
-	memory_fault::Ground again{loaded, ground.base, ground.host, ground.page, ground.protect, 0, nullptr};
+	memory_fault::Ground again{loaded, ground.base, ground.host, ground.page, ground.protect, ground.top_byte_ignored, 0, nullptr};
 	memory_fault::Ground *const outer = std::exchange(active, &again);
 	memory_fault::Checker checker(again, report, accesses);
 	memory_fault::corpus_cases(again, checker, report, lines);
 	memory_fault::aligned_cases(again, checker, report);
+	memory_fault::raised_cases(again, checker, report, lines, false);
 	memory_fault::string_cases(again, checker, report, lines);
 	active = outer;
 	if (loaded.translation_stats().blocks)
@@ -231,7 +234,7 @@ int main(int argc, char **argv)
 				protection == memory_fault::Protection::read ? PROT_READ : PROT_READ | PROT_WRITE;
 			if (mprotect(reinterpret_cast<void *>(address), host::page_size(), access) != 0)
 				throw std::runtime_error("mprotect failed");
-		}};
+		}, true};
 		active = &ground;
 		memory_fault::Checker checker(ground, report, accesses);
 		std::FILE *const cases = argc > 4 ? std::fopen(argv[4], "w") : nullptr;
@@ -244,6 +247,7 @@ int main(int argc, char **argv)
 		memory_fault::check_origins(lines, options, report);
 		memory_fault::corpus_cases(ground, checker, report, lines);
 		memory_fault::aligned_cases(ground, checker, report);
+		memory_fault::raised_cases(ground, checker, report, lines, cases);
 		memory_fault::string_cases(ground, checker, report, lines);
 		memory_fault::stack_cases(ground, checker, report);
 		if (cases) {

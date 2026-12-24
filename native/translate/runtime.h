@@ -92,10 +92,11 @@ public:
 		// For whoever learns that this thread's load or store at registers.pc faulted on guest memory at address; write is what the CPU
 		// says it was (ESR_ELx's WnR). When translated code made it, or the guest core for it, registers become those to go on with, and it
 		// returns true: the run ends with ExitReason::memory_fault, rip at the x64 instruction, exit_info the address, RunResult::write and
-		// the guest as it was before that instruction (after the elements done, for a rep string instruction or a gather). A flag that no
-		// instruction reads from there on before another sets it may have any value. In an x87 run's fast form the thread goes on in the
-		// other form instead, which faults again. False, with registers as they were, for any other code: the host's, a native thunk,
-		// ARM64EC code. Call it on the thread's own host thread, in a signal handler too: translated code holds no lock of the runtime.
+		// the guest as it was before that instruction (after the elements done, for a rep string instruction or a gather); or, when the
+		// address is not canonical, with ExitReason::fault and the FaultKind x86 raises. A flag that no instruction reads from there on
+		// before another sets it may have any value. In an x87 run's fast form the thread goes on in the other form instead, which faults
+		// again. False, with registers as they were, for any other code: the host's, a native thunk, ARM64EC code. Call it on the thread's
+		// own host thread, in a signal handler too: translated code holds no lock of the runtime.
 		bool leave_at_fault(HostRegisters &registers, uint64_t address, bool write);
 
 	private:

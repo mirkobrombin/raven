@@ -45,6 +45,8 @@ struct Ground {
 	static constexpr uint64_t code_size = 32 << 20;
 	// page: 0 and 1 before and after the operands' boundary, 2 and 3 the stacks'.
 	std::function<void(uint64_t address, Protection)> protect;
+	// Whether the CPU ignores an address's top byte, as it does for a process: then what is not canonical there alone is not seen.
+	bool top_byte_ignored;
 	// How often the fault handler was called.
 	unsigned faults = 0;
 	// Takes a fault instead of leave_at_fault, when set and when it returns true: the thread goes on with registers.
@@ -143,7 +145,7 @@ inline std::string difference(const Memory &got, const Memory &expected)
 }
 
 struct Report {
-	// refused: #GP for an operand that is not aligned. progressed: the faults of instructions that keep what they did before them.
+	// refused: #GP, or #SS. progressed: the faults of instructions that keep what they did before them.
 	size_t runs = 0, faults = 0, refused = 0, failures = 0, shapes = 0, progressed = 0;
 	std::map<std::string, size_t> failed;
 	void fail(const std::string &what, const std::string &problem)
@@ -156,16 +158,17 @@ struct Report {
 	{
 		for (const auto &[name, count] : failed)
 			std::fprintf(stderr, "%s: %zu failures\n", name.c_str(), count);
-		std::printf("%s: %zu shapes, %zu runs, %zu of them faulted, %zu raised #GP, %zu failures\n", where, shapes, runs, faults, refused,
-			failures);
+		std::printf("%s: %zu shapes, %zu runs, %zu of them faulted, %zu raised #GP or #SS, %zu failures\n", where, shapes, runs, faults,
+			refused, failures);
 		return failures == 0 ? 0 : 1;
 	}
 };
 
 // What an x86 CPU does in the cases with a key (Checker::Case::access): whether their faults are writes, and whether an operand at an
-// address that is no multiple of its size raises #GP, whatever its page allows.
+// address that is no multiple of its size raises #GP, whatever its page allows. raises: they are no page faults but that.
 struct Access {
 	bool write = false, aligned = false;
+	std::optional<FaultKind> raises;
 };
 using Accesses = std::map<std::string, Access>;
 
@@ -181,8 +184,15 @@ inline Accesses read_accesses(const char *file)
 		const bool aligned = value.ends_with(", aligned");
 		if (aligned)
 			value.resize(value.size() - std::strlen(", aligned"));
-		if ((value != "read" && value != "write") || !accesses.emplace(line.substr(0, tab), Access{value == "write", aligned}).second)
-			throw std::runtime_error(std::string(file) + ": neither read nor write, or a second time: " + line);
+		Access access{value == "write", aligned, std::nullopt};
+		if (value == "#GP")
+			access.raises = FaultKind::general_protection;
+		else if (value == "#SS")
+			access.raises = FaultKind::stack;
+		else if (value != "read" && value != "write")
+			throw std::runtime_error(std::string(file) + ": neither read, write nor an exception: " + line);
+		if (!accesses.emplace(line.substr(0, tab), access).second)
+			throw std::runtime_error(std::string(file) + ": a second time: " + line);
 	}
 	return accesses;
 }
@@ -286,8 +296,9 @@ public:
 		std::function<void(Guest &, Memory &)> progress;
 		// Several stores of which the first may be done.
 		bool partial = false;
-		// Where in contents() the address of what follows goes: the target of an indirect branch or the return address.
+		// Where in contents() the address of what follows goes, the target of an indirect branch or the return address; or value.
 		std::optional<size_t> next;
+		std::optional<uint64_t> value;
 		// The operand's bytes, when they are known: the address of a fault is one of them, and first when that is known too.
 		uint64_t operand = 0, size = 0, first = 0;
 		// What decides whether the fault is a write, for x86_fault_access.txt: the instruction and which operand is in memory; or the
@@ -297,24 +308,14 @@ public:
 
 	void check(const Case &item)
 	{
-		++report.runs;
-		const uint64_t alone = ground.add(ended(item.before(ground.next())));
-		std::vector<uint8_t> bytes = item.before(ground.next());
-		const size_t offset = bytes.size();
-		bytes.insert(bytes.end(), item.code.begin(), item.code.end());
-		Memory memory = pattern;
-		if (item.next) {
-			const uint64_t next = ground.next() + bytes.size();
-			std::memcpy(&memory[*item.next], &next, 8);
-		}
-		bytes.insert(bytes.end(), item.after.begin(), item.after.end());
-		const uint64_t whole = ground.add(ended(bytes));
+		const std::optional<Placed> placed = place(item);
+		if (!placed)
+			return;
+		const uint64_t whole = placed->whole;
+		const size_t offset = placed->offset;
+		const Outcome &before = placed->before;
+		Memory memory = placed->memory;
 		const uint64_t at = whole + offset;
-
-		set_memory(memory);
-		const Outcome before = run(alone, item.guest);
-		if (before.result.reason != ExitReason::breakpoint)
-			return report.fail(item.text, "the instructions before it ended with exit " + reason(before));
 		Outcome expected = run(whole, item.guest);
 		read_memory(expected.memory);
 		if (expected.result.reason == ExitReason::memory_fault)
@@ -342,7 +343,7 @@ public:
 			// With its pages accessible or not.
 			++report.refused;
 			if (cases)
-				write_case(item, {alone, whole, offset}, bytes, memory, before.guest, &outcome);
+				write_case("case", item, *placed, &outcome);
 			for (const Outcome &end : {expected, outcome}) {
 				if (!refused(end) || end.result.value != at)
 					return report.fail(item.text, "it did not raise #GP (exit " + reason(end) + ")");
@@ -361,7 +362,7 @@ public:
 		if (must_fault && !faulted)
 			return report.fail(item.text, "it did not fault (exit " + reason(outcome) + ")");
 		if (cases)
-			write_case(item, {alone, whole, offset}, bytes, memory, before.guest, faulted ? &outcome : nullptr);
+			write_case("case", item, *placed, faulted ? &outcome : nullptr);
 		std::string problem;
 		if (faulted) {
 			if (outcome.result.value != at)
@@ -402,6 +403,39 @@ public:
 			report.fail(item.text, problem + differs);
 	}
 
+	// An instruction that ends in an exception with every page accessible: what the x86 CPU raised, or a page fault at item.first.
+	void check_raised(const Case &item)
+	{
+		const std::optional<Placed> placed = place(item);
+		if (!placed)
+			return;
+		const Outcome outcome = run(placed->whole, item.guest);
+		Outcome after = outcome;
+		read_memory(after.memory);
+		const bool page_fault = outcome.result.reason == ExitReason::memory_fault, raised = outcome.result.reason == ExitReason::fault;
+		report.faults += page_fault;
+		report.refused += raised;
+		if (cases)
+			return write_case("raised", item, *placed, page_fault || raised ? &after : nullptr);
+		const auto found = accesses.find(item.access);
+		if (found == accesses.end())
+			return report.fail(item.text, "no x86 CPU has run " + item.access);
+		const Access &access = found->second;
+		if (access.raises ? !raised || outcome.info != uint64_t(*access.raises) : !page_fault || outcome.info != item.first)
+			return report.fail(item.text, "it ended with exit " + reason(outcome) + " and " + number(outcome.info) + ", not with " +
+				(access.raises ? *access.raises == FaultKind::stack ? "#SS" : "#GP" : "a page fault at " + number(item.first)));
+		if (outcome.result.value != placed->whole + placed->offset)
+			return report.fail(item.text, "rip is " + number(outcome.result.value - placed->whole) + " from the start, not " +
+				std::to_string(placed->offset));
+		if (page_fault && outcome.result.write != access.write)
+			return report.fail(item.text, std::string("the fault is a ") + (access.write ? "read, not a write" : "write, not a read"));
+		std::string problem = difference(outcome.guest, placed->before.guest, false);
+		if (problem.empty() && !item.partial)
+			problem = difference(after.memory, placed->memory);
+		if (!problem.empty())
+			report.fail(item.text, "at the exception " + problem);
+	}
+
 	// Writes the cases for testdata/x86_fault_replay.c, which runs them on an x86 CPU: one line each, after the state they all start from
 	// but for what the line says. Then accesses is not needed.
 	void write_cases(std::FILE *file)
@@ -439,10 +473,34 @@ private:
 		return std::to_string(static_cast<unsigned>(outcome.result.reason)) + " at " + number(outcome.result.value);
 	}
 
+	// A case in the guest's memory: the code before the instruction alone, all of it, where in it the instruction is, and the guest and
+	// the memory before it.
 	struct Placed {
 		uint64_t alone, whole;
 		size_t offset;
+		std::vector<uint8_t> bytes;
+		Outcome before;
+		Memory memory;
 	};
+	std::optional<Placed> place(const Case &item)
+	{
+		++report.runs;
+		Placed placed{.alone = ground.add(ended(item.before(ground.next()))), .bytes = item.before(ground.next()), .memory = pattern};
+		placed.offset = placed.bytes.size();
+		placed.bytes.insert(placed.bytes.end(), item.code.begin(), item.code.end());
+		if (item.next) {
+			const uint64_t next = item.value.value_or(ground.next() + placed.bytes.size());
+			std::memcpy(&placed.memory[*item.next], &next, 8);
+		}
+		placed.bytes.insert(placed.bytes.end(), item.after.begin(), item.after.end());
+		placed.whole = ground.add(ended(placed.bytes));
+		set_memory(placed.memory);
+		placed.before = run(placed.alone, item.guest);
+		if (placed.before.result.reason == ExitReason::breakpoint)
+			return placed;
+		report.fail(item.text, "the instructions before it ended with exit " + reason(placed.before));
+		return std::nullopt;
+	}
 	void put(uint64_t value) { std::fprintf(cases, " %llx", static_cast<unsigned long long>(value)); }
 	void put_vector(const Guest &guest, unsigned r)
 	{
@@ -458,14 +516,15 @@ private:
 	{
 		return std::memcmp(x.xmm[r], y.xmm[r], 16) == 0 && std::memcmp(x.ymm_high[r], y.ymm_high[r], 16) == 0;
 	}
-	void write_case(const Case &item, const Placed &at, const std::vector<uint8_t> &bytes, const Memory &memory, const Guest &before,
-		const Outcome *fault)
+	void write_case(const char *kind, const Case &item, const Placed &at, const Outcome *fault)
 	{
-		std::fprintf(cases, "case %llx %llx %zu ", static_cast<unsigned long long>(at.alone - ground.base),
+		const Memory &memory = at.memory;
+		const Guest &before = at.before.guest;
+		std::fprintf(cases, "%s %llx %llx %zu ", kind, static_cast<unsigned long long>(at.alone - ground.base),
 			static_cast<unsigned long long>(at.whole - ground.base), at.offset);
 		put_bytes(ended(item.before(at.alone)));
 		std::fprintf(cases, " ");
-		put_bytes(ended(bytes));
+		put_bytes(ended(at.bytes));
 		uint64_t next = 0;
 		if (item.next)
 			std::memcpy(&next, &memory[*item.next], 8);
@@ -481,12 +540,13 @@ private:
 		for (unsigned r = 0; r < 16; ++r)
 			if (!same_vector(item.guest, start, r))
 				std::fprintf(cases, " v%x", r), put_vector(item.guest, r);
-		// What this translator did: the address or #GP, and the general registers, vectors and memory that are not at the fault what they
-		// were before the instruction. The check that follows finds a change in anything else.
+		// What this translator did: the address or the exception, and the general registers, vectors and memory that are not at the fault
+		// what they were before the instruction. The check that follows finds a change in anything else.
 		std::fprintf(cases, "\t%s\t%s\t", item.access.c_str(), item.text.c_str());
 		if (fault) {
 			if (fault->result.reason == ExitReason::fault)
-				std::fprintf(cases, "#GP\t");
+				std::fprintf(cases, "%s\t", fault->info == uint64_t(FaultKind::stack) ? "#SS" :
+					fault->info == uint64_t(FaultKind::general_protection) ? "#GP" : "#");
 			else
 				std::fprintf(cases, "%llx\t", static_cast<unsigned long long>(fault->info - ground.base));
 			for (unsigned r = 0; r < 16; ++r)
@@ -853,6 +913,11 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			item.partial = mnemonic == Mnemonic::fnstenv || mnemonic == Mnemonic::fnsave;
 			item.operand = place.target;
 			item.size = elements * size;
+			if (mnemonic == Mnemonic::ldmxcsr) {
+				// Without reserved bits, which raise #GP: raised_cases.
+				item.next = place.target - (boundary - window);
+				item.value = 0xbf95;
+			}
 			// The first of count bytes at from that are on a protected page, or 0.
 			const auto blocked = [&ground, pages = place.pages](uint64_t from, uint64_t count) {
 				for (const unsigned page : pages) {
@@ -961,6 +1026,119 @@ inline void aligned_cases(Ground &ground, Checker &checker, Report &report)
 		report.fail("operands after others", "none raised #GP");
 }
 
+// The first address that is not canonical, whose bits 63 to 47 are not all the same, and the first above them that is again.
+constexpr uint64_t canonical_end = 0x0000800000000000, canonical_again = 0xffff800000000000;
+
+// What instructions raise whatever the pages allow: #GP or #SS for an operand at an address that is not canonical, #GP for reserved bits
+// in MXCSR.
+inline void raised_cases(Ground &ground, Checker &checker, Report &report, const std::vector<Line> &lines, bool writing)
+{
+	const size_t refused = report.refused;
+	std::vector<std::pair<const char *, uint64_t>> places = {{"at the start", canonical_end + 64}, {"at the end", canonical_again - 512}};
+	if (writing || !ground.top_byte_ignored)
+		places.push_back({"in the top byte", uint64_t(1) << 56 | (ground.operands() + 64)});
+	unsigned turn = 0;
+	const auto check = [&](Line line, const std::string &text, const std::string &access, uint64_t target, uint64_t first = 0,
+		std::optional<uint64_t> value = std::nullopt) {
+		const Instruction &instruction = line.instruction;
+		const uint8_t reg = unused_register(instruction);
+		Checker::Case item;
+		item.text = text;
+		item.access = access;
+		item.guest = checker.initial();
+		item.guest.gpr[rcx] = 1;
+		item.before = [&, kind = turn++ % 3](uint64_t address) { return beginning(kind, reg, address, ground.data()); };
+		if (byte_mask_store(instruction.mnemonic))
+			item.guest.gpr[rdi] = target;
+		else if (!aim(line, item.guest, 0, target))
+			return;
+		// Every element of what has a mask.
+		for (const Operand &operand : instruction.operands)
+			if (operand.kind == OperandKind::reg && operand.reg < 16 &&
+				(instruction.mnemonic >= Mnemonic::vmaskmovps || byte_mask_store(instruction.mnemonic)))
+				for (unsigned i = 0; i < 2; ++i)
+					item.guest.xmm[operand.reg][i] = item.guest.ymm_high[operand.reg][i] = ~uint64_t(0);
+		item.code = line.code;
+		item.first = first;
+		if (instruction.mnemonic == Mnemonic::ldmxcsr) {
+			// Where a canonical operand is: reserved bits only if the case is about them.
+			item.next = window + 64;
+			item.value = value.value_or(0xbf95);
+		}
+		// fnstenv and fnsave: as in corpus_cases.
+		item.partial = instruction.mnemonic == Mnemonic::fnstenv || instruction.mnemonic == Mnemonic::fnsave;
+		checker.check_raised(item);
+	};
+	const auto line = [](std::vector<uint8_t> code) {
+		Line item;
+		item.instruction = decode(code, 0);
+		item.text = format_intel(item.instruction);
+		item.code = std::move(code);
+		return item;
+	};
+
+	for (const Line &item : lines) {
+		if (string_instruction(item.instruction.mnemonic))
+			continue;
+		const Operand &memory = *std::find_if(item.instruction.operands.begin(), item.instruction.operands.end() - 1,
+			[](const Operand &operand) { return operand.kind == OperandKind::mem; });
+		if (memory.rip_relative)
+			continue;
+		static constexpr const char *names[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+			"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
+		static constexpr const char *segments[] = {"", "es:", "cs:", "ss:", "ds:", "fs:", "gs:"};
+		// Which exception it is depends on the operand's registers, not on the instruction.
+		const std::string access = std::string("not canonical, ") + segments[static_cast<unsigned>(memory.segment)] +
+			(byte_mask_store(item.instruction.mnemonic) ? "rdi" : memory.base < 16 ? names[memory.base] : "no base");
+		for (const auto &[name, target] : places)
+			check(item, item.text + ", not canonical " + name, access, target);
+	}
+	// mov rax, [base + 64] with every base, under each prefix.
+	for (const uint8_t prefix : {0x00, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65})
+		for (uint8_t base = 0; base < 16; ++base) {
+			std::vector<uint8_t> code = {prefix, static_cast<uint8_t>(0x48 | base >> 3), 0x8b, static_cast<uint8_t>(0x40 | (base & 7))};
+			if ((base & 7) == 4)
+				code.push_back(0x24);
+			code.push_back(64);
+			if (!prefix)
+				code.erase(code.begin());
+			++report.shapes;
+			const std::string text = (prefix ? "prefix " + number(prefix) + ", " : "") + "mov rax, [base " + std::to_string(base) +
+				"], not canonical";
+			check(line(code), text, text, places[base % places.size()].second);
+		}
+
+	// Its start alone, or an address that is canonical and nobody's: a page fault, at first.
+	struct Program {
+		const char *text;
+		std::vector<uint8_t> code;
+		uint64_t target, first = 0;
+	};
+	const std::vector<Program> programs = {
+		{"movaps xmm0, [rbp], not canonical nor aligned", {0x0f, 0x28, 0x45, 0x00}, canonical_end + 8},
+		{"mov rax, [r9], its start not canonical", {0x49, 0x8b, 0x01}, canonical_again - 4},
+		{"mov rax, [r9], canonical up to its end", {0x49, 0x8b, 0x01}, canonical_end - 8, canonical_end - 8},
+		{"mov [r9], rax, canonical up to its end", {0x49, 0x89, 0x01}, canonical_end - 8, canonical_end - 8},
+		{"mov rax, [rbp], canonical up to its end", {0x48, 0x8b, 0x45, 0x00}, canonical_end - 8, canonical_end - 8},
+		{"mov rax, [r9], canonical above", {0x49, 0x8b, 0x01}, canonical_again, canonical_again},
+		{"mov [r9], rax, canonical above", {0x49, 0x89, 0x01}, canonical_again + 0x1234560, canonical_again + 0x1234560},
+		{"mov rax, [r9], the last address", {0x49, 0x8b, 0x01}, uint64_t(-8), uint64_t(-8)},
+	};
+	for (const Program &program : programs) {
+		++report.shapes;
+		check(line(program.code), program.text, program.text, program.target, program.first);
+	}
+	for (unsigned bit = 16; bit < 32; ++bit)
+		for (const bool vex : {false, true}) {
+			++report.shapes;
+			const std::string text = std::string(vex ? "vldmxcsr" : "ldmxcsr") + " with bit " + std::to_string(bit);
+			check(line(vex ? std::vector<uint8_t>{0xc4, 0xc1, 0x78, 0xae, 0x11} : std::vector<uint8_t>{0x41, 0x0f, 0xae, 0x11}), text, text,
+				ground.operands() + 64, 0, uint64_t(0xbf95 | 1u << bit));
+		}
+	if (report.refused == refused)
+		report.fail("exceptions", "none raised");
+}
+
 // stos and movs, with and without rep: the first element on the page, or the third half on it after two that are not.
 inline void string_cases(Ground &ground, Checker &checker, Report &report, const std::vector<Line> &lines)
 {
@@ -1010,6 +1188,19 @@ inline void string_cases(Ground &ground, Checker &checker, Report &report, const
 				}
 			};
 			checker.check(item);
+		}
+		for (const bool source : {false, true}) {
+			if (source && !copies)
+				continue;
+			Checker::Case item;
+			item.text = item.access = line.text + (source ? ", the source" : ", the destination") + " not canonical";
+			item.guest = checker.initial();
+			item.before = [&](uint64_t address) { return beginning(source, r10, address, ground.data()); };
+			item.code = line.code;
+			item.guest.gpr[rdi] = source ? ground.stacks() + 64 : canonical_end + 64;
+			item.guest.gpr[rsi] = source ? canonical_end + 64 : ground.stacks() + 64;
+			item.guest.gpr[rcx] = 5;
+			checker.check_raised(item);
 		}
 	}
 	if (report.progressed == progressed)
@@ -1072,6 +1263,29 @@ inline void stack_cases(Ground &ground, Checker &checker, Report &report)
 			}
 		};
 		const uint64_t middle = ground.stacks(), operand = ground.operands();
+		const auto raise = [&](const std::string &where, uint64_t stack, uint64_t from, uint64_t first = 0) {
+			Checker::Case item;
+			item.text = item.access = program.text + where;
+			item.before = [&](uint64_t address) { return beginning(0, r10, address, ground.data()); };
+			item.code = program.code;
+			item.guest = checker.initial();
+			item.guest.gpr[rsp] = item.guest.gpr[rbp] = stack;
+			if (program.text == std::string("leave"))
+				item.guest.gpr[rsp] = middle + 256;
+			item.guest.gpr[r9] = from;
+			item.first = first;
+			checker.check_raised(item);
+		};
+		if (program.first != program.last) {
+			raise(", the stack not canonical", canonical_end + 128, operand + 64);
+			// push [rsp + 8] reads its operand first.
+			raise(", the stack the last canonical one", canonical_end - static_cast<uint64_t>(program.last), operand + 64,
+				canonical_end - (program.first < 0 ? 8 : static_cast<uint64_t>(program.last)));
+		}
+		if (program.operand)
+			raise(", the operand not canonical", middle + 128, canonical_end + 64);
+		if (program.operand && program.first != program.last)
+			raise(", the stack and the operand not canonical", canonical_end + 128, canonical_end + 64);
 		if (program.first != program.last)
 			for (const Protection protection : {Protection::none, Protection::read}) {
 				const std::string how = protection == Protection::none ? ", the stack unreadable" : ", the stack read-only";

@@ -24,15 +24,15 @@ enum class ExitReason : uint32_t {
 	unsupported,
 	// A native function asked the guest to stop (ExitProcess); exit_info is its code.
 	stopped,
-	// hlt or ud2, or an operand that must be aligned and is not (operand_alignment); rip is that instruction. Also an x87 instruction
-	// x86 would raise #MF on (an unmasked exception pending).
+	// An instruction that ends in an exception other than a page fault: hlt, ud2, what FaultKind says; rip is that instruction.
 	fault,
 	// An x87 instruction with an unmasked exception pending; rip is that instruction. The runtime runs it, which finds the #MF (x87.h).
 	x87,
 	// cpuid or xgetbv, a div or idiv translated code does not finish, or int 0x29; rip is that instruction. The runtime runs it
 	// (cpuid.h, divide.h) and goes on after it, or stops (#DE, int 0x29).
 	cpuid,
-	// A load or store of guest memory faulted (Runtime::Thread::leave_at_fault); rip is its instruction and exit_info the address.
+	// A load or store of guest memory faulted (Runtime::Thread::leave_at_fault); rip is its instruction and exit_info the address, which
+	// is canonical: at any other x86 raises #GP or #SS, and the reason is fault.
 	memory_fault,
 };
 
@@ -42,9 +42,11 @@ enum class FaultKind : uint64_t {
 	invalid_opcode,
 	// The #GP of an instruction only a kernel may run: hlt.
 	privileged_instruction,
-	// Any other #GP: an operand that must be aligned and is not (operand_alignment), xgetbv of a register other than XCR0, and what
-	// xsave and xrstor refuse (xsave.h).
+	// Any other #GP: an operand that must be aligned and is not (operand_alignment), an address that is not canonical, reserved bits in
+	// what ldmxcsr loads, xgetbv of a register other than XCR0, and what xsave and xrstor refuse (xsave.h).
 	general_protection,
+	// #SS: the same for an address that is not canonical, through RSP or RBP.
+	stack,
 	// #MF: an x87 instruction found an unmasked exception pending; FSW and FCW in CpuState::x87 say which.
 	x87,
 	// #DE: div or idiv by zero, or with a quotient that does not fit. x86 raises one exception for both, Windows tells them apart.

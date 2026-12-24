@@ -126,10 +126,12 @@ int main(int argc, char **argv)
 					// would not fault, or fault with every page accessible.
 					at_stage_2(address, 0);
 					at_stage_2(address, HV_MEMORY_READ | HV_MEMORY_WRITE);
-				}};
-			size_t through_kernel = 0;
+				}, false};
+			// Stage 2 is not asked about an address that stage 1 does not map: that fault is the guest kernel's too.
+			size_t through_kernel = 0, not_mapped = 0;
 			vcpu.on_fault = [&](HostRegisters &registers, uint64_t address, bool write) {
 				through_kernel += vcpu.reg(HV_REG_PC) != registers.pc;
+				not_mapped += address - range.base >= memory_fault::Ground::size(hvf::Vm::page_size);
 				return ground.fault(registers, address, write);
 			};
 			memory_fault::Checker checker(ground, report, accesses);
@@ -137,11 +139,12 @@ int main(int argc, char **argv)
 				check_unmapped(ground, checker, vm, report);
 			memory_fault::corpus_cases(ground, checker, report, lines);
 			memory_fault::aligned_cases(ground, checker, report);
+			memory_fault::raised_cases(ground, checker, report, lines, false);
 			memory_fault::string_cases(ground, checker, report, lines);
 			memory_fault::stack_cases(ground, checker, report);
 			memory_fault::check_dropped(ground, checker, report);
 			memory_fault::check_other_code(ground, report);
-			if (through_kernel != (stage == 1 ? ground.faults : 0))
+			if (through_kernel != (stage == 1 ? ground.faults : not_mapped))
 				report.fail("stage " + std::to_string(stage), std::to_string(through_kernel) + " faults came through the guest kernel");
 			failed |= report.print(stage == 1 ? "vCPU, stage 1" : "vCPU, stage 2");
 		}

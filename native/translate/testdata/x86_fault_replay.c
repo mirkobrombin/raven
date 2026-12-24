@@ -1,7 +1,8 @@
 // Runs the cases of memory_fault_test (its CASES argument) on an x86-64 CPU under Linux: the instructions before the one in question alone,
-// all of them, all with the case's pages protected, and on from the fault once they are not. Writes to ACCESSES whether each kind of fault
-// was a read or a write, and whether an operand that is not aligned raises #GP, the lines of x86_fault_access.txt, and prints where the
-// CPU did something else than the translator, each kind once with how many cases had it.
+// all of them, all with the case's pages protected, and on from the fault once they are not. A "raised" case is one that no page's
+// protection changes. Writes to ACCESSES whether each kind of fault was a read or a write, whether an operand that is not aligned raises
+// #GP, and how the raised cases ended, the lines of x86_fault_access.txt, and prints where the CPU did something else than the translator,
+// each kind once with how many cases had it.
 //
 //   clang -O1 -mno-red-zone -fcf-protection=none -o x86_fault_replay x86_fault_replay.c && ./x86_fault_replay CASES ACCESSES
 #define _GNU_SOURCE
@@ -179,7 +180,7 @@ static void add(struct tally *to, const char *text)
 		++i;
 	if (i == to->used) {
 		if (i == 4096)
-			exit(3);
+			fprintf(stderr, "too many differences, such as %s\n", text), exit(3);
 		to->text[to->used++] = strdup(text);
 	}
 	++to->count[i];
@@ -209,7 +210,10 @@ int main(int argc, char **argv)
 	static char line[1 << 16], text[1 << 17];
 	static uint8_t pattern[4 * window], memory[4 * window], left[4 * window], got[4 * window];
 	static struct tally accesses, aligned, other;
-	unsigned cases = 0, faults = 0, both = 0, same = 0, refused = 0, both_refused = 0, same_refused = 0, wrong = 0;
+	unsigned cases = 0, faults = 0, both = 0, same = 0, refused = 0, both_refused = 0, same_refused = 0, raised = 0,
+		same_exception = 0, same_raised = 0, skipped = 0, wrong = 0;
+	// Linux gives out addresses above 47 bits, to those who ask, where the CPU's have 57: others are canonical there.
+	const int wide = (uint64_t)mmap((void *)(UINT64_C(1) << 50), page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) >> 48 == 4;
 	while (fgets(line, sizeof line, in)) {
 		line[strcspn(line, "\n")] = 0;
 		char *rest = line;
@@ -248,7 +252,12 @@ int main(int argc, char **argv)
 			}
 		} else if (!strcmp(kind, "memory")) {
 			bytes(strtok(NULL, " "), pattern);
-		} else if (!strcmp(kind, "case")) {
+		} else if (!strcmp(kind, "case") || *kind == 'r') {
+			const int always = *kind == 'r';
+			if (wide && always) {
+				++skipped;
+				continue;
+			}
 			struct state guest = initial;
 			const uint64_t alone = hex(), whole = hex(), offset = strtoull(strtok(NULL, " "), NULL, 10);
 			bytes(strtok(NULL, " "), base + alone);
@@ -282,6 +291,30 @@ int main(int argc, char **argv)
 			run(&guest, (uint64_t)base + whole);
 			const struct result expected = now;
 			read_memory(left);
+			if (always) {
+				if (before.signal != SIGTRAP)
+					return printf("%s: signal %d before it\n", name, before.signal), 1;
+				++raised;
+				const int page_fault = expected.trap == 14;
+				const char *what = expected.trap == 13 ? "#GP" : expected.trap == 12 ? "#SS" : !page_fault ? "nothing" :
+					expected.error & 2 ? "write" : "read";
+				sprintf(text, "%s\t%s", key, what), add(&accesses, text);
+				if (*what != 'n' && expected.s.rip != (uint64_t)base + whole + offset)
+					printf("%s: %s at another instruction\n", name, what), ++wrong;
+				if (page_fault ? !*address || *address == '#' || strtoull(address, NULL, 16) != expected.cr2 - (uint64_t)base :
+					strcmp(address, *what == 'n' ? "" : what)) {
+					sprintf(text, "%s\t%s, the translator %s", key, what, !*address ? "nothing" : *address == '#' ? address : "a page fault"),
+						add(&other, text);
+					continue;
+				}
+				++same_exception;
+				const char *differs = differences(&expected.s, &before.s, left, memory);
+				if (*what != 'n' && strcmp(differs, done))
+					sprintf(text, "%s\tat the %s the CPU has%s, the translator%s", name, what, differs, done), add(&other, text);
+				else
+					++same_raised;
+				continue;
+			}
 			set_memory(memory);
 			for (unsigned i = 0; i < count; ++i)
 				mprotect(page_at(pages[i]), page, how[i] ? PROT_READ : PROT_NONE);
@@ -292,12 +325,7 @@ int main(int argc, char **argv)
 			read_memory(got);
 			if (before.signal != SIGTRAP)
 				return printf("%s: signal %d before it\n", name, before.signal), 1;
-			// 13: #GP. For an operand that is not aligned it comes whatever the pages allow. ldmxcsr's is for reserved bits it loads.
-			if (expected.trap == 13 && strstr(key, "ldmxcsr")) {
-				sprintf(text, "%s\t#GP for what it loads", key), add(&other, text);
-				if (fault.trap == 13)
-					continue;
-			}
+			// 13: #GP. For an operand that is not aligned it comes whatever the pages allow.
 			const int refuses = !strcmp(address, "#GP");
 			if (fault.trap == 13) {
 				++refused;
@@ -357,7 +385,7 @@ int main(int argc, char **argv)
 	for (unsigned i = 0; i < accesses.used; ++i)
 		for (unsigned j = 0; j < i; ++j)
 			if (!strncmp(accesses.text[i], accesses.text[j], strchr(accesses.text[i], '\t') + 1 - accesses.text[i]))
-				printf("%s: both a read and a write\n", accesses.text[i]), ++wrong;
+				printf("%s: another answer before\n", accesses.text[i]), ++wrong;
 	if (!faults || wrong)
 		return printf("%u cases, %u page faults, no answers from them\n", cases, faults), 1;
 	FILE *out = fopen(argv[2], "w");
@@ -372,6 +400,10 @@ int main(int argc, char **argv)
 		return perror(argv[2]), 2;
 	printf("%u cases, %u page faults, %u of them in the translator too, %u of those with the same state\n", cases, faults, both, same);
 	printf("%u #GP, %u of them in the translator too, %u of those with the same state\n", refused, both_refused, same_refused);
+	printf("%u cases no page changes, %u with the same end in the translator, %u of those with the same state\n", raised, same_exception,
+		same_raised);
+	if (wide)
+		printf("57-bit addresses: %u cases left out\n", skipped);
 	for (unsigned i = 0; i < other.used; ++i)
 		printf("%s\t%u\n", other.text[i], other.count[i]);
 	return 0;

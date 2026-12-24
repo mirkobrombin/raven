@@ -22,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 50;
+constexpr uint64_t translator_version = 51;
 constexpr uint32_t cache_magic = 0x44545652; // "RVTD"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -51,6 +51,36 @@ void store_entry(LookupEntry &entry, uint64_t guest, uint64_t host)
 FaultKind xsave_fault()
 {
 	return xgetbv(0) ? FaultKind::general_protection : FaultKind::invalid_opcode;
+}
+
+// Whether bits 63 to 47 are all the same. x86 looks at no page for an address that is not canonical.
+bool canonical(uint64_t address)
+{
+	constexpr uint64_t half = uint64_t(1) << 47;
+	return address + half < 2 * half;
+}
+
+// What x86 raises for an access to an address that is not canonical: #SS through the stack's segment, which is the one of RSP and RBP
+// unless the instruction names FS or GS, else #GP.
+FaultKind address_fault(const Instruction &instruction, bool write)
+{
+	switch (instruction.mnemonic) {
+	// Their memory operand is accessed the other way.
+	case Mnemonic::push: case Mnemonic::call: case Mnemonic::pushf:
+		if (write)
+			return FaultKind::stack;
+		break;
+	case Mnemonic::pop: case Mnemonic::ret: case Mnemonic::leave: case Mnemonic::popf:
+		if (!write)
+			return FaultKind::stack;
+		break;
+	default: break;
+	}
+	for (const Operand &operand : instruction.operands)
+		if (operand.kind == OperandKind::mem && (operand.base == rsp || operand.base == rbp) && operand.segment != Segment::fs &&
+			operand.segment != Segment::gs)
+			return FaultKind::stack;
+	return FaultKind::general_protection;
 }
 
 uint64_t fnv(uint64_t hash, const void *bytes, size_t size)
@@ -450,14 +480,22 @@ RunResult Runtime::Thread::run()
 			return {reason, cpu.stop_code};
 		}
 		case ExitReason::fault: {
-			// The instruction at rip says which: translated code stops here for hlt, for ud2 and for an operand that is not aligned.
+			// The instruction at rip says which: translated code stops here for hlt, for ud2, for an operand that is not aligned and for
+			// reserved bits in what ldmxcsr loads.
 			std::lock_guard guard(runtime.lock);
 			const Instruction instruction = decode(runtime.memory.code(cpu.rip), cpu.rip);
 			cpu.exit_info = uint64_t(instruction.mnemonic == Mnemonic::hlt ? FaultKind::privileged_instruction :
-				operand_alignment(instruction) ? FaultKind::general_protection : FaultKind::invalid_opcode);
+				instruction.mnemonic == Mnemonic::ldmxcsr || operand_alignment(instruction) ? FaultKind::general_protection :
+				FaultKind::invalid_opcode);
 			return {reason, cpu.rip};
 		}
-		case ExitReason::memory_fault: return {reason, cpu.rip, 0, fault_write};
+		case ExitReason::memory_fault: {
+			if (canonical(cpu.exit_info))
+				return {reason, cpu.rip, 0, fault_write};
+			std::lock_guard guard(runtime.lock);
+			cpu.exit_info = uint64_t(address_fault(decode(runtime.memory.code(cpu.rip), cpu.rip), fault_write));
+			return {ExitReason::fault, cpu.rip};
+		}
 		default: return {reason, cpu.rip};
 		}
 	}
