@@ -160,3 +160,90 @@ static DWORD WINAPI wire_thread(void *context)
 }
 
 /* ---- sockets ---- */
+
+static SOCKET open_socket(session *self, WORD port, BOOL shared)
+{
+	const SOCKADDR_IN there = {.sin_family = AF_INET, .sin_port = htons(port)};
+	const SOCKET made = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	const int yes = 1, room = 0x40000;
+	if (made == INVALID_SOCKET)
+		return INVALID_SOCKET;
+	setsockopt(made, SOL_SOCKET, shared ? SO_REUSEADDR : SO_EXCLUSIVEADDRUSE, (const char *)&yes, sizeof yes);
+	setsockopt(made, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
+	setsockopt(made, SOL_SOCKET, SO_RCVBUF, (const char *)&room, sizeof room);
+	if (bind(made, (const SOCKADDR *)&there, sizeof there) || WSAEventSelect(made, self->wakes, FD_READ)) {
+		closesocket(made);
+		return INVALID_SOCKET;
+	}
+	return made;
+}
+
+/* The address by which others may know this machine. */
+static void find_here(session *self)
+{
+	int size = sizeof self->here;
+	char name[256];
+	const HOSTENT *own;
+	getsockname(self->socket, (SOCKADDR *)&self->here, &size);
+	if (!self->here.sin_addr.s_addr && !gethostname(name, sizeof name) && (own = gethostbyname(name)) && own->h_addrtype == AF_INET && own->h_addr_list[0])
+		memcpy(&self->here.sin_addr, own->h_addr_list[0], sizeof self->here.sin_addr);
+	if (!self->here.sin_addr.s_addr)
+		self->here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+}
+
+HRESULT open_wire(session *self, WORD port, BOOL searched)
+{
+	WSADATA about;
+	WORD each;
+	if (self->socket != INVALID_SOCKET)
+		return DPN_OK;
+	if (WSAStartup(MAKEWORD(2, 2), &about))
+		return DPNERR_GENERIC;
+	if (port)
+		self->socket = open_socket(self, port, FALSE);
+	/* A host without a port of its own takes the first free one where others look. */
+	for (each = FIRST_PORT; !port && searched && self->socket == INVALID_SOCKET && each <= LAST_PORT; ++each)
+		self->socket = open_socket(self, each, FALSE);
+	if (!port && self->socket == INVALID_SOCKET)
+		self->socket = open_socket(self, 0, FALSE);
+	if (self->socket == INVALID_SOCKET) {
+		WSACleanup();
+		return DPNERR_INVALIDDEVICEADDRESS;
+	}
+	find_here(self);
+	self->worker_ends = FALSE;
+	if (!(self->worker = CreateThread(NULL, 0, wire_thread, self, 0, NULL))) {
+		closesocket(self->socket);
+		self->socket = INVALID_SOCKET;
+		WSACleanup();
+		return DPNERR_OUTOFMEMORY;
+	}
+	return DPN_OK;
+}
+
+void listen_for_queries(session *self)
+{
+	if (self->asked == INVALID_SOCKET && !(self->about.dwFlags & (DPNSESSION_NODPNSVR | DPNSESSION_NOENUMS)) && ntohs(self->here.sin_port) != DPNA_DPNSVR_PORT)
+		self->asked = open_socket(self, DPNA_DPNSVR_PORT, TRUE);
+	SetEvent(self->wakes);
+}
+
+/* Outside the lock, which the thread needs to end. */
+void close_wire(session *self)
+{
+	if (self->socket == INVALID_SOCKET)
+		return;
+	self->worker_ends = TRUE;
+	SetEvent(self->wakes);
+	WaitForSingleObject(self->worker, INFINITE);
+	CloseHandle(self->worker);
+	self->worker = NULL;
+	EnterCriticalSection(&self->lock);
+	drop_ended_lines(self, TRUE);
+	closesocket(self->socket);
+	if (self->asked != INVALID_SOCKET)
+		closesocket(self->asked);
+	self->socket = self->asked = INVALID_SOCKET;
+	LeaveCriticalSection(&self->lock);
+	WSACleanup();
+}
