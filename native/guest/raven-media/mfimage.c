@@ -263,6 +263,7 @@ static void unmap_surface(image_buffer *image)
 static HRESULT map_image(image_buffer *image, BOOL write)
 {
 	D3D11_MAPPED_SUBRESOURCE mapped;
+	D3DLOCKED_RECT locked;
 	HRESULT status = S_OK;
 	if (!image->maps && image->texture) {
 		if (!image->staging)
@@ -276,6 +277,12 @@ static HRESULT map_image(image_buffer *image, BOOL write)
 		image->start = mapped.pData;
 		image->pitch = (LONG)mapped.RowPitch;
 		image->written = FALSE;
+	} else if (!image->maps && image->surface) {
+		if (FAILED(status = map_surface(image, &locked)))
+			return status;
+		image->start = locked.pBits;
+		image->pitch = locked.Pitch;
+		image->written = FALSE;
 	} else if (!image->maps && image->bottom_up)
 		image->start = image->pixels + (ptrdiff_t)-image->pitch * (image->height - 1);
 	else if (!image->maps)
@@ -287,7 +294,11 @@ static HRESULT map_image(image_buffer *image, BOOL write)
 
 static void unmap_image(image_buffer *image)
 {
-	if (--image->maps || !image->texture)
+	if (--image->maps)
+		return;
+	if (image->surface)
+		unmap_surface(image);
+	if (!image->texture)
 		return;
 	ID3D11DeviceContext_Unmap(image->context, (ID3D11Resource *)image->staging, 0);
 	if (image->written)
@@ -529,6 +540,17 @@ static HRESULT WINAPI dxgi_set_unknown(IMFDXGIBuffer *self, REFIID key, IUnknown
 
 static IMFDXGIBufferVtbl dxgi_table = {dxgi_query, dxgi_reference, dxgi_release, dxgi_resource, dxgi_subresource, dxgi_unknown, dxgi_set_unknown};
 
+static HRESULT WINAPI services_query(IMFGetService *self, REFIID iid, void **out) { return image_query(&image_of_services(self)->face, iid, out); }
+static ULONG WINAPI services_reference(IMFGetService *self) { return image_reference(&image_of_services(self)->face); }
+static ULONG WINAPI services_release(IMFGetService *self) { return image_release(&image_of_services(self)->face); }
+
+static HRESULT WINAPI services_get(IMFGetService *self, REFGUID service, REFIID iid, void **out)
+{
+	return guid_equal(service, &MR_BUFFER_SERVICE) ? IDirect3DSurface9_QueryInterface(image_of_services(self)->surface, iid, out) : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
+
 static HRESULT make_image(const image_format *format, DWORD width, DWORD height, BOOL bottom_up, image_buffer **out)
 {
 	image_buffer *image;
@@ -539,6 +561,7 @@ static HRESULT make_image(const image_format *format, DWORD width, DWORD height,
 	image->face.lpVtbl = &image_table;
 	image->flat.lpVtbl = &flat_table;
 	image->dxgi.lpVtbl = &dxgi_table;
+	image->services.lpVtbl = &services_table;
 	image->references = 1;
 	InitializeCriticalSection(&image->lock);
 	image->format = format;
@@ -603,6 +626,27 @@ __declspec(dllexport) HRESULT WINAPI MFCreateDXGISurfaceBuffer(REFIID iid, IUnkn
 	else
 		*out = &image->face;
 	return status;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFCreateDXSurfaceBuffer(REFIID iid, IUnknown *object, WINBOOL bottom_up, IMFMediaBuffer **out)
+{
+	D3DSURFACE_DESC description;
+	IDirect3DSurface9 *surface;
+	image_buffer *image;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!object || !guid_equal(iid, &IID_IDirect3DSurface9) || FAILED(IUnknown_QueryInterface(object, iid, (void **)&surface)))
+		return E_INVALIDARG;
+	if (FAILED(status = IDirect3DSurface9_GetDesc(surface, &description)) ||
+		FAILED(status = make_image(format_of(description.Format), description.Width, description.Height, bottom_up, &image))) {
+		IDirect3DSurface9_Release(surface);
+		return status;
+	}
+	image->surface = surface;
+	*out = &image->face;
+	return S_OK;
 }
 
 /* A part of another buffer ----------------------------------------------------------------------------------- */
