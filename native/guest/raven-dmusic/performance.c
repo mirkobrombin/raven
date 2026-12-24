@@ -529,3 +529,95 @@ static HRESULT WINAPI performance_adjust(IDirectMusicPerformance8 *face, REFEREN
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
+
+static HRESULT WINAPI performance_resolved(IDirectMusicPerformance8 *face, REFERENCE_TIME time, REFERENCE_TIME *out, DWORD flags)
+{
+	performance *const self = of_performance(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (self->ready)
+		*out = to_reference(self, resolve(self, time ? to_music(self, time) : 0, flags));
+	LeaveCriticalSection(&self->lock);
+	return self->ready ? S_OK : DMUS_E_NO_MASTER_CLOCK;
+}
+
+static HRESULT WINAPI performance_to_rhythm(IDirectMusicPerformance8 *self, MUSIC_TIME time, DMUS_TIMESIGNATURE *signature, WORD *measure, BYTE *beat, BYTE *grid,
+	short *offset)
+{
+	(void)self;
+	if (!signature || !measure || !beat || !grid || !offset)
+		return E_POINTER;
+	time -= signature->mtTime;
+	*measure = (WORD)(time / measure_of(signature));
+	time %= measure_of(signature);
+	*beat = (BYTE)(time / beat_of(signature));
+	time %= beat_of(signature);
+	*grid = (BYTE)(time / grid_of(signature));
+	*offset = (short)(time % grid_of(signature));
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_from_rhythm(IDirectMusicPerformance8 *self, WORD measure, BYTE beat, BYTE grid, short offset, DMUS_TIMESIGNATURE *signature,
+	MUSIC_TIME *out)
+{
+	(void)self;
+	if (!signature || !out)
+		return E_POINTER;
+	*out = signature->mtTime + measure * measure_of(signature) + beat * beat_of(signature) + grid * grid_of(signature) + offset;
+	return S_OK;
+}
+
+/* ---- messages ---- */
+
+static HRESULT WINAPI performance_send(IDirectMusicPerformance8 *self, DMUS_PMSG *message)
+{
+	return message ? send_message(of_performance(self), message) : E_POINTER;
+}
+
+static HRESULT WINAPI performance_new_message(IDirectMusicPerformance8 *self, ULONG size, DMUS_PMSG **out)
+{
+	(void)self;
+	return out ? new_message(size, out) : E_POINTER;
+}
+
+static HRESULT WINAPI performance_drop_message(IDirectMusicPerformance8 *self, DMUS_PMSG *message)
+{
+	(void)self;
+	if (!message)
+		return E_POINTER;
+	drop_message(message);
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_copy_message(IDirectMusicPerformance8 *self, DMUS_PMSG *from, DMUS_PMSG **out)
+{
+	(void)self;
+	return from && out ? copy_message(from, out) : E_POINTER;
+}
+
+static HRESULT WINAPI performance_graph(IDirectMusicPerformance8 *face, IDirectMusicGraph **out)
+{
+	performance *const self = of_performance(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if ((*out = self->graph))
+		IDirectMusicGraph_AddRef(*out);
+	LeaveCriticalSection(&self->lock);
+	return *out ? S_OK : DMUS_E_NOT_FOUND;
+}
+
+static HRESULT WINAPI performance_set_graph(IDirectMusicPerformance8 *face, IDirectMusicGraph *graph)
+{
+	performance *const self = of_performance(face);
+	IDirectMusicGraph *before;
+	EnterCriticalSection(&self->lock);
+	before = self->graph;
+	if ((self->graph = graph))
+		IDirectMusicGraph_AddRef(graph);
+	LeaveCriticalSection(&self->lock);
+	if (before)
+		IDirectMusicGraph_Release(before);
+	return S_OK;
+}
