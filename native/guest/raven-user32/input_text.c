@@ -150,3 +150,101 @@ static LONG hand_out(const void *from, DWORD size, void *out, DWORD room)
 	CopyMemory(out, from, size);
 	return size;
 }
+
+static LONG hand_narrow(DWORD index, const void *from, DWORD size, const WCHAR *text, DWORD length, void *out, DWORD room)
+{
+	const DWORD whole = index & (GCS_COMPCLAUSE | GCS_RESULTCLAUSE) ? size : bytes_of(text, length);
+	BYTE *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, whole + sizeof(DWORD));
+	DWORD at, written = 0;
+	LONG result;
+	if (!made)
+		return GENERAL_ERROR;
+	if (index & (GCS_COMPSTR | GCS_RESULTSTR)) {
+		WideCharToMultiByte(CP_ACP, 0, text, length, (char *)made, whole, NULL, NULL);
+	} else if (index == GCS_COMPATTR) {
+		/* Each byte of a character has its attribute. */
+		for (at = 0; at < length; ++at)
+			for (; written < bytes_of(text, at + 1); ++written)
+				made[written] = ((const BYTE *)from)[at];
+	} else {
+		for (at = 0; at < size / sizeof(DWORD); ++at)
+			((DWORD *)made)[at] = bytes_of(text, ((const DWORD *)from)[at]);
+	}
+	result = hand_out(made, size || length ? whole : 0, out, room);
+	HeapFree(GetProcessHeap(), 0, made);
+	return result;
+}
+
+static LONG get_text(HIMC given, DWORD index, void *out, DWORD room, BOOL wide)
+{
+	context *const self = context_of(given);
+	const composed_text *from;
+	const void *at;
+	const WCHAR *text;
+	DWORD size, length;
+	LONG result;
+	if (!self)
+		return NO_DATA;
+	from = open_text(self);
+	if (index == GCS_CURSORPOS || index == GCS_DELTASTART) {
+		const DWORD place = index == GCS_CURSORPOS ? from->cursor : from->delta;
+		result = wide ? place : bytes_of((const WCHAR *)((const BYTE *)from + from->text), place);
+	} else if (!find_part(from, index, &at, &size, &text, &length)) {
+		result = GENERAL_ERROR;
+	} else if (wide || !size) {
+		result = hand_out(at, size, out, room);
+	} else {
+		result = hand_narrow(index, at, size, text, length, out, room);
+	}
+	close_text(self);
+	return result;
+}
+
+LONG WINAPI ImmGetCompositionStringW(HIMC given, DWORD index, LPVOID out, DWORD room) { return get_text(given, index, out, room, TRUE); }
+
+LONG WINAPI ImmGetCompositionStringA(HIMC given, DWORD index, LPVOID out, DWORD room) { return get_text(given, index, out, room, FALSE); }
+
+/* a program composing by itself */
+
+BOOL WINAPI ImmSetCompositionStringW(HIMC given, DWORD index, LPVOID text, DWORD size, LPVOID reading, DWORD reading_size)
+{
+	context *const self = context_of(given);
+	const DWORD length = text ? size / sizeof(WCHAR) : 0;
+	host_update *update;
+	made_message made[3];
+	if (!self || (index != SCS_SETSTR && index != GCS_COMPSTR) || !(update = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *update + size)))
+		return FALSE;
+	update->preedit = length;
+	update->cursor_begin = update->cursor_end = length;
+	CopyMemory(update->text, text, length * sizeof(WCHAR));
+	send_made(self, made, change_text(self, update, made));
+	HeapFree(GetProcessHeap(), 0, update);
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetCompositionStringA(HIMC given, DWORD index, LPVOID text, DWORD size, LPVOID reading, DWORD reading_size)
+{
+	const DWORD length = text && size ? MultiByteToWideChar(CP_ACP, 0, text, size, NULL, 0) : 0;
+	WCHAR *const wide = HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(WCHAR));
+	BOOL result;
+	if (!wide)
+		return FALSE;
+	if (length)
+		MultiByteToWideChar(CP_ACP, 0, text, size, wide, length);
+	result = ImmSetCompositionStringW(given, index, wide, length * sizeof(WCHAR), NULL, 0);
+	HeapFree(GetProcessHeap(), 0, wide);
+	return result;
+}
+
+BOOL WINAPI ImmNotifyIME(HIMC given, DWORD action, DWORD index, DWORD value)
+{
+	context *const self = context_of(given);
+	/* The host shows its candidates by itself. */
+	if (!self || action != NI_COMPOSITIONSTR)
+		return FALSE;
+	if (index == CPS_COMPLETE || index == CPS_CANCEL)
+		end_text(self, index == CPS_COMPLETE);
+	else if (index != CPS_CONVERT && index != CPS_REVERT)
+		return FALSE;
+	return TRUE;
+}
