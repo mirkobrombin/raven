@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -102,6 +103,28 @@ uint64_t shared_tick_count()
 	return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+// What the page says of the processor: the answer of IsProcessorFeaturePresent for each feature (ProcessorFeatures) and the state an
+// extended CONTEXT carries (XState): the components, the size of their XSAVE area and the place and size of each.
+static void store_processor(uint8_t *page, const ProcessorProfile &processor)
+{
+	for (uint32_t number = 0; number < 64; ++number)
+		page[0x274 + number] = processor.feature_present(number);
+	if (!processor.xcr0)
+		return;
+	const uint64_t enabled = processor.context_components();
+	uint32_t size = 576;
+	for (size_t index = 0; index < processor.components.size(); ++index) {
+		if (!(enabled >> index & 1))
+			continue;
+		const auto &component = processor.components[index];
+		std::memcpy(page + 0x3f0 + index * 8, &component.offset, 4);
+		std::memcpy(page + 0x3f4 + index * 8, &component.size, 4);
+		size = std::max(size, component.offset + component.size);
+	}
+	std::memcpy(page + 0x3d8, &enabled, 8);
+	std::memcpy(page + 0x3e8, &size, 4);
+}
+
 static void map_shared_user_data(NativeProcess &process)
 {
 	try {
@@ -130,6 +153,7 @@ static void map_shared_user_data(NativeProcess &process)
 	const uint64_t base = shared_user_data;
 	field(process, base + 0x04, 0x01000000, 4);
 	store_clocks(page);
+	store_processor(page, process.processor());
 	field(process, base + 0x2c, 0x14c, 2);
 	field(process, base + 0x2e, 0x8664, 2);
 	const std::u16string_view root = u"C:\\Windows";
