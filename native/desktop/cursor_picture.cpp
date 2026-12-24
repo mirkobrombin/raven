@@ -89,3 +89,39 @@ template <typename Each> static void chunks(std::span<const uint8_t> file, size_
 		from += 8 + size_t(size) + (size & 1);
 	}
 }
+
+std::optional<AnimatedCursor> decode_animated_cursor(std::span<const uint8_t> file)
+{
+	constexpr uint32_t most_steps = 1024;
+	if (!named(file, 0, "RIFF") || !named(file, 8, "ACON"))
+		return std::nullopt;
+	AnimatedCursor result;
+	std::span<const uint8_t> header, rates, order;
+	chunks(file, 12, file.size(), [&](size_t at, std::span<const uint8_t> contents) {
+		if (named(file, at, "anih"))
+			header = contents;
+		else if (named(file, at, "rate"))
+			rates = contents;
+		else if (named(file, at, "seq "))
+			order = contents;
+		else if (named(file, at, "LIST") && named(contents, 0, "fram"))
+			chunks(contents, 4, contents.size(), [&](size_t place, std::span<const uint8_t> picture) {
+				if (named(contents, place, "icon"))
+					result.pictures.push_back(picture);
+			});
+	});
+	// ANIHEADER: its size, the pictures, the steps, four fields for raw bitmaps, the usual length of a step and the flags, of which the
+	// first says that the pictures are cursor files. Lengths are sixtieths of a second.
+	const uint32_t steps = number(header, 8, 4), usual = number(header, 28, 4);
+	if (!(number(header, 32, 4) & 1) || result.pictures.empty() || !steps || steps > most_steps)
+		throw std::runtime_error("unsupported animated cursor");
+	for (uint32_t step = 0; step < steps; ++step) {
+		const uint32_t picture = order.empty() ? step : number(order, step * 4, 4), length = rates.empty() ? usual : number(rates, step * 4, 4);
+		if (picture >= result.pictures.size())
+			throw std::runtime_error("animated cursor names a picture it lacks");
+		result.steps.push_back({picture, uint32_t(std::clamp<uint64_t>(uint64_t(length) * 1000 / 60, 10, 60000))});
+	}
+	return result;
+}
+
+}
