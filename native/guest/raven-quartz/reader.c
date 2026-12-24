@@ -79,3 +79,98 @@ static HRESULT read_into(reader_pin *self, IMediaSample *sample)
 	}
 	return status;
 }
+
+static HRESULT WINAPI face_allocator(IAsyncReader *self, IMemAllocator *offered, ALLOCATOR_PROPERTIES *wanted, IMemAllocator **out)
+{
+	ALLOCATOR_PROPERTIES asked, actual;
+	IMemAllocator *used = offered;
+	HRESULT status = S_OK;
+	(void)self;
+	if (!wanted || !out)
+		return E_POINTER;
+	*out = NULL;
+	asked = *wanted;
+	if (!asked.cbAlign)
+		asked.cbAlign = 1;
+	if (used)
+		IMemAllocator_AddRef(used);
+	else if (FAILED(status = make_allocator(&used)))
+		return status;
+	if (SUCCEEDED(status = IMemAllocator_SetProperties(used, &asked, &actual))) {
+		*wanted = actual;
+		*out = used;
+		return S_OK;
+	}
+	IMemAllocator_Release(used);
+	return status;
+}
+
+static HRESULT WINAPI face_request(IAsyncReader *self, IMediaSample *sample, DWORD_PTR user)
+{
+	reader_pin *const mine = of_face(self);
+	done *made, **last;
+	if (!sample)
+		return E_POINTER;
+	if (mine->flushing)
+		return VFW_E_WRONG_STATE;
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->sample = sample;
+	made->user = user;
+	made->status = read_into(mine, sample);
+	EnterCriticalSection(&mine->lock);
+	for (last = &mine->first; *last; last = &(*last)->next)
+		;
+	*last = made;
+	LeaveCriticalSection(&mine->lock);
+	SetEvent(mine->news);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_wait(IAsyncReader *self, DWORD timeout, IMediaSample **sample, DWORD_PTR *user)
+{
+	reader_pin *const mine = of_face(self);
+	const DWORD started = GetTickCount();
+	if (!sample || !user)
+		return E_POINTER;
+	*sample = NULL;
+	*user = 0;
+	for (;;) {
+		const DWORD passed = GetTickCount() - started;
+		done *next;
+		EnterCriticalSection(&mine->lock);
+		if ((next = mine->first))
+			mine->first = next->next;
+		LeaveCriticalSection(&mine->lock);
+		if (next) {
+			const HRESULT status = next->status;
+			*sample = next->sample;
+			*user = next->user;
+			LocalFree(next);
+			return status;
+		}
+		if (mine->flushing)
+			return VFW_E_WRONG_STATE;
+		if (timeout != INFINITE && passed >= timeout)
+			return VFW_E_TIMEOUT;
+		WaitForSingleObject(mine->news, timeout == INFINITE ? INFINITE : timeout - passed);
+	}
+}
+
+static HRESULT WINAPI face_read_sample(IAsyncReader *self, IMediaSample *sample) { return sample ? read_into(of_face(self), sample) : E_POINTER; }
+
+static HRESULT WINAPI face_read(IAsyncReader *self, LONGLONG at, LONG length, BYTE *to)
+{
+	LONG got;
+	return to ? read_at(of_face(self), at, length, to, &got) : E_POINTER;
+}
+
+static HRESULT WINAPI face_length(IAsyncReader *self, LONGLONG *total, LONGLONG *available)
+{
+	const reader *const mine = reader_of(of_face(self));
+	if (total)
+		*total = mine->size;
+	if (available)
+		*available = mine->size;
+	return S_OK;
+}
