@@ -535,21 +535,17 @@ int main(int argc, char **argv)
 		const auto control_exports = raven::PEImage(control_bytes).exports();
 		check(control_exports.size() == 1 && control_exports[0].ordinal == 381 && control_exports[0].names[0] == controls[0],
 			"verified icon control ordinal differs");
-		const std::array<std::pair<std::string_view, uint16_t>, 18> ldap_ordinals{{
-			{"ldap_set_optionW", 14}, {"ldap_first_entry", 26}, {"ldap_next_entry", 27}, {"ldap_msgfree", 41},
-			{"ldap_unbind_s", 46}, {"ldap_bind_sW", 73}, {"ldap_value_free_len", 79}, {"ldap_err2stringA", 117},
-			{"ldap_first_attributeW", 127}, {"ldap_get_dnW", 133}, {"ldap_get_values_lenW", 142}, {"ldap_initW", 145},
-			{"ldap_memfreeW", 147}, {"ldap_next_attributeW", 167}, {"ldap_search_sW", 208},
-			{"ldap_simple_bind_sW", 216}, {"ldap_sslinitW", 219}, {"ber_free", 301},
+		const std::array<std::pair<std::string_view, uint16_t>, 7> socket_ordinals{{
+			{"accept", 1}, {"closesocket", 3}, {"connect", 4}, {"recv", 16}, {"send", 19}, {"gethostname", 57}, {"WSAStartup", 115},
 		}};
 		for (const bool x86 : {false, true}) {
-			const auto ldap_bytes = raven::runtime_provider("wldap32.dll", x86 ? 0x70000000ULL : base,
-				raven::system_export_names("wldap32.dll"), x86, {}, raven::system_export_ordinals("wldap32.dll"));
-			const auto exports = raven::PEImage(ldap_bytes).exports();
-			for (const auto &[name, ordinal] : ldap_ordinals)
+			const auto socket_bytes = raven::runtime_provider("ws2_32.dll", x86 ? 0x70000000ULL : base,
+				raven::system_export_names("ws2_32.dll"), x86, {}, raven::system_export_ordinals("ws2_32.dll"));
+			const auto exports = raven::PEImage(socket_bytes).exports();
+			for (const auto &[name, ordinal] : socket_ordinals)
 				check(std::any_of(exports.begin(), exports.end(), [&](const auto &symbol) {
 					return symbol.ordinal == ordinal && symbol.names.size() == 1 && symbol.names[0] == name;
-				}), "LDAP provider export ordinal differs");
+				}), "socket provider export ordinal differs");
 		}
 		const std::array<std::string_view, 4> natives{"NtClose", "NtOpenThread", "NtRavenMissing", "ZwOpenThread"};
 		const auto nt_bytes = raven::runtime_provider("ntdll.dll", base, natives);
