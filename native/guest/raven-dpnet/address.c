@@ -544,3 +544,92 @@ static HRESULT WINAPI address_set_user(IDirectPlay8Address *face, const void *da
 	self->user_size = size;
 	return leave(self, DPN_OK);
 }
+
+static HRESULT WINAPI address_count(IDirectPlay8Address *face, DWORD *out)
+{
+	const part *one;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&of(face)->lock);
+	for (*out = 0, one = of(face)->parts; one; one = one->next)
+		++*out;
+	return leave(of(face), DPN_OK);
+}
+
+/* An address of DirectPlay 4: pieces with a GUID and a size each. */
+static HRESULT WINAPI address_from_old(IDirectPlay8Address *face, void *data, DWORD size)
+{
+	static const GUID provider = {0x07d916c0, 0xe0af, 0x11cf, {0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e}},
+		tcp = {0x36e95ee0, 0x8577, 0x11cf, {0x96, 0x0c, 0x00, 0x80, 0xc7, 0x53, 0x4e, 0x82}},
+		host_a = {0xc4a54da0, 0xe0af, 0x11cf, {0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e}},
+		host = {0xe63232a0, 0x9dbf, 0x11d0, {0x9c, 0xc1, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e}},
+		port = {0xe4524541, 0x8ea5, 0x11d1, {0x8a, 0x96, 0x00, 0x60, 0x97, 0xb0, 0x14, 0x11}};
+	const BYTE *at = data;
+	HRESULT status = DPN_OK;
+	if (!data)
+		return DPNERR_INVALIDPOINTER;
+	address_clear(face);
+	while (size && SUCCEEDED(status)) {
+		struct {
+			GUID kind;
+			DWORD size;
+		} head;
+		if (size < sizeof head)
+			return DPNERR_INVALIDADDRESSFORMAT;
+		memcpy(&head, at, sizeof head);
+		at += sizeof head;
+		size -= sizeof head;
+		if (head.size > size)
+			return DPNERR_INVALIDADDRESSFORMAT;
+		if (same(&head.kind, &provider) && head.size == sizeof(GUID))
+			status = same((const GUID *)at, &tcp) ? address_set_provider(face, &CLSID_DP8SP_TCPIP) : DPNERR_INVALIDADDRESSFORMAT;
+		else if (same(&head.kind, &host_a) && head.size > 1 && !at[head.size - 1])
+			status = address_add(face, DPNA_KEY_HOSTNAME, at, head.size, DPNA_DATATYPE_STRING_ANSI);
+		else if (same(&head.kind, &host) && head.size > sizeof(WCHAR) && !at[head.size - 1] && !at[head.size - 2])
+			status = address_add(face, DPNA_KEY_HOSTNAME, at, head.size, DPNA_DATATYPE_STRING);
+		else if (same(&head.kind, &port) && head.size >= sizeof(WORD)) {
+			const DWORD number = *(const WORD *)at;
+			status = address_add(face, DPNA_KEY_PORT, &number, sizeof number, DPNA_DATATYPE_DWORD);
+		}
+		at += head.size;
+		size -= head.size;
+	}
+	return status;
+}
+
+static IDirectPlay8AddressVtbl address_table = {address_query, address_reference, address_release, address_from_url, address_from_url_a, address_duplicate,
+	address_set_equal, address_is_equal, address_clear, address_url, address_url_a, address_provider, address_user, address_set_provider, address_set_user,
+	address_count, address_part, address_part_at, address_add, address_device, address_set_device, address_from_old};
+
+/* ---- IDirectPlay8AddressIP ---- */
+
+static HRESULT WINAPI ip_query(IDirectPlay8AddressIP *face, REFIID iid, void **out) { return query(of_ip(face), iid, out); }
+static ULONG WINAPI ip_reference(IDirectPlay8AddressIP *face) { return InterlockedIncrement(&of_ip(face)->references); }
+static ULONG WINAPI ip_release(IDirectPlay8AddressIP *face) { return release(of_ip(face)); }
+
+static HRESULT WINAPI ip_build(IDirectPlay8AddressIP *face, const WCHAR *host, USHORT port)
+{
+	IDirectPlay8Address *const self = &of_ip(face)->face;
+	const DWORD number = port;
+	HRESULT status;
+	if (!host)
+		return DPNERR_INVALIDPOINTER;
+	address_clear(self);
+	if (SUCCEEDED(status = address_set_provider(self, &CLSID_DP8SP_TCPIP)) &&
+		SUCCEEDED(status = address_add(self, DPNA_KEY_HOSTNAME, host, text_size(host), DPNA_DATATYPE_STRING)) && port)
+		status = address_add(self, DPNA_KEY_PORT, &number, sizeof number, DPNA_DATATYPE_DWORD);
+	return status;
+}
+
+static HRESULT WINAPI ip_from_socket(IDirectPlay8AddressIP *face, const SOCKADDR *from)
+{
+	const SOCKADDR_IN *const there = (const SOCKADDR_IN *)from;
+	const BYTE *const parts = (const BYTE *)&there->sin_addr;
+	WCHAR text[20];
+	if (!from)
+		return DPNERR_INVALIDPOINTER;
+	if (from->sa_family != AF_INET)
+		return DPNERR_INVALIDPARAM;
+	wsprintfW(text, L"%u.%u.%u.%u", parts[0], parts[1], parts[2], parts[3]);
+	return ip_build(face, text, ntohs(there->sin_port));
+}
