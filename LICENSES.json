@@ -285,6 +285,7 @@
         "native/guest/raven-msxml6/names.def",
         "native/guest/raven-odbc32/attributes.c",
         "native/guest/raven-odbc32/diagnose.c",
+        "native/guest/raven-odbc32/dialog.h",
         "native/guest/raven-odbc32/driver.c",
         "native/guest/raven-odbc32/handles.c",
         "native/guest/raven-odbc32/manager.h",
