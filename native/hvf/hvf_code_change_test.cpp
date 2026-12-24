@@ -141,7 +141,7 @@ int main(int argc, char **argv)
 		{
 			std::atomic<hvf::Vcpu *> spinning{nullptr};
 			std::atomic<bool> stop{false}, released{false};
-			uint64_t cancels = 0;
+			std::atomic<uint64_t> cancels{0};
 			std::thread spinner([&] {
 				try {
 					hvf::Vcpu vcpu(vm, true);
@@ -149,6 +149,7 @@ int main(int argc, char **argv)
 					Leave leave{runtime, thread};
 					process.prepare_thread(thread.state());
 					vcpu.on_cancel = [&](hvf::Vcpu &) {
+						++cancels;
 						if (stop)
 							throw std::runtime_error("stopped");
 					};
@@ -157,7 +158,6 @@ int main(int argc, char **argv)
 						thread.call(entry, {2, 0, ~uint64_t(0) >> 8});
 					} catch (const std::runtime_error &) {
 					}
-					cancels = vcpu.stats().cancels;
 					// The main thread may still be in quiesce on this vCPU.
 					while (!released)
 						std::this_thread::yield();
@@ -168,22 +168,25 @@ int main(int argc, char **argv)
 			while (!spinning)
 				std::this_thread::yield();
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
-			uint64_t worst = 0;
-			for (int i = 0; i < 100; ++i) {
+			// A call that finds the vCPU between two exits, in the host, returns without a kick: there is nothing to synchronize. On a busy
+			// machine that lasts while the spinning thread waits for a CPU, so the calls go on until 50 have made it exit, for 5 s at most.
+			uint64_t worst = 0, calls = 0;
+			for (const uint64_t began = now_ns(); cancels < 50 && now_ns() - began < 5000000000; ++calls) {
 				const uint64_t start = now_ns();
 				spinning.load()->quiesce();
 				worst = std::max(worst, now_ns() - start);
+				std::this_thread::yield();
 			}
+			const uint64_t forced = cancels;
 			// Stopped with a plain hv_vcpus_exit, so that a broken quiesce fails the check instead of spinning forever.
 			stop = true;
 			hv_vcpu_t id = spinning.load()->id();
 			hv_vcpus_exit(&id, 1);
 			released = true;
 			spinner.join();
-			std::printf("quiesce of a spinning vCPU: 100 calls, %llu forced exits, slowest %.1f us\n",
-				static_cast<unsigned long long>(cancels), double(worst) / 1e3);
-			// A call that finds the vCPU between two exits, in the host, returns without a kick: there is nothing to synchronize.
-			check(cancels >= 50 && worst < 100000000, "quiesce rarely made the spinning vCPU exit, or took 100 ms");
+			std::printf("quiesce of a spinning vCPU: %llu calls, %llu forced exits, slowest %.1f us\n",
+				static_cast<unsigned long long>(calls), static_cast<unsigned long long>(forced), double(worst) / 1e3);
+			check(forced >= 50 && worst < 100000000, "quiesce did not make the spinning vCPU exit 50 times in 5 s, or took 100 ms");
 		}
 		std::printf("runtime: %llu blocks translated, %llu invalidated\n",
 			static_cast<unsigned long long>(runtime.translation_stats().blocks),
