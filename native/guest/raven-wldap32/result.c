@@ -146,3 +146,98 @@ static void send_again(connection *self, ULONG id)
 	if (one && one->sent)
 		send_bytes(self, one->sent, one->sent_size);
 }
+
+ULONG take_result(connection *self, ULONG id, ULONG all, const struct l_timeval *timeout, LDAPMessage **out)
+{
+	const DWORD wait = timeout ? (DWORD)timeout->tv_sec * 1000 + (DWORD)timeout->tv_usec / 1000 : INFINITE;
+	const DWORD began = GetTickCount();
+	const DWORD step = self->datagrams ? max(self->public.ld_cldaptimeout, 1) * 1000 : INFINITE;
+	ULONG type = ~0u, status, tries = 0, named;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	for (;;) {
+		const DWORD past = GetTickCount() - began;
+		DWORD left = wait == INFINITE ? INFINITE : past < wait ? wait - past : 0;
+		request *found;
+		if (any_to_follow(self, id, &named)) {
+			LeaveCriticalSection(&self->lock);
+			follow_references(self, named);
+			EnterCriticalSection(&self->lock);
+			continue;
+		}
+		if ((found = with_messages(self, id, all))) {
+			type = hand_out(self, found, all, out);
+			status = LDAP_SUCCESS;
+			break;
+		}
+		if (id == ~0u ? !self->requests : !request_of(self, id)) {
+			status = LDAP_PARAM_ERROR;
+			break;
+		}
+		if (self->lost) {
+			status = LDAP_SERVER_DOWN;
+			break;
+		}
+		if (self->reading) {
+			if (!left || (!SleepConditionVariableCS(&self->heard, &self->lock, left) && GetLastError() == ERROR_TIMEOUT && left != INFINITE)) {
+				status = LDAP_TIMEOUT;
+				break;
+			}
+			continue;
+		}
+		self->reading = TRUE;
+		LeaveCriticalSection(&self->lock);
+		status = read_bytes(self, min(left, step));
+		EnterCriticalSection(&self->lock);
+		self->reading = FALSE;
+		if (!status)
+			hear(self);
+		else if (status != LDAP_TIMEOUT)
+			self->lost = TRUE;
+		WakeAllConditionVariable(&self->heard);
+		if (status == LDAP_TIMEOUT) {
+			if (left > step && ++tries < self->public.ld_cldaptries && id != ~0u) {
+				send_again(self, id);
+				continue;
+			}
+			break;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	report(self, status);
+	return status == LDAP_TIMEOUT ? 0 : type;
+}
+
+ULONG __cdecl ldap_result(LDAP *ld, ULONG id, ULONG all, struct l_timeval *timeout, LDAPMessage **out)
+{
+	return ld && out ? take_result(connection_of(ld), id, all, timeout, out) : (set_last_error(LDAP_PARAM_ERROR), ~0u);
+}
+
+ULONG __cdecl ldap_msgfree(LDAPMessage *public)
+{
+	const ULONG type = public ? public->lm_msgtype : 0;
+	while (public) {
+		message *const one = message_of(public);
+		public = public->lm_chain;
+		give_back(one->bytes);
+		give_back(one);
+	}
+	return type;
+}
+
+/* ---- what an answer says ---- */
+
+ULONG read_result(connection *self, const message *from, part *rest)
+{
+	part body = from->body, matched, said;
+	LONG code;
+	if (!take_number(&body, ENUM_TAG, &code) || !take_part(&body, OCTETS_TAG, &matched) || !take_part(&body, OCTETS_TAG, &said))
+		return LDAP_DECODING_ERROR;
+	if (rest)
+		*rest = body;
+	give_back(self->matched);
+	give_back(self->said);
+	self->public.ld_matched = self->matched = matched.at < matched.end ? text_of(&matched) : NULL;
+	self->public.ld_error = self->said = said.at < said.end ? text_of(&said) : NULL;
+	return code;
+}
