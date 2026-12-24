@@ -96,3 +96,64 @@ EXPORTS
 	SQLGetDiagFieldW @135
 	SQLGetDiagRecW @136
 	SQLGetStmtAttrW @138
+	SQLSetConnectAttrW @139
+	SQLColumnsW @140
+	SQLDriverConnectW @141
+	SQLGetConnectOptionW @142
+	SQLGetInfoW @145
+	SQLGetTypeInfoW @147
+	SQLSetConnectOptionW @150
+	SQLSpecialColumnsW @152
+	SQLStatisticsW @153
+	SQLTablesW @154
+	SQLBrowseConnectW @155
+	SQLColumnPrivilegesW @156
+	SQLDataSourcesW @157
+	SQLForeignKeysW @160
+	SQLNativeSqlW @162
+	SQLPrimaryKeysW @165
+	SQLProcedureColumnsW @166
+	SQLProceduresW @167
+	SQLTablePrivilegesW @170
+	SQLDriversW @171
+	SQLSetDescFieldW @173
+	SQLSetStmtAttrW @176
+	SQLColAttributesA = SQLColAttributes @206
+	SQLConnectA = SQLConnect @207
+	SQLDescribeColA = SQLDescribeCol @208
+	SQLErrorA = SQLError @210
+	SQLExecDirectA = SQLExecDirect @211
+	SQLGetCursorNameA = SQLGetCursorName @217
+	SQLPrepareA = SQLPrepare @219
+	SQLSetCursorNameA = SQLSetCursorName @221
+	SQLColAttributeA = SQLColAttribute @227
+	SQLGetConnectAttrA = SQLGetConnectAttr @232
+	SQLGetDescFieldA = SQLGetDescField @233
+	SQLGetDescRecA = SQLGetDescRec @234
+	SQLGetDiagFieldA = SQLGetDiagField @235
+	SQLGetDiagRecA = SQLGetDiagRec @236
+	SQLGetStmtAttrA = SQLGetStmtAttr @238
+	SQLSetConnectAttrA = SQLSetConnectAttr @239
+	SQLColumnsA = SQLColumns @240
+	SQLDriverConnectA = SQLDriverConnect @241
+	SQLGetConnectOptionA = SQLGetConnectOption @242
+	SQLGetInfoA = SQLGetInfo @245
+	SQLGetTypeInfoA = SQLGetTypeInfo @247
+	SQLSetConnectOptionA = SQLSetConnectOption @250
+	SQLSpecialColumnsA = SQLSpecialColumns @252
+	SQLStatisticsA = SQLStatistics @253
+	SQLTablesA = SQLTables @254
+	SQLBrowseConnectA = SQLBrowseConnect @255
+	SQLColumnPrivilegesA = SQLColumnPrivileges @256
+	SQLDataSourcesA = SQLDataSources @257
+	SQLForeignKeysA = SQLForeignKeys @260
+	SQLNativeSqlA = SQLNativeSql @262
+	SQLPrimaryKeysA = SQLPrimaryKeys @265
+	SQLProcedureColumnsA = SQLProcedureColumns @266
+	SQLProceduresA = SQLProcedures @267
+	SQLTablePrivilegesA = SQLTablePrivileges @270
+	SQLDriversA = SQLDrivers @271
+	SQLSetDescFieldA = SQLSetDescField @273
+	SQLSetStmtAttrA = SQLSetStmtAttr @276
+	SQLCancelHandle
+	SQLCompleteAsync
