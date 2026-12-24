@@ -397,3 +397,17 @@ ULONG __cdecl ldap_parse_referenceW(LDAP *ld, LDAPMessage *answer, PWCHAR **out)
 	*out = (PWCHAR *)read_texts(message_of(answer)->body, FALSE);
 	return report(connection_of(ld), *out ? LDAP_SUCCESS : LDAP_NO_MEMORY);
 }
+
+ULONG __cdecl ldap_parse_referenceA(LDAP *ld, LDAPMessage *answer, PCHAR **out)
+{
+	if (!ld || !answer || !out || answer->lm_msgtype != LDAP_RES_REFERRAL)
+		return LDAP_PARAM_ERROR;
+	*out = (PCHAR *)read_texts(message_of(answer)->body, TRUE);
+	return report(connection_of(ld), *out ? LDAP_SUCCESS : LDAP_NO_MEMORY);
+}
+
+LDAP *__cdecl ldap_conn_from_msg(LDAP *first, LDAPMessage *answer)
+{
+	(void)first;
+	return answer ? answer->Connection : NULL;
+}
