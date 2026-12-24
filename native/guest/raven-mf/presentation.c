@@ -324,3 +324,97 @@ static HRESULT resolve(presentation *self)
 	IMFTopoLoader_Release(loader);
 	return status;
 }
+
+static HRESULT find_origin(presentation *self, IMFTopologyNode *node, element *stream)
+{
+	IMFMediaSource *source;
+	IMFStreamDescriptor *descriptor;
+	origin *found;
+	HRESULT status;
+	if (FAILED(IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_SOURCE, &IID_IMFMediaSource, (void **)&source)))
+		return MF_E_TOPO_MISSING_SOURCE;
+	for (found = self->origins; found < self->origins + self->origin_count && found->source != source; ++found)
+		;
+	if (found == self->origins + self->origin_count) {
+		if (FAILED(IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_PRESENTATION_DESCRIPTOR, &IID_IMFPresentationDescriptor, (void **)&found->descriptor))) {
+			IMFMediaSource_Release(source);
+			return MF_E_TOPO_MISSING_PRESENTATION_DESCRIPTOR;
+		}
+		found->source = source;
+		++self->origin_count;
+		if (FAILED(status = listen_to(self->box, (IUnknown *)source, found, &found->ears)))
+			return status;
+	} else
+		IMFMediaSource_Release(source);
+	stream->from = found;
+	if (FAILED(IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_STREAM_DESCRIPTOR, &IID_IMFStreamDescriptor, (void **)&descriptor)))
+		return MF_E_TOPO_MISSING_STREAM_DESCRIPTOR;
+	status = IMFStreamDescriptor_GetStreamIdentifier(descriptor, &stream->id);
+	IMFStreamDescriptor_Release(descriptor);
+	return status;
+}
+
+static HRESULT find_sink(presentation *self, IMFTopologyNode *node, element *output)
+{
+	const element *each;
+	UINT32 stays = FALSE;
+	HRESULT status = sink_of_node(node, &output->stream_sink);
+	if (FAILED(status) || FAILED(status = IMFStreamSink_GetMediaSink(output->stream_sink, &output->sink)))
+		return status;
+	IMFTopologyNode_GetUINT32(node, &MF_TOPONODE_NOSHUTDOWN_ON_REMOVE, &stays);
+	output->stays = stays != 0;
+	output->leads = TRUE;
+	for (each = self->elements; each < output; ++each)
+		if (each->sink == output->sink)
+			output->leads = FALSE;
+	if (output->leads && !self->time)
+		IMFMediaSink_QueryInterface(output->sink, &IID_IMFPresentationTimeSource, (void **)&self->time);
+	return listen_to(self->box, (IUnknown *)output->stream_sink, output, &output->ears);
+}
+
+static HRESULT fill_element(presentation *self, IMFTopologyNode *node, element *out)
+{
+	IUnknown *object;
+	HRESULT status = IMFTopologyNode_GetNodeType(node, &out->kind);
+	if (FAILED(status))
+		return status;
+	IMFTopologyNode_GetOutputCount(node, &out->down_count);
+	if (out->down_count && !(out->down = LocalAlloc(LPTR, out->down_count * sizeof *out->down)))
+		return E_OUTOFMEMORY;
+	if (out->kind == MF_TOPOLOGY_OUTPUT_NODE ? out->down_count : !out->down_count)
+		return MF_E_TOPO_UNSUPPORTED;
+	switch (out->kind) {
+	case MF_TOPOLOGY_SOURCESTREAM_NODE:
+		return find_origin(self, node, out);
+	case MF_TOPOLOGY_OUTPUT_NODE:
+		return find_sink(self, node, out);
+	case MF_TOPOLOGY_TRANSFORM_NODE:
+		if (FAILED(status = IMFTopologyNode_GetObject(node, &object)))
+			return status;
+		if (!object)
+			return E_UNEXPECTED;
+		status = IUnknown_QueryInterface(object, &IID_IMFTransform, (void **)&out->transform);
+		IUnknown_Release(object);
+		if (SUCCEEDED(status)) {
+			IMFTransform_ProcessMessage(out->transform, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+			IMFTransform_ProcessMessage(out->transform, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+		}
+		return status;
+	default:
+		return S_OK;
+	}
+}
+
+static element *element_of(presentation *self, IMFTopologyNode *wanted)
+{
+	WORD index;
+	for (index = 0; index < self->count; ++index) {
+		IMFTopologyNode *node;
+		if (FAILED(IMFTopology_GetNode(self->topology, index, &node)))
+			continue;
+		IMFTopologyNode_Release(node);
+		if (node == wanted)
+			return &self->elements[index];
+	}
+	return NULL;
+}
