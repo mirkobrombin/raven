@@ -421,11 +421,12 @@ PROVEN (`ctest --test-dir build-macos-hvf -V -R hvf_code_change`). `patch_target
 - vCPU A calls it in a loop the runtime has chained (the call site branches straight into the translation) until it returns something
   new, at most 300 million times; vCPU B waits for A to run, spins, and stores a new immediate. A must stop, and within 100 ms of B's
   call returning. 10 trials.
-- `quiesce` of a vCPU spinning in translated code no write touches: 100 calls must force exits and return.
+- `quiesce` of a vCPU counting in guest memory, in translated code no write touches: it must force 50 exits, and return only when
+  `hv_vcpu_run` has returned and the vCPU counts no further.
 
 ```
 two vCPUs: A saw B's store within 18.2 us of B's call returning, worst of 10 trials; B took 10 write faults, A was kicked 0 times
-quiesce of a spinning vCPU: 100 calls, 101 forced exits, slowest 34.9 us
+quiesce of a counting vCPU: 50 calls, 50 forced exits, slowest 6022.0 us; 0 calls returned before the exit
 runtime: 48 blocks translated, 26 invalidated
 hvf code change: PASS
 ```
@@ -434,7 +435,8 @@ hvf code change: PASS
 - A's loop left the old code within 18.2 us of B's call returning, worst of 10 (PROVEN). A was never kicked: undoing the chain sends A
   to a stub and out of the guest before `quiesce` looks, so A is already in the host. The kick is what the guarantee rests on when a
   vCPU does not leave by itself; that it is needed on this CPU is NOT PROVEN (with `quiesce` disabled the two-vCPU trials still pass),
-  and that it works is PROVEN by the spinning-vCPU check, which fails when `quiesce` does nothing (Failing runs).
+  and that it works is PROVEN by the counting-vCPU check, which fails when `quiesce` does nothing or does not wait (Failing runs).
+  The slowest call is that of a busy machine, where the vCPU's thread waits for a CPU.
 - Undoing chains is necessary (PROVEN: without it A never sees the store and one vCPU gets the old value 9 times of 10; Failing runs).
 
 ### 6. Races around a store to translated code
@@ -650,7 +652,8 @@ The parts that landed with their implementation fail under these mutations:
 | granule | `vm.cpp`: `-hv_vm_config_set_ipa_granule(config, HV_IPA_GRANULE_4KB)` `+...HV_IPA_GRANULE_16KB)` | `hvf_granule_test build-macos-hvf/guest` | `FAIL: hv_vm_protect failed: 4209590275` |
 | same block, error | `CMakeLists.txt`: the test's guest directory `/nonexistent` | `ctest -R hvf_same_block` | `***Failed  Required regular expression not found` |
 | arm64ec, x18 | `vcpu.cpp`, forced exit branch: `+set_reg(HV_REG_X18, 0);` after `++counters.cancels;` | `hvf_arm64ec_test build-macos-hvf/guest` | `FAIL: guest exception: exit syndrome 0x5a000001, ESR_EL1 0x92000005, FAR_EL1 0x30, ELR_EL1 0x190001148` |
-| code change, quiesce | `vcpu.cpp` `Vcpu::quiesce`: `+return;` as its first line | `hvf_code_change_test build-macos-hvf/guest 10` | `FAIL: quiesce rarely made the spinning vCPU exit, or took 100 ms`; `100 calls, 1 forced exits`. The two-vCPU trials pass under this mutation (above) |
+| code change, quiesce | `vcpu.cpp` `Vcpu::quiesce`: `+return;` as its first line | `hvf_code_change_test build-macos-hvf/guest 10` | `FAIL: quiesce did not make the counting vCPU exit 50 times in 10 s, or took 100 ms every other time`; `94 calls, 0 forced exits`. The two-vCPU trials pass under this mutation (above) |
+| code change, quiesce's wait | `vcpu.cpp` `Vcpu::quiesce`: one `hv_vcpus_exit(&vcpu, 1);` in place of the loop | `hvf_code_change_test build-macos-hvf/guest 10` | `FAIL: quiesce returned before the vCPU had exited, 50 of 50 times` (20 of 20 runs, 48 to 50 times each). The vCPU counted no further even then |
 
 ## Reproduction
 

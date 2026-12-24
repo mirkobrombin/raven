@@ -38,6 +38,8 @@ public:
 	void exclusive(const std::function<void()> &work) override;
 
 	hv_vcpu_t id() const { return vcpu; }
+	// How often hv_vcpu_run has returned; any thread may ask.
+	uint64_t exit_count() const { return exits.load(); }
 	// ACTLR_EL1 as the vCPU reads it back.
 	uint64_t actlr() const;
 	uint64_t reg(hv_reg_t reg) const;
