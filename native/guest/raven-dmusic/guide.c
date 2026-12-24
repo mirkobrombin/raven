@@ -184,3 +184,99 @@ static void load_places(track *self, const chunk *whole, FOURCC name, BOOL start
 		put_item(self, &item);
 	}
 }
+
+static HRESULT load_markers(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	(void)loader;
+	if (whole->type != DMUS_FOURCC_MARKERTRACK_LIST)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items((track *)self);
+	load_places((track *)self, whole, DMUS_FOURCC_VALIDSTART_CHUNK, TRUE);
+	load_places((track *)self, whole, DMUS_FOURCC_PLAYMARKER_CHUNK, FALSE);
+	return S_OK;
+}
+
+static HRESULT get_marker(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const BOOL start = same(type, &GUID_Valid_Start_Time);
+	DWORD index;
+	(void)next;
+	if (!param)
+		return E_POINTER;
+	for (index = 0; index < self->count; ++index) {
+		const marker_item *const item = item_of(self, index);
+		if (item->start != start || item->time < time)
+			continue;
+		*(MUSIC_TIME *)param = item->time - time;
+		return S_OK;
+	}
+	return DMUS_E_NOT_FOUND;
+}
+
+static const GUID *const marker_params[] = {&GUID_Valid_Start_Time, &GUID_Play_Marker, NULL};
+const track_kind marker_kind = {.kind = {.identity = &CLSID_DirectMusicMarkerTrack, .load = load_markers}, .size = sizeof(marker_item),
+	.params = marker_params, .get = get_marker};
+
+/* ---- segments within segments ---- */
+
+typedef struct {
+	MUSIC_TIME time;
+	DWORD flags;
+	IDirectMusicSegment *segment;
+} trigger_item;
+
+static HRESULT load_triggers(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	track *const self = (track *)thing;
+	chunk list, one, part;
+	DWORD at = 0;
+	HRESULT result = S_OK;
+	if (whole->type != DMUS_FOURCC_SEGTRACK_LIST || !find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_SEGMENTS_LIST, &list))
+		return DMUS_E_INVALID_SEGMENTTRIGGERTRACK;
+	clear_items(self);
+	while (next_chunk(&list, &at, &one)) {
+		DMUS_IO_SEGMENT_ITEM_HEADER header;
+		trigger_item item = {0};
+		if (one.type != DMUS_FOURCC_SEGMENT_LIST || !find_chunk(&one, DMUS_FOURCC_SEGMENTITEM_CHUNK, 0, &part))
+			continue;
+		read_struct(&part, &header, sizeof header);
+		item.time = header.lTimePhysical;
+		item.flags = header.dwPlayFlags;
+		/* A segment is named; a motif of a style is named within the style. */
+		if (find_chunk(&one, FOURCC_LIST, DMUS_FOURCC_REF_LIST, &part)) {
+			chunk name;
+			IDirectMusicStyle *style;
+			if (header.dwFlags & 1 && find_chunk(&one, DMUS_FOURCC_SEGMENTITEMNAME_CHUNK, 0, &name) &&
+				SUCCEEDED(load_reference(&part, loader, &IID_IDirectMusicStyle, (void **)&style))) {
+				WCHAR text[DMUS_MAX_NAME];
+				read_text(&name, text, DMUS_MAX_NAME);
+				IDirectMusicStyle_GetMotif(style, text, &item.segment);
+				IDirectMusicStyle_Release(style);
+			} else if (!(header.dwFlags & 1)) {
+				load_reference(&part, loader, &IID_IDirectMusicSegment, (void **)&item.segment);
+			}
+		}
+		if (item.segment)
+			put_item(self, &item);
+		else
+			result = DMUS_S_PARTIALLOAD;
+	}
+	return result;
+}
+
+static void play_trigger(track *self, const void *from, MUSIC_TIME at, const playing *how)
+{
+	const trigger_item *const item = from;
+	(void)self;
+	IDirectMusicPerformance8_PlaySegmentEx((IDirectMusicPerformance8 *)how->performance, (IUnknown *)item->segment, NULL, NULL,
+		(item->flags & ~(DMUS_SEGF_REFTIME | DMUS_SEGF_QUEUE)) | DMUS_SEGF_SECONDARY, how->offset + at, NULL, NULL, (IUnknown *)how->state->path);
+}
+
+static HRESULT set_triggers(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	DWORD index;
+	/* What a segment needs, those that it starts need as well. */
+	for (index = 0; index < self->count; ++index)
+		IDirectMusicSegment_SetParam(((trigger_item *)item_of(self, index))->segment, type, ~0u, DMUS_SEG_ALLTRACKS, time, param);
+	return S_OK;
+}
