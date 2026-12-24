@@ -176,3 +176,7 @@ HRESULT listen_to(mailbox *box, IUnknown *generator, void *subject, listener **o
 	*out = self;
 	return S_OK;
 }
+
+void *subject_of(listener *self) { return self->subject; }
+void stop_listening(listener *self) { InterlockedExchangePointer((void *volatile *)&self->subject, NULL); }
+void release_listener(listener *self) { face_release(&self->face); }
