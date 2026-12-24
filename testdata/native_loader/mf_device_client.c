@@ -87,3 +87,50 @@ static int check_source(IMFMediaSource *source, IUnknown *token)
 	IMFMediaStream_Release(stream);
 	return 0;
 }
+
+static int check_microphone(void)
+{
+	IMFActivate **devices;
+	IMFMediaSource *source, *again;
+	DWORD traits;
+	UINT32 count, index, length;
+	WCHAR *name;
+	int line;
+	CHECK(find(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID, &devices, &count) == S_OK && count);
+	CHECK(IMFActivate_GetAllocatedString(devices[0], &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &length) == S_OK && length);
+	CoTaskMemFree(name);
+	CHECK(IMFActivate_GetAllocatedString(devices[0], &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_ENDPOINT_ID, &name, &length) == S_OK && length);
+	CoTaskMemFree(name);
+	CHECK(IMFActivate_ActivateObject(devices[0], &IID_IMFMediaSource, (void **)&source) == S_OK);
+	CHECK(IMFActivate_ActivateObject(devices[0], &IID_IMFMediaSource, (void **)&again) == S_OK && again == source);
+	IMFMediaSource_Release(again);
+	if ((line = check_source(source, (IUnknown *)devices[0])))
+		return line;
+	CHECK(IMFActivate_ShutdownObject(devices[0]) == S_OK);
+	CHECK(IMFMediaSource_GetCharacteristics(source, &traits) == MF_E_SHUTDOWN);
+	IMFMediaSource_Release(source);
+	for (index = 0; index < count; ++index)
+		IMFActivate_Release(devices[index]);
+	CoTaskMemFree(devices);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	IMFSourceResolver *resolver;
+	IMFActivate **devices;
+	PROPVARIANT names;
+	UINT32 count = 7;
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(find(NULL, &devices, &count) == MF_E_ATTRIBUTENOTFOUND);
+	CHECK(find(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, &devices, &count) == S_OK && !count && !devices);
+	if ((line = check_microphone()))
+		return line;
+	CHECK(MFGetSupportedSchemes(&names) == S_OK && names.vt == (VT_VECTOR | VT_LPWSTR) && names.calpwstr.cElems);
+	PropVariantClear(&names);
+	CHECK(MFCreateSourceResolver(&resolver) == S_OK);
+	IMFSourceResolver_Release(resolver);
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
