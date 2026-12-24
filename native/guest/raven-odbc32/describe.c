@@ -258,3 +258,100 @@ SQLRETURN SQL_API SQLSetDescFieldW(SQLHDESC given, SQLSMALLINT number, SQLSMALLI
 {
 	return set_field(given, number, field, value, length, TRUE);
 }
+
+static SQLRETURN get_field(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length, BOOL wide)
+{
+	descriptor *const self = enter_descriptor(given);
+	const BOOL is_text = field != SQL_COLUMN_NAME && is_text_field(field);
+	SQLINTEGER written = 0;
+	BOOL driver_wide, whole;
+	SQLRETURN result;
+	awaited back = {out, room, NULL};
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	driver_wide = HAS_WIDE(self->base.driver, SQLGetDescField);
+	if (!driver_wide && !HAS(self->base.driver, SQLGetDescField))
+		return fail(&self->base, NO_FUNCTION);
+	if (is_text) {
+		if (!await_text(&back, out, room / units(wide), wide, driver_wide))
+			return fail(&self->base, NO_MEMORY);
+		back.room *= units(driver_wide);
+	}
+	result = driver_wide ? CALL_WIDE(self->base.driver, SQLGetDescField)(self->base.real, number, field, back.at, back.room, &written) :
+		CALL(self->base.driver, SQLGetDescField)(self->base.real, number, field, back.at, back.room, &written);
+	if (!SQL_SUCCEEDED(result) || !is_text) {
+		free_memory(back.made);
+		if (length)
+			*length = written;
+		return leave(&self->base, result);
+	}
+	written = give_text(&back, out, room / units(wide), written / units(driver_wide), wide, &whole);
+	if (length)
+		*length = written * units(wide);
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLGetDescField(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return get_field(given, number, field, out, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLGetDescFieldW(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return get_field(given, number, field, out, room, length, TRUE);
+}
+
+static SQLRETURN get_one(SQLHDESC given, SQLSMALLINT number, void *name, SQLSMALLINT room, SQLSMALLINT *length, SQLSMALLINT *type, SQLSMALLINT *subtype,
+	SQLLEN *size, SQLSMALLINT *precision, SQLSMALLINT *scale, SQLSMALLINT *nullable, BOOL wide)
+{
+	descriptor *const self = enter_descriptor(given);
+	SQLSMALLINT written = 0;
+	BOOL driver_wide, whole;
+	SQLINTEGER count;
+	SQLRETURN result;
+	awaited back;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	driver_wide = HAS_WIDE(self->base.driver, SQLGetDescRec);
+	if (!driver_wide && !HAS(self->base.driver, SQLGetDescRec))
+		return fail(&self->base, NO_FUNCTION);
+	if (!await_text(&back, name, room, wide, driver_wide))
+		return fail(&self->base, NO_MEMORY);
+	if (driver_wide)
+		result = CALL_WIDE(self->base.driver, SQLGetDescRec)(self->base.real, number, back.at, (SQLSMALLINT)back.room, &written, type, subtype, size, precision,
+			scale, nullable);
+	else
+		result = CALL(self->base.driver, SQLGetDescRec)(self->base.real, number, back.at, (SQLSMALLINT)back.room, &written, type, subtype, size, precision,
+			scale, nullable);
+	if (!SQL_SUCCEEDED(result)) {
+		free_memory(back.made);
+		return leave(&self->base, result);
+	}
+	count = give_text(&back, name, room, written, wide, &whole);
+	if (length)
+		*length = (SQLSMALLINT)count;
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLGetDescRec(SQLHDESC given, SQLSMALLINT number, SQLCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLSMALLINT *type, SQLSMALLINT *subtype,
+	SQLLEN *size, SQLSMALLINT *precision, SQLSMALLINT *scale, SQLSMALLINT *nullable)
+{
+	return get_one(given, number, name, room, length, type, subtype, size, precision, scale, nullable, FALSE);
+}
+
+SQLRETURN SQL_API SQLGetDescRecW(SQLHDESC given, SQLSMALLINT number, SQLWCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLSMALLINT *type,
+	SQLSMALLINT *subtype, SQLLEN *size, SQLSMALLINT *precision, SQLSMALLINT *scale, SQLSMALLINT *nullable)
+{
+	return get_one(given, number, name, room, length, type, subtype, size, precision, scale, nullable, TRUE);
+}
+
+SQLRETURN SQL_API SQLSetDescRec(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT type, SQLSMALLINT subtype, SQLLEN size, SQLSMALLINT precision, SQLSMALLINT scale,
+	SQLPOINTER data, SQLLEN *length, SQLLEN *indicator)
+{
+	descriptor *const self = enter_descriptor(given);
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!HAS(self->base.driver, SQLSetDescRec))
+		return fail(&self->base, NO_FUNCTION);
+	return leave(&self->base, CALL(self->base.driver, SQLSetDescRec)(self->base.real, number, type, subtype, size, precision, scale, data, length, indicator));
+}
