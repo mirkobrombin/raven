@@ -1,8 +1,8 @@
 #pragma once
 
 // Guest memory accesses that fault, shared by the in-process test (memory_fault_test) and the vCPU one (hvf_memory_fault_test). One
-// instruction of every shape the translator has code for, out of the decoder's corpus, runs between others with its operand on a page
-// that cannot be read, on one that cannot be written, or across two pages of which one can. When it faults, the run must end at that
+// instruction of every shape the translator has code for, out of the decoder's corpus and of all opcodes, runs between others with its
+// operand on a page that cannot be read, on one that cannot be written, or across two pages of which one can. When it faults, the run must end at that
 // instruction with the guest as it was before it, and going on from there once the page is accessible must leave exactly what a run
 // without a fault leaves. The second also holds what the first cannot look at: flags the translator did not compute because nothing
 // reads them.
@@ -140,7 +140,8 @@ inline std::string difference(const Memory &got, const Memory &expected)
 }
 
 struct Report {
-	size_t runs = 0, faults = 0, failures = 0, shapes = 0;
+	// progressed: the faults of instructions that keep what they did before them.
+	size_t runs = 0, faults = 0, failures = 0, shapes = 0, progressed = 0;
 	std::map<std::string, size_t> failed;
 	void fail(const std::string &what, const std::string &problem)
 	{
@@ -251,8 +252,8 @@ public:
 		std::vector<std::pair<unsigned, Protection>> pages;
 		// Whether it must fault; without it, it must when a run without protection writes to a page that is now read-only.
 		bool faults = false;
-		// A rep string instruction or a gather, which keeps what it did before the fault.
-		bool progress = false;
+		// What a rep string instruction or a gather has done when it faults: makes it of the state and the memory before it.
+		std::function<void(Guest &, Memory &)> progress;
 		// Several stores of which the first may be done.
 		bool partial = false;
 		// Where in contents() the address of what follows goes: the target of an indirect branch or the return address.
@@ -312,13 +313,16 @@ public:
 				return report.fail(item.text, "the address is " + number(address) + ", on no protected page");
 			if (item.size && address - item.operand >= item.size)
 				return report.fail(item.text, "the address is " + number(address) + ", outside the operand at " + number(item.operand));
-			if (!item.progress) {
-				problem = difference(outcome.guest, before.guest, false);
-				if (problem.empty() && !item.partial)
-					problem = difference(outcome.memory, memory);
-				if (!problem.empty())
-					return report.fail(item.text, "at the fault " + problem);
+			Guest done = before.guest;
+			if (item.progress) {
+				item.progress(done, memory);
+				++report.progressed;
 			}
+			problem = difference(outcome.guest, done, false);
+			if (problem.empty() && !item.partial)
+				problem = difference(outcome.memory, memory);
+			if (!problem.empty())
+				return report.fail(item.text, "at the fault " + problem);
 			outcome = run(at, outcome.guest);
 			read_memory(outcome.memory);
 			problem = "after the fault ";
@@ -366,11 +370,100 @@ struct Line {
 	Instruction instruction;
 };
 
-// Up to most instructions of each shape out of the corpus, those that access memory at an address the test can choose.
+// These access [rdi], and movs [rsi], without an operand that says so.
+inline bool string_instruction(Mnemonic mnemonic)
+{
+	return mnemonic == Mnemonic::movs || mnemonic == Mnemonic::stos;
+}
+inline bool byte_mask_store(Mnemonic mnemonic)
+{
+	return mnemonic == Mnemonic::maskmovdqu || mnemonic == Mnemonic::vmaskmovdqu;
+}
+
+// Every opcode with [r9] for its memory operand, a gather's with XMM3 or YMM3 for the indices and XMM2 or YMM2 for the mask, and the
+// string instructions, under every prefix and VEX field that makes another instruction. Most are no instruction.
+inline void every_opcode(const std::function<void(std::vector<uint8_t>)> &take)
+{
+	const std::vector<std::vector<uint8_t>> prefixes = {{}, {0x66}, {0xf2}, {0xf3}, {0xf0}, {0x66, 0xf0}};
+	const std::vector<std::vector<uint8_t>> maps = {{}, {0x0f}, {0x0f, 0x38}, {0x0f, 0x3a}};
+	const std::vector<uint8_t> immediate = {5, 0, 0, 0};
+	const auto join = [&](std::initializer_list<std::vector<uint8_t>> parts) {
+		std::vector<uint8_t> code;
+		for (const std::vector<uint8_t> &part : parts)
+			code.insert(code.end(), part.begin(), part.end());
+		take(code);
+	};
+	for (unsigned opcode = 0; opcode < 256; ++opcode) {
+		const uint8_t byte = static_cast<uint8_t>(opcode);
+		for (const auto &prefix : prefixes) {
+			join({prefix, {byte}});
+			join({prefix, {0x48, byte}});
+			for (const uint8_t rex : {0x41, 0x49})
+				for (const auto &map : maps)
+					for (uint8_t reg = 0; reg < 8; ++reg)
+						join({prefix, {rex}, map, {byte, static_cast<uint8_t>(reg << 3 | 1)}, immediate});
+		}
+		// maskmovdqu xmm0, xmm1
+		join({{0x66, 0x0f, byte, 0xc1}});
+		for (uint8_t map = 1; map < 4; ++map)
+			for (uint8_t fields = 0; fields < 16; ++fields) {
+				// W, vvvv for XMM2 or none, L and pp.
+				const uint8_t two = static_cast<uint8_t>((fields & 8) << 4 | 13 << 3 | (fields & 7)), none = two | 0x78;
+				for (const uint8_t third : {two, none})
+					for (uint8_t reg = 0; reg < 8; ++reg)
+						join({{0xc4, static_cast<uint8_t>(0xc0 | map), third, byte, static_cast<uint8_t>(reg << 3 | 1)}, immediate});
+				join({{0xc4, static_cast<uint8_t>(0xc0 | map), two, byte, 0x0c, static_cast<uint8_t>(fields & 8 ? 0xd9 : 0x99)}, immediate});
+				join({{0xc4, static_cast<uint8_t>(0xe0 | map), none, byte, 0xc1}});
+			}
+	}
+}
+
+// Up to most instructions of each shape, those that access memory at an address the test can choose: out of the corpus, and of every
+// opcode for the shapes it lacks.
 inline std::vector<Line> instructions(const char *corpus, size_t most)
 {
 	std::vector<Line> lines;
 	std::map<std::string, size_t> shapes;
+	const auto take = [&](Line item, size_t up_to) {
+		const Instruction &instruction = item.instruction;
+		if (instruction.mnemonic == Mnemonic::invalid || instruction.length != item.code.size() || !translates(instruction))
+			return;
+		switch (instruction.mnemonic) {
+		// Stack and branches: stack_cases. The runtime itself reads and writes for xsave and xrstor.
+		case Mnemonic::jmp: case Mnemonic::call: case Mnemonic::ret: case Mnemonic::push: case Mnemonic::pop:
+			return;
+		// These have no host code: none of them can fault on x86 either.
+		case Mnemonic::nop: case Mnemonic::prefetch: case Mnemonic::prefetchw: case Mnemonic::prefetchwt1:
+			return;
+		default: break;
+		}
+		if (xsave_supported(instruction) || instruction.address_size != 8)
+			return;
+		// Nor has a rotation of 8 or 16 bits through carry all the way round, which x86 would fault on.
+		if ((instruction.mnemonic == Mnemonic::rcl || instruction.mnemonic == Mnemonic::rcr) && instruction.operands[0].size < 4 &&
+			instruction.operands[1].kind == OperandKind::imm && (instruction.operands[1].value & 31) % (8 * instruction.operands[0].size + 1) == 0)
+			return;
+		std::string shape = std::to_string(static_cast<unsigned>(instruction.mnemonic)) + (instruction.vex ? "v" : "") +
+			(instruction.lock ? "l" : "") + (instruction.rep ? "r" : "") + std::to_string(instruction.vector_size);
+		const bool string = string_instruction(instruction.mnemonic);
+		if (string)
+			shape += "," + std::to_string(instruction.operand_size);
+		bool memory = string || byte_mask_store(instruction.mnemonic);
+		for (const Operand &operand : instruction.operands) {
+			shape += "," + std::to_string(static_cast<unsigned>(operand.kind)) + "." + std::to_string(operand.size);
+			if (operand.kind == OperandKind::reg && operand.reg >= 16)
+				shape += "h";
+			if (operand.kind == OperandKind::mem && operand.size) {
+				memory = true;
+				shape += operand.rip_relative ? "p" : operand.index != no_register ? "i" : "";
+				shape += operand.segment == Segment::fs || operand.segment == Segment::gs ? "s" : "";
+			}
+		}
+		if (!memory || shapes[shape] >= up_to)
+			return;
+		++shapes[shape];
+		lines.push_back(std::move(item));
+	};
 	std::ifstream in(corpus);
 	for (std::string line; std::getline(in, line);) {
 		const size_t first = line.find('\t'), second = line.find('\t', first + 1);
@@ -380,41 +473,21 @@ inline std::vector<Line> instructions(const char *corpus, size_t most)
 		for (size_t i = 0; i + 1 < first; i += 2)
 			item.code.push_back(static_cast<uint8_t>(std::stoul(line.substr(i, 2), nullptr, 16)));
 		item.text = line.substr(second + 1);
-		const Instruction &instruction = item.instruction = decode(item.code, 0);
-		if (instruction.mnemonic == Mnemonic::invalid || instruction.length != item.code.size() || !translates(instruction))
-			continue;
-		switch (instruction.mnemonic) {
-		// Stack and branches: stack_cases. The runtime itself reads and writes for xsave and xrstor.
-		case Mnemonic::jmp: case Mnemonic::call: case Mnemonic::ret: case Mnemonic::push: case Mnemonic::pop:
-			continue;
-		// These have no host code: none of them can fault on x86 either.
-		case Mnemonic::nop: case Mnemonic::prefetch: case Mnemonic::prefetchw: case Mnemonic::prefetchwt1:
-			continue;
-		default: break;
-		}
-		if (xsave_supported(instruction) || instruction.address_size != 8)
-			continue;
-		// Nor has a rotation of 8 or 16 bits through carry all the way round, which x86 would fault on.
-		if ((instruction.mnemonic == Mnemonic::rcl || instruction.mnemonic == Mnemonic::rcr) && instruction.operands[0].size < 4 &&
-			instruction.operands[1].kind == OperandKind::imm && (instruction.operands[1].value & 31) % (8 * instruction.operands[0].size + 1) == 0)
-			continue;
-		std::string shape = std::to_string(static_cast<unsigned>(instruction.mnemonic)) + (instruction.vex ? "v" : "") +
-			(instruction.lock ? "l" : "") + (instruction.rep ? "r" : "") + std::to_string(instruction.vector_size);
-		const Operand *memory = nullptr;
-		for (const Operand &operand : instruction.operands) {
-			shape += "," + std::to_string(static_cast<unsigned>(operand.kind)) + "." + std::to_string(operand.size);
-			if (operand.kind == OperandKind::reg && operand.reg >= 16)
-				shape += "h";
-			if (operand.kind == OperandKind::mem && operand.size) {
-				memory = &operand;
-				shape += operand.rip_relative ? "p" : operand.index != no_register ? "i" : "";
-				shape += operand.segment == Segment::fs || operand.segment == Segment::gs ? "s" : "";
-			}
-		}
-		if (!memory || shapes[shape]++ >= most)
-			continue;
-		lines.push_back(std::move(item));
+		item.instruction = decode(item.code, 0);
+		take(std::move(item), most);
 	}
+	if (lines.empty())
+		return lines;
+	every_opcode([&](std::vector<uint8_t> code) {
+		Line item;
+		item.instruction = decode(code, 0);
+		// Without the immediate, or the bytes of one, that it does not take.
+		if (item.instruction.length < code.size())
+			code.resize(item.instruction.length);
+		item.code = std::move(code);
+		item.text = format_intel(item.instruction);
+		take(std::move(item), 1);
+	});
 	return lines;
 }
 
@@ -531,15 +604,17 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 	for (const Line &line : lines) {
 		const Instruction &instruction = line.instruction;
 		const Mnemonic mnemonic = instruction.mnemonic;
-		const bool x87 = x87_supported(instruction);
-		const auto memory = std::find_if(instruction.operands.begin(), instruction.operands.end(),
+		if (string_instruction(mnemonic))
+			continue;
+		const bool x87 = x87_supported(instruction), byte_mask = byte_mask_store(mnemonic);
+		const Operand &memory = *std::find_if(instruction.operands.begin(), instruction.operands.end() - 1,
 			[](const Operand &operand) { return operand.kind == OperandKind::mem; });
-		const uint64_t size = memory->size;
-		const bool string = mnemonic == Mnemonic::movs || mnemonic == Mnemonic::stos;
-		const bool gather = memory->vector_index != 0;
-		const bool masked = gather || mnemonic == Mnemonic::vmaskmovps || mnemonic == Mnemonic::vmaskmovpd ||
-			mnemonic == Mnemonic::vpmaskmovd || mnemonic == Mnemonic::vpmaskmovq || mnemonic == Mnemonic::maskmovdqu ||
-			mnemonic == Mnemonic::vmaskmovdqu;
+		const uint64_t size = byte_mask ? 16 : memory.size;
+		const bool gather = memory.vector_index != 0;
+		const uint64_t elements = !gather ? 1 : mnemonic == Mnemonic::vpgatherqd || mnemonic == Mnemonic::vpgatherqq ||
+			mnemonic == Mnemonic::vgatherqps || mnemonic == Mnemonic::vgatherqpd ? memory.vector_index / 8 : instruction.vector_size / size;
+		const bool masked = gather || byte_mask || mnemonic == Mnemonic::vmaskmovps || mnemonic == Mnemonic::vmaskmovpd ||
+			mnemonic == Mnemonic::vpmaskmovd || mnemonic == Mnemonic::vpmaskmovq;
 		// An atomic across 16 bytes is the runtime's, which accesses memory itself.
 		const bool atomic = locked_supported(instruction) || mnemonic == Mnemonic::cmpxchg16b;
 		struct Place {
@@ -558,7 +633,7 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			places.push_back({"read-only, not aligned", boundary + 65, 1, Protection::read, false});
 			if (size > 1) {
 				// How much of it lies before the boundary. The host may access it in parts: 80 bits as 8 and 2 bytes, 32 as 16 and 16.
-				std::vector<uint64_t> parts = {gather ? 8 : std::max<uint64_t>(size / 2 - (turn % 3 == 0 && size > 2), 1)};
+				std::vector<uint64_t> parts = {gather ? elements / 2 * size : std::max<uint64_t>(size / 2 - (turn % 3 == 0 && size > 2), 1)};
 				if (size == 10)
 					parts.insert(parts.end(), {8, 9});
 				else if (size == 32 && !gather)
@@ -585,15 +660,15 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			const std::vector<uint8_t> before = item.before(ground.next());
 			const uint64_t address = ground.next() + ((checker.ended(before).size() + 15) & ~size_t(15)) + before.size();
 			Line aimed = line;
-			if (string || mnemonic == Mnemonic::maskmovdqu || mnemonic == Mnemonic::vmaskmovdqu) {
+			if (byte_mask)
 				item.guest.gpr[rdi] = place.target;
-				item.guest.gpr[rsi] = ground.stacks() + 64;
-				item.guest.gpr[rcx] = 5;
-				if (mnemonic == Mnemonic::movs && turn % 2)
-					std::swap(item.guest.gpr[rdi], item.guest.gpr[rsi]);
-				item.guest.direction = turn / 2 % 2;
-			} else if (!aim(aimed, item.guest, address, place.target))
+			else if (!aim(aimed, item.guest, address, place.target))
 				continue;
+			// Every element of a gather, or those the mask's random bits say.
+			const bool all = gather && turn % 4;
+			if (all)
+				for (unsigned i = 0; i < 2; ++i)
+					item.guest.xmm[instruction.operands[2].reg][i] = item.guest.ymm_high[instruction.operands[2].reg][i] = ~uint64_t(0);
 			item.code = aimed.code;
 			// Half the cases: cmp reg, reg, so that the flags the instruction sets are not read.
 			if (turn / 2 % 2)
@@ -607,17 +682,88 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			const bool across = place.target < boundary && place.target + size > boundary;
 			const bool by_cl = instruction.operands[1].kind == OperandKind::reg && instruction.operands[1].reg == rcx &&
 				instruction.operands[1].size == 1 && mnemonic >= Mnemonic::rol && mnemonic <= Mnemonic::sar;
-			item.faults = place.whole && !masked && !(string && size > 1) && !(bit_test(mnemonic) && across) &&
+			item.faults = place.whole && (!masked || all) && !(bit_test(mnemonic) && across) &&
 				!(mnemonic == Mnemonic::fldenv && across) && !(by_cl && (item.guest.gpr[rcx] & 31) == 0);
 			// fnstenv and fnsave leave what they stored before the store that faults, and store it again.
 			item.partial = mnemonic == Mnemonic::fnstenv || mnemonic == Mnemonic::fnsave;
-			item.progress = string || gather;
-			if (!string && !gather)
-				item.operand = place.target, item.size = size;
+			item.operand = place.target;
+			item.size = elements * size;
+			if (gather)
+				// The elements up to the one on the page are in the destination, and their mask elements clear.
+				item.progress = [=, &ground, to = instruction.operands[0].reg, mask = instruction.operands[2].reg](Guest &guest, Memory &bytes) {
+					const auto element = [&](uint8_t vector, uint64_t i) {
+						return reinterpret_cast<uint8_t *>(i * size < 16 ? guest.xmm[vector] : guest.ymm_high[vector]) + i * size % 16;
+					};
+					for (uint64_t i = 0; i < elements; ++i) {
+						const uint64_t from = place.target + i * size;
+						if (!(element(mask, i)[size - 1] & 0x80))
+							continue;
+						if (from - ground.page_at(place.page) < ground.page)
+							return;
+						std::memcpy(element(to, i), &bytes[from - (ground.operands() - window)], size);
+						std::memset(element(mask, i), 0, size);
+					}
+				};
 			checker.check(item);
 			++turn;
 		}
 	}
+	if (!report.progressed)
+		report.fail("gathers", "none faulted");
+}
+
+// stos and movs, with and without rep: the first element on the page, or the third half on it after two that are not.
+inline void string_cases(Ground &ground, Checker &checker, Report &report, const std::vector<Line> &lines)
+{
+	const size_t progressed = report.progressed;
+	for (const Line &line : lines) {
+		const Instruction &instruction = line.instruction;
+		if (!string_instruction(instruction.mnemonic))
+			continue;
+		++report.shapes;
+		const uint64_t size = instruction.operand_size, boundary = ground.operands();
+		const bool copies = instruction.mnemonic == Mnemonic::movs;
+		for (unsigned turn = 0; turn < 32; ++turn) {
+			const bool source = turn & 1, backward = turn & 2, later = turn & 4;
+			const Protection protection = turn & 8 ? Protection::read : Protection::none;
+			if (source && !copies)
+				continue;
+			const uint64_t target = backward ? boundary - 64 + (later ? 64 + 2 * size - size / 2 : 0) :
+				boundary + 64 - (later ? 64 + 2 * size + size / 2 : 0);
+			const unsigned page = backward ? 0 : 1;
+			Checker::Case item;
+			item.text = line.text + (source ? ", the source " : ", the destination ") +
+				(protection == Protection::none ? "unreadable" : "read-only") + (later ? " after two elements" : "") + (backward ? ", backward" : "");
+			item.guest = checker.initial();
+			item.before = [&, kind = turn / 16](uint64_t address) { return beginning(kind, r10, address, ground.data()); };
+			item.code = line.code;
+			item.guest.gpr[rdi] = source ? ground.stacks() + 64 : target;
+			item.guest.gpr[rsi] = source ? target : ground.stacks() + 64;
+			item.guest.gpr[rcx] = 5;
+			item.guest.direction = backward;
+			item.pages = {{page, protection}};
+			item.faults = protection == Protection::none && (instruction.rep || !later);
+			item.progress = [=, &ground](Guest &guest, Memory &bytes) {
+				const auto byte = [&](uint64_t address) -> uint8_t & {
+					const uint64_t at = address - (ground.operands() - window);
+					return bytes[at < 2 * window ? at : 2 * window + address - (ground.stacks() - window)];
+				};
+				const auto blocked = [&](uint64_t address) {
+					return address - ground.page_at(page) < ground.page || address + size - 1 - ground.page_at(page) < ground.page;
+				};
+				for (; instruction.rep && !blocked(guest.gpr[source ? rsi : rdi]); --guest.gpr[rcx]) {
+					for (uint64_t i = 0; i < size; ++i)
+						byte(guest.gpr[rdi] + i) = copies ? byte(guest.gpr[rsi] + i) : static_cast<uint8_t>(guest.gpr[rax] >> 8 * i);
+					guest.gpr[rdi] += backward ? -size : size;
+					if (copies)
+						guest.gpr[rsi] += backward ? -size : size;
+				}
+			};
+			checker.check(item);
+		}
+	}
+	if (report.progressed == progressed)
+		report.fail("string instructions", "none faulted");
 }
 
 // What pushes, pops and branches through memory: the stack and the operand (at R9) fault apart from each other.

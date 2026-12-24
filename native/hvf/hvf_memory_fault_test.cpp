@@ -132,6 +132,7 @@ int main(int argc, char **argv)
 			if (stage == 1)
 				check_unmapped(ground, checker, vm, report);
 			memory_fault::corpus_cases(ground, checker, report, lines);
+			memory_fault::string_cases(ground, checker, report, lines);
 			memory_fault::stack_cases(ground, checker, report);
 			memory_fault::check_dropped(ground, checker, report);
 			memory_fault::check_other_code(ground, report);

@@ -108,6 +108,7 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	memory_fault::Ground *const outer = std::exchange(active, &again);
 	memory_fault::Checker checker(again, report);
 	memory_fault::corpus_cases(again, checker, report, lines);
+	memory_fault::string_cases(again, checker, report, lines);
 	active = outer;
 	if (loaded.translation_stats().blocks)
 		report.fail("a cache file", std::to_string(loaded.translation_stats().blocks) + " blocks were translated again");
@@ -218,6 +219,7 @@ int main(int argc, char **argv)
 		memory_fault::Checker checker(ground, report);
 		memory_fault::check_origins(lines, options, report);
 		memory_fault::corpus_cases(ground, checker, report, lines);
+		memory_fault::string_cases(ground, checker, report, lines);
 		memory_fault::stack_cases(ground, checker, report);
 		memory_fault::check_dropped(ground, checker, report);
 		memory_fault::check_other_code(ground, report);
