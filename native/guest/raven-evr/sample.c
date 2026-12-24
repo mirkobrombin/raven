@@ -291,3 +291,87 @@ static HRESULT make_all(allocator *self, DWORD count, const GUID *subtype, UINT6
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI allocator_begin(IMFVideoSampleAllocator *face, DWORD count, IMFMediaType *type)
+{
+	allocator *const self = of_allocator(face);
+	GUID subtype;
+	UINT64 size;
+	HRESULT status;
+	if (!type)
+		return E_POINTER;
+	if (!count)
+		count = 1;
+	if (count > 1024)
+		return E_INVALIDARG;
+	if (FAILED(IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)) || FAILED(IMFMediaType_GetUINT64(type, &MF_MT_FRAME_SIZE, &size)))
+		return MF_E_INVALIDMEDIATYPE;
+	EnterCriticalSection(&self->lock);
+	forget(self);
+	if (FAILED(status = make_all(self, count, &subtype, size)))
+		forget(self);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI allocator_give(IMFVideoSampleAllocator *face, IMFSample **out)
+{
+	allocator *const self = of_allocator(face);
+	IMFTrackedSample *tracked;
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	if (!self->samples)
+		status = MF_E_NOT_INITIALIZED;
+	else if (!self->free)
+		status = MF_E_SAMPLEALLOCATOR_EMPTY;
+	else if (SUCCEEDED(status = IMFSample_QueryInterface(self->samples[self->free - 1], &IID_IMFTrackedSample, (void **)&tracked))) {
+		status = IMFTrackedSample_SetAllocator(tracked, &self->back, self->round);
+		IMFTrackedSample_Release(tracked);
+		if (SUCCEEDED(status)) {
+			--self->free;
+			*out = self->samples[self->free];
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFVideoSampleAllocatorVtbl allocator_table = {
+	allocator_query, allocator_reference, allocator_release, allocator_set_manager, allocator_end, allocator_begin, allocator_give
+};
+
+FACE_OF(allocator, IMFVideoSampleAllocatorCallback, notices, query)
+
+static HRESULT WINAPI notices_set(IMFVideoSampleAllocatorCallback *face, IMFVideoSampleAllocatorNotify *listener)
+{
+	allocator *const self = of_notices(face);
+	IMFVideoSampleAllocatorNotify *old;
+	EnterCriticalSection(&self->lock);
+	old = self->listener;
+	if ((self->listener = listener))
+		IMFVideoSampleAllocatorNotify_AddRef(listener);
+	LeaveCriticalSection(&self->lock);
+	if (old)
+		IMFVideoSampleAllocatorNotify_Release(old);
+	return S_OK;
+}
+
+static HRESULT WINAPI notices_count(IMFVideoSampleAllocatorCallback *face, LONG *out)
+{
+	allocator *const self = of_notices(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*out = (LONG)self->free;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static IMFVideoSampleAllocatorCallbackVtbl notices_table = {notices_query, notices_reference, notices_release, notices_set, notices_count};
+
+FACE_OF(allocator, IMFAsyncCallback, back, query)
+
+static HRESULT WINAPI back_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
