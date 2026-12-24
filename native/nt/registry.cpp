@@ -209,6 +209,20 @@ void NativeRegistry::register_runtime_classes()
 		{u"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", u"devenum.dll"}, {u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}", u"devenum.dll"},
 		{u"{C1F400A0-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"}, {u"{C1F400A4-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"},
 		{u"{65BD0711-24D2-4FF7-9324-ED2E5D3ABAFA}", u"qedit.dll"},
+		{u"{636B9F10-0C7D-11D1-95B2-0020AFDC7421}", u"dmusic.dll"}, {u"{480FF4B0-28B2-11D1-BEF7-00C04FBF8FEF}", u"dmusic.dll"},
+		{u"{D2AC2892-B39B-11D1-8704-00600893B1BD}", u"dmloader.dll"}, {u"{9301E380-1F22-11D3-8226-D2FA76255D47}", u"dmloader.dll"},
+		{u"{D2AC2881-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"}, {u"{D2AC2882-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"},
+		{u"{D2AC2884-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"}, {u"{EE0B9CA0-A81E-11D3-9BD1-0080C7150A74}", u"dmime.dll"},
+		{u"{D2AC2885-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"}, {u"{D2AC2886-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"},
+		{u"{D2AC2887-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"}, {u"{D2AC2888-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"},
+		{u"{995C1CF5-54FF-11D3-8BDA-00600893B1B6}", u"dmime.dll"}, {u"{55A8FD00-4288-11D3-9BD1-8A0D61C88835}", u"dmime.dll"},
+		{u"{BAE4D665-4EA1-11D3-8BDA-00600893B1B6}", u"dmime.dll"}, {u"{EED36461-9EA5-11D3-9BD1-0080C7150A74}", u"dmime.dll"},
+		{u"{79BA9E00-B6EE-11D1-86BE-00C04FBF8FEF}", u"dmband.dll"}, {u"{D2AC2894-B39B-11D1-8704-00600893B1BD}", u"dmband.dll"},
+		{u"{D2AC288A-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"}, {u"{D2AC288D-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"},
+		{u"{D2AC288B-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"}, {u"{D2AC288C-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"},
+		{u"{D2AC2898-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"}, {u"{D2AC288F-B39B-11D1-8704-00600893B1BD}", u"dmcompos.dll"},
+		{u"{8A667154-F9CB-11D2-AD8A-0060B0575ABC}", u"dswave.dll"},
+		{u"{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}", u"dplayx.dll"}, {u"{2FE8F810-B2A5-11D0-A787-0000F803ABFC}", u"dplayx.dll"},
 		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
 	register_animation_classes();
 	const auto store = [&](uint64_t key, const char16_t *name, std::u16string_view value) {
