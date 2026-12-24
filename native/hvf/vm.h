@@ -14,7 +14,8 @@
 namespace raven::hvf {
 
 // How EL0 may use a mapping. The kernel's own mapping is apart and never reachable from EL0.
-enum class Access : uint8_t { read_write, read_execute };
+// none: mapped, but every access from EL0 faults.
+enum class Access : uint8_t { read_write, read_execute, none };
 
 // What makes code the host writes through its alias visible to the vCPUs' instruction fetch. The M5 reports CTR_EL0.IDC = 1 (no data
 // cache clean needed), DIC = 0 (instruction cache invalidation needed) and a PIPT instruction cache, so invalidating by the host

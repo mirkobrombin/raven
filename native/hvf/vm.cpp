@@ -41,6 +41,9 @@ void check(hv_return_t result, const char *what)
 uint64_t page_bits(Access access)
 {
 	const uint64_t common = page | accessed | inner_shareable | el0 | privileged_never;
+	// Not a valid descriptor, but not zero either: set_access tells the page from one never mapped.
+	if (access == Access::none)
+		return user_never;
 	return access == Access::read_execute ? common | read_only : common | user_never;
 }
 
