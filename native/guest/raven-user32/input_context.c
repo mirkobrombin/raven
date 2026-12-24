@@ -178,3 +178,97 @@ void input_thread_end(void)
 }
 
 HIMC WINAPI ImmCreateContext(void) { return (HIMC)new_context(0); }
+
+BOOL WINAPI ImmDestroyContext(HIMC given)
+{
+	context *const self = context_of(given);
+	if (!self || self->default_of)
+		return FALSE;
+	drop_context(self);
+	return TRUE;
+}
+
+HIMC WINAPI ImmGetContext(HWND window)
+{
+	const ULONG_PTR found = window ? RavenInputContext(window, CONTEXT_ASK, 0) : 0;
+	context *self;
+	if (!found)
+		return NULL;
+	self = found == (ULONG_PTR)-1 ? default_context(GetWindowThreadProcessId(window, NULL)) : context_of((HIMC)found);
+	if (self)
+		self->open.window = window;
+	return (HIMC)self;
+}
+
+BOOL WINAPI ImmReleaseContext(HWND window, HIMC given) { return TRUE; }
+
+/* The window hears that its context changed, as when the focus moves. */
+static void tell_change(HWND window, HIMC before, HIMC after)
+{
+	if (before == after || GetFocus() != window)
+		return;
+	if (before)
+		SendMessageW(window, WM_IME_SETCONTEXT, FALSE, (LPARAM)ISC_SHOWUIALL);
+	if (after)
+		SendMessageW(window, WM_IME_SETCONTEXT, TRUE, (LPARAM)ISC_SHOWUIALL);
+}
+
+HIMC WINAPI ImmAssociateContext(HWND window, HIMC given)
+{
+	HIMC before;
+	context *const self = context_of(given);
+	if (!IsWindow(window) || (given && !self))
+		return NULL;
+	before = ImmGetContext(window);
+	RavenInputContext(window, self && self->default_of == GetWindowThreadProcessId(window, NULL) ? CONTEXT_DEFAULT : CONTEXT_SET, (ULONG_PTR)given);
+	tell_change(window, before, given);
+	return before;
+}
+
+typedef struct {
+	HIMC given;
+	DWORD flags;
+} association;
+
+static BOOL CALLBACK associate_one(HWND window, LPARAM value)
+{
+	const association *const wanted = (const association *)value;
+	const HIMC before = ImmGetContext(window);
+	if (wanted->flags & IACE_DEFAULT) {
+		RavenInputContext(window, CONTEXT_DEFAULT, 0);
+		tell_change(window, before, ImmGetContext(window));
+	} else if (before || !(wanted->flags & IACE_IGNORENOCONTEXT)) {
+		ImmAssociateContext(window, wanted->given);
+	}
+	return TRUE;
+}
+
+BOOL WINAPI ImmAssociateContextEx(HWND window, HIMC given, DWORD flags)
+{
+	const association wanted = {given, flags};
+	if (!IsWindow(window) || (flags & ~(DWORD)(IACE_CHILDREN | IACE_DEFAULT | IACE_IGNORENOCONTEXT)) || (given && !context_of(given) && !(flags & IACE_DEFAULT)))
+		return FALSE;
+	if (flags & IACE_CHILDREN)
+		return EnumChildWindows(window, associate_one, (LPARAM)&wanted);
+	return associate_one(window, (LPARAM)&wanted);
+}
+
+BOOL WINAPI ImmEnumInputContext(DWORD thread, IMCENUMPROC visit, LPARAM value)
+{
+	const context *self;
+	if (!visit)
+		return FALSE;
+	if (!thread)
+		thread = GetCurrentThreadId();
+	for (self = contexts; self; self = self->next)
+		if ((!self->default_of || self->default_of == thread) && !visit((HIMC)self, value))
+			return FALSE;
+	return TRUE;
+}
+
+/* Input methods stay off for the thread, or for the whole process. */
+BOOL WINAPI ImmDisableIME(DWORD thread) { return RavenInputContext(NULL, CONTEXT_DISABLE_THREAD, thread) != 0; }
+
+BOOL WINAPI ImmDisableLegacyIME(void) { return TRUE; }
+
+BOOL WINAPI ImmDisableTextFrameService(DWORD thread) { return TRUE; }
