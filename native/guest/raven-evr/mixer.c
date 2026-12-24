@@ -92,3 +92,89 @@ static HRESULT leave(mixer *self, HRESULT status)
 /* ---- its streams ---- */
 
 FACE(IMFTransform, transform)
+
+static HRESULT WINAPI transform_limits(IMFTransform *self, DWORD *least_in, DWORD *most_in, DWORD *least_out, DWORD *most_out)
+{
+	if (!least_in || !most_in || !least_out || !most_out)
+		return E_POINTER;
+	*least_in = *most_in = *least_out = *most_out = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_count(IMFTransform *self, DWORD *in, DWORD *out)
+{
+	if (!in || !out)
+		return E_POINTER;
+	*in = *out = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_ids(IMFTransform *self, DWORD in_size, DWORD *in, DWORD out_size, DWORD *out)
+{
+	if (!in || !out)
+		return E_POINTER;
+	if (!in_size || !out_size)
+		return MF_E_BUFFERTOOSMALL;
+	*in = *out = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_input_info(IMFTransform *self, DWORD id, MFT_INPUT_STREAM_INFO *out)
+{
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	memset(out, 0, sizeof *out);
+	out->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_output_info(IMFTransform *face, DWORD id, MFT_OUTPUT_STREAM_INFO *out)
+{
+	mixer *const self = of_transform(face);
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	memset(out, 0, sizeof *out);
+	out->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER | MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE;
+	EnterCriticalSection(&self->lock);
+	out->cbSize = self->width * self->height * 4;
+	return leave(self, S_OK);
+}
+
+static HRESULT give_attributes(IMFAttributes *attributes, IMFAttributes **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = attributes;
+	IMFAttributes_AddRef(attributes);
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_attributes(IMFTransform *self, IMFAttributes **out) { return give_attributes(of_transform(self)->attributes, out); }
+
+static HRESULT WINAPI transform_input_attributes(IMFTransform *self, DWORD id, IMFAttributes **out)
+{
+	return id ? MF_E_INVALIDSTREAMNUMBER : give_attributes(of_transform(self)->stream_attributes, out);
+}
+
+static HRESULT WINAPI transform_output_attributes(IMFTransform *self, DWORD id, IMFAttributes **out) { return E_NOTIMPL; }
+static HRESULT WINAPI transform_delete(IMFTransform *self, DWORD id) { return id ? MF_E_INVALIDSTREAMNUMBER : MF_E_INVALIDREQUEST; }
+static HRESULT WINAPI transform_add(IMFTransform *self, DWORD count, DWORD *ids) { return count ? E_INVALIDARG : S_OK; }
+
+/* ---- types ---- */
+
+static HRESULT start_type(const GUID *subtype, IMFMediaType **out)
+{
+	const HRESULT status = MFCreateMediaType(out);
+	if (SUCCEEDED(status)) {
+		IMFMediaType_SetGUID(*out, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+		IMFMediaType_SetGUID(*out, &MF_MT_SUBTYPE, subtype);
+	}
+	return status;
+}
+
+static HRESULT WINAPI transform_input_type_at(IMFTransform *self, DWORD id, DWORD index, IMFMediaType **out)
+{
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	return index < ARRAYSIZE(inputs) ? start_type(inputs[index], out) : MF_E_NO_MORE_TYPES;
+}
