@@ -370,3 +370,98 @@ static HRESULT draw_buffer(const mixer *self, IMFMediaBuffer *buffer, BYTE *to, 
 	IMFMediaBuffer_Unlock(buffer);
 	return status;
 }
+
+static HRESULT draw_sample(const mixer *self, IMFSample *from, IMFSample *to)
+{
+	IMFMediaBuffer *source, *target;
+	IMF2DBuffer *flat;
+	BYTE *first;
+	LONG pitch;
+	DWORD room;
+	LONGLONG time;
+	HRESULT status = IMFSample_ConvertToContiguousBuffer(from, &source);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = IMFSample_GetBufferByIndex(to, 0, &target))) {
+		if (SUCCEEDED(IMFMediaBuffer_QueryInterface(target, &IID_IMF2DBuffer, (void **)&flat))) {
+			if (SUCCEEDED(status = IMF2DBuffer_Lock2D(flat, &first, &pitch))) {
+				status = draw_buffer(self, source, first, pitch);
+				IMF2DBuffer_Unlock2D(flat);
+			}
+			IMF2DBuffer_Release(flat);
+		} else if (SUCCEEDED(status = IMFMediaBuffer_Lock(target, &first, &room, NULL))) {
+			status = room < self->width * self->height * 4 ? MF_E_BUFFERTOOSMALL : draw_buffer(self, source, first, (LONG)self->width * 4);
+			IMFMediaBuffer_Unlock(target);
+			if (SUCCEEDED(status))
+				IMFMediaBuffer_SetCurrentLength(target, self->width * self->height * 4);
+		}
+		IMFMediaBuffer_Release(target);
+	}
+	IMFMediaBuffer_Release(source);
+	if (SUCCEEDED(status) && SUCCEEDED(IMFSample_GetSampleTime(from, &time)))
+		IMFSample_SetSampleTime(to, time);
+	if (SUCCEEDED(status) && SUCCEEDED(IMFSample_GetSampleDuration(from, &time)))
+		IMFSample_SetSampleDuration(to, time);
+	return status;
+}
+
+/* Whether the one who asks wants the last picture once more. */
+static BOOL asks_again(IMFSample *sample)
+{
+	IMFDesiredSample *desired;
+	LONGLONG time, duration;
+	BOOL asks;
+	if (FAILED(IMFSample_QueryInterface(sample, &IID_IMFDesiredSample, (void **)&desired)))
+		return FALSE;
+	asks = IMFDesiredSample_GetDesiredSampleTimeAndDuration(desired, &time, &duration) == S_OK;
+	IMFDesiredSample_Release(desired);
+	return asks;
+}
+
+static HRESULT WINAPI transform_output(IMFTransform *face, DWORD flags, DWORD count, MFT_OUTPUT_DATA_BUFFER *data, DWORD *out)
+{
+	mixer *const self = of_transform(face);
+	IMediaEventSink *events = NULL;
+	HRESULT status;
+	if (!count || !data || !out)
+		return E_INVALIDARG;
+	if (data->dwStreamID)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (!data->pSample)
+		return E_INVALIDARG;
+	*out = 0;
+	EnterCriticalSection(&self->lock);
+	if (!self->output)
+		return leave(self, MF_E_TRANSFORM_TYPE_NOT_SET);
+	if (!self->waiting)
+		return leave(self, self->drawn && asks_again(data->pSample) ? draw_sample(self, self->drawn, data->pSample) : MF_E_TRANSFORM_NEED_MORE_INPUT);
+	status = draw_sample(self, self->waiting, data->pSample);
+	drop_sample(&self->drawn);
+	self->drawn = self->waiting;
+	self->waiting = NULL;
+	if ((events = self->events))
+		IMediaEventSink_AddRef(events);
+	LeaveCriticalSection(&self->lock);
+	if (events) {
+		IMediaEventSink_Notify(events, EC_SAMPLE_NEEDED, 0, 0);
+		IMediaEventSink_Release(events);
+	}
+	return status;
+}
+
+static IMFTransformVtbl transform_table = {
+	transform_query, transform_reference, transform_release, transform_limits, transform_count, transform_ids, transform_input_info, transform_output_info,
+	transform_attributes, transform_input_attributes, transform_output_attributes, transform_delete, transform_add, transform_input_type_at,
+	transform_output_type_at, transform_set_input, transform_set_output, transform_input_type, transform_output_type, transform_input_status,
+	transform_output_status, transform_bounds, transform_event, transform_message, transform_input, transform_output
+};
+
+/* ---- its place in the renderer ---- */
+
+HRESULT device_kind(IID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IID_IDirect3DDevice9;
+	return S_OK;
+}
