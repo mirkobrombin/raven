@@ -250,3 +250,96 @@ static void sound_flush(pin *self, BOOL begins)
 			sound_run(self->owner, self->owner->started);
 	}
 }
+
+/* Tells the graph once the last frame was heard. */
+static DWORD WINAPI watch_end(void *argument)
+{
+	sounder *const self = argument;
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	while (WaitForSingleObject(self->leave, 20) == WAIT_TIMEOUT) {
+		BOOL over;
+		EnterCriticalSection(&self->lock);
+		over = self->playing && self->complete && !self->told && heard(self) >= self->written;
+		self->told |= over;
+		LeaveCriticalSection(&self->lock);
+		if (over)
+			tell_graph(&self->filter, EC_COMPLETE, S_OK, (LONG_PTR)&self->filter.face);
+	}
+	CoUninitialize();
+	return 0;
+}
+
+/* ---- the pin ---- */
+
+static BOOL sound_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const WAVEFORMATEX *const format = (const WAVEFORMATEX *)type->pbFormat;
+	(void)self;
+	if (!same(&type->majortype, &MEDIATYPE_Audio) || !same(&type->formattype, &FORMAT_WaveFormatEx) || type->cbFormat < sizeof(PCMWAVEFORMAT))
+		return FALSE;
+	return (format->wFormatTag == WAVE_FORMAT_PCM || format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT || format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) &&
+		format->nChannels && format->nBlockAlign && format->nSamplesPerSec;
+}
+
+static HRESULT sound_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	(void)self;
+	if (index > 1)
+		return VFW_S_NO_MORE_ITEMS;
+	out->majortype = MEDIATYPE_Audio;
+	out->subtype = index ? MEDIASUBTYPE_IEEE_FLOAT : MEDIASUBTYPE_PCM;
+	return S_OK;
+}
+
+static HRESULT sound_joined(pin *self) { return open_endpoint((sounder *)self->owner, &self->type); }
+
+static void sound_left(pin *self)
+{
+	sounder *const mine = (sounder *)self->owner;
+	EnterCriticalSection(&mine->lock);
+	close_endpoint(mine);
+	LeaveCriticalSection(&mine->lock);
+}
+
+static const pin_class sound_pin = {.accepts = sound_accepts, .offer = sound_offer, .joined = sound_joined, .left = sound_left, .receive = sound_receive,
+	.ended = sound_ended, .flush = sound_flush};
+
+/* ---- running ---- */
+
+static HRESULT sound_pause(filter *self)
+{
+	sounder *const mine = (sounder *)self;
+	ResetEvent(mine->ready);
+	ResetEvent(mine->leave);
+	rewind(mine);
+	self->pins[0]->ended = FALSE;
+	if (!mine->client)
+		SetEvent(mine->ready);
+	else
+		mine->watch = CreateThread(NULL, 0, watch_end, mine, 0, NULL);
+	return S_OK;
+}
+
+static HRESULT sound_run(filter *self, REFERENCE_TIME start)
+{
+	sounder *const mine = (sounder *)self;
+	HRESULT status = S_OK;
+	(void)start;
+	EnterCriticalSection(&mine->lock);
+	if (mine->client && SUCCEEDED(status = IAudioClient_Start(mine->client)))
+		mine->playing = TRUE;
+	LeaveCriticalSection(&mine->lock);
+	SetEvent(mine->room_made);
+	return status;
+}
+
+static HRESULT sound_hold(filter *self)
+{
+	sounder *const mine = (sounder *)self;
+	EnterCriticalSection(&mine->lock);
+	if (mine->client)
+		IAudioClient_Stop(mine->client);
+	mine->playing = FALSE;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
