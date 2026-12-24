@@ -267,3 +267,99 @@ BOOL first_chunk(const BYTE *data, DWORD size, chunk *out)
 	}
 	return TRUE;
 }
+
+BOOL next_chunk(const chunk *parent, DWORD *at, chunk *out)
+{
+	const BYTE *end;
+	if (*at >= parent->size || !first_chunk(parent->data + *at, parent->size - *at, out))
+		return FALSE;
+	end = out->data + out->size;
+	*at = (DWORD)(end - parent->data);
+	*at += *at & 1;
+	return TRUE;
+}
+
+BOOL find_chunk(const chunk *parent, FOURCC name, FOURCC type, chunk *out)
+{
+	DWORD at = 0;
+	while (next_chunk(parent, &at, out))
+		if (out->name == name && (!type || out->type == type))
+			return TRUE;
+	return FALSE;
+}
+
+void read_struct(const chunk *from, void *out, DWORD size)
+{
+	memset(out, 0, size);
+	memcpy(out, from->data, min(size, from->size));
+}
+
+DWORD items_of(const chunk *from, DWORD *step, const BYTE **items)
+{
+	if (from->size < 4)
+		return 0;
+	memcpy(step, from->data, 4);
+	*items = from->data + 4;
+	return *step ? (from->size - 4) / *step : 0;
+}
+
+void read_text(const chunk *from, WCHAR *out, DWORD size)
+{
+	const DWORD length = min(from->size / sizeof(WCHAR), size - 1);
+	memcpy(out, from->data, length * sizeof(WCHAR));
+	out[length] = 0;
+}
+
+void read_about(const chunk *whole, DMUS_OBJECTDESC *about)
+{
+	chunk part, info;
+	DWORD at = 0;
+	if (!lists(whole->name))
+		return;
+	while (next_chunk(whole, &at, &part)) {
+		if ((part.name == DMUS_FOURCC_GUID_CHUNK || part.name == mmioFOURCC('d', 'l', 'i', 'd')) && part.size >= sizeof(GUID)) {
+			memcpy(&about->guidObject, part.data, sizeof(GUID));
+			about->dwValidData |= DMUS_OBJ_OBJECT;
+		} else if (part.name == DMUS_FOURCC_VERSION_CHUNK && part.size >= sizeof(DMUS_VERSION)) {
+			memcpy(&about->vVersion, part.data, sizeof(DMUS_VERSION));
+			about->dwValidData |= DMUS_OBJ_VERSION;
+		} else if (part.name == DMUS_FOURCC_CATEGORY_CHUNK) {
+			read_text(&part, about->wszCategory, DMUS_MAX_CATEGORY);
+			about->dwValidData |= DMUS_OBJ_CATEGORY;
+		} else if (part.name == FOURCC_LIST && part.type == DMUS_FOURCC_UNFO_LIST && find_chunk(&part, DMUS_FOURCC_UNAM_CHUNK, 0, &info)) {
+			read_text(&info, about->wszName, DMUS_MAX_NAME);
+			about->dwValidData |= DMUS_OBJ_NAME;
+		} else if (part.name == FOURCC_LIST && part.type == mmioFOURCC('I', 'N', 'F', 'O') && find_chunk(&part, mmioFOURCC('I', 'N', 'A', 'M'), 0, &info)) {
+			/* DLS collections and waves have their name as ANSI text. */
+			const int length = MultiByteToWideChar(CP_ACP, 0, (const char *)info.data, (int)info.size, about->wszName, DMUS_MAX_NAME - 1);
+			about->wszName[length] = 0;
+			about->dwValidData |= DMUS_OBJ_NAME;
+		}
+	}
+}
+
+/* ---- streams over bytes ---- */
+
+typedef struct {
+	IStream stream;
+	IDirectMusicGetLoader knows;
+	LONG references;
+	IDirectMusicLoader *loader;
+	DWORD size, at;
+	BYTE data[];
+} bytes;
+
+static bytes *of_stream(IStream *self) { return CONTAINING_RECORD(self, bytes, stream); }
+static bytes *of_knows(IDirectMusicGetLoader *self) { return CONTAINING_RECORD(self, bytes, knows); }
+
+static HRESULT query_bytes(bytes *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_ISequentialStream) || same(iid, &IID_IStream) ? (void *)&self->stream :
+		same(iid, &IID_IDirectMusicGetLoader) && self->loader ? (void *)&self->knows : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
