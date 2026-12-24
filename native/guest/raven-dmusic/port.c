@@ -444,3 +444,101 @@ static HRESULT WINAPI port_clock(IDirectMusicPort *self, IReferenceClock **out)
 	(void)self;
 	return out ? (*out = the_clock(), S_OK) : E_POINTER;
 }
+
+static HRESULT WINAPI port_stats(IDirectMusicPort *self, DMUS_SYNTHSTATS *out)
+{
+	if (!out)
+		return E_POINTER;
+	if (out->dwSize < sizeof *out)
+		return E_INVALIDARG;
+	out->dwValidStats = DMUS_SYNTHSTATS_VOICES;
+	out->dwVoices = engine_voices(of_port(self)->engine);
+	return S_OK;
+}
+
+static HRESULT WINAPI port_compact(IDirectMusicPort *self)
+{
+	(void)self;
+	return S_OK;
+}
+
+static void describe_synth(DMUS_PORTCAPS *out)
+{
+	const DWORD size = out->dwSize;
+	memset(out, 0, sizeof *out);
+	out->dwSize = size;
+	out->dwFlags = DMUS_PC_DLS | DMUS_PC_DLS2 | DMUS_PC_SOFTWARESYNTH | DMUS_PC_DIRECTSOUND | DMUS_PC_SHAREABLE | DMUS_PC_AUDIOPATH | DMUS_PC_WAVE;
+	out->guidPort = CLSID_DirectMusicSynth;
+	out->dwClass = DMUS_PC_OUTPUTCLASS;
+	out->dwType = DMUS_PORT_USER_MODE_SYNTH;
+	out->dwMemorySize = DMUS_PC_SYSTEMMEMORY;
+	out->dwMaxChannelGroups = MOST_GROUPS;
+	out->dwMaxVoices = 1000;
+	out->dwMaxAudioChannels = 2;
+	out->dwEffectFlags = DMUS_EFFECT_REVERB;
+	lstrcpyW(out->wszDescription, L"Microsoft Synthesizer");
+}
+
+static HRESULT WINAPI port_caps(IDirectMusicPort *self, DMUS_PORTCAPS *out)
+{
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	if (out->dwSize < sizeof *out)
+		return E_INVALIDARG;
+	describe_synth(out);
+	return S_OK;
+}
+
+static HRESULT WINAPI port_device(IDirectMusicPort *self, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done, OVERLAPPED *later)
+{
+	(void)self, (void)code, (void)in, (void)in_size, (void)out, (void)out_size, (void)done, (void)later;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI port_set_groups(IDirectMusicPort *self, DWORD count)
+{
+	if (!count || count > MOST_GROUPS)
+		return E_INVALIDARG;
+	of_port(self)->params.dwChannelGroups = count;
+	return S_OK;
+}
+
+static HRESULT WINAPI port_groups(IDirectMusicPort *self, DWORD *out) { return out ? (*out = of_port(self)->params.dwChannelGroups, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI port_activate(IDirectMusicPort *self, BOOL active)
+{
+	port *const mine = of_port(self);
+	if (!!active == mine->active)
+		return S_FALSE;
+	mine->active = !!active;
+	if (active)
+		return start_port(mine);
+	stop_port(mine);
+	return S_OK;
+}
+
+static HRESULT WINAPI port_set_priority(IDirectMusicPort *self, DWORD group, DWORD channel, DWORD priority)
+{
+	if (!group || group > MOST_GROUPS || channel > 15)
+		return E_INVALIDARG;
+	of_port(self)->priorities[group - 1][channel] = priority;
+	return S_OK;
+}
+
+static HRESULT WINAPI port_priority(IDirectMusicPort *self, DWORD group, DWORD channel, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!group || group > MOST_GROUPS || channel > 15)
+		return E_INVALIDARG;
+	*out = of_port(self)->priorities[group - 1][channel];
+	return S_OK;
+}
+
+/* The program's own buffer takes the place of the port's; it has to have a format that the port can fill. */
+static HRESULT WINAPI port_set_output(IDirectMusicPort *self, IDirectSound *output, IDirectSoundBuffer *into)
+{
+	(void)output, (void)into;
+	return of_port(self)->active ? DMUS_E_ALREADY_ACTIVATED : S_OK;
+}
