@@ -1011,6 +1011,12 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				list.push_back(module.get());
 		return list;
 	};
+	// The program's own path for the executable; the libraries beside it, or the system directory for those the runtime supplies.
+	const auto module_path = [&context](const PEModule &module) {
+		const auto name = from_utf8(module.name);
+		return &module == &context.entry ? context.launch.image_path : module.runtime_api ? u"C:\\Windows\\System32\\" + name :
+			!module.file.empty() ? context.paths.dos(module.file) : context.paths.library_location(context.launch.image_path, name, context.entry.image.is_64);
+	};
 	registry.add("EnumProcessModules", 4, [is_self, module_list](ApiCall &call) {
 		if (!is_self(call[0]) || !call[3]) {
 			call.fail(call[3] ? 6 : 87);
@@ -1037,6 +1043,51 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(call[1] + index * width, list[index]->loaded.base());
 		call.ret(1);
 	});
+	// dbghelp's walk over the loaded modules: the callback takes each one's name, base and size and ends the walk with zero. The base is 64
+	// bits wide in the forms of that name, two words of a 32-bit program's call.
+	struct ModuleWalk {
+		const char *name;
+		bool wide, base64;
+	};
+	for (const auto &walk : {ModuleWalk{"EnumerateLoadedModules", false, false}, {"EnumerateLoadedModules64", false, true}, {"EnumerateLoadedModulesEx", false, true},
+			{"EnumerateLoadedModulesW64", true, true}, {"EnumerateLoadedModulesExW", true, true}})
+		registry.add(walk.name, 3, [is_self, module_list, module_path, &context, walk](ApiCall &call) {
+			if (!call[1] || !is_self(call[0])) {
+				call.fail(call[1] ? 6 : 87);
+				return;
+			}
+			struct Module {
+				std::u16string path;
+				uint64_t base;
+				uint32_t size;
+			};
+			std::vector<Module> list;
+			for (const auto *module : module_list())
+				list.push_back({module_path(*module), module->loaded.base(), uint32_t(module->image.image_size)});
+			for (const auto &module : list) {
+				const auto narrow = to_ansi(module.path, context.launch.ansi_code_page);
+				const auto name = context.allocator.allocate((module.path.size() + 1) * 2, true);
+				if (!name) {
+					call.fail(8);
+					return;
+				}
+				if (walk.wide)
+					call.put_wide(name, module.path, module.path.size() + 1);
+				else
+					call.put_narrow(name, narrow, narrow.size() + 1);
+				std::vector<uint64_t> arguments{name, module.base};
+				if (walk.base64 && call.pointer_width() == 4)
+					arguments = {name, uint32_t(module.base), module.base >> 32};
+				arguments.insert(arguments.end(), {module.size, call[2]});
+				const auto result = context.call(call[1], arguments);
+				context.allocator.release(name);
+				if (result.stop != NativeStop::returned)
+					throw result;
+				if (!uint32_t(result.value))
+					break;
+			}
+			call.ret(1);
+		});
 	const auto module_at = [module_list](uint64_t handle) -> const PEModule * {
 		for (const auto *module : module_list())
 			if (module->loaded.base() == handle)
@@ -1224,7 +1275,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(length);
 		});
 	// Toolhelp lists retain the entries present when the snapshot was taken.
-	const auto take_snapshot = [&objects, &context, module_list](uint32_t flags) {
+	const auto take_snapshot = [&objects, &context, module_list, module_path](uint32_t flags) {
 		auto snapshot = std::make_shared<Snapshot>();
 		if (flags & 2) {
 			// Every running instance of the runtime is a Windows process here: the programs this one started, its parent, and the
@@ -1266,13 +1317,8 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			}
 		}
 		if (flags & 8)
-			for (const auto *module : module_list()) {
-				// The program's own path for the executable; the libraries beside it, or the system directory for those the runtime supplies.
-				const auto name = from_utf8(module->name);
-				const auto path = module == &context.entry ? context.launch.image_path : module->runtime_api ? u"C:\\Windows\\System32\\" + name :
-					!module->file.empty() ? context.paths.dos(module->file) : context.paths.library_location(context.launch.image_path, name, context.entry.image.is_64);
-				snapshot->modules.push_back({module->loaded.base(), module->image.image_size, name, path});
-			}
+			for (const auto *module : module_list())
+				snapshot->modules.push_back({module->loaded.base(), module->image.image_size, from_utf8(module->name), module_path(*module)});
 		if (flags & 4) {
 			InheritedHandle request;
 			request.kind = "process:threads";
