@@ -465,3 +465,80 @@ HRESULT device_kind(IID *out)
 	*out = IID_IDirect3DDevice9;
 	return S_OK;
 }
+
+FACE(IMFVideoDeviceID, device)
+static HRESULT WINAPI device_id(IMFVideoDeviceID *self, IID *out) { return device_kind(out); }
+static IMFVideoDeviceIDVtbl device_table = {device_query, device_reference, device_release, device_id};
+
+FACE(IMFTopologyServiceLookupClient, client)
+
+static void set_events(mixer *self, IMediaEventSink *events)
+{
+	IMediaEventSink *old;
+	EnterCriticalSection(&self->lock);
+	old = self->events;
+	self->events = events;
+	LeaveCriticalSection(&self->lock);
+	if (old)
+		IMediaEventSink_Release(old);
+}
+
+static HRESULT WINAPI client_init(IMFTopologyServiceLookupClient *self, IMFTopologyServiceLookup *lookup)
+{
+	IMediaEventSink *events = NULL;
+	DWORD count = 1;
+	if (!lookup)
+		return E_POINTER;
+	IMFTopologyServiceLookup_LookupService(lookup, MF_SERVICE_LOOKUP_GLOBAL, 0, &MR_VIDEO_RENDER_SERVICE, &IID_IMediaEventSink, (void **)&events, &count);
+	set_events(of_client(self), events);
+	return S_OK;
+}
+
+static HRESULT WINAPI client_drop(IMFTopologyServiceLookupClient *self)
+{
+	set_events(of_client(self), NULL);
+	return S_OK;
+}
+
+static IMFTopologyServiceLookupClientVtbl client_table = {client_query, client_reference, client_release, client_init, client_drop};
+
+FACE(IMFGetService, services)
+
+static HRESULT WINAPI services_get(IMFGetService *self, REFGUID service, REFIID iid, void **out)
+{
+	return same(service, &MR_VIDEO_MIXER_SERVICE) ? query(of_services(self), iid, out) : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
+
+FACE(IMFVideoMixerControl, control)
+
+static HRESULT WINAPI control_set_order(IMFVideoMixerControl *self, DWORD id, DWORD order) { return id ? MF_E_INVALIDSTREAMNUMBER : order ? E_INVALIDARG : S_OK; }
+
+static HRESULT WINAPI control_order(IMFVideoMixerControl *self, DWORD id, DWORD *out)
+{
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	*out = 0;
+	return S_OK;
+}
+
+/* The first stream always fills the image. */
+static HRESULT WINAPI control_set_place(IMFVideoMixerControl *self, DWORD id, const MFVideoNormalizedRect *place)
+{
+	if (id || !place)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	return memcmp(place, &of_control(self)->place, sizeof *place) ? E_INVALIDARG : S_OK;
+}
+
+static HRESULT WINAPI control_place(IMFVideoMixerControl *self, DWORD id, MFVideoNormalizedRect *out)
+{
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	*out = of_control(self)->place;
+	return S_OK;
+}
+
+static IMFVideoMixerControlVtbl control_table = {
+	control_query, control_reference, control_release, control_set_order, control_order, control_set_place, control_place
+};
