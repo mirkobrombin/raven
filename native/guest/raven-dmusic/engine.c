@@ -89,3 +89,77 @@ static void reset_channel(channel *self)
 	self->sustained = FALSE;
 	self->parameter_high = self->parameter_low = 127;
 }
+
+engine *new_engine(UINT rate)
+{
+	engine *const self = LocalAlloc(LPTR, sizeof *self);
+	UINT group, index;
+	if (!self)
+		return NULL;
+	synth_init();
+	InitializeCriticalSection(&self->lock);
+	self->rate = rate;
+	self->gain = self->wanted = 1;
+	for (group = 0; group < GROUPS; ++group)
+		for (index = 0; index < 16; ++index)
+			reset_channel(&self->channels[group][index]);
+	return self;
+}
+
+static void drop_events(engine *self)
+{
+	while (self->waiting) {
+		event *const last = &self->events[--self->waiting];
+		LocalFree(last->data);
+		if (last->type == wave_on)
+			drop_sound(last->start.sound);
+	}
+}
+
+static void end_voice(voice *voice)
+{
+	drop_sound(voice->sound);
+	voice->sound = NULL;
+}
+
+void drop_engine(engine *self)
+{
+	UINT index;
+	if (!self)
+		return;
+	drop_events(self);
+	for (index = 0; index < VOICES; ++index)
+		end_voice(&self->voices[index]);
+	for (index = 0; index < self->known; ++index)
+		drop_instrument(self->patches[index].instrument);
+	for (index = 0; index < GROUPS; ++index)
+		LocalFree(self->synths[index]);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+}
+
+/* ---- instruments ---- */
+
+static instrument *instrument_for(const engine *self, DWORD number, const channel *channel)
+{
+	const DWORD patch = (DWORD)channel->high << 16 | (DWORD)channel->low << 8 | channel->program;
+	const DWORD wanted = number == 9 ? patch | 0x80000000 : patch;
+	instrument *near_enough = NULL;
+	UINT index;
+	for (index = 0; index < self->known; ++index) {
+		if (self->patches[index].patch == wanted)
+			return self->patches[index].instrument;
+		/* A drum kit of the program's may be on any channel, by its patch alone. */
+		if (self->patches[index].patch == (patch | 0x80000000))
+			near_enough = self->patches[index].instrument;
+	}
+	return near_enough;
+}
+
+static void find_instruments(engine *self)
+{
+	UINT group, index;
+	for (group = 0; group < GROUPS; ++group)
+		for (index = 0; index < 16; ++index)
+			self->channels[group][index].instrument = instrument_for(self, index, &self->channels[group][index]);
+}
