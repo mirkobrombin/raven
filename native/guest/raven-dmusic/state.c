@@ -175,3 +175,51 @@ void close_state(state *self)
 
 /* A track that changes how the others are heard goes first. */
 static int rank_of(IDirectMusicTrack *track) { return IDirectMusicTrack_IsParamSupported(track, &GUID_TempoParam) == S_OK ? 0 : 1; }
+
+static void play_tracks(state *self, MUSIC_TIME from, MUSIC_TIME to, DWORD flags)
+{
+	int rank;
+	DWORD index;
+	for (rank = 0; rank < 2; ++rank)
+		for (index = 0; index < self->count; ++index) {
+			track_state *const track = &self->tracks[index];
+			DWORD more = flags;
+			if (rank_of(track->track) != rank)
+				continue;
+			if (!(track->flags & DMUS_TRACKCONFIG_PLAY_ENABLED))
+				more |= DMUS_TRACKF_PLAY_OFF;
+			if (!(track->flags & DMUS_TRACKCONFIG_NOTIFICATION_ENABLED))
+				more |= DMUS_TRACKF_NOTIFY_OFF;
+			IDirectMusicTrack_Play(track->track, track->data, from, to, self->offset, more, face_of(self->performance), (IDirectMusicSegmentState *)self,
+				track->id);
+		}
+}
+
+/* Tells of the beats of a part of the segment, which the time signature of the segment gives. */
+static void tell_beats(state *self, MUSIC_TIME from, MUSIC_TIME to)
+{
+	performance *const from_all = self->performance;
+	DMUS_TIMESIGNATURE signature = {0, 4, 4, 4};
+	MUSIC_TIME beat, at;
+	if (!self->primary || (!has_type(from_all->types, from_all->type_count, &GUID_NOTIFICATION_MEASUREANDBEAT) &&
+		!has_type(self->segment->types, self->segment->type_count, &GUID_NOTIFICATION_MEASUREANDBEAT)))
+		return;
+	for (at = from; at < to; at += beat) {
+		MUSIC_TIME next = 0, base;
+		if (FAILED(segment_param(self->segment, &GUID_TimeSignature, ~0u, 0, at, &next, &signature)))
+			signature.mtTime = -at;
+		base = at + signature.mtTime;
+		beat = beat_of(&signature);
+		/* The first beat at or after the place. */
+		at = base + (at - base + beat - 1) / beat * beat;
+		if (at < to)
+			notify(from_all, self, &GUID_NOTIFICATION_MEASUREANDBEAT, DMUS_NOTIFICATION_MEASUREBEAT, self->offset + at,
+				(DWORD)((at - base) / beat) % signature.bBeatsPerMeasure, (DWORD)((at - base) / measure_of(&signature)));
+	}
+}
+
+static void finish_state(state *self, MUSIC_TIME time)
+{
+	self->over = TRUE;
+	self->end = time;
+}
