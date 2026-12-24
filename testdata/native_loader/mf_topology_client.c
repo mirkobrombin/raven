@@ -55,3 +55,45 @@ static void check_nodes(IMFTopologyNode *source, IMFTopologyNode *tee, IMFTopolo
 	CHECK(IMFTopologyNode_GetInputPrefType(first, 0, &same) == E_FAIL);
 	IMFMediaType_Release(type);
 }
+
+int raven_entry(void)
+{
+	IMFTopologyNode *nodes[4], *made, *end;
+	IMFTopology *graph, *copy;
+	IMFCollection *outputs;
+	TOPOID id, other;
+	DWORD index, place;
+	UINT32 value;
+	WORD count;
+
+	CHECK(MFCreateTopology(&graph) == S_OK && MFCreateTopology(&copy) == S_OK);
+	CHECK(IMFTopology_GetTopologyID(graph, &id) == S_OK && IMFTopology_GetTopologyID(copy, &other) == S_OK && id && id != other);
+	nodes[0] = make_node(MF_TOPOLOGY_SOURCESTREAM_NODE);
+	nodes[1] = make_node(MF_TOPOLOGY_TEE_NODE);
+	nodes[2] = make_node(MF_TOPOLOGY_OUTPUT_NODE);
+	nodes[3] = make_node(MF_TOPOLOGY_OUTPUT_NODE);
+	check_nodes(nodes[0], nodes[1], nodes[2], nodes[3]);
+	for (index = 0; index < 4; ++index)
+		CHECK(IMFTopology_AddNode(graph, nodes[index]) == S_OK);
+	CHECK(IMFTopology_AddNode(graph, nodes[0]) == E_INVALIDARG && IMFTopology_GetNodeCount(graph, &count) == S_OK && count == 4);
+	CHECK(IMFTopology_GetNode(graph, 4, &made) == MF_E_INVALIDINDEX && IMFTopology_GetOutputNodeCollection(graph, &outputs) == S_OK);
+	CHECK(IMFCollection_GetElementCount(outputs, &place) == S_OK && place == 2);
+	IMFCollection_Release(outputs);
+	CHECK(IMFTopology_SetUINT32(graph, &MF_MT_INTERLACE_MODE, 7) == S_OK && IMFTopologyNode_SetUINT32(nodes[1], &MF_TOPONODE_LOCKED, 1) == S_OK);
+	CHECK(IMFTopology_CloneFrom(copy, graph) == S_OK && IMFTopology_GetNodeCount(copy, &count) == S_OK && count == 4);
+	CHECK(IMFTopology_GetUINT32(copy, &MF_MT_INTERLACE_MODE, &value) == S_OK && value == 7);
+	/* A copied node has the number of the first and its connections lead to copies. */
+	CHECK(IMFTopologyNode_GetTopoNodeID(nodes[1], &id) == S_OK && IMFTopology_GetNodeByID(copy, id, &made) == S_OK && made != nodes[1]);
+	CHECK(IMFTopologyNode_GetUINT32(made, &MF_TOPONODE_LOCKED, &value) == S_OK && value == 1);
+	CHECK(IMFTopologyNode_GetOutput(made, 1, &end, &place) == S_OK && end != nodes[2] && !place);
+	CHECK(IMFTopologyNode_GetTopoNodeID(nodes[2], &id) == S_OK && IMFTopologyNode_GetTopoNodeID(end, &other) == S_OK && id == other);
+	IMFTopologyNode_Release(end);
+	IMFTopologyNode_Release(made);
+	/* One that leaves loses its connections. */
+	CHECK(IMFTopology_RemoveNode(graph, nodes[1]) == S_OK && IMFTopology_RemoveNode(graph, nodes[1]) == E_INVALIDARG);
+	CHECK(IMFTopologyNode_GetOutput(nodes[0], 0, &end, &place) == MF_E_NOT_FOUND && IMFTopology_GetNodeByID(graph, 1, &made) == MF_E_NOT_FOUND);
+	CHECK(!IMFTopology_Release(graph) && !IMFTopology_Release(copy));
+	for (index = 0; index < 4; ++index)
+		CHECK(!IMFTopologyNode_Release(nodes[index]));
+	return 0;
+}
