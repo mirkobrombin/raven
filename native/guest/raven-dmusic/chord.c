@@ -92,3 +92,32 @@ HRESULT note_of(WORD value, const DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, 
 	*out = (BYTE)note;
 	return S_OK;
 }
+
+HRESULT value_of(BYTE note, const DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, WORD *out)
+{
+	DWORD best = ~0u;
+	int octave, tone, steps, half;
+	if (mode == DMUS_PLAYMODE_NONE) {
+		*out = note;
+		return S_OK;
+	}
+	if (!(mode & (DMUS_PLAYMODE_CHORD_INTERVALS | DMUS_PLAYMODE_SCALE_INTERVALS))) {
+		const int root = mode & DMUS_PLAYMODE_CHORD_ROOT ? level_of(chord, level)->bChordRoot : chord->bKey;
+		*out = (WORD)max(note - root, 0);
+		return S_OK;
+	}
+	/* The plainest value that gives the note: without half tones, then without steps of the scale. */
+	for (octave = -1; octave < 11; ++octave)
+		for (tone = 0; tone < 8; ++tone)
+			for (steps = 0; steps < 8; ++steps)
+				for (half = -1; half <= 1; ++half) {
+					const WORD value = (WORD)(octave << 12 | tone << 8 | steps << 4 | (half & 15));
+					const DWORD cost = (half ? 64u : 0u) + (DWORD)steps * 8 + (DWORD)tone;
+					BYTE made;
+					if (cost < best && note_of(value, chord, mode, level, &made) == S_OK && made == note) {
+						best = cost;
+						*out = value;
+					}
+				}
+	return best == ~0u ? DMUS_E_CANNOT_CONVERT : S_OK;
+}
