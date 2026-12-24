@@ -262,3 +262,90 @@ static HRESULT WINAPI face_parts(IMoniker *self, BOOL forward, IEnumMoniker **ou
 {
 	return (void)self, (void)forward, out ? (*out = NULL, S_OK) : E_POINTER;
 }
+
+static HRESULT WINAPI face_name(IMoniker *self, IBindCtx *context, IMoniker *left, LPOLESTR *out)
+{
+	const device *const mine = of_face(self);
+	(void)context, (void)left;
+	if (!out)
+		return E_POINTER;
+	if (!(*out = CoTaskMemAlloc((ARRAYSIZE(scheme) + 40 + lstrlenW(mine->instance)) * sizeof **out)))
+		return E_OUTOFMEMORY;
+	lstrcpyW(*out, scheme);
+	StringFromGUID2(&mine->category, *out + lstrlenW(*out), 40);
+	lstrcatW(*out, L"\\");
+	lstrcatW(*out, mine->instance);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_equal(IMoniker *self, IMoniker *other)
+{
+	WCHAR *mine, *theirs;
+	HRESULT status;
+	if (!other)
+		return E_POINTER;
+	if (FAILED(IMoniker_GetDisplayName(other, NULL, NULL, &theirs)))
+		return S_FALSE;
+	if (SUCCEEDED(status = face_name(self, NULL, NULL, &mine))) {
+		status = lstrcmpiW(mine, theirs) ? S_FALSE : S_OK;
+		CoTaskMemFree(mine);
+	}
+	CoTaskMemFree(theirs);
+	return status;
+}
+
+static HRESULT WINAPI face_hash(IMoniker *self, DWORD *out)
+{
+	const WCHAR *at = of_face(self)->instance;
+	if (!out)
+		return E_POINTER;
+	for (*out = of_face(self)->category.Data1; *at; ++at)
+		*out = *out * 31 + (WCHAR)(ULONG_PTR)CharUpperW((WCHAR *)(ULONG_PTR)*at);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_running(IMoniker *self, IBindCtx *context, IMoniker *left, IMoniker *newly)
+{
+	return (void)self, (void)context, (void)left, (void)newly, E_NOTIMPL;
+}
+
+static HRESULT WINAPI face_changed(IMoniker *self, IBindCtx *context, IMoniker *left, FILETIME *out)
+{
+	return (void)self, (void)context, (void)left, (void)out, MK_E_UNAVAILABLE;
+}
+
+static HRESULT WINAPI face_inverse(IMoniker *self, IMoniker **out) { return (void)self, out ? (*out = NULL, MK_E_NOINVERSE) : E_POINTER; }
+static HRESULT WINAPI face_common(IMoniker *self, IMoniker *other, IMoniker **out) { return (void)self, (void)other, out ? (*out = NULL, MK_E_NOPREFIX) : E_POINTER; }
+static HRESULT WINAPI face_relative(IMoniker *self, IMoniker *other, IMoniker **out) { return (void)self, (void)other, out ? (*out = NULL, E_NOTIMPL) : E_POINTER; }
+
+static HRESULT WINAPI face_parse(IMoniker *self, IBindCtx *context, IMoniker *left, LPOLESTR text, ULONG *used, IMoniker **out)
+{
+	(void)self, (void)context, (void)left;
+	if (!text || !used || !out)
+		return E_POINTER;
+	*used = 0;
+	*out = NULL;
+	return MK_E_SYNTAX;
+}
+
+static HRESULT WINAPI face_system(IMoniker *self, DWORD *out) { return (void)self, out ? (*out = MKSYS_NONE, S_FALSE) : E_POINTER; }
+
+static IMonikerVtbl face_table = {face_query, face_reference, face_release, face_class, face_dirty, face_load, face_save, face_size, face_bind, face_store,
+	face_reduce, face_compose, face_parts, face_equal, face_hash, face_running, face_changed, face_inverse, face_common, face_relative, face_name, face_parse,
+	face_system};
+
+HRESULT make_moniker(REFGUID category, const WCHAR *instance, const known_filter *of_runtime, IMoniker **out)
+{
+	device *const made = LocalAlloc(LPTR, sizeof *made);
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	made->bag.lpVtbl = &bag_table;
+	made->references = 1;
+	made->category = *category;
+	made->known = of_runtime;
+	lstrcpynW(made->instance, instance, ARRAYSIZE(made->instance));
+	*out = &made->face;
+	return S_OK;
+}
