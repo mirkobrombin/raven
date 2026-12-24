@@ -517,3 +517,93 @@ static void hear_wish(session *self, const received *what, BOOL group)
 	put_number(&reply, one ? DP_OK : refused ? DPERR_NONEWPLAYERS : DPERR_OUTOFMEMORY);
 	send_letter(self, &reply, &what->from, TRUE);
 }
+
+/* Puts a player in that came in a message; it replaces the one whose ID was given away. */
+static member *install(session *self, member *one)
+{
+	member **link;
+	for (link = &self->members; *link && (*link)->id != one->id; link = &(*link)->next)
+		;
+	if (one->id <= DPID_ALLPLAYERS || (*link && !(*link)->awaited)) {
+		free_member(one);
+		return NULL;
+	}
+	if (*link) {
+		member *const old = *link;
+		*link = old->next;
+		free_member(old);
+	}
+	for (link = &self->members; *link; link = &(*link)->next)
+		;
+	if (one->id == DPID_SERVERPLAYER)
+		one->shown |= DPPLAYER_SERVERPLAYER;
+	one->owner = one->group ? one->machine : 0;
+	return *link = one;
+}
+
+static void send_roster(session *self, const joiner *to)
+{
+	letter reply;
+	put_roster(&reply, self, to->id);
+	send_letter(self, &reply, &to->place, TRUE);
+}
+
+static void hear_join(session *self, const received *what)
+{
+	DWORD at = number(what, 20);
+	WCHAR *const password = text_at(what, number(what, 24));
+	const BOOL known = !self->password || same_password(password, self->password);
+	const member *one;
+	member *made;
+	letter told;
+	joiner *entry;
+	give_back(password);
+	if (!self->hosting)
+		return;
+	if (!known) {
+		if ((one = member_of(self, number(what, 12))) && one->awaited)
+			drop_member(self, one->id);
+		start_letter(&told, JOIN_REFUSED);
+		put_number(&told, DPERR_INVALIDPASSWORD);
+		send_letter(self, &told, &what->from, TRUE);
+		return;
+	}
+	if (!(made = read_member(what, &at, FALSE)))
+		return;
+	made->flags = IS_SYSTEM | IN_GROUP;
+	made->machine = made->id;
+	if (!made->places[0].sin_port)
+		made->places[0] = what->from;
+	if (!made->places[1].sin_port)
+		made->places[1] = made->places[0];
+	if (!(made = install(self, made)) || !(entry = make_room(sizeof *entry)))
+		return;
+	entry->id = made->id;
+	entry->place = what->from;
+	entry->deadline = GetTickCount() + WAIT_FOR_KNOWN;
+	if (!(self->about.dwFlags & DPSESSION_CLIENTSERVER))
+		for (one = self->members; one; one = one->next)
+			if (is_far_machine(one) && one != made) {
+				start_letter(&told, NEW_MACHINE);
+				put_number(&told, one->id);
+				put_number(&told, made->id);
+				put_number(&told, 0);
+				put_number(&told, 28);
+				put_number(&told, 0);
+				put_member(&told, self, made);
+				if (SUCCEEDED(send_to_member(self, &told, one, TRUE)))
+					++entry->missing;
+			}
+	entry->next = self->joiners;
+	self->joiners = entry;
+	keep_time(self);
+}
+
+static void hear_known(session *self, const received *what)
+{
+	joiner *one;
+	for (one = self->joiners; one; one = one->next)
+		if (one->id == number(what, 8) && one->missing)
+			--one->missing;
+	keep_time(self);
+}
