@@ -644,6 +644,15 @@ static uint32_t package_properties(const std::filesystem::path &folder)
 	return properties;
 }
 
+namespace {
+
+// What OpenPackageInfoByFullName gives: the package, until ClosePackageInfo.
+struct PackageReference final : KernelObject {
+	MsixApplication package;
+};
+
+}
+
 void register_msix_api(ApiRegistry &registry, KernelContext &context)
 {
 	registry.add("RavenPublishPackage", 2, [&context](ApiCall &call) {
@@ -772,13 +781,7 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 	// The package graph of the process as PACKAGE_INFO records, packed to four bytes, followed by their strings: the head with
 	// PACKAGE_FILTER_HEAD, the packages it depends on with PACKAGE_FILTER_DIRECT, the optional ones among them with PACKAGE_FILTER_OPTIONAL,
 	// and the whole graph when no filter is given; paths only with PACKAGE_INFORMATION_FULL.
-	registry.add("GetCurrentPackageInfo", 4, [&context, app](ApiCall &call) {
-		if (!app) {
-			if (call[3])
-				call.store<uint32_t>(call[3], 0);
-			call.ret(15700);
-			return;
-		}
+	const auto package_information = [&context](ApiCall &call, const MsixApplication &head) {
 		if (!call[1] || !call[3]) {
 			call.ret(87);
 			return;
@@ -786,7 +789,7 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 		const uint32_t flags = call.u32(0);
 		const bool every = !(flags & (0x10 | 0x20 | 0x20000)), full = flags & 0x100;
 		std::vector<std::pair<MsixApplication, uint32_t>> chosen;
-		const auto graph = msix_package_graph(context.paths.native_prefix(), *app);
+		const auto graph = msix_package_graph(context.paths.native_prefix(), head);
 		for (size_t index = 0; index < graph.size(); ++index) {
 			auto record = package_record(graph[index]);
 			const uint32_t properties = package_properties(graph[index]);
@@ -829,22 +832,55 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 			record += size;
 		}
 		call.ret(0);
+	};
+	registry.add("GetCurrentPackageInfo", 4, [app, package_information](ApiCall &call) {
+		if (app)
+			return package_information(call, *app);
+		if (call[3])
+			call.store<uint32_t>(call[3], 0);
+		call.ret(15700);
 	});
-	registry.add("GetPackagesByPackageFamily", 5, [&context](ApiCall &call) {
+	// The same for an installed package opened by its full name: OpenPackageInfoByFullName(name, 0, reference) and then
+	// GetPackageInfo(reference, flags, length, buffer, count) until ClosePackageInfo.
+	registry.add("OpenPackageInfoByFullName", 3, [&context, installed](ApiCall &call) {
+		auto package = call[2] && !call.u32(1) ? installed(call, call[0]) : 87u;
+		if (const auto *status = std::get_if<uint32_t>(&package))
+			return call.ret(*status);
+		auto reference = std::make_shared<PackageReference>();
+		reference->package = std::move(std::get<MsixApplication>(package));
+		const auto made = context.objects.add_object(std::move(reference));
+		if (made.status)
+			return call.ret(8);
+		call.store_pointer(call[2], made.value);
+		call.ret(0);
+	});
+	registry.add("GetPackageInfo", 5, [&context, package_information](ApiCall &call) {
+		const auto reference = context.objects.object_as<PackageReference>(call[0]);
+		if (!reference)
+			return call.ret(87);
+		auto inner = call.with({call[1], call[2], call[3], call[4]});
+		package_information(inner, reference->package);
+		call.ret(inner.result);
+	});
+	registry.add("ClosePackageInfo", 1, [&context](ApiCall &call) {
+		call.ret(context.objects.object_as<PackageReference>(call[0]) && !context.objects.close(call[0]) ? 0 : 87);
+	});
+	// The installed packages of a family; the longer form also takes a filter and gives the properties of each.
+	const auto family_packages = [&context](ApiCall &call, uint64_t properties_at) {
 		if (!call[0] || !call[1] || !call[3]) {
 			call.ret(87);
 			return;
 		}
 		const auto family = call.wide(call[0], 129);
-		std::vector<std::u16string> names;
+		std::vector<std::pair<std::u16string, uint32_t>> names;
 		std::error_code error;
 		for (std::filesystem::directory_iterator packages(msix_store(context.paths.native_prefix()), error), end; !error && packages != end;
 			packages.increment(error))
 			if (auto package = package_record(packages->path()); package && equal_fold(package->family, family))
-				names.push_back(std::move(package->full_name));
+				names.emplace_back(std::move(package->full_name), package_properties(packages->path()));
 		std::sort(names.begin(), names.end());
 		size_t required = 0;
-		for (const auto &name : names)
+		for (const auto &[name, properties] : names)
 			required += name.size() + 1;
 		const auto count = call.load<uint32_t>(call[1]), length = call.load<uint32_t>(call[3]);
 		call.store<uint32_t>(call[1], uint32_t(names.size()));
@@ -856,10 +892,20 @@ void register_msix_api(ApiRegistry &registry, KernelContext &context)
 		uint64_t text = call[4];
 		for (size_t index = 0; index < names.size(); ++index) {
 			call.store_pointer(call[2] + index * call.pointer_width(), text);
-			call.put_wide(text, names[index], names[index].size() + 1);
-			text += (names[index].size() + 1) * sizeof(char16_t);
+			call.put_wide(text, names[index].first, names[index].first.size() + 1);
+			if (properties_at)
+				call.store<uint32_t>(properties_at + index * 4, names[index].second);
+			text += (names[index].first.size() + 1) * sizeof(char16_t);
 		}
 		call.ret(0);
+	};
+	registry.add("GetPackagesByPackageFamily", 5, [family_packages](ApiCall &call) { family_packages(call, 0); });
+	registry.add("FindPackagesByPackageFamily", 7, [family_packages](ApiCall &call) {
+		if (!call.u32(1))
+			return call.ret(87);
+		auto inner = call.with({call[0], call[2], call[3], call[4], call[5]});
+		family_packages(inner, call[6]);
+		call.ret(inner.result);
 	});
 }
 
