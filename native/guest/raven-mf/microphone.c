@@ -83,3 +83,94 @@ static void forget_requests(microphone *self)
 			IUnknown_Release(token);
 	}
 }
+
+/* Answers one request with the next packet; FALSE when there is no request or no sound. */
+static BOOL answer(microphone *self)
+{
+	IMFSample *sample = NULL;
+	IUnknown *token;
+	BYTE *bytes;
+	UINT32 frames;
+	DWORD flags;
+	UINT64 time;
+	HRESULT status;
+	if (self->state != STARTED || !self->first)
+		return FALSE;
+	if ((status = IAudioCaptureClient_GetBuffer(self->capture, &bytes, &frames, &flags, NULL, &time)) == AUDCLNT_S_BUFFER_EMPTY)
+		return FALSE;
+	if (SUCCEEDED(status)) {
+		status = make_sample(self, bytes, frames, flags, time, &sample);
+		IAudioCaptureClient_ReleaseBuffer(self->capture, frames);
+	}
+	if (FAILED(status)) {
+		forget_requests(self);
+		IMFMediaEventQueue_QueueEventParamVar(self->events, MEError, &GUID_NULL, status, NULL);
+		return FALSE;
+	}
+	token = take_request(self);
+	if (token) {
+		IMFSample_SetUnknown(sample, &MFSampleExtension_Token, token);
+		IUnknown_Release(token);
+	}
+	IMFMediaEventQueue_QueueEventParamUnk(self->stream_events, MEMediaSample, &GUID_NULL, S_OK, (IUnknown *)sample);
+	IMFSample_Release(sample);
+	return TRUE;
+}
+
+static DWORD WINAPI listen(void *argument)
+{
+	microphone *const self = argument;
+	const BOOL entered = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+	while (!self->leaving) {
+		EnterCriticalSection(&self->lock);
+		while (answer(self))
+			;
+		LeaveCriticalSection(&self->lock);
+		WaitForSingleObject(self->news, INFINITE);
+	}
+	if (entered)
+		CoUninitialize();
+	return 0;
+}
+
+/* ---- the source ---- */
+
+static HRESULT WINAPI source_query(IMFMediaSource *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFMediaEventGenerator) || same(iid, &IID_IMFMediaSource) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFMediaSource_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI source_reference(IMFMediaSource *self) { return (ULONG)InterlockedIncrement(&of_source(self)->references); }
+
+static HRESULT WINAPI source_shutdown(IMFMediaSource *face)
+{
+	microphone *const self = of_source(face);
+	BOOL was_shut;
+	EnterCriticalSection(&self->lock);
+	was_shut = self->state == SHUT;
+	self->state = SHUT;
+	LeaveCriticalSection(&self->lock);
+	if (was_shut)
+		return MF_E_SHUTDOWN;
+	InterlockedExchange(&self->leaving, 1);
+	SetEvent(self->news);
+	if (self->thread) {
+		WaitForSingleObject(self->thread, INFINITE);
+		CloseHandle(self->thread);
+		self->thread = NULL;
+	}
+	if (self->client)
+		IAudioClient_Stop(self->client);
+	forget_requests(self);
+	if (self->events)
+		IMFMediaEventQueue_Shutdown(self->events);
+	if (self->stream_events)
+		IMFMediaEventQueue_Shutdown(self->stream_events);
+	return S_OK;
+}
