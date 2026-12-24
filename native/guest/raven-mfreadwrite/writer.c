@@ -182,3 +182,86 @@ static HRESULT WINAPI writer_input(IMFSinkWriterEx *face, DWORD index, IMFMediaT
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI writer_begin(IMFSinkWriterEx *face)
+{
+	writer *const self = (writer *)face;
+	RavenMediaTrack *tracks;
+	HRESULT status = S_OK;
+	DWORD index;
+	EnterCriticalSection(&self->lock);
+	if (self->media || !self->count)
+		status = MF_E_INVALIDREQUEST;
+	else if (!(tracks = LocalAlloc(LMEM_FIXED, self->count * sizeof *tracks)))
+		status = E_OUTOFMEMORY;
+	else {
+		for (index = 0; index < self->count; ++index)
+			tracks[index] = self->streams[index].track;
+		if (!(self->media = RavenMediaMake(self->file, tracks, self->count, self->news)))
+			status = MF_E_TOPO_CODEC_NOT_FOUND;
+		LocalFree(tracks);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- the samples ---- */
+
+static UINT32 line_size(const RavenMediaStreamAbout *about)
+{
+	const UINT32 bytes = about->format == RAVEN_MEDIA_BGR ? 3 : about->format == RAVEN_MEDIA_BGR16 ? 2 : 4;
+	return (about->width * bytes + 3) & ~3u;
+}
+
+static BYTE *turned(const BYTE *bytes, UINT32 line, UINT32 height)
+{
+	BYTE *const lines = LocalAlloc(LMEM_FIXED, (SIZE_T)line * height);
+	UINT32 at;
+	for (at = 0; lines && at < height; ++at)
+		memcpy(lines + (SIZE_T)at * line, bytes + (SIZE_T)(height - 1 - at) * line, line);
+	return lines;
+}
+
+/* Hands a sample to the encoder, once it has room. The file grows meanwhile. */
+static HRESULT put(writer *self, DWORD index, const RavenMediaSampleAbout *about, const BYTE *bytes)
+{
+	for (;;) {
+		const DWORD state = RavenMediaPut(self->media, index, about, bytes);
+		const HRESULT status = write_made(self);
+		if (state == RAVEN_MEDIA_READY || FAILED(status))
+			return FAILED(status) ? status : S_OK;
+		if (state != RAVEN_MEDIA_WAITING)
+			return self->failed = E_FAIL;
+		WaitForSingleObject(self->news, INFINITE);
+	}
+}
+
+static HRESULT put_buffer(writer *self, DWORD index, IMFMediaBuffer *buffer, RavenMediaSampleAbout *about)
+{
+	writer_stream *const stream = &self->streams[index];
+	const RavenMediaStreamAbout *const given = &stream->track.given;
+	const UINT32 line = stream->upside_down ? line_size(given) : 0;
+	BYTE *bytes, *lines = NULL;
+	DWORD size;
+	HRESULT status = IMFMediaBuffer_Lock(buffer, &bytes, NULL, &size);
+	if (FAILED(status))
+		return status;
+	about->size = size;
+	if (line && size / line < given->height)
+		status = MF_E_BUFFERTOOSMALL;
+	else if (line && !(lines = turned(bytes, line, given->height)))
+		status = E_OUTOFMEMORY;
+	else {
+		if (line)
+			about->size = line * given->height;
+		status = put(self, index, about, lines ? lines : bytes);
+	}
+	LocalFree(lines);
+	IMFMediaBuffer_Unlock(buffer);
+	return status;
+}
+
+static HRESULT ready_for(const writer *self, DWORD index)
+{
+	return !self->media || self->finished ? MF_E_INVALIDREQUEST : index >= self->count ? MF_E_INVALIDSTREAMNUMBER : self->failed;
+}
