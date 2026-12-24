@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Raven qedit component: the filter that hands the samples passing through it to the program, and the renderer that shows nothing. */
+#include "qedit.h"
+
+/* ---- the sample grabber ---- */
+
+enum { WITH_SAMPLES, WITH_BUFFERS };
+
+typedef struct {
+	filter filter;
+	ISampleGrabber grab;
+	IUnknown *seeking;
+	/* Held for what follows; the callback is called without it. */
+	CRITICAL_SECTION lock;
+	AM_MEDIA_TYPE wanted;
+	ISampleGrabberCB *callback;
+	LONG which;
+	BOOL once, keeps, done;
+	BYTE *kept;
+	LONG size, room;
+} grabber;
+
+static ULONG reference_grabber(grabber *self) { return reference_filter(&self->filter); }
+static ULONG release_grabber(grabber *self) { return release_filter(&self->filter); }
+static HRESULT query_grabber(grabber *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+static grabber *grabber_of(const pin *self) { return (grabber *)self->owner; }
+
+FACE_OF(grabber, ISampleGrabber, grab, query_grabber, reference_grabber, release_grabber)
+
+static HRESULT WINAPI grab_once(ISampleGrabber *self, BOOL once) { return of_grab(self)->once = once, S_OK; }
+static HRESULT WINAPI grab_keep(ISampleGrabber *self, BOOL keeps) { return of_grab(self)->keeps = keeps, S_OK; }
+
+static HRESULT WINAPI grab_set_type(ISampleGrabber *self, const AM_MEDIA_TYPE *type)
+{
+	grabber *const mine = of_grab(self);
+	AM_MEDIA_TYPE copy = {0};
+	HRESULT status = type ? copy_type(&copy, type) : S_OK;
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&mine->lock);
+	clear_type(&mine->wanted);
+	mine->wanted = copy;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI grab_type(ISampleGrabber *self, AM_MEDIA_TYPE *out)
+{
+	const pin *const input = of_grab(self)->filter.pins[0];
+	return !out ? E_POINTER : input->peer ? copy_type(out, &input->type) : VFW_E_NOT_CONNECTED;
+}
+
+static HRESULT WINAPI grab_buffer(ISampleGrabber *self, LONG *size, LONG *out)
+{
+	grabber *const mine = of_grab(self);
+	HRESULT status = S_OK;
+	if (!size)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	if (!mine->keeps)
+		status = E_INVALIDARG;
+	else if (!mine->kept)
+		status = VFW_E_WRONG_STATE;
+	else if (out && *size < mine->size)
+		status = E_OUTOFMEMORY;
+	else if (out)
+		memcpy(out, mine->kept, mine->size);
+	if (status != E_INVALIDARG && status != VFW_E_WRONG_STATE)
+		*size = mine->size;
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI grab_sample(ISampleGrabber *self, IMediaSample **out) { return (void)self, out ? (*out = NULL, E_NOTIMPL) : E_POINTER; }
+
+static HRESULT WINAPI grab_callback(ISampleGrabber *self, ISampleGrabberCB *callback, LONG which)
+{
+	grabber *const mine = of_grab(self);
+	ISampleGrabberCB *old;
+	if (callback && which != WITH_SAMPLES && which != WITH_BUFFERS)
+		return E_INVALIDARG;
+	if (callback)
+		ISampleGrabberCB_AddRef(callback);
+	EnterCriticalSection(&mine->lock);
+	old = mine->callback;
+	mine->callback = callback;
+	mine->which = which;
+	LeaveCriticalSection(&mine->lock);
+	if (old)
+		ISampleGrabberCB_Release(old);
+	return S_OK;
+}
+
+static ISampleGrabberVtbl grab_table = {grab_query, grab_reference, grab_release, grab_once, grab_set_type, grab_type, grab_keep, grab_buffer, grab_sample,
+	grab_callback};

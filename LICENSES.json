@@ -200,6 +200,7 @@
         "native/guest/raven-evr/renderer.c",
         "native/guest/raven-evr/sample.c",
         "native/guest/raven-devenum/devenum.c",
+        "native/guest/raven-qedit/qedit.c",
         "native/guest/raven-qedit/qedit.h",
         "native/guest/raven-quartz/audio.c",
         "native/guest/raven-quartz/classes.c",
