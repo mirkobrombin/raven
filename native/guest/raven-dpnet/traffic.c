@@ -171,3 +171,82 @@ static DWORD promise_to(session *self, operation *what, line *to)
 	self->promises = made;
 	return made->number;
 }
+
+static void send_to_line(session *self, line *to, operation *what, const BYTE *bytes, DWORD size, DWORD patience, DWORD flags)
+{
+	const BOOL answers = (flags & DPNSEND_COMPLETEONPROCESS) != 0;
+	const DWORD number = answers ? promise_to(self, what, to) : 0, head[2] = {ASKS_PROCESSED, number}, ahead = answers ? sizeof head : 0;
+	sending *const made = make_room(sizeof *made);
+	if (made)
+		made->bytes = make_room(size + ahead + 1);
+	if (!made || !made->bytes || (answers && !number)) {
+		if (made)
+			give_back(made->bytes);
+		give_back(made);
+		if (number)
+			processed(self, number, DPNERR_OUTOFMEMORY);
+		else
+			piece_done(self, what, DPNERR_OUTOFMEMORY);
+		return;
+	}
+	memcpy(made->bytes, head, ahead);
+	memcpy(made->bytes + ahead, bytes, size);
+	made->size = size + ahead;
+	made->flags = answers ? LINE_RELIABLE | LINE_IN_ORDER | LINE_USER_1 : (flags & DPNSEND_GUARANTEED ? LINE_RELIABLE : 0) |
+		(flags & DPNSEND_NONSEQUENTIAL ? 0 : LINE_IN_ORDER);
+	made->kind = answers ? SENT_PROMISED : SENT_DATA;
+	made->context = what;
+	made->may_expire = patience && patience != INFINITE;
+	made->expires = GetTickCount() + patience;
+	send_on_line(to, made, flags & DPNSEND_PRIORITY_HIGH ? PRIORITY_HIGH : flags & DPNSEND_PRIORITY_LOW ? PRIORITY_LOW : PRIORITY_NORMAL);
+}
+
+static void send_to_entry(session *self, entry *to, operation *what, const BYTE *bytes, DWORD size, DWORD patience, DWORD flags)
+{
+	const DWORD shown = flags & DPNSEND_GUARANTEED ? DPNRECEIVE_GUARANTEED : 0;
+	if (to != self->own) {
+		if (!to->line)
+			return;
+		++what->left;
+		send_to_line(self, to->line, what, bytes, size, patience, flags);
+	} else if (!(flags & DPNSEND_NOLOOPBACK)) {
+		const BOOL answers = (flags & DPNSEND_COMPLETEONPROCESS) != 0;
+		DWORD number = 0;
+		if (answers) {
+			++what->left;
+			if (!(number = promise_to(self, what, NULL)))
+				piece_done(self, what, DPNERR_OUTOFMEMORY);
+		}
+		receive(self, to, bytes, size, shown, number != 0, number);
+	}
+}
+
+static BYTE *gather(const DPN_BUFFER_DESC *buffers, DWORD count, DWORD *size)
+{
+	DWORD index;
+	BYTE *made, *at;
+	for (*size = 0, index = 0; index < count; ++index)
+		*size += buffers[index].dwBufferSize;
+	if ((at = made = make_room(*size + 1)))
+		for (index = 0; index < count; at += buffers[index++].dwBufferSize)
+			memcpy(at, buffers[index].pBufferData, buffers[index].dwBufferSize);
+	return made;
+}
+
+static HRESULT check_send(const session *self, const DPN_BUFFER_DESC *buffers, DWORD count, const DPNHANDLE *handle, DWORD flags)
+{
+	DWORD index;
+	if (!buffers || !count)
+		return DPNERR_INVALIDPARAM;
+	for (index = 0; index < count; ++index)
+		if (buffers[index].dwBufferSize && !buffers[index].pBufferData)
+			return DPNERR_INVALIDPOINTER;
+	if (!(flags & DPNSEND_SYNC) && !(flags & DPNSEND_NOCOMPLETE) && !handle)
+		return DPNERR_INVALIDPARAM;
+	if ((flags & DPNSEND_PRIORITY_LOW && flags & DPNSEND_PRIORITY_HIGH) || (flags & DPNSEND_NOCOMPLETE && flags & (DPNSEND_NOCOPY | DPNSEND_COMPLETEONPROCESS)) ||
+		(flags & DPNSEND_COMPLETEONPROCESS && !(flags & DPNSEND_GUARANTEED)))
+		return DPNERR_INVALIDFLAGS;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	return self->state == JOINS ? DPNERR_CONNECTING : (self->state != PLAYS && self->state != HOSTS) || !self->own ? DPNERR_NOCONNECTION : DPN_OK;
+}
