@@ -183,3 +183,100 @@ HRESULT session_change_group(session *self, DWORD kind, DPNID group, DPNID playe
 
 /* The info of a player and that of a group look the same. */
 C_ASSERT(sizeof(DPN_PLAYER_INFO) == sizeof(DPN_GROUP_INFO) && FIELD_OFFSET(DPN_PLAYER_INFO, dwPlayerFlags) == FIELD_OFFSET(DPN_GROUP_INFO, dwGroupFlags));
+
+static HRESULT show_info(const entry *one, DWORD flags, DPN_PLAYER_INFO *out, DWORD *size)
+{
+	const DWORD names = text_size(one->name), needed = sizeof *out + names + one->data_size;
+	const BOOL fits = *size >= needed;
+	BYTE *const at = (BYTE *)(out + 1);
+	*size = needed;
+	if (!fits)
+		return DPNERR_BUFFERTOOSMALL;
+	*out = (DPN_PLAYER_INFO){.dwSize = sizeof *out, .dwInfoFlags = DPNINFO_NAME | DPNINFO_DATA, .dwDataSize = one->data_size, .dwPlayerFlags = flags};
+	if (names)
+		out->pwszName = memcpy(at, one->name, names);
+	if (one->data_size)
+		out->pvData = memcpy(at + names, one->data, one->data_size);
+	return DPN_OK;
+}
+
+HRESULT session_get_info(session *self, DPNID id, DPN_PLAYER_INFO *out, DWORD *size)
+{
+	const entry *one;
+	if (!size || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	one = self->role == IS_CLIENT ? self->host : player_of(self, id);
+	if (!one)
+		return leave(self, not_there(self, DPNERR_INVALIDPLAYER));
+	return leave(self, show_info(one, (one == self->own ? DPNPLAYER_LOCAL : 0) | (one == self->host ? DPNPLAYER_HOST : 0), out, size));
+}
+
+HRESULT session_get_group(session *self, DPNID id, DPN_GROUP_INFO *out, DWORD *size)
+{
+	const entry *one;
+	if (!size || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!(one = group_of(self, id)))
+		return leave(self, not_there(self, DPNERR_INVALIDGROUP));
+	return leave(self, show_info(one, one->flags & ENTRY_AUTODESTRUCT ? DPNGROUP_AUTODESTRUCT : 0, (DPN_PLAYER_INFO *)out, size));
+}
+
+/* Writes as many as fit, and says how many there are. */
+static HRESULT end_list(DWORD *count, DWORD found)
+{
+	const BOOL fits = *count >= found;
+	*count = found;
+	return fits ? DPN_OK : DPNERR_BUFFERTOOSMALL;
+}
+
+HRESULT session_list(session *self, DPNID *out, DWORD *count, DWORD flags)
+{
+	const entry *one;
+	DWORD found = 0;
+	if (!count || (*count && !out))
+		return DPNERR_INVALIDPOINTER;
+	if (!(flags & (DPNENUM_PLAYERS | DPNENUM_GROUPS)))
+		return DPNERR_INVALIDFLAGS;
+	EnterCriticalSection(&self->lock);
+	if (!self->own)
+		return leave(self, not_there(self, DPNERR_NOCONNECTION));
+	for (one = self->entries; one; one = one->next) {
+		if (!one->shown || !(flags & (one->flags & ENTRY_GROUP ? DPNENUM_GROUPS : DPNENUM_PLAYERS)))
+			continue;
+		if (found < *count)
+			out[found] = one->id;
+		++found;
+	}
+	return leave(self, end_list(count, found));
+}
+
+HRESULT session_members(session *self, DPNID group, DPNID *out, DWORD *count)
+{
+	const membership *each;
+	DWORD found = 0;
+	if (!count || (*count && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!group_of(self, group))
+		return leave(self, not_there(self, DPNERR_INVALIDGROUP));
+	for (each = self->memberships; each; each = each->next)
+		if (each->group->id == group) {
+			if (found < *count)
+				out[found] = each->player->id;
+			++found;
+		}
+	return leave(self, end_list(count, found));
+}
+
+HRESULT session_context(session *self, DPNID id, BOOL group, void **out)
+{
+	const entry *one;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	one = group ? group_of(self, id) : player_of(self, id);
+	*out = one ? one->context : NULL;
+	return leave(self, one ? DPN_OK : not_there(self, group ? DPNERR_INVALIDGROUP : DPNERR_INVALIDPLAYER));
+}
