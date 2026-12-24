@@ -189,3 +189,96 @@ static BOOL read_region(const chunk *list, sound *const *sounds, DWORD count, co
 
 /* The bank of a file as the byte of a patch that names it: the coarse number above the fine one, and drums at the top. */
 static DWORD patch_of(DWORD bank, DWORD program) { return (bank & 0x80000000) | (bank & 0x7f7f) << 8 | (program & 0x7f); }
+
+static instrument *read_instrument(const chunk *list, sound *const *sounds, DWORD count)
+{
+	struct { DWORD regions, bank, program; } header;
+	shape usual = {.sustain = 1};
+	instrument *made;
+	chunk part, inner;
+	DWORD at = 0, room;
+	if (!find_chunk(list, mmioFOURCC('i', 'n', 's', 'h'), 0, &part))
+		return NULL;
+	read_struct(&part, &header, sizeof header);
+	if (find_chunk(list, FOURCC_LIST, mmioFOURCC('l', 'a', 'r', 't'), &part) || find_chunk(list, FOURCC_LIST, mmioFOURCC('l', 'a', 'r', '2'), &part))
+		read_shape(&part, &usual);
+	if (!find_chunk(list, FOURCC_LIST, mmioFOURCC('l', 'r', 'g', 'n'), &part))
+		return NULL;
+	room = count_lists(&part, mmioFOURCC('r', 'g', 'n', ' ')) + count_lists(&part, mmioFOURCC('r', 'g', 'n', '2'));
+	if (!(made = LocalAlloc(LPTR, sizeof *made + room * sizeof(region))))
+		return NULL;
+	made->references = 1;
+	made->patch = patch_of(header.bank, header.program);
+	while (next_chunk(&part, &at, &inner))
+		if (inner.name == FOURCC_LIST && (inner.type == mmioFOURCC('r', 'g', 'n', ' ') || inner.type == mmioFOURCC('r', 'g', 'n', '2')))
+			made->count += read_region(&inner, sounds, count, &usual, &made->regions[made->count]);
+	if (find_chunk(list, FOURCC_LIST, mmioFOURCC('I', 'N', 'F', 'O'), &part) && find_chunk(&part, mmioFOURCC('I', 'N', 'A', 'M'), 0, &inner))
+		made->name[MultiByteToWideChar(CP_ACP, 0, (const char *)inner.data, (int)inner.size, made->name, DMUS_MAX_NAME - 1)] = 0;
+	return made;
+}
+
+/* ---- IDirectMusicInstrument ---- */
+
+typedef struct {
+	thing thing;
+	instrument *held;
+	DWORD patch;
+} instrument_thing;
+
+static HRESULT WINAPI instrument_patch(IDirectMusicInstrument *self, DWORD *out)
+{
+	return out ? (*out = ((instrument_thing *)self)->patch, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI instrument_set_patch(IDirectMusicInstrument *self, DWORD patch)
+{
+	((instrument_thing *)self)->patch = patch;
+	return S_OK;
+}
+
+static IDirectMusicInstrumentVtbl instrument_table = {IDENTITY(IDirectMusicInstrument), instrument_patch, instrument_set_patch};
+
+static void destroy_instrument(thing *self) { drop_instrument(((instrument_thing *)self)->held); }
+
+static const IID *const instrument_faces[] = {&IID_IDirectMusicInstrument, NULL};
+static const kind instrument_kind = {.faces = instrument_faces, .destroy = destroy_instrument};
+
+static HRESULT new_instrument(instrument *held, IDirectMusicInstrument **out)
+{
+	instrument_thing *const made = new_thing(sizeof *made, &instrument_kind, &instrument_table);
+	if (!(*out = (IDirectMusicInstrument *)made))
+		return E_OUTOFMEMORY;
+	made->held = held;
+	made->patch = held->patch;
+	InterlockedIncrement(&held->references);
+	return S_OK;
+}
+
+instrument *instrument_of(IDirectMusicInstrument *face)
+{
+	instrument_thing *const mine = known(face, &instrument_kind);
+	return mine ? mine->held : NULL;
+}
+
+/* ---- IDirectMusicCollection ---- */
+
+typedef struct {
+	thing thing;
+	DWORD count;
+	instrument **instruments;
+	/* The one of the General MIDI sounds, whose instruments have no regions. */
+	BOOL general;
+} collection;
+
+static HRESULT WINAPI collection_get(IDirectMusicCollection *self, DWORD patch, IDirectMusicInstrument **out)
+{
+	const collection *const mine = (collection *)self;
+	DWORD index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	for (index = 0; index < mine->count; ++index)
+		if (mine->instruments[index]->patch == patch)
+			return new_instrument(mine->instruments[index], out);
+	return DMUS_E_INVALIDPATCH;
+}
