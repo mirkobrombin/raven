@@ -308,6 +308,99 @@ bool NativeX86Loader::release(uint64_t handle)
 	return true;
 }
 
+void NativeX86Loader::unmap(PEModule &module)
+{
+	if (tls)
+		tls->remove(module);
+	if (unmapped_hook)
+		unmapped_hook(module);
+	process.unmap_image(module.loaded.base());
+	modules.remove(module);
+}
+
+// The libraries that nothing holds any more: not the program, not a library that stays, by its imports or their forwarders.
+std::vector<PEModule *> NativeX86Loader::take_unreachable()
+{
+	std::set<const PEModule *> reachable;
+	std::vector<const PEModule *> pending;
+	const auto reach = [&](const PEModule *module) {
+		if (reachable.insert(module).second)
+			pending.push_back(module);
+	};
+	for (const auto &[name, module] : modules.all())
+		if (!leaving.contains(module.get()) && std::find(visiting.begin(), visiting.end(), module.get()) == visiting.end())
+			reach(module.get());
+	for (const auto &[path, item] : held)
+		reach(item.module);
+	while (!pending.empty()) {
+		const auto *module = pending.back();
+		pending.pop_back();
+		for (const auto &symbol : module->imports) {
+			// A library the program starts with can name what this runtime does not have; that leads nowhere.
+			try {
+				for (const auto *dependency : modules.resolution_path(symbol))
+					reach(dependency);
+			} catch (const std::runtime_error &) {
+			}
+		}
+	}
+	std::vector<PEModule *> gone;
+	for (auto item = visiting.rbegin(); item != visiting.rend(); ++item)
+		if (!reachable.contains(*item))
+			gone.push_back(*item);
+	std::erase_if(visiting, [&](const auto *item) { return !reachable.contains(item); });
+	return gone;
+}
+
+void NativeX86Loader::drop_unreachable()
+{
+	const auto gone = take_unreachable();
+	// A library can free another one as it is told: it is no longer among those that hold others then.
+	leaving.insert(gone.begin(), gone.end());
+	for (auto *module : gone) {
+		if (started_hook)
+			started_hook(*module, false);
+		const uint64_t arguments[] = {module->loaded.base(), 0, 0};
+		const auto tell = [&](uint64_t address) {
+			if (const auto result = call(address, arguments); result.stop != NativeStop::returned)
+				throw result;
+		};
+		if (tls)
+			for (const auto callback : tls->callbacks(*module))
+				tell(callback);
+		if (module->image.entry)
+			tell(module->loaded.base() + module->image.entry);
+	}
+	for (auto *module : gone) {
+		leaving.erase(module);
+		unmap(*module);
+	}
+}
+
+// Another reference to a library already in the process. Those of the program itself and of the runtime stay in any case.
+void NativeX86Loader::hold_again(PEModule &module)
+{
+	if (std::find(visiting.begin(), visiting.end(), &module) == visiting.end())
+		return;
+	for (auto &[path, item] : held)
+		if (item.module == &module) {
+			++item.references;
+			return;
+		}
+	held[lowered(module.file.string())] = {&module, 1};
+}
+
+void NativeX86Loader::reference(uint64_t base, bool pin)
+{
+	const auto found = std::find_if(visiting.begin(), visiting.end(), [&](const auto *item) { return item->loaded.base() == base; });
+	if (found == visiting.end())
+		return;
+	if (pin)
+		visiting.erase(found);
+	else
+		hold_again(**found);
+}
+
 uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_flags)
 {
 	if (!call)
