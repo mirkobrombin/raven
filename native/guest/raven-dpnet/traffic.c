@@ -250,3 +250,51 @@ static HRESULT check_send(const session *self, const DPN_BUFFER_DESC *buffers, D
 		return DPNERR_UNINITIALIZED;
 	return self->state == JOINS ? DPNERR_CONNECTING : (self->state != PLAYS && self->state != HOSTS) || !self->own ? DPNERR_NOCONNECTION : DPN_OK;
 }
+
+HRESULT session_send(session *self, DPNID to, const DPN_BUFFER_DESC *buffers, DWORD count, DWORD patience, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	const BOOL waits = (flags & DPNSEND_SYNC) != 0;
+	entry *target, *one;
+	const membership *each;
+	operation *what;
+	HRESULT status;
+	DWORD size;
+	BYTE *bytes;
+	EnterCriticalSection(&self->lock);
+	/* A client talks to nobody but the server. */
+	target = self->role == IS_CLIENT ? self->host : entry_of(self, to);
+	if (SUCCEEDED(status = check_send(self, buffers, count, handle, flags)) && to && !target)
+		status = DPNERR_INVALIDPLAYER;
+	if (FAILED(status)) {
+		LeaveCriticalSection(&self->lock);
+		return status;
+	}
+	bytes = gather(buffers, count, &size);
+	what = bytes ? new_operation(self, DOES_SEND, context, waits) : NULL;
+	if (!what) {
+		LeaveCriticalSection(&self->lock);
+		give_back(bytes);
+		return DPNERR_OUTOFMEMORY;
+	}
+	what->quiet = !waits && flags & DPNSEND_NOCOMPLETE;
+	what->guaranteed = (flags & DPNSEND_GUARANTEED) != 0;
+	if (flags & DPNSEND_NOCOPY && (what->buffers = copy_bytes(buffers, count * sizeof *buffers)))
+		what->buffer_count = count;
+	if (handle)
+		*handle = waits ? 0 : what->handle;
+	what->left = 1;
+	if (target && !(target->flags & ENTRY_GROUP))
+		send_to_entry(self, target, what, bytes, size, patience, flags);
+	else if (target) {
+		for (each = self->memberships; each; each = each->next)
+			if (each->group == target)
+				send_to_entry(self, each->player, what, bytes, size, patience, flags);
+	} else
+		for (one = self->entries; one; one = one->next)
+			if (!(one->flags & ENTRY_GROUP))
+				send_to_entry(self, one, what, bytes, size, patience, flags);
+	give_back(bytes);
+	piece_done(self, what, DPN_OK);
+	SetEvent(self->wakes);
+	return leave_operation(self, waits ? what : NULL);
+}
