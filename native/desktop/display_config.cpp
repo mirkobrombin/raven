@@ -133,3 +133,66 @@ std::vector<uint8_t> device_information(uint32_t kind, std::pair<uint32_t, uint3
 }
 
 }
+
+void register_display_config(ApiRegistry &registry, std::function<std::pair<uint32_t, uint32_t>()> screen)
+{
+	registry.add("GetDisplayConfigBufferSizes", 3, [](ApiCall &call) {
+		if (!call[1] || !call[2] || !valid_query(call.u32(0))) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[1], path_count);
+		call.store<uint32_t>(call[2], mode_count);
+		call.ret(0);
+	});
+	registry.add("QueryDisplayConfig", 6, [screen](ApiCall &call) {
+		// The topology is asked for with the stored configuration only, and there is one: the monitor by itself.
+		const bool stored = call.u32(0) & database_current;
+		if (!call[1] || !call[2] || !call[3] || !call[4] || !valid_query(call.u32(0)) || stored != (call[5] != 0)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		if (call.load<uint32_t>(call[1]) < path_count || call.load<uint32_t>(call[3]) < mode_count) {
+			call.ret(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[2], display_path().bytes);
+		call.write(call[4], display_modes(screen()));
+		call.store<uint32_t>(call[1], path_count);
+		call.store<uint32_t>(call[3], mode_count);
+		constexpr uint32_t internal_only = 1;
+		if (stored)
+			call.store<uint32_t>(call[5], internal_only);
+		call.ret(0);
+	});
+	registry.add("DisplayConfigGetDeviceInfo", 1, [screen](ApiCall &call) {
+		constexpr size_t header = 20;
+		if (!call[0] || call.load<uint32_t>(call[0] + 4) < header) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto bytes = device_information(call.load<uint32_t>(call[0]), screen());
+		if (bytes.empty()) {
+			call.ret(error_not_supported);
+			return;
+		}
+		if (call.load<uint32_t>(call[0] + 4) < bytes.size()) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		if (call.load<uint64_t>(call[0] + 8) != gpu_adapter_luid || call.load<uint32_t>(call[0] + 16) != 0) {
+			call.ret(error_generic);
+			return;
+		}
+		call.write(call[0] + header, std::span(bytes).subspan(header));
+		call.ret(0);
+	});
+	// The arrangement of the monitors is the host's: asking whether a change would do is answered, making one is not allowed.
+	registry.add("SetDisplayConfig", 5, [](ApiCall &call) {
+		constexpr uint32_t validate = 0x40;
+		call.ret(call.u32(4) & validate ? 0 : error_access_denied);
+	});
+	registry.add("DisplayConfigSetDeviceInfo", 1, [](ApiCall &call) { call.ret(call[0] ? error_access_denied : error_invalid_parameter); });
+}
+
+}
