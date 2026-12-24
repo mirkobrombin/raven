@@ -187,3 +187,96 @@ static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type)
 	}
 	return FALSE;
 }
+
+static void output_buffers(pin *self, ALLOCATOR_PROPERTIES *wanted)
+{
+	const BITMAPINFOHEADER *const picture = picture_of(&self->type);
+	const LONG size = picture ? (LONG)picture_bytes(picture_index(&self->type.subtype), picture->biWidth, magnitude(picture->biHeight)) :
+		(LONG)max(((const WAVEFORMATEX *)self->type.pbFormat)->nAvgBytesPerSec / 8, 4096);
+	wanted->cbBuffer = max(wanted->cbBuffer, size);
+	wanted->cBuffers = max(wanted->cBuffers, picture ? 2 : 4);
+}
+
+/* What the host is asked for: each stream as its pin is connected. */
+static RavenMediaChoice choice_of(const output *stream)
+{
+	RavenMediaChoice choice = {0};
+	const AM_MEDIA_TYPE *const type = &stream->pin.type;
+	if (!stream->pin.peer)
+		return choice;
+	choice.kind = RAVEN_MEDIA_DECODED;
+	if (stream->about.video)
+		choice.format = pictures[picture_index(&type->subtype)].format;
+	else {
+		const WAVEFORMATEX *const format = (const WAVEFORMATEX *)type->pbFormat;
+		choice.format = same(&type->subtype, &MEDIASUBTYPE_IEEE_FLOAT) ? RAVEN_MEDIA_FLOAT : RAVEN_MEDIA_PCM;
+		choice.rate = format->nSamplesPerSec;
+		choice.channels = format->nChannels;
+		choice.bits = format->wBitsPerSample;
+	}
+	return choice;
+}
+
+/* ---- the streams ---- */
+
+static BOOL grow(output *self, SIZE_T size)
+{
+	if (self->room >= size)
+		return TRUE;
+	LocalFree(self->bytes);
+	self->bytes = LocalAlloc(LMEM_FIXED, size);
+	self->room = self->bytes ? size : 0;
+	return self->bytes != NULL;
+}
+
+/* The next sample of the stream, in `bytes`. S_FALSE after the last one; VFW_E_WRONG_STATE once the stream shall stop. */
+static HRESULT take(splitter *self, output *stream, RavenMediaSampleAbout *about)
+{
+	HRESULT status = S_FALSE;
+	DWORD state = RAVEN_MEDIA_ENDED;
+	EnterCriticalSection(&self->lock);
+	while (!self->leaving) {
+		const ULONG seen = self->turn;
+		LeaveCriticalSection(&self->lock);
+		state = RavenMediaTake(self->media, stream->index, about, NULL, 0);
+		EnterCriticalSection(&self->lock);
+		if (state != RAVEN_MEDIA_WAITING)
+			break;
+		while (seen == self->turn && !self->leaving)
+			SleepConditionVariableCS(&self->changed, &self->lock, INFINITE);
+	}
+	if (self->leaving)
+		status = VFW_E_WRONG_STATE;
+	LeaveCriticalSection(&self->lock);
+	if (status != S_FALSE || state == RAVEN_MEDIA_ENDED)
+		return status;
+	if (state == RAVEN_MEDIA_FAILED)
+		return VFW_E_INVALID_FILE_FORMAT;
+	if (!grow(stream, about->size + 1))
+		return E_OUTOFMEMORY;
+	return RavenMediaTake(self->media, stream->index, about, stream->bytes, about->size ? about->size : 1) == RAVEN_MEDIA_READY ? S_OK : E_FAIL;
+}
+
+/* Pictures of colours start with their last line, unless the type says otherwise. */
+static void copy_picture(const pin *self, const BYTE *from, BYTE *to, LONG size)
+{
+	const BITMAPINFOHEADER *const picture = picture_of(&self->type);
+	const int index = picture_index(&self->type.subtype);
+	const LONG stride = stride_of(index, picture->biWidth);
+	LONG line;
+	if (pictures[index].bits == 12 || picture->biHeight < 0 || same(&self->type.subtype, &MEDIASUBTYPE_YUY2) ||
+		same(&self->type.subtype, &MEDIASUBTYPE_UYVY)) {
+		memcpy(to, from, size);
+		return;
+	}
+	for (line = 0; line < picture->biHeight && (line + 1) * stride <= size; ++line)
+		memcpy(to + (picture->biHeight - 1 - line) * stride, from + line * stride, stride);
+}
+
+/* How much of a sample of sound lies before the place that was sought, in whole blocks. */
+static DWORD early_bytes(const output *stream, const RavenMediaSampleAbout *about, const WAVEFORMATEX *format)
+{
+	const LONGLONG early = about->time >= 0 ? stream->pin.start - about->time : 0;
+	const LONGLONG bytes = early > 0 ? early * format->nAvgBytesPerSec / 10000000 : 0;
+	return (DWORD)min(bytes - bytes % format->nBlockAlign, about->size);
+}
