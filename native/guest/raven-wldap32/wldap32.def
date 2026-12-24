@@ -194,3 +194,55 @@ EXPORTS
 	ldap_rename_ext_s = ldap_rename_ext_sA @186
 	ldap_rename_ext_sA @187
 	ldap_rename_ext_sW @188
+	ldap_result @40
+	ldap_result2error @21
+	ldap_sasl_bindA @315
+	ldap_sasl_bindW @313
+	ldap_sasl_bind_sA @316
+	ldap_sasl_bind_sW @314
+	ldap_search = ldap_searchA @43
+	ldap_searchA @189
+	ldap_searchW @190
+	ldap_search_abandon_page @191
+	ldap_search_ext = ldap_search_extA @192
+	ldap_search_extA @193
+	ldap_search_extW @194
+	ldap_search_ext_s = ldap_search_ext_sA @195
+	ldap_search_ext_sA @196
+	ldap_search_ext_sW @203
+	ldap_search_init_page = ldap_search_init_pageA @204
+	ldap_search_init_pageA @205
+	ldap_search_init_pageW @206
+	ldap_search_s = ldap_search_sA @50
+	ldap_search_sA @207
+	ldap_search_sW @208
+	ldap_search_st = ldap_search_stA @51
+	ldap_search_stA @209
+	ldap_search_stW @210
+	ldap_set_dbg_flags @198
+	ldap_set_dbg_routine @199
+	ldap_set_option = ldap_set_optionA @211
+	ldap_set_optionA @212
+	ldap_set_optionW @14
+	ldap_simple_bind = ldap_simple_bindA @59
+	ldap_simple_bindA @213
+	ldap_simple_bindW @214
+	ldap_simple_bind_s = ldap_simple_bind_sA @60
+	ldap_simple_bind_sA @215
+	ldap_simple_bind_sW @216
+	ldap_sslinit = ldap_sslinitA @217
+	ldap_sslinitA @218
+	ldap_sslinitW @219
+	ldap_start_tls_sA @330
+	ldap_start_tls_sW @329
+	ldap_startup @201
+	ldap_stop_tls_s @331
+	ldap_ufn2dn = ldap_ufn2dnA @220
+	ldap_ufn2dnA @221
+	ldap_ufn2dnW @222
+	ldap_unbind @13
+	ldap_unbind_s @46
+	ldap_value_free = ldap_value_freeA @38
+	ldap_value_freeA @223
+	ldap_value_freeW @224
+	ldap_value_free_len @79
