@@ -81,3 +81,97 @@ void release_connection(connection *self)
 }
 
 /* ---- opening ---- */
+
+static LDAP *open_connection(const void *hosts, BOOL narrow, ULONG port, BOOL secure, BOOL datagrams, BOOL now)
+{
+	char *const text = to_utf8(hosts, narrow);
+	connection *const made = new_connection(text, port, secure);
+	ULONG status = LDAP_NO_MEMORY;
+	give_back(text);
+	if (made) {
+		made->datagrams = datagrams;
+		status = now ? open_wire(made, INFINITE) : LDAP_SUCCESS;
+	}
+	set_last_error(status);
+	if (status && made) {
+		release_connection(made);
+		return NULL;
+	}
+	return made ? &made->public : NULL;
+}
+
+LDAP *__cdecl ldap_initW(const PWCHAR host, ULONG port) { return open_connection(host, FALSE, port, FALSE, FALSE, FALSE); }
+LDAP *__cdecl ldap_initA(const PCHAR host, ULONG port) { return open_connection(host, TRUE, port, FALSE, FALSE, FALSE); }
+LDAP *__cdecl ldap_openW(const PWCHAR host, ULONG port) { return open_connection(host, FALSE, port, FALSE, FALSE, TRUE); }
+LDAP *__cdecl ldap_openA(const PCHAR host, ULONG port) { return open_connection(host, TRUE, port, FALSE, FALSE, TRUE); }
+LDAP *__cdecl ldap_sslinitW(PWCHAR host, ULONG port, int secure) { return open_connection(host, FALSE, port, secure != 0, FALSE, FALSE); }
+LDAP *__cdecl ldap_sslinitA(PCHAR host, ULONG port, int secure) { return open_connection(host, TRUE, port, secure != 0, FALSE, FALSE); }
+LDAP *__cdecl cldap_openW(PWCHAR host, ULONG port) { return open_connection(host, FALSE, port, FALSE, TRUE, TRUE); }
+LDAP *__cdecl cldap_openA(PCHAR host, ULONG port) { return open_connection(host, TRUE, port, FALSE, TRUE, TRUE); }
+
+static DWORD wait_of(const struct l_timeval *timeout) { return timeout ? (DWORD)timeout->tv_sec * 1000 + (DWORD)timeout->tv_usec / 1000 : INFINITE; }
+
+ULONG __cdecl ldap_connect(LDAP *ld, struct l_timeval *timeout)
+{
+	connection *const self = connection_of(ld);
+	return self ? report(self, self->connected ? LDAP_SUCCESS : open_wire(self, wait_of(timeout))) : LDAP_PARAM_ERROR;
+}
+
+ULONG __cdecl ldap_unbind(LDAP *ld)
+{
+	connection *const self = connection_of(ld);
+	if (!self)
+		return LDAP_PARAM_ERROR;
+	if (self->connected && !self->lost) {
+		draft what;
+		if (!begin_request(self, &what, (BYTE)LDAP_UNBIND_CMD)) {
+			put_bytes(&what.to, (BYTE)LDAP_UNBIND_CMD, NULL, 0);
+			send_request(self, &what, NULL, FALSE, NULL);
+		}
+	}
+	release_connection(self);
+	set_last_error(LDAP_SUCCESS);
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_unbind_s(LDAP *ld) { return ldap_unbind(ld); }
+
+/* ---- TLS over a connection that is open ---- */
+
+static ULONG begin_tls(LDAP *ld, ULONG *server, LDAPMessage **result, void *const *controls, BOOL narrow)
+{
+	connection *const self = connection_of(ld);
+	LDAPMessage *answer = NULL;
+	draft what;
+	ULONG status, id = 0;
+	if (result)
+		*result = NULL;
+	if (server)
+		*server = LDAP_SUCCESS;
+	if (!self)
+		return LDAP_PARAM_ERROR;
+	if (self->tls.works || self->signature.works)
+		return report(self, LDAP_OPERATIONS_ERROR);
+	if (!(status = begin_request(self, &what, (BYTE)LDAP_EXTENDED_CMD))) {
+		put_text(&what.to, 0x80, LDAP_START_TLS_OID);
+		status = send_request(self, &what, controls, narrow, &id);
+	}
+	status = finish_request(self, status, &id, &answer);
+	if (status && server && answer) {
+		*server = status;
+		status = LDAP_OTHER;
+	}
+	if (!status)
+		status = start_tls(self, INFINITE);
+	if (result)
+		*result = answer;
+	else
+		ldap_msgfree(answer);
+	return report(self, status);
+}
+
+ULONG __cdecl ldap_start_tls_sW(PLDAP ld, PULONG server, LDAPMessage **result, PLDAPControlW *controls, PLDAPControlW *own)
+{
+	(void)own;
+	return begin_tls(ld, server, result, (void **)controls, FALSE);
+}
