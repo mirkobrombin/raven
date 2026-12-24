@@ -442,3 +442,95 @@ static HRESULT WINAPI hear_lobby(void *context, DWORD kind, void *message)
 		note(self, (event){kind}, NULL);
 	return DPN_OK;
 }
+
+/* The game that the lobby started. */
+static int play_game(IDirectPlay8LobbiedApplication *game, DPNHANDLE *handle)
+{
+	event one;
+	CHECK(IDirectPlay8LobbiedApplication_Initialize(game, &lobby_ear, hear_lobby, handle, 0) == S_OK && *handle);
+	/* The lobby is heard before the game goes on. */
+	CHECK(!heard_nothing(&lobby_ear, DPL_MSGID_CONNECT));
+	CHECK(hears(&lobby_ear, DPL_MSGID_CONNECT, &one) && one.number && one.id == *handle && one.size == 5 && !lstrcmpA(one.bytes, "data"));
+	CHECK(hears(&lobby_ear, DPL_MSGID_RECEIVE, &one) && !lstrcmpA(one.bytes, "ready?"));
+	CHECK(IDirectPlay8LobbiedApplication_UpdateStatus(game, *handle, DPLSESSION_CONNECTED, 0) == S_OK);
+	return 0;
+}
+
+static void run_game(void)
+{
+	IDirectPlay8LobbiedApplication *game;
+	DPNHANDLE handle = 0;
+	event one;
+	int line;
+	if (FAILED(CoCreateInstance(&CLSID_DirectPlay8LobbiedApplication, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8LobbiedApplication, (void **)&game)))
+		return;
+	line = play_game(game, &handle);
+	IDirectPlay8LobbiedApplication_Send(game, handle, (BYTE *)&line, sizeof line, 0);
+	hears(&lobby_ear, DPL_MSGID_DISCONNECT, &one);
+	IDirectPlay8LobbiedApplication_Release(game);
+}
+
+static int check_lobby(void)
+{
+	WCHAR path[MAX_PATH], file[MAX_PATH], options[] = L"game", title[] = L"Raven game";
+	DPL_PROGRAM_DESC program = {.dwSize = sizeof program, .guidApplication = OUR_GAME, .pwszApplicationName = title, .pwszCommandLine = options};
+	DPL_CONNECTION_SETTINGS settings = {.dwSize = sizeof settings, .dwFlags = DPLCONNECTSETTINGS_HOST, .pwszPlayerName = L"Somebody"};
+	DPL_CONNECT_INFO connect = {.dwSize = sizeof connect, .dwFlags = DPLCONNECT_LAUNCHNEW, .guidApplication = OUR_GAME, .pdplConnectionSettings = &settings,
+		.pvLobbyConnectData = "data", .dwLobbyConnectDataSize = 5};
+	union {
+		DPL_APPLICATION_INFO one;
+		BYTE room[512];
+	} found;
+	IDirectPlay8LobbiedApplication *game;
+	IDirectPlay8LobbyClient *lobby;
+	DWORD size = sizeof found, count = 0, index;
+	DPNHANDLE handle, none = 1;
+	event one;
+	GUID identity = OUR_GAME;
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	for (index = lstrlenW(path); index && path[index - 1] != '\\'; --index)
+		;
+	lstrcpyW(file, path + index);
+	path[index] = 0;
+	program.pwszExecutablePath = program.pwszCurrentDirectory = path;
+	program.pwszExecutableFilename = file;
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8LobbiedApplication, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8LobbiedApplication, (void **)&game) == S_OK);
+	CHECK(IDirectPlay8LobbiedApplication_Initialize(game, &lobby_ear, hear_lobby, &none, 0) == S_OK && !none);
+	CHECK(IDirectPlay8LobbiedApplication_RegisterProgram(game, &program, 0) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8LobbyClient, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8LobbyClient, (void **)&lobby) == S_OK);
+	CHECK(IDirectPlay8LobbyClient_Initialize(lobby, &lobby_ear, hear_lobby, 0) == S_OK);
+	CHECK(IDirectPlay8LobbyClient_EnumLocalPrograms(lobby, &identity, found.room, &size, &count, 0) == S_OK && count == 1);
+	CHECK(!lstrcmpW(found.one.pwszApplicationName, title) && found.one.dwNumRunning == 1 && !found.one.dwNumWaiting);
+	settings.dpnAppDesc = (DPN_APPLICATION_DESC){.dwSize = sizeof settings.dpnAppDesc, .guidApplication = OUR_GAME, .pwszSessionName = session_name};
+	CHECK(new_address(L"127.0.0.1", PORT, &settings.pdp8HostAddress) == S_OK);
+	CHECK(IDirectPlay8LobbyClient_ConnectApplication(lobby, &connect, NULL, &handle, 20000, 0) == S_OK && handle);
+	IDirectPlay8Address_Release(settings.pdp8HostAddress);
+	CHECK(IDirectPlay8LobbyClient_Send(lobby, handle, (BYTE *)"ready?", 7, 0) == S_OK);
+	CHECK(hears(&lobby_ear, DPL_MSGID_RECEIVE, &one) && one.size == sizeof(int));
+	if (*(const int *)one.bytes)
+		return *(const int *)one.bytes;
+	CHECK(hears(&lobby_ear, DPL_MSGID_SESSION_STATUS, &one) && one.number == DPLSESSION_CONNECTED);
+	CHECK(IDirectPlay8LobbyClient_ReleaseApplication(lobby, handle, 0) == S_OK);
+	CHECK(IDirectPlay8LobbiedApplication_UnRegisterProgram(game, &identity, 0) == S_OK);
+	CHECK(!IDirectPlay8LobbyClient_Release(lobby) && !IDirectPlay8LobbiedApplication_Release(game));
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const WCHAR *const line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	DWORD index;
+	int failed;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	for (index = 0; index < 3; ++index)
+		InitializeCriticalSection(&ears[index].lock);
+	InitializeCriticalSection(&lobby_ear.lock);
+	if (length > 4 && !lstrcmpW(line + length - 4, L"game")) {
+		run_game();
+		return 0;
+	}
+	if ((failed = check_addresses()) || (failed = check_peers()) || (failed = check_server()) || (failed = check_lobby()))
+		return failed;
+	return 0;
+}
