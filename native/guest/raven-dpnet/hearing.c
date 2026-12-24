@@ -252,3 +252,23 @@ void hear_data(line *self, BYTE *bytes, DWORD size)
 	take_in_order(self);
 	answer(self, poll, soon || kept_packets(self));
 }
+
+void hear_acknowledgment(line *self, BYTE *bytes, DWORD size)
+{
+	ULONGLONG kept, lost;
+	const DWORD at = read_masks(bytes, size, 12, bytes[2] >> 1, &kept, &lost);
+	if (!at)
+		return;
+	if (self->signs != SIGNS_NOTHING && (at + sizeof(ULONGLONG) > size || !is_signed_well(self, bytes[4], bytes, size, at)))
+		return;
+	self->last_heard = GetTickCount();
+	take_acknowledgment(self, bytes[5], kept);
+	if (self->state != LINE_OPEN)
+		return;
+	skip_lost(self, bytes[4], lost);
+	take_in_order(self);
+	if (lost)
+		answer(self, FALSE, TRUE);
+	else if (self->end_heard && self->end_known)
+		finish_line(self, DPN_OK);
+}
