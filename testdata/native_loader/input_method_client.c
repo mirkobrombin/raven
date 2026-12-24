@@ -152,3 +152,45 @@ static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wpara
 	case WM_DESTROY:
 		fail(__LINE__);
 	}
+	return DefWindowProcW(handle, message, wparam, lparam);
+}
+
+/* What imm32 says before any text comes. */
+static void ask(void)
+{
+	const HIMC context = ImmGetContext(window), own = ImmCreateContext();
+	WCHAR name[64];
+	CHECK(context && ImmGetContext(edit) == context && own && own != context);
+	CHECK(ImmGetDefaultIMEWnd(window) && ImmGetDefaultIMEWnd(window) == ImmGetDefaultIMEWnd(NULL));
+	CHECK(ImmAssociateContext(edit, own) == context && ImmGetContext(edit) == own);
+	CHECK(ImmAssociateContextEx(edit, NULL, IACE_DEFAULT) && ImmGetContext(edit) == context && ImmDestroyContext(own));
+	CHECK(!ImmDestroyContext(context) && ImmAssociateContext(game, NULL) == context && !ImmGetContext(game));
+	CHECK(ImmGetOpenStatus(context) && ImmIsIME(GetKeyboardLayout(0)) && ImmGetDescriptionW(GetKeyboardLayout(0), name, 64) && name[0]);
+	CHECK(ImmGetProperty(GetKeyboardLayout(0), IGP_PROPERTY) & IME_PROP_UNICODE);
+	CHECK(ImmGetCompositionStringW(context, GCS_COMPSTR, NULL, 0) == 0);
+}
+
+int raven_entry(void)
+{
+	WNDCLASSW definition = {0};
+	MSG message;
+	definition.lpfnWndProc = window_procedure;
+	definition.hInstance = GetModuleHandleW(NULL);
+	definition.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+	definition.lpszClassName = L"InputMethodTest";
+	CHECK(RegisterClassW(&definition));
+	CHECK((window = CreateWindowExW(0, definition.lpszClassName, L"Input method", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 500, 300, NULL, NULL,
+		definition.hInstance, NULL)));
+	CHECK((edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER, 10, 100, 200, 30, window, (HMENU)1, definition.hInstance, NULL)));
+	CHECK((game = CreateWindowExW(0, definition.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 10, 150, 200, 30, window, NULL, definition.hInstance, NULL)));
+	ask();
+	SetFocus(window);
+	while (GetMessageW(&message, NULL, 0, 0) > 0) {
+		if (message.message == WM_KEYDOWN && message.wParam == VK_PROCESSKEY && message.hwnd == window)
+			CHECK(ImmGetVirtualKey(window) == VK_PROCESSKEY);
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	fail(__LINE__);
+	return 0;
+}
