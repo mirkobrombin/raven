@@ -1530,7 +1530,8 @@ void BlockTranslator::locked(const Instruction &instruction)
 	case Mnemonic::not_: a.mov_imm(s3, ~uint64_t(0)); break;
 	case Mnemonic::neg: break;
 	case Mnemonic::adc: case Mnemonic::sbb: {
-		// A CAS loop on old plus or minus the source and CF (s4), NZCV kept in s6 across it for arithmetic() to read.
+		// A CAS loop on old plus or minus the source and CF (s4), NZCV kept in s6 across it for arithmetic() to read. The loop leaves
+		// NZCV alone, for a casal that faults the second time round.
 		operand = read(instruction.operands[1], s1);
 		a.cset(s4, condition(2), true);
 		a.mrs_nzcv(s6);
@@ -1551,8 +1552,8 @@ void BlockTranslator::locked(const Instruction &instruction)
 		result();
 		a.mov(s2, s0);
 		a.casal(s2, s3, address_register, size);
-		a.sub(a64::zr, s2, s0, Shift::lsl, 0, true, true);
-		a.b(Cond::eq, done);
+		a.eor(s3, s2, s0);
+		a.cbz(s3, done);
 		a.mov(s0, s2);
 		a.b(retry);
 		if (size > 1)
