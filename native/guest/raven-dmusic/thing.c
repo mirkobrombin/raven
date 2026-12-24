@@ -79,3 +79,98 @@ static HRESULT WINAPI object_describe(IDirectMusicObject *self, DMUS_OBJECTDESC 
 	out->dwSize = sizeof *out;
 	return S_OK;
 }
+
+static HRESULT WINAPI object_set(IDirectMusicObject *self, DMUS_OBJECTDESC *given)
+{
+	DMUS_OBJECTDESC *const about = &of_object(self)->about;
+	const DWORD known_parts = DMUS_OBJ_OBJECT | DMUS_OBJ_CLASS | DMUS_OBJ_NAME | DMUS_OBJ_CATEGORY | DMUS_OBJ_FILENAME | DMUS_OBJ_FULLPATH | DMUS_OBJ_URL |
+		DMUS_OBJ_VERSION | DMUS_OBJ_DATE;
+	if (!given)
+		return E_POINTER;
+	if (given->dwValidData & DMUS_OBJ_OBJECT)
+		about->guidObject = given->guidObject;
+	if (given->dwValidData & DMUS_OBJ_NAME)
+		memcpy(about->wszName, given->wszName, sizeof about->wszName);
+	if (given->dwValidData & DMUS_OBJ_CATEGORY)
+		memcpy(about->wszCategory, given->wszCategory, sizeof about->wszCategory);
+	if (given->dwValidData & (DMUS_OBJ_FILENAME | DMUS_OBJ_FULLPATH | DMUS_OBJ_URL))
+		memcpy(about->wszFileName, given->wszFileName, sizeof about->wszFileName);
+	if (given->dwValidData & DMUS_OBJ_VERSION)
+		about->vVersion = given->vVersion;
+	if (given->dwValidData & DMUS_OBJ_DATE)
+		about->ftDate = given->ftDate;
+	about->dwValidData |= given->dwValidData & known_parts;
+	/* The class is the object's own, whatever the caller says. */
+	if (!(given->dwValidData & ~known_parts))
+		return S_OK;
+	given->dwValidData &= known_parts;
+	return S_FALSE;
+}
+
+/* The bytes of the chunk a stream stands at. The stream ends up behind it. */
+static BYTE *read_whole(IStream *stream, chunk *out)
+{
+	DWORD header[2], done = 0, left, read;
+	BYTE *bytes;
+	if (FAILED(IStream_Read(stream, header, sizeof header, &read)) || read != sizeof header)
+		return NULL;
+	if (header[0] == mmioFOURCC('M', 'T', 'h', 'd')) {
+		/* A MIDI file is no RIFF file: it goes on to the end of the stream. */
+		STATSTG stat;
+		LARGE_INTEGER none = {.QuadPart = 0};
+		ULARGE_INTEGER here;
+		if (FAILED(IStream_Stat(stream, &stat, STATFLAG_NONAME)) || FAILED(IStream_Seek(stream, none, STREAM_SEEK_CUR, &here)) ||
+			stat.cbSize.QuadPart < here.QuadPart || stat.cbSize.QuadPart - here.QuadPart > 0x7ffffff0)
+			return NULL;
+		left = (DWORD)(stat.cbSize.QuadPart - here.QuadPart);
+	} else if ((left = header[1]) > 0x7ffffff0) {
+		return NULL;
+	}
+	if (!(bytes = LocalAlloc(LMEM_FIXED, left + sizeof header + 1)))
+		return NULL;
+	memcpy(bytes, header, sizeof header);
+	while (done < left && SUCCEEDED(IStream_Read(stream, bytes + sizeof header + done, left - done, &read)) && read)
+		done += read;
+	if (header[0] == mmioFOURCC('M', 'T', 'h', 'd')) {
+		out->name = header[0];
+		out->type = 0;
+		out->data = bytes;
+		out->size = done + sizeof header;
+		return bytes;
+	}
+	/* What is missing of a file that was cut is just not there. */
+	((DWORD *)bytes)[1] = done;
+	if (first_chunk(bytes, done + sizeof header, out))
+		return bytes;
+	LocalFree(bytes);
+	return NULL;
+}
+
+static HRESULT WINAPI object_parse(IDirectMusicObject *self, IStream *stream, DMUS_OBJECTDESC *out)
+{
+	chunk whole;
+	BYTE *bytes;
+	if (!stream || !out)
+		return E_POINTER;
+	if (!(bytes = read_whole(stream, &whole)))
+		return DMUS_E_CHUNKNOTFOUND;
+	out->dwValidData = DMUS_OBJ_CLASS;
+	out->guidClass = *of_object(self)->kind->identity;
+	read_about(&whole, out);
+	LocalFree(bytes);
+	return S_OK;
+}
+
+static IDirectMusicObjectVtbl object_table = {object_query, object_reference, object_release, object_describe, object_set, object_parse};
+
+/* ---- IPersistStream ---- */
+
+static thing *of_persist(IPersistStream *self) { return CONTAINING_RECORD(self, thing, persist); }
+static HRESULT WINAPI persist_query(IPersistStream *self, REFIID iid, void **out) { return thing_query(of_persist(self), iid, out); }
+static ULONG WINAPI persist_reference(IPersistStream *self) { return thing_reference(of_persist(self)); }
+static ULONG WINAPI persist_release(IPersistStream *self) { return thing_release(of_persist(self)); }
+
+static HRESULT WINAPI persist_class(IPersistStream *self, CLSID *out)
+{
+	return out ? (*out = *of_persist(self)->kind->identity, S_OK) : E_POINTER;
+}
