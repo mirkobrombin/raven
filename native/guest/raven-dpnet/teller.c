@@ -371,3 +371,76 @@ operation *operation_of(session *self, DPNHANDLE handle)
 		one = one->next;
 	return one;
 }
+
+static void drop_operation(session *self, operation *gone)
+{
+	operation **link = &self->operations;
+	while (*link && *link != gone)
+		link = &(*link)->next;
+	if (*link)
+		*link = gone->next;
+	if (gone->waits)
+		CloseHandle(gone->waits);
+	give_back(gone->buffers);
+	give_back(gone);
+}
+
+static void after_sent(session *self, telling *one, HRESULT answer)
+{
+	(void)self, (void)answer;
+	give_back(one->what.sent.pBuffers);
+}
+
+void end_operation(session *self, operation *what, HRESULT status)
+{
+	telling *one;
+	what->status = status;
+	if (what->waits) {
+		/* Everything that came before is told first. */
+		if ((one = new_telling(0, 0))) {
+			one->waits = what->waits;
+			tell(self, one);
+		} else
+			SetEvent(what->waits);
+		return;
+	}
+	if (what->quiet) {
+		drop_operation(self, what);
+		return;
+	}
+	if (what->kind == DOES_SEND) {
+		if ((one = new_telling(DPN_MSGID_SEND_COMPLETE, sizeof one->what.sent))) {
+			one->what.sent.hAsyncOp = what->handle;
+			one->what.sent.pvUserContext = what->context;
+			one->what.sent.hResultCode = status;
+			one->what.sent.dwSendTime = GetTickCount() - what->started;
+			one->what.sent.dwFirstFrameRTT = what->rtt;
+			one->what.sent.dwFirstFrameRetryCount = what->retries;
+			one->what.sent.dwSendCompleteFlags = what->guaranteed ? DPNSENDCOMPLETE_GUARANTEED : 0;
+			one->what.sent.pBuffers = what->buffers;
+			one->what.sent.dwNumBuffers = what->buffer_count;
+			one->after = after_sent;
+			what->buffers = NULL;
+		}
+	} else if ((one = new_telling(DPN_MSGID_ASYNC_OP_COMPLETE, sizeof one->what.complete))) {
+		one->what.complete.hAsyncOp = what->handle;
+		one->what.complete.pvUserContext = what->context;
+		one->what.complete.hResultCode = status;
+	}
+	tell(self, one);
+	drop_operation(self, what);
+}
+
+HRESULT leave_operation(session *self, operation *what)
+{
+	HRESULT status;
+	LeaveCriticalSection(&self->lock);
+	if (!what)
+		return DPNSUCCESS_PENDING;
+	wait_for(self, what->waits);
+	EnterCriticalSection(&self->lock);
+	status = what->status;
+	drop_operation(self, what);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
