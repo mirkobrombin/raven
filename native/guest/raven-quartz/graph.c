@@ -274,3 +274,98 @@ void remove_all(graph *self)
 }
 
 /* ---- going through the filters ---- */
+
+static IBaseFilter *filter_of(IPin *pin)
+{
+	PIN_INFO info;
+	return SUCCEEDED(IPin_QueryPinInfo(pin, &info)) ? info.pFilter : NULL;
+}
+
+/* A pin of the filter in one direction, connected or not; the caller releases it. NULL after the last one. */
+static IPin *pin_at(IBaseFilter *filter, PIN_DIRECTION wanted, BOOL connected, ULONG index)
+{
+	IEnumPins *pins;
+	IPin *pin, *found = NULL;
+	if (FAILED(IBaseFilter_EnumPins(filter, &pins)))
+		return NULL;
+	while (!found && IEnumPins_Next(pins, 1, &pin, NULL) == S_OK) {
+		PIN_DIRECTION direction;
+		IPin *peer = NULL;
+		const BOOL fits = SUCCEEDED(IPin_QueryDirection(pin, &direction)) && direction == wanted &&
+			SUCCEEDED(IPin_ConnectedTo(pin, &peer)) == connected;
+		if (peer)
+			IPin_Release(peer);
+		if (fits && !index--)
+			found = pin;
+		else
+			IPin_Release(pin);
+	}
+	IEnumPins_Release(pins);
+	return found;
+}
+
+static void put_in_order(graph *self, LONG index, BYTE *seen, IBaseFilter **order, ULONG *count)
+{
+	ULONG at = 0;
+	IPin *pin, *peer;
+	if (index < 0 || seen[index])
+		return;
+	seen[index] = 1;
+	for (; (pin = pin_at(self->members[index].filter, PINDIR_OUTPUT, TRUE, at)); ++at) {
+		if (SUCCEEDED(IPin_ConnectedTo(pin, &peer))) {
+			IBaseFilter *const next = filter_of(peer);
+			if (next) {
+				put_in_order(self, find_filter(self, next), seen, order, count);
+				IBaseFilter_Release(next);
+			}
+			IPin_Release(peer);
+		}
+		IPin_Release(pin);
+	}
+	order[(*count)++] = self->members[index].filter;
+}
+
+HRESULT for_filters(graph *self, each_filter *act, void *context)
+{
+	IBaseFilter **const order = LocalAlloc(LPTR, self->count * (sizeof *order + 1) + 1);
+	HRESULT status = order ? S_OK : E_OUTOFMEMORY;
+	ULONG index, count = 0;
+	if (!order)
+		return status;
+	for (index = 0; index < self->count; ++index)
+		put_in_order(self, index, (BYTE *)(order + self->count), order, &count);
+	for (index = 0; index < count && SUCCEEDED(status); ++index) {
+		const HRESULT one = act(self, order[index], context);
+		status = FAILED(one) || status == S_OK ? one : status;
+	}
+	LocalFree(order);
+	return status;
+}
+
+HRESULT find_part(graph *self, REFIID iid, void **out)
+{
+	LONG index;
+	HRESULT status = E_NOINTERFACE;
+	EnterCriticalSection(&self->lock);
+	for (index = (LONG)self->count - 1; index >= 0 && FAILED(status); --index)
+		status = IBaseFilter_QueryInterface(self->members[index].filter, iid, out);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- connecting ---- */
+
+static HRESULT render(graph *self, IPin *pin, BOOL only_existing);
+
+/* Connects the pin to a free input of the filter. */
+static HRESULT join_filter(IPin *pin, IBaseFilter *filter)
+{
+	HRESULT status = VFW_E_CANNOT_CONNECT;
+	ULONG index = 0;
+	IPin *input;
+	for (; FAILED(status) && (input = pin_at(filter, PINDIR_INPUT, FALSE, index)); ++index) {
+		status = IPin_Connect(pin, input, NULL);
+		IPin_Release(input);
+	}
+	return status;
+}
