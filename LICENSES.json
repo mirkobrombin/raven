@@ -674,6 +674,7 @@
         "native/guest/raven-frameworkudk/windowing_core.c",
         "native/guest/raven-ninput/ninput.c",
         "native/guest/raven-ninput/ninput.def",
+        "native/guest/raven-small/avicap32.c",
         "native/guest/raven-small/dhcpcsvc.c",
         "native/guest/raven-small/fontsub.c",
         "native/guest/raven-vbscript/README.md",
