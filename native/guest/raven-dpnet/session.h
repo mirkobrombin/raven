@@ -265,3 +265,97 @@ struct session {
 	BOOL dies;
 	session *next_session;
 	/* The game that a lobby started. */
+	IDirectPlay8LobbiedApplication *lobbied;
+	DPNHANDLE lobby;
+};
+
+HRESULT make_session(role role, REFIID iid, void **out);
+extern IDirectPlay8PeerVtbl peer_table;
+extern IDirectPlay8ClientVtbl client_table;
+extern IDirectPlay8ServerVtbl server_table;
+
+/* ---- teller.c ---- */
+
+telling *new_telling(DWORD kind, DWORD size);
+void tell(session *self, telling *one);
+/* Calls the handler for the next message; FALSE when there is none, or when another thread is at it. */
+BOOL tell_next(session *self);
+BOOL start_telling(session *self);
+/* Outside the lock, when nothing more can happen. */
+void stop_telling(session *self);
+/* Waits for the event outside the lock, and lets the program hear meanwhile what no other thread tells it. */
+void wait_for(session *self, HANDLE event);
+operation *new_operation(session *self, deed_kind kind, void *context, BOOL waits);
+/* The end of an operation: tells the program, or wakes whoever waits. */
+void end_operation(session *self, operation *what, HRESULT status);
+operation *operation_of(session *self, DPNHANDLE handle);
+/* Leaves the lock, and waits for the operation of a synchronous call, which is gone then. Another one may have ended already: it is NULL here. */
+HRESULT leave_operation(session *self, operation *what);
+HRESULT make_pool(REFIID iid, void **out);
+
+/* ---- roster.c ---- */
+
+DPNID next_id(session *self);
+entry *entry_of(session *self, DPNID id);
+entry *player_of(session *self, DPNID id);
+entry *group_of(session *self, DPNID id);
+entry *add_entry(session *self, DPNID id, DWORD flags);
+HRESULT set_entry(entry *self, DWORD which, const WCHAR *name, const void *data, DWORD size);
+void drop_entry(session *self, entry *gone);
+membership *membership_of(session *self, const entry *group, const entry *player);
+BOOL add_membership(session *self, entry *group, entry *player);
+void drop_membership(session *self, membership *gone);
+DWORD count_players(const session *self);
+void keep_deed(session *self, DWORD version, const BYTE *bytes, DWORD size);
+void drop_deeds(session *self, DWORD before);
+void clear_table(session *self);
+/* What the program hears about it. */
+void tell_player(session *self, entry *one);
+void tell_player_gone(session *self, entry *one, DWORD why);
+void tell_group(session *self, entry *one);
+void tell_group_gone(session *self, entry *one, DWORD why);
+void tell_membership(session *self, entry *group, entry *player, BOOL joined);
+void tell_info(session *self, entry *one);
+
+/* ---- core.c ---- */
+
+void say(session *self, line *to, letter *what);
+void say_to_all(session *self, letter *what, const entry *except);
+/* The host changes the table, and everybody hears of it, in the order of its versions. */
+BOOL is_hosting(const session *self);
+void put_entry(letter *what, const entry *one, DWORD holes[3]);
+void issue(session *self, letter *what);
+void change_group(session *self, DWORD kind, DPNID group, DPNID player, DPNID asker, DWORD context);
+void add_group(session *self, DWORD flags, const WCHAR *name, const void *data, DWORD size, DPNID asker, DWORD context);
+void change_info(session *self, DPNID id, DWORD which, const WCHAR *name, const void *data, DWORD size, DPNID asker, DWORD context);
+/* A new entry out of the numbers and pieces of a message. */
+entry *take_entry(session *self, const view *what, DWORD at);
+void player_leaves(session *self, entry *one, DWORD why);
+/* Tells a player to leave, and everybody else that it did. */
+void expel(session *self, entry *one, const void *data, DWORD size);
+/* Somebody else's change, in the order of the host. */
+void take_deed(session *self, DWORD kind, const view *what);
+void hear_core(session *self, line *from, const BYTE *bytes, DWORD size);
+void lose_line(session *self, line *gone, HRESULT status);
+/* The session is over for this machine. */
+void end_session(session *self, HRESULT why, const void *data, DWORD size);
+void tell_description(session *self);
+void put_description(const session *self, letter *what, DWORD holes[3]);
+void fill_description(const session *self, letter *what, const DWORD holes[3], BOOL password);
+BOOL read_description(const view *from, DWORD at, DPN_APPLICATION_DESC *out);
+void drop_description(DPN_APPLICATION_DESC *self);
+HRESULT copy_description(DPN_APPLICATION_DESC *out, const DPN_APPLICATION_DESC *from);
+
+/* ---- traffic.c ---- */
+
+/* The kinds of messages on a line. */
+enum { SENT_CORE, SENT_DATA, SENT_PROMISED };
+void receive(session *self, entry *from, const void *bytes, DWORD size, DWORD flags, BOOL answers, DWORD number);
+HRESULT return_parcel(session *self, DPNHANDLE handle);
+void drop_parcels(session *self);
+/* One of the messages of an operation arrived, or never will. */
+void piece_done(session *self, operation *what, HRESULT status);
+void processed(session *self, DWORD number, HRESULT status);
+void break_promises(session *self, const line *gone, HRESULT status);
+
+/* ---- welcome.c ---- */
