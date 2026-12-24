@@ -95,3 +95,83 @@ state *state_of_track(performance *self, DWORD track)
 			return self->states[index];
 	return NULL;
 }
+
+HRESULT new_state(performance *self, segment *segment, path *path, state **out)
+{
+	state *const made = new_thing(sizeof *made, &state_kind, &state_table);
+	DWORD index;
+	if (!(*out = made))
+		return E_OUTOFMEMORY;
+	made->performance = self;
+	made->segment = segment;
+	thing_reference(&segment->thing);
+	if ((made->path = path))
+		thing_reference(&path->thing);
+	made->end = FOREVER;
+	made->left = segment->repeats;
+	made->seek = made->next = segment->start;
+	if (!(made->tracks = LocalAlloc(LPTR, (segment->count + 1) * sizeof *made->tracks))) {
+		thing_release(&made->thing);
+		return E_OUTOFMEMORY;
+	}
+	for (index = 0; index < segment->count; ++index) {
+		track_state *const track = &made->tracks[index];
+		track->track = segment->tracks[index].track;
+		track->flags = segment->tracks[index].flags;
+		track->id = self->next_track++;
+		IDirectMusicTrack_AddRef(track->track);
+		++made->count;
+	}
+	return S_OK;
+}
+
+/* The time from the beginning of a segment that is as long as its wave. */
+static REFERENCE_TIME time_in(const segment *segment, MUSIC_TIME at) { return at * segment->lasts / max(segment->length, 1); }
+
+/* The time of the performance at a place of the repetition that is made now. */
+static MUSIC_TIME moment_of(const state *self, MUSIC_TIME at)
+{
+	return self->segment->lasts ? to_music(self->performance, self->clock + time_in(self->segment, at)) : self->offset + at;
+}
+
+/* The place that is played at a time of the performance. */
+static MUSIC_TIME place_of(const state *self, MUSIC_TIME time)
+{
+	return self->segment->lasts ? (MUSIC_TIME)((to_reference(self->performance, time) - self->clock) * self->segment->length / self->segment->lasts) :
+		time - self->offset;
+}
+
+/* The tracks prepare themselves only once the state is known to the performance. */
+static void begin_state(state *self)
+{
+	DWORD index;
+	const DWORD flags = self->control ? DMUS_SEGF_CONTROL : self->primary ? 0 : DMUS_SEGF_SECONDARY;
+	self->begun = TRUE;
+	self->offset = self->start - self->seek;
+	self->clock = to_reference(self->performance, self->start);
+	if (self->segment->lasts)
+		self->clock -= time_in(self->segment, self->seek);
+	for (index = 0; index < self->count; ++index)
+		IDirectMusicTrack_InitPlay(self->tracks[index].track, (IDirectMusicSegmentState *)self, face_of(self->performance), &self->tracks[index].data,
+			self->tracks[index].id, flags);
+	if (self->primary && !self->performance->sounding) {
+		self->performance->sounding = TRUE;
+		notify(self->performance, self, &GUID_NOTIFICATION_PERFORMANCE, DMUS_NOTIFICATION_MUSICSTARTED, self->start, 0, 0);
+	}
+	notify(self->performance, self, &GUID_NOTIFICATION_SEGMENT, DMUS_NOTIFICATION_SEGSTART, self->start, 0, 0);
+}
+
+void close_state(state *self)
+{
+	while (self->count) {
+		track_state *const track = &self->tracks[--self->count];
+		if (self->begun)
+			IDirectMusicTrack_EndPlay(track->track, track->data);
+		IDirectMusicTrack_Release(track->track);
+	}
+	LocalFree(self->tracks);
+	self->tracks = NULL;
+}
+
+/* A track that changes how the others are heard goes first. */
+static int rank_of(IDirectMusicTrack *track) { return IDirectMusicTrack_IsParamSupported(track, &GUID_TempoParam) == S_OK ? 0 : 1; }
