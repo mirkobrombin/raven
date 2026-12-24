@@ -94,3 +94,87 @@ static void add_handler_types(IMFMediaTypeHandler *handler, offers *list)
 	for (index = 0; index < count && SUCCEEDED(IMFMediaTypeHandler_GetMediaTypeByIndex(handler, index, &type)); ++index)
 		add_offer(list, type);
 }
+
+static void add_wanted(IMFTopologyNode *node, DWORD input, offers *list)
+{
+	IMFMediaTypeHandler *handler;
+	IMFTransform *transform;
+	IMFMediaType *type;
+	DWORD index, count = 0, place;
+	switch (kind_of(node)) {
+	case MF_TOPOLOGY_OUTPUT_NODE:
+		if (SUCCEEDED(handler_of_sink(node, &handler))) {
+			add_handler_types(handler, list);
+			IMFMediaTypeHandler_Release(handler);
+		}
+		break;
+	case MF_TOPOLOGY_TRANSFORM_NODE:
+		if (SUCCEEDED(transform_of(node, &transform))) {
+			for (index = 0; index < OFFERED && SUCCEEDED(IMFTransform_GetInputAvailableType(transform, input, index, &type)); ++index)
+				add_offer(list, type);
+			IMFTransform_Release(transform);
+		}
+		break;
+	case MF_TOPOLOGY_TEE_NODE:
+		IMFTopologyNode_GetOutputCount(node, &count);
+		for (index = 0; index < count; ++index) {
+			IMFTopologyNode *next;
+			if (SUCCEEDED(IMFTopologyNode_GetOutput(node, index, &next, &place))) {
+				add_wanted(next, place, list);
+				IMFTopologyNode_Release(next);
+			}
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/* ---- what the upper end offers ---- */
+
+/* The source of a node, and which of its streams the node is. */
+static HRESULT source_of(IMFTopologyNode *node, IMFMediaSource **source, IMFStreamDescriptor **stream, DWORD *index)
+{
+	IMFPresentationDescriptor *presentation;
+	DWORD wanted, id;
+	HRESULT status;
+	if (FAILED(IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_SOURCE, &IID_IMFMediaSource, (void **)source)))
+		return MF_E_TOPO_MISSING_SOURCE;
+	if (FAILED(IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_PRESENTATION_DESCRIPTOR, &IID_IMFPresentationDescriptor, (void **)&presentation))) {
+		IMFMediaSource_Release(*source);
+		return MF_E_TOPO_MISSING_PRESENTATION_DESCRIPTOR;
+	}
+	status = IMFTopologyNode_GetUnknown(node, &MF_TOPONODE_STREAM_DESCRIPTOR, &IID_IMFStreamDescriptor, (void **)stream);
+	if (FAILED(status))
+		status = MF_E_TOPO_MISSING_STREAM_DESCRIPTOR;
+	else {
+		IMFStreamDescriptor_GetStreamIdentifier(*stream, &wanted);
+		for (*index = 0;; ++*index) {
+			IMFStreamDescriptor *each;
+			WINBOOL selected;
+			if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(presentation, *index, &selected, &each))) {
+				status = MF_E_TOPO_MISSING_STREAM_DESCRIPTOR;
+				break;
+			}
+			IMFStreamDescriptor_GetStreamIdentifier(each, &id);
+			IMFStreamDescriptor_Release(each);
+			if (id == wanted) {
+				status = selected ? S_OK : MF_E_TOPO_STREAM_DESCRIPTOR_NOT_SELECTED;
+				break;
+			}
+		}
+		if (FAILED(status))
+			IMFStreamDescriptor_Release(*stream);
+	}
+	IMFPresentationDescriptor_Release(presentation);
+	if (FAILED(status))
+		IMFMediaSource_Release(*source);
+	return status;
+}
+
+static void add_decoded(IRavenSource *raven, DWORD stream, IMFMediaType *wanted, offers *list)
+{
+	IMFMediaType *whole;
+	if (SUCCEEDED(raven->lpVtbl->Type(raven, stream, wanted, FALSE, &whole)))
+		add_offer(list, whole);
+}
