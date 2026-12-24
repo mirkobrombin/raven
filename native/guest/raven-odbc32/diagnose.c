@@ -167,3 +167,87 @@ static handle *look_at(SQLSMALLINT kind, SQLHANDLE given)
 	handle *const self = given;
 	return self && self->mark == HANDLE_MARK && self->kind == kind ? self : NULL;
 }
+
+/* A record of the manager or, past them, of the driver; `room` and what `length` gets count characters. */
+static SQLRETURN tell(handle *self, int number, void *state, SQLINTEGER *native, void *text, int room, SQLSMALLINT *length, BOOL wide)
+{
+	const WCHAR *said_state, *said_text;
+	WCHAR made[160];
+	SQLINTEGER said_native = 0;
+	BOOL whole;
+	int size;
+	if (number > self->said && self->driver && self->real) {
+		number -= self->said;
+		if (!is_old_driver(self)) {
+			const BOOL driver_wide = HAS_WIDE(self->driver, SQLGetDiagRec);
+			WCHAR code[6] = L"";
+			SQLSMALLINT written = 0;
+			SQLRETURN result;
+			awaited back;
+			if (!await_text(&back, text, room, wide, driver_wide))
+				return SQL_ERROR;
+			if (driver_wide)
+				result = CALL_WIDE(self->driver, SQLGetDiagRec)(self->kind, self->real, (SQLSMALLINT)number, code, native, back.at, (SQLSMALLINT)back.room, &written);
+			else
+				result = CALL(self->driver, SQLGetDiagRec)(self->kind, self->real, (SQLSMALLINT)number, (SQLCHAR *)code, native, back.at, (SQLSMALLINT)back.room, &written);
+			if (!SQL_SUCCEEDED(result)) {
+				free_memory(back.made);
+				return result;
+			}
+			size = give_text(&back, text, room, written, wide, &whole);
+			if (length)
+				*length = (SQLSMALLINT)size;
+			if (state && driver_wide)
+				put_text(code, state, 6, wide, &whole);
+			else if (state && wide)
+				MultiByteToWideChar(CP_ACP, 0, (char *)code, -1, state, 6);
+			else if (state)
+				lstrcpynA(state, (char *)code, 6);
+			return text && size >= room ? SQL_SUCCESS_WITH_INFO : result;
+		}
+		{
+			const record *const one = old_record(self, number);
+			if (!one)
+				return SQL_NO_DATA;
+			said_state = one->state;
+			said_text = one->text;
+			said_native = one->native;
+		}
+	} else {
+		if (number > self->said)
+			return SQL_NO_DATA;
+		said_state = is_old_program(self) ? troubles[self->notes[number - 1]].old_state : troubles[self->notes[number - 1]].state;
+		lstrcpyW(made, L"[Microsoft][ODBC Driver Manager] ");
+		lstrcatW(made, troubles[self->notes[number - 1]].text);
+		said_text = made;
+	}
+	if (state)
+		put_text(said_state, state, 6, wide, &whole);
+	if (native)
+		*native = said_native;
+	size = put_text(said_text, text, room, wide, &whole);
+	if (length)
+		*length = (SQLSMALLINT)size;
+	return whole ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+}
+
+static SQLRETURN get_record(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, void *state, SQLINTEGER *native, void *text, SQLSMALLINT room,
+	SQLSMALLINT *length, BOOL wide)
+{
+	handle *const self = look_at(kind, given);
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	return number <= 0 || room < 0 ? SQL_ERROR : tell(self, number, state, native, text, room, length, wide);
+}
+
+SQLRETURN SQL_API SQLGetDiagRec(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLCHAR *state, SQLINTEGER *native, SQLCHAR *text, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	return get_record(kind, given, number, state, native, text, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLWCHAR *state, SQLINTEGER *native, SQLWCHAR *text, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	return get_record(kind, given, number, state, native, text, room, length, TRUE);
+}
