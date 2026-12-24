@@ -375,3 +375,81 @@ static HRESULT tell_data(IDirectPlay4 *self, BOOL group, DPID id, void *data, DW
 	LeaveCriticalSection(&owner->lock);
 	return status;
 }
+
+static HRESULT WINAPI play_player_data(IDirectPlay4 *self, DPID id, LPVOID data, LPDWORD size, DWORD flags) { return tell_data(self, FALSE, id, data, size, flags); }
+static HRESULT WINAPI play_group_data(IDirectPlay4 *self, DPID id, LPVOID data, LPDWORD size, DWORD flags) { return tell_data(self, TRUE, id, data, size, flags); }
+
+static HRESULT tell_name(IDirectPlay4 *self, BOOL group, DPID id, void *data, DWORD *size)
+{
+	session *const owner = owner_of(self);
+	const BOOL narrow = of_door(self)->narrow;
+	sheet made = {data, size ? *size : 0};
+	DPNAME name = {sizeof name}, *place;
+	HRESULT status;
+	member *one;
+	READY(self);
+	if (!size)
+		return DPERR_INVALIDPARAMS;
+	if (!(one = enter_member(owner, group, id, &status)))
+		return status;
+	place = lay(&made, NULL, sizeof name);
+	name.lpszShortName = lay_text(&made, one->names[0], narrow);
+	name.lpszLongName = lay_text(&made, one->names[1], narrow);
+	if (place)
+		*place = name;
+	status = finish_sheet(&made, size);
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
+
+static HRESULT WINAPI play_player_name(IDirectPlay4 *self, DPID id, LPVOID data, LPDWORD size) { return tell_name(self, FALSE, id, data, size); }
+static HRESULT WINAPI play_group_name(IDirectPlay4 *self, DPID id, LPVOID data, LPDWORD size) { return tell_name(self, TRUE, id, data, size); }
+
+typedef enum { FLAGS, PARENT, OWNER } question;
+static HRESULT tell_number(IDirectPlay4 *self, BOOL group, DPID id, DWORD *out, question which)
+{
+	HRESULT status;
+	member *one;
+	READY(self);
+	if (!out)
+		return DPERR_INVALIDPARAMS;
+	if (!(one = enter_member(owner_of(self), group, id, &status)))
+		return status;
+	*out = which == FLAGS ? shown_flags(one) : which == PARENT ? one->parent : one->owner;
+	LeaveCriticalSection(&owner_of(self)->lock);
+	return DP_OK;
+}
+
+static HRESULT WINAPI play_player_flags(IDirectPlay4 *self, DPID id, LPDWORD out) { return tell_number(self, FALSE, id, out, FLAGS); }
+static HRESULT WINAPI play_group_flags(IDirectPlay4 *self, DPID id, LPDWORD out) { return tell_number(self, TRUE, id, out, FLAGS); }
+static HRESULT WINAPI play_group_parent(IDirectPlay4 *self, DPID id, LPDPID out) { return tell_number(self, TRUE, id, out, PARENT); }
+static HRESULT WINAPI play_group_owner(IDirectPlay4 *self, DPID id, LPDPID out) { return tell_number(self, TRUE, id, out, OWNER); }
+
+static HRESULT WINAPI play_set_group_owner(IDirectPlay4 *self, DPID id, DPID owner)
+{
+	session *const all = owner_of(self);
+	HRESULT status;
+	member *one;
+	READY(self);
+	if (!(one = enter_member(all, TRUE, id, &status)))
+		return status;
+	/* Only this machine knows about it, as no message says who owns a group. */
+	if (!player_of(all, owner))
+		status = DPERR_INVALIDPLAYER;
+	else {
+		const envelope message = {.kind = DPSYS_SETGROUPOWNER, .id = id, .other = owner, .type = one->owner};
+		one->owner = owner;
+		notify(all, &message, 0);
+	}
+	LeaveCriticalSection(&all->lock);
+	return status;
+}
+
+/* ---- lists ---- */
+
+typedef struct {
+	DWORD id, type, flags;
+	WCHAR *names[2];
+} listed;
+
+typedef enum { ALL_PLAYERS, TOP_GROUPS, PLAYERS_OF_GROUP, GROUPS_OF_GROUP } listing;
