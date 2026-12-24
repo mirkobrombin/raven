@@ -171,3 +171,80 @@ static BOOL put_sample(sound *self, item *sample, UINT32 *room)
 		free_item(take(&self->waiting));
 	return TRUE;
 }
+
+static void fill(sound *self)
+{
+	UINT32 held, room;
+	const HRESULT status = IAudioClient_GetCurrentPadding(self->client, &held);
+	if (FAILED(status)) {
+		if (!self->failed)
+			say(self, MEError, status, NULL);
+		self->failed = TRUE;
+		return;
+	}
+	for (room = self->room - held; room;) {
+		item *const next = self->waiting.first;
+		if (!next) {
+			if (self->ended)
+				put(self, NULL, room);
+			return;
+		}
+		if (next->marker) {
+			next->place = self->written;
+			self->ended |= next->ends;
+			append(&self->written_markers, take(&self->waiting));
+		} else if (!put_sample(self, next, &room))
+			return;
+	}
+}
+
+static void report_heard(sound *self)
+{
+	if (self->written_markers.first) {
+		const UINT64 now = heard(self);
+		while (self->written_markers.first && self->written_markers.first->place <= now)
+			report(self, take(&self->written_markers), S_OK);
+	}
+}
+
+/* Asks for samples until half a second waits, and tells when there is enough to start with. */
+static void ask(sound *self)
+{
+	if (self->prerolling && (self->complete || self->queued >= self->rate / 5)) {
+		self->prerolling = FALSE;
+		say(self, MEStreamSinkPrerolled, S_OK, NULL);
+	}
+	if (!self->client || self->complete || (self->state != MFCLOCK_STATE_RUNNING && !self->prerolling))
+		return;
+	for (; self->asked < ASKED && self->queued < self->rate / 2; ++self->asked)
+		say(self, MEStreamSinkRequestSample, S_OK, NULL);
+}
+
+/* After the endpoint ran dry, the next frame belongs where the clock is by then. Nothing changes when the clock shows the time of this
+ * very sound. The clock is asked without the lock, because it asks for that time with its own lock held. */
+static void catch_up(sound *self)
+{
+	IMFPresentationClock *clock = NULL;
+	UINT32 turn;
+	MFTIME now;
+	EnterCriticalSection(&self->lock);
+	turn = self->turn;
+	if (self->state == MFCLOCK_STATE_RUNNING && self->starved && self->waiting.first) {
+		self->starved = FALSE;
+		if ((clock = self->clock))
+			IMFPresentationClock_AddRef(clock);
+	}
+	LeaveCriticalSection(&self->lock);
+	if (!clock)
+		return;
+	if (SUCCEEDED(IMFPresentationClock_GetTime(clock, &now))) {
+		EnterCriticalSection(&self->lock);
+		if (turn == self->turn && self->state == MFCLOCK_STATE_RUNNING) {
+			const LONGLONG moved = now - self->anchor - time_of(self, self->written);
+			if (moved > 100000)
+				self->anchor += moved;
+		}
+		LeaveCriticalSection(&self->lock);
+	}
+	IMFPresentationClock_Release(clock);
+}
