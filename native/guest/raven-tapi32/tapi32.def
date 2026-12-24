@@ -194,3 +194,58 @@ EXPORTS
 	lineUnparkW = absent_lineUnparkW
 	phoneClose = absent_phoneClose
 	phoneConfigDialog = absent_phoneConfigDialog
+	phoneConfigDialogA = absent_phoneConfigDialogA
+	phoneConfigDialogW = absent_phoneConfigDialogW
+	phoneDevSpecific = absent_phoneDevSpecific
+	phoneGetButtonInfo = absent_phoneGetButtonInfo
+	phoneGetButtonInfoA = absent_phoneGetButtonInfoA
+	phoneGetButtonInfoW = absent_phoneGetButtonInfoW
+	phoneGetData = absent_phoneGetData
+	phoneGetDevCaps = absent_phoneGetDevCaps
+	phoneGetDevCapsA = absent_phoneGetDevCapsA
+	phoneGetDevCapsW = absent_phoneGetDevCapsW
+	phoneGetDisplay = absent_phoneGetDisplay
+	phoneGetGain = absent_phoneGetGain
+	phoneGetHookSwitch = absent_phoneGetHookSwitch
+	phoneGetIcon = absent_phoneGetIcon
+	phoneGetIconA = absent_phoneGetIconA
+	phoneGetIconW = absent_phoneGetIconW
+	phoneGetID = absent_phoneGetID
+	phoneGetIDA = absent_phoneGetIDA
+	phoneGetIDW = absent_phoneGetIDW
+	phoneGetLamp = absent_phoneGetLamp
+	phoneGetMessage
+	phoneGetRing = absent_phoneGetRing
+	phoneGetStatus = absent_phoneGetStatus
+	phoneGetStatusA = absent_phoneGetStatusA
+	phoneGetStatusMessages = absent_phoneGetStatusMessages
+	phoneGetStatusW = absent_phoneGetStatusW
+	phoneGetVolume = absent_phoneGetVolume
+	phoneInitialize
+	phoneInitializeExA
+	phoneInitializeExW
+	phoneNegotiateAPIVersion
+	phoneNegotiateExtVersion = absent_phoneNegotiateExtVersion
+	phoneOpen = absent_phoneOpen
+	phoneSetButtonInfo = absent_phoneSetButtonInfo
+	phoneSetButtonInfoA = absent_phoneSetButtonInfoA
+	phoneSetButtonInfoW = absent_phoneSetButtonInfoW
+	phoneSetData = absent_phoneSetData
+	phoneSetDisplay = absent_phoneSetDisplay
+	phoneSetGain = absent_phoneSetGain
+	phoneSetHookSwitch = absent_phoneSetHookSwitch
+	phoneSetLamp = absent_phoneSetLamp
+	phoneSetRing = absent_phoneSetRing
+	phoneSetStatusMessages = absent_phoneSetStatusMessages
+	phoneSetVolume = absent_phoneSetVolume
+	phoneShutdown
+	tapiGetLocationInfo = tapiGetLocationInfoA
+	tapiGetLocationInfoA
+	tapiGetLocationInfoW
+	tapiRequestDrop = absent_tapiRequestDrop
+	tapiRequestMakeCall = tapiRequestMakeCallA
+	tapiRequestMakeCallA
+	tapiRequestMakeCallW
+	tapiRequestMediaCall = absent_tapiRequestMediaCall
+	tapiRequestMediaCallA = absent_tapiRequestMediaCallA
+	tapiRequestMediaCallW = absent_tapiRequestMediaCallW
