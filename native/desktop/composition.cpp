@@ -83,3 +83,73 @@ void NativeWindows::receive_composition(const DesktopEvent &event)
 	text_input.waiting.push_back(std::move(composed));
 	queue({focus, process_key, 1, 0x100, message_time(), cursor_x, cursor_y, number}, 1);
 }
+
+void NativeWindows::translate_composition(const Message &key)
+{
+	// What came before for the window and was never translated is lost, as the program let its message go.
+	std::erase_if(text_input.waiting, [&](const Composed &item) { return item.window == key.window && item.number < key.character; });
+	const auto found = std::find_if(text_input.waiting.begin(), text_input.waiting.end(), [&](const Composed &item) {
+		return item.window == key.window && item.number == key.character;
+	});
+	if (found == text_input.waiting.end() || !text_input.translate)
+		return;
+	const auto composed = std::move(*found);
+	text_input.waiting.erase(found);
+	// The lengths of the two texts, the cursor and the texts, then room for the messages the guest makes of them.
+	const bool narrow = process.mode() == NativeMode::x86;
+	const size_t width = narrow ? 12 : 24;
+	const size_t text = 16 + (composed.committed.size() + composed.preedit.size()) * 2, output = (text + 15) & ~size_t(15);
+	std::vector<uint8_t> bytes(output + width * most_messages);
+	const uint32_t header[]{uint32_t(composed.committed.size()), uint32_t(composed.preedit.size()), uint32_t(composed.cursor_begin),
+		uint32_t(composed.cursor_end)};
+	std::memcpy(bytes.data(), header, sizeof header);
+	std::memcpy(bytes.data() + 16, composed.committed.data(), composed.committed.size() * 2);
+	std::memcpy(bytes.data() + 16 + composed.committed.size() * 2, composed.preedit.data(), composed.preedit.size() * 2);
+	const auto at = scratch_allocate(bytes.size());
+	process.write_memory(at, bytes);
+	const uint64_t arguments[]{key.window, at, at + output, most_messages};
+	const auto called = invoke(text_input.translate, arguments);
+	if (called.stop != NativeStop::returned)
+		throw called;
+	const auto count = std::min(uint32_t(called.value), most_messages);
+	const auto made = process.read_memory(at + output, width * most_messages);
+	const auto me = environment.thread_id();
+	if (count)
+		queue_changed(me, 0x108);
+	// They are retrieved before input still waiting in the queue, as the characters of a key are.
+	for (uint32_t index = 0; index < count; ++index) {
+		const auto item = std::span<const uint8_t>(made).subspan(index * width, width);
+		uint64_t wparam = load32(item, narrow ? 4 : 8), lparam = load32(item, narrow ? 8 : 16);
+		if (!narrow) {
+			wparam |= uint64_t(load32(item, 12)) << 32;
+			lparam |= uint64_t(load32(item, 20)) << 32;
+		}
+		messages.insert(messages.begin() + index, Message{key.window, wparam, lparam, load32(item, 0), key.time, key.x, key.y, 0, me});
+	}
+}
+
+void NativeWindows::move_input_context(uint64_t previous, uint64_t next)
+{
+	if (const auto composing = std::exchange(text_input.composing, 0); composing && text_input.translate && std::as_const(objects).window(composing)) {
+		// The guest settles the text it still has: an update whose length of composed text is one it cannot have says so.
+		text_input.waiting.push_back({composing, ++text_input.number, {}, {}, -2, -2});
+		queue({composing, process_key, 1, 0x100, message_time(), cursor_x, cursor_y, text_input.number}, 1);
+	}
+	tell_text_place(true);
+	if (!text_input.fallback || !presentation.text_input)
+		return;
+	constexpr uint64_t show_all = 0xc000000f;
+	if (previous && takes_composition(previous))
+		notify(previous, 0x281, 0, show_all);
+	if (next && focus == next && takes_composition(next))
+		notify(next, 0x281, 1, show_all);
+}
+
+void NativeWindows::forget_input_context(uint64_t window)
+{
+	text_input.contexts.erase(window);
+	text_input.places.erase(window);
+	if (text_input.composing == window)
+		text_input.composing = 0;
+	std::erase_if(text_input.waiting, [&](const Composed &item) { return item.window == window; });
+}
