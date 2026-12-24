@@ -181,3 +181,83 @@ static DPSESSIONDESC2 widen_about(DPSESSIONDESC *about)
 	made.dwUser4 = about->dwUser4;
 	return made;
 }
+
+static HRESULT WINAPI first_sessions(IDirectPlay *self, LPDPSESSIONDESC wanted, DWORD timeout, LPDPENUMSESSIONSCALLBACK each, LPVOID context, DWORD flags)
+{
+	session_listener to = {each, context};
+	DPSESSIONDESC2 about;
+	if (!wanted || !each || wanted->dwSize != sizeof *wanted)
+		return DPERR_INVALIDPARAMS;
+	about = widen_about(wanted);
+	return IDirectPlayX_EnumSessions(later(self), &about, timeout, session_one, &to, flags & (DPENUMSESSIONS_AVAILABLE | DPENUMSESSIONS_ALL));
+}
+
+static HRESULT WINAPI first_open(IDirectPlay *self, LPDPSESSIONDESC about)
+{
+	session *const owner = owner_of(self);
+	const found_session *one;
+	DPSESSIONDESC2 made;
+	HRESULT status;
+	DWORD way;
+	if (!about || about->dwSize != sizeof *about)
+		return DPERR_INVALIDPARAMS;
+	made = widen_about(about);
+	way = about->dwFlags & DPOPEN_CREATE ? DPOPEN_CREATE : DPOPEN_JOIN;
+	/* The flags that say how to open share their bits with those of the session. */
+	if (way == DPOPEN_CREATE || (about->dwFlags & DPOPEN_JOIN))
+		made.dwFlags &= ~DPSESSION_NEWPLAYERSDISABLED;
+	if (way == DPOPEN_JOIN) {
+		EnterCriticalSection(&owner->lock);
+		for (one = owner->found; one && one->about.guidInstance.Data1 != about->dwSession; one = one->next)
+			;
+		if (one)
+			made.guidInstance = one->about.guidInstance;
+		LeaveCriticalSection(&owner->lock);
+		if (!one)
+			return DPERR_NOSESSIONS;
+	}
+	status = IDirectPlayX_Open(later(self), &made, way);
+	if (SUCCEEDED(status))
+		about->dwSession = owner->about.guidInstance.Data1;
+	return status;
+}
+
+/* ---- the rest ---- */
+
+static HRESULT WINAPI first_caps(IDirectPlay *self, LPDPCAPS caps) { return IDirectPlayX_GetCaps(later(self), caps, 0); }
+static HRESULT WINAPI first_player_caps(IDirectPlay *self, DPID id, LPDPCAPS caps) { return IDirectPlayX_GetPlayerCaps(later(self), id, caps, 0); }
+static HRESULT WINAPI first_initialize(IDirectPlay *self, LPGUID provider) { return choose_provider(owner_of(self), provider); }
+static HRESULT WINAPI first_save(IDirectPlay *self, LPSTR name) { return (void)self, (void)name, DPERR_UNSUPPORTED; }
+
+static HRESULT WINAPI first_receive(IDirectPlay *self, LPDPID from, LPDPID to, DWORD flags, LPVOID data, LPDWORD size)
+{
+	session *const owner = owner_of(self);
+	HRESULT status;
+	if (!owner->ready)
+		return DPERR_UNINITIALIZED;
+	if (!from || !to || !size)
+		return DPERR_INVALIDPARAMS;
+	EnterCriticalSection(&owner->lock);
+	status = owner->open ? take_message(owner, TRUE, TRUE, from, to, flags, data, size) : DPERR_NOSESSIONS;
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
+
+static HRESULT WINAPI first_send(IDirectPlay *self, DPID from, DPID to, DWORD flags, LPVOID data, DWORD size)
+{
+	return IDirectPlayX_Send(later(self), from, to, flags, data, size);
+}
+
+static IDirectPlayVtbl first_table = {
+	.QueryInterface = first_query, .AddRef = first_reference, .Release = first_release, .AddPlayerToGroup = first_add, .Close = first_close,
+	.CreatePlayer = first_new_player, .CreateGroup = first_new_group, .DeletePlayerFromGroup = first_remove, .DestroyPlayer = first_end_player,
+	.DestroyGroup = first_end_group, .EnableNewPlayers = first_enable, .EnumGroupPlayers = first_group_players, .EnumGroups = first_groups,
+	.EnumPlayers = first_players, .EnumSessions = first_sessions, .GetCaps = first_caps, .GetMessageCount = first_count,
+	.GetPlayerCaps = first_player_caps, .GetPlayerName = first_name, .Initialize = first_initialize, .Open = first_open, .Receive = first_receive,
+	.SaveSession = first_save, .Send = first_send, .SetPlayerName = first_rename};
+
+void fill_first_table(session *self)
+{
+	self->first.face.lpVtbl = &first_table;
+	self->first.owner = self;
+}
