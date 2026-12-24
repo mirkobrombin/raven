@@ -223,6 +223,10 @@ void NativeRegistry::register_runtime_classes()
 		{u"{D2AC2898-B39B-11D1-8704-00600893B1BD}", u"dmstyle.dll"}, {u"{D2AC288F-B39B-11D1-8704-00600893B1BD}", u"dmcompos.dll"},
 		{u"{8A667154-F9CB-11D2-AD8A-0060B0575ABC}", u"dswave.dll"},
 		{u"{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}", u"dplayx.dll"}, {u"{2FE8F810-B2A5-11D0-A787-0000F803ABFC}", u"dplayx.dll"},
+		{u"{286F484D-375E-4458-A272-B138E2F80A6A}", u"dpnet.dll"}, {u"{743F1DC6-5ABA-429F-8BDF-C54D03253DC2}", u"dpnet.dll"},
+		{u"{DA825E1B-6830-43D7-835D-0B5AD82956A2}", u"dpnet.dll"}, {u"{FC47060E-6153-4B34-B975-8E4121EB7F3C}", u"dpnet.dll"},
+		{u"{934A9523-A3CA-4BC5-ADA0-D6D95D979421}", u"dpnet.dll"}, {u"{667955AD-6B3B-43CA-B949-BC69B5BAFF7F}", u"dpnet.dll"},
+		{u"{3B2B6775-70B6-45AF-8DEA-A209C69559F3}", u"dpnet.dll"},
 		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
 	register_animation_classes();
 	const auto store = [&](uint64_t key, const char16_t *name, std::u16string_view value) {
