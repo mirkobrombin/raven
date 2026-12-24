@@ -458,3 +458,96 @@ static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *ty
 	}
 	return status;
 }
+
+/* Filters of the graph come first, as a program adds those it wants used; then the system's own, and then those that were installed. */
+static HRESULT render(graph *self, IPin *pin, BOOL only_existing)
+{
+	HRESULT status = VFW_E_CANNOT_RENDER, own;
+	IBaseFilter *filter, *const source = filter_of(pin);
+	const WCHAR *name;
+	AM_MEDIA_TYPE *type;
+	LONG index;
+	for (index = (LONG)self->count - 1; index >= 0 && FAILED(status); --index) {
+		filter = self->members[index].filter;
+		if (filter == source || FAILED(join_filter(pin, filter)))
+			continue;
+		if (FAILED(status = render_outputs(self, filter, only_existing)))
+			part_pin(pin);
+		index = min(index, (LONG)self->count);
+	}
+	if (source)
+		IBaseFilter_Release(source);
+	if (SUCCEEDED(status) || only_existing || self->aborted || first_type(pin, &type) != S_OK)
+		return status;
+	if (SUCCEEDED(own = own_filter(type, &filter, &name))) {
+		own = render_through(self, pin, filter, name, only_existing);
+		IBaseFilter_Release(filter);
+	}
+	status = FAILED(own) && own != VFW_E_NO_AUDIO_HARDWARE ? render_registered(self, pin, type) : own;
+	delete_type(type);
+	return FAILED(status) && FAILED(own) ? own : status;
+}
+
+/* ---- IFilterGraph2 ---- */
+
+FACE_OF(graph, IFilterGraph2, face, query_graph, reference_graph, release_graph)
+
+#define LOCKED(self, call) \
+	graph *const mine = of_face(self); \
+	HRESULT status; \
+	EnterCriticalSection(&mine->lock); \
+	status = call; \
+	LeaveCriticalSection(&mine->lock); \
+	return status
+
+static HRESULT WINAPI face_add(IFilterGraph2 *self, IBaseFilter *filter, LPCWSTR name) { LOCKED(self, add(mine, filter, name)); }
+static HRESULT WINAPI face_remove(IFilterGraph2 *self, IBaseFilter *filter) { LOCKED(self, remove_filter(mine, filter)); }
+static HRESULT WINAPI face_list(IFilterGraph2 *self, IEnumFilters **out) { return out ? list_filters(of_face(self), 0, out) : E_POINTER; }
+
+static HRESULT WINAPI face_find(IFilterGraph2 *self, LPCWSTR name, IBaseFilter **out)
+{
+	graph *const mine = of_face(self);
+	LONG index;
+	if (!name || !out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&mine->lock);
+	if ((index = find_name(mine, name)) >= 0) {
+		*out = mine->members[index].filter;
+		IBaseFilter_AddRef(*out);
+	}
+	LeaveCriticalSection(&mine->lock);
+	return *out ? S_OK : VFW_E_NOT_FOUND;
+}
+
+static HRESULT WINAPI face_connect_direct(IFilterGraph2 *self, IPin *from, IPin *to, const AM_MEDIA_TYPE *type)
+{
+	if (!from || !to)
+		return E_POINTER;
+	LOCKED(self, mine->state != State_Stopped ? VFW_E_NOT_STOPPED : IPin_Connect(from, to, type));
+}
+
+static HRESULT reconnect(IPin *pin, const AM_MEDIA_TYPE *type)
+{
+	PIN_DIRECTION direction;
+	IPin *peer;
+	HRESULT status = IPin_ConnectedTo(pin, &peer);
+	if (FAILED(status))
+		return status;
+	IPin_QueryDirection(pin, &direction);
+	IPin_Disconnect(peer);
+	IPin_Disconnect(pin);
+	status = direction == PINDIR_OUTPUT ? IPin_Connect(pin, peer, type) : IPin_Connect(peer, pin, type);
+	IPin_Release(peer);
+	return status;
+}
+
+static HRESULT WINAPI face_reconnect_as(IFilterGraph2 *self, IPin *pin, const AM_MEDIA_TYPE *type)
+{
+	if (!pin)
+		return E_POINTER;
+	LOCKED(self, mine->state != State_Stopped ? VFW_E_NOT_STOPPED : reconnect(pin, type));
+}
+
+static HRESULT WINAPI face_reconnect(IFilterGraph2 *self, IPin *pin) { return face_reconnect_as(self, pin, NULL); }
+static HRESULT WINAPI face_disconnect(IFilterGraph2 *self, IPin *pin) { return (void)self, pin ? IPin_Disconnect(pin) : E_POINTER; }
