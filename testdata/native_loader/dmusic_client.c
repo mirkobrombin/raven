@@ -93,3 +93,101 @@ static HRESULT WINAPI tool_query(IDirectMusicTool *self, REFIID iid, void **out)
 	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDirectMusicTool) ? self : NULL;
 	return *out ? S_OK : E_NOINTERFACE;
 }
+
+static ULONG WINAPI tool_reference(IDirectMusicTool *self) { return 2; }
+static ULONG WINAPI tool_release(IDirectMusicTool *self) { return 1; }
+static HRESULT WINAPI tool_init(IDirectMusicTool *self, IDirectMusicGraph *graph) { return S_OK; }
+static HRESULT WINAPI tool_delivery(IDirectMusicTool *self, DWORD *type) { return *type = DMUS_PMSGF_TOOL_IMMEDIATE, S_OK; }
+static HRESULT WINAPI tool_type_count(IDirectMusicTool *self, DWORD *count) { return *count = 2, S_OK; }
+
+static HRESULT WINAPI tool_types(IDirectMusicTool *self, DWORD **types, DWORD count)
+{
+	(*types)[0] = DMUS_PMSGT_NOTE;
+	if (count > 1)
+		(*types)[1] = DMUS_PMSGT_PATCH;
+	return S_OK;
+}
+
+static HRESULT WINAPI tool_process(IDirectMusicTool *self, IDirectMusicPerformance *from, DMUS_PMSG *message)
+{
+	if (message->dwType == DMUS_PMSGT_NOTE && note_count < 64) {
+		const heard one = {message->mtTime, message->dwPChannel, ((DMUS_NOTE_PMSG *)message)->bMidiValue};
+		notes[note_count] = one;
+		InterlockedIncrement(&note_count);
+	} else if (message->dwType == DMUS_PMSGT_PATCH) {
+		InterlockedIncrement(&patch_count);
+	}
+	return FAILED(IDirectMusicGraph_StampPMsg(message->pGraph, message)) ? DMUS_S_FREE : DMUS_S_REQUEUE;
+}
+
+static HRESULT WINAPI tool_flush(IDirectMusicTool *self, IDirectMusicPerformance *from, DMUS_PMSG *message, REFERENCE_TIME time) { return DMUS_S_REQUEUE; }
+
+static IDirectMusicToolVtbl tool_table = {tool_query, tool_reference, tool_release, tool_init, tool_delivery, tool_type_count, tool_types, tool_process, tool_flush};
+static IDirectMusicTool tool = {&tool_table};
+
+/* ---- playing ---- */
+
+/* Whether the buffer of a path has any sound in it. */
+static BOOL sounds(IDirectMusicAudioPath *path)
+{
+	IDirectSoundBuffer *buffer;
+	void *data;
+	DWORD length, index;
+	BOOL found = FALSE;
+	if (FAILED(IDirectMusicAudioPath_GetObjectInPath(path, DMUS_PCHANNEL_ALL, DMUS_PATH_BUFFER, 0, &GUID_All_Objects, 0, &IID_IDirectSoundBuffer, (void **)&buffer)))
+		return FALSE;
+	if (SUCCEEDED(IDirectSoundBuffer_Lock(buffer, 0, 0, &data, &length, NULL, NULL, DSBLOCK_ENTIREBUFFER))) {
+		for (index = 0; index < length / 2 && !found; ++index)
+			found = ((const short *)data)[index] > 500 || ((const short *)data)[index] < -500;
+		IDirectSoundBuffer_Unlock(buffer, data, length, NULL, 0);
+	}
+	IDirectSoundBuffer_Release(buffer);
+	return found;
+}
+
+/* Plays a segment to its end and gives the time that it began at; it must be heard. */
+static int play(IDirectMusicSegment8 *segment, DWORD flags, MUSIC_TIME *start)
+{
+	const DWORD began = GetTickCount();
+	IDirectMusicSegmentState *state;
+	IDirectMusicAudioPath *path;
+	DMUS_NOTIFICATION_PMSG *note;
+	BOOL started = FALSE, ended = FALSE, heard = FALSE, plays = FALSE;
+	note_count = patch_count = 0;
+	CHECK(IDirectMusicPerformance8_GetDefaultAudioPath(performance, &path) == S_OK);
+	CHECK(IDirectMusicPerformance8_PlaySegmentEx(performance, (IUnknown *)segment, NULL, NULL, flags, 0, &state, NULL, NULL) == S_OK);
+	while (!ended && GetTickCount() - began < 15000) {
+		WaitForSingleObject(told, 20);
+		heard |= sounds(path);
+		plays |= IDirectMusicPerformance8_IsPlaying(performance, (IDirectMusicSegment *)segment, NULL) == S_OK;
+		while (IDirectMusicPerformance8_GetNotificationPMsg(performance, &note) == S_OK) {
+			CHECK(IsEqualGUID(&note->guidNotificationType, &GUID_NOTIFICATION_SEGMENT));
+			if (note->dwNotificationOption == DMUS_NOTIFICATION_SEGSTART) {
+				CHECK(!started && note->punkUser == (IUnknown *)state);
+				started = TRUE;
+			} else if (note->dwNotificationOption == DMUS_NOTIFICATION_SEGEND) {
+				CHECK(started);
+				ended = TRUE;
+			}
+			CHECK(IDirectMusicPerformance8_FreePMsg(performance, (DMUS_PMSG *)note) == S_OK);
+		}
+	}
+	CHECK(ended && plays);
+	CHECK(heard);
+	CHECK(IDirectMusicSegmentState_GetStartTime(state, start) == S_OK);
+	CHECK(IDirectMusicPerformance8_IsPlaying(performance, NULL, state) == S_FALSE);
+	IDirectMusicSegmentState_Release(state);
+	IDirectMusicAudioPath_Release(path);
+	return 0;
+}
+
+static HRESULT load(REFCLSID class, REFIID iid, void **out)
+{
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about, .dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_MEMORY};
+	about.guidClass = *class;
+	about.pbMemData = file;
+	about.llMemLength = size;
+	return IDirectMusicLoader8_GetObject(loader, &about, iid, out);
+}
+
+/* ---- the checks ---- */
