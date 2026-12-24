@@ -91,3 +91,81 @@ static BOOL open_font(font *self, const BYTE *bytes, DWORD size, DWORD face)
 	self->long_locations = get16(self->head.bytes + HEAD_LOCATIONS) != 0;
 	return self->glyphs && self->loca.size / (self->long_locations ? 4 : 2) > self->glyphs;
 }
+
+/* The outline of a glyph; empty for one that has none. */
+static table outline(const font *self, DWORD glyph)
+{
+	table found = {NULL, 0};
+	DWORD from, to;
+	if (glyph >= self->glyphs)
+		return found;
+	from = self->long_locations ? get32(self->loca.bytes + glyph * 4) : get16(self->loca.bytes + glyph * 2) * 2;
+	to = self->long_locations ? get32(self->loca.bytes + glyph * 4 + 4) : get16(self->loca.bytes + glyph * 2 + 2) * 2;
+	if (from >= to || to > self->glyf.size)
+		return found;
+	found.bytes = self->glyf.bytes + from;
+	found.size = to - from;
+	return found;
+}
+
+/* ---- characters ---- */
+
+/* The part of the character map for a platform and an encoding; the best of Windows' and Unicode's when they do not matter. */
+static table character_map(const font *self, DWORD platform, DWORD encoding)
+{
+	const DWORD count = self->cmap.size >= 4 ? get16(self->cmap.bytes + 2) : 0;
+	table found = {NULL, 0};
+	DWORD index, best = 0;
+	for (index = 0; index < count && 4 + (index + 1) * 8 <= self->cmap.size; ++index) {
+		const BYTE *const entry = self->cmap.bytes + 4 + index * 8;
+		const DWORD its_platform = get16(entry), its_encoding = get16(entry + 2), offset = get32(entry + 4);
+		DWORD worth = its_platform == platform && (its_encoding == encoding || encoding == TTFCFP_DONT_CARE) ? 4 : 0;
+		if (!worth)
+			worth = its_platform == TTFCFP_MS_PLATFORMID ? its_encoding == TTFCFP_UNICODE_CHAR_SET ? 3 : its_encoding ? 0 : 2 :
+				its_platform == TTFCFP_UNICODE_PLATFORMID;
+		if (worth <= best || offset > self->cmap.size || self->cmap.size - offset < 8)
+			continue;
+		best = worth;
+		found.bytes = self->cmap.bytes + offset;
+		found.size = self->cmap.size - offset;
+	}
+	return found;
+}
+
+static DWORD glyph_in_segments(const table *map, DWORD character)
+{
+	const DWORD segments = map->size >= 16 ? get16(map->bytes + 6) / 2 : 0;
+	const BYTE *const ends = map->bytes + 14, *const starts = ends + segments * 2 + 2, *const deltas = starts + segments * 2, *const offsets = deltas + segments * 2;
+	DWORD index;
+	if (!segments || 16 + segments * 8 > map->size)
+		return 0;
+	for (index = 0; index < segments; ++index) {
+		const DWORD start = get16(starts + index * 2), offset = get16(offsets + index * 2);
+		const BYTE *at;
+		DWORD glyph;
+		if (character > get16(ends + index * 2))
+			continue;
+		if (character < start)
+			return 0;
+		if (!offset)
+			return (character + get16(deltas + index * 2)) & 0xffff;
+		at = offsets + index * 2 + offset + (character - start) * 2;
+		if (at + 2 > map->bytes + map->size)
+			return 0;
+		glyph = get16(at);
+		return glyph ? (glyph + get16(deltas + index * 2)) & 0xffff : 0;
+	}
+	return 0;
+}
+
+static DWORD glyph_in_groups(const table *map, DWORD character)
+{
+	const DWORD groups = map->size >= 16 ? get32(map->bytes + 12) : 0;
+	DWORD index;
+	for (index = 0; index < groups && index < (map->size - 16) / 12; ++index) {
+		const BYTE *const group = map->bytes + 16 + index * 12;
+		if (character >= get32(group) && character <= get32(group + 4))
+			return get32(group + 8) + character - get32(group);
+	}
+	return 0;
+}
