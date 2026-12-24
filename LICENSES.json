@@ -177,6 +177,7 @@
         "native/guest/raven-jscript/string.c",
         "native/guest/raven-jscript/util.c",
         "native/guest/raven-media/avrt.c",
+        "native/guest/raven-media/mfactivate.c",
         "native/guest/raven-media/mfactivate.h",
         "native/guest/raven-media/mfattributes.h",
         "native/guest/raven-media/mfbytes.c",
