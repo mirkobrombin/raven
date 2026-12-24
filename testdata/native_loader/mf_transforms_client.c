@@ -148,3 +148,17 @@ static int check_resampler(void)
 	CHECK(seen == 1);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	coded.guidMajorType = raw.guidMajorType = MFMediaType_Video;
+	coded.guidSubtype = MFVideoFormat_H264;
+	raw.guidSubtype = MFVideoFormat_NV12;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	MFTUnregister(own_class);
+	if ((failed = check_machine()) || (failed = check_process()) || (failed = check_resampler()))
+		return failed;
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
