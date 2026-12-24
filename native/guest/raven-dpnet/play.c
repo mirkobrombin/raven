@@ -515,3 +515,93 @@ HRESULT session_queue(session *self, DPNID to, DWORD *messages, DWORD *bytes, DW
 		*bytes = size;
 	return leave(self, DPN_OK);
 }
+
+/* ---- the session itself ---- */
+
+HRESULT session_get_description(session *self, DPN_APPLICATION_DESC *out, DWORD *size)
+{
+	const DPN_APPLICATION_DESC *const from = &self->about;
+	DWORD needed, names, passwords;
+	BYTE *at = (BYTE *)(out + 1);
+	if (!size || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!self->own)
+		return leave(self, self->handler ? DPNERR_NOCONNECTION : DPNERR_UNINITIALIZED);
+	names = text_size(from->pwszSessionName);
+	passwords = text_size(from->pwszPassword);
+	needed = sizeof *out + names + passwords + from->dwApplicationReservedDataSize;
+	if (*size < needed) {
+		*size = needed;
+		return leave(self, DPNERR_BUFFERTOOSMALL);
+	}
+	*size = needed;
+	*out = *from;
+	out->dwSize = sizeof *out;
+	if (self->host == self->own || self->role == IS_PEER)
+		out->dwCurrentPlayers = count_players(self);
+	out->pwszSessionName = names ? memcpy(at, from->pwszSessionName, names) : NULL;
+	out->pwszPassword = passwords ? memcpy(at + names, from->pwszPassword, passwords) : NULL;
+	out->pvApplicationReservedData = from->dwApplicationReservedDataSize ?
+		memcpy(at + names + passwords, from->pvApplicationReservedData, from->dwApplicationReservedDataSize) : NULL;
+	return leave(self, DPN_OK);
+}
+
+/* Only how many may come, the name, the password and the data of the application may change. */
+HRESULT session_set_description(session *self, const DPN_APPLICATION_DESC *about)
+{
+	const DWORD fixed = ~(DWORD)DPNSESSION_REQUIREPASSWORD;
+	DPN_APPLICATION_DESC changed;
+	DWORD holes[3];
+	HRESULT status;
+	letter made;
+	if (!about)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!is_hosting(self))
+		return leave(self, self->own ? DPNERR_NOTHOST : DPNERR_NOTREADY);
+	if (about->dwMaxPlayers && about->dwMaxPlayers < count_players(self))
+		return leave(self, DPNERR_INVALIDPARAM);
+	if (FAILED(status = copy_description(&changed, about)))
+		return leave(self, status);
+	changed.dwFlags = (self->about.dwFlags & fixed) | (about->dwFlags & ~fixed);
+	changed.guidInstance = self->about.guidInstance;
+	changed.guidApplication = self->about.guidApplication;
+	drop_description(&self->about);
+	self->about = changed;
+	self->about.dwCurrentPlayers = count_players(self);
+	start_letter(&made, SESSION_CHANGED);
+	put_description(self, &made, holes);
+	fill_description(self, &made, holes, TRUE);
+	say_to_all(self, &made, NULL);
+	drop_letter(&made);
+	tell_description(self);
+	SetEvent(self->wakes);
+	return leave(self, DPN_OK);
+}
+
+HRESULT session_return(session *self, DPNHANDLE handle)
+{
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = return_parcel(self, handle);
+	SetEvent(self->wakes);
+	return leave(self, status);
+}
+
+/* ---- capabilities ---- */
+
+HRESULT session_get_caps(session *self, DPN_CAPS *out)
+{
+	const DWORD size = out ? out->dwSize : 0;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	if (size != sizeof(DPN_CAPS) && size != sizeof(DPN_CAPS_EX))
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	memcpy(out, &self->caps, size);
+	out->dwSize = size;
+	return leave(self, DPN_OK);
+}
