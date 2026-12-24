@@ -137,6 +137,32 @@ NativeRegistry::NativeRegistry(std::filesystem::path file) : file(std::move(file
 			[&layer](std::u16string_view folded) { layer.claim_key(folded); });
 }
 
+// The transforms the runtime brings, which programs find through MFTEnumEx: the audio resampler, an audio effect that takes and makes
+// PCM and floating-point sound. A type is the bytes of its major type and of its subtype.
+void NativeRegistry::register_media_transforms(const std::function<void(uint64_t, const char16_t *, std::u16string_view)> &store)
+{
+	const std::u16string transforms = u"MediaFoundation\\Transforms\\", resampler = u"f447b69e-1884-4a7e-8055-346f74d6edb3";
+	if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + transforms + resampler)))
+		return;
+	uint64_t key = 0;
+	uint32_t disposition = 0;
+	if (create(0x80000000ULL, transforms + u"Categories\\11064c48-3648-4ed0-932e-05ce8ac811b7\\" + resampler, key, disposition))
+		return;
+	close(key);
+	if (create(0x80000000ULL, transforms + resampler, key, disposition))
+		return;
+	store(key, u"", u"Resampler MFT");
+	std::vector<uint8_t> types;
+	for (const uint8_t subtype : {uint8_t(1), uint8_t(3)})
+		for (const uint8_t first : {uint8_t(0x61), subtype}) {
+			types.insert(types.end(), {first, uint8_t(first == 0x61 ? 0x75 : 0), uint8_t(first == 0x61 ? 0x64 : 0), uint8_t(first == 0x61 ? 0x73 : 0)});
+			types.insert(types.end(), {0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
+		}
+	set(key, u"InputTypes", 3, types);
+	set(key, u"OutputTypes", 3, types);
+	close(key);
+}
+
 // The classes Windows registers in both registry views whose libraries the runtime brings: the .NET runtime's metadata dispensers, runtime
 // hosts, meta host and strong names in mscoree, which programs and the Framework's own libraries create through COM, and the Task
 // Scheduler, which installers use to start a program once they finish, the accessibility annotation services of oleacc, which
@@ -219,6 +245,7 @@ void NativeRegistry::register_runtime_classes()
 			close(key);
 		}
 	}
+	register_media_transforms(store);
 	// Scripts create the scheduler, programs the MSXML 6.0 classes and script hosts the VBScript and JScript engines, by name.
 	static constexpr std::pair<const char16_t *, const char16_t *> names[] = {{u"Schedule.Service", u"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}"},
 		{u"VBScript", u"{B54F3741-5B07-11CF-A4B0-00AA004A55E8}"}, {u"VBScript.RegExp", u"{3F4DACA4-160D-11D2-A8E9-00104B365C9F}"},
