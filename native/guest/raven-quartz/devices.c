@@ -86,3 +86,81 @@ static HRESULT known_value(const known_filter *filter, const WCHAR *name, VARIAN
 		return StringFromGUID2(filter->identity, text, ARRAYSIZE(text)), give_text(text, out);
 	return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 }
+
+static HRESULT kept_value(HKEY key, const WCHAR *name, VARIANT *out)
+{
+	DWORD kind, size = 0;
+	BYTE *bytes;
+	void *into;
+	HRESULT status = registry_result(RegQueryValueExW(key, name, NULL, &kind, NULL, &size));
+	if (FAILED(status))
+		return status;
+	if (!(bytes = LocalAlloc(LPTR, size + sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = registry_result(RegQueryValueExW(key, name, NULL, &kind, bytes, &size))))
+		switch (kind) {
+		case REG_SZ: case REG_EXPAND_SZ:
+			status = give_text((const WCHAR *)bytes, out);
+			break;
+		case REG_DWORD:
+			out->vt = VT_I4;
+			out->lVal = *(const LONG *)bytes;
+			break;
+		case REG_BINARY:
+			if (!(out->parray = SafeArrayCreateVector(VT_UI1, 0, size))) {
+				status = E_OUTOFMEMORY;
+				break;
+			}
+			out->vt = VT_ARRAY | VT_UI1;
+			if (SUCCEEDED(status = SafeArrayAccessData(out->parray, &into))) {
+				memcpy(into, bytes, size);
+				SafeArrayUnaccessData(out->parray);
+			}
+			break;
+		default:
+			status = E_FAIL;
+		}
+	LocalFree(bytes);
+	return status;
+}
+
+static HRESULT value_of(const device *self, const WCHAR *name, VARIANT *out)
+{
+	WCHAR path[256];
+	HRESULT status;
+	HKEY key;
+	if (self->known)
+		return known_value(self->known, name, out);
+	key_of(&self->category, self->instance, path);
+	if (FAILED(status = registry_result(RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))))
+		return status;
+	status = kept_value(key, name, out);
+	RegCloseKey(key);
+	return status;
+}
+
+HRESULT read_value(IMoniker *moniker, const WCHAR *name, VARIANT *out)
+{
+	VariantInit(out);
+	return value_of(of_face(moniker), name, out);
+}
+
+static HRESULT WINAPI bag_read(IPropertyBag *self, LPCOLESTR name, VARIANT *out, IErrorLog *log)
+{
+	VARIANT value;
+	HRESULT status;
+	(void)log;
+	if (!name || !out)
+		return E_POINTER;
+	VariantInit(&value);
+	if (FAILED(status = value_of(of_bag(self), name, &value)))
+		return status;
+	/* A program may say which type it wants. */
+	if (out->vt != VT_EMPTY && out->vt != value.vt) {
+		status = VariantChangeType(out, &value, 0, out->vt);
+		VariantClear(&value);
+		return status;
+	}
+	*out = value;
+	return S_OK;
+}
