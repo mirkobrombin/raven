@@ -735,6 +735,7 @@
         "native/guest/raven-wldap32/directory.h",
         "native/guest/raven-wldap32/element.c",
         "native/guest/raven-wldap32/errors.c",
+        "native/guest/raven-wldap32/secure.c",
         "native/guest/raven-wldap32/text.c",
         "native/guest/raven-wldap32/wire.c",
         "native/guest/raven-xaml/face.c",
