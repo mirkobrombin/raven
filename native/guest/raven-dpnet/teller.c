@@ -93,3 +93,100 @@ static HRESULT WINAPI pool_initialize(IDirectPlay8ThreadPool *face, void *user, 
 	ReleaseSRWLockExclusive(&pool_lock);
 	return status;
 }
+
+static HRESULT WINAPI pool_close(IDirectPlay8ThreadPool *face, DWORD flags)
+{
+	HRESULT status = DPN_OK;
+	(void)flags;
+	AcquireSRWLockExclusive(&pool_lock);
+	if (of(face)->ready) {
+		of(face)->ready = pool_exists = FALSE;
+		pool_count = 1;
+	} else
+		status = DPNERR_UNINITIALIZED;
+	ReleaseSRWLockExclusive(&pool_lock);
+	return status;
+}
+
+static HRESULT WINAPI pool_get_count(IDirectPlay8ThreadPool *face, DWORD processor, DWORD *out, DWORD flags)
+{
+	(void)processor, (void)flags;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	*out = pool_count;
+	return of(face)->ready ? DPN_OK : DPNERR_UNINITIALIZED;
+}
+
+/* Without threads of its own, a session is heard only where the program does the work. */
+static HRESULT WINAPI pool_set_count(IDirectPlay8ThreadPool *face, DWORD processor, DWORD count, DWORD flags)
+{
+	session *one;
+	(void)processor, (void)flags;
+	if (!of(face)->ready)
+		return DPNERR_UNINITIALIZED;
+	AcquireSRWLockExclusive(&pool_lock);
+	pool_count = count;
+	for (one = pool_sessions; one; one = one->next_session)
+		if (one->tells)
+			SetEvent(one->tells);
+	ReleaseSRWLockExclusive(&pool_lock);
+	return DPN_OK;
+}
+
+static HRESULT WINAPI pool_work(IDirectPlay8ThreadPool *face, DWORD slice, DWORD flags)
+{
+	const DWORD began = GetTickCount();
+	BOOL found = TRUE;
+	session *one;
+	DWORD index;
+	(void)flags;
+	if (!of(face)->ready)
+		return DPNERR_UNINITIALIZED;
+	if (pool_count)
+		return DPNERR_NOTREADY;
+	while (found)
+		for (found = FALSE, index = 0; (one = session_at(index)); ++index) {
+			const BOOL told = tell_next(one);
+			session_release(one);
+			found |= told;
+			if (slice != INFINITE && GetTickCount() - began >= slice)
+				return told || found ? DPNSUCCESS_PENDING : DPN_OK;
+		}
+	return DPN_OK;
+}
+
+static IDirectPlay8ThreadPoolVtbl pool_table = {pool_query, pool_reference, pool_release, pool_initialize, pool_close, pool_get_count, pool_set_count, pool_work};
+
+HRESULT make_pool(REFIID iid, void **out)
+{
+	pool *const made = make_room(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return DPNERR_OUTOFMEMORY;
+	made->face.lpVtbl = &pool_table;
+	made->references = 1;
+	status = pool_query(&made->face, iid, out);
+	pool_release(&made->face);
+	return status;
+}
+
+/* ---- messages ---- */
+
+telling *new_telling(DWORD kind, DWORD size)
+{
+	telling *const made = make_room(sizeof *made);
+	if (made) {
+		made->kind = kind;
+		*(DWORD *)&made->what = size;
+	}
+	return made;
+}
+
+void tell(session *self, telling *one)
+{
+	if (!one)
+		return;
+	*self->last = one;
+	self->last = &one->next;
+	SetEvent(self->tells);
+}
