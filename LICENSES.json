@@ -732,6 +732,7 @@
         "native/guest/raven-twinapi/core.c",
         "native/guest/raven-twinapi/mrt.c",
         "native/guest/raven-wldap32/ber.c",
+        "native/guest/raven-wldap32/connection.c",
         "native/guest/raven-wldap32/directory.h",
         "native/guest/raven-wldap32/element.c",
         "native/guest/raven-wldap32/errors.c",
