@@ -183,3 +183,78 @@ static BOOL take_next(session *self)
 		say(self, MEError, status);
 	return SUCCEEDED(status);
 }
+
+static void drop_waiting(session *self)
+{
+	while (self->next) {
+		waiting *const old = self->next;
+		self->next = old->next;
+		free_presentation(old->presentation);
+		LocalFree(old);
+	}
+}
+
+/* ---- the steps ---- */
+
+static void go_on(session *self);
+
+static void start_sinks(session *self)
+{
+	HRESULT status;
+	unready(self, FALSE, TRUE);
+	self->step = SINKS_START;
+	if (FAILED(status = IMFPresentationClock_Start(self->clock, self->offset)))
+		answer(self, status);
+}
+
+static void preroll_sinks(session *self)
+{
+	presentation *const played = self->current;
+	DWORD index, other;
+	unready(self, FALSE, FALSE);
+	self->step = SINKS_PREROLL;
+	for (index = 0; index < played->count; ++index) {
+		element *const each = &played->elements[index];
+		IMFMediaSinkPreroll *preroll;
+		DWORD traits = 0;
+		if (!each->leads || FAILED(IMFMediaSink_GetCharacteristics(each->sink, &traits)) || !(traits & MEDIASINK_CAN_PREROLL) ||
+			FAILED(IMFMediaSink_QueryInterface(each->sink, &IID_IMFMediaSinkPreroll, (void **)&preroll)))
+			continue;
+		if (SUCCEEDED(IMFMediaSinkPreroll_NotifyPreroll(preroll, self->offset)))
+			for (other = 0; other < played->count; ++other)
+				if (played->elements[other].sink == each->sink)
+					played->elements[other].ready = FALSE;
+		IMFMediaSinkPreroll_Release(preroll);
+	}
+	go_on(self);
+}
+
+static void begin_start(session *self, const PROPVARIANT *position, MediaEventType told)
+{
+	presentation *const played = self->current;
+	const BOOL moves = position->vt != VT_EMPTY, resumes = self->state == MFCLOCK_STATE_PAUSED && !moves;
+	HRESULT status = S_OK;
+	DWORD index;
+	self->answer = told;
+	if (!played || (moves && position->vt != VT_I8)) {
+		answer(self, played ? MF_E_UNSUPPORTED_TIME_FORMAT : MF_E_INVALIDREQUEST);
+		return;
+	}
+	if (self->state == MFCLOCK_STATE_RUNNING) {
+		if (!moves) {
+			answer(self, S_OK);
+			return;
+		}
+		IMFPresentationClock_Pause(self->clock);
+		self->state = MFCLOCK_STATE_PAUSED;
+	}
+	if (!resumes)
+		flush_presentation(played);
+	self->offset = moves ? position->hVal.QuadPart : resumes ? PRESENTATION_CURRENT_POSITION : 0;
+	unready(self, TRUE, FALSE);
+	self->step = SOURCES_START;
+	for (index = 0; SUCCEEDED(status) && index < played->origin_count; ++index)
+		status = IMFMediaSource_Start(played->origins[index].source, played->origins[index].descriptor, &GUID_NULL, position);
+	if (FAILED(status))
+		answer(self, status);
+}
