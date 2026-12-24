@@ -379,3 +379,96 @@ static int check_binds(void)
 	CHECK(ldap_unbind(ld) == LDAP_SUCCESS);
 	return 0;
 }
+
+static int check_search(void)
+{
+	LDAP *const ld = visit(0);
+	PWCHAR names[] = {(PWCHAR)L"mail", (PWCHAR)L"jpegPhoto", NULL}, name, *texts, attribute;
+	struct berval **values;
+	LDAPMessage *answer, *entry;
+	BerElement *walk;
+	const struct l_timeval moment = {0, 300000};
+	ULONG id, count = 0;
+	CHECK(ld && ldap_search_sW(ld, (PWCHAR)L"dc=raven", LDAP_SCOPE_SUBTREE, (PWCHAR)L"(cn=*)", names, FALSE, &answer) == LDAP_SUCCESS);
+	CHECK(asked_with("\x87\2cn\x30\x84\0\0\0\x11\4\4mail\4\11jpegPhoto", 27));
+	CHECK(ldap_count_entries(ld, answer) == PEOPLE && ldap_count_references(ld, answer) == 0);
+	entry = ldap_next_entry(ld, ldap_next_entry(ld, ldap_first_entry(ld, answer)));
+	CHECK((name = ldap_get_dnW(ld, entry)) && !lstrcmpW(name, L"cn=C\u00e9line,dc=raven"));
+	ldap_memfreeW(name);
+	CHECK((texts = ldap_get_valuesW(ld, entry, (PWCHAR)L"MAIL")) && ldap_count_valuesW(texts) == 2 && !lstrcmpW(texts[1], L"two@raven.test"));
+	ldap_value_freeW(texts);
+	CHECK((values = ldap_get_values_lenW(ld, entry, (PWCHAR)L"jpegPhoto")) && ldap_count_values_len(values) == 1);
+	CHECK(values[0]->bv_len == 4 && !memcmp(values[0]->bv_val, "\0\1\2\xff", 4));
+	ldap_value_free_len(values);
+	CHECK(!ldap_get_valuesW(ld, entry, (PWCHAR)L"nothing") && ld->ld_errno == LDAP_SUCCESS);
+	CHECK(!ldap_get_valuesW(ld, entry, (PWCHAR)L"absent") && ld->ld_errno == LDAP_NO_SUCH_ATTRIBUTE);
+	for (attribute = ldap_first_attributeW(ld, entry, &walk); attribute; attribute = ldap_next_attributeW(ld, entry, walk), ++count)
+		ldap_memfreeW(attribute);
+	ber_free(walk, 0);
+	CHECK(count == 3 && ldap_msgfree(answer) == LDAP_RES_SEARCH_ENTRY);
+	/* One message after the other, without waiting at first. */
+	CHECK((id = ldap_searchA(ld, (PCHAR)"dc=raven", LDAP_SCOPE_ONELEVEL, (PCHAR)"cn=x", NULL, FALSE)) != ~0u);
+	for (count = 0; ldap_result(ld, id, LDAP_MSG_ONE, NULL, &answer) == LDAP_RES_SEARCH_ENTRY; ++count)
+		ldap_msgfree(answer);
+	CHECK(count == PEOPLE && ldap_result2error(ld, answer, TRUE) == LDAP_SUCCESS);
+	CHECK(ldap_search_sW(ld, (PWCHAR)L"dc=nobody", LDAP_SCOPE_BASE, NULL, NULL, FALSE, &answer) == LDAP_NO_SUCH_OBJECT);
+	ldap_msgfree(answer);
+	CHECK((id = ldap_searchW(ld, (PWCHAR)L"dc=slow", LDAP_SCOPE_BASE, NULL, NULL, FALSE)) != ~0u);
+	CHECK(ldap_result(ld, id, LDAP_MSG_ALL, (struct l_timeval *)&moment, &answer) == 0 && !answer && LdapGetLastError() == LDAP_TIMEOUT);
+	CHECK(ldap_abandon(ld, id) == LDAP_SUCCESS);
+	CHECK(ldap_unbind(ld) == LDAP_SUCCESS);
+	return 0;
+}
+
+static int check_filters(void)
+{
+	/* What the server gets for each, up to the empty list of attributes. */
+	static const struct {
+		const char *text, *bytes;
+		int size;
+	} cases[] = {
+		{"(cn=A\\2a)", "\xa3\x84\0\0\0\x08\4\2cn\4\2A*", 14},
+		{"(!(mail=*))", "\xa2\x84\0\0\0\6\x87\4mail", 12},
+		{"(sn=a*b*c)", "\xa4\x84\0\0\0\x13\4\2sn\x30\x84\0\0\0\x09\x80\1a\x81\1b\x82\1c", 25},
+		{"(&(a>=1)(b<=2)(c~=3))", "\xa0\x84\0\0\0\x24\xa5\x84\0\0\0\6\4\1a\4\1" "1\xa6\x84\0\0\0\6\4\1b\4\1" "2\xa8\x84\0\0\0\6\4\1c\4\1" "3", 42},
+		{"(ou:dn:1.2:=x)", "\xa9\x84\0\0\0\x0f\x81\3" "1.2\x82\2ou\x83\1x\x84\1\xff", 21},
+	};
+	LDAP *const ld = visit(0);
+	int index;
+	CHECK(ld && ldap_check_filterA(ld, (PCHAR)"(cn=a") == LDAP_FILTER_ERROR && ldap_check_filterA(ld, (PCHAR)"(|(a=1)(b=2))") == LDAP_SUCCESS);
+	CHECK(ldap_check_filterW(ld, (PWCHAR)L"(!(a=1)(b=2))") == LDAP_FILTER_ERROR);
+	for (index = 0; index < (int)ARRAYSIZE(cases); ++index) {
+		static const BYTE none[] = {0x30, 0x84, 0, 0, 0, 0};
+		LDAPMessage *answer;
+		CHECK(ldap_search_sA(ld, (PCHAR)"dc=raven", LDAP_SCOPE_BASE, (PCHAR)cases[index].text, NULL, FALSE, &answer) == LDAP_SUCCESS);
+		ldap_msgfree(answer);
+		if (asked_size < cases[index].size + 6 || memcmp(asked + asked_size - 6, none, 6) ||
+			memcmp(asked + asked_size - 6 - cases[index].size, cases[index].bytes, cases[index].size))
+			return 1000 + index;
+	}
+	ldap_unbind(ld);
+	return 0;
+}
+
+static int check_changes(void)
+{
+	LDAP *const ld = visit(0);
+	struct berval bytes = {2, (char *)"\0\1"}, *list[] = {&bytes, NULL}, *data = NULL;
+	PWCHAR texts[] = {(PWCHAR)L"one", (PWCHAR)L"two", NULL};
+	LDAPModW first = {LDAP_MOD_REPLACE, (PWCHAR)L"mail", {texts}}, second = {LDAP_MOD_ADD | LDAP_MOD_BVALUES, (PWCHAR)L"key", {NULL}};
+	LDAPModW *changes[] = {&first, &second, NULL};
+	PWCHAR said = NULL;
+	second.mod_vals.modv_bvals = list;
+	CHECK(ld && ldap_modify_sW(ld, (PWCHAR)L"cn=Ann", changes) == LDAP_SUCCESS);
+	CHECK(asked_with("\12\1\2\x30\x84\0\0\0\x16\4\4mail\x31\x84\0\0\0\12\4\3one\4\3two\x30\x84\0\0\0\x18\12\1\0\x30\x84\0\0\0\x0f\4\3key\x31\x84\0\0\0\4\4\2\0\1", 61));
+	CHECK(ldap_add_sW(ld, (PWCHAR)L"cn=Ann", changes) == LDAP_ALREADY_EXISTS && !lstrcmpA(ld->ld_error, "there already"));
+	CHECK(ldap_delete_sW(ld, (PWCHAR)L"cn=Ann") == LDAP_SUCCESS && asked_with("\x4a\6cn=Ann", 8));
+	CHECK(ldap_rename_ext_sW(ld, (PWCHAR)L"cn=Ann", (PWCHAR)L"cn=Eve", (PWCHAR)L"dc=x", FALSE, NULL, NULL) == LDAP_SUCCESS);
+	CHECK(asked_with("\4\6cn=Eve\1\1\0\x80\4dc=x", 17));
+	CHECK(ldap_compare_sW(ld, (PWCHAR)L"cn=Ann", (PWCHAR)L"sn", (PWCHAR)L"x") == LDAP_COMPARE_TRUE);
+	CHECK(ldap_extended_operation_sW(ld, (PWCHAR)L"1.3.6.1.4.1.4203.1.11.3", NULL, NULL, NULL, &said, &data) == LDAP_SUCCESS);
+	CHECK(!said && data && data->bv_len == 5 && !memcmp(data->bv_val, "u:ann", 5));
+	ber_bvfree(data);
+	ldap_unbind(ld);
+	return 0;
+}
