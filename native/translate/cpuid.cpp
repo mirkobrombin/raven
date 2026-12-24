@@ -27,6 +27,7 @@ CpuidAnswer cpuid(uint32_t leaf, uint32_t subleaf, const GuestFeatures &features
 		ecx |= features.sse3 ? 1u << 0 : 0;
 		ecx |= features.ssse3 ? 1u << 9 : 0;
 		ecx |= features.fma ? 1u << 12 : 0;
+		ecx |= features.cmpxchg16b ? 1u << 13 : 0;
 		ecx |= features.sse41 ? 1u << 19 : 0;
 		ecx |= features.sse42 ? 1u << 20 : 0;
 		ecx |= features.popcnt ? 1u << 23 : 0;
