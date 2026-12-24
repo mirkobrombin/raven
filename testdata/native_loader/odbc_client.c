@@ -187,3 +187,100 @@ static int check_modern(SQLHENV env)
 	CHECK(SQLFreeHandle(SQL_HANDLE_DBC, dbc) == SQL_ERROR && *alive == 3);
 	/* What is still open ends with the connection, and the driver goes. */
 	CHECK(SQLDisconnect(dbc) == SQL_SUCCESS);
+	CHECK(SQLFreeHandle(SQL_HANDLE_STMT, dbc) == SQL_INVALID_HANDLE);
+	CHECK(!GetModuleHandleW(L"odbc-modern.dll"));
+	CHECK(SQLFreeHandle(SQL_HANDLE_DBC, dbc) == SQL_SUCCESS);
+	return 0;
+}
+
+/* The driver of ODBC 2 under a program of ODBC 3 in UTF-16. */
+static int check_old(SQLHENV env)
+{
+	SQLHDBC dbc;
+	SQLHSTMT stmt;
+	HMODULE library;
+	const char *seen;
+	WCHAR text[128], state[6];
+	SQLSMALLINT length, room;
+	SQLUSMALLINT number, states[2] = {9, 9};
+	SQLULEN fetched = 0;
+	SQLINTEGER native;
+	SQLLEN many;
+	CHECK(SQLAllocHandle(SQL_HANDLE_DBC, env, &dbc) == SQL_SUCCESS);
+	CHECK(SQLDriverConnectW(dbc, NULL, (SQLWCHAR *)L"Driver={Raven Test Old};UID=ann;Odd={a;b}", SQL_NTS, text, 128, &length, SQL_DRIVER_NOPROMPT) == SQL_SUCCESS);
+	CHECK(!lstrcmpW(text, L"Driver={Raven Test Old};UID=ann;Odd={a;b};SEEN=1") && length == lstrlenW(text));
+	CHECK((library = GetModuleHandleW(L"odbc-old.dll")) && (seen = (void *)GetProcAddress(library, "seen")));
+	CHECK(SQLSetConnectAttrW(dbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0) == SQL_SUCCESS && !lstrcmpA(seen, "option 102 0"));
+	CHECK(SQLGetInfoW(dbc, SQL_DBMS_NAME, text, sizeof text, &length) == SQL_SUCCESS && !lstrcmpW(text, L"Caf\u00e9 people") && length == 22);
+	CHECK(SQLGetFunctions(dbc, SQL_API_SQLFETCHSCROLL, &number) == SQL_SUCCESS && number);
+	CHECK(SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt) == SQL_SUCCESS);
+	/* The state in the words of ODBC 3; the driver says it only once, the manager as often as it is asked. */
+	CHECK(SQLExecDirectW(stmt, (SQLWCHAR *)L"bad", SQL_NTS) == SQL_ERROR && failed_with(SQL_HANDLE_STMT, stmt, L"HY000"));
+	CHECK(SQLGetDiagRecW(SQL_HANDLE_STMT, stmt, 1, state, &native, text, 128, &room) == SQL_SUCCESS && native == 55 && !lstrcmpW(text, L"[Test] caf\u00e9 is no statement"));
+	CHECK(SQLErrorW(NULL, NULL, stmt, state, &native, text, 128, &room) == SQL_SUCCESS && SQLErrorW(NULL, NULL, stmt, state, &native, text, 128, &room) == SQL_NO_DATA);
+	CHECK(SQLExecDirectW(stmt, (SQLWCHAR *)L"\u00e9", SQL_NTS) == SQL_SUCCESS && !lstrcmpA(seen, "\xe9"));
+	CHECK(SQLColAttributeW(stmt, 2, SQL_DESC_NAME, text, sizeof text, &length, NULL) == SQL_SUCCESS && !lstrcmpW(text, L"pr\u00e9nom") && length == 12);
+	CHECK(SQLColAttribute(stmt, 0, SQL_DESC_COUNT, NULL, 0, NULL, (void *)&many) == SQL_SUCCESS && many == 2);
+	/* Two rows at once, by attributes that the driver has never heard of. */
+	CHECK(SQLSetStmtAttrW(stmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)2, 0) == SQL_SUCCESS && SQLSetStmtAttrW(stmt, SQL_ATTR_ROWS_FETCHED_PTR, &fetched, 0) == SQL_SUCCESS);
+	CHECK(SQLSetStmtAttrW(stmt, SQL_ATTR_ROW_STATUS_PTR, states, 0) == SQL_SUCCESS);
+	CHECK(SQLFetchScroll(stmt, SQL_FETCH_NEXT, 0) == SQL_SUCCESS && fetched == 2 && states[1] == SQL_ROW_SUCCESS);
+	CHECK(SQLFetch(stmt) == SQL_SUCCESS && fetched == 1 && states[1] == SQL_ROW_NOROW && SQLFetch(stmt) == SQL_NO_DATA && !fetched);
+	CHECK(SQLCloseCursor(stmt) == SQL_SUCCESS && SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT) == SQL_SUCCESS && !lstrcmpA(seen, "transact 0"));
+	CHECK(SQLFreeHandle(SQL_HANDLE_STMT, stmt) == SQL_SUCCESS && SQLDisconnect(dbc) == SQL_SUCCESS && SQLFreeHandle(SQL_HANDLE_DBC, dbc) == SQL_SUCCESS);
+	return 0;
+}
+
+/* A program of ODBC 2, which finds the functions by their numbers. */
+static int check_numbers(void)
+{
+	typedef SQLRETURN (SQL_API *make_env)(SQLHENV *);
+	typedef SQLRETURN (SQL_API *make_child)(SQLHANDLE, SQLHANDLE *);
+	typedef SQLRETURN (SQL_API *connect)(SQLHDBC, const char *, SQLSMALLINT, const char *, SQLSMALLINT, const char *, SQLSMALLINT);
+	typedef SQLRETURN (SQL_API *execute)(SQLHSTMT, const char *, SQLINTEGER);
+	typedef SQLRETURN (SQL_API *error)(SQLHENV, SQLHDBC, SQLHSTMT, char *, SQLINTEGER *, char *, SQLSMALLINT, SQLSMALLINT *);
+	typedef SQLRETURN (SQL_API *one)(SQLHANDLE);
+	const HMODULE library = GetModuleHandleW(L"odbc32.dll");
+#define NUMBERED(type, number) ((type)(void *)GetProcAddress(library, MAKEINTRESOURCEA(number)))
+	SQLHENV env;
+	SQLHDBC dbc;
+	SQLHSTMT stmt;
+	SQLINTEGER native;
+	char state[6], text[80];
+	CHECK(NUMBERED(make_env, 2)(&env) == SQL_SUCCESS && NUMBERED(make_child, 1)(env, &dbc) == SQL_SUCCESS);
+	CHECK(NUMBERED(connect, 7)(dbc, "Raven Elders", SQL_NTS, "bob", SQL_NTS, "word", SQL_NTS) == SQL_SUCCESS);
+	CHECK(NUMBERED(make_child, 3)(dbc, &stmt) == SQL_SUCCESS && NUMBERED(execute, 11)(stmt, "bad", SQL_NTS) == SQL_ERROR);
+	/* States as ODBC 2 has them. */
+	CHECK(NUMBERED(error, 10)(env, dbc, stmt, state, &native, text, sizeof text, NULL) == SQL_SUCCESS && !lstrcmpA(state, "S1000"));
+	CHECK(GetProcAddress(library, MAKEINTRESOURCEA(107)) == GetProcAddress(library, "SQLConnectW") && NUMBERED(connect, 207) == NUMBERED(connect, 7));
+	CHECK(NUMBERED(one, 9)(dbc) == SQL_SUCCESS && NUMBERED(one, 14)(dbc) == SQL_SUCCESS && NUMBERED(one, 15)(env) == SQL_SUCCESS);
+	return 0;
+}
+
+static int check_end(void)
+{
+	DWORD usage = 9;
+	WCHAR text[64];
+	CHECK(SQLConfigDataSourceW(NULL, ODBC_REMOVE_DSN, L"Raven Test Modern", L"DSN=Raven People\0"));
+	CHECK(!SQLGetPrivateProfileStringW(L"Raven People", L"Place", L"", text, 64, L"ODBC.INI"));
+	/* The sources of a driver go with it. */
+	CHECK(SQLRemoveDriver("Raven Test Old", TRUE, &usage) && !usage);
+	CHECK(!SQLGetPrivateProfileStringW(L"ODBC Data Sources", L"Raven Elders", L"", text, 64, L"ODBC.INI"));
+	CHECK(SQLRemoveDriverW(L"Raven Test Modern", TRUE, &usage) && !usage);
+	return 0;
+}
+
+static int run(void)
+{
+	SQLHENV env;
+	int line;
+	GetModuleFileNameW(NULL, folder, MAX_PATH);
+	folder[lstrlenW(folder) - lstrlenW(L"\\odbc-client.exe")] = 0;
+	if ((line = check_installer()) || (line = check_lists()))
+		return line;
+	CHECK(SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env) == SQL_SUCCESS);
+	if ((line = check_order(env)) || (line = check_modern(env)) || (line = check_old(env)) || (line = check_numbers()) || (line = check_end()))
+		return line;
+	CHECK(SQLFreeHandle(SQL_HANDLE_ENV, env) == SQL_SUCCESS);
+	return 0;
+}
