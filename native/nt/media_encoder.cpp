@@ -86,3 +86,56 @@ public:
 				api.object_unref(pad);
 			}
 	}
+
+private:
+	bool join()
+	{
+		follow();
+		void *const file = api.bin_get_by_name(pipeline, "file"), *const end = spill.element();
+		void *const out = file ? api.static_pad(file, "src") : nullptr, *const in = end ? api.static_pad(end, "sink") : nullptr;
+		const bool linked = out && in && api.bin_add(pipeline, end) && !api.pad_link(out, in);
+		for (void *object : {file, out, in})
+			if (object)
+				api.object_unref(object);
+		return linked;
+	}
+
+	static int taken(void *, void *, void *data)
+	{
+		static_cast<GstEncoder *>(data)->news();
+		return Gst::probe_ok;
+	}
+
+	// Called for each message on the thread that sends it, which hands the message over.
+	static int told(void *, void *message, void *data)
+	{
+		auto *const self = static_cast<GstEncoder *>(data);
+		const bool error = gst_message_kind(message) == Gst::message_error;
+		self->api.mini_object_unref(message);
+		if (error) {
+			self->broken = true;
+			self->news();
+		}
+		return 0;
+	}
+
+	const Gst &api;
+	const std::function<void()> news;
+	MediaSpill spill;
+	void *pipeline = nullptr, *bus = nullptr;
+	std::vector<void *> sources;
+	std::atomic<bool> broken = false;
+};
+
+}
+
+std::unique_ptr<MediaEncoder> MediaEncoder::open(const std::string &file, const std::vector<MediaTrack> &tracks, std::function<void()> news)
+{
+	const Gst *const api = gstreamer();
+	if (!api || tracks.empty())
+		return nullptr;
+	auto encoder = std::make_unique<GstEncoder>(*api, std::move(news));
+	return encoder->begin(file, tracks) ? std::move(encoder) : nullptr;
+}
+
+}
