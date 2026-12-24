@@ -294,6 +294,7 @@
         "native/guest/raven-odbc32/handles.c",
         "native/guest/raven-odbc32/info.c",
         "native/guest/raven-odbc32/manager.h",
+        "native/guest/raven-odbc32/odbc32.def",
         "native/guest/raven-odbc32/sources.c",
         "native/guest/raven-odbc32/statement.c",
         "native/guest/raven-odbc32/text.c",
