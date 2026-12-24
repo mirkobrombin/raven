@@ -649,7 +649,8 @@ void NativeWindows::deliver_pending()
 	for (auto remaining=pending_events.size();remaining && !pending_events.empty();--remaining) {
 		const auto event = pending_events.front();
 		pending_events.pop_front();
-		const bool keyboard=event.kind==DesktopEventKind::key || event.kind==DesktopEventKind::modifiers || event.kind==DesktopEventKind::keymap;
+		const bool keyboard=event.kind==DesktopEventKind::key || event.kind==DesktopEventKind::modifiers || event.kind==DesktopEventKind::keymap ||
+			event.kind==DesktopEventKind::composition;
 		if (const auto owning=input_thread(event); (owning && me && owning!=me) || (keyboard && keyboard_left)) {
 			pending_events.push_back(event);
 			keyboard_left=keyboard_left || keyboard;
@@ -668,7 +669,7 @@ void NativeWindows::deliver_pending()
 static uint32_t event_kinds(const DesktopEvent &event)
 {
 	switch (event.kind) {
-	case DesktopEventKind::key: case DesktopEventKind::modifiers: return 1;
+	case DesktopEventKind::key: case DesktopEventKind::modifiers: case DesktopEventKind::composition: return 1;
 	case DesktopEventKind::pointer_motion: return 2;
 	case DesktopEventKind::pointer_button: case DesktopEventKind::pointer_wheel: return 4;
 	case DesktopEventKind::pointer_relative: return 0x400;
@@ -1562,6 +1563,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	if (menu_event(event)) return;
 	if (event.kind==DesktopEventKind::message) { post(event.window,event.message,event.wparam,event.lparam); return; }
 	if (event.kind==DesktopEventKind::keymap) { keyboard_map.load(event.keymap); key_translation.reset(); return; }
+	if (event.kind==DesktopEventKind::composition) { receive_composition(event); return; }
 	if (event.kind==DesktopEventKind::modifiers) {
 		keyboard_map.modifiers(event.message,uint32_t(event.wparam),uint32_t(event.lparam),uint32_t(event.lparam>>32));
 		if (std::getenv("RAVEN_TRACE_KEYS"))
@@ -1640,6 +1642,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		key_down=initial; key_translation.reset();
 		if (!event.window) { set_focus(0); activate(0); }
 		else if (!focus || objects.window_root(focus)!=event.window) set_focus(event.window);
+		tell_text_place();
 		deliver_moving_keys();
 		return;
 	}
@@ -1997,7 +2000,8 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 					const auto code=uint32_t(value.wparam & 255);
 					const bool down=value.message==0x100 || value.message==0x104;
 					const bool repeat=(value.lparam>>30) & 1;
-					record_key(vk_state,code,value.lparam,down);
+					// VK_PROCESSKEY stands for what an input method made of its keys, and is not held.
+					if (code!=0xe5) record_key(vk_state,code,value.lparam,down);
 					if (down && !repeat && (code==0x14 || code==0x90 || code==0x91)) vk_state[code]^=1;
 				}
 			}
@@ -2405,6 +2409,7 @@ uint64_t NativeWindows::set_focus(uint64_t handle)
 	try {
 		focus=handle;
 		if (previous && std::as_const(objects).window(previous)) notify(previous,8,handle,0);
+		if (focus==handle) move_input_context(previous,handle);
 		if (handle && focus==handle && std::as_const(objects).window(handle)) notify(handle,7,previous,0);
 		--focusing;
 		return previous;
@@ -2448,6 +2453,7 @@ bool NativeWindows::destroy(uint64_t handle)
 		if (objects.menu(menu->second)) objects.erase(menu->second);
 		system_menus.erase(menu);
 	}
+	forget_input_context(handle);
 	unthemed_windows.erase(handle);
 	dark_windows.erase(handle);
 	named_windows.erase(handle);
@@ -2661,6 +2667,12 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 	if (message==0x21) return 1;
 	if (message==0x11) return 1;
 	if (!message || message==1 || message==2 || message==3 || message==5 || message==0x82 || message==0x18) return 0;
+	if (composition_message(message)) {
+		if (!text_input.fallback) return 0;
+		const auto result=invoke(text_input.fallback,args.first(4));
+		if (result.stop!=NativeStop::returned) throw result;
+		return result.value;
+	}
 	// Messages whose Windows default is "no action, result 0": activation notices, window-position notices,
 	// non-client mouse notices, capture loss, keyboard and timer/command traffic nobody consumed.
 	if (message==0x16 || message==0x1c || message==0x24 || message==0x46 || message==0x47 || message==0x4e ||
@@ -3779,7 +3791,8 @@ bool NativeWindows::dispatch_call(std::string_view name)
 						key_translation->wparam==read(bytes,layout.wparam,layout.pointer) && key_translation->lparam==read(bytes,layout.lparam,layout.pointer) &&
 						key_translation->time==read(bytes,layout.time,4);
 					const auto key=current ? *key_translation : Message{};
-					if (current && (message==0x100 || message==0x104) && key.character) {
+					if (current && message==0x100 && (key.wparam & 0xffff)==0xe5) translate_composition(key);
+					else if (current && (message==0x100 || message==0x104) && key.character) {
 						// Posted character messages are retrieved before input still waiting in the queue.
 						const auto units=key.character>0xffff ? 2U : 1U;
 						const uint32_t kind=message==0x104 ? 0x106U : 0x102U;

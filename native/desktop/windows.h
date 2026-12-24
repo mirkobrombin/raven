@@ -584,6 +584,39 @@ private:
 	uint32_t default_layout=0,rotation_preferences=0;
 	void register_ansi_api(ApiRegistry &registry);
 	void register_theme_api(ApiRegistry &registry);
+	void register_composition_api(ApiRegistry &registry);
+	// The input methods of the host (composition.cpp). What one composed for a window waits here for TranslateMessage of the VK_PROCESSKEY
+	// that announces it; imm32.dll, which lives in the guest, then turns it into messages with `translate`, and does what DefWindowProc
+	// does with the messages of input methods with `fallback`.
+	struct Composed {
+		uint64_t window=0;
+		uint32_t number=0;
+		std::u16string committed,preedit;
+		int32_t cursor_begin=-1,cursor_end=-1;
+	};
+	struct TextInput {
+		uint64_t translate=0,fallback=0;
+		uint32_t number=0;
+		std::deque<Composed> waiting;
+		// The window whose text is being composed.
+		uint64_t composing=0;
+		// The input context the program gave a window, 0 for none; the others have the default one of their thread.
+		std::map<uint64_t,uint64_t> contexts;
+		// Where the program put the text it composes, in client coordinates.
+		std::map<uint64_t,std::array<int32_t,4>> places;
+		std::set<uint32_t> disabled_threads;
+		// The contexts whose input method is closed, by handle, or by thread for the default ones.
+		std::set<uint64_t> closed;
+		std::optional<TextPlace> told;
+	} text_input;
+	bool takes_composition(uint64_t window) const;
+	void tell_text_place(bool restart=false);
+	void receive_composition(const DesktopEvent &event);
+	void translate_composition(const Message &key);
+	// The focus moves: the text being composed for the window it leaves is settled there, and both windows hear of their contexts.
+	void move_input_context(uint64_t previous,uint64_t next);
+	void forget_input_context(uint64_t window);
+	static bool composition_message(uint32_t message) { return (message>=0x10d && message<=0x10f) || (message>=0x281 && message<=0x291); }
 	// Visual styles: on unless RAVEN_THEME=classic; the open theme handles with their class, those drawn with the dark palette, the
 	// theme each window opened last, the windows SetWindowTheme took out of the styles, those it gave a dark variant and those it gave
 	// any application name; the windows a program allowed dark mode and the app mode it prefers (0 default, 1 allow dark, 2 force dark,

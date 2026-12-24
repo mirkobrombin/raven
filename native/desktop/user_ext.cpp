@@ -405,6 +405,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		if (call[1] > 1)
 			if (const auto *shape = objects.bitmap(call[1]); shape && shape->depth == 1 && !shape->shared && !shape->address)
 				caret->blank = std::all_of(shape->bits.begin(), shape->bits.end(), [](uint8_t byte) { return byte == 0; });
+		tell_text_place();
 		call.ret(1);
 	});
 	registry.add("DestroyCaret", 0, [this](ApiCall &call) {
@@ -432,6 +433,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		caret->x = call.i32(0);
 		caret->y = call.i32(1);
 		caret_sync();
+		tell_text_place();
 		call.ret(1);
 	});
 	registry.add("GetCaretPos", 1, [this](ApiCall &call) {

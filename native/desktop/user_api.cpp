@@ -84,6 +84,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	register_state_api(registry);
 	register_ansi_api(registry);
 	register_theme_api(registry);
+	register_composition_api(registry);
 
 	// The update region of a window, from any thread: the thread that owns the window hears of it through the tell hook
 	// (DesktopObjects::invalidated), so these are answered beside the turn as well.
