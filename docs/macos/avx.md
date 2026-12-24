@@ -227,15 +227,15 @@ that xsave has the same is INFERRED from the SDM.
   page selected it faults with no register or byte changed. The same for vpmaskmovd (`2af7194a`, added after its implementation)
   and vpgatherdd (`085febf2` first): with the unmapped elements masked off it gathers the others, keeps the masked-off ones and
   clears the mask; with one selected it faults with nothing changed. PROVEN, 12 scenarios, 0 failures.
-- **Gathers that fault part way** (`e22db016`): every gather form at both widths faults at element 1 and at its last element; the
-  test checks that the elements before it are gathered and their mask elements cleared, and that the rest of the destination and
-  mask are as they were. The rule is the SDM's (a gather may complete some elements before a fault and records them by clearing
-  their mask elements, so it can restart): INFERRED from the SDM, not run on an x86 CPU (the bench has no faulting gather with a
-  signal handler). Only the upper halves can be checked: a guest exception ends the run without storing v0-v15, so elements
-  gathered into a low half stay in the vCPU (not seen by this test; `hvf_memory_fault` checks since that a gather run again after its
-  fault ends with the registers of one that did not fault, low halves included). PROVEN that the test catches the class: with the per-element
-  mask clear removed it fails 3 scenarios (dd, dq and qq at 256 bits, last element), with it 0. Legacy maskmovdqu has the same
-  masked-off and selected scenarios (`7ef2b9d4`, failing before `84a7c0a3`).
+- **Gathers that fault part way** (`e22db016`): every gather form at both widths faults at element 1 and at its last element; the test
+  checks that the elements before it are gathered and their mask elements cleared, and that the rest of the destination and mask are as
+  they were. The rule is the SDM's (a gather may complete some elements before a fault and records them by clearing their mask elements,
+  so it can restart). This test's cases did not run on an x86 CPU; others did since (below). Only the upper halves can be checked: a guest
+  exception ends the run without storing v0-v15, so elements gathered into a low half stay in the vCPU (not seen by this test;
+  `hvf_memory_fault` compares both halves at the fault since every opcode is among its cases, and an AMD EPYC leaves the same state but
+  for the other bits of a mask element that selects nothing, [translation.md](translation.md)). PROVEN that the test catches the class:
+  with the per-element mask clear removed it fails 3 scenarios (dd, dq and qq at 256 bits, last element), with it 0. Legacy maskmovdqu has
+  the same masked-off and selected scenarios (`7ef2b9d4`, failing before `84a7c0a3`).
 - **Variable shift counts** (`4e231858`): the `shift counts` family gives every variable shift, d and q, register and memory
   counts of 63, 64, 128, 255, 256, 0x80000000 and 0xffffffff, with the low half or (quadwords) only the high half set. PROVEN that it
   catches the class: changing the quadword limit from 6 bits to 32 fails 50 of its 400 cases, the earlier families none.

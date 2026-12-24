@@ -547,10 +547,15 @@ x64 instruction, with the registers as they were before it. Each block therefore
   callee-saved registers. So the way in stores all sixteen general registers, not only those the core may change, and the call's return
   address goes to `CpuState::core_return`.
 - **Dropped blocks stay in the table.** A guest thread may still be in one: a store that rewrites code drops its own block.
-- **The way out.** Whoever learns of the fault calls `Runtime::Thread::leave_at_fault` with the host registers and the address: a signal
-  handler, or `Vcpu::on_fault`. The run then ends through the exit trampoline with `ExitReason::memory_fault`, rip at the instruction and
-  `exit_info` the address the CPU gave. `RunResult::rsp` has the guest's RSP, which `CpuState` loses when `Runtime::call` puts the
-  caller's back. `Runtime::guest_instruction` finds the x64 instruction of any host address.
+- **The way out.** Whoever learns of the fault calls `Runtime::Thread::leave_at_fault` with the host registers, the address and the host's
+  read or write: a signal handler, or `Vcpu::on_fault`. The run then ends through the exit trampoline with `ExitReason::memory_fault`, rip
+  at the instruction and `exit_info` the address the CPU gave. `RunResult::rsp` has the guest's RSP, which `CpuState` loses when
+  `Runtime::call` puts the caller's back. `Runtime::guest_instruction` finds the x64 instruction of any host address.
+- **Read or write.** `RunResult::write` is what bit 1 of x86's error code would be, which an access violation passes on. The host's own
+  answer (ESR_ELx's WnR) is not enough: an x64 instruction that reads and writes its operand faults here on the load, and x86 calls that
+  a write. So do stores that ask for write access with an atomic first, which ARM reports as a read where nothing can be read. A range
+  therefore also says whether the instruction writes its memory operand (`writes_memory`), and the fault is a write when either says so.
+  `push`, `pop`, `call` and `movs` can have two operands in memory: for them the host's answer alone is right.
 
 What the guest looks like then, compared with the state before the instruction:
 
@@ -561,16 +566,34 @@ What the guest looks like then, compared with the state before the instruction:
   first and a 256-bit store asks for its first and its last byte before it writes, so it can be up to 30 bytes further on.
 - **Flags no instruction reads before another sets them are not computed**, so they may have any value. Going on is still right, and a
   handler that prints or edits EFLAGS sees them wrong. Computing them at every access would undo the liveness pass.
-- A `rep` string instruction and a gather keep the elements done, with RCX, RSI, RDI or the mask to match, as on x86.
+- A `rep` string instruction and a gather keep the elements done, with RCX, RSI, RDI or the mask to match, as on x86. A mask element that
+  selects nothing keeps its other bits until the gather ends; the EPYC had cleared them.
 - `fnstenv` and `fnsave` may have stored part of their operand, and store it again.
 
 PROVEN by `translate_memory_fault` (in this process, under each memory ordering) and `hvf_memory_fault` (in a vCPU, stage 1 and stage 2
-faults): one instruction of each of 2824 shapes in the decoder's corpus, with its operand on an unreadable page, on a read-only one and
-across two pages, after code that leaves C in either form. 12805 runs faulted in this process under each ordering, 12421 more with every
-block out of a cache file, and in the vCPU 12805 at stage 2 and 12820 at stage 1, no failure. With one line of the translator, the runtime
-or the vCPU undone the tests fail, for all but one of the 27 changes in `fault-data/mutations.txt`; that one changes nothing a fault can
-see. No x86 CPU ran these cases: that the state before the instruction is what x86 shows is INFERRED from the SDM (faults are reported
-before the instruction executes).
+faults): one instruction of each of 3794 shapes, from the decoder's corpus and from a walk through all opcodes, with its operand on an
+unreadable page, on a read-only one and across two pages, after code that leaves C in either form. 17441 runs faulted in this process
+under each ordering, 17057 more with every block out of a cache file, and in the vCPU 17441 at stage 2 and 17456 at stage 1, no failure.
+With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 36 changes in
+`fault-data/mutations.txt`; that one changes nothing a fault can see.
+
+**On x86 CPUs** (Linux runners: an AMD EPYC of family 26 with `native/translate/testdata/x86_fault_replay.c`, what it did differently in
+`fault-data/x86_replay.txt`; before it one of family 25 with an earlier version of that program): the same 25632 cases give 16248 page faults, 16015 of them where the translator
+has one. PROVEN there:
+
+- All are at the instruction the translator names, and at 15990 the registers, XMM, YMM, x87 state and memory are those it leaves,
+  string instructions and gathers part way included. In 24 the operand of `fnstenv` or `fnsave` goes on to a page that faults: the
+  translator has stored what comes before, the CPU nothing. The last one is the mask above.
+- Read or write is the same in all. The tests hold every fault to the CPUs' answers, 991 kinds of case on which the two agree
+  (`testdata/x86_fault_access.txt`). With the host's own answer alone 2571 of the 17441 would fail (`w_host` in the mutations).
+- The address is the same in 14616. The others are 256-bit operands and those of `bt` and its kin, `maskmovdqu`, `fnstenv`, `frstor` and
+  `fnsave`: at most 16 bytes too high or 54 too low, and in the operand.
+- In 1426 cases x86 raises #GP for a legacy SSE or aligned AVX operand that is not aligned, where the translator goes by the page
+  (an open item, [sse.md](sse.md) and [avx.md](avx.md)). In 233 it faults and the translator does not: "Not covered" below.
+- Going on after the fault leaves the CPU with what no fault leaves, but for 30 cases of `fnstenv` and `fnsave`: 12 bytes, those with the
+  address of the last x87 instruction and operand, are 0 (INFERRED: the signal's frame does not keep them).
+
+An Intel CPU did not run them: NOT verified.
 
 The work found six defects in the code before it, all fixed with it:
 
@@ -583,16 +606,17 @@ The work found six defects in the code before it, all fixed with it:
   on with a half written number;
 - `lock adc` and `lock sbb` lost CF when their compare and swap found another value and the next one faulted.
 
-**What it costs** (`fault-data/translate_cost.cpp` over `notepad++.exe`, CPU time, median of 25 rounds that alternate the two builds,
-`fault-data/translate_cost.txt`; MacBook Air M5 in use, load average 34 to 50):
+**What it costs** (`fault-data/translate_cost.cpp` over `notepad++.exe`, CPU time, median of 20 runs, the builds running at the same time,
+`fault-data/translate_cost.txt`; MacBook Air M5 in use, load average 55 to 123):
 
 | Ordering | ns per block before | after | origins | host words per x64 instruction |
 |---|---|---|---|---|
-| `hardware` | 1429 (sd 57) | 1575 (sd 35), 1.10 times | 2.2 bytes per x64 instruction | 5.27, unchanged |
-| `rcpc` | 1569 (sd 70) | 1810 (sd 71), 1.15 times | 2.9 bytes per x64 instruction | 6.76 before, 7.40 after |
+| `hardware` | 1538 (sd 25) | 1764 (sd 31), 1.15 times | 2.3 bytes per x64 instruction | 5.27, unchanged |
+| `rcpc` | 1758 (sd 32) | 2065 (sd 38), 1.17 times | 3.1 bytes per x64 instruction | 6.76 before, 7.40 after |
 
+- Of that, saying whether an instruction writes its operand is 1.02 times, 0.1 bytes per x64 instruction and no host word.
 - The extra words under `rcpc` are the alignment checks of `push` and `pop`, not the table. The cache file `translate_bench` writes for
-  that image under `rcpc` grows from 41.8 to 49.6 MiB.
+  that image under `rcpc` grows from 41.8 to 49.7 MiB.
 - Translated code runs as fast as before: the fastest of 30 runs of seven workloads is within 1.2% (`fault-data/workloads.txt`, `ldot`
   and `lpoly` in a vCPU, whose core calls store more registers now, and four under `rcpc` in this process among them). The medians differ
   by up to 23% either way with the machine's load, so a smaller change would not show.
@@ -605,8 +629,6 @@ Not covered:
 - `prefetch` hints, `nop` with a memory operand, and `rcl` or `rcr` of 8 or 16 bits by an immediate that rotates all the way round have no
   host access. x86 would fault on the last. A bit test touches the byte with the bit alone, `fldenv` skips the last fields and a shift
   by a CL of 0 does nothing, where x86 may fault.
-- Whether the access was a read or a write, which an access violation needs: a vCPU's syndrome has it (ESR_EL1's WnR), and nothing passes
-  it on or tests it.
 - Turning the exit into a Windows exception.
 
 ## Memory ordering (TSO)

@@ -1,0 +1,577 @@
+What native/translate/testdata/x86_fault_replay.c printed for the 25632 cases of memory_fault_test on an AMD EPYC (family 26, Linux
+x86_64 runner, raven-macos-bench run 51572290120): a case or a kind of case, how the CPU differs from the translator, in how many cases.
+gN, vN and mN are general registers, vectors and bytes of the test's memory, with what they hold where that is not what they held before
+the instruction. Exception 13 is #GP, for an operand that is not aligned.
+
+25632 cases, 16248 page faults, 16015 of them in the translator too, 15990 of those with the same state
+
+addpd 1	exception 13, not a page fault	9
+addps 1	exception 13, not a page fault	9
+addsubpd 1	exception 13, not a page fault	6
+addsubps 1	exception 13, not a page fault	6
+andnpd 1	exception 13, not a page fault	6
+andnps 1	exception 13, not a page fault	3
+andpd 1	exception 13, not a page fault	9
+andps 1	exception 13, not a page fault	6
+blendpd 1	exception 13, not a page fault	6
+blendps 1	exception 13, not a page fault	12
+blendvpd 1	exception 13, not a page fault	15
+blendvps 1	exception 13, not a page fault	18
+bt 0	faults, and not in the translator	22
+bt 0	the translator's address is 1 from the CPU's	7
+bt 0	the translator's address is 2 from the CPU's	2
+bt 0	the translator's address is 3 from the CPU's	6
+bt 0	the translator's address is 7 from the CPU's	2
+btc 0	faults, and not in the translator	33
+btc 0	the translator's address is 1 from the CPU's	20
+btc 0	the translator's address is 3 from the CPU's	11
+btc 0	the translator's address is 4 from the CPU's	2
+btc 0	the translator's address is 6 from the CPU's	4
+btc 0	the translator's address is 7 from the CPU's	4
+btr 0	faults, and not in the translator	44
+btr 0	the translator's address is 1 from the CPU's	14
+btr 0	the translator's address is 2 from the CPU's	11
+btr 0	the translator's address is 4 from the CPU's	4
+btr 0	the translator's address is 5 from the CPU's	4
+btr 0	the translator's address is 6 from the CPU's	4
+bts 0	faults, and not in the translator	40
+bts 0	the translator's address is 1 from the CPU's	13
+bts 0	the translator's address is 2 from the CPU's	12
+bts 0	the translator's address is 3 from the CPU's	9
+bts 0	the translator's address is 4 from the CPU's	4
+bts 0	the translator's address is 6 from the CPU's	4
+cmplepd 1	exception 13, not a page fault	3
+cmpleps 1	exception 13, not a page fault	3
+cmpneqpd 1	exception 13, not a page fault	3
+cmpneqps 1	exception 13, not a page fault	3
+cmpnlepd 1	exception 13, not a page fault	3
+cmpnleps 1	exception 13, not a page fault	3
+cmpnltpd 1	exception 13, not a page fault	6
+cmpnltps 1	exception 13, not a page fault	3
+cmpordpd 1	exception 13, not a page fault	3
+cmpunordps 1	exception 13, not a page fault	3
+cvtdq2ps 1	exception 13, not a page fault	6
+cvtpd2dq 1	exception 13, not a page fault	6
+cvtpd2ps 1	exception 13, not a page fault	3
+cvtps2dq 1	exception 13, not a page fault	6
+cvttpd2dq 1	exception 13, not a page fault	6
+cvttps2dq 1	exception 13, not a page fault	3
+divpd 1	exception 13, not a page fault	3
+divps 1	exception 13, not a page fault	15
+dppd 1	exception 13, not a page fault	9
+dpps 1	exception 13, not a page fault	9
+fldenv 0	faults, and not in the translator	5
+fnsave 0	the translator's address is -53 from the CPU's	8
+fnsave 0	the translator's address is -54 from the CPU's	4
+fnsave [1*r15], its end read-only	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
+fnsave [1*r15], its end unreadable	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
+fnsave [1*r15], its start unreadable	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00 m3db=00 m3dd=00 m3df=00 m3e2=00, unlike no fault	1
+fnsave [1*r15], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m349=00 m34b=00 m34d=00 m350=00, unlike no fault	1
+fnsave [r15], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
+fnsave [r15], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
+fnsave [r15], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3da=00 m3dc=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave [r15], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m390=00 m392=00 m394=00 m397=00, unlike no fault	1
+fnsave [rip], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
+fnsave [rip], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
+fnsave [rip], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3da=00 m3dc=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave [rip], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m390=00 m392=00 m394=00 m397=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
+fnsave fs:[rip + 0x12858e1e], its end read-only	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3da=00 m3dc=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
+fnsave fs:[rip + 0x12858e1e], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+fnsave gs:[r10 + 8*r8 + 0x18], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
+fnsave gs:[r10 + 8*r8 + 0x18], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
+fnsave gs:[r10 + 8*r8 + 0x18], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3da=00 m3dc=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave gs:[r10 + 8*r8 + 0x18], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m390=00 m392=00 m394=00 m397=00, unlike no fault	1
+fnsave gs:[rcx - 0x11708f40], its end read-only	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
+fnsave gs:[rcx - 0x11708f40], its end unreadable	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
+fnsave gs:[rcx - 0x11708f40], its start unreadable	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00 m3db=00 m3dd=00 m3df=00 m3e2=00, unlike no fault	1
+fnsave gs:[rcx - 0x11708f40], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m349=00 m34b=00 m34d=00 m350=00, unlike no fault	1
+fnstenv 0	the translator's address is -13 from the CPU's	10
+fnstenv 0	the translator's address is -14 from the CPU's	2
+fnstenv [rax + 8*rsi + 0x4fe17ef6], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m402=00 m404=00 m406=00 m409=00, unlike no fault	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+fnstenv [rdi - 0x2b], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rdi - 0x2b], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m402=00 m404=00 m406=00 m409=00, unlike no fault	1
+fnstenv [rdi - 0x2b], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rdi - 0x2b], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnstenv [rdi - 0x2b], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rip - 0x3edbe3c], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m402=00 m404=00 m406=00 m409=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv [rip - 0x3edbe3c], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+fnstenv fs:[r14 + 0x4], its end read-only	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
+fnstenv fs:[r14 + 0x4], its end unreadable	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
+fnstenv fs:[r14 + 0x4], its start unreadable	going on after the fault leaves m3ff=00 m400=00 m401=00 m403=00 m405=00 m407=00 m40a=00, unlike no fault	1
+fnstenv fs:[r14 + 0x4], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m349=00 m34b=00 m34d=00 m350=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv fs:[rax + 4*r8], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m402=00 m404=00 m406=00 m409=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv fs:[rax + 4*r8], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv fs:[rip - 0x5c], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m402=00 m404=00 m406=00 m409=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
+fnstenv fs:[rip - 0x5c], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m451=00 m453=00 m455=00 m458=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m450=00 m452=00 m454=00 m457=00, unlike no fault	1
+frstor 0	the translator's address is -53 from the CPU's	5
+frstor 0	the translator's address is -54 from the CPU's	1
+haddpd 1	exception 13, not a page fault	9
+haddps 1	exception 13, not a page fault	6
+hsubpd 1	exception 13, not a page fault	6
+hsubps 1	exception 13, not a page fault	9
+lock btc 0	faults, and not in the translator	32
+lock btc 0	the translator's address is 1 from the CPU's	4
+lock btc 0	the translator's address is 2 from the CPU's	6
+lock btc 0	the translator's address is 6 from the CPU's	4
+lock btr 0	faults, and not in the translator	30
+lock btr 0	the translator's address is 1 from the CPU's	6
+lock btr 0	the translator's address is 2 from the CPU's	9
+lock btr 0	the translator's address is 4 from the CPU's	2
+lock btr 0	the translator's address is 5 from the CPU's	4
+lock btr 0	the translator's address is 7 from the CPU's	4
+lock bts 0	faults, and not in the translator	25
+lock bts 0	the translator's address is 1 from the CPU's	2
+lock bts 0	the translator's address is 2 from the CPU's	4
+maskmovdqu	the translator's address is 1 from the CPU's	7
+maxpd 1	exception 13, not a page fault	9
+maxps 1	exception 13, not a page fault	6
+minpd 1	exception 13, not a page fault	6
+minps 1	exception 13, not a page fault	3
+movapd 0	exception 13, not a page fault	25
+movapd 1	exception 13, not a page fault	6
+movaps 0	exception 13, not a page fault	25
+movaps 1	exception 13, not a page fault	12
+movdqa 0	exception 13, not a page fault	20
+movdqa 1	exception 13, not a page fault	9
+movntdq 0	exception 13, not a page fault	30
+movntdqa 1	exception 13, not a page fault	15
+movntpd 0	exception 13, not a page fault	30
+movntps 0	exception 13, not a page fault	30
+movshdup 1	exception 13, not a page fault	12
+movsldup 1	exception 13, not a page fault	9
+mpsadbw 1	exception 13, not a page fault	15
+mulpd 1	exception 13, not a page fault	9
+mulps 1	exception 13, not a page fault	3
+orpd 1	exception 13, not a page fault	6
+orps 1	exception 13, not a page fault	3
+pabsb 1	exception 13, not a page fault	9
+pabsd 1	exception 13, not a page fault	12
+pabsw 1	exception 13, not a page fault	6
+packssdw 1	exception 13, not a page fault	3
+packsswb 1	exception 13, not a page fault	3
+packusdw 1	exception 13, not a page fault	12
+packuswb 1	exception 13, not a page fault	6
+paddb 1	exception 13, not a page fault	6
+paddd 1	exception 13, not a page fault	9
+paddq 1	exception 13, not a page fault	6
+paddsb 1	exception 13, not a page fault	6
+paddsw 1	exception 13, not a page fault	3
+paddusb 1	exception 13, not a page fault	9
+paddusw 1	exception 13, not a page fault	3
+paddw 1	exception 13, not a page fault	3
+palignr 1	exception 13, not a page fault	12
+pand 1	exception 13, not a page fault	6
+pandn 1	exception 13, not a page fault	6
+pavgb 1	exception 13, not a page fault	3
+pavgw 1	exception 13, not a page fault	6
+pblendvb 1	exception 13, not a page fault	11
+pblendw 1	exception 13, not a page fault	9
+pcmpeqb 1	exception 13, not a page fault	9
+pcmpeqd 1	exception 13, not a page fault	6
+pcmpeqq 1	exception 13, not a page fault	9
+pcmpeqw 1	exception 13, not a page fault	12
+pcmpgtb 1	exception 13, not a page fault	9
+pcmpgtd 1	exception 13, not a page fault	6
+pcmpgtq 1	exception 13, not a page fault	9
+pcmpgtw 1	exception 13, not a page fault	6
+phaddd 1	exception 13, not a page fault	6
+phaddw 1	exception 13, not a page fault	3
+phminposuw 1	exception 13, not a page fault	9
+phsubd 1	exception 13, not a page fault	12
+phsubsw 1	exception 13, not a page fault	9
+phsubw 1	exception 13, not a page fault	9
+pmaddubsw 1	exception 13, not a page fault	9
+pmaddwd 1	exception 13, not a page fault	6
+pmaxsb 1	exception 13, not a page fault	9
+pmaxsd 1	exception 13, not a page fault	3
+pmaxsw 1	exception 13, not a page fault	3
+pmaxub 1	exception 13, not a page fault	6
+pmaxud 1	exception 13, not a page fault	6
+pmaxuw 1	exception 13, not a page fault	9
+pminsb 1	exception 13, not a page fault	6
+pminsd 1	exception 13, not a page fault	12
+pminsw 1	exception 13, not a page fault	6
+pminub 1	exception 13, not a page fault	6
+pminud 1	exception 13, not a page fault	9
+pminuw 1	exception 13, not a page fault	15
+pmuldq 1	exception 13, not a page fault	6
+pmulhrsw 1	exception 13, not a page fault	9
+pmulhuw 1	exception 13, not a page fault	6
+pmulhw 1	exception 13, not a page fault	3
+pmulld 1	exception 13, not a page fault	12
+pmullw 1	exception 13, not a page fault	3
+pmuludq 1	exception 13, not a page fault	6
+por 1	exception 13, not a page fault	6
+psadbw 1	exception 13, not a page fault	3
+pshufb 1	exception 13, not a page fault	3
+pshufd 1	exception 13, not a page fault	18
+pshufhw 1	exception 13, not a page fault	12
+pshuflw 1	exception 13, not a page fault	15
+psignb 1	exception 13, not a page fault	9
+psignd 1	exception 13, not a page fault	3
+psignw 1	exception 13, not a page fault	9
+pslld 1	exception 13, not a page fault	6
+psllq 1	exception 13, not a page fault	6
+psllw 1	exception 13, not a page fault	6
+psrad 1	exception 13, not a page fault	3
+psraw 1	exception 13, not a page fault	9
+psrld 1	exception 13, not a page fault	3
+psrlq 1	exception 13, not a page fault	9
+psrlw 1	exception 13, not a page fault	6
+psubb 1	exception 13, not a page fault	6
+psubd 1	exception 13, not a page fault	6
+psubq 1	exception 13, not a page fault	6
+psubsb 1	exception 13, not a page fault	6
+psubsw 1	exception 13, not a page fault	12
+psubusb 1	exception 13, not a page fault	9
+psubusw 1	exception 13, not a page fault	6
+psubw 1	exception 13, not a page fault	3
+ptest 1	exception 13, not a page fault	9
+punpckhbw 1	exception 13, not a page fault	6
+punpckhdq 1	exception 13, not a page fault	5
+punpckhqdq 1	exception 13, not a page fault	6
+punpckhwd 1	exception 13, not a page fault	3
+punpcklbw 1	exception 13, not a page fault	6
+punpckldq 1	exception 13, not a page fault	9
+punpcklqdq 1	exception 13, not a page fault	6
+punpcklwd 1	exception 13, not a page fault	9
+pxor 1	exception 13, not a page fault	6
+rcpps 1	exception 13, not a page fault	3
+roundpd 1	exception 13, not a page fault	9
+roundps 1	exception 13, not a page fault	12
+rsqrtps 1	exception 13, not a page fault	6
+shr 0	faults, and not in the translator	2
+shufpd 1	exception 13, not a page fault	15
+shufps 1	exception 13, not a page fault	15
+sqrtpd 1	exception 13, not a page fault	3
+sqrtps 1	exception 13, not a page fault	6
+subpd 1	exception 13, not a page fault	9
+subps 1	exception 13, not a page fault	9
+unpckhpd 1	exception 13, not a page fault	6
+unpckhps 1	exception 13, not a page fault	3
+unpcklpd 1	exception 13, not a page fault	9
+unpcklps 1	exception 13, not a page fault	6
+vaddpd 2	the translator's address is 16 from the CPU's	6
+vaddps 2	the translator's address is 1 from the CPU's	2
+vaddps 2	the translator's address is 16 from the CPU's	6
+vaddsubpd 2	the translator's address is 16 from the CPU's	6
+vaddsubps 2	the translator's address is 1 from the CPU's	1
+vaddsubps 2	the translator's address is 16 from the CPU's	6
+vandnpd 2	the translator's address is 16 from the CPU's	6
+vandnps 2	the translator's address is 1 from the CPU's	1
+vandnps 2	the translator's address is 16 from the CPU's	6
+vandpd 2	the translator's address is 1 from the CPU's	1
+vandpd 2	the translator's address is 16 from the CPU's	6
+vandps 2	the translator's address is 16 from the CPU's	6
+vblendpd 2	the translator's address is 1 from the CPU's	1
+vblendpd 2	the translator's address is 16 from the CPU's	6
+vblendps 2	the translator's address is 1 from the CPU's	1
+vblendps 2	the translator's address is 16 from the CPU's	6
+vblendvpd 2	the translator's address is 16 from the CPU's	6
+vblendvps 2	the translator's address is 1 from the CPU's	1
+vblendvps 2	the translator's address is 16 from the CPU's	6
+vcmpnltps 2	the translator's address is 16 from the CPU's	3
+vcmppd 2	the translator's address is 16 from the CPU's	6
+vcmpps 2	the translator's address is 1 from the CPU's	1
+vcmpps 2	the translator's address is 16 from the CPU's	3
+vcvtdq2ps 1	the translator's address is 16 from the CPU's	3
+vcvtps2dq 1	the translator's address is 1 from the CPU's	1
+vcvtps2dq 1	the translator's address is 16 from the CPU's	3
+vcvttps2dq 1	the translator's address is 16 from the CPU's	6
+vdivpd 2	the translator's address is 1 from the CPU's	1
+vdivpd 2	the translator's address is 16 from the CPU's	9
+vdivps 2	the translator's address is 1 from the CPU's	1
+vdivps 2	the translator's address is 16 from the CPU's	6
+vdpps 2	the translator's address is 16 from the CPU's	6
+vfmadd132pd 2	the translator's address is 16 from the CPU's	6
+vfmadd132ps 2	the translator's address is 1 from the CPU's	1
+vfmadd132ps 2	the translator's address is 16 from the CPU's	6
+vfmadd213pd 2	the translator's address is 16 from the CPU's	6
+vfmadd213ps 2	the translator's address is 1 from the CPU's	1
+vfmadd213ps 2	the translator's address is 16 from the CPU's	6
+vfmadd231pd 2	the translator's address is 16 from the CPU's	6
+vfmadd231ps 2	the translator's address is 1 from the CPU's	2
+vfmadd231ps 2	the translator's address is 16 from the CPU's	6
+vfmaddsub132pd 2	the translator's address is 1 from the CPU's	2
+vfmaddsub132pd 2	the translator's address is 16 from the CPU's	9
+vfmaddsub132ps 2	the translator's address is 16 from the CPU's	6
+vfmaddsub213pd 2	the translator's address is 1 from the CPU's	1
+vfmaddsub213pd 2	the translator's address is 16 from the CPU's	6
+vfmaddsub213ps 2	the translator's address is 16 from the CPU's	6
+vfmaddsub231pd 2	the translator's address is 1 from the CPU's	1
+vfmaddsub231pd 2	the translator's address is 16 from the CPU's	6
+vfmaddsub231ps 2	the translator's address is 16 from the CPU's	6
+vfmsub132pd 2	the translator's address is 1 from the CPU's	1
+vfmsub132pd 2	the translator's address is 16 from the CPU's	6
+vfmsub132ps 2	the translator's address is 1 from the CPU's	1
+vfmsub132ps 2	the translator's address is 16 from the CPU's	6
+vfmsub213pd 2	the translator's address is 16 from the CPU's	6
+vfmsub213ps 2	the translator's address is 1 from the CPU's	1
+vfmsub213ps 2	the translator's address is 16 from the CPU's	6
+vfmsub231pd 2	the translator's address is 16 from the CPU's	6
+vfmsub231ps 2	the translator's address is 1 from the CPU's	1
+vfmsub231ps 2	the translator's address is 16 from the CPU's	6
+vfmsubadd132pd 2	the translator's address is 1 from the CPU's	1
+vfmsubadd132pd 2	the translator's address is 16 from the CPU's	6
+vfmsubadd132ps 2	the translator's address is 16 from the CPU's	6
+vfmsubadd213pd 2	the translator's address is 16 from the CPU's	4
+vfmsubadd213ps 2	the translator's address is 1 from the CPU's	1
+vfmsubadd213ps 2	the translator's address is 16 from the CPU's	6
+vfmsubadd231pd 2	the translator's address is 1 from the CPU's	1
+vfmsubadd231pd 2	the translator's address is 16 from the CPU's	6
+vfmsubadd231ps 2	the translator's address is 1 from the CPU's	2
+vfmsubadd231ps 2	the translator's address is 16 from the CPU's	6
+vfnmadd132pd 2	the translator's address is 16 from the CPU's	6
+vfnmadd132ps 2	the translator's address is 1 from the CPU's	1
+vfnmadd132ps 2	the translator's address is 16 from the CPU's	6
+vfnmadd213pd 2	the translator's address is 1 from the CPU's	2
+vfnmadd213pd 2	the translator's address is 16 from the CPU's	9
+vfnmadd213ps 2	the translator's address is 1 from the CPU's	1
+vfnmadd213ps 2	the translator's address is 16 from the CPU's	6
+vfnmadd231pd 2	the translator's address is 16 from the CPU's	6
+vfnmadd231ps 2	the translator's address is 1 from the CPU's	2
+vfnmadd231ps 2	the translator's address is 16 from the CPU's	6
+vfnmsub132pd 2	the translator's address is 1 from the CPU's	2
+vfnmsub132pd 2	the translator's address is 16 from the CPU's	6
+vfnmsub132ps 2	the translator's address is 1 from the CPU's	1
+vfnmsub132ps 2	the translator's address is 16 from the CPU's	9
+vfnmsub213pd 2	the translator's address is 16 from the CPU's	6
+vfnmsub213ps 2	the translator's address is 16 from the CPU's	6
+vfnmsub231pd 2	the translator's address is 1 from the CPU's	2
+vfnmsub231pd 2	the translator's address is 16 from the CPU's	9
+vfnmsub231ps 2	the translator's address is 16 from the CPU's	3
+vhaddpd 2	the translator's address is 16 from the CPU's	6
+vhaddps 2	the translator's address is 1 from the CPU's	1
+vhaddps 2	the translator's address is 16 from the CPU's	6
+vhsubpd 2	the translator's address is 1 from the CPU's	1
+vhsubpd 2	the translator's address is 16 from the CPU's	6
+vhsubps 2	the translator's address is 16 from the CPU's	6
+vlddqu 1	the translator's address is 1 from the CPU's	1
+vlddqu 1	the translator's address is 16 from the CPU's	3
+vmaskmovdqu	the translator's address is 3 from the CPU's	7
+vmaskmovpd 0	the translator's address is 6 from the CPU's	4
+vmaskmovps 0	the translator's address is 2 from the CPU's	4
+vmaxpd 2	the translator's address is 1 from the CPU's	1
+vmaxpd 2	the translator's address is 16 from the CPU's	6
+vmaxps 2	the translator's address is 1 from the CPU's	1
+vmaxps 2	the translator's address is 16 from the CPU's	6
+vminpd 2	the translator's address is 1 from the CPU's	2
+vminpd 2	the translator's address is 16 from the CPU's	9
+vminps 2	the translator's address is 1 from the CPU's	1
+vminps 2	the translator's address is 16 from the CPU's	6
+vmovapd 0	exception 13, not a page fault	21
+vmovapd 1	exception 13, not a page fault	13
+vmovapd 1	the translator's address is 16 from the CPU's	2
+vmovaps 0	exception 13, not a page fault	13
+vmovaps 1	exception 13, not a page fault	8
+vmovaps 1	the translator's address is 16 from the CPU's	1
+vmovddup 1	the translator's address is 1 from the CPU's	1
+vmovddup 1	the translator's address is 16 from the CPU's	3
+vmovdqa 0	exception 13, not a page fault	13
+vmovdqa 1	exception 13, not a page fault	8
+vmovdqa 1	the translator's address is 16 from the CPU's	1
+vmovdqu 0	the translator's address is 14 from the CPU's	2
+vmovdqu 0	the translator's address is 15 from the CPU's	2
+vmovdqu 1	the translator's address is 1 from the CPU's	1
+vmovdqu 1	the translator's address is 16 from the CPU's	3
+vmovntdq 0	exception 13, not a page fault	13
+vmovntdqa 1	exception 13, not a page fault	8
+vmovntdqa 1	the translator's address is 16 from the CPU's	1
+vmovntpd 0	exception 13, not a page fault	13
+vmovntps 0	exception 13, not a page fault	18
+vmovshdup 1	the translator's address is 16 from the CPU's	3
+vmovsldup 1	the translator's address is 16 from the CPU's	3
+vmovupd 0	the translator's address is 14 from the CPU's	2
+vmovupd 0	the translator's address is 15 from the CPU's	2
+vmovupd 1	the translator's address is 16 from the CPU's	3
+vmovups 0	the translator's address is 14 from the CPU's	2
+vmovups 0	the translator's address is 15 from the CPU's	2
+vmovups 1	the translator's address is 16 from the CPU's	3
+vmpsadbw 2	the translator's address is 1 from the CPU's	1
+vmpsadbw 2	the translator's address is 16 from the CPU's	6
+vmulpd 2	the translator's address is 1 from the CPU's	2
+vmulpd 2	the translator's address is 16 from the CPU's	6
+vmulps 2	the translator's address is 16 from the CPU's	6
+vorpd 2	the translator's address is 16 from the CPU's	6
+vorps 2	the translator's address is 1 from the CPU's	1
+vorps 2	the translator's address is 16 from the CPU's	6
+vpabsb 1	the translator's address is 16 from the CPU's	3
+vpabsd 1	the translator's address is 16 from the CPU's	3
+vpabsw 1	the translator's address is 16 from the CPU's	3
+vpackssdw 2	the translator's address is 16 from the CPU's	6
+vpacksswb 2	the translator's address is 16 from the CPU's	6
+vpackusdw 2	the translator's address is 1 from the CPU's	1
+vpackusdw 2	the translator's address is 16 from the CPU's	6
+vpackuswb 2	the translator's address is 16 from the CPU's	6
+vpaddb 2	the translator's address is 16 from the CPU's	6
+vpaddd 2	the translator's address is 16 from the CPU's	6
+vpaddq 2	the translator's address is 16 from the CPU's	6
+vpaddsb 2	the translator's address is 16 from the CPU's	6
+vpaddsw 2	the translator's address is 16 from the CPU's	9
+vpaddusb 2	the translator's address is 1 from the CPU's	1
+vpaddusb 2	the translator's address is 16 from the CPU's	6
+vpaddusw 2	the translator's address is 1 from the CPU's	2
+vpaddusw 2	the translator's address is 16 from the CPU's	9
+vpaddw 2	the translator's address is 16 from the CPU's	6
+vpalignr 2	the translator's address is 1 from the CPU's	1
+vpalignr 2	the translator's address is 16 from the CPU's	6
+vpand 2	the translator's address is 1 from the CPU's	1
+vpand 2	the translator's address is 16 from the CPU's	6
+vpandn 2	the translator's address is 16 from the CPU's	6
+vpavgb 2	the translator's address is 16 from the CPU's	6
+vpavgw 2	the translator's address is 1 from the CPU's	1
+vpavgw 2	the translator's address is 16 from the CPU's	6
+vpblendd 2	the translator's address is 1 from the CPU's	1
+vpblendd 2	the translator's address is 16 from the CPU's	6
+vpblendvb 2	the translator's address is 1 from the CPU's	1
+vpblendvb 2	the translator's address is 16 from the CPU's	6
+vpblendw 2	the translator's address is 1 from the CPU's	1
+vpblendw 2	the translator's address is 16 from the CPU's	6
+vpcmpeqb 2	the translator's address is 16 from the CPU's	6
+vpcmpeqd 2	the translator's address is 16 from the CPU's	6
+vpcmpeqq 2	the translator's address is 1 from the CPU's	1
+vpcmpeqq 2	the translator's address is 16 from the CPU's	6
+vpcmpeqw 2	the translator's address is 16 from the CPU's	6
+vpcmpgtb 2	the translator's address is 16 from the CPU's	6
+vpcmpgtd 2	the translator's address is 16 from the CPU's	6
+vpcmpgtq 2	the translator's address is 1 from the CPU's	1
+vpcmpgtq 2	the translator's address is 16 from the CPU's	6
+vpcmpgtw 2	the translator's address is 1 from the CPU's	1
+vpcmpgtw 2	the translator's address is 16 from the CPU's	6
+vpgatherdq ymm1, qword ptr [r9 + 8*xmm3], ymm2, its end unreadable	at the fault the CPU has v1= 5871cba6b06c4e09 c02e631bc067c32e 4050b538403ed22f c04549a1c018340f v2= 0 0 c06bdcd4c0244487 c0413f61402b9f80, the translator v1= 5871cba6b06c4e09 c02e631bc067c32e 4050b538403ed22f c04549a1c018340f v2= 0 400ec97ec015037b c06bdcd4c0244487 c0413f61402b9f80	1
+vphaddd 2	the translator's address is 1 from the CPU's	1
+vphaddd 2	the translator's address is 16 from the CPU's	6
+vphaddsw 2	the translator's address is 16 from the CPU's	6
+vphaddw 2	the translator's address is 1 from the CPU's	1
+vphaddw 2	the translator's address is 16 from the CPU's	6
+vphsubd 2	the translator's address is 1 from the CPU's	1
+vphsubd 2	the translator's address is 16 from the CPU's	6
+vphsubsw 2	the translator's address is 16 from the CPU's	6
+vphsubw 2	the translator's address is 16 from the CPU's	6
+vpmaddubsw 2	the translator's address is 1 from the CPU's	1
+vpmaddubsw 2	the translator's address is 16 from the CPU's	6
+vpmaddwd 2	the translator's address is 1 from the CPU's	1
+vpmaddwd 2	the translator's address is 16 from the CPU's	6
+vpmaskmovd 0	the translator's address is 2 from the CPU's	4
+vpmaskmovq 0	the translator's address is 6 from the CPU's	4
+vpmaxsb 2	the translator's address is 16 from the CPU's	6
+vpmaxsd 2	the translator's address is 1 from the CPU's	1
+vpmaxsd 2	the translator's address is 16 from the CPU's	6
+vpmaxsw 2	the translator's address is 1 from the CPU's	1
+vpmaxsw 2	the translator's address is 16 from the CPU's	6
+vpmaxub 2	the translator's address is 1 from the CPU's	1
+vpmaxub 2	the translator's address is 16 from the CPU's	6
+vpmaxud 2	the translator's address is 16 from the CPU's	6
+vpmaxuw 2	the translator's address is 1 from the CPU's	1
+vpmaxuw 2	the translator's address is 16 from the CPU's	6
+vpminsb 2	the translator's address is 1 from the CPU's	1
+vpminsb 2	the translator's address is 16 from the CPU's	6
+vpminsd 2	the translator's address is 16 from the CPU's	6
+vpminsw 2	the translator's address is 16 from the CPU's	6
+vpminub 2	the translator's address is 1 from the CPU's	1
+vpminub 2	the translator's address is 16 from the CPU's	6
+vpminud 2	the translator's address is 1 from the CPU's	1
+vpminud 2	the translator's address is 16 from the CPU's	6
+vpminuw 2	the translator's address is 1 from the CPU's	1
+vpminuw 2	the translator's address is 16 from the CPU's	6
+vpmuldq 2	the translator's address is 1 from the CPU's	1
+vpmuldq 2	the translator's address is 16 from the CPU's	6
+vpmulhrsw 2	the translator's address is 16 from the CPU's	6
+vpmulhuw 2	the translator's address is 1 from the CPU's	2
+vpmulhuw 2	the translator's address is 16 from the CPU's	6
+vpmulhw 2	the translator's address is 1 from the CPU's	1
+vpmulhw 2	the translator's address is 16 from the CPU's	6
+vpmulld 2	the translator's address is 1 from the CPU's	1
+vpmulld 2	the translator's address is 16 from the CPU's	6
+vpmullw 2	the translator's address is 1 from the CPU's	2
+vpmullw 2	the translator's address is 16 from the CPU's	6
+vpmuludq 2	the translator's address is 1 from the CPU's	2
+vpmuludq 2	the translator's address is 16 from the CPU's	6
+vpor 2	the translator's address is 1 from the CPU's	1
+vpor 2	the translator's address is 16 from the CPU's	6
+vpsadbw 2	the translator's address is 1 from the CPU's	1
+vpsadbw 2	the translator's address is 16 from the CPU's	6
+vpshufb 2	the translator's address is 1 from the CPU's	1
+vpshufb 2	the translator's address is 16 from the CPU's	6
+vpshufd 1	the translator's address is 16 from the CPU's	3
+vpshufhw 1	the translator's address is 16 from the CPU's	3
+vpshuflw 1	the translator's address is 1 from the CPU's	1
+vpshuflw 1	the translator's address is 16 from the CPU's	3
+vpsignb 2	the translator's address is 1 from the CPU's	1
+vpsignb 2	the translator's address is 16 from the CPU's	6
+vpsignd 2	the translator's address is 1 from the CPU's	1
+vpsignd 2	the translator's address is 16 from the CPU's	6
+vpsignw 2	the translator's address is 1 from the CPU's	1
+vpsignw 2	the translator's address is 16 from the CPU's	6
+vpsubb 2	the translator's address is 1 from the CPU's	1
+vpsubb 2	the translator's address is 16 from the CPU's	6
+vpsubd 2	the translator's address is 1 from the CPU's	1
+vpsubd 2	the translator's address is 16 from the CPU's	6
+vpsubq 2	the translator's address is 1 from the CPU's	1
+vpsubq 2	the translator's address is 16 from the CPU's	6
+vpsubsb 2	the translator's address is 1 from the CPU's	2
+vpsubsb 2	the translator's address is 16 from the CPU's	6
+vpsubsw 2	the translator's address is 1 from the CPU's	1
+vpsubsw 2	the translator's address is 16 from the CPU's	9
+vpsubusb 2	the translator's address is 1 from the CPU's	1
+vpsubusb 2	the translator's address is 16 from the CPU's	6
+vpsubusw 2	the translator's address is 1 from the CPU's	1
+vpsubusw 2	the translator's address is 16 from the CPU's	9
+vpsubw 2	the translator's address is 1 from the CPU's	1
+vpsubw 2	the translator's address is 16 from the CPU's	6
+vpunpckhbw 2	the translator's address is 1 from the CPU's	1
+vpunpckhbw 2	the translator's address is 16 from the CPU's	6
+vpunpckhdq 2	the translator's address is 1 from the CPU's	1
+vpunpckhdq 2	the translator's address is 16 from the CPU's	6
+vpunpckhqdq 2	the translator's address is 1 from the CPU's	1
+vpunpckhqdq 2	the translator's address is 16 from the CPU's	6
+vpunpckhwd 2	the translator's address is 1 from the CPU's	1
+vpunpckhwd 2	the translator's address is 16 from the CPU's	6
+vpunpcklbw 2	the translator's address is 1 from the CPU's	1
+vpunpcklbw 2	the translator's address is 16 from the CPU's	6
+vpunpckldq 2	the translator's address is 16 from the CPU's	6
+vpunpcklqdq 2	the translator's address is 16 from the CPU's	6
+vpunpcklwd 2	the translator's address is 16 from the CPU's	6
+vpxor 2	the translator's address is 16 from the CPU's	6
+vrcpps 1	the translator's address is 16 from the CPU's	3
+vroundpd 1	the translator's address is 16 from the CPU's	3
+vroundps 1	the translator's address is 16 from the CPU's	3
+vrsqrtps 1	the translator's address is 1 from the CPU's	1
+vrsqrtps 1	the translator's address is 16 from the CPU's	6
+vshufpd 2	the translator's address is 16 from the CPU's	6
+vshufps 2	the translator's address is 1 from the CPU's	1
+vshufps 2	the translator's address is 16 from the CPU's	6
+vsqrtpd 1	the translator's address is 16 from the CPU's	3
+vsqrtps 1	the translator's address is 16 from the CPU's	3
+vsubpd 2	the translator's address is 1 from the CPU's	2
+vsubpd 2	the translator's address is 16 from the CPU's	6
+vsubps 2	the translator's address is 1 from the CPU's	1
+vsubps 2	the translator's address is 16 from the CPU's	6
+vunpckhpd 2	the translator's address is 16 from the CPU's	6
+vunpckhps 2	the translator's address is 1 from the CPU's	1
+vunpckhps 2	the translator's address is 16 from the CPU's	6
+vunpcklpd 2	the translator's address is 1 from the CPU's	1
+vunpcklpd 2	the translator's address is 16 from the CPU's	6
+vunpcklps 2	the translator's address is 16 from the CPU's	6
+vxorpd 2	the translator's address is 1 from the CPU's	1
+vxorpd 2	the translator's address is 16 from the CPU's	6
+vxorps 2	the translator's address is 1 from the CPU's	1
+vxorps 2	the translator's address is 16 from the CPU's	6
+xorpd 1	exception 13, not a page fault	6
+xorps 1	exception 13, not a page fault	6

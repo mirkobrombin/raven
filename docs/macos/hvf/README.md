@@ -705,10 +705,10 @@ The last argument is optional: a program that prints the thermal state (`NSProce
   the kicked vCPU's `on_cancel`, which is meant for forced exits of any origin.
 - **Lookup publication without FEAT_LSE2.** The 16-byte STP and LDP are single-copy atomic only with FEAT_LSE2 (present on the M5); a
   Linux arm64 host without it needs a sequence number or acquire loads in the lookup path.
-- **Page faults from translated code.** With `Vcpu::on_fault` calling `Runtime::Thread::leave_at_fault`, a load or store at EL0 that
-  stage 1 or stage 2 refuses ends the run with `ExitReason::memory_fault` at its x64 instruction, and the vCPU goes on with the next call
-  (PROVEN: `hvf_memory_fault`; what is exact and what is not is in [translation.md](../translation.md)). Nobody connects the two outside
-  that test yet, nor makes a Windows exception of the exit, nor passes on whether the access was a read or a write (ESR_EL1's WnR).
+- **Page faults from translated code.** With `Vcpu::on_fault` calling `Runtime::Thread::leave_at_fault`, a load or store at EL0 that stage
+  1 or stage 2 refuses ends the run with `ExitReason::memory_fault` at its x64 instruction, `RunResult::write` saying whether x86 calls
+  the access a write, and the vCPU goes on with the next call (PROVEN: `hvf_memory_fault`; what is exact and what is not is in
+  [translation.md](../translation.md)). Nobody connects the two outside that test yet, nor makes a Windows exception of the exit.
 - **Multithreading, further.** One mutex serializes all host-side runtime work: misses on different blocks wait for each other. Fine at
   these miss rates; a startup with many threads translating at once would want finer locking. Threads are added and removed by hand
   (`add_thread`, `remove_thread` before the `Vcpu` goes); the engine's `new_thread` (section 4) will own that.
