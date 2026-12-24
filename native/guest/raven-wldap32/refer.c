@@ -95,3 +95,83 @@ static BOOL same_host(const connection *one, const place *where)
 {
 	return one->port == where->port && one->secure == where->secure && !lstrcmpiA(one->hosts, where->host);
 }
+
+/* A connection of the program, one that is open already, or a new one with the account of the first. */
+static connection *connect_to(connection *self, const place *where, BOOL *given)
+{
+	WCHAR *const name = from_utf8(where->name ? where->name : "", -1, FALSE);
+	connection *one;
+	LDAP *offered = NULL;
+	ULONG status;
+	*given = FALSE;
+	if (self->callbacks.QueryForConnection && !self->callbacks.QueryForConnection(&self->public, &self->public, name, where->host, where->port,
+		self->identity, NULL, &offered) && offered) {
+		give_back(name);
+		*given = TRUE;
+		return connection_of(offered);
+	}
+	EnterCriticalSection(&self->lock);
+	for (one = self->others; one && !same_host(one, where); one = one->next)
+		;
+	LeaveCriticalSection(&self->lock);
+	if (one || !(one = new_connection(where->host, where->port, where->secure))) {
+		give_back(name);
+		return one;
+	}
+	one->hops = self->hops + 1;
+	one->public.ld_version = self->public.ld_version;
+	one->public.ld_deref = self->public.ld_deref;
+	one->public.ld_options = self->public.ld_options;
+	one->public.ld_refhoplimit = self->public.ld_refhoplimit;
+	one->signs = self->signs;
+	one->seals = self->seals;
+	one->callbacks = self->callbacks;
+	one->asks_certificate = self->asks_certificate;
+	one->checks_certificate = self->checks_certificate;
+	status = open_wire(one, 10000);
+	/* A password goes to another server only in the same way as to the first. */
+	if (!status && self->bound && (one->secure || !self->tls.works || self->method != LDAP_AUTH_SIMPLE))
+		status = bind_as(one, self->user, self->password, self->method, self->identity);
+	if (self->callbacks.NotifyRoutine)
+		self->callbacks.NotifyRoutine(&self->public, &self->public, name, where->host, status ? NULL : &one->public, where->port, self->identity, NULL, status);
+	give_back(name);
+	if (status) {
+		release_connection(one);
+		return NULL;
+	}
+	EnterCriticalSection(&self->lock);
+	one->next = self->others;
+	self->others = one;
+	LeaveCriticalSection(&self->lock);
+	return one;
+}
+
+/* ---- asking ---- */
+
+static LDAPMessage *ask_there(connection *self, const place *where, const request *what, BOOL reference)
+{
+	BOOL given;
+	connection *const there = connect_to(self, where, &given);
+	const struct l_timeval limit = {self->public.ld_timelimit ? (LONG)self->public.ld_timelimit : 120, 0};
+	const char *const name = where->name ? where->name : what->target;
+	LDAPMessage *answer = NULL;
+	draft again;
+	ULONG id = 0;
+	if (!there)
+		return NULL;
+	if (!begin_request(there, &again, what->tag)) {
+		put_target(&again, copy_bytes(name, lstrlenA(name)), where->has_scope ? where->scope :
+			reference && what->scope == LDAP_SCOPE_ONELEVEL ? LDAP_SCOPE_BASE : what->scope);
+		put_raw(&again.to, what->rest, what->rest_size);
+		if (!send_request(there, &again, NULL, FALSE, &id) && (take_result(there, id, LDAP_MSG_ALL, &limit, &answer), !answer))
+			ldap_abandon(&there->public, id);
+	}
+	if (given && self->callbacks.DereferenceRoutine)
+		self->callbacks.DereferenceRoutine(&self->public, &there->public);
+	return answer;
+}
+
+static BOOL is_final(const LDAPMessage *one)
+{
+	return one->lm_msgtype != LDAP_RES_SEARCH_ENTRY && one->lm_msgtype != LDAP_RES_REFERRAL && one->lm_msgtype != 0x79;
+}
