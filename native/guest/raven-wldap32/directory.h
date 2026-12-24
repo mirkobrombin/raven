@@ -183,3 +183,29 @@ request *request_of(connection *self, ULONG id);
 void remove_request(connection *self, request *gone);
 
 /* ---- answers, result.c ---- */
+
+message *message_of(LDAPMessage *public);
+/* The answer to a request: its type, 0 when none came in time, or -1. */
+ULONG take_result(connection *self, ULONG id, ULONG all, const struct l_timeval *timeout, LDAPMessage **out);
+/* The code of an answer, whose texts the connection keeps. */
+ULONG read_result(connection *self, const message *from, part *rest);
+/* Waits for the answer to what was sent well, and gives its code. The number is read after the request that writes it. */
+ULONG finish_request(connection *self, ULONG status, const ULONG *id, LDAPMessage **out);
+ULONG number_or_error(connection *self, ULONG status, const ULONG *id);
+ULONG bind_as(connection *self, const char *user, const char *password, ULONG method, const SEC_WINNT_AUTH_IDENTITY_W *identity);
+/* Whether an answer names other servers that were not asked yet, refer.c; under the lock. */
+BOOL may_follow(const connection *self, const request *what);
+/* Asks them, and puts what they say into the answer; not under the lock. */
+void follow_references(connection *self, ULONG id);
+
+/* ---- filters, controls and names ---- */
+
+BOOL put_filter(writer *to, const char *text);
+void put_controls(writer *to, void *const *controls, BOOL narrow);
+void **read_controls(const part *from, BOOL narrow);
+void free_controls(void **controls);
+void free_control(void *control);
+void *new_control(const char *identity, writer *value, BOOL critical, BOOL narrow);
+const LDAPControlA *find_control(void *const *controls, const char *identity, BOOL narrow);
+
+#endif
