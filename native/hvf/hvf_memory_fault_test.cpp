@@ -1,12 +1,15 @@
 // Faults of guest memory accesses in a vCPU (native/translate/memory_fault_check.h): the vCPU hands them to the runtime, which ends the
 // run at the x64 instruction, and the same vCPU runs the next case. Every case runs twice: with its pages protected at stage 2, where the
 // exit comes straight from EL0, and at stage 1, as memory without access or never mapped is, where it comes through the guest kernel.
+// Then on four vCPUs of one runtime at once (memory_fault_threads_check.h).
 #include "memory_fault_check.h"
+#include "memory_fault_threads_check.h"
 #include "runtime.h"
 #include "vcpu.h"
 #include "vm.h"
 #include "vm_process.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -23,12 +26,17 @@ namespace {
 // The range in guest memory, its x64 code read by the translator alone.
 class Range final : public GuestMemory {
 public:
-	explicit Range(hvf::Vm &vm) : vm(vm), base(vm.map_anywhere(memory_fault::Ground::size(hvf::Vm::page_size), hvf::Access::read_write)) {}
+	static constexpr uint64_t ground_size = memory_fault::Ground::size(hvf::Vm::page_size);
+
+	// For as many grounds, one after the other.
+	explicit Range(hvf::Vm &vm, unsigned grounds = 1)
+		: vm(vm), size(grounds * ground_size), base(vm.map_anywhere(size, hvf::Access::read_write)) {}
 	std::span<const uint8_t> code(uint64_t address) const override
 	{
-		if (address < base || address >= base + memory_fault::Ground::code_size)
+		const uint64_t offset = address - base;
+		if (offset >= size || offset % ground_size >= memory_fault::Ground::code_size)
 			return {};
-		return {vm.host(base) + (address - base), static_cast<size_t>(base + memory_fault::Ground::code_size - address)};
+		return {vm.host(base) + offset, static_cast<size_t>(memory_fault::Ground::code_size - offset % ground_size)};
 	}
 	bool is_native(uint64_t) const override { return false; }
 	void write(uint64_t address, const void *from, size_t size) override { vm.write(address, from, size); }
@@ -38,9 +46,48 @@ public:
 
 private:
 	hvf::Vm &vm;
+	const uint64_t size;
 
 public:
 	const uint64_t base;
+};
+
+// Takes a page's access away at a stage, or gives it back.
+void protect(hvf::Vm &vm, unsigned stage, uint64_t address, memory_fault::Protection protection)
+{
+	const auto at_stage_2 = [&](hv_memory_flags_t access) {
+		if (hv_vm_protect(vm.physical(address), hvf::Vm::page_size, access) != HV_SUCCESS)
+			throw std::runtime_error("hv_vm_protect failed");
+	};
+	const bool none = protection == memory_fault::Protection::none, read = protection == memory_fault::Protection::read;
+	if (stage == 2)
+		return at_stage_2(none ? 0 : read ? HV_MEMORY_READ : HV_MEMORY_READ | HV_MEMORY_WRITE);
+	vm.set_access(address, hvf::Vm::page_size, none ? hvf::Access::none : read ? hvf::Access::read_execute : hvf::Access::read_write);
+	// set_access leaves the vCPU's TLB alone. A change at stage 2 takes the page out of it; if it did not, the cases below would not
+	// fault, or fault with every page accessible.
+	at_stage_2(0);
+	at_stage_2(HV_MEMORY_READ | HV_MEMORY_WRITE);
+}
+
+// Has vcpu hand its faults to ground, and counts those that came through the guest kernel, and those at addresses outside the ground:
+// stage 2 is not asked about an address that stage 1 does not map, so those are the guest kernel's too.
+struct Faults {
+	size_t through_kernel = 0, not_mapped = 0;
+	Faults(hvf::Vcpu &vcpu, memory_fault::Ground &ground)
+	{
+		vcpu.on_fault = [&](HostRegisters &registers, uint64_t address, bool write) {
+			through_kernel += vcpu.reg(HV_REG_PC) != registers.pc;
+			not_mapped += address - ground.base >= Range::ground_size;
+			return ground.fault(registers, address, write);
+		};
+	}
+	Faults(const Faults &) = delete;
+	Faults &operator=(const Faults &) = delete;
+	void check(unsigned stage, const memory_fault::Ground &ground, memory_fault::Report &report) const
+	{
+		if (through_kernel != (stage == 1 ? ground.faults : not_mapped))
+			report.fail("stage " + std::to_string(stage), std::to_string(through_kernel) + " faults came through the guest kernel");
+	}
 };
 
 // Addresses nothing was ever mapped at, and image code, each after instructions that leave the carry flag in one form or the other.
@@ -102,38 +149,19 @@ int main(int argc, char **argv)
 	int failed = 0;
 	try {
 		hvf::Vm vm(512 << 20);
+		TranslatorOptions options;
+		options.ordering = MemoryOrdering::hardware;
+		options.x87_runs = X87Runs::everywhere;
+		memory_fault::Report alone;
 		for (const unsigned stage : {2u, 1u}) {
 			memory_fault::Report report;
 			Range range(vm);
-			TranslatorOptions options;
-			options.ordering = MemoryOrdering::hardware;
-			options.x87_runs = X87Runs::everywhere;
 			hvf::VmCodeCache cache(vm, 64 << 20, 1 << 20);
 			hvf::Vcpu vcpu(vm, true);
 			Runtime runtime(range, cache, options, &vcpu);
-			const auto at_stage_2 = [&](uint64_t address, hv_memory_flags_t access) {
-				if (hv_vm_protect(vm.physical(address), hvf::Vm::page_size, access) != HV_SUCCESS)
-					throw std::runtime_error("hv_vm_protect failed");
-			};
-			memory_fault::Ground ground{runtime, range.base, vm.host(range.base), hvf::Vm::page_size,
-				[&](uint64_t address, memory_fault::Protection protection) {
-					const bool none = protection == memory_fault::Protection::none, read = protection == memory_fault::Protection::read;
-					if (stage == 2)
-						return at_stage_2(address, none ? 0 : read ? HV_MEMORY_READ : HV_MEMORY_READ | HV_MEMORY_WRITE);
-					vm.set_access(address, hvf::Vm::page_size,
-						none ? hvf::Access::none : read ? hvf::Access::read_execute : hvf::Access::read_write);
-					// set_access leaves the vCPU's TLB alone. A change at stage 2 takes the page out of it; if it did not, the cases below
-					// would not fault, or fault with every page accessible.
-					at_stage_2(address, 0);
-					at_stage_2(address, HV_MEMORY_READ | HV_MEMORY_WRITE);
-				}, false};
-			// Stage 2 is not asked about an address that stage 1 does not map: that fault is the guest kernel's too.
-			size_t through_kernel = 0, not_mapped = 0;
-			vcpu.on_fault = [&](HostRegisters &registers, uint64_t address, bool write) {
-				through_kernel += vcpu.reg(HV_REG_PC) != registers.pc;
-				not_mapped += address - range.base >= memory_fault::Ground::size(hvf::Vm::page_size);
-				return ground.fault(registers, address, write);
-			};
+			memory_fault::Ground ground{runtime, runtime.main_thread(), range.base, vm.host(range.base), hvf::Vm::page_size,
+				[&](uint64_t address, memory_fault::Protection protection) { protect(vm, stage, address, protection); }, false};
+			Faults faults(vcpu, ground);
 			memory_fault::Checker checker(ground, report, accesses);
 			if (stage == 1)
 				check_unmapped(ground, checker, vm, report);
@@ -144,9 +172,33 @@ int main(int argc, char **argv)
 			memory_fault::stack_cases(ground, checker, report);
 			memory_fault::check_dropped(ground, checker, report);
 			memory_fault::check_other_code(ground, report);
-			if (through_kernel != (stage == 1 ? ground.faults : not_mapped))
-				report.fail("stage " + std::to_string(stage), std::to_string(through_kernel) + " faults came through the guest kernel");
+			faults.check(stage, ground, report);
 			failed |= report.print(stage == 1 ? "vCPU, stage 1" : "vCPU, stage 2");
+			alone = report;
+		}
+		// On several vCPUs, half of them with their pages protected at each stage.
+		Range range(vm, memory_fault::thread_count);
+		hvf::VmCodeCache cache(vm, 128 << 20, 1 << 20);
+		memory_fault::Nobody nobody(false);
+		Runtime runtime(range, cache, options, &nobody);
+		std::atomic<uint64_t> cancels{0};
+		failed |= memory_fault::check_threads("vCPUs", alone, lines, accesses,
+			[&](unsigned index, memory_fault::Report &report, const auto &body) {
+			const unsigned stage = 1 + index % 2;
+			hvf::Vcpu vcpu(vm, true);
+			const memory_fault::Added added(runtime, vcpu);
+			const uint64_t base = range.base + index * Range::ground_size;
+			memory_fault::Ground ground{runtime, added.thread, base, vm.host(base), hvf::Vm::page_size,
+				[&](uint64_t address, memory_fault::Protection protection) { protect(vm, stage, address, protection); }, false};
+			Faults faults(vcpu, ground);
+			body(ground);
+			faults.check(stage, ground, report);
+			cancels += vcpu.stats().cancels;
+		});
+		std::printf("vCPUs: %llu exits because another vCPU asked for them\n", static_cast<unsigned long long>(cancels.load()));
+		if (!cancels) {
+			std::fprintf(stderr, "FAIL: no vCPU was stopped while it ran\n");
+			failed = 1;
 		}
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());

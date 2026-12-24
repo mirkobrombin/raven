@@ -38,6 +38,8 @@ enum class Protection : uint8_t { none, read, read_write };
 // accessible, and twice two pages next to each other, for operands and for stacks.
 struct Ground {
 	Runtime &runtime;
+	// The guest thread that runs the cases.
+	Runtime::Thread &thread;
 	// Guest address and this process's alias of the range, and the size of what protect works on.
 	uint64_t base;
 	uint8_t *host;
@@ -51,8 +53,10 @@ struct Ground {
 	unsigned faults = 0;
 	// Takes a fault instead of leave_at_fault, when set and when it returns true: the thread goes on with registers.
 	std::function<bool(HostRegisters &registers, uint64_t address)> before_fault;
+	// Called once leave_at_fault has taken a fault, before the thread goes on with registers.
+	std::function<void(const HostRegisters &registers)> after_fault;
 
-	static uint64_t size(uint64_t page) { return code_size + 8 * page; }
+	static constexpr uint64_t size(uint64_t page) { return code_size + 8 * page; }
 	uint64_t data() const { return base + code_size; }
 	uint64_t operands() const { return data() + 3 * page; }
 	uint64_t stacks() const { return data() + 6 * page; }
@@ -73,7 +77,13 @@ struct Ground {
 	bool fault(HostRegisters &registers, uint64_t address, bool write)
 	{
 		++faults;
-		return (before_fault && before_fault(registers, address)) || runtime.main_thread().leave_at_fault(registers, address, write);
+		if (before_fault && before_fault(registers, address))
+			return true;
+		if (!thread.leave_at_fault(registers, address, write))
+			return false;
+		if (after_fault)
+			after_fault(registers);
+		return true;
 	}
 };
 
@@ -199,7 +209,8 @@ inline Accesses read_accesses(const char *file)
 
 class Checker {
 public:
-	Checker(Ground &ground, Report &report, const Accesses &accesses) : ground(ground), report(report), accesses(accesses)
+	Checker(Ground &ground, Report &report, const Accesses &accesses, uint64_t seed = 20261224)
+		: ground(ground), report(report), accesses(accesses)
 	{
 		// mov rsp, [data + 8]; jmp [data]: Runtime::call pushes its return address on a stack of its own first.
 		std::vector<uint8_t> code = {0x48, 0x8b, 0x25};
@@ -207,7 +218,7 @@ public:
 		code.insert(code.end(), {0xff, 0x25});
 		append(code, ground.data() - (ground.next() + 13));
 		entry = ground.add(code);
-		std::mt19937_64 random(20261224);
+		std::mt19937_64 random(seed);
 		for (uint8_t &byte : pattern)
 			byte = static_cast<uint8_t>(random());
 		for (unsigned r = 0; r < 16; ++r) {
@@ -234,7 +245,7 @@ public:
 
 	Outcome run(uint64_t target, const Guest &from)
 	{
-		CpuState &cpu = ground.runtime.state();
+		CpuState &cpu = ground.thread.state();
 		std::memcpy(cpu.gpr, from.gpr, sizeof cpu.gpr);
 		cpu.nzcv = from.nzcv;
 		cpu.parity_source = from.parity;
@@ -254,7 +265,7 @@ public:
 		std::memcpy(ground.at(ground.data() + 32), doubles, sizeof doubles);
 		cpu.gpr[rsp] = ground.data() + ground.page;
 		Outcome outcome;
-		outcome.result = ground.runtime.call(entry);
+		outcome.result = ground.thread.call(entry);
 		outcome.info = cpu.exit_info;
 		Guest &to = outcome.guest;
 		std::memcpy(to.gpr, cpu.gpr, sizeof cpu.gpr);
@@ -1392,12 +1403,12 @@ inline void check_dropped(Ground &ground, Checker &checker, Report &report)
 inline void check_other_code(Ground &ground, Report &report)
 {
 	Runtime &runtime = ground.runtime;
-	const uint64_t trampoline = runtime.state().exit_trampoline, gate = runtime.state().x87_gate;
+	const uint64_t trampoline = ground.thread.state().exit_trampoline, gate = ground.thread.state().x87_gate;
 	for (const uint64_t host : {trampoline, gate, uint64_t(0), ground.data()}) {
 		++report.runs;
 		HostRegisters registers;
 		registers.pc = host;
-		if (runtime.guest_instruction(host) || runtime.main_thread().leave_at_fault(registers, 0, false) || registers.pc != host)
+		if (runtime.guest_instruction(host) || ground.thread.leave_at_fault(registers, 0, false) || registers.pc != host)
 			report.fail("code of the runtime", "at " + number(host) + " belongs to an x64 instruction");
 	}
 }

@@ -1,7 +1,9 @@
 // Faults of guest memory accesses in this process (memory_fault_check.h), under every memory ordering and with x87 runs where they pay,
-// wherever they exist and nowhere; also run in a vCPU by native/hvf's hvf_memory_fault_test.
+// wherever they exist and nowhere, and on several guest threads (memory_fault_threads_check.h); also run in a vCPU by native/hvf's
+// hvf_memory_fault_test.
 #include "code_cache.h"
 #include "memory_fault_check.h"
+#include "memory_fault_threads_check.h"
 #include "platform.h"
 #include "runtime.h"
 
@@ -18,7 +20,7 @@ using namespace raven::translate;
 
 namespace {
 
-memory_fault::Ground *active = nullptr;
+thread_local memory_fault::Ground *active = nullptr;
 
 void on_fault(int signal, siginfo_t *info, void *opaque)
 {
@@ -71,7 +73,8 @@ void on_fault(int signal, siginfo_t *info, void *opaque)
 class Range final : public GuestMemory {
 public:
 	// At address, unless that is 0: then below 2^47, where an x64 program's addresses are. Linux on ARM64 gives out higher ones too.
-	explicit Range(uint64_t address = 0) : size(memory_fault::Ground::size(host::page_size()))
+	// For as many grounds, one after the other.
+	explicit Range(uint64_t address = 0, unsigned grounds = 1) : size(grounds * ground_size)
 	{
 		void *const at = reinterpret_cast<void *>(address ? address : uint64_t(1) << 40);
 		void *memory = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -84,10 +87,10 @@ public:
 	uint8_t *data() const { return bytes; }
 	std::span<const uint8_t> code(uint64_t address) const override
 	{
-		const uint64_t base = reinterpret_cast<uint64_t>(bytes);
-		if (address < base || address >= base + memory_fault::Ground::code_size)
+		const uint64_t offset = address - reinterpret_cast<uint64_t>(bytes);
+		if (offset >= size || offset % ground_size >= memory_fault::Ground::code_size)
 			return {};
-		return {bytes + (address - base), static_cast<size_t>(base + memory_fault::Ground::code_size - address)};
+		return {bytes + offset, static_cast<size_t>(memory_fault::Ground::code_size - offset % ground_size)};
 	}
 	bool is_native(uint64_t) const override { return false; }
 	void write(uint64_t address, const void *from, size_t count) override { std::memcpy(reinterpret_cast<void *>(address), from, count); }
@@ -97,10 +100,28 @@ public:
 	}
 	void watch_code(uint64_t, size_t, bool) override {}
 	size_t watch_granule() const override { return host::page_size(); }
+	const uint64_t ground_size = memory_fault::Ground::size(host::page_size());
 
 private:
 	size_t size;
 	uint8_t *bytes;
+};
+
+void protect(uint64_t address, memory_fault::Protection protection)
+{
+	const int access = protection == memory_fault::Protection::none ? PROT_NONE :
+		protection == memory_fault::Protection::read ? PROT_READ : PROT_READ | PROT_WRITE;
+	if (mprotect(reinterpret_cast<void *>(address), host::page_size(), access) != 0)
+		throw std::runtime_error("mprotect failed");
+}
+
+// Runs translated code in this process, so that a runtime has several guest threads here. For this test only: it cannot quiesce a thread,
+// and stops none for a split lock.
+struct InProcess final : CodeRunner {
+	uint32_t enter(uint64_t trampoline, uint64_t state, uint64_t code) override
+	{
+		return reinterpret_cast<uint32_t (*)(uint64_t, uint64_t)>(trampoline)(state, code);
+	}
 };
 
 // The cases again with every block out of a cache file: its origins came with it. Half the file gives fewer blocks, and no error.
@@ -120,7 +141,8 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	if (!fewer || fewer >= blocks)
 		report.fail("half a cache file", std::to_string(fewer) + " blocks loaded, " + std::to_string(blocks) + " from all of it");
 	// The same code at the same addresses.
-	memory_fault::Ground again{loaded, ground.base, ground.host, ground.page, ground.protect, ground.top_byte_ignored, 0, nullptr};
+	memory_fault::Ground again{loaded, loaded.main_thread(), ground.base, ground.host, ground.page, ground.protect, ground.top_byte_ignored,
+		0, nullptr, nullptr};
 	memory_fault::Ground *const outer = std::exchange(active, &again);
 	memory_fault::Checker checker(again, report, accesses);
 	memory_fault::corpus_cases(again, checker, report, lines);
@@ -131,6 +153,26 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	if (loaded.translation_stats().blocks)
 		report.fail("a cache file", std::to_string(loaded.translation_stats().blocks) + " blocks were translated again");
 	return report.print((name + ", from a cache file").c_str());
+}
+
+// The cases on several guest threads (memory_fault_threads_check.h); alone is what the first one did.
+int check_several(const memory_fault::Report &alone, const std::vector<memory_fault::Line> &lines, const memory_fault::Accesses &accesses,
+	const TranslatorOptions &options, const std::string &name)
+{
+	// Beside the first thread's, which is still there.
+	Range range((uint64_t(1) << 40) + (uint64_t(1) << 30), memory_fault::thread_count);
+	JitCodeCache cache(128 << 20);
+	memory_fault::Nobody nobody(true);
+	Runtime runtime(range, cache, options, &nobody);
+	return memory_fault::check_threads(name, alone, lines, accesses, [&](unsigned index, memory_fault::Report &, const auto &body) {
+		InProcess runner;
+		const memory_fault::Added added(runtime, runner);
+		uint8_t *const own = range.data() + index * range.ground_size;
+		memory_fault::Ground ground{runtime, added.thread, reinterpret_cast<uint64_t>(own), own, host::page_size(), protect, true};
+		active = &ground;
+		body(ground);
+		active = nullptr;
+	});
 }
 
 // lock adc and lock sbb compare and swap in a loop, and CF is an input until it ends. The handler plays another thread: it finishes the
@@ -229,12 +271,7 @@ int main(int argc, char **argv)
 		JitCodeCache cache(64 << 20);
 		Runtime runtime(range, cache, options);
 		const uint64_t base = reinterpret_cast<uint64_t>(range.data());
-		memory_fault::Ground ground{runtime, base, range.data(), host::page_size(), [](uint64_t address, memory_fault::Protection protection) {
-			const int access = protection == memory_fault::Protection::none ? PROT_NONE :
-				protection == memory_fault::Protection::read ? PROT_READ : PROT_READ | PROT_WRITE;
-			if (mprotect(reinterpret_cast<void *>(address), host::page_size(), access) != 0)
-				throw std::runtime_error("mprotect failed");
-		}, true};
+		memory_fault::Ground ground{runtime, runtime.main_thread(), base, range.data(), host::page_size(), protect, true};
 		active = &ground;
 		memory_fault::Checker checker(ground, report, accesses);
 		std::FILE *const cases = argc > 4 ? std::fopen(argv[4], "w") : nullptr;
@@ -263,6 +300,9 @@ int main(int argc, char **argv)
 		failed |= report.print(name);
 		failed |= check_loaded(range, runtime, ground, lines, accesses, options, name);
 		active = nullptr;
+		// Threads do not depend on the ordering.
+		if (options.ordering == MemoryOrdering::rcpc)
+			failed |= check_several(report, lines, accesses, options, name);
 	}
 	return failed;
 }
