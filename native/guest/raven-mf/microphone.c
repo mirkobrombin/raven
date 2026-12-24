@@ -174,3 +174,96 @@ static HRESULT WINAPI source_shutdown(IMFMediaSource *face)
 		IMFMediaEventQueue_Shutdown(self->stream_events);
 	return S_OK;
 }
+
+static ULONG WINAPI source_release(IMFMediaSource *face)
+{
+	microphone *const self = of_source(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return (ULONG)left;
+	source_shutdown(face);
+	if (self->capture)
+		IAudioCaptureClient_Release(self->capture);
+	if (self->client)
+		IAudioClient_Release(self->client);
+	if (self->descriptor)
+		IMFStreamDescriptor_Release(self->descriptor);
+	if (self->events)
+		IMFMediaEventQueue_Release(self->events);
+	if (self->stream_events)
+		IMFMediaEventQueue_Release(self->stream_events);
+	if (self->news)
+		CloseHandle(self->news);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+	return 0;
+}
+
+static HRESULT WINAPI source_get_event(IMFMediaSource *self, DWORD flags, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_GetEvent(of_source(self)->events, flags, out);
+}
+
+static HRESULT WINAPI source_begin_event(IMFMediaSource *self, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return IMFMediaEventQueue_BeginGetEvent(of_source(self)->events, callback, state);
+}
+
+static HRESULT WINAPI source_end_event(IMFMediaSource *self, IMFAsyncResult *result, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_EndGetEvent(of_source(self)->events, result, out);
+}
+
+static HRESULT WINAPI source_queue_event(IMFMediaSource *self, MediaEventType type, REFGUID extended, HRESULT code, const PROPVARIANT *value)
+{
+	return IMFMediaEventQueue_QueueEventParamVar(of_source(self)->events, type, extended, code, value);
+}
+
+static HRESULT WINAPI source_characteristics(IMFMediaSource *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = MFMEDIASOURCE_IS_LIVE | MFMEDIASOURCE_CAN_PAUSE;
+	return of_source(self)->state == SHUT ? MF_E_SHUTDOWN : S_OK;
+}
+
+static HRESULT WINAPI source_present(IMFMediaSource *self, IMFPresentationDescriptor **out)
+{
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (of_source(self)->state == SHUT)
+		return MF_E_SHUTDOWN;
+	if (SUCCEEDED(status = MFCreatePresentationDescriptor(1, &of_source(self)->descriptor, out)))
+		IMFPresentationDescriptor_SelectStream(*out, 0);
+	return status;
+}
+
+static HRESULT start(microphone *self, IMFPresentationDescriptor *wanted, const PROPVARIANT *position)
+{
+	IMFStreamDescriptor *descriptor;
+	WINBOOL selected;
+	HRESULT status;
+	if (self->state == SHUT)
+		return MF_E_SHUTDOWN;
+	/* What is heard now is all there is. */
+	if (position->vt != VT_EMPTY && (position->vt != VT_I8 || position->hVal.QuadPart))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(wanted, 0, &selected, &descriptor)))
+		return status;
+	IMFStreamDescriptor_Release(descriptor);
+	if (descriptor != self->descriptor)
+		return E_INVALIDARG;
+	if (selected && self->state != STARTED && FAILED(status = IAudioClient_Start(self->client)))
+		return status;
+	self->state = STARTED;
+	if (selected)
+		IMFMediaEventQueue_QueueEventParamUnk(self->events, self->announced ? MEUpdatedStream : MENewStream, &GUID_NULL, S_OK, (IUnknown *)&self->stream);
+	self->announced |= selected;
+	IMFMediaEventQueue_QueueEventParamVar(self->events, MESourceStarted, &GUID_NULL, S_OK, position);
+	if (selected)
+		IMFMediaEventQueue_QueueEventParamVar(self->stream_events, MEStreamStarted, &GUID_NULL, S_OK, position);
+	SetEvent(self->news);
+	return S_OK;
+}
