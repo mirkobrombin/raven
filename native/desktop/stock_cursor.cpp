@@ -292,3 +292,19 @@ DesktopIcon draw(const Drawing &drawing)
 }
 
 }
+
+const DesktopIcon &stock_cursor(uint32_t identifier)
+{
+	static const auto cursors = [] {
+		std::map<uint32_t, DesktopIcon> drawn;
+		for (const auto &drawing : drawings)
+			drawn.emplace(drawing.identifier, draw(drawing));
+		// The obsolete size and icon cursors look like the ones that replaced them.
+		drawn.emplace(32640, drawn.at(32646));
+		return drawn;
+	}();
+	const auto found = cursors.find(identifier);
+	return found == cursors.end() ? cursors.at(32512) : found->second;
+}
+
+}
