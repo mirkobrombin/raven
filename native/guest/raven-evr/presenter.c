@@ -268,3 +268,86 @@ static HRESULT make_frames(presenter *self, SIZE size)
 		drop_frames(self);
 	return status;
 }
+
+/* The picture's size on a screen with square pixels, in the smallest numbers. */
+static SIZE aspect_of(IMFMediaType *type, SIZE size)
+{
+	UINT64 ratio, across = (UINT64)size.cx, down = (UINT64)size.cy, left, right;
+	if (SUCCEEDED(IMFMediaType_GetUINT64(type, &MF_MT_PIXEL_ASPECT_RATIO, &ratio)) && ratio >> 32 && (UINT32)ratio) {
+		across *= ratio >> 32;
+		down *= (UINT32)ratio;
+	}
+	for (left = across, right = down; right;) {
+		const UINT64 rest = left % right;
+		left = right;
+		right = rest;
+	}
+	across /= left;
+	down /= left;
+	while (across > MAXLONG || down > MAXLONG) {
+		across = max(across / 2, 1);
+		down = max(down / 2, 1);
+	}
+	return (SIZE){(LONG)across, (LONG)down};
+}
+
+static HRESULT take_type(presenter *self, IMFMediaType *type)
+{
+	GUID subtype;
+	UINT64 packed;
+	SIZE size, aspect;
+	HRESULT status;
+	if (FAILED(status = IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)) || FAILED(status = IMFMediaType_GetUINT64(type, &MF_MT_FRAME_SIZE, &packed)))
+		return status;
+	size = (SIZE){(LONG)(packed >> 32), (LONG)(UINT32)packed};
+	if ((!same(&subtype, &MFVideoFormat_RGB32) && !same(&subtype, &MFVideoFormat_ARGB32)) || size.cx <= 0 || size.cy <= 0)
+		return MF_E_INVALIDMEDIATYPE;
+	aspect = aspect_of(type, size);
+	if (FAILED(status = make_frames(self, size)) || FAILED(status = IMFTransform_SetOutputType(self->mixer, 0, type, 0)))
+		return status;
+	EnterCriticalSection(&self->lock);
+	if (self->shown)
+		IMFSample_Release(self->shown);
+	self->shown = NULL;
+	if (self->type)
+		IMFMediaType_Release(self->type);
+	self->type = type;
+	IMFMediaType_AddRef(type);
+	self->size = size;
+	self->aspect = aspect;
+	return leave(self, S_OK);
+}
+
+static HRESULT negotiate(presenter *self)
+{
+	HRESULT status = MF_E_INVALIDREQUEST;
+	DWORD index;
+	if (!self->mixer)
+		return status;
+	flush_paced(self->queue);
+	for (index = 0;; ++index) {
+		IMFMediaType *type;
+		const HRESULT found = IMFTransform_GetOutputAvailableType(self->mixer, 0, index, &type);
+		if (FAILED(found))
+			return index && found == MF_E_NO_MORE_TYPES ? status : found;
+		status = take_type(self, type);
+		IMFMediaType_Release(type);
+		if (SUCCEEDED(status))
+			return status;
+	}
+}
+
+/* A picture that only this holds; the samples come from mfplat.dll, which counts exactly. */
+static IMFSample *free_frame(presenter *self)
+{
+	UINT32 index;
+	for (index = 0; index < FRAMES; ++index) {
+		IMFSample *const frame = self->frames[index];
+		if (!frame)
+			continue;
+		IMFSample_AddRef(frame);
+		if (IMFSample_Release(frame) == 1)
+			return frame;
+	}
+	return NULL;
+}
