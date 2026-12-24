@@ -178,3 +178,100 @@ static HRESULT WINAPI transform_input_type_at(IMFTransform *self, DWORD id, DWOR
 		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
 	return index < ARRAYSIZE(inputs) ? start_type(inputs[index], out) : MF_E_NO_MORE_TYPES;
 }
+
+/* The size and the pace of the input; what draws the output may choose another size. */
+static HRESULT WINAPI transform_output_type_at(IMFTransform *face, DWORD id, DWORD index, IMFMediaType **out)
+{
+	static const GUID *const kept[] = {&MF_MT_FRAME_SIZE, &MF_MT_PIXEL_ASPECT_RATIO, &MF_MT_FRAME_RATE};
+	mixer *const self = of_transform(face);
+	UINT32 each;
+	UINT64 value;
+	HRESULT status;
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	if (index >= ARRAYSIZE(outputs))
+		return MF_E_NO_MORE_TYPES;
+	EnterCriticalSection(&self->lock);
+	if (!self->input)
+		return leave(self, MF_E_TRANSFORM_TYPE_NOT_SET);
+	if (SUCCEEDED(status = start_type(outputs[index], out))) {
+		for (each = 0; each < ARRAYSIZE(kept); ++each)
+			if (SUCCEEDED(IMFMediaType_GetUINT64(self->input, kept[each], &value)))
+				IMFMediaType_SetUINT64(*out, kept[each], value);
+		if (FAILED(IMFMediaType_GetUINT64(*out, &MF_MT_PIXEL_ASPECT_RATIO, &value)))
+			IMFMediaType_SetUINT64(*out, &MF_MT_PIXEL_ASPECT_RATIO, (UINT64)1 << 32 | 1);
+		IMFMediaType_SetUINT32(*out, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+		IMFMediaType_SetUINT32(*out, &MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+	}
+	return leave(self, status);
+}
+
+static HRESULT read_shape(IMFMediaType *type, picture *out)
+{
+	GUID major, subtype;
+	UINT64 size;
+	UINT32 stride, matrix;
+	if (FAILED(IMFMediaType_GetMajorType(type, &major)) || !same(&major, &MFMediaType_Video) || FAILED(IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)) ||
+		memcmp(&subtype.Data2, &MFVideoFormat_RGB32.Data2, sizeof subtype - sizeof subtype.Data1) || !picture_known(subtype.Data1) ||
+		FAILED(IMFMediaType_GetUINT64(type, &MF_MT_FRAME_SIZE, &size)))
+		return MF_E_INVALIDMEDIATYPE;
+	memset(out, 0, sizeof *out);
+	out->format = subtype.Data1;
+	out->width = (UINT32)(size >> 32);
+	out->height = (UINT32)size;
+	if (!out->width || !out->height || out->width > 16384 || out->height > 16384)
+		return MF_E_INVALIDMEDIATYPE;
+	if (SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_DEFAULT_STRIDE, &stride)))
+		out->stride = (LONG)stride;
+	else if (FAILED(MFGetStrideForBitmapInfoHeader(out->format, out->width, &out->stride)))
+		return MF_E_INVALIDMEDIATYPE;
+	out->high = SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_YUV_MATRIX, &matrix)) && matrix ? matrix == MFVideoTransferMatrix_BT709 : out->height >= 720;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_set_input(IMFTransform *face, DWORD id, IMFMediaType *type, DWORD flags)
+{
+	mixer *const self = of_transform(face);
+	picture shape = {0};
+	HRESULT status;
+	if (id)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (type && FAILED(status = read_shape(type, &shape)))
+		return status;
+	if (flags & MFT_SET_TYPE_TEST_ONLY)
+		return S_OK;
+	EnterCriticalSection(&self->lock);
+	drop_sample(&self->waiting);
+	drop_sample(&self->drawn);
+	drop_type(&self->input);
+	/* The output is chosen again for a picture of another size. */
+	if (shape.width != self->shape.width || shape.height != self->shape.height)
+		drop_type(&self->output);
+	if ((self->input = type))
+		IMFMediaType_AddRef(type);
+	self->shape = shape;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI transform_set_output(IMFTransform *face, DWORD id, IMFMediaType *type, DWORD flags)
+{
+	mixer *const self = of_transform(face);
+	GUID subtype;
+	UINT64 size = 0;
+	if (id)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (type && (FAILED(IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)) || (!same(&subtype, outputs[0]) && !same(&subtype, outputs[1])) ||
+		FAILED(IMFMediaType_GetUINT64(type, &MF_MT_FRAME_SIZE, &size)) || !(size >> 32) || !(UINT32)size))
+		return MF_E_INVALIDMEDIATYPE;
+	EnterCriticalSection(&self->lock);
+	if (type && !self->input)
+		return leave(self, MF_E_TRANSFORM_TYPE_NOT_SET);
+	if (!(flags & MFT_SET_TYPE_TEST_ONLY)) {
+		drop_type(&self->output);
+		if ((self->output = type))
+			IMFMediaType_AddRef(type);
+		self->width = (UINT32)(size >> 32);
+		self->height = (UINT32)size;
+	}
+	return leave(self, S_OK);
+}
