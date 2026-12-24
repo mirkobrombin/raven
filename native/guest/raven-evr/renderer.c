@@ -645,3 +645,20 @@ EXPORT HRESULT WINAPI MFCreateVideoPresenter(IUnknown *owner, REFIID device, REF
 		return status;
 	return give_part((IUnknown *)shows, iid, out);
 }
+
+EXPORT HRESULT WINAPI MFCreateVideoMixerAndPresenter(IUnknown *mixer_owner, IUnknown *presenter_owner, REFIID mixer_iid, void **mixer, REFIID presenter_iid, void **shows)
+{
+	HRESULT status;
+	if (!mixer || !shows)
+		return E_POINTER;
+	*shows = NULL;
+	if (FAILED(status = MFCreateVideoMixer(mixer_owner, &IID_IDirect3DDevice9, mixer_iid, mixer)))
+		return status;
+	if (FAILED(status = MFCreateVideoPresenter(presenter_owner, &IID_IDirect3DDevice9, presenter_iid, shows))) {
+		IUnknown_Release((IUnknown *)*mixer);
+		*mixer = NULL;
+	}
+	return status;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
