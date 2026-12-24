@@ -679,6 +679,7 @@
         "native/guest/raven-small/dhcpcsvc.c",
         "native/guest/raven-small/fontsub.c",
         "native/guest/raven-small/ndfapi.c",
+        "native/guest/raven-small/tdh.c",
         "native/guest/raven-vbscript/README.md",
         "native/guest/raven-vbscript/builtins.c",
         "native/guest/raven-vbscript/engine.c",
