@@ -84,3 +84,84 @@ static HRESULT change_type(element *self)
 }
 
 static void draw(presentation *self, element *from);
+
+/* Gives what is wanted of a transform, or asks for the input that it needs. */
+static void pump(presentation *self, element *from)
+{
+	while (from->wanted && !from->dry) {
+		IMFSample *sample;
+		HRESULT status = take_output(from, &sample);
+		if (status == MF_E_TRANSFORM_STREAM_CHANGE && SUCCEEDED(status = change_type(from)))
+			continue;
+		if (SUCCEEDED(status)) {
+			--from->wanted;
+			deliver(self, from->down[0], sample);
+			IMFSample_Release(sample);
+			continue;
+		}
+		if (status != MF_E_TRANSFORM_NEED_MORE_INPUT) {
+			fail(self, status);
+			return;
+		}
+		if (from->drains) {
+			from->dry = TRUE;
+			finish(self, from->down[0]);
+		} else if (!from->hungry) {
+			from->hungry = TRUE;
+			draw(self, from);
+		}
+		return;
+	}
+}
+
+/* Asks what is above for one more sample. A tee asks only for the first of its outputs that wants the next one. */
+static void draw(presentation *self, element *from)
+{
+	element *const up = from->up;
+	++from->drawn;
+	if (up->kind == MF_TOPOLOGY_SOURCESTREAM_NODE)
+		request(self, up);
+	else if (up->kind == MF_TOPOLOGY_TRANSFORM_NODE) {
+		++up->wanted;
+		pump(self, up);
+	} else if (from->drawn > up->drawn)
+		draw(self, up);
+}
+
+static void give_transform(presentation *self, element *to, IMFSample *sample)
+{
+	HRESULT status;
+	to->hungry = FALSE;
+	/* A transform that is full gives something first. */
+	while ((status = IMFTransform_ProcessInput(to->transform, to->input, sample, 0)) == MF_E_NOTACCEPTING) {
+		IMFSample *made;
+		if (FAILED(status = take_output(to, &made)))
+			break;
+		if (to->wanted)
+			--to->wanted;
+		deliver(self, to->down[0], made);
+		IMFSample_Release(made);
+	}
+	if (FAILED(status))
+		fail(self, status);
+	else
+		pump(self, to);
+}
+
+static void deliver(presentation *self, element *to, IMFSample *sample)
+{
+	DWORD index;
+	HRESULT status;
+	switch (to->kind) {
+	case MF_TOPOLOGY_OUTPUT_NODE:
+		if (FAILED(status = IMFStreamSink_ProcessSample(to->stream_sink, sample)))
+			fail(self, status);
+		break;
+	case MF_TOPOLOGY_TRANSFORM_NODE:
+		give_transform(self, to, sample);
+		break;
+	default:
+		for (index = 0; index < to->down_count; ++index)
+			deliver(self, to->down[index], sample);
+	}
+}
