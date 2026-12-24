@@ -204,6 +204,7 @@
         "native/guest/raven-qedit/qedit.c",
         "native/guest/raven-qedit/qedit.h",
         "native/guest/raven-dplay/dplay_session.h",
+        "native/guest/raven-dplay/letters.c",
         "native/guest/raven-dplay/memory.c",
         "native/guest/raven-dmusic/band.c",
         "native/guest/raven-dmusic/chord.c",
