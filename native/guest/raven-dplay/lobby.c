@@ -270,3 +270,61 @@ static HRESULT WINAPI lobby_unregister(IDirectPlayLobby3 *self, DWORD flags, REF
 }
 
 /* ---- the games it started ---- */
+
+static game *game_of(lobby *self, DWORD id)
+{
+	game *one;
+	for (one = self->games; one && one->id != id; one = one->next)
+		;
+	return one;
+}
+
+/* A game that ends says so to the lobby like a message of its own. */
+static void CALLBACK game_ended(void *context, BOOLEAN timed_out)
+{
+	const DPLMSG_GENERIC message = {DPLSYS_APPTERMINATED};
+	game *const self = context;
+	(void)timed_out;
+	send_up(self->shares, TRUE, DPLMSG_SYSTEM, &message, sizeof message);
+}
+
+/* The event of a program is set by a thread of the pool whenever the shared one is. */
+static void CALLBACK pass_event_on(void *context, BOOLEAN timed_out)
+{
+	(void)timed_out;
+	SetEvent(context);
+}
+
+static HRESULT pass_events(HANDLE *kept, HANDLE from, HANDLE to)
+{
+	HANDLE made = NULL, old;
+	if (to && !RegisterWaitForSingleObject(&made, from, pass_event_on, to, INFINITE, WT_EXECUTEDEFAULT))
+		return DPERR_GENERIC;
+	if ((old = InterlockedExchangePointer(kept, made)))
+		UnregisterWaitEx(old, INVALID_HANDLE_VALUE);
+	return DP_OK;
+}
+
+static HRESULT start_game(HKEY key, STARTUPINFOW *look, PROCESS_INFORMATION *out)
+{
+	WCHAR *const file = read_value(key, L"File"), *const line = read_value(key, L"CommandLine"), *const path = read_value(key, L"Path");
+	WCHAR *const folder = read_value(key, L"CurrentDirectory"), *whole;
+	HRESULT status = DPERR_CANTCREATEPROCESS;
+	DWORD size = 8;
+	if (file)
+		size += lstrlenW(file) + (path ? lstrlenW(path) : 0) + (line ? lstrlenW(line) : 0);
+	if (file && (whole = make_room(size * sizeof *whole))) {
+		const int length = path ? lstrlenW(path) : 0;
+		wsprintfW(whole, L"\"%s%s%s\"%s", path ? path : L"", length && path[length - 1] != L'\\' ? L"\\" : L"", file, line && *line ? L" " : L"");
+		if (line)
+			lstrcatW(whole, line);
+		if (CreateProcessW(NULL, whole, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, folder && *folder ? folder : NULL, look, out))
+			status = DP_OK;
+		give_back(whole);
+	}
+	give_back(file);
+	give_back(line);
+	give_back(path);
+	give_back(folder);
+	return status;
+}
