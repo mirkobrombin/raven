@@ -248,3 +248,93 @@ static void catch_up(sound *self)
 	}
 	IMFPresentationClock_Release(clock);
 }
+
+static DWORD WINAPI play(void *argument)
+{
+	sound *const self = argument;
+	const BOOL entered = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+	while (!self->leaving) {
+		catch_up(self);
+		EnterCriticalSection(&self->lock);
+		if (self->state == MFCLOCK_STATE_RUNNING) {
+			if (!self->waiting.first && !self->ended && heard(self) >= self->written)
+				self->starved = TRUE;
+			else if (!self->starved || !self->waiting.first)
+				fill(self);
+			else
+				SetEvent(self->news);
+			report_heard(self);
+		}
+		ask(self);
+		LeaveCriticalSection(&self->lock);
+		WaitForSingleObject(self->news, INFINITE);
+	}
+	if (entered)
+		CoUninitialize();
+	return 0;
+}
+
+/* ---- what is played ---- */
+
+static HRESULT add(sound *self, item *added)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (self->leaving)
+		status = MF_E_STREAMSINK_REMOVED;
+	else if (!self->client)
+		status = MF_E_NOT_INITIALIZED;
+	else {
+		if (!added->marker) {
+			added->frames /= self->block;
+			self->queued += added->frames;
+			if (self->asked)
+				--self->asked;
+		}
+		self->complete = added->ends;
+		append(&self->waiting, added);
+		SetEvent(self->news);
+	}
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status))
+		free_item(added);
+	return status;
+}
+
+HRESULT add_sound(sound *self, IMFSample *sample)
+{
+	item *added;
+	DWORD length;
+	HRESULT status;
+	if (!sample)
+		return E_POINTER;
+	if (!(added = LocalAlloc(LPTR, sizeof *added)))
+		return E_OUTOFMEMORY;
+	added->timed = SUCCEEDED(IMFSample_GetSampleTime(sample, &added->time));
+	if (SUCCEEDED(status = IMFSample_ConvertToContiguousBuffer(sample, &added->buffer)) &&
+		FAILED(status = IMFMediaBuffer_Lock(added->buffer, &added->bytes, NULL, &length))) {
+		IMFMediaBuffer_Release(added->buffer);
+		added->buffer = NULL;
+	}
+	if (FAILED(status)) {
+		free_item(added);
+		return status;
+	}
+	added->frames = length;
+	return add(self, added);
+}
+
+HRESULT mark_sound(sound *self, BOOL ends, const PROPVARIANT *context)
+{
+	item *const added = LocalAlloc(LPTR, sizeof *added);
+	HRESULT status;
+	if (!added)
+		return E_OUTOFMEMORY;
+	added->marker = TRUE;
+	added->ends = ends;
+	if (context && FAILED(status = PropVariantCopy(&added->context, context))) {
+		free_item(added);
+		return status;
+	}
+	return add(self, added);
+}
