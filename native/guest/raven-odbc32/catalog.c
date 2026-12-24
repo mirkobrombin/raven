@@ -94,3 +94,49 @@ SQLRETURN SQL_API SQLTablePrivilegesW(SQLHSTMT given, WITH(SQLWCHAR, 0), WITH(SQ
 BODY(SQLTablePrivileges, TRUE, NOTHING, (self->base.real, SENT(0), SENT(1), SENT(2)), FROM(0), FROM(1), FROM(2))
 
 #define NO_TABLE(n) REFUSE(!text##n, BAD_NULL)
+
+SQLRETURN SQL_API SQLPrimaryKeys(SQLHSTMT given, WITH(SQLCHAR, 0), WITH(SQLCHAR, 1), WITH(SQLCHAR, 2))
+BODY(SQLPrimaryKeys, FALSE, NO_TABLE(2), (self->base.real, SENT(0), SENT(1), SENT(2)), FROM(0), FROM(1), FROM(2))
+SQLRETURN SQL_API SQLPrimaryKeysW(SQLHSTMT given, WITH(SQLWCHAR, 0), WITH(SQLWCHAR, 1), WITH(SQLWCHAR, 2))
+BODY(SQLPrimaryKeys, TRUE, NO_TABLE(2), (self->base.real, SENT(0), SENT(1), SENT(2)), FROM(0), FROM(1), FROM(2))
+
+SQLRETURN SQL_API SQLForeignKeys(SQLHSTMT given, WITH(SQLCHAR, 0), WITH(SQLCHAR, 1), WITH(SQLCHAR, 2), WITH(SQLCHAR, 3), WITH(SQLCHAR, 4), WITH(SQLCHAR, 5))
+BODY(SQLForeignKeys, FALSE, REFUSE(!text2 && !text5, BAD_NULL), (self->base.real, SENT(0), SENT(1), SENT(2), SENT(3), SENT(4), SENT(5)),
+	FROM(0), FROM(1), FROM(2), FROM(3), FROM(4), FROM(5))
+SQLRETURN SQL_API SQLForeignKeysW(SQLHSTMT given, WITH(SQLWCHAR, 0), WITH(SQLWCHAR, 1), WITH(SQLWCHAR, 2), WITH(SQLWCHAR, 3), WITH(SQLWCHAR, 4),
+	WITH(SQLWCHAR, 5))
+BODY(SQLForeignKeys, TRUE, REFUSE(!text2 && !text5, BAD_NULL), (self->base.real, SENT(0), SENT(1), SENT(2), SENT(3), SENT(4), SENT(5)),
+	FROM(0), FROM(1), FROM(2), FROM(3), FROM(4), FROM(5))
+
+#define COLUMN_CHECKS NO_TABLE(2) REFUSE(type != SQL_BEST_ROWID && type != SQL_ROWVER, BAD_IDENTIFIER) REFUSE(scope > SQL_SCOPE_SESSION, BAD_SCOPE) \
+	REFUSE(nullable > SQL_NULLABLE, BAD_NULLABLE)
+
+SQLRETURN SQL_API SQLSpecialColumns(SQLHSTMT given, SQLUSMALLINT type, WITH(SQLCHAR, 0), WITH(SQLCHAR, 1), WITH(SQLCHAR, 2), SQLUSMALLINT scope,
+	SQLUSMALLINT nullable)
+BODY(SQLSpecialColumns, FALSE, COLUMN_CHECKS, (self->base.real, type, SENT(0), SENT(1), SENT(2), scope, nullable), FROM(0), FROM(1), FROM(2))
+SQLRETURN SQL_API SQLSpecialColumnsW(SQLHSTMT given, SQLUSMALLINT type, WITH(SQLWCHAR, 0), WITH(SQLWCHAR, 1), WITH(SQLWCHAR, 2), SQLUSMALLINT scope,
+	SQLUSMALLINT nullable)
+BODY(SQLSpecialColumns, TRUE, COLUMN_CHECKS, (self->base.real, type, SENT(0), SENT(1), SENT(2), scope, nullable), FROM(0), FROM(1), FROM(2))
+
+#define STATISTICS_CHECKS NO_TABLE(2) REFUSE(unique > SQL_INDEX_ALL, BAD_UNIQUE) REFUSE(accuracy > SQL_ENSURE, BAD_ACCURACY)
+
+SQLRETURN SQL_API SQLStatistics(SQLHSTMT given, WITH(SQLCHAR, 0), WITH(SQLCHAR, 1), WITH(SQLCHAR, 2), SQLUSMALLINT unique, SQLUSMALLINT accuracy)
+BODY(SQLStatistics, FALSE, STATISTICS_CHECKS, (self->base.real, SENT(0), SENT(1), SENT(2), unique, accuracy), FROM(0), FROM(1), FROM(2))
+SQLRETURN SQL_API SQLStatisticsW(SQLHSTMT given, WITH(SQLWCHAR, 0), WITH(SQLWCHAR, 1), WITH(SQLWCHAR, 2), SQLUSMALLINT unique, SQLUSMALLINT accuracy)
+BODY(SQLStatistics, TRUE, STATISTICS_CHECKS, (self->base.real, SENT(0), SENT(1), SENT(2), unique, accuracy), FROM(0), FROM(1), FROM(2))
+
+static SQLRETURN get_types(SQLHSTMT given, SQLSMALLINT type)
+{
+	SQLRETURN result;
+	statement *const self = enter_idle(given, &result);
+	if (!self)
+		return result;
+	if (!HAS_WIDE(self->base.driver, SQLGetTypeInfo) && !HAS(self->base.driver, SQLGetTypeInfo))
+		return fail(&self->base, NO_FUNCTION);
+	result = HAS_WIDE(self->base.driver, SQLGetTypeInfo) ? CALL_WIDE(self->base.driver, SQLGetTypeInfo)(self->base.real, type) :
+		CALL(self->base.driver, SQLGetTypeInfo)(self->base.real, type);
+	return leave_catalog(self, result, NULL, 0);
+}
+
+SQLRETURN SQL_API SQLGetTypeInfo(SQLHSTMT given, SQLSMALLINT type) { return get_types(given, type); }
+SQLRETURN SQL_API SQLGetTypeInfoW(SQLHSTMT given, SQLSMALLINT type) { return get_types(given, type); }
