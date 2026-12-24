@@ -79,3 +79,100 @@ void close_mailbox(mailbox *box)
 
 void ring_mailbox(mailbox *box) { SetEvent(box->bell); }
 void wait_mailbox(mailbox *box) { WaitForSingleObject(box->bell, INFINITE); }
+
+static void put(mailbox *box, listener *from, IMFMediaEvent *event)
+{
+	post *const added = LocalAlloc(LPTR, sizeof *added);
+	BOOL kept = FALSE;
+	if (added) {
+		added->letter = (letter){from, event};
+		IMFAsyncCallback_AddRef(&from->face);
+		EnterCriticalSection(&box->lock);
+		if ((kept = !box->closed)) {
+			if (box->last)
+				box->last->next = added;
+			else
+				box->first = added;
+			box->last = added;
+		}
+		LeaveCriticalSection(&box->lock);
+	}
+	if (kept) {
+		SetEvent(box->bell);
+		return;
+	}
+	IMFMediaEvent_Release(event);
+	if (added) {
+		release_listener(from);
+		LocalFree(added);
+	}
+}
+
+/* ---- listening ---- */
+
+static ULONG WINAPI face_reference(IMFAsyncCallback *self) { return (ULONG)InterlockedIncrement(&((listener *)self)->references); }
+
+static ULONG WINAPI face_release(IMFAsyncCallback *face)
+{
+	listener *const self = (listener *)face;
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return (ULONG)left;
+	IMFMediaEventGenerator_Release(self->generator);
+	release_box(self->box);
+	LocalFree(self);
+	return 0;
+}
+
+static HRESULT WINAPI face_query(IMFAsyncCallback *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFAsyncCallback) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	face_reference(self);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
+
+static HRESULT WINAPI face_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	listener *const self = (listener *)face;
+	IMFMediaEvent *event;
+	if (SUCCEEDED(IMFMediaEventGenerator_EndGetEvent(self->generator, result, &event))) {
+		if (self->subject)
+			put(self->box, self, event);
+		else
+			IMFMediaEvent_Release(event);
+		if (self->subject)
+			IMFMediaEventGenerator_BeginGetEvent(self->generator, face, NULL);
+	}
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl face_table = {face_query, face_reference, face_release, face_parameters, face_invoke};
+
+HRESULT listen_to(mailbox *box, IUnknown *generator, void *subject, listener **out)
+{
+	listener *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	if (FAILED(status = IUnknown_QueryInterface(generator, &IID_IMFMediaEventGenerator, (void **)&self->generator))) {
+		LocalFree(self);
+		return status;
+	}
+	self->face.lpVtbl = &face_table;
+	self->references = 1;
+	self->box = box;
+	InterlockedIncrement(&box->references);
+	self->subject = subject;
+	if (FAILED(status = IMFMediaEventGenerator_BeginGetEvent(self->generator, &self->face, NULL))) {
+		face_release(&self->face);
+		return status;
+	}
+	*out = self;
+	return S_OK;
+}
