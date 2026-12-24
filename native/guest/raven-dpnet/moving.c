@@ -157,3 +157,96 @@ static void send_table(session *self, line *to, DWORD version)
 	say(self, to, &made);
 	drop_letter(&made);
 }
+
+static void take_table(session *self, const view *what)
+{
+	const DWORD count = number_at(what, 4);
+	DWORD index;
+	for (index = 0; index < count && 8 + (index + 1) * 12 <= what->size; ++index) {
+		const DWORD kind = number_at(what, 8 + index * 12);
+		const BYTE *bytes;
+		DWORD size;
+		letter made;
+		view one;
+		if (!piece_at(what, 12 + index * 12, &bytes, &size))
+			break;
+		start_letter(&made, kind);
+		put(&made, bytes, size);
+		one = (view){made.bytes, made.size};
+		if (!made.failed)
+			take_deed(self, kind, &one);
+		drop_letter(&made);
+	}
+	self->table_from = 0;
+	/* Whoever has not sent everything is not asked twice. */
+	for (entry *one = self->entries; one; one = one->next)
+		if (one->reported && (LONG)(one->reported - self->version) > 0)
+			one->reported = self->version;
+	check_move(self);
+}
+
+/* What all have is needed by no next host. */
+static void settle_versions(session *self)
+{
+	DWORD oldest = self->version;
+	entry *one;
+	letter made;
+	for (one = self->entries; one; one = one->next)
+		if (one->line && (LONG)(one->reported - oldest) < 0)
+			oldest = one->reported;
+	if ((LONG)(oldest - self->settled) <= 0)
+		return;
+	self->settled = oldest;
+	start_letter(&made, TABLE_SETTLED);
+	put_number(&made, oldest);
+	put_number(&made, 0);
+	say_to_all(self, &made, NULL);
+	drop_letter(&made);
+	drop_deeds(self, oldest);
+}
+
+static void hear_new_host(session *self, line *from, const view *what)
+{
+	entry *const next = ((link *)from->context)->player;
+	if (number_at(what, 8) != next->id || self->role != IS_PEER || next == self->host || self->moves)
+		goto answer;
+	if (self->host) {
+		entry *const old = self->host;
+		line *const gone = old->line;
+		self->old_host = old->id;
+		tell_player_gone(self, old, DPNDESTROYPLAYERREASON_CONNECTIONLOST);
+		drop_entry(self, old);
+		if (gone)
+			end_line(gone);
+	}
+	self->host = next;
+answer:
+	if (next != self->host)
+		return;
+	next->flags |= ENTRY_HOST;
+	say_numbers(self, from, TABLE_VERSION, self->version, 0);
+}
+
+void hear_move(session *self, line *from, DWORD kind, const view *what)
+{
+	entry *const who = ((link *)from->context)->player;
+	const DWORD version = number_at(what, 4);
+	if (kind == TABLE_VERSION && self->own == self->host) {
+		who->reported = version;
+		if (self->moves)
+			check_move(self);
+		else
+			settle_versions(self);
+	} else if (kind == HOST_MOVES)
+		hear_new_host(self, from, what);
+	else if (kind == SENDS_TABLE && self->moves && who->id == self->table_from)
+		take_table(self, what);
+	else if (who != self->host)
+		return;
+	else if (kind == TABLE_SETTLED)
+		drop_deeds(self, version);
+	else if (kind == ASKS_FOR_TABLE)
+		send_table(self, from, version);
+	else if (kind == HOST_MOVED)
+		tell_moved(self);
+}
