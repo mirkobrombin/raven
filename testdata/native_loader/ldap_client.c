@@ -310,3 +310,72 @@ static BOOL open_directory(void)
 
 /* Whether the last request ends with these bytes. */
 static BOOL asked_with(const void *bytes, int size) { return asked_size >= size && !memcmp(asked + asked_size - size, bytes, size); }
+
+static int check_elements(void)
+{
+	static const BYTE wanted[] = {0x30, 0x84, 0, 0, 0, 22, 2, 1, 5, 2, 2, 0xff, 0x7f, 1, 1, 0xff, 4, 2, 'h', 'i', 0x80, 1, 'x', 5, 0, 10, 1, 3};
+	BerElement *element = ber_alloc_t(DER);
+	struct berval *bytes, *copy;
+	ULONG size, tag;
+	int first = 0, second = 0, flag = 0, third = 0;
+	char *text = NULL, *mark;
+	CHECK(element && ber_printf(element, "{iibstsne", 5, -129, 1, "hi", (ULONG)0x80, "x", 3) == 0);
+	CHECK(ber_flatten(element, &bytes) == -1);
+	CHECK(ber_printf(element, "}") == 0 && ber_flatten(element, &bytes) == 0);
+	CHECK(bytes->bv_len == sizeof wanted && !memcmp(bytes->bv_val, wanted, sizeof wanted));
+	ber_free(element, 1);
+	CHECK((copy = ber_bvdup(bytes)) && copy->bv_len == bytes->bv_len && copy->bv_val != bytes->bv_val);
+	ber_bvfree(copy);
+	CHECK((element = ber_init(bytes)) && ber_peek_tag(element, &size) == 0x30 && size == 22);
+	CHECK(ber_first_element(element, &size, &mark) == 2 && size == 1);
+	CHECK(ber_scanf(element, "iib", &first, &second, &flag) == 0 && first == 5 && second == -129 && flag);
+	CHECK(ber_next_element(element, &size, mark) == 4 && ber_scanf(element, "at", &text, &tag) == 0 && !lstrcmpA(text, "hi") && tag == 0x80);
+	CHECK(ber_scanf(element, "xne", &third) == 0 && third == 3 && ber_next_element(element, &size, mark) == LBER_DEFAULT);
+	CHECK(ber_scanf(element, "i", &third) == LBER_ERROR);
+	ldap_memfreeA(text);
+	ber_free(element, 1);
+	ber_bvfree(bytes);
+	return 0;
+}
+
+static int check_names(void)
+{
+	PWCHAR *parts = ldap_explode_dnW((PWCHAR)L"cn=Doe\\, Ann, ou=\"a,b\" ,dc=raven", FALSE);
+	PCHAR *plain;
+	PWCHAR text;
+	char out[40];
+	CHECK(parts && ldap_count_valuesW(parts) == 3 && !lstrcmpW(parts[0], L"cn=Doe\\, Ann") && !lstrcmpW(parts[2], L"dc=raven"));
+	CHECK(ldap_value_freeW(parts) == LDAP_SUCCESS);
+	CHECK((plain = ldap_explode_dnA((PCHAR)"cn=Ann,dc=raven", TRUE)) && !lstrcmpA(plain[0], "Ann") && !lstrcmpA(plain[1], "raven") && !plain[2]);
+	ldap_value_freeA(plain);
+	CHECK((text = ldap_dn2ufnW((PWCHAR)L"cn=Ann,dc=raven")) && !lstrcmpW(text, L"Ann, raven"));
+	ldap_memfreeW(text);
+	CHECK(ldap_escape_filter_element((PCHAR)"a*\0", 3, NULL, 0) == 8);
+	CHECK(ldap_escape_filter_element((PCHAR)"a*\0", 3, out, sizeof out) == LDAP_SUCCESS && !lstrcmpA(out, "a\\2a\\00"));
+	CHECK(LdapMapErrorToWin32(LDAP_NO_SUCH_OBJECT) == ERROR_DS_NO_SUCH_OBJECT && LdapMapErrorToWin32(LDAP_PARAM_ERROR) == ERROR_INVALID_PARAMETER);
+	CHECK(!lstrcmpW(ldap_err2stringW(LDAP_SERVER_DOWN), L"Server Down"));
+	return 0;
+}
+
+static LDAP *visit(int which)
+{
+	const ULONG version = LDAP_VERSION3;
+	LDAP *const ld = ldap_initW((PWCHAR)L"127.0.0.1", ports[which]);
+	return ld && !ldap_set_optionW(ld, LDAP_OPT_PROTOCOL_VERSION, &version) ? ld : NULL;
+}
+
+static int check_binds(void)
+{
+	LDAP *const ld = ldap_initW((PWCHAR)L"127.0.0.1", ports[0]);
+	ULONG version = 0, extended = 0;
+	PWCHAR said;
+	CHECK(ld && ldap_get_optionW(ld, LDAP_OPT_PROTOCOL_VERSION, &version) == LDAP_SUCCESS && version == LDAP_VERSION2);
+	CHECK(ldap_connect(ld, NULL) == LDAP_SUCCESS);
+	CHECK(ldap_simple_bind_sW(ld, (PWCHAR)L"cn=Ann,dc=raven", (PWCHAR)L"wrong") == LDAP_INVALID_CREDENTIALS && LdapGetLastError() == LDAP_INVALID_CREDENTIALS);
+	CHECK(ldap_get_optionW(ld, LDAP_OPT_SERVER_ERROR, &said) == LDAP_SUCCESS && said && !memcmp(said, L"80090308: LdapErr", 34));
+	CHECK(ldap_get_optionW(ld, LDAP_OPT_SERVER_EXT_ERROR, &extended) == LDAP_SUCCESS && extended == 0x80090308);
+	ldap_memfreeW(said);
+	CHECK(ldap_simple_bind_sW(ld, (PWCHAR)L"cn=Ann,dc=raven", (PWCHAR)L"s\u00e9same") == LDAP_SUCCESS);
+	CHECK(ldap_unbind(ld) == LDAP_SUCCESS);
+	return 0;
+}
