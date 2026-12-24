@@ -93,3 +93,97 @@ static DPNAME lay_name(sheet *self, WCHAR *const names[2], BOOL narrow)
 		if (place) \
 			*place = made; \
 	} while (0)
+
+static void lay_message(sheet *self, const envelope *one, BOOL narrow)
+{
+	switch (one->kind) {
+	case 0:
+		lay(self, one->data[0].bytes, one->data[0].size);
+		break;
+	case DPSYS_CREATEPLAYERORGROUP: {
+		DPMSG_CREATEPLAYERORGROUP made = {one->kind, one->type, one->id, one->count}, *const place = lay(self, NULL, sizeof made);
+		made.lpData = lay(self, one->data[0].bytes, one->data[0].size);
+		made.dwDataSize = one->data[0].size;
+		made.dpnName = lay_name(self, one->names, narrow);
+		made.dpIdParent = one->other;
+		made.dwFlags = one->flags;
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_DESTROYPLAYERORGROUP: {
+		DPMSG_DESTROYPLAYERORGROUP made = {one->kind, one->type, one->id}, *const place = lay(self, NULL, sizeof made);
+		made.lpLocalData = lay(self, one->data[1].bytes, one->data[1].size);
+		made.dwLocalDataSize = one->data[1].size;
+		made.lpRemoteData = lay(self, one->data[0].bytes, one->data[0].size);
+		made.dwRemoteDataSize = one->data[0].size;
+		made.dpnName = lay_name(self, one->names, narrow);
+		made.dpIdParent = one->other;
+		made.dwFlags = one->flags;
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_ADDPLAYERTOGROUP: case DPSYS_DELETEPLAYERFROMGROUP: case DPSYS_ADDGROUPTOGROUP: case DPSYS_DELETEGROUPFROMGROUP:
+		LAY(DPMSG_ADDPLAYERTOGROUP, one->kind, one->id, one->other);
+		break;
+	case DPSYS_SETPLAYERORGROUPDATA: {
+		DPMSG_SETPLAYERORGROUPDATA made = {one->kind, one->type, one->id}, *const place = lay(self, NULL, sizeof made);
+		made.lpData = lay(self, one->data[0].bytes, one->data[0].size);
+		made.dwDataSize = one->data[0].size;
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_SETPLAYERORGROUPNAME: {
+		DPMSG_SETPLAYERORGROUPNAME made = {one->kind, one->type, one->id}, *const place = lay(self, NULL, sizeof made);
+		made.dpnName = lay_name(self, one->names, narrow);
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_SETSESSIONDESC: {
+		DPMSG_SETSESSIONDESC made = {one->kind, one->about}, *const place = lay(self, NULL, sizeof made);
+		made.dpDesc.lpszSessionName = lay_text(self, one->names[0], narrow);
+		made.dpDesc.lpszPassword = lay_text(self, one->names[1], narrow);
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_CHAT: {
+		DPMSG_CHAT made = {one->kind, one->flags, one->id, one->type ? 0 : one->other, one->type ? one->other : 0}, *const place = lay(self, NULL, sizeof made);
+		DPCHAT chat = {sizeof chat, one->flags}, *const inner = lay(self, NULL, sizeof chat);
+		made.lpChat = inner;
+		chat.lpszMessage = lay_text(self, one->names[0], narrow);
+		if (inner)
+			*inner = chat;
+		if (place)
+			*place = made;
+		break;
+	}
+	case DPSYS_SETGROUPOWNER:
+		LAY(DPMSG_SETGROUPOWNER, one->kind, one->id, one->other, one->type);
+		break;
+	case DPSYS_SENDCOMPLETE:
+		LAY(DPMSG_SENDCOMPLETE, one->kind, one->id, one->other, one->flags, one->priority, one->timeout, one->context, one->message, one->result,
+			one->spent);
+		break;
+	default:
+		LAY(DPMSG_GENERIC, one->kind);
+	}
+}
+
+/* The messages of the first version have their names inside, and say less. */
+typedef struct {
+	DWORD kind, type;
+	DPID id;
+	char formal[DPLONGNAMELEN], brief[DPSHORTNAMELEN];
+	DWORD count;
+} first_created;
+
+typedef struct {
+	DWORD kind;
+	DPID id;
+} first_gone;
+
+enum { FIRST_GROUP_GONE = 0x20 };
