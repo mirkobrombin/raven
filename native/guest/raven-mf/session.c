@@ -339,3 +339,94 @@ static void go_on(session *self)
 }
 
 /* ---- what sources and sinks say ---- */
+
+static void hear_origin(session *self, origin *from, MediaEventType type, HRESULT status, IMFMediaEvent *event)
+{
+	PROPVARIANT value;
+	switch (type) {
+	case MENewStream:
+	case MEUpdatedStream:
+		PropVariantInit(&value);
+		if (SUCCEEDED(IMFMediaEvent_GetValue(event, &value)) && value.vt == VT_UNKNOWN && value.punkVal)
+			attach_stream(self->current, from, value.punkVal);
+		PropVariantClear(&value);
+		break;
+	case MESourceStarted:
+	case MESourceSeeked:
+		from->ready |= self->step == SOURCES_START;
+		break;
+	case MESourcePaused:
+		from->ready |= self->step == ALL_PAUSE;
+		break;
+	case MESourceStopped:
+		from->ready |= self->step == ALL_STOP || self->step == ALL_END;
+		break;
+	case MEEndOfPresentation:
+		say(self, type, status);
+		break;
+	default:
+		break;
+	}
+}
+
+static void hear_output(session *self, element *output, MediaEventType type, HRESULT status, IMFMediaEvent *event)
+{
+	switch (type) {
+	case MEStreamSinkRequestSample:
+		ask_for_sample(self->current, output);
+		break;
+	case MEStreamSinkPrerolled:
+		output->ready |= self->step == SINKS_PREROLL;
+		break;
+	case MEStreamSinkStarted:
+		output->ready |= self->step == SINKS_START;
+		break;
+	case MEStreamSinkPaused:
+		output->ready |= self->step == ALL_PAUSE;
+		break;
+	case MEStreamSinkStopped:
+		output->ready |= self->step == ALL_STOP || self->step == ALL_END;
+		break;
+	case MEStreamSinkMarker:
+		output->done |= SUCCEEDED(status);
+		break;
+	default:
+		break;
+	}
+}
+
+static void hear(session *self, const letter *heard)
+{
+	void *const subject = subject_of(heard->from);
+	presentation *const played = self->current;
+	MediaEventType type = MEUnknown;
+	HRESULT status = S_OK;
+	if (!subject || !played)
+		return;
+	IMFMediaEvent_GetType(heard->event, &type);
+	IMFMediaEvent_GetStatus(heard->event, &status);
+	if ((origin *)subject >= played->origins && (origin *)subject < played->origins + played->origin_count)
+		hear_origin(self, subject, type, status, heard->event);
+	else if ((element *)subject >= played->elements && (element *)subject < played->elements + played->count) {
+		if (is_output(subject))
+			hear_output(self, subject, type, status, heard->event);
+		else
+			handle_stream(played, subject, type, heard->event);
+	} else
+		/* A presentation that waits for its turn. */
+		return;
+	if (SUCCEEDED(played->failure) && FAILED(status) && type != MEStreamSinkMarker)
+		played->failure = status;
+	if (FAILED(played->failure)) {
+		status = played->failure;
+		played->failure = S_OK;
+		if (self->step != NOTHING && self->answer != MEUnknown)
+			answer(self, status);
+		else
+			say(self, MEError, status);
+		return;
+	}
+	go_on(self);
+}
+
+/* ---- commands ---- */
