@@ -173,3 +173,95 @@ BOOL has_type(const GUID *types, DWORD count, REFGUID type)
 			return TRUE;
 	return FALSE;
 }
+
+HRESULT add_type(GUID **types, DWORD *count, REFGUID type)
+{
+	GUID *grown;
+	if (!type)
+		return E_POINTER;
+	if (has_type(*types, *count, type))
+		return S_FALSE;
+	grown = *types ? LocalReAlloc(*types, (*count + 1) * sizeof *grown, LMEM_MOVEABLE) : LocalAlloc(LMEM_FIXED, sizeof *grown);
+	if (!grown)
+		return E_OUTOFMEMORY;
+	grown[(*count)++] = *type;
+	*types = grown;
+	return S_OK;
+}
+
+HRESULT remove_type(GUID *types, DWORD *count, REFGUID type)
+{
+	DWORD index;
+	if (!type)
+		return E_POINTER;
+	for (index = 0; index < *count; ++index)
+		if (same(&types[index], type)) {
+			types[index] = types[--*count];
+			return S_OK;
+		}
+	return S_FALSE;
+}
+
+void notify(performance *self, state *state, REFGUID type, DWORD option, MUSIC_TIME time, DWORD first, DWORD second)
+{
+	DMUS_NOTIFICATION_PMSG *made;
+	if (!has_type(self->types, self->type_count, type) && (!state || !has_type(state->segment->types, state->segment->type_count, type)))
+		return;
+	if (!(made = track_message(state, DMUS_PMSGT_NOTIFICATION, sizeof *made, state && state->count ? state->tracks[0].id : 0, time, 0)))
+		return;
+	made->dwFlags |= DMUS_PMSGF_TOOL_ATTIME;
+	made->guidNotificationType = *type;
+	made->dwNotificationOption = option;
+	made->dwField1 = first;
+	made->dwField2 = second;
+	made->dwGroupID = 0xffffffff;
+	if (state) {
+		made->punkUser = (IUnknown *)state;
+		thing_reference(&state->thing);
+	}
+	if (FAILED(send_message(self, (DMUS_PMSG *)made)))
+		drop_message((DMUS_PMSG *)made);
+}
+
+/* ---- the way through the tools ---- */
+
+HRESULT stamp_message(performance *self, DMUS_PMSG *public)
+{
+	const state *const state = state_of_track(self, public->dwVirtualTrackID);
+	IDirectMusicGraph *const graphs[3] = {state ? state->segment->graph : NULL, state && state->path ? state->path->graph : NULL, self->graph};
+	int index = 0;
+	/* On from the graph it is in, or from the next one when no tool of that is left. */
+	if (public->pGraph) {
+		while (index < 3 && graphs[index] != public->pGraph)
+			++index;
+		index += !public->pTool;
+	} else if (public->pTool) {
+		IDirectMusicTool_Release(public->pTool);
+		public->pTool = NULL;
+	}
+	for (; index < 3; ++index) {
+		if (!graphs[index])
+			continue;
+		if (public->pGraph != graphs[index]) {
+			if (public->pGraph)
+				IDirectMusicGraph_Release(public->pGraph);
+			if (public->pTool)
+				IDirectMusicTool_Release(public->pTool);
+			public->pTool = NULL;
+			public->pGraph = graphs[index];
+			IDirectMusicGraph_AddRef(public->pGraph);
+		}
+		if (IDirectMusicGraph_StampPMsg(graphs[index], public) == S_OK)
+			return S_OK;
+	}
+	/* The output is what comes when no tool is left. */
+	if (public->pTool)
+		IDirectMusicTool_Release(public->pTool);
+	if (public->pGraph)
+		IDirectMusicGraph_Release(public->pGraph);
+	public->pTool = NULL;
+	public->pGraph = NULL;
+	public->dwFlags &= ~(DMUS_PMSGF_TOOL_IMMEDIATE | DMUS_PMSGF_TOOL_QUEUE | DMUS_PMSGF_TOOL_ATTIME);
+	public->dwFlags |= public->dwType == DMUS_PMSGT_NOTIFICATION || public->dwType == DMUS_PMSGT_STOP ? DMUS_PMSGF_TOOL_ATTIME : DMUS_PMSGF_TOOL_QUEUE;
+	return S_OK;
+}
