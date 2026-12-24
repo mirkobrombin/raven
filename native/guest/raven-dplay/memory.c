@@ -90,3 +90,54 @@ BOOL add_id(id_list *list, DWORD id)
 	list->ids[list->count++] = id;
 	return TRUE;
 }
+
+BOOL remove_id(id_list *list, DWORD id)
+{
+	DWORD index;
+	for (index = 0; index < list->count; ++index)
+		if (list->ids[index] == id) {
+			memmove(list->ids + index, list->ids + index + 1, (--list->count - index) * sizeof *list->ids);
+			return TRUE;
+		}
+	return FALSE;
+}
+
+/* ---- a player or a group ---- */
+
+HRESULT set_blob(blob *self, const void *bytes, DWORD size)
+{
+	BYTE *const made = copy_bytes(bytes, size);
+	if (size && bytes && !made)
+		return DPERR_OUTOFMEMORY;
+	give_back(self->bytes);
+	self->bytes = made;
+	self->size = made ? size : 0;
+	return DP_OK;
+}
+
+HRESULT set_names(member *self, const WCHAR *brief, const WCHAR *formal)
+{
+	WCHAR *const names[2] = {copy_text(brief), copy_text(formal)};
+	if ((brief && !names[0]) || (formal && !names[1])) {
+		give_back(names[0]);
+		give_back(names[1]);
+		return DPERR_OUTOFMEMORY;
+	}
+	give_back(self->names[0]);
+	give_back(self->names[1]);
+	memcpy(self->names, names, sizeof names);
+	return DP_OK;
+}
+
+void free_member(member *self)
+{
+	if (!self)
+		return;
+	give_back(self->names[0]);
+	give_back(self->names[1]);
+	give_back(self->data[0].bytes);
+	give_back(self->data[1].bytes);
+	give_back(self->players.ids);
+	give_back(self->shortcuts.ids);
+	give_back(self);
+}
