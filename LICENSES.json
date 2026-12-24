@@ -234,6 +234,7 @@
         "native/guest/raven-dpnet/line.h",
         "native/guest/raven-dpnet/lobby.c",
         "native/guest/raven-dpnet/lobby.h",
+        "native/guest/raven-dpnet/main.c",
         "native/guest/raven-dpnet/members.c",
         "native/guest/raven-dpnet/moving.c",
         "native/guest/raven-dpnet/packet.h",
