@@ -90,3 +90,96 @@ static HRESULT pause_grabbing(void *owner, MFTIME moment)
 	IMFSampleGrabberSinkCallback_OnClockPause(self->callback, moment);
 	return pause_paced(self->queue);
 }
+
+static HRESULT restart(void *owner, MFTIME moment)
+{
+	grabber *const self = owner;
+	IMFSampleGrabberSinkCallback_OnClockRestart(self->callback, moment);
+	return restart_paced(self->queue);
+}
+
+static HRESULT set_rate(void *owner, MFTIME moment, float rate)
+{
+	return IMFSampleGrabberSinkCallback_OnClockSetRate(((grabber *)owner)->callback, moment, rate);
+}
+
+static void end(void *owner)
+{
+	grabber *const self = owner;
+	end_paced(self->queue);
+	IMFSampleGrabberSinkCallback_OnShutdown(self->callback);
+}
+
+static void free_grabber(void *owner)
+{
+	grabber *const self = owner;
+	if (self->queue)
+		free_paced(self->queue);
+	IMFSampleGrabberSinkCallback_Release(self->callback);
+	IMFMediaType_Release(self->wanted);
+	LocalFree(self);
+}
+
+static const sink_operations operations = {
+	.major = major, .type_count = 1, .type = type_at, .supports = supports, .set_type = supports, .add = add, .mark = mark, .flush = flush, .preroll = preroll,
+	.set_clock = set_clock, .start = start, .stop = stop, .pause = pause_grabbing, .restart = restart, .rate = set_rate, .end = end, .free = free_grabber
+};
+
+/* ---- making one ---- */
+
+/* The activation object carries the type and the callback in attributes of its own. */
+DEFINE_GUID(RAVEN_GRABBER_TYPE, 0x6f0c5a10, 0x3d53, 0x4b8e, 0x9a, 0x61, 0x0d, 0x4e, 0x27, 0xb5, 0x91, 0x33);
+DEFINE_GUID(RAVEN_GRABBER_CALLBACK, 0x6f0c5a11, 0x3d53, 0x4b8e, 0x9a, 0x61, 0x0d, 0x4e, 0x27, 0xb5, 0x91, 0x33);
+
+static HRESULT make_grabber(IMFAttributes *attributes, IUnknown *with, IUnknown **out)
+{
+	grabber *const self = LocalAlloc(LPTR, sizeof *self);
+	pace pace = {.show = show, .owner = self};
+	UINT32 ignores = 0;
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	IMFAttributes_GetUINT32(attributes, &MF_SAMPLEGRABBERSINK_IGNORE_CLOCK, &ignores);
+	pace.ignores_clock = ignores != 0;
+	if (FAILED(status = IMFAttributes_GetUnknown(attributes, &RAVEN_GRABBER_TYPE, &IID_IMFMediaType, (void **)&self->wanted))) {
+		LocalFree(self);
+		return status;
+	}
+	if (FAILED(status = IMFAttributes_GetUnknown(attributes, &RAVEN_GRABBER_CALLBACK, &IID_IMFSampleGrabberSinkCallback, (void **)&self->callback))) {
+		IMFMediaType_Release(self->wanted);
+		LocalFree(self);
+		return status;
+	}
+	if (FAILED(status = IMFMediaType_GetMajorType(self->wanted, &self->major)) ||
+		FAILED(status = make_sink(&operations, MEDIASINK_FIXED_STREAMS | (ignores ? MEDIASINK_RATELESS : 0), &self->sink))) {
+		free_grabber(self);
+		return status;
+	}
+	if (FAILED(status = make_paced(&pace, events_of_sink(self->sink), &self->queue))) {
+		release_sink(self->sink);
+		free_grabber(self);
+		return status;
+	}
+	own_sink(self->sink, self);
+	*out = (IUnknown *)face_of_sink(self->sink);
+	return S_OK;
+}
+
+static void shut_grabber(IUnknown *sink) { IMFMediaSink_Shutdown((IMFMediaSink *)sink); }
+
+EXPORT HRESULT WINAPI MFCreateSampleGrabberSinkActivate(IMFMediaType *type, IMFSampleGrabberSinkCallback *callback, IMFActivate **out)
+{
+	static const maker grabbers = {make_grabber, shut_grabber};
+	IMFAttributes *attributes;
+	HRESULT status;
+	if (!type || !callback || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = MFCreateAttributes(&attributes, 2)))
+		return status;
+	if (SUCCEEDED(status = IMFAttributes_SetUnknown(attributes, &RAVEN_GRABBER_TYPE, (IUnknown *)type)) &&
+		SUCCEEDED(status = IMFAttributes_SetUnknown(attributes, &RAVEN_GRABBER_CALLBACK, (IUnknown *)callback)))
+		status = make_activate(attributes, &grabbers, NULL, out);
+	IMFAttributes_Release(attributes);
+	return status;
+}
