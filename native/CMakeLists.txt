@@ -107,7 +107,10 @@ target_compile_options(raven_processor PRIVATE -Wall -Wextra -Wpedantic -Wconver
 add_executable(processor_profile_test cpu/processor_profile_test.cpp)
 target_link_libraries(processor_profile_test PRIVATE raven_processor)
 add_test(NAME native_processor_profile COMMAND processor_profile_test)
-set_tests_properties(native_processor_profile PROPERTIES TIMEOUT 10)
+add_executable(processor_exception_test nt/processor_exception_test.cpp)
+target_link_libraries(processor_exception_test PRIVATE raven_processor)
+add_test(NAME native_processor_exception COMMAND processor_exception_test)
+set_tests_properties(native_processor_profile native_processor_exception PROPERTIES TIMEOUT 10)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     enable_language(ASM)
