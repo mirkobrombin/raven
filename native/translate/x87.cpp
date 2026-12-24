@@ -599,7 +599,7 @@ uint16_t control_word(uint16_t value)
 // The guest's memory, one access of the operand's size at a time.
 #if RAVEN_GUEST_CORE
 // At its own addresses, each access one load or store of one register: the host can finish those for the guest when they fault on
-// watched code (Vcpu::enter), and not pairs.
+// watched code (Vcpu::enter), and not pairs. It cannot finish probe, an atomic, which then runs again until it does not fault.
 struct Memory {
 	template <typename T>
 	T load(uint64_t address) const
@@ -623,6 +623,11 @@ struct Memory {
 		else
 			__asm__ volatile("str %0, [%1]" : : "r"(value), "r"(address) : "memory");
 	}
+	// Faults where a store would, and changes nothing.
+	void probe(uint64_t address) const
+	{
+		__asm__ volatile(".arch_extension lse\n\tstaddb wzr, [%0]" : : "r"(address) : "memory");
+	}
 };
 #else
 struct Memory {
@@ -639,6 +644,7 @@ struct Memory {
 	{
 		guest.write(address, &value, sizeof value);
 	}
+	void probe(uint64_t) const {}
 };
 #endif
 
@@ -817,6 +823,9 @@ void Core::store_float()
 	if (in.kind == OperandKind::st) {
 		set_st(in.reg, value);
 	} else if (in.size == 10) {
+		// Two stores, which write nothing when the second faults.
+		if ((address ^ (address + 9)) >> 12)
+			memory.probe((address + 9) & ~uint64_t(4095));
 		store80(value);
 	} else {
 		const Format format = in.size == 8 ? double_format : single_format;

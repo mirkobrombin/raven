@@ -949,6 +949,7 @@ private:
 	void x87_inline(const Instruction &instruction, uint64_t operation);
 	// Within a region: a call of the core itself, base holding the memory operand's address, zr when there is none.
 	void x87_region_call(uint64_t operation, uint8_t base, Assembler::Label fault);
+	void probe_store(uint8_t base, unsigned size);
 	void x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order);
 	// The run at first that is worth a fast form, of length 0 when there is none.
 	X87Run plan_x87_run(std::span<const Instruction> instructions, size_t first, size_t most = SIZE_MAX) const;
@@ -2081,6 +2082,20 @@ void BlockTranslator::call_guest_core(size_t gate_offset, const void *operation,
 	constant_valid = false;
 }
 
+// Before a store in two parts, which must write nothing when the second faults: if its bytes lie on two pages, an atomic add of zero
+// asks for write access to the second one. Uses s5 and s6.
+void BlockTranslator::probe_store(uint8_t base, unsigned size)
+{
+	const Assembler::Label one_page = a.label();
+	a.add_imm(s6, base, size - 1);
+	a.eor(s5, s6, base);
+	a.lsr_imm(s5, s5, 12);
+	a.cbz(s5, one_page);
+	a.and_imm(s6, s6, ~uint64_t(4095));
+	a.simd(simd::staddb_zero, a64::zr, s6, a64::zr);
+	a.bind(one_page);
+}
+
 void BlockTranslator::x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order)
 {
 	if (order && options.ordering == MemoryOrdering::rcpc) {
@@ -2218,6 +2233,7 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 		at(s6, top);
 		read(s6);
 		if (memory) {
+			probe_store(base, 10);
 			x87_memory(significand, base, 0, 8, true, order);
 			x87_memory(exponent, base, 8, 2, true, order);
 		} else if (exchange) {
@@ -2467,6 +2483,7 @@ bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t 
 		const bool order = ordered(operand);
 		const uint8_t base = address(operand, true).base;
 		if (operand.size == 10) {
+			probe_store(base, 10);
 			x87_memory(run.at(stored->first).significand, base, 0, 8, true, order);
 			x87_memory(stored->scratch[0], base, 8, 2, true, order);
 		} else
