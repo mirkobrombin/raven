@@ -90,3 +90,99 @@ static HRESULT send_parcel(session *self, const letter *what, const SOCKADDR_IN 
 	free_parcel(made);
 	return status;
 }
+
+static void hear_kept(session *self, const received *what)
+{
+	parcel **link;
+	letter next;
+	if (!part(what, 8, sizeof(GUID)))
+		return;
+	for (link = &self->parcels; *link && !same(&(*link)->id, (const GUID *)(what->bytes + 8)); link = &(*link)->next)
+		;
+	if (!*link || number(what, 24) != (*link)->index)
+		return;
+	if (++(*link)->index == (*link)->count) {
+		drop_parcel(link);
+		return;
+	}
+	put_piece(&next, *link, (*link)->index, STREAM_PIECE, SURE_PIECE);
+	send_letter(self, &next, &(*link)->place, TRUE);
+}
+
+static void hear_piece(session *self, const received *what, BOOL surely)
+{
+	const DWORD index = number(what, 24), size = number(what, 28), at = number(what, 32), count = number(what, 36), whole = number(what, 40);
+	const void *const bytes = part(what, number(what, 44), size);
+	parcel **link, *one;
+	SOCKADDR_IN from;
+	DWORD skip;
+	if (!bytes || !size || index >= count || count > whole || whole > LARGEST_PARCEL || size > whole || at > whole - size)
+		return;
+	for (link = &self->arriving; *link && !same(&(*link)->id, (const GUID *)(what->bytes + 8)); link = &(*link)->next)
+		;
+	if (!(one = *link)) {
+		if (!(one = make_room(sizeof *one)))
+			return;
+		memcpy(&one->id, what->bytes + 8, sizeof one->id);
+		one->bytes = make_room(whole);
+		one->seen = make_room(count);
+		one->size = whole;
+		one->count = count;
+		one->place = what->from;
+		*link = one;
+		if (!one->bytes || !one->seen) {
+			drop_parcel(link);
+			return;
+		}
+	}
+	if (one->size != whole || one->count != count)
+		return;
+	if (surely) {
+		letter kept;
+		start_letter(&kept, PIECE_KEPT);
+		put(&kept, &one->id, sizeof one->id);
+		put_number(&kept, index);
+		send_letter(self, &kept, &what->from, TRUE);
+	}
+	one->last = GetTickCount();
+	if (!one->seen[index]) {
+		one->seen[index] = 1;
+		memcpy(one->bytes + at, bytes, size);
+		++one->index;
+	}
+	if (one->index < one->count)
+		return;
+	/* A whole message is heard like any other; the head may have come along. */
+	*link = one->next;
+	from = one->place;
+	skip = one->size >= HEAD + 8 && !memcmp(one->bytes + HEAD, "play", 4) && (*(const DWORD *)one->bytes & LARGEST_MESSAGE) == one->size ? HEAD : 0;
+	if (!holds_piece(one->bytes + skip, one->size - skip))
+		hear(self, one->bytes + skip, one->size - skip, &from);
+	free_parcel(one);
+}
+
+/* ---- sending ---- */
+
+static HRESULT post(session *self, const letter *what, const SOCKADDR_IN *to, BOOL surely)
+{
+	if (what->failed)
+		return DPERR_OUTOFMEMORY;
+	if (what->size > (surely ? LARGEST_MESSAGE : LARGEST_DATAGRAM))
+		return send_parcel(self, what, to, surely);
+	return send_bytes(self, to, what->bytes, what->size, surely);
+}
+
+HRESULT send_letter(session *self, letter *what, const SOCKADDR_IN *to, BOOL surely)
+{
+	const HRESULT status = post(self, what, to, surely);
+	give_back(what->bytes);
+	what->bytes = NULL;
+	return status;
+}
+
+HRESULT send_to_member(session *self, letter *what, const member *to, BOOL surely) { return send_letter(self, what, &to->places[!surely], surely); }
+
+static BOOL is_far_machine(const member *one) { return !one->group && !one->awaited && (one->flags & (IS_SYSTEM | IS_LOCAL)) == IS_SYSTEM; }
+
+/* Whether the host has to pass on what this machine says to others. */
+static BOOL through_host(const session *self) { return (self->about.dwFlags & DPSESSION_MULTICASTSERVER) && !self->hosting; }
