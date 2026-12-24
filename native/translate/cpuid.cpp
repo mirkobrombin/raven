@@ -59,8 +59,13 @@ CpuidAnswer cpuid(uint32_t leaf, uint32_t subleaf, const GuestFeatures &features
 			return {256, 576, 0, 0};
 		return {0, 0, 0, 0};
 	case 0x80000000: return {highest_extended, 0, 0, 0};
-	// ECX: LZCNT when reported (LAHF and PREFETCHW run, but wait for their x86 CPU run); EDX: syscall and long mode.
-	case 0x80000001: return {0, 0, features.lzcnt ? 1u << 5 : 0, 1u << 11 | 1u << 29};
+	case 0x80000001: {
+		uint32_t ecx = 0;
+		ecx |= features.lahf ? 1u << 0 : 0;
+		ecx |= features.lzcnt ? 1u << 5 : 0;
+		// EDX: syscall and long mode.
+		return {0, 0, ecx, 1u << 11 | 1u << 29};
+	}
 	case 0x80000002: return {text("Rave"), text("n x8"), text("6-64"), text(" tra")};
 	case 0x80000003: return {text("nsla"), text("tor\0"), 0, 0};
 	case 0x80000004: return {0, 0, 0, 0};

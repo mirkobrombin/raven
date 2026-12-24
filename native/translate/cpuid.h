@@ -25,13 +25,15 @@ struct GuestFeatures {
 	// lzcnt (ABM): leaf 0x80000001 ECX bit 5.
 	bool lzcnt = false;
 	bool cmpxchg16b = false;
+	// lahf and sahf in 64-bit code: leaf 0x80000001 ECX bit 0.
+	bool lahf = false;
 };
 
 // What the translator runs today: every sample of cpuid_check.h translates, and the feature's oracle families pass in this process and
 // in a vCPU against the x86 CPU.
 constexpr GuestFeatures guest_features{
 	.sse3 = true, .ssse3 = true, .sse41 = true, .sse42 = true, .popcnt = true, .avx = true, .avx2 = true, .fma = true,
-	.bmi1 = true, .bmi2 = true, .lzcnt = true, .cmpxchg16b = true};
+	.bmi1 = true, .bmi2 = true, .lzcnt = true, .cmpxchg16b = true, .lahf = true};
 
 struct CpuidAnswer {
 	uint32_t eax, ebx, ecx, edx;
