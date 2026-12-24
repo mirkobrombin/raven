@@ -211,6 +211,7 @@
         "native/guest/raven-quartz/forward.c",
         "native/guest/raven-quartz/graph.c",
         "native/guest/raven-quartz/graph.h",
+        "native/guest/raven-quartz/main.c",
         "native/guest/raven-quartz/mapper.c",
         "native/guest/raven-quartz/pace.c",
         "native/guest/raven-quartz/pass.c",
