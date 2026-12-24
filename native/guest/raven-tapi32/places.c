@@ -185,3 +185,62 @@ static LONG get_caps(DWORD version, LINETRANSLATECAPS *out, BOOL wide)
 		CopyMemory(card_entry, &card, card_size);
 	return finish(&made, sizeof *out);
 }
+
+/* A program may ask before it starts telephony, and gives no application then. */
+static LONG may_ask(HLINEAPP handle) { return handle && !knows_application((DWORD)(ULONG_PTR)handle, FALSE) ? LINEERR_INVALAPPHANDLE : 0; }
+
+LONG WINAPI lineGetTranslateCapsW(HLINEAPP handle, DWORD version, LINETRANSLATECAPS *out)
+{
+	const LONG refused = may_ask(handle);
+	return refused ? refused : get_caps(version, out, TRUE);
+}
+
+LONG WINAPI lineGetTranslateCapsA(HLINEAPP handle, DWORD version, LINETRANSLATECAPS *out)
+{
+	const LONG refused = may_ask(handle);
+	return refused ? refused : get_caps(version, out, FALSE);
+}
+
+LONG WINAPI lineSetCurrentLocation(HLINEAPP handle, DWORD id)
+{
+	const LONG refused = may_ask(handle);
+	location here;
+	WCHAR key[160];
+	if (refused)
+		return refused;
+	read_location(&here);
+	wsprintfW(key, L"%s\\Location%lu", locations, id);
+	if (id != here.id && !find_country(read_number(key, L"Country", 0)))
+		return LINEERR_INVALLOCATION;
+	return RegSetKeyValueW(HKEY_LOCAL_MACHINE, locations, L"CurrentID", REG_DWORD, &id, sizeof id) ? LINEERR_OPERATIONFAILED : 0;
+}
+
+/* The parts of a number in canonical form, "+39 (06) 1234-567 | ISDN ^ name", as digits. */
+typedef struct {
+	DWORD code;
+	WCHAR area[32], number[64];
+} parts;
+
+static BOOL take_apart(const WCHAR *text, parts *out)
+{
+	int count = 0;
+	ZeroMemory(out, sizeof *out);
+	if (*text++ != '+')
+		return FALSE;
+	for (; *text >= '0' && *text <= '9'; ++text)
+		out->code = out->code * 10 + (*text - '0');
+	while (*text == ' ')
+		++text;
+	if (*text == '(') {
+		for (++text; *text && *text != ')'; ++text)
+			if (*text >= '0' && *text <= '9' && count < 31)
+				out->area[count++] = *text;
+		if (!*text)
+			return FALSE;
+		++text;
+	}
+	for (count = 0; *text && *text != '|' && *text != '^' && *text != '\r'; ++text)
+		if (((*text >= '0' && *text <= '9') || *text == '*' || *text == '#' || *text == ',') && count < 63)
+			out->number[count++] = *text;
+	return out->code && count;
+}
