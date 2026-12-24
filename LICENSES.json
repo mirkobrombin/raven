@@ -298,6 +298,7 @@
         "native/guest/raven-odbc32/sources.c",
         "native/guest/raven-odbc32/statement.c",
         "native/guest/raven-odbc32/text.c",
+        "native/guest/raven-odbccp32/administer.c",
         "native/guest/raven-odbccp32/drivers.c",
         "native/guest/raven-odbccp32/errors.c",
         "native/guest/raven-odbccp32/installer.h",
