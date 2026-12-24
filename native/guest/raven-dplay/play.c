@@ -278,3 +278,100 @@ static given_names take_names(IDirectPlay4 *self, const DPNAME *name)
 	const BOOL narrow = of_door(self)->narrow;
 	return name ? (given_names){widen(name->lpszShortName, narrow), widen(name->lpszLongName, narrow)} : (given_names){0};
 }
+
+static HRESULT create(IDirectPlay4 *self, BOOL group, DPID parent, DPID *id, const DPNAME *name, HANDLE rings, const void *data, DWORD size, DWORD flags)
+{
+	given_names names;
+	HRESULT status;
+	READY(self);
+	if (!id || (name && name->dwSize != sizeof *name) || (size && !data))
+		return DPERR_INVALIDPARAMS;
+	names = take_names(self, name);
+	status = create_member(owner_of(self), group, parent, id, names.brief, names.formal, rings, data, size, flags);
+	give_back(names.brief);
+	give_back(names.formal);
+	return status;
+}
+
+static HRESULT WINAPI play_new_player(IDirectPlay4 *self, LPDPID id, LPDPNAME name, HANDLE rings, LPVOID data, DWORD size, DWORD flags)
+{
+	return flags & ~(DPPLAYER_SERVERPLAYER | DPPLAYER_SPECTATOR) ? DPERR_INVALIDFLAGS : create(self, FALSE, 0, id, name, rings, data, size, flags);
+}
+
+static HRESULT WINAPI play_new_group(IDirectPlay4 *self, LPDPID id, LPDPNAME name, LPVOID data, DWORD size, DWORD flags)
+{
+	return flags & ~(DPGROUP_STAGINGAREA | DPGROUP_HIDDEN) ? DPERR_INVALIDFLAGS : create(self, TRUE, 0, id, name, NULL, data, size, flags);
+}
+
+static HRESULT WINAPI play_new_inner(IDirectPlay4 *self, DPID parent, LPDPID id, LPDPNAME name, LPVOID data, DWORD size, DWORD flags)
+{
+	if (flags & ~(DPGROUP_STAGINGAREA | DPGROUP_HIDDEN))
+		return DPERR_INVALIDFLAGS;
+	return parent ? create(self, TRUE, parent, id, name, NULL, data, size, flags) : DPERR_INVALIDGROUP;
+}
+
+#define PASS(name, arguments, call) \
+static HRESULT WINAPI name arguments \
+{ \
+	READY(self); \
+	return call; \
+}
+
+PASS(play_end_player, (IDirectPlay4 *self, DPID id), destroy_member(owner_of(self), FALSE, id))
+PASS(play_end_group, (IDirectPlay4 *self, DPID id), destroy_member(owner_of(self), TRUE, id))
+PASS(play_add_player, (IDirectPlay4 *self, DPID group, DPID id), change_group(owner_of(self), group, id, FALSE, TRUE))
+PASS(play_remove_player, (IDirectPlay4 *self, DPID group, DPID id), change_group(owner_of(self), group, id, FALSE, FALSE))
+PASS(play_add_group, (IDirectPlay4 *self, DPID group, DPID id), change_group(owner_of(self), group, id, TRUE, TRUE))
+PASS(play_remove_group, (IDirectPlay4 *self, DPID group, DPID id), change_group(owner_of(self), group, id, TRUE, FALSE))
+PASS(play_set_player_data, (IDirectPlay4 *self, DPID id, LPVOID data, DWORD size, DWORD flags), change_data(owner_of(self), FALSE, id, data, size, flags))
+PASS(play_set_group_data, (IDirectPlay4 *self, DPID id, LPVOID data, DWORD size, DWORD flags), change_data(owner_of(self), TRUE, id, data, size, flags))
+
+static HRESULT rename_one(IDirectPlay4 *self, BOOL group, DPID id, const DPNAME *name, DWORD flags)
+{
+	given_names names;
+	HRESULT status;
+	READY(self);
+	names = take_names(self, name);
+	status = rename_member(owner_of(self), group, id, names.brief, names.formal, flags);
+	give_back(names.brief);
+	give_back(names.formal);
+	return status;
+}
+
+static HRESULT WINAPI play_name_player(IDirectPlay4 *self, DPID id, LPDPNAME name, DWORD flags) { return rename_one(self, FALSE, id, name, flags); }
+static HRESULT WINAPI play_name_group(IDirectPlay4 *self, DPID id, LPDPNAME name, DWORD flags) { return rename_one(self, TRUE, id, name, flags); }
+
+/* The player or group a question is about, with the lock taken when there is one. */
+static member *enter_member(session *self, BOOL group, DPID id, HRESULT *status)
+{
+	member *one;
+	EnterCriticalSection(&self->lock);
+	one = group ? group_of(self, id) : player_of(self, id);
+	*status = !self->open ? DPERR_NOSESSIONS : group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER;
+	if (one && !(one->flags & IS_SYSTEM)) {
+		*status = DP_OK;
+		return one;
+	}
+	LeaveCriticalSection(&self->lock);
+	return NULL;
+}
+
+static HRESULT tell_data(IDirectPlay4 *self, BOOL group, DPID id, void *data, DWORD *size, DWORD flags)
+{
+	session *const owner = owner_of(self);
+	sheet made = {data, size ? *size : 0};
+	HRESULT status;
+	member *one;
+	READY(self);
+	if (!size)
+		return DPERR_INVALIDPARAMS;
+	if (!(one = enter_member(owner, group, id, &status)))
+		return status;
+	lay(&made, one->data[flags & DPGET_LOCAL].bytes, one->data[flags & DPGET_LOCAL].size);
+	if (made.size)
+		status = finish_sheet(&made, size);
+	else
+		*size = 0;
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
