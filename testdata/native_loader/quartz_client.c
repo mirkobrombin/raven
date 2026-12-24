@@ -324,3 +324,15 @@ static const WCHAR *last_word(void)
 		--at;
 	return at;
 }
+
+int raven_entry(void)
+{
+	const WNDCLASSW class = {.lpfnWndProc = handle, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"Film"};
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)) && RegisterClassW(&class));
+	CHECK((window = CreateWindowExW(0, L"Film", L"Film", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 240, 200, NULL, NULL, class.hInstance, NULL)));
+	if ((line = check_devices()) || (line = check_mapper()) || (line = check_clock()) || (line = play(last_word())) || (line = play_windowless(last_word())))
+		return line;
+	DestroyWindow(window);
+	return 0;
+}
