@@ -167,3 +167,101 @@ typedef struct {
 } link;
 
 typedef struct session session;
+
+/* One call of the program's handler. */
+typedef struct telling {
+	struct telling *next;
+	DWORD kind;
+	union {
+		DPNMSG_ADD_PLAYER_TO_GROUP add;
+		DPNMSG_REMOVE_PLAYER_FROM_GROUP remove;
+		DPNMSG_ASYNC_OP_COMPLETE complete;
+		DPNMSG_CONNECT_COMPLETE connected;
+		DPNMSG_CREATE_GROUP new_group;
+		DPNMSG_CREATE_PLAYER new_player;
+		DPNMSG_DESTROY_GROUP group_gone;
+		DPNMSG_DESTROY_PLAYER player_gone;
+		DPNMSG_ENUM_HOSTS_QUERY query;
+		DPNMSG_ENUM_HOSTS_RESPONSE response;
+		DPNMSG_GROUP_INFO info;
+		DPNMSG_HOST_MIGRATE moved;
+		DPNMSG_INDICATE_CONNECT asks;
+		DPNMSG_INDICATED_CONNECT_ABORTED aborted;
+		DPNMSG_RECEIVE receive;
+		DPNMSG_RETURN_BUFFER back;
+		DPNMSG_SEND_COMPLETE sent;
+		DPNMSG_TERMINATE_SESSION ends;
+	} what;
+	/* Whose contexts the message carries, as they are when the program hears it. */
+	entry *player, *group;
+	/* What happens under the lock after the handler returned. */
+	void (*after)(session *self, struct telling *one, HRESULT answer);
+	line *line;
+	BYTE *bytes;
+	DWORD size, number;
+	SOCKADDR_IN there;
+	BOOL answers;
+	DPN_APPLICATION_DESC about;
+	/* Is set once the handler returned. */
+	HANDLE waits;
+} telling;
+
+struct session {
+	union {
+		IDirectPlay8Peer peer;
+		IDirectPlay8Client client;
+		IDirectPlay8Server server;
+	} face;
+	LONG references;
+	role role;
+	CRITICAL_SECTION lock;
+	void *user;
+	PFNDPNMESSAGEHANDLER handler;
+	session_state state;
+	DPN_CAPS_EX caps;
+	DPN_SP_CAPS provider;
+	line_limits limits;
+	/* The session as the host describes it. */
+	DPN_APPLICATION_DESC about;
+	/* The player of this machine, before there is one in the table. */
+	WCHAR *name;
+	BYTE *data;
+	DWORD data_size;
+	void *own_context;
+	entry *entries;
+	membership *memberships;
+	entry *own, *host;
+	DWORD version, settled;
+	deed *deeds;
+	/* The host that begins its work waits for as many versions. */
+	BOOL moves;
+	DPNID table_from, old_host;
+	DWORD moves_by;
+	/* Joining. */
+	operation *joins;
+	WCHAR *password;
+	BYTE *hello;
+	DWORD hello_size;
+	DPN_APPLICATION_DESC wanted;
+	operation *operations;
+	search *searches;
+	promise *promises;
+	parcel *parcels;
+	DWORD last_handle, last_promise;
+	WORD last_search;
+	/* The network. */
+	SOCKET socket, asked;
+	SOCKADDR_IN here;
+	HANDLE wakes, worker;
+	BOOL worker_ends;
+	line *lines;
+	/* The program's handler. */
+	telling *first, **last;
+	HANDLE tells, teller;
+	void *desk;
+	DWORD telling_thread, depth;
+	BOOL closing;
+	/* Its last reference went away while its handler ran. */
+	BOOL dies;
+	session *next_session;
+	/* The game that a lobby started. */
