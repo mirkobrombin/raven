@@ -559,3 +559,89 @@ static HRESULT set_rate(void *owner, MFTIME moment, float rate)
 	renderer *const self = owner;
 	return self->presenter ? IMFVideoPresenter_OnClockSetRate(self->presenter, moment, rate) : S_OK;
 }
+
+static void end(void *owner)
+{
+	renderer *const self = owner;
+	if (self->state != MFCLOCK_STATE_STOPPED)
+		stop(self, 0);
+	EnterCriticalSection(&self->lock);
+	drop_all(self);
+	LeaveCriticalSection(&self->lock);
+	drop_parts(self);
+	if (self->clock)
+		IMFPresentationClock_Release(self->clock);
+	self->clock = NULL;
+}
+
+static void free_renderer(void *owner)
+{
+	renderer *const self = owner;
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+}
+
+static const sink_operations operations = {
+	.query = extra, .service = service, .major = major, .supports = supports, .set_type = set_type, .add = add, .mark = mark, .flush = flush, .preroll = preroll,
+	.set_clock = set_clock, .start = start, .stop = stop, .pause = pause_rendering, .restart = restart, .rate = set_rate, .end = end, .free = free_renderer
+};
+
+EXPORT HRESULT WINAPI MFCreateVideoRenderer(REFIID iid, void **out)
+{
+	renderer *self;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = make_sink(&operations, MEDIASINK_CLOCK_REQUIRED | MEDIASINK_CAN_PREROLL | MEDIASINK_FIXED_STREAMS, &self->sink))) {
+		LocalFree(self);
+		return status;
+	}
+	self->renderer.lpVtbl = &renderer_table;
+	self->notices.lpVtbl = &notices_table;
+	self->lookup.lpVtbl = &lookup_table;
+	self->state = MFCLOCK_STATE_STOPPED;
+	InitializeCriticalSection(&self->lock);
+	own_sink(self->sink, self);
+	status = query(self, iid, out);
+	release(self);
+	return status;
+}
+
+/* ---- the parts by themselves ---- */
+
+static HRESULT give_part(IUnknown *part, REFIID iid, void **out)
+{
+	const HRESULT status = IUnknown_QueryInterface(part, iid, out);
+	IUnknown_Release(part);
+	return status;
+}
+
+/* Neither part can be inside another object, nor work with another device. */
+static HRESULT check_part(IUnknown *owner, REFIID device, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return owner ? CLASS_E_NOAGGREGATION : device && same(device, &IID_IDirect3DDevice9) ? S_OK : E_INVALIDARG;
+}
+
+EXPORT HRESULT WINAPI MFCreateVideoMixer(IUnknown *owner, REFIID device, REFIID iid, void **out)
+{
+	IMFTransform *mixer;
+	HRESULT status;
+	if (FAILED(status = check_part(owner, device, out)) || FAILED(status = make_mixer(&mixer)))
+		return status;
+	return give_part((IUnknown *)mixer, iid, out);
+}
+
+EXPORT HRESULT WINAPI MFCreateVideoPresenter(IUnknown *owner, REFIID device, REFIID iid, void **out)
+{
+	IMFVideoPresenter *shows;
+	HRESULT status;
+	if (FAILED(status = check_part(owner, device, out)) || FAILED(status = make_presenter(&shows)))
+		return status;
+	return give_part((IUnknown *)shows, iid, out);
+}
