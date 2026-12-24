@@ -625,3 +625,82 @@ static HRESULT WINAPI control_repaint(IMFVideoDisplayControl *face)
 	EnterCriticalSection(&self->lock);
 	return leave(self, paint(self));
 }
+
+static HRESULT WINAPI control_image(IMFVideoDisplayControl *face, BITMAPINFOHEADER *header, BYTE **bytes, DWORD *size, LONGLONG *time)
+{
+	presenter *const self = of_control(face);
+	IMFMediaBuffer *buffer;
+	IMF2DBuffer *flat;
+	BYTE *first, *copy;
+	LONG pitch, line;
+	HRESULT status;
+	if (!header || !bytes || !size)
+		return E_POINTER;
+	if (header->biSize != sizeof *header)
+		return E_INVALIDARG;
+	*bytes = NULL;
+	*size = 0;
+	EnterCriticalSection(&self->lock);
+	if (!self->shown)
+		return leave(self, MF_E_INVALIDREQUEST);
+	if (FAILED(status = IMFSample_GetBufferByIndex(self->shown, 0, &buffer)))
+		return leave(self, status);
+	if (SUCCEEDED(status = IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer, (void **)&flat))) {
+		const SIZE_T row = (SIZE_T)self->size.cx * 4;
+		if (!(copy = CoTaskMemAlloc(row * self->size.cy)))
+			status = E_OUTOFMEMORY;
+		else if (SUCCEEDED(status = IMF2DBuffer_Lock2D(flat, &first, &pitch))) {
+			for (line = 0; line < self->size.cy; ++line)
+				memcpy(copy + (self->size.cy - 1 - line) * row, first + (LONG_PTR)line * pitch, row);
+			IMF2DBuffer_Unlock2D(flat);
+			memset(header, 0, sizeof *header);
+			header->biSize = sizeof *header;
+			header->biWidth = self->size.cx;
+			header->biHeight = self->size.cy;
+			header->biPlanes = 1;
+			header->biBitCount = 32;
+			header->biSizeImage = *size = (DWORD)(row * self->size.cy);
+			*bytes = copy;
+			if (time && FAILED(IMFSample_GetSampleTime(self->shown, time)))
+				*time = 0;
+		} else
+			CoTaskMemFree(copy);
+		IMF2DBuffer_Release(flat);
+	}
+	IMFMediaBuffer_Release(buffer);
+	return leave(self, status);
+}
+
+static HRESULT WINAPI control_set_border(IMFVideoDisplayControl *face, COLORREF colour)
+{
+	presenter *const self = of_control(face);
+	EnterCriticalSection(&self->lock);
+	self->border = colour;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI control_border(IMFVideoDisplayControl *self, COLORREF *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_control(self)->border;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_set_preferences(IMFVideoDisplayControl *face, DWORD flags)
+{
+	presenter *const self = of_control(face);
+	if (flags & ~(DWORD)MFVideoRenderPrefs_Mask)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	self->preferences = flags;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI control_preferences(IMFVideoDisplayControl *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_control(self)->preferences;
+	return S_OK;
+}
