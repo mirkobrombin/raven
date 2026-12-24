@@ -1,5 +1,7 @@
 #include "api.h"
 
+#include "nt/text.h"
+
 #include <cstring>
 #include <new>
 #include <string>
@@ -9,22 +11,28 @@
 
 namespace raven {
 
-// Legacy LoadIcon/LoadCursor entry points over the module resource tables.
+uint64_t NativeDesktop::scratch_pages()
+{
+	if (!scratch)
+		scratch = process.map_memory(8192, PROT_READ | PROT_WRITE);
+	return scratch;
+}
+
+uint64_t NativeDesktop::resource_name(ApiCall &call, uint64_t name, bool ansi)
+{
+	if (name < 0x10000 || !ansi)
+		return name;
+	const auto text = from_ansi(call.narrow(name, 512), 1252);
+	std::vector<uint8_t> bytes((text.size() + 1) * 2);
+	std::memcpy(bytes.data(), text.data(), text.size() * 2);
+	const auto at = scratch_pages() + 4096;
+	call.write(at, bytes);
+	return at;
+}
+
+// Legacy LoadIcon entry points over the module resource tables.
 bool NativeDesktop::load_dispatch(std::string_view name)
 {
-	if (name == "LoadCursorW") {
-		const auto args = process.api_arguments(2);
-		uint64_t result = 0;
-		// Only the system cursors exist so far; a cursor resource of a module shows as the arrow, so the pointer does not vanish over it.
-		if (!args[0] && args[1] >= 32512 && args[1] < 32512 + desktop_stock_cursor_count)
-			result = desktop_stock_cursor + (args[1] - 32512);
-		else if (args[0] && resources.view(args[0], 12, args[1]))
-			result = desktop_stock_cursor;
-		else
-			environment.set_last_error(args[0] ? 120 : 1813);
-		process.return_api(result);
-		return true;
-	}
 	// SHGetStockIconInfo(stock icon, flags, SHSTOCKICONINFO): the shell's standard icons, which message boxes and file dialogs show,
 	// as the system icon each stands for: the handle when SHGSI_ICON asks for it (small with SHGSI_SMALLICON), and where it lives.
 	if (name == "SHGetStockIconInfo") {
@@ -44,13 +52,12 @@ bool NativeDesktop::load_dispatch(std::string_view name)
 				if (!oem_module)
 					throw uint32_t(0x80004005U);
 				static constexpr uint32_t resource[] = {100, 103, 102, 101, 104, 105, 100};
-				if (!scratch)
-					scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+				const auto output = scratch_pages();
 				const uint64_t size = (flags & 1) ? 16 : 32;
-				const uint64_t forwarded[] = {oem_module, resource[system_icon - 32512], size, size, scratch};
+				const uint64_t forwarded[] = {oem_module, resource[system_icon - 32512], size, size, output};
 				if (load_icon(forwarded))
 					throw uint32_t(0x80004005U);
-				const auto bytes = process.read_memory(scratch, handle);
+				const auto bytes = process.read_memory(output, handle);
 				for (size_t index = 0; index < handle; ++index)
 					icon |= uint64_t(bytes[index]) << (index * 8);
 			}
@@ -84,11 +91,10 @@ bool NativeDesktop::load_dispatch(std::string_view name)
 			instance = oem_module;
 			icon_name = stock[icon_name - 32512];
 		}
-		if (!scratch)
-			scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+		const auto output = scratch_pages();
 		// LoadIcon gives the display's icon size, not the first image of the group: programs measure what they get.
 		const auto display = objects.display();
-		const uint64_t forwarded[] = {instance, icon_name, uint64_t(display.width), uint64_t(display.height), scratch};
+		const uint64_t forwarded[] = {instance, icon_name, uint64_t(display.width), uint64_t(display.height), output};
 		const auto status = load_icon(forwarded);
 		if (status) {
 			if ((status & 0xffff0000U) == 0x80070000U)
@@ -96,7 +102,7 @@ bool NativeDesktop::load_dispatch(std::string_view name)
 			else
 				environment.set_last_error(120);
 		} else {
-			const auto bytes = process.read_memory(scratch, 8);
+			const auto bytes = process.read_memory(output, 8);
 			for (size_t index = 0; index < 8; ++index)
 				result |= uint64_t(bytes[index]) << (index * 8);
 		}
