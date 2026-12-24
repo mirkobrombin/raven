@@ -93,3 +93,34 @@ void WaylandCursor::show(wl_pointer *shown_on, uint32_t arrival, std::shared_ptr
 		});
 	changed.notify_all();
 }
+
+void WaylandCursor::release()
+{
+	const std::lock_guard hold(mutex);
+	if (!pointer)
+		return;
+	pointer = nullptr;
+	++generation;
+	changed.notify_all();
+}
+
+void WaylandCursor::animate(std::unique_lock<std::mutex> &hold)
+{
+	while (!ending) {
+		const auto moving = generation;
+		const auto gone = [&] { return ending || generation != moving; };
+		if (!pointer || picture->frames.size() < 2) {
+			changed.wait(hold, gone);
+			continue;
+		}
+		auto due = std::chrono::steady_clock::now();
+		for (size_t frame = 0; !gone(); present(frame)) {
+			due += std::chrono::milliseconds(picture->frames[frame].milliseconds);
+			if (changed.wait_until(hold, due, gone))
+				break;
+			frame = (frame + 1) % picture->frames.size();
+		}
+	}
+}
+
+}
