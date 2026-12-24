@@ -189,3 +189,91 @@ static LSTATUS write_transform(HKEY key, const transform *self)
 	CoTaskMemFree(bytes);
 	return failed;
 }
+
+static LSTATUS store_transform(const transform *self)
+{
+	WCHAR path[sizeof CATEGORIES + 2 * GUID_TEXT];
+	LSTATUS failed;
+	HKEY key;
+	class_key(path, TRANSFORMS, &self->id, NULL);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	if ((failed = RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+		return failed;
+	failed = write_transform(key, self);
+	RegCloseKey(key);
+	class_key(path, CATEGORIES, &self->category, &self->id);
+	if (failed || (failed = RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+		return failed;
+	RegCloseKey(key);
+	return ERROR_SUCCESS;
+}
+
+static BOOL valid_types(const MFT_REGISTER_TYPE_INFO *types, UINT32 count) { return types || !count; }
+
+EXPORT HRESULT WINAPI MFTRegister(CLSID id, GUID category, LPWSTR name, UINT32 flags, UINT32 inputs, MFT_REGISTER_TYPE_INFO *input_types,
+	UINT32 outputs, MFT_REGISTER_TYPE_INFO *output_types, IMFAttributes *attributes)
+{
+	transform *self;
+	LSTATUS failed;
+	if (!name || !*name || !valid_types(input_types, inputs) || !valid_types(output_types, outputs))
+		return E_INVALIDARG;
+	if (!(self = new_transform(&id, &category, name, flags, (const MFT_REGISTER_TYPE_INFO *const[2]){input_types, output_types}, (const UINT32[2]){inputs, outputs})))
+		return E_OUTOFMEMORY;
+	if ((self->attributes = attributes))
+		IMFAttributes_AddRef(attributes);
+	failed = store_transform(self);
+	free_transform(self);
+	return HRESULT_FROM_WIN32(failed);
+}
+
+EXPORT HRESULT WINAPI MFTUnregister(CLSID id)
+{
+	WCHAR path[sizeof CATEGORIES + 2 * GUID_TEXT], name[GUID_TEXT];
+	DWORD index;
+	HKEY key;
+	class_key(path, TRANSFORMS, &id, NULL);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"MediaFoundation\\Transforms\\Categories", 0, KEY_READ, &key))
+		return S_OK;
+	for (index = 0; !RegEnumKeyW(key, index, name, GUID_TEXT); ++index) {
+		GUID category;
+		if (!read_guid(name, &category))
+			continue;
+		class_key(path, CATEGORIES, &category, &id);
+		RegDeleteKeyW(HKEY_CLASSES_ROOT, path);
+	}
+	RegCloseKey(key);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI MFTGetInfo(CLSID id, LPWSTR *name, MFT_REGISTER_TYPE_INFO **input_types, UINT32 *inputs, MFT_REGISTER_TYPE_INFO **output_types,
+	UINT32 *outputs, IMFAttributes **attributes)
+{
+	MFT_REGISTER_TYPE_INFO **const types[2] = {input_types, output_types};
+	UINT32 *const counts[2] = {inputs, outputs};
+	transform *self;
+	unsigned side;
+	const HRESULT status = read_transform(&id, &self);
+	if (FAILED(status))
+		return status;
+	if (name) {
+		*name = self->name;
+		self->name = NULL;
+	}
+	for (side = TAKES; side <= MAKES; ++side) {
+		if (counts[side])
+			*counts[side] = self->counts[side];
+		if (types[side]) {
+			*types[side] = self->types[side];
+			self->types[side] = NULL;
+		}
+	}
+	if (attributes) {
+		*attributes = self->attributes;
+		self->attributes = NULL;
+	}
+	free_transform(self);
+	return S_OK;
+}
+
+/* ---- those of the process ---- */
