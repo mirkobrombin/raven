@@ -153,3 +153,67 @@ void NativeWindows::forget_input_context(uint64_t window)
 		text_input.composing = 0;
 	std::erase_if(text_input.waiting, [&](const Composed &item) { return item.window == window; });
 }
+
+// ravenhost.dll's private calls for imm32.dll, which lives in raven-user32.dll (input_method.c).
+void NativeWindows::register_composition_api(ApiRegistry &registry)
+{
+	// RavenInputMethodOpen(translate, fallback) answers whether the host has input methods.
+	registry.add("RavenInputMethodOpen", 2, [this](ApiCall &call) {
+		text_input.translate = call[0];
+		text_input.fallback = call[1];
+		call.ret(presentation.text_input ? 1 : 0);
+	});
+	// RavenInputContext(window, action, value): the context of a window, -1 for the default one of its thread. Action 0 asks for it, 1 sets
+	// it and 2 gives the default one back; 3 turns input methods off for the thread whose id is the value, -1 for all; 4 closes and 5 opens
+	// the context that is the value, the id of its thread for a default one.
+	registry.add("RavenInputContext", 3, [this](ApiCall &call) {
+		if (const auto action = call.u32(1); action >= 3) {
+			if (action == 3)
+				text_input.disabled_threads.insert(call.u32(2) ? call.u32(2) : environment.thread_id());
+			else if (action == 4)
+				text_input.closed.insert(call[2]);
+			else
+				text_input.closed.erase(call[2]);
+			tell_text_place(true);
+			call.ret(1);
+			return;
+		}
+		const auto *window = std::as_const(objects).window(call[0]);
+		if (!window) {
+			call.fail(1400);
+			return;
+		}
+		const auto found = text_input.contexts.find(call[0]);
+		const bool disabled = text_input.disabled_threads.contains(UINT32_MAX) || text_input.disabled_threads.contains(window->thread);
+		const uint64_t before = disabled ? 0 : found == text_input.contexts.end() ? UINT64_MAX : found->second;
+		if (call.u32(1) == 1)
+			text_input.contexts[call[0]] = call[2];
+		else if (call.u32(1) == 2)
+			text_input.contexts.erase(call[0]);
+		if (call.u32(1) && call[0] == focus)
+			tell_text_place(true);
+		call.ret(before);
+	});
+	// RavenInputPlace(window, rectangle): where the program composes, or no rectangle for its caret.
+	registry.add("RavenInputPlace", 2, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(1400);
+			return;
+		}
+		if (call[1])
+			text_input.places[call[0]] = call.load<std::array<int32_t, 4>>(call[1]);
+		else
+			text_input.places.erase(call[0]);
+		if (call[0] == focus)
+			tell_text_place();
+		call.ret(1);
+	});
+	// RavenInputRestart(): the host's input method forgets what it is composing.
+	registry.add("RavenInputRestart", 0, [this](ApiCall &call) {
+		text_input.composing = 0;
+		tell_text_place(true);
+		call.ret(1);
+	});
+}
+
+}
