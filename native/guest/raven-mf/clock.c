@@ -184,3 +184,94 @@ static BOOL shown_time(presentation_clock *clock, LONGLONG *time)
 	MFTIME moment;
 	return clock->source && SUCCEEDED(IMFPresentationTimeSource_GetCorrelatedTime(clock->source, 0, time, &moment));
 }
+
+/* Waits for the timer that comes first at the rate of now. */
+static void wait_for_timer(presentation_clock *clock)
+{
+	double least = -1;
+	LONGLONG now;
+	const clock_timer *timer;
+	if (clock->waits)
+		MFCancelWorkItem(clock->waiting);
+	clock->waits = FALSE;
+	if (clock->state != MFCLOCK_STATE_RUNNING || !clock->timers || !shown_time(clock, &now))
+		return;
+	for (timer = clock->timers; timer; timer = timer->next) {
+		const double left = (double)(timer->time - now) / clock->rate / 10000;
+		if (least < 0 || left < least)
+			least = left > 0 ? left : 0;
+	}
+	clock->waits = SUCCEEDED(MFScheduleWorkItem(&clock->waker.face, NULL, least < MAXLONG ? -(INT64)least - 1 : -(INT64)MAXLONG, &clock->waiting));
+}
+
+static void ring_timers(presentation_clock *clock)
+{
+	clock_timer *due = NULL, **at = &clock->timers;
+	LONGLONG now;
+	EnterCriticalSection(&clock->lock);
+	clock->waits = FALSE;
+	if (clock->state == MFCLOCK_STATE_RUNNING && shown_time(clock, &now)) {
+		while (*at) {
+			clock_timer *const timer = *at;
+			if (clock->rate < 0 ? timer->time < now : timer->time > now) {
+				at = &timer->next;
+				continue;
+			}
+			*at = timer->next;
+			timer->next = due;
+			due = timer;
+		}
+		wait_for_timer(clock);
+	}
+	LeaveCriticalSection(&clock->lock);
+	while (due) {
+		clock_timer *const timer = due;
+		due = timer->next;
+		end_timer(timer, TRUE, S_OK);
+	}
+}
+
+/* Ends the timers of a clock that stopped. */
+static void end_timers(clock_timer *timers, BOOL calls)
+{
+	while (timers) {
+		clock_timer *const timer = timers;
+		timers = timer->next;
+		end_timer(timer, calls, MF_S_CLOCK_STOPPED);
+	}
+}
+
+/* ---- the clock ---- */
+
+static HRESULT WINAPI clock_query(IMFPresentationClock *self, REFIID iid, void **out)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	if (!out)
+		return E_POINTER;
+	if (same(iid, &IID_IUnknown) || same(iid, &IID_IMFClock) || same(iid, &IID_IMFPresentationClock))
+		*out = self;
+	else if (same(iid, &IID_IMFRateControl))
+		*out = &clock->control;
+	else if (same(iid, &IID_IMFTimer))
+		*out = &clock->timer;
+	else if (same(iid, &IID_IMFShutdown))
+		*out = &clock->shutdown;
+	else {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	IMFPresentationClock_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI clock_reference(IMFPresentationClock *self) { return (ULONG)InterlockedIncrement(&((presentation_clock *)self)->references); }
+
+static void drop_source(presentation_clock *clock)
+{
+	if (clock->source)
+		IMFPresentationTimeSource_Release(clock->source);
+	if (clock->source_sink)
+		IMFClockStateSink_Release(clock->source_sink);
+	clock->source = NULL;
+	clock->source_sink = NULL;
+}
