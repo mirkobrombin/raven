@@ -95,3 +95,42 @@ BOOL await_text(awaited *self, void *out, SQLINTEGER room, BOOL from_wide, BOOL 
 	self->at = self->made;
 	return self->made != NULL;
 }
+
+SQLINTEGER put_text(const WCHAR *text, void *out, SQLINTEGER room, BOOL wide, BOOL *whole)
+{
+	int size;
+	*whole = TRUE;
+	if (wide) {
+		size = lstrlenW(text);
+		if (out)
+			*whole = size < room;
+		if (out && room > 0)
+			lstrcpynW(out, text, room);
+		return size;
+	}
+	{
+		char *const bytes = narrow(text, SQL_NTS, &size);
+		if (out)
+			*whole = size < room;
+		if (bytes && out && room > 0)
+			lstrcpynA(out, bytes, room);
+		free_memory(bytes);
+	}
+	return size;
+}
+
+SQLINTEGER give_text(awaited *self, void *out, SQLINTEGER room, SQLINTEGER length, BOOL to_wide, BOOL *whole)
+{
+	SQLINTEGER size = length;
+	*whole = TRUE;
+	if (self->made) {
+		WCHAR *text = to_wide ? widen(self->made, SQL_NTS, FALSE) : NULL;
+		/* What the driver could not write whole keeps the driver's own length, the only one there is. */
+		size = put_text(to_wide ? (text ? text : L"") : self->made, out, room, to_wide, whole);
+		if (length > size && length >= self->room)
+			size = length;
+		free_memory(text);
+		free_memory(self->made);
+	}
+	return size;
+}
