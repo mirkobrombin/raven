@@ -338,3 +338,101 @@ HRESULT mark_sound(sound *self, BOOL ends, const PROPVARIANT *context)
 	}
 	return add(self, added);
 }
+
+HRESULT flush_sound(sound *self)
+{
+	EnterCriticalSection(&self->lock);
+	drop_waiting(self);
+	SetEvent(self->news);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+HRESULT preroll_sound(sound *self)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (!self->client)
+		status = MF_E_NOT_INITIALIZED;
+	else {
+		/* What was asked for before may never come. */
+		self->prerolling = TRUE;
+		self->asked = 0;
+	}
+	SetEvent(self->news);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- the clock ---- */
+
+void set_sound_clock(sound *self, IMFPresentationClock *clock)
+{
+	IMFPresentationClock *old;
+	EnterCriticalSection(&self->lock);
+	old = self->clock;
+	if ((self->clock = clock))
+		IMFPresentationClock_AddRef(clock);
+	LeaveCriticalSection(&self->lock);
+	if (old)
+		IMFPresentationClock_Release(old);
+}
+
+static HRESULT run(sound *self)
+{
+	const HRESULT status = IAudioClient_Start(self->client);
+	if (SUCCEEDED(status))
+		self->state = MFCLOCK_STATE_RUNNING;
+	say(self, MEStreamSinkStarted, status, NULL);
+	SetEvent(self->news);
+	return status;
+}
+
+/* Empties the endpoint, whose position is then zero. */
+static void rewind(sound *self)
+{
+	if (self->state == MFCLOCK_STATE_RUNNING)
+		IAudioClient_Stop(self->client);
+	IAudioClient_Reset(self->client);
+	report_written(self);
+	++self->turn;
+	self->written = self->asked = 0;
+	self->ended = self->starved = FALSE;
+	self->state = MFCLOCK_STATE_STOPPED;
+}
+
+HRESULT start_sound(sound *self, LONGLONG offset)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (self->leaving)
+		status = MF_E_SHUTDOWN;
+	else if (!self->client)
+		status = MF_E_NOT_INITIALIZED;
+	else if (offset != PRESENTATION_CURRENT_POSITION || self->state == MFCLOCK_STATE_STOPPED) {
+		rewind(self);
+		/* A segment that has ended lies behind. */
+		if (!self->waiting.first)
+			self->complete = FALSE;
+		self->anchor = offset == PRESENTATION_CURRENT_POSITION ? 0 : offset;
+		fill(self);
+		status = run(self);
+	} else if (self->state == MFCLOCK_STATE_PAUSED)
+		status = run(self);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT stop_sound(sound *self)
+{
+	EnterCriticalSection(&self->lock);
+	if (self->client && self->state != MFCLOCK_STATE_STOPPED) {
+		rewind(self);
+		drop_waiting(self);
+		self->anchor = 0;
+		self->prerolling = FALSE;
+		say(self, MEStreamSinkStopped, S_OK, NULL);
+	}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
