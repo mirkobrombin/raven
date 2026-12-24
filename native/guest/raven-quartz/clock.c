@@ -87,3 +87,100 @@ void close_alarms(alarms *self)
 	}
 	DeleteCriticalSection(&self->lock);
 }
+
+HRESULT add_alarm(alarms *self, REFERENCE_TIME time, REFERENCE_TIME period, HANDLE handle, DWORD_PTR *cookie)
+{
+	alarm *made;
+	if (!cookie)
+		return E_POINTER;
+	*cookie = 0;
+	if (time < 0 || period < 0)
+		return E_INVALIDARG;
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->time = time;
+	made->period = period;
+	made->handle = handle;
+	EnterCriticalSection(&self->lock);
+	if (!self->news)
+		self->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (self->news && !self->thread)
+		self->thread = CreateThread(NULL, 0, watch, self, 0, NULL);
+	if (self->thread) {
+		made->next = self->first;
+		self->first = made;
+		*cookie = (DWORD_PTR)made;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (!*cookie) {
+		LocalFree(made);
+		return E_OUTOFMEMORY;
+	}
+	SetEvent(self->news);
+	return S_OK;
+}
+
+HRESULT remove_alarm(alarms *self, DWORD_PTR cookie)
+{
+	alarm **place, *found;
+	EnterCriticalSection(&self->lock);
+	for (place = &self->first; *place && (DWORD_PTR)*place != cookie; place = &(*place)->next)
+		;
+	if ((found = *place)) {
+		*place = found->next;
+		LocalFree(found);
+	}
+	LeaveCriticalSection(&self->lock);
+	return found ? S_OK : S_FALSE;
+}
+
+/* ---- the system clock ---- */
+
+typedef struct {
+	IReferenceClock face;
+	LONG references;
+	alarms alarms;
+} system_clock;
+
+static ULONG reference_clock(system_clock *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_clock(system_clock *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		close_alarms(&self->alarms);
+		LocalFree(self);
+	}
+	return left;
+}
+
+static HRESULT query_clock(system_clock *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IReferenceClock) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference_clock(self);
+	return S_OK;
+}
+
+FACE_OF(system_clock, IReferenceClock, face, query_clock, reference_clock, release_clock)
+
+static HRESULT WINAPI face_time(IReferenceClock *self, REFERENCE_TIME *out)
+{
+	(void)self;
+	return out ? (*out = system_time(), S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI face_advise(IReferenceClock *self, REFERENCE_TIME base, REFERENCE_TIME stream, HEVENT event, DWORD_PTR *cookie)
+{
+	return add_alarm(&of_face(self)->alarms, base + stream, 0, (HANDLE)event, cookie);
+}
+
+static HRESULT WINAPI face_periodic(IReferenceClock *self, REFERENCE_TIME start, REFERENCE_TIME period, HSEMAPHORE semaphore, DWORD_PTR *cookie)
+{
+	return period > 0 ? add_alarm(&of_face(self)->alarms, start, period, (HANDLE)semaphore, cookie) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI face_unadvise(IReferenceClock *self, DWORD_PTR cookie) { return remove_alarm(&of_face(self)->alarms, cookie); }
