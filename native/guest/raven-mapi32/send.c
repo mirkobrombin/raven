@@ -87,3 +87,59 @@ static void put_recipients(address *self, const MapiMessageW *message, ULONG kin
 		put_escaped(self, address_of(recipient));
 	}
 }
+
+static void write_address(address *self, const MapiMessageW *message)
+{
+	static const WCHAR scheme[] = L"mailto:";
+	const WCHAR *at;
+	for (at = scheme; *at; ++at)
+		put(self, *at);
+	put_recipients(self, message, MAPI_TO, NULL);
+	put_recipients(self, message, MAPI_CC, L"cc");
+	put_recipients(self, message, MAPI_BCC, L"bcc");
+	if (message->lpszSubject && *message->lpszSubject)
+		put_field(self, L"subject", message->lpszSubject);
+	if (message->lpszNoteText && *message->lpszNoteText)
+		put_field(self, L"body", message->lpszNoteText);
+	put(self, 0);
+}
+
+static const WCHAR *leaf_of(const WCHAR *path)
+{
+	const WCHAR *leaf = path;
+	for (; *path; ++path)
+		if (*path == '\\' || *path == '/' || *path == ':')
+			leaf = path + 1;
+	return leaf;
+}
+
+/* Where the copies of attachments go: below the folder for temporary files, a folder for each message. Those of an earlier day go away. */
+static BOOL make_folder(WCHAR *out)
+{
+	WCHAR root[MAX_PATH], path[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	ULARGE_INTEGER now, made;
+	HANDLE search;
+	static LONG serial;
+	if (!GetTempPathW(MAX_PATH - 80, root))
+		return FALSE;
+	lstrcatW(root, L"Mail attachments");
+	CreateDirectoryW(root, NULL);
+	GetSystemTimeAsFileTime((FILETIME *)&now);
+	wsprintfW(path, L"%s\\*", root);
+	search = FindFirstFileW(path, &found);
+	if (search != INVALID_HANDLE_VALUE) {
+		do {
+			SHFILEOPSTRUCTW removal = {NULL, FO_DELETE, path, NULL, FOF_NO_UI};
+			made.LowPart = found.ftCreationTime.dwLowDateTime;
+			made.HighPart = found.ftCreationTime.dwHighDateTime;
+			if (found.cFileName[0] == '.' || now.QuadPart - made.QuadPart < 864000000000ull)
+				continue;
+			path[wsprintfW(path, L"%s\\%s", root, found.cFileName) + 1] = 0;
+			SHFileOperationW(&removal);
+		} while (FindNextFileW(search, &found));
+		FindClose(search);
+	}
+	wsprintfW(out, L"%s\\%lx-%lx-%lx", root, GetCurrentProcessId(), GetTickCount(), InterlockedIncrement(&serial));
+	return CreateDirectoryW(out, NULL);
+}
