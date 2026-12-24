@@ -628,3 +628,100 @@ typedef struct {
 } music;
 
 static const GUID system_clock = {0x58d58419, 0x71b4, 0x11d1, {0xa7, 0x4c, 0x00, 0x00, 0xf8, 0x75, 0xac, 0x12}};
+
+static HRESULT WINAPI music_enumerate(IDirectMusic8 *self, DWORD index, DMUS_PORTCAPS *out)
+{
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	if (out->dwSize < sizeof *out)
+		return E_INVALIDARG;
+	if (index)
+		return S_FALSE;
+	describe_synth(out);
+	return S_OK;
+}
+
+static HRESULT WINAPI music_buffer(IDirectMusic8 *self, DMUS_BUFFERDESC *wanted, IDirectMusicBuffer **out, IUnknown *outer)
+{
+	static const GUID midi = {0x1d262760, 0xe957, 0x11cf, {0xa5, 0xd6, 0x28, 0xdb, 0x04, 0xc1, 0x00, 0x00}};
+	const GUID none = {0};
+	buffer *made;
+	(void)self;
+	if (!wanted || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (wanted->dwSize < sizeof *wanted || wanted->cbBuffer > 0x7fffff00)
+		return E_INVALIDARG;
+	if (!(made = new_thing(sizeof *made + ((wanted->cbBuffer + 7) & ~7u), &buffer_kind, &buffer_table)))
+		return E_OUTOFMEMORY;
+	made->room = (wanted->cbBuffer + 7) & ~7u;
+	made->format = same(&wanted->guidBufferFormat, &none) ? midi : wanted->guidBufferFormat;
+	*out = (IDirectMusicBuffer *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI music_port(IDirectMusic8 *self, REFCLSID identity, DMUS_PORTPARAMS *params, IDirectMusicPort **out, IUnknown *outer)
+{
+	music *const mine = (music *)self;
+	const GUID none = {0};
+	DMUS_PORTPARAMS used = {.dwSize = sizeof used};
+	const DWORD known_params = DMUS_PORTPARAMS_VOICES | DMUS_PORTPARAMS_CHANNELGROUPS | DMUS_PORTPARAMS_AUDIOCHANNELS | DMUS_PORTPARAMS_SAMPLERATE |
+		DMUS_PORTPARAMS_EFFECTS | DMUS_PORTPARAMS_SHARE | DMUS_PORTPARAMS_FEATURES;
+	HRESULT status;
+	if (!identity || !params || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!same(identity, &CLSID_DirectMusicSynth) && !same(identity, &GUID_Synth_Default) && !same(identity, &none))
+		return REGDB_E_CLASSNOTREG;
+	/* Programs made for DirectX 7 have a shorter structure. */
+	if (params->dwSize < sizeof(DMUS_PORTPARAMS7))
+		return E_INVALIDARG;
+	memcpy(&used, params, min(params->dwSize, (DWORD)sizeof used));
+	if (!(used.dwValidParams & DMUS_PORTPARAMS_VOICES) || !used.dwVoices)
+		used.dwVoices = 32;
+	if (!(used.dwValidParams & DMUS_PORTPARAMS_CHANNELGROUPS) || !used.dwChannelGroups)
+		used.dwChannelGroups = 1;
+	used.dwChannelGroups = min(used.dwChannelGroups, (DWORD)MOST_GROUPS);
+	if (!(used.dwValidParams & DMUS_PORTPARAMS_AUDIOCHANNELS) || !used.dwAudioChannels)
+		used.dwAudioChannels = 2;
+	used.dwSize = sizeof used;
+	used.dwValidParams &= known_params;
+	if (!mine->output && FAILED(status = open_output(NULL, mine->window, &mine->output)))
+		return status;
+	if (FAILED(status = new_port(mine->output, &used, FALSE, out)))
+		return status;
+	used.dwSampleRate = RATE;
+	used.dwValidParams = params->dwValidParams & known_params;
+	memcpy(&params->dwValidParams, &used.dwValidParams, min(params->dwSize, (DWORD)sizeof used) - sizeof used.dwSize);
+	return S_OK;
+}
+
+static HRESULT WINAPI music_clocks(IDirectMusic8 *self, DWORD index, DMUS_CLOCKINFO *out)
+{
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	if (index)
+		return S_FALSE;
+	out->ctType = DMUS_CLOCK_SYSTEM;
+	out->guidClock = system_clock;
+	lstrcpyW(out->wszDescription, L"System Clock");
+	if (out->dwSize >= sizeof *out)
+		out->dwFlags = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI music_clock(IDirectMusic8 *self, GUID *identity, IReferenceClock **out)
+{
+	(void)self;
+	if (identity)
+		*identity = system_clock;
+	if (out)
+		*out = the_clock();
+	return S_OK;
+}
