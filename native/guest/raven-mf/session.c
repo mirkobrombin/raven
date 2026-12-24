@@ -258,3 +258,84 @@ static void begin_start(session *self, const PROPVARIANT *position, MediaEventTy
 	if (FAILED(status))
 		answer(self, status);
 }
+
+/* Has the clock and the sources pause or stop, and waits until all have. */
+static void begin_halt(session *self, step step, MediaEventType told)
+{
+	presentation *const played = self->current;
+	DWORD index, traits;
+	self->answer = told;
+	if (!played || self->state == MFCLOCK_STATE_STOPPED) {
+		answer(self, step == ALL_PAUSE ? MF_E_SESSION_PAUSEWHILESTOPPED : S_OK);
+		return;
+	}
+	if (step == ALL_PAUSE && self->state == MFCLOCK_STATE_PAUSED) {
+		answer(self, S_OK);
+		return;
+	}
+	unready(self, TRUE, TRUE);
+	self->step = step;
+	if (step == ALL_PAUSE)
+		IMFPresentationClock_Pause(self->clock);
+	else
+		IMFPresentationClock_Stop(self->clock);
+	for (index = 0; index < played->origin_count; ++index) {
+		origin *const from = &played->origins[index];
+		if (step != ALL_PAUSE)
+			from->ready = FAILED(IMFMediaSource_Stop(from->source));
+		else
+			from->ready = FAILED(IMFMediaSource_GetCharacteristics(from->source, &traits)) || !(traits & MFMEDIASOURCE_CAN_PAUSE) ||
+				FAILED(IMFMediaSource_Pause(from->source));
+	}
+	go_on(self);
+}
+
+/* Everything of the presentation has been shown: the next one follows, or the session has ended. */
+static void end_current(session *self)
+{
+	static const PROPVARIANT from_start = {.vt = VT_EMPTY};
+	say_topology(self, MESessionTopologyStatus, S_OK, self->current->topology, MF_TOPOSTATUS_ENDED);
+	answer(self, S_OK);
+	if (self->next) {
+		drop_current(self);
+		if (take_next(self))
+			begin_start(self, &from_start, MEUnknown);
+	} else
+		say(self, MESessionEnded, S_OK);
+}
+
+/* Takes the next step when all have done the last one. */
+static void go_on(session *self)
+{
+	if (self->step == NOTHING || !all_ready(self))
+		return;
+	switch (self->step) {
+	case SOURCES_START:
+		if (self->offset == PRESENTATION_CURRENT_POSITION)
+			start_sinks(self);
+		else
+			preroll_sinks(self);
+		break;
+	case SINKS_PREROLL:
+		start_sinks(self);
+		break;
+	case SINKS_START:
+		self->state = MFCLOCK_STATE_RUNNING;
+		say_topology(self, MESessionTopologyStatus, S_OK, self->current->topology, MF_TOPOSTATUS_STARTED_SOURCE);
+		answer(self, S_OK);
+		break;
+	case ALL_PAUSE:
+		self->state = MFCLOCK_STATE_PAUSED;
+		answer(self, S_OK);
+		break;
+	default:
+		self->state = MFCLOCK_STATE_STOPPED;
+		flush_presentation(self->current);
+		if (self->step == ALL_END)
+			end_current(self);
+		else
+			answer(self, S_OK);
+	}
+}
+
+/* ---- what sources and sinks say ---- */
