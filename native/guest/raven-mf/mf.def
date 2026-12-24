@@ -1,0 +1,8 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Mirko Brombin
+; See LICENSES/MIT.txt.
+; What mf.dll only passes on.
+LIBRARY mf.dll
+EXPORTS
+	MFCreateSourceResolver=mfplat.MFCreateSourceResolver
+	MFCreateVideoRenderer=evr.MFCreateVideoRenderer
