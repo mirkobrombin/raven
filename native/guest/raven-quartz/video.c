@@ -176,3 +176,98 @@ static BOOL too_late(shower *self, REFERENCE_TIME stop)
 	LeaveCriticalSection(&self->filter.lock);
 	return late;
 }
+
+static void show_window_once(shower *self)
+{
+	if (self->auto_show && self->own && !IsWindowVisible(self->own)) {
+		self->auto_show = FALSE;
+		ShowWindowAsync(self->own, SW_SHOWNA);
+	}
+}
+
+static HRESULT video_receive(pin *self, IMediaSample *sample)
+{
+	shower *const mine = (shower *)self->owner;
+	REFERENCE_TIME start = 0, stop = 0;
+	const HRESULT timed = IMediaSample_GetTime(sample, &start, &stop);
+	const BOOL paused = mine->filter.state == State_Paused;
+	BYTE *bytes;
+	HRESULT status = IMediaSample_GetPointer(sample, &bytes);
+	if (FAILED(status) || IMediaSample_IsPreroll(sample) == S_OK)
+		return status;
+	if (FAILED(timed))
+		stop = mine->pace.until;
+	else if (timed == S_OK && too_late(mine, stop))
+		return S_OK;
+	mine->pace.until = stop;
+	/* The first picture of a pause is shown at once, for the others the time has to come. */
+	if (!paused && SUCCEEDED(timed) && (status = wait_pace(&mine->pace, self, start)) != S_OK)
+		return status;
+	EnterCriticalSection(&mine->lock);
+	status = keep_picture(mine, &self->type, bytes, IMediaSample_GetActualDataLength(sample));
+	LeaveCriticalSection(&mine->lock);
+	if (SUCCEEDED(status)) {
+		show_window_once(mine);
+		draw_now(mine);
+		mine->last_shown = GetTickCount();
+	}
+	SetEvent(mine->pace.ready);
+	return paused ? wait_pace(&mine->pace, self, start) : S_OK;
+}
+
+static HRESULT video_ended(pin *self) { return end_pace(&((shower *)self->owner)->pace, self), S_OK; }
+static void video_flush(pin *self, BOOL begins) { flush_pace(&((shower *)self->owner)->pace, begins); }
+
+/* ---- the pin ---- */
+
+static BOOL video_accepts(pin *self, const AM_MEDIA_TYPE *type) { return (void)self, shows(type); }
+
+static HRESULT video_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	(void)self;
+	if (index >= ARRAYSIZE(known))
+		return VFW_S_NO_MORE_ITEMS;
+	out->majortype = MEDIATYPE_Video;
+	out->subtype = *known[index].subtype;
+	return S_OK;
+}
+
+static HRESULT video_joined(pin *self)
+{
+	shower *const mine = (shower *)self->owner;
+	const BITMAPINFOHEADER *const header = picture_of(&self->type);
+	const RECT part = visible(&self->type, header);
+	mine->width = part.right;
+	mine->height = part.bottom;
+	mine->drawn = FALSE;
+	return mine->mode == VMR9Mode_Windowless || (mine->own && IsWindow(mine->own)) ? S_OK : open_window(mine);
+}
+
+static void video_left(pin *self)
+{
+	shower *const mine = (shower *)self->owner;
+	if (mine->own)
+		ShowWindowAsync(mine->own, SW_HIDE);
+	EnterCriticalSection(&mine->lock);
+	LocalFree(mine->image);
+	mine->image = NULL;
+	mine->room = 0;
+	mine->drawn = FALSE;
+	LeaveCriticalSection(&mine->lock);
+}
+
+static const pin_class video_pin = {.accepts = video_accepts, .offer = video_offer, .joined = video_joined, .left = video_left, .receive = video_receive,
+	.ended = video_ended, .flush = video_flush};
+
+/* ---- running ---- */
+
+static HRESULT video_pause(filter *self) { return begin_pace(&((shower *)self)->pace, self->pins[0]), S_OK; }
+static HRESULT video_change(filter *self) { return change_pace(&((shower *)self)->pace), S_OK; }
+static HRESULT video_run(filter *self, REFERENCE_TIME start) { return (void)start, video_change(self); }
+static HRESULT video_settled(filter *self, DWORD timeout) { return settle_pace(&((shower *)self)->pace, timeout); }
+
+/* ---- the filter ---- */
+
+ULONG reference_shower(shower *self) { return reference_filter(&self->filter); }
+ULONG release_shower(shower *self) { return release_filter(&self->filter); }
+HRESULT query_shower(shower *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
