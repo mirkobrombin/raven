@@ -134,6 +134,7 @@
         "native/guest/raven-mapi32/memory.c",
         "native/guest/raven-mapi32/names.h",
         "native/guest/raven-mapi32/property.c",
+        "native/guest/raven-mapi32/send.c",
         "native/guest/raven-xaudio2/effects.c",
         "native/guest/raven-xaudio2/engine.c",
         "native/guest/raven-xaudio2/fx.c",
