@@ -446,3 +446,96 @@ static HRESULT WINAPI presenter_message(IMFVideoPresenter *face, MFVP_MESSAGE_TY
 	pump(self);
 	return status;
 }
+
+static HRESULT WINAPI presenter_type(IMFVideoPresenter *face, IMFVideoMediaType **out)
+{
+	presenter *const self = of_presenter(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	return leave(self, self->type ? IMFMediaType_QueryInterface(self->type, &IID_IMFVideoMediaType, (void **)out) : MF_E_NOT_INITIALIZED);
+}
+
+static IMFVideoPresenterVtbl presenter_table = {
+	presenter_query, presenter_reference, presenter_release, presenter_start, presenter_stop, presenter_pause, presenter_restart, presenter_rate,
+	presenter_message, presenter_type
+};
+
+/* ---- its place in the renderer ---- */
+
+FACE(IMFVideoDeviceID, device)
+static HRESULT WINAPI device_id(IMFVideoDeviceID *self, IID *out) { return device_kind(out); }
+static IMFVideoDeviceIDVtbl device_table = {device_query, device_reference, device_release, device_id};
+
+FACE(IMFTopologyServiceLookupClient, client)
+
+static HRESULT WINAPI client_init(IMFTopologyServiceLookupClient *face, IMFTopologyServiceLookup *lookup)
+{
+	presenter *const self = of_client(face);
+	IMFTransform *mixer = NULL;
+	IMediaEventSink *events = NULL;
+	IMFClock *clock = NULL;
+	IMFPresentationClock *presentation = NULL;
+	DWORD count = 1;
+	HRESULT status;
+	if (!lookup)
+		return E_POINTER;
+	if (FAILED(status = IMFTopologyServiceLookup_LookupService(lookup, MF_SERVICE_LOOKUP_GLOBAL, 0, &MR_VIDEO_MIXER_SERVICE, &IID_IMFTransform, (void **)&mixer, &count)))
+		return status;
+	count = 1;
+	if (FAILED(status = IMFTopologyServiceLookup_LookupService(lookup, MF_SERVICE_LOOKUP_GLOBAL, 0, &MR_VIDEO_RENDER_SERVICE, &IID_IMediaEventSink, (void **)&events, &count))) {
+		IMFTransform_Release(mixer);
+		return status;
+	}
+	/* Without a clock pictures are shown as they come. */
+	count = 1;
+	if (SUCCEEDED(IMFTopologyServiceLookup_LookupService(lookup, MF_SERVICE_LOOKUP_GLOBAL, 0, &MR_VIDEO_RENDER_SERVICE, &IID_IMFClock, (void **)&clock, &count))) {
+		IMFClock_QueryInterface(clock, &IID_IMFPresentationClock, (void **)&presentation);
+		IMFClock_Release(clock);
+	}
+	set_paced_clock(self->queue, presentation);
+	if (presentation)
+		IMFPresentationClock_Release(presentation);
+	drop_services(self);
+	EnterCriticalSection(&self->flow);
+	self->mixer = mixer;
+	self->events = events;
+	LeaveCriticalSection(&self->flow);
+	return S_OK;
+}
+
+static HRESULT WINAPI client_drop(IMFTopologyServiceLookupClient *self)
+{
+	set_paced_clock(of_client(self)->queue, NULL);
+	drop_services(of_client(self));
+	return S_OK;
+}
+
+static IMFTopologyServiceLookupClientVtbl client_table = {client_query, client_reference, client_release, client_init, client_drop};
+
+FACE(IMFGetService, services)
+
+static HRESULT WINAPI services_get(IMFGetService *self, REFGUID service, REFIID iid, void **out)
+{
+	return same(service, &MR_VIDEO_RENDER_SERVICE) ? query(of_services(self), iid, out) : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
+
+/* ---- IMFVideoDisplayControl ---- */
+
+FACE(IMFVideoDisplayControl, control)
+
+static HRESULT WINAPI control_size(IMFVideoDisplayControl *face, SIZE *size, SIZE *aspect)
+{
+	presenter *const self = of_control(face);
+	if (!size && !aspect)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (size)
+		*size = self->size;
+	if (aspect)
+		*aspect = self->aspect;
+	return leave(self, S_OK);
+}
