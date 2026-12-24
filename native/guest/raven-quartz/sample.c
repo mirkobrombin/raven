@@ -261,3 +261,86 @@ static void sample_returns(allocator *self, sample *back)
 	WakeConditionVariable(&self->returned);
 	IMemAllocator_Release(&self->face);
 }
+
+static HRESULT WINAPI allocator_set(IMemAllocator *self, ALLOCATOR_PROPERTIES *wanted, ALLOCATOR_PROPERTIES *actual)
+{
+	allocator *const mine = of_allocator(self);
+	HRESULT status = S_OK;
+	if (!wanted || !actual)
+		return E_POINTER;
+	if (wanted->cbAlign <= 0 || wanted->cbAlign & (wanted->cbAlign - 1))
+		return VFW_E_BADALIGN;
+	if (wanted->cBuffers < 0 || wanted->cbBuffer < 0 || wanted->cbPrefix < 0)
+		return E_INVALIDARG;
+	EnterCriticalSection(&mine->lock);
+	if (mine->committed)
+		status = VFW_E_ALREADY_COMMITTED;
+	else if (mine->away)
+		status = VFW_E_BUFFERS_OUTSTANDING;
+	else
+		*actual = mine->wanted = *wanted;
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI allocator_get(IMemAllocator *self, ALLOCATOR_PROPERTIES *out)
+{
+	allocator *const mine = of_allocator(self);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	*out = mine->wanted;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT make_samples(allocator *self)
+{
+	const ALLOCATOR_PROPERTIES *const wanted = &self->wanted;
+	const SIZE_T align = max(wanted->cbAlign, 16), prefix = wanted->cbPrefix, step = (prefix + wanted->cbBuffer + 2 * align - 1) & ~(align - 1);
+	LONG index;
+	if (!wanted->cBuffers || !wanted->cbBuffer)
+		return VFW_E_SIZENOTSET;
+	self->samples = LocalAlloc(LPTR, wanted->cBuffers * sizeof *self->samples);
+	self->memory = VirtualAlloc(NULL, step * wanted->cBuffers + align, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	if (!self->samples || !self->memory) {
+		free_samples(self);
+		return E_OUTOFMEMORY;
+	}
+	self->made = wanted->cBuffers;
+	for (index = 0; index < self->made; ++index) {
+		sample *const made = &self->samples[index];
+		made->face.lpVtbl = &sample_table;
+		made->owner = self;
+		made->bytes = (BYTE *)(((ULONG_PTR)self->memory + step * index + prefix + align - 1) & ~(ULONG_PTR)(align - 1));
+		made->about.cbData = sizeof made->about;
+		made->about.pbBuffer = made->bytes;
+		made->about.cbBuffer = wanted->cbBuffer;
+		made->next = self->unused;
+		self->unused = made;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI allocator_commit(IMemAllocator *self)
+{
+	allocator *const mine = of_allocator(self);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&mine->lock);
+	if (!mine->committed && (mine->samples || SUCCEEDED(status = make_samples(mine))))
+		mine->committed = TRUE;
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI allocator_decommit(IMemAllocator *self)
+{
+	allocator *const mine = of_allocator(self);
+	EnterCriticalSection(&mine->lock);
+	mine->committed = FALSE;
+	if (!mine->away)
+		free_samples(mine);
+	LeaveCriticalSection(&mine->lock);
+	WakeAllConditionVariable(&mine->returned);
+	return S_OK;
+}
