@@ -165,3 +165,83 @@ static void deliver(presentation *self, element *to, IMFSample *sample)
 			deliver(self, to->down[index], sample);
 	}
 }
+
+/* Nothing more comes from above. */
+static void finish(presentation *self, element *to)
+{
+	DWORD index;
+	HRESULT status;
+	switch (to->kind) {
+	case MF_TOPOLOGY_OUTPUT_NODE:
+		if (FAILED(status = IMFStreamSink_PlaceMarker(to->stream_sink, MFSTREAMSINK_MARKER_ENDOFSEGMENT, NULL, NULL)))
+			fail(self, status);
+		break;
+	case MF_TOPOLOGY_TRANSFORM_NODE:
+		IMFTransform_ProcessMessage(to->transform, MFT_MESSAGE_NOTIFY_END_OF_STREAM, to->input);
+		IMFTransform_ProcessMessage(to->transform, MFT_MESSAGE_COMMAND_DRAIN, 0);
+		to->drains = TRUE;
+		pump(self, to);
+		break;
+	default:
+		for (index = 0; index < to->down_count; ++index)
+			finish(self, to->down[index]);
+	}
+}
+
+void ask_for_sample(presentation *self, element *output) { draw(self, output); }
+
+void handle_stream(presentation *self, element *stream, MediaEventType type, IMFMediaEvent *event)
+{
+	PROPVARIANT value;
+	IMFSample *sample;
+	UINT32 wanted;
+	switch (type) {
+	case MEStreamStarted:
+	case MEStreamSeeked:
+		stream->live = TRUE;
+		for (wanted = stream->wanted, stream->wanted = 0; wanted; --wanted)
+			request(self, stream);
+		break;
+	case MEMediaSample:
+		PropVariantInit(&value);
+		if (stream->live && SUCCEEDED(IMFMediaEvent_GetValue(event, &value)) && value.vt == VT_UNKNOWN && value.punkVal &&
+			SUCCEEDED(IUnknown_QueryInterface(value.punkVal, &IID_IMFSample, (void **)&sample))) {
+			deliver(self, stream->down[0], sample);
+			IMFSample_Release(sample);
+		}
+		PropVariantClear(&value);
+		break;
+	case MEEndOfStream:
+		if (stream->live && !stream->ended) {
+			stream->ended = TRUE;
+			finish(self, stream->down[0]);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+BOOL has_ended(const presentation *self)
+{
+	DWORD index;
+	for (index = 0; index < self->count; ++index)
+		if (self->elements[index].kind == MF_TOPOLOGY_OUTPUT_NODE && !self->elements[index].done)
+			return FALSE;
+	return TRUE;
+}
+
+void flush_presentation(presentation *self)
+{
+	DWORD index;
+	for (index = 0; index < self->count; ++index) {
+		element *const each = &self->elements[index];
+		if (each->transform)
+			IMFTransform_ProcessMessage(each->transform, MFT_MESSAGE_COMMAND_FLUSH, 0);
+		if (each->stream_sink)
+			IMFStreamSink_Flush(each->stream_sink);
+		each->drawn = each->wanted = 0;
+		each->live = each->ended = each->hungry = each->drains = each->dry = each->done = FALSE;
+	}
+	self->failure = S_OK;
+}
