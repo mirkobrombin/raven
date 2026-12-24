@@ -268,18 +268,14 @@ int run(int &unproven)
 					 Against{"lock add qword ptr at 12, a split lock", lock_add, 12, 0, uint64_t(1) << 32, split_iterations},
 					 // A plain add is over sooner: more of them, so that the vCPUs overlap.
 					 Against{"add qword ptr on the high half (no lock, the control)", plain_add, 8, 0, 1, 50 * iterations, true}}) {
-				int64_t low = 0, high = 0;
-				// The control again until it loses one, in case the vCPUs did not overlap.
-				for (unsigned attempt = 0; attempt < (other.control ? 20 : 1) && !high; ++attempt) {
-					quads[0] = 0;
-					quads[1] = 0;
-					run_pair(pair, other.entry, iterations, [&](unsigned role, translate::CpuState &state) {
-						state.gpr[translate::rdi] = shared + (role ? other.offset : 0);
-						state.gpr[translate::rcx] = role ? other.runs : iterations;
-					});
-					low = static_cast<int64_t>(iterations + other.runs * other.low - quads[0]);
-					high = static_cast<int64_t>(3 * uint64_t(iterations) + other.runs * other.high - quads[1]);
-				}
+				quads[0] = 0;
+				quads[1] = 0;
+				run_pair(pair, other.entry, iterations, [&](unsigned role, translate::CpuState &state) {
+					state.gpr[translate::rdi] = shared + (role ? other.offset : 0);
+					state.gpr[translate::rcx] = role ? other.runs : iterations;
+				});
+				const int64_t low = static_cast<int64_t>(iterations + other.runs * other.low - quads[0]);
+				const int64_t high = static_cast<int64_t>(3 * uint64_t(iterations) + other.runs * other.high - quads[1]);
 				const bool ok = other.control ? high > 0 : low == 0 && high == 0;
 				std::printf("lock cmpxchg16b [rdi] against %s, %u and %u times: the halves are short by %lld and %lld%s\n",
 					other.text, iterations, other.runs, static_cast<long long>(low), static_cast<long long>(high),
@@ -429,8 +425,8 @@ int run(int &unproven)
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);
-	// On a busy machine one vCPU can end before the other starts. The controls say so, and then the rows beside them prove nothing: all
-	// run again, until every row of one round can tell. A row that fails in any round fails the test.
+	// On a busy machine one vCPU can end before the other starts. The controls say so, and then the rows beside them prove little: all
+	// run again, until every control of one round goes wrong. A row that fails in any round fails the test.
 	constexpr int rounds = 8;
 	for (int round = 1; round <= rounds; ++round) {
 		int unproven = 0;
@@ -440,6 +436,6 @@ int main()
 			return 0;
 		std::printf("round %d of %d: %d rows could not tell\n", round, rounds, unproven);
 	}
-	std::fprintf(stderr, "FAIL: there was no round in which every row could tell\n");
+	std::fprintf(stderr, "FAIL: there was no round in which every control went wrong\n");
 	return 1;
 }
