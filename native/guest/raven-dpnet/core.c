@@ -331,3 +331,82 @@ static void take_info(session *self, const view *what)
 	}
 	finish_change(self, asker, number_at(what, 4));
 }
+
+void take_deed(session *self, DWORD kind, const view *what)
+{
+	const DWORD version = number_at(what, version_place(kind));
+	entry *one;
+	if (self->role != IS_CLIENT) {
+		/* A new host repeats what somebody may have missed. */
+		if ((LONG)(version - self->version) <= 0)
+			return;
+		self->version = version;
+		if (self->role == IS_PEER)
+			keep_deed(self, version, what->bytes, what->size);
+	}
+	switch (kind) {
+	case PLAYER_CAME: take_entry(self, what, 4); break;
+	case PLAYER_LEFT: take_player_left(self, what); break;
+	case CALL_PLAYER:
+		if (!is_hosting(self) && (one = player_of(self, number_at(what, 4))) && one != self->own && !one->line)
+			call_player(self, one);
+		break;
+	case GROUP_CAME: take_group(self, what); break;
+	case GROUP_LEFT:
+		if ((one = group_of(self, number_at(what, 4)))) {
+			tell_group_gone(self, one, number_at(what, 16) ? DPNDESTROYGROUPREASON_NORMAL : DPNDESTROYGROUPREASON_AUTODESTRUCTED);
+			drop_entry(self, one);
+		}
+		finish_change(self, number_at(what, 16), number_at(what, 20));
+		break;
+	case PLAYER_IN_GROUP:
+	case PLAYER_OUT_OF_GROUP: take_group_change(self, kind, what); break;
+	case INFO_CHANGED: take_info(self, what); break;
+	default: break;
+	}
+	if (self->role == IS_PEER && !(version & 3) && self->host && self->host->line)
+		say_number(self, self->host->line, TABLE_VERSION, self->version);
+}
+
+/* ---- the end ---- */
+
+static void fail_operations(session *self, deed_kind kind, HRESULT status)
+{
+	operation *one = self->operations;
+	while (one) {
+		operation *const next = one->next;
+		if (one->kind == kind && one->status != status) {
+			one->status = status;
+			end_operation(self, one, status);
+		}
+		one = next;
+	}
+}
+
+void end_session(session *self, HRESULT why, const void *data, DWORD size)
+{
+	telling *made;
+	entry *one;
+	line *each;
+	if (self->state != PLAYS && self->state != HOSTS)
+		return;
+	self->state = LEAVES;
+	if ((made = new_telling(DPN_MSGID_TERMINATE_SESSION, sizeof made->what.ends))) {
+		made->bytes = copy_bytes(data, size);
+		made->what.ends.hResultCode = why;
+		made->what.ends.pvTerminateData = made->bytes;
+		made->what.ends.dwTerminateDataSize = made->bytes ? size : 0;
+		tell(self, made);
+	}
+	for (one = self->entries; one; one = one->next)
+		if (one->flags & ENTRY_GROUP)
+			tell_group_gone(self, one, DPNDESTROYGROUPREASON_SESSIONTERMINATED);
+		else
+			tell_player_gone(self, one, DPNDESTROYPLAYERREASON_SESSIONTERMINATED);
+	clear_table(self);
+	fail_operations(self, DOES_CHANGE, DPNERR_NOCONNECTION);
+	for (each = self->lines; each; each = each->next)
+		end_line(each);
+	if (self->lobbied)
+		IDirectPlay8LobbiedApplication_UpdateStatus(self->lobbied, self->lobby, why == DPNERR_CONNECTIONLOST ? DPLSESSION_DISCONNECTED : DPLSESSION_TERMINATED, 0);
+}
