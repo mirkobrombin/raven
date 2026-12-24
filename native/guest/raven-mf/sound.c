@@ -627,3 +627,68 @@ static HRESULT find_endpoint(IMFAttributes *wanted, IMMDevice **out)
 	CoTaskMemFree(id);
 	return status;
 }
+
+static HRESULT open_volume(sound *self)
+{
+	IAudioSessionManager *sessions;
+	HRESULT status = IMMDevice_Activate(self->device, &IID_IAudioSessionManager, CLSCTX_INPROC_SERVER, NULL, (void **)&sessions);
+	if (FAILED(status))
+		return status;
+	status = IAudioSessionManager_GetSimpleAudioVolume(sessions, &self->session, 0, &self->volume);
+	IAudioSessionManager_Release(sessions);
+	return status;
+}
+
+HRESULT open_sound(IMFAttributes *wanted, IMFMediaEventQueue *events, sound **out)
+{
+	sound *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	InitializeCriticalSection(&self->lock);
+	self->events = events;
+	self->state = MFCLOCK_STATE_STOPPED;
+	if (wanted)
+		IMFAttributes_GetGUID(wanted, &MF_AUDIO_RENDERER_ATTRIBUTE_SESSION_ID, &self->session);
+	if (SUCCEEDED(status = find_endpoint(wanted, &self->device)) && SUCCEEDED(status = open_volume(self)) &&
+		(!(self->news = CreateEventW(NULL, FALSE, FALSE, NULL)) || !(self->thread = CreateThread(NULL, 0, play, self, 0, NULL))))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	if (FAILED(status)) {
+		free_sound(self);
+		return status;
+	}
+	*out = self;
+	return S_OK;
+}
+
+void end_sound(sound *self)
+{
+	HANDLE thread;
+	EnterCriticalSection(&self->lock);
+	InterlockedExchange(&self->leaving, 1);
+	thread = self->thread;
+	self->thread = NULL;
+	LeaveCriticalSection(&self->lock);
+	if (thread) {
+		SetEvent(self->news);
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+	stop_sound(self);
+	set_sound_clock(self, NULL);
+}
+
+void free_sound(sound *self)
+{
+	end_sound(self);
+	drop_waiting(self);
+	drop_client(self);
+	if (self->volume)
+		ISimpleAudioVolume_Release(self->volume);
+	if (self->device)
+		IMMDevice_Release(self->device);
+	if (self->news)
+		CloseHandle(self->news);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+}
