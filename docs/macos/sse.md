@@ -102,7 +102,7 @@ What Notepad++ x64 has beyond SSE2 (PROVEN, `llvm-objdump -d` of `notepad++.exe`
   - pshufb 31, pcmpestri 24, pmaxsd 18, ptest 14;
   - pcmpistri 10, pcmpestrm 10, pblendvb 5, roundsd 3, pcmpeqq 3;
   - roundss 2, pinsrb 1, pextrq 1, pcmpgtq 1.
-- Not on XMM registers: sfence 2 and prefetchw 2. Both still end a block as unsupported.
+- Not on XMM registers: sfence 2 and prefetchw 2. sfence still ends a block as unsupported; prefetchw is translated since `c0a943a3`.
 
 ### Instruction families
 

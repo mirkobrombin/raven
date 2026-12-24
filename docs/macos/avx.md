@@ -82,7 +82,7 @@ from one table and goes on after the instruction, in this process and in a vCPU 
   | FMA | 96 of 96 | none: reported |
   | AVX2 | 31 of 31 | none: reported |
   | BMI1, BMI2, LZCNT | 15 of 15, 20 of 20, 3 of 3 | none: reported |
-  | CMPXCHG16B, LAHF and SAHF, PREFETCHW | 2 of 2, 2 of 2, 1 of 1 | none, but not reported: their oracle families have not run on an x86 CPU ([integer-gaps.md](integer-gaps.md)) |
+  | CMPXCHG16B, LAHF and SAHF, PREFETCHW | 2 of 2, 2 of 2, 1 of 1 | none: reported ([integer-gaps.md](integer-gaps.md)) |
   | F16C, MOVBE | 0 of each | all |
 - **The x86-64 baseline is always reported** (psABI x86-64-v1: FPU, CX8, CMOV, MMX, FXSR, SSE, SSE2; long mode and syscall in
   0x80000001), because x64 code may assume it without asking. MMX, fxsave and cmpxchg8b are not translated yet (open items).
@@ -94,18 +94,17 @@ from one table and goes on after the instruction, in this process and in a vCPU 
   and no XCR0 bit above 2 is ever set.
 - Vendor "GenuineIntel" (as Rosetta), family 6, highest basic leaf 0xd, extended 0x80000008, brand "Raven x86-64 translator".
 
-**What it reports today: the baseline, SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, AVX (with XSAVE and OSXSAVE), FMA, AVX2, BMI1,
-BMI2 and LZCNT; no F16C** (PROVEN, `translate_cpuid` and `hvf_cpuid`, 0 failures: leaf 1 ECX 0x1c981201, EDX 0x07808101; leaf 7
-EBX 0x128; leaf 0x80000001 ECX 0x20; xgetbv(0) 7). BMI1 `b4da0021`, BMI2 `956ba798`, LZCNT `1ba1bc58`. Each was switched on in a
-commit of its own once its samples translated and its oracle families passed in
-this process and in a vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `ad2eea8a`, AVX2 `f7cd3e85`. AVX2 was
-reported one commit too early: a review then found vbroadcasti128 undecoded; it joined the samples (`e64054f8`) and was translated
-(`ba394b7c`), so from `ba394b7c` on the AVX2 report holds for every sample. SSE4.2 was switched on with its `strings` family
-held to an Intel Xeon Platinum 8370C (run 44500206597, which agreed with Rosetta in all 1500 cases); an AMD EPYC 7763 confirmed it
-later (run 44501136642, the same agreement). The model requires each SSE level to come with
-the ones before it, AVX with SSE4.2, and XSAVE's samples to translate whenever XSAVE is reported, which it is with AVX: so AVX also
-needed xsave and xrstor (below). The model with every feature on is checked for the same consistency (`every feature on, model`, 0
-failures).
+**What it reports today: the baseline, SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, AVX (with XSAVE and OSXSAVE), FMA, AVX2, BMI1, BMI2,
+LZCNT, CMPXCHG16B, LAHF and PREFETCHW; no F16C** (PROVEN, `translate_cpuid` and `hvf_cpuid`, 0 failures: leaf 1 ECX 0x1c983201,
+EDX 0x07808101; leaf 7 EBX 0x128; leaf 0x80000001 ECX 0x121; xgetbv(0) 7). BMI1 `b4da0021`, BMI2 `956ba798`, LZCNT `1ba1bc58`.
+Each was switched on in a commit of its own once its samples translated and its oracle families passed in this process and in a
+vCPU against an x86 CPU: SSE4.2 `28276a33`, AVX `816d31e0`, FMA `ad2eea8a`, AVX2 `f7cd3e85`. AVX2 was reported one commit too
+early: a review then found vbroadcasti128 undecoded; it joined the samples (`e64054f8`) and was translated (`ba394b7c`), so from
+`ba394b7c` on the AVX2 report holds for every sample. SSE4.2 was switched on with its `strings` family held to an Intel Xeon
+Platinum 8370C (run 44500206597, which agreed with Rosetta in all 1500 cases); an AMD EPYC 7763 confirmed it later (run
+44501136642, the same agreement). The model requires each SSE level to come with the ones before it, AVX with SSE4.2, and XSAVE's
+samples to translate whenever XSAVE is reported, which it is with AVX: so AVX also needed xsave and xrstor (below). The model with
+every feature on is checked for the same consistency (`every feature on, model`, 0 failures).
 
 **A known gap under SSSE3: its MMX-register forms.** The 16 SSSE3 instructions on MMX registers (pshufb, phaddw, phaddd, phaddsw,
 pmaddubsw, phsubw, phsubd, phsubsw, psignb, psignw, psignd, pmulhrsw, pabsb, pabsw, pabsd, palignr with `mm` operands) are not
@@ -196,11 +195,12 @@ that xsave has the same is INFERRED from the SDM.
 - **The decoder** gives VEX semantics to these and prints them as LLVM does: 20000 random VEX encodings join the decoder corpus, 0
   print differently from LLVM or decode where LLVM rejects them (PROVEN, `x86_decoder_test`: `vex_instances.o: 25765 instructions,
   17900 with semantics (69.5%), 10690 rejected by LLVM, 0 failures`; the count includes what LLVM decodes between them).
-- `translator_version` was 23 at the end of this work, and is 37 now; 24 to 31 are the integer groups of
+- `translator_version` was 23 at the end of this work, and is 41 now; 24 to 31 are the integer groups of
   [integer-gaps.md](integer-gaps.md#what-is-translated-now) (24: one-operand multiply and divide, `int 0x29`; 25: the bit tests; 26:
   locked read-modify-write; 27: rotates, narrow shifts by CL, narrow adc and sbb, split locks; 28: bit scans, strings, DF; 29: div and idiv read the flags; 30: split locks in the runtime; 31: AC and ID kept;
   32: x87 in the guest core; 33: an fs or gs base after a 32-bit address is cut; 34: the string compares in the guest core; 35: the
-  same order in the gathers; 36: the x87 moves inline; 37: the short path in the x87 core).
+  same order in the gathers; 36: the x87 moves inline; 37: the short path in the x87 core; 38 to 40: x87 regions, TOP and runs in
+  registers, [x87.md](x87.md); 41: integer groups 6 to 8).
   Before (6: the cpuid exit; 7: VEX blocks; 8: loads before writes in 256-bit instructions; 9: SSE3 to SSE4.2;
   10: the string compares; 11: the VEX forms of SSSE3 to SSE4.2; 12: the rest of AVX but the approximations; 13: the
   approximations; 14: vfmaddsub and vfmsubadd; 15: xsave and xrstor; 16: AVX2 but the gathers; 17: the gathers; 18: review
