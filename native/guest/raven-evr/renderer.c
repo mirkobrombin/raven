@@ -272,3 +272,95 @@ static HRESULT WINAPI renderer_initialize(IMFVideoRenderer *self, IMFTransform *
 static IMFVideoRendererVtbl renderer_table = {renderer_query, renderer_reference, renderer_release, renderer_initialize};
 
 FACE(IMediaEventSink, notices)
+
+static HRESULT WINAPI notices_notify(IMediaEventSink *face, LONG code, LONG_PTR first, LONG_PTR second)
+{
+	renderer *const self = of_notices(face);
+	if (code == EC_SAMPLE_NEEDED) {
+		EnterCriticalSection(&self->lock);
+		self->wants = TRUE;
+		LeaveCriticalSection(&self->lock);
+		deliver(self);
+	} else if (code == EC_COMPLETE) {
+		EnterCriticalSection(&self->lock);
+		if (self->ending)
+			report(self, self->ending, S_OK);
+		self->ending = NULL;
+		LeaveCriticalSection(&self->lock);
+		deliver(self);
+	} else if (code == EC_ERRORABORT)
+		say(self, MEError, (HRESULT)first, NULL);
+	return S_OK;
+}
+
+static IMediaEventSinkVtbl notices_table = {notices_query, notices_reference, notices_release, notices_notify};
+
+FACE(IMFTopologyServiceLookup, lookup)
+
+static HRESULT WINAPI lookup_service(IMFTopologyServiceLookup *face, MF_SERVICE_LOOKUP_TYPE kind, DWORD index, REFGUID service, REFIID iid, void **out, DWORD *count)
+{
+	renderer *const self = of_lookup(face);
+	IUnknown *found = NULL;
+	HRESULT status;
+	if (!out || !count)
+		return E_POINTER;
+	if (!*count)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (self->giver != GetCurrentThreadId())
+		return MF_E_NOTACCEPTING;
+	if (same(service, &MR_VIDEO_MIXER_SERVICE))
+		found = (IUnknown *)self->mixer;
+	else if (!same(service, &MR_VIDEO_RENDER_SERVICE))
+		return MF_E_UNSUPPORTED_SERVICE;
+	else if (same(iid, &IID_IMediaEventSink))
+		found = (IUnknown *)&self->notices;
+	else if (same(iid, &IID_IMFClock) || same(iid, &IID_IMFPresentationClock)) {
+		if (!self->clock)
+			return E_NOINTERFACE;
+		found = (IUnknown *)self->clock;
+	}
+	status = found ? IUnknown_QueryInterface(found, iid, out) : query(self, iid, out);
+	if (SUCCEEDED(status))
+		*count = 1;
+	return status;
+}
+
+static IMFTopologyServiceLookupVtbl lookup_table = {lookup_query, lookup_reference, lookup_release, lookup_service};
+
+/* ---- what the sink does ---- */
+
+static HRESULT extra(void *owner, REFIID iid, void **out)
+{
+	renderer *const self = owner;
+	*out = same(iid, &IID_IMFVideoRenderer) ? (void *)&self->renderer : same(iid, &IID_IMediaEventSink) ? (void *)&self->notices : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference(self);
+	return S_OK;
+}
+
+static HRESULT service(void *owner, REFGUID wanted, REFIID iid, void **out)
+{
+	renderer *const self = owner;
+	IUnknown *part;
+	IMFGetService *services;
+	HRESULT status = need_parts(self);
+	if (FAILED(status))
+		return status;
+	if (same(wanted, &MR_VIDEO_RENDER_SERVICE) && same(iid, &IID_IMFVideoRenderer))
+		return extra(self, iid, out);
+	part = same(wanted, &MR_VIDEO_MIXER_SERVICE) ? (IUnknown *)self->mixer : (IUnknown *)self->presenter;
+	if (SUCCEEDED(IUnknown_QueryInterface(part, &IID_IMFGetService, (void **)&services))) {
+		status = IMFGetService_GetService(services, wanted, iid, out);
+		IMFGetService_Release(services);
+		return status;
+	}
+	return same(wanted, &MR_VIDEO_MIXER_SERVICE) || same(wanted, &MR_VIDEO_RENDER_SERVICE) ? IUnknown_QueryInterface(part, iid, out) : MF_E_UNSUPPORTED_SERVICE;
+}
+
+static HRESULT major(void *owner, GUID *out)
+{
+	*out = MFMediaType_Video;
+	return S_OK;
+}
