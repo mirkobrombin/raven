@@ -9633,6 +9633,51 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     # Both listen on the port on which every host of DirectPlay 8 is looked for.
                     set_tests_properties(native_dpnet_x${width} PROPERTIES TIMEOUT 110 RESOURCE_LOCK directplay8_port PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # msxml6.dll and msxml4.dll for each width: the names under which programs load the classes that msxml3.dll has.
+                set(msxml_names_source ${PROJECT_SOURCE_DIR}/native/guest/raven-msxml6)
+                set(msxml_names_components)
+                foreach(name msxml6 msxml4)
+                    set(msxml_names_outputs ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll)
+                    add_custom_command(OUTPUT ${msxml_names_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll
+                            ${msxml_names_source}/names.c ${msxml_names_source}/names.def
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll ${msxml_names_source}/names.c ${msxml_names_source}/names.def
+                        DEPENDS ${msxml_names_source}/names.c ${msxml_names_source}/names.def VERBATIM)
+                    list(APPEND msxml_names_components ${msxml_names_outputs})
+                endforeach()
+                add_custom_target(msxml_names_component ALL DEPENDS ${msxml_names_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${msxml_names_components})
+                # wldap32.dll for each width: a client of LDAP directories.
+                set(wldap32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wldap32)
+                set(wldap32_files ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part ber bind connection control element entry errors filter names options refer request result search secure text wire)
+                    list(APPEND wldap32_files ${wldap32_source}/${part}.c)
+                endforeach()
+                set(wldap32_libraries -lws2_32 -lsecur32 -luser32 -lkernel32 -lgcc)
+                set(wldap32_components ${CMAKE_CURRENT_BINARY_DIR}/wldap32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wldap32.dll)
+                add_custom_command(OUTPUT ${wldap32_components}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wldap32.dll
+                        ${wldap32_files} ${wldap32_source}/wldap32.def ${wldap32_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wldap32.dll ${wldap32_files} ${wldap32_source}/wldap32.def ${wldap32_libraries}
+                    DEPENDS ${wldap32_files} ${wldap32_source}/directory.h ${wldap32_source}/wldap32.def VERBATIM)
+                add_custom_target(wldap32_component ALL DEPENDS ${wldap32_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${wldap32_components})
+                foreach(width 64 32)
+                    set(ldap_client ${CMAKE_CURRENT_BINARY_DIR}/ldap-client${width}.exe)
+                    add_custom_command(OUTPUT ${ldap_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${ldap_client} ${LOADER_SOURCES}/ldap_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lwldap32 -lsecur32 -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/ldap_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(ldap_fixture${width} ALL DEPENDS ${ldap_client})
+                    add_test(NAME native_ldap_x${width} COMMAND raven --run-process --execution=native --timeout-ms=40000 ${ldap_client})
+                    set_tests_properties(native_ldap_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
