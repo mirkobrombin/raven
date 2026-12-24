@@ -617,3 +617,92 @@ static ULONG release(session *self)
 	LocalFree(self);
 	return 0;
 }
+
+static HRESULT query(session *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFMediaEventGenerator) || same(iid, &IID_IMFMediaSession) ? (void *)&self->face :
+		same(iid, &IID_IMFGetService) ? (void *)&self->services :
+		same(iid, &IID_IMFRateControl) ? (void *)&self->control :
+		same(iid, &IID_IMFRateSupport) ? (void *)&self->support : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference(self);
+	return S_OK;
+}
+
+static HRESULT put(session *self, command_kind kind, IMFTopology *topology, DWORD flags, const PROPVARIANT *position, float rate)
+{
+	command *const added = LocalAlloc(LPTR, sizeof *added);
+	HRESULT status = S_OK;
+	if (!added)
+		return E_OUTOFMEMORY;
+	added->kind = kind;
+	added->flags = flags;
+	added->rate = rate;
+	if ((added->topology = topology))
+		IMFTopology_AddRef(topology);
+	if (position)
+		status = PropVariantCopy(&added->position, position);
+	EnterCriticalSection(&self->lock);
+	if (self->shut)
+		status = MF_E_SHUTDOWN;
+	if (SUCCEEDED(status)) {
+		if (self->last)
+			self->last->next = added;
+		else
+			self->first = added;
+		self->last = added;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status))
+		free_command(added);
+	else
+		ring_mailbox(self->box);
+	return status;
+}
+
+FACE_OF(session, IMFMediaSession, face, query)
+EVENTS(IMFMediaSession, face, events)
+
+static HRESULT WINAPI face_set_topology(IMFMediaSession *self, DWORD flags, IMFTopology *topology)
+{
+	if (!topology && !(flags & MFSESSION_SETTOPOLOGY_CLEAR_CURRENT))
+		return E_INVALIDARG;
+	return put(of_face(self), SET, topology, flags, NULL, 0);
+}
+
+static HRESULT WINAPI face_clear(IMFMediaSession *self) { return put(of_face(self), CLEAR, NULL, 0, NULL, 0); }
+
+static HRESULT WINAPI face_start(IMFMediaSession *self, const GUID *format, const PROPVARIANT *position)
+{
+	if (!position)
+		return E_INVALIDARG;
+	if (format && !same(format, &GUID_NULL))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	return put(of_face(self), START, NULL, 0, position, 0);
+}
+
+static HRESULT WINAPI face_pause(IMFMediaSession *self) { return put(of_face(self), PAUSE, NULL, 0, NULL, 0); }
+static HRESULT WINAPI face_stop(IMFMediaSession *self) { return put(of_face(self), STOP, NULL, 0, NULL, 0); }
+static HRESULT WINAPI face_close(IMFMediaSession *self) { return put(of_face(self), CLOSE, NULL, 0, NULL, 0); }
+static HRESULT WINAPI face_shutdown(IMFMediaSession *self) { return shut_down(of_face(self)); }
+
+static HRESULT WINAPI face_clock(IMFMediaSession *self, IMFClock **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (of_face(self)->shut)
+		return MF_E_SHUTDOWN;
+	return IMFPresentationClock_QueryInterface(of_face(self)->clock, &IID_IMFClock, (void **)out);
+}
+
+static HRESULT WINAPI face_capabilities(IMFMediaSession *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = MFSESSIONCAP_START | MFSESSIONCAP_SEEK | MFSESSIONCAP_PAUSE;
+	return of_face(self)->shut ? MF_E_SHUTDOWN : S_OK;
+}
