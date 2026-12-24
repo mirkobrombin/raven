@@ -271,3 +271,67 @@ static HRESULT video_settled(filter *self, DWORD timeout) { return settle_pace(&
 ULONG reference_shower(shower *self) { return reference_filter(&self->filter); }
 ULONG release_shower(shower *self) { return release_filter(&self->filter); }
 HRESULT query_shower(shower *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+
+FACE_OF(shower, IAMFilterMiscFlags, flags, query_shower, reference_shower, release_shower)
+static ULONG WINAPI flags_get(IAMFilterMiscFlags *self) { return (void)self, AM_FILTER_MISC_FLAGS_IS_RENDERER; }
+static IAMFilterMiscFlagsVtbl flags_table = {flags_query, flags_reference, flags_release, flags_get};
+
+static HRESULT video_query(filter *self, REFIID iid, void **out)
+{
+	shower *const mine = (shower *)self;
+	const BOOL nine = same(&self->identity, &CLSID_VideoMixingRenderer9);
+	const BOOL seven = same(&self->identity, &CLSID_VideoMixingRenderer) || same(&self->identity, &CLSID_VideoRendererDefault);
+	if (same(iid, &IID_IVideoWindow))
+		*out = &mine->window;
+	else if (same(iid, &IID_IBasicVideo) || same(iid, &IID_IBasicVideo2))
+		*out = &mine->basic;
+	else if (same(iid, &IID_IAMFilterMiscFlags))
+		*out = &mine->flags;
+	/* The interface of the windowless mode is there only in that mode. */
+	else if (seven && same(iid, &IID_IVMRWindowlessControl) && mine->mode == VMR9Mode_Windowless)
+		*out = &mine->plain;
+	else if (nine && same(iid, &IID_IVMRWindowlessControl9) && mine->mode == VMR9Mode_Windowless)
+		*out = &mine->plain9;
+	else if (seven && same(iid, &IID_IVMRFilterConfig))
+		*out = &mine->config;
+	else if (nine && same(iid, &IID_IVMRFilterConfig9))
+		*out = &mine->config9;
+	else
+		return same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition) ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	reference_filter(self);
+	return S_OK;
+}
+
+static void video_destroy(filter *self)
+{
+	shower *const mine = (shower *)self;
+	close_window(mine);
+	LocalFree(mine->image);
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	close_pacer(&mine->pace);
+	DeleteCriticalSection(&mine->lock);
+}
+
+static const filter_class video_class = {.pause = video_pause, .run = video_run, .hold = video_change, .stop = video_change, .settled = video_settled,
+	.query = video_query, .destroy = video_destroy};
+
+HRESULT make_video_renderer(REFCLSID identity, REFIID iid, void **out)
+{
+	shower *const made = (shower *)make_filter(sizeof *made, identity, &video_class);
+	const BOOL mixes = same(identity, &CLSID_VideoMixingRenderer) || same(identity, &CLSID_VideoMixingRenderer9);
+	pin *input;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->flags.lpVtbl = &flags_table;
+	set_window_tables(made);
+	set_plain_tables(made);
+	InitializeCriticalSection(&made->lock);
+	open_pacer(&made->pace, &made->filter);
+	made->mode = VMR9Mode_Windowed;
+	made->auto_show = TRUE;
+	made->streams = 4;
+	if ((input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, mixes ? L"VMR Input0" : L"In", &video_pin)))
+		make_pass_through((IUnknown *)&made->filter.face, &input->face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
