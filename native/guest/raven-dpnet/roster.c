@@ -90,3 +90,97 @@ static void free_told(session *self, telling *one, HRESULT answer)
 	free_entry(one->player ? one->player : one->group);
 	one->player = one->group = NULL;
 }
+
+/* Takes it out of the table. It lives on until the program has heard all that is about it. */
+void drop_entry(session *self, entry *gone)
+{
+	entry **place = &self->entries;
+	membership *one = self->memberships;
+	telling *last;
+	while (one) {
+		membership *const next = one->next;
+		if (one->group == gone || one->player == gone)
+			drop_membership(self, one);
+		one = next;
+	}
+	while (*place && *place != gone)
+		place = &(*place)->next;
+	if (*place)
+		*place = gone->next;
+	if (gone->line)
+		((link *)gone->line->context)->player = NULL;
+	gone->line = NULL;
+	if (self->own == gone)
+		self->own = NULL;
+	if (self->host == gone)
+		self->host = NULL;
+	if ((last = new_telling(0, 0))) {
+		last->player = gone;
+		last->after = free_told;
+		tell(self, last);
+	}
+}
+
+/* ---- who is in a group ---- */
+
+membership *membership_of(session *self, const entry *group, const entry *player)
+{
+	membership *one = self->memberships;
+	while (one && (one->group != group || one->player != player))
+		one = one->next;
+	return one;
+}
+
+BOOL add_membership(session *self, entry *group, entry *player)
+{
+	membership *const made = make_room(sizeof *made);
+	if (!made)
+		return FALSE;
+	*made = (membership){self->memberships, group, player, self->version};
+	self->memberships = made;
+	return TRUE;
+}
+
+void drop_membership(session *self, membership *gone)
+{
+	membership **link = &self->memberships;
+	while (*link && *link != gone)
+		link = &(*link)->next;
+	if (*link)
+		*link = gone->next;
+	give_back(gone);
+}
+
+DWORD count_players(const session *self)
+{
+	const entry *one;
+	DWORD count = 0;
+	for (one = self->entries; one; one = one->next)
+		count += !(one->flags & ENTRY_GROUP);
+	return count;
+}
+
+/* ---- the changes ---- */
+
+void keep_deed(session *self, DWORD version, const BYTE *bytes, DWORD size)
+{
+	deed **link = &self->deeds, *const made = make_room(sizeof *made + size);
+	if (!made)
+		return;
+	made->version = version;
+	memcpy(&made->kind, bytes, sizeof made->kind);
+	made->size = size;
+	memcpy(made->bytes, bytes, size);
+	while (*link)
+		link = &(*link)->next;
+	*link = made;
+}
+
+void drop_deeds(session *self, DWORD before)
+{
+	while (self->deeds && (LONG)(self->deeds->version - before) < 0) {
+		deed *const gone = self->deeds;
+		self->deeds = gone->next;
+		give_back(gone);
+	}
+}
