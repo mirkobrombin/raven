@@ -228,3 +228,91 @@ static HRESULT new_object(REFCLSID identity, IDirectMusicObject **out)
 }
 
 /* ---- IDirectMusicLoader8 ---- */
+
+static HRESULT WINAPI loader_get(IDirectMusicLoader8 *face, DMUS_OBJECTDESC *wanted, REFIID iid, void **out)
+{
+	loader *const self = of_loader(face);
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about};
+	IDirectMusicObject *object = NULL;
+	IPersistStream *persist;
+	IStream *stream;
+	entry *found;
+	HRESULT status;
+	if (!wanted || !iid || !out)
+		return E_POINTER;
+	*out = NULL;
+	memcpy(&about, wanted, min(wanted->dwSize, (DWORD)sizeof about));
+	about.dwSize = sizeof about;
+	about.dwValidData &= ~DMUS_OBJ_LOADED;
+	if (about.dwValidData & DMUS_OBJ_STREAM && about.pStream)
+		IStream_AddRef(about.pStream);
+	EnterCriticalSection(&self->lock);
+	if ((found = find_entry(self, wanted))) {
+		if (found->object) {
+			status = IDirectMusicObject_QueryInterface(found->object, iid, out);
+			goto end;
+		}
+		merge(&about, &found->about);
+	}
+	if ((about.dwValidData & DMUS_OBJ_OBJECT && same(&about.guidObject, &GUID_DefaultGMCollection)) ||
+		(about.dwValidData & DMUS_OBJ_FILENAME && !lstrcmpiW(about.wszFileName, L"gm.dls"))) {
+		IDirectMusicCollection *collection;
+		if (SUCCEEDED(status = default_collection(&collection))) {
+			status = IDirectMusicCollection_QueryInterface(collection, &IID_IDirectMusicObject, (void **)&object);
+			IDirectMusicCollection_Release(collection);
+		}
+		if (FAILED(status))
+			goto end;
+		about.guidObject = GUID_DefaultGMCollection;
+		about.guidClass = CLSID_DirectMusicCollection;
+		about.dwValidData |= DMUS_OBJ_OBJECT | DMUS_OBJ_CLASS;
+	} else {
+		if (!(about.dwValidData & DMUS_OBJ_CLASS)) {
+			status = DMUS_E_LOADER_NOCLASSID;
+			goto end;
+		}
+		if (FAILED(status = open_data(self, &about, &stream)))
+			goto end;
+		if (SUCCEEDED(status = new_object(&about.guidClass, &object))) {
+			IDirectMusicObject_SetDescriptor(object, &about);
+			if (SUCCEEDED(status = IDirectMusicObject_QueryInterface(object, &IID_IPersistStream, (void **)&persist))) {
+				status = IPersistStream_Load(persist, stream);
+				IPersistStream_Release(persist);
+			}
+		} else {
+			status = DMUS_E_LOADER_FAILEDCREATE;
+		}
+		IStream_Release(stream);
+		if (FAILED(status)) {
+			if (object)
+				IDirectMusicObject_Release(object);
+			goto end;
+		}
+	}
+	/* What the file says about itself makes it known by its identity too. */
+	if (is_cached(self, &about.guidClass)) {
+		DMUS_OBJECTDESC own = {.dwSize = sizeof own};
+		found = find_entry(self, wanted);
+		if (!found)
+			found = add_entry(self, &about);
+		if (found) {
+			if (SUCCEEDED(IDirectMusicObject_GetDescriptor(object, &own))) {
+				own.dwValidData &= ~(DMUS_OBJ_MEMORY | DMUS_OBJ_STREAM | DMUS_OBJ_LOADED);
+				merge(&found->about, &own);
+			}
+			found->object = object;
+			IDirectMusicObject_AddRef(found->object);
+		}
+	}
+	{
+		const HRESULT handed = IDirectMusicObject_QueryInterface(object, iid, out);
+		if (FAILED(handed))
+			status = handed;
+	}
+	IDirectMusicObject_Release(object);
+end:
+	LeaveCriticalSection(&self->lock);
+	if (about.dwValidData & DMUS_OBJ_STREAM && about.pStream)
+		IStream_Release(about.pStream);
+	return status;
+}
