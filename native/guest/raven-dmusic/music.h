@@ -92,3 +92,91 @@ HRESULT new_stream(const BYTE *data, DWORD size, IDirectMusicLoader *loader, ISt
 HRESULT load_reference(const chunk *list, IDirectMusicLoader *loader, REFIID iid, void **out);
 
 /* ---- sounds ---- */
+
+/* The sound of a wave, as 16-bit samples. */
+typedef struct {
+	LONG references;
+	UINT rate, channels, frames;
+	/* The part that is played again and again while a note is held; none with a length of 0. */
+	UINT loop_start, loop_length;
+	/* How a DLS collection wants it played, unless a region says otherwise. */
+	BYTE unity;
+	short tune;
+	float gain;
+	short *samples;
+} sound;
+
+typedef struct {
+	/* Seconds, and a part of the full level for the sustain. */
+	float attack, decay, sustain, release;
+	/* -1 to 1. */
+	float pan;
+} shape;
+
+typedef struct {
+	BYTE low, high, softest, loudest, unity;
+	short tune;
+	/* Notes of a group cut each other off; 0 is none. */
+	WORD group;
+	float gain;
+	UINT loop_start, loop_length;
+	shape shape;
+	sound *sound;
+} region;
+
+typedef struct {
+	LONG references;
+	DWORD patch, count;
+	WCHAR name[DMUS_MAX_NAME];
+	region regions[];
+} instrument;
+
+sound *read_sound(const chunk *wave);
+void drop_sound(sound *sound);
+void drop_instrument(instrument *instrument);
+
+/* 2 to the power of a number. */
+float power_of_two(float value);
+
+/* What plays the messages of the channels, sixteen to a group, into one stream of stereo sound. */
+typedef struct engine engine;
+
+typedef struct {
+	REFERENCE_TIME time;
+	sound *sound;
+	/* The first frame, and how many are played. */
+	UINT from, frames;
+	float gain, pitch;
+	BOOL loops;
+	/* What stops it later. */
+	DWORD name;
+} wave_start;
+
+engine *new_engine(UINT rate);
+void drop_engine(engine *self);
+/* Queues a message of a channel group, 1 being the first, for a time; a time that is over means now. */
+void engine_message(engine *self, REFERENCE_TIME time, DWORD group, DWORD message);
+void engine_exclusive(engine *self, REFERENCE_TIME time, DWORD group, const BYTE *data, DWORD size);
+void engine_wave(engine *self, DWORD group, DWORD channel, const wave_start *start);
+void engine_stop_wave(engine *self, REFERENCE_TIME time, DWORD name);
+/* Adds or takes away the instrument that a patch means. */
+BOOL engine_download(engine *self, instrument *instrument, DWORD patch);
+void engine_unload(engine *self, DWORD patch, const instrument *instrument);
+void engine_volume(engine *self, float gain, float seconds);
+void engine_silence(engine *self);
+/* Renders frames of 16-bit stereo, or mono, that are heard from `time` on. */
+void engine_render(engine *self, short *out, UINT frames, UINT channels, REFERENCE_TIME time);
+UINT engine_voices(engine *self);
+
+/* The time of the clock that everything follows. */
+REFERENCE_TIME clock_now(void);
+IReferenceClock *the_clock(void);
+
+/* ---- the objects ---- */
+
+/* A port plays through a buffer of DirectSound of its own; `three` makes it one with a place in the room. */
+HRESULT new_port(IDirectSound *output, const DMUS_PORTPARAMS *params, BOOL three, IDirectMusicPort **out);
+engine *engine_of(IDirectMusicPort *port);
+IDirectSoundBuffer *buffer_of(IDirectMusicPort *port);
+/* Opens DirectSound for a window when the program brings none. */
+HRESULT open_output(IDirectSound *given, HWND window, IDirectSound **out);
