@@ -1074,3 +1074,39 @@ static HRESULT WINAPI way_get(IDirectMusicGraph *self, DWORD index, IDirectMusic
 	(void)self, (void)index, (void)out;
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI way_remove(IDirectMusicGraph *self, IDirectMusicTool *tool)
+{
+	(void)self, (void)tool;
+	return E_NOTIMPL;
+}
+
+static IDirectMusicGraphVtbl way_table = {way_query, way_reference, way_release, way_stamp, way_insert, way_get, way_remove};
+
+static void *other_face(thing *self, REFIID iid) { return same(iid, &IID_IDirectMusicGraph) ? &((performance *)self)->as_graph : NULL; }
+
+static void destroy_performance(thing *thing)
+{
+	performance *const self = (performance *)thing;
+	performance_close((IDirectMusicPerformance8 *)self);
+	LocalFree(self->types);
+	DeleteCriticalSection(&self->lock);
+}
+
+static const IID *const performance_faces[] = {&IID_IDirectMusicPerformance, &IID_IDirectMusicPerformance2, &IID_IDirectMusicPerformance8, NULL};
+const kind performance_kind = {&CLSID_DirectMusicPerformance, performance_faces, NULL, destroy_performance, other_face};
+
+HRESULT new_performance(REFIID iid, void **out)
+{
+	performance *const made = new_thing(sizeof *made, &performance_kind, &performance_table);
+	if (made) {
+		InitializeCriticalSection(&made->lock);
+		made->as_graph.lpVtbl = &way_table;
+		made->prepare = 1000;
+		made->bumper = 50;
+		made->master_tempo = 1;
+		made->next_block = 0x1000;
+		made->next_track = 1;
+	}
+	return hand_out(made, iid, out);
+}
