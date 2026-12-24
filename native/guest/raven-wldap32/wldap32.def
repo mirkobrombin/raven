@@ -1,0 +1,98 @@
+; Both widths; a name without a letter is the one for the code page of the program.
+LIBRARY wldap32.dll
+EXPORTS
+	LdapGetLastError @16
+	LdapMapErrorToWin32 @18
+	LdapUTF8ToUnicode @29
+	LdapUnicodeToUTF8 @53
+	ber_alloc_t @304
+	ber_bvdup @303
+	ber_bvecfree @302
+	ber_bvfree @54
+	ber_first_element @307
+	ber_flatten @309
+	ber_free @301
+	ber_init @300
+	ber_next_element @308
+	ber_peek_tag @306
+	ber_printf @310
+	ber_scanf @311
+	ber_skip_tag @305
+	cldap_open = cldap_openA @17
+	cldap_openA @55
+	cldap_openW @28
+	ldap_abandon @10
+	ldap_add = ldap_addA @11
+	ldap_addA @56
+	ldap_addW @42
+	ldap_add_ext = ldap_add_extA @57
+	ldap_add_extA @58
+	ldap_add_extW @62
+	ldap_add_ext_s = ldap_add_ext_sA @63
+	ldap_add_ext_sA @64
+	ldap_add_ext_sW @65
+	ldap_add_s = ldap_add_sA @44
+	ldap_add_sA @66
+	ldap_add_sW @69
+	ldap_bind = ldap_bindA @61
+	ldap_bindA @70
+	ldap_bindW @71
+	ldap_bind_s = ldap_bind_sA @45
+	ldap_bind_sA @72
+	ldap_bind_sW @73
+	ldap_check_filterA @230
+	ldap_check_filterW @231
+	ldap_cleanup @202
+	ldap_close_extended_op @74
+	ldap_compare = ldap_compareA @19
+	ldap_compareA @75
+	ldap_compareW @76
+	ldap_compare_ext = ldap_compare_extA @78
+	ldap_compare_extA @80
+	ldap_compare_extW @81
+	ldap_compare_ext_s = ldap_compare_ext_sA @83
+	ldap_compare_ext_sA @84
+	ldap_compare_ext_sW @85
+	ldap_compare_s = ldap_compare_sA @52
+	ldap_compare_sA @86
+	ldap_compare_sW @87
+	ldap_conn_from_msg @312
+	ldap_connect @88
+	ldap_control_free = ldap_control_freeA @89
+	ldap_control_freeA @90
+	ldap_control_freeW @91
+	ldap_controls_free = ldap_controls_freeA @92
+	ldap_controls_freeA @93
+	ldap_controls_freeW @94
+	ldap_count_entries @36
+	ldap_count_references @95
+	ldap_count_values = ldap_count_valuesA @37
+	ldap_count_valuesA @96
+	ldap_count_valuesW @97
+	ldap_count_values_len @77
+	ldap_create_page_control = ldap_create_page_controlA @98
+	ldap_create_page_controlA @99
+	ldap_create_page_controlW @100
+	ldap_create_sort_control = ldap_create_sort_controlA @101
+	ldap_create_sort_controlA @102
+	ldap_create_sort_controlW @103
+	ldap_create_vlv_controlA @320
+	ldap_create_vlv_controlW @319
+	ldap_delete = ldap_deleteA @20
+	ldap_deleteA @104
+	ldap_deleteW @105
+	ldap_delete_ext = ldap_delete_extA @106
+	ldap_delete_extA @107
+	ldap_delete_extW @108
+	ldap_delete_ext_s = ldap_delete_ext_sA @109
+	ldap_delete_ext_sA @110
+	ldap_delete_ext_sW @111
+	ldap_delete_s = ldap_delete_sA @47
+	ldap_delete_sA @112
+	ldap_delete_sW @113
+	ldap_dn2ufn = ldap_dn2ufnA @31
+	ldap_dn2ufnA @232
+	ldap_dn2ufnW @114
+	ldap_encode_sort_controlA @115
+	ldap_encode_sort_controlW @116
+	ldap_err2string = ldap_err2stringA @22
