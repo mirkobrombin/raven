@@ -283,3 +283,91 @@ static DWORD WINAPI teller_thread(void *context)
 	give_back(self);
 	return 0;
 }
+
+BOOL start_telling(session *self)
+{
+	desk *const made = make_room(sizeof *made);
+	if (!made)
+		return FALSE;
+	made->self = self;
+	self->last = &self->first;
+	self->tells = made->tells = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self->teller = made->tells ? CreateThread(NULL, 0, teller_thread, made, 0, NULL) : NULL;
+	if (!self->teller) {
+		if (made->tells)
+			CloseHandle(made->tells);
+		give_back(made);
+		return FALSE;
+	}
+	self->desk = made;
+	add_to_pool(self);
+	return TRUE;
+}
+
+void stop_telling(session *self)
+{
+	const HANDLE rings = CreateEventW(NULL, TRUE, FALSE, NULL);
+	const BOOL inside = self->telling_thread == GetCurrentThreadId();
+	telling *const last = new_telling(0, 0);
+	/* Everything that is left is told first. */
+	if (last && rings) {
+		last->waits = rings;
+		EnterCriticalSection(&self->lock);
+		tell(self, last);
+		LeaveCriticalSection(&self->lock);
+		wait_for(self, rings);
+	}
+	if (rings)
+		CloseHandle(rings);
+	leave_pool(self);
+	((desk *)self->desk)->ends = TRUE;
+	SetEvent(self->tells);
+	if (!inside)
+		WaitForSingleObject(self->teller, INFINITE);
+	CloseHandle(self->teller);
+	self->teller = self->tells = NULL;
+	self->desk = NULL;
+}
+
+void wait_for(session *self, HANDLE event)
+{
+	const BOOL hears = self->telling_thread == GetCurrentThreadId() || !pool_threads();
+	if (!hears) {
+		WaitForSingleObject(event, INFINITE);
+		return;
+	}
+	/* The handler itself waits, so nobody else tells the program what the operation needs. */
+	while (WaitForSingleObject(event, 0) == WAIT_TIMEOUT)
+		if (!tell_next(self))
+			WaitForSingleObject(event, 5);
+}
+
+/* ---- operations ---- */
+
+operation *new_operation(session *self, deed_kind kind, void *context, BOOL waits)
+{
+	operation *const made = make_room(sizeof *made);
+	if (!made)
+		return NULL;
+	if (waits && !(made->waits = CreateEventW(NULL, TRUE, FALSE, NULL))) {
+		give_back(made);
+		return NULL;
+	}
+	made->kind = kind;
+	made->context = context;
+	made->started = GetTickCount();
+	if (!++self->last_handle || self->last_handle == INFINITE)
+		self->last_handle = 1;
+	made->handle = self->last_handle;
+	made->next = self->operations;
+	self->operations = made;
+	return made;
+}
+
+operation *operation_of(session *self, DPNHANDLE handle)
+{
+	operation *one = self->operations;
+	while (one && one->handle != handle)
+		one = one->next;
+	return one;
+}
