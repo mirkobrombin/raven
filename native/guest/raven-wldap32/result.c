@@ -95,3 +95,54 @@ static void hear(connection *self)
 	if (used)
 		drop_bytes(&self->plain, used);
 }
+
+/* ---- going out ---- */
+
+static request *with_messages(connection *self, ULONG id, ULONG all)
+{
+	request *one;
+	for (one = self->requests; one; one = one->next)
+		if ((id == ~0u || one->id == id) && (all == LDAP_MSG_ALL ? one->done : one->first != NULL))
+			return one;
+	return NULL;
+}
+
+/* One message, or all that are there; the request goes with its last one. */
+static ULONG hand_out(connection *self, request *from, ULONG all, LDAPMessage **out)
+{
+	message *const first = from->first;
+	ULONG type;
+	if (all == LDAP_MSG_ONE) {
+		from->first = first->public.lm_chain ? message_of(first->public.lm_chain) : NULL;
+		first->public.lm_chain = NULL;
+		if (!from->first)
+			from->last = NULL;
+		type = first->public.lm_msgtype;
+	} else {
+		type = from->last->public.lm_msgtype;
+		from->first = from->last = NULL;
+	}
+	if (from->done && !from->first)
+		remove_request(self, from);
+	*out = &first->public;
+	return type;
+}
+
+static BOOL any_to_follow(const connection *self, ULONG id, ULONG *found)
+{
+	const request *one;
+	for (one = self->requests; one; one = one->next)
+		if ((id == ~0u || one->id == id) && may_follow(self, one)) {
+			*found = one->id;
+			return TRUE;
+		}
+	return FALSE;
+}
+
+/* Datagrams get lost, so they are sent again until an answer comes. */
+static void send_again(connection *self, ULONG id)
+{
+	const request *const one = request_of(self, id);
+	if (one && one->sent)
+		send_bytes(self, one->sent, one->sent_size);
+}
