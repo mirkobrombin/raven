@@ -283,3 +283,88 @@ static HRESULT query(address *self, REFIID iid, void **out)
 	InterlockedIncrement(&self->references);
 	return DPN_OK;
 }
+
+static ULONG release(address *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		clear(self);
+		DeleteCriticalSection(&self->lock);
+		give_back(self);
+	}
+	return left;
+}
+
+static HRESULT leave(address *self, HRESULT status)
+{
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI address_query(IDirectPlay8Address *face, REFIID iid, void **out) { return query(of(face), iid, out); }
+static ULONG WINAPI address_reference(IDirectPlay8Address *face) { return InterlockedIncrement(&of(face)->references); }
+static ULONG WINAPI address_release(IDirectPlay8Address *face) { return release(of(face)); }
+
+static HRESULT WINAPI address_from_url(IDirectPlay8Address *face, WCHAR *text)
+{
+	if (!text)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&of(face)->lock);
+	return leave(of(face), parse(of(face), text));
+}
+
+static HRESULT WINAPI address_from_url_a(IDirectPlay8Address *face, CHAR *text)
+{
+	const DWORD size = text ? lstrlenA(text) + 1 : 0;
+	WCHAR *const wide = size ? make_room(size * sizeof *wide) : NULL;
+	HRESULT status;
+	if (!text)
+		return DPNERR_INVALIDPOINTER;
+	if (!wide)
+		return DPNERR_OUTOFMEMORY;
+	MultiByteToWideChar(CP_ACP, 0, text, size, wide, size);
+	status = address_from_url(face, wide);
+	give_back(wide);
+	return status;
+}
+
+static HRESULT copy_parts(address *to, address *from)
+{
+	HRESULT status = DPN_OK;
+	const part *one;
+	EnterCriticalSection(&from->lock);
+	for (one = from->parts; one && SUCCEEDED(status); one = one->next)
+		status = add(to, one->name, one->data, one->size, one->type);
+	if (from->user_size && SUCCEEDED(status)) {
+		if ((to->user = copy_bytes(from->user, from->user_size)))
+			to->user_size = from->user_size;
+		else
+			status = DPNERR_OUTOFMEMORY;
+	}
+	return leave(from, status);
+}
+
+static HRESULT WINAPI address_duplicate(IDirectPlay8Address *face, IDirectPlay8Address **out)
+{
+	HRESULT status;
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	if (FAILED(status = make_address(&IID_IDirectPlay8Address, (void **)out)))
+		return status;
+	if (FAILED(status = copy_parts(of(*out), of(face)))) {
+		IDirectPlay8Address_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static HRESULT WINAPI address_set_equal(IDirectPlay8Address *face, IDirectPlay8Address *other)
+{
+	if (!other || other->lpVtbl != &address_table)
+		return DPNERR_INVALIDPOINTER;
+	if (other == face)
+		return DPN_OK;
+	EnterCriticalSection(&of(face)->lock);
+	clear(of(face));
+	return leave(of(face), copy_parts(of(face), of(other)));
+}
