@@ -175,3 +175,87 @@ static ULONG release_pin(pin *self) { return release_filter(self->owner); }
 FACE_OF(pin, IPin, face, query_pin, reference_pin, release_pin)
 FACE_OF(pin, IMemInputPin, input, query_pin, reference_pin, release_pin)
 FACE_OF(pin, IQualityControl, quality, query_pin, reference_pin, release_pin)
+
+HRESULT query_pin(pin *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (same(iid, &IID_IUnknown) || same(iid, &IID_IPin))
+		*out = &self->face;
+	else if (same(iid, &IID_IMemInputPin) && self->direction == PINDIR_INPUT && self->class->receive)
+		*out = &self->input;
+	else if (same(iid, &IID_IQualityControl))
+		*out = &self->quality;
+	else
+		return self->class->query ? self->class->query(self, iid, out) : E_NOINTERFACE;
+	reference_pin(self);
+	return S_OK;
+}
+
+/* ---- connecting ---- */
+
+static void leave(pin *self)
+{
+	if (self->class->left)
+		self->class->left(self);
+	if (self->receiver)
+		IMemInputPin_Release(self->receiver);
+	if (self->allocator)
+		IMemAllocator_Release(self->allocator);
+	if (self->peer)
+		IPin_Release(self->peer);
+	self->receiver = NULL;
+	self->allocator = NULL;
+	self->peer = NULL;
+	clear_type(&self->type);
+}
+
+static HRESULT join(pin *self, IPin *peer, const AM_MEDIA_TYPE *type)
+{
+	HRESULT status = copy_type(&self->type, type);
+	if (FAILED(status))
+		return status;
+	self->peer = peer;
+	IPin_AddRef(peer);
+	if (self->class->joined && FAILED(status = self->class->joined(self)))
+		leave(self);
+	return status;
+}
+
+static HRESULT fit_allocator(pin *self, IMemAllocator *allocator)
+{
+	ALLOCATOR_PROPERTIES wanted = {0}, actual;
+	HRESULT status;
+	if (FAILED(IMemInputPin_GetAllocatorRequirements(self->receiver, &wanted)))
+		memset(&wanted, 0, sizeof wanted);
+	self->class->buffers(self, &wanted);
+	if (!wanted.cbAlign)
+		wanted.cbAlign = 1;
+	if (FAILED(status = IMemAllocator_SetProperties(allocator, &wanted, &actual)))
+		return status;
+	return actual.cBuffers && actual.cbBuffer >= wanted.cbBuffer ? IMemInputPin_NotifyAllocator(self->receiver, allocator, FALSE) : E_FAIL;
+}
+
+/* The pin that receives may bring the allocator; ours is the other choice. */
+static HRESULT agree_on_buffers(pin *self)
+{
+	IMemAllocator *allocator;
+	HRESULT status = IPin_QueryInterface(self->peer, &IID_IMemInputPin, (void **)&self->receiver);
+	if (FAILED(status))
+		return VFW_E_NO_TRANSPORT;
+	if (SUCCEEDED(IMemInputPin_GetAllocator(self->receiver, &allocator))) {
+		if (SUCCEEDED(status = fit_allocator(self, allocator))) {
+			self->allocator = allocator;
+			return S_OK;
+		}
+		IMemAllocator_Release(allocator);
+	}
+	if (FAILED(status = make_allocator(&allocator)))
+		return status;
+	if (SUCCEEDED(status = fit_allocator(self, allocator)))
+		self->allocator = allocator;
+	else
+		IMemAllocator_Release(allocator);
+	return status;
+}
