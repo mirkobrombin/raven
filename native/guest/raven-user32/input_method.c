@@ -95,3 +95,100 @@ static LRESULT CALLBACK preview_procedure(HWND window, UINT message, WPARAM wpar
 		return MA_NOACTIVATE;
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+
+static void end_preview(thread_input *mine)
+{
+	const HWND window = mine->preview;
+	mine->preview = NULL;
+	if (window && IsWindow(window))
+		DestroyWindow(window);
+}
+
+/* Where the text begins on the screen: where the program said, or at its caret. */
+static POINT preview_place(const context *self, HWND target)
+{
+	GUITHREADINFO info = {sizeof info};
+	POINT place = {0, 0};
+	if (self->open.form.dwStyle & (CFS_POINT | CFS_FORCE_POSITION | CFS_RECT)) {
+		place = self->open.form.ptCurrentPos;
+	} else if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret) {
+		place.x = info.rcCaret.left;
+		place.y = info.rcCaret.top;
+		target = info.hwndCaret;
+	}
+	ClientToScreen(target, &place);
+	return place;
+}
+
+void place_preview(context *self)
+{
+	thread_input *const mine = this_input(FALSE);
+	const composed_text *from;
+	context *current;
+	HGDIOBJ before;
+	HFONT font;
+	SIZE size;
+	POINT place;
+	HDC dc;
+	if (!mine || !mine->window || mine->hidden || !IsWindow(mine->target) || self->open.window != mine->target)
+		return;
+	from = preview_text(mine, &current);
+	if (!from || !from->text_length) {
+		if (from)
+			close_text(current);
+		end_preview(mine);
+		return;
+	}
+	dc = GetDC(mine->target);
+	font = preview_font(self, mine->target);
+	before = SelectObject(dc, font);
+	GetTextExtentPoint32W(dc, (const WCHAR *)((const BYTE *)from + from->text), from->text_length, &size);
+	SelectObject(dc, before);
+	if (self->has_font)
+		DeleteObject(font);
+	ReleaseDC(mine->target, dc);
+	close_text(current);
+	place = preview_place(self, mine->target);
+	place.x -= MARGIN;
+	place.y -= MARGIN;
+	size.cx += 2 * MARGIN;
+	size.cy += 2 * MARGIN;
+	if (!mine->preview || !IsWindow(mine->preview)) {
+		const WNDCLASSW definition = {CS_SAVEBITS, preview_procedure, 0, 0, User32Instance, NULL, NULL, NULL, NULL, PREVIEW_CLASS};
+		RegisterClassW(&definition);
+		mine->preview = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, PREVIEW_CLASS, NULL, WS_POPUP | WS_DISABLED, place.x, place.y,
+			size.cx, size.cy, GetAncestor(mine->target, GA_ROOT), NULL, User32Instance, NULL);
+		ShowWindow(mine->preview, SW_SHOWNOACTIVATE);
+	} else {
+		SetWindowPos(mine->preview, NULL, place.x, place.y, size.cx, size.cy, SWP_NOACTIVATE | SWP_NOZORDER);
+		InvalidateRect(mine->preview, NULL, FALSE);
+	}
+}
+
+/* The settled text reaches the program as WM_IME_CHAR, which its DefWindowProc makes characters of. */
+static void send_characters(thread_input *mine)
+{
+	const HWND target = mine->target;
+	context *const self = context_of(ImmGetContext(target));
+	const composed_text *from;
+	WCHAR *text;
+	DWORD length, at;
+	const BOOL wide = IsWindowUnicode(target);
+	if (!self)
+		return;
+	from = open_text(self);
+	length = from->result_length;
+	if ((text = HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(WCHAR))))
+		CopyMemory(text, (const BYTE *)from + from->result, length * sizeof(WCHAR));
+	close_text(self);
+	for (at = 0; text && at < length && IsWindow(target); ++at) {
+		char bytes[2] = {0, 0};
+		if (wide)
+			SendMessageW(target, WM_IME_CHAR, text[at], 1);
+		else if (WideCharToMultiByte(CP_ACP, 0, text + at, 1, bytes, 2, NULL, NULL) == 2)
+			SendMessageW(target, WM_IME_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
+		else
+			SendMessageW(target, WM_IME_CHAR, (BYTE)bytes[0], 1);
+	}
+	HeapFree(GetProcessHeap(), 0, text);
+}
