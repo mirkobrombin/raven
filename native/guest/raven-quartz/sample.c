@@ -178,3 +178,86 @@ static HRESULT WINAPI sample_properties(IMediaSample2 *self, DWORD size, BYTE *o
 	memcpy(out, &of_sample(self)->about, min(size, sizeof(AM_SAMPLE2_PROPERTIES)));
 	return S_OK;
 }
+
+static HRESULT WINAPI sample_set_properties(IMediaSample2 *self, DWORD size, const BYTE *given)
+{
+	sample *const mine = of_sample(self);
+	AM_SAMPLE2_PROPERTIES changed = mine->about;
+	HRESULT status;
+	if (!given)
+		return E_POINTER;
+	memcpy(&changed, given, min(size, sizeof changed));
+	if (changed.lActual < 0 || changed.lActual > mine->about.cbBuffer)
+		return VFW_E_BUFFER_OVERFLOW;
+	if (size >= FIELD_OFFSET(AM_SAMPLE2_PROPERTIES, cbBuffer) &&
+		FAILED(status = sample_set_type(self, changed.dwSampleFlags & AM_SAMPLE_TYPECHANGED ? changed.pMediaType : NULL)))
+		return status;
+	changed.pMediaType = mine->about.pMediaType;
+	changed.cbData = sizeof changed;
+	changed.pbBuffer = mine->about.pbBuffer;
+	changed.cbBuffer = mine->about.cbBuffer;
+	mine->about = changed;
+	return S_OK;
+}
+
+static IMediaSample2Vtbl sample_table = {sample_query, sample_reference, sample_release, sample_pointer, sample_size, sample_get_time, sample_set_time,
+	sample_sync, sample_set_sync, sample_preroll, sample_set_preroll, sample_length, sample_set_length, sample_type, sample_set_type, sample_gap,
+	sample_set_gap, sample_media_time, sample_set_media_time, sample_properties, sample_set_properties};
+
+/* ---- the allocator ---- */
+
+static allocator *of_allocator(IMemAllocator *self) { return CONTAINING_RECORD(self, allocator, face); }
+
+static void free_samples(allocator *self)
+{
+	LONG index;
+	for (index = 0; index < self->made; ++index)
+		delete_type(self->samples[index].about.pMediaType);
+	LocalFree(self->samples);
+	if (self->memory)
+		VirtualFree(self->memory, 0, MEM_RELEASE);
+	self->samples = self->unused = NULL;
+	self->memory = NULL;
+	self->made = 0;
+}
+
+static HRESULT WINAPI allocator_query(IMemAllocator *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IMemAllocator)) {
+		*out = NULL;
+		return E_NOINTERFACE;
+	}
+	*out = self;
+	IMemAllocator_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI allocator_reference(IMemAllocator *self) { return InterlockedIncrement(&of_allocator(self)->references); }
+
+static ULONG WINAPI allocator_release(IMemAllocator *self)
+{
+	allocator *const mine = of_allocator(self);
+	const ULONG left = InterlockedDecrement(&mine->references);
+	if (!left) {
+		free_samples(mine);
+		DeleteCriticalSection(&mine->lock);
+		LocalFree(mine);
+	}
+	return left;
+}
+
+/* A sample that is away holds a reference to the allocator. */
+static void sample_returns(allocator *self, sample *back)
+{
+	EnterCriticalSection(&self->lock);
+	sample_set_type(&back->face, NULL);
+	back->next = self->unused;
+	self->unused = back;
+	if (!--self->away && !self->committed)
+		free_samples(self);
+	LeaveCriticalSection(&self->lock);
+	WakeConditionVariable(&self->returned);
+	IMemAllocator_Release(&self->face);
+}
