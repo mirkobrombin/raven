@@ -95,3 +95,97 @@ static void name_place(WCHAR out[MAX_PATH + 40], const WCHAR *before, const WCHA
 }
 
 static const WCHAR pipes[] = L"\\\\.\\pipe\\";
+
+HRESULT take_place(place *out)
+{
+	WCHAR path[MAX_PATH], name[MAX_PATH + 40];
+	const WCHAR *file = path, *at;
+	DWORD index;
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	path[MAX_PATH - 1] = 0;
+	for (at = path; *at; ++at)
+		if (*at == '\\')
+			file = at + 1;
+	for (index = 0; index < MOST_PLACES; ++index) {
+		name_place(name, L"", file, index);
+		out->waits = CreateEventW(NULL, TRUE, FALSE, name);
+		if (out->waits && GetLastError() != ERROR_ALREADY_EXISTS) {
+			name_place(out->pipe, pipes, file, index);
+			return DPN_OK;
+		}
+		if (out->waits)
+			CloseHandle(out->waits);
+	}
+	out->waits = NULL;
+	return DPNERR_GENERIC;
+}
+
+/* Counts the programs of a file, and names the pipe of one that waits. */
+static void look(const WCHAR *file, DWORD *running, DWORD *waiting, WCHAR *pipe)
+{
+	WCHAR name[MAX_PATH + 40];
+	DWORD index;
+	*running = *waiting = 0;
+	for (index = 0; file && index < MOST_PLACES; ++index) {
+		HANDLE one;
+		name_place(name, L"", file, index);
+		if (!(one = OpenEventW(SYNCHRONIZE, FALSE, name)))
+			continue;
+		++*running;
+		if (WaitForSingleObject(one, 0) == WAIT_OBJECT_0) {
+			if (pipe && !*waiting)
+				name_place(pipe, pipes, file, index);
+			++*waiting;
+		}
+		CloseHandle(one);
+	}
+}
+
+BOOL find_waiting(const GUID *application, WCHAR pipe[MAX_PATH + 40])
+{
+	WCHAR *const file = read_field(application, L"ExecutableFilename");
+	DWORD running, waiting;
+	look(file, &running, &waiting, pipe);
+	give_back(file);
+	return waiting != 0;
+}
+
+void pipe_of_process(DWORD process, WCHAR pipe[MAX_PATH + 40]) { wsprintfW(pipe, L"%sdplobby8-process-%u", pipes, process); }
+
+/* ---- the list ---- */
+
+typedef struct {
+	const GUID *only;
+	DPL_APPLICATION_INFO *out;
+	WCHAR *text;
+	DWORD count, size;
+} listing;
+
+static void list_all(listing *self)
+{
+	const HKEY all = open_programs(FALSE);
+	WCHAR name[40];
+	DWORD index = 0, length = 40;
+	GUID application;
+	while (all && !RegEnumKeyExW(all, index++, name, &length, NULL, NULL, NULL, NULL)) {
+		length = 40;
+		if (FAILED(CLSIDFromString(name, &application)) || (self->only && !same(self->only, &application)))
+			continue;
+		WCHAR *const shown = read_field(&application, L"ApplicationName");
+		const DWORD size = shown ? text_size(shown) : sizeof(WCHAR);
+		if (self->out) {
+			DPL_APPLICATION_INFO *const at = self->out + self->count;
+			WCHAR *const file = read_field(&application, L"ExecutableFilename");
+			*at = (DPL_APPLICATION_INFO){.guidApplication = application, .pwszApplicationName = self->text};
+			memcpy(self->text, shown ? shown : L"", size);
+			self->text += size / sizeof *self->text;
+			look(file, &at->dwNumRunning, &at->dwNumWaiting, NULL);
+			give_back(file);
+		}
+		give_back(shown);
+		++self->count;
+		self->size += sizeof *self->out + size;
+	}
+	if (all)
+		RegCloseKey(all);
+}
