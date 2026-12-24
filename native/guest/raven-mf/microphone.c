@@ -359,3 +359,85 @@ static HRESULT WINAPI stream_source(IMFMediaStream *self, IMFMediaSource **out)
 	IMFMediaSource_AddRef(*out);
 	return S_OK;
 }
+
+static HRESULT WINAPI stream_about(IMFMediaStream *self, IMFStreamDescriptor **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (of_stream(self)->state == SHUT)
+		return MF_E_SHUTDOWN;
+	*out = of_stream(self)->descriptor;
+	IMFStreamDescriptor_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT add_request(microphone *self, IUnknown *token)
+{
+	request *item;
+	if (self->state == SHUT)
+		return MF_E_SHUTDOWN;
+	if (self->state == STOPPED)
+		return MF_E_INVALIDREQUEST;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	if ((item->token = token))
+		IUnknown_AddRef(token);
+	if (self->last)
+		self->last->next = item;
+	else
+		self->first = item;
+	self->last = item;
+	SetEvent(self->news);
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_request(IMFMediaStream *face, IUnknown *token)
+{
+	microphone *const self = of_stream(face);
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = add_request(self, token);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFMediaStreamVtbl stream_table = {
+	stream_query, stream_reference, stream_release, stream_get_event, stream_begin_event, stream_end_event, stream_queue_event, stream_source, stream_about,
+	stream_request
+};
+
+/* ---- opening ---- */
+
+static HRESULT describe(microphone *self, const WAVEFORMATEX *format)
+{
+	IMFMediaTypeHandler *handler;
+	IMFMediaType *type;
+	HRESULT status = MFCreateMediaType(&type);
+	if (FAILED(status))
+		return status;
+	self->rate = format->nSamplesPerSec;
+	self->block = format->nBlockAlign;
+	if (SUCCEEDED(status = MFInitMediaTypeFromWaveFormatEx(type, format, sizeof *format + format->cbSize)) &&
+		SUCCEEDED(status = MFCreateStreamDescriptor(0, 1, &type, &self->descriptor)) &&
+		SUCCEEDED(status = IMFStreamDescriptor_GetMediaTypeHandler(self->descriptor, &handler))) {
+		status = IMFMediaTypeHandler_SetCurrentMediaType(handler, type);
+		IMFMediaTypeHandler_Release(handler);
+	}
+	IMFMediaType_Release(type);
+	return status;
+}
+
+static HRESULT open_client(microphone *self, IMMDevice *device)
+{
+	WAVEFORMATEX *format;
+	HRESULT status = IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&self->client);
+	if (FAILED(status) || FAILED(status = IAudioClient_GetMixFormat(self->client, &format)))
+		return status;
+	if (SUCCEEDED(status = describe(self, format)) &&
+		SUCCEEDED(status = IAudioClient_Initialize(self->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, KEPT, 0, format, NULL)) &&
+		SUCCEEDED(status = IAudioClient_SetEventHandle(self->client, self->news)))
+		status = IAudioClient_GetService(self->client, &IID_IAudioCaptureClient, (void **)&self->capture);
+	CoTaskMemFree(format);
+	return status;
+}
