@@ -298,3 +298,96 @@ SQLRETURN SQL_API SQLGetConnectOptionW(SQLHDBC given, SQLUSMALLINT option, SQLPO
 /* ---- statements ---- */
 
 static BOOL is_modern(const driver *what) { return HAS_WIDE(what, SQLSetStmtAttr) || HAS(what, SQLSetStmtAttr); }
+
+static SQLRETURN set_statement(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	statement *const self = enter_statement(given);
+	driver *what;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	what = self->base.driver;
+	if (self->progress == NEEDS_DATA)
+		return fail(&self->base, SEQUENCE);
+	if (attribute == SQL_ATTR_IMP_ROW_DESC || attribute == SQL_ATTR_IMP_PARAM_DESC)
+		return fail(&self->base, BAD_ATTRIBUTE);
+	if ((attribute == SQL_ATTR_APP_ROW_DESC || attribute == SQL_ATTR_APP_PARAM_DESC) && value) {
+		const descriptor *const one = enter_descriptor(value);
+		if (!one || one->line != self->line)
+			return fail(&self->base, BAD_VALUE);
+		value = one->base.real;
+	}
+	if (is_modern(what))
+		return leave(&self->base, HAS_WIDE(what, SQLSetStmtAttr) ? CALL_WIDE(what, SQLSetStmtAttr)(self->base.real, attribute, value, length) :
+			CALL(what, SQLSetStmtAttr)(self->base.real, attribute, value, length));
+	switch (attribute) {
+	case SQL_ATTR_ROWS_FETCHED_PTR: self->fetched = value; return leave(&self->base, SQL_SUCCESS);
+	case SQL_ATTR_ROW_STATUS_PTR: self->states = value; return leave(&self->base, SQL_SUCCESS);
+	case SQL_ATTR_ROW_ARRAY_SIZE: attribute = SQL_ROWSET_SIZE; break;
+	}
+	if (attribute == SQL_ROWSET_SIZE)
+		self->rowset = (SQLULEN)value;
+	if (attribute > SQL_USE_BOOKMARKS && attribute < 1000)
+		return fail(&self->base, NOT_IMPLEMENTED);
+	if (!HAS(what, SQLSetStmtOption))
+		return fail(&self->base, NO_FUNCTION);
+	return leave(&self->base, CALL(what, SQLSetStmtOption)(self->base.real, (SQLUSMALLINT)attribute, (SQLULEN)value));
+}
+
+SQLRETURN SQL_API SQLSetStmtAttr(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	return set_statement(given, attribute, value, length);
+}
+
+SQLRETURN SQL_API SQLSetStmtAttrW(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	return set_statement(given, attribute, value, length);
+}
+
+SQLRETURN SQL_API SQLSetStmtOption(SQLHSTMT given, SQLUSMALLINT option, SQLULEN value) { return set_statement(given, option, (SQLPOINTER)value, 0); }
+
+static SQLRETURN get_statement(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	statement *const self = enter_statement(given);
+	SQLRETURN result;
+	driver *what;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	what = self->base.driver;
+	if (!is_modern(what)) {
+		switch (attribute) {
+		case SQL_ATTR_ROWS_FETCHED_PTR: *(SQLULEN **)out = self->fetched; return leave(&self->base, SQL_SUCCESS);
+		case SQL_ATTR_ROW_STATUS_PTR: *(SQLUSMALLINT **)out = self->states; return leave(&self->base, SQL_SUCCESS);
+		case SQL_ATTR_ROW_ARRAY_SIZE: attribute = SQL_ROWSET_SIZE; break;
+		}
+		if (attribute > SQL_ROW_NUMBER && attribute < 1000)
+			return fail(&self->base, NOT_IMPLEMENTED);
+		if (!HAS(what, SQLGetStmtOption))
+			return fail(&self->base, NO_FUNCTION);
+		if (length)
+			*length = sizeof(SQLULEN);
+		return leave(&self->base, CALL(what, SQLGetStmtOption)(self->base.real, (SQLUSMALLINT)attribute, out));
+	}
+	if (!HAS_WIDE(what, SQLGetStmtAttr) && !HAS(what, SQLGetStmtAttr))
+		return fail(&self->base, NO_FUNCTION);
+	result = HAS_WIDE(what, SQLGetStmtAttr) ? CALL_WIDE(what, SQLGetStmtAttr)(self->base.real, attribute, out, room, length) :
+		CALL(what, SQLGetStmtAttr)(self->base.real, attribute, out, room, length);
+	if (attribute >= SQL_ATTR_APP_ROW_DESC && attribute <= SQL_ATTR_IMP_PARAM_DESC && SQL_SUCCEEDED(result) && out) {
+		descriptor *const one = part_of(self, attribute - SQL_ATTR_APP_ROW_DESC, *(SQLHANDLE *)out);
+		if (!one)
+			return fail(&self->base, NO_MEMORY);
+		*(SQLHANDLE *)out = one;
+	}
+	return leave(&self->base, result);
+}
+
+SQLRETURN SQL_API SQLGetStmtAttr(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return get_statement(given, attribute, out, room, length);
+}
+
+SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT given, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return get_statement(given, attribute, out, room, length);
+}
+
+SQLRETURN SQL_API SQLGetStmtOption(SQLHSTMT given, SQLUSMALLINT option, SQLPOINTER out) { return get_statement(given, option, out, SQL_MAX_OPTION_STRING_LENGTH, NULL); }
