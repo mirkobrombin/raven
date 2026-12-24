@@ -459,3 +459,13 @@ BOOL WINAPI ImmGetCompositionFontA(HIMC given, LPLOGFONTA font)
 	WideCharToMultiByte(CP_ACP, 0, wide.lfFaceName, -1, font->lfFaceName, LF_FACESIZE, NULL, NULL);
 	return TRUE;
 }
+
+BOOL WINAPI ImmSetCompositionFontA(HIMC given, LPLOGFONTA font)
+{
+	LOGFONTW wide;
+	if (!font)
+		return FALSE;
+	CopyMemory(&wide, font, FIELD_OFFSET(LOGFONTA, lfFaceName));
+	MultiByteToWideChar(CP_ACP, 0, font->lfFaceName, -1, wide.lfFaceName, LF_FACESIZE);
+	return ImmSetCompositionFontW(given, &wide);
+}
