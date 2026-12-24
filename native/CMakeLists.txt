@@ -490,6 +490,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 list(APPEND RAVEN_WAYLAND_PROTOCOL_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/${protocol}-unstable-v1-client-protocol.h
                     ${CMAKE_CURRENT_BINARY_DIR}/${protocol}-unstable-v1-protocol.c)
             endforeach()
+            # The input methods of the desktop.
+            set(TEXT_INPUT_XML ${WAYLAND_PROTOCOLS_DATA}/unstable/text-input/text-input-unstable-v3.xml)
+            set(TEXT_INPUT_PROTOCOL ${CMAKE_CURRENT_BINARY_DIR}/text-input-unstable-v3)
+            add_custom_command(OUTPUT ${TEXT_INPUT_PROTOCOL}-client-protocol.h ${TEXT_INPUT_PROTOCOL}-protocol.c
+                COMMAND ${WAYLAND_SCANNER} client-header ${TEXT_INPUT_XML} ${TEXT_INPUT_PROTOCOL}-client-protocol.h
+                COMMAND ${WAYLAND_SCANNER} private-code ${TEXT_INPUT_XML} ${TEXT_INPUT_PROTOCOL}-protocol.c
+                DEPENDS ${TEXT_INPUT_XML} VERBATIM)
+            list(APPEND RAVEN_WAYLAND_PROTOCOL_SOURCES ${TEXT_INPUT_PROTOCOL}-client-protocol.h ${TEXT_INPUT_PROTOCOL}-protocol.c)
             # The size the surfaces graphics drivers render to are shown at: their window's, whatever size the driver's buffers are.
             set(RAVEN_WAYLAND_VIEWPORTER OFF)
             if(EXISTS "${WAYLAND_PROTOCOLS_DATA}/stable/viewporter/viewporter.xml")
@@ -521,7 +529,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${CMAKE_CURRENT_BINARY_DIR}/${protocol_name}-protocol.c)
                 endforeach()
             endif()
-            add_library(raven_wayland STATIC desktop/wayland.cpp desktop/wayland_cursor.cpp
+            add_library(raven_wayland STATIC desktop/wayland.cpp desktop/wayland_cursor.cpp desktop/wayland_text_input.cpp
                 ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c
                 ${RAVEN_WAYLAND_PROTOCOL_SOURCES})
             if(RAVEN_WAYLAND_CURSOR_SHAPE)
