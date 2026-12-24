@@ -5,27 +5,27 @@ runs under three orderings, each with fresh blocks and with blocks out of a cach
 core_regs (native/translate/runtime.cpp)
   -if (in_core || origin->state == Origin::State::saved)
   +if (origin->state == Origin::State::saved)
-  => memory_fault_test: 1100 1100 1100 1100 468 468 failures
+  => memory_fault_test: 1386 1386 1386 1386 596 596 failures
 
 region_regs (native/translate/runtime.cpp)
   -if (in_core || origin->state == Origin::State::saved)
   +if (in_core)
-  => memory_fault_test: 12 12 12 12 23 23 failures
+  => memory_fault_test: 14 14 14 14 25 25 failures
 
 carry (native/translate/runtime.cpp)
   -if (origin->state == Origin::State::carry)
   +if (false)
-  => memory_fault_test: 3190 3103 3168 3081 3203 3116 failures
+  => memory_fault_test: 3456 3369 3429 3342 3470 3383 failures
 
 run_restart (native/translate/runtime.cpp)
   -if (origin->state == Origin::State::fast_x87) {
   +if (false) {
-  => memory_fault_test: 247 247 287 287 0 0 failures; hvf_memory_fault_test: 287 failures at stage 2, 289 failures at stage 1
+  => memory_fault_test: 295 295 335 335 0 0 failures; hvf_memory_fault_test: 335 failures at stage 2, 337 failures at stage 1
 
 core_site (native/translate/runtime.cpp)
   -cpu.core_return - 4
   +cpu.core_return
-  => memory_fault_test: 40 40 40 40 40 40 failures
+  => memory_fault_test: 50 50 50 50 50 50 failures
 
 dropped (native/translate/runtime.cpp)
   +std::erase_if(placed, [&](const Placed &p) { return p.host == reinterpret_cast<uint64_t>(block->second->host); });
@@ -38,20 +38,20 @@ saved_origins (native/translate/runtime.cpp)
 
 callee_saved (native/translate/translator.cpp)
   +if (reg == 0 || reg == 2 || reg == 8 || reg == 10)
-  => memory_fault_test: 1244 1244 1244 1244 1255 1255 failures
+  => memory_fault_test: 1563 1563 1563 1563 1574 1574 failures
 
 unaligned_mark (native/translate/translator.cpp)
   -mark(path.origin);
-  => memory_fault_test: 4060 3837 0 0 0 0 failures
+  => memory_fault_test: 5469 5246 0 0 0 0 failures
 
 carry_mark (native/translate/translator.cpp)
   -if (changed)
   +if (false && changed)
-  => memory_fault_test: 289 276 406 365 271 230 failures
+  => memory_fault_test: 368 355 520 479 351 310 failures
 
 run_mark (native/translate/translator.cpp)
   -mark(here());
-  => memory_fault_test: 83 83 287 287 0 0 failures
+  => memory_fault_test: 82 82 335 335 0 0 failures
 
 region_mark (native/translate/translator.cpp)
   -mark(here());
@@ -60,7 +60,7 @@ region_mark (native/translate/translator.cpp)
 
 gate_return (native/translate/translator.cpp)
   -a.str(30, state_register, state_offset::core_return, 8);
-  => memory_fault_test: 1100 1100 1100 1100 468 468 failures
+  => memory_fault_test: 1386 1386 1386 1386 596 596 failures
 
 push_rsp (native/translate/translator.cpp)
   -read(operands[0], s0, operands[0].reg != rsp)
@@ -94,7 +94,7 @@ pop_base (native/translate/translator.cpp)
 store_first (native/translate/translator.cpp)
   -const bool store_first = store && target.kind
   +const bool store_first = false && store && target.kind
-  => memory_fault_test: 49 49 49 49 49 49 failures
+  => memory_fault_test: 62 62 62 62 62 62 failures
 
 rcl_first (native/translate/translator.cpp)
   -write(target, s2);
@@ -103,15 +103,15 @@ rcl_first (native/translate/translator.cpp)
   +a.rmif(s4, 0, 0b0011);
   +carry_inverted = false;
   +write(target, s2);
-  => memory_fault_test: 84 84 84 84 84 84 failures
+  => memory_fault_test: 112 112 112 112 112 112 failures
 
 inline_probe (native/translate/translator.cpp)
   -probe_store(base, 10);
-  => memory_fault_test: 15 15 15 15 15 15 failures
+  => memory_fault_test: 14 14 14 14 14 14 failures
 
 fast_probe (native/translate/translator.cpp)
   -probe_store(base, 10);
-  => memory_fault_test: 5 5 10 10 0 0 failures
+  => memory_fault_test: 4 4 10 10 0 0 failures
 
 lock_flags (native/translate/translator.cpp)
   -a.eor(s3, s2, s0);
@@ -128,7 +128,7 @@ cmp_sp (native/translate/translator.cpp)
 w_host (native/translate/runtime.cpp)
   -fault_write = write || origin->write;
   +fault_write = write;
-  => memory_fault_test: 2571 2571 2571 2571 2571 2571 failures
+  => memory_fault_test: 3068 3068 3068 3068 3068 3068 failures
 
 w_rule (native/translate/runtime.cpp)
   -fault_write = write || origin->write;
@@ -142,39 +142,145 @@ w_push (native/translate/translator.cpp)
 w_cmp (native/translate/translator.cpp)
   -case Mnemonic::cmp: case Mnemonic::test: case Mnemonic::bt: case Mnemonic::mul:
   +case Mnemonic::mul:
-  => memory_fault_test: 341 341 341 341 341 341 failures
+  => memory_fault_test: 419 419 419 419 419 419 failures
 
 w_x87 (native/translate/translator.cpp)
   -case Mnemonic::fst: case Mnemonic::fstp: case
   +case
-  => memory_fault_test: 15 15 15 15 15 15 failures
+  => memory_fault_test: 35 35 35 35 35 35 failures
 
 w_mask (native/translate/translator.cpp)
   -case Mnemonic::maskmovdqu: case Mnemonic::vmaskmovdqu: return true;
-  => memory_fault_test: 8 8 8 8 8 8 failures
+  => memory_fault_test: 10 10 10 10 10 10 failures
 
 w_bit (native/translate/translator.cpp)
   -origin.write = head >> 2 & 1;
-  => memory_fault_test: 2571 2571 2571 2571 2571 2571 failures
+  => memory_fault_test: 3068 3068 3068 3068 3068 3068 failures
 
 g_mask (native/translate/translator.cpp)
   -set_lane(mask, i, a64::zr);
-  => memory_fault_test: 14 14 14 14 14 14 failures
+  => memory_fault_test: 13 13 13 13 13 13 failures
+
+high_first (native/translate/translator.cpp)
+  -load_vector(low, half, 16);
+  -high_source(memory, high);
+  +high_source(memory, high);
+  +load_vector(low, half, 16);
+  => memory_fault_test: 1191 1191 1191 1191 1191 1191 failures
+
+high_first_fma (native/translate/translator.cpp)
+  -const uint8_t low_third = third(operands[2], vh3, false);
+  -const uint8_t high_third = third(operands[2], vh2, true);
+  +const uint8_t high_third = third(operands[2], vh2, true);
+  +const uint8_t low_third = third(operands[2], vh3, false);
+  => memory_fault_test: 324 324 324 324 324 324 failures
+
+low_before_high (native/translate/translator.cpp)
+  -load_halves(second, vlow, vh1);
+  -from_vector(low, vlow);
+  +load_vector(vlow, legacy_form(instruction, 0).operands[1], 16);
+  +from_vector(low, vlow);
+  +low.operands[0].reg = vh2;
+  +a.simd(simd::orr_16b, vh2, first.reg, first.reg);
+  +translate(low);
+  +high_source(second, vh1);
+  => memory_fault_test: 47 47 47 47 47 47 failures
+
+probe_last (native/translate/translator.cpp)
+  -a.and_imm(s6, s6, ~uint64_t(size - 1));
+  => memory_fault_test: 28 28 28 28 28 28 failures
+
+probe_first (native/translate/translator.cpp)
+  -a.simd(simd::staddb_zero, a64::zr, base, a64::zr);
+  => memory_fault_test: 85 85 85 85 85 85 failures
+
+probe_80_first (native/translate/translator.cpp)
+  -a.simd(simd::staddb_zero, a64::zr, base, a64::zr);
+  => memory_fault_test: 3 3 3 3 3 3 failures
+
+a_fifteen (native/translate/translator.cpp)
+  -a.and_imm(s5, base, multiple - 1);
+  +a.and_imm(s5, base, 15);
+  => memory_fault_test: 51 51 51 51 51 51 failures
+
+a_handler (native/translate/translator.cpp)
+  +alignment = operand_alignment(instruction);
+  => memory_fault_test: 1235 1235 1235 1235 1235 1235 failures
+
+a_offset (native/translate/translator.cpp)
+  -if (const uint32_t offset = static_cast<uint32_t>(at.offset) % multiple) {
+  +if (const uint32_t offset = 0) {
+  => memory_fault_test: 214 214 214 214 214 214 failures
+
+a_constant (native/translate/translator.cpp)
+  -a.b(runtime_exit(ExitReason::fault));
+  +;
+  => memory_fault_test: 216 216 216 216 216 216 failures
+
+a_kind (native/translate/runtime.cpp)
+  -operand_alignment(instruction) ? FaultKind::general_protection
+  +false ? FaultKind::general_protection
+  => memory_fault_test: 3518 3518 3518 3518 3518 3518 failures
+
+a_late (native/translate/translator.cpp)
+  -check_alignment(memory, at);
+  -a.ldr_v(target, at.base, at.offset, size);
+  +a.ldr_v(target, at.base, at.offset, size);
+  +check_alignment(memory, at);
+  => memory_fault_test: 1631 1631 1631 1631 1631 1631 failures
+
+a_probe (native/translate/translator.cpp)
+  -if (wide && !alignment)
+  +if (wide)
+  => memory_fault_test: 70 70 70 70 70 70 failures
+
+a_known_size (native/translate/translator.cpp)
+  -known.multiple >= multiple &&
+  +known.multiple &&
+  => memory_fault_test: 1 1 1 1 1 1 failures
+
+a_known_offset (native/translate/translator.cpp)
+  -&& (offset - known.offset) % multiple == 0)
+  +)
+  => memory_fault_test: 3 3 3 3 3 3 failures
+
+a_forget (native/translate/translator.cpp)
+  -forget_written(*current);
+  => memory_fault_test: 6 6 6 6 6 6 failures
+
+a_forget_first (native/translate/translator.cpp)
+  -aligned[target.reg >= high_byte_base ? target.reg - high_byte_base : target.reg] = {};
+  +;
+  => memory_fault_test: 2 2 2 2 2 2 failures
+
+a_forget_vector (native/translate/translator.cpp)
+  -aligned[target.reg] = {};
+  +;
+  => memory_fault_test: 1 1 1 1 1 1 failures
+
+a_forget_compare (native/translate/translator.cpp)
+  -&&
+  -!string_compare_supported(instruction)) {
+  +) {
+  => memory_fault_test: 1 1 1 1 1 1 failures
 
 core_probe (native/translate/x87.cpp)
-  -if ((address ^ (address + 9)) >> 12)
   -memory.probe((address + 9) & ~uint64_t(4095));
-  => memory_fault_test: 5 5 5 5 5 5 failures
+  => memory_fault_test: 6 6 6 6 6 6 failures
+
+core_probe_first (native/translate/x87.cpp)
+  -memory.probe(address);
+  => memory_fault_test: 7 7 7 7 7 7 failures
 
 resumed_flags (native/hvf/vcpu.cpp)
   -set_reg(HV_REG_CPSR, el0t | (registers.nzcv & flags));
   +set_reg(HV_REG_CPSR, el0t);
-  => hvf_memory_fault_test: 3626 failures at stage 2, 3630 failures at stage 1
+  => hvf_memory_fault_test: 4007 failures at stage 2, 4011 failures at stage 1
 
 faulting_flags (native/hvf/vcpu.cpp)
   -HV_SYS_REG_SPSR_EL1
   +HV_REG_CPSR
-  => hvf_memory_fault_test: 0 failures at stage 2, 6582 failures at stage 1
+  => hvf_memory_fault_test: 0 failures at stage 2, 6980 failures at stage 1
 
 store_or_load (native/hvf/vcpu.cpp)
   -if (!on_fault(registers, address, syndrome & write_not_read))

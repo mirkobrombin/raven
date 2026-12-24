@@ -120,3 +120,92 @@ write rcpc run 16: 2025.5 ns per block, 342238 blocks, 1223745 instructions, 905
 write rcpc run 17: 2107.8 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
 write rcpc run 18: 2087.3 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
 write rcpc run 19: 1973.8 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+
+translate_cost notepad++.exe 20 again, load average 56 to 63, the two builds at the same time: before = 46b55865, after = with the checks
+of operands that are not aligned and the exact address of a fault
+before hardware run 0: 1590.2 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 1: 1671.3 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 2: 1685.6 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 3: 1672.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 4: 1694.2 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 5: 1681.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 6: 1617.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 7: 1611.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 8: 1602.4 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 9: 1681.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 10: 1666.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 11: 1627.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 12: 1682.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 13: 1668.5 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 14: 1713.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 15: 1611.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 16: 1680.5 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 17: 1708.3 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 18: 1727.6 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before hardware run 19: 1697.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2859751 bytes of origins
+before rcpc run 0: 1804.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 1: 1916.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 2: 1947.8 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 3: 1939.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 4: 1923.6 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 5: 1964.2 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 6: 1919.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 7: 1911.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 8: 1933.0 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 9: 1894.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 10: 1900.6 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 11: 1828.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 12: 1898.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 13: 1878.3 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 14: 1856.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 15: 1880.4 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 16: 1887.3 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 17: 1946.8 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 18: 1958.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+before rcpc run 19: 1911.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3771500 bytes of origins
+after hardware run 0: 1641.1 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 1: 1736.8 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 2: 1732.8 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 3: 1750.0 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 4: 1734.5 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 5: 1732.2 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 6: 1670.0 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 7: 1663.4 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 8: 1688.1 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 9: 1749.5 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 10: 1690.2 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 11: 1696.6 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 12: 1734.6 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 13: 1741.6 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 14: 1749.6 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 15: 1685.7 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 16: 1755.5 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 17: 1763.6 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 18: 1782.8 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after hardware run 19: 1643.0 ns per block, 342238 blocks, 1223745 instructions, 6475543 host words, 2868331 bytes of origins
+after rcpc run 0: 1917.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 1: 1972.5 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 2: 1971.0 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 3: 1964.5 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 4: 1997.8 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 5: 1955.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 6: 1975.5 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 7: 1951.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 8: 1974.5 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 9: 1939.7 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 10: 1916.5 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 11: 1950.7 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 12: 1952.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 13: 1920.4 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 14: 1944.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 15: 1949.1 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 16: 1991.8 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 17: 2017.7 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 18: 1963.0 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+after rcpc run 19: 1879.6 ns per block, 342238 blocks, 1223745 instructions, 9078376 host words, 3776912 bytes of origins
+
+translate_bench GUEST_DIRECTORY OUTPUT_DIRECTORY notepad++.exe 1 (rcpc), the same two builds
+before sweep of notepad++.exe: 342238 blocks, 1223745 guest instructions, 9055368 host words (7.40 per instruction), 4550878 of 4557500 code bytes translated (99.9%), 250033 LDAPR, 226274 STLR, 415083 alignment checks
+before ahead-of-time cache of notepad++.exe: 49.7 MiB
+after sweep of notepad++.exe: 342238 blocks, 1223745 guest instructions, 9078376 host words (7.42 per instruction), 4550878 of 4557500 code bytes translated (99.9%), 250033 LDAPR, 226274 STLR, 415083 alignment checks
+after ahead-of-time cache of notepad++.exe: 49.8 MiB

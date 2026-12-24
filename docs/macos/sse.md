@@ -400,7 +400,6 @@ exits all 2105 string compare cases did (PROVEN).
 - **DE** is never set.
 - **Unmasked exceptions:** MXCSR's masks are ignored, so an unmasked exception does not raise #XM. Arm traps them only with FPCR's
   trap enables, which are left clear.
-- **Alignment:** packed memory operands that are not 16-byte aligned do not raise #GP as on x86. The address is used as it is.
 - **movntps, movntpd and movntdq** are plain stores; the non-temporal hint is dropped.
 - **ARM64EC native code's FPSR flags** end up in MXCSR, as they would with one shared state; a native change of FPCR.RMode does not
   reach `CpuState::mxcsr` until the guest's next ldmxcsr, so stmxcsr can report the old RC.

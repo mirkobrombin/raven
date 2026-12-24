@@ -562,8 +562,9 @@ What the guest looks like then, compared with the state before the instruction:
 - General registers, XMM, YMM, MXCSR, the x87 state and memory are the same. Going on at rip once the page is accessible leaves what a
   run without a fault leaves. A store in two parts across two pages (80 bits, 256 bits) asks for write access to the second page before it
   writes the first part.
-- The address is in the operand and on a page that faulted, but not always the first such byte: a 256-bit load takes its upper half
-  first and a 256-bit store asks for its first and its last byte before it writes, so it can be up to 30 bytes further on.
+- The address is the first byte of the operand on a page that faults, as on x86: a 256-bit load takes its lower half first, and a store
+  asks for its first byte and then for the first one on the second page. A bit test, `maskmovdqu`, `fnstenv`, `fnsave` and `frstor` have
+  another byte of the operand ("On x86 CPUs" below).
 - **Flags no instruction reads before another sets them are not computed**, so they may have any value. Going on is still right, and a
   handler that prints or edits EFLAGS sees them wrong. Computing them at every access would undo the liveness pass.
 - A `rep` string instruction and a gather keep the elements done, with RCX, RSI, RDI or the mask to match, as on x86. A mask element that
@@ -572,28 +573,35 @@ What the guest looks like then, compared with the state before the instruction:
 
 PROVEN by `translate_memory_fault` (in this process, under each memory ordering) and `hvf_memory_fault` (in a vCPU, stage 1 and stage 2
 faults): one instruction of each of 3794 shapes, from the decoder's corpus and from a walk through all opcodes, with its operand on an
-unreadable page, on a read-only one and across two pages, after code that leaves C in either form. 17441 runs faulted in this process
-under each ordering, 17057 more with every block out of a cache file, and in the vCPU 17441 at stage 2 and 17456 at stage 1, no failure.
-With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 36 changes in
-`fault-data/mutations.txt`; that one changes nothing a fault can see.
+unreadable page, on a read-only one and across two pages, one of them or both protected, after code that leaves C in either form. 19379
+runs faulted in this process under each ordering, 18995 more with every block out of a cache file, and in the vCPU 19379 at stage 2 and
+19394 at stage 1, no failure. With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 56
+changes in `fault-data/mutations.txt`; that one changes nothing a fault can see.
 
-**On x86 CPUs** (Linux runners: an AMD EPYC of family 26 with `native/translate/testdata/x86_fault_replay.c`, what it did differently in
-`fault-data/x86_replay.txt`; before it one of family 25 with an earlier version of that program): the same 25632 cases give 16248 page faults, 16015 of them where the translator
-has one. PROVEN there:
+**On x86 CPUs** (Linux runners with `native/translate/testdata/x86_fault_replay.c`: AMD EPYC 9V74 and 9V45, what they did differently in
+`fault-data/x86_replay.txt`, the same on both; Intel Xeon Platinum 8370C and 8573C, `fault-data/x86_replay_intel.txt`, the same on both):
+the same 33128 cases give 19613 page faults, 19379 of them where the translator has one. PROVEN on the EPYCs:
 
-- All are at the instruction the translator names, and at 15990 the registers, XMM, YMM, x87 state and memory are those it leaves,
+- All are at the instruction the translator names, and at 19354 the registers, XMM, YMM, x87 state and memory are those it leaves,
   string instructions and gathers part way included. In 24 the operand of `fnstenv` or `fnsave` goes on to a page that faults: the
   translator has stored what comes before, the CPU nothing. The last one is the mask above.
 - Read or write is the same in all. The tests hold every fault to the CPUs' answers, 991 kinds of case on which the two agree
-  (`testdata/x86_fault_access.txt`). With the host's own answer alone 2571 of the 17441 would fail (`w_host` in the mutations).
-- The address is the same in 14616. The others are 256-bit operands and those of `bt` and its kin, `maskmovdqu`, `fnstenv`, `frstor` and
-  `fnsave`: at most 16 bytes too high or 54 too low, and in the operand.
-- In 1426 cases x86 raises #GP for a legacy SSE or aligned AVX operand that is not aligned, where the translator goes by the page
-  (an open item, [sse.md](sse.md) and [avx.md](avx.md)). In 233 it faults and the translator does not: "Not covered" below.
-- Going on after the fault leaves the CPU with what no fault leaves, but for 30 cases of `fnstenv` and `fnsave`: 12 bytes, those with the
+  (`testdata/x86_fault_access.txt`). With the host's own answer alone 3068 of the 19379 would fail (`w_host` in the mutations).
+- The address is the same in 19084, all those of 256-bit operands among them. The others are operands of `bt` and its kin,
+  `maskmovdqu`, `fnstenv`, `frstor` and `fnsave`: at most 7 bytes too high or 54 too low, and in the operand.
+- In 234 cases x86 faults and the translator does not: "Not covered" below. In 63 `ldmxcsr` raises #GP for reserved bits in what it
+  loads, and the translator does not ([sse.md](sse.md)).
+- Going on after the fault leaves the CPU with what no fault leaves, but for 36 cases of `fnstenv` and `fnsave`: 12 bytes, those with the
   address of the last x87 instruction and operand, are 0 (INFERRED: the signal's frame does not keep them).
 
-An Intel CPU did not run them: NOT verified.
+The Xeons fault and raise #GP in the same cases as the EPYCs, with the same answers in `x86_fault_access.txt`. They differ in three
+things (PROVEN), and in the first two the translator does as the EPYCs:
+
+- At 65 faults more the state is another: `fstp` of 80 bits across two pages has written the bytes on the first (20 cases), and a gather
+  has already written out in full the elements of its mask, and cleared the upper halves of mask and destination at 128 bits (45).
+- In 42 cases more the address is another: with a masked load or store the Xeons can name a byte up to 15 further on.
+- Going on in those 36 cases of `fnstenv` and `fnsave` leaves 3 bytes other than no fault does, where the EPYCs leave 7 (one fewer in one
+  case on both).
 
 The work found six defects in the code before it, all fixed with it:
 
@@ -628,8 +636,33 @@ Not covered:
 - Native thunks and ARM64EC stubs that read or write the guest's stack: `leave_at_fault` returns false.
 - `prefetch` hints, `nop` with a memory operand, and `rcl` or `rcr` of 8 or 16 bits by an immediate that rotates all the way round have no
   host access. x86 would fault on the last. A bit test touches the byte with the bit alone, `fldenv` skips the last fields and a shift
-  by a CL of 0 does nothing, where x86 may fault.
+  or rotate by 0, from CL or an immediate, does nothing, where x86 may fault.
+- An access to a non-canonical address ends as a page fault, where x86 raises #GP (INFERRED from the architecture, no case has one).
 - Turning the exit into a Windows exception.
+
+**Operands that are not aligned.** x86 raises #GP, whatever the page allows, for a 16-byte memory operand of a legacy SSE instruction
+that is not on a multiple of 16, but for movups, movupd, movdqu, lddqu, the string compares and `maskmovdqu`. Of the VEX instructions
+only the aligned moves do (vmovaps, vmovapd, vmovdqa, vmovntps, vmovntpd, vmovntdq, vmovntdqa), for 16 or 32 bytes. The run then ends
+with `ExitReason::fault` and `FaultKind::general_protection` at the instruction, before anything changed; the flags nothing reads are as
+unknown as at a page fault. `operand_alignment` says which instructions and how much.
+
+- **The check** is an `and` and a `cbnz` before the first access, with an `add` when the displacement is no multiple of the operand's
+  size. An address the translator knows needs none, nor does an access whose base register an earlier check in the block has covered and
+  nothing has written since (`BlockTranslator::aligned`): of the registers a prologue saves with movaps, the first is checked.
+- An aligned 256-bit store lies on one page, so it no longer asks for write access first.
+
+PROVEN by the same two tests: 3518 runs raise #GP under each ordering, out of a cache file and in the vCPU too, with the operand on
+accessible pages and on protected ones, and through gs with a base that is no multiple of 16. Two AMD and two Intel CPUs raise it in the
+same 3518 cases, with the same registers and memory, and in no other but those of `ldmxcsr` above. The tests take which instructions do
+it from those CPUs' answers (175 kinds of case, "aligned" in `testdata/x86_fault_access.txt`), not from `operand_alignment`.
+
+What this and the exact address cost together: 0.4% more host words over `notepad++.exe` under `hardware` and 0.3% under `rcpc`, 1.03 and
+1.02 times the translation time, a cache file of 49.8 MiB instead of 49.7 (`fault-data/translate_cost.txt`). In a vCPU, the fastest of 30
+runs of `fault-data/operand_cost.c` (`fault-data/operand_cost.txt`, load average about 40):
+
+- the check: a loop over three aligned streams with one vector per iteration takes 1.62 times as long, the same loop unrolled four times,
+  where one check per stream is left, 0.99;
+- the exact address: a copy and an addition of 32 bytes at a time that are not aligned, which have no check, take 1.04 and 1.03.
 
 ## Memory ordering (TSO)
 

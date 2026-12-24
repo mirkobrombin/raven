@@ -136,8 +136,9 @@ that xsave has the same is INFERRED from the SDM.
 ## State
 
 - **YMM upper halves are `CpuState::ymm_high[16][2]`**, beside `xmm`, and stay there while translated code runs. The low halves
-  remain v0-v15. A 256-bit instruction loads the upper halves it reads into v20-v23 (free: the SSE code uses v16-v19), runs the SSE
-  code on them and stores the result's upper half back. So the trampolines, the native thunks and the vCPU exits do not move them.
+  remain v0-v15. A 256-bit instruction loads the upper halves it reads into v20-v23, and the lower half of its memory operand into
+  v24 (free: the SSE code uses v16-v19), runs the SSE code on them and stores the result's upper half back. So the trampolines, the
+  native thunks and the vCPU exits do not move them.
 - **x86's rules**, each PROVEN by the `transitions` family (300 cases; every case starts with nonzero upper halves in all sixteen
   registers, so clearing and keeping differ):
   - a VEX.128 instruction that writes an XMM register clears bits 255:128 of its YMM register;
@@ -145,23 +146,24 @@ that xsave has the same is INFERRED from the SDM.
   - VEX scalar instructions take bits 127:32 (or 127:64) from the first source and clear 255:128;
   - vzeroupper clears all sixteen upper halves; vzeroall clears all of every register;
   - comis and ucomis write no vector register and keep them (PROVEN by the `compare` family, not `transitions`).
-- **A memory operand that faults changes nothing.** x86 faults are restartable: an instruction that raises #PF has written no
-  register and, for a store, no byte, even when its 32 bytes cross into an unmapped page (INFERRED from the SDM's description of faults
-  as reported before the instruction executes; no split access was faulted on the EPYC). So every load of a 256-bit instruction (both
-  halves of a memory operand, both FMA3 forms) comes before its first write to the destination (the halves' results wait in v20-v23);
-  and a 32-byte store first probes its first and last byte with `staddb wzr` (an atomic add of zero, which
-  needs write access and changes nothing even with another thread writing), then stores. PROVEN by `hvf_avx_fault` in a vCPU, with
-  the operand straddling an unmapped page: `vaddps ymm1, ymm1, [rax]` and `vfmadd231ps ymm1, ymm2, [rax]` with the low half
-  unmapped leave every upper half as it was, `vmovups [rax], ymm1` with the upper half unmapped writes no byte. Before the fix
-  (test `9a1bfce5`) all three failed: `an upper half changed before the fault`, `memory was written before the fault`. The low halves,
-  this process and 16-byte SSE stores across a page are covered since by `translate_memory_fault` and `hvf_memory_fault`, which compare
-  all registers and memory ([translation.md](translation.md)). An Arm store that crosses a page may be partly performed before it faults;
-  on the M5 none was.
+- **A memory operand that faults changes nothing.** x86 faults are restartable: a 256-bit instruction that raises #PF has written no
+  register and, for a store, no byte, even when its 32 bytes cross into an unmapped page (PROVEN on two AMD EPYCs and two Intel Xeons,
+  [translation.md](translation.md); gathers keep the elements done). So every load of a 256-bit instruction (both halves of a memory
+  operand, both FMA3 forms) comes before its first write to the destination (the halves' results wait in v20-v24) and before its first
+  operation, which could raise a flag of MXCSR; the lower half comes first, so that the address of the fault is x86's. A 32-byte store
+  first probes its first byte and the last one on a multiple of 32, where a second page would start, with `staddb wzr` (an atomic add of
+  zero, which needs write access and changes nothing even with another thread writing), then stores; the aligned moves, which lie on one
+  page, only store. PROVEN by `hvf_avx_fault` in a vCPU, with the operand straddling an unmapped page: `vaddps ymm1, ymm1, [rax]` and
+  `vfmadd231ps ymm1, ymm2, [rax]` with the low half unmapped leave every upper half as it was, `vmovups [rax], ymm1` with the upper half
+  unmapped writes no byte. Before the fix (test `9a1bfce5`) all three failed: `an upper half changed before the fault`, `memory was
+  written before the fault`. The low halves, this process and 16-byte SSE stores across a page are covered since by
+  `translate_memory_fault` and `hvf_memory_fault`, which compare all registers and memory ([translation.md](translation.md)). An Arm
+  store that crosses a page may be partly performed before it faults; on the M5 none was.
 - **ARM64EC.** The ARM64EC ABI page (learn.microsoft.com/en-us/windows/arm/arm64ec-abi, 2025-11-06) maps registers through the x64
   `CONTEXT` and says "x13, x14, x23, x24, x28, and v16 through v31 have no representation and, thus, can't be used in Arm64EC"; it
   says nothing of YMM or AVX. Microsoft's x64 calling convention page (2025-03-19) says "When present, the upper portions of
   YMM0-YMM15 and ZMM0-ZMM15 are also volatile". So (INFERRED from both): native ARM64EC code cannot see or change the upper halves,
-  any value is valid across a call to it, and keeping them in CpuState meets the ABI; v20-v23 are scratch inside one translated
+  any value is valid across a call to it, and keeping them in CpuState meets the ABI; v20-v24 are scratch inside one translated
   instruction, which ARM64EC code never interrupts. Not run against Windows (NOT verified).
 
 ## Instructions
@@ -179,7 +181,7 @@ that xsave has the same is INFERRED from the SDM.
 | Permutes | vpermilps, vpermilpd by imm8 or by a selector vector | ins per element (imm8), tbl on byte indices built from the selector's bits |
 | Blends by a register | vblendvps, vblendvpd (128 and 256), vpblendvb (128) | the SSE code with the selector named by imm8 bits 7:4; its upper half from CpuState |
 | Compare predicates | vcmpps, vcmppd, vcmpss, vcmpsd with predicates 0-31 | predicate 8 inverts the unordered result, 16 swaps which predicates signal: quiet lt and le compare NaN-free copies; signaling eq and unord add an fcmge whose result is unused |
-| Masked moves | vmaskmovps, vmaskmovpd (load and store), vmaskmovdqu | a branch per element around its access, so a masked-off element is never touched; a store probes the bytes it will write first |
+| Masked moves | vmaskmovps, vmaskmovpd (load and store), vmaskmovdqu | a branch per element around its access, so a masked-off element is never touched; a store probes the elements it will write first |
 | Conversions at 256 bits | vcvtps2pd, vcvtdq2pd ymm from 16 bytes; vcvtpd2ps, vcvtpd2dq, vcvttpd2dq xmm from 32 | the SSE conversion on each half |
 | Approximations | rcpps, rsqrtps, rcpss, rsqrtss and their VEX forms | exact fdiv (and fsqrt), denormal inputs to signed infinities, tiny reciprocals to signed zeros, FPSR put back |
 | AVX2, within lanes | the 256-bit integer forms of maps 0F 38 and 0F 3A, vpblendd (as blendps) | the SSE code per half; vmpsadbw takes the upper half's offsets from imm8 bits 5:3 |
@@ -246,7 +248,8 @@ that xsave has the same is INFERRED from the SDM.
   ordering), 0 failures; `hvf_avx` 8488 cases, 0 failures.
 - **Legacy alignment.** x86 raises #GP for a legacy 16-byte operand that is not 16-byte aligned; Rosetta does not check. The first
   sse3 cases had unaligned movsldup and movshdup operands: the EPYC's oracle crashed (`Segmentation fault`) where Rosetta ran them;
-  the generator now aligns them (`4b9229b9`). The translator does not raise #GP either (open item).
+  the generator now aligns them (`4b9229b9`). The translator raises #GP too since translator_version 50
+  ([translation.md](translation.md), "Operands that are not aligned").
 - **`x86_avx.py`** writes 5788 cases in its first families, each family with a seed of its own: moves 500, transitions 300, arithmetic 900, logic 200,
   compare 500, integer 700, shuffle 400, lanes 400, fma 1200, convert 400, and 288 deterministic `fma edges` (every FMA3 form, ss and
   sd, on a NaN in each position, signaling and quiet, inf times 0 plus a QNaN, exact cancellation, results at the smallest normal,
@@ -414,7 +417,6 @@ port (NOT verified).
 - **Addressing** of 32-byte operands beyond `[r15 + displacement]` (see Tests).
 - **Not translated:** F16C (0 in the corpus), BMI1, BMI2, LZCNT, vldmxcsr's reserved bits (as ldmxcsr), legacy maskmovdqu.
 - **The x86-64 baseline bits** include MMX and FXSR, whose instructions are not translated yet.
-- **Alignment:** vmovaps and the other aligned forms, and legacy 16-byte operands, do not raise #GP on a misaligned address.
 - **New A64 encodings** (fmla, fmls, fneg, the four-operand FMA forms, tbl, the compares against zero) are proven by the oracle, not
   by `a64_emitter_test`.
 - **The Linux build** was not run (NOT verified).
