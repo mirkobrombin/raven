@@ -837,3 +837,93 @@ static void hear_chat(session *self, const received *what)
 	hand_over(self, number(what, 8), number(what, 12), text, 0, number(what, 16) & DPSEND_GUARANTEED, CHAT);
 	give_back(text);
 }
+
+void hear(session *self, const BYTE *bytes, DWORD size, const SOCKADDR_IN *from)
+{
+	const received what = {bytes, size, *from};
+	const WORD command = (WORD)number(&what, 4);
+	if (number(&what, 0) != SIGNATURE || size < 8) {
+		hear_player(self, &what, 0);
+		return;
+	}
+	switch (command) {
+	case SESSIONS_REPLY: hear_found(self, &what); return;
+	case FIND_SESSIONS: hear_look(self, &what); return;
+	case ID_REPLY:
+		if (self->expects == ID_REPLY) {
+			self->answer = number(&what, 8);
+			answer_question(self, (HRESULT)number(&what, 44));
+		}
+		return;
+	case JOIN_REFUSED:
+		if (self->expects == ROSTER)
+			answer_question(self, (HRESULT)number(&what, 8));
+		return;
+	case ROSTER: case PLAYERS_REPLY: hear_roster(self, &what, command == PLAYERS_REPLY); return;
+	case SURE_PIECE: case PIECE: hear_piece(self, &what, command == SURE_PIECE); return;
+	case PIECE_KEPT: hear_kept(self, &what); return;
+	}
+	if (!self->open || self->lost)
+		return;
+	switch (command) {
+	case LIST_PLAYERS:
+		if (self->hosting) {
+			const joiner to = {.place = *from};
+			send_roster(self, &to);
+		}
+		break;
+	case WANTS_PLAYER: case WANTS_GROUP: hear_wish(self, &what, command == WANTS_GROUP); break;
+	case JOIN: hear_join(self, &what); break;
+	case NEW_MACHINE: hear_machine(self, &what); break;
+	case MACHINE_KNOWN: hear_known(self, &what); break;
+	case NEW_PLAYER: case STILL_THERE: hear_new(self, &what, FALSE, command == NEW_PLAYER); break;
+	case NEW_GROUP: hear_new(self, &what, TRUE, FALSE); break;
+	case PLAYER_GONE: hear_gone(self, number(&what, 12), from); break;
+	case GROUP_GONE: hear_gone(self, number(&what, 16), from); break;
+	case PLAYER_IN_GROUP: case PLAYER_OUT_OF_GROUP:
+		hear_group_change(self, number(&what, 16), number(&what, 12), FALSE, command == PLAYER_IN_GROUP);
+		break;
+	case GROUP_IN_GROUP: case GROUP_OUT_OF_GROUP:
+		hear_group_change(self, number(&what, 16), number(&what, 12), TRUE, command == GROUP_IN_GROUP);
+		break;
+	case PLAYER_DATA: case GROUP_DATA: hear_data(self, &what, command == GROUP_DATA); break;
+	case PLAYER_RENAMED: case GROUP_RENAMED: hear_name(self, &what, command == GROUP_RENAMED); break;
+	case SESSION_CHANGED: hear_change(self, &what); break;
+	case PING: case PONG: hear_ping(self, &what, command == PONG); break;
+	case YOU_ARE_DEAD:
+		if (!self->hosting)
+			lose_session(self);
+		break;
+	case WRAPPED: hear_player(self, &what, 8); break;
+	case CHAT: hear_chat(self, &what); break;
+	case FORWARD: case FORWARD_SURELY: hear_forward(self, &what, command == FORWARD_SURELY); break;
+	case FORWARDED: {
+		const DWORD at = number(&what, 16);
+		if (at > 16 && at < size && !holds_forward(bytes + at, size - at))
+			hear(self, bytes + at, size - at, from);
+		break;
+	}
+	case I_AM_HOST: hear_host(self, &what); break;
+	}
+}
+
+/* ---- time ---- */
+
+void look_for_sessions(session *self)
+{
+	SOCKADDR_IN to = {AF_INET, htons(PORT_OF_HOSTS)};
+	letter what;
+	DWORD at;
+	if (!*self->place)
+		to.sin_addr.s_addr = INADDR_BROADCAST;
+	else if (FAILED(resolve(self->place, &to)))
+		return;
+	to.sin_port = htons(PORT_OF_HOSTS);
+	start_letter(&what, FIND_SESSIONS);
+	put(&what, &self->looked_for, sizeof self->looked_for);
+	at = put_number(&what, 0);
+	put_number(&what, self->look_flags);
+	set_number(&what, at, put_text(&what, self->look_password));
+	send_letter(self, &what, &to, FALSE);
+	self->look_last = GetTickCount();
+}
