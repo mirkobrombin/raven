@@ -96,3 +96,98 @@ static HRESULT advise(REFERENCE_TIME due, REFERENCE_TIME period, HANDLE event, B
 	*cookie = (DWORD_PTR)made;
 	return S_OK;
 }
+
+static HRESULT WINAPI clock_once(IReferenceClock *self, REFERENCE_TIME base, REFERENCE_TIME after, HEVENT event, DWORD_PTR *cookie)
+{
+	(void)self;
+	return cookie ? advise(base + after, 0, (HANDLE)event, FALSE, cookie) : E_POINTER;
+}
+
+static HRESULT WINAPI clock_again(IReferenceClock *self, REFERENCE_TIME start, REFERENCE_TIME period, HSEMAPHORE semaphore, DWORD_PTR *cookie)
+{
+	(void)self;
+	return !cookie ? E_POINTER : period <= 0 ? E_INVALIDARG : advise(start, period, (HANDLE)semaphore, TRUE, cookie);
+}
+
+static HRESULT WINAPI clock_stop(IReferenceClock *self, DWORD_PTR cookie)
+{
+	(void)self;
+	if (!cookie)
+		return S_FALSE;
+	((advice *)cookie)->over = TRUE;
+	drop_advice((advice *)cookie);
+	return S_OK;
+}
+
+static IReferenceClockVtbl clock_table = {clock_query, clock_reference, clock_release, clock_time, clock_once, clock_again, clock_stop};
+static IReferenceClock clock = {&clock_table};
+
+IReferenceClock *the_clock(void) { return &clock; }
+
+/* ---- IDirectMusicBuffer ---- */
+
+/* An event in a buffer: its bytes follow, up to a multiple of eight. */
+typedef struct {
+	DWORD size, group;
+	REFERENCE_TIME after;
+	DWORD structured, unused;
+} packed_event;
+
+typedef struct {
+	thing thing;
+	DWORD room, used, at;
+	REFERENCE_TIME start;
+	GUID format;
+	BYTE data[];
+} buffer;
+
+static buffer *of_buffer(IDirectMusicBuffer *self) { return (buffer *)self; }
+static DWORD step_of(DWORD size) { return sizeof(packed_event) + ((size + 7) & ~7u); }
+
+static HRESULT WINAPI buffer_flush(IDirectMusicBuffer *self)
+{
+	of_buffer(self)->used = of_buffer(self)->at = 0;
+	of_buffer(self)->start = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_total(IDirectMusicBuffer *self, REFERENCE_TIME *out)
+{
+	const buffer *const mine = of_buffer(self);
+	DWORD at = 0;
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	while (at < mine->used) {
+		const packed_event *const one = (const packed_event *)(mine->data + at);
+		*out = max(*out, one->after);
+		at += step_of(one->size);
+	}
+	return S_OK;
+}
+
+static HRESULT pack(buffer *mine, REFERENCE_TIME time, DWORD group, const BYTE *data, DWORD size, BOOL structured)
+{
+	packed_event *const made = (packed_event *)(mine->data + mine->used);
+	if (!size)
+		return E_INVALIDARG;
+	if (size > mine->room || step_of(size) > mine->room - mine->used)
+		return DMUS_E_BUFFER_FULL;
+	if (!mine->used)
+		mine->start = time;
+	made->size = size;
+	made->group = group;
+	made->after = time - mine->start;
+	made->structured = structured;
+	memcpy(made + 1, data, size);
+	mine->used += step_of(size);
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_short(IDirectMusicBuffer *self, REFERENCE_TIME time, DWORD group, DWORD message)
+{
+	const BYTE status = (BYTE)message;
+	if (status < 0x80)
+		return DMUS_E_INVALID_EVENT;
+	return pack(of_buffer(self), time, group, (const BYTE *)&message, status >= 0xc0 && status < 0xe0 ? 2 : status >= 0xf0 ? 1 : 3, TRUE);
+}
