@@ -347,3 +347,90 @@ static HRESULT WINAPI performance_play(IDirectMusicPerformance8 *face, IDirectMu
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI performance_play_more(IDirectMusicPerformance8 *face, IUnknown *source, WCHAR *name, IUnknown *transition, DWORD flags, __int64 when,
+	IDirectMusicSegmentState **out, IUnknown *from, IUnknown *way)
+{
+	performance *const self = of_performance(face);
+	segment *const segment = segment_of(source);
+	path *used, *own = NULL;
+	HRESULT status = S_OK;
+	(void)name, (void)transition;
+	if (out)
+		*out = NULL;
+	if (!segment)
+		return source ? E_INVALIDARG : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	used = path_of(self, way);
+	if (!way && flags & DMUS_SEGF_USE_AUDIOPATH && segment->config) {
+		DWORD type, channels;
+		read_config(segment->config, &type, &channels);
+		if (SUCCEEDED(status = new_path(self, type, channels, TRUE, &own)))
+			used = own;
+	}
+	if (SUCCEEDED(status))
+		status = play(self, segment, flags, when, used, from, out);
+	if (own)
+		thing_release(&own->thing);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT stop(performance *self, const segment *segment, const state *one, const path *way, LONGLONG when, DWORD flags)
+{
+	MUSIC_TIME time;
+	DWORD index;
+	const BOOL all = !segment && !one && !way;
+	EnterCriticalSection(&self->lock);
+	if (!self->ready) {
+		LeaveCriticalSection(&self->lock);
+		return DMUS_E_NO_MASTER_CLOCK;
+	}
+	time = given_time(self, when, flags);
+	if (flags & (DMUS_SEGF_GRID | DMUS_SEGF_BEAT | DMUS_SEGF_MEASURE | DMUS_SEGF_SEGMENTEND | DMUS_SEGF_MARKER | DMUS_SEGF_DEFAULT))
+		time = resolve(self, time, flags);
+	time = max(time, music_now(self));
+	for (index = 0; index < self->state_count; ++index) {
+		state *const each = self->states[index];
+		if (!all && each != one && each->segment != segment && (!way || each->path != way))
+			continue;
+		end_state(each, time);
+		/* All at once is what a program wants that names nothing. */
+		if (all && !when) {
+			DWORD block;
+			for (block = 0; block < self->block_count; ++block)
+				if (self->blocks[block].routes[0].engine)
+					engine_silence(self->blocks[block].routes[0].engine);
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	SetEvent(self->wake);
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_stop(IDirectMusicPerformance8 *self, IDirectMusicSegment *segment, IDirectMusicSegmentState *state, MUSIC_TIME time, DWORD flags)
+{
+	return stop(of_performance(self), segment_of((IUnknown *)segment), state_of((IUnknown *)state), NULL, time, flags & ~DMUS_SEGF_REFTIME);
+}
+
+static HRESULT WINAPI performance_stop_more(IDirectMusicPerformance8 *face, IUnknown *what, __int64 when, DWORD flags)
+{
+	performance *const self = of_performance(face);
+	const segment *const segment = segment_of(what);
+	const state *const state = state_of(what);
+	return stop(self, segment, state, what && !segment && !state ? path_of(self, what) : NULL, when, flags);
+}
+
+static HRESULT WINAPI performance_state(IDirectMusicPerformance8 *face, IDirectMusicSegmentState **out, MUSIC_TIME time)
+{
+	performance *const self = of_performance(face);
+	state *found;
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	found = self->ready ? leader_at(self, time ? time : music_now(self)) : NULL;
+	if ((*out = (IDirectMusicSegmentState *)found))
+		thing_reference(&found->thing);
+	LeaveCriticalSection(&self->lock);
+	return found ? S_OK : DMUS_E_NOT_FOUND;
+}
