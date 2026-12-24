@@ -281,13 +281,9 @@ bool NativeX86Loader::release(uint64_t handle)
 	const auto module = found->second.module;
 	const bool mapped_only = found->second.mapped_only;
 	held.erase(found);
-	if (started_hook && !mapped_only)
-		started_hook(*module, false);
-	if (call && module->image.entry && !mapped_only) {
-		const uint64_t arguments[] = {module->loaded.base(), 0, 0};
-		const auto result = call(module->loaded.base() + module->image.entry, arguments);
-		if (result.stop != NativeStop::returned)
-			throw result;
+	if (!mapped_only) {
+		drop_unreachable();
+		return true;
 	}
 	// A file mapped as data leaves the process with its last handle, so that the next load reads the file as it is then. A library that
 	// imports from it, bound to it by its name, keeps it.
@@ -297,13 +293,10 @@ bool NativeX86Loader::release(uint64_t handle)
 			return named != modules.all().end() && named->second.get() == module;
 		});
 	};
-	if (mapped_only && std::none_of(modules.all().begin(), modules.all().end(), imported)) {
-		if (tls)
-			tls->remove(*module);
-		if (unmapped_hook)
-			unmapped_hook(*module);
-		process.unmap_image(module->loaded.base());
-		modules.remove(*module);
+	if (std::none_of(modules.all().begin(), modules.all().end(), imported)) {
+		if (started_hook)
+			started_hook(*module, false);
+		unmap(*module);
 	}
 	return true;
 }
@@ -433,8 +426,10 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 				modules.remove(**item);
 			return 0;
 		}
-		if (loading.empty())
+		if (loading.empty()) {
+			hold_again(*root);
 			return root->loaded.base();
+		}
 		modules.bind_imports([&](const PEModule &module) { return std::find(loading.begin(), loading.end(), &module) != loading.end(); });
 		for (auto item = loading.rbegin(); item != loading.rend(); ++item) {
 			process.map_image((*item)->loaded);
@@ -502,6 +497,13 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			attached.push_back(*item);
 			if (started_hook)
 				started_hook(**item, true);
+		}
+		// The runtime's own components, which have no file or one beside the runtime, serve the process until it ends.
+		if (!only_map) {
+			const auto own = std::filesystem::read_symlink("/proc/self/exe").parent_path();
+			for (auto *module : order)
+				if (const auto folder = module->file.parent_path(); !module->file.empty() && folder != own && folder != own / "x86")
+					visiting.push_back(module);
 		}
 		if (key)
 			held[*key] = {root, 1, only_map};
