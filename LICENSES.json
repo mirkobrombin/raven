@@ -241,6 +241,7 @@
         "native/guest/raven-dpnet/programs.c",
         "native/guest/raven-dpnet/roster.c",
         "native/guest/raven-dpnet/search.c",
+        "native/guest/raven-dpnet/seat.c",
         "native/guest/raven-dpnet/server.c",
         "native/guest/raven-dpnet/session.h",
         "native/guest/raven-dpnet/settings.c",
