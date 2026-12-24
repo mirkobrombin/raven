@@ -575,8 +575,23 @@ PROVEN by `translate_memory_fault` (in this process, under each memory ordering)
 faults): one instruction of each of 3794 shapes, from the decoder's corpus and from a walk through all opcodes, with its operand on an
 unreadable page, on a read-only one and across two pages, one of them or both protected, after code that leaves C in either form. 19379
 runs faulted in this process under each ordering, 18995 more with every block out of a cache file, and in the vCPU 19379 at stage 2 and
-19394 at stage 1, no failure. With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 80
-changes in `fault-data/mutations.txt`; that one changes nothing a fault can see.
+19394 at stage 1, no failure. With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the first
+80 changes in `fault-data/mutations.txt`; that one changes nothing a fault can see.
+
+**Several threads.** The same two tests then run on four guest threads of one runtime: four vCPUs, two with their pages protected at each
+stage, and, under `rcpc` alone, four threads of this process with a runner that only the test has. PROVEN, no failure:
+
+- the cases on every thread at the same time, each thread with code, pages and registers of its own. Left to one thread are blocks out of
+  a cache file, addresses never mapped, and the `lock adc` that lost a race;
+- one block for all, 3000 times, each thread with the address of another instruction bad, or of none: all have their faults taken before
+  any goes on, so that what one leaves in another's place shows every time;
+- the same block 20000 times without waiting, while the threads drop its translation some 4900 times and run split locks. The vCPUs left
+  the guest because another asked them to, 1300 to 11000 times: fewer the busier the machine.
+
+The tests found no defect; a look at the code found one, the last but one under "Not covered" below. Eight changes that give one thread
+another's state, or take the lock out of `leave_at_fault`, go unseen with one guest thread. With four the tests fail for seven, and
+ThreadSanitizer reports the eighth, the lock (the last eight in `fault-data/mutations.txt`). It reports nothing in the code as it is, but
+does not see the accesses of translated code.
 
 **On x86 CPUs** (under Linux, with `native/translate/testdata/x86_fault_replay.c`: AMD EPYC 9V74 and 9V45 and Ryzen 9 3900X, what they
 did differently in `fault-data/x86_replay.txt`; Intel Xeon Platinum 8370C and 8573C and Xeon E5-2680 v4,
@@ -642,6 +657,9 @@ Not covered:
   AMD CPUs and 2576 on an Intel one, which disagree about masked moves of 32 bytes, `maskmovdqu` and `movsxd`). Windows keeps the
   last 64 KiB below 2^47 inaccessible (INFERRED), so a program has no memory such an operand could begin in.
 - A branch to an address that is not canonical ends at the target, as one to any address without code. x86 raises #GP (INFERRED).
+- `Runtime::Thread::run` decodes the instruction again to say which exception it raised (`FaultKind`). If another thread has rewritten it
+  since, the answer is about the new one: with the rewrite forced at that moment an #SS came back as #GP (tried once by hand, no test has
+  it). Page faults do not depend on it.
 - Turning the exit into a Windows exception.
 
 **Operands that are not aligned.** x86 raises #GP, whatever the page allows, for a 16-byte memory operand of a legacy SSE instruction
@@ -861,10 +879,11 @@ its cost per instruction matters far more there than for x64.
   instruction set.
 - **Native thunks:** integer arguments only, up to eight. They store XMM0 to XMM15 and MXCSR in CpuState, run the function with the
   host's FPCR and load XMM6 to XMM15 back after it ([sse.md](sse.md)).
-- **Threads:** one guest thread. The dispatcher, block maps and invalidation take no locks. Multi-threading needs:
-  - a lock around translation;
-  - stop-the-world, or epochs, for invalidation and chain patching;
-  - a per-thread `CpuState`.
+- **Threads:** in a VM a runtime has as many guest threads as there are vCPUs, each with its own `CpuState`. They run translated code at
+  the same time; translating, chaining and dropping blocks happen one at a time under the runtime's lock, and a drop makes every other
+  vCPU leave the guest (`Runtime::code_written`). In this process a runtime runs its first thread alone. Not there yet:
+  - more guest threads than vCPUs;
+  - changing a page's access while vCPUs run: `Vm::set_access` does no TLB maintenance.
 - **Test-only process model:** `TestProcess` (test-only) maps images with `mmap` hints and handles code-write faults in a SIGSEGV/SIGBUS
   handler. Invalidation running inside that handler is safe only because the fault comes from translated code. The final process
   model replaces it.

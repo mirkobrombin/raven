@@ -415,3 +415,44 @@ stage_1 (native/hvf/vcpu.cpp)
   -if (syndrome >> 26 == hvc_class && (syndrome & 0xffff) == 1) {
   +if (false) {
   => hvf_memory_fault_test: FAIL: guest exception: exit syndrome 0x5a000001, ESR_EL1 0x92000004, FAR_EL1 0x800000000040
+
+One change at a time to what belongs to one guest thread. In their parts with one guest thread neither test sees any of these; the numbers
+are the failures of the four threads, in this process and in vCPUs, in one run: they change from run to run.
+
+thread_write (native/translate/runtime.cpp)
+  fault_write is one variable for all threads
+  => memory_fault_test: 1036 966 1015 939 failures; hvf_memory_fault_test: 2080 1825 1947 2098 failures
+
+thread_state (native/translate/runtime.cpp)
+  -leave_translated_code(registers, state_memory.data.address, ExitReason::memory_fault, address);
+  +leave_translated_code(registers, runtime.first->state_memory.data.address, ExitReason::memory_fault, address);
+  => memory_fault_test: died; hvf_memory_fault_test: a guest exception on every thread
+
+thread_rip (native/translate/runtime.cpp)
+  -cpu.rip = block->guest + origin->guest;
+  +runtime.first->cpu.rip = block->guest + origin->guest;
+  => memory_fault_test: 28286 31046 31026 31213 failures; hvf_memory_fault_test: 33362 34448 34512 34367 failures
+
+thread_core (native/translate/runtime.cpp)
+  -cpu.core_return - 4
+  +runtime.first->cpu.core_return - 4
+  => memory_fault_test: died; hvf_memory_fault_test: a guest exception on every thread
+
+thread_saved (native/translate/runtime.cpp)
+  -load_registers(registers, cpu);
+  +load_registers(registers, runtime.first->cpu);
+  => memory_fault_test: 1962 1962 1962 1962 failures; hvf_memory_fault_test: 2156 2156 2156 2156 failures
+
+thread_lock (native/translate/runtime.cpp, leave_at_fault)
+  -std::lock_guard guard(runtime.lock);
+  => no failure. Built with -fsanitize=thread: memory_fault_test died after 8 reports of data races, hvf_memory_fault_test failed with 53;
+     none in two runs of each test with the lock.
+
+vcpu_registers (native/hvf/vcpu.cpp, take_fault)
+  -translate::HostRegisters registers;
+  +static translate::HostRegisters registers;
+  => hvf_memory_fault_test: 1 1 2 18 failures, a guest exception on three threads among them
+
+vcpu_exit (native/hvf/vcpu.cpp, take_fault)
+  syndrome and address are static
+  => hvf_memory_fault_test: 42 11 87 65 failures

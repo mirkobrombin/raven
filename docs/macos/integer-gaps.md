@@ -167,7 +167,7 @@ it, and claims about the ISA are marked:
   `hvf_locked` then loses no update at 2, 4 and 8 bytes, for `xadd`, a `cmpxchg` increment loop, an `xchg` spinlock, and an aligned
   8-byte `lock add` on bytes 8 to 15 from one vCPU against a split 4-byte `lock inc` on bytes 14 to 17 from the other (PROVEN). In
   process the runtime runs its first thread alone and cannot add others without a runner (runtime.h), so the runtime runs the
-  instruction with nothing to stop (INFERRED from that restriction; nothing in process can run two guest threads to test it). Host
+  instruction with nothing to stop (INFERRED from that restriction). Host
   code of other vCPUs (the runtime's own accesses for xsave or a division) is not stopped, which x86 does not order with a
   split lock either (INFERRED). Cost (measured once, rough: two vCPUs contending, setup included): 2.7 to 6.8 us per split operation
   against 0.02 us for the plain fallback before. The unaligned locked family checks both kinds, 64-byte aligned buffer, in process and
