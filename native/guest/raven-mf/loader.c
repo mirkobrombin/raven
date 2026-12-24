@@ -178,3 +178,71 @@ static void add_decoded(IRavenSource *raven, DWORD stream, IMFMediaType *wanted,
 	if (SUCCEEDED(raven->lpVtbl->Type(raven, stream, wanted, FALSE, &whole)))
 		add_offer(list, whole);
 }
+
+/* The usual types, for a sink that does not say what it wants. */
+static void add_usual(IRavenSource *raven, DWORD stream, offers *list)
+{
+	static const GUID *const usual[][2] = {
+		{&MFMediaType_Video, &MFVideoFormat_NV12}, {&MFMediaType_Video, &MFVideoFormat_YUY2}, {&MFMediaType_Video, &MFVideoFormat_RGB32},
+		{&MFMediaType_Video, &MFVideoFormat_ARGB32}, {&MFMediaType_Video, &MFVideoFormat_I420}, {&MFMediaType_Video, &MFVideoFormat_YV12},
+		{&MFMediaType_Audio, &MFAudioFormat_Float}, {&MFMediaType_Audio, &MFAudioFormat_PCM}
+	};
+	IMFMediaType *type;
+	UINT32 index;
+	if (FAILED(MFCreateMediaType(&type)))
+		return;
+	for (index = 0; index < ARRAYSIZE(usual); ++index) {
+		IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, usual[index][0]);
+		IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, usual[index][1]);
+		add_decoded(raven, stream, type, list);
+	}
+	IMFMediaType_Release(type);
+}
+
+static HRESULT add_source_types(IMFTopologyNode *node, IMFTopologyNode *next, DWORD input, offers *list)
+{
+	IMFMediaTypeHandler *handler;
+	IMFMediaSource *source;
+	IMFStreamDescriptor *stream;
+	IRavenSource *raven = NULL;
+	DWORD index, each;
+	HRESULT status = source_of(node, &source, &stream, &index);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(IMFMediaSource_QueryInterface(source, &IID_IRavenSource, (void **)&raven))) {
+		offers wanted = {.count = 0};
+		add_wanted(next, input, &wanted);
+		for (each = 0; each < wanted.count; ++each)
+			add_decoded(raven, index, wanted.types[each], list);
+		free_offers(&wanted);
+	}
+	if (SUCCEEDED(status = IMFStreamDescriptor_GetMediaTypeHandler(stream, &handler))) {
+		add_handler_types(handler, list);
+		IMFMediaTypeHandler_Release(handler);
+	}
+	if (raven) {
+		add_usual(raven, index, list);
+		raven->lpVtbl->Release(raven);
+	}
+	IMFStreamDescriptor_Release(stream);
+	IMFMediaSource_Release(source);
+	return status;
+}
+
+static HRESULT add_offers(IMFTopologyNode *node, DWORD output, IMFTopologyNode *next, DWORD input, offers *list)
+{
+	IMFTransform *transform;
+	IMFMediaType *type;
+	DWORD index;
+	HRESULT status;
+	if (kind_of(node) == MF_TOPOLOGY_SOURCESTREAM_NODE)
+		return add_source_types(node, next, input, list);
+	if (FAILED(status = transform_of(node, &transform)))
+		return status;
+	if (SUCCEEDED(IMFTransform_GetOutputCurrentType(transform, output, &type)))
+		add_offer(list, type);
+	for (index = 0; index < OFFERED && SUCCEEDED(IMFTransform_GetOutputAvailableType(transform, output, index, &type)); ++index)
+		add_offer(list, type);
+	IMFTransform_Release(transform);
+	return S_OK;
+}
