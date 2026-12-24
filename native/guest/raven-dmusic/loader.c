@@ -79,3 +79,90 @@ static void drop_entry(entry *entry)
 	if (entry->about.dwValidData & DMUS_OBJ_STREAM && entry->about.pStream)
 		IStream_Release(entry->about.pStream);
 }
+
+/* Adds what one description knows to another one. */
+static void merge(DMUS_OBJECTDESC *into, const DMUS_OBJECTDESC *from)
+{
+	const DWORD more = from->dwValidData & ~into->dwValidData;
+	if (more & DMUS_OBJ_OBJECT)
+		into->guidObject = from->guidObject;
+	if (more & DMUS_OBJ_CLASS)
+		into->guidClass = from->guidClass;
+	if (more & DMUS_OBJ_NAME)
+		lstrcpyW(into->wszName, from->wszName);
+	if (more & DMUS_OBJ_CATEGORY)
+		lstrcpyW(into->wszCategory, from->wszCategory);
+	if (more & DMUS_OBJ_FILENAME) {
+		lstrcpyW(into->wszFileName, from->wszFileName);
+		into->dwValidData |= from->dwValidData & DMUS_OBJ_FULLPATH;
+	}
+	if (more & DMUS_OBJ_VERSION)
+		into->vVersion = from->vVersion;
+	if (more & DMUS_OBJ_DATE)
+		into->ftDate = from->ftDate;
+	if (more & DMUS_OBJ_MEMORY) {
+		into->pbMemData = from->pbMemData;
+		into->llMemLength = from->llMemLength;
+	}
+	if (more & DMUS_OBJ_STREAM && from->pStream) {
+		into->pStream = from->pStream;
+		IStream_AddRef(into->pStream);
+	}
+	into->dwValidData |= more & ~DMUS_OBJ_FULLPATH;
+}
+
+/* ---- classes ---- */
+
+static class_rule *rule_of(loader *self, REFGUID identity, BOOL add)
+{
+	class_rule *grown;
+	DWORD index;
+	for (index = 0; index < self->rule_count; ++index)
+		if (same(&self->rules[index].identity, identity))
+			return &self->rules[index];
+	if (!add)
+		return NULL;
+	grown = self->rules ? LocalReAlloc(self->rules, (self->rule_count + 1) * sizeof *grown, LMEM_MOVEABLE) : LocalAlloc(LMEM_FIXED, sizeof *grown);
+	if (!grown)
+		return NULL;
+	self->rules = grown;
+	memset(&grown[self->rule_count], 0, sizeof *grown);
+	grown[self->rule_count].identity = *identity;
+	return &grown[self->rule_count++];
+}
+
+static BOOL is_cached(loader *self, REFGUID identity)
+{
+	const class_rule *const all = rule_of(self, &GUID_DirectMusicAllTypes, FALSE), *const own = rule_of(self, identity, FALSE);
+	return own ? !own->uncached : !all || !all->uncached;
+}
+
+/* ---- reading ---- */
+
+static BYTE *read_file(const WCHAR *path, DWORD *size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	BYTE *data = NULL;
+	if (file == INVALID_HANDLE_VALUE)
+		return NULL;
+	*size = GetFileSize(file, NULL);
+	if (*size != INVALID_FILE_SIZE && (data = LocalAlloc(LMEM_FIXED, (SIZE_T)*size + 1)) && !ReadFile(file, data, *size, size, NULL)) {
+		LocalFree(data);
+		data = NULL;
+	}
+	CloseHandle(file);
+	return data;
+}
+
+static BYTE *read_from(const WCHAR *folder, const WCHAR *name, DWORD *size)
+{
+	WCHAR path[MAX_PATH * 2];
+	const int length = lstrlenW(folder);
+	if (length + lstrlenW(name) + 2 > MAX_PATH * 2)
+		return NULL;
+	lstrcpyW(path, folder);
+	if (length && folder[length - 1] != '\\' && folder[length - 1] != '/')
+		lstrcatW(path, L"\\");
+	lstrcatW(path, name);
+	return read_file(path, size);
+}
