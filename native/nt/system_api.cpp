@@ -11,7 +11,6 @@
 #include <array>
 #include <chrono>
 #include "clock_calibration.h"
-#include <cpuid.h>
 #include <x86intrin.h>
 #include <cstdio>
 #include <cstdlib>
@@ -800,30 +799,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("IsProcessorFeaturePresent", 1, [](ApiCall &call) {
-		unsigned a = 0, b = 0, c = 0, d = 0;
-		__get_cpuid(1, &a, &b, &c, &d);
-		const unsigned leaf1_ecx = c, leaf1_edx = d;
-		unsigned b7 = 0;
-		if (__get_cpuid_max(0, nullptr) >= 7) {
-			__cpuid_count(7, 0, a, b7, c, d);
-		}
-		bool present;
-		switch (call.u32(0)) {
-		case 2: case 14: present = leaf1_ecx >> 13 & 1; break;
-		case 3: present = leaf1_edx >> 23 & 1; break;
-		case 6: present = leaf1_edx >> 25 & 1; break;
-		case 8: case 9: case 12: case 20: case 22: case 23: present = true; break;
-		case 10: present = leaf1_edx >> 26 & 1; break;
-		case 13: present = leaf1_ecx & 1; break;
-		case 17: present = leaf1_ecx >> 26 & 1; break;
-		case 36: present = leaf1_ecx >> 9 & 1; break;
-		case 37: present = leaf1_ecx >> 19 & 1; break;
-		case 38: present = leaf1_ecx >> 20 & 1; break;
-		case 39: present = leaf1_ecx >> 28 & 1; break;
-		case 40: present = b7 >> 5 & 1; break;
-		default: present = false;
-		}
-		call.ret(present);
+		call.ret(call.process.processor().feature_present(call.u32(0)));
 	});
 	const auto system_information = [](ApiCall &call) {
 		// A 32-bit program sees the 36-byte layout and its own address range; GetNativeSystemInfo still names the x64 processor.
@@ -856,7 +832,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	// them the YMM registers of AVX. A program asks this before it uses AVX: the .NET runtime runs the code compiled ahead for AVX2,
 	// as paint.net's is, only when the answer has AVX, and compiles every method again otherwise.
 	const auto avx_enabled = [](ApiCall &call) {
-		return call.pointer_width() == 8 && __builtin_cpu_supports("avx") && native_has_avx(call.process.context());
+		return call.pointer_width() == 8 && call.process.processor().feature_present(39);
 	};
 	registry.add("GetEnabledXStateFeatures", 0, [avx_enabled](ApiCall &call) { call.ret(avx_enabled(call) ? 7 : 3); });
 	// Where a CONTEXT keeps an extended state feature: the legacy floating-point state is the FXSAVE area (FltSave on x64,
