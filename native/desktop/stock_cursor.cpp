@@ -194,3 +194,101 @@ constexpr Drawing drawings[] = {
 		"###      ###  ###\n"
 		" ##       ### ##\n"
 		" ###       #####\n"
+		"  ###       ###\n"
+		"   ###########\n"
+		"    #########\n"
+		"      #####\n"},
+	// The hand cursor.
+	{32649, 6, 0, true,
+		"     ##\n"
+		"     ##\n"
+		"     ##\n"
+		"     ##\n"
+		"     ## ##\n"
+		"     ## ## ##\n"
+		"     ## ## ## ##\n"
+		" ##  ## ## ## ##\n"
+		" ### ###########\n"
+		"  ##############\n"
+		"   #############\n"
+		"   #############\n"
+		"    ###########\n"
+		"    ###########\n"
+		"     #########\n"
+		"     #########\n"
+		"     #########\n"},
+	// The starting cursor.
+	{32650, 0, 0, true,
+		"#\n"
+		"##\n"
+		"###        #######\n"
+		"####        #   #\n"
+		"#####       # # #\n"
+		"######       # #\n"
+		"#######      # #\n"
+		"########    # # #\n"
+		"#####       ## ##\n"
+		"## ##      #######\n"
+		"#  ##\n"
+		"    ##\n"
+		"    ##\n"},
+	// The help cursor.
+	{32651, 0, 0, true,
+		"#\n"
+		"##\n"
+		"###         ####\n"
+		"####       ##  ##\n"
+		"#####          ##\n"
+		"######        ##\n"
+		"#######      ##\n"
+		"########     ##\n"
+		"#####\n"
+		"## ##        ##\n"
+		"#  ##        ##\n"
+		"    ##\n"
+		"    ##\n"},
+};
+
+constexpr uint32_t side = 32;
+
+DesktopIcon draw(const Drawing &drawing)
+{
+	DesktopIcon icon{};
+	icon.shared = icon.cursor = true;
+	icon.hotspot_x = drawing.hotspot_x;
+	icon.hotspot_y = drawing.hotspot_y;
+	icon.system = drawing.identifier;
+	std::array<bool, side * side> inside{};
+	// One pixel from the corner, which leaves the line its place.
+	uint32_t x = 1, y = 1;
+	for (const char pixel : drawing.rows) {
+		if (pixel == '\n') {
+			x = 1;
+			++y;
+			continue;
+		}
+		inside[y * side + x++] = pixel == '#';
+	}
+	const auto beside = [&](uint32_t column, uint32_t row) {
+		for (uint32_t at_y = row ? row - 1 : 0; at_y <= std::min(row + 1, side - 1); ++at_y)
+			for (uint32_t at_x = column ? column - 1 : 0; at_x <= std::min(column + 1, side - 1); ++at_x)
+				if (inside[at_y * side + at_x])
+					return true;
+		return false;
+	};
+	auto &image = icon.image;
+	image.color = {side, side, std::vector<uint8_t>(side * side * 4)};
+	image.and_mask.resize(side * side);
+	for (uint32_t row = 0; row < side; ++row)
+		for (uint32_t column = 0; column < side; ++column) {
+			const size_t at = row * side + column;
+			const bool shown = beside(column, row);
+			image.and_mask[at] = !shown;
+			if (inside[at] == drawing.light && shown)
+				std::fill_n(&image.color.rgba[at * 4], 3, uint8_t(255));
+			image.color.rgba[at * 4 + 3] = shown ? 255 : 0;
+		}
+	return icon;
+}
+
+}
