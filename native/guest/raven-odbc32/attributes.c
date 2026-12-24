@@ -147,3 +147,75 @@ void apply_saved(connection *self)
 		if (!SQL_SUCCEEDED(set_real(self, one->attribute, one->value, one->length, TRUE)))
 			warn(&self->base, NO_SET);
 }
+
+static SQLRETURN set_connect(connection *self, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length, BOOL wide)
+{
+	const SQLUINTEGER number = (SQLUINTEGER)(ULONG_PTR)value;
+	switch (attribute) {
+	/* The manager's own. */
+	case SQL_ATTR_ODBC_CURSORS:
+		if (self->connected)
+			return fail(&self->base, CONNECTED);
+		if (number > SQL_CUR_USE_DRIVER)
+			return fail(&self->base, BAD_VALUE);
+		self->cursors = number;
+		return leave(&self->base, SQL_SUCCESS);
+	case SQL_ATTR_TRACE:
+		if (number > SQL_OPT_TRACE_ON)
+			return fail(&self->base, BAD_VALUE);
+		self->trace = number;
+		return leave(&self->base, SQL_SUCCESS);
+	case SQL_ATTR_TRACEFILE:
+		free_memory(self->trace_file);
+		self->trace_file = widen(value, length == SQL_NTS ? SQL_NTS : length / (wide ? (int)sizeof(WCHAR) : 1), wide);
+		return leave(&self->base, SQL_SUCCESS);
+	case SQL_ATTR_CONNECTION_DEAD: case SQL_ATTR_AUTO_IPD:
+		return fail(&self->base, BAD_OPTION);
+	}
+	if (!self->connected)
+		return save(self, attribute, value, length, wide);
+	return leave(&self->base, set_real(self, attribute, value, length, wide));
+}
+
+SQLRETURN SQL_API SQLSetConnectAttr(SQLHDBC given, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	connection *const self = enter_line(given);
+	return self ? set_connect(self, attribute, value, length, FALSE) : SQL_INVALID_HANDLE;
+}
+
+SQLRETURN SQL_API SQLSetConnectAttrW(SQLHDBC given, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	connection *const self = enter_line(given);
+	return self ? set_connect(self, attribute, value, length, TRUE) : SQL_INVALID_HANDLE;
+}
+
+SQLRETURN SQL_API SQLSetConnectOption(SQLHDBC given, SQLUSMALLINT option, SQLULEN value)
+{
+	connection *const self = enter_line(given);
+	return self ? set_connect(self, option, (SQLPOINTER)value, is_text(option) ? SQL_NTS : 0, FALSE) : SQL_INVALID_HANDLE;
+}
+
+SQLRETURN SQL_API SQLSetConnectOptionW(SQLHDBC given, SQLUSMALLINT option, SQLULEN value)
+{
+	connection *const self = enter_line(given);
+	return self ? set_connect(self, option, (SQLPOINTER)value, is_text(option) ? SQL_NTS : 0, TRUE) : SQL_INVALID_HANDLE;
+}
+
+static SQLRETURN give_number(connection *self, SQLPOINTER out, SQLINTEGER *length, SQLUINTEGER number)
+{
+	if (out)
+		*(SQLUINTEGER *)out = number;
+	if (length)
+		*length = sizeof number;
+	return leave(&self->base, SQL_SUCCESS);
+}
+
+static SQLRETURN give_own_text(connection *self, const WCHAR *text, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length, BOOL wide)
+{
+	const int unit = wide ? sizeof(WCHAR) : 1;
+	BOOL whole;
+	const SQLINTEGER size = put_text(text ? text : L"", out, room / unit, wide, &whole);
+	if (length)
+		*length = size * unit;
+	return whole ? leave(&self->base, SQL_SUCCESS) : warn(&self->base, CUT_TEXT);
+}
