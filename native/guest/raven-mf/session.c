@@ -430,3 +430,97 @@ static void hear(session *self, const letter *heard)
 }
 
 /* ---- commands ---- */
+
+static void set_topology(session *self, command *given)
+{
+	static const PROPVARIANT from_start = {.vt = VT_EMPTY};
+	const BOOL ran = self->state == MFCLOCK_STATE_RUNNING;
+	presentation *made;
+	waiting *entry, **at;
+	TOPOID id = 0;
+	HRESULT status = S_OK;
+	if (given->flags & MFSESSION_SETTOPOLOGY_CLEAR_CURRENT) {
+		if (given->topology)
+			IMFTopology_GetTopologyID(given->topology, &id);
+		if (self->current && (!given->topology || self->current->id == id))
+			drop_current(self);
+		if (!self->current)
+			take_next(self);
+		say_topology(self, MESessionTopologySet, S_OK, given->topology, 0);
+		return;
+	}
+	if (FAILED(status = make_presentation(given->topology, given->flags & MFSESSION_SETTOPOLOGY_NORESOLUTION, self->box, &made))) {
+		say_topology(self, MESessionTopologySet, status, given->topology, 0);
+		return;
+	}
+	if (self->current && !(given->flags & MFSESSION_SETTOPOLOGY_IMMEDIATE)) {
+		if (!(entry = LocalAlloc(LPTR, sizeof *entry))) {
+			free_presentation(made);
+			status = E_OUTOFMEMORY;
+		} else {
+			entry->presentation = made;
+			for (at = &self->next; *at; at = &(*at)->next)
+				;
+			*at = entry;
+		}
+		say_topology(self, MESessionTopologySet, status, given->topology, 0);
+		return;
+	}
+	if (given->flags & MFSESSION_SETTOPOLOGY_IMMEDIATE)
+		drop_waiting(self);
+	drop_current(self);
+	say_topology(self, MESessionTopologySet, S_OK, made->topology, 0);
+	if (FAILED(status = make_current(self, made)))
+		say(self, MEError, status);
+	else if (ran)
+		begin_start(self, &from_start, MEUnknown);
+}
+
+static void set_rate(session *self, float rate)
+{
+	IMFRateControl *control;
+	IMFMediaEvent *event;
+	PROPVARIANT value;
+	HRESULT status = IMFPresentationClock_QueryInterface(self->clock, &IID_IMFRateControl, (void **)&control);
+	if (SUCCEEDED(status)) {
+		/* Without a topology there is nothing the rate could not suit. */
+		status = self->current || rate != 1.0f ? IMFRateControl_SetRate(control, FALSE, rate) : S_OK;
+		IMFRateControl_Release(control);
+	}
+	value.vt = VT_R4;
+	value.fltVal = rate;
+	if (SUCCEEDED(MFCreateMediaEvent(MESessionRateChanged, &GUID_NULL, status, &value, &event))) {
+		IMFMediaEventQueue_QueueEvent(self->events, event);
+		IMFMediaEvent_Release(event);
+	}
+}
+
+static void carry_out(session *self, command *given)
+{
+	switch (given->kind) {
+	case SET:
+		set_topology(self, given);
+		break;
+	case CLEAR:
+		drop_waiting(self);
+		say(self, MESessionTopologiesCleared, S_OK);
+		break;
+	case START:
+		begin_start(self, &given->position, MESessionStarted);
+		break;
+	case PAUSE:
+		begin_halt(self, ALL_PAUSE, MESessionPaused);
+		break;
+	case STOP:
+		begin_halt(self, ALL_STOP, MESessionStopped);
+		break;
+	case RATE:
+		set_rate(self, given->rate);
+		break;
+	case CLOSE:
+		drop_waiting(self);
+		drop_current(self);
+		say(self, MESessionClosed, S_OK);
+		break;
+	}
+}
