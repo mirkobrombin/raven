@@ -508,3 +508,100 @@ static void hear_doubt(session *self, line *from, DWORD kind, const view *what)
 	else if (kind == IS_THERE && is_hosting(self) && (one = player_of(self, number_at(what, 4))) && one != self->own)
 		expel(self, one, NULL, 0);
 }
+
+static void hear_who(session *self, line *from, const view *what)
+{
+	link *const at = from->context;
+	entry *const one = player_of(self, number_at(what, 4));
+	if (at->kind != FROM_SOMEBODY || !one || one->line || one == self->own) {
+		end_line(from);
+		return;
+	}
+	at->player = one;
+	at->id = one->id;
+	one->line = from;
+	one->missing = 0;
+	tell_player(self, one);
+}
+
+void hear_core(session *self, line *from, const BYTE *bytes, DWORD size)
+{
+	const view what = {bytes, size};
+	const DWORD kind = number_at(&what, 0);
+	link *const at = from->context;
+	const entry *const player = at->player;
+	entry *other;
+	const BYTE *data;
+	DWORD length;
+	if (size < 4)
+		return;
+	switch (kind) {
+	case SAYS_HELLO: hear_hello(self, from, &what); return;
+	case SAYS_WHO: hear_who(self, from, &what); return;
+	case SAYS_WELCOME: hear_welcome(self, from, &what); return;
+	case SAYS_NO:
+		if (at->kind == TO_HOST && self->state == JOINS) {
+			at->refusal = number_at(&what, 4);
+			if (!piece_at(&what, 8, &data, &length))
+				length = 0;
+			join_failed(self, FAILED(at->refusal) ? at->refusal : DPNERR_GENERIC, data, length);
+			end_line(from);
+		}
+		return;
+	default: break;
+	}
+	if (!player)
+		return;
+	switch (kind) {
+	case SAYS_THANKS: hear_thanks(self, from); break;
+	case CALL_FAILED:
+		/* Somebody whom not all can reach cannot stay. */
+		if (is_hosting(self) && (other = player_of(self, number_at(&what, 4))) && other != self->own) {
+			say_number(self, other->line, PLAYER_MISSED_YOU, player->id);
+			expel(self, other, NULL, 0);
+		}
+		break;
+	case TABLE_VERSION:
+	case TABLE_SETTLED:
+	case ASKS_FOR_TABLE:
+	case SENDS_TABLE:
+	case HOST_MOVES:
+	case HOST_MOVED: hear_move(self, from, kind, &what); break;
+	case SESSION_CHANGED:
+		if (player == self->host)
+			hear_description(self, &what);
+		break;
+	case PLAYER_CAME:
+	case PLAYER_LEFT:
+	case CALL_PLAYER:
+	case GROUP_CAME:
+	case GROUP_LEFT:
+	case PLAYER_IN_GROUP:
+	case PLAYER_OUT_OF_GROUP:
+	case INFO_CHANGED:
+		if (player == self->host)
+			take_deed(self, kind, &what);
+		break;
+	case ASKS_NEW_GROUP:
+	case ASKS_JOIN_GROUP:
+	case ASKS_LEAVE_GROUP:
+	case ASKS_END_GROUP:
+	case ASKS_CHANGE:
+		if (is_hosting(self) && (self->role == IS_PEER || (kind == ASKS_CHANGE && number_at(&what, 8) == player->id)))
+			hear_request(self, player, kind, &what);
+		break;
+	case SESSION_ENDS:
+		if (player == self->host && piece_at(&what, 4, &data, &length))
+			end_session(self, DPNERR_HOSTTERMINATEDSESSION, data, length);
+		break;
+	case ASKS_PROCESSED:
+		if (size >= 8)
+			receive(self, at->player, bytes + 8, size - 8, DPNRECEIVE_GUARANTEED, TRUE, number_at(&what, 4));
+		break;
+	case IS_PROCESSED: processed(self, number_at(&what, 4), DPN_OK); break;
+	case ASKS_IF_THERE:
+	case ARE_YOU_THERE:
+	case IS_THERE: hear_doubt(self, from, kind, &what); break;
+	default: break;
+	}
+}
