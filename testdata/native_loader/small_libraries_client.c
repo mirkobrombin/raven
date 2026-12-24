@@ -93,3 +93,11 @@ static int check_secrets(void)
 		CHECK(bytes[index] == kept[index]);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	if ((failed = check_lease()) || (failed = check_capture()) || (failed = check_diagnostics()) || (failed = check_secrets()))
+		return failed;
+	return 0;
+}
