@@ -7124,6 +7124,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(cursor_picture_fixture${width} ALL DEPENDS ${cursor_picture_client})
                     add_test(NAME native_cursor_picture_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${cursor_picture_client})
                     set_tests_properties(native_cursor_picture_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Cursors of the program itself, from its resources and from files; the pointer that shows them is checked on both
+                    # window systems by native-cursor.py.
+                    set(cursor_client ${CMAKE_CURRENT_BINARY_DIR}/cursor${width}.exe)
+                    list(GET webservices_compiler 0 cursor_driver)
+                    get_filename_component(cursor_bin ${cursor_driver} DIRECTORY)
+                    get_filename_component(cursor_windres ${cursor_driver} NAME)
+                    string(REGEX REPLACE "gcc$" "windres" cursor_windres ${cursor_windres})
+                    find_program(RAVEN_CURSOR_WINDRES${width} ${cursor_windres} HINTS ${cursor_bin})
+                    add_custom_command(OUTPUT ${cursor_client}
+                        COMMAND ${RAVEN_CURSOR_WINDRES${width}} -I ${LOADER_SOURCES} ${LOADER_SOURCES}/cursor.rc ${CMAKE_CURRENT_BINARY_DIR}/cursor${width}.o
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${cursor_client} ${LOADER_SOURCES}/cursor_client.c ${CMAKE_CURRENT_BINARY_DIR}/cursor${width}.o -lgdi32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/cursor_client.c ${LOADER_SOURCES}/cursor.rc ${LOADER_SOURCES}/square.cur VERBATIM)
+                    add_custom_target(cursor_fixture${width} ALL DEPENDS ${cursor_client})
+                    add_test(NAME native_cursor_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${cursor_client})
+                    set_tests_properties(native_cursor_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(memory_lock_client ${CMAKE_CURRENT_BINARY_DIR}/memory-lock${width}.exe)
                     add_custom_command(OUTPUT ${memory_lock_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
@@ -9820,6 +9836,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${RAVEN_TESTDATA_DIR}/npp ${CMAKE_CURRENT_BINARY_DIR}/notepadpp-evidence)
                     set_tests_properties(native_notepadpp_workflow PROPERTIES TIMEOUT 1200 RESOURCE_LOCK raven_compositor)
                 endif()
+                foreach(width 64 32)
+                    foreach(mode still animated)
+                        if(TARGET cursor_fixture${width} AND TARGET raven_virtual_pointer AND RAVEN_LABWC AND RAVEN_GRIM AND RAVEN_PIL_PYTHON)
+                            add_test(NAME native_cursor_wayland_${mode}_x${width} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-cursor.py
+                                $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/cursor${width}.exe wayland ${mode}
+                                ${CMAKE_CURRENT_BINARY_DIR}/cursor-wayland-${mode}${width} $<TARGET_FILE:raven_virtual_pointer>)
+                            set_tests_properties(native_cursor_wayland_${mode}_x${width} PROPERTIES TIMEOUT 60)
+                        endif()
+                        if(TARGET cursor_fixture${width} AND RAVEN_X11_TESTS)
+                            add_test(NAME native_cursor_x11_${mode}_x${width} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-cursor.py
+                                $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/cursor${width}.exe x11 ${mode} ${CMAKE_CURRENT_BINARY_DIR}/cursor-x11-${mode}${width})
+                            set_tests_properties(native_cursor_x11_${mode}_x${width} PROPERTIES TIMEOUT 60)
+                        endif()
+                    endforeach()
+                endforeach()
                 # The compositor maximizes and restores a window with its own shortcut; the program hears SC_MAXIMIZE and SC_RESTORE.
                 if(TARGET raven_wayland AND TARGET frame_restore_fixture AND RAVEN_LABWC AND RAVEN_WLRCTL AND RAVEN_WTYPE)
                     add_test(NAME native_host_maximize COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-host-maximize.py
