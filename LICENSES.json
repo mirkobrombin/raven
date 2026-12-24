@@ -238,6 +238,7 @@
         "native/guest/raven-dpnet/packet.h",
         "native/guest/raven-dpnet/peer.c",
         "native/guest/raven-dpnet/play.c",
+        "native/guest/raven-dpnet/programs.c",
         "native/guest/raven-dpnet/roster.c",
         "native/guest/raven-dpnet/search.c",
         "native/guest/raven-dpnet/server.c",
