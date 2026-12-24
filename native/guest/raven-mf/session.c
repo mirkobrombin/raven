@@ -94,3 +94,92 @@ static void answer(session *self, HRESULT status)
 /* ---- the current presentation ---- */
 
 static BOOL is_output(const element *each) { return each->kind == MF_TOPOLOGY_OUTPUT_NODE; }
+
+static void unready(session *self, BOOL sources, BOOL sinks)
+{
+	presentation *const played = self->current;
+	DWORD index;
+	for (index = 0; index < played->origin_count; ++index)
+		played->origins[index].ready = !sources;
+	for (index = 0; index < played->count; ++index)
+		played->elements[index].ready = !sinks || !is_output(&played->elements[index]);
+}
+
+static BOOL all_ready(const session *self)
+{
+	const presentation *const played = self->current;
+	DWORD index;
+	for (index = 0; index < played->origin_count; ++index)
+		if (!played->origins[index].ready)
+			return FALSE;
+	for (index = 0; index < played->count; ++index)
+		if (!played->elements[index].ready)
+			return FALSE;
+	return TRUE;
+}
+
+static void drop_current(session *self)
+{
+	presentation *old;
+	DWORD index;
+	EnterCriticalSection(&self->lock);
+	old = self->current;
+	self->current = NULL;
+	LeaveCriticalSection(&self->lock);
+	if (!old)
+		return;
+	if (self->state != MFCLOCK_STATE_STOPPED) {
+		IMFPresentationClock_Stop(self->clock);
+		for (index = 0; index < old->origin_count; ++index)
+			IMFMediaSource_Stop(old->origins[index].source);
+		self->state = MFCLOCK_STATE_STOPPED;
+	}
+	free_presentation(old);
+}
+
+static HRESULT set_clocks(session *self, presentation *played)
+{
+	IMFPresentationTimeSource *time = played->time;
+	DWORD index;
+	HRESULT status = S_OK;
+	if (time)
+		IMFPresentationTimeSource_AddRef(time);
+	else
+		status = MFCreateSystemTimeSource(&time);
+	if (SUCCEEDED(status)) {
+		status = IMFPresentationClock_SetTimeSource(self->clock, time);
+		IMFPresentationTimeSource_Release(time);
+	}
+	for (index = 0; SUCCEEDED(status) && index < played->count; ++index)
+		if (played->elements[index].leads)
+			status = IMFMediaSink_SetPresentationClock(played->elements[index].sink, self->clock);
+	return status;
+}
+
+static HRESULT make_current(session *self, presentation *played)
+{
+	const HRESULT status = set_clocks(self, played);
+	if (FAILED(status)) {
+		free_presentation(played);
+		return status;
+	}
+	EnterCriticalSection(&self->lock);
+	self->current = played;
+	LeaveCriticalSection(&self->lock);
+	say_topology(self, MESessionTopologyStatus, S_OK, played->topology, MF_TOPOSTATUS_READY);
+	return S_OK;
+}
+
+static BOOL take_next(session *self)
+{
+	waiting *const next = self->next;
+	HRESULT status;
+	if (!next)
+		return FALSE;
+	self->next = next->next;
+	status = make_current(self, next->presentation);
+	LocalFree(next);
+	if (FAILED(status))
+		say(self, MEError, status);
+	return SUCCEEDED(status);
+}
