@@ -95,3 +95,67 @@ static void *begin_walk(LDAP *ld, const LDAPMessage *entry, BerElement **walk, B
 
 PWCHAR __cdecl ldap_first_attributeW(LDAP *ld, LDAPMessage *entry, BerElement **walk) { return begin_walk(ld, entry, walk, FALSE); }
 PCHAR __cdecl ldap_first_attributeA(LDAP *ld, LDAPMessage *entry, BerElement **walk) { return begin_walk(ld, entry, walk, TRUE); }
+
+PWCHAR __cdecl ldap_next_attributeW(LDAP *ld, LDAPMessage *entry, BerElement *walk)
+{
+	(void)entry;
+	return walk_on(ld, walk, FALSE);
+}
+
+PCHAR __cdecl ldap_next_attributeA(LDAP *ld, LDAPMessage *entry, BerElement *walk)
+{
+	(void)entry;
+	return walk_on(ld, walk, TRUE);
+}
+
+/* ---- values ---- */
+
+static BOOL same_name(const part *name, const char *wanted)
+{
+	const int size = (int)(name->end - name->at);
+	return size == lstrlenA(wanted) && CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, (const char *)name->at, size, wanted, size) == CSTR_EQUAL;
+}
+
+static void **read_values(LDAP *ld, const LDAPMessage *entry, const void *wanted, BOOL narrow, BOOL as_bytes)
+{
+	char *const text = to_utf8(wanted, narrow);
+	part name, attributes, values, count, one;
+	void **made = NULL;
+	DWORD size = 0;
+	ULONG status = LDAP_NO_SUCH_ATTRIBUTE;
+	BYTE tag;
+	if (!ld || !text || !open_entry(entry, &name, &attributes)) {
+		give_back(text);
+		report(connection_of(ld), LDAP_PARAM_ERROR);
+		return NULL;
+	}
+	while (status && next_attribute(&attributes, &name, &values))
+		if (same_name(&name, text))
+			status = LDAP_SUCCESS;
+	give_back(text);
+	if (!status) {
+		for (count = values; next_part(&count, &tag, &one);)
+			++size;
+		/* An attribute without values is there, but it has no list. */
+		if (size && !(made = make_room((size + 1) * sizeof *made)))
+			status = LDAP_NO_MEMORY;
+		for (size = 0; made && next_part(&values, &tag, &one); ++size)
+			if (!(made[size] = as_bytes ? (void *)value_of(&one) : shown_text(&one, narrow)))
+				break;
+	}
+	report(connection_of(ld), status);
+	return made;
+}
+
+PWCHAR *__cdecl ldap_get_valuesW(LDAP *ld, LDAPMessage *entry, const PWCHAR name) { return (PWCHAR *)read_values(ld, entry, name, FALSE, FALSE); }
+PCHAR *__cdecl ldap_get_valuesA(LDAP *ld, LDAPMessage *entry, const PCHAR name) { return (PCHAR *)read_values(ld, entry, name, TRUE, FALSE); }
+
+struct berval **__cdecl ldap_get_values_lenW(LDAP *ld, LDAPMessage *entry, const PWCHAR name)
+{
+	return (struct berval **)read_values(ld, entry, name, FALSE, TRUE);
+}
+
+struct berval **__cdecl ldap_get_values_lenA(LDAP *ld, LDAPMessage *entry, const PCHAR name)
+{
+	return (struct berval **)read_values(ld, entry, name, TRUE, TRUE);
+}
