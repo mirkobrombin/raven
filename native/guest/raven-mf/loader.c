@@ -246,3 +246,91 @@ static HRESULT add_offers(IMFTopologyNode *node, DWORD output, IMFTopologyNode *
 	IMFTransform_Release(transform);
 	return S_OK;
 }
+
+/* Makes the upper end deliver the type. */
+static HRESULT choose(IMFTopologyNode *node, DWORD output, IMFMediaType *type)
+{
+	IMFMediaTypeHandler *handler;
+	IMFTransform *transform;
+	IMFMediaSource *source;
+	IMFStreamDescriptor *stream;
+	IRavenSource *raven;
+	DWORD index;
+	HRESULT status;
+	if (kind_of(node) == MF_TOPOLOGY_TRANSFORM_NODE) {
+		if (SUCCEEDED(status = transform_of(node, &transform))) {
+			status = IMFTransform_SetOutputType(transform, output, type, 0);
+			IMFTransform_Release(transform);
+		}
+		return status;
+	}
+	if (FAILED(status = source_of(node, &source, &stream, &index)))
+		return status;
+	if (SUCCEEDED(IMFMediaSource_QueryInterface(source, &IID_IRavenSource, (void **)&raven))) {
+		IMFMediaType *whole;
+		if (SUCCEEDED(status = raven->lpVtbl->Type(raven, index, type, TRUE, &whole)))
+			IMFMediaType_Release(whole);
+		raven->lpVtbl->Release(raven);
+	} else if (SUCCEEDED(status = IMFStreamDescriptor_GetMediaTypeHandler(stream, &handler))) {
+		status = IMFMediaTypeHandler_SetCurrentMediaType(handler, type);
+		IMFMediaTypeHandler_Release(handler);
+	}
+	IMFStreamDescriptor_Release(stream);
+	IMFMediaSource_Release(source);
+	return status;
+}
+
+/* ---- connecting ---- */
+
+static HRESULT settle(IMFTopologyNode *node, DWORD output);
+
+static HRESULT settle_all(IMFTopologyNode *node)
+{
+	DWORD count = 0, index;
+	HRESULT status = IMFTopologyNode_GetOutputCount(node, &count);
+	for (index = 0; SUCCEEDED(status) && index < count; ++index)
+		status = settle(node, index);
+	return status;
+}
+
+static HRESULT accept(IMFTopologyNode *node, DWORD input, IMFMediaType *type, BOOL set);
+
+static HRESULT accept_all(IMFTopologyNode *tee, IMFMediaType *type, BOOL set)
+{
+	DWORD count = 0, index, place;
+	HRESULT status = IMFTopologyNode_GetOutputCount(tee, &count);
+	for (index = 0; SUCCEEDED(status) && index < count; ++index) {
+		IMFTopologyNode *next;
+		if (SUCCEEDED(status = IMFTopologyNode_GetOutput(tee, index, &next, &place))) {
+			status = accept(next, place, type, set);
+			IMFTopologyNode_Release(next);
+		}
+	}
+	return status;
+}
+
+/* Whether the lower end takes the type; with `set` it gets it, and all that is below it is connected too. */
+static HRESULT accept(IMFTopologyNode *node, DWORD input, IMFMediaType *type, BOOL set)
+{
+	IMFMediaTypeHandler *handler;
+	IMFTransform *transform;
+	HRESULT status;
+	switch (kind_of(node)) {
+	case MF_TOPOLOGY_OUTPUT_NODE:
+		if (SUCCEEDED(status = handler_of_sink(node, &handler))) {
+			status = set ? IMFMediaTypeHandler_SetCurrentMediaType(handler, type) : IMFMediaTypeHandler_IsMediaTypeSupported(handler, type, NULL);
+			IMFMediaTypeHandler_Release(handler);
+		}
+		return status;
+	case MF_TOPOLOGY_TRANSFORM_NODE:
+		if (SUCCEEDED(status = transform_of(node, &transform))) {
+			status = IMFTransform_SetInputType(transform, input, type, set ? 0 : MFT_SET_TYPE_TEST_ONLY);
+			IMFTransform_Release(transform);
+		}
+		return SUCCEEDED(status) && set ? settle_all(node) : status;
+	case MF_TOPOLOGY_TEE_NODE:
+		return accept_all(node, type, set);
+	default:
+		return MF_E_TOPO_CANNOT_CONNECT;
+	}
+}
