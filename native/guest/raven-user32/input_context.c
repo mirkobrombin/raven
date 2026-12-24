@@ -368,3 +368,94 @@ BOOL WINAPI ImmSetStatusWindowPos(HIMC given, LPPOINT place)
 }
 
 /* where it composes */
+
+static LONG line_height(const context *self)
+{
+	const LONG height = self->has_font ? self->open.font.lfHeight : 0;
+	return height ? (height < 0 ? -height : height) : 16;
+}
+
+BOOL WINAPI ImmGetCompositionWindow(HIMC given, LPCOMPOSITIONFORM form)
+{
+	const context *const self = context_of(given);
+	if (!self || !form)
+		return FALSE;
+	*form = self->open.form;
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetCompositionWindow(HIMC given, LPCOMPOSITIONFORM form)
+{
+	context *const self = context_of(given);
+	if (!self || !form)
+		return FALSE;
+	self->open.form = *form;
+	if (IsWindow(self->open.window)) {
+		if (form->dwStyle & (CFS_POINT | CFS_FORCE_POSITION | CFS_RECT)) {
+			const RECT area = {form->ptCurrentPos.x, form->ptCurrentPos.y, form->ptCurrentPos.x + 1, form->ptCurrentPos.y + line_height(self)};
+			RavenInputPlace(self->open.window, &area);
+		} else {
+			RavenInputPlace(self->open.window, NULL);
+		}
+	}
+	place_preview(self);
+	notify_context(self, IMN_SETCOMPOSITIONWINDOW, 0);
+	return TRUE;
+}
+
+BOOL WINAPI ImmGetCandidateWindow(HIMC given, DWORD index, LPCANDIDATEFORM form)
+{
+	const context *const self = context_of(given);
+	if (!self || !form || index >= 4 || self->open.candidates[index].dwIndex == (DWORD)-1)
+		return FALSE;
+	*form = self->open.candidates[index];
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetCandidateWindow(HIMC given, LPCANDIDATEFORM form)
+{
+	context *const self = context_of(given);
+	if (!self || !form || form->dwIndex >= 4)
+		return FALSE;
+	self->open.candidates[form->dwIndex] = *form;
+	if (IsWindow(self->open.window) && !form->dwIndex) {
+		const RECT point = {form->ptCurrentPos.x, form->ptCurrentPos.y, form->ptCurrentPos.x + 1, form->ptCurrentPos.y + 1};
+		if (form->dwStyle & CFS_EXCLUDE)
+			RavenInputPlace(self->open.window, &form->rcArea);
+		else if (form->dwStyle & CFS_CANDIDATEPOS)
+			RavenInputPlace(self->open.window, &point);
+	}
+	notify_context(self, IMN_SETCANDIDATEPOS, (LPARAM)1 << form->dwIndex);
+	return TRUE;
+}
+
+BOOL WINAPI ImmGetCompositionFontW(HIMC given, LPLOGFONTW font)
+{
+	const context *const self = context_of(given);
+	if (!self || !font || !self->has_font)
+		return FALSE;
+	*font = self->open.font;
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetCompositionFontW(HIMC given, LPLOGFONTW font)
+{
+	context *const self = context_of(given);
+	if (!self || !font)
+		return FALSE;
+	self->open.font = *font;
+	self->has_font = TRUE;
+	place_preview(self);
+	notify_context(self, IMN_SETCOMPOSITIONFONT, 0);
+	return TRUE;
+}
+
+BOOL WINAPI ImmGetCompositionFontA(HIMC given, LPLOGFONTA font)
+{
+	LOGFONTW wide;
+	if (!font || !ImmGetCompositionFontW(given, &wide))
+		return FALSE;
+	CopyMemory(font, &wide, FIELD_OFFSET(LOGFONTA, lfFaceName));
+	WideCharToMultiByte(CP_ACP, 0, wide.lfFaceName, -1, font->lfFaceName, LF_FACESIZE, NULL, NULL);
+	return TRUE;
+}
