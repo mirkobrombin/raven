@@ -187,3 +187,77 @@ typedef struct {
 } first_gone;
 
 enum { FIRST_GROUP_GONE = 0x20 };
+
+static void lay_first_message(sheet *self, const envelope *one)
+{
+	first_created *place;
+	switch (one->kind) {
+	case DPSYS_CREATEPLAYERORGROUP:
+		if (!(place = lay(self, NULL, sizeof *place)))
+			break;
+		*place = (first_created){one->kind, one->type, one->id, {0}, {0}, one->count};
+		if (one->names[1])
+			WideCharToMultiByte(CP_ACP, 0, one->names[1], -1, place->formal, DPLONGNAMELEN - 1, NULL, NULL);
+		if (one->names[0])
+			WideCharToMultiByte(CP_ACP, 0, one->names[0], -1, place->brief, DPSHORTNAMELEN - 1, NULL, NULL);
+		break;
+	case DPSYS_DESTROYPLAYERORGROUP:
+		LAY(first_gone, one->type == DPPLAYERTYPE_GROUP ? FIRST_GROUP_GONE : one->kind, one->id);
+		break;
+	default:
+		lay_message(self, one, TRUE);
+	}
+}
+
+/* The first version knows no other messages of the system than these. */
+static BOOL known_first(const envelope *one)
+{
+	return !one->kind || one->kind == DPSYS_CREATEPLAYERORGROUP || one->kind == DPSYS_DESTROYPLAYERORGROUP || one->kind == DPSYS_ADDPLAYERTOGROUP ||
+		one->kind == DPSYS_DELETEPLAYERFROMGROUP || one->kind == DPSYS_SESSIONLOST;
+}
+
+HRESULT take_message(session *self, BOOL narrow, BOOL first, DPID *from, DPID *to, DWORD flags, void *data, DWORD *size)
+{
+	envelope **link = &self->inbox;
+	sheet counted = {0}, given = {data, *size};
+	while (*link) {
+		const envelope *const one = *link;
+		if (first && !known_first(one))
+			take_out(self, link);
+		else if ((!(flags & DPRECEIVE_TOPLAYER) || one->to == *to) && (!(flags & DPRECEIVE_FROMPLAYER) || one->from == *from))
+			break;
+		else
+			link = &(*link)->next;
+	}
+	if (!*link)
+		return DPERR_NOMESSAGES;
+	*from = (*link)->from;
+	*to = (*link)->to;
+	if (first)
+		lay_first_message(&counted, *link);
+	else
+		lay_message(&counted, *link, narrow);
+	*size = counted.size;
+	if (!data || given.room < counted.size)
+		return DPERR_BUFFERTOOSMALL;
+	if (first)
+		lay_first_message(&given, *link);
+	else
+		lay_message(&given, *link, narrow);
+	if (!(flags & DPRECEIVE_PEEK))
+		take_out(self, link);
+	return DP_OK;
+}
+
+void count_messages(session *self, BOOL narrow, DWORD from, DWORD to, DWORD *messages, DWORD *bytes)
+{
+	const envelope *one;
+	*messages = *bytes = 0;
+	for (one = self->inbox; one; one = one->next)
+		if ((!from || one->from == from) && (!to || one->to == to)) {
+			sheet counted = {0};
+			lay_message(&counted, one, narrow);
+			++*messages;
+			*bytes += counted.size;
+		}
+}
