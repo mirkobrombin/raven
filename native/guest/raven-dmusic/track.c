@@ -261,3 +261,51 @@ static const IID *const track_faces[] = {&IID_IDirectMusicTrack, &IID_IDirectMus
 
 /* The kinds as objects have them: what is the same for all is filled in once. */
 static kind objects[sizeof kinds / sizeof *kinds];
+
+static IDirectMusicTrack *new_of_kind(const track_kind *type)
+{
+	DWORD index = 0;
+	track *made;
+	while (kinds[index] != type)
+		++index;
+	if (!objects[index].identity) {
+		objects[index].faces = track_faces;
+		objects[index].load = type->kind.load;
+		objects[index].destroy = destroy_track;
+		objects[index].identity = type->kind.identity;
+	}
+	if ((made = new_thing(sizeof *made, &objects[index], &track_table)))
+		made->type = type;
+	return (IDirectMusicTrack *)made;
+}
+
+IDirectMusicTrack *make_track(REFCLSID identity)
+{
+	DWORD index;
+	for (index = 0; index < sizeof kinds / sizeof *kinds; ++index)
+		if (same(identity, kinds[index]->kind.identity))
+			return new_of_kind(kinds[index]);
+	return NULL;
+}
+
+HRESULT new_track(REFCLSID identity, REFIID iid, void **out)
+{
+	DWORD index;
+	for (index = 0; index < sizeof kinds / sizeof *kinds; ++index)
+		if (same(identity, kinds[index]->kind.identity))
+			return hand_out(new_of_kind(kinds[index]), iid, out);
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT add_item(IDirectMusicTrack *face, const void *item) { return put_item((track *)face, item); }
+
+/* ---- channels ---- */
+
+BOOL place_channel(const playing *how, MUSIC_TIME at, DWORD *channel)
+{
+	DMUS_MUTE_PARAM mute = {.dwPChannel = *channel, .dwPChannelMap = *channel};
+	if (FAILED(segment_param(how->state->segment, &GUID_MuteParam, ~0u, 0, at, NULL, &mute)))
+		return TRUE;
+	*channel = mute.dwPChannelMap;
+	return !mute.fMute;
+}
