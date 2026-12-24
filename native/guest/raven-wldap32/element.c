@@ -227,3 +227,47 @@ ULONG __cdecl ber_first_element(BerElement *public, ULONG *size, CHAR **mark)
 	*mark = (CHAR *)element_of(public)->from.at + *size;
 	return *size ? ber_peek_tag(public, size) : LBER_DEFAULT;
 }
+
+ULONG __cdecl ber_next_element(BerElement *public, ULONG *size, CHAR *mark)
+{
+	return !public || (const CHAR *)element_of(public)->from.at >= mark ? LBER_DEFAULT : ber_peek_tag(public, size);
+}
+
+static BOOL enter(element *self)
+{
+	part found;
+	BYTE tag;
+	if (self->read_depth == DEEPEST || !next_part(&self->from, &tag, &found))
+		return FALSE;
+	self->ends[self->read_depth++] = self->from.end;
+	self->from = found;
+	return TRUE;
+}
+
+/* Out of what surrounds the place, whose rest is passed over. */
+static BOOL leave(element *self)
+{
+	if (!self->read_depth)
+		return FALSE;
+	self->from.at = self->from.end;
+	self->from.end = self->ends[--self->read_depth];
+	return TRUE;
+}
+
+/* The rest of what surrounds the place as a list of texts or of values. */
+static BOOL read_list(element *self, void ***out, BOOL values)
+{
+	part count = self->from, found;
+	DWORD size = 0;
+	BYTE tag;
+	void **made;
+	while (next_part(&count, &tag, &found))
+		++size;
+	if (!(made = make_room((size + 1) * sizeof *made)))
+		return FALSE;
+	for (size = 0; next_part(&self->from, &tag, &found); ++size)
+		if (!(made[size] = values ? (void *)value_of(&found) : text_of(&found)))
+			break;
+	*out = made;
+	return TRUE;
+}
