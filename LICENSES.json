@@ -198,6 +198,7 @@
         "native/guest/raven-mf/mf.h",
         "native/guest/raven-mf/paced.c",
         "native/guest/raven-mf/paced.h",
+        "native/guest/raven-mf/renderer.c",
         "native/guest/raven-mf/sink.c",
         "native/guest/raven-mf/sink.h",
         "native/guest/raven-mf/sound.c",
