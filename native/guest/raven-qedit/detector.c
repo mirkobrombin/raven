@@ -266,3 +266,95 @@ static HRESULT WINAPI face_length(IMediaDet *self, double *out)
 	IPin_Release(pin);
 	return status;
 }
+
+static HRESULT WINAPI face_media_type(IMediaDet *self, AM_MEDIA_TYPE *out)
+{
+	AM_MEDIA_TYPE *type;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (SUCCEEDED(status = type_of(of_face(self), &type))) {
+		status = copy_type(out, type);
+		delete_type(type);
+	}
+	return status;
+}
+
+static HRESULT WINAPI face_rate(IMediaDet *self, double *out)
+{
+	AM_MEDIA_TYPE *type;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = type_of(of_face(self), &type)))
+		return status;
+	*out = 0;
+	if (!picture_of(type))
+		status = VFW_E_INVALIDMEDIATYPE;
+	else if (((const VIDEOINFOHEADER *)type->pbFormat)->AvgTimePerFrame)
+		*out = 10000000.0 / ((const VIDEOINFOHEADER *)type->pbFormat)->AvgTimePerFrame;
+	delete_type(type);
+	return status;
+}
+
+/* ---- pictures ---- */
+
+static HRESULT connect_filter(detector *self, IPin *from, IBaseFilter *to)
+{
+	IPin *input = NULL;
+	IEnumPins *pins;
+	HRESULT status = IBaseFilter_EnumPins(to, &pins);
+	if (FAILED(status))
+		return status;
+	/* Both filters behind the stream have their input first. */
+	IEnumPins_Next(pins, 1, &input, NULL);
+	IEnumPins_Release(pins);
+	if (!input)
+		return E_FAIL;
+	status = IGraphBuilder_ConnectDirect(self->graph, from, input, NULL);
+	IPin_Release(input);
+	return status;
+}
+
+/* The first stream of video, with a grabber of 24-bit pictures and a renderer that shows nothing behind it. */
+static HRESULT take_pictures(detector *self)
+{
+	const AM_MEDIA_TYPE wanted = {.majortype = MEDIATYPE_Video, .subtype = MEDIASUBTYPE_RGB24, .formattype = FORMAT_VideoInfo};
+	IBaseFilter *grabber = NULL, *nothing = NULL;
+	IPin *from = NULL, *behind = NULL;
+	AM_MEDIA_TYPE *type;
+	HRESULT status;
+	if (self->grabber)
+		return S_OK;
+	if (FAILED(status = type_of(self, &type)))
+		return status;
+	status = same(&type->majortype, &MEDIATYPE_Video) ? S_OK : VFW_E_INVALIDMEDIATYPE;
+	delete_type(type);
+	if (SUCCEEDED(status) && SUCCEEDED(status = new_grabber(&CLSID_SampleGrabber, NULL, &IID_IBaseFilter, (void **)&grabber)) &&
+		SUCCEEDED(status = new_sink(&CLSID_NullRenderer, NULL, &IID_IBaseFilter, (void **)&nothing)) &&
+		SUCCEEDED(status = IBaseFilter_QueryInterface(grabber, &IID_ISampleGrabber, (void **)&self->grabber))) {
+		ISampleGrabber_SetMediaType(self->grabber, &wanted);
+		ISampleGrabber_SetBufferSamples(self->grabber, TRUE);
+		IGraphBuilder_AddFilter(self->graph, grabber, L"Grabber");
+		IGraphBuilder_AddFilter(self->graph, nothing, L"Nothing");
+		if (SUCCEEDED(status = current_pin(self, &from)) && SUCCEEDED(status = connect_filter(self, from, grabber))) {
+			output_of(grabber, 0, &behind);
+			status = behind ? connect_filter(self, behind, nothing) : E_FAIL;
+		}
+		if (FAILED(status)) {
+			IGraphBuilder_RemoveFilter(self->graph, grabber);
+			IGraphBuilder_RemoveFilter(self->graph, nothing);
+			ISampleGrabber_Release(self->grabber);
+			self->grabber = NULL;
+		}
+	}
+	if (from)
+		IPin_Release(from);
+	if (behind)
+		IPin_Release(behind);
+	if (grabber)
+		IBaseFilter_Release(grabber);
+	if (nothing)
+		IBaseFilter_Release(nothing);
+	return status;
+}
