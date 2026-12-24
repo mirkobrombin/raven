@@ -611,3 +611,89 @@ static HRESULT WINAPI play_receive(IDirectPlay4 *self, LPDPID from, LPDPID to, D
 	LeaveCriticalSection(&owner->lock);
 	return status;
 }
+
+PASS(play_send, (IDirectPlay4 *self, DPID from, DPID to, DWORD flags, LPVOID data, DWORD size), post_message(owner_of(self), from, to, flags, data, size))
+
+/* Everything leaves at once, so a program that does not wait hears about the end right away. */
+static HRESULT WINAPI play_send_later(IDirectPlay4 *self, DPID from, DPID to, DWORD flags, LPVOID data, DWORD size, DWORD priority, DWORD timeout,
+	LPVOID context, LPDWORD id)
+{
+	session *const owner = owner_of(self);
+	const DWORD start = GetTickCount();
+	envelope message = {.kind = DPSYS_SENDCOMPLETE, .id = from, .other = to, .flags = flags, .priority = priority, .timeout = timeout, .context = context};
+	HRESULT status;
+	READY(self);
+	if (priority > DPSEND_MAX_PRIORITY)
+		return DPERR_INVALIDPRIORITY;
+	status = post_message(owner, from, to, flags, data, size);
+	if (!(flags & DPSEND_ASYNC) || FAILED(status))
+		return status;
+	EnterCriticalSection(&owner->lock);
+	message.message = ++owner->sent;
+	message.spent = GetTickCount() - start;
+	if (id)
+		*id = message.message;
+	if (!(flags & DPSEND_NOSENDCOMPLETEMSG))
+		deliver(owner, &message, from);
+	LeaveCriticalSection(&owner->lock);
+	return DPERR_PENDING;
+}
+
+static HRESULT WINAPI play_chat(IDirectPlay4 *self, DPID from, DPID to, DWORD flags, LPDPCHAT chat)
+{
+	WCHAR *text;
+	HRESULT status;
+	READY(self);
+	if (!chat || chat->dwSize != sizeof *chat)
+		return DPERR_INVALIDPARAMS;
+	text = widen(chat->lpszMessage, of_door(self)->narrow);
+	status = post_chat(owner_of(self), from, to, flags, text);
+	give_back(text);
+	return status;
+}
+
+static HRESULT WINAPI play_queue(IDirectPlay4 *self, DPID from, DPID to, DWORD flags, LPDWORD messages, LPDWORD bytes)
+{
+	session *const owner = owner_of(self);
+	DWORD count = 0, size = 0;
+	READY(self);
+	if ((flags & (DPMESSAGEQUEUE_SEND | DPMESSAGEQUEUE_RECEIVE)) == (DPMESSAGEQUEUE_SEND | DPMESSAGEQUEUE_RECEIVE))
+		return DPERR_INVALIDFLAGS;
+	EnterCriticalSection(&owner->lock);
+	if (flags & DPMESSAGEQUEUE_RECEIVE)
+		count_messages(owner, of_door(self)->narrow, from, to, &count, &size);
+	LeaveCriticalSection(&owner->lock);
+	if (messages)
+		*messages = count;
+	if (bytes)
+		*bytes = size;
+	return DP_OK;
+}
+
+static HRESULT WINAPI play_count(IDirectPlay4 *self, DPID id, LPDWORD count)
+{
+	session *const owner = owner_of(self);
+	HRESULT status = DP_OK;
+	READY(self);
+	if (!count)
+		return DPERR_INVALIDPARAMS;
+	if (id && !enter_member(owner, FALSE, id, &status))
+		return status;
+	if (id)
+		LeaveCriticalSection(&owner->lock);
+	return play_queue(self, 0, id, DPMESSAGEQUEUE_RECEIVE, count, NULL);
+}
+
+static HRESULT WINAPI play_cancel(IDirectPlay4 *self, DWORD id, DWORD flags)
+{
+	READY(self);
+	return flags ? DPERR_INVALIDFLAGS : id ? DPERR_UNKNOWNMESSAGE : DP_OK;
+}
+
+static HRESULT WINAPI play_cancel_some(IDirectPlay4 *self, DWORD least, DWORD most, DWORD flags)
+{
+	READY(self);
+	return flags ? DPERR_INVALIDFLAGS : least > most ? DPERR_INVALIDPARAMS : DP_OK;
+}
+
+/* ---- what the network can do ---- */
