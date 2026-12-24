@@ -187,3 +187,58 @@ packed_way *get_way(link *self)
 	}
 	return made;
 }
+
+void drop_way(link *self)
+{
+	WaitForSingleObject(self->guard, INFINITE);
+	self->view->way_size = 0;
+	ReleaseMutex(self->guard);
+	ResetEvent(self->ready);
+}
+
+HRESULT send_up(link *self, BOOL up, DWORD flags, const void *bytes, DWORD size)
+{
+	box *const into = &self->view->boxes[!!up];
+	const DWORD head[2] = {size, flags}, whole = sizeof head + ((size + 3) & ~3u);
+	HRESULT status = DP_OK;
+	if (size > BOX_ROOM - sizeof head)
+		return DPERR_BUFFERTOOLARGE;
+	WaitForSingleObject(self->guard, INFINITE);
+	if (into->used > BOX_ROOM || whole > BOX_ROOM - into->used)
+		status = DPERR_BUSY;
+	else {
+		memcpy(into->bytes + into->used, head, sizeof head);
+		memcpy(into->bytes + into->used + sizeof head, bytes, size);
+		into->used += whole;
+	}
+	ReleaseMutex(self->guard);
+	if (SUCCEEDED(status))
+		SetEvent(self->rings[!!up]);
+	return status;
+}
+
+HRESULT take_down(link *self, BOOL up, DWORD *flags, void *bytes, DWORD *size)
+{
+	box *const from = &self->view->boxes[!!up];
+	const DWORD room = *size;
+	HRESULT status = DP_OK;
+	DWORD head[2], whole;
+	WaitForSingleObject(self->guard, INFINITE);
+	memcpy(head, from->bytes, sizeof head);
+	whole = sizeof head + ((head[0] + 3) & ~3u);
+	if (from->used < sizeof head || from->used > BOX_ROOM || head[0] > BOX_ROOM || whole > from->used)
+		status = DPERR_NOMESSAGES;
+	else {
+		*size = head[0];
+		*flags = head[1];
+		if (!bytes || room < head[0])
+			status = DPERR_BUFFERTOOSMALL;
+		else {
+			memcpy(bytes, from->bytes + sizeof head, head[0]);
+			from->used -= whole;
+			memmove(from->bytes, from->bytes + whole, from->used);
+		}
+	}
+	ReleaseMutex(self->guard);
+	return status;
+}
