@@ -85,3 +85,86 @@ static HRESULT WINAPI segment_track(IDirectMusicSegment8 *self, REFGUID type, DW
 		IDirectMusicTrack_AddRef(*out);
 	return found ? S_OK : DMUS_E_NOT_FOUND;
 }
+
+static HRESULT WINAPI segment_group(IDirectMusicSegment8 *self, IDirectMusicTrack *track, DWORD *out)
+{
+	const segment *const mine = of_segment(self);
+	DWORD index;
+	if (!track || !out)
+		return E_POINTER;
+	for (index = 0; index < mine->count; ++index)
+		if (mine->tracks[index].track == track)
+			return *out = mine->tracks[index].group, S_OK;
+	return DMUS_E_NOT_FOUND;
+}
+
+static HRESULT WINAPI segment_insert(IDirectMusicSegment8 *self, IDirectMusicTrack *track, DWORD group)
+{
+	DWORD before;
+	if (!track)
+		return E_POINTER;
+	if (!group)
+		return E_INVALIDARG;
+	return SUCCEEDED(segment_group(self, track, &before)) ? E_FAIL : add_track(of_segment(self), track, group, DMUS_TRACKCONFIG_DEFAULT);
+}
+
+static HRESULT WINAPI segment_remove(IDirectMusicSegment8 *self, IDirectMusicTrack *track)
+{
+	segment *const mine = of_segment(self);
+	DWORD index;
+	if (!track)
+		return E_POINTER;
+	for (index = 0; index < mine->count; ++index)
+		if (mine->tracks[index].track == track) {
+			memmove(&mine->tracks[index], &mine->tracks[index + 1], (--mine->count - index) * sizeof *mine->tracks);
+			IDirectMusicTrack_Release(track);
+			return S_OK;
+		}
+	return S_FALSE;
+}
+
+static HRESULT WINAPI segment_play(IDirectMusicSegment8 *self, IDirectMusicSegmentState **out, IDirectMusicPerformance *given, DWORD flags)
+{
+	performance *const performance = known(given, &performance_kind);
+	HRESULT status;
+	(void)flags;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!performance)
+		return E_POINTER;
+	EnterCriticalSection(&performance->lock);
+	status = new_state(performance, of_segment(self), NULL, (state **)out);
+	LeaveCriticalSection(&performance->lock);
+	return status;
+}
+
+static HRESULT WINAPI segment_graph(IDirectMusicSegment8 *self, IDirectMusicGraph **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!(*out = of_segment(self)->graph))
+		return DMUS_E_NOT_FOUND;
+	IDirectMusicGraph_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_set_graph(IDirectMusicSegment8 *self, IDirectMusicGraph *graph)
+{
+	segment *const mine = of_segment(self);
+	if (graph)
+		IDirectMusicGraph_AddRef(graph);
+	if (mine->graph)
+		IDirectMusicGraph_Release(mine->graph);
+	mine->graph = graph;
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_add_type(IDirectMusicSegment8 *self, REFGUID type) { return add_type(&of_segment(self)->types, &of_segment(self)->type_count, type); }
+
+static HRESULT WINAPI segment_remove_type(IDirectMusicSegment8 *self, REFGUID type)
+{
+	return remove_type(of_segment(self)->types, &of_segment(self)->type_count, type);
+}
+
+/* ---- parameters ---- */
