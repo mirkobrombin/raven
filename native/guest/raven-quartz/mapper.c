@@ -92,3 +92,98 @@ static DWORD judge(const BYTE *bytes, DWORD size, const search *wanted)
 		}
 	return input && output && shows ? max(head->merit, 1) : 0;
 }
+
+static DWORD merit_of(IMoniker *moniker, const search *wanted)
+{
+	VARIANT value;
+	void *bytes;
+	LONG last;
+	DWORD merit = 0;
+	if (FAILED(read_value(moniker, L"FilterData", &value)))
+		return 0;
+	if (value.vt == (VT_ARRAY | VT_UI1) && SUCCEEDED(SafeArrayGetUBound(value.parray, 1, &last)) && SUCCEEDED(SafeArrayAccessData(value.parray, &bytes))) {
+		merit = judge(bytes, last + 1, wanted);
+		SafeArrayUnaccessData(value.parray);
+	}
+	VariantClear(&value);
+	return merit;
+}
+
+/* The filters that were registered and fit, the best first. */
+static HRESULT look_for(const search *wanted, IMoniker ***out, ULONG *count)
+{
+	IMoniker **found;
+	DWORD *merits;
+	ULONG all, index, at, kept = 0;
+	const HRESULT status = gather(&CLSID_LegacyAmFilterCategory, &found, &all);
+	*count = 0;
+	if (FAILED(status))
+		return status;
+	if (!(merits = LocalAlloc(LPTR, (all + 1) * sizeof *merits)))
+		all = 0;
+	for (index = 0; index < all; ++index) {
+		IMoniker *const one = found[index];
+		const DWORD merit = merit_of(one, wanted);
+		if (!merit) {
+			IMoniker_Release(one);
+			continue;
+		}
+		for (at = kept++; at && merits[at - 1] < merit; --at) {
+			merits[at] = merits[at - 1];
+			found[at] = found[at - 1];
+		}
+		merits[at] = merit;
+		found[at] = one;
+	}
+	LocalFree(merits);
+	*out = found;
+	*count = kept;
+	return S_OK;
+}
+
+HRESULT registered_filter(const AM_MEDIA_TYPE *type, ULONG index, CLSID *out)
+{
+	const GUID pair[] = {type->majortype, type->subtype};
+	const search wanted = {.needs_input = TRUE, .inputs = 1, .input_types = pair, .least = MERIT_DO_NOT_USE + 1};
+	IMoniker **found;
+	ULONG count, at;
+	VARIANT value;
+	HRESULT status = look_for(&wanted, &found, &count);
+	if (FAILED(status))
+		return status;
+	status = S_FALSE;
+	if (index < count) {
+		*out = GUID_NULL;
+		if (SUCCEEDED(read_value(found[index], L"CLSID", &value)) && value.vt == VT_BSTR)
+			CLSIDFromString(value.bstrVal, out);
+		VariantClear(&value);
+		status = S_OK;
+	}
+	for (at = 0; at < count; ++at)
+		IMoniker_Release(found[at]);
+	LocalFree(found);
+	return status;
+}
+
+/* ---- writing the data ---- */
+
+/* Both versions of the description of a pin, as one. */
+typedef struct {
+	DWORD flags, instances, types, media;
+	const REGPINTYPES *type;
+	const REGPINMEDIUM *medium;
+	const CLSID *category;
+} pin_about;
+
+static pin_about about_pin(const REGFILTER2 *filter, ULONG index)
+{
+	if (filter->dwVersion == 1) {
+		const REGFILTERPINS *const pin = &filter->rgPins[index];
+		const DWORD flags = (pin->bRendered ? REG_PINFLAG_B_RENDERER : 0) | (pin->bOutput ? REG_PINFLAG_B_OUTPUT : 0) |
+			(pin->bZero ? REG_PINFLAG_B_ZERO : 0) | (pin->bMany ? REG_PINFLAG_B_MANY : 0);
+		return (pin_about){flags, pin->bMany ? 0 : 1, pin->nMediaTypes, 0, pin->lpMediaType, NULL, NULL};
+	} else {
+		const REGFILTERPINS2 *const pin = &filter->rgPins2[index];
+		return (pin_about){pin->dwFlags, pin->cInstances, pin->nMediaTypes, pin->nMediums, pin->lpMediaType, pin->lpMedium, pin->clsPinCategory};
+	}
+}
