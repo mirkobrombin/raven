@@ -927,3 +927,78 @@ void look_for_sessions(session *self)
 	send_letter(self, &what, &to, FALSE);
 	self->look_last = GetTickCount();
 }
+
+static void ping_machines(session *self)
+{
+	member *one;
+	letter what;
+	self->last_ping = GetTickCount();
+	for (one = self->members; one; one = one->next) {
+		const BOOL watched = is_far_machine(one) && (self->hosting || !self->host || one->id == self->host);
+		if (watched && !one->talks) {
+			++one->pings;
+			start_letter(&what, PING);
+			put_number(&what, self->own);
+			put_number(&what, GetTickCount());
+			send_to_member(self, &what, one, FALSE);
+		}
+		one->talks = FALSE;
+	}
+	for (one = self->members; one;)
+		if (one->pings > PINGS_LEFT_OUT) {
+			lose_machine(self, one->id, TRUE);
+			one = self->members;
+		} else
+			one = one->next;
+}
+
+static DWORD sooner(DWORD left, DWORD now, DWORD since, DWORD after)
+{
+	const DWORD gone = now - since;
+	return min(left, gone >= after ? 0 : after - gone);
+}
+
+DWORD keep_time(session *self)
+{
+	const DWORD now = GetTickCount();
+	joiner **waits = &self->joiners;
+	parcel **piece = &self->arriving;
+	member *one = self->members;
+	DWORD left = INFINITE;
+	while (*waits)
+		if (!(*waits)->missing || (LONG)(now - (*waits)->deadline) >= 0) {
+			joiner *const ready = *waits;
+			*waits = ready->next;
+			send_roster(self, ready);
+			give_back(ready);
+		} else {
+			left = min(left, (*waits)->deadline - now);
+			waits = &(*waits)->next;
+		}
+	while (*piece)
+		if (now - (*piece)->last >= WAIT_FOR_PIECES)
+			drop_parcel(piece);
+		else {
+			left = sooner(left, now, (*piece)->last, WAIT_FOR_PIECES);
+			piece = &(*piece)->next;
+		}
+	while (one) {
+		member *const next = one->next;
+		if (one->awaited && now - one->born >= WAIT_FOR_AWAITED)
+			drop_member(self, one->id);
+		else if (one->awaited)
+			left = sooner(left, now, one->born, WAIT_FOR_AWAITED);
+		one = next;
+	}
+	if (self->looking) {
+		if (now - self->look_last >= self->look_every)
+			look_for_sessions(self);
+		left = sooner(left, GetTickCount(), self->look_last, self->look_every);
+	}
+	if (self->open && !self->lost && ((self->about.dwFlags & DPSESSION_KEEPALIVE) || !self->host)) {
+		if (now - self->last_ping >= PING_EVERY)
+			ping_machines(self);
+		left = sooner(left, GetTickCount(), self->last_ping, PING_EVERY);
+	}
+	return left;
+}
