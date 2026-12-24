@@ -725,3 +725,18 @@ static void splitter_destroy(filter *self)
 	DeleteCriticalSection(&mine->lock);
 	DeleteCriticalSection(&mine->seeks);
 }
+
+static const filter_class splitter_class = {.pause = splitter_pause, .stop = splitter_stop, .destroy = splitter_destroy};
+
+HRESULT make_splitter(REFCLSID identity, REFIID iid, void **out)
+{
+	splitter *const made = (splitter *)make_filter(sizeof *made, identity, &splitter_class);
+	if (!made)
+		return E_OUTOFMEMORY;
+	InitializeCriticalSection(&made->lock);
+	InitializeCriticalSection(&made->seeks);
+	InitializeConditionVariable(&made->changed);
+	made->rate = 1.0;
+	add_pin(&made->filter, sizeof(pin), PINDIR_INPUT, L"input pin", &input_class);
+	return hand_over(&made->filter, iid, out);
+}
