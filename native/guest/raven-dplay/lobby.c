@@ -174,3 +174,99 @@ static HKEY next_application(DWORD *index, WCHAR name[256], GUID *identity)
 	RegCloseKey(all);
 	return one;
 }
+
+static HRESULT WINAPI lobby_applications(IDirectPlayLobby3 *self, LPDPLENUMLOCALAPPLICATIONSCALLBACK each, LPVOID context, DWORD flags)
+{
+	const BOOL narrow = of_door(self)->narrow;
+	DPLAPPINFO about = {sizeof about};
+	WCHAR name[256];
+	char text[512];
+	DWORD index = 0;
+	HKEY key;
+	if (!each)
+		return DPERR_INVALIDPARAMS;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	while ((key = next_application(&index, name, &about.guidApplication))) {
+		RegCloseKey(key);
+		WideCharToMultiByte(CP_ACP, 0, name, -1, text, sizeof text, NULL, NULL);
+		if (narrow)
+			about.lpszAppNameA = text;
+		else
+			about.lpszAppName = name;
+		if (!each(&about, context, 0))
+			break;
+	}
+	return DP_OK;
+}
+
+static HRESULT set_value(HKEY key, const WCHAR *name, const WCHAR *text)
+{
+	return !text || !RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)text, (lstrlenW(text) + 1) * sizeof *text) ? DP_OK : DPERR_GENERIC;
+}
+
+static BOOL fits_in_key(const WCHAR *name)
+{
+	while (*name && *name != L'\\')
+		++name;
+	return !*name;
+}
+
+static HRESULT WINAPI lobby_register(IDirectPlayLobby3 *self, DWORD flags, LPDPAPPLICATIONDESC about)
+{
+	static const WCHAR *const names[5] = {L"", L"File", L"CommandLine", L"Path", L"CurrentDirectory"};
+	const BOOL narrow = of_door(self)->narrow;
+	WCHAR *texts[6] = {0}, identity[40], path[512];
+	HRESULT status = DP_OK;
+	HKEY key;
+	int index;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!about || about->dwSize < sizeof *about || !about->lpszApplicationName || !about->lpszFilename || same(&about->guidApplication, &GUID_NULL))
+		return DPERR_INVALIDPARAMS;
+	texts[0] = widen(about->lpszApplicationName, narrow);
+	texts[1] = widen(about->lpszFilename, narrow);
+	texts[2] = widen(about->lpszCommandLine, narrow);
+	texts[3] = widen(about->lpszPath, narrow);
+	texts[4] = widen(about->lpszCurrentDirectory, narrow);
+	texts[5] = about->lpszDescriptionW ? widen(about->lpszDescriptionW, FALSE) : widen(about->lpszDescriptionA, TRUE);
+	StringFromGUID2(&about->guidApplication, identity, ARRAYSIZE(identity));
+	if (!texts[0] || lstrlenW(texts[0]) > 255 || !fits_in_key(texts[0]))
+		status = DPERR_INVALIDPARAMS;
+	else {
+		wsprintfW(path, L"%s\\%s", applications, texts[0]);
+		status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL) ? DPERR_GENERIC : DP_OK;
+	}
+	if (SUCCEEDED(status)) {
+		status = set_value(key, L"Guid", identity);
+		for (index = 1; index < 5 && SUCCEEDED(status); ++index)
+			status = set_value(key, names[index], texts[index]);
+		if (SUCCEEDED(status))
+			status = set_value(key, L"Description", texts[5]);
+		RegCloseKey(key);
+	}
+	for (index = 0; index < 6; ++index)
+		give_back(texts[index]);
+	return status;
+}
+
+static HRESULT WINAPI lobby_unregister(IDirectPlayLobby3 *self, DWORD flags, REFGUID identity)
+{
+	WCHAR name[256], path[512];
+	DWORD index = 0;
+	GUID one;
+	HKEY key;
+	(void)self;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	while ((key = next_application(&index, name, &one))) {
+		RegCloseKey(key);
+		if (!same(&one, identity))
+			continue;
+		wsprintfW(path, L"%s\\%s", applications, name);
+		return RegDeleteTreeW(HKEY_LOCAL_MACHINE, path) ? DPERR_GENERIC : DP_OK;
+	}
+	return DPERR_NOTREGISTERED;
+}
+
+/* ---- the games it started ---- */
