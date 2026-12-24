@@ -75,6 +75,9 @@ int main()
 		state.gpr[rcx] = reinterpret_cast<uint64_t>(buffer);
 		return runtime.call(code).reason;
 	};
+	auto refused = [&](ExitReason reason) {
+		return reason == ExitReason::fault && state.exit_info == uint64_t(FaultKind::general_protection);
+	};
 	auto fill_state = [&]() {
 		for (unsigned r = 0; r < 16; ++r) {
 			state.xmm[r][0] = 0x1111111111111111ull * (r + 1);
@@ -165,21 +168,21 @@ int main()
 			"xrstor sets ES and B from the exception flags and masks it loads");
 	}
 
-	check(run(xsave, 7, image + 16) == ExitReason::fault, "xsave of an address not aligned to 64 bytes faults (#GP)");
-	check(run(xrstor, 7, image + 16) == ExitReason::fault, "xrstor of an address not aligned to 64 bytes faults (#GP)");
+	check(refused(run(xsave, 7, image + 16)), "xsave of an address not aligned to 64 bytes faults (#GP)");
+	check(refused(run(xrstor, 7, image + 16)), "xrstor of an address not aligned to 64 bytes faults (#GP)");
 	uint64_t compacted = 1;
 	std::memcpy(image + 520, &compacted, 8);
-	check(run(xrstor, 7, image) == ExitReason::fault, "xrstor with XCOMP_BV set faults (#GP)");
+	check(refused(run(xrstor, 7, image)), "xrstor with XCOMP_BV set faults (#GP)");
 	compacted = 0;
 	std::memcpy(image + 520, &compacted, 8);
 	bv = 8;
 	std::memcpy(image + 512, &bv, 8);
-	check(run(xrstor, 7, image) == ExitReason::fault, "xrstor with an XSTATE_BV bit outside XCR0 faults (#GP)");
+	check(refused(run(xrstor, 7, image)), "xrstor with an XSTATE_BV bit outside XCR0 faults (#GP)");
 	bv = 7;
 	std::memcpy(image + 512, &bv, 8);
 	const uint32_t reserved = 0x10000;
 	std::memcpy(image + 24, &reserved, 4);
-	check(run(xrstor, 7, image) == ExitReason::fault, "xrstor of an MXCSR with a reserved bit set faults (#GP)");
+	check(refused(run(xrstor, 7, image)), "xrstor of an MXCSR with a reserved bit set faults (#GP)");
 	std::printf("%zu failures\n", failures);
 	return failures == 0 ? 0 : 1;
 }

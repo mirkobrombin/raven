@@ -350,7 +350,7 @@ RunResult Runtime::Thread::run()
 			} else if (instruction.mnemonic == Mnemonic::xgetbv) {
 				const auto value = xgetbv(static_cast<uint32_t>(cpu.gpr[rcx]));
 				if (!value) {
-					cpu.exit_info = uint64_t(FaultKind::instruction);
+					cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
 					return {ExitReason::fault, cpu.rip};
 				}
 				cpu.gpr[rax] = static_cast<uint32_t>(*value);
@@ -367,12 +367,12 @@ RunResult Runtime::Thread::run()
 					work();
 			} else if (divide_supported(instruction)) {
 				if (!divide(cpu, runtime.memory, instruction, cpu.rip + instruction.length)) {
-					cpu.exit_info = uint64_t(FaultKind::divide_error);
+					cpu.exit_info = uint64_t(FaultKind::divide_by_zero);
 					return {ExitReason::fault, cpu.rip};
 				}
 			} else if (xsave_supported(instruction)) {
 				if (!xsave(cpu, runtime.memory, instruction, cpu.rip + instruction.length)) {
-					cpu.exit_info = uint64_t(FaultKind::instruction);
+					cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
 					return {ExitReason::fault, cpu.rip};
 				}
 			}
@@ -387,7 +387,7 @@ RunResult Runtime::Thread::run()
 			return {reason, cpu.stop_code};
 		}
 		case ExitReason::fault:
-			cpu.exit_info = uint64_t(FaultKind::instruction);
+			cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
 			return {reason, cpu.rip};
 		default: return {reason, cpu.rip};
 		}

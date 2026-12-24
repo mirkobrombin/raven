@@ -252,8 +252,9 @@ inline std::string compare(const Case &item, const CpuState &state, const uint8_
 }
 
 // Instructions that stop translated code: #DE from div and idiv at every width (a zero divisor, a quotient too large), #GP from
-// cmpxchg16b at an address that is not a multiple of 16 (Rosetta runs it without lock), int 0x29, int3 and ud2. Each is code that ends in
-// ret, the registers it starts with and the stop it must make: the exit, the FaultKind for a fault exit, at the offset of the stopping
+// cmpxchg16b at an address that is not a multiple of 16 (Rosetta runs it without lock), from xgetbv of another register than XCR0 and
+// from xsave and xrstor at an address that is not a multiple of 64, int 0x29, int3, ud2 and hlt. Each is code that ends in ret, the
+// registers it starts with and the stop it must make: the exit, the FaultKind for a fault exit, at the offset of the stopping
 // instruction, with every register, flag and byte of the buffer as it was before it (prefix, when not empty, is an instruction before
 // it that changes registers: then those are not compared; flags, when given, are what an instruction before it left).
 struct FaultCase {
@@ -272,32 +273,32 @@ inline std::vector<FaultCase> fault_cases()
 {
 	constexpr uint64_t min64 = 1ull << 63;
 	const ExitReason fault = ExitReason::fault;
-	const FaultKind de = FaultKind::divide_error, gp = FaultKind::instruction;
+	const FaultKind zero = FaultKind::divide_by_zero, overflow = FaultKind::divide_overflow, gp = FaultKind::general_protection;
 	return {
-		{"div rcx, rcx = 0", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, de, 0},
-		{"div rcx, rdx = rcx", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 0}, {rdx, 7}, {rcx, 7}}, fault, de, 0},
-		{"div rcx, rdx > rcx", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, ~0ull}, {rdx, ~0ull}, {rcx, 2}}, fault, de, 0},
-		{"div ecx, ecx = 0", {0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0xffffffff00000000ull}}, fault, de, 0},
-		{"div ecx, edx = ecx", {0xf7, 0xf1, 0xc3}, {{rax, 1}, {rdx, 3}, {rcx, 3}}, fault, de, 0},
-		{"div cx, cx = 0", {0x66, 0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0x10000}}, fault, de, 0},
-		{"div cx, dx = cx", {0x66, 0xf7, 0xf1, 0xc3}, {{rax, 0}, {rdx, 9}, {rcx, 9}}, fault, de, 0},
-		{"div cl, cl = 0", {0xf6, 0xf1, 0xc3}, {{rax, 5}, {rcx, 0x100}}, fault, de, 0},
-		{"div cl, ax = 0x100, cl = 1", {0xf6, 0xf1, 0xc3}, {{rax, 0x100}, {rcx, 1}}, fault, de, 0},
-		{"idiv rcx, rcx = 0", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, de, 0},
-		{"idiv rcx, INT64_MIN / -1", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, min64}, {rdx, ~0ull}, {rcx, ~0ull}}, fault, de, 0},
-		{"idiv rcx, 2^64 / 2", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 0}, {rdx, 1}, {rcx, 2}}, fault, de, 0},
-		{"idiv rcx, -2^64 / -2", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 0}, {rdx, ~0ull}, {rcx, ~1ull}}, fault, de, 0},
-		{"idiv ecx, INT32_MIN / -1", {0xf7, 0xf9, 0xc3}, {{rax, 0x80000000}, {rdx, 0xffffffff}, {rcx, 0xffffffff}}, fault, de, 0},
-		{"idiv ecx, ecx = 0", {0xf7, 0xf9, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, de, 0},
-		{"idiv cx, INT16_MIN / -1", {0x66, 0xf7, 0xf9, 0xc3}, {{rax, 0x8000}, {rdx, 0xffff}, {rcx, 0xffff}}, fault, de, 0},
-		{"idiv cl, -128 / -1", {0xf6, 0xf9, 0xc3}, {{rax, 0xff80}, {rcx, 0xff}}, fault, de, 0},
-		{"idiv cl, cl = 0", {0xf6, 0xf9, 0xc3}, {{rax, 0x1234}, {rcx, 0}}, fault, de, 0},
+		{"div rcx, rcx = 0", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, zero, 0},
+		{"div rcx, rdx = rcx", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, 0}, {rdx, 7}, {rcx, 7}}, fault, overflow, 0},
+		{"div rcx, rdx > rcx", {0x48, 0xf7, 0xf1, 0xc3}, {{rax, ~0ull}, {rdx, ~0ull}, {rcx, 2}}, fault, overflow, 0},
+		{"div ecx, ecx = 0", {0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0xffffffff00000000ull}}, fault, zero, 0},
+		{"div ecx, edx = ecx", {0xf7, 0xf1, 0xc3}, {{rax, 1}, {rdx, 3}, {rcx, 3}}, fault, overflow, 0},
+		{"div cx, cx = 0", {0x66, 0xf7, 0xf1, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0x10000}}, fault, zero, 0},
+		{"div cx, dx = cx", {0x66, 0xf7, 0xf1, 0xc3}, {{rax, 0}, {rdx, 9}, {rcx, 9}}, fault, overflow, 0},
+		{"div cl, cl = 0", {0xf6, 0xf1, 0xc3}, {{rax, 5}, {rcx, 0x100}}, fault, zero, 0},
+		{"div cl, ax = 0x100, cl = 1", {0xf6, 0xf1, 0xc3}, {{rax, 0x100}, {rcx, 1}}, fault, overflow, 0},
+		{"idiv rcx, rcx = 0", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, zero, 0},
+		{"idiv rcx, INT64_MIN / -1", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, min64}, {rdx, ~0ull}, {rcx, ~0ull}}, fault, overflow, 0},
+		{"idiv rcx, 2^64 / 2", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 0}, {rdx, 1}, {rcx, 2}}, fault, overflow, 0},
+		{"idiv rcx, -2^64 / -2", {0x48, 0xf7, 0xf9, 0xc3}, {{rax, 0}, {rdx, ~0ull}, {rcx, ~1ull}}, fault, overflow, 0},
+		{"idiv ecx, INT32_MIN / -1", {0xf7, 0xf9, 0xc3}, {{rax, 0x80000000}, {rdx, 0xffffffff}, {rcx, 0xffffffff}}, fault, overflow, 0},
+		{"idiv ecx, ecx = 0", {0xf7, 0xf9, 0xc3}, {{rax, 5}, {rdx, 0}, {rcx, 0}}, fault, zero, 0},
+		{"idiv cx, INT16_MIN / -1", {0x66, 0xf7, 0xf9, 0xc3}, {{rax, 0x8000}, {rdx, 0xffff}, {rcx, 0xffff}}, fault, overflow, 0},
+		{"idiv cl, -128 / -1", {0xf6, 0xf9, 0xc3}, {{rax, 0xff80}, {rcx, 0xff}}, fault, overflow, 0},
+		{"idiv cl, cl = 0", {0xf6, 0xf9, 0xc3}, {{rax, 0x1234}, {rcx, 0}}, fault, zero, 0},
 		// div qword ptr [r15], whose eight bytes are zero.
-		{"div qword ptr [r15] = 0", {0x49, 0xf7, 0x37, 0xc3}, {{rax, 1}, {rdx, 0}}, fault, de, 0},
+		{"div qword ptr [r15] = 0", {0x49, 0xf7, 0x37, 0xc3}, {{rax, 1}, {rdx, 0}}, fault, zero, 0},
 		// cmp rax, rbx, then div rcx and a cmp that would redefine every flag: the fault is at the div and shows the first cmp's
 		// flags (1 - 2: CF, PF, AF and SF).
 		{"cmp rax, rbx; div rcx, rcx = 0; cmp rax, rax", {0x48, 0x39, 0xd8, 0x48, 0xf7, 0xf1, 0x48, 0x39, 0xc0, 0xc3},
-			{{rax, 1}, {rbx, 2}, {rcx, 0}}, fault, de, 3, false, CF | PF | AF | SF},
+			{{rax, 1}, {rbx, 2}, {rcx, 0}}, fault, zero, 3, false, CF | PF | AF | SF},
 		// The buffer is zero: with RAX and RDX zero the exchange would store.
 		{"cmpxchg16b [r15 + 8]", {0x49, 0x0f, 0xc7, 0x4f, 0x08, 0xc3}, {{rax, 0}, {rdx, 0}}, fault, gp, 0},
 		{"lock cmpxchg16b [r15 + 1]", {0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x01, 0xc3}, {{rax, 0}, {rdx, 0}}, fault, gp, 0},
@@ -310,8 +311,12 @@ inline std::vector<FaultCase> fault_cases()
 		{"add rax, rbx; lock cmpxchg16b [r15 + 8]", {0x48, 0x01, 0xd8, 0xf0, 0x49, 0x0f, 0xc7, 0x4f, 0x08, 0xc3}, {{rax, ~0ull}, {rbx, 1}},
 			fault, gp, 3, true, CF | PF | AF | ZF},
 		{"int 0x29", {0xb9, 0x07, 0x00, 0x00, 0x00, 0xcd, 0x29, 0xc3}, {}, fault, FaultKind::fast_fail, 5, true},
-		{"int3", {0xcc, 0xc3}, {}, ExitReason::breakpoint, FaultKind::instruction, 0},
-		{"ud2", {0x0f, 0x0b, 0xc3}, {}, fault, FaultKind::instruction, 0},
+		{"int3", {0xcc, 0xc3}, {}, ExitReason::breakpoint, FaultKind::invalid_opcode, 0},
+		{"ud2", {0x0f, 0x0b, 0xc3}, {}, fault, FaultKind::invalid_opcode, 0},
+		{"hlt", {0xf4, 0xc3}, {}, fault, FaultKind::privileged_instruction, 0},
+		{"xgetbv, ecx = 1", {0x0f, 0x01, 0xd0, 0xc3}, {{rcx, 1}}, fault, gp, 0},
+		{"xsave [r15 + 16]", {0x41, 0x0f, 0xae, 0x67, 0x10, 0xc3}, {}, fault, gp, 0},
+		{"xrstor [r15 + 16]", {0x41, 0x0f, 0xae, 0x6f, 0x10, 0xc3}, {}, fault, gp, 0},
 	};
 }
 

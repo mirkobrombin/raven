@@ -2570,7 +2570,7 @@ void BlockTranslator::divide(const Instruction &instruction)
 {
 	// div and idiv. The inline code finishes the common case: a dividend that fits the host's divide (RDX zero or the sign of RAX
 	// at 64 bits) and a divisor that is neither zero nor, for idiv, -1, with a quotient checked to fit. Anything else goes to the
-	// runtime, which divides in 128 bits or stops with #DE (FaultKind::divide_error). Every flag is undefined: NZCV, PF and AF are
+	// runtime, which divides in 128 bits or stops with #DE (FaultKind::divide_by_zero, divide_overflow). Every flag is undefined: NZCV, PF and AF are
 	// left as they were, so a #DE shows those of the instruction before.
 	const Operand &source = instruction.operands[0];
 	const unsigned size = source.size;

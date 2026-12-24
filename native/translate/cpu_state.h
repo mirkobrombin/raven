@@ -36,12 +36,19 @@ enum class ExitReason : uint32_t {
 
 // What CpuState::exit_info holds after ExitReason::fault.
 enum class FaultKind : uint64_t {
-	// hlt or ud2 in translated code, the #GP of cmpxchg16b, or an xgetbv x86 raises #UD or #GP for (cpuid.h).
-	instruction,
+	// #UD: ud2, or xgetbv, xsave or xrstor when cpuid does not report them (cpuid.h).
+	invalid_opcode,
+	// The #GP of an instruction only a kernel may run: hlt.
+	privileged_instruction,
+	// Any other #GP: cmpxchg16b at an address that is not a multiple of 16, xgetbv of a register other than XCR0, and what xsave and
+	// xrstor refuse (xsave.h).
+	general_protection,
 	// #MF: an x87 instruction found an unmasked exception pending; FSW and FCW in CpuState::x87 say which.
 	x87,
-	// #DE: div or idiv by zero, or with a quotient that does not fit; nothing has changed, rip is that instruction.
-	divide_error,
+	// #DE: div or idiv by zero, or with a quotient that does not fit. x86 raises one exception for both, Windows tells them apart.
+	// Nothing has changed, rip is that instruction.
+	divide_by_zero,
+	divide_overflow,
 	// int 0x29 (__fastfail): rip is that instruction and ECX holds the code.
 	fast_fail,
 };

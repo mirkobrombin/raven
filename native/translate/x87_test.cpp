@@ -149,7 +149,7 @@ int main(int argc, char **argv)
 		runtime.state().gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
 		runtime.state().exit_info = ~uint64_t(0);
 		const RunResult result = runtime.call(memory.add({0x0f, 0x0b}));
-		if (result.reason != ExitReason::fault || runtime.state().exit_info != uint64_t(FaultKind::instruction)) {
+		if (result.reason != ExitReason::fault || runtime.state().exit_info != uint64_t(FaultKind::invalid_opcode)) {
 			std::fprintf(stderr, "FAIL: ud2 gave exit %u, exit_info %#llx\n", static_cast<unsigned>(result.reason),
 				static_cast<unsigned long long>(runtime.state().exit_info));
 			return 1;
