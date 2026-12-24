@@ -205,6 +205,7 @@
         "native/guest/raven-quartz/pace.c",
         "native/guest/raven-quartz/pass.c",
         "native/guest/raven-quartz/pin.c",
+        "native/guest/raven-quartz/plain.c",
         "native/guest/raven-quartz/position.c",
         "native/guest/raven-quartz/quartz.h",
         "native/guest/raven-quartz/reader.c",
