@@ -231,6 +231,7 @@
         "native/guest/raven-dpnet/letters.c",
         "native/guest/raven-dpnet/line.c",
         "native/guest/raven-dpnet/line.h",
+        "native/guest/raven-dpnet/members.c",
         "native/guest/raven-dpnet/packet.h",
         "native/guest/raven-dpnet/roster.c",
         "native/guest/raven-dpnet/session.h",
