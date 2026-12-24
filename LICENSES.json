@@ -200,6 +200,7 @@
         "native/guest/raven-mf/paced.h",
         "native/guest/raven-mf/sink.c",
         "native/guest/raven-mf/sink.h",
+        "native/guest/raven-mf/sound.h",
         "native/guest/raven-mf/topology.c",
         "native/guest/raven-mfreadwrite/reader.c",
         "native/guest/raven-media/mfdevice.c",
