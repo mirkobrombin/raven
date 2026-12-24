@@ -436,3 +436,96 @@ HRESULT stop_sound(sound *self)
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
+
+HRESULT pause_sound(sound *self)
+{
+	HRESULT status = MF_E_INVALID_STATE_TRANSITION;
+	EnterCriticalSection(&self->lock);
+	if (self->state == MFCLOCK_STATE_RUNNING) {
+		status = IAudioClient_Stop(self->client);
+		self->state = MFCLOCK_STATE_PAUSED;
+		say(self, MEStreamSinkPaused, S_OK, NULL);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT restart_sound(sound *self)
+{
+	HRESULT status = MF_E_INVALID_STATE_TRANSITION;
+	EnterCriticalSection(&self->lock);
+	if (self->state == MFCLOCK_STATE_PAUSED)
+		status = run(self);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+MFCLOCK_STATE sound_state(sound *self)
+{
+	MFCLOCK_STATE state;
+	EnterCriticalSection(&self->lock);
+	state = self->state;
+	LeaveCriticalSection(&self->lock);
+	return state;
+}
+
+LONGLONG sound_time(sound *self)
+{
+	LONGLONG time = 0;
+	EnterCriticalSection(&self->lock);
+	if (self->state != MFCLOCK_STATE_STOPPED)
+		time = self->anchor + time_of(self, heard(self));
+	LeaveCriticalSection(&self->lock);
+	return time;
+}
+
+/* ---- the endpoint ---- */
+
+HRESULT sound_type(sound *self, DWORD index, IMFMediaType **out)
+{
+	IAudioClient *client;
+	WAVEFORMATEX *format, plain = {.wFormatTag = WAVE_FORMAT_PCM, .wBitsPerSample = 16};
+	HRESULT status;
+	if (index > 1)
+		return MF_E_NO_MORE_TYPES;
+	if (FAILED(status = IMMDevice_Activate(self->device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&client)))
+		return status;
+	if (SUCCEEDED(status = IAudioClient_GetMixFormat(client, &format))) {
+		if (SUCCEEDED(status = MFCreateMediaType(out))) {
+			plain.nChannels = format->nChannels;
+			plain.nSamplesPerSec = format->nSamplesPerSec;
+			plain.nBlockAlign = plain.nChannels * 2;
+			plain.nAvgBytesPerSec = plain.nSamplesPerSec * plain.nBlockAlign;
+			status = index ? MFInitMediaTypeFromWaveFormatEx(*out, &plain, sizeof plain) :
+				MFInitMediaTypeFromWaveFormatEx(*out, format, sizeof *format + format->cbSize);
+			if (FAILED(status)) {
+				IMFMediaType_Release(*out);
+				*out = NULL;
+			}
+		}
+		CoTaskMemFree(format);
+	}
+	IAudioClient_Release(client);
+	return status;
+}
+
+/* A client that has yet to be initialized with the format it is given back with. */
+static HRESULT client_for(sound *self, IMFMediaType *type, IAudioClient **out, WAVEFORMATEX **format)
+{
+	WAVEFORMATEX *closest = NULL;
+	GUID major;
+	UINT32 size;
+	HRESULT status;
+	if (FAILED(IMFMediaType_GetMajorType(type, &major)) || !same(&major, &MFMediaType_Audio) ||
+		FAILED(MFCreateWaveFormatExFromMFMediaType(type, format, &size, MFWaveFormatExConvertFlag_Normal)))
+		return MF_E_INVALIDMEDIATYPE;
+	if (SUCCEEDED(status = IMMDevice_Activate(self->device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)out))) {
+		if (IAudioClient_IsFormatSupported(*out, AUDCLNT_SHAREMODE_SHARED, *format, &closest) == S_OK)
+			return S_OK;
+		CoTaskMemFree(closest);
+		IAudioClient_Release(*out);
+		status = MF_E_INVALIDMEDIATYPE;
+	}
+	CoTaskMemFree(*format);
+	return status;
+}
