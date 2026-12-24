@@ -607,3 +607,94 @@ static void hear_known(session *self, const received *what)
 			--one->missing;
 	keep_time(self);
 }
+
+static void hear_machine(session *self, const received *what)
+{
+	DWORD at = number(what, 20), id;
+	member *made = read_member(what, &at, FALSE);
+	letter known;
+	if (!made)
+		return;
+	id = made->id;
+	made->flags |= IS_SYSTEM;
+	made->machine = id;
+	install(self, made);
+	start_letter(&known, MACHINE_KNOWN);
+	put_number(&known, id);
+	send_letter(self, &known, &what->from, TRUE);
+}
+
+static void hear_roster(session *self, const received *what, BOOL full)
+{
+	const DWORD counts[3] = {number(what, 8), number(what, 12), full ? 0 : number(what, 20)};
+	DWORD at = number(what, 16), kind, index;
+	DPSESSIONDESC2 about;
+	if (self->expects != ROSTER)
+		return;
+	if (!read_about(what, number(what, 24), &about)) {
+		answer_question(self, DPERR_GENERIC);
+		return;
+	}
+	if (!self->visiting) {
+		self->about = about;
+		give_back(self->name);
+		self->name = text_at(what, number(what, 28));
+	}
+	for (kind = 0; kind < 3; ++kind)
+		for (index = 0; index < counts[kind]; ++index) {
+			member *const one = full ? read_member(what, &at, kind > 0) : read_brief(what, &at, kind > 0), *old;
+			if (!one)
+				goto done;
+			if (kind == 2) {
+				if ((old = group_of(self, one->id))) {
+					give_back(old->shortcuts.ids);
+					old->shortcuts = one->shortcuts;
+					one->shortcuts = (id_list){0};
+				}
+				free_member(one);
+			} else if (self->visiting) {
+				member **last;
+				for (last = &self->visited; *last; last = &(*last)->next)
+					;
+				*last = one;
+			} else if ((one->flags & (IS_SYSTEM | IS_HOST)) == (IS_SYSTEM | IS_HOST)) {
+				self->host = one->id;
+				install(self, one);
+			} else
+				install(self, one);
+		}
+done:
+	answer_question(self, DP_OK);
+}
+
+/* ---- hearing: players and groups ---- */
+
+static void hear_new(session *self, const received *what, BOOL group, BOOL asks)
+{
+	DWORD at = number(what, 20);
+	member *made = read_member(what, &at, group), *one, *machine;
+	const BOOL system = made && (made->flags & IS_SYSTEM);
+	letter told;
+	if (!made || !(made = install(self, made)))
+		return;
+	machine = member_of(self, made->machine);
+	/* The players of a machine share its places, whoever passed the message on. */
+	if (!group && machine)
+		memcpy(made->places, machine->places, sizeof made->places);
+	tell_created(self, made);
+	/* Two players may be made while their machines do not know each other yet, so the young ones are told again. */
+	if (!asks || group || system || self->hosting || !machine || (number(what, 4) >> 16) < 13)
+		return;
+	for (one = self->members; one; one = one->next)
+		if (!one->group && (one->flags & (IS_LOCAL | IS_SYSTEM)) == IS_LOCAL && GetTickCount() - one->born < YOUNG) {
+			start_letter(&told, STILL_THERE);
+			put_number(&told, 0);
+			put_number(&told, one->id);
+			put_number(&told, 0);
+			put_number(&told, 28);
+			put_number(&told, 0);
+			put_member(&told, self, one);
+			put(&told, "\0\0\0\0\0", 6);
+			send_to_member(self, &told, machine, TRUE);
+		}
+}
