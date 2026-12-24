@@ -185,3 +185,100 @@ static HRESULT WINAPI hear(void *context, DWORD kind, void *message)
 	}
 	return DPN_OK;
 }
+
+/* ---- addresses ---- */
+
+static HRESULT new_address(const WCHAR *host, DWORD port, IDirectPlay8Address **out)
+{
+	HRESULT status = CoCreateInstance(&CLSID_DirectPlay8Address, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8Address, (void **)out);
+	if (SUCCEEDED(status))
+		status = IDirectPlay8Address_SetSP(*out, &CLSID_DP8SP_TCPIP);
+	if (SUCCEEDED(status) && host)
+		status = IDirectPlay8Address_AddComponent(*out, DPNA_KEY_HOSTNAME, host, (lstrlenW(host) + 1) * sizeof *host, DPNA_DATATYPE_STRING);
+	if (SUCCEEDED(status) && port)
+		status = IDirectPlay8Address_AddComponent(*out, DPNA_KEY_PORT, &port, sizeof port, DPNA_DATATYPE_DWORD);
+	return status;
+}
+
+static int check_addresses(void)
+{
+	static char source[] = "x-directplay:/provider=%7BEBFE7BA0-628D-11D2-AE0F-006097B01411%7D;hostname=a%20b;port=77#more";
+	IDirectPlay8Address *one, *other;
+	IDirectPlay8AddressIP *ip;
+	char url[256];
+	WCHAR text[64];
+	DWORD size = 0, type, count, port;
+	GUID provider;
+	CHECK(new_address(L"127.0.0.1", 99, &one) == S_OK);
+	CHECK(IDirectPlay8Address_GetURLA(one, NULL, &size) == DPNERR_BUFFERTOOSMALL && size && size < sizeof url);
+	CHECK(IDirectPlay8Address_GetURLA(one, url, &size) == S_OK && !url[size - 1] && lstrlenA(url) == (int)size - 1);
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8Address, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8Address, (void **)&other) == S_OK);
+	CHECK(IDirectPlay8Address_BuildFromURLA(other, url) == S_OK && IDirectPlay8Address_IsEqual(one, other) == DPNSUCCESS_EQUAL);
+	CHECK(IDirectPlay8Address_BuildFromURLA(other, source) == S_OK && IDirectPlay8Address_IsEqual(one, other) == DPNSUCCESS_NOTEQUAL);
+	CHECK(IDirectPlay8Address_GetNumComponents(other, &count) == S_OK && count == 3);
+	CHECK(IDirectPlay8Address_GetSP(other, &provider) == S_OK && IsEqualGUID(&provider, &CLSID_DP8SP_TCPIP));
+	size = sizeof text;
+	CHECK(IDirectPlay8Address_GetComponentByName(other, DPNA_KEY_HOSTNAME, text, &size, &type) == S_OK);
+	CHECK(type == DPNA_DATATYPE_STRING && size == 4 * sizeof *text && !lstrcmpW(text, L"a b"));
+	size = sizeof port;
+	CHECK(IDirectPlay8Address_GetComponentByName(other, DPNA_KEY_PORT, &port, &size, &type) == S_OK && type == DPNA_DATATYPE_DWORD && port == 77);
+	size = 0;
+	CHECK(IDirectPlay8Address_GetUserData(other, NULL, &size) == DPNERR_BUFFERTOOSMALL && size == 4);
+	CHECK(IDirectPlay8Address_GetUserData(other, text, &size) == S_OK && !memcmp(text, "more", 4));
+	IDirectPlay8Address_Release(other);
+	CHECK(IDirectPlay8Address_QueryInterface(one, &IID_IDirectPlay8AddressIP, (void **)&ip) == S_OK);
+	ip->lpVtbl->Release(ip);
+	IDirectPlay8Address_Release(one);
+	return 0;
+}
+
+/* ---- a session of peers ---- */
+
+static const DPN_APPLICATION_DESC about = {.dwSize = sizeof about, .dwFlags = DPNSESSION_MIGRATE_HOST | DPNSESSION_REQUIREPASSWORD, .guidApplication = {0x6b1f3c12,
+	0x9d28, 0x4c1c, {0xa2, 0x03, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89}}, .dwMaxPlayers = 5, .pwszSessionName = session_name, .pwszPassword = password};
+
+static int make_peer(DWORD index, WCHAR *name)
+{
+	const DPN_PLAYER_INFO info = {.dwSize = sizeof info, .dwInfoFlags = DPNINFO_NAME, .pwszName = name};
+	CHECK(CoCreateInstance(&CLSID_DirectPlay8Peer, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectPlay8Peer, (void **)&peers[index]) == S_OK);
+	CHECK(IDirectPlay8Peer_SetPeerInfo(peers[index], &info, NULL, NULL, DPNSETPEERINFO_SYNC) == DPNERR_UNINITIALIZED);
+	CHECK(IDirectPlay8Peer_Initialize(peers[index], &ears[index], hear, 0) == S_OK);
+	CHECK(IDirectPlay8Peer_SetPeerInfo(peers[index], &info, NULL, NULL, DPNSETPEERINFO_SYNC) == S_OK);
+	return 0;
+}
+
+static int join(DWORD index)
+{
+	DPN_APPLICATION_DESC wanted = {.dwSize = sizeof wanted, .guidApplication = OUR_GAME, .pwszPassword = wrong, .dwFlags = DPNSESSION_REQUIREPASSWORD};
+	IDirectPlay8Address *device, *host;
+	DPNHANDLE handle;
+	event one;
+	CHECK(new_address(NULL, 0, &device) == S_OK && new_address(L"127.0.0.1", PORT, &host) == S_OK);
+	CHECK(IDirectPlay8Peer_Connect(peers[index], &wanted, host, device, NULL, NULL, hello, sizeof hello, NULL, NULL, NULL, DPNCONNECT_SYNC) == DPNERR_INVALIDPASSWORD);
+	wanted.pwszPassword = password;
+	CHECK(IDirectPlay8Peer_Connect(peers[index], &wanted, host, device, NULL, NULL, hello, sizeof hello, NULL, &one, &handle, 0) == DPNSUCCESS_PENDING && handle);
+	CHECK(hears(&ears[index], DPN_MSGID_CONNECT_COMPLETE, &one));
+	CHECK(one.status == S_OK && one.number == handle && one.id && one.size == sizeof welcome && !lstrcmpA(one.bytes, welcome));
+	IDirectPlay8Address_Release(host);
+	IDirectPlay8Address_Release(device);
+	return 0;
+}
+
+static int check_search(void)
+{
+	DPN_APPLICATION_DESC wanted = {.dwSize = sizeof wanted, .guidApplication = OUR_GAME};
+	IDirectPlay8Address *device, *host;
+	DPNHANDLE handle;
+	event one;
+	CHECK(new_address(NULL, 0, &device) == S_OK && new_address(L"127.0.0.1", 0, &host) == S_OK);
+	/* Without a port, every host of the machine is asked at the one they share. */
+	CHECK(IDirectPlay8Peer_EnumHosts(peers[1], &wanted, host, device, greeting, sizeof greeting, 0, 200, 500, &one, &handle, 0) == DPNSUCCESS_PENDING);
+	CHECK(hears(&ears[1], DPN_MSGID_ENUM_HOSTS_RESPONSE, &one));
+	CHECK(one.number == PORT && one.id == 1 && one.size == sizeof answer && !lstrcmpA(one.bytes, answer) && one.context);
+	CHECK(IDirectPlay8Peer_CancelAsyncOperation(peers[1], handle, 0) == S_OK);
+	CHECK(hears(&ears[1], DPN_MSGID_ASYNC_OP_COMPLETE, &one) && one.number == handle && one.status == DPNERR_USERCANCEL);
+	forget(&ears[1]);
+	IDirectPlay8Address_Release(host);
+	IDirectPlay8Address_Release(device);
+	return 0;
+}
