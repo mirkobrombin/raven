@@ -704,3 +704,75 @@ static HRESULT WINAPI control_preferences(IMFVideoDisplayControl *self, DWORD *o
 	*out = of_control(self)->preferences;
 	return S_OK;
 }
+
+/* The window covers its monitor without a frame, and later goes back to its place. */
+static HRESULT WINAPI control_set_fullscreen(IMFVideoDisplayControl *face, WINBOOL whole)
+{
+	presenter *const self = of_control(face);
+	MONITORINFO monitor = {.cbSize = sizeof monitor};
+	LONG_PTR style;
+	RECT place;
+	HWND window;
+	EnterCriticalSection(&self->lock);
+	window = self->window;
+	if (!window || !whole == !self->fullscreen)
+		return leave(self, window ? S_OK : E_INVALIDARG);
+	if (whole) {
+		self->style = GetWindowLongPtrW(window, GWL_STYLE);
+		/* Only a window of its own can cover the screen. */
+		if (self->style & WS_CHILD)
+			return leave(self, E_NOTIMPL);
+		GetWindowRect(window, &self->place);
+	}
+	style = self->style;
+	place = self->place;
+	self->fullscreen = whole != 0;
+	/* Resizing calls the window, which may ask for something here. */
+	LeaveCriticalSection(&self->lock);
+	if (whole && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+		place = monitor.rcMonitor;
+		style &= ~(LONG_PTR)WS_OVERLAPPEDWINDOW;
+	}
+	SetWindowLongPtrW(window, GWL_STYLE, style);
+	SetWindowPos(window, HWND_TOP, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_FRAMECHANGED);
+	return control_repaint(face);
+}
+
+static HRESULT WINAPI control_fullscreen(IMFVideoDisplayControl *self, WINBOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_control(self)->fullscreen;
+	return S_OK;
+}
+
+static IMFVideoDisplayControlVtbl control_table = {
+	control_query, control_reference, control_release, control_size, control_ideal_size, control_set_position, control_position, control_set_mode, control_mode,
+	control_set_window, control_window, control_repaint, control_image, control_set_border, control_border, control_set_preferences, control_preferences,
+	control_set_fullscreen, control_fullscreen
+};
+
+HRESULT make_presenter(IMFVideoPresenter **out)
+{
+	presenter *const self = LocalAlloc(LPTR, sizeof *self);
+	const pace pace = {.show = show, .owner = self, .left = left, .reached = reached, .skips = TRUE};
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->presenter.lpVtbl = &presenter_table;
+	self->device.lpVtbl = &device_table;
+	self->client.lpVtbl = &client_table;
+	self->services.lpVtbl = &services_table;
+	self->control.lpVtbl = &control_table;
+	self->references = 1;
+	self->source = (MFVideoNormalizedRect){0, 0, 1, 1};
+	self->mode = MFVideoARMode_PreservePicture | MFVideoARMode_PreservePixel;
+	InitializeCriticalSection(&self->flow);
+	InitializeCriticalSection(&self->lock);
+	if (FAILED(status = make_paced(&pace, NULL, &self->queue))) {
+		release(self);
+		return status;
+	}
+	*out = &self->presenter;
+	return S_OK;
+}
