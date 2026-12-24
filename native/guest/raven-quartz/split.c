@@ -451,3 +451,86 @@ static HRESULT WINAPI seeking_abilities(IMediaSeeking *self, DWORD *out)
 	(void)self;
 	return out ? (*out = abilities, S_OK) : E_POINTER;
 }
+
+static HRESULT WINAPI seeking_check(IMediaSeeking *self, DWORD *asked)
+{
+	DWORD wanted;
+	(void)self;
+	if (!asked)
+		return E_POINTER;
+	wanted = *asked;
+	*asked &= abilities;
+	return !*asked ? E_FAIL : *asked == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI seeking_supports(IMediaSeeking *self, const GUID *format)
+{
+	(void)self;
+	return !format ? E_POINTER : same(format, &TIME_FORMAT_MEDIA_TIME) ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI seeking_format(IMediaSeeking *self, GUID *out)
+{
+	(void)self;
+	return out ? (*out = TIME_FORMAT_MEDIA_TIME, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI seeking_set_format(IMediaSeeking *self, const GUID *format)
+{
+	return seeking_supports(self, format) == S_OK ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI seeking_duration(IMediaSeeking *self, LONGLONG *out)
+{
+	const splitter *const mine = splitter_of(&of_seeking(self)->pin);
+	if (!out)
+		return E_POINTER;
+	*out = max(mine->duration, 0);
+	return mine->duration < 0 ? VFW_S_ESTIMATED : S_OK;
+}
+
+static HRESULT WINAPI seeking_stop(IMediaSeeking *self, LONGLONG *out)
+{
+	return out ? (*out = splitter_of(&of_seeking(self)->pin)->until, S_OK) : E_POINTER;
+}
+
+/* The filter does not know which of its samples is shown. */
+static HRESULT WINAPI seeking_current(IMediaSeeking *self, LONGLONG *out)
+{
+	return out ? (*out = splitter_of(&of_seeking(self)->pin)->from, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI seeking_convert(IMediaSeeking *self, LONGLONG *to, const GUID *target, LONGLONG from, const GUID *source)
+{
+	(void)self;
+	if (!to)
+		return E_POINTER;
+	if ((target && !same(target, &TIME_FORMAT_MEDIA_TIME)) || (source && !same(source, &TIME_FORMAT_MEDIA_TIME)))
+		return E_INVALIDARG;
+	*to = from;
+	return S_OK;
+}
+
+static LONGLONG moved(LONGLONG old, const LONGLONG *given, DWORD how)
+{
+	const DWORD kind = given ? how & AM_SEEKING_PositioningBitsMask : AM_SEEKING_NoPositioning;
+	return kind == AM_SEEKING_NoPositioning ? old : kind == AM_SEEKING_AbsolutePositioning ? *given : old + *given;
+}
+
+/* Every renderer passes a seek on; only the first stream that is shown moves the file, and the others hear that it was done. */
+static BOOL leads(const output *self)
+{
+	const splitter *const mine = splitter_of(&self->pin);
+	ULONG index;
+	for (index = 0; index + 1 < mine->filter.count; ++index)
+		if (output_at(mine, index)->pin.peer)
+			return output_at(mine, index) == self;
+	return TRUE;
+}
+
+static void flush_all(splitter *self, BOOL begins)
+{
+	ULONG index;
+	for (index = 0; index + 1 < self->filter.count; ++index)
+		deliver_flush(&output_at(self, index)->pin, begins);
+}
