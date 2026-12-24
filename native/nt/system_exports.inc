@@ -1581,19 +1581,6 @@ static constexpr std::string_view cfgmgr32_exports[]{
 	"DevGetObjectsEx","DevSetObjectProperties","SwDeviceClose","SwDeviceCreate","SwDeviceGetLifetime","SwDeviceInterfacePropertySet",
 	"SwDeviceInterfaceRegister","SwDeviceInterfaceSetState","SwDevicePropertySet","SwDeviceSetLifetime","SwMemFree",
 };
-static constexpr std::string_view dhcpcsvc_exports[]{
-	"DhcpAcquireParameters","DhcpAcquireParametersByBroadcast","DhcpCApiCleanup","DhcpCApiInitialize","DhcpClient_Generalize","DhcpDeRegisterConnectionStateNotification",
-	"DhcpDeRegisterOptions","DhcpDeRegisterParamChange","DhcpDelPersistentRequestParams","DhcpEnableDhcp","DhcpEnableDhcpAdvanced","DhcpEnableTracing",
-	"DhcpEnumClasses","DhcpEnumInterfaces","DhcpFallbackRefreshParams","DhcpFreeEnumeratedInterfaces","DhcpFreeLeaseInfo","DhcpFreeLeaseInfoArray",
-	"DhcpFreeMem","DhcpGetClassId","DhcpGetClientId","DhcpGetDhcpServicedConnections","DhcpGetFallbackParams","DhcpGetNotificationStatus",
-	"DhcpGetOriginalSubnetMask","DhcpGetTraceArray","DhcpHandlePnPEvent","DhcpIsEnabled","DhcpIsMeteredDetected","DhcpLeaseIpAddress",
-	"DhcpLeaseIpAddressEx","DhcpNotifyConfigChange","DhcpNotifyConfigChangeEx","DhcpNotifyMediaReconnected","DhcpOpenGlobalEvent","DhcpPersistentRequestParams",
-	"DhcpQueryLeaseInfo","DhcpQueryLeaseInfoArray","DhcpQueryLeaseInfoEx","DhcpRegisterConnectionStateNotification","DhcpRegisterOptions","DhcpRegisterParamChange",
-	"DhcpReleaseIpAddressLease","DhcpReleaseIpAddressLeaseEx","DhcpReleaseParameters","DhcpRemoveDNSRegistrations","DhcpRenewIpAddressLease","DhcpRenewIpAddressLeaseEx",
-	"DhcpRequestCachedParams","DhcpRequestOptions","DhcpRequestParams","DhcpSetClassId","DhcpSetClientId","DhcpSetFallbackParams",
-	"DhcpSetMSFTVendorSpecificOptions","DhcpStaticRefreshParams","DhcpUndoRequestParams","Dhcpv4CheckServerAvailability","Dhcpv4EnableDhcpEx","McastApiCleanup",
-	"McastApiStartup","McastEnumerateScopes","McastGenUID","McastReleaseAddress","McastRenewAddress","McastRequestAddress",
-};
 static constexpr std::string_view dnsapi_exports[]{
 	"AdaptiveTimeout_ClearInterfaceSpecificConfiguration","AdaptiveTimeout_ResetAdaptiveTimeout","AddRefQueryBlobEx","BreakRecordsIntoBlob","Coalesce_UpdateNetVersion","CombineRecordsInBlob",
 	"DeRefQueryBlobEx","DelaySortDAServerlist","DnsAcquireContextHandle_A","DnsAcquireContextHandle_W","DnsAllocateRecord","DnsApiAlloc",
@@ -2854,7 +2841,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"wsock32.dll", wsock32_exports},
 	{"bcryptprimitives.dll", bcryptprimitives_exports},
 	{"cfgmgr32.dll", cfgmgr32_exports},
-	{"dhcpcsvc.dll", dhcpcsvc_exports},
 	{"dnsapi.dll", dnsapi_exports},
 	{"imagehlp.dll", imagehlp_exports},
 	{"iphlpapi.dll", iphlpapi_exports},

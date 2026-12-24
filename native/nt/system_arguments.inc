@@ -1499,19 +1499,6 @@ static constexpr std::pair<std::string_view, uint8_t> cfgmgr32_words[]{
 	{"DevSetObjectProperties",4},{"SwDeviceClose",1},{"SwDeviceCreate",8},{"SwDeviceGetLifetime",2},{"SwDeviceInterfacePropertySet",4},{"SwDeviceInterfaceRegister",7},
 	{"SwDeviceInterfaceSetState",3},{"SwDevicePropertySet",3},{"SwDeviceSetLifetime",2},{"SwMemFree",1},
 };
-static constexpr std::pair<std::string_view, uint8_t> dhcpcsvc_words[]{
-	{"DhcpAcquireParameters",1},{"DhcpAcquireParametersByBroadcast",1},{"DhcpCApiCleanup",0},{"DhcpCApiInitialize",1},{"DhcpDeRegisterConnectionStateNotification",2},{"DhcpDeRegisterOptions",1},
-	{"DhcpDeRegisterParamChange",3},{"DhcpDelPersistentRequestParams",2},{"DhcpEnableDhcp",2},{"DhcpEnableDhcpAdvanced",6},{"DhcpEnableTracing",1},{"DhcpEnumClasses",4},
-	{"DhcpEnumInterfaces",1},{"DhcpFallbackRefreshParams",1},{"DhcpFreeEnumeratedInterfaces",1},{"DhcpFreeLeaseInfo",1},{"DhcpFreeLeaseInfoArray",2},{"DhcpFreeMem",1},
-	{"DhcpGetClassId",2},{"DhcpGetClientId",2},{"DhcpGetDhcpServicedConnections",3},{"DhcpGetFallbackParams",2},{"DhcpGetNotificationStatus",2},{"DhcpGetOriginalSubnetMask",2},
-	{"DhcpGetTraceArray",1},{"DhcpHandlePnPEvent",5},{"DhcpIsEnabled",2},{"DhcpIsMeteredDetected",2},{"DhcpLeaseIpAddress",6},{"DhcpLeaseIpAddressEx",8},
-	{"DhcpNotifyConfigChange",7},{"DhcpNotifyConfigChangeEx",8},{"DhcpNotifyMediaReconnected",1},{"DhcpPersistentRequestParams",7},{"DhcpQueryLeaseInfo",2},{"DhcpQueryLeaseInfoArray",3},
-	{"DhcpQueryLeaseInfoEx",3},{"DhcpRegisterConnectionStateNotification",3},{"DhcpRegisterOptions",4},{"DhcpRegisterParamChange",7},{"DhcpReleaseIpAddressLease",2},{"DhcpReleaseIpAddressLeaseEx",4},
-	{"DhcpReleaseParameters",1},{"DhcpRemoveDNSRegistrations",0},{"DhcpRenewIpAddressLease",4},{"DhcpRenewIpAddressLeaseEx",6},{"DhcpRequestCachedParams",5},{"DhcpRequestOptions",7},
-	{"DhcpRequestParams",11},{"DhcpSetClassId",2},{"DhcpSetClientId",2},{"DhcpSetFallbackParams",2},{"DhcpSetMSFTVendorSpecificOptions",6},{"DhcpStaticRefreshParams",1},
-	{"DhcpUndoRequestParams",4},{"Dhcpv4CheckServerAvailability",2},{"Dhcpv4EnableDhcpEx",1},{"McastApiStartup",1},{"McastEnumerateScopes",5},{"McastGenUID",1},
-	{"McastReleaseAddress",3},{"McastRenewAddress",4},{"McastRequestAddress",5},
-};
 static constexpr std::pair<std::string_view, uint8_t> dnsapi_words[]{
 	{"AddRefQueryBlobEx",4},{"BreakRecordsIntoBlob",3},{"CombineRecordsInBlob",2},{"DeRefQueryBlobEx",4},{"DnsAcquireContextHandle_A",3},{"DnsAcquireContextHandle_W",3},
 	{"DnsAllocateRecord",1},{"DnsApiAlloc",1},{"DnsApiAllocZero",1},{"DnsApiFree",1},{"DnsApiHeapReset",3},{"DnsApiRealloc",2},
@@ -2692,7 +2679,6 @@ static constexpr std::pair<std::string_view, std::span<const std::pair<std::stri
 	{"wsock32.dll", wsock32_words},
 	{"bcryptprimitives.dll", bcryptprimitives_words},
 	{"cfgmgr32.dll", cfgmgr32_words},
-	{"dhcpcsvc.dll", dhcpcsvc_words},
 	{"dnsapi.dll", dnsapi_words},
 	{"imagehlp.dll", imagehlp_words},
 	{"iphlpapi.dll", iphlpapi_words},

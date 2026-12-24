@@ -17,7 +17,7 @@ import sys
 
 LIBRARIES = """advapi32 bcrypt comctl32 comdlg32 crypt32 dbghelp dwmapi gdi32 imm32 kernel32 ole32 oleaut32 psapi
 sensapi setupapi shell32 shlwapi user32 uxtheme version winmm wintrust ws2_32 wsock32
-bcryptprimitives cfgmgr32 dhcpcsvc dnsapi imagehlp iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 powrprof pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp wtsapi32
+bcryptprimitives cfgmgr32 dnsapi imagehlp iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 powrprof pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp wtsapi32
 atlthunk odbccp32 usp10 sfc dsound combase wer uiautomationcore lz32 loadperf mpr shfolder wldap32 oledlg normaliz slc sppc rstrtmgr wintypes
 security sspicli ntdsapi activeds httpapi msacm32 mscms rasapi32 xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinput9_1_0 xinputuap win32u""".split()
 # Real exports whose names begin with an underscore, which the generic filter drops.
