@@ -173,3 +173,87 @@ static HRESULT WINAPI node_set_object(IMFTopologyNode *self, IUnknown *object)
 		IUnknown_Release(before);
 	return S_OK;
 }
+
+static HRESULT WINAPI node_get_object(IMFTopologyNode *self, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&lock);
+	if ((*out = ((node *)self)->object))
+		IUnknown_AddRef(*out);
+	return leave(*out ? S_OK : E_FAIL);
+}
+
+static HRESULT WINAPI node_get_kind(IMFTopologyNode *self, MF_TOPOLOGY_TYPE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((node *)self)->kind;
+	return S_OK;
+}
+
+static HRESULT WINAPI node_get_id(IMFTopologyNode *self, TOPOID *out)
+{
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&lock);
+	*out = ((node *)self)->id;
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI node_set_id(IMFTopologyNode *self, TOPOID id)
+{
+	EnterCriticalSection(&lock);
+	((node *)self)->id = id;
+	return leave(S_OK);
+}
+
+static HRESULT count_ports(const port_list *list, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&lock);
+	*out = list->count;
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI node_input_count(IMFTopologyNode *self, DWORD *out) { return count_ports(&((node *)self)->inputs, out); }
+static HRESULT WINAPI node_output_count(IMFTopologyNode *self, DWORD *out) { return count_ports(&((node *)self)->outputs, out); }
+
+static IMFTopologyNodeVtbl node_table;
+
+static HRESULT WINAPI node_connect(IMFTopologyNode *self, DWORD output, IMFTopologyNode *to, DWORD input)
+{
+	if (!to || to->lpVtbl != &node_table)
+		return E_INVALIDARG;
+	EnterCriticalSection(&lock);
+	return leave(connect((node *)self, output, (node *)to, input));
+}
+
+static HRESULT WINAPI node_disconnect(IMFTopologyNode *self, DWORD output)
+{
+	EnterCriticalSection(&lock);
+	return leave(disconnect_output((node *)self, output));
+}
+
+static HRESULT other_end(const port_list *list, DWORD index, IMFTopologyNode **out, DWORD *place)
+{
+	const port *end;
+	if (!out || !place)
+		return E_POINTER;
+	*out = NULL;
+	*place = 0;
+	EnterCriticalSection(&lock);
+	if (index >= list->count)
+		return leave(E_INVALIDARG);
+	end = &list->ports[index];
+	if (!end->other)
+		return leave(MF_E_NOT_FOUND);
+	*out = &end->other->face;
+	*place = end->place;
+	IMFTopologyNode_AddRef(*out);
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI node_get_input(IMFTopologyNode *self, DWORD index, IMFTopologyNode **out, DWORD *place) { return other_end(&((node *)self)->inputs, index, out, place); }
+static HRESULT WINAPI node_get_output(IMFTopologyNode *self, DWORD index, IMFTopologyNode **out, DWORD *place) { return other_end(&((node *)self)->outputs, index, out, place); }
