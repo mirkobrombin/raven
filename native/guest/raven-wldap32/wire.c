@@ -148,3 +148,60 @@ ULONG open_wire(connection *self, DWORD wait)
 	give_back(hosts);
 	return status;
 }
+
+void close_wire(connection *self)
+{
+	end_security(&self->signature);
+	end_security(&self->tls);
+	if (self->socket != INVALID_SOCKET) {
+		shutdown(self->socket, SD_SEND);
+		closesocket(self->socket);
+	}
+	self->socket = INVALID_SOCKET;
+	self->public.ld_sb.sb_sd = INVALID_SOCKET;
+	self->connected = self->bound = FALSE;
+	self->raw.size = self->plain.size = 0;
+}
+
+/* ---- bytes ---- */
+
+ULONG send_all(connection *self, const void *bytes, DWORD size)
+{
+	const char *at = bytes;
+	while (size) {
+		const int sent = send(self->socket, at, (int)min(size, 0x100000), 0);
+		if (sent <= 0)
+			return WSAGetLastError() == WSAETIMEDOUT ? LDAP_TIMEOUT : LDAP_SERVER_DOWN;
+		at += sent;
+		size -= sent;
+	}
+	return LDAP_SUCCESS;
+}
+
+ULONG send_bytes(connection *self, const BYTE *bytes, DWORD size)
+{
+	return self->signature.works ? protect(self, &self->signature, bytes, size) :
+		self->tls.works ? protect(self, &self->tls, bytes, size) : send_all(self, bytes, size);
+}
+
+ULONG receive_some(connection *self, pile *into, DWORD wait)
+{
+	BYTE piece[PIECE];
+	int size;
+	if (!wait_socket(self->socket, FALSE, wait))
+		return LDAP_TIMEOUT;
+	if ((size = recv(self->socket, (char *)piece, sizeof piece, 0)) <= 0)
+		return LDAP_SERVER_DOWN;
+	return add_bytes(into, piece, size) ? LDAP_SUCCESS : LDAP_NO_MEMORY;
+}
+
+ULONG read_bytes(connection *self, DWORD wait)
+{
+	pile *const from = self->tls.works || self->signature.works ? &self->raw : &self->plain;
+	ULONG status = receive_some(self, from, wait);
+	if (status)
+		return status;
+	if (self->signature.works)
+		return unprotect(self, &self->signature, &self->raw, &self->plain);
+	return self->tls.works ? unprotect(self, &self->tls, &self->raw, &self->plain) : LDAP_SUCCESS;
+}
