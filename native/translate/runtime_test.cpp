@@ -25,7 +25,7 @@ static void check(bool condition, const std::string &message)
 static const char *reason_name(ExitReason reason)
 {
 	static const char *const names[] = {"none", "lookup_miss", "chain", "returned", "syscall", "breakpoint", "unsupported", "stopped",
-		"fault"};
+		"fault", "x87", "cpuid", "memory_fault"};
 	return names[static_cast<unsigned>(reason)];
 }
 

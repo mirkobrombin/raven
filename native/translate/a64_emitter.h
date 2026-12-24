@@ -99,6 +99,8 @@ public:
 	size_t size() const { return words.size(); }
 	Label label();
 	void bind(Label label);
+	// Where a label is bound, in words.
+	size_t at(Label label) const { return static_cast<size_t>(bound[label.id]); }
 	// Resolves branches to labels; every label used must be bound.
 	void finish();
 

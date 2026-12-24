@@ -32,6 +32,8 @@ enum class ExitReason : uint32_t {
 	// cpuid or xgetbv, a div or idiv translated code does not finish, or int 0x29; rip is that instruction. The runtime runs it
 	// (cpuid.h, divide.h) and goes on after it, or stops (#DE, int 0x29).
 	cpuid,
+	// A load or store of guest memory faulted (Runtime::Thread::leave_at_fault); rip is its instruction and exit_info the address.
+	memory_fault,
 };
 
 // What CpuState::exit_info holds after ExitReason::fault.
@@ -146,6 +148,9 @@ struct CpuState {
 	uint64_t string_compare_gate = 0;
 	// The x87 entry itself, for code that saved the registers for several calls (BlockTranslator::region).
 	uint64_t x87_core = 0;
+	// Where in translated code the guest core was last called from: the return address, for a fault in the core. The gates write it, and
+	// the entry at x87_core (guest_core.S, which knows its offset).
+	uint64_t core_return = 0;
 	// Never written: what translated code rounds an x87 significand with, by FCW's precision control (24 bits, reserved, 53 and 64 bits;
 	// the reserved one rounds to 64, as the core does). The significand has its top bit at bit 127 of a 128-bit number and drops the
 	// lowest 64 + n bits, n being 40, 0, 11 and 0: half a unit in the last place less one, low and high quadword, then in the high quadword
@@ -156,6 +161,14 @@ struct CpuState {
 		{~uint64_t(0), (uint64_t(1) << 10) - 1, ~uint64_t(0) << 11, uint64_t(1) << 11},
 		{~uint64_t(0) >> 1, 0, ~uint64_t(0), 1},
 	};
+};
+
+// The general registers of a guest thread where an access of guest memory faulted, as a signal's context or a vCPU has them, and to go on
+// with. x18 and sp stay as they were.
+struct HostRegisters {
+	uint64_t x[31] = {};
+	uint64_t pc = 0;
+	uint64_t nzcv = 0;
 };
 
 namespace state_offset {
@@ -187,6 +200,8 @@ constexpr size_t x87_gate = offsetof(CpuState, x87_gate);
 constexpr size_t string_compare_gate = offsetof(CpuState, string_compare_gate);
 constexpr size_t x87_core = offsetof(CpuState, x87_core);
 static_assert(x87_core % 8 == 0 && x87_core < 32768, "ldr of the gates and the entry reaches them");
+constexpr size_t core_return = offsetof(CpuState, core_return);
+static_assert(core_return == 944, "guest_core.S stores there");
 constexpr size_t x87_rounding = offsetof(CpuState, x87_rounding);
 static_assert(x87_rounding < 4096, "add of an immediate reaches the table");
 constexpr size_t xmm = offsetof(CpuState, xmm);

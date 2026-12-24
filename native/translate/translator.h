@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -52,15 +53,45 @@ struct BlockExit {
 	uint64_t target;
 };
 
+// The x64 instruction a word of a block belongs to, and where the guest's registers are while the word runs: what a fault there needs.
+struct Origin {
+	enum class State : uint8_t {
+		// In host registers as at a block's start, C the inverse of CF; or the same with C as CF.
+		inverted_carry,
+		carry,
+		// Between x87 instructions that call the guest core one after the other: the general registers and the flags are in CpuState.
+		saved,
+		// In the fast form of x87 instructions (BlockTranslator::x87_run): none of them has happened yet as far as CpuState and guest
+		// memory show. The code at restart puts the registers back and does them again in the other form.
+		fast_x87,
+	};
+	// Offsets: from the block's x64 code, and from its host code in words.
+	uint32_t guest = 0;
+	uint32_t restart = 0;
+	State state = State::inverted_carry;
+	bool operator==(const Origin &) const = default;
+};
+
 struct TranslatedBlock {
 	uint64_t guest_start = 0;
 	uint32_t guest_size = 0;
 	uint32_t instructions = 0;
 	std::vector<uint32_t> code;
 	std::vector<BlockExit> exits;
+	// The Origin of every word of code, as ranges of words in order. A range is its length and state (LEB128, the state in the low two
+	// bits), how far its instruction is from the one of the range before (signed), and for fast_x87 how far restart is from its start.
+	std::vector<uint8_t> origins;
 };
 
+// The origin of a word of a block, from the block's origins on; nullopt when they end before it or are cut short.
+std::optional<Origin> find_origin(std::span<const uint8_t> origins, uint32_t word);
+// Whether origins is the ranges of exactly words words and nothing more, each within the block's code and guest_size.
+bool origins_cover(std::span<const uint8_t> origins, uint32_t words, uint32_t guest_size);
+
+struct CpuState;
+struct HostRegisters;
 struct Instruction;
+enum class ExitReason : uint32_t;
 // Whether the translator has code for the instruction; a block ends before one it has not.
 bool translates(const Instruction &instruction);
 
@@ -78,10 +109,16 @@ std::vector<uint32_t> enter_trampoline(bool restore_host_fpcr = true);
 // It also stores v0-v15 and FPSR's exception flags in CpuState and, with restore_host_fpcr, gives the host its FPCR back.
 std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr = true);
 // Where translated code calls the guest core's entry at entry (guest_core.h) with the operation in x9 and its memory operand's address
-// in x16: it returns the entry's result in x9. The general registers the core may use and the flags are in CpuState meanwhile, where
-// the core reads and writes the guest's. The core runs on the stack below CpuState::host_frame, not at sp: around ARM64EC code sp is
-// the guest's stack, and the x64 frames below it are live.
+// in x16: it returns the entry's result in x9. The general registers and the flags are in CpuState meanwhile, where the core reads and
+// writes those it may change; the others are there for a fault in the core, which may keep values of its own in their host registers.
+// The core runs on the stack below CpuState::host_frame, not at sp: around ARM64EC code sp is the guest's stack, and the x64 frames
+// below it are live.
 std::vector<uint32_t> guest_core_gate(uint64_t entry);
+// What the exit trampoline and the enter trampoline do with the general registers, for a fault that takes a guest thread out of
+// translated code (Runtime::Thread::leave_at_fault). load_registers: the guest's registers and flags, from CpuState.
+// leave_translated_code: the state, the reason and its detail where the exit trampoline expects them.
+void load_registers(HostRegisters &registers, const CpuState &state);
+void leave_translated_code(HostRegisters &registers, uint64_t state, ExitReason reason, uint64_t info);
 // Code a guest call reaches when it calls native function: the x64 arguments go to the AAPCS64 argument registers, the result to RAX,
 // and the guest's return address is taken as a ret would take it. Microsoft's ARM64EC names this direction an entry thunk.
 std::vector<uint32_t> native_thunk(uint64_t function, unsigned integer_arguments);

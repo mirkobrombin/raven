@@ -699,17 +699,16 @@ bool core_may_change(uint8_t reg)
 	return host_register[reg] < 18;
 }
 
-// Around calls of the guest core: RAX, RCX, RDX, R8-R11 and the flags, C as the inverse of CF, into CpuState and back, and sp on the
-// stack below host_frame and back. What else the core may change is scratch between two instructions, but for constant_register, which
-// callers count as lost. Neither touches s0.
+// Around calls of the guest core: the general registers and the flags, C as the inverse of CF, into CpuState, and those the core may
+// change back (RAX, RCX, RDX, R8-R11 and the flags), and sp on the stack below host_frame and back. The core gives the other registers
+// back itself, but a fault in it finds them only in CpuState. What else the core may change is scratch between two instructions, but
+// for constant_register, which callers count as lost. Neither touches s0.
 void save_for_core(Assembler &a)
 {
 	constexpr int16_t gpr = state_offset::gpr;
 	static_assert(state_offset::parity_source == state_offset::nzcv + 8 && state_offset::adjust_source == state_offset::nzcv + 16);
-	a.stp(host_register[rax], host_register[rcx], state_register, gpr);
-	a.str(host_register[rdx], state_register, gpr + 8 * rdx, 8);
-	a.stp(host_register[r8], host_register[r9], state_register, gpr + 8 * r8);
-	a.stp(host_register[r10], host_register[r11], state_register, gpr + 8 * r10);
+	for (uint8_t reg = 0; reg < 16; reg += 2)
+		a.stp(host_register[reg], host_register[reg + 1], state_register, static_cast<int16_t>(gpr + 8 * reg));
 	a.mrs_nzcv(s1);
 	a.stp(s1, parity_register, state_register, int16_t(state_offset::nzcv));
 	a.str(adjust_register, state_register, state_offset::adjust_source, 8);
@@ -745,8 +744,26 @@ private:
 	TranslationStats &stats;
 	Assembler a;
 	TranslatedBlock block;
-	// Whether host C holds the inverse of CF.
-	bool carry_inverted = true;
+	// Whether host C holds the inverse of CF. A change of it is marked, for the origins of the words after.
+	class CarryForm {
+	public:
+		explicit CarryForm(BlockTranslator &translator) : translator(translator) {}
+		CarryForm(const CarryForm &) = delete;
+		operator bool() const { return inverted; }
+		CarryForm &operator=(bool value)
+		{
+			const bool changed = inverted != value;
+			inverted = value;
+			if (changed)
+				translator.mark(translator.here());
+			return *this;
+		}
+
+	private:
+		BlockTranslator &translator;
+		bool inverted = true;
+	};
+	CarryForm carry_inverted{*this};
 	// The cmp predicates: 0-7 for legacy SSE, 0-31 for VEX (avx() widens it while it runs the SSE handlers).
 	unsigned compare_predicates = 7;
 	const Instruction *current = nullptr;
@@ -758,11 +775,28 @@ private:
 	bool constant_address = false;
 	uint64_t constant_address_value = 0;
 
+	// The words from word on, up to the next mark, are the current instruction's, with the guest's registers where state says
+	// (TranslatedBlock::origins). restart is a label: where the fast form of an x87 run gives up.
+	struct Mark {
+		size_t word;
+		uint32_t guest;
+		Origin::State state;
+		Assembler::Label restart;
+	};
+	std::vector<Mark> marks;
+	// Set while a run's fast form emits its accesses of guest memory.
+	std::optional<Assembler::Label> restart;
+	// What the current instruction's words are now. Out-of-line code takes it along from where it leaves the line, for its own mark.
+	Mark here() const;
+	void mark(Mark at);
+	void encode_origins();
+
 	struct PendingExit {
 		Assembler::Label stub;
 		Assembler::Label site;
 		uint64_t target;
 		size_t word;
+		Mark origin;
 	};
 	std::vector<PendingExit> pending;
 	// Out-of-line code for an ordered access whose address is not aligned: LDAPR and STLR fault on those, x86 does not.
@@ -773,6 +807,7 @@ private:
 		uint8_t base;
 		unsigned size;
 		bool store;
+		Mark origin;
 	};
 	std::vector<Unaligned> unaligned;
 	// Out-of-line exits to the runtime, which runs the instruction at rip: a division the inline code does not finish (a dividend wider
@@ -785,6 +820,7 @@ private:
 		// Within a region: the registers come back from CpuState first.
 		bool region;
 		ExitReason reason;
+		Mark origin;
 	};
 	std::vector<RuntimeExit> runtime_exits;
 	// Out-of-line calls of the x87 core for an instruction the inline code leaves to it (x87_inline), and back. base holds the memory
@@ -799,6 +835,7 @@ private:
 		// constant_register's value to put back, when the block counts on it.
 		bool constant;
 		uint64_t constant_value;
+		Mark origin;
 	};
 	std::vector<CoreCall> core_calls;
 	// Within a region: consecutive x87 instructions from the first that calls the core to the last, when there are several. What the
@@ -929,6 +966,52 @@ private:
 	void ordered_access(uint8_t reg, uint8_t base, unsigned size, bool store);
 };
 
+BlockTranslator::Mark BlockTranslator::here() const
+{
+	const uint64_t start = next_address - (current ? current->length : 0);
+	const Origin::State state = restart ? Origin::State::fast_x87 : region ? Origin::State::saved :
+		carry_inverted ? Origin::State::inverted_carry : Origin::State::carry;
+	return {a.size(), static_cast<uint32_t>(start - block.guest_start), state, restart.value_or(Assembler::Label{})};
+}
+
+void BlockTranslator::mark(Mark at)
+{
+	at.word = a.size();
+	if (!marks.empty() && marks.back().word == at.word)
+		marks.pop_back();
+	marks.push_back(at);
+}
+
+void BlockTranslator::encode_origins()
+{
+	std::vector<uint8_t> &bytes = block.origins;
+	const auto put = [&](uint64_t value) {
+		for (; value >= 0x80; value >>= 7)
+			bytes.push_back(static_cast<uint8_t>(value | 0x80));
+		bytes.push_back(static_cast<uint8_t>(value));
+	};
+	const auto put_signed = [&](int64_t value) { put(static_cast<uint64_t>(value) << 1 ^ static_cast<uint64_t>(value >> 63)); };
+	const auto same = [](const Mark &x, const Mark &y) {
+		return x.guest == y.guest && x.state == y.state && (x.state != Origin::State::fast_x87 || x.restart.id == y.restart.id);
+	};
+	bytes.reserve(4 * marks.size());
+	uint32_t guest = 0;
+	for (size_t i = 0; i < marks.size();) {
+		size_t end = i + 1;
+		while (end < marks.size() && same(marks[i], marks[end]))
+			++end;
+		const size_t words = (end < marks.size() ? marks[end].word : a.size()) - marks[i].word;
+		if (words) {
+			put(words << 2 | static_cast<uint64_t>(marks[i].state));
+			put_signed(static_cast<int64_t>(marks[i].guest) - guest);
+			guest = marks[i].guest;
+			if (marks[i].state == Origin::State::fast_x87)
+				put_signed(static_cast<int64_t>(a.at(marks[i].restart)) - static_cast<int64_t>(marks[i].word));
+		}
+		i = end;
+	}
+}
+
 bool BlockTranslator::ordered(const Operand &memory) const
 {
 	if (options.ordering == MemoryOrdering::hardware)
@@ -1057,7 +1140,7 @@ void BlockTranslator::ordered_access(uint8_t reg, uint8_t base, unsigned size, b
 	if (check) {
 		// An address that is not a multiple of the size takes the out-of-line path: a plain access and a barrier. The test leaves
 		// NZCV alone.
-		Unaligned path{a.label(), a.label(), reg, base, size, store};
+		Unaligned path{a.label(), a.label(), reg, base, size, store, here()};
 		a.and_imm(s5, base, size - 1);
 		a.cbnz(s5, path.start);
 		unaligned.push_back(path);
@@ -1960,7 +2043,7 @@ void BlockTranslator::multiply_wide(const Instruction &instruction)
 
 Assembler::Label BlockTranslator::runtime_exit(ExitReason reason)
 {
-	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted, region, reason});
+	runtime_exits.push_back({a.label(), next_address - current->length, !carry_inverted, region, reason, here()});
 	return runtime_exits.back().start;
 }
 
@@ -2025,7 +2108,8 @@ void BlockTranslator::x87_inline(const Instruction &instruction, uint64_t operat
 	// inverts it when it must.
 	const bool order = memory && ordered(operand);
 	const uint8_t base = memory ? address(operand, true).base : a64::zr;
-	const CoreCall call{a.label(), a.label(), runtime_exit(ExitReason::x87), operation, base, region, constant_valid, constant_value};
+	const CoreCall call{a.label(), a.label(), runtime_exit(ExitReason::x87), operation, base, region, constant_valid, constant_value,
+		here()};
 	core_calls.push_back(call);
 
 	constexpr uint8_t status = s0, tags = s1, top = s2, significand = s3, exponent = s4;
@@ -2283,7 +2367,9 @@ bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t 
 		for (; at < instruction; ++at)
 			next_address += instructions[at + 1].length;
 		current = &instructions[at];
+		mark(here());
 	};
+	restart = back;
 	const X87Run::Step *stored = nullptr;
 	for (const X87Run::Step &step : run.steps) {
 		if (step.action == X87Run::Action::store) {
@@ -2370,6 +2456,7 @@ bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t 
 		} else
 			x87_memory(stored->scratch[0], base, 0, operand.size, true, order);
 	}
+	restart.reset();
 	current = before;
 	next_address = next_before;
 	for (unsigned number = 0; number < 8; ++number) {
@@ -4247,7 +4334,7 @@ void BlockTranslator::exit_with(ExitReason reason, uint64_t rip)
 void BlockTranslator::exit_to(uint64_t target)
 {
 	// A b the runtime can point at the target's translation; until then it reaches a stub that asks for one.
-	PendingExit exit{a.label(), a.label(), target, a.size()};
+	PendingExit exit{a.label(), a.label(), target, a.size(), here()};
 	a.bind(exit.site);
 	a.b(exit.stub);
 	pending.push_back(exit);
@@ -4275,6 +4362,7 @@ void BlockTranslator::finish_exits()
 {
 	for (const CoreCall &call : core_calls) {
 		a.bind(call.start);
+		mark(call.origin);
 		if (call.region)
 			x87_region_call(call.operation, call.base, call.fault);
 		else {
@@ -4292,6 +4380,7 @@ void BlockTranslator::finish_exits()
 	}
 	for (const RuntimeExit &exit : runtime_exits) {
 		a.bind(exit.start);
+		mark(exit.origin);
 		if (exit.region)
 			restore_after_core(a);
 		if (exit.invert)
@@ -4300,6 +4389,7 @@ void BlockTranslator::finish_exits()
 	}
 	for (const Unaligned &path : unaligned) {
 		a.bind(path.start);
+		mark(path.origin);
 		if (path.store) {
 			a.dmb(a64::Barrier::ish);
 			a.str(path.reg, path.base, 0, path.size);
@@ -4311,6 +4401,7 @@ void BlockTranslator::finish_exits()
 	}
 	for (const PendingExit &exit : pending) {
 		a.bind(exit.stub);
+		mark(exit.origin);
 		a.mov_imm(s4, exit.target);
 		a.str(s4, state_register, state_offset::rip, 8);
 		// x10: the execute address of the b to patch, which only the code knows once placed.
@@ -5497,6 +5588,8 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 		needed = (needed & ~effect.defines) | effect.uses;
 	}
 	block.guest_start = address;
+	next_address = address;
+	marks.reserve(3 * instructions.size() + 8);
 	uint64_t rip = address;
 	size_t region_last = 0;
 	// The end of the x87 run i is in, and where its fast form goes on.
@@ -5505,6 +5598,7 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	for (size_t i = 0; i < instructions.size(); ++i) {
 		current = &instructions[i];
 		next_address = rip + current->length;
+		mark(here());
 		if (!region && i >= run_end && x87_supported(*current)) {
 			X87Run run = plan_x87_run(instructions, i);
 			while (run.length) {
@@ -5522,6 +5616,7 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 				run = plan_x87_run(instructions, i, run.length - 1);
 			}
 			next_address = rip + current->length;
+			mark(here());
 		}
 		live_after = live[i];
 		if (!region && x87_calls_core(*current)) {
@@ -5534,12 +5629,14 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 				normalize_carry();
 				save_for_core(a);
 				region = true;
+				mark(here());
 			}
 		}
 		translate(*current);
 		if (region && i == region_last) {
 			restore_after_core(a);
 			region = false;
+			mark(here());
 		}
 		if (i + 1 == run_end) {
 			a.bind(run_done);
@@ -5549,6 +5646,9 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 		rip = next_address;
 	}
 	if (!ended) {
+		// These words belong to no instruction before them.
+		current = nullptr;
+		mark(here());
 		normalize_carry();
 		// The next instruction is not translated: cpuid and xgetbv go to the runtime's answers, x87 in the x87_measure build to the
 		// runtime's x87 core, unsupported or invalid stops here, a full block falls through to the next.
@@ -5563,6 +5663,7 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 			exit_with(ExitReason::unsupported, rip);
 	}
 	finish_exits();
+	encode_origins();
 	a.finish();
 	block.code = std::move(a.words);
 	block.guest_size = static_cast<uint32_t>(rip - address);
@@ -5573,6 +5674,76 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	return std::move(block);
 }
 
+}
+
+namespace {
+
+// Reads what BlockTranslator::encode_origins wrote, one range at a time.
+class OriginReader {
+public:
+	explicit OriginReader(std::span<const uint8_t> bytes) : bytes(bytes) {}
+	// The range from word start on for words words; false at the end, or where the bytes make no sense.
+	bool next()
+	{
+		if (at == bytes.size() || !valid)
+			return false;
+		start += words;
+		const uint64_t head = get();
+		origin.state = static_cast<Origin::State>(head & 3);
+		words = static_cast<uint32_t>(head >> 2);
+		origin.guest += static_cast<uint32_t>(get_signed());
+		origin.restart = origin.state == Origin::State::fast_x87 ? start + static_cast<uint32_t>(get_signed()) : 0;
+		return valid;
+	}
+	bool valid = true;
+	uint32_t start = 0, words = 0;
+	Origin origin;
+
+private:
+	std::span<const uint8_t> bytes;
+	size_t at = 0;
+	uint64_t get()
+	{
+		uint64_t value = 0;
+		for (unsigned shift = 0; shift < 35; shift += 7) {
+			if (at == bytes.size())
+				break;
+			const uint8_t byte = bytes[at++];
+			value |= uint64_t(byte & 0x7f) << shift;
+			if (!(byte & 0x80))
+				return value;
+		}
+		valid = false;
+		return 0;
+	}
+	int64_t get_signed()
+	{
+		const uint64_t value = get();
+		return static_cast<int64_t>(value >> 1 ^ (0 - (value & 1)));
+	}
+};
+
+}
+
+std::optional<Origin> find_origin(std::span<const uint8_t> origins, uint32_t word)
+{
+	OriginReader reader(origins);
+	while (reader.next())
+		if (word - reader.start < reader.words)
+			return reader.origin;
+	return std::nullopt;
+}
+
+bool origins_cover(std::span<const uint8_t> origins, uint32_t words, uint32_t guest_size)
+{
+	OriginReader reader(origins);
+	uint64_t covered = 0;
+	while (reader.next()) {
+		covered += reader.words;
+		if (covered > words || reader.origin.guest > guest_size || reader.origin.restart >= words)
+			return false;
+	}
+	return reader.valid && covered == words;
 }
 
 bool translates(const Instruction &instruction)
@@ -5638,6 +5809,22 @@ std::vector<uint32_t> enter_trampoline(bool restore_host_fpcr)
 	return a.words;
 }
 
+void load_registers(HostRegisters &registers, const CpuState &state)
+{
+	for (uint8_t reg = 0; reg < 16; ++reg)
+		registers.x[host_register[reg]] = state.gpr[reg];
+	registers.x[parity_register] = state.parity_source;
+	registers.x[adjust_register] = state.adjust_source;
+	registers.nzcv = state.nzcv;
+}
+
+void leave_translated_code(HostRegisters &registers, uint64_t state, ExitReason reason, uint64_t info)
+{
+	registers.x[state_register] = state;
+	registers.x[s0] = static_cast<uint32_t>(reason);
+	registers.x[s1] = info;
+}
+
 std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr)
 {
 	Assembler a;
@@ -5677,6 +5864,7 @@ std::vector<uint32_t> exit_trampoline(bool restore_host_fpcr)
 std::vector<uint32_t> guest_core_gate(uint64_t entry)
 {
 	Assembler a;
+	a.str(30, state_register, state_offset::core_return, 8);
 	save_for_core(a);
 	a.mov(0, state_register);
 	a.mov(1, s0);

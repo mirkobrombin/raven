@@ -17,5 +17,7 @@ std::span<const uint8_t> guest_core();
 constexpr size_t guest_core_x87 = 0;
 // Keeps x9-x15 too. x0 = CpuState, with the XMM operands in it, x1 = StringCompare, x2 = the memory operand's address.
 constexpr size_t guest_core_string_compare = 4;
+// guest_core_x87 for translated code itself, without a gate: keeps the return address in CpuState::core_return first.
+constexpr size_t guest_core_x87_direct = 8;
 
 }

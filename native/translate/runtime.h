@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,8 @@ struct RunResult {
 	ExitReason reason = ExitReason::none;
 	// RAX when the guest returned, the code a native function stopped it with, or the guest address of the exit otherwise.
 	uint64_t value = 0;
+	// RSP where the run ended: CpuState has the caller's again.
+	uint64_t rsp = 0;
 };
 
 struct RuntimeStats {
@@ -83,6 +86,14 @@ public:
 		RunResult call(uint64_t address, std::initializer_list<uint64_t> arguments = {});
 		// From a native function: ends the current call with ExitReason::stopped once the function returns.
 		void request_stop(uint64_t code);
+		// For whoever learns that this thread's load or store at registers.pc faulted on guest memory at address. When translated code
+		// made it, or the guest core for it, registers become those to go on with, and it returns true: the run ends with
+		// ExitReason::memory_fault, rip at the x64 instruction, exit_info the address and the guest as it was before that instruction
+		// (after the elements done, for a rep string instruction or a gather). A flag that no instruction reads from there on before
+		// another sets it may have any value. In an x87 run's fast form the thread goes on in the other form instead, which faults
+		// again. False, with registers as they were, for any other code: the host's, a native thunk, ARM64EC code. Call it on the
+		// thread's own host thread, in a signal handler too: translated code holds no lock of the runtime.
+		bool leave_at_fault(HostRegisters &registers, uint64_t address);
 
 	private:
 		friend class Runtime;
@@ -139,6 +150,9 @@ public:
 	uint32_t translate_ahead(uint64_t address);
 	// Where the translation of the block at address sits in the code cache, or nullptr.
 	const void *translated_code(uint64_t address) const;
+	// The x64 instruction the word of translated code at host belongs to, also in a translation dropped since; nullopt when host is not
+	// in the translation of a block. A block that ends without a branch leaves with words that belong to the address after it.
+	std::optional<uint64_t> guest_instruction(uint64_t host) const;
 
 	// A guest write reached guest code at address: drops every translation of the granule holding it. On return no guest thread reaches
 	// them through a chain or the lookup table, and every other guest thread's runner has been quiesced. A thread inside one, or one
@@ -160,6 +174,9 @@ private:
 		uint8_t *host;
 		std::vector<BlockExit> exits;
 		std::vector<uint32_t> code;
+		// Its part of placed_origins.
+		uint32_t origins;
+		uint32_t origins_size;
 		// Branches in other blocks chained to this one: their execute addresses and the original word to restore.
 		std::vector<std::pair<uint8_t *, uint32_t>> incoming;
 	};
@@ -173,6 +190,16 @@ private:
 	RuntimeStats counters;
 	std::unordered_map<uint64_t, std::unique_ptr<Block>> blocks;
 	std::map<uint64_t, std::vector<uint64_t>> blocks_by_granule;
+	// Every block ever placed, in order of its place, and their origins one after the other. Dropped blocks stay: their code does, and a
+	// guest thread may still be in it, even the one whose store dropped it.
+	struct Placed {
+		uint64_t host;
+		uint64_t guest;
+		uint32_t words;
+		uint32_t origins;
+	};
+	std::vector<Placed> placed;
+	std::vector<uint8_t> placed_origins;
 	std::unordered_map<uint64_t, uint8_t *> natives;
 	// Stubs into ARM64EC code, by native address.
 	std::unordered_map<uint64_t, uint8_t *> native_stubs;
@@ -184,6 +211,8 @@ private:
 	uint8_t *x87_gate = nullptr;
 	uint8_t *string_compare_gate = nullptr;
 	uint64_t x87_core = 0;
+	// The guest core in the code cache, [start, end).
+	uint64_t core_start = 0, core_end = 0;
 	uint64_t return_guest = 0;
 	std::vector<std::unique_ptr<Thread>> threads;
 	// threads.front(), kept apart: add_thread may move the vector while another thread reads it.
@@ -198,6 +227,8 @@ private:
 	Block *translate(uint64_t guest);
 	Block *install(TranslatedBlock &&translated);
 	void remember(uint64_t guest, uint8_t *host);
+	const Placed *placed_at(uint64_t host) const;
+	std::optional<Origin> origin(const Placed &block, uint64_t host) const;
 	void chain(uint8_t *site, uint64_t target);
 	void invalidate(Block &block);
 	Thread &calling_thread();

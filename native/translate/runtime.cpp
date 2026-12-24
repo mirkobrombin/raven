@@ -23,7 +23,7 @@ namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
 constexpr uint64_t translator_version = 43;
-constexpr uint32_t cache_magic = 0x43545652; // "RVTC"
+constexpr uint32_t cache_magic = 0x44545652; // "RVTD"
 
 thread_local Runtime::Thread *running = nullptr;
 
@@ -143,10 +143,11 @@ void Runtime::place_fixed_code()
 	const std::span<const uint8_t> image = guest_core();
 	std::vector<uint32_t> core(image.size() / 4);
 	std::memcpy(core.data(), image.data(), image.size());
-	const uint64_t placed = reinterpret_cast<uint64_t>(place(core));
-	x87_core = placed + guest_core_x87;
-	x87_gate = place(guest_core_gate(x87_core));
-	string_compare_gate = place(guest_core_gate(placed + guest_core_string_compare));
+	core_start = reinterpret_cast<uint64_t>(place(core));
+	core_end = core_start + image.size();
+	x87_core = core_start + guest_core_x87_direct;
+	x87_gate = place(guest_core_gate(core_start + guest_core_x87));
+	string_compare_gate = place(guest_core_gate(core_start + guest_core_string_compare));
 }
 
 void Runtime::bind_native(uint64_t address, const void *function, unsigned integer_arguments)
@@ -189,14 +190,68 @@ Runtime::Block *Runtime::install(TranslatedBlock &&translated)
 	block->exits = std::move(translated.exits);
 	block->code = std::move(translated.code);
 	block->host = place(block->code);
+	block->origins = static_cast<uint32_t>(placed_origins.size());
+	block->origins_size = static_cast<uint32_t>(translated.origins.size());
+	placed_origins.insert(placed_origins.end(), translated.origins.begin(), translated.origins.end());
+	const Placed entry{reinterpret_cast<uint64_t>(block->host), block->guest_start, static_cast<uint32_t>(block->code.size()), block->origins};
+	placed.insert(std::upper_bound(placed.begin(), placed.end(), entry.host, [](uint64_t at, const Placed &other) { return at < other.host; }),
+		entry);
 	const uint64_t granule = memory.watch_granule();
 	const uint64_t last = block->guest_start + std::max<uint32_t>(block->guest_size, 1) - 1;
 	for (uint64_t at = block->guest_start & ~(granule - 1); at <= last; at += granule)
 		blocks_by_granule[at].push_back(block->guest_start);
 	memory.watch_code(block->guest_start, std::max<uint32_t>(block->guest_size, 1), true);
-	Block *placed = block.get();
+	Block *installed = block.get();
 	blocks[block->guest_start] = std::move(block);
-	return placed;
+	return installed;
+}
+
+const Runtime::Placed *Runtime::placed_at(uint64_t host) const
+{
+	const auto after = std::upper_bound(placed.begin(), placed.end(), host, [](uint64_t at, const Placed &block) { return at < block.host; });
+	if (after == placed.begin() || host - std::prev(after)->host >= uint64_t(std::prev(after)->words) * 4)
+		return nullptr;
+	return &*std::prev(after);
+}
+
+std::optional<Origin> Runtime::origin(const Placed &block, uint64_t host) const
+{
+	return find_origin(std::span(placed_origins).subspan(block.origins), static_cast<uint32_t>((host - block.host) / 4));
+}
+
+std::optional<uint64_t> Runtime::guest_instruction(uint64_t host) const
+{
+	std::lock_guard guard(lock);
+	const Placed *block = placed_at(host);
+	const auto found = block ? origin(*block, host) : std::nullopt;
+	return found ? std::optional(block->guest + found->guest) : std::nullopt;
+}
+
+bool Runtime::Thread::leave_at_fault(HostRegisters &registers, uint64_t address)
+{
+	// Before the lock: a fault in the runtime's own code may hold it.
+	if (!runtime.cache.contains(reinterpret_cast<const uint8_t *>(registers.pc)))
+		return false;
+	std::lock_guard guard(runtime.lock);
+	const bool in_core = registers.pc >= runtime.core_start && registers.pc < runtime.core_end;
+	// In the core the block's word is the call, the one before the return address.
+	const uint64_t at = in_core ? cpu.core_return - 4 : registers.pc;
+	const Placed *block = runtime.placed_at(at);
+	const auto origin = block ? runtime.origin(*block, at) : std::nullopt;
+	if (!origin)
+		return false;
+	if (origin->state == Origin::State::fast_x87) {
+		registers.pc = block->host + 4 * uint64_t(origin->restart);
+		return true;
+	}
+	if (in_core || origin->state == Origin::State::saved)
+		load_registers(registers, cpu);
+	if (origin->state == Origin::State::carry)
+		registers.nzcv ^= uint64_t(1) << 29;
+	cpu.rip = block->guest + origin->guest;
+	leave_translated_code(registers, state_memory.data.address, ExitReason::memory_fault, address);
+	registers.pc = cpu.exit_trampoline;
+	return true;
 }
 
 Runtime::Block *Runtime::translate(uint64_t guest)
@@ -446,6 +501,7 @@ RunResult Runtime::Thread::call(uint64_t address, std::initializer_list<uint64_t
 		running = outer;
 		throw;
 	}
+	result.rsp = cpu.gpr[rsp];
 	cpu.rip = saved_rip;
 	cpu.host_frame = saved_frame;
 	cpu.gpr[rsp] = saved_rsp;
@@ -531,11 +587,13 @@ void Runtime::save_cache(const std::filesystem::path &path, uint64_t key) const
 		put(block->guest_size);
 		put(static_cast<uint32_t>(block->code.size()));
 		put(static_cast<uint32_t>(block->exits.size()));
+		put(block->origins_size);
 		out.write(reinterpret_cast<const char *>(block->code.data()), static_cast<std::streamsize>(block->code.size() * 4));
 		for (const BlockExit &exit : block->exits) {
 			put(exit.word);
 			put(exit.target);
 		}
+		out.write(reinterpret_cast<const char *>(placed_origins.data() + block->origins), block->origins_size);
 	}
 	if (!out)
 		throw std::runtime_error("cannot write the translation cache " + path.string());
@@ -554,8 +612,8 @@ size_t Runtime::load_cache(const std::filesystem::path &path, uint64_t key)
 	size_t loaded = 0;
 	for (uint64_t i = 0; i < count; ++i) {
 		TranslatedBlock translated;
-		uint32_t words = 0, exits = 0;
-		if (!get(translated.guest_start) || !get(translated.guest_size) || !get(words) || !get(exits))
+		uint32_t words = 0, exits = 0, origins = 0;
+		if (!get(translated.guest_start) || !get(translated.guest_size) || !get(words) || !get(exits) || !get(origins))
 			break;
 		translated.code.resize(words);
 		in.read(reinterpret_cast<char *>(translated.code.data()), static_cast<std::streamsize>(words) * 4);
@@ -565,6 +623,13 @@ size_t Runtime::load_cache(const std::filesystem::path &path, uint64_t key)
 			get(exit.target);
 			translated.exits.push_back(exit);
 		}
+		// At most three numbers of five bytes for a range, and a word for each.
+		if (!in || origins > 15 * uint64_t(words))
+			break;
+		translated.origins.resize(origins);
+		in.read(reinterpret_cast<char *>(translated.origins.data()), origins);
+		if (in && !origins_cover(translated.origins, words, translated.guest_size))
+			break;
 		if (!in || blocks.count(translated.guest_start) || memory.code(translated.guest_start).size() < translated.guest_size)
 			continue;
 		install(std::move(translated));
