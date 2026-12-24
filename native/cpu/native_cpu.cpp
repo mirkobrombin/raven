@@ -762,6 +762,7 @@ std::vector<uint64_t> NativeChild::syscalls(std::span<const std::array<uint64_t,
 
 struct NativeProcess::State {
 	std::unique_ptr<NativeChild> child;
+	ProcessorProfile processor = host_processor_profile();
 	pid_t memory_task = 0;
 	uint64_t atomic_gate = 0;
 	// The routine that carries out what a host thread asks of its guest waiting in a stub; zero when stubs cannot be asked.
@@ -3145,6 +3146,11 @@ void NativeProcess::redirect(const NativeContext &target, size_t depth)
 	state->side().callback_cleanups.resize(depth);
 	state->side().awaiting_api = false;
 	state->side().awaiting_syscall = false;
+}
+
+const ProcessorProfile &NativeProcess::processor() const
+{
+	return state->processor;
 }
 
 NativeMode NativeProcess::mode() const
