@@ -277,3 +277,93 @@ EXPORT HRESULT WINAPI MFTGetInfo(CLSID id, LPWSTR *name, MFT_REGISTER_TYPE_INFO 
 }
 
 /* ---- those of the process ---- */
+
+static HRESULT add_local(IClassFactory *factory, REFCLSID id, REFGUID category, LPCWSTR name, UINT32 flags, UINT32 inputs,
+	const MFT_REGISTER_TYPE_INFO *input_types, UINT32 outputs, const MFT_REGISTER_TYPE_INFO *output_types)
+{
+	transform *self;
+	if (!valid_types(input_types, inputs) || !valid_types(output_types, outputs))
+		return E_INVALIDARG;
+	if (!(self = new_transform(id, category, name ? name : L"", flags, (const MFT_REGISTER_TYPE_INFO *const[2]){input_types, output_types},
+		(const UINT32[2]){inputs, outputs})))
+		return E_OUTOFMEMORY;
+	if ((self->factory = factory))
+		IClassFactory_AddRef(factory);
+	AcquireSRWLockExclusive(&lock);
+	self->next = locals;
+	locals = self;
+	ReleaseSRWLockExclusive(&lock);
+	return S_OK;
+}
+
+/* Takes out the one of a factory or of a class, or all when neither is given. */
+static HRESULT remove_locals(IClassFactory *factory, const CLSID *id)
+{
+	transform *removed = NULL, **at = &locals;
+	AcquireSRWLockExclusive(&lock);
+	while (*at) {
+		transform *const each = *at;
+		if ((factory && each->factory != factory) || (id && (each->factory || !guid_equal(&each->id, id)))) {
+			at = &each->next;
+			continue;
+		}
+		*at = each->next;
+		each->next = removed;
+		removed = each;
+		if (factory || id)
+			break;
+	}
+	ReleaseSRWLockExclusive(&lock);
+	if (!removed && (factory || id))
+		return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+	free_transforms(removed);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI MFTRegisterLocal(IClassFactory *factory, REFGUID category, LPCWSTR name, UINT32 flags, UINT32 inputs,
+	const MFT_REGISTER_TYPE_INFO *input_types, UINT32 outputs, const MFT_REGISTER_TYPE_INFO *output_types)
+{
+	static const CLSID none;
+	return factory ? add_local(factory, &none, category, name, flags, inputs, input_types, outputs, output_types) : E_INVALIDARG;
+}
+
+EXPORT HRESULT WINAPI MFTRegisterLocalByCLSID(REFCLSID id, REFGUID category, LPCWSTR name, UINT32 flags, UINT32 inputs,
+	const MFT_REGISTER_TYPE_INFO *input_types, UINT32 outputs, const MFT_REGISTER_TYPE_INFO *output_types)
+{
+	return add_local(NULL, id, category, name, flags, inputs, input_types, outputs, output_types);
+}
+
+EXPORT HRESULT WINAPI MFTUnregisterLocal(IClassFactory *factory) { return remove_locals(factory, NULL); }
+EXPORT HRESULT WINAPI MFTUnregisterLocalByCLSID(CLSID id) { return remove_locals(NULL, &id); }
+
+/* ---- the search ---- */
+
+typedef struct {
+	const GUID *category;
+	UINT32 flags;
+	/* What it must take and make; NULL for anything. */
+	const MFT_REGISTER_TYPE_INFO *types[2];
+	/* Attributes it must have been registered with; NULL for none. */
+	IMFAttributes *attributes;
+} search;
+
+static BOOL found(const search *wanted, const transform *self)
+{
+	const UINT32 kind = self->flags & KINDS, own = MFT_ENUM_FLAG_FIELDOFUSE | MFT_ENUM_FLAG_TRANSCODE_ONLY;
+	WINBOOL same = TRUE;
+	unsigned side;
+	/* A hardware transform is asynchronous too, and only looked for as hardware. Those with restrictions must be asked for. */
+	if (!(wanted->flags & (kind & MFT_ENUM_FLAG_HARDWARE ? MFT_ENUM_FLAG_HARDWARE : kind ? kind : MFT_ENUM_FLAG_SYNCMFT)) ||
+		self->flags & own & ~wanted->flags)
+		return FALSE;
+	for (side = TAKES; side <= MAKES; ++side) {
+		UINT32 index = 0;
+		while (wanted->types[side] && index < self->counts[side] && memcmp(&self->types[side][index], wanted->types[side], sizeof *wanted->types[side]))
+			++index;
+		if (wanted->types[side] && index == self->counts[side])
+			return FALSE;
+	}
+	if (wanted->attributes)
+		same = self->attributes && SUCCEEDED(IMFAttributes_Compare(wanted->attributes, self->attributes, MF_ATTRIBUTES_MATCH_OUR_ITEMS, &same)) && same;
+	return same;
+}
