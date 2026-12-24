@@ -263,3 +263,94 @@ static ULONG reference_reader(reader *self) { return reference_filter(&self->fil
 static ULONG release_reader(reader *self) { return release_filter(&self->filter); }
 
 FACE_OF(reader, IFileSourceFilter, source, query_reader, reference_reader, release_reader)
+
+static HRESULT WINAPI source_load(IFileSourceFilter *self, LPCOLESTR path, const AM_MEDIA_TYPE *type)
+{
+	reader *const mine = of_source(self);
+	reader_pin *made;
+	LARGE_INTEGER size;
+	if (!path)
+		return E_POINTER;
+	if (mine->path)
+		return E_FAIL;
+	mine->file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (mine->file == INVALID_HANDLE_VALUE || !GetFileSizeEx(mine->file, &size))
+		return HRESULT_FROM_WIN32(GetLastError());
+	mine->size = size.QuadPart;
+	if (!(mine->path = LocalAlloc(LMEM_FIXED, (lstrlenW(path) + 1) * sizeof *path)))
+		return E_OUTOFMEMORY;
+	lstrcpyW(mine->path, path);
+	if (type && !same(&type->majortype, &GUID_NULL))
+		copy_type(&mine->type, type);
+	else {
+		mine->type.majortype = MEDIATYPE_Stream;
+		mine->type.subtype = recognize(mine->file);
+	}
+	mine->type.bFixedSizeSamples = TRUE;
+	mine->type.lSampleSize = 1;
+	if (!(made = (reader_pin *)add_pin(&mine->filter, sizeof *made, PINDIR_OUTPUT, L"Output", &reader_pin_class)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	InitializeCriticalSection(&made->lock);
+	made->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI source_file(IFileSourceFilter *self, LPOLESTR *out, AM_MEDIA_TYPE *type)
+{
+	const reader *const mine = of_source(self);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (type)
+		memset(type, 0, sizeof *type);
+	if (!mine->path)
+		return S_OK;
+	if (type)
+		copy_type(type, &mine->type);
+	if (!(*out = CoTaskMemAlloc((lstrlenW(mine->path) + 1) * sizeof **out)))
+		return E_OUTOFMEMORY;
+	lstrcpyW(*out, mine->path);
+	return S_OK;
+}
+
+static IFileSourceFilterVtbl source_table = {source_query, source_reference, source_release, source_load, source_file};
+
+static HRESULT reader_query(filter *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IFileSourceFilter))
+		return E_NOINTERFACE;
+	*out = &((reader *)self)->source;
+	reference_filter(self);
+	return S_OK;
+}
+
+static void reader_destroy(filter *self)
+{
+	reader *const mine = (reader *)self;
+	if (self->count) {
+		reader_pin *const only = (reader_pin *)self->pins[0];
+		while (only->first) {
+			done *const old = only->first;
+			only->first = old->next;
+			IMediaSample_Release(old->sample);
+			LocalFree(old);
+		}
+		CloseHandle(only->news);
+		DeleteCriticalSection(&only->lock);
+	}
+	if (mine->file && mine->file != INVALID_HANDLE_VALUE)
+		CloseHandle(mine->file);
+	LocalFree(mine->path);
+	clear_type(&mine->type);
+}
+
+static const filter_class reader_class = {.query = reader_query, .destroy = reader_destroy};
+
+HRESULT make_reader(REFIID iid, void **out)
+{
+	reader *const made = (reader *)make_filter(sizeof *made, &CLSID_AsyncReader, &reader_class);
+	if (made)
+		made->source.lpVtbl = &source_table;
+	return hand_over(&made->filter, iid, out);
+}
