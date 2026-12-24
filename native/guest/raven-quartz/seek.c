@@ -163,3 +163,89 @@ static LONGLONG moved(LONGLONG old, const LONGLONG *given, DWORD how)
 	default: return old;
 	}
 }
+
+/* The filters are held while they move, and the time of the stream starts again with the new place. */
+static HRESULT WINAPI seeking_set(IMediaSeeking *self, LONGLONG *current, DWORD how, LONGLONG *stop, DWORD stop_how)
+{
+	graph *const mine = of_seeking(self);
+	const DWORD kind = how & AM_SEEKING_PositioningBitsMask, stop_kind = stop_how & AM_SEEKING_PositioningBitsMask;
+	const LONG before = mine->state;
+	LONGLONG now, end = 0;
+	move wanted;
+	HRESULT status;
+	if ((kind && !current) || (stop_kind && !stop))
+		return E_POINTER;
+	if (kind == AM_SEEKING_IncrementalPositioning)
+		return E_INVALIDARG;
+	seeking_current(self, &now);
+	if (stop_kind)
+		seeking_stop(self, &end);
+	wanted.from = moved(now, current, how);
+	wanted.stop = stop_kind == AM_SEEKING_IncrementalPositioning ? wanted.from + *stop : moved(end, stop, stop_how);
+	wanted.how = kind ? AM_SEEKING_AbsolutePositioning | (how & AM_SEEKING_SeekToKeyFrame) : AM_SEEKING_NoPositioning;
+	wanted.stop_how = stop_kind ? AM_SEEKING_AbsolutePositioning : AM_SEEKING_NoPositioning;
+	EnterCriticalSection(&mine->lock);
+	if (kind && before == State_Running)
+		change_state(mine, State_Paused);
+	if (SUCCEEDED(status = ask(mine, ask_move, &wanted)) && kind) {
+		mine->from = wanted.from;
+		mine->elapsed = 0;
+		forget_end(mine);
+	}
+	if (kind && before == State_Running)
+		change_state(mine, State_Running);
+	LeaveCriticalSection(&mine->lock);
+	if (current && how & AM_SEEKING_ReturnTime)
+		*current = wanted.from;
+	if (stop && stop_how & AM_SEEKING_ReturnTime)
+		*stop = wanted.stop;
+	return status;
+}
+
+static HRESULT WINAPI seeking_positions(IMediaSeeking *self, LONGLONG *current, LONGLONG *stop)
+{
+	HRESULT status = S_OK;
+	if (current)
+		status = seeking_current(self, current);
+	return SUCCEEDED(status) && stop ? seeking_stop(self, stop) : status;
+}
+
+static HRESULT WINAPI seeking_available(IMediaSeeking *self, LONGLONG *earliest, LONGLONG *latest)
+{
+	if (earliest)
+		*earliest = 0;
+	return latest ? seeking_duration(self, latest) : S_OK;
+}
+
+static HRESULT WINAPI seeking_set_rate(IMediaSeeking *self, double rate)
+{
+	graph *const mine = of_seeking(self);
+	const LONG before = mine->state;
+	LONGLONG now;
+	HRESULT status;
+	if (rate == 0.0)
+		return E_INVALIDARG;
+	if (rate == mine->rate)
+		return S_OK;
+	EnterCriticalSection(&mine->lock);
+	seeking_current(self, &now);
+	if (before == State_Running)
+		change_state(mine, State_Paused);
+	if (SUCCEEDED(status = ask(mine, ask_rate, &rate))) {
+		mine->rate = rate;
+		status = seeking_set(self, &now, AM_SEEKING_AbsolutePositioning, NULL, AM_SEEKING_NoPositioning);
+	}
+	if (before == State_Running)
+		change_state(mine, State_Running);
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI seeking_rate(IMediaSeeking *self, double *out) { return out ? (*out = of_seeking(self)->rate, S_OK) : E_POINTER; }
+static HRESULT WINAPI seeking_preroll(IMediaSeeking *self, LONGLONG *out) { return (void)self, out ? (*out = 0, S_OK) : E_POINTER; }
+
+static IMediaSeekingVtbl seeking_table = {seeking_query, seeking_reference, seeking_release, seeking_abilities, seeking_check, seeking_supports,
+	seeking_format, seeking_format, seeking_supports, seeking_set_format, seeking_duration, seeking_stop, seeking_current, seeking_convert, seeking_set,
+	seeking_positions, seeking_available, seeking_set_rate, seeking_rate, seeking_preroll};
+
+void set_seeking_tables(graph *self) { self->seeking.lpVtbl = &seeking_table; }
