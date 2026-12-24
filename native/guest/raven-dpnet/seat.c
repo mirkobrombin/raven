@@ -345,3 +345,15 @@ static void end_seat(seat *self)
 	if (take_out(self))
 		leave_seat(self);
 }
+
+HRESULT close_seat(office *self, DPNHANDLE handle)
+{
+	const BOOL all = handle == DPLHANDLE_ALLCONNECTIONS;
+	seat *one = all ? seat_after(self, NULL) : seat_of(self, handle);
+	if (!one)
+		return all ? DPN_OK : DPNERR_INVALIDHANDLE;
+	do
+		end_seat(one);
+	while ((one = all ? seat_after(self, one) : (leave_seat(one), NULL)));
+	return DPN_OK;
+}
