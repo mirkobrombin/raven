@@ -221,6 +221,7 @@
         "native/guest/raven-mf/topology.c",
         "native/guest/raven-mf/video.c",
         "native/guest/raven-mfreadwrite/reader.c",
+        "native/guest/raven-mfreadwrite/writer.c",
         "native/guest/raven-media/mfdevice.c",
         "native/guest/raven-media/mfevents.c",
         "native/guest/raven-media/mfimage.c",
