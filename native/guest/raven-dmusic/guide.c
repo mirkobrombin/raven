@@ -96,3 +96,91 @@ const track_kind chord_kind = {.kind = {.identity = &CLSID_DirectMusicChordTrack
 	.leading = TRUE, .play = play_chord, .params = chord_params, .get = get_chord, .set = set_chord};
 
 /* ---- commands ---- */
+
+static HRESULT load_commands(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	(void)loader;
+	if (whole->name != DMUS_FOURCC_COMMANDTRACK_CHUNK)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items((track *)self);
+	return load_items((track *)self, whole);
+}
+
+static void play_command(track *self, const void *item, MUSIC_TIME at, const playing *how)
+{
+	const BYTE command = ((const DMUS_IO_COMMAND *)item)->bCommand;
+	(void)self;
+	notify(how->performance, how->state, &GUID_NOTIFICATION_COMMAND, command == DMUS_COMMANDT_GROOVE ? DMUS_NOTIFICATION_GROOVE :
+		DMUS_NOTIFICATION_EMBELLISHMENT, how->offset + at, command, ((const DMUS_IO_COMMAND *)item)->bGrooveLevel);
+}
+
+static HRESULT get_command(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const DMUS_IO_COMMAND *item = item_at(self, time, next);
+	DMUS_COMMAND_PARAM_2 found = {0};
+	if (!param)
+		return E_POINTER;
+	if (same(type, &GUID_CommandParamNext)) {
+		const DWORD index = item ? (DWORD)((const BYTE *)item - self->items) / self->type->size + 1 : 0;
+		item = index < self->count ? item_of(self, index) : NULL;
+	}
+	if (!item)
+		return DMUS_E_NOT_FOUND;
+	found.mtTime = item->mtTime - time;
+	found.bCommand = item->bCommand;
+	found.bGrooveLevel = item->bGrooveLevel;
+	found.bGrooveRange = item->bGrooveRange;
+	found.bRepeatMode = item->bRepeatMode;
+	if (same(type, &GUID_CommandParam))
+		memcpy(param, &found.bCommand, sizeof(DMUS_COMMAND_PARAM));
+	else
+		memcpy(param, &found, sizeof found);
+	return S_OK;
+}
+
+static HRESULT set_command(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	DMUS_IO_COMMAND made = {.mtTime = time}, *item;
+	DMUS_COMMAND_PARAM from;
+	if (!param)
+		return E_POINTER;
+	if (same(type, &GUID_CommandParam))
+		memcpy(&from, param, sizeof from);
+	else
+		memcpy(&from, &((const DMUS_COMMAND_PARAM_2 *)param)->bCommand, sizeof from);
+	made.bCommand = from.bCommand;
+	made.bGrooveLevel = from.bGrooveLevel;
+	made.bGrooveRange = from.bGrooveRange;
+	made.bRepeatMode = from.bRepeatMode;
+	if ((item = item_at(self, time, NULL)) && item->mtTime == time) {
+		*item = made;
+		return S_OK;
+	}
+	return put_item(self, &made);
+}
+
+static const GUID *const command_params[] = {&GUID_CommandParam, &GUID_CommandParam2, &GUID_CommandParamNext, NULL};
+const track_kind command_kind = {.kind = {.identity = &CLSID_DirectMusicCommandTrack, .load = load_commands}, .size = sizeof(DMUS_IO_COMMAND),
+	.lasting = TRUE, .leading = TRUE, .play = play_command, .params = command_params, .get = get_command, .set = set_command};
+
+/* ---- markers ---- */
+
+typedef struct {
+	MUSIC_TIME time;
+	/* Where a segment may begin, or else where others may take over. */
+	BOOL start;
+} marker_item;
+
+static void load_places(track *self, const chunk *whole, FOURCC name, BOOL start)
+{
+	const BYTE *items;
+	DWORD step, count, index;
+	chunk part;
+	if (!find_chunk(whole, name, 0, &part))
+		return;
+	for (count = items_of(&part, &step, &items), index = 0; index < count && step >= sizeof(MUSIC_TIME); ++index) {
+		marker_item item = {.start = start};
+		memcpy(&item.time, items + index * step, sizeof item.time);
+		put_item(self, &item);
+	}
+}
