@@ -54,3 +54,101 @@ static void composed(int number)
 	}
 	ImmReleaseContext(window, context);
 }
+
+static LRESULT CALLBACK window_procedure(HWND handle, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	static const WCHAR first[] = L"\x65e5\x672c\x8a9e", last[] = L"end";
+	static int changes;
+	LRESULT result;
+	switch (message) {
+	case WM_KEYDOWN:
+		say("key", wparam, lparam);
+		CHECK(wparam == VK_PROCESSKEY && handle == window);
+		return 0;
+	case WM_IME_SETCONTEXT:
+		say("context", wparam, lparam);
+		break;
+	case WM_IME_STARTCOMPOSITION: {
+		COMPOSITIONFORM form = {CFS_POINT, {30, 40}, {0, 0, 0, 0}};
+		say("start", wparam, lparam);
+		CHECK(!composing && handle == window);
+		composing = TRUE;
+		CHECK(ImmSetCompositionWindow(ImmGetContext(window), &form));
+		break;
+	}
+	case WM_IME_COMPOSITION:
+		say("composition", wparam, lparam);
+		CHECK(composing);
+		++changes;
+		if (stage == 0) {
+			if (changes <= 2) {
+				CHECK((lparam & (GCS_COMPSTR | GCS_RESULTSTR)) == GCS_COMPSTR);
+				result = DefWindowProcW(handle, message, wparam, lparam);
+				composed(changes);
+				return result;
+			}
+			CHECK((lparam & (GCS_COMPSTR | GCS_RESULTSTR)) == GCS_RESULTSTR && holds(GCS_RESULTSTR, first) && holds(GCS_COMPSTR, L""));
+		} else if (lparam & GCS_COMPSTR) {
+			/* The program ends it itself: the first is given up, the second settled. */
+			PostMessageW(window, WM_APP, stage == 2 ? CPS_CANCEL : CPS_COMPLETE, 0);
+		} else if (stage == 2) {
+			CHECK(!lparam);
+		} else if (stage == 3) {
+			CHECK(holds(GCS_RESULTSTR, L"y"));
+		} else {
+			CHECK(holds(GCS_RESULTSTR, last));
+		}
+		break;
+	case WM_IME_ENDCOMPOSITION:
+		say("end", wparam, lparam);
+		CHECK(composing);
+		composing = FALSE;
+		result = DefWindowProcW(handle, message, wparam, lparam);
+		CHECK(!FindWindowW(L"RavenComposition", NULL));
+		return result;
+	case WM_APP:
+		CHECK(ImmNotifyIME(ImmGetContext(window), NI_COMPOSITIONSTR, (DWORD)wparam, 0) && !composing);
+		CHECK(wparam == CPS_COMPLETE || stage == 2);
+		stage = 3;
+		return 0;
+	case WM_CHAR:
+		say("character", wparam, lparam);
+		CHECK(handle == window && !composing);
+		if (stage == 0) {
+			CHECK(wparam == first[characters++]);
+			if (characters == 3) {
+				stage = 1;
+				characters = 0;
+				SetFocus(edit);
+			}
+		} else if (stage == 3) {
+			CHECK(wparam == 'y');
+			stage = 4;
+		} else {
+			CHECK(stage == 4 && wparam == last[characters++]);
+			if (characters == 3)
+				ExitProcess(0);
+		}
+		return 0;
+	case WM_COMMAND:
+		if (HIWORD(wparam) == EN_CHANGE && stage == 1) {
+			WCHAR text[8];
+			GetWindowTextW(edit, text, 8);
+			say("edit", text[0], text[1]);
+			CHECK(!lstrcmpW(text, L"\x6f22") || !lstrcmpW(text, L"\x6f22\x5b57"));
+			if (text[1]) {
+				stage = 2;
+				SetFocus(game);
+				CHECK(!ImmGetContext(game));
+				SetTimer(window, 1, 1500, NULL);
+			}
+		}
+		return 0;
+	case WM_TIMER:
+		CHECK(wparam == 1);
+		KillTimer(window, 1);
+		SetFocus(window);
+		return 0;
+	case WM_DESTROY:
+		fail(__LINE__);
+	}
