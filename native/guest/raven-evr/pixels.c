@@ -94,3 +94,61 @@ SIZE_T picture_size(DWORD format, UINT32 height, LONG stride)
 	return index < 0 ? 0 : (SIZE_T)(stride < 0 ? -stride : stride) * ((SIZE_T)(height + (formats[index].halves == 3)) / 2 * formats[index].halves +
 		(formats[index].halves == 2 ? height % 2 : 0));
 }
+
+static DWORD mix(DWORD left, DWORD right, DWORD part)
+{
+	const DWORD keep = 256 - part;
+	const DWORD even = ((left & 0xff00ff) * keep + (right & 0xff00ff) * part) >> 8 & 0xff00ff;
+	const DWORD odd = ((left >> 8 & 0xff00ff) * keep + (right >> 8 & 0xff00ff) * part) & 0xff00ff00;
+	return even | odd;
+}
+
+/* Where the middle of a pixel of the image lies in the picture, in 256ths and never beyond its last one. */
+static UINT32 place(UINT32 at, UINT32 from, UINT32 to)
+{
+	const INT64 middle = ((INT64)at * 2 + 1) * from * 128 / to - 128;
+	const INT64 last = ((INT64)from - 1) * 256;
+	return (UINT32)(middle < 0 ? 0 : middle > last ? last : middle);
+}
+
+HRESULT draw_picture(const picture *from, BYTE *to, LONG pitch, UINT32 width, UINT32 height)
+{
+	const int index = find(from->format);
+	DWORD *lines[2], *room;
+	INT64 held[2] = {-1, -1};
+	UINT32 x, y;
+	if (index < 0)
+		return MF_E_INVALIDMEDIATYPE;
+	if (width == from->width && height == from->height) {
+		for (y = 0; y < height; ++y)
+			formats[index].read(from, y, (DWORD *)(to + (LONG_PTR)y * pitch));
+		return S_OK;
+	}
+	if (!(room = LocalAlloc(LMEM_FIXED, (SIZE_T)from->width * 2 * sizeof *room)))
+		return E_OUTOFMEMORY;
+	lines[0] = room;
+	lines[1] = room + from->width;
+	for (y = 0; y < height; ++y) {
+		const UINT32 down = place(y, from->height, height), upper = down / 256;
+		const UINT32 lower = upper + 1 < from->height ? upper + 1 : upper;
+		DWORD *const out = (DWORD *)(to + (LONG_PTR)y * pitch);
+		/* Each line of the picture has its place by whether it is odd, so the next one down keeps the last. */
+		if (held[upper % 2] != upper) {
+			formats[index].read(from, upper, lines[upper % 2]);
+			held[upper % 2] = upper;
+		}
+		if (held[lower % 2] != lower) {
+			formats[index].read(from, lower, lines[lower % 2]);
+			held[lower % 2] = lower;
+		}
+		for (x = 0; x < width; ++x) {
+			const UINT32 across = place(x, from->width, width), left = across / 256;
+			const UINT32 right = left + 1 < from->width ? left + 1 : left;
+			const DWORD above = mix(lines[upper % 2][left], lines[upper % 2][right], across % 256);
+			const DWORD below = mix(lines[lower % 2][left], lines[lower % 2][right], across % 256);
+			out[x] = mix(above, below, down % 256);
+		}
+	}
+	LocalFree(room);
+	return S_OK;
+}
