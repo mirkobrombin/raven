@@ -267,3 +267,92 @@ typedef struct {
 } port;
 
 static port *of_port(IDirectMusicPort *self) { return (port *)self; }
+
+/* Keeps the ring filled a little ahead of the place where it is played. */
+static void fill_port(port *self)
+{
+	const UINT frame = self->channels * 2;
+	DWORD playing, writing, status = 0;
+	UINT queued, wanted;
+	REFERENCE_TIME now;
+	void *parts[2];
+	DWORD sizes[2];
+	if (SUCCEEDED(IDirectSoundBuffer_GetStatus(self->buffer, &status)) && status & DSBSTATUS_BUFFERLOST)
+		IDirectSoundBuffer_Restore(self->buffer);
+	if (!(status & DSBSTATUS_PLAYING)) {
+		IDirectSoundBuffer_Play(self->buffer, 0, 0, DSBPLAY_LOOPING);
+		if (FAILED(IDirectSoundBuffer_GetCurrentPosition(self->buffer, NULL, &writing)))
+			return;
+		self->place = writing / frame;
+		self->heard = 0;
+	}
+	if (FAILED(IDirectSoundBuffer_GetCurrentPosition(self->buffer, &playing, &writing)))
+		return;
+	now = clock_now();
+	queued = (self->place + ROOM - playing / frame) % ROOM;
+	/* After a long pause of this thread the ring ran dry: go on from where it is played now. */
+	if (queued > ROOM / 2) {
+		self->place = writing / frame;
+		queued = (self->place + ROOM - playing / frame) % ROOM;
+		self->heard = 0;
+	}
+	if (queued >= AHEAD)
+		return;
+	wanted = AHEAD - queued;
+	/* The time runs on by what was played, and is set right when it is far from the clock. */
+	now += (REFERENCE_TIME)queued * SECOND / RATE;
+	if (self->heard < now - SECOND / 50 || self->heard > now + SECOND / 50)
+		self->heard = now;
+	if (FAILED(IDirectSoundBuffer_Lock(self->buffer, self->place * frame, wanted * frame, &parts[0], &sizes[0], &parts[1], &sizes[1], 0)))
+		return;
+	engine_render(self->engine, parts[0], sizes[0] / frame, self->channels, self->heard);
+	if (parts[1])
+		engine_render(self->engine, parts[1], sizes[1] / frame, self->channels, self->heard + (REFERENCE_TIME)(sizes[0] / frame) * SECOND / RATE);
+	IDirectSoundBuffer_Unlock(self->buffer, parts[0], sizes[0], parts[1], sizes[1]);
+	self->place = (self->place + wanted) % ROOM;
+	self->heard += (REFERENCE_TIME)wanted * SECOND / RATE;
+}
+
+static DWORD WINAPI port_main(void *parameter)
+{
+	port *const self = parameter;
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	do
+		fill_port(self);
+	while (WaitForSingleObject(self->quit, 10) == WAIT_TIMEOUT);
+	return 0;
+}
+
+static void stop_port(port *self)
+{
+	if (!self->thread)
+		return;
+	SetEvent(self->quit);
+	WaitForSingleObject(self->thread, INFINITE);
+	CloseHandle(self->thread);
+	self->thread = NULL;
+	ResetEvent(self->quit);
+	IDirectSoundBuffer_Stop(self->buffer);
+}
+
+static HRESULT start_port(port *self)
+{
+	if (self->thread)
+		return S_OK;
+	return (self->thread = CreateThread(NULL, 0, port_main, self, 0, NULL)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static void destroy_port(thing *thing)
+{
+	port *const self = (port *)thing;
+	stop_port(self);
+	if (self->buffer)
+		IDirectSoundBuffer_Release(self->buffer);
+	if (self->output)
+		IDirectSound_Release(self->output);
+	if (self->quit)
+		CloseHandle(self->quit);
+	drop_engine(self->engine);
+}
+
+/* ---- IDirectMusicPort ---- */
