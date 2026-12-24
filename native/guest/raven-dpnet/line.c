@@ -168,3 +168,84 @@ static void hear_connected(line *self, const greeting *packet)
 }
 
 /* ---- the end ---- */
+
+/* Tells the owner about every message that will not arrive any more. */
+static void drop_messages(line *self, HRESULT why)
+{
+	int index;
+	while (self->flight) {
+		frame *const one = self->flight;
+		self->flight = one->next;
+		if (one->message && !--one->message->frames && one->message->whole)
+			line_sent(self, one->message, one->kept ? DPN_OK : why);
+		give_back(one);
+	}
+	self->in_flight = 0;
+	if (self->current) {
+		sending *const current = self->current;
+		self->current = NULL;
+		line_sent(self, current, why);
+	}
+	for (index = 0; index < PRIORITIES; ++index)
+		while (self->waiting[index]) {
+			sending *const one = self->waiting[index];
+			self->waiting[index] = one->next;
+			line_sent(self, one, why);
+		}
+}
+
+void finish_line(line *self, HRESULT status)
+{
+	if (self->state == LINE_ENDED)
+		return;
+	self->state = LINE_ENDED;
+	drop_messages(self, status == DPN_OK ? DPNERR_NOCONNECTION : status);
+	line_ended(self, status);
+}
+
+void drop_line(line *self)
+{
+	DWORD index;
+	if (!self)
+		return;
+	self->state = LINE_ENDED;
+	drop_messages(self, DPNERR_NOCONNECTION);
+	for (index = 0; index < WINDOW; ++index)
+		give_back(self->slots[index].bytes);
+	give_back(self->whole);
+	give_back(self);
+}
+
+static void send_cut(line *self)
+{
+	cut_packet made = {.head = {.command = COMMAND_FRAME, .code = CODE_HARD_DISCONNECT, .message = ++self->message, .version = OUR_VERSION,
+		.session = self->session, .time = GetTickCount()}};
+	const BOOL is_signed = self->signs != SIGNS_NOTHING;
+	made.head.answers = self->signs == SIGNS_FULLY ? self->next_send : 0;
+	if (is_signed)
+		made.signature = sign(self, FALSE, made.head.answers, (BYTE *)&made, sizeof made, FIELD_OFFSET(cut_packet, signature));
+	line_out(self->owner, &self->there, (const BYTE *)&made, is_signed ? sizeof made : sizeof made.head);
+}
+
+void end_line(line *self)
+{
+	if (self->state != LINE_OPEN) {
+		finish_line(self, DPN_OK);
+		return;
+	}
+	self->ends = TRUE;
+	push_frames(self);
+}
+
+void cut_line(line *self)
+{
+	if (self->state != LINE_OPEN) {
+		finish_line(self, DPN_OK);
+		return;
+	}
+	drop_messages(self, DPNERR_USERCANCEL);
+	self->state = LINE_CUTS;
+	self->tries = 1;
+	self->due = GetTickCount() + 10;
+	send_cut(self);
+}
