@@ -2,6 +2,7 @@
 
 #include "graphics/icon_bitmap.h"
 #include "graphics/icon_group.h"
+#include "cursor_picture.h"
 #include "region.h"
 #include "shared_pixels.h"
 #include "nonclient.h"
@@ -38,6 +39,10 @@ struct DesktopIcon {
 	// A cursor's hot spot, the point that follows the mouse; an icon's is its centre.
 	bool cursor = false;
 	uint32_t hotspot_x = 0, hotspot_y = 0;
+	// The IDC_ identifier of the system cursor this is or was copied from, which the host shows in its own shape.
+	uint32_t system = 0;
+	// The pictures of an animated cursor; the image is the first of them.
+	std::shared_ptr<const CursorPicture> animation{};
 };
 
 struct DesktopBitmap {

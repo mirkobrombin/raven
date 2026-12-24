@@ -1,4 +1,5 @@
 #include "objects.h"
+#include "stock_cursor.h"
 #include "foreign_surface.h"
 #include "nt/desktop_lock.h"
 #include "nt/text.h"
@@ -17,8 +18,12 @@ static size_t object_size(const DesktopObjects::Object &object)
 		for (const auto &item:menu->items) size+=item.text.size()*2;
 		return size;
 	}
-	if (const auto *icon = std::get_if<DesktopIcon>(&object))
-		return icon->image.color.rgba.size() + icon->image.and_mask.size() + icon->image.xor_mask.size();
+	if (const auto *icon = std::get_if<DesktopIcon>(&object)) {
+		size_t size = icon->image.color.rgba.size() + icon->image.and_mask.size() + icon->image.xor_mask.size();
+		if (icon->animation)
+			for (const auto &frame : icon->animation->frames) size += frame.pixels.size();
+		return size;
+	}
 	if (const auto *bitmap = std::get_if<DesktopBitmap>(&object))
 		return bitmap->address ? (size_t(bitmap->width) * bitmap->height * 4 + 4095) & ~size_t(4095) : bitmap->bits.size();
 	if (const auto *window = std::get_if<DesktopWindow>(&object))
@@ -399,6 +404,8 @@ bool DesktopObjects::delete_brush(uint64_t handle)
 
 const DesktopIcon *DesktopObjects::icon(uint64_t handle) const
 {
+	if (handle >= desktop_stock_cursor && handle < desktop_stock_cursor + desktop_stock_cursor_count)
+		return &stock_cursor(uint32_t(32512 + handle - desktop_stock_cursor));
 	const TableHold hold(*this, false);
 	const auto found = objects.find(handle);
 	return found == objects.end() ? nullptr : std::get_if<DesktopIcon>(&found->second);
