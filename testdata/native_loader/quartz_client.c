@@ -156,3 +156,84 @@ static int wait_for_end(void)
 	CHECK(code == EC_COMPLETE);
 	return 0;
 }
+
+static int count_graph(ULONG wanted)
+{
+	IEnumFilters *filters;
+	IBaseFilter *one;
+	ULONG count = 0;
+	CHECK(IGraphBuilder_EnumFilters(graph, &filters) == S_OK);
+	while (IEnumFilters_Next(filters, 1, &one, NULL) == S_OK) {
+		FILTER_INFO info;
+		CHECK(IBaseFilter_QueryFilterInfo(one, &info) == S_OK && info.achName[0] && info.pGraph);
+		IFilterGraph_Release(info.pGraph);
+		IBaseFilter_Release(one);
+		++count;
+	}
+	IEnumFilters_Release(filters);
+	CHECK(count == wanted);
+	return 0;
+}
+
+/* The test picture has bars from white on the left to blue on the right in its upper part. */
+static int check_image(void)
+{
+	static DWORD room[(sizeof(BITMAPINFOHEADER) + 64 * 48 * 4) / 4];
+	const BITMAPINFOHEADER *const header = (const BITMAPINFOHEADER *)room;
+	const DWORD *const top = room + sizeof *header / 4 + 47 * 64;
+	IBasicVideo2 *picture;
+	LONG size = 0, width, height;
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IBasicVideo2, (void **)&picture) == S_OK);
+	CHECK(IBasicVideo2_GetVideoSize(picture, &width, &height) == S_OK && width == 64 && height == 48);
+	CHECK(IBasicVideo2_GetCurrentImage(picture, &size, NULL) == S_OK && size == sizeof room);
+	CHECK(IBasicVideo2_GetCurrentImage(picture, &size, (LONG *)room) == S_OK);
+	CHECK(header->biWidth == 64 && header->biHeight == 48 && header->biBitCount == 32);
+	CHECK((top[3] & 0xff) > 0x90 && (top[3] >> 8 & 0xff) > 0x90 && (top[3] >> 16 & 0xff) > 0x90);
+	CHECK((top[61] & 0xff) > 0x60 && (top[61] >> 8 & 0xff) < 0x60 && (top[61] >> 16 & 0xff) < 0x60);
+	IBasicVideo2_Release(picture);
+	return 0;
+}
+
+static int place_window(void)
+{
+	IVideoWindow *shown;
+	OAHWND owner;
+	LONG left, top, width, height, visible;
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IVideoWindow, (void **)&shown) == S_OK);
+	CHECK(IVideoWindow_put_Owner(shown, (OAHWND)window) == S_OK && IVideoWindow_get_Owner(shown, &owner) == S_OK && owner == (OAHWND)window);
+	CHECK(IVideoWindow_put_WindowStyle(shown, WS_CHILD | WS_CLIPSIBLINGS) == S_OK);
+	CHECK(IVideoWindow_SetWindowPosition(shown, 5, 6, 128, 96) == S_OK);
+	CHECK(IVideoWindow_GetWindowPosition(shown, &left, &top, &width, &height) == S_OK && left == 5 && top == 6 && width == 128 && height == 96);
+	CHECK(IVideoWindow_put_Visible(shown, OATRUE) == S_OK && IVideoWindow_get_Visible(shown, &visible) == S_OK && visible == OATRUE);
+	IVideoWindow_Release(shown);
+	return 0;
+}
+
+static int leave_window(void)
+{
+	IVideoWindow *shown;
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IVideoWindow, (void **)&shown) == S_OK);
+	CHECK(IVideoWindow_put_Visible(shown, OAFALSE) == S_OK && IVideoWindow_put_Owner(shown, 0) == S_OK);
+	IVideoWindow_Release(shown);
+	return 0;
+}
+
+static int open_graph(void)
+{
+	told = 0;
+	CHECK(CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IGraphBuilder, (void **)&graph) == S_OK);
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IMediaControl, (void **)&control) == S_OK);
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IMediaSeeking, (void **)&seeking) == S_OK);
+	CHECK(IGraphBuilder_QueryInterface(graph, &IID_IMediaEventEx, (void **)&events) == S_OK);
+	return 0;
+}
+
+static int close_graph(void)
+{
+	CHECK(IMediaControl_Stop(control) == S_OK);
+	IMediaControl_Release(control);
+	IMediaSeeking_Release(seeking);
+	IMediaEventEx_Release(events);
+	CHECK(IGraphBuilder_Release(graph) == 0);
+	return 0;
+}
