@@ -171,3 +171,101 @@ static void remember_account(connection *self, const char *user, const char *pas
 	self->method = method;
 	self->bound = TRUE;
 }
+
+ULONG bind_as(connection *self, const char *user, const char *password, ULONG method, const SEC_WINNT_AUTH_IDENTITY_W *identity)
+{
+	ULONG id = 0, status;
+	if (method != LDAP_AUTH_SIMPLE && !self->connected && (status = open_wire(self, INFINITE)))
+		return status;
+	switch (method) {
+	case LDAP_AUTH_SIMPLE:
+		status = finish_request(self, ask_simple(self, user, password, password ? lstrlenA(password) : 0, NULL, FALSE, &id), &id, NULL);
+		break;
+	case LDAP_AUTH_NEGOTIATE: status = bind_with_account(self, user, identity, L"Negotiate"); break;
+	case LDAP_AUTH_NTLM: status = bind_with_account(self, user, identity, L"NTLM"); break;
+	/* The certificate of the client says who it is. */
+	case LDAP_AUTH_EXTERNAL: status = finish_request(self, ask_step(self, user, "EXTERNAL", NULL, NULL, FALSE, &id), &id, NULL); break;
+	default: status = LDAP_AUTH_METHOD_NOT_SUPPORTED;
+	}
+	if (!status)
+		remember_account(self, user, password, method, identity);
+	return report(self, status);
+}
+
+static ULONG bind_now(LDAP *ld, const void *name, const void *secret, ULONG method, BOOL narrow)
+{
+	char *user, *password;
+	ULONG status;
+	if (!ld) {
+		set_last_error(LDAP_PARAM_ERROR);
+		return LDAP_PARAM_ERROR;
+	}
+	user = to_utf8(name, narrow);
+	/* Every other method has an account of Windows here, or nothing for that of the user. */
+	password = method == LDAP_AUTH_SIMPLE ? to_utf8(secret, narrow) : NULL;
+	status = bind_as(connection_of(ld), user, password, method, method == LDAP_AUTH_SIMPLE ? NULL : secret);
+	if (password)
+		SecureZeroMemory(password, lstrlenA(password));
+	give_back(password);
+	give_back(user);
+	return status;
+}
+
+/* Without waiting there is only the way that takes one step. */
+static ULONG bind_later(LDAP *ld, const void *name, const void *secret, ULONG method, BOOL narrow)
+{
+	connection *const self = connection_of(ld);
+	char *user, *password;
+	ULONG id = 0, status;
+	if (!self) {
+		set_last_error(LDAP_PARAM_ERROR);
+		return ~0u;
+	}
+	if (method != LDAP_AUTH_SIMPLE)
+		return number_or_error(self, LDAP_PARAM_ERROR, &id);
+	user = to_utf8(name, narrow);
+	password = to_utf8(secret, narrow);
+	if (!(status = ask_simple(self, user, password, password ? lstrlenA(password) : 0, NULL, narrow, &id)))
+		remember_account(self, user, password, method, NULL);
+	give_back(user);
+	give_back(password);
+	return number_or_error(self, status, &id);
+}
+
+#define BINDS(letter, narrow, text) \
+	ULONG __cdecl ldap_bind_s##letter(LDAP *ld, const text name, const text secret, ULONG method) { return bind_now(ld, name, secret, method, narrow); } \
+	ULONG __cdecl ldap_bind##letter(LDAP *ld, const text name, const text secret, ULONG method) { return bind_later(ld, name, secret, method, narrow); } \
+	ULONG __cdecl ldap_simple_bind_s##letter(LDAP *ld, const text name, const text secret) { return bind_now(ld, name, secret, LDAP_AUTH_SIMPLE, narrow); } \
+	ULONG __cdecl ldap_simple_bind##letter(LDAP *ld, const text name, const text secret) { return bind_later(ld, name, secret, LDAP_AUTH_SIMPLE, narrow); }
+
+BINDS(W, FALSE, PWCHAR)
+BINDS(A, TRUE, PCHAR)
+
+/* ---- the steps of a mechanism that the program knows ---- */
+
+static ULONG ask_sasl(connection *self, const void *name, const void *mechanism, const struct berval *step, void *const *controls, BOOL narrow, ULONG *id)
+{
+	char *const user = to_utf8(name, narrow), *const way = to_utf8(mechanism, narrow);
+	const ULONG status = way && *way ? ask_step(self, user, way, step, controls, narrow, id) :
+		ask_simple(self, user, step ? step->bv_val : NULL, step ? step->bv_len : 0, controls, narrow, id);
+	give_back(user);
+	give_back(way);
+	return status;
+}
+
+static ULONG sasl_now(LDAP *ld, const void *name, const void *mechanism, const struct berval *step, void *const *controls, struct berval **out, BOOL narrow)
+{
+	connection *const self = connection_of(ld);
+	LDAPMessage *answer = NULL;
+	ULONG id = 0, status;
+	if (out)
+		*out = NULL;
+	if (!self || !out) {
+		set_last_error(LDAP_PARAM_ERROR);
+		return LDAP_PARAM_ERROR;
+	}
+	status = finish_request(self, ask_sasl(self, name, mechanism, step, controls, narrow, &id), &id, &answer);
+	*out = step_of(self, answer);
+	ldap_msgfree(answer);
+	return report(self, status);
+}
