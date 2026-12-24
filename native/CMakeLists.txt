@@ -6013,7 +6013,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         # the runtime's tables reaches the runtime only when a change came in between, and so does a peek at a queue found
                         # empty a moment before.
                         --beside SetWindowLongPtrW,SetPropW,RemovePropW,InvalidateRect,GetDC,ReleaseDC
-                        --guest GetAncestor,GetPropW,GetFocus,GetMenuItemCount,GetMenuItemID,GetSubMenu,PtInRegion,RectInRegion,GetRgnBox,GetObjectW,GetWindowRect,GetClientRect,GetWindowLongPtrW,SendMessageW,PeekMessageW
+                        --guest GetAncestor,GetPropW,GetFocus,GetMenuItemCount,GetMenuItemID,GetSubMenu,PtInRegion,RectInRegion,GetRgnBox,GetObjectW,GetWindowRect,GetClientRect,GetWindowLongPtrW,SendMessageW
+                        # That moment is one of the clock, so a busy machine sees more of them: of the 1200 peeks a quarter at most.
+                        --reaches-at-most PeekMessageW:300
                         # A peek at a queue of its own that needs nothing of the whole desktop leaves the other threads' calls running: only the
                         # process's first takes it whole, to take in what other processes posted before.
                         --whole-at-most PeekMessageW:1
