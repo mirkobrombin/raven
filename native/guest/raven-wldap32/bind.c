@@ -269,3 +269,29 @@ static ULONG sasl_now(LDAP *ld, const void *name, const void *mechanism, const s
 	ldap_msgfree(answer);
 	return report(self, status);
 }
+
+INT __cdecl ldap_sasl_bindW(LDAP *ld, const PWCHAR name, const PWCHAR mechanism, const BERVAL *step, PLDAPControlW *controls, PLDAPControlW *own, int *id)
+{
+	(void)own;
+	return ld && id ? report(connection_of(ld), ask_sasl(connection_of(ld), name, mechanism, step, (void **)controls, FALSE, (ULONG *)id)) : LDAP_PARAM_ERROR;
+}
+
+INT __cdecl ldap_sasl_bindA(LDAP *ld, const PCHAR name, const PCHAR mechanism, const BERVAL *step, PLDAPControlA *controls, PLDAPControlA *own, int *id)
+{
+	(void)own;
+	return ld && id ? report(connection_of(ld), ask_sasl(connection_of(ld), name, mechanism, step, (void **)controls, TRUE, (ULONG *)id)) : LDAP_PARAM_ERROR;
+}
+
+INT __cdecl ldap_sasl_bind_sW(LDAP *ld, const PWCHAR name, const PWCHAR mechanism, const BERVAL *step, PLDAPControlW *controls, PLDAPControlW *own,
+	PBERVAL *out)
+{
+	(void)own;
+	return sasl_now(ld, name, mechanism, step, (void **)controls, out, FALSE);
+}
+
+INT __cdecl ldap_sasl_bind_sA(LDAP *ld, const PCHAR name, const PCHAR mechanism, const BERVAL *step, PLDAPControlA *controls, PLDAPControlA *own,
+	PBERVAL *out)
+{
+	(void)own;
+	return sasl_now(ld, name, mechanism, step, (void **)controls, out, TRUE);
+}
