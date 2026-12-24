@@ -521,6 +521,30 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(uint32_t(child->pid));
 	});
+	// WinExec(command line, show command): a number above 31 once the program runs, or the error, one of the few such numbers that say why.
+	registry.add("WinExec", 2, [&registry, &context](ApiCall &call) {
+		constexpr uint32_t started = 33, out_of_memory = 0, not_found = 2, bad_format = 11, use_show_window = 1;
+		const auto line = from_ansi(call.narrow(call[0], 32768), context.launch.ansi_code_page);
+		// The startup information, the process information and the command line, one after the other.
+		const size_t width = call.pointer_width(), startup = width == 8 ? 104 : 68, flags = width == 8 ? 60 : 44, process = startup, text = process + 2 * width + 8;
+		const auto memory = context.allocator.allocate(text + (line.size() + 1) * 2, true);
+		if (!memory) {
+			call.ret(out_of_memory);
+			return;
+		}
+		call.store<uint32_t>(memory, uint32_t(startup));
+		call.store<uint32_t>(memory + flags, use_show_window);
+		call.store<uint16_t>(memory + flags + 4, uint16_t(call.u32(1)));
+		call.put_wide(memory + text, line, line.size() + 1);
+		auto create = call.with({0, memory + text, 0, 0, 0, 0, 0, 0, memory, memory + process});
+		registry.handler("CreateProcessW")(create);
+		const bool running = create.result != 0;
+		for (size_t handle = 0; running && handle < 2; ++handle)
+			context.objects.close(call.load_pointer(memory + process + handle * width));
+		context.allocator.release(memory);
+		const uint32_t error = running ? 0 : call.environment.last_error();
+		call.ret(running ? started : error == 0 ? not_found : error < 32 ? error : bad_format);
+	});
 	// Every process runs as the same host user, so a process created for a token is created as any other.
 	registry.add("CreateProcessAsUserW", 11, [&registry](ApiCall &call) {
 		const auto create = registry.find("CreateProcessW");
