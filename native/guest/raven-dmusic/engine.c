@@ -163,3 +163,81 @@ static void find_instruments(engine *self)
 		for (index = 0; index < 16; ++index)
 			self->channels[group][index].instrument = instrument_for(self, index, &self->channels[group][index]);
 }
+
+BOOL engine_download(engine *self, instrument *instrument, DWORD patch)
+{
+	UINT index;
+	BOOL done = TRUE;
+	/* The General MIDI sounds are there without a download. */
+	if (!instrument->count)
+		return TRUE;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->known && self->patches[index].patch != patch; ++index)
+		;
+	if (index < PATCHES) {
+		if (index == self->known)
+			++self->known;
+		if (self->patches[index].instrument != instrument) {
+			InterlockedIncrement(&instrument->references);
+			drop_instrument(self->patches[index].instrument);
+			self->patches[index].instrument = instrument;
+			self->patches[index].patch = patch;
+			find_instruments(self);
+		}
+	} else {
+		done = FALSE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return done;
+}
+
+void engine_unload(engine *self, DWORD patch, const instrument *instrument)
+{
+	UINT index;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->known; ++index)
+		if (self->patches[index].patch == patch && self->patches[index].instrument == instrument) {
+			drop_instrument(self->patches[index].instrument);
+			self->patches[index] = self->patches[--self->known];
+			self->patches[self->known].instrument = NULL;
+			find_instruments(self);
+			break;
+		}
+	LeaveCriticalSection(&self->lock);
+}
+
+/* ---- voices ---- */
+
+/* A voice at rest, or else the quietest of those that are let go, or the oldest. */
+static voice *take_voice(engine *self)
+{
+	voice *best = &self->voices[0];
+	UINT index;
+	for (index = 0; index < VOICES; ++index) {
+		voice *const one = &self->voices[index];
+		if (!one->sound) {
+			best = one;
+			break;
+		}
+		if (one->stage == release ? best->stage != release || one->level < best->level : best->stage != release && one->age < best->age)
+			best = one;
+	}
+	end_voice(best);
+	memset(best, 0, sizeof *best);
+	best->age = ++self->age;
+	return best;
+}
+
+static void note_off(engine *self, DWORD number, BYTE note)
+{
+	UINT index;
+	for (index = 0; index < VOICES; ++index) {
+		voice *const one = &self->voices[index];
+		if (one->sound && !one->name && one->channel == number && one->note == note && one->stage != release) {
+			if (self->channels[number / 16][number % 16].sustained)
+				one->held = TRUE;
+			else
+				one->stage = release;
+		}
+	}
+}
