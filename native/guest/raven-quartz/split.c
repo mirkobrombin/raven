@@ -628,3 +628,100 @@ static HRESULT output_query(pin *self, REFIID iid, void **out)
 static const pin_class output_class = {.accepts = output_accepts, .offer = output_offer, .buffers = output_buffers, .query = output_query};
 
 /* ---- the input ---- */
+
+static void close_file(splitter *self)
+{
+	ULONG index;
+	halt(self);
+	for (index = 0; index + 1 < self->filter.count; ++index) {
+		output *const one = output_at(self, index);
+		LocalFree(one->bytes);
+		one->bytes = NULL;
+		one->room = 0;
+	}
+	remove_pins(&self->filter, 1);
+	if (self->media)
+		RavenMediaClose(self->media);
+	if (self->news)
+		CloseHandle(self->news);
+	if (self->file)
+		IAsyncReader_Release(self->file);
+	LocalFree(self->buffer);
+	self->media = self->news = NULL;
+	self->file = NULL;
+	self->buffer = NULL;
+}
+
+/* Reads as much of the file as it takes to know its streams. */
+static HRESULT describe(splitter *self)
+{
+	RavenMediaAbout about;
+	DWORD state, index;
+	while ((state = RavenMediaDescribe(self->media, &about)) == RAVEN_MEDIA_WAITING)
+		if (!feed(self))
+			WaitForSingleObject(self->news, INFINITE);
+	if (state != RAVEN_MEDIA_READY || !about.stream_count || about.stream_count > MOST_STREAMS)
+		return VFW_E_UNSUPPORTED_STREAM;
+	self->duration = self->until = about.duration;
+	self->from = 0;
+	self->rate = 1.0;
+	for (index = 0; index < about.stream_count; ++index) {
+		WCHAR name[] = L"Stream 00";
+		output *made;
+		name[7] += index / 10;
+		name[8] += index % 10;
+		if (!(made = (output *)add_pin(&self->filter, sizeof *made, PINDIR_OUTPUT, name, &output_class)))
+			return E_OUTOFMEMORY;
+		made->seeking.lpVtbl = &seeking_table;
+		made->index = index;
+		if (!RavenMediaStream(self->media, index, &made->about, NULL, 0))
+			return VFW_E_UNSUPPORTED_STREAM;
+	}
+	return S_OK;
+}
+
+static HRESULT input_joined(pin *self)
+{
+	splitter *const mine = splitter_of(self);
+	LONGLONG available;
+	UINT64 size;
+	HRESULT status = IPin_QueryInterface(self->peer, &IID_IAsyncReader, (void **)&mine->file);
+	if (FAILED(status))
+		return VFW_E_NO_TRANSPORT;
+	if (SUCCEEDED(status = IAsyncReader_Length(mine->file, &mine->size, &available))) {
+		size = mine->size;
+		mine->buffer = LocalAlloc(LMEM_FIXED, LONGEST_READ);
+		mine->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+		if (!mine->buffer || !mine->news)
+			status = E_OUTOFMEMORY;
+		else if (!(mine->media = RavenMediaOpen(&size, mine->news)))
+			status = VFW_E_UNSUPPORTED_STREAM;
+		else
+			status = describe(mine);
+	}
+	return status;
+}
+
+static void input_left(pin *self) { close_file(splitter_of(self)); }
+static BOOL input_accepts(pin *self, const AM_MEDIA_TYPE *type) { return (void)self, same(&type->majortype, &MEDIATYPE_Stream); }
+
+static HRESULT input_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	(void)self;
+	if (index)
+		return VFW_S_NO_MORE_ITEMS;
+	out->majortype = MEDIATYPE_Stream;
+	return S_OK;
+}
+
+static const pin_class input_class = {.accepts = input_accepts, .offer = input_offer, .joined = input_joined, .left = input_left};
+
+/* ---- the filter ---- */
+
+static void splitter_destroy(filter *self)
+{
+	splitter *const mine = (splitter *)self;
+	close_file(mine);
+	DeleteCriticalSection(&mine->lock);
+	DeleteCriticalSection(&mine->seeks);
+}
