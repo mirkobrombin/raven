@@ -740,6 +740,7 @@
         "native/guest/raven-wldap32/filter.c",
         "native/guest/raven-wldap32/request.c",
         "native/guest/raven-wldap32/result.c",
+        "native/guest/raven-wldap32/search.c",
         "native/guest/raven-wldap32/secure.c",
         "native/guest/raven-wldap32/text.c",
         "native/guest/raven-wldap32/wire.c",
