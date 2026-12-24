@@ -426,3 +426,37 @@ HRESULT start_wire(session *self)
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+void stop_wire(session *self)
+{
+	wire *const net = self->net;
+	if (!net)
+		return;
+	EnterCriticalSection(&self->lock);
+	net->ends = TRUE;
+	net->ends_by = GetTickCount() + SEND_REST;
+	LeaveCriticalSection(&self->lock);
+	SetEvent(net->wakes);
+	WaitForSingleObject(net->thread, INFINITE);
+	CloseHandle(net->thread);
+	EnterCriticalSection(&self->lock);
+	self->net = NULL;
+	LeaveCriticalSection(&self->lock);
+	while (net->streams) {
+		stream *const one = net->streams;
+		net->streams = one->next;
+		if (one->socket != INVALID_SOCKET) {
+			shutdown(one->socket, SD_SEND);
+			closesocket(one->socket);
+		}
+		give_back(one->in);
+		give_back(one->out);
+		give_back(one);
+	}
+	end_socket(&net->listener);
+	end_socket(&net->datagram);
+	end_socket(&net->hosts);
+	CloseHandle(net->wakes);
+	give_back(net);
+	WSACleanup();
+}
