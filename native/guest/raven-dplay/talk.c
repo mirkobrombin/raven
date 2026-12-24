@@ -786,3 +786,54 @@ static void hear_host(session *self, const received *what)
 		one->places[0].sin_addr = one->places[1].sin_addr = what->from.sin_addr;
 	}
 }
+
+static void hear_forward(session *self, const received *what, BOOL surely)
+{
+	const DWORD to = number(what, 8), from = number(what, 12), at = number(what, 16);
+	const member *const group = to ? group_of(self, to) : NULL, *const speaker = member_of(self, from);
+	const member *one, *player;
+	letter copy;
+	if (!self->hosting || !speaker || (to && !group) || !at || at >= what->size || holds_forward(what->bytes + at, what->size - at))
+		return;
+	for (one = self->members; one; one = one->next) {
+		BOOL wanted = !to;
+		if (!is_far_machine(one) || one->id == speaker->machine)
+			continue;
+		for (player = self->members; player && !wanted; player = player->next)
+			wanted = player->machine == one->id && has_id(&group->players, player->id);
+		if (!wanted)
+			continue;
+		start_letter(&copy, 0);
+		put(&copy, what->bytes + at, what->size - at);
+		send_to_member(self, &copy, one, surely);
+	}
+	hear(self, what->bytes + at, what->size - at, &what->from);
+}
+
+static void hear_ping(session *self, const received *what, BOOL answer)
+{
+	member *const one = member_of(self, number(what, 8)), *const machine = one ? member_of(self, one->machine) : NULL;
+	letter reply;
+	if (!machine || !is_far_machine(machine)) {
+		if (self->hosting && !(one && (one->flags & IS_LOCAL))) {
+			start_letter(&reply, YOU_ARE_DEAD);
+			send_letter(self, &reply, &what->from, TRUE);
+		}
+		return;
+	}
+	machine->talks = TRUE;
+	machine->pings = 0;
+	if (answer)
+		return;
+	start_letter(&reply, PONG);
+	put_number(&reply, self->own);
+	put_number(&reply, number(what, 12));
+	send_to_member(self, &reply, machine, FALSE);
+}
+
+static void hear_chat(session *self, const received *what)
+{
+	WCHAR *const text = text_at(what, number(what, 20));
+	hand_over(self, number(what, 8), number(what, 12), text, 0, number(what, 16) & DPSEND_GUARANTEED, CHAT);
+	give_back(text);
+}
