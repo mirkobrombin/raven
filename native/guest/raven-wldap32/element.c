@@ -133,3 +133,97 @@ static void put_bits(element *self, BYTE tag, const BYTE *bits, DWORD count)
 	put_bytes(&self->to, tag, made, size + 1);
 	give_back(made);
 }
+
+INT __cdecl ber_printf(BerElement *public, PSTR format, ...)
+{
+	element *const self = public ? element_of(public) : NULL;
+	BYTE tag = 0;
+	BOOL good = self && format;
+	va_list values;
+	va_start(values, format);
+	for (; good && *format; ++format) {
+		const BYTE given = tag;
+		tag = 0;
+		switch (*format) {
+		case 't': tag = (BYTE)va_arg(values, ULONG); break;
+		case 'b': put_flag(&self->to, given ? given : BOOLEAN_TAG, va_arg(values, INT)); break;
+		case 'e': put_number(&self->to, given ? given : ENUM_TAG, va_arg(values, INT)); break;
+		case 'i': put_number(&self->to, given ? given : INTEGER_TAG, va_arg(values, INT)); break;
+		case 'n': put_bytes(&self->to, given ? given : NULL_TAG, NULL, 0); break;
+		case 's': put_text(&self->to, given ? given : OCTETS_TAG, va_arg(values, const char *)); break;
+		case 'o': {
+			const char *const bytes = va_arg(values, const char *);
+			put_bytes(&self->to, given ? given : OCTETS_TAG, bytes, va_arg(values, ULONG));
+			break;
+		}
+		case 'O': {
+			const struct berval *const value = va_arg(values, const struct berval *);
+			put_bytes(&self->to, given ? given : OCTETS_TAG, value ? value->bv_val : NULL, value ? value->bv_len : 0);
+			break;
+		}
+		case 'X': {
+			const BYTE *const bits = va_arg(values, const BYTE *);
+			put_bits(self, given ? given : 3, bits, va_arg(values, ULONG));
+			break;
+		}
+		case 'v': {
+			char **texts;
+			for (texts = va_arg(values, char **); texts && *texts; ++texts)
+				put_text(&self->to, given ? given : OCTETS_TAG, *texts);
+			break;
+		}
+		case 'V': {
+			struct berval **bytes;
+			for (bytes = va_arg(values, struct berval **); bytes && *bytes; ++bytes)
+				put_bytes(&self->to, given ? given : OCTETS_TAG, (*bytes)->bv_val, (*bytes)->bv_len);
+			break;
+		}
+		case '{': good = open_element(self, given ? given : SEQUENCE_TAG); break;
+		case '[': good = open_element(self, given ? given : SET_TAG); break;
+		case '}':
+		case ']': good = close_element(self); break;
+		default: good = FALSE;
+		}
+	}
+	va_end(values);
+	return good && !self->to.failed ? 0 : -1;
+}
+
+/* ---- reading ---- */
+
+ULONG __cdecl ber_peek_tag(BerElement *public, ULONG *size)
+{
+	part rest, found;
+	BYTE tag;
+	if (!public || !size)
+		return LBER_ERROR;
+	rest = element_of(public)->from;
+	if (!next_part(&rest, &tag, &found))
+		return LBER_ERROR;
+	*size = (ULONG)(found.end - found.at);
+	return tag;
+}
+
+ULONG __cdecl ber_skip_tag(BerElement *public, ULONG *size)
+{
+	part rest, found;
+	BYTE tag;
+	if (!public || !size)
+		return LBER_ERROR;
+	rest = element_of(public)->from;
+	if (!next_part(&rest, &tag, &found))
+		return LBER_ERROR;
+	*size = (ULONG)(found.end - found.at);
+	element_of(public)->from.at = found.at;
+	return tag;
+}
+
+/* The end of the sequence travels as the mark that the next call gets back. */
+ULONG __cdecl ber_first_element(BerElement *public, ULONG *size, CHAR **mark)
+{
+	const ULONG tag = mark ? ber_skip_tag(public, size) : LBER_ERROR;
+	if (tag == LBER_ERROR)
+		return tag;
+	*mark = (CHAR *)element_of(public)->from.at + *size;
+	return *size ? ber_peek_tag(public, size) : LBER_DEFAULT;
+}
