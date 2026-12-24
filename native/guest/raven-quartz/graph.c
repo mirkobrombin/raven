@@ -176,3 +176,101 @@ static LONG find_name(const graph *self, const WCHAR *name)
 		;
 	return index;
 }
+
+/* A name no other filter has: the one given, or that one with a number. */
+static HRESULT choose_name(graph *self, const WCHAR *given, WCHAR *out)
+{
+	if (given && *given) {
+		lstrcpynW(out, given, MAX_FILTER_NAME);
+		if (find_name(self, out) < 0)
+			return S_OK;
+	}
+	do {
+		WCHAR number[6] = L" 0000";
+		ULONG left = ++self->named, digit;
+		for (digit = 4; digit; --digit, left /= 10)
+			number[digit] = L'0' + left % 10;
+		lstrcpynW(out, given && *given ? given : L"Filter", MAX_FILTER_NAME - 5);
+		lstrcatW(out, number);
+	} while (find_name(self, out) >= 0);
+	return given && *given ? VFW_S_DUPLICATE_NAME : S_OK;
+}
+
+static HRESULT add(graph *self, IBaseFilter *filter, const WCHAR *name)
+{
+	member *grown;
+	HRESULT status, named;
+	WCHAR chosen[MAX_FILTER_NAME];
+	if (!filter)
+		return E_POINTER;
+	if (find_filter(self, filter) >= 0)
+		return VFW_E_DUPLICATE_NAME;
+	if (!(grown = LocalAlloc(LPTR, (self->count + 1) * sizeof *grown)))
+		return E_OUTOFMEMORY;
+	named = choose_name(self, name, chosen);
+	if (FAILED(status = IBaseFilter_JoinFilterGraph(filter, (IFilterGraph *)&self->face, chosen))) {
+		LocalFree(grown);
+		return status;
+	}
+	if (self->clock)
+		IBaseFilter_SetSyncSource(filter, self->clock);
+	memcpy(grown, self->members, self->count * sizeof *grown);
+	grown[self->count].filter = filter;
+	lstrcpyW(grown[self->count].name, chosen);
+	IBaseFilter_AddRef(filter);
+	LocalFree(self->members);
+	self->members = grown;
+	++self->count;
+	++self->changes;
+	return named;
+}
+
+static void part_pin(IPin *pin)
+{
+	IPin *peer;
+	if (FAILED(IPin_ConnectedTo(pin, &peer)))
+		return;
+	IPin_Disconnect(peer);
+	IPin_Disconnect(pin);
+	IPin_Release(peer);
+}
+
+static HRESULT remove_filter(graph *self, IBaseFilter *filter)
+{
+	const LONG index = filter ? find_filter(self, filter) : -1;
+	IEnumPins *pins;
+	IPin *pin;
+	if (index < 0)
+		return filter ? VFW_E_NOT_FOUND : E_POINTER;
+	if (self->state != State_Stopped)
+		IBaseFilter_Stop(filter);
+	if (SUCCEEDED(IBaseFilter_EnumPins(filter, &pins))) {
+		HRESULT status;
+		while ((status = IEnumPins_Next(pins, 1, &pin, NULL)) == S_OK || status == VFW_E_ENUM_OUT_OF_SYNC) {
+			if (status != S_OK) {
+				IEnumPins_Reset(pins);
+				continue;
+			}
+			part_pin(pin);
+			IPin_Release(pin);
+		}
+		IEnumPins_Release(pins);
+	}
+	IBaseFilter_SetSyncSource(filter, NULL);
+	IBaseFilter_JoinFilterGraph(filter, NULL, NULL);
+	memmove(self->members + index, self->members + index + 1, (self->count - index - 1) * sizeof *self->members);
+	--self->count;
+	++self->changes;
+	IBaseFilter_Release(filter);
+	return S_OK;
+}
+
+void remove_all(graph *self)
+{
+	while (self->count)
+		remove_filter(self, self->members[self->count - 1].filter);
+	LocalFree(self->members);
+	self->members = NULL;
+}
+
+/* ---- going through the filters ---- */
