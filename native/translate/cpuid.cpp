@@ -63,6 +63,7 @@ CpuidAnswer cpuid(uint32_t leaf, uint32_t subleaf, const GuestFeatures &features
 		uint32_t ecx = 0;
 		ecx |= features.lahf ? 1u << 0 : 0;
 		ecx |= features.lzcnt ? 1u << 5 : 0;
+		ecx |= features.prefetchw ? 1u << 8 : 0;
 		// EDX: syscall and long mode.
 		return {0, 0, ecx, 1u << 11 | 1u << 29};
 	}
