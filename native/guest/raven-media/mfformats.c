@@ -250,3 +250,39 @@ HRESULT decoded_type(const RavenMediaStreamAbout *about, IMFMediaType *wanted, R
 	*whole = type;
 	return S_OK;
 }
+
+/* ---- what a program gives ---- */
+
+static void get_pair(IMFMediaType *type, REFGUID key, uint32_t *high, uint32_t *low)
+{
+	UINT64 value;
+	if (FAILED(IMFMediaType_GetUINT64(type, key, &value)))
+		return;
+	*high = (UINT32)(value >> 32);
+	*low = (UINT32)value;
+}
+
+BOOL about_type(IMFMediaType *type, RavenMediaStreamAbout *about)
+{
+	GUID major, subtype;
+	memset(about, 0, sizeof *about);
+	if (FAILED(IMFMediaType_GetMajorType(type, &major)) || FAILED(IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)))
+		return FALSE;
+	about->video = guid_equal(&major, &MFMediaType_Video);
+	about->format = format_of(&subtype);
+	if (!about->format || (!about->video && !guid_equal(&major, &MFMediaType_Audio)))
+		return FALSE;
+	if (about->video) {
+		get_pair(type, &MF_MT_FRAME_SIZE, &about->width, &about->height);
+		get_pair(type, &MF_MT_FRAME_RATE, &about->rate_numerator, &about->rate_denominator);
+		get_pair(type, &MF_MT_PIXEL_ASPECT_RATIO, &about->aspect_x, &about->aspect_y);
+		about->bits_per_second = number(type, &MF_MT_AVG_BITRATE, 0);
+		return TRUE;
+	}
+	about->rate = number(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
+	about->channels = number(type, &MF_MT_AUDIO_NUM_CHANNELS, 0);
+	about->bits = number(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, about->format == RAVEN_MEDIA_FLOAT ? 32 : 16);
+	about->block = number(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, 0);
+	about->bits_per_second = number(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 0) * 8;
+	return TRUE;
+}

@@ -12,3 +12,5 @@
 HRESULT stored_type(const RavenMediaStreamAbout *about, const BYTE *extra, IMFMediaType **out);
 /* What to ask the host for so that a stream gets a type, and that type with all of its members. */
 HRESULT decoded_type(const RavenMediaStreamAbout *about, IMFMediaType *wanted, RavenMediaChoice *choice, IMFMediaType **whole);
+/* What a type a program gives says, for the host; FALSE for a format the host does not know. */
+BOOL about_type(IMFMediaType *type, RavenMediaStreamAbout *about);
