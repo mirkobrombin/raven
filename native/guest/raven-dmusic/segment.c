@@ -168,3 +168,93 @@ static HRESULT WINAPI segment_remove_type(IDirectMusicSegment8 *self, REFGUID ty
 }
 
 /* ---- parameters ---- */
+
+HRESULT segment_param(segment *self, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const BOOL any = index == DMUS_SEG_ANYTRACK;
+	HRESULT status = DMUS_E_TRACK_NOT_FOUND;
+	DWORD at;
+	for (at = 0; at < self->count; ++at) {
+		if (!(self->tracks[at].group & group) || !(self->tracks[at].flags & DMUS_TRACKCONFIG_CONTROL_ENABLED) ||
+			IDirectMusicTrack_IsParamSupported(self->tracks[at].track, type) != S_OK || (!any && index--))
+			continue;
+		status = IDirectMusicTrack_GetParam(self->tracks[at].track, type, time, next, param);
+		if (!any || SUCCEEDED(status))
+			return status;
+	}
+	return status;
+}
+
+static HRESULT WINAPI segment_get_param(IDirectMusicSegment8 *self, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	return type ? segment_param(of_segment(self), type, group, index, time, next, param) : E_POINTER;
+}
+
+static HRESULT WINAPI segment_set_param(IDirectMusicSegment8 *self, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, void *param)
+{
+	segment *const mine = of_segment(self);
+	const BOOL all = index == DMUS_SEG_ALLTRACKS;
+	HRESULT status = DMUS_E_TRACK_NOT_FOUND;
+	DWORD at;
+	if (!type)
+		return E_POINTER;
+	for (at = 0; at < mine->count; ++at) {
+		if (!(mine->tracks[at].group & group) || IDirectMusicTrack_IsParamSupported(mine->tracks[at].track, type) != S_OK || (!all && index--))
+			continue;
+		status = IDirectMusicTrack_SetParam(mine->tracks[at].track, type, time, param);
+		if (!all)
+			break;
+	}
+	return status;
+}
+
+/* ---- parts and copies ---- */
+
+static HRESULT WINAPI segment_clone(IDirectMusicSegment8 *self, MUSIC_TIME from, MUSIC_TIME to, IDirectMusicSegment **out)
+{
+	const segment *const mine = of_segment(self);
+	segment *made;
+	DWORD index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!to)
+		to = mine->length;
+	if (from < 0 || from > mine->length || to <= from || to > mine->length)
+		return DMUS_E_OUT_OF_RANGE;
+	if (!(made = make_segment()))
+		return E_OUTOFMEMORY;
+	made->length = to - from;
+	made->resolution = mine->resolution;
+	made->repeats = mine->repeats;
+	made->flags = mine->flags;
+	made->lasts = mine->lasts ? (REFERENCE_TIME)(to - from) * mine->lasts / max(mine->length, 1) : 0;
+	if (!from && to == mine->length) {
+		made->start = mine->start;
+		made->loop_start = mine->loop_start;
+		made->loop_end = mine->loop_end;
+	}
+	if ((made->graph = mine->graph))
+		IDirectMusicGraph_AddRef(made->graph);
+	if ((made->config = mine->config))
+		IUnknown_AddRef(made->config);
+	for (index = 0; index < mine->count; ++index) {
+		IDirectMusicTrack *copy;
+		if (FAILED(IDirectMusicTrack_Clone(mine->tracks[index].track, from, to, &copy)))
+			continue;
+		add_track(made, copy, mine->tracks[index].group, mine->tracks[index].flags);
+		IDirectMusicTrack_Release(copy);
+	}
+	*out = (IDirectMusicSegment *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_set_start(IDirectMusicSegment8 *self, MUSIC_TIME start)
+{
+	if (start < 0 || start >= of_segment(self)->length)
+		return DMUS_E_OUT_OF_RANGE;
+	of_segment(self)->start = start;
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_start(IDirectMusicSegment8 *self, MUSIC_TIME *out) { return out ? (*out = of_segment(self)->start, S_OK) : E_POINTER; }
