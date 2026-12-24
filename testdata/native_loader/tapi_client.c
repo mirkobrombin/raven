@@ -73,3 +73,62 @@ static BOOL dials(HLINEAPP application, const WCHAR *number, const WCHAR *dialle
 		!lstrcmpW((const WCHAR *)(room.bytes + room.dialled.dwDialableStringOffset), dialled) &&
 		!lstrcmpW((const WCHAR *)(room.bytes + room.dialled.dwDisplayableStringOffset), shown) && room.dialled.dwTranslateResults == results;
 }
+
+static int check_places(HLINEAPP application)
+{
+	const DWORD id = 3, britain = 44;
+	const LINELOCATIONENTRY *place;
+	char code[8], area[8];
+	CHECK(!RegSetKeyValueW(HKEY_LOCAL_MACHINE, location, L"CurrentID", REG_DWORD, &id, sizeof id));
+	CHECK(!RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Locations\\Location3", L"Country",
+		REG_DWORD, &britain, sizeof britain));
+	CHECK(!RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Locations\\Location3", L"AreaCode",
+		REG_SZ, L"20", 6));
+	CHECK(!RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Locations\\Location3", L"Name",
+		REG_SZ, L"Office", 14));
+	room.total = sizeof room;
+	CHECK(lineGetTranslateCapsW(application, 0x00020000, &room.caps) == 0 && room.caps.dwNumLocations == 1 && room.caps.dwCurrentLocationID == 3);
+	place = (const LINELOCATIONENTRY *)(room.bytes + room.caps.dwLocationListOffset);
+	CHECK(place->dwCountryCode == 44 && !lstrcmpW((const WCHAR *)(room.bytes + place->dwLocationNameOffset), L"Office"));
+	CHECK(!lstrcmpW((const WCHAR *)(room.bytes + place->dwCityCodeOffset), L"20"));
+	CHECK(tapiGetLocationInfoA(code, area) == 0 && !lstrcmpA(code, "44") && !lstrcmpA(area, "20"));
+	CHECK(dials(application, L"+44 (20) 7946-0000", L"T79460000", L"79460000", LINETRANSLATERESULT_CANONICAL | LINETRANSLATERESULT_LOCAL));
+	CHECK(dials(application, L"+44 (161) 496 0000 | sub", L"T01614960000", L"0 161 4960000", LINETRANSLATERESULT_CANONICAL | LINETRANSLATERESULT_LONGDISTANCE));
+	CHECK(dials(application, L"+39 (06) 1234", L"T0039061234", L"0039 06 1234", LINETRANSLATERESULT_CANONICAL | LINETRANSLATERESULT_INTERNATIONAL));
+	CHECK(dials(application, L"555,12^me", L"T555,12", L"555,12", LINETRANSLATERESULT_NOTRANSLATION));
+	RegDeleteTreeW(HKEY_LOCAL_MACHINE, location);
+	return 0;
+}
+
+static int check_call(void)
+{
+	char path[MAX_PATH], found[256] = "";
+	DWORD length = 0, tries;
+	HANDLE file = INVALID_HANDLE_VALUE;
+	int end = GetModuleFileNameA(NULL, path, MAX_PATH);
+	while (end && path[end - 1] != '\\')
+		--end;
+	lstrcpyA(path + end, "mail.log");
+	DeleteFileA(path);
+	CHECK(tapiRequestMakeCallA("", NULL, NULL, NULL) == TAPIERR_INVALDESTADDRESS);
+	CHECK(tapiRequestMakeCallA("+39 (06) 1234-5", "Test", "Anna", NULL) == 0);
+	for (tries = 0; tries < 100 && file == INVALID_HANDLE_VALUE; ++tries) {
+		file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+		if (file == INVALID_HANDLE_VALUE)
+			Sleep(100);
+	}
+	CHECK(ReadFile(file, found, sizeof found - 1, &length, NULL) && !lstrcmpA(found, "xdg-open\ntel:+390612345\nend\n"));
+	CloseHandle(file);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	HLINEAPP application = 0;
+	int result = check_start(&application);
+	if (!result && !(result = check_countries()) && !(result = check_places(application)))
+		result = check_call();
+	if (!result && lineShutdown(application))
+		result = __LINE__;
+	ExitProcess(result);
+}
