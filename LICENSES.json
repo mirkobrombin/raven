@@ -219,6 +219,7 @@
         "native/guest/raven-dmusic/queue.c",
         "native/guest/raven-dmusic/segment.c",
         "native/guest/raven-dmusic/state.c",
+        "native/guest/raven-dmusic/style.c",
         "native/guest/raven-dmusic/thing.c",
         "native/guest/raven-dmusic/track.c",
         "native/guest/raven-dmusic/track.h",
