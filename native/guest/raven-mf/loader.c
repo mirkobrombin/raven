@@ -334,3 +334,94 @@ static HRESULT accept(IMFTopologyNode *node, DWORD input, IMFMediaType *type, BO
 		return MF_E_TOPO_CANNOT_CONNECT;
 	}
 }
+
+/* Finds a type for one connection with which all those below it have one too. */
+static HRESULT settle(IMFTopologyNode *node, DWORD output)
+{
+	offers list = {.count = 0};
+	IMFTopologyNode *next;
+	DWORD input;
+	UINT32 index;
+	HRESULT status = IMFTopologyNode_GetOutput(node, output, &next, &input);
+	if (FAILED(status))
+		return status == MF_E_NOT_FOUND ? MF_E_TOPO_UNSUPPORTED : status;
+	if (SUCCEEDED(status = add_offers(node, output, next, input, &list))) {
+		status = MF_E_TOPO_CODEC_NOT_FOUND;
+		for (index = 0; index < list.count && status == MF_E_TOPO_CODEC_NOT_FOUND; ++index) {
+			IMFMediaType *const type = list.types[index];
+			const HRESULT taken = accept(next, input, type, FALSE);
+			if (taken == MF_E_TOPO_SINK_ACTIVATES_UNSUPPORTED)
+				status = taken;
+			else if (SUCCEEDED(taken) && SUCCEEDED(choose(node, output, type)) && SUCCEEDED(accept(next, input, type, TRUE))) {
+				IMFTopologyNode_SetOutputPrefType(node, output, type);
+				status = S_OK;
+			}
+		}
+		free_offers(&list);
+	}
+	IMFTopologyNode_Release(next);
+	return status;
+}
+
+static HRESULT load(IMFTopology *topology)
+{
+	WORD count = 0, index;
+	HRESULT status = IMFTopology_GetNodeCount(topology, &count);
+	if (SUCCEEDED(status) && !count)
+		return MF_E_TOPO_UNSUPPORTED;
+	for (index = 0; SUCCEEDED(status) && index < count; ++index) {
+		IMFTopologyNode *node;
+		if (SUCCEEDED(status = IMFTopology_GetNode(topology, index, &node))) {
+			if (kind_of(node) == MF_TOPOLOGY_SOURCESTREAM_NODE)
+				status = settle(node, 0);
+			IMFTopologyNode_Release(node);
+		}
+	}
+	return status;
+}
+
+/* ---- the object ---- */
+
+typedef struct {
+	IMFTopoLoader face;
+	LONG references;
+} loader;
+
+static ULONG reference(loader *self) { return (ULONG)InterlockedIncrement(&self->references); }
+
+static ULONG release(loader *self)
+{
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left)
+		LocalFree(self);
+	return (ULONG)left;
+}
+
+static HRESULT query(loader *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFTopoLoader) ? &self->face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference(self);
+	return S_OK;
+}
+
+FACE_OF(loader, IMFTopoLoader, face, query)
+
+static HRESULT WINAPI face_load(IMFTopoLoader *self, IMFTopology *partial, IMFTopology **out, IMFTopology *current)
+{
+	HRESULT status;
+	if (!partial || !out)
+		return E_POINTER;
+	if (FAILED(status = MFCreateTopology(out)))
+		return status;
+	if (SUCCEEDED(status = IMFTopology_CloneFrom(*out, partial)) && SUCCEEDED(status = load(*out)))
+		return IMFTopology_SetUINT32(*out, &MF_TOPOLOGY_RESOLUTION_STATUS, MF_TOPOLOGY_RESOLUTION_SUCCEEDED);
+	IMFTopology_Release(*out);
+	*out = NULL;
+	return status;
+}
+
+static IMFTopoLoaderVtbl face_table = {face_query, face_reference, face_release, face_load};
