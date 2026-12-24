@@ -2,8 +2,12 @@ LIBRARY ravenhost.dll
 EXPORTS
 	RavenMediaClose
 	RavenMediaDescribe
+	RavenMediaEnd
 	RavenMediaFeed
+	RavenMediaMade
+	RavenMediaMake
 	RavenMediaOpen
+	RavenMediaPut
 	RavenMediaStart
 	RavenMediaStream
 	RavenMediaTake

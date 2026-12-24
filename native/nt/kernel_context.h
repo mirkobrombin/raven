@@ -199,6 +199,7 @@ void register_link_service(ApiRegistry &registry, KernelContext &context);
 void register_wma_service(ApiRegistry &registry);
 // Media files split and decoded by GStreamer for the guest's Media Foundation (raven_media.h).
 void register_media_service(ApiRegistry &registry, KernelContext &context);
+void register_media_maker_service(ApiRegistry &registry, KernelContext &context);
 // An installed font family as GDI enumerates it: the face closest to regular, and the scripts and code pages its OS/2 table claims.
 struct InstalledFamily {
 	std::u16string name;
