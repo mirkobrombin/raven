@@ -76,3 +76,98 @@ static BOOL collect(line *self, const BYTE *bytes, DWORD size)
 	self->whole_size += size;
 	return TRUE;
 }
+
+/* The next packet in order. */
+static void take_packet(line *self, early *one, BYTE sequence)
+{
+	const BYTE command = one->command;
+	if (one->dropped) {
+		self->collects = FALSE;
+		/* What follows without a beginning belongs to what is gone. */
+		self->broken = TRUE;
+		return;
+	}
+	if (one->control & CONTROL_LAST)
+		self->end_heard = TRUE;
+	if ((one->control & CONTROL_KEEP_ALIVE) || ((one->control & CONTROL_LAST) && !one->size) || one->given)
+		return;
+	if (one->control & CONTROL_COALESCED) {
+		give_coalesced(self, one->bytes, one->size, sequence);
+		return;
+	}
+	if ((command & LINE_RELIABLE) && one->size)
+		remember_payload(&self->theirs, sequence, one->bytes, one->size);
+	if (command & COMMAND_NEW) {
+		self->broken = FALSE;
+		self->collects = FALSE;
+	} else if (self->broken) {
+		self->broken = !(command & COMMAND_END);
+		return;
+	}
+	if (!self->collects && (command & COMMAND_END)) {
+		give(self, one->bytes, one->size, command);
+		return;
+	}
+	if (!self->collects) {
+		self->collects = TRUE;
+		self->whole_size = 0;
+		self->whole_flags = command;
+	}
+	if (!collect(self, one->bytes, one->size)) {
+		finish_line(self, DPNERR_CONNECTIONLOST);
+		return;
+	}
+	if (command & COMMAND_END) {
+		/* The one that hears it may bring the next message in. */
+		BYTE *const whole = self->whole;
+		self->whole = NULL;
+		self->whole_room = 0;
+		self->collects = FALSE;
+		give(self, whole, self->whole_size, self->whole_flags);
+		give_back(whole);
+	}
+}
+
+static void take_in_order(line *self)
+{
+	while (self->state == LINE_OPEN && !self->end_heard && slot_of(self, self->next_receive)->here) {
+		early one = *slot_of(self, self->next_receive);
+		const BYTE sequence = self->next_receive++;
+		memset(slot_of(self, sequence), 0, sizeof one);
+		take_packet(self, &one, sequence);
+		give_back(one.bytes);
+		if (self->next_receive == 192)
+			change_secret(&self->theirs);
+	}
+}
+
+/* ---- packets ---- */
+
+/* Reads the masks whose flags are four neighbours, and gives the place behind them, or 0 when they do not fit. */
+static DWORD read_masks(const BYTE *bytes, DWORD size, DWORD at, BYTE flags, ULONGLONG *kept, ULONGLONG *lost)
+{
+	DWORD halves[4] = {0};
+	int index;
+	for (index = 0; index < 4; ++index)
+		if (flags >> index & 1) {
+			if (at + sizeof halves[index] > size)
+				return 0;
+			memcpy(&halves[index], bytes + at, sizeof halves[index]);
+			at += sizeof halves[index];
+		}
+	*kept = halves[0] | (ULONGLONG)halves[1] << 32;
+	*lost = halves[2] | (ULONGLONG)halves[3] << 32;
+	return at;
+}
+
+/* The packets before `sequence` that will never come count as arrived. */
+static void skip_lost(line *self, BYTE sequence, ULONGLONG lost)
+{
+	int index;
+	for (index = 0; index < WINDOW && lost; ++index, lost >>= 1) {
+		const BYTE one = sequence - 1 - index;
+		early *const slot = slot_of(self, one);
+		if ((lost & 1) && (BYTE)(one - self->next_receive) < WINDOW && !slot->here)
+			slot->here = slot->dropped = TRUE;
+	}
+}
