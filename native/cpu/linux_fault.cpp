@@ -166,3 +166,54 @@ std::optional<FaultingInstruction> decode_faulting_instruction(std::span<const u
 
 namespace {
 
+// Whether the instruction stores at the address, for the instructions that only store there; one that also reads its operand faults
+// on the read first where nothing is mapped.
+bool stores(const FaultingInstruction &instruction, const user_regs_struct &registers, uint64_t address, bool wide)
+{
+	const auto cut = [wide](uint64_t value) { return wide ? value : uint32_t(value); };
+	const uint8_t opcode = instruction.opcode;
+	switch (instruction.map) {
+	case 0:
+		switch (opcode) {
+		case 0x88: case 0x89: case 0x8c: case 0x8f: case 0xa2: case 0xa3: case 0xaa: case 0xab: case 0xc6: case 0xc7:
+		case 0x68: case 0x6a: case 0x9c: case 0xc8: case 0xe8:
+			return true;
+		case 0xa4: case 0xa5:
+			return address - cut(registers.rdi) < 8;
+		case 0xff:
+			return address < cut(registers.rsp) && address + 8 >= cut(registers.rsp);
+		default:
+			return opcode >= 0x50 && opcode <= 0x57;
+		}
+	case 1:
+		switch (opcode) {
+		case 0x11: case 0x13: case 0x17: case 0x29: case 0x2b: case 0x7f: case 0xc3: case 0xd6: case 0xe7:
+			return true;
+		case 0x7e:
+			return instruction.prefix != 0xf3;
+		default:
+			return opcode >= 0x90 && opcode <= 0x9f;
+		}
+	case 2:
+		return opcode == 0x2e || opcode == 0x2f || opcode == 0x8e || (opcode == 0xf1 && instruction.prefix != 0xf2);
+	case 3:
+		return (opcode >= 0x14 && opcode <= 0x17) || opcode == 0x19 || opcode == 0x1b || opcode == 0x1d || opcode == 0x39 || opcode == 0x3b;
+	default:
+		return false;
+	}
+}
+
+FaultAccess access_of(const SignalledFault &stop, uint64_t address, bool mapped)
+{
+	if (stop.trap)
+		return stop.trap->error & 16 ? FaultAccess::execute : stop.trap->error & 2 ? FaultAccess::write : FaultAccess::read;
+	// Without the processor's account the instruction tells. One that crosses into a page it cannot run faults at that page's start.
+	const uint64_t ip = stop.registers.rip;
+	if (address == ip || (address > ip && address - ip < longest_instruction && address % page_size == 0))
+		return FaultAccess::execute;
+	if (mapped && !stop.read(address, 1).empty())
+		return FaultAccess::write;
+	const auto instruction = decode_faulting_instruction(stop.read(ip, longest_instruction), stop.registers, stop.wide);
+	return instruction && stores(*instruction, stop.registers, address, stop.wide) ? FaultAccess::write : FaultAccess::read;
+}
+
