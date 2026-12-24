@@ -80,3 +80,64 @@ void tell_created(session *self, const member *one)
 	if (!(one->flags & IS_SYSTEM))
 		notify(self, &message, one->id);
 }
+
+void drop_member(session *self, DWORD id)
+{
+	member **link, *one, *other;
+	for (link = &self->members; *link && (*link)->id != id; link = &(*link)->next)
+		;
+	if (!(one = *link))
+		return;
+	if (one->awaited) {
+		*link = one->next;
+		free_member(one);
+		return;
+	}
+	for (other = self->members; other; other = other->next)
+		if (remove_id(one->group ? &other->shortcuts : &other->players, id) && !(one->flags & IS_SYSTEM))
+			tell_out_of_group(self, other->id, id, one->group);
+	*link = one->next;
+	if (!(one->flags & IS_SYSTEM)) {
+		const envelope message = {.kind = DPSYS_DESTROYPLAYERORGROUP, .type = one->group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, .id = id,
+			.other = one->parent, .flags = shown_flags(one), .names = {one->names[0], one->names[1]}, .data = {one->data[0], one->data[1]}};
+		if (!one->group)
+			clear_inbox(self, id);
+		notify(self, &message, id);
+	}
+	/* The groups inside of a group go with it. */
+	if (one->group) {
+		for (other = self->members; other;)
+			if (other->group && other->parent == id) {
+				drop_member(self, other->id);
+				other = self->members;
+			} else
+				other = other->next;
+	}
+	free_member(one);
+}
+
+void drop_machine(session *self, DWORD id)
+{
+	member *one = self->members;
+	while (one)
+		if (one->machine == id && one->id != id) {
+			drop_member(self, one->id);
+			one = self->members;
+		} else
+			one = one->next;
+	drop_member(self, id);
+}
+
+void clear_members(session *self)
+{
+	while (self->members) {
+		member *const one = self->members;
+		self->members = one->next;
+		free_member(one);
+	}
+	while (self->joiners) {
+		joiner *const one = self->joiners;
+		self->joiners = one->next;
+		give_back(one);
+	}
+}
