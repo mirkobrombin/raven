@@ -89,3 +89,76 @@ static item *take(paced *self)
 		--self->samples;
 	return taken;
 }
+
+static void free_item(item *old)
+{
+	if (old->sample)
+		IMFSample_Release(old->sample);
+	PropVariantClear(&old->context);
+	LocalFree(old);
+}
+
+static void report(paced *self, item *marker, HRESULT status)
+{
+	say(self, MEStreamSinkMarker, status, &marker->context);
+	free_item(marker);
+}
+
+static void drop_all(paced *self)
+{
+	while (self->first) {
+		item *const old = take(self);
+		if (old->marker)
+			report(self, old, E_ABORT);
+		else
+			free_item(old);
+	}
+	self->complete = self->end_known = FALSE;
+}
+
+static void wake(paced *self) { MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &self->face, NULL); }
+
+static void ask(paced *self)
+{
+	if (self->prerolling && (self->complete || self->samples >= PREROLLED)) {
+		self->prerolling = FALSE;
+		say(self, MEStreamSinkPrerolled, S_OK, NULL);
+	}
+	if (self->complete || (self->state != MFCLOCK_STATE_RUNNING && !self->prerolling))
+		return;
+	for (; self->asked + self->samples < AHEAD; ++self->asked)
+		say(self, MEStreamSinkRequestSample, S_OK, NULL);
+}
+
+/* The time the clock shows, asked without the lock because the clock asks its own source with one held. FALSE when there is none. */
+static BOOL time_now(paced *self, LONGLONG *now, IMFPresentationClock **clock)
+{
+	BOOL known;
+	if ((*clock = self->clock))
+		IMFPresentationClock_AddRef(*clock);
+	LeaveCriticalSection(&self->lock);
+	known = *clock && SUCCEEDED(IMFPresentationClock_GetTime(*clock, now));
+	EnterCriticalSection(&self->lock);
+	return known;
+}
+
+static void call_at(paced *self, IMFPresentationClock *clock, LONGLONG time)
+{
+	IMFTimer *timer;
+	LeaveCriticalSection(&self->lock);
+	if (SUCCEEDED(IMFPresentationClock_QueryInterface(clock, &IID_IMFTimer, (void **)&timer))) {
+		IMFTimer_SetTimer(timer, 0, time, &self->face, NULL, NULL);
+		IMFTimer_Release(timer);
+	}
+	EnterCriticalSection(&self->lock);
+}
+
+/* Calls the owner without the lock. */
+static void tell(paced *self, void (*call)(void *owner))
+{
+	if (!call)
+		return;
+	LeaveCriticalSection(&self->lock);
+	call(self->pace.owner);
+	EnterCriticalSection(&self->lock);
+}
