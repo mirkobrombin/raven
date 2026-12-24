@@ -1,0 +1,6 @@
+; One library has the classes of every version, for programs that load msxml6.dll or msxml4.dll by name.
+EXPORTS
+	DllCanUnloadNow = msxml3.DllCanUnloadNow PRIVATE
+	DllGetClassObject = msxml3.DllGetClassObject PRIVATE
+	DllRegisterServer = msxml3.DllRegisterServer PRIVATE
+	DllUnregisterServer = msxml3.DllUnregisterServer PRIVATE
