@@ -551,3 +551,84 @@ static HRESULT WINAPI face_reconnect_as(IFilterGraph2 *self, IPin *pin, const AM
 
 static HRESULT WINAPI face_reconnect(IFilterGraph2 *self, IPin *pin) { return face_reconnect_as(self, pin, NULL); }
 static HRESULT WINAPI face_disconnect(IFilterGraph2 *self, IPin *pin) { return (void)self, pin ? IPin_Disconnect(pin) : E_POINTER; }
+
+static HRESULT look_for_clock(graph *self, IBaseFilter *filter, void *out)
+{
+	(void)self;
+	return SUCCEEDED(IBaseFilter_QueryInterface(filter, &IID_IReferenceClock, out)) ? E_ABORT : S_OK;
+}
+
+static HRESULT WINAPI face_default_clock(IFilterGraph2 *self)
+{
+	graph *const mine = of_face(self);
+	IReferenceClock *clock = NULL;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&mine->lock);
+	for_filters(mine, look_for_clock, &clock);
+	if (clock || SUCCEEDED(status = make_system_clock(&IID_IReferenceClock, (void **)&clock))) {
+		set_clock(mine, clock, FALSE);
+		IReferenceClock_Release(clock);
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+/* Straight, or through a filter that is in the graph or was installed for the type. */
+static HRESULT join_pins(graph *self, IPin *from, IPin *to)
+{
+	HRESULT status = IPin_Connect(from, to, NULL);
+	IBaseFilter *const target = filter_of(to);
+	AM_MEDIA_TYPE *type;
+	CLSID identity;
+	ULONG index;
+	if (SUCCEEDED(status) || status == VFW_E_NOT_STOPPED || status == VFW_E_ALREADY_CONNECTED || status == VFW_E_INVALID_DIRECTION || !target) {
+		if (target)
+			IBaseFilter_Release(target);
+		return status;
+	}
+	if (first_type(from, &type) == S_OK) {
+		for (index = 0; FAILED(status) && !self->aborted; ++index) {
+			const BOOL splits = !index && same(&type->majortype, &MEDIATYPE_Stream);
+			IBaseFilter *between;
+			IPin *pin;
+			ULONG at = 0;
+			if (splits)
+				make_splitter(&CLSID_AviSplitter, &IID_IBaseFilter, (void **)&between);
+			else if (registered_filter(type, index - same(&type->majortype, &MEDIATYPE_Stream), &identity) != S_OK)
+				break;
+			else if (FAILED(CoCreateInstance(&identity, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&between)))
+				continue;
+			if (SUCCEEDED(add(self, between, splits ? L"AVI Splitter" : NULL))) {
+				if (SUCCEEDED(join_filter(from, between)))
+					for (; FAILED(status) && (pin = pin_at(between, PINDIR_OUTPUT, FALSE, at)); ++at) {
+						status = IPin_Connect(pin, to, NULL);
+						IPin_Release(pin);
+					}
+				if (FAILED(status))
+					remove_filter(self, between);
+			}
+			IBaseFilter_Release(between);
+		}
+		delete_type(type);
+	}
+	IBaseFilter_Release(target);
+	return FAILED(status) ? VFW_E_CANNOT_CONNECT : status;
+}
+
+static HRESULT WINAPI face_connect(IFilterGraph2 *self, IPin *from, IPin *to)
+{
+	if (!from || !to)
+		return E_POINTER;
+	of_face(self)->aborted = FALSE;
+	LOCKED(self, mine->state != State_Stopped ? VFW_E_NOT_STOPPED : join_pins(mine, from, to));
+}
+
+static HRESULT WINAPI face_render_as(IFilterGraph2 *self, IPin *pin, DWORD flags, DWORD *context)
+{
+	if (!pin || context)
+		return pin ? E_INVALIDARG : E_POINTER;
+	of_face(self)->aborted = FALSE;
+	LOCKED(self, render(mine, pin, flags & AM_RENDEREX_RENDERTOEXISTINGRENDERERS));
+}
+
+static HRESULT WINAPI face_render(IFilterGraph2 *self, IPin *pin) { return face_render_as(self, pin, 0, NULL); }
