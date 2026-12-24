@@ -425,18 +425,19 @@ PROVEN (`ctest --test-dir build-macos-hvf -V -R hvf_code_change`). `patch_target
   `hv_vcpu_run` has returned and the vCPU counts no further.
 
 ```
-two vCPUs: A saw B's store within 18.2 us of B's call returning, worst of 10 trials; B took 10 write faults, A was kicked 0 times
-quiesce of a counting vCPU: 50 calls, 50 forced exits, slowest 6022.0 us; 0 calls returned before the exit
-runtime: 48 blocks translated, 26 invalidated
+two vCPUs: A saw B's store within 583.6 us of B's call returning, worst of 10 trials; B took 10 write faults, A was kicked 0 times
+quiesce of a counting vCPU: 50 calls, 50 forced exits, slowest 1454.8 us; 0 calls returned before the exit
+runtime: 55 blocks translated, 31 invalidated
 hvf code change: PASS
 ```
 
 - Every store to translated code reached the runtime: one stage-2 write fault per store (PROVEN, B's count).
-- A's loop left the old code within 18.2 us of B's call returning, worst of 10 (PROVEN). A was never kicked: undoing the chain sends A
+- A's loop left the old code within 583.6 us of B's call returning, worst of 10 (PROVEN). A was never kicked: undoing the chain sends A
   to a stub and out of the guest before `quiesce` looks, so A is already in the host. The kick is what the guarantee rests on when a
   vCPU does not leave by itself; that it is needed on this CPU is NOT PROVEN (with `quiesce` disabled the two-vCPU trials still pass),
   and that it works is PROVEN by the counting-vCPU check, which fails when `quiesce` does nothing or does not wait (Failing runs).
-  The slowest call is that of a busy machine, where the vCPU's thread waits for a CPU.
+  Both times above are of a busy machine (load average about 60), where a vCPU's thread waits for a CPU; an earlier run gave 18.2 us
+  for the first.
 - Undoing chains is necessary (PROVEN: without it A never sees the store and one vCPU gets the old value 9 times of 10; Failing runs).
 
 ### 6. Races around a store to translated code
