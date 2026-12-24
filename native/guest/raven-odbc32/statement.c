@@ -94,3 +94,99 @@ SQLRETURN SQL_API SQLBindParameter(SQLHSTMT given, SQLUSMALLINT number, SQLSMALL
 {
 	return bind_parameter(given, number, way, type, sql_type, size, digits, value, room, length);
 }
+
+SQLRETURN SQL_API SQLBindParam(SQLHSTMT given, SQLUSMALLINT number, SQLSMALLINT type, SQLSMALLINT sql_type, SQLULEN size, SQLSMALLINT digits, SQLPOINTER value,
+	SQLLEN *length)
+{
+	return bind_parameter(given, number, SQL_PARAM_INPUT, type, sql_type, size, digits, value, 0, length);
+}
+
+SQLRETURN SQL_API SQLSetParam(SQLHSTMT given, SQLUSMALLINT number, SQLSMALLINT type, SQLSMALLINT sql_type, SQLULEN size, SQLSMALLINT digits, SQLPOINTER value,
+	SQLLEN *length)
+{
+	return bind_parameter(given, number, SQL_PARAM_INPUT_OUTPUT, type, sql_type, size, digits, value, SQL_SETPARAM_VALUE_MAX, length);
+}
+
+SQLRETURN SQL_API SQLExecute(SQLHSTMT given)
+{
+	SQLRETURN refused;
+	statement *const self = enter_idle(given, &refused);
+	if (!self)
+		return refused;
+	if (!self->prepared)
+		return fail(&self->base, SEQUENCE);
+	if (!HAS(self->base.driver, SQLExecute))
+		return fail(&self->base, NO_FUNCTION);
+	return leave_executed(self, CALL(self->base.driver, SQLExecute)(self->base.real));
+}
+
+static SQLRETURN send_statement(SQLHSTMT given, const void *text, SQLINTEGER length, BOOL direct, BOOL wide)
+{
+	SQLRETURN result;
+	statement *const self = enter_idle(given, &result);
+	driver *what;
+	passed in;
+	BOOL driver_wide;
+	if (!self)
+		return result;
+	if (!text)
+		return fail(&self->base, BAD_NULL);
+	if (length <= 0 && length != SQL_NTS)
+		return fail(&self->base, BAD_LENGTH);
+	what = self->base.driver;
+	driver_wide = direct ? HAS_WIDE(what, SQLExecDirect) : HAS_WIDE(what, SQLPrepare);
+	if (!driver_wide && !(direct ? HAS(what, SQLExecDirect) : HAS(what, SQLPrepare)))
+		return fail(&self->base, NO_FUNCTION);
+	if (!pass_text(&in, text, length, wide, driver_wide))
+		return fail(&self->base, NO_MEMORY);
+	if (direct)
+		result = driver_wide ? CALL_WIDE(what, SQLExecDirect)(self->base.real, in.text, in.length) : CALL(what, SQLExecDirect)(self->base.real, in.text, in.length);
+	else
+		result = driver_wide ? CALL_WIDE(what, SQLPrepare)(self->base.real, in.text, in.length) : CALL(what, SQLPrepare)(self->base.real, in.text, in.length);
+	drop_text(&in);
+	if (direct) {
+		if (result != SQL_STILL_EXECUTING)
+			self->prepared = FALSE;
+		return leave_executed(self, result);
+	}
+	if (result != SQL_STILL_EXECUTING) {
+		self->prepared = SQL_SUCCEEDED(result);
+		self->progress = self->prepared ? PREPARED : ALLOCATED;
+	}
+	return leave(&self->base, result);
+}
+
+SQLRETURN SQL_API SQLExecDirect(SQLHSTMT given, SQLCHAR *text, SQLINTEGER length) { return send_statement(given, text, length, TRUE, FALSE); }
+SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT given, SQLWCHAR *text, SQLINTEGER length) { return send_statement(given, text, length, TRUE, TRUE); }
+SQLRETURN SQL_API SQLPrepare(SQLHSTMT given, SQLCHAR *text, SQLINTEGER length) { return send_statement(given, text, length, FALSE, FALSE); }
+SQLRETURN SQL_API SQLPrepareW(SQLHSTMT given, SQLWCHAR *text, SQLINTEGER length) { return send_statement(given, text, length, FALSE, TRUE); }
+
+static SQLRETURN leave_fetched(statement *self, SQLRETURN result)
+{
+	if (SQL_SUCCEEDED(result))
+		self->progress = FETCHED;
+	return leave(&self->base, result);
+}
+
+static SQLRETURN extended_fetch(statement *self, SQLUSMALLINT way, SQLLEN row, SQLULEN *count, SQLUSMALLINT *states)
+{
+	if (!HAS(self->base.driver, SQLExtendedFetch))
+		return fail(&self->base, NO_FUNCTION);
+	return leave_fetched(self, CALL(self->base.driver, SQLExtendedFetch)(self->base.real, way, row, count, states));
+}
+
+/* The fetch of ODBC 3 with a driver of ODBC 2, whose only fetch of several rows wants the counts and the states with it. */
+static SQLRETURN fetch_as_old(statement *self, SQLSMALLINT way, SQLLEN row)
+{
+	SQLUSMALLINT *const states = self->states ? self->states : take_memory(max(self->rowset, 1) * sizeof(SQLUSMALLINT));
+	SQLULEN count = 0;
+	SQLRETURN result;
+	if (!states)
+		return fail(&self->base, NO_MEMORY);
+	result = extended_fetch(self, (SQLUSMALLINT)way, row, &count, states);
+	if (self->fetched && (SQL_SUCCEEDED(result) || result == SQL_NO_DATA))
+		*self->fetched = result == SQL_NO_DATA ? 0 : count;
+	if (states != self->states)
+		free_memory(states);
+	return result;
+}
