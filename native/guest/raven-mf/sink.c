@@ -187,3 +187,96 @@ static IMFMediaSinkVtbl sink_table = {
 	sink_query, sink_reference, sink_release, sink_characteristics, sink_add_stream, sink_remove_stream, sink_count, sink_by_index, sink_by_id, sink_set_clock,
 	sink_get_clock, sink_shutdown
 };
+
+FACE(IMFMediaSinkPreroll, preroll, query_sink)
+static HRESULT WINAPI preroll_notify(IMFMediaSinkPreroll *self, MFTIME start) { return of_preroll(self)->operations->preroll(of_preroll(self)->owner); }
+static IMFMediaSinkPrerollVtbl preroll_table = {preroll_query, preroll_reference, preroll_release, preroll_notify};
+
+/* ---- following the clock ---- */
+
+FACE(IMFClockStateSink, state, query_sink)
+
+/* Passes a change of the clock on. */
+#define CHANGE(name, parameters, ...) \
+static HRESULT WINAPI state_##name parameters { return of_state(self)->operations->name(of_state(self)->owner, __VA_ARGS__); }
+CHANGE(start, (IMFClockStateSink *self, MFTIME moment, LONGLONG offset), moment, offset)
+CHANGE(stop, (IMFClockStateSink *self, MFTIME moment), moment)
+CHANGE(pause, (IMFClockStateSink *self, MFTIME moment), moment)
+CHANGE(restart, (IMFClockStateSink *self, MFTIME moment), moment)
+CHANGE(rate, (IMFClockStateSink *self, MFTIME moment, float rate), moment, rate)
+static IMFClockStateSinkVtbl state_table = {state_query, state_reference, state_release, state_start, state_stop, state_pause, state_restart, state_rate};
+
+/* ---- the events of the sink ---- */
+
+FACE(IMFMediaEventGenerator, generator, query_sink)
+EVENTS(IMFMediaEventGenerator, generator, events)
+static IMFMediaEventGeneratorVtbl generator_table = {
+	generator_query, generator_reference, generator_release, generator_get_event, generator_begin_event, generator_end_event, generator_queue_event
+};
+
+/* ---- the stream ---- */
+
+FACE(IMFStreamSink, stream, query_stream)
+EVENTS(IMFStreamSink, stream, stream_events)
+
+static HRESULT WINAPI stream_sink(IMFStreamSink *face, IMFMediaSink **out)
+{
+	single_sink *const self = of_stream(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->shut ? MF_E_STREAMSINK_REMOVED : give(self, &self->sink, (void **)out);
+}
+
+static HRESULT WINAPI stream_identifier(IMFStreamSink *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	return of_stream(self)->shut ? MF_E_STREAMSINK_REMOVED : S_OK;
+}
+
+static HRESULT WINAPI stream_handler(IMFStreamSink *face, IMFMediaTypeHandler **out)
+{
+	single_sink *const self = of_stream(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->shut ? MF_E_STREAMSINK_REMOVED : give(self, &self->handler, (void **)out);
+}
+
+static HRESULT WINAPI stream_sample(IMFStreamSink *face, IMFSample *sample)
+{
+	single_sink *const self = of_stream(face);
+	if (!sample)
+		return E_POINTER;
+	return self->shut ? MF_E_STREAMSINK_REMOVED : self->operations->add(self->owner, sample);
+}
+
+static HRESULT WINAPI stream_marker(IMFStreamSink *face, MFSTREAMSINK_MARKER_TYPE kind, const PROPVARIANT *value, const PROPVARIANT *context)
+{
+	single_sink *const self = of_stream(face);
+	return self->shut ? MF_E_STREAMSINK_REMOVED : self->operations->mark(self->owner, kind == MFSTREAMSINK_MARKER_ENDOFSEGMENT, context);
+}
+
+static HRESULT WINAPI stream_flush(IMFStreamSink *face)
+{
+	single_sink *const self = of_stream(face);
+	return self->shut ? MF_E_STREAMSINK_REMOVED : self->operations->flush(self->owner);
+}
+
+static IMFStreamSinkVtbl stream_table = {
+	stream_query, stream_reference, stream_release, stream_get_event, stream_begin_event, stream_end_event, stream_queue_event, stream_sink, stream_identifier,
+	stream_handler, stream_sample, stream_marker, stream_flush
+};
+
+/* ---- the types it plays ---- */
+
+FACE(IMFMediaTypeHandler, handler, query_stream)
+
+static HRESULT WINAPI handler_supports(IMFMediaTypeHandler *self, IMFMediaType *type, IMFMediaType **closest)
+{
+	if (closest)
+		*closest = NULL;
+	return type ? of_handler(self)->operations->supports(of_handler(self)->owner, type) : E_POINTER;
+}
