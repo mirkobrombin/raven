@@ -363,3 +363,16 @@ static HRESULT WINAPI face_devices(IFilterMapper3 *self, ICreateDevEnum **out)
 }
 
 static IFilterMapper3Vtbl face_table = {face_query, face_reference, face_release, face_category, face_unregister, face_register, face_matching, face_devices};
+
+HRESULT make_mapper(REFIID iid, void **out)
+{
+	mapper *const made = LocalAlloc(LPTR, sizeof *made);
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	made->references = 1;
+	status = query_mapper(made, iid, out);
+	release_mapper(made);
+	return status;
+}
