@@ -93,3 +93,85 @@ static HRESULT WINAPI pins_clone(IEnumPins *self, IEnumPins **out)
 	const list *const mine = (const list *)self;
 	return out ? make_list(mine->owner, NULL, mine->at, (void **)out) : E_POINTER;
 }
+
+static HRESULT offered(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	memset(out, 0, sizeof *out);
+	return self->class->offer ? self->class->offer(self, index, out) : VFW_S_NO_MORE_ITEMS;
+}
+
+static HRESULT WINAPI types_next(IEnumMediaTypes *self, ULONG wanted, AM_MEDIA_TYPE **out, ULONG *given)
+{
+	list *const mine = (list *)self;
+	ULONG count = 0;
+	if (!out || (wanted > 1 && !given))
+		return out ? E_INVALIDARG : E_POINTER;
+	for (; count < wanted; ++count) {
+		AM_MEDIA_TYPE type;
+		if (offered(mine->of, mine->at, &type) != S_OK || !(out[count] = CoTaskMemAlloc(sizeof type)))
+			break;
+		*out[count] = type;
+		++mine->at;
+	}
+	if (given)
+		*given = count;
+	return count == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI types_skip(IEnumMediaTypes *self, ULONG count)
+{
+	list *const mine = (list *)self;
+	for (; count; --count, ++mine->at) {
+		AM_MEDIA_TYPE type;
+		if (offered(mine->of, mine->at, &type) != S_OK)
+			return S_FALSE;
+		clear_type(&type);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI types_reset(IEnumMediaTypes *self)
+{
+	((list *)self)->at = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI types_clone(IEnumMediaTypes *self, IEnumMediaTypes **out)
+{
+	const list *const mine = (const list *)self;
+	return out ? make_list(mine->owner, mine->of, mine->at, (void **)out) : E_POINTER;
+}
+
+static IEnumPinsVtbl pins_table = {pins_query, (void *)list_reference, (void *)list_release, pins_next, pins_skip, pins_reset, pins_clone};
+static IEnumMediaTypesVtbl types_table = {types_query, (void *)list_reference, (void *)list_release, types_next, types_skip, types_reset, types_clone};
+
+static HRESULT make_list(filter *owner, pin *of, ULONG at, void **out)
+{
+	list *const made = LocalAlloc(LPTR, sizeof *made);
+	*out = made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (of)
+		made->face.types.lpVtbl = &types_table;
+	else
+		made->face.pins.lpVtbl = &pins_table;
+	made->references = 1;
+	made->owner = owner;
+	made->of = of;
+	made->at = at;
+	made->version = owner->version;
+	reference_filter(owner);
+	return S_OK;
+}
+
+HRESULT list_pins(filter *owner, IEnumPins **out) { return make_list(owner, NULL, 0, (void **)out); }
+
+/* ---- identity ---- */
+
+/* A pin lives as long as its filter, which counts the references to both. */
+static ULONG reference_pin(pin *self) { return reference_filter(self->owner); }
+static ULONG release_pin(pin *self) { return release_filter(self->owner); }
+
+FACE_OF(pin, IPin, face, query_pin, reference_pin, release_pin)
+FACE_OF(pin, IMemInputPin, input, query_pin, reference_pin, release_pin)
+FACE_OF(pin, IQualityControl, quality, query_pin, reference_pin, release_pin)
