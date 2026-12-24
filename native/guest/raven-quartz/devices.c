@@ -164,3 +164,101 @@ static HRESULT WINAPI bag_read(IPropertyBag *self, LPCOLESTR name, VARIANT *out,
 	*out = value;
 	return S_OK;
 }
+
+static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *value)
+{
+	const device *const mine = of_bag(self);
+	WCHAR path[256];
+	HRESULT status;
+	HKEY key;
+	if (!name || !value)
+		return E_POINTER;
+	if (mine->known)
+		return E_ACCESSDENIED;
+	key_of(&mine->category, mine->instance, path);
+	if (FAILED(status = registry_result(RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL))))
+		return status;
+	if (value->vt == VT_BSTR)
+		status = registry_result(RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)value->bstrVal, SysStringByteLen(value->bstrVal) + sizeof(WCHAR)));
+	else if (value->vt == VT_I4)
+		status = registry_result(RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE *)&value->lVal, sizeof value->lVal));
+	else if (value->vt == (VT_ARRAY | VT_UI1)) {
+		void *bytes;
+		LONG last;
+		SafeArrayGetUBound(value->parray, 1, &last);
+		if (SUCCEEDED(status = SafeArrayAccessData(value->parray, &bytes))) {
+			status = registry_result(RegSetValueExW(key, name, 0, REG_BINARY, bytes, last + 1));
+			SafeArrayUnaccessData(value->parray);
+		}
+	} else
+		status = E_INVALIDARG;
+	RegCloseKey(key);
+	return status;
+}
+
+static IPropertyBagVtbl bag_table = {bag_query, bag_reference, bag_release, bag_read, bag_write};
+
+/* ---- IMoniker ---- */
+
+static HRESULT WINAPI face_class(IMoniker *self, CLSID *out) { return (void)self, out ? (*out = CLSID_CDeviceMoniker, S_OK) : E_POINTER; }
+static HRESULT WINAPI face_dirty(IMoniker *self) { return (void)self, S_FALSE; }
+static HRESULT WINAPI face_load(IMoniker *self, IStream *from) { return (void)self, (void)from, E_NOTIMPL; }
+static HRESULT WINAPI face_save(IMoniker *self, IStream *to, BOOL clear) { return (void)self, (void)to, (void)clear, STG_E_CANTSAVE; }
+static HRESULT WINAPI face_size(IMoniker *self, ULARGE_INTEGER *out) { return (void)self, (void)out, E_NOTIMPL; }
+
+static HRESULT WINAPI face_bind(IMoniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	IPersistPropertyBag *kept;
+	VARIANT value;
+	CLSID identity;
+	HRESULT status;
+	(void)context;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (left)
+		return E_NOTIMPL;
+	if (FAILED(status = read_value(self, L"CLSID", &value)))
+		return status;
+	status = value.vt == VT_BSTR ? CLSIDFromString(value.bstrVal, &identity) : E_FAIL;
+	VariantClear(&value);
+	if (FAILED(status) || FAILED(status = CoCreateInstance(&identity, NULL, CLSCTX_ALL, iid, out)))
+		return status;
+	/* One class may stand for several devices and finds in the values which one it is. */
+	if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)*out, &IID_IPersistPropertyBag, (void **)&kept))) {
+		IPersistPropertyBag_Load(kept, &of_face(self)->bag, NULL);
+		IPersistPropertyBag_Release(kept);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI face_store(IMoniker *self, IBindCtx *context, IMoniker *left, REFIID iid, void **out)
+{
+	(void)context;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return left ? MK_E_NOSTORAGE : same(iid, &IID_IPropertyBag) || same(iid, &IID_IUnknown) ? query_device(of_face(self), &IID_IPropertyBag, out) : MK_E_NOSTORAGE;
+}
+
+static HRESULT WINAPI face_reduce(IMoniker *self, IBindCtx *context, DWORD how, IMoniker **left, IMoniker **out)
+{
+	(void)context, (void)how;
+	if (left)
+		*left = NULL;
+	if (!out)
+		return E_POINTER;
+	*out = self;
+	face_reference(self);
+	return MK_S_REDUCED_TO_SELF;
+}
+
+static HRESULT WINAPI face_compose(IMoniker *self, IMoniker *right, BOOL only, IMoniker **out)
+{
+	return (void)self, (void)right, (void)only, out ? (*out = NULL, E_NOTIMPL) : E_POINTER;
+}
+
+static HRESULT WINAPI face_parts(IMoniker *self, BOOL forward, IEnumMoniker **out)
+{
+	return (void)self, (void)forward, out ? (*out = NULL, S_OK) : E_POINTER;
+}
