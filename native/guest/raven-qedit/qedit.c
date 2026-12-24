@@ -96,3 +96,99 @@ static HRESULT WINAPI grab_callback(ISampleGrabber *self, ISampleGrabberCB *call
 
 static ISampleGrabberVtbl grab_table = {grab_query, grab_reference, grab_release, grab_once, grab_set_type, grab_type, grab_keep, grab_buffer, grab_sample,
 	grab_callback};
+
+/* ---- what passes through ---- */
+
+static void keep(grabber *self, const BYTE *bytes, LONG size)
+{
+	EnterCriticalSection(&self->lock);
+	if (self->room < size) {
+		LocalFree(self->kept);
+		self->kept = LocalAlloc(LMEM_FIXED, size);
+		self->room = self->kept ? size : 0;
+	}
+	if (self->kept) {
+		memcpy(self->kept, bytes, size);
+		self->size = size;
+	}
+	LeaveCriticalSection(&self->lock);
+}
+
+static void call_back(grabber *self, const pin *input, IMediaSample *sample, BYTE *bytes, LONG size)
+{
+	ISampleGrabberCB *callback;
+	REFERENCE_TIME start = 0, stop;
+	double time;
+	LONG which;
+	EnterCriticalSection(&self->lock);
+	if ((callback = self->callback))
+		ISampleGrabberCB_AddRef(callback);
+	which = self->which;
+	LeaveCriticalSection(&self->lock);
+	if (!callback)
+		return;
+	/* The program hears the time in the media, not since the last seek. */
+	IMediaSample_GetTime(sample, &start, &stop);
+	time = (start * input->rate + input->start) / 10000000.0;
+	if (which == WITH_SAMPLES)
+		ISampleGrabberCB_SampleCB(callback, time, sample);
+	else
+		ISampleGrabberCB_BufferCB(callback, time, bytes, size);
+	ISampleGrabberCB_Release(callback);
+}
+
+static HRESULT grabber_receive(pin *self, IMediaSample *sample)
+{
+	grabber *const mine = grabber_of(self);
+	pin *const next = mine->filter.pins[1];
+	const LONG size = IMediaSample_GetActualDataLength(sample);
+	BYTE *bytes;
+	HRESULT status;
+	if (mine->done)
+		return S_FALSE;
+	if (FAILED(status = IMediaSample_GetPointer(sample, &bytes)))
+		return status;
+	if (mine->keeps)
+		keep(mine, bytes, size);
+	call_back(mine, self, sample, bytes, size);
+	if (next->peer && (status = deliver(next, sample)) != S_OK)
+		return status;
+	if (!mine->once)
+		return S_OK;
+	/* One sample was asked for, so this was the end. */
+	mine->done = TRUE;
+	deliver_end(next);
+	return S_FALSE;
+}
+
+static HRESULT grabber_ended(pin *self)
+{
+	if (!grabber_of(self)->done)
+		deliver_end(self->owner->pins[1]);
+	return S_OK;
+}
+
+static void grabber_flush(pin *self, BOOL begins)
+{
+	grabber_of(self)->done = FALSE;
+	deliver_flush(self->owner->pins[1], begins);
+}
+
+static void grabber_segment(pin *self) { deliver_segment(self->owner->pins[1], self->start, self->stop, self->rate); }
+
+/* ---- pins ---- */
+
+static BOOL input_accepts(pin *self, const AM_MEDIA_TYPE *type) { return fits_type(type, &grabber_of(self)->wanted); }
+
+/* What goes in comes out, so the output has a type once the input has one. */
+static HRESULT output_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	const pin *const input = self->owner->pins[0];
+	return !input->peer ? VFW_E_NOT_CONNECTED : index ? VFW_S_NO_MORE_ITEMS : copy_type(out, &input->type);
+}
+
+static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const pin *const input = self->owner->pins[0];
+	return input->peer && same_type(type, &input->type);
+}
