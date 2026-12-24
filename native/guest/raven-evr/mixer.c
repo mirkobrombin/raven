@@ -275,3 +275,98 @@ static HRESULT WINAPI transform_set_output(IMFTransform *face, DWORD id, IMFMedi
 	}
 	return leave(self, S_OK);
 }
+
+static HRESULT current(mixer *self, DWORD id, IMFMediaType *const *type, IMFMediaType **out)
+{
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if ((*out = *type))
+		IMFMediaType_AddRef(*out);
+	return leave(self, *out ? S_OK : MF_E_TRANSFORM_TYPE_NOT_SET);
+}
+
+static HRESULT WINAPI transform_input_type(IMFTransform *self, DWORD id, IMFMediaType **out) { return current(of_transform(self), id, &of_transform(self)->input, out); }
+static HRESULT WINAPI transform_output_type(IMFTransform *self, DWORD id, IMFMediaType **out) { return current(of_transform(self), id, &of_transform(self)->output, out); }
+
+/* ---- pictures ---- */
+
+static HRESULT WINAPI transform_input_status(IMFTransform *face, DWORD id, DWORD *out)
+{
+	mixer *const self = of_transform(face);
+	if (id || !out)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*out = self->waiting ? 0 : MFT_INPUT_STATUS_ACCEPT_DATA;
+	return leave(self, self->input ? S_OK : MF_E_TRANSFORM_TYPE_NOT_SET);
+}
+
+static HRESULT WINAPI transform_output_status(IMFTransform *face, DWORD *out)
+{
+	mixer *const self = of_transform(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*out = self->waiting ? MFT_OUTPUT_STATUS_SAMPLE_READY : 0;
+	return leave(self, self->output ? S_OK : MF_E_TRANSFORM_TYPE_NOT_SET);
+}
+
+static HRESULT WINAPI transform_bounds(IMFTransform *self, LONGLONG lower, LONGLONG upper) { return E_NOTIMPL; }
+static HRESULT WINAPI transform_event(IMFTransform *self, DWORD id, IMFMediaEvent *event) { return E_NOTIMPL; }
+
+static HRESULT WINAPI transform_message(IMFTransform *face, MFT_MESSAGE_TYPE message, ULONG_PTR value)
+{
+	mixer *const self = of_transform(face);
+	if (message == MFT_MESSAGE_SET_D3D_MANAGER)
+		return S_OK;
+	if (message == MFT_MESSAGE_COMMAND_FLUSH) {
+		EnterCriticalSection(&self->lock);
+		drop_sample(&self->waiting);
+		LeaveCriticalSection(&self->lock);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_input(IMFTransform *face, DWORD id, IMFSample *sample, DWORD flags)
+{
+	mixer *const self = of_transform(face);
+	if (id || !sample)
+		return id ? MF_E_INVALIDSTREAMNUMBER : E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (!self->input)
+		return leave(self, MF_E_TRANSFORM_TYPE_NOT_SET);
+	if (self->waiting)
+		return leave(self, MF_E_NOTACCEPTING);
+	self->waiting = sample;
+	IMFSample_AddRef(sample);
+	return leave(self, S_OK);
+}
+
+/* Draws the bytes of a buffer into the target. */
+static HRESULT draw_buffer(const mixer *self, IMFMediaBuffer *buffer, BYTE *to, LONG pitch)
+{
+	picture shown = self->shape;
+	IMF2DBuffer *flat;
+	BYTE *first;
+	DWORD length;
+	HRESULT status;
+	if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buffer, &IID_IMF2DBuffer, (void **)&flat))) {
+		if (SUCCEEDED(status = IMF2DBuffer_Lock2D(flat, &first, &shown.stride))) {
+			shown.bytes = first;
+			status = draw_picture(&shown, to, pitch, self->width, self->height);
+			IMF2DBuffer_Unlock2D(flat);
+		}
+		IMF2DBuffer_Release(flat);
+		return status;
+	}
+	if (FAILED(status = IMFMediaBuffer_Lock(buffer, &first, NULL, &length)))
+		return status;
+	if (length < picture_size(shown.format, shown.height, shown.stride))
+		status = MF_E_BUFFERTOOSMALL;
+	else {
+		shown.bytes = shown.stride < 0 ? first + (SIZE_T)(shown.height - 1) * -shown.stride : first;
+		status = draw_picture(&shown, to, pitch, self->width, self->height);
+	}
+	IMFMediaBuffer_Unlock(buffer);
+	return status;
+}
