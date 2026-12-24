@@ -25,6 +25,11 @@ struct NativeStartup {
 	std::vector<uint8_t> runtime_data;
 };
 
+// What a program tells the one it starts about how to begin, without the title, as bytes for the runtime that runs it.
+std::vector<uint8_t> serialize_startup(const NativeStartup &startup);
+// The default for bytes that are not such a description.
+NativeStartup parse_startup(std::span<const uint8_t> bytes);
+
 struct NativeLaunch {
 	std::u16string image_path;
 	std::u16string command_line;

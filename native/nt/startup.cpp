@@ -5,6 +5,34 @@
 
 namespace raven {
 
+// The seven numbers of the geometry, the flags, the show command and the length of the data of the C runtime, which comes last.
+static constexpr size_t startup_header=7*4+4+2+2;
+
+std::vector<uint8_t> serialize_startup(const NativeStartup &startup)
+{
+	std::vector<uint8_t> bytes;
+	const auto put=[&](uint32_t value,size_t size) { for (size_t i=0;i<size;++i) bytes.push_back(uint8_t(value>>(i*8))); };
+	for (const auto number : startup.geometry) put(number,4);
+	put(startup.flags,4); put(startup.show_window,2); put(uint32_t(startup.runtime_data.size()),2);
+	bytes.insert(bytes.end(),startup.runtime_data.begin(),startup.runtime_data.end());
+	return bytes;
+}
+
+NativeStartup parse_startup(std::span<const uint8_t> bytes)
+{
+	NativeStartup startup;
+	if (bytes.size()<startup_header) return startup;
+	const auto number=[&](size_t offset,size_t size) {
+		uint32_t value=0;
+		for (size_t i=0;i<size;++i) value|=uint32_t(bytes[offset+i])<<(i*8);
+		return value;
+	};
+	for (size_t i=0;i<7;++i) startup.geometry[i]=number(i*4,4);
+	startup.flags=number(28,4); startup.show_window=uint16_t(number(32,2));
+	if (bytes.size()==startup_header+number(34,2)) startup.runtime_data.assign(bytes.begin()+startup_header,bytes.end());
+	return startup;
+}
+
 bool NativeEnvironment::startup_information(std::string_view name)
 {
 	require_current();

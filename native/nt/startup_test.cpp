@@ -26,6 +26,12 @@ int main(int argc,char **argv)
 	try {
 		check(argc==3,"bootstrap and startup executable required");
 		raven::ModuleSet modules;auto &entry=modules.add("client.exe",read_file(argv[2]));
+		raven::NativeStartup sent;sent.geometry={1,2,3,4,5,6,0xfffffff7};sent.flags=0x105;sent.show_window=7;sent.runtime_data={9,0,8};
+		const auto packed=raven::serialize_startup(sent);const auto received=raven::parse_startup(packed);
+		check(received.geometry==sent.geometry && received.flags==sent.flags && received.show_window==sent.show_window &&
+			received.runtime_data==sent.runtime_data && !received.title,"startup information changed on its way to the child");
+		check(raven::parse_startup(std::span(packed).first(20)).show_window==1 && raven::parse_startup(std::span(packed).first(37)).runtime_data.empty(),
+			"cut startup information was believed");
 		for(const bool configured : {false,true}) {
 			raven::NativeLaunch launch{u"client.exe",u"\"client.exe\""};
 			if(configured) {
