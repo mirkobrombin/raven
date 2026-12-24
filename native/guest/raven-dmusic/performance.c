@@ -178,3 +178,100 @@ static HRESULT WINAPI performance_init(IDirectMusicPerformance8 *self, IDirectMu
 {
 	return start_performance(of_performance(self), music, output, window);
 }
+
+static HRESULT WINAPI performance_close(IDirectMusicPerformance8 *face)
+{
+	performance *const self = of_performance(face);
+	DWORD index;
+	if (self->thread) {
+		self->over = TRUE;
+		SetEvent(self->wake);
+		if (WaitForSingleObject(self->thread, GetCurrentThreadId() == GetThreadId(self->thread) ? 0 : INFINITE) == WAIT_OBJECT_0)
+			CloseHandle(self->thread);
+		self->thread = NULL;
+	}
+	EnterCriticalSection(&self->lock);
+	self->ready = FALSE;
+	while (self->state_count) {
+		self->states[0]->over = TRUE;
+		drop_state(self, 0);
+	}
+	LocalFree(self->states);
+	self->states = NULL;
+	drop_messages(&self->queue);
+	drop_messages(&self->notes);
+	if (self->usual) {
+		path *const usual = self->usual;
+		self->usual = NULL;
+		if (!usual->holds)
+			usual->performance = NULL;
+		thing_release(&usual->thing);
+	}
+	for (index = 0; index < self->port_count; ++index)
+		if (engine_of(self->ports[index]))
+			engine_silence(engine_of(self->ports[index]));
+	while (self->port_count) {
+		IDirectMusicPort_Release(self->ports[self->port_count - 1]);
+		--self->port_count;
+	}
+	LocalFree(self->ports);
+	self->ports = NULL;
+	LocalFree(self->blocks);
+	self->blocks = NULL;
+	self->block_count = 0;
+	LocalFree(self->tempos);
+	self->tempos = NULL;
+	self->tempo_count = 0;
+	if (self->graph)
+		IDirectMusicGraph_Release(self->graph);
+	self->graph = NULL;
+	if (self->music)
+		IDirectMusic_Release(self->music);
+	self->music = NULL;
+	if (self->output)
+		IDirectSound_Release(self->output);
+	self->output = NULL;
+	if (self->wake)
+		CloseHandle(self->wake);
+	self->wake = NULL;
+	self->notify = NULL;
+	self->type_count = 0;
+	self->sounding = FALSE;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* ---- when to begin ---- */
+
+static MUSIC_TIME up_to(MUSIC_TIME time, MUSIC_TIME base, MUSIC_TIME unit)
+{
+	const MUSIC_TIME past = (time - base) % unit;
+	return past > 0 ? time + unit - past : time - past;
+}
+
+/* The time that a program means: 0 is as soon as it can be, and the flags put it on a beat or on the end of what plays. */
+static MUSIC_TIME resolve(performance *self, MUSIC_TIME time, DWORD flags)
+{
+	const REFERENCE_TIME now = clock_now();
+	const REFERENCE_TIME soon = now + (flags & DMUS_SEGF_AFTERPREPARETIME ? (REFERENCE_TIME)self->prepare * 10000 : LATENCY + self->bumper * 5000LL);
+	const MUSIC_TIME first = to_music(self, soon);
+	const state *leader;
+	if (time < first)
+		time = first;
+	leader = leader_at(self, time);
+	if (flags & (DMUS_SEGF_GRID | DMUS_SEGF_BEAT | DMUS_SEGF_MEASURE)) {
+		DMUS_TIMESIGNATURE signature = {0, 4, 4, 4};
+		MUSIC_TIME next, base = leader ? leader->offset : 0;
+		if (leader && SUCCEEDED(segment_param(leader->segment, &GUID_TimeSignature, ~0u, 0, max(time - leader->offset, 0), &next, &signature)))
+			base = max(time, leader->offset) + signature.mtTime;
+		return up_to(time, base, flags & DMUS_SEGF_MEASURE ? measure_of(&signature) : flags & DMUS_SEGF_BEAT ? beat_of(&signature) : grid_of(&signature));
+	}
+	if (leader && flags & DMUS_SEGF_MARKER) {
+		MUSIC_TIME marker = 0, next;
+		if (SUCCEEDED(segment_param(leader->segment, &GUID_Play_Marker, ~0u, 0, max(time - leader->offset, 0), &next, &marker)))
+			return max(time, leader->offset) + marker;
+	}
+	if (leader && flags & (DMUS_SEGF_SEGMENTEND | DMUS_SEGF_MARKER))
+		return leader->over ? leader->end : leader->offset + leader->segment->length;
+	return time;
+}
