@@ -91,3 +91,78 @@ static void close_endpoint(sounder *self)
 	self->client = NULL;
 	self->format = NULL;
 }
+
+/* The format as the endpoint takes it: one of more than two channels says which they are. */
+static WAVEFORMATEX *endpoint_format(const AM_MEDIA_TYPE *type)
+{
+	const WAVEFORMATEX *const given = (const WAVEFORMATEX *)type->pbFormat;
+	WAVEFORMATEXTENSIBLE *const made = CoTaskMemAlloc(sizeof *made + type->cbFormat);
+	if (!made)
+		return NULL;
+	memset(made, 0, sizeof *made);
+	memcpy(made, given, type->cbFormat);
+	if (type->cbFormat < sizeof *given)
+		made->Format.cbSize = 0;
+	if (given->nChannels > 2 && given->wFormatTag != WAVE_FORMAT_EXTENSIBLE) {
+		made->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+		made->Format.cbSize = sizeof *made - sizeof made->Format;
+		made->Samples.wValidBitsPerSample = given->wBitsPerSample;
+		made->dwChannelMask = given->nChannels == 6 ? 0x3f : given->nChannels == 8 ? 0x63f : (1u << given->nChannels) - 1;
+		made->SubFormat = given->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ? MEDIASUBTYPE_IEEE_FLOAT : MEDIASUBTYPE_PCM;
+	}
+	return &made->Format;
+}
+
+static HRESULT open_endpoint(sounder *self, const AM_MEDIA_TYPE *type)
+{
+	IMMDeviceEnumerator *devices;
+	IMMDevice *device = NULL;
+	HRESULT status;
+	if (!(self->format = endpoint_format(type)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void **)&devices)))
+		return status;
+	status = IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eRender, eMultimedia, &device);
+	IMMDeviceEnumerator_Release(devices);
+	if (FAILED(status))
+		return VFW_E_NO_AUDIO_HARDWARE;
+	status = IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&self->client);
+	IMMDevice_Release(device);
+	/* The endpoint has a rate of its own; what it plays is converted to it. */
+	if (SUCCEEDED(status) && SUCCEEDED(status = IAudioClient_Initialize(self->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+		AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, HELD, 0, self->format, NULL)) &&
+		SUCCEEDED(status = IAudioClient_SetEventHandle(self->client, self->room_made)) &&
+		SUCCEEDED(status = IAudioClient_GetBufferSize(self->client, &self->room)) &&
+		SUCCEEDED(status = IAudioClient_GetService(self->client, &IID_IAudioRenderClient, (void **)&self->render)) &&
+		SUCCEEDED(status = IAudioClient_GetService(self->client, &IID_IAudioClock, (void **)&self->position)))
+		set_levels(self);
+	return status;
+}
+
+/* Empties the endpoint, whose position is then zero. */
+static void rewind(sounder *self)
+{
+	EnterCriticalSection(&self->lock);
+	if (self->client) {
+		IAudioClient_Stop(self->client);
+		IAudioClient_Reset(self->client);
+	}
+	self->written = 0;
+	self->playing = self->complete = self->told = FALSE;
+	LeaveCriticalSection(&self->lock);
+}
+
+/* ---- samples ---- */
+
+/* Silence when there are no bytes. */
+static HRESULT put(sounder *self, const BYTE *bytes, UINT32 frames)
+{
+	BYTE *to;
+	HRESULT status = IAudioRenderClient_GetBuffer(self->render, frames, &to);
+	if (FAILED(status))
+		return status;
+	if (bytes)
+		memcpy(to, bytes, (SIZE_T)frames * self->format->nBlockAlign);
+	self->written += frames;
+	return IAudioRenderClient_ReleaseBuffer(self->render, frames, bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
+}
