@@ -166,3 +166,65 @@ static BYTE *read_from(const WCHAR *folder, const WCHAR *name, DWORD *size)
 	lstrcatW(path, name);
 	return read_file(path, size);
 }
+
+/* A name without a full path is looked for in the folder of its class, then in that of all, and then where the program is. */
+static BYTE *find_file(loader *self, const DMUS_OBJECTDESC *about, DWORD *size)
+{
+	const WCHAR *const name = about->wszFileName;
+	const class_rule *const own = rule_of(self, &about->guidClass, FALSE), *const all = rule_of(self, &GUID_DirectMusicAllTypes, FALSE);
+	BYTE *data = NULL;
+	if (about->dwValidData & DMUS_OBJ_FULLPATH || (name[0] && name[1] == ':') || name[0] == '\\')
+		return read_file(name, size);
+	if (own && own->folder[0])
+		data = read_from(own->folder, name, size);
+	if (!data && all && all->folder[0])
+		data = read_from(all->folder, name, size);
+	return data ? data : read_file(name, size);
+}
+
+static BYTE *read_stream(IStream *stream, DWORD *size)
+{
+	const LARGE_INTEGER none = {.QuadPart = 0};
+	ULARGE_INTEGER here;
+	STATSTG stat;
+	BYTE *data;
+	if (FAILED(IStream_Stat(stream, &stat, STATFLAG_NONAME)) || FAILED(IStream_Seek(stream, none, STREAM_SEEK_CUR, &here)) ||
+		stat.cbSize.QuadPart < here.QuadPart || stat.cbSize.QuadPart - here.QuadPart > 0x7fffffff)
+		return NULL;
+	*size = (DWORD)(stat.cbSize.QuadPart - here.QuadPart);
+	if (!(data = LocalAlloc(LMEM_FIXED, (SIZE_T)*size + 1)))
+		return NULL;
+	if (FAILED(IStream_Read(stream, data, *size, size))) {
+		LocalFree(data);
+		return NULL;
+	}
+	return data;
+}
+
+static HRESULT open_data(loader *self, const DMUS_OBJECTDESC *about, IStream **out)
+{
+	BYTE *data = NULL;
+	DWORD size = 0;
+	HRESULT status;
+	if (about->dwValidData & DMUS_OBJ_MEMORY && about->pbMemData)
+		return new_stream(about->pbMemData, (DWORD)about->llMemLength, (IDirectMusicLoader *)self, out);
+	if (about->dwValidData & DMUS_OBJ_STREAM && about->pStream)
+		data = read_stream(about->pStream, &size);
+	else if (about->dwValidData & DMUS_OBJ_FILENAME)
+		data = find_file(self, about, &size);
+	else
+		return DMUS_E_LOADER_NOFILENAME;
+	if (!data)
+		return DMUS_E_LOADER_FAILEDOPEN;
+	status = new_stream(data, size, (IDirectMusicLoader *)self, out);
+	LocalFree(data);
+	return status;
+}
+
+static HRESULT new_object(REFCLSID identity, IDirectMusicObject **out)
+{
+	const HRESULT status = make(identity, &IID_IDirectMusicObject, (void **)out);
+	return SUCCEEDED(status) ? status : CoCreateInstance(identity, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicObject, (void **)out);
+}
+
+/* ---- IDirectMusicLoader8 ---- */
