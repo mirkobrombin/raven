@@ -713,8 +713,9 @@ def compare_exchange_pair(rng):
 def compare_exchange_double(rng):
     """cmpxchg8b with and without lock at every kind of offset: a multiple of 8, another inside 16 bytes, and across a 16-byte boundary
     of the buffer; and cmpxchg and xadd without lock across one. The eight bytes first get EDX:EAX itself or a value that differs in one
-    half, in both or in one bit, or has the halves swapped. The upper halves of the four registers are random, so what happens to them
-    shows. Flags and addresses are as for cmpxchg16b."""
+    half, in both or in one bit, or has the halves swapped; the unequal cases whose base is a register the instruction names keep what
+    the buffer holds. The upper halves of the four registers are random, so what happens to them shows. Flags and addresses are as for
+    cmpxchg16b."""
     cases = []
     low32 = 2 ** 32 - 1
 

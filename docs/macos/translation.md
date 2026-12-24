@@ -525,7 +525,7 @@ The oracle test found two places where Rosetta differs from the SDM, Bochs and Q
 (PROVEN, [integer-gaps.md](integer-gaps.md)), and so does the translator:
 
 - **`cmpxchg` flags.** Rosetta leaves the flags of destination minus accumulator, not of accumulator minus destination. Only the
-  cases across 16 bytes compare them all; the others compare ZF.
+  cases without `lock` across 16 bytes compare them all; the others compare ZF.
 - **A 32-bit `cmpxchg` that succeeds** clears the upper half of RAX under Rosetta, and leaves it on x86.
 
 ## Memory ordering (TSO)
