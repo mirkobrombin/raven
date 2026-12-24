@@ -534,3 +534,97 @@ static void flush_all(splitter *self, BOOL begins)
 	for (index = 0; index + 1 < self->filter.count; ++index)
 		deliver_flush(&output_at(self, index)->pin, begins);
 }
+
+static HRESULT move_to(splitter *self, LONGLONG from, LONGLONG until, double rate)
+{
+	const BOOL runs = self->filter.state != State_Stopped;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->seeks);
+	if (runs) {
+		flush_all(self, TRUE);
+		halt(self);
+	}
+	self->from = from;
+	self->until = until;
+	self->rate = rate;
+	if (runs) {
+		flush_all(self, FALSE);
+		status = start(self);
+	}
+	LeaveCriticalSection(&self->seeks);
+	return status;
+}
+
+static HRESULT WINAPI seeking_set(IMediaSeeking *self, LONGLONG *current, DWORD current_how, LONGLONG *stop, DWORD stop_how)
+{
+	output *const mine = of_seeking(self);
+	splitter *const owner = splitter_of(&mine->pin);
+	const LONGLONG from = moved(owner->from, current, current_how), until = moved((stop_how & AM_SEEKING_PositioningBitsMask) ==
+		AM_SEEKING_IncrementalPositioning ? from : owner->until, stop, stop_how);
+	HRESULT status = S_OK;
+	if (from < 0)
+		return E_INVALIDARG;
+	if (leads(mine))
+		status = move_to(owner, from, until, owner->rate);
+	if (current && current_how & AM_SEEKING_ReturnTime)
+		*current = from;
+	if (stop && stop_how & AM_SEEKING_ReturnTime)
+		*stop = until;
+	return status;
+}
+
+static HRESULT WINAPI seeking_positions(IMediaSeeking *self, LONGLONG *current, LONGLONG *stop)
+{
+	const splitter *const mine = splitter_of(&of_seeking(self)->pin);
+	if (current)
+		*current = mine->from;
+	if (stop)
+		*stop = mine->until;
+	return S_OK;
+}
+
+static HRESULT WINAPI seeking_available(IMediaSeeking *self, LONGLONG *earliest, LONGLONG *latest)
+{
+	if (earliest)
+		*earliest = 0;
+	if (latest)
+		*latest = max(splitter_of(&of_seeking(self)->pin)->duration, 0);
+	return S_OK;
+}
+
+static HRESULT WINAPI seeking_set_rate(IMediaSeeking *self, double rate)
+{
+	output *const mine = of_seeking(self);
+	splitter *const owner = splitter_of(&mine->pin);
+	if (rate <= 0)
+		return rate ? VFW_E_UNSUPPORTED_AUDIO : E_INVALIDARG;
+	return leads(mine) && rate != owner->rate ? move_to(owner, owner->from, owner->until, rate) : S_OK;
+}
+
+static HRESULT WINAPI seeking_rate(IMediaSeeking *self, double *out)
+{
+	return out ? (*out = splitter_of(&of_seeking(self)->pin)->rate, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI seeking_preroll(IMediaSeeking *self, LONGLONG *out)
+{
+	(void)self;
+	return out ? (*out = 0, S_OK) : E_POINTER;
+}
+
+static IMediaSeekingVtbl seeking_table = {seeking_query, seeking_reference, seeking_release, seeking_abilities, seeking_check, seeking_supports, seeking_format,
+	seeking_format, seeking_supports, seeking_set_format, seeking_duration, seeking_stop, seeking_current, seeking_convert, seeking_set, seeking_positions,
+	seeking_available, seeking_set_rate, seeking_rate, seeking_preroll};
+
+static HRESULT output_query(pin *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IMediaSeeking))
+		return E_NOINTERFACE;
+	*out = &((output *)self)->seeking;
+	reference_filter(self->owner);
+	return S_OK;
+}
+
+static const pin_class output_class = {.accepts = output_accepts, .offer = output_offer, .buffers = output_buffers, .query = output_query};
+
+/* ---- the input ---- */
