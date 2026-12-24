@@ -171,3 +171,84 @@ static DWORD WINAPI read_seat(void *context)
 }
 
 /* ---- seats ---- */
+
+seat *new_seat(office *self, HANDLE pipe, void *context)
+{
+	seat *const made = make_room(sizeof *made);
+	HANDLE thread;
+	if (!made) {
+		CloseHandle(pipe);
+		return NULL;
+	}
+	/* The list, the thread and the caller. */
+	made->references = 3;
+	made->owner = self;
+	made->pipe = pipe;
+	made->context = context;
+	made->ends = CreateEventW(NULL, TRUE, FALSE, NULL);
+	made->reads = CreateEventW(NULL, TRUE, FALSE, NULL);
+	made->writes = CreateEventW(NULL, TRUE, FALSE, NULL);
+	made->greeted = CreateEventW(NULL, TRUE, FALSE, NULL);
+	InitializeCriticalSection(&made->writing);
+	InterlockedIncrement(&self->references);
+	EnterCriticalSection(&self->lock);
+	made->handle = ++self->last_handle;
+	made->next = self->seats;
+	self->seats = made;
+	LeaveCriticalSection(&self->lock);
+	if ((thread = CreateThread(NULL, 0, read_seat, made, 0, &made->reader)))
+		CloseHandle(thread);
+	else {
+		take_out(made);
+		leave_seat(made);
+		leave_seat(made);
+		leave_seat(made);
+		return NULL;
+	}
+	return made;
+}
+
+void leave_seat(seat *self)
+{
+	office *const owner = self->owner;
+	if (InterlockedDecrement(&self->references))
+		return;
+	CloseHandle(self->pipe);
+	CloseHandle(self->ends);
+	CloseHandle(self->reads);
+	CloseHandle(self->writes);
+	CloseHandle(self->greeted);
+	DeleteCriticalSection(&self->writing);
+	give_back(self->settings);
+	give_back(self);
+	if (!InterlockedDecrement(&owner->references))
+		free_office(owner);
+}
+
+seat *seat_of(office *self, DPNHANDLE handle)
+{
+	seat *one;
+	EnterCriticalSection(&self->lock);
+	for (one = self->seats; one && one->handle != handle; one = one->next)
+		;
+	if (one)
+		InterlockedIncrement(&one->references);
+	LeaveCriticalSection(&self->lock);
+	return one;
+}
+
+/* The seat after another one in the list, held, while the other one is let go. */
+static seat *seat_after(office *self, seat *before)
+{
+	seat *one, *next = NULL;
+	EnterCriticalSection(&self->lock);
+	for (one = self->seats; one; one = one->next)
+		if ((!before || one->handle < before->handle) && (!next || one->handle > next->handle))
+			next = one;
+	if (next)
+		InterlockedIncrement(&next->references);
+	LeaveCriticalSection(&self->lock);
+	if (before)
+		leave_seat(before);
+	return next;
+}
