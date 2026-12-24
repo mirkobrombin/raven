@@ -717,3 +717,75 @@ IDirectPlay8Address *address_of(const SOCKADDR_IN *from)
 	ip_from_socket(&of(made)->ip, (const SOCKADDR *)from);
 	return made;
 }
+
+static BOOL find_host(const WCHAR *name, IN_ADDR *out)
+{
+	char text[256];
+	const HOSTENT *found;
+	if (!WideCharToMultiByte(CP_ACP, 0, name, -1, text, sizeof text, NULL, NULL))
+		return FALSE;
+	out->s_addr = inet_addr(text);
+	if (out->s_addr != INADDR_NONE || !lstrcmpA(text, "255.255.255.255"))
+		return TRUE;
+	if (!(found = gethostbyname(text)) || found->h_addrtype != AF_INET || !found->h_addr_list[0])
+		return FALSE;
+	memcpy(out, found->h_addr_list[0], sizeof *out);
+	return TRUE;
+}
+
+HRESULT read_address(IDirectPlay8Address *from, SOCKADDR_IN *out, BOOL *has_host, BOOL *has_port)
+{
+	WCHAR name[256];
+	DWORD size = sizeof name, type, number = 0;
+	GUID provider;
+	*out = (SOCKADDR_IN){.sin_family = AF_INET};
+	*has_host = *has_port = FALSE;
+	if (!from)
+		return DPN_OK;
+	if (SUCCEEDED(IDirectPlay8Address_GetSP(from, &provider)) && !same(&provider, &CLSID_DP8SP_TCPIP))
+		return DPNERR_ADDRESSING;
+	if (SUCCEEDED(IDirectPlay8Address_GetComponentByName(from, DPNA_KEY_HOSTNAME, name, &size, &type)) && type == DPNA_DATATYPE_STRING) {
+		if (!find_host(name, &out->sin_addr))
+			return DPNERR_INVALIDHOSTADDRESS;
+		*has_host = TRUE;
+	}
+	size = sizeof number;
+	if (SUCCEEDED(IDirectPlay8Address_GetComponentByName(from, DPNA_KEY_PORT, &number, &size, &type)) && type == DPNA_DATATYPE_DWORD && number) {
+		if (number > 0xffff)
+			return DPNERR_INVALIDENDPOINT;
+		out->sin_port = htons((WORD)number);
+		*has_port = TRUE;
+	}
+	return DPN_OK;
+}
+
+char *url_of(const SOCKADDR_IN *there)
+{
+	IDirectPlay8Address *const made = address_of(there);
+	DWORD size = 0;
+	char *text = NULL;
+	if (!made)
+		return NULL;
+	IDirectPlay8Address_GetURLA(made, NULL, &size);
+	if ((text = make_room(size)))
+		IDirectPlay8Address_GetURLA(made, text, &size);
+	IDirectPlay8Address_Release(made);
+	return text;
+}
+
+BOOL read_url(const BYTE *text, DWORD size, SOCKADDR_IN *out)
+{
+	char *const copy = size ? make_room(size + 1) : NULL;
+	IDirectPlay8Address *made = NULL;
+	BOOL host = FALSE, port = FALSE;
+	if (!copy)
+		return FALSE;
+	memcpy(copy, text, size);
+	if (SUCCEEDED(make_address(&IID_IDirectPlay8Address, (void **)&made))) {
+		if (FAILED(IDirectPlay8Address_BuildFromURLA(made, copy)) || FAILED(read_address(made, out, &host, &port)))
+			host = FALSE;
+		IDirectPlay8Address_Release(made);
+	}
+	give_back(copy);
+	return host && port;
+}
