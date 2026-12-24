@@ -664,7 +664,8 @@ its cost per instruction matters far more there than for x64.
   cache), the tests' oracles for the decoder and emitter, and the `GuestMemory`/`CodeAllocator` interfaces.
 - **Per-OS:** only `platform_*.cpp`. Linux uses one memfd mapped twice, writable and executable, so no switch is needed.
   On a Linux arm64 runner the whole project builds and its decoder, emitter and runtime tests pass (PROVEN, run 44287829572,
-  `ours-ctest.log`).
+  `ours-ctest.log`). It needs LLVM 20 or later: the objdump of 18.1.3 and 19.1.7 fails the decoder's test, those of 20.1.8, 21.1.8,
+  22.1.8 and 23.1.5 pass it (PROVEN, Ubuntu 24.04 on ARM64).
 - **x18:** it is free on Linux, which removes the custom-ABI toggle question.
 - **TSO:** upstream Linux has no TSO switch, so `rcpc` stays the default. Apple's kernel patch adds `PR_SET_MEM_MODEL` on Apple
   hardware.

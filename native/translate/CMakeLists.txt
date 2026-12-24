@@ -19,6 +19,13 @@ endif()
 # The guest core (guest_core.h): its sources freestanding for AArch64, linked into one position-independent image and written out as
 # the bytes guest_core.cpp includes. LLVM's tools, which the tests below need as well, build it whatever the host's compiler is.
 find_program(RAVEN_OBJDUMP llvm-objdump REQUIRED)
+# The decoder's test holds it to llvm-objdump. LLVM 18 and 19 reject an instruction with two REX prefixes; 20 to 23 read it as the
+# decoder does.
+execute_process(COMMAND ${RAVEN_OBJDUMP} --version OUTPUT_VARIABLE RAVEN_OBJDUMP_VERSION COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCH "LLVM version ([0-9]+)" RAVEN_OBJDUMP_VERSION "${RAVEN_OBJDUMP_VERSION}")
+if(CMAKE_MATCH_1 STREQUAL "" OR CMAKE_MATCH_1 VERSION_LESS 20)
+    message(FATAL_ERROR "native/translate needs LLVM 20 or later; ${RAVEN_OBJDUMP} says \"${RAVEN_OBJDUMP_VERSION}\"")
+endif()
 get_filename_component(RAVEN_LLVM_BIN ${RAVEN_OBJDUMP} DIRECTORY)
 find_program(RAVEN_LLVM_CXX clang++ HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
 find_program(RAVEN_LLD ld.lld HINTS ${RAVEN_LLVM_BIN} NO_DEFAULT_PATH REQUIRED)
