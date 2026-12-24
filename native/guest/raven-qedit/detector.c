@@ -180,3 +180,89 @@ static HRESULT WINAPI face_file(IMediaDet *self, BSTR *out)
 	*out = mine->file ? SysAllocString(mine->file) : NULL;
 	return mine->file ? *out ? S_OK : E_OUTOFMEMORY : S_FALSE;
 }
+
+static HRESULT WINAPI face_put_file(IMediaDet *self, BSTR path)
+{
+	detector *const mine = of_face(self);
+	HRESULT status;
+	if (!path)
+		return E_POINTER;
+	forget(mine);
+	if (SUCCEEDED(status = make(&CLSID_FilterGraph, &IID_IGraphBuilder, (void **)&mine->graph)) && SUCCEEDED(status = open_file(mine, path)))
+		mine->file = SysAllocString(path);
+	if (FAILED(status))
+		forget(mine);
+	return status;
+}
+
+/* ---- streams ---- */
+
+static HRESULT WINAPI face_streams(IMediaDet *self, LONG *out)
+{
+	const detector *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	if (!mine->filter)
+		return E_INVALIDARG;
+	*out = output_of(mine->filter, -1, NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_current(IMediaDet *self, LONG *out)
+{
+	return !out ? E_POINTER : of_face(self)->filter ? (*out = of_face(self)->current, S_OK) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI face_put_current(IMediaDet *self, LONG index)
+{
+	detector *const mine = of_face(self);
+	if (!mine->filter || index < 0 || index >= output_of(mine->filter, -1, NULL))
+		return E_INVALIDARG;
+	mine->current = index;
+	return S_OK;
+}
+
+static HRESULT WINAPI face_type(IMediaDet *self, GUID *out)
+{
+	AM_MEDIA_TYPE *type;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (SUCCEEDED(status = type_of(of_face(self), &type))) {
+		*out = type->majortype;
+		delete_type(type);
+	}
+	return status;
+}
+
+static HRESULT WINAPI face_type_text(IMediaDet *self, BSTR *out)
+{
+	WCHAR text[40];
+	GUID kind;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = face_type(self, &kind)))
+		return status;
+	StringFromGUID2(&kind, text, ARRAYSIZE(text));
+	return (*out = SysAllocString(text)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI face_length(IMediaDet *self, double *out)
+{
+	IMediaSeeking *seeking;
+	LONGLONG duration;
+	IPin *pin;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = current_pin(of_face(self), &pin)))
+		return status;
+	if (SUCCEEDED(status = IPin_QueryInterface(pin, &IID_IMediaSeeking, (void **)&seeking))) {
+		if (SUCCEEDED(status = IMediaSeeking_GetDuration(seeking, &duration)))
+			*out = duration / 10000000.0;
+		IMediaSeeking_Release(seeking);
+	}
+	IPin_Release(pin);
+	return status;
+}
