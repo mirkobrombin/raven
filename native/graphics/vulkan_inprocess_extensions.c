@@ -168,6 +168,53 @@ WINAPI VkResult hand_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice devic
 	return record.result;
 }
 
+struct properties_record {
+	const char *name;
+	VkPhysicalDevice device;
+	VkPhysicalDeviceProperties2 *properties;
+};
+
+// Windows drivers name the display adapter a device runs on by a LUID, which Direct3D's layers and NVIDIA's libraries find the device by.
+// A driver that names none gets one that starts as the runtime's (gpu_adapter_luid in nt/gpu_share.h) and tells two devices of this PC
+// apart. D3DKMT opens its adapter for any LUID.
+// TODO: (Reef) Two devices of the same model get the same LUID. Number them when a PC with two needs it.
+static void name_adapter(const VkPhysicalDeviceProperties *device, uint8_t luid[VK_LUID_SIZE], uint32_t *nodes, VkBool32 *valid)
+{
+	if (*valid)
+		return;
+	const uint32_t name[2] = {0x52415645, device->deviceID};
+	memcpy(luid, name, sizeof name);
+	*nodes = 1;
+	*valid = VK_TRUE;
+}
+
+static uint64_t linux_properties(void *record)
+{
+	const struct properties_record *const r = record;
+	((PFN_vkGetPhysicalDeviceProperties2)driver_command(r->name))(r->device, r->properties);
+	for (VkBaseOutStructure *link = r->properties->pNext; link; link = link->pNext)
+		if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES) {
+			VkPhysicalDeviceIDProperties *const ids = (void *)link;
+			name_adapter(&r->properties->properties, ids->deviceLUID, &ids->deviceNodeMask, &ids->deviceLUIDValid);
+		} else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES) {
+			VkPhysicalDeviceVulkan11Properties *const ids = (void *)link;
+			name_adapter(&r->properties->properties, ids->deviceLUID, &ids->deviceNodeMask, &ids->deviceLUIDValid);
+		}
+	return 0;
+}
+
+WINAPI void hand_vkGetPhysicalDeviceProperties2(VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties)
+{
+	struct properties_record record = {"vkGetPhysicalDeviceProperties2", device, properties};
+	linux_call(linux_properties, &record);
+}
+
+WINAPI void hand_vkGetPhysicalDeviceProperties2KHR(VkPhysicalDevice device, VkPhysicalDeviceProperties2 *properties)
+{
+	struct properties_record record = {"vkGetPhysicalDeviceProperties2KHR", device, properties};
+	linux_call(linux_properties, &record);
+}
+
 struct create_record {
 	VkPhysicalDevice device;
 	const void *info;
