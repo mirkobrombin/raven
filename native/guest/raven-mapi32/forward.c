@@ -85,3 +85,25 @@ static BOOL CALLBACK find_client(INIT_ONCE *given, void *data, void **out)
 	extended = load_client(L"DLLPathEx");
 	return TRUE;
 }
+
+__attribute__((used)) any_function WINAPI find_function(const record *wanted)
+{
+	const DWORD error = GetLastError();
+	any_function found = NULL;
+	InitOnceExecuteOnce(&once, find_client, NULL, NULL);
+	if (wanted->simple && simple)
+		found = (any_function)(void *)GetProcAddress(simple, wanted->name);
+	if (!found && extended)
+		found = (any_function)(void *)GetProcAddress(extended, wanted->name);
+	SetLastError(error);
+	return found ? found : wanted->own;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(instance);
+		this_library = instance;
+	}
+	return TRUE;
+}
