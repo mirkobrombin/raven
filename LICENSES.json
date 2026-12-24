@@ -129,6 +129,7 @@
         "native/guest/raven-dsound/dsound_private.h",
         "native/guest/raven-dsound/mixer.c",
         "native/guest/raven-audio/samples.h",
+        "native/guest/raven-mapi32/forward.c",
         "native/guest/raven-mapi32/mail.h",
         "native/guest/raven-mapi32/memory.c",
         "native/guest/raven-mapi32/names.h",
