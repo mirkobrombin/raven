@@ -785,3 +785,29 @@ static HRESULT WINAPI play_account(IDirectPlay4 *self, DPID id, DWORD flags, LPV
 	(void)self, (void)id, (void)flags, (void)data, (void)size;
 	return DPERR_UNSUPPORTED;
 }
+
+static IDirectPlay4Vtbl play_table = {
+	.QueryInterface = play_query, .AddRef = play_reference, .Release = play_release, .AddPlayerToGroup = play_add_player, .Close = play_close,
+	.CreateGroup = play_new_group, .CreatePlayer = play_new_player, .DeletePlayerFromGroup = play_remove_player, .DestroyGroup = play_end_group,
+	.DestroyPlayer = play_end_player, .EnumGroupPlayers = play_group_players, .EnumGroups = play_groups, .EnumPlayers = play_players,
+	.EnumSessions = play_sessions, .GetCaps = play_caps, .GetGroupData = play_group_data, .GetGroupName = play_group_name,
+	.GetMessageCount = play_count, .GetPlayerAddress = play_address, .GetPlayerCaps = play_player_caps, .GetPlayerData = play_player_data,
+	.GetPlayerName = play_player_name, .GetSessionDesc = play_about, .Initialize = play_initialize, .Open = play_open, .Receive = play_receive,
+	.Send = play_send, .SetGroupData = play_set_group_data, .SetGroupName = play_name_group, .SetPlayerData = play_set_player_data,
+	.SetPlayerName = play_name_player, .SetSessionDesc = play_set_about, .AddGroupToGroup = play_add_group, .CreateGroupInGroup = play_new_inner,
+	.DeleteGroupFromGroup = play_remove_group, .EnumConnections = play_connections, .EnumGroupsInGroup = play_group_groups,
+	.GetGroupConnectionSettings = play_group_settings, .InitializeConnection = play_connection, .SecureOpen = play_open_secure,
+	.SendChatMessage = play_chat, .SetGroupConnectionSettings = play_set_group_settings, .StartSession = play_start, .GetGroupFlags = play_group_flags,
+	.GetGroupParent = play_group_parent, .GetPlayerAccount = play_account, .GetPlayerFlags = play_player_flags, .GetGroupOwner = play_group_owner,
+	.SetGroupOwner = play_set_group_owner, .SendEx = play_send_later, .GetMessageQueue = play_queue, .CancelMessage = play_cancel,
+	.CancelPriority = play_cancel_some};
+
+void fill_tables(session *self)
+{
+	int index;
+	for (index = 0; index < 2; ++index) {
+		self->doors[index].face.lpVtbl = &play_table;
+		self->doors[index].owner = self;
+		self->doors[index].narrow = index;
+	}
+}
