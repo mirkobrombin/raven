@@ -448,3 +448,41 @@ static int check_style(void)
 	/* The third above D in this scale is a small one. */
 	CHECK(notes[3].note == low + 5 || notes[3].note == low + 6);
 	IDirectMusicSegment8_Release(segment);
+	return 0;
+}
+
+static int check_ports(void)
+{
+	IDirectMusic8 *music;
+	DMUS_PORTCAPS caps = {.dwSize = sizeof caps};
+	DMUS_CLOCKINFO clock = {.dwSize = sizeof clock};
+	GUID usual;
+	CHECK(CoCreateInstance(&CLSID_DirectMusic, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusic8, (void **)&music) == S_OK);
+	CHECK(IDirectMusic8_EnumPort(music, 0, &caps) == S_OK && caps.dwClass == DMUS_PC_OUTPUTCLASS && caps.dwFlags & DMUS_PC_DLS);
+	CHECK(IDirectMusic8_GetDefaultPort(music, &usual) == S_OK && IsEqualGUID(&usual, &caps.guidPort));
+	CHECK(IDirectMusic8_EnumMasterClock(music, 0, &clock) == S_OK);
+	IDirectMusic8_Release(music);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	IDirectMusicGraph *graph;
+	const GUID segments = GUID_NOTIFICATION_SEGMENT;
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && (told = CreateEventW(NULL, FALSE, FALSE, NULL)));
+	CHECK(CoCreateInstance(&CLSID_DirectMusicLoader, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicLoader8, (void **)&loader) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_DirectMusicPerformance, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicPerformance8, (void **)&performance) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_DirectMusicGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicGraph, (void **)&graph) == S_OK);
+	CHECK(IDirectMusicPerformance8_InitAudio(performance, NULL, NULL, GetDesktopWindow(), DMUS_APATH_SHARED_STEREOPLUSREVERB, 64, DMUS_AUDIOF_ALL, NULL) == S_OK);
+	CHECK(IDirectMusicGraph_InsertTool(graph, &tool, NULL, 0, 0) == S_OK && IDirectMusicPerformance8_SetGraph(performance, graph) == S_OK);
+	CHECK(IDirectMusicPerformance8_SetNotificationHandle(performance, told, 0) == S_OK);
+	CHECK(IDirectMusicPerformance8_AddNotificationType(performance, &segments) == S_OK);
+	if ((line = check_ports()) || (line = check_midi()) || (line = check_wave()) || (line = check_collection()) || (line = check_style()))
+		return line;
+	CHECK(IDirectMusicPerformance8_CloseDown(performance) == S_OK);
+	IDirectMusicGraph_Release(graph);
+	CHECK(!IDirectMusicPerformance8_Release(performance));
+	IDirectMusicLoader8_Release(loader);
+	return 0;
+}
