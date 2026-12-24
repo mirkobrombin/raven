@@ -91,3 +91,51 @@ static const meaning *meaning_of(ULONG code)
 ULONG __cdecl LdapMapErrorToWin32(ULONG code) { return meaning_of(code)->windows; }
 PWCHAR __cdecl ldap_err2stringW(ULONG code) { return (WCHAR *)meaning_of(code)->wide; }
 PCHAR __cdecl ldap_err2stringA(ULONG code) { return (char *)meaning_of(code)->narrow; }
+
+void __cdecl ldap_perror(LDAP *ld, const PCHAR text)
+{
+	OutputDebugStringA(text ? text : "");
+	OutputDebugStringA(": ");
+	OutputDebugStringA(meaning_of(ld ? ld->ld_errno : LDAP_PARAM_ERROR)->narrow);
+	OutputDebugStringA("\n");
+}
+
+/* ---- the last error of a thread ---- */
+
+static volatile LONG own_slot = -1;
+
+static DWORD error_slot(void)
+{
+	if (own_slot == -1) {
+		const DWORD made = TlsAlloc();
+		if (made != TLS_OUT_OF_INDEXES && InterlockedCompareExchange(&own_slot, (LONG)made, -1) != -1)
+			TlsFree(made);
+	}
+	return (DWORD)own_slot;
+}
+
+void set_last_error(ULONG status)
+{
+	const DWORD slot = error_slot();
+	const DWORD last = GetLastError();
+	if (slot != TLS_OUT_OF_INDEXES)
+		TlsSetValue(slot, (void *)(ULONG_PTR)status);
+	SetLastError(last);
+}
+
+ULONG __cdecl LdapGetLastError(void)
+{
+	const DWORD last = GetLastError();
+	const DWORD slot = error_slot();
+	const ULONG status = slot != TLS_OUT_OF_INDEXES ? (ULONG)(ULONG_PTR)TlsGetValue(slot) : LDAP_SUCCESS;
+	SetLastError(last);
+	return status;
+}
+
+ULONG report(connection *self, ULONG status)
+{
+	if (self)
+		self->public.ld_errno = status;
+	set_last_error(status);
+	return status;
+}
