@@ -95,3 +95,96 @@ void end_as_host(session *self)
 	if (self->net)
 		end_socket(&self->net->hosts);
 }
+
+HRESULT resolve(const WCHAR *name, SOCKADDR_IN *out)
+{
+	char text[256];
+	const struct hostent *found;
+	if (!WideCharToMultiByte(CP_ACP, 0, name, -1, text, sizeof text, NULL, NULL))
+		return DPERR_INVALIDPARAMS;
+	out->sin_family = AF_INET;
+	out->sin_addr.s_addr = inet_addr(text);
+	if (out->sin_addr.s_addr != INADDR_NONE)
+		return DP_OK;
+	if (!(found = gethostbyname(text)) || found->h_addrtype != AF_INET || !found->h_addr_list[0])
+		return DPERR_NOCONNECTION;
+	memcpy(&out->sin_addr, found->h_addr_list[0], sizeof out->sin_addr);
+	return DP_OK;
+}
+
+/* ---- streams ---- */
+
+static BOOL reserve(BYTE **bytes, DWORD *room, DWORD used, DWORD wanted)
+{
+	const DWORD larger = max(wanted, 2 * *room);
+	BYTE *made;
+	if (wanted <= *room)
+		return TRUE;
+	if (!(made = make_room(larger)))
+		return FALSE;
+	if (used)
+		memcpy(made, *bytes, used);
+	give_back(*bytes);
+	*bytes = made;
+	*room = larger;
+	return TRUE;
+}
+
+static stream *add_stream(wire *self, SOCKET socket, const SOCKADDR_IN *peer, BOOL ours)
+{
+	stream *const made = make_room(sizeof *made);
+	const BOOL yes = TRUE;
+	if (!made) {
+		closesocket(socket);
+		return NULL;
+	}
+	/* The messages of games are small and must not wait for more. */
+	setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof yes);
+	made->socket = socket;
+	made->peer = *peer;
+	made->ours = ours;
+	made->used = GetTickCount();
+	made->next = self->streams;
+	self->streams = made;
+	return made;
+}
+
+/* Starts to connect, which goes on while the thread waits. */
+static SOCKET call_place(wire *self, const SOCKADDR_IN *to)
+{
+	const SOCKET made = socket(AF_INET, SOCK_STREAM, 0);
+	if (made == INVALID_SOCKET)
+		return made;
+	if (WSAEventSelect(made, self->wakes, FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE) ||
+		(connect(made, (const SOCKADDR *)to, sizeof *to) && WSAGetLastError() != WSAEWOULDBLOCK)) {
+		closesocket(made);
+		return INVALID_SOCKET;
+	}
+	return made;
+}
+
+static stream *stream_to(wire *self, const SOCKADDR_IN *to)
+{
+	stream *one;
+	SOCKET made;
+	for (one = self->streams; one; one = one->next)
+		if (one->ours && !one->dead && one->peer.sin_addr.s_addr == to->sin_addr.s_addr && one->peer.sin_port == to->sin_port)
+			return one;
+	if ((made = call_place(self, to)) == INVALID_SOCKET || !(one = add_stream(self, made, to, TRUE)))
+		return NULL;
+	one->connecting = TRUE;
+	return one;
+}
+
+static void flush(stream *self)
+{
+	DWORD gone = 0;
+	while (!self->connecting && gone < self->left) {
+		const int count = send(self->socket, (const char *)self->out + gone, self->left - gone, 0);
+		if (count <= 0)
+			break;
+		gone += count;
+	}
+	if (gone)
+		memmove(self->out, self->out + gone, self->left -= gone);
+}
