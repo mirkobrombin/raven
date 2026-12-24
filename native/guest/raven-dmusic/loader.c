@@ -478,3 +478,100 @@ static HRESULT WINAPI loader_release_object(IDirectMusicLoader8 *self, IDirectMu
 {
 	return loader_release_unknown(self, (IUnknown *)object);
 }
+
+static HRESULT WINAPI loader_clear(IDirectMusicLoader8 *face, REFGUID identity)
+{
+	loader *const self = of_loader(face);
+	DWORD index;
+	if (!identity)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->count; ++index) {
+		entry *const one = &self->entries[index];
+		if (!one->object || (!same(identity, &GUID_DirectMusicAllTypes) && !same(identity, &one->about.guidClass)))
+			continue;
+		IDirectMusicObject_Release(one->object);
+		one->object = NULL;
+	}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI loader_enable(IDirectMusicLoader8 *face, REFGUID identity, BOOL on)
+{
+	loader *const self = of_loader(face);
+	class_rule *rule;
+	HRESULT status = S_OK;
+	if (!identity)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (is_cached(self, identity) == !!on)
+		status = S_FALSE;
+	else if ((rule = rule_of(self, identity, TRUE)))
+		rule->uncached = !on;
+	else
+		status = E_OUTOFMEMORY;
+	if (same(identity, &GUID_DirectMusicAllTypes)) {
+		DWORD index;
+		for (index = 0; index < self->rule_count; ++index)
+			self->rules[index].uncached = !on;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (!on)
+		loader_clear(face, identity);
+	return status;
+}
+
+static HRESULT WINAPI loader_enumerate(IDirectMusicLoader8 *face, REFGUID identity, DWORD index, DMUS_OBJECTDESC *out)
+{
+	loader *const self = of_loader(face);
+	HRESULT status = S_FALSE;
+	DWORD at;
+	if (!identity || !out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	for (at = 0; at < self->count; ++at) {
+		const entry *const one = &self->entries[at];
+		if ((!same(identity, &GUID_DirectMusicAllTypes) && !same(identity, &one->about.guidClass)) || index--)
+			continue;
+		at = out->dwSize ? min(out->dwSize, (DWORD)sizeof *out) : sizeof *out;
+		memcpy(out, &one->about, at);
+		out->dwSize = at;
+		out->dwValidData &= ~(DMUS_OBJ_MEMORY | DMUS_OBJ_STREAM);
+		if (one->object)
+			out->dwValidData |= DMUS_OBJ_LOADED;
+		status = S_OK;
+		break;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static void WINAPI loader_collect(IDirectMusicLoader8 *self) { (void)self; }
+
+static HRESULT WINAPI loader_from_file(IDirectMusicLoader8 *self, REFGUID identity, REFIID iid, WCHAR *path, void **out)
+{
+	DMUS_OBJECTDESC wanted = {.dwSize = sizeof wanted, .dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_FILENAME};
+	if (!identity || !path || !out)
+		return E_POINTER;
+	if (lstrlenW(path) >= DMUS_MAX_FILENAME)
+		return DMUS_E_LOADER_BADPATH;
+	wanted.guidClass = *identity;
+	lstrcpyW(wanted.wszFileName, path);
+	if (path[0] == '\\' || (path[0] && path[1] == ':'))
+		wanted.dwValidData |= DMUS_OBJ_FULLPATH;
+	return loader_get(self, &wanted, iid, out);
+}
+
+static IDirectMusicLoader8Vtbl loader_table = {IDENTITY(IDirectMusicLoader8), loader_get, loader_set, loader_folder, loader_scan, loader_cache,
+	loader_release_object, loader_clear, loader_enable, loader_enumerate, loader_collect, loader_release_unknown, loader_from_file};
+
+static void destroy_loader(thing *thing)
+{
+	loader *const self = (loader *)thing;
+	while (self->count)
+		drop_entry(&self->entries[--self->count]);
+	LocalFree(self->entries);
+	LocalFree(self->rules);
+	DeleteCriticalSection(&self->lock);
+}
