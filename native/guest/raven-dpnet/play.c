@@ -333,3 +333,88 @@ static HRESULT can_begin(const session *self)
 		return DPNERR_UNINITIALIZED;
 	return self->state == HOSTS ? DPNERR_HOSTING : self->state == JOINS ? DPNERR_CONNECTING : self->state != STAYS_ALONE ? DPNERR_ALREADYCONNECTED : DPN_OK;
 }
+
+HRESULT session_connect(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address *host, IDirectPlay8Address *device, const void *data,
+	DWORD size, void *own_context, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	const BOOL waits = (flags & DPNCONNECT_SYNC) != 0;
+	SOCKADDR_IN there;
+	BOOL has_host, has_port;
+	operation *what;
+	HRESULT status;
+	WORD port;
+	if (!about || !host || (!waits && !handle) || (size && !data))
+		return DPNERR_INVALIDPOINTER;
+	if (about->dwSize != sizeof *about)
+		return DPNERR_INVALIDPARAM;
+	if (FAILED(status = read_address(host, &there, &has_host, &has_port)) || FAILED(status = port_of(device, &port)))
+		return status;
+	if (!has_host)
+		return DPNERR_INVALIDHOSTADDRESS;
+	if (!has_port)
+		there.sin_port = htons(DPNA_DPNSVR_PORT);
+	EnterCriticalSection(&self->lock);
+	if (FAILED(status = can_begin(self)) || FAILED(status = open_wire(self, port, FALSE)))
+		return leave(self, status);
+	drop_description(&self->wanted);
+	drop_description(&self->about);
+	give_back(self->hello);
+	self->hello = copy_bytes(data, size);
+	self->hello_size = self->hello ? size : 0;
+	self->own_context = own_context;
+	/* What the host announced says whether messages are signed. */
+	self->about.dwFlags = about->dwFlags;
+	if ((size && !self->hello) || FAILED(copy_description(&self->wanted, about)) || !(what = new_operation(self, DOES_CONNECT, context, waits)))
+		return leave(self, DPNERR_OUTOFMEMORY);
+	if (about->pwszPassword && !self->wanted.pwszPassword)
+		self->wanted.pwszPassword = copy_text(about->pwszPassword);
+	if (handle)
+		*handle = waits ? 0 : what->handle;
+	self->joins = what;
+	self->state = JOINS;
+	if (!new_link(self, &there, TO_HOST, 0))
+		join_failed(self, DPNERR_OUTOFMEMORY, NULL, 0);
+	return leave_operation(self, waits ? what : NULL);
+}
+
+HRESULT session_host(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address **devices, DWORD count, void *own_context, DWORD flags)
+{
+	const DWORD signs = DPNSESSION_FAST_SIGNED | DPNSESSION_FULL_SIGNED;
+	ULONGLONG identity[2] = {random_secret(), random_secret()};
+	HRESULT status;
+	WORD port = 0;
+	entry *own;
+	(void)flags;
+	if (!about || (count && !devices))
+		return DPNERR_INVALIDPOINTER;
+	if (about->dwSize != sizeof *about || same(&about->guidApplication, &GUID_NULL))
+		return DPNERR_INVALIDPARAM;
+	if ((about->dwFlags & signs) == signs || !(about->dwFlags & DPNSESSION_CLIENT_SERVER) != (self->role == IS_PEER) ||
+		(self->role != IS_PEER && about->dwFlags & DPNSESSION_MIGRATE_HOST))
+		return DPNERR_INVALIDFLAGS;
+	if (about->dwFlags & DPNSESSION_REQUIREPASSWORD && !about->pwszPassword)
+		return DPNERR_INVALIDPARAM;
+	if (count && FAILED(status = port_of(devices[0], &port)))
+		return status;
+	EnterCriticalSection(&self->lock);
+	if (FAILED(status = can_begin(self)) || FAILED(status = open_wire(self, port, TRUE)))
+		return leave(self, status);
+	drop_description(&self->about);
+	if (FAILED(status = copy_description(&self->about, about)))
+		return leave(self, status);
+	memcpy(&self->about.guidInstance, identity, sizeof(GUID));
+	self->version = self->settled = 1;
+	if (!(own = add_entry(self, next_id(self), ENTRY_LOCAL | ENTRY_HOST | ENTRY_AVAILABLE | (self->role == IS_PEER ? ENTRY_PEER : ENTRY_SERVER))))
+		return leave(self, DPNERR_OUTOFMEMORY);
+	own->version = 1;
+	own->net_version = NET_VERSION;
+	own->context = own_context;
+	set_entry(own, DPNINFO_NAME | DPNINFO_DATA, self->name, self->data, self->data_size);
+	self->own = self->host = own;
+	self->state = HOSTS;
+	tell_player(self, own);
+	listen_for_queries(self);
+	return leave(self, DPN_OK);
+}
+
+/* ---- taking back ---- */
