@@ -183,3 +183,74 @@ void send_on_line(line *self, sending *message, DWORD priority)
 	*link = message;
 	push_frames(self);
 }
+
+BOOL take_back(line *self, sending *message, HRESULT why)
+{
+	int index;
+	sending **link;
+	for (index = 0; index < PRIORITIES; ++index)
+		for (link = &self->waiting[index]; *link; link = &(*link)->next)
+			if (*link == message) {
+				*link = message->next;
+				line_sent(self, message, why);
+				return TRUE;
+			}
+	return FALSE;
+}
+
+void send_keep_alive(line *self)
+{
+	const BOOL names_session = self->version >= KEEP_ALIVE_VERSION;
+	if (self->state == LINE_OPEN && !self->end_sent && !self->current && self->in_flight < WINDOW)
+		send_new(self, NULL, NULL, 0, COMMAND_DATA | LINE_RELIABLE | LINE_IN_ORDER | COMMAND_END | (names_session ? COMMAND_POLL : COMMAND_POLL | COMMAND_NEW),
+			names_session ? CONTROL_KEEP_ALIVE : 0);
+}
+
+void count_waiting(const line *self, DWORD priorities, DWORD *messages, DWORD *bytes)
+{
+	const sending *one;
+	int index;
+	for (index = 0; index < PRIORITIES; ++index)
+		for (one = self->waiting[index]; one && (priorities >> index & 1); one = one->next) {
+			++*messages;
+			*bytes += one->size;
+		}
+}
+
+/* ---- answers ---- */
+
+void send_acknowledgment(line *self)
+{
+	BYTE packet[48] = {COMMAND_FRAME, CODE_SACK, SACK_ANSWERS, self->retried, self->next_send, self->next_receive};
+	const DWORD now = GetTickCount();
+	DWORD at = 12;
+	memcpy(packet + 8, &now, sizeof now);
+	at = put_masks(packet, at, &packet[2], SACK_KEPT_LOW, kept_packets(self), lost_packets(self, self->next_send));
+	if (self->signs != SIGNS_NOTHING) {
+		const DWORD place = at;
+		ULONGLONG made;
+		at += sizeof made;
+		made = sign(self, FALSE, self->next_send, packet, at, place);
+		memcpy(packet + place, &made, sizeof made);
+	}
+	self->owes_answer = FALSE;
+	line_out(self->owner, &self->there, packet, at);
+}
+
+/* The packet does not have to be sent again. */
+static void settle(line *self, frame *one, DWORD now)
+{
+	sending *const message = one->message;
+	if (one->control & CONTROL_LAST)
+		self->end_known = TRUE;
+	one->message = NULL;
+	one->bytes = NULL;
+	one->size = 0;
+	if (!message)
+		return;
+	if (!message->rtt)
+		message->rtt = now - one->first_sent + 1;
+	message->retries += one->tries - 1;
+	if (!--message->frames && message->whole)
+		line_sent(self, message, DPN_OK);
+}
