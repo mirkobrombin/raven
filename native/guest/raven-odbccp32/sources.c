@@ -95,3 +95,101 @@ static char *narrowed(const WCHAR *text, BOOL list)
 		WideCharToMultiByte(CP_ACP, 0, text, (int)(at - text) + 1, out, size, NULL, NULL);
 	return out;
 }
+
+BOOL WINAPI SQLConfigDataSourceW(HWND owner, WORD request, LPCWSTR driver, LPCWSTR attributes)
+{
+	const UWORD mode = config_mode;
+	HMODULE library;
+	config_wide wide;
+	config_narrow narrow;
+	BOOL done;
+	clear_errors();
+	if (request == ODBC_REMOVE_DEFAULT_DSN)
+		return SQLRemoveDefaultDataSource();
+	if (!request || request > ODBC_REMOVE_DEFAULT_DSN)
+		return refuse(ODBC_ERROR_INVALID_REQUEST_TYPE);
+	if (!(library = load_setup(driver)))
+		return FALSE;
+	/* The requests for sources of the system are the same three for the library, which writes where the mode says. */
+	config_mode = request >= ODBC_ADD_SYS_DSN ? ODBC_SYSTEM_DSN : ODBC_USER_DSN;
+	if (request >= ODBC_ADD_SYS_DSN)
+		request -= ODBC_ADD_SYS_DSN - ODBC_ADD_DSN;
+	wide = (config_wide)(void *)GetProcAddress(library, "ConfigDSNW");
+	narrow = (config_narrow)(void *)GetProcAddress(library, "ConfigDSN");
+	if (wide) {
+		done = wide(owner, request, driver, attributes);
+	} else if (narrow) {
+		char *const name = narrowed(driver, FALSE), *const list = narrowed(attributes, TRUE);
+		done = narrow(owner, request, name, list);
+		free_memory(name);
+		free_memory(list);
+	} else {
+		done = refuse(ODBC_ERROR_LOAD_LIB_FAILED);
+	}
+	config_mode = mode;
+	FreeLibrary(library);
+	if (!done && SQLInstallerErrorW(1, NULL, NULL, 0, NULL) == SQL_NO_DATA)
+		refuse(ODBC_ERROR_REQUEST_FAILED);
+	return done;
+}
+
+BOOL WINAPI SQLConfigDriverW(HWND owner, WORD request, LPCWSTR driver, LPCWSTR arguments, LPWSTR out, WORD room, WORD *length)
+{
+	HMODULE library;
+	driver_wide wide;
+	driver_narrow narrow;
+	WORD size = 0;
+	BOOL done = TRUE;
+	clear_errors();
+	if (!request)
+		return refuse(ODBC_ERROR_INVALID_REQUEST_TYPE);
+	if (!(library = load_setup(driver)))
+		return FALSE;
+	if (out && room)
+		out[0] = 0;
+	wide = (driver_wide)(void *)GetProcAddress(library, "ConfigDriverW");
+	narrow = (driver_narrow)(void *)GetProcAddress(library, "ConfigDriver");
+	if (wide) {
+		done = wide(owner, request, driver, arguments, out, room, &size);
+	} else if (narrow) {
+		char *const name = narrowed(driver, FALSE), *const list = narrowed(arguments, FALSE), said[1024] = "";
+		done = narrow(owner, request, name, list, said, sizeof said, &size);
+		if (out && room)
+			MultiByteToWideChar(CP_ACP, 0, said, -1, out, room);
+		free_memory(name);
+		free_memory(list);
+	}
+	if (length)
+		*length = size;
+	FreeLibrary(library);
+	if (!done && SQLInstallerErrorW(1, NULL, NULL, 0, NULL) == SQL_NO_DATA)
+		refuse(ODBC_ERROR_REQUEST_FAILED);
+	return done;
+}
+
+BOOL WINAPI SQLCreateDataSourceW(HWND owner, LPCWSTR source)
+{
+	WCHAR driver[256], attributes[SQL_MAX_DSN_LENGTH + 8] = {0};
+	clear_errors();
+	if (!IsWindow(owner))
+		return refuse(ODBC_ERROR_INVALID_HWND);
+	if (source && source[0]) {
+		if (!SQLValidDSNW(source))
+			return refuse(ODBC_ERROR_INVALID_DSN);
+		lstrcpyW(attributes, L"DSN=");
+		lstrcatW(attributes, source);
+	}
+	if (!choose_driver(owner, driver, ARRAYSIZE(driver)))
+		return refuse(ODBC_ERROR_USER_CANCELED);
+	return SQLConfigDataSourceW(owner, config_mode == ODBC_SYSTEM_DSN ? ODBC_ADD_SYS_DSN : ODBC_ADD_DSN, driver, attributes);
+}
+
+/* ---- the same in ANSI ---- */
+
+BOOL WINAPI SQLValidDSN(LPCSTR source)
+{
+	WCHAR *const wide = widen(source);
+	const BOOL done = SQLValidDSNW(wide);
+	free_memory(wide);
+	return done;
+}
