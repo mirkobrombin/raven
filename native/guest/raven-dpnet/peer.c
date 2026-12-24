@@ -95,3 +95,96 @@ static HRESULT WINAPI peer_set_group(IDirectPlay8Peer *face, DPNID group, DPN_GR
 {
 	return session_set_group(of(face), group, info, context, handle, flags);
 }
+
+static HRESULT WINAPI peer_get_group(IDirectPlay8Peer *face, DPNID group, DPN_GROUP_INFO *out, DWORD *size, DWORD flags)
+{
+	(void)flags;
+	return session_get_group(of(face), group, out, size);
+}
+
+static HRESULT WINAPI peer_list(IDirectPlay8Peer *face, DPNID *out, DWORD *count, DWORD flags)
+{
+	return session_list(of(face), out, count, flags);
+}
+
+static HRESULT WINAPI peer_members(IDirectPlay8Peer *face, DPNID group, DPNID *out, DWORD *count, DWORD flags)
+{
+	(void)flags;
+	return session_members(of(face), group, out, count);
+}
+
+static HRESULT WINAPI peer_set_info(IDirectPlay8Peer *face, const DPN_PLAYER_INFO *info, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	return session_set_info(of(face), info, context, handle, flags);
+}
+
+static HRESULT WINAPI peer_get_info_of(IDirectPlay8Peer *face, DPNID id, DPN_PLAYER_INFO *out, DWORD *size, DWORD flags)
+{
+	(void)flags;
+	return session_get_info(of(face), id, out, size);
+}
+
+static HRESULT WINAPI peer_address_of_one(IDirectPlay8Peer *face, DPNID id, IDirectPlay8Address **out, DWORD flags)
+{
+	(void)flags;
+	return session_address(of(face), id, out);
+}
+
+static HRESULT WINAPI peer_addresses(IDirectPlay8Peer *face, IDirectPlay8Address **out, DWORD *count, DWORD flags)
+{
+	(void)flags;
+	return session_addresses(of(face), out, count);
+}
+
+static HRESULT WINAPI peer_close(IDirectPlay8Peer *face, DWORD flags)
+{
+	return session_close(of(face), flags);
+}
+
+static HRESULT WINAPI peer_enumerate(IDirectPlay8Peer *face, DPN_APPLICATION_DESC *about, IDirectPlay8Address *host, IDirectPlay8Address *device,
+	void *data, DWORD size, DWORD count, DWORD pause, DWORD patience, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	return session_enumerate(of(face), about, host, device, data, size, count, pause, patience, context, handle, flags);
+}
+
+static HRESULT WINAPI peer_expel(IDirectPlay8Peer *face, DPNID id, const void *data, DWORD size, DWORD flags)
+{
+	(void)flags;
+	return session_expel(of(face), id, data, size);
+}
+
+static HRESULT WINAPI peer_give(IDirectPlay8Peer *face, DPNHANDLE handle, DWORD flags)
+{
+	(void)flags;
+	return session_return(of(face), handle);
+}
+
+static HRESULT WINAPI peer_player_context(IDirectPlay8Peer *face, DPNID id, void **out, DWORD flags)
+{
+	(void)flags;
+	return session_context(of(face), id, FALSE, out);
+}
+
+static HRESULT WINAPI peer_group_context(IDirectPlay8Peer *face, DPNID id, void **out, DWORD flags)
+{
+	(void)flags;
+	return session_context(of(face), id, TRUE, out);
+}
+
+static HRESULT WINAPI peer_get_caps(IDirectPlay8Peer *face, DPN_CAPS *out, DWORD flags)
+{
+	(void)flags;
+	return session_get_caps(of(face), out);
+}
+
+static HRESULT WINAPI peer_set_caps(IDirectPlay8Peer *face, const DPN_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_caps(of(face), in);
+}
+
+static HRESULT WINAPI peer_set_provider(IDirectPlay8Peer *face, const GUID *provider, const DPN_SP_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_provider(of(face), provider, in);
+}
