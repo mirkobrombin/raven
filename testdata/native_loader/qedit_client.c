@@ -168,3 +168,33 @@ static const WCHAR *last_word(void)
 		--at;
 	return at;
 }
+
+int raven_entry(void)
+{
+	static BYTE picture[BYTES];
+	LONG size = 0;
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	if ((line = build(last_word())))
+		return line;
+	CHECK(ISampleGrabber_GetCurrentBuffer(grabber, &size, NULL) == VFW_E_WRONG_STATE);
+	CHECK(ISampleGrabber_SetCallback(grabber, &heard, 1) == S_OK);
+	if ((line = run(0)))
+		return line;
+	CHECK(pictures == 10 && last_time > 0.85 && last_time < 0.95);
+	CHECK(ISampleGrabber_GetCurrentBuffer(grabber, &size, NULL) == S_OK && size == BYTES);
+	CHECK(ISampleGrabber_GetCurrentBuffer(grabber, &size, (LONG *)picture) == S_OK);
+	/* The second half, whose first picture is not a key picture of the film. */
+	if ((line = run(5 * TENTH)))
+		return line;
+	CHECK(pictures == 5 && last_time > 0.85 && last_time < 0.95);
+	CHECK(ISampleGrabber_SetCallback(grabber, &heard, 0) == S_OK && ISampleGrabber_SetOneShot(grabber, TRUE) == S_OK);
+	if ((line = run(0)))
+		return line;
+	CHECK(pictures == 1);
+	CHECK(ISampleGrabber_SetCallback(grabber, NULL, 0) == S_OK);
+	ISampleGrabber_Release(grabber);
+	CHECK(IGraphBuilder_Release(graph) == 0);
+	CHECK(IBaseFilter_Release(filter) == 0);
+	return look_into(last_word());
+}
