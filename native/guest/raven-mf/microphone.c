@@ -441,3 +441,29 @@ static HRESULT open_client(microphone *self, IMMDevice *device)
 	CoTaskMemFree(format);
 	return status;
 }
+
+HRESULT open_microphone(IMMDevice *device, IMFMediaSource **out)
+{
+	microphone *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &source_table;
+	self->stream.lpVtbl = &stream_table;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	self->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+	status = self->news ? MFCreateEventQueue(&self->events) : E_OUTOFMEMORY;
+	if (SUCCEEDED(status))
+		status = MFCreateEventQueue(&self->stream_events);
+	if (SUCCEEDED(status))
+		status = open_client(self, device);
+	if (SUCCEEDED(status) && !(self->thread = CreateThread(NULL, 0, listen, self, 0, NULL)))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	if (FAILED(status)) {
+		source_release(&self->face);
+		return status;
+	}
+	*out = &self->face;
+	return S_OK;
+}
