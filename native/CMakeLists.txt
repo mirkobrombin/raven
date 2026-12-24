@@ -4778,6 +4778,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_shell_items_x${width} COMMAND raven --run-process --execution=native ${shell_items_client})
                     set_tests_properties(native_shell_items_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shell-items-prefix${width})
+                    # The stream helpers of shcore, which read and write whole amounts or fail.
+                    set(shell_streams_client ${CMAKE_CURRENT_BINARY_DIR}/shell-streams${width}.exe)
+                    add_custom_command(OUTPUT ${shell_streams_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${shell_streams_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/shell_streams_client.c -lole32 -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/shell_streams_client.c VERBATIM)
+                    add_custom_target(shell_streams_fixture${width} ALL DEPENDS ${shell_streams_client})
+                    add_test(NAME native_shell_streams_x${width} COMMAND raven --run-process --execution=native ${shell_streams_client})
+                    set_tests_properties(native_shell_streams_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(ole_clipboard_client ${CMAKE_CURRENT_BINARY_DIR}/ole-clipboard${width}.exe)
                     add_custom_command(OUTPUT ${ole_clipboard_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
