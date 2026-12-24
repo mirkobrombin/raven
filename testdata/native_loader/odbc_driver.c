@@ -188,3 +188,100 @@ SQLRETURN SQL_API SQLSetConnectOption(SQLHDBC dbc, SQLUSMALLINT option, SQLULEN 
 	return SQL_SUCCESS;
 }
 SQLRETURN SQL_API SQLSetStmtOption(SQLHSTMT stmt, SQLUSMALLINT option, SQLULEN value)
+{
+	((thing *)stmt)->rowset = option == SQL_ROWSET_SIZE ? (SQLUSMALLINT)value : 1;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLTransact(SQLHENV env, SQLHDBC dbc, SQLUSMALLINT how)
+{
+	wsprintfA(seen, "transact %u", how);
+	return SQL_SUCCESS;
+}
+/* Says each thing once. */
+SQLRETURN SQL_API SQLError(SQLHENV env, SQLHDBC dbc, SQLHSTMT stmt, SQLCHAR *state, SQLINTEGER *native, SQLCHAR *text, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	thing *const self = stmt ? stmt : dbc ? dbc : env;
+	if (!self->state[0])
+		return SQL_NO_DATA;
+	lstrcpyA((char *)state, self->state);
+	*native = 55;
+	self->state[0] = 0;
+	return say(self->text, text, room, length);
+}
+#endif
+
+SQLRETURN SQL_API F(SQLConnect)(SQLHDBC dbc, letter *source, SQLSMALLINT source_length, letter *user, SQLSMALLINT user_length, letter *word, SQLSMALLINT word_length)
+{
+	format(seen, T("%s/%s/%s"), source, user ? user : T("-"), word ? word : T("-"));
+	copy_text(((thing *)dbc)->source, T("people"), 40);
+	return word && !compare(word, T("wrong")) ? complain(dbc, T("28000"), T("[Test] who are you")) : SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API F(SQLDriverConnect)(SQLHDBC dbc, SQLHWND window, letter *text, SQLSMALLINT text_length, letter *out, SQLSMALLINT room, SQLSMALLINT *length,
+	SQLUSMALLINT completion)
+{
+	copy_text(seen, text, 200);
+	join_text(seen, T(";SEEN=1"));
+	return say(seen, out, room, length);
+}
+
+SQLRETURN SQL_API SQLDisconnect(SQLHDBC dbc) { return SQL_SUCCESS; }
+
+SQLRETURN SQL_API F(SQLGetInfo)(SQLHDBC dbc, SQLUSMALLINT what, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	SQLRETURN result;
+	if (what == SQL_MAX_CONCURRENT_ACTIVITIES) {
+		*(SQLUSMALLINT *)out = 9;
+		return SQL_SUCCESS;
+	}
+	result = say(T("Caf\xe9 people"), out, room / UNIT, length);
+	*length *= UNIT;
+	return result;
+}
+
+static SQLRETURN run(thing *self, const letter *text)
+{
+	copy_text(seen, text, 256);
+	self->row = 0;
+	if (!compare(text, T("bad")))
+		return complain(self, sizeof(letter) == 1 ? T("S1000") : T("42000"), T("[Test] caf\xe9 is no statement"));
+	if (!compare(text, T("ask")))
+		return self->needs = 1, SQL_NEED_DATA;
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API F(SQLExecDirect)(SQLHSTMT stmt, letter *text, SQLINTEGER length)
+{
+	letter whole[256];
+	copy_text(whole, text, length == SQL_NTS ? 256 : length + 1);
+	return run(stmt, whole);
+}
+
+SQLRETURN SQL_API F(SQLPrepare)(SQLHSTMT stmt, letter *text, SQLINTEGER length)
+{
+	copy_text(((thing *)stmt)->source, text, 40);
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLExecute(SQLHSTMT stmt) { return run(stmt, ((thing *)stmt)->source); }
+
+SQLRETURN SQL_API SQLParamData(SQLHSTMT stmt, SQLPOINTER *value)
+{
+	thing *const self = stmt;
+	*value = (SQLPOINTER)7;
+	return self->needs ? self->needs = 0, SQL_NEED_DATA : SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLPutData(SQLHSTMT stmt, SQLPOINTER data, SQLLEN length)
+{
+	copy_text(seen, data, 256);
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT stmt, SQLUSMALLINT option)
+{
+	if (option == SQL_DROP)
+		return drop(stmt);
+	((thing *)stmt)->row = 0;
+	return SQL_SUCCESS;
+}
