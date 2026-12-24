@@ -213,7 +213,8 @@ Groups 6 to 8 have run on Rosetta only, not on x86 silicon (see Tests), and cpui
   flag and byte as before (PROVEN by seven fault cases). It counts as a reader of every flag, as `div` does. That x86 raises #GP there
   is from the SDM: Rosetta runs the instruction instead (PROVEN, at 8 modulo 16), and no x86 CPU was asked (NOT verified).
 - **Between vCPUs** (`hvf_locked`, PROVEN): a million additions to both halves lose none against the same from the other vCPU, with a
-  RIP-relative operand, nor against `lock add` on the low or on the high half; a plain `add` there loses some. As a fence between a
+  RIP-relative operand, nor against `lock add` on the low half, on the high half or across both; nor against 20000 split `lock add`
+  at offset 12, which stop the other vCPU. A plain `add` on the high half loses some. As a fence between a
   store and a load of another word, it lets no load come first, whether or not the exchange stores, for an integer and a vector store,
   with hardware TSO and with LDAPR/STLR on vCPUs without it; with nothing in between, loads do come first in all four. For an
   exchange that does not store after a plain (vector) store, the Arm ARM promises less than the M5 shows: no release happens

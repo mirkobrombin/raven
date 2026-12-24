@@ -259,6 +259,8 @@ int main()
 			for (const Against &other : {Against{"lock cmpxchg16b [rip + displacement]", relative, 0, 1, 3},
 					 Against{"lock add qword ptr on the low half", lock_add, 0, 1, 0},
 					 Against{"lock add qword ptr on the high half", lock_add, 8, 0, 1},
+					 Against{"lock add qword ptr on both halves, at 4", lock_add, 4, uint64_t(1) << 32, 0},
+					 Against{"lock add qword ptr at 12, a split lock", lock_add, 12, 0, uint64_t(1) << 32, split_iterations},
 					 // A plain add is over sooner: more of them, so that the vCPUs overlap.
 					 Against{"add qword ptr on the high half (no lock, the control)", plain_add, 8, 0, 1, 50 * iterations, true}}) {
 				int64_t low = 0, high = 0;
