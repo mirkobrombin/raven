@@ -93,3 +93,97 @@ HRESULT destroy_member(session *self, BOOL group, DPID id)
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+HRESULT change_group(session *self, DPID group, DPID id, BOOL groups, BOOL add)
+{
+	const envelope message = {.kind = groups ? add ? DPSYS_ADDGROUPTOGROUP : DPSYS_DELETEGROUPFROMGROUP : add ? DPSYS_ADDPLAYERTOGROUP :
+		DPSYS_DELETEPLAYERFROMGROUP, .id = group, .other = id};
+	const WORD command = groups ? add ? GROUP_IN_GROUP : GROUP_OUT_OF_GROUP : add ? PLAYER_IN_GROUP : PLAYER_OUT_OF_GROUP;
+	member *into, *one;
+	HRESULT status;
+	id_list *list;
+	letter what;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = state_of(self))) {
+		into = group_of(self, group);
+		one = groups ? group_of(self, id) : player_of(self, id);
+		if (!into)
+			status = DPERR_INVALIDGROUP;
+		else if (!one || (one->flags & IS_SYSTEM))
+			status = groups ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER;
+		else if (add ? add_id(list = groups ? &into->shortcuts : &into->players, id) : remove_id(list = groups ? &into->shortcuts : &into->players, id)) {
+			one->flags |= IN_GROUP;
+			start_change(&what, command, id, group, self, NULL);
+			send_to_all(self, &what);
+			notify(self, &message, 0);
+		} else if (!add)
+			status = groups ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* The player or group whose name or data a program may set, which is one of this machine unless the change stays here. */
+static member *own_member(session *self, BOOL group, DPID id, BOOL here, HRESULT *status)
+{
+	member *one = NULL;
+	if (FAILED(*status = state_of(self)))
+		return NULL;
+	one = group ? group_of(self, id) : player_of(self, id);
+	if (!one || (one->flags & IS_SYSTEM))
+		*status = group ? DPERR_INVALIDGROUP : DPERR_INVALIDPLAYER;
+	else if (!here && !(one->flags & IS_LOCAL) && !self->hosting)
+		*status = DPERR_ACCESSDENIED;
+	return SUCCEEDED(*status) ? one : NULL;
+}
+
+HRESULT rename_member(session *self, BOOL group, DPID id, const WCHAR *brief, const WCHAR *formal, DWORD flags)
+{
+	const envelope message = {.kind = DPSYS_SETPLAYERORGROUPNAME, .type = group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, .id = id,
+		.names = {(WCHAR *)brief, (WCHAR *)formal}};
+	const BOOL here = (flags & DPSET_LOCAL) != 0;
+	HRESULT status;
+	letter what;
+	member *one;
+	DWORD at;
+	EnterCriticalSection(&self->lock);
+	if ((one = own_member(self, group, id, here, &status)) && SUCCEEDED(status = set_names(one, brief, formal)) && !here) {
+		start_letter(&what, group ? GROUP_RENAMED : PLAYER_RENAMED);
+		put_number(&what, 0);
+		put_number(&what, id);
+		at = put_number(&what, 0);
+		put_number(&what, 0);
+		set_number(&what, at, put_text(&what, brief));
+		set_number(&what, at + 4, put_text(&what, formal));
+		send_to_all(self, &what);
+		notify(self, &message, id);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT change_data(session *self, BOOL group, DPID id, const void *data, DWORD size, DWORD flags)
+{
+	const envelope message = {.kind = DPSYS_SETPLAYERORGROUPDATA, .type = group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, .id = id,
+		.data = {{(BYTE *)data, data ? size : 0}}};
+	const BOOL here = (flags & DPSET_LOCAL) != 0;
+	HRESULT status;
+	letter what;
+	member *one;
+	EnterCriticalSection(&self->lock);
+	if ((one = own_member(self, group, id, here, &status)) && SUCCEEDED(status = set_blob(one->data + here, data, data ? size : 0)) && !here &&
+		!(self->about.dwFlags & DPSESSION_NODATAMESSAGES)) {
+		start_letter(&what, group ? GROUP_DATA : PLAYER_DATA);
+		put_number(&what, 0);
+		put_number(&what, id);
+		put_number(&what, data ? size : 0);
+		put_number(&what, 24);
+		put(&what, data, data ? size : 0);
+		send_to_all(self, &what);
+		notify(self, &message, id);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- messages ---- */
