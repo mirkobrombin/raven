@@ -95,3 +95,83 @@ static int check_mixer(void)
 	CHECK(IMFTransform_Release(mixer) == 0);
 	return 0;
 }
+
+static int check_allocator(void)
+{
+	IMFVideoSampleAllocator *allocator;
+	IMFVideoSampleAllocatorCallback *notices;
+	IMFMediaType *type;
+	IMFSample *first, *second, *third;
+	LONG free = 0;
+	int line, tries;
+	CHECK(make_allocator(&IID_IMFVideoSampleAllocator, (void **)&allocator) == S_OK);
+	CHECK(IMFVideoSampleAllocator_QueryInterface(allocator, &IID_IMFVideoSampleAllocatorCallback, (void **)&notices) == S_OK);
+	CHECK(IMFVideoSampleAllocator_AllocateSample(allocator, &first) == MF_E_NOT_INITIALIZED);
+	if ((line = make_type(&MFVideoFormat_RGB32, 8, 8, &type)))
+		return line;
+	CHECK(IMFVideoSampleAllocator_InitializeSampleAllocator(allocator, 2, type) == S_OK);
+	CHECK(IMFVideoSampleAllocatorCallback_GetFreeSampleCount(notices, &free) == S_OK && free == 2);
+	CHECK(IMFVideoSampleAllocator_AllocateSample(allocator, &first) == S_OK && IMFVideoSampleAllocator_AllocateSample(allocator, &second) == S_OK);
+	CHECK(IMFVideoSampleAllocator_AllocateSample(allocator, &third) == MF_E_SAMPLEALLOCATOR_EMPTY);
+	IMFSample_Release(second);
+	free = 0;
+	for (tries = 0; tries < 200 && !free; ++tries) {
+		Sleep(10);
+		IMFVideoSampleAllocatorCallback_GetFreeSampleCount(notices, &free);
+	}
+	CHECK(free == 1 && IMFVideoSampleAllocator_AllocateSample(allocator, &third) == S_OK && third == second);
+	IMFSample_Release(third);
+	IMFSample_Release(first);
+	IMFMediaType_Release(type);
+	IMFVideoSampleAllocatorCallback_Release(notices);
+	IMFVideoSampleAllocator_Release(allocator);
+	return 0;
+}
+
+static int check_renderer(void)
+{
+	IMFVideoRenderer *renderer;
+	IMFVideoPresenter *presenter;
+	IMFMediaSink *sink;
+	IMFGetService *services;
+	IMFVideoDisplayControl *control;
+	MFVideoNormalizedRect source = {0, 0, 2, 1};
+	DWORD traits, mode;
+	CHECK(make_presenter(NULL, &IID_IDirect3DDevice9, &IID_IMFVideoPresenter, (void **)&presenter) == S_OK);
+	CHECK(make_renderer(&IID_IMFVideoRenderer, (void **)&renderer) == S_OK);
+	CHECK(IMFVideoRenderer_InitializeRenderer(renderer, NULL, presenter) == S_OK);
+	CHECK(IMFVideoRenderer_QueryInterface(renderer, &IID_IMFMediaSink, (void **)&sink) == S_OK);
+	CHECK(IMFMediaSink_GetCharacteristics(sink, &traits) == S_OK && traits & MEDIASINK_CAN_PREROLL);
+	CHECK(IMFMediaSink_QueryInterface(sink, &IID_IMFGetService, (void **)&services) == S_OK);
+	CHECK(IMFGetService_GetService(services, &MR_VIDEO_RENDER_SERVICE, &IID_IMFVideoDisplayControl, (void **)&control) == S_OK);
+	CHECK(IMFVideoDisplayControl_GetAspectRatioMode(control, &mode) == S_OK && mode & MFVideoARMode_PreservePicture);
+	CHECK(IMFVideoDisplayControl_SetVideoPosition(control, NULL, NULL) == E_POINTER);
+	CHECK(IMFVideoDisplayControl_SetVideoPosition(control, &source, NULL) == E_INVALIDARG);
+	CHECK(IMFVideoDisplayControl_SetVideoWindow(control, NULL) == E_INVALIDARG);
+	IMFVideoDisplayControl_Release(control);
+	IMFGetService_Release(services);
+	CHECK(IMFMediaSink_Shutdown(sink) == S_OK && IMFMediaSink_Shutdown(sink) == MF_E_SHUTDOWN);
+	IMFMediaSink_Release(sink);
+	/* Nothing is left that holds the renderer or its presenter. */
+	CHECK(IMFVideoRenderer_Release(renderer) == 0 && IMFVideoPresenter_Release(presenter) == 0);
+	return 0;
+}
+
+#define FIND(name, to) CHECK((to = (__typeof__(to))(void *)GetProcAddress(library, name)))
+
+int raven_entry(void)
+{
+	HMODULE library;
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK((library = LoadLibraryW(L"evr.dll")));
+	FIND("MFCreateVideoMixer", make_mixer);
+	FIND("MFCreateVideoPresenter", make_presenter);
+	FIND("MFCreateVideoRenderer", make_renderer);
+	FIND("MFCreateVideoSampleFromSurface", make_sample);
+	FIND("MFCreateVideoSampleAllocator", make_allocator);
+	if ((line = check_mixer()) || (line = check_allocator()) || (line = check_renderer()))
+		return line;
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
