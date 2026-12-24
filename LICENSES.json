@@ -740,6 +740,7 @@
         "native/guest/raven-wldap32/entry.c",
         "native/guest/raven-wldap32/errors.c",
         "native/guest/raven-wldap32/filter.c",
+        "native/guest/raven-wldap32/refer.c",
         "native/guest/raven-wldap32/request.c",
         "native/guest/raven-wldap32/result.c",
         "native/guest/raven-wldap32/search.c",
