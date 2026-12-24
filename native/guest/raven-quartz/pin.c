@@ -524,3 +524,101 @@ static HRESULT WINAPI input_requirements(IMemInputPin *self, ALLOCATOR_PROPERTIE
 	(void)self, (void)out;
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI input_sample(IMemInputPin *self, IMediaSample *sample)
+{
+	pin *const mine = of_input(self);
+	AM_MEDIA_TYPE *changed = NULL;
+	if (!sample)
+		return E_POINTER;
+	if (mine->owner->state == State_Stopped)
+		return VFW_E_WRONG_STATE;
+	if (mine->flushing)
+		return S_FALSE;
+	if (mine->ended)
+		return VFW_E_SAMPLE_REJECTED_EOS;
+	if (IMediaSample_GetMediaType(sample, &changed) == S_OK) {
+		if (!mine->class->accepts(mine, changed)) {
+			delete_type(changed);
+			return VFW_E_TYPE_NOT_ACCEPTED;
+		}
+		clear_type(&mine->type);
+		mine->type = *changed;
+		CoTaskMemFree(changed);
+	}
+	return mine->class->receive(mine, sample);
+}
+
+static HRESULT WINAPI input_samples(IMemInputPin *self, IMediaSample **samples, LONG count, LONG *done)
+{
+	HRESULT status = S_OK;
+	LONG index;
+	if (!samples || !done)
+		return E_POINTER;
+	for (index = 0; index < count && status == S_OK; ++index)
+		status = input_sample(self, samples[index]);
+	*done = status == S_OK ? index : index - 1;
+	return status;
+}
+
+static HRESULT WINAPI input_can_block(IMemInputPin *self)
+{
+	(void)self;
+	return S_OK;
+}
+
+static IMemInputPinVtbl input_table = {input_query, input_reference, input_release, input_allocator, input_notify, input_requirements, input_sample,
+	input_samples, input_can_block};
+
+/* Nobody here sends less when a renderer is late: it leaves pictures out. */
+static HRESULT WINAPI quality_notify(IQualityControl *self, IBaseFilter *from, Quality message)
+{
+	(void)self, (void)from, (void)message;
+	return S_OK;
+}
+
+static HRESULT WINAPI quality_sink(IQualityControl *self, IQualityControl *sink)
+{
+	(void)self, (void)sink;
+	return S_OK;
+}
+
+static IQualityControlVtbl quality_table = {quality_query, quality_reference, quality_release, quality_notify, quality_sink};
+
+/* ---- what goes downstream ---- */
+
+HRESULT take_buffer(pin *self, IMediaSample **out)
+{
+	*out = NULL;
+	return self->allocator ? IMemAllocator_GetBuffer(self->allocator, out, NULL, NULL, 0) : VFW_E_NOT_CONNECTED;
+}
+
+HRESULT deliver(pin *self, IMediaSample *sample)
+{
+	return self->receiver ? IMemInputPin_Receive(self->receiver, sample) : VFW_E_NOT_CONNECTED;
+}
+
+void deliver_end(pin *self)
+{
+	if (self->peer)
+		IPin_EndOfStream(self->peer);
+}
+
+void deliver_flush(pin *self, BOOL begins)
+{
+	if (!self->peer)
+		return;
+	if (begins)
+		IPin_BeginFlush(self->peer);
+	else
+		IPin_EndFlush(self->peer);
+}
+
+void deliver_segment(pin *self, REFERENCE_TIME start, REFERENCE_TIME stop, double rate)
+{
+	self->start = start;
+	self->stop = stop;
+	self->rate = rate;
+	if (self->peer)
+		IPin_NewSegment(self->peer, start, stop, rate);
+}
