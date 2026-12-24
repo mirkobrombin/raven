@@ -93,3 +93,93 @@ static const WCHAR *key_of_file(const WCHAR *file)
 		return SOURCES;
 	return lstrcmpiW(file, L"ODBCINST.INI") ? NULL : DRIVERS;
 }
+
+/* The names in a key, each with a zero after it. */
+static int list_names(HKEY root, const WCHAR *key, const WCHAR *section, WCHAR *out, int room)
+{
+	WCHAR path[512], name[256];
+	DWORD index, size;
+	HKEY open;
+	int used = 0;
+	if (!path_of(key, section, path, ARRAYSIZE(path)) || RegOpenKeyExW(root, path, 0, KEY_READ, &open))
+		return 0;
+	for (index = 0;; ++index) {
+		size = ARRAYSIZE(name);
+		if (section ? RegEnumValueW(open, index, name, &size, NULL, NULL, NULL, NULL) : RegEnumKeyExW(open, index, name, &size, NULL, NULL, NULL, NULL))
+			break;
+		if (used + (int)size + 2 > room)
+			break;
+		lstrcpyW(out + used, name);
+		used += size + 1;
+	}
+	RegCloseKey(open);
+	return used;
+}
+
+int WINAPI SQLGetPrivateProfileStringW(LPCWSTR section, LPCWSTR name, LPCWSTR other, LPWSTR out, int room, LPCWSTR file)
+{
+	const WCHAR *const key = key_of_file(file);
+	HKEY roots[2] = {HKEY_LOCAL_MACHINE};
+	int count = 1, index;
+	clear_errors();
+	if (!out || room <= 0) {
+		refuse(ODBC_ERROR_INVALID_BUFF_LEN);
+		return 0;
+	}
+	out[0] = 0;
+	if (!key)
+		return GetPrivateProfileStringW(section, name, other, out, room, file);
+	if (key[lstrlenW(L"Software\\ODBC\\ODBC")] == '.')
+		count = source_roots(roots);
+	if (!section || !name) {
+		int used = 0;
+		for (index = 0; index < count; ++index)
+			used += list_names(roots[index], key, section, out + used, room - used);
+		out[used] = 0;
+		return used;
+	}
+	for (index = 0; index < count; ++index) {
+		WCHAR *const text = take_memory(32768 * sizeof(WCHAR));
+		if (text && read_text(roots[index], key, section, name, text, 32768)) {
+			lstrcpynW(out, text, room);
+			free_memory(text);
+			return lstrlenW(out);
+		}
+		free_memory(text);
+	}
+	lstrcpynW(out, other ? other : L"", room);
+	return lstrlenW(out);
+}
+
+int WINAPI SQLGetPrivateProfileString(LPCSTR section, LPCSTR name, LPCSTR other, LPSTR out, int room, LPCSTR file)
+{
+	WCHAR *const wide_section = widen(section), *const wide_name = widen(name), *const wide_other = widen(other), *const wide_file = widen(file);
+	WCHAR *const text = room > 0 ? take_memory((room + 1) * sizeof(WCHAR)) : NULL;
+	int size = 0;
+	if (text && out) {
+		WORD length;
+		size = SQLGetPrivateProfileStringW(wide_section, wide_name, wide_other, text, room, wide_file);
+		/* A list keeps the zeros between its names, and the one that ends it. */
+		narrow_into(text, section && name ? size : size + 1, out, room, &length);
+		size = section && name ? min((int)length, room - 1) : max(min((int)length, room) - 1, 0);
+	}
+	free_memory(text);
+	free_memory(wide_section);
+	free_memory(wide_name);
+	free_memory(wide_other);
+	free_memory(wide_file);
+	return size;
+}
+
+BOOL WINAPI SQLWritePrivateProfileStringW(LPCWSTR section, LPCWSTR name, LPCWSTR text, LPCWSTR file)
+{
+	const WCHAR *const key = key_of_file(file);
+	HKEY root;
+	clear_errors();
+	if (!section || !section[0])
+		return refuse(ODBC_ERROR_INVALID_STR);
+	if (!key)
+		return WritePrivateProfileStringW(section, name, text, file) || refuse(ODBC_ERROR_REQUEST_FAILED);
+	root = key[lstrlenW(L"Software\\ODBC\\ODBC")] == '.' ? written_root() : HKEY_LOCAL_MACHINE;
+	return (name ? write_text(root, key, section, name, text) : delete_section(root, key, section)) || refuse(ODBC_ERROR_REQUEST_FAILED);
+}
