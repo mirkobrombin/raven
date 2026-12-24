@@ -280,3 +280,39 @@ HRESULT session_context(session *self, DPNID id, BOOL group, void **out)
 	*out = one ? one->context : NULL;
 	return leave(self, one ? DPN_OK : not_there(self, group ? DPNERR_INVALIDGROUP : DPNERR_INVALIDPLAYER));
 }
+
+/* ---- the end of others ---- */
+
+HRESULT session_expel(session *self, DPNID id, const void *data, DWORD size)
+{
+	entry *one;
+	if (size && !data)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!is_hosting(self))
+		return leave(self, not_there(self, DPNERR_NOTHOST));
+	if (!(one = player_of(self, id)) || one == self->own)
+		return leave(self, DPNERR_INVALIDPLAYER);
+	expel(self, one, data, size);
+	SetEvent(self->wakes);
+	return leave(self, DPN_OK);
+}
+
+HRESULT session_terminate(session *self, const void *data, DWORD size)
+{
+	DWORD hole;
+	letter made;
+	if (size && !data)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!is_hosting(self))
+		return leave(self, not_there(self, DPNERR_NOTHOST));
+	start_letter(&made, SESSION_ENDS);
+	hole = put_hole(&made);
+	fill_hole(&made, hole, data, size);
+	say_to_all(self, &made, NULL);
+	drop_letter(&made);
+	end_session(self, DPNERR_HOSTTERMINATEDSESSION, data, size);
+	SetEvent(self->wakes);
+	return leave(self, DPN_OK);
+}
