@@ -199,6 +199,16 @@ void NativeRegistry::register_runtime_classes()
 		{u"{47D4D946-62E8-11CF-93BC-444553540000}", u"dsound.dll"},
 		{u"{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}", u"dsound.dll"}, {u"{B0210780-89CD-11D0-AF08-00A0C925CD16}", u"dsound.dll"},
 		{u"{E4BCAC13-7F99-4908-9A8E-74E3BF24B6E1}", u"dsound.dll"}, {u"{FEA4300C-7959-4147-B26A-2377B9E7A91D}", u"dsound.dll"},
+		{u"{E436EBB3-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{E436EBB8-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"},
+		{u"{E436EBB5-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{1B544C20-FD0B-11CE-8C63-00AA0044B51E}", u"quartz.dll"},
+		{u"{336475D0-942A-11CE-A870-00AA002FEAB5}", u"quartz.dll"}, {u"{79376820-07D0-11CF-A24D-0020AFD79767}", u"quartz.dll"},
+		{u"{E30629D1-27E5-11CE-875D-00608CB78066}", u"quartz.dll"}, {u"{70E102B0-5556-11CE-97C0-00AA0055595A}", u"quartz.dll"},
+		{u"{6BC1CFFA-8FC1-4261-AC22-CFB4CC38DB50}", u"quartz.dll"}, {u"{B87BEB7B-8D29-423F-AE4D-6582C10175AC}", u"quartz.dll"},
+		{u"{51B4ABF3-748F-4E3B-A276-C828330E926A}", u"quartz.dll"}, {u"{E436EBB1-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"},
+		{u"{1E651CC0-B199-11D0-8212-00C04FC32C45}", u"quartz.dll"}, {u"{CDA42200-BD88-11D0-BD4E-00A0C911CE86}", u"quartz.dll"},
+		{u"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", u"devenum.dll"}, {u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}", u"devenum.dll"},
+		{u"{C1F400A0-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"}, {u"{C1F400A4-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"},
+		{u"{65BD0711-24D2-4FF7-9324-ED2E5D3ABAFA}", u"qedit.dll"},
 		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
 	register_animation_classes();
 	const auto store = [&](uint64_t key, const char16_t *name, std::u16string_view value) {
@@ -258,7 +268,8 @@ void NativeRegistry::register_runtime_classes()
 		{u"Msxml2.XMLSchemaCache.6.0", u"{88D96A07-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.XSLTemplate.6.0", u"{88D96A08-F192-11D4-A65F-0040963251E5}"},
 		{u"Msxml2.XMLHTTP.6.0", u"{88D96A0A-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.ServerXMLHTTP.6.0", u"{88D96A0B-F192-11D4-A65F-0040963251E5}"},
 		{u"Msxml2.SAXXMLReader.6.0", u"{88D96A0C-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.SAXAttributes.6.0", u"{88D96A0E-F192-11D4-A65F-0040963251E5}"},
-		{u"Msxml2.MXXMLWriter.6.0", u"{88D96A0F-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.MXNamespaceManager.6.0", u"{88D96A11-F192-11D4-A65F-0040963251E5}"}};
+		{u"Msxml2.MXXMLWriter.6.0", u"{88D96A0F-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.MXNamespaceManager.6.0", u"{88D96A11-F192-11D4-A65F-0040963251E5}"},
+		{u"device", u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}"}};
 	for (const auto &[name, clsid] : names) {
 		const std::u16string path = std::u16string(name) + u"\\CLSID";
 		if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + path)))
