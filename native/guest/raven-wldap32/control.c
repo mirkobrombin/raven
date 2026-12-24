@@ -288,3 +288,16 @@ static INT read_view(LDAP *ld, void *const *controls, ULONG *target, ULONG *coun
 		*context = take_part(&value, OCTETS_TAG, &found) ? value_of(&found) : NULL;
 	return report(connection_of(ld), LDAP_SUCCESS);
 }
+
+INT __cdecl ldap_create_vlv_controlW(PLDAP ld, PLDAPVLVInfo view, UCHAR critical, PLDAPControlW *out) { return make_view(ld, view, critical, (void **)out, FALSE); }
+INT __cdecl ldap_create_vlv_controlA(PLDAP ld, PLDAPVLVInfo view, UCHAR critical, PLDAPControlA *out) { return make_view(ld, view, critical, (void **)out, TRUE); }
+
+INT __cdecl ldap_parse_vlv_controlW(PLDAP ld, PLDAPControlW *controls, PULONG target, PULONG count, PBERVAL *context, PINT result)
+{
+	return read_view(ld, (void **)controls, target, count, context, result, FALSE);
+}
+
+INT __cdecl ldap_parse_vlv_controlA(PLDAP ld, PLDAPControlA *controls, PULONG target, PULONG count, PBERVAL *context, PINT result)
+{
+	return read_view(ld, (void **)controls, target, count, context, result, TRUE);
+}
