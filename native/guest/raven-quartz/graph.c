@@ -369,3 +369,92 @@ static HRESULT join_filter(IPin *pin, IBaseFilter *filter)
 	}
 	return status;
 }
+
+/* How a stream was rendered, with what is known of the others of the same filter. */
+static HRESULT sum_up(HRESULT all, HRESULT one, BOOL first)
+{
+	const BOOL silent = one == VFW_E_NO_AUDIO_HARDWARE;
+	if (first)
+		return one;
+	if (SUCCEEDED(all) && SUCCEEDED(one))
+		return all == S_OK ? one : all;
+	if (FAILED(all) && FAILED(one))
+		return all;
+	return silent || all == VFW_E_NO_AUDIO_HARDWARE ? VFW_S_AUDIO_NOT_RENDERED : VFW_S_PARTIAL_RENDER;
+}
+
+/* Renders whatever comes out of a filter; a filter that shows the media itself has nothing more to render. */
+static HRESULT render_outputs(graph *self, IBaseFilter *filter, BOOL only_existing)
+{
+	HRESULT status = S_OK;
+	ULONG skipped = 0;
+	BOOL first = TRUE;
+	IPin *pin;
+	while (!self->aborted && (pin = pin_at(filter, PINDIR_OUTPUT, FALSE, skipped))) {
+		const HRESULT one = render(self, pin, only_existing);
+		if (FAILED(one))
+			++skipped;
+		status = sum_up(status, one, first);
+		first = FALSE;
+		IPin_Release(pin);
+	}
+	return self->aborted ? E_ABORT : status;
+}
+
+/* Adds a new filter after the pin and renders what comes out of it; the filter is gone again when that fails. */
+static HRESULT render_through(graph *self, IPin *pin, IBaseFilter *filter, const WCHAR *name, BOOL only_existing)
+{
+	HRESULT status = add(self, filter, name);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = join_filter(pin, filter)))
+		status = render_outputs(self, filter, only_existing);
+	if (FAILED(status))
+		remove_filter(self, filter);
+	return status;
+}
+
+/* The filters every system has for a kind of media. */
+static HRESULT own_filter(const AM_MEDIA_TYPE *type, IBaseFilter **out, const WCHAR **name)
+{
+	if (same(&type->majortype, &MEDIATYPE_Stream)) {
+		*name = L"AVI Splitter";
+		return make_splitter(&CLSID_AviSplitter, &IID_IBaseFilter, (void **)out);
+	}
+	if (same(&type->majortype, &MEDIATYPE_Video)) {
+		*name = L"Video Renderer";
+		return make_video_renderer(&CLSID_VideoRendererDefault, &IID_IBaseFilter, (void **)out);
+	}
+	if (same(&type->majortype, &MEDIATYPE_Audio)) {
+		*name = L"Default DirectSound Device";
+		return make_sound_renderer(&IID_IBaseFilter, (void **)out);
+	}
+	return VFW_E_CANNOT_RENDER;
+}
+
+static HRESULT first_type(IPin *pin, AM_MEDIA_TYPE **out)
+{
+	IEnumMediaTypes *types;
+	HRESULT status = IPin_EnumMediaTypes(pin, &types);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	status = IEnumMediaTypes_Next(types, 1, out, NULL);
+	IEnumMediaTypes_Release(types);
+	return status;
+}
+
+static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *type)
+{
+	HRESULT status = VFW_E_CANNOT_RENDER;
+	ULONG index;
+	CLSID identity;
+	for (index = 0; FAILED(status) && !self->aborted && registered_filter(type, index, &identity) == S_OK; ++index) {
+		IBaseFilter *filter;
+		if (FAILED(CoCreateInstance(&identity, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&filter)))
+			continue;
+		status = render_through(self, pin, filter, NULL, FALSE);
+		IBaseFilter_Release(filter);
+	}
+	return status;
+}
