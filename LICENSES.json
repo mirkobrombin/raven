@@ -213,6 +213,8 @@
         "native/guest/raven-dmusic/main.c",
         "native/guest/raven-dmusic/midi_file.c",
         "native/guest/raven-dmusic/music.h",
+        "native/guest/raven-dmusic/names.c",
+        "native/guest/raven-dmusic/names.def",
         "native/guest/raven-dmusic/notes.c",
         "native/guest/raven-dmusic/path.c",
         "native/guest/raven-dmusic/performance.c",
