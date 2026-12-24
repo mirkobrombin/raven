@@ -94,3 +94,85 @@ static HRESULT WINAPI track_begin(IDirectMusicTrack8 *self, IDirectMusicSegmentS
 	*data = memory ? LocalAlloc(LPTR, memory) : NULL;
 	return memory && !*data ? E_OUTOFMEMORY : S_OK;
 }
+
+static HRESULT WINAPI track_end(IDirectMusicTrack8 *self, void *data)
+{
+	if (of_track(self)->type->memory)
+		LocalFree(data);
+	return S_OK;
+}
+
+static HRESULT WINAPI track_play(IDirectMusicTrack8 *face, void *data, MUSIC_TIME from, MUSIC_TIME to, MUSIC_TIME offset, DWORD flags,
+	IDirectMusicPerformance *performance, IDirectMusicSegmentState *given, DWORD id)
+{
+	track *const self = of_track(face);
+	const playing how = {known(performance, &performance_kind), state_of((IUnknown *)given), id, offset};
+	DWORD index;
+	if (!how.performance || !how.state)
+		return E_POINTER;
+	if (self->off || flags & DMUS_TRACKF_PLAY_OFF || (self->type->leading && !how.state->control))
+		return S_OK;
+	if (self->type->run && data)
+		self->type->run(self, data, from, to, flags, &how);
+	if (!self->type->play)
+		return S_OK;
+	if (self->type->lasting && flags & (DMUS_TRACKF_START | DMUS_TRACKF_SEEK | DMUS_TRACKF_DIRTY)) {
+		const void *const before = item_at(self, from - 1, NULL);
+		const MUSIC_TIME *const now = item_at(self, from, NULL);
+		if (before && (!now || *now != from))
+			self->type->play(self, before, from, &how);
+	}
+	for (index = 0; index < self->count; ++index) {
+		const MUSIC_TIME at = time_of(self, index);
+		if (at >= to)
+			break;
+		if (at >= from)
+			self->type->play(self, item_of(self, index), at, &how);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI track_supported(IDirectMusicTrack8 *face, REFGUID type)
+{
+	const track *const self = of_track(face);
+	const GUID *const *param;
+	if (!type)
+		return E_POINTER;
+	if (same(type, self->type->kind.identity))
+		return S_OK;
+	for (param = self->type->params; param && *param; ++param)
+		if (same(type, *param))
+			return S_OK;
+	return DMUS_E_TYPE_UNSUPPORTED;
+}
+
+static HRESULT WINAPI track_get(IDirectMusicTrack8 *face, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	track *const self = of_track(face);
+	if (!type)
+		return E_POINTER;
+	if (track_supported(face, type) != S_OK || !self->type->get)
+		return DMUS_E_GET_UNSUPPORTED;
+	if (next)
+		*next = 0;
+	return self->off ? DMUS_E_TYPE_DISABLED : self->type->get(self, type, time, next, param);
+}
+
+static HRESULT WINAPI track_set(IDirectMusicTrack8 *face, REFGUID type, MUSIC_TIME time, void *param)
+{
+	track *const self = of_track(face);
+	if (!type)
+		return E_POINTER;
+	if (track_supported(face, type) != S_OK || !self->type->set)
+		return DMUS_E_SET_UNSUPPORTED;
+	return self->type->set(self, type, time, param);
+}
+
+static HRESULT WINAPI track_type(IDirectMusicTrack8 *self, REFGUID type)
+{
+	(void)self, (void)type;
+	/* The performance tells of the segments itself. */
+	return S_OK;
+}
+
+static IDirectMusicTrack *new_of_kind(const track_kind *type);
