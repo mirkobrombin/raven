@@ -622,3 +622,50 @@ void deliver_segment(pin *self, REFERENCE_TIME start, REFERENCE_TIME stop, doubl
 	if (self->peer)
 		IPin_NewSegment(self->peer, start, stop, rate);
 }
+
+/* ---- making and freeing ---- */
+
+pin *add_pin(filter *owner, SIZE_T size, PIN_DIRECTION direction, const WCHAR *name, const pin_class *class)
+{
+	pin *const made = LocalAlloc(LPTR, size);
+	pin **grown = made ? LocalAlloc(LPTR, (owner->count + 1) * sizeof *grown) : NULL;
+	if (!grown) {
+		LocalFree(made);
+		return NULL;
+	}
+	made->face.lpVtbl = &face_table;
+	made->input.lpVtbl = &input_table;
+	made->quality.lpVtbl = &quality_table;
+	made->owner = owner;
+	made->class = class;
+	made->direction = direction;
+	made->rate = 1.0;
+	made->stop = MAXLONGLONG;
+	lstrcpynW(made->name, name, ARRAYSIZE(made->name));
+	EnterCriticalSection(&owner->lock);
+	memcpy(grown, owner->pins, owner->count * sizeof *grown);
+	grown[owner->count] = made;
+	LocalFree(owner->pins);
+	owner->pins = grown;
+	++owner->count;
+	++owner->version;
+	LeaveCriticalSection(&owner->lock);
+	return made;
+}
+
+void remove_pins(filter *owner, ULONG first)
+{
+	while (owner->count > first) {
+		pin *const old = owner->pins[--owner->count];
+		if (old->peer) {
+			IPin *const peer = old->peer;
+			IPin_AddRef(peer);
+			leave(old);
+			IPin_Disconnect(peer);
+			IPin_Release(peer);
+		}
+		old->retired = owner->retired;
+		owner->retired = old;
+		++owner->version;
+	}
+}
