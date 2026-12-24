@@ -136,7 +136,8 @@ add_custom_target(a64_cases ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/a64_cases.tx
 add_test(NAME translate_a64_emitter COMMAND a64_emitter_test ${CMAKE_CURRENT_BINARY_DIR}/a64_cases.txt)
 set_tests_properties(translate_a64_emitter PROPERTIES TIMEOUT 30)
 
-# What CPUID and XGETBV tell translated code (cpuid_check.h); also run in a vCPU by native/hvf's hvf_cpuid_test.
+# What CPUID and XGETBV tell translated code (cpuid_check.h); also run in a vCPU by native/hvf's hvf_cpuid_test. This test and the two
+# after it return 77 on a CPU without FEAT_AFP, where a runtime refuses to start in this process.
 add_executable(cpuid_test cpuid_test.cpp)
 target_link_libraries(cpuid_test PRIVATE raven_translate)
 add_test(NAME translate_cpuid COMMAND cpuid_test)
@@ -151,6 +152,7 @@ target_link_libraries(runtime_test PRIVATE raven_translate_test_process)
 add_dependencies(runtime_test translate_guests)
 add_test(NAME translate_runtime COMMAND runtime_test ${GUEST})
 set_tests_properties(translate_runtime PROPERTIES TIMEOUT 60)
+set_tests_properties(translate_cpuid translate_xsave translate_runtime PROPERTIES SKIP_RETURN_CODE 77)
 
 # The translator's semantics against an x86-64 CPU: on a Mac, Rosetta runs the x86-64 build of the oracle, held to an x86 CPU where
 # Rosetta differs (testdata/x86_silicon.txt); also run in a vCPU by native/hvf's hvf_integer_test. Elsewhere this needs an x86-64

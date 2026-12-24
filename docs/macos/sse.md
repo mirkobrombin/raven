@@ -59,7 +59,8 @@ docs/macos/sse-data/flags_probe_x86.txt` is empty).
 - **FEAT_AFP is required.** A runtime without a runner refuses to start when `hw.optional.arm.FEAT_AFP` (on Linux, HWCAP2_AFP) is 0,
   and a vCPU refuses to be created when its ID_AA64MMFR1_EL1.AFP (bits 47:44) is 0, each with an error naming FEAT_AFP: without it
   FPCR.AH reads as zero and SSE would quietly follow Arm. `Runtime::host_has_afp` and `Vcpu::id_aa64mmfr1_override` let the tests
-  simulate a CPU without it (PROVEN: runtime_test `no FEAT_AFP, no runtime: ok`, `hvf_sse` passes its refusal check).
+  simulate a CPU without it (PROVEN: runtime_test `no FEAT_AFP, no runtime: ok`, `hvf_sse` passes its refusal check). On such a CPU,
+  a Neoverse N2 for one, CTest reports `translate_cpuid`, `translate_xsave` and `translate_runtime` as skipped.
 - **FEAT_AFP is there in both runners.**
   - PROVEN: `sysctl hw.optional.arm.FEAT_AFP` prints 1.
   - In a vCPU, ID_AA64MMFR1_EL1.AFP reads 1 (`hv_vcpu_get_sys_reg`: `mmfr1 100011312000 afp=1`), and `HV_REG_FPCR` written as

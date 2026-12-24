@@ -49,6 +49,10 @@ template <typename T> T at(const uint8_t *image, size_t offset)
 // XSTATE_BV at 512 and the upper halves of YMM0-YMM15 at 576. The requested-feature bitmap is EDX:EAX and XCR0.
 int main()
 {
+	if (!Runtime::host_has_afp()) {
+		std::printf("skipped: this CPU lacks FEAT_AFP, which translated code in this process needs\n");
+		return 77;
+	}
 	Snippets memory;
 	JitCodeCache cache(4 << 20);
 	Runtime runtime(memory, cache, TranslatorOptions{});

@@ -475,7 +475,6 @@ static void refuses_a_cpu_without_afp()
 	}
 	Runtime::host_has_afp = real;
 	check(refused, "a runtime started on a CPU without FEAT_AFP");
-	check(Runtime::host_has_afp(), "this CPU reports no FEAT_AFP");
 }
 
 int main(int argc, char **argv)
@@ -485,6 +484,10 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	guests = argv[1];
+	if (!Runtime::host_has_afp()) {
+		std::printf("skipped: this CPU lacks FEAT_AFP, which translated code in this process needs\n");
+		return 77;
+	}
 	const std::pair<const char *, std::function<void()>> cases[] = {
 		{"return_client", returns_its_status},
 		{"entry, hardware TSO", [] { sums_its_loop(MemoryOrdering::hardware); }},

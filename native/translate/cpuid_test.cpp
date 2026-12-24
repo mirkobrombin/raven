@@ -43,6 +43,10 @@ public:
 // CPUID and XGETBV as translated x64 code sees them in this process (cpuid_check.h has the rules).
 int main()
 {
+	if (!Runtime::host_has_afp()) {
+		std::printf("skipped: this CPU lacks FEAT_AFP, which translated code in this process needs\n");
+		return 77;
+	}
 	Snippets memory;
 	JitCodeCache cache(4 << 20);
 	Runtime runtime(memory, cache, TranslatorOptions{});
