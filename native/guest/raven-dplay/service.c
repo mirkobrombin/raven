@@ -187,3 +187,73 @@ HRESULT change_data(session *self, BOOL group, DPID id, const void *data, DWORD 
 }
 
 /* ---- messages ---- */
+
+static HRESULT post_any(session *self, DPID from, DPID to, DWORD flags, const void *data, DWORD size, WORD command)
+{
+	const member *one;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = state_of(self))) {
+		one = player_of(self, from);
+		if (!one || !(one->flags & IS_LOCAL) || (one->flags & IS_SYSTEM))
+			status = DPERR_INVALIDPLAYER;
+		else if (to && (!(one = member_of(self, to)) || one->awaited || (one->flags & IS_SYSTEM)))
+			status = DPERR_INVALIDPLAYER;
+		else
+			status = send_to_group(self, to, from, data, size, (flags & DPSEND_GUARANTEED) != 0, command);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT post_message(session *self, DPID from, DPID to, DWORD flags, const void *data, DWORD size)
+{
+	return data && size ? post_any(self, from, to, flags, data, size, 0) : DPERR_INVALIDPARAMS;
+}
+
+HRESULT post_chat(session *self, DPID from, DPID to, DWORD flags, const WCHAR *text)
+{
+	return post_any(self, from, to, flags, text, text ? (lstrlenW(text) + 1) * sizeof *text : 0, CHAT);
+}
+
+/* ---- the way of a lobby ---- */
+
+HRESULT connect_session(session *self, const DPLCONNECTION *how, BOOL narrow, DWORD flags)
+{
+	enum { LOOKS = 5, LOOK_FOR = 1000 };
+	found_session *list = NULL;
+	const found_session *one = NULL;
+	DPSESSIONDESC2 about;
+	WCHAR *name, *password;
+	HRESULT status;
+	int look;
+	(void)flags;
+	if (!how || !how->lpSessionDesc)
+		return DPERR_INVALIDPARAMS;
+	about = *how->lpSessionDesc;
+	name = widen(about.lpszSessionName, narrow);
+	password = widen(about.lpszPassword, narrow);
+	if (!same(&how->guidSP, &GUID_NULL) && !same(&how->guidSP, &DPSPGUID_TCPIP))
+		status = DPERR_UNAVAILABLE;
+	else
+		status = how->lpAddress ? use_address(self, how->lpAddress) : (self->ready = TRUE, DP_OK);
+	if (SUCCEEDED(status) && (how->dwFlags & DPLCONNECTION_CREATESESSION))
+		status = open_session(self, &about, name, password, DPOPEN_CREATE);
+	else if (SUCCEEDED(status)) {
+		/* The host may still be starting. */
+		for (look = 0; look < LOOKS && !one && SUCCEEDED(status); ++look) {
+			free_found(list);
+			status = find_sessions(self, &about.guidApplication, password, DPENUMSESSIONS_ALL | DPENUMSESSIONS_PASSWORDREQUIRED, LOOK_FOR, &list);
+			for (one = list; one && !same(&about.guidInstance, &GUID_NULL) && !same(&one->about.guidInstance, &about.guidInstance); one = one->next)
+				;
+		}
+		if (one)
+			about.guidInstance = one->about.guidInstance;
+		if (SUCCEEDED(status))
+			status = one ? open_session(self, &about, NULL, password, DPOPEN_JOIN) : DPERR_NOSESSIONS;
+		free_found(list);
+	}
+	give_back(name);
+	give_back(password);
+	return status;
+}
