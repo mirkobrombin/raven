@@ -139,6 +139,7 @@
         "native/guest/raven-mapi32/ravenhost64.def",
         "native/guest/raven-mapi32/send.c",
         "native/guest/raven-mapi32/simple.c",
+        "native/guest/raven-tapi32/telephony.h",
         "native/guest/raven-xaudio2/effects.c",
         "native/guest/raven-xaudio2/engine.c",
         "native/guest/raven-xaudio2/fx.c",
