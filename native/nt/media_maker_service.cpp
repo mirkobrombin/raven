@@ -172,3 +172,91 @@ uint32_t state_code(MediaEncoder::State state)
 int64_t nanoseconds(int64_t units) { return units < 0 || units > INT64_MAX / 100 ? -1 : units * 100; }
 
 }
+
+// The calls of raven_media.h that make a file.
+void register_media_maker_service(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	const auto wake = context.threads.remote_nudge();
+	registry.add("RavenMediaMake", 4, [&objects, wake](ApiCall &call) {
+		const auto event = objects.object_as<EventObject>(call[3]);
+		const auto file = element_of(call.u32(0));
+		const uint32_t count = call.u32(2);
+		call.ret(0);
+		if (!event || !file || !count || count > most_tracks) {
+			call.set_last_error(!event ? 6 : file ? 87 : 50);
+			return;
+		}
+		std::vector<MediaTrack> tracks;
+		auto movie = std::make_shared<GuestMovie>();
+		for (uint32_t index = 0; index < count; ++index) {
+			const auto wanted = call.load<RavenMediaTrack>(call[1] + index * sizeof(RavenMediaTrack));
+			const auto track = track_of(wanted);
+			if (!track) {
+				call.set_last_error(50);
+				return;
+			}
+			tracks.push_back(*track);
+			movie->given.push_back(wanted.given);
+		}
+		movie->encoder = MediaEncoder::open(*file, tracks, [event, wake] {
+			event->set_state(true);
+			wake();
+		});
+		const auto made = movie->encoder ? objects.add_object(movie) : decltype(objects.add_object(movie)){};
+		if (!movie->encoder || made.status)
+			call.set_last_error(movie->encoder ? 8 : 50);
+		else
+			call.ret(made.value);
+	});
+	// A call on a file, which gets it only for a handle of one.
+	const auto add = [&registry, &objects](const char *name, uint32_t words, uint32_t refused, auto handler) {
+		registry.add(name, words, [&objects, refused, handler](ApiCall &call) {
+			const auto movie = objects.object_as<GuestMovie>(call[0]);
+			if (!movie) {
+				call.set_last_error(6);
+				call.ret(refused);
+				return;
+			}
+			handler(call, *movie);
+		});
+	};
+	add("RavenMediaPut", 4, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMovie &movie) {
+		const auto about = call.load<RavenMediaSampleAbout>(call[2]);
+		if (about.size > largest_sample) {
+			call.set_last_error(87);
+			call.ret(RAVEN_MEDIA_FAILED);
+			return;
+		}
+		const uint32_t track = call.u32(1);
+		MediaSample sample{nanoseconds(about.time), nanoseconds(about.duration), about.key != 0, about.gap != 0,
+			about.size ? call.read(call[3], about.size) : std::vector<uint8_t>{}};
+		if (track < movie.given.size() && movie.given[track].video)
+			picture_for_gstreamer(sample.bytes, movie.given[track].format, movie.given[track].width, movie.given[track].height);
+		call.ret(state_code(movie.encoder->write(track, sample)));
+	});
+	add("RavenMediaEnd", 2, 0, [](ApiCall &call, GuestMovie &movie) {
+		movie.encoder->end(call.u32(1));
+		call.ret(1);
+	});
+	add("RavenMediaMade", 4, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMovie &movie) {
+		if (!movie.next) {
+			MediaEncoder::Piece piece;
+			const auto state = movie.encoder->take(piece);
+			if (state != MediaEncoder::State::ready) {
+				call.ret(state_code(state));
+				return;
+			}
+			movie.next = std::move(piece);
+		}
+		const RavenMediaRange range{movie.next->offset, uint32_t(movie.next->bytes.size()), 0};
+		call.write(call[1], {reinterpret_cast<const uint8_t *>(&range), sizeof range});
+		if (call[2] && call.u32(3) >= range.length) {
+			call.write(call[2], movie.next->bytes);
+			movie.next.reset();
+		}
+		call.ret(RAVEN_MEDIA_READY);
+	});
+}
+
+}
