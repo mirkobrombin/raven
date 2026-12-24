@@ -94,3 +94,93 @@ typedef struct service {
 	SQLHANDLE real;
 	LONG uses;
 } service;
+
+typedef struct {
+	handle base;
+	SQLUINTEGER version, pooling, match;
+	struct connection *connections;
+	service *services;
+	/* Where SQLDataSources and SQLDrivers are. */
+	int source, sources, kind;
+} environment;
+
+/* An attribute set before there was a driver to give it to. */
+typedef struct saved {
+	struct saved *next;
+	SQLINTEGER attribute, length;
+	SQLPOINTER value;
+	/* In UTF-16, when the value is a text. */
+	WCHAR *text;
+} saved;
+
+typedef struct connection {
+	handle base;
+	struct connection *next;
+	environment *home;
+	service *service;
+	BOOL connected, browsing;
+	saved *attributes;
+	struct statement *statements;
+	struct descriptor *descriptors;
+	SQLUINTEGER trace, cursors;
+	WCHAR *trace_file;
+} connection;
+
+typedef struct descriptor {
+	handle base;
+	struct descriptor *next;
+	connection *line;
+	/* Whether it belongs to a statement, which frees it. */
+	BOOL owned;
+} descriptor;
+
+enum progress { ALLOCATED, PREPARED, EXECUTED, FETCHED, NEEDS_DATA };
+
+typedef struct statement {
+	handle base;
+	struct statement *next;
+	connection *line;
+	enum progress progress;
+	BOOL prepared;
+	/* The descriptors that the driver made with it: application row and parameter, implementation row and parameter. */
+	descriptor *parts[4];
+	/* What a driver of ODBC 2 is only told with each fetch: the rows of one, and where their count and their states go. */
+	SQLULEN rowset, *fetched;
+	SQLUSMALLINT *states;
+} statement;
+
+void *take_memory(SIZE_T size);
+void free_memory(void *memory);
+extern CRITICAL_SECTION list_lock;
+
+/* text.c */
+WCHAR *widen(const void *text, SQLINTEGER length, BOOL wide);
+WCHAR *copy_wide(const WCHAR *text);
+/* A text on its way to a driver of the other width; the lengths count characters, or bytes where the function does. */
+typedef struct {
+	void *text;
+	SQLINTEGER length;
+	void *made;
+} passed;
+BOOL pass_text(passed *self, const void *text, SQLINTEGER length, BOOL from_wide, BOOL to_wide);
+void drop_text(passed *self);
+/* A text on its way back: the driver writes into `at`, of `room` characters. */
+typedef struct {
+	void *at;
+	SQLINTEGER room;
+	void *made;
+} awaited;
+BOOL await_text(awaited *self, void *out, SQLINTEGER room, BOOL from_wide, BOOL to_wide);
+/* Gives the program what the driver wrote; returns the length in characters of the program's width, and FALSE in `whole` when it was cut. */
+SQLINTEGER give_text(awaited *self, void *out, SQLINTEGER room, SQLINTEGER length, BOOL to_wide, BOOL *whole);
+SQLINTEGER put_text(const WCHAR *text, void *out, SQLINTEGER room, BOOL wide, BOOL *whole);
+
+/* driver.c */
+driver *load_driver(const WCHAR *path);
+void leave_driver(driver *self);
+
+/* diagnose.c */
+SQLRETURN fail(handle *self, enum trouble what);
+SQLRETURN warn(handle *self, enum trouble what);
+SQLRETURN leave(handle *self, SQLRETURN result);
+void clear_notes(handle *self);
