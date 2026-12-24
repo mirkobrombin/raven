@@ -180,3 +180,51 @@ HRESULT wait_pace(pacer *self, const pin *input, REFERENCE_TIME time);
 void end_pace(pacer *self, const pin *input);
 
 /* ---- clocks ---- */
+
+/* The events and semaphores that a clock sets once it shows their time. */
+typedef struct alarm alarm;
+typedef struct {
+	REFERENCE_TIME (*now)(void *owner);
+	void *owner;
+	CRITICAL_SECTION lock;
+	HANDLE news, thread;
+	alarm *first;
+	BOOL leaving;
+} alarms;
+
+void open_alarms(alarms *self, REFERENCE_TIME (*now)(void *owner), void *owner);
+void close_alarms(alarms *self);
+/* A period of zero makes an event that is set once, another one a semaphore that is released again and again. */
+HRESULT add_alarm(alarms *self, REFERENCE_TIME time, REFERENCE_TIME period, HANDLE handle, DWORD_PTR *cookie);
+HRESULT remove_alarm(alarms *self, DWORD_PTR cookie);
+/* The time since the system started, in 100 ns and as fine as the system counts. */
+REFERENCE_TIME system_time(void);
+
+/* ---- the objects ---- */
+
+HRESULT make_allocator(IMemAllocator **out);
+HRESULT make_system_clock(REFIID iid, void **out);
+HRESULT make_graph(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_reader(REFIID iid, void **out);
+HRESULT make_splitter(REFCLSID identity, REFIID iid, void **out);
+HRESULT make_sound_renderer(REFIID iid, void **out);
+HRESULT make_video_renderer(REFCLSID identity, REFIID iid, void **out);
+/* Positions in seconds, a part of an object that has IMediaSeeking as well. */
+typedef struct {
+	IMediaPosition position;
+	/* Not counted, as it is the whole object. */
+	IUnknown *outer;
+} seconds;
+void make_seconds(seconds *self, IUnknown *outer);
+/* Seeking for a renderer, which asks the filter above its input pin: `outer` is the renderer, and the IUnknown given is the inner one. */
+HRESULT make_pass_through(IUnknown *outer, IPin *input, IUnknown **out);
+/* Hands a new filter to the caller who asked for one of its interfaces. */
+static inline HRESULT hand_over(filter *made, REFIID iid, void **out)
+{
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	status = query_filter(made, iid, out);
+	release_filter(made);
+	return status;
+}
