@@ -1,0 +1,5 @@
+; The addresses of DirectPlay 8 had a library of their own, which only leads to dpnet.dll.
+EXPORTS
+	DirectPlay8AddressCreate = dpnet.DirectPlay8AddressCreate
+	DllCanUnloadNow = dpnet.DllCanUnloadNow PRIVATE
+	DllGetClassObject = dpnet.DllGetClassObject PRIVATE
