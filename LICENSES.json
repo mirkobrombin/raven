@@ -199,6 +199,7 @@
         "native/guest/raven-evr/presenter.c",
         "native/guest/raven-evr/renderer.c",
         "native/guest/raven-evr/sample.c",
+        "native/guest/raven-quartz/quartz.h",
         "native/guest/raven-mf/clock.c",
         "native/guest/raven-mf/devices.c",
         "native/guest/raven-mf/grabber.c",
