@@ -1,10 +1,13 @@
-What native/translate/testdata/x86_fault_replay.c printed for the 33128 cases of memory_fault_test on an AMD EPYC 9V74 (family 25,
-raven-macos-bench run 51594412972) and an EPYC 9V45 (family 26, run 51594403707), the same text from both:
-a case or a kind of case, how the CPU differs from the translator, in how many cases. gN, vN and mN are general registers, vectors and
-bytes of the test's memory, with what they hold where that is not what they held before the instruction.
+What native/translate/testdata/x86_fault_replay.c printed for the 42465 cases of memory_fault_test on an AMD Ryzen 9 3900X. An EPYC 9V74
+(raven-macos-bench run 51594412972) and an EPYC 9V45 (run 51594403707) printed the same about the 33128 that a page's protection changes, but
+for 63 of ldmxcsr and vldmxcsr, which raised #GP there: the test had them load reserved bits then.
+Each line has a case or a kind of case, how the CPU differs from the translator, in how many cases. gN, vN and mN are general registers, vectors and
+bytes of the test's memory, with what they hold where that is not what they held before the instruction. "The translator nothing" and
+"the translator #" are operands wrong in the top byte of their address alone, which the CPU under memory_fault_test ignores.
 
-33128 cases, 19613 page faults, 19379 of them in the translator too, 19354 of those with the same state
+42465 cases, 19613 page faults, 19379 of them in the translator too, 19354 of those with the same state
 3518 #GP, 3518 of them in the translator too, 3518 of those with the same state
+9337 cases no page changes, 6260 with the same end in the translator, 6260 of those with the same state
 lock btc 0	the translator's address is 6 from the CPU's	6
 lock btc 0	the translator's address is 3 from the CPU's	2
 lock btc 0	faults, and not in the translator	32
@@ -43,7 +46,6 @@ bt 0	the translator's address is 4 from the CPU's	1
 lock btr 0	the translator's address is 7 from the CPU's	6
 lock btr 0	the translator's address is 4 from the CPU's	2
 btr 0	the translator's address is 4 from the CPU's	6
-ldmxcsr 0	#GP for what it loads	54
 frstor 0	the translator's address is -54 from the CPU's	1
 fnstenv fs:[rax + 4*r8], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m349=00 m34b=00 m34d=00 m350=00, unlike no fault	1
 fnstenv 0	the translator's address is -14 from the CPU's	4
@@ -113,5 +115,110 @@ fnstenv [rip - 0x3edbe3c], its end read-only	at the fault the CPU has, the trans
 fnstenv [rip - 0x3edbe3c], both its pages read-only	going on after the fault leaves m3ff=00 m400=00 m401=00 m403=00 m405=00 m407=00 m40a=00, unlike no fault	1
 vmaskmovdqu	the translator's address is 3 from the CPU's	7
 vgatherdps ymm1, dword ptr [r9 + 4*ymm3], ymm2, its end unreadable	at the fault the CPU has v1= 5871cba6b06c4e09 c02e631b2117d91d 4050b538403ed22f c04549a1c018340f v2= 0 0 c06bdcd4c0244487 c0413f61402b9f80, the translator v1= 5871cba6b06c4e09 c02e631b2117d91d 4050b538403ed22f c04549a1c018340f v2= 0 400ec97e00000000 c06bdcd4c0244487 c0413f61402b9f80	1
-vldmxcsr 0	#GP for what it loads	9
 maskmovdqu	the translator's address is 1 from the CPU's	9
+not canonical, gs:rdi	#GP, the translator nothing	35
+not canonical, rdi	#GP, the translator nothing	88
+not canonical, r15	#GP, the translator nothing	78
+not canonical, gs:rsp	#GP, the translator nothing	20
+not canonical, r10	#GP, the translator nothing	88
+not canonical, gs:r8	#GP, the translator nothing	18
+not canonical, fs:rsi	#GP, the translator nothing	30
+not canonical, fs:r15	#GP, the translator nothing	34
+not canonical, rbx	#GP, the translator nothing	110
+not canonical, rdx	#GP, the translator nothing	89
+not canonical, gs:rdx	#GP, the translator nothing	25
+not canonical, rcx	#GP, the translator nothing	85
+not canonical, rax	#GP, the translator nothing	106
+not canonical, rbp	#SS, the translator nothing	78
+not canonical, rsp	#SS, the translator nothing	55
+not canonical, gs:r10	#GP, the translator nothing	28
+not canonical, r9	#GP, the translator nothing	1018
+not canonical, gs:rbx	#GP, the translator nothing	26
+not canonical, gs:r14	#GP, the translator nothing	24
+not canonical, r8	#GP, the translator nothing	74
+not canonical, fs:rdi	#GP, the translator nothing	29
+not canonical, r10	#GP, the translator #	1
+not canonical, r12	#GP, the translator nothing	49
+not canonical, r13	#GP, the translator nothing	67
+not canonical, fs:r14	#GP, the translator nothing	28
+not canonical, gs:rbp	#GP, the translator nothing	20
+not canonical, fs:rsp	#GP, the translator nothing	14
+not canonical, gs:no base	#GP, the translator nothing	11
+not canonical, rsi	#GP, the translator nothing	97
+not canonical, fs:r12	#GP, the translator nothing	17
+not canonical, fs:rax	#GP, the translator nothing	22
+not canonical, r14	#GP, the translator nothing	88
+not canonical, no base	#GP, the translator nothing	18
+not canonical, r11	#GP, the translator nothing	81
+not canonical, fs:rdx	#GP, the translator nothing	29
+not canonical, fs:r11	#GP, the translator #	1
+not canonical, rax	#GP, the translator #	1
+not canonical, fs:rbx	#GP, the translator nothing	20
+not canonical, gs:rsi	#GP, the translator nothing	28
+not canonical, r13	#GP, the translator #	1
+not canonical, fs:rcx	#GP, the translator nothing	20
+not canonical, fs:r13	#GP, the translator nothing	28
+not canonical, gs:r12	#GP, the translator nothing	20
+not canonical, fs:r10	#GP, the translator #	1
+not canonical, fs:r11	#GP, the translator nothing	24
+not canonical, gs:rcx	#GP, the translator nothing	21
+not canonical, gs:rax	#GP, the translator nothing	17
+not canonical, fs:r10	#GP, the translator nothing	21
+not canonical, fs:rbp	#GP, the translator nothing	21
+not canonical, fs:r9	#GP, the translator nothing	16
+not canonical, gs:r13	#GP, the translator nothing	23
+not canonical, gs:r11	#GP, the translator nothing	27
+not canonical, r8	#GP, the translator #	1
+not canonical, gs:r9	#GP, the translator nothing	20
+not canonical, fs:no base	#GP, the translator nothing	5
+not canonical, gs:r15	#GP, the translator nothing	17
+not canonical, gs:r15	#GP, the translator #	1
+not canonical, fs:r8	#GP, the translator nothing	14
+not canonical, gs:r11	#GP, the translator #	1
+not canonical, es:rsi	#GP, the translator nothing	1
+not canonical, rdi	#GP, the translator #	1
+not canonical, rsi	#GP, the translator #	2
+not canonical, es:r9	#GP, the translator nothing	1
+not canonical, cs:rsp	#SS, the translator nothing	1
+not canonical, ss:rsi	#GP, the translator nothing	1
+not canonical, cs:r10	#GP, the translator nothing	1
+not canonical, ds:rdi	#GP, the translator nothing	1
+not canonical, ds:rbp	#SS, the translator nothing	1
+not canonical, r9	#GP, the translator #	1
+mov rax, [base 2], not canonical	#GP, the translator nothing	1
+mov rax, [base 5], not canonical	#SS, the translator nothing	1
+mov rax, [base 8], not canonical	#GP, the translator nothing	1
+mov rax, [base 11], not canonical	#GP, the translator nothing	1
+mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x26, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x2e, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x36, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x3e, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 5], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 5], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+ldmxcsr with bit 17	nothing, the translator #GP	1
+vldmxcsr with bit 17	nothing, the translator #GP	1

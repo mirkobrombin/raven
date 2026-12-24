@@ -5,7 +5,7 @@ runs under three orderings, each with fresh blocks and with blocks out of a cach
 core_regs (native/translate/runtime.cpp)
   -if (in_core || origin->state == Origin::State::saved)
   +if (origin->state == Origin::State::saved)
-  => memory_fault_test: 1386 1386 1386 1386 596 596 failures
+  => memory_fault_test: 1742 1742 1742 1742 860 860 failures
 
 region_regs (native/translate/runtime.cpp)
   -if (in_core || origin->state == Origin::State::saved)
@@ -20,12 +20,12 @@ carry (native/translate/runtime.cpp)
 run_restart (native/translate/runtime.cpp)
   -if (origin->state == Origin::State::fast_x87) {
   +if (false) {
-  => memory_fault_test: 295 295 335 335 0 0 failures; hvf_memory_fault_test: 335 failures at stage 2, 337 failures at stage 1
+  => memory_fault_test: 346 346 390 390 0 0 failures; hvf_memory_fault_test: 417 failures at stage 2, 419 failures at stage 1
 
 core_site (native/translate/runtime.cpp)
   -cpu.core_return - 4
   +cpu.core_return
-  => memory_fault_test: 50 50 50 50 50 50 failures
+  => memory_fault_test: 68 68 68 68 68 68 failures
 
 dropped (native/translate/runtime.cpp)
   +std::erase_if(placed, [&](const Placed &p) { return p.host == reinterpret_cast<uint64_t>(block->second->host); });
@@ -42,7 +42,7 @@ callee_saved (native/translate/translator.cpp)
 
 unaligned_mark (native/translate/translator.cpp)
   -mark(path.origin);
-  => memory_fault_test: 5469 5246 0 0 0 0 failures
+  => memory_fault_test: 5442 5219 0 0 0 0 failures
 
 carry_mark (native/translate/translator.cpp)
   -if (changed)
@@ -51,7 +51,7 @@ carry_mark (native/translate/translator.cpp)
 
 run_mark (native/translate/translator.cpp)
   -mark(here());
-  => memory_fault_test: 82 82 335 335 0 0 failures
+  => memory_fault_test: 133 133 390 390 0 0 failures
 
 region_mark (native/translate/translator.cpp)
   -mark(here());
@@ -60,7 +60,7 @@ region_mark (native/translate/translator.cpp)
 
 gate_return (native/translate/translator.cpp)
   -a.str(30, state_register, state_offset::core_return, 8);
-  => memory_fault_test: 1386 1386 1386 1386 596 596 failures
+  => memory_fault_test: 1742 1742 1742 1742 860 860 failures
 
 push_rsp (native/translate/translator.cpp)
   -read(operands[0], s0, operands[0].reg != rsp)
@@ -73,7 +73,7 @@ push_order (native/translate/translator.cpp)
   -a.mov(host_register[rsp], address_register);
   +a.sub_imm(host_register[rsp], host_register[rsp], 8);
   +ordered_access(value, host_register[rsp], 8, true);
-  => memory_fault_test: 210 0 0 0 0 0 failures
+  => memory_fault_test: 226 0 0 0 0 0 failures
 
 pop_mem (native/translate/translator.cpp)
   -target.value += 8;
@@ -84,7 +84,7 @@ pop_mem (native/translate/translator.cpp)
   +load_stack(s0, host_register[rsp]);
   +a.add_imm(host_register[rsp], host_register[rsp], 8);
   +write(target, s0);
-  => memory_fault_test: 33 0 33 0 33 0 failures
+  => memory_fault_test: 34 0 34 0 34 0 failures
 
 pop_base (native/translate/translator.cpp)
   -target.value += 8;
@@ -133,11 +133,11 @@ w_host (native/translate/runtime.cpp)
 w_rule (native/translate/runtime.cpp)
   -fault_write = write || origin->write;
   +fault_write = origin->write;
-  => memory_fault_test: 435 192 435 192 435 192 failures
+  => memory_fault_test: 452 192 452 192 452 192 failures
 
 w_push (native/translate/translator.cpp)
   -case Mnemonic::push: case Mnemonic::pop: case Mnemonic::call:
-  => memory_fault_test: 57 0 57 0 57 0 failures
+  => memory_fault_test: 66 0 66 0 66 0 failures
 
 w_cmp (native/translate/translator.cpp)
   -case Mnemonic::cmp: case Mnemonic::test: case Mnemonic::bt: case Mnemonic::mul:
@@ -210,7 +210,7 @@ a_handler (native/translate/translator.cpp)
 a_offset (native/translate/translator.cpp)
   -if (const uint32_t offset = static_cast<uint32_t>(at.offset) % multiple) {
   +if (const uint32_t offset = 0) {
-  => memory_fault_test: 214 214 214 214 214 214 failures
+  => memory_fault_test: 224 224 224 224 224 224 failures
 
 a_constant (native/translate/translator.cpp)
   -a.b(runtime_exit(ExitReason::fault));
@@ -220,14 +220,14 @@ a_constant (native/translate/translator.cpp)
 a_kind (native/translate/runtime.cpp)
   -operand_alignment(instruction) ? FaultKind::general_protection
   +false ? FaultKind::general_protection
-  => memory_fault_test: 3518 3518 3518 3518 3518 3518 failures
+  => memory_fault_test: 3519 3519 3519 3519 3519 3519 failures
 
 a_late (native/translate/translator.cpp)
   -check_alignment(memory, at);
   -a.ldr_v(target, at.base, at.offset, size);
   +a.ldr_v(target, at.base, at.offset, size);
   +check_alignment(memory, at);
-  => memory_fault_test: 1631 1631 1631 1631 1631 1631 failures
+  => memory_fault_test: 1632 1632 1632 1632 1632 1632 failures
 
 a_probe (native/translate/translator.cpp)
   -if (wide && !alignment)
@@ -264,6 +264,130 @@ a_forget_compare (native/translate/translator.cpp)
   +) {
   => memory_fault_test: 1 1 1 1 1 1 failures
 
+mx_none (native/translate/translator.cpp)
+  -a.lsr_imm(s1, s0, 16);
+  -a.cbnz(s1, runtime_exit(ExitReason::fault));
+  => memory_fault_test: 32 32 32 32 32 32 failures
+
+mx_bit (native/translate/translator.cpp)
+  -a.lsr_imm(s1, s0, 16);
+  +a.lsr_imm(s1, s0, 17);
+  => memory_fault_test: 2 2 2 2 2 2 failures
+
+mx_late (native/translate/translator.cpp)
+  -a.lsr_imm(s1, s0, 16);
+  -a.cbnz(s1, runtime_exit(ExitReason::fault));
+  -a.str(s0, state_register, state_offset::mxcsr, 4);
+  +a.str(s0, state_register, state_offset::mxcsr, 4);
+  +a.lsr_imm(s1, s0, 16);
+  +a.cbnz(s1, runtime_exit(ExitReason::fault));
+  => memory_fault_test: 32 32 32 32 32 32 failures
+
+mx_flags (native/translate/translator.cpp)
+  -a.cbnz(s1, runtime_exit(ExitReason::fault));
+  +a.sub(a64::zr, s1, a64::zr, Shift::lsl, 0, true, true);
+  +a.b(Cond::ne, runtime_exit(ExitReason::fault));
+  => memory_fault_test: 8 8 8 8 8 8 failures
+
+mx_kind (native/translate/runtime.cpp)
+  -instruction.mnemonic == Mnemonic::ldmxcsr ||
+  => memory_fault_test: 32 32 32 32 32 32 failures
+
+nc_none (native/translate/runtime.cpp)
+  -return address + half < 2 * half;
+  +return true;
+  => memory_fault_test: 6241 6217 6241 6217 6241 6217 failures
+
+nc_upper (native/translate/runtime.cpp)
+  -return address + half < 2 * half;
+  +return address < half;
+  => memory_fault_test: 3 3 3 3 3 3 failures
+
+nc_sign (native/translate/runtime.cpp)
+  -return address + half < 2 * half;
+  +return address < half || address >> 63;
+  => memory_fault_test: 3097 3097 3097 3097 3097 3097 failures
+
+nc_46 (native/translate/runtime.cpp)
+  -uint64_t(1) << 47;
+  +uint64_t(1) << 46;
+  => memory_fault_test: 22 5 22 5 22 5 failures
+
+nc_48 (native/translate/runtime.cpp)
+  -uint64_t(1) << 47;
+  +uint64_t(1) << 48;
+  => memory_fault_test: 6241 6217 6241 6217 6241 6217 failures
+
+nc_operand (native/translate/runtime.cpp)
+  -return FaultKind::stack;
+  +return FaultKind::general_protection;
+  => memory_fault_test: 281 280 281 280 281 280 failures
+
+nc_fs (native/translate/runtime.cpp)
+  -operand.segment != Segment::fs &&
+  +true &&
+  => memory_fault_test: 72 72 72 72 72 72 failures
+
+nc_gs (native/translate/runtime.cpp)
+  -operand.segment != Segment::gs)
+  +true)
+  => memory_fault_test: 82 82 82 82 82 82 failures
+
+nc_rsp (native/translate/runtime.cpp)
+  -(operand.base == rsp || operand.base == rbp)
+  +operand.base == rbp
+  => memory_fault_test: 118 117 118 117 118 117 failures
+
+nc_rbp (native/translate/runtime.cpp)
+  -(operand.base == rsp || operand.base == rbp)
+  +operand.base == rsp
+  => memory_fault_test: 163 163 163 163 163 163 failures
+
+nc_push (native/translate/runtime.cpp)
+  -if (write)
+  +if (true)
+  => memory_fault_test: 4 0 4 0 4 0 failures
+
+nc_push_none (native/translate/runtime.cpp)
+  -if (write)
+  +if (false)
+  => memory_fault_test: 8 0 8 0 8 0 failures
+
+nc_pop (native/translate/runtime.cpp)
+  -if (!write)
+  +if (true)
+  => memory_fault_test: 1 0 1 0 1 0 failures
+
+nc_pop_none (native/translate/runtime.cpp)
+  -if (!write)
+  +if (false)
+  => memory_fault_test: 8 0 8 0 8 0 failures
+
+nc_ret (native/translate/runtime.cpp)
+  -case Mnemonic::ret: case Mnemonic::leave: case Mnemonic::popf:
+  +case Mnemonic::leave: case Mnemonic::popf:
+  => memory_fault_test: 2 0 2 0 2 0 failures
+
+nc_leave (native/translate/runtime.cpp)
+  -case Mnemonic::ret: case Mnemonic::leave: case Mnemonic::popf:
+  +case Mnemonic::ret: case Mnemonic::popf:
+  => memory_fault_test: 1 0 1 0 1 0 failures
+
+nc_popf (native/translate/runtime.cpp)
+  -case Mnemonic::ret: case Mnemonic::leave: case Mnemonic::popf:
+  +case Mnemonic::ret: case Mnemonic::leave:
+  => memory_fault_test: 1 0 1 0 1 0 failures
+
+nc_pushf (native/translate/runtime.cpp)
+  -case Mnemonic::call: case Mnemonic::pushf:
+  +case Mnemonic::call:
+  => memory_fault_test: 1 0 1 0 1 0 failures
+
+nc_call (native/translate/runtime.cpp)
+  -case Mnemonic::call: case Mnemonic::pushf:
+  +case Mnemonic::pushf:
+  => memory_fault_test: 2 0 2 0 2 0 failures
+
 core_probe (native/translate/x87.cpp)
   -memory.probe((address + 9) & ~uint64_t(4095));
   => memory_fault_test: 6 6 6 6 6 6 failures
@@ -285,9 +409,9 @@ faulting_flags (native/hvf/vcpu.cpp)
 store_or_load (native/hvf/vcpu.cpp)
   -if (!on_fault(registers, address, syndrome & write_not_read))
   +if (!on_fault(registers, address, false))
-  => hvf_memory_fault_test: 435 failures at stage 2, 435 failures at stage 1
+  => hvf_memory_fault_test: 452 failures at stage 2, 452 failures at stage 1
 
 stage_1 (native/hvf/vcpu.cpp)
   -if (syndrome >> 26 == hvc_class && (syndrome & 0xffff) == 1) {
   +if (false) {
-  => hvf_memory_fault_test: FAIL: guest exception: exit syndrome 0x5a000001, ESR_EL1 0x92000005, FAR_EL1 0x6000000123
+  => hvf_memory_fault_test: FAIL: guest exception: exit syndrome 0x5a000001, ESR_EL1 0x92000004, FAR_EL1 0x800000000040

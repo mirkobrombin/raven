@@ -575,33 +575,33 @@ PROVEN by `translate_memory_fault` (in this process, under each memory ordering)
 faults): one instruction of each of 3794 shapes, from the decoder's corpus and from a walk through all opcodes, with its operand on an
 unreadable page, on a read-only one and across two pages, one of them or both protected, after code that leaves C in either form. 19379
 runs faulted in this process under each ordering, 18995 more with every block out of a cache file, and in the vCPU 19379 at stage 2 and
-19394 at stage 1, no failure. With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 56
+19394 at stage 1, no failure. With one line of the translator, the runtime or the vCPU undone the tests fail, for all but one of the 80
 changes in `fault-data/mutations.txt`; that one changes nothing a fault can see.
 
-**On x86 CPUs** (Linux runners with `native/translate/testdata/x86_fault_replay.c`: AMD EPYC 9V74 and 9V45, what they did differently in
-`fault-data/x86_replay.txt`, the same on both; Intel Xeon Platinum 8370C and 8573C, `fault-data/x86_replay_intel.txt`, the same on both):
-the same 33128 cases give 19613 page faults, 19379 of them where the translator has one. PROVEN on the EPYCs:
+**On x86 CPUs** (under Linux, with `native/translate/testdata/x86_fault_replay.c`: AMD EPYC 9V74 and 9V45 and Ryzen 9 3900X, what they
+did differently in `fault-data/x86_replay.txt`; Intel Xeon Platinum 8370C and 8573C and Xeon E5-2680 v4,
+`fault-data/x86_replay_intel.txt`): the same 33128 cases give 19613 page faults, 19379 of them where the translator has one. PROVEN on
+the AMD CPUs:
 
 - All are at the instruction the translator names, and at 19354 the registers, XMM, YMM, x87 state and memory are those it leaves,
   string instructions and gathers part way included. In 24 the operand of `fnstenv` or `fnsave` goes on to a page that faults: the
   translator has stored what comes before, the CPU nothing. The last one is the mask above.
-- Read or write is the same in all. The tests hold every fault to the CPUs' answers, 991 kinds of case on which the two agree
+- Read or write is the same in all. The tests hold every fault to the CPUs' answers, 991 kinds of case on which all agree
   (`testdata/x86_fault_access.txt`). With the host's own answer alone 3068 of the 19379 would fail (`w_host` in the mutations).
 - The address is the same in 19084, all those of 256-bit operands among them. The others are operands of `bt` and its kin,
   `maskmovdqu`, `fnstenv`, `frstor` and `fnsave`: at most 7 bytes too high or 54 too low, and in the operand.
-- In 234 cases x86 faults and the translator does not: "Not covered" below. In 63 `ldmxcsr` raises #GP for reserved bits in what it
-  loads, and the translator does not ([sse.md](sse.md)).
+- In 234 cases x86 faults and the translator does not: "Not covered" below.
 - Going on after the fault leaves the CPU with what no fault leaves, but for 36 cases of `fnstenv` and `fnsave`: 12 bytes, those with the
   address of the last x87 instruction and operand, are 0 (INFERRED: the signal's frame does not keep them).
 
-The Xeons fault and raise #GP in the same cases as the EPYCs, with the same answers in `x86_fault_access.txt`. They differ in three
-things (PROVEN), and in the first two the translator does as the EPYCs:
+The Xeons fault and raise #GP in the same cases as the AMD CPUs, with the same answers in `x86_fault_access.txt`. They differ in three
+things (PROVEN), and in the first two the translator does as the AMD CPUs:
 
 - At 65 faults more the state is another: `fstp` of 80 bits across two pages has written the bytes on the first (20 cases), and a gather
   has already written out in full the elements of its mask, and cleared the upper halves of mask and destination at 128 bits (45).
 - In 42 cases more the address is another: with a masked load or store the Xeons can name a byte up to 15 further on.
-- Going on in those 36 cases of `fnstenv` and `fnsave` leaves 3 bytes other than no fault does, where the EPYCs leave 7 (one fewer in one
-  case on both).
+- Going on in those 36 cases of `fnstenv` and `fnsave` leaves 3 bytes other than no fault does, 5 on the E5-2680 v4, where the AMD CPUs
+  leave 7 (one fewer in one case on all).
 
 The work found six defects in the code before it, all fixed with it:
 
@@ -637,7 +637,11 @@ Not covered:
 - `prefetch` hints, `nop` with a memory operand, and `rcl` or `rcr` of 8 or 16 bits by an immediate that rotates all the way round have no
   host access. x86 would fault on the last. A bit test touches the byte with the bit alone, `fldenv` skips the last fields and a shift
   or rotate by 0, from CL or an immediate, does nothing, where x86 may fault.
-- An access to a non-canonical address ends as a page fault, where x86 raises #GP (INFERRED from the architecture, no case has one).
+- An operand that begins at a canonical address and ends at one that is not ("Addresses that are not canonical" below) is a page fault at
+  its beginning, where x86 raises #GP or #SS for most instructions (PROVEN, `fault-data/canonical_edge.txt`: in 2559 of 2628 cases on
+  AMD CPUs and 2576 on an Intel one, which disagree about masked moves of 32 bytes, `maskmovdqu` and `movsxd`). Windows keeps the
+  last 64 KiB below 2^47 inaccessible (INFERRED), so a program has no memory such an operand could begin in.
+- A branch to an address that is not canonical ends at the target, as one to any address without code. x86 raises #GP (INFERRED).
 - Turning the exit into a Windows exception.
 
 **Operands that are not aligned.** x86 raises #GP, whatever the page allows, for a 16-byte memory operand of a legacy SSE instruction
@@ -652,9 +656,10 @@ unknown as at a page fault. `operand_alignment` says which instructions and how 
 - An aligned 256-bit store lies on one page, so it no longer asks for write access first.
 
 PROVEN by the same two tests: 3518 runs raise #GP under each ordering, out of a cache file and in the vCPU too, with the operand on
-accessible pages and on protected ones, and through gs with a base that is no multiple of 16. Two AMD and two Intel CPUs raise it in the
-same 3518 cases, with the same registers and memory, and in no other but those of `ldmxcsr` above. The tests take which instructions do
-it from those CPUs' answers (175 kinds of case, "aligned" in `testdata/x86_fault_access.txt`), not from `operand_alignment`.
+accessible pages and on protected ones, and through gs with a base that is no multiple of 16. The Ryzen and the Xeon E5-2680 v4 raise it in
+the same 3518 cases, with the same registers and memory, and in no other. So do the other four CPUs, but for 63 cases of `ldmxcsr`, which
+loaded reserved bits when they ran. The tests take which instructions do it from the CPUs' answers (175 kinds of case, "aligned" in
+`testdata/x86_fault_access.txt`), not from `operand_alignment`.
 
 What this and the exact address cost together: 0.4% more host words over `notepad++.exe` under `hardware` and 0.3% under `rcpc`, 1.03 and
 1.02 times the translation time, a cache file of 49.8 MiB instead of 49.7 (`fault-data/translate_cost.txt`). In a vCPU, the fastest of 30
@@ -663,6 +668,34 @@ runs of `fault-data/operand_cost.c` (`fault-data/operand_cost.txt`, load average
 - the check: a loop over three aligned streams with one vector per iteration takes 1.62 times as long, the same loop unrolled four times,
   where one check per stream is left, 0.99;
 - the exact address: a copy and an addition of 32 bytes at a time that are not aligned, which have no check, take 1.04 and 1.03.
+
+**Addresses that are not canonical.** x86 looks at no page for an address whose bits 63 to 47 are not all the same. It raises #GP, or #SS
+for an access through the stack's segment: what `push`, `pop`, `call`, `ret`, `leave`, `pushfq` and `popfq` do at RSP, and an operand whose
+base is RSP or RBP, unless the instruction names FS or GS. Any other segment prefix changes nothing.
+
+- The host faults on such an address too, so translated code has no check for it. `Runtime::Thread::run` sees that the address of a memory
+  fault is not canonical and ends the run with `ExitReason::fault` and `FaultKind::general_protection` or `FaultKind::stack` instead. Of
+  the two accesses of a `push`, `pop` or `call` with an operand in memory, it was the stack's if the fault is a write (`push`, `call`) or a
+  read (`pop`).
+- The guest's memory must lie below 2^47, as a Windows program's does. Linux on ARM64 also gives out higher addresses (PROVEN,
+  `fault-data/linux_address.c`), and a page fault there would end as #GP.
+- In this process the CPU ignores bits 63 to 56 of an address, so one that is wrong there alone reaches the memory at the other bits. A
+  vCPU does not ignore them.
+- A signal handler under Linux on ARM64 gets an address that is wrong in its top byte alone without that byte, so as one that is
+  canonical, unless it asks for it (`SA_EXPOSE_TAGBITS`; PROVEN on kernel 6.8, the same file).
+
+**Reserved bits of MXCSR.** `ldmxcsr` and `vldmxcsr` with a bit above 15 set end the run the same way, MXCSR as it was, for two host
+instructions more. An AMD CPU has bit 17 and takes it; the translator raises #GP, as an Intel CPU, which `cpuid` says this is.
+
+PROVEN by the same two tests, for every shape of the corpus but those relative to RIP, `mov` with every base register under every segment
+prefix, the string instructions, everything that uses the stack, and each reserved bit of MXCSR: 6274 runs raise #GP or #SS under each
+ordering in this process and 9314 in the vCPU, where addresses with only the top byte wrong count too. At a canonical address with no
+memory they stay page faults. All the 6274 but one failed before. Which exception it is comes from the CPUs again
+(`testdata/x86_fault_access.txt`): the Ryzen and the Xeon E5-2680 v4 give the same answer for all 275 kinds of case but bit 17. The other
+two Xeons have 57-bit addresses, of which more are canonical, so the replay leaves these cases out there (PROVEN, raven-macos-bench runs
+51600491711 and 51601270695). The replay compares with this process, whose CPU does not see the 3075 cases of 9337 with only the top byte
+wrong. In the other 6262 the Xeon ends as the translator does and the Ryzen in all but the two of bit 17, with the same registers and
+memory, but on the Xeon in 28 cases of a gather (the first difference above).
 
 ## Memory ordering (TSO)
 

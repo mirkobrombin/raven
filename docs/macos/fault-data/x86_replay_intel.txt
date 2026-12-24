@@ -1,10 +1,13 @@
-What native/translate/testdata/x86_fault_replay.c printed for the 33128 cases of memory_fault_test on an Intel Xeon Platinum 8370C
-(raven-macos-bench run 51594028107) and an 8573C (run 51594408211), the same text from both:
-a case or a kind of case, how the CPU differs from the translator, in how many cases. gN, vN and mN are general registers, vectors and
-bytes of the test's memory, with what they hold where that is not what they held before the instruction.
+What native/translate/testdata/x86_fault_replay.c printed for the 42465 cases of memory_fault_test on an Intel Xeon E5-2680 v4. A Xeon
+Platinum 8370C (raven-macos-bench run 51594028107) and an 8573C (run 51594408211) printed the same about the 33128 that a page's
+protection changes, but for two things. 63 of ldmxcsr and vldmxcsr raised #GP: the test had them load reserved bits then. And "going on
+after the fault" left 3 bytes of what fnstenv and fnsave store other than without a fault, not 5. Each line has a case or a kind of case, how the CPU differs from the translator, in how many cases. gN, vN and mN are general registers, vectors and
+bytes of the test's memory, with what they hold where that is not what they held before the instruction. "The translator nothing" and
+"the translator #" are operands wrong in the top byte of their address alone, which the CPU under memory_fault_test ignores.
 
-33128 cases, 19613 page faults, 19379 of them in the translator too, 19289 of those with the same state
+42465 cases, 19613 page faults, 19379 of them in the translator too, 19289 of those with the same state
 3518 #GP, 3518 of them in the translator too, 3518 of those with the same state
+9337 cases no page changes, 6262 with the same end in the translator, 6234 of those with the same state
 lock btc 0	the translator's address is 6 from the CPU's	6
 lock btc 0	the translator's address is 3 from the CPU's	2
 lock btc 0	faults, and not in the translator	32
@@ -43,24 +46,23 @@ bt 0	the translator's address is 4 from the CPU's	1
 lock btr 0	the translator's address is 7 from the CPU's	6
 lock btr 0	the translator's address is 4 from the CPU's	2
 btr 0	the translator's address is 4 from the CPU's	6
-ldmxcsr 0	#GP for what it loads	54
 fstp tbyte ptr fs:[r13 + 8*rsi], its end unreadable	at the fault the CPU has m3f8=8b m3f9=13 m3fa=71 m3fb=d0 m3fc=4d m3fd=ab m3fe=02 m3ff=80, the translator	1
 fstp tbyte ptr fs:[r13 + 8*rsi], its end read-only	at the fault the CPU has m3f8=8b m3f9=13 m3fa=71 m3fb=d0 m3fc=4d m3fd=ab m3fe=02 m3ff=80, the translator	1
 fstp tbyte ptr fs:[r13 + 8*rsi], its end unreadable	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
 fstp tbyte ptr fs:[r13 + 8*rsi], its end read-only	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
 frstor 0	the translator's address is -54 from the CPU's	1
-fnstenv fs:[rax + 4*r8], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m34d=00 m350=00, unlike no fault	1
 fnstenv 0	the translator's address is -14 from the CPU's	4
 fnstenv fs:[rax + 4*r8], its end unreadable	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
-fnstenv fs:[rax + 4*r8], its start unreadable	going on after the fault leaves m3ff=00 m400=00 m401=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], its start unreadable	going on after the fault leaves m3ff=00 m400=00 m401=00 m407=00 m40a=00, unlike no fault	1
 fnstenv fs:[rax + 4*r8], its end read-only	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
-fnstenv fs:[rax + 4*r8], both its pages read-only	going on after the fault leaves m3ff=00 m400=00 m401=00, unlike no fault	1
-fnsave gs:[r10 + 8*r8 + 0x18], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00, unlike no fault	1
+fnstenv fs:[rax + 4*r8], both its pages read-only	going on after the fault leaves m3ff=00 m400=00 m401=00 m407=00 m40a=00, unlike no fault	1
+fnsave gs:[r10 + 8*r8 + 0x18], unreadable, not aligned	going on after the fault leaves m345=00 m346=00 m347=00 m34d=00 m350=00, unlike no fault	1
 fnsave 0	the translator's address is -54 from the CPU's	2
 fnsave gs:[r10 + 8*r8 + 0x18], its end unreadable	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
-fnsave gs:[r10 + 8*r8 + 0x18], its start unreadable	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00, unlike no fault	1
+fnsave gs:[r10 + 8*r8 + 0x18], its start unreadable	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00 m3df=00 m3e2=00, unlike no fault	1
 fnsave gs:[r10 + 8*r8 + 0x18], its end read-only	at the fault the CPU has, the translator m3cb=7f m3cc=02 m3cd=ff m3ce=ff m3cf=00 m3d0=20 m3d1=ff m3d2=ff m3d3=ff m3d4=00 m3d5=ff m3d6=ff m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=00 m3e5=ff m3e6=ff m3e7=8b m3e8=13 m3e9=71 m3ea=d0 m3eb=4d m3ec=ab m3ed=02 m3ee=80 m3ef=fc m3f0=3f m3f1=75 m3f2=0e m3f3=5d m3f4=bf m3f5=b2 m3f6=d1 m3f7=74 m3f8=a0 m3f9=fd m3fa=3f	1
-fnsave gs:[r10 + 8*r8 + 0x18], both its pages read-only	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00, unlike no fault	1
+fnsave gs:[r10 + 8*r8 + 0x18], both its pages read-only	going on after the fault leaves m3d7=00 m3d8=00 m3d9=00 m3df=00 m3e2=00, unlike no fault	1
 fldenv 0	faults, and not in the translator	5
 fstp tbyte ptr [rip + 0x64aeea52], its end unreadable	at the fault the CPU has m3f8=8b m3f9=13 m3fa=71 m3fb=d0 m3fc=4d m3fd=ab m3fe=02 m3ff=80, the translator	1
 fstp tbyte ptr [rip + 0x64aeea52], its end read-only	at the fault the CPU has m3f8=00 m3f9=78 m3fa=7c m3fb=91 m3fc=a5 m3fd=ea m3fe=ff m3ff=87, the translator	1
@@ -70,67 +72,67 @@ fstp tbyte ptr [r10 - 0x15851eec], its end unreadable	at the fault the CPU has m
 fstp tbyte ptr [r10 - 0x15851eec], its end read-only	at the fault the CPU has m3f8=00 m3f9=78 m3fa=7c m3fb=91 m3fc=a5 m3fd=ea m3fe=ff m3ff=87, the translator	1
 fstp tbyte ptr [r10 - 0x15851eec], its end unreadable	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
 fstp tbyte ptr [r10 - 0x15851eec], its end read-only	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
-fnsave [1*r15], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00, unlike no fault	1
-fnsave [1*r15], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00, unlike no fault	1
+fnsave [1*r15], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m454=00 m457=00, unlike no fault	1
+fnsave [1*r15], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m455=00 m458=00, unlike no fault	1
 fnsave 0	the translator's address is -53 from the CPU's	10
 fnsave [1*r15], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
 fnsave [1*r15], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
-fnsave [1*r15], its end read-only	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
-fnstenv fs:[rip - 0x5c], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00, unlike no fault	1
-fnstenv fs:[rip - 0x5c], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00, unlike no fault	1
+fnsave [1*r15], its end read-only	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m454=00 m457=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m455=00 m458=00, unlike no fault	1
 fnstenv 0	the translator's address is -13 from the CPU's	8
 fnstenv fs:[rip - 0x5c], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
 fnstenv fs:[rip - 0x5c], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv fs:[rip - 0x5c], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
-fnstenv [rax + 8*rsi + 0x4fe17ef6], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00, unlike no fault	1
-fnstenv [rax + 8*rsi + 0x4fe17ef6], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00, unlike no fault	1
+fnstenv fs:[rip - 0x5c], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], unreadable	going on after the fault leaves m44c=00 m44d=00 m44e=00 m454=00 m457=00, unlike no fault	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], read-only, not aligned	going on after the fault leaves m44d=00 m44e=00 m44f=00 m455=00 m458=00, unlike no fault	1
 fnstenv [rax + 8*rsi + 0x4fe17ef6], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
 fnstenv [rax + 8*rsi + 0x4fe17ef6], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv [rax + 8*rsi + 0x4fe17ef6], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
+fnstenv [rax + 8*rsi + 0x4fe17ef6], its end read-only	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
 frstor 0	the translator's address is -53 from the CPU's	4
 fstp tbyte ptr fs:[rip + 0x4f], its end unreadable	at the fault the CPU has m3f8=00 m3f9=78 m3fa=7c m3fb=91 m3fc=a5 m3fd=ea m3fe=ff m3ff=87, the translator	1
 fstp tbyte ptr fs:[rip + 0x4f], its end read-only	at the fault the CPU has m3f8=8b m3f9=13 m3fa=71 m3fb=d0 m3fc=4d m3fd=ab m3fe=02 m3ff=80, the translator	1
 fstp tbyte ptr fs:[rip + 0x4f], its end unreadable	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
 fstp tbyte ptr fs:[rip + 0x4f], its end read-only	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
-fnstenv [rdi - 0x2b], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnstenv [rdi - 0x2b], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnstenv [rdi - 0x2b], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv [rdi - 0x2b], its end unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
+fnstenv [rdi - 0x2b], its end unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
 fnstenv [rdi - 0x2b], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv [rdi - 0x2b], both its pages unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
-fnstenv fs:[r14 + 0x4], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnstenv [rdi - 0x2b], both its pages unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
+fnstenv fs:[r14 + 0x4], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnstenv fs:[r14 + 0x4], its end unreadable	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=20 m3f7=1a m3f8=ff m3f9=ff m3fa=3f m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv fs:[r14 + 0x4], its end unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
+fnstenv fs:[r14 + 0x4], its end unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
 fnstenv fs:[r14 + 0x4], its end read-only	at the fault the CPU has, the translator m3f2=7f m3f3=02 m3f4=ff m3f5=ff m3f6=00 m3f7=20 m3f8=ff m3f9=ff m3fa=ff m3fb=00 m3fc=ff m3fd=ff	1
-fnstenv fs:[r14 + 0x4], both its pages unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00, unlike no fault	1
-fnsave [r15], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnstenv fs:[r14 + 0x4], both its pages unreadable	going on after the fault leaves m3fe=00 m3ff=00 m400=00 m406=00 m409=00, unlike no fault	1
+fnsave [r15], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnsave [r15], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
-fnsave [r15], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
+fnsave [r15], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
 fnsave [r15], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
-fnsave [r15], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
-fnsave [rip], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnsave [r15], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave [rip], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnsave [rip], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
-fnsave [rip], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
+fnsave [rip], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
 fnsave [rip], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
-fnsave [rip], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
-fnsave gs:[rcx - 0x11708f40], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnsave [rip], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
+fnsave gs:[rcx - 0x11708f40], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnsave gs:[rcx - 0x11708f40], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
-fnsave gs:[rcx - 0x11708f40], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
+fnsave gs:[rcx - 0x11708f40], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
 fnsave gs:[rcx - 0x11708f40], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
-fnsave gs:[rcx - 0x11708f40], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
+fnsave gs:[rcx - 0x11708f40], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
 fstp tbyte ptr gs:[rbx], its end unreadable	at the fault the CPU has m3f8=00 m3f9=78 m3fa=7c m3fb=91 m3fc=a5 m3fd=ea m3fe=ff m3ff=87, the translator	1
 fstp tbyte ptr gs:[rbx], its end read-only	at the fault the CPU has m3f8=8b m3f9=13 m3fa=71 m3fb=d0 m3fc=4d m3fd=ab m3fe=02 m3ff=80, the translator	1
 fstp tbyte ptr gs:[rbx], its end unreadable	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
 fstp tbyte ptr gs:[rbx], its end read-only	at the fault the CPU has m3f7=00 m3f8=00 m3f9=00 m3fa=00 m3fb=00 m3fc=00 m3fd=00 m3fe=c0, the translator	1
-fnsave fs:[rip + 0x12858e1e], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], read-only	going on after the fault leaves m38c=00 m38d=00 m38e=00 m394=00 m397=00, unlike no fault	1
 fnsave fs:[rip + 0x12858e1e], its end unreadable	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=20 m3cf=1a m3d0=ff m3d1=ff m3d2=3f m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=00 m3e7=78 m3e8=7c m3e9=91 m3ea=a5 m3eb=ea m3ec=ff m3ed=87 m3ee=01 m3ef=c0 m3f0=8b m3f1=13 m3f2=71 m3f3=d0 m3f4=4d m3f5=ab m3f6=02 m3f7=80 m3f8=fc m3f9=3f	1
-fnsave fs:[rip + 0x12858e1e], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], its end unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
 fnsave fs:[rip + 0x12858e1e], its end read-only	at the fault the CPU has, the translator m3ca=7f m3cb=02 m3cc=ff m3cd=ff m3ce=00 m3cf=20 m3d0=ff m3d1=ff m3d2=ff m3d3=00 m3d4=ff m3d5=ff m3d6=00 m3d7=00 m3d8=00 m3d9=00 m3da=00 m3db=00 m3dc=00 m3dd=00 m3de=00 m3df=00 m3e0=00 m3e1=00 m3e2=00 m3e3=00 m3e4=ff m3e5=ff m3e6=8b m3e7=13 m3e8=71 m3e9=d0 m3ea=4d m3eb=ab m3ec=02 m3ed=80 m3ee=fc m3ef=3f m3f0=75 m3f1=0e m3f2=5d m3f3=bf m3f4=b2 m3f5=d1 m3f6=74 m3f7=a0 m3f8=fd m3f9=3f	1
-fnsave fs:[rip + 0x12858e1e], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00, unlike no fault	1
-fnstenv [rip - 0x3edbe3c], unreadable, not aligned	going on after the fault leaves m345=00 m347=00, unlike no fault	1
+fnsave fs:[rip + 0x12858e1e], both its pages unreadable	going on after the fault leaves m3d6=00 m3d7=00 m3d8=00 m3de=00 m3e1=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], unreadable, not aligned	going on after the fault leaves m345=00 m347=00 m34d=00 m350=00, unlike no fault	1
 fnstenv [rip - 0x3edbe3c], its end unreadable	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
-fnstenv [rip - 0x3edbe3c], its start unreadable	going on after the fault leaves m3ff=00 m400=00 m401=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], its start unreadable	going on after the fault leaves m3ff=00 m400=00 m401=00 m407=00 m40a=00, unlike no fault	1
 fnstenv [rip - 0x3edbe3c], its end read-only	at the fault the CPU has, the translator m3f3=7f m3f4=02 m3f5=ff m3f6=ff m3f7=00 m3f8=20 m3f9=ff m3fa=ff m3fb=ff m3fc=00 m3fd=ff m3fe=ff	1
-fnstenv [rip - 0x3edbe3c], both its pages read-only	going on after the fault leaves m3ff=00 m400=00 m401=00, unlike no fault	1
+fnstenv [rip - 0x3edbe3c], both its pages read-only	going on after the fault leaves m3ff=00 m400=00 m401=00 m407=00 m40a=00, unlike no fault	1
 vmaskmovdqu	the translator's address is -5 from the CPU's	6
 vmaskmovdqu	the translator's address is -1 from the CPU's	2
 vmaskmovdqu	the translator's address is 3 from the CPU's	1
@@ -191,6 +193,137 @@ vgatherqpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, unreadable, not aligned	at the f
 vgatherqpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, its start unreadable	at the fault the CPU has v2= ffffffffffffffff ffffffffffffffff 0 0, the translator	1
 vgatherqpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, both its pages unreadable	at the fault the CPU has v2= ffffffffffffffff ffffffffffffffff 0 0, the translator	1
 vgatherqpd ymm1, qword ptr [r9 + 8*ymm3], ymm2, both its pages unreadable	at the fault the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
-vldmxcsr 0	#GP for what it loads	9
 maskmovdqu	the translator's address is -7 from the CPU's	6
 maskmovdqu	the translator's address is 1 from the CPU's	3
+not canonical, gs:rdi	#GP, the translator nothing	35
+not canonical, rdi	#GP, the translator nothing	88
+not canonical, r15	#GP, the translator nothing	78
+not canonical, gs:rsp	#GP, the translator nothing	20
+not canonical, r10	#GP, the translator nothing	88
+not canonical, gs:r8	#GP, the translator nothing	18
+not canonical, fs:rsi	#GP, the translator nothing	30
+not canonical, fs:r15	#GP, the translator nothing	34
+not canonical, rbx	#GP, the translator nothing	110
+not canonical, rdx	#GP, the translator nothing	89
+not canonical, gs:rdx	#GP, the translator nothing	25
+not canonical, rcx	#GP, the translator nothing	85
+not canonical, rax	#GP, the translator nothing	106
+not canonical, rbp	#SS, the translator nothing	78
+not canonical, rsp	#SS, the translator nothing	55
+not canonical, gs:r10	#GP, the translator nothing	28
+not canonical, r9	#GP, the translator nothing	1018
+not canonical, gs:rbx	#GP, the translator nothing	26
+not canonical, gs:r14	#GP, the translator nothing	24
+not canonical, r8	#GP, the translator nothing	74
+not canonical, fs:rdi	#GP, the translator nothing	29
+not canonical, r10	#GP, the translator #	1
+not canonical, r12	#GP, the translator nothing	49
+not canonical, r13	#GP, the translator nothing	67
+not canonical, fs:r14	#GP, the translator nothing	28
+not canonical, gs:rbp	#GP, the translator nothing	20
+not canonical, fs:rsp	#GP, the translator nothing	14
+not canonical, gs:no base	#GP, the translator nothing	11
+not canonical, rsi	#GP, the translator nothing	97
+not canonical, fs:r12	#GP, the translator nothing	17
+not canonical, fs:rax	#GP, the translator nothing	22
+not canonical, r14	#GP, the translator nothing	88
+not canonical, no base	#GP, the translator nothing	18
+not canonical, r11	#GP, the translator nothing	81
+not canonical, fs:rdx	#GP, the translator nothing	29
+not canonical, fs:r11	#GP, the translator #	1
+not canonical, rax	#GP, the translator #	1
+not canonical, fs:rbx	#GP, the translator nothing	20
+not canonical, gs:rsi	#GP, the translator nothing	28
+not canonical, r13	#GP, the translator #	1
+not canonical, fs:rcx	#GP, the translator nothing	20
+not canonical, fs:r13	#GP, the translator nothing	28
+not canonical, gs:r12	#GP, the translator nothing	20
+not canonical, fs:r10	#GP, the translator #	1
+not canonical, fs:r11	#GP, the translator nothing	24
+not canonical, gs:rcx	#GP, the translator nothing	21
+not canonical, gs:rax	#GP, the translator nothing	17
+not canonical, fs:r10	#GP, the translator nothing	21
+not canonical, fs:rbp	#GP, the translator nothing	21
+not canonical, fs:r9	#GP, the translator nothing	16
+not canonical, gs:r13	#GP, the translator nothing	23
+not canonical, gs:r11	#GP, the translator nothing	27
+not canonical, r8	#GP, the translator #	1
+not canonical, gs:r9	#GP, the translator nothing	20
+not canonical, fs:no base	#GP, the translator nothing	5
+not canonical, gs:r15	#GP, the translator nothing	17
+not canonical, gs:r15	#GP, the translator #	1
+not canonical, fs:r8	#GP, the translator nothing	14
+not canonical, gs:r11	#GP, the translator #	1
+not canonical, es:rsi	#GP, the translator nothing	1
+not canonical, rdi	#GP, the translator #	1
+not canonical, rsi	#GP, the translator #	2
+not canonical, es:r9	#GP, the translator nothing	1
+not canonical, cs:rsp	#SS, the translator nothing	1
+not canonical, ss:rsi	#GP, the translator nothing	1
+not canonical, cs:r10	#GP, the translator nothing	1
+not canonical, ds:rdi	#GP, the translator nothing	1
+not canonical, ds:rbp	#SS, the translator nothing	1
+vpgatherdd xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vpgatherdd xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vpgatherdd ymm1, dword ptr [r9 + 4*ymm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff ffffffffffffffff ffffffff00000000, the translator	1
+vpgatherdd ymm1, dword ptr [r9 + 4*ymm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff ffffffffffffffff ffffffff00000000, the translator	1
+vpgatherdq xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vpgatherdq xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vpgatherdq ymm1, qword ptr [r9 + 8*xmm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vpgatherdq ymm1, qword ptr [r9 + 8*xmm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vpgatherqd xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vpgatherqd xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vpgatherqq xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vpgatherqq xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vpgatherqq ymm1, qword ptr [r9 + 8*ymm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vpgatherqq ymm1, qword ptr [r9 + 8*ymm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vgatherdps xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vgatherdps xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vgatherdps ymm1, dword ptr [r9 + 4*ymm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff ffffffffffffffff ffffffff00000000, the translator	1
+vgatherdps ymm1, dword ptr [r9 + 4*ymm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff ffffffffffffffff ffffffff00000000, the translator	1
+vgatherdpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vgatherdpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vgatherdpd ymm1, qword ptr [r9 + 8*xmm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vgatherdpd ymm1, qword ptr [r9 + 8*xmm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vgatherqps xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vgatherqps xmm1, dword ptr [r9 + 4*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff ffffffff 0 0, the translator	1
+vgatherqpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vgatherqpd xmm1, qword ptr [r9 + 8*xmm3], xmm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 0 0, the translator	1
+vgatherqpd ymm1, qword ptr [r9 + 8*ymm3], ymm2, not canonical at the start	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+vgatherqpd ymm1, qword ptr [r9 + 8*ymm3], ymm2, not canonical at the end	at the #GP the CPU has v2= ffffffffffffffff 0 ffffffffffffffff ffffffffffffffff, the translator	1
+not canonical, r9	#GP, the translator #	1
+mov rax, [base 2], not canonical	#GP, the translator nothing	1
+mov rax, [base 5], not canonical	#SS, the translator nothing	1
+mov rax, [base 8], not canonical	#GP, the translator nothing	1
+mov rax, [base 11], not canonical	#GP, the translator nothing	1
+mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x26, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x26, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x2e, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x2e, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x36, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x36, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 5], not canonical	#SS, the translator nothing	1
+prefix 0x3e, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x3e, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 5], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x64, mov rax, [base 14], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 2], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 5], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 8], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 11], not canonical	#GP, the translator nothing	1
+prefix 0x65, mov rax, [base 14], not canonical	#GP, the translator nothing	1
