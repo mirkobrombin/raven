@@ -191,3 +191,79 @@ static HRESULT WINAPI buffer_short(IDirectMusicBuffer *self, REFERENCE_TIME time
 		return DMUS_E_INVALID_EVENT;
 	return pack(of_buffer(self), time, group, (const BYTE *)&message, status >= 0xc0 && status < 0xe0 ? 2 : status >= 0xf0 ? 1 : 3, TRUE);
 }
+
+static HRESULT WINAPI buffer_long(IDirectMusicBuffer *self, REFERENCE_TIME time, DWORD group, DWORD size, BYTE *data)
+{
+	return data ? pack(of_buffer(self), time, group, data, size, FALSE) : E_POINTER;
+}
+
+static HRESULT WINAPI buffer_rewind(IDirectMusicBuffer *self)
+{
+	of_buffer(self)->at = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_next(IDirectMusicBuffer *self, REFERENCE_TIME *time, DWORD *group, DWORD *size, BYTE **data)
+{
+	buffer *const mine = of_buffer(self);
+	packed_event *const one = (packed_event *)(mine->data + mine->at);
+	if (mine->at >= mine->used)
+		return S_FALSE;
+	if (time)
+		*time = mine->start + one->after;
+	if (group)
+		*group = one->group;
+	if (size)
+		*size = one->size;
+	if (data)
+		*data = (BYTE *)(one + 1);
+	mine->at += step_of(one->size);
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_raw(IDirectMusicBuffer *self, BYTE **out) { return out ? (*out = of_buffer(self)->data, S_OK) : E_POINTER; }
+static HRESULT WINAPI buffer_start(IDirectMusicBuffer *self, REFERENCE_TIME *out) { return out ? (*out = of_buffer(self)->start, S_OK) : E_POINTER; }
+static HRESULT WINAPI buffer_used(IDirectMusicBuffer *self, DWORD *out) { return out ? (*out = of_buffer(self)->used, S_OK) : E_POINTER; }
+static HRESULT WINAPI buffer_room(IDirectMusicBuffer *self, DWORD *out) { return out ? (*out = of_buffer(self)->room, S_OK) : E_POINTER; }
+static HRESULT WINAPI buffer_format(IDirectMusicBuffer *self, GUID *out) { return out ? (*out = of_buffer(self)->format, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI buffer_set_start(IDirectMusicBuffer *self, REFERENCE_TIME time)
+{
+	of_buffer(self)->start = time;
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_set_used(IDirectMusicBuffer *self, DWORD size)
+{
+	if (size > of_buffer(self)->room)
+		return DMUS_E_BUFFER_FULL;
+	of_buffer(self)->used = size;
+	return S_OK;
+}
+
+static IDirectMusicBufferVtbl buffer_table = {IDENTITY(IDirectMusicBuffer), buffer_flush, buffer_total, buffer_short, buffer_long, buffer_rewind,
+	buffer_next, buffer_raw, buffer_start, buffer_used, buffer_room, buffer_format, buffer_set_start, buffer_set_used};
+
+static const IID *const buffer_faces[] = {&IID_IDirectMusicBuffer, NULL};
+static const kind buffer_kind = {.faces = buffer_faces};
+
+/* ---- the port ---- */
+
+enum { RATE = 44100, AHEAD = RATE / 12, ROOM = RATE / 2, MOST_GROUPS = 64 };
+
+typedef struct {
+	thing thing;
+	engine *engine;
+	IDirectSound *output;
+	IDirectSoundBuffer *buffer;
+	UINT channels;
+	DMUS_PORTPARAMS params;
+	DWORD priorities[MOST_GROUPS][16];
+	BOOL active;
+	HANDLE thread, quit;
+	/* The frame of the ring that is written next, and when it is heard. */
+	UINT place;
+	REFERENCE_TIME heard;
+} port;
+
+static port *of_port(IDirectMusicPort *self) { return (port *)self; }
