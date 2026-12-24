@@ -372,3 +372,101 @@ static HRESULT WINAPI clock_set_source(IMFPresentationClock *self, IMFPresentati
 	LeaveCriticalSection(&clock->lock);
 	return status;
 }
+
+static HRESULT WINAPI clock_get_source(IMFPresentationClock *self, IMFPresentationTimeSource **out)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	HRESULT status = MF_E_CLOCK_NO_TIME_SOURCE;
+	if (!out)
+		return E_INVALIDARG;
+	EnterCriticalSection(&clock->lock);
+	if ((*out = clock->source)) {
+		IMFPresentationTimeSource_AddRef(*out);
+		status = S_OK;
+	}
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
+
+static HRESULT WINAPI clock_add_sink(IMFPresentationClock *self, IMFClockStateSink *sink)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	sink_entry **at, *entry;
+	HRESULT status = S_OK;
+	if (!sink)
+		return E_INVALIDARG;
+	EnterCriticalSection(&clock->lock);
+	for (at = &clock->sinks; *at && (*at)->sink != sink; at = &(*at)->next)
+		;
+	if (clock->closed)
+		status = MF_E_SHUTDOWN;
+	else if (*at)
+		status = E_INVALIDARG;
+	else if (!(entry = LocalAlloc(LPTR, sizeof *entry)))
+		status = E_OUTOFMEMORY;
+	else {
+		entry->sink = sink;
+		IMFClockStateSink_AddRef(sink);
+		*at = entry;
+		/* One that joins a clock on its way learns of that. */
+		if (clock->state == MFCLOCK_STATE_RUNNING || clock->state == MFCLOCK_STATE_PAUSED)
+			announce(clock, sink, (change){STARTS, MFGetSystemTime(), clock->offset, clock->rate});
+		if (clock->state == MFCLOCK_STATE_PAUSED)
+			announce(clock, sink, (change){PAUSES, MFGetSystemTime(), 0, clock->rate});
+	}
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
+
+static HRESULT WINAPI clock_remove_sink(IMFPresentationClock *self, IMFClockStateSink *sink)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	sink_entry **at, *entry;
+	HRESULT status;
+	if (!sink)
+		return E_INVALIDARG;
+	EnterCriticalSection(&clock->lock);
+	for (at = &clock->sinks; *at && (*at)->sink != sink; at = &(*at)->next)
+		;
+	status = clock->closed ? MF_E_SHUTDOWN : S_OK;
+	if ((entry = SUCCEEDED(status) ? *at : NULL))
+		*at = entry->next;
+	LeaveCriticalSection(&clock->lock);
+	if (entry) {
+		IMFClockStateSink_Release(entry->sink);
+		LocalFree(entry);
+	}
+	return status;
+}
+
+/* Has the source make the change, and then tells the sinks. */
+static HRESULT make_change(presentation_clock *clock, change change, MFCLOCK_STATE next)
+{
+	const sink_entry *entry;
+	HRESULT status;
+	if (clock->closed)
+		return MF_E_SHUTDOWN;
+	if (!clock->source)
+		return MF_E_CLOCK_NO_TIME_SOURCE;
+	change.moment = MFGetSystemTime();
+	if (FAILED(status = tell(clock->source_sink, &change)))
+		return status;
+	clock->state = next;
+	for (entry = clock->sinks; entry; entry = entry->next)
+		announce(clock, entry->sink, change);
+	wait_for_timer(clock);
+	return S_OK;
+}
+
+static HRESULT WINAPI clock_start(IMFPresentationClock *self, LONGLONG offset)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	HRESULT status;
+	EnterCriticalSection(&clock->lock);
+	status = make_change(clock, (change){offset == PRESENTATION_CURRENT_POSITION && clock->state == MFCLOCK_STATE_PAUSED ? RESTARTS : STARTS, 0, offset, clock->rate},
+		MFCLOCK_STATE_RUNNING);
+	if (SUCCEEDED(status))
+		clock->offset = offset;
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
