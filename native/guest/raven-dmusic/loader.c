@@ -316,3 +316,73 @@ end:
 		IStream_Release(about.pStream);
 	return status;
 }
+
+/* Has an object of the class of a file read what the file says about itself. */
+static void describe(loader *self, DMUS_OBJECTDESC *about)
+{
+	DMUS_OBJECTDESC own = {.dwSize = sizeof own};
+	IDirectMusicObject *object;
+	IStream *stream;
+	if (!(about->dwValidData & DMUS_OBJ_CLASS) || about->dwValidData & DMUS_OBJ_STREAM || FAILED(open_data(self, about, &stream)))
+		return;
+	if (SUCCEEDED(new_object(&about->guidClass, &object))) {
+		if (SUCCEEDED(IDirectMusicObject_ParseDescriptor(object, stream, &own))) {
+			own.dwValidData &= ~(DMUS_OBJ_MEMORY | DMUS_OBJ_STREAM | DMUS_OBJ_LOADED);
+			merge(about, &own);
+		}
+		IDirectMusicObject_Release(object);
+	}
+	IStream_Release(stream);
+}
+
+static HRESULT WINAPI loader_set(IDirectMusicLoader8 *face, DMUS_OBJECTDESC *given)
+{
+	loader *const self = of_loader(face);
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about};
+	entry *found;
+	HRESULT status = S_OK;
+	if (!given)
+		return E_POINTER;
+	memcpy(&about, given, min(given->dwSize, (DWORD)sizeof about));
+	about.dwSize = sizeof about;
+	EnterCriticalSection(&self->lock);
+	describe(self, &about);
+	if ((found = find_entry(self, &about))) {
+		/* New data takes the place of the old. */
+		if (about.dwValidData & DMUS_OBJ_MEMORY)
+			found->about.dwValidData &= ~DMUS_OBJ_MEMORY;
+		merge(&found->about, &about);
+	} else if (!add_entry(self, &about)) {
+		status = E_OUTOFMEMORY;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI loader_folder(IDirectMusicLoader8 *face, REFGUID identity, WCHAR *folder, BOOL clear)
+{
+	loader *const self = of_loader(face);
+	const DWORD kind = folder ? GetFileAttributesW(folder) : INVALID_FILE_ATTRIBUTES;
+	class_rule *rule;
+	DWORD index;
+	HRESULT status = S_OK;
+	if (!identity || !folder)
+		return E_POINTER;
+	if (kind == INVALID_FILE_ATTRIBUTES || !(kind & FILE_ATTRIBUTE_DIRECTORY) || lstrlenW(folder) >= MAX_PATH)
+		return DMUS_E_LOADER_BADPATH;
+	EnterCriticalSection(&self->lock);
+	if (!(rule = rule_of(self, identity, TRUE)))
+		status = E_OUTOFMEMORY;
+	else if (!lstrcmpiW(rule->folder, folder))
+		status = S_FALSE;
+	else
+		lstrcpyW(rule->folder, folder);
+	for (index = self->count; clear && index--;)
+		if (!self->entries[index].object && (same(identity, &GUID_DirectMusicAllTypes) || same(identity, &self->entries[index].about.guidClass)) &&
+			self->entries[index].about.dwValidData & DMUS_OBJ_FILENAME) {
+			drop_entry(&self->entries[index]);
+			self->entries[index] = self->entries[--self->count];
+		}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
