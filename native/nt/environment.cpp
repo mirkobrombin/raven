@@ -516,6 +516,7 @@ void NativeEnvironment::prepare_parameters_x86(const NativeLaunch &launch,std::a
 		command_line_ansi=address+command_offset;
 		ansi_code_page=launch.ansi_code_page;
 		startup_info_ansi=address+startup_offset;
+		if ((launch.startup.flags&1) && launch.startup.show_window<10) default_show=launch.startup.show_window;
 	} catch (...) {
 		process.unmap_memory(address);
 		throw;
@@ -590,6 +591,7 @@ void NativeEnvironment::prepare_parameters(const NativeLaunch &launch,std::array
 		command_line_ansi=address+command_offset;
 		ansi_code_page=launch.ansi_code_page;
 		startup_info_ansi=address+startup_offset;
+		if ((launch.startup.flags&1) && launch.startup.show_window<10) default_show=launch.startup.show_window;
 	} catch (...) {
 		process.unmap_memory(address);
 		throw;

@@ -3967,7 +3967,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (std::as_const(objects).window(args[0])) result=objects.window_visible(args[0]);
 			else if (const auto foreign=foreign_window_traits(args[0])) result=foreign->visible;
 		} else if (name=="ShowWindow") {
-			result=show_window(args[0],uint32_t(args[1]));
+			result=show_window(args[0],uint32_t(args[1])==10 ? environment.show_default() : uint32_t(args[1]));
 		} else if (name=="UpdateWindow") {
 			if (!std::as_const(objects).window(args[0])) throw uint32_t(1400);
 			if (std::as_const(objects).window(args[0])->needs_paint()) send(args[0],0x0f,0,0);

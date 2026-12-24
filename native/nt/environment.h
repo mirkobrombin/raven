@@ -65,6 +65,8 @@ public:
 	// The heap the PEB names: the one published above, or the handle every 32-bit program has.
 	uint64_t process_heap() const;
 	static constexpr uint32_t x86_process_heap = 0x00150000;
+	// The show command SW_SHOWDEFAULT stands for: the one the creator of the process asked for, or SW_SHOWNORMAL.
+	uint32_t show_default() const { return default_show; }
 	void prepare_parameters(const NativeLaunch &launch,
 		std::array<uint64_t,3> standard_handles={UINT64_MAX,UINT64_MAX,UINT64_MAX});
 	// Per-thread TEB for guest threads beyond the first (x64). The block is not current until set_current names it.
@@ -113,6 +115,7 @@ private:
 	uint64_t command_line_ansi = 0;
 	uint32_t ansi_code_page = 0;
 	uint64_t startup_info_ansi = 0;
+	uint32_t default_show = 1;
 	// The thread id of every block, which host threads read beside the turn as well.
 	mutable std::mutex thread_ids_lock;
 	std::map<uint64_t, uint32_t> thread_ids;
