@@ -351,3 +351,98 @@ static IMFSample *free_frame(presenter *self)
 	}
 	return NULL;
 }
+
+/* Takes one picture. FALSE when there is none, or no room for it. */
+static BOOL pull(presenter *self)
+{
+	MFT_OUTPUT_DATA_BUFFER data = {0};
+	DWORD flags;
+	HRESULT status;
+	if (!self->mixer || !self->streaming || !(data.pSample = free_frame(self)))
+		return FALSE;
+	status = IMFTransform_ProcessOutput(self->mixer, 0, 1, &data, &flags);
+	if (data.pEvents)
+		IMFCollection_Release(data.pEvents);
+	if (status == MF_E_TRANSFORM_STREAM_CHANGE || status == MF_E_TRANSFORM_TYPE_NOT_SET)
+		return SUCCEEDED(negotiate(self));
+	if (SUCCEEDED(status))
+		return SUCCEEDED(add_paced(self->queue, data.pSample));
+	if (status == MF_E_TRANSFORM_NEED_MORE_INPUT && self->ending && !self->marked) {
+		self->marked = TRUE;
+		mark_paced(self->queue, TRUE, NULL);
+	} else if (status != MF_E_TRANSFORM_NEED_MORE_INPUT)
+		notify(self, EC_ERRORABORT, status);
+	return FALSE;
+}
+
+static void pump(presenter *self)
+{
+	EnterCriticalSection(&self->flow);
+	self->again = TRUE;
+	/* The mixer may ask for more while it gives a picture, and what comes then is taken by the call already running. */
+	if (!self->pumping) {
+		self->pumping = TRUE;
+		while (self->again) {
+			self->again = FALSE;
+			while (pull(self))
+				;
+		}
+		self->pumping = FALSE;
+	}
+	LeaveCriticalSection(&self->flow);
+}
+
+static void left(void *owner) { pump(owner); }
+static void reached(void *owner) { notify(owner, EC_COMPLETE, S_OK); }
+
+/* ---- IMFVideoPresenter ---- */
+
+FACE(IMFVideoPresenter, presenter)
+
+static HRESULT WINAPI presenter_start(IMFVideoPresenter *face, MFTIME moment, LONGLONG offset)
+{
+	presenter *const self = of_presenter(face);
+	const HRESULT status = start_paced(self->queue, offset);
+	pump(self);
+	return status;
+}
+
+static HRESULT WINAPI presenter_stop(IMFVideoPresenter *face, MFTIME moment)
+{
+	presenter *const self = of_presenter(face);
+	HRESULT status;
+	EnterCriticalSection(&self->flow);
+	self->ending = self->marked = FALSE;
+	status = stop_paced(self->queue);
+	LeaveCriticalSection(&self->flow);
+	return status;
+}
+
+static HRESULT WINAPI presenter_pause(IMFVideoPresenter *self, MFTIME moment) { return pause_paced(of_presenter(self)->queue); }
+static HRESULT WINAPI presenter_restart(IMFVideoPresenter *self, MFTIME moment) { return restart_paced(of_presenter(self)->queue); }
+static HRESULT WINAPI presenter_rate(IMFVideoPresenter *self, MFTIME moment, float rate) { return S_OK; }
+
+static HRESULT WINAPI presenter_message(IMFVideoPresenter *face, MFVP_MESSAGE_TYPE message, ULONG_PTR value)
+{
+	presenter *const self = of_presenter(face);
+	HRESULT status = S_OK;
+	if (message == MFVP_MESSAGE_STEP || message == MFVP_MESSAGE_CANCELSTEP)
+		return E_NOTIMPL;
+	EnterCriticalSection(&self->flow);
+	if (message == MFVP_MESSAGE_INVALIDATEMEDIATYPE)
+		status = negotiate(self);
+	else if (message == MFVP_MESSAGE_FLUSH) {
+		self->ending = self->marked = FALSE;
+		status = flush_paced(self->queue);
+	} else if (message == MFVP_MESSAGE_BEGINSTREAMING)
+		self->streaming = TRUE;
+	else if (message == MFVP_MESSAGE_ENDSTREAMING)
+		self->streaming = FALSE;
+	else if (message == MFVP_MESSAGE_ENDOFSTREAM)
+		self->ending = TRUE;
+	else if (message == MFVP_MESSAGE_PROCESSINPUTNOTIFY)
+		self->ending = self->marked = FALSE;
+	LeaveCriticalSection(&self->flow);
+	pump(self);
+	return status;
+}
