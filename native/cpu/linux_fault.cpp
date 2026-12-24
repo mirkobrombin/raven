@@ -123,3 +123,46 @@ void read_operand(CodeReader &reader, FaultingInstruction &result, const user_re
 	result.address = wide ? address : uint32_t(address);
 }
 
+// Whether a ModRM byte follows the opcode, for every instruction of the longer maps and those of the first a fault asks about.
+bool takes_operand(const FaultingInstruction &instruction)
+{
+	const uint8_t opcode = instruction.opcode;
+	if (instruction.map == 1)
+		return !(opcode >= 0x05 && opcode <= 0x0b) && !(opcode >= 0x30 && opcode <= 0x37) && opcode != 0x77 && !(opcode >= 0x80 && opcode <= 0x8f) &&
+			!(opcode >= 0xa0 && opcode <= 0xa2) && !(opcode >= 0xa8 && opcode <= 0xaa) && !(opcode >= 0xc8 && opcode <= 0xcf);
+	constexpr std::array<uint8_t, 9> with_operand{0x88, 0x89, 0x8c, 0x8f, 0xc6, 0xc7, 0xf6, 0xf7, 0xff};
+	return instruction.map || std::find(with_operand.begin(), with_operand.end(), opcode) != with_operand.end();
+}
+
+}
+
+std::optional<FaultingInstruction> decode_faulting_instruction(std::span<const uint8_t> code, const user_regs_struct &registers, bool wide)
+{
+	CodeReader reader{code.first(std::min(code.size(), longest_instruction))};
+	FaultingInstruction result;
+	const Prefixes prefixes = read_prefixes(reader, registers, wide);
+	uint8_t rex = prefixes.rex;
+	result.prefix = prefixes.repeat ? prefixes.repeat : prefixes.operand ? 0x66 : 0;
+	if (!read_vector_prefix(reader, result, rex, wide) && reader.peek() == 0x0f) {
+		reader.byte();
+		result.map = reader.peek() == 0x38 ? 2 : reader.peek() == 0x3a ? 3 : 1;
+		if (result.map > 1)
+			reader.byte();
+	}
+	result.rex = prefixes.rex;
+	result.wide = rex & 8;
+	result.narrow = prefixes.operand;
+	result.opcode = reader.byte();
+	if (takes_operand(result)) {
+		// The 16-bit forms of addresses are left out.
+		if (!wide && prefixes.address)
+			return std::nullopt;
+		read_operand(reader, result, registers, prefixes, rex, wide);
+	} else if (result.opcode == 0xd4) {
+		result.immediate = reader.byte();
+	}
+	return reader.ended ? std::nullopt : std::optional(result);
+}
+
+namespace {
+
