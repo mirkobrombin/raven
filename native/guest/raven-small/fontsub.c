@@ -343,3 +343,47 @@ static ULONG make_font(font *self, unsigned char **dest, ULONG *dest_size, ULONG
 	*dest_size = size;
 	return 0;
 }
+
+EXPORT ULONG __cdecl CreateFontPackage(const unsigned char *source, const ULONG source_size, unsigned char **dest, ULONG *dest_size, ULONG *written,
+	const unsigned short flags, const unsigned short face, const unsigned short format, const unsigned short language, const unsigned short platform,
+	const unsigned short encoding, const unsigned short *list, const unsigned short count, CFP_ALLOCPROC allocate, CFP_REALLOCPROC reallocate,
+	CFP_FREEPROC release, void *reserved)
+{
+	font self;
+	table map;
+	ULONG result;
+	/* The outlines a document lacks yet, without the font around them, are only for printers that put them together again. */
+	if (!source || !dest || !dest_size || !written || !allocate || format > TTFCFP_SUBSET1 || (flags & TTFCFP_FLAGS_SUBSET && !list && count))
+		return ERR_GENERIC;
+	if (!open_font(&self, source, source_size, flags & TTFCFP_FLAGS_TTC ? face : 0))
+		return ERR_FORMAT;
+	if (!(self.kept = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, self.glyphs)))
+		return ERR_MEM;
+	map = character_map(&self, platform, encoding);
+	if (!(flags & TTFCFP_FLAGS_SUBSET))
+		memset(self.kept, 1, self.glyphs);
+	else
+		choose(&self, &map, list, count, flags & TTFCFP_FLAGS_GLYPHLIST);
+	result = make_font(&self, dest, dest_size, written, allocate);
+	HeapFree(GetProcessHeap(), 0, self.kept);
+	return result;
+}
+
+/* The packages made here are whole fonts: the first one of a document becomes the font to work with, and nothing can be added to it. */
+EXPORT ULONG __cdecl MergeFontPackage(const unsigned char *merged, const ULONG merged_size, const unsigned char *package, const ULONG package_size,
+	unsigned char **dest, ULONG *dest_size, ULONG *written, const unsigned short mode, CFP_ALLOCPROC allocate, CFP_REALLOCPROC reallocate,
+	CFP_FREEPROC release, void *reserved)
+{
+	font self;
+	if (!package || !dest || !dest_size || !written || !allocate || mode > TTFCFP_SUBSET1)
+		return ERR_GENERIC;
+	if (!open_font(&self, package, package_size, 0))
+		return ERR_FORMAT;
+	if (!(*dest = allocate(package_size)))
+		return ERR_MEM;
+	memcpy(*dest, package, package_size);
+	*dest_size = *written = package_size;
+	return 0;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
