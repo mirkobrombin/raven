@@ -441,3 +441,34 @@ static HRESULT load_segment(thing *self, const chunk *whole, IDirectMusicLoader 
 		((thing *)mine->config)->kind->load((thing *)mine->config, &part, loader);
 	return result;
 }
+
+static void destroy_segment(thing *self)
+{
+	empty_segment((segment *)self);
+	LocalFree(((segment *)self)->types);
+}
+
+static const IID *const segment_faces[] = {&IID_IDirectMusicSegment, &IID_IDirectMusicSegment2, &IID_IDirectMusicSegment8, NULL};
+static const kind segment_kind = {&CLSID_DirectMusicSegment, segment_faces, load_segment, destroy_segment, NULL};
+
+segment *segment_of(IUnknown *face)
+{
+	IDirectMusicSegment *found;
+	segment *mine;
+	if (!face || FAILED(IUnknown_QueryInterface(face, &IID_IDirectMusicSegment, (void **)&found)))
+		return NULL;
+	mine = known(found, &segment_kind);
+	IDirectMusicSegment_Release(found);
+	return mine;
+}
+
+segment *make_segment(void)
+{
+	segment *const made = new_thing(sizeof *made, &segment_kind, &segment_table);
+	/* A segment without contents is a measure of four beats long. */
+	if (made)
+		made->length = DMUS_PPQ * 4;
+	return made;
+}
+
+HRESULT new_segment(REFIID iid, void **out) { return hand_out(make_segment(), iid, out); }
