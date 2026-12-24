@@ -188,3 +188,32 @@ static HRESULT WINAPI peer_set_provider(IDirectPlay8Peer *face, const GUID *prov
 	(void)flags;
 	return session_set_provider(of(face), provider, in);
 }
+
+static HRESULT WINAPI peer_get_provider(IDirectPlay8Peer *face, const GUID *provider, DPN_SP_CAPS *out, DWORD flags)
+{
+	(void)flags;
+	return session_get_provider(of(face), provider, out);
+}
+
+static HRESULT WINAPI peer_connection_of(IDirectPlay8Peer *face, DPNID id, DPN_CONNECTION_INFO *out, DWORD flags)
+{
+	(void)flags;
+	return session_connection(of(face), id, out);
+}
+
+static HRESULT WINAPI peer_lobby(IDirectPlay8Peer *face, DPNHANDLE handle, IDirectPlay8LobbiedApplication *lobbied, DWORD flags)
+{
+	return session_lobby(of(face), handle, lobbied, flags);
+}
+
+static HRESULT WINAPI peer_terminate(IDirectPlay8Peer *face, void *data, DWORD size, DWORD flags)
+{
+	(void)flags;
+	return session_terminate(of(face), data, size);
+}
+
+IDirectPlay8PeerVtbl peer_table = {peer_query, peer_reference, peer_release, peer_initialize, peer_providers, peer_cancel, peer_connect_to,
+	peer_send_to, peer_queue_to, peer_host, peer_get_description, peer_set_description, peer_new_group, peer_end_group, peer_join_group,
+	peer_leave_group, peer_set_group, peer_get_group, peer_list, peer_members, peer_set_info, peer_get_info_of, peer_address_of_one, peer_addresses,
+	peer_close, peer_enumerate, peer_expel, peer_give, peer_player_context, peer_group_context, peer_get_caps, peer_set_caps, peer_set_provider,
+	peer_get_provider, peer_connection_of, peer_lobby, peer_terminate};
