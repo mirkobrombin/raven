@@ -5434,7 +5434,8 @@ void BlockTranslator::translate(const Instruction &instruction)
 		return;
 	}
 	case Mnemonic::lea: effective_address(s0, operands[1], operands[0].size == 8); write(operands[0], s0); return;
-	case Mnemonic::push: push_value(read(operands[0], s0)); return;
+	// push rsp stores RSP as it was, and str with writeback cannot store its own base.
+	case Mnemonic::push: push_value(read(operands[0], s0, operands[0].reg != rsp)); return;
 	case Mnemonic::pop: pop_value(s0); write(operands[0], s0); return;
 	// The prefetch hints do nothing: their address is not even computed, so none can fault.
 	case Mnemonic::nop: case Mnemonic::prefetch: case Mnemonic::prefetchw: case Mnemonic::prefetchwt1: return;
