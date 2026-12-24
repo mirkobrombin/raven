@@ -272,3 +272,99 @@ BOOL WINAPI ImmDisableIME(DWORD thread) { return RavenInputContext(NULL, CONTEXT
 BOOL WINAPI ImmDisableLegacyIME(void) { return TRUE; }
 
 BOOL WINAPI ImmDisableTextFrameService(DWORD thread) { return TRUE; }
+
+LPVOID WINAPI ImmLockIMC(HIMC given)
+{
+	context *const self = context_of(given);
+	return self ? InterlockedIncrement(&self->locks), &self->open : NULL;
+}
+
+BOOL WINAPI ImmUnlockIMC(HIMC given)
+{
+	context *const self = context_of(given);
+	return self && self->locks && InterlockedDecrement(&self->locks);
+}
+
+DWORD WINAPI ImmGetIMCLockCount(HIMC given)
+{
+	const context *const self = context_of(given);
+	return self ? self->locks : 0;
+}
+
+/* how a context stands */
+
+void notify_context(context *self, WPARAM what, LPARAM value)
+{
+	if (IsWindow(self->open.window))
+		SendMessageW(self->open.window, WM_IME_NOTIFY, what, value);
+}
+
+BOOL WINAPI ImmGetOpenStatus(HIMC given)
+{
+	const context *const self = context_of(given);
+	return self && self->open.open;
+}
+
+BOOL WINAPI ImmSetOpenStatus(HIMC given, BOOL open)
+{
+	context *const self = context_of(given);
+	if (!self)
+		return FALSE;
+	if (!self->open.open == !open)
+		return TRUE;
+	if (!open && self->composing)
+		end_text(self, TRUE);
+	self->open.open = open != 0;
+	/* A closed input method gets no keys: the host's lets go of the windows of this context. */
+	RavenInputContext(NULL, open ? CONTEXT_OPEN : CONTEXT_CLOSE, self->default_of ? self->default_of : (ULONG_PTR)self);
+	notify_context(self, IMN_SETOPENSTATUS, 0);
+	return TRUE;
+}
+
+BOOL WINAPI ImmGetConversionStatus(HIMC given, LPDWORD conversion, LPDWORD sentence)
+{
+	const context *const self = context_of(given);
+	if (!self)
+		return FALSE;
+	if (conversion)
+		*conversion = self->open.conversion;
+	if (sentence)
+		*sentence = self->open.sentence;
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetConversionStatus(HIMC given, DWORD conversion, DWORD sentence)
+{
+	context *const self = context_of(given);
+	const BOOL other = self && self->open.conversion != conversion, others = self && self->open.sentence != sentence;
+	if (!self)
+		return FALSE;
+	self->open.conversion = conversion;
+	self->open.sentence = sentence;
+	if (other)
+		notify_context(self, IMN_SETCONVERSIONMODE, 0);
+	if (others)
+		notify_context(self, IMN_SETSENTENCEMODE, 0);
+	return TRUE;
+}
+
+BOOL WINAPI ImmGetStatusWindowPos(HIMC given, LPPOINT place)
+{
+	const context *const self = context_of(given);
+	if (!self || !place)
+		return FALSE;
+	*place = self->open.status;
+	return TRUE;
+}
+
+BOOL WINAPI ImmSetStatusWindowPos(HIMC given, LPPOINT place)
+{
+	context *const self = context_of(given);
+	if (!self || !place)
+		return FALSE;
+	self->open.status = *place;
+	notify_context(self, IMN_SETSTATUSWINDOWPOS, 0);
+	return TRUE;
+}
+
+/* where it composes */
