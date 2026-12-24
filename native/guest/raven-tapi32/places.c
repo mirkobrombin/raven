@@ -244,3 +244,99 @@ static BOOL take_apart(const WCHAR *text, parts *out)
 			out->number[count++] = *text;
 	return out->code && count;
 }
+
+static LONG translate(DWORD version, const WCHAR *text, DWORD options, LINETRANSLATEOUTPUT *out, BOOL wide)
+{
+	const WCHAR *code = L"";
+	WCHAR dialled[200], shown[200], abroad[24];
+	location here;
+	parts number;
+	filler made;
+	LONG result;
+	int length = 0;
+	if (!text)
+		return LINEERR_INVALPOINTER;
+	if ((result = begin(&made, out, sizeof *out, wide)))
+		return result;
+	read_location(&here);
+	out->dwCurrentCountry = here.where->id;
+	if (take_apart(text, &number)) {
+		const BOOL same_area = !lstrcmpW(number.area, here.area);
+		int index;
+		out->dwTranslateResults = LINETRANSLATERESULT_CANONICAL;
+		if (number.code != here.where->code) {
+			out->dwTranslateResults |= LINETRANSLATERESULT_INTERNATIONAL;
+			wsprintfW(abroad, L"%s%lu", here.where->international, number.code);
+			code = abroad;
+			for (index = 0; index < country_count && !out->dwDestCountry; ++index)
+				if (countries[index].code == number.code)
+					out->dwDestCountry = countries[index].id;
+		} else {
+			const BOOL local = (options & LINETRANSLATEOPTION_FORCELOCAL) || (same_area && !(options & LINETRANSLATEOPTION_FORCELD));
+			out->dwDestCountry = here.where->id;
+			out->dwTranslateResults |= local ? LINETRANSLATERESULT_LOCAL : LINETRANSLATERESULT_LONGDISTANCE;
+			/* Where nothing goes before an area code, it is part of every number. */
+			if (local && *here.where->trunk)
+				*number.area = 0;
+			else if (*number.area)
+				code = here.where->trunk;
+		}
+		wsprintfW(shown, L"%s%s%s%s%s", code, *code ? L" " : L"", number.area, *number.area ? L" " : L"", number.number);
+		wsprintfW(dialled, L"%s%s%s%s", here.pulse ? L"P" : L"T", code, number.area, number.number);
+	} else {
+		/* A number that is ready to be dialled ends where its notes begin. */
+		while (text[length] && text[length] != '|' && text[length] != '^' && text[length] != '\r' && length < 190)
+			++length;
+		lstrcpynW(shown, text, length + 1);
+		wsprintfW(dialled, L"%s%s", here.pulse ? L"P" : L"T", shown);
+		out->dwDestCountry = here.where->id;
+		out->dwTranslateResults = LINETRANSLATERESULT_NOTRANSLATION;
+	}
+	put_text(&made, dialled, &out->dwDialableStringSize, &out->dwDialableStringOffset);
+	put_text(&made, shown, &out->dwDisplayableStringSize, &out->dwDisplayableStringOffset);
+	return finish(&made, sizeof *out);
+}
+
+LONG WINAPI lineTranslateAddressW(HLINEAPP handle, DWORD device, DWORD version, LPCWSTR text, DWORD card, DWORD options, LINETRANSLATEOUTPUT *out)
+{
+	const LONG refused = may_ask(handle);
+	return refused ? refused : translate(version, text, options, out, TRUE);
+}
+
+LONG WINAPI lineTranslateAddressA(HLINEAPP handle, DWORD device, DWORD version, LPCSTR text, DWORD card, DWORD options, LINETRANSLATEOUTPUT *out)
+{
+	const LONG refused = may_ask(handle);
+	WCHAR wide[256];
+	if (refused)
+		return refused;
+	if (!text)
+		return LINEERR_INVALPOINTER;
+	if (!MultiByteToWideChar(CP_ACP, 0, text, -1, wide, ARRAYSIZE(wide)))
+		return LINEERR_INVALADDRESS;
+	return translate(version, wide, options, out, FALSE);
+}
+
+/* assisted telephony */
+
+LONG WINAPI tapiGetLocationInfoW(LPWSTR code, LPWSTR area)
+{
+	location here;
+	if (!code || !area)
+		return TAPIERR_INVALPOINTER;
+	read_location(&here);
+	/* Both have room for eight characters. */
+	wsprintfW(code, L"%lu", here.where->code);
+	lstrcpynW(area, here.area, 8);
+	return 0;
+}
+
+LONG WINAPI tapiGetLocationInfoA(LPSTR code, LPSTR area)
+{
+	WCHAR wide_code[16], wide_area[16];
+	if (!code || !area)
+		return TAPIERR_INVALPOINTER;
+	tapiGetLocationInfoW(wide_code, wide_area);
+	WideCharToMultiByte(CP_ACP, 0, wide_code, -1, code, 8, NULL, NULL);
+	WideCharToMultiByte(CP_ACP, 0, wide_area, -1, area, 8, NULL, NULL);
+	return 0;
+}
