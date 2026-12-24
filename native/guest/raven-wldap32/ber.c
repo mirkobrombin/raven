@@ -88,3 +88,75 @@ void put_flag(writer *to, BYTE tag, BOOL value)
 }
 
 /* ---- reading ---- */
+
+BOOL next_part(part *from, BYTE *tag, part *out)
+{
+	const BYTE *at = from->at;
+	DWORD size;
+	int count;
+	if (from->end - at < 2)
+		return FALSE;
+	*tag = *at++;
+	size = *at++;
+	if (size & 0x80) {
+		count = size & 0x7f;
+		if (!count || count > 4 || from->end - at < count)
+			return FALSE;
+		for (size = 0; count; --count)
+			size = size << 8 | *at++;
+	}
+	if ((SIZE_T)(from->end - at) < size)
+		return FALSE;
+	out->at = at;
+	out->end = from->at = at + size;
+	return TRUE;
+}
+
+BOOL take_part(part *from, BYTE tag, part *out)
+{
+	part rest = *from;
+	BYTE found;
+	if (!next_part(&rest, &found, out) || found != tag)
+		return FALSE;
+	*from = rest;
+	return TRUE;
+}
+
+LONG number_of(const part *from)
+{
+	const BYTE *at = from->at;
+	ULONG value = at < from->end && *at & 0x80 ? ~0u : 0;
+	for (; at < from->end; ++at)
+		value = value << 8 | *at;
+	return (LONG)value;
+}
+
+BOOL take_number(part *from, BYTE tag, LONG *out)
+{
+	part found;
+	if (!take_part(from, tag, &found) || found.at == found.end || found.end - found.at > 4)
+		return FALSE;
+	*out = number_of(&found);
+	return TRUE;
+}
+
+char *text_of(const part *from) { return copy_bytes(from->at, from->end - from->at); }
+
+void *shown_text(const part *from, BOOL narrow)
+{
+	const int size = (int)(from->end - from->at);
+	return size ? from_utf8((const char *)from->at, size, narrow) : make_room(sizeof(WCHAR));
+}
+
+struct berval *value_of(const part *from)
+{
+	struct berval *const made = make_room(sizeof *made);
+	if (!made)
+		return NULL;
+	made->bv_len = (ULONG)(from->end - from->at);
+	if (!(made->bv_val = copy_bytes(from->at, made->bv_len))) {
+		give_back(made);
+		return NULL;
+	}
+	return made;
+}
