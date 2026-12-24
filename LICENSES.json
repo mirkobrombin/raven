@@ -203,6 +203,7 @@
         "native/guest/raven-quartz/classes.c",
         "native/guest/raven-quartz/classes.h",
         "native/guest/raven-quartz/clock.c",
+        "native/guest/raven-quartz/devices.c",
         "native/guest/raven-quartz/devices.h",
         "native/guest/raven-quartz/filter.c",
         "native/guest/raven-quartz/pace.c",
