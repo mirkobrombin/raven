@@ -308,3 +308,54 @@ static void after_question(session *self, telling *one, HRESULT answer)
 	}
 	send_back(self, reply, one->what.asks.pvReplyContext, DPN_OK);
 }
+
+void hear_hello(session *self, line *from, const view *what)
+{
+	link *const at = from->context;
+	const HRESULT status = check_hello(self, what);
+	const BYTE *data;
+	DWORD size;
+	view kept;
+	telling *one;
+	if (at->kind != FROM_SOMEBODY || at->player || at->asks)
+		return;
+	if (FAILED(status) || !(one = new_telling(DPN_MSGID_INDICATE_CONNECT, sizeof one->what.asks))) {
+		refuse(self, from, FAILED(status) ? status : DPNERR_GENERIC, NULL, 0);
+		return;
+	}
+	if (!(one->bytes = copy_bytes(what->bytes, what->size))) {
+		give_back(one);
+		refuse(self, from, DPNERR_GENERIC, NULL, 0);
+		return;
+	}
+	one->size = what->size;
+	kept = (view){one->bytes, one->size};
+	piece_at(&kept, 36, &data, &size);
+	one->what.asks.pvUserConnectData = (void *)data;
+	one->what.asks.dwUserConnectDataSize = size;
+	one->what.asks.pAddressPlayer = address_of(&from->there);
+	one->what.asks.pAddressDevice = address_of(&self->here);
+	one->line = from;
+	one->after = after_question;
+	at->asks = one;
+	tell(self, one);
+}
+
+/* The newcomer has the table: the others may call it. */
+void hear_thanks(session *self, line *from)
+{
+	link *const at = from->context;
+	letter made;
+	if (!is_hosting(self) || at->welcomed)
+		return;
+	at->welcomed = TRUE;
+	at->player->flags = (at->player->flags & ~ENTRY_CONNECTING) | ENTRY_AVAILABLE;
+	tell_player(self, at->player);
+	if (self->role != IS_PEER)
+		return;
+	start_letter(&made, CALL_PLAYER);
+	put_number(&made, at->id);
+	put_number(&made, self->version + 1);
+	put_number(&made, 0);
+	issue(self, &made);
+}
