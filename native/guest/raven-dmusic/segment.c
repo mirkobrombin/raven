@@ -258,3 +258,92 @@ static HRESULT WINAPI segment_set_start(IDirectMusicSegment8 *self, MUSIC_TIME s
 }
 
 static HRESULT WINAPI segment_start(IDirectMusicSegment8 *self, MUSIC_TIME *out) { return out ? (*out = of_segment(self)->start, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI segment_set_loop(IDirectMusicSegment8 *self, MUSIC_TIME start, MUSIC_TIME end)
+{
+	segment *const mine = of_segment(self);
+	if ((start || end) && (start < 0 || end <= start || end > mine->length))
+		return DMUS_E_OUT_OF_RANGE;
+	mine->loop_start = start;
+	mine->loop_end = end;
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_loop(IDirectMusicSegment8 *self, MUSIC_TIME *start, MUSIC_TIME *end)
+{
+	if (!start || !end)
+		return E_POINTER;
+	*start = of_segment(self)->loop_start;
+	*end = of_segment(self)->loop_end;
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_channels(IDirectMusicSegment8 *self, DWORD count, DWORD *channels)
+{
+	(void)self, (void)count;
+	return channels ? S_OK : E_POINTER;
+}
+
+/* ---- IDirectMusicSegment8 ---- */
+
+static HRESULT WINAPI segment_config(IDirectMusicSegment8 *self, REFGUID type, DWORD group, DWORD index, DWORD on, DWORD off)
+{
+	segment *const mine = of_segment(self);
+	track_entry *found;
+	HRESULT status = DMUS_E_TRACK_NOT_FOUND;
+	DWORD at;
+	if (!type)
+		return E_POINTER;
+	for (at = index == DMUS_SEG_ALLTRACKS ? 0 : index; (found = track_at(mine, type, group, at)); ++at) {
+		found->flags = (found->flags | on) & ~off;
+		status = S_OK;
+		if (index != DMUS_SEG_ALLTRACKS)
+			break;
+	}
+	return status;
+}
+
+static HRESULT WINAPI segment_path_config(IDirectMusicSegment8 *self, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!(*out = of_segment(self)->config))
+		return DMUS_E_NO_AUDIOPATH_CONFIG;
+	IUnknown_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI segment_compose(IDirectMusicSegment8 *self, MUSIC_TIME time, IDirectMusicSegment *from, IDirectMusicSegment *to, IDirectMusicSegment **out)
+{
+	(void)self, (void)time, (void)from, (void)to;
+	/* No track of the library is one that is composed. */
+	if (out)
+		*out = NULL;
+	return S_OK;
+}
+
+static HRESULT move_bands(segment *self, IUnknown *way, BOOL there)
+{
+	IDirectMusicPerformance *performance;
+	HRESULT status;
+	if (!way)
+		return E_POINTER;
+	/* A path leads to its performance; the bands go to the ports of just that path. */
+	if (FAILED(IUnknown_QueryInterface(way, &IID_IDirectMusicPerformance, (void **)&performance))) {
+		status = segment_set_param((IDirectMusicSegment8 *)self, there ? &GUID_DownloadToAudioPath : &GUID_UnloadFromAudioPath, ~0u, DMUS_SEG_ALLTRACKS, 0, way);
+	} else {
+		status = segment_set_param((IDirectMusicSegment8 *)self, there ? &GUID_Download : &GUID_Unload, ~0u, DMUS_SEG_ALLTRACKS, 0, performance);
+		IDirectMusicPerformance_Release(performance);
+	}
+	return status == DMUS_E_TRACK_NOT_FOUND ? S_OK : status;
+}
+
+static HRESULT WINAPI segment_download(IDirectMusicSegment8 *self, IUnknown *way) { return move_bands(of_segment(self), way, TRUE); }
+static HRESULT WINAPI segment_unload(IDirectMusicSegment8 *self, IUnknown *way) { return move_bands(of_segment(self), way, FALSE); }
+
+static IDirectMusicSegment8Vtbl segment_table = {IDENTITY(IDirectMusicSegment8), segment_length, segment_set_length, segment_repeats, segment_set_repeats,
+	segment_resolution, segment_set_resolution, segment_track, segment_group, segment_insert, segment_remove, segment_play, segment_graph,
+	segment_set_graph, segment_add_type, segment_remove_type, segment_get_param, segment_set_param, segment_clone, segment_set_start, segment_start,
+	segment_set_loop, segment_loop, segment_channels, segment_config, segment_path_config, segment_compose, segment_download, segment_unload};
+
+/* ---- files ---- */
