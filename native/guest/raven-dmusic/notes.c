@@ -372,3 +372,19 @@ static HRESULT get_mute(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *
 	}
 	return S_OK;
 }
+
+static HRESULT set_mute(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	const DMUS_MUTE_PARAM *const from = param;
+	DMUS_IO_MUTE item = {.mtTime = time};
+	(void)type;
+	if (!from)
+		return E_POINTER;
+	item.dwPChannel = from->dwPChannel;
+	item.dwPChannelMap = from->fMute ? 0xffffffff : from->dwPChannelMap;
+	return put_item(self, &item);
+}
+
+static const GUID *const mute_params[] = {&GUID_MuteParam, NULL};
+const track_kind mute_kind = {.kind = {.identity = &CLSID_DirectMusicMuteTrack, .load = load_mutes}, .size = sizeof(DMUS_IO_MUTE), .params = mute_params,
+	.get = get_mute, .set = set_mute};
