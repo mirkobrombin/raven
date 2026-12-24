@@ -86,3 +86,98 @@ static void preroll_done(renderer *self)
 		say(self, MEStreamSinkPrerolled, S_OK, NULL);
 	}
 }
+
+static void drop_all(renderer *self)
+{
+	if (self->ending)
+		report(self, self->ending, E_ABORT);
+	self->ending = NULL;
+	while (self->first) {
+		item *const old = self->first;
+		self->first = old->next;
+		if (old->sample)
+			free_item(old);
+		else
+			report(self, old, E_ABORT);
+	}
+	self->last = NULL;
+}
+
+/* Passes the first item on, without the lock meanwhile. FALSE when the mixer is full or nothing is left. */
+static BOOL pass(renderer *self)
+{
+	item *const head = self->first;
+	IMFTransform *const mixer = self->mixer;
+	IMFVideoPresenter *const shows = self->presenter;
+	HRESULT status;
+	if (!head || !mixer || !shows || self->ending)
+		return FALSE;
+	if (!(self->first = head->next))
+		self->last = NULL;
+	if (!head->sample && !head->ends) {
+		report(self, head, S_OK);
+		return TRUE;
+	}
+	if (head->ends)
+		self->ending = head;
+	IMFTransform_AddRef(mixer);
+	IMFVideoPresenter_AddRef(shows);
+	LeaveCriticalSection(&self->lock);
+	if (head->ends)
+		status = IMFVideoPresenter_ProcessMessage(shows, MFVP_MESSAGE_ENDOFSTREAM, 0);
+	else if (SUCCEEDED(status = IMFTransform_ProcessInput(mixer, 0, head->sample, 0)))
+		IMFVideoPresenter_ProcessMessage(shows, MFVP_MESSAGE_PROCESSINPUTNOTIFY, 0);
+	IMFTransform_Release(mixer);
+	IMFVideoPresenter_Release(shows);
+	EnterCriticalSection(&self->lock);
+	if (head->ends) {
+		preroll_done(self);
+		return FALSE;
+	}
+	if (status == MF_E_NOTACCEPTING) {
+		if (!(head->next = self->first))
+			self->last = head;
+		self->first = head;
+		return FALSE;
+	}
+	free_item(head);
+	if (FAILED(status)) {
+		say(self, MEError, status, NULL);
+		return FALSE;
+	}
+	preroll_done(self);
+	return TRUE;
+}
+
+static void deliver(renderer *self)
+{
+	EnterCriticalSection(&self->lock);
+	self->again = TRUE;
+	if (!self->busy) {
+		self->busy = TRUE;
+		while (self->again) {
+			self->again = FALSE;
+			while (pass(self))
+				;
+		}
+		self->busy = FALSE;
+	}
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+}
+
+/* ---- its mixer and its presenter ---- */
+
+static HRESULT lookup_client(IUnknown *part, IMFTopologyServiceLookupClient **out)
+{
+	return IUnknown_QueryInterface(part, &IID_IMFTopologyServiceLookupClient, (void **)out);
+}
+
+static void take_services(IUnknown *part)
+{
+	IMFTopologyServiceLookupClient *client;
+	if (FAILED(lookup_client(part, &client)))
+		return;
+	IMFTopologyServiceLookupClient_ReleaseServicePointers(client);
+	IMFTopologyServiceLookupClient_Release(client);
+}
