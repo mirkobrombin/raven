@@ -801,3 +801,65 @@ static HRESULT limit(session *self, MFRATE_DIRECTION direction, WINBOOL thin, fl
 	*out = keeps_rate(self) ? 1.0f : otherwise;
 	return S_OK;
 }
+
+static HRESULT WINAPI support_slowest(IMFRateSupport *self, MFRATE_DIRECTION direction, WINBOOL thin, float *out)
+{
+	return limit(of_support(self), direction, thin, 0.125f, out);
+}
+
+static HRESULT WINAPI support_fastest(IMFRateSupport *self, MFRATE_DIRECTION direction, WINBOOL thin, float *out)
+{
+	return limit(of_support(self), direction, thin, 8.0f, out);
+}
+
+static HRESULT WINAPI support_is(IMFRateSupport *self, WINBOOL thin, float rate, float *nearest)
+{
+	const BOOL keeps = keeps_rate(of_support(self));
+	const float least = keeps ? 1.0f : 0.125f, most = keeps ? 1.0f : 8.0f;
+	if (nearest)
+		*nearest = rate < least ? least : rate > most ? most : rate;
+	if (thin)
+		return MF_E_THINNING_UNSUPPORTED;
+	if (rate < 0)
+		return MF_E_REVERSE_UNSUPPORTED;
+	return rate < least || rate > most ? MF_E_UNSUPPORTED_RATE : S_OK;
+}
+
+static IMFRateSupportVtbl support_table = {support_query, support_reference, support_release, support_slowest, support_fastest, support_is};
+
+/* ---- making one ---- */
+
+EXPORT HRESULT WINAPI MFCreateMediaSession(IMFAttributes *configuration, IMFMediaSession **out)
+{
+	session *self;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &face_table;
+	self->services.lpVtbl = &services_table;
+	self->control.lpVtbl = &control_table;
+	self->support.lpVtbl = &support_table;
+	self->references = 1;
+	self->state = MFCLOCK_STATE_STOPPED;
+	InitializeCriticalSection(&self->lock);
+	if (SUCCEEDED(status = MFCreateEventQueue(&self->events)) && SUCCEEDED(status = MFCreatePresentationClock(&self->clock)) &&
+		SUCCEEDED(status = make_mailbox(&self->box)) && !(self->thread = CreateThread(NULL, 0, run, self, 0, NULL)))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	if (FAILED(status)) {
+		release(self);
+		return status;
+	}
+	*out = &self->face;
+	return S_OK;
+}
+
+/* There is no protected process: the session is one of this process, as it is for media that needs no protection. */
+EXPORT HRESULT WINAPI MFCreatePMPMediaSession(DWORD flags, IMFAttributes *configuration, IMFMediaSession **out, IMFActivate **enabler)
+{
+	if (enabler)
+		*enabler = NULL;
+	return MFCreateMediaSession(configuration, out);
+}
