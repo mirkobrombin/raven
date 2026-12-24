@@ -343,3 +343,99 @@ static HRESULT sound_hold(filter *self)
 	LeaveCriticalSection(&mine->lock);
 	return S_OK;
 }
+
+static HRESULT sound_stop(filter *self)
+{
+	sounder *const mine = (sounder *)self;
+	SetEvent(mine->room_made);
+	SetEvent(mine->leave);
+	if (mine->watch) {
+		WaitForSingleObject(mine->watch, INFINITE);
+		CloseHandle(mine->watch);
+		mine->watch = NULL;
+	}
+	rewind(mine);
+	return S_OK;
+}
+
+static HRESULT sound_settled(filter *self, DWORD timeout)
+{
+	return WaitForSingleObject(((sounder *)self)->ready, timeout) == WAIT_OBJECT_0 ? S_OK : VFW_S_STATE_INTERMEDIATE;
+}
+
+/* ---- the clock ---- */
+
+/* The time of the sound while it plays; once it has run out, or before it starts, the time goes on as that of the system does. */
+static REFERENCE_TIME sound_now(void *owner)
+{
+	sounder *const self = owner;
+	const REFERENCE_TIME system = system_time();
+	REFERENCE_TIME shown;
+	BOOL plays;
+	REFERENCE_TIME audible = 0;
+	EnterCriticalSection(&self->lock);
+	if ((plays = self->playing && self->client)) {
+		const UINT64 now = heard(self);
+		plays = now && now < self->written;
+		audible = self->filter.started + time_of(self, now);
+	}
+	LeaveCriticalSection(&self->lock);
+	EnterCriticalSection(&self->clock_lock);
+	if (plays)
+		self->offset = audible - system;
+	shown = max(self->last, system + self->offset);
+	self->last = shown;
+	LeaveCriticalSection(&self->clock_lock);
+	return shown;
+}
+
+static HRESULT query_sounder(sounder *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+static ULONG reference_sounder(sounder *self) { return reference_filter(&self->filter); }
+static ULONG release_sounder(sounder *self) { return release_filter(&self->filter); }
+
+FACE_OF(sounder, IReferenceClock, time, query_sounder, reference_sounder, release_sounder)
+FACE_OF(sounder, IBasicAudio, audio, query_sounder, reference_sounder, release_sounder)
+FACE_OF(sounder, IAMFilterMiscFlags, flags, query_sounder, reference_sounder, release_sounder)
+
+static HRESULT WINAPI time_get(IReferenceClock *self, REFERENCE_TIME *out)
+{
+	sounder *const mine = of_time(self);
+	REFERENCE_TIME before;
+	if (!out)
+		return E_POINTER;
+	before = mine->last;
+	*out = sound_now(mine);
+	return *out > before ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI time_advise(IReferenceClock *self, REFERENCE_TIME base, REFERENCE_TIME stream, HEVENT event, DWORD_PTR *cookie)
+{
+	return add_alarm(&of_time(self)->alarms, base + stream, 0, (HANDLE)event, cookie);
+}
+
+static HRESULT WINAPI time_periodic(IReferenceClock *self, REFERENCE_TIME start, REFERENCE_TIME period, HSEMAPHORE semaphore, DWORD_PTR *cookie)
+{
+	return period > 0 ? add_alarm(&of_time(self)->alarms, start, period, (HANDLE)semaphore, cookie) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI time_unadvise(IReferenceClock *self, DWORD_PTR cookie) { return remove_alarm(&of_time(self)->alarms, cookie); }
+
+static IReferenceClockVtbl time_table = {time_query, time_reference, time_release, time_get, time_advise, time_periodic, time_unadvise};
+
+/* ---- the volume ---- */
+
+NO_DISPATCH(IBasicAudio, audio)
+
+static HRESULT WINAPI audio_put_volume(IBasicAudio *self, LONG volume)
+{
+	sounder *const mine = of_audio(self);
+	if (volume < SILENT || volume > 0)
+		return E_INVALIDARG;
+	EnterCriticalSection(&mine->lock);
+	mine->volume = volume;
+	set_levels(mine);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI audio_volume(IBasicAudio *self, LONG *out) { return out ? (*out = of_audio(self)->volume, S_OK) : E_POINTER; }
