@@ -283,3 +283,52 @@ void lose_place(session *self, const SOCKADDR_IN *place);
 DWORD keep_time(session *self);
 void look_for_sessions(session *self);
 void become_host(session *self);
+
+/* ---- wire.c ---- */
+
+HRESULT start_wire(session *self);
+/* Sends what is left, for a while, and ends the thread. Not under the lock. */
+void stop_wire(session *self);
+/* Listens where hosts are looked for. */
+HRESULT listen_as_host(session *self);
+void end_as_host(session *self);
+HRESULT send_bytes(session *self, const SOCKADDR_IN *to, BYTE *bytes, DWORD size, BOOL surely);
+/* The ports of this machine, in the order of member.places and without an address. */
+void own_places(session *self, SOCKADDR_IN places[2]);
+HRESULT resolve(const WCHAR *name, SOCKADDR_IN *out);
+void wake_wire(session *self);
+
+/* ---- join.c: what waits for the host; not under the lock ---- */
+
+HRESULT ask_host(session *self, letter *what, const SOCKADDR_IN *host, DWORD answer, DWORD timeout);
+HRESULT get_id(session *self, BOOL group, DWORD *out);
+HRESULT open_session(session *self, DPSESSIONDESC2 *about, const WCHAR *name, const WCHAR *password, DWORD flags);
+HRESULT close_session(session *self);
+/* Collects the sessions for a while and gives a list of copies, which free_found() takes. */
+HRESULT find_sessions(session *self, const GUID *application, const WCHAR *password, DWORD flags, DWORD timeout, found_session **out);
+void free_found(found_session *list);
+
+/* ---- address.c ---- */
+
+HRESULT read_address(const void *bytes, GUID *provider, WCHAR place[256], WORD *port, BOOL *named);
+HRESULT use_address(session *self, const void *bytes);
+/* Puts the parts of an address together, behind one that tells the size of all. */
+HRESULT write_address(const DPCOMPOUNDADDRESSELEMENT *parts, DWORD count, void *out, DWORD *size);
+/* Goes through the parts of an address until the program has enough. */
+HRESULT walk_address(const void *bytes, DWORD size, LPDPENUMADDRESSCALLBACK each, void *context);
+/* Asks the player where the host is. */
+HRESULT ask_place(session *self);
+
+/* ---- service.c: the operations of all interfaces, under no lock ---- */
+
+HRESULT create_member(session *self, BOOL group, DWORD parent, DPID *id, const WCHAR *brief, const WCHAR *formal, HANDLE rings, const void *data,
+	DWORD size, DWORD flags);
+HRESULT destroy_member(session *self, BOOL group, DPID id);
+HRESULT change_group(session *self, DPID group, DPID one, BOOL groups, BOOL add);
+HRESULT rename_member(session *self, BOOL group, DPID id, const WCHAR *brief, const WCHAR *formal, DWORD flags);
+HRESULT change_data(session *self, BOOL group, DPID id, const void *data, DWORD size, DWORD flags);
+HRESULT post_message(session *self, DPID from, DPID to, DWORD flags, const void *data, DWORD size);
+HRESULT post_chat(session *self, DPID from, DPID to, DWORD flags, const WCHAR *text);
+HRESULT connect_session(session *self, const DPLCONNECTION *how, BOOL narrow, DWORD flags);
+/* The flags a program sees. */
+DWORD shown_flags(const member *one);
