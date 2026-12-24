@@ -82,7 +82,8 @@ from one table and goes on after the instruction, in this process and in a vCPU 
   | FMA | 96 of 96 | none: reported |
   | AVX2 | 31 of 31 | none: reported |
   | BMI1, BMI2, LZCNT | 15 of 15, 20 of 20, 3 of 3 | none: reported |
-  | F16C, MOVBE, CMPXCHG16B | 0 of each | all |
+  | CMPXCHG16B, LAHF and SAHF, PREFETCHW | 2 of 2, 2 of 2, 1 of 1 | none, but not reported: their oracle families have not run on an x86 CPU ([integer-gaps.md](integer-gaps.md)) |
+  | F16C, MOVBE | 0 of each | all |
 - **The x86-64 baseline is always reported** (psABI x86-64-v1: FPU, CX8, CMOV, MMX, FXSR, SSE, SSE2; long mode and syscall in
   0x80000001), because x64 code may assume it without asking. MMX, fxsave and cmpxchg8b are not translated yet (open items).
 - **Bits that describe the same state agree:** OSXSAVE and XSAVE come with AVX; then XCR0 is 7 and leaf 0xd subleaf 0 lists 7 with

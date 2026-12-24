@@ -183,6 +183,7 @@ inline const std::vector<Feature> &features()
 		{"CMPXCHG16B", 1, 2, 13,
 			{
 				{"cmpxchg16b xmmword ptr [rsi]", {0x48, 0x0f, 0xc7, 0x0e}},
+				{"lock cmpxchg16b xmmword ptr [rsi]", {0xf0, 0x48, 0x0f, 0xc7, 0x0e}},
 			},
 		},
 		{"SSE4.1", 1, 2, 19,
@@ -374,6 +375,17 @@ inline const std::vector<Feature> &features()
 				{"pdep eax, ebx, [rcx]", {0xc4, 0xe2, 0x63, 0xf5, 0x01}},
 				{"bzhi rax, rbx, rcx", {0xc4, 0xe2, 0xf0, 0xf5, 0xc3}},
 				{"bzhi eax, [rbx], ecx", {0xc4, 0xe2, 0x70, 0xf5, 0x03}},
+			},
+		},
+		{"LAHF and SAHF", 0x80000001, 2, 0,
+			{
+				{"lahf", {0x9f}},
+				{"sahf", {0x9e}},
+			},
+		},
+		{"PREFETCHW", 0x80000001, 2, 8,
+			{
+				{"prefetchw byte ptr [rcx]", {0x0f, 0x0d, 0x09}},
 			},
 		},
 		{"LZCNT", 0x80000001, 2, 5,
