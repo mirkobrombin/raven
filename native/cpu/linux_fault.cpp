@@ -217,3 +217,58 @@ FaultAccess access_of(const SignalledFault &stop, uint64_t address, bool mapped)
 	return instruction && stores(*instruction, stop.registers, address, stop.wide) ? FaultAccess::write : FaultAccess::read;
 }
 
+// The instructions user mode may not run, as the processor reports them with a general protection fault: port input and output, the
+// interrupt flag, hlt, invd, wbinvd, the control and debug register moves and the model-specific registers.
+bool privileged(const FaultingInstruction &instruction)
+{
+	const uint8_t opcode = instruction.opcode;
+	if (!instruction.map)
+		return (opcode >= 0x6c && opcode <= 0x6f) || (opcode >= 0xe4 && opcode <= 0xe7) || (opcode >= 0xec && opcode <= 0xef) || opcode == 0xf4 ||
+			opcode == 0xfa || opcode == 0xfb;
+	return instruction.map == 1 && !instruction.vector &&
+		(opcode == 0x08 || opcode == 0x09 || opcode == 0x30 || opcode == 0x32 || (opcode >= 0x20 && opcode <= 0x23));
+}
+
+// The processor has one exception for a divisor of zero and for a quotient too large; the divisor tells them apart.
+bool divides_by_zero(const SignalledFault &stop)
+{
+	const auto instruction = decode_faulting_instruction(stop.read(stop.registers.rip, longest_instruction), stop.registers, stop.wide);
+	if (!instruction || instruction->map)
+		return true;
+	if (instruction->opcode == 0xd4)
+		return !instruction->immediate;
+	if (instruction->opcode != 0xf6 && instruction->opcode != 0xf7)
+		return true;
+	const size_t size = instruction->opcode == 0xf6 ? 1 : instruction->wide ? 8 : instruction->narrow ? 2 : 4;
+	uint64_t divisor = 0;
+	if (instruction->in_memory) {
+		const auto bytes = stop.read(instruction->address, size);
+		std::memcpy(&divisor, bytes.data(), std::min(bytes.size(), size));
+	} else if (size == 1 && !instruction->rex && instruction->rm >= 4) {
+		// AH, CH, DH and BH.
+		divisor = general_register(stop.registers, instruction->rm - 4U) >> 8;
+	} else {
+		divisor = general_register(stop.registers, instruction->rm);
+	}
+	return !(size == 8 ? divisor : divisor & ((uint64_t(1) << (size * 8)) - 1));
+}
+
+void read_float_state(const SignalledFault &stop, ProcessorFault &fault)
+{
+	const auto state = stop.extended_state();
+	if (state.size() < 28)
+		return;
+	std::memcpy(&fault.x87_control, state.data(), 2);
+	std::memcpy(&fault.x87_status, state.data() + 2, 2);
+	std::memcpy(&fault.mxcsr, state.data() + 24, 4);
+}
+
+FaultKind protection_kind(const SignalledFault &stop)
+{
+	const auto code = stop.read(stop.registers.rip, longest_instruction);
+	if (code.size() >= 2 && code[0] == 0xcd && code[1] == 0x29)
+		return FaultKind::fast_fail;
+	const auto instruction = decode_faulting_instruction(code, stop.registers, stop.wide);
+	return instruction && privileged(*instruction) ? FaultKind::privileged_instruction : FaultKind::protection;
+}
+
