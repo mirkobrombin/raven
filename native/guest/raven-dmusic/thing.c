@@ -174,3 +174,96 @@ static HRESULT WINAPI persist_class(IPersistStream *self, CLSID *out)
 {
 	return out ? (*out = *of_persist(self)->kind->identity, S_OK) : E_POINTER;
 }
+
+static HRESULT WINAPI persist_dirty(IPersistStream *self)
+{
+	(void)self;
+	return S_FALSE;
+}
+
+static HRESULT WINAPI persist_load(IPersistStream *self, IStream *stream)
+{
+	thing *const mine = of_persist(self);
+	IDirectMusicLoader *loader = NULL;
+	IDirectMusicGetLoader *knows;
+	DMUS_OBJECTDESC found = {0};
+	chunk whole;
+	BYTE *bytes;
+	HRESULT status;
+	if (!stream)
+		return E_POINTER;
+	if (!(bytes = read_whole(stream, &whole)))
+		return DMUS_E_UNSUPPORTED_STREAM;
+	if (SUCCEEDED(IStream_QueryInterface(stream, &IID_IDirectMusicGetLoader, (void **)&knows))) {
+		IDirectMusicGetLoader_GetLoader(knows, &loader);
+		IDirectMusicGetLoader_Release(knows);
+	}
+	read_about(&whole, &found);
+	object_set(&mine->object, &found);
+	status = mine->kind->load(mine, &whole, loader);
+	if (SUCCEEDED(status))
+		mine->about.dwValidData |= DMUS_OBJ_LOADED;
+	if (loader)
+		IDirectMusicLoader_Release(loader);
+	LocalFree(bytes);
+	return status;
+}
+
+static HRESULT WINAPI persist_save(IPersistStream *self, IStream *stream, BOOL clear)
+{
+	(void)self, (void)stream, (void)clear;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI persist_size(IPersistStream *self, ULARGE_INTEGER *out)
+{
+	(void)self, (void)out;
+	return E_NOTIMPL;
+}
+
+static IPersistStreamVtbl persist_table = {persist_query, persist_reference, persist_release, persist_class, persist_dirty, persist_load, persist_save,
+	persist_size};
+
+void *new_thing(SIZE_T size, const kind *kind, const void *table)
+{
+	thing *const made = LocalAlloc(LPTR, size);
+	if (!made)
+		return NULL;
+	made->table = table;
+	made->object.lpVtbl = &object_table;
+	made->persist.lpVtbl = &persist_table;
+	made->references = 1;
+	made->kind = kind;
+	made->about.dwSize = sizeof made->about;
+	if (kind->identity) {
+		made->about.dwValidData = DMUS_OBJ_CLASS;
+		made->about.guidClass = *kind->identity;
+	}
+	return made;
+}
+
+/* ---- chunks ---- */
+
+static BOOL lists(FOURCC name) { return name == FOURCC_RIFF || name == FOURCC_LIST; }
+
+BOOL first_chunk(const BYTE *data, DWORD size, chunk *out)
+{
+	DWORD length;
+	if (size < 8)
+		return FALSE;
+	memcpy(&out->name, data, 4);
+	memcpy(&length, data + 4, 4);
+	/* A chunk that goes past the end is cut there. */
+	length = min(length, size - 8);
+	out->type = 0;
+	out->data = data + 8;
+	out->size = length;
+	if (lists(out->name)) {
+		if (length < 4)
+			return FALSE;
+		memcpy(&out->type, data + 8, 4);
+		out->data += 4;
+		out->size -= 4;
+	}
+	return TRUE;
+}
