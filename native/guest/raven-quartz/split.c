@@ -280,3 +280,82 @@ static DWORD early_bytes(const output *stream, const RavenMediaSampleAbout *abou
 	const LONGLONG bytes = early > 0 ? early * format->nAvgBytesPerSec / 10000000 : 0;
 	return (DWORD)min(bytes - bytes % format->nBlockAlign, about->size);
 }
+
+static HRESULT give(splitter *self, output *stream, const RavenMediaSampleAbout *about, BOOL broken)
+{
+	const WAVEFORMATEX *const format = stream->about.video ? NULL : (const WAVEFORMATEX *)stream->pin.type.pbFormat;
+	DWORD sent = format ? early_bytes(stream, about, format) : 0;
+	do {
+		IMediaSample *sample;
+		REFERENCE_TIME start, stop;
+		BYTE *to;
+		LONG size;
+		HRESULT status = take_buffer(&stream->pin, &sample);
+		if (FAILED(status))
+			return status;
+		IMediaSample_GetPointer(sample, &to);
+		size = min(IMediaSample_GetSize(sample), (LONG)(about->size - sent));
+		if (format)
+			size -= size % format->nBlockAlign;
+		if (format)
+			memcpy(to, stream->bytes + sent, size);
+		else
+			copy_picture(&stream->pin, stream->bytes, to, size);
+		IMediaSample_SetActualDataLength(sample, size);
+		if (about->time >= 0) {
+			const REFERENCE_TIME into = format ? (REFERENCE_TIME)sent * 10000000 / format->nAvgBytesPerSec : 0;
+			const REFERENCE_TIME lasts = format ? (REFERENCE_TIME)size * 10000000 / format->nAvgBytesPerSec : about->duration;
+			start = (REFERENCE_TIME)((about->time + into - stream->pin.start) / stream->pin.rate);
+			stop = start + (REFERENCE_TIME)(lasts / stream->pin.rate);
+			IMediaSample_SetTime(sample, &start, lasts >= 0 ? &stop : NULL);
+		}
+		IMediaSample_SetSyncPoint(sample, TRUE);
+		IMediaSample_SetDiscontinuity(sample, broken);
+		broken = FALSE;
+		status = deliver(&stream->pin, sample);
+		IMediaSample_Release(sample);
+		if (status != S_OK)
+			return status;
+		sent = format && size ? sent + size : about->size;
+	} while (sent < about->size);
+	return S_OK;
+}
+
+static DWORD WINAPI stream(void *argument)
+{
+	output *const mine = argument;
+	splitter *const self = splitter_of(&mine->pin);
+	RavenMediaSampleAbout about;
+	HRESULT status;
+	BOOL first = TRUE, wanted = TRUE;
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	deliver_segment(&mine->pin, self->from, self->until, self->rate);
+	while ((status = take(self, mine, &about)) == S_OK) {
+		if (self->until > 0 && about.time >= self->until) {
+			status = S_FALSE;
+			break;
+		}
+		/* The file is read from the key picture before the place that was sought, and only what leads up to that place is dropped. */
+		if (about.time >= 0 && about.duration > 0 && about.time + about.duration <= self->from)
+			continue;
+		/* A stream that nobody takes any more is still read, for the sake of the others. */
+		if (wanted && (status = give(self, mine, &about, first || about.gap)) != S_OK) {
+			if (self->leaving)
+				break;
+			wanted = FALSE;
+			if (FAILED(status) && status != VFW_E_WRONG_STATE && status != VFW_E_NOT_COMMITTED && status != VFW_E_SAMPLE_REJECTED_EOS)
+				tell_graph(&self->filter, EC_STREAM_ERROR_STOPPED, status, 0);
+		}
+		first = FALSE;
+	}
+	if (!self->leaving && FAILED(status) && wanted)
+		tell_graph(&self->filter, EC_ERRORABORT, status, 0);
+	if (!self->leaving && wanted)
+		deliver_end(&mine->pin);
+	CoUninitialize();
+	return 0;
+}
+
+/* ---- running ---- */
+
+static output *output_at(const splitter *self, ULONG index) { return (output *)self->filter.pins[index + 1]; }
