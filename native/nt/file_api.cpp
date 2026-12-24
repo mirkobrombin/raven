@@ -3605,16 +3605,30 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 					return parent;
 			return process->exited() ? nullptr : process_request_channel(process->pid).get();
 		};
+		// The current-process pseudo handle stands for the process itself, the current-thread one for the calling thread, wherever the
+		// copy goes: a process hands another a handle to itself this way.
+		const auto pseudo_object = [&]() -> std::shared_ptr<KernelObject> {
+			if (call[1] == current)
+				return std::make_shared<SelfProcessObject>();
+			if (call[1] == current - 1 && call[0] == current)
+				return std::make_shared<ThreadObject>(context.threads.find(context.threads.current_id()));
+			return nullptr;
+		};
 		if (from_self && !to_self) {
 			// A handle for another process travels over the channel to it and has a value there that the sender chose.
 			auto *channel = channel_of(call[2]);
-			const auto object = objects.object(call[1]);
+			const auto pseudo = pseudo_object();
+			const auto object = pseudo ? pseudo : objects.object(call[1]);
 			InheritedHandle record;
 			if (!channel || !object || !object->describe(record)) {
 				call.fail(50);
 				return;
 			}
 			record.handle_access = typed_rights.value_or(objects.access_of(call[1]));
+			// A pseudo handle holds every right to its process or thread; the copy holds them all or the ones asked for.
+			if (pseudo)
+				record.handle_access = (call.u32(6) & same_access) || (call.u32(4) & (0x10000000U | 0x02000000U)) ? pseudo->default_access() :
+					call.u32(4);
 			const auto made = channel->send(objects, context.threads, std::move(record), call.u32(5));
 			if (made.status || !made.value) {
 				call.fail(made.status == 0xc000009aU ? 8 : made.status == 0xc0000008U ? 6 : 50);
@@ -3689,9 +3703,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			const uint32_t wanted = call.u32(4);
 			narrowed = wanted & (0x10000000U | 0x02000000U) ? objects.access_of(call[1]) : wanted;
 		}
-		const auto made = call[1] == UINT64_MAX - 1 && call[0] == UINT64_MAX ?
-			objects.add_object(std::make_shared<ThreadObject>(context.threads.find(context.threads.current_id()))) :
-			call[1] == UINT64_MAX ? objects.add_object(std::make_shared<SelfProcessObject>()) : objects.duplicate(call[1], narrowed);
+		const auto pseudo = pseudo_object();
+		const auto made = pseudo ? objects.add_object(pseudo) : objects.duplicate(call[1], narrowed);
 		if (made.status) {
 			call.fail(6);
 			return;
