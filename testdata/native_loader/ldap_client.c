@@ -472,3 +472,94 @@ static int check_changes(void)
 	ldap_unbind(ld);
 	return 0;
 }
+
+static int check_pages(void)
+{
+	LDAP *const ld = visit(0);
+	LDAPSortKeyW key = {(PWCHAR)L"cn", NULL, TRUE}, *keys[] = {&key, NULL};
+	PLDAPControlW order;
+	PLDAPSearch search;
+	LDAPMessage *answer;
+	ULONG total = 0, count = 0, status;
+	pages = 0;
+	CHECK(ld && (search = ldap_search_init_pageW(ld, (PWCHAR)L"dc=raven", LDAP_SCOPE_SUBTREE, (PWCHAR)L"(cn=*)", NULL, FALSE, NULL, NULL, 0, 0, NULL)));
+	while ((status = ldap_get_next_page_s(ld, search, NULL, 2, &total, &answer)) == LDAP_SUCCESS) {
+		count += ldap_count_entries(ld, answer);
+		CHECK(total == PEOPLE);
+		ldap_msgfree(answer);
+	}
+	CHECK(status == LDAP_NO_RESULTS_RETURNED && count == PEOPLE && pages == 3);
+	CHECK(ldap_search_abandon_page(ld, search) == LDAP_SUCCESS);
+	CHECK(ldap_create_sort_controlW(ld, keys, TRUE, &order) == LDAP_SUCCESS && !lstrcmpW(order->ldctl_oid, LDAP_SERVER_SORT_OID_W) && order->ldctl_iscritical);
+	CHECK(order->ldctl_value.bv_len == 19 && !memcmp(order->ldctl_value.bv_val, "\x30\x84\0\0\0\x0d\x30\x84\0\0\0\7\4\2cn\x81\1\xff", 19));
+	ldap_control_freeW(order);
+	ldap_unbind(ld);
+	return 0;
+}
+
+static int check_references(void)
+{
+	LDAP *const ld = visit(0);
+	LDAPMessage *answer, *entry;
+	PCHAR *addresses, name;
+	CHECK(ld && ldap_search_sA(ld, (PCHAR)"dc=split", LDAP_SCOPE_SUBTREE, NULL, NULL, FALSE, &answer) == LDAP_SUCCESS);
+	/* The entry of the other server is where the reference was. */
+	CHECK(ldap_count_entries(ld, answer) == 3 && !ldap_count_references(ld, answer));
+	entry = ldap_next_entry(ld, ldap_first_entry(ld, answer));
+	CHECK((name = ldap_get_dnA(ld, entry)) && !lstrcmpA(name, "cn=Dan,dc=raven") && ldap_conn_from_msg(ld, entry) != ld);
+	ldap_memfreeA(name);
+	ldap_msgfree(answer);
+	CHECK(ldap_search_sA(ld, (PCHAR)"dc=moved", LDAP_SCOPE_SUBTREE, NULL, NULL, FALSE, &answer) == LDAP_SUCCESS && ldap_count_entries(ld, answer) == 1);
+	ldap_msgfree(answer);
+	CHECK(ldap_set_optionW(ld, LDAP_OPT_REFERRALS, LDAP_OPT_OFF) == LDAP_SUCCESS);
+	CHECK(ldap_search_sA(ld, (PCHAR)"dc=split", LDAP_SCOPE_SUBTREE, NULL, NULL, FALSE, &answer) == LDAP_SUCCESS && ldap_count_references(ld, answer) == 1);
+	CHECK(ldap_parse_referenceA(ld, ldap_first_reference(ld, answer), &addresses) == LDAP_SUCCESS && !memcmp(addresses[0], "ldap://127.0.0.1:", 17));
+	ldap_value_freeA(addresses);
+	ldap_msgfree(answer);
+	CHECK(ldap_search_sA(ld, (PCHAR)"dc=moved", LDAP_SCOPE_SUBTREE, NULL, NULL, FALSE, &answer) == LDAP_REFERRAL);
+	ldap_msgfree(answer);
+	ldap_unbind(ld);
+	return 0;
+}
+
+/* The account of this program, after which every message is signed. */
+static int check_account(void)
+{
+	LDAP *const ld = visit(0);
+	LDAPMessage *answer;
+	CHECK(ld && ldap_bind_sW(ld, NULL, NULL, LDAP_AUTH_NEGOTIATE) == LDAP_SUCCESS);
+	CHECK(ldap_search_sW(ld, (PWCHAR)L"dc=raven", LDAP_SCOPE_SUBTREE, NULL, NULL, FALSE, &answer) == LDAP_SUCCESS && ldap_count_entries(ld, answer) == PEOPLE);
+	ldap_msgfree(answer);
+	ldap_unbind(ld);
+	return 0;
+}
+
+static int check_loss(void)
+{
+	LDAP *const ld = visit(0);
+	LDAPMessage *answer;
+	CHECK(ld && ldap_connect(ld, NULL) == LDAP_SUCCESS);
+	leave_next = TRUE;
+	CHECK(ldap_search_sW(ld, (PWCHAR)L"dc=raven", LDAP_SCOPE_BASE, NULL, NULL, FALSE, &answer) == LDAP_SERVER_DOWN);
+	/* The next request connects again. */
+	CHECK(ldap_search_sW(ld, (PWCHAR)L"dc=raven", LDAP_SCOPE_BASE, NULL, NULL, FALSE, &answer) == LDAP_SUCCESS);
+	ldap_msgfree(answer);
+	ldap_unbind(ld);
+	return 0;
+}
+
+static int run(void)
+{
+	int line;
+	CHECK(open_directory());
+	if ((line = check_elements()) || (line = check_names()) || (line = check_binds()) || (line = check_search()) || (line = check_filters()) ||
+		(line = check_changes()) || (line = check_pages()) || (line = check_references()) || (line = check_loss()) || (line = check_account()))
+		return line;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const int result = run();
+	ExitProcess(result);
+}
