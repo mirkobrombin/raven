@@ -89,3 +89,94 @@ static void forget(detector *self)
 }
 
 static HRESULT make(REFCLSID identity, REFIID iid, void **out) { return CoCreateInstance(identity, NULL, CLSCTX_INPROC_SERVER, iid, out); }
+
+/* Puts the filter that takes the file apart behind the one that reads it. */
+static HRESULT open_file(detector *self, const WCHAR *path)
+{
+	IBaseFilter *source;
+	IPin *from = NULL, *to = NULL;
+	HRESULT status = IGraphBuilder_AddSourceFilter(self->graph, path, L"Source", &source);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = make(&CLSID_AviSplitter, &IID_IBaseFilter, (void **)&self->filter)) &&
+		SUCCEEDED(status = IGraphBuilder_AddFilter(self->graph, self->filter, L"Splitter"))) {
+		IEnumPins *pins;
+		output_of(source, 0, &from);
+		/* Before it is connected the splitter has its input alone. */
+		if (SUCCEEDED(status = IBaseFilter_EnumPins(self->filter, &pins))) {
+			IEnumPins_Next(pins, 1, &to, NULL);
+			IEnumPins_Release(pins);
+			status = from && to ? IGraphBuilder_ConnectDirect(self->graph, from, to, NULL) : E_FAIL;
+		}
+	}
+	if (from)
+		IPin_Release(from);
+	if (to)
+		IPin_Release(to);
+	IBaseFilter_Release(source);
+	return status;
+}
+
+/* ---- identity ---- */
+
+static ULONG reference_detector(detector *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_detector(detector *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		forget(self);
+		LocalFree(self);
+	}
+	return left;
+}
+
+static HRESULT query_detector(detector *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMediaDet) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference_detector(self);
+	return S_OK;
+}
+
+FACE_OF(detector, IMediaDet, face, query_detector, reference_detector, release_detector)
+
+/* ---- what is looked at ---- */
+
+static HRESULT WINAPI face_filter(IMediaDet *self, IUnknown **out)
+{
+	detector *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	if ((*out = (IUnknown *)mine->filter))
+		IUnknown_AddRef(*out);
+	return mine->filter ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI face_put_filter(IMediaDet *self, IUnknown *filter)
+{
+	detector *const mine = of_face(self);
+	IBaseFilter *given;
+	HRESULT status;
+	if (!filter)
+		return E_POINTER;
+	if (FAILED(status = IUnknown_QueryInterface(filter, &IID_IBaseFilter, (void **)&given)))
+		return status;
+	forget(mine);
+	mine->filter = given;
+	if (SUCCEEDED(status = make(&CLSID_FilterGraph, &IID_IGraphBuilder, (void **)&mine->graph)))
+		status = IGraphBuilder_AddFilter(mine->graph, given, L"Source");
+	return status;
+}
+
+static HRESULT WINAPI face_file(IMediaDet *self, BSTR *out)
+{
+	const detector *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	*out = mine->file ? SysAllocString(mine->file) : NULL;
+	return mine->file ? *out ? S_OK : E_OUTOFMEMORY : S_FALSE;
+}
