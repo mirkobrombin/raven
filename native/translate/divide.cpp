@@ -51,7 +51,7 @@ bool divide_supported(const Instruction &instruction)
 	return instruction.mnemonic == Mnemonic::div || instruction.mnemonic == Mnemonic::idiv;
 }
 
-bool divide(CpuState &state, const GuestMemory &memory, const Instruction &instruction, uint64_t next)
+DivideResult divide(CpuState &state, const GuestMemory &memory, const Instruction &instruction, uint64_t next)
 {
 	using u128 = unsigned __int128;
 	const unsigned size = instruction.operands[0].size, bits = size * 8;
@@ -60,13 +60,13 @@ bool divide(CpuState &state, const GuestMemory &memory, const Instruction &instr
 	const uint64_t mask = size == 8 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
 	const u128 dividend = size == 1 ? u128(state.gpr[rax] & 0xffff) : (u128(state.gpr[rdx] & mask) << bits) | (state.gpr[rax] & mask);
 	if (divisor == 0)
-		return false;
+		return DivideResult::by_zero;
 	u128 quotient, remainder;
 	if (instruction.mnemonic == Mnemonic::div) {
 		quotient = dividend / divisor;
 		remainder = dividend % divisor;
 		if (quotient > mask)
-			return false;
+			return DivideResult::overflow;
 	} else {
 		// Magnitudes, then the signs: the quotient's is the xor of both, the remainder's the dividend's.
 		const bool dividend_negative = (dividend >> (2 * bits - 1)) & 1, divisor_negative = (divisor >> (bits - 1)) & 1;
@@ -77,7 +77,7 @@ bool divide(CpuState &state, const GuestMemory &memory, const Instruction &instr
 		remainder = magnitude % divisor_magnitude;
 		const u128 limit = u128(1) << (bits - 1);
 		if (dividend_negative != divisor_negative ? quotient > limit : quotient >= limit)
-			return false;
+			return DivideResult::overflow;
 		if (dividend_negative != divisor_negative)
 			quotient = ~quotient + 1;
 		if (dividend_negative)
@@ -90,7 +90,7 @@ bool divide(CpuState &state, const GuestMemory &memory, const Instruction &instr
 		put(state.gpr[rax], uint64_t(quotient), size);
 		put(state.gpr[rdx], uint64_t(remainder), size);
 	}
-	return true;
+	return DivideResult::done;
 }
 
 }

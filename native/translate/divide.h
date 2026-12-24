@@ -10,8 +10,9 @@ namespace raven::translate {
 
 // div and idiv in the host, for what translated code does not finish inline (translator.cpp's divide): it leaves with
 // ExitReason::cpuid at the instruction and the runtime runs it here on CpuState. next is the address of the instruction after it.
-// False: x86 raises #DE (a zero divisor or a quotient that does not fit); nothing has changed then.
+// by_zero and overflow (a quotient that does not fit): x86 raises #DE; nothing has changed then.
+enum class DivideResult { done, by_zero, overflow };
 bool divide_supported(const Instruction &instruction);
-bool divide(CpuState &state, const GuestMemory &memory, const Instruction &instruction, uint64_t next);
+DivideResult divide(CpuState &state, const GuestMemory &memory, const Instruction &instruction, uint64_t next);
 
 }

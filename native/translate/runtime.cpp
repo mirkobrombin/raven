@@ -47,6 +47,12 @@ void store_entry(LookupEntry &entry, uint64_t guest, uint64_t host)
 #endif
 }
 
+// What x86 raises for an xgetbv, xsave or xrstor that does not run: #UD when cpuid does not report them, else #GP.
+FaultKind xsave_fault()
+{
+	return xgetbv(0) ? FaultKind::general_protection : FaultKind::invalid_opcode;
+}
+
 uint64_t fnv(uint64_t hash, const void *bytes, size_t size)
 {
 	const auto *data = static_cast<const uint8_t *>(bytes);
@@ -350,7 +356,7 @@ RunResult Runtime::Thread::run()
 			} else if (instruction.mnemonic == Mnemonic::xgetbv) {
 				const auto value = xgetbv(static_cast<uint32_t>(cpu.gpr[rcx]));
 				if (!value) {
-					cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
+					cpu.exit_info = uint64_t(xsave_fault());
 					return {ExitReason::fault, cpu.rip};
 				}
 				cpu.gpr[rax] = static_cast<uint32_t>(*value);
@@ -366,13 +372,14 @@ RunResult Runtime::Thread::run()
 				else
 					work();
 			} else if (divide_supported(instruction)) {
-				if (!divide(cpu, runtime.memory, instruction, cpu.rip + instruction.length)) {
-					cpu.exit_info = uint64_t(FaultKind::divide_by_zero);
+				const DivideResult result = divide(cpu, runtime.memory, instruction, cpu.rip + instruction.length);
+				if (result != DivideResult::done) {
+					cpu.exit_info = uint64_t(result == DivideResult::by_zero ? FaultKind::divide_by_zero : FaultKind::divide_overflow);
 					return {ExitReason::fault, cpu.rip};
 				}
 			} else if (xsave_supported(instruction)) {
 				if (!xsave(cpu, runtime.memory, instruction, cpu.rip + instruction.length)) {
-					cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
+					cpu.exit_info = uint64_t(xsave_fault());
 					return {ExitReason::fault, cpu.rip};
 				}
 			}
@@ -386,9 +393,14 @@ RunResult Runtime::Thread::run()
 			cpu.stop_requested = 0;
 			return {reason, cpu.stop_code};
 		}
-		case ExitReason::fault:
-			cpu.exit_info = uint64_t(FaultKind::invalid_opcode);
+		case ExitReason::fault: {
+			// The instruction at rip says which: translated code stops here for these three.
+			std::lock_guard guard(runtime.lock);
+			const Mnemonic mnemonic = decode(runtime.memory.code(cpu.rip), cpu.rip).mnemonic;
+			cpu.exit_info = uint64_t(mnemonic == Mnemonic::hlt ? FaultKind::privileged_instruction :
+				mnemonic == Mnemonic::cmpxchg16b ? FaultKind::general_protection : FaultKind::invalid_opcode);
 			return {reason, cpu.rip};
+		}
 		default: return {reason, cpu.rip};
 		}
 	}
