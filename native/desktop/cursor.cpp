@@ -60,3 +60,82 @@ uint64_t NativeDesktop::cursor_from_file(std::span<const uint8_t> file, uint32_t
 		environment.set_last_error(8);
 	return handle;
 }
+
+uint64_t NativeDesktop::load_cursor(uint64_t instance, uint64_t name, uint32_t width, uint32_t height, bool shared)
+{
+	if (!instance) {
+		if (name >= 32512 && name < 32512 + desktop_stock_cursor_count)
+			return desktop_stock_cursor + (name - 32512);
+		environment.set_last_error(1813);
+		return 0;
+	}
+	auto resource = resources.view(instance, cursor_group_resource, name);
+	const bool animated = !resource;
+	if (!animated) {
+		std::vector<IconEntry> entries;
+		try {
+			entries = decode_cursor_group(process.read_memory(resource->address, resource->size));
+		} catch (const std::runtime_error &) {
+			environment.set_last_error(13);
+			return 0;
+		}
+		const auto chosen = width && height ? lookup_icon(entries, width, height, objects.display(), false) : entries.front().id;
+		resource = resources.view(instance, cursor_resource, chosen, uint16_t(resource->language));
+	} else {
+		resource = resources.view(instance, animated_cursor_resource, name);
+	}
+	if (!resource)
+		return 0;
+	auto bytes = process.read_memory(resource->address, resource->size);
+	if (shared) {
+		const auto found = shared_cursors.find(resource->address);
+		if (found != shared_cursors.end() && found->second.resource == bytes && std::as_const(objects).icon(found->second.handle))
+			return found->second.handle;
+	}
+	const auto handle = animated ? cursor_from_file(bytes, width, height, shared)
+		: create(std::array<uint64_t, 7>{resource->address, resource->size, 0, 0x30000, width, height, shared ? 0x8000U : 0U});
+	if (shared && handle)
+		shared_cursors.insert_or_assign(resource->address, SharedCursor{std::move(bytes), handle});
+	return handle;
+}
+
+void NativeDesktop::register_cursors(ApiRegistry &registry)
+{
+	const auto guarded = [](ApiCall &call, auto work) {
+		try {
+			call.ret(work());
+		} catch (const std::bad_alloc &) {
+			call.fail(8, 0);
+		}
+	};
+	for (const bool ansi : {false, true}) {
+		registry.add(ansi ? "LoadCursorA" : "LoadCursorW", 2, [=, this](ApiCall &call) {
+			guarded(call, [&] { return load_cursor(call[0], resource_name(call, call[1], ansi), usual_size, usual_size, true); });
+		});
+		registry.add(ansi ? "LoadCursorFromFileA" : "LoadCursorFromFileW", 1, [=, this](ApiCall &call) {
+			guarded(call, [&]() -> uint64_t {
+				if (!call[0]) {
+					environment.set_last_error(87);
+					return 0;
+				}
+				const auto path = ansi ? from_ansi(call.narrow(call[0], 1024), 1252) : call.wide(call[0], 1024);
+				const auto file = read_host_file ? read_host_file(path) : std::nullopt;
+				if (!file) {
+					environment.set_last_error(2);
+					return 0;
+				}
+				return cursor_from_file(*file, usual_size, usual_size, false);
+			});
+		});
+	}
+	registry.add("DestroyCursor", 1, [this](ApiCall &call) {
+		const auto *icon = std::as_const(objects).icon(call[0]);
+		if (!icon) {
+			call.fail(1402, 0);
+			return;
+		}
+		call.ret(icon->shared || objects.erase(call[0]));
+	});
+}
+
+}
