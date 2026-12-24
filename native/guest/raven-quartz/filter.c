@@ -93,3 +93,95 @@ static HRESULT WINAPI face_run(IBaseFilter *self, REFERENCE_TIME start)
 	InterlockedExchange(&mine->state, State_Running);
 	return S_OK;
 }
+
+static HRESULT WINAPI face_state(IBaseFilter *self, DWORD timeout, FILTER_STATE *out)
+{
+	filter *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	*out = mine->state;
+	return *out == State_Stopped || !mine->class->settled ? S_OK : mine->class->settled(mine, timeout);
+}
+
+static HRESULT WINAPI face_set_clock(IBaseFilter *self, IReferenceClock *clock)
+{
+	filter *const mine = of_face(self);
+	IReferenceClock *old;
+	if (clock)
+		IReferenceClock_AddRef(clock);
+	EnterCriticalSection(&mine->lock);
+	old = mine->clock;
+	mine->clock = clock;
+	LeaveCriticalSection(&mine->lock);
+	if (mine->class->clocked)
+		mine->class->clocked(mine, clock);
+	if (old)
+		IReferenceClock_Release(old);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_clock(IBaseFilter *self, IReferenceClock **out)
+{
+	filter *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	if ((*out = mine->clock))
+		IReferenceClock_AddRef(*out);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_pins(IBaseFilter *self, IEnumPins **out) { return out ? list_pins(of_face(self), out) : E_POINTER; }
+
+static HRESULT WINAPI face_find(IBaseFilter *self, const WCHAR *id, IPin **out)
+{
+	filter *const mine = of_face(self);
+	ULONG index;
+	if (!id || !out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&mine->lock);
+	for (index = 0; index < mine->count && !*out; ++index)
+		if (!lstrcmpW(mine->pins[index]->name, id)) {
+			*out = &mine->pins[index]->face;
+			IPin_AddRef(*out);
+		}
+	LeaveCriticalSection(&mine->lock);
+	return *out ? S_OK : VFW_E_NOT_FOUND;
+}
+
+static HRESULT WINAPI face_info(IBaseFilter *self, FILTER_INFO *out)
+{
+	filter *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	lstrcpynW(out->achName, mine->name, ARRAYSIZE(out->achName));
+	if ((out->pGraph = mine->graph))
+		IFilterGraph_AddRef(out->pGraph);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_join(IBaseFilter *self, IFilterGraph *graph, const WCHAR *name)
+{
+	filter *const mine = of_face(self);
+	IMediaEventSink *events = NULL;
+	if (graph && SUCCEEDED(IFilterGraph_QueryInterface(graph, &IID_IMediaEventSink, (void **)&events)))
+		IMediaEventSink_Release(events);
+	EnterCriticalSection(&mine->lock);
+	mine->graph = graph;
+	mine->events = events;
+	if (graph)
+		lstrcpynW(mine->name, name ? name : L"", ARRAYSIZE(mine->name));
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_vendor(IBaseFilter *self, WCHAR **out)
+{
+	(void)self, (void)out;
+	return E_NOTIMPL;
+}
+
+static IBaseFilterVtbl face_table = {face_query, face_reference, face_release, face_class, face_stop, face_pause, face_run, face_state, face_set_clock,
+	face_clock, face_pins, face_find, face_info, face_join, face_vendor};
