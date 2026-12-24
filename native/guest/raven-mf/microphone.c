@@ -267,3 +267,95 @@ static HRESULT start(microphone *self, IMFPresentationDescriptor *wanted, const 
 	SetEvent(self->news);
 	return S_OK;
 }
+
+static HRESULT WINAPI source_start(IMFMediaSource *face, IMFPresentationDescriptor *wanted, const GUID *format, const PROPVARIANT *position)
+{
+	microphone *const self = of_source(face);
+	HRESULT status;
+	if (!wanted || !position)
+		return E_INVALIDARG;
+	if (format && !same(format, &GUID_NULL))
+		return MF_E_UNSUPPORTED_TIME_FORMAT;
+	EnterCriticalSection(&self->lock);
+	status = start(self, wanted, position);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT halt(microphone *self, int state, MediaEventType said, MediaEventType stream_said)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (self->state == SHUT)
+		status = MF_E_SHUTDOWN;
+	else if (state == PAUSED && self->state != STARTED)
+		status = MF_E_INVALID_STATE_TRANSITION;
+	if (SUCCEEDED(status)) {
+		IAudioClient_Stop(self->client);
+		if (state == STOPPED) {
+			IAudioClient_Reset(self->client);
+			forget_requests(self);
+		}
+		self->state = state;
+		IMFMediaEventQueue_QueueEventParamVar(self->stream_events, stream_said, &GUID_NULL, S_OK, NULL);
+		IMFMediaEventQueue_QueueEventParamVar(self->events, said, &GUID_NULL, S_OK, NULL);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI source_stop(IMFMediaSource *self) { return halt(of_source(self), STOPPED, MESourceStopped, MEStreamStopped); }
+static HRESULT WINAPI source_pause(IMFMediaSource *self) { return halt(of_source(self), PAUSED, MESourcePaused, MEStreamPaused); }
+
+static IMFMediaSourceVtbl source_table = {
+	source_query, source_reference, source_release, source_get_event, source_begin_event, source_end_event, source_queue_event, source_characteristics,
+	source_present, source_start, source_stop, source_pause, source_shutdown
+};
+
+/* ---- its stream, which lives as long as the source ---- */
+
+static HRESULT WINAPI stream_query(IMFMediaStream *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMFMediaEventGenerator) || same(iid, &IID_IMFMediaStream) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFMediaStream_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI stream_reference(IMFMediaStream *self) { return source_reference(&of_stream(self)->face); }
+static ULONG WINAPI stream_release(IMFMediaStream *self) { return source_release(&of_stream(self)->face); }
+
+static HRESULT WINAPI stream_get_event(IMFMediaStream *self, DWORD flags, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_GetEvent(of_stream(self)->stream_events, flags, out);
+}
+
+static HRESULT WINAPI stream_begin_event(IMFMediaStream *self, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return IMFMediaEventQueue_BeginGetEvent(of_stream(self)->stream_events, callback, state);
+}
+
+static HRESULT WINAPI stream_end_event(IMFMediaStream *self, IMFAsyncResult *result, IMFMediaEvent **out)
+{
+	return IMFMediaEventQueue_EndGetEvent(of_stream(self)->stream_events, result, out);
+}
+
+static HRESULT WINAPI stream_queue_event(IMFMediaStream *self, MediaEventType type, REFGUID extended, HRESULT code, const PROPVARIANT *value)
+{
+	return IMFMediaEventQueue_QueueEventParamVar(of_stream(self)->stream_events, type, extended, code, value);
+}
+
+static HRESULT WINAPI stream_source(IMFMediaStream *self, IMFMediaSource **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (of_stream(self)->state == SHUT)
+		return MF_E_SHUTDOWN;
+	*out = &of_stream(self)->face;
+	IMFMediaSource_AddRef(*out);
+	return S_OK;
+}
