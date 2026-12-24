@@ -563,3 +563,54 @@ static HRESULT get_style(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME 
 	*(IDirectMusicStyle **)param = (IDirectMusicStyle *)item->style;
 	return S_OK;
 }
+
+static HRESULT set_style(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	style_item item = {time, known(param, &style_object), NULL};
+	if (!same(type, &GUID_IDirectMusicStyle))
+		return DMUS_E_SET_UNSUPPORTED;
+	if (!item.style)
+		return param ? E_INVALIDARG : E_POINTER;
+	thing_reference(&item.style->thing);
+	return put_item(self, &item);
+}
+
+static BOOL keep_style(void *item)
+{
+	thing_reference(&((style_item *)item)->style->thing);
+	return TRUE;
+}
+
+static void drop_style(void *item) { thing_release(&((style_item *)item)->style->thing); }
+
+static const GUID *const style_params[] = {&GUID_IDirectMusicStyle, &GUID_TimeSignature, NULL};
+const track_kind style_kind = {.kind = {.identity = &CLSID_DirectMusicStyleTrack, .load = load_styles}, .size = sizeof(style_item), .lasting = TRUE,
+	.memory = sizeof(performing), .run = run_style, .params = style_params, .get = get_style, .set = set_style, .keep = keep_style, .drop = drop_style};
+
+/* ---- chord maps ---- */
+
+typedef struct {
+	thing thing;
+	DWORD scale;
+} chord_map;
+
+static HRESULT WINAPI map_scale(IDirectMusicChordMap *self, DWORD *out) { return out ? (*out = ((chord_map *)self)->scale, S_OK) : E_POINTER; }
+
+static IDirectMusicChordMapVtbl map_table = {IDENTITY(IDirectMusicChordMap), map_scale};
+
+static HRESULT load_map(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	DMUS_IO_CHORDMAP header;
+	chunk part;
+	(void)loader;
+	if (whole->type != DMUS_FOURCC_CHORDMAP_FORM || !find_chunk(whole, DMUS_FOURCC_IOCHORDMAP_CHUNK, 0, &part))
+		return DMUS_E_CHUNKNOTFOUND;
+	read_struct(&part, &header, sizeof header);
+	((chord_map *)self)->scale = header.dwScalePattern;
+	return S_OK;
+}
+
+static const IID *const map_faces[] = {&IID_IDirectMusicChordMap, NULL};
+static const kind map_kind = {&CLSID_DirectMusicChordMap, map_faces, load_map, NULL, NULL};
+
+HRESULT new_chord_map(REFIID iid, void **out) { return hand_out(new_thing(sizeof(chord_map), &map_kind, &map_table), iid, out); }
