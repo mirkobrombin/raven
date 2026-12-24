@@ -508,3 +508,74 @@ UINT engine_voices(engine *self)
 
 /* What a loudness falls by from one frame to the next to be 96 decibels down after some seconds. */
 static float fall_over(const engine *self, float seconds) { return power_of_two(-16.0f / max(seconds * (float)self->rate, 1.0f)); }
+
+/* Moves the envelope on by a frame; FALSE at its end. */
+static BOOL shape_voice(voice *one, float rise, float fall, float let_go)
+{
+	switch (one->stage) {
+	case attack:
+		if ((one->level += rise) >= 1) {
+			one->level = 1;
+			one->stage = decay;
+		}
+		break;
+	case decay:
+		if ((one->level *= fall) <= one->shape.sustain) {
+			one->level = one->shape.sustain;
+			one->stage = sustain;
+		}
+		break;
+	case sustain: break;
+	case release: one->level *= let_go; break;
+	}
+	return one->level > 0.00002f || one->stage == attack;
+}
+
+static void render_voice(engine *self, voice *one, float *mix, UINT frames)
+{
+	const channel *const channel = &self->channels[one->channel / 16][one->channel % 16];
+	const sound *const sound = one->sound;
+	const float cents = one->cents + (float)channel->tuning + (float)channel->bend * (float)channel->range / 8192.0f;
+	const double step = (double)power_of_two(cents / 1200.0f) * sound->rate / self->rate;
+	const float loud = one->gain * (float)(channel->volume * channel->volume) * (float)(channel->expression * channel->expression) /
+		(127.0f * 127.0f * 127.0f * 127.0f) / 32768.0f;
+	const float pan = max(-1.0f, min(1.0f, one->pan + (float)(channel->pan - 64) / 64.0f));
+	/* The middle has both sides 3 decibels down; the polynomial is close to a quarter of a sine. */
+	const float side = (pan + 1) / 2, other = 1 - side;
+	const float right = loud * side * (1.5708f - 0.5708f * side), left = loud * other * (1.5708f - 0.5708f * other);
+	const float rise = 1.0f / max(one->shape.attack * (float)self->rate, 1.0f), fall = fall_over(self, one->shape.decay);
+	const float let_go = fall_over(self, max(one->shape.release, 0.02f));
+	UINT frame;
+	for (frame = 0; frame < frames; ++frame) {
+		const BOOL loops = one->loop_length && one->stage != release;
+		UINT here, next;
+		float part;
+		while (one->loop_length && loops && one->at >= one->loop_start + one->loop_length)
+			one->at -= one->loop_length;
+		if (one->at >= one->end || !shape_voice(one, rise, fall, let_go)) {
+			end_voice(one);
+			return;
+		}
+		here = (UINT)one->at;
+		part = (float)(one->at - here);
+		next = here + 1;
+		if (loops && next >= one->loop_start + one->loop_length)
+			next = one->loop_start;
+		next = min(next, one->end - 1);
+		if (sound->channels == 2) {
+			mix[frame * 2] += left * one->level * ((float)sound->samples[here * 2] * (1 - part) + (float)sound->samples[next * 2] * part);
+			mix[frame * 2 + 1] += right * one->level * ((float)sound->samples[here * 2 + 1] * (1 - part) + (float)sound->samples[next * 2 + 1] * part);
+		} else {
+			const float value = one->level * ((float)sound->samples[here] * (1 - part) + (float)sound->samples[next] * part);
+			mix[frame * 2] += left * value;
+			mix[frame * 2 + 1] += right * value;
+		}
+		one->at += step;
+	}
+}
+
+static short to_sample(float value)
+{
+	const float scaled = value * 32767.0f;
+	return (short)(scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : (int)scaled);
+}
