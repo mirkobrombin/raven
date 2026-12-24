@@ -172,3 +172,67 @@ static HRESULT wait_for(MediaEventType wanted, UINT32 wanted_state)
 			return status;
 	}
 }
+
+static int check_playing(void)
+{
+	IMFSimpleAudioVolume *volume;
+	PROPVARIANT position;
+	MFTIME time, later;
+	position.vt = VT_EMPTY;
+	CHECK(IMFMediaSession_Pause(session) == S_OK && wait_for(MESessionPaused, 0) == MF_E_SESSION_PAUSEWHILESTOPPED);
+	CHECK(MFGetService((IUnknown *)session, &MR_POLICY_VOLUME_SERVICE, &IID_IMFSimpleAudioVolume, (void **)&volume) == S_OK);
+	CHECK(IMFSimpleAudioVolume_SetMasterVolume(volume, 0.25f) == S_OK);
+	IMFSimpleAudioVolume_Release(volume);
+	CHECK(IMFMediaSession_Start(session, &GUID_NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	CHECK(starts == 1);
+	/* Paused in the middle, the time stands. */
+	Sleep(300);
+	CHECK(IMFMediaSession_Pause(session) == S_OK && wait_for(MESessionPaused, 0) == S_OK);
+	CHECK(IMFPresentationClock_GetTime(shown, &time) == S_OK && time > 0 && time < 10 * TENTH);
+	Sleep(200);
+	CHECK(IMFPresentationClock_GetTime(shown, &later) == S_OK && later == time);
+	CHECK(IMFMediaSession_Start(session, &GUID_NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	CHECK(wait_for(MESessionEnded, 0) == S_OK);
+	CHECK(pictures == 10 && !wrong && !early && first_time == 0 && last_time == 9 * TENTH);
+	return 0;
+}
+
+/* A pause does not wait for the events that came before it. */
+static int check_crowd(IMFMediaSource *source)
+{
+	PROPVARIANT position, guest;
+	int index;
+	CHECK((visited = CreateEventW(NULL, FALSE, FALSE, NULL)) && (go = CreateEventW(NULL, FALSE, FALSE, NULL)));
+	CHECK((paused = CreateEventW(NULL, TRUE, FALSE, NULL)));
+	position.vt = VT_I8;
+	position.hVal.QuadPart = 0;
+	CHECK(IMFMediaSession_Start(session, NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	guest.vt = VT_UNKNOWN;
+	guest.punkVal = &visitor;
+	for (index = 0; index < CROWD; ++index)
+		CHECK(IMFMediaSource_QueueEvent(source, MEUpdatedStream, &GUID_NULL, S_OK, &guest) == S_OK);
+	CHECK(WaitForSingleObject(visited, 10000) == WAIT_OBJECT_0);
+	CHECK(IMFMediaSession_Pause(session) == S_OK);
+	Sleep(200);
+	SetEvent(go);
+	CHECK(wait_for(MESessionPaused, 0) == S_OK);
+	CHECK(!late && visits == CROWD);
+	CHECK(IMFMediaSession_Stop(session) == S_OK && wait_for(MESessionStopped, 0) == S_OK);
+	return 0;
+}
+
+static int check_moving(void)
+{
+	PROPVARIANT position;
+	pictures = 0;
+	position.vt = VT_I8;
+	position.hVal.QuadPart = 5 * TENTH;
+	CHECK(IMFMediaSession_Start(session, NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	/* And back again while it runs. */
+	position.hVal.QuadPart = 2 * TENTH;
+	CHECK(IMFMediaSession_Start(session, NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	pictures = 0;
+	CHECK(wait_for(MESessionEnded, 0) == S_OK);
+	CHECK(pictures >= 7 && pictures <= 9 && !wrong && !early && last_time == 9 * TENTH);
+	return 0;
+}
