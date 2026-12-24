@@ -152,3 +152,89 @@ static void leave_session(session *self, BOOL at_once)
 			end_line(each);
 	SetEvent(self->wakes);
 }
+
+HRESULT session_close(session *self, DWORD flags)
+{
+	const DWORD began = GetTickCount();
+	operation *one;
+	BOOL busy = TRUE;
+	EnterCriticalSection(&self->lock);
+	if (!self->handler || self->closing)
+		return leave(self, DPNERR_UNINITIALIZED);
+	self->closing = TRUE;
+	end_all(self, DPNERR_USERCANCEL);
+	leave_session(self, (flags & DPNCLOSE_IMMEDIATE) != 0);
+	LeaveCriticalSection(&self->lock);
+	/* Everything that was sent arrives before the lines end. */
+	while (busy) {
+		EnterCriticalSection(&self->lock);
+		busy = self->lines && GetTickCount() - began < 10000;
+		LeaveCriticalSection(&self->lock);
+		if (busy)
+			Sleep(5);
+	}
+	close_wire(self);
+	EnterCriticalSection(&self->lock);
+	break_promises(self, NULL, DPNERR_USERCANCEL);
+	for (one = self->operations; one;) {
+		operation *const next = one->next;
+		if (one->kind == DOES_CHANGE)
+			end_operation(self, one, DPNERR_USERCANCEL);
+		one = next;
+	}
+	LeaveCriticalSection(&self->lock);
+	stop_telling(self);
+	EnterCriticalSection(&self->lock);
+	drop_parcels(self);
+	reset(self);
+	self->handler = NULL;
+	self->closing = FALSE;
+	return leave(self, DPN_OK);
+}
+
+/* ---- providers and devices ---- */
+
+typedef struct {
+	BYTE *out;
+	DWORD room, strings, count, whole, size;
+} listing;
+
+static void list_one(listing *self, const GUID *identity, const WCHAR *name)
+{
+	DPN_SERVICE_PROVIDER_INFO *const at = (DPN_SERVICE_PROVIDER_INFO *)self->out + self->count;
+	const DWORD size = text_size(name);
+	if (self->out) {
+		*at = (DPN_SERVICE_PROVIDER_INFO){.guid = *identity, .pwszName = (WCHAR *)(self->out + self->strings)};
+		memcpy(self->out + self->strings, name, size);
+	}
+	self->strings += size;
+	self->size += sizeof *at + size;
+	++self->count;
+}
+
+static void list_devices(listing *self)
+{
+	IP_ADAPTER_INFO *all, *one;
+	ULONG size = 0;
+	GetAdaptersInfo(NULL, &size);
+	if (!(all = size ? make_room(size) : NULL))
+		return;
+	if (GetAdaptersInfo(all, &size) == ERROR_SUCCESS)
+		for (one = all; one; one = one->Next) {
+			WCHAR identity[64], name[sizeof one->Description + 8];
+			GUID device;
+			if (one->Type == MIB_IF_TYPE_LOOPBACK || !MultiByteToWideChar(CP_ACP, 0, one->AdapterName, -1, identity, 64) ||
+				FAILED(CLSIDFromString(identity, &device)) || !MultiByteToWideChar(CP_ACP, 0, one->Description, -1, name, sizeof name / sizeof *name))
+				continue;
+			list_one(self, &device, name);
+		}
+	give_back(all);
+}
+
+static void list(listing *self, const GUID *provider)
+{
+	if (provider)
+		list_devices(self);
+	else
+		list_one(self, &CLSID_DP8SP_TCPIP, L"DirectPlay8 TCP/IP Service Provider");
+}
