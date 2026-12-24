@@ -1684,6 +1684,8 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[1], 100);
 		call.ret(0);
 	});
+	// The same for a kind of device, the primary display or one that is held in a hand: the scale itself is the answer.
+	registry.add("GetScaleFactorForDevice", 1, [](ApiCall &call) { call.ret(100); });
 	registry.add("VerSetConditionMask", 3, [](ApiCall &call) {
 		uint64_t mask = call[0];
 		const uint32_t types = call.u32(1);
@@ -2206,23 +2208,28 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	registry.add("GetEnvironmentStringsW", 0, [&, variables](ApiCall &call) {
+	// The block is the caller's to give back; the ANSI one is in the ANSI code page.
+	const auto environment_strings = [&, variables](ApiCall &call, bool wide) {
 		std::u16string block;
 		for (const auto &[key, entry] : variables->values) {
 			block += entry.first + u"=" + entry.second;
 			block.push_back(0);
 		}
 		block.push_back(0);
-		const auto address = context.allocator.allocate(block.size() * 2);
+		const auto narrow = wide ? std::string() : to_ansi(block, 1252);
+		const auto *data = wide ? reinterpret_cast<const uint8_t *>(block.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
+		const size_t size = wide ? block.size() * 2 : narrow.size();
+		const auto address = context.allocator.allocate(size);
 		if (!address) {
 			call.fail(8);
 			return;
 		}
-		std::vector<uint8_t> bytes(block.size() * 2);
-		std::memcpy(bytes.data(), block.data(), bytes.size());
-		call.write(address, bytes);
+		call.write(address, std::span(data, size));
 		call.ret(address);
-	});
+	};
+	registry.add("GetEnvironmentStringsW", 0, [environment_strings](ApiCall &call) { environment_strings(call, true); });
+	for (const auto *name : {"GetEnvironmentStrings", "GetEnvironmentStringsA"})
+		registry.add(name, 0, [environment_strings](ApiCall &call) { environment_strings(call, false); });
 	// The one user here has no environment apart from the process's own, so a user's block is a copy of it.
 	registry.add("CreateEnvironmentBlock", 3, [&, variables](ApiCall &call) {
 		std::u16string block;
@@ -2245,9 +2252,8 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("DestroyEnvironmentBlock", 1, [&](ApiCall &call) {
 		call.ret(context.allocator.release(call[0]));
 	});
-	registry.add("FreeEnvironmentStringsW", 1, [&](ApiCall &call) {
-		call.ret(context.allocator.release(call[0]));
-	});
+	for (const auto *name : {"FreeEnvironmentStringsW", "FreeEnvironmentStringsA"})
+		registry.add(name, 1, [&](ApiCall &call) { call.ret(context.allocator.release(call[0])); });
 
 	// TLS and FLS indexes are process-wide; values belong to the thread that asks, by its id: a new thread may get the thread block of one
 	// that ended, and must not find that thread's values.

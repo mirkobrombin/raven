@@ -60,7 +60,7 @@ private:
 	std::map<uint64_t, std::pair<std::string_view, uint32_t>> *traps = nullptr;
 	uint64_t guest_pages = 0;
 	void guest_heap();
-	uint64_t scratch = 0, environment_block = 0;
+	uint64_t scratch = 0;
 	size_t scratch_slot = 0;
 	std::function<uint64_t(uint64_t)> global_size;
 	std::function<bool(uint64_t)> global_release;
