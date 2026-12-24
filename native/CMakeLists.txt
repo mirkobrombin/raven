@@ -9766,6 +9766,55 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> --run-process --execution=native --timeout-ms=40000 ${tapi_folder}/tapi-client.exe)
                     set_tests_properties(native_tapi_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # odbc32.dll and odbccp32.dll for each width: the manager of ODBC drivers, and what installers and the administrator use. The test installs
+                # two drivers of its own that lie beside it.
+                set(odbc_sources ${PROJECT_SOURCE_DIR}/native/guest)
+                set(odbc32_files ${odbc_sources}/raven-dwrite/crt.c)
+                foreach(part attributes catalog choose connect describe diagnose driver handles info sources statement text)
+                    list(APPEND odbc32_files ${odbc_sources}/raven-odbc32/${part}.c)
+                endforeach()
+                set(odbccp32_files ${odbc_sources}/raven-dwrite/crt.c)
+                foreach(part administer drivers errors profile sources)
+                    list(APPEND odbccp32_files ${odbc_sources}/raven-odbccp32/${part}.c)
+                endforeach()
+                set(odbc_components)
+                foreach(name odbc32 odbccp32)
+                    set(odbc_outputs ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll)
+                    add_custom_command(OUTPUT ${odbc_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll
+                            ${${name}_files} ${odbc_sources}/raven-${name}/${name}.def -ladvapi32 -luser32 -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll ${${name}_files} ${odbc_sources}/raven-${name}/${name}.def
+                            -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${${name}_files} ${odbc_sources}/raven-odbc32/manager.h ${odbc_sources}/raven-odbc32/dialog.h
+                            ${odbc_sources}/raven-odbccp32/installer.h ${odbc_sources}/raven-${name}/${name}.def VERBATIM)
+                    list(APPEND odbc_components ${odbc_outputs})
+                endforeach()
+                add_custom_target(odbc_component ALL DEPENDS ${odbc_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${odbc_components})
+                foreach(width 64 32)
+                    set(odbc_folder ${CMAKE_CURRENT_BINARY_DIR}/odbc-client${width})
+                    set(odbc_fixtures ${odbc_folder}/odbc-client.exe ${odbc_folder}/odbc-modern.dll ${odbc_folder}/odbc-old.dll)
+                    set(odbc_flags -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--no-insert-timestamp)
+                    set(odbc_driver ${LOADER_SOURCES}/odbc_driver.c ${odbc_sources}/raven-dwrite/crt.c)
+                    set(odbc_libraries -lodbccp32 -luser32 -lkernel32 -lgcc)
+                    set(odbc_entry $<IF:$<EQUAL:${width},32>,_DllMain@12,DllMain>)
+                    set(odbc_names $<$<EQUAL:${width},32>:-Wl,--kill-at>)
+                    add_custom_command(OUTPUT ${odbc_fixtures}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${odbc_folder}
+                        COMMAND ${RAVEN_MINGW${width}} ${odbc_flags} -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>
+                            -o ${odbc_folder}/odbc-client.exe ${LOADER_SOURCES}/odbc_client.c ${odbc_sources}/raven-dwrite/crt.c -lodbc32 ${odbc_libraries}
+                        COMMAND ${RAVEN_MINGW${width}} ${odbc_flags} ${odbc_names} -shared -DMODERN -Wl,--export-all-symbols,--entry,${odbc_entry}
+                            -o ${odbc_folder}/odbc-modern.dll ${odbc_driver} ${odbc_libraries}
+                        COMMAND ${RAVEN_MINGW${width}} ${odbc_flags} ${odbc_names} -shared -Wl,--export-all-symbols,--entry,${odbc_entry}
+                            -o ${odbc_folder}/odbc-old.dll ${odbc_driver} ${odbc_libraries}
+                        DEPENDS ${LOADER_SOURCES}/odbc_client.c ${LOADER_SOURCES}/odbc_driver.c ${odbc_sources}/raven-dwrite/crt.c
+                        COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(odbc_fixture${width} ALL DEPENDS ${odbc_fixtures})
+                    add_test(NAME native_odbc_x${width} COMMAND raven --run-process --execution=native --timeout-ms=40000 ${odbc_folder}/odbc-client.exe)
+                    set_tests_properties(native_odbc_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
