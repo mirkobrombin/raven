@@ -698,3 +698,91 @@ static void hear_new(session *self, const received *what, BOOL group, BOOL asks)
 			send_to_member(self, &told, machine, TRUE);
 		}
 }
+
+static void hear_gone(session *self, DWORD id, const SOCKADDR_IN *from)
+{
+	const member *const one = member_of(self, id), *const speaker = machine_at(self, from);
+	/* Only the host takes a player of this machine out. */
+	if (!one || ((one->flags & IS_LOCAL) && (!speaker || speaker->id != self->host)))
+		return;
+	if (id == self->own)
+		lose_session(self);
+	else if (one->flags & IS_SYSTEM)
+		lose_machine(self, id, FALSE);
+	else
+		drop_member(self, id);
+}
+
+static void hear_group_change(session *self, DWORD group, DWORD id, BOOL groups, BOOL add)
+{
+	const envelope message = {.kind = groups ? add ? DPSYS_ADDGROUPTOGROUP : DPSYS_DELETEGROUPFROMGROUP : add ? DPSYS_ADDPLAYERTOGROUP :
+		DPSYS_DELETEPLAYERFROMGROUP, .id = group, .other = id};
+	member *const into = group_of(self, group), *const one = groups ? group_of(self, id) : player_of(self, id);
+	id_list *const list = into ? groups ? &into->shortcuts : &into->players : NULL;
+	if (!list || !one || !(add ? add_id(list, id) : remove_id(list, id)))
+		return;
+	one->flags |= IN_GROUP;
+	notify(self, &message, 0);
+}
+
+static void hear_data(session *self, const received *what, BOOL group)
+{
+	const DWORD id = number(what, 12), size = number(what, 16);
+	const void *const bytes = part(what, number(what, 20), size);
+	member *const one = group ? group_of(self, id) : player_of(self, id);
+	const envelope message = {.kind = DPSYS_SETPLAYERORGROUPDATA, .type = group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, .id = id,
+		.data = {{(BYTE *)bytes, bytes ? size : 0}}};
+	if (!one || (size && !bytes) || FAILED(set_blob(one->data, bytes, size)))
+		return;
+	notify(self, &message, id);
+}
+
+static void hear_name(session *self, const received *what, BOOL group)
+{
+	const DWORD id = number(what, 12);
+	member *const one = group ? group_of(self, id) : player_of(self, id);
+	envelope message = {.kind = DPSYS_SETPLAYERORGROUPNAME, .type = group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER, .id = id};
+	if (!one)
+		return;
+	give_back(one->names[0]);
+	give_back(one->names[1]);
+	one->names[0] = message.names[0] = text_at(what, number(what, 16));
+	one->names[1] = message.names[1] = text_at(what, number(what, 20));
+	notify(self, &message, id);
+}
+
+static void hear_change(session *self, const received *what)
+{
+	envelope message = {.kind = DPSYS_SETSESSIONDESC};
+	DPSESSIONDESC2 about;
+	if (!read_about(what, 20, &about))
+		return;
+	self->about = about;
+	give_back(self->name);
+	give_back(self->password);
+	self->name = text_at(what, number(what, 12));
+	self->password = text_at(what, number(what, 16));
+	message.about = about;
+	message.names[0] = self->name;
+	message.names[1] = self->password;
+	notify(self, &message, 0);
+}
+
+/* ---- hearing: the rest ---- */
+
+static void hear_host(session *self, const received *what)
+{
+	const DWORD id = number(what, 12), size = number(what, 20);
+	member *const one = member_of(self, id);
+	if (!one || !(one->flags & IS_SYSTEM) || id == self->own)
+		return;
+	if (self->host && self->host != id && !self->hosting)
+		drop_machine(self, self->host);
+	self->host = id;
+	WakeAllConditionVariable(&self->host_known);
+	one->flags |= IS_HOST;
+	if (size >= sizeof one->places && part(what, 24, size)) {
+		memcpy(one->places, what->bytes + 24, sizeof one->places);
+		one->places[0].sin_addr = one->places[1].sin_addr = what->from.sin_addr;
+	}
+}
