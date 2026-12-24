@@ -462,3 +462,100 @@ static HRESULT stream(renderer *self, BOOL on)
 	IMFTransform_ProcessMessage(self->mixer, on ? MFT_MESSAGE_NOTIFY_BEGIN_STREAMING : MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
 	return IMFVideoPresenter_ProcessMessage(self->presenter, on ? MFVP_MESSAGE_BEGINSTREAMING : MFVP_MESSAGE_ENDSTREAMING, 0);
 }
+
+static HRESULT preroll(void *owner)
+{
+	renderer *const self = owner;
+	const HRESULT status = stream(self, TRUE);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&self->lock);
+	/* What was asked for before may never come. */
+	self->asked = FALSE;
+	self->prerolling = self->wants = TRUE;
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static void set_clock(void *owner, IMFPresentationClock *clock)
+{
+	renderer *const self = owner;
+	IMFPresentationClock *old;
+	EnterCriticalSection(&self->lock);
+	old = self->clock;
+	if ((self->clock = clock))
+		IMFPresentationClock_AddRef(clock);
+	LeaveCriticalSection(&self->lock);
+	if (old)
+		IMFPresentationClock_Release(old);
+	if (self->mixer) {
+		take_services((IUnknown *)self->mixer);
+		take_services((IUnknown *)self->presenter);
+		give_services(self, (IUnknown *)self->mixer);
+		give_services(self, (IUnknown *)self->presenter);
+	}
+}
+
+static HRESULT enter_state(renderer *self, MFCLOCK_STATE state, MediaEventType said, BOOL again)
+{
+	EnterCriticalSection(&self->lock);
+	self->state = state;
+	/* What was asked for before a jump may never come. */
+	if (again) {
+		self->asked = FALSE;
+		self->wants = TRUE;
+	}
+	say(self, said, S_OK, NULL);
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT start(void *owner, MFTIME moment, LONGLONG offset)
+{
+	renderer *const self = owner;
+	const BOOL jumps = offset != PRESENTATION_CURRENT_POSITION;
+	HRESULT status = stream(self, TRUE);
+	if (FAILED(status) || FAILED(status = IMFVideoPresenter_OnClockStart(self->presenter, moment, offset)))
+		return status;
+	return jumps || self->state != MFCLOCK_STATE_RUNNING ? enter_state(self, MFCLOCK_STATE_RUNNING, MEStreamSinkStarted, jumps) : S_OK;
+}
+
+static HRESULT stop(void *owner, MFTIME moment)
+{
+	renderer *const self = owner;
+	if (self->state == MFCLOCK_STATE_STOPPED)
+		return S_OK;
+	empty(self, FALSE);
+	IMFVideoPresenter_OnClockStop(self->presenter, moment);
+	stream(self, FALSE);
+	EnterCriticalSection(&self->lock);
+	self->prerolling = self->wants = self->asked = FALSE;
+	LeaveCriticalSection(&self->lock);
+	return enter_state(self, MFCLOCK_STATE_STOPPED, MEStreamSinkStopped, FALSE);
+}
+
+static HRESULT pause_rendering(void *owner, MFTIME moment)
+{
+	renderer *const self = owner;
+	if (self->state != MFCLOCK_STATE_RUNNING)
+		return MF_E_INVALID_STATE_TRANSITION;
+	IMFVideoPresenter_OnClockPause(self->presenter, moment);
+	return enter_state(self, MFCLOCK_STATE_PAUSED, MEStreamSinkPaused, FALSE);
+}
+
+static HRESULT restart(void *owner, MFTIME moment)
+{
+	renderer *const self = owner;
+	if (self->state != MFCLOCK_STATE_PAUSED)
+		return MF_E_INVALID_STATE_TRANSITION;
+	IMFVideoPresenter_OnClockRestart(self->presenter, moment);
+	return enter_state(self, MFCLOCK_STATE_RUNNING, MEStreamSinkStarted, FALSE);
+}
+
+static HRESULT set_rate(void *owner, MFTIME moment, float rate)
+{
+	renderer *const self = owner;
+	return self->presenter ? IMFVideoPresenter_OnClockSetRate(self->presenter, moment, rate) : S_OK;
+}
