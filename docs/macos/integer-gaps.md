@@ -102,6 +102,9 @@ Groups 1 to 3 of the ranked list, each a failing oracle family first and then th
 | 3. `lock add`, `sub`, `and`, `or`, `xor`, `inc`, `dec`, `not`, `neg` on memory (8 to 64 bits) | `963f3bc6` | `109718bd` | 26 |
 | 4. `rol`, `ror`, `rcl`, `rcr` (imm8, by one, by CL), `shl`, `shr`, `sar` by CL at 8 and 16 bits, `adc` and `sbb` at 8 and 16 bits, `lock adc` and `lock sbb`; locked forms across 16 bytes | `dae2ae04` | `ccc465b6` | 27 |
 | 5. `bsf`, `bsr` (16 to 64 bits), `pause`, `stos` and `movs` with and without `rep` (8 to 64 bits), `cld`, `std`, `pushfq`, `popfq` | `be071618` | `99e74534` | 28 |
+| 6. `lahf`, `sahf` | `0c85d7ec` | `a7731ce4` | after 39, raised at the merge |
+| 7. `prefetchw` and the other `0F 0D` hints on memory | `81d1424a` | `97428da2` | the same |
+| 8. `cmpxchg16b`, with and without `lock` | `47da5d43` | `c1e1bfe7` | the same |
 
 How each works. The results are PROVEN by the oracle families and fault cases below; how the code gets them is INFERRED from reading
 it, and claims about the ISA are marked:
@@ -188,6 +191,36 @@ it, and claims about the ISA are marked:
   fast string operation allows (INFERRED from the SDM's ordering rules; no litmus test). A long `rep` cannot be stopped part way by
   the runtime (NOT handled). Address-size (67) and segment-override forms and `repne` stay refused.
 
+Groups 6 to 8 have run on Rosetta only, not on x86 silicon (see Tests), and cpuid reports none of their bits (leaf 1 ECX 13, leaf
+0x80000001 ECX 0 and 8).
+
+- **`lahf` and `sahf`:** AH is SF, ZF, 0, AF, 0, PF, 1, CF. `lahf` builds it from the lazy flags with the code `pushfq` uses. `sahf`
+  puts SF, ZF and CF into NZCV with two `rmif`, which leave V alone, and AF and PF into their sources as `popfq` does. In the liveness
+  pass `lahf` reads every flag but OF, and `sahf` defines every flag but OF, so an OF from before stays wanted across it. PROVEN
+  against Rosetta: every AH through `sahf`, alone and with a `lahf` after, and both after `add`, `sub`, `cmp`, `adc`, `sbb`, `inc`,
+  `dec` and `neg` at each width. AF after a logical instruction or a shift is undefined, so no case has `lahf` store it.
+- **`0F 0D` on memory** is a hint and becomes no code at all: the address is not computed, so none can fault. PROVEN against Rosetta
+  for /0 (`prefetch`), /1 (`prefetchw`) and /2 (`prefetchwt1`) at null, unmapped and non-canonical addresses. /3 to /7 are reserved
+  aliases by AMD's manual and are taken the same way (INFERRED from the manual): Rosetta raises SIGILL for them and LLVM does not
+  decode them (PROVEN, both), so only the decoder test holds them. With a register operand `0F 0D` stays refused. Whether a `prfm`
+  would gain anything was not measured (NOT verified). The SSE hints of `0F 18` are refused as before.
+- **`cmpxchg16b`** is one `caspal`, which has acquire and release semantics as the `casal` of `cmpxchg` has. It takes pairs of an even
+  register and the next; the scratch registers hold two, x10:x11 for RDX:RAX and the old value and x16:x17 for RCX:RBX, so an address
+  computed in x16 moves to x12. RAX and RDX are written after it, so a fault in it leaves them whole (INFERRED from the code). ZF alone
+  changes: `clz` of the difference has bit 6 set only for zero, and `rmif` moves that bit into Z. PROVEN against Rosetta: equal, one
+  half, both or one bit different, the halves swapped, the address in RAX, RBX, RCX, RDX or RSP, flags from before kept.
+- **Its #GP:** an address that is not a multiple of 16 stops with `FaultKind::instruction`, rip at the instruction, every register,
+  flag and byte as before (PROVEN by seven fault cases). It counts as a reader of every flag, as `div` does. That x86 raises #GP there
+  is from the SDM: Rosetta runs the instruction instead (PROVEN, at 8 modulo 16), and no x86 CPU was asked (NOT verified).
+- **Between vCPUs** (`hvf_locked`, PROVEN): a million additions to both halves lose none against the same from the other vCPU, with a
+  RIP-relative operand, nor against `lock add` on the low or on the high half; a plain `add` there loses some. As a fence between a
+  store and a load of another word, it lets no load come first, whether or not the exchange stores, for an integer and a vector store,
+  with hardware TSO and with LDAPR/STLR on vCPUs without it; with nothing in between, loads do come first in all four. For an
+  exchange that does not store after a plain (vector) store, the Arm ARM promises less than the M5 shows: no release happens
+  then (INFERRED from the memory model). `cmpxchg` and its `casal` are in the same position.
+- **`cmpxchg8b`** (the same opcode without REX.W) is not translated, though cpuid reports CX8 (leaf 1 EDX bit 8) as part of the
+  baseline.
+
 ### Tests
 
 The integer oracle (`x86_semantics.py`) now has families and the AVX checker's fingerprint scheme (`x86_semantics_check.h`,
@@ -218,7 +251,15 @@ barriers (`translate_x86_semantics`) and in a vCPU with hardware TSO (`hvf_integ
 | strings (stos, movs, cld, std, pushfq, popfq, pause) | 272 | 0 | 0 |
 | rflags (AC and ID through popfq and pushfq) | 24 | 0 | 0 |
 | shift by one (narrow shl, shr, sar by 1, every top-bit and carry combination) | 144 | 0 | 0 |
-| fault cases: #DE from `div` and `idiv` at each width, by zero and by overflow, a memory divisor, a #DE after a `cmp`, `int 0x29`, `int3`, `ud2` | 23 | 0 | 0 |
+| lahf and sahf | 912 | no silicon run | no silicon run |
+| prefetch (0F 0D /0 to /2) | 51 | no silicon run | no silicon run |
+| cmpxchg16b | 304 | no silicon run | no silicon run |
+| fault cases: #DE from `div` and `idiv` at each width, by zero and by overflow, a memory divisor, a #DE after a `cmp`, `int 0x29`, `int3`, `ud2`; #GP from `cmpxchg16b` (7) | 30 | 0 | 0 |
+
+**The last three families have no silicon line yet, so `translate_x86_semantics` and `hvf_integer` fail**, each counting all 1267 cases
+as failures for that reason; none differs from Rosetta (PROVEN: neither test prints a mismatch). They pass once the families have run
+on an x86 CPU. The oracle starts its buffer on 64 bytes for `cmpxchg16b`, which would raise #GP elsewhere on silicon, and 8 bytes past 16
+for the others, as in the runs their lines came from: `strings` leaves an undefined AF that shows where the buffer is.
 
 Before each feature commit the family failed whole: every case "did not return (exit 6)", the unsupported exit, and 21 of the 23
 fault cases (all but `int3` and `ud2`) took the unsupported exit instead of the fault.
@@ -259,8 +300,9 @@ family then, dump sha256 `8b28a4ea...`), AMD EPYC 9V45 (44526496471, with group 
   (`silicon_overrides.py` on the build's Rosetta dump and the EPYC 7763 dump, sha256
   `f672c276756d52cb1383f944525af03854da94ba467584b202ad2939010def5c`, holding every family) is
   `docs/macos/integer-data/silicon_summary.txt`.
-- **Case counts:** the silicon runs count the oracle's cases only (17372 at group 5, 17540 now); the vCPU test adds the 23 fault
-  cases, which never run on x86 (a #DE would kill the oracle), hence its 17395 then and 17563 now.
+- **Case counts:** the silicon runs count the oracle's cases only (17372 at group 5, 17540 before group 6; 18807 now, 1267 of
+  them without a silicon run); the vCPU test adds the fault cases, 23 before `cmpxchg16b` and 30 now, which never run on x86 (a #DE
+  would kill the oracle), hence its 17395, 17563 and 18837.
 - **random:** the one known difference stays, the RAX a 32-bit `lock cmpxchg` leaves (case 8316), now held to the EPYC; 2609 cases
   differ only in undefined flags.
 
@@ -294,8 +336,11 @@ Linearly, Notepad++, GUP and the plugins now have 1291 refusals (7910 before), t
   INFERRED), `tpause` 6 in 6, `shrd r64, r64, cl` 11 in 3, `shrd r32, r32, cl` 10 in 3, `jecxz` 2 in 1, and one each of `bswap r32`,
   `shld r64, r64, cl`, `shld r64, r64, imm`, `shrd r64, r64, imm`, `umonitor`, `umwait` and `mfence`.
 
+Of these, `prefetchw`, `lahf` and `sahf` are translated since (groups 6 and 7); the script was not rerun (NOT verified).
+
 ## Open items
 
+- **A silicon run** of the families `lahf and sahf`, `prefetch` and `cmpxchg16b`, and of `cmpxchg16b`'s #GP, before cpuid reports them.
 - DF is not in the context an exception would report, nor restored by anything but `popfq` and `cld` (NOT done).
 - A split lock costs microseconds and stops every vCPU; code that takes many would be slow (not measured on real software).
 - A #DE or an `int 0x29` is a fault exit; delivering it to the guest as an exception is the runtime's caller's work (NOT done here).
