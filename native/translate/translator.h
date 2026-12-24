@@ -101,6 +101,10 @@ bool translates(const Instruction &instruction);
 // faults here. It writes the operand then, after a load or a probe perhaps. False for push, pop, call and movs, which may have two: there
 // the access that faults says it.
 bool writes_memory(const Instruction &instruction);
+// What the address of the instruction's memory operand must be a multiple of, or x86 raises #GP whatever the page allows: the operand's
+// size for the aligned moves of SSE and AVX and for cmpxchg16b, 16 for the other SSE instructions with an operand of 16 bytes. 0 for
+// everything else: the unaligned moves, the string compares, the other VEX instructions.
+unsigned operand_alignment(const Instruction &instruction);
 
 // Translates the x64 basic block at address, whose bytes start code. The code reaches the runtime only through CpuState (x23) and the
 // exit protocol, so it can be copied anywhere: into the code cache now, or into an ahead-of-time cache file.

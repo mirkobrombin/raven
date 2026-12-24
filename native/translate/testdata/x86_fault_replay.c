@@ -1,7 +1,7 @@
 // Runs the cases of memory_fault_test (its CASES argument) on an x86-64 CPU under Linux: the instructions before the one in question alone,
 // all of them, all with the case's pages protected, and on from the fault once they are not. Writes to ACCESSES whether each kind of fault
-// was a read or a write, the lines of x86_fault_access.txt, and prints where the CPU did something else than the translator, each kind
-// once with how many cases had it.
+// was a read or a write, and whether an operand that is not aligned raises #GP, the lines of x86_fault_access.txt, and prints where the
+// CPU did something else than the translator, each kind once with how many cases had it.
 //
 //   clang -O1 -mno-red-zone -fcf-protection=none -o x86_fault_replay x86_fault_replay.c && ./x86_fault_replay CASES ACCESSES
 #define _GNU_SOURCE
@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 enum { code_size = 32 << 20, page = 0x4000, window = 1024 };
-static const uint64_t segment = 0x12340; // Checker::segment_base
+static const uint64_t segment = 0x12348; // Checker::segment_base
 struct state {
 	uint64_t gpr[16], rip, flags;
 	uint32_t mxcsr;
@@ -208,8 +208,8 @@ int main(int argc, char **argv)
 		sigaction((int[]){SIGSEGV, SIGBUS, SIGTRAP, SIGILL, SIGFPE}[i], &action, NULL);
 	static char line[1 << 16], text[1 << 17];
 	static uint8_t pattern[4 * window], memory[4 * window], left[4 * window], got[4 * window];
-	static struct tally accesses, other;
-	unsigned cases = 0, faults = 0, both = 0, same = 0, wrong = 0;
+	static struct tally accesses, aligned, other;
+	unsigned cases = 0, faults = 0, both = 0, same = 0, refused = 0, both_refused = 0, same_refused = 0, wrong = 0;
 	while (fgets(line, sizeof line, in)) {
 		line[strcspn(line, "\n")] = 0;
 		char *rest = line;
@@ -292,9 +292,37 @@ int main(int argc, char **argv)
 			read_memory(got);
 			if (before.signal != SIGTRAP)
 				return printf("%s: signal %d before it\n", name, before.signal), 1;
+			// 13: #GP. For an operand that is not aligned it comes whatever the pages allow. ldmxcsr's is for reserved bits it loads.
+			if (expected.trap == 13 && strstr(key, "ldmxcsr")) {
+				sprintf(text, "%s\t#GP for what it loads", key), add(&other, text);
+				if (fault.trap == 13)
+					continue;
+			}
+			const int refuses = !strcmp(address, "#GP");
+			if (fault.trap == 13) {
+				++refused;
+				if (expected.trap != 13 || fault.s.rip != (uint64_t)base + whole + offset) {
+					printf("%s: #GP at another instruction, or only with its pages protected\n", name), ++wrong;
+					continue;
+				}
+				add(&aligned, key);
+				if (!refuses) {
+					sprintf(text, "%s\t#GP, and not in the translator", key), add(&other, text);
+					continue;
+				}
+				++both_refused;
+				const char *differs = differences(&fault.s, &before.s, got, memory);
+				if (strcmp(differs, done))
+					sprintf(text, "%s\tat the #GP the CPU has%s, the translator%s", name, differs, done), add(&other, text);
+				else
+					++same_refused;
+				continue;
+			}
+			if (refuses)
+				sprintf(text, "%s\tno #GP, but in the translator", key), add(&other, text);
 			// 14: #PF, whose error code has bit 1 set for a write.
 			if (fault.signal != SIGSEGV || fault.trap != 14) {
-				if (*address)
+				if (*address && !refuses)
 					sprintf(text, "%s\texception %lu, not a page fault", key, fault.trap), add(&other, text);
 				continue;
 			}
@@ -305,7 +333,7 @@ int main(int argc, char **argv)
 			}
 			sprintf(text, "%s\t%s", key, fault.error & 2 ? "write" : "read"), add(&accesses, text);
 			const char *differs = differences(&fault.s, &before.s, got, memory);
-			if (!*address) {
+			if (!*address || refuses) {
 				sprintf(text, "%s\tfaults, and not in the translator", key), add(&other, text);
 			} else {
 				++both;
@@ -333,11 +361,17 @@ int main(int argc, char **argv)
 	if (!faults || wrong)
 		return printf("%u cases, %u page faults, no answers from them\n", cases, faults), 1;
 	FILE *out = fopen(argv[2], "w");
-	for (unsigned i = 0; out && i < accesses.used; ++i)
-		fprintf(out, "%s\n", accesses.text[i]);
+	for (unsigned i = 0; out && i < accesses.used; ++i) {
+		const size_t key = strcspn(accesses.text[i], "\t");
+		unsigned j = 0;
+		while (j < aligned.used && (strncmp(aligned.text[j], accesses.text[i], key) || aligned.text[j][key]))
+			++j;
+		fprintf(out, "%s%s\n", accesses.text[i], j < aligned.used ? ", aligned" : "");
+	}
 	if (!out || ferror(out) | fclose(out))
 		return perror(argv[2]), 2;
 	printf("%u cases, %u page faults, %u of them in the translator too, %u of those with the same state\n", cases, faults, both, same);
+	printf("%u #GP, %u of them in the translator too, %u of those with the same state\n", refused, both_refused, same_refused);
 	for (unsigned i = 0; i < other.used; ++i)
 		printf("%s\t%u\n", other.text[i], other.count[i]);
 	return 0;

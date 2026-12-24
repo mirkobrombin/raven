@@ -122,6 +122,7 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	memory_fault::Ground *const outer = std::exchange(active, &again);
 	memory_fault::Checker checker(again, report, accesses);
 	memory_fault::corpus_cases(again, checker, report, lines);
+	memory_fault::aligned_cases(again, checker, report);
 	memory_fault::string_cases(again, checker, report, lines);
 	active = outer;
 	if (loaded.translation_stats().blocks)
@@ -242,6 +243,7 @@ int main(int argc, char **argv)
 		}
 		memory_fault::check_origins(lines, options, report);
 		memory_fault::corpus_cases(ground, checker, report, lines);
+		memory_fault::aligned_cases(ground, checker, report);
 		memory_fault::string_cases(ground, checker, report, lines);
 		memory_fault::stack_cases(ground, checker, report);
 		if (cases) {

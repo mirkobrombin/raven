@@ -7,6 +7,7 @@
 #include "xsave.h"
 #include "x87.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <stdexcept>
@@ -787,6 +788,16 @@ private:
 	// Set by address(): the access goes to a constant address, whose alignment the translator knows.
 	bool constant_address = false;
 	uint64_t constant_address_value = 0;
+	// What the current instruction's memory operand must be a multiple of (operand_alignment), until its first access checks it.
+	unsigned alignment = 0;
+	// What earlier checks in the block say of a general register the block has not written since: plus offset, it is a multiple of
+	// multiple. The accesses after one with the same base mostly need no check of their own.
+	struct Aligned {
+		unsigned multiple = 0;
+		uint32_t offset = 0;
+	};
+	std::array<Aligned, 16> aligned{};
+	void forget_written(const Instruction &instruction);
 
 	// The words from word on, up to the next mark, are the current instruction's, with the guest's registers where state says
 	// (TranslatedBlock::origins). restart is a label: where the fast form of an x87 run gives up.
@@ -826,7 +837,7 @@ private:
 	std::vector<Unaligned> unaligned;
 	// Out-of-line exits to the runtime, which runs the instruction at rip: a division the inline code does not finish (a dividend wider
 	// than 64 bits, a zero divisor, a quotient that may not fit; ExitReason::cpuid), or an x87 instruction with an exception pending
-	// (ExitReason::x87). ExitReason::fault stops there: cmpxchg16b's #GP. invert: C must be inverted first.
+	// (ExitReason::x87). ExitReason::fault stops there: #GP for an operand that is not aligned. invert: C must be inverted first.
 	struct RuntimeExit {
 		Assembler::Label start;
 		uint64_t rip;
@@ -865,6 +876,8 @@ private:
 	// Operands.
 	Address address(const Operand &memory, bool plain_base);
 	void effective_address(uint8_t target, const Operand &memory, bool is64);
+	// Before the instruction's first access, to memory, whose address is at: #GP when alignment asks for more. Uses s5.
+	void check_alignment(const Operand &memory, const Address &at);
 	bool ordered(const Operand &memory) const;
 	void load_memory(uint8_t target, const Operand &memory, unsigned size);
 	void store_memory(uint8_t source, const Operand &memory, unsigned size);
@@ -1110,6 +1123,55 @@ void BlockTranslator::effective_address(uint8_t target, const Operand &memory, b
 	plain.segment = Segment::none;
 	const Address computed = address(plain, true);
 	a.mov(target, computed.base, is64);
+}
+
+void BlockTranslator::check_alignment(const Operand &memory, const Address &at)
+{
+	const unsigned multiple = std::exchange(alignment, 0);
+	if (!multiple)
+		return;
+	if (constant_address && at.base == constant_register) {
+		if ((constant_address_value + static_cast<uint64_t>(at.offset)) % multiple)
+			a.b(runtime_exit(ExitReason::fault));
+		return;
+	}
+	if (memory.base != no_register && at.base == host_register[memory.base]) {
+		Aligned &known = aligned[memory.base];
+		const uint32_t offset = static_cast<uint32_t>(at.offset);
+		if (known.multiple >= multiple && (offset - known.offset) % multiple == 0)
+			return;
+		known = {multiple, offset % multiple};
+	}
+	uint8_t base = at.base;
+	if (const uint32_t offset = static_cast<uint32_t>(at.offset) % multiple) {
+		a.add_imm(s5, base, offset);
+		base = s5;
+	}
+	a.and_imm(s5, base, multiple - 1);
+	a.cbnz(s5, runtime_exit(ExitReason::fault));
+}
+
+void BlockTranslator::forget_written(const Instruction &instruction)
+{
+	const Operand &target = instruction.operands[0];
+	const Mnemonic mnemonic = instruction.mnemonic;
+	switch (mnemonic) {
+	// These write no register but their first operand.
+	case Mnemonic::mov: case Mnemonic::movzx: case Mnemonic::movsx: case Mnemonic::movsxd: case Mnemonic::lea: case Mnemonic::add:
+	case Mnemonic::sub: case Mnemonic::and_: case Mnemonic::or_: case Mnemonic::xor_: case Mnemonic::cmp: case Mnemonic::test:
+		if (target.kind == OperandKind::reg)
+			aligned[target.reg >= high_byte_base ? target.reg - high_byte_base : target.reg] = {};
+		return;
+	default: break;
+	}
+	// Nor do vector instructions, but for the string compares, which leave an index in RCX.
+	if (((mnemonic >= sse_first && mnemonic <= sse_last) || (mnemonic >= avx_first && mnemonic <= avx_last)) &&
+		!string_compare_supported(instruction)) {
+		if (target.kind == OperandKind::reg)
+			aligned[target.reg] = {};
+		return;
+	}
+	aligned = {};
 }
 
 void BlockTranslator::load_memory(uint8_t target, const Operand &memory, unsigned size)
@@ -3212,13 +3274,11 @@ void BlockTranslator::exchange_pair(const Instruction &instruction)
 	static_assert(s1 % 2 == 0 && s2 == s1 + 1 && address_register % 2 == 0 && s5 == address_register + 1);
 	const uint8_t rax_host = host_register[rax], rdx_host = host_register[rdx];
 	uint8_t base = address(instruction.operands[0], true).base;
+	check_alignment(instruction.operands[0], {base, 0});
 	if (base == address_register) {
 		a.mov(s3, address_register);
 		base = s3;
 	}
-	// An address that is not a multiple of 16 is #GP, with nothing changed: it stops here as hlt does.
-	a.and_imm(s0, base, 15);
-	a.cbnz(s0, runtime_exit(ExitReason::fault));
 	a.mov(s1, rax_host);
 	a.mov(s2, rdx_host);
 	a.mov(address_register, host_register[rbx]);
@@ -3287,6 +3347,7 @@ void BlockTranslator::load_vector(uint8_t target, const Operand &memory, unsigne
 		a.add(address_register, at.base, s5);
 		at = {address_register, 0};
 	}
+	check_alignment(memory, at);
 	a.ldr_v(target, at.base, at.offset, size);
 	if (order) {
 		a.dmb(a64::Barrier::ishld);
@@ -3304,6 +3365,7 @@ void BlockTranslator::store_vector(uint8_t source, const Operand &memory, unsign
 		a.add(address_register, at.base, s5);
 		at = {address_register, 0};
 	}
+	check_alignment(memory, at);
 	if (order) {
 		a.dmb(a64::Barrier::ishst);
 		++stats.barriers;
@@ -4572,8 +4634,9 @@ void BlockTranslator::avx(const Instruction &instruction)
 	if (target.kind == OperandKind::mem) {
 		// Stores: the low half as SSE stores it, then the upper half 16 bytes on. x86 writes no byte of a store that faults; two
 		// stores of 16 bytes would leave the first written when the second faults. So each page is probed first with an atomic add
-		// of zero (staddb wzr), which needs write access and changes nothing, even with another thread writing.
-		if (wide)
+		// of zero (staddb wzr), which needs write access and changes nothing, even with another thread writing. The moves that check
+		// that their operand is aligned need none: it lies on one page.
+		if (wide && !alignment)
 			// With its segment base (effective_address() leaves it out, as lea does).
 			probe_vector_store(address(target, true).base, 32);
 		translate(legacy_form(instruction, 0));
@@ -5721,7 +5784,9 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 				mark(here());
 			}
 		}
+		alignment = operand_alignment(*current);
 		translate(*current);
+		forget_written(*current);
 		if (region && i == region_last) {
 			restore_after_core(a);
 			region = false;
@@ -5834,6 +5899,24 @@ bool origins_cover(std::span<const uint8_t> origins, uint32_t words, uint32_t gu
 			return false;
 	}
 	return reader.valid && covered == words;
+}
+
+unsigned operand_alignment(const Instruction &instruction)
+{
+	const auto memory = std::find_if(instruction.operands.begin(), instruction.operands.end(),
+		[](const Operand &operand) { return operand.kind == OperandKind::mem; });
+	if (memory == instruction.operands.end())
+		return 0;
+	switch (instruction.mnemonic) {
+	case Mnemonic::cmpxchg16b: case Mnemonic::movaps: case Mnemonic::movapd: case Mnemonic::movdqa: case Mnemonic::movntps:
+	case Mnemonic::movntpd: case Mnemonic::movntdq: case Mnemonic::movntdqa:
+		return memory->size;
+	case Mnemonic::movups: case Mnemonic::movupd: case Mnemonic::movdqu: case Mnemonic::lddqu: case Mnemonic::pcmpestrm:
+	case Mnemonic::pcmpestri: case Mnemonic::pcmpistrm: case Mnemonic::pcmpistri:
+		return 0;
+	default:
+		return !instruction.vex && instruction.mnemonic >= sse_first && instruction.mnemonic <= sse_last && memory->size == 16 ? 16 : 0;
+	}
 }
 
 bool writes_memory(const Instruction &instruction)

@@ -5,7 +5,8 @@
 // operand on a page that cannot be read, on one that cannot be written, or across two pages of which one can. When it faults, the run must
 // end at that instruction with the guest as it was before it, and going on from there once the page is accessible must leave exactly what a
 // run without a fault leaves. The second also holds what the first cannot look at: flags the translator did not compute because nothing
-// reads them. Whether the access was a read or a write must be what an x86 CPU said of the same case (testdata/x86_fault_access.txt).
+// reads them. Whether the access was a read or a write, and which operands raise #GP when they are not aligned, must be what an x86 CPU
+// said of the same case (testdata/x86_fault_access.txt).
 
 #include "cpu_state.h"
 #include "locked.h"
@@ -95,6 +96,8 @@ using Memory = std::array<uint8_t, 4 * window>;
 
 struct Outcome {
 	RunResult result;
+	// CpuState::exit_info: the address of a memory fault, or which FaultKind.
+	uint64_t info = 0;
 	Guest guest;
 	Memory memory;
 };
@@ -140,8 +143,8 @@ inline std::string difference(const Memory &got, const Memory &expected)
 }
 
 struct Report {
-	// progressed: the faults of instructions that keep what they did before them.
-	size_t runs = 0, faults = 0, failures = 0, shapes = 0, progressed = 0;
+	// refused: #GP for an operand that is not aligned. progressed: the faults of instructions that keep what they did before them.
+	size_t runs = 0, faults = 0, refused = 0, failures = 0, shapes = 0, progressed = 0;
 	std::map<std::string, size_t> failed;
 	void fail(const std::string &what, const std::string &problem)
 	{
@@ -153,13 +156,18 @@ struct Report {
 	{
 		for (const auto &[name, count] : failed)
 			std::fprintf(stderr, "%s: %zu failures\n", name.c_str(), count);
-		std::printf("%s: %zu shapes, %zu runs, %zu of them faulted, %zu failures\n", where, shapes, runs, faults, failures);
+		std::printf("%s: %zu shapes, %zu runs, %zu of them faulted, %zu raised #GP, %zu failures\n", where, shapes, runs, faults, refused,
+			failures);
 		return failures == 0 ? 0 : 1;
 	}
 };
 
-// Whether the faults of the cases with a key (Checker::Case::access) are writes, as an x86 CPU has it.
-using Accesses = std::map<std::string, bool>;
+// What an x86 CPU does in the cases with a key (Checker::Case::access): whether their faults are writes, and whether an operand at an
+// address that is no multiple of its size raises #GP, whatever its page allows.
+struct Access {
+	bool write = false, aligned = false;
+};
+using Accesses = std::map<std::string, Access>;
 
 inline Accesses read_accesses(const char *file)
 {
@@ -169,8 +177,11 @@ inline Accesses read_accesses(const char *file)
 		if (line.starts_with('#'))
 			continue;
 		const size_t tab = std::min(line.find('\t'), line.size());
-		const std::string value = line.substr(std::min(tab + 1, line.size()));
-		if ((value != "read" && value != "write") || !accesses.emplace(line.substr(0, tab), value == "write").second)
+		std::string value = line.substr(std::min(tab + 1, line.size()));
+		const bool aligned = value.ends_with(", aligned");
+		if (aligned)
+			value.resize(value.size() - std::strlen(", aligned"));
+		if ((value != "read" && value != "write") || !accesses.emplace(line.substr(0, tab), Access{value == "write", aligned}).second)
 			throw std::runtime_error(std::string(file) + ": neither read nor write, or a second time: " + line);
 	}
 	return accesses;
@@ -234,6 +245,7 @@ public:
 		cpu.gpr[rsp] = ground.data() + ground.page;
 		Outcome outcome;
 		outcome.result = ground.runtime.call(entry);
+		outcome.info = cpu.exit_info;
 		Guest &to = outcome.guest;
 		std::memcpy(to.gpr, cpu.gpr, sizeof cpu.gpr);
 		to.gpr[rsp] = outcome.result.rsp;
@@ -306,7 +318,14 @@ public:
 		Outcome expected = run(whole, item.guest);
 		read_memory(expected.memory);
 		if (expected.result.reason == ExitReason::memory_fault)
-			return report.fail(item.text, "it faults at " + number(ground.runtime.state().exit_info) + " with every page accessible");
+			return report.fail(item.text, "it faults at " + number(expected.info) + " with every page accessible");
+		const auto found = accesses.find(item.access);
+		const bool known = found != accesses.end();
+		const Access access = known ? found->second : Access{};
+		const auto refused = [&](const Outcome &outcome) {
+			return outcome.result.reason == ExitReason::fault && outcome.info == uint64_t(FaultKind::general_protection);
+		};
+		const bool refuses = cases ? refused(expected) : access.aligned && item.operand % item.size;
 		bool must_fault = item.faults;
 		for (const auto &[page, protection] : item.pages)
 			if (protection == Protection::read)
@@ -319,6 +338,24 @@ public:
 		for (const auto &[page, protection] : item.pages)
 			ground.protect(ground.page_at(page), Protection::read_write);
 		read_memory(outcome.memory);
+		if (refuses) {
+			// With its pages accessible or not.
+			++report.refused;
+			if (cases)
+				write_case(item, {alone, whole, offset}, bytes, memory, before.guest, &outcome);
+			for (const Outcome &end : {expected, outcome}) {
+				if (!refused(end) || end.result.value != at)
+					return report.fail(item.text, "it did not raise #GP (exit " + reason(end) + ")");
+				std::string problem = difference(end.guest, before.guest, false);
+				if (problem.empty())
+					problem = difference(end.memory, memory);
+				if (!problem.empty())
+					return report.fail(item.text, "at the #GP " + problem);
+			}
+			return;
+		}
+		if (refused(expected))
+			return report.fail(item.text, "it raised #GP, which no x86 CPU does");
 		const bool faulted = outcome.result.reason == ExitReason::memory_fault;
 		report.faults += faulted;
 		if (must_fault && !faulted)
@@ -330,22 +367,18 @@ public:
 			if (outcome.result.value != at)
 				return report.fail(item.text, "rip is " + number(outcome.result.value - whole) + " from the start, not " +
 					std::to_string(offset));
-			const uint64_t address = ground.runtime.state().exit_info;
+			const uint64_t address = outcome.info;
 			if (std::none_of(item.pages.begin(), item.pages.end(),
 				[&](const auto &page) { return address - ground.page_at(page.first) < ground.page; }))
 				return report.fail(item.text, "the address is " + number(address) + ", on no protected page");
 			if (item.size && address - item.operand >= item.size)
 				return report.fail(item.text, "the address is " + number(address) + ", outside the operand at " + number(item.operand));
-			if (!cases) {
-				const auto access = accesses.find(item.access);
-				if (access == accesses.end())
-					return report.fail(item.text, "no x86 CPU has run " + item.access);
-				if (item.first && address != item.first)
-					return report.fail(item.text, "the address is " + std::to_string(int64_t(address - item.first)) +
-						" from the first that faults");
-				if (outcome.result.write != access->second)
-					return report.fail(item.text, std::string("the fault is a ") + (access->second ? "read, not a write" : "write, not a read"));
-			}
+			if (!cases && !known)
+				return report.fail(item.text, "no x86 CPU has run " + item.access);
+			if (!cases && item.first && address != item.first)
+				return report.fail(item.text, "the address is " + std::to_string(int64_t(address - item.first)) + " from the first that faults");
+			if (!cases && outcome.result.write != access.write)
+				return report.fail(item.text, std::string("the fault is a ") + (access.write ? "read, not a write" : "write, not a read"));
 			Guest done = before.guest;
 			if (item.progress) {
 				item.progress(done, memory);
@@ -448,11 +481,14 @@ private:
 		for (unsigned r = 0; r < 16; ++r)
 			if (!same_vector(item.guest, start, r))
 				std::fprintf(cases, " v%x", r), put_vector(item.guest, r);
-		// What this translator did: the address, and the general registers, vectors and memory that are not at the fault what they were
-		// before the instruction. The check that follows finds a change in anything else.
+		// What this translator did: the address or #GP, and the general registers, vectors and memory that are not at the fault what they
+		// were before the instruction. The check that follows finds a change in anything else.
 		std::fprintf(cases, "\t%s\t%s\t", item.access.c_str(), item.text.c_str());
 		if (fault) {
-			std::fprintf(cases, "%llx\t", static_cast<unsigned long long>(ground.runtime.state().exit_info - ground.base));
+			if (fault->result.reason == ExitReason::fault)
+				std::fprintf(cases, "#GP\t");
+			else
+				std::fprintf(cases, "%llx\t", static_cast<unsigned long long>(fault->info - ground.base));
 			for (unsigned r = 0; r < 16; ++r)
 				if (fault->guest.gpr[r] != before.gpr[r])
 					std::fprintf(cases, " g%x=%llx", r, static_cast<unsigned long long>(fault->guest.gpr[r]));
@@ -475,7 +511,8 @@ private:
 	Memory pattern;
 
 public:
-	static constexpr uint64_t segment_base = 0x12340;
+	// Of gs, and twice it of fs: with gs, whether an operand is aligned is not whether its address without the base is.
+	static constexpr uint64_t segment_base = 0x12348;
 };
 
 struct Line {
@@ -752,6 +789,8 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 		if (!atomic) {
 			places.push_back({"unreadable, not aligned", boundary - 199, {0}, Protection::none, true});
 			places.push_back({"read-only, not aligned", boundary + 65, {1}, Protection::read, false});
+			if ((size == 16 || size == 32) && !gather)
+				places.push_back({"accessible, half its size from aligned", boundary + 64 + size / 2, {}, Protection::none, false});
 			if (size > 1) {
 				// How much of it lies before the boundary. The host may access it in parts: 80 bits as 8 and 2 bytes, 32 as 16 and 16.
 				std::vector<uint64_t> parts = {gather ? elements / 2 * size : std::max<uint64_t>(size / 2 - (turn % 3 == 0 && size > 2), 1)};
@@ -857,6 +896,69 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 	}
 	if (!report.progressed)
 		report.fail("gathers", "none faulted");
+}
+
+// A second access through a register, for which the check of the first may stand, and one after an instruction that writes the register.
+inline void aligned_cases(Ground &ground, Checker &checker, Report &report)
+{
+	using Code = std::vector<uint8_t>;
+	struct Program {
+		const char *text;
+		// What follows a movaps xmm0, [r9], and the access after it: its operand, from R9 as it was, and its kind.
+		Code between, code;
+		uint64_t operand, size;
+		const char *access = "movaps 1";
+	};
+	const Code again = {0x41, 0x0f, 0x28, 0x09}, wide = {0xc4, 0xc1, 0x7c, 0x28, 0x11};
+	const std::vector<Program> programs = {
+		{"movaps xmm1, [r9 + 8]", {}, {0x41, 0x0f, 0x28, 0x49, 0x08}, 8, 16},
+		{"movaps xmm1, [r9 - 48]", {}, {0x41, 0x0f, 0x28, 0x49, 0xd0}, uint64_t(-48), 16},
+		{"movaps [r9 + 16], xmm1", {}, {0x41, 0x0f, 0x29, 0x49, 0x10}, 16, 16, "movaps 0"},
+		{"movaps [r9 + 17], xmm1", {}, {0x41, 0x0f, 0x29, 0x49, 0x11}, 17, 16, "movaps 0"},
+		{"movaps xmm1, [r9 + r8]", {}, {0x43, 0x0f, 0x28, 0x0c, 0x01}, 8, 16},
+		{"vmovaps ymm1, [r9 + 16]", {}, {0xc4, 0xc1, 0x7c, 0x28, 0x49, 0x10}, 16, 32, "vmovaps 1"},
+		{"vmovaps ymm2, [r9]; movaps xmm1, [r9 + 48]", wide, {0x41, 0x0f, 0x28, 0x49, 0x30}, 48, 16},
+		{"vmovaps ymm2, [r9]; vmovaps ymm1, [r9 + 48]", wide, {0xc4, 0xc1, 0x7c, 0x28, 0x49, 0x30}, 48, 32, "vmovaps 1"},
+		{"add r9, 16; movaps xmm1, [r9]; vmovaps ymm1, [r9]", {0x49, 0x83, 0xc1, 0x10, 0x41, 0x0f, 0x28, 0x09},
+			{0xc4, 0xc1, 0x7c, 0x28, 0x09}, 16, 32, "vmovaps 1"},
+		{"mov r11, r8; movaps xmm1, [r9]", {0x4d, 0x89, 0xc3}, again, 0, 16},
+		{"add r9, 8; movaps xmm1, [r9]", {0x49, 0x83, 0xc1, 0x08}, again, 8, 16},
+		{"add r9, 16; movaps xmm1, [r9]", {0x49, 0x83, 0xc1, 0x10}, again, 16, 16},
+		{"lea r9, [r9 + 8]; movaps xmm1, [r9]", {0x4d, 0x8d, 0x49, 0x08}, again, 8, 16},
+		{"inc r9; movaps xmm1, [r9]", {0x49, 0xff, 0xc1}, again, 1, 16},
+		{"xchg r9, r11; movaps xmm1, [r9]", {0x4d, 0x87, 0xd9}, again, 24, 16},
+		{"movq r9, xmm4; movaps xmm1, [r9]", {0x66, 0x49, 0x0f, 0x7e, 0xe1}, again, 24, 16},
+		// The index of the first byte of XMM2 that is in XMM3 goes to RCX: 5.
+		{"mov rcx, r9; movaps xmm1, [rcx]; pcmpistri xmm3, xmm2, 0; movaps xmm1, [rcx]",
+			{0x4c, 0x89, 0xc9, 0x0f, 0x28, 0x09, 0x66, 0x0f, 0x3a, 0x63, 0xda, 0x00}, {0x0f, 0x28, 0x09}, 5, 16},
+	};
+	const size_t refused = report.refused;
+	for (const Program &program : programs) {
+		++report.shapes;
+		Checker::Case item;
+		const uint64_t start = ground.operands() + 64;
+		item.text = std::string("movaps xmm0, [r9]; ") + program.text;
+		item.access = program.access;
+		item.guest = checker.initial();
+		item.guest.gpr[r9] = start;
+		item.guest.gpr[r8] = 8;
+		item.guest.gpr[r11] = start + 24;
+		item.guest.xmm[4][0] = start + 24;
+		item.guest.xmm[2][0] = 0x0807060504030201;
+		item.guest.xmm[3][0] = item.guest.xmm[3][1] = 0x0606060606060606;
+		item.before = [&](uint64_t address) {
+			Code code = beginning(0, r10, address, ground.data());
+			code.insert(code.end(), {0x41, 0x0f, 0x28, 0x01});
+			code.insert(code.end(), program.between.begin(), program.between.end());
+			return code;
+		};
+		item.code = program.code;
+		item.operand = start + program.operand;
+		item.size = program.size;
+		checker.check(item);
+	}
+	if (report.refused == refused)
+		report.fail("operands after others", "none raised #GP");
 }
 
 // stos and movs, with and without rep: the first element on the page, or the third half on it after two that are not.

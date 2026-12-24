@@ -22,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 49;
+constexpr uint64_t translator_version = 50;
 constexpr uint32_t cache_magic = 0x44545652; // "RVTD"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -450,11 +450,11 @@ RunResult Runtime::Thread::run()
 			return {reason, cpu.stop_code};
 		}
 		case ExitReason::fault: {
-			// The instruction at rip says which: translated code stops here for these three.
+			// The instruction at rip says which: translated code stops here for hlt, for ud2 and for an operand that is not aligned.
 			std::lock_guard guard(runtime.lock);
-			const Mnemonic mnemonic = decode(runtime.memory.code(cpu.rip), cpu.rip).mnemonic;
-			cpu.exit_info = uint64_t(mnemonic == Mnemonic::hlt ? FaultKind::privileged_instruction :
-				mnemonic == Mnemonic::cmpxchg16b ? FaultKind::general_protection : FaultKind::invalid_opcode);
+			const Instruction instruction = decode(runtime.memory.code(cpu.rip), cpu.rip);
+			cpu.exit_info = uint64_t(instruction.mnemonic == Mnemonic::hlt ? FaultKind::privileged_instruction :
+				operand_alignment(instruction) ? FaultKind::general_protection : FaultKind::invalid_opcode);
 			return {reason, cpu.rip};
 		}
 		case ExitReason::memory_fault: return {reason, cpu.rip, 0, fault_write};

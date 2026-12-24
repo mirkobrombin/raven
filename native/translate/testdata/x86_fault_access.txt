@@ -1,29 +1,30 @@
-# Whether x86 reports the fault of a memory operand as a read or as a write (bit 1 of the page fault's error code), for the kinds of
-# cases of memory_fault_check.h: an instruction and which of its operands is in memory, or for those with two in memory, and at RSP, the
-# whole case. x86_fault_replay.c wrote the lines on a Linux x86_64 runner, an AMD EPYC (family 26), raven-macos-bench run 51572290120
-# with 25632 cases; one of family 25, run 51566818193 of an earlier version, says the same.
+# Whether x86 reports the fault of a memory operand as a read or as a write (bit 1 of the page fault's error code), and "aligned" where it
+# raises #GP instead for an operand at an address that is no multiple of the operand's size, for the kinds of cases of
+# memory_fault_check.h: an instruction and which of its operands is in memory, or for those with two in memory, and at RSP, the whole
+# case. x86_fault_replay.c wrote the lines on Linux x86_64 runners with 33128 cases, the same lines on each: AMD EPYC 9V74 and 9V45, Intel
+# Xeon Platinum 8370C and 8573C (raven-macos-bench runs 51594412972, 51594403707, 51594028107 and 51594408211).
 adc 0	write
 adc 1	read
 add 0	write
 add 1	read
-addpd 1	read
-addps 1	read
+addpd 1	read, aligned
+addps 1	read, aligned
 addsd 1	read
 addss 1	read
-addsubpd 1	read
-addsubps 1	read
+addsubpd 1	read, aligned
+addsubps 1	read, aligned
 and 0	write
 and 1	read
 andn 2	read
-andnpd 1	read
-andnps 1	read
-andpd 1	read
-andps 1	read
+andnpd 1	read, aligned
+andnps 1	read, aligned
+andpd 1	read, aligned
+andps 1	read, aligned
 bextr 1	read
-blendpd 1	read
-blendps 1	read
-blendvpd 1	read
-blendvps 1	read
+blendpd 1	read, aligned
+blendps 1	read, aligned
+blendvpd 1	read, aligned
+blendvps 1	read, aligned
 blsi 1	read
 blsmsk 1	read
 blsr 1	read
@@ -67,23 +68,23 @@ cmovs 1	read
 cmp 0	read
 cmp 1	read
 cmpeqss 1	read
-cmplepd 1	read
-cmpleps 1	read
+cmplepd 1	read, aligned
+cmpleps 1	read, aligned
 cmplesd 1	read
 cmpless 1	read
 cmpltsd 1	read
 cmpltss 1	read
-cmpneqpd 1	read
-cmpneqps 1	read
+cmpneqpd 1	read, aligned
+cmpneqps 1	read, aligned
 cmpneqss 1	read
-cmpnlepd 1	read
-cmpnleps 1	read
+cmpnlepd 1	read, aligned
+cmpnleps 1	read, aligned
 cmpnless 1	read
-cmpnltpd 1	read
-cmpnltps 1	read
+cmpnltpd 1	read, aligned
+cmpnltps 1	read, aligned
 cmpnltsd 1	read
-cmpordpd 1	read
-cmpunordps 1	read
+cmpordpd 1	read, aligned
+cmpunordps 1	read, aligned
 cmpunordsd 1	read
 cmpunordss 1	read
 cmpxchg 0	write
@@ -93,10 +94,10 @@ comisd 1	read
 comiss 1	read
 crc32 1	read
 cvtdq2pd 1	read
-cvtdq2ps 1	read
-cvtpd2dq 1	read
-cvtpd2ps 1	read
-cvtps2dq 1	read
+cvtdq2ps 1	read, aligned
+cvtpd2dq 1	read, aligned
+cvtpd2ps 1	read, aligned
+cvtps2dq 1	read, aligned
 cvtps2pd 1	read
 cvtsd2si 1	read
 cvtsd2ss 1	read
@@ -104,18 +105,18 @@ cvtsi2sd 1	read
 cvtsi2ss 1	read
 cvtss2sd 1	read
 cvtss2si 1	read
-cvttpd2dq 1	read
-cvttps2dq 1	read
+cvttpd2dq 1	read, aligned
+cvttps2dq 1	read, aligned
 cvttsd2si 1	read
 cvttss2si 1	read
 dec 0	write
 div 0	read
-divpd 1	read
-divps 1	read
+divpd 1	read, aligned
+divps 1	read, aligned
 divsd 1	read
 divss 1	read
-dppd 1	read
-dpps 1	read
+dppd 1	read, aligned
+dpps 1	read, aligned
 extractps 0	write
 fadd 0	read
 fcom 0	read
@@ -147,10 +148,10 @@ fst 0	write
 fstp 0	write
 fsub 0	read
 fsubr 0	read
-haddpd 1	read
-haddps 1	read
-hsubpd 1	read
-hsubps 1	read
+haddpd 1	read, aligned
+haddps 1	read, aligned
+hsubpd 1	read, aligned
+hsubps 1	read, aligned
 idiv 0	read
 imul 0	read
 imul 1	read
@@ -187,25 +188,25 @@ lock xchg 0	write
 lock xor 0	write
 lzcnt 1	read
 maskmovdqu	write
-maxpd 1	read
-maxps 1	read
+maxpd 1	read, aligned
+maxps 1	read, aligned
 maxsd 1	read
 maxss 1	read
-minpd 1	read
-minps 1	read
+minpd 1	read, aligned
+minps 1	read, aligned
 minsd 1	read
 minss 1	read
 mov 0	write
 mov 1	read
-movapd 0	write
-movapd 1	read
-movaps 0	write
-movaps 1	read
+movapd 0	write, aligned
+movapd 1	read, aligned
+movaps 0	write, aligned
+movaps 1	read, aligned
 movd 0	write
 movd 1	read
 movddup 1	read
-movdqa 0	write
-movdqa 1	read
+movdqa 0	write, aligned
+movdqa 1	read, aligned
 movdqu 0	write
 movdqu 1	read
 movhpd 0	write
@@ -216,10 +217,10 @@ movlpd 0	write
 movlpd 1	read
 movlps 0	write
 movlps 1	read
-movntdq 0	write
-movntdqa 1	read
-movntpd 0	write
-movntps 0	write
+movntdq 0	write, aligned
+movntdqa 1	read, aligned
+movntpd 0	write, aligned
+movntps 0	write, aligned
 movq 0	write
 movq 1	read
 movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
@@ -236,8 +237,8 @@ movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable	write
 movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable, backward	write
 movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable	read
 movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable, backward	read
-movshdup 1	read
-movsldup 1	read
+movshdup 1	read, aligned
+movsldup 1	read, aligned
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only	write
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only, backward	write
 movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable	write
@@ -259,10 +260,10 @@ movupd 1	read
 movups 0	write
 movups 1	read
 movzx 1	read
-mpsadbw 1	read
+mpsadbw 1	read, aligned
 mul 0	read
-mulpd 1	read
-mulps 1	read
+mulpd 1	read, aligned
+mulps 1	read, aligned
 mulsd 1	read
 mulss 1	read
 mulx 2	read
@@ -270,40 +271,40 @@ neg 0	write
 not 0	write
 or 0	write
 or 1	read
-orpd 1	read
-orps 1	read
-pabsb 1	read
-pabsd 1	read
-pabsw 1	read
-packssdw 1	read
-packsswb 1	read
-packusdw 1	read
-packuswb 1	read
-paddb 1	read
-paddd 1	read
-paddq 1	read
-paddsb 1	read
-paddsw 1	read
-paddusb 1	read
-paddusw 1	read
-paddw 1	read
-palignr 1	read
-pand 1	read
-pandn 1	read
-pavgb 1	read
-pavgw 1	read
-pblendvb 1	read
-pblendw 1	read
-pcmpeqb 1	read
-pcmpeqd 1	read
-pcmpeqq 1	read
-pcmpeqw 1	read
+orpd 1	read, aligned
+orps 1	read, aligned
+pabsb 1	read, aligned
+pabsd 1	read, aligned
+pabsw 1	read, aligned
+packssdw 1	read, aligned
+packsswb 1	read, aligned
+packusdw 1	read, aligned
+packuswb 1	read, aligned
+paddb 1	read, aligned
+paddd 1	read, aligned
+paddq 1	read, aligned
+paddsb 1	read, aligned
+paddsw 1	read, aligned
+paddusb 1	read, aligned
+paddusw 1	read, aligned
+paddw 1	read, aligned
+palignr 1	read, aligned
+pand 1	read, aligned
+pandn 1	read, aligned
+pavgb 1	read, aligned
+pavgw 1	read, aligned
+pblendvb 1	read, aligned
+pblendw 1	read, aligned
+pcmpeqb 1	read, aligned
+pcmpeqd 1	read, aligned
+pcmpeqq 1	read, aligned
+pcmpeqw 1	read, aligned
 pcmpestri 1	read
 pcmpestrm 1	read
-pcmpgtb 1	read
-pcmpgtd 1	read
-pcmpgtq 1	read
-pcmpgtw 1	read
+pcmpgtb 1	read, aligned
+pcmpgtd 1	read, aligned
+pcmpgtq 1	read, aligned
+pcmpgtw 1	read, aligned
 pcmpistri 1	read
 pcmpistrm 1	read
 pdep 2	read
@@ -312,30 +313,30 @@ pextrb 0	write
 pextrd 0	write
 pextrq 0	write
 pextrw 0	write
-phaddd 1	read
-phaddw 1	read
-phminposuw 1	read
-phsubd 1	read
-phsubsw 1	read
-phsubw 1	read
+phaddd 1	read, aligned
+phaddw 1	read, aligned
+phminposuw 1	read, aligned
+phsubd 1	read, aligned
+phsubsw 1	read, aligned
+phsubw 1	read, aligned
 pinsrb 1	read
 pinsrd 1	read
 pinsrq 1	read
 pinsrw 1	read
-pmaddubsw 1	read
-pmaddwd 1	read
-pmaxsb 1	read
-pmaxsd 1	read
-pmaxsw 1	read
-pmaxub 1	read
-pmaxud 1	read
-pmaxuw 1	read
-pminsb 1	read
-pminsd 1	read
-pminsw 1	read
-pminub 1	read
-pminud 1	read
-pminuw 1	read
+pmaddubsw 1	read, aligned
+pmaddwd 1	read, aligned
+pmaxsb 1	read, aligned
+pmaxsd 1	read, aligned
+pmaxsw 1	read, aligned
+pmaxub 1	read, aligned
+pmaxud 1	read, aligned
+pmaxuw 1	read, aligned
+pminsb 1	read, aligned
+pminsd 1	read, aligned
+pminsw 1	read, aligned
+pminub 1	read, aligned
+pminud 1	read, aligned
+pminuw 1	read, aligned
 pmovsxbd 1	read
 pmovsxbq 1	read
 pmovsxbw 1	read
@@ -348,13 +349,13 @@ pmovzxbw 1	read
 pmovzxdq 1	read
 pmovzxwd 1	read
 pmovzxwq 1	read
-pmuldq 1	read
-pmulhrsw 1	read
-pmulhuw 1	read
-pmulhw 1	read
-pmulld 1	read
-pmullw 1	read
-pmuludq 1	read
+pmuldq 1	read, aligned
+pmulhrsw 1	read, aligned
+pmulhuw 1	read, aligned
+pmulhw 1	read, aligned
+pmulld 1	read, aligned
+pmullw 1	read, aligned
+pmuludq 1	read, aligned
 pop qword ptr [r9], the operand read-only	write
 pop qword ptr [r9], the operand read-only at its end	write
 pop qword ptr [r9], the operand read-only, not aligned	write
@@ -387,40 +388,40 @@ popfq, the stack unreadable	read
 popfq, the stack unreadable at its end	read
 popfq, the stack unreadable at its start	read
 popfq, the stack unreadable, not aligned	read
-por 1	read
-psadbw 1	read
-pshufb 1	read
-pshufd 1	read
-pshufhw 1	read
-pshuflw 1	read
-psignb 1	read
-psignd 1	read
-psignw 1	read
-pslld 1	read
-psllq 1	read
-psllw 1	read
-psrad 1	read
-psraw 1	read
-psrld 1	read
-psrlq 1	read
-psrlw 1	read
-psubb 1	read
-psubd 1	read
-psubq 1	read
-psubsb 1	read
-psubsw 1	read
-psubusb 1	read
-psubusw 1	read
-psubw 1	read
-ptest 1	read
-punpckhbw 1	read
-punpckhdq 1	read
-punpckhqdq 1	read
-punpckhwd 1	read
-punpcklbw 1	read
-punpckldq 1	read
-punpcklqdq 1	read
-punpcklwd 1	read
+por 1	read, aligned
+psadbw 1	read, aligned
+pshufb 1	read, aligned
+pshufd 1	read, aligned
+pshufhw 1	read, aligned
+pshuflw 1	read, aligned
+psignb 1	read, aligned
+psignd 1	read, aligned
+psignw 1	read, aligned
+pslld 1	read, aligned
+psllq 1	read, aligned
+psllw 1	read, aligned
+psrad 1	read, aligned
+psraw 1	read, aligned
+psrld 1	read, aligned
+psrlq 1	read, aligned
+psrlw 1	read, aligned
+psubb 1	read, aligned
+psubd 1	read, aligned
+psubq 1	read, aligned
+psubsb 1	read, aligned
+psubsw 1	read, aligned
+psubusb 1	read, aligned
+psubusw 1	read, aligned
+psubw 1	read, aligned
+ptest 1	read, aligned
+punpckhbw 1	read, aligned
+punpckhdq 1	read, aligned
+punpckhqdq 1	read, aligned
+punpckhwd 1	read, aligned
+punpcklbw 1	read, aligned
+punpckldq 1	read, aligned
+punpcklqdq 1	read, aligned
+punpcklwd 1	read, aligned
 push 5, the stack read-only	write
 push 5, the stack read-only at its end	write
 push 5, the stack read-only at its start	write
@@ -481,9 +482,9 @@ pushfq, the stack unreadable	write
 pushfq, the stack unreadable at its end	write
 pushfq, the stack unreadable at its start	write
 pushfq, the stack unreadable, not aligned	write
-pxor 1	read
+pxor 1	read, aligned
 rcl 0	write
-rcpps 1	read
+rcpps 1	read, aligned
 rcpss 1	read
 rcr 0	write
 rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
@@ -577,11 +578,11 @@ ret, the stack unreadable, not aligned	read
 rol 0	write
 ror 0	write
 rorx 1	read
-roundpd 1	read
-roundps 1	read
+roundpd 1	read, aligned
+roundps 1	read, aligned
 roundsd 1	read
 roundss 1	read
-rsqrtps 1	read
+rsqrtps 1	read, aligned
 rsqrtss 1	read
 sar 0	write
 sarx 1	read
@@ -596,10 +597,10 @@ shl 0	write
 shlx 1	read
 shr 0	write
 shrx 1	read
-shufpd 1	read
-shufps 1	read
-sqrtpd 1	read
-sqrtps 1	read
+shufpd 1	read, aligned
+shufps 1	read, aligned
+sqrtpd 1	read, aligned
+sqrtps 1	read, aligned
 sqrtsd 1	read
 sqrtss 1	read
 stmxcsr 0	write
@@ -621,18 +622,18 @@ stosw word ptr es:[rdi], ax, the destination unreadable	write
 stosw word ptr es:[rdi], ax, the destination unreadable, backward	write
 sub 0	write
 sub 1	read
-subpd 1	read
-subps 1	read
+subpd 1	read, aligned
+subps 1	read, aligned
 subsd 1	read
 subss 1	read
 test 0	read
 tzcnt 1	read
 ucomisd 1	read
 ucomiss 1	read
-unpckhpd 1	read
-unpckhps 1	read
-unpcklpd 1	read
-unpcklps 1	read
+unpckhpd 1	read, aligned
+unpckhps 1	read, aligned
+unpcklpd 1	read, aligned
+unpcklps 1	read, aligned
 vaddpd 2	read
 vaddps 2	read
 vaddsd 2	read
@@ -771,15 +772,15 @@ vminpd 2	read
 vminps 2	read
 vminsd 2	read
 vminss 2	read
-vmovapd 0	write
-vmovapd 1	read
-vmovaps 0	write
-vmovaps 1	read
+vmovapd 0	write, aligned
+vmovapd 1	read, aligned
+vmovaps 0	write, aligned
+vmovaps 1	read, aligned
 vmovd 0	write
 vmovd 1	read
 vmovddup 1	read
-vmovdqa 0	write
-vmovdqa 1	read
+vmovdqa 0	write, aligned
+vmovdqa 1	read, aligned
 vmovdqu 0	write
 vmovdqu 1	read
 vmovhpd 0	write
@@ -790,10 +791,10 @@ vmovlpd 0	write
 vmovlpd 2	read
 vmovlps 0	write
 vmovlps 2	read
-vmovntdq 0	write
-vmovntdqa 1	read
-vmovntpd 0	write
-vmovntps 0	write
+vmovntdq 0	write, aligned
+vmovntdqa 1	read, aligned
+vmovntpd 0	write, aligned
+vmovntps 0	write, aligned
 vmovq 0	write
 vmovq 1	read
 vmovsd 0	write
@@ -991,5 +992,5 @@ xadd 0	write
 xchg 0	write
 xor 0	write
 xor 1	read
-xorpd 1	read
-xorps 1	read
+xorpd 1	read, aligned
+xorps 1	read, aligned
