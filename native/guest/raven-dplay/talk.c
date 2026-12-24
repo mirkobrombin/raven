@@ -261,3 +261,98 @@ static void hand_over(session *self, DWORD from, DWORD to, const void *bytes, DW
 			deliver(self, &message, one->id);
 	}
 }
+
+HRESULT send_to_group(session *self, DWORD group, DWORD from, const void *bytes, DWORD size, BOOL surely, WORD command)
+{
+	const member *const to = group ? member_of(self, group) : NULL;
+	HRESULT status = DP_OK, one_status;
+	id_list told = {0};
+	const member *one;
+	letter what;
+	hand_over(self, from, group, bytes, size, surely ? DPSEND_GUARANTEED : 0, command);
+	if ((!to || to->group) && through_host(self)) {
+		put_message(self, &what, from, group, bytes, size, surely, command ? command : WRAPPED);
+		status = send_through_host(self, &what, group, from, surely);
+		give_back(what.bytes);
+		return status;
+	}
+	for (one = self->members; one; one = one->next) {
+		if (one->group || one->awaited || (one->flags & (IS_LOCAL | IS_SYSTEM)))
+			continue;
+		if (to && one != to && !(to->group && has_id(&to->players, one->id)))
+			continue;
+		/* A message without names goes to all players of a machine, and only once. */
+		if ((self->about.dwFlags & DPSESSION_NOMESSAGEID) && !command && !add_id(&told, one->machine))
+			continue;
+		put_message(self, &what, from, one->id, bytes, size, surely, command);
+		if (FAILED(one_status = send_to_member(self, &what, one, surely)))
+			status = one_status;
+	}
+	give_back(told.ids);
+	return status;
+}
+
+static void hear_player(session *self, const received *what, DWORD at)
+{
+	member *speaker;
+	DWORD from = DPID_UNKNOWN, to = 0;
+	if (!self->open || self->lost)
+		return;
+	if (!(self->about.dwFlags & DPSESSION_NOMESSAGEID)) {
+		if (!part(what, at, 8))
+			return;
+		from = number(what, at);
+		to = number(what, at + 4);
+		at += 8;
+	}
+	if ((speaker = member_of(self, from)) && (speaker = member_of(self, speaker->machine)))
+		speaker->talks = TRUE;
+	if (what->size > at)
+		hand_over(self, from, to, what->bytes + at, what->size - at, 0, 0);
+}
+
+/* ---- machines that come and go ---- */
+
+static void lose_session(session *self)
+{
+	const envelope message = {.kind = DPSYS_SESSIONLOST};
+	member *one;
+	if (self->lost || !self->open)
+		return;
+	for (one = self->members; one;)
+		if (is_far_machine(one)) {
+			drop_machine(self, one->id);
+			one = self->members;
+		} else
+			one = one->next;
+	self->lost = TRUE;
+	WakeAllConditionVariable(&self->host_known);
+	notify(self, &message, 0);
+}
+
+void become_host(session *self)
+{
+	const envelope message = {.kind = DPSYS_HOST};
+	member *const own = member_of(self, self->own), *one;
+	SOCKADDR_IN places[2];
+	letter what;
+	if (!own || self->hosting)
+		return;
+	self->hosting = TRUE;
+	self->host = self->own;
+	own->flags |= IS_HOST;
+	WakeAllConditionVariable(&self->host_known);
+	listen_as_host(self);
+	own_places(self, places);
+	for (one = self->members; one; one = one->next)
+		if (is_far_machine(one)) {
+			start_letter(&what, I_AM_HOST);
+			put_number(&what, one->id);
+			put_number(&what, self->own);
+			put_number(&what, own->flags & ~IS_LOCAL);
+			put_number(&what, sizeof places);
+			put(&what, places, sizeof places);
+			send_to_member(self, &what, one, TRUE);
+		}
+	notify(self, &message, 0);
+}
