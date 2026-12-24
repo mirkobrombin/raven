@@ -920,14 +920,27 @@ void NativeWindows::update_warp_lock(bool warped)
 void NativeWindows::show_cursor()
 {
 	if (!presentation.cursor) return;
-	// A cursor that is not a system one (made from a bitmap, or a resource of a module) shows as the arrow.
 	uint32_t shape=32512;
+	std::shared_ptr<const CursorPicture> picture;
+	const auto *cursor=std::as_const(objects).icon(current_cursor);
 	if (cursor_count<0 || !current_cursor) shape=0;
-	else if (current_cursor>=desktop_stock_cursor && current_cursor<desktop_stock_cursor+desktop_stock_cursor_count)
-		shape=uint32_t(32512+current_cursor-desktop_stock_cursor);
+	else if (cursor && cursor->system) shape=cursor->system;
+	else if (cursor && cursor->animation) picture=cursor->animation;
+	else if (cursor) {
+		// A handle is never given out twice, so the picture made for it stays right.
+		if (pictured_cursor!=current_cursor) {
+			const auto &image=cursor->image.color;
+			CursorPicture made;
+			made.frames.push_back(cursor_frame(cursor->image,cursor->cursor ? cursor->hotspot_x : image.width/2,
+				cursor->cursor ? cursor->hotspot_y : image.height/2));
+			cursor_picture=std::make_shared<const CursorPicture>(std::move(made));
+			pictured_cursor=current_cursor;
+		}
+		picture=cursor_picture;
+	}
 	static const bool trace=std::getenv("RAVEN_TRACE_CURSOR")!=nullptr;
 	if (trace) fprintf(stderr,"cursor %llx count %d shape %u\n",(unsigned long long)current_cursor,cursor_count,shape);
-	presentation.cursor(shape);
+	presentation.cursor(shape,std::move(picture));
 }
 
 void NativeWindows::flush_dirty(bool force)
@@ -3809,8 +3822,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (extended && read(bytes,0,4)!=size) throw uint32_t(87);
 			const auto style=uint32_t(read(bytes,extended ? 4 : 0,4));
 			const auto icon=read(bytes,3*P+8+shift,P),cursor=read(bytes,4*P+8+shift,P),menu_name=read(bytes,6*P+8+shift,P);
-			const bool stock_cursor=cursor>=desktop_stock_cursor && cursor<desktop_stock_cursor+desktop_stock_cursor_count;
-			if ((icon && !objects.icon(icon)) || (cursor && !stock_cursor)) throw uint32_t(1402);
+			if ((icon && !objects.icon(icon)) || (cursor && !objects.icon(cursor))) throw uint32_t(1402);
 			const auto class_extra=int32_t(uint32_t(read(bytes,2*P+shift,4))),window_extra=int32_t(uint32_t(read(bytes,2*P+4+shift,4)));
 			if (class_extra<0 || window_extra<0) throw uint32_t(87);
 			if (class_extra>4096 || window_extra>4096) throw uint32_t(120);

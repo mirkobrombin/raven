@@ -732,6 +732,9 @@ private:
 	// Every key and button still down goes up, as the program no longer has the keyboard.
 	void direct_input_release();
 	uint64_t current_cursor=desktop_stock_cursor;
+	// The last cursor of the program that was shown and its picture, which stays while system cursors take turns with it.
+	uint64_t pictured_cursor=0;
+	std::shared_ptr<const CursorPicture> cursor_picture;
 	// Mouse capture and timers belong to the initial guest thread's input state.
 	uint64_t capture=0;
 	struct Timer { uint64_t window,id,procedure; uint32_t interval; std::chrono::steady_clock::time_point due; bool system=false; uint32_t thread=0; };

@@ -1,8 +1,11 @@
 #pragma once
 
+#include "cursor_picture.h"
+
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <span>
@@ -77,8 +80,9 @@ struct DesktopPresentation {
 	std::function<std::optional<std::pair<int32_t,int32_t>>()> screen_size;
 	// Requests or leaves maximization while retaining the surface a graphics context renders into.
 	std::function<void(uint64_t,bool)> maximize;
-	// The pointer over the program's windows: a system cursor by its IDC_ identifier (32512 the arrow), or none for 0.
-	std::function<void(uint32_t shape)> cursor;
+	// The pointer over the program's windows: a system cursor by its IDC_ identifier (32512 the arrow), or none for 0; or the picture
+	// of a cursor of the program, beside the system cursor to show where it cannot be.
+	std::function<void(uint32_t shape,std::shared_ptr<const CursorPicture> picture)> cursor;
 	// Shows the pixels of a child window drawn by GDI over the surfaces drivers render to in the host window of its root (handle), at (x,
 	// y) of its frame: Windows composes child windows over a parent's swap chain, as the edit box of a pane drawn by Direct2D. No size
 	// removes the window's surface. Input keeps going to the host window.
