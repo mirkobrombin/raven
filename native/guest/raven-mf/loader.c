@@ -425,3 +425,16 @@ static HRESULT WINAPI face_load(IMFTopoLoader *self, IMFTopology *partial, IMFTo
 }
 
 static IMFTopoLoaderVtbl face_table = {face_query, face_reference, face_release, face_load};
+
+EXPORT HRESULT WINAPI MFCreateTopoLoader(IMFTopoLoader **out)
+{
+	loader *self;
+	if (!out)
+		return E_POINTER;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &face_table;
+	self->references = 1;
+	*out = &self->face;
+	return S_OK;
+}
