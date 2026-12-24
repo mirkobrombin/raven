@@ -175,3 +175,52 @@ ULONG __cdecl ldap_start_tls_sW(PLDAP ld, PULONG server, LDAPMessage **result, P
 	(void)own;
 	return begin_tls(ld, server, result, (void **)controls, FALSE);
 }
+
+ULONG __cdecl ldap_start_tls_sA(PLDAP ld, PULONG server, LDAPMessage **result, PLDAPControlA *controls, PLDAPControlA *own)
+{
+	(void)own;
+	return begin_tls(ld, server, result, (void **)controls, TRUE);
+}
+
+/* A server goes on in the clear only over another connection. */
+BOOLEAN __cdecl ldap_stop_tls_s(PLDAP ld)
+{
+	connection *const self = connection_of(ld);
+	BOOL again;
+	if (!self || !self->tls.works || self->secure)
+		return FALSE;
+	EnterCriticalSection(&self->lock);
+	again = !self->requests;
+	LeaveCriticalSection(&self->lock);
+	if (!again)
+		return FALSE;
+	close_wire(self);
+	return open_wire(self, INFINITE) == LDAP_SUCCESS;
+}
+
+/* ---- the library ---- */
+
+ULONG __cdecl ldap_startup(PLDAP_VERSION_INFO version, HANDLE *instance)
+{
+	if (instance)
+		*instance = NULL;
+	if (!version || version->lv_size != sizeof *version)
+		return LDAP_PARAM_ERROR;
+	version->lv_major = 5;
+	version->lv_minor = 1;
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_cleanup(HANDLE instance)
+{
+	(void)instance;
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_set_dbg_flags(ULONG flags)
+{
+	(void)flags;
+	return LDAP_SUCCESS;
+}
+
+void __cdecl ldap_set_dbg_routine(DBGPRINT routine) { (void)routine; }
