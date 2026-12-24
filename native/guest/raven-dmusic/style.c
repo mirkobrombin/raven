@@ -375,3 +375,94 @@ static DWORD roll(performing *self, DWORD count)
 	self->seed = self->seed * 1103515245 + 12345;
 	return count ? (self->seed >> 16) % count : 0;
 }
+
+static HRESULT load_styles(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	track *const self = (track *)thing;
+	chunk one, inner;
+	DWORD at = 0;
+	HRESULT result = S_OK;
+	if (whole->type != DMUS_FOURCC_STYLE_TRACK_LIST)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items(self);
+	while (next_chunk(whole, &at, &one)) {
+		style_item item = {0};
+		IDirectMusicStyle *face = NULL;
+		if (one.type != DMUS_FOURCC_STYLE_REF_LIST)
+			continue;
+		if (find_chunk(&one, DMUS_FOURCC_TIME_STAMP_CHUNK, 0, &inner))
+			read_struct(&inner, &item.time, sizeof item.time);
+		if (find_chunk(&one, FOURCC_LIST, DMUS_FOURCC_REF_LIST, &inner))
+			load_reference(&inner, loader, &IID_IDirectMusicStyle, (void **)&face);
+		if ((item.style = known(face, &style_object)))
+			put_item(self, &item);
+		else {
+			if (face)
+				IDirectMusicStyle_Release(face);
+			result = DMUS_S_PARTIALLOAD;
+		}
+	}
+	return result;
+}
+
+/* Picks what is played from a place on. */
+static void choose(track *self, performing *memory, MUSIC_TIME at, const playing *how)
+{
+	const DWORD group = ~0u;
+	const performance *const whole = how->performance;
+	DMUS_COMMAND_PARAM command = {.bGrooveLevel = 1};
+	MUSIC_TIME change = 0;
+	const style_item *const item = item_at(self, at, &change);
+	BYTE locked[256] = {0};
+	DWORD index, fitting = 0, chosen;
+	int level;
+	WORD embellishment;
+	memory->pattern = NULL;
+	memory->from = at;
+	memory->to = change ? at + change : FOREVER;
+	if (!item)
+		return;
+	memory->style = item->style;
+	if (item->pattern) {
+		memory->pattern = item->pattern;
+	} else {
+		IDirectMusicPerformance_GetParam(face_of(how->performance), &GUID_CommandParam, group, 0, how->offset + at, NULL, &command);
+		level = max(1, min(100, command.bGrooveLevel + whole->master_groove));
+		embellishment = embellishment_of(command.bCommand);
+		/* A style without what a command asks for goes on with its groove. */
+		for (;;) {
+			for (index = 0; index < item->style->pattern_count; ++index)
+				fitting += pattern_fits(&item->style->patterns[index], embellishment, (DWORD)level);
+			if (fitting || !embellishment)
+				break;
+			embellishment = 0;
+		}
+		if (!fitting) {
+			memory->to = min(memory->to, at + measure_in(&item->style->about.timeSig));
+			return;
+		}
+		chosen = roll(memory, fitting);
+		for (index = 0; index < item->style->pattern_count; ++index)
+			if (pattern_fits(&item->style->patterns[index], embellishment, (DWORD)level) && !chosen--)
+				memory->pattern = &item->style->patterns[index];
+	}
+	memory->to = min(memory->to, at + length_of(memory->pattern));
+	for (index = 0; index < memory->pattern->count && index < sizeof memory->variations; ++index) {
+		const DMUS_IO_PARTREF *const named = &memory->pattern->parts[index].about;
+		const DWORD *const choices = item->style->parts[memory->pattern->parts[index].part].about.dwVariationChoices;
+		DWORD count = 0, number;
+		for (number = 0; number < VARIATIONS; ++number)
+			count += choices[number] != 0;
+		chosen = roll(memory, count);
+		for (number = 0; number < VARIATIONS - 1 && (!choices[number] || chosen--); ++number)
+			;
+		if (!count)
+			number = 0;
+		/* Parts of the same lock take the same one. */
+		if (named->bVariationLockID && locked[named->bVariationLockID])
+			number = locked[named->bVariationLockID] - 1u;
+		else if (named->bVariationLockID)
+			locked[named->bVariationLockID] = (BYTE)(number + 1);
+		memory->variations[index] = (BYTE)number;
+	}
+}
