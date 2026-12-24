@@ -2561,6 +2561,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			struct Overlay { const char *library, *component, *prefix; };
 			static constexpr Overlay overlays[] = {
 				{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."},
+				{"imm32.dll", "raven-user32.dll", "raven-user32."},
 				{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
 				{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."},
 				{"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"shcore.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},

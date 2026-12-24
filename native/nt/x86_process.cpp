@@ -495,7 +495,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// The guest components that implement part of a system library, which receive those calls directly as for 64-bit programs. A component
 	// that serves one library alone also gives it the names only it has.
 	struct Rule { const char *library, *component, *prefix; bool names = false; };
-	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."},
+	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."}, {"imm32.dll", "raven-user32.dll", "raven-user32."},
 		{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
 		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"shcore.dll", "raven-shell.dll", "raven-shell."},
 		{"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
