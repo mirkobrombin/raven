@@ -252,3 +252,96 @@ static seat *seat_after(office *self, seat *before)
 		leave_seat(before);
 	return next;
 }
+
+HRESULT send_to_seats(office *self, DPNHANDLE handle, const letter *what)
+{
+	const BOOL all = handle == DPLHANDLE_ALLCONNECTIONS;
+	HRESULT status = DPN_OK;
+	seat *one = all ? seat_after(self, NULL) : seat_of(self, handle);
+	if (!all && !one)
+		return DPNERR_INVALIDHANDLE;
+	while (one) {
+		const HRESULT sent = send_to_seat(one, what);
+		if (FAILED(sent))
+			status = sent;
+		if (all)
+			one = seat_after(self, one);
+		else {
+			leave_seat(one);
+			one = NULL;
+		}
+	}
+	return status;
+}
+
+HRESULT send_data(office *self, DPNHANDLE handle, const void *bytes, DWORD size)
+{
+	HRESULT status;
+	letter made;
+	if (!bytes || !size)
+		return DPNERR_INVALIDPARAM;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	start_letter(&made, LOBBY_DATA);
+	put(&made, bytes, size);
+	status = send_to_seats(self, handle, &made);
+	drop_letter(&made);
+	return status;
+}
+
+HRESULT set_settings(office *self, DPNHANDLE handle, const DPL_CONNECTION_SETTINGS *settings)
+{
+	const BOOL all = handle == DPLHANDLE_ALLCONNECTIONS;
+	HRESULT status;
+	letter made;
+	seat *one;
+	if (!settings)
+		return DPNERR_INVALIDPOINTER;
+	if (settings->dwSize != sizeof *settings)
+		return DPNERR_INVALIDPARAM;
+	if (!self->handler)
+		return DPNERR_UNINITIALIZED;
+	start_letter(&made, LOBBY_SETTINGS);
+	put_settings(&made, settings, NULL, 0);
+	for (one = all ? seat_after(self, NULL) : seat_of(self, handle); one; one = seat_after(self, one)) {
+		keep_settings(one, made.bytes, made.size);
+		if (!all) {
+			leave_seat(one);
+			break;
+		}
+	}
+	status = send_to_seats(self, handle, &made);
+	drop_letter(&made);
+	return status;
+}
+
+HRESULT get_settings(office *self, DPNHANDLE handle, DPL_CONNECTION_SETTINGS *out, DWORD *size)
+{
+	seat *const one = seat_of(self, handle);
+	HRESULT status = DPNERR_DOESNOTEXIST;
+	if (!size || (*size && !out))
+		status = DPNERR_INVALIDPOINTER;
+	else if (!one)
+		status = self->handler ? DPNERR_INVALIDHANDLE : DPNERR_UNINITIALIZED;
+	else {
+		EnterCriticalSection(&self->lock);
+		const view kept = {one->settings, one->settings_size};
+		if (kept.bytes)
+			status = show_settings(&kept, out, size);
+		LeaveCriticalSection(&self->lock);
+	}
+	if (one)
+		leave_seat(one);
+	return status;
+}
+
+static void end_seat(seat *self)
+{
+	letter made;
+	start_letter(&made, LOBBY_LEAVES);
+	send_to_seat(self, &made);
+	drop_letter(&made);
+	SetEvent(self->ends);
+	if (take_out(self))
+		leave_seat(self);
+}
