@@ -187,3 +187,91 @@ static pin_about about_pin(const REGFILTER2 *filter, ULONG index)
 		return (pin_about){pin->dwFlags, pin->cInstances, pin->nMediaTypes, pin->nMediums, pin->lpMediaType, pin->lpMedium, pin->clsPinCategory};
 	}
 }
+
+/* Puts something behind the other pool entries, unless it is there, and gives its place. */
+static DWORD pool(BYTE *bytes, DWORD start, DWORD *end, const void *one, DWORD size)
+{
+	DWORD at;
+	for (at = start; at + size <= *end; at += sizeof(DWORD))
+		if (!memcmp(bytes + at, one, size))
+			return at;
+	memcpy(bytes + *end, one, size);
+	at = *end;
+	*end += size;
+	return at;
+}
+
+static HRESULT pack(const REGFILTER2 *filter, BYTE **out, DWORD *size)
+{
+	DWORD index, inner, at = sizeof(data_head), room = sizeof(data_head), start, end;
+	BYTE *bytes;
+	for (index = 0; index < filter->cPins; ++index) {
+		const pin_about pin = about_pin(filter, index);
+		at += sizeof(data_pin) + pin.types * sizeof(data_type) + (pin.media + !!pin.category) * sizeof(DWORD);
+		room += pin.types * 2 * sizeof(GUID) + pin.media * sizeof(REGPINMEDIUM) + sizeof(GUID);
+	}
+	if (!(*out = bytes = LocalAlloc(LPTR, at + room)))
+		return E_OUTOFMEMORY;
+	*(data_head *)bytes = (data_head){2, filter->dwMerit, filter->cPins, 0};
+	start = end = at;
+	at = sizeof(data_head);
+	for (index = 0; index < filter->cPins; ++index) {
+		const pin_about pin = about_pin(filter, index);
+		*(data_pin *)(bytes + at) = (data_pin){{'0' + index % 10, 'p', 'i', '3'}, pin.flags, pin.instances, pin.types, pin.media, pin.category != NULL};
+		at += sizeof(data_pin);
+		for (inner = 0; inner < pin.types; ++inner, at += sizeof(data_type)) {
+			const GUID *const major = pin.type[inner].clsMajorType ? pin.type[inner].clsMajorType : &GUID_NULL;
+			const GUID *const minor = pin.type[inner].clsMinorType ? pin.type[inner].clsMinorType : &GUID_NULL;
+			const DWORD major_at = pool(bytes, start, &end, major, sizeof *major);
+			*(data_type *)(bytes + at) = (data_type){{'0' + inner % 10, 't', 'y', '3'}, 0, major_at, pool(bytes, start, &end, minor, sizeof *minor)};
+		}
+		for (inner = 0; inner < pin.media; ++inner, at += sizeof(DWORD))
+			*(DWORD *)(bytes + at) = pool(bytes, start, &end, &pin.medium[inner], sizeof *pin.medium);
+		if (pin.category) {
+			*(DWORD *)(bytes + at) = pool(bytes, start, &end, pin.category, sizeof *pin.category);
+			at += sizeof(DWORD);
+		}
+	}
+	*size = end;
+	return S_OK;
+}
+
+/* ---- IFilterMapper3 ---- */
+
+typedef struct {
+	IFilterMapper3 face;
+	LONG references;
+} mapper;
+
+static ULONG reference_mapper(mapper *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_mapper(mapper *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left)
+		LocalFree(self);
+	return left;
+}
+
+static HRESULT query_mapper(mapper *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IFilterMapper2) || same(iid, &IID_IFilterMapper3) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference_mapper(self);
+	return S_OK;
+}
+
+FACE_OF(mapper, IFilterMapper3, face, query_mapper, reference_mapper, release_mapper)
+
+static HRESULT set_text(HKEY key, const WCHAR *name, const WCHAR *text)
+{
+	return registry_result(RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)text, (lstrlenW(text) + 1) * sizeof *text));
+}
+
+static HRESULT open_key(const WCHAR *path, HKEY *out)
+{
+	return registry_result(RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, out, NULL));
+}
