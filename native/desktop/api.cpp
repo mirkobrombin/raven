@@ -61,7 +61,7 @@ uint64_t NativeDesktop::lookup(std::span<const uint64_t> args)
 {
 	const auto width = int32_t(uint32_t(args[2]));
 	const auto height = int32_t(uint32_t(args[3]));
-	if (!uint32_t(args[1]) || (uint32_t(args[4]) & ~1U)) {
+	if (uint32_t(args[4]) & ~1U) {
 		environment.set_last_error(120);
 		return 0;
 	}
@@ -74,7 +74,7 @@ uint64_t NativeDesktop::lookup(std::span<const uint64_t> args)
 	const auto bytes = process.read_memory(args[0], 6 + count * 14);
 	std::vector<IconEntry> entries;
 	try {
-		entries = decode_icon_group(bytes);
+		entries = uint32_t(args[1]) ? decode_icon_group(bytes) : decode_cursor_group(bytes);
 	} catch (const std::runtime_error &) {
 		environment.set_last_error(13);
 		return 0;
@@ -112,6 +112,17 @@ void resize_icon(IconBitmap &image, uint32_t width, uint32_t height, bool monoch
 	image.color.height = height;
 }
 
+void resize_icon(DesktopIcon &icon, uint32_t width, uint32_t height)
+{
+	const auto source_width = icon.image.color.width, source_height = icon.image.color.height;
+	if (width == source_width && height == source_height)
+		return;
+	resize_icon(icon.image, width, height, icon.monochrome);
+	icon.hotspot_x = uint32_t(uint64_t(icon.hotspot_x) * width / source_width);
+	icon.hotspot_y = uint32_t(uint64_t(icon.hotspot_y) * height / source_height);
+	icon.animation.reset();
+}
+
 uint64_t NativeDesktop::create(std::span<const uint64_t> args)
 {
 	const auto size = uint32_t(args[1]);
@@ -136,16 +147,24 @@ uint64_t NativeDesktop::create(std::span<const uint64_t> args)
 		environment.set_last_error(13);
 		return 0;
 	}
-	const auto handle = create_icon(std::span<const uint8_t>(bytes).subspan(4),uint32_t(width),uint32_t(height),flags);
-	if (auto *cursor = handle ? objects.icon(handle) : nullptr) {
-		cursor->cursor = true;
-		cursor->hotspot_x = uint32_t(bytes[0] | bytes[1] << 8);
-		cursor->hotspot_y = uint32_t(bytes[2] | bytes[3] << 8);
-	}
+	const CursorBits bits{std::span<const uint8_t>(bytes).subspan(4), uint32_t(bytes[0] | bytes[1] << 8), uint32_t(bytes[2] | bytes[3] << 8), true};
+	auto cursor = decode_cursor(bits,uint32_t(width),uint32_t(height),flags);
+	const auto handle = cursor ? objects.add(std::move(*cursor)) : 0;
+	if (cursor && !handle)
+		environment.set_last_error(8);
 	return handle;
 }
 
 uint64_t NativeDesktop::create_icon(std::span<const uint8_t> bytes,uint32_t width,uint32_t height,uint32_t flags)
+{
+	auto icon = decode_icon(bytes,width,height,flags);
+	const auto handle = icon ? objects.add(std::move(*icon)) : 0;
+	if (icon && !handle)
+		environment.set_last_error(8);
+	return handle;
+}
+
+std::optional<DesktopIcon> NativeDesktop::decode_icon(std::span<const uint8_t> bytes,uint32_t width,uint32_t height,uint32_t flags)
 {
 	const std::array<uint8_t, 8> signature{137, 80, 78, 71, 13, 10, 26, 10};
 	const bool png = bytes.size() >= 8 && std::equal(signature.begin(), signature.end(), bytes.begin());
@@ -160,35 +179,32 @@ uint64_t NativeDesktop::create_icon(std::span<const uint8_t> bytes,uint32_t widt
 			image = {std::move(pixels), std::move(mask), {}, true};
 #else
 			environment.set_last_error(120);
-			return 0;
+			return std::nullopt;
 #endif
 		} else {
 			image = decode_icon_dib(bytes);
 		}
 	} catch (const std::runtime_error &) {
 		environment.set_last_error(13);
-		return 0;
+		return std::nullopt;
 	}
 	const bool monochrome = !png && !image.xor_mask.empty() && bytes.size() >= 48 &&
 		bytes[40] == 0 && bytes[41] == 0 && bytes[42] == 0 &&
 		bytes[44] == 255 && bytes[45] == 255 && bytes[46] == 255;
-	const uint32_t target_width = width ? uint32_t(width) : image.color.width;
-	const uint32_t target_height = height ? uint32_t(height) : image.color.height;
+	const uint32_t target_width = width ? width : image.color.width;
+	const uint32_t target_height = height ? height : image.color.height;
 	if (uint64_t(target_width) * target_height > 16 * 1024 * 1024) {
 		environment.set_last_error(87);
-		return 0;
+		return std::nullopt;
 	}
+	DesktopIcon icon{std::move(image), monochrome, bool(flags & 0x8000)};
 	try {
-		if (target_width != image.color.width || target_height != image.color.height)
-			resize_icon(image, target_width, target_height, monochrome);
+		resize_icon(icon, target_width, target_height);
 	} catch (const std::bad_alloc &) {
 		environment.set_last_error(8);
-		return 0;
+		return std::nullopt;
 	}
-	const auto handle = objects.add(DesktopIcon{std::move(image), monochrome, bool(flags & 0x8000)});
-	if (!handle)
-		environment.set_last_error(8);
-	return handle;
+	return icon;
 }
 
 uint64_t NativeDesktop::load_icon(std::span<const uint64_t> args)

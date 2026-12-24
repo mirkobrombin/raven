@@ -152,9 +152,9 @@ int main(int argc, char **argv)
 			"malformed group was accepted");
 		check(!api("LookupIconIdFromDirectoryEx", {buffer, 1, uint32_t(-1), 16, 0}) && environment.last_error() == 87,
 			"negative lookup size was accepted");
-		check(!api("LookupIconIdFromDirectoryEx", {buffer, 0, 16, 16, 0}) && environment.last_error() == 120 &&
+		check(!api("LookupIconIdFromDirectoryEx", {buffer, 0, 16, 16, 0}) && environment.last_error() == 13 &&
 			!api("LookupIconIdFromDirectoryEx", {buffer, 1, 16, 16, 2}) && environment.last_error() == 120,
-			"unsupported cursor or lookup flags succeeded");
+			"malformed cursor group or unsupported lookup flags succeeded");
 		check(process.call(address("LookupIconIdFromDirectoryEx"), std::array<uint64_t,5>{0x400000000000ULL,1,16,16,0},
 			std::chrono::seconds(1)).stop == raven::NativeStop::api, "lookup pointer negative did not trap");
 		std::string lookup_failure;

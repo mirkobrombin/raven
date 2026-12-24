@@ -106,9 +106,28 @@ private:
 	bool caps_dispatch(std::string_view name);
 	bool load_dispatch(std::string_view name);
 	uint64_t scratch=0;
+	// Two guest pages for what goes to guest functions and resource lookups: results in the first, names in the second.
+	uint64_t scratch_pages();
+	// A resource's name as the lookups take it: an identifier, or the guest address of wide text, which an ANSI name is copied to.
+	uint64_t resource_name(ApiCall &call,uint64_t name,bool ansi);
 	uint64_t lookup(std::span<const uint64_t> arguments);
 	uint64_t create(std::span<const uint64_t> arguments);
 	uint64_t create_icon(std::span<const uint8_t> bytes,uint32_t width,uint32_t height,uint32_t flags);
+	// The picture of an icon or cursor resource at a size (0 its own), or nothing with the last error set.
+	std::optional<DesktopIcon> decode_icon(std::span<const uint8_t> bytes,uint32_t width,uint32_t height,uint32_t flags);
+	std::optional<DesktopIcon> decode_cursor(const CursorBits &bits,uint32_t width,uint32_t height,uint32_t flags);
+	// The cursor a program names by module and resource, or a system one without a module; 0 with the last error set. A shared one is
+	// loaded once, and the program's next request for it gets the same handle.
+	uint64_t load_cursor(uint64_t instance,uint64_t name,uint32_t width,uint32_t height,bool shared);
+	// A .cur, .ani or .ico file as a cursor; 0 with the last error set.
+	uint64_t cursor_from_file(std::span<const uint8_t> file,uint32_t width,uint32_t height,bool shared);
+	void register_cursors(ApiRegistry &registry);
+	struct SharedCursor {
+		std::vector<uint8_t> resource;
+		uint64_t handle = 0;
+	};
+	// By the address of the resource. A module loaded later can have another one there, so the bytes are compared.
+	std::map<uint64_t,SharedCursor> shared_cursors;
 	bool extract_dispatch(std::string_view name);
 	bool info(uint64_t handle, uint64_t output);
 	uint64_t get_object(std::span<const uint64_t> arguments, bool ansi);
@@ -133,5 +152,7 @@ private:
 
 // Stretches an icon's color and masks to a new size, as loading one at another size and drawing it stretched do.
 void resize_icon(IconBitmap &image, uint32_t width, uint32_t height, bool monochrome);
+// The same for a whole object: the hot spot of a cursor moves with it, and an animated one keeps its first picture alone.
+void resize_icon(DesktopIcon &icon, uint32_t width, uint32_t height);
 
 }
