@@ -302,6 +302,7 @@
         "native/guest/raven-odbccp32/drivers.c",
         "native/guest/raven-odbccp32/errors.c",
         "native/guest/raven-odbccp32/installer.h",
+        "native/guest/raven-odbccp32/odbccp32.def",
         "native/guest/raven-odbccp32/profile.c",
         "native/guest/raven-odbccp32/sources.c",
         "native/guest/raven-quartz/audio.c",
