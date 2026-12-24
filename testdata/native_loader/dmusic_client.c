@@ -350,3 +350,101 @@ static void put_chord(MUSIC_TIME time, BYTE root)
 	put(&sub, sizeof sub);
 	end(at);
 }
+
+/* A style of one measure with a note on the first beat and one on the third, for a segment whose chord is a tone higher in the second measure. */
+static int check_style(void)
+{
+	const DMUS_IO_TIMESIG signature = {4, 4, 4};
+	const DMUS_IO_STYLE style = {{4, 4, 4}, 240.0};
+	DMUS_IO_STYLEPART part = {.timeSig = signature, .wNbrMeasures = 1, .bPlayModeFlags = DMUS_PLAYMODE_ALWAYSPLAY};
+	DMUS_IO_STYLENOTE note = {.dwVariation = 1, .mtDuration = DMUS_PPQ / 2, .bVelocity = 100};
+	const DMUS_IO_PATTERN pattern = {.timeSig = signature, .bGrooveBottom = 1, .bGrooveTop = 100, .wNbrMeasures = 1};
+	DMUS_IO_PARTREF named = {.dwPChannel = 3};
+	const DMUS_IO_SEGMENT_HEADER header = {.mtLength = 8 * DMUS_PPQ};
+	DMUS_IO_REFERENCE reference = {.dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_OBJECT};
+	DMUS_TEMPO_PARAM tempo = {0, 240.0};
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about, .dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_OBJECT | DMUS_OBJ_MEMORY};
+	static BYTE kept[4096];
+	IDirectMusicSegment8 *segment;
+	IDirectMusicStyle *found;
+	DMUS_CHORD_KEY chord = c_major;
+	DMUS_TIMESIGNATURE time;
+	DWORD whole, list, inner, track, count, index, scale = 0xab5ab5;
+	MUSIC_TIME start, next = 0;
+	BYTE low, high;
+	int line;
+	part.guidPartID = named.guidPartID = OUR_PART;
+	part.dwVariationChoices[0] = 1;
+	size = 0;
+	whole = begin("RIFF", "DMST");
+	put_chunk("styh", &style, sizeof style);
+	put_chunk("guid", &OUR_STYLE, sizeof OUR_STYLE);
+	list = begin("LIST", "part");
+	put_chunk("prth", &part, sizeof part);
+	inner = begin("note", NULL);
+	put_number(sizeof note);
+	/* The first tone of the chord in the fifth octave, then the second one. */
+	note.wMusicValue = 0x5000;
+	put(&note, sizeof note);
+	note.mtGridStart = 2 * DMUS_PPQ;
+	note.wMusicValue = 0x5100;
+	put(&note, sizeof note);
+	end(inner);
+	end(list);
+	list = begin("LIST", "pttn");
+	put_chunk("ptnh", &pattern, sizeof pattern);
+	inner = begin("LIST", "pref");
+	put_chunk("prfc", &named, sizeof named);
+	end(inner);
+	end(list);
+	end(whole);
+	/* The loader learns of the style without reading it, and finds it for the segment. */
+	memcpy(kept, file, size);
+	about.guidClass = CLSID_DirectMusicStyle;
+	about.guidObject = OUR_STYLE;
+	about.pbMemData = kept;
+	about.llMemLength = size;
+	CHECK(IDirectMusicLoader8_SetObject(loader, &about) == S_OK);
+	size = 0;
+	whole = begin("RIFF", "DMSG");
+	put_chunk("segh", &header, sizeof header);
+	list = begin("LIST", "trkl");
+	track = begin_track(&CLSID_DirectMusicChordTrack, "cord");
+	inner = begin("LIST", "cord");
+	put_chunk("crdh", &scale, sizeof scale);
+	put_chord(0, 0);
+	put_chord(4 * DMUS_PPQ, 2);
+	end(inner);
+	end(track);
+	track = begin_track(&CLSID_DirectMusicStyleTrack, "sttr");
+	inner = begin("LIST", "sttr");
+	index = begin("LIST", "strf");
+	put_chunk("stmp", &(DWORD){0}, sizeof(DWORD));
+	count = begin("LIST", "DMRF");
+	reference.guidClassID = CLSID_DirectMusicStyle;
+	put_chunk("refh", &reference, sizeof reference);
+	put_chunk("guid", &OUR_STYLE, sizeof OUR_STYLE);
+	end(count);
+	end(index);
+	end(inner);
+	end(track);
+	end(list);
+	end(whole);
+	CHECK(load(&CLSID_DirectMusicSegment, &IID_IDirectMusicSegment8, (void **)&segment) == S_OK);
+	CHECK(IDirectMusicSegment8_GetParam(segment, &GUID_IDirectMusicStyle, ~0u, 0, 0, NULL, &found) == S_OK);
+	CHECK(IDirectMusicStyle_GetTimeSignature(found, &time) == S_OK && time.bBeatsPerMeasure == 4 && time.wGridsPerBeat == 4);
+	IDirectMusicStyle_Release(found);
+	CHECK(IDirectMusicSegment8_GetParam(segment, &GUID_ChordParam, ~0u, 0, DMUS_PPQ, &next, &chord) == S_OK);
+	CHECK(next == 3 * DMUS_PPQ && chord.bSubChordCount == 1 && !chord.SubChordList[0].bChordRoot);
+	CHECK(IDirectMusicPerformance8_MusicToMIDI(performance, 0x5000, &chord, DMUS_PLAYMODE_ALWAYSPLAY, 0, &low) == S_OK);
+	CHECK(IDirectMusicPerformance8_MusicToMIDI(performance, 0x5100, &chord, DMUS_PLAYMODE_ALWAYSPLAY, 0, &high) == S_OK && high == low + 4);
+	CHECK(IDirectMusicPerformance8_SetParam(performance, &GUID_TempoParam, ~0u, 0, 0, &tempo) == S_OK);
+	if ((line = play(segment, 0, &start)))
+		return line;
+	CHECK(note_count == 4);
+	for (index = 0; index < 4; ++index)
+		CHECK(notes[index].channel == 3 && notes[index].time == start + (MUSIC_TIME)index * 2 * DMUS_PPQ);
+	CHECK(notes[0].note == low && notes[1].note == high && notes[2].note == low + 2);
+	/* The third above D in this scale is a small one. */
+	CHECK(notes[3].note == low + 5 || notes[3].note == low + 6);
+	IDirectMusicSegment8_Release(segment);
