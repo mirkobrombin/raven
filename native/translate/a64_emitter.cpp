@@ -204,6 +204,11 @@ void Assembler::orn(uint8_t rd, uint8_t rn, uint8_t rm, bool is64)
 	emit(sf(is64) | 0x2a200000u | reg(rm, 16) | reg(rn, 5) | reg(rd, 0));
 }
 
+void Assembler::bic(uint8_t rd, uint8_t rn, uint8_t rm, bool is64)
+{
+	emit(sf(is64) | 0x0a200000u | reg(rm, 16) | reg(rn, 5) | reg(rd, 0));
+}
+
 bool Assembler::and_imm(uint8_t rd, uint8_t rn, uint64_t value, bool is64, bool flags)
 {
 	const auto fields = logical_immediate(value, is64);
@@ -271,6 +276,16 @@ void Assembler::asr_imm(uint8_t rd, uint8_t rn, uint8_t amount, bool is64)
 	sbfm(rd, rn, amount, is64 ? 63 : 31, is64);
 }
 
+void Assembler::extr(uint8_t rd, uint8_t high, uint8_t low, uint8_t amount)
+{
+	emit(0x93c00000u | reg(low, 16) | (uint32_t(amount) << 10) | reg(high, 5) | reg(rd, 0));
+}
+
+void Assembler::clz(uint8_t rd, uint8_t rn)
+{
+	emit(0xdac01000u | reg(rn, 5) | reg(rd, 0));
+}
+
 void Assembler::lslv(uint8_t rd, uint8_t rn, uint8_t rm, bool is64)
 {
 	emit(sf(is64) | 0x1ac02000u | reg(rm, 16) | reg(rn, 5) | reg(rd, 0));
@@ -334,6 +349,11 @@ void Assembler::csel(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64)
 void Assembler::csinc(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64)
 {
 	emit(sf(is64) | 0x1a800400u | reg(rm, 16) | (uint32_t(cond) << 12) | reg(rn, 5) | reg(rd, 0));
+}
+
+void Assembler::csneg(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64)
+{
+	emit(sf(is64) | 0x5a800400u | reg(rm, 16) | (uint32_t(cond) << 12) | reg(rn, 5) | reg(rd, 0));
 }
 
 void Assembler::mrs_nzcv(uint8_t rt)

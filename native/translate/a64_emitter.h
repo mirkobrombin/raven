@@ -118,6 +118,7 @@ public:
 	void orr(uint8_t rd, uint8_t rn, uint8_t rm, Shift shift = Shift::lsl, uint8_t amount = 0, bool is64 = true);
 	void eor(uint8_t rd, uint8_t rn, uint8_t rm, Shift shift = Shift::lsl, uint8_t amount = 0, bool is64 = true);
 	void orn(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
+	void bic(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
 	// Logical operations with an immediate; false when the value has no logical-immediate encoding.
 	bool and_imm(uint8_t rd, uint8_t rn, uint64_t value, bool is64 = true, bool flags = false);
 	bool orr_imm(uint8_t rd, uint8_t rn, uint64_t value, bool is64 = true);
@@ -131,6 +132,9 @@ public:
 	void lsl_imm(uint8_t rd, uint8_t rn, uint8_t amount, bool is64 = true);
 	void lsr_imm(uint8_t rd, uint8_t rn, uint8_t amount, bool is64 = true);
 	void asr_imm(uint8_t rd, uint8_t rn, uint8_t amount, bool is64 = true);
+	// extr: the 64 bits of high:low from bit amount on.
+	void extr(uint8_t rd, uint8_t high, uint8_t low, uint8_t amount);
+	void clz(uint8_t rd, uint8_t rn);
 	void lslv(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
 	void lsrv(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
 	void asrv(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
@@ -147,6 +151,8 @@ public:
 	void sdiv(uint8_t rd, uint8_t rn, uint8_t rm, bool is64 = true);
 	void csel(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64 = true);
 	void csinc(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64 = true);
+	// rn when cond holds, else -rm.
+	void csneg(uint8_t rd, uint8_t rn, uint8_t rm, Cond cond, bool is64 = true);
 	void cset(uint8_t rd, Cond cond, bool is64 = false) { csinc(rd, zr, zr, invert(cond), is64); }
 
 	// Flags.

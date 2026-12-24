@@ -55,6 +55,10 @@ constexpr uint8_t vh0 = 20, vh1 = 21, vh2 = 22, vh3 = 23;
 // Scratch outside s0-s5, for a value kept across code that uses those.
 constexpr uint8_t s6 = 6;
 
+// For the length of an x87 run (BlockTranslator::x87_run): TOP at its start, the entry of CpuState::x87_rounding for its precision, the
+// bits that send it to the other form, and what its results dropped in rounding.
+constexpr uint8_t run_top = 9, run_half_low = 10, run_half_high = 11, run_keep = 12, run_last = 15, run_unusual = 30, run_inexact = 13;
+
 constexpr uint32_t CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, OF = 2048;
 constexpr uint32_t all_flags = CF | PF | AF | ZF | SF | OF;
 
@@ -388,6 +392,297 @@ size_t last_core_call(std::span<const Instruction> instructions, size_t first)
 	return last;
 }
 
+// Consecutive x87 instructions with the registers they use in host registers (BlockTranslator::x87_run). A register is named by its
+// distance from TOP at the start, modulo 8 (a slot), so the code holds for every TOP. Instructions that only move values, fxch and the
+// copies of a register, leave nothing but another slot for a value.
+struct X87Run {
+	enum class Action : uint8_t { enter, check, load, constant, change_sign, clear_sign, add, multiply, store };
+	struct Value {
+		// The slot whose contents before the run these are, or -1.
+		int slot = -1;
+		bool entered = false;
+		// Normal as far as the code goes on (x87_run); zero for certain.
+		bool normal = false;
+		bool zero = false;
+		size_t last_step = 0;
+		// Host registers: the significand, and the exponent with the sign in bit 63.
+		uint8_t significand = 0;
+		uint8_t exponent = 0;
+	};
+	struct Step {
+		Action action;
+		size_t instruction;
+		int result = -1;
+		int first = -1;
+		int second = -1;
+		bool negate_first = false;
+		bool negate_second = false;
+		uint8_t scratch[3] = {};
+	};
+	size_t length = 0;
+	unsigned arithmetic = 0;
+	// The last instruction rounds, and C1 says which way.
+	bool rounds_last = false;
+	// The last instruction is a store: nothing can follow it, as the run could not start again from its first instruction.
+	bool stores = false;
+	std::vector<Value> values;
+	std::vector<Step> steps;
+	// Slots by bit: full and empty ones the run counts on at its start, those it knows to be full and empty at its end.
+	uint8_t needs_full = 0, needs_empty = 0, full = 0, empty = 0;
+	// The value in each slot, -1 for one the run does not touch, and TOP's distance from the start.
+	std::array<int, 8> contents = {-1, -1, -1, -1, -1, -1, -1, -1};
+	unsigned top = 0;
+	// Host registers taken, by number.
+	uint32_t taken = 0;
+
+	Value &at(int value) { return values[static_cast<size_t>(value)]; }
+	const Value &at(int value) const { return values[static_cast<size_t>(value)]; }
+	int make(Value value)
+	{
+		values.push_back(value);
+		return static_cast<int>(values.size() - 1);
+	}
+	bool readable(unsigned i) const { return !(empty >> ((top + i) & 7) & 1); }
+	bool pushable() const { return !(full >> ((top + 7) & 7) & 1); }
+	int read(unsigned i)
+	{
+		const unsigned slot = (top + i) & 7;
+		if (!(full >> slot & 1))
+			needs_full |= uint8_t(1u << slot);
+		full |= uint8_t(1u << slot);
+		if (contents[slot] < 0)
+			contents[slot] = make({static_cast<int>(slot)});
+		return contents[slot];
+	}
+	void write(unsigned i, int value)
+	{
+		const unsigned slot = (top + i) & 7;
+		full |= uint8_t(1u << slot);
+		empty &= uint8_t(~(1u << slot));
+		contents[slot] = value;
+	}
+	void push(int value)
+	{
+		top = (top + 7) & 7;
+		if (!(empty >> top & 1))
+			needs_empty |= uint8_t(1u << top);
+		write(0, value);
+	}
+	void pop()
+	{
+		full &= uint8_t(~(1u << top));
+		empty |= uint8_t(1u << top);
+		top = (top + 1) & 7;
+	}
+	// A value about to be used, from CpuState if it is still there, and tested when it must be normal.
+	void use(size_t instruction, int value, bool normal)
+	{
+		if (at(value).slot >= 0 && !at(value).entered) {
+			steps.push_back({Action::enter, instruction, value});
+			at(value).entered = true;
+		}
+		if (normal && !at(value).normal) {
+			steps.push_back({Action::check, instruction, value});
+			at(value).normal = true;
+		}
+	}
+	bool add(const Instruction &instruction, size_t index);
+	void finish();
+	bool allocate(uint32_t free);
+};
+
+// Adds an instruction to the run; false, and nothing changed, when it is not one for a run.
+bool X87Run::add(const Instruction &instruction, size_t index)
+{
+	if (stores)
+		return false;
+	const Operand &operand = instruction.operands[0];
+	const bool memory = operand.kind == OperandKind::mem;
+	const bool one = instruction.count == 1 && operand.kind == OperandKind::st;
+	// st alone is ST(0).
+	const auto index_of = [](const Operand &st) { return st.reg == no_register ? 0u : st.reg; };
+	bool first_negative = false, second_negative = false, pops = false, multiplies = false;
+	switch (instruction.mnemonic) {
+	case Mnemonic::fld:
+		// ST(7) is the register the push takes: full, it cannot be.
+		if (!pushable() || (!memory && (!one || index_of(operand) == 7 || !readable(index_of(operand)))))
+			return false;
+		if (memory) {
+			const int value = make({-1, false, operand.size != 10});
+			steps.push_back({Action::load, index, value});
+			push(value);
+		} else
+			push(read(index_of(operand)));
+		break;
+	case Mnemonic::fld1: case Mnemonic::fldz: {
+		if (!pushable())
+			return false;
+		const bool zero = instruction.mnemonic == Mnemonic::fldz;
+		const int value = make({-1, false, !zero, zero});
+		steps.push_back({Action::constant, index, value});
+		push(value);
+		break;
+	}
+	case Mnemonic::fxch: {
+		if (!one || !readable(0) || !readable(index_of(operand)))
+			return false;
+		const int top_value = read(0), other = read(index_of(operand));
+		write(0, other);
+		write(index_of(operand), top_value);
+		break;
+	}
+	case Mnemonic::fst: case Mnemonic::fstp:
+		if ((!one && !memory) || !readable(0))
+			return false;
+		if (memory) {
+			const int value = read(0);
+			const bool rounds = operand.size != 10;
+			if (rounds && at(value).zero)
+				return false;
+			use(index, value, rounds);
+			Step step{Action::store, index};
+			step.first = value;
+			steps.push_back(step);
+			if (instruction.mnemonic == Mnemonic::fstp)
+				pop();
+			arithmetic += rounds;
+			stores = true;
+			rounds_last = rounds;
+			++length;
+			return true;
+		}
+		write(index_of(operand), read(0));
+		if (instruction.mnemonic == Mnemonic::fstp)
+			pop();
+		break;
+	case Mnemonic::fchs: case Mnemonic::fabs: {
+		if (!readable(0))
+			return false;
+		const int from = read(0);
+		use(index, from, false);
+		const int value = make({-1, false, at(from).normal, at(from).zero});
+		steps.push_back({instruction.mnemonic == Mnemonic::fchs ? Action::change_sign : Action::clear_sign, index, value, from});
+		write(0, value);
+		break;
+	}
+	case Mnemonic::faddp: pops = true; [[fallthrough]];
+	case Mnemonic::fadd: goto arithmetic;
+	case Mnemonic::fsubp: pops = true; [[fallthrough]];
+	case Mnemonic::fsub: second_negative = true; goto arithmetic;
+	case Mnemonic::fsubrp: pops = true; [[fallthrough]];
+	case Mnemonic::fsubr: first_negative = true; goto arithmetic;
+	case Mnemonic::fmulp: pops = true; [[fallthrough]];
+	case Mnemonic::fmul: multiplies = true; goto arithmetic;
+	arithmetic: {
+		// As short_arithmetic takes the operands (x87.cpp).
+		if (!memory && instruction.operands[1].kind != OperandKind::st)
+			return false;
+		const unsigned target = memory ? 0 : index_of(operand), source = memory ? 0 : index_of(instruction.operands[1]);
+		if (!readable(target) || !readable(source))
+			return false;
+		// Read before anything else: a slot known to hold zero gives no normal operand.
+		const int first = read(target);
+		int second = memory ? -1 : read(source);
+		if (at(first).zero || (second >= 0 && at(second).zero))
+			return false;
+		if (memory) {
+			second = make({-1, false, true});
+			steps.push_back({Action::load, index, second});
+		}
+		use(index, first, true);
+		use(index, second, true);
+		const int value = make({-1, false, true});
+		steps.push_back({multiplies ? Action::multiply : Action::add, index, value, first, second, first_negative, second_negative});
+		write(target, value);
+		if (pops)
+			pop();
+		++arithmetic;
+		rounds_last = true;
+		++length;
+		return true;
+	}
+	default: return false;
+	}
+	rounds_last = false;
+	++length;
+	return true;
+}
+
+// Values that end in another slot than they came from are read from CpuState before any is written there.
+void X87Run::finish()
+{
+	for (unsigned slot = 0; slot < 8; ++slot)
+		if (contents[slot] >= 0 && at(contents[slot]).slot != static_cast<int>(slot))
+			use(0, contents[slot], false);
+	for (size_t i = 0; i < steps.size(); ++i)
+		for (const int value : {steps[i].result, steps[i].first, steps[i].second})
+			if (value >= 0)
+				at(value).last_step = steps[i].action == Action::store ? steps.size() : i;
+	for (unsigned slot = 0; slot < 8; ++slot)
+		if (contents[slot] >= 0 && at(contents[slot]).slot != static_cast<int>(slot))
+			at(contents[slot]).last_step = steps.size();
+}
+
+// Host registers for the run's constants and values, free holding those it may take; false when they are not enough.
+bool X87Run::allocate(uint32_t free)
+{
+	taken = 0;
+	bool enough = true;
+	const auto take = [&]() -> uint8_t {
+		if (!free) {
+			enough = false;
+			return a64::zr;
+		}
+		const uint8_t reg = static_cast<uint8_t>(__builtin_ctz(free));
+		free &= free - 1;
+		taken |= 1u << reg;
+		return reg;
+	};
+	const auto release = [&](uint8_t reg) { free |= 1u << reg; };
+	for (size_t i = 0; i < steps.size() && enough; ++i) {
+		Step &step = steps[i];
+		if (step.action == Action::check) {
+			if (at(step.result).last_step == i) {
+				release(at(step.result).significand);
+				release(at(step.result).exponent);
+			}
+			continue;
+		}
+		// What goes to memory is written there at the run's end.
+		if (step.action == Action::store) {
+			step.scratch[0] = take();
+			continue;
+		}
+		const bool arithmetic_step = step.action == Action::add || step.action == Action::multiply;
+		if (step.action == Action::add)
+			for (uint8_t &reg : step.scratch)
+				reg = take();
+		const auto operands_end = [&] {
+			for (const int value : {step.first, step.second == step.first ? -1 : step.second})
+				if (value >= 0 && at(value).last_step == i) {
+					release(at(value).significand);
+					release(at(value).exponent);
+				}
+		};
+		// Arithmetic writes its result's registers after its last look at the operands'.
+		if (arithmetic_step)
+			operands_end();
+		Value &value = at(step.result);
+		value.significand = take();
+		value.exponent = take();
+		if (!arithmetic_step)
+			operands_end();
+		if (step.action == Action::add)
+			for (const uint8_t reg : step.scratch)
+				release(reg);
+		if (value.last_step == i) {
+			release(value.significand);
+			release(value.exponent);
+		}
+	}
+	return enough;
+}
+
 // The guest registers whose host registers the guest core may change (AAPCS64).
 bool core_may_change(uint8_t reg)
 {
@@ -600,6 +895,12 @@ private:
 	// Within a region: a call of the core itself, base holding the memory operand's address, zr when there is none.
 	void x87_region_call(uint64_t operation, uint8_t base, Assembler::Label fault);
 	void x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order);
+	// The run at first that is worth a fast form, of length 0 when there is none.
+	X87Run plan_x87_run(std::span<const Instruction> instructions, size_t first, size_t most = SIZE_MAX) const;
+	bool x87_run(std::span<const Instruction> instructions, size_t first, X87Run &run, Assembler::Label slow, Assembler::Label done);
+	void x87_in_range(uint8_t exponent);
+	void x87_narrow(uint8_t into, const X87Run::Value &value, unsigned size, Assembler::Label back);
+	void x87_arithmetic(const X87Run &run, const X87Run::Step &step, bool last);
 	void string_compare(const Instruction &instruction);
 	void avx_lanes(const Instruction &instruction);
 	void avx_fma(const Instruction &instruction);
@@ -1846,6 +2147,394 @@ void BlockTranslator::x87(const Instruction &instruction)
 	}
 	call_guest_core(state_offset::x87_gate, &operation, memory ? &instruction.operands[0] : nullptr);
 	a.cbnz(s0, runtime_exit(ExitReason::x87), false);
+}
+
+X87Run BlockTranslator::plan_x87_run(std::span<const Instruction> instructions, size_t first, size_t most) const
+{
+	X87Run run;
+	if (options.x87_runs == X87Runs::none)
+		return run;
+	while (run.length < most && first + run.length < instructions.size() && run.add(instructions[first + run.length], first + run.length)) {
+	}
+	if (options.x87_runs == X87Runs::paying && !run.arithmetic)
+		return {};
+	return run;
+}
+
+// The fast form of the instructions of run, which start at first: false when they do not fit the host's registers, and nothing emitted.
+// It goes on after them at done, or at slow with the guest's state as it was at the start, for the other form to run them from there:
+// when the registers they use are not full or empty as counted on, FCW rounds another way than to nearest or unmasks PE, an exception is
+// pending, or a value on the way is not a normal number well inside the exponent's range. So nothing is written to memory or to
+// CpuState::x87 before the last test.
+bool BlockTranslator::x87_run(std::span<const Instruction> instructions, size_t first, X87Run &run, Assembler::Label slow,
+	Assembler::Label done)
+{
+	uint32_t free = 1u << adjust_register;
+	for (uint8_t reg = 0; reg < 16; ++reg)
+		if (reg != rsp)
+			free |= 1u << host_register[reg];
+	for (size_t i = first; i < first + run.length; ++i)
+		for (const uint8_t reg : {instructions[i].operands[0].base, instructions[i].operands[0].index})
+			if (instructions[i].operands[0].kind == OperandKind::mem && reg != no_register)
+				free &= ~(1u << host_register[reg]);
+	run.finish();
+	if (!run.allocate(free))
+		return false;
+
+	constexpr uint8_t t0 = address_register, t1 = s5, t2 = s6;
+	constexpr uint64_t top_bit = uint64_t(1) << 63;
+	const auto load = [&](uint8_t into, size_t from, unsigned size) { a.ldr(into, state_register, static_cast<int64_t>(from), size); };
+	const auto store = [&](uint8_t reg, size_t to, unsigned size) { a.str(reg, state_register, static_cast<int64_t>(to), size); };
+	const auto gprs = [&](bool save) {
+		for (uint8_t reg = 0; reg < 16; ++reg) {
+			if (!(run.taken >> host_register[reg] & 1))
+				continue;
+			const int16_t offset = int16_t(state_offset::gpr + 8 * reg);
+			if (reg < 15 && (run.taken >> host_register[reg + 1] & 1)) {
+				if (save)
+					a.stp(host_register[reg], host_register[reg + 1], state_register, offset);
+				else
+					a.ldp(host_register[reg], host_register[reg + 1], state_register, offset);
+				++reg;
+			} else if (save)
+				a.str(host_register[reg], state_register, offset, 8);
+			else
+				a.ldr(host_register[reg], state_register, offset, 8);
+		}
+		if (run.taken >> adjust_register & 1) {
+			if (save)
+				store(adjust_register, state_offset::adjust_source, 8);
+			else
+				load(adjust_register, state_offset::adjust_source, 8);
+		}
+	};
+	// CpuState + 16 times the register in a slot.
+	const auto slot = [&](uint8_t into, unsigned number) {
+		uint8_t physical = run_top;
+		if (number) {
+			a.add_imm(into, run_top, number, false, false);
+			a.and_imm(into, into, 7, false);
+			physical = into;
+		}
+		a.add(into, state_register, physical, Shift::lsl, 4);
+	};
+
+	// What the run counts on, without touching the flags.
+	load(run_top, state_offset::x87_top, 1);
+	load(t0, state_offset::x87_tags, 1);
+	a.orr(t0, t0, t0, Shift::lsl, 8, false);
+	a.lsrv(t0, t0, run_top, false);
+	const uint32_t needs = run.needs_full | run.needs_empty;
+	if (!a.and_imm(t0, t0, needs, false)) {
+		a.mov_imm(t1, needs, false);
+		a.and_(t0, t0, t1, false);
+	}
+	if (run.needs_full && !a.eor_imm(t0, t0, run.needs_full, false)) {
+		a.mov_imm(t1, run.needs_full, false);
+		a.eor(t0, t0, t1, Shift::lsl, 0, false);
+	}
+	load(t1, state_offset::x87_control, 2);
+	a.ubfx(run_half_low, t1, 8, 2, false);
+	a.mov_imm(t2, 0xc20, false);
+	a.and_(t1, t1, t2, false);
+	a.eor_imm(t1, t1, 0x20, false);
+	a.orr(t0, t0, t1, Shift::lsl, 0, false);
+	load(t1, state_offset::x87_status, 2);
+	a.and_imm(t1, t1, 0x80, false);
+	a.orr(t0, t0, t1, Shift::lsl, 0, false);
+	a.cbnz(t0, slow, false);
+
+	const Assembler::Label back = a.label();
+	a.mrs_nzcv(t0);
+	a.stp(t0, parity_register, state_register, int16_t(state_offset::nzcv));
+	gprs(true);
+	a.add(t0, state_register, run_half_low, Shift::lsl, 5);
+	a.add_imm(t0, t0, static_cast<uint32_t>(state_offset::x87_rounding));
+	a.ldp(run_half_low, run_half_high, t0, 0);
+	a.ldp(run_keep, run_last, t0, 16);
+	a.mov_imm(run_unusual, 0);
+	a.mov_imm(run_inexact, 0);
+
+	const Instruction *const before = current;
+	const uint64_t next_before = next_address;
+	const size_t last = first + run.length - 1;
+	size_t at = first;
+	next_address += instructions[first].length;
+	const auto go_to = [&](size_t instruction) {
+		for (; at < instruction; ++at)
+			next_address += instructions[at + 1].length;
+		current = &instructions[at];
+	};
+	const X87Run::Step *stored = nullptr;
+	for (const X87Run::Step &step : run.steps) {
+		if (step.action == X87Run::Action::store) {
+			stored = &step;
+			if (instructions[step.instruction].operands[0].size == 10)
+				a.orr(step.scratch[0], run.at(step.first).exponent, run.at(step.first).exponent, Shift::lsr, 48);
+			else
+				x87_narrow(step.scratch[0], run.at(step.first), instructions[step.instruction].operands[0].size, back);
+			continue;
+		}
+		const X87Run::Value &value = run.at(step.result);
+		const uint8_t significand = value.significand, exponent = value.exponent;
+		switch (step.action) {
+		case X87Run::Action::enter:
+			slot(t0, static_cast<unsigned>(value.slot));
+			a.ldr(significand, t0, state_offset::x87_st, 8);
+			a.ldrs(exponent, t0, state_offset::x87_st + 8, 2, true);
+			a.and_imm(exponent, exponent, top_bit | 0x7fff);
+			break;
+		case X87Run::Action::check:
+			x87_in_range(exponent);
+			a.asr_imm(t0, significand, 63);
+			a.orn(run_unusual, run_unusual, t0);
+			break;
+		case X87Run::Action::load: {
+			go_to(step.instruction);
+			const Operand &operand = current->operands[0];
+			const bool order = ordered(operand);
+			const uint8_t base = address(operand, true).base;
+			if (operand.size == 10) {
+				// The exponent last: base may be t0, but neither of the value's registers.
+				x87_memory(significand, base, 0, 8, false, order);
+				x87_memory(exponent, base, 8, 2, false, order);
+				a.sbfx(exponent, exponent, 0, 16);
+				a.and_imm(exponent, exponent, top_bit | 0x7fff);
+				break;
+			}
+			// A normal number of the narrow format: its exponent field is neither all zeros nor all ones.
+			const bool wide = operand.size == 8;
+			const uint8_t field = wide ? 11 : 8;
+			const uint32_t bias = wide ? 16383 - 1023 : 16383 - 127;
+			x87_memory(significand, base, 0, operand.size, false, order);
+			if (!wide)
+				a.lsl_imm(significand, significand, 32);
+			a.asr_imm(exponent, significand, static_cast<uint8_t>(63 - field));
+			a.and_imm(exponent, exponent, top_bit | ((1u << field) - 1));
+			a.add_imm(t0, exponent, 1);
+			a.and_imm(t0, t0, (1u << field) - 2);
+			a.cbz(t0, back);
+			a.add_imm(exponent, exponent, bias >> 12, true);
+			a.add_imm(exponent, exponent, bias & 0xfff);
+			a.lsl_imm(significand, significand, field);
+			a.orr_imm(significand, significand, top_bit);
+			break;
+		}
+		case X87Run::Action::constant:
+			a.mov_imm(significand, value.zero ? 0 : top_bit);
+			a.mov_imm(exponent, value.zero ? 0 : 0x3fff);
+			break;
+		case X87Run::Action::change_sign: case X87Run::Action::clear_sign:
+			a.mov(significand, run.at(step.first).significand);
+			if (step.action == X87Run::Action::change_sign)
+				a.eor_imm(exponent, run.at(step.first).exponent, top_bit);
+			else
+				a.and_imm(exponent, run.at(step.first).exponent, ~top_bit);
+			break;
+		case X87Run::Action::add: case X87Run::Action::multiply:
+			x87_arithmetic(run, step, run.rounds_last && step.instruction == last);
+			break;
+		case X87Run::Action::store: break;
+		}
+	}
+	a.and_imm(t0, run_unusual, 0x7fffffffffffc000);
+	a.cbnz(t0, back);
+	if (stored) {
+		// C1 stays in t2: only the second part of 80 bits, which leaves it clear, needs that register.
+		go_to(stored->instruction);
+		const Operand &operand = current->operands[0];
+		const bool order = ordered(operand);
+		const uint8_t base = address(operand, true).base;
+		if (operand.size == 10) {
+			x87_memory(run.at(stored->first).significand, base, 0, 8, true, order);
+			x87_memory(stored->scratch[0], base, 8, 2, true, order);
+		} else
+			x87_memory(stored->scratch[0], base, 0, operand.size, true, order);
+	}
+	current = before;
+	next_address = next_before;
+	for (unsigned number = 0; number < 8; ++number) {
+		if (run.contents[number] < 0 || run.at(run.contents[number]).slot == static_cast<int>(number))
+			continue;
+		const X87Run::Value &value = run.at(run.contents[number]);
+		slot(t0, number);
+		a.str(value.significand, t0, state_offset::x87_st, 8);
+		a.orr(t1, value.exponent, value.exponent, Shift::lsr, 48);
+		a.str(t1, t0, state_offset::x87_st + 8, 2);
+	}
+	const uint32_t set = run.full & ~run.needs_full, clear = run.empty & ~run.needs_empty;
+	if (set | clear) {
+		load(t0, state_offset::x87_tags, 1);
+		for (const uint32_t slots : {set, clear}) {
+			if (!slots)
+				continue;
+			a.mov_imm(t1, slots * 0x101);
+			a.lslv(t1, t1, run_top);
+			a.lsr_imm(t1, t1, 8);
+			if (slots == set)
+				a.orr(t0, t0, t1);
+			else
+				a.bic(t0, t0, t1);
+		}
+		store(t0, state_offset::x87_tags, 1);
+	}
+	load(t0, state_offset::x87_status, 2);
+	a.and_imm(t0, t0, 0xfffffdff, false);
+	if (run.arithmetic) {
+		// PE, which stays set, and C1.
+		a.sub_imm(a64::zr, run_inexact, 0, false, true, true);
+		a.cset(t1, Cond::ne);
+		a.orr(t0, t0, t1, Shift::lsl, 5, false);
+	}
+	if (run.rounds_last)
+		a.orr(t0, t0, t2, Shift::lsl, 9, false);
+	if (run.top) {
+		a.add_imm(t1, run_top, run.top, false, false);
+		a.and_imm(t1, t1, 7, false);
+		store(t1, state_offset::x87_top, 1);
+		a.bfi(t0, t1, 11, 3, false);
+	}
+	store(t0, state_offset::x87_status, 2);
+	const auto restore = [&](bool flags) {
+		gprs(false);
+		a.ldp(t0, parity_register, state_register, int16_t(state_offset::nzcv));
+		if (flags)
+			a.msr_nzcv(t0);
+	};
+	restore(live_after != 0);
+	a.b(done);
+	a.bind(back);
+	restore(true);
+	return true;
+}
+
+// Bits 14 to 62 of run_unusual are set for good when exponent is not within 0x2000 of 0x4000: an exponent the run goes on with neither
+// overflows nor underflows, and the sum or difference of two stays clear of the sign.
+void BlockTranslator::x87_in_range(uint8_t exponent)
+{
+	a.sub_imm(address_register, exponent, 2, true);
+	a.orr(run_unusual, run_unusual, address_register);
+}
+
+// A normal value as a double or a single in into, to nearest, for a result that is normal there too; what it dropped goes to run_inexact
+// and C1 to s6. An exponent at either end of the narrow format's range goes back.
+void BlockTranslator::x87_narrow(uint8_t into, const X87Run::Value &value, unsigned size, Assembler::Label back)
+{
+	const bool wide = size == 8;
+	const uint8_t field = wide ? 11 : 8, dropped = wide ? 11 : 40, fraction = static_cast<uint8_t>(63 - dropped);
+	const uint32_t bias = wide ? 16383 - 1023 : 16383 - 127, largest = (1u << field) - 3;
+	constexpr uint8_t t0 = address_register, t1 = s5, t2 = s6;
+	a.ubfx(t0, value.exponent, 0, 15);
+	a.sub_imm(t0, t0, bias >> 12, true);
+	a.sub_imm(t0, t0, bias & 0xfff);
+	a.sub_imm(t1, t0, 1);
+	a.sub_imm(a64::zr, t1, largest, false, true, true);
+	a.b(Cond::cs, back);
+	// Half a unit less one, and one more when the last bit kept is set.
+	a.ubfx(t1, value.significand, dropped, 1);
+	a.mov_imm(t2, (uint64_t(1) << (dropped - 1)) - 1);
+	a.add(t1, t1, t2);
+	a.add(into, value.significand, t1, Shift::lsl, 0, true, true);
+	a.adc(t0, t0, a64::zr);
+	a.lsl_imm(t1, value.significand, static_cast<uint8_t>(64 - dropped));
+	a.orr(run_inexact, run_inexact, t1);
+	a.eor(t1, into, value.significand);
+	a.lsr_imm(t1, t1, dropped);
+	a.sub_imm(a64::zr, t1, 0, false, true, true);
+	a.cset(t2, Cond::ne);
+	a.ubfx(into, into, dropped, fraction);
+	a.bfi(into, t0, fraction, field);
+	a.lsr_imm(t0, value.exponent, 63);
+	a.bfi(into, t0, static_cast<uint8_t>(fraction + field), 1);
+}
+
+// The result of short_arithmetic in x87.cpp, for operands known to be normal, with what it leaves to the core added to run_unusual.
+void BlockTranslator::x87_arithmetic(const X87Run &run, const X87Run::Step &step, bool last)
+{
+	constexpr uint8_t t0 = address_register, t1 = s5, t2 = s6;
+	constexpr uint64_t top_bit = uint64_t(1) << 63;
+	const X87Run::Value &first = run.at(step.first), &second = run.at(step.second), &result = run.at(step.result);
+	const uint8_t significand = result.significand, exponent = result.exponent;
+	// The result before rounding is high:low with bit 127 set.
+	constexpr uint8_t high = t1, low = t2;
+	if (step.action == X87Run::Action::multiply) {
+		a.mul(low, first.significand, second.significand);
+		a.umulh(high, first.significand, second.significand);
+		a.add(exponent, first.exponent, second.exponent);
+		// Twice the product when its top bit is clear, which C is not then.
+		a.add(t0, low, low, Shift::lsl, 0, true, true);
+		a.adc(significand, high, high, true, true);
+		a.csel(high, high, significand, Cond::cs);
+		a.csel(low, low, t0, Cond::cs);
+		a.mov_imm(t0, static_cast<uint64_t>(-16383));
+		a.adc(exponent, exponent, t0);
+	} else {
+		const uint8_t larger = step.scratch[0], smaller = step.scratch[1], signs = step.scratch[2];
+		uint8_t first_exponent = first.exponent, second_exponent = second.exponent;
+		if (step.negate_first || step.negate_second) {
+			uint8_t &negated = step.negate_first ? first_exponent : second_exponent;
+			a.eor_imm(t2, negated, top_bit);
+			negated = t2;
+		}
+		a.ubfx(t0, first_exponent, 0, 15);
+		a.ubfx(t1, second_exponent, 0, 15);
+		a.sub(a64::zr, first.significand, second.significand, Shift::lsl, 0, true, true);
+		a.sbc(a64::zr, t0, t1, true, true);
+		a.sub(t0, t0, t1);
+		a.csneg(t0, t0, t0, Cond::cs);
+		a.csel(larger, first.significand, second.significand, Cond::cs);
+		a.csel(smaller, second.significand, first.significand, Cond::cs);
+		a.eor(signs, first_exponent, second_exponent);
+		a.csel(exponent, first_exponent, second_exponent, Cond::cs);
+		// More than 63 bits apart: bit 14 or above. Closer, the smaller one shifted into place is exact.
+		a.orr(run_unusual, run_unusual, t0, Shift::lsl, 8);
+		a.lsrv(high, smaller, t0);
+		a.orn(t0, a64::zr, t0);
+		a.lsl_imm(smaller, smaller, 1);
+		a.lslv(low, smaller, t0);
+		const Assembler::Label subtract = a.label(), round = a.label();
+		a.tbnz(signs, 63, subtract);
+		a.add(high, larger, high, Shift::lsl, 0, true, true);
+		a.b(Cond::cc, round);
+		// The bit shifted out is zero, that close together.
+		a.extr(low, high, low, 1);
+		a.lsr_imm(high, high, 1);
+		a.orr_imm(high, high, top_bit);
+		a.add_imm(exponent, exponent, 1);
+		a.b(round);
+		a.bind(subtract);
+		a.sub(low, a64::zr, low, Shift::lsl, 0, true, true);
+		a.sbc(high, larger, high);
+		// 64 leading zeros or more, zero among them: bit 14.
+		a.clz(t0, high);
+		a.orr(run_unusual, run_unusual, t0, Shift::lsl, 8);
+		a.sub(exponent, exponent, t0);
+		a.lslv(high, high, t0);
+		a.lsr_imm(larger, low, 1);
+		a.lslv(low, low, t0);
+		a.orn(t0, a64::zr, t0);
+		a.lsrv(larger, larger, t0);
+		a.orr(high, high, larger);
+		a.bind(round);
+	}
+	// To nearest, a tie to even: half a unit less one, and one more when the last bit kept is set.
+	a.and_(t0, high, run_last);
+	a.sub(a64::zr, t0, run_last, Shift::lsl, 0, true, true);
+	a.adc(a64::zr, low, run_half_low, true, true);
+	a.adc(significand, high, run_half_high, true, true);
+	a.adc(exponent, exponent, a64::zr);
+	a.and_(significand, significand, run_keep);
+	a.orr_imm(significand, significand, top_bit);
+	a.bic(t0, high, run_keep);
+	a.orr(t0, t0, low);
+	a.orr(run_inexact, run_inexact, t0);
+	x87_in_range(exponent);
+	if (last) {
+		// C1, in t2 for the end of the run: rounded away from zero.
+		a.and_(high, high, run_keep);
+		a.sub(a64::zr, high, significand, Shift::lsl, 0, true, true);
+		a.cset(t2, Cond::ne);
+	}
 }
 
 void BlockTranslator::string_compare(const Instruction &instruction)
@@ -4698,12 +5387,37 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 	block.guest_start = address;
 	uint64_t rip = address;
 	size_t region_last = 0;
+	// The end of the x87 run i is in, and where its fast form goes on.
+	size_t run_end = 0;
+	Assembler::Label run_done{};
 	for (size_t i = 0; i < instructions.size(); ++i) {
 		current = &instructions[i];
 		next_address = rip + current->length;
+		if (!region && i >= run_end && x87_supported(*current)) {
+			X87Run run = plan_x87_run(instructions, i);
+			while (run.length) {
+				const Assembler::Label slow = a.label();
+				run_done = a.label();
+				normalize_carry();
+				live_after = live[i + run.length - 1];
+				next_address = rip;
+				if (x87_run(instructions, i, run, slow, run_done)) {
+					a.bind(slow);
+					run_end = i + run.length;
+					constant_valid = false;
+					break;
+				}
+				run = plan_x87_run(instructions, i, run.length - 1);
+			}
+			next_address = rip + current->length;
+		}
 		live_after = live[i];
 		if (!region && x87_calls_core(*current)) {
-			region_last = last_core_call(instructions, i);
+			// To the end of the run, or before the next one.
+			size_t end = i < run_end ? run_end : i + 1;
+			while (i >= run_end && end < instructions.size() && x87_supported(instructions[end]) && !plan_x87_run(instructions, end).length)
+				++end;
+			region_last = last_core_call(std::span(instructions).first(end), i);
 			if (region_last != i) {
 				normalize_carry();
 				save_for_core(a);
@@ -4714,6 +5428,11 @@ TranslatedBlock BlockTranslator::run(std::span<const uint8_t> code, uint64_t add
 		if (region && i == region_last) {
 			restore_after_core(a);
 			region = false;
+		}
+		if (i + 1 == run_end) {
+			a.bind(run_done);
+			// Neither form need leave constant_register as the other does.
+			constant_valid = false;
 		}
 		rip = next_address;
 	}

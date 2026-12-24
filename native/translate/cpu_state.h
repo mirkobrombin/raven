@@ -138,6 +138,16 @@ struct CpuState {
 	uint64_t string_compare_gate = 0;
 	// The x87 entry itself, for code that saved the registers for several calls (BlockTranslator::region).
 	uint64_t x87_core = 0;
+	// Never written: what translated code rounds an x87 significand with, by FCW's precision control (24 bits, reserved, 53 and 64 bits;
+	// the reserved one rounds to 64, as the core does). The significand has its top bit at bit 127 of a 128-bit number and drops the
+	// lowest 64 + n bits, n being 40, 0, 11 and 0: half a unit in the last place less one, low and high quadword, then in the high quadword
+	// the bits kept and the last of them.
+	uint64_t x87_rounding[4][4] = {
+		{~uint64_t(0), (uint64_t(1) << 39) - 1, ~uint64_t(0) << 40, uint64_t(1) << 40},
+		{~uint64_t(0) >> 1, 0, ~uint64_t(0), 1},
+		{~uint64_t(0), (uint64_t(1) << 10) - 1, ~uint64_t(0) << 11, uint64_t(1) << 11},
+		{~uint64_t(0) >> 1, 0, ~uint64_t(0), 1},
+	};
 };
 
 namespace state_offset {
@@ -160,6 +170,7 @@ constexpr size_t direction = offsetof(CpuState, direction);
 constexpr size_t rflags_system = offsetof(CpuState, rflags_system);
 static_assert(rflags_system % 8 == 0 && rflags_system < 32768, "ldr and str of rflags_system reach it");
 constexpr size_t x87_status = offsetof(CpuState, x87) + offsetof(X87State, fsw);
+constexpr size_t x87_control = offsetof(CpuState, x87) + offsetof(X87State, fcw);
 constexpr size_t x87_top = offsetof(CpuState, x87) + offsetof(X87State, top);
 constexpr size_t x87_tags = offsetof(CpuState, x87) + offsetof(X87State, ftw);
 constexpr size_t x87_st = offsetof(CpuState, x87) + offsetof(X87State, st);
@@ -168,6 +179,8 @@ constexpr size_t x87_gate = offsetof(CpuState, x87_gate);
 constexpr size_t string_compare_gate = offsetof(CpuState, string_compare_gate);
 constexpr size_t x87_core = offsetof(CpuState, x87_core);
 static_assert(x87_core % 8 == 0 && x87_core < 32768, "ldr of the gates and the entry reaches them");
+constexpr size_t x87_rounding = offsetof(CpuState, x87_rounding);
+static_assert(x87_rounding < 4096, "add of an immediate reaches the table");
 constexpr size_t xmm = offsetof(CpuState, xmm);
 static_assert(xmm % 16 == 0 && xmm + 224 <= 1008, "ldp and stp of q registers reach the XMM array");
 constexpr size_t ymm_high = offsetof(CpuState, ymm_high);
