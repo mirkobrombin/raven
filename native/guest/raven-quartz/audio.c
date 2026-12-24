@@ -166,3 +166,87 @@ static HRESULT put(sounder *self, const BYTE *bytes, UINT32 frames)
 	self->written += frames;
 	return IAudioRenderClient_ReleaseBuffer(self->render, frames, bytes ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
 }
+
+/* Writes as much of the sample as there is room for, with the silence before it when it belongs later. A part that is late is left out. */
+static HRESULT put_some(sounder *self, const BYTE *bytes, UINT32 frames, UINT32 *used, const LONGLONG *place)
+{
+	const LONGLONG ignored = self->format->nSamplesPerSec / 50;
+	UINT32 held;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = IAudioClient_GetCurrentPadding(self->client, &held))) {
+		const UINT32 room = self->room - held;
+		const LONGLONG early = place ? *place + *used - (LONGLONG)self->written : 0;
+		if (early > ignored)
+			status = room ? put(self, NULL, (UINT32)min(early, room)) : S_OK;
+		else if (early < -ignored)
+			*used += (UINT32)min(-early, frames - *used);
+		else if (room) {
+			const UINT32 count = min(room, frames - *used);
+			status = put(self, bytes + (SIZE_T)*used * self->format->nBlockAlign, count);
+			*used += count;
+		}
+		if (SUCCEEDED(status) && room)
+			SetEvent(self->ready);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT sound_receive(pin *self, IMediaSample *sample)
+{
+	sounder *const mine = (sounder *)self->owner;
+	REFERENCE_TIME start, stop;
+	LONGLONG place = 0;
+	UINT32 used = 0, frames;
+	BOOL timed;
+	BYTE *bytes;
+	HRESULT status = IMediaSample_GetPointer(sample, &bytes);
+	if (FAILED(status))
+		return status;
+	frames = IMediaSample_GetActualDataLength(sample) / mine->format->nBlockAlign;
+	if ((timed = SUCCEEDED(IMediaSample_GetTime(sample, &start, &stop)))) {
+		place = start * (LONGLONG)mine->format->nSamplesPerSec / 10000000;
+		/* What belongs before the start is never heard. */
+		if (place < 0)
+			used = (UINT32)min(-place, frames);
+	}
+	while (used < frames) {
+		const UINT32 before = used;
+		const UINT64 written = mine->written;
+		if (self->flushing)
+			return S_FALSE;
+		if (mine->filter.state == State_Stopped)
+			return VFW_E_WRONG_STATE;
+		if (FAILED(status = put_some(mine, bytes, frames, &used, timed ? &place : NULL))) {
+			tell_graph(&mine->filter, EC_ERRORABORT, status, 0);
+			return status;
+		}
+		if (used == before && mine->written == written)
+			WaitForSingleObject(mine->room_made, 100);
+	}
+	return S_OK;
+}
+
+static HRESULT sound_ended(pin *self)
+{
+	sounder *const mine = (sounder *)self->owner;
+	mine->complete = TRUE;
+	SetEvent(mine->ready);
+	return S_OK;
+}
+
+static HRESULT sound_run(filter *self, REFERENCE_TIME start);
+
+static void sound_flush(pin *self, BOOL begins)
+{
+	sounder *const mine = (sounder *)self->owner;
+	if (begins) {
+		SetEvent(mine->room_made);
+		ResetEvent(mine->ready);
+	} else {
+		rewind(mine);
+		if (self->owner->state == State_Running)
+			sound_run(self->owner, self->owner->started);
+	}
+}
