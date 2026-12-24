@@ -95,3 +95,99 @@ static HRESULT WINAPI server_end_group(IDirectPlay8Server *face, DPNID group, vo
 {
 	return session_change_group(of(face), GROUP_LEFT, group, 0, context, handle, flags);
 }
+
+static HRESULT WINAPI server_join_group(IDirectPlay8Server *face, DPNID group, DPNID player, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	return session_change_group(of(face), PLAYER_IN_GROUP, group, player, context, handle, flags);
+}
+
+static HRESULT WINAPI server_leave_group(IDirectPlay8Server *face, DPNID group, DPNID player, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	return session_change_group(of(face), PLAYER_OUT_OF_GROUP, group, player, context, handle, flags);
+}
+
+static HRESULT WINAPI server_set_group(IDirectPlay8Server *face, DPNID group, DPN_GROUP_INFO *info, void *context, DPNHANDLE *handle, DWORD flags)
+{
+	return session_set_group(of(face), group, info, context, handle, flags);
+}
+
+static HRESULT WINAPI server_get_group(IDirectPlay8Server *face, DPNID group, DPN_GROUP_INFO *out, DWORD *size, DWORD flags)
+{
+	(void)flags;
+	return session_get_group(of(face), group, out, size);
+}
+
+static HRESULT WINAPI server_list(IDirectPlay8Server *face, DPNID *out, DWORD *count, DWORD flags)
+{
+	return session_list(of(face), out, count, flags);
+}
+
+static HRESULT WINAPI server_members(IDirectPlay8Server *face, DPNID group, DPNID *out, DWORD *count, DWORD flags)
+{
+	(void)flags;
+	return session_members(of(face), group, out, count);
+}
+
+static HRESULT WINAPI server_close(IDirectPlay8Server *face, DWORD flags)
+{
+	return session_close(of(face), flags);
+}
+
+static HRESULT WINAPI server_expel(IDirectPlay8Server *face, DPNID id, const void *data, DWORD size, DWORD flags)
+{
+	(void)flags;
+	return session_expel(of(face), id, data, size);
+}
+
+static HRESULT WINAPI server_give(IDirectPlay8Server *face, DPNHANDLE handle, DWORD flags)
+{
+	(void)flags;
+	return session_return(of(face), handle);
+}
+
+static HRESULT WINAPI server_player_context(IDirectPlay8Server *face, DPNID id, void **out, DWORD flags)
+{
+	(void)flags;
+	return session_context(of(face), id, FALSE, out);
+}
+
+static HRESULT WINAPI server_group_context(IDirectPlay8Server *face, DPNID id, void **out, DWORD flags)
+{
+	(void)flags;
+	return session_context(of(face), id, TRUE, out);
+}
+
+static HRESULT WINAPI server_get_caps(IDirectPlay8Server *face, DPN_CAPS *out, DWORD flags)
+{
+	(void)flags;
+	return session_get_caps(of(face), out);
+}
+
+static HRESULT WINAPI server_set_caps(IDirectPlay8Server *face, const DPN_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_caps(of(face), in);
+}
+
+static HRESULT WINAPI server_set_provider(IDirectPlay8Server *face, const GUID *provider, const DPN_SP_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_provider(of(face), provider, in);
+}
+
+static HRESULT WINAPI server_get_provider(IDirectPlay8Server *face, const GUID *provider, DPN_SP_CAPS *out, DWORD flags)
+{
+	(void)flags;
+	return session_get_provider(of(face), provider, out);
+}
+
+static HRESULT WINAPI server_connection_of(IDirectPlay8Server *face, DPNID id, DPN_CONNECTION_INFO *out, DWORD flags)
+{
+	(void)flags;
+	return session_connection(of(face), id, out);
+}
+
+static HRESULT WINAPI server_lobby(IDirectPlay8Server *face, DPNHANDLE handle, IDirectPlay8LobbiedApplication *lobbied, DWORD flags)
+{
+	return session_lobby(of(face), handle, lobbied, flags);
+}
