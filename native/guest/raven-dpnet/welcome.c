@@ -63,3 +63,101 @@ void join_failed(session *self, HRESULT why, const void *reply, DWORD size)
 }
 
 static BOOL is_here(const SOCKADDR_IN *there) { return !there->sin_addr.s_addr || (ntohl(there->sin_addr.s_addr) >> 24) == 127; }
+
+void hear_welcome(session *self, line *from, const view *what)
+{
+	link *const at = from->context;
+	const DWORD entries = number_at(what, 104), memberships = number_at(what, 108);
+	DPN_APPLICATION_DESC about;
+	const BYTE *reply;
+	DWORD reply_size, index;
+	entry *one;
+	letter made;
+	if (at->kind != TO_HOST || self->state != JOINS || what->size < 112 || entries > (what->size - 112) / 48 ||
+		memberships > (what->size - 112 - entries * 48) / 16 || !piece_at(what, 4, &reply, &reply_size) || !read_description(what, 12, &about))
+		return;
+	drop_description(&self->about);
+	self->about = about;
+	for (index = 0; index < entries; ++index)
+		take_entry(self, what, 112 + index * 48);
+	self->own = player_of(self, number_at(what, 92));
+	for (one = self->entries; one; one = one->next)
+		if (one->flags & ENTRY_HOST && !(one->flags & ENTRY_GROUP))
+			self->host = one;
+	if (!self->own || !self->host || self->own == self->host) {
+		self->own = self->host = NULL;
+		clear_table(self);
+		join_failed(self, DPNERR_GENERIC, NULL, 0);
+		end_line(from);
+		return;
+	}
+	self->version = self->settled = number_at(what, 96);
+	self->own->flags |= ENTRY_LOCAL;
+	self->own->context = self->own_context;
+	self->host->line = from;
+	self->host->there = from->there;
+	at->player = self->host;
+	at->id = self->host->id;
+	at->welcomed = TRUE;
+	self->state = PLAYS;
+	tell_player(self, self->own);
+	tell_player(self, self->host);
+	for (one = self->entries; one; one = one->next)
+		if (one->flags & ENTRY_GROUP)
+			tell_group(self, one);
+	for (index = 0; index < memberships; ++index) {
+		const DWORD place = 112 + entries * 48 + index * 16;
+		entry *const player = player_of(self, number_at(what, place)), *const group = group_of(self, number_at(what, place + 4));
+		if (player && group && !membership_of(self, group, player) && add_membership(self, group, player))
+			tell_membership(self, group, player, TRUE);
+	}
+	start_letter(&made, SAYS_THANKS);
+	say(self, from, &made);
+	drop_letter(&made);
+	join_ends(self, DPN_OK, reply, reply_size);
+}
+
+/* The host said that somebody new is there, who waits for a call. */
+void call_player(session *self, entry *one)
+{
+	SOCKADDR_IN there = one->there;
+	/* Somebody on the machine of the host is on that one, not on this. */
+	if (is_here(&there) && self->host && self->host->line)
+		there.sin_addr = self->host->line->there.sin_addr;
+	new_link(self, &there, TO_PLAYER, one->id);
+}
+
+/* ---- the host ---- */
+
+void tell_aborted(session *self, void *context)
+{
+	telling *const one = new_telling(DPN_MSGID_INDICATED_CONNECT_ABORTED, sizeof one->what.aborted);
+	if (!one)
+		return;
+	one->what.aborted.pvPlayerContext = context;
+	tell(self, one);
+}
+
+void send_back(session *self, void *buffer, void *context, HRESULT status)
+{
+	telling *const one = buffer ? new_telling(DPN_MSGID_RETURN_BUFFER, sizeof one->what.back) : NULL;
+	if (!one)
+		return;
+	one->what.back.hResultCode = status;
+	one->what.back.pvBuffer = buffer;
+	one->what.back.pvUserContext = context;
+	tell(self, one);
+}
+
+void refuse(session *self, line *who, HRESULT why, const void *reply, DWORD size)
+{
+	DWORD hole;
+	letter made;
+	start_letter(&made, SAYS_NO);
+	put_number(&made, why);
+	hole = put_hole(&made);
+	fill_hole(&made, hole, reply, size);
+	say(self, who, &made);
+	drop_letter(&made);
+	end_line(who);
+}
