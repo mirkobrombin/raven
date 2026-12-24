@@ -257,6 +257,14 @@ raven_hvf_sign(hvf_string_fault_test)
 add_test(NAME hvf_string_fault COMMAND hvf_string_fault_test)
 set_tests_properties(hvf_string_fault PROPERTIES TIMEOUT 30)
 
+# Guest memory accesses that fault, as translate_memory_fault has them in this process: the vCPU goes on after each.
+add_executable(hvf_memory_fault_test hvf_memory_fault_test.cpp)
+target_link_libraries(hvf_memory_fault_test PRIVATE raven_hvf)
+add_dependencies(hvf_memory_fault_test x86_corpus)
+raven_hvf_sign(hvf_memory_fault_test)
+add_test(NAME hvf_memory_fault COMMAND hvf_memory_fault_test ${CMAKE_CURRENT_BINARY_DIR}/translate/x86_corpus.txt)
+set_tests_properties(hvf_memory_fault PROPERTIES TIMEOUT 120)
+
 # The AVX oracle's cases in a vCPU, with the same silicon results as translate_x86_avx.
 add_executable(hvf_avx_test hvf_avx_test.cpp)
 target_link_libraries(hvf_avx_test PRIVATE raven_hvf)
