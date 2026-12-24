@@ -323,3 +323,93 @@ void set_paced_clock(paced *self, IMFPresentationClock *clock)
 	if (old)
 		IMFPresentationClock_Release(old);
 }
+
+static HRESULT enter_state(paced *self, MFCLOCK_STATE state, MediaEventType said)
+{
+	self->state = state;
+	say(self, said, S_OK, NULL);
+	ask(self);
+	wake(self);
+	return S_OK;
+}
+
+HRESULT start_paced(paced *self, LONGLONG offset)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	/* What was asked for before a jump may never come. */
+	if (offset != PRESENTATION_CURRENT_POSITION) {
+		self->asked = 0;
+		if (!self->first)
+			self->complete = FALSE;
+	}
+	if (self->ended)
+		status = MF_E_SHUTDOWN;
+	else if (offset != PRESENTATION_CURRENT_POSITION || self->state != MFCLOCK_STATE_RUNNING)
+		status = enter_state(self, MFCLOCK_STATE_RUNNING, MEStreamSinkStarted);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT stop_paced(paced *self)
+{
+	EnterCriticalSection(&self->lock);
+	if (self->state != MFCLOCK_STATE_STOPPED) {
+		drop_all(self);
+		self->asked = 0;
+		self->prerolling = FALSE;
+		enter_state(self, MFCLOCK_STATE_STOPPED, MEStreamSinkStopped);
+	}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT turn(paced *self, MFCLOCK_STATE from, MFCLOCK_STATE to, MediaEventType said)
+{
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = self->state == from ? enter_state(self, to, said) : MF_E_INVALID_STATE_TRANSITION;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+HRESULT pause_paced(paced *self) { return turn(self, MFCLOCK_STATE_RUNNING, MFCLOCK_STATE_PAUSED, MEStreamSinkPaused); }
+HRESULT restart_paced(paced *self) { return turn(self, MFCLOCK_STATE_PAUSED, MFCLOCK_STATE_RUNNING, MEStreamSinkStarted); }
+
+/* ---- making one ---- */
+
+HRESULT make_paced(const pace *pace, IMFMediaEventQueue *events, paced **out)
+{
+	paced *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &face_table;
+	self->references = 1;
+	self->pace = *pace;
+	if ((self->events = events))
+		IMFMediaEventQueue_AddRef(events);
+	self->state = MFCLOCK_STATE_STOPPED;
+	InitializeCriticalSection(&self->lock);
+	if (!(self->idle = CreateEventW(NULL, TRUE, TRUE, NULL))) {
+		face_release(&self->face);
+		return HRESULT_FROM_WIN32(GetLastError());
+	}
+	*out = self;
+	return S_OK;
+}
+
+void end_paced(paced *self)
+{
+	BOOL shows;
+	EnterCriticalSection(&self->lock);
+	self->ended = TRUE;
+	drop_all(self);
+	shows = self->busy && self->runner == GetCurrentThreadId();
+	LeaveCriticalSection(&self->lock);
+	/* What is shown may itself end the sink. */
+	if (!shows)
+		WaitForSingleObject(self->idle, INFINITE);
+	set_paced_clock(self, NULL);
+}
+
+void free_paced(paced *self) { face_release(&self->face); }
