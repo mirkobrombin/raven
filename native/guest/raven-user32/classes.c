@@ -5,6 +5,7 @@
 #include <windows.h>
 #include "user32_private.h"
 #include "dde_private.h"
+#include "input_private.h"
 
 HINSTANCE User32Instance;
 
@@ -15,6 +16,7 @@ LRESULT WINAPI RavenListBoxProcW(HWND window, UINT message, WPARAM wparam, LPARA
 LRESULT WINAPI RavenComboProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 LRESULT WINAPI RavenEditProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 LRESULT WINAPI RavenMdiClientProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+LRESULT WINAPI RavenImeProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 /* Registers the built-in window classes whose window procedures live in this component. */
 
@@ -47,6 +49,7 @@ BOOL WINAPI RavenInitControls(VOID)
 		{L"ComboBox", RavenComboProcW, CS_DBLCLKS | CS_VREDRAW | CS_HREDRAW | CS_PARENTDC},
 		{L"Edit", RavenEditProcW, CS_DBLCLKS | CS_PARENTDC},
 		{L"MDIClient", RavenMdiClientProcW, 0, (HBRUSH)(COLOR_APPWORKSPACE + 1)},
+		{L"IME", RavenImeProcW, 0},
 	};
 	for (index = 0; index < sizeof own_classes / sizeof own_classes[0]; ++index) {
 		ZeroMemory(&definition, sizeof definition);
@@ -77,10 +80,11 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_ATTACH) {
 		InitializeCriticalSection(&dde_lock);
 		User32Instance = instance;
-		DisableThreadLibraryCalls(instance);
 		/* Registering here, ahead of every other library, lets later libraries subclass the built-in classes. */
-		if (!RavenInitControls())
+		if (!RavenInitControls() || !input_start())
 			return FALSE;
+	} else if (reason == DLL_THREAD_DETACH) {
+		input_thread_end();
 	}
 	return TRUE;
 }
