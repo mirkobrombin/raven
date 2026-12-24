@@ -183,3 +183,36 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPAR
 	}
 	return result;
 }
+
+int raven_entry(void)
+{
+	const HINSTANCE instance = GetModuleHandleW(NULL);
+	const WCHAR *line = GetCommandLineW();
+	WCHAR mode = 0;
+	while (*line)
+		mode = *line++;
+	block = LoadCursorW(instance, MAKEINTRESOURCEW(7));
+	const BOOL still = mode == L'l', animated = mode == L'd';
+	WNDCLASSW class = {0};
+	class.lpfnWndProc = procedure;
+	class.hInstance = instance;
+	class.lpszClassName = L"RavenCursor";
+	class.hCursor = animated ? from_file(L"raven-moving.ani", TRUE) : block;
+	class.hbrBackground = CreateSolidBrush(RGB(0, 255, 0));
+	if (!RegisterClassW(&class))
+		return 20;
+	if (!still && !animated)
+		return check(instance);
+	const HWND window = CreateWindowExW(0, class.lpszClassName, L"Cursor", WS_OVERLAPPEDWINDOW, 0, 0, 600, 400, NULL, NULL, instance, NULL);
+	if (!window || (HCURSOR)GetClassLongPtrW(window, GCLP_HCURSOR) != class.hCursor)
+		return 21;
+	busy = animated;
+	ShowWindow(window, SW_MAXIMIZE);
+	UpdateWindow(window);
+	SetTimer(window, 1, 25000, NULL);
+	OutputDebugStringA("Cursor window shown\n");
+	MSG message;
+	while (GetMessageW(&message, NULL, 0, 0) > 0)
+		DispatchMessageW(&message);
+	return 0;
+}
