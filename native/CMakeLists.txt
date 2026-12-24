@@ -10170,15 +10170,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_wsprintf_guest_x32 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "wsprintf checks passed"
                     ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/wsprintf-prefix32)
             endif()
-            add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/display.exe
-                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
-                    -Wl,--entry,raven_entry,--no-insert-timestamp
-                    -o ${CMAKE_CURRENT_BINARY_DIR}/display.exe ${LOADER_SOURCES}/display_client.c -luser32 -lkernel32
-                DEPENDS ${LOADER_SOURCES}/display_client.c VERBATIM)
-            add_custom_target(display_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/display.exe)
-            add_test(NAME native_display_enumeration COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/display.exe)
-            set_tests_properties(native_display_enumeration PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
-                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/display-prefix)
+            foreach(display_arch x64 x32)
+                if(display_arch STREQUAL "x32" AND NOT RAVEN_MINGW32)
+                    continue()
+                endif()
+                set(display_compiler ${RAVEN_MINGW64})
+                set(display_entry raven_entry)
+                if(display_arch STREQUAL "x32")
+                    set(display_compiler ${RAVEN_MINGW32})
+                    set(display_entry _raven_entry)
+                endif()
+                set(display_client ${CMAKE_CURRENT_BINARY_DIR}/display-${display_arch}.exe)
+                add_custom_command(OUTPUT ${display_client}
+                    COMMAND ${display_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${display_entry},--no-insert-timestamp
+                        -o ${display_client} ${LOADER_SOURCES}/display_client.c -luser32 -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/display_client.c VERBATIM)
+                add_custom_target(display_fixture_${display_arch} ALL DEPENDS ${display_client})
+                add_test(NAME native_display_enumeration_${display_arch} COMMAND raven --run-process --execution=native ${display_client})
+                set_tests_properties(native_display_enumeration_${display_arch} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/display-prefix-${display_arch})
+            endforeach()
             add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clipboard.exe
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
                     -Wl,--entry,raven_entry,--no-insert-timestamp
