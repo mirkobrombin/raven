@@ -253,7 +253,8 @@ static DWORD WINAPI serve(void *parameter)
 			memcpy(asked, room, size);
 			asked_size = size;
 		}
-		if (InterlockedExchange(&leave_next, FALSE))
+		/* An earlier connection may still be saying goodbye. */
+		if (tag == LDAP_SEARCH_CMD && InterlockedExchange(&leave_next, FALSE))
 			tag = LDAP_UNBIND_CMD;
 		switch (tag) {
 		case LDAP_BIND_CMD: answer_bind(&self, id, from); break;
