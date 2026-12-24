@@ -193,3 +193,48 @@ BOOL WINAPI SQLValidDSN(LPCSTR source)
 	free_memory(wide);
 	return done;
 }
+
+BOOL WINAPI SQLWriteDSNToIni(LPCSTR source, LPCSTR driver)
+{
+	WCHAR *const wide = widen(source), *const wide_driver = widen(driver);
+	const BOOL done = SQLWriteDSNToIniW(wide, wide_driver);
+	free_memory(wide);
+	free_memory(wide_driver);
+	return done;
+}
+
+BOOL WINAPI SQLRemoveDSNFromIni(LPCSTR source)
+{
+	WCHAR *const wide = widen(source);
+	const BOOL done = SQLRemoveDSNFromIniW(wide);
+	free_memory(wide);
+	return done;
+}
+
+BOOL WINAPI SQLCreateDataSource(HWND owner, LPCSTR source)
+{
+	WCHAR *const wide = widen(source);
+	const BOOL done = SQLCreateDataSourceW(owner, wide);
+	free_memory(wide);
+	return done;
+}
+
+BOOL WINAPI SQLConfigDataSource(HWND owner, WORD request, LPCSTR driver, LPCSTR attributes)
+{
+	WCHAR *const wide = widen(driver), *const list = widen_list(attributes);
+	const BOOL done = SQLConfigDataSourceW(owner, request, wide, list);
+	free_memory(wide);
+	free_memory(list);
+	return done;
+}
+
+BOOL WINAPI SQLConfigDriver(HWND owner, WORD request, LPCSTR driver, LPCSTR arguments, LPSTR out, WORD room, WORD *length)
+{
+	WCHAR *const wide = widen(driver), *const list = widen(arguments), said[1024] = L"";
+	BOOL done = SQLConfigDriverW(owner, request, wide, list, said, ARRAYSIZE(said), NULL);
+	if (done && !narrow_into(said, lstrlenW(said), out, room, length))
+		done = refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
+	free_memory(wide);
+	free_memory(list);
+	return done;
+}
