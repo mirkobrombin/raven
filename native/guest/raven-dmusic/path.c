@@ -149,3 +149,81 @@ static HRESULT WINAPI path_channel(IDirectMusicAudioPath *self, DWORD channel, D
 }
 
 static IDirectMusicAudioPathVtbl path_table = {IDENTITY(IDirectMusicAudioPath), path_object, path_activate, path_volume, path_channel};
+
+static void destroy_path(thing *self)
+{
+	path *const mine = (path *)self;
+	if (mine->performance) {
+		EnterCriticalSection(&mine->performance->lock);
+		if (mine->port)
+			remove_routes(mine->performance, mine->port);
+		LeaveCriticalSection(&mine->performance->lock);
+		if (mine->holds)
+			thing_release(&mine->performance->thing);
+	}
+	if (mine->graph)
+		IDirectMusicGraph_Release(mine->graph);
+	if (mine->port)
+		IDirectMusicPort_Release(mine->port);
+}
+
+static const IID *const path_faces[] = {&IID_IDirectMusicAudioPath, NULL};
+static const kind path_kind = {.faces = path_faces, .destroy = destroy_path};
+
+HRESULT new_path(performance *self, DWORD type, DWORD channels, BOOL active, path **out)
+{
+	DMUS_PORTPARAMS params = {.dwSize = sizeof params, .dwValidParams = DMUS_PORTPARAMS_CHANNELGROUPS | DMUS_PORTPARAMS_AUDIOCHANNELS};
+	path *made;
+	DWORD index;
+	HRESULT status;
+	*out = NULL;
+	if (type != DMUS_APATH_SHARED_STEREOPLUSREVERB && type != DMUS_APATH_DYNAMIC_3D && type != DMUS_APATH_DYNAMIC_MONO && type != DMUS_APATH_DYNAMIC_STEREO)
+		return E_INVALIDARG;
+	if (!(made = new_thing(sizeof *made, &path_kind, &path_table)))
+		return E_OUTOFMEMORY;
+	made->blocks = max((channels + 15) / 16, 1u);
+	params.dwChannelGroups = made->blocks;
+	params.dwAudioChannels = type == DMUS_APATH_DYNAMIC_3D || type == DMUS_APATH_DYNAMIC_MONO ? 1 : 2;
+	if (FAILED(status = new_port(self->output, &params, type == DMUS_APATH_DYNAMIC_3D, &made->port))) {
+		thing_release(&made->thing);
+		return status;
+	}
+	made->performance = self;
+	/* The channels of the usual path are the first ones of the performance. */
+	if (out != &self->usual) {
+		thing_reference(&self->thing);
+		made->holds = TRUE;
+		made->first = self->next_block;
+		self->next_block += made->blocks;
+	}
+	for (index = 0; index < made->blocks; ++index)
+		if (!add_block(self, made->first + index, made->port, index + 1)) {
+			thing_release(&made->thing);
+			return E_OUTOFMEMORY;
+		}
+	engine_volume(engine_of(made->port), power_of_two((float)self->master_volume / 602.06f), 0);
+	if (active)
+		path_activate((IDirectMusicAudioPath *)made, TRUE);
+	*out = made;
+	return S_OK;
+}
+
+path *path_of(performance *self, IUnknown *face)
+{
+	path *mine;
+	state *state;
+	if (!face)
+		return self->usual;
+	if ((mine = known(face, &path_kind)))
+		return mine;
+	return (state = state_of(face)) ? state->path : NULL;
+}
+
+/* ---- what a file says about a path ---- */
+
+typedef struct {
+	thing thing;
+	DWORD type, channels;
+} config;
+
+static IUnknownVtbl config_table = {IDENTITY(IUnknown)};
