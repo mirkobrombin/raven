@@ -186,3 +186,39 @@ static const sink_operations operations = {
 };
 
 /* ---- making one ---- */
+
+EXPORT HRESULT WINAPI MFCreateAudioRenderer(IMFAttributes *wanted, IMFMediaSink **out)
+{
+	renderer *self;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->source.lpVtbl = &source_table;
+	self->volume.lpVtbl = &volume_table;
+	self->levels.lpVtbl = &levels_table;
+	if (SUCCEEDED(status = make_sink(&operations, MEDIASINK_FIXED_STREAMS | MEDIASINK_CAN_PREROLL, &self->sink)) &&
+		FAILED(status = open_sound(wanted, events_of_sink(self->sink), &self->sound)))
+		release(self);
+	if (FAILED(status)) {
+		LocalFree(self);
+		return status;
+	}
+	own_sink(self->sink, self);
+	*out = face_of_sink(self->sink);
+	return S_OK;
+}
+
+static HRESULT make_renderer(IMFAttributes *wanted, IUnknown *with, IUnknown **out) { return MFCreateAudioRenderer(wanted, (IMFMediaSink **)out); }
+static void shut_renderer(IUnknown *sink) { IMFMediaSink_Shutdown((IMFMediaSink *)sink); }
+
+EXPORT HRESULT WINAPI MFCreateAudioRendererActivate(IMFActivate **out)
+{
+	static const maker renderers = {make_renderer, shut_renderer};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return make_activate(NULL, &renderers, NULL, out);
+}
