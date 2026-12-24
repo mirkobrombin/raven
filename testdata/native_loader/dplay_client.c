@@ -192,3 +192,101 @@ static int check_join(void)
 	CHECK(((DPSESSIONDESC2 *)&message)->dwCurrentPlayers == 2 && IsEqualGUID(&((DPSESSIONDESC2 *)&message)->guidInstance, &one.instance));
 	return 0;
 }
+
+static int check_messages(void)
+{
+	DWORD index, id = 0;
+	for (index = 0; index < sizeof bytes; ++index)
+		bytes[index] = index * 7 + (index >> 9);
+	ResetEvent(rings);
+	CHECK(say(plays[0], players[0], players[1], DPSEND_GUARANTEED, "surely") == DP_OK);
+	CHECK(WaitForSingleObject(rings, PATIENCE) == WAIT_OBJECT_0);
+	length = 3;
+	CHECK(IDirectPlayX_Receive(plays[1], &from, &to, DPRECEIVE_ALL, &message, &length) == DPERR_BUFFERTOOSMALL && length == 7);
+	CHECK(take_bytes(plays[1], players[1], players[0], "surely", 7));
+	CHECK(say(plays[1], players[1], players[0], DPSEND_NONGUARANTEED, "maybe") == DP_OK);
+	CHECK(take_bytes(plays[0], players[0], players[1], "maybe", 6));
+	CHECK(say(plays[1], players[1], DPID_ALLPLAYERS, DPSEND_GUARANTEED, "play it") == DP_OK);
+	CHECK(take_bytes(plays[0], players[0], players[1], "play it", 8));
+	CHECK(IDirectPlayX_Send(plays[0], players[0], players[1], 0, bytes, LONG_DATAGRAM) == DP_OK);
+	CHECK(take_bytes(plays[1], players[1], players[0], bytes, LONG_DATAGRAM));
+	CHECK(IDirectPlayX_Send(plays[0], players[0], players[1], DPSEND_GUARANTEED, bytes, LONG_MESSAGE) == DP_OK);
+	CHECK(take_bytes(plays[1], players[1], players[0], bytes, LONG_MESSAGE));
+	CHECK(say(plays[0], players[1], players[0], 0, "not mine") == DPERR_INVALIDPLAYER);
+	CHECK(IDirectPlayX_SendEx(plays[1], players[1], players[0], DPSEND_GUARANTEED | DPSEND_ASYNC, (void *)"later", sizeof "later", 1, 0, &id, &id) == DPERR_PENDING && id);
+	CHECK(take_bytes(plays[0], players[0], players[1], "later", 6));
+	CHECK(take_system(plays[1], players[1], DPSYS_SENDCOMPLETE));
+	return 0;
+}
+
+static int check_groups(void)
+{
+	DPNAME name = {sizeof name};
+	DPCHAT chat = {sizeof chat};
+	DPID group, inner;
+	census all = {0};
+	DWORD size = sizeof message, flags;
+	name.lpszShortNameA = (char *)"Birds";
+	CHECK(IDirectPlayX_CreateGroup(plays[0], &group, &name, (void *)"nest", sizeof "nest", 0) == DP_OK);
+	CHECK(take_system(plays[1], players[1], DPSYS_CREATEPLAYERORGROUP) && message.created.dpId == group && message.created.dwPlayerType == DPPLAYERTYPE_GROUP);
+	CHECK(!lstrcmpW(message.created.dpnName.lpszShortName, L"Birds") && message.created.dwDataSize == 5 && !lstrcmpA(message.created.lpData, "nest"));
+	CHECK(IDirectPlayX_AddPlayerToGroup(plays[0], group, players[0]) == DP_OK && IDirectPlayX_AddPlayerToGroup(plays[0], group, players[1]) == DP_OK);
+	CHECK(take_system(plays[1], players[1], DPSYS_ADDPLAYERTOGROUP) && take_system(plays[1], players[1], DPSYS_ADDPLAYERTOGROUP));
+	CHECK(message.joined.dpIdGroup == group && message.joined.dpIdPlayer == players[1]);
+	CHECK(IDirectPlayX_EnumGroupPlayers(plays[1], group, NULL, count_player, &all, 0) == DP_OK && all.players == 2 && all.far_away == 1);
+	CHECK(say(plays[1], players[1], group, DPSEND_GUARANTEED, "flock") == DP_OK && take_bytes(plays[0], players[0], players[1], "flock", 6));
+	/* The group is made by the other machine and goes with the one it is in. */
+	CHECK(IDirectPlayX_CreateGroupInGroup(plays[1], group, &inner, NULL, NULL, 0, 0) == DP_OK && inner != group);
+	CHECK(take_system(plays[0], players[0], DPSYS_CREATEPLAYERORGROUP) && message.created.dpId == inner && message.created.dpIdParent == group);
+	CHECK(IDirectPlayX_GetGroupParent(plays[0], inner, &to) == DP_OK && to == group);
+	chat.lpszMessage = (WCHAR *)L"caw";
+	CHECK(IDirectPlayX_SendChatMessage(plays[1], players[1], players[0], DPSEND_GUARANTEED, &chat) == DP_OK);
+	CHECK(take_system(plays[0], players[0], DPSYS_CHAT) && message.chat.idFromPlayer == players[1] && !lstrcmpA(message.chat.lpChat->lpszMessageA, "caw"));
+	CHECK(IDirectPlayX_SetPlayerData(plays[1], players[1], (void *)"black", sizeof "black", DPSET_GUARANTEED) == DP_OK);
+	CHECK(take_system(plays[0], players[0], DPSYS_SETPLAYERORGROUPDATA) && message.data.dpId == players[1] && !lstrcmpA(message.data.lpData, "black"));
+	CHECK(IDirectPlayX_GetPlayerData(plays[0], players[1], &message, &size, DPGET_REMOTE) == DP_OK && size == 6);
+	CHECK(IDirectPlayX_SetPlayerData(plays[0], players[1], (void *)"mine", sizeof "mine", DPSET_LOCAL) == DP_OK);
+	size = sizeof message;
+	CHECK(IDirectPlayX_GetPlayerData(plays[0], players[1], &message, &size, DPGET_LOCAL) == DP_OK && size == 5);
+	name.lpszShortName = (WCHAR *)L"Robert";
+	CHECK(IDirectPlayX_SetPlayerName(plays[1], players[1], &name, 0) == DP_OK);
+	CHECK(take_system(plays[0], players[0], DPSYS_SETPLAYERORGROUPNAME) && !lstrcmpA(message.name.dpnName.lpszShortNameA, "Robert"));
+	CHECK(IDirectPlayX_GetPlayerFlags(plays[0], players[0], &flags) == DP_OK && flags == DPPLAYER_LOCAL);
+	CHECK(IDirectPlayX_DestroyGroup(plays[1], group) == DPERR_ACCESSDENIED && IDirectPlayX_DestroyGroup(plays[0], group) == DP_OK);
+	CHECK(take_system(plays[1], players[1], DPSYS_DESTROYPLAYERORGROUP) && take_system(plays[1], players[1], DPSYS_DESTROYPLAYERORGROUP));
+	return 0;
+}
+
+static int check_password(void)
+{
+	DPSESSIONDESC2 about = {sizeof about, DPSESSION_MIGRATEHOST | DPSESSION_KEEPALIVE | DPSESSION_PASSWORDREQUIRED};
+	DPNAME cid = {sizeof cid};
+	search one = {0};
+	census all = {0};
+	about.guidApplication = OUR_GAME;
+	about.dwMaxPlayers = 5;
+	about.dwUser1 = 11;
+	about.dwUser4 = 44;
+	about.lpszSessionNameA = (char *)"Raven";
+	about.lpszPasswordA = (char *)"corvus";
+	CHECK(IDirectPlayX_SetSessionDesc(plays[1], &about, 0) == DPERR_ACCESSDENIED && IDirectPlayX_SetSessionDesc(plays[0], &about, 0) == DP_OK);
+	CHECK(take_system(plays[1], players[1], DPSYS_SETSESSIONDESC) && !lstrcmpW(message.session.dpDesc.lpszPassword, L"corvus"));
+	CHECK((plays[2] = new_play(&IID_IDirectPlay4A)));
+	about.lpszPasswordA = NULL;
+	CHECK(IDirectPlayX_EnumSessions(plays[2], &about, LOOK, find_one, &one, 0) == DP_OK && !one.found);
+	CHECK(IDirectPlayX_EnumSessions(plays[2], &about, LOOK, find_one, &one, DPENUMSESSIONS_PASSWORDREQUIRED) == DP_OK && one.found == 1);
+	about.guidInstance = one.instance;
+	about.lpszPasswordA = (char *)"pica";
+	CHECK(IDirectPlayX_Open(plays[2], &about, DPOPEN_JOIN) == DPERR_INVALIDPASSWORD);
+	about.lpszPasswordA = (char *)"corvus";
+	CHECK(IDirectPlayX_Open(plays[2], &about, DPOPEN_JOIN) == DP_OK);
+	CHECK(IDirectPlayX_EnumPlayers(plays[2], NULL, count_player, &all, 0) == DP_OK && all.players == 2);
+	cid.lpszShortNameA = (char *)"Cid";
+	CHECK(IDirectPlayX_CreatePlayer(plays[2], &players[2], &cid, NULL, NULL, 0, 0) == DP_OK);
+	/* Both of the others learn about the player from its own machine, which only one of them told where they are. */
+	CHECK(take_system(plays[0], players[0], DPSYS_CREATEPLAYERORGROUP) && message.created.dpId == players[2]);
+	CHECK(take_system(plays[1], players[1], DPSYS_CREATEPLAYERORGROUP) && message.created.dpId == players[2]);
+	CHECK(say(plays[1], players[1], players[2], DPSEND_GUARANTEED, "hello Cid") == DP_OK);
+	CHECK(take_bytes(plays[2], players[2], players[1], "hello Cid", 10));
+	return 0;
+}
