@@ -351,3 +351,78 @@ static void tend_streams(session *self)
 		} else
 			link = &one->next;
 }
+
+/* Whether everything that was sent before the end is on its way. */
+static BOOL all_gone(const wire *self)
+{
+	const stream *one;
+	for (one = self->streams; one; one = one->next)
+		if (one->left && !one->dead)
+			return FALSE;
+	return TRUE;
+}
+
+static DWORD WINAPI wire_thread(void *context)
+{
+	session *const self = context;
+	wire *const net = self->net;
+	BYTE *const bytes = make_room(0x10000);
+	BOOL ends = !bytes;
+	DWORD left;
+	while (!ends) {
+		EnterCriticalSection(&self->lock);
+		if (!net->ends) {
+			take_streams(net);
+			read_datagrams(self, net->datagram, bytes);
+			read_datagrams(self, net->hosts, bytes);
+		}
+		tend_streams(self);
+		left = net->ends ? 20 : keep_time(self);
+		/* The streams to machines that only asked are ended after a while. */
+		if (net->streams)
+			left = min(left, KEEP_IDLE);
+		ends = net->ends && (all_gone(net) || (LONG)(GetTickCount() - net->ends_by) >= 0);
+		LeaveCriticalSection(&self->lock);
+		if (!ends)
+			WaitForSingleObject(net->wakes, left);
+	}
+	give_back(bytes);
+	return 0;
+}
+
+void wake_wire(session *self)
+{
+	if (self->net)
+		SetEvent(self->net->wakes);
+}
+
+HRESULT start_wire(session *self)
+{
+	HRESULT status = DP_OK;
+	WSADATA about;
+	wire *made;
+	EnterCriticalSection(&self->lock);
+	if (!self->net) {
+		if (!(made = make_room(sizeof *made)))
+			status = DPERR_OUTOFMEMORY;
+		else if (WSAStartup(MAKEWORD(2, 2), &about)) {
+			give_back(made);
+			status = DPERR_UNAVAILABLE;
+		} else {
+			made->listener = made->datagram = made->hosts = INVALID_SOCKET;
+			made->wakes = CreateEventW(NULL, FALSE, FALSE, NULL);
+			self->net = made;
+			if (!take_ports(made, self->port) || !(made->thread = CreateThread(NULL, 0, wire_thread, self, 0, NULL))) {
+				self->net = NULL;
+				end_socket(&made->listener);
+				end_socket(&made->datagram);
+				CloseHandle(made->wakes);
+				give_back(made);
+				WSACleanup();
+				status = DPERR_NOCONNECTION;
+			}
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
