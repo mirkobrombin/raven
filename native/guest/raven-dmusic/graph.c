@@ -79,3 +79,92 @@ static void drop_entry(entry *entry)
 	LocalFree(entry->channels);
 	LocalFree(entry->types);
 }
+
+static HRESULT WINAPI graph_insert(IDirectMusicGraph *self, IDirectMusicTool *tool, DWORD *channels, DWORD count, LONG place)
+{
+	graph *const mine = of_graph(self);
+	entry made = {.tool = tool, .delivery = DMUS_PMSGF_TOOL_IMMEDIATE}, *grown;
+	DWORD index;
+	if (!tool || (count && !channels))
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	for (index = 0; index < mine->count; ++index)
+		if (mine->entries[index].tool == tool) {
+			LeaveCriticalSection(&mine->lock);
+			return DMUS_E_ALREADY_EXISTS;
+		}
+	grown = LocalAlloc(LPTR, (mine->count + 1) * sizeof *grown);
+	if (!grown || (count && !(made.channels = LocalAlloc(LMEM_FIXED, count * sizeof(DWORD))))) {
+		LocalFree(grown);
+		LeaveCriticalSection(&mine->lock);
+		return E_OUTOFMEMORY;
+	}
+	memcpy(made.channels, channels, count * sizeof(DWORD));
+	made.count = count;
+	IDirectMusicTool_AddRef(tool);
+	IDirectMusicTool_Init(tool, self);
+	if (FAILED(IDirectMusicTool_GetMsgDeliveryType(tool, &made.delivery)))
+		made.delivery = DMUS_PMSGF_TOOL_IMMEDIATE;
+	if (SUCCEEDED(IDirectMusicTool_GetMediaTypeArraySize(tool, &made.type_count)) && made.type_count &&
+		(made.types = LocalAlloc(LPTR, made.type_count * sizeof(DWORD))) && FAILED(IDirectMusicTool_GetMediaTypes(tool, &made.types, made.type_count)))
+		made.type_count = 0;
+	if (!made.types)
+		made.type_count = 0;
+	/* A place below 0 counts from the end. */
+	index = place < 0 ? (DWORD)max((LONG)mine->count + place + 1, 0) : min((DWORD)place, mine->count);
+	memcpy(grown, mine->entries, index * sizeof *grown);
+	grown[index] = made;
+	memcpy(grown + index + 1, mine->entries + index, (mine->count - index) * sizeof *grown);
+	LocalFree(mine->entries);
+	mine->entries = grown;
+	++mine->count;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI graph_get(IDirectMusicGraph *self, DWORD index, IDirectMusicTool **out)
+{
+	graph *const mine = of_graph(self);
+	HRESULT status = DMUS_E_NOT_FOUND;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&mine->lock);
+	if (index < mine->count) {
+		*out = mine->entries[index].tool;
+		IDirectMusicTool_AddRef(*out);
+		status = S_OK;
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI graph_remove(IDirectMusicGraph *self, IDirectMusicTool *tool)
+{
+	graph *const mine = of_graph(self);
+	HRESULT status = DMUS_E_NOT_FOUND;
+	DWORD index;
+	if (!tool)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	for (index = 0; index < mine->count; ++index)
+		if (mine->entries[index].tool == tool) {
+			drop_entry(&mine->entries[index]);
+			memmove(&mine->entries[index], &mine->entries[index + 1], (--mine->count - index) * sizeof(entry));
+			status = S_OK;
+			break;
+		}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static IDirectMusicGraphVtbl graph_table = {IDENTITY(IDirectMusicGraph), graph_stamp, graph_insert, graph_get, graph_remove};
+
+static void destroy_graph(thing *self)
+{
+	graph *const mine = (graph *)self;
+	while (mine->count)
+		drop_entry(&mine->entries[--mine->count]);
+	LocalFree(mine->entries);
+	DeleteCriticalSection(&mine->lock);
+}
