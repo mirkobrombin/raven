@@ -94,3 +94,81 @@ static IUnknownVtbl visitor_table = {visitor_query, visitor_reference, visitor_r
 static IUnknown visitor = {&visitor_table};
 
 /* ---- the topology ---- */
+
+static int add_branch(IMFTopology *topology, IMFMediaSource *source, IMFPresentationDescriptor *presentation, IMFStreamDescriptor *stream, IMFActivate *sink)
+{
+	IMFTopologyNode *from, *to;
+	CHECK(MFCreateTopologyNode(MF_TOPOLOGY_SOURCESTREAM_NODE, &from) == S_OK && MFCreateTopologyNode(MF_TOPOLOGY_OUTPUT_NODE, &to) == S_OK);
+	CHECK(IMFTopologyNode_SetUnknown(from, &MF_TOPONODE_SOURCE, (IUnknown *)source) == S_OK);
+	CHECK(IMFTopologyNode_SetUnknown(from, &MF_TOPONODE_PRESENTATION_DESCRIPTOR, (IUnknown *)presentation) == S_OK);
+	CHECK(IMFTopologyNode_SetUnknown(from, &MF_TOPONODE_STREAM_DESCRIPTOR, (IUnknown *)stream) == S_OK);
+	CHECK(IMFTopologyNode_SetObject(to, (IUnknown *)sink) == S_OK);
+	CHECK(IMFTopology_AddNode(topology, from) == S_OK && IMFTopology_AddNode(topology, to) == S_OK);
+	CHECK(IMFTopologyNode_ConnectOutput(from, 0, to, 0) == S_OK);
+	IMFTopologyNode_Release(from);
+	IMFTopologyNode_Release(to);
+	return 0;
+}
+
+static int make_grabber(IMFActivate **out)
+{
+	IMFMediaType *type;
+	CHECK(MFCreateMediaType(&type) == S_OK);
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
+	CHECK(MFCreateSampleGrabberSinkActivate(type, &grabber, out) == S_OK);
+	IMFMediaType_Release(type);
+	return 0;
+}
+
+static int build(IMFMediaSource *source, IMFTopology **out)
+{
+	IMFPresentationDescriptor *presentation;
+	DWORD count, index;
+	int line;
+	CHECK(MFCreateTopology(out) == S_OK);
+	CHECK(IMFMediaSource_CreatePresentationDescriptor(source, &presentation) == S_OK);
+	CHECK(IMFPresentationDescriptor_GetStreamDescriptorCount(presentation, &count) == S_OK && count == 2);
+	for (index = 0; index < count; ++index) {
+		IMFStreamDescriptor *stream;
+		IMFMediaTypeHandler *handler;
+		IMFActivate *sink;
+		WINBOOL selected;
+		GUID major;
+		CHECK(IMFPresentationDescriptor_GetStreamDescriptorByIndex(presentation, index, &selected, &stream) == S_OK && selected);
+		CHECK(IMFStreamDescriptor_GetMediaTypeHandler(stream, &handler) == S_OK);
+		CHECK(IMFMediaTypeHandler_GetMajorType(handler, &major) == S_OK);
+		IMFMediaTypeHandler_Release(handler);
+		if (IsEqualGUID(&major, &MFMediaType_Audio))
+			CHECK(MFCreateAudioRendererActivate(&sink) == S_OK);
+		else if ((line = make_grabber(&sink)))
+			return line;
+		if ((line = add_branch(*out, source, presentation, stream, sink)))
+			return line;
+		IMFActivate_Release(sink);
+		IMFStreamDescriptor_Release(stream);
+	}
+	IMFPresentationDescriptor_Release(presentation);
+	return 0;
+}
+
+/* ---- playing ---- */
+
+/* Waits for an event of the session; anything that failed ends the wait. */
+static HRESULT wait_for(MediaEventType wanted, UINT32 wanted_state)
+{
+	for (;;) {
+		IMFMediaEvent *event;
+		MediaEventType type = MEUnknown;
+		HRESULT status = S_OK, got = IMFMediaSession_GetEvent(session, 0, &event);
+		UINT32 state = 0;
+		if (FAILED(got))
+			return got;
+		IMFMediaEvent_GetType(event, &type);
+		IMFMediaEvent_GetStatus(event, &status);
+		IMFMediaEvent_GetUINT32(event, &MF_EVENT_TOPOLOGY_STATUS, &state);
+		IMFMediaEvent_Release(event);
+		if (FAILED(status) || (type == wanted && state == wanted_state))
+			return status;
+	}
+}
