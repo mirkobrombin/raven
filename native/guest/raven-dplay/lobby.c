@@ -96,3 +96,81 @@ static HRESULT query_lobby(lobby *self, REFIID iid, void **out)
 	reference_lobby(self);
 	return S_OK;
 }
+
+static HRESULT WINAPI lobby_query(IDirectPlayLobby3 *self, REFIID iid, void **out) { return query_lobby(owner_of(self), iid, out); }
+static ULONG WINAPI lobby_reference(IDirectPlayLobby3 *self) { return reference_lobby(owner_of(self)); }
+static ULONG WINAPI lobby_release(IDirectPlayLobby3 *self) { return release_lobby(owner_of(self)); }
+
+/* ---- addresses ---- */
+
+static HRESULT WINAPI lobby_address(IDirectPlayLobby3 *self, REFGUID provider, REFGUID type, LPCVOID data, DWORD size, LPVOID out, LPDWORD out_size)
+{
+	const DPCOMPOUNDADDRESSELEMENT parts[] = {{DPAID_ServiceProvider, sizeof(GUID), (void *)provider}, {*type, size, (void *)data}};
+	(void)self;
+	return provider && data && out_size ? write_address(parts, 2, out, out_size) : DPERR_INVALIDPARAMS;
+}
+
+static HRESULT WINAPI lobby_compound(IDirectPlayLobby3 *self, LPCDPCOMPOUNDADDRESSELEMENT parts, DWORD count, LPVOID out, LPDWORD size)
+{
+	(void)self;
+	return parts && count && size ? write_address(parts, count, out, size) : DPERR_INVALIDPARAMS;
+}
+
+static HRESULT WINAPI lobby_walk(IDirectPlayLobby3 *self, LPDPENUMADDRESSCALLBACK each, LPCVOID address, DWORD size, LPVOID context)
+{
+	(void)self;
+	return each && address ? walk_address(address, size, each, context) : DPERR_INVALIDPARAMS;
+}
+
+static HRESULT WINAPI lobby_types(IDirectPlayLobby3 *self, LPDPLENUMADDRESSTYPESCALLBACK each, REFGUID provider, LPVOID context, DWORD flags)
+{
+	(void)self;
+	if (!each || !provider)
+		return DPERR_INVALIDPARAMS;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!same(provider, &DPSPGUID_TCPIP))
+		return DPERR_NOSERVICEPROVIDER;
+	each(&DPAID_INet, context, 0);
+	return DP_OK;
+}
+
+/* ---- the applications that installers registered ---- */
+
+static WCHAR *read_value(HKEY key, const WCHAR *name)
+{
+	DWORD size = 0, kind;
+	WCHAR *made;
+	if (RegQueryValueExW(key, name, NULL, &kind, NULL, &size) || (kind != REG_SZ && kind != REG_EXPAND_SZ) || !(made = make_room(size + sizeof *made)))
+		return NULL;
+	if (!RegQueryValueExW(key, name, NULL, &kind, (BYTE *)made, &size))
+		return made;
+	give_back(made);
+	return NULL;
+}
+
+/* Goes on with the next one from `index`, and gives its key and its name. */
+static HKEY next_application(DWORD *index, WCHAR name[256], GUID *identity)
+{
+	HKEY all, one = NULL;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, applications, 0, KEY_READ, &all))
+		return NULL;
+	while (!one) {
+		DWORD size = 256;
+		WCHAR *text;
+		if (RegEnumKeyExW(all, (*index)++, name, &size, NULL, NULL, NULL, NULL))
+			break;
+		if (RegOpenKeyExW(all, name, 0, KEY_READ, &one)) {
+			one = NULL;
+			continue;
+		}
+		text = read_value(one, L"Guid");
+		if (!text || FAILED(CLSIDFromString(text, identity))) {
+			RegCloseKey(one);
+			one = NULL;
+		}
+		give_back(text);
+	}
+	RegCloseKey(all);
+	return one;
+}
