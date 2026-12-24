@@ -407,3 +407,28 @@ SQLRETURN SQL_API SQLBrowseConnectW(SQLHDBC given, SQLWCHAR *text, SQLSMALLINT t
 {
 	return browse(given, text, text_length, out, room, length, TRUE);
 }
+
+SQLRETURN SQL_API SQLDisconnect(SQLHDBC given)
+{
+	connection *const self = enter_line(given);
+	const statement *one;
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!self->connected && !self->browsing)
+		return fail(&self->base, NOT_CONNECTED);
+	for (one = self->statements; one; one = one->next)
+		if (one->progress == NEEDS_DATA)
+			return fail(&self->base, SEQUENCE);
+	if (!HAS(self->base.driver, SQLDisconnect))
+		return fail(&self->base, NO_FUNCTION);
+	/* Statements that the program left open end with the connection; old drivers expect them to be gone. */
+	while (self->statements)
+		if (!SQL_SUCCEEDED(SQLFreeHandle(SQL_HANDLE_STMT, self->statements)))
+			break;
+	result = CALL(self->base.driver, SQLDisconnect)(self->base.real);
+	if (!SQL_SUCCEEDED(result))
+		return leave(&self->base, result);
+	end_line(self);
+	return leave(&self->base, result);
+}
