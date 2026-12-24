@@ -62,3 +62,57 @@ static IDirectPlay8Address *read_device(const view *from, DWORD at)
 	}
 	return made;
 }
+
+HRESULT show_settings(const view *from, DPL_CONNECTION_SETTINGS *out, DWORD *size)
+{
+	static const DWORD places[] = {AT_NAME, AT_PASSWORD, AT_PLAYER, AT_RESERVED};
+	const DWORD devices = number_at(from, AT_DEVICES);
+	const BYTE *pieces[4];
+	DWORD sizes[4], needed, index;
+	void *shown[4];
+	BYTE *at;
+	BOOL fits;
+	if (from->size < AT_DEVICE || devices > (from->size - AT_DEVICE) / 8)
+		return DPNERR_GENERIC;
+	needed = sizeof *out + devices * sizeof(void *);
+	for (index = 0; index < 4; ++index) {
+		if (!piece_at(from, places[index], &pieces[index], &sizes[index]))
+			return DPNERR_GENERIC;
+		needed += (sizes[index] + 7) & ~7u;
+	}
+	fits = *size >= needed;
+	*size = needed;
+	if (!fits)
+		return DPNERR_BUFFERTOOSMALL;
+	at = (BYTE *)((IDirectPlay8Address **)(out + 1) + devices);
+	for (index = 0; index < 4; ++index) {
+		shown[index] = sizes[index] ? memcpy(at, pieces[index], sizes[index]) : NULL;
+		at += (sizes[index] + 7) & ~7u;
+	}
+	*out = (DPL_CONNECTION_SETTINGS){.dwSize = sizeof *out, .dwFlags = number_at(from, AT_FLAGS), .pdp8HostAddress = read_device(from, AT_HOST),
+		.ppdp8DeviceAddresses = devices ? (IDirectPlay8Address **)(out + 1) : NULL, .cNumDeviceAddresses = devices, .pwszPlayerName = shown[2]};
+	out->dpnAppDesc = (DPN_APPLICATION_DESC){.dwSize = sizeof out->dpnAppDesc, .dwFlags = number_at(from, AT_SESSION_FLAGS),
+		.dwMaxPlayers = number_at(from, AT_MOST), .dwCurrentPlayers = number_at(from, AT_PLAYERS), .pwszSessionName = shown[0], .pwszPassword = shown[1],
+		.pvApplicationReservedData = shown[3], .dwApplicationReservedDataSize = sizes[3]};
+	memcpy(&out->dpnAppDesc.guidInstance, from->bytes + AT_INSTANCE, sizeof(GUID));
+	memcpy(&out->dpnAppDesc.guidApplication, from->bytes + AT_APPLICATION, sizeof(GUID));
+	for (index = 0; index < devices; ++index)
+		out->ppdp8DeviceAddresses[index] = read_device(from, AT_DEVICE + index * 8);
+	return DPN_OK;
+}
+
+void drop_addresses(DPL_CONNECTION_SETTINGS *self)
+{
+	DWORD index;
+	if (self->pdp8HostAddress)
+		IDirectPlay8Address_Release(self->pdp8HostAddress);
+	for (index = 0; index < self->cNumDeviceAddresses; ++index)
+		if (self->ppdp8DeviceAddresses[index])
+			IDirectPlay8Address_Release(self->ppdp8DeviceAddresses[index]);
+}
+
+void data_beside(const view *from, const BYTE **data, DWORD *size)
+{
+	if (!piece_at(from, AT_DATA, data, size))
+		*size = 0;
+}
