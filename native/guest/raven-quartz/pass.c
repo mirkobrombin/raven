@@ -94,3 +94,18 @@ PASS_ON(preroll, (IMediaSeeking *self, LONGLONG *out), GetPreroll, out)
 static IMediaSeekingVtbl seeking_table = {seeking_query, seeking_reference, seeking_release, seeking_abilities, seeking_check, seeking_supports,
 	seeking_preferred, seeking_format, seeking_uses, seeking_set_format, seeking_duration, seeking_stop, seeking_current, seeking_convert, seeking_set,
 	seeking_positions, seeking_available, seeking_set_rate, seeking_rate, seeking_preroll};
+
+HRESULT make_pass_through(IUnknown *outer, IPin *input, IUnknown **out)
+{
+	pass *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->inner.lpVtbl = &inner_table;
+	made->seeking.lpVtbl = &seeking_table;
+	make_seconds(&made->position, outer);
+	made->references = 1;
+	made->outer = outer;
+	made->input = input;
+	*out = &made->inner;
+	return S_OK;
+}
