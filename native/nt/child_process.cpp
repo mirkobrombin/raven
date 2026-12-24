@@ -280,6 +280,12 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 		owned.push_back(file);
 		arguments.push_back("--inherit-fd=" + std::to_string(pass(file)));
 	}
+	if (const int file = ::memfd_create("raven-startup", MFD_CLOEXEC); file >= 0) {
+		const auto bytes = serialize_startup(launch.startup);
+		owned.push_back(file);
+		if (::pwrite(file, bytes.data(), bytes.size(), 0) == ssize_t(bytes.size()))
+			arguments.push_back("--startup-fd=" + std::to_string(pass(file)));
+	}
 	// The runtime's messages in the child go where this runtime writes its own, apart from the program's standard error.
 	arguments.push_back("--diagnostics-fd=" + std::to_string(pass(2)));
 	// The child writes its exit code into a file both share.

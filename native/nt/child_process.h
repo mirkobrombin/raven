@@ -1,5 +1,6 @@
 #pragma once
 
+#include "environment.h"
 #include "inherit.h"
 #include "handle_channel.h"
 #include "objects.h"
@@ -123,6 +124,8 @@ struct ChildLaunch {
 	// Handles the child receives under the values they have in the creator; `descriptor` is the creator's host descriptor behind each.
 	std::vector<InheritedHandle> inherited;
 	std::u16string app_user_model_id, activation_uri;
+	// How the creator wants the child to begin; the child gives itself its title.
+	NativeStartup startup;
 };
 
 // Starts the child; null with the Windows error in `error` when the host could not.
