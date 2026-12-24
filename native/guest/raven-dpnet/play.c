@@ -418,3 +418,100 @@ HRESULT session_host(session *self, const DPN_APPLICATION_DESC *about, IDirectPl
 }
 
 /* ---- taking back ---- */
+
+static BOOL take_back_sends(session *self, const operation *what, const line *to, DWORD priorities)
+{
+	BOOL found = FALSE;
+	line *one;
+	int index;
+	for (one = self->lines; one; one = one->next)
+		for (index = 0; index < PRIORITIES && (!to || one == to); ++index) {
+			sending *each = priorities >> index & 1 ? one->waiting[index] : NULL;
+			while (each) {
+				sending *const next = each->next;
+				if (each->kind != SENT_CORE && (!what || each->context == what))
+					found |= take_back(one, each, DPNERR_USERCANCEL);
+				each = next;
+			}
+		}
+	return found;
+}
+
+static void stop_joining(session *self)
+{
+	line *one;
+	join_failed(self, DPNERR_USERCANCEL, NULL, 0);
+	for (one = self->lines; one; one = one->next)
+		cut_line(one);
+	SetEvent(self->wakes);
+}
+
+static HRESULT cancel_one(session *self, DPNHANDLE handle)
+{
+	operation *const what = operation_of(self, handle);
+	search *one;
+	if (!what)
+		return DPNERR_INVALIDHANDLE;
+	switch (what->kind) {
+	case DOES_ENUMERATE:
+		for (one = self->searches; one && one->what != what; one = one->next)
+			;
+		if (one)
+			end_search(self, one, DPNERR_USERCANCEL);
+		return DPN_OK;
+	case DOES_CONNECT:
+		stop_joining(self);
+		return DPN_OK;
+	case DOES_SEND: return take_back_sends(self, what, NULL, 7) ? DPN_OK : DPNERR_CANNOTCANCEL;
+	default: return DPNERR_CANNOTCANCEL;
+	}
+}
+
+HRESULT session_cancel(session *self, DPNHANDLE handle, DWORD flags)
+{
+	const entry *to;
+	DWORD priorities;
+	EnterCriticalSection(&self->lock);
+	if (!self->handler)
+		return leave(self, DPNERR_UNINITIALIZED);
+	if (flags & DPNCANCEL_PLAYER_SENDS) {
+		priorities = flags & 0x70000 ? (flags >> 16 & 7) : 7;
+		if (!(to = player_of(self, handle)))
+			return leave(self, DPNERR_INVALIDPLAYER);
+		if (to->line)
+			take_back_sends(self, NULL, to->line, priorities);
+		return leave(self, DPN_OK);
+	}
+	if (!flags)
+		return leave(self, cancel_one(self, handle));
+	if (flags & (DPNCANCEL_ENUM | DPNCANCEL_ALL_OPERATIONS))
+		while (self->searches)
+			end_search(self, self->searches, DPNERR_USERCANCEL);
+	if (flags & (DPNCANCEL_CONNECT | DPNCANCEL_ALL_OPERATIONS) && self->joins)
+		stop_joining(self);
+	if (flags & (DPNCANCEL_SEND | DPNCANCEL_ALL_OPERATIONS))
+		take_back_sends(self, NULL, NULL, 7);
+	return leave(self, DPN_OK);
+}
+
+HRESULT session_queue(session *self, DPNID to, DWORD *messages, DWORD *bytes, DWORD flags)
+{
+	/* The bits of the priorities, in the order that the lines have them. */
+	const DWORD asked = (flags & DPNGETSENDQUEUEINFO_PRIORITY_HIGH ? 1 : 0) | (flags & DPNGETSENDQUEUEINFO_PRIORITY_NORMAL ? 2 : 0) |
+		(flags & DPNGETSENDQUEUEINFO_PRIORITY_LOW ? 4 : 0);
+	DWORD count = 0, size = 0;
+	const entry *one;
+	if (!messages && !bytes)
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	one = self->role == IS_CLIENT ? self->host : player_of(self, to);
+	if (!one)
+		return leave(self, self->own ? DPNERR_INVALIDPLAYER : DPNERR_NOCONNECTION);
+	if (one->line)
+		count_waiting(one->line, asked ? asked : 7, &count, &size);
+	if (messages)
+		*messages = count;
+	if (bytes)
+		*bytes = size;
+	return leave(self, DPN_OK);
+}
