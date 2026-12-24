@@ -182,3 +182,98 @@ static HRESULT hand_band(band *band, IDirectMusicBand **out)
 	thing_reference(&band->thing);
 	return S_OK;
 }
+
+static HRESULT WINAPI style_band(IDirectMusicStyle8 *self, WCHAR *name, IDirectMusicBand **out)
+{
+	const style *const mine = of_style(self);
+	DWORD index;
+	if (!name || !out)
+		return E_POINTER;
+	for (index = 0; index < mine->band_count; ++index)
+		if (!lstrcmpW(mine->bands[index]->thing.about.wszName, name))
+			return hand_band(mine->bands[index], out);
+	return hand_band(NULL, out);
+}
+
+static HRESULT WINAPI style_name_band(IDirectMusicStyle8 *self, DWORD index, WCHAR *out)
+{
+	return index < of_style(self)->band_count ? name_out(of_style(self)->bands[index]->thing.about.wszName, out) : S_FALSE;
+}
+
+static HRESULT WINAPI style_usual_band(IDirectMusicStyle8 *self, IDirectMusicBand **out)
+{
+	return out ? hand_band(of_style(self)->band_count ? of_style(self)->bands[0] : NULL, out) : E_POINTER;
+}
+
+static const pattern *motif_at(const style *self, DWORD number)
+{
+	DWORD index;
+	for (index = 0; index < self->pattern_count; ++index)
+		if (self->patterns[index].motif && !number--)
+			return &self->patterns[index];
+	return NULL;
+}
+
+static HRESULT WINAPI style_name_motif(IDirectMusicStyle8 *self, DWORD index, WCHAR *out)
+{
+	const pattern *const found = motif_at(of_style(self), index);
+	return found ? name_out(found->name, out) : S_FALSE;
+}
+
+typedef struct {
+	MUSIC_TIME time;
+	style *style;
+	/* The pattern of a motif; NULL lets the commands of the segment choose. */
+	const pattern *pattern;
+} style_item;
+
+static HRESULT WINAPI style_motif(IDirectMusicStyle8 *self, WCHAR *name, IDirectMusicSegment **out)
+{
+	style *const mine = of_style(self);
+	style_item item = {0, mine, NULL};
+	IDirectMusicTrack *track;
+	segment *made;
+	DWORD index;
+	if (!name || !out)
+		return E_POINTER;
+	*out = NULL;
+	for (index = 0; (item.pattern = motif_at(mine, index)) && lstrcmpW(item.pattern->name, name); ++index)
+		;
+	if (!item.pattern)
+		return S_FALSE;
+	if (!(made = make_segment()))
+		return E_OUTOFMEMORY;
+	made->length = length_of(item.pattern);
+	made->repeats = item.pattern->settings.dwRepeats;
+	made->start = item.pattern->settings.mtPlayStart;
+	made->loop_start = item.pattern->settings.mtLoopStart;
+	made->loop_end = item.pattern->settings.mtLoopEnd;
+	made->resolution = item.pattern->settings.dwResolution;
+	if (item.pattern->band && (track = make_track(&CLSID_DirectMusicBandTrack))) {
+		const band_item first = {0, 0, item.pattern->band};
+		thing_reference(&first.band->thing);
+		add_item(track, &first);
+		add_track(made, track, 1, DMUS_TRACKCONFIG_DEFAULT);
+		IDirectMusicTrack_Release(track);
+	}
+	if ((track = make_track(&CLSID_DirectMusicStyleTrack))) {
+		thing_reference(&mine->thing);
+		add_item(track, &item);
+		add_track(made, track, 1, DMUS_TRACKCONFIG_DEFAULT);
+		IDirectMusicTrack_Release(track);
+	}
+	*out = (IDirectMusicSegment *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI style_usual_map(IDirectMusicStyle8 *self, IDirectMusicChordMap **out)
+{
+	(void)self;
+	return out ? (*out = NULL, S_FALSE) : E_POINTER;
+}
+
+static HRESULT WINAPI style_name_map(IDirectMusicStyle8 *self, DWORD index, WCHAR *out)
+{
+	(void)self, (void)index, (void)out;
+	return S_FALSE;
+}
