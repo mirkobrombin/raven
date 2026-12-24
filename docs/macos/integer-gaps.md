@@ -4,7 +4,7 @@ Which instructions `translates()` refuses in code that can run, grouped by mnemo
 contain each group: the code paths each gap blocks, and the groups translated since. Labels are those of
 [translation.md](translation.md): **PROVEN** (a command produced the result), **INFERRED** (derived; the missing check is named),
 **NOT verified**. The census is of the translator at `29944434` (translator_version 23); [What is translated now](#what-is-translated-now)
-is at `a3d7075a` (translator_version 31). MacBook Air M5, macOS 27.2.1, llvm-mingw 20261104.
+is at `a3d7075a` (translator_version 31), its groups 6 to 8 at translator_version 41. MacBook Air M5, macOS 27.2.1, llvm-mingw 20261104.
 
 ## How it is counted
 
@@ -216,7 +216,7 @@ PREFETCHW in leaf 0x80000001 ECX bits 0 and 8 (`467fd870`, `a7f15c88`, `1102c13e
   register, flag and byte as before (PROVEN by seven fault cases). It counts as a reader of every flag, as `div` does. The EPYC
   raises #GP (trap 13) at each of the 15 offsets, with and without `lock`, rip at the instruction and RAX, RBX, RCX and RDX as
   before (PROVEN, the same probe). Rosetta does not: without `lock` it runs the instruction, with it it raises SIGBUS (PROVEN at
-  offsets 1, 4, 8 and 15).
+  offsets 1, 4, 8 and 15, another program that is not in this repository).
 - **Between vCPUs** (`hvf_locked`, PROVEN): a million additions to both halves lose none against the same from the other vCPU, with a
   RIP-relative operand, nor against `lock add` on the low half, on the high half or across both; nor against 20000 split `lock add`
   at offset 12, which stop the other vCPU. A plain `add` on the high half loses some. As a fence between a
