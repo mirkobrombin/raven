@@ -277,3 +277,101 @@ static HRESULT WINAPI style_name_map(IDirectMusicStyle8 *self, DWORD index, WCHA
 	(void)self, (void)index, (void)out;
 	return S_FALSE;
 }
+
+static HRESULT WINAPI style_map(IDirectMusicStyle8 *self, WCHAR *name, IDirectMusicChordMap **out)
+{
+	(void)name;
+	return style_usual_map(self, out);
+}
+
+static void signature_of(const style *self, DMUS_TIMESIGNATURE *out)
+{
+	out->mtTime = 0;
+	out->bBeatsPerMeasure = self->about.timeSig.bBeatsPerMeasure;
+	out->bBeat = self->about.timeSig.bBeat;
+	out->wGridsPerBeat = self->about.timeSig.wGridsPerBeat;
+}
+
+static HRESULT WINAPI style_signature(IDirectMusicStyle8 *self, DMUS_TIMESIGNATURE *out)
+{
+	if (!out)
+		return E_POINTER;
+	signature_of(of_style(self), out);
+	return S_OK;
+}
+
+/* What a command asks of a pattern, as bits; an ordinary groove is none of them. */
+static WORD embellishment_of(BYTE command)
+{
+	switch (command) {
+	case DMUS_COMMANDT_FILL: return 1;
+	case DMUS_COMMANDT_INTRO: return 2;
+	case DMUS_COMMANDT_BREAK: return 4;
+	case DMUS_COMMANDT_END: return 8;
+	case DMUS_COMMANDT_ENDANDINTRO: return 10;
+	default: return 0;
+	}
+}
+
+static BOOL pattern_fits(const pattern *self, WORD embellishment, DWORD level)
+{
+	return !self->motif && (embellishment ? self->about.wEmbellishment & embellishment : !self->about.wEmbellishment) &&
+		level >= self->about.bGrooveBottom && level <= self->about.bGrooveTop;
+}
+
+static HRESULT WINAPI style_embellishment(IDirectMusicStyle8 *self, DWORD type, DWORD level, DWORD *shortest, DWORD *longest)
+{
+	const style *const mine = of_style(self);
+	DWORD index;
+	if (!shortest || !longest)
+		return E_POINTER;
+	*shortest = *longest = 0;
+	for (index = 0; index < mine->pattern_count; ++index) {
+		const DWORD measures = mine->patterns[index].about.wNbrMeasures;
+		if (!pattern_fits(&mine->patterns[index], embellishment_of((BYTE)type), level))
+			continue;
+		*shortest = *shortest ? min(*shortest, measures) : measures;
+		*longest = max(*longest, measures);
+	}
+	return *longest ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI style_tempo(IDirectMusicStyle8 *self, double *out) { return out ? (*out = of_style(self)->about.dblTempo, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI style_name_pattern(IDirectMusicStyle8 *self, DWORD number, DWORD type, WCHAR *out)
+{
+	const style *const mine = of_style(self);
+	DWORD index;
+	for (index = 0; index < mine->pattern_count; ++index)
+		if (mine->patterns[index].motif == (type == DMUS_STYLET_MOTIF) && !number--)
+			return name_out(mine->patterns[index].name, out);
+	return S_FALSE;
+}
+
+static IDirectMusicStyle8Vtbl style_table = {IDENTITY(IDirectMusicStyle8), style_band, style_name_band, style_usual_band, style_name_motif, style_motif,
+	style_usual_map, style_name_map, style_map, style_signature, style_embellishment, style_tempo, style_name_pattern};
+
+static void destroy_style(thing *self) { empty_style((style *)self); }
+
+static const IID *const style_faces[] = {&IID_IDirectMusicStyle, &IID_IDirectMusicStyle8, NULL};
+static const kind style_object = {&CLSID_DirectMusicStyle, style_faces, load_style, destroy_style, NULL};
+
+HRESULT new_style(REFIID iid, void **out) { return hand_out(new_thing(sizeof(style), &style_object, &style_table), iid, out); }
+
+/* ---- the track ---- */
+
+/* The pattern that a state plays now. */
+typedef struct {
+	const pattern *pattern;
+	style *style;
+	MUSIC_TIME from, to;
+	/* The variation of each part, for the first 64 of them. */
+	BYTE variations[64];
+	DWORD seed;
+} performing;
+
+static DWORD roll(performing *self, DWORD count)
+{
+	self->seed = self->seed * 1103515245 + 12345;
+	return count ? (self->seed >> 16) % count : 0;
+}
