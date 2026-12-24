@@ -274,3 +274,100 @@ static HRESULT WINAPI client_query(IDirectPlay8LobbyClient *face, REFIID iid, vo
 {
 	return query(of_client(face), &IID_IDirectPlay8LobbyClient, iid, out);
 }
+
+static ULONG WINAPI client_reference(IDirectPlay8LobbyClient *face) { return InterlockedIncrement(&of_client(face)->references); }
+static ULONG WINAPI client_release(IDirectPlay8LobbyClient *face) { return release(of_client(face)); }
+
+static HRESULT WINAPI client_initialize(IDirectPlay8LobbyClient *face, void *user, PFNDPNMESSAGEHANDLER handler, DWORD flags)
+{
+	(void)flags;
+	return initialize(of_client(face), user, handler);
+}
+
+static HRESULT WINAPI client_list(IDirectPlay8LobbyClient *face, GUID *application, BYTE *out, DWORD *size, DWORD *count, DWORD flags)
+{
+	(void)flags;
+	return of_client(face)->shared.handler ? list_programs(application, out, size, count) : DPNERR_UNINITIALIZED;
+}
+
+static HANDLE reach_waiting(const GUID *application)
+{
+	WCHAR name[MAX_PATH + 40];
+	return find_waiting(application, name) ? CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL) :
+		INVALID_HANDLE_VALUE;
+}
+
+static HRESULT launch(const GUID *application, DWORD patience, HANDLE *pipe)
+{
+	const DWORD began = GetTickCount();
+	WCHAR name[MAX_PATH + 40];
+	PROCESS_INFORMATION started;
+	BOOL launcher;
+	const HRESULT status = start_program(application, &started, &launcher);
+	if (FAILED(status))
+		return status;
+	pipe_of_process(started.dwProcessId, name);
+	*pipe = launcher ? INVALID_HANDLE_VALUE : new_pipe(name);
+	ResumeThread(started.hThread);
+	CloseHandle(started.hThread);
+	if (*pipe != INVALID_HANDLE_VALUE && !joined(*pipe, started.hProcess, patience)) {
+		CloseHandle(*pipe);
+		*pipe = INVALID_HANDLE_VALUE;
+	}
+	/* A launcher starts the program itself, which then waits. */
+	while (launcher && (*pipe = reach_waiting(application)) == INVALID_HANDLE_VALUE && GetTickCount() - began < patience)
+		Sleep(50);
+	CloseHandle(started.hProcess);
+	return *pipe == INVALID_HANDLE_VALUE ? DPNERR_TIMEDOUT : DPN_OK;
+}
+
+static HRESULT WINAPI client_connect(IDirectPlay8LobbyClient *face, DPL_CONNECT_INFO *about, void *context, DPNHANDLE *handle, DWORD patience, DWORD flags)
+{
+	lobby *const self = of_client(face);
+	HANDLE pipe = INVALID_HANDLE_VALUE;
+	HRESULT status = DPNERR_DOESNOTEXIST;
+	letter made;
+	seat *one;
+	(void)flags;
+	if (!about || !handle)
+		return DPNERR_INVALIDPOINTER;
+	if (about->dwSize != sizeof *about || (about->dwLobbyConnectDataSize && !about->pvLobbyConnectData))
+		return DPNERR_INVALIDPARAM;
+	*handle = 0;
+	if (!self->shared.handler)
+		return DPNERR_UNINITIALIZED;
+	if (!(about->dwFlags & DPLCONNECT_LAUNCHNEW))
+		pipe = reach_waiting(&about->guidApplication);
+	if (pipe == INVALID_HANDLE_VALUE && about->dwFlags & (DPLCONNECT_LAUNCHNEW | DPLCONNECT_LAUNCHNOTFOUND))
+		status = launch(&about->guidApplication, patience ? patience : INFINITE, &pipe);
+	if (pipe == INVALID_HANDLE_VALUE)
+		return status;
+	if (!(one = new_seat(&self->shared, pipe, context)))
+		return DPNERR_OUTOFMEMORY;
+	start_letter(&made, LOBBY_CONNECTS);
+	put_settings(&made, about->pdplConnectionSettings, about->pvLobbyConnectData, about->dwLobbyConnectDataSize);
+	if (SUCCEEDED(status = send_to_seat(one, &made))) {
+		*handle = one->handle;
+		EnterCriticalSection(&self->shared.lock);
+		if (!one->settings && about->pdplConnectionSettings && (one->settings = copy_bytes(made.bytes, made.size)))
+			one->settings_size = made.size;
+		LeaveCriticalSection(&self->shared.lock);
+	}
+	drop_letter(&made);
+	leave_seat(one);
+	return status;
+}
+
+static HRESULT WINAPI client_send(IDirectPlay8LobbyClient *face, DPNHANDLE handle, BYTE *bytes, DWORD size, DWORD flags)
+{
+	(void)flags;
+	return send_data(&of_client(face)->shared, handle, bytes, size);
+}
+
+static HRESULT WINAPI client_leave(IDirectPlay8LobbyClient *face, DPNHANDLE handle, DWORD flags)
+{
+	(void)flags;
+	return of_client(face)->shared.handler ? close_seat(&of_client(face)->shared, handle) : DPNERR_UNINITIALIZED;
+}
+
+static HRESULT WINAPI client_close(IDirectPlay8LobbyClient *face, DWORD flags) { return (void)flags, close_lobby(of_client(face)); }
