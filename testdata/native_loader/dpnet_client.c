@@ -88,3 +88,100 @@ static void forget(ear *self)
 	self->count = 0;
 	LeaveCriticalSection(&self->lock);
 }
+
+static HRESULT WINAPI hear(void *context, DWORD kind, void *message)
+{
+	ear *const self = context;
+	switch (kind) {
+	case DPN_MSGID_CREATE_PLAYER: {
+		DPNMSG_CREATE_PLAYER *const one = message;
+		one->pvPlayerContext = (void *)(ULONG_PTR)(one->dpnidPlayer ^ 0x55);
+		note(self, (event){kind, .id = one->dpnidPlayer}, NULL);
+		break;
+	}
+	case DPN_MSGID_DESTROY_PLAYER: {
+		const DPNMSG_DESTROY_PLAYER *const one = message;
+		note(self, (event){kind, one->dwReason, .id = one->dpnidPlayer, .context = one->pvPlayerContext}, NULL);
+		break;
+	}
+	case DPN_MSGID_CREATE_GROUP: {
+		const DPNMSG_CREATE_GROUP *const one = message;
+		note(self, (event){kind, one->dpnidOwner, .id = one->dpnidGroup, .context = one->pvGroupContext}, NULL);
+		break;
+	}
+	case DPN_MSGID_DESTROY_GROUP: {
+		const DPNMSG_DESTROY_GROUP *const one = message;
+		note(self, (event){kind, one->dwReason, .id = one->dpnidGroup}, NULL);
+		break;
+	}
+	case DPN_MSGID_ADD_PLAYER_TO_GROUP:
+	case DPN_MSGID_REMOVE_PLAYER_FROM_GROUP: {
+		const DPNMSG_ADD_PLAYER_TO_GROUP *const one = message;
+		note(self, (event){kind, one->dpnidGroup, .id = one->dpnidPlayer}, NULL);
+		break;
+	}
+	case DPN_MSGID_ENUM_HOSTS_QUERY: {
+		DPNMSG_ENUM_HOSTS_QUERY *const one = message;
+		if (one->dwReceivedDataSize != sizeof greeting || lstrcmpA(one->pvReceivedData, greeting) || one->dwMaxResponseDataSize < sizeof answer)
+			return DPNERR_GENERIC;
+		one->pvResponseData = answer;
+		one->dwResponseDataSize = sizeof answer;
+		break;
+	}
+	case DPN_MSGID_ENUM_HOSTS_RESPONSE: {
+		const DPNMSG_ENUM_HOSTS_RESPONSE *const one = message;
+		if (one->pApplicationDescription->pwszSessionName && !lstrcmpW(one->pApplicationDescription->pwszSessionName, session_name)) {
+			DWORD port = 0, size = sizeof port, type;
+			IDirectPlay8Address_GetComponentByName(one->pAddressSender, DPNA_KEY_PORT, &port, &size, &type);
+			note(self, (event){kind, port, one->dwResponseDataSize, one->pApplicationDescription->dwCurrentPlayers, .context = one->pvUserContext}, one->pvResponseData);
+		}
+		break;
+	}
+	case DPN_MSGID_INDICATE_CONNECT: {
+		DPNMSG_INDICATE_CONNECT *const one = message;
+		if (one->dwUserConnectDataSize != sizeof hello || lstrcmpA(one->pvUserConnectData, hello))
+			return DPNERR_GENERIC;
+		one->pvReplyData = welcome;
+		one->dwReplyDataSize = sizeof welcome;
+		break;
+	}
+	case DPN_MSGID_CONNECT_COMPLETE: {
+		const DPNMSG_CONNECT_COMPLETE *const one = message;
+		self->own = one->dpnidLocal;
+		note(self, (event){kind, one->hAsyncOp, one->dwApplicationReplyDataSize, one->dpnidLocal, one->hResultCode, one->pvUserContext}, one->pvApplicationReplyData);
+		break;
+	}
+	case DPN_MSGID_ASYNC_OP_COMPLETE: {
+		const DPNMSG_ASYNC_OP_COMPLETE *const one = message;
+		note(self, (event){kind, one->hAsyncOp, .status = one->hResultCode, .context = one->pvUserContext}, NULL);
+		break;
+	}
+	case DPN_MSGID_SEND_COMPLETE: {
+		const DPNMSG_SEND_COMPLETE *const one = message;
+		note(self, (event){kind, one->hAsyncOp, .status = one->hResultCode, .context = one->pvUserContext}, NULL);
+		break;
+	}
+	case DPN_MSGID_RECEIVE: {
+		const DPNMSG_RECEIVE *const one = message;
+		DWORD index, sum = 0;
+		for (index = 0; index < one->dwReceiveDataSize; ++index)
+			sum = sum * 31 + one->pReceiveData[index];
+		note(self, (event){kind, sum, one->dwReceiveDataSize, one->dpnidSender, (HRESULT)one->dwReceiveFlags, one->pvPlayerContext}, one->pReceiveData);
+		/* The one that begins with a K is kept for a while. */
+		if (one->dwReceiveDataSize && *one->pReceiveData == 'K') {
+			kept = one->hBufferHandle;
+			return DPNSUCCESS_PENDING;
+		}
+		break;
+	}
+	case DPN_MSGID_HOST_MIGRATE: note(self, (event){kind, .id = ((const DPNMSG_HOST_MIGRATE *)message)->dpnidNewHost}, NULL); break;
+	case DPN_MSGID_PEER_INFO: note(self, (event){kind, .id = ((const DPNMSG_PEER_INFO *)message)->dpnidPeer}, NULL); break;
+	case DPN_MSGID_TERMINATE_SESSION: {
+		const DPNMSG_TERMINATE_SESSION *const one = message;
+		note(self, (event){kind, .size = one->dwTerminateDataSize, .status = one->hResultCode}, one->pvTerminateData);
+		break;
+	}
+	default: note(self, (event){kind}, NULL); break;
+	}
+	return DPN_OK;
+}
