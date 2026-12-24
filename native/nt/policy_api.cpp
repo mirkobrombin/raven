@@ -321,6 +321,10 @@ void register_refusals(ApiRegistry &registry)
 	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"InitiateSystemShutdownW", 5}, {"InitiateSystemShutdownA", 5}, {"InitiateSystemShutdownExW", 6},
 			{"InitiateSystemShutdownExA", 6}})
 		registry.add(name, count, [](ApiCall &call) { call.fail(error_access_denied); });
+	registry.add("ExitWindowsEx", 2, [](ApiCall &call) { call.fail(error_access_denied); });
+	// Nor does it name the host's volumes.
+	for (const char *name : {"SetVolumeLabelW", "SetVolumeLabelA"})
+		registry.add(name, 2, [](ApiCall &call) { call.fail(error_access_denied); });
 	for (const char *name : {"AbortSystemShutdownW", "AbortSystemShutdownA"})
 		registry.add(name, 1, [](ApiCall &call) { call.fail(error_no_shutdown_in_progress); });
 	// There is no other account to log on as.

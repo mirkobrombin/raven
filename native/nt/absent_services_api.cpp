@@ -48,6 +48,11 @@ constexpr Answer answers[] = {
 	// No network drive or printer is connected.
 	{"WNetGetResourceParentW", 3, no_network, no_network}, {"WNetGetResourceInformationW", 4, no_network, no_network}, {"WNetAddConnection3W", 5, no_network, no_network},
 	{"WNetCancelConnectionW", 2, not_connected, not_connected}, {"WNetConnectionDialog", 2, no_network, no_network}, {"WNetDisconnectDialog", 2, no_network, no_network},
+	{"WNetGetResourceParentA", 3, no_network, no_network}, {"WNetGetResourceInformationA", 4, no_network, no_network}, {"WNetAddConnectionW", 3, no_network, no_network},
+	{"WNetAddConnectionA", 3, no_network, no_network}, {"WNetAddConnection2W", 4, no_network, no_network}, {"WNetAddConnection2A", 4, no_network, no_network},
+	{"WNetAddConnection3A", 5, no_network, no_network}, {"WNetUseConnectionW", 8, no_network, no_network}, {"WNetUseConnectionA", 8, no_network, no_network},
+	{"WNetCancelConnectionA", 2, not_connected, not_connected}, {"WNetCancelConnection2W", 3, not_connected, not_connected},
+	{"WNetCancelConnection2A", 3, not_connected, not_connected},
 	// There is no modem and no phone book.
 	{"RasDialW", 6, no_phone_book}, {"RasHangUpW", 1, no_error}, {"RasGetEntryDialParamsW", 3, no_such_entry}, {"RasSetEntryDialParamsW", 3, no_such_entry},
 	{"RasCreatePhonebookEntryW", 2, no_phone_book}, {"RasEditPhonebookEntryW", 3, no_phone_book}, {"RasGetAutodialAddressW", 5, 2}, {"RasSetAutodialAddressW", 5, access_denied},
