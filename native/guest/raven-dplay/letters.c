@@ -96,3 +96,94 @@ static void put_count(letter *self, DWORD value)
 	const DWORD width = width_of(value);
 	put(self, &value, width == 3 ? 4 : width);
 }
+
+enum { HAS_BRIEF = 1, HAS_FORMAL = 2, HAS_PARENT = 0x100 };
+
+static void put_brief(letter *self, const member *one, BOOL shortcuts)
+{
+	const DWORD data = shortcuts ? 0 : one->data[0].size, places = shortcuts || one->group ? 0 : 2 * sizeof(SOCKADDR_IN);
+	const DWORD players = shortcuts ? 0 : one->players.count, links = shortcuts ? one->shortcuts.count : 0;
+	const WCHAR *const brief = shortcuts ? NULL : one->names[0], *const formal = shortcuts ? NULL : one->names[1];
+	const DWORD mask = (brief ? HAS_BRIEF : 0) | (formal ? HAS_FORMAL : 0) | width_of(places) << 2 | width_of(data) << 4 | width_of(players) << 6 |
+		(one->parent ? HAS_PARENT : 0) | width_of(links) << 9;
+	put_number(self, 16);
+	put_number(self, one->flags);
+	put_number(self, one->id);
+	put_number(self, mask);
+	put_number(self, one->flags & IS_SYSTEM ? one->version : one->machine);
+	put_text(self, brief);
+	put_text(self, formal);
+	put_count(self, data);
+	put(self, one->data[0].bytes, data);
+	put_count(self, places);
+	if (places)
+		put_places(self, one);
+	put_count(self, players);
+	put(self, one->players.ids, players * sizeof(DWORD));
+	if (one->parent)
+		put_number(self, one->parent);
+	put_count(self, links);
+	put(self, one->shortcuts.ids, links * sizeof(DWORD));
+}
+
+void put_about(letter *self, const session *owner)
+{
+	const DPSESSIONDESC2 *const about = &owner->about;
+	const DWORD head[2] = {80, about->dwFlags}, tail[10] = {about->dwMaxPlayers, count_players((session *)owner), 0, 0, about->dwReserved1,
+		about->dwReserved2, about->dwUser1, about->dwUser2, about->dwUser3, about->dwUser4};
+	put(self, head, sizeof head);
+	put(self, &about->guidInstance, sizeof(GUID));
+	put(self, &about->guidApplication, sizeof(GUID));
+	put(self, tail, sizeof tail);
+}
+
+/* In a session of clients and a server, each client only knows the machine of the server and its server player. */
+static BOOL goes_along(const session *owner, const member *one, DWORD except)
+{
+	if (one->awaited || one->id == except || one->machine == except)
+		return FALSE;
+	return !(owner->about.dwFlags & DPSESSION_CLIENTSERVER) || one->id == DPID_SERVERPLAYER || ((one->flags & IS_SYSTEM) && (one->flags & IS_HOST));
+}
+
+void put_roster(letter *self, session *owner, DWORD except)
+{
+	const BOOL full = (owner->about.dwFlags & DPSESSION_CLIENTSERVER) != 0;
+	DWORD counts[3] = {0}, at, kind;
+	const member *one;
+	start_letter(self, full ? PLAYERS_REPLY : ROSTER);
+	at = put_number(self, 0);
+	for (kind = 0; kind < 6; ++kind)
+		put_number(self, 0);
+	set_number(self, at + 16, self->size - HEAD);
+	put_about(self, owner);
+	set_number(self, at + 20, put_text(self, owner->name));
+	set_number(self, at + 24, put_text(self, owner->password));
+	set_number(self, at + 8, self->size - HEAD);
+	/* Players, then groups, then the groups that have others linked into them. */
+	for (kind = 0; kind < (full ? 2 : 3); ++kind)
+		for (one = owner->members; one; one = one->next) {
+			if (one->group != (kind > 0) || !goes_along(owner, one, except) || (kind == 2 && !one->shortcuts.count))
+				continue;
+			++counts[kind];
+			if (full)
+				put_member(self, owner, one);
+			else
+				put_brief(self, one, kind == 2);
+		}
+	set_number(self, at, counts[0]);
+	set_number(self, at + 4, counts[1]);
+	set_number(self, at + 12, counts[2]);
+}
+
+/* ---- reading ---- */
+
+const void *part(const received *self, DWORD at, DWORD size) { return size <= self->size && at <= self->size - size ? self->bytes + at : NULL; }
+
+DWORD number(const received *self, DWORD at)
+{
+	const void *const place = part(self, at, sizeof(DWORD));
+	DWORD value = 0;
+	if (place)
+		memcpy(&value, place, sizeof value);
+	return value;
+}
