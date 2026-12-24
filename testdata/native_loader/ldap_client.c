@@ -74,3 +74,95 @@ static int read_message(visitor *self, BYTE *out, int room)
 	}
 	return size <= room - head && read_whole(self->socket, out + head, size) ? head + size : 0;
 }
+
+static void answer(visitor *self, BerElement *what)
+{
+	struct berval *bytes;
+	if (ber_flatten(what, &bytes) == 0) {
+		if (self->signs) {
+			SecPkgContext_Sizes sizes;
+			BYTE out[4096];
+			SecBuffer parts[2] = {{0, SECBUFFER_TOKEN, out + 4}, {bytes->bv_len, SECBUFFER_DATA, NULL}};
+			SecBufferDesc all = {SECBUFFER_VERSION, 2, parts};
+			DWORD whole;
+			QueryContextAttributesW(&self->context, SECPKG_ATTR_SIZES, &sizes);
+			parts[0].cbBuffer = sizes.cbMaxSignature;
+			parts[1].pvBuffer = out + 4 + sizes.cbMaxSignature;
+			memcpy(parts[1].pvBuffer, bytes->bv_val, bytes->bv_len);
+			MakeSignature(&self->context, 0, &all, 0);
+			whole = sizes.cbMaxSignature + bytes->bv_len;
+			out[0] = out[1] = 0;
+			out[2] = (BYTE)(whole >> 8);
+			out[3] = (BYTE)whole;
+			send(self->socket, (char *)out, whole + 4, 0);
+		} else {
+			/* In two pieces, as networks bring them. */
+			send(self->socket, bytes->bv_val, 5, 0);
+			send(self->socket, bytes->bv_val + 5, bytes->bv_len - 5, 0);
+		}
+		ber_bvfree(bytes);
+	}
+	ber_free(what, 1);
+}
+
+static void result(visitor *self, int id, ULONG kind, int code, const char *said)
+{
+	BerElement *const out = ber_alloc_t(DER);
+	ber_printf(out, "{it{ess}}", id, kind, code, "", said);
+	answer(self, out);
+}
+
+/* ---- its answers ---- */
+
+static void answer_bind(visitor *self, int id, BerElement *from)
+{
+	int version;
+	char *name = NULL, *way = NULL;
+	struct berval *secret = NULL;
+	ULONG tag, size;
+	ber_scanf(from, "{ia", &version, &name);
+	tag = ber_peek_tag(from, &size);
+	if (tag == 0x80) {
+		ber_scanf(from, "O", &secret);
+		if (!lstrcmpA(name, "cn=Ann,dc=raven") && !lstrcmpA(secret->bv_val, "s\xc3\xa9same"))
+			result(self, id, LDAP_RES_BIND, LDAP_SUCCESS, "");
+		else
+			result(self, id, LDAP_RES_BIND, LDAP_INVALID_CREDENTIALS, "80090308: LdapErr: DSID-0C09, data 52e");
+	} else {
+		SecBuffer in = {0, SECBUFFER_TOKEN, NULL}, out = {0, SECBUFFER_TOKEN, NULL};
+		SecBufferDesc from_client = {SECBUFFER_VERSION, 1, &in}, to_client = {SECBUFFER_VERSION, 1, &out};
+		SECURITY_STATUS state;
+		BerElement *const reply = ber_alloc_t(DER);
+		struct berval step;
+		TimeStamp until;
+		ULONG agreed;
+		ber_scanf(from, "{aO", &way, &secret);
+		if (!self->has_context)
+			AcquireCredentialsHandleW(NULL, (WCHAR *)L"Negotiate", SECPKG_CRED_INBOUND, NULL, NULL, NULL, NULL, &self->credentials, &until);
+		in.cbBuffer = secret->bv_len;
+		in.pvBuffer = secret->bv_val;
+		state = AcceptSecurityContext(&self->credentials, self->has_context ? &self->context : NULL, &from_client, ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_INTEGRITY,
+			SECURITY_NETWORK_DREP, &self->context, &to_client, &agreed, &until);
+		self->has_context = TRUE;
+		step.bv_len = out.pvBuffer ? out.cbBuffer : 0;
+		step.bv_val = out.pvBuffer;
+		ber_printf(reply, "{it{esstO}}", id, (ULONG)LDAP_RES_BIND, state == SEC_E_OK ? LDAP_SUCCESS : state == SEC_I_CONTINUE_NEEDED && !lstrcmpA(way, "GSS-SPNEGO") ?
+			LDAP_SASL_BIND_IN_PROGRESS : LDAP_INVALID_CREDENTIALS, "", "", (ULONG)0x87, &step);
+		answer(self, reply);
+		self->signs = state == SEC_E_OK;
+	}
+	ldap_memfreeA(name);
+	ldap_memfreeA(way);
+	ber_bvfree(secret);
+}
+
+static void answer_entry(visitor *self, int id, int number)
+{
+	static const char *const names[PEOPLE] = {"cn=Ann,dc=raven", "cn=Bob,dc=raven", "cn=C\xc3\xa9line,dc=raven", "cn=Dan,dc=raven", "cn=Eve,dc=raven"};
+	BerElement *const out = ber_alloc_t(DER);
+	const struct berval picture = {4, (char *)"\0\1\2\xff"};
+	ber_printf(out, "{it{s{", id, (ULONG)LDAP_RES_SEARCH_ENTRY, names[number]);
+	ber_printf(out, "{s[ss]}", "mail", "one@raven.test", "two@raven.test");
+	ber_printf(out, "{s[O]}{s[]}}}}", "jpegPhoto", &picture, "nothing");
+	answer(self, out);
+}
