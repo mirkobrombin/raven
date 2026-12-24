@@ -162,3 +162,70 @@ static void tell(paced *self, void (*call)(void *owner))
 	call(self->pace.owner);
 	EnterCriticalSection(&self->lock);
 }
+
+/* Shows or reports the first item when it is due. FALSE when there is nothing more to do now. */
+static BOOL advance(paced *self)
+{
+	IMFPresentationClock *clock = NULL;
+	item *const head = self->first;
+	LONGLONG now = 0;
+	BOOL known, late;
+	if (!head || self->state != MFCLOCK_STATE_RUNNING || self->ended)
+		return FALSE;
+	known = head->timed && !self->pace.ignores_clock && time_now(self, &now, &clock);
+	/* The queue may have changed while the clock was asked. */
+	if (head != self->first || self->state != MFCLOCK_STATE_RUNNING || self->ended) {
+		if (clock)
+			IMFPresentationClock_Release(clock);
+		return !self->ended;
+	}
+	if (known && head->time > now) {
+		const LONGLONG due = head->time;
+		call_at(self, clock, due);
+		IMFPresentationClock_Release(clock);
+		return FALSE;
+	}
+	if (clock)
+		IMFPresentationClock_Release(clock);
+	take(self);
+	if (head->marker) {
+		report(self, head, S_OK);
+		tell(self, self->pace.reached);
+		return TRUE;
+	}
+	late = known && self->pace.skips && self->first && !self->first->marker && self->first->timed && self->first->time <= now;
+	if (!late) {
+		LeaveCriticalSection(&self->lock);
+		self->pace.show(self->pace.owner, head->sample);
+		EnterCriticalSection(&self->lock);
+	}
+	free_item(head);
+	ask(self);
+	tell(self, self->pace.left);
+	return TRUE;
+}
+
+static HRESULT WINAPI face_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	paced *const self = (paced *)face;
+	EnterCriticalSection(&self->lock);
+	self->again = TRUE;
+	if (!self->busy && !self->ended) {
+		self->busy = TRUE;
+		self->runner = GetCurrentThreadId();
+		ResetEvent(self->idle);
+		while (self->again) {
+			self->again = FALSE;
+			while (advance(self))
+				;
+		}
+		self->busy = FALSE;
+		SetEvent(self->idle);
+	}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl face_table = {face_query, face_reference, face_release, face_parameters, face_invoke};
+
+/* ---- what is shown ---- */
