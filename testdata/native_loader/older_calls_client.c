@@ -96,3 +96,56 @@ static int started_child(void)
 	CloseHandle(file);
 	return 0;
 }
+
+static int widths(void)
+{
+	HDC dc = CreateCompatibleDC(NULL);
+	INT narrow[2] = {0, 0}, wide = 0, accented = 0, older = 0;
+	SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+	if (!GetCharWidth32A(dc, 'i', 'j', narrow) || !GetCharWidth32W(dc, L'i', L'i', &wide) || wide <= 0 || narrow[0] != wide || narrow[1] <= 0)
+		return 1;
+	/* 0x97 is the long dash of the ANSI code page. */
+	if (!GetCharWidth32A(dc, 0x97, 0x97, &accented) || !GetCharWidth32W(dc, 0x2014, 0x2014, &wide) || accented != wide)
+		return 2;
+	if (!GetCharWidthA(dc, 0x97, 0x97, &older) || older != wide)
+		return 3;
+	return DeleteDC(dc) ? 0 : 4;
+}
+
+static int modules(void)
+{
+	walk seen = {0, 0, 0, 0};
+	unsigned int calls = 0;
+	if (!EnumerateLoadedModules64(GetCurrentProcess(), count_modules, &seen) || seen.count < 2 || !seen.named)
+		return 1;
+	if (seen.first != (DWORD64)(ULONG_PTR)GetModuleHandleW(NULL) || !seen.size)
+		return 2;
+	return EnumerateLoadedModulesW64(GetCurrentProcess(), stop_at_once, &calls) && calls == 1 ? 0 : 3;
+}
+
+static int refusals(void)
+{
+	NETRESOURCEW drive = {0};
+	drive.dwType = RESOURCETYPE_DISK;
+	drive.lpRemoteName = (WCHAR *)L"\\\\nowhere\\share";
+	if (WNetAddConnection2W(&drive, NULL, NULL, 0) != ERROR_NO_NETWORK || WNetCancelConnection2W(L"Q:", 0, FALSE) != ERROR_NOT_CONNECTED)
+		return 1;
+	if (ExitWindowsEx(EWX_LOGOFF, 0) || GetLastError() != ERROR_ACCESS_DENIED)
+		return 2;
+	return SetVolumeLabelW(L"C:\\", L"label") || GetLastError() != ERROR_ACCESS_DENIED ? 3 : 0;
+}
+
+int raven_entry(void)
+{
+	const char *line = GetCommandLineA();
+	const int length = lstrlenA(line);
+	if (length > 6 && !lstrcmpA(line + length - 6, " child"))
+		return started_child();
+	int (*const checks[])(void) = {environment, started_program, widths, modules, refusals};
+	for (unsigned int index = 0; index < ARRAYSIZE(checks); ++index) {
+		const int failed = checks[index]();
+		if (failed)
+			return (int)(index + 1) * 10 + failed;
+	}
+	return 0;
+}
