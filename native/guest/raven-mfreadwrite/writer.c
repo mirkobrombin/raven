@@ -265,3 +265,94 @@ static HRESULT ready_for(const writer *self, DWORD index)
 {
 	return !self->media || self->finished ? MF_E_INVALIDREQUEST : index >= self->count ? MF_E_INVALIDSTREAMNUMBER : self->failed;
 }
+
+static HRESULT WINAPI writer_write(IMFSinkWriterEx *face, DWORD index, IMFSample *sample)
+{
+	writer *const self = (writer *)face;
+	RavenMediaSampleAbout about = {-1, -1, 0, TRUE, FALSE, 0};
+	IMFMediaBuffer *buffer;
+	LONGLONG time;
+	UINT32 flag;
+	HRESULT status;
+	if (!sample)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = ready_for(self, index)) && SUCCEEDED(status = IMFSample_GetSampleTime(sample, &time)) &&
+		SUCCEEDED(status = IMFSample_ConvertToContiguousBuffer(sample, &buffer))) {
+		about.time = time;
+		if (SUCCEEDED(IMFSample_GetSampleDuration(sample, &time)))
+			about.duration = time;
+		if (SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_Discontinuity, &flag)))
+			about.gap = flag != 0;
+		if (SUCCEEDED(status = put_buffer(self, index, buffer, &about))) {
+			MF_SINK_WRITER_STATISTICS *const seen = &self->streams[index].seen;
+			seen->llLastTimestampReceived = seen->llLastTimestampEncoded = seen->llLastTimestampProcessed = about.time;
+			++seen->qwNumSamplesReceived;
+			++seen->qwNumSamplesEncoded;
+			++seen->qwNumSamplesProcessed;
+			seen->qwByteCountProcessed += about.size;
+			self->any_sample = TRUE;
+		}
+		IMFMediaBuffer_Release(buffer);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI writer_tick(IMFSinkWriterEx *face, DWORD index, LONGLONG time)
+{
+	writer *const self = (writer *)face;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = ready_for(self, index))) {
+		/* The samples say when they are, so the file has the gap too. */
+		self->streams[index].seen.llLastStreamTickReceived = time;
+		++self->streams[index].seen.qwNumStreamTicksReceived;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* What came before is with the encoder already. */
+static HRESULT WINAPI writer_mark(IMFSinkWriterEx *face, DWORD index, void *context)
+{
+	writer *const self = (writer *)face;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = self->callback ? ready_for(self, index) : MF_E_INVALIDREQUEST;
+	LeaveCriticalSection(&self->lock);
+	return SUCCEEDED(status) ? IMFSinkWriterCallback_OnMarker(self->callback, index, context) : status;
+}
+
+/* A segment ends or samples are to be dropped: nothing waits here, so only the request is checked. */
+static HRESULT for_streams(writer *self, DWORD index)
+{
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = ready_for(self, index == (DWORD)MF_SINK_WRITER_ALL_STREAMS ? 0 : index);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI writer_segment(IMFSinkWriterEx *self, DWORD index) { return for_streams((writer *)self, index); }
+static HRESULT WINAPI writer_flush(IMFSinkWriterEx *self, DWORD index) { return for_streams((writer *)self, index); }
+
+/* ---- the end ---- */
+
+static HRESULT finish(writer *self)
+{
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	while ((status = write_made(self)) == S_OK)
+		WaitForSingleObject(self->news, INFINITE);
+	if (status == S_FALSE)
+		status = IMFByteStream_Flush(self->bytes);
+	RavenMediaClose(self->media);
+	self->media = NULL;
+	if (self->own) {
+		IMFByteStream_Close(self->bytes);
+		self->own = FALSE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
