@@ -88,3 +88,48 @@ BERVAL *__cdecl ber_bvdup(BERVAL *value)
 	const part whole = {value ? (const BYTE *)value->bv_val : NULL, value ? (const BYTE *)value->bv_val + value->bv_len : NULL};
 	return value ? value_of(&whole) : NULL;
 }
+
+INT __cdecl ber_flatten(BerElement *public, PBERVAL *out)
+{
+	element *const self = public ? element_of(public) : NULL;
+	part whole;
+	if (!self || !out || self->depth || self->to.failed)
+		return -1;
+	whole.at = self->to.bytes;
+	whole.end = self->to.bytes + self->to.size;
+	*out = value_of(&whole);
+	return *out ? 0 : -1;
+}
+
+/* ---- writing ---- */
+
+static BOOL open_element(element *self, BYTE tag)
+{
+	if (self->depth == DEEPEST)
+		return FALSE;
+	self->open[self->depth++] = begin(&self->to, tag);
+	return TRUE;
+}
+
+static BOOL close_element(element *self)
+{
+	if (!self->depth)
+		return FALSE;
+	end(&self->to, self->open[--self->depth]);
+	return TRUE;
+}
+
+/* The bits of a string, after the count of those at its end that do not count. */
+static void put_bits(element *self, BYTE tag, const BYTE *bits, DWORD count)
+{
+	const DWORD size = (count + 7) / 8;
+	BYTE *const made = make_room(size + 1);
+	if (!made) {
+		self->to.failed = TRUE;
+		return;
+	}
+	made[0] = (BYTE)(size * 8 - count);
+	memcpy(made + 1, bits, size);
+	put_bytes(&self->to, tag, made, size + 1);
+	give_back(made);
+}
