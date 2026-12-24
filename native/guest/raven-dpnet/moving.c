@@ -75,3 +75,85 @@ static void send_missing(session *self, entry *to)
 			drop_letter(&made);
 		}
 }
+
+static void finish_move(session *self)
+{
+	letter made;
+	entry *one;
+	self->moves = FALSE;
+	self->state = HOSTS;
+	for (one = self->entries; one; one = one->next)
+		if (one->line)
+			send_missing(self, one);
+	/* Others have dropped the old host already, but not the change that says so. */
+	start_letter(&made, PLAYER_LEFT);
+	put_number(&made, self->old_host);
+	put_number(&made, self->version + 1);
+	put_number(&made, 0);
+	put_number(&made, DPNDESTROYPLAYERREASON_CONNECTIONLOST);
+	issue(self, &made);
+	for (one = self->entries; one;) {
+		const BOOL alone = !(one->flags & ENTRY_GROUP) && one != self->own && !one->line,
+			orphan = one->flags & ENTRY_AUTODESTRUCT && one->owner == self->old_host;
+		if (alone)
+			player_leaves(self, one, DPNDESTROYPLAYERREASON_CONNECTIONLOST);
+		else if (orphan)
+			change_group(self, GROUP_LEFT, one->id, 0, 0, 0);
+		one = alone || orphan ? self->entries : one->next;
+	}
+	for (one = self->entries; one; one = one->next)
+		if (one->line)
+			say_numbers(self, one->line, HOST_MOVED, 0, 0);
+	tell_moved(self);
+	listen_for_queries(self);
+}
+
+void check_move(session *self)
+{
+	entry *one, *newest = NULL;
+	if (!self->moves)
+		return;
+	if (self->table_from && player_of(self, self->table_from) && player_of(self, self->table_from)->line)
+		return;
+	self->table_from = 0;
+	for (one = self->entries; one; one = one->next) {
+		if (!one->line)
+			continue;
+		if (!one->reported)
+			return;
+		if ((LONG)(one->reported - self->version) > 0 && (!newest || (LONG)(one->reported - newest->reported) > 0))
+			newest = one;
+	}
+	if (newest) {
+		self->table_from = newest->id;
+		say_numbers(self, newest->line, ASKS_FOR_TABLE, self->version, 0);
+	} else
+		finish_move(self);
+}
+
+/* ---- the others ---- */
+
+static void send_table(session *self, line *to, DWORD version)
+{
+	const deed *one;
+	letter made;
+	DWORD count = 0, at;
+	for (one = self->deeds; one; one = one->next)
+		count += (LONG)(one->version - version) > 0;
+	start_letter(&made, SENDS_TABLE);
+	put_number(&made, count);
+	/* The heads come first, and each names the place of a change without its kind. */
+	at = 4 + count * 12;
+	for (one = self->deeds; one; one = one->next)
+		if ((LONG)(one->version - version) > 0) {
+			put_number(&made, one->kind);
+			put_number(&made, at);
+			put_number(&made, one->size - 4);
+			at += one->size - 4;
+		}
+	for (one = self->deeds; one; one = one->next)
+		if ((LONG)(one->version - version) > 0)
+			put(&made, one->bytes + 4, one->size - 4);
+	say(self, to, &made);
+	drop_letter(&made);
+}
