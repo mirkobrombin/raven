@@ -22,7 +22,6 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
 	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
 	Export{"user32.dll", "ChangeDisplaySettingsExW", 5},
-	Export{"user32.dll", "DisplayConfigGetDeviceInfo", 1},
 	Export{"user32.dll", "SetProcessDPIAware", 0},
 	Export{"advapi32.dll", "AllocateLocallyUniqueId", 1}, Export{"advapi32.dll", "RegNotifyChangeKeyValue", 5},
 	Export{"setupapi.dll", "SetupDiEnumDeviceInterfaces", 5}, Export{"setupapi.dll", "SetupDiGetClassDevsW", 4},
@@ -214,8 +213,6 @@ bool NativeX86System::dispatch(std::string_view name)
 	} else if (name == "ChangeDisplaySettingsExW") {
 		// A mode change is accepted without changing anything: the host shows the program's window at its own size.
 		process.return_api(0);
-	} else if (name == "DisplayConfigGetDeviceInfo") {
-		process.return_api(50);
 	} else if (name == "SetProcessDPIAware") {
 		process.return_api(1);
 	} else if (name == "AllocateLocallyUniqueId") {
