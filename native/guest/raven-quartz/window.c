@@ -456,3 +456,78 @@ static HRESULT forget_place(shower *self, BOOL source)
 		InvalidateRect(self->own, NULL, FALSE);
 	return S_OK;
 }
+
+#define PLACE_SIDE(name, source, read, left, top, width, height) \
+static HRESULT WINAPI basic_put_##name(IBasicVideo2 *self, LONG value) \
+{ \
+	const RECT place = place_in(of_basic(self), source); \
+	return set_place(of_basic(self), source, left, top, width, height); \
+} \
+static HRESULT WINAPI basic_##name(IBasicVideo2 *self, LONG *out) \
+{ \
+	const RECT place = place_in(of_basic(self), source); \
+	return !out ? E_POINTER : !info_of(of_basic(self)) ? VFW_E_NOT_CONNECTED : (*out = read, S_OK); \
+}
+#define PLACE_SIDES(name, source) \
+PLACE_SIDE(name##_left, source, place.left, value, place.top, place.right - place.left, place.bottom - place.top) \
+PLACE_SIDE(name##_width, source, place.right - place.left, place.left, place.top, value, place.bottom - place.top) \
+PLACE_SIDE(name##_top, source, place.top, place.left, value, place.right - place.left, place.bottom - place.top) \
+PLACE_SIDE(name##_height, source, place.bottom - place.top, place.left, place.top, place.right - place.left, value) \
+static HRESULT WINAPI basic_set_##name(IBasicVideo2 *self, LONG left, LONG top, LONG width, LONG height) \
+{ \
+	return set_place(of_basic(self), source, left, top, width, height); \
+} \
+static HRESULT WINAPI basic_get_##name(IBasicVideo2 *self, LONG *left, LONG *top, LONG *width, LONG *height) \
+{ \
+	return get_place(of_basic(self), source, left, top, width, height); \
+} \
+static HRESULT WINAPI basic_whole_##name(IBasicVideo2 *self) { return forget_place(of_basic(self), source); }
+PLACE_SIDES(source, TRUE)
+PLACE_SIDES(target, FALSE)
+
+static HRESULT WINAPI basic_size(IBasicVideo2 *self, LONG *width, LONG *height)
+{
+	const HRESULT status = basic_width(self, width);
+	return FAILED(status) ? status : basic_height(self, height);
+}
+
+static HRESULT WINAPI basic_colours(IBasicVideo2 *self, LONG first, LONG count, LONG *given, LONG *out)
+{
+	(void)self, (void)first, (void)count, (void)out;
+	if (!given)
+		return E_POINTER;
+	*given = 0;
+	return VFW_E_NO_PALETTE_AVAILABLE;
+}
+
+static HRESULT WINAPI basic_image(IBasicVideo2 *self, LONG *size, LONG *out) { return size ? pack_picture(of_basic(self), size, (BYTE *)out) : E_POINTER; }
+static HRESULT WINAPI basic_whole_source_shown(IBasicVideo2 *self) { return IsRectEmpty(&of_basic(self)->source) ? S_OK : S_FALSE; }
+static HRESULT WINAPI basic_whole_target_used(IBasicVideo2 *self) { return IsRectEmpty(&of_basic(self)->target) ? S_OK : S_FALSE; }
+
+/* Only the longer type of format says how wide a pixel is. */
+static HRESULT WINAPI basic_aspect(IBasicVideo2 *self, LONG *across, LONG *down)
+{
+	const pin *const input = of_basic(self)->filter.pins[0];
+	const HRESULT status = basic_size(self, across, down);
+	if (SUCCEEDED(status) && same(&input->type.formattype, &FORMAT_VideoInfo2)) {
+		const VIDEOINFOHEADER2 *const info = (const VIDEOINFOHEADER2 *)input->type.pbFormat;
+		if (info->dwPictAspectRatioX && info->dwPictAspectRatioY) {
+			*across = info->dwPictAspectRatioX;
+			*down = info->dwPictAspectRatioY;
+		}
+	}
+	return status;
+}
+
+static IBasicVideo2Vtbl basic_table = {basic_query, basic_reference, basic_release, basic_type_count, basic_type, basic_names, basic_invoke, basic_frame_time,
+	basic_bits, basic_errors, basic_width, basic_height, basic_put_source_left, basic_source_left, basic_put_source_width, basic_source_width,
+	basic_put_source_top, basic_source_top, basic_put_source_height, basic_source_height, basic_put_target_left, basic_target_left, basic_put_target_width,
+	basic_target_width, basic_put_target_top, basic_target_top, basic_put_target_height, basic_target_height, basic_set_source, basic_get_source,
+	basic_whole_source, basic_set_target, basic_get_target, basic_whole_target, basic_size, basic_colours, basic_image, basic_whole_source_shown,
+	basic_whole_target_used, basic_aspect};
+
+void set_window_tables(shower *self)
+{
+	self->window.lpVtbl = &window_table;
+	self->basic.lpVtbl = &basic_table;
+}
