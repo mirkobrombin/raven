@@ -282,3 +282,73 @@ static int check_search(void)
 	IDirectPlay8Address_Release(device);
 	return 0;
 }
+
+static int check_messages(void)
+{
+	DPN_BUFFER_DESC parts[2] = {{3, (BYTE *)"abc"}, {4, (BYTE *)"def"}}, whole = {sizeof bytes, bytes};
+	DWORD index, sum = 0;
+	DPNHANDLE handle;
+	event one;
+	CHECK(IDirectPlay8Peer_SendTo(peers[1], ears[0].own, parts, 2, 0, NULL, NULL, DPNSEND_SYNC | DPNSEND_GUARANTEED) == S_OK);
+	CHECK(hears(&ears[0], DPN_MSGID_RECEIVE, &one) && one.id == ears[1].own && one.size == 7 && !lstrcmpA(one.bytes, "abcdef"));
+	CHECK(one.status & DPNRECEIVE_GUARANTEED && one.context == (void *)(ULONG_PTR)(ears[1].own ^ 0x55));
+	/* Everybody hears a message for all, unless the sender does not want to. */
+	CHECK(IDirectPlay8Peer_SendTo(peers[0], DPNID_ALL_PLAYERS_GROUP, parts, 1, 0, NULL, &handle, DPNSEND_GUARANTEED) == DPNSUCCESS_PENDING);
+	CHECK(hears(&ears[0], DPN_MSGID_RECEIVE, &one) && one.id == ears[0].own && hears(&ears[1], DPN_MSGID_RECEIVE, &one) && hears(&ears[2], DPN_MSGID_RECEIVE, &one));
+	CHECK(hears(&ears[0], DPN_MSGID_SEND_COMPLETE, &one) && one.number == handle && one.status == S_OK);
+	for (index = 0; index < sizeof bytes; ++index)
+		sum = sum * 31 + (bytes[index] = (BYTE)(index * 7 + (index >> 8)));
+	CHECK(IDirectPlay8Peer_SendTo(peers[2], 0, &whole, 1, 0, NULL, &handle, DPNSEND_GUARANTEED | DPNSEND_NOLOOPBACK) == DPNSUCCESS_PENDING);
+	CHECK(hears(&ears[0], DPN_MSGID_RECEIVE, &one) && one.size == sizeof bytes && one.number == sum);
+	CHECK(hears(&ears[1], DPN_MSGID_RECEIVE, &one) && one.size == sizeof bytes && one.number == sum && one.id == ears[2].own);
+	CHECK(hears(&ears[2], DPN_MSGID_SEND_COMPLETE, &one) && one.status == S_OK && heard_nothing(&ears[2], DPN_MSGID_RECEIVE));
+	/* The sender hears of the end only once the message was given back. */
+	parts[0].pBufferData = (BYTE *)"Kept";
+	CHECK(IDirectPlay8Peer_SendTo(peers[1], ears[2].own, parts, 1, 0, NULL, &handle, DPNSEND_GUARANTEED | DPNSEND_COMPLETEONPROCESS) == DPNSUCCESS_PENDING);
+	CHECK(hears(&ears[2], DPN_MSGID_RECEIVE, &one) && one.size == 3 && kept);
+	Sleep(150);
+	CHECK(heard_nothing(&ears[1], DPN_MSGID_SEND_COMPLETE) && IDirectPlay8Peer_ReturnBuffer(peers[2], kept, 0) == S_OK);
+	CHECK(hears(&ears[1], DPN_MSGID_SEND_COMPLETE, &one) && one.number == handle && one.status == S_OK);
+	CHECK(IDirectPlay8Peer_ReturnBuffer(peers[2], kept, 0) == DPNERR_INVALIDHANDLE);
+	return 0;
+}
+
+static int check_groups(void)
+{
+	const DPN_GROUP_INFO info = {.dwSize = sizeof info, .dwInfoFlags = DPNINFO_NAME, .pwszName = L"Reds", .dwGroupFlags = DPNGROUP_AUTODESTRUCT};
+	DPN_PLAYER_INFO changed = {.dwSize = sizeof changed, .dwInfoFlags = DPNINFO_DATA, .pvData = "seven", .dwDataSize = 6};
+	DPN_BUFFER_DESC part = {2, (BYTE *)"g"};
+	union {
+		DPN_GROUP_INFO group;
+		DPN_PLAYER_INFO player;
+		BYTE room[256];
+	} shown;
+	DWORD index, size, count = 3;
+	void *context;
+	DPNID ids[3], group;
+	event one;
+	CHECK(IDirectPlay8Peer_CreateGroup(peers[1], &info, &shown, NULL, NULL, DPNCREATEGROUP_SYNC) == S_OK);
+	for (index = 0; index < 3; ++index) {
+		CHECK(hears(&ears[index], DPN_MSGID_CREATE_GROUP, &one) && one.number == ears[1].own && one.context == (index == 1 ? &shown : NULL));
+		group = one.id;
+	}
+	size = sizeof shown;
+	CHECK(IDirectPlay8Peer_GetGroupInfo(peers[2], group, &shown.group, &size, 0) == S_OK && !lstrcmpW(shown.group.pwszName, L"Reds"));
+	CHECK(shown.group.dwGroupFlags == DPNGROUP_AUTODESTRUCT);
+	CHECK(IDirectPlay8Peer_GetGroupContext(peers[1], group, &context, 0) == S_OK && context == &shown);
+	CHECK(IDirectPlay8Peer_AddPlayerToGroup(peers[1], group, ears[2].own, NULL, NULL, DPNADDPLAYERTOGROUP_SYNC) == S_OK);
+	CHECK(IDirectPlay8Peer_AddPlayerToGroup(peers[1], group, ears[2].own, NULL, NULL, DPNADDPLAYERTOGROUP_SYNC) == DPNERR_PLAYERALREADYINGROUP);
+	CHECK(hears(&ears[0], DPN_MSGID_ADD_PLAYER_TO_GROUP, &one) && one.number == group && one.id == ears[2].own);
+	CHECK(IDirectPlay8Peer_EnumGroupMembers(peers[0], group, ids, &count, 0) == S_OK && count == 1 && ids[0] == ears[2].own);
+	count = 0;
+	CHECK(IDirectPlay8Peer_EnumPlayersAndGroups(peers[0], NULL, &count, DPNENUM_PLAYERS | DPNENUM_GROUPS) == DPNERR_BUFFERTOOSMALL && count == 4);
+	CHECK(IDirectPlay8Peer_SendTo(peers[0], group, &part, 1, 0, NULL, NULL, DPNSEND_SYNC | DPNSEND_GUARANTEED) == S_OK);
+	CHECK(hears(&ears[2], DPN_MSGID_RECEIVE, &one) && !lstrcmpA(one.bytes, "g") && heard_nothing(&ears[1], DPN_MSGID_RECEIVE));
+	CHECK(IDirectPlay8Peer_SetPeerInfo(peers[1], &changed, NULL, NULL, DPNSETPEERINFO_SYNC) == S_OK);
+	CHECK(hears(&ears[2], DPN_MSGID_PEER_INFO, &one) && one.id == ears[1].own);
+	size = 0;
+	CHECK(IDirectPlay8Peer_GetPeerInfo(peers[2], ears[1].own, NULL, &size, 0) == DPNERR_BUFFERTOOSMALL && size <= sizeof shown);
+	CHECK(IDirectPlay8Peer_GetPeerInfo(peers[2], ears[1].own, &shown.player, &size, 0) == S_OK && !lstrcmpW(shown.player.pwszName, L"Second"));
+	CHECK(shown.player.dwDataSize == 6 && !lstrcmpA(shown.player.pvData, "seven") && !shown.player.dwPlayerFlags);
+	return 0;
+}
