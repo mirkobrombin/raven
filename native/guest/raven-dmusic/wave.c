@@ -66,3 +66,95 @@ HRESULT load_wave(segment *self, const chunk *whole)
 }
 
 /* ---- the track of waves ---- */
+
+/* 65536 units are a hundredth of a decibel in a file of waves; a message counts whole ones. */
+static HRESULT load_waves(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	track *const self = (track *)thing;
+	DMUS_IO_WAVE_TRACK_HEADER header = {0};
+	chunk part, list, items, one;
+	DWORD at = 0;
+	HRESULT result = S_OK;
+	if (whole->type != DMUS_FOURCC_WAVETRACK_LIST)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items(self);
+	if (find_chunk(whole, DMUS_FOURCC_WAVETRACK_CHUNK, 0, &part))
+		read_struct(&part, &header, sizeof header);
+	while (next_chunk(whole, &at, &list)) {
+		DMUS_IO_WAVE_PART_HEADER about = {0};
+		DWORD inside = 0;
+		if (list.type != DMUS_FOURCC_WAVEPART_LIST || !find_chunk(&list, DMUS_FOURCC_WAVEPART_CHUNK, 0, &part))
+			continue;
+		read_struct(&part, &about, sizeof about);
+		if (!find_chunk(&list, FOURCC_LIST, DMUS_FOURCC_WAVEITEM_LIST, &items))
+			continue;
+		while (next_chunk(&items, &inside, &one)) {
+			DMUS_IO_WAVE_ITEM_HEADER entry;
+			wave_item item = {0};
+			IUnknown *face = NULL;
+			if (one.type != DMUS_FOURCC_WAVE_LIST || !find_chunk(&one, DMUS_FOURCC_WAVEITEM_CHUNK, 0, &part))
+				continue;
+			read_struct(&part, &entry, sizeof entry);
+			if (find_chunk(&one, FOURCC_LIST, DMUS_FOURCC_REF_LIST, &part))
+				load_reference(&part, loader, &IID_IUnknown, (void **)&face);
+			if (!(item.wave = wave_of(face))) {
+				if (face)
+					IUnknown_Release(face);
+				result = DMUS_S_PARTIALLOAD;
+				continue;
+			}
+			/* Where time counts in music, the place of a wave is in ticks. */
+			item.time = entry.mtLogicalTime;
+			item.at = entry.rtTime;
+			item.from = entry.rtStartOffset;
+			item.lasts = entry.rtDuration;
+			item.volume = header.lVolume + about.lVolume + entry.lVolume;
+			item.pitch = entry.lPitch;
+			item.channel = about.dwPChannel;
+			item.flags = entry.dwFlags;
+			put_item(self, &item);
+		}
+	}
+	return result;
+}
+
+static void play_wave(track *self, const void *from, MUSIC_TIME at, const playing *how)
+{
+	const wave_item *const item = from;
+	DWORD channel = item->channel;
+	DMUS_WAVE_PMSG *message;
+	(void)self;
+	if (!place_channel(how, at, &channel) || !(message = track_message(how->state, DMUS_PMSGT_WAVE, sizeof *message, how->id, how->offset + at, channel)))
+		return;
+	if (how->state->segment->lasts) {
+		message->rtTime = how->state->clock + (item->at ? item->at : at * how->state->segment->lasts / max(how->state->segment->length, 1));
+		message->dwFlags = DMUS_PMSGF_REFTIME | DMUS_PMSGF_LOCKTOREFTIME;
+	}
+	message->rtStartOffset = item->from;
+	message->rtDuration = item->lasts;
+	message->lVolume = item->volume;
+	message->lPitch = item->pitch;
+	message->punkUser = (IUnknown *)item->wave;
+	thing_reference(&item->wave->thing);
+	if (FAILED(send_message(how->performance, (DMUS_PMSG *)message)))
+		drop_message((DMUS_PMSG *)message);
+}
+
+/* The port gets a wave with the message that plays it, so that nothing is left to bring there. */
+static HRESULT set_waves(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	(void)self, (void)type, (void)time;
+	return param ? S_OK : E_POINTER;
+}
+
+static BOOL keep_wave(void *item)
+{
+	thing_reference(&((wave_item *)item)->wave->thing);
+	return TRUE;
+}
+
+static void drop_wave(void *item) { thing_release(&((wave_item *)item)->wave->thing); }
+
+static const GUID *const wave_params[] = {&GUID_Download, &GUID_Unload, &GUID_DownloadToAudioPath, &GUID_UnloadFromAudioPath, NULL};
+const track_kind wave_kind = {.kind = {.identity = &CLSID_DirectMusicWaveTrack, .load = load_waves}, .size = sizeof(wave_item), .play = play_wave,
+	.params = wave_params, .set = set_waves, .keep = keep_wave, .drop = drop_wave};
