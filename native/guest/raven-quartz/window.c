@@ -284,3 +284,100 @@ static HRESULT WINAPI window_put_border(IVideoWindow *self, LONG colour)
 }
 
 static HRESULT WINAPI window_full(IVideoWindow *self, LONG *out) { return out ? (*out = of_window(self)->full_screen ? OATRUE : OAFALSE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI window_put_full(IVideoWindow *self, LONG on)
+{
+	const HWND window = WINDOW_OF(self);
+	shower *const mine = of_window(self);
+	MONITORINFO monitor = {.cbSize = sizeof monitor};
+	if (!on == !mine->full_screen)
+		return S_FALSE;
+	if (on) {
+		GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+		mine->restored = place_of(window);
+		mine->restored_style = GetWindowLongW(window, GWL_STYLE);
+		SetParent(window, NULL);
+		SetWindowLongW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+		SetWindowPos(window, HWND_TOPMOST, monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right - monitor.rcMonitor.left,
+			monitor.rcMonitor.bottom - monitor.rcMonitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	} else {
+		SetWindowLongW(window, GWL_STYLE, (LONG)mine->restored_style);
+		SetParent(window, mine->owner);
+		SetWindowPos(window, HWND_NOTOPMOST, mine->restored.left, mine->restored.top, mine->restored.right - mine->restored.left,
+			mine->restored.bottom - mine->restored.top, SWP_FRAMECHANGED);
+	}
+	mine->full_screen = on != 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_foreground(IVideoWindow *self, LONG focus)
+{
+	const HWND window = WINDOW_OF(self);
+	if (focus != OATRUE && focus != OAFALSE)
+		return E_INVALIDARG;
+	SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | (focus ? 0 : SWP_NOACTIVATE));
+	if (focus)
+		SetForegroundWindow(window);
+	return S_OK;
+}
+
+/* What the owner hears and a child of it has to know. */
+static HRESULT WINAPI window_notify(IVideoWindow *self, OAHWND owner, LONG message, LONG_PTR first, LONG_PTR second)
+{
+	const HWND window = WINDOW_OF(self);
+	(void)owner;
+	if (message == WM_ACTIVATEAPP || message == WM_PALETTECHANGED || message == WM_QUERYNEWPALETTE || message == WM_SYSCOLORCHANGE ||
+		message == WM_DEVMODECHANGE || message == WM_DISPLAYCHANGE)
+		PostMessageW(window, message, first, second);
+	return S_OK;
+}
+
+static HRESULT picture_size_of(IVideoWindow *self, LONG *width, LONG *height)
+{
+	const shower *const mine = of_window(self);
+	if (!width || !height)
+		return E_POINTER;
+	if (!mine->own)
+		return VFW_E_NOT_CONNECTED;
+	*width = mine->width;
+	*height = mine->height;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_least(IVideoWindow *self, LONG *width, LONG *height) { return picture_size_of(self, width, height); }
+static HRESULT WINAPI window_most(IVideoWindow *self, LONG *width, LONG *height) { return picture_size_of(self, width, height); }
+
+static HRESULT WINAPI window_restored(IVideoWindow *self, LONG *left, LONG *top, LONG *width, LONG *height)
+{
+	const shower *const mine = of_window(self);
+	if (!mine->full_screen)
+		return window_where(self, left, top, width, height);
+	*left = mine->restored.left;
+	*top = mine->restored.top;
+	*width = mine->restored.right - mine->restored.left;
+	*height = mine->restored.bottom - mine->restored.top;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_hide_cursor(IVideoWindow *self, LONG hide)
+{
+	of_window(self)->cursor_hidden = hide != OAFALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI window_cursor_hidden(IVideoWindow *self, LONG *out)
+{
+	return out ? (*out = of_window(self)->cursor_hidden ? OATRUE : OAFALSE, S_OK) : E_POINTER;
+}
+
+static IVideoWindowVtbl window_table = {window_query, window_reference, window_release, window_type_count, window_type, window_names, window_invoke,
+	window_put_caption, window_caption, window_put_style, window_style, window_put_style_ex, window_style_ex, window_put_auto, window_auto, window_put_state,
+	window_state, window_put_palette, window_palette, window_put_visible, window_visible, window_put_left, window_left, window_put_width, window_width,
+	window_put_top, window_top, window_put_height, window_height, window_put_owner, window_owner, window_put_drain, window_drain, window_border,
+	window_put_border, window_full, window_put_full, window_foreground, window_notify, window_place, window_where, window_least, window_most, window_restored,
+	window_hide_cursor, window_cursor_hidden};
+
+/* ---- IBasicVideo2 ---- */
+
+FACE_OF(shower, IBasicVideo2, basic, query_shower, reference_shower, release_shower)
+NO_DISPATCH(IBasicVideo2, basic)
