@@ -633,3 +633,76 @@ static void empty_container(container *self)
 	LocalFree(self->objects);
 	self->objects = NULL;
 }
+
+static HRESULT load_contained(container *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	DMUS_IO_CONTAINED_OBJECT_HEADER header;
+	contained *const place = &self->objects[self->count];
+	IPersistStream *persist;
+	IStream *stream;
+	chunk part;
+	DWORD at = 0;
+	HRESULT status;
+	if (!find_chunk(whole, DMUS_FOURCC_CONTAINED_OBJECT_CHUNK, 0, &part))
+		return DMUS_E_INVALID_CONTAINER_OBJECT;
+	read_struct(&part, &header, sizeof header);
+	if (find_chunk(whole, DMUS_FOURCC_CONTAINED_ALIAS_CHUNK, 0, &part))
+		read_text(&part, place->alias, DMUS_MAX_NAME);
+	if (find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_REF_LIST, &part))
+		status = load_reference(&part, loader, &IID_IDirectMusicObject, (void **)&place->object);
+	else {
+		while (next_chunk(whole, &at, &part))
+			if (header.ckid ? part.name == header.ckid && !part.type : part.type == header.fccType)
+				break;
+		if (header.ckid ? part.name != header.ckid : part.type != header.fccType)
+			return DMUS_E_INVALID_CONTAINER_OBJECT;
+		if (FAILED(status = new_object(&header.guidClassID, &place->object)))
+			return status;
+		if (SUCCEEDED(status = IDirectMusicObject_QueryInterface(place->object, &IID_IPersistStream, (void **)&persist))) {
+			const DWORD ahead = part.type ? 12 : 8;
+			if (SUCCEEDED(status = new_stream(part.data - ahead, part.size + ahead, loader, &stream))) {
+				status = IPersistStream_Load(persist, stream);
+				IStream_Release(stream);
+			}
+			IPersistStream_Release(persist);
+		}
+		if (FAILED(status)) {
+			IDirectMusicObject_Release(place->object);
+			return status;
+		}
+		/* The objects that come after this one find it with the loader. */
+		if (loader)
+			IDirectMusicLoader_CacheObject(loader, place->object);
+	}
+	if (SUCCEEDED(status))
+		++self->count;
+	return status;
+}
+
+static HRESULT load_container(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	container *const self = (container *)thing;
+	chunk list, one;
+	DWORD at = 0, room = 0;
+	HRESULT result = S_OK;
+	if (whole->type != DMUS_FOURCC_CONTAINER_FORM)
+		return DMUS_E_DESCEND_CHUNK_FAIL;
+	empty_container(self);
+	if (!find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_CONTAINED_OBJECTS_LIST, &list))
+		return S_OK;
+	while (next_chunk(&list, &at, &one))
+		++room;
+	if (!(self->objects = LocalAlloc(LPTR, (room + 1) * sizeof *self->objects)))
+		return E_OUTOFMEMORY;
+	for (at = 0; next_chunk(&list, &at, &one);)
+		if (one.type == DMUS_FOURCC_CONTAINED_OBJECT_LIST && FAILED(load_contained(self, &one, loader)))
+			result = DMUS_S_PARTIALLOAD;
+	return result;
+}
+
+static void destroy_container(thing *self) { empty_container((container *)self); }
+
+static const IID *const container_faces[] = {&IID_IDirectMusicContainer, NULL};
+static const kind container_kind = {&CLSID_DirectMusicContainer, container_faces, load_container, destroy_container, NULL};
+
+HRESULT new_container(REFIID iid, void **out) { return hand_out(new_thing(sizeof(container), &container_kind, &container_table), iid, out); }
