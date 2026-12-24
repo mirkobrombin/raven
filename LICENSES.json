@@ -238,6 +238,7 @@
         "native/guest/raven-dpnet/signing.c",
         "native/guest/raven-dpnet/teller.c",
         "native/guest/raven-dpnet/traffic.c",
+        "native/guest/raven-dpnet/welcome.c",
         "native/guest/raven-dpnet/wire.c",
         "native/guest/raven-dmusic/band.c",
         "native/guest/raven-dmusic/chord.c",
