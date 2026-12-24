@@ -355,3 +355,83 @@ SQLRETURN SQL_API SQLSetDescRec(SQLHDESC given, SQLSMALLINT number, SQLSMALLINT 
 		return fail(&self->base, NO_FUNCTION);
 	return leave(&self->base, CALL(self->base.driver, SQLSetDescRec)(self->base.real, number, type, subtype, size, precision, scale, data, length, indicator));
 }
+
+/* The driver copies between descriptors of its own; between two drivers the manager copies each record. */
+SQLRETURN SQL_API SQLCopyDesc(SQLHDESC from, SQLHDESC to)
+{
+	static const SQLSMALLINT numbers[] = {SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, SQL_DESC_DATETIME_INTERVAL_CODE, SQL_DESC_DATETIME_INTERVAL_PRECISION,
+		SQL_DESC_NUM_PREC_RADIX, SQL_DESC_LENGTH, SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, SQL_DESC_PARAMETER_TYPE,
+		SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_INDICATOR_PTR, SQL_DESC_DATA_PTR};
+	static const SQLSMALLINT heads[] = {SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE, SQL_DESC_COUNT};
+	descriptor *const source = enter_descriptor(from), *const self = enter_descriptor(to);
+	SQLSMALLINT count = 0, number;
+	SQLRETURN result;
+	int index;
+	if (!source || !self)
+		return SQL_INVALID_HANDLE;
+	if (source->base.driver == self->base.driver && HAS(self->base.driver, SQLCopyDesc))
+		return leave(&self->base, CALL(self->base.driver, SQLCopyDesc)(source->base.real, self->base.real));
+	for (index = 0; index < (int)ARRAYSIZE(heads); ++index) {
+		SQLPOINTER value = NULL;
+		if (SQL_SUCCEEDED(get_field(from, 0, heads[index], &value, SQL_IS_POINTER, NULL, TRUE)) &&
+			!SQL_SUCCEEDED(result = set_field(to, 0, heads[index], value, SQL_IS_POINTER, TRUE)))
+			return result;
+		if (heads[index] == SQL_DESC_COUNT)
+			count = (SQLSMALLINT)(LONG_PTR)value;
+	}
+	for (number = 1; number <= count; ++number)
+		for (index = 0; index < (int)ARRAYSIZE(numbers); ++index) {
+			SQLPOINTER value = NULL;
+			if (SQL_SUCCEEDED(get_field(from, number, numbers[index], &value, SQL_IS_POINTER, NULL, TRUE)))
+				set_field(to, number, numbers[index], value, SQL_IS_POINTER, TRUE);
+		}
+	return leave(&self->base, SQL_SUCCESS);
+}
+
+/* ---- what the driver would send ---- */
+
+static SQLRETURN translate(SQLHDBC given, const void *text, SQLINTEGER text_length, void *out, SQLINTEGER room, SQLINTEGER *length, BOOL wide)
+{
+	connection *const self = enter_line(given);
+	SQLINTEGER written = 0;
+	BOOL driver_wide, whole;
+	SQLRETURN result;
+	awaited back;
+	passed in;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!self->connected)
+		return fail(&self->base, NOT_CONNECTED);
+	if (!text)
+		return fail(&self->base, BAD_NULL);
+	if ((text_length < 0 && text_length != SQL_NTS) || room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	driver_wide = HAS_WIDE(self->base.driver, SQLNativeSql);
+	if (!driver_wide && !HAS(self->base.driver, SQLNativeSql))
+		return fail(&self->base, NO_FUNCTION);
+	if (!pass_text(&in, text, text_length, wide, driver_wide) || !await_text(&back, out, room, wide, driver_wide)) {
+		drop_text(&in);
+		return fail(&self->base, NO_MEMORY);
+	}
+	result = driver_wide ? CALL_WIDE(self->base.driver, SQLNativeSql)(self->base.real, in.text, in.length, back.at, back.room, &written) :
+		CALL(self->base.driver, SQLNativeSql)(self->base.real, in.text, in.length, back.at, back.room, &written);
+	drop_text(&in);
+	if (!SQL_SUCCEEDED(result)) {
+		free_memory(back.made);
+		return leave(&self->base, result);
+	}
+	written = give_text(&back, out, room, written, wide, &whole);
+	if (length)
+		*length = written;
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLNativeSql(SQLHDBC given, SQLCHAR *text, SQLINTEGER text_length, SQLCHAR *out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return translate(given, text, text_length, out, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLNativeSqlW(SQLHDBC given, SQLWCHAR *text, SQLINTEGER text_length, SQLWCHAR *out, SQLINTEGER room, SQLINTEGER *length)
+{
+	return translate(given, text, text_length, out, room, length, TRUE);
+}
