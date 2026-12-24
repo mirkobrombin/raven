@@ -95,3 +95,79 @@ void line_heard(line *from, const BYTE *bytes, DWORD size, DWORD flags)
 }
 
 /* ---- what was sent ---- */
+
+void piece_done(session *self, operation *what, HRESULT status)
+{
+	if (FAILED(status))
+		what->status = status;
+	if (!--what->left)
+		end_operation(self, what, what->status);
+}
+
+static promise **promise_of(session *self, const operation *what, const line *to)
+{
+	promise **link = &self->promises;
+	while (*link && ((*link)->what != what || (*link)->line != to))
+		link = &(*link)->next;
+	return link;
+}
+
+static void end_promise(session *self, promise **place, HRESULT status)
+{
+	promise *const gone = *place;
+	*place = gone->next;
+	piece_done(self, gone->what, status);
+	give_back(gone);
+}
+
+void processed(session *self, DWORD number, HRESULT status)
+{
+	promise **link = &self->promises;
+	while (*link && (*link)->number != number)
+		link = &(*link)->next;
+	if (*link)
+		end_promise(self, link, status);
+}
+
+void break_promises(session *self, const line *gone, HRESULT status)
+{
+	promise **link = &self->promises;
+	while (*link)
+		if ((*link)->line == gone)
+			end_promise(self, link, status);
+		else
+			link = &(*link)->next;
+}
+
+void line_sent(line *to, sending *message, HRESULT status)
+{
+	session *const self = to->owner;
+	operation *const what = message->context;
+	/* The answer of the program there may come first, and the operation is gone then. */
+	promise **const place = message->kind == SENT_PROMISED ? promise_of(self, what, to) : NULL;
+	if (message->kind == SENT_DATA || (place && *place)) {
+		what->rtt = message->rtt;
+		what->retries = message->retries;
+	}
+	if (message->kind == SENT_DATA)
+		piece_done(self, what, status);
+	else if (place && *place && FAILED(status))
+		end_promise(self, place, status);
+	give_back(message->bytes);
+	give_back(message);
+}
+
+/* ---- sending ---- */
+
+/* The number of the promise that somebody will say the message was dealt with; 0 without memory. */
+static DWORD promise_to(session *self, operation *what, line *to)
+{
+	promise *const made = make_room(sizeof *made);
+	if (!made)
+		return 0;
+	if (!++self->last_promise)
+		++self->last_promise;
+	*made = (promise){self->promises, self->last_promise, to, what};
+	self->promises = made;
+	return made->number;
+}
