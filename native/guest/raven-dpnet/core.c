@@ -410,3 +410,101 @@ void end_session(session *self, HRESULT why, const void *data, DWORD size)
 	if (self->lobbied)
 		IDirectPlay8LobbiedApplication_UpdateStatus(self->lobbied, self->lobby, why == DPNERR_CONNECTIONLOST ? DPLSESSION_DISCONNECTED : DPLSESSION_TERMINATED, 0);
 }
+
+void lose_line(session *self, line *gone, HRESULT status)
+{
+	link *const at = gone->context;
+	entry *const one = at ? at->player : NULL;
+	break_promises(self, gone, DPNERR_CONNECTIONLOST);
+	if (!at)
+		return;
+	if (at->asks)
+		at->asks->line = NULL;
+	if (one)
+		one->line = NULL;
+	at->player = NULL;
+	if (at->kind == TO_HOST && self->state == JOINS) {
+		join_failed(self, FAILED(at->refusal) ? at->refusal : status == DPN_OK ? DPNERR_NOCONNECTION : status, NULL, 0);
+		return;
+	}
+	if (at->kind == TO_PLAYER && !at->welcomed && self->host && self->host->line)
+		say_number(self, self->host->line, CALL_FAILED, at->id);
+	if (!one || (self->state != PLAYS && self->state != HOSTS))
+		return;
+	if (is_hosting(self) && !at->welcomed)
+		tell_aborted(self, one->context);
+	if (is_hosting(self))
+		player_leaves(self, one, status == DPN_OK ? DPNDESTROYPLAYERREASON_NORMAL : DPNDESTROYPLAYERREASON_CONNECTIONLOST);
+	else if (one == self->host) {
+		if (self->role == IS_PEER && self->about.dwFlags & DPNSESSION_MIGRATE_HOST)
+			host_left(self, status == DPN_OK ? DPNDESTROYPLAYERREASON_NORMAL : DPNDESTROYPLAYERREASON_CONNECTIONLOST);
+		else
+			end_session(self, status == DPN_OK ? DPNERR_HOSTTERMINATEDSESSION : DPNERR_CONNECTIONLOST, NULL, 0);
+	} else {
+		/* The host says whether this player is gone, or the way between the two of us. */
+		one->missing = GetTickCount();
+		if (!one->missing)
+			one->missing = 1;
+	}
+	check_move(self);
+}
+
+/* ---- what the others say ---- */
+
+/* A peer asks the host for a change. */
+static void hear_request(session *self, const entry *from, DWORD kind, const view *what)
+{
+	const DWORD context = number_at(what, 4);
+	const BYTE *name, *data;
+	DWORD name_size, data_size;
+	const entry *group;
+	WCHAR *text;
+	switch (kind) {
+	case ASKS_NEW_GROUP:
+		if (!piece_at(what, 16, &name, &name_size) || !piece_at(what, 24, &data, &data_size))
+			return;
+		text = text_of(name, name_size);
+		add_group(self, number_at(what, 8), text, data, data_size, from->id, context);
+		give_back(text);
+		return;
+	case ASKS_CHANGE:
+		if (!piece_at(what, 16, &name, &name_size) || !piece_at(what, 24, &data, &data_size) || !entry_of(self, number_at(what, 8)) ||
+			(number_at(what, 8) != from->id && !group_of(self, number_at(what, 8))))
+			return;
+		text = text_of(name, name_size);
+		change_info(self, number_at(what, 8), number_at(what, 12), text, data, data_size, from->id, context);
+		give_back(text);
+		return;
+	default:
+		if (!(group = group_of(self, number_at(what, 8))))
+			return;
+		if (kind == ASKS_END_GROUP)
+			change_group(self, GROUP_LEFT, group->id, 0, from->id, context);
+		else if (player_of(self, number_at(what, 12)))
+			change_group(self, kind == ASKS_JOIN_GROUP ? PLAYER_IN_GROUP : PLAYER_OUT_OF_GROUP, group->id, number_at(what, 12), from->id, context);
+		return;
+	}
+}
+
+static void hear_description(session *self, const view *what)
+{
+	DPN_APPLICATION_DESC changed;
+	if (!read_description(what, 4, &changed))
+		return;
+	drop_description(&self->about);
+	self->about = changed;
+	tell_description(self);
+}
+
+/* The host asks a player that somebody else lost, and expels whoever lost it when the player still answers. */
+static void hear_doubt(session *self, line *from, DWORD kind, const view *what)
+{
+	entry *one;
+	if (kind == ASKS_IF_THERE && is_hosting(self)) {
+		if ((one = player_of(self, number_at(what, 8))) && one->line)
+			say_number(self, one->line, ARE_YOU_THERE, ((link *)from->context)->player->id);
+	} else if (kind == ARE_YOU_THERE)
+		say_number(self, from, IS_THERE, number_at(what, 4));
+	else if (kind == IS_THERE && is_hosting(self) && (one = player_of(self, number_at(what, 4))) && one != self->own)
+		expel(self, one, NULL, 0);
+}
