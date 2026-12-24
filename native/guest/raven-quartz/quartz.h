@@ -86,3 +86,97 @@ typedef struct {
 	/* The output pin is read from through IAsyncReader, so no buffers are agreed on. */
 	BOOL pulled;
 } pin_class;
+
+struct pin {
+	IPin face;
+	IMemInputPin input;
+	IQualityControl quality;
+	filter *owner;
+	const pin_class *class;
+	PIN_DIRECTION direction;
+	WCHAR name[32];
+	IPin *peer;
+	IMemInputPin *receiver;
+	IMemAllocator *allocator;
+	BOOL read_only;
+	AM_MEDIA_TYPE type;
+	REFERENCE_TIME start, stop;
+	double rate;
+	volatile LONG flushing, ended;
+	/* A pin that the filter has dropped is kept for those who still know it. */
+	pin *retired;
+};
+
+typedef struct {
+	/* From stopped to paused, from paused to running, from running to paused and to stopped. Called without the lock. */
+	HRESULT (*pause)(filter *self);
+	HRESULT (*run)(filter *self, REFERENCE_TIME start);
+	HRESULT (*hold)(filter *self);
+	HRESULT (*stop)(filter *self);
+	/* Waits until a pause is complete, as a renderer is with its first sample. */
+	HRESULT (*settled)(filter *self, DWORD timeout);
+	void (*clocked)(filter *self, IReferenceClock *clock);
+	HRESULT (*query)(filter *self, REFIID iid, void **out);
+	void (*destroy)(filter *self);
+} filter_class;
+
+struct filter {
+	IBaseFilter face;
+	LONG references;
+	const filter_class *class;
+	CLSID identity;
+	CRITICAL_SECTION lock;
+	volatile LONG state;
+	REFERENCE_TIME started;
+	IReferenceClock *clock;
+	/* Not counted, as a graph counts its filters. */
+	IFilterGraph *graph;
+	IMediaEventSink *events;
+	WCHAR name[MAX_FILTER_NAME];
+	pin **pins, *retired;
+	ULONG count, version;
+};
+
+/* An object larger than its filter starts with it. The filter has one reference. */
+filter *make_filter(SIZE_T size, REFCLSID identity, const filter_class *class);
+/* The same for a pin, which the filter keeps and frees. */
+pin *add_pin(filter *owner, SIZE_T size, PIN_DIRECTION direction, const WCHAR *name, const pin_class *class);
+/* Drops the pins from `first` on, and disconnects them. */
+void remove_pins(filter *owner, ULONG first);
+ULONG reference_filter(filter *self);
+ULONG release_filter(filter *self);
+HRESULT query_filter(filter *self, REFIID iid, void **out);
+HRESULT query_pin(pin *self, REFIID iid, void **out);
+/* The graph hears an event of the filter; a graph that is gone does not. */
+void tell_graph(filter *self, LONG code, LONG_PTR first, LONG_PTR second);
+
+/* What an output pin gives the pin it is connected to. */
+HRESULT take_buffer(pin *self, IMediaSample **out);
+HRESULT deliver(pin *self, IMediaSample *sample);
+void deliver_end(pin *self);
+void deliver_flush(pin *self, BOOL begins);
+void deliver_segment(pin *self, REFERENCE_TIME start, REFERENCE_TIME stop, double rate);
+
+/* ---- showing samples on time ---- */
+
+typedef struct {
+	filter *owner;
+	/* Set by a change of the state and by a flush; the first sample is there. */
+	HANDLE wake, ready;
+	/* When the last sample is over. */
+	REFERENCE_TIME until;
+} pacer;
+
+void open_pacer(pacer *self, filter *owner);
+void close_pacer(pacer *self);
+/* The filter leaves the stopped state with that input, and the state has changed in any way. */
+void begin_pace(pacer *self, pin *input);
+void change_pace(pacer *self);
+void flush_pace(pacer *self, BOOL begins);
+HRESULT settle_pace(pacer *self, DWORD timeout);
+/* Waits for a time of the stream; what a sample is answered with when the filter stops or is flushed before. */
+HRESULT wait_pace(pacer *self, const pin *input, REFERENCE_TIME time);
+/* Tells the graph that all was shown, once the last sample is over. */
+void end_pace(pacer *self, const pin *input);
+
+/* ---- clocks ---- */
