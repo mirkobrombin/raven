@@ -219,3 +219,82 @@ static SQLRETURN give_own_text(connection *self, const WCHAR *text, SQLPOINTER o
 		*length = size * unit;
 	return whole ? leave(&self->base, SQL_SUCCESS) : warn(&self->base, CUT_TEXT);
 }
+
+static SQLRETURN get_connect(connection *self, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length, BOOL wide)
+{
+	driver *const what = self->base.driver;
+	const int unit = wide ? sizeof(WCHAR) : 1;
+	BOOL modern, driver_wide, whole;
+	SQLINTEGER written = 0;
+	awaited back = {out, room, NULL};
+	SQLRETURN result;
+	switch (attribute) {
+	case SQL_ATTR_ODBC_CURSORS: return give_number(self, out, length, self->cursors);
+	case SQL_ATTR_TRACE: return give_number(self, out, length, self->trace);
+	case SQL_ATTR_TRACEFILE: return give_own_text(self, self->trace_file, out, room, length, wide);
+	}
+	if (!self->connected) {
+		const saved *one;
+		for (one = self->attributes; one; one = one->next)
+			if (one->attribute == attribute)
+				return one->text ? give_own_text(self, one->text, out, room, length, wide) : give_number(self, out, length, (SQLUINTEGER)(ULONG_PTR)one->value);
+		if (attribute == SQL_ATTR_AUTOCOMMIT)
+			return give_number(self, out, length, SQL_AUTOCOMMIT_ON);
+		if (attribute == SQL_ATTR_ACCESS_MODE)
+			return give_number(self, out, length, SQL_MODE_READ_WRITE);
+		return fail(&self->base, NOT_CONNECTED);
+	}
+	modern = HAS_WIDE(what, SQLGetConnectAttr) || HAS(what, SQLGetConnectAttr);
+	driver_wide = modern ? HAS_WIDE(what, SQLGetConnectAttr) : HAS_WIDE(what, SQLGetConnectOption);
+	if (!modern && !driver_wide && !HAS(what, SQLGetConnectOption))
+		return fail(&self->base, NO_FUNCTION);
+	if (is_text(attribute)) {
+		if (!await_text(&back, out, room / unit, wide, driver_wide))
+			return fail(&self->base, NO_MEMORY);
+		back.room *= driver_wide ? sizeof(WCHAR) : 1;
+	}
+	if (modern)
+		result = driver_wide ? CALL_WIDE(what, SQLGetConnectAttr)(self->base.real, attribute, back.at, back.room, &written) :
+			CALL(what, SQLGetConnectAttr)(self->base.real, attribute, back.at, back.room, &written);
+	else
+		result = driver_wide ? CALL_WIDE(what, SQLGetConnectOption)(self->base.real, (SQLUSMALLINT)attribute, back.at) :
+			CALL(what, SQLGetConnectOption)(self->base.real, (SQLUSMALLINT)attribute, back.at);
+	if (!is_text(attribute) || !SQL_SUCCEEDED(result)) {
+		free_memory(back.made);
+		if (length)
+			*length = modern ? written : (SQLINTEGER)sizeof(SQLUINTEGER);
+		return leave(&self->base, result);
+	}
+	if (!modern && back.at)
+		written = driver_wide ? lstrlenW(back.at) * (int)sizeof(WCHAR) : lstrlenA(back.at);
+	written = give_text(&back, out, room / unit, driver_wide ? written / (int)sizeof(WCHAR) : written, wide, &whole);
+	if (length)
+		*length = written * unit;
+	return whole || result != SQL_SUCCESS ? leave(&self->base, result) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLGetConnectAttr(SQLHDBC given, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	connection *const self = enter_line(given);
+	return self ? get_connect(self, attribute, out, room, length, FALSE) : SQL_INVALID_HANDLE;
+}
+
+SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC given, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	connection *const self = enter_line(given);
+	return self ? get_connect(self, attribute, out, room, length, TRUE) : SQL_INVALID_HANDLE;
+}
+
+SQLRETURN SQL_API SQLGetConnectOption(SQLHDBC given, SQLUSMALLINT option, SQLPOINTER out)
+{
+	return SQLGetConnectAttr(given, option, out, SQL_MAX_OPTION_STRING_LENGTH, NULL);
+}
+
+SQLRETURN SQL_API SQLGetConnectOptionW(SQLHDBC given, SQLUSMALLINT option, SQLPOINTER out)
+{
+	return SQLGetConnectAttrW(given, option, out, SQL_MAX_OPTION_STRING_LENGTH * sizeof(WCHAR), NULL);
+}
+
+/* ---- statements ---- */
+
+static BOOL is_modern(const driver *what) { return HAS_WIDE(what, SQLSetStmtAttr) || HAS(what, SQLSetStmtAttr); }
