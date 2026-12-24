@@ -90,3 +90,101 @@ static SQLRETURN say(const letter *text, void *out, int room, SQLSMALLINT *lengt
 		*length = (SQLSMALLINT)length_of(text);
 	return length_of(text) < room ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
 }
+
+#ifdef MODERN
+SQLRETURN SQL_API SQLAllocHandle(SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out)
+{
+	const SQLRETURN result = make(kind, out);
+	/* The version of the environment reaches the connections. */
+	if (from)
+		((thing *)*out)->version = ((thing *)from)->version;
+	return result;
+}
+SQLRETURN SQL_API SQLFreeHandle(SQLSMALLINT kind, SQLHANDLE given) { return ((thing *)given)->kind == kind ? drop(given) : SQL_INVALID_HANDLE; }
+SQLRETURN SQL_API SQLSetEnvAttr(SQLHENV env, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	((thing *)env)->version = attribute == SQL_ATTR_ODBC_VERSION ? (int)(LONG_PTR)value : 0;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLSetConnectAttrW(SQLHDBC dbc, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	thing *const self = dbc;
+	switch (attribute) {
+	case SQL_ATTR_LOGIN_TIMEOUT: self->timeout = (SQLUINTEGER)(ULONG_PTR)value; return SQL_SUCCESS;
+	case SQL_ATTR_AUTOCOMMIT: self->automatic = (SQLUINTEGER)(ULONG_PTR)value; return SQL_SUCCESS;
+	case SQL_ATTR_CURRENT_CATALOG: copy_text(self->source, value, length == SQL_NTS ? 40 : length / 2 + 1); return SQL_SUCCESS;
+	}
+	return complain(self, T("HYC00"), T("[Test] no such attribute"));
+}
+SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC dbc, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	thing *const self = dbc;
+	SQLSMALLINT size;
+	SQLRETURN result;
+	if (attribute == SQL_ATTR_LOGIN_TIMEOUT || attribute == SQL_ATTR_AUTOCOMMIT) {
+		*(SQLUINTEGER *)out = attribute == SQL_ATTR_AUTOCOMMIT ? self->automatic : self->timeout;
+		return SQL_SUCCESS;
+	}
+	result = say(self->source, out, room / 2, &size);
+	*length = size * 2;
+	return result;
+}
+SQLRETURN SQL_API SQLEndTran(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT how)
+{
+	wsprintfW(seen, L"end %d %d", kind, how);
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLWCHAR *state, SQLINTEGER *native, SQLWCHAR *text, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	const thing *const self = given;
+	if (number != 1 || !self->state[0])
+		return SQL_NO_DATA;
+	lstrcpyW(state, self->state);
+	if (native)
+		*native = 77;
+	return say(self->text, text, room, length);
+}
+SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	const thing *const self = given;
+	SQLRETURN result;
+	if (field == SQL_DIAG_NUMBER) {
+		*(SQLINTEGER *)out = self->state[0] != 0;
+		return SQL_SUCCESS;
+	}
+	if (number != 1 || !self->state[0])
+		return SQL_NO_DATA;
+	result = say(field == SQL_DIAG_SQLSTATE ? self->state : L"people", out, room / 2, length);
+	*length *= 2;
+	return result;
+}
+SQLRETURN SQL_API SQLSetStmtAttrW(SQLHSTMT stmt, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	wsprintfW(seen, L"set %d %d", attribute, value ? ((thing *)value)->kind : 0);
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT stmt, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	/* The statement stands in for its own descriptors. */
+	*(SQLHANDLE *)out = stmt;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT stmt)
+{
+	((thing *)stmt)->row = 0;
+	return SQL_SUCCESS;
+}
+#else
+SQLRETURN SQL_API SQLAllocEnv(SQLHENV *out) { return make(SQL_HANDLE_ENV, out); }
+SQLRETURN SQL_API SQLAllocConnect(SQLHENV env, SQLHDBC *out) { return make(SQL_HANDLE_DBC, out); }
+SQLRETURN SQL_API SQLAllocStmt(SQLHDBC dbc, SQLHSTMT *out) { return make(SQL_HANDLE_STMT, out); }
+SQLRETURN SQL_API SQLFreeEnv(SQLHENV env) { return drop(env); }
+SQLRETURN SQL_API SQLFreeConnect(SQLHDBC dbc) { return drop(dbc); }
+SQLRETURN SQL_API SQLSetConnectOption(SQLHDBC dbc, SQLUSMALLINT option, SQLULEN value)
+{
+	wsprintfA(seen, "option %u %u", option, (UINT)value);
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLSetStmtOption(SQLHSTMT stmt, SQLUSMALLINT option, SQLULEN value)
