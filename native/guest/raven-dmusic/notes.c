@@ -283,3 +283,92 @@ typedef struct {
 	DWORD flags;
 	WCHAR *text;
 } lyric_item;
+
+static HRESULT load_lyrics(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	track *const self = (track *)thing;
+	chunk events, one, part;
+	DWORD at = 0;
+	(void)loader;
+	if (whole->type != DMUS_FOURCC_LYRICSTRACK_LIST || !find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_LYRICSTRACKEVENTS_LIST, &events))
+		return DMUS_E_INVALID_LYRICSTRACK;
+	clear_items(self);
+	while (next_chunk(&events, &at, &one)) {
+		struct { DWORD flags, timing; MUSIC_TIME logical, physical; } header;
+		lyric_item item = {0};
+		if (one.type != DMUS_FOURCC_LYRICSTRACKEVENT_LIST || !find_chunk(&one, DMUS_FOURCC_LYRICSTRACKEVENTHEADER_CHUNK, 0, &part))
+			continue;
+		read_struct(&part, &header, sizeof header);
+		if (!find_chunk(&one, DMUS_FOURCC_LYRICSTRACKEVENTTEXT_CHUNK, 0, &part) || !(item.text = LocalAlloc(LPTR, part.size + sizeof(WCHAR) * 2)))
+			continue;
+		read_text(&part, item.text, part.size / sizeof(WCHAR) + 1);
+		item.time = header.physical;
+		item.flags = header.timing;
+		put_item(self, &item);
+	}
+	return S_OK;
+}
+
+static void play_lyric(track *self, const void *from, MUSIC_TIME at, const playing *how)
+{
+	const lyric_item *const item = from;
+	const DWORD size = (DWORD)(lstrlenW(item->text) + 1) * sizeof(WCHAR);
+	DMUS_LYRIC_PMSG *const message = track_message(how->state, DMUS_PMSGT_LYRIC, sizeof *message + size, how->id, how->offset + at, 0);
+	(void)self;
+	if (message) {
+		message->dwFlags |= item->flags & (DMUS_PMSGF_TOOL_IMMEDIATE | DMUS_PMSGF_TOOL_QUEUE | DMUS_PMSGF_TOOL_ATTIME);
+		memcpy(message->wszString, item->text, size);
+	}
+	send_or_drop(how, message);
+}
+
+static BOOL keep_lyric(void *from)
+{
+	lyric_item *const item = from;
+	const WCHAR *const text = item->text;
+	if (!(item->text = LocalAlloc(LMEM_FIXED, ((SIZE_T)lstrlenW(text) + 1) * sizeof(WCHAR))))
+		return FALSE;
+	lstrcpyW(item->text, text);
+	return TRUE;
+}
+
+static void drop_lyric(void *item) { LocalFree(((lyric_item *)item)->text); }
+
+const track_kind lyric_kind = {.kind = {.identity = &CLSID_DirectMusicLyricsTrack, .load = load_lyrics}, .size = sizeof(lyric_item), .play = play_lyric,
+	.keep = keep_lyric, .drop = drop_lyric};
+
+/* ---- channels that are silent ---- */
+
+static HRESULT load_mutes(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	(void)loader;
+	if (whole->name != DMUS_FOURCC_MUTE_CHUNK)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items((track *)self);
+	return load_items((track *)self, whole);
+}
+
+static HRESULT get_mute(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	DMUS_MUTE_PARAM *const out = param;
+	DWORD index;
+	(void)type;
+	if (!out)
+		return E_POINTER;
+	/* The channel is what the caller asks about; one that no item names sounds as itself. */
+	out->dwPChannelMap = out->dwPChannel;
+	out->fMute = FALSE;
+	for (index = 0; index < self->count; ++index) {
+		const DMUS_IO_MUTE *const item = item_of(self, index);
+		if (item->dwPChannel != out->dwPChannel)
+			continue;
+		if (item->mtTime > time) {
+			if (next)
+				*next = item->mtTime - time;
+			break;
+		}
+		out->dwPChannelMap = item->dwPChannelMap;
+		out->fMute = item->dwPChannelMap == 0xffffffff;
+	}
+	return S_OK;
+}
