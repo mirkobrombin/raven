@@ -95,3 +95,19 @@ static void *friendly(const void *name, BOOL narrow)
 
 PWCHAR __cdecl ldap_dn2ufnW(const PWCHAR name) { return friendly(name, FALSE); }
 PCHAR __cdecl ldap_dn2ufnA(const PCHAR name) { return friendly(name, TRUE); }
+
+/* A friendly name says nothing of the types that it left out, so only what has them still is a name of an entry. */
+static ULONG formal(const void *name, void **out, BOOL narrow)
+{
+	char *text;
+	if (!name || !out)
+		return LDAP_PARAM_ERROR;
+	if (!(text = to_utf8(name, narrow)))
+		return LDAP_NO_MEMORY;
+	*out = from_utf8(text, -1, narrow);
+	give_back(text);
+	return *out ? LDAP_SUCCESS : LDAP_NO_MEMORY;
+}
+
+ULONG __cdecl ldap_ufn2dnW(const PWCHAR name, PWCHAR *out) { return formal(name, (void **)out, FALSE); }
+ULONG __cdecl ldap_ufn2dnA(const PCHAR name, PCHAR *out) { return formal(name, (void **)out, TRUE); }
