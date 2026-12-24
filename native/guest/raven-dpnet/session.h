@@ -359,3 +359,88 @@ void processed(session *self, DWORD number, HRESULT status);
 void break_promises(session *self, const line *gone, HRESULT status);
 
 /* ---- welcome.c ---- */
+
+void send_hello(session *self, line *to);
+void hear_hello(session *self, line *from, const view *what);
+void hear_welcome(session *self, line *from, const view *what);
+void hear_thanks(session *self, line *from);
+void refuse(session *self, line *who, HRESULT why, const void *reply, DWORD size);
+/* The end of joining a session, one way or the other. */
+void join_failed(session *self, HRESULT why, const void *reply, DWORD size);
+void call_player(session *self, entry *one);
+/* The program had accepted somebody who did not come. */
+void tell_aborted(session *self, void *context);
+void send_back(session *self, void *buffer, void *context, HRESULT status);
+
+/* ---- moving.c ---- */
+
+/* The oldest player is the next host. */
+void host_left(session *self, DWORD why);
+void hear_move(session *self, line *from, DWORD kind, const view *what);
+void check_move(session *self);
+void tend_table(session *self, DWORD now, DWORD *wait);
+
+/* ---- search.c ---- */
+
+void tend_searches(session *self, DWORD now, DWORD *wait);
+void hear_query(session *self, const SOCKADDR_IN *from, const BYTE *bytes, DWORD size);
+void hear_response(session *self, const SOCKADDR_IN *from, const BYTE *bytes, DWORD size);
+void end_search(session *self, search *gone, HRESULT status);
+
+/* ---- wire.c ---- */
+
+HRESULT open_wire(session *self, WORD port, BOOL searched);
+/* A host is asked at the port that all sessions share. */
+void listen_for_queries(session *self);
+void close_wire(session *self);
+void send_datagram(session *self, const SOCKADDR_IN *to, const BYTE *bytes, DWORD size);
+line *new_link(session *self, const SOCKADDR_IN *there, link_kind kind, DPNID id);
+
+/* ---- play.c ---- */
+
+void free_session(session *self);
+HRESULT session_query(session *self, const IID *own, REFIID iid, void **out);
+ULONG session_release(session *self);
+
+HRESULT session_initialize(session *self, void *user, PFNDPNMESSAGEHANDLER handler, DWORD flags);
+HRESULT session_providers(session *self, const GUID *provider, DPN_SERVICE_PROVIDER_INFO *out, DWORD *size, DWORD *count, DWORD flags);
+HRESULT session_enumerate(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address *host, IDirectPlay8Address *device, const void *data,
+	DWORD size, DWORD count, DWORD pause, DWORD patience, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_cancel(session *self, DPNHANDLE handle, DWORD flags);
+HRESULT session_connect(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address *host, IDirectPlay8Address *device, const void *data,
+	DWORD size, void *own_context, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_host(session *self, const DPN_APPLICATION_DESC *about, IDirectPlay8Address **devices, DWORD count, void *own_context, DWORD flags);
+HRESULT session_send(session *self, DPNID to, const DPN_BUFFER_DESC *buffers, DWORD count, DWORD patience, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_queue(session *self, DPNID to, DWORD *messages, DWORD *bytes, DWORD flags);
+HRESULT session_get_description(session *self, DPN_APPLICATION_DESC *out, DWORD *size);
+HRESULT session_set_description(session *self, const DPN_APPLICATION_DESC *about);
+HRESULT session_close(session *self, DWORD flags);
+HRESULT session_return(session *self, DPNHANDLE handle);
+HRESULT session_get_caps(session *self, DPN_CAPS *out);
+HRESULT session_set_caps(session *self, const DPN_CAPS *in);
+HRESULT session_get_provider(session *self, const GUID *provider, DPN_SP_CAPS *out);
+HRESULT session_set_provider(session *self, const GUID *provider, const DPN_SP_CAPS *in);
+HRESULT session_connection(session *self, DPNID id, DPN_CONNECTION_INFO *out);
+HRESULT session_lobby(session *self, DPNHANDLE handle, IDirectPlay8LobbiedApplication *lobbied, DWORD flags);
+HRESULT session_addresses(session *self, IDirectPlay8Address **out, DWORD *count);
+HRESULT session_address(session *self, DPNID id, IDirectPlay8Address **out);
+
+/* ---- members.c ---- */
+
+HRESULT session_set_info(session *self, const DPN_PLAYER_INFO *info, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_get_info(session *self, DPNID id, DPN_PLAYER_INFO *out, DWORD *size);
+HRESULT session_new_group(session *self, const DPN_GROUP_INFO *info, void *group_context, void *context, DPNHANDLE *handle, DWORD flags);
+/* Ends a group with a player 0, and changes who is in it otherwise. */
+HRESULT session_change_group(session *self, DWORD kind, DPNID group, DPNID player, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_set_group(session *self, DPNID id, const DPN_GROUP_INFO *info, void *context, DPNHANDLE *handle, DWORD flags);
+HRESULT session_get_group(session *self, DPNID id, DPN_GROUP_INFO *out, DWORD *size);
+HRESULT session_list(session *self, DPNID *out, DWORD *count, DWORD flags);
+HRESULT session_members(session *self, DPNID group, DPNID *out, DWORD *count);
+HRESULT session_context(session *self, DPNID id, BOOL group, void **out);
+HRESULT session_expel(session *self, DPNID id, const void *data, DWORD size);
+HRESULT session_terminate(session *self, const void *data, DWORD size);
+
+/* ---- lobby.c ---- */
+
+HRESULT make_lobbied(REFIID iid, void **out);
+HRESULT make_lobby_client(REFIID iid, void **out);
