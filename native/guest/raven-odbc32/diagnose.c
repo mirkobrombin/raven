@@ -313,3 +313,100 @@ static BOOL is_text_field(SQLSMALLINT field)
 	}
 	return FALSE;
 }
+
+/* The lengths of fields count bytes in both widths. */
+static SQLRETURN get_field(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLSMALLINT field, void *out, SQLSMALLINT room, SQLSMALLINT *length, BOOL wide)
+{
+	const int unit = wide ? sizeof(WCHAR) : 1;
+	handle *const self = look_at(kind, given);
+	const WCHAR *text = L"";
+	BOOL whole;
+	int size;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (field == SQL_DIAG_RETURNCODE) {
+		*(SQLRETURN *)out = self->last;
+		return SQL_SUCCESS;
+	}
+	if (field == SQL_DIAG_NUMBER) {
+		*(SQLINTEGER *)out = count_records(self);
+		return SQL_SUCCESS;
+	}
+	if (field == SQL_DIAG_CURSOR_ROW_COUNT || field == SQL_DIAG_ROW_COUNT || field == SQL_DIAG_DYNAMIC_FUNCTION || field == SQL_DIAG_DYNAMIC_FUNCTION_CODE)
+		number = 0;
+	else if (number <= 0)
+		return SQL_ERROR;
+	if ((!number || number > self->said) && self->driver && self->real && !is_old_driver(self)) {
+		const BOOL driver_wide = HAS_WIDE(self->driver, SQLGetDiagField);
+		const BOOL is_text = is_text_field(field);
+		SQLSMALLINT written = 0;
+		SQLRETURN result;
+		awaited back = {out, room, NULL};
+		if (number)
+			number = (SQLSMALLINT)(number - self->said);
+		if (!driver_wide && !HAS(self->driver, SQLGetDiagField))
+			return SQL_ERROR;
+		if (is_text && (room < 0 || !await_text(&back, out, room / unit, wide, driver_wide)))
+			return SQL_ERROR;
+		if (is_text)
+			back.room *= driver_wide ? sizeof(WCHAR) : 1;
+		if (driver_wide)
+			result = CALL_WIDE(self->driver, SQLGetDiagField)(self->kind, self->real, number, field, back.at, (SQLSMALLINT)back.room, &written);
+		else
+			result = CALL(self->driver, SQLGetDiagField)(self->kind, self->real, number, field, back.at, (SQLSMALLINT)back.room, &written);
+		if (!is_text || !SQL_SUCCEEDED(result)) {
+			free_memory(back.made);
+			if (length)
+				*length = written;
+			return result;
+		}
+		size = give_text(&back, out, room / unit, driver_wide ? written / (int)sizeof(WCHAR) : written, wide, &whole);
+		if (length)
+			*length = (SQLSMALLINT)(size * unit);
+		return whole ? result : SQL_SUCCESS_WITH_INFO;
+	}
+	if (!number)
+		return SQL_ERROR;
+	if (is_text_field(field) || field == SQL_DIAG_NATIVE) {
+		WCHAR state[6], message[SQL_MAX_MESSAGE_LENGTH];
+		SQLINTEGER native;
+		const SQLRETURN result = tell(self, number, state, &native, message, ARRAYSIZE(message), NULL, TRUE);
+		if (!SQL_SUCCEEDED(result))
+			return result;
+		if (field == SQL_DIAG_NATIVE) {
+			*(SQLINTEGER *)out = native;
+			return SQL_SUCCESS;
+		}
+		if (field == SQL_DIAG_SQLSTATE)
+			text = state;
+		else if (field == SQL_DIAG_MESSAGE_TEXT)
+			text = message;
+		else if (field == SQL_DIAG_CLASS_ORIGIN)
+			text = state[0] == 'I' && state[1] == 'M' ? L"ODBC 3.0" : L"ISO 9075";
+		else if (field == SQL_DIAG_SUBCLASS_ORIGIN)
+			text = (state[0] == 'I' && state[1] == 'M') || (state[0] == 'H' && state[1] == 'Y') || state[2] == 'S' ? L"ODBC 3.0" : L"ISO 9075";
+		size = put_text(text, out, room / unit, wide, &whole);
+		if (length)
+			*length = (SQLSMALLINT)(size * unit);
+		return whole ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+	}
+	if (number > count_records(self))
+		return SQL_NO_DATA;
+	if (field == SQL_DIAG_ROW_NUMBER)
+		*(SQLLEN *)out = SQL_NO_ROW_NUMBER;
+	else if (field == SQL_DIAG_COLUMN_NUMBER)
+		*(SQLINTEGER *)out = SQL_NO_COLUMN_NUMBER;
+	else
+		return SQL_ERROR;
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return get_field(kind, given, number, field, out, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return get_field(kind, given, number, field, out, room, length, TRUE);
+}
