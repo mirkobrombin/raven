@@ -704,3 +704,92 @@ static HRESULT WINAPI performance_add_port(IDirectMusicPerformance8 *face, IDire
 	IDirectMusicPort_Release(port);
 	return status;
 }
+
+static HRESULT WINAPI performance_remove_port(IDirectMusicPerformance8 *face, IDirectMusicPort *port)
+{
+	performance *const self = of_performance(face);
+	HRESULT status = DMUS_E_NOT_FOUND;
+	DWORD index;
+	if (!port)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->port_count; ++index)
+		if (self->ports[index] == port) {
+			remove_routes(self, port);
+			self->ports[index] = self->ports[--self->port_count];
+			IDirectMusicPort_Release(port);
+			status = S_OK;
+			break;
+		}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static BOOL has_port(const performance *self, const IDirectMusicPort *port)
+{
+	DWORD index;
+	for (index = 0; index < self->port_count; ++index)
+		if (self->ports[index] == port)
+			return TRUE;
+	return FALSE;
+}
+
+static HRESULT WINAPI performance_assign_block(IDirectMusicPerformance8 *face, DWORD block, IDirectMusicPort *port, DWORD group)
+{
+	performance *const self = of_performance(face);
+	HRESULT status;
+	if (!port)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	status = self->usual ? DMUS_E_AUDIOPATHS_IN_USE : !has_port(self, port) ? E_INVALIDARG : add_block(self, block, port, group) ? S_OK : E_OUTOFMEMORY;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_assign(IDirectMusicPerformance8 *face, DWORD channel, IDirectMusicPort *port, DWORD group, DWORD number)
+{
+	performance *const self = of_performance(face);
+	HRESULT status;
+	if (!port)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	status = self->usual ? DMUS_E_AUDIOPATHS_IN_USE : number > 15 || !has_port(self, port) ? E_INVALIDARG :
+		set_route(self, channel, port, group, number) ? S_OK : E_OUTOFMEMORY;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_channel(IDirectMusicPerformance8 *face, DWORD channel, IDirectMusicPort **port, DWORD *group, DWORD *number)
+{
+	performance *const self = of_performance(face);
+	const route *to;
+	EnterCriticalSection(&self->lock);
+	to = route_of(self, channel);
+	if (to && to->port) {
+		if (port) {
+			*port = to->port;
+			IDirectMusicPort_AddRef(*port);
+		}
+		if (group)
+			*group = to->group;
+		if (number)
+			*number = to->number;
+	}
+	LeaveCriticalSection(&self->lock);
+	return to && to->port ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI performance_download(IDirectMusicPerformance8 *self, IDirectMusicInstrument *instrument, DWORD channel,
+	IDirectMusicDownloadedInstrument **out, DMUS_NOTERANGE *ranges, DWORD range_count, IDirectMusicPort **port, DWORD *group, DWORD *number)
+{
+	IDirectMusicPort *to = NULL;
+	HRESULT status = performance_channel(self, channel, &to, group, number);
+	if (FAILED(status))
+		return status;
+	status = IDirectMusicPort_DownloadInstrument(to, instrument, out, ranges, range_count);
+	if (port && SUCCEEDED(status))
+		*port = to;
+	else
+		IDirectMusicPort_Release(to);
+	return status;
+}
