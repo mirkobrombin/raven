@@ -1,4 +1,5 @@
 #include "wayland.h"
+#include "wayland_cursor.h"
 #include "xdg-shell-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
@@ -165,6 +166,9 @@ struct WaylandPresentation::State {
 #endif
 	// The cursor the program shows and the serial of the pointer's arrival on one of its surfaces, which setting the cursor quotes.
 	uint32_t cursor=32512,enter_serial=0;
+	// The picture of a cursor of the program, and what shows it once there was one.
+	std::shared_ptr<const CursorPicture> cursor_picture;
+	std::unique_ptr<WaylandCursor> picture_cursor;
 	bool pointer_inside=false;
 	uint64_t pointer_window=0;
 	uint64_t keyboard_window=0;
@@ -242,6 +246,7 @@ struct WaylandPresentation::State {
 	std::set<uint64_t> translucent;
 
 	~State() {
+		picture_cursor.reset();
 		release_constraint();
 		if (relative) zwp_relative_pointer_v1_destroy(relative);
 		if (relative_manager) zwp_relative_pointer_manager_v1_destroy(relative_manager);
@@ -329,6 +334,12 @@ struct WaylandPresentation::State {
 
 	void show_cursor() {
 		if (!pointer || !pointer_inside) return;
+		if (cursor_picture) {
+			if (!picture_cursor) picture_cursor=std::make_unique<WaylandCursor>(display,compositor,shm);
+			picture_cursor->show(pointer,enter_serial,cursor_picture);
+			return;
+		}
+		if (picture_cursor) picture_cursor->release();
 		if (!cursor) wl_pointer_set_cursor(pointer,enter_serial,nullptr,0,0);
 #ifdef RAVEN_WAYLAND_CURSOR_SHAPE
 		else if (shape_device) wp_cursor_shape_device_v1_set_shape(shape_device,enter_serial,cursor_shape(cursor));
@@ -404,6 +415,7 @@ struct WaylandPresentation::State {
 				};
 				value.leave=[](void *data,wl_pointer *,uint32_t,wl_surface *) {
 					auto &state=*static_cast<State *>(data); state.pointer_window=0; state.pointer_inside=false;
+					if (state.picture_cursor) state.picture_cursor->release();
 					state.pointer_event(DesktopEventKind::pointer_leave);
 				};
 				value.motion=[](void *data,wl_pointer *,uint32_t,wl_fixed_t x,wl_fixed_t y) {
@@ -455,6 +467,7 @@ struct WaylandPresentation::State {
 #ifdef RAVEN_WAYLAND_CURSOR_SHAPE
 			if (state.shape_device) { wp_cursor_shape_device_v1_destroy(state.shape_device); state.shape_device=nullptr; }
 #endif
+			if (state.picture_cursor) state.picture_cursor->release();
 			wl_pointer_destroy(state.pointer); state.pointer=nullptr; state.pointer_window=0; state.pointer_inside=false;
 		}
 		if ((flags & WL_SEAT_CAPABILITY_KEYBOARD) && !state.keyboard) {
@@ -1397,9 +1410,10 @@ DesktopPresentation WaylandPresentation::callbacks()
 	[this]() -> void * { state->connect(); return state->display; },
 	[this] { state->connect(); return state->screen_size(); },
 	[this](uint64_t handle,bool maximized) { state->maximize(handle,maximized); },
-	[this](uint32_t shape) {
-		if (state->cursor==shape) return;
+	[this](uint32_t shape,std::shared_ptr<const CursorPicture> picture) {
+		if (state->cursor==shape && state->cursor_picture==picture) return;
 		state->cursor=shape;
+		state->cursor_picture=std::move(picture);
 		state->show_cursor();
 	},
 	[this](uint64_t handle,uint64_t window,int32_t x,int32_t y,uint32_t width,uint32_t height,std::span<const uint8_t> pixels,size_t stride) {

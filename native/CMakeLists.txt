@@ -521,7 +521,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${CMAKE_CURRENT_BINARY_DIR}/${protocol_name}-protocol.c)
                 endforeach()
             endif()
-            add_library(raven_wayland STATIC desktop/wayland.cpp
+            add_library(raven_wayland STATIC desktop/wayland.cpp desktop/wayland_cursor.cpp
                 ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c
                 ${RAVEN_WAYLAND_PROTOCOL_SOURCES})
             if(RAVEN_WAYLAND_CURSOR_SHAPE)
