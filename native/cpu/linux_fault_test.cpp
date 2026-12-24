@@ -74,3 +74,63 @@ static void accesses()
 	check(fetched.fault().access == FaultAccess::execute, "a jump to a page that does not execute");
 }
 
+static void divisions()
+{
+	const auto kind = [](Stop stop) {
+		stop.signal = SIGFPE;
+		stop.reason = FPE_INTDIV;
+		return stop.fault().kind;
+	};
+	user_regs_struct registers{};
+	registers.rcx = 0xff00, registers.r9 = uint64_t(1) << 40, registers.rbx = data_at - 0x20, registers.rsi = 4;
+	check(kind({.code = {0xf7, 0xf9}, .registers = registers}) == FaultKind::divide_overflow, "idiv ecx");
+	check(kind({.code = {0xf6, 0xf1}, .registers = registers}) == FaultKind::divide_by_zero, "div cl");
+	check(kind({.code = {0xf6, 0xf5}, .registers = registers}) == FaultKind::divide_overflow, "div ch");
+	check(kind({.code = {0x41, 0xf7, 0xf1}, .registers = registers}) == FaultKind::divide_by_zero, "div r9d");
+	check(kind({.code = {0x49, 0xf7, 0xf1}, .registers = registers}) == FaultKind::divide_overflow, "div r9");
+	// div word ptr [rbx + rsi * 8 + 2]
+	Stop indexed{.code = {0x66, 0xf7, 0x74, 0xf3, 0x02}, .registers = registers, .data = {1, 1, 0, 0, 1}};
+	check(kind(indexed) == FaultKind::divide_by_zero, "a word divisor at an indexed address");
+	indexed.data[3] = 1;
+	check(kind(indexed) == FaultKind::divide_overflow, "a word divisor of 256 at an indexed address");
+	// div dword ptr [rip + 0xfeffa], and the same bytes in 32-bit code, where they name the address itself.
+	Stop relative{.code = {0xf7, 0x35, 0xfa, 0xef, 0x0f, 0}, .registers = registers, .data = {5, 0, 0, 0}};
+	check(kind(relative) == FaultKind::divide_overflow, "a divisor relative to the instruction");
+	relative.wide = false;
+	check(kind(relative) == FaultKind::divide_by_zero, "a divisor at an absolute address");
+	check(kind({.code = {0xd4, 0}, .wide = false}) == FaultKind::divide_by_zero, "aam 0");
+}
+
+static void others()
+{
+	const auto refused = [](std::vector<uint8_t> code) {
+		Stop stop{.code = std::move(code), .reason = SI_KERNEL};
+		stop.registers.rcx = 9;
+		return stop.fault();
+	};
+	check(refused({0xcd, 0x29}).kind == FaultKind::fast_fail && refused({0xcd, 0x29}).fast_fail_code == 9, "int 0x29");
+	check(refused({0x66, 0xed}).kind == FaultKind::privileged_instruction && refused({0x0f, 0x30}).kind == FaultKind::privileged_instruction,
+		"instructions of the kernel");
+	check(refused({0x0f, 0x28, 0x01}).kind == FaultKind::protection, "a misaligned vector operand");
+	const auto trapped = Stop{.code = {0x90}, .signal = SIGTRAP, .reason = TRAP_TRACE}.fault();
+	check(trapped.kind == FaultKind::single_step && trapped.instruction == code_at, "a single step");
+	Stop floating{.signal = SIGFPE, .reason = FPE_FLTDIV};
+	check(floating.fault().kind == FaultKind::x87 && floating.fault().x87_status == 0x24 && floating.fault().mxcsr == 0x1f80, "an x87 exception");
+	floating.trap = raven::ProcessorTrap{19, 0};
+	check(floating.fault().kind == FaultKind::sse, "an SSE exception");
+	check(Stop{.signal = SIGBUS, .reason = SI_KERNEL}.fault().kind == FaultKind::protection, "a stack address that is not canonical");
+}
+
+int main()
+{
+	try {
+		accesses();
+		divisions();
+		others();
+		std::cout << "The kernel's signals name the processor's faults\n";
+		return 0;
+	} catch (const std::exception &error) {
+		std::cerr << error.what() << '\n';
+		return 1;
+	}
+}
