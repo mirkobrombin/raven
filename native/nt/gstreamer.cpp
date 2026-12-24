@@ -82,8 +82,10 @@ const Gst *gstreamer()
 		bind(app, api->app_src_set_caps, "gst_app_src_set_caps");
 		bind(app, api->app_src_push_buffer, "gst_app_src_push_buffer");
 		bind(app, api->app_src_end_of_stream, "gst_app_src_end_of_stream");
+		bind(app, api->app_src_level, "gst_app_src_get_current_level_bytes");
 		bind(app, api->app_sink_try_pull_sample, "gst_app_sink_try_pull_sample");
 		bind(object, api->value_buffer, "g_value_get_boxed");
+		bind(object, api->error_free, "g_error_free");
 		bind(object, api->signal_connect, "g_signal_connect_data");
 		if (!complete || !api->init_check(nullptr, nullptr, nullptr))
 			return nullptr;
@@ -115,6 +117,8 @@ template <typename Value> Value member(const void *buffer, size_t offset)
 uint32_t gst_buffer_flags(const void *buffer) { return member<uint32_t>(buffer, 16); }
 uint64_t gst_buffer_time(const void *buffer) { return member<uint64_t>(buffer, 72); }
 uint64_t gst_buffer_duration(const void *buffer) { return member<uint64_t>(buffer, 88); }
+int gst_segment_format(const void *segment) { return member<int>(segment, 24); }
+uint64_t gst_segment_start(const void *segment) { return member<uint64_t>(segment, 48); }
 int gst_message_kind(const void *message) { return member<int>(message, 64); }
 int gst_event_kind(const void *event) { return member<int>(event, 64); }
 int gst_query_kind(const void *query) { return member<int>(query, 64); }
@@ -123,6 +127,12 @@ void gst_buffer_place(void *buffer, uint64_t offset, uint64_t length)
 {
 	const uint64_t place[] = {offset, offset + length};
 	std::memcpy(static_cast<uint8_t *>(buffer) + 96, place, sizeof place);
+}
+
+void gst_buffer_set_times(void *buffer, uint64_t time, uint64_t duration)
+{
+	const uint64_t times[] = {time, Gst::no_time, duration};
+	std::memcpy(static_cast<uint8_t *>(buffer) + 72, times, sizeof times);
 }
 
 }
