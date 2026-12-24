@@ -4,16 +4,7 @@
  */
 /* Raven Media Foundation component: the system's time as the source of a presentation clock. */
 #include "mfplat.h"
-
-/* What mfidl.h does not have: a clock started at this time goes on from where it is, and the properties of the system's time. */
-#ifndef PRESENTATION_CURRENT_POSITION
-#define PRESENTATION_CURRENT_POSITION 0x7fffffffffffffffll
-#endif
-#ifndef MFCLOCK_FREQUENCY_HNS
-#define MFCLOCK_FREQUENCY_HNS 10000000
-#define MFCLOCK_TOLERANCE_UNKNOWN 50000
-#define MFCLOCK_JITTER_ISR 1000
-#endif
+#include "mfclock.h"
 
 typedef struct {
 	IMFPresentationTimeSource face;

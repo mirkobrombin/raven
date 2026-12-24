@@ -180,6 +180,7 @@
         "native/guest/raven-media/mfattributes.h",
         "native/guest/raven-media/mfbytes.c",
         "native/guest/raven-media/mfclock.c",
+        "native/guest/raven-media/mfclock.h",
         "native/guest/raven-media/mfdescriptors.c",
         "native/guest/raven-media/mfformats.c",
         "native/guest/raven-media/mfformats.h",
