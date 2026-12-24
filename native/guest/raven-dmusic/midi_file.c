@@ -160,3 +160,36 @@ static IDirectMusicTrack *new_row(midi *self, REFCLSID identity)
 	}
 	return track;
 }
+
+HRESULT load_midi(segment *segment, const BYTE *data, DWORD size)
+{
+	midi *self;
+	DWORD at, division;
+	if (size < 14 || big(data + 4, 4) < 6)
+		return DMUS_E_INVALIDFILE;
+	division = big(data + 12, 2);
+	/* Frames of a film a second and parts of each: as many ticks as fall on a beat at 120 beats a minute. */
+	if (division & 0x8000)
+		division = (0x100 - (division >> 8)) * max(division & 0xff, 1) / 2;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->segment = segment;
+	self->division = max(division, 1);
+	if (!(self->tempos = new_row(self, &CLSID_DirectMusicTempoTrack)) || !(self->signatures = new_row(self, &CLSID_DirectMusicTimeSigTrack)) ||
+		!(self->bands = new_row(self, &CLSID_DirectMusicBandTrack)) || !(self->notes = new_row(self, &CLSID_DirectMusicSeqTrack))) {
+		LocalFree(self);
+		return E_OUTOFMEMORY;
+	}
+	for (at = 8 + big(data + 4, 4); at < size && size - at >= 8;) {
+		const DWORD length = min(big(data + at + 4, 4), size - at - 8);
+		if (!memcmp(data + at, "MTrk", 4)) {
+			const reader row = {data + at + 8, data + at + 8 + length};
+			read_row(self, row);
+		}
+		at += 8 + length;
+	}
+	segment->length = max(self->last, 1);
+	segment->repeats = 0;
+	LocalFree(self);
+	return S_OK;
+}
