@@ -188,3 +188,83 @@ static HRESULT draw_canvas(presenter *self, const RECT *part)
 	IMFMediaBuffer_Release(buffer);
 	return status;
 }
+
+static void fill_border(presenter *self)
+{
+	const DWORD colour = (DWORD)GetRValue(self->border) << 16 | (DWORD)GetGValue(self->border) << 8 | GetBValue(self->border);
+	const SIZE_T count = (SIZE_T)self->canvas_size.cx * self->canvas_size.cy;
+	SIZE_T index;
+	for (index = 0; index < count; ++index)
+		((DWORD *)self->canvas)[index] = colour;
+}
+
+static RECT target_of(const presenter *self)
+{
+	RECT out = self->target;
+	if (!self->target_known || self->fullscreen)
+		GetClientRect(self->window, &out);
+	return out;
+}
+
+static HRESULT paint(presenter *self)
+{
+	BITMAPINFO info = {.bmiHeader = {.biSize = sizeof info.bmiHeader, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB}};
+	RECT target, part;
+	LONG width, height;
+	HRESULT status = S_OK;
+	HDC dc;
+	if (!self->window || !IsWindow(self->window))
+		return S_OK;
+	target = target_of(self);
+	width = target.right - target.left;
+	height = target.bottom - target.top;
+	if (width <= 0 || height <= 0 || width > 32767 || height > 32767)
+		return S_OK;
+	if (!size_canvas(self, width, height))
+		return E_OUTOFMEMORY;
+	part = self->shown ? fit(self, width, height) : (RECT){0, 0, 0, 0};
+	if (part.left || part.top || part.right != width || part.bottom != height)
+		fill_border(self);
+	if (self->shown && FAILED(status = draw_canvas(self, &part)))
+		return status;
+	if (!(dc = GetDC(self->window)))
+		return HRESULT_FROM_WIN32(GetLastError());
+	info.bmiHeader.biWidth = width;
+	info.bmiHeader.biHeight = -height;
+	if (self->shown && self->preferences & MFVideoRenderPrefs_DoNotRenderBorder)
+		IntersectClipRect(dc, target.left + part.left, target.top + part.top, target.left + part.right, target.top + part.bottom);
+	SetDIBitsToDevice(dc, target.left, target.top, (DWORD)width, (DWORD)height, 0, 0, 0, (UINT)height, self->canvas, &info, DIB_RGB_COLORS);
+	ReleaseDC(self->window, dc);
+	return status;
+}
+
+static void show(void *owner, IMFSample *sample)
+{
+	presenter *const self = owner;
+	EnterCriticalSection(&self->lock);
+	IMFSample_AddRef(sample);
+	if (self->shown)
+		IMFSample_Release(self->shown);
+	self->shown = sample;
+	paint(self);
+	LeaveCriticalSection(&self->lock);
+}
+
+/* ---- pictures from the mixer, with the flow held ---- */
+
+static HRESULT make_frames(presenter *self, SIZE size)
+{
+	IMFMediaBuffer *buffer;
+	HRESULT status = S_OK;
+	UINT32 index;
+	drop_frames(self);
+	for (index = 0; index < FRAMES && SUCCEEDED(status); ++index)
+		if (SUCCEEDED(status = MFCreateSample(&self->frames[index])) &&
+			SUCCEEDED(status = MFCreate2DMediaBuffer((DWORD)size.cx, (DWORD)size.cy, D3DFMT_X8R8G8B8, FALSE, &buffer))) {
+			status = IMFSample_AddBuffer(self->frames[index], buffer);
+			IMFMediaBuffer_Release(buffer);
+		}
+	if (FAILED(status))
+		drop_frames(self);
+	return status;
+}
