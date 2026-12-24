@@ -579,3 +579,51 @@ static short to_sample(float value)
 	const float scaled = value * 32767.0f;
 	return (short)(scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : (int)scaled);
 }
+
+static void render_piece(engine *self, short *out, UINT frames, UINT channels)
+{
+	UINT index, frame;
+	memset(self->mix, 0, frames * 2 * sizeof(float));
+	for (index = 0; index < GROUPS; ++index)
+		if (self->synths[index] && synth_sounding(self->synths[index])) {
+			synth_render(self->synths[index], self->made, frames, 1, 1);
+			for (frame = 0; frame < frames * 2; ++frame)
+				self->mix[frame] += (float)self->made[frame] / 32768.0f;
+		}
+	for (index = 0; index < VOICES; ++index)
+		if (self->voices[index].sound)
+			render_voice(self, &self->voices[index], self->mix, frames);
+	for (frame = 0; frame < frames; ++frame) {
+		if (self->gain != self->wanted) {
+			self->gain += self->step;
+			if (self->step > 0 ? self->gain > self->wanted : self->gain < self->wanted)
+				self->gain = self->wanted;
+		}
+		if (channels == 2) {
+			out[frame * 2] = to_sample(self->mix[frame * 2] * self->gain);
+			out[frame * 2 + 1] = to_sample(self->mix[frame * 2 + 1] * self->gain);
+		} else {
+			out[frame] = to_sample((self->mix[frame * 2] + self->mix[frame * 2 + 1]) / 2 * self->gain);
+		}
+	}
+}
+
+void engine_render(engine *self, short *out, UINT frames, UINT channels, REFERENCE_TIME time)
+{
+	UINT done = 0;
+	EnterCriticalSection(&self->lock);
+	while (done < frames) {
+		const REFERENCE_TIME here = time + (REFERENCE_TIME)done * SECOND / self->rate;
+		UINT piece = min(frames - done, (UINT)PIECE);
+		while (self->waiting && self->events[self->waiting - 1].time <= here)
+			play_event(self, &self->events[--self->waiting]);
+		if (self->waiting) {
+			/* Up to the frame that the next event belongs to. */
+			const REFERENCE_TIME until = (self->events[self->waiting - 1].time - here) * self->rate / SECOND + 1;
+			piece = (UINT)min((REFERENCE_TIME)piece, until);
+		}
+		render_piece(self, out + done * channels, piece, channels);
+		done += piece;
+	}
+	LeaveCriticalSection(&self->lock);
+}
