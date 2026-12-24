@@ -259,3 +259,95 @@ static void read_datagrams(session *self, SOCKET from, BYTE *bytes)
 		size = sizeof peer;
 	}
 }
+
+static void read_stream(session *self, stream *one)
+{
+	DWORD at = 0, size;
+	int count;
+	for (;;) {
+		if (!reserve(&one->in, &one->in_room, one->have, one->have + READ_AT_ONCE)) {
+			one->dead = TRUE;
+			return;
+		}
+		count = recv(one->socket, (char *)one->in + one->have, READ_AT_ONCE, 0);
+		if (count <= 0) {
+			one->dead = !count || WSAGetLastError() != WSAEWOULDBLOCK;
+			break;
+		}
+		one->have += count;
+		for (at = 0; one->have - at >= sizeof(DWORD); at += size) {
+			memcpy(&size, one->in + at, sizeof size);
+			size &= LARGEST_MESSAGE;
+			if (size < HEAD) {
+				one->dead = TRUE;
+				return;
+			}
+			if (one->have - at < size)
+				break;
+			memcpy(&one->peer.sin_port, one->in + at + sizeof(DWORD) + FIELD_OFFSET(SOCKADDR_IN, sin_port), sizeof one->peer.sin_port);
+			hear_bytes(self, one->in + at, size, one->peer);
+		}
+		memmove(one->in, one->in + at, one->have -= at);
+	}
+}
+
+/* A stream that ended may mean that its machine is gone, which another call finds out. */
+static void end_stream(session *self, stream *one)
+{
+	wire *const net = self->net;
+	closesocket(one->socket);
+	one->socket = INVALID_SOCKET;
+	if (net->ends)
+		return;
+	if (one->ours && !one->connecting && !one->probed && !one->left && machine_at(self, &one->peer)) {
+		one->probed = one->connecting = TRUE;
+		one->have = 0;
+		if ((one->socket = call_place(net, &one->peer)) != INVALID_SOCKET)
+			one->dead = FALSE;
+	}
+	if (one->ours && one->dead && (one->connecting || one->left))
+		lose_place(self, &one->peer);
+	else if (!one->ours && one->peer.sin_port && machine_at(self, &one->peer))
+		stream_to(net, &one->peer);
+}
+
+static void tend_streams(session *self)
+{
+	wire *const net = self->net;
+	const DWORD now = GetTickCount();
+	stream *one, **link;
+	for (one = net->streams; one; one = one->next) {
+		if (one->dead)
+			continue;
+		if (one->connecting) {
+			WSANETWORKEVENTS came = {0};
+			WSAEnumNetworkEvents(one->socket, NULL, &came);
+			if (!(came.lNetworkEvents & FD_CONNECT))
+				continue;
+			if (came.iErrorCode[FD_CONNECT_BIT]) {
+				one->dead = TRUE;
+				continue;
+			}
+			one->connecting = FALSE;
+		}
+		flush(one);
+		read_stream(self, one);
+		if (one->ours && !one->left && now - one->used > KEEP_IDLE && !machine_at(self, &one->peer)) {
+			shutdown(one->socket, SD_SEND);
+			closesocket(one->socket);
+			one->socket = INVALID_SOCKET;
+			one->dead = TRUE;
+		}
+	}
+	for (one = net->streams; one; one = one->next)
+		if (one->dead && one->socket != INVALID_SOCKET)
+			end_stream(self, one);
+	for (link = &net->streams; *link;)
+		if ((one = *link)->dead) {
+			*link = one->next;
+			give_back(one->in);
+			give_back(one->out);
+			give_back(one);
+		} else
+			link = &one->next;
+}
