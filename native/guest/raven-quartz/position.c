@@ -96,3 +96,13 @@ static HRESULT can(IMediaPosition *self, DWORD wanted, LONG *out)
 
 static HRESULT WINAPI position_forward(IMediaPosition *self, LONG *out) { return can(self, AM_SEEKING_CanSeekForwards, out); }
 static HRESULT WINAPI position_backward(IMediaPosition *self, LONG *out) { return can(self, AM_SEEKING_CanSeekBackwards, out); }
+
+static IMediaPositionVtbl position_table = {position_query, position_reference, position_release, position_type_count, position_type, position_names,
+	position_invoke, position_duration, position_put, position_get, position_stop, position_put_stop, position_preroll, position_put_preroll,
+	position_put_rate, position_rate, position_forward, position_backward};
+
+void make_seconds(seconds *self, IUnknown *outer)
+{
+	self->position.lpVtbl = &position_table;
+	self->outer = outer;
+}
