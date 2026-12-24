@@ -80,3 +80,75 @@ static HRESULT add_name(IMMDevice *device, IMFAttributes *attributes)
 	IPropertyStore_Release(properties);
 	return status;
 }
+
+static HRESULT make_activator(IMMDevice *device, IMFActivate **out)
+{
+	IMFAttributes *attributes;
+	WCHAR *id;
+	HRESULT status = MFCreateAttributes(&attributes, 3);
+	if (FAILED(status))
+		return status;
+	IMFAttributes_SetGUID(attributes, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID);
+	if (SUCCEEDED(status = IMMDevice_GetId(device, &id))) {
+		IMFAttributes_SetString(attributes, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_ENDPOINT_ID, id);
+		CoTaskMemFree(id);
+		if (SUCCEEDED(status = add_name(device, attributes)))
+			status = MFCreateDeviceSourceActivate(attributes, out);
+	}
+	IMFAttributes_Release(attributes);
+	return status;
+}
+
+static HRESULT list_endpoints(IMMDeviceCollection *endpoints, IMFActivate ***out, UINT32 *count)
+{
+	IMFActivate **list;
+	UINT total, index;
+	HRESULT status = IMMDeviceCollection_GetCount(endpoints, &total);
+	if (FAILED(status) || !total)
+		return status;
+	if (!(list = CoTaskMemAlloc(total * sizeof *list)))
+		return E_OUTOFMEMORY;
+	for (index = 0; SUCCEEDED(status) && index < total; ++index) {
+		IMMDevice *device;
+		if (FAILED(status = IMMDeviceCollection_Item(endpoints, index, &device)))
+			break;
+		if (SUCCEEDED(status = make_activator(device, &list[*count])))
+			++*count;
+		IMMDevice_Release(device);
+	}
+	if (SUCCEEDED(status)) {
+		*out = list;
+		return S_OK;
+	}
+	for (index = 0; index < *count; ++index)
+		IMFActivate_Release(list[index]);
+	*count = 0;
+	CoTaskMemFree(list);
+	return status;
+}
+
+EXPORT HRESULT WINAPI MFEnumDeviceSources(IMFAttributes *wanted, IMFActivate ***out, UINT32 *count)
+{
+	IMMDeviceEnumerator *devices;
+	IMMDeviceCollection *endpoints;
+	GUID kind;
+	HRESULT status;
+	if (!wanted || !out || !count)
+		return E_INVALIDARG;
+	*out = NULL;
+	*count = 0;
+	if (FAILED(status = IMFAttributes_GetGUID(wanted, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &kind)))
+		return status;
+	if (same(&kind, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))
+		return S_OK;
+	if (!same(&kind, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_AUDCAP_GUID))
+		return E_INVALIDARG;
+	if (FAILED(status = make_enumerator(&devices)))
+		return status;
+	if (SUCCEEDED(status = IMMDeviceEnumerator_EnumAudioEndpoints(devices, eCapture, DEVICE_STATE_ACTIVE, &endpoints))) {
+		status = list_endpoints(endpoints, out, count);
+		IMMDeviceCollection_Release(endpoints);
+	}
+	IMMDeviceEnumerator_Release(devices);
+	return status;
+}
