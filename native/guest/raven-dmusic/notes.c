@@ -94,3 +94,100 @@ static void play_sequence(track *self, const void *from, MUSIC_TIME at, const pl
 const track_kind sequence_kind = {.kind = {.identity = &CLSID_DirectMusicSeqTrack, .load = load_sequence}, .size = sizeof(sequence_item), .play = play_sequence};
 
 /* ---- the tempo ---- */
+
+static HRESULT load_tempo(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	(void)loader;
+	if (whole->name != DMUS_FOURCC_TEMPO_TRACK)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items((track *)self);
+	return load_items((track *)self, whole);
+}
+
+static void play_tempo(track *self, const void *item, MUSIC_TIME at, const playing *how)
+{
+	DMUS_TEMPO_PMSG *const message = track_message(how->state, DMUS_PMSGT_TEMPO, sizeof *message, how->id, how->offset + at, 0);
+	(void)self;
+	if (message)
+		message->dblTempo = ((const DMUS_IO_TEMPO_ITEM *)item)->dblTempo;
+	send_or_drop(how, message);
+}
+
+static HRESULT get_tempo(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const DMUS_IO_TEMPO_ITEM *const item = item_at(self, time, next);
+	DMUS_TEMPO_PARAM *const out = param;
+	if (!same(type, &GUID_TempoParam))
+		return DMUS_E_GET_UNSUPPORTED;
+	if (!out)
+		return E_POINTER;
+	if (!item)
+		return DMUS_E_NOT_FOUND;
+	out->mtTime = item->lTime - time;
+	out->dblTempo = item->dblTempo;
+	return S_OK;
+}
+
+static HRESULT set_tempo_param(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	const DMUS_TEMPO_PARAM *const from = param;
+	DMUS_IO_TEMPO_ITEM made = {.lTime = time}, *item;
+	if (same(type, &GUID_DisableTempo) || same(type, &GUID_EnableTempo)) {
+		self->off = same(type, &GUID_DisableTempo);
+		return S_OK;
+	}
+	if (!from)
+		return E_POINTER;
+	made.dblTempo = from->dblTempo;
+	if ((item = item_at(self, time, NULL)) && item->lTime == time) {
+		item->dblTempo = from->dblTempo;
+		return S_OK;
+	}
+	return put_item(self, &made);
+}
+
+static const GUID *const tempo_params[] = {&GUID_TempoParam, &GUID_DisableTempo, &GUID_EnableTempo, NULL};
+const track_kind tempo_kind = {.kind = {.identity = &CLSID_DirectMusicTempoTrack, .load = load_tempo}, .size = sizeof(DMUS_IO_TEMPO_ITEM), .lasting = TRUE,
+	.leading = TRUE, .play = play_tempo, .params = tempo_params, .get = get_tempo, .set = set_tempo_param};
+
+/* ---- the time signature ---- */
+
+static HRESULT load_signature(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	chunk part = *whole;
+	(void)loader;
+	if (whole->type == DMUS_FOURCC_TIMESIGTRACK_LIST ? !find_chunk(whole, DMUS_FOURCC_TIMESIG_CHUNK, 0, &part) : whole->name != DMUS_FOURCC_TIMESIGNATURE_TRACK)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items((track *)self);
+	return load_items((track *)self, &part);
+}
+
+static void play_signature(track *self, const void *from, MUSIC_TIME at, const playing *how)
+{
+	const DMUS_IO_TIMESIGNATURE_ITEM *const item = from;
+	DMUS_TIMESIG_PMSG *const message = track_message(how->state, DMUS_PMSGT_TIMESIG, sizeof *message, how->id, how->offset + at, 0);
+	(void)self;
+	if (message) {
+		message->bBeatsPerMeasure = item->bBeatsPerMeasure;
+		message->bBeat = item->bBeat;
+		message->wGridsPerBeat = item->wGridsPerBeat;
+	}
+	send_or_drop(how, message);
+}
+
+static HRESULT get_signature(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const DMUS_IO_TIMESIGNATURE_ITEM *const item = item_at(self, time, next);
+	DMUS_TIMESIGNATURE *const out = param;
+	if (!same(type, &GUID_TimeSignature))
+		return DMUS_E_GET_UNSUPPORTED;
+	if (!out)
+		return E_POINTER;
+	if (!item)
+		return DMUS_E_NOT_FOUND;
+	out->mtTime = item->lTime - time;
+	out->bBeatsPerMeasure = item->bBeatsPerMeasure;
+	out->bBeat = item->bBeat;
+	out->wGridsPerBeat = item->wGridsPerBeat;
+	return S_OK;
+}
