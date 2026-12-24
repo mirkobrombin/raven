@@ -1579,6 +1579,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// Another process's message wakes a waiting thread when it lands, not at its next look.
 	set_foreign_nudge(guest_threads.remote_nudge());
 	kernel.module_named = [&module_api](uint64_t address, bool wide) { return module_api.module_handle(address, wide); };
+	kernel.reference_module = [&library_loader](uint64_t base, bool pin) { library_loader.reference(base, pin); };
 	windows.set_idle_sources([&guest_threads](std::chrono::steady_clock::time_point limit) { return guest_threads.idle_until(limit); },
 		[&guest_threads](std::vector<pollfd> &descriptors) { guest_threads.idle_descriptors(descriptors); }, [&guest_threads] { guest_threads.drain_wake(); });
 	register_file_api(shared_api, kernel);
