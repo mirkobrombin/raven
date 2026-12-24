@@ -175,3 +175,97 @@ static BOOL is_final(const LDAPMessage *one)
 {
 	return one->lm_msgtype != LDAP_RES_SEARCH_ENTRY && one->lm_msgtype != LDAP_RES_REFERRAL && one->lm_msgtype != 0x79;
 }
+
+/* The first message that names a server nobody asked yet, with the list of the addresses in it. */
+static message *named_in(const request *what, part *addresses)
+{
+	LDAPMessage *one;
+	for (one = what->first ? &what->first->public : NULL; one; one = one->lm_chain) {
+		message *const found = message_of(one);
+		part rest = found->body, passed;
+		LONG code;
+		if (one->lm_chased)
+			continue;
+		if (one->lm_msgtype == LDAP_RES_REFERRAL) {
+			*addresses = found->body;
+			return found;
+		}
+		if (is_final(one) && (one->lm_returncode == LDAP_REFERRAL || one->lm_returncode == LDAP_PARTIAL_RESULTS) && take_number(&rest, ENUM_TAG, &code) &&
+			take_part(&rest, OCTETS_TAG, &passed) && take_part(&rest, OCTETS_TAG, &passed) && take_part(&rest, 0xa3, addresses))
+			return found;
+	}
+	return NULL;
+}
+
+BOOL may_follow(const connection *self, const request *what)
+{
+	part addresses;
+	return self->public.ld_options & LDAP_OPT_CHASE_REFERRALS && self->hops < self->public.ld_refhoplimit && what->target && named_in(what, &addresses);
+}
+
+/* Puts an answer where the message that named its server was. The end of an answer stays only when it was the end that named it. */
+static void put_in_place(request *what, message *named, LDAPMessage *answer)
+{
+	const BOOL at_end = is_final(&named->public);
+	LDAPMessage **link, *head = what->first ? &what->first->public : NULL, *last;
+	for (link = &answer; *link;)
+		if (is_final(*link) && !at_end) {
+			LDAPMessage *const gone = *link;
+			*link = gone->lm_chain;
+			gone->lm_chain = NULL;
+			ldap_msgfree(gone);
+		} else {
+			(*link)->lm_msgid = what->id;
+			(*link)->lm_chased = TRUE;
+			link = &(*link)->lm_chain;
+		}
+	*link = named->public.lm_chain;
+	for (link = &head; *link && *link != &named->public; link = &(*link)->lm_chain)
+		;
+	if (*link)
+		*link = answer;
+	named->public.lm_chain = NULL;
+	ldap_msgfree(&named->public);
+	what->first = head ? message_of(head) : NULL;
+	for (last = head; last && last->lm_chain; last = last->lm_chain)
+		;
+	what->last = last ? message_of(last) : NULL;
+}
+
+void follow_references(connection *self, ULONG id)
+{
+	request *what, copy;
+	message *named;
+	part addresses, one;
+	BYTE tag, *bytes = NULL;
+	LDAPMessage *answer = NULL;
+	EnterCriticalSection(&self->lock);
+	if (!(what = request_of(self, id)) || !(named = named_in(what, &addresses))) {
+		LeaveCriticalSection(&self->lock);
+		return;
+	}
+	/* The request may go while the other server is asked. */
+	named->public.lm_chased = TRUE;
+	copy = *what;
+	copy.target = copy_bytes(what->target, lstrlenA(what->target));
+	copy.rest = copy_bytes(what->rest, what->rest_size);
+	bytes = copy_bytes(addresses.at, addresses.end - addresses.at);
+	addresses.end = bytes + (addresses.end - addresses.at);
+	addresses.at = bytes;
+	LeaveCriticalSection(&self->lock);
+	while (!answer && bytes && copy.target && copy.rest && next_part(&addresses, &tag, &one)) {
+		place where;
+		if (read_place(&one, &where))
+			answer = ask_there(self, &where, &copy, named->public.lm_msgtype == LDAP_RES_REFERRAL);
+		drop_place(&where);
+	}
+	give_back(bytes);
+	give_back(copy.target);
+	give_back(copy.rest);
+	EnterCriticalSection(&self->lock);
+	if (answer && request_of(self, id) == what)
+		put_in_place(what, named, answer);
+	else
+		ldap_msgfree(answer);
+	LeaveCriticalSection(&self->lock);
+}
