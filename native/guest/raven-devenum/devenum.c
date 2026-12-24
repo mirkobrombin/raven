@@ -94,3 +94,11 @@ EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **ou
 EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
 EXPORT HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
 EXPORT HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
