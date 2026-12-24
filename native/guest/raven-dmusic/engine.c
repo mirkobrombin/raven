@@ -330,3 +330,97 @@ static synth *synth_for(engine *self, DWORD group)
 		synth_start(self->synths[group], self->rate);
 	return self->synths[group];
 }
+
+static void short_event(engine *self, DWORD group, DWORD message)
+{
+	const BYTE status = message & 0xf0, first = message >> 8 & 0x7f, second = message >> 16 & 0x7f;
+	const DWORD number = group * 16 + (message & 15);
+	channel *const channel = &self->channels[group][message & 15];
+	/* A note goes to one of the two; whatever shapes a channel goes to both, as its patch may change. */
+	if (status == 0x90 && second) {
+		if (channel->instrument) {
+			note_on(self, number, channel, first, second);
+			return;
+		}
+	} else if (status == 0x80 || status == 0x90) {
+		note_off(self, number, first);
+	} else if (status == 0xb0) {
+		control(self, number, channel, first, second);
+	} else if (status == 0xe0) {
+		channel->bend = (first | second << 7) - 8192;
+	} else if (status == 0xc0) {
+		channel->program = first;
+		channel->instrument = instrument_for(self, message & 15, channel);
+	}
+	if (status != 0x90 || self->synths[group] || !channel->instrument) {
+		synth *const synth = synth_for(self, group);
+		if (synth)
+			synth_message(synth, message);
+	}
+}
+
+static void start_wave(engine *self, const event *event)
+{
+	const wave_start *const start = &event->start;
+	voice *const one = take_voice(self);
+	one->sound = start->sound;
+	InterlockedIncrement(&start->sound->references);
+	one->channel = event->group * 16 + event->channel;
+	one->name = start->name;
+	one->at = min(start->from, start->sound->frames);
+	one->end = min(start->frames, start->sound->frames - (UINT)one->at) + (UINT)one->at;
+	if (start->loops) {
+		one->loop_start = start->sound->loop_start;
+		one->loop_length = start->sound->loop_length;
+	}
+	one->cents = start->pitch;
+	one->gain = start->gain;
+	one->shape.sustain = 1;
+}
+
+/* ---- the queue ---- */
+
+/* Makes room for an event in its place; the lock is held. */
+static event *place_event(engine *self, REFERENCE_TIME time, DWORD group)
+{
+	UINT place = self->waiting;
+	event *made;
+	if (self->waiting == MESSAGES || !group || group > GROUPS)
+		return NULL;
+	while (place && self->events[place - 1].time <= time)
+		--place;
+	memmove(&self->events[place + 1], &self->events[place], (self->waiting - place) * sizeof(event));
+	++self->waiting;
+	made = &self->events[place];
+	memset(made, 0, sizeof *made);
+	made->time = time;
+	made->group = group - 1;
+	return made;
+}
+
+void engine_message(engine *self, REFERENCE_TIME time, DWORD group, DWORD message)
+{
+	event *made;
+	EnterCriticalSection(&self->lock);
+	if ((made = place_event(self, time, group)))
+		made->message = message;
+	LeaveCriticalSection(&self->lock);
+}
+
+void engine_exclusive(engine *self, REFERENCE_TIME time, DWORD group, const BYTE *data, DWORD size)
+{
+	BYTE *const copy = LocalAlloc(LMEM_FIXED, size);
+	event *made;
+	if (!copy)
+		return;
+	memcpy(copy, data, size);
+	EnterCriticalSection(&self->lock);
+	if ((made = place_event(self, time, group))) {
+		made->type = long_message;
+		made->message = size;
+		made->data = copy;
+	} else {
+		LocalFree(copy);
+	}
+	LeaveCriticalSection(&self->lock);
+}
