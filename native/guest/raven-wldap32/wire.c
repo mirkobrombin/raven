@@ -62,3 +62,89 @@ static SOCKET connect_to(const ADDRINFOA *place, DWORD wait)
 	ioctlsocket(made, FIONBIO, &waits);
 	return made;
 }
+
+/* The next of the hosts "name name:port [address]:port", cut in place. */
+static char *next_host(char **list, const char **port)
+{
+	char *name, *at = *list;
+	*port = NULL;
+	while (*at == ' ')
+		++at;
+	if (!*(name = at))
+		return NULL;
+	while (*at && *at != ' ')
+		++at;
+	if (*at)
+		*at++ = 0;
+	*list = at;
+	at = name;
+	if (*name == '[') {
+		++name;
+		while (*at && *at != ']')
+			++at;
+		if (*at)
+			*at++ = 0;
+	} else {
+		const char *more;
+		while (*at && *at != ':')
+			++at;
+		/* An address of IPv6 without brackets has no port. */
+		for (more = *at ? at + 1 : at; *more; ++more)
+			if (*more == ':')
+				return name;
+	}
+	if (*at == ':') {
+		*at = 0;
+		*port = at + 1;
+	}
+	return name;
+}
+
+static ULONG open_one(connection *self, const char *name, const char *port, DWORD wait)
+{
+	ADDRINFOA wanted = {.ai_family = AF_UNSPEC, .ai_socktype = self->datagrams ? SOCK_DGRAM : SOCK_STREAM,
+		.ai_protocol = self->datagrams ? IPPROTO_UDP : IPPROTO_TCP}, *places, *one;
+	char number[12];
+	SOCKET made = INVALID_SOCKET;
+	if (!port)
+		wsprintfA(number, "%u", self->port ? self->port : self->secure ? LDAP_SSL_PORT : LDAP_PORT);
+	if (getaddrinfo(name, port ? port : number, &wanted, &places))
+		return LDAP_SERVER_DOWN;
+	for (one = places; one && made == INVALID_SOCKET; one = one->ai_next)
+		made = connect_to(one, wait);
+	freeaddrinfo(places);
+	if (made == INVALID_SOCKET)
+		return LDAP_SERVER_DOWN;
+	self->socket = made;
+	return LDAP_SUCCESS;
+}
+
+ULONG open_wire(connection *self, DWORD wait)
+{
+	char *const hosts = copy_bytes(self->hosts, lstrlenA(self->hosts));
+	char *rest = hosts, *name;
+	const char *port;
+	ULONG status = hosts ? LDAP_SERVER_DOWN : LDAP_NO_MEMORY;
+	const BOOL yes = TRUE;
+	if (!wait || wait == INFINITE)
+		wait = USUAL_WAIT;
+	while (hosts && status && (name = next_host(&rest, &port)))
+		if (!(status = open_one(self, name, port, wait))) {
+			give_back(self->host);
+			self->host = copy_bytes(name, lstrlenA(name));
+			setsockopt(self->socket, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof yes);
+			if (self->keeps_alive)
+				setsockopt(self->socket, SOL_SOCKET, SO_KEEPALIVE, (const char *)&yes, sizeof yes);
+			if (self->send_wait)
+				setsockopt(self->socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&self->send_wait, sizeof self->send_wait);
+			self->lost = FALSE;
+			self->connected = TRUE;
+			self->public.ld_sb.sb_sd = self->socket;
+			self->public.ld_sb.sb_naddr = self->datagrams;
+			self->public.ld_host = self->host;
+			if (self->secure && (status = start_tls(self, wait)))
+				close_wire(self);
+		}
+	give_back(hosts);
+	return status;
+}
