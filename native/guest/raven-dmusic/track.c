@@ -176,3 +176,88 @@ static HRESULT WINAPI track_type(IDirectMusicTrack8 *self, REFGUID type)
 }
 
 static IDirectMusicTrack *new_of_kind(const track_kind *type);
+
+static HRESULT WINAPI track_clone(IDirectMusicTrack8 *face, MUSIC_TIME from, MUSIC_TIME to, IDirectMusicTrack **out)
+{
+	const track *const self = of_track(face);
+	track *made;
+	DWORD index;
+	if (!out)
+		return E_POINTER;
+	if (!(*out = new_of_kind(self->type)))
+		return E_OUTOFMEMORY;
+	made = (track *)*out;
+	made->off = self->off;
+	made->automatic = self->automatic;
+	made->scale = self->scale;
+	for (index = 0; index < self->count; ++index) {
+		any_item item;
+		const MUSIC_TIME at = time_of(self, index);
+		/* What lasts into the part is there from its beginning. */
+		const BOOL lasts = self->type->lasting && at < from && (index + 1 == self->count || time_of(self, index + 1) > from);
+		if (at >= to || (at < from && !lasts))
+			continue;
+		memcpy(&item, item_of(self, index), self->type->size);
+		item.time = max(at - from, 0);
+		if (self->type->keep && !self->type->keep(&item))
+			continue;
+		put_item(made, &item);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI track_play_clock(IDirectMusicTrack8 *self, void *data, REFERENCE_TIME from, REFERENCE_TIME to, REFERENCE_TIME offset, DWORD flags,
+	IDirectMusicPerformance *performance, IDirectMusicSegmentState *state, DWORD id)
+{
+	(void)self, (void)data, (void)from, (void)to, (void)offset, (void)flags, (void)performance, (void)state, (void)id;
+	return DMUS_E_TRACK_NO_CLOCKTIME_SUPPORT;
+}
+
+static HRESULT WINAPI track_get_clock(IDirectMusicTrack8 *self, REFGUID type, REFERENCE_TIME time, REFERENCE_TIME *next, void *param, void *data, DWORD flags)
+{
+	MUSIC_TIME after = 0;
+	const HRESULT status = track_get(self, type, (MUSIC_TIME)time, &after, param);
+	(void)data;
+	if (flags & DMUS_TRACK_PARAMF_CLOCK)
+		return DMUS_E_TRACK_NO_CLOCKTIME_SUPPORT;
+	if (next)
+		*next = after;
+	return status;
+}
+
+static HRESULT WINAPI track_set_clock(IDirectMusicTrack8 *self, REFGUID type, REFERENCE_TIME time, void *param, void *data, DWORD flags)
+{
+	(void)data;
+	return flags & DMUS_TRACK_PARAMF_CLOCK ? DMUS_E_TRACK_NO_CLOCKTIME_SUPPORT : track_set(self, type, (MUSIC_TIME)time, param);
+}
+
+static HRESULT WINAPI track_compose(IDirectMusicTrack8 *self, IUnknown *context, DWORD group, IDirectMusicTrack **out)
+{
+	(void)self, (void)context, (void)group;
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI track_join(IDirectMusicTrack8 *self, IDirectMusicTrack *other, MUSIC_TIME at, IUnknown *context, DWORD group, IDirectMusicTrack **out)
+{
+	(void)self, (void)other, (void)at, (void)context, (void)group;
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static IDirectMusicTrack8Vtbl track_table = {IDENTITY(IDirectMusicTrack8), track_init, track_begin, track_end, track_play, track_get, track_set,
+	track_supported, track_type, track_type, track_clone, track_play_clock, track_get_clock, track_set_clock, track_compose, track_join};
+
+static void destroy_track(thing *self) { clear_items((track *)self); }
+
+/* ---- the kinds ---- */
+
+static const track_kind *const kinds[] = {&sequence_kind, &tempo_kind, &signature_kind, &exclusive_kind, &band_kind, &wave_kind, &chord_kind, &command_kind,
+	&mute_kind, &marker_kind, &lyric_kind, &trigger_kind, &style_kind};
+
+static const IID *const track_faces[] = {&IID_IDirectMusicTrack, &IID_IDirectMusicTrack8, NULL};
+
+/* The kinds as objects have them: what is the same for all is filled in once. */
+static kind objects[sizeof kinds / sizeof *kinds];
