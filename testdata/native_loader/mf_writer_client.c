@@ -96,3 +96,90 @@ static int write_sample(IMFSinkWriter *writer, DWORD index, DWORD size, int tent
 	IMFSample_Release(sample);
 	return 0;
 }
+
+static int fill(IMFSinkWriter *writer, const GUID *video, const GUID *audio)
+{
+	IMFMediaType *kept_video = video_type(video), *kept_audio = audio_type(audio), *given_video = video_type(&MFVideoFormat_RGB32), *given_audio = audio_type(&MFAudioFormat_PCM);
+	MF_SINK_WRITER_STATISTICS seen = {sizeof seen};
+	DWORD video_index, audio_index;
+	int at, failed;
+	CHECK(kept_video && kept_audio && given_video && given_audio);
+	CHECK(IMFSinkWriter_BeginWriting(writer) == MF_E_INVALIDREQUEST);
+	CHECK(IMFSinkWriter_AddStream(writer, kept_video, &video_index) == S_OK && video_index == 0);
+	CHECK(IMFSinkWriter_AddStream(writer, kept_audio, &audio_index) == S_OK && audio_index == 1);
+	CHECK(IMFSinkWriter_SetInputMediaType(writer, 2, given_video, NULL) == MF_E_INVALIDSTREAMNUMBER);
+	CHECK(IMFSinkWriter_SetInputMediaType(writer, 0, given_audio, NULL) == MF_E_INVALIDMEDIATYPE);
+	CHECK(IMFSinkWriter_SetInputMediaType(writer, 0, given_video, NULL) == S_OK && IMFSinkWriter_SetInputMediaType(writer, 1, given_audio, NULL) == S_OK);
+	CHECK(IMFSinkWriter_BeginWriting(writer) == S_OK && IMFSinkWriter_BeginWriting(writer) == MF_E_INVALIDREQUEST);
+	CHECK(IMFSinkWriter_AddStream(writer, kept_video, &audio_index) == MF_E_INVALIDREQUEST);
+	for (at = 0; at < 10; ++at)
+		if ((failed = write_sample(writer, 0, PICTURE, at)) || (failed = write_sample(writer, 1, SOUND, at)))
+			return failed;
+	CHECK(IMFSinkWriter_GetStatistics(writer, 0, &seen) == S_OK && seen.qwNumSamplesReceived == 10 && seen.llLastTimestampReceived == 9 * TENTH);
+	CHECK(IMFSinkWriter_GetStatistics(writer, (DWORD)MF_SINK_WRITER_ALL_STREAMS, &seen) == S_OK && seen.qwNumSamplesReceived == 20);
+	IMFMediaType_Release(kept_video);
+	IMFMediaType_Release(kept_audio);
+	IMFMediaType_Release(given_video);
+	IMFMediaType_Release(given_audio);
+	return 0;
+}
+
+/* The samples of a stream, and whether each picture has its upper half white. */
+static int read_stream(IMFSourceReader *reader, DWORD index, IMFMediaType *type, int *samples, DWORD *total)
+{
+	DWORD flags = 0;
+	*samples = 0;
+	*total = 0;
+	CHECK(IMFSourceReader_SetCurrentMediaType(reader, index, NULL, type) == S_OK);
+	while (!(flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+		IMFSample *sample = NULL;
+		IMFMediaBuffer *buffer;
+		LONGLONG time;
+		BYTE *bytes;
+		DWORD size;
+		CHECK(IMFSourceReader_ReadSample(reader, index, 0, NULL, &flags, &time, &sample) == S_OK);
+		if (!sample)
+			continue;
+		CHECK(IMFSample_ConvertToContiguousBuffer(sample, &buffer) == S_OK && IMFMediaBuffer_Lock(buffer, &bytes, NULL, &size) == S_OK);
+		if (index == (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM)
+			CHECK(size == PICTURE && bytes[WIDTH * 4 * 4 + 128] > 200 && bytes[PICTURE - WIDTH * 4 * 4 + 128] < 55 && time / TENTH == *samples);
+		*total += size;
+		++*samples;
+		IMFMediaBuffer_Unlock(buffer);
+		IMFMediaBuffer_Release(buffer);
+		IMFSample_Release(sample);
+	}
+	return 0;
+}
+
+static int check_file(const WCHAR *path, DWORD least_sound)
+{
+	IMFMediaType *video = video_type(&MFVideoFormat_RGB32), *audio = audio_type(&MFAudioFormat_PCM);
+	IMFSourceReader *reader;
+	int samples, failed;
+	DWORD total;
+	CHECK(MFCreateSourceReaderFromURL(path, NULL, &reader) == S_OK);
+	if ((failed = read_stream(reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, video, &samples, &total)))
+		return failed;
+	CHECK(samples == 10);
+	if ((failed = read_stream(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, audio, &samples, &total)))
+		return failed;
+	CHECK(total >= least_sound);
+	IMFSourceReader_Release(reader);
+	IMFMediaType_Release(video);
+	IMFMediaType_Release(audio);
+	return 0;
+}
+
+static int check_avi(const WCHAR *path)
+{
+	IMFSinkWriter *writer;
+	int failed;
+	CHECK(MFCreateSinkWriterFromURL(path, NULL, NULL, &writer) == S_OK);
+	if ((failed = fill(writer, &MFVideoFormat_MJPG, &MFAudioFormat_PCM)))
+		return failed;
+	CHECK(IMFSinkWriter_PlaceMarker(writer, 0, NULL) == MF_E_INVALIDREQUEST);
+	CHECK(IMFSinkWriter_Finalize(writer) == S_OK && IMFSinkWriter_Finalize(writer) == MF_E_INVALIDREQUEST);
+	IMFSinkWriter_Release(writer);
+	return check_file(path, RATE * 2);
+}
