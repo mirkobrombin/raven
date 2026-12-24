@@ -466,3 +466,100 @@ static void choose(track *self, performing *memory, MUSIC_TIME at, const playing
 		memory->variations[index] = (BYTE)number;
 	}
 }
+
+static void play_part(performing *memory, DWORD index, MUSIC_TIME from, MUSIC_TIME to, const playing *how)
+{
+	const DMUS_IO_PARTREF *const named = &memory->pattern->parts[index].about;
+	const part *const part = &memory->style->parts[memory->pattern->parts[index].part];
+	const DMUS_TIMESIGNATURE signature = {0, part->about.timeSig.bBeatsPerMeasure, part->about.timeSig.bBeat, part->about.timeSig.wGridsPerBeat};
+	const MUSIC_TIME length = measure_of(&signature) * max(part->about.wNbrMeasures, 1);
+	const DWORD variation = 1u << memory->variations[index];
+	/* A part that is shorter than its pattern is repeated. */
+	MUSIC_TIME base = memory->from + (from - memory->from) / length * length;
+	for (; base < to; base += length) {
+		DWORD number;
+		for (number = 0; number < part->count; ++number) {
+			const DMUS_IO_STYLENOTE *const note = &part->notes[number];
+			const MUSIC_TIME at = base + note->mtGridStart;
+			DWORD channel = named->dwPChannel;
+			DMUS_NOTE_PMSG *message;
+			DMUS_CHORD_KEY chord = {.bSubChordCount = 1, .dwScale = 0xab5ab5, .SubChordList = {{0x91, 0xab5ab5, 0xfff, 0xffffffff, 0, 0}}};
+			const BYTE mode = note->bPlayModeFlags ? note->bPlayModeFlags : part->about.bPlayModeFlags;
+			int velocity;
+			BYTE pitch;
+			if (!(note->dwVariation & variation) || at < from || at >= to || !place_channel(how, at, &channel))
+				continue;
+			IDirectMusicPerformance_GetParam(face_of(how->performance), &GUID_ChordParam, ~0u, 0, how->offset + at, NULL, &chord);
+			if (note_of(note->wMusicValue, &chord, mode, named->bSubChordLevel, &pitch) != S_OK || chord.bFlags & DMUS_CHORDKEYF_SILENT ||
+				!(message = track_message(how->state, DMUS_PMSGT_NOTE, sizeof *message, how->id, max(how->offset + at + note->nTimeOffset, how->state->start), channel)))
+				continue;
+			velocity = note->bVelocity + (int)roll(memory, note->bVelRange + 1u) - note->bVelRange / 2;
+			message->mtDuration = note->mtDuration;
+			message->wMusicValue = note->wMusicValue;
+			message->bMidiValue = pitch;
+			message->bVelocity = (BYTE)max(1, min(127, velocity));
+			message->bFlags = DMUS_NOTEF_NOTEON;
+			message->bPlayModeFlags = mode;
+			message->bSubChordLevel = named->bSubChordLevel;
+			message->nOffset = note->nTimeOffset;
+			if (FAILED(send_message(how->performance, (DMUS_PMSG *)message)))
+				drop_message((DMUS_PMSG *)message);
+		}
+		for (number = 0; number < part->curve_count; ++number) {
+			const DMUS_IO_STYLECURVE *const curve = &part->curves[number];
+			const MUSIC_TIME at = base + curve->mtGridStart;
+			DWORD channel = named->dwPChannel;
+			DMUS_CURVE_PMSG *message;
+			if (!(curve->dwVariation & variation) || at < from || at >= to || !place_channel(how, at, &channel) ||
+				!(message = track_message(how->state, DMUS_PMSGT_CURVE, sizeof *message, how->id, how->offset + at + curve->nTimeOffset, channel)))
+				continue;
+			message->mtDuration = curve->mtDuration;
+			message->mtResetDuration = curve->mtResetDuration;
+			message->nStartValue = curve->nStartValue;
+			message->nEndValue = curve->nEndValue;
+			message->nResetValue = curve->nResetValue;
+			message->bType = curve->bEventType;
+			message->bCurveShape = curve->bCurveShape;
+			message->bCCData = curve->bCCData;
+			message->bFlags = curve->bFlags;
+			if (FAILED(send_message(how->performance, (DMUS_PMSG *)message)))
+				drop_message((DMUS_PMSG *)message);
+		}
+	}
+}
+
+static void run_style(track *self, void *data, MUSIC_TIME from, MUSIC_TIME to, DWORD flags, const playing *how)
+{
+	performing *const memory = data;
+	if (!memory->seed)
+		memory->seed = GetTickCount() | 1;
+	if (flags & (DMUS_TRACKF_START | DMUS_TRACKF_SEEK | DMUS_TRACKF_LOOP | DMUS_TRACKF_DIRTY))
+		memory->to = from;
+	while (from < to) {
+		MUSIC_TIME end;
+		DWORD index;
+		if (from >= memory->to)
+			choose(self, memory, from, how);
+		end = min(to, memory->to);
+		for (index = 0; memory->pattern && index < memory->pattern->count && index < sizeof memory->variations; ++index)
+			play_part(memory, index, from, end, how);
+		from = end;
+	}
+}
+
+static HRESULT get_style(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	const style_item *const item = item_at(self, time, next);
+	if (!param)
+		return E_POINTER;
+	if (!item)
+		return DMUS_E_NOT_FOUND;
+	if (same(type, &GUID_TimeSignature)) {
+		signature_of(item->style, param);
+		((DMUS_TIMESIGNATURE *)param)->mtTime = item->time - time;
+		return S_OK;
+	}
+	thing_reference(&item->style->thing);
+	*(IDirectMusicStyle **)param = (IDirectMusicStyle *)item->style;
+	return S_OK;
+}
