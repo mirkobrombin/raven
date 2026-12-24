@@ -9234,10 +9234,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll
-                        ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                        ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a -lmfplat -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
-                    DEPENDS ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                    DEPENDS media_component ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 # GStreamer reads media files on the host: the tests are registered only where it can also make the film they read.
@@ -9280,6 +9280,37 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         string(REPLACE "/" "\\" film_path "Z:${media_film}")
                         add_test(NAME native_mfreadwrite_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mfreadwrite_client} -- ${film_path})
                         set_tests_properties(native_mfreadwrite_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(mf_writer_client ${CMAKE_CURRENT_BINARY_DIR}/mf-writer-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_writer_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_writer_client} ${LOADER_SOURCES}/mf_writer_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmfreadwrite -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_writer_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_writer_fixture${width} ALL DEPENDS ${mf_writer_client})
+                        string(REPLACE "/" "\\" made_path "Z:${CMAKE_CURRENT_BINARY_DIR}/made${width}")
+                        add_test(NAME native_mf_writer_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_writer_client} -- ${made_path})
+                        set_tests_properties(native_mf_writer_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(mf_session_client ${CMAKE_CURRENT_BINARY_DIR}/mf-session-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_session_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_session_client} ${LOADER_SOURCES}/mf_session_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmf -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_session_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_session_fixture${width} ALL DEPENDS ${mf_session_client})
+                        add_test(NAME native_mf_session_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_session_client} -- ${film_path})
+                        set_tests_properties(native_mf_session_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(mf_video_client ${CMAKE_CURRENT_BINARY_DIR}/mf-video-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_video_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_video_client} ${LOADER_SOURCES}/mf_video_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmf -lmfplat -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_video_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_video_fixture${width} ALL DEPENDS ${mf_video_client})
+                        add_test(NAME native_mf_video_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_video_client} -- ${film_path})
+                        set_tests_properties(native_mf_video_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endforeach()
                 endif()
                 # The import libraries of ravenhost.dll's sound calls, which the guest audio components link against.
