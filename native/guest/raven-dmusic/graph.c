@@ -168,3 +168,39 @@ static void destroy_graph(thing *self)
 	LocalFree(mine->entries);
 	DeleteCriticalSection(&mine->lock);
 }
+
+/* A file names its tools by their classes, in lists of their own. */
+static HRESULT load_graph(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	chunk list, part, header;
+	DWORD at = 0;
+	(void)loader;
+	if (whole->type != DMUS_FOURCC_TOOLGRAPH_FORM)
+		return DMUS_E_DESCEND_CHUNK_FAIL;
+	if (!find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_TOOL_LIST, &list))
+		return S_OK;
+	while (next_chunk(&list, &at, &part)) {
+		DMUS_IO_TOOL_HEADER about;
+		IDirectMusicTool *tool;
+		if (part.type != DMUS_FOURCC_TOOL_FORM || !find_chunk(&part, DMUS_FOURCC_TOOL_CHUNK, 0, &header))
+			continue;
+		read_struct(&header, &about, sizeof about);
+		if (FAILED(CoCreateInstance(&about.guidClassID, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicTool, (void **)&tool)))
+			continue;
+		if (about.cPChannels <= (header.size - min(header.size, (DWORD)FIELD_OFFSET(DMUS_IO_TOOL_HEADER, dwPChannels))) / sizeof(DWORD))
+			graph_insert((IDirectMusicGraph *)self, tool, (DWORD *)(header.data + FIELD_OFFSET(DMUS_IO_TOOL_HEADER, dwPChannels)), about.cPChannels, about.lIndex);
+		IDirectMusicTool_Release(tool);
+	}
+	return S_OK;
+}
+
+static const IID *const graph_faces[] = {&IID_IDirectMusicGraph, NULL};
+static const kind graph_kind = {&CLSID_DirectMusicGraph, graph_faces, load_graph, destroy_graph, NULL};
+
+HRESULT new_graph(REFIID iid, void **out)
+{
+	graph *const made = new_thing(sizeof *made, &graph_kind, &graph_table);
+	if (made)
+		InitializeCriticalSection(&made->lock);
+	return hand_out(made, iid, out);
+}
