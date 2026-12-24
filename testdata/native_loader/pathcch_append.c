@@ -82,5 +82,33 @@ int raven_entry(void)
 	if (rename(tight, ARRAYSIZE(tight), L".long") != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) || lstrcmpW(tight, L"C:\\file.a") ||
 		rename(NULL, ARRAYSIZE(tight), L"a") != E_INVALIDARG)
 		return 25;
+	// The backslash at the end: S_FALSE where nothing changes, the root keeps its own, and the Ex forms tell the end and the room left.
+	HRESULT (WINAPI *close)(WCHAR *, size_t) = (void *)GetProcAddress(path_api, "PathCchAddBackslash");
+	HRESULT (WINAPI *close_ex)(WCHAR *, size_t, WCHAR **, size_t *) = (void *)GetProcAddress(path_api, "PathCchAddBackslashEx");
+	HRESULT (WINAPI *open)(WCHAR *, size_t) = (void *)GetProcAddress(path_api, "PathCchRemoveBackslash");
+	HRESULT (WINAPI *open_ex)(WCHAR *, size_t, WCHAR **, size_t *) = (void *)GetProcAddress(path_api, "PathCchRemoveBackslashEx");
+	if (!close || !close_ex || !open || !open_ex)
+		return 26;
+	WCHAR folder[8] = L"C:\\ab", *end = NULL;
+	size_t left = 0;
+	if (close_ex(folder, ARRAYSIZE(folder), &end, &left) || lstrcmpW(folder, L"C:\\ab\\") || end != folder + 6 || left != 2 ||
+		close(folder, ARRAYSIZE(folder)) != S_FALSE)
+		return 27;
+	if (open(folder, ARRAYSIZE(folder)) || lstrcmpW(folder, L"C:\\ab") || open_ex(folder, ARRAYSIZE(folder), &end, &left) != S_FALSE ||
+		end != folder + 5 || left != 3)
+		return 28;
+	if (close(folder, 6) != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) || close(NULL, 6) != E_INVALIDARG)
+		return 29;
+	folder[3] = 0;
+	if (open(folder, ARRAYSIZE(folder)) != S_FALSE || lstrcmpW(folder, L"C:\\"))
+		return 30;
+	HRESULT (WINAPI *allocate)(const WCHAR *, const WCHAR *, ULONG, WCHAR **) = (void *)GetProcAddress(path_api, "PathAllocCombine");
+	WCHAR *made = NULL;
+	if (!allocate || allocate(L"C:\\root\\part", L"..\\file.txt", 0, &made) || lstrcmpW(made, L"C:\\root\\file.txt"))
+		return 31;
+	LocalFree(made);
+	if (allocate(L"C:\\root", long_part, 0, &made) != HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE) || made ||
+		allocate(L"C:\\root", long_part, 1, &made) || lstrlenW(made) != 8 + MAX_PATH - 1 || allocate(NULL, NULL, 0, &made) != E_INVALIDARG)
+		return 32;
 	return 0;
 }
