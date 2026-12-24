@@ -90,3 +90,46 @@ std::vector<uint8_t> display_modes(std::pair<uint32_t, uint32_t> size)
 	modes.put_signal(target + content, size);
 	return std::move(modes.bytes);
 }
+
+// What DisplayConfigGetDeviceInfo tells of the source, the target or the adapter, after the header the caller filled in: the structure's
+// whole size and its bytes; nothing for a kind of information there is none of.
+std::vector<uint8_t> device_information(uint32_t kind, std::pair<uint32_t, uint32_t> size)
+{
+	constexpr size_t header = 20;
+	const auto record = [](size_t bytes, auto &&fill) {
+		Record made(bytes);
+		fill(made);
+		return std::move(made.bytes);
+	};
+	switch (kind) {
+	case 1:
+		return record(84, [](Record &made) { made.put_text(header, u"\\\\.\\DISPLAY1"); });
+	case 2:
+		// The monitor's name comes from no EDID, so the flags say it is a friendly name given by force.
+		return record(420, [](Record &made) {
+			constexpr uint32_t friendly_name_forced = 2;
+			made.put32(header, friendly_name_forced);
+			made.put32(header + 4, output_other);
+			made.put_text(header + 16, u"Raven Monitor");
+			made.put_text(header + 144, u"\\\\?\\DISPLAY#RAVEN0000#0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}");
+		});
+	case 3:
+		return record(80, [&](Record &made) {
+			made.put32(header, size.first);
+			made.put32(header + 4, size.second);
+			made.put_signal(32, size);
+		});
+	case 4:
+		return record(276, [](Record &made) { made.put_text(header, u"\\\\?\\PCI#VEN_1AF4&DEV_1050#0#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"); });
+	case 9:
+		// No advanced color: 8 bits for each part of an RGB pixel.
+		return record(32, [](Record &made) { made.put32(header + 8, 8); });
+	case 11:
+		// White is 80 nits, which the scale calls 1000.
+		return record(24, [](Record &made) { made.put32(header, 1000); });
+	default:
+		return {};
+	}
+}
+
+}
