@@ -76,3 +76,75 @@ static BOOL has_star(const char *at)
 		at += *at == '\\' && at[1] ? 2 : 1;
 	return *at == '*';
 }
+
+/* "attribute:dn:rule:=value", in which only the value has to be there. */
+static BOOL put_extensible(reading *self, const char *name, DWORD length)
+{
+	const DWORD whole = begin(self->to, LDAP_FILTER_EXTENSIBLE);
+	DWORD first = 0, from;
+	BOOL whole_name = FALSE;
+	const char *rule = NULL;
+	DWORD rule_length = 0;
+	while (first < length && name[first] != ':')
+		++first;
+	for (from = first; from < length;) {
+		DWORD to = ++from;
+		while (to < length && name[to] != ':')
+			++to;
+		if (to - from == 2 && (name[from] | 32) == 'd' && (name[from + 1] | 32) == 'n')
+			whole_name = TRUE;
+		else if (to > from) {
+			rule = name + from;
+			rule_length = to - from;
+		}
+		from = to;
+	}
+	if (rule)
+		put_bytes(self->to, 0x81, rule, rule_length);
+	if (first)
+		put_bytes(self->to, 0x82, name, first);
+	if ((!rule && !first) || !put_value(self, 0x83))
+		return FALSE;
+	if (whole_name)
+		put_flag(self->to, 0x84, TRUE);
+	end(self->to, whole);
+	return TRUE;
+}
+
+static BOOL put_item(reading *self)
+{
+	const char *const name = self->at;
+	DWORD length = 0, whole;
+	BYTE kind = LDAP_FILTER_EQUALITY;
+	while (name[length] && name[length] != '=' && name[length] != '(' && name[length] != ')')
+		++length;
+	if (name[length] != '=' || !length)
+		return FALSE;
+	self->at += length + 1;
+	switch (name[length - 1]) {
+	case '~': kind = LDAP_FILTER_APPROX; --length; break;
+	case '>': kind = LDAP_FILTER_GE; --length; break;
+	case '<': kind = LDAP_FILTER_LE; --length; break;
+	case ':': return put_extensible(self, name, length - 1);
+	}
+	while (length && name[length - 1] == ' ')
+		--length;
+	if (!length)
+		return FALSE;
+	if (kind == LDAP_FILTER_EQUALITY && *self->at == '*' && (!self->at[1] || self->at[1] == ')')) {
+		++self->at;
+		put_bytes(self->to, LDAP_FILTER_PRESENT, name, length);
+		return TRUE;
+	}
+	if (has_star(self->at)) {
+		if (kind != LDAP_FILTER_EQUALITY)
+			return FALSE;
+		kind = LDAP_FILTER_SUBSTRINGS;
+	}
+	whole = begin(self->to, kind);
+	put_bytes(self->to, OCTETS_TAG, name, length);
+	if (!(kind == LDAP_FILTER_SUBSTRINGS ? put_pieces(self) : put_value(self, OCTETS_TAG)))
+		return FALSE;
+	end(self->to, whole);
+	return TRUE;
+}
