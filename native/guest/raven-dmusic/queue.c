@@ -353,3 +353,96 @@ static void send_short(const route *to, REFERENCE_TIME time, BYTE status, BYTE f
 {
 	engine_message(to->engine, time, to->group, (DWORD)(status | to->number) | (DWORD)first << 8 | (DWORD)second << 16);
 }
+
+static HRESULT play_note(performance *self, const route *to, DMUS_NOTE_PMSG *note)
+{
+	const int pitch = note->bMidiValue + to->transpose;
+	if (pitch < 0 || pitch > 127)
+		return DMUS_S_FREE;
+	if (!(note->bFlags & DMUS_NOTEF_NOTEON)) {
+		send_short(to, note->rtTime, 0x80, (BYTE)pitch, 0);
+		return DMUS_S_FREE;
+	}
+	send_short(to, note->rtTime, 0x90, (BYTE)pitch, note->bVelocity);
+	/* The end of it comes a little before the next one of the same pitch may begin. */
+	note->bFlags &= ~DMUS_NOTEF_NOTEON;
+	note->mtTime += max(note->mtDuration - 1, 1);
+	note->rtTime = to_reference(self, note->mtTime);
+	return DMUS_S_REQUEUE;
+}
+
+static float bend(float part, BYTE shape)
+{
+	switch (shape) {
+	case DMUS_CURVES_INSTANT: return 1;
+	case DMUS_CURVES_EXP: return part * part * part;
+	case DMUS_CURVES_LOG: return 1 - (1 - part) * (1 - part) * (1 - part);
+	case DMUS_CURVES_SINE: return part * part * (3 - 2 * part);
+	default: return part;
+	}
+}
+
+static void send_curve(const route *to, const DMUS_CURVE_PMSG *curve, REFERENCE_TIME time, int value)
+{
+	switch (curve->bType) {
+	case DMUS_CURVET_PBCURVE: send_short(to, time, 0xe0, (BYTE)(value & 0x7f), (BYTE)(value >> 7 & 0x7f)); break;
+	case DMUS_CURVET_CCCURVE: send_short(to, time, 0xb0, curve->bCCData & 0x7f, (BYTE)(value & 0x7f)); break;
+	case DMUS_CURVET_MATCURVE: send_short(to, time, 0xd0, (BYTE)(value & 0x7f), 0); break;
+	case DMUS_CURVET_PATCURVE: send_short(to, time, 0xa0, curve->bCCData & 0x7f, (BYTE)(value & 0x7f)); break;
+	}
+}
+
+/* A curve is a row of steps, a hundredth of a second apart: the message comes back for each. */
+static HRESULT play_curve(performance *self, const route *to, DMUS_CURVE_PMSG *curve)
+{
+	message *const one = of_message((DMUS_PMSG *)curve);
+	REFERENCE_TIME end;
+	float part;
+	if (!one->began) {
+		one->began = curve->rtTime;
+		curve->mtOriginalStart = curve->mtTime;
+	}
+	end = to_reference(self, curve->mtOriginalStart + curve->mtDuration);
+	part = end > one->began ? (float)(curve->rtTime - one->began) / (float)(end - one->began) : 1;
+	if (part >= 1 || curve->bCurveShape == DMUS_CURVES_INSTANT) {
+		send_curve(to, curve, curve->rtTime, curve->nEndValue);
+		if (curve->bFlags & DMUS_CURVE_RESET)
+			send_curve(to, curve, to_reference(self, curve->mtOriginalStart + curve->mtDuration + curve->mtResetDuration), curve->nResetValue);
+		return DMUS_S_FREE;
+	}
+	send_curve(to, curve, curve->rtTime, curve->nStartValue + (int)((float)(curve->nEndValue - curve->nStartValue) * bend(part, curve->bCurveShape)));
+	curve->rtTime = min(curve->rtTime + SECOND / 100, end);
+	curve->mtTime = to_music(self, curve->rtTime);
+	return DMUS_S_REQUEUE;
+}
+
+static void play_wave(const route *to, const DMUS_WAVE_PMSG *message)
+{
+	const wave *const wave = wave_of(message->punkUser);
+	wave_start start = {.time = message->rtTime};
+	if (!wave)
+		return;
+	if (message->bFlags & DMUS_WAVEF_OFF) {
+		engine_stop_wave(to->engine, message->rtTime, message->dwVoiceID);
+		return;
+	}
+	start.sound = wave->sound;
+	start.from = (UINT)(message->rtStartOffset * wave->sound->rate / SECOND);
+	start.frames = message->rtDuration ? (UINT)min(message->rtDuration * wave->sound->rate / SECOND + 1, 0x7fffffffLL) : wave->sound->frames;
+	start.gain = power_of_two((float)message->lVolume / 602.06f);
+	start.pitch = (float)message->lPitch;
+	/* The track of a wave names it for the end of the state. */
+	start.name = message->dwVirtualTrackID | 0x80000000;
+	engine_wave(to->engine, to->group, to->number, &start);
+}
+
+static void queue_note(performance *self, DMUS_PMSG *public)
+{
+	message **place = &self->notes;
+	while (*place)
+		place = &(*place)->next;
+	*place = of_message(public);
+	(*place)->next = NULL;
+	if (self->notify)
+		SetEvent(self->notify);
+}
