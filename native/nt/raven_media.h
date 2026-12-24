@@ -52,6 +52,17 @@ typedef struct RavenMediaChoice {
 	uint32_t rate, channels, bits, unused;
 } RavenMediaChoice;
 
+/* What RavenMediaMake puts streams together into. */
+enum {
+	RAVEN_MEDIA_FILE_MP4 = 1, RAVEN_MEDIA_FILE_FRAGMENTED_MP4, RAVEN_MEDIA_FILE_3GP, RAVEN_MEDIA_FILE_ASF, RAVEN_MEDIA_FILE_AVI, RAVEN_MEDIA_FILE_WAVE,
+	RAVEN_MEDIA_FILE_MP3, RAVEN_MEDIA_FILE_ADTS, RAVEN_MEDIA_FILE_AC3
+};
+
+/* A stream of a file that is made: what the program hands over, and what the file keeps. */
+typedef struct RavenMediaTrack {
+	RavenMediaStreamAbout given, kept;
+} RavenMediaTrack;
+
 typedef struct RavenMediaSampleAbout {
 	int64_t time, duration;
 	uint32_t size, key, gap, unused;
@@ -59,7 +70,7 @@ typedef struct RavenMediaSampleAbout {
 
 #ifdef __cplusplus
 static_assert(sizeof(RavenMediaRange) == 16 && sizeof(RavenMediaAbout) == 16 && sizeof(RavenMediaStreamAbout) == 56 && sizeof(RavenMediaChoice) == 32 &&
-	sizeof(RavenMediaSampleAbout) == 32, "the media structures have one layout for every guest");
+	sizeof(RavenMediaSampleAbout) == 32 && sizeof(RavenMediaTrack) == 112, "the media structures have one layout for every guest");
 #endif
 
 #ifdef _WIN32
@@ -76,4 +87,15 @@ __declspec(dllimport) BOOL WINAPI RavenMediaStream(HANDLE media, DWORD index, Ra
 __declspec(dllimport) BOOL WINAPI RavenMediaStart(HANDLE media, const INT64 *time, const RavenMediaChoice *choices, DWORD count);
 /* The next sample of a stream. It stays the next one until its bytes are taken, which needs room for all of them. */
 __declspec(dllimport) DWORD WINAPI RavenMediaTake(HANDLE media, DWORD stream, RavenMediaSampleAbout *about, BYTE *bytes, DWORD room);
+
+/* A file made from samples, over a handle that RavenMediaClose closes too; NULL when the host cannot make such a file. The event is set as
+ * for a file that is read. */
+__declspec(dllimport) HANDLE WINAPI RavenMediaMake(DWORD file, const RavenMediaTrack *tracks, DWORD count, HANDLE event);
+/* RAVEN_MEDIA_WAITING while too many samples wait for the encoder, RAVEN_MEDIA_READY once this one was taken. */
+__declspec(dllimport) DWORD WINAPI RavenMediaPut(HANDLE media, DWORD track, const RavenMediaSampleAbout *about, const BYTE *bytes);
+/* Nothing more comes on a track. */
+__declspec(dllimport) BOOL WINAPI RavenMediaEnd(HANDLE media, DWORD track);
+/* The next bytes of the file and where they belong, which may be over earlier ones. They stay the next ones until they are taken, which
+ * needs room for all of them. RAVEN_MEDIA_ENDED when the file is whole. */
+__declspec(dllimport) DWORD WINAPI RavenMediaMade(HANDLE media, RavenMediaRange *range, BYTE *bytes, DWORD room);
 #endif
