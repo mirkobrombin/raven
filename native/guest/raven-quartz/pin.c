@@ -259,3 +259,99 @@ static HRESULT agree_on_buffers(pin *self)
 		IMemAllocator_Release(allocator);
 	return status;
 }
+
+static HRESULT connect_as(pin *self, IPin *peer, const AM_MEDIA_TYPE *type)
+{
+	HRESULT status;
+	if (!self->class->accepts(self, type))
+		return VFW_E_TYPE_NOT_ACCEPTED;
+	if (FAILED(status = join(self, peer, type)))
+		return status;
+	if (SUCCEEDED(status = IPin_ReceiveConnection(peer, &self->face, type))) {
+		if (self->class->pulled || SUCCEEDED(status = agree_on_buffers(self)))
+			return S_OK;
+		IPin_Disconnect(peer);
+	}
+	leave(self);
+	return status;
+}
+
+static BOOL whole_type(const AM_MEDIA_TYPE *type)
+{
+	return type && !same(&type->majortype, &GUID_NULL) && !same(&type->subtype, &GUID_NULL) && !same(&type->formattype, &GUID_NULL);
+}
+
+static HRESULT connect_any(pin *self, IPin *peer, const AM_MEDIA_TYPE *wanted)
+{
+	HRESULT status = VFW_E_NO_ACCEPTABLE_TYPES;
+	IEnumMediaTypes *offers;
+	AM_MEDIA_TYPE type, *offer;
+	ULONG index;
+	for (index = 0; offered(self, index, &type) == S_OK; ++index) {
+		const HRESULT tried = fits_type(&type, wanted) ? connect_as(self, peer, &type) : VFW_E_TYPE_NOT_ACCEPTED;
+		clear_type(&type);
+		if (SUCCEEDED(tried))
+			return tried;
+		if (tried != E_FAIL && tried != E_INVALIDARG && tried != VFW_E_TYPE_NOT_ACCEPTED)
+			status = tried;
+	}
+	if (FAILED(IPin_EnumMediaTypes(peer, &offers)))
+		return status;
+	while (IEnumMediaTypes_Next(offers, 1, &offer, NULL) == S_OK) {
+		const HRESULT tried = whole_type(offer) && fits_type(offer, wanted) ? connect_as(self, peer, offer) : VFW_E_TYPE_NOT_ACCEPTED;
+		delete_type(offer);
+		if (SUCCEEDED(tried)) {
+			status = tried;
+			break;
+		}
+	}
+	IEnumMediaTypes_Release(offers);
+	return status;
+}
+
+static HRESULT WINAPI face_connect(IPin *self, IPin *peer, const AM_MEDIA_TYPE *type)
+{
+	pin *const mine = of_face(self);
+	HRESULT status;
+	PIN_DIRECTION direction;
+	if (!peer)
+		return E_POINTER;
+	if (mine->direction != PINDIR_OUTPUT)
+		return E_UNEXPECTED;
+	if (FAILED(status = IPin_QueryDirection(peer, &direction)))
+		return status;
+	if (direction != PINDIR_INPUT)
+		return VFW_E_INVALID_DIRECTION;
+	EnterCriticalSection(&mine->owner->lock);
+	if (mine->owner->state != State_Stopped)
+		status = VFW_E_NOT_STOPPED;
+	else if (mine->peer)
+		status = VFW_E_ALREADY_CONNECTED;
+	else
+		status = whole_type(type) ? connect_as(mine, peer, type) : connect_any(mine, peer, type);
+	LeaveCriticalSection(&mine->owner->lock);
+	return status;
+}
+
+static HRESULT WINAPI face_receive(IPin *self, IPin *peer, const AM_MEDIA_TYPE *type)
+{
+	pin *const mine = of_face(self);
+	HRESULT status;
+	if (!peer || !type)
+		return E_POINTER;
+	if (mine->direction != PINDIR_INPUT)
+		return E_UNEXPECTED;
+	EnterCriticalSection(&mine->owner->lock);
+	if (mine->owner->state != State_Stopped)
+		status = VFW_E_NOT_STOPPED;
+	else if (mine->peer)
+		status = VFW_E_ALREADY_CONNECTED;
+	else if (!mine->class->accepts(mine, type))
+		status = VFW_E_TYPE_NOT_ACCEPTED;
+	else {
+		mine->flushing = mine->ended = FALSE;
+		status = join(mine, peer, type);
+	}
+	LeaveCriticalSection(&mine->owner->lock);
+	return status;
+}
