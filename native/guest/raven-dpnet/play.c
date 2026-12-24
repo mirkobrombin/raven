@@ -701,3 +701,22 @@ HRESULT session_addresses(session *self, IDirectPlay8Address **out, DWORD *count
 	*out = address_of(&self->here);
 	return leave(self, *out ? DPN_OK : DPNERR_OUTOFMEMORY);
 }
+
+HRESULT session_lobby(session *self, DPNHANDLE handle, IDirectPlay8LobbiedApplication *lobbied, DWORD flags)
+{
+	IDirectPlay8LobbiedApplication *before;
+	if (flags != DPNLOBBY_REGISTER && flags != DPNLOBBY_UNREGISTER)
+		return DPNERR_INVALIDFLAGS;
+	if (flags == DPNLOBBY_REGISTER && !lobbied)
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	before = self->lobbied;
+	self->lobbied = flags == DPNLOBBY_REGISTER ? lobbied : NULL;
+	self->lobby = flags == DPNLOBBY_REGISTER ? handle : 0;
+	if (self->lobbied)
+		IDirectPlay8LobbiedApplication_AddRef(self->lobbied);
+	LeaveCriticalSection(&self->lock);
+	if (before)
+		IDirectPlay8LobbiedApplication_Release(before);
+	return DPN_OK;
+}
