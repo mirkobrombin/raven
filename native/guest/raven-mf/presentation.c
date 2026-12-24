@@ -245,3 +245,82 @@ void flush_presentation(presentation *self)
 	}
 	self->failure = S_OK;
 }
+
+void attach_stream(presentation *self, origin *from, IUnknown *announced)
+{
+	IMFStreamDescriptor *descriptor;
+	IMFMediaStream *stream;
+	DWORD id = 0, index;
+	if (FAILED(IUnknown_QueryInterface(announced, &IID_IMFMediaStream, (void **)&stream)))
+		return;
+	if (SUCCEEDED(IMFMediaStream_GetStreamDescriptor(stream, &descriptor))) {
+		IMFStreamDescriptor_GetStreamIdentifier(descriptor, &id);
+		IMFStreamDescriptor_Release(descriptor);
+		for (index = 0; index < self->count; ++index) {
+			element *const each = &self->elements[index];
+			HRESULT status;
+			if (each->from != from || each->id != id || each->stream)
+				continue;
+			each->stream = stream;
+			IMFMediaStream_AddRef(stream);
+			if (FAILED(status = listen_to(self->box, (IUnknown *)stream, each, &each->ears)))
+				fail(self, status);
+		}
+	}
+	IMFMediaStream_Release(stream);
+}
+
+/* ---- making one ---- */
+
+/* Has the objects that make sinks make them. The one that made a sink shuts it down in the end. */
+static HRESULT bind_output(IMFTopologyNode *node, IMFActivate **out)
+{
+	IUnknown *object;
+	IMFActivate *activate;
+	IMFMediaSink *sink;
+	IMFStreamSink *stream;
+	UINT32 id = 0;
+	HRESULT status = IMFTopologyNode_GetObject(node, &object);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (!object)
+		return E_UNEXPECTED;
+	status = IUnknown_QueryInterface(object, &IID_IMFActivate, (void **)&activate);
+	IUnknown_Release(object);
+	if (FAILED(status))
+		return S_OK;
+	if (SUCCEEDED(IMFActivate_ActivateObject(activate, &IID_IMFStreamSink, (void **)&stream)))
+		status = S_OK;
+	else if (SUCCEEDED(status = IMFActivate_ActivateObject(activate, &IID_IMFMediaSink, (void **)&sink))) {
+		IMFTopologyNode_GetUINT32(node, &MF_TOPONODE_STREAMID, &id);
+		if (FAILED(status = IMFMediaSink_GetStreamSinkById(sink, id, &stream)))
+			status = IMFMediaSink_AddStreamSink(sink, id, NULL, &stream);
+		IMFMediaSink_Release(sink);
+	}
+	if (SUCCEEDED(status)) {
+		status = IMFTopologyNode_SetObject(node, (IUnknown *)stream);
+		IMFStreamSink_Release(stream);
+	}
+	if (FAILED(status)) {
+		IMFActivate_ShutdownObject(activate);
+		IMFActivate_Release(activate);
+	} else
+		*out = activate;
+	return status;
+}
+
+static HRESULT resolve(presentation *self)
+{
+	IMFTopoLoader *loader;
+	IMFTopology *full;
+	HRESULT status = MFCreateTopoLoader(&loader);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = IMFTopoLoader_Load(loader, self->topology, &full, NULL))) {
+		IMFTopology_Release(self->topology);
+		self->topology = full;
+	}
+	IMFTopoLoader_Release(loader);
+	return status;
+}
