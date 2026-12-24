@@ -317,3 +317,39 @@ void tend_line(line *self, DWORD now, DWORD *wait)
 		return;
 	}
 }
+
+line *hear_packet(void *owner, line *found, const SOCKADDR_IN *from, BYTE *bytes, DWORD size, BOOL listens, DWORD signs)
+{
+	const greeting *const packet = (const greeting *)bytes;
+	if (size >= 4 && (bytes[0] & COMMAND_DATA)) {
+		if (found && found->state == LINE_ANSWERS && found->signs == SIGNS_NOTHING)
+			/* The confirmation was lost, and what came behind it says the same. */
+			open_line(found, found->version);
+		if (found && found->state == LINE_OPEN)
+			hear_data(found, bytes, size);
+		return found;
+	}
+	if (size < 12 || (bytes[0] != COMMAND_FRAME && bytes[0] != (COMMAND_FRAME | COMMAND_POLL)))
+		return found;
+	if (packet->code == CODE_SACK) {
+		if (found && found->state == LINE_OPEN)
+			hear_acknowledgment(found, bytes, size);
+		return found;
+	}
+	if (size < sizeof *packet || packet->version >> 16 != OUR_VERSION >> 16)
+		return found;
+	switch (packet->code) {
+	case CODE_CONNECT:
+		return hear_connect(owner, found, from, packet, listens, signs);
+	case CODE_CONNECTED:
+		hear_connected(found, packet);
+		return found;
+	case CODE_CONNECTED_SIGNED:
+		return size < sizeof(signed_greeting) ? found : hear_signed(owner, found, from, (const signed_greeting *)bytes, listens, signs);
+	case CODE_HARD_DISCONNECT:
+		hear_cut(found, bytes, size);
+		return found;
+	default:
+		return found;
+	}
+}
