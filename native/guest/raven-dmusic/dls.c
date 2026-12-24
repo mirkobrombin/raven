@@ -282,3 +282,88 @@ static HRESULT WINAPI collection_get(IDirectMusicCollection *self, DWORD patch, 
 			return new_instrument(mine->instruments[index], out);
 	return DMUS_E_INVALIDPATCH;
 }
+
+static HRESULT WINAPI collection_enumerate(IDirectMusicCollection *self, DWORD index, DWORD *patch, WCHAR *name, DWORD room)
+{
+	const collection *const mine = (collection *)self;
+	if (!patch)
+		return E_POINTER;
+	if (index >= mine->count)
+		return S_FALSE;
+	*patch = mine->instruments[index]->patch;
+	if (name && room) {
+		lstrcpynW(name, mine->instruments[index]->name, (int)room);
+		if ((DWORD)lstrlenW(mine->instruments[index]->name) >= room)
+			return DMUS_S_STRING_TRUNCATED;
+	}
+	return S_OK;
+}
+
+static IDirectMusicCollectionVtbl collection_table = {IDENTITY(IDirectMusicCollection), collection_get, collection_enumerate};
+
+static void empty_collection(collection *self)
+{
+	while (self->count)
+		drop_instrument(self->instruments[--self->count]);
+	LocalFree(self->instruments);
+	self->instruments = NULL;
+}
+
+static void destroy_collection(thing *self) { empty_collection((collection *)self); }
+
+/* The waves of the pool in the order of the table by which the regions name them. */
+static sound **read_pool(const chunk *whole, DWORD *count)
+{
+	chunk table, pool, wave;
+	DWORD header[2], index;
+	sound **made;
+	*count = 0;
+	if (!find_chunk(whole, mmioFOURCC('p', 't', 'b', 'l'), 0, &table) || table.size < sizeof header ||
+		!find_chunk(whole, FOURCC_LIST, mmioFOURCC('w', 'v', 'p', 'l'), &pool))
+		return NULL;
+	memcpy(header, table.data, sizeof header);
+	if (header[0] > table.size)
+		return NULL;
+	header[1] = min(header[1], (table.size - header[0]) / 4);
+	if (!(made = LocalAlloc(LPTR, (header[1] + 1) * sizeof *made)))
+		return NULL;
+	for (index = 0; index < header[1]; ++index) {
+		DWORD offset;
+		memcpy(&offset, table.data + header[0] + index * 4, sizeof offset);
+		if (offset < pool.size && first_chunk(pool.data + offset, pool.size - offset, &wave))
+			made[index] = read_sound(&wave);
+	}
+	*count = header[1];
+	return made;
+}
+
+static HRESULT load_collection(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	collection *const mine = (collection *)self;
+	chunk list, part;
+	DWORD at = 0, count, room;
+	sound **sounds;
+	(void)loader;
+	if (whole->name != FOURCC_RIFF || whole->type != mmioFOURCC('D', 'L', 'S', ' '))
+		return DMUS_E_NOTADLSCOL;
+	if (!find_chunk(whole, FOURCC_LIST, mmioFOURCC('l', 'i', 'n', 's'), &list))
+		return DMUS_E_NOTADLSCOL;
+	empty_collection(mine);
+	room = count_lists(&list, mmioFOURCC('i', 'n', 's', ' '));
+	if (!(mine->instruments = LocalAlloc(LPTR, (room + 1) * sizeof *mine->instruments)))
+		return E_OUTOFMEMORY;
+	sounds = read_pool(whole, &count);
+	while (next_chunk(&list, &at, &part))
+		if (part.name == FOURCC_LIST && part.type == mmioFOURCC('i', 'n', 's', ' ') &&
+			(mine->instruments[mine->count] = read_instrument(&part, sounds, count)))
+			++mine->count;
+	while (count)
+		drop_sound(sounds[--count]);
+	LocalFree(sounds);
+	return S_OK;
+}
+
+static const IID *const collection_faces[] = {&IID_IDirectMusicCollection, NULL};
+static const kind collection_kind = {&CLSID_DirectMusicCollection, collection_faces, load_collection, destroy_collection, NULL};
+
+HRESULT new_collection(REFIID iid, void **out) { return hand_out(new_thing(sizeof(collection), &collection_kind, &collection_table), iid, out); }
