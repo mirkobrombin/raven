@@ -91,3 +91,98 @@ static BOOL install(const WCHAR *kind, const WCHAR *list, const WCHAR *from, WCH
 		*usage = count;
 	return TRUE;
 }
+
+static BOOL install_narrow(const WCHAR *kind, const char *list, const char *from, char *out, WORD room, WORD *length, WORD request, DWORD *usage)
+{
+	WCHAR *const wide_list = widen_list(list), *const wide_from = widen(from), folder[MAX_PATH];
+	BOOL done = install(kind, wide_list, wide_from, folder, MAX_PATH, NULL, request, usage);
+	if (done && !narrow_into(folder, lstrlenW(folder), out, room, length))
+		done = refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
+	free_memory(wide_list);
+	free_memory(wide_from);
+	return done;
+}
+
+#define KIND_DRIVERS L"ODBC Drivers"
+#define KIND_TRANSLATORS L"ODBC Translators"
+
+BOOL WINAPI SQLInstallDriverExW(LPCWSTR driver, LPCWSTR from, LPWSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	return install(KIND_DRIVERS, driver, from, out, room, length, request, usage);
+}
+
+BOOL WINAPI SQLInstallDriverEx(LPCSTR driver, LPCSTR from, LPSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	return install_narrow(KIND_DRIVERS, driver, from, out, room, length, request, usage);
+}
+
+BOOL WINAPI SQLInstallTranslatorExW(LPCWSTR translator, LPCWSTR from, LPWSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	return install(KIND_TRANSLATORS, translator, from, out, room, length, request, usage);
+}
+
+BOOL WINAPI SQLInstallTranslatorEx(LPCSTR translator, LPCSTR from, LPSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	return install_narrow(KIND_TRANSLATORS, translator, from, out, room, length, request, usage);
+}
+
+/* The older calls took the component out of a file of descriptions, which nobody ships any more, or the same list without one. */
+BOOL WINAPI SQLInstallDriverW(LPCWSTR file, LPCWSTR driver, LPWSTR out, WORD room, WORD *length)
+{
+	if (!file)
+		return install(KIND_DRIVERS, driver, NULL, out, room, length, ODBC_INSTALL_COMPLETE, NULL);
+	clear_errors();
+	return refuse(ODBC_ERROR_INVALID_INF);
+}
+
+BOOL WINAPI SQLInstallDriver(LPCSTR file, LPCSTR driver, LPSTR out, WORD room, WORD *length)
+{
+	if (!file)
+		return install_narrow(KIND_DRIVERS, driver, NULL, out, room, length, ODBC_INSTALL_COMPLETE, NULL);
+	clear_errors();
+	return refuse(ODBC_ERROR_INVALID_INF);
+}
+
+BOOL WINAPI SQLInstallTranslatorW(LPCWSTR file, LPCWSTR translator, LPCWSTR from, LPWSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	if (!file)
+		return install(KIND_TRANSLATORS, translator, from, out, room, length, request, usage);
+	clear_errors();
+	return refuse(ODBC_ERROR_INVALID_INF);
+}
+
+BOOL WINAPI SQLInstallTranslator(LPCSTR file, LPCSTR translator, LPCSTR from, LPSTR out, WORD room, WORD *length, WORD request, LPDWORD usage)
+{
+	if (!file)
+		return install_narrow(KIND_TRANSLATORS, translator, from, out, room, length, request, usage);
+	clear_errors();
+	return refuse(ODBC_ERROR_INVALID_INF);
+}
+
+BOOL WINAPI SQLInstallODBCW(HWND owner, LPCWSTR file, LPCWSTR from, LPCWSTR drivers)
+{
+	(void)owner, (void)file, (void)from, (void)drivers;
+	clear_errors();
+	return refuse(ODBC_ERROR_INVALID_INF);
+}
+
+BOOL WINAPI SQLInstallODBC(HWND owner, LPCSTR file, LPCSTR from, LPCSTR drivers)
+{
+	(void)file, (void)from, (void)drivers;
+	return SQLInstallODBCW(owner, NULL, NULL, NULL);
+}
+
+/* The manager itself is always there; installers learn its folder and count themselves. */
+BOOL WINAPI SQLInstallDriverManagerW(LPWSTR out, WORD room, WORD *length)
+{
+	WCHAR folder[MAX_PATH];
+	clear_errors();
+	GetSystemDirectoryW(folder, MAX_PATH);
+	if (length)
+		*length = (WORD)lstrlenW(folder);
+	if (out && room)
+		lstrcpynW(out, folder, room);
+	if (out && lstrlenW(folder) >= room)
+		return refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
+	return set_usage(L"ODBC Core", usage_of(L"ODBC Core") + 1) || refuse(ODBC_ERROR_USAGE_UPDATE_FAILED);
+}
