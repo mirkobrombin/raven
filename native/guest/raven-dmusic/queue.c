@@ -517,3 +517,36 @@ static HRESULT put_out(performance *self, DMUS_PMSG *public)
 	}
 	return DMUS_S_FREE;
 }
+
+void deliver_due(performance *self)
+{
+	for (;;) {
+		message *one;
+		DMUS_PMSG *public;
+		HRESULT status;
+		EnterCriticalSection(&self->lock);
+		one = self->queue;
+		if (!one || one->due > clock_now()) {
+			LeaveCriticalSection(&self->lock);
+			return;
+		}
+		self->queue = one->next;
+		one->next = NULL;
+		public = &one->public;
+		if (!public->pTool) {
+			status = put_out(self, public);
+			LeaveCriticalSection(&self->lock);
+		} else {
+			/* A tool of the program may wait for another thread of it. */
+			IDirectMusicTool *const tool = public->pTool;
+			LeaveCriticalSection(&self->lock);
+			IDirectMusicTool_AddRef(tool);
+			status = IDirectMusicTool_ProcessPMsg(tool, face_of(self), public);
+			IDirectMusicTool_Release(tool);
+		}
+		if (status == DMUS_S_REQUEUE && SUCCEEDED(send_message(self, public)))
+			continue;
+		if (status != S_OK)
+			drop_message(public);
+	}
+}
