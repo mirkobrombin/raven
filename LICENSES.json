@@ -226,6 +226,7 @@
         "native/guest/raven-dpnet/digest.c",
         "native/guest/raven-dpnet/frames.c",
         "native/guest/raven-dpnet/hearing.c",
+        "native/guest/raven-dpnet/line.c",
         "native/guest/raven-dpnet/line.h",
         "native/guest/raven-dpnet/packet.h",
         "native/guest/raven-dpnet/signing.c",
