@@ -190,3 +190,96 @@ void tell(session *self, telling *one)
 	self->last = &one->next;
 	SetEvent(self->tells);
 }
+
+/* The contexts go into the message at the last moment: a handler before this one may have set them. */
+static void fill_contexts(telling *one)
+{
+	void *const player = one->player ? one->player->context : NULL, *const group = one->group ? one->group->context : NULL;
+	switch (one->kind) {
+	case DPN_MSGID_ADD_PLAYER_TO_GROUP:
+	case DPN_MSGID_REMOVE_PLAYER_FROM_GROUP:
+		one->what.add.pvGroupContext = group;
+		one->what.add.pvPlayerContext = player;
+		break;
+	case DPN_MSGID_CREATE_GROUP:
+		one->what.new_group.pvGroupContext = group;
+		one->what.new_group.pvOwnerContext = player;
+		break;
+	case DPN_MSGID_DESTROY_GROUP: one->what.group_gone.pvGroupContext = group; break;
+	case DPN_MSGID_CREATE_PLAYER: one->what.new_player.pvPlayerContext = player; break;
+	case DPN_MSGID_DESTROY_PLAYER: one->what.player_gone.pvPlayerContext = player; break;
+	case DPN_MSGID_RECEIVE: one->what.receive.pvPlayerContext = player; break;
+	case DPN_MSGID_HOST_MIGRATE: one->what.moved.pvPlayerContext = player; break;
+	case DPN_MSGID_GROUP_INFO: one->what.info.pvGroupContext = group; break;
+	case DPN_MSGID_PEER_INFO:
+	case DPN_MSGID_CLIENT_INFO:
+	case DPN_MSGID_SERVER_INFO: one->what.info.pvGroupContext = player; break;
+	default: break;
+	}
+}
+
+static void take_context(telling *one)
+{
+	if (one->kind == DPN_MSGID_CREATE_PLAYER)
+		one->player->context = one->what.new_player.pvPlayerContext;
+	else if (one->kind == DPN_MSGID_CREATE_GROUP)
+		one->group->context = one->what.new_group.pvGroupContext;
+}
+
+BOOL tell_next(session *self)
+{
+	const DWORD thread = GetCurrentThreadId();
+	HRESULT answer = DPN_OK;
+	telling *one;
+	BOOL dies;
+	EnterCriticalSection(&self->lock);
+	one = self->telling_thread && self->telling_thread != thread ? NULL : self->first;
+	if (!one) {
+		LeaveCriticalSection(&self->lock);
+		return FALSE;
+	}
+	if (!(self->first = one->next))
+		self->last = &self->first;
+	self->telling_thread = thread;
+	++self->depth;
+	fill_contexts(one);
+	LeaveCriticalSection(&self->lock);
+	if (one->kind)
+		answer = self->handler(self->user, one->kind, &one->what);
+	EnterCriticalSection(&self->lock);
+	take_context(one);
+	if (one->after)
+		one->after(self, one, answer);
+	if (one->waits)
+		SetEvent(one->waits);
+	give_back(one->bytes);
+	give_back(one);
+	if (!--self->depth)
+		self->telling_thread = 0;
+	dies = self->dies && !self->depth;
+	/* Another thread may have looked in vain meanwhile. */
+	if (self->first)
+		SetEvent(self->tells);
+	LeaveCriticalSection(&self->lock);
+	if (dies)
+		free_session(self);
+	return !dies;
+}
+
+/* The session may go away in a handler of its own, so the thread keeps what it looks at apart. */
+typedef struct {
+	session *self;
+	HANDLE tells;
+	BOOL ends;
+} desk;
+
+static DWORD WINAPI teller_thread(void *context)
+{
+	desk *const self = context;
+	while (!self->ends)
+		if (!pool_threads() || !tell_next(self->self))
+			WaitForSingleObject(self->tells, INFINITE);
+	CloseHandle(self->tells);
+	give_back(self);
+	return 0;
+}
