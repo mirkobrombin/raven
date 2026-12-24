@@ -166,3 +166,71 @@ static void answer_entry(visitor *self, int id, int number)
 	ber_printf(out, "{s[O]}{s[]}}}}", "jpegPhoto", &picture, "nothing");
 	answer(self, out);
 }
+
+static void answer_search(visitor *self, int id, BerElement *from)
+{
+	char *base = NULL, *mark = NULL, *identity = NULL;
+	struct berval *value = NULL;
+	int scope, first = 0, last = PEOPLE, size = 0;
+	ULONG tag, left;
+	BerElement *out;
+	ber_scanf(from, "{ae", &base, &scope);
+	ber_scanf(from, "xxxxxx}");
+	tag = ber_peek_tag(from, &left);
+	if (tag == 0xa0) {
+		int critical;
+		ber_scanf(from, "{{abO}}", &identity, &critical, &value);
+		if (!lstrcmpA(identity, LDAP_PAGED_RESULT_OID_STRING)) {
+			BerElement *const page = ber_init(value);
+			ber_scanf(page, "{ia}", &size, &mark);
+			first = *mark ? *mark - '0' : 0;
+			last = min(first + size, PEOPLE);
+			ber_free(page, 1);
+			++pages;
+		}
+	}
+	if (!lstrcmpA(base, "dc=nobody")) {
+		result(self, id, LDAP_RES_SEARCH_RESULT, LDAP_NO_SUCH_OBJECT, "nobody");
+	} else if (!lstrcmpA(base, "dc=slow")) {
+		/* No answer at all. */
+	} else if (self->which) {
+		answer_entry(self, id, scope == LDAP_SCOPE_BASE ? 3 : 4);
+		result(self, id, LDAP_RES_SEARCH_RESULT, LDAP_SUCCESS, "");
+	} else if (!lstrcmpA(base, "dc=split")) {
+		char there[80];
+		answer_entry(self, id, 0);
+		wsprintfA(there, "ldap://127.0.0.1:%u/dc=other%%2cdc=raven??base", ports[1]);
+		out = ber_alloc_t(DER);
+		ber_printf(out, "{it{s}}", id, (ULONG)LDAP_RES_REFERRAL, there);
+		answer(self, out);
+		answer_entry(self, id, 1);
+		result(self, id, LDAP_RES_SEARCH_RESULT, LDAP_SUCCESS, "");
+	} else if (!lstrcmpA(base, "dc=moved")) {
+		char there[80];
+		wsprintfA(there, "ldap://127.0.0.1:%u", ports[1]);
+		out = ber_alloc_t(DER);
+		ber_printf(out, "{it{esst{s}}}", id, (ULONG)LDAP_RES_SEARCH_RESULT, LDAP_REFERRAL, "", "", (ULONG)0xa3, there);
+		answer(self, out);
+	} else {
+		for (; first < last; ++first)
+			answer_entry(self, id, first);
+		out = ber_alloc_t(DER);
+		ber_printf(out, "{it{ess}", id, (ULONG)LDAP_RES_SEARCH_RESULT, LDAP_SUCCESS, "", "");
+		if (size) {
+			BerElement *const page = ber_alloc_t(DER);
+			struct berval *bytes;
+			char next[2] = {last < PEOPLE ? (char)('0' + last) : 0, 0};
+			ber_printf(page, "{is}", PEOPLE, next);
+			ber_flatten(page, &bytes);
+			ber_printf(out, "t{{sO}}", (ULONG)0xa0, LDAP_PAGED_RESULT_OID_STRING, bytes);
+			ber_bvfree(bytes);
+			ber_free(page, 1);
+		}
+		ber_printf(out, "}");
+		answer(self, out);
+	}
+	ldap_memfreeA(base);
+	ldap_memfreeA(mark);
+	ldap_memfreeA(identity);
+	ber_bvfree(value);
+}
