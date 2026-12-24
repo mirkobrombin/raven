@@ -210,6 +210,7 @@
         "native/guest/raven-dplay/join.c",
         "native/guest/raven-dplay/letters.c",
         "native/guest/raven-dplay/link.c",
+        "native/guest/raven-dplay/lobby.c",
         "native/guest/raven-dplay/lobby.h",
         "native/guest/raven-dplay/memory.c",
         "native/guest/raven-dplay/play.c",
