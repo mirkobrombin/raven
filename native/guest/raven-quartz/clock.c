@@ -184,3 +184,25 @@ static HRESULT WINAPI face_periodic(IReferenceClock *self, REFERENCE_TIME start,
 }
 
 static HRESULT WINAPI face_unadvise(IReferenceClock *self, DWORD_PTR cookie) { return remove_alarm(&of_face(self)->alarms, cookie); }
+
+static IReferenceClockVtbl face_table = {face_query, face_reference, face_release, face_time, face_advise, face_periodic, face_unadvise};
+
+static REFERENCE_TIME now(void *owner)
+{
+	(void)owner;
+	return system_time();
+}
+
+HRESULT make_system_clock(REFIID iid, void **out)
+{
+	system_clock *const made = LocalAlloc(LPTR, sizeof *made);
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	made->references = 1;
+	open_alarms(&made->alarms, now, made);
+	status = query_clock(made, iid, out);
+	release_clock(made);
+	return status;
+}
