@@ -188,3 +188,74 @@ static void flush(stream *self)
 	if (gone)
 		memmove(self->out, self->out + gone, self->left -= gone);
 }
+
+HRESULT send_bytes(session *self, const SOCKADDR_IN *to, BYTE *bytes, DWORD size, BOOL surely)
+{
+	wire *const net = self->net;
+	const DWORD marked = size | 0xfabU << 20;
+	SOCKADDR_IN from = {AF_INET}, near_by = *to;
+	stream *way;
+	if (!net)
+		return DPERR_NOCONNECTION;
+	from.sin_port = htons(net->ports[0]);
+	memcpy(bytes, &marked, sizeof marked);
+	memcpy(bytes + sizeof marked, &from, sizeof from);
+	if (!surely) {
+		const int sent = sendto(net->datagram, (const char *)bytes, size, 0, (const SOCKADDR *)to, sizeof *to);
+		if (sent != SOCKET_ERROR || WSAGetLastError() == WSAEWOULDBLOCK || to->sin_addr.s_addr != INADDR_BROADCAST)
+			return DP_OK;
+		/* Without a network there is still this machine. */
+		near_by.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		sendto(net->datagram, (const char *)bytes, size, 0, (const SOCKADDR *)&near_by, sizeof near_by);
+		return DP_OK;
+	}
+	if (!(way = stream_to(net, to)))
+		return DPERR_NOCONNECTION;
+	if (!reserve(&way->out, &way->out_room, way->left, way->left + size))
+		return DPERR_OUTOFMEMORY;
+	memcpy(way->out + way->left, bytes, size);
+	way->left += size;
+	way->used = GetTickCount();
+	flush(way);
+	return DP_OK;
+}
+
+/* ---- the thread ---- */
+
+static void take_streams(wire *self)
+{
+	SOCKADDR_IN peer;
+	int size = sizeof peer;
+	SOCKET made;
+	while ((made = accept(self->listener, (SOCKADDR *)&peer, &size)) != INVALID_SOCKET) {
+		peer.sin_port = 0;
+		if (WSAEventSelect(made, self->wakes, FD_READ | FD_WRITE | FD_CLOSE))
+			closesocket(made);
+		else
+			add_stream(self, made, &peer, FALSE);
+		size = sizeof peer;
+	}
+}
+
+/* Hears a message; the head says where its machine listens. */
+static void hear_bytes(session *self, const BYTE *bytes, DWORD size, SOCKADDR_IN from)
+{
+	SOCKADDR_IN head;
+	memcpy(&head, bytes + sizeof(DWORD), sizeof head);
+	from.sin_family = AF_INET;
+	from.sin_port = head.sin_port;
+	memset(from.sin_zero, 0, sizeof from.sin_zero);
+	hear(self, bytes + HEAD, size - HEAD, &from);
+}
+
+static void read_datagrams(session *self, SOCKET from, BYTE *bytes)
+{
+	SOCKADDR_IN peer;
+	int size = sizeof peer, count;
+	while (from != INVALID_SOCKET && ((count = recvfrom(from, (char *)bytes, 0x10000, 0, (SOCKADDR *)&peer, &size)) >= 0 ||
+		WSAGetLastError() == WSAECONNRESET)) {
+		if (count > HEAD)
+			hear_bytes(self, bytes, count, peer);
+		size = sizeof peer;
+	}
+}
