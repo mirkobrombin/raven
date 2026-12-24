@@ -169,3 +169,100 @@ static DWORD glyph_in_groups(const table *map, DWORD character)
 	}
 	return 0;
 }
+
+static DWORD glyph_of(const table *map, DWORD character)
+{
+	DWORD first;
+	if (!map->bytes)
+		return 0;
+	switch (get16(map->bytes)) {
+	case 0:
+		return character < 256 && 6 + character < map->size ? map->bytes[6 + character] : 0;
+	case 4:
+		return glyph_in_segments(map, character);
+	case 6:
+		first = map->size >= 10 ? get16(map->bytes + 6) : 0;
+		if (map->size < 10 || character < first || character - first >= get16(map->bytes + 8) || 12 + (character - first) * 2 > map->size)
+			return 0;
+		return get16(map->bytes + 10 + (character - first) * 2);
+	case 12:
+		return glyph_in_groups(map, character);
+	default:
+		return 0;
+	}
+}
+
+/* ---- choosing ---- */
+
+/* Keeps the glyphs an outline is made of. Returns whether one was not kept before. */
+static BOOL keep_parts(font *self, DWORD glyph)
+{
+	enum { WORDS = 1, SCALE = 8, MORE = 32, TWO_SCALES = 64, MATRIX = 128 };
+	const table drawn = outline(self, glyph);
+	DWORD at = 10, flags = MORE;
+	BOOL added = FALSE;
+	if (drawn.size < 10 || !(drawn.bytes[0] & 0x80))
+		return FALSE;
+	while (flags & MORE && at + 4 <= drawn.size) {
+		const DWORD part = get16(drawn.bytes + at + 2);
+		flags = get16(drawn.bytes + at);
+		at += (flags & WORDS ? 8 : 6) + (flags & SCALE ? 2 : flags & TWO_SCALES ? 4 : flags & MATRIX ? 8 : 0);
+		if (part < self->glyphs && !self->kept[part])
+			added = self->kept[part] = 1;
+	}
+	return added;
+}
+
+static void choose(font *self, const table *map, const unsigned short *list, DWORD count, BOOL glyphs)
+{
+	DWORD index;
+	BOOL added = TRUE;
+	/* The glyph for characters the font does not have. */
+	self->kept[0] = 1;
+	for (index = 0; index < count; ++index) {
+		const DWORD glyph = glyphs ? list[index] : glyph_of(map, list[index]);
+		if (glyph < self->glyphs)
+			self->kept[glyph] = 1;
+	}
+	while (added)
+		for (added = FALSE, index = 0; index < self->glyphs; ++index)
+			added |= self->kept[index] && keep_parts(self, index);
+}
+
+/* ---- writing ---- */
+
+static DWORD kept_size(const font *self)
+{
+	DWORD index, size = 0;
+	for (index = 0; index < self->glyphs; ++index)
+		if (self->kept[index])
+			size += padded(outline(self, index).size);
+	return size;
+}
+
+static void write_outlines(const font *self, BYTE *glyf, BYTE *loca, BOOL long_locations)
+{
+	DWORD index, at = 0;
+	for (index = 0; index <= self->glyphs; ++index) {
+		table drawn;
+		if (long_locations)
+			put32(loca + index * 4, at);
+		else
+			put16(loca + index * 2, at / 2);
+		if (index == self->glyphs || !self->kept[index] || !(drawn = outline(self, index)).size)
+			continue;
+		memcpy(glyf + at, drawn.bytes, drawn.size);
+		at += padded(drawn.size);
+	}
+}
+
+static DWORD sum(const BYTE *bytes, DWORD size)
+{
+	DWORD total = 0, at;
+	for (at = 0; at < size; at += 4)
+		total += get32(bytes + at);
+	return total;
+}
+
+/* The tables that stay; a signature would not hold for the new font. */
+static BOOL stays(DWORD tag) { return tag != TAG('D', 'S', 'I', 'G'); }
