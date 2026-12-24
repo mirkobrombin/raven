@@ -193,6 +193,7 @@
         "native/guest/raven-media/ravenhost32.def",
         "native/guest/raven-media/ravenhost64.def",
         "native/guest/raven-mf/clock.c",
+        "native/guest/raven-mf/mailbox.c",
         "native/guest/raven-mf/mailbox.h",
         "native/guest/raven-mf/mf.h",
         "native/guest/raven-mf/topology.c",
