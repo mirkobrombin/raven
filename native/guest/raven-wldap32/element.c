@@ -271,3 +271,61 @@ static BOOL read_list(element *self, void ***out, BOOL values)
 	*out = made;
 	return TRUE;
 }
+
+ULONG __cdecl ber_scanf(BerElement *public, PSTR format, ...)
+{
+	element *const self = public ? element_of(public) : NULL;
+	BOOL good = self && format;
+	part found;
+	BYTE tag;
+	va_list values;
+	va_start(values, format);
+	for (; good && *format; ++format)
+		switch (*format) {
+		case 'a': {
+			char **const out = va_arg(values, char **);
+			good = next_part(&self->from, &tag, &found) && (*out = text_of(&found));
+			break;
+		}
+		case 'O': {
+			struct berval **const out = va_arg(values, struct berval **);
+			good = next_part(&self->from, &tag, &found) && (*out = value_of(&found));
+			break;
+		}
+		case 'b':
+		case 'e':
+		case 'i': {
+			INT *const out = va_arg(values, INT *);
+			if ((good = next_part(&self->from, &tag, &found) && found.end > found.at && found.end - found.at <= 4))
+				*out = number_of(&found);
+			break;
+		}
+		case 'B': {
+			char **const out = va_arg(values, char **);
+			ULONG *const bits = va_arg(values, ULONG *);
+			if ((good = next_part(&self->from, &tag, &found) && found.end > found.at)) {
+				const BYTE unused = *found.at++;
+				*bits = (ULONG)(found.end - found.at) * 8 - unused;
+				good = (*out = text_of(&found)) != NULL;
+			}
+			break;
+		}
+		case 't': {
+			ULONG *const out = va_arg(values, ULONG *);
+			ULONG size;
+			good = (*out = ber_peek_tag(public, &size)) != LBER_ERROR;
+			break;
+		}
+		case 'n': good = next_part(&self->from, &tag, &found) && found.at == found.end; break;
+		case 'x': good = next_part(&self->from, &tag, &found); break;
+		case 'v': good = read_list(self, va_arg(values, void ***), FALSE); break;
+		case 'V': good = read_list(self, va_arg(values, void ***), TRUE); break;
+		case '{':
+		case '[': good = enter(self); break;
+		case '}':
+		case ']': good = leave(self); break;
+		default: good = FALSE;
+		}
+	va_end(values);
+	return good ? 0 : LBER_ERROR;
+}
