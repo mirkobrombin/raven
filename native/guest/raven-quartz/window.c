@@ -381,3 +381,78 @@ static IVideoWindowVtbl window_table = {window_query, window_reference, window_r
 
 FACE_OF(shower, IBasicVideo2, basic, query_shower, reference_shower, release_shower)
 NO_DISPATCH(IBasicVideo2, basic)
+
+static const VIDEOINFOHEADER *info_of(const shower *self)
+{
+	const pin *const input = self->filter.pins[0];
+	return input->peer ? (const VIDEOINFOHEADER *)input->type.pbFormat : NULL;
+}
+
+#define ABOUT(name, kind, value) \
+static HRESULT WINAPI basic_##name(IBasicVideo2 *self, kind *out) \
+{ \
+	const shower *const mine = of_basic(self); \
+	const VIDEOINFOHEADER *const info = info_of(mine); \
+	if (!out) \
+		return E_POINTER; \
+	if (!info) \
+		return VFW_E_NOT_CONNECTED; \
+	*out = value; \
+	return S_OK; \
+}
+ABOUT(frame_time, REFTIME, info->AvgTimePerFrame / 10000000.0)
+ABOUT(bits, LONG, info->dwBitRate)
+ABOUT(errors, LONG, info->dwBitErrorRate)
+ABOUT(width, LONG, mine->width)
+ABOUT(height, LONG, mine->height)
+
+/* The part of the picture that is shown, and the part of the window it goes to. */
+static RECT place_in(const shower *self, BOOL source)
+{
+	RECT place = source ? self->source : self->target;
+	if (IsRectEmpty(&place)) {
+		if (source)
+			SetRect(&place, 0, 0, self->width, self->height);
+		else
+			GetClientRect(self->own, &place);
+	}
+	return place;
+}
+
+static HRESULT set_place(shower *self, BOOL source, LONG left, LONG top, LONG width, LONG height)
+{
+	if (!info_of(self))
+		return VFW_E_NOT_CONNECTED;
+	if (width <= 0 || height <= 0 || (source && (left < 0 || top < 0 || left + width > self->width || top + height > self->height)))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	SetRect(source ? &self->source : &self->target, left, top, left + width, top + height);
+	LeaveCriticalSection(&self->lock);
+	if (self->own)
+		InvalidateRect(self->own, NULL, FALSE);
+	return S_OK;
+}
+
+static HRESULT get_place(const shower *self, BOOL source, LONG *left, LONG *top, LONG *width, LONG *height)
+{
+	const RECT place = place_in(self, source);
+	if (!left || !top || !width || !height)
+		return E_POINTER;
+	if (!info_of(self))
+		return VFW_E_NOT_CONNECTED;
+	*left = place.left;
+	*top = place.top;
+	*width = place.right - place.left;
+	*height = place.bottom - place.top;
+	return S_OK;
+}
+
+static HRESULT forget_place(shower *self, BOOL source)
+{
+	EnterCriticalSection(&self->lock);
+	SetRectEmpty(source ? &self->source : &self->target);
+	LeaveCriticalSection(&self->lock);
+	if (self->own)
+		InvalidateRect(self->own, NULL, FALSE);
+	return S_OK;
+}
