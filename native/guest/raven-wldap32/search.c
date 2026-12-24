@@ -188,3 +188,71 @@ PLDAPSearch __cdecl ldap_search_init_pageW(PLDAP ld, const PWCHAR base, ULONG sc
 	(void)own;
 	return begin_pages(ld, base, scope, filter, (void **)attributes, only_names, (void **)controls, time, most, order, FALSE);
 }
+
+PLDAPSearch __cdecl ldap_search_init_pageA(PLDAP ld, const PCHAR base, ULONG scope, const PCHAR filter, PCHAR attributes[], ULONG only_names,
+	PLDAPControlA *controls, PLDAPControlA *own, ULONG time, ULONG most, PLDAPSortKeyA *order)
+{
+	(void)own;
+	return begin_pages(ld, base, scope, filter, (void **)attributes, only_names, (void **)controls, time, most, (PLDAPSortKeyW *)order, TRUE);
+}
+
+ULONG __cdecl ldap_get_next_page(PLDAP ld, PLDAPSearch search, ULONG size, ULONG *id)
+{
+	connection *const self = connection_of(ld);
+	LDAPControlW *page;
+	ULONG status;
+	if (!self || !search || !id)
+		return LDAP_PARAM_ERROR;
+	if (search->began && (!search->cookie || !search->cookie->bv_len))
+		return report(self, LDAP_NO_RESULTS_RETURNED);
+	if ((status = ldap_create_page_controlW(ld, size, search->cookie, TRUE, &page)))
+		return status;
+	search->controls[search->control_count] = (LDAPControlA *)page;
+	status = ask_search(self, search->base, search->scope, search->filter, (void **)search->attributes, search->only_names, (void **)search->controls, FALSE,
+		search->time, search->most, id);
+	search->controls[search->control_count] = NULL;
+	free_control(page);
+	if (!status) {
+		search->id = *id;
+		search->began = TRUE;
+		ber_bvfree(search->cookie);
+		search->cookie = NULL;
+	}
+	return report(self, status);
+}
+
+/* Takes the mark for the next page out of an answer. */
+ULONG __cdecl ldap_get_paged_count(PLDAP ld, PLDAPSearch search, ULONG *total, PLDAPMessage answer)
+{
+	LDAPControlW **controls = NULL;
+	ULONG code = 0, status;
+	if (!ld || !search || !answer)
+		return LDAP_PARAM_ERROR;
+	if (total)
+		*total = 0;
+	search->id = 0;
+	if ((status = ldap_parse_resultW(ld, answer, &code, NULL, NULL, NULL, &controls, FALSE)))
+		return status;
+	if (!(status = code) && controls) {
+		ber_bvfree(search->cookie);
+		search->cookie = NULL;
+		status = ldap_parse_page_controlW(ld, controls, total, &search->cookie);
+		/* A server that does not know pages gave everything at once. */
+		if (status == LDAP_CONTROL_NOT_FOUND)
+			status = LDAP_SUCCESS;
+	}
+	free_controls((void **)controls);
+	return report(connection_of(ld), status);
+}
+
+ULONG __cdecl ldap_get_next_page_s(PLDAP ld, PLDAPSearch search, struct l_timeval *timeout, ULONG size, ULONG *total, LDAPMessage **out)
+{
+	ULONG id, status;
+	if (!out)
+		return LDAP_PARAM_ERROR;
+	*out = NULL;
+	if ((status = ldap_get_next_page(ld, search, size, &id)))
+		return status;
+	status = wait_search(connection_of(ld), LDAP_SUCCESS, &id, timeout, out);
+	return *out ? ldap_get_paged_count(ld, search, total, *out) : status;
+}
