@@ -479,3 +479,81 @@ IStream *WINAPI OpenRegStream(HKEY root, LPCWSTR subkey, LPCWSTR value, DWORD mo
 {
 	return registry_stream(root, subkey, value, mode, TRUE);
 }
+
+/* ---- streams at once ---- */
+
+/* The public header gives these functions the names of the interface's own macros, which this file uses. */
+#undef IStream_Read
+#undef IStream_Write
+#define READ(stream, bytes, size, got) (stream)->lpVtbl->Read(stream, bytes, size, got)
+#define WRITE(stream, bytes, size, put) (stream)->lpVtbl->Write(stream, bytes, size, put)
+
+/* All of the bytes, or an error. */
+HRESULT WINAPI IStream_Read(IStream *stream, void *bytes, ULONG size)
+{
+	ULONG got = 0;
+	const HRESULT status = READ(stream, bytes, size, &got);
+	return FAILED(status) ? status : got == size ? S_OK : E_FAIL;
+}
+
+HRESULT WINAPI IStream_Write(IStream *stream, const void *bytes, ULONG size)
+{
+	ULONG put = 0;
+	const HRESULT status = WRITE(stream, bytes, size, &put);
+	return FAILED(status) ? status : put == size ? S_OK : E_FAIL;
+}
+
+HRESULT WINAPI IStream_Reset(IStream *stream)
+{
+	static const LARGE_INTEGER start;
+	return IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+}
+
+HRESULT WINAPI IStream_Size(IStream *stream, ULARGE_INTEGER *size)
+{
+	STATSTG about = {0};
+	const HRESULT status = IStream_Stat(stream, &about, STATFLAG_NONAME);
+	if (SUCCEEDED(status))
+		*size = about.cbSize;
+	return status;
+}
+
+HRESULT WINAPI IStream_Copy(IStream *from, IStream *to, DWORD size)
+{
+	BYTE part[1024];
+	HRESULT status = S_OK;
+	while (SUCCEEDED(status) && size) {
+		const DWORD now = size < sizeof part ? size : sizeof part;
+		if (SUCCEEDED(status = IStream_Read(from, part, now)))
+			status = IStream_Write(to, part, now);
+		size -= now;
+	}
+	return status;
+}
+
+/* A string in a stream is its length in characters, in sixteen bits, and the characters. */
+HRESULT WINAPI IStream_ReadStr(IStream *stream, PWSTR *out)
+{
+	WORD length;
+	HRESULT status = IStream_Read(stream, &length, sizeof length);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (!(*out = CoTaskMemAlloc((length + 1u) * sizeof **out)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = IStream_Read(stream, *out, length * sizeof **out))) {
+		CoTaskMemFree(*out);
+		*out = NULL;
+		return status;
+	}
+	(*out)[length] = 0;
+	return S_OK;
+}
+
+HRESULT WINAPI IStream_WriteStr(IStream *stream, PCWSTR text)
+{
+	const int length = lstrlenW(text);
+	const WORD stored = (WORD)length;
+	const HRESULT status = length > 0xffff ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : IStream_Write(stream, &stored, sizeof stored);
+	return FAILED(status) ? status : IStream_Write(stream, text, length * sizeof *text);
+}
