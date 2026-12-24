@@ -236,3 +236,41 @@ static int check_moving(void)
 	CHECK(pictures >= 7 && pictures <= 9 && !wrong && !early && last_time == 9 * TENTH);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	IMFSourceResolver *resolver;
+	IMFMediaSource *source;
+	IMFTopology *topology, *full;
+	IMFClock *clock;
+	MF_OBJECT_TYPE kind;
+	int failed;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(MFCreateSourceResolver(&resolver) == S_OK);
+	CHECK(IMFSourceResolver_CreateObjectFromURL(resolver, path, MF_RESOLUTION_MEDIASOURCE, NULL, &kind, (IUnknown **)&source) == S_OK);
+	IMFSourceResolver_Release(resolver);
+	CHECK(MFCreateMediaSession(NULL, &session) == S_OK);
+	CHECK(IMFMediaSession_GetClock(session, &clock) == S_OK);
+	CHECK(IMFClock_QueryInterface(clock, &IID_IMFPresentationClock, (void **)&shown) == S_OK);
+	IMFClock_Release(clock);
+	if ((failed = build(source, &topology)))
+		return failed;
+	CHECK(IMFMediaSession_SetTopology(session, 0, topology) == S_OK);
+	IMFTopology_Release(topology);
+	CHECK(wait_for(MESessionTopologyStatus, MF_TOPOSTATUS_READY) == S_OK);
+	CHECK(IMFMediaSession_GetFullTopology(session, MFSESSION_GETFULLTOPOLOGY_CURRENT, 0, &full) == S_OK);
+	IMFTopology_Release(full);
+	if ((failed = check_playing()) || (failed = check_moving()) || (failed = check_crowd(source)))
+		return failed;
+	CHECK(IMFMediaSession_Close(session) == S_OK && wait_for(MESessionClosed, 0) == S_OK);
+	CHECK(IMFMediaSource_Shutdown(source) == S_OK && IMFMediaSession_Shutdown(session) == S_OK);
+	IMFMediaSource_Release(source);
+	IMFPresentationClock_Release(shown);
+	IMFMediaSession_Release(session);
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
