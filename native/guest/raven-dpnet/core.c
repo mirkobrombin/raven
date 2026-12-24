@@ -247,3 +247,87 @@ static void finish_change(session *self, DPNID asker, DWORD context)
 	if (what && what->kind == DOES_CHANGE)
 		end_operation(self, what, DPN_OK);
 }
+
+/* Reads the numbers of a player or a group into a new entry of the table. */
+entry *take_entry(session *self, const view *what, DWORD at)
+{
+	const DPNID id = number_at(what, at);
+	const BYTE *name, *data, *url;
+	DWORD name_size, data_size, url_size;
+	WCHAR *text;
+	entry *made;
+	if (!id || entry_of(self, id) || !piece_at(what, at + 24, &name, &name_size) || !piece_at(what, at + 32, &data, &data_size) ||
+		!piece_at(what, at + 40, &url, &url_size) || !(made = add_entry(self, id, number_at(what, at + 8) & ~ENTRY_LOCAL)))
+		return NULL;
+	made->owner = number_at(what, at + 4);
+	made->version = number_at(what, at + 12);
+	made->net_version = number_at(what, at + 20);
+	text = text_of(name, name_size);
+	set_entry(made, DPNINFO_NAME | DPNINFO_DATA, text, data, data_size);
+	give_back(text);
+	read_url(url, url_size, &made->there);
+	return made;
+}
+
+static void take_player_left(session *self, const view *what)
+{
+	entry *const one = player_of(self, number_at(what, 4));
+	line *gone;
+	if (!one)
+		return;
+	if (one == self->own) {
+		end_session(self, DPNERR_HOSTTERMINATEDSESSION, NULL, 0);
+		return;
+	}
+	gone = one->line;
+	tell_player_gone(self, one, number_at(what, 16));
+	drop_entry(self, one);
+	if (gone)
+		end_line(gone);
+}
+
+static void take_group(session *self, const view *what)
+{
+	const DPNID asker = number_at(what, 4);
+	const DWORD context = number_at(what, 8);
+	entry *const one = take_entry(self, what, 12);
+	operation *asked;
+	if (!one)
+		return;
+	one->flags |= ENTRY_GROUP;
+	asked = self->own && asker == self->own->id ? operation_of(self, context) : NULL;
+	if (asked)
+		one->context = asked->group_context;
+	tell_group(self, one);
+	finish_change(self, asker, context);
+}
+
+static void take_group_change(session *self, DWORD kind, const view *what)
+{
+	entry *const group = group_of(self, number_at(what, 4)), *const player = player_of(self, number_at(what, 8));
+	membership *const now = group && player ? membership_of(self, group, player) : NULL;
+	if (group && player && kind == PLAYER_IN_GROUP && !now && add_membership(self, group, player))
+		tell_membership(self, group, player, TRUE);
+	else if (now && kind == PLAYER_OUT_OF_GROUP) {
+		drop_membership(self, now);
+		tell_membership(self, group, player, FALSE);
+	}
+	finish_change(self, number_at(what, 20), number_at(what, 24));
+}
+
+static void take_info(session *self, const view *what)
+{
+	entry *const one = entry_of(self, number_at(what, 8));
+	const DPNID asker = number_at(what, 40);
+	const BYTE *name, *data;
+	DWORD name_size, data_size;
+	WCHAR *text;
+	if (one && piece_at(what, 24, &name, &name_size) && piece_at(what, 32, &data, &data_size)) {
+		text = text_of(name, name_size);
+		set_entry(one, number_at(what, 20), text, data, data_size);
+		give_back(text);
+		if (!self->own || asker != self->own->id)
+			tell_info(self, one);
+	}
+	finish_change(self, asker, number_at(what, 4));
+}
