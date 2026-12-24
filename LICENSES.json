@@ -224,6 +224,7 @@
         "native/guest/raven-dplay/talk.c",
         "native/guest/raven-dplay/wire.c",
         "native/guest/raven-dpnet/line.h",
+        "native/guest/raven-dpnet/packet.h",
         "native/guest/raven-dmusic/band.c",
         "native/guest/raven-dmusic/chord.c",
         "native/guest/raven-dmusic/dls.c",
