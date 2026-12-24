@@ -96,3 +96,79 @@ static LONG wait_message(DWORD handle, DWORD time, BOOL phones)
 		return FAILURE(OPERATIONFAILED);
 	return FAILURE(INVALAPPHANDLE);
 }
+
+LONG WINAPI lineInitialize(HLINEAPP *out, HINSTANCE instance, LINECALLBACK callback, LPCSTR name, DWORD *devices)
+{
+	return start((DWORD *)out, callback, devices, NULL, NULL, FALSE);
+}
+
+LONG WINAPI lineInitializeExW(HLINEAPP *out, HINSTANCE instance, LINECALLBACK callback, LPCWSTR name, DWORD *devices, DWORD *version,
+	LINEINITIALIZEEXPARAMS *options)
+{
+	return version ? start((DWORD *)out, callback, devices, version, options, FALSE) : LINEERR_INVALPOINTER;
+}
+
+LONG WINAPI lineInitializeExA(HLINEAPP *out, HINSTANCE instance, LINECALLBACK callback, LPCSTR name, DWORD *devices, DWORD *version,
+	LINEINITIALIZEEXPARAMS *options)
+{
+	return lineInitializeExW(out, instance, callback, NULL, devices, version, options);
+}
+
+LONG WINAPI lineShutdown(HLINEAPP handle) { return stop((DWORD)(ULONG_PTR)handle, FALSE); }
+
+LONG WINAPI lineGetMessage(HLINEAPP handle, LINEMESSAGE *out, DWORD time) { return wait_message((DWORD)(ULONG_PTR)handle, time, FALSE); }
+
+LONG WINAPI phoneInitialize(HPHONEAPP *out, HINSTANCE instance, PHONECALLBACK callback, LPCSTR name, DWORD *devices)
+{
+	return start((DWORD *)out, callback, devices, NULL, NULL, TRUE);
+}
+
+LONG WINAPI phoneInitializeExW(HPHONEAPP *out, HINSTANCE instance, PHONECALLBACK callback, LPCWSTR name, DWORD *devices, DWORD *version,
+	PHONEINITIALIZEEXPARAMS *options)
+{
+	return version ? start((DWORD *)out, callback, devices, version, (LINEINITIALIZEEXPARAMS *)options, TRUE) : PHONEERR_INVALPOINTER;
+}
+
+LONG WINAPI phoneInitializeExA(HPHONEAPP *out, HINSTANCE instance, PHONECALLBACK callback, LPCSTR name, DWORD *devices, DWORD *version,
+	PHONEINITIALIZEEXPARAMS *options)
+{
+	return phoneInitializeExW(out, instance, callback, NULL, devices, version, options);
+}
+
+LONG WINAPI phoneShutdown(HPHONEAPP handle) { return stop((DWORD)(ULONG_PTR)handle, TRUE); }
+
+LONG WINAPI phoneGetMessage(HPHONEAPP handle, PHONEMESSAGE *out, DWORD time) { return wait_message((DWORD)(ULONG_PTR)handle, time, TRUE); }
+
+/* No device has a number. */
+LONG WINAPI lineNegotiateAPIVersion(HLINEAPP handle, DWORD device, DWORD lowest, DWORD highest, DWORD *version, LINEEXTENSIONID *extension)
+{
+	return knows_application((DWORD)(ULONG_PTR)handle, FALSE) ? LINEERR_BADDEVICEID : LINEERR_INVALAPPHANDLE;
+}
+
+LONG WINAPI phoneNegotiateAPIVersion(HPHONEAPP handle, DWORD device, DWORD lowest, DWORD highest, DWORD *version, PHONEEXTENSIONID *extension)
+{
+	return knows_application((DWORD)(ULONG_PTR)handle, TRUE) ? PHONEERR_BADDEVICEID : PHONEERR_INVALAPPHANDLE;
+}
+
+/* A program that offers to make the calls others ask for gets none: the host makes them. */
+LONG WINAPI lineRegisterRequestRecipient(HLINEAPP handle, DWORD registration, DWORD modes, DWORD enable)
+{
+	return knows_application((DWORD)(ULONG_PTR)handle, FALSE) ? 0 : LINEERR_INVALAPPHANDLE;
+}
+
+LONG WINAPI lineGetProviderListW(DWORD version, LINEPROVIDERLIST *out)
+{
+	const DWORD room = out ? out->dwTotalSize : 0;
+	if (!out)
+		return LINEERR_INVALPOINTER;
+	if (version < LOWEST_VERSION || version > HIGHEST_VERSION)
+		return LINEERR_INCOMPATIBLEAPIVERSION;
+	if (room < sizeof *out)
+		return LINEERR_STRUCTURETOOSMALL;
+	ZeroMemory(out, sizeof *out);
+	out->dwTotalSize = room;
+	out->dwNeededSize = out->dwUsedSize = sizeof *out;
+	return 0;
+}
+
+LONG WINAPI lineGetProviderListA(DWORD version, LINEPROVIDERLIST *out) { return lineGetProviderListW(version, out); }
