@@ -529,3 +529,101 @@ static HRESULT client_for(sound *self, IMFMediaType *type, IAudioClient **out, W
 	CoTaskMemFree(*format);
 	return status;
 }
+
+HRESULT sound_plays(sound *self, IMFMediaType *type)
+{
+	IAudioClient *client;
+	WAVEFORMATEX *format;
+	const HRESULT status = client_for(self, type, &client, &format);
+	if (SUCCEEDED(status)) {
+		CoTaskMemFree(format);
+		IAudioClient_Release(client);
+	}
+	return status;
+}
+
+static void drop_client(sound *self)
+{
+	if (self->position)
+		IAudioClock_Release(self->position);
+	if (self->render)
+		IAudioRenderClient_Release(self->render);
+	if (self->client)
+		IAudioClient_Release(self->client);
+	self->position = NULL;
+	self->render = NULL;
+	self->client = NULL;
+}
+
+static HRESULT set_client(sound *self, IAudioClient *client, const WAVEFORMATEX *format)
+{
+	HRESULT status = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, HELD, 0, format, &self->session);
+	if (FAILED(status))
+		return status;
+	drop_waiting(self);
+	drop_client(self);
+	self->client = client;
+	IAudioClient_AddRef(client);
+	self->rate = format->nSamplesPerSec;
+	self->block = format->nBlockAlign;
+	if (FAILED(status = IAudioClient_SetEventHandle(client, self->news)) || FAILED(status = IAudioClient_GetBufferSize(client, &self->room)) ||
+		FAILED(status = IAudioClient_GetService(client, &IID_IAudioRenderClient, (void **)&self->render)) ||
+		FAILED(status = IAudioClient_GetService(client, &IID_IAudioClock, (void **)&self->position)))
+		drop_client(self);
+	return status;
+}
+
+HRESULT set_sound_type(sound *self, IMFMediaType *type)
+{
+	IAudioClient *client;
+	WAVEFORMATEX *format;
+	HRESULT status = client_for(self, type, &client, &format);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&self->lock);
+	if (self->leaving)
+		status = MF_E_STREAMSINK_REMOVED;
+	else if (self->state != MFCLOCK_STATE_STOPPED)
+		status = MF_E_INVALIDREQUEST;
+	else
+		status = set_client(self, client, format);
+	LeaveCriticalSection(&self->lock);
+	IAudioClient_Release(client);
+	CoTaskMemFree(format);
+	return status;
+}
+
+ISimpleAudioVolume *sound_volume(sound *self) { return self->volume; }
+
+HRESULT sound_levels(sound *self, IAudioStreamVolume **out)
+{
+	HRESULT status = MF_E_NOT_INITIALIZED;
+	EnterCriticalSection(&self->lock);
+	if (self->client)
+		status = IAudioClient_GetService(self->client, &IID_IAudioStreamVolume, (void **)out);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- opening ---- */
+
+static HRESULT find_endpoint(IMFAttributes *wanted, IMMDevice **out)
+{
+	IMMDeviceEnumerator *devices;
+	WCHAR *id = NULL;
+	UINT32 length, role = eMultimedia;
+	BOOL named, by_role;
+	HRESULT status;
+	named = wanted && SUCCEEDED(IMFAttributes_GetAllocatedString(wanted, &MF_AUDIO_RENDERER_ATTRIBUTE_ENDPOINT_ID, &id, &length));
+	by_role = wanted && SUCCEEDED(IMFAttributes_GetUINT32(wanted, &MF_AUDIO_RENDERER_ATTRIBUTE_ENDPOINT_ROLE, &role));
+	status = named && by_role ? E_INVALIDARG :
+		CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void **)&devices);
+	if (SUCCEEDED(status)) {
+		status = named ? IMMDeviceEnumerator_GetDevice(devices, id, out) : IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eRender, role, out);
+		if (FAILED(status))
+			status = MF_E_NO_AUDIO_PLAYBACK_DEVICE;
+		IMMDeviceEnumerator_Release(devices);
+	}
+	CoTaskMemFree(id);
+	return status;
+}
