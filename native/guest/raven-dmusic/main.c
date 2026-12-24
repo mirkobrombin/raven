@@ -81,3 +81,36 @@ static HRESULT WINAPI factory_lock(IClassFactory *self, BOOL lock)
 }
 
 static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_make, factory_lock};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out)
+{
+	IUnknown *probe;
+	factory *made;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(make(identity, &IID_IUnknown, (void **)&probe)))
+		return CLASS_E_CLASSNOTAVAILABLE;
+	IUnknown_Release(probe);
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &factory_table;
+	made->references = 1;
+	made->identity = *identity;
+	status = factory_query(&made->face, iid, out);
+	factory_release(&made->face);
+	return status;
+}
+
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+EXPORT HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+EXPORT HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
