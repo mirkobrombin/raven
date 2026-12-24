@@ -83,3 +83,51 @@ static const BYTE *table(const BYTE *bytes, const char *tag, DWORD *size)
 	}
 	return NULL;
 }
+
+static int check_kept(const BYTE *made, ULONG size, unsigned kept)
+{
+	DWORD loca_size, glyf_size, some, index, sum = 0, outlines = 0;
+	const BYTE *const loca = table(made, "loca", &loca_size), *const glyf = table(made, "glyf", &glyf_size);
+	CHECK(loca && glyf && loca_size == LOCA && !table(made, "DSIG", &some) && table(made, "cmap", &some) && some == CMAP);
+	for (index = 0; index < GLYPHS; ++index) {
+		const DWORD from = get16(loca + index * 2) * 2, to = get16(loca + index * 2 + 2) * 2;
+		CHECK(to - from == (kept >> index & 1 ? OUTLINE : 0));
+		CHECK(from == to || glyf[from + 15] == index + 1);
+		outlines += to - from;
+	}
+	CHECK(glyf_size == outlines);
+	for (index = 0; index < size; index += 4)
+		sum += get32(made + index);
+	CHECK(sum == 0xb1b0afba);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	static const unsigned short letter[] = {'C'}, glyph[] = {4};
+	const unsigned short flags = TTFCFP_FLAGS_SUBSET;
+	unsigned char *made = NULL, *again = NULL;
+	ULONG size = 0, written = 0;
+	int failed;
+	make_font();
+	CHECK(CreateFontPackage(font, font_size, &made, &size, &written, flags, 0, TTFCFP_SUBSET, 0, TTFCFP_MS_PLATFORMID, TTFCFP_UNICODE_CHAR_SET,
+		letter, 1, allocate, reallocate, release, NULL) == 0);
+	CHECK(made && written && written <= size && written < font_size);
+	if ((failed = check_kept(made, written, 1 << 0 | 1 << 2 | 1 << 3)))
+		return failed;
+	/* What was made is a font, to be cut down again. */
+	CHECK(CreateFontPackage(made, written, &again, &size, &written, flags | TTFCFP_FLAGS_GLYPHLIST, 0, TTFCFP_SUBSET, 0, TTFCFP_MS_PLATFORMID,
+		TTFCFP_UNICODE_CHAR_SET, glyph, 1, allocate, reallocate, release, NULL) == 0);
+	if ((failed = check_kept(again, written, 1 << 0)))
+		return failed;
+	release(made);
+	release(again);
+	CHECK(CreateFontPackage(font, font_size, &made, &size, &written, 0, 0, TTFCFP_SUBSET, 0, TTFCFP_MS_PLATFORMID, TTFCFP_UNICODE_CHAR_SET,
+		NULL, 0, allocate, reallocate, release, NULL) == 0);
+	if ((failed = check_kept(made, written, (1 << GLYPHS) - 1)))
+		return failed;
+	release(made);
+	CHECK(CreateFontPackage(font, 40, &made, &size, &written, flags, 0, TTFCFP_SUBSET, 0, TTFCFP_MS_PLATFORMID, TTFCFP_UNICODE_CHAR_SET,
+		letter, 1, allocate, reallocate, release, NULL) != 0);
+	return 0;
+}
