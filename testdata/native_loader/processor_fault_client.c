@@ -90,3 +90,71 @@ static int pages(void)
 	return 0;
 }
 
+static int divisions(void)
+{
+	static volatile int minus = -1;
+	static volatile BYTE none;
+	ATTEMPT("xorl %%edx, %%edx\n\tdivl %0", "c"(0));
+	if (heard.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO || heard.NumberParameters)
+		return 20;
+	ATTEMPT("movl $0x80000000, %%eax\n\tcltd\n\tidivl %0", "m"(minus));
+	if (heard.ExceptionCode != EXCEPTION_INT_OVERFLOW || heard.NumberParameters)
+		return 21;
+	ATTEMPT("movl $1, %%eax\n\tdivb %0", "m"(none));
+	return heard.ExceptionCode == EXCEPTION_INT_DIVIDE_BY_ZERO ? 0 : 22;
+}
+
+static int floats(void)
+{
+	static const WORD divide = 0x37b, invalid = 0x37e;
+	static const DWORD vector_divide = 0x1d80;
+	/* The inexact quotient leaves a masked flag that must not name the exception. */
+	ATTEMPT("fninit\n\tfldcw %0\n\tfldpi\n\tfld1\n\tfdiv %%st(1), %%st\n\tfldz\n\tfld1\n\tfdiv %%st(1), %%st\n\tfwait", "m"(divide));
+	if (heard.ExceptionCode != EXCEPTION_FLT_DIVIDE_BY_ZERO)
+		return 30;
+	ATTEMPT("fninit\n\tfldcw %0\n\tfstp %%st(0)\n\tfwait", "m"(invalid));
+	if (heard.ExceptionCode != EXCEPTION_FLT_STACK_CHECK)
+		return 31;
+	ATTEMPT("ldmxcsr %0\n\tmovl $0x3f800000, %%eax\n\tmovd %%eax, %%xmm0\n\txorps %%xmm1, %%xmm1\n\tdivss %%xmm1, %%xmm0", "m"(vector_divide));
+#ifdef _WIN64
+	if (heard.ExceptionCode != EXCEPTION_FLT_DIVIDE_BY_ZERO)
+		return 32;
+#else
+	if (heard.ExceptionCode != STATUS_FLOAT_MULTIPLE_TRAPS)
+		return 32;
+#endif
+	/* Beside a zero, MXCSR with the flag of the exception raised. */
+	if (heard.NumberParameters != 2 || heard.ExceptionInformation[0] || heard.ExceptionInformation[1] != (vector_divide | 4))
+		return 33;
+	return 0;
+}
+
+static int fast_fail(void)
+{
+	WCHAR path[MAX_PATH], line[] = L"fault fail";
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION child;
+	DWORD code = 0;
+	if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !CreateProcessW(path, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child))
+		return 40;
+	if (WaitForSingleObject(child.hProcess, 20000) != WAIT_OBJECT_0 || !GetExitCodeProcess(child.hProcess, &code))
+		return 41;
+	return code == STATUS_STACK_BUFFER_OVERRUN ? 0 : 42;
+}
+
+int raven_entry(void)
+{
+	if (!AddVectoredExceptionHandler(1, hear))
+		return 50;
+	const WCHAR *line = GetCommandLineW();
+	if (line[lstrlenW(line) - 1] == L'l') {
+		ATTEMPT("int $0x29", "c"(7));
+		return 0;
+	}
+	int failed = pages();
+	if (!failed)
+		failed = divisions();
+	if (!failed)
+		failed = floats();
+	return failed ? failed : fast_fail();
+}

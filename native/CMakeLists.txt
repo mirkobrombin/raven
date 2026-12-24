@@ -6925,6 +6925,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(processor_features_fixture${width} ALL DEPENDS ${processor_features_client})
                     add_test(NAME native_processor_features_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${processor_features_client})
                     set_tests_properties(native_processor_features_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(processor_fault_client ${CMAKE_CURRENT_BINARY_DIR}/processor-fault${width}.exe)
+                    add_custom_command(OUTPUT ${processor_fault_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${processor_fault_client} ${LOADER_SOURCES}/processor_fault_client.c -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/processor_fault_client.c VERBATIM)
+                    add_custom_target(processor_fault_fixture${width} ALL DEPENDS ${processor_fault_client})
+                    add_test(NAME native_processor_fault_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${processor_fault_client})
+                    set_tests_properties(native_processor_fault_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Traced, the guest's faults come without the processor's own account of them.
+                    add_test(NAME native_processor_fault_traced_x${width} COMMAND raven --run-process --execution=native --timeout-ms=30000 ${processor_fault_client})
+                    set_tests_properties(native_processor_fault_traced_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PTRACE=1)
                     set(forwarded_stub_client ${CMAKE_CURRENT_BINARY_DIR}/forwarded-stub${width}.exe)
                     add_custom_command(OUTPUT ${forwarded_stub_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
