@@ -524,3 +524,96 @@ static void carry_out(session *self, command *given)
 		break;
 	}
 }
+
+static command *take_command(session *self)
+{
+	command *taken;
+	EnterCriticalSection(&self->lock);
+	if ((taken = self->first) && !(self->first = taken->next))
+		self->last = NULL;
+	LeaveCriticalSection(&self->lock);
+	return taken;
+}
+
+static void free_command(command *old)
+{
+	if (old->topology)
+		IMFTopology_Release(old->topology);
+	PropVariantClear(&old->position);
+	LocalFree(old);
+}
+
+static DWORD WINAPI run(void *argument)
+{
+	session *const self = argument;
+	const BOOL entered = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+	while (!*(volatile BOOL *)&self->shut) {
+		command *given;
+		letter heard;
+		/* What the program asked for goes first: a busy presentation always has another letter. */
+		if (self->step == NOTHING && self->state == MFCLOCK_STATE_RUNNING && has_ended(self->current))
+			begin_halt(self, ALL_END, MEUnknown);
+		else if (self->step == NOTHING && (given = take_command(self))) {
+			carry_out(self, given);
+			free_command(given);
+		} else if (take_letter(self->box, &heard)) {
+			hear(self, &heard);
+			IMFMediaEvent_Release(heard.event);
+			release_listener(heard.from);
+		} else
+			wait_mailbox(self->box);
+	}
+	drop_waiting(self);
+	drop_current(self);
+	if (entered)
+		CoUninitialize();
+	return 0;
+}
+
+/* ---- the session ---- */
+
+static ULONG reference(session *self) { return (ULONG)InterlockedIncrement(&self->references); }
+
+static HRESULT shut_down(session *self)
+{
+	IMFShutdown *shutdown;
+	command *left;
+	BOOL was_shut;
+	EnterCriticalSection(&self->lock);
+	was_shut = self->shut;
+	self->shut = TRUE;
+	LeaveCriticalSection(&self->lock);
+	if (was_shut)
+		return MF_E_SHUTDOWN;
+	if (self->thread) {
+		ring_mailbox(self->box);
+		WaitForSingleObject(self->thread, INFINITE);
+		CloseHandle(self->thread);
+	}
+	while ((left = take_command(self)))
+		free_command(left);
+	if (self->clock && SUCCEEDED(IMFPresentationClock_QueryInterface(self->clock, &IID_IMFShutdown, (void **)&shutdown))) {
+		IMFShutdown_Shutdown(shutdown);
+		IMFShutdown_Release(shutdown);
+	}
+	if (self->events)
+		IMFMediaEventQueue_Shutdown(self->events);
+	return S_OK;
+}
+
+static ULONG release(session *self)
+{
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return (ULONG)left;
+	shut_down(self);
+	if (self->box)
+		close_mailbox(self->box);
+	if (self->clock)
+		IMFPresentationClock_Release(self->clock);
+	if (self->events)
+		IMFMediaEventQueue_Release(self->events);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+	return 0;
+}
