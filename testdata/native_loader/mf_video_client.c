@@ -89,3 +89,82 @@ static BOOL alike(COLORREF pixel, const BYTE *image, int x, int y)
 	const BYTE *const colours = image + ((47 - y) * 64 + x) * 4;
 	return apart(GetRValue(pixel), colours[2]) <= 40 && apart(GetGValue(pixel), colours[1]) <= 40 && apart(GetBValue(pixel), colours[0]) <= 40;
 }
+
+static int check_window(IMFVideoDisplayControl *control)
+{
+	BITMAPINFOHEADER header;
+	RECT target = {0, 0, 256, 96};
+	MFVideoNormalizedRect part;
+	SIZE size, aspect;
+	LONGLONG time;
+	DWORD length;
+	BYTE *image;
+	HDC dc;
+	CHECK(IMFVideoDisplayControl_GetNativeVideoSize(control, &size, &aspect) == S_OK);
+	CHECK(size.cx == 64 && size.cy == 48 && aspect.cx == 4 && aspect.cy == 3);
+	header.biSize = sizeof header;
+	CHECK(IMFVideoDisplayControl_GetCurrentImage(control, &header, &image, &length, &time) == S_OK);
+	CHECK(length == 64 * 48 * 4 && header.biWidth == 64 && header.biHeight == 48 && time == 9 * TENTH);
+	/* Twice the size, with a border on both sides. */
+	CHECK(IMFVideoDisplayControl_SetBorderColor(control, RGB(255, 0, 200)) == S_OK);
+	CHECK(IMFVideoDisplayControl_SetVideoPosition(control, NULL, &target) == S_OK);
+	CHECK(IMFVideoDisplayControl_GetVideoPosition(control, &part, &target) == S_OK && target.right == 256 && part.right == 1);
+	CHECK(IMFVideoDisplayControl_RepaintVideo(control) == S_OK);
+	CHECK((dc = GetDC(window)));
+	CHECK(GetPixel(dc, 10, 48) == RGB(255, 0, 200) && GetPixel(dc, 250, 48) == RGB(255, 0, 200));
+	CHECK(alike(GetPixel(dc, 64 + 64, 48), image, 32, 24) && alike(GetPixel(dc, 64 + 17, 21), image, 8, 10));
+	/* Without a border, over everything. */
+	CHECK(IMFVideoDisplayControl_SetAspectRatioMode(control, MFVideoARMode_None) == S_OK && IMFVideoDisplayControl_RepaintVideo(control) == S_OK);
+	CHECK(GetPixel(dc, 10, 48) != RGB(255, 0, 200) && alike(GetPixel(dc, 130, 48), image, 32, 24));
+	ReleaseDC(window, dc);
+	CoTaskMemFree(image);
+	return 0;
+}
+
+static LRESULT CALLBACK on_message(HWND target, UINT message, WPARAM first, LPARAM second) { return DefWindowProcW(target, message, first, second); }
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	WNDCLASSW kind = {.lpfnWndProc = on_message, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"RavenVideo"};
+	IMFVideoDisplayControl *control;
+	IMFSourceResolver *resolver;
+	IMFMediaSource *source;
+	IMFTopology *topology;
+	MF_OBJECT_TYPE made;
+	PROPVARIANT position;
+	int failed;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(RegisterClassW(&kind) && (window = CreateWindowW(kind.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, 256, 96, NULL, NULL, kind.hInstance, NULL)));
+	CHECK(MFCreateSourceResolver(&resolver) == S_OK);
+	CHECK(IMFSourceResolver_CreateObjectFromURL(resolver, path, MF_RESOLUTION_MEDIASOURCE, NULL, &made, (IUnknown **)&source) == S_OK);
+	IMFSourceResolver_Release(resolver);
+	CHECK(MFCreateMediaSession(NULL, &session) == S_OK);
+	if ((failed = build(source, &topology)))
+		return failed;
+	CHECK(IMFMediaSession_SetTopology(session, 0, topology) == S_OK);
+	IMFTopology_Release(topology);
+	CHECK(wait_for(MESessionTopologyStatus, MF_TOPOSTATUS_READY) == S_OK);
+	CHECK(MFGetService((IUnknown *)session, &MR_VIDEO_RENDER_SERVICE, &IID_IMFVideoDisplayControl, (void **)&control) == S_OK);
+	position.vt = VT_EMPTY;
+	CHECK(IMFMediaSession_Start(session, &GUID_NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	CHECK(wait_for(MESessionEnded, 0) == S_OK);
+	if ((failed = check_window(control)))
+		return failed;
+	/* Once more from the middle. */
+	position.vt = VT_I8;
+	position.hVal.QuadPart = 5 * TENTH;
+	CHECK(IMFMediaSession_Start(session, NULL, &position) == S_OK && wait_for(MESessionStarted, 0) == S_OK);
+	CHECK(wait_for(MESessionEnded, 0) == S_OK);
+	IMFVideoDisplayControl_Release(control);
+	CHECK(IMFMediaSession_Close(session) == S_OK && wait_for(MESessionClosed, 0) == S_OK);
+	CHECK(IMFMediaSource_Shutdown(source) == S_OK && IMFMediaSession_Shutdown(session) == S_OK);
+	IMFMediaSource_Release(source);
+	IMFMediaSession_Release(session);
+	DestroyWindow(window);
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
