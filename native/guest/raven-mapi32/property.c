@@ -84,3 +84,94 @@ SPropValue *WINAPI own_LpValFindProp(ULONG tag, ULONG count, SPropValue *values)
 			return values + index;
 	return NULL;
 }
+
+HRESULT WINAPI own_HrGetOneProp(IMAPIProp *object, ULONG tag, SPropValue **out)
+{
+	SPropTagArray tags = {1, {tag}};
+	ULONG count = 0;
+	HRESULT result = object->lpVtbl->GetProps(object, &tags, 0, &count, out);
+	if (SUCCEEDED(result) && (!count || PROP_TYPE((*out)->ulPropTag) == PT_ERROR)) {
+		result = count ? (*out)->Value.err : MAPI_E_NOT_FOUND;
+		own_MAPIFreeBuffer(*out);
+		*out = NULL;
+	}
+	return result;
+}
+
+HRESULT WINAPI own_HrSetOneProp(IMAPIProp *object, SPropValue *value) { return object->lpVtbl->SetProps(object, 1, value, NULL); }
+
+/* What a value points at: how many pieces, of what size each when it is the same, or else 0 for what is measured one by one. */
+static ULONG outside_size(const SPropValue *value, const void **from)
+{
+	*from = NULL;
+	switch (PROP_TYPE(value->ulPropTag)) {
+	case PT_CLSID: *from = value->Value.lpguid; return sizeof(GUID);
+	case PT_STRING8: *from = value->Value.lpszA; return lstrlenA(value->Value.lpszA) + 1;
+	case PT_UNICODE: *from = value->Value.lpszW; return (lstrlenW(value->Value.lpszW) + 1) * sizeof(WCHAR);
+	case PT_BINARY: *from = value->Value.bin.lpb; return value->Value.bin.cb;
+	case PT_MV_SHORT: *from = value->Value.MVi.lpi; return value->Value.MVi.cValues * sizeof(SHORT);
+	case PT_MV_LONG: case PT_MV_R4: *from = value->Value.MVl.lpl; return value->Value.MVl.cValues * 4;
+	case PT_MV_DOUBLE: case PT_MV_CURRENCY: case PT_MV_APPTIME: case PT_MV_SYSTIME: case PT_MV_I8:
+		*from = value->Value.MVdbl.lpdbl;
+		return value->Value.MVdbl.cValues * 8;
+	case PT_MV_CLSID: *from = value->Value.MVguid.lpguid; return value->Value.MVguid.cValues * sizeof(GUID);
+	}
+	return 0;
+}
+
+/* The lists of texts and bytes, whose pieces are measured one by one. */
+static ULONG list_size(const SPropValue *value)
+{
+	const ULONG count = value->Value.MVbin.cValues;
+	ULONG size = 0, index;
+	switch (PROP_TYPE(value->ulPropTag)) {
+	case PT_MV_STRING8:
+		for (index = 0; index < count; ++index)
+			size += lstrlenA(value->Value.MVszA.lppszA[index]) + 1;
+		return size + count * sizeof(char *);
+	case PT_MV_UNICODE:
+		for (index = 0; index < count; ++index)
+			size += (lstrlenW(value->Value.MVszW.lppszW[index]) + 1) * sizeof(WCHAR);
+		return size + count * sizeof(WCHAR *);
+	case PT_MV_BINARY:
+		for (index = 0; index < count; ++index)
+			size += (value->Value.MVbin.lpbin[index].cb + 7) & ~7u;
+		return size + count * sizeof(SBinary);
+	}
+	return 0;
+}
+
+ULONG WINAPI own_UlPropSize(SPropValue *value)
+{
+	const void *from;
+	const ULONG size = outside_size(value, &from);
+	if (from || size)
+		return size;
+	switch (PROP_TYPE(value->ulPropTag)) {
+	case PT_I2: case PT_BOOLEAN: return 2;
+	case PT_LONG: case PT_R4: case PT_ERROR: return 4;
+	case PT_DOUBLE: case PT_CURRENCY: case PT_APPTIME: case PT_SYSTIME: case PT_I8: return 8;
+	}
+	return list_size(value);
+}
+
+SCODE WINAPI own_ScCountProps(LONG count, SPropValue *values, ULONG *out)
+{
+	const void *from;
+	ULONG size = 0;
+	LONG index;
+	if (count <= 0 || !values || !out)
+		return MAPI_E_INVALID_PARAMETER;
+	for (index = 0; index < count; ++index)
+		size += sizeof *values + ((outside_size(values + index, &from) + 7) & ~7u) + ((list_size(values + index) + 7) & ~7u);
+	*out = size;
+	return S_OK;
+}
+
+static void *copy_bytes(BYTE **at, const void *from, ULONG size)
+{
+	void *const target = *at;
+	CopyMemory(target, from, size);
+	*at += size;
+	return target;
+}
