@@ -131,6 +131,7 @@
         "native/guest/raven-audio/samples.h",
         "native/guest/raven-mapi32/forward.c",
         "native/guest/raven-mapi32/mail.h",
+        "native/guest/raven-mapi32/mapi32.def",
         "native/guest/raven-mapi32/memory.c",
         "native/guest/raven-mapi32/names.h",
         "native/guest/raven-mapi32/property.c",
