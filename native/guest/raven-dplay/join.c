@@ -94,3 +94,90 @@ void free_found(found_session *list)
 		list = next;
 	}
 }
+
+static found_session *copy_found(const found_session *list)
+{
+	found_session *made = NULL, *one;
+	/* The newest is first in the list, and comes last in the copy. */
+	for (; list; list = list->next)
+		if ((one = make_room(sizeof *one))) {
+			*one = *list;
+			one->name = copy_text(list->name);
+			one->next = made;
+			made = one;
+		}
+	return made;
+}
+
+HRESULT find_sessions(session *self, const GUID *application, const WCHAR *password, DWORD flags, DWORD timeout, found_session **out)
+{
+	const DWORD start = GetTickCount();
+	HRESULT status = start_wire(self);
+	DWORD gone;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&self->lock);
+	if (!self->looking) {
+		free_found(self->found);
+		self->found = NULL;
+	}
+	self->looked_for = *application;
+	give_back(self->look_password);
+	self->look_password = copy_text(password);
+	self->look_flags = flags & (DPENUMSESSIONS_AVAILABLE | DPENUMSESSIONS_ALL | DPENUMSESSIONS_PASSWORDREQUIRED);
+	LeaveCriticalSection(&self->lock);
+	/* A datagram may get lost, so the question goes out again while there is time. */
+	while ((gone = GetTickCount() - start) < timeout) {
+		EnterCriticalSection(&self->lock);
+		look_for_sessions(self);
+		LeaveCriticalSection(&self->lock);
+		Sleep(min(timeout - gone, LOOK_AGAIN));
+	}
+	EnterCriticalSection(&self->lock);
+	*out = copy_found(self->found);
+	LeaveCriticalSection(&self->lock);
+	return DP_OK;
+}
+
+static member *add_own_machine(session *self, DWORD id, DWORD flags)
+{
+	member *const made = add_member(self, id, FALSE);
+	if (!made)
+		return NULL;
+	made->flags = IS_SYSTEM | IN_GROUP | IS_LOCAL | flags;
+	made->machine = self->own = id;
+	own_places(self, made->places);
+	return made;
+}
+
+static HRESULT host_session(session *self, DPSESSIONDESC2 *about, const WCHAR *name, const WCHAR *password)
+{
+	HRESULT status;
+	GUID chance;
+	DWORD id;
+	EnterCriticalSection(&self->lock);
+	if (FAILED(status = listen_as_host(self)) || FAILED(status = CoCreateGuid(&about->guidInstance)) || FAILED(status = CoCreateGuid(&chance))) {
+		LeaveCriticalSection(&self->lock);
+		return status;
+	}
+	self->about = *about;
+	self->about.dwSize = sizeof self->about;
+	self->about.lpszSessionName = self->about.lpszPassword = NULL;
+	self->about.dwCurrentPlayers = 0;
+	/* What the IDs of this session are mixed with, so that they are not those of another one. */
+	self->about.dwReserved1 = chance.Data1;
+	if (password && *password)
+		self->about.dwFlags |= DPSESSION_PASSWORDREQUIRED;
+	self->unique = chance.Data2;
+	self->name = copy_text(name);
+	self->password = copy_text(password && *password ? password : NULL);
+	id = fresh_id(self);
+	self->open = self->hosting = TRUE;
+	self->host = id;
+	if (!add_own_machine(self, id, IS_HOST))
+		status = DPERR_OUTOFMEMORY;
+	LeaveCriticalSection(&self->lock);
+	wake_wire(self);
+	return status;
+}
