@@ -349,3 +349,89 @@ HRESULT make_moniker(REFGUID category, const WCHAR *instance, const known_filter
 	*out = &made->face;
 	return S_OK;
 }
+
+HRESULT parse_moniker(const WCHAR *text, IMoniker **out)
+{
+	const WCHAR *at = text + ARRAYSIZE(scheme) - 1;
+	WCHAR category[39];
+	GUID identity;
+	ULONG index;
+	*out = NULL;
+	/* The devices the system makes itself are named with "cm". */
+	if (lstrlenW(text) < (int)ARRAYSIZE(scheme) + 38 || CompareStringOrdinal(text, 8, scheme, 8, TRUE) != CSTR_EQUAL || text[10] != L':' || at[38] != L'\\')
+		return MK_E_SYNTAX;
+	lstrcpynW(category, at, ARRAYSIZE(category));
+	if (FAILED(CLSIDFromString(category, &identity)))
+		return MK_E_SYNTAX;
+	at += 39;
+	for (index = 0; index < ARRAYSIZE(known); ++index)
+		if (same(known[index].category, &identity) && !lstrcmpiW(known[index].instance, at))
+			return make_moniker(&identity, at, &known[index], out);
+	return make_moniker(&identity, at, NULL, out);
+}
+
+/* ---- lists ---- */
+
+typedef struct {
+	IEnumMoniker face;
+	LONG references;
+	IMoniker **monikers;
+	ULONG count, at;
+} row;
+
+static ULONG reference_row(row *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_row(row *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	while (self->count) {
+		IMoniker *const one = self->monikers[--self->count];
+		IMoniker_Release(one);
+	}
+	LocalFree(self->monikers);
+	LocalFree(self);
+	return 0;
+}
+
+static HRESULT query_row(row *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IEnumMoniker) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference_row(self);
+	return S_OK;
+}
+
+static row *of_row(IEnumMoniker *self) { return CONTAINING_RECORD(self, row, face); }
+static HRESULT WINAPI row_query(IEnumMoniker *self, REFIID iid, void **out) { return query_row(of_row(self), iid, out); }
+static ULONG WINAPI row_reference(IEnumMoniker *self) { return reference_row(of_row(self)); }
+static ULONG WINAPI row_release(IEnumMoniker *self) { return release_row(of_row(self)); }
+
+static HRESULT WINAPI row_next(IEnumMoniker *self, ULONG wanted, IMoniker **out, ULONG *given)
+{
+	row *const mine = of_row(self);
+	ULONG count = 0;
+	if (!out || (wanted > 1 && !given))
+		return E_POINTER;
+	for (; count < wanted && mine->at < mine->count; ++count) {
+		out[count] = mine->monikers[mine->at++];
+		IMoniker_AddRef(out[count]);
+	}
+	if (given)
+		*given = count;
+	return count == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI row_skip(IEnumMoniker *self, ULONG count)
+{
+	row *const mine = of_row(self);
+	const BOOL enough = count <= mine->count - mine->at;
+	mine->at = enough ? mine->at + count : mine->count;
+	return enough ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI row_reset(IEnumMoniker *self) { return of_row(self)->at = 0, S_OK; }
