@@ -183,3 +183,49 @@ static int check_avi(const WCHAR *path)
 	IMFSinkWriter_Release(writer);
 	return check_file(path, RATE * 2);
 }
+
+static int check_mp4(const WCHAR *path)
+{
+	IMFAttributes *attributes;
+	IMFByteStream *bytes;
+	IMFSinkWriter *writer;
+	int failed;
+	CHECK((told = CreateEventW(NULL, FALSE, FALSE, NULL)) && MFCreateAttributes(&attributes, 2) == S_OK);
+	CHECK(MFCreateFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, path, &bytes) == S_OK);
+	CHECK(MFCreateSinkWriterFromURL(NULL, bytes, NULL, &writer) == E_INVALIDARG);
+	IMFAttributes_SetGUID(attributes, &MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4);
+	IMFAttributes_SetUnknown(attributes, &MF_SINK_WRITER_ASYNC_CALLBACK, (IUnknown *)&callback);
+	CHECK(MFCreateSinkWriterFromURL(NULL, bytes, attributes, &writer) == S_OK);
+	if ((failed = fill(writer, &MFVideoFormat_MP4V, &MFAudioFormat_AAC)))
+		return failed;
+	CHECK(IMFSinkWriter_PlaceMarker(writer, 0, &told) == S_OK && told_marker == &told);
+	CHECK(IMFSinkWriter_Finalize(writer) == S_OK && WaitForSingleObject(told, 20000) == WAIT_OBJECT_0 && told_status == S_OK);
+	IMFSinkWriter_Release(writer);
+	IMFAttributes_Release(attributes);
+	CHECK(IMFByteStream_Close(bytes) == S_OK);
+	IMFByteStream_Release(bytes);
+	return check_file(path, RATE * 2 * 9 / 10);
+}
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	WCHAR name[MAX_PATH];
+	IMFSinkWriter *writer;
+	int failed;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(MFCreateSinkWriterFromURL(NULL, NULL, NULL, &writer) == E_INVALIDARG && !writer);
+	lstrcpyW(name, path);
+	lstrcatW(name, L".avi");
+	if ((failed = check_avi(name)))
+		return failed;
+	lstrcpyW(name, path);
+	lstrcatW(name, L".mp4");
+	if ((failed = check_mp4(name)))
+		return failed;
+	CHECK(MFShutdown() == S_OK);
+	return 0;
+}
