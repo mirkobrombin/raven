@@ -52,3 +52,98 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
 }
 
 /* ---- errors ---- */
+
+static const struct {
+	HRESULT code;
+	const char *text;
+} errors[] = {
+	{VFW_E_INVALIDMEDIATYPE, "An invalid media type was specified."},
+	{VFW_E_INVALIDSUBTYPE, "An invalid media subtype was specified."},
+	{VFW_E_NEED_OWNER, "This object can only be created as an aggregated object."},
+	{VFW_E_ENUM_OUT_OF_SYNC, "The state of the enumerated object has changed, so the enumerator is out of date."},
+	{VFW_E_ALREADY_CONNECTED, "At least one of the pins is already connected."},
+	{VFW_E_FILTER_ACTIVE, "The filter is active, so this cannot be done."},
+	{VFW_E_NO_TYPES, "One of the pins supports no media types."},
+	{VFW_E_NO_ACCEPTABLE_TYPES, "The pins have no media type in common."},
+	{VFW_E_INVALID_DIRECTION, "Two pins of the same direction cannot be connected."},
+	{VFW_E_NOT_CONNECTED, "The pins are not connected."},
+	{VFW_E_NO_ALLOCATOR, "No sample buffer allocator is available."},
+	{VFW_E_RUNTIME_ERROR, "A run-time error occurred."},
+	{VFW_E_BUFFER_NOTSET, "No buffer space has been set."},
+	{VFW_E_BUFFER_OVERFLOW, "The buffer is not big enough."},
+	{VFW_E_BADALIGN, "An invalid alignment was specified."},
+	{VFW_E_ALREADY_COMMITTED, "The allocator was not committed."},
+	{VFW_E_BUFFERS_OUTSTANDING, "One or more buffers are still active."},
+	{VFW_E_NOT_COMMITTED, "No sample can be allocated while the allocator is not active."},
+	{VFW_E_SIZENOTSET, "No sample can be allocated because no size has been set."},
+	{VFW_E_NO_CLOCK, "No clock was found to synchronize with."},
+	{VFW_E_NO_SINK, "No sample sink was found to notify."},
+	{VFW_E_NO_INTERFACE, "No interface was found for this pin."},
+	{VFW_E_NOT_FOUND, "An object or name was not found."},
+	{VFW_E_CANNOT_CONNECT, "No combination of intermediate filters could be found to make the connection."},
+	{VFW_E_CANNOT_RENDER, "No combination of filters could be found to render the stream."},
+	{VFW_E_CHANGING_FORMAT, "The format cannot be changed now."},
+	{VFW_E_NO_COLOR_KEY_SET, "No color key has been set."},
+	{VFW_E_NO_DISPLAY_PALETTE, "The display does not use a palette."},
+	{VFW_E_STATE_CHANGED, "The state of the filter changed while this was waited for."},
+	{VFW_E_NOT_STOPPED, "The filter is not stopped, so this cannot be done."},
+	{VFW_E_NOT_PAUSED, "The filter is not paused, so this cannot be done."},
+	{VFW_E_NOT_RUNNING, "The filter is not running, so this cannot be done."},
+	{VFW_E_WRONG_STATE, "The filter is in the wrong state for this."},
+	{VFW_E_START_TIME_AFTER_END, "The sample's start time is after its end time."},
+	{VFW_E_INVALID_RECT, "The rectangle given is not valid."},
+	{VFW_E_TYPE_NOT_ACCEPTED, "The pin does not accept this media type."},
+	{VFW_E_CIRCULAR_GRAPH, "The filter graph is circular."},
+	{VFW_E_NOT_ALLOWED_TO_SAVE, "Updates are not saved in this state."},
+	{VFW_E_TIME_ALREADY_PASSED, "The time has already passed."},
+	{VFW_E_ALREADY_CANCELLED, "This was already cancelled."},
+	{VFW_E_CORRUPT_GRAPH_FILE, "The file is corrupt or not a filter graph file."},
+	{VFW_E_ADVISE_ALREADY_SET, "The advise link is already set."},
+	{VFW_E_NO_MODEX_AVAILABLE, "No full screen modes are available."},
+	{VFW_E_NO_ADVISE_SET, "This advise link cannot be removed because it was not set."},
+	{VFW_E_NO_FULLSCREEN, "No full screen mode is active."},
+	{VFW_E_IN_FULLSCREEN_MODE, "This cannot be done in full screen mode."},
+	{VFW_E_UNKNOWN_FILE_TYPE, "The media type of this file is not recognized."},
+	{VFW_E_CANNOT_LOAD_SOURCE_FILTER, "The source filter for this file could not be loaded."},
+	{VFW_E_FILE_TOO_SHORT, "The file is incomplete."},
+	{VFW_E_INVALID_FILE_VERSION, "The version number of the file is not valid."},
+	{VFW_E_INVALID_CLSID, "The class identifier of the file is not valid."},
+	{VFW_E_INVALID_FILE_FORMAT, "The file format is not valid."},
+	{VFW_E_SAMPLE_TIME_NOT_SET, "The sample has no time."},
+	{VFW_E_NO_TIME_FORMAT, "No time format has been set."},
+	{VFW_E_NO_TIME_FORMAT_SET, "No time format is set on this object."},
+	{VFW_E_NO_AUDIO_HARDWARE, "The audio stream cannot be played because no audio hardware is available."},
+	{VFW_E_NO_DECOMPRESSOR, "The video cannot be played because no suitable decompressor was found."},
+	{VFW_E_UNSUPPORTED_STREAM, "The file has a stream of an unsupported kind."},
+	{VFW_E_UNSUPPORTED_AUDIO, "The sound is in an unsupported format."},
+	{VFW_E_UNSUPPORTED_VIDEO, "The video is in an unsupported format."},
+	{VFW_S_NO_MORE_ITEMS, "The end of the list has been reached."},
+	{VFW_S_DUPLICATE_NAME, "A filter with this name exists, so it was given another one."},
+	{VFW_S_STATE_INTERMEDIATE, "The change of state is not complete."},
+	{VFW_S_PARTIAL_RENDER, "Some of the streams are in an unsupported format."},
+	{VFW_S_AUDIO_NOT_RENDERED, "The sound cannot be played because no audio hardware is available."},
+	{VFW_S_CANT_CUE, "The filter has no data to show while it is paused."}
+};
+
+EXPORT DWORD WINAPI AMGetErrorTextA(HRESULT code, CHAR *out, DWORD size)
+{
+	ULONG index;
+	DWORD length;
+	if (!out)
+		return 0;
+	for (index = 0; index < ARRAYSIZE(errors); ++index)
+		if (errors[index].code == code) {
+			length = lstrlenA(errors[index].text);
+			return length < size ? (lstrcpyA(out, errors[index].text), length) : 0;
+		}
+	return FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, out, size, NULL);
+}
+
+EXPORT DWORD WINAPI AMGetErrorTextW(HRESULT code, WCHAR *out, DWORD size)
+{
+	CHAR text[MAX_ERROR_TEXT_LEN];
+	const DWORD length = out ? AMGetErrorTextA(code, text, ARRAYSIZE(text)) : 0;
+	return length && length < size ? (DWORD)MultiByteToWideChar(CP_ACP, 0, text, -1, out, size) - 1 : 0;
+}
+
+/* ---- volume ---- */
