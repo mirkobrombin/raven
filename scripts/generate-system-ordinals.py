@@ -15,7 +15,7 @@ import tarfile
 
 REVISION = "dacf2a6c47fa562799f9c8a41ab6d5c558556558"
 ARCHIVE_SHA256 = "5373bbbb60541cb2a49e0acb53360e1218d4f5d56c31f9187b341b9fc16daa69"
-LIBRARIES = ("shell32", "oleaut32", "shlwapi", "comctl32", "ws2_32", "wsock32", "wldap32", "activeds", "winspool")
+LIBRARIES = ("shell32", "oleaut32", "shlwapi", "comctl32", "ws2_32", "wsock32", "activeds", "winspool")
 # Libraries whose source is not under dll/win32 in ReactOS.
 FOLDERS = {"winspool": "win32ss/printing/base/winspool"}
 EXPORTS = Path(__file__).resolve().parent.parent / "native/nt/system_exports.inc"

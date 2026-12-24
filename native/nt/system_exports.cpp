@@ -151,8 +151,6 @@ std::span<const std::pair<std::string_view, uint16_t>> system_export_ordinals(st
 		return xinput1_4_ordinals;
 	if (dll == "uxtheme.dll")
 		return uxtheme_ordinals;
-	if (dll == "wldap32.dll")
-		return wldap32_spec_ordinals;
 	if (dll == "activeds.dll")
 		return activeds_spec_ordinals;
 	if (dll == "winspool.drv")
