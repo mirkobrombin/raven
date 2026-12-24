@@ -168,3 +168,82 @@ void add_group(session *self, DWORD flags, const WCHAR *name, const void *data, 
 	fill_hole(&made, holes[1], data, size);
 	issue(self, &made);
 }
+
+void change_info(session *self, DPNID id, DWORD which, const WCHAR *name, const void *data, DWORD size, DPNID asker, DWORD context)
+{
+	const entry *const one = entry_of(self, id);
+	DWORD holes[2];
+	letter made;
+	start_letter(&made, INFO_CHANGED);
+	put_number(&made, context);
+	put_number(&made, id);
+	put_number(&made, self->version + 1);
+	put_number(&made, 0);
+	put_number(&made, which);
+	holes[0] = put_hole(&made);
+	holes[1] = put_hole(&made);
+	put_number(&made, asker);
+	if (which & DPNINFO_NAME)
+		fill_hole(&made, holes[0], name, text_size(name));
+	if (which & DPNINFO_DATA)
+		fill_hole(&made, holes[1], data, size);
+	/* Clients only know the server and themselves. */
+	if (self->role == IS_SERVER && one == self->own)
+		say_to_all(self, &made, NULL);
+	else if (self->role == IS_SERVER && one && one->line)
+		say(self, one->line, &made);
+	issue(self, &made);
+}
+
+void player_leaves(session *self, entry *one, DWORD why)
+{
+	const DPNID id = one->id;
+	entry *each = self->entries;
+	letter made;
+	while (each) {
+		if (each->flags & ENTRY_AUTODESTRUCT && each->owner == id) {
+			change_group(self, GROUP_LEFT, each->id, 0, 0, 0);
+			each = self->entries;
+		} else
+			each = each->next;
+	}
+	start_letter(&made, PLAYER_LEFT);
+	put_number(&made, id);
+	put_number(&made, self->version + 1);
+	put_number(&made, 0);
+	put_number(&made, why);
+	issue(self, &made);
+}
+
+void expel(session *self, entry *one, const void *data, DWORD size)
+{
+	DWORD hole;
+	letter made;
+	start_letter(&made, SESSION_ENDS);
+	hole = put_hole(&made);
+	fill_hole(&made, hole, data, size);
+	say(self, one->line, &made);
+	drop_letter(&made);
+	player_leaves(self, one, DPNDESTROYPLAYERREASON_HOSTDESTROYEDPLAYER);
+}
+
+/* ---- everybody applies the changes ---- */
+
+static DWORD version_place(DWORD kind)
+{
+	switch (kind) {
+	case PLAYER_CAME: return 16;
+	case GROUP_CAME: return 24;
+	case PLAYER_IN_GROUP:
+	case PLAYER_OUT_OF_GROUP:
+	case INFO_CHANGED: return 12;
+	default: return 8;
+	}
+}
+
+static void finish_change(session *self, DPNID asker, DWORD context)
+{
+	operation *const what = self->own && asker == self->own->id && context ? operation_of(self, context) : NULL;
+	if (what && what->kind == DOES_CHANGE)
+		end_operation(self, what, DPN_OK);
+}
