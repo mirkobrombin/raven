@@ -976,3 +976,101 @@ static HRESULT WINAPI performance_init_audio(IDirectMusicPerformance8 *face, IDi
 		performance_close(face);
 	return status;
 }
+
+static HRESULT WINAPI performance_new_path(IDirectMusicPerformance8 *face, IUnknown *config, BOOL active, IDirectMusicAudioPath **out)
+{
+	performance *const self = of_performance(face);
+	DWORD type, channels;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!config)
+		return E_POINTER;
+	read_config(config, &type, &channels);
+	EnterCriticalSection(&self->lock);
+	status = self->ready ? new_path(self, type, channels, active, (path **)out) : DMUS_E_NOT_INIT;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_standard_path(IDirectMusicPerformance8 *face, DWORD type, DWORD channels, BOOL active, IDirectMusicAudioPath **out)
+{
+	performance *const self = of_performance(face);
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&self->lock);
+	status = self->ready ? new_path(self, type, channels, active, (path **)out) : DMUS_E_NOT_INIT;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_set_usual(IDirectMusicPerformance8 *face, IDirectMusicAudioPath *given)
+{
+	performance *const self = of_performance(face);
+	path *const used = given ? path_of(self, (IUnknown *)given) : NULL, *before;
+	if (given && !used)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	before = self->usual;
+	if ((self->usual = used))
+		thing_reference(&used->thing);
+	LeaveCriticalSection(&self->lock);
+	if (before)
+		thing_release(&before->thing);
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_usual(IDirectMusicPerformance8 *face, IDirectMusicAudioPath **out)
+{
+	performance *const self = of_performance(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if ((*out = (IDirectMusicAudioPath *)self->usual))
+		IDirectMusicAudioPath_AddRef(*out);
+	LeaveCriticalSection(&self->lock);
+	return *out ? S_OK : DMUS_E_NO_AUDIOPATH;
+}
+
+static IDirectMusicPerformance8Vtbl performance_table = {IDENTITY(IDirectMusicPerformance8), performance_init, performance_play, performance_stop,
+	performance_state, performance_set_prepare, performance_prepare, performance_set_bumper, performance_bumper, performance_send, performance_to_reference,
+	performance_to_music, performance_playing, performance_time, performance_new_message, performance_drop_message, performance_graph, performance_set_graph,
+	performance_set_notify, performance_note, performance_add_type, performance_remove_type, performance_add_port, performance_remove_port,
+	performance_assign_block, performance_assign, performance_channel, performance_download, performance_invalidate, performance_param, performance_set_param,
+	performance_global, performance_set_global, performance_latency, performance_queue, performance_adjust, performance_close, performance_resolved,
+	performance_to_value, performance_to_note, performance_to_rhythm, performance_from_rhythm, performance_init_audio, performance_play_more,
+	performance_stop_more, performance_copy_message, performance_new_path, performance_standard_path, performance_set_usual, performance_usual,
+	performance_param_more};
+
+/* ---- the performance as the graph that leads to its output ---- */
+
+static performance *of_way(IDirectMusicGraph *self) { return CONTAINING_RECORD(self, performance, as_graph); }
+static HRESULT WINAPI way_query(IDirectMusicGraph *self, REFIID iid, void **out) { return thing_query(&of_way(self)->thing, iid, out); }
+static ULONG WINAPI way_reference(IDirectMusicGraph *self) { return thing_reference(&of_way(self)->thing); }
+static ULONG WINAPI way_release(IDirectMusicGraph *self) { return thing_release(&of_way(self)->thing); }
+
+static HRESULT WINAPI way_stamp(IDirectMusicGraph *self, DMUS_PMSG *message)
+{
+	HRESULT status;
+	if (!message)
+		return E_POINTER;
+	EnterCriticalSection(&of_way(self)->lock);
+	status = stamp_message(of_way(self), message);
+	LeaveCriticalSection(&of_way(self)->lock);
+	return status;
+}
+
+static HRESULT WINAPI way_insert(IDirectMusicGraph *self, IDirectMusicTool *tool, DWORD *channels, DWORD count, LONG place)
+{
+	(void)self, (void)tool, (void)channels, (void)count, (void)place;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI way_get(IDirectMusicGraph *self, DWORD index, IDirectMusicTool **out)
+{
+	(void)self, (void)index, (void)out;
+	return E_NOTIMPL;
+}
