@@ -285,3 +285,9 @@ static HRESULT WINAPI control_stop_ready(IMediaControl *self)
 
 static IMediaControlVtbl control_table = {control_query, control_reference, control_release, control_type_count, control_type, control_names, control_invoke,
 	control_run, control_pause, control_stop, control_state, control_render, control_add, control_filters, control_registered, control_stop_ready};
+
+void set_control_tables(graph *self)
+{
+	self->whole.lpVtbl = &whole_table;
+	self->control.lpVtbl = &control_table;
+}
