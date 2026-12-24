@@ -446,3 +446,74 @@ static void queue_note(performance *self, DMUS_PMSG *public)
 	if (self->notify)
 		SetEvent(self->notify);
 }
+
+/* A message for all channels, of the performance or of the path that its state plays on, becomes one for each. */
+static void spread_message(performance *self, const DMUS_PMSG *public)
+{
+	const state *const state = public->dwPChannel == DMUS_PCHANNEL_BROADCAST_PERFORMANCE ? NULL : state_of_track(self, public->dwVirtualTrackID);
+	const DWORD step = public->dwPChannel == DMUS_PCHANNEL_BROADCAST_GROUPS ? 16 : 1;
+	DWORD block, channel;
+	for (block = 0; block < self->block_count; ++block) {
+		const DWORD number = self->blocks[block].number;
+		if (state && state->path && number - state->path->first >= state->path->blocks)
+			continue;
+		for (channel = 0; channel < 16; channel += step) {
+			DMUS_PMSG *copy;
+			if (FAILED(copy_message(public, &copy)))
+				return;
+			copy->dwPChannel = number * 16 + channel;
+			of_message(copy)->placed = TRUE;
+			if (FAILED(send_message(self, copy)))
+				drop_message(copy);
+		}
+	}
+}
+
+/* What the last tool does with a message; the lock is held. */
+static HRESULT put_out(performance *self, DMUS_PMSG *public)
+{
+	const route *const to = route_of(self, public->dwPChannel);
+	switch (public->dwType) {
+	case DMUS_PMSGT_NOTIFICATION:
+		queue_note(self, public);
+		return S_OK;
+	case DMUS_PMSGT_STOP: {
+		state *const state = state_of(public->punkUser);
+		segment *const segment = segment_of(public->punkUser);
+		DWORD index;
+		for (index = 0; index < self->state_count; ++index)
+			if (self->states[index] == state || (segment && self->states[index]->segment == segment))
+				end_state(self->states[index], public->mtTime);
+		return DMUS_S_FREE;
+	}
+	}
+	if (public->dwPChannel >= DMUS_PCHANNEL_ALL)
+		spread_message(self, public);
+	if (!to || !to->engine)
+		return DMUS_S_FREE;
+	switch (public->dwType) {
+	case DMUS_PMSGT_NOTE: return play_note(self, to, (DMUS_NOTE_PMSG *)public);
+	case DMUS_PMSGT_CURVE: return play_curve(self, to, (DMUS_CURVE_PMSG *)public);
+	case DMUS_PMSGT_MIDI: {
+		const DMUS_MIDI_PMSG *const midi = (DMUS_MIDI_PMSG *)public;
+		send_short(to, public->rtTime, midi->bStatus & 0xf0, midi->bByte1 & 0x7f, midi->bByte2 & 0x7f);
+		break;
+	}
+	case DMUS_PMSGT_PATCH: {
+		const DMUS_PATCH_PMSG *const patch = (DMUS_PATCH_PMSG *)public;
+		send_short(to, public->rtTime, 0xb0, 0, patch->byMSB & 0x7f);
+		send_short(to, public->rtTime, 0xb0, 32, patch->byLSB & 0x7f);
+		send_short(to, public->rtTime, 0xc0, patch->byInstrument & 0x7f, 0);
+		break;
+	}
+	case DMUS_PMSGT_TRANSPOSE: route_of(self, public->dwPChannel)->transpose = ((DMUS_TRANSPOSE_PMSG *)public)->nTranspose; break;
+	case DMUS_PMSGT_SYSEX: {
+		const DMUS_SYSEX_PMSG *const exclusive = (DMUS_SYSEX_PMSG *)public;
+		engine_exclusive(to->engine, public->rtTime, to->group, exclusive->abData,
+			min(exclusive->dwLen, public->dwSize - (DWORD)FIELD_OFFSET(DMUS_SYSEX_PMSG, abData)));
+		break;
+	}
+	case DMUS_PMSGT_WAVE: play_wave(to, (DMUS_WAVE_PMSG *)public); break;
+	}
+	return DMUS_S_FREE;
+}
