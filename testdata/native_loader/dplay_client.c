@@ -290,3 +290,89 @@ static int check_password(void)
 	CHECK(take_bytes(plays[2], players[2], players[1], "hello Cid", 10));
 	return 0;
 }
+
+typedef struct {
+	DWORD kind, type;
+	DPID id;
+	char formal[DPLONGNAMELEN], brief[DPSHORTNAMELEN];
+	DWORD count;
+} first_created;
+
+/* The first version of the interface, on the same session. */
+static int check_first(void)
+{
+	IDirectPlay *first;
+	char brief[20], formal[52];
+	DWORD sizes[2] = {sizeof brief, sizeof formal};
+	DPNAME name = {sizeof name};
+	DPID guest;
+	CHECK(IDirectPlayX_QueryInterface(plays[2], &IID_IDirectPlay, (void **)&first) == S_OK);
+	CHECK(IDirectPlay_GetPlayerName(first, players[0], brief, &sizes[0], formal, &sizes[1]) == DP_OK && !lstrcmpA(brief, "Ann") && !lstrcmpA(formal, "Ann of Raven"));
+	name.lpszShortNameA = (char *)"Guest";
+	CHECK(IDirectPlayX_CreatePlayer(plays[0], &guest, &name, NULL, NULL, 0, 0) == DP_OK);
+	for (sizes[0] = 0; sizes[0] < PATIENCE / 5; ++sizes[0]) {
+		length = sizeof message;
+		if (IDirectPlay_Receive(first, &from, &to, DPRECEIVE_ALL, &message, &length) == DP_OK)
+			break;
+		Sleep(5);
+	}
+	CHECK(length == sizeof(first_created) && ((first_created *)&message)->id == guest && !lstrcmpA(((first_created *)&message)->brief, "Guest"));
+	CHECK(IDirectPlayX_DestroyPlayer(plays[0], guest) == DP_OK);
+	CHECK(take_system(plays[1], players[1], DPSYS_DESTROYPLAYERORGROUP) && message.gone.dpId == guest);
+	CHECK(take_system(plays[2], players[2], DPSYS_DESTROYPLAYERORGROUP) && message.gone.dpId == guest);
+	IDirectPlay_Release(first);
+	return 0;
+}
+
+/* The host leaves, and the session goes on with another one. */
+static int check_end(void)
+{
+	DWORD start = GetTickCount();
+	DPCAPS caps[2] = {{sizeof *caps}, {sizeof *caps}};
+	DPID more;
+	IDirectPlay4 *host;
+	CHECK(IDirectPlayX_Close(plays[0]) == DP_OK && !IDirectPlayX_Release(plays[0]));
+	CHECK(take_system(plays[1], players[1], DPSYS_DESTROYPLAYERORGROUP) && message.gone.dpId == players[0]);
+	CHECK(take_system(plays[2], players[2], DPSYS_DESTROYPLAYERORGROUP) && message.gone.dpId == players[0]);
+	do {
+		Sleep(10);
+		CHECK(IDirectPlayX_GetCaps(plays[1], &caps[0], 0) == DP_OK && IDirectPlayX_GetCaps(plays[2], &caps[1], 0) == DP_OK);
+	} while (!((caps[0].dwFlags | caps[1].dwFlags) & DPCAPS_ISHOST) && GetTickCount() - start < PATIENCE);
+	CHECK(((caps[0].dwFlags ^ caps[1].dwFlags) & DPCAPS_ISHOST) == DPCAPS_ISHOST);
+	host = plays[caps[1].dwFlags & DPCAPS_ISHOST ? 2 : 1];
+	CHECK(take_system(host, host == plays[1] ? players[1] : players[2], DPSYS_HOST));
+	/* The other one asks the new host for the ID. */
+	CHECK(IDirectPlayX_CreatePlayer(host == plays[1] ? plays[2] : plays[1], &more, NULL, NULL, NULL, 0, 0) == DP_OK);
+	CHECK(take_system(host, host == plays[1] ? players[1] : players[2], DPSYS_CREATEPLAYERORGROUP) && message.created.dpId == more);
+	CHECK(!IDirectPlayX_Release(plays[2]));
+	CHECK(take_system(plays[1], players[1], DPSYS_DESTROYPLAYERORGROUP));
+	CHECK(!IDirectPlayX_Release(plays[1]));
+	return 0;
+}
+
+/* ---- a game of a lobby ---- */
+
+/* What the program does when the lobby started it: it joins, says so in the session, and leaves. */
+static int play_game(void)
+{
+	IDirectPlay4 *play;
+	DPLCONNECTION *how = (DPLCONNECTION *)&message;
+	DPID player;
+	length = 0;
+	CHECK(IDirectPlayLobby_GetConnectionSettings(lobby, 0, NULL, &length) == DPERR_BUFFERTOOSMALL && length < sizeof message);
+	CHECK(IDirectPlayLobby_GetConnectionSettings(lobby, 0, how, &length) == DP_OK);
+	CHECK(IsEqualGUID(&how->lpSessionDesc->guidApplication, &OUR_GAME) && !lstrcmpA(how->lpPlayerName->lpszShortNameA, "Guest"));
+	CHECK(IDirectPlayLobby_ConnectEx(lobby, 0, &IID_IDirectPlay4A, (void **)&play, NULL) == DP_OK);
+	CHECK(IDirectPlayX_CreatePlayer(play, &player, how->lpPlayerName, NULL, NULL, 0, 0) == DP_OK);
+	CHECK(say(play, player, DPID_ALLPLAYERS, DPSEND_GUARANTEED, "from the lobby") == DP_OK);
+	CHECK(IDirectPlayLobby_SendLobbyMessage(lobby, 0, 0, (void *)"done", sizeof "done") == DP_OK);
+	CHECK(IDirectPlayX_Close(play) == DP_OK && !IDirectPlayX_Release(play));
+	return 0;
+}
+
+static BOOL CALLBACK find_ours(LPCDPLAPPINFO about, LPVOID context, DWORD flags)
+{
+	(void)flags;
+	*(BOOL *)context |= IsEqualGUID(&about->guidApplication, &OUR_GAME) && !lstrcmpA(about->lpszAppNameA, "Raven DirectPlay test");
+	return TRUE;
+}
