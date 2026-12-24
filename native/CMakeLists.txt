@@ -9511,6 +9511,86 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     VERBATIM)
                 add_custom_target(dsound_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll)
+                # dmime.dll for each width: DirectMusic, whose performance plays segments through the synthesizer into DirectSound. The other names of
+                # DirectMusic lead there.
+                set(dmusic_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dmusic)
+                set(dmusic_files ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm/synth.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part band chord dls engine graph guide loader main midi_file notes path performance port queue segment state style thing track wave)
+                    list(APPEND dmusic_files ${dmusic_source}/${part}.c)
+                endforeach()
+                set(dmusic_libraries -ldsound -lole32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dmime.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dmime.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dmime.dll
+                        ${dmusic_files} ${dmusic_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dmime.dll ${dmusic_files} ${dmusic_libraries}
+                    DEPENDS ${dmusic_files} ${dmusic_source}/music.h ${dmusic_source}/play.h ${dmusic_source}/track.h
+                        ${PROJECT_SOURCE_DIR}/native/guest/raven-winmm/synth.h VERBATIM)
+                set(dmusic_components ${CMAKE_CURRENT_BINARY_DIR}/dmime.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dmime.dll)
+                foreach(name dmusic dmloader dmband dmstyle dmcompos dswave)
+                    set(dmusic_outputs ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll)
+                    add_custom_command(OUTPUT ${dmusic_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll
+                            ${dmusic_source}/names.c ${dmusic_source}/names.def
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll ${dmusic_source}/names.c ${dmusic_source}/names.def
+                        DEPENDS ${dmusic_source}/names.c ${dmusic_source}/names.def VERBATIM)
+                    list(APPEND dmusic_components ${dmusic_outputs})
+                endforeach()
+                add_custom_target(dmusic_component ALL DEPENDS ${dmusic_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${dmusic_components})
+                foreach(width 64 32)
+                    # In a folder of its own: the build tree beside the runtime holds dsound.dll, which counts as the program's, whatever its width.
+                    set(dmusic_client ${CMAKE_CURRENT_BINARY_DIR}/dmusic-x${width}/client.exe)
+                    add_custom_command(OUTPUT ${dmusic_client}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/dmusic-x${width}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${dmusic_client} ${LOADER_SOURCES}/dmusic_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dmusic_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(dmusic_fixture${width} ALL DEPENDS ${dmusic_client})
+                    add_test(NAME native_dmusic_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${dmusic_client})
+                    set_tests_properties(native_dmusic_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # dplayx.dll for each width: DirectPlay over TCP/IP, and its lobby. The dplay.dll of the first version leads there.
+                set(dplay_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dplay)
+                set(dplay_files ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part address first inbox join letters link lobby main memory play roster service session talk wire)
+                    list(APPEND dplay_files ${dplay_source}/${part}.c)
+                endforeach()
+                set(dplay_libraries -lws2_32 -lole32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(dplay_components ${CMAKE_CURRENT_BINARY_DIR}/dplayx.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dplayx.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/dplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dplay.dll)
+                add_custom_command(OUTPUT ${dplay_components}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dplayx.dll
+                        ${dplay_files} ${dplay_source}/dplayx.def ${dplay_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dplayx.dll ${dplay_files} ${dplay_source}/dplayx.def ${dplay_libraries}
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dplay.dll
+                        ${dplay_source}/names.c ${dplay_source}/names.def
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dplay.dll ${dplay_source}/names.c ${dplay_source}/names.def
+                    DEPENDS ${dplay_files} ${dplay_source}/dplay_session.h ${dplay_source}/lobby.h ${dplay_source}/dplayx.def ${dplay_source}/names.c
+                        ${dplay_source}/names.def VERBATIM)
+                add_custom_target(dplay_component ALL DEPENDS ${dplay_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${dplay_components})
+                foreach(width 64 32)
+                    set(dplay_client ${CMAKE_CURRENT_BINARY_DIR}/dplay-client${width}.exe)
+                    add_custom_command(OUTPUT ${dplay_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${dplay_client} ${LOADER_SOURCES}/dplay_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dplay_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(dplay_fixture${width} ALL DEPENDS ${dplay_client})
+                    add_test(NAME native_dplay_x${width} COMMAND raven --run-process --execution=native --timeout-ms=80000 ${dplay_client})
+                    # Both listen on the port on which every host of DirectPlay is looked for.
+                    set_tests_properties(native_dplay_x${width} PROPERTIES TIMEOUT 110 RESOURCE_LOCK directplay_port PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
