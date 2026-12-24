@@ -433,6 +433,33 @@ static void adds_the_segment_base_to_a_32_bit_address()
 		"vpgatherdd gs:[ecx + xmm2 * 4] read " + describe(result));
 }
 
+// cmpxchg16b at fs: and gs: addresses, a 32-bit one with rcx as its base and as the high half it stores among them.
+static void exchanges_16_bytes_at_a_segment_address()
+{
+	RawCode memory;
+	JitCodeCache cache(1 << 20);
+	Runtime runtime(memory, cache);
+	std::vector<uint8_t> stack(1 << 12);
+	alignas(16) uint64_t words[4] = {1, 2, 3, 4};
+	CpuState &state = runtime.state();
+	state.gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
+	state.fs_base = reinterpret_cast<uint64_t>(words);
+	state.gs_base = reinterpret_cast<uint64_t>(words) - 0x1000;
+	state.gpr[rax] = 3;
+	state.gpr[rdx] = 4;
+	state.gpr[rbx] = 0x1000;
+	state.gpr[rcx] = 0x7700000000;
+	// lock cmpxchg16b fs:[ecx + 16]; ret
+	RunResult result = runtime.call(memory.add({0xf0, 0x64, 0x67, 0x48, 0x0f, 0xc7, 0x49, 0x10, 0xc3}));
+	check(result.reason == ExitReason::returned && state.gpr[rax] == 3 && state.gpr[rdx] == 4 && words[0] == 1 && words[1] == 2 &&
+			words[2] == 0x1000 && words[3] == 0x7700000000,
+		"cmpxchg16b fs:[ecx + 16] did not store: " + describe(result));
+	// cmpxchg16b gs:[rbx]; ret
+	result = runtime.call(memory.add({0x65, 0x48, 0x0f, 0xc7, 0x0b, 0xc3}));
+	check(result.reason == ExitReason::returned && state.gpr[rax] == 1 && state.gpr[rdx] == 2 && words[0] == 1 && words[1] == 2,
+		"cmpxchg16b gs:[rbx] did not load: " + describe(result));
+}
+
 // Translated SSE code relies on FEAT_AFP (FPCR.AH): a runtime in this process refuses to start on a CPU without it.
 static void refuses_a_cpu_without_afp()
 {
@@ -478,6 +505,7 @@ int main(int argc, char **argv)
 		{"XMM6 across native calls", keeps_xmm6_across_native_calls},
 		{"guest state in native functions", gives_native_functions_the_guest_state},
 		{"fs: and gs: with a 32-bit address", adds_the_segment_base_to_a_32_bit_address},
+		{"cmpxchg16b at a segment address", exchanges_16_bytes_at_a_segment_address},
 		{"no FEAT_AFP, no runtime", refuses_a_cpu_without_afp},
 	};
 	for (const auto &[name, run] : cases) {

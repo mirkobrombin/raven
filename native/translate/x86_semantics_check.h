@@ -252,8 +252,8 @@ inline std::string compare(const Case &item, const CpuState &state, const uint8_
 }
 
 // Instructions that stop translated code: #DE from div and idiv at every width (a zero divisor, a quotient too large), #GP from
-// cmpxchg16b at an address that is not a multiple of 16 (Rosetta raises none), int 0x29, int3 and ud2. Each is code that ends in ret,
-// the registers it starts with and the stop it must make: the exit, the FaultKind for a fault exit, at the offset of the stopping
+// cmpxchg16b at an address that is not a multiple of 16 (Rosetta runs it without lock), int 0x29, int3 and ud2. Each is code that ends in
+// ret, the registers it starts with and the stop it must make: the exit, the FaultKind for a fault exit, at the offset of the stopping
 // instruction, with every register, flag and byte of the buffer as it was before it (prefix, when not empty, is an instruction before
 // it that changes registers: then those are not compared; flags, when given, are what an instruction before it left).
 struct FaultCase {
