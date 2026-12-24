@@ -1,10 +1,9 @@
-#include "media_decoder.h"
+#include "media_caps.h"
+#include "media_reader_test.h"
 
-#include <condition_variable>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
-#include <mutex>
 
 // A file with a second of 64x48 video at 10 frames a second and of mono sound, read as a program reads it: bytes on request, the streams it
 // has, its samples decoded and as stored, and again from a later time.
@@ -14,40 +13,7 @@ namespace {
 using raven::MediaChoice;
 using raven::MediaDecoder;
 using raven::MediaSample;
-
-struct Reader {
-	std::vector<uint8_t> file;
-	std::mutex lock;
-	std::condition_variable arrived;
-	uint64_t count = 0, seen = 0;
-	std::unique_ptr<MediaDecoder> decoder;
-
-	void news()
-	{
-		{
-			const std::lock_guard guard(lock);
-			++count;
-		}
-		arrived.notify_all();
-	}
-
-	template <typename Question> MediaDecoder::State until(Question question)
-	{
-		for (;;) {
-			const auto state = question();
-			if (state != MediaDecoder::State::waiting)
-				return state;
-			if (const auto range = decoder->wanted()) {
-				decoder->feed(range->offset, std::span(file).subspan(range->offset, range->length));
-				continue;
-			}
-			std::unique_lock guard(lock);
-			if (!arrived.wait_for(guard, std::chrono::seconds(10), [&] { return count != seen; }))
-				return MediaDecoder::State::waiting;
-			seen = count;
-		}
-	}
-};
+using raven::Reader;
 
 int fail(const char *what)
 {
@@ -57,8 +23,27 @@ int fail(const char *what)
 
 }
 
+// A picture of 12x2: GStreamer keeps the six bytes of a line of colour in eight, Windows in six.
+static bool layouts_differ()
+{
+	std::vector<uint8_t> bytes(24 + 2 * 8);
+	for (size_t index = 0; index < bytes.size(); ++index)
+		bytes[index] = uint8_t(index);
+	const auto made = bytes;
+	raven::picture_for_windows(bytes, RAVEN_MEDIA_NV12, 12, 2);
+	if (bytes != made)
+		return false;
+	raven::picture_for_windows(bytes, RAVEN_MEDIA_YV12, 12, 2);
+	if (bytes.size() != 24 + 2 * 6 || bytes[23] != 23 || bytes[29] != 29 || bytes[30] != 32 || bytes[35] != 37)
+		return false;
+	raven::picture_for_gstreamer(bytes, RAVEN_MEDIA_YV12, 12, 2);
+	return bytes.size() == made.size() && bytes[29] == 29 && bytes[32] == 32 && bytes[37] == 37;
+}
+
 int main(int, char **arguments)
 {
+	if (!layouts_differ())
+		return fail("a picture does not keep its planes in the other layout");
 	Reader reader;
 	std::ifstream input(arguments[1], std::ios::binary);
 	reader.file.assign(std::istreambuf_iterator<char>(input), {});
