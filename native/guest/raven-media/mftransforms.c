@@ -461,3 +461,61 @@ static UINT32 length(const transform *list)
 		++count;
 	return count;
 }
+
+EXPORT HRESULT WINAPI MFTEnum2(GUID category, UINT32 flags, const MFT_REGISTER_TYPE_INFO *input_type, const MFT_REGISTER_TYPE_INFO *output_type,
+	IMFAttributes *attributes, IMFActivate ***activates, UINT32 *count)
+{
+	const search wanted = {&category, flags ? flags : MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT, {input_type, output_type}, NULL};
+	transform *list = NULL, **end = &list, *each;
+	HRESULT status = S_OK;
+	UINT32 room;
+	if (!activates || !count)
+		return E_INVALIDARG;
+	*activates = NULL;
+	*count = 0;
+	/* Those of the process come first. */
+	if (wanted.flags & MFT_ENUM_FLAG_LOCALMFT)
+		status = find_locals(&wanted, &end);
+	if (SUCCEEDED(status))
+		find_registered(&wanted, &end);
+	if (SUCCEEDED(status) && (room = length(list)) && !(*activates = CoTaskMemAlloc(room * sizeof **activates)))
+		status = E_OUTOFMEMORY;
+	for (each = list; SUCCEEDED(status) && each; each = each->next)
+		if (SUCCEEDED(status = activate_of(each, &(*activates)[*count])))
+			++*count;
+	free_transforms(list);
+	if (FAILED(status)) {
+		while (*count) {
+			IMFActivate *const last = (*activates)[--*count];
+			IMFActivate_Release(last);
+		}
+		CoTaskMemFree(*activates);
+		*activates = NULL;
+	}
+	return status;
+}
+
+EXPORT HRESULT WINAPI MFTEnumEx(GUID category, UINT32 flags, const MFT_REGISTER_TYPE_INFO *input_type, const MFT_REGISTER_TYPE_INFO *output_type,
+	IMFActivate ***activates, UINT32 *count)
+{
+	return MFTEnum2(category, flags, input_type, output_type, NULL, activates, count);
+}
+
+/* The older question, answered with class identifiers: the machine's synchronous transforms. */
+EXPORT HRESULT WINAPI MFTEnum(GUID category, UINT32 flags, MFT_REGISTER_TYPE_INFO *input_type, MFT_REGISTER_TYPE_INFO *output_type,
+	IMFAttributes *attributes, CLSID **classes, UINT32 *count)
+{
+	const search wanted = {&category, MFT_ENUM_FLAG_SYNCMFT, {input_type, output_type}, attributes};
+	transform *list = NULL, **end = &list, *each;
+	UINT32 room;
+	if (!classes || !count)
+		return E_INVALIDARG;
+	*classes = NULL;
+	*count = 0;
+	find_registered(&wanted, &end);
+	if ((room = length(list)) && (*classes = CoTaskMemAlloc(room * sizeof **classes)))
+		for (each = list; each; each = each->next)
+			(*classes)[(*count)++] = each->id;
+	free_transforms(list);
+	return room && !*classes ? E_OUTOFMEMORY : S_OK;
+}
