@@ -96,3 +96,36 @@ static HRESULT WINAPI client_get_caps(IDirectPlay8Client *face, DPN_CAPS *out, D
 	(void)flags;
 	return session_get_caps(of(face), out);
 }
+
+static HRESULT WINAPI client_set_caps(IDirectPlay8Client *face, const DPN_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_caps(of(face), in);
+}
+
+static HRESULT WINAPI client_set_provider(IDirectPlay8Client *face, const GUID *provider, const DPN_SP_CAPS *in, DWORD flags)
+{
+	(void)flags;
+	return session_set_provider(of(face), provider, in);
+}
+
+static HRESULT WINAPI client_get_provider(IDirectPlay8Client *face, const GUID *provider, DPN_SP_CAPS *out, DWORD flags)
+{
+	(void)flags;
+	return session_get_provider(of(face), provider, out);
+}
+
+static HRESULT WINAPI client_connection_up(IDirectPlay8Client *face, DPN_CONNECTION_INFO *out, DWORD flags)
+{
+	(void)flags;
+	return session_connection(of(face), 0, out);
+}
+
+static HRESULT WINAPI client_lobby(IDirectPlay8Client *face, DPNHANDLE handle, IDirectPlay8LobbiedApplication *lobbied, DWORD flags)
+{
+	return session_lobby(of(face), handle, lobbied, flags);
+}
+
+IDirectPlay8ClientVtbl client_table = {client_query, client_reference, client_release, client_initialize, client_providers, client_enumerate,
+	client_cancel, client_connect_up, client_send_up, client_queue_up, client_get_description, client_set_info, client_get_info_up, client_address_up,
+	client_close, client_give, client_get_caps, client_set_caps, client_set_provider, client_get_provider, client_connection_up, client_lobby};
