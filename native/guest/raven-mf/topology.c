@@ -257,3 +257,87 @@ static HRESULT other_end(const port_list *list, DWORD index, IMFTopologyNode **o
 
 static HRESULT WINAPI node_get_input(IMFTopologyNode *self, DWORD index, IMFTopologyNode **out, DWORD *place) { return other_end(&((node *)self)->inputs, index, out, place); }
 static HRESULT WINAPI node_get_output(IMFTopologyNode *self, DWORD index, IMFTopologyNode **out, DWORD *place) { return other_end(&((node *)self)->outputs, index, out, place); }
+
+static HRESULT set_type(port_list *list, DWORD index, IMFMediaType *type)
+{
+	IMFMediaType *before;
+	HRESULT status;
+	EnterCriticalSection(&lock);
+	if (FAILED(status = need_port(list, index)))
+		return leave(status);
+	before = list->ports[index].type;
+	if ((list->ports[index].type = type))
+		IMFMediaType_AddRef(type);
+	LeaveCriticalSection(&lock);
+	if (before)
+		IMFMediaType_Release(before);
+	return S_OK;
+}
+
+static HRESULT get_type(const port_list *list, DWORD index, IMFMediaType **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&lock);
+	if (index >= list->count)
+		return leave(E_INVALIDARG);
+	if ((*out = list->ports[index].type))
+		IMFMediaType_AddRef(*out);
+	return leave(*out ? S_OK : E_FAIL);
+}
+
+static HRESULT WINAPI node_set_output_type(IMFTopologyNode *self, DWORD index, IMFMediaType *type)
+{
+	node *const item = (node *)self;
+	return item->kind == MF_TOPOLOGY_OUTPUT_NODE ? E_NOTIMPL : item->kind == MF_TOPOLOGY_SOURCESTREAM_NODE && index ? E_INVALIDARG : set_type(&item->outputs, index, type);
+}
+
+static HRESULT WINAPI node_get_output_type(IMFTopologyNode *self, DWORD index, IMFMediaType **out) { return get_type(&((node *)self)->outputs, index, out); }
+
+static HRESULT WINAPI node_set_input_type(IMFTopologyNode *self, DWORD index, IMFMediaType *type)
+{
+	node *const item = (node *)self;
+	return item->kind == MF_TOPOLOGY_SOURCESTREAM_NODE ? E_NOTIMPL : item->kind != MF_TOPOLOGY_TRANSFORM_NODE && index ? E_INVALIDARG : set_type(&item->inputs, index, type);
+}
+
+static HRESULT WINAPI node_get_input_type(IMFTopologyNode *self, DWORD index, IMFMediaType **out) { return get_type(&((node *)self)->inputs, index, out); }
+
+static HRESULT copy_types(port_list *to, const port_list *from)
+{
+	DWORD index;
+	HRESULT status = S_OK;
+	for (index = 0; SUCCEEDED(status) && index < from->count; ++index)
+		status = set_type(to, index, from->ports[index].type);
+	return status;
+}
+
+/* All but the connections. */
+static HRESULT copy_node(node *to, node *from)
+{
+	HRESULT status;
+	if (to->kind != from->kind)
+		return MF_E_INVALIDREQUEST;
+	node_set_object(&to->face, from->object);
+	to->id = from->id;
+	if (SUCCEEDED(status = copy_types(&to->inputs, &from->inputs)) && SUCCEEDED(status = copy_types(&to->outputs, &from->outputs)))
+		status = IMFAttributes_CopyAllItems(from->attributes, to->attributes);
+	return status;
+}
+
+static HRESULT WINAPI node_clone(IMFTopologyNode *self, IMFTopologyNode *from)
+{
+	if (!from || from->lpVtbl != &node_table)
+		return E_INVALIDARG;
+	EnterCriticalSection(&lock);
+	return leave(copy_node((node *)self, (node *)from));
+}
+
+static IMFTopologyNodeVtbl node_table = {
+	node_query, node_reference, node_release, ATTRIBUTE_METHODS(node), node_set_object, node_get_object, node_get_kind, node_get_id, node_set_id, node_input_count,
+	node_output_count, node_connect, node_disconnect, node_get_input, node_get_output, node_set_output_type, node_get_output_type, node_set_input_type,
+	node_get_input_type, node_clone
+};
+
+/* What tells this process's nodes and topologies from another's, and from each other. */
+static TOPOID new_id(LONG64 *last) { return ((TOPOID)GetCurrentProcessId() << 32) | (TOPOID)(DWORD)InterlockedIncrement64(last); }
