@@ -458,7 +458,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             pkg_check_modules(XCB_CLIENT QUIET IMPORTED_TARGET xcb xcb-xkb xcb-xfixes xcb-xinput xkbcommon-x11)
             if(XCB_CLIENT_FOUND)
                 # The graphics bridges create their surfaces on the same connection, so the definition reaches them too.
-                target_sources(raven_cpu PRIVATE desktop/xcb.cpp)
+                target_sources(raven_cpu PRIVATE desktop/xcb.cpp desktop/xcb_cursor.cpp)
                 target_link_libraries(raven_cpu PUBLIC PkgConfig::XCB_CLIENT)
                 target_compile_definitions(raven_cpu PUBLIC RAVEN_XCB=1)
             endif()

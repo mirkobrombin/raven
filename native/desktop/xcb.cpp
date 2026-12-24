@@ -1,4 +1,5 @@
 #include "xcb.h"
+#include "xcb_cursor.h"
 
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
@@ -119,6 +120,10 @@ struct XcbPresentation::State {
 	// The cursor the program shows, by its IDC_ identifier or 0 for none, and the server cursors made for each so far.
 	uint32_t cursor=32512;
 	std::map<uint32_t,xcb_cursor_t> cursors;
+	// The picture of a cursor of the program and the server cursor made of it, which takes the place of the one above while it is there.
+	std::shared_ptr<const CursorPicture> cursor_picture;
+	xcb_cursor_t picture_cursor=XCB_NONE;
+	XcbCursorMaker cursor_maker;
 	std::optional<std::pair<int32_t,int32_t>> primary;
 
 	// The screen as Windows reports it is the primary monitor, not the root that spans all of them: a program that fills the screen
@@ -176,6 +181,7 @@ struct XcbPresentation::State {
 		if (ready>=0) close(ready);
 		if (connection) {
 			for (const auto &[id,made] : cursors) xcb_free_cursor(connection,made);
+			if (picture_cursor) xcb_free_cursor(connection,picture_cursor);
 			if (cursor_font) xcb_close_font(connection,cursor_font);
 			if (confinement) xcb_destroy_window(connection,confinement);
 			if (utility) xcb_destroy_window(connection,utility);
@@ -433,9 +439,14 @@ struct XcbPresentation::State {
 		return made;
 	}
 
+	xcb_cursor_t current_cursor() {
+		if (cursor_picture && !picture_cursor) picture_cursor=cursor_maker.make(connection,screen->root,*cursor_picture);
+		return picture_cursor ? picture_cursor : server_cursor(cursor);
+	}
+
 	void show_cursor() {
 		if (!connection) return;
-		const uint32_t value=server_cursor(cursor);
+		const uint32_t value=current_cursor();
 		for (const auto &[handle,window] : windows) xcb_change_window_attributes(connection,window->id,XCB_CW_CURSOR,&value);
 		xcb_flush(connection);
 	}
@@ -447,7 +458,7 @@ struct XcbPresentation::State {
 		const uint32_t mask=XCB_EVENT_MASK_EXPOSURE|XCB_EVENT_MASK_BUTTON_PRESS|XCB_EVENT_MASK_BUTTON_RELEASE|XCB_EVENT_MASK_POINTER_MOTION|
 			XCB_EVENT_MASK_ENTER_WINDOW|XCB_EVENT_MASK_LEAVE_WINDOW|XCB_EVENT_MASK_KEY_PRESS|XCB_EVENT_MASK_KEY_RELEASE|
 			XCB_EVENT_MASK_STRUCTURE_NOTIFY|XCB_EVENT_MASK_FOCUS_CHANGE;
-		const uint32_t values[]={XCB_BACK_PIXMAP_NONE,0,XCB_GRAVITY_NORTH_WEST,mask,screen->default_colormap,server_cursor(cursor)};
+		const uint32_t values[]={XCB_BACK_PIXMAP_NONE,0,XCB_GRAVITY_NORTH_WEST,mask,screen->default_colormap,current_cursor()};
 		xcb_create_window(connection,screen->root_depth,id,parent,0,0,uint16_t(width),uint16_t(height),0,XCB_WINDOW_CLASS_INPUT_OUTPUT,
 			screen->root_visual,XCB_CW_BACK_PIXMAP|XCB_CW_BORDER_PIXEL|XCB_CW_BIT_GRAVITY|XCB_CW_EVENT_MASK|XCB_CW_COLORMAP|XCB_CW_CURSOR,values);
 		// Version 0 of the protocol, mapped (XEMBED_MAPPED).
@@ -462,7 +473,7 @@ struct XcbPresentation::State {
 			XCB_EVENT_MASK_ENTER_WINDOW|XCB_EVENT_MASK_LEAVE_WINDOW|XCB_EVENT_MASK_KEY_PRESS|XCB_EVENT_MASK_KEY_RELEASE;
 		if (!popup) mask|=XCB_EVENT_MASK_STRUCTURE_NOTIFY|XCB_EVENT_MASK_FOCUS_CHANGE|XCB_EVENT_MASK_PROPERTY_CHANGE;
 		// No background: what the server would clear to shows only until the frame arrives.
-		const uint32_t values[]={XCB_BACK_PIXMAP_NONE,0,XCB_GRAVITY_NORTH_WEST,popup ? 1U : 0U,mask,server_cursor(cursor)};
+		const uint32_t values[]={XCB_BACK_PIXMAP_NONE,0,XCB_GRAVITY_NORTH_WEST,popup ? 1U : 0U,mask,current_cursor()};
 		xcb_create_window(connection,XCB_COPY_FROM_PARENT,id,screen->root,int16_t(x),int16_t(y),uint16_t(width),uint16_t(height),0,
 			XCB_WINDOW_CLASS_INPUT_OUTPUT,XCB_COPY_FROM_PARENT,
 			XCB_CW_BACK_PIXMAP|XCB_CW_BORDER_PIXEL|XCB_CW_BIT_GRAVITY|XCB_CW_OVERRIDE_REDIRECT|XCB_CW_EVENT_MASK|XCB_CW_CURSOR,values);
@@ -1147,9 +1158,15 @@ DesktopPresentation XcbPresentation::callbacks()
 		return state->primary_size();
 	},
 	[this](uint64_t handle,bool maximized) { state->maximize(handle,maximized); },
-	[this](uint32_t shape) {
-		if (state->cursor==shape) return;
+	[this](uint32_t shape,std::shared_ptr<const CursorPicture> picture) {
+		if (state->cursor==shape && state->cursor_picture==picture) return;
 		state->cursor=shape;
+		if (state->cursor_picture!=picture) {
+			// The windows that show the old cursor keep it until they get the new one.
+			if (state->picture_cursor) xcb_free_cursor(state->connection,state->picture_cursor);
+			state->picture_cursor=XCB_NONE;
+			state->cursor_picture=std::move(picture);
+		}
 		state->show_cursor();
 	}};
 	result.platform=HostPlatform::xcb;
