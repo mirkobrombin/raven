@@ -234,3 +234,79 @@ static void answer_search(visitor *self, int id, BerElement *from)
 	ldap_memfreeA(identity);
 	ber_bvfree(value);
 }
+
+static DWORD WINAPI serve(void *parameter)
+{
+	visitor self = {.which = (int)(INT_PTR)parameter & 1, .socket = (SOCKET)((UINT_PTR)parameter >> 1)};
+	static BYTE rooms[8][4096];
+	static volatile LONG used;
+	BYTE *const room = rooms[InterlockedIncrement(&used) & 7];
+	int size;
+	while ((size = read_message(&self, room, 4096))) {
+		struct berval whole = {size, (char *)room};
+		BerElement *const from = ber_init(&whole);
+		int id = 0;
+		ULONG left, tag;
+		ber_scanf(from, "{i", &id);
+		tag = ber_peek_tag(from, &left);
+		if (tag != LDAP_ABANDON_CMD && tag != LDAP_UNBIND_CMD && !self.which) {
+			memcpy(asked, room, size);
+			asked_size = size;
+		}
+		if (InterlockedExchange(&leave_next, FALSE))
+			tag = LDAP_UNBIND_CMD;
+		switch (tag) {
+		case LDAP_BIND_CMD: answer_bind(&self, id, from); break;
+		case LDAP_SEARCH_CMD: answer_search(&self, id, from); break;
+		case LDAP_COMPARE_CMD: result(&self, id, LDAP_RES_COMPARE, LDAP_COMPARE_TRUE, ""); break;
+		case LDAP_ADD_CMD: result(&self, id, LDAP_RES_ADD, LDAP_ALREADY_EXISTS, "there already"); break;
+		case LDAP_MODIFY_CMD: result(&self, id, LDAP_RES_MODIFY, LDAP_SUCCESS, ""); break;
+		case LDAP_DELETE_CMD: result(&self, id, LDAP_RES_DELETE, LDAP_SUCCESS, ""); break;
+		case LDAP_MODRDN_CMD: result(&self, id, LDAP_RES_MODRDN, LDAP_SUCCESS, ""); break;
+		case LDAP_EXTENDED_CMD: {
+			BerElement *const out = ber_alloc_t(DER);
+			ber_printf(out, "{it{essts}}", id, (ULONG)LDAP_RES_EXTENDED, LDAP_SUCCESS, "", "", (ULONG)0x8b, "u:ann");
+			answer(&self, out);
+			break;
+		}
+		}
+		ber_free(from, 1);
+		if (tag == LDAP_UNBIND_CMD)
+			break;
+	}
+	closesocket(self.socket);
+	return 0;
+}
+
+static DWORD WINAPI open_door(void *which)
+{
+	for (;;) {
+		const SOCKET one = accept(doors[(INT_PTR)which], NULL, NULL);
+		if (one == INVALID_SOCKET)
+			return 0;
+		CloseHandle(CreateThread(NULL, 0, serve, (void *)((UINT_PTR)one << 1 | (UINT_PTR)which), 0, NULL));
+	}
+}
+
+static BOOL open_directory(void)
+{
+	WSADATA data;
+	int index;
+	if (WSAStartup(MAKEWORD(2, 2), &data))
+		return FALSE;
+	for (index = 0; index < 2; ++index) {
+		SOCKADDR_IN place = {.sin_family = AF_INET, .sin_addr.s_addr = 0x0100007f};
+		int size = sizeof place;
+		doors[index] = socket(AF_INET, SOCK_STREAM, 0);
+		if (bind(doors[index], (SOCKADDR *)&place, sizeof place) || listen(doors[index], 8) || getsockname(doors[index], (SOCKADDR *)&place, &size))
+			return FALSE;
+		ports[index] = ntohs(place.sin_port);
+		CloseHandle(CreateThread(NULL, 0, open_door, (void *)(INT_PTR)index, 0, NULL));
+	}
+	return TRUE;
+}
+
+/* ---- the client ---- */
+
+/* Whether the last request ends with these bytes. */
+static BOOL asked_with(const void *bytes, int size) { return asked_size >= size && !memcmp(asked + asked_size - size, bytes, size); }
