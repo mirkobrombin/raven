@@ -171,3 +171,84 @@ static void skip_lost(line *self, BYTE sequence, ULONGLONG lost)
 			slot->here = slot->dropped = TRUE;
 	}
 }
+
+/* What there is to say once the packets are taken. */
+static void answer(line *self, BOOL at_once, BOOL soon)
+{
+	if (self->state != LINE_OPEN)
+		return;
+	if (self->end_heard) {
+		self->ends = TRUE;
+		push_frames(self);
+		if (self->state != LINE_OPEN)
+			return;
+		send_acknowledgment(self);
+		if (self->end_known)
+			finish_line(self, DPN_OK);
+		return;
+	}
+	if (at_once)
+		send_acknowledgment(self);
+	else
+		owe_answer(self, soon ? SHORT_PAUSE : ANSWER_PAUSE);
+}
+
+void hear_data(line *self, BYTE *bytes, DWORD size)
+{
+	const BYTE command = bytes[0], sequence = bytes[2];
+	BYTE control = bytes[1];
+	const BYTE ahead = sequence - self->next_receive;
+	early *const slot = slot_of(self, sequence);
+	ULONGLONG kept, lost;
+	DWORD at = read_masks(bytes, size, 4, control >> 4, &kept, &lost);
+	BOOL poll = (command & COMMAND_POLL) != 0, soon = ahead != 0;
+	if (!at)
+		return;
+	if (self->signs != SIGNS_NOTHING) {
+		if (at + sizeof(ULONGLONG) > size || !is_signed_well(self, sequence, bytes, size, at))
+			return;
+		at += sizeof(ULONGLONG);
+	}
+	if (control & CONTROL_KEEP_ALIVE) {
+		if (self->version >= KEEP_ALIVE_VERSION) {
+			if (at + sizeof(DWORD) > size || memcmp(bytes + at, &self->session, sizeof(DWORD)))
+				return;
+			at = size;
+		} else {
+			control &= ~CONTROL_KEEP_ALIVE;
+			poll = TRUE;
+		}
+	}
+	self->last_heard = GetTickCount();
+	self->retried = control & CONTROL_RETRY;
+	take_acknowledgment(self, bytes[3], kept);
+	if (self->state != LINE_OPEN)
+		return;
+	skip_lost(self, sequence, lost);
+	if (ahead < WINDOW && !slot->here && !self->end_heard) {
+		slot->bytes = make_room(size - at + 1);
+		if (slot->bytes) {
+			memcpy(slot->bytes, bytes + at, size - at);
+			slot->size = size - at;
+			slot->command = command;
+			slot->control = control;
+			slot->here = TRUE;
+			if (command & LINE_RELIABLE) {
+				++self->info.dwPacketsReceivedGuaranteed;
+				self->info.dwBytesReceivedGuaranteed += slot->size;
+			} else {
+				++self->info.dwPacketsReceivedNonGuaranteed;
+				self->info.dwBytesReceivedNonGuaranteed += slot->size;
+			}
+			/* A message that need not wait for those before it does not. */
+			if (ahead && !(command & LINE_IN_ORDER) && (command & COMMAND_NEW) && (command & COMMAND_END) &&
+				!(control & (CONTROL_COALESCED | CONTROL_LAST | CONTROL_KEEP_ALIVE))) {
+				slot->given = TRUE;
+				give(self, bytes + at, size - at, command);
+			}
+		}
+	} else
+		soon = TRUE;
+	take_in_order(self);
+	answer(self, poll, soon || kept_packets(self));
+}
