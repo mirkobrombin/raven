@@ -90,3 +90,65 @@ void free_session(session *self)
 	DeleteCriticalSection(&self->lock);
 	give_back(self);
 }
+
+ULONG session_release(session *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	session_close(self, 0);
+	if (self->telling_thread == GetCurrentThreadId())
+		self->dies = TRUE;
+	else
+		free_session(self);
+	return 0;
+}
+
+HRESULT session_initialize(session *self, void *user, PFNDPNMESSAGEHANDLER handler, DWORD flags)
+{
+	HRESULT status = DPN_OK;
+	(void)flags;
+	if (!handler)
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	if (self->handler)
+		return leave(self, DPNERR_ALREADYINITIALIZED);
+	self->user = user;
+	self->handler = handler;
+	if (!start_telling(self)) {
+		self->handler = NULL;
+		status = DPNERR_OUTOFMEMORY;
+	}
+	return leave(self, status);
+}
+
+/* ---- the end ---- */
+
+static void end_all(session *self, HRESULT why)
+{
+	if (self->joins)
+		join_failed(self, why, NULL, 0);
+	while (self->searches)
+		end_search(self, self->searches, why);
+}
+
+/* The program hears that everybody is gone, and the others that this machine is. */
+static void leave_session(session *self, BOOL at_once)
+{
+	const BOOL was_in = self->state == PLAYS || self->state == HOSTS;
+	entry *one;
+	line *each;
+	self->state = LEAVES;
+	for (one = was_in ? self->entries : NULL; one; one = one->next)
+		if (one->flags & ENTRY_GROUP)
+			tell_group_gone(self, one, DPNDESTROYGROUPREASON_NORMAL);
+		else
+			tell_player_gone(self, one, DPNDESTROYPLAYERREASON_NORMAL);
+	clear_table(self);
+	for (each = self->lines; each; each = each->next)
+		if (at_once)
+			cut_line(each);
+		else
+			end_line(each);
+	SetEvent(self->wakes);
+}
