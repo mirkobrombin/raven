@@ -122,6 +122,8 @@ FlagEffect flag_effect(const Instruction &instruction)
 	case Mnemonic::lahf: return {0, all_flags & ~OF};
 	// div and idiv leave the flags undefined but may stop with #DE, which shows those of the instruction before: they read them all.
 	case Mnemonic::div: case Mnemonic::idiv: return {0, all_flags};
+	// ZF alone, and like div it may stop, with #GP.
+	case Mnemonic::cmpxchg16b: return {ZF, all_flags};
 	case Mnemonic::pcmpestri: case Mnemonic::pcmpestrm: case Mnemonic::pcmpistri: case Mnemonic::pcmpistrm: return {all_flags, 0};
 	default:
 		// An x87 instruction may stop with #MF, as div with #DE; fcmov reads the flags as well, and fcomi redefines them all.
@@ -269,6 +271,7 @@ bool supported(const Instruction &instruction)
 	case Mnemonic::pcmpgtq: case Mnemonic::crc32: case Mnemonic::popcnt:
 		return !instruction.lock;
 	case Mnemonic::cmpxchg: case Mnemonic::xadd: return first.kind == OperandKind::mem;
+	case Mnemonic::cmpxchg16b: return true;
 	case Mnemonic::imul: return !instruction.lock && (instruction.count == 1 || size >= 4);
 	case Mnemonic::mul: case Mnemonic::div: case Mnemonic::idiv: return !instruction.lock;
 	case Mnemonic::bt: return !instruction.lock;
@@ -772,7 +775,7 @@ private:
 	std::vector<Unaligned> unaligned;
 	// Out-of-line exits to the runtime, which runs the instruction at rip: a division the inline code does not finish (a dividend wider
 	// than 64 bits, a zero divisor, a quotient that may not fit; ExitReason::cpuid), or an x87 instruction with an exception pending
-	// (ExitReason::x87). invert: C must be inverted first.
+	// (ExitReason::x87). ExitReason::fault stops there: cmpxchg16b's #GP. invert: C must be inverted first.
 	struct RuntimeExit {
 		Assembler::Label start;
 		uint64_t rip;
@@ -852,6 +855,7 @@ private:
 	// A byte at [base] into or from reg, ordered as memory says.
 	void byte_access(uint8_t reg, uint8_t base, bool store, const Operand &memory);
 	void exchange(const Instruction &instruction);
+	void exchange_pair(const Instruction &instruction);
 	void push_value(uint8_t value);
 	void pop_value(uint8_t target);
 
@@ -3012,6 +3016,37 @@ void BlockTranslator::exchange(const Instruction &instruction)
 	write(second, s0);
 }
 
+void BlockTranslator::exchange_pair(const Instruction &instruction)
+{
+	// cmpxchg16b, with lock or without: one CASPAL (acquire and release, as cmpxchg's casal). Its operands are pairs of an even register
+	// and the next, and the scratch registers hold two: s1 and s2, which take RDX:RAX and then the old value, and x16 and s5 for
+	// RCX:RBX, so an address in x16 moves to s3. RAX and RDX change only after the CASPAL, which may fault.
+	static_assert(s1 % 2 == 0 && s2 == s1 + 1 && address_register % 2 == 0 && s5 == address_register + 1);
+	const uint8_t rax_host = host_register[rax], rdx_host = host_register[rdx];
+	uint8_t base = address(instruction.operands[0], true).base;
+	if (base == address_register) {
+		a.mov(s3, address_register);
+		base = s3;
+	}
+	// An address that is not a multiple of 16 is #GP, with nothing changed: it stops here as hlt does.
+	a.and_imm(s0, base, 15);
+	a.cbnz(s0, runtime_exit(ExitReason::fault));
+	a.mov(s1, rax_host);
+	a.mov(s2, rdx_host);
+	a.mov(address_register, host_register[rbx]);
+	a.mov(s5, host_register[rcx]);
+	a.caspal(s1, address_register, base);
+	// ZF alone changes: clz of the difference has bit 6 set only when there is none.
+	a.eor(s0, s1, rax_host);
+	a.eor(s3, s2, rdx_host);
+	a.orr(s0, s0, s3);
+	a.emit(0xdac01000u | uint32_t(s0) << 5 | s0); // clz
+	a.rmif(s0, 4, 0b0100);
+	// The old value, which is what they held when it was equal.
+	a.mov(rax_host, s1);
+	a.mov(rdx_host, s2);
+}
+
 void BlockTranslator::push_value(uint8_t value)
 {
 	const Operand top{OperandKind::mem, 8, no_register, rsp};
@@ -5113,6 +5148,7 @@ void BlockTranslator::translate(const Instruction &instruction)
 	case Mnemonic::sahf: flags_from_ah(); return;
 	case Mnemonic::stos: case Mnemonic::movs: string(instruction); return;
 	case Mnemonic::xchg: case Mnemonic::cmpxchg: case Mnemonic::xadd: exchange(instruction); return;
+	case Mnemonic::cmpxchg16b: exchange_pair(instruction); return;
 	case Mnemonic::movq: case Mnemonic::movd: case Mnemonic::movups: case Mnemonic::movupd: case Mnemonic::movaps:
 	case Mnemonic::movapd: case Mnemonic::movdqa: case Mnemonic::movdqu: case Mnemonic::movntps: case Mnemonic::movntpd:
 	case Mnemonic::movntdq: case Mnemonic::movss: case Mnemonic::movsd: case Mnemonic::movlps: case Mnemonic::movlpd:

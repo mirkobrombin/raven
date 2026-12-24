@@ -553,6 +553,11 @@ void Assembler::casal(uint8_t rs, uint8_t rt, uint8_t rn, unsigned size)
 	emit((uint32_t(size_log2(size)) << 30) | 0x08e0fc00u | reg(rs, 16) | reg(rn, 5) | reg(rt, 0));
 }
 
+void Assembler::caspal(uint8_t rs, uint8_t rt, uint8_t rn)
+{
+	emit(0x4860fc00u | reg(rs, 16) | reg(rn, 5) | reg(rt, 0));
+}
+
 void Assembler::ldaddal(uint8_t rs, uint8_t rt, uint8_t rn, unsigned size)
 {
 	emit((uint32_t(size_log2(size)) << 30) | 0x38e00000u | reg(rs, 16) | reg(rn, 5) | reg(rt, 0));

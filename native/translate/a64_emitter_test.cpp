@@ -258,6 +258,7 @@ static std::vector<Case> cases()
 		{"dmb ish", [](Assembler &a) { a.dmb(Barrier::ish); }},
 		{"casal x9, x10, [x16]", [](Assembler &a) { a.casal(9, 10, 16, 8); }},
 		{"casalb w9, w10, [x16]", [](Assembler &a) { a.casal(9, 10, 16, 1); }},
+		{"caspal x10, x11, x16, x17, [x12]", [](Assembler &a) { a.caspal(10, 16, 12); }},
 		{"ldaddal w9, w10, [x16]", [](Assembler &a) { a.ldaddal(9, 10, 16, 4); }},
 		{"ldclralb w9, w10, [x16]", [](Assembler &a) { a.ldclral(9, 10, 16, 1); }},
 		{"ldsetal x9, x10, [x16]", [](Assembler &a) { a.ldsetal(9, 10, 16, 8); }},

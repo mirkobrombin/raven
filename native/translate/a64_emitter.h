@@ -191,6 +191,8 @@ public:
 	void dmb(Barrier barrier);
 	// FEAT_LSE atomics with acquire and release semantics.
 	void casal(uint8_t rs, uint8_t rt, uint8_t rn, unsigned size);
+	// The pairs rs, rs + 1 and rt, rt + 1 (rs and rt even) against the 16 bytes at rn, which must be a multiple of 16.
+	void caspal(uint8_t rs, uint8_t rt, uint8_t rn);
 	void ldaddal(uint8_t rs, uint8_t rt, uint8_t rn, unsigned size);
 	void swpal(uint8_t rs, uint8_t rt, uint8_t rn, unsigned size);
 	// The old value to rt and [rn] and not rs, or rs, xor rs.

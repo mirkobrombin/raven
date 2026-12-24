@@ -173,6 +173,8 @@ def instance(rng):
 
 def late_instance(rng):
     """Instructions given semantics after the noise below was drawn, from a seed of their own so that it stays the same."""
+    if rng.random() < 0.5:
+        return f"{rng.choice(['', 'lock '])}cmpxchg16b {memory(rng, 128)}"
     return f"{rng.choice(['prefetch', 'prefetchw', 'prefetchwt1'])} {memory(rng, 8)}"
 
 

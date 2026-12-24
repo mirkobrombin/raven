@@ -24,7 +24,8 @@ enum class ExitReason : uint32_t {
 	unsupported,
 	// A native function asked the guest to stop (ExitProcess); exit_info is its code.
 	stopped,
-	// hlt or ud2; rip is that instruction. Also an x87 instruction x86 would raise #MF on (an unmasked exception pending).
+	// hlt or ud2, or cmpxchg16b at an address that is not a multiple of 16; rip is that instruction. Also an x87 instruction x86 would
+	// raise #MF on (an unmasked exception pending).
 	fault,
 	// An x87 instruction with an unmasked exception pending; rip is that instruction. The runtime runs it, which finds the #MF (x87.h).
 	x87,
@@ -35,7 +36,7 @@ enum class ExitReason : uint32_t {
 
 // What CpuState::exit_info holds after ExitReason::fault.
 enum class FaultKind : uint64_t {
-	// hlt or ud2 in translated code, or an xgetbv x86 raises #UD or #GP for (cpuid.h).
+	// hlt or ud2 in translated code, the #GP of cmpxchg16b, or an xgetbv x86 raises #UD or #GP for (cpuid.h).
 	instruction,
 	// #MF: an x87 instruction found an unmasked exception pending; FSW and FCW in CpuState::x87 say which.
 	x87,

@@ -950,6 +950,12 @@ Instruction decode(std::span<const uint8_t> bytes, uint64_t address)
 		result.mnemonic = modrm.reg == 1 ? Mnemonic::prefetchw : modrm.reg == 2 ? Mnemonic::prefetchwt1 : Mnemonic::prefetch;
 		result.operands[0].size = 1;
 	}
+	// cmpxchg16b (REX.W 0F C7 /1, memory only). Without REX.W it is cmpxchg8b, which stays other.
+	if (legacy_map && opcode == 0xc7 && modrm.mod != 3 && modrm.reg == 1 && rex_w && !prefixes.operand16 && !prefixes.rep &&
+		!prefixes.repne) {
+		result.mnemonic = Mnemonic::cmpxchg16b;
+		result.operands[0].size = 16;
+	}
 	// cpuid (0F A2) and xgetbv (0F 01 D0), without prefixes: the runtime answers both (cpuid.h).
 	if (full_opcode == 0x0fa2 && reader.at == 2) {
 		result.mnemonic = Mnemonic::cpuid;
@@ -973,7 +979,7 @@ Instruction decode(std::span<const uint8_t> bytes, uint64_t address)
 	if (prefixes.lock && result.mnemonic != Mnemonic::other) {
 		static constexpr Mnemonic lockable[] = {Mnemonic::add, Mnemonic::or_, Mnemonic::adc, Mnemonic::sbb, Mnemonic::and_, Mnemonic::sub,
 			Mnemonic::xor_, Mnemonic::inc, Mnemonic::dec, Mnemonic::neg, Mnemonic::not_, Mnemonic::xchg, Mnemonic::cmpxchg, Mnemonic::xadd,
-			Mnemonic::bts, Mnemonic::btr, Mnemonic::btc};
+			Mnemonic::bts, Mnemonic::btr, Mnemonic::btc, Mnemonic::cmpxchg16b};
 		bool allowed = false;
 		for (Mnemonic mnemonic : lockable)
 			allowed |= mnemonic == result.mnemonic;
@@ -1649,6 +1655,7 @@ std::string format_intel(const Instruction &instruction)
 	case Mnemonic::lea: name = "lea"; break;
 	case Mnemonic::xchg: name = "xchg"; break;
 	case Mnemonic::cmpxchg: name = "cmpxchg"; break;
+	case Mnemonic::cmpxchg16b: name = "cmpxchg16b"; break;
 	case Mnemonic::xadd: name = "xadd"; break;
 	case Mnemonic::push: name = "push"; break;
 	case Mnemonic::pop: name = "pop"; break;
