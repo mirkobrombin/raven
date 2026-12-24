@@ -434,3 +434,98 @@ static HRESULT WINAPI performance_state(IDirectMusicPerformance8 *face, IDirectM
 	LeaveCriticalSection(&self->lock);
 	return found ? S_OK : DMUS_E_NOT_FOUND;
 }
+
+static HRESULT WINAPI performance_playing(IDirectMusicPerformance8 *face, IDirectMusicSegment *given, IDirectMusicSegmentState *given_state)
+{
+	performance *const self = of_performance(face);
+	const segment *const segment = segment_of((IUnknown *)given);
+	const state *const state = state_of((IUnknown *)given_state);
+	HRESULT status = S_FALSE;
+	DWORD index;
+	if (!self->ready)
+		return DMUS_E_NO_MASTER_CLOCK;
+	if (!given && !given_state)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->state_count; ++index) {
+		const struct state *const one = self->states[index];
+		if ((one == state || (segment && one->segment == segment)) && !one->after && one->start <= music_now(self) && one->end > music_now(self))
+			status = S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- times ---- */
+
+static HRESULT WINAPI performance_set_prepare(IDirectMusicPerformance8 *self, DWORD time)
+{
+	of_performance(self)->prepare = time;
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_prepare(IDirectMusicPerformance8 *self, DWORD *out) { return out ? (*out = of_performance(self)->prepare, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI performance_set_bumper(IDirectMusicPerformance8 *self, DWORD time)
+{
+	of_performance(self)->bumper = time;
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_bumper(IDirectMusicPerformance8 *self, DWORD *out) { return out ? (*out = of_performance(self)->bumper, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI performance_to_reference(IDirectMusicPerformance8 *face, MUSIC_TIME time, REFERENCE_TIME *out)
+{
+	performance *const self = of_performance(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*out = self->ready ? to_reference(self, time) : 0;
+	LeaveCriticalSection(&self->lock);
+	return self->ready ? S_OK : DMUS_E_NO_MASTER_CLOCK;
+}
+
+static HRESULT WINAPI performance_to_music(IDirectMusicPerformance8 *face, REFERENCE_TIME time, MUSIC_TIME *out)
+{
+	performance *const self = of_performance(face);
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	*out = self->ready ? to_music(self, time) : 0;
+	LeaveCriticalSection(&self->lock);
+	return self->ready ? S_OK : DMUS_E_NO_MASTER_CLOCK;
+}
+
+static HRESULT WINAPI performance_time(IDirectMusicPerformance8 *face, REFERENCE_TIME *time, MUSIC_TIME *music)
+{
+	performance *const self = of_performance(face);
+	const REFERENCE_TIME now = clock_now();
+	if (time)
+		*time = now;
+	return music ? performance_to_music(face, now, music) : self->ready ? S_OK : DMUS_E_NO_MASTER_CLOCK;
+}
+
+static HRESULT WINAPI performance_latency(IDirectMusicPerformance8 *self, REFERENCE_TIME *out)
+{
+	(void)self;
+	return out ? (*out = clock_now() + LATENCY, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI performance_queue(IDirectMusicPerformance8 *self, REFERENCE_TIME *out)
+{
+	return out ? (*out = clock_now() + LATENCY + of_performance(self)->bumper * 10000LL, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI performance_adjust(IDirectMusicPerformance8 *face, REFERENCE_TIME by)
+{
+	performance *const self = of_performance(face);
+	DWORD index;
+	if (by < -SECOND || by > SECOND)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->tempo_count; ++index)
+		self->tempos[index].time += by - self->adjusted;
+	self->adjusted = by;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
