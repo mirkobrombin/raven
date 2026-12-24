@@ -71,3 +71,79 @@ static BOOL is_text(SQLINTEGER attribute)
 {
 	return attribute == SQL_ATTR_CURRENT_CATALOG || attribute == SQL_ATTR_TRACEFILE || attribute == SQL_ATTR_TRANSLATE_LIB;
 }
+
+/* The lengths of texts count bytes in both widths. */
+static SQLRETURN set_real(connection *self, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length, BOOL wide)
+{
+	driver *const what = self->base.driver;
+	const BOOL modern = HAS_WIDE(what, SQLSetConnectAttr) || HAS(what, SQLSetConnectAttr);
+	const BOOL driver_wide = modern ? HAS_WIDE(what, SQLSetConnectAttr) : HAS_WIDE(what, SQLSetConnectOption);
+	SQLRETURN result = SQL_ERROR;
+	passed text = {value, length, NULL};
+	if (!modern && !driver_wide && !HAS(what, SQLSetConnectOption))
+		return fail(&self->base, NO_FUNCTION);
+	if (is_text(attribute)) {
+		if (!pass_text(&text, value, length == SQL_NTS ? SQL_NTS : length / (wide ? (int)sizeof(WCHAR) : 1), wide, driver_wide))
+			return fail(&self->base, NO_MEMORY);
+		if (driver_wide && text.length != SQL_NTS)
+			text.length *= sizeof(WCHAR);
+	}
+	if (modern)
+		result = driver_wide ? CALL_WIDE(what, SQLSetConnectAttr)(self->base.real, attribute, text.text, text.length) :
+			CALL(what, SQLSetConnectAttr)(self->base.real, attribute, text.text, text.length);
+	else
+		result = driver_wide ? CALL_WIDE(what, SQLSetConnectOption)(self->base.real, (SQLUSMALLINT)attribute, (SQLULEN)text.text) :
+			CALL(what, SQLSetConnectOption)(self->base.real, (SQLUSMALLINT)attribute, (SQLULEN)text.text);
+	drop_text(&text);
+	return result;
+}
+
+static void drop_one(saved *one)
+{
+	free_memory(one->text);
+	free_memory(one);
+}
+
+void drop_saved(connection *self)
+{
+	saved *one;
+	while ((one = self->attributes)) {
+		self->attributes = one->next;
+		drop_one(one);
+	}
+}
+
+static SQLRETURN save(connection *self, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length, BOOL wide)
+{
+	saved **link, *const one = take_memory(sizeof *one);
+	if (!one)
+		return fail(&self->base, NO_MEMORY);
+	one->attribute = attribute;
+	one->value = value;
+	one->length = length;
+	if (is_text(attribute)) {
+		one->text = widen(value, length == SQL_NTS ? SQL_NTS : length / (wide ? (int)sizeof(WCHAR) : 1), wide);
+		one->value = one->text;
+		one->length = SQL_NTS;
+	}
+	/* The last value of an attribute counts, and drivers get them in the order in which they were set. */
+	for (link = &self->attributes; *link;) {
+		saved *const old = *link;
+		if (old->attribute == attribute) {
+			*link = old->next;
+			drop_one(old);
+		} else {
+			link = &old->next;
+		}
+	}
+	*link = one;
+	return leave(&self->base, SQL_SUCCESS);
+}
+
+void apply_saved(connection *self)
+{
+	const saved *one;
+	for (one = self->attributes; one; one = one->next)
+		if (!SQL_SUCCEEDED(set_real(self, one->attribute, one->value, one->length, TRUE)))
+			warn(&self->base, NO_SET);
+}
