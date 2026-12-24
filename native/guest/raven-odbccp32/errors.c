@@ -87,3 +87,59 @@ static BOOL add_error(DWORD code, const WCHAR *text)
 	++count;
 	return TRUE;
 }
+
+BOOL refuse(DWORD code)
+{
+	static const WCHAR *const said[] = {
+		L"", L"General installer error", L"Invalid buffer length", L"Invalid window handle", L"Invalid string", L"Invalid type of request",
+		L"Component not found in registry", L"Invalid driver or translator name", L"Invalid keyword-value pairs", L"Invalid DSN", L"Invalid INF",
+		L"Request failed", L"Invalid install path", L"Could not load the setup or translator library", L"Invalid parameter sequence", L"Invalid log file",
+		L"User canceled operation", L"Could not increment or decrement the component usage count", L"Could not create the requested DSN",
+		L"Error writing system information", L"Could not remove the DSN", L"Out of memory", L"String right truncated",
+	};
+	add_error(code, code < ARRAYSIZE(said) ? said[code] : L"");
+	return FALSE;
+}
+
+SQLRETURN WINAPI SQLInstallerErrorW(WORD index, DWORD *code, LPWSTR out, WORD room, WORD *length)
+{
+	const WCHAR *text;
+	if (!index || index > ERRORS)
+		return SQL_ERROR;
+	if (index > count)
+		return SQL_NO_DATA;
+	text = texts[index - 1] ? texts[index - 1] : L"";
+	if (code)
+		*code = codes[index - 1];
+	if (length)
+		*length = (WORD)lstrlenW(text);
+	if (!out || !room)
+		return SQL_SUCCESS_WITH_INFO;
+	lstrcpynW(out, text, room);
+	return lstrlenW(text) < room ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+}
+
+SQLRETURN WINAPI SQLInstallerError(WORD index, DWORD *code, LPSTR out, WORD room, WORD *length)
+{
+	WCHAR text[SQL_MAX_MESSAGE_LENGTH];
+	const SQLRETURN result = SQLInstallerErrorW(index, code, text, ARRAYSIZE(text), NULL);
+	if (!SQL_SUCCEEDED(result))
+		return result;
+	return narrow_into(text, lstrlenW(text), out, room, length) && out ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+}
+
+/* Setup libraries of drivers say here why they failed. */
+SQLRETURN WINAPI SQLPostInstallerErrorW(DWORD code, LPCWSTR text)
+{
+	if (!code || code > ODBC_ERROR_OUTPUT_STRING_TRUNCATED)
+		return SQL_ERROR;
+	return add_error(code, text ? text : L"") ? SQL_SUCCESS : SQL_ERROR;
+}
+
+SQLRETURN WINAPI SQLPostInstallerError(DWORD code, LPCSTR text)
+{
+	WCHAR *const wide = widen(text);
+	const SQLRETURN result = SQLPostInstallerErrorW(code, wide);
+	free_memory(wide);
+	return result;
+}
