@@ -76,3 +76,87 @@ static void change_program(midi *self, MUSIC_TIME time, BYTE channel)
 	if (FAILED(add_item(self->bands, &item)))
 		thing_release(&item.band->thing);
 }
+
+static void read_event(midi *self, MUSIC_TIME time, BYTE status, reader *from)
+{
+	const BYTE channel = status & 15, first = take(from) & 0x7f;
+	const BYTE second = (status & 0xe0) == 0xc0 ? 0 : take(from) & 0x7f;
+	switch (status & 0xf0) {
+	case 0x90:
+		end_note(self, time, channel, first);
+		if (second) {
+			self->open[channel][first].from = time + 1;
+			self->open[channel][first].velocity = second;
+		}
+		break;
+	case 0x80: end_note(self, time, channel, first); break;
+	case 0xc0:
+		self->patches[channel] = (self->patches[channel] & 0xffff00) | first;
+		change_program(self, time, channel);
+		break;
+	case 0xb0:
+		if (first == 0)
+			self->patches[channel] = (self->patches[channel] & 0x00ffff) | (DWORD)second << 16;
+		else if (first == 32)
+			self->patches[channel] = (self->patches[channel] & 0xff00ff) | (DWORD)second << 8;
+		else
+			put_note(self, time, 0, channel, status & 0xf0, first, second);
+		break;
+	default: put_note(self, time, 0, channel, status & 0xf0, first, second); break;
+	}
+}
+
+static void read_meta(midi *self, MUSIC_TIME time, BYTE type, const BYTE *data, DWORD size)
+{
+	if (type == 0x51 && size >= 3 && big(data, 3)) {
+		const DMUS_IO_TEMPO_ITEM item = {.lTime = time, .dblTempo = 60000000.0 / big(data, 3)};
+		add_item(self->tempos, &item);
+	} else if (type == 0x58 && size >= 4) {
+		const DMUS_IO_TIMESIGNATURE_ITEM item = {time, max(data[0], 1), (BYTE)(1u << min(data[1], 7)), 4};
+		add_item(self->signatures, &item);
+	}
+}
+
+static void read_row(midi *self, reader from)
+{
+	ULONGLONG time = 0;
+	BYTE status = 0;
+	BYTE channel, note;
+	while (from.at < from.end) {
+		time += take_number(&from);
+		if (*from.at & 0x80)
+			status = take(&from);
+		if (status == 0xff || status == 0xf0 || status == 0xf7) {
+			const BYTE type = status == 0xff ? take(&from) : 0;
+			const DWORD said = take_number(&from), size = min(said, (DWORD)(from.end - from.at));
+			if (status == 0xff && type == 0x2f)
+				break;
+			if (status == 0xff)
+				read_meta(self, to_ticks(self, time), type, from.at, size);
+			from.at += size;
+			status = 0;
+		} else if (status >= 0x80 && status < 0xf0) {
+			read_event(self, to_ticks(self, time), status, &from);
+		} else {
+			break;
+		}
+	}
+	self->last = max(self->last, to_ticks(self, time));
+	for (channel = 0; channel < 16; ++channel)
+		for (note = 0; note < 128; ++note)
+			end_note(self, to_ticks(self, time), channel, note);
+}
+
+static IDirectMusicTrack *new_row(midi *self, REFCLSID identity)
+{
+	IDirectMusicTrack *const track = make_track(identity);
+	/* The segment has the reference that the caller works with. */
+	if (track) {
+		if (FAILED(add_track(self->segment, track, 1, DMUS_TRACKCONFIG_DEFAULT))) {
+			IDirectMusicTrack_Release(track);
+			return NULL;
+		}
+		IDirectMusicTrack_Release(track);
+	}
+	return track;
+}
