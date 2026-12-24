@@ -242,6 +242,7 @@
         "native/guest/raven-dpnet/search.c",
         "native/guest/raven-dpnet/server.c",
         "native/guest/raven-dpnet/session.h",
+        "native/guest/raven-dpnet/settings.c",
         "native/guest/raven-dpnet/signing.c",
         "native/guest/raven-dpnet/teller.c",
         "native/guest/raven-dpnet/traffic.c",
