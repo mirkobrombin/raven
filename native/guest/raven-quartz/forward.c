@@ -74,3 +74,58 @@ static IVideoWindowVtbl window_table = {IDENTITY(window), OF_BOTH(window, Captio
 	.GetRestorePosition = window_GetRestorePosition, .HideCursor = window_HideCursor, .IsCursorHidden = window_IsCursorHidden};
 
 /* ---- IBasicVideo2 ---- */
+
+FACE_OF(graph, IBasicVideo2, picture, query_graph, reference_graph, release_graph)
+NO_DISPATCH(IBasicVideo2, picture)
+PASS(IBasicVideo2, picture, get_AvgTimePerFrame, get_AvgTimePerFrame, (IBasicVideo2 *self, REFTIME *out), out)
+GET(IBasicVideo2, picture, BitRate)
+GET(IBasicVideo2, picture, BitErrorRate)
+GET(IBasicVideo2, picture, VideoWidth)
+GET(IBasicVideo2, picture, VideoHeight)
+BOTH(IBasicVideo2, picture, SourceLeft)
+BOTH(IBasicVideo2, picture, SourceWidth)
+BOTH(IBasicVideo2, picture, SourceTop)
+BOTH(IBasicVideo2, picture, SourceHeight)
+BOTH(IBasicVideo2, picture, DestinationLeft)
+BOTH(IBasicVideo2, picture, DestinationWidth)
+BOTH(IBasicVideo2, picture, DestinationTop)
+BOTH(IBasicVideo2, picture, DestinationHeight)
+FOUR(IBasicVideo2, picture, SetSourcePosition)
+FOUR_OUT(IBasicVideo2, picture, GetSourcePosition)
+PLAIN(IBasicVideo2, picture, SetDefaultSourcePosition)
+FOUR(IBasicVideo2, picture, SetDestinationPosition)
+FOUR_OUT(IBasicVideo2, picture, GetDestinationPosition)
+PLAIN(IBasicVideo2, picture, SetDefaultDestinationPosition)
+SIZE_OUT(IBasicVideo2, picture, GetVideoSize)
+PASS(IBasicVideo2, picture, GetVideoPaletteEntries, GetVideoPaletteEntries, (IBasicVideo2 *self, LONG first, LONG count, LONG *given, LONG *out), first,
+	count, given, out)
+PASS(IBasicVideo2, picture, GetCurrentImage, GetCurrentImage, (IBasicVideo2 *self, LONG *size, LONG *out), size, out)
+PLAIN(IBasicVideo2, picture, IsUsingDefaultSource)
+PLAIN(IBasicVideo2, picture, IsUsingDefaultDestination)
+SIZE_OUT(IBasicVideo2, picture, GetPreferredAspectRatio)
+
+static IBasicVideo2Vtbl picture_table = {IDENTITY(picture), .get_AvgTimePerFrame = picture_get_AvgTimePerFrame, .get_BitRate = picture_get_BitRate,
+	.get_BitErrorRate = picture_get_BitErrorRate, .get_VideoWidth = picture_get_VideoWidth, .get_VideoHeight = picture_get_VideoHeight,
+	OF_BOTH(picture, SourceLeft), OF_BOTH(picture, SourceWidth), OF_BOTH(picture, SourceTop), OF_BOTH(picture, SourceHeight),
+	OF_BOTH(picture, DestinationLeft), OF_BOTH(picture, DestinationWidth), OF_BOTH(picture, DestinationTop), OF_BOTH(picture, DestinationHeight),
+	.SetSourcePosition = picture_SetSourcePosition, .GetSourcePosition = picture_GetSourcePosition,
+	.SetDefaultSourcePosition = picture_SetDefaultSourcePosition, .SetDestinationPosition = picture_SetDestinationPosition,
+	.GetDestinationPosition = picture_GetDestinationPosition, .SetDefaultDestinationPosition = picture_SetDefaultDestinationPosition,
+	.GetVideoSize = picture_GetVideoSize, .GetVideoPaletteEntries = picture_GetVideoPaletteEntries, .GetCurrentImage = picture_GetCurrentImage,
+	.IsUsingDefaultSource = picture_IsUsingDefaultSource, .IsUsingDefaultDestination = picture_IsUsingDefaultDestination,
+	.GetPreferredAspectRatio = picture_GetPreferredAspectRatio};
+
+/* ---- IBasicAudio ---- */
+
+FACE_OF(graph, IBasicAudio, sound, query_graph, reference_graph, release_graph)
+NO_DISPATCH(IBasicAudio, sound)
+BOTH(IBasicAudio, sound, Volume)
+BOTH(IBasicAudio, sound, Balance)
+static IBasicAudioVtbl sound_table = {IDENTITY(sound), OF_BOTH(sound, Volume), OF_BOTH(sound, Balance)};
+
+void set_forward_tables(graph *self)
+{
+	self->window.lpVtbl = &window_table;
+	self->picture.lpVtbl = &picture_table;
+	self->sound.lpVtbl = &sound_table;
+}
