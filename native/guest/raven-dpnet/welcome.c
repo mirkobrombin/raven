@@ -161,3 +161,79 @@ void refuse(session *self, line *who, HRESULT why, const void *reply, DWORD size
 	drop_letter(&made);
 	end_line(who);
 }
+
+/* A newcomer hears of everybody; a client only of the server and itself. */
+static BOOL hears_of(const session *self, const entry *newcomer, const entry *one)
+{
+	return self->role == IS_PEER || one == newcomer || one == self->own;
+}
+
+static void send_welcome(session *self, entry *to, const void *reply, DWORD size)
+{
+	DWORD description[3], reply_hole, count = 0, memberships = 0, index = 0;
+	const membership *each;
+	const entry *one;
+	DWORD (*holes)[3];
+	letter made;
+	for (one = self->entries; one; one = one->next)
+		count += hears_of(self, to, one);
+	for (each = self->role == IS_PEER ? self->memberships : NULL; each; each = each->next)
+		++memberships;
+	if (!(holes = make_room(count * sizeof *holes)))
+		return;
+	self->about.dwCurrentPlayers = count_players(self);
+	start_letter(&made, SAYS_WELCOME);
+	reply_hole = put_hole(&made);
+	put_description(self, &made, description);
+	put_number(&made, to->id);
+	put_number(&made, self->version);
+	put_number(&made, 0);
+	put_number(&made, count);
+	put_number(&made, memberships);
+	for (one = self->entries; one; one = one->next)
+		if (hears_of(self, to, one))
+			put_entry(&made, one, holes[index++]);
+	for (each = memberships ? self->memberships : NULL; each; each = each->next) {
+		put_number(&made, each->player->id);
+		put_number(&made, each->group->id);
+		put_number(&made, each->version);
+		put_number(&made, 0);
+	}
+	for (index = 0, one = self->entries; one; one = one->next) {
+		char *url;
+		if (!hears_of(self, to, one))
+			continue;
+		url = one == self->own || one->flags & ENTRY_GROUP || self->role != IS_PEER ? NULL : url_of(&one->there);
+		fill_hole(&made, holes[index][2], url, url ? lstrlenA(url) + 1 : 0);
+		fill_hole(&made, holes[index][1], one->data, one->data_size);
+		fill_hole(&made, holes[index][0], one->name, text_size(one->name));
+		give_back(url);
+		++index;
+	}
+	fill_description(self, &made, description, TRUE);
+	fill_hole(&made, reply_hole, reply, size);
+	say(self, to->line, &made);
+	drop_letter(&made);
+	give_back(holes);
+}
+
+/* Puts the newcomer into the table, which everybody else hears of before the call. */
+static entry *admit(session *self, line *who, const view *hello)
+{
+	entry one = {.id = next_id(self), .flags = (self->role == IS_PEER ? ENTRY_PEER : ENTRY_CLIENT) | ENTRY_CONNECTING, .version = self->version + 1,
+		.net_version = number_at(hello, 8)};
+	char *const url = url_of(&who->there);
+	const BYTE *name, *data;
+	DWORD name_size, data_size, holes[3];
+	letter made;
+	piece_at(hello, 12, &name, &name_size);
+	piece_at(hello, 20, &data, &data_size);
+	start_letter(&made, PLAYER_CAME);
+	put_entry(&made, &one, holes);
+	fill_hole(&made, holes[2], url, url ? lstrlenA(url) + 1 : 0);
+	fill_hole(&made, holes[1], data, data_size);
+	fill_hole(&made, holes[0], name, name_size);
+	issue(self, &made);
+	give_back(url);
+	return player_of(self, one.id);
+}
