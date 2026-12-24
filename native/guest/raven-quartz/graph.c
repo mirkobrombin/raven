@@ -724,3 +724,46 @@ static HRESULT WINAPI sited_set(IObjectWithSite *self, IUnknown *site)
 	mine->site = site;
 	return S_OK;
 }
+
+static HRESULT WINAPI sited_get(IObjectWithSite *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return of_sited(self)->site ? IUnknown_QueryInterface(of_sited(self)->site, iid, out) : E_FAIL;
+}
+
+static IObjectWithSiteVtbl sited_table = {sited_query, sited_reference, sited_release, sited_set, sited_get};
+
+void set_builder_tables(graph *self)
+{
+	self->face.lpVtbl = &face_table;
+	self->version.lpVtbl = &version_table;
+	self->sited.lpVtbl = &sited_table;
+}
+
+HRESULT make_graph(IUnknown *outer, REFIID iid, void **out)
+{
+	graph *const made = LocalAlloc(LPTR, sizeof *made);
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->inner.lpVtbl = &inner_table;
+	set_builder_tables(made);
+	set_control_tables(made);
+	set_seeking_tables(made);
+	set_event_tables(made);
+	set_forward_tables(made);
+	made->outer = outer ? outer : &made->inner;
+	make_seconds(&made->position, made->outer);
+	made->references = 1;
+	made->rate = 1.0;
+	made->completes_itself = TRUE;
+	InitializeCriticalSection(&made->lock);
+	InitializeCriticalSection(&made->event_lock);
+	made->event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	made->over = CreateEventW(NULL, TRUE, FALSE, NULL);
+	status = inner_query(&made->inner, iid, out);
+	inner_release(&made->inner);
+	return status;
+}
