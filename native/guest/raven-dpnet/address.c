@@ -633,3 +633,87 @@ static HRESULT WINAPI ip_from_socket(IDirectPlay8AddressIP *face, const SOCKADDR
 	wsprintfW(text, L"%u.%u.%u.%u", parts[0], parts[1], parts[2], parts[3]);
 	return ip_build(face, text, ntohs(there->sin_port));
 }
+
+static HRESULT WINAPI ip_build_local(IDirectPlay8AddressIP *face, const GUID *adapter, USHORT port)
+{
+	IDirectPlay8Address *const self = &of_ip(face)->face;
+	const DWORD number = port;
+	HRESULT status;
+	if (!adapter)
+		return DPNERR_INVALIDPOINTER;
+	address_clear(self);
+	if (SUCCEEDED(status = address_set_provider(self, &CLSID_DP8SP_TCPIP)) && SUCCEEDED(status = address_set_device(self, adapter)) && port)
+		status = address_add(self, DPNA_KEY_PORT, &number, sizeof number, DPNA_DATATYPE_DWORD);
+	return status;
+}
+
+static HRESULT WINAPI ip_socket(IDirectPlay8AddressIP *face, SOCKADDR *out, DWORD *size)
+{
+	SOCKADDR_IN found;
+	BOOL host, port;
+	HRESULT status;
+	if (!size)
+		return DPNERR_INVALIDPOINTER;
+	if (FAILED(status = read_address(&of_ip(face)->face, &found, &host, &port)))
+		return status;
+	return host ? give(&found, sizeof found, out, size) : DPNERR_INCOMPLETEADDRESS;
+}
+
+static HRESULT get_port(address *self, USHORT *out)
+{
+	DWORD number = 0, size = sizeof number, type;
+	const HRESULT status = address_part(&self->face, DPNA_KEY_PORT, &number, &size, &type);
+	*out = SUCCEEDED(status) ? (USHORT)number : 0;
+	return status == DPNERR_DOESNOTEXIST ? DPN_OK : status;
+}
+
+static HRESULT WINAPI ip_local(IDirectPlay8AddressIP *face, GUID *adapter, USHORT *port)
+{
+	HRESULT status;
+	if (!adapter || !port)
+		return DPNERR_INVALIDPOINTER;
+	if (FAILED(status = get_identity(of_ip(face), DPNA_KEY_DEVICE, adapter)))
+		return status;
+	return get_port(of_ip(face), port);
+}
+
+static HRESULT WINAPI ip_address(IDirectPlay8AddressIP *face, WCHAR *out, DWORD *length, USHORT *port)
+{
+	DWORD size, type;
+	HRESULT status;
+	if (!length || !port || (*length && !out))
+		return DPNERR_INVALIDPOINTER;
+	size = *length * sizeof *out;
+	status = address_part(&of_ip(face)->face, DPNA_KEY_HOSTNAME, out, &size, &type);
+	if (status != DPNERR_DOESNOTEXIST)
+		*length = size / sizeof *out;
+	return FAILED(status) ? status : get_port(of_ip(face), port);
+}
+
+static IDirectPlay8AddressIPVtbl ip_table = {ip_query, ip_reference, ip_release, ip_from_socket, ip_build, ip_build_local, ip_socket, ip_local, ip_address};
+
+/* ---- for the rest of the component ---- */
+
+HRESULT make_address(REFIID iid, void **out)
+{
+	address *const made = make_room(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return DPNERR_OUTOFMEMORY;
+	made->face.lpVtbl = &address_table;
+	made->ip.lpVtbl = &ip_table;
+	made->references = 1;
+	InitializeCriticalSection(&made->lock);
+	status = query(made, iid, out);
+	release(made);
+	return status;
+}
+
+IDirectPlay8Address *address_of(const SOCKADDR_IN *from)
+{
+	IDirectPlay8Address *made;
+	if (FAILED(make_address(&IID_IDirectPlay8Address, (void **)&made)))
+		return NULL;
+	ip_from_socket(&of(made)->ip, (const SOCKADDR *)from);
+	return made;
+}
