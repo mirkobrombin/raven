@@ -92,3 +92,85 @@ static ULONG remember(connection *self, draft *what)
 	LeaveCriticalSection(&self->lock);
 	return LDAP_SUCCESS;
 }
+
+ULONG send_request(connection *self, draft *what, void *const *controls, BOOL narrow, ULONG *id)
+{
+	ULONG status = LDAP_SUCCESS;
+	request *sent;
+	if (id)
+		status = what->to.failed ? LDAP_NO_MEMORY : remember(self, what);
+	if (what->tag & 0x20)
+		end(&what->to, what->operation);
+	put_controls(&what->to, controls, narrow);
+	end(&what->to, what->whole);
+	if (!status && what->to.failed)
+		status = LDAP_NO_MEMORY;
+	if (!status) {
+		EnterCriticalSection(&self->sending);
+		status = send_bytes(self, what->to.bytes, what->to.size);
+		LeaveCriticalSection(&self->sending);
+	}
+	EnterCriticalSection(&self->lock);
+	if ((sent = id ? request_of(self, what->id) : NULL)) {
+		if (status) {
+			remove_request(self, sent);
+		} else if (self->datagrams) {
+			sent->sent = what->to.bytes;
+			sent->sent_size = what->to.size;
+			what->to.bytes = NULL;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	if (id)
+		*id = status ? 0 : what->id;
+	give_back(what->target);
+	drop_writer(&what->to);
+	return status;
+}
+
+/* ---- the forms of each call: with an ID as the answer, waiting, and the same two with controls ---- */
+
+static LDAP *ready(LDAP *ld)
+{
+	/* No answer that is still to be read is about this error. */
+	if (!ld)
+		set_last_error(LDAP_PARAM_ERROR);
+	return ld;
+}
+
+#define PARAMS(...) __VA_ARGS__
+#define FORMS(name, letter, narrow, control, fields, ...) \
+	ULONG __cdecl ldap_##name##letter(LDAP *ld, fields) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? number_or_error(connection_of(ld), ask_##name(connection_of(ld), __VA_ARGS__, NULL, narrow, &id), &id) : ~0u; \
+	} \
+	ULONG __cdecl ldap_##name##_s##letter(LDAP *ld, fields) \
+	{ \
+		ULONG id = 0; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_##name(connection_of(ld), __VA_ARGS__, NULL, narrow, &id), &id, NULL) : LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_##name##_ext##letter(LDAP *ld, fields, control **controls, control **own, ULONG *id) \
+	{ \
+		(void)own; \
+		return ready(ld) && id ? report(connection_of(ld), ask_##name(connection_of(ld), __VA_ARGS__, (void **)controls, narrow, id)) : LDAP_PARAM_ERROR; \
+	} \
+	ULONG __cdecl ldap_##name##_ext_s##letter(LDAP *ld, fields, control **controls, control **own) \
+	{ \
+		ULONG id = 0; \
+		(void)own; \
+		return ready(ld) ? finish_request(connection_of(ld), ask_##name(connection_of(ld), __VA_ARGS__, (void **)controls, narrow, &id), &id, NULL) : \
+			LDAP_PARAM_ERROR; \
+	}
+
+/* ---- changes ---- */
+
+static ULONG ask_delete(connection *self, const void *name, void *const *controls, BOOL narrow, ULONG *id)
+{
+	draft what;
+	const ULONG status = begin_request(self, &what, (BYTE)LDAP_DELETE_CMD);
+	if (status)
+		return status;
+	put_target(&what, to_utf8(name, narrow), 0);
+	return send_request(self, &what, controls, narrow, id);
+}
