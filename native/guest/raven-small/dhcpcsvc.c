@@ -95,3 +95,60 @@ EXPORT DWORD WINAPI DhcpCApiInitialize(LPDWORD version)
 		*version = 2;
 	return ERROR_SUCCESS;
 }
+
+EXPORT VOID WINAPI DhcpCApiCleanup(void) {}
+
+EXPORT DWORD WINAPI DhcpRequestParams(DWORD flags, LPVOID reserved, LPWSTR name, LPDHCPCAPI_CLASSID identity, DHCPCAPI_PARAMS_ARRAY sent,
+	DHCPCAPI_PARAMS_ARRAY wanted, LPBYTE buffer, LPDWORD size, LPWSTR request)
+{
+	IP_ADAPTER_ADDRESSES *list;
+	const IP_ADAPTER_ADDRESSES *adapter;
+	room out;
+	ULONG index;
+	if (!name || reserved || !size || !(flags & DHCPCAPI_REQUEST_MASK) || (wanted.nParams && !wanted.Params) || (*size && !buffer))
+		return ERROR_INVALID_PARAMETER;
+	if (!(list = adapters()))
+		return ERROR_NOT_ENOUGH_MEMORY;
+	for (adapter = list; adapter && !named(adapter, name); adapter = adapter->Next)
+		;
+	out.at = buffer;
+	out.end = buffer + *size;
+	out.needed = 0;
+	for (index = 0; index < wanted.nParams; ++index) {
+		wanted.Params[index].Data = NULL;
+		wanted.Params[index].nBytesData = 0;
+		if (adapter && !wanted.Params[index].IsVendor)
+			answer(adapter, &wanted.Params[index], &out);
+	}
+	LocalFree(list);
+	if (!out.needed)
+		return ERROR_FILE_NOT_FOUND;
+	if (out.needed > *size) {
+		*size = out.needed;
+		return ERROR_MORE_DATA;
+	}
+	*size = out.needed;
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI DhcpUndoRequestParams(DWORD flags, LPVOID reserved, LPWSTR name, LPWSTR request)
+{
+	return request ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}
+
+/* The event is there to wait for; the options of a lease do not change while a program runs. */
+EXPORT DWORD WINAPI DhcpRegisterParamChange(DWORD flags, LPVOID reserved, LPWSTR name, LPDHCPCAPI_CLASSID identity, DHCPCAPI_PARAMS_ARRAY wanted, LPVOID handle)
+{
+	if (flags != DHCPCAPI_REGISTER_HANDLE_EVENT || !name || !handle)
+		return ERROR_INVALID_PARAMETER;
+	return (*(HANDLE *)handle = CreateEventW(NULL, FALSE, FALSE, NULL)) ? ERROR_SUCCESS : GetLastError();
+}
+
+EXPORT DWORD WINAPI DhcpDeRegisterParamChange(DWORD flags, LPVOID reserved, LPVOID event)
+{
+	return flags == DHCPCAPI_DEREGISTER_HANDLE_EVENT && event && CloseHandle(event) ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI DhcpRemoveDNSRegistrations(void) { return ERROR_SUCCESS; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
