@@ -205,6 +205,7 @@
         "native/guest/raven-qedit/qedit.h",
         "native/guest/raven-dmusic/music.h",
         "native/guest/raven-dmusic/play.h",
+        "native/guest/raven-dmusic/thing.c",
         "native/guest/raven-dmusic/track.h",
         "native/guest/raven-quartz/audio.c",
         "native/guest/raven-quartz/classes.c",
