@@ -248,7 +248,7 @@ add_executable(hvf_locked_test hvf_locked_test.cpp)
 target_link_libraries(hvf_locked_test PRIVATE raven_hvf)
 raven_hvf_sign(hvf_locked_test)
 add_test(NAME hvf_locked COMMAND hvf_locked_test)
-set_tests_properties(hvf_locked PROPERTIES TIMEOUT 60)
+set_tests_properties(hvf_locked PROPERTIES TIMEOUT 120)
 
 # rep stos and rep movs faulting part way: RCX, RDI and RSI show the progress, as on x86.
 add_executable(hvf_string_fault_test hvf_string_fault_test.cpp)

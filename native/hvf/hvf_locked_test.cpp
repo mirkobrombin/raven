@@ -82,11 +82,10 @@ std::vector<uint8_t> loop_code(const std::vector<uint8_t> &body)
 	return code;
 }
 
-}
-
-int main()
+// Runs every row and returns how many failed. unproven counts those that could not tell: a control that went right, or too little
+// overlap.
+int run(int &unproven)
 {
-	std::setvbuf(stdout, nullptr, _IOLBF, 0);
 	constexpr uint32_t iterations = 1000000;
 	const std::vector<Loop> loops = {
 		{"lock inc dword ptr [rdi]", {0xf0, 0xff, 0x07}, 1},
@@ -284,8 +283,8 @@ int main()
 				const bool ok = other.control ? high > 0 : low == 0 && high == 0;
 				std::printf("lock cmpxchg16b [rdi] against %s, %u and %u times: the halves are short by %lld and %lld%s\n",
 					other.text, iterations, other.runs, static_cast<long long>(low), static_cast<long long>(high),
-					ok ? "" : other.control ? " (FAIL: the control lost none, so the vCPUs did not overlap)" : " (FAIL)");
-				failures += !ok;
+					ok ? "" : other.control ? " (the control lost none, so the vCPUs did not overlap)" : " (FAIL)");
+				(other.control ? unproven : failures) += !ok;
 			}
 		}
 		// Store buffering, for a fence between a store and a load: loop: inc r11; STORE; mov eax, EXPECTED; FENCE; mov r10, [r9];
@@ -342,8 +341,8 @@ int main()
 					std::printf("%s, %s store and load with %s between: %llu loads came before the store, %llu turns overlapped%s\n",
 						each == translate::MemoryOrdering::hardware ? "TSO" : "LDAPR/STLR", vector ? "vector" : "integer", fence.text,
 						static_cast<unsigned long long>(reordered), static_cast<unsigned long long>(overlapping),
-						ok ? "" : fence.control || !reordered ? " (FAIL: this cannot tell)" : " (FAIL)");
-					failures += !ok;
+						ok ? "" : fence.control || !reordered ? " (this cannot tell)" : " (FAIL)");
+					(fence.control || !reordered ? unproven : failures) += !ok;
 				}
 			}
 		}
@@ -358,8 +357,8 @@ int main()
 			});
 			const bool ok = loop.control ? failed > 0 : failed == 0;
 			std::printf("%s: %llu of %u checks failed%s\n", loop.text, static_cast<unsigned long long>(failed), 4 * iterations,
-				ok ? "" : loop.control ? " (FAIL: the control failed none, so the vCPUs did not overlap)" : " (FAIL)");
-			failures += !ok;
+				ok ? "" : loop.control ? " (the control failed none, so the vCPUs did not overlap)" : " (FAIL)");
+			(loop.control ? unproven : failures) += !ok;
 		}
 		// lock neg and lock not, 16 trials each.
 		for (const auto &[text, body] : {std::pair<const char *, std::vector<uint8_t>>{"lock neg dword ptr [rdi]", {0xf0, 0xf7, 0x1f}},
@@ -415,12 +414,32 @@ int main()
 			const int64_t lost = (expected - *word) / loop.step;
 			const bool ok = loop.control ? lost > 0 : lost == 0;
 			std::printf("%s: %lld of %u updates lost%s\n", loop.text, static_cast<long long>(lost), 2 * iterations,
-				ok ? "" : loop.control ? " (FAIL: the control lost none, so the vCPUs did not overlap)" : " (FAIL)");
-			failures += !ok;
+				ok ? "" : loop.control ? " (the control lost none, so the vCPUs did not overlap)" : " (FAIL)");
+			(loop.control ? unproven : failures) += !ok;
 		}
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());
 		return 1;
 	}
-	return failures == 0 ? 0 : 1;
+	return failures;
+}
+
+}
+
+int main()
+{
+	std::setvbuf(stdout, nullptr, _IOLBF, 0);
+	// On a busy machine one vCPU can end before the other starts. The controls say so, and then the rows beside them prove nothing: all
+	// run again, until every row of one round can tell. A row that fails in any round fails the test.
+	constexpr int rounds = 8;
+	for (int round = 1; round <= rounds; ++round) {
+		int unproven = 0;
+		if (run(unproven) != 0)
+			return 1;
+		if (unproven == 0)
+			return 0;
+		std::printf("round %d of %d: %d rows could not tell\n", round, rounds, unproven);
+	}
+	std::fprintf(stderr, "FAIL: there was no round in which every row could tell\n");
+	return 1;
 }
