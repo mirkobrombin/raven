@@ -697,3 +697,91 @@ static HRESULT WINAPI play_cancel_some(IDirectPlay4 *self, DWORD least, DWORD mo
 }
 
 /* ---- what the network can do ---- */
+
+static HRESULT WINAPI play_caps(IDirectPlay4 *self, LPDPCAPS caps, DWORD flags)
+{
+	enum { MANY = 0x10000, ANSWER = 5000, HEAD_AND_NAMES = HEAD + 8 };
+	READY(self);
+	if (!caps || caps->dwSize != sizeof *caps)
+		return DPERR_INVALIDPARAMS;
+	if (flags & ~DPGETCAPS_GUARANTEED)
+		return DPERR_INVALIDFLAGS;
+	*caps = (DPCAPS){sizeof *caps, DPCAPS_GUARANTEEDSUPPORTED | DPCAPS_ASYNCSUPPORTED | (owner_of(self)->hosting ? DPCAPS_ISHOST : 0)};
+	caps->dwMaxBufferSize = (flags & DPGETCAPS_GUARANTEED ? LARGEST_MESSAGE : LARGEST_DATAGRAM) - HEAD_AND_NAMES;
+	caps->dwMaxPlayers = caps->dwMaxLocalPlayers = MANY;
+	caps->dwHeaderLength = HEAD_AND_NAMES;
+	caps->dwTimeout = ANSWER;
+	return DP_OK;
+}
+
+static HRESULT WINAPI play_player_caps(IDirectPlay4 *self, DPID id, LPDPCAPS caps, DWORD flags)
+{
+	session *const owner = owner_of(self);
+	HRESULT status;
+	member *one;
+	BOOL local;
+	READY(self);
+	if (!(one = enter_member(owner, FALSE, id, &status)))
+		return status;
+	local = (one->flags & IS_LOCAL) != 0;
+	LeaveCriticalSection(&owner->lock);
+	if (SUCCEEDED(status = play_caps(self, caps, flags)) && local)
+		caps->dwFlags |= DPPLAYERCAPS_LOCAL;
+	return status;
+}
+
+static HRESULT WINAPI play_address(IDirectPlay4 *self, DPID id, LPVOID data, LPDWORD size)
+{
+	session *const owner = owner_of(self);
+	struct in_addr place = {0};
+	char text[256] = "";
+	WCHAR wide[256];
+	HRESULT status;
+	member *one;
+	READY(self);
+	if (!size)
+		return DPERR_INVALIDPARAMS;
+	if (id && !(one = enter_member(owner, FALSE, id, &status)))
+		return status;
+	if (id) {
+		if (!(one->flags & IS_LOCAL))
+			place = one->places[0].sin_addr;
+		LeaveCriticalSection(&owner->lock);
+	}
+	if (!place.s_addr) {
+		const struct hostent *own;
+		if (!gethostname(text, sizeof text) && (own = gethostbyname(text)) && own->h_addrtype == AF_INET && own->h_addr_list[0])
+			memcpy(&place, own->h_addr_list[0], sizeof place);
+		else
+			place.s_addr = htonl(INADDR_LOOPBACK);
+	}
+	lstrcpynA(text, inet_ntoa(place), sizeof text);
+	MultiByteToWideChar(CP_ACP, 0, text, -1, wide, 256);
+	{
+		const DPCOMPOUNDADDRESSELEMENT parts[] = {{DPAID_ServiceProvider, sizeof(GUID), (void *)&DPSPGUID_TCPIP},
+			{DPAID_INet, lstrlenA(text) + 1, text}, {DPAID_INetW, (lstrlenW(wide) + 1) * sizeof *wide, wide}};
+		return write_address(parts, 3, data, size);
+	}
+}
+
+/* ---- what needs a lobby or user accounts ---- */
+
+static HRESULT WINAPI play_group_settings(IDirectPlay4 *self, DWORD flags, DPID group, LPVOID data, LPDWORD size)
+{
+	(void)self, (void)flags, (void)group, (void)data, (void)size;
+	return DPERR_UNSUPPORTED;
+}
+
+static HRESULT WINAPI play_set_group_settings(IDirectPlay4 *self, DWORD flags, DPID group, LPDPLCONNECTION settings)
+{
+	(void)self, (void)flags, (void)group, (void)settings;
+	return DPERR_UNSUPPORTED;
+}
+
+static HRESULT WINAPI play_start(IDirectPlay4 *self, DWORD flags, DPID group) { return (void)self, (void)flags, (void)group, DPERR_UNSUPPORTED; }
+
+static HRESULT WINAPI play_account(IDirectPlay4 *self, DPID id, DWORD flags, LPVOID data, LPDWORD size)
+{
+	(void)self, (void)id, (void)flags, (void)data, (void)size;
+	return DPERR_UNSUPPORTED;
+}
