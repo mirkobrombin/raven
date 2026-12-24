@@ -575,3 +575,61 @@ static void destroy_loader(thing *thing)
 	LocalFree(self->rules);
 	DeleteCriticalSection(&self->lock);
 }
+
+static const IID *const loader_faces[] = {&IID_IDirectMusicLoader, &IID_IDirectMusicLoader8, NULL};
+static const kind loader_kind = {.faces = loader_faces, .destroy = destroy_loader};
+
+HRESULT new_loader(REFIID iid, void **out)
+{
+	loader *const made = new_thing(sizeof *made, &loader_kind, &loader_table);
+	if (made)
+		InitializeCriticalSection(&made->lock);
+	return hand_out(made, iid, out);
+}
+
+/* ---- containers ---- */
+
+typedef struct {
+	IDirectMusicObject *object;
+	WCHAR alias[DMUS_MAX_NAME];
+} contained;
+
+typedef struct {
+	thing thing;
+	contained *objects;
+	DWORD count;
+} container;
+
+static HRESULT WINAPI container_enumerate(IDirectMusicContainer *face, REFGUID identity, DWORD index, DMUS_OBJECTDESC *out, WCHAR *alias)
+{
+	const container *const self = (container *)face;
+	DWORD at;
+	if (!identity)
+		return E_POINTER;
+	for (at = 0; at < self->count; ++at) {
+		DMUS_OBJECTDESC about = {.dwSize = sizeof about};
+		IDirectMusicObject_GetDescriptor(self->objects[at].object, &about);
+		if ((!same(identity, &GUID_DirectMusicAllTypes) && !same(identity, &about.guidClass)) || index--)
+			continue;
+		if (out) {
+			about.dwSize = out->dwSize ? min(out->dwSize, (DWORD)sizeof *out) : sizeof *out;
+			memcpy(out, &about, about.dwSize);
+		}
+		if (alias)
+			lstrcpynW(alias, self->objects[at].alias, DMUS_MAX_FILENAME);
+		return self->objects[at].alias[0] || !alias ? S_OK : S_FALSE;
+	}
+	return S_FALSE;
+}
+
+static IDirectMusicContainerVtbl container_table = {IDENTITY(IDirectMusicContainer), container_enumerate};
+
+static void empty_container(container *self)
+{
+	while (self->count) {
+		IDirectMusicObject_Release(self->objects[self->count - 1].object);
+		--self->count;
+	}
+	LocalFree(self->objects);
+	self->objects = NULL;
+}
