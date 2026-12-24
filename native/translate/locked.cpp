@@ -71,7 +71,7 @@ bool locked_supported(const Instruction &instruction)
 	if (!memory || (first.kind == OperandKind::mem ? first.size : second.size) < 2)
 		return false;
 	switch (instruction.mnemonic) {
-	case Mnemonic::xchg: return true;
+	case Mnemonic::xchg: case Mnemonic::cmpxchg8b: return true;
 	case Mnemonic::cmpxchg: case Mnemonic::xadd: case Mnemonic::add: case Mnemonic::or_: case Mnemonic::adc: case Mnemonic::sbb:
 	case Mnemonic::and_: case Mnemonic::sub: case Mnemonic::xor_: case Mnemonic::inc: case Mnemonic::dec: case Mnemonic::not_:
 	case Mnemonic::neg:
@@ -92,6 +92,20 @@ void locked_execute(CpuState &state, GuestMemory &memory, const Instruction &ins
 	const uint64_t at = address_of(state, instruction, target, next);
 	uint64_t old = 0;
 	memory.read(at, &old, size);
+	if (mnemonic == Mnemonic::cmpxchg8b) {
+		// EDX:EAX with the eight bytes, ZF the one flag that changes; equal: ECX:EBX is stored, else EDX:EAX takes them, zero-extended.
+		constexpr uint64_t half = 0xffffffff, zero = uint64_t(1) << 30;
+		if (old == (state.gpr[rdx] << 32 | (state.gpr[rax] & half))) {
+			const uint64_t value = state.gpr[rcx] << 32 | (state.gpr[rbx] & half);
+			memory.write(at, &value, size);
+			state.nzcv |= zero;
+		} else {
+			state.gpr[rax] = old & half;
+			state.gpr[rdx] = old >> 32;
+			state.nzcv &= ~zero;
+		}
+		return;
+	}
 	uint64_t operand = 0;
 	if (source.kind == OperandKind::reg)
 		operand = read_register(state, source.reg, size);

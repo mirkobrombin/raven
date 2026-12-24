@@ -122,6 +122,8 @@ FlagEffect flag_effect(const Instruction &instruction)
 	case Mnemonic::lahf: return {0, all_flags & ~OF};
 	// div and idiv leave the flags undefined but may stop with #DE, which shows those of the instruction before: they read them all.
 	case Mnemonic::div: case Mnemonic::idiv: return {0, all_flags};
+	// ZF alone.
+	case Mnemonic::cmpxchg8b: return {ZF, 0};
 	// ZF alone, and like div it may stop, with #GP.
 	case Mnemonic::cmpxchg16b: return {ZF, all_flags};
 	case Mnemonic::pcmpestri: case Mnemonic::pcmpestrm: case Mnemonic::pcmpistri: case Mnemonic::pcmpistrm: return {all_flags, 0};
@@ -271,7 +273,7 @@ bool supported(const Instruction &instruction)
 	case Mnemonic::pcmpgtq: case Mnemonic::crc32: case Mnemonic::popcnt:
 		return !instruction.lock;
 	case Mnemonic::cmpxchg: case Mnemonic::xadd: return first.kind == OperandKind::mem;
-	case Mnemonic::cmpxchg16b: return true;
+	case Mnemonic::cmpxchg8b: case Mnemonic::cmpxchg16b: return true;
 	case Mnemonic::imul: return !instruction.lock && (instruction.count == 1 || size >= 4);
 	case Mnemonic::mul: case Mnemonic::div: case Mnemonic::idiv: return !instruction.lock;
 	case Mnemonic::bt: return !instruction.lock;
@@ -855,6 +857,7 @@ private:
 	// A byte at [base] into or from reg, ordered as memory says.
 	void byte_access(uint8_t reg, uint8_t base, bool store, const Operand &memory);
 	void exchange(const Instruction &instruction);
+	void exchange_double(const Instruction &instruction);
 	void exchange_pair(const Instruction &instruction);
 	void push_value(uint8_t value);
 	void pop_value(uint8_t target);
@@ -3016,6 +3019,35 @@ void BlockTranslator::exchange(const Instruction &instruction)
 	write(second, s0);
 }
 
+void BlockTranslator::exchange_double(const Instruction &instruction)
+{
+	// cmpxchg8b, with lock or without: one CASAL of EDX:EAX in s0, which takes the old value, with ECX:EBX in s1.
+	const uint8_t rax_host = host_register[rax], rdx_host = host_register[rdx];
+	const Address at = address(instruction.operands[0], true);
+	if (at.base != address_register)
+		a.mov(address_register, at.base);
+	a.mov(s0, rax_host, false);
+	a.orr(s0, s0, rdx_host, Shift::lsl, 32);
+	a.mov(s1, host_register[rbx], false);
+	a.orr(s1, s1, host_register[rcx], Shift::lsl, 32);
+	a.mov(s3, s0);
+	const Assembler::Label split = a.label(), join = a.label();
+	branch_if_split(address_register, 8, split);
+	a.casal(s0, s1, address_register, 8);
+	a.b(join);
+	split_exit(split);
+	a.bind(join);
+	// ZF alone changes, as in exchange_pair.
+	a.eor(s3, s3, s0);
+	a.emit(0xdac01000u | uint32_t(s3) << 5 | s3); // clz
+	a.rmif(s3, 4, 0b0100);
+	// Not equal: EAX and EDX take the old value, zero-extended. Equal: all of RAX and RDX stays, as on an EPYC.
+	a.mov(s1, s0, false);
+	a.csel(rax_host, rax_host, s1, Cond::eq);
+	a.lsr_imm(s1, s0, 32);
+	a.csel(rdx_host, rdx_host, s1, Cond::eq);
+}
+
 void BlockTranslator::exchange_pair(const Instruction &instruction)
 {
 	// cmpxchg16b, with lock or without: one CASPAL (acquire and release, as cmpxchg's casal). Its operands are pairs of an even register
@@ -5148,6 +5180,7 @@ void BlockTranslator::translate(const Instruction &instruction)
 	case Mnemonic::sahf: flags_from_ah(); return;
 	case Mnemonic::stos: case Mnemonic::movs: string(instruction); return;
 	case Mnemonic::xchg: case Mnemonic::cmpxchg: case Mnemonic::xadd: exchange(instruction); return;
+	case Mnemonic::cmpxchg8b: exchange_double(instruction); return;
 	case Mnemonic::cmpxchg16b: exchange_pair(instruction); return;
 	case Mnemonic::movq: case Mnemonic::movd: case Mnemonic::movups: case Mnemonic::movupd: case Mnemonic::movaps:
 	case Mnemonic::movapd: case Mnemonic::movdqa: case Mnemonic::movdqu: case Mnemonic::movntps: case Mnemonic::movntpd:

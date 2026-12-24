@@ -33,6 +33,7 @@ enum class Mnemonic : uint16_t {
 	lea,
 	xchg,
 	cmpxchg,
+	cmpxchg8b,
 	cmpxchg16b,
 	xadd,
 	push,
