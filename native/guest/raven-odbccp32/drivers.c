@@ -277,3 +277,56 @@ BOOL WINAPI SQLRemoveTranslator(LPCSTR translator, LPDWORD usage)
 }
 
 /* ---- lists ---- */
+
+/* The length counts the zeros between the names and not the one that ends the list. */
+BOOL WINAPI SQLGetInstalledDriversW(LPWSTR out, WORD room, WORD *length)
+{
+	WCHAR *list;
+	int size;
+	clear_errors();
+	if (!out || room < 2)
+		return refuse(ODBC_ERROR_INVALID_BUFF_LEN);
+	if (!(list = take_memory(32768 * sizeof(WCHAR))))
+		return refuse(ODBC_ERROR_OUT_OF_MEM);
+	size = SQLGetPrivateProfileStringW(KIND_DRIVERS, NULL, NULL, list, 32768, L"ODBCINST.INI");
+	if (length)
+		*length = (WORD)size;
+	memcpy(out, list, min(size, room - 1) * sizeof(WCHAR));
+	out[min(size, room - 1)] = 0;
+	if (size >= room)
+		out[room - 2] = 0;
+	else if (!size)
+		out[1] = 0;
+	free_memory(list);
+	return size < room || refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
+}
+
+BOOL WINAPI SQLGetInstalledDrivers(LPSTR out, WORD room, WORD *length)
+{
+	WCHAR *const list = take_memory(32768 * sizeof(WCHAR));
+	WORD size = 0, bytes = 0;
+	BOOL done;
+	if (!list)
+		return refuse(ODBC_ERROR_OUT_OF_MEM);
+	done = SQLGetInstalledDriversW(list, 32767, &size);
+	if (done && !out)
+		done = refuse(ODBC_ERROR_INVALID_BUFF_LEN);
+	if (done && !narrow_into(list, size, out, room, &bytes))
+		done = refuse(ODBC_ERROR_OUTPUT_STRING_TRUNCATED);
+	if (length)
+		*length = bytes;
+	free_memory(list);
+	return done;
+}
+
+BOOL WINAPI SQLGetAvailableDriversW(LPCWSTR file, LPWSTR out, WORD room, WORD *length)
+{
+	(void)file;
+	return SQLGetInstalledDriversW(out, room, length);
+}
+
+BOOL WINAPI SQLGetAvailableDrivers(LPCSTR file, LPSTR out, WORD room, WORD *length)
+{
+	(void)file;
+	return SQLGetInstalledDrivers(out, room, length);
+}
