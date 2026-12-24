@@ -375,3 +375,52 @@ static IMFVideoSampleAllocatorCallbackVtbl notices_table = {notices_query, notic
 FACE_OF(allocator, IMFAsyncCallback, back, query)
 
 static HRESULT WINAPI back_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
+
+static HRESULT WINAPI back_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	allocator *const self = of_back(face);
+	IMFVideoSampleAllocatorNotify *listener;
+	IUnknown *object, *round = NULL;
+	HRESULT status;
+	if (FAILED(status = IMFAsyncResult_GetObject(result, &object)))
+		return status;
+	IMFAsyncResult_GetState(result, &round);
+	EnterCriticalSection(&self->lock);
+	if (round && round == self->round && self->free < self->count) {
+		self->samples[self->free++] = (IMFSample *)object;
+		object = NULL;
+	}
+	if ((listener = self->listener))
+		IMFVideoSampleAllocatorNotify_AddRef(listener);
+	LeaveCriticalSection(&self->lock);
+	if (object)
+		IUnknown_Release(object);
+	if (round)
+		IUnknown_Release(round);
+	if (listener) {
+		IMFVideoSampleAllocatorNotify_NotifyRelease(listener);
+		IMFVideoSampleAllocatorNotify_Release(listener);
+	}
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl back_table = {back_query, back_reference, back_release, back_parameters, back_invoke};
+
+EXPORT HRESULT WINAPI MFCreateVideoSampleAllocator(REFIID iid, void **out)
+{
+	allocator *self;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->allocator.lpVtbl = &allocator_table;
+	self->notices.lpVtbl = &notices_table;
+	self->back.lpVtbl = &back_table;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	status = query(self, iid, out);
+	release(self);
+	return status;
+}
