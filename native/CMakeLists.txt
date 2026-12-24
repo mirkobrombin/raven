@@ -9103,6 +9103,49 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_authz_x${width} COMMAND raven --run-process --execution=native ${authz_client})
                     set_tests_properties(native_authz_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # fontsub.dll, fonts with some of their characters only, and small libraries for what the machine tells or lacks, for each width.
+                set(small_source ${PROJECT_SOURCE_DIR}/native/guest/raven-small)
+                set(dhcpcsvc_libraries -liphlpapi -lws2_32)
+                set(avicap32_libraries -luser32)
+                foreach(library fontsub dhcpcsvc avicap32 ndfapi tdh)
+                    set(library_source ${small_source}/${library}.c)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
+                        DEPENDS ${library_source} VERBATIM)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cryptbase.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptbase.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/cryptbase.dll ${small_source}/cryptbase.def
+                    COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptbase.dll ${small_source}/cryptbase.def
+                    DEPENDS ${small_source}/cryptbase.def VERBATIM)
+                set(small_components)
+                foreach(library fontsub dhcpcsvc avicap32 ndfapi tdh cryptbase)
+                    list(APPEND small_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                endforeach()
+                add_custom_target(small_components ALL DEPENDS ${small_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${small_components})
+                foreach(width 64 32)
+                    set(fontsub_client ${CMAKE_CURRENT_BINARY_DIR}/fontsub-client${width}.exe)
+                    set(small_libraries_client ${CMAKE_CURRENT_BINARY_DIR}/small-libraries-client${width}.exe)
+                    add_custom_command(OUTPUT ${fontsub_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${fontsub_client} ${LOADER_SOURCES}/fontsub_client.c ${CMAKE_CURRENT_BINARY_DIR}/$<IF:$<EQUAL:${width},32>,x86/,>fontsub.dll -lkernel32 -lgcc
+                        DEPENDS small_components ${LOADER_SOURCES}/fontsub_client.c VERBATIM)
+                    add_custom_command(OUTPUT ${small_libraries_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${small_libraries_client} ${LOADER_SOURCES}/small_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -liphlpapi -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/small_libraries_client.c VERBATIM)
+                    add_custom_target(small_fixtures${width} ALL DEPENDS ${fontsub_client} ${small_libraries_client})
+                    add_test(NAME native_fontsub_x${width} COMMAND raven --run-process --execution=native ${fontsub_client})
+                    add_test(NAME native_small_libraries_x${width} COMMAND raven --run-process --execution=native ${small_libraries_client})
+                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # credui.dll, the questions for a user name and a password, for each width.
                 set(credui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-credui)
                 set(credui_sources ${credui_source}/dialog.c ${credui_source}/prompt.c ${credui_source}/pack.c ${credui_source}/console.c)
