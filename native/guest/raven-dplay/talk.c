@@ -186,3 +186,78 @@ static BOOL is_far_machine(const member *one) { return !one->group && !one->awai
 
 /* Whether the host has to pass on what this machine says to others. */
 static BOOL through_host(const session *self) { return (self->about.dwFlags & DPSESSION_MULTICASTSERVER) && !self->hosting; }
+
+/* Asks the host to pass a message on to a group. */
+static HRESULT send_through_host(session *self, const letter *what, DWORD group, DWORD from, BOOL surely)
+{
+	const member *const host = member_of(self, self->host);
+	letter outer;
+	if (!host || what->failed)
+		return host ? DPERR_OUTOFMEMORY : DPERR_NOCONNECTION;
+	start_letter(&outer, surely ? FORWARD_SURELY : FORWARD);
+	put_number(&outer, group);
+	put_number(&outer, from);
+	put_number(&outer, 20);
+	put(&outer, what->bytes + HEAD, what->size - HEAD);
+	return send_to_member(self, &outer, host, surely);
+}
+
+HRESULT send_to_all(session *self, letter *what)
+{
+	HRESULT status = DP_OK;
+	const member *one;
+	if (what->failed)
+		status = DPERR_OUTOFMEMORY;
+	else if (through_host(self))
+		status = send_through_host(self, what, 0, self->own, TRUE);
+	else
+		for (one = self->members; one; one = one->next)
+			if (is_far_machine(one))
+				post(self, what, one->places, TRUE);
+	give_back(what->bytes);
+	what->bytes = NULL;
+	return status;
+}
+
+/* ---- the messages of players ---- */
+
+static void put_message(session *self, letter *what, DWORD from, DWORD to, const void *bytes, DWORD size, BOOL surely, WORD command)
+{
+	const BOOL named = !(self->about.dwFlags & DPSESSION_NOMESSAGEID);
+	if (command == CHAT) {
+		start_letter(what, CHAT);
+		put_number(what, from);
+		put_number(what, to);
+		put_number(what, surely ? DPSEND_GUARANTEED : 0);
+		put_number(what, size ? 24 : 0);
+		put(what, bytes, size);
+		return;
+	}
+	/* What would look like a message of the system goes inside of one. */
+	if (command == WRAPPED || (named ? from : size >= 4 ? *(const DWORD UNALIGNED *)bytes : 0) == SIGNATURE)
+		start_letter(what, WRAPPED);
+	else
+		start_letter(what, 0);
+	if (named) {
+		put_number(what, from);
+		put_number(what, to);
+	}
+	put(what, bytes, size);
+}
+
+/* Gives a message to the players of this machine it is for. */
+static void hand_over(session *self, DWORD from, DWORD to, const void *bytes, DWORD size, DWORD flags, WORD command)
+{
+	envelope message = {.from = from, .data = {{(BYTE *)bytes, size}}};
+	const member *const group = to ? group_of(self, to) : NULL;
+	member *one, *next;
+	if (command == CHAT)
+		message = (envelope){.kind = DPSYS_CHAT, .id = from, .other = to, .type = group || !to, .flags = flags, .names = {(WCHAR *)bytes}};
+	for (one = self->members; one; one = next) {
+		next = one->next;
+		if (one->group || (one->flags & (IS_LOCAL | IS_SYSTEM)) != IS_LOCAL || (one->id == from && to != from))
+			continue;
+		if (!to || one->id == to || (group && has_id(&group->players, one->id)))
+			deliver(self, &message, one->id);
+	}
+}
