@@ -889,3 +889,90 @@ static void *global_of(performance *self, REFGUID type, DWORD *size)
 		return *size = sizeof self->auto_download, &self->auto_download;
 	return NULL;
 }
+
+static HRESULT WINAPI performance_global(IDirectMusicPerformance8 *self, REFGUID type, void *param, DWORD size)
+{
+	DWORD whole;
+	const void *kept;
+	if (!type || !param)
+		return E_POINTER;
+	if (!(kept = global_of(of_performance(self), type, &whole)) || size < whole)
+		return E_INVALIDARG;
+	memcpy(param, kept, whole);
+	return S_OK;
+}
+
+static HRESULT WINAPI performance_set_global(IDirectMusicPerformance8 *face, REFGUID type, void *param, DWORD size)
+{
+	performance *const self = of_performance(face);
+	DWORD whole;
+	void *kept;
+	if (!type || !param)
+		return E_POINTER;
+	if (!(kept = global_of(self, type, &whole)) || size < whole)
+		return E_INVALIDARG;
+	if (kept == &self->master_tempo && !(*(float *)param >= DMUS_MASTERTEMPO_MIN && *(float *)param <= DMUS_MASTERTEMPO_MAX))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (kept == &self->master_tempo && self->ready) {
+		/* What has been played stays where it was: the new speed counts from now on. */
+		const MUSIC_TIME now = music_now(self);
+		const double tempo = tempo_at(self, now, NULL);
+		self->tempos[0].time = to_reference(self, now);
+		self->tempos[0].music = now;
+		memcpy(kept, param, whole);
+		while (self->tempo_count > 1 && self->tempos[1].music <= now)
+			memmove(&self->tempos[1], &self->tempos[2], (--self->tempo_count - 1) * sizeof *self->tempos);
+		set_tempo(self, now, tempo, 0);
+	} else {
+		memcpy(kept, param, whole);
+	}
+	if (kept == &self->master_volume)
+		apply_volumes(self, 0);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* ---- harmony ---- */
+
+static HRESULT WINAPI performance_to_value(IDirectMusicPerformance8 *self, BYTE note, DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, WORD *out)
+{
+	(void)self;
+	if (!out || (!chord && mode != DMUS_PLAYMODE_NONE))
+		return E_POINTER;
+	return note > 127 ? E_INVALIDARG : value_of(note, chord, mode, level, out);
+}
+
+static HRESULT WINAPI performance_to_note(IDirectMusicPerformance8 *self, WORD value, DMUS_CHORD_KEY *chord, BYTE mode, BYTE level, BYTE *out)
+{
+	(void)self;
+	return !out || (!chord && mode != DMUS_PLAYMODE_NONE) ? E_POINTER : note_of(value, chord, mode, level, out);
+}
+
+/* ---- audio paths ---- */
+
+static HRESULT WINAPI performance_init_audio(IDirectMusicPerformance8 *face, IDirectMusic **music, IDirectSound **output, HWND window, DWORD type,
+	DWORD channels, DWORD flags, DMUS_AUDIOPARAMS *params)
+{
+	performance *const self = of_performance(face);
+	HRESULT status = start_performance(self, music, output ? *output : NULL, window);
+	(void)flags;
+	if (FAILED(status))
+		return status;
+	if (output && !*output) {
+		*output = self->output;
+		IDirectSound_AddRef(*output);
+	}
+	if (params) {
+		params->dwValidData &= DMUS_AUDIOPARAMS_FEATURES | DMUS_AUDIOPARAMS_VOICES | DMUS_AUDIOPARAMS_SAMPLERATE | DMUS_AUDIOPARAMS_DEFAULTSYNTH;
+		params->dwSampleRate = 44100;
+	}
+	if (!type)
+		return S_OK;
+	EnterCriticalSection(&self->lock);
+	status = new_path(self, type, channels, TRUE, &self->usual);
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status))
+		performance_close(face);
+	return status;
+}
