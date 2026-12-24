@@ -161,3 +161,57 @@ static int describe_driver(const WCHAR *driver, WCHAR *out, int size)
 	out[used] = 0;
 	return used;
 }
+
+static SQLRETURN next_driver(SQLHENV given, SQLUSMALLINT direction, void *name, SQLSMALLINT room, SQLSMALLINT *length, void *about, SQLSMALLINT about_room,
+	SQLSMALLINT *about_length, BOOL wide)
+{
+	environment *const self = enter(given, SQL_HANDLE_ENV);
+	WCHAR driver[MAX_PATH], text[2048];
+	const WCHAR *from;
+	BOOL whole, one_whole;
+	SQLINTEGER size;
+	char *bytes = about;
+	int used = 0, unit = wide ? sizeof(WCHAR) : 1;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!self->version)
+		return fail(&self->base, SEQUENCE);
+	if (room < 0 || about_room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	if (direction == SQL_FETCH_FIRST)
+		self->source = 0;
+	else if (direction != SQL_FETCH_NEXT)
+		return fail(&self->base, BAD_DIRECTION);
+	if (!read_list(2, self->source, driver, ARRAYSIZE(driver), text, ARRAYSIZE(text))) {
+		self->source = 0;
+		return leave(&self->base, SQL_NO_DATA);
+	}
+	++self->source;
+	size = put_text(driver, name, room, wide, &whole);
+	if (length)
+		*length = (SQLSMALLINT)size;
+	describe_driver(driver, text, ARRAYSIZE(text));
+	/* One text after the other, with a zero more after the last. */
+	for (from = text; *from; from += lstrlenW(from) + 1) {
+		const int left = about_room - used - 1;
+		used += put_text(from, about && left > 0 ? bytes + used * unit : NULL, left, wide, &one_whole) + 1;
+		whole = whole && one_whole && (!about || left > 0);
+	}
+	if (about && about_room > 0)
+		ZeroMemory(bytes + min(used, about_room - 1) * unit, unit);
+	if (about_length)
+		*about_length = (SQLSMALLINT)used;
+	return whole ? leave(&self->base, SQL_SUCCESS) : warn(&self->base, CUT_TEXT);
+}
+
+SQLRETURN SQL_API SQLDrivers(SQLHENV given, SQLUSMALLINT direction, SQLCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLCHAR *about,
+	SQLSMALLINT about_room, SQLSMALLINT *about_length)
+{
+	return next_driver(given, direction, name, room, length, about, about_room, about_length, FALSE);
+}
+
+SQLRETURN SQL_API SQLDriversW(SQLHENV given, SQLUSMALLINT direction, SQLWCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLWCHAR *about,
+	SQLSMALLINT about_room, SQLSMALLINT *about_length)
+{
+	return next_driver(given, direction, name, room, length, about, about_room, about_length, TRUE);
+}
