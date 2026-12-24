@@ -191,3 +191,95 @@ static HRESULT get_signature(track *self, REFGUID type, MUSIC_TIME time, MUSIC_T
 	out->wGridsPerBeat = item->wGridsPerBeat;
 	return S_OK;
 }
+
+static HRESULT set_signature(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	const DMUS_TIMESIGNATURE *const from = param;
+	DMUS_IO_TIMESIGNATURE_ITEM made = {.lTime = time}, *item;
+	if (same(type, &GUID_DisableTimeSig) || same(type, &GUID_EnableTimeSig)) {
+		self->off = same(type, &GUID_DisableTimeSig);
+		return S_OK;
+	}
+	if (!from)
+		return E_POINTER;
+	made.bBeatsPerMeasure = from->bBeatsPerMeasure;
+	made.bBeat = from->bBeat;
+	made.wGridsPerBeat = from->wGridsPerBeat;
+	if ((item = item_at(self, time, NULL)) && item->lTime == time) {
+		*item = made;
+		return S_OK;
+	}
+	return put_item(self, &made);
+}
+
+static const GUID *const signature_params[] = {&GUID_TimeSignature, &GUID_DisableTimeSig, &GUID_EnableTimeSig, NULL};
+const track_kind signature_kind = {.kind = {.identity = &CLSID_DirectMusicTimeSigTrack, .load = load_signature}, .size = sizeof(DMUS_IO_TIMESIGNATURE_ITEM),
+	.lasting = TRUE, .leading = TRUE, .play = play_signature, .params = signature_params, .get = get_signature, .set = set_signature};
+
+/* ---- exclusive messages ---- */
+
+typedef struct {
+	MUSIC_TIME time;
+	DWORD channel, size;
+	BYTE *data;
+} exclusive_item;
+
+static HRESULT load_exclusive(thing *thing, const chunk *whole, IDirectMusicLoader *loader)
+{
+	track *const self = (track *)thing;
+	DWORD at = 0;
+	(void)loader;
+	if (whole->name != DMUS_FOURCC_SYSEX_TRACK)
+		return DMUS_E_CHUNKNOTFOUND;
+	clear_items(self);
+	while (whole->size - at >= sizeof(DMUS_IO_SYSEX_ITEM)) {
+		DMUS_IO_SYSEX_ITEM header;
+		exclusive_item item = {0};
+		memcpy(&header, whole->data + at, sizeof header);
+		at += sizeof header;
+		if (header.dwSysExLength > whole->size - at || !(item.data = LocalAlloc(LMEM_FIXED, header.dwSysExLength + 1)))
+			return DMUS_E_INVALIDCHUNK;
+		memcpy(item.data, whole->data + at, header.dwSysExLength);
+		at += header.dwSysExLength;
+		item.time = header.mtTime;
+		item.channel = header.dwPChannel;
+		item.size = header.dwSysExLength;
+		put_item(self, &item);
+	}
+	return S_OK;
+}
+
+static void play_exclusive(track *self, const void *from, MUSIC_TIME at, const playing *how)
+{
+	const exclusive_item *const item = from;
+	DMUS_SYSEX_PMSG *const message = track_message(how->state, DMUS_PMSGT_SYSEX, sizeof *message + item->size, how->id, how->offset + at, item->channel);
+	(void)self;
+	if (message) {
+		message->dwLen = item->size;
+		memcpy(message->abData, item->data, item->size);
+	}
+	send_or_drop(how, message);
+}
+
+static BOOL keep_exclusive(void *from)
+{
+	exclusive_item *const item = from;
+	const BYTE *const data = item->data;
+	if (!(item->data = LocalAlloc(LMEM_FIXED, item->size + 1)))
+		return FALSE;
+	memcpy(item->data, data, item->size);
+	return TRUE;
+}
+
+static void drop_exclusive(void *item) { LocalFree(((exclusive_item *)item)->data); }
+
+const track_kind exclusive_kind = {.kind = {.identity = &CLSID_DirectMusicSysExTrack, .load = load_exclusive}, .size = sizeof(exclusive_item),
+	.play = play_exclusive, .keep = keep_exclusive, .drop = drop_exclusive};
+
+/* ---- words ---- */
+
+typedef struct {
+	MUSIC_TIME time;
+	DWORD flags;
+	WCHAR *text;
+} lyric_item;
