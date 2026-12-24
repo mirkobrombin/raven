@@ -94,3 +94,13 @@ WCHAR *text_of(const BYTE *bytes, DWORD size)
 		memcpy(made, bytes, size & ~1u);
 	return made;
 }
+
+void *copy_bytes(const void *bytes, DWORD size)
+{
+	void *const made = bytes && size ? make_room(size) : NULL;
+	if (made)
+		memcpy(made, bytes, size);
+	return made;
+}
+
+WCHAR *copy_text(const WCHAR *text) { return copy_bytes(text, text_size(text)); }
