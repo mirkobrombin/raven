@@ -192,3 +192,100 @@ static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type)
 	const pin *const input = self->owner->pins[0];
 	return input->peer && same_type(type, &input->type);
 }
+
+/* The samples stay in the buffers of the filter above. */
+static void output_buffers(pin *self, ALLOCATOR_PROPERTIES *wanted)
+{
+	const pin *const input = self->owner->pins[0];
+	if (!input->allocator || FAILED(IMemAllocator_GetProperties(input->allocator, wanted)))
+		*wanted = (ALLOCATOR_PROPERTIES){1, max(input->type.lSampleSize, 1), 1, 0};
+}
+
+static HRESULT output_query(pin *self, REFIID iid, void **out)
+{
+	return same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition) ? IUnknown_QueryInterface(grabber_of(self)->seeking, iid, out) : E_NOINTERFACE;
+}
+
+static const pin_class input_class = {.accepts = input_accepts, .receive = grabber_receive, .ended = grabber_ended, .flush = grabber_flush,
+	.segment = grabber_segment};
+static const pin_class output_class = {.accepts = output_accepts, .offer = output_offer, .buffers = output_buffers, .query = output_query};
+
+/* ---- the filter ---- */
+
+static HRESULT grabber_query(filter *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_ISampleGrabber))
+		return E_NOINTERFACE;
+	*out = &((grabber *)self)->grab;
+	reference_filter(self);
+	return S_OK;
+}
+
+static HRESULT grabber_pause(filter *self)
+{
+	((grabber *)self)->done = FALSE;
+	self->pins[0]->ended = FALSE;
+	return S_OK;
+}
+
+static void grabber_destroy(filter *self)
+{
+	grabber *const mine = (grabber *)self;
+	if (mine->callback)
+		ISampleGrabberCB_Release(mine->callback);
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	clear_type(&mine->wanted);
+	LocalFree(mine->kept);
+	DeleteCriticalSection(&mine->lock);
+}
+
+static const filter_class grabber_class = {.pause = grabber_pause, .query = grabber_query, .destroy = grabber_destroy};
+
+HRESULT new_grabber(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	grabber *const made = (grabber *)make_filter(sizeof *made, identity, &grabber_class);
+	pin *input;
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->grab.lpVtbl = &grab_table;
+	InitializeCriticalSection(&made->lock);
+	input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, L"In", &input_class);
+	if (input && add_pin(&made->filter, sizeof *input, PINDIR_OUTPUT, L"Out", &output_class))
+		make_pass_through((IUnknown *)&made->filter.pins[1]->face, &input->face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
+
+/* ---- the renderer that shows nothing ---- */
+
+typedef struct {
+	filter filter;
+	IAMFilterMiscFlags flags;
+	IUnknown *seeking;
+	pacer pace;
+} sink;
+
+static ULONG reference_sink(sink *self) { return reference_filter(&self->filter); }
+static ULONG release_sink(sink *self) { return release_filter(&self->filter); }
+static HRESULT query_sink(sink *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+
+FACE_OF(sink, IAMFilterMiscFlags, flags, query_sink, reference_sink, release_sink)
+static ULONG WINAPI flags_get(IAMFilterMiscFlags *self) { return (void)self, AM_FILTER_MISC_FLAGS_IS_RENDERER; }
+static IAMFilterMiscFlagsVtbl flags_table = {flags_query, flags_reference, flags_release, flags_get};
+
+static BOOL sink_accepts(pin *self, const AM_MEDIA_TYPE *type) { return (void)self, (void)type, TRUE; }
+
+static HRESULT sink_receive(pin *self, IMediaSample *sample)
+{
+	pacer *const pace = &((sink *)self->owner)->pace;
+	REFERENCE_TIME start = 0, stop = pace->until;
+	IMediaSample_GetTime(sample, &start, &stop);
+	pace->until = stop;
+	SetEvent(pace->ready);
+	return wait_pace(pace, self, start);
+}
+
+static HRESULT sink_ended(pin *self) { return end_pace(&((sink *)self->owner)->pace, self), S_OK; }
+static void sink_flush(pin *self, BOOL begins) { flush_pace(&((sink *)self->owner)->pace, begins); }
+static const pin_class sink_pin = {.accepts = sink_accepts, .receive = sink_receive, .ended = sink_ended, .flush = sink_flush};
