@@ -424,3 +424,87 @@ void engine_exclusive(engine *self, REFERENCE_TIME time, DWORD group, const BYTE
 	}
 	LeaveCriticalSection(&self->lock);
 }
+
+void engine_wave(engine *self, DWORD group, DWORD channel, const wave_start *start)
+{
+	event *made;
+	EnterCriticalSection(&self->lock);
+	if ((made = place_event(self, start->time, group))) {
+		made->type = wave_on;
+		made->channel = channel & 15;
+		made->start = *start;
+		InterlockedIncrement(&start->sound->references);
+	}
+	LeaveCriticalSection(&self->lock);
+}
+
+void engine_stop_wave(engine *self, REFERENCE_TIME time, DWORD name)
+{
+	event *made;
+	EnterCriticalSection(&self->lock);
+	if ((made = place_event(self, time, 1))) {
+		made->type = wave_off;
+		made->message = name;
+	}
+	LeaveCriticalSection(&self->lock);
+}
+
+static void play_event(engine *self, event *event)
+{
+	UINT index;
+	switch (event->type) {
+	case short_message: short_event(self, event->group, event->message); break;
+	case long_message:
+		if (synth_for(self, event->group))
+			synth_exclusive(self->synths[event->group], event->data, event->message);
+		LocalFree(event->data);
+		break;
+	case wave_on:
+		start_wave(self, event);
+		drop_sound(event->start.sound);
+		break;
+	case wave_off:
+		for (index = 0; index < VOICES; ++index)
+			if (self->voices[index].sound && self->voices[index].name == event->message)
+				self->voices[index].stage = release;
+		break;
+	}
+}
+
+void engine_silence(engine *self)
+{
+	UINT index;
+	EnterCriticalSection(&self->lock);
+	drop_events(self);
+	for (index = 0; index < VOICES; ++index)
+		end_voice(&self->voices[index]);
+	for (index = 0; index < GROUPS; ++index)
+		if (self->synths[index])
+			synth_silence(self->synths[index], TRUE);
+	LeaveCriticalSection(&self->lock);
+}
+
+void engine_volume(engine *self, float gain, float seconds)
+{
+	EnterCriticalSection(&self->lock);
+	self->wanted = gain;
+	self->step = (gain - self->gain) / max(seconds * (float)self->rate, 1.0f);
+	LeaveCriticalSection(&self->lock);
+}
+
+UINT engine_voices(engine *self)
+{
+	UINT index, count = 0;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < VOICES; ++index)
+		count += self->voices[index].sound != NULL;
+	for (index = 0; index < GROUPS; ++index)
+		count += self->synths[index] && synth_sounding(self->synths[index]);
+	LeaveCriticalSection(&self->lock);
+	return count;
+}
+
+/* ---- sound ---- */
+
+/* What a loudness falls by from one frame to the next to be 96 decibels down after some seconds. */
+static float fall_over(const engine *self, float seconds) { return power_of_two(-16.0f / max(seconds * (float)self->rate, 1.0f)); }
