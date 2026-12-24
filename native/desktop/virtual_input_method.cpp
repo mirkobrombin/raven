@@ -85,3 +85,64 @@ bool wait(wl_display *display, std::chrono::milliseconds time, Ready ready)
 }
 
 }
+
+int main(int argc, char **argv)
+{
+	using namespace std::chrono_literals;
+	wl_display *display = wl_display_connect(nullptr);
+	if (!display) {
+		std::cerr << "no compositor to connect to\n";
+		return 1;
+	}
+	State state;
+	static const wl_registry_listener registry_listener{global, global_gone};
+	wl_registry *registry = wl_display_get_registry(display);
+	wl_registry_add_listener(registry, &registry_listener, &state);
+	wl_display_roundtrip(display);
+	if (!state.manager || !state.seat) {
+		std::cerr << "the compositor takes no input methods\n";
+		return 1;
+	}
+	wl_proxy *method = wl_proxy_marshal_flags(state.manager, 0, &method_interface, 1, 0, state.seat, nullptr);
+	static MethodListener listener{
+		[](void *data, wl_proxy *) { static_cast<State *>(data)->next = true; },
+		[](void *data, wl_proxy *) { static_cast<State *>(data)->next = false; },
+		[](void *, wl_proxy *, const char *, uint32_t, uint32_t) {}, [](void *, wl_proxy *, uint32_t) {},
+		[](void *, wl_proxy *, uint32_t, uint32_t) {},
+		[](void *data, wl_proxy *) {
+			auto &self = *static_cast<State *>(data);
+			self.active = self.next;
+			++self.done;
+		},
+		[](void *data, wl_proxy *) { static_cast<State *>(data)->unavailable = true; }};
+	wl_proxy_add_listener(method, reinterpret_cast<void (**)(void)>(&listener), &state);
+	wl_display_roundtrip(display);
+	std::cout << "ready" << std::endl;
+	for (int index = 1; index < argc; ++index) {
+		const std::string step = argv[index];
+		bool well = !state.unavailable;
+		if (step == "on" || step == "off") {
+			well = well && wait(display, 20s, [&] { return state.active == (step == "on"); });
+		} else {
+			well = well && state.active;
+			if (step.starts_with("compose=")) {
+				char *rest = nullptr;
+				const auto begin = int32_t(std::strtol(step.c_str() + 8, &rest, 10));
+				const auto end = int32_t(std::strtol(rest + 1, &rest, 10));
+				wl_proxy_marshal_flags(method, request_set_preedit, nullptr, 1, 0, rest + 1, begin, end);
+			} else {
+				wl_proxy_marshal_flags(method, request_commit_string, nullptr, 1, 0, step.c_str() + step.find('=') + 1);
+			}
+			wl_proxy_marshal_flags(method, request_commit, nullptr, 1, 0, state.done);
+		}
+		if (!well) {
+			std::cerr << "cannot do " << step << (state.unavailable ? ": there is another input method" : "") << '\n';
+			return 1;
+		}
+		std::cout << step << std::endl;
+		// The time a program has to answer, as it has between the keys of a person.
+		wait(display, 500ms, [] { return false; });
+	}
+	wl_display_disconnect(display);
+	return 0;
+}
