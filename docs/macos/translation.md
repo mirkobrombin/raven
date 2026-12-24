@@ -672,17 +672,21 @@ its cost per instruction matters far more there than for x64.
 
 ## Limits of the current core
 
-- **Not translated yet:**
-  - AVX, and SSE3 and later (SSE and SSE2 on XMM registers are translated: [sse.md](sse.md));
-  - the x87 transcendental instructions, fbld and fbstp (the rest of x87 runs in a software core: [x87.md](x87.md));
-  - string instructions and `rep`;
-  - `mul`/`div`, `bt*`, rotates, `pushf`/`popf`;
-  - 16-bit push and pop;
-  - narrow `adc`/`sbb`;
-  - narrow shifts by `cl` or beyond their width;
-  - `cmovp`.
-  
-  Each ends the block with an `unsupported` exit that names the instruction's address.
+- **Not translated yet** (PROVEN at `a80120b0` by asking `translates()` about one encoding of each; what is translated is in
+  [sse.md](sse.md), [avx.md](avx.md), [integer-gaps.md](integer-gaps.md) and [x87.md](x87.md)):
+  - integer: `cmpxchg8b`, `shld` and `shrd`, `bswap`, `movbe`, `movnti`, `adcx`, 16-bit `push`, `pop`, `pushf`, `tzcnt` and `lzcnt`,
+    8- and 16-bit shifts by an immediate beyond their width, `cmovp` and `cmovnp`;
+  - control flow and flags: `jrcxz`, `jecxz`, `loop`, `enter`, `clc`, `stc`, `cmc`;
+  - strings: `scas`, `cmps`, `lods`, `xlat`, and `stos` and `movs` with a 32-bit address;
+  - fences and hints: `mfence`, `lfence`, `sfence`, `clflush`, the prefetches of `0F 18`;
+  - `rdtsc`, `rdtscp`, `rdrand`, RTM;
+  - MMX, and the forms of SSE to SSSE3 on MMX registers;
+  - `fxsave`, `fxrstor`, `xsaveopt`, `xsavec`;
+  - the x87 transcendental instructions, `fbld` and `fbstp`;
+  - F16C, AES-NI, PCLMULQDQ, SHA and AVX-512.
+
+  Each ends the block with an `unsupported` exit that names the instruction's address. The list is of what was asked, not of the whole
+  instruction set.
 - **Native thunks:** integer arguments only, up to eight. They store XMM0 to XMM15 and MXCSR in CpuState, run the function with the
   host's FPCR and load XMM6 to XMM15 back after it ([sse.md](sse.md)).
 - **Threads:** one guest thread. The dispatcher, block maps and invalidation take no locks. Multi-threading needs:
