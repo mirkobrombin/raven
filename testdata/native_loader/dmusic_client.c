@@ -191,3 +191,73 @@ static HRESULT load(REFCLSID class, REFIID iid, void **out)
 }
 
 /* ---- the checks ---- */
+
+static int check_midi(void)
+{
+	/* Three beats of 96 parts at 240 a minute, in three quarters, with program 40. */
+	static const BYTE midi[] = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 'M', 'T', 'r', 'k', 0, 0, 0, 43, 0, 0xff, 0x51, 3, 3, 0xd0, 0x90, 0, 0xff, 0x58,
+		4, 3, 2, 24, 8, 0, 0xc0, 40, 0, 0x90, 60, 100, 96, 60, 0, 0, 64, 100, 96, 0x80, 64, 0, 0, 0x90, 67, 100, 96, 67, 0, 0, 0xff, 0x2f, 0};
+	IDirectMusicSegment8 *segment;
+	DMUS_TIMESIGNATURE signature = {0};
+	DMUS_TEMPO_PARAM tempo = {0};
+	MUSIC_TIME length = 0, start = 0;
+	REFERENCE_TIME first, second;
+	int line;
+	size = 0;
+	put(midi, sizeof midi);
+	CHECK(load(&CLSID_DirectMusicSegment, &IID_IDirectMusicSegment8, (void **)&segment) == S_OK);
+	CHECK(IDirectMusicSegment8_GetLength(segment, &length) == S_OK && length == 3 * DMUS_PPQ);
+	CHECK(IDirectMusicSegment8_GetParam(segment, &GUID_TempoParam, ~0u, 0, 0, NULL, &tempo) == S_OK && tempo.dblTempo == 240.0);
+	CHECK(IDirectMusicSegment8_GetParam(segment, &GUID_TimeSignature, ~0u, 0, 0, NULL, &signature) == S_OK);
+	CHECK(signature.bBeatsPerMeasure == 3 && signature.bBeat == 4);
+	CHECK(IDirectMusicSegment8_SetParam(segment, &GUID_StandardMIDIFile, ~0u, 0, 0, performance) == S_OK);
+	CHECK(IDirectMusicSegment8_Download(segment, (IUnknown *)performance) == S_OK);
+	if ((line = play(segment, 0, &start)))
+		return line;
+	CHECK(note_count == 3 && patch_count == 1);
+	CHECK(notes[0].note == 60 && notes[1].note == 64 && notes[2].note == 67);
+	CHECK(notes[0].time == start && notes[1].time == start + DMUS_PPQ && notes[2].time == start + 2 * DMUS_PPQ);
+	/* A beat was a quarter of a second. */
+	CHECK(IDirectMusicPerformance8_MusicToReferenceTime(performance, notes[0].time, &first) == S_OK);
+	CHECK(IDirectMusicPerformance8_MusicToReferenceTime(performance, notes[1].time, &second) == S_OK);
+	CHECK(second - first > 2480000 && second - first < 2520000);
+	IDirectMusicSegment8_Release(segment);
+	return 0;
+}
+
+static int check_wave(void)
+{
+	WCHAR folder[MAX_PATH], path[MAX_PATH], name[32], missing[] = L"raven-none.wav";
+	IDirectMusicSegment8 *segment, *again;
+	IDirectMusicObject *object;
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about};
+	HANDLE out;
+	DWORD written;
+	MUSIC_TIME start;
+	int line;
+	size = 0;
+	put_wave("RIFF", RATE / 4);
+	CHECK(GetTempPathW(MAX_PATH, folder));
+	wsprintfW(name, L"raven-saw-%u.wav", GetCurrentProcessId());
+	lstrcpyW(path, folder);
+	lstrcatW(path, name);
+	CHECK((out = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL)) != INVALID_HANDLE_VALUE);
+	CHECK(WriteFile(out, file, size, &written, NULL) && written == size && CloseHandle(out));
+	CHECK(IDirectMusicLoader8_SetSearchDirectory(loader, &GUID_DirectMusicAllTypes, folder, FALSE) == S_OK);
+	CHECK(IDirectMusicLoader8_LoadObjectFromFile(loader, &CLSID_DirectMusicSegment, &IID_IDirectMusicSegment8, missing, (void **)&segment) == DMUS_E_LOADER_FAILEDOPEN);
+	CHECK(IDirectMusicLoader8_LoadObjectFromFile(loader, &CLSID_DirectMusicSegment, &IID_IDirectMusicSegment8, name, (void **)&segment) == S_OK);
+	/* The loader keeps what it has read until it is told to forget it. */
+	CHECK(IDirectMusicLoader8_LoadObjectFromFile(loader, &CLSID_DirectMusicSegment, &IID_IDirectMusicSegment8, name, (void **)&again) == S_OK && again == segment);
+	IDirectMusicSegment8_Release(again);
+	CHECK(IDirectMusicLoader8_EnumObject(loader, &CLSID_DirectMusicSegment, 0, &about) == S_OK && about.dwValidData & DMUS_OBJ_LOADED);
+	CHECK(IDirectMusicSegment8_QueryInterface(segment, &IID_IDirectMusicObject, (void **)&object) == S_OK);
+	CHECK(IDirectMusicLoader8_ReleaseObject(loader, object) == S_OK && IDirectMusicLoader8_ReleaseObject(loader, object) == S_FALSE);
+	IDirectMusicObject_Release(object);
+	CHECK(IDirectMusicSegment8_Download(segment, (IUnknown *)performance) == S_OK);
+	if ((line = play(segment, DMUS_SEGF_SECONDARY, &start)))
+		return line;
+	CHECK(!note_count);
+	IDirectMusicSegment8_Release(segment);
+	CHECK(DeleteFileW(path));
+	return 0;
+}
