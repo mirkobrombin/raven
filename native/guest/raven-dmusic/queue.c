@@ -265,3 +265,91 @@ HRESULT stamp_message(performance *self, DMUS_PMSG *public)
 	public->dwFlags |= public->dwType == DMUS_PMSGT_NOTIFICATION || public->dwType == DMUS_PMSGT_STOP ? DMUS_PMSGF_TOOL_ATTIME : DMUS_PMSGF_TOOL_QUEUE;
 	return S_OK;
 }
+
+/* A channel of a state is one of the channels of the path that the state plays on. */
+static void place_message(performance *self, message *one)
+{
+	const state *const state = one->placed ? NULL : state_of_track(self, one->public.dwVirtualTrackID);
+	one->placed = TRUE;
+	if (state && state->path && state->path->first && one->public.dwPChannel < state->path->blocks * 16)
+		one->public.dwPChannel += state->path->first * 16;
+}
+
+HRESULT send_message(performance *self, DMUS_PMSG *public)
+{
+	message *const one = of_message(public);
+	message **place = &self->queue;
+	if (!(public->dwFlags & (DMUS_PMSGF_REFTIME | DMUS_PMSGF_MUSICTIME)))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (!self->ready) {
+		LeaveCriticalSection(&self->lock);
+		return DMUS_E_NO_MASTER_CLOCK;
+	}
+	if (!(public->dwFlags & DMUS_PMSGF_REFTIME))
+		public->rtTime = to_reference(self, public->mtTime);
+	else if (!(public->dwFlags & DMUS_PMSGF_MUSICTIME))
+		public->mtTime = to_music(self, public->rtTime);
+	public->dwFlags |= DMUS_PMSGF_REFTIME | DMUS_PMSGF_MUSICTIME;
+	place_message(self, one);
+	if (!public->pTool && !(public->dwFlags & (DMUS_PMSGF_TOOL_IMMEDIATE | DMUS_PMSGF_TOOL_QUEUE | DMUS_PMSGF_TOOL_ATTIME)))
+		stamp_message(self, public);
+	/* What is made after a change of the tempo counts on it already. */
+	if (public->dwType == DMUS_PMSGT_TEMPO && !public->pTool) {
+		set_tempo(self, public->mtTime, ((DMUS_TEMPO_PMSG *)public)->dblTempo, public->dwVirtualTrackID);
+		LeaveCriticalSection(&self->lock);
+		drop_message(public);
+		return S_OK;
+	}
+	one->due = public->dwFlags & DMUS_PMSGF_TOOL_IMMEDIATE ? 0 :
+		public->dwFlags & DMUS_PMSGF_TOOL_ATTIME ? public->rtTime : public->rtTime - (REFERENCE_TIME)self->bumper * 10000 - LATENCY;
+	while (*place && (*place)->due <= one->due)
+		place = &(*place)->next;
+	one->next = *place;
+	*place = one;
+	if (self->queue == one)
+		SetEvent(self->wake);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+void flush_state(performance *self, const state *state, MUSIC_TIME after)
+{
+	message **place = &self->queue, *one;
+	DWORD index;
+	const DWORD first = state->count ? state->tracks[0].id : 0;
+	while ((one = *place)) {
+		DMUS_PMSG *const public = &one->public;
+		const BOOL sounds = public->dwType == DMUS_PMSGT_NOTE && !(((DMUS_NOTE_PMSG *)public)->bFlags & DMUS_NOTEF_NOTEON);
+		if (!first || public->dwVirtualTrackID - first >= state->count || public->mtTime < after || public->dwType == DMUS_PMSGT_NOTIFICATION) {
+			place = &one->next;
+			continue;
+		}
+		*place = one->next;
+		if (!sounds) {
+			drop_message(public);
+			continue;
+		}
+		/* The end of a note that sounds comes earlier instead. */
+		public->mtTime = after;
+		public->rtTime = to_reference(self, after);
+		one->due = 0;
+		one->next = self->queue;
+		self->queue = one;
+		if (place == &self->queue)
+			place = &one->next;
+	}
+	for (index = self->tempo_count; index > 1; --index)
+		if (self->tempos[index - 1].music >= after && self->tempos[index - 1].track - first < state->count) {
+			memmove(&self->tempos[index - 1], &self->tempos[index], (self->tempo_count - index) * sizeof *self->tempos);
+			--self->tempo_count;
+			retime(self, index - 1);
+		}
+}
+
+/* ---- the output ---- */
+
+static void send_short(const route *to, REFERENCE_TIME time, BYTE status, BYTE first, BYTE second)
+{
+	engine_message(to->engine, time, to->group, (DWORD)(status | to->number) | (DWORD)first << 8 | (DWORD)second << 16);
+}
