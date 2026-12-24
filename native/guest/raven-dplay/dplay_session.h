@@ -186,3 +186,100 @@ void fill_first_table(session *self);
 void fill_tables(session *self);
 
 /* ---- roster.c: all under the lock ---- */
+
+member *member_of(session *self, DWORD id);
+member *player_of(session *self, DWORD id);
+member *group_of(session *self, DWORD id);
+member *add_member(session *self, DWORD id, BOOL group);
+/* The players without the system ones, which is what a program counts. */
+DWORD count_players(session *self);
+/* An ID that no one has; only the host gives them away. */
+DWORD fresh_id(session *self);
+/* Takes a player or a group out, with everything that says so to the local players. */
+void drop_member(session *self, DWORD id);
+/* Takes out a machine: its players, its groups and its system player. */
+void drop_machine(session *self, DWORD id);
+void clear_members(session *self);
+void tell_created(session *self, const member *one);
+
+/* ---- inbox.c: under the lock ---- */
+
+/* Puts a message in front of every local player but one, and takes over nothing. */
+void notify(session *self, const envelope *like, DWORD except);
+HRESULT deliver(session *self, const envelope *like, DWORD to);
+void clear_inbox(session *self, DWORD to);
+HRESULT take_message(session *self, BOOL narrow, BOOL first, DPID *from, DPID *to, DWORD flags, void *data, DWORD *size);
+void count_messages(session *self, BOOL narrow, DWORD from, DWORD to, DWORD *messages, DWORD *bytes);
+void *lay_session(sheet *self, const DPSESSIONDESC2 *about, const WCHAR *name, const WCHAR *password, BOOL narrow);
+
+/* ---- letters ---- */
+
+enum {
+	SESSIONS_REPLY = 1, FIND_SESSIONS = 2, PLAYERS_REPLY = 3, LIST_PLAYERS = 4, WANTS_PLAYER = 5, WANTS_GROUP = 6, ID_REPLY = 7,
+	NEW_PLAYER = 8, NEW_GROUP = 9, PLAYER_GONE = 11, GROUP_GONE = 12, PLAYER_IN_GROUP = 13, PLAYER_OUT_OF_GROUP = 14, PLAYER_DATA = 15,
+	PLAYER_RENAMED = 16, GROUP_DATA = 17, GROUP_RENAMED = 18, JOIN = 0x13, PIECE = 0x15, PING = 0x16, PONG = 0x17, YOU_ARE_DEAD = 0x18,
+	WRAPPED = 0x19, SESSION_CHANGED = 0x1a, JOIN_REFUSED = 0x24, FORWARD = 0x25, FORWARD_SURELY = 0x26, GROUP_IN_GROUP = 0x27,
+	GROUP_OUT_OF_GROUP = 0x28, ROSTER = 0x29, CHAT = 0x2d, NEW_MACHINE = 0x2e, MACHINE_KNOWN = 0x2f, SURE_PIECE = 0x30,
+	PIECE_KEPT = 0x31, I_AM_HOST = 0x35, FORWARDED = 0x37, STILL_THERE = 0x38
+};
+
+/* What goes before the bytes of a message on the network, and the signature with the command behind it. */
+enum { HEAD = 20, SIGNATURE = 0x79616c70, DIALECT = 14, PORT_OF_HOSTS = 47624, FIRST_PORT = 2300, LAST_PORT = 2400 };
+/* What fits in one datagram, and in one message of a stream, whose size has 20 bits. */
+enum { LARGEST_DATAGRAM = 65507, LARGEST_MESSAGE = 0xfffff };
+
+typedef struct {
+	BYTE *bytes;
+	DWORD size, room;
+	BOOL failed;
+} letter;
+/* Leaves the place of the head; without a command it holds the bytes of a player. */
+void start_letter(letter *self, WORD command);
+/* Where the bytes went, counted from the signature as all offsets in messages are. */
+DWORD put(letter *self, const void *bytes, DWORD size);
+DWORD put_number(letter *self, DWORD value);
+/* 0 for a text that is not there. */
+DWORD put_text(letter *self, const WCHAR *text);
+void set_number(letter *self, DWORD at, DWORD value);
+void put_member(letter *self, const session *owner, const member *one);
+void put_roster(letter *self, session *owner, DWORD except);
+void put_about(letter *self, const session *owner);
+
+/* A message that came, from the signature on. */
+typedef struct {
+	const BYTE *bytes;
+	DWORD size;
+	SOCKADDR_IN from;
+} received;
+const void *part(const received *self, DWORD at, DWORD size);
+DWORD number(const received *self, DWORD at);
+/* A copy of the text at a place, or NULL. */
+WCHAR *text_at(const received *self, DWORD at);
+BOOL read_about(const received *self, DWORD at, DPSESSIONDESC2 *out);
+/* Reads a player as put_member writes it, and moves `at` behind it. */
+member *read_member(const received *self, DWORD *at, BOOL group);
+/* The same in the shorter form of a roster. */
+member *read_brief(const received *self, DWORD *at, BOOL group);
+
+/* ---- talk.c: under the lock ---- */
+
+/* Sends a letter and gives its memory back. */
+HRESULT send_letter(session *self, letter *what, const SOCKADDR_IN *to, BOOL surely);
+HRESULT send_to_member(session *self, letter *what, const member *to, BOOL surely);
+/* Sends a letter to all other machines, or to the host for them where it passes everything on. */
+HRESULT send_to_all(session *self, letter *what);
+/* Gives a message to the members of a group on other machines and here; group 0 is everyone. */
+HRESULT send_to_group(session *self, DWORD group, DWORD from, const void *bytes, DWORD size, BOOL surely, WORD command);
+/* A message came; the head is off, and what is left starts with the signature unless a player sent it. */
+void hear(session *self, const BYTE *bytes, DWORD size, const SOCKADDR_IN *from);
+/* Ends the question that waits for an answer. */
+void answer_question(session *self, HRESULT result);
+void clear_parcels(session *self);
+/* Whether a machine of the session listens there. */
+member *machine_at(session *self, const SOCKADDR_IN *place);
+/* The machine at the other end of a stream does not listen any more. */
+void lose_place(session *self, const SOCKADDR_IN *place);
+/* What has to happen now and then; gives the time until the next one. */
+DWORD keep_time(session *self);
+void look_for_sessions(session *self);
+void become_host(session *self);
