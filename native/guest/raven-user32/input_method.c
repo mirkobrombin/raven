@@ -192,3 +192,72 @@ static void send_characters(thread_input *mine)
 	}
 	HeapFree(GetProcessHeap(), 0, text);
 }
+
+/* WM_IME_CONTROL: what a program asks the default window of the context of the window that has the focus. */
+static LRESULT control(WPARAM what, LPARAM value)
+{
+	const HIMC given = ImmGetContext(GetFocus());
+	const context *const self = context_of(given);
+	POINT place;
+	if (!self)
+		return 1;
+	switch (what) {
+	case 1: return self->open.conversion;
+	case 2: return !ImmSetConversionStatus(given, value, self->open.sentence);
+	case 3: return self->open.sentence;
+	case 4: return !ImmSetConversionStatus(given, self->open.conversion, value);
+	case 5: return self->open.open;
+	case 6: return !ImmSetOpenStatus(given, value);
+	case IMC_GETCANDIDATEPOS: return !value || !ImmGetCandidateWindow(given, ((CANDIDATEFORM *)value)->dwIndex, (CANDIDATEFORM *)value);
+	case IMC_SETCANDIDATEPOS: return !ImmSetCandidateWindow(given, (CANDIDATEFORM *)value);
+	case IMC_GETCOMPOSITIONFONT: return !ImmGetCompositionFontW(given, (LOGFONTW *)value);
+	case IMC_SETCOMPOSITIONFONT: return !ImmSetCompositionFontW(given, (LOGFONTW *)value);
+	case IMC_GETCOMPOSITIONWINDOW: return !ImmGetCompositionWindow(given, (COMPOSITIONFORM *)value);
+	case IMC_SETCOMPOSITIONWINDOW: return !ImmSetCompositionWindow(given, (COMPOSITIONFORM *)value);
+	case IMC_GETSTATUSWINDOWPOS: return MAKELRESULT(self->open.status.x, self->open.status.y);
+	case IMC_SETSTATUSWINDOWPOS:
+		place.x = (short)LOWORD(value);
+		place.y = (short)HIWORD(value);
+		return !ImmSetStatusWindowPos(given, &place);
+	}
+	return 0;
+}
+
+LRESULT WINAPI RavenImeProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	thread_input *const mine = this_input(FALSE);
+	context *self;
+	if (!mine || !is_input_message(message))
+		return DefWindowProcW(window, message, wparam, lparam);
+	switch (message) {
+	case WM_IME_COMPOSITION:
+		if (lparam & GCS_RESULTSTR)
+			send_characters(mine);
+		if ((self = context_of(ImmGetContext(mine->target))))
+			place_preview(self);
+		return 0;
+	case WM_IME_ENDCOMPOSITION:
+		end_preview(mine);
+		return 0;
+	case WM_IME_SETCONTEXT:
+		mine->hidden = wparam && !(lparam & ISC_SHOWUICOMPOSITIONWINDOW);
+		if (!wparam || mine->hidden)
+			end_preview(mine);
+		return 0;
+	case WM_IME_CONTROL:
+		return control(wparam, lparam);
+	}
+	return 0;
+}
+
+HWND WINAPI ImmGetDefaultIMEWnd(HWND window)
+{
+	thread_input *mine;
+	if (window && GetWindowThreadProcessId(window, NULL) != GetCurrentThreadId())
+		return NULL;
+	if (!(mine = this_input(TRUE)))
+		return NULL;
+	if (!mine->window || !IsWindow(mine->window))
+		mine->window = CreateWindowExW(0, L"IME", L"Default IME", WS_POPUP | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, 0, 0, NULL, NULL, User32Instance, NULL);
+	return mine->window;
+}
