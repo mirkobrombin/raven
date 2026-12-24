@@ -454,3 +454,93 @@ static HRESULT get_identity(address *self, const WCHAR *name, GUID *out)
 	DWORD size = sizeof *out, type;
 	return out ? address_part(&self->face, name, out, &size, &type) : DPNERR_INVALIDPOINTER;
 }
+
+static HRESULT WINAPI address_part_at(IDirectPlay8Address *face, DWORD index, WCHAR *name, DWORD *length, void *out, DWORD *size, DWORD *type)
+{
+	address *const self = of(face);
+	const part *one;
+	DWORD needed;
+	HRESULT status;
+	if (!length || !size || !type || (*size && !out) || (*length && !name))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	for (one = self->parts; one && index; one = one->next)
+		--index;
+	if (!one)
+		return leave(self, DPNERR_DOESNOTEXIST);
+	needed = lstrlenW(one->name) + 1;
+	*type = one->type;
+	if (*length < needed || *size < one->size) {
+		*size = one->size;
+		status = DPNERR_BUFFERTOOSMALL;
+	} else {
+		memcpy(name, one->name, needed * sizeof *name);
+		status = give(one->data, one->size, out, size);
+	}
+	*length = needed;
+	return leave(self, status);
+}
+
+static HRESULT WINAPI address_add(IDirectPlay8Address *face, const WCHAR *name, const void *data, DWORD size, DWORD type)
+{
+	address *const self = of(face);
+	HRESULT status;
+	if (!name || !data)
+		return DPNERR_INVALIDPOINTER;
+	if ((type == DPNA_DATATYPE_DWORD && size != sizeof(DWORD)) || (type == DPNA_DATATYPE_GUID && size != sizeof(GUID)) || !size)
+		return DPNERR_INVALIDPARAM;
+	EnterCriticalSection(&self->lock);
+	if (type == DPNA_DATATYPE_STRING_ANSI) {
+		const int length = lstrlenA(data) + 1;
+		WCHAR *const wide = make_room(length * sizeof *wide);
+		if (!wide)
+			return leave(self, DPNERR_OUTOFMEMORY);
+		MultiByteToWideChar(CP_ACP, 0, data, length, wide, length);
+		status = add(self, name, wide, length * sizeof *wide, DPNA_DATATYPE_STRING);
+		give_back(wide);
+	} else if (type == DPNA_DATATYPE_STRING)
+		status = add(self, name, data, text_size(data), type);
+	else
+		status = type == DPNA_DATATYPE_DWORD || type == DPNA_DATATYPE_GUID || type == DPNA_DATATYPE_BINARY ? add(self, name, data, size, type) :
+			DPNERR_INVALIDPARAM;
+	return leave(self, status);
+}
+
+static HRESULT WINAPI address_provider(IDirectPlay8Address *face, GUID *out) { return get_identity(of(face), DPNA_KEY_PROVIDER, out); }
+static HRESULT WINAPI address_device(IDirectPlay8Address *face, GUID *out) { return get_identity(of(face), DPNA_KEY_DEVICE, out); }
+
+static HRESULT WINAPI address_set_provider(IDirectPlay8Address *face, const GUID *in)
+{
+	return address_add(face, DPNA_KEY_PROVIDER, in, sizeof *in, DPNA_DATATYPE_GUID);
+}
+
+static HRESULT WINAPI address_set_device(IDirectPlay8Address *face, const GUID *in)
+{
+	return address_add(face, DPNA_KEY_DEVICE, in, sizeof *in, DPNA_DATATYPE_GUID);
+}
+
+static HRESULT WINAPI address_user(IDirectPlay8Address *face, void *out, DWORD *size)
+{
+	address *const self = of(face);
+	if (!size || (*size && !out))
+		return DPNERR_INVALIDPOINTER;
+	EnterCriticalSection(&self->lock);
+	if (!self->user_size)
+		return leave(self, DPNERR_DOESNOTEXIST);
+	return leave(self, give(self->user, self->user_size, out, size));
+}
+
+static HRESULT WINAPI address_set_user(IDirectPlay8Address *face, const void *data, DWORD size)
+{
+	address *const self = of(face);
+	BYTE *const made = copy_bytes(data, size);
+	if (size && !data)
+		return DPNERR_INVALIDPOINTER;
+	if (size && !made)
+		return DPNERR_OUTOFMEMORY;
+	EnterCriticalSection(&self->lock);
+	give_back(self->user);
+	self->user = made;
+	self->user_size = size;
+	return leave(self, DPN_OK);
+}
