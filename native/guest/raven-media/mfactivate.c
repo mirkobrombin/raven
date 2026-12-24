@@ -92,3 +92,31 @@ static HRESULT WINAPI activator_DetachObject(IMFActivate *self)
 		IUnknown_Release(made);
 	return S_OK;
 }
+
+static IMFActivateVtbl activator_table = {
+	activator_QueryInterface, activator_AddRef, activator_Release, ATTRIBUTE_METHODS(activator), activator_ActivateObject, activator_ShutdownObject,
+	activator_DetachObject
+};
+
+HRESULT make_activate(IMFAttributes *attributes, const maker *maker, IUnknown *with, IMFActivate **out)
+{
+	activator *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	if (FAILED(status = MFCreateAttributes(&self->attributes, 4)) ||
+		(attributes && FAILED(status = IMFAttributes_CopyAllItems(attributes, self->attributes)))) {
+		if (self->attributes)
+			IMFAttributes_Release(self->attributes);
+		LocalFree(self);
+		return status;
+	}
+	self->face.lpVtbl = &activator_table;
+	self->references = 1;
+	self->maker = maker;
+	if ((self->with = with))
+		IUnknown_AddRef(with);
+	InitializeCriticalSection(&self->lock);
+	*out = &self->face;
+	return S_OK;
+}
