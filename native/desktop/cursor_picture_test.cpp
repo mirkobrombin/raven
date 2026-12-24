@@ -87,3 +87,34 @@ static void files()
 		check(std::string_view(error.what()).starts_with("truncated"), error.what());
 	}
 }
+
+static void animation()
+{
+	std::vector<uint8_t> frames{'f', 'r', 'a', 'm'}, body{'A', 'C', 'O', 'N'};
+	add(frames, chunk("icon", cursor_file({16})));
+	add(frames, chunk("icon", cursor_file({32})));
+	add(body, chunk("anih", words({36, 2, 3, 0, 0, 0, 0, 6, 1})));
+	add(body, chunk("rate", words({6, 60, 0})));
+	add(body, chunk("seq ", words({1, 0, 1})));
+	add(body, chunk("LIST", frames));
+	const auto file = chunk("RIFF", body);
+	const auto cursor = decode_animated_cursor(file);
+	check(cursor && cursor->pictures.size() == 2 && cursor->steps.size() == 3, "pictures and steps");
+	check(cursor->steps[0].picture == 1 && cursor->steps[0].milliseconds == 100 && cursor->steps[1].milliseconds == 1000, "the order and the lengths");
+	check(cursor->steps[2].milliseconds == 10, "a step without a length");
+	check(cursor_in_file(cursor->pictures[0], 0, 0).bytes[0] == 16, "a picture is a cursor file");
+	check(!decode_animated_cursor(cursor_file({16})), "a still cursor is no animated one");
+}
+
+int main()
+{
+	try {
+		pixels();
+		files();
+		animation();
+	} catch (const std::exception &error) {
+		std::fprintf(stderr, "%s\n", error.what());
+		return 1;
+	}
+	std::puts("cursor pictures, files and animations are read");
+}
