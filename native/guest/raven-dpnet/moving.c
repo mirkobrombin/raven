@@ -250,3 +250,28 @@ void hear_move(session *self, line *from, DWORD kind, const view *what)
 	else if (kind == HOST_MOVED)
 		tell_moved(self);
 }
+
+void tend_table(session *self, DWORD now, DWORD *wait)
+{
+	entry *one;
+	if (self->moves) {
+		if ((LONG)(now - self->moves_by) >= 0) {
+			for (one = self->entries; one; one = one->next)
+				if (one->line && !one->reported)
+					one->reported = self->version;
+			self->table_from = 0;
+			self->moves_by = now + MOVE_PATIENCE;
+			check_move(self);
+		} else if (self->moves_by - now < *wait)
+			*wait = self->moves_by - now;
+	}
+	for (one = self->entries; one; one = one->next) {
+		if (!one->missing || !self->host || !self->host->line)
+			continue;
+		if (now - one->missing >= DOUBT_PAUSE) {
+			one->missing = 0;
+			say_numbers(self, self->host->line, ASKS_IF_THERE, 0, one->id);
+		} else if (DOUBT_PAUSE - (now - one->missing) < *wait)
+			*wait = DOUBT_PAUSE - (now - one->missing);
+	}
+}
