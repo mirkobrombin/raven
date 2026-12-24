@@ -94,3 +94,74 @@ static void destroy_band(thing *self) { empty_band((band *)self); }
 
 static const IID *const band_faces[] = {&IID_IDirectMusicBand, NULL};
 static const kind band_object = {&CLSID_DirectMusicBand, band_faces, load_band, destroy_band, NULL};
+
+band *band_of(IUnknown *face) { return known(face, &band_object); }
+band *make_band(void) { return new_thing(sizeof(band), &band_object, &band_table); }
+HRESULT new_band(REFIID iid, void **out) { return hand_out(make_band(), iid, out); }
+
+band *read_band(const chunk *whole, IDirectMusicLoader *loader)
+{
+	band *const made = make_band();
+	if (!made || SUCCEEDED(load_band(&made->thing, whole, loader)))
+		return made;
+	thing_release(&made->thing);
+	return NULL;
+}
+
+void connect_band(band *self, IDirectMusicCollection *collection)
+{
+	DWORD index;
+	for (index = 0; index < self->count; ++index) {
+		IDirectMusicCollection *const before = self->players[index].collection;
+		IDirectMusicCollection_AddRef(collection);
+		self->players[index].collection = collection;
+		if (before)
+			IDirectMusicCollection_Release(before);
+	}
+}
+
+/* ---- playing it ---- */
+
+static DWORD patch_of(const DMUS_IO_INSTRUMENT *about) { return about->dwFlags & DMUS_IO_INST_ASSIGN_PATCH ? about->dwAssignPatch : about->dwPatch; }
+
+HRESULT download_band(const band *self, performance *performance, path *path, BOOL there)
+{
+	HRESULT result = S_OK;
+	DWORD index;
+	for (index = 0; index < self->count; ++index) {
+		const player *const player = &self->players[index];
+		IDirectMusicInstrument *instrument;
+		const route *to;
+		engine *engine;
+		if (!player->collection)
+			continue;
+		if (FAILED(IDirectMusicCollection_GetInstrument(player->collection, player->about.dwPatch, &instrument))) {
+			result = DMUS_S_PARTIALDOWNLOAD;
+			continue;
+		}
+		EnterCriticalSection(&performance->lock);
+		to = path ? NULL : route_of(performance, player->about.dwPChannel);
+		engine = path ? engine_of(path->port) : to ? to->engine : NULL;
+		if (!engine || !instrument_of(instrument))
+			result = DMUS_S_PARTIALDOWNLOAD;
+		else if (!there)
+			engine_unload(engine, patch_of(&player->about), instrument_of(instrument));
+		else if (!engine_download(engine, instrument_of(instrument), patch_of(&player->about)))
+			result = DMUS_S_PARTIALDOWNLOAD;
+		LeaveCriticalSection(&performance->lock);
+		IDirectMusicInstrument_Release(instrument);
+	}
+	return result;
+}
+
+static void send_control(state *state, DWORD track, MUSIC_TIME time, DWORD channel, BYTE number, BYTE value)
+{
+	DMUS_MIDI_PMSG *const message = track_message(state, DMUS_PMSGT_MIDI, sizeof *message, track, time, channel);
+	if (!message)
+		return;
+	message->bStatus = 0xb0;
+	message->bByte1 = number;
+	message->bByte2 = value;
+	if (FAILED(send_message(state->performance, (DMUS_PMSG *)message)))
+		drop_message((DMUS_PMSG *)message);
+}
