@@ -190,3 +190,95 @@ static SQLRETURN fetch_as_old(statement *self, SQLSMALLINT way, SQLLEN row)
 		free_memory(states);
 	return result;
 }
+
+SQLRETURN SQL_API SQLFetch(SQLHSTMT given)
+{
+	SQLRETURN refused;
+	statement *const self = enter_executed(given, &refused);
+	if (!self)
+		return refused;
+	if (!HAS(self->base.driver, SQLFetchScroll) && HAS(self->base.driver, SQLExtendedFetch) && (self->rowset > 1 || self->fetched || self->states))
+		return fetch_as_old(self, SQL_FETCH_NEXT, 0);
+	if (!HAS(self->base.driver, SQLFetch))
+		return fail(&self->base, NO_FUNCTION);
+	return leave_fetched(self, CALL(self->base.driver, SQLFetch)(self->base.real));
+}
+
+SQLRETURN SQL_API SQLFetchScroll(SQLHSTMT given, SQLSMALLINT way, SQLLEN row)
+{
+	SQLRETURN refused;
+	statement *const self = enter_executed(given, &refused);
+	if (!self)
+		return refused;
+	if (way != SQL_FETCH_BOOKMARK && (way < SQL_FETCH_NEXT || way > SQL_FETCH_RELATIVE))
+		return fail(&self->base, BAD_FETCH);
+	if (HAS(self->base.driver, SQLFetchScroll))
+		return leave_fetched(self, CALL(self->base.driver, SQLFetchScroll)(self->base.real, way, row));
+	if (!HAS(self->base.driver, SQLExtendedFetch) && way == SQL_FETCH_NEXT)
+		return SQLFetch(given);
+	return fetch_as_old(self, way, row);
+}
+
+SQLRETURN SQL_API SQLExtendedFetch(SQLHSTMT given, SQLUSMALLINT way, SQLLEN row, SQLULEN *count, SQLUSMALLINT *states)
+{
+	SQLRETURN refused;
+	statement *const self = enter_executed(given, &refused);
+	return self ? extended_fetch(self, way, row, count, states) : refused;
+}
+
+SQLRETURN SQL_API SQLMoreResults(SQLHSTMT given)
+{
+	SQLRETURN result;
+	statement *const self = enter_idle(given, &result);
+	if (!self)
+		return result;
+	if (self->progress < EXECUTED)
+		return leave(&self->base, SQL_NO_DATA);
+	if (!HAS(self->base.driver, SQLMoreResults))
+		return fail(&self->base, NO_FUNCTION);
+	result = CALL(self->base.driver, SQLMoreResults)(self->base.real);
+	if (result == SQL_NO_DATA)
+		self->progress = self->prepared ? PREPARED : ALLOCATED;
+	else if (result == SQL_NEED_DATA || SQL_SUCCEEDED(result))
+		self->progress = result == SQL_NEED_DATA ? NEEDS_DATA : EXECUTED;
+	return leave(&self->base, result);
+}
+
+static statement *enter_needing(SQLHSTMT given, SQLRETURN *refused)
+{
+	statement *const self = enter_statement(given);
+	*refused = SQL_INVALID_HANDLE;
+	if (self && self->progress != NEEDS_DATA) {
+		*refused = fail(&self->base, SEQUENCE);
+		return NULL;
+	}
+	return self;
+}
+
+SQLRETURN SQL_API SQLParamData(SQLHSTMT given, SQLPOINTER *value)
+{
+	SQLRETURN refused;
+	statement *const self = enter_needing(given, &refused);
+	if (!self)
+		return refused;
+	if (!HAS(self->base.driver, SQLParamData))
+		return fail(&self->base, NO_FUNCTION);
+	return leave_executed(self, CALL(self->base.driver, SQLParamData)(self->base.real, value));
+}
+
+PASS(SQLPutData, enter_needing, (SQLHSTMT given, SQLPOINTER data, SQLLEN length), (self->base.real, data, length))
+
+/* Another thread may cancel while a call is on its way, so nothing of that call is touched before the driver has answered. */
+SQLRETURN SQL_API SQLCancel(SQLHSTMT given)
+{
+	statement *const self = given;
+	SQLRETURN result;
+	if (!self || self->base.mark != HANDLE_MARK || self->base.kind != SQL_HANDLE_STMT)
+		return SQL_INVALID_HANDLE;
+	if (!HAS(self->base.driver, SQLCancel))
+		return fail(&self->base, NO_FUNCTION);
+	result = CALL(self->base.driver, SQLCancel)(self->base.real);
+	if (SQL_SUCCEEDED(result) && self->progress == NEEDS_DATA)
+		self->progress = self->prepared ? PREPARED : ALLOCATED;
+	return result;
+}
