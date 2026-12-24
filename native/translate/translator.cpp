@@ -1182,6 +1182,9 @@ void BlockTranslator::arithmetic(const Instruction &instruction)
 		// add, sub or cmp with a small immediate: one instruction, the opposite one for a negative immediate. Adding -n and
 		// subtracting n give the same result, N, Z and V, and C keeps the sense of the x86 instruction either way: CF for add,
 		// its inverse for sub and cmp (adding 2^w - n carries exactly when a >= n).
+		// With no flag to set, cmp has nothing left to do: as a destination of the form without flags, 31 is sp, not zr.
+		if (!writes && !flags)
+			return;
 		const bool subtract = (mnemonic != Mnemonic::add) != (source.value < 0);
 		const uint32_t amount = static_cast<uint32_t>(source.value < 0 ? -source.value : source.value);
 		if (flags && flags_wanted(AF)) {
