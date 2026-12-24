@@ -441,3 +441,79 @@ void answer_question(session *self, HRESULT result)
 }
 
 /* ---- hearing: sessions ---- */
+
+static void hear_found(session *self, const received *what)
+{
+	DPSESSIONDESC2 about;
+	found_session *one;
+	if (!read_about(what, 8, &about))
+		return;
+	for (one = self->found; one && !same(&one->about.guidInstance, &about.guidInstance); one = one->next)
+		;
+	if (!one) {
+		if (!(one = make_room(sizeof *one)))
+			return;
+		one->next = self->found;
+		self->found = one;
+	}
+	give_back(one->name);
+	one->about = about;
+	one->name = text_at(what, number(what, 88));
+	one->host = what->from;
+	one->heard = GetTickCount();
+}
+
+static BOOL same_password(const WCHAR *left, const WCHAR *right) { return !lstrcmpW(left ? left : L"", right ? right : L""); }
+
+static BOOL is_full(session *self) { return self->about.dwMaxPlayers && count_players(self) >= self->about.dwMaxPlayers; }
+
+static void hear_look(session *self, const received *what)
+{
+	const DWORD flags = number(what, 28), about = self->about.dwFlags;
+	WCHAR *password;
+	BOOL known;
+	letter reply;
+	if (!self->hosting || !part(what, 8, 24))
+		return;
+	if (!same((const GUID *)(what->bytes + 8), &GUID_NULL) && !same((const GUID *)(what->bytes + 8), &self->about.guidApplication))
+		return;
+	if (!(flags & DPENUMSESSIONS_ALL) && (is_full(self) || (about & (DPSESSION_JOINDISABLED | DPSESSION_NEWPLAYERSDISABLED))))
+		return;
+	password = text_at(what, number(what, 24));
+	known = same_password(password, self->password);
+	give_back(password);
+	if (!known && ((about & DPSESSION_PRIVATE) || (self->password && !(flags & DPENUMSESSIONS_PASSWORDREQUIRED))))
+		return;
+	start_letter(&reply, SESSIONS_REPLY);
+	put_about(&reply, self);
+	put_number(&reply, self->name ? 92 : 0);
+	put_text(&reply, self->name);
+	send_letter(self, &reply, &what->from, TRUE);
+}
+
+/* ---- hearing: who joins ---- */
+
+static void hear_wish(session *self, const received *what, BOOL group)
+{
+	const BOOL system = !group && (number(what, 8) & IS_SYSTEM);
+	const DWORD closed = system ? DPSESSION_JOINDISABLED : DPSESSION_NEWPLAYERSDISABLED;
+	const BOOL refused = !group && (is_full(self) || (self->about.dwFlags & closed));
+	const DWORD id = refused || !self->hosting ? 0 : fresh_id(self);
+	member *const one = id ? add_member(self, id, group) : NULL;
+	const BYTE no_security[24] = {0};
+	letter reply;
+	if (!self->hosting)
+		return;
+	if (one) {
+		one->awaited = TRUE;
+		one->flags = system ? IS_SYSTEM : 0;
+		one->places[0] = what->from;
+	}
+	start_letter(&reply, ID_REPLY);
+	put_number(&reply, one ? id : 0);
+	put(&reply, no_security, sizeof no_security);
+	put_number(&reply, 0);
+	put_number(&reply, 0);
+	put_number(&reply, one ? DP_OK : refused ? DPERR_NONEWPLAYERS : DPERR_OUTOFMEMORY);
+	send_letter(self, &reply, &what->from, TRUE);
+}
