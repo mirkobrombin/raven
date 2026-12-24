@@ -3,7 +3,7 @@
  * See LICENSES/MIT.txt.
  */
 /* Raven evr component: turns the pictures of decoders into 32-bit colours, and scales them. */
-#include "evr.h"
+#include "pixels.h"
 
 /* Writes one line of the picture as 32-bit colours. */
 typedef void line_reader(const picture *from, UINT32 line, DWORD *to);
@@ -66,13 +66,45 @@ static void read_rgb32(const picture *from, UINT32 line, DWORD *to)
 		to[x] = pixels[x] | 0xff000000u;
 }
 
+static void read_rgb24(const picture *from, UINT32 line, DWORD *to)
+{
+	const BYTE *at = from->bytes + (LONG_PTR)line * from->stride;
+	UINT32 x;
+	for (x = 0; x < from->width; ++x, at += 3)
+		to[x] = 0xff000000u | (DWORD)at[2] << 16 | (DWORD)at[1] << 8 | at[0];
+}
+
+/* The lower bits repeat the upper ones, so that the brightest colour stays the brightest. */
+static DWORD widen(DWORD red, DWORD green, DWORD blue, UINT32 green_bits)
+{
+	const DWORD middle = green << (8 - green_bits) | green >> (2 * green_bits - 8);
+	return 0xff000000u | (red << 3 | red >> 2) << 16 | middle << 8 | blue << 3 | blue >> 2;
+}
+
+static void read_rgb565(const picture *from, UINT32 line, DWORD *to)
+{
+	const WORD *const pixels = (const WORD *)(from->bytes + (LONG_PTR)line * from->stride);
+	UINT32 x;
+	for (x = 0; x < from->width; ++x)
+		to[x] = widen(pixels[x] >> 11, pixels[x] >> 5 & 63, pixels[x] & 31, 6);
+}
+
+static void read_rgb555(const picture *from, UINT32 line, DWORD *to)
+{
+	const WORD *const pixels = (const WORD *)(from->bytes + (LONG_PTR)line * from->stride);
+	UINT32 x;
+	for (x = 0; x < from->width; ++x)
+		to[x] = widen(pixels[x] >> 10 & 31, pixels[x] >> 5 & 31, pixels[x] & 31, 5);
+}
+
 static const struct {
 	DWORD format;
 	line_reader *read;
 	/* The lines of all planes together, in halves of the height. */
 	UINT32 halves;
 } formats[] = {
-	{D3DFMT_X8R8G8B8, read_rgb32, 2}, {D3DFMT_A8R8G8B8, read_rgb32, 2}, {MAKEFOURCC('N', 'V', '1', '2'), read_nv12, 3},
+	{D3DFMT_X8R8G8B8, read_rgb32, 2}, {D3DFMT_A8R8G8B8, read_rgb32, 2}, {D3DFMT_R8G8B8, read_rgb24, 2},
+	{D3DFMT_R5G6B5, read_rgb565, 2}, {D3DFMT_X1R5G5B5, read_rgb555, 2}, {MAKEFOURCC('N', 'V', '1', '2'), read_nv12, 3},
 	{MAKEFOURCC('Y', 'V', '1', '2'), read_yv12, 3}, {MAKEFOURCC('I', '4', '2', '0'), read_i420, 3}, {MAKEFOURCC('I', 'Y', 'U', 'V'), read_i420, 3},
 	{MAKEFOURCC('Y', 'U', 'Y', '2'), read_yuy2, 2}, {MAKEFOURCC('U', 'Y', 'V', 'Y'), read_uyvy, 2}
 };
@@ -118,7 +150,7 @@ HRESULT draw_picture(const picture *from, BYTE *to, LONG pitch, UINT32 width, UI
 	INT64 held[2] = {-1, -1};
 	UINT32 x, y;
 	if (index < 0)
-		return MF_E_INVALIDMEDIATYPE;
+		return E_INVALIDARG;
 	if (width == from->width && height == from->height) {
 		for (y = 0; y < height; ++y)
 			formats[index].read(from, y, (DWORD *)(to + (LONG_PTR)y * pitch));
