@@ -9174,8 +9174,63 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_dxva2_x${width} COMMAND raven --run-process --execution=native ${dxva2_client})
                     set_tests_properties(native_dxva2_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
-                # mfreadwrite.dll, which reads the samples of media files, for each width.
-                set(mfreadwrite_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/reader.c)
+                # mf.dll, which plays media, for each width.
+                set(mf_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mf)
+                set(mf_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfactivate.c)
+                foreach(part clock devices grabber loader mailbox microphone paced presentation renderer services session sink sound topology video)
+                    list(APPEND mf_sources ${mf_source}/${part}.c)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mf.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mf.dll
+                        ${mf_sources} ${mf_source}/mf.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll ${mf_sources} ${mf_source}/mf.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${mf_sources} ${mf_source}/mf.def ${mf_source}/mf.h ${mf_source}/mailbox.h ${mf_source}/paced.h ${mf_source}/presentation.h ${mf_source}/sink.h ${mf_source}/sound.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfactivate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfclock.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfattributes.h VERBATIM)
+                add_custom_target(mf_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mf.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mf.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll)
+                foreach(part clock topology device audio)
+                    foreach(width 64 32)
+                        set(mf_client ${CMAKE_CURRENT_BINARY_DIR}/mf-${part}-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_client} ${LOADER_SOURCES}/mf_${part}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmf -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_${part}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_${part}_fixture${width} ALL DEPENDS ${mf_client})
+                        add_test(NAME native_mf_${part}_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${mf_client})
+                        set_tests_properties(native_mf_${part}_x${width} PROPERTIES TIMEOUT 40 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
+                endforeach()
+                # evr.dll, which shows video in a window, for each width. Its sink is made of the same parts as those of mf.dll.
+                set(evr_source ${PROJECT_SOURCE_DIR}/native/guest/raven-evr)
+                set(evr_sources ${evr_source}/mixer.c ${evr_source}/pixels.c ${evr_source}/presenter.c ${evr_source}/renderer.c ${evr_source}/sample.c
+                    ${mf_source}/paced.c ${mf_source}/sink.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/evr.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/evr.dll
+                        ${evr_sources} -lmfplat -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll ${evr_sources} -lmfplat -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${evr_sources} ${evr_source}/evr.h ${mf_source}/mf.h ${mf_source}/paced.h ${mf_source}/sink.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfclock.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfattributes.h VERBATIM)
+                add_custom_target(evr_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/evr.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/evr.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll)
+                foreach(width 64 32)
+                    set(evr_client ${CMAKE_CURRENT_BINARY_DIR}/evr-client${width}.exe)
+                    add_custom_command(OUTPUT ${evr_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${evr_client} ${LOADER_SOURCES}/evr_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/evr_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(evr_fixture${width} ALL DEPENDS ${evr_client})
+                    add_test(NAME native_evr_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${evr_client})
+                    set_tests_properties(native_evr_x${width} PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # mfreadwrite.dll, which reads the samples of media files and makes files of samples, for each width.
+                set(mfreadwrite_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/reader.c ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/writer.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll
