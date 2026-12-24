@@ -96,3 +96,23 @@ extern BOOL host_has_input;
 BOOL input_start(void);
 void input_thread_end(void);
 thread_input *this_input(BOOL make);
+
+/* The context behind a handle, or NULL for what is none. */
+context *context_of(HIMC given);
+void notify_context(context *self, WPARAM what, LPARAM value);
+
+/* Composed text, input_text.c. */
+composed_text *open_text(context *self);
+void close_text(context *self);
+BOOL set_text(context *self, const WCHAR *result, DWORD result_length, const WCHAR *text, DWORD length, LONG begin, LONG end);
+/* The messages that the change is told with, at most three. */
+int change_text(context *self, const host_update *update, made_message *out);
+/* Settles what is being composed, or drops it, and tells the window at once. */
+void end_text(context *self, BOOL settle);
+
+UINT WINAPI input_translate(HWND window, const host_update *update, made_message *out, UINT room);
+LRESULT WINAPI input_fallback(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+void place_preview(context *self);
+BOOL is_input_message(UINT message);
+
+#endif
