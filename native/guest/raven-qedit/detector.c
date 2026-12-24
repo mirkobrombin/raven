@@ -358,3 +358,101 @@ static HRESULT take_pictures(detector *self)
 		IBaseFilter_Release(nothing);
 	return status;
 }
+
+/* Holds the graph at a time of the media, with the picture of that time in the grabber. */
+static HRESULT hold_at(detector *self, double seconds)
+{
+	LONGLONG time = (LONGLONG)(seconds * 10000000);
+	IMediaControl *control;
+	IMediaSeeking *seeking;
+	OAFilterState state;
+	HRESULT status = take_pictures(self);
+	if (FAILED(status))
+		return status;
+	if (FAILED(status = IGraphBuilder_QueryInterface(self->graph, &IID_IMediaControl, (void **)&control)))
+		return status;
+	if (SUCCEEDED(status = IGraphBuilder_QueryInterface(self->graph, &IID_IMediaSeeking, (void **)&seeking))) {
+		IMediaControl_Stop(control);
+		if (SUCCEEDED(status = IMediaSeeking_SetPositions(seeking, &time, AM_SEEKING_AbsolutePositioning, NULL, AM_SEEKING_NoPositioning)) &&
+			SUCCEEDED(status = IMediaControl_Pause(control)))
+			status = IMediaControl_GetState(control, 10000, &state) == S_OK ? S_OK : VFW_E_TIMEOUT;
+		IMediaSeeking_Release(seeking);
+	}
+	IMediaControl_Release(control);
+	return status;
+}
+
+/* The held picture at another size, with 24 bits a pixel and the last line first. */
+static HRESULT scale(const BYTE *bytes, const BITMAPINFOHEADER *from, BYTE *to, LONG width, LONG height)
+{
+	const LONG lines = magnitude(from->biHeight), stride = (from->biWidth * 3 + 3) & ~3, pitch = (width * 3 + 3) & ~3;
+	/* The lines are turned around on both sides, so they keep their order. */
+	const picture given = {.format = D3DFMT_R8G8B8, .bytes = bytes, .width = from->biWidth, .height = lines, .stride = stride};
+	DWORD *const room = LocalAlloc(LMEM_FIXED, (SIZE_T)width * height * sizeof *room);
+	HRESULT status;
+	LONG x, y;
+	if (!room)
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = draw_picture(&given, (BYTE *)room, width * sizeof *room, width, height)))
+		for (y = 0; y < height; ++y)
+			for (x = 0; x < width; ++x)
+				memcpy(to + (SIZE_T)y * pitch + x * 3, room + (SIZE_T)y * width + x, 3);
+	LocalFree(room);
+	return status;
+}
+
+static HRESULT WINAPI face_bits(IMediaDet *self, double time, LONG *size, char *out, LONG width, LONG height)
+{
+	detector *const mine = of_face(self);
+	const LONG pitch = (width * 3 + 3) & ~3;
+	const LONG needs = sizeof(BITMAPINFOHEADER) + pitch * height;
+	AM_MEDIA_TYPE type;
+	LONG held = 0;
+	BYTE *bytes;
+	HRESULT status;
+	if (width <= 0 || height <= 0 || (!out && !size))
+		return E_INVALIDARG;
+	if (!out)
+		return *size = needs, S_OK;
+	if (FAILED(status = hold_at(mine, time)) || FAILED(status = ISampleGrabber_GetCurrentBuffer(mine->grabber, &held, NULL)))
+		return status;
+	if (FAILED(status = ISampleGrabber_GetConnectedMediaType(mine->grabber, &type)))
+		return status;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, held)))
+		status = E_OUTOFMEMORY;
+	else if (SUCCEEDED(status = ISampleGrabber_GetCurrentBuffer(mine->grabber, &held, (LONG *)bytes))) {
+		const BITMAPINFOHEADER header = {sizeof header, width, height, 1, 24, BI_RGB, pitch * height, 0, 0, 0, 0};
+		memset(out, 0, needs);
+		memcpy(out, &header, sizeof header);
+		status = scale(bytes, picture_of(&type), (BYTE *)out + sizeof header, width, height);
+	}
+	LocalFree(bytes);
+	clear_type(&type);
+	return status;
+}
+
+static HRESULT WINAPI face_write(IMediaDet *self, double time, LONG width, LONG height, BSTR path)
+{
+	BITMAPFILEHEADER head = {.bfType = 0x4d42, .bfOffBits = sizeof head + sizeof(BITMAPINFOHEADER)};
+	LONG size = 0;
+	DWORD written;
+	HANDLE file;
+	char *bytes;
+	HRESULT status;
+	if (!path)
+		return E_POINTER;
+	if (FAILED(status = face_bits(self, time, &size, NULL, width, height)))
+		return status;
+	if (!(bytes = LocalAlloc(LMEM_FIXED, size)))
+		return E_OUTOFMEMORY;
+	head.bfSize = sizeof head + size;
+	if (SUCCEEDED(status = face_bits(self, time, &size, bytes, width, height))) {
+		file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (file == INVALID_HANDLE_VALUE || !WriteFile(file, &head, sizeof head, &written, NULL) || !WriteFile(file, bytes, size, &written, NULL))
+			status = HRESULT_FROM_WIN32(GetLastError());
+		if (file != INVALID_HANDLE_VALUE)
+			CloseHandle(file);
+	}
+	LocalFree(bytes);
+	return status;
+}
