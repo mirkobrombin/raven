@@ -1,0 +1,58 @@
+#pragma once
+
+#include "cursor_picture.h"
+
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+struct wl_buffer;
+struct wl_compositor;
+struct wl_display;
+struct wl_pointer;
+struct wl_shm;
+struct wl_surface;
+
+namespace raven {
+
+// The pointer of a Wayland seat while it shows a cursor of the program. An animated cursor moves on by a thread of its own, as it does on
+// Windows also while the program is busy.
+class WaylandCursor {
+public:
+	WaylandCursor(wl_display *display, wl_compositor *compositor, wl_shm *shm);
+	~WaylandCursor();
+	WaylandCursor(const WaylandCursor &) = delete;
+	WaylandCursor &operator=(const WaylandCursor &) = delete;
+
+	// Shows a cursor from the pointer's arrival with that serial on; throws std::runtime_error when its buffers cannot be made.
+	void show(wl_pointer *pointer, uint32_t serial, std::shared_ptr<const CursorPicture> picture);
+	// Lets go of the pointer, which shows something else now or is gone.
+	void release();
+
+private:
+	void make_buffers(const CursorPicture &picture);
+	void drop_buffers();
+	void present(size_t frame);
+	void animate(std::unique_lock<std::mutex> &hold);
+
+	wl_display *display;
+	wl_compositor *compositor;
+	wl_shm *shm;
+	std::mutex mutex;
+	std::condition_variable changed;
+	wl_surface *surface = nullptr;
+	wl_pointer *pointer = nullptr;
+	uint32_t serial = 0;
+	std::shared_ptr<const CursorPicture> picture;
+	// One for each frame. Their pixels never change, so a frame shows again without waiting for its buffer's release.
+	std::vector<wl_buffer *> buffers;
+	// Counts the cursors shown and let go, so that the thread sees that the one it moves on is gone.
+	uint64_t generation = 0;
+	bool ending = false;
+	std::thread animation;
+};
+
+}
