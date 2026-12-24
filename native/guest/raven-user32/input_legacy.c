@@ -96,3 +96,67 @@ DWORD WINAPI ImmGetConversionListW(HKL layout, HIMC given, LPCWSTR text, LPCANDI
 DWORD WINAPI ImmGetConversionListA(HKL layout, HIMC given, LPCSTR text, LPCANDIDATELIST out, DWORD room, UINT flags) { return 0; }
 
 /* input methods of Windows */
+
+HKL WINAPI ImmInstallIMEW(LPCWSTR file, LPCWSTR name)
+{
+	SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+	return NULL;
+}
+
+HKL WINAPI ImmInstallIMEA(LPCSTR file, LPCSTR name) { return ImmInstallIMEW(NULL, NULL); }
+
+UINT WINAPI ImmGetIMEFileNameW(HKL layout, LPWSTR out, UINT room)
+{
+	if (out && room)
+		*out = 0;
+	return 0;
+}
+
+UINT WINAPI ImmGetIMEFileNameA(HKL layout, LPSTR out, UINT room)
+{
+	if (out && room)
+		*out = 0;
+	return 0;
+}
+
+BOOL WINAPI ImmConfigureIMEW(HKL layout, HWND window, DWORD mode, LPVOID data) { return FALSE; }
+
+BOOL WINAPI ImmConfigureIMEA(HKL layout, HWND window, DWORD mode, LPVOID data) { return FALSE; }
+
+LRESULT WINAPI ImmEscapeW(HKL layout, HIMC given, UINT escape, LPVOID data) { return 0; }
+
+LRESULT WINAPI ImmEscapeA(HKL layout, HIMC given, UINT escape, LPVOID data) { return 0; }
+
+BOOL WINAPI ImmRegisterWordW(HKL layout, LPCWSTR reading, DWORD style, LPCWSTR word) { return FALSE; }
+
+BOOL WINAPI ImmRegisterWordA(HKL layout, LPCSTR reading, DWORD style, LPCSTR word) { return FALSE; }
+
+BOOL WINAPI ImmUnregisterWordW(HKL layout, LPCWSTR reading, DWORD style, LPCWSTR word) { return FALSE; }
+
+BOOL WINAPI ImmUnregisterWordA(HKL layout, LPCSTR reading, DWORD style, LPCSTR word) { return FALSE; }
+
+UINT WINAPI ImmGetRegisterWordStyleW(HKL layout, UINT count, LPSTYLEBUFW out) { return 0; }
+
+UINT WINAPI ImmGetRegisterWordStyleA(HKL layout, UINT count, LPSTYLEBUFA out) { return 0; }
+
+UINT WINAPI ImmEnumRegisterWordW(HKL layout, REGISTERWORDENUMPROCW visit, LPCWSTR reading, DWORD style, LPCWSTR word, LPVOID data) { return 0; }
+
+UINT WINAPI ImmEnumRegisterWordA(HKL layout, REGISTERWORDENUMPROCA visit, LPCSTR reading, DWORD style, LPCSTR word, LPVOID data) { return 0; }
+
+DWORD WINAPI ImmGetImeMenuItemsW(HIMC given, DWORD flags, DWORD type, LPIMEMENUITEMINFOW parent, LPIMEMENUITEMINFOW out, DWORD size) { return 0; }
+
+DWORD WINAPI ImmGetImeMenuItemsA(HIMC given, DWORD flags, DWORD type, LPIMEMENUITEMINFOA parent, LPIMEMENUITEMINFOA out, DWORD size) { return 0; }
+
+/* hot keys and the on-screen keyboard of an input method */
+
+BOOL WINAPI ImmSimulateHotKey(HWND window, DWORD key) { return FALSE; }
+
+BOOL WINAPI ImmGetHotKey(DWORD key, UINT *modifiers, UINT *code, HKL *layout) { return FALSE; }
+
+BOOL WINAPI ImmSetHotKey(DWORD key, UINT modifiers, UINT code, HKL layout) { return FALSE; }
+
+HWND WINAPI ImmCreateSoftKeyboard(UINT type, HWND owner, int x, int y) { return NULL; }
+
+BOOL WINAPI ImmDestroySoftKeyboard(HWND window) { return FALSE; }
+
+BOOL WINAPI ImmShowSoftKeyboard(HWND window, int command) { return FALSE; }
