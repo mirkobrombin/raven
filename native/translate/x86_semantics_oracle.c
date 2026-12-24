@@ -44,9 +44,10 @@ int main(int argc, char **argv)
 	static _Alignas(64) unsigned char storage[192 + 8 + sizeof(struct Io)];
 	for (uint32_t i = 0; i < count; ++i) {
 		const struct Case *item = &cases[i];
-		// cmpxchg16b takes only an address that is a multiple of 16, so its buffer starts on 64 bytes, as in the translator's tests. The
-		// others keep the 8 bytes past 16 their results in testdata/x86_silicon.txt have: AF after a subtraction of pointers shows it.
-		const size_t start = strcmp(item->family, "cmpxchg16b") == 0 ? 192 : 200;
+		// cmpxchg16b takes only an address that is a multiple of 16, and cmpxchg8b's cases cross 16 bytes on purpose: their buffer starts
+		// on 64 bytes, as in the translator's tests. The others keep the 8 bytes past 16 their results in testdata/x86_silicon.txt have:
+		// AF after a subtraction of pointers shows it.
+		const size_t start = strncmp(item->family, "cmpxchg", 7) == 0 ? 192 : 200;
 		struct Io *const io = (struct Io *)(storage + start - offsetof(struct Io, buffer));
 		memcpy(io->registers, item->registers, sizeof io->registers);
 		io->flags = item->flags | 2;

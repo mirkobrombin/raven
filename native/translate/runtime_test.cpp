@@ -460,6 +460,47 @@ static void exchanges_16_bytes_at_a_segment_address()
 		"cmpxchg16b gs:[rbx] did not load: " + describe(result));
 }
 
+// cmpxchg8b across a 16-byte boundary, which the runtime runs, at fs:, gs: and RIP-relative addresses.
+static void exchanges_8_bytes_across_16_at_every_kind_of_address()
+{
+	RawCode memory;
+	JitCodeCache cache(1 << 20);
+	Runtime runtime(memory, cache);
+	std::vector<uint8_t> stack(1 << 12);
+	alignas(16) uint8_t bytes[32] = {};
+	CpuState &state = runtime.state();
+	state.gpr[rsp] = reinterpret_cast<uint64_t>(stack.data() + stack.size());
+	state.fs_base = reinterpret_cast<uint64_t>(bytes);
+	state.gs_base = reinterpret_cast<uint64_t>(bytes) - 0x1000;
+	const uint64_t old = 0x8877665544332211, stored = 0x0000100000000002;
+	uint64_t value = old;
+	std::memcpy(bytes + 12, &value, 8);
+	state.gpr[rax] = 0x44332211;
+	state.gpr[rdx] = 0x88776655;
+	state.gpr[rbx] = 2;
+	state.gpr[rcx] = 0x7700001000;
+	// lock cmpxchg8b fs:[ecx - 4096 + 12]; ret
+	RunResult result = runtime.call(memory.add({0xf0, 0x64, 0x67, 0x0f, 0xc7, 0x89, 0x0c, 0xf0, 0xff, 0xff, 0xc3}));
+	std::memcpy(&value, bytes + 12, 8);
+	check(result.reason == ExitReason::returned && value == stored, "cmpxchg8b fs:[ecx - 4084] did not store: " + describe(result));
+	// cmpxchg8b gs:[rsi + 12]; ret
+	state.gpr[rsi] = 0x1000;
+	result = runtime.call(memory.add({0x65, 0x0f, 0xc7, 0x4e, 0x0c, 0xc3}));
+	check(result.reason == ExitReason::returned && state.gpr[rax] == 2 && state.gpr[rdx] == 0x1000,
+		"cmpxchg8b gs:[rsi + 12] did not load: " + describe(result));
+	// cmpxchg8b [rip + d]; ret, on eight bytes after it that cross a 16-byte boundary.
+	const uint64_t entry = memory.add({0x0f, 0xc7, 0x0d, 0x00, 0x00, 0x00, 0x00, 0xc3});
+	const uint32_t displacement = 32 + 12 - static_cast<uint32_t>(entry % 16) - 7;
+	auto *placed = reinterpret_cast<uint8_t *>(entry);
+	std::memcpy(placed + 3, &displacement, 4);
+	std::memcpy(placed + 7 + displacement, &old, 8);
+	state.gpr[rax] = 0x44332211;
+	state.gpr[rdx] = 0x88776655;
+	result = runtime.call(entry);
+	std::memcpy(&value, placed + 7 + displacement, 8);
+	check(result.reason == ExitReason::returned && value == stored, "cmpxchg8b [rip + d] did not store: " + describe(result));
+}
+
 // Translated SSE code relies on FEAT_AFP (FPCR.AH): a runtime in this process refuses to start on a CPU without it.
 static void refuses_a_cpu_without_afp()
 {
@@ -509,6 +550,7 @@ int main(int argc, char **argv)
 		{"guest state in native functions", gives_native_functions_the_guest_state},
 		{"fs: and gs: with a 32-bit address", adds_the_segment_base_to_a_32_bit_address},
 		{"cmpxchg16b at a segment address", exchanges_16_bytes_at_a_segment_address},
+		{"cmpxchg8b across 16 bytes at every kind of address", exchanges_8_bytes_across_16_at_every_kind_of_address},
 		{"no FEAT_AFP, no runtime", refuses_a_cpu_without_afp},
 	};
 	for (const auto &[name, run] : cases) {

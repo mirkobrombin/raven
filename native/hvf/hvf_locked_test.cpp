@@ -97,6 +97,10 @@ int main()
 		// cmp eax, 2 with EAX 1 sets CF: adc of 0 adds 1, sbb of 0 takes 1 (a compare-and-swap loop each).
 		{"cmp eax, 2; lock adc dword ptr [rdi], 0", {0x83, 0xf8, 0x02, 0xf0, 0x83, 0x17, 0x00}, 1},
 		{"cmp eax, 2; lock sbb dword ptr [rdi], 0", {0x83, 0xf8, 0x02, 0xf0, 0x83, 0x1f, 0x00}, -1},
+		// mov eax, [rdi]; mov edx, [rdi + 4]; retry: mov ebx, eax; mov r10, rcx; mov ecx, edx; add ebx, 1; adc ecx, 0;
+		// lock cmpxchg8b [rdi]; mov rcx, r10; jne retry: ECX, the loop's count, is also the high half it stores.
+		{"lock cmpxchg8b qword ptr [rdi] (an increment loop)", {0x8b, 0x07, 0x8b, 0x57, 0x04, 0x89, 0xc3, 0x49, 0x89, 0xca, 0x89, 0xd1, 0x83,
+			0xc3, 0x01, 0x83, 0xd1, 0x00, 0xf0, 0x0f, 0xc7, 0x0f, 0x4c, 0x89, 0xd1, 0x75, 0xea}, 1},
 		{"inc dword ptr [rdi] (no lock, the control)", {0xff, 0x07}, 1, true},
 	};
 	// The bit loops on one word, a bit per vCPU: SET; xchg [rsp - 8], r9; test [rdi], eax; jnz +3; inc r8; CLEAR; xchg; test
@@ -183,6 +187,8 @@ int main()
 			// An increment by compare and swap: mov eax, [rdi]; retry: lea edx, [rax + 1]; lock cmpxchg [rdi], edx; jne retry.
 			{"lock cmpxchg dword ptr [rdi], edx (an increment loop) at 14", {0x8b, 0x07, 0x8d, 0x50, 0x01, 0xf0, 0x0f, 0xb1, 0x17, 0x75, 0xf7},
 				14, 4},
+			{"lock cmpxchg8b qword ptr [rdi] (an increment loop) at 12", {0x8b, 0x07, 0x8b, 0x57, 0x04, 0x89, 0xc3, 0x49, 0x89, 0xca, 0x89,
+				0xd1, 0x83, 0xc3, 0x01, 0x83, 0xd1, 0x00, 0xf0, 0x0f, 0xc7, 0x0f, 0x4c, 0x89, 0xd1, 0x75, 0xea}, 12, 8},
 			// A spinlock on the split word guarding a plain counter at [rsi]: retry: xchg [rdi], eax; test eax, eax; jnz retry;
 			// inc dword ptr [rsi]; mov dword ptr [rdi], 0; mov eax, 1.
 			{"xchg dword ptr [rdi], eax (a spinlock around inc dword ptr [rsi]) at 14", {0x87, 0x07, 0x85, 0xc0, 0x75, 0xfa, 0xff,

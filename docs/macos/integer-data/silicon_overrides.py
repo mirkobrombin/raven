@@ -99,7 +99,8 @@ def main():
             continue
         assert text == text2, f"case {number} differs in text"
         a, b = fields(ours, defined), fields(theirs, defined)
-        # Flags x86 leaves undefined may differ between CPUs: counted, not written.
+        # Flags a case does not define are counted, not written: x86 leaves them undefined, so CPUs may differ, or, after a cmpxchg,
+        # Rosetta is known to leave others than x86 (x86_semantics.py).
         if a["flags"] != b["flags"] and a["defined flags"] == b["defined flags"]:
             undefined[family] += 1
         differ = [name for name in a if a[name] != b[name] and name not in ("flags", "defined flags")]
@@ -115,7 +116,7 @@ def main():
         lines.append("\t".join([str(number), text, f"rosetta={fingerprint(ours):016x}"] + [f"{n}={b[n].hex()}" for n in differ]))
     print(f"{len(rosetta)} cases, {len(lines)} differ in a compared field")
     for family, count in sorted(undefined.items()):
-        print(f"  {family}: {count} differ only in flags x86 leaves undefined (not written)")
+        print(f"  {family}: {count} differ only in flags the cases do not compare (not written)")
     for family, count in sorted(by_family.items()):
         print(f"  {family}: {count}")
     for name, count in by_field.most_common():

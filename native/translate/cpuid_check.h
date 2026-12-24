@@ -180,6 +180,12 @@ inline const std::vector<Feature> &features()
 				{"vfmsubadd231pd ymm0, ymm1, ymm2", {0xc4, 0xe2, 0xf5, 0xb7, 0xc2}},
 			},
 		},
+		{"CX8", 1, 3, 8,
+			{
+				{"cmpxchg8b qword ptr [rsi]", {0x0f, 0xc7, 0x0e}},
+				{"lock cmpxchg8b qword ptr [rsi]", {0xf0, 0x0f, 0xc7, 0x0e}},
+			},
+		},
 		{"CMPXCHG16B", 1, 2, 13,
 			{
 				{"cmpxchg16b xmmword ptr [rsi]", {0x48, 0x0f, 0xc7, 0x0e}},
