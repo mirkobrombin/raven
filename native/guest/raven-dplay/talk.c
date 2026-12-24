@@ -356,3 +356,88 @@ void become_host(session *self)
 		}
 	notify(self, &message, 0);
 }
+
+/* The machine whose system player has the lowest ID becomes the host when the last one left. */
+static void elect(session *self)
+{
+	const member *one, *lowest = NULL;
+	if (!(self->about.dwFlags & DPSESSION_MIGRATEHOST)) {
+		lose_session(self);
+		return;
+	}
+	for (one = self->members; one; one = one->next)
+		if (!one->group && !one->awaited && (one->flags & IS_SYSTEM) && (!lowest || one->id < lowest->id))
+			lowest = one;
+	if (lowest && lowest->id == self->own)
+		become_host(self);
+}
+
+/* The others learn who comes next only when the machine itself did not say so. */
+static void lose_machine(session *self, DWORD id, BOOL silent)
+{
+	const member *one;
+	joiner **link = &self->joiners;
+	letter what;
+	if (id == self->own)
+		return;
+	if (silent && self->hosting)
+		for (one = self->members; one; one = one->next)
+			if (one->machine == id) {
+				start_letter(&what, one->group ? GROUP_GONE : PLAYER_GONE);
+				put_number(&what, 0);
+				put_number(&what, one->group ? 0 : one->id);
+				put_number(&what, one->group ? one->id : 0);
+				put_number(&what, 0);
+				put_number(&what, 0);
+				send_to_all(self, &what);
+			}
+	drop_machine(self, id);
+	while (*link)
+		if ((*link)->id == id) {
+			joiner *const gone = *link;
+			*link = gone->next;
+			give_back(gone);
+		} else {
+			/* It will not say any more that it knows the others that join. */
+			if ((*link)->missing)
+				--(*link)->missing;
+			link = &(*link)->next;
+		}
+	if (id == self->host)
+		self->host = 0;
+	if (!self->host)
+		elect(self);
+}
+
+member *machine_at(session *self, const SOCKADDR_IN *place)
+{
+	member *one;
+	for (one = self->members; one; one = one->next)
+		if (is_far_machine(one) && one->places[0].sin_addr.s_addr == place->sin_addr.s_addr && one->places[0].sin_port == place->sin_port)
+			return one;
+	return NULL;
+}
+
+void lose_place(session *self, const SOCKADDR_IN *place)
+{
+	const member *const one = machine_at(self, place);
+	parcel **link = &self->parcels;
+	if (self->expects && self->asked.sin_addr.s_addr == place->sin_addr.s_addr && self->asked.sin_port == place->sin_port)
+		answer_question(self, DPERR_NOCONNECTION);
+	while (*link)
+		if ((*link)->place.sin_addr.s_addr == place->sin_addr.s_addr && (*link)->place.sin_port == place->sin_port)
+			drop_parcel(link);
+		else
+			link = &(*link)->next;
+	if (one)
+		lose_machine(self, one->id, TRUE);
+}
+
+void answer_question(session *self, HRESULT result)
+{
+	self->expects = 0;
+	self->result = result;
+	SetEvent(self->answered);
+}
+
+/* ---- hearing: sessions ---- */
