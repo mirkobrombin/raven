@@ -344,3 +344,59 @@ static HRESULT WINAPI allocator_decommit(IMemAllocator *self)
 	WakeAllConditionVariable(&mine->returned);
 	return S_OK;
 }
+
+static HRESULT WINAPI allocator_give(IMemAllocator *self, IMediaSample **out, REFERENCE_TIME *start, REFERENCE_TIME *stop, DWORD flags)
+{
+	allocator *const mine = of_allocator(self);
+	HRESULT status = S_OK;
+	sample *given = NULL;
+	(void)start, (void)stop;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&mine->lock);
+	while (mine->committed && !mine->unused && !(flags & AM_GBF_NOWAIT))
+		SleepConditionVariableCS(&mine->returned, &mine->lock, INFINITE);
+	if (!mine->committed)
+		status = VFW_E_NOT_COMMITTED;
+	else if (!mine->unused)
+		status = VFW_E_TIMEOUT;
+	else {
+		given = mine->unused;
+		mine->unused = given->next;
+		++mine->away;
+		given->references = 1;
+		given->about.dwSampleFlags = 0;
+		given->about.dwTypeSpecificFlags = 0;
+		given->about.lActual = given->about.cbBuffer;
+		given->media_timed = FALSE;
+		IMemAllocator_AddRef(self);
+		*out = (IMediaSample *)&given->face;
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+/* The sample comes back with its last reference. */
+static HRESULT WINAPI allocator_take_back(IMemAllocator *self, IMediaSample *back)
+{
+	(void)self, (void)back;
+	return S_OK;
+}
+
+static IMemAllocatorVtbl allocator_table = {allocator_query, allocator_reference, allocator_release, allocator_set, allocator_get, allocator_commit,
+	allocator_decommit, allocator_give, allocator_take_back};
+
+HRESULT make_allocator(IMemAllocator **out)
+{
+	allocator *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &allocator_table;
+	self->references = 1;
+	self->wanted.cbAlign = 1;
+	InitializeCriticalSection(&self->lock);
+	InitializeConditionVariable(&self->returned);
+	*out = &self->face;
+	return S_OK;
+}
