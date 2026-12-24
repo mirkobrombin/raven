@@ -9295,7 +9295,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${evr_sources} -lmfplat -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll ${evr_sources} -lmfplat -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
-                    DEPENDS ${evr_sources} ${evr_source}/evr.h ${mf_source}/mf.h ${mf_source}/paced.h ${mf_source}/sink.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfclock.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfattributes.h VERBATIM)
+                    DEPENDS ${evr_sources} ${evr_source}/evr.h ${evr_source}/pixels.h ${mf_source}/mf.h ${mf_source}/paced.h ${mf_source}/sink.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfclock.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfattributes.h VERBATIM)
                 add_custom_target(evr_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/evr.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/evr.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/evr.dll)
                 foreach(width 64 32)
@@ -9322,6 +9322,39 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS media_component ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
+                # quartz.dll, the filters and the filter graph of DirectShow, devenum.dll, which lists them, and qedit.dll, which hands out samples, for each width.
+                set(quartz_source ${PROJECT_SOURCE_DIR}/native/guest/raven-quartz)
+                set(quartz_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part audio classes clock control devices events filter forward graph main mapper pace pass pin plain position reader sample seek split types video window)
+                    list(APPEND quartz_sources ${quartz_source}/${part}.c)
+                endforeach()
+                set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(qedit_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/detector.c ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part classes filter pace pass pin position sample types)
+                    list(APPEND qedit_sources ${quartz_source}/${part}.c)
+                endforeach()
+                set(quartz_libraries -lole32 -loleaut32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll
+                        ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll
+                        ${quartz_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll
+                        ${quartz_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${devenum_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll ${devenum_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${qedit_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll ${qedit_sources} ${quartz_libraries}
+                    DEPENDS media_component ${quartz_sources} ${devenum_sources} ${qedit_sources} ${quartz_headers} VERBATIM)
+                add_custom_target(quartz_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
                 # GStreamer reads media files on the host: the tests are registered only where it can also make the film they read.
                 find_program(RAVEN_GST_LAUNCH gst-launch-1.0)
                 find_program(RAVEN_GST_INSPECT gst-inspect-1.0)
