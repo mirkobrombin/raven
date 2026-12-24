@@ -275,3 +275,100 @@ static void drop_source(presentation_clock *clock)
 	clock->source = NULL;
 	clock->source_sink = NULL;
 }
+
+static ULONG WINAPI clock_release(IMFPresentationClock *self)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	const LONG left = InterlockedDecrement(&clock->references);
+	if (left)
+		return (ULONG)left;
+	/* No work item runs or waits: each holds the clock. */
+	end_timers(clock->timers, FALSE);
+	while (clock->first) {
+		notice *const item = clock->first;
+		clock->first = item->next;
+		IMFClockStateSink_Release(item->sink);
+		LocalFree(item);
+	}
+	while (clock->sinks) {
+		sink_entry *const entry = clock->sinks;
+		clock->sinks = entry->next;
+		IMFClockStateSink_Release(entry->sink);
+		LocalFree(entry);
+	}
+	drop_source(clock);
+	DeleteCriticalSection(&clock->lock);
+	LocalFree(clock);
+	return 0;
+}
+
+/* Asks the source, which the clock shows, with the lock held. */
+#define ASK_SOURCE(name, parameters, argument, call) \
+static HRESULT WINAPI clock_##name parameters \
+{ \
+	presentation_clock *const clock = (presentation_clock *)self; \
+	HRESULT status; \
+	if (!(argument)) \
+		return E_POINTER; \
+	EnterCriticalSection(&clock->lock); \
+	status = clock->source ? call : MF_E_CLOCK_NO_TIME_SOURCE; \
+	LeaveCriticalSection(&clock->lock); \
+	return status; \
+}
+ASK_SOURCE(characteristics, (IMFPresentationClock *self, DWORD *out), out, IMFPresentationTimeSource_GetClockCharacteristics(clock->source, out))
+ASK_SOURCE(correlated, (IMFPresentationClock *self, DWORD reserved, LONGLONG *time, MFTIME *moment), time && moment,
+	IMFPresentationTimeSource_GetCorrelatedTime(clock->source, reserved, time, moment))
+ASK_SOURCE(properties, (IMFPresentationClock *self, MFCLOCK_PROPERTIES *out), out, IMFPresentationTimeSource_GetProperties(clock->source, out))
+
+static HRESULT WINAPI clock_continuity(IMFPresentationClock *self, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI clock_state(IMFPresentationClock *self, DWORD reserved, MFCLOCK_STATE *out)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&clock->lock);
+	*out = MFCLOCK_STATE_INVALID;
+	if (clock->source)
+		status = IMFPresentationTimeSource_GetState(clock->source, reserved, out);
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
+
+static HRESULT WINAPI clock_get_time(IMFPresentationClock *self, MFTIME *out)
+{
+	MFTIME moment;
+	return out ? clock_correlated(self, 0, out, &moment) : E_POINTER;
+}
+
+static HRESULT WINAPI clock_set_source(IMFPresentationClock *self, IMFPresentationTimeSource *source)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	IMFClockStateSink *sink = NULL;
+	HRESULT status = source ? IMFPresentationTimeSource_QueryInterface(source, &IID_IMFClockStateSink, (void **)&sink) : S_OK;
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&clock->lock);
+	if (clock->closed) {
+		LeaveCriticalSection(&clock->lock);
+		if (sink)
+			IMFClockStateSink_Release(sink);
+		return MF_E_SHUTDOWN;
+	}
+	drop_source(clock);
+	clock->source_sink = sink;
+	if ((clock->source = source))
+		IMFPresentationTimeSource_AddRef(source);
+	if (sink && clock->state == MFCLOCK_STATE_RUNNING)
+		status = IMFClockStateSink_OnClockStart(sink, MFGetSystemTime(), clock->offset);
+	wait_for_timer(clock);
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
