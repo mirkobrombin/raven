@@ -223,6 +223,7 @@
         "native/guest/raven-dplay/session.c",
         "native/guest/raven-dplay/talk.c",
         "native/guest/raven-dplay/wire.c",
+        "native/guest/raven-dpnet/address.c",
         "native/guest/raven-dpnet/digest.c",
         "native/guest/raven-dpnet/frames.c",
         "native/guest/raven-dpnet/hearing.c",
