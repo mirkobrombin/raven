@@ -261,3 +261,57 @@ static HRESULT get_band(track *self, REFGUID type, MUSIC_TIME time, MUSIC_TIME *
 	thing_reference(&item->band->thing);
 	return S_OK;
 }
+
+static HRESULT set_band(track *self, REFGUID type, MUSIC_TIME time, void *param)
+{
+	performance *const performance = known(param, &performance_kind);
+	path *const path = param ? path_of(NULL, param) : NULL;
+	const BOOL there = same(type, &GUID_Download) || same(type, &GUID_DownloadToAudioPath);
+	HRESULT status = S_OK, result = S_OK;
+	DWORD index;
+	if (same(type, &GUID_Enable_Auto_Download) || same(type, &GUID_Disable_Auto_Download)) {
+		self->automatic = same(type, &GUID_Enable_Auto_Download);
+		return S_OK;
+	}
+	if (same(type, &GUID_Clear_All_Bands)) {
+		clear_items(self);
+		return S_OK;
+	}
+	/* Bands made of a MIDI file have the sounds of General MIDI already. */
+	if (same(type, &GUID_StandardMIDIFile))
+		return S_OK;
+	if (!param)
+		return E_POINTER;
+	if (same(type, &GUID_BandParam)) {
+		band_item item = {time, 0, band_of((IUnknown *)((DMUS_BAND_PARAM *)param)->pBand)};
+		if (!item.band)
+			return E_INVALIDARG;
+		item.physical = ((DMUS_BAND_PARAM *)param)->mtTimePhysical;
+		thing_reference(&item.band->thing);
+		return put_item(self, &item);
+	}
+	for (index = 0; index < self->count; ++index) {
+		band *const one = ((band_item *)item_of(self, index))->band;
+		if (same(type, &GUID_ConnectToDLSCollection))
+			connect_band(one, param);
+		else if ((path && path->performance) || performance)
+			result = path && path->performance ? download_band(one, path->performance, path, there) : download_band(one, performance, NULL, there);
+		else
+			return E_INVALIDARG;
+		status = max(status, result);
+	}
+	return status;
+}
+
+static BOOL keep_band(void *item)
+{
+	thing_reference(&((band_item *)item)->band->thing);
+	return TRUE;
+}
+
+static void drop_band(void *item) { thing_release(&((band_item *)item)->band->thing); }
+
+static const GUID *const band_params[] = {&GUID_BandParam, &GUID_Download, &GUID_Unload, &GUID_DownloadToAudioPath, &GUID_UnloadFromAudioPath,
+	&GUID_ConnectToDLSCollection, &GUID_Enable_Auto_Download, &GUID_Disable_Auto_Download, &GUID_Clear_All_Bands, &GUID_StandardMIDIFile, NULL};
+const track_kind band_kind = {.kind = {.identity = &CLSID_DirectMusicBandTrack, .load = load_bands}, .size = sizeof(band_item), .lasting = TRUE,
+	.play = play_band, .params = band_params, .get = get_band, .set = set_band, .keep = keep_band, .drop = drop_band};
