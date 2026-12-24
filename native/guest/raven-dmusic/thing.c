@@ -456,3 +456,78 @@ static HRESULT WINAPI stream_stat(IStream *self, STATSTG *out, DWORD flags)
 	out->cbSize.QuadPart = of_stream(self)->size;
 	return S_OK;
 }
+
+static HRESULT WINAPI stream_clone(IStream *self, IStream **out)
+{
+	const bytes *const mine = of_stream(self);
+	HRESULT status;
+	if (!out)
+		return STG_E_INVALIDPOINTER;
+	if (SUCCEEDED(status = new_stream(mine->data, mine->size, mine->loader, out)))
+		of_stream(*out)->at = mine->at;
+	return status;
+}
+
+static IStreamVtbl stream_table = {stream_query, stream_reference, stream_release, stream_read, stream_write, stream_seek, stream_resize, stream_copy,
+	stream_commit, stream_revert, stream_lock, stream_lock, stream_stat, stream_clone};
+
+static HRESULT WINAPI knows_query(IDirectMusicGetLoader *self, REFIID iid, void **out) { return query_bytes(of_knows(self), iid, out); }
+static ULONG WINAPI knows_reference(IDirectMusicGetLoader *self) { return InterlockedIncrement(&of_knows(self)->references); }
+static ULONG WINAPI knows_release(IDirectMusicGetLoader *self) { return release_bytes(of_knows(self)); }
+
+static HRESULT WINAPI knows_loader(IDirectMusicGetLoader *self, IDirectMusicLoader **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = of_knows(self)->loader;
+	IDirectMusicLoader_AddRef(*out);
+	return S_OK;
+}
+
+static IDirectMusicGetLoaderVtbl knows_table = {knows_query, knows_reference, knows_release, knows_loader};
+
+HRESULT new_stream(const BYTE *data, DWORD size, IDirectMusicLoader *loader, IStream **out)
+{
+	bytes *const made = LocalAlloc(LMEM_FIXED, sizeof *made + size);
+	if (!(*out = made ? &made->stream : NULL))
+		return E_OUTOFMEMORY;
+	made->stream.lpVtbl = &stream_table;
+	made->knows.lpVtbl = &knows_table;
+	made->references = 1;
+	if ((made->loader = loader))
+		IDirectMusicLoader_AddRef(loader);
+	made->size = size;
+	made->at = 0;
+	memcpy(made->data, data, size);
+	return S_OK;
+}
+
+/* ---- references ---- */
+
+HRESULT load_reference(const chunk *list, IDirectMusicLoader *loader, REFIID iid, void **out)
+{
+	DMUS_OBJECTDESC wanted = {.dwSize = sizeof wanted};
+	DMUS_IO_REFERENCE header;
+	chunk part;
+	*out = NULL;
+	if (!loader)
+		return DMUS_E_LOADER_FAILEDOPEN;
+	if (!find_chunk(list, DMUS_FOURCC_REF_CHUNK, 0, &part))
+		return DMUS_E_CHUNKNOTFOUND;
+	read_struct(&part, &header, sizeof header);
+	wanted.guidClass = header.guidClassID;
+	wanted.dwValidData = DMUS_OBJ_CLASS;
+	if (find_chunk(list, DMUS_FOURCC_GUID_CHUNK, 0, &part) && part.size >= sizeof(GUID)) {
+		memcpy(&wanted.guidObject, part.data, sizeof(GUID));
+		wanted.dwValidData |= DMUS_OBJ_OBJECT;
+	}
+	if (find_chunk(list, DMUS_FOURCC_NAME_CHUNK, 0, &part)) {
+		read_text(&part, wanted.wszName, DMUS_MAX_NAME);
+		wanted.dwValidData |= DMUS_OBJ_NAME;
+	}
+	if (find_chunk(list, DMUS_FOURCC_FILE_CHUNK, 0, &part)) {
+		read_text(&part, wanted.wszFileName, DMUS_MAX_FILENAME);
+		wanted.dwValidData |= DMUS_OBJ_FILENAME;
+	}
+	return IDirectMusicLoader_GetObject(loader, &wanted, iid, out);
+}
