@@ -190,3 +190,101 @@ static void put_order(writer *to, const LDAPSortKeyA *const *keys, BOOL narrow)
 	}
 	end(to, whole);
 }
+
+static ULONG make_order(LDAP *ld, const void *keys, BOOL critical, void **out, BOOL narrow)
+{
+	writer value = {0};
+	if (!ld || !keys || !out)
+		return LDAP_PARAM_ERROR;
+	put_order(&value, keys, narrow);
+	return hand_over(ld, LDAP_SERVER_SORT_OID, &value, critical, out, narrow);
+}
+
+/* Fills a control that the program has made. */
+static ULONG fill_order(LDAP *ld, const void *keys, LDAPControlA *out, BOOL critical, BOOL narrow)
+{
+	LDAPControlA *made;
+	ULONG status;
+	if (!out)
+		return LDAP_PARAM_ERROR;
+	if ((status = make_order(ld, keys, critical, (void **)&made, narrow)))
+		return status;
+	*out = *made;
+	give_back(made);
+	return LDAP_SUCCESS;
+}
+
+static ULONG read_order(LDAP *ld, void *const *controls, ULONG *result, void **attribute, BOOL narrow)
+{
+	part value, found;
+	LONG code = 0;
+	ULONG status = open_control(ld, controls, LDAP_SERVER_RESP_SORT_OID, narrow, &value);
+	if (!status && !take_number(&value, ENUM_TAG, &code))
+		status = LDAP_DECODING_ERROR;
+	if (!status && result)
+		*result = code;
+	if (!status && attribute)
+		*attribute = take_part(&value, 0x80, &found) ? shown_text(&found, narrow) : NULL;
+	return report(connection_of(ld), status);
+}
+
+ULONG __cdecl ldap_create_sort_controlW(PLDAP ld, PLDAPSortKeyW *keys, UCHAR critical, PLDAPControlW *out) { return make_order(ld, keys, critical, (void **)out, FALSE); }
+ULONG __cdecl ldap_create_sort_controlA(PLDAP ld, PLDAPSortKeyA *keys, UCHAR critical, PLDAPControlA *out) { return make_order(ld, keys, critical, (void **)out, TRUE); }
+ULONG __cdecl ldap_encode_sort_controlW(PLDAP ld, PLDAPSortKeyW *keys, PLDAPControlW out, BOOLEAN critical) { return fill_order(ld, keys, (LDAPControlA *)out, critical, FALSE); }
+ULONG __cdecl ldap_encode_sort_controlA(PLDAP ld, PLDAPSortKeyA *keys, PLDAPControlA out, BOOLEAN critical) { return fill_order(ld, keys, out, critical, TRUE); }
+
+ULONG __cdecl ldap_parse_sort_controlW(PLDAP ld, PLDAPControlW *controls, ULONG *result, PWCHAR *attribute)
+{
+	return read_order(ld, (void **)controls, result, (void **)attribute, FALSE);
+}
+
+ULONG __cdecl ldap_parse_sort_controlA(PLDAP ld, PLDAPControlA *controls, ULONG *result, PCHAR *attribute)
+{
+	return read_order(ld, (void **)controls, result, (void **)attribute, TRUE);
+}
+
+/* ---- a view of a long list ---- */
+
+static INT make_view(LDAP *ld, const LDAPVLVInfo *view, BOOL critical, void **out, BOOL narrow)
+{
+	writer value = {0};
+	DWORD whole, place;
+	if (!ld || !view || !out)
+		return LDAP_PARAM_ERROR;
+	whole = begin(&value, SEQUENCE_TAG);
+	put_number(&value, INTEGER_TAG, view->ldvlv_before_count);
+	put_number(&value, INTEGER_TAG, view->ldvlv_after_count);
+	if (view->ldvlv_attrvalue) {
+		put_bytes(&value, 0x81, view->ldvlv_attrvalue->bv_val, view->ldvlv_attrvalue->bv_len);
+	} else {
+		place = begin(&value, 0xa0);
+		put_number(&value, INTEGER_TAG, view->ldvlv_offset);
+		put_number(&value, INTEGER_TAG, view->ldvlv_count);
+		end(&value, place);
+	}
+	if (view->ldvlv_context)
+		put_bytes(&value, OCTETS_TAG, view->ldvlv_context->bv_val, view->ldvlv_context->bv_len);
+	end(&value, whole);
+	return hand_over(ld, LDAP_CONTROL_VLVREQUEST, &value, critical, out, narrow);
+}
+
+static INT read_view(LDAP *ld, void *const *controls, ULONG *target, ULONG *count, struct berval **context, INT *result, BOOL narrow)
+{
+	part value, found;
+	LONG numbers[3] = {0};
+	ULONG status = open_control(ld, controls, LDAP_CONTROL_VLVRESPONSE, narrow, &value);
+	if (!status && (!take_number(&value, INTEGER_TAG, &numbers[0]) || !take_number(&value, INTEGER_TAG, &numbers[1]) ||
+		!take_number(&value, ENUM_TAG, &numbers[2])))
+		status = LDAP_DECODING_ERROR;
+	if (status)
+		return report(connection_of(ld), status);
+	if (target)
+		*target = numbers[0];
+	if (count)
+		*count = numbers[1];
+	if (result)
+		*result = numbers[2];
+	if (context)
+		*context = take_part(&value, OCTETS_TAG, &found) ? value_of(&found) : NULL;
+	return report(connection_of(ld), LDAP_SUCCESS);
+}
