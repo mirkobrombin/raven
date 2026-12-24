@@ -148,3 +148,93 @@ static BOOL put_item(reading *self)
 	end(self->to, whole);
 	return TRUE;
 }
+
+static BOOL put_one(reading *self)
+{
+	BYTE kind;
+	DWORD whole, count = 0;
+	skip_spaces(self);
+	if (*self->at != '(' || ++self->depth > 128)
+		return FALSE;
+	++self->at;
+	skip_spaces(self);
+	kind = *self->at == '&' ? LDAP_FILTER_AND : *self->at == '|' ? LDAP_FILTER_OR : *self->at == '!' ? LDAP_FILTER_NOT : 0;
+	if (!kind) {
+		if (!put_item(self))
+			return FALSE;
+	} else {
+		++self->at;
+		whole = begin(self->to, kind);
+		for (skip_spaces(self); *self->at == '('; skip_spaces(self), ++count)
+			if (!put_one(self))
+				return FALSE;
+		if (kind == LDAP_FILTER_NOT && count != 1)
+			return FALSE;
+		end(self->to, whole);
+	}
+	skip_spaces(self);
+	--self->depth;
+	return *self->at == ')' && (++self->at, TRUE);
+}
+
+/* A filter without parentheses around it is one item. */
+BOOL put_filter(writer *to, const char *text)
+{
+	reading self = {text, to, 0};
+	skip_spaces(&self);
+	if (!*self.at)
+		return FALSE;
+	if (*self.at == '(' ? !put_one(&self) : !put_item(&self))
+		return FALSE;
+	skip_spaces(&self);
+	return !*self.at && !to->failed;
+}
+
+static ULONG check(LDAP *ld, const void *filter, BOOL narrow)
+{
+	char *const text = to_utf8(filter, narrow);
+	writer to = {0};
+	const BOOL good = text && put_filter(&to, text);
+	drop_writer(&to);
+	give_back(text);
+	return report(connection_of(ld), !ld ? LDAP_PARAM_ERROR : good ? LDAP_SUCCESS : LDAP_FILTER_ERROR);
+}
+
+ULONG __cdecl ldap_check_filterW(LDAP *ld, PWCHAR filter) { return check(ld, filter, FALSE); }
+ULONG __cdecl ldap_check_filterA(LDAP *ld, PCHAR filter) { return check(ld, filter, TRUE); }
+
+/* Bytes as a filter may hold them; without room for them, the size that they need. */
+static ULONG escape(const BYTE *from, ULONG size, void *out, ULONG room, BOOL narrow)
+{
+	static const char digits[] = "0123456789abcdef";
+	const ULONG unit = narrow ? 1 : sizeof(WCHAR);
+	ULONG at, count = 0, needed = 1;
+	if (!from && size)
+		return LDAP_PARAM_ERROR;
+#define ESCAPED(one) ((one) < 0x20 || (one) > 0x7e || (one) == '*' || (one) == '(' || (one) == ')' || (one) == '\\')
+	for (at = 0; at < size; ++at)
+		needed += ESCAPED(from[at]) ? 3 : 1;
+	if (!out)
+		return needed * unit;
+	if (room < needed * unit)
+		return LDAP_MORE_RESULTS_TO_RETURN;
+	for (at = 0; at < size; ++at) {
+		const char text[3] = {ESCAPED(from[at]) ? '\\' : (char)from[at], digits[from[at] >> 4], digits[from[at] & 15]};
+		const ULONG length = ESCAPED(from[at]) ? 3 : 1;
+		ULONG index;
+		for (index = 0; index < length; ++index, ++count)
+			if (narrow)
+				((char *)out)[count] = text[index];
+			else
+				((WCHAR *)out)[count] = text[index];
+	}
+#undef ESCAPED
+	if (narrow)
+		((char *)out)[count] = 0;
+	else
+		((WCHAR *)out)[count] = 0;
+	return LDAP_SUCCESS;
+}
+
+ULONG __cdecl ldap_escape_filter_elementW(PCHAR from, ULONG size, PWCHAR out, ULONG room) { return escape((const BYTE *)from, size, out, room, FALSE); }
+ULONG __cdecl ldap_escape_filter_elementA(PCHAR from, ULONG size, PCHAR out, ULONG room) { return escape((const BYTE *)from, size, out, room, TRUE); }
