@@ -1592,10 +1592,6 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 					call.store<uint32_t>(call[4], uint32_t(text.size() + 1));
 				call.ret(1);
 			});
-	// RtlEncryptMemory and RtlDecryptMemory (SystemFunction040 and 041) keep a buffer unreadable to other processes while it sits in
-	// memory; a process of the prefix is not visible to the others, so the bytes stay as they are and both directions succeed.
-	registry.add("SystemFunction040", 3, [](ApiCall &call) { call.ret(0); });
-	registry.add("SystemFunction041", 3, [](ApiCall &call) { call.ret(0); });
 	// An AppContainer's SID is S-1-15-2 and the SHA-256 of its lowercased name split in seven words.
 	const auto container_sid = [&context](ApiCall &call, uint64_t name, uint64_t out) {
 		auto text = call.wide(name, 64);

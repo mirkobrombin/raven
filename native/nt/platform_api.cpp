@@ -1511,15 +1511,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.write(buffer, bytes);
 		return true;
 	};
-	// CryptProtectMemory: the block is mixed in place with a keystream that only this process (flag 0) or every process of the user in
-	// this prefix (flags 1 and 2) can make again. The length must be a whole number of 16-byte blocks.
-	const auto protect_memory = [](ApiCall &call) {
-		const uint64_t length = call.u32(1);
-		const uint32_t scope = call.u32(2);
-		if (!call[0] || length % 16 || scope > 2) {
-			call.fail(87, 0);
-			return;
-		}
+	// The memory is mixed in place with a keystream that only this process (scope 0) or every process of the user in this prefix (scopes 1
+	// and 2) can make again, so the same call hides it and shows it.
+	const auto mix_memory = [](ApiCall &call, uint64_t length, uint32_t scope) {
 		static const std::vector<uint8_t> process_key = [] {
 			std::vector<uint8_t> key(32);
 			for (size_t done = 0; done < key.size();) {
@@ -1543,8 +1537,27 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 				bytes[block * 32 + at] ^= stream[at];
 		}
 		call.write(call[0], bytes);
+	};
+	// CryptProtectMemory and CryptUnprotectMemory take whole blocks of 16 bytes.
+	const auto protect_memory = [mix_memory](ApiCall &call) {
+		if (!call[0] || call.u32(1) % 16 || call.u32(2) > 2) {
+			call.fail(87, 0);
+			return;
+		}
+		mix_memory(call, call.u32(1), call.u32(2));
 		call.ret(1);
 	};
+	// RtlEncryptMemory and RtlDecryptMemory, by the names that advapi32 exports them under, take blocks of 8 bytes and answer a status.
+	const auto encrypt_memory = [mix_memory](ApiCall &call) {
+		if (!call[0] || call.u32(1) % 8 || call.u32(2) > 2) {
+			call.ret(0xc000000d);
+			return;
+		}
+		mix_memory(call, call.u32(1), call.u32(2));
+		call.ret(0);
+	};
+	registry.add("SystemFunction040", 3, encrypt_memory);
+	registry.add("SystemFunction041", 3, encrypt_memory);
 	registry.add("CryptProtectMemory", 3, protect_memory);
 	registry.add("CryptUnprotectMemory", 3, protect_memory);
 	registry.add("SystemFunction036", 2, [random_bytes](ApiCall &call) {
