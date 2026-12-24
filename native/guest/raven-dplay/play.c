@@ -89,3 +89,97 @@ static void look_on(session *self, const GUID *application, const WCHAR *passwor
 	LeaveCriticalSection(&self->lock);
 	wake_wire(self);
 }
+
+/* The sessions a background enumeration knows, without those that have been silent. */
+static found_session *known_sessions(session *self)
+{
+	found_session *list = NULL, **last = &list, *copy, **link, *one;
+	const DWORD now = GetTickCount();
+	EnterCriticalSection(&self->lock);
+	for (link = &self->found; (one = *link);)
+		if (now - one->heard > 3 * self->look_every) {
+			*link = one->next;
+			one->next = NULL;
+			free_found(one);
+		} else {
+			if ((copy = make_room(sizeof *copy))) {
+				*copy = *one;
+				copy->name = copy_text(one->name);
+				copy->next = NULL;
+				*last = copy;
+				last = &copy->next;
+			}
+			link = &one->next;
+		}
+	LeaveCriticalSection(&self->lock);
+	return list;
+}
+
+static HRESULT WINAPI play_sessions(IDirectPlay4 *self, LPDPSESSIONDESC2 wanted, DWORD timeout, LPDPENUMSESSIONSCALLBACK2 each, LPVOID context, DWORD flags)
+{
+	session *const owner = owner_of(self);
+	const BOOL narrow = of_door(self)->narrow;
+	found_session *list, *one;
+	WCHAR *password;
+	HRESULT status = DP_OK;
+	BOOL again = TRUE;
+	READY(self);
+	if (flags & DPENUMSESSIONS_STOPASYNC) {
+		EnterCriticalSection(&owner->lock);
+		owner->looking = FALSE;
+		LeaveCriticalSection(&owner->lock);
+		return DP_OK;
+	}
+	if (!wanted || !each)
+		return DPERR_INVALIDPARAMS;
+	if (wanted->dwSize != sizeof *wanted)
+		return DPERR_INVALIDPARAMS;
+	if (owner->open)
+		return DPERR_GENERIC;
+	if (owner->asks && FAILED(status = ask_place(owner)))
+		return status;
+	password = widen(wanted->lpszPassword, narrow);
+	if (!timeout)
+		timeout = LOOK_FOR;
+	while (again && SUCCEEDED(status)) {
+		if (flags & DPENUMSESSIONS_ASYNC) {
+			if (FAILED(status = start_wire(owner)))
+				break;
+			look_on(owner, &wanted->guidApplication, password, flags, timeout);
+			list = known_sessions(owner);
+		} else if (FAILED(status = find_sessions(owner, &wanted->guidApplication, password, flags, timeout, &list)))
+			break;
+		for (one = list; one && again; one = one->next) {
+			DPSESSIONDESC2 *const shown = show_session(&one->about, one->name, NULL, narrow);
+			if (shown)
+				again = each(shown, &timeout, 0, context);
+			give_back(shown);
+		}
+		if (again)
+			again = each(NULL, &timeout, DPESC_TIMEDOUT, context) && !(flags & DPENUMSESSIONS_ASYNC);
+		free_found(list);
+	}
+	give_back(password);
+	return status;
+}
+
+static HRESULT WINAPI play_open(IDirectPlay4 *self, LPDPSESSIONDESC2 about, DWORD flags)
+{
+	const BOOL narrow = of_door(self)->narrow;
+	const DWORD way = flags & (DPOPEN_CREATE | DPOPEN_JOIN);
+	WCHAR *name, *password;
+	HRESULT status;
+	READY(self);
+	if (!about || about->dwSize != sizeof *about)
+		return DPERR_INVALIDPARAMS;
+	if (flags & ~(DPOPEN_CREATE | DPOPEN_JOIN | DPOPEN_RETURNSTATUS) || (way != DPOPEN_CREATE && way != DPOPEN_JOIN))
+		return DPERR_INVALIDFLAGS;
+	if (about->dwFlags & DPSESSION_SECURESERVER)
+		return DPERR_CANTLOADSECURITYPACKAGE;
+	name = widen(about->lpszSessionName, narrow);
+	password = widen(about->lpszPassword, narrow);
+	status = open_session(owner_of(self), about, name, password, flags);
+	give_back(name);
+	give_back(password);
+	return status;
+}
