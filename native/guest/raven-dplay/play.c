@@ -514,3 +514,100 @@ static HRESULT visit(session *self, const GUID *instance, member **out)
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT list_members(IDirectPlay4 *self, listing which, DPID id, const GUID *instance, LPDPENUMPLAYERSCALLBACK2 each, void *context, DWORD flags)
+{
+	session *const owner = owner_of(self);
+	const BOOL narrow = of_door(self)->narrow, abroad = (flags & DPENUMPLAYERS_SESSION) != 0;
+	const member *one, *group = NULL, *first;
+	member *visited = NULL;
+	DWORD count = 0, index = 0, extra;
+	HRESULT status;
+	listed *list;
+	BOOL more = TRUE;
+	READY(self);
+	if (!each)
+		return DPERR_INVALIDPARAMS;
+	if (abroad && (!instance || FAILED(status = visit(owner, instance, &visited))))
+		return instance ? status : DPERR_INVALIDPARAMS;
+	EnterCriticalSection(&owner->lock);
+	first = abroad ? visited : owner->members;
+	status = abroad || owner->open ? DP_OK : DPERR_NOSESSIONS;
+	if (which == PLAYERS_OF_GROUP || which == GROUPS_OF_GROUP) {
+		for (group = first; group && !(group->group && group->id == id && !group->awaited); group = group->next)
+			;
+		if (!group && SUCCEEDED(status))
+			status = DPERR_INVALIDGROUP;
+	}
+	for (one = first; one; one = one->next)
+		++count;
+	if (!(list = make_room((count + 1) * sizeof *list)) && SUCCEEDED(status))
+		status = DPERR_OUTOFMEMORY;
+	/* The program may change the session from its function, so it goes through a copy. */
+	count = 0;
+	for (one = first; one && SUCCEEDED(status); one = one->next)
+		if (wanted_here(one, group, which, flags, &extra))
+			list[count++] = (listed){one->id, one->group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER,
+				shown_flags(one) | extra | (one->flags & IS_LOCAL ? 0 : DPENUMPLAYERS_REMOTE), {copy_text(one->names[0]), copy_text(one->names[1])}};
+	LeaveCriticalSection(&owner->lock);
+	for (index = 0; index < count; ++index) {
+		sheet texts = {0};
+		DPNAME name = {sizeof name};
+		lay_text(&texts, list[index].names[0], narrow);
+		lay_text(&texts, list[index].names[1], narrow);
+		texts.room = texts.size;
+		texts.size = 0;
+		if (more && (!texts.room || (texts.bytes = make_room(texts.room)))) {
+			name.lpszShortName = lay_text(&texts, list[index].names[0], narrow);
+			name.lpszLongName = lay_text(&texts, list[index].names[1], narrow);
+			more = each(list[index].id, list[index].type, &name, list[index].flags, context);
+			give_back(texts.bytes);
+		}
+		give_back(list[index].names[0]);
+		give_back(list[index].names[1]);
+	}
+	give_back(list);
+	while (visited) {
+		member *const next = visited->next;
+		free_member(visited);
+		visited = next;
+	}
+	return status;
+}
+
+static HRESULT WINAPI play_players(IDirectPlay4 *self, LPGUID instance, LPDPENUMPLAYERSCALLBACK2 each, LPVOID context, DWORD flags)
+{
+	return list_members(self, ALL_PLAYERS, 0, instance, each, context, flags);
+}
+
+static HRESULT WINAPI play_groups(IDirectPlay4 *self, LPGUID instance, LPDPENUMPLAYERSCALLBACK2 each, LPVOID context, DWORD flags)
+{
+	return list_members(self, TOP_GROUPS, 0, instance, each, context, flags);
+}
+
+static HRESULT WINAPI play_group_players(IDirectPlay4 *self, DPID group, LPGUID instance, LPDPENUMPLAYERSCALLBACK2 each, LPVOID context, DWORD flags)
+{
+	return list_members(self, PLAYERS_OF_GROUP, group, instance, each, context, flags);
+}
+
+static HRESULT WINAPI play_group_groups(IDirectPlay4 *self, DPID group, LPGUID instance, LPDPENUMPLAYERSCALLBACK2 each, LPVOID context, DWORD flags)
+{
+	return list_members(self, GROUPS_OF_GROUP, group, instance, each, context, flags);
+}
+
+/* ---- messages ---- */
+
+static HRESULT WINAPI play_receive(IDirectPlay4 *self, LPDPID from, LPDPID to, DWORD flags, LPVOID data, LPDWORD size)
+{
+	session *const owner = owner_of(self);
+	HRESULT status;
+	READY(self);
+	if (!from || !to || !size)
+		return DPERR_INVALIDPARAMS;
+	if (flags & ~(DPRECEIVE_ALL | DPRECEIVE_TOPLAYER | DPRECEIVE_FROMPLAYER | DPRECEIVE_PEEK))
+		return DPERR_INVALIDFLAGS;
+	EnterCriticalSection(&owner->lock);
+	status = owner->open ? take_message(owner, of_door(self)->narrow, FALSE, from, to, flags, data, size) : DPERR_NOSESSIONS;
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
