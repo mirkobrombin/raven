@@ -442,3 +442,76 @@ static IMFSinkWriterExVtbl writer_table = {
 };
 
 /* ---- making one ---- */
+
+static DWORD file_of_name(const WCHAR *address)
+{
+	static const struct {
+		const WCHAR *ending;
+		DWORD file;
+	} files[] = {{L".mp4", RAVEN_MEDIA_FILE_MP4}, {L".m4v", RAVEN_MEDIA_FILE_MP4}, {L".m4a", RAVEN_MEDIA_FILE_MP4}, {L".3gp", RAVEN_MEDIA_FILE_3GP},
+		{L".3g2", RAVEN_MEDIA_FILE_3GP}, {L".wmv", RAVEN_MEDIA_FILE_ASF}, {L".wma", RAVEN_MEDIA_FILE_ASF}, {L".asf", RAVEN_MEDIA_FILE_ASF},
+		{L".avi", RAVEN_MEDIA_FILE_AVI}, {L".wav", RAVEN_MEDIA_FILE_WAVE}, {L".mp3", RAVEN_MEDIA_FILE_MP3}, {L".aac", RAVEN_MEDIA_FILE_ADTS},
+		{L".adts", RAVEN_MEDIA_FILE_ADTS}, {L".ac3", RAVEN_MEDIA_FILE_AC3}};
+	const int length = lstrlenW(address);
+	DWORD index;
+	for (index = 0; index < ARRAYSIZE(files); ++index) {
+		const int ending = lstrlenW(files[index].ending);
+		if (length > ending && !lstrcmpiW(address + length - ending, files[index].ending))
+			return files[index].file;
+	}
+	return 0;
+}
+
+static DWORD file_of_type(IMFAttributes *attributes)
+{
+	static const struct {
+		const GUID *type;
+		DWORD file;
+	} files[] = {{&MFTranscodeContainerType_MPEG4, RAVEN_MEDIA_FILE_MP4}, {&MFTranscodeContainerType_FMPEG4, RAVEN_MEDIA_FILE_FRAGMENTED_MP4},
+		{&MFTranscodeContainerType_3GP, RAVEN_MEDIA_FILE_3GP}, {&MFTranscodeContainerType_ASF, RAVEN_MEDIA_FILE_ASF},
+		{&MFTranscodeContainerType_AVI, RAVEN_MEDIA_FILE_AVI}, {&MFTranscodeContainerType_WAVE, RAVEN_MEDIA_FILE_WAVE},
+		{&MFTranscodeContainerType_MP3, RAVEN_MEDIA_FILE_MP3}, {&MFTranscodeContainerType_ADTS, RAVEN_MEDIA_FILE_ADTS},
+		{&MFTranscodeContainerType_AC3, RAVEN_MEDIA_FILE_AC3}};
+	DWORD index;
+	GUID type;
+	if (attributes && SUCCEEDED(IMFAttributes_GetGUID(attributes, &MF_TRANSCODE_CONTAINERTYPE, &type)))
+		for (index = 0; index < ARRAYSIZE(files); ++index)
+			if (guid_equal(&type, files[index].type))
+				return files[index].file;
+	return 0;
+}
+
+EXPORT HRESULT WINAPI MFCreateSinkWriterFromURL(LPCWSTR address, IMFByteStream *bytes, IMFAttributes *attributes, IMFSinkWriter **out)
+{
+	writer *self;
+	HRESULT status = S_OK;
+	DWORD file;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!address && !bytes)
+		return E_INVALIDARG;
+	if (!(file = file_of_type(attributes)) && !(file = address ? file_of_name(address) : 0))
+		return address ? MF_E_NOT_FOUND : E_INVALIDARG;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &writer_table;
+	self->references = 1;
+	self->file = file;
+	InitializeCriticalSection(&self->lock);
+	if (attributes)
+		IMFAttributes_GetUnknown(attributes, &MF_SINK_WRITER_ASYNC_CALLBACK, &IID_IMFSinkWriterCallback, (void **)&self->callback);
+	if (!(self->news = CreateEventW(NULL, FALSE, FALSE, NULL)))
+		status = E_OUTOFMEMORY;
+	else if ((self->bytes = bytes)) {
+		IMFByteStream_AddRef(bytes);
+		self->place = ~(UINT64)0;
+	} else if (SUCCEEDED(status = MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, address, &self->bytes)))
+		self->own = TRUE;
+	if (FAILED(status)) {
+		free_writer(self);
+		return status;
+	}
+	*out = (IMFSinkWriter *)&self->face;
+	return S_OK;
+}
