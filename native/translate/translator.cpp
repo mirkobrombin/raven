@@ -53,6 +53,8 @@ constexpr uint8_t constant_register = 7;
 constexpr uint8_t vs0 = 16, vs1 = 17, vs2 = 18, vs3 = 19;
 // For AVX, around the SSE handlers (which use vs0-vs3): upper halves and the merging forms' working copy.
 constexpr uint8_t vh0 = 20, vh1 = 21, vh2 = 22, vh3 = 23;
+// The low half of a memory operand of 32 bytes until its handler reads it: rcpps and rsqrtps use vh3 too.
+constexpr uint8_t vlow = 24;
 // Scratch outside s0-s5, for a value kept across code that uses those.
 constexpr uint8_t s6 = 6;
 
@@ -156,6 +158,17 @@ bool vex_unary(const Instruction &instruction)
 	case Mnemonic::pextrb: case Mnemonic::pextrw: case Mnemonic::pextrd: case Mnemonic::pextrq: case Mnemonic::extractps:
 		return true;
 	default: return instruction.count == 2;
+	}
+}
+
+// The moves of a whole vector out of memory.
+bool vector_move(Mnemonic mnemonic)
+{
+	switch (mnemonic) {
+	case Mnemonic::movups: case Mnemonic::movupd: case Mnemonic::movdqu: case Mnemonic::lddqu: case Mnemonic::movaps:
+	case Mnemonic::movapd: case Mnemonic::movdqa: case Mnemonic::movntdqa:
+		return true;
+	default: return false;
 	}
 }
 
@@ -932,6 +945,9 @@ private:
 	void clear_high(uint8_t ymm);
 	// The upper half of an operand of 32 bytes into target: from CpuState for a register, from 16 bytes further on for memory.
 	uint8_t high_source(const Operand &operand, uint8_t target);
+	// Both halves of a memory operand of 32 bytes, the low one first: then the address of a fault is the first byte that faults, as
+	// on x86.
+	void load_halves(const Operand &memory, uint8_t low, uint8_t high);
 	void avx(const Instruction &instruction);
 	void avx_mask(const Instruction &instruction);
 	void avx_test(const Instruction &instruction);
@@ -951,6 +967,7 @@ private:
 	// Within a region: a call of the core itself, base holding the memory operand's address, zr when there is none.
 	void x87_region_call(uint64_t operation, uint8_t base, Assembler::Label fault);
 	void probe_store(uint8_t base, unsigned size);
+	void probe_vector_store(uint8_t base, unsigned size);
 	void x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order);
 	// The run at first that is worth a fast form, of length 0 when there is none.
 	X87Run plan_x87_run(std::span<const Instruction> instructions, size_t first, size_t most = SIZE_MAX) const;
@@ -2085,8 +2102,8 @@ void BlockTranslator::call_guest_core(size_t gate_offset, const void *operation,
 	constant_valid = false;
 }
 
-// Before a store in two parts, which must write nothing when the second faults: if its bytes lie on two pages, an atomic add of zero
-// asks for write access to the second one. Uses s5 and s6.
+// Before a store in two parts, which must write nothing when the second faults: if its bytes lie on two pages, atomic adds of zero
+// ask for write access to the first byte on each, in order. Uses s5 and s6.
 void BlockTranslator::probe_store(uint8_t base, unsigned size)
 {
 	const Assembler::Label one_page = a.label();
@@ -2094,9 +2111,22 @@ void BlockTranslator::probe_store(uint8_t base, unsigned size)
 	a.eor(s5, s6, base);
 	a.lsr_imm(s5, s5, 12);
 	a.cbz(s5, one_page);
+	a.simd(simd::staddb_zero, a64::zr, base, a64::zr);
 	a.and_imm(s6, s6, ~uint64_t(4095));
 	a.simd(simd::staddb_zero, a64::zr, s6, a64::zr);
 	a.bind(one_page);
+}
+
+// The same for size bytes, a power of two, without the branch: the first byte, and the last one in the operand whose address is a
+// multiple of size. When there is a second page, that is where it starts. Uses s6.
+void BlockTranslator::probe_vector_store(uint8_t base, unsigned size)
+{
+	a.simd(simd::staddb_zero, a64::zr, base, a64::zr);
+	if (size == 1)
+		return;
+	a.add_imm(s6, base, size - 1);
+	a.and_imm(s6, s6, ~uint64_t(size - 1));
+	a.simd(simd::staddb_zero, a64::zr, s6, a64::zr);
 }
 
 void BlockTranslator::x87_memory(uint8_t reg, uint8_t base, unsigned offset, unsigned size, bool store, bool order)
@@ -4471,6 +4501,14 @@ uint8_t BlockTranslator::high_source(const Operand &operand, uint8_t target)
 	return target;
 }
 
+void BlockTranslator::load_halves(const Operand &memory, uint8_t low, uint8_t high)
+{
+	Operand half = memory;
+	half.size = 16;
+	load_vector(low, half, 16);
+	high_source(memory, high);
+}
+
 void BlockTranslator::avx(const Instruction &instruction)
 {
 	const Mnemonic mnemonic = instruction.mnemonic;
@@ -4533,19 +4571,11 @@ void BlockTranslator::avx(const Instruction &instruction)
 			mnemonic == Mnemonic::psrld || mnemonic == Mnemonic::psrlq || mnemonic == Mnemonic::psraw || mnemonic == Mnemonic::psrad);
 	if (target.kind == OperandKind::mem) {
 		// Stores: the low half as SSE stores it, then the upper half 16 bytes on. x86 writes no byte of a store that faults; two
-		// stores of 16 bytes would leave the first written when the second faults. So the first and the last byte are probed first
-		// with an atomic add of zero (staddb wzr), which needs write access and changes nothing, even with another thread writing:
-		// 32 bytes span at most those two pages.
-		if (wide) {
-			for (const int64_t offset : {int64_t(0), int64_t(31)}) {
-				Operand probe = target;
-				probe.value += offset;
-				probe.size = 1;
-				// With its segment base (effective_address() leaves it out, as lea does).
-				const Address at = address(probe, true);
-				a.simd(simd::staddb_zero, a64::zr, at.base, a64::zr);
-			}
-		}
+		// stores of 16 bytes would leave the first written when the second faults. So each page is probed first with an atomic add
+		// of zero (staddb wzr), which needs write access and changes nothing, even with another thread writing.
+		if (wide)
+			// With its segment base (effective_address() leaves it out, as lea does).
+			probe_vector_store(address(target, true).base, 32);
 		translate(legacy_form(instruction, 0));
 		if (wide) {
 			load_high(vh0, operands[1].reg);
@@ -4562,18 +4592,30 @@ void BlockTranslator::avx(const Instruction &instruction)
 	}
 	const uint8_t destination = target.reg;
 	// x86's exceptions are precise: an instruction whose memory operand faults changes no register. So every load comes before the
-	// first write to the destination: the upper half of a memory operand into vh1, the low half's result into vh2, the upper half's
-	// into vh0, and only then the destination's two halves.
+	// first write to the destination, and before the first operation, which may raise MXCSR's flags: the halves of a memory operand
+	// into vlow and vh1, the low half's result into vh2, the upper half's into vh0, and only then the destination's two halves.
+	const auto from_vector = [](Instruction &half, uint8_t reg) {
+		half.operands[1] = Operand{};
+		half.operands[1].kind = OperandKind::xmm;
+		half.operands[1].size = 16;
+		half.operands[1].reg = reg;
+	};
 	if (vex_unary(instruction)) {
 		if (wide) {
-			const uint8_t high_input = high_source(operands[1], vh1);
-			translate(legacy_form(instruction, vh2));
-			Instruction high = legacy_form(instruction, vh0);
-			high.operands[1] = Operand{};
-			high.operands[1].kind = OperandKind::xmm;
-			high.operands[1].size = 16;
-			high.operands[1].reg = high_input;
-			translate(high);
+			const bool loads = operands[1].kind == OperandKind::mem;
+			if (loads && vector_move(mnemonic))
+				load_halves(operands[1], vh2, vh0);
+			else {
+				Instruction low = legacy_form(instruction, vh2), high = legacy_form(instruction, vh0);
+				if (loads) {
+					load_halves(operands[1], vlow, vh1);
+					from_vector(low, vlow);
+				} else
+					high_source(operands[1], vh1);
+				from_vector(high, vh1);
+				translate(low);
+				translate(high);
+			}
 			store_high(vh0, destination);
 			a.simd(simd::orr_16b, destination, vh2, vh2);
 			return;
@@ -4584,7 +4626,12 @@ void BlockTranslator::avx(const Instruction &instruction)
 	}
 	const Operand &first = operands[1], &second = operands[2];
 	const bool high_from_second = wide && !count_shift && second.kind != OperandKind::imm;
-	const uint8_t high_input = high_from_second ? high_source(second, vh1) : 0;
+	Instruction low = legacy_form(instruction, 0);
+	if (high_from_second && second.kind == OperandKind::mem) {
+		load_halves(second, vlow, vh1);
+		from_vector(low, vlow);
+	} else if (high_from_second)
+		high_source(second, vh1);
 	// The low half: the destination starts as the first source, in vh2 when the instruction has an upper half or a memory operand
 	// (so nothing is written before the loads) or when the destination is the second source (which must be read first).
 	// vblendvps and the others read a third source, the selector, which may be the destination too.
@@ -4594,16 +4641,13 @@ void BlockTranslator::avx(const Instruction &instruction)
 	const uint8_t working = wide || second.kind == OperandKind::mem || second_is_destination ? vh2 : destination;
 	if (first.reg != working)
 		a.simd(simd::orr_16b, working, first.reg, first.reg);
-	translate(legacy_form(instruction, working));
+	low.operands[0].reg = working;
+	translate(low);
 	if (wide) {
 		load_high(vh0, first.reg);
 		Instruction high = legacy_form(instruction, vh0);
-		if (high_from_second) {
-			high.operands[1] = Operand{};
-			high.operands[1].kind = OperandKind::xmm;
-			high.operands[1].size = 16;
-			high.operands[1].reg = high_input;
-		}
+		if (high_from_second)
+			from_vector(high, vh1);
 		// vshufpd takes bits 3:2 of its imm8 for the upper half (vshufps the same four fields for both).
 		if (mnemonic == Mnemonic::shufpd)
 			high.operands[2].value = (operands[3].value >> 2) & 3;
@@ -4764,7 +4808,7 @@ void BlockTranslator::avx_permute(const Instruction &instruction)
 void BlockTranslator::avx_masked(const Instruction &instruction)
 {
 	// vmaskmovps, vmaskmovpd and vmaskmovdqu: an element moves where its selector's sign bit is set; no other element is read or
-	// written, so it cannot fault. Each element is a branch around its access. A store probes every byte that will be written first
+	// written, so it cannot fault. Each element is a branch around its access. A store probes every element that will be written first
 	// (staddb wzr, as avx() does) so that a fault leaves memory as it was.
 	const Operand *operands = instruction.operands.data();
 	const Mnemonic mnemonic = instruction.mnemonic;
@@ -4804,17 +4848,8 @@ void BlockTranslator::avx_masked(const Instruction &instruction)
 		for (unsigned i = 0; i < count; ++i) {
 			const Assembler::Label skip = a.label();
 			skip_unless_selected(i, skip);
-			for (const unsigned offset : {0u, size - 1}) {
-				Operand probe = element(i);
-				probe.value += offset;
-				probe.size = 1;
-				constant_valid = false;
-				// With its segment base (effective_address() leaves it out, as lea does).
-				const Address at = address(probe, true);
-				a.simd(simd::staddb_zero, a64::zr, at.base, a64::zr);
-				if (size == 1)
-					break;
-			}
+			constant_valid = false;
+			probe_vector_store(address(element(i), true).base, size);
 			a.bind(skip);
 		}
 		for (unsigned i = 0; i < count; ++i) {
@@ -5254,8 +5289,8 @@ void BlockTranslator::avx_fma(const Instruction &instruction)
 	};
 	// Both halves of a memory operand are loaded before the destination changes (precise exceptions, as in avx()).
 	if (wide) {
-		const uint8_t high_third = third(operands[2], vh2, true);
 		const uint8_t low_third = third(operands[2], vh3, false);
+		const uint8_t high_third = third(operands[2], vh2, true);
 		load_high(vh0, destination);
 		load_high(vh1, operands[1].reg);
 		run(vh0, vh1, high_third, vh0);

@@ -276,8 +276,8 @@ public:
 		bool partial = false;
 		// Where in contents() the address of what follows goes: the target of an indirect branch or the return address.
 		std::optional<size_t> next;
-		// The operand's bytes, when they are known: the address of a fault is one of them.
-		uint64_t operand = 0, size = 0;
+		// The operand's bytes, when they are known: the address of a fault is one of them, and first when that is known too.
+		uint64_t operand = 0, size = 0, first = 0;
 		// What decides whether the fault is a write, for x86_fault_access.txt: the instruction and which operand is in memory; or the
 		// whole of text where that is not enough.
 		std::string access;
@@ -340,6 +340,9 @@ public:
 				const auto access = accesses.find(item.access);
 				if (access == accesses.end())
 					return report.fail(item.text, "no x86 CPU has run " + item.access);
+				if (item.first && address != item.first)
+					return report.fail(item.text, "the address is " + std::to_string(int64_t(address - item.first)) +
+						" from the first that faults");
 				if (outcome.result.write != access->second)
 					return report.fail(item.text, std::string("the fault is a ") + (access->second ? "read, not a write" : "write, not a read"));
 			}
@@ -607,6 +610,13 @@ inline bool bit_test(Mnemonic mnemonic)
 	return mnemonic == Mnemonic::bt || mnemonic == Mnemonic::bts || mnemonic == Mnemonic::btr || mnemonic == Mnemonic::btc;
 }
 
+// Those whose faults have another address in the operand than the first byte that faults, here or on x86.
+inline bool elsewhere(Mnemonic mnemonic)
+{
+	return bit_test(mnemonic) || byte_mask_store(mnemonic) || mnemonic == Mnemonic::fnstenv || mnemonic == Mnemonic::fnsave ||
+		mnemonic == Mnemonic::frstor;
+}
+
 // Puts the memory operand of an instruction that starts at address at target, through its registers or its displacement; false when
 // it cannot.
 inline bool aim(Line &item, Guest &guest, uint64_t address, uint64_t target)
@@ -731,17 +741,17 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 		struct Place {
 			const char *name;
 			uint64_t target;
-			unsigned page;
+			std::vector<unsigned> pages;
 			Protection protection;
 			bool whole;
 		};
 		std::vector<Place> places = {
-			{"unreadable", boundary + 64, 1, Protection::none, true},
-			{"read-only", boundary - 128, 0, Protection::read, false},
+			{"unreadable", boundary + 64, {1}, Protection::none, true},
+			{"read-only", boundary - 128, {0}, Protection::read, false},
 		};
 		if (!atomic) {
-			places.push_back({"unreadable, not aligned", boundary - 199, 0, Protection::none, true});
-			places.push_back({"read-only, not aligned", boundary + 65, 1, Protection::read, false});
+			places.push_back({"unreadable, not aligned", boundary - 199, {0}, Protection::none, true});
+			places.push_back({"read-only, not aligned", boundary + 65, {1}, Protection::read, false});
 			if (size > 1) {
 				// How much of it lies before the boundary. The host may access it in parts: 80 bits as 8 and 2 bytes, 32 as 16 and 16.
 				std::vector<uint64_t> parts = {gather ? elements / 2 * size : std::max<uint64_t>(size / 2 - (turn % 3 == 0 && size > 2), 1)};
@@ -750,10 +760,12 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 				else if (size == 32 && !gather)
 					parts.push_back(17);
 				for (const uint64_t part : parts) {
-					places.push_back({"its end unreadable", boundary - part, 1, Protection::none, true});
-					places.push_back({"its start unreadable", boundary - part, 0, Protection::none, true});
-					places.push_back({"its end read-only", boundary - part, 1, Protection::read, false});
+					places.push_back({"its end unreadable", boundary - part, {1}, Protection::none, true});
+					places.push_back({"its start unreadable", boundary - part, {0}, Protection::none, true});
+					places.push_back({"its end read-only", boundary - part, {1}, Protection::read, false});
 				}
+				places.push_back({"both its pages unreadable", boundary - parts.back(), {0, 1}, Protection::none, true});
+				places.push_back({"both its pages read-only", boundary - parts.back(), {0, 1}, Protection::read, false});
 			}
 		}
 		++report.shapes;
@@ -789,7 +801,8 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			if (x87 && turn % 2)
 				// fmul st(0), st(1); fadd st(0), st(0)
 				item.after = {0xd8, 0xc9, 0xd8, 0xc0};
-			item.pages = {{place.page, place.protection}};
+			for (const unsigned page : place.pages)
+				item.pages.push_back({page, place.protection});
 			// Where fewer accesses can fault than on x86: a bit test takes the byte that holds the bit, fldenv does not read the last
 			// fields, and a shift by a CL of 0 does nothing.
 			const bool across = place.target < boundary && place.target + size > boundary;
@@ -801,6 +814,27 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 			item.partial = mnemonic == Mnemonic::fnstenv || mnemonic == Mnemonic::fnsave;
 			item.operand = place.target;
 			item.size = elements * size;
+			// The first of count bytes at from that are on a protected page, or 0.
+			const auto blocked = [&ground, pages = place.pages](uint64_t from, uint64_t count) {
+				for (const unsigned page : pages) {
+					const uint64_t start = std::max(from, ground.page_at(page));
+					if (start < std::min(from + count, ground.page_at(page) + ground.page))
+						return start;
+				}
+				return uint64_t(0);
+			};
+			// The byte of a vector's element that holds its sign.
+			const auto sign = [](Guest &guest, uint8_t vector, uint64_t end) -> uint8_t & {
+				return reinterpret_cast<uint8_t *>(end <= 16 ? guest.xmm[vector] : guest.ymm_high[vector])[(end - 1) % 16];
+			};
+			if (masked && !byte_mask) {
+				// Only the elements their mask selects are accessed.
+				const uint64_t element = gather ? size : mnemonic == Mnemonic::vmaskmovps || mnemonic == Mnemonic::vpmaskmovd ? 4 : 8;
+				for (uint64_t at = 0; at < item.size && !item.first; at += element)
+					if (sign(item.guest, instruction.operands[gather ? 2 : 1].reg, at + element) & 0x80)
+						item.first = blocked(place.target + at, element);
+			} else if (!elsewhere(mnemonic))
+				item.first = blocked(place.target, size);
 			if (gather)
 				// The elements up to the one on the page are in the destination, and their mask elements clear.
 				item.progress = [=, &ground, to = instruction.operands[0].reg, mask = instruction.operands[2].reg](Guest &guest, Memory &bytes) {
@@ -809,9 +843,9 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 					};
 					for (uint64_t i = 0; i < elements; ++i) {
 						const uint64_t from = place.target + i * size;
-						if (!(element(mask, i)[size - 1] & 0x80))
+						if (!(sign(guest, mask, (i + 1) * size) & 0x80))
 							continue;
-						if (from - ground.page_at(place.page) < ground.page)
+						if (blocked(from, size))
 							return;
 						std::memcpy(element(to, i), &bytes[from - (ground.operands() - window)], size);
 						std::memset(element(mask, i), 0, size);

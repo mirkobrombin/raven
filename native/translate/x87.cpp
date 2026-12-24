@@ -824,8 +824,10 @@ void Core::store_float()
 		set_st(in.reg, value);
 	} else if (in.size == 10) {
 		// Two stores, which write nothing when the second faults.
-		if ((address ^ (address + 9)) >> 12)
+		if ((address ^ (address + 9)) >> 12) {
+			memory.probe(address);
 			memory.probe((address + 9) & ~uint64_t(4095));
+		}
 		store80(value);
 	} else {
 		const Format format = in.size == 8 ? double_format : single_format;
