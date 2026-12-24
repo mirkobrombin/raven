@@ -4,7 +4,9 @@
 // order the protocol numbers them.
 //
 // usage: raven-virtual-pointer WIDTH HEIGHT X Y [X Y]...
-//   WIDTH and HEIGHT are the size of the output the points are measured on.
+//        raven-virtual-pointer WIDTH HEIGHT --stay X Y
+//   WIDTH and HEIGHT are the size of the output the points are measured on. With --stay the pointer goes to the point, presses nothing
+//   and stays until the standard input ends: a compositor hides a pointer whose device is gone.
 
 #include <wayland-client.h>
 #include <linux/input-event-codes.h>
@@ -63,13 +65,14 @@ void rest(long milliseconds)
 
 int main(int argc, char **argv)
 {
-	if (argc < 5 || argc % 2 == 0) {
-		std::cerr << "usage: raven-virtual-pointer WIDTH HEIGHT X Y [X Y]...\n";
+	const bool stay = argc == 6 && !std::strcmp(argv[3], "--stay");
+	if (argc < 5 || (argc % 2 == 0 && !stay)) {
+		std::cerr << "usage: raven-virtual-pointer WIDTH HEIGHT [--stay] X Y [X Y]...\n";
 		return 2;
 	}
 	const auto width = uint32_t(std::atoi(argv[1])), height = uint32_t(std::atoi(argv[2]));
 	std::vector<std::pair<int, int>> points;
-	for (int index = 3; index + 1 < argc; index += 2)
+	for (int index = stay ? 4 : 3; index + 1 < argc; index += 2)
 		points.emplace_back(std::atoi(argv[index]), std::atoi(argv[index + 1]));
 	wl_display *display = wl_display_connect(nullptr);
 	if (!display) {
@@ -99,6 +102,14 @@ int main(int argc, char **argv)
 		wl_display_flush(display);
 	};
 	move(points.front().first, points.front().second);
+	if (stay) {
+		// A second step, as a compositor can take the first one for the device's arrival alone.
+		rest(50);
+		move(points.front().first, points.front().second);
+		while (std::cin.get() != std::char_traits<char>::eof()) {}
+		wl_display_disconnect(display);
+		return 0;
+	}
 	rest(150);
 	button(1);
 	rest(80);
