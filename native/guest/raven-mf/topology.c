@@ -341,3 +341,86 @@ static IMFTopologyNodeVtbl node_table = {
 
 /* What tells this process's nodes and topologies from another's, and from each other. */
 static TOPOID new_id(LONG64 *last) { return ((TOPOID)GetCurrentProcessId() << 32) | (TOPOID)(DWORD)InterlockedIncrement64(last); }
+
+EXPORT HRESULT WINAPI MFCreateTopologyNode(MF_TOPOLOGY_TYPE kind, IMFTopologyNode **out)
+{
+	node *item;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(item = LocalAlloc(LPTR, sizeof *item)))
+		return E_OUTOFMEMORY;
+	item->face.lpVtbl = &node_table;
+	item->references = 1;
+	item->kind = kind;
+	item->id = new_id(&last_node);
+	if (FAILED(status = MFCreateAttributes(&item->attributes, 0))) {
+		LocalFree(item);
+		return status;
+	}
+	*out = &item->face;
+	return S_OK;
+}
+
+/* ---- topologies ---- */
+
+FORWARD_ATTRIBUTES(topology, IMFTopology, topology)
+
+static HRESULT WINAPI topology_query(IMFTopology *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IMFAttributes) && !same(iid, &IID_IMFTopology))
+		return E_NOINTERFACE;
+	*out = self;
+	IMFTopology_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI topology_reference(IMFTopology *self) { return (ULONG)InterlockedIncrement(&((topology *)self)->references); }
+
+static node *node_of(const topology *graph, TOPOID id)
+{
+	WORD index;
+	for (index = 0; index < graph->count; ++index)
+		if (graph->nodes[index]->id == id)
+			return graph->nodes[index];
+	return NULL;
+}
+
+static HRESULT WINAPI topology_clear(IMFTopology *self)
+{
+	topology *const graph = (topology *)self;
+	EnterCriticalSection(&lock);
+	while (graph->count) {
+		node *const item = graph->nodes[--graph->count];
+		disconnect_all(item);
+		IMFTopologyNode_Release(&item->face);
+	}
+	LocalFree(graph->nodes);
+	graph->nodes = NULL;
+	return leave(S_OK);
+}
+
+static ULONG WINAPI topology_release(IMFTopology *self)
+{
+	topology *const graph = (topology *)self;
+	const LONG left = InterlockedDecrement(&graph->references);
+	if (left)
+		return (ULONG)left;
+	topology_clear(self);
+	if (graph->attributes)
+		IMFAttributes_Release(graph->attributes);
+	LocalFree(graph);
+	return 0;
+}
+
+static HRESULT WINAPI topology_get_id(IMFTopology *self, TOPOID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((topology *)self)->id;
+	return S_OK;
+}
