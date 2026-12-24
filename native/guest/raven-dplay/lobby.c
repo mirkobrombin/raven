@@ -413,3 +413,98 @@ static HRESULT WINAPI lobby_settings(IDirectPlayLobby3 *self, DWORD id, LPVOID d
 	}
 	return status;
 }
+
+static HRESULT WINAPI lobby_set_settings(IDirectPlayLobby3 *self, DWORD flags, DWORD id, LPDPLCONNECTION how)
+{
+	link *const shares = id ? link_for(owner_of(self), id) : link_of_process(TRUE);
+	const DPLMSG_GENERIC message = {DPLSYS_NEWCONNECTIONSETTINGS};
+	packed_way *way;
+	HRESULT status;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!how || !how->lpSessionDesc)
+		return DPERR_INVALIDPARAMS;
+	if (!shares)
+		return id ? DPERR_INVALIDPARAMS : DPERR_OUTOFMEMORY;
+	if (!(way = pack_way(how, of_door(self)->narrow)))
+		return DPERR_OUTOFMEMORY;
+	status = put_way(shares, way);
+	give_back(way);
+	if (SUCCEEDED(status) && id)
+		send_up(shares, FALSE, DPLMSG_SYSTEM, &message, sizeof message);
+	return status;
+}
+
+static HRESULT WINAPI lobby_wait(IDirectPlayLobby3 *self, DWORD flags)
+{
+	link *const shares = link_of_process(TRUE);
+	packed_way *way;
+	(void)self;
+	if (flags & ~DPLWAIT_CANCEL)
+		return DPERR_INVALIDFLAGS;
+	if (!shares)
+		return DPERR_OUTOFMEMORY;
+	if (flags & DPLWAIT_CANCEL) {
+		SetEvent(link_ready(shares));
+		return DP_OK;
+	}
+	WaitForSingleObject(link_ready(shares), INFINITE);
+	if ((way = get_way(shares))) {
+		give_back(way);
+		return DP_OK;
+	}
+	drop_way(shares);
+	return DPERR_CANCELLED;
+}
+
+static HRESULT WINAPI lobby_connect_as(IDirectPlayLobby3 *self, DWORD flags, REFIID iid, LPVOID *out, IUnknown *outer)
+{
+	const DPLMSG_GENERIC good = {DPLSYS_DPLAYCONNECTSUCCEEDED}, bad = {DPLSYS_DPLAYCONNECTFAILED};
+	link *const shares = link_of_process(FALSE);
+	DPLCONNECTION *how = NULL;
+	IDirectPlay4 *made = NULL;
+	packed_way *way;
+	DWORD size = 0;
+	HRESULT status;
+	(void)self;
+	if (!out)
+		return DPERR_INVALIDPARAMS;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (flags & ~DPCONNECT_RETURNSTATUS)
+		return DPERR_INVALIDFLAGS;
+	if (!shares || !(way = get_way(shares)))
+		return DPERR_NOTLOBBIED;
+	show_way(way, FALSE, NULL, &size);
+	status = (how = make_room(size)) ? show_way(way, FALSE, how, &size) : DPERR_OUTOFMEMORY;
+	give_back(way);
+	if (SUCCEEDED(status))
+		status = make_session(&IID_IDirectPlay4, (void **)&made);
+	if (SUCCEEDED(status))
+		status = connect_session(CONTAINING_RECORD(made, door, face)->owner, how, FALSE, flags);
+	if (SUCCEEDED(status))
+		status = IDirectPlayX_QueryInterface(made, iid, out);
+	if (made)
+		IDirectPlayX_Release(made);
+	give_back(how);
+	send_up(shares, TRUE, DPLMSG_SYSTEM, SUCCEEDED(status) ? &good : &bad, sizeof good);
+	return status;
+}
+
+static HRESULT WINAPI lobby_connect(IDirectPlayLobby3 *self, DWORD flags, LPDIRECTPLAY2 *out, IUnknown *outer)
+{
+	return lobby_connect_as(self, flags, of_door(self)->narrow ? &IID_IDirectPlay2A : &IID_IDirectPlay2, (void **)out, outer);
+}
+
+/* ---- messages ---- */
+
+static HRESULT WINAPI lobby_receive(IDirectPlayLobby3 *self, DWORD flags, DWORD id, LPDWORD kind, LPVOID data, LPDWORD size)
+{
+	link *const shares = link_for(owner_of(self), id);
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	if (!kind || !size)
+		return DPERR_INVALIDPARAMS;
+	return shares ? take_down(shares, id != 0, kind, data, size) : id ? DPERR_APPNOTSTARTED : DPERR_NOTLOBBIED;
+}
