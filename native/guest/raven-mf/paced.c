@@ -229,3 +229,97 @@ static HRESULT WINAPI face_invoke(IMFAsyncCallback *face, IMFAsyncResult *result
 static IMFAsyncCallbackVtbl face_table = {face_query, face_reference, face_release, face_parameters, face_invoke};
 
 /* ---- what is shown ---- */
+
+static HRESULT add(paced *self, item *added)
+{
+	LONGLONG duration = 0;
+	EnterCriticalSection(&self->lock);
+	if (self->ended) {
+		LeaveCriticalSection(&self->lock);
+		free_item(added);
+		return MF_E_STREAMSINK_REMOVED;
+	}
+	if (added->marker) {
+		added->time = self->end;
+		added->timed = self->end_known;
+	} else {
+		IMFSample_GetSampleDuration(added->sample, &duration);
+		self->end = added->time + duration;
+		self->end_known = added->timed;
+		++self->samples;
+		if (self->asked)
+			--self->asked;
+		self->complete = FALSE;
+	}
+	if (self->last)
+		self->last->next = added;
+	else
+		self->first = added;
+	self->last = added;
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	wake(self);
+	return S_OK;
+}
+
+HRESULT add_paced(paced *self, IMFSample *sample)
+{
+	item *const added = LocalAlloc(LPTR, sizeof *added);
+	if (!added)
+		return E_OUTOFMEMORY;
+	added->sample = sample;
+	IMFSample_AddRef(sample);
+	added->timed = SUCCEEDED(IMFSample_GetSampleTime(sample, &added->time));
+	return add(self, added);
+}
+
+HRESULT mark_paced(paced *self, BOOL ends, const PROPVARIANT *context)
+{
+	item *const added = LocalAlloc(LPTR, sizeof *added);
+	HRESULT status;
+	if (!added)
+		return E_OUTOFMEMORY;
+	added->marker = TRUE;
+	if (context && FAILED(status = PropVariantCopy(&added->context, context))) {
+		free_item(added);
+		return status;
+	}
+	EnterCriticalSection(&self->lock);
+	self->complete |= ends;
+	LeaveCriticalSection(&self->lock);
+	return add(self, added);
+}
+
+HRESULT flush_paced(paced *self)
+{
+	EnterCriticalSection(&self->lock);
+	drop_all(self);
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+HRESULT preroll_paced(paced *self)
+{
+	EnterCriticalSection(&self->lock);
+	/* What was asked for before may never come. */
+	self->prerolling = TRUE;
+	self->asked = 0;
+	ask(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* ---- the clock ---- */
+
+void set_paced_clock(paced *self, IMFPresentationClock *clock)
+{
+	IMFPresentationClock *old;
+	EnterCriticalSection(&self->lock);
+	old = self->clock;
+	if ((self->clock = clock))
+		IMFPresentationClock_AddRef(clock);
+	LeaveCriticalSection(&self->lock);
+	if (old)
+		IMFPresentationClock_Release(old);
+}
