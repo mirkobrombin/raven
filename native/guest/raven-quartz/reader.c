@@ -174,3 +174,92 @@ static HRESULT WINAPI face_length(IAsyncReader *self, LONGLONG *total, LONGLONG 
 		*available = mine->size;
 	return S_OK;
 }
+
+static HRESULT WINAPI face_begin_flush(IAsyncReader *self)
+{
+	reader_pin *const mine = of_face(self);
+	InterlockedExchange(&mine->flushing, TRUE);
+	SetEvent(mine->news);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_end_flush(IAsyncReader *self)
+{
+	InterlockedExchange(&of_face(self)->flushing, FALSE);
+	return S_OK;
+}
+
+static IAsyncReaderVtbl face_table = {face_query, face_reference, face_release, face_allocator, face_request, face_wait, face_read_sample, face_read,
+	face_length, face_begin_flush, face_end_flush};
+
+/* ---- the pin ---- */
+
+static BOOL pin_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const AM_MEDIA_TYPE *const mine = &((reader *)self->owner)->type;
+	return same(&type->majortype, &MEDIATYPE_Stream) &&
+		(same(&type->subtype, &mine->subtype) || same(&type->subtype, &MEDIASUBTYPE_None) || same(&type->subtype, &GUID_NULL));
+}
+
+static HRESULT pin_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	const AM_MEDIA_TYPE *const mine = &((reader *)self->owner)->type;
+	const BOOL known = !same(&mine->subtype, &MEDIASUBTYPE_None);
+	HRESULT status;
+	if (index > (ULONG)known)
+		return VFW_S_NO_MORE_ITEMS;
+	if (SUCCEEDED(status = copy_type(out, mine)) && index)
+		out->subtype = MEDIASUBTYPE_None;
+	return status;
+}
+
+static HRESULT pin_query(pin *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IAsyncReader))
+		return E_NOINTERFACE;
+	*out = &((reader_pin *)self)->face;
+	reference_filter(self->owner);
+	return S_OK;
+}
+
+static const pin_class reader_pin_class = {.accepts = pin_accepts, .offer = pin_offer, .query = pin_query, .pulled = TRUE};
+
+/* ---- the file ---- */
+
+static BOOL starts(const BYTE *bytes, DWORD count, DWORD at, const char *mark)
+{
+	const DWORD length = lstrlenA(mark);
+	return at + length <= count && !memcmp(bytes + at, mark, length);
+}
+
+/* What the first bytes of the file say about the rest. */
+static GUID recognize(HANDLE file)
+{
+	BYTE bytes[16];
+	DWORD count = 0;
+	if (!ReadFile(file, bytes, sizeof bytes, &count, NULL))
+		count = 0;
+	if (starts(bytes, count, 0, "RIFF") && starts(bytes, count, 8, "AVI "))
+		return MEDIASUBTYPE_Avi;
+	if (starts(bytes, count, 0, "RIFF") && starts(bytes, count, 8, "WAVE"))
+		return MEDIASUBTYPE_WAVE;
+	if (count >= 4 && !bytes[0] && !bytes[1] && bytes[2] == 1 && bytes[3] == 0xba)
+		return bytes[4] >> 6 == 1 ? MEDIASUBTYPE_MPEG2_PROGRAM : MEDIASUBTYPE_MPEG1System;
+	if (count >= 4 && !bytes[0] && !bytes[1] && bytes[2] == 1 && bytes[3] == 0xb3)
+		return MEDIASUBTYPE_MPEG1Video;
+	if (starts(bytes, count, 0, "ID3") || (count >= 2 && bytes[0] == 0xff && bytes[1] >= 0xe0))
+		return MEDIASUBTYPE_MPEG1Audio;
+	if (starts(bytes, count, 0, "FORM"))
+		return MEDIASUBTYPE_AIFF;
+	if (starts(bytes, count, 0, ".snd"))
+		return MEDIASUBTYPE_AU;
+	if (starts(bytes, count, 4, "moov") || starts(bytes, count, 4, "mdat"))
+		return MEDIASUBTYPE_QTMovie;
+	return MEDIASUBTYPE_None;
+}
+
+static HRESULT query_reader(reader *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+static ULONG reference_reader(reader *self) { return reference_filter(&self->filter); }
+static ULONG release_reader(reader *self) { return release_filter(&self->filter); }
+
+FACE_OF(reader, IFileSourceFilter, source, query_reader, reference_reader, release_reader)
