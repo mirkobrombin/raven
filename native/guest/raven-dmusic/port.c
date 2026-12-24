@@ -356,3 +356,91 @@ static void destroy_port(thing *thing)
 }
 
 /* ---- IDirectMusicPort ---- */
+
+static HRESULT WINAPI port_play(IDirectMusicPort *self, IDirectMusicBuffer *given)
+{
+	const buffer *const from = known(given, &buffer_kind);
+	DWORD at = 0;
+	if (!from)
+		return given ? E_INVALIDARG : E_POINTER;
+	while (at < from->used) {
+		const packed_event *const one = (const packed_event *)(from->data + at);
+		if (one->structured) {
+			DWORD message = 0;
+			memcpy(&message, one + 1, min(one->size, 4u));
+			engine_message(of_port(self)->engine, from->start + one->after, one->group, message);
+		} else {
+			engine_exclusive(of_port(self)->engine, from->start + one->after, one->group, (const BYTE *)(one + 1), one->size);
+		}
+		at += step_of(one->size);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI port_notify(IDirectMusicPort *self, HANDLE event)
+{
+	(void)self, (void)event;
+	return DMUS_E_PORT_NOT_CAPTURE;
+}
+
+static HRESULT WINAPI port_read(IDirectMusicPort *self, IDirectMusicBuffer *into)
+{
+	(void)self, (void)into;
+	return DMUS_E_PORT_NOT_CAPTURE;
+}
+
+/* What a program holds for an instrument that a port has. */
+typedef struct {
+	thing thing;
+	DWORD patch;
+	instrument *held;
+	BOOL there;
+} downloaded;
+
+static IUnknownVtbl downloaded_table = {IDENTITY(IUnknown)};
+static void destroy_downloaded(thing *self) { drop_instrument(((downloaded *)self)->held); }
+static const IID *const downloaded_faces[] = {&IID_IDirectMusicDownloadedInstrument, NULL};
+static const kind downloaded_kind = {.faces = downloaded_faces, .destroy = destroy_downloaded};
+
+static HRESULT WINAPI port_download(IDirectMusicPort *self, IDirectMusicInstrument *given, IDirectMusicDownloadedInstrument **out, DMUS_NOTERANGE *ranges,
+	DWORD count)
+{
+	instrument *const held = instrument_of(given);
+	downloaded *made;
+	(void)ranges, (void)count;
+	if (!given || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (!held)
+		return DMUS_E_BADINSTRUMENT;
+	if (!(made = new_thing(sizeof *made, &downloaded_kind, &downloaded_table)))
+		return E_OUTOFMEMORY;
+	IDirectMusicInstrument_GetPatch(given, &made->patch);
+	made->held = held;
+	InterlockedIncrement(&held->references);
+	if (!engine_download(of_port(self)->engine, held, made->patch)) {
+		thing_release(&made->thing);
+		return E_OUTOFMEMORY;
+	}
+	made->there = TRUE;
+	*out = (IDirectMusicDownloadedInstrument *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI port_unload(IDirectMusicPort *self, IDirectMusicDownloadedInstrument *given)
+{
+	downloaded *const mine = known(given, &downloaded_kind);
+	if (!mine)
+		return given ? E_INVALIDARG : E_POINTER;
+	if (!mine->there)
+		return DMUS_E_NOT_DOWNLOADED_TO_PORT;
+	engine_unload(of_port(self)->engine, mine->patch, mine->held);
+	mine->there = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI port_clock(IDirectMusicPort *self, IReferenceClock **out)
+{
+	(void)self;
+	return out ? (*out = the_clock(), S_OK) : E_POINTER;
+}
