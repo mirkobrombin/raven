@@ -3,9 +3,11 @@
  * See LICENSES/MIT.txt.
  */
 /* Raven Media Foundation component: how the lines of an image lie in memory, and the media buffers that hold images: in memory, in a
- * Direct3D 11 texture, and a part of another buffer. */
+ * Direct3D 11 texture, in a Direct3D 9 surface, and a part of another buffer. */
 #include "mfplat.h"
 #include <d3d11.h>
+#include <d3d9.h>
+#include <evr.h>
 #include <mmsystem.h>
 
 /* Layouts ---------------------------------------------------------------------------------------------------- */
@@ -120,6 +122,7 @@ typedef struct {
 	IMFMediaBuffer face;
 	IMF2DBuffer2 flat;
 	IMFDXGIBuffer dxgi;
+	IMFGetService services;
 	LONG references;
 	CRITICAL_SECTION lock;
 	const image_format *format;
@@ -133,6 +136,8 @@ typedef struct {
 	ID3D11DeviceContext *context;
 	UINT subresource;
 	IMFAttributes *unknowns;
+	/* In a surface, reached through a copy where it cannot be locked itself: */
+	IDirect3DSurface9 *surface, *surface_copy;
 	/* While locked: */
 	BYTE *start, *linear;
 	LONG pitch;
@@ -142,6 +147,8 @@ typedef struct {
 
 static image_buffer *image_of_flat(IMF2DBuffer2 *self) { return CONTAINING_RECORD(self, image_buffer, flat); }
 static image_buffer *image_of_dxgi(IMFDXGIBuffer *self) { return CONTAINING_RECORD(self, image_buffer, dxgi); }
+
+static image_buffer *image_of_services(IMFGetService *self) { return CONTAINING_RECORD(self, image_buffer, services); }
 
 static HRESULT WINAPI image_query(IMFMediaBuffer *self, REFIID iid, void **out)
 {
@@ -155,6 +162,8 @@ static HRESULT WINAPI image_query(IMFMediaBuffer *self, REFIID iid, void **out)
 		*out = &image->flat;
 	else if (image->texture && guid_equal(iid, &IID_IMFDXGIBuffer))
 		*out = &image->dxgi;
+	else if (image->surface && guid_equal(iid, &IID_IMFGetService))
+		*out = &image->services;
 	else
 		return E_NOINTERFACE;
 	IMFMediaBuffer_AddRef(self);
@@ -177,6 +186,10 @@ static ULONG WINAPI image_release(IMFMediaBuffer *self)
 		ID3D11DeviceContext_Release(image->context);
 	if (image->unknowns)
 		IMFAttributes_Release(image->unknowns);
+	if (image->surface_copy)
+		IDirect3DSurface9_Release(image->surface_copy);
+	if (image->surface)
+		IDirect3DSurface9_Release(image->surface);
 	LocalFree(image->allocation);
 	LocalFree(image->linear);
 	DeleteCriticalSection(&image->lock);
@@ -205,6 +218,45 @@ static HRESULT make_staging(image_buffer *image)
 		ID3D11Device_GetImmediateContext(device, &image->context);
 	ID3D11Device_Release(device);
 	return status;
+}
+
+/* Render targets that cannot be locked are copied to a surface of the same shape in system memory. */
+static HRESULT copy_target(image_buffer *image)
+{
+	D3DSURFACE_DESC description;
+	IDirect3DDevice9 *device;
+	HRESULT status = IDirect3DSurface9_GetDevice(image->surface, &device);
+	if (FAILED(status))
+		return status;
+	if (!image->surface_copy && SUCCEEDED(status = IDirect3DSurface9_GetDesc(image->surface, &description)))
+		status = IDirect3DDevice9_CreateOffscreenPlainSurface(device, description.Width, description.Height, description.Format, D3DPOOL_SYSTEMMEM,
+			&image->surface_copy, NULL);
+	if (SUCCEEDED(status))
+		status = IDirect3DDevice9_GetRenderTargetData(device, image->surface, image->surface_copy);
+	IDirect3DDevice9_Release(device);
+	return status;
+}
+
+static HRESULT map_surface(image_buffer *image, D3DLOCKED_RECT *out)
+{
+	HRESULT status = image->surface_copy ? D3DERR_INVALIDCALL : IDirect3DSurface9_LockRect(image->surface, out, NULL, 0);
+	if (FAILED(status) && SUCCEEDED(status = copy_target(image)))
+		status = IDirect3DSurface9_LockRect(image->surface_copy, out, NULL, 0);
+	return status;
+}
+
+static void unmap_surface(image_buffer *image)
+{
+	IDirect3DDevice9 *device;
+	if (!image->surface_copy) {
+		IDirect3DSurface9_UnlockRect(image->surface);
+		return;
+	}
+	IDirect3DSurface9_UnlockRect(image->surface_copy);
+	if (image->written && SUCCEEDED(IDirect3DSurface9_GetDevice(image->surface, &device))) {
+		IDirect3DDevice9_UpdateSurface(device, image->surface_copy, NULL, image->surface, NULL);
+		IDirect3DDevice9_Release(device);
+	}
 }
 
 /* With the lock held: makes the first line and the pitch known. */
