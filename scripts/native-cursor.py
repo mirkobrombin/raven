@@ -76,3 +76,55 @@ def box(image, color):
         return None
     return min(x for x, _ in found), min(y for _, y in found), max(x for x, _ in found) + 1, max(y for _, y in found) + 1, len(found)
 
+
+def main():
+    raven, client = (Path(argument).resolve() for argument in sys.argv[1:3])
+    backend, mode, work = sys.argv[3], sys.argv[4], Path(sys.argv[5]).resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    session = WaylandSession(work, sys.argv[6]) if backend == "wayland" else XSession(work / "x11", SIZE)
+    wanted = {"magenta"} if mode == "still" else set(COLORS)
+    expected = POINT[0] - HOT_SPOTS[mode][0], POINT[1] - HOT_SPOTS[mode][1]
+    guest = None
+    with session, (work / "guest.log").open("wb") as log:
+        env = os.environ | {"RAVEN_PREFIX": str(work / "prefix"), "RAVEN_TRACE_DEBUG": "1"}
+        for key in ("WAYLAND_DISPLAY", "MANGOHUD", "LD_PRELOAD"):
+            env.pop(key, None)
+        env |= session.environment()
+        text = lambda: (work / "guest.log").read_text(errors="replace")
+        try:
+            guest = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=40000", f"--desktop={backend}", str(client), "--", mode],
+                                     env=env, stdout=log, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 20
+            while "Cursor window shown" not in text():
+                if guest.poll() is not None or time.monotonic() > deadline:
+                    raise SystemExit("the program did not show its window: " + text()[-1500:])
+                time.sleep(0.05)
+            time.sleep(0.5)
+            session.move()
+            seen, last = set(), None
+            deadline = time.monotonic() + 10
+            while seen != wanted:
+                if guest.poll() is not None or time.monotonic() > deadline:
+                    raise SystemExit(f"the pointer showed {sorted(seen)} of {sorted(wanted)}, last {last}: " + text()[-1500:])
+                time.sleep(0.1)
+                image = session.capture(work / "screen.png")
+                for color in wanted - seen:
+                    last = box(image, COLORS[color]) or last
+                    if last and last[4] == SIDE * SIDE and last[2] - last[0] == SIDE and last[3] - last[1] == SIDE and \
+                            box(image, COLORS[color]) == last:
+                        if max(abs(last[0] - expected[0]), abs(last[1] - expected[1])) > 1:
+                            raise SystemExit(f"the cursor lies at {last[:2]}, not at {expected}")
+                        seen.add(color)
+                        break
+            if mode == "animated" and "Cursor program busy" not in text():
+                raise SystemExit("the program was not busy while its cursor moved")
+            print(f"{backend}: the {mode} cursor of the program is on the screen with its hot spot at the pointer")
+        finally:
+            if guest and guest.poll() is None:
+                guest.kill()
+                guest.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main()
