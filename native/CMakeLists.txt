@@ -9680,6 +9680,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ldap_x${width} COMMAND raven --run-process --execution=native --timeout-ms=40000 ${ldap_client})
                     set_tests_properties(native_ldap_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # Libraries that leave the process with their last user, for each width: one that imports another, and that one alone.
+                foreach(width 64 32)
+                    set(release_folder ${CMAKE_CURRENT_BINARY_DIR}/library-release${width})
+                    set(release_files ${release_folder}/release-client.exe ${release_folder}/release-lower.dll ${release_folder}/release-upper.dll)
+                    set(release_flags ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -Wl,--no-insert-timestamp)
+                    set(release_entry $<IF:$<EQUAL:${width},32>,_DllMain@12,DllMain>)
+                    set(release_source ${LOADER_SOURCES}/library_release_client.c)
+                    add_custom_command(OUTPUT ${release_files}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${release_folder}
+                        COMMAND ${release_flags} -shared -DLOWER -Wl,--entry,${release_entry} -o ${release_folder}/release-lower.dll ${release_source} -lkernel32
+                        COMMAND ${release_flags} -shared -DUPPER -Wl,--entry,${release_entry} -o ${release_folder}/release-upper.dll ${release_source}
+                            ${release_folder}/release-lower.dll -lkernel32
+                        COMMAND ${release_flags} -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>
+                            -o ${release_folder}/release-client.exe ${release_source} -lkernel32
+                        DEPENDS ${release_source} VERBATIM)
+                    add_custom_target(library_release_fixture${width} ALL DEPENDS ${release_files})
+                    add_test(NAME native_library_release_x${width} COMMAND raven --run-process --execution=native ${release_folder}/release-client.exe)
+                    set_tests_properties(native_library_release_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
