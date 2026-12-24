@@ -359,3 +359,95 @@ static DWORD WINAPI stream(void *argument)
 /* ---- running ---- */
 
 static output *output_at(const splitter *self, ULONG index) { return (output *)self->filter.pins[index + 1]; }
+
+static void halt(splitter *self)
+{
+	ULONG index;
+	EnterCriticalSection(&self->lock);
+	self->leaving = TRUE;
+	LeaveCriticalSection(&self->lock);
+	WakeAllConditionVariable(&self->changed);
+	for (index = 0; index + 1 < self->filter.count; ++index) {
+		output *const one = output_at(self, index);
+		if (one->pin.allocator)
+			IMemAllocator_Decommit(one->pin.allocator);
+	}
+	if (self->news)
+		SetEvent(self->news);
+	for (index = 0; index + 1 < self->filter.count; ++index) {
+		output *const one = output_at(self, index);
+		if (one->thread) {
+			WaitForSingleObject(one->thread, INFINITE);
+			CloseHandle(one->thread);
+			one->thread = NULL;
+		}
+	}
+	if (self->pump) {
+		WaitForSingleObject(self->pump, INFINITE);
+		CloseHandle(self->pump);
+		self->pump = NULL;
+	}
+}
+
+static HRESULT start(splitter *self)
+{
+	RavenMediaChoice choices[MOST_STREAMS] = {0};
+	const INT64 from = self->from;
+	const ULONG count = self->filter.count ? self->filter.count - 1 : 0;
+	ULONG index;
+	if (!self->media)
+		return S_OK;
+	for (index = 0; index < count; ++index)
+		choices[index] = choice_of(output_at(self, index));
+	if (!RavenMediaStart(self->media, &from, choices, count))
+		return HRESULT_FROM_WIN32(GetLastError());
+	self->leaving = FALSE;
+	for (index = 0; index < count; ++index) {
+		output *const one = output_at(self, index);
+		if (!one->pin.peer)
+			continue;
+		if (one->pin.allocator)
+			IMemAllocator_Commit(one->pin.allocator);
+		one->thread = CreateThread(NULL, 0, stream, one, 0, NULL);
+	}
+	self->pump = CreateThread(NULL, 0, pump, self, 0, NULL);
+	if (self->pump)
+		return S_OK;
+	halt(self);
+	return E_OUTOFMEMORY;
+}
+
+static HRESULT splitter_pause(filter *self)
+{
+	splitter *const mine = (splitter *)self;
+	HRESULT status;
+	EnterCriticalSection(&mine->seeks);
+	status = start(mine);
+	LeaveCriticalSection(&mine->seeks);
+	return status;
+}
+
+static HRESULT splitter_stop(filter *self)
+{
+	splitter *const mine = (splitter *)self;
+	EnterCriticalSection(&mine->seeks);
+	halt(mine);
+	LeaveCriticalSection(&mine->seeks);
+	return S_OK;
+}
+
+/* ---- seeking ---- */
+
+static output *of_seeking(IMediaSeeking *self) { return CONTAINING_RECORD(self, output, seeking); }
+static HRESULT WINAPI seeking_query(IMediaSeeking *self, REFIID iid, void **out) { return query_pin(&of_seeking(self)->pin, iid, out); }
+static ULONG WINAPI seeking_reference(IMediaSeeking *self) { return reference_filter(of_seeking(self)->pin.owner); }
+static ULONG WINAPI seeking_release(IMediaSeeking *self) { return release_filter(of_seeking(self)->pin.owner); }
+
+static const DWORD abilities = AM_SEEKING_CanSeekAbsolute | AM_SEEKING_CanSeekForwards | AM_SEEKING_CanSeekBackwards | AM_SEEKING_CanGetStopPos |
+	AM_SEEKING_CanGetDuration;
+
+static HRESULT WINAPI seeking_abilities(IMediaSeeking *self, DWORD *out)
+{
+	(void)self;
+	return out ? (*out = abilities, S_OK) : E_POINTER;
+}
