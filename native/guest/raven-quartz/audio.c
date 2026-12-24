@@ -439,3 +439,77 @@ static HRESULT WINAPI audio_put_volume(IBasicAudio *self, LONG volume)
 }
 
 static HRESULT WINAPI audio_volume(IBasicAudio *self, LONG *out) { return out ? (*out = of_audio(self)->volume, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI audio_put_balance(IBasicAudio *self, LONG balance)
+{
+	sounder *const mine = of_audio(self);
+	if (balance < SILENT || balance > -SILENT)
+		return E_INVALIDARG;
+	EnterCriticalSection(&mine->lock);
+	mine->balance = balance;
+	set_levels(mine);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI audio_balance(IBasicAudio *self, LONG *out) { return out ? (*out = of_audio(self)->balance, S_OK) : E_POINTER; }
+
+static IBasicAudioVtbl audio_table = {audio_query, audio_reference, audio_release, audio_type_count, audio_type, audio_names, audio_invoke, audio_put_volume,
+	audio_volume, audio_put_balance, audio_balance};
+
+static ULONG WINAPI flags_get(IAMFilterMiscFlags *self) { return (void)self, AM_FILTER_MISC_FLAGS_IS_RENDERER; }
+static IAMFilterMiscFlagsVtbl flags_table = {flags_query, flags_reference, flags_release, flags_get};
+
+/* ---- the filter ---- */
+
+static HRESULT sound_query(filter *self, REFIID iid, void **out)
+{
+	sounder *const mine = (sounder *)self;
+	if (same(iid, &IID_IReferenceClock))
+		*out = &mine->time;
+	else if (same(iid, &IID_IBasicAudio))
+		*out = &mine->audio;
+	else if (same(iid, &IID_IAMFilterMiscFlags))
+		*out = &mine->flags;
+	else
+		return same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition) ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	reference_filter(self);
+	return S_OK;
+}
+
+static void sound_destroy(filter *self)
+{
+	sounder *const mine = (sounder *)self;
+	close_alarms(&mine->alarms);
+	close_endpoint(mine);
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	CloseHandle(mine->room_made);
+	CloseHandle(mine->ready);
+	CloseHandle(mine->leave);
+	DeleteCriticalSection(&mine->lock);
+	DeleteCriticalSection(&mine->clock_lock);
+}
+
+static const filter_class sound_class = {.pause = sound_pause, .run = sound_run, .hold = sound_hold, .stop = sound_stop, .settled = sound_settled,
+	.query = sound_query, .destroy = sound_destroy};
+
+HRESULT make_sound_renderer(REFIID iid, void **out)
+{
+	sounder *const made = (sounder *)make_filter(sizeof *made, &CLSID_DSoundRender, &sound_class);
+	pin *input;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->time.lpVtbl = &time_table;
+	made->audio.lpVtbl = &audio_table;
+	made->flags.lpVtbl = &flags_table;
+	InitializeCriticalSection(&made->lock);
+	InitializeCriticalSection(&made->clock_lock);
+	made->room_made = CreateEventW(NULL, FALSE, FALSE, NULL);
+	made->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+	made->leave = CreateEventW(NULL, TRUE, FALSE, NULL);
+	open_alarms(&made->alarms, sound_now, made);
+	if ((input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, L"Audio Input pin (rendered)", &sound_pin)))
+		make_pass_through((IUnknown *)&made->filter.face, &input->face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
