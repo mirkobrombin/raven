@@ -75,3 +75,48 @@ uint32_t XcbCursorMaker::alpha_format(xcb_connection_t *connection)
 	}
 	return *format;
 }
+
+xcb_cursor_t XcbCursorMaker::make_frame(xcb_connection_t *connection, xcb_window_t root, const CursorPicture::Frame &frame, uint32_t with_alpha)
+{
+	const xcb_pixmap_t pixmap = xcb_generate_id(connection);
+	xcb_create_pixmap(connection, 32, pixmap, root, uint16_t(frame.width), uint16_t(frame.height));
+	const xcb_gcontext_t context = xcb_generate_id(connection);
+	xcb_create_gc(connection, context, pixmap, 0, nullptr);
+	// A request holds so many bytes; a large picture goes in bands of rows.
+	const uint32_t stride = frame.width * 4, rows = std::max<uint32_t>(1, (xcb_get_maximum_request_length(connection) * 4 - 32) / stride);
+	for (uint32_t row = 0; row < frame.height; row += rows) {
+		const uint32_t band = std::min(rows, frame.height - row);
+		xcb_put_image(connection, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, context, uint16_t(frame.width), uint16_t(band), 0, int16_t(row), 0, 32,
+			band * stride, &frame.pixels[size_t(row) * stride]);
+	}
+	const uint32_t picture = xcb_generate_id(connection);
+	send(connection, create_picture, {picture, pixmap, with_alpha, 0}, false);
+	const xcb_cursor_t cursor = xcb_generate_id(connection);
+	send(connection, create_cursor, {cursor, picture, frame.hotspot_x | frame.hotspot_y << 16}, false);
+	send(connection, free_picture, {picture}, false);
+	xcb_free_gc(connection, context);
+	xcb_free_pixmap(connection, pixmap);
+	return cursor;
+}
+
+xcb_cursor_t XcbCursorMaker::make(xcb_connection_t *connection, xcb_window_t root, const CursorPicture &picture)
+{
+	const auto with_alpha = alpha_format(connection);
+	if (!with_alpha)
+		return XCB_NONE;
+	if (picture.frames.size() == 1)
+		return make_frame(connection, root, picture.frames.front(), with_alpha);
+	std::vector<uint32_t> words{xcb_generate_id(connection)};
+	for (const auto &frame : picture.frames) {
+		words.push_back(make_frame(connection, root, frame, with_alpha));
+		words.push_back(frame.milliseconds);
+	}
+	const auto cursor = words.front();
+	send(connection, create_animated_cursor, words, false);
+	// The animated cursor keeps its pictures.
+	for (size_t at = 1; at < words.size(); at += 2)
+		xcb_free_cursor(connection, words[at]);
+	return cursor;
+}
+
+}
