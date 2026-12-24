@@ -80,3 +80,91 @@ static void end(graph *self, LONG code)
 /* ---- IMediaEventSink ---- */
 
 FACE_OF(graph, IMediaEventSink, sink, query_graph, reference_graph, release_graph)
+
+static HRESULT WINAPI sink_notify(IMediaEventSink *self, LONG code, LONG_PTR first, LONG_PTR second)
+{
+	graph *const mine = of_sink(self);
+	if (code == EC_COMPLETE) {
+		/* The media is over once every filter that shows it says so. */
+		const BOOL last = InterlockedIncrement(&mine->complete) >= mine->renderers;
+		if (!mine->completes_itself) {
+			if (second)
+				IUnknown_AddRef((IUnknown *)second);
+			return queue(mine, code, first, second);
+		}
+		if (!last)
+			return S_OK;
+		end(mine, code);
+		return queue(mine, code, S_OK, 0);
+	}
+	if (code == EC_ERRORABORT || code == EC_USERABORT)
+		end(mine, code);
+	return queue(mine, code, first, second);
+}
+
+static IMediaEventSinkVtbl sink_table = {sink_query, sink_reference, sink_release, sink_notify};
+
+/* ---- IMediaEventEx ---- */
+
+FACE_OF(graph, IMediaEventEx, events, query_graph, reference_graph, release_graph)
+NO_DISPATCH(IMediaEventEx, events)
+
+static HRESULT WINAPI events_handle(IMediaEventEx *self, OAEVENT *out) { return out ? (*out = (OAEVENT)of_events(self)->event, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI events_get(IMediaEventEx *self, LONG *code, LONG_PTR *first, LONG_PTR *second, LONG timeout)
+{
+	graph *const mine = of_events(self);
+	notice *taken;
+	if (!code || !first || !second)
+		return E_POINTER;
+	*code = 0;
+	*first = *second = 0;
+	if (wait_answering(mine->event, timeout) != WAIT_OBJECT_0)
+		return E_ABORT;
+	EnterCriticalSection(&mine->event_lock);
+	if ((taken = mine->first) && !(mine->first = taken->next)) {
+		mine->last = NULL;
+		ResetEvent(mine->event);
+	}
+	LeaveCriticalSection(&mine->event_lock);
+	if (!taken)
+		return E_ABORT;
+	*code = taken->code;
+	*first = taken->first;
+	*second = taken->second;
+	LocalFree(taken);
+	return S_OK;
+}
+
+static HRESULT WINAPI events_wait(IMediaEventEx *self, LONG timeout, LONG *out)
+{
+	graph *const mine = of_events(self);
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	if (mine->state != State_Running)
+		return VFW_E_WRONG_STATE;
+	if (wait_answering(mine->over, timeout) != WAIT_OBJECT_0)
+		return E_ABORT;
+	*out = mine->outcome;
+	return S_OK;
+}
+
+/* What the graph does itself about an event: only the end of the media is something a program can see to instead. */
+static HRESULT handle_itself(graph *self, LONG code, BOOL itself)
+{
+	if (code != EC_COMPLETE)
+		return code == EC_REPAINT || code == EC_CLOCK_CHANGED ? S_OK : S_FALSE;
+	self->completes_itself = itself;
+	return S_OK;
+}
+
+static HRESULT WINAPI events_cancel(IMediaEventEx *self, LONG code) { return handle_itself(of_events(self), code, FALSE); }
+static HRESULT WINAPI events_restore(IMediaEventEx *self, LONG code) { return handle_itself(of_events(self), code, TRUE); }
+
+static HRESULT WINAPI events_free(IMediaEventEx *self, LONG code, LONG_PTR first, LONG_PTR second)
+{
+	(void)self;
+	release_parameters(code, first, second);
+	return S_OK;
+}
