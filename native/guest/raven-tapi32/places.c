@@ -88,3 +88,100 @@ static LONG begin(filler *self, void *out, DWORD size, BOOL wide)
 	*(DWORD *)out = room;
 	return 0;
 }
+
+static LONG finish(const filler *self, DWORD size)
+{
+	DWORD *const sizes = (DWORD *)self->base;
+	const BOOL whole = self->needed <= self->room;
+	sizes[1] = self->needed;
+	sizes[2] = whole ? self->needed : size;
+	if (!whole)
+		ZeroMemory(sizes + 3, size - 3 * sizeof *sizes);
+	return 0;
+}
+
+/* The rules by which numbers of a country are dialled there: E is the calling code, F the area code and G the number. */
+static void put_rules(filler *self, const country *of, DWORD *fields)
+{
+	WCHAR rule[16];
+	put_text(self, *of->trunk ? L"G" : L"FG", fields, fields + 1);
+	wsprintfW(rule, L"%sFG", of->trunk);
+	put_text(self, rule, fields + 2, fields + 3);
+	wsprintfW(rule, L"%sEFG", of->international);
+	put_text(self, rule, fields + 4, fields + 5);
+}
+
+static LONG get_country(DWORD id, DWORD version, LINECOUNTRYLIST *out, BOOL wide)
+{
+	const country *const one = id ? find_country(id) : NULL;
+	const int count = id ? 1 : country_count;
+	LINECOUNTRYENTRY *entries, unseen;
+	filler made;
+	LONG result;
+	int index;
+	if (id && !one)
+		return LINEERR_INVALCOUNTRYCODE;
+	if ((result = begin(&made, out, sizeof *out, wide)))
+		return result;
+	out->dwNumCountries = count;
+	out->dwCountryListSize = count * sizeof *entries;
+	entries = take_room(&made, count * sizeof *entries, &out->dwCountryListOffset);
+	for (index = 0; index < count; ++index) {
+		const country *const of = one ? one : countries + index;
+		LINECOUNTRYENTRY *const entry = entries ? entries + index : &unseen;
+		entry->dwCountryID = of->id;
+		entry->dwCountryCode = of->code;
+		entry->dwNextCountryID = of + 1 < countries + country_count ? of[1].id : 0;
+		put_text(&made, of->name, &entry->dwCountryNameSize, &entry->dwCountryNameOffset);
+		put_rules(&made, of, &entry->dwSameAreaRuleSize);
+	}
+	return finish(&made, sizeof *out);
+}
+
+LONG WINAPI lineGetCountryW(DWORD id, DWORD version, LINECOUNTRYLIST *out) { return get_country(id, version, out, TRUE); }
+
+LONG WINAPI lineGetCountryA(DWORD id, DWORD version, LINECOUNTRYLIST *out) { return get_country(id, version, out, FALSE); }
+
+/* The one location, and the calling card that stands for none. Before TAPI 1.4 a location had fewer fields. */
+static LONG get_caps(DWORD version, LINETRANSLATECAPS *out, BOOL wide)
+{
+	const DWORD size = version >= 0x00010004 ? sizeof(LINELOCATIONENTRY) : FIELD_OFFSET(LINELOCATIONENTRY, dwLocalAccessCodeSize);
+	const DWORD card_size = version >= 0x00010004 ? sizeof(LINECARDENTRY) : FIELD_OFFSET(LINECARDENTRY, dwCardNumberDigits);
+	LINELOCATIONENTRY place = {0};
+	LINECARDENTRY card = {0};
+	location here;
+	filler made;
+	void *entry, *card_entry;
+	LONG result = begin(&made, out, sizeof *out, wide);
+	if (result)
+		return result;
+	read_location(&here);
+	out->dwNumLocations = out->dwNumCards = 1;
+	out->dwLocationListSize = size;
+	out->dwCardListSize = card_size;
+	out->dwCurrentLocationID = here.id;
+	entry = take_room(&made, size, &out->dwLocationListOffset);
+	card_entry = take_room(&made, card_size, &out->dwCardListOffset);
+	place.dwPermanentLocationID = here.id;
+	place.dwCountryCode = here.where->code;
+	place.dwCountryID = here.where->id;
+	place.dwOptions = here.pulse ? LINELOCATIONOPTION_PULSEDIAL : 0;
+	put_text(&made, here.name, &place.dwLocationNameSize, &place.dwLocationNameOffset);
+	put_text(&made, here.area, &place.dwCityCodeSize, &place.dwCityCodeOffset);
+	put_text(&made, L"None (Direct Dial)", &card.dwCardNameSize, &card.dwCardNameOffset);
+	if (version >= 0x00010004) {
+		put_text(&made, L"", &place.dwLocalAccessCodeSize, &place.dwLocalAccessCodeOffset);
+		put_text(&made, L"", &place.dwLongDistanceAccessCodeSize, &place.dwLongDistanceAccessCodeOffset);
+		put_text(&made, L"", &place.dwTollPrefixListSize, &place.dwTollPrefixListOffset);
+		put_text(&made, L"", &place.dwCancelCallWaitingSize, &place.dwCancelCallWaitingOffset);
+		put_text(&made, L"", &card.dwSameAreaRuleSize, &card.dwSameAreaRuleOffset);
+		put_text(&made, L"", &card.dwLongDistanceRuleSize, &card.dwLongDistanceRuleOffset);
+		put_text(&made, L"", &card.dwInternationalRuleSize, &card.dwInternationalRuleOffset);
+		card.dwOptions = LINECARDOPTION_PREDEFINED;
+	}
+	if (entry)
+		CopyMemory(entry, &place, size);
+	if (card_entry)
+		CopyMemory(card_entry, &card, card_size);
+	return finish(&made, sizeof *out);
+}
