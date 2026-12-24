@@ -87,7 +87,8 @@ int main(int argc, char **argv)
 						", it returned " + std::to_string(result.value));
 				}
 				// Every fault translates the page again.
-				std::atomic<bool> ended{false};
+				// Static: the watchdog may still look at it after this thread has gone, and its stack with it.
+				static std::atomic<bool> ended{false};
 				std::thread([&] {
 					for (int i = 0; i < 1000 && !ended; ++i)
 						std::this_thread::sleep_for(std::chrono::milliseconds(10));
