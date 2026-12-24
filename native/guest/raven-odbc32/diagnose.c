@@ -251,3 +251,65 @@ SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT 
 {
 	return get_record(kind, given, number, state, native, text, room, length, TRUE);
 }
+
+/* Each call gives out the next record of the innermost handle. */
+static SQLRETURN next_error(SQLHENV env, SQLHDBC dbc, SQLHSTMT stmt, void *state, SQLINTEGER *native, void *text, SQLSMALLINT room, SQLSMALLINT *length, BOOL wide)
+{
+	handle *const self = stmt ? look_at(SQL_HANDLE_STMT, stmt) : dbc ? look_at(SQL_HANDLE_DBC, dbc) : look_at(SQL_HANDLE_ENV, env);
+	SQLRETURN result;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	result = tell(self, self->told + 1, state, native, text, room, length, wide);
+	if (SQL_SUCCEEDED(result)) {
+		++self->told;
+		return result;
+	}
+	if (state)
+		put_text(L"00000", state, 6, wide, &(BOOL){0});
+	if (length)
+		*length = 0;
+	return result;
+}
+
+SQLRETURN SQL_API SQLError(SQLHENV env, SQLHDBC dbc, SQLHSTMT stmt, SQLCHAR *state, SQLINTEGER *native, SQLCHAR *text, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return next_error(env, dbc, stmt, state, native, text, room, length, FALSE);
+}
+
+SQLRETURN SQL_API SQLErrorW(SQLHENV env, SQLHDBC dbc, SQLHSTMT stmt, SQLWCHAR *state, SQLINTEGER *native, SQLWCHAR *text, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	return next_error(env, dbc, stmt, state, native, text, room, length, TRUE);
+}
+
+static int count_records(handle *self)
+{
+	int count = 0;
+	if (!self->driver || !self->real)
+		return self->said;
+	if (is_old_driver(self)) {
+		const record *one;
+		ask_all_old(self);
+		for (one = self->records; one; one = one->next)
+			++count;
+	} else {
+		SQLINTEGER number = 0;
+		SQLRETURN result = SQL_ERROR;
+		if (HAS_WIDE(self->driver, SQLGetDiagField))
+			result = CALL_WIDE(self->driver, SQLGetDiagField)(self->kind, self->real, 0, SQL_DIAG_NUMBER, &number, SQL_IS_INTEGER, NULL);
+		else if (HAS(self->driver, SQLGetDiagField))
+			result = CALL(self->driver, SQLGetDiagField)(self->kind, self->real, 0, SQL_DIAG_NUMBER, &number, SQL_IS_INTEGER, NULL);
+		if (SQL_SUCCEEDED(result))
+			count = number;
+	}
+	return self->said + count;
+}
+
+static BOOL is_text_field(SQLSMALLINT field)
+{
+	switch (field) {
+	case SQL_DIAG_SQLSTATE: case SQL_DIAG_MESSAGE_TEXT: case SQL_DIAG_CLASS_ORIGIN: case SQL_DIAG_SUBCLASS_ORIGIN: case SQL_DIAG_CONNECTION_NAME:
+	case SQL_DIAG_SERVER_NAME: case SQL_DIAG_DYNAMIC_FUNCTION:
+		return TRUE;
+	}
+	return FALSE;
+}
