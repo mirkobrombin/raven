@@ -241,3 +241,67 @@ ULONG read_result(connection *self, const message *from, part *rest)
 	self->public.ld_error = self->said = said.at < said.end ? text_of(&said) : NULL;
 	return code;
 }
+
+/* The one of a chain that ends the answer. */
+static message *result_in(LDAPMessage *chain)
+{
+	for (; chain; chain = chain->lm_chain)
+		if (!is_entry(message_of(chain)))
+			return message_of(chain);
+	return NULL;
+}
+
+ULONG __cdecl ldap_result2error(LDAP *ld, LDAPMessage *answer, ULONG free_it)
+{
+	const message *const result = result_in(answer);
+	ULONG status;
+	if (!ld || !answer)
+		return LDAP_PARAM_ERROR;
+	status = result ? read_result(connection_of(ld), result, NULL) : LDAP_SUCCESS;
+	if (free_it)
+		ldap_msgfree(answer);
+	return report(connection_of(ld), status);
+}
+
+ULONG finish_request(connection *self, ULONG status, const ULONG *id, LDAPMessage **out)
+{
+	const struct l_timeval limit = {(LONG)self->public.ld_timelimit, 0};
+	LDAPMessage *answer = NULL;
+	ULONG type;
+	if (status)
+		return report(self, status);
+	type = take_result(self, *id, LDAP_MSG_ALL, limit.tv_sec ? &limit : NULL, &answer);
+	if (!type) {
+		ldap_abandon(&self->public, *id);
+		return report(self, LDAP_TIMEOUT);
+	}
+	if (type == ~0u)
+		return self->public.ld_errno;
+	status = ldap_result2error(&self->public, answer, !out);
+	if (out)
+		*out = answer;
+	return status;
+}
+
+ULONG number_or_error(connection *self, ULONG status, const ULONG *id)
+{
+	report(self, status);
+	return status ? ~0u : *id;
+}
+
+/* The texts of a list of elements. */
+static void **read_texts(part from, BOOL narrow)
+{
+	part count = from, found;
+	DWORD size = 0;
+	BYTE tag;
+	void **made;
+	while (next_part(&count, &tag, &found))
+		++size;
+	if (!size || !(made = make_room((size + 1) * sizeof *made)))
+		return NULL;
+	for (size = 0; next_part(&from, &tag, &found); ++size)
+		if (!(made[size] = shown_text(&found, narrow)))
+			break;
+	return made;
+}
