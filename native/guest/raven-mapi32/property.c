@@ -175,3 +175,53 @@ static void *copy_bytes(BYTE **at, const void *from, ULONG size)
 	*at += size;
 	return target;
 }
+
+/* The pieces of a list go behind the pointers to them. */
+static void copy_list(SPropValue *made, const SPropValue *value, BYTE **at)
+{
+	const ULONG count = value->Value.MVbin.cValues;
+	void *const pointers = *at;
+	ULONG index;
+	made->Value.MVbin.lpbin = pointers;
+	*at += count * (PROP_TYPE(value->ulPropTag) == PT_MV_BINARY ? sizeof(SBinary) : sizeof(void *));
+	for (index = 0; index < count; ++index) {
+		if (PROP_TYPE(value->ulPropTag) == PT_MV_STRING8) {
+			const char *const text = value->Value.MVszA.lppszA[index];
+			((char **)pointers)[index] = copy_bytes(at, text, lstrlenA(text) + 1);
+		} else if (PROP_TYPE(value->ulPropTag) == PT_MV_UNICODE) {
+			const WCHAR *const text = value->Value.MVszW.lppszW[index];
+			((WCHAR **)pointers)[index] = copy_bytes(at, text, (lstrlenW(text) + 1) * sizeof(WCHAR));
+		} else {
+			const SBinary *const piece = value->Value.MVbin.lpbin + index;
+			((SBinary *)pointers)[index] = (SBinary){piece->cb, copy_bytes(at, piece->lpb, piece->cb)};
+			*at += -(ULONG_PTR)*at & 7;
+		}
+	}
+}
+
+SCODE WINAPI own_ScCopyProps(LONG count, SPropValue *values, void *out, ULONG *size)
+{
+	SPropValue *const made = out;
+	BYTE *at = (BYTE *)(made + (count > 0 ? count : 0));
+	LONG index;
+	if (count <= 0 || !values || !out)
+		return MAPI_E_INVALID_PARAMETER;
+	for (index = 0; index < count; ++index) {
+		const void *from;
+		const ULONG length = outside_size(values + index, &from);
+		made[index] = values[index];
+		if (from) {
+			void *const target = copy_bytes(&at, from, length);
+			if (PROP_TYPE(values[index].ulPropTag) == PT_BINARY || (PROP_TYPE(values[index].ulPropTag) & MV_FLAG))
+				made[index].Value.bin.lpb = target;
+			else
+				made[index].Value.lpszA = target;
+		} else if (list_size(values + index)) {
+			copy_list(made + index, values + index, &at);
+		}
+		at += -(ULONG_PTR)at & 7;
+	}
+	if (size)
+		*size = (ULONG)(at - (BYTE *)out);
+	return S_OK;
+}
