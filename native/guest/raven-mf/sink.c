@@ -357,3 +357,34 @@ static HRESULT WINAPI services_get(IMFGetService *face, REFGUID service, REFIID 
 static IMFGetServiceVtbl services_table = {services_query, services_reference, services_release, services_get};
 
 /* ---- making one ---- */
+
+HRESULT make_sink(const sink_operations *operations, DWORD traits, single_sink **out)
+{
+	single_sink *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->sink.lpVtbl = &sink_table;
+	self->preroll.lpVtbl = &preroll_table;
+	self->state.lpVtbl = &state_table;
+	self->services.lpVtbl = &services_table;
+	self->generator.lpVtbl = &generator_table;
+	self->stream.lpVtbl = &stream_table;
+	self->handler.lpVtbl = &handler_table;
+	self->operations = operations;
+	self->traits = traits;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	if (FAILED(status = MFCreateEventQueue(&self->events)) || FAILED(status = MFCreateEventQueue(&self->stream_events))) {
+		release(self);
+		return status;
+	}
+	*out = self;
+	return S_OK;
+}
+
+void own_sink(single_sink *self, void *owner) { self->owner = owner; }
+IMFMediaSink *face_of_sink(single_sink *self) { return &self->sink; }
+IMFMediaEventQueue *events_of_sink(single_sink *self) { return self->stream_events; }
+ULONG reference_sink(single_sink *self) { return reference(self); }
+ULONG release_sink(single_sink *self) { return release(self); }
