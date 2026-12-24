@@ -25,6 +25,9 @@ struct RunResult {
 	uint64_t value = 0;
 	// RSP where the run ended: CpuState has the caller's again.
 	uint64_t rsp = 0;
+	// After ExitReason::memory_fault: whether the access was a write, as an x86 CPU reports it. An instruction that reads and writes its
+	// operand counts as one.
+	bool write = false;
 };
 
 struct RuntimeStats {
@@ -86,14 +89,14 @@ public:
 		RunResult call(uint64_t address, std::initializer_list<uint64_t> arguments = {});
 		// From a native function: ends the current call with ExitReason::stopped once the function returns.
 		void request_stop(uint64_t code);
-		// For whoever learns that this thread's load or store at registers.pc faulted on guest memory at address. When translated code
-		// made it, or the guest core for it, registers become those to go on with, and it returns true: the run ends with
-		// ExitReason::memory_fault, rip at the x64 instruction, exit_info the address and the guest as it was before that instruction
-		// (after the elements done, for a rep string instruction or a gather). A flag that no instruction reads from there on before
-		// another sets it may have any value. In an x87 run's fast form the thread goes on in the other form instead, which faults
-		// again. False, with registers as they were, for any other code: the host's, a native thunk, ARM64EC code. Call it on the
-		// thread's own host thread, in a signal handler too: translated code holds no lock of the runtime.
-		bool leave_at_fault(HostRegisters &registers, uint64_t address);
+		// For whoever learns that this thread's load or store at registers.pc faulted on guest memory at address; write is what the CPU
+		// says it was (ESR_ELx's WnR). When translated code made it, or the guest core for it, registers become those to go on with, and it
+		// returns true: the run ends with ExitReason::memory_fault, rip at the x64 instruction, exit_info the address, RunResult::write and
+		// the guest as it was before that instruction (after the elements done, for a rep string instruction or a gather). A flag that no
+		// instruction reads from there on before another sets it may have any value. In an x87 run's fast form the thread goes on in the
+		// other form instead, which faults again. False, with registers as they were, for any other code: the host's, a native thunk,
+		// ARM64EC code. Call it on the thread's own host thread, in a signal handler too: translated code holds no lock of the runtime.
+		bool leave_at_fault(HostRegisters &registers, uint64_t address, bool write);
 
 	private:
 		friend class Runtime;
@@ -103,6 +106,8 @@ public:
 		OwnedData state_memory;
 		CpuState &cpu;
 		unsigned depth = 0;
+		// Of the last fault: RunResult::write.
+		bool fault_write = false;
 		uint32_t enter_code(const uint8_t *code);
 		RunResult run();
 	};

@@ -52,13 +52,14 @@ void check_unmapped(memory_fault::Ground &ground, memory_fault::Checker &checker
 		const char *text;
 		std::vector<uint8_t> code;
 		uint64_t address;
+		bool write;
 	};
 	const Case cases[] = {
-		{"mov rax, qword ptr [r9], not mapped", {0x49, 0x8b, 0x01}, unmapped + 0x123},
-		{"mov qword ptr [r9], rax, not mapped", {0x49, 0x89, 0x01}, unmapped + 0x120},
-		{"fadd qword ptr [r9], not mapped", {0x41, 0xdc, 0x01}, unmapped + 0x120},
-		{"mov qword ptr [r9], rax, not writable", {0x49, 0x89, 0x01}, constant + 0x120},
-		{"adc qword ptr [r9], rax, not writable", {0x49, 0x11, 0x01}, constant + 0x120},
+		{"mov rax, qword ptr [r9], not mapped", {0x49, 0x8b, 0x01}, unmapped + 0x123, false},
+		{"mov qword ptr [r9], rax, not mapped", {0x49, 0x89, 0x01}, unmapped + 0x120, true},
+		{"fadd qword ptr [r9], not mapped", {0x41, 0xdc, 0x01}, unmapped + 0x120, false},
+		{"mov qword ptr [r9], rax, not writable", {0x49, 0x89, 0x01}, constant + 0x120, true},
+		{"adc qword ptr [r9], rax, not writable", {0x49, 0x11, 0x01}, constant + 0x120, true},
 	};
 	for (const Case &item : cases)
 		for (unsigned kind = 0; kind < 3; ++kind) {
@@ -74,6 +75,8 @@ void check_unmapped(memory_fault::Ground &ground, memory_fault::Checker &checker
 				ground.runtime.state().exit_info != item.address)
 				report.fail(item.text, "it ended with exit " + std::to_string(static_cast<unsigned>(outcome.result.reason)) + " at " +
 					memory_fault::number(outcome.result.value) + ", not at " + memory_fault::number(at));
+			else if (outcome.result.write != item.write)
+				report.fail(item.text, item.write ? "the fault is a read, not a write" : "the fault is a write, not a read");
 			// adc reads CF alone: the other flags before it need not be there.
 			else if (const std::string problem = memory_fault::difference(outcome.guest, before.guest, item.code[1] != 0x11);
 				!problem.empty())
@@ -86,11 +89,12 @@ void check_unmapped(memory_fault::Ground &ground, memory_fault::Checker &checker
 
 int main(int argc, char **argv)
 {
-	if (argc != 2) {
-		std::fprintf(stderr, "usage: hvf_memory_fault_test CORPUS\n");
+	if (argc != 3) {
+		std::fprintf(stderr, "usage: hvf_memory_fault_test CORPUS ACCESSES\n");
 		return 2;
 	}
 	const std::vector<memory_fault::Line> lines = memory_fault::instructions(argv[1], 1);
+	const memory_fault::Accesses accesses = memory_fault::read_accesses(argv[2]);
 	if (lines.empty()) {
 		std::fprintf(stderr, "no instructions in %s\n", argv[1]);
 		return 2;
@@ -124,11 +128,11 @@ int main(int argc, char **argv)
 					at_stage_2(address, HV_MEMORY_READ | HV_MEMORY_WRITE);
 				}};
 			size_t through_kernel = 0;
-			vcpu.on_fault = [&](HostRegisters &registers, uint64_t address) {
+			vcpu.on_fault = [&](HostRegisters &registers, uint64_t address, bool write) {
 				through_kernel += vcpu.reg(HV_REG_PC) != registers.pc;
-				return ground.fault(registers, address);
+				return ground.fault(registers, address, write);
 			};
-			memory_fault::Checker checker(ground, report);
+			memory_fault::Checker checker(ground, report, accesses);
 			if (stage == 1)
 				check_unmapped(ground, checker, vm, report);
 			memory_fault::corpus_cases(ground, checker, report, lines);

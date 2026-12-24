@@ -2,10 +2,10 @@
 
 // Guest memory accesses that fault, shared by the in-process test (memory_fault_test) and the vCPU one (hvf_memory_fault_test). One
 // instruction of every shape the translator has code for, out of the decoder's corpus and of all opcodes, runs between others with its
-// operand on a page that cannot be read, on one that cannot be written, or across two pages of which one can. When it faults, the run must end at that
-// instruction with the guest as it was before it, and going on from there once the page is accessible must leave exactly what a run
-// without a fault leaves. The second also holds what the first cannot look at: flags the translator did not compute because nothing
-// reads them.
+// operand on a page that cannot be read, on one that cannot be written, or across two pages of which one can. When it faults, the run must
+// end at that instruction with the guest as it was before it, and going on from there once the page is accessible must leave exactly what a
+// run without a fault leaves. The second also holds what the first cannot look at: flags the translator did not compute because nothing
+// reads them. Whether the access was a read or a write must be what an x86 CPU said of the same case (testdata/x86_fault_access.txt).
 
 #include "cpu_state.h"
 #include "locked.h"
@@ -67,10 +67,10 @@ struct Ground {
 		return address;
 	}
 	// What the fault handler does. True: go on with registers.
-	bool fault(HostRegisters &registers, uint64_t address)
+	bool fault(HostRegisters &registers, uint64_t address, bool write)
 	{
 		++faults;
-		return (before_fault && before_fault(registers, address)) || runtime.main_thread().leave_at_fault(registers, address);
+		return (before_fault && before_fault(registers, address)) || runtime.main_thread().leave_at_fault(registers, address, write);
 	}
 };
 
@@ -158,9 +158,27 @@ struct Report {
 	}
 };
 
+// Whether the faults of the cases with a key (Checker::Case::access) are writes, as an x86 CPU has it.
+using Accesses = std::map<std::string, bool>;
+
+inline Accesses read_accesses(const char *file)
+{
+	Accesses accesses;
+	std::ifstream in(file);
+	for (std::string line; std::getline(in, line);) {
+		if (line.starts_with('#'))
+			continue;
+		const size_t tab = std::min(line.find('\t'), line.size());
+		const std::string value = line.substr(std::min(tab + 1, line.size()));
+		if ((value != "read" && value != "write") || !accesses.emplace(line.substr(0, tab), value == "write").second)
+			throw std::runtime_error(std::string(file) + ": neither read nor write, or a second time: " + line);
+	}
+	return accesses;
+}
+
 class Checker {
 public:
-	Checker(Ground &ground, Report &report) : ground(ground), report(report)
+	Checker(Ground &ground, Report &report, const Accesses &accesses) : ground(ground), report(report), accesses(accesses)
 	{
 		// mov rsp, [data + 8]; jmp [data]: Runtime::call pushes its return address on a stack of its own first.
 		std::vector<uint8_t> code = {0x48, 0x8b, 0x25};
@@ -260,6 +278,9 @@ public:
 		std::optional<size_t> next;
 		// The operand's bytes, when they are known: the address of a fault is one of them.
 		uint64_t operand = 0, size = 0;
+		// What decides whether the fault is a write, for x86_fault_access.txt: the instruction and which operand is in memory; or the
+		// whole of text where that is not enough.
+		std::string access;
 	};
 
 	void check(const Case &item)
@@ -302,6 +323,8 @@ public:
 		report.faults += faulted;
 		if (must_fault && !faulted)
 			return report.fail(item.text, "it did not fault (exit " + reason(outcome) + ")");
+		if (cases)
+			write_case(item, {alone, whole, offset}, bytes, memory, before.guest, faulted ? &outcome : nullptr);
 		std::string problem;
 		if (faulted) {
 			if (outcome.result.value != at)
@@ -313,6 +336,13 @@ public:
 				return report.fail(item.text, "the address is " + number(address) + ", on no protected page");
 			if (item.size && address - item.operand >= item.size)
 				return report.fail(item.text, "the address is " + number(address) + ", outside the operand at " + number(item.operand));
+			if (!cases) {
+				const auto access = accesses.find(item.access);
+				if (access == accesses.end())
+					return report.fail(item.text, "no x86 CPU has run " + item.access);
+				if (outcome.result.write != access->second)
+					return report.fail(item.text, std::string("the fault is a ") + (access->second ? "read, not a write" : "write, not a read"));
+			}
 			Guest done = before.guest;
 			if (item.progress) {
 				item.progress(done, memory);
@@ -336,6 +366,25 @@ public:
 			report.fail(item.text, problem + differs);
 	}
 
+	// Writes the cases for testdata/x86_fault_replay.c, which runs them on an x86 CPU: one line each, after the state they all start from
+	// but for what the line says. Then accesses is not needed.
+	void write_cases(std::FILE *file)
+	{
+		cases = file;
+		std::fprintf(file, "base %llx %llx\ngpr", static_cast<unsigned long long>(ground.base), static_cast<unsigned long long>(ground.page));
+		for (const uint64_t value : start.gpr)
+			put(value);
+		std::fprintf(file, "\nflags %x\nvectors", flags_of(start));
+		for (unsigned r = 0; r < 16; ++r)
+			put_vector(start, r);
+		std::fprintf(file, "\nx87 %x %x", unsigned(start.x87.fcw), unsigned(start.x87.fsw));
+		for (const auto &value : start.x87.st)
+			put(value[0]), put(value[1]);
+		std::fprintf(file, "\nmemory ");
+		put_bytes(std::vector<uint8_t>(pattern.begin(), pattern.end()));
+		std::fprintf(file, "\n");
+	}
+
 	// Code with an end the runtime reports: int3. Every flag counts as read there.
 	static std::vector<uint8_t> ended(std::vector<uint8_t> code)
 	{
@@ -354,8 +403,70 @@ private:
 		return std::to_string(static_cast<unsigned>(outcome.result.reason)) + " at " + number(outcome.result.value);
 	}
 
+	struct Placed {
+		uint64_t alone, whole;
+		size_t offset;
+	};
+	void put(uint64_t value) { std::fprintf(cases, " %llx", static_cast<unsigned long long>(value)); }
+	void put_vector(const Guest &guest, unsigned r)
+	{
+		for (const uint64_t half : {guest.xmm[r][0], guest.xmm[r][1], guest.ymm_high[r][0], guest.ymm_high[r][1]})
+			put(half);
+	}
+	void put_bytes(const std::vector<uint8_t> &bytes)
+	{
+		for (const uint8_t byte : bytes)
+			std::fprintf(cases, "%02x", byte);
+	}
+	static bool same_vector(const Guest &x, const Guest &y, unsigned r)
+	{
+		return std::memcmp(x.xmm[r], y.xmm[r], 16) == 0 && std::memcmp(x.ymm_high[r], y.ymm_high[r], 16) == 0;
+	}
+	void write_case(const Case &item, const Placed &at, const std::vector<uint8_t> &bytes, const Memory &memory, const Guest &before,
+		const Outcome *fault)
+	{
+		std::fprintf(cases, "case %llx %llx %zu ", static_cast<unsigned long long>(at.alone - ground.base),
+			static_cast<unsigned long long>(at.whole - ground.base), at.offset);
+		put_bytes(ended(item.before(at.alone)));
+		std::fprintf(cases, " ");
+		put_bytes(ended(bytes));
+		uint64_t next = 0;
+		if (item.next)
+			std::memcpy(&next, &memory[*item.next], 8);
+		std::fprintf(cases, " %x %x %lld", item.guest.direction, unsigned(item.guest.x87.ftw),
+			item.next ? static_cast<long long>(*item.next) : -1);
+		put(next);
+		put(item.pages.size());
+		for (const auto &[page, protection] : item.pages)
+			put(page), put(static_cast<uint64_t>(protection));
+		for (unsigned r = 0; r < 16; ++r)
+			if (item.guest.gpr[r] != start.gpr[r])
+				std::fprintf(cases, " g%x", r), put(item.guest.gpr[r]);
+		for (unsigned r = 0; r < 16; ++r)
+			if (!same_vector(item.guest, start, r))
+				std::fprintf(cases, " v%x", r), put_vector(item.guest, r);
+		// What this translator did: the address, and the general registers, vectors and memory that are not at the fault what they were
+		// before the instruction. The check that follows finds a change in anything else.
+		std::fprintf(cases, "\t%s\t%s\t", item.access.c_str(), item.text.c_str());
+		if (fault) {
+			std::fprintf(cases, "%llx\t", static_cast<unsigned long long>(ground.runtime.state().exit_info - ground.base));
+			for (unsigned r = 0; r < 16; ++r)
+				if (fault->guest.gpr[r] != before.gpr[r])
+					std::fprintf(cases, " g%x=%llx", r, static_cast<unsigned long long>(fault->guest.gpr[r]));
+			for (unsigned r = 0; r < 16; ++r)
+				if (!same_vector(fault->guest, before, r))
+					std::fprintf(cases, " v%x=", r), put_vector(fault->guest, r);
+			for (size_t i = 0; i < memory.size(); ++i)
+				if (fault->memory[i] != memory[i])
+					std::fprintf(cases, " m%zx=%02x", i, fault->memory[i]);
+		}
+		std::fprintf(cases, "\n");
+	}
+
 	Ground &ground;
 	Report &report;
+	const Accesses &accesses;
+	std::FILE *cases = nullptr;
 	uint64_t entry = 0;
 	Guest start;
 	Memory pattern;
@@ -649,6 +760,8 @@ inline void corpus_cases(Ground &ground, Checker &checker, Report &report, const
 		for (const Place &place : places) {
 			Checker::Case item;
 			item.text = line.text + ", " + place.name;
+			item.access = line.text.substr(0, line.text.find(' ', instruction.lock ? 5 : 0)) +
+				(byte_mask ? "" : " " + std::to_string(&memory - instruction.operands.data()));
 			item.guest = checker.initial();
 			// 80 bits out of an empty register, which translated code leaves to the core.
 			if (size == 10 && place.target == boundary - 9)
@@ -734,6 +847,7 @@ inline void string_cases(Ground &ground, Checker &checker, Report &report, const
 			Checker::Case item;
 			item.text = line.text + (source ? ", the source " : ", the destination ") +
 				(protection == Protection::none ? "unreadable" : "read-only") + (later ? " after two elements" : "") + (backward ? ", backward" : "");
+			item.access = item.text;
 			item.guest = checker.initial();
 			item.before = [&, kind = turn / 16](uint64_t address) { return beginning(kind, r10, address, ground.data()); };
 			item.code = line.code;
@@ -804,7 +918,7 @@ inline void stack_cases(Ground &ground, Checker &checker, Report &report)
 			bool faults) {
 			for (unsigned kind = 0; kind < 3; ++kind) {
 				Checker::Case item;
-				item.text = program.text + where;
+				item.text = item.access = program.text + where;
 				item.before = [&, kind](uint64_t address) { return beginning(kind, r10, address, ground.data()); };
 				item.code = program.code;
 				item.guest = checker.initial();
@@ -917,9 +1031,9 @@ inline void check_dropped(Ground &ground, Checker &checker, Report &report)
 	++report.runs;
 	if (runtime.translated_code(address))
 		report.fail("a dropped block", "the store did not drop it");
-	if (outcome.result.reason != ExitReason::memory_fault || outcome.result.value != address + 3)
+	if (outcome.result.reason != ExitReason::memory_fault || outcome.result.value != address + 3 || outcome.result.write)
 		report.fail("a dropped block", "it ended with exit " + std::to_string(static_cast<unsigned>(outcome.result.reason)) + " at " +
-			number(outcome.result.value) + ", not at the load, " + number(address + 3));
+			number(outcome.result.value) + ", not with a read at the load, " + number(address + 3));
 	else if (const std::string problem = difference(outcome.guest, guest, true); !problem.empty())
 		report.fail("a dropped block", "at the fault " + problem);
 }
@@ -933,7 +1047,7 @@ inline void check_other_code(Ground &ground, Report &report)
 		++report.runs;
 		HostRegisters registers;
 		registers.pc = host;
-		if (runtime.guest_instruction(host) || runtime.main_thread().leave_at_fault(registers, 0) || registers.pc != host)
+		if (runtime.guest_instruction(host) || runtime.main_thread().leave_at_fault(registers, 0, false) || registers.pc != host)
 			report.fail("code of the runtime", "at " + number(host) + " belongs to an x64 instruction");
 	}
 }

@@ -1,0 +1,995 @@
+# Whether x86 reports the fault of a memory operand as a read or as a write (bit 1 of the page fault's error code), for the kinds of
+# cases of memory_fault_check.h: an instruction and which of its operands is in memory, or for those with two in memory, and at RSP, the
+# whole case. x86_fault_replay.c wrote the lines on a Linux x86_64 runner, an AMD EPYC (family 26), raven-macos-bench run 51572290120
+# with 25632 cases; one of family 25, run 51566818193 of an earlier version, says the same.
+adc 0	write
+adc 1	read
+add 0	write
+add 1	read
+addpd 1	read
+addps 1	read
+addsd 1	read
+addss 1	read
+addsubpd 1	read
+addsubps 1	read
+and 0	write
+and 1	read
+andn 2	read
+andnpd 1	read
+andnps 1	read
+andpd 1	read
+andps 1	read
+bextr 1	read
+blendpd 1	read
+blendps 1	read
+blendvpd 1	read
+blendvps 1	read
+blsi 1	read
+blsmsk 1	read
+blsr 1	read
+bsf 1	read
+bsr 1	read
+bt 0	read
+btc 0	write
+btr 0	write
+bts 0	write
+bzhi 1	read
+call qword ptr [r9], the operand read-only, the stack too	write
+call qword ptr [r9], the operand unreadable	read
+call qword ptr [r9], the operand unreadable at its end	read
+call qword ptr [r9], the operand unreadable, not aligned	read
+call qword ptr [r9], the operand unreadable, the stack too	read
+call qword ptr [r9], the stack read-only	write
+call qword ptr [r9], the stack read-only at its end	write
+call qword ptr [r9], the stack read-only at its start	write
+call qword ptr [r9], the stack read-only, not aligned	write
+call qword ptr [r9], the stack unreadable	write
+call qword ptr [r9], the stack unreadable at its end	write
+call qword ptr [r9], the stack unreadable at its start	write
+call qword ptr [r9], the stack unreadable, not aligned	write
+call, the stack read-only	write
+call, the stack read-only at its end	write
+call, the stack read-only at its start	write
+call, the stack read-only, not aligned	write
+call, the stack unreadable	write
+call, the stack unreadable at its end	write
+call, the stack unreadable at its start	write
+call, the stack unreadable, not aligned	write
+cmova 1	read
+cmovb 1	read
+cmovbe 1	read
+cmove 1	read
+cmovg 1	read
+cmovl 1	read
+cmovne 1	read
+cmovno 1	read
+cmovs 1	read
+cmp 0	read
+cmp 1	read
+cmpeqss 1	read
+cmplepd 1	read
+cmpleps 1	read
+cmplesd 1	read
+cmpless 1	read
+cmpltsd 1	read
+cmpltss 1	read
+cmpneqpd 1	read
+cmpneqps 1	read
+cmpneqss 1	read
+cmpnlepd 1	read
+cmpnleps 1	read
+cmpnless 1	read
+cmpnltpd 1	read
+cmpnltps 1	read
+cmpnltsd 1	read
+cmpordpd 1	read
+cmpunordps 1	read
+cmpunordsd 1	read
+cmpunordss 1	read
+cmpxchg 0	write
+cmpxchg16b 0	write
+cmpxchg8b 0	write
+comisd 1	read
+comiss 1	read
+crc32 1	read
+cvtdq2pd 1	read
+cvtdq2ps 1	read
+cvtpd2dq 1	read
+cvtpd2ps 1	read
+cvtps2dq 1	read
+cvtps2pd 1	read
+cvtsd2si 1	read
+cvtsd2ss 1	read
+cvtsi2sd 1	read
+cvtsi2ss 1	read
+cvtss2sd 1	read
+cvtss2si 1	read
+cvttpd2dq 1	read
+cvttps2dq 1	read
+cvttsd2si 1	read
+cvttss2si 1	read
+dec 0	write
+div 0	read
+divpd 1	read
+divps 1	read
+divsd 1	read
+divss 1	read
+dppd 1	read
+dpps 1	read
+extractps 0	write
+fadd 0	read
+fcom 0	read
+fcomp 0	read
+fdiv 0	read
+fdivr 0	read
+fiadd 0	read
+ficom 0	read
+ficomp 0	read
+fidiv 0	read
+fidivr 0	read
+fild 0	read
+fimul 0	read
+fist 0	write
+fistp 0	write
+fisttp 0	write
+fisub 0	read
+fisubr 0	read
+fld 0	read
+fldcw 0	read
+fldenv 0	read
+fmul 0	read
+fnsave 0	write
+fnstcw 0	write
+fnstenv 0	write
+fnstsw 0	write
+frstor 0	read
+fst 0	write
+fstp 0	write
+fsub 0	read
+fsubr 0	read
+haddpd 1	read
+haddps 1	read
+hsubpd 1	read
+hsubps 1	read
+idiv 0	read
+imul 0	read
+imul 1	read
+inc 0	write
+insertps 1	read
+jmp qword ptr [r9], the operand unreadable	read
+jmp qword ptr [r9], the operand unreadable at its end	read
+jmp qword ptr [r9], the operand unreadable, not aligned	read
+jmp qword ptr [r9], the operand unreadable, the stack too	read
+lddqu 1	read
+ldmxcsr 0	read
+leave, the stack unreadable	read
+leave, the stack unreadable at its end	read
+leave, the stack unreadable at its start	read
+leave, the stack unreadable, not aligned	read
+lock adc 0	write
+lock add 0	write
+lock and 0	write
+lock btc 0	write
+lock btr 0	write
+lock bts 0	write
+lock cmpxchg 0	write
+lock cmpxchg16b 0	write
+lock cmpxchg8b 0	write
+lock dec 0	write
+lock inc 0	write
+lock neg 0	write
+lock not 0	write
+lock or 0	write
+lock sbb 0	write
+lock sub 0	write
+lock xadd 0	write
+lock xchg 0	write
+lock xor 0	write
+lzcnt 1	read
+maskmovdqu	write
+maxpd 1	read
+maxps 1	read
+maxsd 1	read
+maxss 1	read
+minpd 1	read
+minps 1	read
+minsd 1	read
+minss 1	read
+mov 0	write
+mov 1	read
+movapd 0	write
+movapd 1	read
+movaps 0	write
+movaps 1	read
+movd 0	write
+movd 1	read
+movddup 1	read
+movdqa 0	write
+movdqa 1	read
+movdqu 0	write
+movdqu 1	read
+movhpd 0	write
+movhpd 1	read
+movhps 0	write
+movhps 1	read
+movlpd 0	write
+movlpd 1	read
+movlps 0	write
+movlps 1	read
+movntdq 0	write
+movntdqa 1	read
+movntpd 0	write
+movntps 0	write
+movq 0	write
+movq 1	read
+movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
+movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only, backward	write
+movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable	write
+movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable, backward	write
+movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable	read
+movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable, backward	read
+movsd 0	write
+movsd 1	read
+movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only	write
+movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only, backward	write
+movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable	write
+movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable, backward	write
+movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable	read
+movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable, backward	read
+movshdup 1	read
+movsldup 1	read
+movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only	write
+movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only, backward	write
+movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable	write
+movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable, backward	write
+movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable	read
+movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable, backward	read
+movss 0	write
+movss 1	read
+movsw word ptr es:[rdi], word ptr [rsi], the destination read-only	write
+movsw word ptr es:[rdi], word ptr [rsi], the destination read-only, backward	write
+movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable	write
+movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable, backward	write
+movsw word ptr es:[rdi], word ptr [rsi], the source unreadable	read
+movsw word ptr es:[rdi], word ptr [rsi], the source unreadable, backward	read
+movsx 1	read
+movsxd 1	read
+movupd 0	write
+movupd 1	read
+movups 0	write
+movups 1	read
+movzx 1	read
+mpsadbw 1	read
+mul 0	read
+mulpd 1	read
+mulps 1	read
+mulsd 1	read
+mulss 1	read
+mulx 2	read
+neg 0	write
+not 0	write
+or 0	write
+or 1	read
+orpd 1	read
+orps 1	read
+pabsb 1	read
+pabsd 1	read
+pabsw 1	read
+packssdw 1	read
+packsswb 1	read
+packusdw 1	read
+packuswb 1	read
+paddb 1	read
+paddd 1	read
+paddq 1	read
+paddsb 1	read
+paddsw 1	read
+paddusb 1	read
+paddusw 1	read
+paddw 1	read
+palignr 1	read
+pand 1	read
+pandn 1	read
+pavgb 1	read
+pavgw 1	read
+pblendvb 1	read
+pblendw 1	read
+pcmpeqb 1	read
+pcmpeqd 1	read
+pcmpeqq 1	read
+pcmpeqw 1	read
+pcmpestri 1	read
+pcmpestrm 1	read
+pcmpgtb 1	read
+pcmpgtd 1	read
+pcmpgtq 1	read
+pcmpgtw 1	read
+pcmpistri 1	read
+pcmpistrm 1	read
+pdep 2	read
+pext 2	read
+pextrb 0	write
+pextrd 0	write
+pextrq 0	write
+pextrw 0	write
+phaddd 1	read
+phaddw 1	read
+phminposuw 1	read
+phsubd 1	read
+phsubsw 1	read
+phsubw 1	read
+pinsrb 1	read
+pinsrd 1	read
+pinsrq 1	read
+pinsrw 1	read
+pmaddubsw 1	read
+pmaddwd 1	read
+pmaxsb 1	read
+pmaxsd 1	read
+pmaxsw 1	read
+pmaxub 1	read
+pmaxud 1	read
+pmaxuw 1	read
+pminsb 1	read
+pminsd 1	read
+pminsw 1	read
+pminub 1	read
+pminud 1	read
+pminuw 1	read
+pmovsxbd 1	read
+pmovsxbq 1	read
+pmovsxbw 1	read
+pmovsxdq 1	read
+pmovsxwd 1	read
+pmovsxwq 1	read
+pmovzxbd 1	read
+pmovzxbq 1	read
+pmovzxbw 1	read
+pmovzxdq 1	read
+pmovzxwd 1	read
+pmovzxwq 1	read
+pmuldq 1	read
+pmulhrsw 1	read
+pmulhuw 1	read
+pmulhw 1	read
+pmulld 1	read
+pmullw 1	read
+pmuludq 1	read
+pop qword ptr [r9], the operand read-only	write
+pop qword ptr [r9], the operand read-only at its end	write
+pop qword ptr [r9], the operand read-only, not aligned	write
+pop qword ptr [r9], the operand read-only, the stack too	write
+pop qword ptr [r9], the operand unreadable	write
+pop qword ptr [r9], the operand unreadable at its end	write
+pop qword ptr [r9], the operand unreadable, not aligned	write
+pop qword ptr [r9], the operand unreadable, the stack too	read
+pop qword ptr [r9], the stack unreadable	read
+pop qword ptr [r9], the stack unreadable at its end	read
+pop qword ptr [r9], the stack unreadable at its start	read
+pop qword ptr [r9], the stack unreadable, not aligned	read
+pop qword ptr [rsp + 8], the stack read-only	write
+pop qword ptr [rsp + 8], the stack read-only at its end	write
+pop qword ptr [rsp + 8], the stack read-only, not aligned	write
+pop qword ptr [rsp + 8], the stack unreadable	read
+pop qword ptr [rsp + 8], the stack unreadable at its end	write
+pop qword ptr [rsp + 8], the stack unreadable at its start	read
+pop qword ptr [rsp + 8], the stack unreadable, not aligned	read
+pop rax, the stack unreadable	read
+pop rax, the stack unreadable at its end	read
+pop rax, the stack unreadable at its start	read
+pop rax, the stack unreadable, not aligned	read
+pop rsp, the stack unreadable	read
+pop rsp, the stack unreadable at its end	read
+pop rsp, the stack unreadable at its start	read
+pop rsp, the stack unreadable, not aligned	read
+popcnt 1	read
+popfq, the stack unreadable	read
+popfq, the stack unreadable at its end	read
+popfq, the stack unreadable at its start	read
+popfq, the stack unreadable, not aligned	read
+por 1	read
+psadbw 1	read
+pshufb 1	read
+pshufd 1	read
+pshufhw 1	read
+pshuflw 1	read
+psignb 1	read
+psignd 1	read
+psignw 1	read
+pslld 1	read
+psllq 1	read
+psllw 1	read
+psrad 1	read
+psraw 1	read
+psrld 1	read
+psrlq 1	read
+psrlw 1	read
+psubb 1	read
+psubd 1	read
+psubq 1	read
+psubsb 1	read
+psubsw 1	read
+psubusb 1	read
+psubusw 1	read
+psubw 1	read
+ptest 1	read
+punpckhbw 1	read
+punpckhdq 1	read
+punpckhqdq 1	read
+punpckhwd 1	read
+punpcklbw 1	read
+punpckldq 1	read
+punpcklqdq 1	read
+punpcklwd 1	read
+push 5, the stack read-only	write
+push 5, the stack read-only at its end	write
+push 5, the stack read-only at its start	write
+push 5, the stack read-only, not aligned	write
+push 5, the stack unreadable	write
+push 5, the stack unreadable at its end	write
+push 5, the stack unreadable at its start	write
+push 5, the stack unreadable, not aligned	write
+push qword ptr [r9], the operand read-only, the stack too	write
+push qword ptr [r9], the operand unreadable	read
+push qword ptr [r9], the operand unreadable at its end	read
+push qword ptr [r9], the operand unreadable, not aligned	read
+push qword ptr [r9], the operand unreadable, the stack too	read
+push qword ptr [r9], the stack read-only	write
+push qword ptr [r9], the stack read-only at its end	write
+push qword ptr [r9], the stack read-only at its start	write
+push qword ptr [r9], the stack read-only, not aligned	write
+push qword ptr [r9], the stack unreadable	write
+push qword ptr [r9], the stack unreadable at its end	write
+push qword ptr [r9], the stack unreadable at its start	write
+push qword ptr [r9], the stack unreadable, not aligned	write
+push qword ptr [rsp + 8], the stack read-only	write
+push qword ptr [rsp + 8], the stack read-only at its start	write
+push qword ptr [rsp + 8], the stack read-only, not aligned	write
+push qword ptr [rsp + 8], the stack unreadable	read
+push qword ptr [rsp + 8], the stack unreadable at its end	read
+push qword ptr [rsp + 8], the stack unreadable at its start	write
+push qword ptr [rsp + 8], the stack unreadable, not aligned	read
+push r9, the stack read-only	write
+push r9, the stack read-only at its end	write
+push r9, the stack read-only at its start	write
+push r9, the stack read-only, not aligned	write
+push r9, the stack unreadable	write
+push r9, the stack unreadable at its end	write
+push r9, the stack unreadable at its start	write
+push r9, the stack unreadable, not aligned	write
+push rax, the stack read-only	write
+push rax, the stack read-only at its end	write
+push rax, the stack read-only at its start	write
+push rax, the stack read-only, not aligned	write
+push rax, the stack unreadable	write
+push rax, the stack unreadable at its end	write
+push rax, the stack unreadable at its start	write
+push rax, the stack unreadable, not aligned	write
+push rsp, the stack read-only	write
+push rsp, the stack read-only at its end	write
+push rsp, the stack read-only at its start	write
+push rsp, the stack read-only, not aligned	write
+push rsp, the stack unreadable	write
+push rsp, the stack unreadable at its end	write
+push rsp, the stack unreadable at its start	write
+push rsp, the stack unreadable, not aligned	write
+pushfq, the stack read-only	write
+pushfq, the stack read-only at its end	write
+pushfq, the stack read-only at its start	write
+pushfq, the stack read-only, not aligned	write
+pushfq, the stack unreadable	write
+pushfq, the stack unreadable at its end	write
+pushfq, the stack unreadable at its start	write
+pushfq, the stack unreadable, not aligned	write
+pxor 1	read
+rcl 0	write
+rcpps 1	read
+rcpss 1	read
+rcr 0	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only after two elements	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only after two elements, backward	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination read-only, backward	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable after two elements	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable after two elements, backward	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the destination unreadable, backward	write
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable	read
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable after two elements	read
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable after two elements, backward	read
+rep movsb byte ptr es:[rdi], byte ptr [rsi], the source unreadable, backward	read
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only after two elements	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only after two elements, backward	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination read-only, backward	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable after two elements	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable after two elements, backward	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the destination unreadable, backward	write
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable	read
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable after two elements	read
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable after two elements, backward	read
+rep movsd dword ptr es:[rdi], dword ptr [rsi], the source unreadable, backward	read
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only after two elements	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only after two elements, backward	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination read-only, backward	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable after two elements	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable after two elements, backward	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the destination unreadable, backward	write
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable	read
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable after two elements	read
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable after two elements, backward	read
+rep movsq qword ptr es:[rdi], qword ptr [rsi], the source unreadable, backward	read
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only after two elements	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only after two elements, backward	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination read-only, backward	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable after two elements	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable after two elements, backward	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the destination unreadable, backward	write
+rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable	read
+rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable after two elements	read
+rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable after two elements, backward	read
+rep movsw word ptr es:[rdi], word ptr [rsi], the source unreadable, backward	read
+rep stosb byte ptr es:[rdi], al, the destination read-only	write
+rep stosb byte ptr es:[rdi], al, the destination read-only after two elements	write
+rep stosb byte ptr es:[rdi], al, the destination read-only after two elements, backward	write
+rep stosb byte ptr es:[rdi], al, the destination read-only, backward	write
+rep stosb byte ptr es:[rdi], al, the destination unreadable	write
+rep stosb byte ptr es:[rdi], al, the destination unreadable after two elements	write
+rep stosb byte ptr es:[rdi], al, the destination unreadable after two elements, backward	write
+rep stosb byte ptr es:[rdi], al, the destination unreadable, backward	write
+rep stosd dword ptr es:[rdi], eax, the destination read-only	write
+rep stosd dword ptr es:[rdi], eax, the destination read-only after two elements	write
+rep stosd dword ptr es:[rdi], eax, the destination read-only after two elements, backward	write
+rep stosd dword ptr es:[rdi], eax, the destination read-only, backward	write
+rep stosd dword ptr es:[rdi], eax, the destination unreadable	write
+rep stosd dword ptr es:[rdi], eax, the destination unreadable after two elements	write
+rep stosd dword ptr es:[rdi], eax, the destination unreadable after two elements, backward	write
+rep stosd dword ptr es:[rdi], eax, the destination unreadable, backward	write
+rep stosq qword ptr es:[rdi], rax, the destination read-only	write
+rep stosq qword ptr es:[rdi], rax, the destination read-only after two elements	write
+rep stosq qword ptr es:[rdi], rax, the destination read-only after two elements, backward	write
+rep stosq qword ptr es:[rdi], rax, the destination read-only, backward	write
+rep stosq qword ptr es:[rdi], rax, the destination unreadable	write
+rep stosq qword ptr es:[rdi], rax, the destination unreadable after two elements	write
+rep stosq qword ptr es:[rdi], rax, the destination unreadable after two elements, backward	write
+rep stosq qword ptr es:[rdi], rax, the destination unreadable, backward	write
+rep stosw word ptr es:[rdi], ax, the destination read-only	write
+rep stosw word ptr es:[rdi], ax, the destination read-only after two elements	write
+rep stosw word ptr es:[rdi], ax, the destination read-only after two elements, backward	write
+rep stosw word ptr es:[rdi], ax, the destination read-only, backward	write
+rep stosw word ptr es:[rdi], ax, the destination unreadable	write
+rep stosw word ptr es:[rdi], ax, the destination unreadable after two elements	write
+rep stosw word ptr es:[rdi], ax, the destination unreadable after two elements, backward	write
+rep stosw word ptr es:[rdi], ax, the destination unreadable, backward	write
+ret 8, the stack unreadable	read
+ret 8, the stack unreadable at its end	read
+ret 8, the stack unreadable at its start	read
+ret 8, the stack unreadable, not aligned	read
+ret, the stack unreadable	read
+ret, the stack unreadable at its end	read
+ret, the stack unreadable at its start	read
+ret, the stack unreadable, not aligned	read
+rol 0	write
+ror 0	write
+rorx 1	read
+roundpd 1	read
+roundps 1	read
+roundsd 1	read
+roundss 1	read
+rsqrtps 1	read
+rsqrtss 1	read
+sar 0	write
+sarx 1	read
+sbb 0	write
+sbb 1	read
+seta 0	write
+setbe 0	write
+setne 0	write
+setp 0	write
+sets 0	write
+shl 0	write
+shlx 1	read
+shr 0	write
+shrx 1	read
+shufpd 1	read
+shufps 1	read
+sqrtpd 1	read
+sqrtps 1	read
+sqrtsd 1	read
+sqrtss 1	read
+stmxcsr 0	write
+stosb byte ptr es:[rdi], al, the destination read-only	write
+stosb byte ptr es:[rdi], al, the destination read-only, backward	write
+stosb byte ptr es:[rdi], al, the destination unreadable	write
+stosb byte ptr es:[rdi], al, the destination unreadable, backward	write
+stosd dword ptr es:[rdi], eax, the destination read-only	write
+stosd dword ptr es:[rdi], eax, the destination read-only, backward	write
+stosd dword ptr es:[rdi], eax, the destination unreadable	write
+stosd dword ptr es:[rdi], eax, the destination unreadable, backward	write
+stosq qword ptr es:[rdi], rax, the destination read-only	write
+stosq qword ptr es:[rdi], rax, the destination read-only, backward	write
+stosq qword ptr es:[rdi], rax, the destination unreadable	write
+stosq qword ptr es:[rdi], rax, the destination unreadable, backward	write
+stosw word ptr es:[rdi], ax, the destination read-only	write
+stosw word ptr es:[rdi], ax, the destination read-only, backward	write
+stosw word ptr es:[rdi], ax, the destination unreadable	write
+stosw word ptr es:[rdi], ax, the destination unreadable, backward	write
+sub 0	write
+sub 1	read
+subpd 1	read
+subps 1	read
+subsd 1	read
+subss 1	read
+test 0	read
+tzcnt 1	read
+ucomisd 1	read
+ucomiss 1	read
+unpckhpd 1	read
+unpckhps 1	read
+unpcklpd 1	read
+unpcklps 1	read
+vaddpd 2	read
+vaddps 2	read
+vaddsd 2	read
+vaddss 2	read
+vaddsubpd 2	read
+vaddsubps 2	read
+vandnpd 2	read
+vandnps 2	read
+vandpd 2	read
+vandps 2	read
+vblendpd 2	read
+vblendps 2	read
+vblendvpd 2	read
+vblendvps 2	read
+vbroadcastf128 1	read
+vbroadcasti128 1	read
+vbroadcastsd 1	read
+vbroadcastss 1	read
+vcmpgtpd 2	read
+vcmpnltps 2	read
+vcmpnltsd 2	read
+vcmpnltss 2	read
+vcmppd 2	read
+vcmpps 2	read
+vcmpss 2	read
+vcomisd 1	read
+vcomiss 1	read
+vcvtdq2pd 1	read
+vcvtdq2ps 1	read
+vcvtpd2dq 1	read
+vcvtpd2ps 1	read
+vcvtps2dq 1	read
+vcvtps2pd 1	read
+vcvtsd2si 1	read
+vcvtsd2ss 2	read
+vcvtsi2sd 2	read
+vcvtsi2ss 2	read
+vcvtss2sd 2	read
+vcvtss2si 1	read
+vcvttpd2dq 1	read
+vcvttps2dq 1	read
+vcvttsd2si 1	read
+vcvttss2si 1	read
+vdivpd 2	read
+vdivps 2	read
+vdivsd 2	read
+vdivss 2	read
+vdppd 2	read
+vdpps 2	read
+vextractf128 0	write
+vextracti128 0	write
+vextractps 0	write
+vfmadd132pd 2	read
+vfmadd132ps 2	read
+vfmadd132sd 2	read
+vfmadd132ss 2	read
+vfmadd213pd 2	read
+vfmadd213ps 2	read
+vfmadd213sd 2	read
+vfmadd213ss 2	read
+vfmadd231pd 2	read
+vfmadd231ps 2	read
+vfmadd231sd 2	read
+vfmadd231ss 2	read
+vfmaddsub132pd 2	read
+vfmaddsub132ps 2	read
+vfmaddsub213pd 2	read
+vfmaddsub213ps 2	read
+vfmaddsub231pd 2	read
+vfmaddsub231ps 2	read
+vfmsub132pd 2	read
+vfmsub132ps 2	read
+vfmsub132sd 2	read
+vfmsub132ss 2	read
+vfmsub213pd 2	read
+vfmsub213ps 2	read
+vfmsub213sd 2	read
+vfmsub213ss 2	read
+vfmsub231pd 2	read
+vfmsub231ps 2	read
+vfmsub231sd 2	read
+vfmsub231ss 2	read
+vfmsubadd132pd 2	read
+vfmsubadd132ps 2	read
+vfmsubadd213pd 2	read
+vfmsubadd213ps 2	read
+vfmsubadd231pd 2	read
+vfmsubadd231ps 2	read
+vfnmadd132pd 2	read
+vfnmadd132ps 2	read
+vfnmadd132sd 2	read
+vfnmadd132ss 2	read
+vfnmadd213pd 2	read
+vfnmadd213ps 2	read
+vfnmadd213sd 2	read
+vfnmadd213ss 2	read
+vfnmadd231pd 2	read
+vfnmadd231ps 2	read
+vfnmadd231sd 2	read
+vfnmadd231ss 2	read
+vfnmsub132pd 2	read
+vfnmsub132ps 2	read
+vfnmsub132sd 2	read
+vfnmsub132ss 2	read
+vfnmsub213pd 2	read
+vfnmsub213ps 2	read
+vfnmsub213sd 2	read
+vfnmsub213ss 2	read
+vfnmsub231pd 2	read
+vfnmsub231ps 2	read
+vfnmsub231sd 2	read
+vfnmsub231ss 2	read
+vgatherdpd 1	read
+vgatherdps 1	read
+vgatherqpd 1	read
+vgatherqps 1	read
+vhaddpd 2	read
+vhaddps 2	read
+vhsubpd 2	read
+vhsubps 2	read
+vinsertf128 2	read
+vinserti128 2	read
+vinsertps 2	read
+vlddqu 1	read
+vldmxcsr 0	read
+vmaskmovdqu	write
+vmaskmovpd 0	write
+vmaskmovpd 2	read
+vmaskmovps 0	write
+vmaskmovps 2	read
+vmaxpd 2	read
+vmaxps 2	read
+vmaxsd 2	read
+vmaxss 2	read
+vminpd 2	read
+vminps 2	read
+vminsd 2	read
+vminss 2	read
+vmovapd 0	write
+vmovapd 1	read
+vmovaps 0	write
+vmovaps 1	read
+vmovd 0	write
+vmovd 1	read
+vmovddup 1	read
+vmovdqa 0	write
+vmovdqa 1	read
+vmovdqu 0	write
+vmovdqu 1	read
+vmovhpd 0	write
+vmovhpd 2	read
+vmovhps 0	write
+vmovhps 2	read
+vmovlpd 0	write
+vmovlpd 2	read
+vmovlps 0	write
+vmovlps 2	read
+vmovntdq 0	write
+vmovntdqa 1	read
+vmovntpd 0	write
+vmovntps 0	write
+vmovq 0	write
+vmovq 1	read
+vmovsd 0	write
+vmovsd 1	read
+vmovshdup 1	read
+vmovsldup 1	read
+vmovss 0	write
+vmovss 1	read
+vmovupd 0	write
+vmovupd 1	read
+vmovups 0	write
+vmovups 1	read
+vmpsadbw 2	read
+vmulpd 2	read
+vmulps 2	read
+vmulsd 2	read
+vmulss 2	read
+vorpd 2	read
+vorps 2	read
+vpabsb 1	read
+vpabsd 1	read
+vpabsw 1	read
+vpackssdw 2	read
+vpacksswb 2	read
+vpackusdw 2	read
+vpackuswb 2	read
+vpaddb 2	read
+vpaddd 2	read
+vpaddq 2	read
+vpaddsb 2	read
+vpaddsw 2	read
+vpaddusb 2	read
+vpaddusw 2	read
+vpaddw 2	read
+vpalignr 2	read
+vpand 2	read
+vpandn 2	read
+vpavgb 2	read
+vpavgw 2	read
+vpblendd 2	read
+vpblendvb 2	read
+vpblendw 2	read
+vpbroadcastb 1	read
+vpbroadcastd 1	read
+vpbroadcastq 1	read
+vpbroadcastw 1	read
+vpcmpeqb 2	read
+vpcmpeqd 2	read
+vpcmpeqq 2	read
+vpcmpeqw 2	read
+vpcmpestri 1	read
+vpcmpestrm 1	read
+vpcmpgtb 2	read
+vpcmpgtd 2	read
+vpcmpgtq 2	read
+vpcmpgtw 2	read
+vpcmpistri 1	read
+vpcmpistrm 1	read
+vperm2f128 2	read
+vperm2i128 2	read
+vpermd 2	read
+vpermilpd 1	read
+vpermilpd 2	read
+vpermilps 1	read
+vpermilps 2	read
+vpermpd 1	read
+vpermps 2	read
+vpermq 1	read
+vpextrb 0	write
+vpextrd 0	write
+vpextrq 0	write
+vpextrw 0	write
+vpgatherdd 1	read
+vpgatherdq 1	read
+vpgatherqd 1	read
+vpgatherqq 1	read
+vphaddd 2	read
+vphaddsw 2	read
+vphaddw 2	read
+vphminposuw 1	read
+vphsubd 2	read
+vphsubsw 2	read
+vphsubw 2	read
+vpinsrb 2	read
+vpinsrd 2	read
+vpinsrq 2	read
+vpinsrw 2	read
+vpmaddubsw 2	read
+vpmaddwd 2	read
+vpmaskmovd 0	write
+vpmaskmovd 2	read
+vpmaskmovq 0	write
+vpmaskmovq 2	read
+vpmaxsb 2	read
+vpmaxsd 2	read
+vpmaxsw 2	read
+vpmaxub 2	read
+vpmaxud 2	read
+vpmaxuw 2	read
+vpminsb 2	read
+vpminsd 2	read
+vpminsw 2	read
+vpminub 2	read
+vpminud 2	read
+vpminuw 2	read
+vpmovsxbd 1	read
+vpmovsxbq 1	read
+vpmovsxbw 1	read
+vpmovsxdq 1	read
+vpmovsxwd 1	read
+vpmovsxwq 1	read
+vpmovzxbd 1	read
+vpmovzxbq 1	read
+vpmovzxbw 1	read
+vpmovzxdq 1	read
+vpmovzxwd 1	read
+vpmovzxwq 1	read
+vpmuldq 2	read
+vpmulhrsw 2	read
+vpmulhuw 2	read
+vpmulhw 2	read
+vpmulld 2	read
+vpmullw 2	read
+vpmuludq 2	read
+vpor 2	read
+vpsadbw 2	read
+vpshufb 2	read
+vpshufd 1	read
+vpshufhw 1	read
+vpshuflw 1	read
+vpsignb 2	read
+vpsignd 2	read
+vpsignw 2	read
+vpslld 2	read
+vpsllq 2	read
+vpsllvd 2	read
+vpsllvq 2	read
+vpsllw 2	read
+vpsrad 2	read
+vpsravd 2	read
+vpsraw 2	read
+vpsrld 2	read
+vpsrlq 2	read
+vpsrlvd 2	read
+vpsrlvq 2	read
+vpsrlw 2	read
+vpsubb 2	read
+vpsubd 2	read
+vpsubq 2	read
+vpsubsb 2	read
+vpsubsw 2	read
+vpsubusb 2	read
+vpsubusw 2	read
+vpsubw 2	read
+vptest 1	read
+vpunpckhbw 2	read
+vpunpckhdq 2	read
+vpunpckhqdq 2	read
+vpunpckhwd 2	read
+vpunpcklbw 2	read
+vpunpckldq 2	read
+vpunpcklqdq 2	read
+vpunpcklwd 2	read
+vpxor 2	read
+vrcpps 1	read
+vrcpss 2	read
+vroundpd 1	read
+vroundps 1	read
+vroundsd 2	read
+vroundss 2	read
+vrsqrtps 1	read
+vrsqrtss 2	read
+vshufpd 2	read
+vshufps 2	read
+vsqrtpd 1	read
+vsqrtps 1	read
+vsqrtsd 2	read
+vsqrtss 2	read
+vstmxcsr 0	write
+vsubpd 2	read
+vsubps 2	read
+vsubsd 2	read
+vsubss 2	read
+vtestpd 1	read
+vtestps 1	read
+vucomisd 1	read
+vucomiss 1	read
+vunpckhpd 2	read
+vunpckhps 2	read
+vunpcklpd 2	read
+vunpcklps 2	read
+vxorpd 2	read
+vxorps 2	read
+xadd 0	write
+xchg 0	write
+xor 0	write
+xor 1	read
+xorpd 1	read
+xorps 1	read

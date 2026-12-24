@@ -159,11 +159,13 @@ target_link_libraries(runtime_test PRIVATE raven_translate_test_process)
 add_dependencies(runtime_test translate_guests)
 add_test(NAME translate_runtime COMMAND runtime_test ${GUEST})
 set_tests_properties(translate_runtime PROPERTIES TIMEOUT 60)
-# Guest memory accesses that fault, one of every shape in the decoder's corpus; also run in a vCPU by native/hvf's hvf_memory_fault_test.
+# Guest memory accesses that fault, one of every shape in the decoder's corpus and among all opcodes, held to what an x86 CPU says of each
+# (testdata/x86_fault_access.txt); also run in a vCPU by native/hvf's hvf_memory_fault_test.
 add_executable(memory_fault_test memory_fault_test.cpp)
 target_link_libraries(memory_fault_test PRIVATE raven_translate)
 add_dependencies(memory_fault_test x86_corpus)
-add_test(NAME translate_memory_fault COMMAND memory_fault_test ${CMAKE_CURRENT_BINARY_DIR}/x86_corpus.txt)
+add_test(NAME translate_memory_fault COMMAND memory_fault_test ${CMAKE_CURRENT_BINARY_DIR}/x86_corpus.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/testdata/x86_fault_access.txt)
 set_tests_properties(translate_memory_fault PROPERTIES TIMEOUT 120)
 set_tests_properties(translate_cpuid translate_xsave translate_runtime translate_memory_fault PROPERTIES SKIP_RETURN_CODE 77)
 

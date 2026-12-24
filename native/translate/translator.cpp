@@ -781,6 +781,7 @@ private:
 		size_t word;
 		uint32_t guest;
 		Origin::State state;
+		bool write;
 		Assembler::Label restart;
 	};
 	std::vector<Mark> marks;
@@ -974,7 +975,8 @@ BlockTranslator::Mark BlockTranslator::here() const
 	const uint64_t start = next_address - (current ? current->length : 0);
 	const Origin::State state = restart ? Origin::State::fast_x87 : region ? Origin::State::saved :
 		carry_inverted ? Origin::State::inverted_carry : Origin::State::carry;
-	return {a.size(), static_cast<uint32_t>(start - block.guest_start), state, restart.value_or(Assembler::Label{})};
+	return {a.size(), static_cast<uint32_t>(start - block.guest_start), state, current && writes_memory(*current),
+		restart.value_or(Assembler::Label{})};
 }
 
 void BlockTranslator::mark(Mark at)
@@ -1005,7 +1007,7 @@ void BlockTranslator::encode_origins()
 			++end;
 		const size_t words = (end < marks.size() ? marks[end].word : a.size()) - marks[i].word;
 		if (words) {
-			put(words << 2 | static_cast<uint64_t>(marks[i].state));
+			put(words << 3 | static_cast<uint64_t>(marks[i].write) << 2 | static_cast<uint64_t>(marks[i].state));
 			put_signed(static_cast<int64_t>(marks[i].guest) - guest);
 			guest = marks[i].guest;
 			if (marks[i].state == Origin::State::fast_x87)
@@ -5742,7 +5744,8 @@ public:
 		start += words;
 		const uint64_t head = get();
 		origin.state = static_cast<Origin::State>(head & 3);
-		words = static_cast<uint32_t>(head >> 2);
+		origin.write = head >> 2 & 1;
+		words = static_cast<uint32_t>(head >> 3);
 		origin.guest += static_cast<uint32_t>(get_signed());
 		origin.restart = origin.state == Origin::State::fast_x87 ? start + static_cast<uint32_t>(get_signed()) : 0;
 		return valid;
@@ -5796,6 +5799,24 @@ bool origins_cover(std::span<const uint8_t> origins, uint32_t words, uint32_t gu
 			return false;
 	}
 	return reader.valid && covered == words;
+}
+
+bool writes_memory(const Instruction &instruction)
+{
+	const Operand &operand = instruction.operands[0];
+	switch (instruction.mnemonic) {
+	// At [rdi], which is no operand of theirs.
+	case Mnemonic::maskmovdqu: case Mnemonic::vmaskmovdqu: return true;
+	case Mnemonic::fst: case Mnemonic::fstp: case Mnemonic::fist: case Mnemonic::fistp: case Mnemonic::fisttp: case Mnemonic::fnstcw:
+	case Mnemonic::fnstsw: case Mnemonic::fnstenv: case Mnemonic::fnsave:
+		return operand.kind == OperandKind::mem;
+	// These read their first operand only.
+	case Mnemonic::cmp: case Mnemonic::test: case Mnemonic::bt: case Mnemonic::mul: case Mnemonic::imul: case Mnemonic::div:
+	case Mnemonic::idiv: case Mnemonic::ldmxcsr: case Mnemonic::jmp:
+	case Mnemonic::push: case Mnemonic::pop: case Mnemonic::call:
+		return false;
+	default: return operand.kind == OperandKind::mem && operand.size && !x87_supported(instruction);
+	}
 }
 
 bool translates(const Instruction &instruction)

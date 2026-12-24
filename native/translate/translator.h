@@ -69,6 +69,8 @@ struct Origin {
 	uint32_t guest = 0;
 	uint32_t restart = 0;
 	State state = State::inverted_carry;
+	// The instruction writes its memory operand (writes_memory).
+	bool write = false;
 	bool operator==(const Origin &) const = default;
 };
 
@@ -78,8 +80,9 @@ struct TranslatedBlock {
 	uint32_t instructions = 0;
 	std::vector<uint32_t> code;
 	std::vector<BlockExit> exits;
-	// The Origin of every word of code, as ranges of words in order. A range is its length and state (LEB128, the state in the low two
-	// bits), how far its instruction is from the one of the range before (signed), and for fast_x87 how far restart is from its start.
+	// The Origin of every word of code, as ranges of words in order. A range is its length, write and state (LEB128, the state in the
+	// low two bits, write above them), how far its instruction is from the one of the range before (signed), and for fast_x87 how far
+	// restart is from its start.
 	std::vector<uint8_t> origins;
 };
 
@@ -94,6 +97,10 @@ struct Instruction;
 enum class ExitReason : uint32_t;
 // Whether the translator has code for the instruction; a block ends before one it has not.
 bool translates(const Instruction &instruction);
+// For an instruction the translator has code for: whether x86 reports a fault on its memory operand as a write whichever of its accesses
+// faults here. It writes the operand then, after a load or a probe perhaps. False for push, pop, call and movs, which may have two: there
+// the access that faults says it.
+bool writes_memory(const Instruction &instruction);
 
 // Translates the x64 basic block at address, whose bytes start code. The code reaches the runtime only through CpuState (x23) and the
 // exit protocol, so it can be copied anywhere: into the code cache now, or into an ahead-of-time cache file.

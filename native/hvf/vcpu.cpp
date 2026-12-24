@@ -201,7 +201,7 @@ bool Vcpu::take_fault()
 	registers.nzcv &= flags;
 	for (unsigned r = 0; r < 31; ++r)
 		registers.x[r] = reg(static_cast<hv_reg_t>(HV_REG_X0 + r));
-	if (!on_fault(registers, address))
+	if (!on_fault(registers, address, syndrome & write_not_read))
 		return false;
 	for (unsigned r = 0; r < 31; ++r)
 		set_reg(static_cast<hv_reg_t>(HV_REG_X0 + r), registers.x[r]);

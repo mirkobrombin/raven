@@ -31,13 +31,26 @@ void on_fault(int signal, siginfo_t *info, void *opaque)
 	registers.x[30] = state.__lr;
 	registers.pc = state.__pc;
 	registers.nzcv = state.__cpsr & 0xf0000000;
+	const uint64_t syndrome = context->uc_mcontext->__es.__esr;
 #else
 	auto &state = context->uc_mcontext;
 	std::copy(std::begin(state.regs), std::end(state.regs), registers.x);
 	registers.pc = state.pc;
 	registers.nzcv = state.pstate & 0xf0000000;
+	// One of the records after the registers.
+	uint64_t syndrome = 0;
+	for (size_t at = 0; at + sizeof(esr_context) <= sizeof state.__reserved;) {
+		const auto *record = reinterpret_cast<const _aarch64_ctx *>(state.__reserved + at);
+		if (record->magic == ESR_MAGIC)
+			syndrome = reinterpret_cast<const esr_context *>(record)->esr;
+		if (!record->magic || !record->size)
+			break;
+		at += record->size;
+	}
 #endif
-	if (!active || !active->fault(registers, reinterpret_cast<uint64_t>(info->si_addr))) {
+	const bool write = syndrome >> 6 & 1;
+	// No fault has a syndrome of 0: without one, read or write is not known.
+	if (!syndrome || !active || !active->fault(registers, reinterpret_cast<uint64_t>(info->si_addr), write)) {
 		std::signal(signal, SIG_DFL);
 		return;
 	}
@@ -57,10 +70,11 @@ void on_fault(int signal, siginfo_t *info, void *opaque)
 // The range in this process, its x64 code read by the translator alone.
 class Range final : public GuestMemory {
 public:
-	Range() : size(memory_fault::Ground::size(host::page_size()))
+	// At address, unless that is 0.
+	explicit Range(uint64_t address = 0) : size(memory_fault::Ground::size(host::page_size()))
 	{
-		void *memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-		if (memory == MAP_FAILED)
+		void *memory = mmap(reinterpret_cast<void *>(address), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (memory == MAP_FAILED || (address && memory != reinterpret_cast<void *>(address)))
 			throw std::runtime_error("cannot map the guest's memory");
 		bytes = static_cast<uint8_t *>(memory);
 	}
@@ -89,7 +103,7 @@ private:
 
 // The cases again with every block out of a cache file: its origins came with it. Half the file gives fewer blocks, and no error.
 int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, const std::vector<memory_fault::Line> &lines,
-	const TranslatorOptions &options, const std::string &name)
+	const memory_fault::Accesses &accesses, const TranslatorOptions &options, const std::string &name)
 {
 	const std::filesystem::path path = std::filesystem::temp_directory_path() /
 		("raven-memory-fault-test-" + std::to_string(getpid()) + ".cache");
@@ -106,7 +120,7 @@ int check_loaded(Range &range, Runtime &runtime, memory_fault::Ground ground, co
 	// The same code at the same addresses.
 	memory_fault::Ground again{loaded, ground.base, ground.host, ground.page, ground.protect, 0, nullptr};
 	memory_fault::Ground *const outer = std::exchange(active, &again);
-	memory_fault::Checker checker(again, report);
+	memory_fault::Checker checker(again, report, accesses);
 	memory_fault::corpus_cases(again, checker, report, lines);
 	memory_fault::string_cases(again, checker, report, lines);
 	active = outer;
@@ -158,8 +172,8 @@ void check_contended(memory_fault::Ground &ground, memory_fault::Checker &checke
 			const memory_fault::Outcome outcome = checker.run(whole, guest);
 			ground.before_fault = nullptr;
 			ground.protect(ground.page_at(0), memory_fault::Protection::read_write);
-			if (!lost || outcome.result.reason != ExitReason::memory_fault || outcome.result.value != whole + offset) {
-				report.fail(name, "it did not fault again at its instruction");
+			if (!lost || outcome.result.reason != ExitReason::memory_fault || outcome.result.value != whole + offset || !outcome.result.write) {
+				report.fail(name, "it did not fault again at its instruction, as a write");
 				continue;
 			}
 			// CF alone: it sets the others.
@@ -178,15 +192,17 @@ void check_contended(memory_fault::Ground &ground, memory_fault::Checker &checke
 
 int main(int argc, char **argv)
 {
-	if (argc < 2) {
-		std::fprintf(stderr, "usage: memory_fault_test CORPUS [INSTRUCTIONS_PER_SHAPE]\n");
+	if (argc < 3) {
+		std::fprintf(stderr, "usage: memory_fault_test CORPUS ACCESSES [INSTRUCTIONS_PER_SHAPE [CASES]]\n"
+			"CASES: writes the cases there for x86_fault_replay.c, and leaves ACCESSES alone\n");
 		return 2;
 	}
 	if (!host::alternate_floating_point()) {
 		std::printf("skipped: this CPU lacks FEAT_AFP\n");
 		return 77;
 	}
-	const std::vector<memory_fault::Line> lines = memory_fault::instructions(argv[1], argc > 2 ? std::stoul(argv[2]) : 1);
+	const std::vector<memory_fault::Line> lines = memory_fault::instructions(argv[1], argc > 3 ? std::stoul(argv[3]) : 1);
+	const memory_fault::Accesses accesses = memory_fault::read_accesses(argv[2]);
 	if (lines.empty()) {
 		std::fprintf(stderr, "no instructions in %s\n", argv[1]);
 		return 2;
@@ -205,7 +221,7 @@ int main(int argc, char **argv)
 	};
 	for (const auto &[name, options] : modes) {
 		memory_fault::Report report;
-		Range range;
+		Range range(argc > 4 ? 0x7000000000 : 0);
 		JitCodeCache cache(64 << 20);
 		Runtime runtime(range, cache, options);
 		const uint64_t base = reinterpret_cast<uint64_t>(range.data());
@@ -216,16 +232,30 @@ int main(int argc, char **argv)
 				throw std::runtime_error("mprotect failed");
 		}};
 		active = &ground;
-		memory_fault::Checker checker(ground, report);
+		memory_fault::Checker checker(ground, report, accesses);
+		std::FILE *const cases = argc > 4 ? std::fopen(argv[4], "w") : nullptr;
+		if (cases) {
+			checker.write_cases(cases);
+		} else if (argc > 4) {
+			std::perror(argv[4]);
+			return 2;
+		}
 		memory_fault::check_origins(lines, options, report);
 		memory_fault::corpus_cases(ground, checker, report, lines);
 		memory_fault::string_cases(ground, checker, report, lines);
 		memory_fault::stack_cases(ground, checker, report);
+		if (cases) {
+			if (std::ferror(cases) | std::fclose(cases)) {
+				std::fprintf(stderr, "cannot write %s\n", argv[4]);
+				return 2;
+			}
+			return report.print(name);
+		}
 		memory_fault::check_dropped(ground, checker, report);
 		memory_fault::check_other_code(ground, report);
 		check_contended(ground, checker, report);
 		failed |= report.print(name);
-		failed |= check_loaded(range, runtime, ground, lines, options, name);
+		failed |= check_loaded(range, runtime, ground, lines, accesses, options, name);
 		active = nullptr;
 	}
 	return failed;

@@ -22,7 +22,7 @@ namespace raven::translate {
 namespace {
 
 // Bumped whenever the code the translator emits changes, so caches written by an older translator stop matching.
-constexpr uint64_t translator_version = 47;
+constexpr uint64_t translator_version = 48;
 constexpr uint32_t cache_magic = 0x44545652; // "RVTD"
 
 thread_local Runtime::Thread *running = nullptr;
@@ -227,7 +227,7 @@ std::optional<uint64_t> Runtime::guest_instruction(uint64_t host) const
 	return found ? std::optional(block->guest + found->guest) : std::nullopt;
 }
 
-bool Runtime::Thread::leave_at_fault(HostRegisters &registers, uint64_t address)
+bool Runtime::Thread::leave_at_fault(HostRegisters &registers, uint64_t address, bool write)
 {
 	// Before the lock: a fault in the runtime's own code may hold it.
 	if (!runtime.cache.contains(reinterpret_cast<const uint8_t *>(registers.pc)))
@@ -249,6 +249,7 @@ bool Runtime::Thread::leave_at_fault(HostRegisters &registers, uint64_t address)
 	if (origin->state == Origin::State::carry)
 		registers.nzcv ^= uint64_t(1) << 29;
 	cpu.rip = block->guest + origin->guest;
+	fault_write = write || origin->write;
 	leave_translated_code(registers, state_memory.data.address, ExitReason::memory_fault, address);
 	registers.pc = cpu.exit_trampoline;
 	return true;
@@ -456,6 +457,7 @@ RunResult Runtime::Thread::run()
 				mnemonic == Mnemonic::cmpxchg16b ? FaultKind::general_protection : FaultKind::invalid_opcode);
 			return {reason, cpu.rip};
 		}
+		case ExitReason::memory_fault: return {reason, cpu.rip, 0, fault_write};
 		default: return {reason, cpu.rip};
 		}
 	}
