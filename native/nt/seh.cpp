@@ -2,6 +2,7 @@
 #include <array>
 #include "kernel_context.h"
 #include "exceptions.h"
+#include "processor_exception.h"
 #include "unwind.h"
 #include "text.h"
 
@@ -878,16 +879,11 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 		auto native = context.process.context();
 		auto origin = context_from_process(native);
 		const uint64_t rip = context_rip(origin);
-		// A jump to unreadable memory faults where no instruction can be read: it is an ordinary access violation, never a fast fail.
-		std::vector<uint8_t> code(2, 0);
-		try {
-			code = context.process.read_memory(rip, 2);
-		} catch (const std::runtime_error &) {
-		}
-		if (fault.signal == SIGSEGV && code[0] == 0xcd && code[1] == 0x29) {
+		const auto raised = processor_exception(fault.fault, true, [&context](uint64_t address) { return context.memory.take_guard(address); });
+		if (fault.fault.kind == FaultKind::fast_fail) {
 			context.process.enter_fault_dispatch();
 			const auto *module = unwinder.module_at(rip);
-			std::fprintf(stderr, "raven: fast fail %llu at %s+%llx\n", (unsigned long long)context_register(origin, 1),
+			std::fprintf(stderr, "raven: fast fail %u at %s+%llx\n", fault.fault.fast_fail_code,
 				module ? module->name.c_str() : "unknown", module ? (unsigned long long)(rip - module->loaded.base()) : (unsigned long long)rip);
 			// The code addresses on the stack name who gave up, which RAVEN_BACKTRACE shows.
 			if (std::getenv("RAVEN_BACKTRACE"))
@@ -902,9 +898,8 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 				} catch (const std::exception &) {
 				}
 			context.process.abandon_call();
-			throw ProcessExit{0xc0000409U, rip, true};
+			throw ProcessExit{raised.status, rip, true};
 		}
-		const auto raised = processor_exception(context.process, fault, rip, &context.memory);
 		// A handler that keeps returning to the same instruction ends the run after a few rounds instead of spinning.
 		auto &state = exceptions->mine();
 		state.fault_rounds = state.last_fault_address == raised.address && state.last_fault_status == raised.status ?

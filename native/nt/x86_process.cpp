@@ -36,6 +36,7 @@
 #include "x86_dsound.h"
 #include "x86_thread_api.h"
 #include "exceptions.h"
+#include "processor_exception.h"
 
 #include <unistd.h>
 #include <algorithm>
@@ -1101,8 +1102,14 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	};
 	std::unordered_map<uint32_t, FaultLoop> fault_loops;
 	const auto dispatch_fault = [&](const NativeResult &fault) {
-		if (fault.signal != SIGSEGV && fault.signal != SIGBUS && fault.signal != SIGFPE && fault.signal != SIGILL && fault.signal != SIGTRAP)
+		if (fault.fault.kind == FaultKind::none)
 			return false;
+		const auto raised = processor_exception(fault.fault, false, [&memory](uint64_t address) { return memory.take_guard(address); });
+		// A fast fail ends the process at once: no handler hears of it.
+		if (fault.fault.kind == FaultKind::fast_fail) {
+			std::fprintf(stderr, "raven: fast fail %u at %llx\n", fault.fault.fast_fail_code, (unsigned long long)fault.fault.instruction);
+			throw ProcessExit{raised.status, fault.fault.instruction, true};
+		}
 		const auto component = modules.all().find("ucrtbase.dll");
 		if (component == modules.all().end())
 			return false;
@@ -1114,7 +1121,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			return false;
 		auto native = process.context();
 		const auto &r = native.registers;
-		const auto raised = processor_exception(process, fault, uint32_t(r.rip), &memory);
 		const uint32_t status = raised.status, address = uint32_t(raised.address);
 		const auto &parameters = raised.parameters;
 		auto &loop = fault_loops[guest_threads.current_id()];
