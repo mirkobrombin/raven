@@ -547,6 +547,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_executable(raven_virtual_pointer desktop/virtual_pointer.cpp)
             target_link_libraries(raven_virtual_pointer PRIVATE PkgConfig::WAYLAND_CLIENT)
             target_compile_options(raven_virtual_pointer PRIVATE -Wall -Wextra -Wpedantic)
+            # An input method that composes the texts it is given, for the test of composed text on the isolated compositor.
+            add_executable(raven_virtual_input_method desktop/virtual_input_method.cpp)
+            target_link_libraries(raven_virtual_input_method PRIVATE PkgConfig::WAYLAND_CLIENT)
+            target_compile_options(raven_virtual_input_method PRIVATE -Wall -Wextra -Wpedantic)
             # The presentation against a compositor inside the test, which hands the keyboard to popups the way GNOME's does.
             pkg_check_modules(WAYLAND_SERVER QUIET IMPORTED_TARGET wayland-server)
             if(WAYLAND_SERVER_FOUND)
@@ -10725,6 +10729,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -ldwmapi -lgdi32 -luser32 -lkernel32
                     DEPENDS ${LOADER_SOURCES}/layered_window_client.c VERBATIM)
                 add_custom_target(layered_window_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/layered-window.exe)
+                # Text composed by the desktop's input method, for each width.
+                foreach(width 64 32)
+                    set(input_method_client ${CMAKE_CURRENT_BINARY_DIR}/input-method${width}.exe)
+                    add_custom_command(OUTPUT ${input_method_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${input_method_client} ${LOADER_SOURCES}/input_method_client.c -limm32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/input_method_client.c VERBATIM)
+                    add_custom_target(input_method_fixture${width} ALL DEPENDS ${input_method_client})
+                    add_test(NAME native_input_method_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-input-method.py
+                        $<TARGET_FILE:raven> ${input_method_client} $<TARGET_FILE:raven_virtual_input_method>
+                        ${CMAKE_CURRENT_BINARY_DIR}/input-method${width})
+                    set_tests_properties(native_input_method_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
+                endforeach()
                 foreach(mode shown hidden blur)
                     add_test(NAME native_layered_window_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-layered-window.py
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/layered-window.exe ${CMAKE_CURRENT_BINARY_DIR}/layered-window-${mode} ${mode})
