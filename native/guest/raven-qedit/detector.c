@@ -456,3 +456,32 @@ static HRESULT WINAPI face_write(IMediaDet *self, double time, LONG width, LONG 
 	LocalFree(bytes);
 	return status;
 }
+
+static HRESULT WINAPI face_grabber(IMediaDet *self, ISampleGrabber **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (!(*out = of_face(self)->grabber))
+		return E_NOINTERFACE;
+	ISampleGrabber_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_enter(IMediaDet *self, double time) { return hold_at(of_face(self), max(time, 0.0)); }
+
+static IMediaDetVtbl face_table = {face_query, face_reference, face_release, face_filter, face_put_filter, face_streams, face_current, face_put_current,
+	face_type, face_type_text, face_length, face_file, face_put_file, face_bits, face_write, face_media_type, face_grabber, face_rate, face_enter};
+
+HRESULT new_detector(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	detector *const made = LocalAlloc(LPTR, sizeof *made);
+	HRESULT status;
+	(void)identity, (void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	made->references = 1;
+	status = query_detector(made, iid, out);
+	release_detector(made);
+	return status;
+}
