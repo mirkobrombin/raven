@@ -180,3 +180,22 @@ engine *engine_of(IDirectMusicPort *port);
 IDirectSoundBuffer *buffer_of(IDirectMusicPort *port);
 /* Opens DirectSound for a window when the program brings none. */
 HRESULT open_output(IDirectSound *given, HWND window, IDirectSound **out);
+
+HRESULT new_music(REFIID iid, void **out);
+/* The DirectSound object that a program gave to IDirectMusic; NULL for none. */
+IDirectSound *output_of(IDirectMusic *music);
+HRESULT new_collection(REFIID iid, void **out);
+/* The collection of the General MIDI sounds, which the synthesizer makes without waves. */
+HRESULT default_collection(IDirectMusicCollection **out);
+instrument *instrument_of(IDirectMusicInstrument *face);
+HRESULT new_loader(REFIID iid, void **out);
+HRESULT new_performance(REFIID iid, void **out);
+HRESULT new_segment(REFIID iid, void **out);
+HRESULT new_graph(REFIID iid, void **out);
+HRESULT new_band(REFIID iid, void **out);
+HRESULT new_wave(REFIID iid, void **out);
+HRESULT new_style(REFIID iid, void **out);
+HRESULT new_chord_map(REFIID iid, void **out);
+HRESULT new_container(REFIID iid, void **out);
+/* The object of any class of the library. */
+HRESULT make(REFCLSID identity, REFIID iid, void **out);
