@@ -249,3 +249,71 @@ void cut_line(line *self)
 	self->due = GetTickCount() + 10;
 	send_cut(self);
 }
+
+static void hear_cut(line *self, const BYTE *bytes, DWORD size)
+{
+	const greeting *const packet = (const greeting *)bytes;
+	if (!self || self->session != packet->session || (self->state != LINE_OPEN && self->state != LINE_CUTS))
+		return;
+	if (self->signs != SIGNS_NOTHING && (size < sizeof(cut_packet) ||
+		!is_signed_well(self, packet->answers, bytes, sizeof(cut_packet), FIELD_OFFSET(cut_packet, signature))))
+		return;
+	if (self->state == LINE_CUTS)
+		finish_line(self, DPN_OK);
+	else {
+		int index;
+		for (index = 0; index < 3; ++index)
+			send_cut(self);
+		finish_line(self, DPNERR_CONNECTIONLOST);
+	}
+}
+
+/* ---- what is due ---- */
+
+void tend_line(line *self, DWORD now, DWORD *wait)
+{
+	const line_limits *const limits = limits_of(self->owner);
+	DWORD next;
+	switch (self->state) {
+	case LINE_CALLS:
+	case LINE_ANSWERS:
+		if (passed(now, self->due)) {
+			if (++self->tries > limits->connect_retries) {
+				finish_line(self, DPNERR_NOCONNECTION);
+				return;
+			}
+			++self->message;
+			next = limits->connect_timeout << (self->tries < 6 ? self->tries : 6);
+			self->due = now + (next < 5000 ? next : 5000);
+			send_greeting(self, self->outbound ? CODE_CONNECT : CODE_CONNECTED, COMMAND_FRAME | COMMAND_POLL);
+		}
+		wait_until(now, self->due, wait);
+		return;
+	case LINE_CUTS:
+		if (passed(now, self->due)) {
+			if (self->tries++ >= limits->cuts) {
+				finish_line(self, DPN_OK);
+				return;
+			}
+			next = self->rtt / 2 < 10 ? 10 : self->rtt / 2;
+			self->due = now + (next < limits->longest_cut ? next : limits->longest_cut);
+			send_cut(self);
+		}
+		wait_until(now, self->due, wait);
+		return;
+	case LINE_OPEN:
+		if (!tend_frames(self, now, wait)) {
+			/* Whoever left first may not hear that we leave too. */
+			finish_line(self, self->end_sent && self->end_heard ? DPN_OK : DPNERR_CONNECTIONLOST);
+			return;
+		}
+		if (passed(now, self->last_heard + limits->keep_alive) && !self->in_flight && !self->ends) {
+			send_keep_alive(self);
+			self->last_heard = now;
+		}
+		wait_until(now, self->last_heard + limits->keep_alive, wait);
+		return;
+	default:
+		return;
+	}
+}
