@@ -3994,6 +3994,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ancestor_handle_x${width} COMMAND raven --run-process --execution=native --timeout-ms=45000 ${ancestor_handle_client})
                     set_tests_properties(native_ancestor_handle_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ancestor-handle-prefix${width})
+                    # DuplicateHandle of the current process's and thread's pseudo handles into another process, and back into a process
+                    # that waits in SendMessage for a window of the other, as the NSIS UAC plugin does.
+                    set(self_handle_client ${CMAKE_CURRENT_BINARY_DIR}/self-handle${width}.exe)
+                    add_custom_command(OUTPUT ${self_handle_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${self_handle_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/self_handle_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/self_handle_client.c VERBATIM)
+                    add_custom_target(self_handle_fixture${width} ALL DEPENDS ${self_handle_client})
+                    add_test(NAME native_self_handle_x${width} COMMAND raven --run-process --execution=native --timeout-ms=45000 ${self_handle_client})
+                    set_tests_properties(native_self_handle_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/self-handle-prefix${width})
                     # WSAAsyncSelect: network events posted to a window, as Qt's socket notifiers wait for them.
                     set(socket_window_client ${CMAKE_CURRENT_BINARY_DIR}/socket-window${width}.exe)
                     add_custom_command(OUTPUT ${socket_window_client}

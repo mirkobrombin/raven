@@ -1345,10 +1345,12 @@ std::optional<uint64_t> NativeWindows::send_foreign(uint64_t window,uint32_t mes
 		if (size) data=process.read_memory(pointer,size);
 		lparam=value;
 	}
-	// The owner may send messages of its own to windows here before it answers, as a DDE server does.
+	// The owner may send messages of its own to windows here before it answers, as a DDE server does, or hand this process a handle
+	// (DuplicateHandle into it), which only the scheduler's services take in: a wait that ends at once runs them.
 	return send_foreign_message(window,message,wparam,lparam,data,timeout,[this] {
 		serve_sent();
 		answer_foreign_sends();
+		if (block_hook) block_hook([] { return false; },std::chrono::steady_clock::now());
 	});
 }
 
