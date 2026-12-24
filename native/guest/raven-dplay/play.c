@@ -183,3 +183,98 @@ static HRESULT WINAPI play_open(IDirectPlay4 *self, LPDPSESSIONDESC2 about, DWOR
 	give_back(password);
 	return status;
 }
+
+static HRESULT WINAPI play_open_secure(IDirectPlay4 *self, LPCDPSESSIONDESC2 about, DWORD flags, LPCDPSECURITYDESC security, LPCDPCREDENTIALS credentials)
+{
+	return security || credentials ? DPERR_CANTLOADSECURITYPACKAGE : play_open(self, (DPSESSIONDESC2 *)about, flags);
+}
+
+static HRESULT WINAPI play_close(IDirectPlay4 *self)
+{
+	READY(self);
+	return close_session(owner_of(self));
+}
+
+static HRESULT WINAPI play_about(IDirectPlay4 *self, LPVOID data, LPDWORD size)
+{
+	session *const owner = owner_of(self);
+	sheet made = {data, size ? *size : 0};
+	HRESULT status = DPERR_NOSESSIONS;
+	DPSESSIONDESC2 about;
+	READY(self);
+	if (!size)
+		return DPERR_INVALIDPARAMS;
+	EnterCriticalSection(&owner->lock);
+	if (owner->open) {
+		about = owner->about;
+		about.dwCurrentPlayers = count_players(owner);
+		lay_session(&made, &about, owner->name, owner->password, of_door(self)->narrow);
+		status = finish_sheet(&made, size);
+	}
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
+
+static HRESULT WINAPI play_set_about(IDirectPlay4 *self, LPDPSESSIONDESC2 about, DWORD flags)
+{
+	session *const owner = owner_of(self);
+	const BOOL narrow = of_door(self)->narrow;
+	/* The rest of a session stays as it was made. */
+	const DWORD fixed = DPSESSION_NOMESSAGEID | DPSESSION_CLIENTSERVER | DPSESSION_MULTICASTSERVER | DPSESSION_SECURESERVER | DPSESSION_DIRECTPLAYPROTOCOL;
+	envelope message = {.kind = DPSYS_SETSESSIONDESC};
+	HRESULT status = DP_OK;
+	letter what;
+	DWORD at;
+	READY(self);
+	if (!about || about->dwSize != sizeof *about)
+		return DPERR_INVALIDPARAMS;
+	if (flags)
+		return DPERR_INVALIDFLAGS;
+	EnterCriticalSection(&owner->lock);
+	if (!owner->open)
+		status = DPERR_NOSESSIONS;
+	else if (!owner->hosting)
+		status = DPERR_ACCESSDENIED;
+	else if (about->dwMaxPlayers && about->dwMaxPlayers < count_players(owner))
+		status = DPERR_INVALIDPARAMS;
+	else {
+		owner->about.dwFlags = (owner->about.dwFlags & fixed) | (about->dwFlags & ~fixed);
+		owner->about.dwMaxPlayers = about->dwMaxPlayers;
+		owner->about.dwUser1 = about->dwUser1;
+		owner->about.dwUser2 = about->dwUser2;
+		owner->about.dwUser3 = about->dwUser3;
+		owner->about.dwUser4 = about->dwUser4;
+		give_back(owner->name);
+		give_back(owner->password);
+		owner->name = widen(about->lpszSessionName, narrow);
+		owner->password = widen(about->lpszPassword, narrow);
+		start_letter(&what, SESSION_CHANGED);
+		put_number(&what, 0);
+		at = put_number(&what, 0);
+		put_number(&what, 0);
+		put_about(&what, owner);
+		set_number(&what, at, put_text(&what, owner->name));
+		set_number(&what, at + 4, put_text(&what, owner->password));
+		send_to_all(owner, &what);
+		message.about = owner->about;
+		message.about.dwCurrentPlayers = count_players(owner);
+		message.names[0] = owner->name;
+		message.names[1] = owner->password;
+		notify(owner, &message, 0);
+	}
+	LeaveCriticalSection(&owner->lock);
+	return status;
+}
+
+/* ---- players and groups ---- */
+
+/* Makes the names of a program wide for as long as one call takes. */
+typedef struct {
+	WCHAR *brief, *formal;
+} given_names;
+
+static given_names take_names(IDirectPlay4 *self, const DPNAME *name)
+{
+	const BOOL narrow = of_door(self)->narrow;
+	return name ? (given_names){widen(name->lpszShortName, narrow), widen(name->lpszLongName, narrow)} : (given_names){0};
+}
