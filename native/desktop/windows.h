@@ -26,6 +26,11 @@ void record_key(std::array<uint8_t,256> &state,uint32_t code,uint64_t lparam,boo
 
 namespace paint { struct Canvas; }
 
+// The time that messages carry, in milliseconds.
+inline uint32_t message_time()
+{
+	return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 class NativeWindows {
 public:

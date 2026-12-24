@@ -18,11 +18,6 @@ using Names = std::initializer_list<std::pair<const char *, uint32_t>>;
 constexpr uint32_t error_invalid_handle = 6, error_invalid_parameter = 87, error_not_implemented = 120, error_datatype_mismatch = 1629;
 constexpr uint32_t mouse_pointer = 1, type_mouse_pointer = 4;
 
-uint32_t message_time()
-{
-	return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
 struct Point {
 	double x = 0, y = 0;
 };

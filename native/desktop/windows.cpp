@@ -1146,11 +1146,6 @@ static MessageLayout message_layout(bool narrow)
 	return narrow ? MessageLayout{28,4,8,12,16,20,24,4} : MessageLayout{48,8,16,24,32,36,40,8};
 }
 
-static uint32_t message_time()
-{
-	return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
 void NativeWindows::raw_report(uint64_t target,RawReport report)
 {
 	if (!target || !std::as_const(objects).window(target) || messages.size()>=10000) return;

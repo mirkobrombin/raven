@@ -15,11 +15,6 @@ using namespace paint;
 
 namespace {
 
-uint32_t message_time()
-{
-	return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
 constexpr uint32_t item_grayed = 3, item_checked = 8, type_separator = 0x800, type_radio = 0x200;
 constexpr int32_t popup_border = 2, gutter = 22, arrow_width = 20, separator_height = 9;
 
