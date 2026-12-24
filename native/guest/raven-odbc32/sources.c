@@ -84,3 +84,80 @@ static SQLRETURN give_two(environment *self, const WCHAR *first, void *out, SQLS
 		*more_length = (SQLSMALLINT)more_size;
 	return whole && more_whole ? leave(&self->base, SQL_SUCCESS) : warn(&self->base, CUT_TEXT);
 }
+
+static SQLRETURN next_source(SQLHENV given, SQLUSMALLINT direction, void *name, SQLSMALLINT room, SQLSMALLINT *length, void *about, SQLSMALLINT about_room,
+	SQLSMALLINT *about_length, BOOL wide)
+{
+	environment *const self = enter(given, SQL_HANDLE_ENV);
+	WCHAR source[MAX_PATH], text[MAX_PATH];
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (!self->version)
+		return fail(&self->base, SEQUENCE);
+	if (room < 0 || about_room < 0)
+		return fail(&self->base, BAD_LENGTH);
+	switch (direction) {
+	case SQL_FETCH_FIRST: self->source = 0, self->sources = 0, self->kind = 0; break;
+	case SQL_FETCH_FIRST_USER: self->source = 0, self->sources = 0, self->kind = SQL_FETCH_FIRST_USER; break;
+	case SQL_FETCH_FIRST_SYSTEM: self->source = 0, self->sources = 1, self->kind = SQL_FETCH_FIRST_SYSTEM; break;
+	case SQL_FETCH_NEXT: break;
+	default: return fail(&self->base, BAD_DIRECTION);
+	}
+	while (!read_list(self->sources, self->source, source, ARRAYSIZE(source), text, ARRAYSIZE(text))) {
+		if (self->sources || self->kind == SQL_FETCH_FIRST_USER) {
+			/* The next call begins again. */
+			self->source = 0;
+			self->sources = self->kind == SQL_FETCH_FIRST_SYSTEM;
+			return leave(&self->base, SQL_NO_DATA);
+		}
+		self->sources = 1;
+		self->source = 0;
+	}
+	++self->source;
+	return give_two(self, source, name, room, length, text, about, about_room, about_length, wide);
+}
+
+SQLRETURN SQL_API SQLDataSources(SQLHENV given, SQLUSMALLINT direction, SQLCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLCHAR *about,
+	SQLSMALLINT about_room, SQLSMALLINT *about_length)
+{
+	return next_source(given, direction, name, room, length, about, about_room, about_length, FALSE);
+}
+
+SQLRETURN SQL_API SQLDataSourcesW(SQLHENV given, SQLUSMALLINT direction, SQLWCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLWCHAR *about,
+	SQLSMALLINT about_room, SQLSMALLINT *about_length)
+{
+	return next_source(given, direction, name, room, length, about, about_room, about_length, TRUE);
+}
+
+/* What the registry says of a driver as "name=value", each with a zero after it; returns the characters without the last zero. */
+static int describe_driver(const WCHAR *driver, WCHAR *out, int size)
+{
+	WCHAR path[512];
+	HKEY open;
+	DWORD index;
+	int used = 0;
+	out[0] = 0;
+	lstrcpyW(path, DRIVERS);
+	lstrcpynW(path + lstrlenW(path), driver, ARRAYSIZE(path) - lstrlenW(path));
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &open))
+		return 0;
+	for (index = 0;; ++index) {
+		WCHAR name[80], value[MAX_PATH] = L"";
+		DWORD name_size = ARRAYSIZE(name), bytes = sizeof value - sizeof(WCHAR), type, number;
+		if (RegEnumValueW(open, index, name, &name_size, NULL, &type, (BYTE *)value, &bytes))
+			break;
+		if (type == REG_DWORD) {
+			memcpy(&number, value, sizeof number);
+			wsprintfW(value, L"%u", number);
+		}
+		if (used + (int)name_size + lstrlenW(value) + 3 > size)
+			break;
+		lstrcpyW(out + used, name);
+		lstrcatW(out + used, L"=");
+		lstrcatW(out + used, value);
+		used += lstrlenW(out + used) + 1;
+	}
+	RegCloseKey(open);
+	out[used] = 0;
+	return used;
+}
