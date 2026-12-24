@@ -793,3 +793,99 @@ static HRESULT WINAPI performance_download(IDirectMusicPerformance8 *self, IDire
 		IDirectMusicPort_Release(to);
 	return status;
 }
+
+static HRESULT WINAPI performance_invalidate(IDirectMusicPerformance8 *face, MUSIC_TIME time, DWORD flags)
+{
+	performance *const self = of_performance(face);
+	DWORD index;
+	(void)flags;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; self->ready && index < self->state_count; ++index) {
+		state *const one = self->states[index];
+		const MUSIC_TIME from = max(time, to_music(self, clock_now() + LATENCY));
+		/* What was made for later is made again, with whatever has changed since. */
+		if (!one->begun || one->over || from - one->offset >= one->next || from < one->offset + one->segment->loop_start)
+			continue;
+		flush_state(self, one, from);
+		one->next = from - one->offset;
+		one->dirty = TRUE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* ---- parameters ---- */
+
+static HRESULT WINAPI performance_param(IDirectMusicPerformance8 *face, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, MUSIC_TIME *next, void *param)
+{
+	performance *const self = of_performance(face);
+	const state *leader;
+	HRESULT status = DMUS_E_TRACK_NOT_FOUND;
+	if (!type)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (!self->ready) {
+		LeaveCriticalSection(&self->lock);
+		return DMUS_E_NO_MASTER_CLOCK;
+	}
+	if ((leader = leader_at(self, time))) {
+		const MUSIC_TIME repeat = leader->segment->loop_end ? leader->segment->loop_end - leader->segment->loop_start : leader->segment->length;
+		MUSIC_TIME at = time - leader->offset;
+		/* The performance is ahead of what is heard: an earlier repetition may be meant. */
+		while (at < leader->segment->loop_start && leader->repeated && repeat > 0)
+			at += repeat;
+		status = segment_param(leader->segment, type, group, index, max(at, 0), next, param);
+	}
+	if (FAILED(status) && param && same(type, &GUID_TempoParam)) {
+		((DMUS_TEMPO_PARAM *)param)->dblTempo = tempo_at(self, time, next);
+		((DMUS_TEMPO_PARAM *)param)->mtTime = 0;
+		status = S_OK;
+	} else if (FAILED(status) && param && same(type, &GUID_TimeSignature)) {
+		const DMUS_TIMESIGNATURE usual = {0, 4, 4, 4};
+		*(DMUS_TIMESIGNATURE *)param = usual;
+		if (next)
+			*next = 0;
+		status = S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI performance_param_more(IDirectMusicPerformance8 *self, REFGUID type, DWORD track, DWORD group, DWORD index, MUSIC_TIME time,
+	MUSIC_TIME *next, void *param)
+{
+	const state *const state = state_of_track(of_performance(self), track);
+	if (type && state && SUCCEEDED(segment_param(state->segment, type, group, index, max(time - state->offset, 0), next, param)))
+		return S_OK;
+	return performance_param(self, type, group, index, time, next, param);
+}
+
+static HRESULT WINAPI performance_set_param(IDirectMusicPerformance8 *face, REFGUID type, DWORD group, DWORD index, MUSIC_TIME time, void *param)
+{
+	performance *const self = of_performance(face);
+	const state *leader;
+	HRESULT status = DMUS_E_TRACK_NOT_FOUND;
+	if (!type)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (self->ready && (leader = leader_at(self, time)))
+		status = IDirectMusicSegment_SetParam((IDirectMusicSegment *)leader->segment, type, group, index, max(time - leader->offset, 0), param);
+	if (self->ready && FAILED(status) && param && same(type, &GUID_TempoParam))
+		status = set_tempo(self, time, ((DMUS_TEMPO_PARAM *)param)->dblTempo, 0);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* Where a value of the whole performance is kept. */
+static void *global_of(performance *self, REFGUID type, DWORD *size)
+{
+	if (same(type, &GUID_PerfMasterTempo))
+		return *size = sizeof self->master_tempo, &self->master_tempo;
+	if (same(type, &GUID_PerfMasterVolume))
+		return *size = sizeof self->master_volume, &self->master_volume;
+	if (same(type, &GUID_PerfMasterGrooveLevel))
+		return *size = sizeof self->master_groove, &self->master_groove;
+	if (same(type, &GUID_PerfAutoDownload))
+		return *size = sizeof self->auto_download, &self->auto_download;
+	return NULL;
+}
