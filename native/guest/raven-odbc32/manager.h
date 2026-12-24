@@ -184,3 +184,35 @@ SQLRETURN fail(handle *self, enum trouble what);
 SQLRETURN warn(handle *self, enum trouble what);
 SQLRETURN leave(handle *self, SQLRETURN result);
 void clear_notes(handle *self);
+
+/* handles.c */
+void *enter(SQLHANDLE given, SQLSMALLINT kind);
+/* A connection or a statement with a driver behind it. */
+connection *enter_line(SQLHANDLE given);
+statement *enter_statement(SQLHANDLE given);
+descriptor *enter_descriptor(SQLHANDLE given);
+SQLRETURN allocate_real(driver *what, SQLSMALLINT kind, SQLHANDLE from, SQLHANDLE *out);
+SQLRETURN free_real(driver *what, SQLSMALLINT kind, SQLHANDLE real);
+void forget_children(connection *self);
+descriptor *part_of(statement *self, int which, SQLHANDLE real);
+
+/* connect.c */
+void end_line(connection *self);
+
+/* attributes.c */
+void apply_saved(connection *self);
+void drop_saved(connection *self);
+
+/* statement.c */
+/* The statement of a call that begins with it, unless it waits for data of the program. */
+statement *enter_idle(SQLHSTMT given, SQLRETURN *refused);
+SQLRETURN leave_executed(statement *self, SQLRETURN result);
+
+/* sources.c: the lists of the registry. */
+BOOL driver_of_source(const WCHAR *source, WCHAR *path, DWORD size);
+BOOL driver_by_name(const WCHAR *name, WCHAR *path, DWORD size);
+
+/* choose.c */
+BOOL choose_source(HWND owner, WCHAR *out, DWORD size, BOOL *failed);
+
+#endif
