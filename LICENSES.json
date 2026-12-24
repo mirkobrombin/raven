@@ -213,6 +213,7 @@
         "native/guest/raven-dmusic/play.h",
         "native/guest/raven-dmusic/port.c",
         "native/guest/raven-dmusic/queue.c",
+        "native/guest/raven-dmusic/segment.c",
         "native/guest/raven-dmusic/state.c",
         "native/guest/raven-dmusic/thing.c",
         "native/guest/raven-dmusic/track.h",
