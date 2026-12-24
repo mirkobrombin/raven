@@ -211,6 +211,7 @@
         "native/guest/raven-quartz/sample.c",
         "native/guest/raven-quartz/split.c",
         "native/guest/raven-quartz/types.c",
+        "native/guest/raven-quartz/video.h",
         "native/guest/raven-mf/clock.c",
         "native/guest/raven-mf/devices.c",
         "native/guest/raven-mf/grabber.c",
