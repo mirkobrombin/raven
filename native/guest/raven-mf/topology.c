@@ -424,3 +424,82 @@ static HRESULT WINAPI topology_get_id(IMFTopology *self, TOPOID *out)
 	*out = ((topology *)self)->id;
 	return S_OK;
 }
+
+static HRESULT add_node(topology *graph, node *item)
+{
+	node **nodes;
+	if (node_of(graph, item->id))
+		return E_INVALIDARG;
+	if (graph->count == MAXWORD || !(nodes = LocalAlloc(LPTR, (graph->count + 1) * sizeof *nodes)))
+		return E_OUTOFMEMORY;
+	if (graph->count)
+		memcpy(nodes, graph->nodes, graph->count * sizeof *nodes);
+	LocalFree(graph->nodes);
+	graph->nodes = nodes;
+	nodes[graph->count++] = item;
+	IMFTopologyNode_AddRef(&item->face);
+	return S_OK;
+}
+
+static HRESULT WINAPI topology_add(IMFTopology *self, IMFTopologyNode *item)
+{
+	if (!item)
+		return E_POINTER;
+	if (item->lpVtbl != &node_table)
+		return E_INVALIDARG;
+	EnterCriticalSection(&lock);
+	return leave(add_node((topology *)self, (node *)item));
+}
+
+static HRESULT WINAPI topology_remove(IMFTopology *self, IMFTopologyNode *item)
+{
+	topology *const graph = (topology *)self;
+	WORD index;
+	EnterCriticalSection(&lock);
+	for (index = 0; index < graph->count && &graph->nodes[index]->face != item; ++index)
+		;
+	if (index == graph->count)
+		return leave(E_INVALIDARG);
+	--graph->count;
+	memmove(&graph->nodes[index], &graph->nodes[index + 1], (graph->count - index) * sizeof *graph->nodes);
+	disconnect_all((node *)item);
+	IMFTopologyNode_Release(item);
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI topology_node_count(IMFTopology *self, WORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	EnterCriticalSection(&lock);
+	*out = ((topology *)self)->count;
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI topology_node(IMFTopology *self, WORD index, IMFTopologyNode **out)
+{
+	topology *const graph = (topology *)self;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&lock);
+	if (index >= graph->count)
+		return leave(MF_E_INVALIDINDEX);
+	*out = &graph->nodes[index]->face;
+	IMFTopologyNode_AddRef(*out);
+	return leave(S_OK);
+}
+
+static HRESULT WINAPI topology_node_by_id(IMFTopology *self, TOPOID id, IMFTopologyNode **out)
+{
+	node *item;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EnterCriticalSection(&lock);
+	if (!(item = node_of((topology *)self, id)))
+		return leave(MF_E_NOT_FOUND);
+	*out = &item->face;
+	IMFTopologyNode_AddRef(*out);
+	return leave(S_OK);
+}
