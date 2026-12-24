@@ -9591,6 +9591,48 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     # Both listen on the port on which every host of DirectPlay is looked for.
                     set_tests_properties(native_dplay_x${width} PROPERTIES TIMEOUT 110 RESOURCE_LOCK directplay_port PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # dpnet.dll for each width: DirectPlay 8 over UDP, its addresses and its lobby. The other libraries of DirectPlay 8 lead there.
+                set(dpnet_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dpnet)
+                set(dpnet_files ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part address client core digest frames hearing letters line lobby main members moving peer play programs roster search seat server settings
+                    signing teller traffic welcome wire)
+                    list(APPEND dpnet_files ${dpnet_source}/${part}.c)
+                endforeach()
+                set(dpnet_libraries -lws2_32 -liphlpapi -lole32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dpnet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dpnet.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dpnet.dll
+                        ${dpnet_files} ${dpnet_source}/dpnet.def ${dpnet_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dpnet.dll ${dpnet_files} ${dpnet_source}/dpnet.def ${dpnet_libraries}
+                    DEPENDS ${dpnet_files} ${dpnet_source}/line.h ${dpnet_source}/lobby.h ${dpnet_source}/packet.h ${dpnet_source}/session.h
+                        ${dpnet_source}/dpnet.def VERBATIM)
+                set(dpnet_components ${CMAKE_CURRENT_BINARY_DIR}/dpnet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dpnet.dll)
+                foreach(name dpnaddr dpnlobby)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll
+                            ${dpnet_source}/names.c ${dpnet_source}/${name}.def
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll ${dpnet_source}/names.c ${dpnet_source}/${name}.def
+                        DEPENDS ${dpnet_source}/names.c ${dpnet_source}/${name}.def VERBATIM)
+                    list(APPEND dpnet_components ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll)
+                endforeach()
+                add_custom_target(dpnet_component ALL DEPENDS ${dpnet_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${dpnet_components})
+                foreach(width 64 32)
+                    set(dpnet_client ${CMAKE_CURRENT_BINARY_DIR}/dpnet-client${width}.exe)
+                    add_custom_command(OUTPUT ${dpnet_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${dpnet_client} ${LOADER_SOURCES}/dpnet_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dpnet_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(dpnet_fixture${width} ALL DEPENDS ${dpnet_client})
+                    add_test(NAME native_dpnet_x${width} COMMAND raven --run-process --execution=native --timeout-ms=80000 ${dpnet_client})
+                    # Both listen on the port on which every host of DirectPlay 8 is looked for.
+                    set_tests_properties(native_dpnet_x${width} PROPERTIES TIMEOUT 110 RESOURCE_LOCK directplay8_port PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
