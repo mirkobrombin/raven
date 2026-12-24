@@ -189,6 +189,7 @@
         "native/guest/raven-media/mfresolver.c",
         "native/guest/raven-media/mfsource.c",
         "native/guest/raven-media/mfsource.h",
+        "native/guest/raven-media/mftransforms.c",
         "native/guest/raven-media/ravenhost32.def",
         "native/guest/raven-media/ravenhost64.def",
         "native/guest/raven-mfreadwrite/reader.c",
