@@ -272,3 +272,65 @@ FaultKind protection_kind(const SignalledFault &stop)
 	return instruction && privileged(*instruction) ? FaultKind::privileged_instruction : FaultKind::protection;
 }
 
+}
+
+ProcessorFault linux_processor_fault(const SignalledFault &stop)
+{
+	const int code = stop.information.si_code;
+	ProcessorFault fault;
+	fault.instruction = stop.registers.rip;
+	switch (stop.signal) {
+	case SIGSEGV:
+		if (code == SI_KERNEL) {
+			fault.kind = protection_kind(stop);
+			fault.fast_fail_code = uint32_t(stop.registers.rcx);
+			break;
+		}
+		fault.kind = FaultKind::page;
+		fault.address = reinterpret_cast<uint64_t>(stop.information.si_addr);
+		fault.mapped = code == SEGV_ACCERR;
+		fault.access = access_of(stop, fault.address, fault.mapped);
+		break;
+	case SIGBUS:
+		// The kernel reports a stack address that is not canonical as SIGBUS too.
+		if (code == SI_KERNEL || code == BUS_ADRALN) {
+			fault.kind = code == BUS_ADRALN ? FaultKind::misaligned : FaultKind::protection;
+			break;
+		}
+		fault.kind = FaultKind::in_page;
+		fault.address = reinterpret_cast<uint64_t>(stop.information.si_addr);
+		fault.mapped = true;
+		fault.access = access_of(stop, fault.address, false);
+		break;
+	case SIGFPE:
+		if (code == FPE_INTDIV) {
+			fault.kind = divides_by_zero(stop) ? FaultKind::divide_by_zero : FaultKind::divide_overflow;
+			break;
+		}
+		read_float_state(stop, fault);
+		if (stop.trap)
+			fault.kind = stop.trap->number == 19 ? FaultKind::sse : FaultKind::x87;
+		else
+			fault.kind = fault.x87_status & ~fault.x87_control & 0x3f ? FaultKind::x87 : FaultKind::sse;
+		break;
+	case SIGILL:
+		fault.kind = FaultKind::illegal_instruction;
+		break;
+	case SIGTRAP:
+		// A single step and a hardware breakpoint stop at the instruction about to run.
+		if (code == TRAP_TRACE || code == TRAP_HWBKPT) {
+			fault.kind = FaultKind::single_step;
+			break;
+		}
+		// The processor goes on past an int3.
+		fault.kind = FaultKind::breakpoint;
+		if (const auto before = stop.read(fault.instruction - 1, 1); !before.empty() && before.front() == 0xcc)
+			--fault.instruction;
+		break;
+	default:
+		break;
+	}
+	return fault;
+}
+
+}
