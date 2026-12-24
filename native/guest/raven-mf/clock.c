@@ -641,3 +641,23 @@ static HRESULT WINAPI shutdown_status(IMFShutdown *self, MFSHUTDOWN_STATUS *out)
 }
 
 static IMFShutdownVtbl shutdown_table = {shutdown_query, shutdown_reference, shutdown_release, shutdown_close, shutdown_status};
+
+EXPORT HRESULT WINAPI MFCreatePresentationClock(IMFPresentationClock **out)
+{
+	presentation_clock *clock;
+	if (!out)
+		return E_POINTER;
+	if (!(clock = LocalAlloc(LPTR, sizeof *clock)))
+		return E_OUTOFMEMORY;
+	clock->face.lpVtbl = &clock_table;
+	clock->control.lpVtbl = &control_table;
+	clock->timer.lpVtbl = &timer_table;
+	clock->shutdown.lpVtbl = &shutdown_table;
+	clock->teller = (work){{&work_table}, clock, tell_sinks};
+	clock->waker = (work){{&work_table}, clock, ring_timers};
+	clock->references = 1;
+	clock->rate = 1;
+	InitializeCriticalSection(&clock->lock);
+	*out = &clock->face;
+	return S_OK;
+}
