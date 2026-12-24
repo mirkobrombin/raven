@@ -470,3 +470,82 @@ static HRESULT WINAPI clock_start(IMFPresentationClock *self, LONGLONG offset)
 	LeaveCriticalSection(&clock->lock);
 	return status;
 }
+
+static HRESULT WINAPI clock_stop(IMFPresentationClock *self)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	clock_timer *timers = NULL;
+	HRESULT status;
+	EnterCriticalSection(&clock->lock);
+	if (clock->state == MFCLOCK_STATE_STOPPED && !clock->closed)
+		status = MF_E_CLOCK_STATE_ALREADY_SET;
+	else if (SUCCEEDED(status = make_change(clock, (change){STOPS, 0, 0, clock->rate}, MFCLOCK_STATE_STOPPED))) {
+		timers = clock->timers;
+		clock->timers = NULL;
+	}
+	LeaveCriticalSection(&clock->lock);
+	end_timers(timers, TRUE);
+	return status;
+}
+
+static HRESULT WINAPI clock_pause(IMFPresentationClock *self)
+{
+	presentation_clock *const clock = (presentation_clock *)self;
+	HRESULT status;
+	EnterCriticalSection(&clock->lock);
+	if (clock->source && !clock->closed && clock->state != MFCLOCK_STATE_RUNNING)
+		status = clock->state == MFCLOCK_STATE_PAUSED ? MF_E_CLOCK_STATE_ALREADY_SET : MF_E_INVALIDREQUEST;
+	else
+		status = make_change(clock, (change){PAUSES, 0, 0, clock->rate}, MFCLOCK_STATE_PAUSED);
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
+
+static IMFPresentationClockVtbl clock_table = {
+	clock_query, clock_reference, clock_release, clock_characteristics, clock_correlated, clock_continuity, clock_state, clock_properties, clock_set_source,
+	clock_get_source, clock_get_time, clock_add_sink, clock_remove_sink, clock_start, clock_stop, clock_pause
+};
+
+/* ---- rate, timers and shutdown ---- */
+
+static HRESULT WINAPI control_query(IMFRateControl *self, REFIID iid, void **out) { return clock_query(&of_control(self)->face, iid, out); }
+static ULONG WINAPI control_reference(IMFRateControl *self) { return clock_reference(&of_control(self)->face); }
+static ULONG WINAPI control_release(IMFRateControl *self) { return clock_release(&of_control(self)->face); }
+
+static HRESULT WINAPI control_set(IMFRateControl *self, WINBOOL thin, float rate)
+{
+	presentation_clock *const clock = of_control(self);
+	HRESULT status;
+	if (thin)
+		return MF_E_THINNING_UNSUPPORTED;
+	if (!rate)
+		return MF_E_UNSUPPORTED_RATE;
+	EnterCriticalSection(&clock->lock);
+	{
+		const float before = clock->rate;
+		clock->rate = rate;
+		if (FAILED(status = make_change(clock, (change){CHANGES_RATE, 0, 0, rate}, clock->state)))
+			clock->rate = before;
+	}
+	LeaveCriticalSection(&clock->lock);
+	return status;
+}
+
+static HRESULT WINAPI control_get(IMFRateControl *self, WINBOOL *thin, float *rate)
+{
+	presentation_clock *const clock = of_control(self);
+	if (!rate)
+		return E_INVALIDARG;
+	if (thin)
+		*thin = FALSE;
+	EnterCriticalSection(&clock->lock);
+	*rate = clock->rate;
+	LeaveCriticalSection(&clock->lock);
+	return S_OK;
+}
+
+static IMFRateControlVtbl control_table = {control_query, control_reference, control_release, control_set, control_get};
+
+static HRESULT WINAPI timer_query(IMFTimer *self, REFIID iid, void **out) { return clock_query(&of_timer(self)->face, iid, out); }
+static ULONG WINAPI timer_reference(IMFTimer *self) { return clock_reference(&of_timer(self)->face); }
+static ULONG WINAPI timer_release(IMFTimer *self) { return clock_release(&of_timer(self)->face); }
