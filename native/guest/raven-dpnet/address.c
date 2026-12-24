@@ -190,3 +190,96 @@ static DWORD unescape(WCHAR *text)
 	*out = 0;
 	return (DWORD)(out - text);
 }
+
+static HRESULT read_part(address *self, const WCHAR *name, WCHAR *value)
+{
+	static const WCHAR *const identities[] = {DPNA_KEY_PROVIDER, DPNA_KEY_DEVICE, DPNA_KEY_PROGRAM, DPNA_KEY_APPLICATION_INSTANCE},
+		*const numbers[] = {DPNA_KEY_PORT, DPNA_KEY_BAUD, DPNA_KEY_TRAVERSALMODE, DPNA_KEY_PROCESSOR};
+	DWORD number = 0, index;
+	GUID identity;
+	unescape(value);
+	for (index = 0; index < 4; ++index)
+		if (!lstrcmpiW(name, identities[index])) {
+			if (!index && !lstrcmpiW(value, DPNA_VALUE_TCPIPPROVIDER))
+				identity = CLSID_DP8SP_TCPIP;
+			else if (FAILED(CLSIDFromString(value, &identity)))
+				return DPNERR_INVALIDURL;
+			return add(self, name, &identity, sizeof identity, DPNA_DATATYPE_GUID);
+		}
+	for (index = 0; index < 4; ++index)
+		if (!lstrcmpiW(name, numbers[index])) {
+			for (; *value; ++value) {
+				if (*value < '0' || *value > '9')
+					return DPNERR_INVALIDURL;
+				number = number * 10 + *value - '0';
+			}
+			return add(self, name, &number, sizeof number, DPNA_DATATYPE_DWORD);
+		}
+	return add(self, name, value, text_size(value), DPNA_DATATYPE_STRING);
+}
+
+static HRESULT parse(address *self, const WCHAR *text)
+{
+	const DWORD head = sizeof DPNA_HEADER / sizeof(WCHAR) - 1;
+	HRESULT status = DPN_OK;
+	WCHAR *copy, *at, *end;
+	DWORD index;
+	for (index = 0; index < head; ++index)
+		if ((text[index] | (text[index] >= 'A' && text[index] <= 'Z' ? 0x20 : 0)) != DPNA_HEADER[index])
+			return DPNERR_INVALIDURL;
+	if (text[head] == '/')
+		return DPNERR_INVALIDURL;
+	if (!(copy = copy_text(text + head)))
+		return DPNERR_OUTOFMEMORY;
+	clear(self);
+	for (at = copy; *at && *at != '#'; at = end) {
+		WCHAR *value = at, mark;
+		for (end = at; *end && *end != ';' && *end != '#'; ++end)
+			;
+		mark = *end;
+		*end = 0;
+		while (*value && *value != '=')
+			++value;
+		if (value == at || !*value || !value[1])
+			status = DPNERR_INVALIDURL;
+		else {
+			*value = 0;
+			status = read_part(self, at, value + 1);
+		}
+		if (FAILED(status))
+			break;
+		*end = mark;
+		if (mark == ';')
+			++end;
+	}
+	if (SUCCEEDED(status) && *at == '#' && at[1]) {
+		const DWORD size = unescape(at + 1);
+		if (!(self->user = make_room(size)))
+			status = DPNERR_OUTOFMEMORY;
+		else
+			for (self->user_size = size, index = 0; index < size; ++index)
+				self->user[index] = (BYTE)at[1 + index];
+	}
+	give_back(copy);
+	if (FAILED(status))
+		clear(self);
+	return status;
+}
+
+/* ---- IDirectPlay8Address ---- */
+
+static HRESULT query(address *self, REFIID iid, void **out)
+{
+	if (!out)
+		return DPNERR_INVALIDPOINTER;
+	if (same(iid, &IID_IUnknown) || same(iid, &IID_IDirectPlay8Address))
+		*out = &self->face;
+	else if (same(iid, &IID_IDirectPlay8AddressIP))
+		*out = &self->ip;
+	else {
+		*out = NULL;
+		return DPNERR_NOINTERFACE;
+	}
+	InterlockedIncrement(&self->references);
+	return DPN_OK;
+}
