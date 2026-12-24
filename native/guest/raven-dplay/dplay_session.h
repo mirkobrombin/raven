@@ -96,3 +96,93 @@ typedef struct envelope {
 } envelope;
 
 /* ---- a session ---- */
+
+/* A session that answered an enumeration. */
+typedef struct found_session {
+	struct found_session *next;
+	DPSESSIONDESC2 about;
+	WCHAR *name;
+	SOCKADDR_IN host;
+	DWORD heard;
+} found_session;
+
+/* A machine that joins, while the others learn about it. */
+typedef struct joiner {
+	struct joiner *next;
+	DWORD id, missing, deadline;
+	SOCKADDR_IN place;
+} joiner;
+
+/* A message that is too long to go at once, on its way out or in. */
+typedef struct parcel {
+	struct parcel *next;
+	GUID id;
+	SOCKADDR_IN place;
+	BYTE *bytes, *seen;
+	DWORD size, index, count, last;
+} parcel;
+
+typedef struct wire wire;
+typedef struct session session;
+
+/* One interface of a session; the ANSI and the Unicode ones share their table. */
+typedef struct {
+	IDirectPlay4 face;
+	session *owner;
+	BOOL narrow;
+} door;
+
+struct session {
+	door doors[2];
+	struct { IDirectPlay face; session *owner; } first;
+	LONG references;
+	CRITICAL_SECTION lock;
+
+	/* How to reach the network: no place means everywhere, and `asks` that the player has to be asked for one. */
+	BOOL ready, asks;
+	WCHAR place[256];
+	WORD port;
+	wire *net;
+
+	BOOL open, hosting, lost;
+	DPSESSIONDESC2 about;
+	WCHAR *name, *password;
+	member *members;
+	DWORD own, host, unique;
+	joiner *joiners;
+
+	envelope *inbox, **last;
+	DWORD sent;
+
+	found_session *found;
+	/* An enumeration that goes on in the background. */
+	BOOL looking;
+	GUID looked_for;
+	WCHAR *look_password;
+	DWORD look_flags, look_every, look_last;
+
+	/* A question to the host, one at a time: the command of the answer, and what came with it. */
+	CRITICAL_SECTION questions;
+	SOCKADDR_IN asked;
+	DWORD expects, answer;
+	HRESULT result;
+	HANDLE answered;
+	CONDITION_VARIABLE host_known;
+	/* The players of a session that is only looked at. */
+	BOOL visiting;
+	member *visited;
+
+	parcel *parcels, *arriving;
+	DWORD last_ping;
+};
+
+HRESULT make_session(REFIID iid, void **out);
+/* TCP/IP is the only provider there is; the player is asked for the place of the host when it is looked for. */
+HRESULT choose_provider(session *self, const GUID *provider);
+HRESULT query_session(session *self, REFIID iid, void **out);
+ULONG reference_session(session *self);
+ULONG release_session(session *self);
+void fill_first_table(session *self);
+void fill_tables(session *self);
+
+/* ---- roster.c: all under the lock ---- */
