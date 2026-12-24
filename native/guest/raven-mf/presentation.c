@@ -418,3 +418,94 @@ static element *element_of(presentation *self, IMFTopologyNode *wanted)
 	}
 	return NULL;
 }
+
+static HRESULT join(presentation *self, IMFTopologyNode *node, element *from)
+{
+	DWORD output, input;
+	for (output = 0; output < from->down_count; ++output) {
+		IMFTopologyNode *next;
+		element *to;
+		HRESULT status = IMFTopologyNode_GetOutput(node, output, &next, &input);
+		if (FAILED(status))
+			return MF_E_TOPO_UNSUPPORTED;
+		to = element_of(self, next);
+		IMFTopologyNode_Release(next);
+		if (!to || to->up)
+			return MF_E_TOPO_UNSUPPORTED;
+		from->down[output] = to;
+		to->up = from;
+		to->up_output = output;
+		to->input = input;
+	}
+	return S_OK;
+}
+
+static HRESULT for_nodes(presentation *self, HRESULT (*action)(presentation *, IMFTopologyNode *, element *))
+{
+	HRESULT status = S_OK;
+	WORD index;
+	for (index = 0; SUCCEEDED(status) && index < self->count; ++index) {
+		IMFTopologyNode *node;
+		if (SUCCEEDED(status = IMFTopology_GetNode(self->topology, index, &node))) {
+			status = action(self, node, &self->elements[index]);
+			IMFTopologyNode_Release(node);
+		}
+	}
+	return status;
+}
+
+/* Everything but a source has something above it. */
+static HRESULT check_joined(presentation *self, IMFTopologyNode *node, element *each)
+{
+	return each->up || each->kind == MF_TOPOLOGY_SOURCESTREAM_NODE ? S_OK : MF_E_TOPO_UNSUPPORTED;
+}
+
+static HRESULT bind_node(presentation *self, IMFTopologyNode *node, element *out)
+{
+	MF_TOPOLOGY_TYPE kind;
+	const HRESULT status = IMFTopologyNode_GetNodeType(node, &kind);
+	return FAILED(status) || kind != MF_TOPOLOGY_OUTPUT_NODE ? status : bind_output(node, &out->activate);
+}
+
+HRESULT make_presentation(IMFTopology *topology, BOOL resolved, mailbox *box, presentation **out)
+{
+	presentation *const self = LocalAlloc(LPTR, sizeof *self);
+	WORD count = 0;
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->box = box;
+	IMFTopology_GetTopologyID(topology, &self->id);
+	if (SUCCEEDED(status = MFCreateTopology(&self->topology)) && SUCCEEDED(status = IMFTopology_CloneFrom(self->topology, topology)))
+		status = IMFTopology_GetNodeCount(self->topology, &count);
+	if (SUCCEEDED(status) && !count)
+		status = MF_E_TOPO_UNSUPPORTED;
+	if (SUCCEEDED(status) && (!(self->elements = LocalAlloc(LPTR, count * sizeof *self->elements)) ||
+		!(self->origins = LocalAlloc(LPTR, count * sizeof *self->origins))))
+		status = E_OUTOFMEMORY;
+	if (SUCCEEDED(status)) {
+		self->count = count;
+		status = for_nodes(self, bind_node);
+	}
+	/* The loader's copy has the nodes in the same order. */
+	if (SUCCEEDED(status) && !resolved)
+		status = resolve(self);
+	if (SUCCEEDED(status) && SUCCEEDED(status = for_nodes(self, fill_element)))
+		status = for_nodes(self, join);
+	if (SUCCEEDED(status))
+		status = for_nodes(self, check_joined);
+	if (FAILED(status)) {
+		free_presentation(self);
+		return status;
+	}
+	*out = self;
+	return S_OK;
+}
+
+static void drop_listener(listener *ears)
+{
+	if (ears) {
+		stop_listening(ears);
+		release_listener(ears);
+	}
+}
