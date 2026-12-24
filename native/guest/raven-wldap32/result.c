@@ -305,3 +305,95 @@ static void **read_texts(part from, BOOL narrow)
 			break;
 	return made;
 }
+
+static ULONG parse_result(LDAP *ld, LDAPMessage *answer, ULONG *code, void **matched, void **said, void ***references, void ***controls, BOOLEAN free_it,
+	BOOL narrow)
+{
+	connection *const self = connection_of(ld);
+	const message *const result = result_in(answer);
+	ULONG status = LDAP_SUCCESS, found;
+	part rest, list;
+	if (matched)
+		*matched = NULL;
+	if (said)
+		*said = NULL;
+	if (references)
+		*references = NULL;
+	if (controls)
+		*controls = NULL;
+	if (!self || !answer)
+		return LDAP_PARAM_ERROR;
+	if (!result) {
+		status = LDAP_NO_RESULTS_RETURNED;
+	} else {
+		if ((found = read_result(self, result, &rest)) == LDAP_DECODING_ERROR)
+			status = found;
+		if (code)
+			*code = found;
+		if (!status && matched)
+			*matched = from_utf8(self->matched, -1, narrow);
+		if (!status && said)
+			*said = from_utf8(self->said, -1, narrow);
+		if (!status && references && take_part(&rest, 0xa3, &list))
+			*references = read_texts(list, narrow);
+		if (controls)
+			*controls = read_controls(&result->controls, narrow);
+	}
+	if (free_it)
+		ldap_msgfree(answer);
+	return report(self, status);
+}
+
+ULONG __cdecl ldap_parse_resultW(LDAP *ld, LDAPMessage *answer, ULONG *code, PWCHAR *matched, PWCHAR *said, PWCHAR **references, PLDAPControlW **controls,
+	BOOLEAN free_it)
+{
+	return parse_result(ld, answer, code, (void **)matched, (void **)said, (void ***)references, (void ***)controls, free_it, FALSE);
+}
+
+ULONG __cdecl ldap_parse_resultA(LDAP *ld, LDAPMessage *answer, ULONG *code, PCHAR *matched, PCHAR *said, PCHAR **references, PLDAPControlA **controls,
+	BOOLEAN free_it)
+{
+	return parse_result(ld, answer, code, (void **)matched, (void **)said, (void ***)references, (void ***)controls, free_it, TRUE);
+}
+
+static ULONG parse_extended(LDAP *ld, LDAPMessage *answer, void **identity, struct berval **data, BOOLEAN free_it, BOOL narrow)
+{
+	const message *const result = result_in(answer);
+	ULONG status = LDAP_SUCCESS;
+	part rest, found;
+	BYTE tag;
+	if (identity)
+		*identity = NULL;
+	if (data)
+		*data = NULL;
+	if (!ld || !answer)
+		return LDAP_PARAM_ERROR;
+	if (!result || result->public.lm_msgtype != LDAP_RES_EXTENDED || read_result(connection_of(ld), result, &rest) == LDAP_DECODING_ERROR)
+		status = LDAP_DECODING_ERROR;
+	while (!status && next_part(&rest, &tag, &found))
+		if (tag == 0x8a && identity)
+			*identity = shown_text(&found, narrow);
+		else if (tag == 0x8b && data)
+			*data = value_of(&found);
+	if (free_it)
+		ldap_msgfree(answer);
+	return report(connection_of(ld), status);
+}
+
+ULONG __cdecl ldap_parse_extended_resultW(LDAP *ld, LDAPMessage *answer, PWCHAR *identity, struct berval **data, BOOLEAN free_it)
+{
+	return parse_extended(ld, answer, (void **)identity, data, free_it, FALSE);
+}
+
+ULONG __cdecl ldap_parse_extended_resultA(LDAP *ld, LDAPMessage *answer, PCHAR *identity, struct berval **data, BOOLEAN free_it)
+{
+	return parse_extended(ld, answer, (void **)identity, data, free_it, TRUE);
+}
+
+ULONG __cdecl ldap_parse_referenceW(LDAP *ld, LDAPMessage *answer, PWCHAR **out)
+{
+	if (!ld || !answer || !out || answer->lm_msgtype != LDAP_RES_REFERRAL)
+		return LDAP_PARAM_ERROR;
+	*out = (PWCHAR *)read_texts(message_of(answer)->body, FALSE);
+	return report(connection_of(ld), *out ? LDAP_SUCCESS : LDAP_NO_MEMORY);
+}
