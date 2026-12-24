@@ -96,3 +96,101 @@ static IMFSampleVtbl face_table = {
 	face_GetSampleDuration, face_SetSampleDuration, face_GetBufferCount, face_GetBufferByIndex, face_ConvertToContiguousBuffer, face_AddBuffer,
 	face_RemoveBufferByIndex, face_RemoveAllBuffers, face_GetTotalLength, face_CopyToBuffer
 };
+
+FACE_OF(video_sample, IMFTrackedSample, tracked, query)
+
+static HRESULT WINAPI tracked_set(IMFTrackedSample *face, IMFAsyncCallback *tracker, IUnknown *state)
+{
+	video_sample *const self = of_tracked(face);
+	HRESULT status = S_OK;
+	if (!tracker)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (self->tracker)
+		status = MF_E_NOTACCEPTING;
+	else {
+		self->tracker = tracker;
+		IMFAsyncCallback_AddRef(tracker);
+		if ((self->state = state))
+			IUnknown_AddRef(state);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFTrackedSampleVtbl tracked_table = {tracked_query, tracked_reference, tracked_release, tracked_set};
+
+FACE_OF(video_sample, IMFDesiredSample, desired, query)
+
+static HRESULT WINAPI desired_get(IMFDesiredSample *face, LONGLONG *time, LONGLONG *duration)
+{
+	video_sample *const self = of_desired(face);
+	HRESULT status = MF_E_NOT_AVAILABLE;
+	if (!time || !duration)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	if (self->wanted) {
+		*time = self->time;
+		*duration = self->duration;
+		status = S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static void want(video_sample *self, BOOL wanted, LONGLONG time, LONGLONG duration)
+{
+	EnterCriticalSection(&self->lock);
+	self->wanted = wanted;
+	self->time = time;
+	self->duration = duration;
+	LeaveCriticalSection(&self->lock);
+}
+
+static void WINAPI desired_set(IMFDesiredSample *self, LONGLONG time, LONGLONG duration) { want(of_desired(self), TRUE, time, duration); }
+static void WINAPI desired_clear(IMFDesiredSample *self) { want(of_desired(self), FALSE, 0, 0); }
+
+static IMFDesiredSampleVtbl desired_table = {desired_query, desired_reference, desired_release, desired_get, desired_set, desired_clear};
+
+/* The buffer may be NULL. */
+static HRESULT make_sample(IMFMediaBuffer *buffer, IMFSample **out)
+{
+	video_sample *const self = LocalAlloc(LPTR, sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	if (FAILED(status = MFCreateSample(&self->inner))) {
+		LocalFree(self);
+		return status;
+	}
+	if ((buffer && FAILED(status = IMFSample_AddBuffer(self->inner, buffer))) ||
+		FAILED(status = IMFSample_QueryInterface(self->inner, &IID_IMFAttributes, (void **)&self->attributes))) {
+		IMFSample_Release(self->inner);
+		LocalFree(self);
+		return status;
+	}
+	self->face.lpVtbl = &face_table;
+	self->tracked.lpVtbl = &tracked_table;
+	self->desired.lpVtbl = &desired_table;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	*out = &self->face;
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI MFCreateVideoSampleFromSurface(IUnknown *surface, IMFSample **out)
+{
+	IMFMediaBuffer *buffer = NULL;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (surface && FAILED(status = MFCreateDXSurfaceBuffer(&IID_IDirect3DSurface9, surface, FALSE, &buffer)))
+		return status;
+	status = make_sample(buffer, out);
+	if (buffer)
+		IMFMediaBuffer_Release(buffer);
+	return status;
+}
+
+/* ---- the allocator ---- */
