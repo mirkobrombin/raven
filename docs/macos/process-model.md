@@ -4,6 +4,11 @@ Raven's guest does what Windows does in user mode; the host is the half kernel. 
 (`raven-bootstrap`) with ptrace, and the guest's x86 code runs on the host CPU. This document describes how the same boundary works on
 macOS, which parts are a stage, and the interface that will let `native/nt` stop depending on how guest code executes.
 
+**What is here and what is not.** The direction is one Hypervisor.framework VM per Windows process, without the Rosetta stage; that code
+is `native/hvf`, described in [hvf/README.md](hvf/README.md). Sections 2, 3, 5 and 6 record prototypes of the Rosetta stage and of its
+guest channel. Their code (`native/darwin`, `native/channel`, and the branch `e1-draft`) is not in this repository, so the tests they
+name cannot be run from it. Section 4 is the design of an interface, not applied.
+
 Status labels: **PROVEN** (a command and its output in this tree or the report), **INFERRED** (from what, missing check), **NOT
 verified**.
 
@@ -11,8 +16,8 @@ verified**.
 
 | Stage | Guest code runs as | Status |
 |---|---|---|
-| Rosetta stage (now) | a separate x86-64 Mach-O process, `raven-guest-bootstrap`, that Rosetta translates; the arm64 host controls it through its task port | approved as a stage only |
-| Final | Raven's own translator, in the host process or in a separate arm64 guest process; the choice waits on spike numbers | not started here |
+| Rosetta stage (dropped) | a separate x86-64 Mach-O process, `raven-guest-bootstrap`, that Rosetta translates; the arm64 host controls it through its task port | prototype only, not in this repository |
+| Final | Raven's own translator, whose code runs at EL0 of a Hypervisor.framework VM, one per Windows process | `native/translate`, `native/hvf` |
 
 Nothing in `native/channel` depends on how guest code executes. The Rosetta-specific parts are `native/darwin/task.*` (Mach task
 control), `guest_bootstrap.c`, `guest_switch.S` and `doorbell_stub.S`. Rosetta remains general-purpose only through macOS 27
@@ -266,8 +271,8 @@ marker (-1) the runtime writes before resuming; `service` keeps exactly that mea
    `bootstrap.S` objects must be byte-identical (`cmp`).
 2. The full Linux CTest suite (serial, parallel, seccomp shards) passes unchanged.
 3. Phase 2 (virtual interface) is measured with the call bench in both modes before and after; any change beyond noise blocks it.
-4. A macOS job builds `native/darwin` standalone (`cmake -S native/darwin`) and runs its tests until the top-level build splits by
-   host (stream A).
+4. A macOS job builds `native/hvf` standalone (`cmake -S native/hvf`, which builds `native/translate` too) and runs its tests until the
+   top-level build splits by host.
 
 ## 5. Measurements
 
