@@ -383,10 +383,10 @@ Of these, `prefetchw`, `lahf` and `sahf` are translated since (groups 6 and 7); 
 - DF is not in the context an exception would report, nor restored by anything but `popfq` and `cld` (NOT done).
 - A split lock costs microseconds and stops every vCPU; code that takes many would be slow (not measured on real software).
 - A #DE or an `int 0x29` is a fault exit; delivering it to the guest as an exception is the runtime's caller's work (NOT done here).
-- **Precise exception state (design item).** A #DE now shows the flags before the div, but a faulting memory access does not:
-  liveness does not count a load or store as a flag reader, so flags an earlier instruction defined and a later one redefines may
-  never be computed when the access faults. That predates this work and is not fixed by making every access a reader (too costly);
-  it belongs with a side table from host pc to guest state, which would also give the guest rip and the flags at a fault.
+- **Flags at a faulting memory access.** A #DE shows the flags before the div, but a faulting access does not show all of them:
+  liveness does not count a load or store as a flag reader, so flags an earlier instruction defined and a later one redefines are
+  never computed. Making every access a reader would be too costly. The rip, the registers and the flags something still reads are
+  exact ([translation.md](translation.md), "A guest access that faults").
 - The runtime's division reads a memory divisor through `GuestMemory::read`, as xsave does. An unmapped
   divisor faults in translated code first, since `divide` reads its source before any exit (the review confirmed it). But
   `Vm::read` throws on an operand that straddles two mappings, so a divisor across a mapping boundary that reaches the runtime's

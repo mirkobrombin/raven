@@ -12,7 +12,7 @@ Labels: **PROVEN** (command and output below), **INFERRED** (from what, and the 
 |---|---|
 | `native/hvf/vm.h`, `vm.cpp` | `Vm`: the process's VM (`hv_vm_create` with a 4 KiB IPA granule), guest RAM at IPA 1 GiB mapped once at stage 2, 4 KiB stage-1 tables for EL0 (TTBR0, 39-bit VA), the kernel in the upper half (TTBR1, all guest RAM in one 1 GiB block), EL0 mappings with host aliases, code maintenance |
 | `native/hvf/kernel.S` | EL1 vectors and the EL0 dispatcher |
-| `native/hvf/vcpu.h`, `vcpu.cpp` | `Vcpu`: a `translate::CodeRunner` that resumes a vCPU instead of calling the enter trampoline; system registers, mailbox, exits, write faults, `quiesce` |
+| `native/hvf/vcpu.h`, `vcpu.cpp` | `Vcpu`: a `translate::CodeRunner` that resumes a vCPU instead of calling the enter trampoline; system registers, mailbox, exits, write faults, guest accesses that fault (`on_fault`), `quiesce` |
 | `native/hvf/vm_process.h`, `vm_process.cpp` | `VmProcess` (a `GuestMemory`: images at their preferred base in guest memory, stacks and TEBs, code watched at stage 2) and `VmCodeCache` (a `CodeAllocator` in guest memory) |
 | `native/hvf/hvf_*_test.cpp` | The exit criteria below, the instruction cache test, the shared cache and code change tests |
 | `native/translate/translator.cpp` (`arm64ec_*`), `runtime.cpp` (`arm64ec_routines`, native stubs), `guest_memory.h` (`entry_thunk`) | The ARM64EC transitions between translated x64 and native code, and `movq` between general and XMM registers |
@@ -39,8 +39,8 @@ The host reads the reason from x0, does what `Runtime::run` always did (translat
 table, patch a chained branch), writes the next code into the mailbox and resumes the vCPU, which `eret`s to the dispatcher. EL0
 cannot `hvc` (it is UNDEFINED there), so svc then hvc is the shortest exit that keeps the dispatcher at EL0; a stage-2 fault on an
 unmapped IPA would exit directly but needs the host to decode the faulting access. Any other exception reports itself with `hvc #1`
-(from EL0) or `hvc #(0x10 + vector)`; `Vcpu` reads ESR_EL1, FAR_EL1 and ELR_EL1 and throws. Nothing in the kernel or the dispatcher
-touches x18.
+(from EL0) or `hvc #(0x10 + vector)`; `Vcpu` reads ESR_EL1, FAR_EL1 and ELR_EL1 and throws, unless it was a load or store at EL0 and
+`Vcpu::on_fault` takes it. Nothing in the kernel or the dispatcher touches x18.
 
 A vCPU starts in the kernel's return path (`raven_hvf_resume`, ELR_EL1 at the dispatcher, SPSR_EL1 EL0t), so the first entry takes the
 same path as every later one. System registers: MAIR_EL1 0xff (normal write-back), TCR_EL1 T0SZ = T1SZ = 25, 4 KiB granules, walks
@@ -691,21 +691,24 @@ The last argument is optional: a program that prints the thermal state (`NSProce
   sign extension is untested, as are the CHPE bounds checks, `Vm::set_access`'s range check and `arm64ec_routines`' refusal of other
   ranges (NOT verified). In-process
   (`TestProcess`) the stubs are never reached: no image there has ARM64EC code, and macOS owns x18.
-- **Code writes, further.** A store the syndrome does not describe (`stp`, writeback, LSE atomics on code) is retried without bound
+- **Code writes, further.** A store the syndrome does not describe (`stp`, writeback, LSE atomics on code, among them the probe before an
+  80-bit store across two pages or a 256-bit one) is retried without bound
   if other vCPUs keep translating its page again; emulating those needs decoding the instruction. Code written often pays about 12 us
   per write after each translation; a per-page policy (stop translating a page that keeps being written, or emulate its stores
   always) is open.
 - **A store into its own block.** The storing vCPU runs the rest of the dropped block (hvf_same_block_test, which passes only on the gap's line). Closing it
   means ending the block at such a store: emulate the store in the host and resume through the dispatcher at the next x64
-  instruction, which needs a map from host PCs back to guest addresses the translator does not keep yet.
+  instruction, which `Runtime::guest_instruction` now gives.
 - **Smaller gaps in the write path.** Faults are keyed on the guest virtual address, so a page mapped at two addresses would be watched
   under one only (no aliases exist here). A translation retried after a concurrent store leaves its first copy in the cache until a
   reset. `VmProcess` holds plain pointers to attached runtimes: detach before a runtime goes. Kicks from `quiesce` call
   the kicked vCPU's `on_cancel`, which is meant for forced exits of any origin.
 - **Lookup publication without FEAT_LSE2.** The 16-byte STP and LDP are single-copy atomic only with FEAT_LSE2 (present on the M5); a
   Linux arm64 host without it needs a sequence number or acquire loads in the lookup path.
-- **Page faults from translated code** in general: any fault at EL0 ends the run with an exception today. They should become
-  `GuestStop::fault` with FaultKind and access, from ESR_EL1 and FAR_EL1.
+- **Page faults from translated code.** With `Vcpu::on_fault` calling `Runtime::Thread::leave_at_fault`, a load or store at EL0 that
+  stage 1 or stage 2 refuses ends the run with `ExitReason::memory_fault` at its x64 instruction, and the vCPU goes on with the next call
+  (PROVEN: `hvf_memory_fault`; what is exact and what is not is in [translation.md](../translation.md)). Nobody connects the two outside
+  that test yet, nor makes a Windows exception of the exit, nor passes on whether the access was a read or a write (ESR_EL1's WnR).
 - **Multithreading, further.** One mutex serializes all host-side runtime work: misses on different blocks wait for each other. Fine at
   these miss rates; a startup with many threads translating at once would want finer locking. Threads are added and removed by hand
   (`add_thread`, `remove_thread` before the `Vcpu` goes); the engine's `new_thread` (section 4) will own that.

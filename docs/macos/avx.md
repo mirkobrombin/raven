@@ -153,9 +153,10 @@ that xsave has the same is INFERRED from the SDM.
   needs write access and changes nothing even with another thread writing), then stores. PROVEN by `hvf_avx_fault` in a vCPU, with
   the operand straddling an unmapped page: `vaddps ymm1, ymm1, [rax]` and `vfmadd231ps ymm1, ymm2, [rax]` with the low half
   unmapped leave every upper half as it was, `vmovups [rax], ymm1` with the upper half unmapped writes no byte. Before the fix
-  (test `9a1bfce5`) all three failed: `an upper half changed before the fault`, `memory was written before the fault`. Not covered:
-  the low halves (host registers, not stored on a guest fault, so not observable this way), this process (a host fault ends it), and
-  a 16-byte SSE store that crosses a page (an Arm store may then be partly performed; not probed).
+  (test `9a1bfce5`) all three failed: `an upper half changed before the fault`, `memory was written before the fault`. The low halves,
+  this process and 16-byte SSE stores across a page are covered since by `translate_memory_fault` and `hvf_memory_fault`, which compare
+  all registers and memory ([translation.md](translation.md)). An Arm store that crosses a page may be partly performed before it faults;
+  on the M5 none was.
 - **ARM64EC.** The ARM64EC ABI page (learn.microsoft.com/en-us/windows/arm/arm64ec-abi, 2025-11-06) maps registers through the x64
   `CONTEXT` and says "x13, x14, x23, x24, x28, and v16 through v31 have no representation and, thus, can't be used in Arm64EC"; it
   says nothing of YMM or AVX. Microsoft's x64 calling convention page (2025-03-19) says "When present, the upper portions of
@@ -231,7 +232,8 @@ that xsave has the same is INFERRED from the SDM.
   mask are as they were. The rule is the SDM's (a gather may complete some elements before a fault and records them by clearing
   their mask elements, so it can restart): INFERRED from the SDM, not run on an x86 CPU (the bench has no faulting gather with a
   signal handler). Only the upper halves can be checked: a guest exception ends the run without storing v0-v15, so elements
-  gathered into a low half stay in the vCPU (NOT verified there). PROVEN that the test catches the class: with the per-element
+  gathered into a low half stay in the vCPU (not seen by this test; `hvf_memory_fault` checks since that a gather run again after its
+  fault ends with the registers of one that did not fault, low halves included). PROVEN that the test catches the class: with the per-element
   mask clear removed it fails 3 scenarios (dd, dq and qq at 256 bits, last element), with it 0. Legacy maskmovdqu has the same
   masked-off and selected scenarios (`7ef2b9d4`, failing before `84a7c0a3`).
 - **Variable shift counts** (`4e231858`): the `shift counts` family gives every variable shift, d and q, register and memory
@@ -402,7 +404,7 @@ port (NOT verified).
   `960 VEX instructions, 960 translated (100.0%)` (PROVEN, `x86_decoder_test`).
 - **The 16-bit tzcnt and lzcnt** are not translated. Notepad++ has 17 tzcnt and lzcnt, all 32-bit, all translated (PROVEN,
   llvm-objdump and `x86_decoder_test`).
-- **A gather that faults after some elements** is not tested (see Tests); nor are 32-bit addresses or fs/gs with VSIB, nor a
+- **Not tested for gathers:** 32-bit addresses or fs/gs with VSIB, nor is there a
   test that would have caught the 128-bit vpgatherdq count (index bits beyond the elements pointing at an unmapped page).
 - **xrstor** now reads everything before writing the state; whether x86 leaves the state unchanged when the YMM area faults was
   not checked (NOT verified).

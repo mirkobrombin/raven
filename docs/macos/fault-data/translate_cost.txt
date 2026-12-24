@@ -1,0 +1,126 @@
+translate_cost notepad++.exe 1, MacBook Air M5, 25 rounds, base = d8817078, table = after the changes of translation.md
+round 1, load average 47.30
+base hardware run 0: 1458.5 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1551.4 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1545.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1819.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 2, load average 50.00
+base hardware run 0: 1437.1 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1567.4 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1564.3 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1765.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 3, load average 50.00
+base hardware run 0: 1418.8 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1635.2 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1619.1 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1839.0 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 4, load average 49.12
+base hardware run 0: 1432.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1596.7 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1608.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1804.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 5, load average 45.99
+base hardware run 0: 1412.7 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1575.8 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1600.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1908.0 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 6, load average 45.99
+base hardware run 0: 1432.0 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1544.2 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1495.6 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1795.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 7, load average 43.19
+base hardware run 0: 1484.1 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1579.8 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1577.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1812.1 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 8, load average 43.19
+base hardware run 0: 1467.7 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1546.5 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1534.4 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1703.0 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 9, load average 40.85
+base hardware run 0: 1396.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1588.2 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1483.9 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1623.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 10, load average 40.85
+base hardware run 0: 1266.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1312.0 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1581.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1605.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 11, load average 40.46
+base hardware run 0: 1245.5 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1400.4 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1514.7 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1821.8 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 12, load average 40.46
+base hardware run 0: 1472.4 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1566.8 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1575.2 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1803.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 13, load average 38.02
+base hardware run 0: 1500.4 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1531.0 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1591.4 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1826.3 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 14, load average 38.02
+base hardware run 0: 1457.6 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1624.8 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1530.6 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1719.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 15, load average 36.74
+base hardware run 0: 1423.2 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1612.6 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1571.2 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1810.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 16, load average 36.44
+base hardware run 0: 1415.1 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1554.4 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1601.4 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1872.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 17, load average 36.44
+base hardware run 0: 1423.1 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1555.4 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1598.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1822.7 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 18, load average 34.24
+base hardware run 0: 1431.8 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1568.1 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1587.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1806.4 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 19, load average 34.24
+base hardware run 0: 1411.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1568.6 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1568.6 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1804.1 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 20, load average 35.10
+base hardware run 0: 1454.0 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1594.8 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1582.9 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1801.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 21, load average 35.10
+base hardware run 0: 1487.4 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1647.7 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1622.8 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1913.2 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 22, load average 41.82
+base hardware run 0: 1425.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1603.7 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1570.0 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1791.3 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 23, load average 41.82
+base hardware run 0: 1415.4 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1569.1 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1573.5 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1817.9 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 24, load average 47.60
+base hardware run 0: 1429.4 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1607.3 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1563.4 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1829.1 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins
+round 25, load average 47.60
+base hardware run 0: 1424.3 ns per block, 342238 blocks, 1223745 instructions, 6452014 host words, 0 bytes of origins
+base rcpc run 0: 1591.7 ns per block, 342238 blocks, 1223745 instructions, 8270794 host words, 0 bytes of origins
+table hardware run 0: 1579.1 ns per block, 342238 blocks, 1223745 instructions, 6452535 host words, 2725409 bytes of origins
+table rcpc run 0: 1821.5 ns per block, 342238 blocks, 1223745 instructions, 9055368 host words, 3599862 bytes of origins

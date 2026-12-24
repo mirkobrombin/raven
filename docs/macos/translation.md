@@ -528,6 +528,87 @@ The oracle test found two places where Rosetta differs from the SDM, Bochs and Q
   cases without `lock` across 16 bytes compare them all; the others compare ZF.
 - **A 32-bit `cmpxchg` that succeeds** clears the upper half of RAX under Rosetta, and leaves it on x86.
 
+## A guest access that faults
+
+A load or store of translated code that finds no memory, or memory it may not use that way, must reach the guest as an exception at the
+x64 instruction, with the registers as they were before it. Each block therefore carries its origins.
+
+- **The table.** `TranslatedBlock::origins` gives every host word its x64 instruction and says where the guest's registers are while
+  the word runs (`Origin::State`):
+  - in their host registers, C as CF or as its inverse;
+  - in `CpuState`, between x87 instructions that call the guest core one after the other;
+  - in the fast form of an x87 run, where nothing has happened yet as far as `CpuState` and guest memory show. The thread goes on at the
+    run's other form, which faults again at the right instruction.
+- **Encoding.** Ranges of words, each with its length, its state and the distance to the instruction before, as variable-length
+  integers. The translation cache stores them with the block, and `load_cache` stops at a block whose ranges do not cover its code. A
+  cut file loads the blocks before the cut. Nothing checks a file's contents beyond that: a flipped bit can give a wrong rip as it can
+  give wrong code.
+- **In the guest core** the program counter says nothing about the x64 instruction, and the core keeps values of its own in
+  callee-saved registers. So the way in stores all sixteen general registers, not only those the core may change, and the call's return
+  address goes to `CpuState::core_return`.
+- **Dropped blocks stay in the table.** A guest thread may still be in one: a store that rewrites code drops its own block.
+- **The way out.** Whoever learns of the fault calls `Runtime::Thread::leave_at_fault` with the host registers and the address: a signal
+  handler, or `Vcpu::on_fault`. The run then ends through the exit trampoline with `ExitReason::memory_fault`, rip at the instruction and
+  `exit_info` the address the CPU gave. `RunResult::rsp` has the guest's RSP, which `CpuState` loses when `Runtime::call` puts the
+  caller's back. `Runtime::guest_instruction` finds the x64 instruction of any host address.
+
+What the guest looks like then, compared with the state before the instruction:
+
+- General registers, XMM, YMM, MXCSR, the x87 state and memory are the same. Going on at rip once the page is accessible leaves what a
+  run without a fault leaves. A store in two parts across two pages (80 bits, 256 bits) asks for write access to the second page before it
+  writes the first part.
+- The address is in the operand and on a page that faulted, but not always the first such byte: a 256-bit load takes its upper half
+  first and a 256-bit store asks for its first and its last byte before it writes, so it can be up to 30 bytes further on.
+- **Flags no instruction reads before another sets them are not computed**, so they may have any value. Going on is still right, and a
+  handler that prints or edits EFLAGS sees them wrong. Computing them at every access would undo the liveness pass.
+- A `rep` string instruction and a gather keep the elements done, with RCX, RSI, RDI or the mask to match, as on x86.
+- `fnstenv` and `fnsave` may have stored part of their operand, and store it again.
+
+PROVEN by `translate_memory_fault` (in this process, under each memory ordering) and `hvf_memory_fault` (in a vCPU, stage 1 and stage 2
+faults): one instruction of each of 2824 shapes in the decoder's corpus, with its operand on an unreadable page, on a read-only one and
+across two pages, after code that leaves C in either form. 12805 runs faulted in this process under each ordering, 12421 more with every
+block out of a cache file, and in the vCPU 12805 at stage 2 and 12820 at stage 1, no failure. With one line of the translator, the runtime
+or the vCPU undone the tests fail, for all but one of the 27 changes in `fault-data/mutations.txt`; that one changes nothing a fault can
+see. No x86 CPU ran these cases: that the state before the instruction is what x86 shows is INFERRED from the SDM (faults are reported
+before the instruction executes).
+
+The work found six defects in the code before it, all fixed with it:
+
+- `cmp` with a small immediate whose flags nothing reads wrote the host's stack pointer;
+- `push rsp` was an illegal instruction with `hardware` ordering, a vCPU's;
+- `push`, `pop`, `leave`, `call`, `adc`, `sbb`, `rcl`, `rcr` and `frstor` had moved RSP, changed CF or loaded x87 state before an access
+  that faulted;
+- `push`, `pop`, `call`, `ret` and `leave` with an RSP that is not a multiple of 8 faulted under `rcpc`, for want of the alignment check;
+- `fstp` of 80 bits across two pages wrote 8 bytes before the other 2 faulted. An x87 run that loads what it stores would then have gone
+  on with a half written number;
+- `lock adc` and `lock sbb` lost CF when their compare and swap found another value and the next one faulted.
+
+**What it costs** (`fault-data/translate_cost.cpp` over `notepad++.exe`, CPU time, median of 25 rounds that alternate the two builds,
+`fault-data/translate_cost.txt`; MacBook Air M5 in use, load average 34 to 50):
+
+| Ordering | ns per block before | after | origins | host words per x64 instruction |
+|---|---|---|---|---|
+| `hardware` | 1429 (sd 57) | 1575 (sd 35), 1.10 times | 2.2 bytes per x64 instruction | 5.27, unchanged |
+| `rcpc` | 1569 (sd 70) | 1810 (sd 71), 1.15 times | 2.9 bytes per x64 instruction | 6.76 before, 7.40 after |
+
+- The extra words under `rcpc` are the alignment checks of `push` and `pop`, not the table. The cache file `translate_bench` writes for
+  that image under `rcpc` grows from 41.8 to 49.6 MiB.
+- Translated code runs as fast as before: the fastest of 30 runs of seven workloads is within 1.2% (`fault-data/workloads.txt`, `ldot`
+  and `lpoly` in a vCPU, whose core calls store more registers now, and four under `rcpc` in this process among them). The medians differ
+  by up to 23% either way with the machine's load, so a smaller change would not show.
+
+Not covered:
+
+- Accesses the runtime makes itself (split locks, `xsave` and `xrstor`, the slow division, x87 instructions it runs): `CpuState::rip` is
+  right, but a bad address is an error of the host.
+- Native thunks and ARM64EC stubs that read or write the guest's stack: `leave_at_fault` returns false.
+- `prefetch` hints, `nop` with a memory operand, and `rcl` or `rcr` of 8 or 16 bits by an immediate that rotates all the way round have no
+  host access. x86 would fault on the last. A bit test touches the byte with the bit alone, `fldenv` skips the last fields and a shift
+  by a CL of 0 does nothing, where x86 may fault.
+- Whether the access was a read or a write, which an access violation needs: a vCPU's syndrome has it (ESR_EL1's WnR), and nothing passes
+  it on or tests it.
+- Turning the exit into a Windows exception.
+
 ## Memory ordering (TSO)
 
 `TranslatorOptions::ordering` picks how ordered accesses are emitted, and `TranslationStats` counts every barrier and ordered access:
@@ -540,7 +621,8 @@ The oracle test found two places where Rosetta differs from the SDM, Bochs and Q
 
 - **Alignment.** LDAPR and STLR fault on a misaligned address; x86 does not. The oracle test crashed on exactly this before the fix
   (PROVEN, `semantics_test_failing.txt`). Every ordered access wider than a byte now tests its alignment and takes an out-of-line
-  `ldr`/`str` plus barrier when misaligned. That costs two instructions per access: 295,921 checks across Notepad++'s code.
+  `ldr`/`str` plus barrier when misaligned, `push` and `pop` included. That costs two instructions per access: 415,083 checks across
+  Notepad++'s code (`translate_bench`, before `push` and `pop` 278,980).
 - **Stack accesses** can skip ordering with `order_stack = false`. It is off by default because another thread may read a stack it
   was handed a pointer into.
 - **Locked operations** use LSE atomics with acquire and release semantics (`casal`, `ldaddal`, `swpal`). A split lock, meaning a
@@ -558,7 +640,8 @@ The spikes in `spikes/results/litmus_*` give two branches:
 **The hardware TSO bit is not needed.**
 
 - On the N2, LDAPR/STLR runs within 2% of plain accesses on all four workloads (PROVEN, run 44287829572). The largest
-  difference is FNV-1a at 1.7%, inside the run-to-run spread.
+  difference is FNV-1a at 1.7%, inside the run-to-run spread. `push` and `pop` had no alignment check then; with it the N2 was not
+  measured.
 - `rcpc` therefore stays the default, both in-process and in a VM.
 - On the M5, the earlier macOS run measured 38% on entry.c. A quiet re-measure is pending, so the M5 cost is NOT verified as final.
 - The cross-architecture entitlement is kept for mapping guest memory below 4 GB, not for TSO. That is the project's position for
