@@ -35,6 +35,26 @@ std::vector<IconEntry> decode_icon_group(std::span<const uint8_t> bytes)
 	return entries;
 }
 
+std::vector<IconEntry> decode_cursor_group(std::span<const uint8_t> bytes)
+{
+	if (bytes.size() < 6 || number(bytes, 0, 2) || number(bytes, 2, 2) != 2)
+		throw std::runtime_error("invalid cursor group header");
+	const size_t count = number(bytes, 4, 2);
+	if (!count || bytes.size() < 6 + count * 14)
+		throw std::runtime_error("truncated or empty cursor group");
+	std::vector<IconEntry> entries;
+	entries.reserve(count);
+	for (size_t index = 0; index < count; ++index) {
+		const size_t offset = 6 + index * 14;
+		const auto width = number(bytes, offset, 2), height = number(bytes, offset + 2, 2) / 2, size = number(bytes, offset + 8, 4);
+		const auto id = uint16_t(number(bytes, offset + 12, 2));
+		if (!size || !id)
+			throw std::runtime_error("invalid cursor group entry");
+		entries.push_back({width ? width : 256, height ? height : 256, uint16_t(number(bytes, offset + 6, 2)), size, id});
+	}
+	return entries;
+}
+
 uint16_t lookup_icon(std::span<const IconEntry> entries, uint32_t width, uint32_t height,
 	IconDisplay display, bool monochrome)
 {

@@ -21,6 +21,8 @@ struct IconDisplay {
 };
 
 std::vector<IconEntry> decode_icon_group(std::span<const uint8_t> bytes);
+// A group of cursors names its pictures the same way, with their sizes in words and the height counting both masks.
+std::vector<IconEntry> decode_cursor_group(std::span<const uint8_t> bytes);
 // Measured Wine reference policy; the documented size preference differs.
 uint16_t lookup_icon(std::span<const IconEntry> entries, uint32_t width, uint32_t height,
 	IconDisplay display, bool monochrome);
