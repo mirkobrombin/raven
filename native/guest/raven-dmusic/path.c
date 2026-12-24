@@ -227,3 +227,64 @@ typedef struct {
 } config;
 
 static IUnknownVtbl config_table = {IDENTITY(IUnknown)};
+
+static HRESULT load_config(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	config *const mine = (config *)self;
+	chunk ports, port, part, buffer;
+	DWORD at = 0, last = 0;
+	(void)loader;
+	if (whole->type != DMUS_FOURCC_AUDIOPATH_FORM)
+		return DMUS_E_DESCEND_CHUNK_FAIL;
+	if (!find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_PORTCONFIGS_LIST, &ports))
+		return S_OK;
+	while (next_chunk(&ports, &at, &port)) {
+		DMUS_IO_PORTCONFIG_HEADER about;
+		DWORD inside = 0;
+		if (port.type != DMUS_FOURCC_PORTCONFIG_LIST || !find_chunk(&port, DMUS_FOURCC_PORTCONFIG_ITEM, 0, &part))
+			continue;
+		read_struct(&part, &about, sizeof about);
+		last = max(last, about.dwPChannelBase + about.dwPChannelCount);
+		if (!find_chunk(&port, FOURCC_LIST, DMUS_FOURCC_DSBUFFER_LIST, &part))
+			continue;
+		while (next_chunk(&part, &inside, &buffer)) {
+			chunk described;
+			DWORD flags[2] = {0};
+			if (buffer.type != DMUS_FOURCC_DSBC_FORM || !find_chunk(&buffer, DMUS_FOURCC_DSBD_CHUNK, 0, &described))
+				continue;
+			read_struct(&described, flags, sizeof flags);
+			if (flags[0] & DSBCAPS_CTRL3D)
+				mine->type = DMUS_APATH_DYNAMIC_3D;
+		}
+	}
+	mine->channels = min(max(last, 16u), 1024u);
+	return S_OK;
+}
+
+static const IID *const config_faces[] = {&IID_IUnknown, NULL};
+static const kind config_kind = {&CLSID_DirectMusicAudioPathConfig, config_faces, load_config, NULL, NULL};
+
+HRESULT new_config(REFIID iid, void **out)
+{
+	config *const made = new_thing(sizeof *made, &config_kind, &config_table);
+	if (made) {
+		made->type = DMUS_APATH_DYNAMIC_STEREO;
+		made->channels = 16;
+	}
+	return hand_out(made, iid, out);
+}
+
+void read_config(IUnknown *face, DWORD *type, DWORD *channels)
+{
+	const config *mine;
+	const segment *const from = segment_of(face);
+	IUnknown *own = NULL;
+	if (from && from->config)
+		face = from->config;
+	/* Another interface of the object may have been handed over. */
+	if (face && SUCCEEDED(IUnknown_QueryInterface(face, &IID_IUnknown, (void **)&own)))
+		IUnknown_Release(own);
+	mine = known(own, &config_kind);
+	*type = mine ? mine->type : DMUS_APATH_DYNAMIC_STEREO;
+	*channels = mine ? mine->channels : 16;
+}
