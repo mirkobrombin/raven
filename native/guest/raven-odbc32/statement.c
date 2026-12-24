@@ -282,3 +282,70 @@ SQLRETURN SQL_API SQLCancel(SQLHSTMT given)
 		self->progress = self->prepared ? PREPARED : ALLOCATED;
 	return result;
 }
+
+SQLRETURN SQL_API SQLCancelHandle(SQLSMALLINT kind, SQLHANDLE given)
+{
+	handle *const self = given;
+	if (kind == SQL_HANDLE_STMT)
+		return SQLCancel(given);
+	if (!self || self->mark != HANDLE_MARK || self->kind != kind)
+		return SQL_INVALID_HANDLE;
+	if (kind != SQL_HANDLE_DBC)
+		return fail(self, BAD_TYPE);
+	if (!self->driver)
+		return fail(self, SEQUENCE);
+	if (!HAS(self->driver, SQLCancelHandle))
+		return fail(self, NO_FUNCTION);
+	return CALL(self->driver, SQLCancelHandle)(kind, self->real);
+}
+
+SQLRETURN SQL_API SQLCompleteAsync(SQLSMALLINT kind, SQLHANDLE given, RETCODE *result)
+{
+	handle *const self = enter(given, kind);
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (kind != SQL_HANDLE_DBC && kind != SQL_HANDLE_STMT)
+		return fail(self, BAD_TYPE);
+	if (!result)
+		return fail(self, BAD_NULL);
+	if (!self->driver || !HAS(self->driver, SQLCompleteAsync))
+		return fail(self, NO_FUNCTION);
+	return leave(self, CALL(self->driver, SQLCompleteAsync)(kind, self->real, result));
+}
+
+/* ---- transactions ---- */
+
+static SQLRETURN end_transaction(connection *self, SQLSMALLINT how)
+{
+	driver *const what = self->base.driver;
+	if (HAS(what, SQLEndTran))
+		return leave(&self->base, CALL(what, SQLEndTran)(SQL_HANDLE_DBC, self->base.real, how));
+	if (HAS(what, SQLTransact))
+		return leave(&self->base, CALL(what, SQLTransact)(SQL_NULL_HENV, self->base.real, (SQLUSMALLINT)how));
+	return fail(&self->base, NO_FUNCTION);
+}
+
+SQLRETURN SQL_API SQLEndTran(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT how)
+{
+	handle *const self = enter(given, kind);
+	SQLRETURN result = SQL_SUCCESS;
+	connection *line;
+	if (!self)
+		return SQL_INVALID_HANDLE;
+	if (how != SQL_COMMIT && how != SQL_ROLLBACK)
+		return fail(self, BAD_VALUE);
+	if (kind == SQL_HANDLE_DBC)
+		return ((connection *)self)->connected ? end_transaction((connection *)self, how) : fail(self, NOT_CONNECTED);
+	if (kind != SQL_HANDLE_ENV)
+		return fail(self, BAD_TYPE);
+	/* All the connections of the environment; the worst answer is the one that counts. */
+	for (line = ((environment *)self)->connections; line; line = line->next)
+		if (line->connected && !SQL_SUCCEEDED(end_transaction(line, how)))
+			result = SQL_ERROR;
+	return leave(self, result);
+}
+
+SQLRETURN SQL_API SQLTransact(SQLHENV env, SQLHDBC given, SQLUSMALLINT how)
+{
+	return given ? SQLEndTran(SQL_HANDLE_DBC, given, (SQLSMALLINT)how) : SQLEndTran(SQL_HANDLE_ENV, env, (SQLSMALLINT)how);
+}
