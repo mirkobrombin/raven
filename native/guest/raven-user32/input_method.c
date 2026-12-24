@@ -261,3 +261,48 @@ HWND WINAPI ImmGetDefaultIMEWnd(HWND window)
 		mine->window = CreateWindowExW(0, L"IME", L"Default IME", WS_POPUP | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, 0, 0, NULL, NULL, User32Instance, NULL);
 	return mine->window;
 }
+
+/* DefWindowProc for the messages of input methods. */
+LRESULT WINAPI input_fallback(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	thread_input *const mine = this_input(FALSE);
+	HWND shown;
+	switch (message) {
+	case WM_IME_CHAR:
+		if (!IsWindowUnicode(window)) {
+			const char bytes[2] = {HIBYTE(wparam) ? HIBYTE(wparam) : LOBYTE(wparam), LOBYTE(wparam)};
+			WCHAR made;
+			if (MultiByteToWideChar(CP_ACP, 0, bytes, HIBYTE(wparam) ? 2 : 1, &made, 1))
+				wparam = made;
+		}
+		PostMessageW(window, WM_CHAR, wparam, 1);
+		return 0;
+	case WM_IME_KEYDOWN:
+		PostMessageW(window, WM_KEYDOWN, wparam, lparam);
+		return 0;
+	case WM_IME_KEYUP:
+		PostMessageW(window, WM_KEYUP, wparam, lparam);
+		return 0;
+	case WM_IME_REQUEST:
+		return 0;
+	case WM_IME_SETCONTEXT:
+	case WM_IME_NOTIFY:
+		/* Nothing to say to a window that does not exist yet. */
+		if (!mine || !mine->window)
+			return 0;
+	}
+	shown = ImmGetDefaultIMEWnd(window);
+	return shown && shown != window ? SendMessageW(shown, message, wparam, lparam) : 0;
+}
+
+BOOL WINAPI ImmIsUIMessageW(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (!is_input_message(message) || message == WM_IME_CHAR || message == WM_IME_REQUEST || message == WM_IME_KEYDOWN || message == WM_IME_KEYUP ||
+		message == WM_IME_CONTROL)
+		return FALSE;
+	if (window)
+		SendMessageW(window, message, wparam, lparam);
+	return TRUE;
+}
+
+BOOL WINAPI ImmIsUIMessageA(HWND window, UINT message, WPARAM wparam, LPARAM lparam) { return ImmIsUIMessageW(window, message, wparam, lparam); }
