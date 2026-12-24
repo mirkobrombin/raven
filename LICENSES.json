@@ -208,6 +208,7 @@
         "native/guest/raven-dmusic/dls.c",
         "native/guest/raven-dmusic/engine.c",
         "native/guest/raven-dmusic/graph.c",
+        "native/guest/raven-dmusic/guide.c",
         "native/guest/raven-dmusic/midi_file.c",
         "native/guest/raven-dmusic/music.h",
         "native/guest/raven-dmusic/notes.c",
