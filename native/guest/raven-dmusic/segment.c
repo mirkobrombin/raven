@@ -347,3 +347,97 @@ static IDirectMusicSegment8Vtbl segment_table = {IDENTITY(IDirectMusicSegment8),
 	segment_set_loop, segment_loop, segment_channels, segment_config, segment_path_config, segment_compose, segment_download, segment_unload};
 
 /* ---- files ---- */
+
+static void empty_segment(segment *self)
+{
+	while (self->count) {
+		IDirectMusicTrack_Release(self->tracks[self->count - 1].track);
+		--self->count;
+	}
+	LocalFree(self->tracks);
+	self->tracks = NULL;
+	if (self->graph)
+		IDirectMusicGraph_Release(self->graph);
+	self->graph = NULL;
+	if (self->config)
+		IUnknown_Release(self->config);
+	self->config = NULL;
+}
+
+static HRESULT load_track(segment *self, const chunk *form, IDirectMusicLoader *loader)
+{
+	DMUS_IO_TRACK_EXTRAS_HEADER extras = {0};
+	DMUS_IO_TRACK_HEADER header;
+	IDirectMusicTrack *track;
+	IPersistStream *persist;
+	IStream *stream;
+	chunk part, body;
+	DWORD at = 0;
+	HRESULT status;
+	if (!find_chunk(form, DMUS_FOURCC_TRACK_CHUNK, 0, &part))
+		return DMUS_E_TRACK_HDR_NOT_FIRST_CK;
+	read_struct(&part, &header, sizeof header);
+	extras.dwFlags = DMUS_TRACKCONFIG_DEFAULT;
+	if (find_chunk(form, DMUS_FOURCC_TRACK_EXTRAS_CHUNK, 0, &part))
+		read_struct(&part, &extras, sizeof extras);
+	/* The header names the chunk with the contents, by its own name or by the type of a list. */
+	while (next_chunk(form, &at, &body))
+		if (header.ckid ? body.name == header.ckid && !body.type : body.type == header.fccType)
+			break;
+	if (header.ckid ? body.name != header.ckid : body.type != header.fccType)
+		return DMUS_E_INVALID_TRACK_HDR;
+	if (FAILED(status = make(&header.guidClassID, &IID_IDirectMusicTrack, (void **)&track)) &&
+		FAILED(status = CoCreateInstance(&header.guidClassID, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectMusicTrack, (void **)&track)))
+		return status;
+	if (SUCCEEDED(status = IDirectMusicTrack_QueryInterface(track, &IID_IPersistStream, (void **)&persist))) {
+		/* The chunk starts before its data, a list 4 bytes earlier than another one. */
+		const DWORD ahead = body.type ? 12 : 8;
+		if (SUCCEEDED(status = new_stream(body.data - ahead, body.size + ahead, loader, &stream))) {
+			status = IPersistStream_Load(persist, stream);
+			IStream_Release(stream);
+		}
+		IPersistStream_Release(persist);
+	}
+	if (SUCCEEDED(status))
+		status = add_track(self, track, header.dwGroup ? header.dwGroup : 1, extras.dwFlags);
+	IDirectMusicTrack_Release(track);
+	return status;
+}
+
+static HRESULT load_segment(thing *self, const chunk *whole, IDirectMusicLoader *loader)
+{
+	segment *const mine = (segment *)self;
+	DMUS_IO_SEGMENT_HEADER header;
+	chunk part, tracks;
+	DWORD at = 0;
+	HRESULT result = S_OK;
+	if (whole->name == mmioFOURCC('M', 'T', 'h', 'd')) {
+		empty_segment(mine);
+		return load_midi(mine, whole->data, whole->size);
+	}
+	if (whole->type == mmioFOURCC('W', 'A', 'V', 'E')) {
+		empty_segment(mine);
+		return load_wave(mine, whole);
+	}
+	if (whole->type != DMUS_FOURCC_SEGMENT_FORM || !find_chunk(whole, DMUS_FOURCC_SEGMENT_CHUNK, 0, &part))
+		return DMUS_E_UNSUPPORTED_STREAM;
+	empty_segment(mine);
+	read_struct(&part, &header, sizeof header);
+	mine->repeats = header.dwRepeats;
+	mine->length = max(header.mtLength, 1);
+	mine->start = header.mtPlayStart;
+	mine->loop_start = header.mtLoopStart;
+	mine->loop_end = header.mtLoopEnd;
+	mine->resolution = header.dwResolution;
+	mine->flags = header.dwFlags;
+	mine->lasts = header.dwFlags & DMUS_SEGIOF_REFLENGTH ? header.rtLength : 0;
+	if (find_chunk(whole, FOURCC_LIST, DMUS_FOURCC_TRACK_LIST, &tracks))
+		while (next_chunk(&tracks, &at, &part))
+			if (part.type == DMUS_FOURCC_TRACK_FORM && FAILED(load_track(mine, &part, loader)))
+				result = DMUS_S_PARTIALLOAD;
+	if (find_chunk(whole, FOURCC_RIFF, DMUS_FOURCC_TOOLGRAPH_FORM, &part) && SUCCEEDED(new_graph(&IID_IDirectMusicGraph, (void **)&mine->graph)))
+		((thing *)mine->graph)->kind->load((thing *)mine->graph, &part, loader);
+	if (find_chunk(whole, FOURCC_RIFF, DMUS_FOURCC_AUDIOPATH_FORM, &part) && SUCCEEDED(new_config(&IID_IUnknown, (void **)&mine->config)))
+		((thing *)mine->config)->kind->load((thing *)mine->config, &part, loader);
+	return result;
+}
