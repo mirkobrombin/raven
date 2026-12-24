@@ -105,6 +105,10 @@ public:
 	// What open_on_host does on the host, for the program `caller`; with `own`, for a runtime started inside its confinement that names
 	// its caller: this runtime's program started the caller, and the caller gets only what that program reaches as well.
 	bool launch_on_host(std::string_view name, const std::vector<std::string> &targets, std::u16string_view caller, bool own) const;
+	// Has the user's mail program write a message: its mailto address and the files that go with it, which this program must reach.
+	bool compose_mail(std::string_view address, const std::vector<std::string> &files) const;
+	// What compose_mail does on the host, for the program `caller`; `own` as for launch_on_host.
+	bool compose_on_host(std::string_view address, const std::vector<std::string> &files, std::u16string_view caller, bool own) const;
 	// The launch options a child runtime needs to keep the grants of this run, and the names of this program and its creators; for a
 	// trusted child, or from a trusted program, only the name of the program it serves.
 	std::vector<std::string> child_options(bool trusted_child) const;

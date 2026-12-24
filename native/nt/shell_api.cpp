@@ -765,7 +765,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 				{}, {}, {}, startup);
 			return started ? 42 : error == 2 ? 2 : 31;
 		};
-		const bool url = target.find(u"://") != target.npos || target.starts_with(u"mailto:");
+		const bool url = target.find(u"://") != target.npos || target.starts_with(u"mailto:") || target.starts_with(u"tel:");
 		if (!url) {
 			const auto candidates = target.find_first_of(u"\\/:") != target.npos ? std::vector<std::u16string>{target} :
 				std::vector<std::u16string>{directory.empty() ? paths.current() + u"\\" + target : directory + u"\\" + target, target};

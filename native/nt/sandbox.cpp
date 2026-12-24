@@ -483,6 +483,49 @@ void Sandbox::refuse(const std::filesystem::path &host, std::string_view operati
 	output << stamp << '\t' << (program.empty() ? "-" : to_utf8(program)) << '\t' << operation << '\t' << host.string() << '\n';
 }
 
+bool Sandbox::compose_mail(std::string_view address, const std::vector<std::string> &files) const
+{
+	if (host_brokered())
+		return forwarded_mail(address, files, to_utf8(program));
+	if (confined())
+		return brokered_mail(address, files);
+	return compose_on_host(address, files, program, false);
+}
+
+bool Sandbox::compose_on_host(std::string_view address, const std::vector<std::string> &files, std::u16string_view caller, bool own) const
+{
+	if (!address.starts_with("mailto:") || std::any_of(address.begin(), address.end(), [](unsigned char letter) { return letter <= ' ' || letter == 0x7f; }))
+		return false;
+	if (files.empty())
+		return open_address(address);
+	const auto reaches = [](Access reach) { return reach == Access::read || reach == Access::write; };
+	std::vector<std::string> arguments{"xdg-email", "--utf8"};
+	for (const auto &file : files) {
+		if (!file.starts_with('/') || !reaches(access(file)) || (own && !reaches(access_as(file, caller, true)))) {
+			refuse(file, "compose-mail");
+			return false;
+		}
+		arguments.push_back("--attach");
+		arguments.push_back(file);
+	}
+	arguments.emplace_back(address);
+	// The portal takes attachments as descriptors, which only this tool of the desktop passes on; what it exits with tells whether a mail
+	// program took the message.
+	const pid_t child = ::fork();
+	if (child == 0) {
+		::setsid();
+		std::vector<char *> argv;
+		for (auto &argument : arguments)
+			argv.push_back(argument.data());
+		argv.push_back(nullptr);
+		::execvp("xdg-email", argv.data());
+		::_exit(127);
+	}
+	int status = 0;
+	while (child > 0 && ::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+	return child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 // Text as a GVariant string for gdbus: quoted, its quotes and backslashes escaped, and control characters written as \u escapes.
 static std::string gvariant_string(std::string_view text)
 {
@@ -516,7 +559,7 @@ bool Sandbox::open_address(std::string_view address) const
 	bool whole = scheme.size() < address.size();
 	for (const char character : address)
 		whole = whole && static_cast<unsigned char>(character) > ' ' && character != 0x7f;
-	if (!whole || (lower != "http" && lower != "https" && lower != "ftp" && lower != "mailto")) {
+	if (!whole || (lower != "http" && lower != "https" && lower != "ftp" && lower != "mailto" && lower != "tel")) {
 		refuse(std::string(address), "open-address");
 		return false;
 	}

@@ -106,6 +106,28 @@ void register_sandbox_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
+	// RavenComposeMail(address, files): the user's mail program writes a message; the files that go with it, by their guest paths, are each
+	// ended by a zero, and another one ends them all.
+	registry.add("RavenComposeMail", 2, [&paths](ApiCall &call) {
+		std::vector<std::string> files;
+		for (uint64_t at = call[1]; at;) {
+			const auto text = call.wide(at, 32768);
+			if (text.empty())
+				break;
+			at += (text.size() + 1) * 2;
+			const auto resolved = paths.resolve(text);
+			if (!resolved || resolved->denied || !resolved->exists) {
+				call.fail(resolved && resolved->denied ? 5 : 2, 0);
+				return;
+			}
+			files.push_back(resolved->host.string());
+		}
+		if (!sandbox().compose_mail(to_utf8(call.wide(call[0], 0x20000)), files)) {
+			call.fail(1155, 0);
+			return;
+		}
+		call.ret(1);
+	});
 	// RavenHostApps(buffer, capacity): the Linux programs the desktop lists, one "ID<tab>Name" a line, for the control panel to expose.
 	registry.add("RavenHostApps", 2, [give](ApiCall &call) {
 		if (!sandbox().trusted()) {
