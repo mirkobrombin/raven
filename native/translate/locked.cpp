@@ -71,8 +71,9 @@ bool locked_supported(const Instruction &instruction)
 	if (!memory || (first.kind == OperandKind::mem ? first.size : second.size) < 2)
 		return false;
 	switch (instruction.mnemonic) {
-	case Mnemonic::xchg: case Mnemonic::cmpxchg8b: return true;
-	case Mnemonic::cmpxchg: case Mnemonic::xadd: case Mnemonic::add: case Mnemonic::or_: case Mnemonic::adc: case Mnemonic::sbb:
+	// Translated code uses an atomic for these with lock or without.
+	case Mnemonic::xchg: case Mnemonic::cmpxchg8b: case Mnemonic::cmpxchg: case Mnemonic::xadd: return true;
+	case Mnemonic::add: case Mnemonic::or_: case Mnemonic::adc: case Mnemonic::sbb:
 	case Mnemonic::and_: case Mnemonic::sub: case Mnemonic::xor_: case Mnemonic::inc: case Mnemonic::dec: case Mnemonic::not_:
 	case Mnemonic::neg:
 		return instruction.lock;
