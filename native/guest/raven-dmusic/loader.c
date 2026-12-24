@@ -386,3 +386,95 @@ static HRESULT WINAPI loader_folder(IDirectMusicLoader8 *face, REFGUID identity,
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI loader_scan(IDirectMusicLoader8 *face, REFGUID identity, WCHAR *extension, WCHAR *notes)
+{
+	loader *const self = of_loader(face);
+	const class_rule *rule;
+	WCHAR pattern[MAX_PATH + 16];
+	WIN32_FIND_DATAW file;
+	HANDLE search;
+	HRESULT status = S_FALSE;
+	(void)notes;
+	if (!identity || !extension)
+		return E_POINTER;
+	if (same(identity, &GUID_DirectMusicAllTypes))
+		return REGDB_E_CLASSNOTREG;
+	EnterCriticalSection(&self->lock);
+	rule = rule_of(self, identity, FALSE);
+	if (!rule || !rule->folder[0])
+		rule = rule_of(self, &GUID_DirectMusicAllTypes, FALSE);
+	lstrcpyW(pattern, rule && rule->folder[0] ? rule->folder : L".");
+	lstrcatW(pattern, L"\\*.");
+	lstrcpynW(pattern + lstrlenW(pattern), extension, 12);
+	if ((search = FindFirstFileW(pattern, &file)) != INVALID_HANDLE_VALUE) {
+		do {
+			DMUS_OBJECTDESC about = {.dwSize = sizeof about, .dwValidData = DMUS_OBJ_CLASS | DMUS_OBJ_FILENAME | DMUS_OBJ_DATE};
+			if (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				continue;
+			about.guidClass = *identity;
+			about.ftDate = file.ftLastWriteTime;
+			lstrcpynW(about.wszFileName, file.cFileName, DMUS_MAX_FILENAME);
+			describe(self, &about);
+			if (find_entry(self, &about) || add_entry(self, &about))
+				status = S_OK;
+		} while (FindNextFileW(search, &file));
+		FindClose(search);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI loader_cache(IDirectMusicLoader8 *face, IDirectMusicObject *object)
+{
+	loader *const self = of_loader(face);
+	DMUS_OBJECTDESC about = {.dwSize = sizeof about};
+	entry *found;
+	HRESULT status;
+	if (!object)
+		return E_POINTER;
+	if (FAILED(status = IDirectMusicObject_GetDescriptor(object, &about)))
+		return status;
+	about.dwValidData &= ~(DMUS_OBJ_MEMORY | DMUS_OBJ_STREAM);
+	EnterCriticalSection(&self->lock);
+	found = find_entry(self, &about);
+	if (found && found->object) {
+		status = found->object == object ? S_FALSE : DMUS_E_ALREADY_LOADED;
+	} else if (!found && !(found = add_entry(self, &about))) {
+		status = E_OUTOFMEMORY;
+	} else {
+		merge(&found->about, &about);
+		found->object = object;
+		IDirectMusicObject_AddRef(found->object);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI loader_release_unknown(IDirectMusicLoader8 *face, IUnknown *given)
+{
+	loader *const self = of_loader(face);
+	IDirectMusicObject *object;
+	HRESULT status = S_FALSE;
+	DWORD index;
+	if (!given)
+		return E_POINTER;
+	if (FAILED(IUnknown_QueryInterface(given, &IID_IDirectMusicObject, (void **)&object)))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < self->count; ++index)
+		if (self->entries[index].object == object) {
+			self->entries[index].object = NULL;
+			IDirectMusicObject_Release(object);
+			status = S_OK;
+			break;
+		}
+	LeaveCriticalSection(&self->lock);
+	IDirectMusicObject_Release(object);
+	return status;
+}
+
+static HRESULT WINAPI loader_release_object(IDirectMusicLoader8 *self, IDirectMusicObject *object)
+{
+	return loader_release_unknown(self, (IUnknown *)object);
+}
