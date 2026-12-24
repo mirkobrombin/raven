@@ -206,6 +206,7 @@
         "native/guest/raven-quartz/quartz.h",
         "native/guest/raven-quartz/reader.c",
         "native/guest/raven-quartz/sample.c",
+        "native/guest/raven-quartz/split.c",
         "native/guest/raven-quartz/types.c",
         "native/guest/raven-mf/clock.c",
         "native/guest/raven-mf/devices.c",
