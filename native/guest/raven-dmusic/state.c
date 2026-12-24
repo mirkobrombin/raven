@@ -223,3 +223,79 @@ static void finish_state(state *self, MUSIC_TIME time)
 	self->over = TRUE;
 	self->end = time;
 }
+
+void advance_state(state *self, MUSIC_TIME until)
+{
+	DWORD flags = self->dirty ? DMUS_TRACKF_DIRTY : 0;
+	segment *const segment = self->segment;
+	if (self->over)
+		return;
+	if (self->after) {
+		if (!self->after->over)
+			return;
+		self->start = max(self->after->end, self->start);
+		thing_release(&self->after->thing);
+		self->after = NULL;
+	}
+	if (self->start >= until)
+		return;
+	if (!self->begun) {
+		begin_state(self);
+		flags = DMUS_TRACKF_START | DMUS_TRACKF_SEEK;
+	}
+	self->dirty = FALSE;
+	for (;;) {
+		const MUSIC_TIME loop_end = segment->loop_end && segment->loop_end <= segment->length ? segment->loop_end : segment->length;
+		const BOOL again = self->left && loop_end > segment->loop_start && self->next < loop_end;
+		const MUSIC_TIME stop = again ? loop_end : segment->length;
+		const MUSIC_TIME to = min(stop, place_of(self, until));
+		if (to > self->next) {
+			play_tracks(self, self->next, to, flags);
+			tell_beats(self, self->next, to);
+			self->next = to;
+			flags = 0;
+		}
+		if (self->next < stop)
+			break;
+		if (!again) {
+			const MUSIC_TIME end = moment_of(self, segment->length);
+			finish_state(self, end);
+			notify(self->performance, self, &GUID_NOTIFICATION_SEGMENT, DMUS_NOTIFICATION_SEGALMOSTEND, max(end - DMUS_PPQ, self->start), 0, 0);
+			notify(self->performance, self, &GUID_NOTIFICATION_SEGMENT, DMUS_NOTIFICATION_SEGEND, end, 0, 0);
+			break;
+		}
+		if (self->left != DMUS_SEG_REPEAT_INFINITE)
+			--self->left;
+		++self->repeated;
+		if (segment->lasts) {
+			/* A wave is repeated by the clock, not by the rounded ticks. */
+			self->clock += time_in(segment, loop_end - segment->loop_start);
+			self->offset = to_music(self->performance, self->clock);
+		} else {
+			self->offset += loop_end - segment->loop_start;
+		}
+		self->next = segment->loop_start;
+		flags = DMUS_TRACKF_LOOP | DMUS_TRACKF_SEEK;
+		notify(self->performance, self, &GUID_NOTIFICATION_SEGMENT, DMUS_NOTIFICATION_SEGLOOP, moment_of(self, self->next), 0, 0);
+	}
+}
+
+void end_state(state *self, MUSIC_TIME time)
+{
+	const BOOL playing = !self->over || self->end > time;
+	const REFERENCE_TIME when = to_reference(self->performance, time);
+	DWORD index;
+	if (!playing)
+		return;
+	flush_state(self->performance, self, time);
+	for (index = 0; index < self->performance->block_count; ++index) {
+		DWORD track;
+		if (self->performance->blocks[index].routes[0].engine)
+			for (track = 0; track < self->count; ++track)
+				if (IDirectMusicTrack_IsParamSupported(self->tracks[track].track, &CLSID_DirectMusicWaveTrack) == S_OK)
+					engine_stop_wave(self->performance->blocks[index].routes[0].engine, when, self->tracks[track].id | 0x80000000);
+	}
+	finish_state(self, time);
+	if (self->begun)
+		notify(self->performance, self, &GUID_NOTIFICATION_SEGMENT, DMUS_NOTIFICATION_SEGABORT, time, 0, 0);
+}
