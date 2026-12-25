@@ -250,3 +250,70 @@ static void put_line(struct Text *text, const WCHAR *label, const WCHAR *value)
 	text_put(text, value ? value : L"");
 	text_put(text, L"\r\n");
 }
+
+static void show_rule(INetFwRule *rule, void *context)
+{
+	struct Text text = {0}, part = {0};
+	BSTR name = NULL, program = NULL, ports = NULL, remote_ports = NULL, addresses = NULL, remote = NULL, group = NULL;
+	VARIANT_BOOL enabled = VARIANT_FALSE, edge = VARIANT_FALSE;
+	NET_FW_RULE_DIRECTION direction = NET_FW_RULE_DIR_IN;
+	NET_FW_ACTION action = NET_FW_ACTION_BLOCK;
+	LONG protocol = NET_FW_IP_PROTOCOL_ANY, profiles = 0;
+	INetFwRule_get_Name(rule, &name);
+	INetFwRule_get_ApplicationName(rule, &program);
+	INetFwRule_get_LocalPorts(rule, &ports);
+	INetFwRule_get_RemotePorts(rule, &remote_ports);
+	INetFwRule_get_LocalAddresses(rule, &addresses);
+	INetFwRule_get_RemoteAddresses(rule, &remote);
+	INetFwRule_get_Grouping(rule, &group);
+	INetFwRule_get_Enabled(rule, &enabled);
+	INetFwRule_get_EdgeTraversal(rule, &edge);
+	INetFwRule_get_Direction(rule, &direction);
+	INetFwRule_get_Action(rule, &action);
+	INetFwRule_get_Protocol(rule, &protocol);
+	INetFwRule_get_Profiles(rule, &profiles);
+	text_put(&text, L"\r\n");
+	put_line(&text, L"Rule Name:", name);
+	text_put(&text, L"----------------------------------------------------------------------\r\n");
+	put_line(&text, L"Enabled:", enabled ? L"Yes" : L"No");
+	put_line(&text, L"Direction:", direction == NET_FW_RULE_DIR_IN ? L"In" : L"Out");
+	if (profiles & NET_FW_PROFILE2_DOMAIN)
+		text_put(&part, L"Domain");
+	if (profiles & NET_FW_PROFILE2_PRIVATE)
+		text_put(&part, part.size ? L",Private" : L"Private");
+	if (profiles & NET_FW_PROFILE2_PUBLIC)
+		text_put(&part, part.size ? L",Public" : L"Public");
+	put_line(&text, L"Profiles:", part.data);
+	put_line(&text, L"Grouping:", group);
+	put_line(&text, L"LocalIP:", !addresses || equal(addresses, L"*") ? L"Any" : addresses);
+	put_line(&text, L"RemoteIP:", !remote || equal(remote, L"*") ? L"Any" : remote);
+	part.size = 0;
+	put_number(&part, (ULONGLONG)protocol, FALSE);
+	put_line(&text, L"Protocol:", protocol == NET_FW_IP_PROTOCOL_TCP ? L"TCP" : protocol == NET_FW_IP_PROTOCOL_UDP ? L"UDP" : protocol == 1 ? L"ICMPv4" : protocol == 58 ? L"ICMPv6" :
+		protocol == NET_FW_IP_PROTOCOL_ANY ? L"Any" : part.data);
+	if (protocol == NET_FW_IP_PROTOCOL_TCP || protocol == NET_FW_IP_PROTOCOL_UDP) {
+		put_line(&text, L"LocalPort:", !ports || equal(ports, L"*") ? L"Any" : ports);
+		put_line(&text, L"RemotePort:", !remote_ports || equal(remote_ports, L"*") ? L"Any" : remote_ports);
+	}
+	put_line(&text, L"Edge traversal:", edge ? L"Yes" : L"No");
+	if (context)
+		put_line(&text, L"Program:", program);
+	put_line(&text, L"Action:", action == NET_FW_ACTION_ALLOW ? L"Allow" : L"Block");
+	say_text(&text);
+}
+
+/* ---- ADVFIREWALL ---- */
+
+static void add_rule(const struct Arguments *arguments, DWORD from)
+{
+	const WCHAR *const name = value_of(arguments, from, L"NAME");
+	INetFwRule *rule;
+	if (!name || !*name || !value_of(arguments, from, L"DIR") || !value_of(arguments, from, L"ACTION"))
+		leave(L"\r\nOne or more essential parameters were not entered.\r\nVerify the required parameters, and reenter them.\r\n", 1);
+	check(CoCreateInstance(&CLSID_NetFwRule, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwRule, (void **)&rule));
+	check(INetFwRule_put_Name(rule, SysAllocString(name)));
+	check(INetFwRule_put_Enabled(rule, VARIANT_TRUE));
+	fill(rule, arguments, from);
+	check(INetFwRules_Add(rules, rule));
+	leave(L"Ok.\r\n", 0);
+}
