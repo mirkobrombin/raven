@@ -184,3 +184,97 @@ static HRESULT WINAPI sink_write(IMFSinkWriterEx *face, DWORD index, IMFSample *
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI sink_tick(IMFSinkWriterEx *face, DWORD index, LONGLONG time)
+{
+	sink_writer *const self = (sink_writer *)face;
+	PROPVARIANT value;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = ready_for(self, index))) {
+		value.vt = VT_I8;
+		value.hVal.QuadPart = time;
+		if (SUCCEEDED(status = IMFStreamSink_PlaceMarker(self->streams[index].sink, MFSTREAMSINK_MARKER_TICK, &value, NULL))) {
+			self->streams[index].seen.llLastStreamTickReceived = time;
+			++self->streams[index].seen.qwNumStreamTicksReceived;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* The sink has what came before, as samples are not kept here. */
+static HRESULT WINAPI sink_mark(IMFSinkWriterEx *face, DWORD index, void *context)
+{
+	sink_writer *const self = (sink_writer *)face;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = self->callback ? ready_for(self, index) : MF_E_INVALIDREQUEST;
+	LeaveCriticalSection(&self->lock);
+	return SUCCEEDED(status) ? IMFSinkWriterCallback_OnMarker(self->callback, index, context) : status;
+}
+
+static HRESULT for_streams(sink_writer *self, DWORD index, BOOL drop)
+{
+	const PROPVARIANT nothing = {{{VT_EMPTY}}};
+	DWORD at;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	status = ready_for(self, index == every_stream ? 0 : index);
+	for (at = 0; SUCCEEDED(status) && at < self->count; ++at)
+		if (index == every_stream || index == at)
+			status = drop ? IMFStreamSink_Flush(self->streams[at].sink)
+				: IMFStreamSink_PlaceMarker(self->streams[at].sink, MFSTREAMSINK_MARKER_ENDOFSEGMENT, &nothing, NULL);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI sink_segment(IMFSinkWriterEx *self, DWORD index) { return for_streams((sink_writer *)self, index, FALSE); }
+static HRESULT WINAPI sink_flush(IMFSinkWriterEx *self, DWORD index) { return for_streams((sink_writer *)self, index, TRUE); }
+
+/* ---- the end ---- */
+
+/* What a sink that finalises in its own time calls when it is through. */
+typedef struct {
+	IMFAsyncCallback face;
+	LONG references;
+	HANDLE through;
+	IMFAsyncResult *result;
+} through_call;
+
+static HRESULT WINAPI through_query(IMFAsyncCallback *self, REFIID iid, void **out)
+{
+	*out = guid_equal(iid, &IID_IUnknown) || guid_equal(iid, &IID_IMFAsyncCallback) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFAsyncCallback_AddRef(self);
+	return S_OK;
+}
+
+static ULONG WINAPI through_reference(IMFAsyncCallback *self) { return (ULONG)InterlockedIncrement(&((through_call *)self)->references); }
+
+static ULONG WINAPI through_release(IMFAsyncCallback *face)
+{
+	through_call *const self = (through_call *)face;
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		if (self->result)
+			IMFAsyncResult_Release(self->result);
+		CloseHandle(self->through);
+		LocalFree(self);
+	}
+	return (ULONG)left;
+}
+
+static HRESULT WINAPI through_parameters(IMFAsyncCallback *self, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
+
+static HRESULT WINAPI through_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	through_call *const self = (through_call *)face;
+	IMFAsyncResult_AddRef(result);
+	self->result = result;
+	SetEvent(self->through);
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl through_table = {through_query, through_reference, through_release, through_parameters, through_invoke};
