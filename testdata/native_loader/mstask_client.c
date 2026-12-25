@@ -234,3 +234,82 @@ typedef struct tried {
 	DWORD first, second, third;
 	WORD end_year, end_month, end_day;
 } tried;
+
+static const tried triggers[] = {
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 60, 15},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 61, 15},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 23, 50, 60, 20},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_DISABLED},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_HAS_END_DATE, 0, 0, 0, 2030, 5, 6},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_HAS_END_DATE, 0, 0, 0, 2030, 5, 5},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 0, 0, 0, 1},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 0, 0, 0, 3},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 0, 0, 0, 0},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 1440, 480, 0, 2},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 1500, 480, 0, 1},
+	{TASK_TIME_TRIGGER_DAILY, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_HAS_END_DATE, 1, 0, 0, 2030, 5, 8},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 6, 7, 8, 0, 0, 0, 1, TASK_MONDAY | TASK_FRIDAY},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 8, 7, 8, 0, 0, 0, 2, TASK_MONDAY | TASK_FRIDAY},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 8, 7, 8, 0, 0, 0, 2, TASK_SUNDAY | TASK_SATURDAY},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 6, 7, 8, 0, 0, 0, 1, 0},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 6, 7, 8, 0, 0, 0, 0, TASK_MONDAY},
+	{TASK_TIME_TRIGGER_WEEKLY, 2030, 5, 6, 7, 8, 0, 0, 0, 1, 0xffff},
+	{TASK_TIME_TRIGGER_MONTHLYDATE, 2030, 5, 6, 7, 8, 0, 0, 0, 1 | 1 << 14 | 1u << 30, 0xfff},
+	{TASK_TIME_TRIGGER_MONTHLYDATE, 2030, 5, 6, 7, 8, 0, 0, 0, 1 << 4, TASK_FEBRUARY | TASK_JUNE},
+	{TASK_TIME_TRIGGER_MONTHLYDATE, 2030, 5, 6, 7, 8, 0, 0, 0, 1 << 29, TASK_FEBRUARY},
+	{TASK_TIME_TRIGGER_MONTHLYDATE, 2030, 5, 6, 7, 8, 0, 0, 0, 0, 0xfff},
+	{TASK_TIME_TRIGGER_MONTHLYDATE, 2030, 5, 6, 7, 8, 0, 0, 0, 1, 0},
+	{TASK_TIME_TRIGGER_MONTHLYDOW, 2030, 5, 6, 7, 8, 0, 0, 0, TASK_SECOND_WEEK, TASK_TUESDAY, 0xfff},
+	{TASK_TIME_TRIGGER_MONTHLYDOW, 2030, 5, 6, 7, 8, 0, 0, 0, TASK_LAST_WEEK, TASK_FRIDAY | TASK_SUNDAY, TASK_MAY | TASK_JULY},
+	{TASK_TIME_TRIGGER_MONTHLYDOW, 2030, 5, 6, 7, 8, 0, 0, 0, 0, TASK_FRIDAY, 0xfff},
+	{TASK_TIME_TRIGGER_MONTHLYDOW, 2030, 5, 6, 7, 8, 0, 0, 0, 6, TASK_FRIDAY, 0xfff},
+	{TASK_EVENT_TRIGGER_ON_IDLE, 2030, 5, 6, 7, 8},
+	{TASK_EVENT_TRIGGER_AT_SYSTEMSTART, 2030, 5, 6, 7, 8},
+	{TASK_EVENT_TRIGGER_AT_LOGON, 2030, 5, 6, 7, 8},
+	{8, 2030, 5, 6, 7, 8},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 2, 29, 7, 8},
+	{TASK_TIME_TRIGGER_ONCE, 1600, 2, 1, 7, 8},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 2, 1, 24, 8},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 2, 1, 7, 60},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 5, 5},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 5, 0},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 5},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 10, 5, TASK_TRIGGER_FLAG_KILL_AT_DURATION_END},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_KILL_AT_DURATION_END},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, 0xfff0},
+	{TASK_TIME_TRIGGER_ONCE, 2030, 5, 6, 7, 8, 0, 0, TASK_TRIGGER_FLAG_HAS_END_DATE, 0, 0, 0, 2030, 13, 1},
+};
+
+static void fill(TASK_TRIGGER *to, const tried *from)
+{
+	memset(to, 0, sizeof *to);
+	to->cbTriggerSize = sizeof *to;
+	to->wBeginYear = from->year;
+	to->wBeginMonth = from->month;
+	to->wBeginDay = from->day;
+	to->wEndYear = from->end_year;
+	to->wEndMonth = from->end_month;
+	to->wEndDay = from->end_day;
+	to->wStartHour = from->hour;
+	to->wStartMinute = from->minute;
+	to->MinutesDuration = from->duration;
+	to->MinutesInterval = from->interval;
+	to->rgFlags = from->flags;
+	to->TriggerType = from->type;
+	if (from->type == TASK_TIME_TRIGGER_MONTHLYDATE) {
+		to->Type.MonthlyDate.rgfDays = from->first;
+		to->Type.MonthlyDate.rgfMonths = (WORD)from->second;
+	} else {
+		to->Type.MonthlyDOW.wWhichWeek = (WORD)from->first;
+		to->Type.MonthlyDOW.rgfDaysOfTheWeek = (WORD)from->second;
+		to->Type.MonthlyDOW.rgfMonths = (WORD)from->third;
+	}
+}
+
+static void show_trigger(const char *what, HRESULT status, const TASK_TRIGGER *its)
+{
+	const WORD *const type = (const WORD *)&its->Type;
+	note("%s %08lx %u %u-%u-%u to %u-%u-%u %u:%u %lu/%lu %lx %d %04x %04x %04x %u %u\n", what, status, its->cbTriggerSize, its->wBeginYear, its->wBeginMonth, its->wBeginDay, its->wEndYear, its->wEndMonth,
+		its->wEndDay, its->wStartHour, its->wStartMinute, its->MinutesDuration, its->MinutesInterval, its->rgFlags, its->TriggerType, type[0], type[1], type[2], its->Reserved2, its->wRandomMinutesInterval);
+}
