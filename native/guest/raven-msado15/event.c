@@ -181,3 +181,101 @@ static HRESULT WINAPI connections_Clone(IEnumConnections *face, IEnumConnections
 
 static IEnumConnectionsVtbl connections_methods = {connections_QueryInterface, connections_AddRef, connections_Release, connections_Next, connections_Skip,
 	connections_Reset, connections_Clone};
+
+static HRESULT WINAPI point_EnumConnections(IConnectionPoint *face, IEnumConnections **out)
+{
+	const point *const self = CONTAINING_RECORD(face, point, face);
+	const struct sinks *const all = self->of;
+	connections *made;
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(made = allocate(FIELD_OFFSET(connections, items) + (all->count + 1) * sizeof *made->items)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &connections_methods;
+	made->references = 1;
+	for (index = 0; index < all->count; ++index)
+		if (all->listeners[index].direct == (self == all->points + 1)) {
+			made->items[made->count].pUnk = all->listeners[index].who;
+			made->items[made->count++].dwCookie = all->listeners[index].cookie;
+			IUnknown_AddRef(all->listeners[index].who);
+		}
+	*out = &made->face;
+	return S_OK;
+}
+
+static IConnectionPointVtbl point_methods = {point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface,
+	point_GetConnectionPointContainer, point_Advise, point_Unadvise, point_EnumConnections};
+
+static HRESULT start(struct sinks **self, IConnectionPointContainer *owner, int which)
+{
+	int index;
+	if (*self)
+		return S_OK;
+	if (!(*self = allocate(sizeof **self)))
+		return E_OUTOFMEMORY;
+	(*self)->owner = owner;
+	for (index = 0; index < 2; ++index) {
+		(*self)->points[index].face.lpVtbl = &point_methods;
+		(*self)->points[index].of = *self;
+	}
+	(*self)->points[0].iid = which == CONNECTION_EVENTS ? &DIID_ConnectionEvents : &DIID_RecordsetEvents;
+	(*self)->points[1].iid = which == CONNECTION_EVENTS ? &IID_ConnectionEventsVt : &IID_RecordsetEventsVt;
+	return S_OK;
+}
+
+void sinks_end(struct sinks **self)
+{
+	if (!*self)
+		return;
+	while ((*self)->count) {
+		IUnknown *const who = (*self)->listeners[--(*self)->count].who;
+		IUnknown_Release(who);
+	}
+	release_memory((*self)->listeners);
+	release_memory(*self);
+	*self = NULL;
+}
+
+HRESULT sinks_point(struct sinks **self, IConnectionPointContainer *owner, int which, REFIID riid, IConnectionPoint **out)
+{
+	HRESULT status;
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = start(self, owner, which)))
+		return status;
+	for (index = 0; index < 2; ++index) {
+		IID later = *(*self)->points[index].iid;
+		/* Later versions number these from 0x1000 on. */
+		later.Data1 |= 0x1000;
+		if (IsEqualGUID(riid, (*self)->points[index].iid) || IsEqualGUID(riid, &later)) {
+			*out = &(*self)->points[index].face;
+			IConnectionPoint_AddRef(*out);
+			return S_OK;
+		}
+	}
+	return CONNECT_E_NOCONNECTION;
+}
+
+typedef struct {
+	IEnumConnectionPoints face;
+	LONG references;
+	struct sinks *of;
+	int next;
+} points_walker;
+
+static HRESULT WINAPI points_QueryInterface(IEnumConnectionPoints *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumConnectionPoints) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumConnectionPoints_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI points_AddRef(IEnumConnectionPoints *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, points_walker, face)->references); }
