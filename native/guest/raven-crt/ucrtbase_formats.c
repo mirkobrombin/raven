@@ -184,3 +184,43 @@ CONSOLE_FORMS(w, _s, wchar_t, print_wide_on_console)
 
 #define INPUT __acrt_iob_func(0)
 #define UNTIL_END ((size_t)-1)
+
+#define TEXT_SCANS(name, wide_name, suffix, last, parameter, options) \
+	LISTED(name##suffix, (const char *input, const char *format parameter, ...), last, \
+		__stdio_common_vsscanf(options, input, UNTIL_END, format, NULL, list)) \
+	LISTED(wide_name##suffix, (const wchar_t *input, const wchar_t *format parameter, ...), last, \
+		__stdio_common_vswscanf(options, input, UNTIL_END, format, NULL, list))
+#define COUNTED_SCANS(suffix, last, parameter, options) \
+	LISTED(_snscanf##suffix, (const char *input, size_t count, const char *format parameter, ...), last, \
+		__stdio_common_vsscanf(options, input, count, format, NULL, list)) \
+	LISTED(_snwscanf##suffix, (const wchar_t *input, size_t count, const wchar_t *format parameter, ...), last, \
+		__stdio_common_vswscanf(options, input, count, format, NULL, list))
+#define OTHER_SCANS(lead, suffix, last, parameter, options) \
+	LISTED(lead##scanf##suffix, (const char *format parameter, ...), last, __stdio_common_vfscanf(options, INPUT, format, NULL, list)) \
+	LISTED(lead##wscanf##suffix, (const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, INPUT, format, NULL, list)) \
+	LISTED(lead##fwscanf##suffix, (void *stream, const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, stream, format, NULL, list))
+#define NARROW_STREAM_SCAN(name, last, parameter, options) \
+	LISTED(name, (void *stream, const char *format parameter, ...), last, __stdio_common_vfscanf(options, stream, format, NULL, list))
+#define CONSOLE_SCANS(suffix, last, parameter, options) \
+	LISTED(_cscanf##suffix, (const char *format parameter, ...), last, __conio_common_vcscanf(options, format, NULL, list)) \
+	LISTED(_cwscanf##suffix, (const wchar_t *format parameter, ...), last, __conio_common_vcwscanf(options, format, NULL, list))
+#define NOTHING
+#define A_LOCALE , void *locale
+
+TEXT_SCANS(_sscanf, _swscanf, _l, locale, A_LOCALE, 0)
+TEXT_SCANS(_sscanf, _swscanf, _s_l, locale, A_LOCALE, SCANF_SECURE)
+COUNTED_SCANS(, format, NOTHING, 0)
+COUNTED_SCANS(_l, locale, A_LOCALE, 0)
+COUNTED_SCANS(_s, format, NOTHING, SCANF_SECURE)
+COUNTED_SCANS(_s_l, locale, A_LOCALE, SCANF_SECURE)
+OTHER_SCANS(, , format, NOTHING, 0)
+OTHER_SCANS(, _s, format, NOTHING, SCANF_SECURE)
+OTHER_SCANS(_, _l, locale, A_LOCALE, 0)
+OTHER_SCANS(_, _s_l, locale, A_LOCALE, SCANF_SECURE)
+NARROW_STREAM_SCAN(fscanf_s, format, NOTHING, SCANF_SECURE)
+NARROW_STREAM_SCAN(_fscanf_l, locale, A_LOCALE, 0)
+NARROW_STREAM_SCAN(_fscanf_s_l, locale, A_LOCALE, SCANF_SECURE)
+CONSOLE_SCANS(, format, NOTHING, 0)
+CONSOLE_SCANS(_l, locale, A_LOCALE, 0)
+CONSOLE_SCANS(_s, format, NOTHING, SCANF_SECURE)
+CONSOLE_SCANS(_s_l, locale, A_LOCALE, SCANF_SECURE)
