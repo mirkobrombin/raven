@@ -73,3 +73,92 @@ static void show_measure(HWND window, int id, LONG value, BOOL metric)
 		text[--length] = 0;
 	SetDlgItemTextW(window, id, text);
 }
+
+static BOOL read_measure(HWND window, int id, BOOL metric, LONG *value)
+{
+	const WCHAR point = decimal_point();
+	WCHAR text[32];
+	const WCHAR *at = text;
+	LONG whole = 0, part = 0, place = metric ? 100 : 1000;
+	GetDlgItemTextW(window, id, text, ARRAYSIZE(text));
+	while (*at == L' ')
+		++at;
+	if (!*at)
+		return FALSE;
+	for (; *at >= L'0' && *at <= L'9'; ++at)
+		if ((whole = whole * 10 + (*at - L'0')) > 10000)
+			return FALSE;
+	const LONG unit = place;
+	if (*at == point || *at == L'.' || *at == L',')
+		for (++at; *at >= L'0' && *at <= L'9'; ++at)
+			part += (*at - L'0') * (place /= 10);
+	/* The name of the unit may follow. */
+	while (*at == L' ')
+		++at;
+	if (*at && *at != L'"' && *at != L'i' && *at != L'm')
+		return FALSE;
+	*value = whole * unit + part;
+	return TRUE;
+}
+
+/* ---- the page that shows the choice ---- */
+
+static BOOL draws(PageDialog *dialog, HWND window, UINT message, HDC dc, const RECT *area)
+{
+	RECT copy = *area;
+	return dialog->paint && dialog->paint(window, message, (WPARAM)dc, (LPARAM)&copy);
+}
+
+static void draw_text_lines(HDC dc, const RECT *area)
+{
+	const int step = max(3, (area->bottom - area->top) / 16);
+	const HPEN pen = CreatePen(PS_SOLID, 1, RGB(128, 128, 128)), before = SelectObject(dc, pen);
+	int line = 0;
+	for (int y = area->top + 2; y < area->bottom - 1; y += step, ++line) {
+		/* Every fifth line ends a paragraph. */
+		const int right = line % 5 == 4 ? area->left + (area->right - area->left) * 3 / 5 : area->right - 1;
+		MoveToEx(dc, area->left + 1, y, NULL);
+		LineTo(dc, right, y);
+	}
+	SelectObject(dc, before);
+	DeleteObject(pen);
+}
+
+/* The page in the middle of its place, as large as fits, and its parts in the order programs expect to be asked about them. */
+static void draw_page(PageDialog *dialog, HWND window, HDC dc, const RECT *place)
+{
+	enum { LANDSCAPE_PAGE = 0x0001, PORTRAIT_PAGE = 0x0005 };
+	const DEVMODEW *mode = dialog->device.mode;
+	const BOOL landscape = mode->dmFields & DM_ORIENTATION && mode->dmOrientation == DMORIENT_LANDSCAPE;
+	const LONG across = max(dialog->paper.cx, 1), down = max(dialog->paper.cy, 1);
+	SIZE size = {place->right - place->left - 6, place->bottom - place->top - 6};
+	if (MulDiv(size.cx, down, across) <= size.cy)
+		size.cy = MulDiv(size.cx, down, across);
+	else
+		size.cx = MulDiv(size.cy, across, down);
+	RECT page = {(place->left + place->right - size.cx) / 2, (place->top + place->bottom - size.cy) / 2, 0, 0};
+	page.right = page.left + size.cx;
+	page.bottom = page.top + size.cy;
+	FillRect(dc, place, GetSysColorBrush(COLOR_BTNFACE));
+	RECT shadow = {page.left + 3, page.top + 3, page.right + 3, page.bottom + 3};
+	FillRect(dc, &shadow, GetSysColorBrush(COLOR_BTNSHADOW));
+	FillRect(dc, &page, GetStockObject(WHITE_BRUSH));
+	FrameRect(dc, &page, GetStockObject(BLACK_BRUSH));
+	if (dialog->request->Flags & PSD_DISABLEPAGEPAINTING)
+		return;
+	const RECT *insides[] = {&dialog->least, &dialog->margin};
+	RECT inner[2];
+	for (int index = 0; index < 2; ++index)
+		inner[index] = (RECT){page.left + MulDiv(insides[index]->left, size.cx, across), page.top + MulDiv(insides[index]->top, size.cy, down),
+			page.right - MulDiv(insides[index]->right, size.cx, across), page.bottom - MulDiv(insides[index]->bottom, size.cy, down)};
+	if (dialog->paint && dialog->paint(window, WM_PSD_PAGESETUPDLG, MAKELONG(mode->dmPaperSize, landscape ? LANDSCAPE_PAGE : PORTRAIT_PAGE), (LPARAM)dialog->request))
+		return;
+	if (draws(dialog, window, WM_PSD_FULLPAGERECT, dc, &page) || draws(dialog, window, WM_PSD_MINMARGINRECT, dc, &inner[0]))
+		return;
+	if (!draws(dialog, window, WM_PSD_MARGINRECT, dc, &inner[1]) && inner[1].right > inner[1].left && inner[1].bottom > inner[1].top)
+		DrawFocusRect(dc, &inner[1]);
+	InflateRect(&inner[1], -1, -1);
+	if (!draws(dialog, window, WM_PSD_GREEKTEXTRECT, dc, &inner[1]))
+		draw_text_lines(dc, &inner[1]);
+	draws(dialog, window, WM_PSD_YAFULLPAGERECT, dc, &page);
+}
