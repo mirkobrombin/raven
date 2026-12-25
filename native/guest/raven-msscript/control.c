@@ -633,3 +633,84 @@ static HRESULT WINAPI control_Eval(IDispatch *iface, BSTR expression, VARIANT *o
 }
 
 static HRESULT WINAPI control_ExecuteStatement(IDispatch *iface, BSTR statement) { return control_AddCode(iface, statement); }
+
+static HRESULT WINAPI control_Run(IDispatch *iface, BSTR procedure, SAFEARRAY **arguments, VARIANT *out)
+{
+	control *const self = control_impl(iface);
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : module_run(self->items[0], procedure, arguments, out);
+}
+
+static const control_methods control_vtbl = {
+	MSC_DISPATCH_METHODS, control_get_Language, control_put_Language, control_get_State, control_put_State, control_put_SitehWnd,
+	control_get_SitehWnd, control_get_Timeout, control_put_Timeout, control_get_AllowUI, control_put_AllowUI, control_get_UseSafeSubset,
+	control_put_UseSafeSubset, control_get_Modules, control_get_Error, control_get_CodeObject, control_get_Procedures, control_AboutBox,
+	control_AddObject, control_Reset, control_AddCode, control_Eval, control_ExecuteStatement, control_Run,
+};
+
+static const sr_member control_members[] = {
+	{ L"Language", CONTROL_LANGUAGE, 0 }, { L"State", CONTROL_STATE, 0 }, { L"SitehWnd", CONTROL_WINDOW, 0 }, { L"Timeout", CONTROL_TIMEOUT, 0 },
+	{ L"AllowUI", CONTROL_ALLOW_UI, 0 }, { L"UseSafeSubset", CONTROL_SAFE_SUBSET, 0 }, { L"Modules", CONTROL_MODULES, 0 },
+	{ L"Error", CONTROL_ERROR, 0 }, { L"CodeObject", CONTROL_CODE_OBJECT, 0 }, { L"Procedures", CONTROL_PROCEDURES, 0 },
+	{ L"_AboutBox", CONTROL_ABOUT, 0 }, { L"AddObject", CONTROL_ADD_OBJECT, 3 }, { L"Reset", CONTROL_RESET, 0 },
+	{ L"AddCode", CONTROL_ADD_CODE, 1 }, { L"Eval", CONTROL_EVAL, 1 }, { L"ExecuteStatement", CONTROL_EXECUTE, 1 }, { L"Run", CONTROL_RUN, 255 },
+	{ NULL },
+};
+
+static HRESULT set_property(control *self, DISPID id, VARIANT *value)
+{
+	IDispatch *const iface = sr_dispatch(self);
+	BSTR text;
+	LONG number;
+	BOOL flag;
+	HRESULT hr;
+	switch (id) {
+	case CONTROL_LANGUAGE:
+		hr = sr_text(value, &text);
+		if (FAILED(hr))
+			return hr;
+		hr = control_put_Language(iface, text);
+		SysFreeString(text);
+		return told(&self->base.base, hr);
+	case CONTROL_STATE:
+	case CONTROL_WINDOW:
+	case CONTROL_TIMEOUT:
+		hr = sr_long(value, &number);
+		if (FAILED(hr))
+			return hr;
+		return told(&self->base.base, id == CONTROL_STATE ? control_put_State(iface, number) :
+			id == CONTROL_WINDOW ? control_put_SitehWnd(iface, number) : control_put_Timeout(iface, number));
+	case CONTROL_ALLOW_UI:
+	case CONTROL_SAFE_SUBSET:
+		hr = sr_bool(value, &flag);
+		if (FAILED(hr))
+			return hr;
+		return told(&self->base.base, id == CONTROL_ALLOW_UI ? control_put_AllowUI(iface, flag ? VARIANT_TRUE : VARIANT_FALSE) :
+			control_put_UseSafeSubset(iface, flag ? VARIANT_TRUE : VARIANT_FALSE));
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static HRESULT add_object(control *self, WORD flags, DISPPARAMS *params)
+{
+	VARIANT *const object = sr_arg(params, flags, 1);
+	IDispatch *given = NULL;
+	BSTR name;
+	BOOL members;
+	if (!sr_arg(params, flags, 0) || !object)
+		return DISP_E_PARAMNOTOPTIONAL;
+	if (V_VT(object) == VT_DISPATCH)
+		given = V_DISPATCH(object);
+	else if (V_VT(object) == (VT_BYREF | VT_DISPATCH))
+		given = *V_DISPATCHREF(object);
+	else
+		return DISP_E_TYPEMISMATCH;
+	HRESULT hr = sr_bool_or(sr_arg(params, flags, 2), FALSE, &members);
+	if (SUCCEEDED(hr))
+		hr = sr_text(sr_arg(params, flags, 0), &name);
+	if (FAILED(hr))
+		return hr;
+	hr = control_AddObject(sr_dispatch(self), name, given, members ? VARIANT_TRUE : VARIANT_FALSE);
+	SysFreeString(name);
+	return told(&self->base.base, hr);
+}
