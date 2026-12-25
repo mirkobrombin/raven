@@ -268,3 +268,67 @@ static HRESULT figure(run *self, DWORD kind, const BYTE *argument, DWORD size, D
 	}
 	return draw_made(self, kind);
 }
+
+/* Sets the matrix of a number as one of the states' transforms, and once more for those that already have it. */
+static void use_matrix(device *self, DWORD name)
+{
+	const D3DMATRIX *const from = named_object(name, NAMED_MATRIX);
+	for (DWORD state = 1; from && state < TRANSFORMS; ++state)
+		if (self->matrices[state] == name)
+			set_transform(self, state, from);
+}
+
+static void one(run *self, D3DSTATUS *status, BYTE operation, const BYTE *argument)
+{
+	device *const on = self->on;
+	const DWORD *const words = (const DWORD *)argument;
+	switch (operation) {
+	case D3DOP_MATRIXLOAD: {
+		D3DMATRIX *const to = named_object(words[0], NAMED_MATRIX), *const from = named_object(words[1], NAMED_MATRIX);
+		if (to && from) {
+			*to = *from;
+			use_matrix(on, words[0]);
+		}
+		break;
+	}
+	case D3DOP_MATRIXMULTIPLY: {
+		D3DMATRIX *const to = named_object(words[0], NAMED_MATRIX), *const left = named_object(words[1], NAMED_MATRIX), *const right = named_object(words[2], NAMED_MATRIX);
+		if (to && left && right) {
+			multiply(to, left, right);
+			use_matrix(on, words[0]);
+		}
+		break;
+	}
+	case D3DOP_STATETRANSFORM:
+		if (words[0] && words[0] < TRANSFORMS) {
+			on->matrices[words[0]] = words[1];
+			use_matrix(on, words[1]);
+		}
+		break;
+	case D3DOP_STATELIGHT: apply_light_state(on, words[0], words[1]); break;
+	case D3DOP_STATERENDER: set_render(on, words[0], words[1]); break;
+	case D3DOP_PROCESSVERTICES: work(self, status, (const D3DPROCESSVERTICES *)argument); break;
+	case D3DOP_TEXTURELOAD: {
+		surface *const to = named_object(words[0], NAMED_TEXTURE), *const from = named_object(words[1], NAMED_TEXTURE);
+		if (to && from)
+			load_texture(to, from);
+		break;
+	}
+	case D3DOP_SETSTATUS: {
+		const D3DSTATUS *const set = (const D3DSTATUS *)argument;
+		if (set->dwFlags & D3DSETSTATUS_STATUS)
+			status->dwStatus = set->dwStatus;
+		if (set->dwFlags & D3DSETSTATUS_EXTENTS)
+			status->drExtent = set->drExtent;
+		break;
+	}
+	default: break;
+	}
+}
+
+/* The bytes each instruction reads of one of its arguments. */
+static DWORD needed(BYTE operation)
+{
+	static const BYTE sizes[] = {0, 4, 4, 8, 8, 12, 8, 8, 8, 16, 8, 0, 16, 4, 24};
+	return operation < ARRAYSIZE(sizes) ? sizes[operation] : 0;
+}
