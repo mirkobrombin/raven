@@ -279,38 +279,60 @@ CRT int _wcsicmp(const wchar_t *a, const wchar_t *b)
 	return (int)towlower(*a) - (int)towlower(*b);
 }
 
-CRT unsigned long long _strtoull_core(const char *text, char **end, int base, int *negative)
+/* A whole number at the start of a text: blanks, a sign, the 0x of base 16 when a digit follows it, and the digits. `most` is the largest value
+ * and, with `whole_sign`, one more below zero; past it errno is ERANGE and the value that end of the range. A text without a number reads
+ * nothing. */
+#define WHOLE_READER(name, character) \
+	static unsigned long long name(const character *text, character **end, int base, unsigned long long most, int whole_sign) \
+	{ \
+		const character *at = text, *read = text; \
+		unsigned long long value = 0; \
+		int over = 0; \
+		if (end) \
+			*end = (character *)text; \
+		if (base < 0 || base == 1 || base > 36) { \
+			*_errno() = 22; \
+			return 0; \
+		} \
+		while (*at == ' ' || (*at >= 9 && *at <= 13)) \
+			++at; \
+		const int negative = *at == '-'; \
+		if (*at == '-' || *at == '+') \
+			++at; \
+		if ((base == 0 || base == 16) && at[0] == '0' && (at[1] == 'x' || at[1] == 'X') && whole_digit(at[2]) < 16) { \
+			at += 2; \
+			base = 16; \
+		} else if ((base == 0 || base == 16) && at[0] == '0' && (at[1] == 'x' || at[1] == 'X')) \
+			return 0; \
+		else if (base == 0) \
+			base = at[0] == '0' ? 8 : 10; \
+		for (int digit; (digit = whole_digit(*at)) < base; read = ++at) { \
+			over |= value > (~0ULL - (unsigned)digit) / (unsigned)base; \
+			value = value * (unsigned)base + (unsigned)digit; \
+		} \
+		if (end) \
+			*end = (character *)read; \
+		const unsigned long long limit = whole_sign && negative ? most + 1 : most; \
+		if (over || value > limit) { \
+			*_errno() = 34; \
+			return whole_sign && negative ? 0 - limit : limit; \
+		} \
+		return negative ? 0 - value : value; \
+	}
+
+static int whole_digit(wchar_t letter)
 {
-	const char *cursor = text;
-	unsigned long long value = 0;
-	*negative = 0;
-	while (isspace((unsigned char)*cursor))
-		++cursor;
-	if (*cursor == '-' || *cursor == '+')
-		*negative = *cursor++ == '-';
-	if ((base == 0 || base == 16) && cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
-		cursor += 2;
-		base = 16;
-	} else if (base == 0) {
-		base = cursor[0] == '0' ? 8 : 10;
-	}
-	for (;; ++cursor) {
-		int digit = isdigit((unsigned char)*cursor) ? *cursor - '0' : isalpha((unsigned char)*cursor) ? tolower((unsigned char)*cursor) - 'a' + 10 : 99;
-		if (digit >= base)
-			break;
-		value = value * (unsigned)base + (unsigned)digit;
-	}
-	if (end)
-		*end = (char *)cursor;
-	return value;
+	if (letter >= '0' && letter <= '9')
+		return letter - '0';
+	letter |= 32;
+	return letter >= 'a' && letter <= 'z' ? letter - 'a' + 10 : 99;
 }
 
-CRT long strtol(const char *text, char **end, int base)
-{
-	int negative;
-	unsigned long long value = _strtoull_core(text, end, base, &negative);
-	return negative ? -(long)value : (long)value;
-}
+CRT int *_errno(void);
+WHOLE_READER(whole_number, char)
+WHOLE_READER(whole_wide_number, wchar_t)
+#define MOST_LONG 0x7fffffffULL
+#define MOST_LONG_LONG 0x7fffffffffffffffULL
 
 CRT unsigned long strtoul(const char *text, char **end, int base)
 {
