@@ -371,3 +371,91 @@ static const member clip_members[] = {{L"setData", .call = set_clip}, {L"getData
 static const face *const clip_faces[] = {&face_IHTMLDataTransfer, NULL};
 static const member *const clip_tables[] = {clip_members, NULL};
 static class_info clip_class = {clip_faces, clip_tables, destroy_aspect};
+
+/* ---- storage: what pages keep from one time to the next, by where they came from ---- */
+
+static HKEY open_storage(object *self)
+{
+	const aspect *const own = (aspect *)self;
+	WCHAR path[400];
+	VARIANT host;
+	WCHAR *at;
+	HKEY key = NULL;
+	give_address_part(&host, address_of(self), L"hostname");
+	wnsprintfW(path, ARRAYSIZE(path), L"Software\\Microsoft\\Internet Explorer\\DOMStorage\\%s\\%s", own->kind ? L"Session" : L"Local",
+		*host.bstrVal ? host.bstrVal : L"machine");
+	for (at = path + lstrlenW(L"Software\\Microsoft\\Internet Explorer\\DOMStorage\\Session\\"); *at; ++at)
+		if (*at == '/')
+			*at = '_';
+	VariantClear(&host);
+	return RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, own->kind ? REG_OPTION_VOLATILE : 0, KEY_ALL_ACCESS, NULL, &key, NULL) ? NULL : key;
+}
+
+static HRESULT read_stored(object *self, const WCHAR *name, VARIANT *out)
+{
+	const HKEY key = open_storage(self);
+	DWORD size = 0;
+	WCHAR *text;
+	HRESULT status = give_object(out, NULL);
+	if (key && !RegGetValueW(key, NULL, name, RRF_RT_REG_SZ, NULL, NULL, &size) && (text = allocate(size + sizeof *text))) {
+		if (!RegGetValueW(key, NULL, name, RRF_RT_REG_SZ, NULL, text, &size))
+			status = give_text(out, text);
+		release_memory(text);
+	}
+	if (key)
+		RegCloseKey(key);
+	return status;
+}
+
+static HRESULT store_text(object *self, const WCHAR *name, VARIANT *value)
+{
+	const HKEY key = open_storage(self);
+	const BSTR text = text_of(value);
+	LONG failed = ERROR_ACCESS_DENIED;
+	if (key) {
+		failed = RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)text, (SysStringLen(text) + 1) * sizeof(WCHAR));
+		RegCloseKey(key);
+	}
+	SysFreeString(text);
+	return failed ? HRESULT_FROM_WIN32(failed) : S_OK;
+}
+
+static HRESULT stored_length(object *self, VARIANT *out)
+{
+	const HKEY key = open_storage(self);
+	DWORD values = 0;
+	if (key) {
+		RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+		RegCloseKey(key);
+	}
+	return give_number(out, values);
+}
+
+static HRESULT stored_room(object *self, VARIANT *out) { return give_number(out, 5000000); }
+
+static HRESULT stored_key(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const HKEY key = open_storage(self);
+	WCHAR name[1024];
+	DWORD length = ARRAYSIZE(name);
+	const BOOL found = key && count && !RegEnumValueW(key, number_of(args, 0), name, &length, NULL, NULL, NULL, NULL);
+	if (key)
+		RegCloseKey(key);
+	return found ? give_text(out, name) : give_object(out, NULL);
+}
+
+static HRESULT stored_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	const HRESULT status = read_stored(self, name, out);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT store_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	const HRESULT status = count > 1 ? store_text(self, name, args + 1) : E_INVALIDARG;
+	SysFreeString(name);
+	return status;
+}
