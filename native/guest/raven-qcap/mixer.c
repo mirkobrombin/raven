@@ -380,3 +380,93 @@ static HRESULT input_ended(pin *self)
 		deliver_end(mine->filter.pins[0]);
 	return FAILED(status) ? status : S_OK;
 }
+
+static HRESULT add_input(mixer *self);
+static HRESULT input_joined(pin *self)
+{
+	mixer *const mine = (mixer *)self->owner;
+	for (ULONG index = 0; index < inputs(mine); ++index)
+		if (!input_at(mine, index)->pin.peer)
+			return S_OK;
+	return inputs(mine) < MOST_INPUTS ? add_input(mine) : S_OK;
+}
+
+static const pin_class input_class = {.accepts = input_accepts, .joined = input_joined, .receive = input_receive, .ended = input_ended};
+
+static HRESULT add_input(mixer *self)
+{
+	WCHAR name[16];
+	wsprintfW(name, L"Input %02lu", inputs(self) + 1);
+	input *const made = (input *)add_pin(&self->filter, sizeof *made, PINDIR_INPUT, name, &input_class);
+	if (made)
+		made->number = -1;
+	return made ? S_OK : E_OUTOFMEMORY;
+}
+
+/* ---- the output ---- */
+
+static HRESULT output_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	(void)self;
+	if (index)
+		return VFW_S_NO_MORE_ITEMS;
+	*out = (AM_MEDIA_TYPE){.majortype = MEDIATYPE_Stream, .subtype = MEDIASUBTYPE_Avi, .bFixedSizeSamples = TRUE, .lSampleSize = 512};
+	return S_OK;
+}
+static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type) { return (void)self, same(&type->majortype, &MEDIATYPE_Stream) && same(&type->subtype, &MEDIASUBTYPE_Avi); }
+static void output_buffers(pin *self, ALLOCATOR_PROPERTIES *wanted)
+{
+	(void)self;
+	wanted->cbBuffer = max(wanted->cbBuffer, PART_BYTES);
+	wanted->cBuffers = max(wanted->cBuffers, 4);
+}
+static HRESULT output_query(pin *self, REFIID iid, void **out)
+{
+	return same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition) ? IUnknown_QueryInterface(((mixer *)self->owner)->seeking, iid, out) : E_NOINTERFACE;
+}
+static const pin_class output_class = {.accepts = output_accepts, .offer = output_offer, .buffers = output_buffers, .query = output_query};
+
+/* ---- the filter ---- */
+
+static HRESULT mixer_pause(filter *self)
+{
+	mixer *const mine = (mixer *)self;
+	int number = 0;
+	mine->begun = mine->done = FALSE;
+	mine->position = HEADER_BYTES;
+	mine->used = 0;
+	for (ULONG index = 0; index < inputs(mine); ++index) {
+		input *const from = input_at(mine, index);
+		from->number = from->pin.peer ? number++ : -1;
+		from->chunks = from->largest = from->start = 0;
+		from->bytes = 0;
+		from->pin.ended = FALSE;
+	}
+	return !number || !self->pins[0]->allocator ? S_OK : IMemAllocator_Commit(self->pins[0]->allocator);
+}
+
+static HRESULT mixer_stop(filter *self)
+{
+	mixer *const mine = (mixer *)self;
+	pin *const out = self->pins[0];
+	IStream *file = NULL;
+	if (out->allocator)
+		IMemAllocator_Decommit(out->allocator);
+	EnterCriticalSection(&mine->lock);
+	if (mine->begun && !mine->done && out->peer && SUCCEEDED(IPin_QueryInterface(out->peer, &IID_IStream, (void **)&file))) {
+		finish(mine, file);
+		IStream_Release(file);
+	}
+	mine->done = TRUE;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT mixer_query(filter *self, REFIID iid, void **out)
+{
+	mixer *const mine = (mixer *)self;
+	if (same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition))
+		return IUnknown_QueryInterface(mine->seeking, iid, out);
+	*out = same(iid, &IID_IConfigAviMux) ? (void *)&mine->config : same(iid, &IID_IConfigInterleaving) ? (void *)&mine->interleaving : NULL;
+	return *out ? reference_filter(self), S_OK : E_NOINTERFACE;
+}
