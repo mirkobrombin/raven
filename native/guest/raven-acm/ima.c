@@ -94,3 +94,9 @@ static DWORD unpack(conversion *self, const BYTE *in, DWORD size, SHORT *out)
 	}
 	return count;
 }
+
+static const codec_tag tags[] = {{WAVE_FORMAT_IMA_ADPCM, sizeof(IMAADPCMWAVEFORMAT), L"IMA ADPCM"}};
+static const DWORD rates[] = {8000, 11025, 22050, 44100};
+const codec this_codec = {.name = L"Microsoft IMA ADPCM", .description = L"Microsoft IMA ADPCM CODEC", .copyright = L"Copyright (C) 1992-1996 Microsoft Corporation",
+	.features = L"Compresses and decompresses IMA ADPCM audio data.", .product = 34, .tags = tags, .tag_count = 1, .rates = rates, .rate_count = 4, .most_channels = 2,
+	.eight_bits = TRUE, .describe = describe, .right = right, .frames = frames, .state_size = sizeof(state), .reset = reset, .pack = pack, .unpack = unpack};
