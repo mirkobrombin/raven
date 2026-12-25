@@ -75,3 +75,95 @@ static BOOL bars(IDirectDrawStreamSample *sample)
 	IDirectDrawSurface_Release(surface);
 	return right;
 }
+
+static int pictures(void)
+{
+	IDirectDrawStreamSample *sample;
+	STREAM_TYPE type;
+	STREAM_TIME start = -1, end = -1, before = -1, length = 0;
+	DWORD flags = 0;
+	HANDLE over = NULL;
+	int line, count = 0;
+	if ((line = open_film(TRUE, FALSE)))
+		return line;
+	CHECK(IAMMultiMediaStream_GetInformation(film, &flags, &type) == S_OK && type == STREAMTYPE_READ && flags & MMSSF_SUPPORTSEEK);
+	CHECK(IAMMultiMediaStream_GetDuration(film, &length) == S_OK && length > 9 * TENTH && length < 11 * TENTH);
+	CHECK((sample = picture_sample()));
+	CHECK(IDirectDrawStreamSample_Update(sample, 0, NULL, NULL, 0) == MS_E_NOTRUNNING);
+	CHECK(IAMMultiMediaStream_GetEndOfStreamEventHandle(film, &over) == S_OK && over);
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_RUN) == S_OK);
+	while (IDirectDrawStreamSample_Update(sample, 0, NULL, NULL, 0) == S_OK) {
+		CHECK(IDirectDrawStreamSample_GetSampleTimes(sample, &start, &end, NULL) == S_OK && start > before && end > start);
+		CHECK(bars(sample));
+		before = start;
+		++count;
+	}
+	CHECK(count == 10 && before > 8 * TENTH && before < 10 * TENTH);
+	CHECK(IDirectDrawStreamSample_Update(sample, 0, NULL, NULL, 0) == MS_S_ENDOFSTREAM);
+	CHECK(WaitForSingleObject(over, 5000) == WAIT_OBJECT_0);
+	/* The second half, without waiting for each picture but asking for it. */
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_STOP) == S_OK && IAMMultiMediaStream_Seek(film, 5 * TENTH) == S_OK);
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_RUN) == S_OK);
+	for (count = 0;; ++count) {
+		const HRESULT status = IDirectDrawStreamSample_Update(sample, SSUPDATE_ASYNC, NULL, NULL, 0);
+		if (status == MS_S_ENDOFSTREAM)
+			break;
+		CHECK(status == MS_S_PENDING || status == S_OK);
+		if (IDirectDrawStreamSample_CompletionStatus(sample, COMPSTAT_WAIT, 5000) != S_OK)
+			break;
+	}
+	CHECK(count == 5);
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_STOP) == S_OK);
+	IDirectDrawStreamSample_Release(sample);
+	CHECK(IAMMultiMediaStream_Release(film) == 0);
+	return 0;
+}
+
+static int sound(void)
+{
+	static BYTE room[8820];
+	IMediaStream *stream = NULL;
+	IAudioMediaStream *tones = NULL;
+	IAudioStreamSample *sample = NULL;
+	IAudioData *data = NULL;
+	WAVEFORMATEX format = {0};
+	DWORD total = 0;
+	BOOL loud = FALSE;
+	int line;
+	if ((line = open_film(FALSE, TRUE)))
+		return line;
+	CHECK(IAMMultiMediaStream_GetMediaStream(film, &MSPID_PrimaryVideo, &stream) == MS_E_NOSTREAM);
+	CHECK(IAMMultiMediaStream_GetMediaStream(film, &MSPID_PrimaryAudio, &stream) == S_OK);
+	CHECK(IMediaStream_QueryInterface(stream, &IID_IAudioMediaStream, (void **)&tones) == S_OK);
+	IMediaStream_Release(stream);
+	CHECK(IAudioMediaStream_GetFormat(tones, &format) == S_OK);
+	CHECK(format.wFormatTag == WAVE_FORMAT_PCM && format.nSamplesPerSec == 44100 && format.nChannels == 1 && format.wBitsPerSample == 16);
+	CHECK(CoCreateInstance(&CLSID_AMAudioData, NULL, CLSCTX_INPROC_SERVER, &IID_IAudioData, (void **)&data) == S_OK);
+	CHECK(IAudioData_SetBuffer(data, sizeof room, room, 0) == S_OK && IAudioData_SetFormat(data, &format) == S_OK);
+	CHECK(IAudioMediaStream_CreateSample(tones, data, 0, &sample) == S_OK);
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_RUN) == S_OK);
+	while (IAudioStreamSample_Update(sample, 0, NULL, NULL, 0) == S_OK) {
+		DWORD length = 0, used = 0;
+		CHECK(IAudioData_GetInfo(data, &length, NULL, &used) == S_OK && length == sizeof room && used && used <= length && total < 200000);
+		for (DWORD at = 0; at + 1 < used; at += 2)
+			loud |= *(const SHORT *)(room + at) > 1000;
+		total += used;
+	}
+	CHECK(loud && total > 80000 && total < 96000);
+	CHECK(IAMMultiMediaStream_SetState(film, STREAMSTATE_STOP) == S_OK);
+	IAudioStreamSample_Release(sample);
+	IAudioData_Release(data);
+	IAudioMediaStream_Release(tones);
+	CHECK(IAMMultiMediaStream_Release(film) == 0);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	CHECK(DirectDrawCreate(NULL, &drawing, NULL) == DD_OK && IDirectDraw_SetCooperativeLevel(drawing, NULL, DDSCL_NORMAL) == DD_OK);
+	if ((line = pictures()))
+		return line;
+	return sound();
+}
