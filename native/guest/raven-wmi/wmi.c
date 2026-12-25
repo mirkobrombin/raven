@@ -2373,13 +2373,34 @@ static HRESULT WINAPI object_inherits_from(IWbemClassObject *iface, LPCWSTR ance
 	return WBEM_S_FALSE;
 }
 
+static const class_method *find_method(const class_schema *schema, const WCHAR *name)
+{
+	for (ULONG i = 0; i < schema->method_count; i++)
+		if (same_text(schema->methods[i].name, name))
+			return &schema->methods[i];
+	return NULL;
+}
+
+static HRESULT give_parameters(const class_schema *schema, IWbemClassObject **out)
+{
+	if (!out)
+		return S_OK;
+	class_object *made = schema ? make_object(schema, FALSE) : NULL;
+	*out = made ? &made->IWbemClassObject_iface : NULL;
+	return schema && !made ? E_OUTOFMEMORY : S_OK;
+}
+
 static HRESULT WINAPI object_get_method(IWbemClassObject *iface, LPCWSTR name, LONG flags, IWbemClassObject **in, IWbemClassObject **out)
 {
+	const class_method *method = name ? find_method(object_from(iface)->schema, name) : NULL;
 	if (in)
 		*in = NULL;
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!method)
+		return name ? WBEM_E_NOT_FOUND : WBEM_E_INVALID_PARAMETER;
+	const HRESULT status = give_parameters(method->in, in);
+	return FAILED(status) ? status : give_parameters(method->out, out);
 }
 
 static HRESULT WINAPI object_put_method(IWbemClassObject *iface, LPCWSTR name, LONG flags, IWbemClassObject *in, IWbemClassObject *out)
@@ -2394,37 +2415,56 @@ static HRESULT WINAPI object_delete_method(IWbemClassObject *iface, LPCWSTR name
 
 static HRESULT WINAPI object_begin_method_enumeration(IWbemClassObject *iface, LONG flags)
 {
+	if (object_from(iface)->instance)
+		return WBEM_E_ILLEGAL_OPERATION;
+	object_from(iface)->method = 0;
 	return S_OK;
 }
 
 static HRESULT WINAPI object_next_method(IWbemClassObject *iface, LONG flags, BSTR *name, IWbemClassObject **in, IWbemClassObject **out)
 {
+	class_object *object = object_from(iface);
 	if (name)
 		*name = NULL;
-	if (in)
-		*in = NULL;
-	if (out)
-		*out = NULL;
-	return WBEM_S_NO_MORE_DATA;
+	if (object->method >= object->schema->method_count) {
+		if (in)
+			*in = NULL;
+		if (out)
+			*out = NULL;
+		return WBEM_S_NO_MORE_DATA;
+	}
+	const WCHAR *found = object->schema->methods[object->method++].name;
+	if (name)
+		*name = SysAllocString(found);
+	return object_get_method(iface, found, 0, in, out);
 }
 
 static HRESULT WINAPI object_end_method_enumeration(IWbemClassObject *iface)
 {
+	object_from(iface)->method = 0;
 	return S_OK;
 }
 
 static HRESULT WINAPI object_get_method_qualifier_set(IWbemClassObject *iface, LPCWSTR name, IWbemQualifierSet **out)
 {
+	const class_object *object = object_from(iface);
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!name || !find_method(object->schema, name))
+		return WBEM_E_NOT_FOUND;
+	return create_qualifiers(object, QUALIFIES_METHOD - (LONG)(find_method(object->schema, name) - object->schema->methods), out);
 }
 
 static HRESULT WINAPI object_get_method_origin(IWbemClassObject *iface, LPCWSTR name, BSTR *origin)
 {
 	if (origin)
 		*origin = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!name || !origin)
+		return WBEM_E_INVALID_PARAMETER;
+	if (!find_method(object_from(iface)->schema, name))
+		return WBEM_E_NOT_FOUND;
+	*origin = SysAllocString(object_from(iface)->schema->name);
+	return S_OK;
 }
 
 static const IWbemClassObjectVtbl object_vtbl = {
@@ -2435,7 +2475,8 @@ static const IWbemClassObjectVtbl object_vtbl = {
 	object_get_method_qualifier_set, object_get_method_origin,
 };
 
-/* The qualifiers of a class or one of its properties: CIMTYPE, key where it applies, and dynamic and provider for the class. */
+/* The qualifiers of a class, one of its properties or one of its methods: CIMTYPE, key where it applies, dynamic and provider for the class,
+ * and implemented for a method, with static for one of the class itself. */
 typedef struct qualifier_set {
 	IWbemQualifierSet IWbemQualifierSet_iface;
 	LONG refs;
@@ -2448,8 +2489,16 @@ static qualifier_set *qualifiers_from(IWbemQualifierSet *iface)
 	return CONTAINING_RECORD(iface, qualifier_set, IWbemQualifierSet_iface);
 }
 
+static const class_method *qualified_method(const qualifier_set *set)
+{
+	return set->property <= QUALIFIES_METHOD ? &set->object->schema->methods[QUALIFIES_METHOD - set->property] : NULL;
+}
+
 static const WCHAR *qualifier_name(const qualifier_set *set, LONG position)
 {
+	const class_method *method = qualified_method(set);
+	if (method)
+		return position == 0 ? L"Implemented" : position == 1 && method->fixed ? L"Static" : NULL;
 	if (set->property < 0)
 		return position == 0 ? L"dynamic" : position == 1 ? L"provider" : NULL;
 	if (position == 0)
@@ -2463,10 +2512,12 @@ static HRESULT qualifier_value(const qualifier_set *set, LPCWSTR name, VARIANT *
 {
 	VARIANT made;
 	VariantInit(&made);
-	if (set->property < 0 && same_text(name, L"dynamic")) {
+	const class_method *method = qualified_method(set);
+	if ((method && (same_text(name, L"Implemented") || (method->fixed && same_text(name, L"Static")))) ||
+		(set->property == QUALIFIES_CLASS && same_text(name, L"dynamic"))) {
 		V_VT(&made) = VT_BOOL;
 		V_BOOL(&made) = VARIANT_TRUE;
-	} else if (set->property < 0 && same_text(name, L"provider")) {
+	} else if (set->property == QUALIFIES_CLASS && same_text(name, L"provider")) {
 		V_VT(&made) = VT_BSTR;
 		V_BSTR(&made) = SysAllocString(L"CIMWin32");
 	} else if (set->property >= 0 && same_text(name, L"CIMTYPE")) {
@@ -2701,6 +2752,8 @@ typedef struct object_enumerator {
 	LONG refs;
 	result_set *results;
 	ULONG position;
+	/* What gives the objects of a query for events, instead of the results. */
+	event_watch *watch;
 } object_enumerator;
 
 static void release_results(result_set *results)
@@ -2742,7 +2795,9 @@ static ULONG WINAPI enumerator_release(IEnumWbemClassObject *iface)
 	object_enumerator *enumerator = enumerator_from(iface);
 	const LONG refs = InterlockedDecrement(&enumerator->refs);
 	if (!refs) {
-		release_results(enumerator->results);
+		if (enumerator->results)
+			release_results(enumerator->results);
+		watch_close(enumerator->watch);
 		wmi_free(enumerator);
 		InterlockedDecrement(&locks);
 	}
@@ -2751,6 +2806,8 @@ static ULONG WINAPI enumerator_release(IEnumWbemClassObject *iface)
 
 static HRESULT WINAPI enumerator_reset(IEnumWbemClassObject *iface)
 {
+	if (enumerator_from(iface)->watch)
+		return WBEM_E_INVALID_OPERATION;
 	enumerator_from(iface)->position = 0;
 	return S_OK;
 }
