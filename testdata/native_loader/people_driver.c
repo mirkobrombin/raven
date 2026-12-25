@@ -498,3 +498,66 @@ SQLRETURN SQL_API SQLDescribeColW(SQLHSTMT stmt, SQLUSMALLINT column, WCHAR *nam
 	*nullable = gives == TABLE && index < 2 ? SQL_NO_NULLS : SQL_NULLABLE;
 	return say(gives == TABLE ? names[index] : gives == IDENTITY ? L"" : lists[gives - TABLES_LIST][index], name, room, length);
 }
+
+SQLRETURN SQL_API SQLColAttributeW(SQLHSTMT stmt, SQLUSMALLINT column, SQLUSMALLINT field, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length, void *number)
+{
+	const BOOL own = ((thing *)stmt)->gives == TABLE;
+	const WCHAR *text = L"";
+	switch (field) {
+	case SQL_DESC_UNSIGNED: *(SQLLEN *)number = SQL_FALSE; return SQL_SUCCESS;
+	case SQL_DESC_UPDATABLE: *(SQLLEN *)number = own && column > 1 ? SQL_ATTR_WRITE : SQL_ATTR_READONLY; return SQL_SUCCESS;
+	case SQL_DESC_AUTO_UNIQUE_VALUE: *(SQLLEN *)number = own && column == 1; return SQL_SUCCESS;
+	case SQL_DESC_BASE_COLUMN_NAME: text = own ? names[column - 1] : L""; break;
+	case SQL_DESC_BASE_TABLE_NAME: text = own ? L"people" : L""; break;
+	case SQL_DESC_SCHEMA_NAME: case SQL_DESC_CATALOG_NAME: break;
+	default: return complain(stmt, L"HYC00", L"[People] no such field");
+	}
+	say(text, out, room / 2, length);
+	*length *= 2;
+	return SQL_SUCCESS;
+}
+
+static SQLUSMALLINT digits_at(const WCHAR *text, int count)
+{
+	SQLUSMALLINT value = 0;
+	for (; count; --count)
+		value = (SQLUSMALLINT)(value * 10 + *text++ - '0');
+	return value;
+}
+
+SQLRETURN SQL_API SQLGetData(SQLHSTMT stmt, SQLUSMALLINT column, SQLSMALLINT type, SQLPOINTER out, SQLLEN room, SQLLEN *length)
+{
+	thing *const self = stmt;
+	const WCHAR *const text = cell(self, column - 1);
+	/* Each column starts from its beginning; a long one goes on where it stopped. */
+	const int from = self->offset >> 16 == column ? self->offset & 0xffff : 0;
+	if (!text) {
+		*length = SQL_NULL_DATA;
+		return SQL_SUCCESS;
+	}
+	if (type == SQL_C_SLONG || type == SQL_C_LONG) {
+		int value = 0, index;
+		for (index = 0; text[index]; ++index)
+			value = value * 10 + text[index] - '0';
+		*(LONG *)out = value;
+		*length = sizeof(LONG);
+		return SQL_SUCCESS;
+	}
+	if (type == SQL_C_TYPE_TIMESTAMP) {
+		const SQL_TIMESTAMP_STRUCT time = {(SQLSMALLINT)digits_at(text, 4), digits_at(text + 5, 2), digits_at(text + 8, 2), digits_at(text + 11, 2),
+			digits_at(text + 14, 2), digits_at(text + 17, 2), 0};
+		CopyMemory(out, &time, sizeof time);
+		*length = sizeof time;
+		return SQL_SUCCESS;
+	}
+	if (type != SQL_C_WCHAR)
+		return complain(self, L"07006", L"[People] no such type");
+	if (from && !text[from])
+		return SQL_NO_DATA;
+	lstrcpynW(out, text + from, (int)(room / 2));
+	*length = (SQLLEN)lstrlenW(text + from) * 2;
+	self->offset = column << 16 | (from + min(lstrlenW(text + from), (int)(room / 2) - 1));
+	return *length < room ? SQL_SUCCESS : SQL_SUCCESS_WITH_INFO;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved) { return TRUE; }
