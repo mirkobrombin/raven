@@ -186,3 +186,96 @@ LPSTR WINAPI StrChrIA(LPCSTR text, WORD wanted)
 	}
 	return NULL;
 }
+
+static LPCWSTR within(LPCWSTR text, LPCWSTR wanted, UINT count, BOOL either_case)
+{
+	const UINT length = wanted ? lstrlenW(wanted) : 0;
+	if (!text || !length)
+		return NULL;
+	for (; count >= length && *text; --count, ++text)
+		if (CompareStringOrdinal(text, min((int)length, lstrlenW(text)), wanted, length, either_case) == CSTR_EQUAL)
+			return text;
+	return NULL;
+}
+
+LPCWSTR WINAPI StrStrNW(LPCWSTR text, LPCWSTR wanted, UINT count) { return within(text, wanted, count, FALSE); }
+LPCWSTR WINAPI StrStrNIW(LPCWSTR text, LPCWSTR wanted, UINT count) { return within(text, wanted, count, TRUE); }
+
+/* ---- menus ---- */
+
+/* Takes the marks out of the text of a menu item and gives the letter the first one marked. */
+WCHAR WINAPI SHStripMneumonicW(LPWSTR text)
+{
+	WCHAR marked = 0, *to = text;
+	for (const WCHAR *from = text; *from; ++from) {
+		if (*from == '&' && from[1]) {
+			if (from[1] != '&' && !marked)
+				marked = from[1];
+			++from;
+		}
+		*to++ = *from;
+	}
+	*to = 0;
+	return marked ? marked : *text;
+}
+
+CHAR WINAPI SHStripMneumonicA(LPSTR text)
+{
+	char marked = 0, *to = text;
+	for (const char *from = text; *from; ++from) {
+		if (*from == '&' && from[1]) {
+			if (from[1] != '&' && !marked)
+				marked = from[1];
+			++from;
+		}
+		if (IsDBCSLeadByte(*from) && from[1])
+			*to++ = *from++;
+		*to++ = *from;
+	}
+	*to = 0;
+	return marked ? marked : *text;
+}
+
+/* ---- sizes and spans of time ---- */
+
+/* A size in thousandths of a unit, 0 for a kilobyte; the bits below a millionth of the unit are left out. */
+static ULONGLONG thousandths(ULONGLONG size, int unit)
+{
+	const int bits = 10 * unit + 10, kept = min(bits, 20);
+	return (size >> bits) * 1000 + ((size >> (bits - kept) & ((1u << kept) - 1)) * 1000 >> kept);
+}
+
+/* Three digits of the largest unit the size reaches, the others cut off or rounded. */
+static HRESULT size_text(ULONGLONG size, BOOL round, WCHAR *out, UINT room)
+{
+	static const WCHAR *const units[] = {L"KB", L"MB", L"GB", L"TB", L"PB", L"EB"};
+	WCHAR text[32], point[4] = L".";
+	if (size < 1024) {
+		wsprintfW(text, L"%d bytes", (int)size);
+	} else {
+		int unit = 0;
+		while (unit < 5 && size >> (10 * unit + 10) >= 1024)
+			++unit;
+		ULONGLONG parts = thousandths(size, unit);
+		if (round) {
+			parts += parts >= 100000 ? 500 : parts >= 10000 ? 50 : 5;
+			if (parts >= 1024000 && unit < 5)
+				parts = 1000, ++unit;
+		} else if (parts >= 1000000 && unit < 5) {
+			/* From a thousand on, the next unit has the three digits. */
+			parts = thousandths(size, ++unit);
+		}
+		const int number = (int)(parts / 1000), rest = (int)(parts % 1000);
+		GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_SDECIMAL, point, ARRAYSIZE(point));
+		if (number >= 100)
+			wsprintfW(text, L"%d %s", number, units[unit]);
+		else if (number >= 10)
+			wsprintfW(text, L"%d%s%d %s", number, point, rest / 100, units[unit]);
+		else
+			wsprintfW(text, L"%d%s%02d %s", number, point, rest / 10, units[unit]);
+	}
+	if ((UINT)lstrlenW(text) >= room)
+		return E_FAIL;
+	lstrcpyW(out, text);
+	return S_OK;
+}
