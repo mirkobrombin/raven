@@ -1156,3 +1156,98 @@ static BOOL match_field(const node *one, const WCHAR *what)
 }
 
 static HRESULT form_elements(object *self, VARIANT *out) { return give_matches(out, of(self), match_field, NULL, TRUE); }
+
+static HRESULT form_length(object *self, VARIANT *out)
+{
+	node *one;
+	int count = 0;
+	for (one = of(self)->first; one; one = node_after(one, of(self)))
+		count += match_field(one, NULL);
+	return give_number(out, count);
+}
+
+/* What the collection of the fields has, for a form that is asked itself. */
+static HRESULT form_call(object *self, const WCHAR *name, VARIANT *args, int count, VARIANT *out)
+{
+	VARIANT list;
+	HRESULT status = form_elements(self, &list);
+	if (SUCCEEDED(status)) {
+		status = object_call(object_from((IUnknown *)list.pdispVal), member_index(name, TRUE), args, count, out);
+		VariantClear(&list);
+	}
+	return status;
+}
+
+/* form.name and form[0] are the fields, and list[0] is an option. */
+BOOL find_form_field(object *self, const WCHAR *name, VARIANT *out)
+{
+	VARIANT list;
+	object *fields;
+	BOOL found;
+	if (FAILED(form_elements(self, &list)))
+		return FALSE;
+	fields = object_from((IUnknown *)list.pdispVal);
+	found = fields->kind->find(fields, name, out);
+	VariantClear(&list);
+	return found;
+}
+
+BOOL find_option(object *self, const WCHAR *name, VARIANT *out)
+{
+	node *const option = *name && !name[StrSpnW(name, L"0123456789")] ? select_option(of(self), StrToIntW(name)) : NULL;
+	return option && SUCCEEDED(give_node(out, option));
+}
+
+static HRESULT form_item(object *self, VARIANT *args, int count, VARIANT *out) { return form_call(self, L"item", args, count, out); }
+static HRESULT form_tags(object *self, VARIANT *args, int count, VARIANT *out) { return form_call(self, L"tags", args, count, out); }
+
+static HRESULT form_enumerate(object *self, VARIANT *out)
+{
+	VARIANT list;
+	HRESULT status = form_elements(self, &list);
+	if (SUCCEEDED(status)) {
+		status = object_read_name(object_from((IUnknown *)list.pdispVal), L"_newEnum", out);
+		VariantClear(&list);
+	}
+	return status;
+}
+
+static HRESULT form_submit(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	submit_form(of(self), NULL);
+	return S_OK;
+}
+
+static HRESULT form_reset(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	reset_form(of(self));
+	return S_OK;
+}
+
+static HRESULT form_method(object *self, VARIANT *out)
+{
+	const WCHAR *const method = attribute_of(of(self), L"method");
+	return give_text(out, method && !lstrcmpiW(method, L"post") ? L"post" : L"get");
+}
+
+static HRESULT put_form_method(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), L"method", text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT form_encoding(object *self, VARIANT *out)
+{
+	const WCHAR *const encoding = attribute_of(of(self), L"enctype");
+	return give_text(out, encoding ? encoding : L"application/x-www-form-urlencoded");
+}
+
+static HRESULT put_form_encoding(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), L"enctype", text);
+	SysFreeString(text);
+	return S_OK;
+}
