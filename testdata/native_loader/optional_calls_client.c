@@ -59,12 +59,12 @@ int raven_entry(void)
 	SetLastError(0);
 	CHECK(6, !by_name(L"C:\\Windows", 0, information, sizeof(information)) && GetLastError() == ERROR_NOT_SUPPORTED);
 
-	// The process language list takes a list and stays the one language, as the thread's does.
+	// The process language list takes a list and answers with it from then on.
 	SetLanguages set_languages = (SetLanguages)GetProcAddress(kernel, "SetProcessPreferredUILanguages");
 	ULONG count = 0, size = 16;
 	WCHAR languages[16];
 	CHECK(7, set_languages && set_languages(MUI_LANGUAGE_NAME, L"fr-FR\0", &count) && count == 1);
-	CHECK(8, GetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, &count, languages, &size) && count == 1 && same(languages, L"en-US"));
+	CHECK(8, GetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, &count, languages, &size) && count == 1 && same(languages, L"fr-FR"));
 
 	// A privilege has the name it is looked up by; a short buffer learns the size, and an unknown value is no privilege.
 	PrivilegeName privilege_name = (PrivilegeName)GetProcAddress(security, "LookupPrivilegeNameW");

@@ -87,7 +87,7 @@ int raven_entry(void)
 	CHECK(22, query(denied,0,0,0,&io,output.bytes,1024,2,0,0,0) == (LONG)0xc0000022 && !io.information && CloseHandle(denied));
 	CHECK(23, query(handle,0,0,0,&io,(void *)1,1024,2,0,0,1) == (LONG)0xc0000005);
 	CHECK(24, query(handle,0,0,0,(IoStatus *)1,output.bytes,1024,2,0,0,1) == (LONG)0xc0000005);
-	CHECK(25, query((HANDLE)0x123,0,0,0,&io,output.bytes,1024,2,0,0,0) == (LONG)0xc0000008);
+	CHECK(25, query((HANDLE)0xfff3,0,0,0,&io,output.bytes,1024,2,0,0,0) == (LONG)0xc0000008);
 	CHECK(26, query(handle,0,(void *)1,0,&io,output.bytes,1024,2,0,0,0) == (LONG)0xc00000bb);
 	// The file's own information is found by name as .NET's platform calls find it: the standard class says the handle is a directory.
 	typedef LONG (WINAPI *QueryFile)(HANDLE,IoStatus *,void *,ULONG,ULONG);

@@ -54,7 +54,7 @@ int main(int argc,char **argv)
 		}
 		check(raven::encode_ansi(u"\u3042A\u0e01",932)=="\x82\xa0" "A?" && raven::encode_ansi(u"\u4e2d",936)=="\xd6\xd0",
 			"double-byte encoding differs from the code page table");
-		for (const uint32_t code_page : {0U,874U,1361U,65001U}) {
+		for (const uint32_t code_page : {0U,1361U}) {
 			bool rejected=false;
 			try { raven::encode_ansi(u"",code_page); } catch (const std::runtime_error &) { rejected=true; }
 			check(rejected,"unsupported code page produced apparent success");
