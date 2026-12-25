@@ -69,3 +69,88 @@ static HRESULT make_frame(const scene *own, const char *name, D3DXFRAME **out)
 		D3DXMatrixIdentity(&(*out)->TransformationMatrix);
 	return FAILED(result) || !*out ? E_FAIL : D3D_OK;
 }
+
+static HRESULT load_frame(const scene *own, ID3DXFileData *of, UINT depth, D3DXFRAME **out)
+{
+	char *const name = object_name(of);
+	SIZE_T children = 0;
+	HRESULT result = depth > 200 ? E_FAIL : make_frame(own, name ? name : "", out);
+	FREE(name);
+	if (FAILED(result))
+		return result;
+	D3DXFRAME *const frame = *out, **below = &frame->pFrameFirstChild;
+	D3DXMESHCONTAINER **container = &frame->pMeshContainer;
+	of->lpVtbl->GetChildren(of, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		x_values values;
+		GUID kind;
+		if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_Mesh)) {
+			result = load_container(own, child, container);
+			if (*container)
+				container = &(*container)->pNextMeshContainer;
+		} else if (IsEqualGUID(&kind, &X_Frame)) {
+			result = load_frame(own, child, depth + 1, below);
+			if (*below)
+				below = &(*below)->pFrameSibling;
+		} else if (IsEqualGUID(&kind, &X_FrameTransformMatrix)) {
+			if (SUCCEEDED(result = open_values(child, &values))) {
+				const void *const from = take_block(&values, 1, sizeof frame->TransformationMatrix);
+				if (from)
+					memcpy(&frame->TransformationMatrix, from, sizeof frame->TransformationMatrix);
+				close_values(&values);
+			}
+		} else if (own->extra) {
+			result = own->extra->lpVtbl->LoadFrameChildData(own->extra, frame, child);
+		}
+		child->lpVtbl->Release(child);
+	}
+	return result;
+}
+
+/* ---- animations ---- */
+
+typedef struct {
+	char *name;
+	D3DXKEY_VECTOR3 *scales, *moves;
+	D3DXKEY_QUATERNION *turns;
+	UINT scale_count, move_count, turn_count;
+} keys;
+
+static void free_keys(keys *own)
+{
+	FREE(own->name);
+	FREE(own->scales);
+	FREE(own->moves);
+	FREE(own->turns);
+}
+
+enum { KEY_ROTATION, KEY_SCALE, KEY_TRANSLATION, KEY_MATRIX = 4 };
+
+/* Each key of a file is a time, how many values it has, and those. */
+static const float *take_key(x_values *values, UINT wanted, float *time)
+{
+	*time = (float)take_dword(values);
+	const DWORD count = take_dword(values);
+	const float *const from = take_block(values, count, sizeof *from);
+	return count >= wanted ? from : NULL;
+}
+
+static HRESULT load_vectors(x_values *values, DWORD count, D3DXKEY_VECTOR3 **list, UINT *used)
+{
+	if (*list)
+		return D3D_OK;
+	if (!(*list = ALLOC(MAX(count, 1) * sizeof **list)))
+		return E_OUTOFMEMORY;
+	for (*used = 0; *used < count; ++*used) {
+		D3DXKEY_VECTOR3 *const one = &(*list)[*used];
+		const float *const from = take_key(values, 3, &one->Time);
+		if (!from)
+			return E_FAIL;
+		one->Value = (D3DXVECTOR3){from[0], from[1], from[2]};
+	}
+	return D3D_OK;
+}
