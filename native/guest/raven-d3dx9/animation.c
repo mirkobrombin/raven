@@ -627,3 +627,82 @@ static HRESULT WINAPI controller_reset(ID3DXAnimationController *iface)
 }
 
 /* ---- making ---- */
+
+static HRESULT WINAPI controller_clone(ID3DXAnimationController *iface, UINT outputs, UINT sets, UINT tracks, UINT events, ID3DXAnimationController **out)
+{
+	const controller *const self = SELF(iface);
+	ID3DXAnimationController *made = NULL;
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = D3DXCreateAnimationController(outputs, sets, tracks, events, &made);
+	if (FAILED(result) || !made)
+		return FAILED(result) ? result : D3DERR_INVALIDCALL;
+	controller *const own = SELF(made);
+	for (UINT index = 0; SUCCEEDED(result) && index < MIN(self->output_count, outputs); ++index) {
+		const output *const one = &self->outputs[index];
+		result = controller_add_output(made, one->name, one->matrix, one->scale, one->rotation, one->translation);
+	}
+	for (UINT index = 0; index < MIN(self->set_count, sets); ++index)
+		controller_add_set(made, self->sets[index]);
+	for (UINT index = 0; index < MIN(self->most_tracks, tracks); ++index) {
+		const track *const from = &self->tracks[index];
+		track *const to = &own->tracks[index];
+		to->desc = from->desc;
+		if (from->set && place_of(own, from->set) < own->set_count) {
+			to->set = from->set;
+			to->has_next = from->has_next;
+			to->next = from->next;
+			to->data = from->data;
+		}
+	}
+	for (UINT index = 0, at = 0; index < self->most_events && at < events; ++index) {
+		const event *const from = &self->events[index];
+		if (!from->handle || (from->desc.Track != NOTHING && from->desc.Track >= tracks))
+			continue;
+		own->events[at] = *from;
+		own->generation = MAX(own->generation, from->handle >> 16);
+		own->events[at].handle = (from->handle & ~0xffffu) | (at + 1);
+		++at;
+	}
+	own->time = self->time;
+	if (FAILED(result)) {
+		made->lpVtbl->Release(made);
+		return result;
+	}
+	*out = made;
+	return D3D_OK;
+}
+
+static ID3DXAnimationControllerVtbl controller_methods = {
+	controller_query, controller_add, controller_release, controller_most_outputs, controller_most_sets, controller_most_tracks, controller_most_events,
+	controller_add_output, controller_add_set, controller_drop_set, controller_set_count, controller_get_set, controller_get_set_by_name,
+	controller_advance, controller_reset, controller_get_time, controller_set_track_set, controller_get_track_set, controller_set_priority,
+	controller_set_speed, controller_set_weight, controller_set_position, controller_set_enable, controller_set_desc, controller_get_desc,
+	controller_set_blend, controller_get_blend, controller_key_speed, controller_key_weight, controller_key_position, controller_key_enable,
+	controller_key_blend, controller_unkey, controller_unkey_track, controller_unkey_blends, controller_current, controller_current_blend,
+	controller_upcoming, controller_upcoming_blend, controller_validate, controller_event_desc, controller_clone,
+};
+
+/* A controller without room for one of its parts is not made, which is no failure. */
+HRESULT WINAPI D3DXCreateAnimationController(UINT outputs, UINT sets, UINT tracks, UINT events, ID3DXAnimationController **out)
+{
+	if (!outputs || !sets || !tracks || !events || !out)
+		return D3D_OK;
+	if (events > 0xfffe || outputs > 0xffffff || sets > 0xffffff || tracks > 0xffffff)
+		return E_OUTOFMEMORY;
+	controller *const made = ALLOC(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = (controller){.ID3DXAnimationController_iface.lpVtbl = &controller_methods, .references = 1, .most_outputs = outputs, .most_sets = sets,
+		.most_tracks = tracks, .most_events = events};
+	made->outputs = ALLOC(outputs * sizeof *made->outputs);
+	made->sets = ALLOC(sets * sizeof *made->sets);
+	made->tracks = ALLOC(tracks * sizeof *made->tracks);
+	made->events = ALLOC(events * sizeof *made->events);
+	if (!made->outputs || !made->sets || !made->tracks || !made->events) {
+		controller_free(made);
+		return E_OUTOFMEMORY;
+	}
+	*out = &made->ID3DXAnimationController_iface;
+	return D3D_OK;
+}
