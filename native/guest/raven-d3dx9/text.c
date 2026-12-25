@@ -235,3 +235,70 @@ static BOOL in_corners(D3DXVECTOR2 a, D3DXVECTOR2 b, D3DXVECTOR2 c, D3DXVECTOR2 
 {
 	return side_of(a, b, point) >= 0 && side_of(b, c, point) >= 0 && side_of(c, a, point) >= 0;
 }
+
+/* The corner of a ring that a hole's point farthest to the right can be tied to without crossing anything. */
+static UINT visible_corner(const outline_point *points, const UINT *ring, UINT count, D3DXVECTOR2 from)
+{
+	float nearest = 0;
+	UINT best = NOWHERE;
+	for (UINT index = 0; index < count; ++index) {
+		const D3DXVECTOR2 a = points[ring[index]].at, b = points[ring[(index + 1) % count]].at;
+		if ((a.y > from.y) == (b.y > from.y) && a.y != from.y && b.y != from.y)
+			continue;
+		const float x = a.y == b.y ? MIN(a.x, b.x) : a.x + (from.y - a.y) * (b.x - a.x) / (b.y - a.y);
+		if (x < from.x || (best != NOWHERE && x >= nearest))
+			continue;
+		nearest = x;
+		best = a.x > b.x ? index : (index + 1) % count;
+	}
+	if (best == NOWHERE)
+		return best;
+	/* A corner in the way between them is the one to take, the first of those by the angle. */
+	const D3DXVECTOR2 meets = {nearest, from.y}, chosen = points[ring[best]].at;
+	const BOOL above = chosen.y > from.y;
+	float smallest = -1;
+	for (UINT index = 0; index < count; ++index) {
+		const D3DXVECTOR2 at = points[ring[index]].at;
+		const float slope = at.x > from.x ? (float)fabs(at.y - from.y) / (at.x - from.x) : 0;
+		if (at.x <= from.x || (at.x == chosen.x && at.y == chosen.y))
+			continue;
+		if (!(above ? in_corners(from, meets, chosen, at) : in_corners(from, chosen, meets, at)))
+			continue;
+		if (side_of(points[ring[(index + count - 1) % count]].at, at, points[ring[(index + 1) % count]].at) > 0)
+			continue;
+		if (smallest < 0 || slope < smallest) {
+			smallest = slope;
+			best = index;
+		}
+	}
+	return best;
+}
+
+/* Cuts off one corner after the other as long as nothing else of the ring lies in it. */
+static void cut_ring(glyph *own, UINT *ring, UINT count)
+{
+	const outline_point *const points = own->points;
+	UINT at = 0, tried = 0;
+	while (count > 2 && !own->failed) {
+		const UINT before = ring[(at + count - 1) % count], corner = ring[at], after = ring[(at + 1) % count];
+		const D3DXVECTOR2 a = points[before].at, b = points[corner].at, c = points[after].at;
+		const float side = side_of(a, b, c);
+		/* An outline that crosses itself has no such corner at some point, and loses one anyway. */
+		BOOL free_of_others = side > 0 || tried > count;
+		for (UINT index = 0; side > 0 && tried <= count && free_of_others && index < count; ++index) {
+			const D3DXVECTOR2 other = points[ring[index]].at;
+			if (memcmp(&other, &a, sizeof a) && memcmp(&other, &b, sizeof b) && memcmp(&other, &c, sizeof c))
+				free_of_others = !in_corners(a, b, c, other);
+		}
+		if (!free_of_others && side) {
+			at = (at + 1) % count;
+			++tried;
+			continue;
+		}
+		if (side > 0)
+			add_corners(own, before, corner, after);
+		memmove(&ring[at], &ring[at + 1], (--count - at) * sizeof *ring);
+		at = at ? (at - 1) % count : count - 1;
+		tried = 0;
+	}
+}
