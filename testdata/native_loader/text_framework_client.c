@@ -904,3 +904,4 @@ ENTRY void raven_entry(void)
 done:
 	check();
 	ExitProcess(0);
+}
