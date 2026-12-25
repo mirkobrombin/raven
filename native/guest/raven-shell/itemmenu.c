@@ -407,3 +407,22 @@ static HRESULT WINAPI callback_call(IContextMenuCB *face, IShellFolder *folder, 
 }
 
 static const IContextMenuCBVtbl callback_table = {callback_query, callback_reference, callback_release, callback_call};
+
+HRESULT WINAPI CDefFolderMenu_Create2(PCIDLIST_ABSOLUTE list, HWND window, UINT count, PCUITEMID_CHILD_ARRAY items, IShellFolder *folder,
+	LPFNDFMCALLBACK function, UINT keys, const HKEY *classes, IContextMenu **out)
+{
+	DEFCONTEXTMENU given = {window, NULL, list, folder, count, items, NULL, keys, classes};
+	if (function) {
+		menu_callback *const callback = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *callback);
+		if (!callback)
+			return E_OUTOFMEMORY;
+		callback->face.lpVtbl = (IContextMenuCBVtbl *)&callback_table;
+		callback->references = 1;
+		callback->function = function;
+		given.pcmcb = &callback->face;
+	}
+	const HRESULT status = SHCreateDefaultContextMenu(&given, &IID_IContextMenu, (void **)out);
+	if (given.pcmcb)
+		IContextMenuCB_Release(given.pcmcb);
+	return status;
+}
