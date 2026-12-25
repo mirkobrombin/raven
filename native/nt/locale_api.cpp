@@ -601,3 +601,101 @@ const GeoRegion *region_numbered(uint32_t id)
 {
 	return region_where([id](const auto &region) { return region.id == id; });
 }
+
+std::optional<std::u16string> region_text(const GeoRegion &region, uint32_t kind)
+{
+	// GEO_NATION, GEO_ISO2, GEO_ISO3, GEO_FRIENDLYNAME, GEO_OFFICIALNAME, GEO_ISO_UN_NUMBER, GEO_CURRENCYCODE, GEO_CURRENCYSYMBOL,
+	// GEO_NAME and GEO_ID.
+	switch (kind) {
+	case 1: case 18: return widen_ascii(std::to_string(region.id));
+	case 4: case 17: return std::u16string(region.two);
+	case 5: return std::u16string(region.three);
+	case 8: case 9: return std::u16string(region.name);
+	case 12: return std::u16string(region.number);
+	case 15: return std::u16string(region.currency);
+	case 16: return std::u16string(region.symbol);
+	default: return std::nullopt;
+	}
+}
+
+void register_regions(ApiRegistry &registry, KernelContext &context)
+{
+	constexpr uint32_t class_nation = 16, class_all = 0, world = 39070;
+	registry.add("GetUserGeoID", 1, [&context](ApiCall &call) {
+		call.ret(call.u32(0) == class_nation ? context.locale_settings->region() : call.u32(0) == 14 ? world : UINT32_MAX);
+	});
+	registry.add("SetUserGeoID", 1, [&context](ApiCall &call) {
+		if (!region_numbered(call.u32(0))) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		context.locale_settings->set_region(call.u32(0));
+		call.ret(1);
+	});
+	registry.add("GetUserDefaultGeoName", 2, [&context](ApiCall &call) {
+		const auto *region = region_numbered(context.locale_settings->region());
+		answer_text(call, region ? region->two : u"001", call[0], call.i32(1));
+	});
+	registry.add("SetUserGeoName", 1, [&context](ApiCall &call) {
+		const auto *region = call[0] ? region_named(call.wide(call[0], 8)) : nullptr;
+		if (!region) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		context.locale_settings->set_region(region->id);
+		call.ret(1);
+	});
+	const auto geo_info = [](ApiCall &call, bool wide) {
+		const auto *region = region_numbered(call.u32(0));
+		const auto text = region ? region_text(*region, call.u32(1)) : std::nullopt;
+		if (!text) {
+			call.fail(region ? error_invalid_flags : error_invalid_parameter);
+			return;
+		}
+		if (wide) {
+			answer_text(call, *text, call[2], call[2] ? call.i32(3) : 0);
+			return;
+		}
+		const auto narrow = to_ansi(*text, system_ansi_page());
+		if (call[2] && call.i32(3) > 0) {
+			if (size_t(call.i32(3)) <= narrow.size()) {
+				call.fail(error_insufficient_buffer);
+				return;
+			}
+			call.put_narrow(call[2], narrow, size_t(call.i32(3)));
+		}
+		call.ret(narrow.size() + 1);
+	};
+	registry.add("GetGeoInfoW", 5, [geo_info](ApiCall &call) { geo_info(call, true); });
+	registry.add("GetGeoInfoA", 5, [geo_info](ApiCall &call) { geo_info(call, false); });
+	registry.add("GetGeoInfoEx", 4, [](ApiCall &call) {
+		const auto *region = call[0] ? region_named(call.wide(call[0], 8)) : nullptr;
+		const auto text = region ? region_text(*region, call.u32(1)) : std::nullopt;
+		if (!text) {
+			call.fail(region ? error_invalid_flags : error_invalid_parameter);
+			return;
+		}
+		answer_text(call, *text, call[2], call[2] ? call.i32(3) : 0);
+	});
+	// EnumSystemGeoID(class, parent, routine), which hears the number of each nation; the regions they are grouped in are not told apart.
+	registry.add("EnumSystemGeoID", 3, [&context](ApiCall &call) {
+		if (!call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (call.u32(0) != class_nation && call.u32(0) != class_all) {
+			call.fail(error_invalid_flags);
+			return;
+		}
+		for (const auto &region : geo_regions) {
+			const auto result = context.call(call[2], std::vector<uint64_t>{region.id});
+			if (result.stop != NativeStop::returned)
+				throw result;
+			if (!uint32_t(result.value))
+				break;
+		}
+		call.ret(1);
+	});
+	// EnumSystemGeoNames(class, routine, parameter).
+	registry.add("EnumSystemGeoNames", 3, [&context](ApiCall &call) {
+		if (!call[1] || (call.u32(0) != class_nation && call.u32(0) != class_all)) {
