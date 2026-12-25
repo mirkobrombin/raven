@@ -428,3 +428,77 @@ typedef struct {
 	DWORD size, room;
 	BOOL failed;
 } text;
+
+static DWORD append(text *to, const void *bytes, DWORD size)
+{
+	const DWORD at = to->size;
+	if (to->size + size > to->room) {
+		BYTE *const grown = regrab(to->bytes, to->room = 2 * (to->size + size) + 1024);
+		if (!grown) {
+			to->failed = TRUE;
+			return at;
+		}
+		to->bytes = grown;
+	}
+	if (!to->failed && bytes)
+		CopyMemory(to->bytes + at, bytes, size);
+	to->size += size;
+	return at;
+}
+
+static void chunk(text *to, DWORD id, const void *bytes, DWORD size)
+{
+	const DWORD head[2] = {id, size};
+	append(to, head, sizeof head);
+	append(to, bytes, size);
+	if (size & 1)
+		append(to, "", 1);
+}
+
+static DWORD open_list(text *to, DWORD id, DWORD kind)
+{
+	const DWORD head[3] = {id, 0, kind};
+	return append(to, head, sizeof head);
+}
+
+static void close_list(text *to, DWORD at)
+{
+	if (!to->failed)
+		*(DWORD *)(to->bytes + at + 4) = to->size - at - CHUNK;
+}
+
+static void put_stream(text *to, const stream *self)
+{
+	AVISTREAMHEADER header;
+	const DWORD list = open_list(to, FOURCC_LIST, listtypeSTREAMHEADER);
+	ZeroMemory(&header, sizeof header);
+	header.fccType = self->info.fccType;
+	header.fccHandler = self->info.fccHandler;
+	header.dwFlags = self->info.dwFlags;
+	header.wPriority = self->info.wPriority;
+	header.wLanguage = self->info.wLanguage;
+	header.dwInitialFrames = self->info.dwInitialFrames;
+	header.dwScale = self->info.dwScale;
+	header.dwRate = self->info.dwRate;
+	header.dwStart = self->info.dwStart;
+	header.dwLength = self->samples;
+	header.dwSuggestedBufferSize = self->info.dwSuggestedBufferSize;
+	header.dwQuality = self->info.dwQuality;
+	header.dwSampleSize = self->info.dwSampleSize;
+	header.rcFrame.left = (short)self->info.rcFrame.left;
+	header.rcFrame.top = (short)self->info.rcFrame.top;
+	header.rcFrame.right = (short)self->info.rcFrame.right;
+	header.rcFrame.bottom = (short)self->info.rcFrame.bottom;
+	chunk(to, ckidSTREAMHEADER, &header.fccType, sizeof header - CHUNK);
+	chunk(to, ckidSTREAMFORMAT, self->format, self->format_size);
+	for (UINT index = 0; index < self->extra.count; ++index)
+		chunk(to, self->extra.items[index].id, self->extra.items[index].bytes, self->extra.items[index].size);
+	if (*self->info.szName) {
+		char name[ARRAYSIZE(self->info.szName) * 3];
+		const int size = WideCharToMultiByte(CP_ACP, 0, self->info.szName, -1, name, sizeof name, NULL, NULL);
+		chunk(to, ckidSTREAMNAME, name, size);
+	}
+	close_list(to, list);
+}
+
+static void describe(file *self, AVIFILEINFOW *info);
