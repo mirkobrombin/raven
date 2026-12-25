@@ -11400,6 +11400,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${input_method_client} $<TARGET_FILE:raven_virtual_input_method>
                         ${CMAKE_CURRENT_BINARY_DIR}/input-method${width})
                     set_tests_properties(native_input_method_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
+                    # The same into a document of the text services.
+                    set(composed_document_client ${CMAKE_CURRENT_BINARY_DIR}/composed-document${width}.exe)
+                    add_custom_command(OUTPUT ${composed_document_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${composed_document_client} ${LOADER_SOURCES}/composed_document_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/composed_document_client.c ${LOADER_SOURCES}/text_document.h VERBATIM)
+                    add_custom_target(composed_document_fixture${width} ALL DEPENDS ${composed_document_client})
+                    add_test(NAME native_composed_document_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-input-method.py
+                        $<TARGET_FILE:raven> ${composed_document_client} $<TARGET_FILE:raven_virtual_input_method>
+                        ${CMAKE_CURRENT_BINARY_DIR}/composed-document${width} on compose=3:3:に compose=0:6:日本 settle=日本語)
+                    set_tests_properties(native_composed_document_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
                 endforeach()
                 foreach(mode shown hidden blur)
                     add_test(NAME native_layered_window_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-layered-window.py
@@ -11905,12 +11918,75 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         /out:${CXX_FIXTURES}/cxx-exceptions32.exe ${CXX_FIXTURES}/client32.obj ${CXX_FIXTURES}/msvcrt32.lib ${RAVEN_KERNEL32_IMPORT32}
                     DEPENDS ${LOADER_SOURCES}/cxx_exceptions_client.cpp ${LOADER_SOURCES}/cxx_msvcrt32.def VERBATIM)
                 add_custom_target(cxx_exception_fixtures ALL DEPENDS ${CXX_FIXTURES}/cxx-exceptions64.exe ${CXX_FIXTURES}/cxx-exceptions32.exe)
+                # The runtime libraries of Visual C++ for a program that brings none, and the packed exception tables of its later versions.
+                add_custom_command(OUTPUT ${CXX_FIXTURES}/visual-runtime64.exe ${CXX_FIXTURES}/visual-runtime32.exe
+                    COMMAND ${RAVEN_CLANG} --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -c
+                        ${LOADER_SOURCES}/visual_runtime_client.cpp -o ${CXX_FIXTURES}/visual64.obj
+                    COMMAND ${RAVEN_LLD_LINK} /nologo /entry:raven_entry /subsystem:console /nodefaultlib /out:${CXX_FIXTURES}/visual-runtime64.exe
+                        ${CXX_FIXTURES}/visual64.obj ${RAVEN_MSVCRT_IMPORT} ${RAVEN_KERNEL32_IMPORT}
+                    COMMAND ${RAVEN_CLANG} --target=i686-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -c
+                        ${LOADER_SOURCES}/visual_runtime_client.cpp -o ${CXX_FIXTURES}/visual32.obj
+                    COMMAND ${RAVEN_LLD_LINK} /nologo /entry:raven_entry /subsystem:console /nodefaultlib /safeseh:no
+                        /out:${CXX_FIXTURES}/visual-runtime32.exe ${CXX_FIXTURES}/visual32.obj ${CXX_FIXTURES}/msvcrt32.lib ${RAVEN_KERNEL32_IMPORT32}
+                    DEPENDS ${LOADER_SOURCES}/visual_runtime_client.cpp ${CXX_FIXTURES}/cxx-exceptions32.exe VERBATIM)
+                add_custom_target(visual_runtime_fixtures ALL DEPENDS ${CXX_FIXTURES}/visual-runtime64.exe ${CXX_FIXTURES}/visual-runtime32.exe)
+                # Both are linked with one import library, which must not be made twice at once.
+                add_dependencies(visual_runtime_fixtures cxx_exception_fixtures)
+                foreach(width 64 32)
+                    if(width EQUAL 64 AND NOT RAVEN_CONTROLS_COMPONENT_DIR)
+                        continue()
+                    endif()
+                    add_test(NAME native_visual_runtime_x${width} COMMAND raven --run-process --execution=native ${CXX_FIXTURES}/visual-runtime${width}.exe)
+                    set_tests_properties(native_visual_runtime_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+                endforeach()
                 foreach(width 64 32)
                     add_test(NAME native_cxx_exceptions_x${width} COMMAND raven --run-process --execution=native ${CXX_FIXTURES}/cxx-exceptions${width}.exe)
                     set_tests_properties(native_cxx_exceptions_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
                 endforeach()
             endif()
+            # msvcp140.dll and its satellites, Microsoft's C++ library built from its public source (scripts/provision-cxx.py), for programs that
+            # bring none, and a program of Visual C++ that needs them and the runtime's libraries.
+            set(RAVEN_CXX_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x64")
+            set(RAVEN_CXX32_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x86")
+            foreach(width 64 32)
+                set(cxx_component ${RAVEN_CXX_COMPONENT_DIR})
+                set(cxx_target ${CMAKE_CURRENT_BINARY_DIR})
+                if(width EQUAL 32)
+                    set(cxx_component ${RAVEN_CXX32_COMPONENT_DIR})
+                    set(cxx_target ${CMAKE_CURRENT_BINARY_DIR}/x86)
+                endif()
+                if(NOT cxx_component)
+                    continue()
+                endif()
+                set(cxx_outputs)
+                foreach(library msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids)
+                    add_custom_command(OUTPUT ${cxx_target}/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/${library}.dll ${cxx_target}/${library}.dll
+                        DEPENDS ${cxx_component}/${library}.dll VERBATIM)
+                    list(APPEND cxx_outputs ${cxx_target}/${library}.dll)
+                endforeach()
+                if(width EQUAL 64)
+                    foreach(notice LICENSE.txt NOTICE.txt)
+                        add_custom_command(OUTPUT ${cxx_target}/raven-cxx/${notice}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${cxx_target}/raven-cxx
+                            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/${notice} ${cxx_target}/raven-cxx/${notice}
+                            DEPENDS ${cxx_component}/${notice} VERBATIM)
+                        list(APPEND cxx_outputs ${cxx_target}/raven-cxx/${notice})
+                    endforeach()
+                endif()
+                add_custom_target(cxx_library${width} ALL DEPENDS ${cxx_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${cxx_outputs})
+                set(cxx_client ${CMAKE_CURRENT_BINARY_DIR}/cxx-library-x${width}.exe)
+                add_custom_command(OUTPUT ${cxx_client}
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/test/cxx-library.exe ${cxx_client}
+                    DEPENDS ${cxx_component}/test/cxx-library.exe VERBATIM)
+                add_custom_target(cxx_library_client${width} ALL DEPENDS ${cxx_client})
+                add_test(NAME native_cxx_library_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${cxx_client})
+                set_tests_properties(native_cxx_library_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "C\\+\\+ library ok"
+                    ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+            endforeach()
             # The same through GCC's exceptions, which resume the unwind with a new exception at each frame that has locals to destroy.
             find_program(RAVEN_MINGW64_CXX x86_64-w64-mingw32-g++)
             if(RAVEN_MINGW64_CXX)
@@ -12105,6 +12181,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${LOADER_SOURCES}/resource_module.c ${RESOURCE_FIXTURES}/resources32.o
                     DEPENDS ${RESOURCE_FIXTURES}/resources32.o ${LOADER_SOURCES}/resource_module.c VERBATIM)
                 add_custom_target(resource_pe32_fixture ALL DEPENDS ${RESOURCE_FIXTURES}/client32.exe ${RESOURCE_FIXTURES}/x86/resources.dll)
+                add_dependencies(resource_pe32_fixture resource_pe_fixtures)
                 add_test(NAME native_x86_resource_cli COMMAND raven --run-process --execution=native
                     ${RESOURCE_FIXTURES}/client32.exe ${RESOURCE_FIXTURES}/x86/resources.dll)
                 set_tests_properties(native_x86_resource_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
