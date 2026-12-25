@@ -541,3 +541,88 @@ static IHTMLWindow2 *page_window(browser *control)
 	IHTMLDocument2_Release(document);
 	return window;
 }
+
+BOOL page_run(browser *control, const WCHAR *script)
+{
+	IHTMLWindow2 *window = page_window(control);
+	VARIANT result;
+	if (!window)
+		return FALSE;
+	BSTR code = SysAllocString(script), language = SysAllocString(L"JScript");
+	VariantInit(&result);
+	if (code) {
+		UrlUnescapeW(code, NULL, NULL, URL_UNESCAPE_INPLACE);
+		IHTMLWindow2_execScript(window, code, language, &result);
+	}
+	VariantClear(&result);
+	SysFreeString(language);
+	SysFreeString(code);
+	IHTMLWindow2_Release(window);
+	return TRUE;
+}
+
+BOOL page_go(browser *control, const WCHAR *address)
+{
+	IHTMLWindow2 *window = page_window(control);
+	if (!window)
+		return FALSE;
+	BSTR text = SysAllocString(address);
+	const HRESULT status = IHTMLWindow2_navigate(window, text);
+	SysFreeString(text);
+	IHTMLWindow2_Release(window);
+	return SUCCEEDED(status);
+}
+
+void page_show(browser *control, BOOL keys)
+{
+	IOleObject *object;
+	RECT client;
+	if (!control->window || FAILED(page_query(control, &IID_IOleObject, (void **)&object)))
+		return;
+	GetClientRect(control->window, &client);
+	IOleObject_DoVerb(object, keys ? OLEIVERB_UIACTIVATE : OLEIVERB_INPLACEACTIVATE, NULL, &control->shown->IOleClientSite_iface, 0, control->window,
+		&client);
+	IOleObject_Release(object);
+}
+
+void page_move(browser *control)
+{
+	IOleInPlaceObject *object;
+	RECT client;
+	if (!control->window || FAILED(page_query(control, &IID_IOleInPlaceObject, (void **)&object)))
+		return;
+	GetClientRect(control->window, &client);
+	IOleInPlaceObject_SetObjectRects(object, &client, &client);
+	IOleInPlaceObject_Release(object);
+}
+
+void page_hide(browser *control)
+{
+	IOleInPlaceObject *object;
+	if (FAILED(page_query(control, &IID_IOleInPlaceObject, (void **)&object)))
+		return;
+	IOleInPlaceObject_InPlaceDeactivate(object);
+	IOleInPlaceObject_Release(object);
+}
+
+void page_close(browser *control)
+{
+	page *self = control->shown;
+	IOleObject *object;
+	if (!self)
+		return;
+	control->shown = NULL;
+	if (self->point) {
+		IConnectionPoint_Unadvise(self->point, self->cookie);
+		IConnectionPoint_Release(self->point);
+	}
+	if (SUCCEEDED(IUnknown_QueryInterface(self->document, &IID_IOleObject, (void **)&object))) {
+		IOleObject_Close(object, OLECLOSE_NOSAVE);
+		IOleObject_SetClientSite(object, NULL);
+		IOleObject_Release(object);
+	}
+	self->control = NULL;
+	IUnknown_Release(self->document);
+	self->document = NULL;
+	release(self);
+}
