@@ -1094,3 +1094,71 @@ static IMFPMediaPlayerVtbl player_table = {player_query, player_reference, playe
 	player_update, player_set_border, player_border, player_insert_effect, player_remove_effect, player_remove_effects, player_shutdown};
 
 /* ---- A new one ---- */
+
+static HRESULT open_session(player *self)
+{
+	const WNDCLASSW class = {0, window_message, 0, 0, module, NULL, NULL, NULL, NULL, window_class};
+	HRESULT status = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+	if (FAILED(status))
+		return status;
+	self->started = TRUE;
+	if (!self->free_threaded) {
+		RegisterClassW(&class);
+		if (!(self->messages = CreateWindowExW(0, window_class, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, module, NULL)))
+			return HRESULT_FROM_WIN32(GetLastError());
+	}
+	if (FAILED(status = MFCreateMediaSession(NULL, &self->session)))
+		return status;
+	return IMFMediaSession_BeginGetEvent(self->session, &self->listener, NULL);
+}
+
+EXPORT HRESULT WINAPI MFPCreateMediaPlayer(LPCWSTR url, WINBOOL play, MFP_CREATION_OPTIONS options, IMFPMediaPlayerCallback *callback, HWND window,
+	IMFPMediaPlayer **out)
+{
+	player *self;
+	IMFPMediaItem *first;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(self = grab(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &player_table;
+	self->listener.lpVtbl = &listener_table;
+	self->references = self->uses = 1;
+	InitializeCriticalSection(&self->guard);
+	if ((self->callback = callback))
+		IMFPMediaPlayerCallback_AddRef(callback);
+	self->free_threaded = (options & MFP_OPTION_FREE_THREADED_CALLBACK) != 0;
+	self->video = window;
+	self->volume = self->rate = self->part.right = self->part.bottom = 1;
+	self->aspect = MFVideoARMode_PreservePicture;
+	status = open_session(self);
+	if (SUCCEEDED(status) && url && SUCCEEDED(status = create(self, url, NULL, TRUE, 0, &first))) {
+		created(self, S_OK, own_item(first), 0);
+		status = player_set_item(&self->face, first);
+		IMFPMediaItem_Release(first);
+		if (SUCCEEDED(status) && play)
+			status = player_play(&self->face);
+	}
+	if (FAILED(status)) {
+		player_release(&self->face);
+		return status;
+	}
+	*out = &self->face;
+	return S_OK;
+}
+
+/* The same through an object that says how, of which nothing here depends. */
+EXPORT HRESULT WINAPI MFPCreateMediaPlayerEx(LPCWSTR url, WINBOOL play, MFP_CREATION_OPTIONS options, IMFPMediaPlayerCallback *callback, HWND window,
+	IUnknown *configuration, IMFPMediaPlayer **out)
+{
+	return MFPCreateMediaPlayer(url, play, options, callback, window, out);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		module = instance;
+	return TRUE;
+}
