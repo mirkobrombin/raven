@@ -189,3 +189,89 @@ wchar_t raven_wide_case(wchar_t letter, const _Ctypevec *how, bool upper)
 	wchar_t made;
 	return LCMapStringW(how->hand, upper ? LCMAP_UPPERCASE : LCMAP_LOWERCASE, &letter, 1, &made, 1) ? made : letter;
 }
+
+int raven_wide_order(const wchar_t *first, const wchar_t *last, const wchar_t *other, const wchar_t *other_last)
+{
+	const size_t length = last - first, other_length = other_last - other;
+	const unsigned int hand = ___lc_handle_func()[LC_COLLATE];
+	if (hand)
+		return CompareStringW(hand, 0, first, int(length), other, int(other_length)) - 2;
+	const int order = std::char_traits<wchar_t>::compare(first, other, length < other_length ? length : other_length);
+	return order ? order : length == other_length ? 0 : length < other_length ? -1 : 1;
+}
+
+size_t raven_wide_key(wchar_t *to, wchar_t *to_last, const wchar_t *first, const wchar_t *last)
+{
+	const size_t length = last - first, room = to_last - to;
+	const unsigned int hand = ___lc_handle_func()[LC_COLLATE];
+	if (!hand || !length) {
+		if (length <= room)
+			memcpy(to, first, length * sizeof(wchar_t));
+		return length;
+	}
+	const int needed = LCMapStringW(hand, LCMAP_SORTKEY, first, int(length), nullptr, 0);
+	if (size_t(needed) > room)
+		return needed;
+	char *const key = static_cast<char *>(operator new(needed));
+	LCMapStringW(hand, LCMAP_SORTKEY, first, int(length), reinterpret_cast<wchar_t *>(key), needed);
+	raven_widen(to, key, needed);
+	operator delete(key);
+	return needed;
+}
+
+void raven_widen(char *to, const char *text, size_t count) { memcpy(to, text, count); }
+
+void raven_widen(wchar_t *to, const char *text, size_t count)
+{
+	for (size_t at = 0; at < count; ++at)
+		to[at] = static_cast<unsigned char>(text[at]);
+}
+
+namespace std {
+
+const short *ctype<char>::_Cltab = reinterpret_cast<const short *>(__pctype_func());
+
+ctype<char>::ctype(const short *table, bool owned, size_t references) : ctype_base(references)
+{
+	how_ = ::_Getctype();
+	if (!table)
+		return;
+	free(const_cast<short *>(how_.table));
+	how_.table = table;
+	how_.owned = owned ? -1 : 0;
+}
+
+void ctype<char>::_Term_own()
+{
+	if (how_.owned > 0)
+		free(const_cast<short *>(how_.table));
+	else if (how_.owned < 0)
+		operator delete(const_cast<short *>(how_.table));
+}
+
+ctype<wchar_t>::~ctype()
+{
+	if (how_.owned)
+		free(const_cast<short *>(how_.table));
+}
+
+int codecvt<wchar_t, char, mbstate_t>::do_in(int &state, const char *first, const char *last, const char *&next, wchar_t *to, wchar_t *to_last,
+	wchar_t *&to_next) const
+{
+	next = first;
+	to_next = to;
+	int result = next == last ? ok : partial;
+	while (next != last && to_next != to_last) {
+		const int used = _Mbrtowc(to_next, next, last - next, &state, &how_);
+		if (used == -2) {
+			next = last;
+			return result;
+		}
+		if (used < 0)
+			return error;
+		next += used ? used : 1;
+		++to_next;
+		result = ok;
+	}
+	return result;
+}
