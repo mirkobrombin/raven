@@ -22,7 +22,7 @@ uint64_t NativeDesktop::resource_name(ApiCall &call, uint64_t name, bool ansi)
 {
 	if (name < 0x10000 || !ansi)
 		return name;
-	const auto text = from_ansi(call.narrow(name, 512), 1252);
+	const auto text = from_ansi(call.narrow(name, 512), system_ansi_page());
 	std::vector<uint8_t> bytes((text.size() + 1) * 2);
 	std::memcpy(bytes.data(), text.data(), text.size() * 2);
 	const auto at = scratch_pages() + 4096;

@@ -905,7 +905,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	// A property is named by an atom or by text, wide or ANSI, compared without case.
 	const auto property_key = [](ApiCall &call, bool wide) {
 		std::u16string key = call[1] <= 0xffff ? u"#" + widen_ascii(std::to_string(call[1])) :
-			wide ? call.wide(call[1], 255) : from_ansi(call.narrow(call[1], 255), 1252);
+			wide ? call.wide(call[1], 255) : from_ansi(call.narrow(call[1], 255), system_ansi_page());
 		for (auto &character : key)
 			character = upper_case(character);
 		return key;

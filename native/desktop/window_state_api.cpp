@@ -69,7 +69,7 @@ void NativeWindows::enumerate_properties(ApiCall &call, bool wide, bool extended
 	const auto properties = window->properties;
 	uint64_t answer = UINT32_MAX;
 	for (const auto &[name, value] : properties) {
-		const auto narrow = to_ansi(name, 1252);
+		const auto narrow = to_ansi(name, system_ansi_page());
 		const auto at = scratch_allocate((name.size() + 1) * 2);
 		if (wide)
 			call.put_wide(at, name, name.size() + 1);

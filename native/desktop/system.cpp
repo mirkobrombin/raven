@@ -416,7 +416,7 @@ bool NativeWindows::system_dispatch(std::string_view name)
 						break;
 					narrow.push_back(char(byte));
 				}
-				pattern = from_ansi(narrow, 1252);
+				pattern = from_ansi(narrow, system_ansi_page());
 			} else {
 				pattern = window_text(head[first]);
 			}
@@ -478,7 +478,7 @@ bool NativeWindows::system_dispatch(std::string_view name)
 					if (wide)
 						body.push_back(char16_t(uint16_t(value)));
 					else
-						body = from_ansi(std::string(1, char(uint8_t(value))), 1252);
+						body = from_ansi(std::string(1, char(uint8_t(value))), system_ansi_page());
 				} else if (item->type == 's' || item->type == 'S') {
 					// %s takes the string width of the function (UTF-16); %S, %hs and %ls swap it.
 					bool wide = (item->type == 's') != ansi;
@@ -534,7 +534,7 @@ bool NativeWindows::system_dispatch(std::string_view name)
 				output.resize(size_t(capacity - 1));
 			std::vector<uint8_t> bytes;
 			if (ansi) {
-				const auto narrow = to_ansi(output, 1252);
+				const auto narrow = to_ansi(output, system_ansi_page());
 				bytes.assign(narrow.begin(), narrow.end());
 				bytes.push_back(0);
 				result = narrow.size();

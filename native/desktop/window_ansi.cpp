@@ -7,8 +7,6 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t ansi_code_page = 1252;
-
 // Guest scratch for the wide copies of a call's strings; released when the call returns.
 class Scratch {
 public:
@@ -35,7 +33,7 @@ uint64_t widen(ApiCall &call, Scratch &scratch, uint64_t address)
 {
 	if (address <= 0xffff)
 		return address;
-	const auto text = from_ansi(call.narrow(address), ansi_code_page);
+	const auto text = from_ansi(call.narrow(address), system_ansi_page());
 	const auto at = scratch.block((text.size() + 1) * 2);
 	call.write(at, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(text.c_str()), (text.size() + 1) * 2));
 	return at;

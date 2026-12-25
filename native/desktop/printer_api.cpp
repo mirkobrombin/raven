@@ -30,7 +30,7 @@ PrinterSettings settings_at(ApiCall &call, uint64_t address, bool wide, PrinterS
 
 std::u16string text_at(ApiCall &call, uint64_t address, bool wide)
 {
-	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), 1252);
+	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page());
 }
 
 }

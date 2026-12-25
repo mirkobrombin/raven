@@ -118,7 +118,7 @@ void NativeDesktop::register_cursors(ApiRegistry &registry)
 					environment.set_last_error(87);
 					return 0;
 				}
-				const auto path = ansi ? from_ansi(call.narrow(call[0], 1024), 1252) : call.wide(call[0], 1024);
+				const auto path = ansi ? from_ansi(call.narrow(call[0], 1024), system_ansi_page()) : call.wide(call[0], 1024);
 				const auto file = read_host_file ? read_host_file(path) : std::nullopt;
 				if (!file) {
 					environment.set_last_error(2);

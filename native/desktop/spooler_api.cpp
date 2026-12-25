@@ -40,7 +40,7 @@ public:
 			bytes.resize((text.size() + 1) * 2, 0);
 			std::memcpy(bytes.data(), text.data(), text.size() * 2);
 		} else {
-			const auto text = to_ansi(from_utf8(value), 1252);
+			const auto text = to_ansi(from_utf8(value), system_ansi_page());
 			bytes.assign(text.begin(), text.end());
 			bytes.push_back(0);
 		}
@@ -103,7 +103,7 @@ private:
 
 std::u16string text_of(ApiCall &call, uint64_t address, bool wide)
 {
-	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), 1252);
+	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page());
 }
 
 std::optional<PrinterSettings> settings_of(ApiCall &call, uint64_t address, bool wide)

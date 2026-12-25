@@ -76,7 +76,7 @@ std::vector<uint8_t> PrinterSettings::mode(const std::string &printer, bool wide
 			const auto name = from_utf8(value).substr(0, name_characters - 1);
 			std::memcpy(bytes.data() + at, name.data(), name.size() * 2);
 		} else {
-			const auto name = to_ansi(from_utf8(value), 1252).substr(0, name_characters - 1);
+			const auto name = to_ansi(from_utf8(value), system_ansi_page()).substr(0, name_characters - 1);
 			std::memcpy(bytes.data() + at, name.data(), name.size());
 		}
 	};

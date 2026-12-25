@@ -38,7 +38,7 @@ uint64_t NativeWindows::class_info(std::string_view name,std::span<const uint64_
 			bytes.resize((length+1)*2);
 			for (size_t i=0;i<length;++i) { bytes[i*2]=uint8_t(wide[i]); bytes[i*2+1]=uint8_t(wide[i]>>8); }
 		} else {
-			const auto narrow=to_ansi(wide,1252);
+			const auto narrow=to_ansi(wide,system_ansi_page());
 			length=std::min(size_t(count-1),narrow.size());
 			bytes.assign(narrow.begin(),narrow.begin()+ptrdiff_t(length));
 			bytes.push_back(0);

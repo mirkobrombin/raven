@@ -173,7 +173,7 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		DesktopMenuItem item{};
 		if (!(flags & (type_separator | type_owner_draw | type_bitmap)) && call[3]) {
 			// ANSI item text is widened through the Windows code page.
-			const auto text = from_ansi(call.narrow(call[3], 4096), 1252);
+			const auto text = from_ansi(call.narrow(call[3], 4096), system_ansi_page());
 			const auto stored = objects.add(DesktopMenu{});
 			objects.erase(stored);
 			const auto made = make_item(call, flags, call[2], 0);
