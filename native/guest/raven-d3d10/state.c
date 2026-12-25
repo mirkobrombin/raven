@@ -174,3 +174,35 @@ static HRESULT state_get(variable *self, UINT index, IUnknown **out)
 	}
 	return result;
 }
+
+static HRESULT state_kept(variable *self, UINT index, void *out, size_t size)
+{
+	state_desc desc;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out || index >= things_of(self))
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = state_describe(self, &self->at.states[index], &desc);
+	if (SUCCEEDED(result))
+		memcpy(out, &desc, size);
+	return result;
+}
+
+#define STATE_METHODS(name, interface_type, object_type, desc_type) \
+	static HRESULT WINAPI name##_get(interface_type *iface, UINT index, object_type **out) \
+	{ \
+		return state_get((variable *)iface, index, (IUnknown **)out); \
+	} \
+	static HRESULT WINAPI name##_kept(interface_type *iface, UINT index, desc_type *out) \
+	{ \
+		return state_kept((variable *)iface, index, out, sizeof *out); \
+	}
+STATE_METHODS(blend, ID3D10EffectBlendVariable, ID3D10BlendState, D3D10_BLEND_DESC)
+STATE_METHODS(depth, ID3D10EffectDepthStencilVariable, ID3D10DepthStencilState, D3D10_DEPTH_STENCIL_DESC)
+STATE_METHODS(raster, ID3D10EffectRasterizerVariable, ID3D10RasterizerState, D3D10_RASTERIZER_DESC)
+STATE_METHODS(sampler, ID3D10EffectSamplerVariable, ID3D10SamplerState, D3D10_SAMPLER_DESC)
+
+const ID3D10EffectBlendVariableVtbl blend_methods = {VARIABLE_METHODS, .GetBlendState = blend_get, .GetBackingStore = blend_kept};
+const ID3D10EffectDepthStencilVariableVtbl depth_methods = {VARIABLE_METHODS, .GetDepthStencilState = depth_get, .GetBackingStore = depth_kept};
+const ID3D10EffectRasterizerVariableVtbl raster_methods = {VARIABLE_METHODS, .GetRasterizerState = raster_get, .GetBackingStore = raster_kept};
+const ID3D10EffectSamplerVariableVtbl sampler_methods = {VARIABLE_METHODS, .GetSampler = sampler_get, .GetBackingStore = sampler_kept};
