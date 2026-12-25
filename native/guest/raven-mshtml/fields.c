@@ -523,3 +523,86 @@ void close_fields(document *page)
 			hide_view(one->content);
 	}
 }
+
+/* What the user did in a window over a field. */
+void field_command(document *page, HWND control, UINT code)
+{
+	node *const field = (node *)GetPropW(control, L"raven.mshtml.field");
+	if (!field || field->page != page || page->finding)
+		return;
+	object_add(&field->base);
+	/* What is written back below comes from the window and does not go there again. */
+	page->finding = TRUE;
+	if (is_tag(field, L"select")) {
+		const BOOL rows = list_rows(field) > 1;
+		if (code == (rows ? LBN_SELCHANGE : CBN_SELCHANGE)) {
+			if (rows && attribute_of(field, L"multiple")) {
+				const int length = select_length(field);
+				int index;
+				for (index = 0; index < length; ++index) {
+					node *const option = select_option(field, index);
+					option->checked = SendMessageW(control, LB_GETSEL, index, 0) > 0;
+					option->checked_set = TRUE;
+				}
+			} else {
+				set_select_index(field, (int)SendMessageW(control, rows ? LB_GETCURSEL : CB_GETCURSEL, 0, 0));
+			}
+			page->finding = FALSE;
+			fire_simple(&field->base, L"change");
+		}
+	} else if (code == EN_CHANGE) {
+		const int length = GetWindowTextLengthW(control);
+		WCHAR *const text = allocate((length + 1) * sizeof *text);
+		if (text) {
+			GetWindowTextW(control, text, length + 1);
+			release_memory(field->value);
+			field->value = text;
+			field->changed = TRUE;
+		}
+		page->finding = FALSE;
+		fire_simple(&field->base, L"propertychange");
+		fire_simple(&field->base, L"input");
+	}
+	page->finding = FALSE;
+	object_drop(&field->base);
+}
+
+/* ---- frames ---- */
+
+/* Shares a length out among "20%,*,100" of a set of frames. */
+static int share(const WCHAR *list, int whole, int *out, int most)
+{
+	int count = 0, taken = 0, stars = 0, index;
+	int kinds[32];
+	if (!list || !*list) {
+		out[0] = whole;
+		return 1;
+	}
+	while (*list && count < most) {
+		const int value = StrToIntW(list + StrSpnW(list, L" ")), length = StrCSpnW(list, L",");
+		const WCHAR *const mark = StrPBrkW(list, L"*%,");
+		kinds[count] = mark && *mark == '*' ? 1 : 0;
+		out[count] = kinds[count] ? (value ? value : 1) : mark && *mark == '%' ? whole * value / 100 : value;
+		if (kinds[count])
+			stars += out[count];
+		else
+			taken += out[count];
+		++count;
+		list += length + (list[length] == ',');
+	}
+	if (stars) {
+		const int left = whole > taken ? whole - taken : 0;
+		for (index = 0; index < count; ++index)
+			if (kinds[index])
+				out[index] = left * out[index] / stars;
+	} else if (taken) {
+		for (index = 0; index < count; ++index)
+			out[index] = out[index] * whole / taken;
+	}
+	/* What rounding left goes to the last. */
+	for (index = taken = 0; index < count - 1; ++index)
+		taken += out[index];
+	if (count)
+		out[count - 1] = whole - taken;
+	return count;
+}
