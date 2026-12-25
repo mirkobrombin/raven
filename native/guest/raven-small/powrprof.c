@@ -160,3 +160,98 @@ EXPORT BOOLEAN WINAPI SetActivePwrScheme(UINT plan, PGLOBAL_POWER_POLICY global,
 		return FALSE;
 	return write_value(PLACE, L"CurrentPowerPolicy", REG_SZ, text, (wsprintfW(text, L"%u", plan) + 1) * sizeof *text);
 }
+
+EXPORT BOOLEAN WINAPI WritePwrScheme(PUINT plan, LPWSTR name, LPWSTR description, PPOWER_POLICY policy)
+{
+	WCHAR key[64];
+	if (!plan || !name || !policy)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (*plan == NEWSCHEME)
+		for (*plan = ARRAYSIZE(plans); has_plan(*plan);)
+			++*plan;
+	number_name(*plan, key);
+	return write_value(key, L"Name", REG_SZ, name, (lstrlenW(name) + 1) * sizeof *name) &&
+		(!description || write_value(key, L"Description", REG_SZ, description, (lstrlenW(description) + 1) * sizeof *description)) &&
+		write_value(key, L"Policies", REG_BINARY, policy, sizeof *policy);
+}
+
+EXPORT BOOLEAN WINAPI DeletePwrScheme(UINT plan)
+{
+	WCHAR key[64];
+	number_name(plan, key);
+	if (plan == active_plan())
+		return fail(ERROR_ACCESS_DENIED);
+	const LONG status = RegDeleteTreeW(HKEY_CURRENT_USER, key);
+	return !status || fail(status);
+}
+
+EXPORT BOOLEAN WINAPI EnumPwrSchemes(PWRSCHEMESENUMPROC tell, LPARAM data)
+{
+	BOOL any = FALSE;
+	if (!tell)
+		return fail(ERROR_INVALID_PARAMETER);
+	for (UINT plan = 0; has_plan(plan); ++plan) {
+		WCHAR key[64], name[256], description[512] = L"";
+		DWORD size = sizeof name;
+		POWER_POLICY policy;
+		number_name(plan, key);
+		if (RegGetValueW(HKEY_CURRENT_USER, key, L"Name", RRF_RT_REG_SZ, NULL, name, &size)) {
+			if (plan >= ARRAYSIZE(plans))
+				continue;
+			lstrcpyW(name, plans[plan].name);
+		}
+		size = sizeof description;
+		if (RegGetValueW(HKEY_CURRENT_USER, key, L"Description", RRF_RT_REG_SZ, NULL, description, &size) && plan < ARRAYSIZE(plans))
+			lstrcpyW(description, plans[plan].description);
+		if (!ReadPwrScheme(plan, &policy))
+			continue;
+		any = TRUE;
+		if (!tell(plan, (lstrlenW(name) + 1) * sizeof *name, name, (lstrlenW(description) + 1) * sizeof *description, description, &policy, data))
+			return FALSE;
+	}
+	return any;
+}
+
+EXPORT BOOLEAN WINAPI GetCurrentPowerPolicies(PGLOBAL_POWER_POLICY global, PPOWER_POLICY policy)
+{
+	return (!global || ReadGlobalPwrPolicy(global)) && (!policy || ReadPwrScheme(active_plan(), policy));
+}
+
+EXPORT BOOLEAN WINAPI GetPwrDiskSpindownRange(PUINT most, PUINT least)
+{
+	if (!most || !least)
+		return fail(ERROR_INVALID_PARAMETER);
+	*most = 3600;
+	*least = 3;
+	return TRUE;
+}
+
+EXPORT BOOLEAN WINAPI CanUserWritePwrScheme(void) { return TRUE; }
+EXPORT BOOLEAN WINAPI ValidatePowerPolicies(PGLOBAL_POWER_POLICY global, PPOWER_POLICY policy) { return TRUE; }
+
+EXPORT BOOLEAN WINAPI ReadProcessorPwrScheme(UINT plan, PMACHINE_PROCESSOR_POWER_POLICY out)
+{
+	WCHAR key[64];
+	number_name(plan, key);
+	if (!out)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (read_block(key, L"Processor", out, sizeof *out))
+		return TRUE;
+	if (!has_plan(plan))
+		return fail(ERROR_FILE_NOT_FOUND);
+	ZeroMemory(out, sizeof *out);
+	out->Revision = out->ProcessorPolicyAc.Revision = out->ProcessorPolicyDc.Revision = 1;
+	return TRUE;
+}
+
+EXPORT BOOLEAN WINAPI WriteProcessorPwrScheme(UINT plan, PMACHINE_PROCESSOR_POWER_POLICY policy)
+{
+	WCHAR key[64];
+	number_name(plan, key);
+	return policy ? write_value(key, L"Processor", REG_BINARY, policy, sizeof *policy) : fail(ERROR_INVALID_PARAMETER);
+}
+
+/* ---- the one plan of the later calls ---- */
+
+/* GUID_TYPICAL_POWER_SAVINGS */
+static const GUID balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
