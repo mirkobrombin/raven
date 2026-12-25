@@ -523,3 +523,101 @@ protected:
 		const int count = _snprintf(text, sizeof text, "%p", value);
 		return _Iput(to, how, fill, text, count);
 	}
+
+	static char *__cdecl _Ffmt(char *format, char size, int flags)
+	{
+		char *to = format;
+		*to++ = '%';
+		if (flags & ios_base::showpos)
+			*to++ = '+';
+		if (flags & ios_base::showpoint)
+			*to++ = '#';
+		*to++ = '.';
+		*to++ = '*';
+		if (size)
+			*to++ = size;
+		const int kind = flags & ios_base::floatfield;
+		*to++ = kind == ios_base::fixed ? 'f' : kind == ios_base::scientific ? (flags & ios_base::uppercase ? 'E' : 'e')
+			: flags & ios_base::uppercase ? 'G' : 'g';
+		*to = '\0';
+		return format;
+	}
+	static OI __cdecl _Fput(OI to, ios_base &how, E fill, const char *text, size_t zeros, size_t count)
+	{
+		size_t room = padding(how, zeros + count);
+		const int side = how.flags() & ios_base::adjustfield;
+		if (side == ios_base::internal && count && (*text == '+' || *text == '-')) {
+			to = _Putc(to, text++, 1);
+			--count;
+		}
+		if (side != ios_base::left) {
+			to = _Rep(to, fill, room);
+			room = 0;
+		}
+		const char *const point = static_cast<const char *>(memchr(text, localeconv()->decimal_point[0], count));
+		if (point) {
+			const size_t whole = point - text;
+			to = _Putc(to, text, whole);
+			to = _Rep(to, raven_letter('0'), zeros);
+			to = _Rep(to, use_facet<numpunct<E>>(how.getloc()).decimal_point(), 1);
+			text += whole + 1;
+			count -= whole + 1;
+			zeros = 0;
+		}
+		const char *exponent = static_cast<const char *>(memchr(text, 'e', count));
+		if (!exponent)
+			exponent = static_cast<const char *>(memchr(text, 'E', count));
+		if (exponent) {
+			to = _Putc(to, text, exponent - text);
+			to = _Rep(to, raven_letter('0'), zeros);
+			count -= exponent - text;
+			text = exponent;
+			zeros = 0;
+		}
+		to = _Putc(to, text, count);
+		to = _Rep(to, raven_letter('0'), zeros);
+		how.width(0);
+		return _Rep(to, fill, room);
+	}
+	static char *__cdecl _Ifmt(char *format, char kind, int flags)
+	{
+		char *to = format;
+		*to++ = '%';
+		if (flags & ios_base::showpos)
+			*to++ = '+';
+		if (flags & ios_base::showbase)
+			*to++ = '#';
+		*to++ = 'l';
+		const int base = flags & ios_base::basefield;
+		*to++ = base == ios_base::oct ? 'o' : base != ios_base::hex ? kind : flags & ios_base::uppercase ? 'X' : 'x';
+		*to = '\0';
+		return format;
+	}
+#ifdef _WIN64
+	/* The same for a kind that says how long the number is. */
+	static char *__cdecl _Ifmt(char *format, const char *kind, int flags)
+	{
+		char *to = format;
+		*to++ = '%';
+		if (flags & ios_base::showpos)
+			*to++ = '+';
+		if (flags & ios_base::showbase)
+			*to++ = '#';
+		while (kind[1])
+			*to++ = *kind++;
+		const int base = flags & ios_base::basefield;
+		*to++ = base == ios_base::oct ? 'o' : base != ios_base::hex ? *kind : flags & ios_base::uppercase ? 'X' : 'x';
+		*to = '\0';
+		return format;
+	}
+#endif
+	static OI __cdecl _Iput(OI to, ios_base &how, E fill, char *text, size_t count)
+	{
+		const size_t prefix = *text == '+' || *text == '-' ? 1 : *text == '0' && (text[1] == 'x' || text[1] == 'X') ? 2 : 0;
+		const numpunct<E> &marks = use_facet<numpunct<E>>(how.getloc());
+		const string rule = marks.grouping();
+		/* Which digits a separator follows, counted from the end. */
+		bool after[24] = {};
+		size_t separators = 0;
+		if (rule.size() && rule[0] != 127 && rule[0] > 0) {
+			size_t left = count - prefix, place = 0;
