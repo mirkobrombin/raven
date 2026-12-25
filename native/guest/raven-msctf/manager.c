@@ -557,3 +557,38 @@ static HRESULT WINAPI values_clear(ITfCompartmentMgr *iface, TfClientId from, RE
 {
 	return compartments_clear(&OWNER(manager, ITfCompartmentMgr_iface, iface)->values, from, name);
 }
+
+static HRESULT WINAPI values_list(ITfCompartmentMgr *iface, IEnumGUID **out)
+{
+	return compartments_list(&OWNER(manager, ITfCompartmentMgr_iface, iface)->values, out);
+}
+
+static ITfCompartmentMgrVtbl values_methods = {values_query, values_add, values_release, values_get, values_clear, values_list};
+
+/* A thread has one manager for as long as someone holds it. */
+HRESULT create_manager(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfClientIdVtbl ids_methods = {ids_query, ids_add, ids_release, ids_get};
+	manager *self = current_manager();
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (self)
+		return manager_find(self, riid, out);
+	self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (manager){{&thread_methods}, 1, {&source_methods}, {&single_methods}, {&keys_methods}, {&pump_methods}, {&ids_methods}, {&elements_methods},
+		{&values_methods}};
+	InterlockedIncrement(&objects);
+	TlsSetValue(slot, self);
+	/* Windows gives every thread a document of its own, which has the focus until the program sets another one. */
+	ITfDocumentMgr *standing;
+	if (SUCCEEDED(new_document(self, &standing))) {
+		self->standing = document_of(standing);
+		set_focus(self, self->standing);
+	}
+	const HRESULT result = manager_find(self, riid, out);
+	manager_release(self);
+	return result;
+}
