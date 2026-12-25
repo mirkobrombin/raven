@@ -1245,6 +1245,7 @@
         "native/guest/raven-d3d10/reader.c",
         "native/guest/raven-d3d10/state.c",
         "native/guest/raven-d3d10/technique.c",
+        "native/guest/raven-d3d10/variable.c",
         "native/guest/raven-d3d11/interop.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
