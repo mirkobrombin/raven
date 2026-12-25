@@ -463,3 +463,34 @@ static HRESULT WINAPI fields_OldAppend(ADOFields *face, BSTR name, DataTypeEnum 
 	VariantInit(&nothing);
 	return fields_Append(face, name, type, size, attributes, nothing);
 }
+
+static HRESULT WINAPI fields_Delete(ADOFields *face, VARIANT index)
+{
+	recordset *const of = CONTAINING_RECORD(face, recordset, fields);
+	HRESULT status;
+	int place, each;
+	if (of->open || !of->fabricated)
+		return fail(adErrIllegalOperation);
+	if (FAILED(status = field_column(of, &index, &place)))
+		return status;
+	((field *)of->fields.items[place])->of = NULL;
+	collection_remove(&of->fields, place);
+	release_memory(of->data->columns[place].name);
+	--of->data->column_count;
+	MoveMemory(of->data->columns + place, of->data->columns + place + 1, (of->data->column_count - place) * sizeof *of->data->columns);
+	for (each = place; each < of->fields.count; ++each)
+		--((field *)of->fields.items[each])->column;
+	return S_OK;
+}
+
+/* These belong to the fields of a Record. */
+static HRESULT WINAPI fields_Update(ADOFields *face) { return fail(adErrIllegalOperation); }
+
+static HRESULT WINAPI fields_Resync(ADOFields *face, ResyncEnum values) { return fail(adErrIllegalOperation); }
+
+static HRESULT WINAPI fields_CancelUpdate(ADOFields *face) { return fail(adErrIllegalOperation); }
+
+static FieldsVtbl fields_methods = {COLLECTION_METHODS, fields_get_Item, fields_OldAppend, fields_Delete, fields_Append, fields_Update,
+	fields_Resync, fields_CancelUpdate};
+
+void fields_start(collection *self, object *owner) { object_start(&self->base, &fields_methods, &fields_kind, owner); }
