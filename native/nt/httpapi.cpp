@@ -91,3 +91,79 @@ std::u16string whole_host(const Request &request)
 	}
 	return host;
 }
+
+void put_headers(Block &block, const Request &request)
+{
+	const auto names = known_headers(false);
+	std::vector<const Header *> known(names.size()), unknown;
+	for (const auto &header : request.headers) {
+		const auto found = std::find_if(names.begin(), names.end(), [&](std::string_view name) {
+			return name.size() == header.name.size() && std::equal(name.begin(), name.end(), header.name.begin(), [](char one, char other) {
+				return (one | 0x20) == (other | 0x20);
+			});
+		});
+		if (found == names.end())
+			unknown.push_back(&header);
+		else
+			known[size_t(found - names.begin())] = &header;
+	}
+	uint64_t list = 0;
+	if (!unknown.empty()) {
+		std::vector<uint8_t> records;
+		std::vector<std::pair<uint64_t, uint64_t>> places;
+		for (const auto *header : unknown)
+			places.emplace_back(block.text(header->name), block.text(header->value));
+		for (size_t index = 0; index < unknown.size(); ++index) {
+			const uint16_t sizes[2] = {uint16_t(unknown[index]->name.size()), uint16_t(unknown[index]->value.size())};
+			const auto start = records.size();
+			records.resize(start + 3 * block.width);
+			std::memcpy(records.data() + start, sizes, sizeof sizes);
+			std::memcpy(records.data() + start + block.width, &places[index].first, block.width);
+			std::memcpy(records.data() + start + 2 * block.width, &places[index].second, block.width);
+		}
+		list = block.data(records.data(), records.size(), 8);
+	}
+	block.put(uint16_t(unknown.size()));
+	block.pointer(list);
+	block.put(uint16_t(0));
+	block.pointer(0);
+	for (const auto *header : known) {
+		block.put(uint16_t(header ? header->value.size() : 0));
+		block.pointer(header ? block.text(header->value) : 0);
+	}
+}
+
+// HTTP_REQUEST and what it points to. The place of its body, when it is to be there, is at the end.
+Block describe(const Request &request, uint64_t address, size_t width, bool second)
+{
+	Block block(address, width, request_size(width, second));
+	const auto host = whole_host(request);
+	const auto scheme = std::u16string(u"http://");
+	const auto whole = scheme + host + request.path + request.query;
+	const auto verb = verb_number(request.verb);
+	block.put(uint32_t(request.body.empty() && request.complete ? 0 : more_body));
+	block.put(request.connection->id);
+	block.put(request.id);
+	block.put(request.url_context);
+	block.put(request.major);
+	block.put(request.minor);
+	block.put(verb);
+	block.put(uint16_t(verb == 1 ? request.verb.size() : 0));
+	block.put(uint16_t(request.url.size()));
+	block.pointer(verb == 1 ? block.text(request.verb) : 0);
+	block.pointer(block.text(request.url));
+	const auto url = block.text(whole), path = url + 2 * (scheme.size() + host.size());
+	for (const auto size : {whole.size(), host.size(), request.path.size(), request.query.size()})
+		block.put(uint16_t(size * 2));
+	block.pointer(url);
+	block.pointer(url + 2 * scheme.size());
+	block.pointer(path);
+	block.pointer(request.query.empty() ? 0 : path + 2 * request.path.size());
+	block.pointer(socket_address(block, request.connection->peer));
+	block.pointer(socket_address(block, request.connection->local));
+	put_headers(block, request);
+	block.put(request.received);
+	return block;
+}
+
+}
