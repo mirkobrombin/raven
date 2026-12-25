@@ -1218,6 +1218,7 @@
         "native/guest/raven-mshtml/page.h",
         "native/guest/raven-mshtml/picture.c",
         "native/guest/raven-mshtml/protocol.c",
+        "native/guest/raven-mshtml/range.c",
         "native/guest/raven-mshtml/safety.c",
         "native/guest/raven-mshtml/script.c",
         "native/guest/raven-mshtml/style.c",
