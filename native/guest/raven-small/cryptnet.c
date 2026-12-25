@@ -159,3 +159,88 @@ static BOOL give_context(content *from, WORD kind, DWORD flags, LPVOID *out)
 	CertCloseStore(store, 0);
 	return *out ? TRUE : refuse(CRYPT_E_NO_MATCH);
 }
+
+EXPORT WINBOOL WINAPI CryptRetrieveObjectByUrlW(LPCWSTR url, LPCSTR kind, DWORD flags, DWORD timeout, LPVOID *out, HCRYPTASYNC later,
+	PCRYPT_CREDENTIALS credentials, LPVOID verify, PCRYPT_RETRIEVE_AUX_INFO extra)
+{
+	content got = {0};
+	BOOL done;
+	DWORD error;
+	if (!url || !out)
+		return refuse(ERROR_INVALID_PARAMETER);
+	*out = NULL;
+	if ((ULONG_PTR)kind >> 16 || (ULONG_PTR)kind > 5 || (flags & CRYPT_ASYNC_RETRIEVAL))
+		return refuse(E_NOTIMPL);
+	if ((done = fetch(url, flags, timeout, &got))) {
+		if (extra && extra->cbSize >= FIELD_OFFSET(CRYPT_RETRIEVE_AUX_INFO, pLastSyncTime) + sizeof extra->pLastSyncTime && extra->pLastSyncTime)
+			GetSystemTimeAsFileTime(extra->pLastSyncTime);
+		done = kind ? give_context(&got, LOWORD((ULONG_PTR)kind), flags, out) : give_objects(&got, out);
+	}
+	error = GetLastError();
+	drop(got.bytes);
+	SetLastError(error);
+	return done;
+}
+
+EXPORT WINBOOL WINAPI CryptRetrieveObjectByUrlA(LPCSTR url, LPCSTR kind, DWORD flags, DWORD timeout, LPVOID *out, HCRYPTASYNC later,
+	PCRYPT_CREDENTIALS credentials, LPVOID verify, PCRYPT_RETRIEVE_AUX_INFO extra)
+{
+	const int length = url ? MultiByteToWideChar(CP_ACP, 0, url, -1, NULL, 0) : 0;
+	WCHAR *const wide = length ? grab(length * sizeof *wide) : NULL;
+	BOOL done;
+	if (!wide)
+		return refuse(url ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_PARAMETER);
+	MultiByteToWideChar(CP_ACP, 0, url, -1, wide, length);
+	done = CryptRetrieveObjectByUrlW(wide, kind, flags, timeout, out, later, credentials, verify, extra);
+	drop(wide);
+	return done;
+}
+
+EXPORT WINBOOL WINAPI CryptCancelAsyncRetrieval(HCRYPTASYNC later) { return refuse(E_NOTIMPL); }
+EXPORT WINBOOL WINAPI CryptInstallCancelRetrieval(PFN_CRYPT_CANCEL_RETRIEVAL ask, const void *argument, DWORD flags, void *reserved) { return TRUE; }
+EXPORT WINBOOL WINAPI CryptUninstallCancelRetrieval(DWORD flags, void *reserved) { return TRUE; }
+
+/* ---- The addresses a certificate names ---- */
+
+typedef struct {
+	const BYTE *bytes;
+	DWORD size;
+} piece;
+
+/* One element of DER: its tag, what it holds and what comes after it. */
+static BOOL element(piece *from, BYTE *tag, piece *inside)
+{
+	DWORD at = 2, length;
+	if (from->size < 2)
+		return FALSE;
+	*tag = from->bytes[0];
+	if ((length = from->bytes[1]) & 0x80) {
+		DWORD count = length & 0x7F;
+		if (!count || count > 4 || from->size < 2 + count)
+			return FALSE;
+		for (length = 0; count--; ++at)
+			length = length << 8 | from->bytes[at];
+	}
+	if (length > from->size - at)
+		return FALSE;
+	inside->bytes = from->bytes + at;
+	inside->size = length;
+	from->bytes += at + length;
+	from->size -= at + length;
+	return TRUE;
+}
+
+/* Names of the kind for addresses, at any depth. */
+static DWORD find_addresses(piece from, piece *found, DWORD count, int depth)
+{
+	BYTE tag;
+	piece inside;
+	while (element(&from, &tag, &inside)) {
+		if (tag == 0x86) {
+			if (count < ADDRESSES)
+				found[count++] = inside;
+		} else if ((tag & 0x20) && depth < 6)
+			count = find_addresses(inside, found, count, depth + 1);
+	}
+	return count;
+}
