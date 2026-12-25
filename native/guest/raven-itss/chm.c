@@ -313,3 +313,61 @@ int chm_first(chm *self, const WCHAR *prefix) { return lower_bound(self, prefix)
 const entry *chm_entry(chm *self, int index) { return index >= 0 && index < self->count ? self->entries + index : NULL; }
 
 const FILETIME *chm_time(const chm *self) { return &self->time; }
+
+/* Has the frame in `plain`, from the last one the decoder made or from where it starts afresh. */
+static HRESULT reach_frame(chm *self, DWORD frame)
+{
+	DWORD at;
+	if (self->held_frame == frame)
+		return S_OK;
+	if (frame >= self->frame_count)
+		return STG_E_READFAULT;
+	at = frame - frame % self->interval;
+	if (self->next_frame > frame || self->next_frame < at)
+		self->next_frame = at;
+	for (self->held_frame = ~0u; self->next_frame <= frame; ++self->next_frame) {
+		const ULONGLONG from = self->frames[self->next_frame], to = self->frames[self->next_frame + 1];
+		const ULONGLONG left = self->plain_size - (ULONGLONG)self->next_frame * FRAME;
+		if (!(self->next_frame % self->interval)) {
+			lzx_destroy(self->decoder, give, NULL);
+			if (!(self->decoder = lzx_create(self->window_bits, take, NULL)))
+				return E_OUTOFMEMORY;
+		}
+		if (to < from || to - from > sizeof self->input || to > self->packed_size || !self->decoder ||
+			!read_at(self->file, self->bytes, self->packed_at + from, self->input, (ULONG)(to - from)) ||
+			!lzx_decode(self->decoder, self->input, (size_t)(to - from), self->plain, (size_t)min(left, FRAME))) {
+			self->next_frame = ~0u;
+			return STG_E_READFAULT;
+		}
+	}
+	self->held_frame = frame;
+	return S_OK;
+}
+
+HRESULT chm_read(chm *self, const entry *from, ULONGLONG offset, void *out, ULONG size, ULONG *got)
+{
+	HRESULT status = S_OK;
+	*got = 0;
+	if (offset >= from->size)
+		return S_OK;
+	size = (ULONG)min(size, from->size - offset);
+	offset += from->offset;
+	if (!from->section) {
+		if (!read_at(self->file, self->bytes, self->data + offset, out, size))
+			return STG_E_READFAULT;
+		*got = size;
+		return S_OK;
+	}
+	if (from->section != 1 || !self->packed || offset > self->plain_size || size > self->plain_size - offset)
+		return STG_E_DOCFILECORRUPT;
+	EnterCriticalSection(&self->lock);
+	while (size && SUCCEEDED(status = reach_frame(self, (DWORD)(offset / FRAME)))) {
+		const DWORD start = (DWORD)(offset % FRAME), part = min(size, FRAME - start);
+		CopyMemory((BYTE *)out + *got, self->plain + start, part);
+		*got += part;
+		offset += part;
+		size -= part;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
