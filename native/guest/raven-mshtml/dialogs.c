@@ -239,3 +239,100 @@ static int measure(const WCHAR *options, const WCHAR *name, const WCHAR *other, 
 	release_memory(text);
 	return value;
 }
+
+static BOOL agrees(const WCHAR *options, const WCHAR *name, BOOL otherwise)
+{
+	WCHAR *const text = option(options, name);
+	const BOOL yes = !text ? otherwise : !lstrcmpiW(text, L"yes") || !lstrcmpiW(text, L"on") || !lstrcmpiW(text, L"1") || !lstrcmpiW(text, L"true");
+	release_memory(text);
+	return yes;
+}
+
+static BOOL register_frames(void)
+{
+	WNDCLASSW kind = {0, frame_proc, 0, 0, module, NULL, LoadCursorW(NULL, IDC_ARROW), (HBRUSH)(COLOR_WINDOW + 1), NULL, FRAME_CLASS};
+	static BOOL done;
+	if (done)
+		return TRUE;
+	RegisterClassW(&kind);
+	kind.lpszClassName = PROGRAM_CLASS;
+	RegisterClassW(&kind);
+	return done = TRUE;
+}
+
+HRESULT show_dialog(HWND parent, const WCHAR *address, IMoniker *moniker, VARIANT *arguments, const WCHAR *options, VARIANT *result, BOOL modal, window **made)
+{
+	const HWND owner = parent ? GetAncestor(parent, GA_ROOT) : NULL;
+	DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+	frame *const self = allocate(sizeof *self);
+	document *page;
+	RECT box = {0}, around;
+	HWND handle;
+	HRESULT status;
+	int width, height;
+	if (!self || !register_frames())
+		return E_OUTOFMEMORY;
+	if (!(page = self->page = document_create(NULL, NULL))) {
+		release_memory(self);
+		return E_OUTOFMEMORY;
+	}
+	self->owner = owner;
+	self->modal = modal;
+	if (arguments)
+		VariantCopyInd(&page->view->dialog_arguments, arguments);
+	if (agrees(options, L"resizable", FALSE))
+		style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+	/* The size of a dialog is that of its whole window; the size window.open is given is that of the page. */
+	box.right = measure(options, L"dialogWidth", L"width", 400);
+	box.bottom = measure(options, L"dialogHeight", L"height", 400);
+	if (!modal && !made)
+		AdjustWindowRectEx(&box, style, FALSE, 0);
+	width = max(box.right - box.left, 100);
+	height = max(box.bottom - box.top, 100);
+	if (!owner || !GetWindowRect(owner, &around) || !agrees(options, L"center", TRUE))
+		SystemParametersInfoW(SPI_GETWORKAREA, 0, &around, 0);
+	handle = CreateWindowExW(modal ? WS_EX_DLGMODALFRAME : 0, FRAME_CLASS, L"", style, measure(options, L"dialogLeft", L"left", (around.left + around.right - width) / 2),
+		measure(options, L"dialogTop", L"top", (around.top + around.bottom - height) / 2), width, height, owner, NULL, module, NULL);
+	if (!handle) {
+		object_drop(&page->base.base);
+		release_memory(self);
+		return HRESULT_FROM_WIN32(GetLastError());
+	}
+	SetWindowLongPtrW(handle, GWLP_USERDATA, (LONG_PTR)self);
+	page->view->dialog = handle;
+	object_add(&page->base.base);
+	status = moniker ? load_moniker(page, moniker, NULL) : load_address(page, address, NULL);
+	ShowWindow(handle, SW_SHOW);
+	SendMessageW(handle, WM_SIZE, SIZE_RESTORED, 0);
+	if (modal) {
+		MSG message;
+		const BOOL enabled = owner && IsWindowEnabled(owner);
+		if (owner)
+			EnableWindow(owner, FALSE);
+		while (!self->done && GetMessageW(&message, NULL, 0, 0) > 0) {
+			if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && (message.hwnd == handle || IsChild(handle, message.hwnd))) {
+				PostMessageW(handle, WM_CLOSE, 0, 0);
+				continue;
+			}
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+		/* The end of the thread's own loop is told again to that loop. */
+		if (!self->done) {
+			PostQuitMessage((int)message.wParam);
+			DestroyWindow(handle);
+		}
+		if (enabled)
+			EnableWindow(owner, TRUE);
+		if (owner)
+			SetActiveWindow(owner);
+		if (result)
+			VariantCopy(result, &page->view->result);
+		object_drop(&page->base.base);
+		release_memory(self);
+	} else if (made && (*made = page->view)) {
+		object_add(&page->view->base);
+	}
+	object_drop(&page->base.base);
+	return status;
+}
