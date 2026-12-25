@@ -90,3 +90,97 @@ void ios::assign_default()
 	fill_ = ' ';
 	width_ = 0;
 }
+
+long ios::flags() const { return flags_; }
+long ios::flags(long flags)
+{
+	const long before = flags_;
+	flags_ = flags;
+	return before;
+}
+long ios::setf(long flags)
+{
+	const long before = flags_;
+	lock();
+	flags_ |= flags;
+	unlock();
+	return before;
+}
+long ios::setf(long flags, long among)
+{
+	const long before = flags_;
+	lock();
+	flags_ = (flags_ & ~among) | (flags & among);
+	unlock();
+	return before;
+}
+long ios::unsetf(long flags)
+{
+	const long before = flags_;
+	lock();
+	flags_ &= ~flags;
+	unlock();
+	return before;
+}
+int ios::width() const { return width_; }
+int ios::width(int width)
+{
+	const int before = width_;
+	width_ = width;
+	return before;
+}
+ostream *ios::tie() const { return tied_; }
+ostream *ios::tie(ostream *other)
+{
+	ostream *const before = tied_;
+	tied_ = other;
+	return before;
+}
+char ios::fill() const { return fill_; }
+char ios::fill(char letter)
+{
+	const char before = fill_;
+	fill_ = letter;
+	return before;
+}
+int ios::precision() const { return precision_; }
+int ios::precision(int digits)
+{
+	const int before = precision_;
+	precision_ = digits;
+	return before;
+}
+int ios::rdstate() const { return state_; }
+void ios::clear(int state)
+{
+	lock();
+	state_ = state;
+	unlock();
+}
+ios::operator void *() const { return state_ & (badbit | failbit) ? nullptr : const_cast<ios *>(this); }
+int ios::operator!() const { return state_ & (badbit | failbit); }
+int ios::good() const { return state_ == goodbit; }
+int ios::eof() const { return state_ & eofbit; }
+int ios::fail() const { return state_ & (badbit | failbit); }
+int ios::bad() const { return state_ & badbit; }
+streambuf *ios::rdbuf() const { return buffer_; }
+int ios::delbuf() const { return owned_; }
+void ios::delbuf(int owned) { owned_ = owned; }
+long &ios::iword(int index) const { return x_statebuf[index]; }
+void *&ios::pword(int index) const { return reinterpret_cast<void *&>(x_statebuf[index]); }
+
+long ios::bitalloc()
+{
+	lockc();
+	const long flag = x_maxbit <<= 1;
+	unlockc();
+	return flag;
+}
+
+int ios::xalloc()
+{
+	lockc();
+	const int index = x_curindex >= OWN_NUMBERS - 1 ? EOF : ++x_curindex;
+	unlockc();
+	return index;
+}
