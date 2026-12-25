@@ -232,3 +232,85 @@ static void pass_turn(place *at)
 	at->ordered_done = TRUE;
 	raise_value(&at->in->ordered);
 }
+
+void __cdecl _vcomp_ordered_begin(void)
+{
+	place *const at = here();
+	if (!at->in)
+		return;
+	for (LONG seen; (seen = at->in->ordered) != at->ordinal;)
+		wait_while(&at->in->ordered, seen);
+}
+
+void __cdecl _vcomp_ordered_end(void)
+{
+	place *const at = here();
+	if (at->in)
+		pass_turn(at);
+}
+
+/* Every iteration ends with this, also one that did not come to its ordered block. */
+void __cdecl _vcomp_ordered_loop_end(void)
+{
+	place *const at = here();
+	if (!at->in)
+		return;
+	if (!at->ordered_done) {
+		_vcomp_ordered_begin();
+		pass_turn(at);
+	}
+	at->ordered_done = FALSE;
+	++at->ordinal;
+}
+
+/* ---- sections and single blocks ---- */
+
+void __cdecl _vcomp_sections_init(int count)
+{
+	place *const at = here();
+	enter_construct(at);
+	at->count = count > 0 ? count : 0;
+}
+
+int __cdecl _vcomp_sections_next(void)
+{
+	place *const at = here();
+	if (!at->in)
+		return -1;
+	const ULONGLONG own = InterlockedExchangeAdd64(&at->in->taken, 1);
+	if (own < at->count)
+		return (int)own;
+	leave_construct(at);
+	return -1;
+}
+
+BOOL __cdecl _vcomp_single_begin(int flags)
+{
+	place *const at = here();
+	const BOOL first = !InterlockedExchange64(&enter_construct(at)->taken, 1);
+	leave_construct(at);
+	return first;
+}
+
+void __cdecl _vcomp_single_end(void) {}
+
+/* ---- loops the compiler made parallel ---- */
+
+typedef struct {
+	void *function;
+	int first, last, step;
+	BOOL inclusive, shared;     /* whether the last iteration is the loop's end itself, and whether threads come for more */
+	int argument_count;         /* with the two of the range */
+	void **arguments;
+	ULONGLONG count;
+} vector_loop;
+
+static void run_range(const vector_loop *loop, int begin, int end)
+{
+	void *own[2 + loop->argument_count];
+	own[0] = (void *)(LONG_PTR)begin;
+	own[1] = (void *)(LONG_PTR)end;
+	for (int index = 2; index < loop->argument_count; ++index)
+		own[index] = loop->arguments[index - 2];
+	raven_call(loop->function, loop->argument_count, own);
+}
