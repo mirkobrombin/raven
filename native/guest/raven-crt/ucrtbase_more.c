@@ -998,60 +998,7 @@ CRT void *tmpfile(void)
 	return stream;
 }
 
-/* ---- formatted input and positional output ---- */
-
-CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments);
-
-/* A scanf from a stream reads one line and scans it; programs read records line by line this way. The secure option (fscanf_s) gives
- * each string its buffer size.
- * shortcut: what the format leaves of the line is lost, and a blank line reads as the end; push the rest back when a program needs it. */
-CRT int __stdio_common_vfscanf(unsigned long long options, void *stream, const char *format, void *locale, va_list arguments)
-{
-	char line[4096];
-	if (!fgets(line, sizeof line, stream))
-		return -1;
-	return __stdio_common_vsscanf(options, line, (size_t)-1, format, locale, arguments);
-}
-
-#define SCANF_SECURE 1ULL
-int scan_narrow_text(const char *input, const char *format, va_list arguments, int secure);
-int scan_wide_text(const wchar_t *input, const wchar_t *format, va_list arguments, int secure);
-
-CRT int __stdio_common_vfwscanf(unsigned long long options, void *stream, const wchar_t *format, void *locale, va_list arguments)
-{
-	wchar_t line[4096];
-	if (!fgetws(line, sizeof line / sizeof *line, stream))
-		return -1;
-	return scan_wide_text(line, format, arguments, options & SCANF_SECURE);
-}
-
-CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments)
-{
-	if (count == (size_t)-1 || !input)
-		return scan_narrow_text(input, format, arguments, options & SCANF_SECURE);
-	char *copy = malloc(count + 1);
-	if (!copy)
-		return -1;
-	memcpy(copy, input, count);
-	copy[count] = 0;
-	const int result = scan_narrow_text(copy, format, arguments, options & SCANF_SECURE);
-	free(copy);
-	return result;
-}
-
-CRT int __stdio_common_vswscanf(unsigned long long options, const wchar_t *input, size_t count, const wchar_t *format, void *locale, va_list arguments)
-{
-	if (count == (size_t)-1 || !input)
-		return scan_wide_text(input, format, arguments, options & SCANF_SECURE);
-	wchar_t *copy = malloc((count + 1) * sizeof(wchar_t));
-	if (!copy)
-		return -1;
-	memcpy(copy, input, count * sizeof(wchar_t));
-	copy[count] = 0;
-	const int result = scan_wide_text(copy, format, arguments, options & SCANF_SECURE);
-	free(copy);
-	return result;
-}
+/* ---- positional output ---- */
 
 /* The positional forms take the same formats; format reads the arguments a format names by position ("%2$s"). */
 CRT int __stdio_common_vsprintf_p(unsigned long long options, char *buffer, size_t count, const char *text, void *locale, va_list arguments)
@@ -1187,8 +1134,6 @@ CRT int getenv_s(size_t *length, char *buffer, size_t size, const char *name)
 	return 0;
 }
 
-static wchar_t **wide_environment;
-
 CRT int _initialize_wide_environment(void)
 {
 	LPWCH block = GetEnvironmentStringsW(), at;
@@ -1268,8 +1213,8 @@ CRT void _register_thread_local_exe_atexit_callback(void *callback) {}
 
 /* ---- locales ---- */
 
-/* Every locale is the C locale with the ANSI code page here, so a created locale is one shared object that formats as the default. */
-static struct { int code_page; } shared_locale = {1252};
+/* Every locale is the C locale with the ANSI code page here, which zero stands for, so a created locale is one shared object. */
+static struct { int code_page; } shared_locale = {0};
 
 CRT void *_create_locale(int category, const char *name) { return &shared_locale; }
 CRT void *_wcreate_locale(int category, const wchar_t *name) { return &shared_locale; }
