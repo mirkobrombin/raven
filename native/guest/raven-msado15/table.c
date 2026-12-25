@@ -86,3 +86,101 @@ void table_drop(table *self)
 	release_memory(self->columns);
 	release_memory(self);
 }
+
+HRESULT table_column(table *self, const WCHAR *name, DataTypeEnum type, ADO_LONGPTR size, LONG attributes)
+{
+	column *const grown = allocate((self->column_count + 1) * sizeof *grown);
+	column *made;
+	if (!grown)
+		return E_OUTOFMEMORY;
+	CopyMemory(grown, self->columns, self->column_count * sizeof *grown);
+	release_memory(self->columns);
+	self->columns = grown;
+	made = grown + self->column_count++;
+	made->name = copy_text(name ? name : L"");
+	made->type = type;
+	made->size = size;
+	made->attributes = attributes;
+	return made->name ? S_OK : E_OUTOFMEMORY;
+}
+
+/* A type of OLE DB, told apart by how long the values may be. */
+static DataTypeEnum shown_type(DBTYPE type, DBCOLUMNFLAGS flags)
+{
+	const BOOL fixed = (flags & DBCOLUMNFLAGS_ISFIXEDLENGTH) != 0, is_long = (flags & DBCOLUMNFLAGS_ISLONG) != 0;
+	switch (type & ~DBTYPE_BYREF) {
+	case DBTYPE_STR:
+		return is_long ? adLongVarChar : fixed ? adChar : adVarChar;
+	case DBTYPE_WSTR:
+		return is_long ? adLongVarWChar : fixed ? adWChar : adVarWChar;
+	case DBTYPE_BYTES:
+		return is_long ? adLongVarBinary : fixed ? adBinary : adVarBinary;
+	}
+	return (DataTypeEnum)(type & ~DBTYPE_BYREF);
+}
+
+HRESULT table_from_rows(IUnknown *rows, execution *from, LONG most, table **out)
+{
+	table *const self = table_new();
+	IColumnsInfo *describer = NULL;
+	DBCOLUMNINFO *infos = NULL;
+	DBBINDING *bindings = NULL;
+	OLECHAR *texts = NULL;
+	DBORDINAL count = 0, index;
+	HRESULT status;
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->whole = FALSE;
+	self->most = most;
+	self->rows = rows;
+	IUnknown_AddRef(rows);
+	if ((self->from = from))
+		execution_add(from);
+	if (FAILED(status = IUnknown_QueryInterface(rows, &IID_IRowset, (void **)&self->reader)) ||
+		FAILED(status = IUnknown_QueryInterface(rows, &IID_IAccessor, (void **)&self->accessors)) ||
+		FAILED(status = IUnknown_QueryInterface(rows, &IID_IColumnsInfo, (void **)&describer)))
+		goto done;
+	if (FAILED(status = IColumnsInfo_GetColumnInfo(describer, &count, &infos, &texts)))
+		goto done;
+	bindings = allocate((size_t)max(count, 1) * sizeof *bindings);
+	self->buffer = allocate((size_t)max(count, 1) * sizeof(slot));
+	if (!bindings || !self->buffer) {
+		status = E_OUTOFMEMORY;
+		goto done;
+	}
+	for (index = 0; index < count && SUCCEEDED(status); ++index) {
+		const DBCOLUMNINFO *const info = infos + index;
+		DBBINDING *const binding = bindings + self->column_count;
+		const int place = self->column_count;
+		/* The bookmark of the provider is no field. */
+		if (!info->iOrdinal)
+			continue;
+		if (FAILED(status = table_column(self, info->pwszName, shown_type(info->wType, info->dwFlags), (ADO_LONGPTR)info->ulColumnSize, info->dwFlags)))
+			break;
+		self->columns[place].precision = info->bPrecision;
+		self->columns[place].scale = info->bScale;
+		if (info->wType == DBTYPE_NUMERIC)
+			self->columns[place].size = 19;
+		binding->iOrdinal = info->iOrdinal;
+		binding->obValue = place * sizeof(slot) + offsetof(slot, value);
+		binding->obStatus = place * sizeof(slot) + offsetof(slot, status);
+		binding->obLength = place * sizeof(slot) + offsetof(slot, length);
+		binding->dwPart = DBPART_VALUE | DBPART_STATUS | DBPART_LENGTH;
+		binding->cbMaxLen = sizeof(VARIANT);
+		binding->wType = DBTYPE_VARIANT;
+	}
+	if (SUCCEEDED(status))
+		status = IAccessor_CreateAccessor(self->accessors, DBACCESSOR_ROWDATA, self->column_count, bindings, 0, &self->accessor, NULL);
+done:
+	release_memory(bindings);
+	CoTaskMemFree(infos);
+	CoTaskMemFree(texts);
+	if (describer)
+		IColumnsInfo_Release(describer);
+	if (FAILED(status)) {
+		table_drop(self);
+		return status;
+	}
+	*out = self;
+	return S_OK;
