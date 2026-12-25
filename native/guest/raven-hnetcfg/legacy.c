@@ -165,3 +165,87 @@ static HRESULT WINAPI exception_put_Port(void *face, LONG port)
 	SELF->port = port;
 	return S_OK;
 }
+
+static HRESULT WINAPI exception_get_Scope(void *face, NET_FW_SCOPE *out) { return *out = scope_of(SELF->addresses), S_OK; }
+
+/* A scope of one's own comes by its addresses. */
+static HRESULT WINAPI exception_put_Scope(void *face, NET_FW_SCOPE scope)
+{
+	if (scope != NET_FW_SCOPE_ALL && scope != NET_FW_SCOPE_LOCAL_SUBNET)
+		return E_INVALIDARG;
+	SysFreeString(SELF->addresses);
+	SELF->addresses = SysAllocString(scope == NET_FW_SCOPE_ALL ? L"*" : L"LocalSubnet");
+	return changed(SELF);
+}
+
+static HRESULT WINAPI exception_get_RemoteAddresses(void *face, BSTR *out)
+{
+	return give_text(out, SELF->addresses && *SELF->addresses ? SELF->addresses : L"*");
+}
+
+static HRESULT WINAPI exception_put_RemoteAddresses(void *face, BSTR text) { return put_text(SELF, &SELF->addresses, text); }
+static HRESULT WINAPI exception_get_Enabled(void *face, VARIANT_BOOL *out) { return *out = SELF->enabled ? VARIANT_TRUE : VARIANT_FALSE, S_OK; }
+
+static HRESULT WINAPI exception_put_Enabled(void *face, VARIANT_BOOL enabled)
+{
+	SELF->enabled = enabled != VARIANT_FALSE;
+	return changed(SELF);
+}
+
+static HRESULT WINAPI exception_get_BuiltIn(void *face, VARIANT_BOOL *out) { return *out = VARIANT_FALSE, S_OK; }
+static HRESULT WINAPI service_get_Type(void *face, NET_FW_SERVICE_TYPE *out) { return *out = SELF->type, S_OK; }
+static HRESULT WINAPI service_get_Ports(void *face, INetFwOpenPorts **out);
+
+#define BOTH(name) (void *)exception_get_##name, (void *)exception_put_##name
+
+static void *const program_methods[] = {BASE, BOTH(Name), BOTH(Image), BOTH(IpVersion), BOTH(Scope), BOTH(RemoteAddresses), BOTH(Enabled)};
+static void *const port_methods[] = {BASE, BOTH(Name), BOTH(IpVersion), BOTH(Protocol), BOTH(Port), BOTH(Scope), BOTH(RemoteAddresses), BOTH(Enabled),
+	(void *)exception_get_BuiltIn};
+static void *const service_methods[] = {BASE, (void *)exception_get_Name, (void *)service_get_Type, (void *)exception_get_BuiltIn, BOTH(IpVersion), BOTH(Scope),
+	BOTH(RemoteAddresses), BOTH(Enabled), (void *)service_get_Ports};
+static void *const administration_methods[] = {BASE, BOTH(IpVersion), BOTH(Scope), BOTH(RemoteAddresses), BOTH(Enabled)};
+
+static const thing_kind program_kind = {{&IID_INetFwAuthorizedApplication}, authorizedapplication_members, ARRAYSIZE(authorizedapplication_members), exception_end};
+static const thing_kind port_kind = {{&IID_INetFwOpenPort}, openport_members, ARRAYSIZE(openport_members), exception_end};
+static const thing_kind service_kind = {{&IID_INetFwService}, service_members, ARRAYSIZE(service_members), exception_end};
+static const thing_kind administration_kind = {{&IID_INetFwRemoteAdminSettings}, remoteadminsettings_members, ARRAYSIZE(remoteadminsettings_members), exception_end};
+
+static exception *exception_new(int kind)
+{
+	static const thing_kind *const kinds[] = {&program_kind, &port_kind, &service_kind, &administration_kind};
+	static void *const *const methods[] = {program_methods, port_methods, service_methods, administration_methods};
+	exception *const made = thing_new(sizeof *made, methods[kind], kinds[kind]);
+	if (made) {
+		made->kind = kind;
+		made->version = NET_FW_IP_VERSION_ANY;
+		made->protocol = NET_FW_IP_PROTOCOL_TCP;
+		made->enabled = kind == A_PROGRAM || kind == A_PORT;
+	}
+	return made;
+}
+
+HRESULT application_create(IDispatch **out) { return (*out = (IDispatch *)exception_new(A_PROGRAM)) ? S_OK : E_OUTOFMEMORY; }
+HRESULT port_create(IDispatch **out) { return (*out = (IDispatch *)exception_new(A_PORT)) ? S_OK : E_OUTOFMEMORY; }
+
+static exception *service_new(int type)
+{
+	static const WCHAR *const names[] = {L"File and Printer Sharing", L"UPnP Framework", L"Remote Desktop"};
+	exception *const made = exception_new(A_SERVICE);
+	if (made) {
+		made->type = type;
+		made->name = SysAllocString(names[type]);
+		made->addresses = SysAllocString(type == NET_FW_SERVICE_REMOTE_DESKTOP ? L"*" : L"LocalSubnet");
+		made->enabled = profile_flag(CURRENT_PROFILE, part_of(made), L"Enabled", FALSE);
+		made->stored = TRUE;
+	}
+	return made;
+}
+
+/* ---- the lists of them ---- */
+
+typedef struct {
+	thing base;
+	int kind;
+	/* The service whose ports they are, or -1 for those programs opened. */
+	int service;
+} exception_list;
