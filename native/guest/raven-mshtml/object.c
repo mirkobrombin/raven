@@ -173,3 +173,99 @@ HRESULT object_write(object *self, int index, VARIANT *value)
 		return self->kind->write_any(self, member_names[index], value);
 	return is_event(self, index) ? event_put(self, member_names[index], value) : E_NOTIMPL;
 }
+
+HRESULT object_call(object *self, int index, VARIANT *args, int count, VARIANT *out)
+{
+	const member *const row = member_row(self->kind, index);
+	VARIANT ignored;
+	HRESULT status;
+	VariantInit(&ignored);
+	if (out)
+		VariantInit(out);
+	if (self->kind->prepare)
+		self->kind->prepare(self, index);
+	status = row && row->call ? row->call(self, args, count, out ? out : &ignored) : E_NOTIMPL;
+	VariantClear(&ignored);
+	return status;
+}
+
+/* ---- names of an object's own ---- */
+
+static int find_extra(const object *self, const WCHAR *name, BOOL exact)
+{
+	int index;
+	for (index = 0; index < self->extra_count; ++index)
+		if (exact ? !lstrcmpW(self->extras[index].name, name) : !lstrcmpiW(self->extras[index].name, name))
+			return index;
+	return -1;
+}
+
+static int add_extra(object *self, const WCHAR *name, BOOL found)
+{
+	extra *const grown = resize(self->extras, (self->extra_count + 1) * sizeof *grown);
+	WCHAR *const own = copy_text(name);
+	if (grown)
+		self->extras = grown;
+	if (!grown || !own) {
+		release_memory(own);
+		return -1;
+	}
+	grown[self->extra_count].name = own;
+	grown[self->extra_count].found = found;
+	VariantInit(&grown[self->extra_count].value);
+	return self->extra_count++;
+}
+
+static HRESULT read_extra(object *self, int index, VARIANT *out)
+{
+	extra *const one = self->extras + index;
+	if (one->found && self->kind->find) {
+		VariantInit(out);
+		if (self->kind->find(self, one->name, out))
+			return S_OK;
+		/* What the page no longer has may still have been set here. */
+	}
+	return VariantCopyInd(out, &one->value);
+}
+
+static HRESULT write_extra(object *self, int index, VARIANT *value)
+{
+	if (self->kind->store) {
+		const HRESULT status = self->kind->store(self, self->extras[index].name, value);
+		if (status != S_FALSE)
+			return status;
+	}
+	self->extras[index].found = FALSE;
+	return VariantCopyInd(&self->extras[index].value, value);
+}
+
+BOOL object_own(object *self, const WCHAR *name, VARIANT *out)
+{
+	const int index = find_extra(self, name, FALSE);
+	return index >= 0 && !self->extras[index].found && self->extras[index].value.vt != VT_EMPTY && SUCCEEDED(VariantCopyInd(out, &self->extras[index].value));
+}
+
+HRESULT object_read_name(object *self, const WCHAR *name, VARIANT *out)
+{
+	const int index = member_index(name, FALSE), own = find_extra(self, name, FALSE);
+	VariantInit(out);
+	if (index >= 0 && has_member(self, index))
+		return object_read(self, index, out);
+	if (own >= 0)
+		return read_extra(self, own, out);
+	return self->kind->find && self->kind->find(self, name, out) ? S_OK : DISP_E_UNKNOWNNAME;
+}
+
+HRESULT object_write_name(object *self, const WCHAR *name, VARIANT *value)
+{
+	const int index = member_index(name, FALSE);
+	int own;
+	if (index >= 0 && has_member(self, index))
+		return object_write(self, index, value);
+	own = find_extra(self, name, FALSE);
+	if (own < 0)
+		own = add_extra(self, name, FALSE);
+	return own < 0 ? E_OUTOFMEMORY : write_extra(self, own, value);
+}
+
+/* ---- numbers ---- */
