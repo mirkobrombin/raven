@@ -423,3 +423,66 @@ HRESULT call_function(IDispatch *function, IDispatch *self, VARIANT *args, int c
 		release_memory(turned);
 	return status;
 }
+
+IDispatch *compile_handler(document *page, node *element, const WCHAR *language, const WCHAR *text)
+{
+	script_engine *one;
+	builder made = {0};
+	VARIANT function;
+	WCHAR name[40];
+	const WCHAR *const colon = StrChrW(text, ':');
+	IDispatch *call = NULL;
+	/* "vbscript:" or "javascript:" before the text says its language. */
+	if (colon && (!StrCmpNIW(text, L"vbscript:", 9) || !StrCmpNIW(text, L"javascript:", 11) || !StrCmpNIW(text, L"jscript:", 8))) {
+		language = *text == 'v' || *text == 'V' ? L"vbscript" : L"javascript";
+		text = colon + 1;
+	}
+	if (!(one = find_engine(page, language, TRUE)))
+		return NULL;
+	VariantInit(&function);
+	if (one->visual) {
+		wsprintfW(name, L"raven_handler_%d", ++one->handlers);
+		add_text(&made, L"Function ");
+		add_text(&made, name);
+		add_text(&made, L"()\n");
+		add_text(&made, text);
+		add_text(&made, L"\nEnd Function\n");
+		if (run_script(page, language, made.text, 0)) {
+			release_memory(made.text);
+			ZeroMemory(&made, sizeof made);
+			add_text(&made, L"GetRef(\"");
+			add_text(&made, name);
+			add_text(&made, L"\")");
+			evaluate(page, language, made.text, &function);
+		}
+	} else {
+		/* The names of the element, of its form and of the document are at hand, in this order. */
+		add_text(&made, L"(function(event){with(document){with(this.form||{}){with(this){");
+		add_text(&made, text);
+		add_text(&made, L"\n}}}})");
+		evaluate(page, language, made.text, &function);
+	}
+	release_memory(made.text);
+	if (function.vt == VT_DISPATCH && function.pdispVal) {
+		call = function.pdispVal;
+		IDispatch_AddRef(call);
+	}
+	VariantClear(&function);
+	return call;
+}
+
+/* ---- the scripts of the markup ---- */
+
+static const WCHAR *language_of(const node *script)
+{
+	const WCHAR *const type = attribute_of(script, L"type"), *const language = attribute_of(script, L"language");
+	return type && *type ? type : language;
+}
+
+static void add_inner(const node *script, builder *into)
+{
+	const node *child;
+	for (child = script->first; child; child = child->next)
+		if (child->type == NODE_TEXT)
+			add_text(into, child->text);
+}
