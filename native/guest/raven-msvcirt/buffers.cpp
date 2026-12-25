@@ -443,3 +443,79 @@ int filebuf::underflow()
 	setg(base_, base_, base_ + count);
 	return byte(*get_);
 }
+
+/* Memory. */
+strstreambuf::strstreambuf() : growing_(1), growth_(1), spare_(0), constant_(0), allocate_(nullptr), release_(nullptr) {}
+strstreambuf::strstreambuf(int growth) : strstreambuf() { growth_ = growth; }
+strstreambuf::strstreambuf(char *buffer, int length, char *put) { _init(buffer, length, put); }
+strstreambuf::strstreambuf(unsigned char *buffer, int length, unsigned char *put)
+{
+	_init(reinterpret_cast<char *>(buffer), length, reinterpret_cast<char *>(put));
+}
+strstreambuf::strstreambuf(void *(__cdecl *allocate)(long), void(__cdecl *release)(void *)) : strstreambuf()
+{
+	allocate_ = allocate;
+	release_ = release;
+}
+strstreambuf::strstreambuf(const strstreambuf &other) : streambuf(other) { *this = other; }
+
+strstreambuf &strstreambuf::operator=(const strstreambuf &other)
+{
+	streambuf::operator=(other);
+	growing_ = 0;
+	growth_ = other.growth_;
+	spare_ = other.spare_;
+	constant_ = 1;
+	allocate_ = other.allocate_;
+	release_ = other.release_;
+	return *this;
+}
+
+/* A length of zero is that of the text in the buffer; one below zero is no limit. */
+void strstreambuf::_init(char *buffer, int length, char *put)
+{
+	growing_ = growth_ = spare_ = 0;
+	constant_ = 1;
+	allocate_ = nullptr;
+	release_ = nullptr;
+	char *const end = length > 0 ? buffer + length : !length ? buffer + strlen(buffer) : reinterpret_cast<char *>(
+		reinterpret_cast<size_t>(buffer) > ~size_t(0) - NO_LIMIT ? ~size_t(0) : reinterpret_cast<size_t>(buffer) + NO_LIMIT);
+	setb(buffer, end, 0);
+	if (put) {
+		setg(buffer, buffer, put);
+		setp(put, end);
+	} else
+		setg(buffer, buffer, end);
+}
+
+strstreambuf::~strstreambuf()
+{
+	if (!growing_ || !base_)
+		return;
+	if (release_)
+		release_(base_);
+	else
+		delete base_;
+	base_ = nullptr;
+}
+
+void strstreambuf::freeze(int frozen)
+{
+	if (!constant_)
+		growing_ = !frozen;
+}
+
+char *strstreambuf::str()
+{
+	freeze();
+	return base_;
+}
+
+int strstreambuf::sync() { return 0; }
+
+streambuf *strstreambuf::setbuf(char *, int length)
+{
+	if (length)
+		growth_ = length;
+	return this;
+}
