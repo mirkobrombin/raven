@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Generate native/nt/locale_records.inc and native/nt/geo_regions.inc: what Windows says of each language and region.
+
+The names, patterns and symbols come from the Unicode CLDR (Unicode-3.0, see LICENSES/Unicode-3.0.txt), release 49.1.0 of
+https://github.com/unicode-org/cldr-json, in its archive cldr-49.1.0-json-full.zip with the SHA-256
+a93c09360f999c13439ae0fe6a10bf6c6e41cd95180180d99fd02abcc339f014. The patterns are rewritten the way Windows writes its pictures. What
+CLDR does not know is in the tables here: the numbers Microsoft's documentation gives to regions, the three-letter abbreviations of
+languages, the dialling codes and the code pages of the time before Unicode.
+
+usage: generate-locales.py CLDR_ZIP NT_FOLDER
+"""
+import json
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+# The kinds of information of a record in their order, as winnls.h numbers them.
+FIELDS = {
+    "name": 0x5C, "language": 0x1001, "country": 0x1002, "display": 0x72, "native_language": 0x4, "native_country": 0x8, "native_display": 0x73,
+    "abbreviated_language": 0x3, "abbreviated_country": 0x7, "country_code": 0x5, "iso_language": 0x59, "iso_country": 0x5A,
+    "iso_language3": 0x67, "iso_country3": 0x68, "geo": 0x5B, "oem_page": 0xB, "ansi_page": 0x1004, "mac_page": 0x1011,
+    "ebcdic_page": 0x1012, "list": 0xC, "measure": 0xD, "decimal": 0xE, "thousand": 0xF, "grouping": 0x10, "native_digits": 0x13,
+    "digit_substitution": 0x1014, "currency": 0x14, "currency_code": 0x15, "money_decimal": 0x16, "money_thousand": 0x17,
+    "money_grouping": 0x18, "money_digits": 0x19, "money_order": 0x1B, "money_negative": 0x1C, "date_separator": 0x1D,
+    "time_separator": 0x1E, "short_date": 0x1F, "long_date": 0x20, "time": 0x1003, "short_time": 0x79, "year_month": 0x1006,
+    "month_day": 0x78, "am": 0x28, "pm": 0x29, "currency_name": 0x1007, "native_currency_name": 0x1008, "calendar": 0x1009,
+    "paper": 0x100A, "first_day": 0x100C, "first_week": 0x100D, "nan": 0x69, "infinity": 0x6A, "negative_infinity": 0x6B, "scripts": 0x6C,
+    "parent": 0x6D, "console": 0x6E, "reading": 0x70, "negative_percent": 0x74, "positive_percent": 0x75, "percent": 0x76, "permille": 0x77,
+    "opentype": 0x7A,
+}
+LISTS = {"day": (0x2A, 7), "short_day": (0x31, 7), "shortest_day": (0x60, 7), "month": (0x38, 12), "short_month": (0x44, 12)}
+# Not numbers of Windows: the month names inside a date, asked for with a flag, where they differ from those that stand alone.
+GENITIVE = {"genitive_month": (0x2000, 12), "short_genitive_month": (0x2010, 12)}
+# Nor these: the era of our time and the calendar's own name.
+CALENDAR = (0x2020, 2)
+
+GEO = """AG 2 AF 3 DZ 4 AZ 5 AL 6 AM 7 AD 8 AO 9 AS 10 AR 11 AU 12 AT 14 BH 17 BB 18 BW 19 BM 20 BE 21 BS 22 BD 23 BZ 24 BA 25 BO 26 MM 27 BJ 28
+BY 29 SB 30 BR 32 BT 34 BG 35 BN 37 BI 38 CA 39 KH 40 TD 41 LK 42 CG 43 CD 44 CN 45 CL 46 CM 49 KM 50 CO 51 CR 54 CF 55 CU 56 CV 57 CY 59 DK 61
+DJ 62 DM 63 DO 65 EC 66 EG 67 IE 68 GQ 69 EE 70 ER 71 SV 72 ET 73 CZ 75 FI 77 FJ 78 FM 80 FO 81 FR 84 GM 86 GA 87 GE 88 GH 89 GI 90 GD 91 GL 93
+DE 94 GR 98 GT 99 GN 100 GY 101 HT 103 HK 104 HN 106 HR 108 HU 109 IS 110 ID 111 IN 113 IO 114 IR 116 IL 117 IT 118 CI 119 IQ 121 JP 122 JM 124
+JO 126 KE 129 KG 130 KP 131 KI 133 KR 134 KW 136 KZ 137 LA 138 LB 139 LV 140 LT 141 LR 142 SK 143 LI 145 LS 146 LU 147 LY 148 MG 149 MO 151
+MD 152 MN 154 MW 156 ML 157 MC 158 MA 159 MU 160 MR 162 MT 163 OM 164 MV 165 MX 166 MY 167 MZ 168 NE 173 VU 174 NG 175 NL 176 NO 177 NP 178
+NR 180 SR 181 NI 182 NZ 183 PS 184 PY 185 PE 187 PK 190 PL 191 PA 192 PT 193 PG 194 PW 195 GW 196 QA 197 RE 198 MH 199 RO 200 PH 201 PR 202
+RU 203 RW 204 SA 205 PM 206 KN 207 SC 208 ZA 209 SN 210 SI 212 SL 213 SM 214 SG 215 SO 216 ES 217 LC 218 SD 219 SJ 220 SE 221 SY 222 CH 223
+AE 224 TT 225 TH 227 TJ 228 TO 231 TG 232 ST 233 TN 234 TR 235 TV 236 TW 237 TM 238 TZ 239 UG 240 UA 241 GB 242 US 244 BF 245 UY 246 UZ 247
+VC 248 VE 249 VN 251 VI 252 VA 253 NA 254 WS 259 SZ 260 YE 261 ZM 263 ZW 264 ME 270 RS 271 CW 273 SS 276 AI 300 AQ 301 AW 302 BV 306 KY 307
+CX 309 CC 311 CK 312 FK 315 GF 317 PF 318 TF 319 GP 321 GU 322 GG 324 HM 325 JE 328 MQ 330 YT 331 MS 332 NC 334 NU 335 NF 336 MP 337 PN 339
+GS 342 SH 343 TK 347 TC 349 VG 351 WF 352 IM 15126 MK 19618 SX 30967 MF 31706 TL 7299303 XK 9914689 AX 10028789 BL 161832015 UM 161832256
+BQ 161832258"""
+DIALLING = """AF 93 AL 355 DZ 213 AR 54 AM 374 AU 61 AT 43 AZ 994 BH 973 BD 880 BY 375 BE 32 BZ 501 BJ 229 BT 975 BO 591 BA 387 BW 267 BR 55 BN 673
+BG 359 KH 855 CM 237 CA 1 CL 56 CN 86 CO 57 CD 243 CI 225 CR 506 HR 385 CU 53 CZ 420 DK 45 DO 1 EC 593 EG 20 SV 503 ER 291 EE 372 ET 251 FO 298
+FI 358 FR 33 GE 995 DE 49 GH 233 GR 30 GL 299 GT 502 HT 509 HN 504 HK 852 HU 36 IS 354 IN 91 ID 62 IR 98 IQ 964 IE 353 IL 972 IT 39 JM 1 JP 81
+JO 962 KZ 7 KE 254 KR 82 KW 965 KG 996 LA 856 LV 371 LB 961 LS 266 LY 218 LI 423 LT 370 LU 352 MO 853 MK 389 MY 60 MV 960 ML 223 MT 356 MX 52
+MD 373 MC 377 MN 976 ME 382 MA 212 MM 95 NA 264 NP 977 NL 31 NZ 64 NI 505 NG 234 NO 47 OM 968 PK 92 PA 507 PY 595 PE 51 PH 63 PL 48 PT 351 PR 1
+QA 974 RE 262 RO 40 RU 7 RW 250 SA 966 SN 221 RS 381 SG 65 SK 421 SI 386 SO 252 ZA 27 ES 34 LK 94 SE 46 CH 41 SY 963 TW 886 TJ 992 TZ 255 TH 66
+TT 1 TN 216 TR 90 TM 993 UA 380 AE 971 GB 44 US 1 UY 598 UZ 998 VE 58 VN 84 YE 967 ZW 263"""
+ABBREVIATIONS = """ar-SA ARA ar-IQ ARI ar-EG ARE ar-LY ARL ar-DZ ARG ar-MA ARM ar-TN ART ar-OM ARO ar-YE ARY ar-SY ARS ar-JO ARJ ar-LB ARB ar-KW ARK
+ar-AE ARU ar-BH ARH ar-QA ARQ bg-BG BGR ca-ES CAT ca-ES-valencia VAL zh-TW CHT zh-CN CHS zh-HK ZHH zh-SG ZHI zh-MO ZHM cs-CZ CSY da-DK DAN
+de-DE DEU de-CH DES de-AT DEA de-LU DEL de-LI DEC el-GR ELL en-US ENU en-GB ENG en-AU ENA en-CA ENC en-NZ ENZ en-IE ENI en-ZA ENS en-JM ENJ
+en-029 ENB en-BZ ENL en-TT ENT en-ZW ENW en-PH ENP en-IN ENN en-MY ENM en-SG ENE en-HK ENH es-ES_tradnl ESP es-ES ESN es-MX ESM es-GT ESG
+es-CR ESC es-PA ESA es-DO ESD es-VE ESV es-CO ESO es-PE ESR es-AR ESS es-EC ESF es-CL ESL es-UY ESY es-PY ESZ es-BO ESB es-SV ESE es-HN ESH
+es-NI ESI es-PR ESU es-US EST es-CU ESK fi-FI FIN fr-FR FRA fr-BE FRB fr-CA FRC fr-CH FRS fr-LU FRL fr-MC FRM he-IL HEB hu-HU HUN is-IS ISL
+it-IT ITA it-CH ITS ja-JP JPN ko-KR KOR nl-NL NLD nl-BE NLB nb-NO NOR nn-NO NON pl-PL PLK pt-BR PTB pt-PT PTG rm-CH RMC ro-RO ROM ro-MD ROD
+ru-RU RUS ru-MD RUM hr-HR HRV hr-BA HRB bs-Latn-BA BSB bs-Cyrl-BA BSC sr-Latn-RS SRM sr-Cyrl-RS SRO sr-Latn-BA SRS sr-Cyrl-BA SRN
+sr-Latn-ME SRP sr-Cyrl-ME SRQ sr-Latn-CS SRL sr-Cyrl-CS SRB sk-SK SKY sq-AL SQI sv-SE SVE sv-FI SVF th-TH THA tr-TR TRK ur-PK URD ur-IN URI
+id-ID IND uk-UA UKR be-BY BEL sl-SI SLV et-EE ETI lv-LV LVI lt-LT LTH tg-Cyrl-TJ TAJ fa-IR FAR vi-VN VIT hy-AM HYE az-Latn-AZ AZE
+az-Cyrl-AZ AZC eu-ES EUQ hsb-DE HSB dsb-DE DSB mk-MK MKI tn-ZA TSN tn-BW TSB xh-ZA XHO zu-ZA ZUL af-ZA AFK ka-GE KAT fo-FO FOS hi-IN HIN
+mt-MT MLT se-NO SME se-SE SMF se-FI SMG ga-IE IRE ms-MY MSL ms-BN MSB kk-KZ KKZ ky-KG KYR sw-KE SWK tk-TM TUK uz-Latn-UZ UZB uz-Cyrl-UZ UZC
+tt-RU TTT bn-IN BNG bn-BD BNB pa-IN PAN pa-Arab-PK PAP gu-IN GUJ or-IN ORI ta-IN TAI ta-LK TAM te-IN TEL kn-IN KDI ml-IN MYM as-IN ASM
+mr-IN MAR sa-IN SAN mn-MN MNN mn-Mong-CN MNG mn-Mong-MN MNM bo-CN BOB cy-GB CYM km-KH KHM lo-LA LAO my-MM MYA gl-ES GLC kok-IN KNK
+mni-IN MNI sd-Deva-IN SID sd-Arab-PK SIP syr-SY SYR si-LK SIN chr-Cher-US CRE iu-Cans-CA IUS iu-Latn-CA IUK am-ET AMH tzm-Latn-DZ TZA
+tzm-Tfng-MA TZM ne-NP NEP ne-IN NEI fy-NL FYN ps-AF PAS fil-PH FPO dv-MV DIV ff-Latn-SN FUL ha-Latn-NG HAU ig-NG IBO yo-NG YOR quz-BO QUB
+quz-EC QUE quz-PE QUP nso-ZA NSO ba-RU BAS lb-LU LBX kl-GL KAL ii-CN III arn-CL MPD moh-CA MWK br-FR BRE ug-CN UIG mi-NZ MRI oc-FR OCI
+co-FR COS gsw-FR GSW sah-RU SAH qut-GT QUT rw-RW KIN wo-SN WOL prs-AF PRS gd-GB GLA ku-Arab-IQ KUR ti-ET TIR ti-ER TIE haw-US HAW so-SO SOM
+gn-PY GRN la-VA LAT ts-ZA TSO st-ZA SOT"""
+OPENTYPE = """ar ARA bg BGR ca CAT cs CSY da DAN de DEU el ELL en ENG es ESP fi FIN fr FRA he IWR hu HUN is ISL it ITA ja JAN ko KOR nl NLD nb NOR nn NYN
+pl PLK pt PTG ro ROM ru RUS hr HRV sk SKY sq SQI sv SVE th THA tr TRK ur URD id IND uk UKR be BEL sl SLV et ETI lv LVI lt LTH fa FAR vi VIT hy HYE
+az AZE eu EUQ mk MKD af AFK ka KAT hi HIN sr SRB bs BOS mt MTS ga IRI ms MLY kk KAZ sw SWK bn BEN pa PAN gu GUJ or ORI ta TAM te TEL kn KAN
+ml MAL mr MAR sa SAN mn MNG bo TIB cy WEL km KHM lo LAO my BRM gl GAL si SNH am AMH ne NEP ps PAS dv DIV gd GAE""".split()
+
+# Code pages by language: OEM, ANSI, Macintosh and EBCDIC. A language that came after them has none, which Windows writes as here.
+PAGES = {
+    (852, 1250, 10029, 870): "cs hu pl ro sk sl hr sq bs-Latn sr-Latn tk hsb dsb",
+    (866, 1251, 10007, 20880): "ru uk be ky tt ba sah tg-Cyrl uz-Cyrl az-Cyrl mk mn kk", (855, 1251, 10007, 21025): "sr-Cyrl bs-Cyrl",
+    (866, 1251, 10007, 21025): "bg", (737, 1253, 10006, 20273): "el", (857, 1254, 10081, 20905): "tr", (857, 1254, 10081, 500): "az uz",
+    (862, 1255, 10005, 500): "he yi", (720, 1256, 10004, 20420): "ar fa ur ug ps prs ku sd-Arab pa-Arab",
+    (775, 1257, 10029, 500): "et lv lt", (1258, 1258, 10000, 500): "vi", (874, 874, 10021, 20838): "th", (932, 932, 10001, 20290): "ja",
+    (936, 936, 10008, 500): "zh-CN zh-SG", (950, 950, 10002, 500): "zh-TW zh-HK zh-MO", (949, 949, 10003, 20833): "ko",
+    (1, 0, 2, 500): """hi hy ka gu ta te kn ml mr sa bn as or pa kok ne sd-Deva si my km lo bo ii dv syr am ti mt mi mn-Mong iu-Cans tzm-Tfng chr
+        mni ks nqo dz""",
+}
+WESTERN = {"en-US": (437, 1252, 10000, 37), "en-GB": (850, 1252, 10000, 20285), "it-IT": (850, 1252, 10000, 20280), "de-DE": (850, 1252, 10000, 20273),
+           "fr-FR": (850, 1252, 10000, 20297), "es-ES": (850, 1252, 10000, 20284), "da-DK": (850, 1252, 10000, 20277), "nb-NO": (850, 1252, 10000, 20277),
+           "fi-FI": (850, 1252, 10000, 20278), "sv-SE": (850, 1252, 10000, 20278), "is-IS": (850, 1252, 10079, 20871), "en-CA": (850, 1252, 10000, 37),
+           "es-US": (850, 1252, 10000, 20284), "es-PR": (850, 1252, 10000, 20284), "pt-BR": (850, 1252, 10000, 500)}
