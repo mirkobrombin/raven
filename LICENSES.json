@@ -1550,6 +1550,7 @@
         "native/guest/raven-mstask/mstask.h",
         "native/guest/raven-mstask/task.c",
         "native/guest/raven-mstask/when.c",
+        "native/guest/raven-msvcirt/base.cpp",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
