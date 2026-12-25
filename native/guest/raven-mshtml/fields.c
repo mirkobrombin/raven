@@ -749,3 +749,43 @@ static BOOL has_background(node *field)
 	char text[32];
 	return html_computed(field->page->layout, field->number, "background-color", text, sizeof text) && lstrcmpA(text, "transparent");
 }
+
+static void draw_list(node *list, HDC dc, RECT box, BOOL faded)
+{
+	const int rows = list_rows(list);
+	TEXTMETRICW metrics;
+	int index;
+	GetTextMetricsW(dc, &metrics);
+	if (rows == 1) {
+		node *const option = select_option(list, select_index(list));
+		RECT arrow = box;
+		builder text = {0};
+		arrow.left = arrow.right - GetSystemMetrics(SM_CXVSCROLL);
+		DrawFrameControl(dc, &arrow, DFC_SCROLL, DFCS_SCROLLCOMBOBOX | (faded ? DFCS_INACTIVE : 0));
+		box.right = arrow.left;
+		box.left += 3;
+		if (option)
+			option_text(option, &text);
+		draw_words(dc, text.text ? text.text : L"", box, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, faded);
+		release_memory(text.text);
+		return;
+	}
+	for (index = 0; box.top < box.bottom; ++index, box.top += metrics.tmHeight) {
+		node *const option = select_option(list, index);
+		RECT line = box;
+		builder text = {0};
+		COLORREF before = GetTextColor(dc);
+		if (!option)
+			return;
+		line.bottom = line.top + metrics.tmHeight;
+		option_text(option, &text);
+		if (option_chosen(option)) {
+			FillRect(dc, &line, GetSysColorBrush(COLOR_HIGHLIGHT));
+			SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+		}
+		line.left += 2;
+		draw_words(dc, text.text ? text.text : L"", line, DT_SINGLELINE | DT_END_ELLIPSIS, faded);
+		SetTextColor(dc, before);
+		release_memory(text.text);
+	}
+}
