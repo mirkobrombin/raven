@@ -1318,6 +1318,7 @@
         "native/guest/raven-msctf/profile.c",
         "native/guest/raven-msctf/property.c",
         "native/guest/raven-msctf/range.c",
+        "native/guest/raven-msctf/store.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
