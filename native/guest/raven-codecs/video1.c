@@ -136,3 +136,55 @@ static int apart(const colour *left, const colour *right)
 	return red * red * 3 + green * green * 6 + blue * blue;
 }
 static int light(const colour *of) { return of->red * 3 + of->green * 6 + of->blue; }
+
+/* Two of the pixels that stand for all of them best, the lighter first, and how far the farthest is from its own. */
+static int pair(const colour *const *pixels, int count, const colour **first, const colour **second)
+{
+	const colour *low = pixels[0], *high = pixels[0];
+	int worst = 0, middle;
+	for (int index = 1; index < count; ++index) {
+		if (light(pixels[index]) < light(low))
+			low = pixels[index];
+		if (light(pixels[index]) > light(high))
+			high = pixels[index];
+	}
+	middle = (light(low) + light(high)) / 2;
+	/* Of each half, the one nearest to its mean. */
+	for (int half = 0; half < 2; ++half) {
+		int red = 0, green = 0, blue = 0, members = 0, best = 0x7fffffff;
+		for (int index = 0; index < count; ++index)
+			if ((light(pixels[index]) > middle) == !half)
+				red += pixels[index]->red, green += pixels[index]->green, blue += pixels[index]->blue, ++members;
+		if (!members)
+			continue;
+		const colour mean = {(BYTE)(red / members), (BYTE)(green / members), (BYTE)(blue / members), 0};
+		for (int index = 0; index < count; ++index)
+			if (apart(pixels[index], &mean) < best) {
+				best = apart(pixels[index], &mean);
+				*(half ? &low : &high) = pixels[index];
+			}
+	}
+	for (int index = 0; index < count; ++index)
+		worst = max(worst, min(apart(pixels[index], low), apart(pixels[index], high)));
+	*first = high;
+	*second = low;
+	return worst;
+}
+
+static BYTE *put_colour(BYTE *at, WORD code, WORD bits)
+{
+	*at++ = (BYTE)code;
+	if (bits == 16)
+		*at++ = (BYTE)(code >> 8);
+	return at;
+}
+
+static BYTE *put_skip(BYTE *at, DWORD *count)
+{
+	for (; *count; at += 2) {
+		const DWORD part = min(*count, 0x3ff);
+		at[0] = (BYTE)part, at[1] = (BYTE)(0x84 | part >> 8);
+		*count -= part;
+	}
+	return at;
+}
