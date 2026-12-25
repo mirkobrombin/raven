@@ -238,9 +238,27 @@ NATIVE(NTSTATUS) RtlIpv4StringToAddressExA(const char *text, BOOLEAN strict, ipv
 	return RtlIpv4StringToAddressExW(wide, strict, address, port);
 }
 
+__declspec(dllimport) NTSTATUS NTAPI RtlIpv6AddressToStringExW(const ipv6 *address, ULONG scope, USHORT port, WCHAR *text, ULONG *size);
 __declspec(dllimport) NTSTATUS NTAPI RtlIpv6StringToAddressW(const WCHAR *text, const WCHAR **end, ipv6 *address);
 
 /* An address, or with a port one in brackets: [address%scope]:port. */
+NATIVE(NTSTATUS) RtlIpv6AddressToStringExA(const ipv6 *address, ULONG scope, USHORT port, char *text, ULONG *size)
+{
+	WCHAR wide[80];
+	ULONG count = ARRAYSIZE(wide);
+	if (!address || !text || !size)
+		return STATUS_INVALID_PARAMETER;
+	const NTSTATUS status = RtlIpv6AddressToStringExW(address, scope, port, wide, &count);
+	if (!NT_SUCCESS(status))
+		return status;
+	const ULONG room = *size;
+	*size = count;
+	if (count > room)
+		return STATUS_INVALID_PARAMETER;
+	narrow(text, wide);
+	return STATUS_SUCCESS;
+}
+
 NATIVE(NTSTATUS) RtlIpv6StringToAddressExW(const WCHAR *text, ipv6 *address, ULONG *scope, USHORT *port)
 {
 	ULONGLONG zone = 0, value = 0;

@@ -29,6 +29,16 @@ typedef struct {
 NATIVE(void *) RtlGetCurrentPeb(void);
 NATIVE(NTSTATUS) RtlUnicodeStringToInteger(const UNICODE_STRING *text, ULONG base, ULONG *value);
 
+/* What the loader of delayed imports calls when one is missing: it says so with the exception programs expect of a delayed import, the
+ * library or the function being the one not found. */
+NATIVE(void *) DelayLoadFailureHook(const char *library, const char *function)
+{
+	enum { MODULE_MISSING = 0xc06d007e, FUNCTION_MISSING = 0xc06d007f };
+	const ULONG_PTR arguments[] = {(ULONG_PTR)library, (ULONG_PTR)function};
+	RaiseException(GetModuleHandleA(library) ? FUNCTION_MISSING : MODULE_MISSING, EXCEPTION_NONCONTINUABLE, ARRAYSIZE(arguments), arguments);
+	return NULL;
+}
+
 NATIVE(NTSTATUS) LdrLoadDll(const WCHAR *folders, ULONG *characteristics, const UNICODE_STRING *name, HMODULE *module)
 {
 	WCHAR *path = copy_counted(name);

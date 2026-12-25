@@ -260,3 +260,20 @@ NATIVE(NTSTATUS) NtRemoveIoCompletion(HANDLE port, ULONG_PTR *key, ULONG_PTR *va
 	result->Information = count;
 	return STATUS_SUCCESS;
 }
+
+/* A change takes effect at once, so a transaction is an object of its own, set when it ends, that leaves nothing to undo. */
+NATIVE(NTSTATUS) NtCreateTransaction(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, GUID *unit, HANDLE manager, ULONG options,
+	ULONG isolation, ULONG isolation_flags, LARGE_INTEGER *timeout, UNICODE_STRING *description)
+{
+	if (!handle)
+		return STATUS_ACCESS_VIOLATION;
+	SECURITY_ATTRIBUTES security = {sizeof security, NULL, attributes && (attributes->Attributes & INHERITED)};
+	const HANDLE transaction = CreateEventW(&security, TRUE, FALSE, NULL);
+	if (!transaction)
+		return last_status();
+	*handle = transaction;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtCommitTransaction(HANDLE transaction, BOOLEAN wait) { return done(SetEvent(transaction)); }
+NATIVE(NTSTATUS) NtRollbackTransaction(HANDLE transaction, BOOLEAN wait) { return done(SetEvent(transaction)); }
