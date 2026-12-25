@@ -335,3 +335,66 @@ static HRESULT process(vertex_buffer *to, DWORD what, DWORD first, DWORD count, 
 	release(worked);
 	return D3D_OK;
 }
+
+static HRESULT WINAPI buffer_process(IDirect3DVertexBuffer7 *self, DWORD what, DWORD first, DWORD count, IDirect3DVertexBuffer7 *source, DWORD source_first, IDirect3DDevice7 *with, DWORD flags)
+{
+	vertex_buffer *const from = buffer_of(source);
+	if (!from || source_first > from->about.dwNumVertices || count > from->about.dwNumVertices - source_first)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	ANSWER(process(buffer_of(self), what, first, count, from->bytes + source_first * vertex_size(from->about.dwFVF), from->about.dwFVF, with ? ((face *)with)->owner : NULL));
+}
+static HRESULT WINAPI buffer_process_strided(IDirect3DVertexBuffer7 *self, DWORD what, DWORD first, DWORD count, D3DDRAWPRIMITIVESTRIDEDDATA *source, DWORD format, IDirect3DDevice7 *with, DWORD flags)
+{
+	if (!source)
+		return DDERR_INVALIDPARAMS;
+	void *const gathered = gather_vertices(format, source, count);
+	if (!gathered)
+		return DDERR_OUTOFMEMORY;
+	ENTER;
+	const HRESULT status = process(buffer_of(self), what, first, count, gathered, format, with ? ((face *)with)->owner : NULL);
+	release(gathered);
+	ANSWER(status);
+}
+static HRESULT WINAPI buffer_describe(IDirect3DVertexBuffer7 *self, D3DVERTEXBUFFERDESC *out)
+{
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	*out = buffer_of(self)->about;
+	return D3D_OK;
+}
+static HRESULT WINAPI buffer_optimize(IDirect3DVertexBuffer7 *self, IDirect3DDevice7 *with, DWORD flags)
+{
+	vertex_buffer *const from = buffer_of(self);
+	if (from->locked)
+		return D3DERR_VERTEXBUFFERLOCKED;
+	if (from->about.dwCaps & D3DVBCAPS_OPTIMIZED)
+		return D3DERR_VERTEXBUFFEROPTIMIZED;
+	from->about.dwCaps |= D3DVBCAPS_OPTIMIZED;
+	return D3D_OK;
+}
+
+static const IDirect3DVertexBuffer7Vtbl buffer_table = {buffer_query, buffer_reference, buffer_release, buffer_lock, buffer_unlock, buffer_process, buffer_describe, buffer_optimize, buffer_process_strided};
+
+HRESULT make_buffer(draw *owner, const D3DVERTEXBUFFERDESC *about, int version, void **out)
+{
+	if (!about || !out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	const DWORD size = vertex_size(about->dwFVF);
+	if (about->dwSize != sizeof *about || !size || !about->dwNumVertices || about->dwNumVertices > D3DMAXNUMVERTICES)
+		return DDERR_INVALIDPARAMS;
+	vertex_buffer *const made = grab(sizeof *made);
+	if (!made || !(made->bytes = grab(about->dwNumVertices * size))) {
+		release(made);
+		return DDERR_OUTOFMEMORY;
+	}
+	for (int at = 0; at < 2; ++at)
+		made->faces[at] = (face){&buffer_table, made, 0, at};
+	made->held = 1;
+	made->owner = owner;
+	made->about = *about;
+	made->size = about->dwNumVertices * size;
+	*out = &made->faces[version == DEVICE_7];
+	return D3D_OK;
+}
