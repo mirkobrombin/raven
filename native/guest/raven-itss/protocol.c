@@ -284,3 +284,96 @@ static BOOL has_scheme(const WCHAR *address)
 	/* One letter is a drive. */
 	return *at == ':' && at - address > 1;
 }
+
+static HRESULT WINAPI info_CombineUrl(IInternetProtocolInfo *face, LPCWSTR base, LPCWSTR relative, DWORD flags, LPWSTR out, DWORD size, DWORD *used,
+	DWORD reserved)
+{
+	const WCHAR *const file = after_scheme(base), *const page = file ? page_of(file) : NULL, *other, *end, *at;
+	WCHAR *made;
+	HRESULT status;
+	if (!page)
+		return INET_E_USE_DEFAULT_PROTOCOLHANDLER;
+	if (!(made = allocate((lstrlenW(base) + lstrlenW(relative) + 3) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	if ((other = after_scheme(relative))) {
+		/* Another help file named without its folder lies beside this one. */
+		const WCHAR *const inside = page_of(other);
+		BOOL bare = inside != NULL;
+		for (at = other; bare && at < inside - 2; ++at)
+			bare = *at != '\\' && *at != '/' && *at != ':';
+		for (end = file, at = file; at < page - 2; ++at)
+			if (*at == '\\' || *at == '/')
+				end = at + 1;
+		if (bare)
+			lstrcpynW(made, base, (int)(end - base) + 1);
+		lstrcatW(made, bare ? other : relative);
+	} else if (has_scheme(relative)) {
+		lstrcpyW(made, relative);
+	} else {
+		WCHAR *name;
+		for (end = page; *end && *end != '#' && (*relative == '#' || *end != '?'); ++end)
+			;
+		if (*relative == '/' || *relative == '\\')
+			end = page;
+		else if (*relative && *relative != '#' && *relative != '?')
+			while (end > page && end[-1] != '/' && end[-1] != '\\')
+				--end;
+		lstrcpynW(made, base, (int)(end - base) + 1);
+		name = made + (page - base);
+		if (end == page && *relative != '/' && *relative != '\\')
+			lstrcatW(made, L"/");
+		lstrcatW(made, relative);
+		/* Steps up are taken in the name alone, not in what follows it. */
+		for (at = name; *at && *at != '#' && *at != '?'; ++at)
+			;
+		{
+			WCHAR *const tail = StrDupW(at);
+			if (!tail) {
+				release_memory(made);
+				return E_OUTOFMEMORY;
+			}
+			*(WCHAR *)at = 0;
+			straighten(name);
+			lstrcatW(made, tail);
+			LocalFree(tail);
+		}
+	}
+	status = give_text(made, out, size, used);
+	release_memory(made);
+	return status;
+}
+
+static HRESULT WINAPI info_CompareUrl(IInternetProtocolInfo *face, LPCWSTR left, LPCWSTR right, DWORD flags)
+{
+	const WCHAR *const first = after_scheme(left), *const second = after_scheme(right);
+	return first && second && !lstrcmpiW(first, second) ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI info_QueryInfo(IInternetProtocolInfo *face, LPCWSTR address, QUERYOPTION option, DWORD flags, void *out, DWORD size, DWORD *used,
+	DWORD reserved)
+{
+	return INET_E_QUERYOPTION_UNKNOWN;
+}
+
+static IInternetProtocolInfoVtbl info_methods = {info_QueryInterface, info_AddRef, info_Release, info_ParseUrl, info_CombineUrl, info_CompareUrl,
+	info_QueryInfo};
+
+HRESULT create_protocol(IUnknown *outer, REFIID riid, void **out)
+{
+	protocol *self;
+	HRESULT status;
+	*out = NULL;
+	if (outer && !IsEqualGUID(riid, &IID_IUnknown))
+		return CLASS_E_NOAGGREGATION;
+	if (!(self = allocate(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->inner.lpVtbl = &inner_methods;
+	self->face.lpVtbl = &face_methods;
+	self->info.lpVtbl = &info_methods;
+	self->references = 1;
+	self->outer = outer ? outer : &self->inner;
+	InterlockedIncrement(&objects);
+	status = inner_QueryInterface(&self->inner, riid, out);
+	inner_Release(&self->inner);
+	return status;
+}
