@@ -169,3 +169,66 @@ static BOOL unwind(const walker *by, DWORD64 base, function64 function, register
 	at->integer[STACK] += 8;
 	return TRUE;
 }
+
+static BOOL caller64(const walker *by, registers64 *at)
+{
+	const DWORD64 stack = at->integer[STACK];
+	/* A return address is after the call, which may be the last thing of its function. */
+	function64 *entry = by->table ? by->table(by->process, at->pc) : SymFunctionTableAccess64(by->process, at->pc);
+	if (entry) {
+		const function64 function = *entry;
+		DWORD64 base = by->base ? by->base(by->process, at->pc) : SymGetModuleBase64(by->process, at->pc);
+#ifdef _WIN64
+		if (own_process(by->process)) {
+			DWORD64 own = 0;
+			if (RtlLookupFunctionEntry(at->pc, &own, NULL))
+				base = own;
+		}
+#endif
+		if (!base || !unwind(by, base, function, at))
+			return FALSE;
+	} else {
+		if (!peek(by, stack, &at->pc, 8))
+			return FALSE;
+		at->integer[STACK] += 8;
+	}
+	return at->pc && at->integer[STACK] > stack;
+}
+
+static void set_address(ADDRESS64 *address, DWORD64 offset)
+{
+	address->Offset = offset;
+	address->Segment = 0;
+	address->Mode = AddrModeFlat;
+}
+
+/* The registers in the context of 64-bit code, from the first integer register to the program counter. */
+enum { CONTEXT64_INTEGERS = 0x78 };
+
+static BOOL walk64(const walker *by, STACKFRAME64 *frame, BYTE *context)
+{
+	registers64 at;
+	if (!context)
+		return set_error(ERROR_INVALID_PARAMETER);
+	memcpy(&at, context + CONTEXT64_INTEGERS, sizeof at);
+	if (frame->Reserved[0] == WALKED) {
+		if (!caller64(by, &at))
+			return FALSE;
+		memcpy(context + CONTEXT64_INTEGERS, &at, sizeof at);
+	}
+	registers64 caller = at;
+	set_address(&frame->AddrPC, at.pc);
+	set_address(&frame->AddrStack, at.integer[STACK]);
+	set_address(&frame->AddrFrame, at.integer[FRAME]);
+	set_address(&frame->AddrReturn, caller64(by, &caller) ? caller.pc : 0);
+	/* The first four arguments have a place above the return address, which the function may have filled. */
+	if (frame->AddrReturn.Offset)
+		peek(by, caller.integer[STACK], frame->Params, sizeof frame->Params);
+	frame->FuncTableEntry = NULL;
+	frame->Far = FALSE;
+	frame->Virtual = frame->Reserved[0] != WALKED;
+	frame->Reserved[0] = WALKED;
+	return at.pc != 0;
+}
+
+enum { CONTEXT32_FRAME = 0xb4, CONTEXT32_PC = 0xb8, CONTEXT32_STACK = 0xc4 };
