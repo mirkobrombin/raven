@@ -415,3 +415,93 @@ bool defined_letter(char32_t letter)
 	const bool own_use = (letter >= 0xe000 && letter <= 0xf8ff) || letter >= 0xf0000, no_letter = (letter & 0xfffe) == 0xfffe || (letter >= 0xfdd0 && letter <= 0xfdef);
 	return !own_use && !no_letter && (letter < 0xa0 || letter == 0xad || std::iswprint(wint_t(letter)));
 }
+
+void register_sorting(const Rare &rare)
+{
+	rare.registry.add("GetNLSVersionEx", 3, [](ApiCall &call) {
+		const auto place = sorting_place(call, call[1]);
+		if (call.u32(0) != compare_strings)
+			call.fail(error_invalid_flags);
+		else if (!place)
+			call.fail(error_invalid_parameter);
+		else
+			sorting_rules(call, call[2], *place);
+	});
+	rare.registry.add("GetNLSVersion", 3, [](ApiCall &call) {
+		const auto place = find_locale(call.u32(1));
+		if (call.u32(0) != compare_strings)
+			call.fail(error_invalid_flags);
+		else if (!place)
+			call.fail(error_invalid_parameter);
+		else
+			sorting_rules(call, call[2], *place);
+	});
+	// Answers the version there is when what was sorted by the version given is still in order.
+	rare.registry.add("IsValidNLSVersion", 3, [](ApiCall &call) {
+		if (call.u32(0) != compare_strings || !call[2] || !sorting_place(call, call[1])) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const uint32_t version = call.load<uint32_t>(call[2] + 4);
+		call.ret(!version || version == sorting_version ? sorting_version : 0);
+	});
+	rare.registry.add("IsNLSDefinedString", 5, [](ApiCall &call) {
+		const int32_t length = call.i32(4);
+		if (call.u32(0) != compare_strings || call.u32(1) || !call[3] || length < -1) {
+			call.fail(call.u32(0) != compare_strings || call.u32(1) ? error_invalid_flags : error_invalid_parameter);
+			return;
+		}
+		std::u16string text;
+		if (length < 0) {
+			text = call.wide(call[3]);
+		} else {
+			const auto bytes = call.read(call[3], size_t(length) * 2);
+			text.resize(size_t(length));
+			std::memcpy(text.data(), bytes.data(), bytes.size());
+		}
+		// Makes the host know every letter, and not only those of its own language.
+		fold_case(u'\u0100');
+		for (size_t index = 0; index < text.size(); ++index) {
+			char32_t letter = text[index];
+			if ((letter & 0xfc00) == 0xd800 && index + 1 < text.size() && (text[index + 1] & 0xfc00) == 0xdc00)
+				letter = 0x10000 + ((letter & 0x3ff) << 10) + (text[++index] & 0x3ff);
+			if ((letter >= 0xd800 && letter < 0xe000) || !defined_letter(letter))
+				return call.ret(0);
+		}
+		call.ret(1);
+	});
+	// FILEMUIINFO tells that a file holds what it says in its own language, with nothing beside it.
+	rare.registry.add("GetFileMUIInfo", 4, [rare](ApiCall &call) {
+		constexpr uint32_t size = 80, one_language = 1, error_no_file = 2;
+		if (!call[1] || !call[3] || (call.u32(0) & ~0xfU)) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const uint32_t room = call.load<uint32_t>(call[3]);
+		call.store<uint32_t>(call[3], size);
+		if (!call[2] || room < size) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		if (call.load<uint32_t>(call[2]) != room) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (uint32_t(rare.ask(call, "GetFileAttributesW", {call[1]})) == UINT32_MAX) {
+			call.fail(error_no_file);
+			return;
+		}
+		std::vector<uint8_t> told(size);
+		std::memcpy(told.data(), &size, 4);
+		told[4] = 1;  // the version
+		told[8] = one_language;
+		call.write(call[2], told);
+		call.ret(1);
+	});
+	// Files here hold their languages themselves, none beside them.
+	rare.registry.add("GetFileMUIPath", 7, [](ApiCall &call) {
+		call.fail(call[1] && call[3] && call[5] && call[6] ? error_no_more_files : error_invalid_parameter);
+	});
+}
+
+/* ---- consoles ---- */
