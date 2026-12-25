@@ -1200,6 +1200,7 @@
         "native/guest/raven-d3d11/interop.c",
         "native/guest/raven-hhctrl/guids.c",
         "native/guest/raven-hhctrl/hhctrl.def",
+        "native/guest/raven-hhctrl/hhctrl.h",
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.cpp",
