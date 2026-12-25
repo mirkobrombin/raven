@@ -191,3 +191,75 @@ static HRESULT make(services *of, int source, const WCHAR *text, LONG flags, voi
 HRESULT set_query(services *of, const WCHAR *text, LONG flags, void *out) { return make(of, FROM_QUERY, text, flags, out); }
 HRESULT set_instances(services *of, const WCHAR *name, LONG flags, void *out) { return make(of, FROM_CLASS, name, flags, out); }
 HRESULT set_classes(services *of, const WCHAR *name, LONG flags, void *out) { return make(of, FROM_SUBCLASSES, name, flags, out); }
+
+HRESULT set_refresh(IDispatch *set)
+{
+	object_set *const self = (object_set *)set;
+	IEnumWbemClassObject *from;
+	const HRESULT status = ask(self->of, self->source, self->text, self->flags, &from);
+	if (FAILED(status))
+		return status;
+	empty(self);
+	self->from = from;
+	return S_OK;
+}
+
+/* ---- events ---- */
+
+typedef struct {
+	thing base;
+	services *of;
+	IDispatch *security;
+	IEnumWbemClassObject *from;
+} event_source;
+
+static HRESULT WINAPI events_NextEvent(event_source *self, LONG timeout, void *out)
+{
+	IWbemClassObject *real = NULL;
+	ULONG got = 0;
+	HRESULT status = IEnumWbemClassObject_Next(self->from, timeout < 0 ? WBEM_INFINITE : timeout, 1, &real, &got);
+	*(void **)out = NULL;
+	if (FAILED(status) || !got)
+		return tell(FAILED(status) ? status : (HRESULT)wbemErrTimedout);
+	status = object_new(real, self->of, out);
+	IWbemClassObject_Release(real);
+	return status;
+}
+
+static HRESULT WINAPI events_get_Security(event_source *self, void *out) { return security_of(&self->security, out); }
+
+static const void *const events_methods[] = {BASE, events_NextEvent, events_get_Security};
+static const member events_members[] = {{L"NextEvent", 7, METHOD, "m", 'u', 1, 1}, {L"Security_", 8, GET, "", 'u', 0, 2}};
+
+static void events_end(thing *face)
+{
+	event_source *const self = (event_source *)face;
+	IEnumWbemClassObject_Release(self->from);
+	if (self->security)
+		IDispatch_Release(self->security);
+	thing_Release(self->of);
+}
+
+static const thing_kind events_kind = KIND(SWbemEventSource, events_members, events_end, NULL, NULL);
+
+HRESULT events_new(services *of, const WCHAR *text, LONG flags, void *out)
+{
+	const BSTR words = SysAllocString(text ? text : L""), language = SysAllocString(L"WQL");
+	IEnumWbemClassObject *from = NULL;
+	event_source *made;
+	HRESULT status = IWbemServices_ExecNotificationQuery(of->real, language, words, WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY, NULL, &from);
+	*(void **)out = NULL;
+	SysFreeString(words);
+	SysFreeString(language);
+	if (FAILED(status))
+		return tell(status);
+	if (!(made = thing_new(sizeof *made, events_methods, &events_kind))) {
+		IEnumWbemClassObject_Release(from);
+		return E_OUTOFMEMORY;
+	}
+	made->from = from;
+	made->of = of;
+	thing_AddRef(of);
+	*(void **)out = made;
+	return S_OK;
+}
