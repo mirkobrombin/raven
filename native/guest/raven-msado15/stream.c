@@ -615,3 +615,89 @@ static HRESULT WINAPI bytes_SetSize(IStream *face, ULARGE_INTEGER size)
 	self->position = min(self->position, self->size);
 	return S_OK;
 }
+
+static HRESULT WINAPI bytes_CopyTo(IStream *face, IStream *into, ULARGE_INTEGER count, ULARGE_INTEGER *read, ULARGE_INTEGER *written)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, bytes);
+	const ULONG left = self->size - self->position, given = count.QuadPart < left ? count.LowPart : left;
+	ULONG put = 0;
+	const HRESULT status = given ? IStream_Write(into, self->data + self->position, given, &put) : S_OK;
+	self->position += given;
+	if (read)
+		read->QuadPart = given;
+	if (written)
+		written->QuadPart = put;
+	return status;
+}
+
+static HRESULT WINAPI bytes_Commit(IStream *face, DWORD flags) { return S_OK; }
+
+static HRESULT WINAPI bytes_Revert(IStream *face) { return S_OK; }
+
+static HRESULT WINAPI bytes_LockRegion(IStream *face, ULARGE_INTEGER from, ULARGE_INTEGER count, DWORD type) { return STG_E_INVALIDFUNCTION; }
+
+static HRESULT WINAPI bytes_UnlockRegion(IStream *face, ULARGE_INTEGER from, ULARGE_INTEGER count, DWORD type) { return STG_E_INVALIDFUNCTION; }
+
+static HRESULT WINAPI bytes_Stat(IStream *face, STATSTG *out, DWORD flags)
+{
+	if (!out)
+		return E_POINTER;
+	ZeroMemory(out, sizeof *out);
+	out->type = STGTY_STREAM;
+	out->cbSize.QuadPart = CONTAINING_RECORD(face, stream, bytes)->size;
+	out->grfMode = STGM_READWRITE;
+	return S_OK;
+}
+
+static HRESULT WINAPI bytes_Clone(IStream *face, IStream **out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static IStreamVtbl bytes_methods = {bytes_QueryInterface, bytes_AddRef, bytes_Release, bytes_Read, bytes_Write, bytes_Seek, bytes_SetSize, bytes_CopyTo,
+	bytes_Commit, bytes_Revert, bytes_LockRegion, bytes_UnlockRegion, bytes_Stat, bytes_Clone};
+
+BOOL stream_take_text(IStream *into, const WCHAR *text, UINT length)
+{
+	stream *const self = CONTAINING_RECORD(into, stream, bytes);
+	if (into->lpVtbl != &bytes_methods || self->type != adTypeText)
+		return FALSE;
+	self->open = TRUE;
+	put_text(self, text, length);
+	self->position = 0;
+	return TRUE;
+}
+
+OTHER_DISPATCH(stream, construction, ADOStreamConstruction)
+
+static HRESULT WINAPI construction_get_Stream(ADOStreamConstruction *face, IUnknown **out)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, construction);
+	if (!out)
+		return E_POINTER;
+	object_add(self);
+	*out = (IUnknown *)&self->bytes;
+	return S_OK;
+}
+
+static HRESULT WINAPI construction_put_Stream(ADOStreamConstruction *face, IUnknown *from)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, construction);
+	HRESULT status;
+	BYTE piece[4096];
+	IStream *known;
+	ULONG got;
+	if (!from || FAILED(IUnknown_QueryInterface(from, &IID_IStream, (void **)&known)))
+		return fail(adErrInvalidArgument);
+	empty(self);
+	self->open = TRUE;
+	while (SUCCEEDED(status = IStream_Read(known, piece, sizeof piece, &got)) && got && SUCCEEDED(status = put_bytes(self, piece, got)))
+		;
+	IStream_Release(known);
+	self->position = 0;
+	return FAILED(status) ? status : S_OK;
+}
+
+static ADOStreamConstructionVtbl construction_methods = {DISPATCH_METHODS(construction), construction_get_Stream, construction_put_Stream};
