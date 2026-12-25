@@ -85,3 +85,101 @@ void create_from_source(Parameters &given)
 	const auto program = error ? 0 : given.state.library.make("clCreateProgramWithSource", error, context, 1, at(&start), at(&size));
 	given.made(program, Kind::program, error_at, error);
 }
+
+void create_from_binaries(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto count = given.number();
+	const auto devices = given.objects(count, Kind::device, invalid_value);
+	const auto lengths = given.sizes(count);
+	const auto list = given.pointer(), status_at = given.pointer(), error_at = given.pointer();
+	std::vector<std::vector<uint8_t>> binaries;
+	std::vector<uint64_t> places;
+	if (!list || lengths.size() != count)
+		given.refuse(invalid_value);
+	for (uint32_t index = 0; !given.refused && index < count; ++index) {
+		const auto address = given.call.load_pointer(list + index * given.width);
+		if (!address || !lengths[index])
+			given.refuse(invalid_value);
+		else
+			binaries.push_back(given.call.read(address, lengths[index]));
+	}
+	for (const auto &binary : binaries)
+		places.push_back(at(binary.data()));
+	std::vector<int32_t> loaded(count);
+	int32_t error = given.refused;
+	const auto program = error ? 0 : given.state.library.make("clCreateProgramWithBinary", error, context, count, at(devices.data()), at(lengths.data()), at(places.data()),
+		at(loaded.data()));
+	if (status_at && !given.refused)
+		for (uint32_t index = 0; index < count; ++index)
+			given.call.store<int32_t>(status_at + index * 4, loaded[index]);
+	given.made(program, Kind::program, error_at, error);
+}
+
+void create_from_il(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto code = given.pointer(), size = given.size(), error_at = given.pointer();
+	if (!code || !size)
+		given.refuse(invalid_value);
+	int32_t error = given.refused;
+	const auto bytes = error ? std::vector<uint8_t>() : given.call.read(code, size);
+	const auto program = error ? 0 : given.state.library.make("clCreateProgramWithIL", error, context, at(bytes.data()), size);
+	given.made(program, Kind::program, error_at, error);
+}
+
+void create_built_in(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto count = given.number();
+	const auto devices = given.objects(count, Kind::device, invalid_value);
+	const auto names = given.pointer(), error_at = given.pointer();
+	const auto text = names ? given.call.narrow(names) : std::string();
+	int32_t error = given.refused;
+	const auto program = error ? 0 : given.state.library.make("clCreateProgramWithBuiltInKernels", error, context, count, at(devices.data()), names ? at(text.c_str()) : 0);
+	given.made(program, Kind::program, error_at, error);
+}
+
+// The program's function hears of a building when it is over, before the call returns.
+void tell_built(Parameters &given, uint64_t function, uint64_t program, uint64_t user)
+{
+	const auto before = given.call.result;
+	if (!function)
+		return;
+	const uint64_t arguments[] = {program, user};
+	if (const auto result = given.state.context.call(function, arguments); result.stop != NativeStop::returned)
+		throw result;
+	given.call.ret(before);
+}
+
+void build(Parameters &given, bool compile)
+{
+	const auto guest_program = given.call[0];
+	const auto program = given.object(Kind::program);
+	const auto count = given.number();
+	const auto devices = given.objects(count, Kind::device, invalid_value);
+	const auto options = given.pointer();
+	const auto headers = compile ? given.number() : 0;
+	const auto parts = compile ? given.objects(headers, Kind::program, invalid_value) : std::vector<uint64_t>();
+	const auto names_at = compile ? given.pointer() : 0;
+	const auto function = given.pointer(), user = given.pointer();
+	if (headers && !names_at)
+		given.refuse(invalid_value);
+	if (given.refused)
+		return given.done(given.refused);
+	const auto text = options ? given.call.narrow(options) : std::string();
+	std::vector<std::string> names;
+	std::vector<uint64_t> places;
+	for (uint32_t index = 0; index < headers; ++index)
+		names.push_back(given.call.narrow(given.call.load_pointer(names_at + index * given.width)));
+	for (const auto &name : names)
+		places.push_back(at(name.c_str()));
+	const auto &library = given.state.library;
+	const auto list = devices.empty() ? 0 : at(devices.data()), text_at = options ? at(text.c_str()) : 0;
+	const auto error = given.state.aside([&] {
+		return compile ? library.status("clCompileProgram", program, count, list, text_at, headers, headers ? at(parts.data()) : 0, headers ? at(places.data()) : 0, 0, 0)
+			: library.status("clBuildProgram", program, count, list, text_at, 0, 0);
+	});
+	given.done(error);
+	tell_built(given, function, guest_program, user);
+}
