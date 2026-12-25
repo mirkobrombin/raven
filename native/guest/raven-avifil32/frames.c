@@ -430,3 +430,76 @@ static HRESULT WINAPI squeezed_set_info(IAVIStream *face, AVISTREAMINFOW *info, 
 
 static IAVIStreamVtbl squeezed_table = {squeezed_query, squeezed_reference, squeezed_release, squeezed_create, squeezed_info, squeezed_find, squeezed_read_format,
 	squeezed_set_format, squeezed_read, squeezed_write, squeezed_delete, squeezed_read_data, squeezed_write_data, squeezed_set_info};
+
+static HRESULT start_codec(squeezed *self)
+{
+	const BITMAPINFOHEADER *const frame = AVIStreamGetFrame(self->frames, self->info.dwStart);
+	LONG size;
+	if (!frame)
+		return AVIERR_INTERNAL;
+	if (!(self->in = grab(dib_header(frame))) || !(self->before = grab(dib_bits(frame))))
+		return AVIERR_MEMORY;
+	CopyMemory(self->in, frame, dib_header(frame));
+	if (!(self->codec = ICOpen(ICTYPE_VIDEO, self->options.fccHandler, ICMODE_COMPRESS)))
+		return AVIERR_NOCOMPRESSOR;
+	if (self->options.lpParms && self->options.cbParms)
+		ICSetState(self->codec, self->options.lpParms, self->options.cbParms);
+	if ((size = ICCompressGetFormatSize(self->codec, self->in)) < (LONG)sizeof *self->out)
+		return AVIERR_CANTCOMPRESS;
+	if (!(self->out = grab(size)))
+		return AVIERR_MEMORY;
+	if (ICCompressGetFormat(self->codec, self->in, self->out) != ICERR_OK)
+		return AVIERR_CANTCOMPRESS;
+	size = (LONG)ICCompressGetSize(self->codec, self->in, self->out);
+	if (size <= 0)
+		size = 2 * dib_bits(self->in) + 1024;
+	if (!(self->data = grab(size)))
+		return AVIERR_MEMORY;
+	if (ICCompressBegin(self->codec, self->in, self->out) != ICERR_OK)
+		return AVIERR_COMPRESSOR;
+	self->room = size;
+	return AVIERR_OK;
+}
+
+EXPORT HRESULT WINAPI AVIMakeCompressedStream(PAVISTREAM *out, PAVISTREAM source, AVICOMPRESSOPTIONS *options, CLSID *handler)
+{
+	AVISTREAMINFOW info;
+	squeezed *self;
+	HRESULT status;
+	if (!out || !source || !options)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (FAILED(status = source->lpVtbl->Info(source, &info, sizeof info)))
+		return status;
+	if (info.fccType == streamtypeAUDIO && options->lpFormat)
+		return convert_sound(out, source, &info, options);
+	/* Without a compressor, or with the one that does nothing, the stream is as it was. */
+	if (info.fccType != streamtypeVIDEO || !options->fccHandler || options->fccHandler == comptypeDIB) {
+		*out = source;
+		IAVIStream_AddRef(*out);
+		return AVIERR_OK;
+	}
+	if (!(self = grab(sizeof *self)))
+		return AVIERR_MEMORY;
+	self->face.lpVtbl = &squeezed_table;
+	self->references = 1;
+	self->current = -1;
+	self->info = info;
+	self->options = *options;
+	self->options.lpFormat = NULL;
+	self->info.fccHandler = options->fccHandler;
+	self->info.dwQuality = options->dwQuality;
+	self->info.dwSampleSize = 0;
+	self->source = source;
+	IAVIStream_AddRef(self->source);
+	self->frames = AVIStreamGetFrameOpen(source, NULL);
+	status = self->frames ? start_codec(self) : AVIERR_NOCOMPRESSOR;
+	self->options.lpParms = NULL;
+	if (FAILED(status)) {
+		squeezed_release(&self->face);
+		return status;
+	}
+	self->info.dwSuggestedBufferSize = self->room;
+	*out = &self->face;
+	return AVIERR_OK;
+}
