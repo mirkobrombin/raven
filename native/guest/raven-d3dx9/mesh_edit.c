@@ -175,3 +175,101 @@ HRESULT WINAPI D3DXValidMesh(ID3DXMesh *mesh, const DWORD *adjacency, ID3DXBuffe
 }
 
 /* ---- vertices that are the same ---- */
+
+static float tolerance(const D3DXWELDEPSILONS *all, const D3DVERTEXELEMENT9 *own)
+{
+	if (!all)
+		return 1e-6f;
+	switch (own->Usage) {
+	case D3DDECLUSAGE_POSITION:
+	case D3DDECLUSAGE_POSITIONT: return all->Position;
+	case D3DDECLUSAGE_BLENDWEIGHT:
+	case D3DDECLUSAGE_BLENDINDICES: return all->BlendWeights;
+	case D3DDECLUSAGE_NORMAL: return all->Normals;
+	case D3DDECLUSAGE_PSIZE: return all->PSize;
+	case D3DDECLUSAGE_COLOR: return own->UsageIndex ? all->Specular : all->Diffuse;
+	case D3DDECLUSAGE_TEXCOORD: return own->UsageIndex < 8 ? all->Texcoords[own->UsageIndex] : 1e-6f;
+	case D3DDECLUSAGE_TANGENT: return all->Tangent;
+	case D3DDECLUSAGE_BINORMAL: return all->Binormal;
+	case D3DDECLUSAGE_TESSFACTOR: return all->TessFactor;
+	}
+	return 1e-6f;
+}
+
+static BOOL near_enough(const BYTE *first, const BYTE *second, const D3DVERTEXELEMENT9 *own, float epsilon)
+{
+	D3DXVECTOR4 a, b;
+	read_element(first + own->Offset, own->Type, &a);
+	read_element(second + own->Offset, own->Type, &b);
+	return fabs(a.x - b.x) <= epsilon && fabs(a.y - b.y) <= epsilon && fabs(a.z - b.z) <= epsilon && fabs(a.w - b.w) <= epsilon;
+}
+
+HRESULT WINAPI D3DXWeldVertices(ID3DXMesh *mesh, DWORD flags, const D3DXWELDEPSILONS *epsilons, const DWORD *adjacency_in, DWORD *adjacency_out,
+	DWORD *face_remap, ID3DXBuffer **vertex_remap)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	BYTE *data;
+	if (vertex_remap)
+		*vertex_remap = NULL;
+	if (!mesh)
+		return D3DERR_INVALIDCALL;
+	ID3DXBaseMesh *const base = (ID3DXBaseMesh *)mesh;
+	const DWORD faces = mesh->lpVtbl->GetNumFaces(mesh), vertices = mesh->lpVtbl->GetNumVertices(mesh), size = mesh->lpVtbl->GetNumBytesPerVertex(mesh);
+	DWORD *const indices = read_indices(base), *const points = ALLOC(vertices * sizeof *points), *const next = ALLOC(vertices * sizeof *next);
+	DWORD *const adjacency = ALLOC(faces * 3 * sizeof *adjacency), *const same = ALLOC(vertices * sizeof *same);
+	HRESULT result = indices && points && next && adjacency && same ? mesh->lpVtbl->GetDeclaration(mesh, declaration) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && adjacency_in)
+		memcpy(adjacency, adjacency_in, faces * 3 * sizeof *adjacency);
+	else if (SUCCEEDED(result))
+		result = mesh->lpVtbl->GenerateAdjacency(mesh, epsilons ? epsilons->Position : 1e-6f, adjacency);
+	if (SUCCEEDED(result))
+		result = mesh->lpVtbl->ConvertAdjacencyToPointReps(mesh, adjacency, points);
+	if (SUCCEEDED(result) && SUCCEEDED(result = mesh->lpVtbl->LockVertexBuffer(mesh, 0, (void **)&data))) {
+		/* The vertices of one point are a list that starts at the lowest. */
+		memset(next, 0xff, vertices * sizeof *next);
+		for (DWORD index = vertices; index--;) {
+			same[index] = index;
+			if (points[index] != index) {
+				next[index] = next[points[index]];
+				next[points[index]] = index;
+			}
+		}
+		for (DWORD first = 0; first < vertices; ++first)
+			for (DWORD second = points[first] == first ? next[first] : NOWHERE, kept; second != NOWHERE; second = next[second]) {
+				/* Against each vertex of the point that stays, the first of which it fits. */
+				for (kept = first; kept != second; kept = next[kept]) {
+					BOOL whole = TRUE;
+					if (same[kept] != kept)
+						continue;
+					for (const D3DVERTEXELEMENT9 *own = declaration; own->Stream != 0xff; ++own) {
+						const BOOL fits = flags & D3DXWELDEPSILONS_WELDALL ||
+							near_enough(data + (size_t)kept * size, data + (size_t)second * size, own, tolerance(epsilons, own));
+						if (fits && flags & D3DXWELDEPSILONS_WELDPARTIALMATCHES)
+							memcpy(data + (size_t)second * size + own->Offset, data + (size_t)kept * size + own->Offset, element_size(own->Type));
+						whole &= fits;
+					}
+					if (whole) {
+						same[second] = kept;
+						break;
+					}
+				}
+			}
+		mesh->lpVtbl->UnlockVertexBuffer(mesh);
+		for (DWORD corner = 0; corner < faces * 3; ++corner)
+			indices[corner] = same[indices[corner]];
+		result = write_indices(base, indices);
+	}
+	if (SUCCEEDED(result) && flags & D3DXWELDEPSILONS_DONOTREMOVEVERTICES) {
+		if (adjacency_out)
+			memcpy(adjacency_out, adjacency, faces * 3 * sizeof *adjacency);
+		for (DWORD face = 0; face_remap && face < faces; ++face)
+			face_remap[face] = face;
+		if (vertex_remap && SUCCEEDED(result = D3DXCreateBuffer(vertices * sizeof *same, vertex_remap)))
+			memcpy(ID3DXBuffer_GetBufferPointer(*vertex_remap), same, vertices * sizeof *same);
+	} else if (SUCCEEDED(result)) {
+		result = mesh->lpVtbl->OptimizeInplace(mesh, D3DXMESHOPT_COMPACT, adjacency, adjacency_out, face_remap, vertex_remap);
+	}
+	FREE(indices);
+	FREE(points);
+	FREE(next);
+	FREE(adjacency);
