@@ -80,3 +80,28 @@ static IMultipleResultsVtbl face_methods = {face_QueryInterface, face_AddRef, fa
 static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
 
 static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
+
+HRESULT create_results(session *owner, IUnknown *maker, statement *from, const bag *values, REFIID riid, IUnknown **out)
+{
+	results *const self = allocate(sizeof *self);
+	HRESULT status;
+	int index;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &face_methods;
+	self->support.lpVtbl = &support_methods;
+	self->references = 1;
+	self->owner = owner;
+	session_add(owner);
+	if ((self->maker = maker))
+		IUnknown_AddRef(maker);
+	statement_add(self->from = from);
+	InterlockedIncrement(&objects);
+	status = bag_start(&self->values, rowset_properties, rowset_property_count);
+	for (index = 0; SUCCEEDED(status) && index < rowset_property_count; ++index)
+		VariantCopy(self->values.values + index, values->values + index);
+	if (SUCCEEDED(status))
+		status = results_query(self, riid, (void **)out);
+	results_drop(self);
+	return status;
+}
