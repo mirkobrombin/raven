@@ -80,3 +80,99 @@ static UINT WINAPI controller_most_events(ID3DXAnimationController *iface) { ret
 static UINT WINAPI controller_set_count(ID3DXAnimationController *iface) { return SELF(iface)->set_count; }
 static double WINAPI controller_get_time(ID3DXAnimationController *iface) { return SELF(iface)->time; }
 static float WINAPI controller_get_blend(ID3DXAnimationController *iface) { return SELF(iface)->blend; }
+
+static HRESULT WINAPI controller_add_output(ID3DXAnimationController *iface, const char *name, D3DXMATRIX *matrix, D3DXVECTOR3 *scale,
+	D3DXQUATERNION *rotation, D3DXVECTOR3 *translation)
+{
+	controller *const self = SELF(iface);
+	UINT index = 0;
+	if (!name)
+		return D3DERR_INVALIDCALL;
+	while (index < self->output_count && strcmp(self->outputs[index].name, name))
+		++index;
+	if (index == self->output_count) {
+		if (index == self->most_outputs)
+			return D3DERR_INVALIDCALL;
+		if (!(self->outputs[index].name = copy_text(name)))
+			return E_OUTOFMEMORY;
+		++self->output_count;
+		for (UINT at = 0; at < self->most_tracks; ++at)
+			self->tracks[at].matches_known = FALSE;
+	}
+	output *const own = &self->outputs[index];
+	own->matrix = matrix;
+	own->scale = scale;
+	own->rotation = rotation;
+	own->translation = translation;
+	return D3D_OK;
+}
+
+/* ---- sets ---- */
+
+static UINT place_of(const controller *self, const ID3DXAnimationSet *set)
+{
+	UINT index = 0;
+	while (index < self->set_count && self->sets[index] != set)
+		++index;
+	return index;
+}
+
+static HRESULT WINAPI controller_add_set(ID3DXAnimationController *iface, ID3DXAnimationSet *set)
+{
+	controller *const self = SELF(iface);
+	if (!set || self->set_count == self->most_sets)
+		return D3DERR_INVALIDCALL;
+	set->lpVtbl->AddRef(set);
+	self->sets[self->set_count++] = set;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_drop_set(ID3DXAnimationController *iface, ID3DXAnimationSet *set)
+{
+	controller *const self = SELF(iface);
+	const UINT index = place_of(self, set);
+	if (index == self->set_count)
+		return D3DERR_INVALIDCALL;
+	memmove(&self->sets[index], &self->sets[index + 1], (--self->set_count - index) * sizeof *self->sets);
+	for (UINT at = 0; at < self->most_tracks; ++at)
+		if (self->tracks[at].set == set) {
+			self->tracks[at].set = NULL;
+			self->tracks[at].has_next = FALSE;
+		}
+	set->lpVtbl->Release(set);
+	return D3D_OK;
+}
+
+static HRESULT give_set(ID3DXAnimationSet *set, ID3DXAnimationSet **out)
+{
+	if (set)
+		set->lpVtbl->AddRef(set);
+	*out = set;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_get_set(ID3DXAnimationController *iface, UINT index, ID3DXAnimationSet **out)
+{
+	const controller *const self = SELF(iface);
+	return !out || index >= self->set_count ? D3DERR_INVALIDCALL : give_set(self->sets[index], out);
+}
+
+static HRESULT WINAPI controller_get_set_by_name(ID3DXAnimationController *iface, const char *name, ID3DXAnimationSet **out)
+{
+	const controller *const self = SELF(iface);
+	if (!name || !out)
+		return D3DERR_INVALIDCALL;
+	for (UINT index = 0; index < self->set_count; ++index) {
+		const char *const own = self->sets[index]->lpVtbl->GetName(self->sets[index]);
+		if (own && !strcmp(own, name))
+			return give_set(self->sets[index], out);
+	}
+	return D3DERR_NOTFOUND;
+}
+
+/* ---- tracks ---- */
+
+static track *track_of(ID3DXAnimationController *iface, UINT index)
+{
+	return index < SELF(iface)->most_tracks ? &SELF(iface)->tracks[index] : NULL;
+}
