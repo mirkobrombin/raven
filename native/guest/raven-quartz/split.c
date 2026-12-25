@@ -164,12 +164,23 @@ static HRESULT audio_type(const RavenMediaStreamAbout *about, BOOL real, AM_MEDI
 	return S_OK;
 }
 
+/* Pictures that the file has as they are come first as they are. */
+static int picture_offered(const RavenMediaStreamAbout *about, int index)
+{
+	int own = 0;
+	while (own < (int)ARRAYSIZE(pictures) && pictures[own].format != about->format)
+		++own;
+	if (own == (int)ARRAYSIZE(pictures) || index > own)
+		return index;
+	return index ? index - 1 : own;
+}
+
 static HRESULT output_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
 {
 	const RavenMediaStreamAbout *const about = &((output *)self)->about;
 	if (index >= (about->video ? ARRAYSIZE(pictures) : 2))
 		return VFW_S_NO_MORE_ITEMS;
-	return about->video ? video_type(about, index, out) : audio_type(about, index == 1, out);
+	return about->video ? video_type(about, picture_offered(about, (int)index), out) : audio_type(about, index == 1, out);
 }
 
 static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type)

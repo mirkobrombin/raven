@@ -407,8 +407,13 @@ static HRESULT render_through(graph *self, IPin *pin, IBaseFilter *filter, const
 	HRESULT status = add(self, filter, name);
 	if (FAILED(status))
 		return status;
-	if (SUCCEEDED(status = join_filter(pin, filter)))
-		status = render_outputs(self, filter, only_existing);
+	if (SUCCEEDED(status = join_filter(pin, filter))) {
+		/* A filter that nothing comes out of is one more renderer. */
+		IPin *const output = only_existing ? pin_at(filter, PINDIR_OUTPUT, FALSE, 0) : NULL;
+		status = only_existing && !output ? VFW_E_CANNOT_RENDER : render_outputs(self, filter, only_existing);
+		if (output)
+			IPin_Release(output);
+	}
 	if (FAILED(status))
 		remove_filter(self, filter);
 	return status;
@@ -444,7 +449,7 @@ static HRESULT first_type(IPin *pin, AM_MEDIA_TYPE **out)
 	return status;
 }
 
-static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *type)
+static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *type, BOOL only_existing)
 {
 	HRESULT status = VFW_E_CANNOT_RENDER;
 	ULONG index;
@@ -453,7 +458,7 @@ static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *ty
 		IBaseFilter *filter;
 		if (FAILED(CoCreateInstance(&identity, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&filter)))
 			continue;
-		status = render_through(self, pin, filter, NULL, FALSE);
+		status = render_through(self, pin, filter, NULL, only_existing);
 		IBaseFilter_Release(filter);
 	}
 	return status;
@@ -477,13 +482,13 @@ static HRESULT render(graph *self, IPin *pin, BOOL only_existing)
 	}
 	if (source)
 		IBaseFilter_Release(source);
-	if (SUCCEEDED(status) || only_existing || self->aborted || first_type(pin, &type) != S_OK)
+	if (SUCCEEDED(status) || self->aborted || first_type(pin, &type) != S_OK)
 		return status;
 	if (SUCCEEDED(own = own_filter(type, &filter, &name))) {
 		own = render_through(self, pin, filter, name, only_existing);
 		IBaseFilter_Release(filter);
 	}
-	status = FAILED(own) && own != VFW_E_NO_AUDIO_HARDWARE ? render_registered(self, pin, type) : own;
+	status = FAILED(own) && own != VFW_E_NO_AUDIO_HARDWARE ? render_registered(self, pin, type, only_existing) : own;
 	delete_type(type);
 	return FAILED(status) && FAILED(own) ? own : status;
 }

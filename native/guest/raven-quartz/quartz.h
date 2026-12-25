@@ -85,6 +85,8 @@ typedef struct {
 	HRESULT (*query)(pin *self, REFIID iid, void **out);
 	/* The output pin is read from through IAsyncReader, so no buffers are agreed on. */
 	BOOL pulled;
+	/* Of such a pin, once the other side took it: whether that side can read from it. */
+	HRESULT (*reached)(pin *self);
 } pin_class;
 
 struct pin {

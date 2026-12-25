@@ -268,7 +268,8 @@ static HRESULT connect_as(pin *self, IPin *peer, const AM_MEDIA_TYPE *type)
 	if (FAILED(status = join(self, peer, type)))
 		return status;
 	if (SUCCEEDED(status = IPin_ReceiveConnection(peer, &self->face, type))) {
-		if (self->class->pulled || SUCCEEDED(status = agree_on_buffers(self)))
+		status = !self->class->pulled ? agree_on_buffers(self) : self->class->reached ? self->class->reached(self) : S_OK;
+		if (SUCCEEDED(status))
 			return S_OK;
 		IPin_Disconnect(peer);
 	}

@@ -17,6 +17,10 @@ static const known_filter known[] = {
 	{&CLSID_LegacyAmFilterCategory, &CLSID_AviSplitter, L"{1B544C20-FD0B-11CE-8C63-00AA0044B51E}", L"AVI Splitter", MERIT_NORMAL},
 	{&CLSID_LegacyAmFilterCategory, &CLSID_MPEG1Splitter, L"{336475D0-942A-11CE-A870-00AA002FEAB5}", L"MPEG-I Stream Splitter", MERIT_NORMAL},
 	{&CLSID_LegacyAmFilterCategory, &CLSID_AsyncReader, L"{E436EBB5-524F-11CE-9F53-0020AF0BA770}", L"File Source (Async.)", MERIT_UNLIKELY},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_AviDest, L"{E2510970-F137-11CE-8B67-00AA00A3F1A6}", L"AVI Mux", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_FileWriter, L"{8596E5F0-0DA5-11D0-BD21-00A0C911CE86}", L"File writer", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_InfTee, L"{F8388A40-D5BB-11D0-BE5A-0080C706568E}", L"Infinite Pin Tee Filter", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_SmartTee, L"{CC58E280-8AA1-11D1-B3F1-00AA003761C5}", L"Smart Tee", MERIT_DO_NOT_USE},
 	{&CLSID_AudioRendererCategory, &CLSID_DSoundRender, L"Default DirectSound Device", L"Default DirectSound Device", MERIT_PREFERRED}
 };
 

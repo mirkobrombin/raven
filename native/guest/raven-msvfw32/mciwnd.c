@@ -900,18 +900,14 @@ static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPA
 	case MCIWNDM_GETPALETTE: return status(view, MCI_DGV_STATUS_HPAL, 0, 0);
 	case MCIWNDM_SETOWNER:
 	{
-		WCHAR name[MAX_PATH];
-		if (!MultiByteToWideChar(CP_ACP, 0, (const char *)lparam, -1, name, ARRAYSIZE(name)))
-			return MCIERR_FILE_NOT_FOUND;
-		return open_named(window, name);
+		const LRESULT before = (LRESULT)view->owner;
+		view->owner = (HWND)wparam;
+		return before;
 	}
-	case MCIWNDM_GETERRORW:
-		return error_text(data, wparam, (void *)lparam, TRUE);
-	case MCIWNDM_GETERRORA:
-		return error_text(data, wparam, (void *)lparam, FALSE);
-	case MCI_PLAY:
-	case MCI_RECORD:
-		return data->error = MCIERR_DEVICE_NOT_INSTALLED;
+	case MCIWNDM_SETPALETTE: case MCIWNDM_OPENINTERFACE:
+		return outcome(view, MCIERR_UNSUPPORTED_FUNCTION);
+	case MCIWNDM_PALETTEKICK:
+		return 0;
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }

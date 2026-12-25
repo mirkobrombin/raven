@@ -25,6 +25,8 @@ typedef struct {
 typedef struct {
 	pin pin;
 	IAsyncReader face;
+	/* Whether the other side asked for it since the pins are joined. */
+	BOOL asked;
 	CRITICAL_SECTION lock;
 	HANDLE news;
 	done *first;
@@ -217,12 +219,17 @@ static HRESULT pin_query(pin *self, REFIID iid, void **out)
 {
 	if (!same(iid, &IID_IAsyncReader))
 		return E_NOINTERFACE;
+	((reader_pin *)self)->asked = TRUE;
 	*out = &((reader_pin *)self)->face;
 	reference_filter(self->owner);
 	return S_OK;
 }
 
-static const pin_class reader_pin_class = {.accepts = pin_accepts, .offer = pin_offer, .query = pin_query, .pulled = TRUE};
+/* Nothing is sent from here: a pin that did not ask for the calls it reads with cannot be served. */
+static HRESULT pin_joined(pin *self) { return ((reader_pin *)self)->asked = FALSE, S_OK; }
+static HRESULT pin_reached(pin *self) { return ((reader_pin *)self)->asked ? S_OK : VFW_E_NO_TRANSPORT; }
+
+static const pin_class reader_pin_class = {.accepts = pin_accepts, .offer = pin_offer, .query = pin_query, .joined = pin_joined, .reached = pin_reached, .pulled = TRUE};
 
 /* ---- the file ---- */
 
