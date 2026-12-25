@@ -498,6 +498,102 @@ static LRESULT set_speed(mci_view *view, DWORD speed)
 	params.dwSpeed = speed;
 	return outcome(view, send(view, MCI_SET, MCI_DGV_SET_SPEED, &params));
 }
+
+static LRESULT set_volume(mci_view *view, DWORD volume)
+{
+	MCI_DGV_SETAUDIO_PARMSW params = {0};
+	params.dwItem = MCI_DGV_SETAUDIO_VOLUME;
+	params.dwValue = volume;
+	return outcome(view, send(view, MCI_SETAUDIO, MCI_DGV_SETAUDIO_ITEM | MCI_DGV_SETAUDIO_VALUE, &params));
+}
+
+static LRESULT eject(mci_view *view)
+{
+	MCI_SET_PARMS params = {0};
+	return outcome(view, send(view, MCI_SET, MCI_SET_DOOR_OPEN, &params));
+}
+
+static LRESULT save(mci_view *view, const WCHAR *name)
+{
+	MCI_SAVE_PARMSW params = {0, name};
+	return outcome(view, name && (LONG_PTR)name != -1 ? send(view, MCI_SAVE, MCI_SAVE_FILE, &params) : MCIERR_NULL_PARAMETER_BLOCK);
+}
+
+static LRESULT set_zoom(mci_view *view, UINT zoom)
+{
+	view->zoom = zoom;
+	fit(view);
+	return 0;
+}
+
+static LRESULT set_format(mci_view *view, const WCHAR *format)
+{
+	WCHAR command[200];
+	if (!format || lstrlenW(format) > 100)
+		return outcome(view, MCIERR_BAD_TIME_FORMAT);
+	wsprintfW(command, L"set time format %s", format);
+	const LRESULT result = outcome(view, say(view, command, NULL, 0));
+	if (!result)
+	{
+		view->told_position = position_of(view);
+		set_range(view);
+		set_title(view);
+	}
+	return result;
+}
+
+static LRESULT send_words(mci_view *view, const WCHAR *command)
+{
+	const LRESULT result = outcome(view, command ? say(view, command, view->answer, ARRAYSIZE(view->answer)) : MCIERR_MISSING_COMMAND_STRING);
+	look(view);
+	return result;
+}
+
+/* A window that gains or loses its bar keeps its picture as large as it was. */
+static void change_styles(mci_view *view, DWORD mask, DWORD value)
+{
+	const DWORD before = (DWORD)GetWindowLongW(view->window, GWL_STYLE);
+	const int bar = bar_height(view);
+	RECT whole;
+	mask &= 0xffff;
+	view->styles = (view->styles & ~mask) | (value & mask);
+	SetWindowLongW(view->window, GWL_STYLE, (LONG)((before & ~mask) | (value & mask)));
+	show_bar(view);
+	set_range(view);
+	if (view->device)
+		set_title(view);
+	if (bar_height(view) != bar)
+	{
+		GetWindowRect(view->window, &whole);
+		SetWindowPos(view->window, NULL, 0, 0, whole.right - whole.left, whole.bottom - whole.top + bar_height(view) - bar, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+}
+
+static void show_menu(mci_view *view)
+{
+	static const struct { DWORD hidden; int command; const WCHAR *text; } items[] = {{MCIWNDF_NOOPEN, COMMAND_OPEN, L"&Open..."}, {MCIWNDF_NOOPEN, COMMAND_CLOSE, L"&Close"},
+		{0, 0, NULL}, {0, COMMAND_HALF, L"&Half size"}, {0, COMMAND_SAME, L"&Original size"}, {0, COMMAND_TWICE, L"&Double size"}, {0, 0, NULL}, {0, COMMAND_CONFIGURE, L"Con&figure..."}};
+	const HMENU menu = CreatePopupMenu();
+	POINT place;
+	for (int index = 0; index < (int)ARRAYSIZE(items); ++index)
+	{
+		if (items[index].hidden & styles_of(view))
+			continue;
+		const BOOL usable = items[index].command == COMMAND_OPEN || (view->device && (items[index].command != COMMAND_CONFIGURE || view->configures));
+		AppendMenuW(menu, !items[index].text ? MF_SEPARATOR : usable ? MF_STRING : MF_STRING | MF_GRAYED, items[index].command, items[index].text);
+	}
+	GetCursorPos(&place);
+	TrackPopupMenu(menu, TPM_LEFTALIGN, place.x, place.y, 0, view->window, NULL);
+	DestroyMenu(menu);
+}
+
+static void carry_out(mci_view *view, int command)
+{
+	switch (command)
+	{
+	case COMMAND_PLAY:
+		if (mode_of(view) == MCI_MODE_PLAY)
+			simple(view, MCI_STOP);
 		else
 		{
 			if (position_of(view) >= start_of(view) + status(view, MCI_STATUS_LENGTH, 0, 0))
