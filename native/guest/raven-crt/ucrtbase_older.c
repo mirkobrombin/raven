@@ -444,3 +444,81 @@ OWN(void, __GetMainArgs)(int *count, char ***vector, char ***environment_out, in
 	int startup = 0;
 	__getmainargs(count, vector, environment_out, wildcard, &startup);
 }
+
+/* crtdll's variables have names of their own, and are what the others are. */
+VARIABLE(unsigned, _baseversion_dll)
+VARIABLE(unsigned, _basemajor_dll)
+VARIABLE(unsigned, _baseminor_dll)
+VARIABLE(unsigned, _osversion_dll)
+VARIABLE(unsigned, _osmajor_dll)
+VARIABLE(unsigned, _osminor_dll)
+VARIABLE(unsigned, _osmode_dll, = 1)
+VARIABLE(unsigned, _cpumode_dll, = 1)
+__asm__(".section .drectve\n\t.ascii \""
+	" -export:_HUGE_dll=raven_crt__HUGE,DATA -export:__argc_dll=__argc,DATA -export:__argv_dll=__argv,DATA -export:_acmdln_dll=_acmdln,DATA"
+	" -export:__mb_cur_max_dll=raven_mb_cur_max,DATA -export:_commode_dll=_commode,DATA -export:_fmode_dll=_fmode,DATA"
+	" -export:_daylight_dll=_daylight,DATA -export:_timezone_dll=_timezone,DATA -export:_environ_dll=environment,DATA"
+	" -export:_osver_dll=raven_crt__osver,DATA -export:_winver_dll=raven_crt__winver,DATA -export:_winmajor_dll=raven_crt__winmajor,DATA"
+	" -export:_winminor_dll=raven_crt__winminor,DATA -export:_pctype_dll=raven_crt__pctype,DATA -export:_pgmptr_dll=raven_crt__pgmptr,DATA"
+	" -export:_aexit_rtn_dll=raven_exit_routine,DATA -export:_sys_nerr_dll=_sys_nerr,DATA"
+	/* The text functions of either width, narrow and by characters here. */
+	" -export:_tccpy=raven_crt__mbccpy -export:_tclen=_mbclen -export:_tcschr=_mbschr -export:_tcsclen=raven_crt__mbslen -export:_tcscmp=_mbscmp"
+	" -export:_tcscspn=_mbscspn -export:_tcsdec=_mbsdec -export:_tcsicmp=_mbsicmp -export:_tcsinc=_mbsinc -export:_tcslwr=raven_crt__mbslwr"
+	" -export:_tcsnbcnt=raven_crt__mbsnbcnt -export:_tcsncat=raven_crt__mbsnbcat -export:_tcsnccat=raven_crt__mbsncat"
+	" -export:_tcsnccmp=raven_crt__mbsncmp -export:_tcsnccnt=raven_crt__mbsnccnt -export:_tcsnccpy=raven_crt__mbsncpy"
+	" -export:_tcsncicmp=raven_crt__mbsnicmp -export:_tcsncmp=_mbsnbcmp -export:_tcsncpy=raven_crt__mbsnbcpy"
+	" -export:_tcsncset=raven_crt__mbsnset -export:_tcsnextc=raven_crt__mbsnextc -export:_tcsnicmp=_mbsnbicmp -export:_tcsninc=raven_crt__mbsninc"
+	" -export:_tcsnset=raven_crt__mbsnbset -export:_tcspbrk=_mbspbrk -export:_tcsrchr=_mbsrchr -export:_tcsrev=_mbsrev"
+	" -export:_tcsset=raven_crt__mbsset -export:_tcsspn=_mbsspn -export:_tcsspnp=raven_crt__mbsspnp -export:_tcsstr=_mbsstr"
+	" -export:_tcstok=raven_crt__mbstok -export:_tcsupr=raven_crt__mbsupr"
+	"\"\n\t.text");
+
+/* The same for text of one byte a character. */
+OWN(char *, _strdec)(const char *start, const char *at) { return start < at ? (char *)at - 1 : NULL; }
+OWN(char *, _strinc)(const char *at) { return (char *)at + 1; }
+OWN(unsigned, _strnextc)(const char *at) { return (unsigned char)*at; }
+OWN(char *, _strspnp)(const char *text, const char *set)
+{
+	text += strspn(text, set);
+	return *text ? (char *)text : NULL;
+}
+OWN(size_t, _strncnt)(const char *text, size_t count)
+{
+	size_t length = 0;
+	while (length < count && text[length])
+		++length;
+	return length;
+}
+OWN(char *, _strninc)(const char *text, size_t count) { return (char *)text + raven_crt__strncnt(text, count); }
+#endif
+
+/* What ends the program when a function registered for its end asks for that. */
+void (__cdecl *raven_exit_routine)(int) = _exit;
+__asm__(".section .drectve\n\t.ascii \" -export:_aexit_rtn=raven_exit_routine,DATA\"\n\t.text");
+
+/* The variables a program may read before it calls anything. */
+static void older_attach(void)
+{
+	const DWORD version = GetVersion();
+	raven_crt__winmajor = version & 0xff;
+	raven_crt__winminor = version >> 8 & 0xff;
+	raven_crt__winver = raven_crt__winmajor << 8 | raven_crt__winminor;
+	raven_crt__osver = version >> 16 & 0x7fff;
+	raven_crt__osplatform = VER_PLATFORM_WIN32_NT;
+#ifdef __i386__
+	raven_crt__osmajor_dll = raven_crt__winmajor;
+	raven_crt__osminor_dll = raven_crt__winminor;
+	raven_crt__osversion_dll = raven_crt__winver;
+	raven_crt__basemajor_dll = 3;
+	raven_crt__baseminor_dll = 10;
+	raven_crt__baseversion_dll = 3 << 8 | 10;
+#endif
+	if (!environment)
+		_initialize_narrow_environment();
+	_get_pgmptr(&raven_crt__pgmptr);
+	raven_crt__get_wpgmptr(&raven_crt__wpgmptr);
+	raven_crt___p__mbctype();
+}
+
+/* The wide argument vector, which __wgetmainargs fills. */
+OWN(wchar_t **, __wargv);
