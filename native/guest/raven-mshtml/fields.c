@@ -458,3 +458,68 @@ static void fill_list(node *list, HWND control, BOOL box)
 	if (!attribute_of(list, L"multiple"))
 		SendMessageW(control, box ? LB_SETCURSEL : CB_SETCURSEL, select_index(list), 0);
 }
+
+void open_field(node *field)
+{
+	document *const page = field->page;
+	const BOOL list = is_tag(field, L"select"), rows = list && list_rows(field) > 1;
+	const WCHAR *const most = attribute_of(field, L"maxlength");
+	DWORD style = WS_CHILD | WS_VISIBLE;
+	RECT box;
+	if (field->control || !page->window || is_disabled(field) || (!list && !is_typed(field)) || !element_box(field, TRUE, &box))
+		return;
+	field_inside(field, &box);
+	OffsetRect(&box, -page->scroll_x, -page->scroll_y);
+	if (rows)
+		style |= WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | (attribute_of(field, L"multiple") ? LBS_EXTENDEDSEL : 0);
+	else if (list)
+		style |= CBS_DROPDOWNLIST | WS_VSCROLL;
+	else if (is_tag(field, L"textarea"))
+		style |= ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL;
+	else
+		style |= ES_AUTOHSCROLL | (has_type(field, L"password") ? ES_PASSWORD : 0);
+	if (attribute_of(field, L"readonly"))
+		style |= ES_READONLY;
+	field->control = CreateWindowExW(0, rows ? L"LISTBOX" : list ? L"COMBOBOX" : L"EDIT", NULL, style, box.left, box.top, box.right - box.left,
+		list && !rows ? 200 : box.bottom - box.top, page->window, NULL, module, NULL);
+	if (!field->control)
+		return;
+	SetPropW(field->control, L"raven.mshtml.field", field);
+	SetPropW(field->control, L"raven.mshtml.proc", (HANDLE)GetWindowLongPtrW(field->control, GWLP_WNDPROC));
+	SetWindowLongPtrW(field->control, GWLP_WNDPROC, (LONG_PTR)typed_proc);
+	SendMessageW(field->control, WM_SETFONT, (WPARAM)font_of(field, NULL), FALSE);
+	if (list) {
+		fill_list(field, field->control, rows);
+	} else {
+		WCHAR *const text = field_value(field);
+		SendMessageW(field->control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(1, 1));
+		if (most && StrToIntW(most) > 0)
+			SendMessageW(field->control, EM_LIMITTEXT, StrToIntW(most), 0);
+		page->finding = TRUE;
+		SetWindowTextW(field->control, text);
+		page->finding = FALSE;
+		release_memory(text);
+	}
+	SetFocus(field->control);
+}
+
+void close_field(node *field)
+{
+	const HWND control = field->control;
+	if (!control)
+		return;
+	field->control = NULL;
+	RemovePropW(control, L"raven.mshtml.field");
+	DestroyWindow(control);
+}
+
+void close_fields(document *page)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		if (one->type == NODE_ELEMENT)
+			close_field(one);
+		if (one->content)
+			hide_view(one->content);
+	}
+}
