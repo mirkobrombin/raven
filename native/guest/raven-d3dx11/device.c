@@ -156,3 +156,65 @@ static void copy_rows(BYTE *to, UINT to_pitch, UINT to_slice, const BYTE *from, 
 		for (UINT row = 0; row < rows; ++row)
 			memcpy(to + (size_t)z * to_slice + (size_t)row * to_pitch, from + (size_t)z * from_slice + (size_t)row * from_pitch, bytes);
 }
+
+HRESULT texture_read(const texture *self, UINT element, UINT level, picture *out)
+{
+	const UINT which = level + element * self->levels, unit = self->pixels->kind == PIXEL_BLOCK ? 4 : self->pixels->kind == PIXEL_PAIR ? 2 : 1;
+	resource_type *copy = self->resource;
+	UINT place = which;
+	mapping mapped;
+	HRESULT result = texture_room(self, level, out);
+	if (FAILED(result))
+		return result;
+	if (self->usage != D3D(USAGE_STAGING)) {
+		/* A texture of this level alone, which has whole blocks. */
+		texture shape = *self;
+		shape.width = (out->width + unit - 1) / unit * unit;
+		shape.height = unit == 4 ? (out->height + 3) / 4 * 4 : out->height;
+		shape.depth = out->depth;
+		shape.levels = shape.elements = 1;
+		shape.misc = 0;
+		shape.usage = D3D(USAGE_STAGING);
+		copy = NULL;
+		place = 0;
+		result = texture_create(self->device, &shape, 0, D3D(CPU_ACCESS_READ), NULL, &copy);
+		if (SUCCEEDED(result))
+			CALL(DRAWER(self), CopySubresourceRegion, copy, 0, 0, 0, 0, self->resource, which, NULL);
+	}
+	if (SUCCEEDED(result))
+		result = map(self, copy, place, D3D(MAP_READ), &mapped);
+	if (SUCCEEDED(result)) {
+		copy_rows(out->bits, out->row_pitch, out->slice_pitch, mapped.bits, mapped.row_pitch, mapped.slice_pitch, out->row_pitch,
+			row_count(self->pixels, out->height), out->depth);
+		unmap(self, copy, place);
+	}
+	if (copy && copy != self->resource)
+		CALL(copy, Release);
+	if (FAILED(result)) {
+		FREE(out->bits);
+		out->bits = NULL;
+	}
+	return result;
+}
+
+HRESULT texture_write(const texture *self, UINT element, UINT level, const D3D(BOX) *box, const picture *from)
+{
+	const UINT which = level + element * self->levels, unit = from->format->kind == PIXEL_BLOCK ? 4 : 1;
+	mapping mapped;
+	if (self->usage == D3D(USAGE_IMMUTABLE))
+		return D3DERR_INVALIDCALL;
+	if (self->usage == D3D(USAGE_DEFAULT)) {
+		const BYTE *bits = from->bits;
+		if (box)
+			bits += (size_t)box->front * from->slice_pitch + (size_t)(box->top / unit) * from->row_pitch + row_bytes(from->format, box->left);
+		CALL(DRAWER(self), UpdateSubresource, self->resource, which, box, bits, from->row_pitch, from->slice_pitch);
+		return S_OK;
+	}
+	const HRESULT result = map(self, self->resource, which, self->usage == D3D(USAGE_DYNAMIC) ? D3D(MAP_WRITE_DISCARD) : D3D(MAP_WRITE), &mapped);
+	if (SUCCEEDED(result)) {
+		copy_rows(mapped.bits, mapped.row_pitch, mapped.slice_pitch, from->bits, from->row_pitch, from->slice_pitch, from->row_pitch,
+			row_count(from->format, from->height), from->depth);
+		unmap(self, self->resource, which);
+	}
+	return result;
+}
