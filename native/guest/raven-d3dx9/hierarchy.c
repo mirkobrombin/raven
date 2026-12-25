@@ -486,3 +486,69 @@ static HRESULT add_keys(ID3DXFileSaveData *parent, ID3DXKeyframedAnimationSet *s
 	}
 	return add_object(NULL, parent, &X_AnimationKey, NULL, &values, NULL);
 }
+
+static HRESULT save_keyframed(ID3DXFileSaveObject *file, ID3DXKeyframedAnimationSet *set)
+{
+	ID3DXFileSaveData *made;
+	x_pack values = {0};
+	HRESULT result = add_object(file, NULL, &X_AnimationSet, set->lpVtbl->GetName(set), &values, &made);
+	if (FAILED(result))
+		return result;
+	for (UINT index = 0; SUCCEEDED(result) && index < set->lpVtbl->GetNumAnimations(set); ++index) {
+		ID3DXFileSaveData *animation;
+		const char *name;
+		if (FAILED(result = set->lpVtbl->GetAnimationNameByIndex(set, index, &name)) ||
+			FAILED(result = add_object(NULL, made, &X_Animation, NULL, &values, &animation)))
+			break;
+		for (DWORD kind = KEY_ROTATION; SUCCEEDED(result) && kind <= KEY_TRANSLATION; ++kind)
+			result = add_keys(animation, set, index, kind);
+		if (SUCCEEDED(result))
+			result = animation->lpVtbl->AddDataReference(animation, name, NULL);
+		animation->lpVtbl->Release(animation);
+	}
+	made->lpVtbl->Release(made);
+	return result;
+}
+
+static HRESULT save_compressed(ID3DXFileSaveObject *file, ID3DXCompressedAnimationSet *set)
+{
+	static const DWORD none;
+	x_pack values = {0};
+	ID3DXBuffer *data;
+	HRESULT result = set->lpVtbl->GetCompressedData(set, &data);
+	if (FAILED(result))
+		return result;
+	const DWORD size = ID3DXBuffer_GetBufferSize(data);
+	const float ticks = (float)set->lpVtbl->GetSourceTicksPerSecond(set);
+	pack_dword(&values, size);
+	pack(&values, &ticks, sizeof ticks);
+	pack_dword(&values, set->lpVtbl->GetPlaybackType(set));
+	pack_dword(&values, (size + 3) / 4);
+	pack(&values, ID3DXBuffer_GetBufferPointer(data), size);
+	pack(&values, &none, (4 - size % 4) % 4);
+	ID3DXBuffer_Release(data);
+	return add_object(file, NULL, &X_CompressedAnimationSet, set->lpVtbl->GetName(set), &values, NULL);
+}
+
+static HRESULT save_animations(ID3DXFileSaveObject *file, ID3DXAnimationController *controller)
+{
+	HRESULT result = D3D_OK;
+	for (UINT index = 0; SUCCEEDED(result) && index < controller->lpVtbl->GetNumAnimationSets(controller); ++index) {
+		ID3DXAnimationSet *set;
+		void *known;
+		if (FAILED(result = controller->lpVtbl->GetAnimationSet(controller, index, &set)))
+			break;
+		if (SUCCEEDED(set->lpVtbl->QueryInterface(set, &IID_ID3DXKeyframedAnimationSet, &known))) {
+			result = save_keyframed(file, known);
+			set->lpVtbl->Release(set);
+		} else if (SUCCEEDED(set->lpVtbl->QueryInterface(set, &IID_ID3DXCompressedAnimationSet, &known))) {
+			result = save_compressed(file, known);
+			set->lpVtbl->Release(set);
+		} else {
+			/* A set of the program's own has no keys to write. */
+			result = E_FAIL;
+		}
+		set->lpVtbl->Release(set);
+	}
+	return result;
+}
