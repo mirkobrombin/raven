@@ -342,3 +342,93 @@ BOOL program_uses(const struct program *own, const parameter *wanted)
 	}
 	return FALSE;
 }
+
+/* A place past the end of the constants wraps at the power of two above their count, one past the end of another table at its count. */
+static double read_number(const struct program *own, const operand *from, UINT part)
+{
+	const UINT size = own->sizes[from->table];
+	UINT at = from->offset + part;
+	if (from->index_table) {
+		const double moved = own->tables[from->index_table] ? own->tables[from->index_table][from->index_offset] : 0;
+		at += 4 * (UINT)(INT)floor(moved + 0.5);
+	}
+	UINT index = at / 4;
+	if (index >= size) {
+		UINT wrap = size;
+		if (from->table == TABLE_CONSTANT)
+			for (wrap = 1; wrap < size; wrap *= 2)
+				;
+		if (!wrap || (index %= wrap) >= size)
+			return 0;
+	}
+	return own->tables[from->table][index * 4 + at % 4];
+}
+
+static double compute(WORD code, const double *in, UINT count)
+{
+	double sum = 0;
+	switch (code) {
+	case 0x100: return in[0];
+	case 0x101: return -in[0];
+	case 0x103: return 1 / in[0];
+	case 0x104: return in[0] - floor(in[0]);
+	case 0x105: return pow(2, in[0]);
+	case 0x106: return in[0] ? log(fabs(in[0])) / log(2) : 0;
+	case 0x107: return 1 / sqrt(fabs(in[0]));
+	case 0x108: return sin(in[0]);
+	case 0x109: return cos(in[0]);
+	case 0x10a: return asin(in[0]);
+	case 0x10b: return acos(in[0]);
+	case 0x10c: return atan(in[0]);
+	case 0x200: return in[0] < in[1] ? in[0] : in[1];
+	case 0x201: return in[0] > in[1] ? in[0] : in[1];
+	case 0x202: return in[0] < in[1];
+	case 0x203: return in[0] >= in[1];
+	case 0x204: return in[0] + in[1];
+	case 0x205: return in[0] * in[1];
+	case 0x206: return atan2(in[0], in[1]);
+	case 0x208: return in[0] / in[1];
+	case 0x300: return in[0] >= 0 ? in[1] : in[2];
+	case OP_DOT:
+	case OP_DOT_SWIZZLED:
+		for (UINT index = 0; index < count / 2; ++index)
+			sum += in[index] * in[index + count / 2];
+		return sum;
+	}
+	return 0;
+}
+
+static void run_program(struct program *own)
+{
+	if (!own->code_count || (own->evaluated && !program_changed(own, own->evaluated)))
+		return;
+	for (UINT index = 0; index < own->input_count; ++index) {
+		const upload *const in = &own->inputs[index];
+		const BOOL truths = in->set == D3DXRS_BOOL;
+		double *const to = own->tables[in->set == D3DXRS_FLOAT4 ? TABLE_CONSTANT : truths ? TABLE_BOOLS : TABLE_INTEGERS] + in->first * 4;
+		for (UINT number = 0; number < in->count * (truths ? 1 : 4); ++number)
+			to[truths ? number * 4 : number] = in->map[number] ? number_of(in->source, in->map[number] - 1, D3DXPT_FLOAT).number : 0;
+	}
+	for (UINT index = 0; index < own->code_count; ++index) {
+		const instruction *const each = &own->code[index];
+		double *const to = own->tables[each->out.table] + each->out.offset;
+		double in[COUNT(each->in) * 4], out[4];
+		if (each->code == OP_DOT || each->code == OP_DOT_SWIZZLED) {
+			const UINT width = each->code == OP_DOT ? each->width : 1;
+			for (UINT input = 0; input < each->inputs; ++input)
+				for (UINT part = 0; part < width; ++part)
+					in[input * width + part] = read_number(own, &each->in[input], each->scalar && !input ? 0 : part);
+			*to = compute(each->code, in, each->inputs * width);
+			continue;
+		}
+		if (!each->code)
+			continue;
+		for (UINT part = 0; part < each->width; ++part) {
+			for (UINT input = 0; input < each->inputs; ++input)
+				in[input] = read_number(own, &each->in[input], each->scalar && !input ? 0 : part);
+			out[part] = compute(each->code, in, each->inputs);
+		}
+		memcpy(to, out, each->width * sizeof *out);
+	}
+	own->evaluated = next_change();
+}
