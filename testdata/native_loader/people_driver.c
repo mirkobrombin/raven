@@ -177,3 +177,98 @@ SQLRETURN SQL_API SQLGetInfoW(SQLHDBC dbc, SQLUSMALLINT what, SQLPOINTER out, SQ
 		*length *= 2;
 	return result;
 }
+
+/* A number without the zeros at its end, so that equal ones are equal texts. */
+static void trim_number(WCHAR *text)
+{
+	int length = lstrlenW(text), index;
+	for (index = 0; text[index] && text[index] != '.'; ++index)
+		;
+	while (index < length && (text[length - 1] == '0' || text[length - 1] == '.')) {
+		const BOOL point = text[length - 1] == '.';
+		text[--length] = 0;
+		if (point)
+			break;
+	}
+}
+
+/* The value of a parameter as the table keeps it; FALSE for none. */
+static BOOL read_parameter(const parameter *from, int column, WCHAR *out)
+{
+	const SQLLEN length = from->length ? *from->length : SQL_NTS;
+	if (!from->data || length == SQL_NULL_DATA)
+		return FALSE;
+	switch (from->c_type) {
+	case SQL_C_SLONG: case SQL_C_LONG:
+		wsprintfW(out, L"%d", *(const LONG *)from->data);
+		return TRUE;
+	case SQL_C_TYPE_TIMESTAMP: {
+		const SQL_TIMESTAMP_STRUCT *const time = from->data;
+		wsprintfW(out, L"%04d-%02d-%02d %02d:%02d:%02d", time->year, time->month, time->day, time->hour, time->minute, time->second);
+		return TRUE;
+	}
+	case SQL_C_WCHAR:
+		lstrcpynW(out, from->data, length == SQL_NTS ? 32 : min((int)(length / 2) + 1, 32));
+		if (column == 2)
+			trim_number(out);
+		return TRUE;
+	}
+	lstrcpyW(out, L"what kind is this");
+	return TRUE;
+}
+
+typedef struct {
+	int column;
+	BOOL there;
+	WCHAR text[32];
+} assignment;
+
+/* Reads `"name" = ?`, `"name" = 4` and `"name" IS NULL` up to the end or to WHERE; the parameters go on where the last call left them. */
+static int read_assignments(thing *self, const WCHAR **text, int *used, assignment *out)
+{
+	const WCHAR *at = *text;
+	int count = 0, column, length;
+	for (; *at && *at != ';' && !starts(at, L"WHERE "); ++at) {
+		if (*at != '"')
+			continue;
+		for (column = 0; column < COLUMNS; ++column) {
+			length = lstrlenW(names[column]);
+			if (starts(at + 1, names[column]) && at[length + 1] == '"')
+				break;
+		}
+		if (column == COLUMNS)
+			break;
+		at += length + 2;
+		out[count].column = column;
+		if (starts(at, L" = ") && at[3] >= '0' && at[3] <= '9') {
+			for (length = 0; length < 31 && at[3 + length] >= '0' && at[3 + length] <= '9'; ++length)
+				out[count].text[length] = at[3 + length];
+			out[count].text[length] = 0;
+			out[count].there = TRUE;
+		} else {
+			out[count].there = !starts(at, L" IS NULL") && read_parameter(self->parameters + (*used)++, column, out[count].text);
+		}
+		++count;
+		--at;
+	}
+	*text = at;
+	return count;
+}
+
+static BOOL fits(const person *one, const assignment *wanted, int count)
+{
+	int index;
+	for (index = 0; index < count; ++index)
+		if (one->there[wanted[index].column] != wanted[index].there || (wanted[index].there && lstrcmpW(one->text[wanted[index].column], wanted[index].text)))
+			return FALSE;
+	return one->used;
+}
+
+static void assign(person *to, const assignment *from, int count)
+{
+	int index;
+	for (index = 0; index < count; ++index) {
+		to->there[from[index].column] = from[index].there;
+		lstrcpyW(to->text[from[index].column], from[index].there ? from[index].text : L"");
+	}
+}
