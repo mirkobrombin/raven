@@ -626,9 +626,17 @@ static HRESULT WINAPI writer_WriteAttributes(IXmlWriter *iface, IXmlReader *read
 	return FAILED(result) ? result : S_OK;
 }
 
+/* Text belongs to an element: a document has none beside its root, and the attempt ends the document. */
+static HRESULT prepare_text(struct writer *writer)
+{
+	if (writer->stream && writer->conformance == XmlConformanceLevel_Document && !writer->element_count)
+		writer->phase = phase_failed;
+	return prepare_content(writer);
+}
+
 static HRESULT write_text_content(struct writer *writer, const WCHAR *text, UINT length, BOOL escaped)
 {
-	HRESULT result = prepare_content(writer);
+	HRESULT result = escaped ? prepare_text(writer) : prepare_content(writer);
 	if (FAILED(result))
 		return result;
 	if (writer->element_count)
@@ -639,7 +647,7 @@ static HRESULT write_text_content(struct writer *writer, const WCHAR *text, UINT
 static HRESULT WINAPI writer_WriteCData(IXmlWriter *iface, const WCHAR *text)
 {
 	struct writer *writer = writer_of(iface);
-	HRESULT result = prepare_content(writer);
+	HRESULT result = prepare_text(writer);
 	if (FAILED(result))
 		return result;
 	if (!text)
@@ -663,7 +671,7 @@ static HRESULT WINAPI writer_WriteCData(IXmlWriter *iface, const WCHAR *text)
 static HRESULT WINAPI writer_WriteCharEntity(IXmlWriter *iface, WCHAR ch)
 {
 	struct writer *writer = writer_of(iface);
-	HRESULT result = prepare_content(writer);
+	HRESULT result = prepare_text(writer);
 	return FAILED(result) ? result : put_hex_entity(writer, ch);
 }
 
@@ -753,7 +761,7 @@ static HRESULT WINAPI writer_WriteEntityRef(IXmlWriter *iface, const WCHAR *name
 	struct writer *writer = writer_of(iface);
 	if (!name || !*name)
 		return E_INVALIDARG;
-	HRESULT result = prepare_content(writer);
+	HRESULT result = prepare_text(writer);
 	if (FAILED(result) || FAILED(result = put_string(writer, L"&")) || FAILED(result = put_string(writer, name)))
 		return result;
 	return put_string(writer, L";");
@@ -763,7 +771,7 @@ static HRESULT WINAPI writer_WriteName(IXmlWriter *iface, const WCHAR *name)
 {
 	if (!name || !*name)
 		return E_INVALIDARG;
-	return write_text_content(writer_of(iface), name, (UINT)lstrlenW(name), FALSE);
+	return write_text_content(writer_of(iface), name, (UINT)lstrlenW(name), TRUE);
 }
 
 static HRESULT WINAPI writer_WriteNmToken(IXmlWriter *iface, const WCHAR *token)
@@ -794,7 +802,7 @@ static HRESULT WINAPI writer_WriteQualifiedName(IXmlWriter *iface, const WCHAR *
 	struct writer *writer = writer_of(iface);
 	if (!local || !*local)
 		return E_INVALIDARG;
-	HRESULT result = prepare_content(writer);
+	HRESULT result = prepare_text(writer);
 	if (FAILED(result))
 		return result;
 	if (uri && *uri) {
@@ -840,7 +848,7 @@ static HRESULT WINAPI writer_WriteSurrogateCharEntity(IXmlWriter *iface, WCHAR l
 	struct writer *writer = writer_of(iface);
 	if (!IS_SURROGATE_PAIR(high, low))
 		return WC_E_XMLCHARACTER;
-	HRESULT result = prepare_content(writer);
+	HRESULT result = prepare_text(writer);
 	return FAILED(result) ? result : put_hex_entity(writer, 0x10000 + (((UINT)high - 0xd800) << 10) + ((UINT)low - 0xdc00));
 }
 
@@ -1003,9 +1011,9 @@ HRESULT WINAPI CreateXmlWriterOutputWithEncodingCodePage(IUnknown *stream, IMall
 
 HRESULT WINAPI CreateXmlWriterOutputWithEncodingName(IUnknown *stream, IMalloc *allocator, const WCHAR *encoding, IUnknown **output)
 {
-	if (!stream || !output || !encoding)
+	if (!stream || !output)
 		return E_INVALIDARG;
-	UINT page = code_page_of_name(encoding);
+	UINT page = encoding ? code_page_of_name(encoding) : CP_UTF8;
 	if (!page)
 		return E_INVALIDARG;
 	return new_output(stream, allocator, page, output);

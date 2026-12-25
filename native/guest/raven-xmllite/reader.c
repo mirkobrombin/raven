@@ -1454,9 +1454,9 @@ static const IXmlReaderVtbl reader_vtable = {
 
 HRESULT WINAPI CreateXmlReader(REFIID riid, void **object, IMalloc *allocator)
 {
-	if (!IsEqualGUID(riid, &IID_IXmlReader)) {
+	if (!IsEqualGUID(riid, &IID_IUnknown) && !IsEqualGUID(riid, &IID_IXmlReader)) {
 		*object = NULL;
-		return E_FAIL;
+		return E_NOINTERFACE;
 	}
 	struct reader *reader = memory_get(allocator, sizeof(*reader));
 	if (!reader)
