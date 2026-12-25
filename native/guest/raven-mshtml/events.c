@@ -431,3 +431,101 @@ static void send_to(object *at, event_object *event)
 	call_procedures(at, event);
 	call_sinks(at, event);
 }
+
+static BOOL stays(const WCHAR *type)
+{
+	static const WCHAR *const names[] = {L"load", L"unload", L"beforeunload", L"focus", L"blur", L"mouseenter", L"mouseleave", L"readystatechange", L"scroll",
+		L"resize", L"propertychange", L"error", L"abort", L"losecapture", L"activate", L"deactivate", L"select", L"change", L"submit", L"reset"};
+	int index;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if (!lstrcmpiW(names[index], type))
+			return TRUE;
+	return FALSE;
+}
+
+BOOL fire(object *target, happening *what)
+{
+	document *const page = page_of(target);
+	window *const view = page->view;
+	object *const outer = view->event_object;
+	object **path = NULL;
+	node *const source = is_node(target) ? (node *)target : NULL, *at;
+	event_object *event;
+	int count = 1, index;
+	BOOL goes_on;
+	if (page->closing && lstrcmpW(what->type, L"unload"))
+		return TRUE;
+	for (at = source; at; at = at->parent)
+		++count;
+	if (!(event = make_event(page, source && source->type == NODE_ELEMENT ? source : NULL, what)))
+		return TRUE;
+	if (!(path = allocate((count + 1) * sizeof *path))) {
+		object_drop(&event->base);
+		return TRUE;
+	}
+	/* The way is as it was when the event happened, whatever its handlers move. */
+	count = 0;
+	path[count++] = target;
+	if (source && !stays(what->type))
+		for (at = source->parent; at; at = at->parent)
+			path[count++] = &at->base;
+	for (index = 0; index < count; ++index)
+		object_add(path[index]);
+	object_add(&page->base.base);
+	object_add(&view->base);
+	view->event_object = &event->base;
+	for (index = 0; index < count && !event->stopped; ++index)
+		send_to(path[index], event);
+	view->event_object = outer;
+	for (index = 0; index < count; ++index)
+		object_drop(path[index]);
+	release_memory(path);
+	/* A handler may have put another key in place of the one pressed. */
+	what->key = event->what.key;
+	what->cancelled = event->prevented;
+	goes_on = !event->prevented;
+	object_drop(&event->base);
+	object_drop(&view->base);
+	object_drop(&page->base.base);
+	return goes_on;
+}
+
+BOOL fire_simple(object *target, const WCHAR *type)
+{
+	happening what = {type};
+	return fire(target, &what);
+}
+
+/* ---- programs that listen ---- */
+
+typedef struct {
+	IConnectionPointContainer container;
+	IConnectionPoint point;
+	LONG references;
+	object *owner;
+	IID iid;
+} connection;
+
+static DWORD next_cookie;
+
+static HRESULT make_connection(object *owner, const IID *iid, connection **out);
+
+static ULONG drop_connection(connection *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		object_drop(self->owner);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI container_QueryInterface(IConnectionPointContainer *face, REFIID riid, void **out)
+{
+	return object_query(CONTAINING_RECORD(face, connection, container)->owner, riid, out);
+}
+
+static ULONG WINAPI container_AddRef(IConnectionPointContainer *face)
+{
+	return InterlockedIncrement(&CONTAINING_RECORD(face, connection, container)->references);
+}
