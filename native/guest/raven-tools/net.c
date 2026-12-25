@@ -329,3 +329,93 @@ static void show_group(const WCHAR *name)
 	say_text(&text);
 	succeed();
 }
+
+static void groups(const struct Arguments *arguments)
+{
+	WCHAR *const name = plain_word(arguments, 0);
+	const WCHAR *const comment = found_switch(arguments, L"COMMENT");
+	const BOOL add = found_switch(arguments, L"ADD") != NULL, delete = found_switch(arguments, L"DELETE") != NULL;
+	NET_API_STATUS status = 0;
+	if (!name) {
+		LOCALGROUP_INFO_0 *rows = NULL;
+		DWORD count = 0, all = 0;
+		struct Text text = {0};
+		if ((status = NetLocalGroupEnum(NULL, 0, (BYTE **)&rows, MAX_PREFERRED_LENGTH, &count, &all, NULL)))
+			fail(status);
+		put_heading(&text, L"Aliases for ");
+		for (DWORD index = 0; index < count; ++index) {
+			text_char(&text, L'*');
+			text_put(&text, rows[index].lgrpi0_name);
+			text_put(&text, L"\r\n");
+		}
+		say_text(&text);
+		succeed();
+	}
+	if (!plain_word(arguments, 1)) {
+		if (add) {
+			LOCALGROUP_INFO_1 made = {name, (WCHAR *)(comment ? comment : L"")};
+			status = NetLocalGroupAdd(NULL, 1, (BYTE *)&made, NULL);
+		} else if (delete) {
+			status = NetLocalGroupDel(NULL, name);
+		} else {
+			show_group(name);
+		}
+	}
+	for (DWORD index = 1; !status && plain_word(arguments, index); ++index) {
+		LOCALGROUP_MEMBERS_INFO_3 member = {plain_word(arguments, index)};
+		status = delete ? NetLocalGroupDelMembers(NULL, name, 3, (BYTE *)&member, 1) : NetLocalGroupAddMembers(NULL, name, 3, (BYTE *)&member, 1);
+	}
+	if (status)
+		fail(status);
+	succeed();
+}
+
+/* ---- the network ---- */
+
+static void shares(void)
+{
+	SHARE_INFO_2 *rows = NULL;
+	DWORD count = 0, all = 0;
+	struct Text text = {0};
+	const NET_API_STATUS status = NetShareEnum(NULL, 2, (BYTE **)&rows, MAX_PREFERRED_LENGTH, &count, &all, NULL);
+	if (status)
+		fail(status);
+	text_put(&text, L"\r\nShare name   Resource                        Remark\r\n\r\n");
+	for (int index = 0; index < 79; ++index)
+		text_char(&text, L'-');
+	text_put(&text, L"\r\n");
+	for (DWORD index = 0; index < count; ++index) {
+		put_field(&text, rows[index].shi2_netname, 13, TRUE);
+		put_field(&text, rows[index].shi2_path ? rows[index].shi2_path : L"", 32, TRUE);
+		text_put(&text, rows[index].shi2_remark);
+		text_put(&text, L"\r\n");
+	}
+	say_text(&text);
+	succeed();
+}
+
+static void connections(const struct Arguments *arguments)
+{
+	WCHAR *const first = plain_word(arguments, 0), *second = plain_word(arguments, 1);
+	const WCHAR *const user = found_switch(arguments, L"USER");
+	const BOOL device = first && (first[length(first) - 1] == L':' || equal(first, L"*"));
+	DWORD status;
+	if (!first) {
+		say(L"New connections will be remembered.\r\n\r\nThere are no entries in the list.\r\n\r\n");
+		ExitProcess(0);
+	}
+	if (found_switch(arguments, L"DELETE")) {
+		status = WNetCancelConnection2W(first, CONNECT_UPDATE_PROFILE, TRUE);
+	} else {
+		NETRESOURCEW resource = {0};
+		resource.dwType = RESOURCETYPE_ANY;
+		resource.lpLocalName = device && !equal(first, L"*") ? first : NULL;
+		resource.lpRemoteName = device ? second : first;
+		if (!resource.lpRemoteName)
+			fail(ERROR_NOT_CONNECTED);
+		status = WNetAddConnection2W(&resource, plain_word(arguments, device ? 2 : 1), user, 0);
+	}
+	if (status)
+		fail(status);
+	succeed();
+}
