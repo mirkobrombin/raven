@@ -74,8 +74,8 @@ extern "C" const uint8_t raven_nt_syscall[], raven_nt_syscall_service[], raven_n
 	raven_prelude_string_lstrcpyn_a[], raven_prelude_string_lstrcpyn_a_end[], raven_prelude_string_lstrcmp_w[],
 	raven_prelude_string_lstrcmp_w_end[], raven_prelude_string_multi_byte_to_wide_char[], raven_prelude_string_multi_byte_to_wide_char_end[],
 	raven_prelude_string_wide_char_to_multi_byte[], raven_prelude_string_wide_char_to_multi_byte_end[],
-	raven_prelude_string_get_thread_locale[], raven_prelude_string_get_thread_locale_end[], raven_prelude_string_get_a_c_p[],
-	raven_prelude_string_get_a_c_p_end[], raven_prelude_string_set_thread_locale[], raven_prelude_string_set_thread_locale_end[];
+	raven_prelude_string_get_thread_locale[], raven_prelude_string_get_thread_locale_end[], raven_prelude_string_constant[],
+	raven_prelude_string_constant_end[], raven_prelude_locale_numbered[], raven_prelude_locale_numbered_end[];
 
 // The preludes of the events the guest works itself, with the points of their window (see guest_event in preludes.S).
 extern "C" const uint8_t raven_prelude_event_set[], raven_prelude_event_set_opened[], raven_prelude_event_set_saved[],

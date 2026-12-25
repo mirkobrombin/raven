@@ -461,37 +461,36 @@ raven_prelude_locale:
 	cmp r10w, word ptr [rcx + rax * 2]
 	jne .Llocale_slow
 	inc eax
-	test r9d, r9d
-	je .Llocale_8a
-	js .Llocale_slow
-	cmp r9d, eax
-	jb .Llocale_slow
-	test r8, r8
-	je .Llocale_slow
-	lea r10, [r11 + r10 * 2 + 0x480]
-	mov ecx, eax
-.Llocale_76:
-	mov dx, word ptr [r10]
-	mov word ptr [r8], dx
-	add r10, 0x2
-	add r8, 0x2
-	dec ecx
-	jne .Llocale_76
-.Llocale_8a:
-	ret
-.Llocale_8b:
-	cmp r9d, 0x2
-	jl .Llocale_slow
-	test r8, r8
-	je .Llocale_slow
-	mov eax, dword ptr [r11 + rax * 8 + 0x4]
-	mov dword ptr [r8], eax
-	mov eax, 0x2
-	ret
+	test r10d, r10d
+	jne .Llocale_name
+.Llocale_known:
+	locale_answer .Llocale_slow
 .Llocale_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_locale_end:
+
+	/* The same by number: 0 and LOCALE_USER_DEFAULT stand for the user's locale, whose own number is that of the second kind. */
+	.global raven_prelude_locale_numbered, raven_prelude_locale_numbered_end
+raven_prelude_locale_numbered:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Llocale_numbered_slow
+	mov r11, qword ptr [r10 + 0x708]
+	test r11, r11
+	je .Llocale_numbered_slow
+	test ecx, ecx
+	je .Llocale_numbered_known
+	cmp ecx, 0x400
+	je .Llocale_numbered_known
+	cmp ecx, dword ptr [r11 + 0xc]
+	jne .Llocale_numbered_slow
+.Llocale_numbered_known:
+	locale_answer .Llocale_numbered_slow
+.Llocale_numbered_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_locale_numbered_end:
 
 	.global raven_prelude_nt_commit, raven_prelude_nt_commit_end
 raven_prelude_nt_commit:
@@ -2998,7 +2997,7 @@ raven_prelude_locale_number:
 	test edx, edx
 	jne .Llocale_number_slow
 	test rcx, rcx
-	je .Llocale_number_52
+	je .Llocale_number_user
 	movzx eax, word ptr [rcx]
 	or eax, 0x20
 	cmp eax, 0x65
@@ -3019,8 +3018,13 @@ raven_prelude_locale_number:
 	jne .Llocale_number_slow
 	cmp word ptr [rcx + 0xa], 0x0
 	jne .Llocale_number_slow
-.Llocale_number_52:
 	mov eax, 0x409
+	ret
+.Llocale_number_user:
+	mov r11, qword ptr [r10 + 0x708]
+	test r11, r11
+	je .Llocale_number_slow
+	mov eax, dword ptr [r11 + 0xc]
 	ret
 .Llocale_number_slow:
 	.byte 0xe9
@@ -3551,27 +3555,20 @@ raven_prelude_string_wide_char_to_multi_byte_end:
 
 	.global raven_prelude_string_get_thread_locale, raven_prelude_string_get_thread_locale_end
 raven_prelude_string_get_thread_locale:
-	mov eax, 0x409
+	mov eax, dword ptr gs:[0x108]
 	ret
 	.byte 0xe9
 	.long 0
 raven_prelude_string_get_thread_locale_end:
 
-	.global raven_prelude_string_get_a_c_p, raven_prelude_string_get_a_c_p_end
-raven_prelude_string_get_a_c_p:
-	mov eax, 0x4e4
+	/* An answer that is the same for the life of the process, which the runtime writes over the zero. */
+	.global raven_prelude_string_constant, raven_prelude_string_constant_end
+raven_prelude_string_constant:
+	mov eax, 0
 	ret
 	.byte 0xe9
 	.long 0
-raven_prelude_string_get_a_c_p_end:
-
-	.global raven_prelude_string_set_thread_locale, raven_prelude_string_set_thread_locale_end
-raven_prelude_string_set_thread_locale:
-	mov eax, 0x1
-	ret
-	.byte 0xe9
-	.long 0
-raven_prelude_string_set_thread_locale_end:
+raven_prelude_string_constant_end:
 
 /* QueryPerformanceCounter and the unbiased interrupt times, once the runtime has published how the time stamp counter relates to the
  * performance counter (see guest_clock_api): mov r10,[pointer]; test r10,r10; jz served; mov r11,[r10+calibration]; test r11,r11;
