@@ -302,3 +302,84 @@ static void cut_ring(glyph *own, UINT *ring, UINT count)
 		tried = 0;
 	}
 }
+
+static void fill_contour(glyph *own, UINT which, const float *areas)
+{
+	/* Every hole adds its own points and the two ends of its tie once more. */
+	UINT *const ring = ALLOC((own->point_count + 2 * own->contour_count) * sizeof *ring);
+	BOOL *const done = ALLOC(own->contour_count * sizeof *done);
+	const contour *const outer = &own->contours[which];
+	UINT count = outer->count;
+	if (!ring || !done) {
+		own->failed = TRUE;
+	} else {
+		for (UINT index = 0; index < count; ++index)
+			ring[index] = outer->first + (areas[which] > 0 ? index : count - 1 - index);
+		for (;;) {
+			/* The hole that reaches farthest to the right goes first: no other lies between it and the ring. */
+			UINT hole = NOWHERE, start = 0;
+			for (UINT index = 0; index < own->contour_count; ++index) {
+				const contour *const of = &own->contours[index];
+				if (done[index] || of->count < 3 || areas[index] * areas[which] >= 0 || !holds(own, outer, own->points[of->first].at))
+					continue;
+				BOOL nearer = FALSE;
+				for (UINT other = 0; other < own->contour_count && !nearer; ++other)
+					nearer = other != which && areas[other] * areas[which] > 0 && fabs(areas[other]) < fabs(areas[which]) &&
+						holds(own, &own->contours[other], own->points[of->first].at);
+				for (UINT point = of->first; !nearer && point < of->first + of->count; ++point)
+					if (hole == NOWHERE || own->points[point].at.x > own->points[start].at.x) {
+						hole = index;
+						start = point;
+					}
+			}
+			if (hole == NOWHERE)
+				break;
+			const contour *const of = &own->contours[hole];
+			const UINT to = visible_corner(own->points, ring, count, own->points[start].at);
+			done[hole] = TRUE;
+			if (to == NOWHERE)
+				continue;
+			memmove(&ring[to + of->count + 2], &ring[to], (count - to) * sizeof *ring);
+			for (UINT index = 0; index <= of->count; ++index) {
+				const UINT step = index % of->count, first = start - of->first;
+				ring[to + 1 + index] = of->first + (areas[hole] < 0 ? first + step : first + of->count - step) % of->count;
+			}
+			count += of->count + 2;
+		}
+		cut_ring(own, ring, count);
+	}
+	FREE(ring);
+	FREE(done);
+}
+
+/* The largest contour says which way round the outer ones go; the ones the other way are holes. */
+static void fill_glyph(glyph *own)
+{
+	float *const areas = ALLOC(MAX(own->contour_count, 1) * sizeof *areas), largest = 0;
+	if (!areas) {
+		own->failed = TRUE;
+		return;
+	}
+	for (UINT index = 0; index < own->contour_count; ++index) {
+		areas[index] = area_of(own, &own->contours[index]);
+		if (fabs(areas[index]) > fabs(largest))
+			largest = areas[index];
+	}
+	for (UINT index = 0; !own->failed && index < own->contour_count; ++index)
+		if (own->contours[index].count > 2 && areas[index] * largest > 0)
+			fill_contour(own, index, areas);
+	FREE(areas);
+}
+
+/* ---- the mesh ---- */
+
+static D3DXVECTOR3 side_normal(D3DXVECTOR2 from, D3DXVECTOR2 to)
+{
+	const D3DXVECTOR2 along = direction(from, to);
+	return (D3DXVECTOR3){-along.y, along.x, 0};
+}
+
+static void put_vertex(shape_vertex **to, D3DXVECTOR2 at, float shift, float z, D3DXVECTOR3 normal)
+{
+	*(*to)++ = (shape_vertex){{at.x + shift, at.y, z}, normal};
+}
