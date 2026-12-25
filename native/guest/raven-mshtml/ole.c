@@ -839,3 +839,90 @@ static HRESULT WINAPI safety_Set(IObjectSafety *face, REFIID riid, DWORD mask, D
 
 static const IObjectSafetyVtbl safety_methods = {COMMON(IObjectSafety), safety_Get, safety_Set};
 const face face_object_safety = {&IID_IObjectSafety, &safety_methods};
+
+/* A document and its window both answer for services, from the page and then from the program. */
+static HRESULT WINAPI services_QueryService(IServiceProvider *face, REFGUID service, REFIID riid, void **out)
+{
+	object *const self = owner_of(face);
+	document *const page = self->kind == &document_class ? (document *)self : ((window *)self)->page;
+	*out = NULL;
+	if (IsEqualGUID(service, &SID_SHTMLWindow) || IsEqualGUID(service, &IID_IHTMLWindow2))
+		return object_query(&page->view->base, riid, out);
+	if (IsEqualGUID(service, &IID_IInternetHostSecurityManager))
+		return host_manager_create(page, riid, out);
+	return site_service(page, service, riid, out);
+}
+
+static const IServiceProviderVtbl services_methods = {COMMON(IServiceProvider), services_QueryService};
+const face face_service_provider = {&IID_IServiceProvider, &services_methods};
+
+static HRESULT WINAPI container_ParseDisplayName(IOleContainer *face, IBindCtx *context, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	return *out = NULL, E_NOTIMPL;
+}
+
+typedef struct {
+	IEnumUnknown face;
+	LONG references;
+	IUnknown **list;
+	int count, at;
+} held_list;
+
+static held_list *list_of(IEnumUnknown *face) { return CONTAINING_RECORD(face, held_list, face); }
+
+static HRESULT WINAPI list_QueryInterface(IEnumUnknown *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumUnknown) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumUnknown_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI list_AddRef(IEnumUnknown *face) { return InterlockedIncrement(&list_of(face)->references); }
+
+static ULONG WINAPI list_Release(IEnumUnknown *face)
+{
+	held_list *const self = list_of(face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		while (self->count) {
+			--self->count;
+			IUnknown_Release(self->list[self->count]);
+		}
+		release_memory(self->list);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI list_Next(IEnumUnknown *face, ULONG count, IUnknown **out, ULONG *got)
+{
+	held_list *const self = list_of(face);
+	ULONG index = 0;
+	for (; index < count && self->at < self->count; ++index) {
+		out[index] = self->list[self->at++];
+		IUnknown_AddRef(out[index]);
+	}
+	if (got)
+		*got = index;
+	return index == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_Skip(IEnumUnknown *face, ULONG count)
+{
+	held_list *const self = list_of(face);
+	const ULONG left = self->count - self->at;
+	self->at += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_Reset(IEnumUnknown *face)
+{
+	list_of(face)->at = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_Clone(IEnumUnknown *face, IEnumUnknown **out) { return *out = NULL, E_NOTIMPL; }
+
+static IEnumUnknownVtbl list_methods = {list_QueryInterface, list_AddRef, list_Release, list_Next, list_Skip, list_Reset, list_Clone};
