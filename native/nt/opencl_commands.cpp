@@ -89,3 +89,91 @@ void copy_image(Parameters &given)
 	const auto event_at = given.pointer();
 	enqueue(given, "clEnqueueCopyImage", list, event_at, queue, from, to, at(from_origin.data()), at(to_origin.data()), at(region.data()));
 }
+
+void image_to_buffer(Parameters &given)
+{
+	const auto queue = given.object(Kind::queue), image = given.object(Kind::memory), buffer = given.object(Kind::memory);
+	const auto origin = given.sizes(3), region = given.sizes(3);
+	const auto offset = given.size();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	enqueue(given, "clEnqueueCopyImageToBuffer", list, event_at, queue, image, buffer, at(origin.data()), at(region.data()), offset);
+}
+
+void buffer_to_image(Parameters &given)
+{
+	const auto queue = given.object(Kind::queue), buffer = given.object(Kind::memory), image = given.object(Kind::memory);
+	const auto offset = given.size();
+	const auto origin = given.sizes(3), region = given.sizes(3);
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	enqueue(given, "clEnqueueCopyBufferToImage", list, event_at, queue, buffer, image, offset, at(origin.data()), at(region.data()));
+}
+
+void migrate(Parameters &given)
+{
+	const auto queue = given.object(Kind::queue);
+	const auto count = given.number();
+	const auto objects = given.objects(count, Kind::memory, invalid_value);
+	const auto flags = given.wide();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	enqueue(given, "clEnqueueMigrateMemObjects", list, event_at, queue, count, at(objects.data()), flags);
+}
+
+void mark(Parameters &given, const char *name)
+{
+	const auto queue = given.object(Kind::queue);
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	enqueue(given, name, list, event_at, queue);
+}
+
+void wait_for_events(Parameters &given)
+{
+	const auto count = given.number();
+	const auto list = given.objects(count, Kind::event, invalid_event);
+	if (given.refused || !count)
+		return given.done(given.refused ? given.refused : invalid_value);
+	given.done(given.state.wait(given.call, list));
+}
+
+void finish(Parameters &given)
+{
+	auto &state = given.state;
+	const auto queue = given.object(Kind::queue);
+	if (given.refused)
+		return given.done(given.refused);
+	const auto error = state.aside([&state, queue] { return state.library.status("clFinish", queue); });
+	state.settle(given.call);
+	given.done(error);
+}
+
+void create_queue(Parameters &given)
+{
+	const auto context = given.object(Kind::context), device = given.object(Kind::device);
+	const auto properties = given.wide();
+	const auto error_at = given.pointer();
+	int32_t error = given.refused;
+	const auto queue = error ? 0 : given.state.library.make("clCreateCommandQueue", error, context, device, properties);
+	given.made(queue, Kind::queue, error_at, error);
+}
+
+void create_queue_with_properties(Parameters &given)
+{
+	const auto context = given.object(Kind::context), device = given.object(Kind::device);
+	const auto properties = given.pointer(), error_at = given.pointer();
+	std::vector<uint64_t> list;
+	// The names and values are of 64 bits in both widths.
+	for (uint64_t place = properties; place && list.size() < 32; place += 16) {
+		list.push_back(given.call.load<uint64_t>(place));
+		if (!list.back())
+			break;
+		list.push_back(given.call.load<uint64_t>(place + 8));
+	}
+	int32_t error = given.refused;
+	const auto queue = error ? 0 : given.state.library.make("clCreateCommandQueueWithProperties", error, context, device, properties ? at(list.data()) : 0);
+	given.made(queue, Kind::queue, error_at, error);
+}
+
+// ---- what a program hears of an event ----
