@@ -261,3 +261,93 @@ int device_asks(const Device *device, WORD capability, void *out)
 }
 
 /* ---- the lists of a printer's papers and trays ---- */
+
+static void *entries(const Device *device, WORD capability, SIZE_T size, int *count)
+{
+	*count = device_asks(device, capability, NULL);
+	void *made = *count ? ALLOC(*count * size) : NULL;
+	if (made)
+		*count = device_asks(device, capability, made);
+	else
+		*count = 0;
+	return made;
+}
+
+SIZE device_paper(const Device *device)
+{
+	const DEVMODEW *mode = device->mode;
+	SIZE paper = {2100, 2970};
+	int count, places;
+	WORD *numbers = entries(device, DC_PAPERS, sizeof *numbers, &count);
+	POINT *sizes = entries(device, DC_PAPERSIZE, sizeof *sizes, &places);
+	for (int index = 0; numbers && sizes && index < count && index < places; ++index)
+		if (numbers[index] == mode->dmPaperSize)
+			paper = (SIZE){sizes[index].x, sizes[index].y};
+	if (numbers)
+		FREE(numbers);
+	if (sizes)
+		FREE(sizes);
+	if (mode->dmFields & DM_PAPERWIDTH && mode->dmPaperWidth > 0)
+		paper.cx = mode->dmPaperWidth;
+	if (mode->dmFields & DM_PAPERLENGTH && mode->dmPaperLength > 0)
+		paper.cy = mode->dmPaperLength;
+	return mode->dmFields & DM_ORIENTATION && mode->dmOrientation == DMORIENT_LANDSCAPE ? (SIZE){paper.cy, paper.cx} : paper;
+}
+
+static void fill_list(HWND list, const Device *device, WORD names, int length, WORD numbers, int chosen)
+{
+	int count, places;
+	WCHAR *texts = entries(device, names, (SIZE_T)length * sizeof *texts, &count);
+	WORD *values = entries(device, numbers, sizeof *values, &places);
+	SendMessageW(list, CB_RESETCONTENT, 0, 0);
+	for (int index = 0; texts && values && index < count && index < places; ++index) {
+		WCHAR name[PAPER_NAME + 1];
+		/* A name that fills its place has no end of its own. */
+		lstrcpynW(name, texts + index * length, length + 1);
+		const LRESULT place = SendMessageW(list, CB_ADDSTRING, 0, (LPARAM)name);
+		SendMessageW(list, CB_SETITEMDATA, (WPARAM)place, values[index]);
+	}
+	for (int index = (int)SendMessageW(list, CB_GETCOUNT, 0, 0) - 1; index >= 0; --index)
+		if (!index || SendMessageW(list, CB_GETITEMDATA, (WPARAM)index, 0) == chosen) {
+			SendMessageW(list, CB_SETCURSEL, (WPARAM)index, 0);
+			break;
+		}
+	if (texts)
+		FREE(texts);
+	if (values)
+		FREE(values);
+}
+
+static int taken(HWND list)
+{
+	const LRESULT place = SendMessageW(list, CB_GETCURSEL, 0, 0);
+	return place < 0 ? -1 : (int)SendMessageW(list, CB_GETITEMDATA, (WPARAM)place, 0);
+}
+
+void fill_papers(HWND list, const Device *device) { fill_list(list, device, DC_PAPERNAMES, PAPER_NAME, DC_PAPERS, device->mode->dmPaperSize); }
+void fill_trays(HWND list, const Device *device) { fill_list(list, device, DC_BINNAMES, TRAY_NAME, DC_BINS, device->mode->dmDefaultSource); }
+
+void take_paper(HWND list, Device *device)
+{
+	const int number = taken(list);
+	if (number < 0 || (device->mode->dmPaperSize == number && device->mode->dmFields & DM_PAPERSIZE))
+		return;
+	device->mode->dmPaperSize = (short)number;
+	/* A size told in numbers was that of the paper before. */
+	device->mode->dmFields = (device->mode->dmFields | DM_PAPERSIZE) & ~(DWORD)(DM_PAPERWIDTH | DM_PAPERLENGTH);
+}
+
+void take_tray(HWND list, Device *device)
+{
+	const int number = taken(list);
+	if (number < 0)
+		return;
+	device->mode->dmDefaultSource = (short)number;
+	device->mode->dmFields |= DM_DEFAULTSOURCE;
+}
+
+void set_landscape(Device *device, BOOL landscape)
+{
+	device->mode->dmOrientation = landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+	device->mode->dmFields |= DM_ORIENTATION;
+}
