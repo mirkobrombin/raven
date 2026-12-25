@@ -10282,7 +10282,43 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
                         set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
                             SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
-                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width})
+                            ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
+                    endforeach()
+                endforeach()
+                # The helper libraries of Direct3D and its effects, on a device of the Direct3D the tests of graphics use.
+                set(d3dx9_test_source d3dx9_client.c)
+                set(d3dx9_test_libraries -ld3dx9_43 -ld3d9 -lgdi32)
+                set(d3dx9_test_needs d3d9)
+                foreach(version 10 11)
+                    set(d3dx${version}_test_source d3dx11_client.c)
+                    set(d3dx${version}_test_needs d3d11)
+                    set(d3dx${version}_test_flags -DDIRECT3D=${version})
+                endforeach()
+                set(d3dx10_test_libraries -ld3dx10_43 -lole32)
+                set(d3dx11_test_libraries -ld3dx11_43 -ld3d11 -lole32)
+                set(d3d10_effect_test_source d3d10_effect_client.c)
+                set(d3d10_effect_test_libraries -ld3d10)
+                set(d3d10_effect_test_needs d3d10core)
+                foreach(client d3dx9 d3dx10 d3dx11 d3d10_effect)
+                    foreach(width 64 32)
+                        set(client_direct3d ${RAVEN_DXVK_PE${width}_DIR})
+                        if(client_direct3d AND EXISTS ${client_direct3d}/${${client}_test_needs}.dll)
+                            set(client_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width} RAVEN_D3D_DIRECTORY=${client_direct3d})
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND client_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                            file(GLOB client_headers CONFIGURE_DEPENDS ${LOADER_SOURCES}/measured_lines.h ${LOADER_SOURCES}/${client}_answers.inc)
+                            add_custom_command(OUTPUT ${client_program}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin ${${client}_test_flags}
+                                    -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${client_program}
+                                    ${LOADER_SOURCES}/${${client}_test_source} ${help_sources}/raven-dwrite/crt.c ${${client}_test_libraries} -luser32 -luuid -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/${${client}_test_source} ${client_headers} ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                            add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                            add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=240000 ${client_program})
+                            set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
+                                ENVIRONMENT "${client_environment}")
+                        endif()
                     endforeach()
                 endforeach()
                 # The tools setups run, through the command line they give: services, access lists, the firewall, tasks and compressed files.
@@ -10369,7 +10405,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
                     ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c ${xaudio2_source}/xapo.c ${xaudio2_source}/meter.c
-                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c)
+                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c ${xaudio2_source}/older.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
