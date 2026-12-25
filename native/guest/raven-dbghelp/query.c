@@ -534,3 +534,98 @@ static BOOL tell(const visit *by, const found *at)
 	default: return ((PSYM_ENUMSYMBOLS_CALLBACKW)by->callback)(wide, (ULONG)address, at->one->size, by->context);
 	}
 }
+
+static BOOL visit_symbols(HANDLE process, DWORD64 base, const char *mask, DWORD tag, const visit *by)
+{
+	char modules[256] = "";
+	const char *mark = mask ? mask : "*";
+	BOOL wanted = TRUE;
+	lock_symbols();
+	session *of = session_of(process);
+	if (!of) {
+		unlock_symbols();
+		return FALSE;
+	}
+	for (const char *at = mark; !base && *at; ++at)
+		if (*at == '!') {
+			copy_text(modules, (size_t)(at - mark) + 1 < sizeof modules ? (size_t)(at - mark) + 1 : sizeof modules, mark);
+			mark = at + 1;
+			break;
+		}
+	if (!base && !modules[0] && !(base = of->scope)) {
+		unlock_symbols();
+		return set_error(ERROR_SCOPE_NOT_FOUND);
+	}
+	for (module *in = of->modules, *next; in && wanted; in = next) {
+		char own[128], given[128];
+		next = in->next;
+		to_ansi(own, sizeof own, in->name);
+		to_ansi(given, sizeof given, in->given_name);
+		if (base ? base < in->base || base - in->base >= in->size : !match_text(own, modules, 0) && !(*given && match_text(given, modules, 0)))
+			continue;
+		load_symbols(of, in);
+		for (DWORD i = 0; i < in->symbols.count && wanted; ++i) {
+			char text[1024];
+			const found at = {in, (const symbol *)in->symbols.items + i};
+			if (wanted_kind(at.one) && (!tag || at.one->tag == tag) && match_text(shown(at.one, text, sizeof text), *mark ? mark : "*", !(symbol_options & SYMOPT_CASE_INSENSITIVE)))
+				wanted = tell(by, &at);
+		}
+	}
+	unlock_symbols();
+	return TRUE;
+}
+
+static BOOL visit_wide(HANDLE process, DWORD64 base, const WCHAR *mask, DWORD tag, const visit *by)
+{
+	char narrow[1024];
+	if (mask)
+		to_ansi(narrow, sizeof narrow, mask);
+	return visit_symbols(process, base, mask ? narrow : NULL, tag, by);
+}
+
+API(BOOL) SymEnumSymbols(HANDLE process, ULONG64 base, PCSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context)
+{
+	return visit_symbols(process, base, mask, 0, &(visit){BY_INFO, callback, context});
+}
+
+API(BOOL) SymEnumSymbolsW(HANDLE process, ULONG64 base, PCWSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context)
+{
+	return visit_wide(process, base, mask, 0, &(visit){BY_INFO_WIDE, callback, context});
+}
+
+API(BOOL) SymEnumSymbolsEx(HANDLE process, ULONG64 base, PCSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context, DWORD options)
+{
+	return SymEnumSymbols(process, base, mask, callback, context);
+}
+
+API(BOOL) SymEnumSymbolsExW(HANDLE process, ULONG64 base, PCWSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context, DWORD options)
+{
+	return SymEnumSymbolsW(process, base, mask, callback, context);
+}
+
+API(BOOL) SymEnumSym(HANDLE process, ULONG64 base, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context) { return SymEnumSymbols(process, base, NULL, callback, context); }
+
+API(BOOL) SymEnumerateSymbols64(HANDLE process, DWORD64 base, PSYM_ENUMSYMBOLS_CALLBACK64 callback, PVOID context)
+{
+	return visit_symbols(process, base, NULL, 0, &(visit){BY_NAME, callback, context});
+}
+
+API(BOOL) SymEnumerateSymbolsW64(HANDLE process, DWORD64 base, PSYM_ENUMSYMBOLS_CALLBACK64W callback, PVOID context)
+{
+	return visit_symbols(process, base, NULL, 0, &(visit){BY_NAME_WIDE, callback, context});
+}
+
+API(BOOL) SymEnumerateSymbols(HANDLE process, DWORD base, PSYM_ENUMSYMBOLS_CALLBACK callback, PVOID context)
+{
+	return visit_symbols(process, base, NULL, 0, &(visit){BY_NAME32, callback, context});
+}
+
+API(BOOL) SymEnumerateSymbolsW(HANDLE process, DWORD base, PSYM_ENUMSYMBOLS_CALLBACKW callback, PVOID context)
+{
+	return visit_symbols(process, base, NULL, 0, &(visit){BY_NAME32_WIDE, callback, context});
+}
+
+API(BOOL) SymSearch(HANDLE process, ULONG64 base, DWORD index, DWORD tag, PCSTR mask, DWORD64 address, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context, DWORD options)
+{
+	return visit_symbols(process, address ? address : base, mask, tag, &(visit){BY_INFO, callback, context});
+}
