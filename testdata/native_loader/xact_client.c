@@ -526,3 +526,45 @@ static void test_waves(xact_engine_face *engine)
 	/* A wave without a bank. */
 	const xact_entry entry = {2400 << 4, wave_formats[WAVE_MONO], {0, 4800}, {0, 0}};
 	spare.size = 0;
+	put_samples(&spare, WAVE_MONO);
+	work(engine, 0);
+	heard_count = 0;
+	wave = NULL;
+	note("of memory: %08x", CALL(engine, wave_of_memory, 0, entry, NULL, spare.data, 0, 0, &wave));
+	if (wave) {
+		note(" %x", state_of_wave(wave));
+		memset(&about, 0xcc, sizeof about);
+		note(" about %08x", CALL(wave, properties, &about));
+		note(" %08x %d %d+%d %d", about.wave.format, about.wave.duration, about.wave.loop.offset, about.wave.loop.length, about.wave.streaming);
+		note(" play %08x", CALL(wave, play));
+		note(" %x", wait_for_wave(engine, wave, XACT_STOPPED));
+		note(" gone %08x", CALL(wave, destroy));
+	}
+	note("\n");
+	show_heard("of memory");
+	CALL(bank, prepare, WAVE_MONO, 0, 0, 0, &wave);
+	work(engine, 0);
+	heard_count = 0;
+	note("bank with a wave: %08x\n", CALL(bank, destroy));
+	show_heard("gone together");
+	CALL(engine, unwant_notice, NULL);
+}
+
+/* ---- cues ---- */
+
+static void show_cue(xact_cue_face *cue)
+{
+	xact_cue_instance_properties *about = NULL;
+	note("about: %08x", CALL(cue, properties, &about));
+	if (about) {
+		note(" %x '%s' %d %d %d %d %d", about->attributes, about->cue.name, about->cue.interactive, about->cue.variable, about->cue.variations, about->cue.limit, about->cue.instances);
+		note(" choice %d %d %08x %08x %d", about->variation.index, about->variation.weight, *(UINT32 *)&about->variation.low, *(UINT32 *)&about->variation.high, about->variation.linger);
+		note(" sound %d %d %d %08x %d", about->sound.category, about->sound.priority, about->sound.pitch, *(UINT32 *)&about->sound.volume, about->sound.count);
+		for (int at = 0; at < about->sound.count && at < 4; ++at) {
+			const xact_track_properties *const track = about->sound.tracks + at;
+			note(" track %d %d %d %d %d", track->duration, track->variations, track->channels, track->variation, track->loops);
+		}
+		CoTaskMemFree(about);
+	}
+	note("\n");
+}
