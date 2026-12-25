@@ -1308,6 +1308,7 @@
         "native/guest/raven-small/msdmo.c",
         "native/guest/raven-small/mssip32.def",
         "native/guest/raven-small/netutils.def",
+        "native/guest/raven-small/newdev.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
