@@ -136,7 +136,7 @@ static void make_voice_tables(void)
 /* ---- the engine ---- */
 
 typedef struct older_device {
-	WCHAR id[256], name[256];
+	WCHAR id[OUTPUT_TEXT], name[OUTPUT_TEXT];
 	UINT32 role;
 	WAVEFORMATEXTENSIBLE format;
 } older_device;
@@ -182,39 +182,52 @@ static void copy_text(WCHAR *to, const WCHAR *from, UINT32 size)
 	to[index] = 0;
 }
 
-static HRESULT WINAPI older_device_details(void *iface, UINT32 index, older_device *out)
+BOOL default_output(WCHAR *id, WCHAR *name, WAVEFORMATEXTENSIBLE *format)
 {
-	IMMDevice *device;
+	IMMDevice *const device = default_device();
 	IAudioClient *client;
 	IPropertyStore *properties;
-	PROPVARIANT name = {.vt = VT_EMPTY};
-	WAVEFORMATEX *format;
-	WCHAR *id;
-	if (!out)
-		return E_INVALIDARG;
-	if (index || !(device = default_device()))
-		return XAUDIO2_E_INVALID_CALL;
-	memset(out, 0, sizeof *out);
-	out->role = EVERY_ROLE;
-	if (SUCCEEDED(IMMDevice_GetId(device, &id))) {
-		copy_text(out->id, id, ARRAYSIZE(out->id));
-		CoTaskMemFree(id);
+	PROPVARIANT value = {.vt = VT_EMPTY};
+	WAVEFORMATEX *mixed;
+	WCHAR *text;
+	if (!device)
+		return FALSE;
+	if (id) {
+		*id = 0;
+		if (SUCCEEDED(IMMDevice_GetId(device, &text))) {
+			copy_text(id, text, OUTPUT_TEXT);
+			CoTaskMemFree(text);
+		}
 	}
-	if (SUCCEEDED(IMMDevice_OpenPropertyStore(device, STGM_READ, &properties))) {
-		if (SUCCEEDED(IPropertyStore_GetValue(properties, &PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
-			copy_text(out->name, name.pwszVal, ARRAYSIZE(out->name));
-		PropVariantClear(&name);
-		IPropertyStore_Release(properties);
+	if (name) {
+		*name = 0;
+		if (SUCCEEDED(IMMDevice_OpenPropertyStore(device, STGM_READ, &properties))) {
+			if (SUCCEEDED(IPropertyStore_GetValue(properties, &PKEY_Device_FriendlyName, &value)) && value.vt == VT_LPWSTR)
+				copy_text(name, value.pwszVal, OUTPUT_TEXT);
+			PropVariantClear(&value);
+			IPropertyStore_Release(properties);
+		}
 	}
-	if (SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&client))) {
-		if (SUCCEEDED(IAudioClient_GetMixFormat(client, &format))) {
-			const UINT32 size = sizeof *format + format->cbSize;
-			memcpy(&out->format, format, size < sizeof out->format ? size : sizeof out->format);
-			CoTaskMemFree(format);
+	if (format && SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&client))) {
+		if (SUCCEEDED(IAudioClient_GetMixFormat(client, &mixed))) {
+			const UINT32 size = sizeof *mixed + mixed->cbSize;
+			memcpy(format, mixed, size < sizeof *format ? size : sizeof *format);
+			CoTaskMemFree(mixed);
 		}
 		IAudioClient_Release(client);
 	}
 	IMMDevice_Release(device);
+	return TRUE;
+}
+
+static HRESULT WINAPI older_device_details(void *iface, UINT32 index, older_device *out)
+{
+	older_device made = {.role = EVERY_ROLE};
+	if (!out)
+		return E_INVALIDARG;
+	if (index || !default_output(made.id, made.name, &made.format))
+		return XAUDIO2_E_INVALID_CALL;
+	*out = made;
 	return S_OK;
 }
 
@@ -279,6 +292,12 @@ static void WINAPI older_debug(void *iface, const XAUDIO2_DEBUG_CONFIGURATION *c
 static const void *const older_methods[] = {older_query, older_add, older_release, older_device_count, older_device_details,
 	older_initialize, older_register, older_unregister, older_source, older_submix, older_mastering, older_start, older_stop, older_commit,
 	older_performance, older_debug};
+
+engine *engine_given(void *iface)
+{
+	const void *const methods = *(const void *const *)iface;
+	return methods == older_methods ? from_older(iface) : methods == &engine_vtbl ? engine_from(iface) : NULL;
+}
 
 /* ---- classes ---- */
 
