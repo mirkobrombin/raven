@@ -486,3 +486,100 @@ static void add_inner(const node *script, builder *into)
 		if (child->type == NODE_TEXT)
 			add_text(into, child->text);
 }
+
+static void run_one(document *page, node *script)
+{
+	const WCHAR *const source = attribute_of(script, L"src"), *const language = language_of(script);
+	node *const outer = page->writing;
+	builder kept = page->written;
+	WCHAR *text = NULL;
+	if (!engine_of(language))
+		return;
+	if (source && *source) {
+		WCHAR *const address = join_address(page, source), *kind = NULL;
+		DWORD size = 0;
+		BYTE *const bytes = address ? fetch(address, &size, &kind) : NULL;
+		if (bytes)
+			text = decode_text(bytes, size, kind, NULL);
+		release_memory(bytes);
+		release_memory(kind);
+		release_memory(address);
+	} else {
+		builder own = {0};
+		add_inner(script, &own);
+		text = own.text;
+	}
+	if (!text)
+		return;
+	ZeroMemory(&page->written, sizeof page->written);
+	page->writing = script;
+	run_script(page, language, text, 0);
+	release_memory(text);
+	/* What the script wrote comes after it, and its scripts run next. */
+	if (page->written.text && page->writing == script && script->parent)
+		parse_into(script->parent, script->next, page->written.text, FALSE);
+	release_memory(page->written.text);
+	page->written = kept;
+	page->writing = outer;
+}
+
+static BOOL is_waiting(const node *one) { return is_tag(one, L"script") && !one->ready && !attribute_of(one, L"for"); }
+
+void run_scripts(document *page, node *top)
+{
+	BOOL deferred;
+	object_add(&top->base);
+	/* The page may be another after each script, so the search begins anew. */
+	for (deferred = FALSE; deferred <= TRUE; ++deferred)
+		for (;;) {
+			node *one = top;
+			while (one && !(is_waiting(one) && (deferred || !attribute_of(one, L"defer"))))
+				one = node_after(one, top);
+			if (!one || page->closing)
+				break;
+			one->ready = TRUE;
+			object_add(&one->base);
+			run_one(page, one);
+			object_drop(&one->base);
+		}
+	if (!page->loading) {
+		bind_scripts(page);
+		start_parts(page, top);
+	}
+	object_drop(&top->base);
+}
+
+void bind_scripts(document *page)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		const WCHAR *const owner = is_tag(one, L"script") && !one->ready ? attribute_of(one, L"for") : NULL;
+		const WCHAR *const event = owner ? attribute_of(one, L"event") : NULL;
+		object *target;
+		node *found = NULL;
+		if (!event)
+			continue;
+		if (!lstrcmpiW(owner, L"window"))
+			target = &page->view->base;
+		else if (!lstrcmpiW(owner, L"document"))
+			target = &page->base.base;
+		else if ((found = find_by_id(page, owner, TRUE)))
+			target = &found->base;
+		else
+			continue;
+		one->ready = TRUE;
+		{
+			WCHAR *const name = copy_part(event, StrCSpnW(event, L"( "));
+			builder text = {0};
+			IDispatch *call;
+			add_inner(one, &text);
+			call = text.text && name ? compile_handler(page, found, language_of(one), text.text) : NULL;
+			if (call) {
+				add_listener(target, name, call);
+				IDispatch_Release(call);
+			}
+			release_memory(text.text);
+			release_memory(name);
+		}
+	}
+}
