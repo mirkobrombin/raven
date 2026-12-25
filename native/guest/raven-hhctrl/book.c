@@ -80,3 +80,87 @@ void split_name(const WCHAR *name, WCHAR **file, WCHAR **topic, WCHAR **window)
 }
 
 /* ---- reading it ---- */
+
+char *read_part(const book *one, const WCHAR *name, DWORD *size)
+{
+	WCHAR *const own = copy_text(name + (*name == '/' || *name == '\\')), *at = own;
+	IStorage *folder = one->storage;
+	IStream *stream = NULL;
+	STATSTG about;
+	char *made = NULL;
+	ULONG got = 0;
+	if (size)
+		*size = 0;
+	if (!own)
+		return NULL;
+	IStorage_AddRef(folder);
+	while (folder) {
+		WCHAR *const slash = at + StrCSpnW(at, L"/\\");
+		IStorage *next = NULL;
+		if (!*slash)
+			break;
+		*slash = 0;
+		if (FAILED(IStorage_OpenStorage(folder, at, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &next)))
+			next = NULL;
+		IStorage_Release(folder);
+		folder = next;
+		at = slash + 1;
+	}
+	if (folder) {
+		if (FAILED(IStorage_OpenStream(folder, at, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, 0, &stream)))
+			stream = NULL;
+		IStorage_Release(folder);
+	}
+	release_memory(own);
+	if (!stream)
+		return NULL;
+	if (SUCCEEDED(IStream_Stat(stream, &about, STATFLAG_NONAME)) && !about.cbSize.HighPart && about.cbSize.LowPart < 0x10000000 &&
+		(made = allocate(about.cbSize.LowPart + 2))) {
+		IStream_Read(stream, made, about.cbSize.LowPart, &got);
+		made[got] = 0;
+		if (size)
+			*size = got;
+	}
+	IStream_Release(stream);
+	return made;
+}
+
+static DWORD number_at(const char *bytes, DWORD at)
+{
+	DWORD value;
+	CopyMemory(&value, bytes + at, sizeof value);
+	return value;
+}
+
+static WORD word_at(const char *bytes, DWORD at)
+{
+	WORD value;
+	CopyMemory(&value, bytes + at, sizeof value);
+	return value;
+}
+
+/* The numbered values of the book: where its parts are and in which language. */
+static void read_settings(book *one)
+{
+	DWORD size, at, pass;
+	char *const bytes = read_part(one, L"#SYSTEM", &size);
+	if (!bytes)
+		return;
+	for (pass = 0; pass < 2; ++pass)
+		for (at = 4; at + 4 <= size;) {
+			const WORD code = word_at(bytes, at), length = word_at(bytes, at + 2);
+			WCHAR **const places[] = {&one->contents, &one->index, &one->home, &one->title, NULL, &one->window};
+			const char *const value = bytes + at + 4;
+			at += 4 + length;
+			if (at > size)
+				break;
+			if (!pass && code == 4 && length >= 4) {
+				WCHAR page[8];
+				if (GetLocaleInfoW(number_at(value, 0), LOCALE_IDEFAULTANSICODEPAGE, page, ARRAYSIZE(page)) && StrToIntW(page))
+					one->code_page = StrToIntW(page);
+			} else if (pass && code < ARRAYSIZE(places) && places[code] && length > 1 && *value && !*places[code]) {
+				*places[code] = widen(value, value[length - 1] ? length : -1, one->code_page);
+			}
+		}
+	release_memory(bytes);
+}
