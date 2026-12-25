@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>running</title>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<style>
+body { margin: 0; background: #ffffff; }
+#square { position: absolute; left: 20px; top: 30px; width: 100px; height: 50px; background-color: #ff0000; }
+.wide { width: 200px; }
+</style>
+<script type="text/javascript">
+var checks = 0, failures = [], order = [];
+function check(got, wanted, what) {
+	++checks;
+	if (got !== wanted)
+		failures.push(what + ": " + got + ", not " + wanted);
+}
+function attempt(what, run) {
+	try {
+		run();
+	} catch (error) {
+		++checks;
+		failures.push(what + " threw " + (error.message || error.description || error));
+	}
+}
+check(document.body, null, "no body while the head is read");
+</script>
+<script type="text/vbscript">
+Dim fromBasic
+fromBasic = "basic" & (20 + 1)
+Function Twice(number)
+	Twice = number * 2
+End Function
+</script>
+<script for="window" event="onload" type="text/javascript">order.push("for");</script>
+</head>
+<body onload="order.push('body')">
+<div id="square"></div>
+<p id="first" class="one two">The <b>first</b> paragraph</p>
+<p id="second" title="tip">Caf&eacute; &#8364; &lt;</p>
+<ul id="list"><li>a<li>b<li>c</ul>
+<table id="table" border="1"><tr><td>1</td><td>2</td></tr><tr><td colspan="2">3</td></tr></table>
+<form id="form" name="form" action="nowhere"><input type="text" name="word" value="hello"><input type="checkbox" name="tick" checked>
+<select name="pick"><option value="x">ex</option><option value="y" selected>why</option></select><textarea name="lines">some
+text</textarea><input type="radio" name="way" value="l"><input type="radio" name="way" value="r" checked></form>
+<button id="button" onclick="order.push('handler:' + this.id)">Press</button>
+<script type="text/javascript">document.write("<span id='written'>writ" + "ten<\/span>");</script>
+<script type="text/javascript">
+attempt("reading", function () {
+	check(document.getElementById("written").innerText, "written", "document.write");
+	check(document.getElementById("first").innerText, "The first paragraph", "innerText");
+	check(document.getElementById("first").innerHTML.toLowerCase(), "the <b>first</b> paragraph", "innerHTML");
+	check(document.getElementById("second").innerText, "Caf\u00e9 \u20ac <", "entities");
+	check(document.getElementById("second").title, "tip", "title of an element");
+	check(document.getElementById("first").className, "one two", "className");
+	check(document.getElementById("first").tagName, "P", "tagName");
+	check(document.getElementsByTagName("li").length, 3, "items");
+	check(document.getElementsByTagName("li")[1].innerText, "b", "the second item");
+	check(document.getElementById("nothing"), null, "what is not there");
+	check(document.all.second.id, "second", "document.all by name");
+	check(document.all("first").id, "first", "document.all called");
+	check(typeof window.external, "object", "external");
+	check(second.id, "second", "an id is a name of the window");
+	check(document.compatMode, "CSS1Compat", "compatMode");
+});
+attempt("changing", function () {
+	var made = document.createElement("div");
+	made.id = "made";
+	made.innerHTML = "<i>x</i><i>y</i>";
+	document.body.appendChild(made);
+	check(made.children.length, 2, "children");
+	check(made.childNodes[1].firstChild.nodeValue, "y", "nodeValue");
+	made.insertBefore(document.createTextNode("text"), made.lastChild);
+	check(made.innerText, "xtexty", "insertBefore");
+	made.removeChild(made.firstChild);
+	check(made.innerText, "texty", "removeChild");
+	made.setAttribute("data-own", "7");
+	check(made.getAttribute("data-own"), "7", "attributes");
+	check(made.parentNode === document.body, true, "the same object each time");
+	made.insertAdjacentHTML("beforeEnd", "<u>z</u>");
+	check(made.lastChild.tagName, "U", "insertAdjacentHTML");
+	made.innerText = "a < b";
+	check(made.innerHTML, "a &lt; b", "innerText is no markup");
+	made.expando = {inner: 5};
+	check(document.getElementById("made").expando.inner, 5, "own properties");
+	document.body.removeChild(made);
+	check(document.getElementById("made"), null, "an element taken out");
+});
+attempt("tables", function () {
+	var table = document.getElementById("table");
+	check(table.rows.length, 2, "rows");
+	check(table.rows[0].cells.length, 2, "cells");
+	check(table.rows[1].cells[0].colSpan, 2, "colSpan");
+	var row = table.insertRow(-1);
+	row.insertCell(0).innerText = "new";
+	check(table.rows[2].cells[0].innerText, "new", "insertRow");
+	table.deleteRow(2);
+	check(table.rows.length, 2, "deleteRow");
