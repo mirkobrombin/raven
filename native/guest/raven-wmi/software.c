@@ -807,3 +807,57 @@ static HRESULT uninstall_product(const class_object *target, const class_object 
 }
 
 static const class_method product_methods[] = {{L"Uninstall", NULL, &result, FALSE, uninstall_product}};
+
+/* The machine was never measured. */
+static void fill_assessment(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	if (!object)
+		return;
+	put_text(object, L"TimeTaken", L"MostRecentAssessment");
+	put_number(object, L"WinSATAssessmentState", 3);
+	for (ULONG i = 0; i < schema->count; i++)
+		if (schema->properties[i].type == CIM_REAL32)
+			put_number(object, schema->properties[i].name, 0);
+	add_instance(list, object);
+}
+
+static void fill_licence(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	WCHAR name[128];
+	if (!object)
+		return;
+	registry_text(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName", name, ARRAYSIZE(name));
+	put_text(object, L"Name", name);
+	/* The application that stands for Windows itself; Raven has no license of it. */
+	put_text(object, L"ApplicationId", L"55c92734-d682-4d71-983e-d6ec3f16059f");
+	put_text(object, L"ID", L"55c92734-d682-4d71-983e-d6ec3f16059f");
+	put_number(object, L"LicenseIsAddon", 0);
+	put_number(object, L"LicenseStatus", 0);
+	add_instance(list, object);
+}
+
+static const class_schema schemas[] = {
+	{L"Win32_Service", PROPERTIES(service), fill_services, PROPERTIES(service_methods)},
+	{L"Win32_SystemDriver", PROPERTIES(service), fill_services, PROPERTIES(service_methods)},
+	{L"Win32_ProcessStartup", PROPERTIES(process_startup), fill_nothing},
+	{L"Win32_UserAccount", PROPERTIES(account), fill_accounts},
+	{L"Win32_SID", PROPERTIES(identity), fill_identities},
+	{L"Win32_UserProfile", PROPERTIES(profile), fill_profiles},
+	{L"Win32_PageFileUsage", PROPERTIES(page_file), fill_page_file},
+	{L"Win32_Printer", PROPERTIES(printer), fill_printers},
+	{L"Win32_QuickFixEngineering", PROPERTIES(hot_fix), fill_nothing},
+	{L"Win32_LocalTime", PROPERTIES(clock), fill_clock},
+	{L"Win32_UTCTime", PROPERTIES(clock), fill_clock},
+	{L"Win32_TimeZone", PROPERTIES(time_zone), fill_time_zone},
+	{L"Win32_Environment", PROPERTIES(environment), fill_environment},
+	{L"Win32_StartupCommand", PROPERTIES(startup), fill_startup},
+	{L"Win32_Product", PROPERTIES(product), fill_products, PROPERTIES(product_methods)},
+	{L"Win32_WinSAT", PROPERTIES(assessment), fill_assessment},
+	{L"SoftwareLicensingProduct", PROPERTIES(licence), fill_licence},
+	{L"AntiVirusProduct", PROPERTIES(protection), fill_nothing, .space = L"SecurityCenter2"},
+	{L"FirewallProduct", PROPERTIES(protection), fill_nothing, .space = L"SecurityCenter2"},
+	{L"AntiSpywareProduct", PROPERTIES(protection), fill_nothing, .space = L"SecurityCenter2"},
+};
+const schema_table software_classes = {PROPERTIES(schemas)};
