@@ -185,3 +185,94 @@ static D3DXHANDLE WINAPI table_constant_by_name(ID3DXConstantTable *iface, D3DXH
 	constant *const parent = known(self, handle);
 	return name && (!handle || parent) ? (D3DXHANDLE)find_name(self, parent, name) : NULL;
 }
+
+static D3DXHANDLE WINAPI table_element(ID3DXConstantTable *iface, D3DXHANDLE handle, UINT index)
+{
+	const constant *const own = known((table *)iface, handle);
+	if (!own || index >= own->desc.Elements)
+		return NULL;
+	return (D3DXHANDLE)(own->elements ? &own->elements[index] : own);
+}
+
+void send_registers(register_run *run)
+{
+	const state_target *const to = &run->target;
+	const float *const numbers = (const float *)run->data;
+	const INT *const integers = (const INT *)run->data;
+	const BOOL *const truths = (const BOOL *)run->data;
+	HRESULT result = D3D_OK;
+	if (!run->count)
+		return;
+#define SEND(call, values) \
+	(to->manager ? run->pixel ? to->manager->lpVtbl->SetPixelShader##call(to->manager, run->first, values, run->count) \
+			: to->manager->lpVtbl->SetVertexShader##call(to->manager, run->first, values, run->count) \
+		: run->pixel ? IDirect3DDevice9_SetPixelShader##call(to->device, run->first, values, run->count) \
+			: IDirect3DDevice9_SetVertexShader##call(to->device, run->first, values, run->count))
+	if (run->set == D3DXRS_FLOAT4)
+		result = SEND(ConstantF, numbers);
+	else if (run->set == D3DXRS_INT4)
+		result = SEND(ConstantI, integers);
+	else if (run->set == D3DXRS_BOOL)
+		result = SEND(ConstantB, truths);
+#undef SEND
+	if (FAILED(result))
+		run->result = result;
+	run->count = 0;
+}
+
+void put_register(register_run *run, D3DXREGISTER_SET set, UINT index, const DWORD *values)
+{
+	if (run->count && (set != run->set || index != run->first + run->count || run->count == COUNT(run->data)))
+		send_registers(run);
+	if (!run->count) {
+		run->set = set;
+		run->first = index;
+	}
+	if (set == D3DXRS_BOOL)
+		((DWORD *)run->data)[run->count++] = *values;
+	else
+		memcpy(run->data[run->count++], values, sizeof *run->data);
+}
+
+/* One scalar, vector or matrix: the registers hold the rows of a matrix or its columns, by the way it was declared. */
+static void set_leaf(register_run *run, const constant *own, const given_values *from, UINT *flat, UINT element)
+{
+	const D3DXCONSTANT_DESC *const desc = &own->desc;
+	const BOOL by_columns = desc->Class == D3DXPC_MATRIX_COLUMNS;
+	const D3DXPARAMETER_TYPE as = desc->RegisterSet == D3DXRS_BOOL ? D3DXPT_BOOL : desc->RegisterSet == D3DXRS_INT4 ? D3DXPT_INT : D3DXPT_FLOAT;
+	const UINT rows = MIN(desc->Rows, 4), columns = MIN(desc->Columns, 4), base = *flat;
+	DWORD values[4][4] = {{0}};
+	UINT given = 0;
+	*flat += rows * columns;
+	for (UINT row = 0; row < rows; ++row)
+		for (UINT column = 0; column < columns; ++column) {
+			scalar value;
+			if (!take_value(from, base + row * columns + column, element, row, column, rows, desc->Type, as, &value))
+				continue;
+			++given;
+			if (as == D3DXPT_BOOL)
+				((DWORD *)values)[row * columns + column] = value.bits;
+			else if (by_columns)
+				values[column][row] = value.bits;
+			else
+				values[row][column] = value.bits;
+		}
+	if (!given)
+		return;
+	const UINT needed = as == D3DXPT_BOOL ? rows * columns : by_columns ? columns : rows;
+	for (UINT index = 0; index < MIN(needed, desc->RegisterCount); ++index)
+		put_register(run, desc->RegisterSet, desc->RegisterIndex + index, as == D3DXPT_BOOL ? (DWORD *)values + index : values[index]);
+}
+
+static void set_node(register_run *run, const constant *own, const given_values *from, UINT *flat, UINT element)
+{
+	if (own->elements) {
+		for (UINT index = 0; index < own->desc.Elements; ++index)
+			set_node(run, &own->elements[index], from, flat, index);
+	} else if (own->desc.Class == D3DXPC_STRUCT) {
+		for (UINT index = 0; index < own->desc.StructMembers; ++index)
+			set_node(run, &own->members[index], from, flat, 0);
+	} else if (own->desc.Class != D3DXPC_OBJECT) {
+		set_leaf(run, own, from, flat, element);
+	}
+}
