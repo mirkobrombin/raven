@@ -1583,6 +1583,44 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 	});
 
 	// ---- device-independent bitmaps ----
+	// SetDIBitsToDevice(dc, x, y, width, height, source x, source y, first row, rows, bits, info, usage): only the corner is a logical
+	// point, and the image keeps its size in pixels. The rows given are a part of the image, counted as they are stored.
+	registry.add("SetDIBitsToDevice", 12, [=, this](ApiCall &call) {
+		guarded(call, 0, [&] {
+			auto &dc = require_dc(call, 0);
+			const auto corner = DeviceMap(dc).point(call.i32(1), call.i32(2));
+			const uint32_t width = call.u32(3), height = call.u32(4), first = call.u32(7), rows = call.u32(8);
+			const int64_t source_x = call.i32(5), source_y = call.i32(6);
+			if (width > 16384 || height > 16384)
+				throw uint32_t(120);
+			if (!rows) {
+				call.ret(0);
+				return;
+			}
+			const auto image = decode_dib(call, call[10], call[9], call.u32(11), rows, nullptr, first);
+			const bool top_down = call.load<int32_t>(call[10] + 8) < 0;
+			Painter painter(objects, dc);
+			for (int64_t row = 0; row < height; ++row) {
+				// A bottom-up image counts its rows from the lowest.
+				const int64_t stored = source_y + (top_down ? row : int64_t(height) - 1 - row);
+				if (stored < first || stored >= int64_t(first) + rows || stored >= image.height)
+					continue;
+				const int64_t line = top_down ? stored : image.height - 1 - stored, y = corner[1] + row + dc.origin_y;
+				for (int64_t column = std::max<int64_t>(0, -source_x); column < width && source_x + column < image.width; ++column) {
+					const uint32_t pixel = image.pixels[size_t(line) * image.width + size_t(source_x + column)];
+					const int64_t x = corner[0] + column + dc.origin_x;
+					if (!painter.plot(x, y, colorref(pixel & 0xffffff)))
+						continue;
+					if (painter.bitmap.dib_section && painter.bitmap.depth == 32 && image.has_alpha)
+						if (auto *target = painter.pixel_pointer(x, y))
+							target[3] = uint8_t(pixel >> 24);
+				}
+			}
+			if (painter.changed())
+				touched(dc);
+			call.ret(std::min(rows, uint32_t(image.height) - first));
+		});
+	});
 	registry.add("StretchDIBits", 13, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
@@ -1928,13 +1966,15 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		registry.add(name, std::strncmp(name, "OpenPrinter2", 12) ? 3 : 4, [wide](ApiCall &call) {
 			if (call[1])
 				call.store_pointer(call[1], 0);
-			if (!call[0])
-				return call.fail(1801, 0);
+			if (!call[1])
+				return call.fail(87, 0);
+			if (!call[0]) {
+				call.store_pointer(call[1], printer_jobs().open({}));
+				return call.ret(1);
+			}
 			const auto wanted = wide ? call.wide(call[0]) : from_utf8(call.narrow(call[0]));
 			for (const auto &printer : sandbox().printers())
 				if (equal_fold(from_utf8(printer.name), wanted)) {
-					if (!call[1])
-						return call.fail(87, 0);
 					call.store_pointer(call[1], printer_jobs().open(printer));
 					return call.ret(1);
 				}
@@ -2172,20 +2212,24 @@ void NativeDesktop::register_image_api(ApiRegistry &registry)
 	registry.add("LoadStringA", 4, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			const int32_t capacity = call.i32(3);
-			if (capacity <= 0 || capacity > 2040) {
+			if (capacity > 0)
+				call.store<uint8_t>(call[2], 0);
+			const auto found = string_resource(call[0], uint16_t(call[1]));
+			// Only a string that is there tells that a room of nothing is no room.
+			if (found && !capacity) {
+				call.ret(UINT32_MAX);
+				return;
+			}
+			if (!found || capacity < 0) {
 				call.ret(0);
 				return;
 			}
-			const uint64_t forwarded[] = {call[0], call[1], page(), uint64_t(capacity)};
-			const auto length = load_string(forwarded);
-			if (!length) {
-				call.ret(0);
-				return;
-			}
-			const auto text = call.wide(page(), size_t(capacity));
-			auto narrow = to_ansi(text, system_ansi_page());
+			auto narrow = to_ansi(call.counted(found->first, found->second), system_ansi_page());
+			// A character of two bytes that does not fit whole is left out.
+			for (auto text = call.counted(found->first, found->second); narrow.size() >= size_t(capacity); narrow = to_ansi(text, system_ansi_page()))
+				text.resize(std::min<size_t>(text.size() - 1, size_t(capacity) - 1));
 			call.put_narrow(call[2], narrow, size_t(capacity));
-			call.ret(std::min<size_t>(narrow.size(), size_t(capacity) - 1));
+			call.ret(narrow.size());
 		});
 	});
 	registry.add("LoadMenuA", 2, [=, this](ApiCall &call) {
