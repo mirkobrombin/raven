@@ -86,3 +86,94 @@ static void say_service(const WCHAR *before, const WCHAR *name, const WCHAR *aft
 	say_text(&text);
 	release(text.data);
 }
+
+static BOOL settle(SC_HANDLE service, DWORD wanted, DWORD pending)
+{
+	SERVICE_STATUS status = {0};
+	for (int turn = 0; turn < 300; ++turn) {
+		if (!QueryServiceStatus(service, &status) || status.dwCurrentState == wanted)
+			break;
+		if (status.dwCurrentState != pending && turn > 3)
+			break;
+		if (turn % 25 == 24)
+			say(L".");
+		Sleep(100);
+	}
+	return status.dwCurrentState == wanted;
+}
+
+static void list_started(SC_HANDLE manager)
+{
+	DWORD size = 0, count = 0, resume = 0;
+	struct Text text = {0};
+	EnumServicesStatusW(manager, SERVICE_WIN32, SERVICE_ACTIVE, NULL, 0, &size, &count, &resume);
+	const DWORD room = size + 1024;
+	ENUM_SERVICE_STATUSW *const rows = allocate(room);
+	resume = 0;
+	if (!EnumServicesStatusW(manager, SERVICE_WIN32, SERVICE_ACTIVE, rows, room, &size, &count, &resume))
+		fail(GetLastError());
+	text_put(&text, L"These Windows services are started:\r\n\r\n");
+	for (DWORD index = 0; index < count; ++index) {
+		text_put(&text, L"   ");
+		text_put(&text, rows[index].lpDisplayName);
+		text_put(&text, L"\r\n");
+	}
+	text_put(&text, L"\r\n");
+	say_text(&text);
+	succeed();
+}
+
+static void start_service(WCHAR *name, WCHAR **given, DWORD count)
+{
+	const SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
+	if (!manager)
+		fail(GetLastError());
+	if (!name)
+		list_started(manager);
+	const SC_HANDLE service = open_service(manager, &name, SERVICE_START | SERVICE_QUERY_STATUS);
+	const WCHAR *const shown = shown_name(manager, name);
+	if (!StartServiceW(service, count, (const WCHAR **)given)) {
+		if (GetLastError() == ERROR_SERVICE_ALREADY_RUNNING) {
+			complain(L"The requested service has already been started.\r\n\r\nMore help is available by typing NET HELPMSG 2182.\r\n\r\n");
+			ExitProcess(2);
+		}
+		fail(GetLastError());
+	}
+	say_service(L"The ", shown, L" service is starting.");
+	if (!settle(service, SERVICE_RUNNING, SERVICE_START_PENDING)) {
+		say_service(L"\r\nThe ", shown, L" service could not be started.\r\n\r\n");
+		ExitProcess(2);
+	}
+	say_service(L"\r\nThe ", shown, L" service was started successfully.\r\n\r\n");
+	ExitProcess(0);
+}
+
+static void control_service(WCHAR *name, DWORD code)
+{
+	const SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+	const BOOL stops = code == SERVICE_CONTROL_STOP, pauses = code == SERVICE_CONTROL_PAUSE;
+	SERVICE_STATUS status;
+	if (!manager)
+		fail(GetLastError());
+	const SC_HANDLE service = open_service(manager, &name, (stops ? SERVICE_STOP : SERVICE_PAUSE_CONTINUE) | SERVICE_QUERY_STATUS);
+	const WCHAR *const shown = shown_name(manager, name);
+	if (!ControlService(service, code, &status)) {
+		if (GetLastError() == ERROR_SERVICE_NOT_ACTIVE) {
+			say_service(L"The ", shown, L" service is not started.\r\n\r\nMore help is available by typing NET HELPMSG 3521.\r\n\r\n");
+			ExitProcess(2);
+		}
+		fail(GetLastError());
+	}
+	if (stops)
+		say_service(L"The ", shown, L" service is stopping.");
+	if (!settle(service, stops ? SERVICE_STOPPED : pauses ? SERVICE_PAUSED : SERVICE_RUNNING,
+			stops ? SERVICE_STOP_PENDING : pauses ? SERVICE_PAUSE_PENDING : SERVICE_CONTINUE_PENDING)) {
+		say_service(L"\r\nThe ", shown, stops ? L" service could not be stopped.\r\n\r\n" : L" service did not answer.\r\n\r\n");
+		ExitProcess(2);
+	}
+	say_service(L"\r\nThe ", shown, stops ? L" service was stopped successfully.\r\n\r\n" : pauses ? L" service was paused successfully.\r\n\r\n" :
+		L" service was continued successfully.\r\n\r\n");
+	ExitProcess(0);
+}
+
+/* ---- users and groups ---- */
