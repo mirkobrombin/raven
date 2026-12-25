@@ -420,3 +420,101 @@ static HRESULT change_style(object *self, const WCHAR *property, const WCHAR *va
 	release_memory(list);
 	return status;
 }
+
+static HRESULT write_style(object *self, const WCHAR *name, VARIANT *value)
+{
+	WCHAR property[64];
+	BSTR text;
+	HRESULT status;
+	css_name(name, property, ARRAYSIZE(property));
+	text = value->vt == VT_NULL ? SysAllocString(L"") : text_of(value);
+	if (*text && takes_length(property) && !text[StrSpnW(text, L"-0123456789.")] && lstrcmpW(text, L"0")) {
+		builder made = {0};
+		add_text(&made, text);
+		add_text(&made, L"px");
+		SysFreeString(text);
+		text = take_string(&made);
+	}
+	status = change_style(self, property, text);
+	SysFreeString(text);
+	return status;
+}
+
+static HRESULT get_css_text(object *self, VARIANT *out)
+{
+	WCHAR *const list = declarations_of(of(self));
+	const HRESULT status = give_text(out, list);
+	release_memory(list);
+	return status;
+}
+
+static HRESULT put_css_text(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	const HRESULT status = put_declarations(of(self), text);
+	SysFreeString(text);
+	return status;
+}
+
+/* A place or size in pixels as a number. */
+static HRESULT get_pixels(object *self, VARIANT *out, const WCHAR *property)
+{
+	WCHAR *const list = declarations_of(of(self)), *const value = style_value(list, property);
+	give_number(out, value ? StrToIntW(value) : 0);
+	release_memory(value);
+	release_memory(list);
+	return S_OK;
+}
+
+static HRESULT put_pixels(object *self, VARIANT *value, const WCHAR *property)
+{
+	WCHAR text[32];
+	wsprintfW(text, L"%dpx", number_of(value, 0));
+	return change_style(self, property, text);
+}
+
+#define PIXELS(name, property) \
+	static HRESULT get_##name(object *self, VARIANT *out) { return get_pixels(self, out, property); } \
+	static HRESULT put_##name(object *self, VARIANT *value) { return put_pixels(self, value, property); }
+PIXELS(pixel_left, L"left")
+PIXELS(pixel_top, L"top")
+PIXELS(pixel_width, L"width")
+PIXELS(pixel_height, L"height")
+PIXELS(pixel_right, L"right")
+PIXELS(pixel_bottom, L"bottom")
+
+/* One word of text-decoration as a switch. */
+static HRESULT get_decoration(object *self, VARIANT *out, const WCHAR *word)
+{
+	WCHAR *const list = declarations_of(of(self)), *const value = style_value(list, L"text-decoration");
+	give_flag(out, value && StrStrIW(value, word));
+	release_memory(value);
+	release_memory(list);
+	return S_OK;
+}
+
+static HRESULT put_decoration(object *self, VARIANT *value, const WCHAR *word)
+{
+	WCHAR *const list = declarations_of(of(self)), *const old = style_value(list, L"text-decoration"), *found = old ? StrStrIW(old, word) : NULL;
+	builder made = {0};
+	HRESULT status = S_OK;
+	if (flag_of(value) != (found != NULL)) {
+		if (found) {
+			add_part(&made, old, (int)(found - old));
+			add_text(&made, found + lstrlenW(word));
+		} else {
+			if (old && lstrcmpiW(old, L"none") && lstrcmpiW(word, L"none")) {
+				add_text(&made, old);
+				add_char(&made, ' ');
+			}
+			add_text(&made, word);
+		}
+		if (made.text)
+			StrTrimW(made.text, L" ");
+		status = change_style(self, L"text-decoration", made.text);
+	}
+	release_memory(made.text);
+	release_memory(old);
+	release_memory(list);
+	return status;
+}
