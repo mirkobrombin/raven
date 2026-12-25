@@ -359,3 +359,97 @@ static HRESULT terminate_process(const class_object *target, const class_object 
 		CloseHandle(process);
 	return answer(out, done ? 0 : error == ERROR_ACCESS_DENIED ? 2 : error == ERROR_INVALID_PARAMETER ? 9 : 8);
 }
+
+static HRESULT create_process(const class_object *target, const class_object *in, class_object *out)
+{
+	const WCHAR *line = text_of(in, L"CommandLine"), *folder = text_of(in, L"CurrentDirectory");
+	const VARIANT *begin = value_of(in, L"ProcessStartupInformation");
+	STARTUPINFOW info = {.cb = sizeof info};
+	PROCESS_INFORMATION made;
+	DWORD flags = 0;
+	IWbemClassObject *how;
+	VARIANT value;
+	if (!line || !*line)
+		return answer(out, 21);
+	if (begin && V_VT(begin) == VT_UNKNOWN && V_UNKNOWN(begin) && SUCCEEDED(IUnknown_QueryInterface(V_UNKNOWN(begin), &object_iid, (void **)&how))) {
+		if (SUCCEEDED(IWbemClassObject_Get(how, L"ShowWindow", 0, &value, NULL, NULL))) {
+			if (V_VT(&value) == VT_I4) {
+				info.dwFlags |= STARTF_USESHOWWINDOW;
+				info.wShowWindow = (WORD)V_I4(&value);
+			}
+			VariantClear(&value);
+		}
+		if (SUCCEEDED(IWbemClassObject_Get(how, L"CreateFlags", 0, &value, NULL, NULL))) {
+			if (V_VT(&value) == VT_I4)
+				flags = V_I4(&value);
+			VariantClear(&value);
+		}
+		IWbemClassObject_Release(how);
+	}
+	/* The function may write to the line it is given. */
+	WCHAR *copy = wmi_copy(line, -1);
+	if (!copy)
+		return E_OUTOFMEMORY;
+	const BOOL done = CreateProcessW(NULL, copy, NULL, NULL, FALSE, flags, NULL, folder && *folder ? folder : NULL, &info, &made);
+	const DWORD error = done ? 0 : GetLastError();
+	wmi_free(copy);
+	if (!done)
+		return answer(out, error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_DIRECTORY ? 9 : error == ERROR_ACCESS_DENIED ? 2 :
+			error == ERROR_PRIVILEGE_NOT_HELD ? 3 : 8);
+	put_number(out, L"ProcessId", made.dwProcessId);
+	CloseHandle(made.hThread);
+	CloseHandle(made.hProcess);
+	return answer(out, 0);
+}
+
+static const class_property create_in[] = {{L"CommandLine", CIM_STRING}, {L"CurrentDirectory", CIM_STRING}, {L"ProcessStartupInformation", CIM_OBJECT}};
+static const class_property create_out[] = {{L"ProcessId", CIM_UINT32}, {L"ReturnValue", CIM_UINT32}};
+static const class_property owner_out[] = {{L"Domain", CIM_STRING}, {L"ReturnValue", CIM_UINT32}, {L"User", CIM_STRING}};
+static const class_property owner_sid_out[] = {{L"ReturnValue", CIM_UINT32}, {L"Sid", CIM_STRING}};
+static const class_property terminate_in[] = {{L"Reason", CIM_UINT32}};
+static const class_schema created_from = {L"__PARAMETERS", PROPERTIES(create_in)}, created = {L"__PARAMETERS", PROPERTIES(create_out)};
+static const class_schema owner = {L"__PARAMETERS", PROPERTIES(owner_out)}, owner_sid = {L"__PARAMETERS", PROPERTIES(owner_sid_out)};
+static const class_schema reason = {L"__PARAMETERS", PROPERTIES(terminate_in)};
+const class_method process_methods[PROCESS_METHODS] = {
+	{L"Create", &created_from, &created, TRUE, create_process}, {L"Terminate", &reason, &result, FALSE, terminate_process},
+	{L"GetOwner", NULL, &owner, FALSE, get_owner}, {L"GetOwnerSid", NULL, &owner_sid, FALSE, get_owner_sid},
+};
+/* How a process begins, which a program makes one of and gives to Create. */
+static const class_property process_startup[] = {
+	{L"CreateFlags", CIM_UINT32}, {L"EnvironmentVariables", CIM_STRING | CIM_FLAG_ARRAY}, {L"ErrorMode", CIM_UINT16}, {L"FillAttribute", CIM_UINT32},
+	{L"PriorityClass", CIM_UINT32}, {L"ShowWindow", CIM_UINT16}, {L"Title", CIM_STRING}, {L"WinstationDesktop", CIM_STRING}, {L"X", CIM_UINT32},
+	{L"XCountChars", CIM_UINT32}, {L"XSize", CIM_UINT32}, {L"Y", CIM_UINT32}, {L"YCountChars", CIM_UINT32}, {L"YSize", CIM_UINT32},
+};
+
+/* ---- accounts ---- */
+
+static void fill_accounts(const class_schema *schema, instance_list *list)
+{
+	TOKEN_USER *user = process_user(GetCurrentProcessId());
+	account_name name;
+	WCHAR text[520], *sid;
+	class_object *object;
+	if (user && name_account(user->User.Sid, &name) && (object = make_object(schema, TRUE))) {
+		wsprintfW(text, L"%s\\%s", name.domain, name.user);
+		put_text(object, L"Caption", text);
+		put_text(object, L"Name", name.user);
+		put_text(object, L"FullName", name.user);
+		put_text(object, L"Domain", name.domain);
+		put_text(object, L"Description", L"");
+		put_text(object, L"Status", L"OK");
+		if (ConvertSidToStringSidW(user->User.Sid, &sid)) {
+			put_text(object, L"SID", sid);
+			LocalFree(sid);
+		}
+		put_number(object, L"SIDType", name.kind);
+		put_number(object, L"AccountType", 512);
+		put_number(object, L"LocalAccount", 1);
+		put_number(object, L"Disabled", 0);
+		put_number(object, L"Lockout", 0);
+		put_number(object, L"PasswordChangeable", 1);
+		put_number(object, L"PasswordExpires", 0);
+		put_number(object, L"PasswordRequired", 0);
+		add_instance(list, object);
+	}
+	wmi_free(user);
+}
