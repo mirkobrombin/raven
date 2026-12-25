@@ -612,6 +612,85 @@ static void carry_out(mci_view *view, int command)
 	}
 }
 
+/* The film follows the thumb, and goes on from where it is let go. */
+static void drag(mci_view *view, UINT code)
+{
+	const LONG place = (LONG)SendMessageW(view->slider, TBM_GETPOS, 0, 0);
+	if (code == TB_ENDTRACK)
+	{
+		const BOOL played = view->dragging == 2;
+		view->dragging = FALSE;
+		if (played)
+			play(view, 0, 0, 0);
+		return;
+	}
+	if (!view->dragging)
+		view->dragging = mode_of(view) == MCI_MODE_PLAY ? 2 : TRUE;
+	seek(view, place);
+}
+
+static BOOL press(mci_view *view, WPARAM key)
+{
+	const BOOL control = GetKeyState(VK_CONTROL) < 0;
+	switch (key)
+	{
+	case VK_LEFT: step(view, -1); return TRUE;
+	case VK_RIGHT: step(view, 1); return TRUE;
+	case VK_HOME: seek(view, MCIWND_START); return TRUE;
+	case VK_END: seek(view, MCIWND_END); return TRUE;
+	case VK_ESCAPE: simple(view, MCI_STOP); return TRUE;
+	case VK_SPACE: carry_out(view, COMMAND_PLAY); return TRUE;
+	case '1':
+	case '2':
+	case '3':
+		if (control)
+			carry_out(view, key == '1' ? COMMAND_HALF : key == '2' ? COMMAND_SAME : COMMAND_TWICE);
+		return control;
+	}
+	return FALSE;
+}
+
+static void drop(mci_view *view, WPARAM files)
+{
+	const HMODULE shell = LoadLibraryW(L"shell32.dll");
+	UINT (WINAPI *query)(WPARAM, UINT, WCHAR *, UINT) = shell ? (void *)GetProcAddress(shell, "DragQueryFileW") : NULL;
+	void (WINAPI *finish)(WPARAM) = shell ? (void *)GetProcAddress(shell, "DragFinish") : NULL;
+	WCHAR name[MAX_PATH];
+	if (query && query(files, 0, name, ARRAYSIZE(name)))
+		open_named(view, name, FALSE);
+	if (finish)
+		finish(files);
+}
+
+static void paint(const mci_view *view)
+{
+	PAINTSTRUCT paint;
+	const HDC dc = BeginPaint(view->window, &paint);
+	if (view->device && view->shows)
+	{
+		MCI_DGV_UPDATE_PARMS params = {0};
+		params.hDC = dc;
+		send(view, MCI_UPDATE, MCI_DGV_UPDATE_HDC | MCI_DGV_UPDATE_PAINT, &params);
+	}
+	else
+		FillRect(dc, &paint.rcPaint, GetStockObject(BLACK_BRUSH));
+	EndPaint(view->window, &paint);
+}
+
+/* ---- messages ---- */
+
+/* A text for a program, in as much room as it has. */
+static void give(const WCHAR *text, WPARAM size, void *out, BOOL wide)
+{
+	if (!size || !out)
+		return;
+	if (wide)
+		lstrcpynW(out, text, (int)size);
+	else if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, (int)size, NULL, NULL))
+		((char *)out)[size - 1] = 0;
+}
+}
+
 static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	window_data *data = (window_data *)GetWindowLongPtrW(window, 0);
