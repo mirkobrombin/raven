@@ -433,3 +433,101 @@ static void meshes(void)
 	CALL(adjacency, Release);
 	CHECK(!CALL(sphere, Release) && !CALL(box, Release));
 }
+
+/* A square of two triangles whose corners bend outward. */
+static void surfaces(void)
+{
+	static const struct { float place[3], normal[3], texture[2]; } corners[] = {{{0, 0, 0}, {-0.6f, -0.6f, 0.529f}, {0, 0}}, {{3, 0, 0}, {0.6f, -0.6f, 0.529f}, {1, 0}},
+		{{0, 3, 0}, {-0.6f, 0.6f, 0.529f}, {0, 1}}, {{3, 3, 0}, {0.6f, 0.6f, 0.529f}, {1, 1}}};
+	static const WORD faces[] = {0, 1, 2, 2, 1, 3};
+	static const DWORD adjacency[] = {-1, 1, -1, 0, -1, -1};
+	static const D3DVERTEXELEMENT9 elements[] = {{0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0}, D3DDECL_END()};
+	ID3DXMesh *square, *cut = NULL, *text = NULL;
+	ID3DXBuffer *joined = NULL;
+	IDirect3DVertexBuffer9 *points;
+	GLYPHMETRICSFLOAT glyphs[2];
+	float *place;
+	DWORD face_count, vertex_count;
+	WORD *indices;
+	void *data;
+	NEED(D3DXCreateMeshFVF(2, 4, D3DXMESH_MANAGED, D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1, device, &square) == D3D_OK);
+	CALL(square, LockVertexBuffer, 0, &data);
+	memcpy(data, corners, sizeof corners);
+	CALL(square, UnlockVertexBuffer);
+	CALL(square, LockIndexBuffer, 0, &data);
+	memcpy(data, faces, sizeof faces);
+	CALL(square, UnlockIndexBuffer);
+	if (CHECK(D3DXTessellateNPatches(square, adjacency, 3, FALSE, &cut, &joined) == D3D_OK)) {
+		CHECK(CALL(cut, GetNumFaces) == 18 && CALL(cut, LockVertexBuffer, D3DLOCK_READONLY, (void **)&place) == D3D_OK);
+		CHECK(all_near(&place[4 * 8], (float[]){0.92f, -0.24f, 0.2116f, -0.2f, -0.6f, 0.529f, 0.33333f, 0}, 8));
+		CHECK(all_near(&place[7 * 8], (float[]){0.88f, 0.88f, 0.4232f, -0.2f, -0.2f, 0.529f, 0.33333f, 0.33333f}, 8));
+		CHECK(all_near(&place[15 * 8], (float[]){3.24f, 2.08f, 0.2116f, 0.6f, 0.2f, 0.529f, 1, 0.66667f}, 8));
+		CALL(cut, UnlockVertexBuffer);
+		CALL(cut, LockIndexBuffer, D3DLOCK_READONLY, (void **)&indices);
+		CHECK(!memcmp(&indices[27], (const WORD[]){2, 10, 11, 10, 9, 12, 10, 12, 11}, 18));
+		CALL(cut, UnlockIndexBuffer);
+		const DWORD *const across = CALL(joined, GetBufferPointer);
+		CHECK(across[0] == ~0u && across[1] == 2 && across[3] == ~0u && across[4] == 5 && across[13] == 13 && across[53] == ~0u);
+		CALL(cut, Release);
+		CALL(joined, Release);
+	}
+	CHECK(D3DXTessellateNPatches(square, NULL, 0, FALSE, &cut, NULL) == D3DERR_INVALIDCALL);
+	CALL(square, Release);
+	/* Sixteen control points, whose heights are half the product of their places. */
+	NEED(IDirect3DDevice9_CreateVertexBuffer(device, 16 * 12, 0, 0, D3DPOOL_MANAGED, &points, NULL) == D3D_OK);
+	CALL(points, Lock, 0, 0, (void **)&place, 0);
+	for (UINT index = 0; index < 16; ++index) {
+		const float x = index % 4, y = index / 4;
+		*(D3DXVECTOR3 *)&place[index * 3] = (D3DXVECTOR3){x, y, x * y / 2};
+	}
+	CALL(points, Unlock);
+	static const float segments[] = {2, 2, 2, 2};
+	CHECK(D3DXRectPatchSize(segments, &face_count, &vertex_count) == D3D_OK && face_count == 8 && vertex_count == 9);
+	NEED(D3DXCreateMesh(8, 9, D3DXMESH_MANAGED, elements, device, &cut) == D3D_OK);
+	static const float middle[][3] = {{1.5f, 1.5f, 1.125f}, {1.5f, 1.5f, 1.125f}, {1.5f, 1.5f, 1.125f}}, first[][3] = {{0, 0, 0}, {1, 1, 0.5f}, {1, 1, 0.5f}};
+	for (D3DBASISTYPE basis = D3DBASIS_BEZIER; basis <= D3DBASIS_INTERPOLATE; ++basis) {
+		const D3DRECTPATCH_INFO patch = {0, 0, 4, 4, 4, basis, D3DDEGREE_CUBIC};
+		CHECK(D3DXTessellateRectPatch(points, segments, elements, &patch, cut) == D3D_OK);
+		CALL(cut, LockVertexBuffer, D3DLOCK_READONLY, (void **)&place);
+		CHECK(all_near(place, first[basis], 3) && all_near(&place[12], middle[basis], 3));
+		CALL(cut, UnlockVertexBuffer);
+	}
+	CALL(cut, LockIndexBuffer, D3DLOCK_READONLY, (void **)&indices);
+	CHECK(!memcmp(indices, (const WORD[]){0, 1, 3, 1, 4, 3, 3, 4, 6, 4, 7, 6, 1, 2, 4}, 30));
+	CALL(cut, UnlockIndexBuffer);
+	CALL(cut, Release);
+	NEED(D3DXCreateMesh(4, 6, D3DXMESH_MANAGED, elements, device, &cut) == D3D_OK);
+	/* Ten points in rows of one to four, as far as they are taken from the same buffer. */
+	const D3DTRIPATCH_INFO triangle = {0, 10, D3DBASIS_BEZIER, D3DDEGREE_CUBIC};
+	CHECK(D3DXTessellateTriPatch(points, segments, elements, &triangle, cut) == D3D_OK);
+	CALL(cut, LockVertexBuffer, D3DLOCK_READONLY, (void **)&place);
+	CHECK(all_near(place, (float[]){2, 1, 1}, 3) && all_near(&place[6], (float[]){1, 2, 1}, 3) && all_near(&place[15], (float[]){0, 0, 0}, 3));
+	CALL(cut, UnlockVertexBuffer);
+	CALL(cut, Release);
+	CALL(points, Release);
+	/* A letter has as much of a front as of a back, and its sides look away from it. */
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HFONT font = CreateFontA(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH,
+		"Arial");
+	SelectObject(dc, font);
+	CHECK(D3DXCreateTextA(device, dc, " ", 0.001f, 0.4f, &text, NULL, NULL) == D3DERR_INVALIDCALL);
+	if (CHECK(D3DXCreateTextW(device, dc, L"B8", 0.001f, 0.5f, &text, &joined, glyphs) == D3D_OK)) {
+		float front = 0, back = 0, sides = 0, box = glyphs[0].gmfBlackBoxX * glyphs[0].gmfBlackBoxY + glyphs[1].gmfBlackBoxX * glyphs[1].gmfBlackBoxY;
+		CALL(text, LockVertexBuffer, D3DLOCK_READONLY, (void **)&place);
+		CALL(text, LockIndexBuffer, D3DLOCK_READONLY, (void **)&indices);
+		const DWORD total = CALL(text, GetNumFaces);
+		for (DWORD face = 0; face < total; ++face) {
+			const D3DXVECTOR3 *const a = (void *)&place[indices[face * 3] * 6], *const b = (void *)&place[indices[face * 3 + 1] * 6], *const c = (void *)&place[indices[face * 3 + 2] * 6];
+			D3DXVECTOR3 one, two, across;
+			D3DXVec3Subtract(&one, b, a);
+			D3DXVec3Subtract(&two, c, a);
+			D3DXVec3Cross(&across, &one, &two);
+			const float area = D3DXVec3Dot(&across, a + 1) / 2;
+			CHECK(area > -0.00001f);
+			*(a[1].z > 0.5f ? &back : a[1].z < -0.5f ? &front : &sides) += area;
+		}
+		CHECK(near_to(front, back) && front > box * 0.3f && front < box * 0.8f && sides > 1);
+		CHECK(glyphs[0].gmfCellIncX > 0.4f && glyphs[0].gmfCellIncX < 1 && !glyphs[0].gmfCellIncY);
+		CHECK(CALL(joined, GetBufferSize) == total * 12);
+		CALL(text, UnlockVertexBuffer);
+		CALL(text, UnlockIndexBuffer);
