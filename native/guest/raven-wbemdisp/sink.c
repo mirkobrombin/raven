@@ -160,3 +160,77 @@ typedef struct {
 	sink *self;
 	int index;
 } awaited;
+
+static DWORD WINAPI wait_for_events(void *argument)
+{
+	awaited *const given = argument;
+	sink *const self = given->self;
+	watching *const one = self->watched[given->index];
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	while (take_events(self, one, WATCH_PERIOD))
+		;
+	EnterCriticalSection(&self->lock);
+	self->watched[given->index] = NULL;
+	LeaveCriticalSection(&self->lock);
+	watch_free(self, one);
+	release_memory(given);
+	CoUninitialize();
+	return 0;
+}
+
+static LRESULT CALLBACK sink_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	sink *const self = (sink *)GetWindowLongPtrW(window, GWLP_USERDATA);
+	if (self && (message == TELL || message == WM_TIMER)) {
+		thing_AddRef(self);
+		if (message == WM_TIMER)
+			look_at_all(self);
+		tell_waiting(self);
+		thing_Release(self);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* ---- what the calls give ---- */
+
+static sink *sink_of(IDispatch *face)
+{
+	sink *found = NULL;
+	return face && SUCCEEDED(IDispatch_QueryInterface(face, &IID_ISWbemSink, (void **)&found)) ? found : NULL;
+}
+
+static HRESULT give(IDispatch *face, DISPID what, HRESULT status, IDispatch *object, IDispatch *context)
+{
+	sink *const self = sink_of(face);
+	if (!self)
+		return tell(WBEM_E_INVALID_PARAMETER);
+	put_news(self, what, status, object, context);
+	thing_Release(self);
+	return S_OK;
+}
+
+HRESULT sink_object(IDispatch *face, IDispatch *object, IDispatch *context) { return give(face, OBJECT_READY, S_OK, object, context); }
+HRESULT sink_path(IDispatch *face, IDispatch *path, IDispatch *context) { return give(face, OBJECT_PUT, S_OK, path, context); }
+
+HRESULT sink_done(IDispatch *face, HRESULT status, IDispatch *context)
+{
+	/* The failure is told to the sink, not to the one who called. */
+	SetErrorInfo(0, NULL);
+	return give(face, COMPLETED, status, NULL, context);
+}
+
+HRESULT sink_list(IDispatch *face, HRESULT status, IDispatch *set, IDispatch *context)
+{
+	IDispatch *object;
+	LONG count = 0;
+	int index;
+	if (SUCCEEDED(status) && SUCCEEDED(status = ISWbemObjectSet_get_Count((ISWbemObjectSet *)set, &count)))
+		for (index = 0; index < count && (object = set_at(set, index)); ++index) {
+			sink_object(face, object, context);
+			IDispatch_Release(object);
+		}
+	if (set)
+		IDispatch_Release(set);
+	return sink_done(face, status, context);
+}
