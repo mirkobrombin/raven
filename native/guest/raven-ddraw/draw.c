@@ -372,3 +372,61 @@ static HRESULT WINAPI draw_restore(IDirectDraw7 *self)
 	ANSWER(status);
 }
 static HRESULT WINAPI draw_test(IDirectDraw7 *self) { return DD_OK; }
+
+static HRESULT WINAPI draw_identity(IDirectDraw7 *self, DDDEVICEIDENTIFIER2 *out, DWORD flags)
+{
+	static const GUID id = {0xd7b71e3e, 0x4100, 0x11cf, {0x9a, 0x7e, 0x33, 0xa2, 0x0f, 0xc2, 0xc4, 0x35}};
+	DISPLAY_DEVICEA card = {.cb = sizeof card};
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	/* The seventh version alone has the level of the driver's certificate, at the end. */
+	memset(out, 0, version_of(self) == FACE_7 ? sizeof *out : offsetof(DDDEVICEIDENTIFIER2, dwWHQLLevel));
+	lstrcpynA(out->szDriver, "display.dll", sizeof out->szDriver);
+	if (EnumDisplayDevicesA(NULL, 0, &card, 0)) {
+		lstrcpynA(out->szDescription, card.DeviceString, sizeof out->szDescription);
+		DWORD *const fields[] = {&out->dwVendorId, &out->dwDeviceId, &out->dwSubSysId, &out->dwRevision};
+		/* PCI\VEN_xxxx&DEV_xxxx&SUBSYS_xxxxxxxx&REV_xx */
+		int field = 0;
+		for (const char *at = card.DeviceID; *at && field < (int)ARRAYSIZE(fields); ++at)
+			if (*at == '_') {
+				for (++at; (*at >= '0' && *at <= '9') || (*at >= 'A' && *at <= 'F'); ++at)
+					*fields[field] = *fields[field] << 4 | (DWORD)(*at <= '9' ? *at - '0' : *at - 'A' + 10);
+				++field;
+				--at;
+			}
+	}
+	out->liDriverVersion.QuadPart = ((LONGLONG)MAKELONG(0, 31) << 32) | (DWORD)MAKELONG(1000, 15);
+	out->guidDeviceIdentifier = id;
+	out->guidDeviceIdentifier.Data1 ^= out->dwVendorId << 16 ^ out->dwDeviceId;
+	return DD_OK;
+}
+static HRESULT WINAPI draw_try_modes(IDirectDraw7 *self, SIZE *modes, DWORD count, DWORD flags) { return DDERR_NOTFOUND; }
+static HRESULT WINAPI draw_judge_mode(IDirectDraw7 *self, DWORD flags, DWORD *left) { return DDERR_TESTFINISHED; }
+
+static const IDirectDrawVtbl first_table = {(void *)draw_query, (void *)draw_reference, (void *)draw_release, (void *)draw_compact, (void *)draw_clipper, (void *)draw_palette, (void *)draw_surface,
+	(void *)draw_duplicate, (void *)draw_modes, (void *)draw_surfaces, (void *)draw_to_gdi, (void *)draw_caps, (void *)draw_mode, (void *)draw_codes, (void *)draw_gdi_surface, (void *)draw_frequency,
+	(void *)draw_line, (void *)draw_blank, (void *)draw_initialize, (void *)draw_restore_mode, (void *)draw_level, draw_set_mode_1, (void *)draw_wait};
+/* Each later version adds functions at the end of the one before. */
+static const IDirectDraw7Vtbl later_table = {draw_query, draw_reference, draw_release, draw_compact, draw_clipper, draw_palette, draw_surface, draw_duplicate, draw_modes, draw_surfaces, draw_to_gdi, draw_caps,
+	draw_mode, draw_codes, draw_gdi_surface, draw_frequency, draw_line, draw_blank, draw_initialize, draw_restore_mode, draw_level, draw_set_mode, draw_wait, draw_memory, draw_of_dc, draw_restore, draw_test,
+	draw_identity, draw_try_modes, draw_judge_mode};
+
+HRESULT make_draw(int version, void **out)
+{
+	draw *const made = grab(sizeof *made);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	for (int at = 0; at < FACE_COUNT; ++at)
+		made->faces[at] = (face){at == FACE_1 ? (const void *)&first_table : &later_table, made, 0, at};
+	for (int at = 0; at < DEVICE_COUNT; ++at)
+		made->spaces[at] = (face){space_tables[at], made, 0, at};
+	made->depth = 32;
+	ENTER;
+	made->next = all;
+	all = made;
+	LEAVE;
+	*out = draw_face(made, version);
+	return DD_OK;
+}
+
+HRESULT draw_as(draw *from, REFIID iid, void **out) { return draw_query((IDirectDraw7 *)&from->faces[FACE_1], iid, out); }
