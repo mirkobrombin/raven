@@ -299,3 +299,86 @@ static void copy_film(void)
 }
 
 /* ---- a stream for several filters ---- */
+
+static void several(REFCLSID id, const char *name)
+{
+	ICaptureGraphBuilder2 *builder;
+	IBaseFilter *source = NULL, *tee = NULL, *shown[2] = {NULL, NULL};
+	HRESULT end;
+	make(&CLSID_CaptureGraphBuilder2, &IID_ICaptureGraphBuilder2, &builder);
+	IGraphBuilder *const graph = graph_with(builder, L"film.avi", &source);
+	note("%s %x\n", name, (int)make(id, &IID_IBaseFilter, &tee));
+	if (!tee)
+		return;
+	IGraphBuilder_AddFilter(graph, tee, L"tee");
+	show_pins("alone", tee);
+	note("render %x", (int)ICaptureGraphBuilder2_RenderStream(builder, NULL, NULL, (IUnknown *)source, NULL, tee));
+	for (int at = 0; at < 2; ++at) {
+		CoCreateInstance(&nothing_renderer, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&shown[at]);
+		IGraphBuilder_AddFilter(graph, shown[at], at ? L"second" : L"first");
+		note(" %x", (int)ICaptureGraphBuilder2_RenderStream(builder, NULL, NULL, (IUnknown *)tee, NULL, shown[at]));
+	}
+	note("\n");
+	show_pins("joined", tee);
+	note("run %d", run(graph, &end));
+	note(" %x\n", (int)end);
+	for (int at = 0; at < 2; ++at)
+		IBaseFilter_Release(shown[at]);
+	IBaseFilter_Release(tee);
+	IBaseFilter_Release(source);
+	ICaptureGraphBuilder2_Release(builder);
+	IGraphBuilder_Release(graph);
+}
+
+static void files(void)
+{
+	ICaptureGraphBuilder2 *builder;
+	WIN32_FILE_ATTRIBUTE_DATA about = {0};
+	make(&CLSID_CaptureGraphBuilder2, &IID_ICaptureGraphBuilder2, &builder);
+	DeleteFileW(L"room.bin");
+	note("room %x", (int)ICaptureGraphBuilder2_AllocCapFile(builder, L"room.bin", 70000));
+	GetFileAttributesExW(L"room.bin", GetFileExInfoStandard, &about);
+	note(" %d", (int)about.nFileSizeLow);
+	note(" copy %x", (int)ICaptureGraphBuilder2_CopyCaptureFile(builder, L"film.avi", L"other.avi", FALSE, NULL));
+	note(" none %x", (int)ICaptureGraphBuilder2_CopyCaptureFile(builder, L"nothing.avi", L"other2.avi", FALSE, NULL));
+	note(" file %x\n", (int)ICaptureGraphBuilder2_RenderStream(builder, NULL, NULL, NULL, NULL, NULL));
+	ICaptureGraphBuilder2_Release(builder);
+	static const DWORD rooms[] = {1, 100, 4096, 65536, 70001, 200000, 0};
+	for (int at = 0; at < ARRAYSIZE(rooms); ++at) {
+		DWORD first[4] = {0}, got = 0;
+		DeleteFileW(L"room.bin");
+		make(&CLSID_CaptureGraphBuilder2, &IID_ICaptureGraphBuilder2, &builder);
+		note("room of %d", (int)rooms[at]);
+		note(" %x", (int)ICaptureGraphBuilder2_AllocCapFile(builder, L"room.bin", rooms[at]));
+		GetFileAttributesExW(L"room.bin", GetFileExInfoStandard, &about);
+		note(" %d", (int)about.nFileSizeLow);
+		const HANDLE file = CreateFileW(L"room.bin", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+		ReadFile(file, first, sizeof first, &got, NULL);
+		CloseHandle(file);
+		note(" %x %x %x %x", (int)first[0], (int)first[1], (int)first[2], (int)first[3]);
+		note(" again %x", (int)ICaptureGraphBuilder2_AllocCapFile(builder, L"room.bin", 50));
+		GetFileAttributesExW(L"room.bin", GetFileExInfoStandard, &about);
+		note(" %d\n", (int)about.nFileSizeLow);
+		ICaptureGraphBuilder2_Release(builder);
+	}
+	IUnknown *first_kind = NULL, *face = NULL;
+	note("first kind %x", (int)make(&CLSID_CaptureGraphBuilder, &IID_IUnknown, &first_kind));
+	if (first_kind) {
+		note(" %x", (int)IUnknown_QueryInterface(first_kind, &IID_ICaptureGraphBuilder, (void **)&face));
+		if (face)
+			IUnknown_Release(face);
+		face = NULL;
+		note(" %x\n", (int)IUnknown_QueryInterface(first_kind, &IID_ICaptureGraphBuilder2, (void **)&face));
+		if (face)
+			IUnknown_Release(face);
+		IUnknown_Release(first_kind);
+	}
+	face = NULL;
+	note("cross %x", (int)make(&CLSID_CaptureGraphBuilder2, &IID_ICaptureGraphBuilder, &face));
+	if (face)
+		IUnknown_Release(face);
+	face = NULL;
+	note(" %x\n", (int)make(&CLSID_CaptureGraphBuilder, &IID_ICaptureGraphBuilder, &face));
+	if (face)
+		IUnknown_Release(face);
+}
