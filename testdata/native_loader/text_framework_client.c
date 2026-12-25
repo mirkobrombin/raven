@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* A program with a document of its own for the text services: what they answer and what they ask of the document is what Windows' own do. */
+#include "text_document.h"
+
+static const GUID nothing, own_value = {0x7b1ab6a1, 0x31c9, 0x4d9b, {0x9b, 1, 2, 3, 4, 5, 6, 7}}, own_attribute = {0x7b1ab6a2, 0x31c9, 0x4d9b, {0x9b, 1, 2, 3, 4, 5, 6, 7}};
+
+/* The import libraries lack this one. */
+static const GUID composing_property = {0xe12ac060, 0xaf15, 0x11d2, {0xaf, 0xc5, 0x00, 0x10, 0x5a, 0x27, 0x99, 0xb5}};
+
+/* ---- what the program listens to ---- */
+
+static HRESULT WINAPI any_query(void *self, REFIID iid, void **out)
+{
+	*out = self;
+	return S_OK;
+}
+
+static HRESULT WINAPI events_begin(ITfThreadMgrEventSink *self, ITfDocumentMgr *which) { note(" document begins"); return S_OK; }
+static HRESULT WINAPI events_end(ITfThreadMgrEventSink *self, ITfDocumentMgr *which) { note(" document ends"); return S_OK; }
+
+static HRESULT WINAPI events_focus(ITfThreadMgrEventSink *self, ITfDocumentMgr *now, ITfDocumentMgr *before)
+{
+	note(" focus(%d,%d)", now != NULL, before != NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI events_push(ITfThreadMgrEventSink *self, ITfContext *which) { note(" pushed"); return S_OK; }
+static HRESULT WINAPI events_pop(ITfThreadMgrEventSink *self, ITfContext *which) { note(" popped"); return S_OK; }
+static ITfThreadMgrEventSinkVtbl events_methods = {(void *)any_query, (void *)stay, (void *)stay, events_begin, events_end, events_focus, events_push, events_pop};
+static ITfThreadMgrEventSink events = {&events_methods};
+
+static HRESULT WINAPI value_change(ITfCompartmentEventSink *self, REFGUID which) { note(" value(%d)", !!IsEqualGUID(which, &own_value)); return S_OK; }
+static ITfCompartmentEventSinkVtbl value_methods = {(void *)any_query, (void *)stay, (void *)stay, value_change};
+static ITfCompartmentEventSink value_sink = {&value_methods};
+
+static HRESULT WINAPI edit_end(ITfTextEditSink *self, ITfContext *context, TfEditCookie cookie, ITfEditRecord *record)
+{
+	BOOL selection = -1;
+	const HRESULT result = CALL(record, GetSelectionStatus, &selection);
+	note(" edited(%x,%d)", result, selection);
+	return S_OK;
+}
+
+static ITfTextEditSinkVtbl edit_methods = {(void *)any_query, (void *)stay, (void *)stay, edit_end};
+static ITfTextEditSink edit_sink = {&edit_methods};
+
+static HRESULT WINAPI composition_end(ITfCompositionSink *self, TfEditCookie cookie, ITfComposition *which) { note(" ended by others"); return S_OK; }
+static ITfCompositionSinkVtbl composition_methods = {(void *)any_query, (void *)stay, (void *)stay, composition_end};
+static ITfCompositionSink composition_sink = {&composition_methods};
+
+/* ---- a change of the document ---- */
+
+typedef struct {
+	ITfEditSessionVtbl *lpVtbl;
+	void (*run)(ITfContext *context, TfEditCookie cookie);
+	ITfContext *context;
+} session;
+
+static HRESULT WINAPI session_run(ITfEditSession *self, TfEditCookie cookie)
+{
+	const session *const own = (session *)self;
+	own->run(own->context, cookie);
+	return 0x12345;
+}
+
+static TfClientId client;
+
+static void change(const char *name, ITfContext *context, DWORD flags, void (*run)(ITfContext *, TfEditCookie))
+{
+	static ITfEditSessionVtbl methods = {(void *)any_query, (void *)stay, (void *)stay, session_run};
+	session own = {&methods, run, context};
+	HRESULT inner = 0x99;
+	note("%s:", name);
+	const HRESULT result = CALL(context, RequestEditSession, client, (ITfEditSession *)&own, flags, &inner);
+	note(" = %x %x\n", result, inner);
+}
+
+static void extent(const char *name, ITfRange *range)
+{
+	ITfRangeACP *place;
+	LONG from = -1, count = -1;
+	if (!range) {
+		note(" %s none", name);
+		return;
+	}
+	if (CALL(range, QueryInterface, &IID_ITfRangeACP, (void **)&place) == S_OK) {
+		CALL(place, GetExtent, &from, &count);
+		CALL(place, Release);
+	}
+	note(" %s %d+%d", name, from, count);
+}
