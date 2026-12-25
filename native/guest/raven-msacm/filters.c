@@ -96,3 +96,82 @@ static void wide_tag(ACMFILTERTAGDETAILSW *out, const ACMFILTERTAGDETAILSA *in)
 	memcpy(out, in, offsetof(ACMFILTERTAGDETAILSA, szFilterTag));
 	out->cbStruct = sizeof *out;
 }
+
+static void narrow_tag(ACMFILTERTAGDETAILSA *out, const ACMFILTERTAGDETAILSW *in)
+{
+	memcpy(out, in, offsetof(ACMFILTERTAGDETAILSA, szFilterTag));
+	out->cbStruct = sizeof *out;
+	narrow(out->szFilterTag, ARRAYSIZE(out->szFilterTag), in->szFilterTag);
+}
+
+static void wide_filter(ACMFILTERDETAILSW *out, const ACMFILTERDETAILSA *in)
+{
+	memset(out, 0, sizeof *out);
+	out->cbStruct = sizeof *out, out->dwFilterIndex = in->dwFilterIndex, out->dwFilterTag = in->dwFilterTag, out->fdwSupport = in->fdwSupport, out->pwfltr = in->pwfltr, out->cbwfltr = in->cbwfltr;
+}
+
+static void narrow_filter(ACMFILTERDETAILSA *out, const ACMFILTERDETAILSW *in)
+{
+	out->cbStruct = sizeof *out, out->dwFilterIndex = in->dwFilterIndex, out->dwFilterTag = in->dwFilterTag, out->fdwSupport = in->fdwSupport, out->pwfltr = in->pwfltr, out->cbwfltr = in->cbwfltr;
+	narrow(out->szFilter, ARRAYSIZE(out->szFilter), in->szFilter);
+}
+
+EXPORT MMRESULT WINAPI acmFilterTagDetailsA(HACMDRIVER handle, LPACMFILTERTAGDETAILSA out, DWORD flags)
+{
+	ACMFILTERTAGDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out)
+		return MMSYSERR_INVALPARAM;
+	wide_tag(&wide, out);
+	const MMRESULT result = acmFilterTagDetailsW(handle, &wide, flags);
+	if (!result)
+		narrow_tag(out, &wide);
+	return result;
+}
+
+EXPORT MMRESULT WINAPI acmFilterDetailsA(HACMDRIVER handle, LPACMFILTERDETAILSA out, DWORD flags)
+{
+	ACMFILTERDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out)
+		return MMSYSERR_INVALPARAM;
+	wide_filter(&wide, out);
+	const MMRESULT result = acmFilterDetailsW(handle, &wide, flags);
+	if (!result)
+		narrow_filter(out, &wide);
+	return result;
+}
+
+typedef struct { void *callback, *out; DWORD_PTR instance; } narrow_call;
+
+static BOOL CALLBACK pass_tag(HACMDRIVERID id, ACMFILTERTAGDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const narrow_call *const call = (const narrow_call *)context;
+	narrow_tag(call->out, about);
+	return ((ACMFILTERTAGENUMCBA)call->callback)(id, call->out, call->instance, support);
+}
+
+static BOOL CALLBACK pass_filter(HACMDRIVERID id, ACMFILTERDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const narrow_call *const call = (const narrow_call *)context;
+	narrow_filter(call->out, about);
+	return ((ACMFILTERENUMCBA)call->callback)(id, call->out, call->instance, support);
+}
+
+EXPORT MMRESULT WINAPI acmFilterTagEnumA(HACMDRIVER handle, LPACMFILTERTAGDETAILSA out, ACMFILTERTAGENUMCBA callback, DWORD_PTR instance, DWORD flags)
+{
+	ACMFILTERTAGDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out || !callback)
+		return MMSYSERR_INVALPARAM;
+	narrow_call call = {(void *)callback, out, instance};
+	wide_tag(&wide, out);
+	return acmFilterTagEnumW(handle, &wide, pass_tag, (DWORD_PTR)&call, flags);
+}
+
+EXPORT MMRESULT WINAPI acmFilterEnumA(HACMDRIVER handle, LPACMFILTERDETAILSA out, ACMFILTERENUMCBA callback, DWORD_PTR instance, DWORD flags)
+{
+	ACMFILTERDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out || !callback)
+		return MMSYSERR_INVALPARAM;
+	narrow_call call = {(void *)callback, out, instance};
+	wide_filter(&wide, out);
+	return acmFilterEnumW(handle, &wide, pass_filter, (DWORD_PTR)&call, flags);
+}
