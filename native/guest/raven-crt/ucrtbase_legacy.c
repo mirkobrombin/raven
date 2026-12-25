@@ -203,37 +203,6 @@ CRT int wprintf(const wchar_t *text, ...)
 	int result;
 	va_start(arguments, text);
 	result = __stdio_common_vfwprintf(4, __acrt_iob_func(1), text, NULL, arguments);
-
-/* ---- narrow scanning ---- */
-
-/* sscanf reads through the wide scanner: the text and the format widen, narrow strings come back narrow. */
-int scan_wide_text(const wchar_t *input, const wchar_t *format, va_list arguments, int secure) { return scan_wide(input, format, arguments, 0, secure); }
-
-int scan_narrow_text(const char *input, const char *format, va_list arguments, int secure)
-{
-	size_t input_length = strlen(input), format_length = strlen(format);
-	wchar_t *wide_input = malloc((input_length + 1) * sizeof(wchar_t)), *wide_format = malloc((format_length + 1) * sizeof(wchar_t));
-	int result = SCAN_END;
-	if (wide_input && wide_format) {
-		for (size_t at = 0; at <= input_length; ++at)
-			wide_input[at] = (unsigned char)input[at];
-		for (size_t at = 0; at <= format_length; ++at)
-			wide_format[at] = (unsigned char)format[at];
-		result = scan_wide(wide_input, wide_format, arguments, 1, secure);
-	}
-	free(wide_input);
-	free(wide_format);
-	return result;
-}
-
-CRT int vsscanf(const char *input, const char *format, va_list arguments) { return scan_narrow_text(input, format, arguments, 0); }
-
-CRT int sscanf(const char *input, const char *format, ...)
-{
-	va_list arguments;
-	int result;
-	va_start(arguments, format);
-	result = vsscanf(input, format, arguments);
 	va_end(arguments);
 	return result;
 }

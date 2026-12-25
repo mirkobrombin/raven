@@ -631,33 +631,6 @@ CRT double tgamma(double x)
 
 /* ---- the msvcrt names of MinGW-w64 libraries ---- */
 
-CRT int sscanf_s(const char *input, const char *format, ...)
-{
-	va_list arguments;
-	va_start(arguments, format);
-	const int result = scan_narrow_text(input, format, arguments, 1);
-	va_end(arguments);
-	return result;
-}
-
-CRT int swscanf_s(const wchar_t *input, const wchar_t *format, ...)
-{
-	va_list arguments;
-	va_start(arguments, format);
-	const int result = scan_wide_text(input, format, arguments, 1);
-	va_end(arguments);
-	return result;
-}
-
-CRT int fscanf(void *stream, const char *format, ...)
-{
-	va_list arguments;
-	va_start(arguments, format);
-	const int result = __stdio_common_vfscanf(0, stream, format, NULL, arguments);
-	va_end(arguments);
-	return result;
-}
-
 /* At most count characters, or with _TRUNCATE as many as the buffer holds; text cut short gives -1. Text that does not fit the buffer at
  * all when a count was asked for is an error, and the buffer is left empty. */
 CRT int _vsnprintf_s(char *buffer, size_t size, size_t count, const char *text, va_list arguments)
