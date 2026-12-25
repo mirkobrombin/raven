@@ -1,0 +1,6 @@
+; The browser control and Internet shortcuts of raven-ieframe.dll, under the name rundll32.exe and programs load them by.
+LIBRARY ieframe.dll
+EXPORTS
+	DllCanUnloadNow = raven-ieframe.DllCanUnloadNow
+	DllGetClassObject = raven-ieframe.DllGetClassObject
+	OpenURL = raven-ieframe.OpenURL
