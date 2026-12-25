@@ -436,3 +436,95 @@ API(DWORD64) SymGetModuleBase64(HANDLE process, DWORD64 address)
 }
 
 API(DWORD) SymGetModuleBase(HANDLE process, DWORD address) { return (DWORD)SymGetModuleBase64(process, address); }
+
+static BOOL describe(HANDLE process, DWORD64 address, IMAGEHLP_MODULEW64 *about)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	module *one = of ? module_at(of, address) : NULL;
+	if (one) {
+		if (!(symbol_options & SYMOPT_DEFERRED_LOADS))
+			load_symbols(of, one);
+		*about = (IMAGEHLP_MODULEW64){.BaseOfImage = one->base, .ImageSize = one->size, .TimeDateStamp = one->stamp, .CheckSum = one->checksum,
+			.SymType = one->loaded ? one->type : SymDeferred, .NumSyms = one->type == SymExport ? one->symbols.count : 0, .CVSig = one->code_view[0] ? 0x53445352 : 0,
+			.PdbSig70 = one->guid, .PdbAge = one->age, .PdbUnmatched = one->unmatched, .LineNumbers = one->lines.count != 0, .GlobalSymbols = one->type == SymPdb,
+			.Publics = one->type == SymPdb};
+		copy_wide(about->ModuleName, ARRAYSIZE(about->ModuleName), one->name);
+		copy_wide(about->ImageName, ARRAYSIZE(about->ImageName), one->image);
+		copy_wide(about->LoadedImageName, ARRAYSIZE(about->LoadedImageName), one->image);
+		copy_wide(about->LoadedPdbName, ARRAYSIZE(about->LoadedPdbName), one->pdb);
+		to_wide(about->CVData, ARRAYSIZE(about->CVData), one->code_view);
+	}
+	unlock_symbols();
+	return one != NULL;
+}
+
+/* The size the program gives says which version of the structure it has: nothing is written past it. */
+API(BOOL) SymGetModuleInfoW64(HANDLE process, DWORD64 address, PIMAGEHLP_MODULEW64 out)
+{
+	IMAGEHLP_MODULEW64 about;
+	const DWORD size = out->SizeOfStruct;
+	if (size < offsetof(IMAGEHLP_MODULEW64, LoadedImageName))
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!describe(process, address, &about))
+		return FALSE;
+	about.SizeOfStruct = size;
+	memcpy(out, &about, size < sizeof about ? size : sizeof about);
+	return TRUE;
+}
+
+API(BOOL) SymGetModuleInfo64(HANDLE process, DWORD64 address, PIMAGEHLP_MODULE64 out)
+{
+	IMAGEHLP_MODULEW64 about;
+	const DWORD size = out->SizeOfStruct;
+	if (size < offsetof(IMAGEHLP_MODULE64, LoadedImageName))
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!describe(process, address, &about))
+		return FALSE;
+	IMAGEHLP_MODULE64 narrow = {.SizeOfStruct = size, .BaseOfImage = about.BaseOfImage, .ImageSize = about.ImageSize, .TimeDateStamp = about.TimeDateStamp,
+		.CheckSum = about.CheckSum, .NumSyms = about.NumSyms, .SymType = about.SymType, .CVSig = about.CVSig, .PdbSig70 = about.PdbSig70, .PdbAge = about.PdbAge,
+		.PdbUnmatched = about.PdbUnmatched, .LineNumbers = about.LineNumbers, .GlobalSymbols = about.GlobalSymbols, .Publics = about.Publics};
+	to_ansi(narrow.ModuleName, sizeof narrow.ModuleName, about.ModuleName);
+	to_ansi(narrow.ImageName, sizeof narrow.ImageName, about.ImageName);
+	to_ansi(narrow.LoadedImageName, sizeof narrow.LoadedImageName, about.LoadedImageName);
+	to_ansi(narrow.LoadedPdbName, sizeof narrow.LoadedPdbName, about.LoadedPdbName);
+	to_ansi(narrow.CVData, sizeof narrow.CVData, about.CVData);
+	memcpy(out, &narrow, size < sizeof narrow ? size : sizeof narrow);
+	return TRUE;
+}
+
+API(BOOL) SymGetModuleInfoW(HANDLE process, DWORD address, PIMAGEHLP_MODULEW out)
+{
+	IMAGEHLP_MODULEW64 about;
+	const DWORD size = out->SizeOfStruct;
+	if (size < sizeof(DWORD) * 7)
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!describe(process, address, &about))
+		return FALSE;
+	IMAGEHLP_MODULEW narrow = {.SizeOfStruct = size, .BaseOfImage = (DWORD)about.BaseOfImage, .ImageSize = about.ImageSize, .TimeDateStamp = about.TimeDateStamp,
+		.CheckSum = about.CheckSum, .NumSyms = about.NumSyms, .SymType = about.SymType};
+	copy_wide(narrow.ModuleName, ARRAYSIZE(narrow.ModuleName), about.ModuleName);
+	copy_wide(narrow.ImageName, ARRAYSIZE(narrow.ImageName), about.ImageName);
+	copy_wide(narrow.LoadedImageName, ARRAYSIZE(narrow.LoadedImageName), about.LoadedImageName);
+	memcpy(out, &narrow, size < sizeof narrow ? size : sizeof narrow);
+	return TRUE;
+}
+
+API(BOOL) SymGetModuleInfo(HANDLE process, DWORD address, PIMAGEHLP_MODULE out)
+{
+	IMAGEHLP_MODULEW64 about;
+	const DWORD size = out->SizeOfStruct;
+	if (size < sizeof(DWORD) * 7)
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!describe(process, address, &about))
+		return FALSE;
+	IMAGEHLP_MODULE narrow = {.SizeOfStruct = size, .BaseOfImage = (DWORD)about.BaseOfImage, .ImageSize = about.ImageSize, .TimeDateStamp = about.TimeDateStamp,
+		.CheckSum = about.CheckSum, .NumSyms = about.NumSyms, .SymType = about.SymType};
+	to_ansi(narrow.ModuleName, sizeof narrow.ModuleName, about.ModuleName);
+	to_ansi(narrow.ImageName, sizeof narrow.ImageName, about.ImageName);
+	to_ansi(narrow.LoadedImageName, sizeof narrow.LoadedImageName, about.LoadedImageName);
+	memcpy(out, &narrow, size < sizeof narrow ? size : sizeof narrow);
+	return TRUE;
+}
+
+enum { NARROW, WIDE, NARROW32 };
