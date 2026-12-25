@@ -95,3 +95,73 @@ static void put_text(IWbemClassObject *into, const WCHAR *name, const WCHAR *tex
 	CHECK(!IWbemClassObject_Put(into, name, 0, &value, 0));
 	VariantClear(&value);
 }
+
+static void put_number(IWbemClassObject *into, const WCHAR *name, DWORD number)
+{
+	VARIANT value;
+	V_VT(&value) = VT_I4;
+	V_I4(&value) = (LONG)number;
+	CHECK(!IWbemClassObject_Put(into, name, 0, &value, 0));
+}
+
+/* Calls a method and takes the parameters along. */
+static IWbemClassObject *run(IWbemServices *services, const WCHAR *path, const WCHAR *method, IWbemClassObject *in)
+{
+	IWbemClassObject *out = NULL;
+	const BSTR object = SysAllocString(path), name = SysAllocString(method);
+	CHECK(!IWbemServices_ExecMethod(services, object, name, 0, NULL, in, &out, NULL) && out);
+	SysFreeString(object);
+	SysFreeString(name);
+	if (in)
+		IWbemClassObject_Release(in);
+	return out;
+}
+
+static void check_process(IWbemServices *services)
+{
+	WCHAR path[MAX_PATH], line[MAX_PATH + 16], text[160];
+	IWbemClassObject *in = parameters(services, L"Win32_Process", L"Create"), *out, *event = NULL;
+	IEnumWbemClassObject *events = NULL;
+	const BSTR language = SysAllocString(L"WQL");
+	BSTR wanted;
+	VARIANT value;
+	DWORD child, status = 0;
+	HANDLE process;
+	ULONG total, count = 0;
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	wsprintfW(line, L"\"%s\" waits", path);
+	put_text(in, L"CommandLine", line);
+	out = run(services, L"Win32_Process", L"Create", in);
+	CHECK(!number(out, L"ReturnValue") && (child = (DWORD)number(out, L"ProcessId")));
+	IWbemClassObject_Release(out);
+	process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, child);
+	CHECK(process);
+
+	wsprintfW(text, L"SELECT * FROM Win32_Process WHERE ParentProcessId = %u", GetCurrentProcessId());
+	out = first(services, text, &total);
+	CHECK(out && total == 1 && (DWORD)number(out, L"ProcessId") == child && says(out, L"ExecutablePath", path));
+	IWbemClassObject_Release(out);
+
+	/* Its end is an event of its class, and the method gives the status it ends with. */
+	wsprintfW(text, L"SELECT * FROM __InstanceDeletionEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process' AND TargetInstance.ProcessId = %u", child);
+	wanted = SysAllocString(text);
+	CHECK(!IWbemServices_ExecNotificationQuery(services, language, wanted, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, NULL, &events) && events);
+	SysFreeString(wanted);
+	CHECK(IEnumWbemClassObject_Next(events, 100, 1, &event, &count) == WBEM_S_TIMEDOUT && !count);
+	in = parameters(services, L"Win32_Process", L"Terminate");
+	put_number(in, L"Reason", 5);
+	wsprintfW(text, L"Win32_Process.Handle=\"%u\"", child);
+	out = run(services, text, L"Terminate", in);
+	CHECK(!number(out, L"ReturnValue"));
+	IWbemClassObject_Release(out);
+	CHECK(!WaitForSingleObject(process, 10000) && GetExitCodeProcess(process, &status) && status == 5);
+	CloseHandle(process);
+	CHECK(!IEnumWbemClassObject_Next(events, 15000, 1, &event, &count) && count == 1);
+	CHECK(!IWbemClassObject_Get(event, L"TargetInstance", 0, &value, NULL, NULL) && V_VT(&value) == VT_UNKNOWN);
+	CHECK(!IUnknown_QueryInterface(V_UNKNOWN(&value), &IID_IWbemClassObject, (void **)&out) && (DWORD)number(out, L"ProcessId") == child);
+	IWbemClassObject_Release(out);
+	VariantClear(&value);
+	IWbemClassObject_Release(event);
+	IEnumWbemClassObject_Release(events);
+	SysFreeString(language);
+}
