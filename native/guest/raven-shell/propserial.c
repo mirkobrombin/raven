@@ -262,3 +262,86 @@ static void put_number(Writer *writer, ULONG number)
 {
 	put(writer, &number, sizeof number);
 }
+
+static BOOL put_text(Writer *writer, const WCHAR *text, int length, UINT page)
+{
+	char *narrow;
+	int size;
+	if (page == UTF16_PAGE) {
+		put_number(writer, (ULONG)(length + 1) * sizeof(WCHAR));
+		put(writer, text, (ULONG)(length + 1) * sizeof(WCHAR));
+		return TRUE;
+	}
+	size = WideCharToMultiByte(page, 0, text, length + 1, NULL, 0, NULL, NULL);
+	if (size <= 0 || !(narrow = CoTaskMemAlloc((SIZE_T)size)))
+		return FALSE;
+	WideCharToMultiByte(page, 0, text, length + 1, narrow, size, NULL, NULL);
+	put_number(writer, (ULONG)size);
+	put(writer, narrow, (ULONG)size);
+	CoTaskMemFree(narrow);
+	return TRUE;
+}
+
+static BOOL put_string(Writer *writer, BSTR text)
+{
+	UINT (WINAPI *const length)(BSTR) = text ? (void *)automation("SysStringLen") : NULL;
+	return put_text(writer, text ? text : L"", length ? (int)length(text) : 0, writer->page);
+}
+
+static BOOL put_narrow(Writer *writer, const char *text)
+{
+	const ULONG size = text ? (ULONG)lstrlenA(text) + 1 : 0;
+	WCHAR *wide;
+	BOOL done;
+	if (writer->page != UTF16_PAGE || !text) {
+		put_number(writer, size);
+		put(writer, text, size);
+		return TRUE;
+	}
+	if (!(wide = CoTaskMemAlloc(size * sizeof(WCHAR))))
+		return FALSE;
+	done = put_text(writer, wide, MultiByteToWideChar(CP_ACP, 0, text, (int)size, wide, (int)size) - 1, UTF16_PAGE);
+	CoTaskMemFree(wide);
+	return done;
+}
+
+static void put_wide(Writer *writer, const WCHAR *text)
+{
+	const ULONG length = text ? (ULONG)lstrlenW(text) + 1 : 0;
+	put_number(writer, length);
+	put(writer, text, length * sizeof(WCHAR));
+}
+
+static void put_clip(Writer *writer, const CLIPDATA *clip)
+{
+	put_number(writer, clip ? clip->cbSize : 4);
+	put_number(writer, clip ? (ULONG)clip->ulClipFmt : 0);
+	if (clip && clip->cbSize > 4)
+		put(writer, clip->pClipData, clip->cbSize - 4);
+}
+
+static BOOL put_value(Writer *writer, const PROPVARIANT *value);
+
+static BOOL put_vector(Writer *writer, VARTYPE kind, const CAC *vector)
+{
+	const ULONG size = kind == VT_CLSID ? sizeof(CLSID) : plain_size(kind);
+	BOOL done = TRUE;
+	put_number(writer, vector->cElems);
+	if (size) {
+		put(writer, vector->pElems, vector->cElems * size);
+		return TRUE;
+	}
+	for (ULONG at = 0; at < vector->cElems && done; ++at) {
+		if (kind == VT_BSTR)
+			done = put_string(writer, ((BSTR *)vector->pElems)[at]);
+		else if (kind == VT_LPSTR)
+			done = put_narrow(writer, ((char **)vector->pElems)[at]);
+		else if (kind == VT_LPWSTR)
+			put_wide(writer, ((WCHAR **)vector->pElems)[at]);
+		else if (kind == VT_CF)
+			put_clip(writer, (const CLIPDATA *)vector->pElems + at);
+		else
+			done = kind == VT_VARIANT && put_value(writer, (const PROPVARIANT *)vector->pElems + at);
+	}
+	return done;
+}
