@@ -42,15 +42,29 @@ public:
 	void ellipse(int64_t left, int64_t top, int64_t right, int64_t bottom, int64_t round_width, int64_t round_height, bool rounded);
 	void polygon(std::span<const std::pair<int32_t, int32_t>> points);
 	bool changed() const { return dirty; }
-	// Raw BGRA bytes of a 32-bit surface pixel (no clip test); mark() records that the caller modified it.
+	// Raw BGRA bytes of a 32-bit surface pixel (no clip test); mark() records what the caller modified.
 	uint8_t *pixel_pointer(int64_t device_x, int64_t device_y) const;
-	void mark() { dirty = true; }
+	void mark(int64_t left, int64_t top, int64_t right, int64_t bottom)
+	{
+		dirty = true;
+		dc.touch(left, top, right, bottom);
+	}
 
 private:
 	uint8_t *row_pointer(int64_t device_y) const;
 	void stamp(int64_t x, int64_t y, const DesktopPen &pen);
 	bool dirty = false;
 };
+
+// The color of a pixel of 16 bits, whose channels are widened by repeating their highest bits. Green has five bits, or six where the bitmap
+// says so with the mask below.
+inline constexpr uint32_t green_of_six = 0x7e0;
+inline uint32_t color_of_word(uint32_t word, bool six)
+{
+	const auto wide = [](uint32_t five) { return five << 3 | five >> 2; };
+	const uint32_t green = six ? (word >> 5 & 63) << 2 | (word >> 9 & 3) : wide(word >> 5 & 31);
+	return wide(word >> (six ? 11 : 10) & 31) | green << 8 | wide(word & 31) << 16;
+}
 
 // The color a brush paints at a pattern position (second value false when the pixel is left alone).
 std::pair<uint32_t, bool> brush_color_at(const DesktopBrush &brush, const DesktopDC &dc, int64_t pattern_x, int64_t pattern_y);
