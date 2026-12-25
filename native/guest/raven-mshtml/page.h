@@ -248,3 +248,101 @@ struct node {
 
 extern class_info document_class, text_class, comment_class, fragment_class, attribute_class;
 const tag_info *find_tag(const WCHAR *name);
+
+node *node_create(document *page, int type, const WCHAR *text);
+void destroy_node(object *self);
+/* The nodes of a page go with it; one that left the tree goes when nobody holds it. */
+void node_release_tree(node *top);
+void node_insert(node *parent, node *child, node *before);
+void node_remove(node *child);
+node *node_copy(node *from, BOOL deep);
+/* The next node of a subtree in the order of the markup. */
+node *node_after(node *at, const node *top);
+node *node_skip(node *at, const node *top);
+BOOL node_within(const node *one, const node *top);
+BOOL is_tag(const node *one, const WCHAR *name);
+const WCHAR *attribute_of(const node *one, const WCHAR *name);
+void set_attribute(node *one, const WCHAR *name, const WCHAR *value);
+void drop_attribute(node *one, const WCHAR *name);
+/* Parses markup and puts what it holds into a node before another. */
+BOOL parse_into(node *parent, node *before, const WCHAR *markup, BOOL whole);
+void write_markup(const node *one, BOOL outer, builder *into);
+/* The markup the layout gets, with the numbers of the elements. */
+void write_layout(document *page, builder *into);
+void write_text(const node *one, builder *into);
+node *find_by_id(document *page, const WCHAR *id, BOOL names_too);
+HRESULT reflect_get(node *self, const member *how, VARIANT *out);
+HRESULT reflect_put(node *self, const member *how, VARIANT *value);
+void page_changed(document *page);
+
+extern const member node_members[], element_members[];
+HRESULT give_node(VARIANT *out, node *one);
+/* The node behind an argument, or NULL. */
+node *node_of(const VARIANT *value);
+
+/* fields.c */
+WCHAR *field_value(node *field);
+void set_field_value(node *field, const WCHAR *value);
+BOOL field_checked(node *field);
+void set_field_checked(node *field, BOOL checked);
+int select_index(node *list);
+void set_select_index(node *list, int index);
+node *select_option(const node *list, int index);
+int select_length(const node *list);
+void option_text(const node *option, builder *into);
+node *form_of(node *field);
+void reset_form(node *form);
+void submit_form(node *form, node *by);
+BOOL is_disabled(const node *field);
+const WCHAR *input_type(const node *field);
+void field_size(node *field, SIZE *size);
+void draw_field(node *field, HDC dc, const RECT *box);
+/* Whether an option of a list is chosen, and choosing it. */
+BOOL option_chosen(node *option);
+void choose_option(node *option, BOOL chosen);
+/* The field that has the focus gets a window to type into, which goes when the focus does. */
+void open_field(node *field);
+void close_field(node *field);
+/* Puts the windows of the field, the frames and the objects of a page where they lie now. */
+void place_fields(document *page);
+void field_command(document *page, HWND control, UINT code);
+void close_fields(document *page);
+/* What a click does to a field after its handlers let it. */
+void click_field(node *field);
+/* Fields of a form and options of a list by their names or places. */
+BOOL find_form_field(object *self, const WCHAR *name, VARIANT *out);
+BOOL find_option(object *self, const WCHAR *name, VARIANT *out);
+extern const member form_members[], input_members[], select_members[], option_members[], textarea_members[], button_members[], label_members[];
+
+/* style.c */
+HRESULT give_style(VARIANT *out, node *element);
+HRESULT give_current_style(VARIANT *out, node *element);
+HRESULT give_sheets(VARIANT *out, document *page);
+HRESULT give_sheet(VARIANT *out, node *owner);
+HRESULT add_sheet(document *page, const WCHAR *address, int index, VARIANT *out);
+/* The value a list of declarations has for a property, or NULL; freed with release_memory. */
+WCHAR *style_value(const WCHAR *declarations, const WCHAR *property);
+BOOL is_sheet(const node *one);
+
+/* collection.c: lists of nodes, which look at the page each time. */
+typedef BOOL (*matches)(const node *one, const WCHAR *what);
+HRESULT give_matches(VARIANT *out, node *top, matches test, const WCHAR *what, BOOL deep);
+HRESULT give_children(VARIANT *out, node *top);
+HRESULT give_nodes(VARIANT *out, node **nodes, int count);
+HRESULT give_attributes(VARIANT *out, node *element);
+HRESULT give_enumerator(VARIANT *out, VARIANT *values, int count);
+BOOL match_tag(const node *one, const WCHAR *what);
+BOOL match_all(const node *one, const WCHAR *what);
+BOOL match_class(const node *one, const WCHAR *what);
+/* Whether a selector of style sheets names a node. */
+BOOL match_selector(const node *one, const WCHAR *what);
+node *collection_item(object *self, int index);
+int collection_length(object *self);
+
+/* events.c */
+typedef struct {
+	const WCHAR *type;
+	DISPID id;
+} event_number;
+
+extern const event_number event_numbers[];
