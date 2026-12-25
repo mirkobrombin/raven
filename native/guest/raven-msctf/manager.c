@@ -178,3 +178,91 @@ static LRESULT CALLBACK follow_focus(int code, WPARAM wparam, LPARAM lparam)
 	}
 	return CallNextHookEx(NULL, code, wparam, lparam);
 }
+
+static HRESULT WINAPI thread_associate(ITfThreadMgrEx *iface, HWND window, ITfDocumentMgr *given, ITfDocumentMgr **out)
+{
+	manager *const self = self_of(iface);
+	document *const now = document_of(given);
+	if (out)
+		*out = NULL;
+	if (!IsWindow(window) || !out || (given && !now))
+		return E_INVALIDARG;
+	window_place *place = place_of(self, window);
+	document *const before = place ? place->document : self->standing;
+	if (before) {
+		*out = document_interface(before);
+		CALL(*out, AddRef);
+	}
+	if (now && !place)
+		place = grow((void **)&self->places, &self->place_count, &self->place_room, sizeof *place);
+	if (now && !place)
+		return E_OUTOFMEMORY;
+	if (now)
+		*place = (window_place){window, now};
+	else if (place)
+		*place = self->places[--self->place_count];
+	if (now && !self->hook)
+		self->hook = SetWindowsHookExW(WH_CBT, follow_focus, NULL, GetCurrentThreadId());
+	if (GetFocus() == window)
+		set_focus(self, now);
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_get_focus(ITfThreadMgrEx *iface, ITfDocumentMgr **out)
+{
+	const manager *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->focus ? document_interface(self->focus) : NULL;
+	if (!*out)
+		return S_FALSE;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_set_focus(ITfThreadMgrEx *iface, ITfDocumentMgr *given)
+{
+	document *const now = document_of(given);
+	if (given && !now)
+		return E_INVALIDARG;
+	set_focus(self_of(iface), now);
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_has_focus(ITfThreadMgrEx *iface, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = GetWindowThreadProcessId(GetForegroundWindow(), NULL) == GetCurrentThreadId();
+	return S_OK;
+}
+
+/* ---- who takes part ---- */
+
+HRESULT manager_client(manager *self, REFCLSID class, TfClientId *out)
+{
+	for (ULONG index = 0; index < self->client_count; ++index)
+		if (IsEqualCLSID(&self->clients[index].class, class)) {
+			*out = self->clients[index].id;
+			return S_OK;
+		}
+	client *const place = grow((void **)&self->clients, &self->client_count, &self->client_room, sizeof *place);
+	if (!place)
+		return E_OUTOFMEMORY;
+	*place = (client){*class, next_cookie()};
+	*out = place->id;
+	return S_OK;
+}
+
+const client *manager_known(const manager *self, TfClientId id)
+{
+	for (ULONG index = 0; index < self->client_count; ++index)
+		if (self->clients[index].id == id)
+			return &self->clients[index];
+	return NULL;
+}
+
+static HRESULT WINAPI ids_get(ITfClientId *iface, REFCLSID class, TfClientId *out)
+{
+	return class && out ? manager_client(OWNER(manager, ITfClientId_iface, iface), class, out) : E_INVALIDARG;
+}
