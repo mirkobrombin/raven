@@ -1279,6 +1279,7 @@
         "native/guest/raven-mshtml/values.c",
         "native/guest/raven-mshtml/view.c",
         "native/guest/raven-mshtml/window.c",
+        "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
