@@ -344,3 +344,65 @@ static HRESULT WINAPI file_current(IPersistFile *iface, WCHAR **name)
 static const IPersistFileVtbl file_methods = {file_query, file_add_ref, file_release, file_class, file_is_dirty, file_load, file_save, file_saved, file_current};
 
 /* ---- making one ---- */
+
+static HRESULT make_sets(IPropertySetStorage **out)
+{
+	IPropertyStorage *set;
+	ILockBytes *bytes;
+	IStorage *storage = NULL;
+	HRESULT result = CreateILockBytesOnHGlobal(NULL, TRUE, &bytes);
+	*out = NULL;
+	if (FAILED(result))
+		return result;
+	result = StgCreateDocfileOnILockBytes(bytes, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage);
+	ILockBytes_Release(bytes);
+	if (FAILED(result))
+		return result;
+	result = IStorage_QueryInterface(storage, &IID_IPropertySetStorage, (void **)out);
+	IStorage_Release(storage);
+	if (SUCCEEDED(result) && FAILED(result = IPropertySetStorage_Create(*out, &FMTID_Intshcut, NULL, PROPSETFLAG_DEFAULT,
+		STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE, &set))) {
+		IPropertySetStorage_Release(*out);
+		*out = NULL;
+	} else if (SUCCEEDED(result))
+		IPropertyStorage_Release(set);
+	return result;
+}
+
+HRESULT create_shortcut(REFIID iid, void **out)
+{
+	shortcut *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	HRESULT result;
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (FAILED(result = make_sets(&made->sets))) {
+		HeapFree(GetProcessHeap(), 0, made);
+		return result;
+	}
+	made->IUniformResourceLocatorW_iface.lpVtbl = &wide_methods;
+	made->IUniformResourceLocatorA_iface.lpVtbl = &narrow_methods;
+	made->IPersistFile_iface.lpVtbl = &file_methods;
+	made->references = 1;
+	InterlockedIncrement(&locks);
+	result = shortcut_query(&made->IUniformResourceLocatorW_iface, iid, out);
+	shortcut_release(&made->IUniformResourceLocatorW_iface);
+	return result;
+}
+
+/* What rundll32.exe calls to open such a file. */
+void WINAPI OpenURL(HWND parent, HINSTANCE instance, const char *command, int show)
+{
+	const HRESULT started = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	IUniformResourceLocatorW *link;
+	WCHAR *const name = command ? widen(command) : NULL;
+	if (name && SUCCEEDED(create_shortcut(&IID_IUniformResourceLocatorW, (void **)&link))) {
+		shortcut *const self = from_wide(link);
+		PathUnquoteSpacesW(name);
+		if (SUCCEEDED(file_load(&self->IPersistFile_iface, name, STGM_READ)))
+			invoke(self, parent, NULL, IURL_INVOKECOMMAND_FL_ALLOW_UI | IURL_INVOKECOMMAND_FL_USE_DEFAULT_VERB);
+		link->lpVtbl->Release(link);
+	}
+	CoTaskMemFree(name);
+	if (SUCCEEDED(started))
+		CoUninitialize();
+}
