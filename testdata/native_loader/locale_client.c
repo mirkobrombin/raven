@@ -150,20 +150,24 @@ int raven_entry(void)
 	unsigned first = 0;
 	if (!EnumSystemLocalesEx(locale_found, LOCALE_ALL, (LPARAM)&regions, NULL) || regions < 200 || regions > 1000 || languages < 70 || !italian)
 		return 10;
-	if (!EnumSystemLocalesEx(locale_found, LOCALE_WINDOWS | LOCALE_SPECIFICDATA, (LPARAM)&enumerated, NULL) || enumerated != 2)
+	const unsigned all = regions, alone = languages;
+	regions = languages = 0;
+	if (!EnumSystemLocalesEx(locale_found, LOCALE_WINDOWS | LOCALE_SPECIFICDATA, (LPARAM)&regions, NULL) || regions != all || languages)
 		return 11;
-	if (!EnumSystemLocalesEx(locale_found, LOCALE_SUPPLEMENTAL, (LPARAM)&enumerated, NULL) || enumerated != 2)
+	if (!EnumSystemLocalesEx(locale_found, LOCALE_SUPPLEMENTAL, (LPARAM)&regions, NULL) || regions != all || languages)
 		return 12;
-	if (!EnumSystemLocalesEx(locale_found, LOCALE_NEUTRALDATA, (LPARAM)&enumerated, NULL) || enumerated != 2)
+	if (!EnumSystemLocalesEx(locale_found, LOCALE_NEUTRALDATA, (LPARAM)&regions, NULL) || regions != all || languages != alone)
 		return 13;
+	if (!EnumSystemLocalesEx(locale_first, LOCALE_ALL, (LPARAM)&first, NULL) || first != 1)
+		return 40;
 	SetLastError(0);
 	if (EnumSystemLocalesEx(NULL, 0, 0, NULL) || GetLastError() != ERROR_INVALID_PARAMETER)
 		return 14;
 	SetLastError(0);
-	if (EnumSystemLocalesEx(locale_found, 0, 0, &enumerated) || GetLastError() != ERROR_INVALID_PARAMETER)
+	if (EnumSystemLocalesEx(locale_found, 0, 0, &first) || GetLastError() != ERROR_INVALID_PARAMETER)
 		return 15;
 	SetLastError(0);
-	if (EnumSystemLocalesEx(locale_found, 0x80000000, 0, NULL) || GetLastError() != ERROR_INVALID_FLAGS || enumerated != 2)
+	if (EnumSystemLocalesEx(locale_found, 0x80000000, 0, NULL) || GetLastError() != ERROR_INVALID_FLAGS)
 		return 16;
 	if (!IsValidLocaleName(L"en-US") || !IsValidLocaleName(L"EN-us") || IsValidLocaleName(L"invalid-locale") || IsValidLocaleName(L"en-US-extra"))
 		return 17;
@@ -189,5 +193,5 @@ int raven_entry(void)
 	for (unsigned index = 0; index < sizeof fields / sizeof *fields; ++index)
 		if (!GetLocaleInfoEx(L"en-US", fields[index].type, text, 64) || !same(text, fields[index].text))
 			return 24;
-	return 0;
+	return other_locales();
 }
