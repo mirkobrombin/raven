@@ -1214,6 +1214,11 @@ struct WaylandPresentation::State {
 			entry->root=handle; entry->parent=parent.serial;
 			moved=true;
 		}
+		x=zoomed(x,parent.zoom); y=zoomed(y,parent.zoom);
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		if (parent.zoom!=1 && !entry->viewport) entry->viewport=wp_viewporter_get_viewport(viewporter,entry->proxy);
+		if (entry->viewport) wp_viewport_set_destination(entry->viewport,std::max(zoomed(int32_t(width),parent.zoom),1),std::max(zoomed(int32_t(height),parent.zoom),1));
+#endif
 		if (moved || entry->x!=x || entry->y!=y) {
 			wl_subsurface_set_position(entry->role,x,y);
 			entry->x=x; entry->y=y; moved=true;
@@ -1397,7 +1402,10 @@ struct WaylandPresentation::State {
 		window.geometry_x=part[0]; window.geometry_y=part[1];
 		// shortcut: the frame outside the geometry still shows, and takes input, where nothing else covers it: on an output beside this one,
 		// or in a strip the compositor keeps free for a panel. Crop it with a viewport when that shows.
-		xdg_surface_set_window_geometry(window.shell,part[0],part[1],int32_t(shown_width),int32_t(shown_height));
+		auto seen_width=width,seen_height=height;
+		fill_screen(window,seen_width,seen_height);
+		if (window.zoom==1) xdg_surface_set_window_geometry(window.shell,part[0],part[1],int32_t(shown_width),int32_t(shown_height));
+		else xdg_surface_set_window_geometry(window.shell,0,0,std::max(zoomed(int32_t(seen_width),window.zoom),1),std::max(zoomed(int32_t(seen_height),window.zoom),1));
 		window.alpha=translucent.contains(handle);
 		attach_frame(window,width,height,pixels,area ? &area.mapped() : nullptr);
 		if (window.first_frame) {
@@ -1454,6 +1462,8 @@ DesktopPresentation WaylandPresentation::callbacks()
 			}
 			// The size that comes with such a state waits until the program has followed it, so the window it remembers to restore
 			// is the one it had, not the compositor's maximized size.
+			// A window that fills the size the program gave the screen keeps it, whatever the output's own is.
+			if (surface->resized && surface->full_screen && state->mode) surface->resized=false;
 			if (surface->resized && !surface->is_popup && !surface->state_reported) {
 				events.push_back({handle,0,surface->shown_maximized,0,DesktopEventKind::resize,int32_t(surface->pending_width),
 					int32_t(surface->pending_height)});
@@ -1504,6 +1514,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
+	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
 	result.quiet=[this] { return state->quiet(); };
 	result.text_input=[this](const std::optional<TextPlace> &place,bool restart) {
 		state->text_input->place(place ? std::optional(place->area) : std::nullopt,restart);

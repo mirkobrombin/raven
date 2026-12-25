@@ -576,6 +576,15 @@ private:
 	void register_scroll_api(ApiRegistry &registry);
 	void register_long_api(ApiRegistry &registry);
 	void register_state_api(ApiRegistry &registry);
+	void register_screen_modes(ApiRegistry &registry);
+	struct ScreenMode { int32_t width, height, bits; };
+	std::vector<ScreenMode> screen_modes() const;
+	std::pair<int32_t, int32_t> own_screen() const;
+	void tell_screen_mode(ApiCall &call, bool ansi);
+	int32_t change_screen_mode(ApiCall &call, uint64_t name, uint64_t wanted, uint32_t flags, bool ansi);
+	// The mode the program gave the screen, and the size the screen had before the first one where the host tells none.
+	std::optional<ScreenMode> chosen_mode;
+	std::optional<std::pair<int32_t, int32_t>> screen_before;
 	void print_window(ApiCall &call,const ApiHandler &blit);
 	void enumerate_properties(ApiCall &call,bool wide,bool extended);
 	void broadcast(ApiCall &call);

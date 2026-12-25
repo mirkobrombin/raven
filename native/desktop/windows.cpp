@@ -117,7 +117,7 @@ void NativeWindows::take_arriving_input()
 	}
 	// A thread that polls takes a new screen size in and hands its maximized windows the size in the same call (refresh_screen), so the
 	// program never reads the new metrics with its windows still at the old size: the threads with top-level windows are woken to poll.
-	if (!presentation.screen_size) return;
+	if (!presentation.screen_size || chosen_mode) return;
 	const auto size=presentation.screen_size();
 	const auto &metrics=std::as_const(objects).nonclient_metrics();
 	if (!size || (size->first==metrics.screen_x && size->second==metrics.screen_y)) return;
@@ -127,8 +127,8 @@ void NativeWindows::take_arriving_input()
 
 void NativeWindows::refresh_screen()
 {
-	if (!presentation.screen_size) return;
-	const auto size=presentation.screen_size();
+	if (!presentation.screen_size && !screen_before) return;
+	const auto size=chosen_mode ? std::optional(std::pair{chosen_mode->width,chosen_mode->height}) : std::optional(own_screen());
 	if (!size || !objects.set_screen_size(size->first,size->second)) return;
 	if (system_table) set_system_table(system_table);
 	if (auto *window=objects.window(desktop)) {
@@ -425,7 +425,8 @@ void NativeWindows::present(uint64_t handle, bool force)
 		} catch (const std::exception &) {}
 	}
 	const bool maximized=(window->style & 0x01000000U)!=0;
-	if (presentation.full_screen) presentation.full_screen(handle,full_screen(*window));
+	// Where the host cannot enlarge a window, one that covers a smaller screen the program chose stays a window of that size.
+	if (presentation.full_screen) presentation.full_screen(handle,full_screen(*window) && (!chosen_mode || presentation.screen_mode));
 	if (presentation.maximize) presentation.maximize(handle,maximized);
 	if (presentation.transient_for) presentation.transient_for(handle,owning ? owner : 0);
 	if (part && presentation.changed_within) presentation.changed_within(handle,{part->left,part->top,part->right,part->bottom});
@@ -2015,8 +2016,9 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 				if (has_hook(2) && (value.message>=0x100 && value.message<=0x105) && (flags & 1U) &&
 					call_hooks(2,0,value.wparam,value.lparam)) continue;
 				if (has_hook(7) && value.message>=0x200 && value.message<=0x20e && (flags & 1U)) {
+					const size_t width=process.mode()==NativeMode::x86 ? 4 : 8;
 					std::vector<uint8_t> hook(32);
-					put(hook,0,uint32_t(value.x),4); put(hook,4,uint32_t(value.y),4); put(hook,8,value.window,8); put(hook,16,1,4);
+					put(hook,0,uint32_t(value.x),4); put(hook,4,uint32_t(value.y),4); put(hook,8,value.window,width); put(hook,8+width,1,4);
 					const auto at=scratch_allocate(hook.size()); process.write_memory(at,hook);
 					if (call_hooks(7,0,value.message,at)) continue;
 				}
@@ -2356,6 +2358,22 @@ void NativeWindows::activate(uint64_t handle)
 			activating=true;
 			try {
 				const auto previous=active;
+				// HCBT_ACTIVATE with a CBTACTIVATESTRUCT comes first and may keep the window from being activated. Programs place message boxes
+				// and change their buttons there.
+				if (handle && has_hook(5)) {
+					const bool narrow=process.mode()==NativeMode::x86;
+					std::vector<uint8_t> about(narrow ? 8 : 16);
+					put(about,narrow ? 4 : 8,previous,narrow ? 4 : 8);
+					const auto at=scratch_allocate(about.size());
+					process.write_memory(at,about);
+					if (call_hooks(5,5,handle,at)) {
+						activating=false;
+						if (!has_queued_activation) return;
+						handle=queued_activation;
+						has_queued_activation=false;
+						continue;
+					}
+				}
 				const auto thread_of=[this](uint64_t window) -> uint32_t {
 					const auto *record=window ? std::as_const(objects).window(window) : nullptr;
 					return record ? record->thread : 0;
@@ -2404,6 +2422,8 @@ uint64_t NativeWindows::set_focus(uint64_t handle)
 	if (handle) activate(handle);
 	const auto previous=focus;
 	if (previous==handle) return previous;
+	// HCBT_SETFOCUS may keep the keyboard where it is.
+	if (handle && has_hook(5) && call_hooks(5,9,handle,previous)) return 0;
 	// A handler may move the focus again; the nested change completes first and the outer one stops when it was superseded.
 	++focusing;
 	try {

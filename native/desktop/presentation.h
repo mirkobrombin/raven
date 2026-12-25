@@ -130,6 +130,9 @@ struct DesktopPresentation {
 	// Requests or leaves full screen for a top-level window, as Windows shows one whose rectangle covers the screen unless it is
 	// maximized with its caption. Said before the window's frame.
 	std::function<void(uint64_t,bool)> full_screen;
+	// The size a program gave the screen, or none for its own again. The host's screen keeps its mode: a full-screen window of that size is
+	// shown enlarged, and the pointer over it is told in the program's pixels. Absent where the host cannot enlarge a window.
+	std::function<void(std::optional<std::pair<int32_t,int32_t>>)> screen_mode;
 	// Where the program takes text now, for the input method of the host, or that it takes none. `restart` drops what is being composed.
 	// Absent where the host has no input methods.
 	std::function<void(const std::optional<TextPlace> &place,bool restart)> text_input;
