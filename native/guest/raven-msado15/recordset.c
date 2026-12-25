@@ -370,3 +370,79 @@ void recordset_reset(recordset *self)
 	execution_drop(self->results);
 	self->results = NULL;
 }
+
+HRESULT recordset_hold(recordset *self, table *data)
+{
+	HRESULT status;
+	self->data = data;
+	if (FAILED(status = fields_fill(self)))
+		return status;
+	self->open = TRUE;
+	return recordset_rebuild(self);
+}
+
+HRESULT recordset_take(recordset *self, IUnknown *rows, execution *from)
+{
+	table *data;
+	HRESULT status;
+	if (from) {
+		execution_add(from);
+		execution_drop(self->results);
+		self->results = from;
+	}
+	if (!rows)
+		return S_OK;
+	if (self->cursor == adOpenUnspecified)
+		self->cursor = adOpenForwardOnly;
+	/* What it has read it keeps, so that it moves freely among its rows, which stay as they were. */
+	if (self->location == adUseClient || self->cursor != adOpenForwardOnly)
+		self->cursor = adOpenStatic;
+	if (FAILED(status = table_from_rows(rows, from, (LONG)self->most, &data)))
+		return provider_failed(self->active, status);
+	if (FAILED(status = recordset_hold(self, data))) {
+		recordset_reset(self);
+		return status;
+	}
+	if (self->location == adUseClient) {
+		BOOL there;
+		if (self->lock != adLockReadOnly)
+			table_describe(data);
+		status = recordset_reach(self, WHOLE, &there);
+	}
+	return status;
+}
+
+static HRESULT load_file(recordset *self, const WCHAR *path)
+{
+	IStream *from;
+	HRESULT status = open_file(path, FALSE, FALSE, &from);
+	if (SUCCEEDED(status)) {
+		status = load_recordset(self, from);
+		IStream_Release(from);
+	}
+	if (SUCCEEDED(status))
+		set_text(&self->path, path);
+	return status;
+}
+
+static HRESULT open_command(recordset *self, LONG options)
+{
+	connection *const on = command_connection(self->command);
+	execution *from = NULL;
+	IUnknown *rows = NULL;
+	LONG affected;
+	HRESULT status;
+	if (on != self->active) {
+		if (on)
+			object_add(on);
+		if (self->active)
+			object_drop(self->active);
+		self->active = on;
+	}
+	if (SUCCEEDED(status = command_run(self->command, options, (LONG)self->most, FALSE, &affected, &rows, &from)))
+		status = recordset_take(self, rows, from);
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	return status;
+}
