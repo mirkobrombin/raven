@@ -502,3 +502,62 @@ typedef basic_istream<wchar_t> wide_input;
 typedef basic_ostream<wchar_t> wide_output;
 typedef char_traits<char> R;
 typedef char_traits<wchar_t> W;
+
+/* Each function under its two names: ONE(result, name, parameters, arguments). */
+#define ONE(N, result, name, parameters, arguments) \
+	template EXPORT result __cdecl name<N> parameters; \
+	EXPORT result __cdecl name parameters { return name<N> arguments; }
+#define TWO(N, result, name, parameters, arguments) \
+	template EXPORT result __cdecl name<N, N> parameters; \
+	EXPORT result __cdecl name parameters { return name<N, N> arguments; }
+#define ARITHMETIC(N, sign) \
+	ONE(N, complex<N>, operator sign, (const complex<N> &one, const complex<N> &two), (one, two)) \
+	ONE(N, complex<N>, operator sign, (const complex<N> &one, const N &two), (one, two)) \
+	ONE(N, complex<N>, operator sign, (const N &one, const complex<N> &two), (one, two)) \
+	TWO(N, complex<N> &, operator sign##=, (complex<N> & one, const complex<N> &two), (one, two))
+#define EQUALITY(N, sign) \
+	ONE(N, bool, operator sign, (const complex<N> &one, const complex<N> &two), (one, two)) \
+	ONE(N, bool, operator sign, (const complex<N> &one, const N &two), (one, two)) \
+	ONE(N, bool, operator sign, (const N &one, const complex<N> &two), (one, two))
+#define STREAMED(N, E, T, from_type, to_type) \
+	template EXPORT from_type &__cdecl operator>><E, T, N>(from_type &, complex<N> &); \
+	template EXPORT to_type &__cdecl operator<<<E, T, N>(to_type &, const complex<N> &); \
+	EXPORT from_type &__cdecl operator>>(from_type &from, complex<N> &value) { return operator>><E, T, N>(from, value); } \
+	EXPORT to_type &__cdecl operator<<(to_type &to, const complex<N> &value) { return operator<<<E, T, N>(to, value); }
+#define FUNCTIONS(N) \
+	ARITHMETIC(N, +) \
+	ARITHMETIC(N, -) \
+	ARITHMETIC(N, *) \
+	ARITHMETIC(N, /) \
+	ONE(N, complex<N>, operator+, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, operator-, (const complex<N> &one), (one)) \
+	EQUALITY(N, ==) \
+	EQUALITY(N, !=) \
+	ONE(N, N, _Fabs, (const complex<N> &one, int *power), (one, power)) \
+	ONE(N, N, abs, (const complex<N> &one), (one)) \
+	ONE(N, N, arg, (const complex<N> &one), (one)) \
+	ONE(N, N, norm, (const complex<N> &one), (one)) \
+	ONE(N, N, real, (const complex<N> &one), (one)) \
+	ONE(N, N, imag, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, conj, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, polar, (const N &one, const N &two), (one, two)) \
+	ONE(N, complex<N>, polar, (const N &one), (one)) \
+	ONE(N, complex<N>, cos, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, cosh, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, exp, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, log, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, log10, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, pow, (const complex<N> &one, const complex<N> &two), (one, two)) \
+	ONE(N, complex<N>, pow, (const complex<N> &one, const N &two), (one, two)) \
+	ONE(N, complex<N>, pow, (const complex<N> &one, int two), (one, two)) \
+	ONE(N, complex<N>, pow, (const N &one, const complex<N> &two), (one, two)) \
+	ONE(N, complex<N>, sin, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, sinh, (const complex<N> &one), (one)) \
+	ONE(N, complex<N>, sqrt, (const complex<N> &one), (one)) \
+	STREAMED(N, char, R, input, output) \
+	STREAMED(N, wchar_t, W, wide_input, wide_output)
+FUNCTIONS(float)
+FUNCTIONS(double)
+FUNCTIONS(long double)
+
+}
